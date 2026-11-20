@@ -12478,9 +12478,12 @@ static bool emitCallTextureSample(
                 if (si != cg.resources.smpArrayValues.end())
                     smpArray = &si->second;
             }
-        } else if (resolveSamplerAccessName(sa, &samplerPath)) {
+        } else if (resolveSamplerAccessName(sa, &samplerPath) &&
+                   (tex = samplerTexValue(cg, samplerPath.c_str()))) {
+            /* Uniform / struct-uniform sampler path.  Const indices into an
+             * SSBO sampler (Materials[0].BaseColor) also resolve to a path
+             * string, but have no texValues entry — fall through to bindless. */
             samplerName = samplerPath.c_str();
-            tex = samplerTexValue(cg, samplerName);
             auto si = cg.resources.smpValues.find(samplerName);
             if (si != cg.resources.smpValues.end()) smp = si->second;
         } else if (cg.resources.bindlessHeapPtr) {

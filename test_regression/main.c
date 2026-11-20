@@ -64,7 +64,7 @@ GLAPI void APIENTRY glGetClipPlane(GLenum plane, GLdouble *equation);
 
 #define REG_W 128
 #define REG_H 128
-#define MAX_TESTS 239
+#define MAX_TESTS 240
 #define SOAK_ITERATIONS 100000u
 #define SOAK_SAMPLE_INTERVAL 4096u
 #define SOAK_DEFAULT_GROWTH_LIMIT_MB 64u
@@ -31829,8 +31829,123 @@ static int test_bindless_texture_handles(unsigned char *pixels,
     return 0;
 }
 
+
+/* IDKEngine path: sampler2D handle in SSBO → texture() → BindlessHeap sample. */
+static int test_bindless_ssbo_sample(unsigned char *pixels, const char *out_path)
+{
+    (void)out_path;
+    GLuint fbo = 0, fbo_tex = 0, tex = 0, ssbo = 0, prog = 0, vao = 0, vbo = 0;
+    GLuint64 handle = 0ull;
+    int fail = 1;
+
+    fbo = make_fbo(REG_W, REG_H, &fbo_tex);
+    if (!fbo) {
+        fprintf(stderr, "bindless_ssbo_sample: make_fbo failed\n");
+        return 1;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    clear_color(0.0f, 0.0f, 0.0f);
+    glViewport(0, 0, REG_W, REG_H);
+    glDisable(GL_SCISSOR_TEST);
+
+    static const unsigned char green[4] = {0, 255, 0, 255};
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1, 1);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                    green);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    handle = glGetTextureHandleARB(tex);
+    if (handle == 0ull) {
+        fprintf(stderr, "bindless_ssbo_sample: GetTextureHandle=0 err=0x%x\n",
+                glGetError());
+        goto cleanup;
+    }
+    glMakeTextureHandleResidentARB(handle);
+    if (!glIsTextureHandleResidentARB(handle)) {
+        fprintf(stderr, "bindless_ssbo_sample: not resident\n");
+        goto cleanup;
+    }
+
+    glGenBuffers(1, &ssbo);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(handle), &handle,
+                 GL_STATIC_DRAW);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, ssbo);
+
+    static const char *vs =
+        "#version 460 core\n"
+        "layout(location=0) in vec2 p;\n"
+        "out vec2 v_uv;\n"
+        "void main(){\n"
+        "  v_uv = p * 0.5 + 0.5;\n"
+        "  gl_Position = vec4(p, 0.0, 1.0);\n"
+        "}\n";
+    static const char *fs =
+        "#version 460 core\n"
+        "#extension GL_ARB_bindless_texture : require\n"
+        "struct GpuMaterial { sampler2D BaseColor; };\n"
+        "layout(std430, binding=0) readonly buffer MaterialSSBO {\n"
+        "  GpuMaterial Materials[];\n"
+        "};\n"
+        "in vec2 v_uv;\n"
+        "out vec4 o;\n"
+        "void main(){\n"
+        "  o = texture(Materials[0].BaseColor, v_uv);\n"
+        "}\n";
+    prog = link_program(vs, fs);
+    if (!prog) {
+        fprintf(stderr, "bindless_ssbo_sample: link failed\n");
+        goto cleanup;
+    }
+
+    static const float FULL[] = {
+        -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f,
+        -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f,
+    };
+    make_pos2_vao(FULL, sizeof(FULL), &vao, &vbo);
+    glUseProgram(prog);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glFinish();
+    glReadPixels(0, 0, REG_W, REG_H, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+
+    {
+        const int px = REG_W / 2, py = REG_H / 2;
+        const unsigned char *got = &pixels[(py * REG_W + px) * 4];
+        /* Expect near-green from the 1x1 resident texture. */
+        if (got[1] < 200 || got[0] > 40 || got[2] > 40) {
+            fprintf(stderr,
+                    "bindless_ssbo_sample: center got RGBA=%u,%u,%u,%u "
+                    "(want green; handle=0x%llx slot=%u)\n",
+                    got[0], got[1], got[2], got[3],
+                    (unsigned long long)handle,
+                    (unsigned)(handle & 63ull));
+            goto cleanup;
+        }
+    }
+    fail = 0;
+
+cleanup:
+    if (handle) {
+        glMakeTextureHandleNonResidentARB(handle);
+    }
+    if (prog) glDeleteProgram(prog);
+    if (vao) glDeleteVertexArrays(1, &vao);
+    if (vbo) glDeleteBuffers(1, &vbo);
+    if (ssbo) glDeleteBuffers(1, &ssbo);
+    if (tex) glDeleteTextures(1, &tex);
+    if (fbo) glDeleteFramebuffers(1, &fbo);
+    if (fbo_tex) glDeleteTextures(1, &fbo_tex);
+    return fail;
+}
+
 static const TestCase TESTS[] = {
     SELF_CHECK_TEST("bindless_texture_handles", test_bindless_texture_handles),
+    SELF_CHECK_TEST("bindless_ssbo_sample", test_bindless_ssbo_sample),
     SELF_CHECK_TEST("gl_clip_planes",     test_gl_clip_planes),
     SELF_CHECK_TEST("legacy_clip_vertex", test_legacy_clip_vertex),
     SELF_CHECK_TEST("subroutine_dispatch", test_subroutine_dispatch),

@@ -711,6 +711,24 @@ TEST(Metallib, BindlessSamplerInSSBOCompiles) {
     EXPECT_EQ(0, memcmp(r.bytes.data(), "MTLB", 4));
 }
 
+TEST(Metallib, BindlessSamplerConstIndexCompiles) {
+    static const char *src =
+        "#version 460 core\n"
+        "#extension GL_ARB_bindless_texture : require\n"
+        "struct GpuMaterial { sampler2D BaseColor; };\n"
+        "layout(std430, binding = 0) readonly buffer MaterialSSBO {\n"
+        "  GpuMaterial Materials[];\n"
+        "};\n"
+        "in vec2 uv;\n"
+        "out vec4 o;\n"
+        "void main() {\n"
+        "  o = texture(Materials[0].BaseColor, uv);\n"
+        "}\n";
+    CompileResult r = compile(src, MGL_STAGE_FRAGMENT);
+    EXPECT_EQ(0, r.rc) << r.err;
+    ASSERT_FALSE(r.bytes.empty());
+}
+
 TEST(Metallib, ShaderSubgroupKHRFragmentCompiles) {
     /* Cover basic/vote/arithmetic/ballot/shuffle/quad without CLUSTERED. */
     static const char *src =
