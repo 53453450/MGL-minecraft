@@ -241,6 +241,8 @@ void invalidateTexture(GLMContext ctx, Texture *tex)
     if (!ctx || !tex)
         return;
 
+    mglBindlessForgetTexture(ctx, tex->name);
+
     GLuint old_name = tex->name;
     GLenum old_target = tex->target;
     GLuint old_index = tex->index;

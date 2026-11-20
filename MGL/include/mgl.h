@@ -1115,6 +1115,13 @@ void mglTexturePageCommitmentEXT(GLMContext ctx, GLuint texture, GLint level,
                                  GLsizei width, GLsizei height, GLsizei depth,
                                  GLboolean commit);
 
+GLuint64 mglGetTextureHandleARB(GLMContext ctx, GLuint texture);
+GLuint64 mglGetTextureSamplerHandleARB(GLMContext ctx, GLuint texture,
+                                       GLuint sampler);
+void mglMakeTextureHandleResidentARB(GLMContext ctx, GLuint64 handle);
+void mglMakeTextureHandleNonResidentARB(GLMContext ctx, GLuint64 handle);
+GLboolean mglIsTextureHandleResidentARB(GLMContext ctx, GLuint64 handle);
+
 void  mglBlendBarrier(GLMContext ctx);
 void mglPrimitiveBoundingBox(GLMContext ctx, GLfloat minX, GLfloat minY, GLfloat minZ, GLfloat minW, GLfloat maxX, GLfloat maxY, GLfloat maxZ, GLfloat maxW);
 

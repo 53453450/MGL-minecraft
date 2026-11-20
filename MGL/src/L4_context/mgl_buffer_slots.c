@@ -206,6 +206,8 @@ void mglBufferSlotFactsFromProgram(const Program *program, int stage,
         mglProgramModuleView(program, stage)->needs_sparse_residency ? 1 : 0;
     out->sparse_residency_slot =
         mglProgramModuleView(program, stage)->sparse_residency_buffer_index;
+    out->uses_bindless_heap =
+        mglProgramModuleView(program, stage)->needs_bindless_heap ? 1 : 0;
 }
 
 GLboolean mglBufferSlotConflicts(const MGLBufferSlotFacts *facts, GLuint slot)
@@ -226,6 +228,11 @@ GLboolean mglBufferSlotConflicts(const MGLBufferSlotFacts *facts, GLuint slot)
 
     if (slot == facts->sparse_residency_slot &&
         facts->uses_sparse_residency) {
+        return GL_TRUE;
+    }
+
+    if (facts->uses_bindless_heap &&
+        slot == kMGLBindlessHeapBufferIndex) {
         return GL_TRUE;
     }
 
@@ -433,6 +440,8 @@ const char *mglBufferSlotReservedName(GLuint slot)
         case 23:
             return "kMGLSamplerWrapBufferIndex (VS/FS integer textureGather wrap table, every draw) / "
                    "MGL_COMPUTE_ABI_RUNTIME_ARRAY_SIZE_BUFFER_INDEX (GS/compute-TES runtime-sized SSBO sizing)";
+        case 11:
+            return "kMGLBindlessHeapBufferIndex (ARB_bindless_texture BindlessHeap)";
         case 12:
             return "kMGLSparseResidencyDefaultBufferIndex (sparse commit rect table)";
         case 14:

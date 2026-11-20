@@ -6407,6 +6407,36 @@ void glTexturePageCommitmentEXT(GLuint texture, GLint level, GLint xoffset,
                                 width, height, depth, commit);
 }
 
+GLuint64 glGetTextureHandleARB(GLuint texture)
+{
+    GLMContext ctx = GET_CONTEXT();
+    return mglGetTextureHandleARB(ctx, texture);
+}
+
+GLuint64 glGetTextureSamplerHandleARB(GLuint texture, GLuint sampler)
+{
+    GLMContext ctx = GET_CONTEXT();
+    return mglGetTextureSamplerHandleARB(ctx, texture, sampler);
+}
+
+void glMakeTextureHandleResidentARB(GLuint64 handle)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglMakeTextureHandleResidentARB(ctx, handle);
+}
+
+void glMakeTextureHandleNonResidentARB(GLuint64 handle)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglMakeTextureHandleNonResidentARB(ctx, handle);
+}
+
+GLboolean glIsTextureHandleResidentARB(GLuint64 handle)
+{
+    GLMContext ctx = GET_CONTEXT();
+    return mglIsTextureHandleResidentARB(ctx, handle);
+}
+
 void glTexStorage2DMultisample(GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height, GLboolean fixedsamplelocations)
 {
     GLMContext ctx = GET_CONTEXT();

@@ -99,6 +99,8 @@ struct MGLShaderModuleBackend {
     uint8_t needs_runtime_array_size_buffer;
     uint8_t needs_sparse_residency;
     uint8_t sparse_residency_buffer_index;
+    /* 1 when the TU enabled GL_ARB_bindless_texture (BindlessHeap at slot 11). */
+    uint8_t needs_bindless_heap;
 };
 
 /* One slot per shader stage (_MAX_SHADER_TYPES; checked in

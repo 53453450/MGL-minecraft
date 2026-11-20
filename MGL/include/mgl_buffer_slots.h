@@ -216,6 +216,7 @@ typedef struct MGLBufferSlotFacts {
     int uses_frag_coord_params;        /* FS */
     uint32_t sparse_residency_slot;    /* selected commit-table buffer slot */
     int uses_sparse_residency;
+    int uses_bindless_heap;            /* BindlessHeap at slot 11 */
 } MGLBufferSlotFacts;
 
 enum {

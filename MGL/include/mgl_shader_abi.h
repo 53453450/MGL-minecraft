@@ -149,6 +149,8 @@ typedef struct MGLAIRStageInfo {
     uint32_t needs_runtime_array_size_buffer;
     uint32_t needs_sparse_residency;
     uint32_t sparse_residency_buffer_index;
+    /* 1 when #extension GL_ARB_bindless_texture was enabled for this TU. */
+    uint32_t needs_bindless_heap;
     /* FS: blend_support_* qualifiers (MGL_AST_BLEND_SUPPORT_* bits). */
     uint32_t blend_support;
     /* GS multi-stream (GL 4.6 §11.1.3.4): stream 0 is rasterized; streams

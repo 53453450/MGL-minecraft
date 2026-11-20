@@ -721,6 +721,7 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
     ctx->core_attrib_default_vao = 0u;
     ctx->shader_draw_id = 0;
     ctx->shader_base_vertex = 0;
+    mglBindlessStateInit(&ctx->bindless);
     {
         GLuint default_vao = 0u;
         mglGenVertexArrays(ctx, 1, &default_vao);

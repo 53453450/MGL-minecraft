@@ -43,6 +43,7 @@
 #include "mgl_shader_resource.h" /* mglMetalCombinedSamplerSlotForElement */
 #include "mgl_binding_policy.h"  /* mglRenderTextureBindingStageForShader */
 #include "mgl_texture_bind.h"    /* mglRendererBindMTLTexture */
+#include "mgl_bindless.h"        /* mglRenderBindBindlessHeap */
 #include "mgl_texture_binding_resolve.h" /* mglTextureForSampledResourceForStage */
 #include "mgl_safety.h"          /* mglObjectPointerLooksPlausible / range check */
 #include "mgl_types_state.h"      /* MGLState / history depth */
@@ -1343,6 +1344,11 @@ bool mglBindTexturesToCurrentRenderEncoder(void *renderer,
             (unsigned)boundSampledTextures, (unsigned)nilSampledTextures,
             (unsigned)fallbackSampledTextures, (unsigned)boundSampledSamplers,
             (unsigned)separateSamplerCount, (unsigned)boundSeparateSamplers);
+    }
+
+    if (mglRenderBindBindlessHeap(renderer, ctx, vertexProgram,
+                                  fragmentProgram) != 0) {
+        return false;
     }
 
     if (binding_state_owner) {

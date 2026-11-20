@@ -84,6 +84,8 @@ void mglRenderProgramSetModuleNeedsRuntimeArraySizeBuffer(Program *program,
 void mglRenderProgramSetModuleNeedsSparseResidency(Program *program,
                                                    int stage, int needs,
                                                    uint32_t buffer_index);
+void mglRenderProgramSetModuleNeedsBindlessHeap(Program *program, int stage,
+                                                int needs);
 
 #ifdef __cplusplus
 }

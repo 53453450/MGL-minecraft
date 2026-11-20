@@ -21939,6 +21939,7 @@ static int fillStageInfo(const MGLTranslationUnit *tu,
          translationUnitNeedsSparseResidency(mod, tu)) ||
         (stage == MGL_STAGE_FRAGMENT &&
          translationUnitNeedsFragmentSparseResidency(mod, tu));
+    stage_info->needs_bindless_heap = tu && tu->ext_bindless_texture ? 1u : 0u;
     if (stage != MGL_STAGE_FRAGMENT && stage != MGL_STAGE_COMPUTE && mod) {
         stage_info->cull_distance_count =
             mglFrontendBuiltinArrayCount(mod, tu, "gl_CullDistance");

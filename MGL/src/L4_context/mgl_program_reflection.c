@@ -520,6 +520,13 @@ void mglRenderProgramSetModuleNeedsSparseResidency(Program *program,
     mod->sparse_residency_buffer_index = needs ? (uint8_t)buffer_index : 0u;
 }
 
+void mglRenderProgramSetModuleNeedsBindlessHeap(Program *program, int stage,
+                                                int needs)
+{
+    mglProgramModuleBackend(program, stage)->needs_bindless_heap =
+        needs ? 1u : 0u;
+}
+
 /* Evaluate a GLSL constant initializer into up to 16 x 32-bit words.
  * Covers scalar / small-vector literals and constructors used as uniform
  * defaults (CTS `uniform uint id = 2;`). Returns word count, or 0. */

@@ -104,6 +104,7 @@ void mglDispatchError(GLMContext ctx, const char *func, GLenum error);
 #include "mgl_types_sync.h"
 #include "glm_state.h" /* GLMState (+ mgl_types_state.h); G5 split */
 #include "mgl_renderer_backend.h"
+#include "mgl_bindless.h"
 
 static_assert(_TEXTURE_BUFFER == _TEXTURE_BUFFER_TARGET, "_TEXTURE_BUFFER != _TEXTURE_BUFFER_TARGET");
 
@@ -247,6 +248,8 @@ typedef struct GLMContextRec_t {
     GLint shader_draw_id;
     /* Current GL baseVertex for DrawElements*BaseVertex (0 otherwise). */
     GLint shader_base_vertex;
+    /* ARB_bindless_texture: handle → BindlessHeap slot table. */
+    MGLBindlessState bindless;
 } GLMContextRec;
 
 /* 1 when a per-batch host helper has temporarily redirected active_state away

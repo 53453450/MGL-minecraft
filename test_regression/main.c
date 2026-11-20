@@ -31761,7 +31761,76 @@ cleanup:
     return fail;
 }
 
+
+/* ARB_bindless_texture host handles: allocate, residency, and slot encoding. */
+static int test_bindless_texture_handles(unsigned char *pixels,
+                                         const char *out_path)
+{
+    (void)pixels;
+    (void)out_path;
+    GLuint tex = 0u, samp = 0u;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 4, 4);
+    while (glGetError() != GL_NO_ERROR) {
+    }
+
+    GLuint64 h0 = glGetTextureHandleARB(tex);
+    if (h0 == 0ull) {
+        fprintf(stderr, "bindless: GetTextureHandle returned 0 (err=0x%x)\n",
+                glGetError());
+        glDeleteTextures(1, &tex);
+        return 1;
+    }
+    if (glIsTextureHandleResidentARB(h0)) {
+        fprintf(stderr, "bindless: handle resident before MakeResident\n");
+        glDeleteTextures(1, &tex);
+        return 1;
+    }
+    glMakeTextureHandleResidentARB(h0);
+    if (!glIsTextureHandleResidentARB(h0) || glGetError() != GL_NO_ERROR) {
+        fprintf(stderr, "bindless: MakeResident failed (err=0x%x)\n",
+                glGetError());
+        glDeleteTextures(1, &tex);
+        return 1;
+    }
+    /* Same (tex,0) must return the same handle. */
+    if (glGetTextureHandleARB(tex) != h0) {
+        fprintf(stderr, "bindless: GetTextureHandle not stable\n");
+        glMakeTextureHandleNonResidentARB(h0);
+        glDeleteTextures(1, &tex);
+        return 1;
+    }
+    glGenSamplers(1, &samp);
+    GLuint64 h1 = glGetTextureSamplerHandleARB(tex, samp);
+    if (h1 == 0ull || h1 == h0) {
+        fprintf(stderr, "bindless: sampler handle missing/collided\n");
+        glMakeTextureHandleNonResidentARB(h0);
+        glDeleteSamplers(1, &samp);
+        glDeleteTextures(1, &tex);
+        return 1;
+    }
+    if ((h0 & 63ull) == (h1 & 63ull)) {
+        fprintf(stderr, "bindless: distinct handles share heap slot\n");
+        glMakeTextureHandleNonResidentARB(h0);
+        glDeleteSamplers(1, &samp);
+        glDeleteTextures(1, &tex);
+        return 1;
+    }
+    glMakeTextureHandleNonResidentARB(h0);
+    if (glIsTextureHandleResidentARB(h0)) {
+        fprintf(stderr, "bindless: still resident after NonResident\n");
+        glDeleteSamplers(1, &samp);
+        glDeleteTextures(1, &tex);
+        return 1;
+    }
+    glDeleteSamplers(1, &samp);
+    glDeleteTextures(1, &tex);
+    return 0;
+}
+
 static const TestCase TESTS[] = {
+    SELF_CHECK_TEST("bindless_texture_handles", test_bindless_texture_handles),
     SELF_CHECK_TEST("gl_clip_planes",     test_gl_clip_planes),
     SELF_CHECK_TEST("legacy_clip_vertex", test_legacy_clip_vertex),
     SELF_CHECK_TEST("subroutine_dispatch", test_subroutine_dispatch),
