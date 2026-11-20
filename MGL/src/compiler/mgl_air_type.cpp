@@ -335,6 +335,11 @@ llvm::Type *llvmTypeFromIR(const MGLIRType *t, llvm::LLVMContext &ctx) {
         uint32_t n = t->array_size > 0u ? t->array_size : 1u;
         return llvm::ArrayType::get(llvmTypeFromIR(t->elem_type, ctx), n);
     }
+    case MGLIR_TYPE_SAMPLER:
+    case MGLIR_TYPE_IMAGE:
+        /* ARB_bindless_texture: opaque handles are 64-bit values in
+         * buffer-backed blocks (std140/std430 size/align 8). */
+        return llvm::Type::getInt64Ty(ctx);
     default:
         return llvmType(typeFromIR(t), ctx);
     }

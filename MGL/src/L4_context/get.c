@@ -118,6 +118,9 @@ static const char *kMglExtensions[] = {
      * bound texture.  Sema gates the missing-format error on the matching
      * #extension; AIR already reads untyped images as Metal native loads. */
     "GL_EXT_shader_image_load_formatted",
+    /* Bindless: 64-bit texture/image handles in SSBOs/UBOs + BindlessHeap
+     * argument buffer.  IDKEngine / modern 4.6 apps gate on this string. */
+    "GL_ARB_bindless_texture",
     /* KHR_shader_subgroup: AGX simdgroup width 32.  Feature strings are also
      * listed so GLSL #extension macros stay in sync with GL_EXTENSIONS
      * (architecture gate).  CLUSTERED is omitted — no AIR clustered reduce. */

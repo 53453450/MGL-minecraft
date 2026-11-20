@@ -443,6 +443,10 @@ typedef struct MGLTranslationUnit {
     /* Bitmask of GL_SUBGROUP_FEATURE_*_BIT_KHR enabled by
      * #extension GL_KHR_shader_subgroup_<feature> : enable/require/warn. */
     uint32_t ext_shader_subgroup;
+    /* 1 if #extension GL_ARB_bindless_texture : enable/require/warn.
+     * Sampler/image values become 64-bit handles (SSBO/UBO members, uvec2
+     * constructors); sampling goes through the BindlessHeap argument buffer. */
+    uint32_t ext_bindless_texture;
     /* 1 if #extension GL_ARB_compute_shader : enable/require/warn. */
     uint32_t ext_compute_shader;
     /* 1 if #extension GL_ARB_arrays_of_arrays : enable/require/warn. */

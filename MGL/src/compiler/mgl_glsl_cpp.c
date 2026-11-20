@@ -1827,6 +1827,7 @@ static int source_declares_es(const char *src, size_t len)
  * advertised there (checked by test_architecture_gates.py). */
 static const char *const kMglGLSLExtensionMacros[] = {
     "GL_ARB_arrays_of_arrays",
+    "GL_ARB_bindless_texture",
     "GL_ARB_compute_shader",
     "GL_ARB_draw_instanced",
     "GL_ARB_gpu_shader5",

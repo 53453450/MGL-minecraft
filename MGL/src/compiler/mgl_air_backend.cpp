@@ -2838,6 +2838,13 @@ static llvm::Value *emitUBOLeafLoad(Codegen &cg, llvm::Value *base,
         llvm::Value *p = cg.b->CreateGEP(cg.b->getInt8Ty(), base, off);
         return emitSSBOAggregateLoad(cg, p, ct);
     }
+    /* Bindless opaque handles: 8-byte values, not float leaves. */
+    if (ct && (ct->kind == MGLIR_TYPE_SAMPLER || ct->kind == MGLIR_TYPE_IMAGE)) {
+        llvm::Type *i64 = llvm::Type::getInt64Ty(*cg.ctx);
+        llvm::Value *p = cg.b->CreateGEP(cg.b->getInt8Ty(), base, off);
+        p = cg.b->CreateBitCast(p, i64->getPointerTo(1));
+        return cg.b->CreateAlignedLoad(i64, p, llvm::Align(8));
+    }
     llvm::Type *t = llvmType(vt, *cg.ctx);
     llvm::Value *p =
         cg.b->CreateGEP(cg.b->getInt8Ty(), base, off);
@@ -12434,6 +12441,7 @@ static bool emitCallTextureSample(
         llvm::Value *arrayIndex = nullptr;
         const std::vector<llvm::Value *> *texArray = nullptr;
         const std::vector<llvm::Value *> *smpArray = nullptr;
+        const MGLIRType *bindlessSampleType = nullptr;
         const bool topLevelSamplerArray =
             sa->kind == MGL_EXPR_INDEX && sa->u.index.object &&
             sa->u.index.object->kind == MGL_EXPR_VAR_REF;
@@ -12475,6 +12483,52 @@ static bool emitCallTextureSample(
             tex = samplerTexValue(cg, samplerName);
             auto si = cg.resources.smpValues.find(samplerName);
             if (si != cg.resources.smpValues.end()) smp = si->second;
+        } else if (cg.resources.bindlessHeapPtr) {
+            /* ARB_bindless_texture: sampler expression → 64-bit handle →
+             * BindlessHeap[tex|smp][handle & (N-1)]. */
+            llvm::Value *handle = emitExpr(cg, sa, mod, locals);
+            if (!handle) return true;
+            if (!handle->getType()->isIntegerTy(64)) {
+                if (handle->getType()->isIntegerTy(32))
+                    handle = cg.b->CreateZExt(handle, cg.b->getInt64Ty());
+                else {
+                    cg.err = 1;
+                    cg.errmsg = "codegen: bindless sampler handle must be "
+                                "a 64-bit integer";
+                    return true;
+                }
+            }
+            const uint32_t cap = cg.resources.bindlessHeapCapacity
+                                     ? cg.resources.bindlessHeapCapacity
+                                     : kMGLBindlessHeapCapacity;
+            llvm::Value *idx = cg.b->CreateTrunc(
+                cg.b->CreateURem(handle, cg.b->getInt64(cap)),
+                cg.b->getInt32Ty());
+            llvm::Type *heapTy = cg.resources.bindlessHeapTy;
+            if (!heapTy) {
+                cg.err = 1;
+                cg.errmsg = "codegen: bindless heap type missing";
+                return true;
+            }
+            auto *st = llvm::cast<llvm::StructType>(heapTy);
+            llvm::Type *texArrTy = st->getElementType(0);
+            llvm::Type *smpArrTy = st->getElementType(1);
+            llvm::Type *texElTy =
+                llvm::cast<llvm::ArrayType>(texArrTy)->getElementType();
+            llvm::Type *smpElTy =
+                llvm::cast<llvm::ArrayType>(smpArrTy)->getElementType();
+            llvm::Value *texSlot = cg.b->CreateInBoundsGEP(
+                heapTy, cg.resources.bindlessHeapPtr,
+                {cg.b->getInt32(0), cg.b->getInt32(0), idx});
+            llvm::Value *smpSlot = cg.b->CreateInBoundsGEP(
+                heapTy, cg.resources.bindlessHeapPtr,
+                {cg.b->getInt32(0), cg.b->getInt32(1), idx});
+            tex = cg.b->CreateLoad(texElTy, texSlot, "bindless.tex");
+            smp = cg.b->CreateLoad(smpElTy, smpSlot, "bindless.smp");
+            bindlessSampleType = exprIRType(cg, sa, mod, locals);
+            /* Non-null sentinel so later findSymbol / map lookups that
+             * assume a sampler uniform name do not strcmp(NULL). */
+            samplerName = "<bindless>";
         } else {
             cg.err = 1;
             cg.errmsg = "codegen: texture argument must be a sampler2D "
@@ -12495,8 +12549,8 @@ static bool emitCallTextureSample(
             smp = callAirFn(cg, "air.get_read_sampler",
                             smpT->getPointerTo(2), {});
         }
-        const MGLIRType *sampleTypeForDim = nullptr;
-        {
+        const MGLIRType *sampleTypeForDim = bindlessSampleType;
+        if (!sampleTypeForDim && samplerName) {
             auto sti = cg.resources.samplerIRTypes.find(samplerName);
             if (sti != cg.resources.samplerIRTypes.end())
                 sampleTypeForDim = sti->second;
@@ -16829,6 +16883,10 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
          translationUnitNeedsSparseResidency(&mod, tu)) ||
         (stage == MGL_STAGE_FRAGMENT &&
          translationUnitNeedsFragmentSparseResidency(&mod, tu));
+    /* BindlessHeap is emitted whenever the TU enables the extension — even
+     * if this particular stage never samples a handle — so linked programs
+     * share one host-side heap binding. */
+    const bool needsBindlessHeap = tu->ext_bindless_texture != 0;
     const uint32_t stageInputStride = (isTCS || isGS)
         ? stageRecordStride(syms, VarSym::VARYING, false,
                             MGL_AIR_PER_VERTEX_STRIDE)
@@ -17269,6 +17327,16 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
         llvm::StructType::create(ctx, "struct._texture_buffer_1d_t");
     llvm::StructType *smpTy =
         llvm::StructType::create(ctx, "struct._sampler_t");
+    llvm::StructType *bindlessHeapTy = nullptr;
+    if (needsBindlessHeap) {
+        llvm::Type *texEl = texTy2d->getPointerTo(1);
+        llvm::Type *smpEl = smpTy->getPointerTo(2);
+        bindlessHeapTy = llvm::StructType::create(
+            ctx,
+            {llvm::ArrayType::get(texEl, kMGLBindlessHeapCapacity),
+             llvm::ArrayType::get(smpEl, kMGLBindlessHeapCapacity)},
+            "mgl.BindlessHeap");
+    }
     llvm::StructType *patchControlTy = isTES
         ? llvm::StructType::create(ctx, "struct._patch_control_point_t")
         : nullptr;
@@ -17536,6 +17604,8 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
         paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
     if (needsSparseResidency)
         paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
+    if (needsBindlessHeap)
+        paramTys.push_back(bindlessHeapTy->getPointerTo(2));
     if (!retTy && mgl_env_flag_enabled("MGL_GS_TRACE")) {
         fprintf(stderr, "MGLGSTRACE site1 NULL retTy isGS=%d isTCS=%d isCompute=%d isTES=%d\n",
                 (int)isGS, (int)isTCS, (int)isCompute, (int)isTES);
@@ -18470,6 +18540,14 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
         cg.resources.lodBiasPtr = fn->getArg(argSlot++);
     if (needsSparseResidency)
         cg.resources.sparseResidencyPtr = fn->getArg(argSlot++);
+    if (needsBindlessHeap) {
+        cg.resources.bindlessHeapPtr = fn->getArg(argSlot++);
+        cg.resources.bindlessHeapTy = bindlessHeapTy;
+        cg.resources.bindlessHeapCapacity = kMGLBindlessHeapCapacity;
+        cg.resources.bindlessTexLoc0 = texCount + imageCount;
+        cg.resources.bindlessSmpLoc0 =
+            std::max(16u, texCount); /* keep clear of direct sampler slots */
+    }
     if (isGS) {
         cg.geometryWorkItemId = cg.threadPos
             ? cg.b->CreateExtractElement(cg.threadPos, cg.b->getInt32(0))
@@ -21131,7 +21209,9 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
         const unsigned lodBiasTail = needsLodBias ? 1u : 0u;
         const unsigned wrapTail = needsSamplerWrapBuf ? 1u : 0u;
         const unsigned drawTail = needsDrawParams ? 1u : 0u;
-        const unsigned tail = wrapTail + drawTail + lodBiasTail;
+        const unsigned bindlessTail = needsBindlessHeap ? 1u : 0u;
+        const unsigned tail =
+            wrapTail + drawTail + lodBiasTail + bindlessTail;
         argNodes.push_back(llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                 llvm::Type::getInt32Ty(ctx),
@@ -21188,9 +21268,11 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
         llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
         const unsigned lodBiasTail = needsLodBias ? 1u : 0u;
         const unsigned sparseTail = needsSparseResidency ? 1u : 0u;
+        const unsigned bindlessTail = needsBindlessHeap ? 1u : 0u;
         argNodes.push_back(llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                i32, (unsigned)paramTys.size() - 1u - lodBiasTail - sparseTail)),
+                i32, (unsigned)paramTys.size() - 1u - lodBiasTail - sparseTail -
+                         bindlessTail)),
             llvm::MDString::get(ctx, "air.buffer"),
             llvm::MDString::get(ctx, "air.location_index"),
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
@@ -21212,7 +21294,8 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
         argNodes.push_back(llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                 i32, (unsigned)paramTys.size() - 1u -
-                         (needsSparseResidency ? 1u : 0u))),
+                         (needsSparseResidency ? 1u : 0u) -
+                         (needsBindlessHeap ? 1u : 0u))),
             llvm::MDString::get(ctx, "air.buffer"),
             llvm::MDString::get(ctx, "air.location_index"),
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
@@ -21235,7 +21318,8 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
         llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
         argNodes.push_back(llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                i32, (unsigned)paramTys.size() - 1u)),
+                i32, (unsigned)paramTys.size() - 1u -
+                         (needsBindlessHeap ? 1u : 0u))),
             llvm::MDString::get(ctx, "air.buffer"),
             llvm::MDString::get(ctx, "air.location_index"),
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
@@ -21248,6 +21332,79 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
             llvm::MDString::get(ctx, "device uchar*"),
             llvm::MDString::get(ctx, "air.arg_name"),
             llvm::MDString::get(ctx, "mgl_sparse_residency")}));
+    }
+    if (needsBindlessHeap) {
+        llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
+        const unsigned heapBytes =
+            (unsigned)kMGLBindlessHeapCapacity * 8u * 2u;
+        const unsigned texLoc = cg.resources.bindlessTexLoc0;
+        const unsigned smpLoc = cg.resources.bindlessSmpLoc0;
+        auto *texIndirect = llvm::MDNode::get(ctx, {
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 0)),
+            llvm::MDString::get(ctx, "air.texture"),
+            llvm::MDString::get(ctx, "air.location_index"),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, texLoc)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
+            llvm::MDString::get(ctx, "air.sample"),
+            llvm::MDString::get(ctx, "air.arg_type_name"),
+            llvm::MDString::get(ctx, "texture2d<float, sample>"),
+            llvm::MDString::get(ctx, "air.arg_name"),
+            llvm::MDString::get(ctx, "tex")});
+        auto *smpIndirect = llvm::MDNode::get(ctx, {
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
+            llvm::MDString::get(ctx, "air.sampler"),
+            llvm::MDString::get(ctx, "air.location_index"),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, smpLoc)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
+            llvm::MDString::get(ctx, "air.arg_type_name"),
+            llvm::MDString::get(ctx, "sampler"),
+            llvm::MDString::get(ctx, "air.arg_name"),
+            llvm::MDString::get(ctx, "smp")});
+        auto *sti = llvm::MDNode::get(ctx, {
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 0)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 8)),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, kMGLBindlessHeapCapacity)),
+            llvm::MDString::get(ctx, "texture2d<float, sample>"),
+            llvm::MDString::get(ctx, "tex"),
+            llvm::MDString::get(ctx, "air.indirect_argument"),
+            texIndirect,
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+                i32, (unsigned)kMGLBindlessHeapCapacity * 8u)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 8)),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, kMGLBindlessHeapCapacity)),
+            llvm::MDString::get(ctx, "sampler"),
+            llvm::MDString::get(ctx, "smp"),
+            llvm::MDString::get(ctx, "air.indirect_argument"),
+            smpIndirect});
+        argNodes.push_back(llvm::MDNode::get(ctx, {
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+                i32, (unsigned)paramTys.size() - 1u)),
+            llvm::MDString::get(ctx, "air.indirect_buffer"),
+            llvm::MDString::get(ctx, "air.buffer_size"),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, heapBytes)),
+            llvm::MDString::get(ctx, "air.location_index"),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+                i32, kMGLBindlessHeapBufferIndex)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
+            llvm::MDString::get(ctx, "air.read"),
+            llvm::MDString::get(ctx, "air.address_space"),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 2)),
+            llvm::MDString::get(ctx, "air.struct_type_info"),
+            sti,
+            llvm::MDString::get(ctx, "air.arg_type_size"),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, heapBytes)),
+            llvm::MDString::get(ctx, "air.arg_type_align_size"),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 8)),
+            llvm::MDString::get(ctx, "air.arg_type_name"),
+            llvm::MDString::get(ctx, "mgl.BindlessHeap"),
+            llvm::MDString::get(ctx, "air.arg_name"),
+            llvm::MDString::get(ctx, "mgl_bindless_heap")}));
     }
     /* Metal expects the argument list ordered by parameter index; the
      * emission order above mixes buffers and value args (e.g. a fragment

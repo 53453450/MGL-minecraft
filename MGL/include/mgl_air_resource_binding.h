@@ -46,6 +46,14 @@ struct ResourceBindingState {
     std::map<std::string, std::vector<llvm::Value *>> texArrayValues;
     std::map<std::string, std::vector<llvm::Value *>> smpArrayValues;
     std::map<std::string, const MGLIRType *> samplerIRTypes;
+    /* ARB_bindless_texture BindlessHeap argument buffer (air.indirect_buffer).
+     * Layout: { texture2d_ptr tex[N]; sampler_ptr smp[N]; } with N =
+     * kMGLBindlessHeapCapacity.  Null when the TU did not enable bindless. */
+    llvm::Value *bindlessHeapPtr = nullptr;
+    llvm::Type *bindlessHeapTy = nullptr; /* struct { tex[N]; smp[N]; } */
+    uint32_t bindlessHeapCapacity = 0;
+    uint32_t bindlessTexLoc0 = 0; /* first air.texture location_index */
+    uint32_t bindlessSmpLoc0 = 0; /* first air.sampler location_index */
 };
 
 } // namespace air

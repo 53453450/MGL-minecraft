@@ -108,8 +108,8 @@ typedef enum {
      * kMGLBufferSlot_TESGlIn, FS-only. */
     kMGLFragCoordParamsBufferIndex = 30,
 
-    /* Integer textureGather wrap/border table (VS and FS).  Indexed by
-     * Metal texture slot; see MGLSamplerWrapSlot.  Slot 23 is the compute
+    /* Texture wrap/border/reduction table (VS and FS).  Indexed by Metal
+     * texture slot; see MGLSamplerWrapSlot.  Slot 23 is the compute
      * ABI runtime-array table, but that kernel does not share this encoder. */
     kMGLSamplerWrapBufferIndex = 23,
 
@@ -119,6 +119,11 @@ typedef enum {
      * PTVS UBO at ubo_base after the GS-output SSBO at slot 0, so the Metal
      * location is 1 (GLSL layout(binding=N) is not the Metal slot). */
     kMGLEmulatedMSPlaneBufferIndex = 1,
+
+    /* ARB_bindless_texture BindlessHeap argument buffer (air.indirect_buffer).
+     * Holds up to kMGLBindlessHeapCapacity texture/sampler pairs; GL handles
+     * index into this table.  Bound when the linked stage enables bindless. */
+    kMGLBindlessHeapBufferIndex = 11,
 
     /* Default sparse texture commit-rectangle table slot.  Link relocates the
      * table when this or any other candidate is occupied by the stage. */
@@ -176,6 +181,10 @@ enum {
     kMGLPostDepthSamplerIndex = 15,
     kMGLPostDepthParamsBufferIndex = 24,
 };
+
+/* Texture/sampler pairs in the BindlessHeap argument buffer.  64 leaves
+ * headroom under air.max_textures (128) while keeping the buffer ≤1 KiB. */
+#define kMGLBindlessHeapCapacity 64u
 
 #define MGL_SAMPLER_WRAP_SLOT_COUNT 16
 typedef struct MGLSamplerWrapSlot {

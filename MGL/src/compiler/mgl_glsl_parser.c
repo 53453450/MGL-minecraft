@@ -4108,6 +4108,22 @@ MGLTranslationUnit *mglGLSLParse(const char *src, size_t len)
                                memcmp(d + i, "disable", 7) == 0) {
                         tu->ext_shader_image_load_formatted = 0;
                     }
+                } else if (i + sizeof("GL_ARB_bindless_texture") - 1 <= n &&
+                           memcmp(d + i, "GL_ARB_bindless_texture",
+                                  sizeof("GL_ARB_bindless_texture") - 1) == 0) {
+                    i += sizeof("GL_ARB_bindless_texture") - 1;
+                    while (i < n &&
+                           (d[i] == ' ' || d[i] == '\t' || d[i] == ':')) {
+                        i++;
+                    }
+                    if ((i + 7 <= n && memcmp(d + i, "require", 7) == 0) ||
+                        (i + 6 <= n && memcmp(d + i, "enable", 6) == 0) ||
+                        (i + 4 <= n && memcmp(d + i, "warn", 4) == 0)) {
+                        tu->ext_bindless_texture = 1;
+                    } else if (i + 7 <= n &&
+                               memcmp(d + i, "disable", 7) == 0) {
+                        tu->ext_bindless_texture = 0;
+                    }
                 } else if (i + 22 <= n &&
                            memcmp(d + i, "GL_KHR_shader_subgroup", 22) == 0) {
                     /* Feature-specific GLSL extensions; bits match
