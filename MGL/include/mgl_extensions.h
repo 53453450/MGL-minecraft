@@ -1,6 +1,6 @@
 #ifndef mgl_extensions_h
 #define mgl_extensions_h
 
-#define MGL_NUM_EXTENSIONS 61
+#define MGL_NUM_EXTENSIONS 62
 
 #endif /* mgl_extensions_h */

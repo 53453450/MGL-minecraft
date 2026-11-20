@@ -436,6 +436,10 @@ typedef struct MGLTranslationUnit {
     uint32_t ext_shader_image_size;
     /* 1 if #extension GL_EXT_shader_integer_mix : enable/require/warn. */
     uint32_t ext_shader_integer_mix;
+    /* 1 if #extension GL_EXT_shader_image_load_formatted : enable/require/warn.
+     * Allows imageLoad without a format layout qualifier (format comes from
+     * the bound texture). */
+    uint32_t ext_shader_image_load_formatted;
     /* 1 if #extension GL_ARB_compute_shader : enable/require/warn. */
     uint32_t ext_compute_shader;
     /* 1 if #extension GL_ARB_arrays_of_arrays : enable/require/warn. */

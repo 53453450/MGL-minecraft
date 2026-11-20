@@ -1177,6 +1177,24 @@ TEST(Metallib, RejectsUnsupportedStage) {
     EXPECT_FALSE(r.err.empty());
 }
 
+TEST(Metallib, ImageLoadFormattedCompilesWithoutLayoutFormat) {
+    /* EXT_shader_image_load_formatted: imageLoad with no format layout.
+     * Two bindings stand in for RGBA32F / RGBA8 — format is a runtime
+     * property of the bound texture, not of the shader type. */
+    static const char *fs =
+        "#version 450 core\n"
+        "#extension GL_EXT_shader_image_load_formatted : require\n"
+        "layout(binding = 0) readonly uniform image2D img32f;\n"
+        "layout(binding = 1) readonly uniform image2D img8;\n"
+        "out vec4 o;\n"
+        "void main() {\n"
+        "    o = imageLoad(img32f, ivec2(0)) + imageLoad(img8, ivec2(1));\n"
+        "}\n";
+    CompileResult r = compile(fs, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    EXPECT_FALSE(r.bytes.empty());
+}
+
 TEST(Metallib, NullArgumentsRejected) {
     EXPECT_NE(0, mglShaderCompileGLSL(nullptr, MGL_STAGE_VERTEX, nullptr,
                                       nullptr, nullptr, 0));

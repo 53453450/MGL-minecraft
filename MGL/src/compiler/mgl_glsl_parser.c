@@ -4054,6 +4054,8 @@ MGLTranslationUnit *mglGLSLParse(const char *src, size_t len)
                 size_t i = 10;
                 static const char kImgSize[] = "GL_ARB_shader_image_size";
                 static const char kIntMix[] = "GL_EXT_shader_integer_mix";
+                static const char kImgLoadFmt[] =
+                    "GL_EXT_shader_image_load_formatted";
                 static const char kCompute[] = "GL_ARB_compute_shader";
                 static const char kArrays[] = "GL_ARB_arrays_of_arrays";
                 static const char kAdvBlend[] = "GL_KHR_blend_equation_advanced";
@@ -4089,6 +4091,22 @@ MGLTranslationUnit *mglGLSLParse(const char *src, size_t len)
                     } else if (i + 7 <= n &&
                                memcmp(d + i, "disable", 7) == 0) {
                         tu->ext_shader_integer_mix = 0;
+                    }
+                } else if (i + sizeof(kImgLoadFmt) - 1 <= n &&
+                           memcmp(d + i, kImgLoadFmt,
+                                  sizeof(kImgLoadFmt) - 1) == 0) {
+                    i += sizeof(kImgLoadFmt) - 1;
+                    while (i < n &&
+                           (d[i] == ' ' || d[i] == '\t' || d[i] == ':')) {
+                        i++;
+                    }
+                    if ((i + 7 <= n && memcmp(d + i, "require", 7) == 0) ||
+                        (i + 6 <= n && memcmp(d + i, "enable", 6) == 0) ||
+                        (i + 4 <= n && memcmp(d + i, "warn", 4) == 0)) {
+                        tu->ext_shader_image_load_formatted = 1;
+                    } else if (i + 7 <= n &&
+                               memcmp(d + i, "disable", 7) == 0) {
+                        tu->ext_shader_image_load_formatted = 0;
                     }
                 } else if (i + sizeof(kCompute) - 1 <= n &&
                            memcmp(d + i, kCompute, sizeof(kCompute) - 1) == 0) {

@@ -1848,6 +1848,7 @@ static const char *const kMglGLSLExtensionMacros[] = {
     "GL_ARB_texture_query_lod",
     "GL_ARB_uniform_buffer_object",
     "GL_EXT_shader_integer_mix",
+    "GL_EXT_shader_image_load_formatted",
     "GL_EXT_texture_shadow_lod",
     "GL_KHR_blend_equation_advanced",
 };

@@ -114,6 +114,10 @@ static const char *kMglExtensions[] = {
     /* Integer/bool mix(a,b,genBType): sema + AIR CreateSelect already present;
      * CTS shader_integer_mix.* gates on this string (desktop always). */
     "GL_EXT_shader_integer_mix",
+    /* imageLoad without a format layout qualifier: format is taken from the
+     * bound texture.  Sema gates the missing-format error on the matching
+     * #extension; AIR already reads untyped images as Metal native loads. */
+    "GL_EXT_shader_image_load_formatted",
     "GL_ARB_texture_view",
     /* GLSL 4.0 subroutines: parse/sema, AIR dispatch chain, the §7.10
      * query family and the UniformSubroutinesuiv paths are implemented;

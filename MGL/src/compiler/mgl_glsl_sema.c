@@ -5354,7 +5354,11 @@ static void check_image_decl(Sema *s, const MGLDecl *d, const MGLIRType *t)
         sema_error(s, d->line,
                    "image cannot be both readonly and writeonly");
     }
-    if (!d->layout_image_format && !wo) {
+    /* ARB_shader_image_load_store / GLSL core: a format layout is required
+     * on any image that can be read.  EXT_shader_image_load_formatted lifts
+     * that for imageLoad — the bound texture supplies the format. */
+    if (!d->layout_image_format && !wo &&
+        !(s->tu && s->tu->ext_shader_image_load_formatted)) {
         sema_error(s, d->line,
                    "image declaration requires a format layout qualifier");
     }

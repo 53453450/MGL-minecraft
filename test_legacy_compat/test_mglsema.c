@@ -634,6 +634,45 @@ static void test_image2d_array_store(void)
     teardown();
 }
 
+static void test_image_load_formatted(void)
+{
+    /* Without the EXT, a readable image still needs a format layout. */
+    analyze_ex("#version 450 core\n"
+               "layout(binding = 0) readonly uniform image2D img;\n"
+               "out vec4 o;\n"
+               "void main() {\n"
+               "    o = imageLoad(img, ivec2(0));\n"
+               "}\n",
+               MGL_STAGE_FRAGMENT, &module, &errors, &error_count);
+    CHECK(error_count >= 1, "unformatted imageLoad rejected without EXT");
+    CHECK(has_error("format layout qualifier"),
+          "missing-format diagnostic without EXT");
+    teardown();
+
+    /* With EXT_shader_image_load_formatted, format comes from the texture. */
+    analyze_ex("#version 450 core\n"
+               "#extension GL_EXT_shader_image_load_formatted : require\n"
+               "layout(binding = 0) readonly uniform image2D img32f;\n"
+               "out vec4 o;\n"
+               "void main() {\n"
+               "    o = imageLoad(img32f, ivec2(0));\n"
+               "}\n",
+               MGL_STAGE_FRAGMENT, &module, &errors, &error_count);
+    CHECK(error_count == 0, "unformatted rgba32f-style imageLoad accepted");
+    teardown();
+
+    analyze_ex("#version 450 core\n"
+               "#extension GL_EXT_shader_image_load_formatted : require\n"
+               "layout(binding = 1) readonly uniform image2D img8;\n"
+               "out vec4 o;\n"
+               "void main() {\n"
+               "    o = imageLoad(img8, ivec2(1, 2));\n"
+               "}\n",
+               MGL_STAGE_FRAGMENT, &module, &errors, &error_count);
+    CHECK(error_count == 0, "unformatted rgba8-style imageLoad accepted");
+    teardown();
+}
+
 static void test_constructors(void)
 {
     analyze("#version 450 core\n"
@@ -1456,6 +1495,7 @@ int main(void)
     test_texel_fetch_overloads();
     test_sparse_clamp_overloads();
     test_image2d_array_store();
+    test_image_load_formatted();
     test_constructors();
     test_invalid_vs_inputs();
     test_reserved_idents();
