@@ -118,6 +118,17 @@ static const char *kMglExtensions[] = {
      * bound texture.  Sema gates the missing-format error on the matching
      * #extension; AIR already reads untyped images as Metal native loads. */
     "GL_EXT_shader_image_load_formatted",
+    /* KHR_shader_subgroup: AGX simdgroup width 32.  Feature strings are also
+     * listed so GLSL #extension macros stay in sync with GL_EXTENSIONS
+     * (architecture gate).  CLUSTERED is omitted — no AIR clustered reduce. */
+    "GL_KHR_shader_subgroup",
+    "GL_KHR_shader_subgroup_basic",
+    "GL_KHR_shader_subgroup_vote",
+    "GL_KHR_shader_subgroup_arithmetic",
+    "GL_KHR_shader_subgroup_ballot",
+    "GL_KHR_shader_subgroup_shuffle",
+    "GL_KHR_shader_subgroup_shuffle_relative",
+    "GL_KHR_shader_subgroup_quad",
     "GL_ARB_texture_view",
     /* GLSL 4.0 subroutines: parse/sema, AIR dispatch chain, the §7.10
      * query family and the UniformSubroutinesuiv paths are implemented;
@@ -929,6 +940,30 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
                 case kFloat: RET_FLOAT(MGL_NUM_EXTENSIONS);
                 case kDouble: RET_DOUBLE(MGL_NUM_EXTENSIONS);
             }
+            break;
+        case GL_SUBGROUP_SIZE_KHR:
+            /* AGX simdgroup width; matches gl_SubgroupSize / gl_SubGroupSizeARB. */
+            RET_TYPE_VAR_DERIVED(32u);
+            break;
+        case GL_SUBGROUP_SUPPORTED_STAGES_KHR:
+            RET_TYPE_VAR_DERIVED(
+                (GLuint)(GL_VERTEX_SHADER_BIT | GL_FRAGMENT_SHADER_BIT |
+                         GL_GEOMETRY_SHADER_BIT | GL_TESS_CONTROL_SHADER_BIT |
+                         GL_TESS_EVALUATION_SHADER_BIT | GL_COMPUTE_SHADER_BIT));
+            break;
+        case GL_SUBGROUP_SUPPORTED_FEATURES_KHR:
+            /* No CLUSTERED — Metal has no clustered simd reduce. */
+            RET_TYPE_VAR_DERIVED(
+                (GLuint)(GL_SUBGROUP_FEATURE_BASIC_BIT_KHR |
+                         GL_SUBGROUP_FEATURE_VOTE_BIT_KHR |
+                         GL_SUBGROUP_FEATURE_ARITHMETIC_BIT_KHR |
+                         GL_SUBGROUP_FEATURE_BALLOT_BIT_KHR |
+                         GL_SUBGROUP_FEATURE_SHUFFLE_BIT_KHR |
+                         GL_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT_KHR |
+                         GL_SUBGROUP_FEATURE_QUAD_BIT_KHR));
+            break;
+        case GL_SUBGROUP_QUAD_ALL_STAGES_KHR:
+            RET_TYPE_VAR_DERIVED(1u);
             break;
         case GL_NUM_SHADING_LANGUAGE_VERSIONS:
             /* Desktop-only queries; ES rejects them below. */

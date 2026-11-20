@@ -1851,6 +1851,13 @@ static const char *const kMglGLSLExtensionMacros[] = {
     "GL_EXT_shader_image_load_formatted",
     "GL_EXT_texture_shadow_lod",
     "GL_KHR_blend_equation_advanced",
+    "GL_KHR_shader_subgroup_basic",
+    "GL_KHR_shader_subgroup_vote",
+    "GL_KHR_shader_subgroup_arithmetic",
+    "GL_KHR_shader_subgroup_ballot",
+    "GL_KHR_shader_subgroup_shuffle",
+    "GL_KHR_shader_subgroup_shuffle_relative",
+    "GL_KHR_shader_subgroup_quad",
 };
 
 char *mglGLSLPreprocess(const char *src, size_t len, char *err, size_t err_cap)

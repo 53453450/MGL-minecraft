@@ -689,6 +689,53 @@ TEST(Metallib, ShaderBallotVertexCompiles) {
     EXPECT_EQ(0, memcmp(r.bytes.data(), "MTLB", 4));
 }
 
+TEST(Metallib, ShaderSubgroupKHRFragmentCompiles) {
+    /* Cover basic/vote/arithmetic/ballot/shuffle/quad without CLUSTERED. */
+    static const char *src =
+        "#version 450 core\n"
+        "#extension GL_KHR_shader_subgroup_basic : require\n"
+        "#extension GL_KHR_shader_subgroup_vote : require\n"
+        "#extension GL_KHR_shader_subgroup_arithmetic : require\n"
+        "#extension GL_KHR_shader_subgroup_ballot : require\n"
+        "#extension GL_KHR_shader_subgroup_shuffle : require\n"
+        "#extension GL_KHR_shader_subgroup_shuffle_relative : require\n"
+        "#extension GL_KHR_shader_subgroup_quad : require\n"
+        "out vec4 color;\n"
+        "void main() {\n"
+        "  float x = float(gl_SubgroupInvocationID);\n"
+        "  uvec4 ball = subgroupBallot(subgroupElect());\n"
+        "  bool ok = subgroupAny(true) && subgroupAll(true) &&\n"
+        "            subgroupAllEqual(x) &&\n"
+        "            subgroupInverseBallot(ball) &&\n"
+        "            subgroupBallotBitExtract(ball, 0u);\n"
+        "  uint bc = subgroupBallotBitCount(ball) +\n"
+        "            subgroupBallotInclusiveBitCount(ball) +\n"
+        "            subgroupBallotExclusiveBitCount(ball) +\n"
+        "            subgroupBallotFindLSB(ball) +\n"
+        "            subgroupBallotFindMSB(ball);\n"
+        "  float y = subgroupAdd(x) + subgroupMul(x) +\n"
+        "            subgroupMin(x) + subgroupMax(x) +\n"
+        "            subgroupInclusiveAdd(x) + subgroupExclusiveAdd(x) +\n"
+        "            subgroupBroadcast(x, 0u) + subgroupBroadcastFirst(x) +\n"
+        "            subgroupShuffle(x, 0u) + subgroupShuffleXor(x, 1u) +\n"
+        "            subgroupShuffleUp(x, 1u) + subgroupShuffleDown(x, 1u) +\n"
+        "            subgroupQuadBroadcast(x, 0u) +\n"
+        "            subgroupQuadSwapHorizontal(x) +\n"
+        "            subgroupQuadSwapVertical(x) +\n"
+        "            subgroupQuadSwapDiagonal(x);\n"
+        "  int zi = subgroupAnd(int(x)) | subgroupOr(int(x)) |\n"
+        "           subgroupXor(int(x));\n"
+        "  color = vec4(y + float(bc) + float(zi) +\n"
+        "               float(gl_SubgroupSize) + float(gl_SubgroupID) +\n"
+        "               float(gl_NumSubgroups) +\n"
+        "               float(gl_SubgroupEqMask.x) + (ok ? 1.0 : 0.0));\n"
+        "}\n";
+    CompileResult r = compile(src, MGL_STAGE_FRAGMENT);
+    EXPECT_EQ(0, r.rc) << r.err;
+    ASSERT_FALSE(r.bytes.empty());
+    EXPECT_EQ(0, memcmp(r.bytes.data(), "MTLB", 4));
+}
+
 TEST(Metallib, SparseClampFragmentUsesDistinctHiddenArguments) {
     static const char *src =
         "#version 450 core\n"

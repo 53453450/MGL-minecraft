@@ -2163,7 +2163,7 @@ static const BiFn kBuiltins[] = {
     { "imageSamples", 1, { BI_ARG_IMAGE }, BI_RET_INT },
     { "imageSamples", 1, { BI_ARG_IMAGE_INT }, BI_RET_INT },
     { "imageSamples", 1, { BI_ARG_IMAGE_UINT }, BI_RET_INT },
-    { "textureSize", 2, { BI_ARG_S3D,   BI_ARG_FLOAT }, BI_RET_IVEC2 },
+    { "textureSize", 2, { BI_ARG_S3D,   BI_ARG_FLOAT }, BI_RET_IVEC3 },
     { "textureSize", 2, { BI_ARG_SCUBE, BI_ARG_FLOAT }, BI_RET_IVEC2 },
     { "normalize", 1, { BI_ARG_GENF }, BI_RET_GENF },
     { "length",    1, { BI_ARG_GENF }, BI_RET_FLOAT },
@@ -2994,6 +2994,90 @@ static MGLIRType *builtin_call_type(const char *name,
             return NULL;
         return ir_type_clone(value);
     }
+    /* GL_KHR_shader_subgroup_* — signatures only; feature gating is done at
+     * the call site via tu->ext_shader_subgroup (parser #extension bits). */
+    if (name && strncmp(name, "subgroup", 8) == 0) {
+        *known = 1;
+        const MGLIRType *a0 = argc > 0 ? arg_types[0] : NULL;
+        const MGLIRType *a1 = argc > 1 ? arg_types[1] : NULL;
+        int a0_uvec4 = a0 && a0->kind == MGLIR_TYPE_VECTOR && a0->cols == 4 &&
+                       a0->scalar == MGLIR_SCALAR_UINT;
+        int a0_bool = a0 && a0->kind == MGLIR_TYPE_SCALAR &&
+                      a0->scalar == MGLIR_SCALAR_BOOL;
+        int a0_gen =
+            a0 &&
+            (a0->kind == MGLIR_TYPE_SCALAR || a0->kind == MGLIR_TYPE_VECTOR) &&
+            (a0->scalar == MGLIR_SCALAR_FLOAT || a0->scalar == MGLIR_SCALAR_INT ||
+             a0->scalar == MGLIR_SCALAR_UINT || a0->scalar == MGLIR_SCALAR_BOOL);
+        int a1_uint = a1 && a1->kind == MGLIR_TYPE_SCALAR &&
+                      a1->scalar == MGLIR_SCALAR_UINT;
+        if (strcmp(name, "subgroupBarrier") == 0 ||
+            strcmp(name, "subgroupMemoryBarrier") == 0 ||
+            strcmp(name, "subgroupMemoryBarrierBuffer") == 0 ||
+            strcmp(name, "subgroupMemoryBarrierShared") == 0 ||
+            strcmp(name, "subgroupMemoryBarrierImage") == 0)
+            return argc == 0 ? mglIRTypeScalar(MGLIR_SCALAR_VOID) : NULL;
+        if (strcmp(name, "subgroupElect") == 0)
+            return argc == 0 ? mglIRTypeScalar(MGLIR_SCALAR_BOOL) : NULL;
+        if (strcmp(name, "subgroupAll") == 0 ||
+            strcmp(name, "subgroupAny") == 0)
+            return (argc == 1 && a0_bool) ? mglIRTypeScalar(MGLIR_SCALAR_BOOL)
+                                         : NULL;
+        if (strcmp(name, "subgroupAllEqual") == 0)
+            return (argc == 1 && a0_gen) ? mglIRTypeScalar(MGLIR_SCALAR_BOOL)
+                                        : NULL;
+        if (strcmp(name, "subgroupBallot") == 0)
+            return (argc == 1 && a0_bool)
+                       ? mglIRTypeVector(MGLIR_SCALAR_UINT, 4)
+                       : NULL;
+        if (strcmp(name, "subgroupInverseBallot") == 0)
+            return (argc == 1 && a0_uvec4) ? mglIRTypeScalar(MGLIR_SCALAR_BOOL)
+                                          : NULL;
+        if (strcmp(name, "subgroupBallotBitExtract") == 0)
+            return (argc == 2 && a0_uvec4 && a1_uint)
+                       ? mglIRTypeScalar(MGLIR_SCALAR_BOOL)
+                       : NULL;
+        if (strcmp(name, "subgroupBallotBitCount") == 0 ||
+            strcmp(name, "subgroupBallotInclusiveBitCount") == 0 ||
+            strcmp(name, "subgroupBallotExclusiveBitCount") == 0 ||
+            strcmp(name, "subgroupBallotFindLSB") == 0 ||
+            strcmp(name, "subgroupBallotFindMSB") == 0)
+            return (argc == 1 && a0_uvec4) ? mglIRTypeScalar(MGLIR_SCALAR_UINT)
+                                          : NULL;
+        if (strcmp(name, "subgroupBroadcast") == 0 ||
+            strcmp(name, "subgroupShuffle") == 0 ||
+            strcmp(name, "subgroupShuffleXor") == 0 ||
+            strcmp(name, "subgroupShuffleUp") == 0 ||
+            strcmp(name, "subgroupShuffleDown") == 0 ||
+            strcmp(name, "subgroupQuadBroadcast") == 0)
+            return (argc == 2 && a0_gen && a1_uint) ? ir_type_clone(a0) : NULL;
+        if (strcmp(name, "subgroupAnd") == 0 ||
+            strcmp(name, "subgroupOr") == 0 ||
+            strcmp(name, "subgroupXor") == 0) {
+            int a0_logic =
+                a0 &&
+                (a0->kind == MGLIR_TYPE_SCALAR ||
+                 a0->kind == MGLIR_TYPE_VECTOR) &&
+                (a0->scalar == MGLIR_SCALAR_INT ||
+                 a0->scalar == MGLIR_SCALAR_UINT ||
+                 a0->scalar == MGLIR_SCALAR_BOOL);
+            return (argc == 1 && a0_logic) ? ir_type_clone(a0) : NULL;
+        }
+        if (strcmp(name, "subgroupBroadcastFirst") == 0 ||
+            strcmp(name, "subgroupQuadSwapHorizontal") == 0 ||
+            strcmp(name, "subgroupQuadSwapVertical") == 0 ||
+            strcmp(name, "subgroupQuadSwapDiagonal") == 0 ||
+            strcmp(name, "subgroupAdd") == 0 ||
+            strcmp(name, "subgroupMul") == 0 ||
+            strcmp(name, "subgroupMin") == 0 ||
+            strcmp(name, "subgroupMax") == 0 ||
+            strcmp(name, "subgroupInclusiveAdd") == 0 ||
+            strcmp(name, "subgroupInclusiveMul") == 0 ||
+            strcmp(name, "subgroupExclusiveAdd") == 0 ||
+            strcmp(name, "subgroupExclusiveMul") == 0)
+            return (argc == 1 && a0_gen) ? ir_type_clone(a0) : NULL;
+        return NULL;
+    }
     if (name) {
         MGLIRType *st = sparse_clamp_call_type(name, arg_types, argc, stage,
                                                known);
@@ -3820,12 +3904,25 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                 strcmp(e->u.var_ref.name, "gl_SubGroupInvocationARB") == 0) {
                 return scratch_type(s, mglIRTypeScalar(MGLIR_SCALAR_UINT));
             }
+            if (strcmp(e->u.var_ref.name, "gl_SubgroupSize") == 0 ||
+                strcmp(e->u.var_ref.name, "gl_SubgroupInvocationID") == 0 ||
+                strcmp(e->u.var_ref.name, "gl_SubgroupID") == 0 ||
+                strcmp(e->u.var_ref.name, "gl_NumSubgroups") == 0) {
+                return scratch_type(s, mglIRTypeScalar(MGLIR_SCALAR_UINT));
+            }
             if (strcmp(e->u.var_ref.name, "gl_SubGroupEqMaskARB") == 0 ||
                 strcmp(e->u.var_ref.name, "gl_SubGroupGeMaskARB") == 0 ||
                 strcmp(e->u.var_ref.name, "gl_SubGroupGtMaskARB") == 0 ||
                 strcmp(e->u.var_ref.name, "gl_SubGroupLeMaskARB") == 0 ||
                 strcmp(e->u.var_ref.name, "gl_SubGroupLtMaskARB") == 0) {
                 return scratch_type(s, mglIRTypeScalar(MGLIR_SCALAR_UINT64));
+            }
+            if (strcmp(e->u.var_ref.name, "gl_SubgroupEqMask") == 0 ||
+                strcmp(e->u.var_ref.name, "gl_SubgroupGeMask") == 0 ||
+                strcmp(e->u.var_ref.name, "gl_SubgroupGtMask") == 0 ||
+                strcmp(e->u.var_ref.name, "gl_SubgroupLeMask") == 0 ||
+                strcmp(e->u.var_ref.name, "gl_SubgroupLtMask") == 0) {
+                return scratch_type(s, mglIRTypeVector(MGLIR_SCALAR_UINT, 4));
             }
             if (strcmp(e->u.var_ref.name, "gl_GlobalInvocationID") == 0 ||
                 strcmp(e->u.var_ref.name, "gl_LocalInvocationID") == 0 ||

@@ -4108,6 +4108,52 @@ MGLTranslationUnit *mglGLSLParse(const char *src, size_t len)
                                memcmp(d + i, "disable", 7) == 0) {
                         tu->ext_shader_image_load_formatted = 0;
                     }
+                } else if (i + 22 <= n &&
+                           memcmp(d + i, "GL_KHR_shader_subgroup", 22) == 0) {
+                    /* Feature-specific GLSL extensions; bits match
+                     * GL_SUBGROUP_FEATURE_*_BIT_KHR. */
+                    static const struct {
+                        const char *suffix;
+                        uint32_t bit;
+                    } kSub[] = {
+                        { "_basic", 0x1u },
+                        { "_vote", 0x2u },
+                        { "_arithmetic", 0x4u },
+                        { "_ballot", 0x8u },
+                        { "_shuffle_relative", 0x20u },
+                        { "_shuffle", 0x10u },
+                        { "_quad", 0x80u },
+                    };
+                    size_t base = i + 22;
+                    uint32_t bit = 0;
+                    size_t matched = 0;
+                    for (size_t s = 0; s < sizeof(kSub) / sizeof(kSub[0]);
+                         s++) {
+                        size_t sl = strlen(kSub[s].suffix);
+                        if (base + sl <= n &&
+                            memcmp(d + base, kSub[s].suffix, sl) == 0 &&
+                            (base + sl == n || d[base + sl] == ' ' ||
+                             d[base + sl] == '\t' || d[base + sl] == ':')) {
+                            bit = kSub[s].bit;
+                            matched = sl;
+                            break;
+                        }
+                    }
+                    if (bit) {
+                        i = base + matched;
+                        while (i < n &&
+                               (d[i] == ' ' || d[i] == '\t' || d[i] == ':')) {
+                            i++;
+                        }
+                        if ((i + 7 <= n && memcmp(d + i, "require", 7) == 0) ||
+                            (i + 6 <= n && memcmp(d + i, "enable", 6) == 0) ||
+                            (i + 4 <= n && memcmp(d + i, "warn", 4) == 0)) {
+                            tu->ext_shader_subgroup |= bit;
+                        } else if (i + 7 <= n &&
+                                   memcmp(d + i, "disable", 7) == 0) {
+                            tu->ext_shader_subgroup &= ~bit;
+                        }
+                    }
                 } else if (i + sizeof(kCompute) - 1 <= n &&
                            memcmp(d + i, kCompute, sizeof(kCompute) - 1) == 0) {
                     i += sizeof(kCompute) - 1;

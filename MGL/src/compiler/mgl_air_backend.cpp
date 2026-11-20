@@ -5901,20 +5901,355 @@ static llvm::Value *subgroupMask(Codegen &cg, const char *name) {
     llvm::Value *lane = subgroupLane(cg);
     llvm::Value *lane64 = cg.b->CreateZExt(lane, cg.b->getInt64Ty());
     llvm::Value *one = cg.b->getInt64(1);
-    if (strcmp(name, "gl_SubGroupEqMaskARB") == 0)
+    if (strcmp(name, "gl_SubGroupEqMaskARB") == 0 ||
+        strcmp(name, "gl_SubgroupEqMask") == 0)
         return cg.b->CreateShl(one, lane64);
-    if (strcmp(name, "gl_SubGroupLtMaskARB") == 0)
+    if (strcmp(name, "gl_SubGroupLtMaskARB") == 0 ||
+        strcmp(name, "gl_SubgroupLtMask") == 0)
         return cg.b->CreateSub(cg.b->CreateShl(one, lane64), one);
-    if (strcmp(name, "gl_SubGroupLeMaskARB") == 0) {
+    if (strcmp(name, "gl_SubGroupLeMaskARB") == 0 ||
+        strcmp(name, "gl_SubgroupLeMask") == 0) {
         llvm::Value *next = cg.b->CreateAdd(lane64, one);
         return cg.b->CreateSub(cg.b->CreateShl(one, next), one);
     }
     llvm::Value *valid = cg.b->getInt64(UINT64_C(0xffffffff));
-    if (strcmp(name, "gl_SubGroupGeMaskARB") == 0)
+    if (strcmp(name, "gl_SubGroupGeMaskARB") == 0 ||
+        strcmp(name, "gl_SubgroupGeMask") == 0)
         return cg.b->CreateAnd(cg.b->CreateShl(valid, lane64), valid);
-    if (strcmp(name, "gl_SubGroupGtMaskARB") == 0)
+    if (strcmp(name, "gl_SubGroupGtMaskARB") == 0 ||
+        strcmp(name, "gl_SubgroupGtMask") == 0)
         return cg.b->CreateAnd(
             cg.b->CreateShl(valid, cg.b->CreateAdd(lane64, one)), valid);
+    return nullptr;
+}
+
+/* Pack a u64 ballot/mask into KHR's uvec4 (AGX size 32 → only .x is live). */
+static llvm::Value *uvec4FromU64(Codegen &cg, llvm::Value *bits64) {
+    auto *vt = llvm::FixedVectorType::get(cg.b->getInt32Ty(), 4);
+    llvm::Value *lo = cg.b->CreateTrunc(bits64, cg.b->getInt32Ty());
+    llvm::Value *hi = cg.b->CreateTrunc(
+        cg.b->CreateLShr(bits64, cg.b->getInt64(32)), cg.b->getInt32Ty());
+    llvm::Value *r = llvm::UndefValue::get(vt);
+    r = cg.b->CreateInsertElement(r, lo, (uint64_t)0);
+    r = cg.b->CreateInsertElement(r, hi, (uint64_t)1);
+    r = cg.b->CreateInsertElement(r, cg.b->getInt32(0), (uint64_t)2);
+    r = cg.b->CreateInsertElement(r, cg.b->getInt32(0), (uint64_t)3);
+    return r;
+}
+
+static llvm::Value *u64FromUvec4(Codegen &cg, llvm::Value *uv4) {
+    llvm::Value *lo = cg.b->CreateZExt(
+        cg.b->CreateExtractElement(uv4, (uint64_t)0), cg.b->getInt64Ty());
+    llvm::Value *hi = cg.b->CreateZExt(
+        cg.b->CreateExtractElement(uv4, (uint64_t)1), cg.b->getInt64Ty());
+    return cg.b->CreateOr(lo, cg.b->CreateShl(hi, cg.b->getInt64(32)));
+}
+
+static llvm::Value *emitSimdUnaryOnScalars(
+    Codegen &cg, const char *airBase, llvm::Value *value, bool signedInt) {
+    auto one = [&](llvm::Value *c) -> llvm::Value * {
+        const char *suf = nullptr;
+        if (c->getType()->isFloatTy())
+            suf = ".f32";
+        else if (c->getType()->isIntegerTy(32))
+            suf = signedInt ? ".s.i32" : ".u.i32";
+        else if (c->getType()->isIntegerTy(1)) {
+            /* Logical reduce: zext to i32 then and/or. */
+            c = cg.b->CreateZExt(c, cg.b->getInt32Ty());
+            std::string nm = std::string(airBase) + ".u.i32";
+            llvm::Value *r =
+                callAirSIMDFn(cg, nm.c_str(), cg.b->getInt32Ty(), {c});
+            return cg.b->CreateICmpNE(r, cg.b->getInt32(0));
+        }
+        if (!suf) {
+            cg.err = 1;
+            cg.errmsg = std::string("codegen: unsupported simd operand type for ") +
+                        airBase;
+            return nullptr;
+        }
+        std::string nm = std::string(airBase) + suf;
+        return callAirSIMDFn(cg, nm.c_str(), c->getType(), {c});
+    };
+    if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(value->getType())) {
+        llvm::Value *r = llvm::UndefValue::get(value->getType());
+        for (unsigned i = 0; i < vt->getNumElements(); ++i) {
+            llvm::Value *c = one(cg.b->CreateExtractElement(value, i));
+            if (!c) return nullptr;
+            r = cg.b->CreateInsertElement(r, c, i);
+        }
+        return r;
+    }
+    return one(value);
+}
+
+static llvm::Value *emitSimdShuffleOnScalars(
+    Codegen &cg, const char *airBase, llvm::Value *value, llvm::Value *lane16) {
+    auto one = [&](llvm::Value *c) -> llvm::Value * {
+        const char *suf = nullptr;
+        if (c->getType()->isFloatTy()) suf = ".f32";
+        else if (c->getType()->isIntegerTy(32)) suf = ".u.i32";
+        else if (c->getType()->isIntegerTy(1)) {
+            c = cg.b->CreateZExt(c, cg.b->getInt32Ty());
+            std::string name = std::string(airBase) + ".u.i32";
+            llvm::Value *r = callAirSIMDFn(
+                cg, name.c_str(), cg.b->getInt32Ty(), {c, lane16});
+            return cg.b->CreateICmpNE(r, cg.b->getInt32(0));
+        } else {
+            cg.err = 1;
+            cg.errmsg = std::string("codegen: unsupported shuffle type for ") +
+                        airBase;
+            return nullptr;
+        }
+        std::string name = std::string(airBase) + suf;
+        c = cg.b->CreateFreeze(c);
+        return callAirSIMDFn(cg, name.c_str(), c->getType(), {c, lane16});
+    };
+    if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(value->getType())) {
+        llvm::Value *r = llvm::UndefValue::get(value->getType());
+        for (unsigned i = 0; i < vt->getNumElements(); ++i) {
+            llvm::Value *c = one(cg.b->CreateExtractElement(value, i));
+            if (!c) return nullptr;
+            r = cg.b->CreateInsertElement(r, c, i);
+        }
+        return r;
+    }
+    return one(value);
+}
+
+/* GL_KHR_shader_subgroup_* → AIR simd/quad.  Returns nullptr if name is not
+ * a KHR subgroup op (caller continues).  Sets cg.err on real failures. */
+static llvm::Value *emitSubgroupKHR(Codegen &cg, const MGLExpr *e,
+                                    const char *name, const MGLIRModule *mod,
+                                    const std::map<std::string, MType> &locals) {
+    if (!name || strncmp(name, "subgroup", 8) != 0) return nullptr;
+
+    auto arg = [&](uint32_t i) -> llvm::Value * {
+        return emitExpr(cg, e->u.call.args[i], mod, locals);
+    };
+
+        if (strcmp(name, "subgroupBarrier") == 0 ||
+        strcmp(name, "subgroupMemoryBarrier") == 0 ||
+        strcmp(name, "subgroupMemoryBarrierBuffer") == 0 ||
+        strcmp(name, "subgroupMemoryBarrierShared") == 0 ||
+        strcmp(name, "subgroupMemoryBarrierImage") == 0) {
+            /* Same policy as memoryBarrier*: wg.barrier is illegal in VS/FS. */
+            unsigned flags = 1u | 2u | 4u;
+            if (strcmp(name, "subgroupMemoryBarrierShared") == 0)
+                flags = 2u;
+            else if (strcmp(name, "subgroupMemoryBarrierBuffer") == 0)
+                flags = 1u;
+            else if (strcmp(name, "subgroupMemoryBarrierImage") == 0)
+                flags = 4u;
+            else if (strcmp(name, "subgroupBarrier") == 0)
+                flags = 1u | 2u; /* exec + mem; no image flag required */
+            cg.imageStoreFwd.clear();
+            if (cg.isCompute || cg.isTessControl || cg.isGeometry ||
+                cg.isTESCompute) {
+                llvm::Type *voidTy = llvm::Type::getVoidTy(*cg.ctx);
+                llvm::Type *i32 = cg.b->getInt32Ty();
+                callAirFn(cg, "air.wg.barrier", voidTy,
+                          {llvm::ConstantInt::get(i32, flags),
+                           llvm::ConstantInt::get(i32, 1)});
+            }
+            return cg.b->getInt32(0);
+    }
+    if (strcmp(name, "subgroupElect") == 0)
+        return callAirSIMDFn(cg, "air.simd_is_first", cg.b->getInt1Ty(), {});
+    if (strcmp(name, "subgroupAny") == 0 || strcmp(name, "subgroupAll") == 0) {
+        llvm::Value *v = arg(0);
+        if (!v) return nullptr;
+        if (!v->getType()->isIntegerTy(1))
+            v = cg.b->CreateICmpNE(v, llvm::Constant::getNullValue(v->getType()));
+        return callAirSIMDFn(cg,
+                             strcmp(name, "subgroupAny") == 0 ? "air.simd_any"
+                                                              : "air.simd_all",
+                             cg.b->getInt1Ty(), {v});
+    }
+    if (strcmp(name, "subgroupAllEqual") == 0) {
+        llvm::Value *v = arg(0);
+        if (!v) return nullptr;
+        /* allEqual(v) ⇔ all(v == broadcastFirst(v)). */
+        llvm::Value *first = emitSimdUnaryOnScalars(
+            cg, "air.simd_broadcast_first", v, /*signed*/ false);
+        if (!first) return nullptr;
+        llvm::Value *eq;
+        if (v->getType()->isFPOrFPVectorTy())
+            eq = cg.b->CreateFCmpOEQ(v, first);
+        else
+            eq = cg.b->CreateICmpEQ(v, first);
+        if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(eq->getType())) {
+            llvm::Value *all = cg.b->CreateExtractElement(eq, (uint64_t)0);
+            for (unsigned i = 1; i < vt->getNumElements(); ++i)
+                all = cg.b->CreateAnd(
+                    all, cg.b->CreateExtractElement(eq, i));
+            eq = all;
+        }
+        return callAirSIMDFn(cg, "air.simd_all", cg.b->getInt1Ty(), {eq});
+    }
+    if (strcmp(name, "subgroupBallot") == 0) {
+        llvm::Value *p = arg(0);
+        if (!p) return nullptr;
+        if (!p->getType()->isIntegerTy(1))
+            p = cg.b->CreateICmpNE(p, llvm::Constant::getNullValue(p->getType()));
+        llvm::Value *bits = callAirSIMDFn(cg, "air.simd_ballot.i64",
+                                          cg.b->getInt64Ty(), {p});
+        return uvec4FromU64(cg, bits);
+    }
+    if (strcmp(name, "subgroupInverseBallot") == 0 ||
+        strcmp(name, "subgroupBallotBitExtract") == 0) {
+        llvm::Value *mask = arg(0);
+        if (!mask) return nullptr;
+        llvm::Value *bits = u64FromUvec4(cg, mask);
+        llvm::Value *idx =
+            strcmp(name, "subgroupInverseBallot") == 0
+                ? subgroupLane(cg)
+                : arg(1);
+        if (!idx) return nullptr;
+        idx = cg.b->CreateZExtOrTrunc(idx, cg.b->getInt64Ty());
+        llvm::Value *bit = cg.b->CreateAnd(
+            cg.b->CreateLShr(bits, idx), cg.b->getInt64(1));
+        return cg.b->CreateICmpNE(bit, cg.b->getInt64(0));
+    }
+    if (strcmp(name, "subgroupBallotBitCount") == 0 ||
+        strcmp(name, "subgroupBallotInclusiveBitCount") == 0 ||
+        strcmp(name, "subgroupBallotExclusiveBitCount") == 0 ||
+        strcmp(name, "subgroupBallotFindLSB") == 0 ||
+        strcmp(name, "subgroupBallotFindMSB") == 0) {
+        llvm::Value *mask = arg(0);
+        if (!mask) return nullptr;
+        llvm::Value *bits = u64FromUvec4(cg, mask);
+        if (strcmp(name, "subgroupBallotBitCount") == 0) {
+            llvm::Value *pop = cg.b->CreateUnaryIntrinsic(
+                llvm::Intrinsic::ctpop, bits);
+            return cg.b->CreateTrunc(pop, cg.b->getInt32Ty());
+        }
+        if (strcmp(name, "subgroupBallotFindLSB") == 0) {
+            /* cttz; if bits==0 result is undef — return 0xFFFFFFFF per GLSL. */
+            llvm::Value *z = cg.b->CreateICmpEQ(bits, cg.b->getInt64(0));
+            llvm::Value *tz = cg.b->CreateBinaryIntrinsic(
+                llvm::Intrinsic::cttz, bits, cg.b->getInt1(true));
+            return cg.b->CreateSelect(
+                z, cg.b->getInt32(0xffffffffu),
+                cg.b->CreateTrunc(tz, cg.b->getInt32Ty()));
+        }
+        if (strcmp(name, "subgroupBallotFindMSB") == 0) {
+            llvm::Value *z = cg.b->CreateICmpEQ(bits, cg.b->getInt64(0));
+            llvm::Value *lz = cg.b->CreateBinaryIntrinsic(
+                llvm::Intrinsic::ctlz, bits, cg.b->getInt1(true));
+            llvm::Value *msb =
+                cg.b->CreateSub(cg.b->getInt64(63), lz);
+            return cg.b->CreateSelect(
+                z, cg.b->getInt32(0xffffffffu),
+                cg.b->CreateTrunc(msb, cg.b->getInt32Ty()));
+        }
+        /* Inclusive/exclusive bit count relative to this lane. */
+        llvm::Value *lane = subgroupLane(cg);
+        llvm::Value *lane64 = cg.b->CreateZExt(lane, cg.b->getInt64Ty());
+        llvm::Value *one = cg.b->getInt64(1);
+        llvm::Value *below = cg.b->CreateSub(cg.b->CreateShl(one, lane64), one);
+        llvm::Value *upto = cg.b->CreateSub(
+            cg.b->CreateShl(one, cg.b->CreateAdd(lane64, one)), one);
+        llvm::Value *sel =
+            strcmp(name, "subgroupBallotInclusiveBitCount") == 0 ? upto : below;
+        llvm::Value *masked = cg.b->CreateAnd(bits, sel);
+        llvm::Value *pop = cg.b->CreateUnaryIntrinsic(
+            llvm::Intrinsic::ctpop, masked);
+        return cg.b->CreateTrunc(pop, cg.b->getInt32Ty());
+    }
+    if (strcmp(name, "subgroupBroadcastFirst") == 0) {
+        llvm::Value *v = arg(0);
+        return v ? emitSimdUnaryOnScalars(cg, "air.simd_broadcast_first", v,
+                                          false)
+                 : nullptr;
+    }
+    if (strcmp(name, "subgroupBroadcast") == 0 ||
+        strcmp(name, "subgroupShuffle") == 0) {
+        llvm::Value *v = arg(0);
+        llvm::Value *id = arg(1);
+        if (!v || !id) return nullptr;
+        llvm::Value *lane16 =
+            cg.b->CreateZExtOrTrunc(id, cg.b->getInt16Ty());
+        return emitSimdShuffleOnScalars(cg, "air.simd_shuffle", v, lane16);
+    }
+    if (strcmp(name, "subgroupShuffleXor") == 0 ||
+        strcmp(name, "subgroupShuffleUp") == 0 ||
+        strcmp(name, "subgroupShuffleDown") == 0) {
+        llvm::Value *v = arg(0);
+        llvm::Value *delta = arg(1);
+        if (!v || !delta) return nullptr;
+        llvm::Value *d16 =
+            cg.b->CreateZExtOrTrunc(delta, cg.b->getInt16Ty());
+        const char *base =
+            strcmp(name, "subgroupShuffleXor") == 0   ? "air.simd_shuffle_xor"
+            : strcmp(name, "subgroupShuffleUp") == 0  ? "air.simd_shuffle_up"
+                                                      : "air.simd_shuffle_down";
+        return emitSimdShuffleOnScalars(cg, base, v, d16);
+    }
+    if (strcmp(name, "subgroupAdd") == 0 ||
+        strcmp(name, "subgroupMul") == 0 ||
+        strcmp(name, "subgroupMin") == 0 ||
+        strcmp(name, "subgroupMax") == 0 ||
+        strcmp(name, "subgroupAnd") == 0 ||
+        strcmp(name, "subgroupOr") == 0 ||
+        strcmp(name, "subgroupXor") == 0 ||
+        strcmp(name, "subgroupInclusiveAdd") == 0 ||
+        strcmp(name, "subgroupInclusiveMul") == 0 ||
+        strcmp(name, "subgroupExclusiveAdd") == 0 ||
+        strcmp(name, "subgroupExclusiveMul") == 0) {
+        llvm::Value *v = arg(0);
+        if (!v) return nullptr;
+        MType at = exprType(cg, e->u.call.args[0], mod, locals);
+        const bool isAndOrXor =
+            strcmp(name, "subgroupAnd") == 0 ||
+            strcmp(name, "subgroupOr") == 0 ||
+            strcmp(name, "subgroupXor") == 0;
+        if (isAndOrXor &&
+            (at.scalar == MGLIR_SCALAR_FLOAT || at.scalar == MGLIR_SCALAR_DOUBLE ||
+             v->getType()->isFPOrFPVectorTy())) {
+            cg.err = 1;
+            cg.errmsg = std::string("codegen: ") + name +
+                        " requires an integer or boolean type";
+            return nullptr;
+        }
+        /* Min/Max/And/Or/Xor: .s.i32 for signed int, .u.i32 otherwise. */
+        bool signedInt = at.scalar == MGLIR_SCALAR_INT;
+        const char *base =
+            strcmp(name, "subgroupAdd") == 0            ? "air.simd_sum"
+            : strcmp(name, "subgroupMul") == 0          ? "air.simd_product"
+            : strcmp(name, "subgroupMin") == 0          ? "air.simd_min"
+            : strcmp(name, "subgroupMax") == 0          ? "air.simd_max"
+            : strcmp(name, "subgroupAnd") == 0          ? "air.simd_and"
+            : strcmp(name, "subgroupOr") == 0           ? "air.simd_or"
+            : strcmp(name, "subgroupXor") == 0          ? "air.simd_xor"
+            : strcmp(name, "subgroupInclusiveAdd") == 0 ? "air.simd_prefix_inclusive_sum"
+            : strcmp(name, "subgroupInclusiveMul") == 0 ? "air.simd_prefix_inclusive_product"
+            : strcmp(name, "subgroupExclusiveAdd") == 0 ? "air.simd_prefix_exclusive_sum"
+                                                        : "air.simd_prefix_exclusive_product";
+        return emitSimdUnaryOnScalars(cg, base, v, signedInt);
+    }
+    if (strcmp(name, "subgroupQuadBroadcast") == 0) {
+        llvm::Value *v = arg(0);
+        llvm::Value *id = arg(1);
+        if (!v || !id) return nullptr;
+        return emitSimdShuffleOnScalars(
+            cg, "air.quad_broadcast", v,
+            cg.b->CreateZExtOrTrunc(id, cg.b->getInt16Ty()));
+    }
+    if (strcmp(name, "subgroupQuadSwapHorizontal") == 0 ||
+        strcmp(name, "subgroupQuadSwapVertical") == 0 ||
+        strcmp(name, "subgroupQuadSwapDiagonal") == 0) {
+        llvm::Value *v = arg(0);
+        if (!v) return nullptr;
+        /* Metal quad_shuffle_xor masks: H=1, V=2, D=3. */
+        unsigned mask =
+            strcmp(name, "subgroupQuadSwapHorizontal") == 0   ? 1u
+            : strcmp(name, "subgroupQuadSwapVertical") == 0   ? 2u
+                                                              : 3u;
+        return emitSimdShuffleOnScalars(cg, "air.quad_shuffle_xor", v,
+                                        cg.b->getInt16(mask));
+    }
+    cg.err = 1;
+    cg.errmsg = std::string("codegen: unsupported subgroup op '") + name + "'";
     return nullptr;
 }
 
@@ -5944,16 +6279,39 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                                      e->u.literal.value);
     }
     case MGL_EXPR_VAR_REF: {
-        if (strcmp(e->u.var_ref.name, "gl_SubGroupSizeARB") == 0)
+        if (strcmp(e->u.var_ref.name, "gl_SubGroupSizeARB") == 0 ||
+            strcmp(e->u.var_ref.name, "gl_SubgroupSize") == 0)
             return cg.b->getInt32(32);
-        if (strcmp(e->u.var_ref.name, "gl_SubGroupInvocationARB") == 0)
+        if (strcmp(e->u.var_ref.name, "gl_SubGroupInvocationARB") == 0 ||
+            strcmp(e->u.var_ref.name, "gl_SubgroupInvocationID") == 0)
             return subgroupLane(cg);
+        if (strcmp(e->u.var_ref.name, "gl_SubgroupID") == 0) {
+            /* local_invocation_index / 32; fall back to 0 outside compute. */
+            if (cg.localInvocationIndex)
+                return cg.b->CreateUDiv(cg.localInvocationIndex,
+                                        cg.b->getInt32(32));
+            return cg.b->getInt32(0);
+        }
+        if (strcmp(e->u.var_ref.name, "gl_NumSubgroups") == 0) {
+            if (cg.hasWorkGroupSize) {
+                uint32_t n = cg.workGroupSizeX * cg.workGroupSizeY *
+                             cg.workGroupSizeZ;
+                return cg.b->getInt32((n + 31u) / 32u);
+            }
+            return cg.b->getInt32(1);
+        }
         if (strcmp(e->u.var_ref.name, "gl_SubGroupEqMaskARB") == 0 ||
             strcmp(e->u.var_ref.name, "gl_SubGroupGeMaskARB") == 0 ||
             strcmp(e->u.var_ref.name, "gl_SubGroupGtMaskARB") == 0 ||
             strcmp(e->u.var_ref.name, "gl_SubGroupLeMaskARB") == 0 ||
             strcmp(e->u.var_ref.name, "gl_SubGroupLtMaskARB") == 0)
             return subgroupMask(cg, e->u.var_ref.name);
+        if (strcmp(e->u.var_ref.name, "gl_SubgroupEqMask") == 0 ||
+            strcmp(e->u.var_ref.name, "gl_SubgroupGeMask") == 0 ||
+            strcmp(e->u.var_ref.name, "gl_SubgroupGtMask") == 0 ||
+            strcmp(e->u.var_ref.name, "gl_SubgroupLeMask") == 0 ||
+            strcmp(e->u.var_ref.name, "gl_SubgroupLtMask") == 0)
+            return uvec4FromU64(cg, subgroupMask(cg, e->u.var_ref.name));
         /* GLSL exposes geometry limits as compile-time constants.  These
          * values describe the capability contract advertised by MGL and the
          * fixed AIR geometry expansion budget. */
@@ -7335,6 +7693,10 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
             return callAirSIMDFn(cg, "air.simd_ballot.i64",
                                  cg.b->getInt64Ty(), {predicate});
         }
+        if (llvm::Value *sg =
+                emitSubgroupKHR(cg, e, name, mod, locals))
+            return sg;
+        if (cg.err) return nullptr;
         if (strcmp(name, "readInvocationARB") == 0 ||
             strcmp(name, "readFirstInvocationARB") == 0) {
             const bool first = strcmp(name, "readFirstInvocationARB") == 0;
@@ -14143,7 +14505,11 @@ MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
     }
     case MGL_EXPR_VAR_REF: {
         if (strcmp(e->u.var_ref.name, "gl_SubGroupSizeARB") == 0 ||
-            strcmp(e->u.var_ref.name, "gl_SubGroupInvocationARB") == 0) {
+            strcmp(e->u.var_ref.name, "gl_SubGroupInvocationARB") == 0 ||
+            strcmp(e->u.var_ref.name, "gl_SubgroupSize") == 0 ||
+            strcmp(e->u.var_ref.name, "gl_SubgroupInvocationID") == 0 ||
+            strcmp(e->u.var_ref.name, "gl_SubgroupID") == 0 ||
+            strcmp(e->u.var_ref.name, "gl_NumSubgroups") == 0) {
             t.scalar = MGLIR_SCALAR_UINT; break;
         }
         if (strcmp(e->u.var_ref.name, "gl_SubGroupEqMaskARB") == 0 ||
@@ -14152,6 +14518,13 @@ MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
             strcmp(e->u.var_ref.name, "gl_SubGroupLeMaskARB") == 0 ||
             strcmp(e->u.var_ref.name, "gl_SubGroupLtMaskARB") == 0) {
             t.scalar = MGLIR_SCALAR_UINT64; break;
+        }
+        if (strcmp(e->u.var_ref.name, "gl_SubgroupEqMask") == 0 ||
+            strcmp(e->u.var_ref.name, "gl_SubgroupGeMask") == 0 ||
+            strcmp(e->u.var_ref.name, "gl_SubgroupGtMask") == 0 ||
+            strcmp(e->u.var_ref.name, "gl_SubgroupLeMask") == 0 ||
+            strcmp(e->u.var_ref.name, "gl_SubgroupLtMask") == 0) {
+            t.scalar = MGLIR_SCALAR_UINT; t.vec = 4; break;
         }
         if (strcmp(e->u.var_ref.name, "gl_Position") == 0) {
             t.scalar = MGLIR_SCALAR_FLOAT; t.vec = 4; break;
@@ -14317,6 +14690,26 @@ MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                    strcmp(name, "readFirstInvocationARB") == 0) {
             if (e->u.call.arg_count > 0)
                 t = exprType(cg, e->u.call.args[0], mod, locals);
+        } else if (name && strncmp(name, "subgroup", 8) == 0) {
+            if (strcmp(name, "subgroupElect") == 0 ||
+                strcmp(name, "subgroupAny") == 0 ||
+                strcmp(name, "subgroupAll") == 0 ||
+                strcmp(name, "subgroupAllEqual") == 0 ||
+                strcmp(name, "subgroupInverseBallot") == 0 ||
+                strcmp(name, "subgroupBallotBitExtract") == 0) {
+                t.scalar = MGLIR_SCALAR_BOOL;
+            } else if (strcmp(name, "subgroupBallot") == 0) {
+                t.scalar = MGLIR_SCALAR_UINT;
+                t.vec = 4;
+            } else if (strcmp(name, "subgroupBallotBitCount") == 0 ||
+                       strcmp(name, "subgroupBallotInclusiveBitCount") == 0 ||
+                       strcmp(name, "subgroupBallotExclusiveBitCount") == 0 ||
+                       strcmp(name, "subgroupBallotFindLSB") == 0 ||
+                       strcmp(name, "subgroupBallotFindMSB") == 0) {
+                t.scalar = MGLIR_SCALAR_UINT;
+            } else if (e->u.call.arg_count > 0) {
+                t = exprType(cg, e->u.call.args[0], mod, locals);
+            }
         } else if (cg.structTypes.count(name)) {
             if (e->u.call.is_array_ctor)
                 t.arr = e->u.call.arg_count;
