@@ -43,10 +43,9 @@ static llvm::Value *callFloatIntrinsic(Codegen &cg, llvm::Intrinsic::ID id,
 
 /* The AGX compiler aborts (XPC_ERROR_CONNECTION_INTERRUPTED, "unable to
  * legalize instruction") on llvm.sin / llvm.cos / llvm.pow in a fragment
- * program, so those three go through the AIR library calls instead.
- * air.fast_sin/cos is kept for stages that emit clip-distance mirrors: the
- * llvm.sin/cos results also crashed there, and the precise air.sin/cos
- * variants were only verified for ordinary stages. */
+ * program, so those go through AIR library calls instead.  With
+ * air.compile.fast_math_enable we emit air.fast_* (Apple metalfe default)
+ * rather than the precise air.* variants. */
 static llvm::Value *callAirFastUnary(Codegen &cg, const AirMathDeps &deps,
                                      const char *airfn, llvm::Value *a0) {
     llvm::Type *f32 = llvm::Type::getFloatTy(*cg.ctx);
@@ -229,16 +228,10 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         if (!need(1)) return nullptr;
         a0 = farg(0);
         if (!a0) return nullptr;
-        if (cg.usesClipDistance) {
-            return callAirFastUnary(
-                cg, deps,
-                strcmp(name, "sin") == 0 ? "air.fast_sin.f32"
-                                         : "air.fast_cos.f32",
-                a0);
-        }
         return callAirFastUnary(
             cg, deps,
-            strcmp(name, "sin") == 0 ? "air.sin.f32" : "air.cos.f32",
+            strcmp(name, "sin") == 0 ? "air.fast_sin.f32"
+                                     : "air.fast_cos.f32",
             a0);
     }
     if (strcmp(name, "sinh") == 0 || strcmp(name, "cosh") == 0 ||
@@ -287,8 +280,23 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         return cg.b->CreateFMul(lg, half);
     }
     if (strcmp(name, "exp") == 0 || strcmp(name, "exp2") == 0 ||
-        strcmp(name, "log") == 0 || strcmp(name, "log2") == 0 ||
-        strcmp(name, "floor") == 0 || strcmp(name, "ceil") == 0 ||
+        strcmp(name, "log") == 0 || strcmp(name, "log2") == 0) {
+        if (!need(1)) return nullptr;
+        llvm::Value *raw = arg(0);
+        if (!raw) return nullptr;
+        const bool as_double =
+            raw->getType()->isIntOrIntVectorTy() &&
+            raw->getType()->getScalarSizeInBits() == 64;
+        a0 = coerceScalar(cg, raw, MGLIR_SCALAR_FLOAT);
+        if (!a0) return nullptr;
+        const char *fn = strcmp(name, "exp") == 0    ? "air.fast_exp.f32"
+                         : strcmp(name, "exp2") == 0 ? "air.fast_exp2.f32"
+                         : strcmp(name, "log") == 0  ? "air.fast_log.f32"
+                                                     : "air.fast_log2.f32";
+        llvm::Value *r = callAirFastUnary(cg, deps, fn, a0);
+        return as_double ? coerceScalar(cg, r, MGLIR_SCALAR_DOUBLE) : r;
+    }
+    if (strcmp(name, "floor") == 0 || strcmp(name, "ceil") == 0 ||
         strcmp(name, "trunc") == 0 || strcmp(name, "round") == 0 ||
         strcmp(name, "roundEven") == 0) {
         if (!need(1)) return nullptr;
@@ -300,11 +308,7 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         a0 = coerceScalar(cg, raw, MGLIR_SCALAR_FLOAT);
         if (!a0) return nullptr;
         llvm::Intrinsic::ID id;
-        if (strcmp(name, "exp") == 0) id = llvm::Intrinsic::exp;
-        else if (strcmp(name, "exp2") == 0) id = llvm::Intrinsic::exp2;
-        else if (strcmp(name, "log") == 0) id = llvm::Intrinsic::log;
-        else if (strcmp(name, "log2") == 0) id = llvm::Intrinsic::log2;
-        else if (strcmp(name, "floor") == 0) id = llvm::Intrinsic::floor;
+        if (strcmp(name, "floor") == 0) id = llvm::Intrinsic::floor;
         else if (strcmp(name, "ceil") == 0) id = llvm::Intrinsic::ceil;
         else if (strcmp(name, "trunc") == 0) id = llvm::Intrinsic::trunc;
         else if (strcmp(name, "round") == 0) id = llvm::Intrinsic::round;
@@ -316,14 +320,14 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         if (!need(1)) return nullptr;
         a0 = farg(0);
         if (!a0) return nullptr;
-        return callFloatIntrinsic(cg, llvm::Intrinsic::sqrt, a0);
+        return callAirFastUnary(cg, deps, "air.fast_sqrt.f32", a0);
     }
     if (strcmp(name, "length") == 0) {
         if (!need(1)) return nullptr;
         a0 = farg(0);
         if (!a0) return nullptr;
-        return callFloatIntrinsic(cg, llvm::Intrinsic::sqrt,
-                                  deps.dotProduct(cg, a0, a0));
+        return callAirFastUnary(cg, deps, "air.fast_sqrt.f32",
+                                deps.dotProduct(cg, a0, a0));
     }
     if (strcmp(name, "distance") == 0) {
         if (!need(2)) return nullptr;
@@ -331,15 +335,15 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         a1 = farg(1);
         if (!a0 || !a1) return nullptr;
         llvm::Value *d = cg.b->CreateFSub(a0, a1);
-        return callFloatIntrinsic(cg, llvm::Intrinsic::sqrt,
-                                  deps.dotProduct(cg, d, d));
+        return callAirFastUnary(cg, deps, "air.fast_sqrt.f32",
+                                deps.dotProduct(cg, d, d));
     }
     if (strcmp(name, "normalize") == 0) {
         if (!need(1)) return nullptr;
         a0 = farg(0);
         if (!a0) return nullptr;
-        llvm::Value *len = callFloatIntrinsic(cg, llvm::Intrinsic::sqrt,
-                                              deps.dotProduct(cg, a0, a0));
+        llvm::Value *len = callAirFastUnary(cg, deps, "air.fast_sqrt.f32",
+                                            deps.dotProduct(cg, a0, a0));
         return cg.b->CreateFDiv(a0, deps.broadcastTo(cg, len, a0->getType()));
     }
     if (strcmp(name, "dot") == 0) {
@@ -353,24 +357,13 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         if (!need(1)) return nullptr;
         a0 = farg(0);
         if (!a0) return nullptr;
-        return cg.b->CreateFDiv(fpConstOf(cg, a0->getType(), 1.0),
-                                callFloatIntrinsic(cg, llvm::Intrinsic::sqrt,
-                                                   a0));
+        return callAirFastUnary(cg, deps, "air.fast_rsqrt.f32", a0);
     }
     if (strcmp(name, "tan") == 0) {
         if (!need(1)) return nullptr;
         a0 = farg(0);
         if (!a0) return nullptr;
-        llvm::Value *s;
-        llvm::Value *c;
-        if (cg.usesClipDistance) {
-            s = callAirFastUnary(cg, deps, "air.fast_sin.f32", a0);
-            c = callAirFastUnary(cg, deps, "air.fast_cos.f32", a0);
-        } else {
-            s = callAirFastUnary(cg, deps, "air.sin.f32", a0);
-            c = callAirFastUnary(cg, deps, "air.cos.f32", a0);
-        }
-        return cg.b->CreateFDiv(s, c);
+        return callAirFastUnary(cg, deps, "air.fast_tan.f32", a0);
     }
     if (strcmp(name, "fract") == 0) {
         if (!need(1)) return nullptr;
@@ -443,7 +436,7 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         a1 = farg(1);
         if (!a0 || !a1) return nullptr;
         {
-            const char *fn = "air.pow.f32";
+            const char *fn = "air.fast_pow.f32";
             llvm::Type *t = a0->getType();
             if (t->isVectorTy()) a1 = deps.broadcastTo(cg, a1, t);
             if (!t->isVectorTy()) return deps.callAirFn(cg, fn, t, {a0, a1});

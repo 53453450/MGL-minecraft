@@ -15761,6 +15761,18 @@ void addModuleFlags(llvm::Module *m) {
     };
     flags->addOperand(flag("wchar_size", 1, 4));
     flags->addOperand(flag("air.max_device_buffers", 7, 31));
+
+    /* Match Apple metalfe's default !air.compile_options shape: each named
+     * operand is a one-string MDNode.  The flag alone does not rewrite
+     * air.pow → air.fast_pow; emitMathBuiltin also emits the fast_* AIR
+     * libcalls and the IRBuilder carries matching FastMathFlags. */
+    llvm::NamedMDNode *opts =
+        m->getOrInsertNamedMetadata("air.compile_options");
+    auto opt = [&](const char *name) {
+        return llvm::MDNode::get(ctx, {llvm::MDString::get(ctx, name)});
+    };
+    opts->addOperand(opt("air.compile.denorms_disable"));
+    opts->addOperand(opt("air.compile.fast_math_enable"));
 }
 
 /* ---- module assembly (C1e VarSym → mgl_air_varsym.*; residual) ---------- */
@@ -17246,6 +17258,13 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
 
     llvm::BasicBlock *entry = llvm::BasicBlock::Create(ctx, "entry", fn);
     llvm::IRBuilder<> b(entry);
+    /* Match Apple metalfe's default fast-math: fdiv/fmul/fadd and FP calls
+     * get the `fast` flag so AGX can contract and pick approx libcalls. */
+    {
+        llvm::FastMathFlags fmf;
+        fmf.setFast();
+        b.setFastMathFlags(fmf);
+    }
 
     Codegen cg;
     cg.ctx = &ctx;
@@ -21764,27 +21783,31 @@ extern "C" void mglShaderFree(void *bytes) {
 }
 
 /* The LLVM IR text of a metallib this backend produced, or null when the
- * bitcode cannot be read back.  The bytes are an MTLB container holding one
- * function; its bitcode starts at the first "BC\xC0\xDE" magic.  Free the
- * result with mglShaderFree. */
+ * bitcode cannot be read back.  The bytes are an MTLB container; the
+ * bitcode blob length is taken from the header (not "scan to EOF"), because
+ * WriteBitcodeToFile may leave wrapper padding after the module that makes
+ * a naive BC-magic..EOF slice look malformed.  Free with mglShaderFree. */
 extern "C" char *mglAirMetallibToIRText(const unsigned char *bytes,
                                         size_t size) {
     /* AUDIT-025: only accept self-shaped MTLB containers within a hard
      * size cap — do not hand arbitrary blobs to LLVM's bitcode parser. */
     enum { kMglMaxMetallibDumpBytes = 64u * 1024u * 1024u };
+    enum { kMtlbHeaderSize = 88u };
     static const unsigned char mtlib[4] = {'M', 'T', 'L', 'B'};
-    static const unsigned char magic[4] = {'B', 'C', 0xC0, 0xDE};
-    if (!bytes || size < sizeof(mtlib) || size > (size_t)kMglMaxMetallibDumpBytes)
+    if (!bytes || size < kMtlbHeaderSize ||
+        size > (size_t)kMglMaxMetallibDumpBytes)
         return nullptr;
     if (memcmp(bytes, mtlib, sizeof(mtlib)) != 0) return nullptr;
-    size_t at = 0;
-    while (at + sizeof(magic) <= size && memcmp(bytes + at, magic, 4) != 0) {
-        at++;
-    }
-    if (at + sizeof(magic) > size) return nullptr;
+    uint64_t bcOffset = 0, bitcodeTotal = 0;
+    memcpy(&bcOffset, bytes + 72, sizeof(bcOffset));
+    memcpy(&bitcodeTotal, bytes + 80, sizeof(bitcodeTotal));
+    if (bcOffset > size || bitcodeTotal > size - bcOffset ||
+        bitcodeTotal < 4u)
+        return nullptr;
     llvm::LLVMContext ctx;
     std::unique_ptr<llvm::MemoryBuffer> buf = llvm::MemoryBuffer::getMemBuffer(
-        llvm::StringRef(reinterpret_cast<const char *>(bytes) + at, size - at),
+        llvm::StringRef(reinterpret_cast<const char *>(bytes) + bcOffset,
+                        (size_t)bitcodeTotal),
         "metallib", false);
     llvm::Expected<std::unique_ptr<llvm::Module>> mod =
         llvm::parseBitcodeFile(buf->getMemBufferRef(), ctx);
