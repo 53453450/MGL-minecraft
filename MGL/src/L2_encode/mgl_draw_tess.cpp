@@ -26,6 +26,7 @@
 #include "mgl_shader_resource.h"
 #include "mgl_buffer_slots.h"
 #include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 
 #include <cstdint>
 #include <vector>
@@ -2827,7 +2828,7 @@ extern "C" void *mglTessRunVertexCaptureArray(
         CFRelease(capture);
         return nullptr;
     }
-    if (ops->log_gs_diag && std::getenv("MGL_GS_DIAG")) {
+    if (ops->log_gs_diag && mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG)) {
         char buf[256];
         std::snprintf(buf, sizeof(buf),
                       "MGL GS DIAG capture-draw POINT first=%d count=%d "

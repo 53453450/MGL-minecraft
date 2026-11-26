@@ -9,6 +9,7 @@
  */
 
 #include "mgl_draw_gs.h"
+#include "mgl_env_flags.h"
 
 #include "glm_limits.h"
 
@@ -194,7 +195,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
     const uint64_t outputSize = (uint64_t)gsLayout.output_bytes;
     void *output = ops->create_buffer(ops->renderer, outputSize);
     owned.track(output);
-    if (std::getenv("MGL_GS_DIAG")) {
+    if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG)) {
         const uint64_t mtlLen =
             output && ops->buffer_length ? ops->buffer_length(output) : 0u;
         gs_logf(ops,
@@ -444,7 +445,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
                          (GLenum)mglRenderErrorOutOfMemory());
         return 1;
     }
-    if (std::getenv("MGL_GS_DIAG")) {
+    if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG)) {
         Program *gp =
             mglResolveProgramForStageFromState(ctx, _GEOMETRY_SHADER);
         gs_logf(ops, "MGL GS DIAG GS uniform-constant resources: %u",
@@ -476,7 +477,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         ctx->active_state->dirty_bits = DIRTY_ALL;
         return 1;
     }
-    if (std::getenv("MGL_GS_DIAG")) {
+    if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG)) {
         for (uint32_t bi = 0; bi < executionPlan.binding_op_count; bi++) {
             const MGLRenderComputeBindingOp *op = &executionPlan.binding_ops[bi];
             gs_logf(ops,
@@ -506,7 +507,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
          mglHasActiveGeometryShaderQuery(ctx))
             ? 1
             : 0);
-    const int gsDiagnostic = std::getenv("MGL_GS_DIAG") != NULL;
+    const int gsDiagnostic = mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG) != 0;
     char executionError[256] = {0};
     if (mglRenderExecuteComputeExecutionPlan(
             reinterpret_cast<MGLCommandBufferOwner*>(ops->command_buffer_owner(ops->renderer)),
@@ -766,7 +767,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         finish_queries_and_clear(DIRTY_ALL);
         return 1;
     }
-    if (std::getenv("MGL_GS_DIAG")) {
+    if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG)) {
         gs_logf(ops, "MGL GS DIAG rasterize-check empty=%d culled=%d enc=%d",
                 ops->raster_empty(ops->renderer),
                 ops->fully_culled(ops->renderer, gs_output_mode),
@@ -789,7 +790,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         return 1;
     }
 
-    if (!std::getenv("MGL_ABLATE_GS_REBIND")) {
+    if (!mglEnvFlagIsEnabled(MGL_ENV_ABLATE_GS_REBIND)) {
         /* A1: clear stale fragment bindings in C++; ObjC only rebinds. */
         void *binding = ops->binding_state_owner(ops->renderer);
         if (binding) {
@@ -808,11 +809,11 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         }
     }
     ops->apply_polygon_offset(ops->renderer, gs_output_mode);
-    if (std::getenv("MGL_SYNC_AFTER_GS")) {
+    if (mglEnvFlagIsEnabled(MGL_ENV_SYNC_AFTER_GS)) {
         ops->flush_command_buffer(ops->renderer, 1);
         gs_log(ops, "MGL GS sync: flushed after compute");
     }
-    if (std::getenv("MGL_GS_DIAG") && ops->buffer_contents(counts)) {
+    if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG) && ops->buffer_contents(counts)) {
         const uint32_t *cw = (const uint32_t *)ops->buffer_contents(counts);
         gs_logf(ops,
                 "MGL GS DIAG draw counts w0..6: %u %u %u %u %u %u %u "
@@ -821,7 +822,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
     }
 
     void *enc = ops->encoder_owner(ops->renderer);
-    if (std::getenv("MGL_GS_SINGLE_DRAW")) {
+    if (mglEnvFlagIsEnabled(MGL_ENV_GS_SINGLE_DRAW)) {
         const uint32_t totalVerts =
             (uint32_t)(workItemCount * recordsPerPrimitive) -
             MGL_AIR_GS_HEADER_RECORDS;
@@ -831,7 +832,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         ops->set_vertex_buffer(enc, output,
                                MGL_AIR_GS_HEADER_RECORDS * outputStride, 0u);
         ops->draw_primitives(enc, output_primitive, 0u, totalVerts, 1u, 0u);
-    } else if (std::getenv("MGL_GS_COPY_DRAW")) {
+    } else if (mglEnvFlagIsEnabled(MGL_ENV_GS_COPY_DRAW)) {
         const uint8_t *src = (const uint8_t *)ops->buffer_contents(output);
         for (GLuint w = 0u; w < workItemCount; w++) {
             uint64_t srcOff =
@@ -850,10 +851,10 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         }
     } else {
         const bool gsDiagEncode =
-            std::getenv("MGL_GS_ONLY_PRIM") || std::getenv("MGL_GS_DRAW_OFFSET") ||
-            std::getenv("MGL_GS_VSTART_DRAW") || std::getenv("MGL_GS_BIND_INPUT") ||
-            std::getenv("MGL_GS_DIRECT_DRAW") || std::getenv("MGL_GS_DRAW_VCOUNT") ||
-            std::getenv("MGL_GS_REVERSE_DRAW") || std::getenv("MGL_GS_DIAG");
+            mglEnvFlagValue(MGL_ENV_GS_ONLY_PRIM) || mglEnvFlagValue(MGL_ENV_GS_DRAW_OFFSET) ||
+            mglEnvFlagIsEnabled(MGL_ENV_GS_VSTART_DRAW) || mglEnvFlagIsEnabled(MGL_ENV_GS_BIND_INPUT) ||
+            mglEnvFlagIsEnabled(MGL_ENV_GS_DIRECT_DRAW) || mglEnvFlagValue(MGL_ENV_GS_DRAW_VCOUNT) ||
+            mglEnvFlagValue(MGL_ENV_GS_REVERSE_DRAW) || mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG);
         if (!gsDiagEncode) {
             const MGLGsPassthroughEncodeState gsEnc = {
                 .encoder_owner = enc,
@@ -867,15 +868,15 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
             };
             mglDrawGsEncodePassthrough(&gsEnc);
         } else {
-            const char *onlyPrim = std::getenv("MGL_GS_ONLY_PRIM");
+            const char *onlyPrim = mglEnvFlagValue(MGL_ENV_GS_ONLY_PRIM);
             for (GLuint iter = 0u; iter < workItemCount; iter++) {
-                GLuint primitive = std::getenv("MGL_GS_REVERSE_DRAW")
+                GLuint primitive = mglEnvFlagValue(MGL_ENV_GS_REVERSE_DRAW)
                                        ? (workItemCount - 1u - iter)
                                        : iter;
                 if (onlyPrim && (GLint)primitive != std::atoi(onlyPrim)) {
                     continue;
                 }
-                const char *offOverride = std::getenv("MGL_GS_DRAW_OFFSET");
+                const char *offOverride = mglEnvFlagValue(MGL_ENV_GS_DRAW_OFFSET);
                 uint64_t offset =
                     ((uint64_t)primitive * recordsPerPrimitive +
                      MGL_AIR_GS_HEADER_RECORDS) *
@@ -883,7 +884,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
                 if (offOverride) {
                     offset = (uint64_t)std::atol(offOverride);
                 }
-                if (std::getenv("MGL_GS_VSTART_DRAW")) {
+                if (mglEnvFlagIsEnabled(MGL_ENV_GS_VSTART_DRAW)) {
                     uint32_t *cwStart =
                         (uint32_t *)ops->buffer_contents(counts);
                     cwStart[primitive * MGL_AIR_GS_COUNTS_RECORD_WORDS + 2] =
@@ -892,15 +893,15 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
                 }
                 void *ptvsSource = output;
                 uint64_t ptvsOffset = offset;
-                if (std::getenv("MGL_GS_BIND_INPUT")) {
+                if (mglEnvFlagIsEnabled(MGL_ENV_GS_BIND_INPUT)) {
                     ptvsSource = input;
-                    if (!std::getenv("MGL_GS_DRAW_OFFSET")) {
+                    if (!mglEnvFlagValue(MGL_ENV_GS_DRAW_OFFSET)) {
                         ptvsOffset = input_offset;
                     }
                     offset = 0u;
                 }
                 ops->set_vertex_buffer(enc, ptvsSource, ptvsOffset, 0u);
-                if (std::getenv("MGL_GS_DIRECT_DRAW")) {
+                if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIRECT_DRAW)) {
                     const uint32_t *cw2 =
                         (const uint32_t *)ops->buffer_contents(counts);
                     ops->draw_primitives(
@@ -908,10 +909,10 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
                         cw2 ? cw2[primitive * MGL_AIR_GS_COUNTS_RECORD_WORDS]
                             : 0u,
                         1u, 0u);
-                } else if (std::getenv("MGL_GS_DRAW_VCOUNT")) {
+                } else if (mglEnvFlagValue(MGL_ENV_GS_DRAW_VCOUNT)) {
                     ops->draw_primitives(
                         enc, output_primitive, 0u,
-                        (uint32_t)std::atol(std::getenv("MGL_GS_DRAW_VCOUNT")),
+                        (uint32_t)std::atol(mglEnvFlagValue(MGL_ENV_GS_DRAW_VCOUNT)),
                         1u, 0u);
                 } else {
                     ops->draw_primitives_indirect(

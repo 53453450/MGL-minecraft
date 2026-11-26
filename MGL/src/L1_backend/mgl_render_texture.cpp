@@ -21,6 +21,7 @@ extern "C" {
 #include "mgl_aux_assets.h"
 #include "mgl_compute_pipeline_cache.h"
 #include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "mgl_program_reflection.h"
 #include "mgl_types_buffer.h"
 #include "mgl_types_texture.h"
@@ -1189,7 +1190,8 @@ int mglRenderCreateTextureStagingOwner(const void* bytes, uint64_t length, uint6
                 bestLength = candidateLength;
             }
         }
-        if (best != SIZE_MAX && !getenv("MGL_NO_STAGING_POOL")) {
+        if (best != SIZE_MAX &&
+            !mglEnvFlagIsEnabled(MGL_ENV_NO_STAGING_POOL)) {
             pooled = gTextureStagingPoolBuffers[best];
             gTextureStagingPoolBytes -= static_cast<uint64_t>(pooled->length());
             gTextureStagingPoolBuffers[best] = nullptr;

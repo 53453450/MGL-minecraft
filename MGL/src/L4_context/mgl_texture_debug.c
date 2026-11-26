@@ -8,6 +8,7 @@
  */
 
 #include "mgl_texture_debug.h"
+#include "mgl_env_flags.h"
 
 #include <execinfo.h>
 #include <mach/mach_time.h>
@@ -386,7 +387,7 @@ void mglRequestJavaThreadDumpForZeroCpuUpload(Texture *tex,
         return;
     }
 
-    if (getenv("MGL_DISABLE_ZERO_UPLOAD_JAVA_STACK")) {
+    if (mglEnvFlagIsEnabled(MGL_ENV_DISABLE_ZERO_UPLOAD_JAVA_STACK)) {
         fprintf(stderr,
                 "MGL TRACE texSubImage.zeroCPU javaThreadDump skipped by MGL_DISABLE_ZERO_UPLOAD_JAVA_STACK tex=%u warn=%" PRIu64 "\n",
                 tex ? tex->name : 0u,

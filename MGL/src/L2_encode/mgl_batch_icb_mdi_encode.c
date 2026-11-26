@@ -12,6 +12,7 @@
 #include "mgl_draw_issue.h"       /* mglDrawHostDevice */
 #include "mgl_types_program.h"
 #include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "mgl_render_api_command.h"
 #include "mgl_render_api_draw.h"
 #include "mgl_batch_path.h"
@@ -129,7 +130,7 @@ int mglBatchIssueStreamMergedMDIBatch(void *renderer, MGLDrawBatch *batch,
         .map_scratch = mglIcbMap,
     };
     return mgl_batch_mtl_issue_stream_mdi_batch(
-               batch, mgl_env_flag_enabled("MGL_DISABLE_MDI"),
+               batch, mglEnvFlagIsEnabled(MGL_ENV_DISABLE_MDI),
                encCtx ? encCtx->render_encoder_owner : NULL, &ops)
                ? 1
                : 0;

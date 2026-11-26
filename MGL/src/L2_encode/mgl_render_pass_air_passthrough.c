@@ -14,6 +14,7 @@
  */
 
 #include "mgl_render_pass_sync_ops.h"
+#include "mgl_env_flags.h"
 #include "mgl_render_pass_manager_ops.h"
 #include "mgl_render_pass_ops_shared.h"
 #include "mgl_state_apply.h"
@@ -511,7 +512,7 @@ int mglRenderPassEnsureAIRGeometryPassthroughFunctionForProgram(
             (fsBuiltins & MGL_AIR_BUILTIN_VIEWPORT_INDEX) != 0u)
             fsNeedsViewport = 1;
     }
-    if (getenv("MGL_PTVS_NO_SPECIALS")) {
+    if (mglEnvFlagIsEnabled(MGL_ENV_PTVS_NO_SPECIALS)) {
         /* Diagnostic: omit the layer/viewport special outputs entirely so the
          * vertex return carries only position + user varyings. */
     } else if ((gsBuiltins &
@@ -582,7 +583,7 @@ int mglRenderPassEnsureAIRGeometryPassthroughFunctionForProgram(
             ident, (unsigned)i, swizzle);
     }
     mglPdSourceAppendRaw(&src, "}\n");
-    if (getenv("MGL_GS_DIAG")) {
+    if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG)) {
         fprintf(stderr, "MGL GS DIAG passthrough VS source:\n%s\n", src.data);
     }
     {
@@ -825,7 +826,7 @@ int mglRenderPassEnsureAIRTessEvalPassthroughFunctionForProgram(void *renderer,
             ident, (unsigned)i, swizzle);
     }
     mglPdSourceAppendRaw(&src, "}\n");
-    if (getenv("MGL_GS_DIAG")) {
+    if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG)) {
         fprintf(stderr, "MGL GS DIAG passthrough VS source:\n%s\n", src.data);
     }
     {

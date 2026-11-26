@@ -18,6 +18,7 @@
 #include "mgl_sampler_compat.h"
 #include "mgl_batch_hazard.h"
 #include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "mgl_render_api_buffer.h"
 #include "mgl_buffer_backend.h"
 #include "mgl_draw_command_shared.h"
@@ -1135,13 +1136,7 @@ bool mglStreamMergeCannotMergeCached(GLMContext ctx)
 
 static bool mglStreamMergeExclusionsDisabled(void)
 {
-    static bool sChecked = false;
-    static bool sDisabled = false;
-    if (!sChecked) {
-        sDisabled = (getenv("MGL_DISABLE_STREAM_MERGE_EXCLUSIONS") != NULL);
-        sChecked = true;
-    }
-    return sDisabled;
+    return mglEnvFlagIsEnabled(MGL_ENV_DISABLE_STREAM_MERGE_EXCLUSIONS) != 0;
 }
 
 /* Reject excluded layouts before the full single-buffer attrib walk.
@@ -1194,15 +1189,7 @@ bool mglPrepareStreamMergeCandidate(GLMContext ctx,
                                            MGLStreamMergeCandidate *out)
 {
     if (!ctx || !cmd || !out) return false;
-    {
-        static bool sStreamMergeDisabled = false;
-        static bool sStreamMergeDisableChecked = false;
-        if (!sStreamMergeDisableChecked) {
-            sStreamMergeDisabled = (getenv("MGL_DISABLE_STREAM_MERGE") != NULL);
-            sStreamMergeDisableChecked = true;
-        }
-        if (sStreamMergeDisabled) return false;
-    }
+    if (mglEnvFlagIsEnabled(MGL_ENV_DISABLE_STREAM_MERGE)) return false;
     if (cmd->mode != GL_TRIANGLES || cmd->count <= 0) return false;
     if (cmd->instanceCount != 1 || cmd->baseInstance != 0) return false;
     if (ctx->active_state->var.polygon_mode != GL_FILL) return false;

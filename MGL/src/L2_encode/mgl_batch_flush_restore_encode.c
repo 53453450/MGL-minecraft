@@ -17,6 +17,7 @@
 #include "mgl_batch_rt_mark.h"
 #include "mgl_frame_activity.h"
 #include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "mgl_render_api_command.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_query.h"
@@ -250,7 +251,7 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
         .issue_icb = fIssI, .issue_direct = fIssD, .record_stats = fRec,
         .vao_buffer_dirty_mask = (DIRTY_VAO | DIRTY_BUFFER),
         .skip_enabled = bs && bs->skipSameKeyRestoreEnabled ? 1u : 0u,
-        .oracle_env_enabled = mgl_env_flag_enabled("MGL_SKIP_SAME_KEY_ORACLE") ? 1u : 0u,
+        .oracle_env_enabled = mglEnvFlagIsEnabled(MGL_ENV_SKIP_SAME_KEY_ORACLE) ? 1u : 0u,
     };
     mgl_batch_flush_run_batches(&st, &ops);
     pass->skipped = skipped;
@@ -286,7 +287,7 @@ MGLBatchPath mglBatchScheduleDrawBatch(void *renderer, MGLDrawBatch *batch,
         batch->uses_elements ? 1 : 0, batch->key.primitive_type, &in);
     MGLBatchIcbConfig icb = mgl_batch_icb_config();
     in.enable_icb = icb.enable; in.disable_icb = icb.disable;
-    in.disable_mdi = mgl_env_flag_enabled("MGL_DISABLE_MDI") ? 1u : 0u;
+    in.disable_mdi = mglEnvFlagIsEnabled(MGL_ENV_DISABLE_MDI) ? 1u : 0u;
     if (__builtin_available(macOS 10.14, *)) in.icb_os_supported = 1u;
     Program *vertexProgram = mglResolveProgramForStageFromState(glm_ctx, _VERTEX_SHADER);
     if (vertexProgram && vertexProgram->uses_cull_distance) in.uses_cull_distance = 1u;
@@ -391,5 +392,5 @@ void mglBatchIssueStreamMergedBatch(void *renderer, MGLDrawBatch *batch, GLMCont
         .ctx = &c, .trace_cmd0 = sTr0, .try_stream_mdi = sMdi, .issue_direct = sDir,
         .resolve_stream_index = sIdx, .draw_stream_indexed = sDraw,
     };
-    mgl_batch_issue_stream_merged(batch, mgl_env_flag_enabled("MGL_DISABLE_MDI") ? 1 : 0, &ops);
+    mgl_batch_issue_stream_merged(batch, mglEnvFlagIsEnabled(MGL_ENV_DISABLE_MDI) ? 1 : 0, &ops);
 }

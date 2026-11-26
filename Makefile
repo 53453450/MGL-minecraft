@@ -785,7 +785,8 @@ test-xfb-plan: $(build_dir)/test_xfb_plan
 
 $(build_dir)/test_batch_path: test_legacy_compat/test_batch_path.c \
 	MGL/src/L2_encode/mgl_batch_path.c MGL/include/mgl_batch_path.h \
-	MGL/src/L0_platform/mgl_env_flag.c MGL/include/mgl_env_flag.h
+	MGL/src/L0_platform/mgl_env_flag.c MGL/include/mgl_env_flag.h \
+	MGL/src/L0_platform/mgl_env_flags.c MGL/include/mgl_env_flags.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
@@ -794,6 +795,7 @@ $(build_dir)/test_batch_path: test_legacy_compat/test_batch_path.c \
 		test_legacy_compat/test_batch_path.c \
 		MGL/src/L2_encode/mgl_batch_path.c \
 		MGL/src/L0_platform/mgl_env_flag.c \
+		MGL/src/L0_platform/mgl_env_flags.c \
 		-o $@
 
 test-batch-path: $(build_dir)/test_batch_path
@@ -815,7 +817,8 @@ test-batch-hazard: $(build_dir)/test_batch_hazard
 
 $(build_dir)/test_batch_icb: test_legacy_compat/test_batch_icb.c \
 	MGL/src/L2_encode/mgl_batch_path.c MGL/include/mgl_batch_path.h \
-	MGL/src/L0_platform/mgl_env_flag.c MGL/include/mgl_env_flag.h
+	MGL/src/L0_platform/mgl_env_flag.c MGL/include/mgl_env_flag.h \
+	MGL/src/L0_platform/mgl_env_flags.c MGL/include/mgl_env_flags.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
@@ -824,6 +827,7 @@ $(build_dir)/test_batch_icb: test_legacy_compat/test_batch_icb.c \
 		test_legacy_compat/test_batch_icb.c \
 		MGL/src/L2_encode/mgl_batch_path.c \
 		MGL/src/L0_platform/mgl_env_flag.c \
+		MGL/src/L0_platform/mgl_env_flags.c \
 		-o $@
 
 test-batch-icb: $(build_dir)/test_batch_icb
@@ -847,7 +851,8 @@ $(build_dir)/test_batch_issue: test_legacy_compat/test_batch_issue.c \
 	MGL/src/L2_encode/mgl_batch_issue.c MGL/include/mgl_batch_issue.h \
 	MGL/src/L2_encode/mgl_batch_rt_mark.c MGL/include/mgl_batch_rt_mark.h \
 	MGL/src/L2_encode/mgl_batch_restore.c MGL/src/L2_encode/mgl_batch_path.c \
-	MGL/src/L0_platform/mgl_env_flag.c MGL/include/mgl_env_flag.h
+	MGL/src/L0_platform/mgl_env_flag.c MGL/include/mgl_env_flag.h \
+	MGL/src/L0_platform/mgl_env_flags.c MGL/include/mgl_env_flags.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
@@ -857,6 +862,7 @@ $(build_dir)/test_batch_issue: test_legacy_compat/test_batch_issue.c \
 		MGL/src/L2_encode/mgl_batch_issue.c MGL/src/L2_encode/mgl_batch_rt_mark.c \
 		MGL/src/L2_encode/mgl_batch_restore.c MGL/src/L2_encode/mgl_batch_path.c \
 		MGL/src/L0_platform/mgl_env_flag.c \
+		MGL/src/L0_platform/mgl_env_flags.c \
 		-o $@
 
 test-batch-issue: $(build_dir)/test_batch_issue
@@ -1241,6 +1247,21 @@ $(build_dir)/test_replay_flush_hash: test_legacy_compat/test_replay_flush_hash.c
 test-replay-flush-hash: $(build_dir)/test_replay_flush_hash
 	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_replay_flush_hash
 
+# Behavioural flag registry: table completeness, parse semantics (truthy /
+# presence / value) and cache invalidation.
+$(build_dir)/test_env_flags: test_legacy_compat/test_env_flags.c \
+		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
+		MGL/include/mgl_env_flags.h MGL/include/mgl_env_flag.h
+	@mkdir -p $(dir $@)
+	$(CC) -Wall -Wextra -Werror -g -O0 -std=gnu11 -isysroot $(SDK_ROOT) \
+		-IMGL/include -IMGL/include/GL \
+		test_legacy_compat/test_env_flags.c \
+		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
+		-o $@
+
+test-env-flags: $(build_dir)/test_env_flags
+	$(build_dir)/test_env_flags
+
 # Architecture layer gates (docs/MGL-architecture-design.md §9 Phase 0):
 # freeze NEW FE↔Metal / Pass↔Batch / Compiler / Private / DualProxy violations.
 test-arch-layer-gates:
@@ -1597,6 +1618,7 @@ test-all:
 	$(MAKE) build_dir=$(build_dir) test-state-invariants
 	$(MAKE) build_dir=$(build_dir) test-active-state-restore
 	$(MAKE) build_dir=$(build_dir) test-replay-flush-hash
+	$(MAKE) build_dir=$(build_dir) test-env-flags
 	$(MAKE) build_dir=$(build_dir) test-arch-layer-gates
 	$(MAKE) build_dir=$(build_dir) test-state-dataflow
 	$(MAKE) build_dir=$(build_dir) test-state-snapshot-share

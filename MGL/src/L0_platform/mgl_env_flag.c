@@ -120,3 +120,8 @@ int mgl_env_flag_enabled_default_on(const char *name)
 {
     return mgl_env_flag_lookup(name, 1);
 }
+
+uint64_t mgl_env_flag_generation(void)
+{
+    return atomic_load_explicit(&s_env_cache_gen, memory_order_acquire);
+}

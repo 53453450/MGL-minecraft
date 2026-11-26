@@ -86,6 +86,7 @@
 #include "mgl_legacy_compat.h"
 #include "mgl_frontend_session.h"
 #include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "mgl_air_type.h"
 #include "mgl_air_codegen.h"
 #include "mgl_air_sparse_residency.h"
@@ -3039,7 +3040,7 @@ llvm::Value *varValue(Codegen &cg, const VarSym &v, const MGLIRModule *mod) {
     if (v.kind == VarSym::BUFFER) {
         /* Anonymous-block member: read from the block's device buffer. */
         const MGLIRSymbol *bs = findSymbol(mod, v.name.c_str());
-        if (mgl_env_flag_enabled("MGL_VAR_DBG"))
+        if (mglEnvFlagIsEnabled(MGL_ENV_VAR_DBG))
             fprintf(stderr, "VAR %s kind=%d block=%s\n", v.name.c_str(),
                     (int)v.kind, bs ? (bs->block_name ? bs->block_name : "-") : "-");
         if (bs && bs->block_name) {
@@ -20897,7 +20898,7 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
                                                  : (isTES ? "tess-eval"
                                                           : "fragment"));
         const bool fatal =
-            mgl_env_flag_enabled_default_on("MGL_AIR_VERIFY_FAIL");
+            mglEnvFlagIsEnabled(MGL_ENV_AIR_VERIFY_FAIL);
         int problems = 0;
         for (size_t i = 0; i < argNodes.size(); i++) {
             bool ok = true;
@@ -20951,7 +20952,7 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
          * accepts (e.g. GS kernels' stored-value/pointer mismatches), so
          * making it fatal would reject valid shaders.  Enable with
          * MGL_AIR_VERIFY=1 when hunting IR problems by hand. */
-        if (mgl_env_flag_enabled("MGL_AIR_VERIFY")) {
+        if (mglEnvFlagIsEnabled(MGL_ENV_AIR_VERIFY)) {
             std::string verifyMsg;
             llvm::raw_string_ostream vos(verifyMsg);
             if (llvm::verifyModule(module, &vos))

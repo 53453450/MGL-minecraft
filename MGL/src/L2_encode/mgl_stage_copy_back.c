@@ -32,6 +32,7 @@ enum { MGL_RENDERER_CB_NOT_ENQUEUED = 0u };
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 
 void mglClearStageBindingCopyBacks(void *renderer,
                                    MGLStageBindingCopyBackList *copy_backs)
@@ -248,7 +249,7 @@ bool mglFlushStageBindingCopyBacks(void *renderer,
     uint32_t failed_index = entry_count;
     const int sync_cpu_shadow =
         require_cpu_visibility_flag ||
-        mgl_env_flag_enabled("MGL_STAGE_COPY_BACK_CPU");
+        mglEnvFlagIsEnabled(MGL_ENV_STAGE_COPY_BACK_CPU);
     if (sync_cpu_shadow &&
         mglRenderCopyBackCPUPrefix(entries, entry_count, &failed_index) != 0) {
         const MGLRenderCopyBackEntry *failed =

@@ -18,6 +18,7 @@
 #include "mgl_sampler_compat.h"
 #include "mgl_batch_hazard.h"
 #include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "mgl_render_api_buffer.h"
 #include "mgl_buffer_backend.h"
 #include "mgl_draw_command_shared.h"
@@ -443,12 +444,7 @@ static int mglHashCacheOracleEnabled(void)
 {
     static int cached = -1;
     if (cached < 0) {
-        const char *env = getenv("MGL_HASH_CACHE_ORACLE");
-        if (!env || env[0] == '\0') {
-            cached = 1;
-        } else {
-            cached = mgl_env_flag_value_enabled(env);
-        }
+        cached = mglEnvFlagIsEnabled(MGL_ENV_HASH_CACHE_ORACLE);
     }
     return cached;
 }
@@ -530,8 +526,7 @@ void mglComputeStateKey(GLMContext ctx, GLenum mode, bool uses_elements, MGLStat
      * so that different draw modes produce different keys. */
     static int dirty_hash_enabled = -1;
     if (dirty_hash_enabled < 0) {
-        const char *env = getenv("MGL_OPT_DIRTY_HASH");
-        dirty_hash_enabled = (env == NULL || atoi(env) != 0) ? 1 : 0;
+        dirty_hash_enabled = mglEnvFlagIsEnabled(MGL_ENV_OPT_DIRTY_HASH);
     }
 
     if (dirty_hash_enabled) {

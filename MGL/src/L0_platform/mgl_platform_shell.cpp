@@ -23,6 +23,7 @@
  */
 
 #include "mgl_objc_bridge.h"
+#include "mgl_env_flags.h"
 #include "mgl_batch_public.h"
 #include "mgl_platform_shell_result.h"   /* MGLPlatformRendererShellResult */
 #include "mgl_platform_shell_ivars.h"
@@ -322,7 +323,7 @@ static signed char mglShellShouldSkipPresent(MGLObjectId self, SEL cmd)
      * displaySyncEnabled=NO. Override with MGL_UNLOCKED_SKIP_PRESENT=0/1. */
     static int envMode = -2; /* -2 unset, -1 auto, 0 force off, 1 force on */
     if (envMode == -2) {
-        const char *v = getenv("MGL_UNLOCKED_SKIP_PRESENT");
+        const char *v = mglEnvFlagValue(MGL_ENV_UNLOCKED_SKIP_PRESENT);
         if (v && v[0] == '0' && v[1] == '\0') {
             envMode = 0;
         } else if (v && v[0] == '1' && v[1] == '\0') {

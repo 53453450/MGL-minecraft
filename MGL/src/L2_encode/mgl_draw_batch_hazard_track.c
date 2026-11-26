@@ -18,6 +18,7 @@
 #include "mgl_sampler_compat.h"
 #include "mgl_batch_hazard.h"
 #include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "mgl_render_api_buffer.h"
 #include "mgl_buffer_backend.h"
 #include "mgl_draw_command_shared.h"
@@ -74,47 +75,15 @@ uint32_t mglRuntimeMaxBatchCount(void)
     return s_value;
 }
 
-/* MGL_BIND_NO_FLUSH: default ON; =0/false/no/off disables. Cached process-wide. */
+/* MGL_BIND_NO_FLUSH: default ON; =0/false/no/off disables. */
 int mglBindNoFlushEnabled(void)
 {
-    static _Atomic int cached = -1;
-    int v = atomic_load_explicit(&cached, memory_order_acquire);
-    if (v < 0) {
-        const char *value = getenv("MGL_BIND_NO_FLUSH");
-        if (!value || value[0] == '\0') {
-            v = 1;
-        } else if (strcmp(value, "0") == 0 ||
-                   strcasecmp(value, "false") == 0 ||
-                   strcasecmp(value, "no") == 0 ||
-                   strcasecmp(value, "off") == 0) {
-            v = 0;
-        } else {
-            v = 1;
-        }
-        atomic_store_explicit(&cached, v, memory_order_release);
-    }
-    return v != 0;
+    return mglEnvFlagIsEnabled(MGL_ENV_BIND_NO_FLUSH) != 0;
 }
 
 int mglSamplerSnapshotEnabled(void)
 {
-    static _Atomic int cached = -1;
-    int v = atomic_load_explicit(&cached, memory_order_acquire);
-    if (v < 0) {
-        const char *value = getenv("MGL_DRAW_SAMPLER_SNAPSHOT");
-        if (!value || value[0] == '\0') {
-            v = 1;
-        } else if (strcmp(value, "0") == 0 ||
-                   strcasecmp(value, "false") == 0 ||
-                   strcasecmp(value, "no") == 0 ||
-                   strcasecmp(value, "off") == 0) {
-            v = 0;
-        } else {
-            v = 1;
-        }
-        atomic_store_explicit(&cached, v, memory_order_release);
-    }
-    return v != 0;
+    return mglEnvFlagIsEnabled(MGL_ENV_DRAW_SAMPLER_SNAPSHOT) != 0;
 }
 
 static bool mglSamplerSnapshotSupportsParameter(GLenum pname)
@@ -191,10 +160,10 @@ static MGLHazardOverflowPolicy mglHazardPolicyNow(void)
      * every subsequent hazard query. Opt into legacy sticky via
      * MGL_HAZARD_OVERFLOW_STICKY=1. MGL_HAZARD_OVERFLOW_FLUSH_CONTINUE remains
      * accepted as an explicit (now redundant) enable. */
-    if (mgl_env_flag_enabled("MGL_HAZARD_OVERFLOW_STICKY")) {
+    if (mglEnvFlagIsEnabled(MGL_ENV_HAZARD_OVERFLOW_STICKY)) {
         return MGL_HAZARD_OVERFLOW_STICKY;
     }
-    (void)mgl_env_flag_enabled("MGL_HAZARD_OVERFLOW_FLUSH_CONTINUE");
+    (void)mglEnvFlagIsEnabled(MGL_ENV_HAZARD_OVERFLOW_FLUSH_CONTINUE);
     return MGL_HAZARD_OVERFLOW_FLUSH_AND_CONTINUE;
 }
 

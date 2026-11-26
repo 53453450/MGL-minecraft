@@ -31,6 +31,7 @@
 #ifndef MGL_ENV_FLAG_H
 #define MGL_ENV_FLAG_H
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -60,6 +61,12 @@ static inline int mgl_env_flag_value_enabled(const char *value)
 /* Memoized getenv + parse. Defined in mgl_env_flag.c. */
 int mgl_env_flag_enabled(const char *name);
 int mgl_env_flag_enabled_default_on(const char *name);
+
+/* Monotonic cache generation, bumped on every memo insert and on
+ * mgl_env_flag_cache_invalidate().  Registries that keep their own memo
+ * tables (mgl_env_flags.c) compare against this instead of hooking the
+ * invalidation path. */
+uint64_t mgl_env_flag_generation(void);
 
 #ifdef __cplusplus
 }

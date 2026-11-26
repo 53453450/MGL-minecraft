@@ -40,6 +40,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 
 #include "mgl_debug_fbo_stats.h"
+#include "mgl_env_flags.h"
 
 #include "glm_context.h"
 #include "mgl_renderer_backend.h"
@@ -738,12 +739,12 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
     _ctx = save;
 
     mglInitCommandBuffer(&ctx->draw_command_buffer);
-    ctx->draw_defer_enabled = (getenv("MGL_DISABLE_DRAW_DEFER") == NULL);
+    ctx->draw_defer_enabled = !mglEnvFlagIsEnabled(MGL_ENV_DISABLE_DRAW_DEFER);
     /* MGL_SYNC_STRICT: when enabled, every sync boundary takes the most
      * conservative path (full flush + commit + waitUntilCompleted) for
      * regression triage and correctness-baseline comparison.
      * PERF-012: release builds must not ship with this on by accident. */
-    ctx->sync_strict = (getenv("MGL_SYNC_STRICT") != NULL);
+    ctx->sync_strict = mglEnvFlagIsEnabled(MGL_ENV_SYNC_STRICT);
     if (ctx->sync_strict) {
         static int s_sync_strict_warned;
         if (!s_sync_strict_warned) {

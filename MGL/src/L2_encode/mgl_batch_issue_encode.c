@@ -8,6 +8,7 @@
 #include "mgl_types_program.h"    /* Program */
 #include "mgl_draw_issue.h"       /* draw host ports: device / cull-distance */
 #include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "mgl_render_api_command.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_draw.h"
@@ -190,7 +191,7 @@ void mglBatchIssueMDIBatch(void *renderer, MGLDrawBatch *batch, GLMContext glm_c
         .ctx = &ctx, .on_trace = mglIssueTrace, .issue_direct = mglMdiDirect,
         .alloc_scratch = mglMdiScratch, .map_scratch = mglMdiMap, .resolve_index = mglMdiResolve,
     };
-    mgl_batch_mtl_issue_mdi_batch(batch, mgl_env_flag_enabled("MGL_DISABLE_MDI"),
+    mgl_batch_mtl_issue_mdi_batch(batch, mglEnvFlagIsEnabled(MGL_ENV_DISABLE_MDI),
                                   encCtx ? encCtx->render_encoder_owner : NULL, &ops);
 }
 

@@ -23,6 +23,7 @@
 #include "mgl_render_api_pixel.h"
 #include "mgl_trace_log.h"
 #include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "pixel_utils.h"
 #include "mgl_pixel_format.h"
 #include "mgl_texture_compat.h"
@@ -36,13 +37,7 @@ Texture *getTex(GLMContext ctx, GLuint name, GLenum target);
 
 static bool mglDisableFineTextureParamFlush(void)
 {
-    static int s_value = -1;
-    if (s_value < 0)
-    {
-        const char *env = getenv("MGL_DISABLE_FINE_TEXTURE_PARAM_FLUSH");
-        s_value = (env && env[0] != '\0' && strcmp(env, "0") != 0) ? 1 : 0;
-    }
-    return s_value != 0;
+    return mglEnvFlagIsEnabled(MGL_ENV_DISABLE_FINE_TEXTURE_PARAM_FLUSH) != 0;
 }
 
 static void mglFlushPendingDrawsForTextureParameterChange(GLMContext ctx, Texture *tex)

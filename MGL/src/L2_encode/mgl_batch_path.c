@@ -11,6 +11,7 @@
 #include "mgl_batch_path.h"
 
 #include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 
 int mgl_batch_select_path(const MGLBatchSelectInputs *in)
 {
@@ -53,13 +54,13 @@ MGLBatchIcbConfig mgl_batch_icb_config(void)
 {
     MGLBatchIcbConfig cfg = {0};
     /* Unified name or either legacy enable → enable. */
-    if (mgl_env_flag_enabled("MGL_ENABLE_ICB") ||
-        mgl_env_flag_enabled("MGL_ENABLE_ICB_BATCH") ||
-        mgl_env_flag_enabled("MGL_ENABLE_ICB_PIPELINES")) {
+    if (mglEnvFlagIsEnabled(MGL_ENV_ENABLE_ICB) ||
+        mglEnvFlagIsEnabled(MGL_ENV_ENABLE_ICB_BATCH) ||
+        mglEnvFlagIsEnabled(MGL_ENV_ENABLE_ICB_PIPELINES)) {
         cfg.enable = 1u;
     }
-    if (mgl_env_flag_enabled("MGL_DISABLE_ICB") ||
-        mgl_env_flag_enabled("MGL_DISABLE_ICB_BATCH")) {
+    if (mglEnvFlagIsEnabled(MGL_ENV_DISABLE_ICB) ||
+        mglEnvFlagIsEnabled(MGL_ENV_DISABLE_ICB_BATCH)) {
         cfg.disable = 1u;
     }
     return cfg;
