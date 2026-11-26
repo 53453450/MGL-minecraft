@@ -169,10 +169,11 @@ typedef struct MGLBatchRestoreFromKeyOps {
 void mgl_batch_restore_apply_from_key(const MGLBatchRestoreFromKeyOps *ops);
 
 /* Driver of that plan (former -[MGLRenderer restoreStateFromKey:context:],
- * defined in mgl_batch_restore.c): restores program/pipeline, VAO, FBO,
- * viewport and scissor from a batch key. */
+ * defined in mgl_batch_restore_host.c): restores program/pipeline, VAO, FBO,
+ * viewport and scissor from a batch key.  The replay workspace comes from
+ * `session` (must be the current ctx->active_state during flush). */
 void mglBatchRestoreStateFromKey(const MGLStateKey *key, GLMContext glm_ctx,
-                                 GLMState *replay);
+                                 MGLStateReplaySession *session);
 
 /* ---- A3: flush pass state shared by the C driver and the ObjC @try frame ----
  * The frame itself stays in the shim (mglRendererFlushDrawBufferLocked):

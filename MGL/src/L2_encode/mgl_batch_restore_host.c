@@ -71,8 +71,9 @@ static void mglKeyRestoreViewportScissor(void *v, const int32_t vp[4], int sc_en
 }
 
 void mglBatchRestoreStateFromKey(const MGLStateKey *key, GLMContext glm_ctx,
-                                 GLMState *replay)
+                                 MGLStateReplaySession *session)
 {
+    GLMState *replay = session ? mglStateReplayWorkspace(session) : NULL;
     if (!key || !glm_ctx || !replay) return;
     assert(replay == glm_ctx->active_state);
     MGLKeyRestoreCtx c = {.glm = glm_ctx, .replay = replay};

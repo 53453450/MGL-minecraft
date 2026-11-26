@@ -36,7 +36,6 @@
 typedef struct {
     void *r; GLMContext ctx;
     MGLStateReplaySession *session; /* owns workspace/saved/error slots */
-    GLMState *replay;               /* T0-1: explicit flush workspace */
     uint64_t hit; GLenum *err; uint32_t *skipped; MGLStateKey key;
     MGLBatchFlushLoopState *st; MGLEncodeContext enc;
 } FCtx;
@@ -103,7 +102,7 @@ static void fEnc(FCtx *c)
 {
     c->enc.render_encoder_owner =
         mglRendererCommandStateFor(c->r)->currentRenderEncoderOwner;
-    c->enc.state = c->replay; /* T0-1: explicit workspace for issue/encode */
+    c->enc.state = mglStateReplayWorkspace(c->session); /* T0-1: explicit workspace */
 }
 static void fIssS(void *v, uint32_t b)
 { FCtx *c = v; fEnc(c); mglBatchIssueStreamMergedBatch(c->r, FB(c, b), c->ctx, &c->enc); }
@@ -243,11 +242,11 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
     MGLStateReplaySession *session = &pass->replay;
     MGLBatchFlushLoopState st; memset(&st, 0, sizeof(st));
     FCtx fc = {.r = renderer, .ctx = glm_ctx, .session = session,
-               .replay = mglStateReplayWorkspace(session), .hit = hit,
-               .err = &session->replay_error, .skipped = &skipped, .st = &st};
+               .hit = hit, .err = &session->replay_error,
+               .skipped = &skipped, .st = &st};
     memset(&fc.key, 0, sizeof(fc.key));
     memset(&fc.enc, 0, sizeof(fc.enc));
-    assert(fc.replay == glm_ctx->active_state);
+    assert(mglStateReplayWorkspace(session) == glm_ctx->active_state);
     MGLBatchFlushLoopOps ops = {
         .ctx = &fc, .batch_count = fCount, .command_count = fCmds,
         .fill_skip_in = fSkipIn, .note_skip_perf = fNote,
@@ -339,7 +338,7 @@ void mglBatchRestoreStateForBatch(void *renderer, MGLDrawBatch *batch, GLMContex
             mglStateReplayApplySnapshot(session, snap, ubo_ring_only);
         MGL_PERF_ADD(g_mglReplayMemcpyCountSinceSwap, restoredBytes);
     } else {
-        mglBatchRestoreStateFromKey(&batch->key, glm_ctx, replay);
+        mglBatchRestoreStateFromKey(&batch->key, glm_ctx, session);
     }
     mglStateReplayEnsureActive(session);
     mglStateReplayClearDirty(session);
