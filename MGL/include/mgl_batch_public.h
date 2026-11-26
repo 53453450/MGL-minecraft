@@ -67,9 +67,9 @@ extern "C" {
 typedef struct MGLBatchFlushPass {
     uint64_t hit;
     uint32_t skipped;
-    /* State replay owns the workspace GLMState, saved/live pointers, error
-     * slots and the activate/teardown steps; the pass only carries the
-     * session plus batch hit/skipped counters. */
+    /* State replay owns the workspace GLMState, error slot and the
+     * activate/teardown steps; the pass only carries the session plus batch
+     * hit/skipped counters. */
     MGLStateReplaySession replay;
 } MGLBatchFlushPass;
 

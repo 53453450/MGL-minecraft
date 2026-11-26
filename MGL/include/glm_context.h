@@ -257,8 +257,9 @@ typedef struct GLMContextRec_t {
 } GLMContextRec;
 
 /* 1 when flush has redirected active_state away from the live ctx->state.
- * T11-1: the workspace may be the MGLStateReplaySession workspace or the
- * legacy ctx->replay_state. */
+ * T11-1: the workspace is the MGLStateReplaySession workspace during a batch
+ * flush; ctx->replay_state remains reachable only through the legacy
+ * mglCoreActivateReplayState fallback. */
 static inline int mglCtxActiveIsReplayWorkspace(GLMContext ctx)
 {
     return ctx && ctx->active_state && ctx->active_state != &ctx->state;

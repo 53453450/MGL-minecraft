@@ -82,15 +82,16 @@ int main(void)
         CHECK(mglStateReplayBegin(&session, &ctx), "session begin succeeds");
         CHECK(ctx.active_state == &session.workspace,
               "session begin activates the workspace");
-        CHECK(session.saved_state == &ctx.state,
-              "session saved_state is the pre-flush live state");
         CHECK(mglStateReplayReplayError(&session) == GL_NO_ERROR,
               "session replay error starts clean");
         CHECK(mglStateReplayWorkspace(&session) == ctx.active_state,
               "session workspace accessor is the active state");
 
-        /* Object hash tables are sourced from the untouched live state at
-         * snapshot-apply time, not from the workspace copy made at Begin. */
+        /* The workspace tables come from the Begin copy and must not be
+         * re-based on the live struct: a replay-time insert can rehash (and
+         * free) them, and re-basing would drop those names. */
+        const size_t table_size_at_begin = session.workspace.vao_table.size;
+        const size_t table_count_at_begin = session.workspace.vao_table.count;
         ctx.state.vao_table.size = 0x111;
         ctx.state.vao_table.count = 0x222;
 
@@ -107,9 +108,9 @@ int main(void)
               "session apply snapshot copies hot fields");
         CHECK(session.workspace.viewport[0] == 17,
               "session apply snapshot lands in the workspace");
-        CHECK(session.workspace.vao_table.size == 0x111 &&
-              session.workspace.vao_table.count == 0x222,
-              "session apply snapshot sources hash tables from live state");
+        CHECK(session.workspace.vao_table.size == table_size_at_begin &&
+              session.workspace.vao_table.count == table_count_at_begin,
+              "session apply snapshot leaves the workspace tables alone");
 
         /* EnsureActive re-points active_state at the workspace if it moved. */
         ctx.active_state = &ctx.state;
@@ -117,14 +118,14 @@ int main(void)
         CHECK(ctx.active_state == &session.workspace,
               "session ensure active restores the workspace");
 
-        /* The flush check path mirrors live errors through the session's
-         * replay-error slot; FinishTeardown propagates a nonzero value. */
-        GLenum *err_slot = mglStateReplayReplayErrorSlot(&session);
-        CHECK(err_slot == &session.replay_error,
-              "session replay error slot is addressable");
-        *err_slot = GL_INVALID_OPERATION;
+        /* The flush check path reports a nonzero error through the session;
+         * FinishTeardown propagates it. */
+        mglStateReplayNoteError(&session, GL_NO_ERROR);
+        CHECK(mglStateReplayReplayError(&session) == GL_NO_ERROR,
+              "session note error ignores a clean error");
+        mglStateReplayNoteError(&session, GL_INVALID_OPERATION);
         CHECK(mglStateReplayReplayError(&session) == GL_INVALID_OPERATION,
-              "session replay error getter reflects slot writes");
+              "session note error records a nonzero error");
 
         mglStateReplayPrepareTeardown(&session);
         CHECK(ctx.active_state == &ctx.state,

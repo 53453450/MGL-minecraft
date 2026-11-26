@@ -33,8 +33,8 @@
 
 typedef struct {
     void *r; GLMContext ctx;
-    MGLStateReplaySession *session; /* owns workspace/saved/error slots */
-    uint64_t hit; GLenum *err; uint32_t *skipped; MGLStateKey key;
+    MGLStateReplaySession *session; /* owns workspace/error slot */
+    uint64_t hit; GLenum err; uint32_t *skipped; MGLStateKey key;
     MGLBatchFlushLoopState *st; MGLEncodeContext enc;
 } FCtx;
 static MGLDrawBatch *FB(FCtx *c, uint32_t b) { return &c->ctx->draw_command_buffer.batches[b]; }
@@ -76,8 +76,11 @@ static void fRestore(void *v, uint32_t b, uint32_t forced)
 { FCtx *c = v; mglBatchRestoreStateForBatch(c->r, FB(c, b), c->ctx, c->session,
       (c->st->last_key_valid ? &c->key : NULL), forced); }
 static int fCheck(void *v, uint32_t b)
-{ FCtx *c = v; return mglBatchCheckShouldExecute(c->r, FB(c, b), c->ctx, c->hit, b,
-      c->err, c->skipped); }
+{ FCtx *c = v; c->err = (GLenum)mglRenderErrorNone();
+  const int rc = mglBatchCheckShouldExecute(c->r, FB(c, b), c->ctx, c->hit, b,
+      &c->err, c->skipped);
+  mglStateReplayNoteError(c->session, c->err);
+  return rc; }
 static void fMark(void *v, uint32_t b)
 { ((FCtx *)v)->key = FB(v, b)->key; MGL_PERF_INC(g_mglBatchesReplayedSinceSwap); }
 static int fSched(void *v, uint32_t b)
@@ -232,8 +235,7 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
     MGLStateReplaySession *session = &pass->replay;
     MGLBatchFlushLoopState st; memset(&st, 0, sizeof(st));
     FCtx fc = {.r = renderer, .ctx = glm_ctx, .session = session,
-               .hit = hit, .err = mglStateReplayReplayErrorSlot(session),
-               .skipped = &skipped, .st = &st};
+               .hit = hit, .skipped = &skipped, .st = &st};
     memset(&fc.key, 0, sizeof(fc.key));
     memset(&fc.enc, 0, sizeof(fc.enc));
     assert(mglStateReplayWorkspace(session) == glm_ctx->active_state);

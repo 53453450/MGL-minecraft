@@ -195,7 +195,7 @@ void mglBatchRestoreStateFromKey(const MGLStateKey *key, GLMContext glm_ctx,
 
 
 /* Whole restore sequence for one batch (former
- * -[MGLRenderer restoreStateForBatch:...]; mgl_batch_flush_restore_encode.c).
+ * -[MGLRenderer restoreStateForBatch:...]; mgl_batch_restore_host.c).
  * T0-1: the replay workspace is owned by `session` (its GLMState must be the
  * current ctx->active_state during flush); do not rely on implicit
  * active_state lookup for the mutation target. */

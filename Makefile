@@ -1212,7 +1212,9 @@ test-state-invariants:
 
 $(build_dir)/test_active_state_restore: test_legacy_compat/test_active_state_restore.c \
 		MGL/src/L4_context/mgl_renderer_core_state.c \
-		MGL/include/mgl_renderer_core_state.h
+		MGL/include/mgl_renderer_core_state.h \
+		MGL/include/mgl_state_replay.h MGL/include/glm_context.h \
+		MGL/include/mgl_types_state.h
 	@mkdir -p $(dir $@)
 	$(CC) -Wall -Wextra -Werror -g -O0 -std=c11 -isysroot $(SDK_ROOT) \
 		-IMGL/include -IMGL/include/GL -IMGL/src \
@@ -1221,6 +1223,23 @@ $(build_dir)/test_active_state_restore: test_legacy_compat/test_active_state_res
 
 test-active-state-restore: $(build_dir)/test_active_state_restore
 	$(build_dir)/test_active_state_restore
+
+# P1 guard: a per-batch snapshot apply must not roll the replay workspace
+# hash tables back to the pre-flush struct (replay-time inserts rehash and
+# free that storage).  Also runs a real deferred flush end to end.
+$(build_dir)/test_replay_flush_hash: test_legacy_compat/test_replay_flush_hash.c \
+		$(build_dir)/libmgl.dylib \
+		MGL/include/mgl_state_replay.h MGL/include/hash_table.h
+	@mkdir -p $(dir $@)
+	$(CC) -Wall -Wextra -Werror -g -O0 -std=c11 -isysroot $(SDK_ROOT) \
+		-IMGL/include -IMGL/include/GL -IMGL/src \
+		test_legacy_compat/test_replay_flush_hash.c \
+		-L$(build_dir) -lmgl \
+		-framework Metal -framework Foundation -framework Cocoa \
+		-framework QuartzCore -framework OpenGL -o $@
+
+test-replay-flush-hash: $(build_dir)/test_replay_flush_hash
+	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_replay_flush_hash
 
 # Architecture layer gates (docs/MGL-architecture-design.md §9 Phase 0):
 # freeze NEW FE↔Metal / Pass↔Batch / Compiler / Private / DualProxy violations.
@@ -1577,6 +1596,7 @@ test-all:
 	$(MAKE) build_dir=$(build_dir) test-sampler-backend
 	$(MAKE) build_dir=$(build_dir) test-state-invariants
 	$(MAKE) build_dir=$(build_dir) test-active-state-restore
+	$(MAKE) build_dir=$(build_dir) test-replay-flush-hash
 	$(MAKE) build_dir=$(build_dir) test-arch-layer-gates
 	$(MAKE) build_dir=$(build_dir) test-state-dataflow
 	$(MAKE) build_dir=$(build_dir) test-state-snapshot-share

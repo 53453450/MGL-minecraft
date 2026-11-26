@@ -7,8 +7,8 @@
  * state, becomes ctx->active_state while batches replay, and is torn back
  * down to the live state afterwards.  That lifecycle used to be spread across
  * MGLBatchFlushPass fields and the flush/restore encode file.  This session
- * object is the single place that owns the workspace storage, the saved/live
- * state relationship, replay error slots, and the activate/teardown steps.
+ * object is the single place that owns the workspace storage, the live-state
+ * recovery relationship, replay error slots, and the activate/teardown steps.
  * Batch code keeps draw scheduling; state replay keeps GLMState ownership.
  */
 
@@ -27,17 +27,11 @@ extern "C" {
 
 typedef struct MGLStateReplaySession {
     GLMContext ctx;
-    /* Pre-flush active state object.  During replay ctx->active_state points
-     * at `workspace`, so this pointer stays on the untouched live state and
-     * supplies the cold hash tables snapshot restores need. */
-    const GLMState *saved_state;
-    /* Replay workspace storage (was MGLBatchFlushPass.saved). */
+    /* Replay workspace storage (was MGLBatchFlushPass.saved).  Begun as a
+     * full copy of the pre-flush live state, hash tables included. */
     GLMState workspace;
     GLenum saved_error;
     GLenum replay_error;
-    uint8_t used_workspace;
-    /* ctx->active_state currently points at `workspace` (Begin → PrepareTeardown). */
-    uint8_t active;
     /* PrepareTeardown saw live state already active (no replay workspace in
      * play); FinishTeardown copies `workspace` back over live in that case. */
     uint8_t restore_saved;
@@ -50,9 +44,6 @@ int mglStateReplayBegin(MGLStateReplaySession *session, GLMContext ctx);
 /* The replay workspace GLMState (must be ctx->active_state during replay). */
 GLMState *mglStateReplayWorkspace(MGLStateReplaySession *session);
 
-/* The untouched pre-flush live state (cold hash-table source). */
-const GLMState *mglStateReplaySavedState(MGLStateReplaySession *session);
-
 /* Ensure ctx->active_state is the session workspace (same-key skip path). */
 void mglStateReplayEnsureActive(MGLStateReplaySession *session);
 
@@ -62,9 +53,12 @@ void mglStateReplayClearDirty(MGLStateReplaySession *session);
 /* OR renderer dirty bits onto the workspace. */
 void mglStateReplayMarkDirty(MGLStateReplaySession *session, GLuint dirty_bits);
 
-/* Apply one batch state snapshot to the workspace: selective hot-field copy,
- * cold object hash tables from the saved live state, and program/pipeline
- * pointer restore.  Returns the bytes actually written by the hot copy. */
+/* Apply one batch state snapshot to the workspace: selective hot-field copy
+ * and program/pipeline pointer restore.  The workspace hash tables are the
+ * shallow copy Begin made and are deliberately left alone — replay-time
+ * inserts may have grown (and rehashed) them, so re-basing them on the live
+ * struct would drop those names and resurrect freed storage.  Returns the
+ * bytes actually written by the hot copy. */
 size_t mglStateReplayApplySnapshot(MGLStateReplaySession *session,
                                    const GLMState *snapshot,
                                    int skip_volatile_tail);
@@ -83,10 +77,9 @@ void mglStateReplayFinishTeardown(MGLStateReplaySession *session);
 /* The replay error slot (GL_NO_ERROR when clean). */
 GLenum mglStateReplayReplayError(const MGLStateReplaySession *session);
 
-/* Mutable access to the replay-error slot for the flush check path: it
- * mirrors live-state errors here during replay, and FinishTeardown
- * propagates a nonzero value onto the live state. */
-GLenum *mglStateReplayReplayErrorSlot(MGLStateReplaySession *session);
+/* Record a nonzero error observed while batches replay.  FinishTeardown
+ * propagates it onto the live state when the flush began clean. */
+void mglStateReplayNoteError(MGLStateReplaySession *session, GLenum error);
 
 #ifdef __cplusplus
 }

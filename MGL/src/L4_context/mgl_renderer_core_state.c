@@ -52,30 +52,16 @@ void mglCoreRestoreLiveActiveState(MGLRendererCoreState *core, GLMContext ctx)
  * The deferred-draw flush needs a scratch GLMState that mirrors the live
  * state, becomes ctx->active_state while batches replay, and is torn back
  * down afterwards.  This session is the single owner of that workspace, the
- * saved/live relationship, replay error slots, hash-table sync and the
- * activate/teardown steps; batch code keeps draw scheduling only. */
+ * live-state recovery relationship, the replay error slot, hash-table sync
+ * and the activate/teardown steps; batch code keeps draw scheduling only. */
 
-/* The replay workspace shares the live state's object hash tables.  Object
- * tables are copied into the workspace for snapshot restores; at teardown the
- * workspace tables (which may have grown through shared storage) are synced
- * back onto the live state. */
-static void mglStateReplayCopyObjectHashTables(GLMState *dst,
-                                               const GLMState *src)
-{
-    if (!dst || !src) {
-        return;
-    }
-    dst->vao_table = src->vao_table;
-    dst->buffer_table = src->buffer_table;
-    dst->texture_table = src->texture_table;
-    dst->shader_table = src->shader_table;
-    dst->program_table = src->program_table;
-    dst->program_pipeline_table = src->program_pipeline_table;
-    dst->transform_feedback_table = src->transform_feedback_table;
-    dst->renderbuffer_table = src->renderbuffer_table;
-    dst->framebuffer_table = src->framebuffer_table;
-    dst->sampler_table = src->sampler_table;
-}
+/* The replay workspace starts as a memcpy of the live state, so it already
+ * owns a shallow copy of every object hash table.  Those tables must never be
+ * refreshed from the live struct afterwards: a replay-time insert can rehash
+ * the workspace table, which frees the storage the live struct still points
+ * at, and copying the live struct back would both resurrect that dangling
+ * pointer and drop the names inserted during replay.  Teardown therefore
+ * syncs one way, workspace -> live. */
 
 static void mglStateReplaySyncHashTablesFromReplay(GLMState *live,
                                                    const GLMState *replay)
@@ -115,15 +101,11 @@ int mglStateReplayBegin(MGLStateReplaySession *session, GLMContext ctx)
     session->ctx = ctx;
     /* The pre-flush active state stays untouched on the live side; the
      * workspace is the scratch copy replay mutates. */
-    session->saved_state = ctx->active_state;
     memcpy(&session->workspace, ctx->active_state, sizeof(session->workspace));
     session->saved_error = session->workspace.error;
     session->replay_error = GL_NO_ERROR;
-    session->used_workspace = 1;
-    session->active = 0;
     session->restore_saved = 0;
     mglContextSetActiveState(ctx, &session->workspace);
-    session->active = 1;
     mglContextAssertActiveState(ctx);
     return 1;
 }
@@ -131,11 +113,6 @@ int mglStateReplayBegin(MGLStateReplaySession *session, GLMContext ctx)
 GLMState *mglStateReplayWorkspace(MGLStateReplaySession *session)
 {
     return session ? &session->workspace : NULL;
-}
-
-const GLMState *mglStateReplaySavedState(MGLStateReplaySession *session)
-{
-    return session ? session->saved_state : NULL;
 }
 
 void mglStateReplayEnsureActive(MGLStateReplaySession *session)
@@ -146,7 +123,6 @@ void mglStateReplayEnsureActive(MGLStateReplaySession *session)
     if (session->ctx->active_state != &session->workspace) {
         mglContextSetActiveState(session->ctx, &session->workspace);
     }
-    session->active = 1;
 }
 
 void mglStateReplayClearDirty(MGLStateReplaySession *session)
@@ -176,7 +152,6 @@ size_t mglStateReplayApplySnapshot(MGLStateReplaySession *session,
         skip_volatile_tail
             ? mglCopyHotStateFieldsIfChangedSkipVolatileTail(dst, snapshot)
             : mglCopyHotStateFieldsIfChanged(dst, snapshot);
-    mglStateReplayCopyObjectHashTables(dst, session->saved_state);
     mglRestoreProgramPipelinePair(session->ctx, dst->program_name,
                                   dst->var.program_pipeline_binding);
     return copied;
@@ -196,7 +171,6 @@ void mglStateReplayPrepareTeardown(MGLStateReplaySession *session)
         mglStateReplaySyncHashTablesFromReplay(&ctx->state, active);
     }
     mglContextSetActiveState(ctx, &ctx->state);
-    session->active = 0;
 }
 
 void mglStateReplayFinishTeardown(MGLStateReplaySession *session)
@@ -215,8 +189,6 @@ void mglStateReplayFinishTeardown(MGLStateReplaySession *session)
         session->replay_error != GL_NO_ERROR) {
         ctx->state.error = session->replay_error;
     }
-    session->used_workspace = 0;
-    session->active = 0;
     session->restore_saved = 0;
 }
 
@@ -225,9 +197,13 @@ GLenum mglStateReplayReplayError(const MGLStateReplaySession *session)
     return session ? session->replay_error : GL_NO_ERROR;
 }
 
-GLenum *mglStateReplayReplayErrorSlot(MGLStateReplaySession *session)
+void mglStateReplayNoteError(MGLStateReplaySession *session, GLenum error)
 {
-    return session ? &session->replay_error : NULL;
+    /* Mirrors the check path's capture: only a nonzero error is recorded,
+     * and a later nonzero error replaces it. */
+    if (session && error != GL_NO_ERROR) {
+        session->replay_error = error;
+    }
 }
 
 void mglCoreAssertDualProxy(const MGLRendererCoreState *core, GLMContext ctx)
