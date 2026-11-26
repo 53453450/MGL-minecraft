@@ -168,6 +168,10 @@ typedef struct MGLBatchRestoreFromKeyOps {
 
 void mgl_batch_restore_apply_from_key(const MGLBatchRestoreFromKeyOps *ops);
 
+/* Binding-state validity probe shared by the same-key skip fill and the
+ * per-batch restore driver (was a flush-file static). */
+int mglBatchBindingStateIsValid(void *owner);
+
 /* Driver of that plan (former -[MGLRenderer restoreStateFromKey:context:],
  * defined in mgl_batch_restore_host.c): restores program/pipeline, VAO, FBO,
  * viewport and scissor from a batch key.  The replay workspace comes from
