@@ -527,7 +527,7 @@ void mglBindingStateBindStageFallbackBuffers(
     void *renderer, int shader_stage, int is_fragment, Program *active_program,
     bool *any_binding_present, bool *base_binding_present,
     const MGLEncodeContext *enc_ctx, MGLRenderBindingSnapshot *binding_snapshot,
-    int use_snapshot, uint32_t max_metal_slots, int enable_all_slot_fill)
+    int use_snapshot, uint32_t max_metal_slots)
 {
     if (!renderer || !enc_ctx) {
         return;
@@ -612,7 +612,7 @@ void mglBindingStateBindStageFallbackBuffers(
         }
     }
 
-    if (enable_all_slot_fill && fallback_binding_buffer) {
+    if (fallback_binding_buffer) {
         for (size_t s = 0; s < kMGLMaxMetalVertexBufferCount; s++) {
             /* processGLState binds these reserved packs via setBytes after
              * stage-buffer sync.  Filling them with the fallback MTLBuffer

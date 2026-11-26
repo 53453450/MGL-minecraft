@@ -85,7 +85,6 @@ extern size_t mglRendererBuildCurrentVertexAttribBytes(GLMContext ctx,
 
 /* The Objective-C header's constants and one-line predicates, in C. */
 #define MGL_BINDING_RESOURCE_STORAGE_SHARED 0u
-#define kMGLEnableVertexAllSlotFallback 1
 
 static bool mglSeShouldTraceCall(uint64_t count)
 {
@@ -971,8 +970,8 @@ bool mglStageEncodeBindVertexBuffers(void *renderer,
         mglBindingStateBindStageFallbackBuffers(
             renderer, vertex_stage, 0, active_program, any_binding_present,
             base_binding_present, enc_ctx, &vbind_snapshot,
-            use_vertex_binding_snapshot, (uint32_t)kMGLMaxMetalVertexBufferCount,
-            kMGLEnableVertexAllSlotFallback);
+            use_vertex_binding_snapshot,
+            (uint32_t)kMGLMaxMetalVertexBufferCount);
     }
 
     mglSeBindPointSizeParams(renderer, any_binding_present, enc_ctx,
@@ -1068,7 +1067,7 @@ bool mglStageEncodeBindFragmentBuffers(void *renderer,
         mglBindingStateBindStageFallbackBuffers(
             renderer, _FRAGMENT_SHADER, 1, active_program, any_binding_present,
             base_binding_present, enc_ctx, &snapshot, use_binding_snapshot,
-            MAX_BINDABLE_BUFFERS, 1);
+            MAX_BINDABLE_BUFFERS);
     }
 
     mglSeFinalizePresentMask(renderer, 1, any_binding_present,

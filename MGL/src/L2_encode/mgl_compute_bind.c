@@ -16,9 +16,9 @@
  *   MGL_CBIND_RETAIN_TEMP(obj)   -> mglComputeBindRetainTemp()
  *   MGL_CBIND_EMIT_BUFFER(...)   -> mglComputeBindEmitBuffer()
  *
- * `useComputeBindingSnapshot` was the constant YES, so the direct
- * mglComputeSetBuffer path stays as the (dead, as before) else branch and the
- * snapshot path is what runs.  Everything else is the mechanical translation:
+ * `useComputeBindingSnapshot` was the constant YES, so only the snapshot path
+ * was translated; the direct mglComputeSetBuffer branch never existed in the
+ * C twin.  Everything else is the mechanical translation:
  * ctx -> areas.ctx, MGL_STATE(ctx) -> the twin below, "[self ...]" -> the C
  * entries of mgl_renderer_ports.h, NSLog -> fprintf on the same sink.
  */

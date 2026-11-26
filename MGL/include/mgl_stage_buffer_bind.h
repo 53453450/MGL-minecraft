@@ -47,12 +47,14 @@ bool mglBindingStateBindStageBufferMapEntries(
     uint32_t max_metal_slots, int allow_isolate_when_gpu,
     int needs_copy_back_on_isolate);
 
-/* Fill every unbound slot of one stage with the backend's fallback buffer. */
+/* Fill every unbound slot of one stage with the backend's fallback buffer.
+ * The all-slot fill is unconditional: the ObjC constant that used to gate it
+ * (kMGLEnableVertexAllSlotFallback) was always YES. */
 void mglBindingStateBindStageFallbackBuffers(
     void *renderer, int shader_stage, int is_fragment, Program *active_program,
     bool *any_binding_present, bool *base_binding_present,
     const MGLEncodeContext *enc_ctx, MGLRenderBindingSnapshot *binding_snapshot,
-    int use_snapshot, uint32_t max_metal_slots, int enable_all_slot_fill);
+    int use_snapshot, uint32_t max_metal_slots);
 
 #ifdef __cplusplus
 }

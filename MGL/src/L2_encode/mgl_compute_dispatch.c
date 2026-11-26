@@ -188,28 +188,13 @@ bool mglComputeRunDispatchOrchestrationLocked(
     }
 
     MGLStageBindingCopyBackList copyBacks = {0};
-    const bool useExecutionPlan = true;
     MGLRenderComputeExecutionPlan executionPlan = {0};
-    void *executionTemporaries = useExecutionPlan
-        ? mglRendererTemporariesCreate() : NULL;
-    void *computeCommandEncoder = NULL;
-    if (!useExecutionPlan) {
-        computeCommandEncoder = mglRenderCreateComputeEncoderBorrowed(
-            command_buffer_owner);
-        if (!computeCommandEncoder) {
-            fprintf(stderr,
-                    "MGL ERROR: Failed to create compute command encoder for %s\n",
-                    reason ? reason : "dispatch");
-            return false;
-        }
-    }
+    void *executionTemporaries = mglRendererTemporariesCreate();
 
-    if (!mglComputeProcess(renderer, computeCommandEncoder, &copyBacks,
-                           useExecutionPlan ? &executionPlan : NULL,
+    /* The execution-plan path owns its own encoder; the pre-plan direct
+     * encoder path was the constant-false ObjC branch. */
+    if (!mglComputeProcess(renderer, NULL, &copyBacks, &executionPlan,
                            executionTemporaries)) {
-        if (computeCommandEncoder) {
-            (void)mglRenderEndComputeEncoder(computeCommandEncoder);
-        }
         mglClearStageBindingCopyBacks(renderer, &copyBacks);
         mglRendererTemporariesRelease(executionTemporaries);
         return false;
@@ -220,9 +205,6 @@ bool mglComputeRunDispatchOrchestrationLocked(
         fprintf(stderr,
                 "MGL COMPUTE ERROR: %s with no current compute program after binding\n",
                 reason ? reason : "glDispatchCompute");
-        if (computeCommandEncoder) {
-            (void)mglRenderEndComputeEncoder(computeCommandEncoder);
-        }
         mglClearStageBindingCopyBacks(renderer, &copyBacks);
         mglDispatchError(glm_ctx, __FUNCTION__, (GLenum)mglRenderErrorInvalidOperation());
         mglRendererTemporariesRelease(executionTemporaries);
@@ -235,9 +217,6 @@ bool mglComputeRunDispatchOrchestrationLocked(
         fprintf(stderr,
                 "MGL COMPUTE ERROR: %s with zero local workgroup size\n",
                 reason ? reason : "glDispatchCompute");
-        if (computeCommandEncoder) {
-            (void)mglRenderEndComputeEncoder(computeCommandEncoder);
-        }
         mglClearStageBindingCopyBacks(renderer, &copyBacks);
         mglDispatchError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorInvalidOperation());
@@ -246,80 +225,61 @@ bool mglComputeRunDispatchOrchestrationLocked(
     }
 
     bool hasCopyBackEntries = false;
-    if (useExecutionPlan) {
-        /* Copy-back resources are consumed by a following blit/CPU-visible
-         * transaction. Request an explicit buffer barrier at the end of the
-         * compute encoder so the plan carries the visibility requirement
-         * alongside dispatch and binding state. */
-        for (size_t slot = 0; slot < kMGLMaxBufferSlots; slot++) {
-            if (copyBacks.slots[slot].length != 0) {
-                hasCopyBackEntries = true;
-                break;
-            }
+    /* Copy-back resources are consumed by a following blit/CPU-visible
+     * transaction. Request an explicit buffer barrier at the end of the
+     * compute encoder so the plan carries the visibility requirement
+     * alongside dispatch and binding state. */
+    for (size_t slot = 0; slot < kMGLMaxBufferSlots; slot++) {
+        if (copyBacks.slots[slot].length != 0) {
+            hasCopyBackEntries = true;
+            break;
         }
-        executionPlan.barrier_scope = hasCopyBackEntries
-            ? MGL_RENDER_COMPUTE_BARRIER_BUFFERS
-            : MGL_RENDER_COMPUTE_BARRIER_NONE;
-        executionPlan.dispatch = (MGLRenderComputePlan){
-            .dispatch_kind = dispatch_kind,
-            .groups_x = groups_x,
-            .groups_y = groups_y,
-            .groups_z = groups_z,
-            .local_x = ptr->local_workgroup_size.x,
-            .local_y = ptr->local_workgroup_size.y,
-            .local_z = ptr->local_workgroup_size.z,
-            .indirect_buffer = indirect_buffer,
-            .indirect_offset = indirect_offset,
-        };
-        executionPlan.threadgroup_memory_length = ptr->shared_memory_bytes;
-        MGLRenderCopyBackEntry copyBackEntries[kMGLMaxBufferSlots] = {0};
-        uint32_t copyBackEntryCount = mglRenderCollectCopyBackEntries(
-            (const MGLRenderCopyBackEntry *)copyBacks.slots, kMGLMaxBufferSlots,
-            copyBackEntries, kMGLMaxBufferSlots);
-        MGLRenderComputeExecutionResult executionResult = {0};
-        char executionError[256] = {0};
-        if (mglRenderExecuteComputeExecutionPlan(
-                command_buffer_owner,
-                recovery_owner,
-                &executionPlan,
-                copyBackEntries,
-                copyBackEntryCount,
-                0u,
-                &executionResult,
-                executionError,
-                sizeof(executionError)) != 0) {
-            if (executionResult.transaction.device_reset_requested) {
-                mglRendererRequestDeviceReset(renderer);
-            }
-            fprintf(stderr,
-                    "MGL COMPUTE ERROR: C++ %s execution transaction failed: %s\n",
-                    reason ? reason : "dispatch",
-                    executionError[0] ? executionError : "unknown error");
-            mglClearStageBindingCopyBacks(renderer, &copyBacks);
-            mglDispatchError(glm_ctx, __FUNCTION__, (GLenum)mglRenderErrorInvalidOperation());
-            mglRendererTemporariesRelease(executionTemporaries);
-            return false;
+    }
+    executionPlan.barrier_scope = hasCopyBackEntries
+        ? MGL_RENDER_COMPUTE_BARRIER_BUFFERS
+        : MGL_RENDER_COMPUTE_BARRIER_NONE;
+    executionPlan.dispatch = (MGLRenderComputePlan){
+        .dispatch_kind = dispatch_kind,
+        .groups_x = groups_x,
+        .groups_y = groups_y,
+        .groups_z = groups_z,
+        .local_x = ptr->local_workgroup_size.x,
+        .local_y = ptr->local_workgroup_size.y,
+        .local_z = ptr->local_workgroup_size.z,
+        .indirect_buffer = indirect_buffer,
+        .indirect_offset = indirect_offset,
+    };
+    executionPlan.threadgroup_memory_length = ptr->shared_memory_bytes;
+    MGLRenderCopyBackEntry copyBackEntries[kMGLMaxBufferSlots] = {0};
+    uint32_t copyBackEntryCount = mglRenderCollectCopyBackEntries(
+        (const MGLRenderCopyBackEntry *)copyBacks.slots, kMGLMaxBufferSlots,
+        copyBackEntries, kMGLMaxBufferSlots);
+    MGLRenderComputeExecutionResult executionResult = {0};
+    char executionError[256] = {0};
+    if (mglRenderExecuteComputeExecutionPlan(
+            command_buffer_owner,
+            recovery_owner,
+            &executionPlan,
+            copyBackEntries,
+            copyBackEntryCount,
+            0u,
+            &executionResult,
+            executionError,
+            sizeof(executionError)) != 0) {
+        if (executionResult.transaction.device_reset_requested) {
+            mglRendererRequestDeviceReset(renderer);
         }
+        fprintf(stderr,
+                "MGL COMPUTE ERROR: C++ %s execution transaction failed: %s\n",
+                reason ? reason : "dispatch",
+                executionError[0] ? executionError : "unknown error");
         mglClearStageBindingCopyBacks(renderer, &copyBacks);
-    } else {
-        MGLRenderThreadgroupSize tg = {0};
-        mglRenderThreadgroupSize(
-            ptr->local_workgroup_size.x, ptr->local_workgroup_size.y,
-            ptr->local_workgroup_size.z, &tg);
-        if (dispatch_kind == MGL_RENDER_COMPUTE_DISPATCH_DIRECT) {
-            (void)mglRenderDispatchCompute(computeCommandEncoder, groups_x,
-                                           groups_y, groups_z, tg.x, tg.y, tg.z);
-        } else {
-            (void)mglRenderDispatchComputeIndirect(computeCommandEncoder,
-                                                   indirect_buffer,
-                                                   (uint64_t)indirect_offset,
-                                                   tg.x, tg.y, tg.z);
-        }
+        mglDispatchError(glm_ctx, __FUNCTION__, (GLenum)mglRenderErrorInvalidOperation());
+        mglRendererTemporariesRelease(executionTemporaries);
+        return false;
     }
+    mglClearStageBindingCopyBacks(renderer, &copyBacks);
 
-    if (computeCommandEncoder) {
-        (void)mglRenderEndComputeEncoder(computeCommandEncoder);
-    }
     /* Without this, a dispatch with no copy-backs stays in the current
      * command buffer and flushCommandBufferLocked's empty-CB skip drops it:
      * glFinish then never executes the compute writes (SSBO stores vanish). */
@@ -327,16 +287,7 @@ bool mglComputeRunDispatchOrchestrationLocked(
         mglRendererSetCommandBufferHasWork(renderer, 1);
     }
 
-    if (!useExecutionPlan &&
-        !mglFlushStageBindingCopyBacks(renderer, &copyBacks, 0)) {
-        fprintf(stderr,
-                "MGL COMPUTE ERROR: failed to copy isolated writable buffer prefixes after %s\n",
-                reason ? reason : "dispatch");
-        mglDispatchError(glm_ctx, __FUNCTION__, (GLenum)mglRenderErrorOutOfMemory());
-        mglRendererTemporariesRelease(executionTemporaries);
-        return false;
-    }
-    if (useExecutionPlan && hasCopyBackEntries &&
+    if (hasCopyBackEntries &&
         !mglRenderPassNewCommandBufferLocked(renderer)) {
         fprintf(stderr,
                 "MGL COMPUTE ERROR: failed to install post-compute command buffer after %s\n",
