@@ -232,7 +232,7 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
     MGLStateReplaySession *session = &pass->replay;
     MGLBatchFlushLoopState st; memset(&st, 0, sizeof(st));
     FCtx fc = {.r = renderer, .ctx = glm_ctx, .session = session,
-               .hit = hit, .err = &session->replay_error,
+               .hit = hit, .err = mglStateReplayReplayErrorSlot(session),
                .skipped = &skipped, .st = &st};
     memset(&fc.key, 0, sizeof(fc.key));
     memset(&fc.enc, 0, sizeof(fc.enc));

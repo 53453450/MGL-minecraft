@@ -225,6 +225,11 @@ GLenum mglStateReplayReplayError(const MGLStateReplaySession *session)
     return session ? session->replay_error : GL_NO_ERROR;
 }
 
+GLenum *mglStateReplayReplayErrorSlot(MGLStateReplaySession *session)
+{
+    return session ? &session->replay_error : NULL;
+}
+
 void mglCoreAssertDualProxy(const MGLRendererCoreState *core, GLMContext ctx)
 {
     (void)core;

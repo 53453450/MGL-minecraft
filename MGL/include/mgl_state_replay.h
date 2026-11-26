@@ -83,6 +83,11 @@ void mglStateReplayFinishTeardown(MGLStateReplaySession *session);
 /* The replay error slot (GL_NO_ERROR when clean). */
 GLenum mglStateReplayReplayError(const MGLStateReplaySession *session);
 
+/* Mutable access to the replay-error slot for the flush check path: it
+ * mirrors live-state errors here during replay, and FinishTeardown
+ * propagates a nonzero value onto the live state. */
+GLenum *mglStateReplayReplayErrorSlot(MGLStateReplaySession *session);
+
 #ifdef __cplusplus
 }
 #endif

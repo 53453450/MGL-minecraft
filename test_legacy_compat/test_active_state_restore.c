@@ -3,6 +3,7 @@
 #include "mgl_renderer_core_state.h"
 #include "mgl_encode_context.h"
 #include "mgl_state_replay.h"
+#include "hash_table.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -85,6 +86,13 @@ int main(void)
               "session saved_state is the pre-flush live state");
         CHECK(mglStateReplayReplayError(&session) == GL_NO_ERROR,
               "session replay error starts clean");
+        CHECK(mglStateReplayWorkspace(&session) == ctx.active_state,
+              "session workspace accessor is the active state");
+
+        /* Object hash tables are sourced from the untouched live state at
+         * snapshot-apply time, not from the workspace copy made at Begin. */
+        ctx.state.vao_table.size = 0x111;
+        ctx.state.vao_table.count = 0x222;
 
         mglStateReplayMarkDirty(&session, DIRTY_BUFFER);
         CHECK((session.workspace.dirty_bits & DIRTY_BUFFER) != 0u,
@@ -99,6 +107,24 @@ int main(void)
               "session apply snapshot copies hot fields");
         CHECK(session.workspace.viewport[0] == 17,
               "session apply snapshot lands in the workspace");
+        CHECK(session.workspace.vao_table.size == 0x111 &&
+              session.workspace.vao_table.count == 0x222,
+              "session apply snapshot sources hash tables from live state");
+
+        /* EnsureActive re-points active_state at the workspace if it moved. */
+        ctx.active_state = &ctx.state;
+        mglStateReplayEnsureActive(&session);
+        CHECK(ctx.active_state == &session.workspace,
+              "session ensure active restores the workspace");
+
+        /* The flush check path mirrors live errors through the session's
+         * replay-error slot; FinishTeardown propagates a nonzero value. */
+        GLenum *err_slot = mglStateReplayReplayErrorSlot(&session);
+        CHECK(err_slot == &session.replay_error,
+              "session replay error slot is addressable");
+        *err_slot = GL_INVALID_OPERATION;
+        CHECK(mglStateReplayReplayError(&session) == GL_INVALID_OPERATION,
+              "session replay error getter reflects slot writes");
 
         mglStateReplayPrepareTeardown(&session);
         CHECK(ctx.active_state == &ctx.state,
@@ -106,6 +132,8 @@ int main(void)
         mglStateReplayFinishTeardown(&session);
         CHECK(ctx.active_state == &ctx.state,
               "session finish teardown keeps live active_state");
+        CHECK(ctx.state.error == GL_INVALID_OPERATION,
+              "session finish teardown propagates replay error to live state");
     }
 
     if (failures) {
