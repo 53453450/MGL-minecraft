@@ -65,7 +65,7 @@
 
 /* STATE() / STATE_VAR() / VAO() redirect through ctx->active_state.
  * During batch flush, active_state points at the flush workspace
- * (pass->saved; T11-1).  GL error_queue must never use STATE() — see
+ * (the MGLStateReplaySession workspace; T11-1).  GL error_queue must never use STATE() — see
  * LIVE_STATE / T0-2. */
 #define STATE(_VAR_)     ctx->active_state->_VAR_
 #define STATE_VAR(_VAR_) ctx->active_state->var._VAR_
@@ -248,15 +248,17 @@ typedef struct GLMContextRec_t {
     /* Current GL baseVertex for DrawElements*BaseVertex (0 otherwise). */
     GLint shader_base_vertex;
 
-    /* Trailing replay workspace fallback (R3 / T11-1).  Flush prefers
-     * pass->saved as the single workspace; this field remains for callers
-     * that activate replay without a flush pass (NULL workspace → copy here).
+    /* Trailing replay workspace fallback (R3 / T11-1).  Flush prefers the
+     * MGLStateReplaySession workspace as the single workspace; this field
+     * remains for callers that activate replay without a flush pass
+     * (NULL workspace → copy here).
      * Kept last so inserting it does not shift earlier GLMContextRec offsets. */
     GLMState replay_state;
 } GLMContextRec;
 
 /* 1 when flush has redirected active_state away from the live ctx->state.
- * T11-1: the workspace may be pass->saved or the legacy ctx->replay_state. */
+ * T11-1: the workspace may be the MGLStateReplaySession workspace or the
+ * legacy ctx->replay_state. */
 static inline int mglCtxActiveIsReplayWorkspace(GLMContext ctx)
 {
     return ctx && ctx->active_state && ctx->active_state != &ctx->state;

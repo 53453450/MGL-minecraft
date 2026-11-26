@@ -2,9 +2,22 @@
 
 #include "mgl_renderer_core_state.h"
 #include "mgl_encode_context.h"
+#include "mgl_state_replay.h"
 
 #include <stdio.h>
 #include <string.h>
+
+/* mgl_renderer_core_state.c also implements MGLStateReplaySession, whose
+ * snapshot/teardown paths call the renderer program/pipeline restore.  This
+ * test only exercises the active-state helpers, so provide a link stub for
+ * that renderer entry (it is never called here). */
+void mglRestoreProgramPipelinePair(GLMContext ctx, GLuint programName,
+                                   GLuint pipelineName)
+{
+    (void)ctx;
+    (void)programName;
+    (void)pipelineName;
+}
 
 static int failures;
 
@@ -54,6 +67,46 @@ int main(void)
           "fallback snapshots the live state exactly once");
     mglCoreRestoreLiveActiveState(NULL, &ctx);
     CHECK(ctx.active_state == &ctx.state, "fallback teardown restores live state");
+
+    /* MGLStateReplaySession owns the same workspace lifecycle the flush pass
+     * used to drive inline: begin switches active_state to the workspace,
+     * apply refreshes hot fields, and the two teardown phases restore live. */
+    {
+        MGLStateReplaySession session;
+        GLMState snap;
+        memset(&session, 0, sizeof(session));
+        memset(&snap, 0, sizeof(snap));
+        ctx.active_state = &ctx.state;
+
+        CHECK(mglStateReplayBegin(&session, &ctx), "session begin succeeds");
+        CHECK(ctx.active_state == &session.workspace,
+              "session begin activates the workspace");
+        CHECK(session.saved_state == &ctx.state,
+              "session saved_state is the pre-flush live state");
+        CHECK(mglStateReplayReplayError(&session) == GL_NO_ERROR,
+              "session replay error starts clean");
+
+        mglStateReplayMarkDirty(&session, DIRTY_BUFFER);
+        CHECK((session.workspace.dirty_bits & DIRTY_BUFFER) != 0u,
+              "session mark dirty sets workspace bits");
+        mglStateReplayClearDirty(&session);
+        CHECK(session.workspace.dirty_bits == 0u,
+              "session clear dirty drops workspace bits");
+
+        snap.dirty_bits = DIRTY_VAO;
+        snap.viewport[0] = 17;
+        CHECK(mglStateReplayApplySnapshot(&session, &snap, 0) > 0,
+              "session apply snapshot copies hot fields");
+        CHECK(session.workspace.viewport[0] == 17,
+              "session apply snapshot lands in the workspace");
+
+        mglStateReplayPrepareTeardown(&session);
+        CHECK(ctx.active_state == &ctx.state,
+              "session prepare teardown restores live active_state");
+        mglStateReplayFinishTeardown(&session);
+        CHECK(ctx.active_state == &ctx.state,
+              "session finish teardown keeps live active_state");
+    }
 
     if (failures) {
         return 1;

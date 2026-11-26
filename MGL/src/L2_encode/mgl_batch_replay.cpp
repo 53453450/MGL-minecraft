@@ -546,54 +546,6 @@ extern "C" void mgl_batch_replay_fill_simple_cmd_common(
     };
 }
 
-extern "C" void mgl_batch_replay_copy_object_hash_tables(GLMState *dst,
-                                                         const GLMState *src)
-{
-    if (!dst || !src) {
-        return;
-    }
-    dst->vao_table = src->vao_table;
-    dst->buffer_table = src->buffer_table;
-    dst->texture_table = src->texture_table;
-    dst->shader_table = src->shader_table;
-    dst->program_table = src->program_table;
-    dst->program_pipeline_table = src->program_pipeline_table;
-    dst->transform_feedback_table = src->transform_feedback_table;
-    dst->renderbuffer_table = src->renderbuffer_table;
-    dst->framebuffer_table = src->framebuffer_table;
-    dst->sampler_table = src->sampler_table;
-}
-
-extern "C" void mgl_batch_replay_sync_hash_tables_from_replay(
-    GLMState *live, const GLMState *replay)
-{
-    if (!live || !replay) {
-        return;
-    }
-    live->vao_table = replay->vao_table;
-    live->buffer_table = replay->buffer_table;
-    live->texture_table = replay->texture_table;
-    live->shader_table = replay->shader_table;
-    live->program_table = replay->program_table;
-    live->program_pipeline_table = replay->program_pipeline_table;
-    live->transform_feedback_table = replay->transform_feedback_table;
-    live->renderbuffer_table = replay->renderbuffer_table;
-    live->framebuffer_table = replay->framebuffer_table;
-    live->sampler_table = replay->sampler_table;
-    live->sync_table = replay->sync_table;
-    /* T4-1: OR dirty latches from the workspace onto live. Never assign over
-     * live bits — that cleared flush-surviving invalidations (test_dirty_hash).
-     * Cached digests stay on live; dirty forces recompute. */
-    live->texture_dirty =
-        (uint8_t)(live->texture_dirty | replay->texture_dirty);
-    live->vertex_layout_dirty =
-        (uint8_t)(live->vertex_layout_dirty | replay->vertex_layout_dirty);
-    live->render_state_dirty =
-        (uint8_t)(live->render_state_dirty | replay->render_state_dirty);
-    live->uniform_buffer_dirty =
-        (uint8_t)(live->uniform_buffer_dirty | replay->uniform_buffer_dirty);
-}
-
 #include "mgl_renderer_backend.h"
 
 extern "C" Program *mglResolveProgramForStageFromState(GLMContext ctx, int stage);

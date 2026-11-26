@@ -62,8 +62,9 @@ typedef struct MGLRendererCoreState_t {
 
 /* Point ctx->active_state at a flush-owned replay workspace.
  * `workspace` must already hold a valid copy of the pre-flush live state
- * (typically &pass->saved).  Passing NULL falls back to ctx->replay_state
- * and copies live into it — retained for callers that have no pass buffer. */
+ * (typically the MGLStateReplaySession workspace).  Passing NULL falls back
+ * to ctx->replay_state and copies live into it — retained for callers that
+ * have no session workspace. */
 void mglCoreActivateReplayState(MGLRendererCoreState *core, GLMContext ctx,
                                 GLMState *workspace);
 

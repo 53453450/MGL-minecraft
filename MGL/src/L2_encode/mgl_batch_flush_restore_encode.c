@@ -22,6 +22,7 @@
 #include "mgl_render_api_query.h"
 #include "mgl_batch_path.h"
 #include "mgl_batch_replay.h"
+#include "mgl_state_replay.h"
 #include "mgl_batch_issue.h"
 #include "mgl_batch_mtl_encode.h"
 #include "mgl_attachment_binding.h"
@@ -34,8 +35,8 @@
 
 typedef struct {
     void *r; GLMContext ctx;
-    GLMState *replay;           /* T0-1: explicit flush workspace */
-    const GLMState *saved;      /* pre-flush live copy; same as replay after T11-1 */
+    MGLStateReplaySession *session; /* owns workspace/saved/error slots */
+    GLMState *replay;               /* T0-1: explicit flush workspace */
     uint64_t hit; GLenum *err; uint32_t *skipped; MGLStateKey key;
     MGLBatchFlushLoopState *st; MGLEncodeContext enc;
 } FCtx;
@@ -70,22 +71,21 @@ static void fNote(void *v, int d) { (void)v; mgl_batch_mtl_restore_note_skip_fai
 static int fOracleEq(void *v, uint32_t b) { return mglStateKeysEqual(&FB(v, b)->key, &((FCtx *)v)->key); }
 static void fOracle(void *v) { (void)v; MGL_PERF_INC(g_mglSameKeyOracleWouldSkipSinceSwap); }
 static void fApplySkip(void *v, uint32_t b)
-{ (void)b; FCtx *c = v; MGLRendererStateView areas; mglRendererFillStateView(c->r, &areas);
-  if (c->ctx && c->ctx->active_state != c->replay)
-      mglRendererSetActiveState(c->r, c->replay);
-  mglClearAllRendererDirtyBits(c->replay);
+{ (void)b; FCtx *c = v;
+  mglStateReplayEnsureActive(c->session);
+  mglStateReplayClearDirty(c->session);
   /* State key omits VBO content_version; keep buffer/VAO dirty so
    * processGLState still uploads Metal when SubData landed without a key
    * change (and without a hazard flush). */
-  mglMarkRendererDirtyBits(c->replay, DIRTY_BUFFER | DIRTY_VAO);
+  mglStateReplayMarkDirty(c->session, DIRTY_BUFFER | DIRTY_VAO);
   MGL_PERF_INC(g_mglSameKeyRestoreSkipsSinceSwap); }
 static void fSetAbs(void *v, int w)
 { MGLRendererStateView areas; mglRendererFillStateView(((FCtx *)v)->r, &areas);
   MGLBatchingState *bs = areas.batching;
   if (bs) bs->absoluteVertexBindingOffsets = w ? 1u : 0u; }
 static void fRestore(void *v, uint32_t b, uint32_t forced)
-{ FCtx *c = v; mglBatchRestoreStateForBatch(c->r, FB(c, b), c->ctx, c->replay,
-      c->saved, (c->st->last_key_valid ? &c->key : NULL), forced); }
+{ FCtx *c = v; mglBatchRestoreStateForBatch(c->r, FB(c, b), c->ctx, c->session,
+      (c->st->last_key_valid ? &c->key : NULL), forced); }
 static int fCheck(void *v, uint32_t b)
 { FCtx *c = v; return mglBatchCheckShouldExecute(c->r, FB(c, b), c->ctx, c->hit, b,
       c->err, c->skipped); }
@@ -223,13 +223,12 @@ int mglBatchFlushBegin(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pa
     static uint64_t s_hit = 0;
     pass->hit = ++s_hit;
     pass->skipped = 0;
-    memcpy(&pass->saved, glm_ctx->active_state, sizeof(pass->saved));
-    pass->saved_error = pass->saved.error;
-    /* T11-1: one full copy (into pass->saved) then point both proxies at it.
-     * Do not memcpy again into ctx->replay_state. */
-    mglCoreActivateReplayState(areas.core, glm_ctx, &pass->saved);
+    /* The session owns the workspace copy, saved/live pointers, error slots
+     * and the active_state switch (was pass->saved + mglCoreActivateReplayState). */
+    if (!mglStateReplayBegin(&pass->replay, glm_ctx)) {
+        return 0;
+    }
     mglCoreAssertDualProxy(areas.core, glm_ctx);
-    pass->replay_error = (GLenum)mglRenderErrorNone();
     return 1;
 }
 
@@ -241,10 +240,11 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
     uint32_t skipped = pass->skipped;
     MGLRendererStateView areas; mglRendererFillStateView(renderer, &areas);
     MGLBatchingState *bs = areas.batching;
+    MGLStateReplaySession *session = &pass->replay;
     MGLBatchFlushLoopState st; memset(&st, 0, sizeof(st));
-    FCtx fc = {.r = renderer, .ctx = glm_ctx, .replay = &pass->saved,
-               .saved = &pass->saved, .hit = hit,
-               .err = &pass->replay_error, .skipped = &skipped, .st = &st};
+    FCtx fc = {.r = renderer, .ctx = glm_ctx, .session = session,
+               .replay = mglStateReplayWorkspace(session), .hit = hit,
+               .err = &session->replay_error, .skipped = &skipped, .st = &st};
     memset(&fc.key, 0, sizeof(fc.key));
     memset(&fc.enc, 0, sizeof(fc.enc));
     assert(fc.replay == glm_ctx->active_state);
@@ -266,7 +266,7 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
     MGL_FRAME_STORE(g_mglLastDrawArraysSeconds, mglTraceNowSeconds());
     if (mgl_batch_flush_should_trace_log(
             hit, cb->total_commands, kMGLDiagnosticStateLogs ? 1 : 0, skipped,
-            mglRenderErrorIsNone((uint32_t)pass->replay_error) ? 0 : 1)) {
+            mglRenderErrorIsNone((uint32_t)mglStateReplayReplayError(&pass->replay)) ? 0 : 1)) {
         mglTraceLog(
             "MGL TRACE flushDrawBuffer hit=%llu batches=%u totalCommands=%u "
             "arrays=%u elements=%u streamMergedBatches=%u streamMergedCommands=%u "
@@ -313,10 +313,12 @@ MGLBatchPath mglBatchScheduleDrawBatch(void *renderer, MGLDrawBatch *batch,
 }
 
 void mglBatchRestoreStateForBatch(void *renderer, MGLDrawBatch *batch, GLMContext glm_ctx,
-                                 GLMState *replay, const GLMState *savedState,
+                                 MGLStateReplaySession *session,
                                  const MGLStateKey *prevKey, GLuint forcedDirtyBits)
 {
-    if (!renderer || !batch || !glm_ctx || !replay) return;
+    if (!renderer || !batch || !glm_ctx || !session) return;
+    GLMState *replay = mglStateReplayWorkspace(session);
+    if (!replay) return;
     /* T0-1: callers must pass the active workspace explicitly. */
     assert(replay == glm_ctx->active_state);
     MGLRendererStateView areas; mglRendererFillStateView(renderer, &areas);
@@ -334,18 +336,13 @@ void mglBatchRestoreStateForBatch(void *renderer, MGLDrawBatch *batch, GLMContex
             prevKey != NULL && batch->has_dynamic_uniform_bindings &&
             mglStateKeysEqualIgnoringUniformRanges(prevKey, &batch->key);
         size_t restoredBytes =
-            ubo_ring_only
-                ? mglCopyHotStateFieldsIfChangedSkipVolatileTail(replay, snap)
-                : mglCopyHotStateFieldsIfChanged(replay, snap);
-        mgl_batch_replay_copy_object_hash_tables(replay, savedState);
-        mglRestoreProgramPipelinePair(glm_ctx, replay->program_name,
-                                      replay->var.program_pipeline_binding);
+            mglStateReplayApplySnapshot(session, snap, ubo_ring_only);
         MGL_PERF_ADD(g_mglReplayMemcpyCountSinceSwap, restoredBytes);
     } else {
         mglBatchRestoreStateFromKey(&batch->key, glm_ctx, replay);
     }
-    mglRendererSetActiveState(renderer, replay);
-    mglClearAllRendererDirtyBits(replay);
+    mglStateReplayEnsureActive(session);
+    mglStateReplayClearDirty(session);
     const GLuint kFull = mgl_batch_restore_full_dirty_bits();
     GLuint replayDirtyBits = kFull;
     int prevKeyValid = (prevKey != NULL);
@@ -384,7 +381,7 @@ void mglBatchRestoreStateForBatch(void *renderer, MGLDrawBatch *batch, GLMContex
     };
     replayDirtyBits = mgl_batch_restore_finish_dirty(replayDirtyBits, forcedDirtyBits, kFull,
                                                      DIRTY_FBO, &fboIn);
-    mglMarkRendererDirtyBits(replay, replayDirtyBits);
+    mglStateReplayMarkDirty(session, replayDirtyBits);
     MGL_SIGNPOST_END(RestoreStateForBatch);
 }
 
@@ -393,29 +390,17 @@ void mglBatchTeardownReplay(void *renderer, GLMContext glm_ctx, MGLBatchFlushPas
     MGLRendererStateView areas; mglRendererFillStateView(renderer, &areas);
     MGLBatchingState *bs = areas.batching;
     mglCoreAssertDualProxy(areas.core, glm_ctx);
-    /* T11-1: workspace is pass->saved (or legacy replay_state). Sync tables +
-     * OR hash dirty latches from whichever buffer active_state points at. */
-    const int usedReplayWorkspace = mglCtxActiveIsReplayWorkspace(glm_ctx);
-    GLMState *workspace = glm_ctx->active_state;
-    if (usedReplayWorkspace)
-        mgl_batch_replay_sync_hash_tables_from_replay(&glm_ctx->state, workspace);
-    mglCoreRestoreLiveActiveState(areas.core, glm_ctx);
+    /* Phase 1: sync hash tables back onto live state and point active_state
+     * at &ctx->state again (was the inline T11-1 teardown block). */
+    mglStateReplayPrepareTeardown(&pass->replay);
     mglCoreAssertDualProxy(areas.core, glm_ctx);
     if (bs) bs->absoluteVertexBindingOffsets = 0u;
     mglResetCommandBufferForContext(glm_ctx, &glm_ctx->draw_command_buffer);
     if (bs && bs->arenaSnapshotEnabled) mglResetBatchArena(&bs->batchArena);
-    /* Unreachable on the T11-1 flush path (always activates a workspace).
-     * Kept for a non-workspace activate that still needs pass->saved restored. */
-    if (!usedReplayWorkspace)
-        memcpy(glm_ctx->active_state, &pass->saved, sizeof(GLMState));
-    mglClearStateDirtyBitsPreservingHashInvalidation(glm_ctx->active_state);
-    mglRestoreProgramPipelinePair(glm_ctx, glm_ctx->active_state->program_name,
-                                  glm_ctx->active_state->var.program_pipeline_binding);
-    if (mglRenderErrorIsNone((uint32_t)pass->saved_error) &&
-        !mglRenderErrorIsNone((uint32_t)pass->replay_error))
-        /* Belt-and-suspenders: error_func already writes live (T0-2); keep
-         * the single-slot mirror for callers that only watch pass->replay_error. */
-        glm_ctx->state.error = pass->replay_error;
+    /* Phase 2: restore the saved snapshot when no replay workspace was active,
+     * clear dirty bits preserving hash-cache invalidation, restore the
+     * program/pipeline pair, and propagate a replay error onto live state. */
+    mglStateReplayFinishTeardown(&pass->replay);
 }
 
 int mglBatchTraceSkipCommands(void *renderer, MGLDrawBatch *batch, GLMContext glm_ctx,

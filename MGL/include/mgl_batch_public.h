@@ -39,7 +39,7 @@
 #define MGL_BATCH_PUBLIC_H
 
 #include "glm_context_fwd.h" /* opaque GLMContext — G5 */
-#include "glm_state.h"       /* GLMState for MGLBatchFlushPass.saved */
+#include "mgl_state_replay.h" /* MGLStateReplaySession for MGLBatchFlushPass */
 
 /* MGLSamplerSnapshotKey (draw_command.h) and TextureParameter
  * (mgl_types_texture.h) are the argument/return types of the sampler entry
@@ -67,9 +67,10 @@ extern "C" {
 typedef struct MGLBatchFlushPass {
     uint64_t hit;
     uint32_t skipped;
-    GLMState saved;
-    GLenum saved_error;
-    GLenum replay_error;
+    /* State replay owns the workspace GLMState, saved/live pointers, error
+     * slots and the activate/teardown steps; the pass only carries the
+     * session plus batch hit/skipped counters. */
+    MGLStateReplaySession replay;
 } MGLBatchFlushPass;
 
 /* Bind the context, snapshot the live state, switch to the replay workspace.

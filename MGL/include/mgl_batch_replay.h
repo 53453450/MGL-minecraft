@@ -190,14 +190,6 @@ int mgl_batch_replay_cmd_is_array_draw(uint32_t cmd_type);
 void mgl_batch_replay_fill_simple_cmd_common(
     const MGLDrawCommand *cmd, struct MGLRenderReplayBatchCommand_t *out);
 
-/* Copy the 10 replay HashTables (not sync_table) from src → dst. */
-void mgl_batch_replay_copy_object_hash_tables(GLMState *dst,
-                                              const GLMState *src);
-
-/* Teardown: sync HashTable structs that may have grown via shared storage. */
-void mgl_batch_replay_sync_hash_tables_from_replay(GLMState *live,
-                                                   const GLMState *replay);
-
 
 /* ---- A3 residual: uniform / sampled-texture materialize plans ---- */
 
