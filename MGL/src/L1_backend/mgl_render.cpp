@@ -1332,13 +1332,6 @@ int mglRenderPreferMSOr1DArrayOver2DArray(uint32_t expected_type,
 
 
 
-int mglRenderExpectedTypeIsCube(uint32_t expected_type) {
-    return expected_type == MGLTextureTypeCube ? 1 : 0;
-}
-
-
-
-
 uint64_t mglRenderFallbackSampledCacheKey(uint32_t texture_type, uint32_t data_kind) {
     return ((uint64_t)texture_type << 8u) | (uint64_t)data_kind;
 }

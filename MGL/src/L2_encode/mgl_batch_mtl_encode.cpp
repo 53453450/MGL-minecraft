@@ -405,6 +405,8 @@ extern "C" void mgl_batch_mtl_issue_mdi_batch(const void *batch_void,
         if (mdiGate == MGL_BATCH_MDI_FALLBACK_EMPTY) {
             return;
         }
+        /* Observable: MDI could not be used for this batch. */
+        MGL_PERF_INC(g_mglMdiFallbackSinceSwap);
         if (mdiGate != MGL_BATCH_MDI_FALLBACK_DISABLED && batch &&
             batch->command_count > 0u) {
             mgl_batch_mtl_trace_mdi(ops, 0, "FALLBACK",

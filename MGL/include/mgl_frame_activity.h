@@ -253,6 +253,13 @@ extern MGL_ATOMIC(uint64_t) g_mglClearEncoderReuseSinceSwap;
 extern MGL_ATOMIC(uint64_t) g_mglClearEncoderFallbackSinceSwap;
 /* Full-coverage scissored clears eligible for a color Store/Load discard. */
 extern MGL_ATOMIC(uint64_t) g_mglClearFullCoverageDiscardSinceSwap;
+/* Fallback-path hits per swap window: which degradations actually run.
+ * Long-term-zero counters are the evidence for deleting a fallback. */
+extern MGL_ATOMIC(uint64_t) g_mglSampledFallbackSinceSwap;
+extern MGL_ATOMIC(uint64_t) g_mglRenderTargetFallbackSinceSwap;
+extern MGL_ATOMIC(uint64_t) g_mglFallbackBindingBufferSinceSwap;
+extern MGL_ATOMIC(uint64_t) g_mglMdiFallbackSinceSwap;
+extern MGL_ATOMIC(uint64_t) g_mglSamplerFallbackSinceSwap;
 
 int mglPerfSummaryEnabled(void);
 uint64_t mglPerfSummaryInterval(void);
@@ -456,6 +463,11 @@ typedef struct MGLPerfCounters {
     uint64_t clear_encoder_reuse;
     uint64_t clear_encoder_fallback;
     uint64_t clear_full_coverage_discard;
+    uint64_t sampled_fallback;
+    uint64_t render_target_fallback;
+    uint64_t fallback_binding_buffer;
+    uint64_t mdi_fallback;
+    uint64_t sampler_fallback;
 } MGLPerfCounters;
 
 static inline MGLPerfCounters mglSnapshotPerfCounters(void)
@@ -554,6 +566,13 @@ static inline MGLPerfCounters mglSnapshotPerfCounters(void)
         MGL_FRAME_LOAD(g_mglClearEncoderFallbackSinceSwap);
     c.clear_full_coverage_discard =
         MGL_FRAME_LOAD(g_mglClearFullCoverageDiscardSinceSwap);
+    c.sampled_fallback = MGL_FRAME_LOAD(g_mglSampledFallbackSinceSwap);
+    c.render_target_fallback =
+        MGL_FRAME_LOAD(g_mglRenderTargetFallbackSinceSwap);
+    c.fallback_binding_buffer =
+        MGL_FRAME_LOAD(g_mglFallbackBindingBufferSinceSwap);
+    c.mdi_fallback = MGL_FRAME_LOAD(g_mglMdiFallbackSinceSwap);
+    c.sampler_fallback = MGL_FRAME_LOAD(g_mglSamplerFallbackSinceSwap);
     return c;
 }
 
@@ -649,6 +668,11 @@ static inline void mglResetPerfCounters(void)
     MGL_FRAME_STORE(g_mglClearEncoderReuseSinceSwap, 0);
     MGL_FRAME_STORE(g_mglClearEncoderFallbackSinceSwap, 0);
     MGL_FRAME_STORE(g_mglClearFullCoverageDiscardSinceSwap, 0);
+    MGL_FRAME_STORE(g_mglSampledFallbackSinceSwap, 0);
+    MGL_FRAME_STORE(g_mglRenderTargetFallbackSinceSwap, 0);
+    MGL_FRAME_STORE(g_mglFallbackBindingBufferSinceSwap, 0);
+    MGL_FRAME_STORE(g_mglMdiFallbackSinceSwap, 0);
+    MGL_FRAME_STORE(g_mglSamplerFallbackSinceSwap, 0);
 }
 
 /* Print per-frame perf summary if MGL_PERF_SUMMARY=1.  frame_interval_ms is

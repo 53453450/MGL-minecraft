@@ -869,6 +869,7 @@ bool mglRenderPassFinalizeRenderPassDescriptor(void *renderer,
             fallbackSamples);
 
         if (fallbackRenderTarget) {
+            MGL_PERF_INC(g_mglRenderTargetFallbackSinceSwap);
             fprintf(stderr,
                     "MGL WARNING: Render pass had no attachments; binding %lux%lu fallback color target\n",
                     (unsigned long)fallbackWidth, (unsigned long)fallbackHeight);
@@ -965,6 +966,7 @@ bool mglRenderPassFinalizeRenderPassDescriptor(void *renderer,
             ctx, fallbackWidth, fallbackHeight, fallbackLayers,
             fallbackSamples);
         if (fallbackRenderTarget) {
+            MGL_PERF_INC(g_mglRenderTargetFallbackSinceSwap);
             fprintf(stderr,
                     "MGL WARNING: colorAttachment[0] unavailable; binding %lux%lu fallback\n",
                     (unsigned long)fallbackWidth, (unsigned long)fallbackHeight);

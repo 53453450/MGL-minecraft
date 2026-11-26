@@ -8,6 +8,7 @@
  */
 
 #include "mgl_renderer_backend.h"
+#include "mgl_frame_activity.h"  /* MGL_PERF_INC */
 
 #include <algorithm>
 #include <array>
@@ -820,6 +821,8 @@ extern "C" void *mglRendererBackendGetFallbackBindingBuffer(
     }
     if (!backend->fallback_binding_buffer ||
         backend->fallback_binding_buffer_length < minimum_length) {
+        /* Observable: a bind needed more room than the reserved pack. */
+        MGL_PERF_INC(g_mglFallbackBindingBufferSinceSwap);
         MTL::Buffer *replacement = backend->device->newBuffer(
             static_cast<NS::UInteger>(minimum_length),
             MTL::ResourceStorageModeShared);

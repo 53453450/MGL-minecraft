@@ -207,8 +207,6 @@ int mglRenderPrefer1DOverDefault2D(uint32_t expected_type, uint32_t active_targe
 int mglRenderPreferMSOr1DArrayOver2DArray(uint32_t expected_type,
                                           uint32_t active_target);
 
-int mglRenderExpectedTypeIsCube(uint32_t expected_type);
-
 uint64_t mglRenderFallbackSampledCacheKey(uint32_t texture_type, uint32_t data_kind);
 
 uint32_t mglRenderAGXCompatiblePixelFormat(uint32_t pixel_format, int *converted);

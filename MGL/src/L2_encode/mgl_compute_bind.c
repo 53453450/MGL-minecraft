@@ -29,6 +29,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 
 #include "mgl_compute_bind.h"
+#include "mgl_frame_activity.h"  /* MGL_PERF_INC */
 #include "mgl_texture_bind.h"        /* mglRendererBindMTLTexture */
 #include "mgl_sampled_sampler.h" /* sampler materialize (log 151) */
 #include "mgl_stage_copy_back.h"
@@ -670,6 +671,7 @@ bool mglComputeBindTexturesToEncoder(void *renderer, int stage, void *encoder,
                     if (!sampler) {
                         void *fallbackSampler = NULL;
                         if (mglRenderCreateDefaultSampler(&fallbackSampler) != 0) {
+                            MGL_PERF_INC(g_mglSamplerFallbackSinceSwap);
                             fallbackSampler = NULL;
                         }
                         sampler = fallbackSampler;
@@ -791,6 +793,7 @@ bool mglComputeBindTexturesToEncoder(void *renderer, int stage, void *encoder,
                 if (!sampler) {
                     void *fallbackSampler = NULL;
                     if (mglRenderCreateDefaultSampler(&fallbackSampler) != 0) {
+                        MGL_PERF_INC(g_mglSamplerFallbackSinceSwap);
                         fallbackSampler = NULL;
                     }
                     sampler = fallbackSampler;

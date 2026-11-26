@@ -208,6 +208,11 @@ _Atomic uint64_t g_mglInvalidateFramebufferSinceSwap     = 0;
 _Atomic uint64_t g_mglClearEncoderReuseSinceSwap         = 0;
 _Atomic uint64_t g_mglClearEncoderFallbackSinceSwap      = 0;
 _Atomic uint64_t g_mglClearFullCoverageDiscardSinceSwap  = 0;
+_Atomic uint64_t g_mglSampledFallbackSinceSwap           = 0;
+_Atomic uint64_t g_mglRenderTargetFallbackSinceSwap      = 0;
+_Atomic uint64_t g_mglFallbackBindingBufferSinceSwap     = 0;
+_Atomic uint64_t g_mglMdiFallbackSinceSwap               = 0;
+_Atomic uint64_t g_mglSamplerFallbackSinceSwap           = 0;
 
 void mglRecordBufferCowSnapshot(uint64_t bytes)
 {
@@ -307,6 +312,9 @@ void mglPrintPerfSummary(double frame_interval_ms)
           c.load_action_load, c.load_action_clear, c.load_action_dontcare,
           c.invalidate_framebuffer, c.clear_encoder_reuse,
           c.clear_encoder_fallback, c.clear_full_coverage_discard);
+    fprintf(stderr, "MGL PERF6: fallback: sampled=%llu rt=%llu bindBuf=%llu mdi=%llu sampler=%llu",
+          c.sampled_fallback, c.render_target_fallback,
+          c.fallback_binding_buffer, c.mdi_fallback, c.sampler_fallback);
 
     if (frame_interval_ms > 33.0) {
         fprintf(stderr, "MGL PERF SLOW FRAME: %.1fms — see counters above for breakdown", frame_interval_ms);

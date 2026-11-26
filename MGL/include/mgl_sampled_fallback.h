@@ -41,9 +41,6 @@ void *mglSampledFallbackTextureForExpectedType(void *renderer,
                                                uint32_t expected_type,
                                                uint32_t data_kind);
 
-/* Borrowed fallback texture chosen by expected type alone. */
-void *mglSampledFallbackTextureForType(void *renderer, uint32_t expected_type);
-
 /* Borrowed 2D / cube / texture-buffer fallbacks. */
 void *mglSampledFallbackTexture(void *renderer);
 void *mglSampledFallbackCubeTexture(void *renderer);

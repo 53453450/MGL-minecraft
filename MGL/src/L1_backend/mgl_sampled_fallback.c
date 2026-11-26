@@ -32,6 +32,7 @@
 #include "mgl_sampled_fallback.h"
 #include "mgl_renderer_state_areas.h"    /* state areas */
 #include "mgl_renderer_backend.h"  /* fallback resource / sampled-texture caches */
+#include "mgl_frame_activity.h"  /* MGL_PERF_INC */
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_binding.h"
@@ -45,9 +46,6 @@ enum {
     MGL_TEXTURE_RESOURCE_STORAGE_SHARED = 0u,
     MGL_TEXTURE_USAGE_SHADER_READ = 1u,
 };
-
-/* The Objective-C header's kMGLEnableSampledTextureFallback = YES. */
-#define kMGLEnableSampledTextureFallback 1
 
 /* === C twins of the +Texture.m file statics ============================== */
 
@@ -135,7 +133,7 @@ void *mglSampledFallbackTexture(void *renderer)
 
     void *cached = mglRendererBackendGetFallbackResource(
         areas.backend, MGL_RENDERER_BACKEND_FALLBACK_SAMPLED_TEXTURE);
-    if (cached || !kMGLEnableSampledTextureFallback) {
+    if (cached) {
         return cached;
     }
 
@@ -184,7 +182,7 @@ void *mglSampledFallbackCubeTexture(void *renderer)
 
     void *cached = mglRendererBackendGetFallbackResource(
         areas.backend, MGL_RENDERER_BACKEND_FALLBACK_CUBE_SAMPLED_TEXTURE);
-    if (cached || !kMGLEnableSampledTextureFallback) {
+    if (cached) {
         return cached;
     }
 
@@ -235,7 +233,7 @@ void *mglSampledFallbackTextureBuffer(void *renderer)
 
     void *cached_texture = mglRendererBackendGetFallbackResource(
         areas.backend, MGL_RENDERER_BACKEND_FALLBACK_SINT_TEXTURE_BUFFER);
-    if (cached_texture || !kMGLEnableSampledTextureFallback) {
+    if (cached_texture) {
         return cached_texture;
     }
 
@@ -318,27 +316,14 @@ void *mglSampledFallbackTextureBuffer(void *renderer)
     return cached_texture;
 }
 
-/* -fallbackSampledTextureForExpectedType: */
-void *mglSampledFallbackTextureForType(void *renderer, uint32_t expected_type)
-{
-    if (mglRenderExpectedTypeIsCube(expected_type)) {
-        return mglSampledFallbackCubeTexture(renderer);
-    }
-    if (mglRenderExpectedTypeIsTextureBuffer(expected_type)) {
-        return mglSampledFallbackTextureBuffer(renderer);
-    }
-    return mglSampledFallbackTexture(renderer);
-}
-
 /* -fallbackSampledTextureForExpectedType:dataKind: */
 void *mglSampledFallbackTextureForExpectedType(void *renderer,
                                                uint32_t expected_type,
                                                uint32_t data_kind)
 {
-    if (!kMGLEnableSampledTextureFallback) {
-        return NULL;
-    }
-
+    /* Observability: every call is one sampling path that cannot use the
+     * program's real texture. */
+    MGL_PERF_INC(g_mglSampledFallbackSinceSwap);
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
 
