@@ -301,18 +301,30 @@ MGLBatchPath mglBatchScheduleDrawBatch(void *renderer, MGLDrawBatch *batch,
     return (MGLBatchPath)mgl_batch_select_path(&in);
 }
 
-void mglBatchTeardownReplay(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pass)
+/* Batch-owned half of the teardown protocol: drop the absolute-offsets
+ * latch, release every recorded batch (object refs first, then memory, so
+ * equal-key shared snapshots stay valid), and rewind the batch arena.
+ * Runs after the session has pointed active_state back at live state but
+ * before FinishTeardown's conditional saved-state restore — the release
+ * path must observe the same live-state view the pre-session teardown did. */
+static void mglBatchResetFlushState(void *renderer, GLMContext glm_ctx)
 {
     MGLRendererStateView areas; mglRendererFillStateView(renderer, &areas);
     MGLBatchingState *bs = areas.batching;
+    if (bs) bs->absoluteVertexBindingOffsets = 0u;
+    mglResetCommandBufferForContext(glm_ctx, &glm_ctx->draw_command_buffer);
+    if (bs && bs->arenaSnapshotEnabled) mglResetBatchArena(&bs->batchArena);
+}
+
+void mglBatchTeardownReplay(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pass)
+{
+    MGLRendererStateView areas; mglRendererFillStateView(renderer, &areas);
     mglCoreAssertDualProxy(areas.core, glm_ctx);
     /* Phase 1: sync hash tables back onto live state and point active_state
      * at &ctx->state again (was the inline T11-1 teardown block). */
     mglStateReplayPrepareTeardown(&pass->replay);
     mglCoreAssertDualProxy(areas.core, glm_ctx);
-    if (bs) bs->absoluteVertexBindingOffsets = 0u;
-    mglResetCommandBufferForContext(glm_ctx, &glm_ctx->draw_command_buffer);
-    if (bs && bs->arenaSnapshotEnabled) mglResetBatchArena(&bs->batchArena);
+    mglBatchResetFlushState(renderer, glm_ctx);
     /* Phase 2: restore the saved snapshot when no replay workspace was active,
      * clear dirty bits preserving hash-cache invalidation, restore the
      * program/pipeline pair, and propagate a replay error onto live state. */
