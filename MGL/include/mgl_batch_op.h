@@ -95,6 +95,10 @@ typedef struct MGLBatchOp {
         } bind;
         struct {
             int32_t x, y, w, h;
+            /* Viewport z-range (GL_DEPTH_RANGE); scissor ops leave these 0.
+             * The batch key hashes depth_range but does not store it, so the
+             * op stream must carry the value for GLT-independent replay. */
+            double znear, zfar;
         } rect;
         struct {
             uint32_t state;       /* MGLBatchRasterState */

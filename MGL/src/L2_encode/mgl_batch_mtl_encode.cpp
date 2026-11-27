@@ -782,3 +782,205 @@ extern "C" int mgl_batch_mtl_apply_sampler_snapshot(
         ops->binding_state_owner, ops->render_encoder_owner, items, n);
 }
 
+
+/* ---- P1: op-stream replay ----
+ *
+ * The walker consumes batch->ops in order.  Bind ops are resolved through
+ * ops->resolve_bind into the existing buffer/resource bind request shapes
+ * and flushed through mgl_batch_mtl_encode_{buffer,resource}_binds so the
+ * encoder-side last-bound skip keeps working.  Draw ops rebuild an
+ * MGLDrawEncodeState from ops->draw_state (recorded per batch) and go
+ * through the *WithState encode entries — no GLMState is read here. */
+
+extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
+                                        const MGLBatchOpReplayOps *ops)
+{
+    const MGLDrawBatch *batch = (const MGLDrawBatch *)batch_void;
+    if (!batch || !ops || !ops->resolve_bind || !ops->draw_state ||
+        !ops->render_encoder_owner || batch->ops.count == 0u ||
+        !batch->ops.ops) {
+        return 0;
+    }
+    MGLBindingState *binding =
+        reinterpret_cast<MGLBindingState *>(ops->binding_state_owner);
+    MGLRenderEncoderOwner *enc =
+        reinterpret_cast<MGLRenderEncoderOwner *>(ops->render_encoder_owner);
+    const MGLDrawEncodeState *dst = ops->draw_state;
+    const MGLBatchOpStream *stream = &batch->ops;
+
+    /* Pending resolved binds, flushed before any state/draw op so encoder
+     * order matches the recorded stream. */
+    MGLBatchBufferBindReq bufReqs[MGL_BATCH_MTL_BUFFER_BIND_MAX];
+    uint32_t nbuf = 0u;
+    MGLBatchResourceBindReq resReqs[MGL_BATCH_MTL_RESOURCE_BIND_MAX];
+    uint32_t nres = 0u;
+    /* Most recent SET_INDEX_BUFFER resolution feeds DRAW_INDEXED. */
+    void *indexGL = NULL;
+    void *indexMTL = NULL;
+
+    const auto flushBinds = [&]() -> int {
+        if (nbuf > 0u) {
+            if (mgl_batch_mtl_encode_buffer_binds(binding, enc, bufReqs, nbuf) != 0) {
+                return 0;
+            }
+            nbuf = 0u;
+        }
+        if (nres > 0u) {
+            if (!mgl_batch_mtl_encode_resource_binds(binding, enc, resReqs, nres)) {
+                return 0;
+            }
+            nres = 0u;
+        }
+        return 1;
+    };
+
+    for (uint32_t i = 0; i < stream->count; i++) {
+        const MGLBatchOp *op = &stream->ops[i];
+        switch (op->kind) {
+        case MGL_BATCH_OP_SET_VIEWPORT:
+            if (!flushBinds() ||
+                mglRenderBindingSetViewportForOwner(
+                    binding, enc,
+                    (double)op->u.rect.x, (double)op->u.rect.y,
+                    (double)op->u.rect.w, (double)op->u.rect.h,
+                    op->u.rect.znear, op->u.rect.zfar) != 0) {
+                return 0;
+            }
+            break;
+        case MGL_BATCH_OP_SET_SCISSOR:
+            if (!flushBinds() ||
+                mglRenderBindingSetScissorForOwner(
+                    binding, enc,
+                    (uint64_t)(uint32_t)op->u.rect.x,
+                    (uint64_t)(uint32_t)op->u.rect.y,
+                    (uint64_t)(uint32_t)op->u.rect.w,
+                    (uint64_t)(uint32_t)op->u.rect.h) != 0) {
+                return 0;
+            }
+            break;
+        case MGL_BATCH_OP_SET_RASTER:
+            if (!flushBinds()) {
+                return 0;
+            }
+            switch ((MGLBatchRasterState)op->u.raster.state) {
+            case MGL_BATCH_RASTER_CULL_MODE:
+                if (mglRenderBindingSetCullIfNeededForOwner(
+                        binding, enc, op->u.raster.value) != 0) {
+                    return 0;
+                }
+                break;
+            case MGL_BATCH_RASTER_FRONT_FACE:
+                if (mglRenderBindingSetWindingIfNeededForOwner(
+                        binding, enc, op->u.raster.value) != 0) {
+                    return 0;
+                }
+                break;
+            case MGL_BATCH_RASTER_DEPTH_BIAS:
+                if (mglRenderBindingSetDepthBiasIfNeededForOwner(
+                        binding, enc, op->u.raster.bias,
+                        op->u.raster.clamp,
+                        op->u.raster.slope_scale) != 0) {
+                    return 0;
+                }
+                break;
+            case MGL_BATCH_RASTER_DEPTH_CLIP:
+                if (mglRenderSetDepthClipModeForOwner(enc,
+                                                      op->u.raster.value) != 0) {
+                    return 0;
+                }
+                break;
+            default:
+                /* DEPTH_BIAS_CLAMP / DEPTH_SLOPE_SCALE are carried inside
+                 * the single DEPTH_BIAS op; anything else is not replayable. */
+                return 0;
+            }
+            break;
+        case MGL_BATCH_OP_SET_PSO:
+            /* PSO payload is resolved executor-side; the recorded object is
+             * applied directly when present. */
+            if (!flushBinds() ||
+                mglRenderBindingSetPipelineIfNeededForOwner(
+                    binding, enc, op->u.bind.object) != 0) {
+                return 0;
+            }
+            break;
+        case MGL_BATCH_OP_SET_VERTEX_BUFFER:
+        case MGL_BATCH_OP_SET_FRAGMENT_BUFFER:
+        case MGL_BATCH_OP_SET_UNIFORM_BUFFER: {
+            MGLBatchOpBindResolution r;
+            memset(&r, 0, sizeof(r));
+            if (!ops->resolve_bind(ops->ctx, op, &r) || !r.mtl_object) {
+                return 0;
+            }
+            if (nbuf >= MGL_BATCH_MTL_BUFFER_BIND_MAX) {
+                return 0;
+            }
+            bufReqs[nbuf].mtl_buffer = r.mtl_object;
+            bufReqs[nbuf].gl_buffer = op->u.bind.object;
+            bufReqs[nbuf].offset = r.offset;
+            bufReqs[nbuf].metal_slot = r.metal_slot;
+            bufReqs[nbuf].is_vertex_stage = r.is_vertex_stage;
+            nbuf++;
+            break;
+        }
+        case MGL_BATCH_OP_SET_TEXTURE:
+        case MGL_BATCH_OP_SET_SAMPLER: {
+            MGLBatchOpBindResolution r;
+            memset(&r, 0, sizeof(r));
+            if (!ops->resolve_bind(ops->ctx, op, &r) || !r.mtl_object) {
+                return 0;
+            }
+            if (nres >= MGL_BATCH_MTL_RESOURCE_BIND_MAX) {
+                return 0;
+            }
+            resReqs[nres].resource = r.mtl_object;
+            resReqs[nres].metal_slot = r.metal_slot;
+            resReqs[nres].binding_stage = r.binding_stage;
+            resReqs[nres].kind = r.resource_kind;
+            nres++;
+            break;
+        }
+        case MGL_BATCH_OP_SET_INDEX_BUFFER: {
+            MGLBatchOpBindResolution r;
+            memset(&r, 0, sizeof(r));
+            if (!ops->resolve_bind(ops->ctx, op, &r) || !r.mtl_object) {
+                return 0;
+            }
+            indexGL = op->u.bind.object;
+            indexMTL = r.mtl_object;
+            break;
+        }
+        case MGL_BATCH_OP_DRAW:
+            if (!flushBinds() ||
+                !mglEncodeDrawArraysForRenderEncoderOwnerWithState(
+                    enc, dst, ops->device, (GLenum)op->u.draw.primitive,
+                    (GLint)op->u.draw.vertex_start,
+                    (GLsizei)op->u.draw.vertex_count,
+                    op->u.draw.instance_count,
+                    op->u.draw.base_instance, "batchOps")) {
+                return 0;
+            }
+            break;
+        case MGL_BATCH_OP_DRAW_INDEXED:
+            if (!indexGL || !indexMTL || !flushBinds() ||
+                !mglEncodeDrawElementsForRenderEncoderOwnerWithState(
+                    enc, dst, ops->device, (Buffer *)indexGL,
+                    (MGLDrawMetalHandle)indexMTL,
+                    (GLenum)op->u.draw_indexed.primitive,
+                    (GLenum)op->u.draw_indexed.index_type,
+                    (size_t)op->u.draw_indexed.index_offset,
+                    (GLsizei)op->u.draw_indexed.index_count,
+                    op->u.draw_indexed.instance_count,
+                    (int64_t)op->u.draw_indexed.base_vertex,
+                    op->u.draw_indexed.base_instance, "batchOps")) {
+                return 0;
+            }
+            break;
+        default:
+            /* PAYLOAD_* / DRAW_INDIRECT are not part of the simple op
+             * contract; an unrecognized op fails closed. */
+            return 0;
+        }
+    }
+    return flushBinds();
+}

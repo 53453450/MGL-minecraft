@@ -8,6 +8,8 @@
 #define MGL_BATCH_MTL_ENCODE_H
 
 #include "mgl_batch_restore.h"
+#include "mgl_batch_op.h"
+#include "mgl_draw_encode.h"
 
 #include <stdint.h>
 
@@ -220,6 +222,44 @@ typedef struct MGLBatchSamplerSnapshotApplyOps {
 
 int mgl_batch_mtl_apply_sampler_snapshot(
     const MGLBatchSamplerSnapshotApplyOps *ops);
+
+/* ---- P1: op-stream replay ----
+ * Consume a batch's recorded MGLBatchOpStream and emit the equivalent
+ * encoder calls.  The walker owns op sequencing and the encoder-side
+ * last-bound skip (via the *ForOwner entries); every GL→Metal resolution
+ * is injected through resolve_bind so this layer never reads GLMState.
+ * Return 1 on success; 0 means the caller must fall back to the legacy
+ * restore+issue path (unresolvable bind, missing index buffer, encode
+ * failure). */
+
+typedef struct MGLBatchOpBindResolution {
+    void *mtl_object;        /* MTLBuffer / MTLTexture / MTLSamplerState */
+    uint64_t offset;         /* buffer offset after resolution (0 for tex) */
+    uint32_t metal_slot;     /* resolved Metal binding slot */
+    uint32_t binding_stage;  /* MGL_RENDER_BINDING_STAGE_* */
+    uint32_t resource_kind;  /* MGL_RENDER_RESOURCE_BINDING_* */
+    uint8_t  is_vertex_stage;/* buffer binds: 1 = VS, 0 = FS */
+} MGLBatchOpBindResolution;
+
+typedef struct MGLBatchOpReplayOps {
+    void *ctx;
+    void *binding_state_owner;
+    void *render_encoder_owner;
+    MGLDrawMetalHandle device;
+    /* Expansion inputs for draw ops, built by the caller from the batch's
+     * recorded draw_* fields (same shape mglDrawEncodeStateFromCtx fills). */
+    const MGLDrawEncodeState *draw_state;
+    /* Resolve one bind op's recorded GL payload (op->u.bind.object is the
+     * GL Buffer/Texture/Sampler object; op->slot/flags carry the GL-side
+     * slot).  Fill *out and return 1; return 0 to abort the batch. */
+    int (*resolve_bind)(void *ctx, const MGLBatchOp *op,
+                        MGLBatchOpBindResolution *out);
+} MGLBatchOpReplayOps;
+
+/* `batch` supplies the op stream (batch->ops) and is otherwise unused —
+ * draw expansion state comes from ops->draw_state. */
+int mgl_batch_mtl_replay_ops(const void *batch,
+                             const MGLBatchOpReplayOps *ops);
 
 #ifdef __cplusplus
 }

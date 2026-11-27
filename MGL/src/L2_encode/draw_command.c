@@ -860,9 +860,11 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch)
     /* The prefix describes the batch key — the same snapshot the legacy
      * restore applies — not whatever live state happens to be at append
      * time. */
-    (void)mglBatchOpRecordRect(&batch->ops, MGL_BATCH_OP_SET_VIEWPORT,
-                               batch->key.viewport[0], batch->key.viewport[1],
-                               batch->key.viewport[2], batch->key.viewport[3]);
+    (void)mglBatchOpRecordViewport(&batch->ops,
+                                   batch->key.viewport[0], batch->key.viewport[1],
+                                   batch->key.viewport[2], batch->key.viewport[3],
+                                   ctx->active_state->var.depth_range[0],
+                                   ctx->active_state->var.depth_range[1]);
     /* SET_SCISSOR is emitted only when the key has scissor enabled; its
      * absence tells the consumer to leave the full-drawable rect (or track
      * last scissor) — GL_SCISSOR_TEST off has no Metal equivalent op. */

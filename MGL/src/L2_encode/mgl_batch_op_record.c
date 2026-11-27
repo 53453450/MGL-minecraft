@@ -154,6 +154,23 @@ int mglBatchOpRecordRect(MGLBatchOpStream *stream, uint16_t kind,
     return 1;
 }
 
+int mglBatchOpRecordViewport(MGLBatchOpStream *stream,
+                             int32_t x, int32_t y, int32_t w, int32_t h,
+                             double znear, double zfar)
+{
+    if (!mglBatchOpPushZeroed(stream, MGL_BATCH_OP_SET_VIEWPORT, 0)) {
+        return 0;
+    }
+    MGLBatchOp *dst = &stream->ops[stream->count - 1];
+    dst->u.rect.x = x;
+    dst->u.rect.y = y;
+    dst->u.rect.w = w;
+    dst->u.rect.h = h;
+    dst->u.rect.znear = znear;
+    dst->u.rect.zfar = zfar;
+    return 1;
+}
+
 int mglBatchOpRecordRaster(MGLBatchOpStream *stream, uint16_t slot,
                            uint32_t state, uint32_t value)
 {

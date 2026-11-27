@@ -59,6 +59,10 @@ int mglBatchOpRecordBind(MGLBatchOpStream *stream, uint16_t kind, uint16_t slot,
                          void *object, uint64_t offset);
 int mglBatchOpRecordRect(MGLBatchOpStream *stream, uint16_t kind,
                          int32_t x, int32_t y, int32_t w, int32_t h);
+/* Viewport carries the GL_DEPTH_RANGE z-extent the key only hashes. */
+int mglBatchOpRecordViewport(MGLBatchOpStream *stream,
+                             int32_t x, int32_t y, int32_t w, int32_t h,
+                             double znear, double zfar);
 int mglBatchOpRecordRaster(MGLBatchOpStream *stream, uint16_t slot,
                            uint32_t state, uint32_t value);
 /* DEPTH_BIAS carries three floats; the generic u32 recorders cannot. */
