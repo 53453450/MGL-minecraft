@@ -68,8 +68,14 @@ static inline uint64_t mglHashBytes64_SIMD(const void *data, size_t size, uint64
             ptr += 16;
         }
 
-        /* Combine the two hash lanes with XOR */
-        hash = vgetq_lane_u64(hash_vec, 0) ^ vgetq_lane_u64(hash_vec, 1);
+        /* Combine the two hash lanes.  A plain XOR collapses to zero when
+         * the lanes evolve identically — which happens for any input with
+         * an 8-byte period inside each 16-byte chunk (e.g. GLboolean
+         * color_writemask[8][4] filled with a uniform mask, draw_buffers,
+         * repeated blend state).  Rotating lane1 before the XOR keeps the
+         * combine asymmetric so periodic inputs still discriminate. */
+        hash = vgetq_lane_u64(hash_vec, 0) ^
+               mglRotateLeft64(vgetq_lane_u64(hash_vec, 1), 32);
 
         /* Process remaining bytes with scalar code */
         size_t processed = chunks * 16;
