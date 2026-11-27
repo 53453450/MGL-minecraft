@@ -564,21 +564,25 @@ typedef struct MGLScissorRectValue_t {
 static void mglRsUpdateViewportAndScissor(void *renderer);
 
 /* -updateCurrentRenderEncoder */
-void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
+void mglRenderPassApplyDepthStencilValues(
+    void *renderer,
+    const MGLRenderDepthStencilValues *vals,
+    uint32_t draw_buffer,
+    uint32_t fbo_name,
+    int stencil_layered,
+    GLMState *repair_state)
 {
-    if (!renderer) {
+    if (!renderer || !vals) {
         return;
     }
     MGLRendererStateAreas areas;
     mglRendererFillStateAreas(renderer, &areas);
     const MGLPipelineCachePort cache = mglRendererPipelineCachePort(renderer);
-    GLMContext ctx = areas.ctx;
-    GLMState *state = mglRsState(&areas);
     MGLCommandState *commandState = areas.command;
     MGLTessellationState *tessellation = areas.tessellation;
-    /* areas.binding_state_owner is the ADDRESS of the owner slot (rule 59). */
     void *bindingOwner =
         areas.binding_state_owner ? *areas.binding_state_owner : NULL;
+
     int hasConfiguredRenderPass =
         commandState->renderPassStateOwner != NULL;
     int passHasDepthAttachment =
@@ -588,31 +592,31 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
         (hasConfiguredRenderPass &&
          mglRsStencilTextureFor(commandState) != NULL);
     int useDepthState = mglRenderUseDepthState(
-                             state->caps.depth_test ? 1 : 0,
+                             vals->depth_test,
                              passHasDepthAttachment ? 1 : 0) != 0;
     int useStencilState = mglRenderUseStencilState(
-                               state->caps.stencil_test ? 1 : 0,
+                               vals->stencil_test,
                                passHasStencilAttachment ? 1 : 0) != 0;
 
-    if (state->caps.depth_test && !passHasDepthAttachment) {
+    if (vals->depth_test ? 1 : 0 && !passHasDepthAttachment) {
         static uint64_t s_missingDepthAttachmentCount = 0;
         uint64_t hit = ++s_missingDepthAttachmentCount;
         if (hit <= 32 || (hit % 256) == 0) {
             fprintf(stderr, "MGL WARNING: depth test/write requested without depth attachment, disabling depth for this pass hit=%llu fbo=%u drawBuf=0x%x\n",
                   (unsigned long long)hit,
-                  mglRendererSafeFramebufferName(ctx),
-                  state->draw_buffer);
+                  (unsigned)fbo_name,
+                  draw_buffer);
         }
     }
 
-    if (state->caps.stencil_test && !passHasStencilAttachment) {
+    if (vals->stencil_test ? 1 : 0 && !passHasStencilAttachment) {
         static uint64_t s_missingStencilAttachmentCount = 0;
         uint64_t hit = ++s_missingStencilAttachmentCount;
         if (hit <= 32 || (hit % 256) == 0) {
             fprintf(stderr, "MGL WARNING: stencil test requested without stencil attachment, disabling stencil for this pass hit=%llu fbo=%u drawBuf=0x%x\n",
                   (unsigned long long)hit,
-                  mglRendererSafeFramebufferName(ctx),
-                  state->draw_buffer);
+                  (unsigned)fbo_name,
+                  draw_buffer);
         }
     }
 
@@ -627,20 +631,22 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
         if (useDepthState)
         {
             uint32_t depthFunc = mglRenderRepairDepthFunc(
-                (uint32_t)state->var.depth_func);
-            if (depthFunc != (uint32_t)state->var.depth_func) {
-                mglLogRenderStateRepair("depth_func", state->var.depth_func,
+                (uint32_t)vals->depth_func);
+            if (depthFunc != (uint32_t)vals->depth_func) {
+                mglLogRenderStateRepair("depth_func", vals->depth_func,
                                         (GLenum)depthFunc);
-                state->var.depth_func = (GLenum)depthFunc;
-                mglMarkStateDirtyBits(state, DIRTY_RENDER_STATE);
+                if (repair_state) {
+                    repair_state->var.depth_func = (GLenum)depthFunc;
+                    mglMarkStateDirtyBits(repair_state, DIRTY_RENDER_STATE);
+                }
             }
 
             dsDesc.depth_compare_function = (uint32_t)
-                mglMTLCompareFunctionForGL(state->var.depth_func,
+                mglMTLCompareFunctionForGL(depthFunc,
                                            MGLCompareFunctionLess,
                                            "depth");
             dsDesc.depth_write_enabled = mglRenderDepthWriteEnabled(
-                state->var.depth_writemask ? 1 : 0, 0);
+                vals->depth_writemask ? 1 : 0, 0);
         }
 
         /* GL_RASTERIZER_DISCARD / VS capture: no fragment is produced, so
@@ -648,77 +654,81 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
          * cleared separately in the pipeline descriptor path). */
         const int suppressDepthStencilWrites =
             mglRenderSuppressDepthStencilWrites(
-                state->caps.rasterizer_discard ? 1 : 0,
+                vals->rasterizer_discard,
                 tessellation->tessVertexCaptureActive ? 1 : 0,
                 tessellation->cullDistanceCaptureActive ? 1 : 0) != 0;
         if (suppressDepthStencilWrites) {
             dsDesc.depth_write_enabled = mglRenderDepthWriteEnabled(
-                state->var.depth_writemask ? 1 : 0, 1);
+                vals->depth_writemask ? 1 : 0, 1);
         }
 
         if (useStencilState)
         {
             if (mglTraceLogIsEnabled()) {
                 mglTraceLog("STENCIL_STATE fbo=%u func=0x%x back=0x%x ref=%u backRef=%u readMask=0x%x backReadMask=0x%x writeMask=0x%x attachment=%p layered=%d",
-                            (unsigned)mglRendererSafeFramebufferName(ctx),
-                            (unsigned)state->var.stencil_func,
-                            (unsigned)state->var.stencil_back_func,
-                            (unsigned)state->var.stencil_ref,
-                            (unsigned)state->var.stencil_back_ref,
-                            (unsigned)state->var.stencil_value_mask,
-                            (unsigned)state->var.stencil_back_value_mask,
-                            (unsigned)state->var.stencil_writemask,
+                            (unsigned)(unsigned)fbo_name,
+                            (unsigned)vals->stencil_func,
+                            (unsigned)vals->stencil_back_func,
+                            (unsigned)vals->stencil_ref,
+                            (unsigned)vals->stencil_back_ref,
+                            (unsigned)vals->stencil_value_mask,
+                            (unsigned)vals->stencil_back_value_mask,
+                            (unsigned)vals->stencil_writemask,
                             mglRsStencilTextureFor(commandState),
-                            (int)(state->framebuffer ? state->framebuffer->stencil.layered : 0));
+                            (int)(stencil_layered));
             }
             {
                 uint32_t stencilFunc = mglRenderRepairStencilFunc(
-                    (uint32_t)state->var.stencil_func);
-                if (stencilFunc != (uint32_t)state->var.stencil_func) {
-                    mglLogRenderStateRepair("stencil_func", state->var.stencil_func,
+                    (uint32_t)vals->stencil_func);
+                if (stencilFunc != (uint32_t)vals->stencil_func) {
+                    mglLogRenderStateRepair("stencil_func", vals->stencil_func,
                                             (GLenum)stencilFunc);
-                    state->var.stencil_func = (GLenum)stencilFunc;
-                    mglMarkStateDirtyBits(state, DIRTY_RENDER_STATE);
+                    if (repair_state) {
+                        repair_state->var.stencil_func = (GLenum)stencilFunc;
+                        mglMarkStateDirtyBits(repair_state, DIRTY_RENDER_STATE);
+                    }
                 }
 
                 dsDesc.front.present = 1u;
                 dsDesc.front.compare_function = (uint32_t)
-                    mglMTLCompareFunctionForGL(state->var.stencil_func,
+                    mglMTLCompareFunctionForGL(stencilFunc,
                                                MGLCompareFunctionAlways,
                                                "front-stencil");
                 if (mglEnvFlagEnabled("MGL_FORCE_STENCIL_ALWAYS")) {
                     dsDesc.front.compare_function = MGLCompareFunctionAlways;
                 }
                 uint32_t failOp = 0u, depthFailOp = 0u, passOp = 0u;
-                (void)mglRenderStencilOpFromGL((uint32_t)state->var.stencil_fail,
+                (void)mglRenderStencilOpFromGL((uint32_t)vals->stencil_fail,
                                                &failOp);
                 (void)mglRenderStencilOpFromGL(
-                    (uint32_t)state->var.stencil_pass_depth_fail, &depthFailOp);
+                    (uint32_t)vals->stencil_pass_depth_fail, &depthFailOp);
                 (void)mglRenderStencilOpFromGL(
-                    (uint32_t)state->var.stencil_pass_depth_pass, &passOp);
+                    (uint32_t)vals->stencil_pass_depth_pass, &passOp);
                 dsDesc.front.stencil_failure_operation = failOp;
                 dsDesc.front.depth_failure_operation = depthFailOp;
                 dsDesc.front.depth_stencil_pass_operation = passOp;
                 dsDesc.front.write_mask = mglRenderStencilWriteMask(
                     suppressDepthStencilWrites ? 1 : 0,
-                    (uint32_t)state->var.stencil_writemask);
-                dsDesc.front.read_mask = state->var.stencil_value_mask;
+                    (uint32_t)vals->stencil_writemask);
+                dsDesc.front.read_mask = vals->stencil_value_mask;
             }
 
             {
                 uint32_t stencilBack = mglRenderRepairStencilFunc(
-                    (uint32_t)state->var.stencil_back_func);
-                if (stencilBack != (uint32_t)state->var.stencil_back_func) {
+                    (uint32_t)vals->stencil_back_func);
+                if (stencilBack != (uint32_t)vals->stencil_back_func) {
                     mglLogRenderStateRepair("stencil_back_func",
-                                            state->var.stencil_back_func,
+                                            vals->stencil_back_func,
                                             (GLenum)stencilBack);
-                    state->var.stencil_back_func = (GLenum)stencilBack;
-                    mglMarkStateDirtyBits(state, DIRTY_RENDER_STATE);
+                    if (repair_state) {
+                        repair_state->var.stencil_back_func = (GLenum)stencilBack;
+                        mglMarkStateDirtyBits(repair_state, DIRTY_RENDER_STATE);
+                    }
                 }
 
                 dsDesc.back.present = 1u;
                 dsDesc.back.compare_function = (uint32_t)
-                    mglMTLCompareFunctionForGL(state->var.stencil_back_func,
+                    mglMTLCompareFunctionForGL(stencilBack,
                                                MGLCompareFunctionAlways,
                                                "back-stencil");
                 if (mglEnvFlagEnabled("MGL_FORCE_STENCIL_ALWAYS")) {
@@ -726,20 +736,20 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
                 }
                 uint32_t backFail = 0u, backDepthFail = 0u, backPass = 0u;
                 (void)mglRenderStencilOpFromGL(
-                    (uint32_t)state->var.stencil_back_fail, &backFail);
+                    (uint32_t)vals->stencil_back_fail, &backFail);
                 (void)mglRenderStencilOpFromGL(
-                    (uint32_t)state->var.stencil_back_pass_depth_fail,
+                    (uint32_t)vals->stencil_back_pass_depth_fail,
                     &backDepthFail);
                 (void)mglRenderStencilOpFromGL(
-                    (uint32_t)state->var.stencil_back_pass_depth_pass,
+                    (uint32_t)vals->stencil_back_pass_depth_pass,
                     &backPass);
                 dsDesc.back.stencil_failure_operation = backFail;
                 dsDesc.back.depth_failure_operation = backDepthFail;
                 dsDesc.back.depth_stencil_pass_operation = backPass;
                 dsDesc.back.write_mask = mglRenderStencilWriteMask(
                     suppressDepthStencilWrites ? 1 : 0,
-                    (uint32_t)state->var.stencil_back_writemask);
-                dsDesc.back.read_mask = state->var.stencil_back_value_mask;
+                    (uint32_t)vals->stencil_back_writemask);
+                dsDesc.back.read_mask = vals->stencil_back_value_mask;
             }
         }
 
@@ -759,8 +769,8 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
         if (useStencilState) {
             mglRenderSetStencilReferenceValuesForOwner(
                 commandState->currentRenderEncoderOwner,
-                (uint32_t)state->var.stencil_ref,
-                (uint32_t)state->var.stencil_back_ref);
+                (uint32_t)vals->stencil_ref,
+                (uint32_t)vals->stencil_back_ref);
         }
     }
     else
@@ -787,14 +797,70 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
     }
 
     {
-        float bcRed   = state->var.blend_color[0];
-        float bcGreen = state->var.blend_color[1];
-        float bcBlue  = state->var.blend_color[2];
-        float bcAlpha = state->var.blend_color[3];
+        float bcRed   = vals->blend_color[0];
+        float bcGreen = vals->blend_color[1];
+        float bcBlue  = vals->blend_color[2];
+        float bcAlpha = vals->blend_color[3];
         mglRenderBindingSetBlendColorIfNeededForOwner(
             bindingOwner,
             commandState->currentRenderEncoderOwner,
             bcRed, bcGreen, bcBlue, bcAlpha);
+    }
+}
+
+void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
+{
+    if (!renderer) {
+        return;
+    }
+    MGLRendererStateAreas areas;
+    mglRendererFillStateAreas(renderer, &areas);
+    GLMContext ctx = areas.ctx;
+    GLMState *state = mglRsState(&areas);
+    MGLCommandState *commandState = areas.command;
+    /* areas.binding_state_owner is the ADDRESS of the owner slot (rule 59). */
+    void *bindingOwner =
+        areas.binding_state_owner ? *areas.binding_state_owner : NULL;
+    /* Encoder depth-stencil + blend color: parameterized so the
+     * workspace-free batch flush can feed per-batch captured GL values
+     * (repair_state == state keeps the legacy write-back behavior). */
+    {
+        GLMState *dsSt = state;
+        MGLRenderDepthStencilValues dsVals;
+        memset(&dsVals, 0, sizeof(dsVals));
+        dsVals.depth_func = (uint32_t)dsSt->var.depth_func;
+        dsVals.stencil_func = (uint32_t)dsSt->var.stencil_func;
+        dsVals.stencil_fail = (uint32_t)dsSt->var.stencil_fail;
+        dsVals.stencil_pass_depth_fail =
+            (uint32_t)dsSt->var.stencil_pass_depth_fail;
+        dsVals.stencil_pass_depth_pass =
+            (uint32_t)dsSt->var.stencil_pass_depth_pass;
+        dsVals.stencil_writemask = (uint32_t)dsSt->var.stencil_writemask;
+        dsVals.stencil_value_mask = (uint32_t)dsSt->var.stencil_value_mask;
+        dsVals.stencil_ref = (uint32_t)dsSt->var.stencil_ref;
+        dsVals.stencil_back_func = (uint32_t)dsSt->var.stencil_back_func;
+        dsVals.stencil_back_fail = (uint32_t)dsSt->var.stencil_back_fail;
+        dsVals.stencil_back_pass_depth_fail =
+            (uint32_t)dsSt->var.stencil_back_pass_depth_fail;
+        dsVals.stencil_back_pass_depth_pass =
+            (uint32_t)dsSt->var.stencil_back_pass_depth_pass;
+        dsVals.stencil_back_writemask =
+            (uint32_t)dsSt->var.stencil_back_writemask;
+        dsVals.stencil_back_value_mask =
+            (uint32_t)dsSt->var.stencil_back_value_mask;
+        dsVals.stencil_back_ref = (uint32_t)dsSt->var.stencil_back_ref;
+        memcpy(dsVals.blend_color, dsSt->var.blend_color,
+               sizeof(dsVals.blend_color));
+        dsVals.depth_test = state->caps.depth_test ? 1u : 0u;
+        dsVals.stencil_test = state->caps.stencil_test ? 1u : 0u;
+        dsVals.depth_writemask = state->var.depth_writemask ? 1u : 0u;
+        dsVals.rasterizer_discard =
+            state->caps.rasterizer_discard ? 1u : 0u;
+        mglRenderPassApplyDepthStencilValues(
+            renderer, &dsVals, state->draw_buffer,
+            mglRendererSafeFramebufferName(ctx),
+            state->framebuffer ? state->framebuffer->stencil.layered : 0,
+            state);
     }
 
     /* GL_SAMPLE_MASK: Metal does not expose a per-draw sample mask setter on

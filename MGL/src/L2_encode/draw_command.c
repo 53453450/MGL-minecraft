@@ -1204,6 +1204,42 @@ static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
         ctx->active_state->var.stencil_writemask ? 1u : 0u;
     batch->path_stencil_back_writemask =
         ctx->active_state->var.stencil_back_writemask ? 1u : 0u;
+    /* Encoder depth-stencil descriptor inputs + blend color + stencil
+     * refs for the workspace-free flush: these live on the encoder, not
+     * in the PSO or the op stream, so each batch must carry its own
+     * copy. */
+    {
+        GLMState *st = ctx->active_state;
+        MGLRenderDepthStencilValues *dv = &batch->ds_values;
+        memset(dv, 0, sizeof(*dv));
+        dv->depth_func = (uint32_t)st->var.depth_func;
+        dv->depth_writemask = st->var.depth_writemask ? 1u : 0u;
+        dv->depth_test = st->caps.depth_test ? 1u : 0u;
+        dv->stencil_test = st->caps.stencil_test ? 1u : 0u;
+        dv->rasterizer_discard = st->caps.rasterizer_discard ? 1u : 0u;
+        dv->stencil_func = (uint32_t)st->var.stencil_func;
+        dv->stencil_fail = (uint32_t)st->var.stencil_fail;
+        dv->stencil_pass_depth_fail =
+            (uint32_t)st->var.stencil_pass_depth_fail;
+        dv->stencil_pass_depth_pass =
+            (uint32_t)st->var.stencil_pass_depth_pass;
+        dv->stencil_writemask = (uint32_t)st->var.stencil_writemask;
+        dv->stencil_value_mask = (uint32_t)st->var.stencil_value_mask;
+        dv->stencil_ref = (uint32_t)st->var.stencil_ref;
+        dv->stencil_back_func = (uint32_t)st->var.stencil_back_func;
+        dv->stencil_back_fail = (uint32_t)st->var.stencil_back_fail;
+        dv->stencil_back_pass_depth_fail =
+            (uint32_t)st->var.stencil_back_pass_depth_fail;
+        dv->stencil_back_pass_depth_pass =
+            (uint32_t)st->var.stencil_back_pass_depth_pass;
+        dv->stencil_back_writemask =
+            (uint32_t)st->var.stencil_back_writemask;
+        dv->stencil_back_value_mask =
+            (uint32_t)st->var.stencil_back_value_mask;
+        dv->stencil_back_ref = (uint32_t)st->var.stencil_back_ref;
+        memcpy(dv->blend_color, st->var.blend_color,
+               sizeof(dv->blend_color));
+    }
 }
 
 void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)

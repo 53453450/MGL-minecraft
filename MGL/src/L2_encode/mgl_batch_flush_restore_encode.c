@@ -385,6 +385,20 @@ static void mglBatchFlushRunBatchesWsFree(void *renderer,
                     (uint64_t)w, (uint64_t)h);
             }
         }
+        /* Encoder depth-stencil state + blend color are not in the PSO
+         * and not recorded as ops — apply the batch's captured GL values
+         * so consecutive batches cannot pollute each other's
+         * MTLDepthStencilState.  repair_state NULL: the batch owns its
+         * copy; invalid enums fall back inside the descriptor build. */
+        {
+            Framebuffer *dsFbo =
+                mglBatchKeyFramebuffer(glm_ctx, &batch->key);
+            mglRenderPassApplyDepthStencilValues(
+                renderer, &batch->ds_values, batch->path_draw_buffer,
+                batch->key.fbo_name,
+                dsFbo ? (dsFbo->stencil.layered ? 1 : 0) : 0,
+                NULL);
+        }
         mglRendererSetTraceReplayIdentity(renderer, pass->hit, b);
         mglBatchTraceReplayBatch(renderer, batch, glm_ctx, pass->hit, b,
                                  "ISSUE_DIRECT");

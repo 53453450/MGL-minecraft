@@ -38,6 +38,7 @@
 
 #include "mgl_backend_handles.h"
 #include "glm_limits.h"           /* MAX_COLOR_ATTACHMENTS */
+#include "mgl_render_api_lifecycle.h" /* MGLRenderDepthStencilValues */
 #include "mgl_batch_arena.h"
 #include "mgl_batch_op_record.h"
 
@@ -327,6 +328,11 @@ typedef struct {
     uint8_t         draw_primitive_restart_fixed;
     uint16_t        _draw_pad;
     uint32_t        draw_primitive_restart_index;
+    /* Encoder depth-stencil descriptor inputs + blend color + stencil
+     * refs, captured at record time.  The workspace-free flush applies
+     * these per batch (they are encoder state, not PSO and not recorded
+     * ops); the workspace path keeps deriving them from GLMState. */
+    MGLRenderDepthStencilValues ds_values;
 } MGLDrawBatch;
 
 typedef struct {

@@ -52,6 +52,37 @@ typedef struct MGLRenderDepthStencilDescriptorState_t {
     MGLRenderStencilDescriptorState back;
 } MGLRenderDepthStencilDescriptorState;
 
+/* GL-side values needed to build the encoder depth-stencil descriptor,
+ * stencil reference values and blend color — the encoder-state half of
+ * mglRenderPassUpdateCurrentRenderEncoder that the batch op stream does
+ * not record as ops.  Captured per batch at record time so the
+ * workspace-free flush can apply the same state without a GLMState.
+ * All fields are GL enums / masks / refs (GLuint-width) plus the four
+ * blend-color floats. */
+typedef struct MGLRenderDepthStencilValues_t {
+    uint32_t depth_func;
+    uint32_t stencil_func;
+    uint32_t stencil_fail;
+    uint32_t stencil_pass_depth_fail;
+    uint32_t stencil_pass_depth_pass;
+    uint32_t stencil_writemask;
+    uint32_t stencil_value_mask;
+    uint32_t stencil_ref;
+    uint32_t stencil_back_func;
+    uint32_t stencil_back_fail;
+    uint32_t stencil_back_pass_depth_fail;
+    uint32_t stencil_back_pass_depth_pass;
+    uint32_t stencil_back_writemask;
+    uint32_t stencil_back_value_mask;
+    uint32_t stencil_back_ref;
+    float    blend_color[4];
+    uint8_t  depth_test;
+    uint8_t  stencil_test;
+    uint8_t  depth_writemask;
+    uint8_t  rasterizer_discard;
+    uint8_t  _pad[4];
+} MGLRenderDepthStencilValues;
+
 /* Read an opaque ObjC depth/stencil descriptor into value-state. The descriptor
  * object is borrowed and inspected only inside the Metal-cpp implementation TU. */
 int mglRenderDescribeDepthStencilDescriptor(

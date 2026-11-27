@@ -27,6 +27,7 @@
 #define MGL_RENDER_PASS_SYNC_OPS_H
 
 #include "glm_context.h"
+#include "mgl_render_api_lifecycle.h" /* MGLRenderDepthStencilValues */
 
 #include <stdint.h>
 
@@ -65,6 +66,17 @@ int mglRenderPassRotateRenderEncoderForCurrentFramebufferLocked(void *renderer);
 /* -updateCurrentRenderEncoder (log 192).  Depth/stencil state, blend colour,
  * cull/winding, depth bias, polygon fill mode and the viewport/scissor block. */
 void mglRenderPassUpdateCurrentRenderEncoder(void *renderer);
+
+/* Encoder depth-stencil descriptor + stencil references + blend color,
+ * parameterized on captured GL values so the workspace-free batch flush
+ * can apply per-batch state without a GLMState.  draw_buffer/fbo_name/
+ * stencil_layered feed the missing-attachment warnings and trace; pass
+ * repair_state == NULL to skip GL-state write-back (ws-free batches own
+ * their captured copy). */
+void mglRenderPassApplyDepthStencilValues(
+    void *renderer, const MGLRenderDepthStencilValues *vals,
+    uint32_t draw_buffer, uint32_t fbo_name, int stencil_layered,
+    GLMState *repair_state);
 
 /* The close/entry leaves (log 193).  All of them used to be the last
  * Objective-C methods of MGLRenderer+RenderPass.m. */
