@@ -817,7 +817,9 @@ test-batch-op: $(build_dir)/test_batch_op
 
 $(build_dir)/test_batch_simple: test_legacy_compat/test_batch_simple.c \
 		MGL/src/L2_encode/mgl_batch_simple.c \
-		MGL/include/mgl_batch_simple.h MGL/include/mgl_batch_path.h
+		MGL/src/L3_validate/mgl_draw_mode.c \
+		MGL/include/mgl_batch_simple.h MGL/include/mgl_batch_path.h \
+		MGL/include/mgl_draw_mode.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
@@ -825,6 +827,7 @@ $(build_dir)/test_batch_simple: test_legacy_compat/test_batch_simple.c \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_batch_simple.c \
 		MGL/src/L2_encode/mgl_batch_simple.c \
+		MGL/src/L3_validate/mgl_draw_mode.c \
 		-o $@
 
 test-batch-simple: $(build_dir)/test_batch_simple
@@ -836,6 +839,7 @@ $(build_dir)/test_batch_flush_classify: test_legacy_compat/test_batch_flush_clas
 		MGL/src/L2_encode/mgl_batch_planner.c \
 		MGL/src/L2_encode/mgl_batch_simple.c \
 		MGL/src/L2_encode/mgl_batch_path.c \
+		MGL/src/L3_validate/mgl_draw_mode.c \
 		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
 		MGL/include/mgl_batch_flush_classify.h MGL/include/mgl_batch_planner.h \
 		MGL/include/mgl_batch_simple.h MGL/include/mgl_batch_path.h \
@@ -851,6 +855,7 @@ $(build_dir)/test_batch_flush_classify: test_legacy_compat/test_batch_flush_clas
 		MGL/src/L2_encode/mgl_batch_planner.c \
 		MGL/src/L2_encode/mgl_batch_simple.c \
 		MGL/src/L2_encode/mgl_batch_path.c \
+		MGL/src/L3_validate/mgl_draw_mode.c \
 		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
 		-o $@
 
@@ -878,6 +883,7 @@ $(build_dir)/test_batch_planner: test_legacy_compat/test_batch_planner.c \
 		MGL/src/L2_encode/mgl_batch_planner.c \
 		MGL/src/L2_encode/mgl_batch_simple.c \
 		MGL/src/L2_encode/mgl_batch_path.c \
+		MGL/src/L3_validate/mgl_draw_mode.c \
 		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
 		MGL/include/mgl_batch_planner.h MGL/include/mgl_batch_simple.h \
 		MGL/include/mgl_batch_path.h MGL/include/draw_command.h \
@@ -891,6 +897,7 @@ $(build_dir)/test_batch_planner: test_legacy_compat/test_batch_planner.c \
 		MGL/src/L2_encode/mgl_batch_planner.c \
 		MGL/src/L2_encode/mgl_batch_simple.c \
 		MGL/src/L2_encode/mgl_batch_path.c \
+		MGL/src/L3_validate/mgl_draw_mode.c \
 		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
 		-o $@
 

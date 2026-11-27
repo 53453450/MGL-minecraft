@@ -133,8 +133,9 @@ void mglRenderStandardSamplePosition(uint32_t samples, uint32_t index,
 uint32_t mglRenderCompareFuncOrFallback(uint32_t func, int valid,
                                         uint32_t fallback);
 uint32_t mglRenderDepthWriteEnabled(int writemask, int suppress);
-int mglRenderDrawModeFullyCulled(int cull_face, uint32_t cull_face_mode,
-                                 int produces_polygons);
+/* mglRenderDrawModeFullyCulled moved to mgl_draw_mode.h/.c — it is a
+ * draw-mode predicate, and keeping it here forced unit tests that only
+ * need draw-mode helpers to link the whole PSO format table. */
 
 /* Format-class helpers required by DepthFormatOrFallback / PassUnifyPackedDS
  * (also used by later depth-blit residual in mgl_render.cpp). */

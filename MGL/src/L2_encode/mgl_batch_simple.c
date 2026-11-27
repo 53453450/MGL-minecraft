@@ -8,8 +8,7 @@
 #include "mgl_batch_simple.h"
 
 #include "mgl_batch_path.h" /* MGL_BATCH_SELECT_DIRECT */
-#include "mgl_draw_mode.h"  /* mglRenderDrawModeProducesPolygons */
-#include "mgl_pso_format_class.h" /* mglRenderDrawModeFullyCulled */
+#include "mgl_draw_mode.h"  /* mglRenderDrawMode{ProducesPolygons,FullyCulled} */
 
 int mglBatchIsSimple(const MGLBatchSimpleInputs *in)
 {

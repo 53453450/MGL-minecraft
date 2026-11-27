@@ -43,13 +43,14 @@ static const char *op_name(int kind)
     case MGL_BATCH_OP_PAYLOAD_DRAW_ID: return "payload_draw_id";
     case MGL_BATCH_OP_PAYLOAD_GS: return "payload_gs";
     case MGL_BATCH_OP_PAYLOAD_TES: return "payload_tes";
+    case MGL_BATCH_OP_SET_UNIFORM_BUFFER: return "set_uniform_buffer";
     default: return NULL;
     }
 }
 
 static void test_kind_set(void)
 {
-    CHECK(MGL_BATCH_OP_COUNT == 15, "op set has exactly the 15 frozen kinds");
+    CHECK(MGL_BATCH_OP_COUNT == 16, "op set has exactly the 16 frozen kinds");
     for (int kind = 0; kind < (int)MGL_BATCH_OP_COUNT; kind++) {
         CHECK(op_name(kind) != NULL, "every kind has a name");
     }
@@ -58,8 +59,8 @@ static void test_kind_set(void)
 
 static void test_record_layout(void)
 {
-    CHECK(sizeof(MGLBatchOp) == 32, "record is 32 bytes");
-    CHECK(MGL_BATCH_OP_ABI_VERSION == 1, "abi version starts at 1");
+    CHECK(sizeof(MGLBatchOp) == 40, "record is 40 bytes");
+    CHECK(MGL_BATCH_OP_ABI_VERSION == 2, "abi version is 2");
 
     MGLBatchOp op;
     memset(&op, 0, sizeof(op));
@@ -88,9 +89,9 @@ static void test_record_layout(void)
 
 static void test_raster_whitelist(void)
 {
-    CHECK(MGL_BATCH_RASTER_COUNT == 5, "raster whitelist has 5 states");
+    CHECK(MGL_BATCH_RASTER_COUNT == 7, "raster whitelist has 7 states");
     CHECK(MGL_BATCH_RASTER_CULL_MODE == 0 &&
-          MGL_BATCH_RASTER_DEPTH_BIAS_CLAMP ==
+          MGL_BATCH_RASTER_TRIANGLE_FILL ==
               MGL_BATCH_RASTER_COUNT - 1,
           "raster whitelist is contiguous");
 }

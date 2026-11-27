@@ -740,13 +740,6 @@ uint32_t mglRenderDepthWriteEnabled(int writemask, int suppress) {
     return (!suppress && writemask) ? 1u : 0u;
 }
 
-int mglRenderDrawModeFullyCulled(int cull_face, uint32_t cull_face_mode,
-                                 int produces_polygons) {
-    return cull_face && cull_face_mode == GL_FRONT_AND_BACK && produces_polygons
-               ? 1
-               : 0;
-}
-
 int mglRenderPixelFormatIsPackedDepthStencil(uint32_t pixel_format) {
     return pixel_format == 255u /* Depth24Unorm_Stencil8 */ ||
                    pixel_format == 260u /* Depth32Float_Stencil8 */

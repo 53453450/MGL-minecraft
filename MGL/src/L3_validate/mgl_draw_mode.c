@@ -84,3 +84,10 @@ uint32_t mglRenderPrimitiveVertexCountForMode(uint32_t mode) {
             return 1u;
     }
 }
+
+int mglRenderDrawModeFullyCulled(int cull_face, uint32_t cull_face_mode,
+                                 int produces_polygons) {
+    return cull_face && cull_face_mode == GL_FRONT_AND_BACK && produces_polygons
+               ? 1
+               : 0;
+}
