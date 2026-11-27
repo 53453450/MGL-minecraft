@@ -878,8 +878,35 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch)
                 (void)mglBatchOpRecordBind(&batch->ops,
                                            MGL_BATCH_OP_SET_TEXTURE,
                                            (uint16_t)unit, tex, 0);
+                Sampler *smp = ctx->active_state->texture_samplers[unit];
+                if (smp) {
+                    (void)mglBatchOpRecordBind(&batch->ops,
+                                               MGL_BATCH_OP_SET_SAMPLER,
+                                               (uint16_t)unit, smp, 0);
+                }
             }
             mask &= mask - 1u;
+        }
+    }
+
+    /* Vertex buffer binding table: `slot` is the GL binding index and
+     * `object` the GL Buffer* — mapping both to a Metal buffer index is the
+     * consumer's job (the pipeline's vertex descriptor decides, the same
+     * resolution the flush-side VBIND pass does).  stride/divisor are
+     * vertex-descriptor state baked into the PSO, not bind-op payload.
+     * Uniform buffers are not recorded yet: a GL UBO binding point feeds
+     * both shader stages and the stage split needs the program's resource
+     * reflection, so it waits for the consumer design. */
+    const VertexArray *vao = ctx->active_state->vao;
+    if (vao) {
+        for (uint32_t i = 0; i < MGL_MAX_VERTEX_ATTRIB_BINDINGS; i++) {
+            const BufferBinding *vb = &vao->bindings[i];
+            if (vb->buffer) {
+                (void)mglBatchOpRecordBind(&batch->ops,
+                                           MGL_BATCH_OP_SET_VERTEX_BUFFER,
+                                           (uint16_t)i, vb->buffer,
+                                           (uint64_t)vb->offset);
+            }
         }
     }
     batch->ops_eligible = true;
@@ -910,6 +937,15 @@ static void mglBatchOpsRecordCommand(GLMContext ctx, MGLDrawBatch *batch,
     }
 
     if (cmd_uses_elements) {
+        /* The element buffer is a per-command field (element_buffer_name),
+         * so it is recorded per command, not in the batch prefix.  The GL
+         * Buffer* is stored; resolving it to MTLBuffer stays consumer-side
+         * like the texture binds above. */
+        Buffer *ebo = mglDrawCommandElementBuffer(ctx, cmd);
+        if (ebo) {
+            (void)mglBatchOpRecordBind(&batch->ops, MGL_BATCH_OP_SET_INDEX_BUFFER,
+                                       0, ebo, 0);
+        }
         (void)mglBatchOpRecordDrawIndexed(&batch->ops, cmd->mode, cmd->count,
                                           cmd->indexType, cmd->indexBufferOffset,
                                           cmd->instanceCount);
