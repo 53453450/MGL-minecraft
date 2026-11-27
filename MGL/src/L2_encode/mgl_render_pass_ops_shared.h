@@ -54,6 +54,14 @@ void *mglPdColorTextureFor(const MGLCommandState *commandState, size_t colorInde
 
 uint64_t mglPdRenderTargetHeightFor(const MGLCommandState *commandState);
 
+/* Rebinds the built-in shader slots (fragCoord/sample params, LOD-bias
+ * packs, sampler-wrap table, sparse residency, post-depth coverage) on
+ * the current render encoder.  Reads ctx->active_state — callers that
+ * bypass processGLState point active_state at a batch-state view. */
+int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx,
+                                      Program *fragmentProgram,
+                                      int draw_command);
+
 MGLRenderPassIdentityState mglRenderPassIdentitySnapshot(const MGLCommandState *commandState);
 const MGLRenderPassAttachmentState *mglRenderPassAttachmentStateFromSnapshot(
     const MGLRenderPassState *state, uint32_t attachmentKind, size_t colorIndex);

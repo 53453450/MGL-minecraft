@@ -390,6 +390,36 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
             dsFbo ? (dsFbo->stencil.layered ? 1 : 0) : 0,
             NULL);
     }
+    /* Built-in shader slots (fragCoord params, LOD-bias packs,
+     * sampler-wrap table, sparse residency, post-depth coverage) are
+     * encoder bytes — not PSO state and not op-stream payload.  A batch
+     * whose program differs from whatever last ran processGLState would
+     * otherwise draw with stale slot bytes, so rebind them from the
+     * batch snapshot: temporarily point active_state at it, which makes
+     * the shared helper compute exactly the values legacy would emit. */
+    static int s_wsSlots = -1;
+    if (s_wsSlots < 0) {
+        s_wsSlots = getenv("MGL_DISABLE_WS_SLOTS") ? 0 : 1;
+    }
+    if (s_wsSlots && batch->state_snapshot) {
+        /* The snapshot only carries hot fields — its embedded object
+         * HashTables are uninitialized.  Borrowing it as active_state
+         * directly would feed garbage to STATE(*_table) lookups, so
+         * build a complete view instead: start from the current state
+         * (whose cold tables are the live global registries) and overlay
+         * the batch's hot fields.  Writes during the call land in tmp
+         * and are discarded with it. */
+        GLMState tmp;
+        GLMState *saved_state = glm_ctx->active_state;
+        memcpy(&tmp, saved_state, sizeof(GLMState));
+        mglCopyHotStateFields(&tmp, (GLMState *)batch->state_snapshot);
+        glm_ctx->active_state = &tmp;
+        Program *frag_prog =
+            mglResolveProgramForStageFromState(glm_ctx, _FRAGMENT_SHADER);
+        (void)mglRenderPassBindDrawBuiltinSlots(renderer, glm_ctx, frag_prog,
+                                                1);
+        glm_ctx->active_state = saved_state;
+    }
     mglRendererSetTraceReplayIdentity(renderer, hit, batch_index);
     mglBatchTraceReplayBatch(renderer, batch, glm_ctx, hit, batch_index,
                              "ISSUE_DIRECT");

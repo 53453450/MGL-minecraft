@@ -572,6 +572,166 @@ static int mglRenderBindFragmentSparseResidency(void *renderer,
     return 1;
 }
 
+/* Built-in shader slots written by the processGLState after-plan tail:
+ * fragCoord/sample params, per-stage LOD-bias packs, fragment sparse
+ * residency, post-depth-coverage inputs and the sampler-wrap table.
+ * These are encoder bytes — not PSO state and not op-stream payload —
+ * so paths that skip processGLState (the ws-free batch issue) must
+ * rebind them per batch.  Everything is derived from ctx->active_state;
+ * the ws-free caller points that at the batch snapshot for the call so
+ * the emitted values match what legacy processGLState would produce. */
+int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx,
+                                      Program *fragmentProgram,
+                                      int draw_command)
+{
+    MGLRendererStateAreas areas;
+    mglRendererFillStateAreas(renderer, &areas);
+    MGLCommandState *commandState = areas.command;
+    if (!commandState || !commandState->currentRenderEncoderOwner) {
+        return 0;
+    }
+    GLMState *glState = mglPdState(&areas);
+    Program *vertexProgram =
+        mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
+
+    const int frag_needs_fragcoord =
+        fragmentProgram && mglRenderSamplerUnitExplicit(
+                               (uint32_t)fragmentProgram->usesFragCoordParams);
+    const int frag_needs_sample =
+        ((fragmentProgram && mglRenderSamplerUnitExplicit(
+                                 (uint32_t)fragmentProgram->uses_sample_params)) ||
+         mglPlatformShellMSSampleInLoop(renderer));
+    const int frag_needs_lod_bias =
+        fragmentProgram && mglProgramStageHasSamplers(fragmentProgram,
+                                                     _FRAGMENT_SHADER);
+
+    if (frag_needs_fragcoord || frag_needs_sample) {
+        const int useFragCoordParams = frag_needs_fragcoord ? 1 : 0;
+        const int useSampleParams = frag_needs_sample ? 1 : 0;
+        uint64_t passHeight = mglPdRenderTargetHeightFor(commandState);
+        if (passHeight == 0) {
+            for (int i = 0; i < MAX_COLOR_ATTACHMENTS && passHeight == 0; i++) {
+                void *color = mglPdColorTextureFor(commandState, (size_t)i);
+                passHeight = color ? mglPdTextureInfo(color).height : 0;
+            }
+            if (passHeight == 0 && mglPdDepthTextureFor(commandState)) {
+                passHeight =
+                    mglPdTextureInfo(mglPdDepthTextureFor(commandState)).height;
+            }
+            if (passHeight == 0 && mglPdStencilTextureFor(commandState)) {
+                passHeight = mglPdTextureInfo(mglPdStencilTextureFor(commandState))
+                                 .height;
+            }
+        }
+
+        uint32_t numSamples = 1;
+        uint32_t sampleBuffers = 0;
+        Framebuffer *fbo = glState->framebuffer;
+        if (fbo && (fbo->color_attachment_bitfield & 1u)) {
+            FBOAttachment *att = &fbo->color_attachments[0];
+            Texture *tex = NULL;
+            if (mglRenderTargetIsRenderbuffer((uint32_t)att->textarget) &&
+                att->buf.rbo) {
+                tex = att->buf.rbo->tex;
+            } else {
+                tex = att->buf.tex;
+            }
+            if (tex) {
+                (void)mglRenderTextureSampleParams(
+                    (uint32_t)tex->target, tex->samples, &numSamples,
+                    &sampleBuffers);
+            }
+        } else {
+            void *rpColor0 = mglPdColorTextureFor(commandState, 0);
+            if (rpColor0) {
+                const uint64_t sc = mglPdTextureInfo(rpColor0).sample_count;
+                if (sc > 1) {
+                    sampleBuffers = 1;
+                    numSamples = (uint32_t)sc;
+                }
+            }
+        }
+        float fragCoordParams[5] = {0.f, 0.f, 0.f, 0.f, 0.f};
+        const MGLRasterOrientationPlan orientation =
+            mglRasterOrientationForState(glState);
+        /* Metal's point_coord counts rows; a GL-order target counts them from
+         * the bottom, so the sprite origin flips with it. */
+        const int pointLowerLeft =
+            (glState->var.point_sprite_coord_origin == GL_LOWER_LEFT) !=
+            (mglRasterTargetStoresGLOrder(glState) != 0);
+        mglRenderFillFragCoordSlot(
+            useFragCoordParams, useSampleParams, (uint32_t)passHeight,
+            orientation.fragcoord_from_top != 0,
+            numSamples, sampleBuffers, mglPlatformShellMSSampleInLoop(renderer),
+            (uint32_t)areas.mssample_forced_id,
+            pointLowerLeft,
+            fragCoordParams);
+        (void)mglRenderSetRenderBytesForOwner(
+            commandState->currentRenderEncoderOwner, fragCoordParams,
+            sizeof(fragCoordParams), MGL_RENDER_BINDING_STAGE_FRAGMENT,
+            kMGLFragCoordParamsBufferIndex);
+        mglRendererBindingInvalidateLastBoundFragmentBufferAtIndex(
+            renderer, kMGLFragCoordParamsBufferIndex);
+    }
+
+    {
+        const int bind_fs_lod = frag_needs_lod_bias;
+        const int bind_vs_lod =
+            vertexProgram &&
+            mglProgramStageHasSamplers(vertexProgram, _VERTEX_SHADER);
+        if (bind_fs_lod || bind_vs_lod) {
+            float pack[kMGLLodBiasPackHeaderFloats + TEXTURE_UNITS];
+            if (bind_fs_lod) {
+                mglFillLodBiasPack(ctx, fragmentProgram, _FRAGMENT_SHADER,
+                                   pack);
+                mglRenderSetRenderBytesForOwner(
+                    commandState->currentRenderEncoderOwner, pack, sizeof(pack),
+                    MGL_RENDER_BINDING_STAGE_FRAGMENT,
+                    kMGLLodBiasMaxBufferIndex);
+                mglRendererBindingInvalidateLastBoundFragmentBufferAtIndex(
+                    renderer, kMGLLodBiasMaxBufferIndex);
+            }
+            if (bind_vs_lod) {
+                mglFillLodBiasPack(ctx, vertexProgram, _VERTEX_SHADER, pack);
+                mglRenderSetRenderBytesForOwner(
+                    commandState->currentRenderEncoderOwner, pack, sizeof(pack),
+                    MGL_RENDER_BINDING_STAGE_VERTEX,
+                    kMGLLodBiasMaxBufferIndex);
+                mglRendererBindingInvalidateLastBoundVertexBufferAtIndex(
+                    renderer, kMGLLodBiasMaxBufferIndex);
+            }
+        }
+    }
+
+    if (!mglRenderBindFragmentSparseResidency(renderer, ctx, fragmentProgram)) {
+        return 0;
+    }
+    if (draw_command &&
+        !mglRendererBindPostDepthCoverageInputs(renderer, ctx,
+                                                fragmentProgram)) {
+        return 0;
+    }
+
+    if (draw_command) {
+        MGLSamplerWrapSlot vs_slots[MGL_SAMPLER_WRAP_SLOT_COUNT];
+        MGLSamplerWrapSlot fs_slots[MGL_SAMPLER_WRAP_SLOT_COUNT];
+        mglFillSamplerWrapTable(ctx, vertexProgram, _VERTEX_SHADER, vs_slots);
+        mglFillSamplerWrapTable(ctx, fragmentProgram, _FRAGMENT_SHADER,
+                                fs_slots);
+        mglRenderSetRenderBytesForOwner(
+            commandState->currentRenderEncoderOwner, vs_slots, sizeof(vs_slots),
+            MGL_RENDER_BINDING_STAGE_VERTEX, kMGLSamplerWrapBufferIndex);
+        mglRendererBindingInvalidateLastBoundVertexBufferAtIndex(
+            renderer, kMGLSamplerWrapBufferIndex);
+        mglRenderSetRenderBytesForOwner(
+            commandState->currentRenderEncoderOwner, fs_slots, sizeof(fs_slots),
+            MGL_RENDER_BINDING_STAGE_FRAGMENT, kMGLSamplerWrapBufferIndex);
+        mglRendererBindingInvalidateLastBoundFragmentBufferAtIndex(
+            renderer, kMGLSamplerWrapBufferIndex);
+    }
+    return 1;
+}
+
 /* -processGLStateLocked:. */
 int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command)
 {
@@ -1017,135 +1177,10 @@ int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command)
         }
     }
 
-    if (after.bind_frag_coord_slot) {
-        const int useFragCoordParams = afterIn.frag_needs_fragcoord ? 1 : 0;
-        const int useSampleParams = afterIn.frag_needs_sample ? 1 : 0;
-        uint64_t passHeight = mglPdRenderTargetHeightFor(commandState);
-        if (passHeight == 0) {
-            for (int i = 0; i < MAX_COLOR_ATTACHMENTS && passHeight == 0; i++) {
-                void *color = mglPdColorTextureFor(commandState, (size_t)i);
-                passHeight = color ? mglPdTextureInfo(color).height : 0;
-            }
-            if (passHeight == 0 && mglPdDepthTextureFor(commandState)) {
-                passHeight =
-                    mglPdTextureInfo(mglPdDepthTextureFor(commandState)).height;
-            }
-            if (passHeight == 0 && mglPdStencilTextureFor(commandState)) {
-                passHeight = mglPdTextureInfo(mglPdStencilTextureFor(commandState))
-                                 .height;
-            }
-        }
-
-        uint32_t numSamples = 1;
-        uint32_t sampleBuffers = 0;
-        Framebuffer *fbo = glState->framebuffer;
-        if (fbo && (fbo->color_attachment_bitfield & 1u)) {
-            FBOAttachment *att = &fbo->color_attachments[0];
-            Texture *tex = NULL;
-            if (mglRenderTargetIsRenderbuffer((uint32_t)att->textarget) &&
-                att->buf.rbo) {
-                tex = att->buf.rbo->tex;
-            } else {
-                tex = att->buf.tex;
-            }
-            if (tex) {
-                (void)mglRenderTextureSampleParams(
-                    (uint32_t)tex->target, tex->samples, &numSamples,
-                    &sampleBuffers);
-            }
-        } else {
-            void *rpColor0 = mglPdColorTextureFor(commandState, 0);
-            if (rpColor0) {
-                const uint64_t sc = mglPdTextureInfo(rpColor0).sample_count;
-                if (sc > 1) {
-                    sampleBuffers = 1;
-                    numSamples = (uint32_t)sc;
-                }
-            }
-        }
-        float fragCoordParams[5] = {0.f, 0.f, 0.f, 0.f, 0.f};
-        const MGLRasterOrientationPlan orientation =
-            mglRasterOrientationForState(glState);
-        /* Metal's point_coord counts rows; a GL-order target counts them from
-         * the bottom, so the sprite origin flips with it. */
-        const int pointLowerLeft =
-            (glState->var.point_sprite_coord_origin == GL_LOWER_LEFT) !=
-            (mglRasterTargetStoresGLOrder(glState) != 0);
-        mglRenderFillFragCoordSlot(
-            useFragCoordParams, useSampleParams, (uint32_t)passHeight,
-            orientation.fragcoord_from_top != 0,
-            numSamples, sampleBuffers, mglPlatformShellMSSampleInLoop(renderer),
-            (uint32_t)areas.mssample_forced_id,
-            pointLowerLeft,
-            fragCoordParams);
-        (void)mglRenderSetRenderBytesForOwner(
-            commandState->currentRenderEncoderOwner, fragCoordParams,
-            sizeof(fragCoordParams), MGL_RENDER_BINDING_STAGE_FRAGMENT,
-            kMGLFragCoordParamsBufferIndex);
-        mglRendererBindingInvalidateLastBoundFragmentBufferAtIndex(
-            renderer, kMGLFragCoordParamsBufferIndex);
-    }
-
-    {
-        Program *vertexProgram =
-            mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
-        const int bind_fs_lod = after.bind_lod_bias_slot != 0u;
-        const int bind_vs_lod =
-            vertexProgram &&
-            mglProgramStageHasSamplers(vertexProgram, _VERTEX_SHADER);
-        if (bind_fs_lod || bind_vs_lod) {
-            float pack[kMGLLodBiasPackHeaderFloats + TEXTURE_UNITS];
-            if (bind_fs_lod) {
-                mglFillLodBiasPack(ctx, fragmentProgram, _FRAGMENT_SHADER,
-                                   pack);
-                mglRenderSetRenderBytesForOwner(
-                    commandState->currentRenderEncoderOwner, pack, sizeof(pack),
-                    MGL_RENDER_BINDING_STAGE_FRAGMENT,
-                    kMGLLodBiasMaxBufferIndex);
-                mglRendererBindingInvalidateLastBoundFragmentBufferAtIndex(
-                    renderer, kMGLLodBiasMaxBufferIndex);
-            }
-            if (bind_vs_lod) {
-                mglFillLodBiasPack(ctx, vertexProgram, _VERTEX_SHADER, pack);
-                mglRenderSetRenderBytesForOwner(
-                    commandState->currentRenderEncoderOwner, pack, sizeof(pack),
-                    MGL_RENDER_BINDING_STAGE_VERTEX,
-                    kMGLLodBiasMaxBufferIndex);
-                mglRendererBindingInvalidateLastBoundVertexBufferAtIndex(
-                    renderer, kMGLLodBiasMaxBufferIndex);
-            }
-        }
-    }
-
-    if (!mglRenderBindFragmentSparseResidency(renderer, ctx, fragmentProgram)) {
+    if (!mglRenderPassBindDrawBuiltinSlots(renderer, ctx, fragmentProgram,
+                                           draw_command)) {
         return 0;
     }
-    if (draw_command &&
-        !mglRendererBindPostDepthCoverageInputs(renderer, ctx,
-                                                fragmentProgram)) {
-        return 0;
-    }
-
-    if (after.bind_sampler_wrap_slot) {
-        MGLSamplerWrapSlot vs_slots[MGL_SAMPLER_WRAP_SLOT_COUNT];
-        MGLSamplerWrapSlot fs_slots[MGL_SAMPLER_WRAP_SLOT_COUNT];
-        Program *vertexProgram =
-            mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
-        mglFillSamplerWrapTable(ctx, vertexProgram, _VERTEX_SHADER, vs_slots);
-        mglFillSamplerWrapTable(ctx, fragmentProgram, _FRAGMENT_SHADER,
-                                fs_slots);
-        mglRenderSetRenderBytesForOwner(
-            commandState->currentRenderEncoderOwner, vs_slots, sizeof(vs_slots),
-            MGL_RENDER_BINDING_STAGE_VERTEX, kMGLSamplerWrapBufferIndex);
-        mglRendererBindingInvalidateLastBoundVertexBufferAtIndex(
-            renderer, kMGLSamplerWrapBufferIndex);
-        mglRenderSetRenderBytesForOwner(
-            commandState->currentRenderEncoderOwner, fs_slots, sizeof(fs_slots),
-            MGL_RENDER_BINDING_STAGE_FRAGMENT, kMGLSamplerWrapBufferIndex);
-        mglRendererBindingInvalidateLastBoundFragmentBufferAtIndex(
-            renderer, kMGLSamplerWrapBufferIndex);
-    }
-
     if (timeProcess) {
         const double processElapsedUs =
             (mglTraceClockNS() - processStartNS) / 1000.0;
