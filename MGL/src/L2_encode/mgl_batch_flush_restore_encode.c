@@ -335,6 +335,18 @@ static void mglBatchFlushRunBatchesWsFree(void *renderer,
         if (cmd_count == 0u) {
             continue;
         }
+        /* Refresh the encode target per batch like fEnc does in the
+         * workspace loop: an encoder ended mid-flush (blit / texture
+         * upload) rotates currentRenderEncoderOwner, and the ForOwner
+         * bind setters key their last-bound skip on the owner — a stale
+         * owner would draw into a dead encoder. */
+        MGLRendererStateView bareas;
+        mglRendererFillStateView(renderer, &bareas);
+        bindingOwner = bareas.binding_state_owner
+            ? *bareas.binding_state_owner : NULL;
+        encOwner =
+            mglRendererCommandStateFor(renderer)->currentRenderEncoderOwner;
+        enc.render_encoder_owner = encOwner;
         if (mglBatchOpsRasterizationEmpty(glm_ctx, batch)) {
             mglBatchTraceSkipCommands(renderer, batch, glm_ctx, pass->hit, b,
                                       "SKIP_EMPTY_RASTER",
