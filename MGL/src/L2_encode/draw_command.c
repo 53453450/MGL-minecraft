@@ -1103,6 +1103,10 @@ static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
     batch->path_uses_cull_distance = (p && p->uses_cull_distance) ? 1u : 0u;
     batch->path_polygon_mode_point =
         mglPolygonModePointForDrawMode(ctx, cmd->mode) ? 1u : 0u;
+    /* Line mode drives the same draw-expansion decision tree in
+     * mgl_draw_encode.cpp; the op consumer needs both bits. */
+    batch->path_polygon_mode_line =
+        mglPolygonModeLineForDrawMode(ctx, cmd->mode) ? 1u : 0u;
     uint32_t restart_index = 0u;
     batch->path_primitive_restart =
         (batch->uses_elements &&

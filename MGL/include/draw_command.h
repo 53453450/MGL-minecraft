@@ -286,6 +286,7 @@ typedef struct {
      * state the record side already sees). */
     uint8_t         path_uses_cull_distance;
     uint8_t         path_polygon_mode_point;
+    uint8_t         path_polygon_mode_line;
     uint8_t         path_primitive_restart;
 } MGLDrawBatch;
 
