@@ -55,6 +55,7 @@
 #include "mgl_buffer_backend.h"
 #include "mgl_draw_command_shared.h"
 #include "mgl_draw_mode.h"
+#include "mgl_render_api_draw.h"
 #include "mgl_index_buffer.h"
 #include "mgl_pso_format_class.h"
 #include "mgl_raster_orientation_state.h"
@@ -857,7 +858,8 @@ static int mglBatchOpsDisqualified(GLMContext ctx, const MGLDrawBatch *batch)
            batch->sampler_snapshots_mixed;
 }
 
-static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch)
+static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch,
+                                         GLenum first_mode)
 {
     mglBatchOpStreamDestroy(&batch->ops);
     if (!mglBatchOpStreamInit(&batch->ops, 8u)) {
@@ -1061,10 +1063,25 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch)
             MGL_BATCH_RASTER_DEPTH_CLIP,
             mglRenderDepthClipMode(st->caps.depth_clamp ? 1 : 0));
 
-        if (mglRenderPolygonOffsetEnabled(
-                st->caps.polygon_offset_fill ? 1 : 0,
-                st->caps.polygon_offset_line ? 1 : 0,
-                st->caps.polygon_offset_point ? 1 : 0)) {
+        /* Same per-mode decision the legacy check phase runs in
+         * mglDrawApplyPolygonOffset (commands[0].mode): it yields the
+         * encoder triangle-fill mode AND whether depth bias applies for
+         * this draw mode — the coarse "any polygon-offset cap enabled"
+         * check would wrongly bias point/line draws. */
+        MGLRenderPolygonOffsetDecision poff = {0};
+        (void)mglRenderPolygonOffsetDecision(
+            (uint32_t)first_mode, 1,
+            mglRenderDrawModeProducesPolygons((uint64_t)first_mode) ? 1 : 0,
+            (uint32_t)st->var.polygon_mode,
+            st->caps.polygon_offset_point ? 1 : 0,
+            st->caps.polygon_offset_line ? 1 : 0,
+            st->caps.polygon_offset_fill ? 1 : 0,
+            &poff);
+        (void)mglBatchOpRecordRaster(
+            &batch->ops, MGL_BATCH_RASTER_TRIANGLE_FILL,
+            MGL_BATCH_RASTER_TRIANGLE_FILL,
+            (uint32_t)poff.triangle_fill_mode);
+        if (poff.enable_depth_bias) {
             (void)mglBatchOpRecordDepthBias(
                 &batch->ops, st->var.polygon_offset_units,
                 st->var.polygon_offset_clamp, st->var.polygon_offset_factor);
@@ -1091,7 +1108,7 @@ static void mglBatchOpsRecordCommand(GLMContext ctx, MGLDrawBatch *batch,
         return;
     }
     if (batch->command_count == 0u) {
-        mglBatchOpsRecordStatePrefix(ctx, batch);
+        mglBatchOpsRecordStatePrefix(ctx, batch, cmd->mode);
         if (!batch->ops_eligible) {
             return;
         }

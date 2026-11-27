@@ -883,6 +883,12 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
                     return 0;
                 }
                 break;
+            case MGL_BATCH_RASTER_TRIANGLE_FILL:
+                if (mglRenderBindingSetTriangleFillForOwner(
+                        binding, enc, op->u.raster.value) != 0) {
+                    return 0;
+                }
+                break;
             case MGL_BATCH_RASTER_DEPTH_CLIP:
                 if (mglRenderSetDepthClipModeForOwner(enc,
                                                       op->u.raster.value) != 0) {

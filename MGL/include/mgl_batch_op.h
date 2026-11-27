@@ -126,6 +126,11 @@ typedef enum MGLBatchRasterState {
     MGL_BATCH_RASTER_DEPTH_SLOPE_SCALE,
     MGL_BATCH_RASTER_DEPTH_BIAS_CLAMP,
     MGL_BATCH_RASTER_DEPTH_CLIP,
+    /* Resolved MTLTriangleFillMode from mglRenderPolygonOffsetDecision —
+     * the legacy check phase sets it per batch via
+     * mglDrawApplyPolygonOffset; without this op the encoder keeps
+     * whatever fill mode the previous batch left. */
+    MGL_BATCH_RASTER_TRIANGLE_FILL,
     MGL_BATCH_RASTER_COUNT
 } MGLBatchRasterState;
 
