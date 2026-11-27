@@ -29,6 +29,8 @@
 #include "mgl_batch_planner.h"
 #include "mgl_batch_executor.h"
 #include "mgl_batch_mtl_encode.h"
+#include "mgl_batch_binding_plan.h" /* mglBatchPsoKeyCacheStore */
+#include "mgl_pso_build_ops.h"      /* mglRenderPassLastPipelineKeyWords */
 #include "mgl_draw_command_shared.h"
 #include "mgl_types_state.h"
 #include <assert.h>
@@ -132,7 +134,17 @@ static int cFbo(void *v)
 static int cProc(void *v)
 { CCtx *c = v; /* The pipeline topology class comes from the draw mode. */
   mglDrawHostSetLastPrimitiveMode(c->r, c->mode);
-  return mglRenderPassProcessGLStateLocked(c->r, 1); }
+  const int rc = mglRenderPassProcessGLStateLocked(c->r, 1);
+  /* Capture the PSO cache key the sync just computed for this batch's
+   * state — free (the words were already produced) and feeds the
+   * workspace-free op path's key->words cache for later flushes. */
+  if (rc) {
+      uint64_t words[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS];
+      if (mglRenderPassLastPipelineKeyWords(words)) {
+          mglBatchPsoKeyCacheStore(&c->batch->key, words);
+      }
+  }
+  return rc; }
 static void cErr(void *v)
 { CCtx *c = v; /* Errors always land on live state (T0-2). */
   if (!mglRenderErrorIsNone((uint32_t)c->ctx->state.error))

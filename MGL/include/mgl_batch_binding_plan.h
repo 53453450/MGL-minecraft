@@ -109,6 +109,16 @@ int mglBatchOpsRasterizationEmpty(GLMContext ctx, const MGLDrawBatch *batch);
 int mglBatchOpsPassMatches(void *renderer, GLMContext ctx,
                            const MGLDrawBatch *batch);
 
+/* PSO key cache: MGLStateKey -> the 7-word pipeline-cache key the sync
+ * path computed for that state.  Populated during the legacy per-batch
+ * flush (zero extra cost — the words come out of the sync itself) and
+ * consulted by the workspace-free consume path.  Lookup misses and
+ * collisions only mean "not eligible", never wrong. */
+void mglBatchPsoKeyCacheStore(const MGLStateKey *key,
+                              const uint64_t *words);
+int mglBatchPsoKeyCacheLookup(const MGLStateKey *key,
+                              uint64_t *words_out);
+
 void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan);
 
 /* Build the plan for `batch` (uses batch->key.vao_name plus the key's

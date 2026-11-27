@@ -12,6 +12,7 @@
 #include "mgl_render_api_buffer.h"   /* mglRenderBufferPlanIsStructPacked */
 #include "mgl_render_api_draw.h"     /* mglRenderRasterizationIsEmpty */
 #include "mgl_render_pass_manager_ops.h" /* MGLRenderPassDrawStateView */
+#include "mgl_render_api_binding.h"    /* MGL_RENDER_PIPELINE_CACHE_KEY_WORDS */
 #include "mgl_render_api_texture.h"  /* mglRenderGetTextureInfo */
 #include "mgl_types_program.h"        /* Program, mglProgramPointerUsableForName */
 #include "mgl_vertex_attrib_plan.h"
@@ -403,4 +404,67 @@ int mglBatchOpsPassMatches(void *renderer, GLMContext ctx,
     dsv.has_stencil_format = batch->path_has_stencil_format ? 1 : 0;
     return mglRenderPassMatchesFramebufferState(renderer, fbo,
                                                 key->fbo_name, &dsv);
+}
+
+
+
+/* === PSO key cache: MGLStateKey -> pipeline-cache key words ============
+ * Populated for free during the legacy per-batch flush (the sync already
+ * computed the words; cProc copies them out via
+ * mglRenderPassLastPipelineKeyWords).  The workspace-free consume path
+ * consults this so a batch whose state was seen in an earlier flush can
+ * skip the workspace entirely.  Direct-mapped; collisions and misses
+ * simply mean "not workspace-free eligible" — never wrong, only slower. */
+
+#define MGL_BATCH_PSO_KEY_CACHE_SIZE 256u
+
+typedef struct MGLBatchPsoKeyEntry_t {
+    MGLStateKey key;
+    uint64_t    words[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS];
+    uint8_t     valid;
+    uint8_t     _pad[7];
+} MGLBatchPsoKeyEntry;
+
+static MGLBatchPsoKeyEntry g_mglBatchPsoKeyCache[MGL_BATCH_PSO_KEY_CACHE_SIZE];
+
+static uint32_t mglBatchPsoKeyHash(const MGLStateKey *key)
+{
+    /* FNV-1a over the whole key — mglStateKeysEqual is memcmp, so any
+     * deterministic byte hash is consistent with it. */
+    const unsigned char *p = (const unsigned char *)key;
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < sizeof(*key); i++) {
+        h = (h ^ p[i]) * 16777619u;
+    }
+    return h;
+}
+
+void mglBatchPsoKeyCacheStore(const MGLStateKey *key,
+                              const uint64_t *words)
+{
+    if (!key || !words) {
+        return;
+    }
+    MGLBatchPsoKeyEntry *e =
+        &g_mglBatchPsoKeyCache[mglBatchPsoKeyHash(key) &
+                               (MGL_BATCH_PSO_KEY_CACHE_SIZE - 1u)];
+    memcpy(&e->key, key, sizeof(e->key));
+    memcpy(e->words, words, sizeof(e->words));
+    e->valid = 1;
+}
+
+int mglBatchPsoKeyCacheLookup(const MGLStateKey *key,
+                              uint64_t *words_out)
+{
+    if (!key || !words_out) {
+        return 0;
+    }
+    const MGLBatchPsoKeyEntry *e =
+        &g_mglBatchPsoKeyCache[mglBatchPsoKeyHash(key) &
+                               (MGL_BATCH_PSO_KEY_CACHE_SIZE - 1u)];
+    if (!e->valid || memcmp(&e->key, key, sizeof(e->key)) != 0) {
+        return 0;
+    }
+    memcpy(words_out, e->words, sizeof(e->words));
+    return 1;
 }

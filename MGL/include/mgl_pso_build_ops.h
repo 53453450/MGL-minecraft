@@ -16,6 +16,7 @@
 #define MGL_PSO_BUILD_OPS_H
 
 #include "glm_context.h"
+#include "mgl_render_api_binding.h" /* MGL_RENDER_PIPELINE_CACHE_KEY_WORDS */
 
 #if defined(__APPLE__)
 #include <CoreFoundation/CFBase.h>
@@ -44,6 +45,27 @@ void *mglRenderPassResolvedPipelineState(void *renderer);
 
 int mglRenderPassSyncPipelineState(void *renderer,
                                    int deferredBufferMapForPipelineBuild);
+
+/* Flush-time PSO key resolution for the batch op stream: computes the
+ * same 7-word pipeline-cache key the sync path would compute for the
+ * current ctx->active_state, without encoder side effects.  MUST be
+ * called while the target batch's state is active (inside the per-batch
+ * workspace restore) — record-time calls are unsafe because descriptor
+ * generation materializes textures mid-frame.  Returns 1 and fills
+ * key_words on success; 0 when no program is bound or the descriptor
+ * cannot be generated.  Consumers resolve the words through the
+ * pipeline cache (lookup_pipeline) themselves. */
+int mglRenderPassPipelineKeyWordsForContext(
+    void *renderer,
+    uint64_t key_words[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS]);
+
+/* Copies out the pipeline-cache key words the most recent
+ * mglRenderPassSyncPipelineState call computed (0 when that call did not
+ * reach the key block — no program bound or an early-out fired).  The
+ * batch flush reads this right after processGLState to capture the
+ * batch's PSO key at zero extra cost. */
+int mglRenderPassLastPipelineKeyWords(
+    uint64_t key_words[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS]);
 
 struct MGLRenderPipelineDescriptorState;
 

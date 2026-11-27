@@ -810,9 +810,184 @@ void *mglRenderPassResolvedPipelineState(void *renderer)
     return cache.state ? cache.state->pipelineState : NULL;
 }
 
+/* Fill the 7-word pipeline-cache key exactly as the sync path does:
+ * descriptor + vertex signatures plus program identity/generation words.
+ * Shared by mglRenderPassSyncPipelineState (live workspace) and
+ * mglRenderPassPipelineKeyWordsForContext (record-time, batch op stream)
+ * so both produce bit-identical keys for the same GL state. */
+static void mglPdFillPipelineCacheKeyWords(
+    void *renderer, GLMContext ctx, const GLMState *state,
+    const MGLRenderPipelineDescriptorState *psoState,
+    Program *currentVertexProgram, Program *currentFragmentProgram,
+    const MGLTessellationState *tessellation,
+    const MGLGeometryState *geometry, GLuint currentProgramName,
+    uint64_t *pipelineSigOut, uint64_t *vertexSigOut,
+    uint64_t keyWords[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS])
+{
+    const uint64_t pipelineSig =
+        mglPipelineDescriptorSignatureFromState(psoState);
+    const uint64_t vertexSig =
+        mglVertexDescriptorSignatureFromState(psoState);
+    if (pipelineSigOut) *pipelineSigOut = pipelineSig;
+    if (vertexSigOut) *vertexSigOut = vertexSig;
+
+    /* Keep descriptor signatures and linked Program identities
+     * lossless.  GL names can be reused and a Program can relink
+     * without changing its name.
+     *
+     * tessVertexRenderActive must be part of the key: it decides
+     * whether the raster vertex function is the TES render-vertex
+     * function itself or the generated slot-28 record passthrough
+     * (see the tessPassthroughFunction selection in the pipeline
+     * descriptor), so an isolines/point-mode program that is drawn
+     * through both paths -- non-indexed draws take the vertex path,
+     * indexed ones fall back to the compute expansion -- would
+     * otherwise reuse the first pipeline for the second draw and
+     * rasterize the record stream with the wrong ABI. */
+    uint64_t primaryKey = (((uint64_t)currentProgramName << 32)
+                         | (((uint64_t)state->var.clip_origin & 0xFu) << 28)
+                         | (((uint64_t)state->var.clip_depth_mode & 0xFu) << 24)
+                         | ((tessellation && tessellation->nativeTESActive) ? (1ull << 23) : 0ull)
+                         | ((tessellation && tessellation->tessVertexCaptureActive) ? (1ull << 22) : 0ull)
+                         | ((geometry && geometry->expansionActive) ? (1ull << 21) : 0ull)
+                         | ((tessellation && tessellation->cullDistanceCaptureActive) ? (1ull << 20) : 0ull)
+                         | ((tessellation && tessellation->tessComputeActive) ? (1ull << 19) : 0ull)
+                         | ((tessellation && tessellation->tessVertexRenderActive) ? (1ull << 18) : 0ull)
+                         | (((currentVertexProgram &&
+                              currentVertexProgram->active_sampler_reduction) ||
+                             (currentFragmentProgram &&
+                              currentFragmentProgram->active_sampler_reduction))
+                                ? (1ull << 17)
+                                : 0ull)
+                         /* Advanced-blend FS variant: equation + 1
+                          * (0 when the ordinary FS is bound). */
+                         | ((uint64_t)((currentFragmentProgram &&
+                                        currentFragmentProgram->active_advanced_blend >= 0)
+                                           ? (uint32_t)currentFragmentProgram->active_advanced_blend + 1u
+                                           : 0u)
+                            << 12)
+                         /* Logical-operation FS variant: op + 1 (the
+                          * render target classes follow from the
+                          * color formats in the descriptor). */
+                         | ((uint64_t)(state->caps.color_logic_op
+                                           ? mglRenderLogicOpIndex((uint32_t)state->var.logic_op_mode) + 1u
+                                           : 0u)
+                            << 6));
+    uint64_t vertexInstance = currentVertexProgram
+        ? mglProgramBackendView(currentVertexProgram)->pipeline_cache_instance_id : 0u;
+    if (geometry && geometry->expansionActive && geometry->program) {
+        /* The raster vertex function is generated from both the real
+         * VS/FS interface and the GS output record.  Fold both program
+         * identities plus the emulated-MS layer convention into the key
+         * so an old PTVS/PSO cannot be reused after a GS or framebuffer
+         * change. */
+        vertexInstance = mglPdGeometryPipelineFunctionKey(
+            currentVertexProgram, geometry->program,
+            mglPdGeometryPassthroughLayerStride(ctx));
+    }
+    uint64_t vertexGeneration = currentVertexProgram
+        ? mglProgramBackendView(currentVertexProgram)->pipeline_cache_generation : 0u;
+    uint64_t fragmentInstance = currentFragmentProgram
+        ? mglProgramBackendView(currentFragmentProgram)->pipeline_cache_instance_id : 0u;
+    uint64_t fragmentGeneration = currentFragmentProgram
+        ? mglProgramBackendView(currentFragmentProgram)->pipeline_cache_generation : 0u;
+    keyWords[0] = primaryKey;
+    keyWords[1] = vertexInstance;
+    keyWords[2] = vertexGeneration;
+    keyWords[3] = fragmentInstance;
+    keyWords[4] = fragmentGeneration;
+    keyWords[5] = pipelineSig;
+    keyWords[6] = vertexSig;
+    (void)renderer;
+}
+
+/* Flush-time PSO key resolution for the batch op stream: runs the same
+ * descriptor generation + key computation the sync path runs, against
+ * the CURRENT ctx->active_state.  Callers must invoke it while the
+ * target batch's state is actually active — i.e. inside the per-batch
+ * workspace restore, never at record time: generatePipelineDescriptor-
+ * State materializes attachment textures (render-target recreate + GPU
+ * blit) and binds program functions, which is only safe at flush time
+ * where processGLState has already done that work.  No encoder side
+ * effects beyond what the sync path itself performs: the binding
+ * nil-ing, recovery breakers and the actual cache lookup/store are
+ * deliberately skipped; callers resolve the resulting words through
+ * the pipeline cache themselves. */
+int mglRenderPassPipelineKeyWordsForContext(
+    void *renderer, uint64_t key_words[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS])
+{
+    if (!renderer || !key_words) {
+        return 0;
+    }
+    memset(key_words, 0,
+           sizeof(uint64_t) * MGL_RENDER_PIPELINE_CACHE_KEY_WORDS);
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+    GLMContext ctx = areas.ctx;
+    GLMState *state = ctx ? ctx->active_state : NULL;
+    if (!ctx || !state) {
+        return 0;
+    }
+    const MGLTessellationState *tessellation = areas.tessellation;
+    const MGLGeometryState *geometry = areas.geometry;
+    const GLuint currentProgramName = mglCurrentRenderProgramKey(ctx);
+    if (currentProgramName == 0) {
+        return 0;
+    }
+
+    /* Same ordering as the sync path: the blend cache must reflect the
+     * live state before the descriptor signatures are computed.  The
+     * DIRTY_ALPHA_STATE clear that follows it in sync is an encoder-side
+     * bookkeeping step and is intentionally NOT done here — clearing live
+     * dirty bits at record time could suppress a later domain update. */
+    mglRendererUpdateBlendStateCache(renderer);
+
+    MGLRenderPipelineDescriptorState psoState = {0};
+    MGLRenderPassPipelineFunctions functions = {0};
+    if (!mglRenderPassGeneratePipelineDescriptorState(
+            renderer, &psoState, &functions)) {
+        return 0;
+    }
+
+    Program *currentVertexProgram =
+        (tessellation && tessellation->nativeTESActive)
+            ? tessellation->nativeTESProgram
+            : mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
+    Program *currentFragmentProgram =
+        mglResolveProgramForStageFromState(ctx, _FRAGMENT_SHADER);
+
+    uint64_t pipelineSig = 0, vertexSig = 0;
+    mglPdFillPipelineCacheKeyWords(
+        renderer, ctx, state, &psoState, currentVertexProgram,
+        currentFragmentProgram, tessellation, geometry, currentProgramName,
+        &pipelineSig, &vertexSig, key_words);
+    return 1;
+}
+
+/* Last pipeline-cache key words computed by mglRenderPassSyncPipelineState.
+ * Read by the batch flush right after processGLState so the workspace-free
+ * op path can capture a batch's PSO key for free — the sync already paid
+ * for descriptor generation + signature computation.  Single GL thread;
+ * valid is cleared at every sync entry and set only when the key block
+ * actually ran (program bound, no early-out). */
+static uint64_t g_mglLastPipelineKeyWords[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS];
+static int g_mglLastPipelineKeyWordsValid = 0;
+
+int mglRenderPassLastPipelineKeyWords(
+    uint64_t key_words[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS])
+{
+    if (!key_words || !g_mglLastPipelineKeyWordsValid) {
+        return 0;
+    }
+    memcpy(key_words, g_mglLastPipelineKeyWords,
+           sizeof(g_mglLastPipelineKeyWords));
+    return 1;
+}
+
 int mglRenderPassSyncPipelineState(void *renderer,
                                    int deferredBufferMapForPipelineBuild)
 {
+    g_mglLastPipelineKeyWordsValid = 0;
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     const MGLPipelineCachePort cache = mglRendererPipelineCachePort(renderer);
@@ -982,81 +1157,14 @@ int mglRenderPassSyncPipelineState(void *renderer,
         uint64_t keyWords[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS] = {0};
 
         if (!pipelineResolvedFromCache && currentProgramName != 0) {
-            pipelineSig = mglPipelineDescriptorSignatureFromState(&psoState);
-            vertexSig = mglVertexDescriptorSignatureFromState(&psoState);
-
-            /* Keep descriptor signatures and linked Program identities
-             * lossless.  GL names can be reused and a Program can relink
-             * without changing its name.
-             *
-             * tessVertexRenderActive must be part of the key: it decides
-             * whether the raster vertex function is the TES render-vertex
-             * function itself or the generated slot-28 record passthrough
-             * (see the tessPassthroughFunction selection in the pipeline
-             * descriptor), so an isolines/point-mode program that is drawn
-             * through both paths -- non-indexed draws take the vertex path,
-             * indexed ones fall back to the compute expansion -- would
-             * otherwise reuse the first pipeline for the second draw and
-             * rasterize the record stream with the wrong ABI. */
-            uint64_t primaryKey = (((uint64_t)currentProgramName << 32)
-                                 | (((uint64_t)state->var.clip_origin & 0xFu) << 28)
-                                 | (((uint64_t)state->var.clip_depth_mode & 0xFu) << 24)
-                                 | ((tessellation && tessellation->nativeTESActive) ? (1ull << 23) : 0ull)
-                                 | ((tessellation && tessellation->tessVertexCaptureActive) ? (1ull << 22) : 0ull)
-                                 | ((geometry && geometry->expansionActive) ? (1ull << 21) : 0ull)
-                                 | ((tessellation && tessellation->cullDistanceCaptureActive) ? (1ull << 20) : 0ull)
-                                 | ((tessellation && tessellation->tessComputeActive) ? (1ull << 19) : 0ull)
-                                 | ((tessellation && tessellation->tessVertexRenderActive) ? (1ull << 18) : 0ull)
-                                 | (((currentVertexProgram &&
-                                      currentVertexProgram->active_sampler_reduction) ||
-                                     (currentFragmentProgram &&
-                                      currentFragmentProgram->active_sampler_reduction))
-                                        ? (1ull << 17)
-                                        : 0ull)
-                                 /* Advanced-blend FS variant: equation + 1
-                                  * (0 when the ordinary FS is bound). */
-                                 | ((uint64_t)((currentFragmentProgram &&
-                                                currentFragmentProgram->active_advanced_blend >= 0)
-                                                   ? (uint32_t)currentFragmentProgram->active_advanced_blend + 1u
-                                                   : 0u)
-                                    << 12)
-                                 /* Logical-operation FS variant: op + 1 (the
-                                  * render target classes follow from the
-                                  * color formats in the descriptor). */
-                                 | ((uint64_t)(state->caps.color_logic_op
-                                                   ? mglRenderLogicOpIndex((uint32_t)state->var.logic_op_mode) + 1u
-                                                   : 0u)
-                                    << 6));
-            uint64_t vertexInstance = currentVertexProgram
-                ? mglProgramBackendView(currentVertexProgram)->pipeline_cache_instance_id : 0u;
-            if (geometry && geometry->expansionActive && geometry->program) {
-                /* The raster vertex function is generated from both the real
-                 * VS/FS interface and the GS output record.  Fold both program
-                 * identities plus the emulated-MS layer convention into the key
-                 * so an old PTVS/PSO cannot be reused after a GS or framebuffer
-                 * change. */
-                vertexInstance = mglPdGeometryPipelineFunctionKey(
-                    currentVertexProgram, geometry->program,
-                    mglPdGeometryPassthroughLayerStride(ctx));
-            }
-            uint64_t vertexGeneration = currentVertexProgram
-                ? mglProgramBackendView(currentVertexProgram)->pipeline_cache_generation : 0u;
-            uint64_t fragmentInstance = currentFragmentProgram
-                ? mglProgramBackendView(currentFragmentProgram)->pipeline_cache_instance_id : 0u;
-            uint64_t fragmentGeneration = currentFragmentProgram
-                ? mglProgramBackendView(currentFragmentProgram)->pipeline_cache_generation : 0u;
-            keyWords[0] = primaryKey;
-            keyWords[1] = vertexInstance;
-            keyWords[2] = vertexGeneration;
-            keyWords[3] = fragmentInstance;
-            keyWords[4] = fragmentGeneration;
-            keyWords[5] = pipelineSig;
-            keyWords[6] = vertexSig;
-            /* Hit path uses the reusable zero-alloc query key.  The key is only
-             * valid for lookups; the miss path below allocates a fresh key for
-             * the store/compile path so overwriteWords: cannot corrupt cache
-             * dictionaries. */
+            mglPdFillPipelineCacheKeyWords(
+                renderer, ctx, state, &psoState, currentVertexProgram,
+                currentFragmentProgram, tessellation, geometry,
+                currentProgramName, &pipelineSig, &vertexSig, keyWords);
             hasPipelineCacheKey = 1;
+            memcpy(g_mglLastPipelineKeyWords, keyWords,
+                   sizeof(g_mglLastPipelineKeyWords));
+            g_mglLastPipelineKeyWordsValid = 1;
 
             /* Two-level cache lookup:
              * Level 1: PSO cache (fastest - compiled pipeline ready to use)
