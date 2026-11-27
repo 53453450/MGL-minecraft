@@ -801,6 +801,35 @@ $(build_dir)/test_batch_path: test_legacy_compat/test_batch_path.c \
 test-batch-path: $(build_dir)/test_batch_path
 	$(build_dir)/test_batch_path
 
+# P0 design freeze: encode-op stream contract and the simple-batch predicate.
+$(build_dir)/test_batch_op: test_legacy_compat/test_batch_op.c \
+		MGL/include/mgl_batch_op.h
+	@mkdir -p $(dir $@)
+	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
+		$(CFLAGS) \
+		-IMGL/include -IMGL/include/GL -IMGL/src \
+		-isysroot $(SDK_ROOT) \
+		test_legacy_compat/test_batch_op.c \
+		-o $@
+
+test-batch-op: $(build_dir)/test_batch_op
+	$(build_dir)/test_batch_op
+
+$(build_dir)/test_batch_simple: test_legacy_compat/test_batch_simple.c \
+		MGL/src/L2_encode/mgl_batch_simple.c \
+		MGL/include/mgl_batch_simple.h MGL/include/mgl_batch_path.h
+	@mkdir -p $(dir $@)
+	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
+		$(CFLAGS) \
+		-IMGL/include -IMGL/include/GL -IMGL/src \
+		-isysroot $(SDK_ROOT) \
+		test_legacy_compat/test_batch_simple.c \
+		MGL/src/L2_encode/mgl_batch_simple.c \
+		-o $@
+
+test-batch-simple: $(build_dir)/test_batch_simple
+	$(build_dir)/test_batch_simple
+
 $(build_dir)/test_batch_hazard: test_legacy_compat/test_batch_hazard.c \
 	MGL/src/L2_encode/mgl_batch_hazard.c MGL/include/mgl_batch_hazard.h
 	@mkdir -p $(dir $@)
@@ -1630,6 +1659,8 @@ test-all:
 	$(MAKE) build_dir=$(build_dir) test-air-target
 	$(MAKE) build_dir=$(build_dir) test-xfb-plan
 	$(MAKE) build_dir=$(build_dir) test-batch-path
+	$(MAKE) build_dir=$(build_dir) test-batch-op
+	$(MAKE) build_dir=$(build_dir) test-batch-simple
 	$(MAKE) build_dir=$(build_dir) test-batch-hazard
 	$(MAKE) build_dir=$(build_dir) test-batch-icb
 	$(MAKE) build_dir=$(build_dir) test-batch-restore
