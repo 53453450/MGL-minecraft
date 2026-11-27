@@ -258,6 +258,12 @@ typedef struct MGLBatchOpReplayOps {
      * nothing and is skipped. */
     int (*resolve_bind)(void *ctx, const MGLBatchOp *op,
                         MGLBatchOpBindResolution *out, uint32_t max_out);
+    /* Optional viewport/scissor transform: recorded rects are GL-space;
+     * the encoder needs Metal space (orientation Y-flip + pass-extent
+     * clamp).  Given the recorded op, write the transformed op to
+     * out_op and return 1; return <=0 to abort the batch (caller falls
+     * back).  NULL = apply the recorded rect verbatim. */
+    int (*xform_rect)(void *ctx, const MGLBatchOp *op, MGLBatchOp *out_op);
 } MGLBatchOpReplayOps;
 
 /* `batch` supplies the op stream (batch->ops) and is otherwise unused —

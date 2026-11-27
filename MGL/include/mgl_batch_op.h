@@ -55,6 +55,12 @@ typedef enum MGLBatchOpKind {
      * those are per-program tables indexed by uniform location (slot), a
      * namespace disjoint from GL UBO binding indices. */
     MGL_BATCH_OP_SET_UNIFORM_BUFFER,
+    /* Vertex attribs bound through the direct attrib->buffer path
+     * (no binding-table index): slot = GL attribute index, object =
+     * GL Buffer*, offset = the attrib's absolute binding offset.  The
+     * consumer maps (attrib -> BufferMap stream) through the binding
+     * plan, which knows which Metal slot each attrib stream landed on. */
+    MGL_BATCH_OP_SET_VERTEX_ATTRIB_BUFFER,
     MGL_BATCH_OP_COUNT
 } MGLBatchOpKind;
 

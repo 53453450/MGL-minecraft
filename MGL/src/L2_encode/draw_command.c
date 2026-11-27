@@ -53,6 +53,8 @@
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_buffer_backend.h"
+#include "mgl_buffer_map.h"
+#include "mgl_ports_batch_flush.h"
 #include "mgl_draw_command_shared.h"
 #include "mgl_draw_mode.h"
 #include "mgl_render_api_draw.h"
@@ -61,6 +63,7 @@
 #include "mgl_raster_orientation_state.h"
 #include "mgl_state_compat.h"
 #include "mgl_vertex_format.h"
+#include "mgl_vertex_attrib_binding.h" /* mglRendererResolveVertexAttribBinding */
 #include "mgl_renderer_backend.h"
 
 extern Buffer *findBuffer(GLMContext ctx, GLuint buffer);
@@ -951,6 +954,23 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch,
                                            (uint64_t)vb->offset);
             }
         }
+        /* Attribs fed through the direct attrib->buffer path (no
+         * binding-table index) get their own op kind: slot = attribute
+         * index, object = the attrib's GL Buffer*.  The consumer maps
+         * attribute -> BufferMap stream via the binding plan. */
+        for (uint32_t att = 0; att < MAX_ATTRIBS; att++) {
+            MGLResolvedVertexAttribBinding ra;
+            memset(&ra, 0, sizeof(ra));
+            if (mglRendererResolveVertexAttribBinding(
+                    ctx, (VertexArray *)vao, att,
+                    "batchRecordVertexAttribs", &ra) != 0 &&
+                !ra.uses_binding_table && ra.buffer) {
+                (void)mglBatchOpRecordBind(
+                    &batch->ops, MGL_BATCH_OP_SET_VERTEX_ATTRIB_BUFFER,
+                    (uint16_t)att, ra.buffer,
+                    (uint64_t)ra.binding_offset);
+            }
+        }
     }
 
     /* Uniform buffer binding points: slot is the GL binding index and one
@@ -1204,6 +1224,7 @@ static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
         ctx->active_state->var.stencil_writemask ? 1u : 0u;
     batch->path_stencil_back_writemask =
         ctx->active_state->var.stencil_back_writemask ? 1u : 0u;
+    batch->path_clip_origin = (uint32_t)ctx->active_state->var.clip_origin;
     /* Encoder depth-stencil descriptor inputs + blend color + stencil
      * refs for the workspace-free flush: these live on the encoder, not
      * in the PSO or the op stream, so each batch must carry its own
@@ -1724,10 +1745,32 @@ Texture *mglNamedTexture(GLMContext ctx, GLuint name)
  * already carries the recorded GL Buffer* + offset, which is the same
  * BufferBaseTarget/plain_uniform_buffers slot the plan path reads.
  * Returns the number of resolutions written, or -1 on failure. */
+/* Mirror the legacy stage-bind buffer preparation
+ * (mgl_stage_buffer_bind.c): materialize the backend MTLBuffer on first
+ * bind, then flush CPU-dirty shadow data through the CoW path so the
+ * snapshot bound here carries the content as of this draw — the
+ * workspace-free flush has no bind stage to do it. */
+static void *mglBatchResolveBufferMtl(MGLBatchBindResolveCtx *rc,
+                                      Buffer *glBuf)
+{
+    if (!glBuf || !rc->renderer) {
+        return NULL;
+    }
+    if (!mglBufferMtl(glBuf)) {
+        mglRendererBindMTLBuffer(rc->renderer, glBuf);
+    }
+    if (mglBufferMtl(glBuf) &&
+        mglRenderBufferHasCPUDirty(glBuf->data.dirty_bits)) {
+        (void)mglRendererUpdateDirtyBuffer(rc->renderer, glBuf);
+    }
+    return mglBufferMtl(glBuf);
+}
+
 static int mglBatchResolveStageBufferBinds(
-    const MGLBatchVertexBindingPlan *vplan, const MGLBatchOp *op,
+    MGLBatchBindResolveCtx *rc, const MGLBatchOp *op,
     int wantPlainUniform, MGLBatchOpBindResolution *out, uint32_t max_out)
 {
+    const MGLBatchVertexBindingPlan *vplan = &rc->vplan;
     const int rtype =
         wantPlainUniform ? _UNIFORM_CONSTANT_RES : _UNIFORM_BUFFER_RES;
     int n = 0;
@@ -1769,7 +1812,7 @@ static int mglBatchResolveStageBufferBinds(
                     return -1;
                 }
                 Buffer *glBuf = (Buffer *)op->u.bind.object;
-                void *mtl = glBuf ? mglBufferMtl(glBuf) : NULL;
+                void *mtl = mglBatchResolveBufferMtl(rc, glBuf);
                 if (!mtl) {
                     return -1;
                 }
@@ -1850,8 +1893,24 @@ static int mglBatchResolveSampledBinds(MGLBatchBindResolveCtx *rc,
                          * out; fail the batch instead of guessing. */
                         return -1;
                     }
-                    texture = mglSampledTextureViewForBaseLevel(
-                        tex, facts.mtl_texture);
+                    /* §11.1.3.5 / §8.17: an incomplete texture samples
+                     * as (0,0,0,1) — the same fallback the legacy
+                     * sampled-bind path selects.  Effective filters
+                     * come from the unit's bound Sampler when present,
+                     * else the texture's own params (mirrors
+                     * mgl_sampled_sampler.c). */
+                    GLenum min_filter = tex->params.min_filter;
+                    GLenum mag_filter = tex->params.mag_filter;
+                    if (unit < TEXTURE_UNITS &&
+                        rc->unit_samplers[unit]) {
+                        min_filter = rc->unit_samplers[unit]->params.min_filter;
+                        mag_filter = rc->unit_samplers[unit]->params.mag_filter;
+                    }
+                    if (mglTextureSamplingComplete(tex, min_filter,
+                                                   mag_filter)) {
+                        texture = mglSampledTextureViewForBaseLevel(
+                            tex, facts.mtl_texture);
+                    }
                 }
                 if (!texture) {
                     if (!rc->renderer) {
@@ -1920,7 +1979,7 @@ int mglBatchOpResolveBind(void *resolve_ctx_v,
     switch (op->kind) {
     case MGL_BATCH_OP_SET_INDEX_BUFFER: {
         Buffer *glBuf = (Buffer *)op->u.bind.object;
-        void *mtl = glBuf ? mglBufferMtl(glBuf) : NULL;
+        void *mtl = mglBatchResolveBufferMtl(rc, glBuf);
         if (!mtl) {
             return -1;
         }
@@ -1929,9 +1988,9 @@ int mglBatchOpResolveBind(void *resolve_ctx_v,
         return 1;
     }
     case MGL_BATCH_OP_SET_VERTEX_BUFFER: {
-        /* GL binding index -> Metal slot via the per-batch attrib plan;
-         * the plan entry offset is authoritative (streams sharing a
-         * buffer may record different binding offsets). */
+        /* GL binding index -> Metal slot + bind offset via the
+         * per-batch attrib plan (0 in the normal descriptor convention;
+         * the attribute offset already carries the absolute position). */
         uint32_t slot = 0;
         int64_t planOffset = 0;
         if (!vplan ||
@@ -1939,7 +1998,33 @@ int mglBatchOpResolveBind(void *resolve_ctx_v,
             return -1;
         }
         Buffer *glBuf = (Buffer *)op->u.bind.object;
-        void *mtl = glBuf ? mglBufferMtl(glBuf) : NULL;
+        void *mtl = mglBatchResolveBufferMtl(rc, glBuf);
+        if (!mtl) {
+            return -1;
+        }
+        out->mtl_object = mtl;
+        out->offset = (uint64_t)planOffset;
+        out->metal_slot = slot;
+        out->is_vertex_stage = 1;
+        return 1;
+    }
+    case MGL_BATCH_OP_SET_VERTEX_ATTRIB_BUFFER: {
+        /* Direct attrib->buffer path: slot is the GL attribute index;
+         * the plan maps it to the BufferMap stream (Metal slot +
+         * stream offset) and lends the GL Buffer* for mtlBufferMtl. */
+        if (getenv("MGL_DISABLE_ATTRIB_OPS")) {
+            return -1;
+        }
+        uint32_t slot = 0;
+        int64_t planOffset = 0;
+        Buffer *glBuf = NULL;
+        if (!vplan ||
+            !mglBatchVertexPlanLookupAttrib(vplan, op->slot, &slot,
+                                            &planOffset, &glBuf) ||
+            !glBuf) {
+            return -1;
+        }
+        void *mtl = mglBatchResolveBufferMtl(rc, glBuf);
         if (!mtl) {
             return -1;
         }
@@ -1955,7 +2040,7 @@ int mglBatchOpResolveBind(void *resolve_ctx_v,
         return 0;
     case MGL_BATCH_OP_SET_UNIFORM_BUFFER:
         return mglBatchResolveStageBufferBinds(
-            vplan, op,
+            rc, op,
             (op->flags & MGL_BATCH_OP_BIND_PLAIN_UNIFORM) != 0u,
             out, max_out);
     case MGL_BATCH_OP_SET_TEXTURE:

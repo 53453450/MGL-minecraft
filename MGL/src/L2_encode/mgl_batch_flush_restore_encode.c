@@ -115,7 +115,10 @@ static void fIssD(void *v, uint32_t b)
 { FCtx *c = v; fEnc(c);
   /* P1: prefer the recorded op stream; any resolution failure falls
    * back to the legacy per-command issue inside the same workspace. */
-  if (!mglBatchIssueDirectBatchOps(c->r, FB(c, b), c->ctx, &c->enc)) {
+  int opsDone = !getenv("MGL_DISABLE_OPS_REPLAY") &&
+                mglBatchIssueDirectBatchOps(c->r, FB(c, b), c->ctx,
+                                            &c->enc);
+  if (!opsDone) {
       mglBatchIssueDirectBatch(c->r, FB(c, b), c->ctx, &c->enc);
   }
 }
@@ -238,29 +241,34 @@ static void skipTraceCmd(void *v, uint32_t i)
 
 static int mglBatchFlushWsFreeBatchEligible(void *renderer,
                                             GLMContext glm_ctx,
-                                            MGLDrawBatch *batch)
+                                            MGLDrawBatch *batch,
+                                            const char **why)
 {
+#define WSFREE_NO(c) do { if (why) *why = (c); return 0; } while (0)
     if (!batch->ops_eligible || batch->ops.count == 0u ||
-        !batch->ops.ops || batch->path_uses_cull_distance) {
-        return 0;
+        !batch->ops.ops) {
+        WSFREE_NO("ops");
+    }
+    if (batch->path_uses_cull_distance) {
+        WSFREE_NO("cull_distance");
     }
     if (!mglBatchOpsPassMatches(renderer, glm_ctx, batch)) {
-        return 0;
+        WSFREE_NO("pass_match");
     }
     /* rt_mark needs the FBO object for named targets; an unresolvable
      * name would silently drop hazard marks, so reject it here. */
     if (batch->key.fbo_name != 0 &&
         !mglBatchKeyFramebuffer(glm_ctx, &batch->key)) {
-        return 0;
+        WSFREE_NO("fbo_resolve");
     }
     void *pipeline = NULL;
     if (!mglBatchPsoLookupPipeline(renderer, batch, &pipeline) ||
         !pipeline) {
-        return 0;
+        WSFREE_NO("pso");
     }
     MGLBatchBindResolveCtx rc;
     if (!mglBatchOpsPreflightBinds(renderer, glm_ctx, batch, &rc)) {
-        return 0;
+        WSFREE_NO("binds");
     }
     /* A scissor-disabled batch needs a full-extent scissor reset at
      * consume time (the encoder keeps the previous batch's rect);
@@ -268,10 +276,11 @@ static int mglBatchFlushWsFreeBatchEligible(void *renderer,
     if (!batch->key.scissor_enabled) {
         uint32_t w = 0, h = 0;
         if (!mglBatchOpsPassSize(renderer, glm_ctx, batch, &w, &h)) {
-            return 0;
+            WSFREE_NO("pass_size");
         }
     }
     return 1;
+#undef WSFREE_NO
 }
 
 static int mglBatchFlushWsFreeEligible(void *renderer, GLMContext glm_ctx,
@@ -300,7 +309,9 @@ static int mglBatchFlushWsFreeEligible(void *renderer, GLMContext glm_ctx,
         if (batch->command_count == 0u) {
             continue;
         }
-        if (!mglBatchFlushWsFreeBatchEligible(renderer, glm_ctx, batch)) {
+        const char *why = NULL;
+        if (!mglBatchFlushWsFreeBatchEligible(renderer, glm_ctx, batch,
+                                              &why)) {
             return 0;
         }
     }
@@ -493,7 +504,7 @@ int mglBatchFlushBegin(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pa
     }
 
     pass->workspace_free = 0;
-    if (all_simple &&
+    if (all_simple && !getenv("MGL_DISABLE_WSFREE") &&
         mglBatchFlushWsFreeEligible(renderer, glm_ctx, cb)) {
         pass->workspace_free = 1;
         MGL_PERF_INC(g_mglFlushWorkspaceFreeSinceSwap);

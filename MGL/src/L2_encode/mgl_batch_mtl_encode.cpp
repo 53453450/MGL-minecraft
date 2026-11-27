@@ -837,27 +837,45 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
     for (uint32_t i = 0; i < stream->count; i++) {
         const MGLBatchOp *op = &stream->ops[i];
         switch (op->kind) {
-        case MGL_BATCH_OP_SET_VIEWPORT:
+        case MGL_BATCH_OP_SET_VIEWPORT: {
+            MGLBatchOp xop;
+            const MGLBatchOp *use = op;
+            if (ops->xform_rect &&
+                ops->xform_rect(ops->ctx, op, &xop) > 0) {
+                use = &xop;
+            } else if (ops->xform_rect) {
+                return 0;
+            }
             if (!flushBinds() ||
                 mglRenderBindingSetViewportForOwner(
                     binding, enc,
-                    (double)op->u.rect.x, (double)op->u.rect.y,
-                    (double)op->u.rect.w, (double)op->u.rect.h,
-                    op->u.rect.znear, op->u.rect.zfar) != 0) {
+                    (double)use->u.rect.x, (double)use->u.rect.y,
+                    (double)use->u.rect.w, (double)use->u.rect.h,
+                    use->u.rect.znear, use->u.rect.zfar) != 0) {
                 return 0;
             }
             break;
-        case MGL_BATCH_OP_SET_SCISSOR:
+        }
+        case MGL_BATCH_OP_SET_SCISSOR: {
+            MGLBatchOp xop;
+            const MGLBatchOp *use = op;
+            if (ops->xform_rect &&
+                ops->xform_rect(ops->ctx, op, &xop) > 0) {
+                use = &xop;
+            } else if (ops->xform_rect) {
+                return 0;
+            }
             if (!flushBinds() ||
                 mglRenderBindingSetScissorForOwner(
                     binding, enc,
-                    (uint64_t)(uint32_t)op->u.rect.x,
-                    (uint64_t)(uint32_t)op->u.rect.y,
-                    (uint64_t)(uint32_t)op->u.rect.w,
-                    (uint64_t)(uint32_t)op->u.rect.h) != 0) {
+                    (uint64_t)(uint32_t)use->u.rect.x,
+                    (uint64_t)(uint32_t)use->u.rect.y,
+                    (uint64_t)(uint32_t)use->u.rect.w,
+                    (uint64_t)(uint32_t)use->u.rect.h) != 0) {
                 return 0;
             }
             break;
+        }
         case MGL_BATCH_OP_SET_RASTER:
             if (!flushBinds()) {
                 return 0;
@@ -911,6 +929,7 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
             }
             break;
         case MGL_BATCH_OP_SET_VERTEX_BUFFER:
+        case MGL_BATCH_OP_SET_VERTEX_ATTRIB_BUFFER:
         case MGL_BATCH_OP_SET_FRAGMENT_BUFFER:
         case MGL_BATCH_OP_SET_UNIFORM_BUFFER: {
             MGLBatchOpBindResolution rs[8];

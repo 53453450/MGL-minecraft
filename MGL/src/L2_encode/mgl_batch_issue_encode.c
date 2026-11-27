@@ -20,6 +20,8 @@
 #include "mgl_batch_rt_mark.h"    /* mglBatchTraceReplayCommand */
 #include "mgl_batch_encode_shared.h"
 #include "mgl_frame_activity.h"
+#include "mgl_raster_orientation_plan.h"
+#include "mgl_pso_format_class.h"
 
 
 typedef struct {
@@ -267,19 +269,32 @@ int mglBatchOpsPreflightBinds(void *renderer, GLMContext glm_ctx,
         rc.vplan.state != 1) {
         return 0;
     }
+    /* First pass: collect the per-unit sampler objects so the texture
+     * resolve's completeness check sees the same effective filters the
+     * legacy path reads (record order puts SET_TEXTURE before its
+     * paired SET_SAMPLER, so a single pass would resolve too early). */
+    for (uint32_t i = 0; i < batch->ops.count; i++) {
+        const MGLBatchOp *op = &batch->ops.ops[i];
+        if (op->kind == MGL_BATCH_OP_SET_SAMPLER &&
+            op->slot < TEXTURE_UNITS) {
+            rc.unit_samplers[op->slot] = (Sampler *)op->u.bind.object;
+        }
+    }
     for (uint32_t i = 0; i < batch->ops.count; i++) {
         const MGLBatchOp *op = &batch->ops.ops[i];
         switch (op->kind) {
         case MGL_BATCH_OP_SET_VERTEX_BUFFER:
+        case MGL_BATCH_OP_SET_VERTEX_ATTRIB_BUFFER:
         case MGL_BATCH_OP_SET_FRAGMENT_BUFFER:
         case MGL_BATCH_OP_SET_INDEX_BUFFER:
         case MGL_BATCH_OP_SET_TEXTURE:
         case MGL_BATCH_OP_SET_SAMPLER:
         case MGL_BATCH_OP_SET_UNIFORM_BUFFER: {
             MGLBatchOpBindResolution rs[8];
-            if (mglBatchOpResolveBind(&rc, op, rs,
+            const int n = mglBatchOpResolveBind(&rc, op, rs,
                                       (uint32_t)(sizeof(rs) /
-                                                 sizeof(rs[0]))) < 0) {
+                                                 sizeof(rs[0])));
+            if (n < 0) {
                 return 0;
             }
             break;
@@ -290,6 +305,69 @@ int mglBatchOpsPreflightBinds(void *renderer, GLMContext glm_ctx,
     }
     if (rc_out) {
         *rc_out = rc;
+    }
+    return 1;
+}
+
+/* Transform a recorded GL-space viewport/scissor rect into Metal
+ * encoder space for this batch: clamp to the render-pass extent, then
+ * apply the raster-orientation plan's Y mapping (FBO attachments store
+ * GL row order; the window target uses Metal order).  Mirrors the
+ * viewport-0 path of mglRsUpdateViewportAndScissor; the batch key only
+ * models viewport 0, so per-viewport arrays are out of scope here just
+ * as they are for the key.  Returns 1 on success; 0 when the pass size
+ * is not derivable — the caller falls back to the legacy issue. */
+static int mglBatchOpsXformRect(void *vctx, const MGLBatchOp *op,
+                                MGLBatchOp *out_op)
+{
+    MGLBatchBindResolveCtx *rc = (MGLBatchBindResolveCtx *)vctx;
+    if (!rc || !rc->batch || !op || !out_op ||
+        (op->kind != MGL_BATCH_OP_SET_VIEWPORT &&
+         op->kind != MGL_BATCH_OP_SET_SCISSOR)) {
+        return 0;
+    }
+    uint32_t pass_w = 0, pass_h = 0;
+    if (!mglBatchOpsPassSize(rc->renderer, rc->ctx, rc->batch,
+                             &pass_w, &pass_h) ||
+        pass_w == 0u || pass_h == 0u) {
+        return 0;
+    }
+    MGLRasterOrientationInput in;
+    in.clip_origin = rc->batch->path_clip_origin;
+    in.target_gl_order = rc->batch->key.fbo_name != 0u;
+    MGLRasterOrientationPlan plan;
+    if (mglRasterOrientationPlanBuild(&in, &plan) != 0) {
+        return 0;
+    }
+    *out_op = *op;
+    if (op->kind == MGL_BATCH_OP_SET_VIEWPORT) {
+        double x = (double)op->u.rect.x;
+        double y = (double)op->u.rect.y;
+        double w = (double)op->u.rect.w;
+        double h = (double)op->u.rect.h;
+        mglRenderClampViewport(&x, &y, &w, &h, pass_w, pass_h);
+        mglRasterPlanViewportY(&plan, &y, &h, pass_h);
+        out_op->u.rect.x = (int32_t)x;
+        out_op->u.rect.y = (int32_t)y;
+        out_op->u.rect.w = (int32_t)w;
+        out_op->u.rect.h = (int32_t)h;
+    } else {
+        int32_t sx = op->u.rect.x;
+        int32_t sy = op->u.rect.y;
+        int32_t sw = op->u.rect.w;
+        int32_t sh = op->u.rect.h;
+        mglRenderClampScissorRect(&sx, &sy, &sw, &sh, pass_w, pass_h);
+        if (sw <= 0 || sh <= 0) {
+            /* Legacy maps an empty scissor to the full pass extent. */
+            sx = 0;
+            sy = 0;
+            sw = (int32_t)pass_w;
+            sh = (int32_t)pass_h;
+        }
+        out_op->u.rect.x = sx;
+        out_op->u.rect.y = mglRasterPlanScissorY(&plan, sy, sh, pass_h);
+        out_op->u.rect.w = sw;
+        out_op->u.rect.h = sh;
     }
     return 1;
 }
@@ -348,6 +426,8 @@ int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
     ops.device = mglDrawHostDevice(renderer);
     ops.draw_state = &dst;
     ops.resolve_bind = mglBatchOpResolveBind;
+    ops.xform_rect = getenv("MGL_DISABLE_XFORM") ? NULL
+                                                : mglBatchOpsXformRect;
     if (mgl_batch_mtl_replay_ops(batch, &ops)) {
         MGL_PERF_INC(g_mglBatchOpsReplaySinceSwap);
         return 1;

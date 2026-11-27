@@ -51,12 +51,23 @@ typedef struct MGLBatchVertexBindingPlan {
     Program *stage_programs[_MAX_SHADER_TYPES];
     struct {
         uint32_t metal_slot;
-        int64_t  offset;     /* plan entry offset — authoritative for
-                              * descriptor-relative addressing, may differ
-                              * from the recorded binding offset when
-                              * streams share a buffer */
+        int64_t  offset;     /* Metal setVertexBuffer offset: 0 in the
+                              * normal descriptor convention (attribute
+                              * offsets are absolute), the stream's
+                              * binding offset only under
+                              * absoluteVertexBindingOffsets mode */
         uint8_t  valid;
     } binding[MGL_MAX_VERTEX_ATTRIB_BINDINGS];
+    /* Direct attrib->buffer attribs (no binding-table index) are
+     * recorded as SET_VERTEX_ATTRIB_BUFFER ops keyed by attribute
+     * index; this table maps attribute index -> the BufferMap stream
+     * it landed on (Metal slot + Metal bind offset + GL Buffer*). */
+    struct {
+        uint32_t metal_slot;
+        int64_t  offset;
+        Buffer  *buffer;
+        uint8_t  valid;
+    } attrib_bind[MAX_ATTRIBS];
 } MGLBatchVertexBindingPlan;
 
 /* Resolve context handed to mglBatchOpResolveBind through the replay
@@ -73,6 +84,11 @@ typedef struct MGLBatchBindResolveCtx {
     void *renderer;
     MGLTextureSampledFacts tex_facts[TEXTURE_UNITS];
     uint32_t tex_facts_set[TEXTURE_UNITS / 32];
+    /* Sampler objects recorded by the stream's SET_SAMPLER ops, filled
+     * by the preflight scan before any resolve runs, so the texture
+     * resolve can compute the effective min/mag filter for the
+     * completeness check without reading live sampler state. */
+    Sampler *unit_samplers[TEXTURE_UNITS];
 } MGLBatchBindResolveCtx;
 
 /* Resolve the batch key's FBO name to the shared Framebuffer object
@@ -175,6 +191,15 @@ int mglBatchVertexPlanLookup(const MGLBatchVertexBindingPlan *plan,
                              uint32_t gl_binding_index,
                              uint32_t *metal_slot,
                              int64_t *offset);
+
+/* Attribute-index variant for SET_VERTEX_ATTRIB_BUFFER ops: fills
+ * metal_slot/offset and returns the GL Buffer* through `buffer_out`
+ * (caller runs mglBufferMtl on it at resolve time). */
+int mglBatchVertexPlanLookupAttrib(const MGLBatchVertexBindingPlan *plan,
+                                   uint32_t attribute_index,
+                                   uint32_t *metal_slot,
+                                   int64_t *offset,
+                                   Buffer **buffer_out);
 
 #ifdef __cplusplus
 }

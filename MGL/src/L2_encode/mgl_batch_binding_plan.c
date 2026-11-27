@@ -110,19 +110,17 @@ static Texture *mglBatchFboAttachmentTexture(const FBOAttachment *att)
     return att->buf.tex;
 }
 
-static int mglBatchTextureSize(void *tex, uint32_t *width, uint32_t *height)
+static int mglBatchTextureSize(void *tex_v, uint32_t *width, uint32_t *height)
 {
-    if (!tex) {
+    /* GL-side dimensions: mglRenderGetTextureInfo takes an MTL::Texture*,
+     * not the GL Texture object — reading width/height off the GL struct
+     * avoids materializing (or touching) the Metal handle here. */
+    const Texture *tex = (const Texture *)tex_v;
+    if (!tex || tex->width == 0 || tex->height == 0) {
         return 0;
     }
-    MGLRenderTextureInfo info;
-    memset(&info, 0, sizeof(info));
-    if (mglRenderGetTextureInfo(tex, &info) != 0 ||
-        info.width == 0 || info.height == 0) {
-        return 0;
-    }
-    *width = (uint32_t)info.width;
-    *height = (uint32_t)info.height;
+    *width = (uint32_t)tex->width;
+    *height = (uint32_t)tex->height;
     return 1;
 }
 
@@ -276,38 +274,65 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
         return 0;
     }
 
-    /* Derive GL binding index -> (Metal slot, offset).  Every mapped
-     * stream must be reachable through a binding-table index: streams
-     * served only by the non-table attrib->buffer path have no recorded
-     * SET_VERTEX_BUFFER op and would silently lose their buffer bind.
-     * Fail the whole plan instead. */
+    /* Resolve every attribute once, then derive both bind maps:
+     * binding-table attribs -> plan->binding[gl_index], direct
+     * attrib->buffer attribs -> plan->attrib_bind[att] (recorded as
+     * SET_VERTEX_ATTRIB_BUFFER ops).  Every mapped stream must be
+     * reachable through one of the two recorded paths — a stream with
+     * neither would silently lose its buffer bind, so fail the plan. */
+    MGLResolvedVertexAttribBinding attResolved[MAX_ATTRIBS];
+    uint8_t attOk[MAX_ATTRIBS / 8 + 1];
+    memset(attResolved, 0, sizeof(attResolved));
+    memset(attOk, 0, sizeof(attOk));
+    for (GLuint att = 0u; att < MAX_ATTRIBS; att++) {
+        if (mglRendererResolveVertexAttribBinding(
+                ctx, vao, att, "batchVertexBindingPlanDerive",
+                &attResolved[att]) != 0) {
+            attOk[att >> 3] |= (uint8_t)(1u << (att & 7u));
+        }
+    }
+    /* Vertex attrib buffers bind at offset 0 in the normal descriptor
+     * convention: mglRenderPlanVertexAttribOffset bakes the absolute
+     * binding_offset+relativeoffset into each attribute, so binding the
+     * stream base would double-count (fetch = bind_off + attr_off).
+     * Only absoluteVertexBindingOffsets mode (per-draw BindVertexBuffer
+     * overrides, which disqualify op recording) splits the offset into
+     * the bind — mirror want_abs = has_dynamic_vertex_bindings so a
+     * future eligible variant still resolves correctly. */
+    const int absoluteOffsets = batch->has_dynamic_vertex_bindings ? 1 : 0;
     for (GLuint i = 0; i < plan->map.count; i++) {
         BufferMap *entry = &plan->map.buffers[i];
-        int entry_has_table_attrib = 0;
+        int entry_covered = 0;
         for (GLuint att = 0u; att < MAX_ATTRIBS; att++) {
-            if ((entry->attribute_mask & (0x1u << att)) == 0u) {
+            if ((entry->attribute_mask & (0x1u << att)) == 0u ||
+                !(attOk[att >> 3] & (uint8_t)(1u << (att & 7u)))) {
                 continue;
             }
-            MGLResolvedVertexAttribBinding resolved;
-            memset(&resolved, 0, sizeof(resolved));
-            if (mglRendererResolveVertexAttribBinding(
-                    ctx, vao, att, "batchVertexBindingPlanDerive",
-                    &resolved) != 0) {
-                continue;
-            }
-            if (!resolved.uses_binding_table) {
-                continue;
-            }
-            entry_has_table_attrib = 1;
-            const GLuint bi = resolved.binding_index;
-            if (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS &&
-                !plan->binding[bi].valid) {
-                plan->binding[bi].valid = 1;
-                plan->binding[bi].metal_slot = entry->buffer_base_index;
-                plan->binding[bi].offset = (int64_t)entry->offset;
+            const MGLResolvedVertexAttribBinding *ra = &attResolved[att];
+            if (ra->uses_binding_table) {
+                entry_covered = 1;
+                const GLuint bi = ra->binding_index;
+                if (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS &&
+                    !plan->binding[bi].valid) {
+                    plan->binding[bi].valid = 1;
+                    plan->binding[bi].metal_slot =
+                        entry->buffer_base_index;
+                    plan->binding[bi].offset = absoluteOffsets
+                        ? (int64_t)entry->offset : 0;
+                }
+            } else if (ra->buffer) {
+                entry_covered = 1;
+                if (!plan->attrib_bind[att].valid) {
+                    plan->attrib_bind[att].valid = 1;
+                    plan->attrib_bind[att].metal_slot =
+                        entry->buffer_base_index;
+                    plan->attrib_bind[att].offset = absoluteOffsets
+                        ? (int64_t)entry->offset : 0;
+                    plan->attrib_bind[att].buffer = ra->buffer;
+                }
             }
         }
-        if (!entry_has_table_attrib && entry->buf != NULL) {
+        if (!entry_covered && entry->buf != NULL) {
             plan->state = -1;
             return 0;
         }
@@ -334,12 +359,17 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
              * uncovered. */
             const int bufferStage =
                 (stage == _VERTEX_SHADER || stage == _FRAGMENT_SHADER);
+            /* Stage inputs/outputs are not resource binds: VS inputs are
+             * the vertex attribs (covered by the attrib plan), other
+             * stages' inputs are pipeline varyings, and outputs feed the
+             * rasterizer — none need an op-stream bind. */
             const int covered =
                 ((type == _UNIFORM_BUFFER_RES ||
                   type == _UNIFORM_CONSTANT_RES ||
                   type == _SAMPLED_IMAGE_RES) &&
                  bufferStage) ||
-                (type == _STAGE_INPUT_RES && stage == _VERTEX_SHADER);
+                type == _STAGE_INPUT_RES ||
+                type == _STAGE_OUTPUT_RES;
             if (!covered) {
                 plan->state = -1;
                 return 0;
@@ -396,6 +426,29 @@ int mglBatchVertexPlanLookup(const MGLBatchVertexBindingPlan *plan,
     }
     if (offset) {
         *offset = plan->binding[gl_binding_index].offset;
+    }
+    return 1;
+}
+
+int mglBatchVertexPlanLookupAttrib(const MGLBatchVertexBindingPlan *plan,
+                                   uint32_t attribute_index,
+                                   uint32_t *metal_slot,
+                                   int64_t *offset,
+                                   Buffer **buffer_out)
+{
+    if (!plan || plan->state != 1 ||
+        attribute_index >= MAX_ATTRIBS ||
+        !plan->attrib_bind[attribute_index].valid) {
+        return 0;
+    }
+    if (metal_slot) {
+        *metal_slot = plan->attrib_bind[attribute_index].metal_slot;
+    }
+    if (offset) {
+        *offset = plan->attrib_bind[attribute_index].offset;
+    }
+    if (buffer_out) {
+        *buffer_out = plan->attrib_bind[attribute_index].buffer;
     }
     return 1;
 }

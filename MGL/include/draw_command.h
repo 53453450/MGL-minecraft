@@ -318,6 +318,11 @@ typedef struct {
     uint8_t         path_depth_writemask;
     uint8_t         path_stencil_writemask;
     uint8_t         path_stencil_back_writemask;
+    uint8_t         path_clip_origin_pad[3];
+    /* GL clip origin (GL_LOWER_LEFT / GL_UPPER_LEFT) feeding the
+     * raster-orientation plan the op consumer needs to transform
+     * recorded GL-space viewport/scissor rects into encoder space. */
+    uint32_t        path_clip_origin;
     uint8_t         _path_pad;
     /* Raw draw-expansion inputs captured at the same point: enough to build
      * an MGLDrawEncodeState per draw op without a GLMState (polygon_mode +
