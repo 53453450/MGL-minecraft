@@ -239,10 +239,11 @@ static void skipTraceCmd(void *v, uint32_t i)
  * rotation is a legacy-path concern until a workspace-free encoder
  * creation variant exists). */
 
-static int mglBatchFlushWsFreeBatchEligible(void *renderer,
-                                            GLMContext glm_ctx,
-                                            MGLDrawBatch *batch,
-                                            const char **why)
+static int mglBatchFlushWsFreeBatchEligibleEx(void *renderer,
+                                              GLMContext glm_ctx,
+                                              MGLDrawBatch *batch,
+                                              const char **why,
+                                              int check_pass_match)
 {
 #define WSFREE_NO(c) do { if (why) *why = (c); return 0; } while (0)
     if (!batch->ops_eligible || batch->ops.count == 0u ||
@@ -252,7 +253,7 @@ static int mglBatchFlushWsFreeBatchEligible(void *renderer,
     if (batch->path_uses_cull_distance) {
         WSFREE_NO("cull_distance");
     }
-    if (!mglBatchOpsPassMatches(renderer, glm_ctx, batch)) {
+    if (check_pass_match && !mglBatchOpsPassMatches(renderer, glm_ctx, batch)) {
         WSFREE_NO("pass_match");
     }
     /* rt_mark needs the FBO object for named targets; an unresolvable
@@ -310,8 +311,8 @@ static int mglBatchFlushWsFreeEligible(void *renderer, GLMContext glm_ctx,
             continue;
         }
         const char *why = NULL;
-        if (!mglBatchFlushWsFreeBatchEligible(renderer, glm_ctx, batch,
-                                              &why)) {
+        if (!mglBatchFlushWsFreeBatchEligibleEx(renderer, glm_ctx, batch,
+                                                &why, 1)) {
             return 0;
         }
     }
@@ -438,9 +439,41 @@ static int fTryWsFree(void *v, uint32_t b)
     if (!batch || batch->command_count == 0u) {
         return 0;
     }
+    /* Core eligibility first (everything except pass-match) so a
+     * pass-mismatched batch reaches the rotation tier below without a
+     * second preflight pass. */
     const char *why = NULL;
-    if (!mglBatchFlushWsFreeBatchEligible(c->r, c->ctx, batch, &why)) {
+    if (!mglBatchFlushWsFreeBatchEligibleEx(c->r, c->ctx, batch, &why, 0)) {
         return 0;
+    }
+    if (!mglBatchOpsPassMatches(c->r, c->ctx, batch)) {
+        if (getenv("MGL_DISABLE_TIER1") || !batch->state_snapshot) {
+            return 0;
+        }
+        /* Pass-rotation tier: the encoder creation chain reads the
+         * replay workspace (framebuffer, draw buffers, caps, clear
+         * masks), so install the batch's recorded snapshot — a full
+         * GLMState, exact fidelity — then run processGLState with the
+         * same dirty set a non-delta legacy restore would produce
+         * (kFull | DIRTY_FBO).  The dirty domains re-validate shared
+         * objects and the FBO domain rotates the encoder; the
+         * unconditional after-plan tail then re-publishes the encoder
+         * built-in slots (fragCoord / lodBias / samplerWrap bytes),
+         * pipeline state, and resource sync that a freshly created
+         * encoder needs and the op stream does not carry.  Batches
+         * without a snapshot fall back: key-restore does not cover
+         * every field the encoder chain reads. */
+        mglStateReplayApplySnapshot(
+            c->session, (const GLMState *)batch->state_snapshot, 0);
+        mglStateReplayEnsureActive(c->session);
+        mglStateReplayClearDirty(c->session);
+        mglStateReplayMarkDirty(
+            c->session,
+            mgl_batch_restore_full_dirty_bits() | DIRTY_FBO);
+        if (!mglRenderPassProcessGLStateLocked(c->r, 1)) {
+            MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);
+            return 0;
+        }
     }
     fEnc(c);
     const uint32_t skipped_before = *c->skipped;
