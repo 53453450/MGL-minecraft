@@ -261,6 +261,14 @@ typedef struct MGLBatchOpReplayOps {
 int mgl_batch_mtl_replay_ops(const void *batch,
                              const MGLBatchOpReplayOps *ops);
 
+/* Batch-aware resolve_bind implementation (draw_command.c): resolves the
+ * op's recorded GL payload using the live context's object tables plus
+ * the batch's key-derived identity.  Kinds that still need the per-batch
+ * binding plan return 0 so the caller falls back to the legacy path. */
+int mglBatchOpResolveBind(GLMContext ctx, const void *batch,
+                          const MGLBatchOp *op,
+                          MGLBatchOpBindResolution *out);
+
 #ifdef __cplusplus
 }
 #endif

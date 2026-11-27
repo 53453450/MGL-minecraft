@@ -42,6 +42,7 @@
 #include "mgl_trace_log.h"
 #include "mgl_sampler_compat.h"
 #include "mgl_batch_hazard.h"
+#include "mgl_batch_mtl_encode.h"
 #include "mgl_env_flag.h"
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_binding.h"
@@ -1590,4 +1591,57 @@ Texture *mglNamedTexture(GLMContext ctx, GLuint name)
     if (!ctx || name == 0u)
         return NULL;
     return findTexture(ctx, name);
+}
+
+/* ---- op-stream consume side: bind resolution ----
+ *
+ * mgl_batch_mtl_replay_ops resolves every bind op through an injected
+ * callback; this is the batch-aware implementation the flush-side
+ * materialization pass installs.  It runs with the live GLMContext (for
+ * object tables and program lookup) plus the batch being replayed (for
+ * key-derived program/VAO identity) — it must NOT read
+ * ctx->active_state as the batch's state source.
+ *
+ * Coverage is incremental: SET_INDEX_BUFFER resolves today via
+ * mglBufferMtl (the backend materializes lazily; the pre-materialization
+ * pass is expected to have touched the buffer already).  The remaining
+ * kinds need the per-batch binding plan (GL slot -> Metal slot) that the
+ * buffer-map external-binding-source refactor produces; until then they
+ * return 0 and the caller falls back to the legacy path. */
+int mglBatchOpResolveBind(GLMContext ctx, const void *batch_void,
+                          const MGLBatchOp *op,
+                          MGLBatchOpBindResolution *out)
+{
+    if (!ctx || !batch_void || !op || !out) {
+        return 0;
+    }
+    const MGLDrawBatch *batch = (const MGLDrawBatch *)batch_void;
+    (void)batch;
+    memset(out, 0, sizeof(*out));
+
+    switch (op->kind) {
+    case MGL_BATCH_OP_SET_INDEX_BUFFER: {
+        Buffer *glBuf = (Buffer *)op->u.bind.object;
+        void *mtl = glBuf ? mglBufferMtl(glBuf) : NULL;
+        if (!mtl) {
+            return 0;
+        }
+        out->mtl_object = mtl;
+        out->offset = op->u.bind.offset;
+        return 1;
+    }
+    case MGL_BATCH_OP_SET_VERTEX_BUFFER:
+    case MGL_BATCH_OP_SET_FRAGMENT_BUFFER:
+    case MGL_BATCH_OP_SET_UNIFORM_BUFFER:
+        /* Need the per-batch binding plan: GL binding index -> Metal slot
+         * via the vertex attrib plan / program UBO reflection. */
+        return 0;
+    case MGL_BATCH_OP_SET_TEXTURE:
+    case MGL_BATCH_OP_SET_SAMPLER:
+        /* Need program sampler-resource reflection: texture unit ->
+         * (stage, metal_slot). */
+        return 0;
+    default:
+        return 0;
+    }
 }
