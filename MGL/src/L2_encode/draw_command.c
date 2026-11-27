@@ -42,6 +42,7 @@
 #include "mgl_trace_log.h"
 #include "mgl_sampler_compat.h"
 #include "mgl_batch_hazard.h"
+#include "mgl_batch_binding_plan.h"
 #include "mgl_batch_mtl_encode.h"
 #include "mgl_env_flag.h"
 #include "mgl_render_api_buffer.h"
@@ -1609,6 +1610,7 @@ Texture *mglNamedTexture(GLMContext ctx, GLuint name)
  * buffer-map external-binding-source refactor produces; until then they
  * return 0 and the caller falls back to the legacy path. */
 int mglBatchOpResolveBind(GLMContext ctx, const void *batch_void,
+                          const MGLBatchVertexBindingPlan *vplan,
                           const MGLBatchOp *op,
                           MGLBatchOpBindResolution *out)
 {
@@ -1630,11 +1632,31 @@ int mglBatchOpResolveBind(GLMContext ctx, const void *batch_void,
         out->offset = op->u.bind.offset;
         return 1;
     }
-    case MGL_BATCH_OP_SET_VERTEX_BUFFER:
+    case MGL_BATCH_OP_SET_VERTEX_BUFFER: {
+        /* GL binding index -> Metal slot via the per-batch attrib plan;
+         * the plan entry offset is authoritative (streams sharing a
+         * buffer may record different binding offsets). */
+        uint32_t slot = 0;
+        int64_t planOffset = 0;
+        if (!vplan ||
+            !mglBatchVertexPlanLookup(vplan, op->slot, &slot, &planOffset)) {
+            return 0;
+        }
+        Buffer *glBuf = (Buffer *)op->u.bind.object;
+        void *mtl = glBuf ? mglBufferMtl(glBuf) : NULL;
+        if (!mtl) {
+            return 0;
+        }
+        out->mtl_object = mtl;
+        out->offset = (uint64_t)planOffset;
+        out->metal_slot = slot;
+        out->is_vertex_stage = 1;
+        return 1;
+    }
     case MGL_BATCH_OP_SET_FRAGMENT_BUFFER:
     case MGL_BATCH_OP_SET_UNIFORM_BUFFER:
         /* Need the per-batch binding plan: GL binding index -> Metal slot
-         * via the vertex attrib plan / program UBO reflection. */
+         * via the program UBO reflection. */
         return 0;
     case MGL_BATCH_OP_SET_TEXTURE:
     case MGL_BATCH_OP_SET_SAMPLER:

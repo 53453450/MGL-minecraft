@@ -263,9 +263,13 @@ int mgl_batch_mtl_replay_ops(const void *batch,
 
 /* Batch-aware resolve_bind implementation (draw_command.c): resolves the
  * op's recorded GL payload using the live context's object tables plus
- * the batch's key-derived identity.  Kinds that still need the per-batch
- * binding plan return 0 so the caller falls back to the legacy path. */
+ * the batch's key-derived identity.  `vplan` is the per-batch vertex
+ * binding plan built by mglBatchBuildVertexBindingPlan (NULL disables
+ * SET_VERTEX_BUFFER resolution).  Kinds that still need the remaining
+ * binding-plan pieces return 0 so the caller falls back to legacy. */
+struct MGLBatchVertexBindingPlan;
 int mglBatchOpResolveBind(GLMContext ctx, const void *batch,
+                          const struct MGLBatchVertexBindingPlan *vplan,
                           const MGLBatchOp *op,
                           MGLBatchOpBindResolution *out);
 

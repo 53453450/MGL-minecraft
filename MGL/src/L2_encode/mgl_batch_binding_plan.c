@@ -1,0 +1,194 @@
+/* Per-batch vertex binding plan for op-stream replay — see
+ * mgl_batch_binding_plan.h for the contract. */
+
+#include "mgl_batch_binding_plan.h"
+
+#include <string.h>
+
+#include "draw_command.h"
+#include "hash_table.h"
+#include "mgl_buffer_backend.h"       /* mglBufferMtl (plan diagnostics) */
+#include "mgl_types_program.h"        /* Program, mglProgramPointerUsableForName */
+#include "mgl_vertex_attrib_plan.h"
+#include "mgl_vertex_attrib_binding.h"
+#include "mgl_vertex_attrib_query.h"
+
+void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan)
+{
+    if (!plan) {
+        return;
+    }
+    memset(plan, 0, sizeof(*plan));
+    plan->state = 0;
+}
+
+/* Resolve the batch key's vertex-stage program without touching
+ * ctx->active_state: a monolithic program_name covers both stages; a
+ * separable pipeline contributes vertex_program_name.  Mirrors
+ * mglResolveProgramForStageFromState's precedence. */
+static Program *mglBatchKeyVertexProgram(GLMContext ctx,
+                                         const MGLStateKey *key)
+{
+    if (!ctx || !key) {
+        return NULL;
+    }
+    GLuint name = key->program_name != 0u
+                      ? key->program_name
+                      : key->vertex_program_name;
+    if (name == 0u) {
+        return NULL;
+    }
+    Program *program =
+        (Program *)searchHashTable(&ctx->state.program_table, name);
+    if (!program) {
+        return NULL;
+    }
+    if (!mglProgramPointerUsableForName(ctx, program, name)) {
+        return NULL;
+    }
+    return program;
+}
+
+typedef struct MGLBatchPlanResolveCtx {
+    GLMContext ctx;
+    VertexArray *vao;
+} MGLBatchPlanResolveCtx;
+
+static int mglBatchResolveVertexAttribForPlan(void *user, GLuint attribute,
+                                              MGLResolvedVertexAttribBinding *out)
+{
+    const MGLBatchPlanResolveCtx *rc = (const MGLBatchPlanResolveCtx *)user;
+    if (!rc) {
+        return 1;
+    }
+    return mglRendererResolveVertexAttribBinding(
+               rc->ctx, rc->vao, attribute, "batchVertexBindingPlan", out)
+               ? 0
+               : 1;
+}
+
+int mglBatchBuildVertexBindingPlan(GLMContext ctx,
+                                   const MGLDrawBatch *batch,
+                                   MGLBatchVertexBindingPlan *plan)
+{
+    if (!ctx || !batch || !plan) {
+        return 0;
+    }
+    mglBatchVertexBindingPlanInit(plan);
+    plan->vao_name = batch->key.vao_name;
+
+    VertexArray *vao = batch->key.vao_name != 0u
+        ? (VertexArray *)searchHashTable(&ctx->state.vao_table,
+                                         batch->key.vao_name)
+        : NULL;
+    if (!vao || vao->magic != MGL_VAO_MAGIC) {
+        /* No VAO identity: nothing to plan.  Mark built-empty so resolve
+         * simply finds no bindings (caller falls back per-op). */
+        plan->state = 1;
+        return 1;
+    }
+
+    Program *vertexProgram = mglBatchKeyVertexProgram(ctx, &batch->key);
+    plan->program_name = vertexProgram ? vertexProgram->name : 0u;
+
+    /* Same candidate mask as mglRendererMapGLBuffersToMTLBufferMap:
+     * VAO-enabled (or all when the VAO has no explicit mask) attribs that
+     * the vertex program actually consumes. */
+    const bool explicitAttribMask = (vao->enabled_attribs != 0u);
+    uint32_t candidateMask = 0u;
+    for (GLuint att = 0u; att < MAX_ATTRIBS; att++) {
+        if (explicitAttribMask &&
+            (vao->enabled_attribs & (0x1u << att)) == 0u) {
+            continue;
+        }
+        if (!mglRendererProgramUsesVertexAttrib(vertexProgram, att)) {
+            continue;
+        }
+        candidateMask |= (0x1u << att);
+    }
+
+    const int stage_input_count =
+        vertexProgram
+            ? (int)vertexProgram->shader_resources_list[_VERTEX_SHADER]
+                  [_STAGE_INPUT_RES]
+                  .count
+            : 0;
+
+    MGLBatchPlanResolveCtx resolveCtx = {ctx, vao};
+    MGLVertexAttribBufferPlanInput planInput = {0};
+    planInput.candidate_mask = candidateMask;
+    planInput.stage_input_count = stage_input_count;
+    planInput.stage = _VERTEX_SHADER;
+    planInput.map_capacity = MAX_MAPPED_BUFFERS;
+    planInput.vao = (const void *)vao;
+    Buffer *drawIndexBuffer = vao->element_array.buffer;
+    planInput.index_buffer_metal =
+        drawIndexBuffer ? mglBufferMtl(drawIndexBuffer) : NULL;
+    planInput.resolve = mglBatchResolveVertexAttribForPlan;
+    planInput.resolve_user = (void *)&resolveCtx;
+
+    plan->map.count = 0;
+    if (mglRenderPlanVertexAttribBuffers(&plan->map, &planInput) != 0) {
+        plan->state = -1;
+        return 0;
+    }
+
+    /* Derive GL binding index -> (Metal slot, offset).  Every mapped
+     * stream must be reachable through a binding-table index: streams
+     * served only by the non-table attrib->buffer path have no recorded
+     * SET_VERTEX_BUFFER op and would silently lose their buffer bind.
+     * Fail the whole plan instead. */
+    for (GLuint i = 0; i < plan->map.count; i++) {
+        BufferMap *entry = &plan->map.buffers[i];
+        int entry_has_table_attrib = 0;
+        for (GLuint att = 0u; att < MAX_ATTRIBS; att++) {
+            if ((entry->attribute_mask & (0x1u << att)) == 0u) {
+                continue;
+            }
+            MGLResolvedVertexAttribBinding resolved;
+            memset(&resolved, 0, sizeof(resolved));
+            if (mglRendererResolveVertexAttribBinding(
+                    ctx, vao, att, "batchVertexBindingPlanDerive",
+                    &resolved) != 0) {
+                continue;
+            }
+            if (!resolved.uses_binding_table) {
+                continue;
+            }
+            entry_has_table_attrib = 1;
+            const GLuint bi = resolved.binding_index;
+            if (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS &&
+                !plan->binding[bi].valid) {
+                plan->binding[bi].valid = 1;
+                plan->binding[bi].metal_slot = entry->buffer_base_index;
+                plan->binding[bi].offset = (int64_t)entry->offset;
+            }
+        }
+        if (!entry_has_table_attrib && entry->buf != NULL) {
+            plan->state = -1;
+            return 0;
+        }
+    }
+
+    plan->state = 1;
+    return 1;
+}
+
+int mglBatchVertexPlanLookup(const MGLBatchVertexBindingPlan *plan,
+                             uint32_t gl_binding_index,
+                             uint32_t *metal_slot,
+                             int64_t *offset)
+{
+    if (!plan || plan->state != 1 ||
+        gl_binding_index >= MGL_MAX_VERTEX_ATTRIB_BINDINGS ||
+        !plan->binding[gl_binding_index].valid) {
+        return 0;
+    }
+    if (metal_slot) {
+        *metal_slot = plan->binding[gl_binding_index].metal_slot;
+    }
+    if (offset) {
+        *offset = plan->binding[gl_binding_index].offset;
+    }
+    return 1;
+}
