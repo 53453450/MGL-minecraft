@@ -8,6 +8,7 @@
 
 #include "mgl_batch_path.h"
 #include "mgl_batch_simple.h"
+#include "mgl_draw_mode.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -87,11 +88,48 @@ static void test_invalid_inputs(void)
     CHECK(mglBatchIsSimple(&zero) == 0, "zeroed inputs are never simple");
 }
 
+static void test_fully_culled_predicate(void)
+{
+    /* Cull disabled: never culled, whatever the mode. */
+    CHECK(mglBatchSimpleFullyCulled(0, GL_FRONT_AND_BACK, GL_TRIANGLES) == 0,
+          "cull off is never fully culled");
+
+    /* Cull enabled but not front+back: both faces still rasterize. */
+    CHECK(mglBatchSimpleFullyCulled(1, GL_BACK, GL_TRIANGLES) == 0,
+          "GL_BACK keeps front faces");
+    CHECK(mglBatchSimpleFullyCulled(1, GL_FRONT, GL_TRIANGLES) == 0,
+          "GL_FRONT keeps back faces");
+
+    /* Front+back only culls polygon producers; points/lines survive. */
+    CHECK(mglBatchSimpleFullyCulled(1, GL_FRONT_AND_BACK, GL_POINTS) == 0,
+          "points are not culled by face culling");
+    CHECK(mglBatchSimpleFullyCulled(1, GL_FRONT_AND_BACK, GL_LINES) == 0,
+          "lines are not culled by face culling");
+
+    /* Polygon-producing modes under front+back culling are skipped. */
+    CHECK(mglBatchSimpleFullyCulled(1, GL_FRONT_AND_BACK, GL_TRIANGLES) == 1,
+          "triangles fully culled");
+    CHECK(mglBatchSimpleFullyCulled(1, GL_FRONT_AND_BACK, GL_TRIANGLE_STRIP) == 1,
+          "triangle strip fully culled");
+    CHECK(mglBatchSimpleFullyCulled(1, GL_FRONT_AND_BACK, GL_TRIANGLE_FAN) == 1,
+          "triangle fan fully culled");
+    CHECK(mglBatchSimpleFullyCulled(1, GL_FRONT_AND_BACK, GL_QUADS) == 1,
+          "quads fully culled");
+
+    /* Adjacency modes rasterize polygons through a different assembly
+     * path; mglRenderDrawModeProducesPolygons does not claim them, so
+     * the predicate must not report them culled. */
+    CHECK(mglBatchSimpleFullyCulled(1, GL_FRONT_AND_BACK,
+                                    GL_TRIANGLES_ADJACENCY) == 0,
+          "adjacency is not claimed polygon-producing");
+}
+
 int main(void)
 {
     test_simple_when_all_hold();
     test_each_veto_blocks_simple();
     test_invalid_inputs();
+    test_fully_culled_predicate();
 
     if (failures) {
         fprintf(stderr, "test_batch_simple: %d failure(s)\n", failures);
