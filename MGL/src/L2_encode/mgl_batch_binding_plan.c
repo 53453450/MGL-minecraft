@@ -11,6 +11,7 @@
 #include "mgl_buffer_plan.h"          /* MGLBufferBindingPlan, struct-packed flag */
 #include "mgl_render_api_buffer.h"   /* mglRenderBufferPlanIsStructPacked */
 #include "mgl_render_api_draw.h"     /* mglRenderRasterizationIsEmpty */
+#include "mgl_render_pass_manager_ops.h" /* MGLRenderPassDrawStateView */
 #include "mgl_render_api_texture.h"  /* mglRenderGetTextureInfo */
 #include "mgl_types_program.h"        /* Program, mglProgramPointerUsableForName */
 #include "mgl_vertex_attrib_plan.h"
@@ -373,4 +374,33 @@ int mglBatchVertexPlanLookup(const MGLBatchVertexBindingPlan *plan,
         *offset = plan->binding[gl_binding_index].offset;
     }
     return 1;
+}
+
+int mglBatchOpsPassMatches(void *renderer, GLMContext ctx,
+                           const MGLDrawBatch *batch)
+{
+    if (!renderer || !ctx || !batch) {
+        return 1;
+    }
+    const MGLStateKey *key = &batch->key;
+    Framebuffer *fbo = NULL;
+    if (key->fbo_name != 0) {
+        fbo = mglBatchKeyFramebuffer(ctx, key);
+        if (!fbo) {
+            /* Named FBO that no longer resolves: cannot prove the pass
+             * differs, so report "match" (do not rotate on a guess). */
+            return 1;
+        }
+    }
+    MGLRenderPassDrawStateView dsv;
+    memset(&dsv, 0, sizeof(dsv));
+    dsv.draw_buffer = batch->path_draw_buffer;
+    dsv.draw_buffer_count = batch->path_draw_buffer_count;
+    dsv.draw_buffers = batch->path_draw_buffers;
+    dsv.max_color_attachments = batch->path_max_color_attachments;
+    dsv.depth_test = batch->path_depth_test ? 1 : 0;
+    dsv.stencil_test = batch->path_stencil_test ? 1 : 0;
+    dsv.has_stencil_format = batch->path_has_stencil_format ? 1 : 0;
+    return mglRenderPassMatchesFramebufferState(renderer, fbo,
+                                                key->fbo_name, &dsv);
 }

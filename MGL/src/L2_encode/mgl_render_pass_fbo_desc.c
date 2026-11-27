@@ -72,8 +72,63 @@
  * Objective-C targets were already C (mglRendererBindMTLTexture,
  * mglRendererAttachmentTextureFor, mglRendererDrawableTexture), and
  * `_renderPassManager->state` is `areas.command`, so the move was mechanical. */
-int mglRenderPassMatchesFramebufferImpl(void *renderer, void *framebuffer,
-                                        unsigned int framebuffer_name)
+static GLsizei mglPdDsvDrawBufferCount(const MGLRenderPassDrawStateView *dsv)
+{
+    if (!dsv || dsv->draw_buffer_count <= 0) {
+        return 0;
+    }
+    if (dsv->draw_buffer_count > (GLsizei)MAX_COLOR_ATTACHMENTS) {
+        return MAX_COLOR_ATTACHMENTS;
+    }
+    return dsv->draw_buffer_count;
+}
+
+static GLenum mglPdDsvDrawBufferAt(const MGLRenderPassDrawStateView *dsv,
+                                   GLuint slot)
+{
+    const GLsizei count = mglPdDsvDrawBufferCount(dsv);
+    if (dsv && slot < (GLuint)count) {
+        return (GLenum)dsv->draw_buffers[slot];
+    }
+    return (GLenum)mglRenderEmptyDrawBuffer();
+}
+
+static GLuint mglPdDsvColorSlotForDrawBuffer(const MGLRenderPassDrawStateView *dsv,
+                                             GLuint slot)
+{
+    if (!dsv || dsv->draw_buffer_count == 1) {
+        return 0u;
+    }
+    return slot;
+}
+
+static int mglPdDsvResolveFboDrawAttachmentIndex(
+    const MGLRenderPassDrawStateView *dsv, GLenum drawBuffer,
+    GLuint *attachmentIndex)
+{
+    if (!dsv || mglRenderDrawBufferIsNone((uint32_t)drawBuffer)) {
+        return 0;
+    }
+    uint32_t att = 0u;
+    if (mglRenderDrawBufferIsColorAttachment(
+            (uint32_t)drawBuffer, dsv->max_color_attachments, &att)) {
+        if (attachmentIndex) {
+            *attachmentIndex = att;
+        }
+        return 1;
+    }
+    if (mglRenderDrawBufferIsDefaultFBOCompat((uint32_t)drawBuffer)) {
+        if (attachmentIndex) {
+            *attachmentIndex = 0u;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+int mglRenderPassMatchesFramebufferState(void *renderer, void *framebuffer,
+                                         unsigned int framebuffer_name,
+                                         const MGLRenderPassDrawStateView *dsv)
 {
     Framebuffer *fbo = (Framebuffer *)framebuffer;
     const GLuint fboName = framebuffer_name;
@@ -83,7 +138,7 @@ int mglRenderPassMatchesFramebufferImpl(void *renderer, void *framebuffer,
     MGLRenderPassState passState = {0};
     bool hasPassState =
         mglRenderPassGetPersistentState(areas.command, &passState);
-    if (!ctx || !hasPassState) {
+    if (!ctx || !hasPassState || !dsv) {
         return 1;
     }
     MGLRenderPassIdentityState identity =
@@ -91,19 +146,19 @@ int mglRenderPassMatchesFramebufferImpl(void *renderer, void *framebuffer,
     /* Draw-buffer set must match. FBO object identity does not: Iris binds
      * distinct FBO names that share Metal attachments; requiring pointer/name
      * equality forced a rotate every BindFramebuffer (PERF fboRot). */
-    if (identity.draw_buffer != mglPdStateView(&areas)->draw_buffer ||
-        identity.draw_buffer_count != (uint32_t)mglMetalDrawBufferCount(ctx)) {
+    if (identity.draw_buffer != dsv->draw_buffer ||
+        identity.draw_buffer_count != (uint32_t)mglPdDsvDrawBufferCount(dsv)) {
         return 0;
     }
     for (uint32_t i = 0; i < identity.draw_buffer_count; ++i) {
-        if (identity.draw_buffers[i] != mglMetalDrawBufferAt(ctx, i)) {
+        if (identity.draw_buffers[i] != mglPdDsvDrawBufferAt(dsv, i)) {
             return 0;
         }
     }
     (void)fboName;
 
     if (!fbo) {
-        GLuint mgl_drawbuffer = mglDefaultDrawBufferIndexForGL(mglPdStateView(&areas)->draw_buffer);
+        GLuint mgl_drawbuffer = mglDefaultDrawBufferIndexForGL(dsv->draw_buffer);
         void * expectedColor0 = NULL;
         void * actualColor0 = mglRenderPassTextureFromSnapshot(
             &passState, MGL_RENDER_RENDER_PASS_ATTACHMENT_COLOR, 0);
@@ -133,10 +188,10 @@ int mglRenderPassMatchesFramebufferImpl(void *renderer, void *framebuffer,
                 mglRenderPassDefaultDrawBufferAttachment(
                     areas.backend, mgl_drawbuffer,
                     MGL_RENDERER_BACKEND_DEFAULT_DRAW_BUFFER_STENCIL);
-            defaultPassNeedsDepth = mglPdStateView(&areas)->caps.depth_test ||
+            defaultPassNeedsDepth = dsv->depth_test != 0 ||
                                     cachedDepth != NULL;
-            defaultPassNeedsStencil = mglPdStateView(&areas)->caps.stencil_test ||
-                                      ctx->stencil_format.format ||
+            defaultPassNeedsStencil = dsv->stencil_test != 0 ||
+                                      dsv->has_stencil_format != 0 ||
                                       cachedStencil != NULL;
             expectedDepth = defaultPassNeedsDepth ? cachedDepth : NULL;
             expectedStencil = defaultPassNeedsStencil ? cachedStencil : NULL;
@@ -155,14 +210,14 @@ int mglRenderPassMatchesFramebufferImpl(void *renderer, void *framebuffer,
             mglRenderPassTextureFromSnapshot(
                 &passState, MGL_RENDER_RENDER_PASS_ATTACHMENT_DEPTH, 0),
             expectedDepth,
-            mglPdStateView(&areas)->caps.depth_test ? 1 : 0, 0, no_sub, no_sub);
+            dsv->depth_test != 0 ? 1 : 0, 0, no_sub, no_sub);
         mglRenderPassFillMatchEntry(
             &entries[2],
             mglRenderPassTextureFromSnapshot(
                 &passState, MGL_RENDER_RENDER_PASS_ATTACHMENT_STENCIL, 0),
             expectedStencil,
-            (mglPdStateView(&areas)->caps.stencil_test || ctx->stencil_format.format) ? 1
-                                                                             : 0,
+            (dsv->stencil_test != 0 || dsv->has_stencil_format != 0) ? 1
+                                                                    : 0,
             0, no_sub, no_sub);
         MGLRenderPassAttachmentMatchInput match = {0};
         match.identity_ok = 1;
@@ -173,16 +228,16 @@ int mglRenderPassMatchesFramebufferImpl(void *renderer, void *framebuffer,
 
     for (GLuint i = 0; i < MAX_COLOR_ATTACHMENTS; i++) {
         GLuint attachmentIndex = 0u;
-        GLuint colorSlot = mglMetalColorSlotForDrawBuffer(ctx, i);
+        GLuint colorSlot = mglPdDsvColorSlotForDrawBuffer(dsv, i);
         if (colorSlot >= MAX_COLOR_ATTACHMENTS) {
             continue;
         }
-        const GLenum drawBuffer = mglMetalDrawBufferAt(ctx, i);
+        const GLenum drawBuffer = mglPdDsvDrawBufferAt(dsv, i);
         /* Same choice configureUserFBO makes: GL_NONE keeps Metal slot i
          * occupied.  This path does not look at the attachment textures. */
         MGLRenderPassDrawSlotInput slotInput = {0};
         slotInput.draw_buffer_resolved =
-            mglMetalResolveFboDrawAttachmentIndex(ctx, drawBuffer,
+            mglPdDsvResolveFboDrawAttachmentIndex(dsv, drawBuffer,
                                                   &attachmentIndex) ? 1 : 0;
         slotInput.resolved_index = attachmentIndex;
         slotInput.draw_buffer_is_none =
@@ -236,7 +291,7 @@ int mglRenderPassMatchesFramebufferImpl(void *renderer, void *framebuffer,
         if (mglRenderStopColorAttachmentScan(
                 i + 1u, (uint32_t)MAX_COLOR_ATTACHMENTS,
                 mglRenderDrawBufferIsNone(
-                    (uint32_t)mglMetalDrawBufferAt(ctx, i + 1u)),
+                    (uint32_t)mglPdDsvDrawBufferAt(dsv, i + 1u)),
                 nextColor ? 1 : 0)) {
             break;
         }
@@ -303,6 +358,28 @@ int mglRenderPassMatchesFramebufferImpl(void *renderer, void *framebuffer,
     }
 
     return 1;
+}
+
+int mglRenderPassMatchesFramebufferImpl(void *renderer, void *framebuffer,
+                                        unsigned int framebuffer_name)
+{
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+    GLMContext ctx = areas.ctx;
+    MGLRenderPassDrawStateView dsv;
+    memset(&dsv, 0, sizeof(dsv));
+    if (ctx && ctx->active_state) {
+        const GLMState *st = ctx->active_state;
+        dsv.draw_buffer = st->draw_buffer;
+        dsv.draw_buffer_count = st->draw_buffer_count;
+        dsv.draw_buffers = (const uint32_t *)st->draw_buffers;
+        dsv.max_color_attachments = st->max_color_attachments;
+        dsv.depth_test = st->caps.depth_test ? 1 : 0;
+        dsv.stencil_test = st->caps.stencil_test ? 1 : 0;
+        dsv.has_stencil_format = ctx->stencil_format.format ? 1 : 0;
+    }
+    return mglRenderPassMatchesFramebufferState(renderer, framebuffer,
+                                                framebuffer_name, &dsv);
 }
 
 /* === user-FBO attachment configuration (log 170) ======================== */

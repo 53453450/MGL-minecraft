@@ -98,6 +98,17 @@ int mglBatchOpsPassSize(GLMContext ctx, const MGLDrawBatch *batch,
  * size returns 0 (never skip on a guess). */
 int mglBatchOpsRasterizationEmpty(GLMContext ctx, const MGLDrawBatch *batch);
 
+/* Workspace-free pass-match: resolves the batch key's FBO through the
+ * shared object table and compares the live render pass against it using
+ * the batch's record-time draw-state capture (path_draw_buffer*,
+ * path_depth_test, path_stencil_test, path_has_stencil_format,
+ * path_max_color_attachments).  Returns what
+ * mglRenderPassMatchesFramebufferState returns; returns 1 ("match" —
+ * conservative, i.e. do not rotate) when the FBO name cannot be
+ * resolved, since an unresolvable target cannot be proven different. */
+int mglBatchOpsPassMatches(void *renderer, GLMContext ctx,
+                           const MGLDrawBatch *batch);
+
 void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan);
 
 /* Build the plan for `batch` (uses batch->key.vao_name plus the key's
