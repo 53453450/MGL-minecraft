@@ -69,6 +69,7 @@ typedef struct MGLBatchPlanInputs {
 } MGLBatchPlanInputs;
 
 typedef struct MGLBatchPlan {
+    MGLBatchPlanStep *steps;       /* caller storage, filled by the planner */
     uint32_t step_count;
     uint8_t all_simple;            /* every step is DIRECT + RESTORE_NONE */
     uint8_t needs_replay_workspace; /* !all_simple */

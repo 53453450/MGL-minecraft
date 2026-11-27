@@ -47,6 +47,7 @@ int mglBatchPlanFlush(const MGLDrawBatch *batches, uint32_t count,
     if (!out) {
         return 0;
     }
+    out->steps = steps;
     out->step_count = 0;
     out->all_simple = 0;
     out->needs_replay_workspace = 0;
