@@ -72,6 +72,15 @@ int mglBatchOpRecordDrawIndirect(MGLBatchOpStream *stream, uint32_t primitive,
 int mglBatchOpRecordPayload(MGLBatchOpStream *stream, uint16_t kind,
                             uint32_t index, uint64_t payload);
 
+/* Record-side self-check: 1 when the stream's last draw op matches the GL
+ * command that produced it.  Debug/CI guard — a mismatch means the recorder
+ * and the command disagree, which would make a future direct-encode replay
+ * wrong. */
+int mglBatchOpsDrawMatches(const MGLBatchOpStream *stream,
+                           uint32_t mode, uint32_t first, uint32_t count,
+                           uint32_t instances, int uses_elements,
+                           uint32_t index_type, uint32_t index_offset);
+
 #ifdef __cplusplus
 }
 #endif

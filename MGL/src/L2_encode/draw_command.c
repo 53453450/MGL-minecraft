@@ -854,6 +854,15 @@ static void mglRecordBatchOps(GLMContext ctx, MGLDrawBatch *batch,
         (void)mglBatchOpRecordDraw(&batch->ops, cmd->mode, cmd->first,
                                    cmd->count, cmd->instanceCount);
     }
+
+    /* The stream must describe the command that produced it; a mismatch
+     * means a future direct-encode replay would draw something else. */
+    if (!mglBatchOpsDrawMatches(&batch->ops, cmd->mode, cmd->first, cmd->count,
+                                cmd->instanceCount, cmd_uses_elements ? 1 : 0,
+                                cmd->indexType, cmd->indexBufferOffset)) {
+        MGL_PERF_INC(g_mglBatchOpsMismatchSinceSwap);
+    }
+    MGL_PERF_INC(g_mglBatchOpsRecordedSinceSwap);
 }
 
 void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)

@@ -114,6 +114,40 @@ static void test_recorders(void)
     mglBatchOpStreamDestroy(&stream);
 }
 
+static void test_draw_matches(void)
+{
+    MGLBatchOpStream stream;
+    CHECK(mglBatchOpStreamInit(&stream, 4) == 1, "init");
+
+    CHECK(mglBatchOpsDrawMatches(&stream, 3, 0, 3, 1, 0, 0, 0) == 0,
+          "empty stream never matches");
+
+    CHECK(mglBatchOpRecordDraw(&stream, 3, 6, 9, 2) == 1, "record draw");
+    CHECK(mglBatchOpsDrawMatches(&stream, 3, 6, 9, 2, 0, 0, 0) == 1,
+          "draw matches");
+    CHECK(mglBatchOpsDrawMatches(&stream, 3, 7, 9, 2, 0, 0, 0) == 0,
+          "vertex start mismatch");
+    CHECK(mglBatchOpsDrawMatches(&stream, 3, 6, 9, 1, 0, 0, 0) == 0,
+          "instance count mismatch");
+    CHECK(mglBatchOpsDrawMatches(&stream, 3, 6, 9, 2, 1, 0, 0) == 0,
+          "kind mismatch (indexed vs array)");
+
+    CHECK(mglBatchOpRecordDrawIndexed(&stream, 3, 6, 0x1405, 12, 2) == 1,
+          "record indexed");
+    CHECK(mglBatchOpsDrawMatches(&stream, 3, 0, 6, 2, 1, 0x1405, 12) == 1,
+          "indexed matches");
+    CHECK(mglBatchOpsDrawMatches(&stream, 3, 0, 6, 2, 1, 0x1405, 8) == 0,
+          "index offset mismatch");
+
+    CHECK(mglBatchOpRecordRect(&stream, MGL_BATCH_OP_SET_VIEWPORT, 0, 0, 1, 1) ==
+              1,
+          "rect on top");
+    CHECK(mglBatchOpsDrawMatches(&stream, 3, 0, 6, 2, 1, 0x1405, 12) == 0,
+          "last op must be a draw");
+
+    mglBatchOpStreamDestroy(&stream);
+}
+
 static void test_null_guards(void)
 {
     CHECK(mglBatchOpStreamInit(NULL, 4) == 0, "init rejects NULL");
@@ -132,6 +166,7 @@ int main(void)
     test_external_buffer();
     test_owned_growth();
     test_recorders();
+    test_draw_matches();
     test_null_guards();
 
     if (failures) {

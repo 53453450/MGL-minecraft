@@ -229,3 +229,31 @@ int mglBatchOpRecordPayload(MGLBatchOpStream *stream, uint16_t kind,
     dst->u.payload.payload = payload;
     return 1;
 }
+
+int mglBatchOpsDrawMatches(const MGLBatchOpStream *stream,
+                           uint32_t mode, uint32_t first, uint32_t count,
+                           uint32_t instances, int uses_elements,
+                           uint32_t index_type, uint32_t index_offset)
+{
+    if (!stream || stream->count == 0u || !stream->ops) {
+        return 0;
+    }
+    const MGLBatchOp *op = &stream->ops[stream->count - 1u];
+    if (uses_elements) {
+        if (op->kind != MGL_BATCH_OP_DRAW_INDEXED) {
+            return 0;
+        }
+        return op->u.draw_indexed.primitive == mode &&
+               op->u.draw_indexed.index_count == count &&
+               op->u.draw_indexed.index_type == index_type &&
+               op->u.draw_indexed.index_offset == index_offset &&
+               op->u.draw_indexed.instance_count == instances;
+    }
+    if (op->kind != MGL_BATCH_OP_DRAW) {
+        return 0;
+    }
+    return op->u.draw.primitive == mode &&
+           op->u.draw.vertex_start == first &&
+           op->u.draw.vertex_count == count &&
+           op->u.draw.instance_count == instances;
+}
