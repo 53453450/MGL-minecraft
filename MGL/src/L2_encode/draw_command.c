@@ -823,25 +823,31 @@ void mglResetCommandBufferForContext(GLMContext ctx, MGLCommandBuffer *cb)
  * direct-encode path.  Only values that need no encoder are recorded here;
  * PSO and buffer/texture resolution stay flush-side until the planner lands.
  * The stream is not consumed yet — mglBatchFlushBegin still restores and
- * replays through the legacy path. */
-static void mglRecordBatchOps(GLMContext ctx, MGLDrawBatch *batch,
-                              const MGLDrawCommand *cmd, bool cmd_uses_elements)
+ * replays through the legacy path.
+ *
+ * Recording is per command, at the append point: the first command of a
+ * batch also emits the state prefix (viewport + sampled textures — identical
+ * for every command in the batch because the state key matches), and every
+ * command then appends its own draw op.  A batch that gains a disqualifying
+ * flag mid-merge (dynamic bindings, mixed sampler snapshots, GS program)
+ * has its partial stream destroyed and ops_eligible cleared, so the flag
+ * always means "the stream covers every command in this batch". */
+static int mglBatchOpsDisqualified(GLMContext ctx, const MGLDrawBatch *batch)
 {
-    if (!ctx || !batch || !cmd) {
-        return;
-    }
-    if (!ctx->draw_defer_enabled ||
-        batch->stream_merged || batch->retained_geometry_program ||
-        batch->has_dynamic_uniform_bindings ||
-        batch->has_dynamic_vertex_bindings ||
-        batch->has_dynamic_texture_bindings ||
-        batch->sampler_snapshots_mixed) {
-        return;
-    }
+    return !ctx || !ctx->draw_defer_enabled || !batch || batch->stream_merged ||
+           batch->retained_geometry_program ||
+           batch->has_dynamic_uniform_bindings ||
+           batch->has_dynamic_vertex_bindings ||
+           batch->has_dynamic_texture_bindings ||
+           batch->sampler_snapshots_mixed;
+}
+
+static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch)
+{
+    mglBatchOpStreamDestroy(&batch->ops);
     if (!mglBatchOpStreamInit(&batch->ops, 8u)) {
         return;
     }
-    batch->ops_eligible = true;
 
     const GLint *vp = ctx->active_state->viewport;
     (void)mglBatchOpRecordRect(&batch->ops, MGL_BATCH_OP_SET_VIEWPORT,
@@ -865,6 +871,33 @@ static void mglRecordBatchOps(GLMContext ctx, MGLDrawBatch *batch,
             mask &= mask - 1u;
         }
     }
+    batch->ops_eligible = true;
+    MGL_PERF_INC(g_mglBatchOpsRecordedSinceSwap);
+}
+
+static void mglBatchOpsRecordCommand(GLMContext ctx, MGLDrawBatch *batch,
+                                     const MGLDrawCommand *cmd,
+                                     bool cmd_uses_elements)
+{
+    if (!ctx || !batch || !cmd) {
+        return;
+    }
+    if (mglBatchOpsDisqualified(ctx, batch)) {
+        if (batch->ops_eligible || batch->ops.ops) {
+            mglBatchOpStreamDestroy(&batch->ops);
+            batch->ops_eligible = false;
+        }
+        return;
+    }
+    if (batch->command_count == 0u) {
+        mglBatchOpsRecordStatePrefix(ctx, batch);
+        if (!batch->ops_eligible) {
+            return;
+        }
+    } else if (!batch->ops_eligible) {
+        return;
+    }
+
     if (cmd_uses_elements) {
         (void)mglBatchOpRecordDrawIndexed(&batch->ops, cmd->mode, cmd->count,
                                           cmd->indexType, cmd->indexBufferOffset,
@@ -881,7 +914,6 @@ static void mglRecordBatchOps(GLMContext ctx, MGLDrawBatch *batch,
                                 cmd->indexType, cmd->indexBufferOffset)) {
         MGL_PERF_INC(g_mglBatchOpsMismatchSinceSwap);
     }
-    MGL_PERF_INC(g_mglBatchOpsRecordedSinceSwap);
 }
 
 void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
@@ -1127,9 +1159,6 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
             }
         }
 
-        if (!can_stream_merge) {
-            mglRecordBatchOps(ctx, batch, &stored_cmd, cmd_uses_elements);
-        }
         cb->batch_count++;
     }
 
@@ -1226,6 +1255,9 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
         batch->command_capacity = newCapacity;
     }
     mglUpdateBatchSamplerSnapshotState(batch, stored_cmd.sampler_snapshot_id);
+    if (!can_stream_merge) {
+        mglBatchOpsRecordCommand(ctx, batch, &stored_cmd, cmd_uses_elements);
+    }
     batch->commands[batch->command_count] = stored_cmd;
     batch->command_count++;
     cb->total_commands++;
