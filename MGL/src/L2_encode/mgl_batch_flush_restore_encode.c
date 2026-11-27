@@ -288,6 +288,7 @@ static void mglBatchShadowPlan(void *renderer, GLMContext glm_ctx,
     in.disable_mdi = mglEnvFlagIsEnabled(MGL_ENV_DISABLE_MDI) ? 1u : 0u;
     in.icb_enable = icb.enable;
     in.icb_disable = icb.disable;
+    if (__builtin_available(macOS 10.14, *)) in.icb_os_supported = 1u;
     in.skip_enabled = skip_enabled ? 1u : 0u;
 
     MGLBatchPlan plan;

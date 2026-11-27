@@ -121,6 +121,45 @@ static void test_mdi_and_icb(void)
     batch.command_count = 2;
     CHECK(mglBatchPlanFlush(&batch, 1, &in, steps, 1, &plan) == 1, "plan");
     CHECK(steps[0].path != MGL_BATCH_SELECT_ICB, "ICB stays out");
+
+    /* With the caller asserting OS support and a known primitive type, ICB
+     * is selectable — the probe is an input, not a planner guess. */
+    in.icb_os_supported = 1;
+    batch.key.primitive_type = 6; /* non-0xFF */
+    CHECK(mglBatchPlanFlush(&batch, 1, &in, steps, 1, &plan) == 1, "plan");
+    CHECK(steps[0].path == MGL_BATCH_SELECT_ICB, "ICB selected");
+}
+
+static void test_recorded_path_inputs(void)
+{
+    MGLBatchPlanStep steps[1];
+    MGLBatchPlan plan;
+    MGLBatchPlanInputs in = defaults();
+
+    /* polygon_mode_point vetoes MDI exactly like the scheduler. */
+    MGLDrawBatch batch = direct_batch();
+    batch.command_count = 2;
+    batch.mdi_compatible = true;
+    batch.path_polygon_mode_point = 1;
+    CHECK(mglBatchPlanFlush(&batch, 1, &in, steps, 1, &plan) == 1, "plan");
+    CHECK(steps[0].path == MGL_BATCH_SELECT_DIRECT, "poly point -> DIRECT");
+
+    /* primitive_restart on an element batch vetoes MDI the same way. */
+    batch = direct_batch();
+    batch.command_count = 2;
+    batch.mdi_compatible = true;
+    batch.uses_elements = true;
+    batch.path_primitive_restart = 1;
+    CHECK(mglBatchPlanFlush(&batch, 1, &in, steps, 1, &plan) == 1, "plan");
+    CHECK(steps[0].path == MGL_BATCH_SELECT_DIRECT, "restart -> DIRECT");
+
+    /* cull distance forces DIRECT before stream merge, matching select_path
+     * order. */
+    batch = direct_batch();
+    batch.stream_merged = true;
+    batch.path_uses_cull_distance = 1;
+    CHECK(mglBatchPlanFlush(&batch, 1, &in, steps, 1, &plan) == 1, "plan");
+    CHECK(steps[0].path == MGL_BATCH_SELECT_DIRECT, "cull distance -> DIRECT");
 }
 
 static void test_mixed_and_guards(void)
@@ -156,6 +195,7 @@ int main(void)
     test_stream_merge_is_full_restore();
     test_gs_and_dynamic_force_restore();
     test_mdi_and_icb();
+    test_recorded_path_inputs();
     test_mixed_and_guards();
 
     if (failures) {

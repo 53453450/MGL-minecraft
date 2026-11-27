@@ -279,6 +279,14 @@ typedef struct {
      * path); ops_eligible marks that the stream was built for this batch. */
     MGLBatchOpStream ops;
     bool            ops_eligible;
+    /* Per-batch path inputs captured at the first appended command, from the
+     * same live state mglBatchScheduleDrawBatch reads at flush time.  The
+     * planner consumes these instead of re-deriving them (cull distance is a
+     * program property, polygon-mode-point and primitive-restart are draw
+     * state the record side already sees). */
+    uint8_t         path_uses_cull_distance;
+    uint8_t         path_polygon_mode_point;
+    uint8_t         path_primitive_restart;
 } MGLDrawBatch;
 
 typedef struct {

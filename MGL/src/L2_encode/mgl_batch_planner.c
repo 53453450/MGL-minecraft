@@ -15,11 +15,13 @@ static int mglBatchPlanPath(const MGLDrawBatch *batch,
                             const MGLBatchPlanInputs *in)
 {
     MGLBatchSelectInputs sel;
-    /* Zero first: every field the record side does not carry yet must not
-     * silently enable a path.  primitive_type = 0xFF keeps ICB out. */
+    /* Path inputs the record side could not carry yet are now captured per
+     * batch at first append (path_* fields); primitive_type comes from the
+     * state key.  icb_os_supported stays a caller input — the device probe
+     * belongs to whoever owns the plan (shadow: __builtin_available). */
     sel.command_count = batch->command_count;
     sel.sampler_snapshots_mixed = batch->sampler_snapshots_mixed ? 1u : 0u;
-    sel.uses_cull_distance = 0u; /* not recorded per batch yet (P2) */
+    sel.uses_cull_distance = batch->path_uses_cull_distance ? 1u : 0u;
     sel.stream_merged = batch->stream_merged ? 1u : 0u;
     sel.has_dynamic_uniform_bindings =
         batch->has_dynamic_uniform_bindings ? 1u : 0u;
@@ -29,10 +31,10 @@ static int mglBatchPlanPath(const MGLDrawBatch *batch,
         batch->has_dynamic_texture_bindings ? 1u : 0u;
     sel.mdi_compatible = batch->mdi_compatible ? 1u : 0u;
     sel.uses_elements = batch->uses_elements ? 1u : 0u;
-    sel.polygon_mode_point = 0u;
-    sel.primitive_restart = 0u;
-    sel.primitive_type = 0xFFu;      /* unknown -> ICB ineligible */
-    sel.icb_os_supported = 0u;       /* device probe belongs to the executor */
+    sel.polygon_mode_point = batch->path_polygon_mode_point ? 1u : 0u;
+    sel.primitive_restart = batch->path_primitive_restart ? 1u : 0u;
+    sel.primitive_type = batch->key.primitive_type;
+    sel.icb_os_supported = in->icb_os_supported ? 1u : 0u;
     sel.enable_icb = in->icb_enable ? 1u : 0u;
     sel.disable_icb = in->icb_disable ? 1u : 0u;
     sel.disable_mdi = in->disable_mdi ? 1u : 0u;

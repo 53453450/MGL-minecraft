@@ -44,8 +44,11 @@
 #include "mgl_batch_hazard.h"
 #include "mgl_env_flag.h"
 #include "mgl_render_api_buffer.h"
+#include "mgl_render_api_binding.h"
 #include "mgl_buffer_backend.h"
 #include "mgl_draw_command_shared.h"
+#include "mgl_draw_mode.h"
+#include "mgl_index_buffer.h"
 
 extern Buffer *findBuffer(GLMContext ctx, GLuint buffer);
 extern Texture *findTexture(GLMContext ctx, GLuint texture);
@@ -963,6 +966,27 @@ static void mglBatchOpsRecordCommand(GLMContext ctx, MGLDrawBatch *batch,
     }
 }
 
+/* Per-batch path inputs for the planner, captured once at the first
+ * appended command.  These mirror exactly what mglBatchScheduleDrawBatch
+ * derives at flush time (program cull distance, polygon-mode point for the
+ * first draw mode, primitive restart for the first index type), so the
+ * plan and the scheduler read the same inputs instead of the planner
+ * guessing with zeroed fields. */
+static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
+                                      const MGLDrawCommand *cmd)
+{
+    Program *p = mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
+    batch->path_uses_cull_distance = (p && p->uses_cull_distance) ? 1u : 0u;
+    batch->path_polygon_mode_point =
+        mglPolygonModePointForDrawMode(ctx, cmd->mode) ? 1u : 0u;
+    uint32_t restart_index = 0u;
+    batch->path_primitive_restart =
+        (batch->uses_elements &&
+         mglPrimitiveRestartIndexForType(ctx, cmd->indexType, &restart_index))
+            ? 1u
+            : 0u;
+}
+
 void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
 {
     MGL_SIGNPOST_BEGIN(RecordDrawCommand);
@@ -1302,6 +1326,9 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
         batch->command_capacity = newCapacity;
     }
     mglUpdateBatchSamplerSnapshotState(batch, stored_cmd.sampler_snapshot_id);
+    if (batch->command_count == 0u) {
+        mglBatchCapturePathInputs(ctx, batch, &stored_cmd);
+    }
     if (!can_stream_merge) {
         mglBatchOpsRecordCommand(ctx, batch, &stored_cmd, cmd_uses_elements);
     }

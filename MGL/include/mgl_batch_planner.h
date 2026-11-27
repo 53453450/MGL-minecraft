@@ -65,6 +65,9 @@ typedef struct MGLBatchPlanInputs {
     uint8_t disable_mdi;
     uint8_t icb_enable;  /* mgl_batch_icb_config().enable */
     uint8_t icb_disable; /* mgl_batch_icb_config().disable */
+    /* Device capability, supplied by the caller (the planner stays pure):
+     * macOS 10.14+ in production, a test knob in unit tests. */
+    uint8_t icb_os_supported;
     uint8_t skip_enabled;
 } MGLBatchPlanInputs;
 
@@ -80,8 +83,8 @@ typedef struct MGLBatchPlan {
  * arguments are missing, or when a batch cannot be classified (fail closed:
  * that batch is planned as a full legacy restore).
  *
- * ICB is never selected here: the capability probe needs the device and is
- * the executor's job (icb_os_supported is treated as 0). */
+ * ICB eligibility comes from the caller's icb_os_supported input and the
+ * batch key's primitive_type — the planner itself never probes the device. */
 int mglBatchPlanFlush(const MGLDrawBatch *batches, uint32_t count,
                       const MGLBatchPlanInputs *in,
                       MGLBatchPlanStep *steps, uint32_t step_capacity,
