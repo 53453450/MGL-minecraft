@@ -148,6 +148,56 @@ static void test_draw_matches(void)
     mglBatchOpStreamDestroy(&stream);
 }
 
+static void test_format(void)
+{
+    MGLBatchOpStream stream;
+    CHECK(mglBatchOpStreamInit(&stream, 4) == 1, "init");
+    char buf[192];
+
+    CHECK(mglBatchOpRecordDraw(&stream, 3, 6, 9, 2) == 1, "draw");
+    int n = mglBatchOpFormat(buf, sizeof(buf), &stream.ops[0]);
+    CHECK(n > 0, "format returns length");
+    CHECK(strstr(buf, "draw(prim=3") != NULL, "draw name and primitive");
+    CHECK(strstr(buf, "start=6") != NULL, "draw start");
+    CHECK(strstr(buf, "count=9") != NULL, "draw count");
+    CHECK(strstr(buf, "inst=2") != NULL, "draw instances");
+
+    CHECK(mglBatchOpRecordDrawIndexed(&stream, 3, 6, 0x1405, 12, 1) == 1,
+          "indexed");
+    CHECK(mglBatchOpFormat(buf, sizeof(buf), &stream.ops[1]) > 0, "format");
+    CHECK(strstr(buf, "draw_indexed") != NULL, "indexed name");
+    CHECK(strstr(buf, "type=0x1405") != NULL, "index type");
+
+    CHECK(mglBatchOpRecordRect(&stream, MGL_BATCH_OP_SET_VIEWPORT, 0, 0, 128,
+                               64) == 1, "viewport");
+    CHECK(mglBatchOpFormat(buf, sizeof(buf), &stream.ops[2]) > 0, "format");
+    CHECK(strstr(buf, "set_viewport(0,0 128x64)") != NULL, "viewport fields");
+
+    MGLBatchOp unknown;
+    memset(&unknown, 0, sizeof(unknown));
+    unknown.kind = 0xEEu;
+    CHECK(mglBatchOpKindName(0xEEu) == NULL, "unknown kind has no name");
+    CHECK(mglBatchOpFormat(buf, sizeof(buf), &unknown) > 0, "unknown formats");
+    CHECK(strstr(buf, "op(kind=238)") != NULL, "unknown fallback text");
+
+    CHECK(mglBatchOpFormat(NULL, 8, &unknown) == 0, "NULL buffer rejected");
+    CHECK(mglBatchOpFormat(buf, sizeof(buf), NULL) == 0, "NULL op rejected");
+
+    FILE *f = tmpfile();
+    CHECK(f != NULL, "tmpfile");
+    if (f) {
+        mglBatchOpStreamDump(f, &stream, "  ");
+        rewind(f);
+        int lines = 0;
+        char line[256];
+        while (fgets(line, sizeof(line), f)) lines++;
+        CHECK(lines == (int)stream.count, "dump writes one line per op");
+        fclose(f);
+    }
+
+    mglBatchOpStreamDestroy(&stream);
+}
+
 static void test_null_guards(void)
 {
     CHECK(mglBatchOpStreamInit(NULL, 4) == 0, "init rejects NULL");
@@ -167,6 +217,7 @@ int main(void)
     test_owned_growth();
     test_recorders();
     test_draw_matches();
+    test_format();
     test_null_guards();
 
     if (failures) {

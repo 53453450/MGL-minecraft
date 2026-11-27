@@ -18,6 +18,7 @@
 #define MGL_BATCH_OP_RECORD_H
 
 #include <stdint.h>
+#include <stdio.h>
 
 #include "mgl_batch_op.h"
 
@@ -71,6 +72,19 @@ int mglBatchOpRecordDrawIndirect(MGLBatchOpStream *stream, uint32_t primitive,
                                  void *indirect_buffer, uint64_t offset);
 int mglBatchOpRecordPayload(MGLBatchOpStream *stream, uint16_t kind,
                             uint32_t index, uint64_t payload);
+
+/* ---- debug / diff helpers ---- */
+
+/* Stable name for a kind ("set_pso", "draw", ...); NULL when unknown. */
+const char *mglBatchOpKindName(uint16_t kind);
+
+/* Format one op into `buf` ("draw(prim=3 start=0 count=3 inst=1)").
+ * Returns the number of bytes written (excluding NUL), 0 on bad args. */
+int mglBatchOpFormat(char *buf, size_t cap, const MGLBatchOp *op);
+
+/* One line per op, with `prefix` in front.  Debug/diff only. */
+void mglBatchOpStreamDump(FILE *out, const MGLBatchOpStream *stream,
+                          const char *prefix);
 
 /* Record-side self-check: 1 when the stream's last draw op matches the GL
  * command that produced it.  Debug/CI guard — a mismatch means the recorder

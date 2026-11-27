@@ -257,3 +257,105 @@ int mglBatchOpsDrawMatches(const MGLBatchOpStream *stream,
            op->u.draw.vertex_count == count &&
            op->u.draw.instance_count == instances;
 }
+
+const char *mglBatchOpKindName(uint16_t kind)
+{
+    switch (kind) {
+    case MGL_BATCH_OP_SET_PSO: return "set_pso";
+    case MGL_BATCH_OP_SET_VERTEX_BUFFER: return "set_vertex_buffer";
+    case MGL_BATCH_OP_SET_FRAGMENT_BUFFER: return "set_fragment_buffer";
+    case MGL_BATCH_OP_SET_INDEX_BUFFER: return "set_index_buffer";
+    case MGL_BATCH_OP_SET_TEXTURE: return "set_texture";
+    case MGL_BATCH_OP_SET_SAMPLER: return "set_sampler";
+    case MGL_BATCH_OP_SET_VIEWPORT: return "set_viewport";
+    case MGL_BATCH_OP_SET_SCISSOR: return "set_scissor";
+    case MGL_BATCH_OP_SET_RASTER: return "set_raster";
+    case MGL_BATCH_OP_DRAW: return "draw";
+    case MGL_BATCH_OP_DRAW_INDEXED: return "draw_indexed";
+    case MGL_BATCH_OP_DRAW_INDIRECT: return "draw_indirect";
+    case MGL_BATCH_OP_PAYLOAD_DRAW_ID: return "payload_draw_id";
+    case MGL_BATCH_OP_PAYLOAD_GS: return "payload_gs";
+    case MGL_BATCH_OP_PAYLOAD_TES: return "payload_tes";
+    default: return NULL;
+    }
+}
+
+int mglBatchOpFormat(char *buf, size_t cap, const MGLBatchOp *op)
+{
+    if (!buf || cap == 0 || !op) {
+        return 0;
+    }
+    int n = 0;
+    switch (op->kind) {
+    case MGL_BATCH_OP_SET_PSO:
+        n = snprintf(buf, cap, "set_pso(%p)", op->u.bind.object);
+        break;
+    case MGL_BATCH_OP_SET_VERTEX_BUFFER:
+    case MGL_BATCH_OP_SET_FRAGMENT_BUFFER:
+    case MGL_BATCH_OP_SET_INDEX_BUFFER:
+    case MGL_BATCH_OP_SET_TEXTURE:
+    case MGL_BATCH_OP_SET_SAMPLER:
+        n = snprintf(buf, cap, "%s(slot=%u obj=%p off=%llu)",
+                     mglBatchOpKindName(op->kind) ? mglBatchOpKindName(op->kind)
+                                                  : "bind",
+                     (unsigned)op->slot, op->u.bind.object,
+                     (unsigned long long)op->u.bind.offset);
+        break;
+    case MGL_BATCH_OP_SET_VIEWPORT:
+    case MGL_BATCH_OP_SET_SCISSOR:
+        n = snprintf(buf, cap, "%s(%d,%d %dx%d)",
+                     mglBatchOpKindName(op->kind), op->u.rect.x,
+                     op->u.rect.y, op->u.rect.w, op->u.rect.h);
+        break;
+    case MGL_BATCH_OP_SET_RASTER:
+        n = snprintf(buf, cap, "set_raster(state=%u value=%u)",
+                     op->u.raster.state, op->u.raster.value);
+        break;
+    case MGL_BATCH_OP_DRAW:
+        n = snprintf(buf, cap,
+                     "draw(prim=%u start=%u count=%u inst=%u)",
+                     op->u.draw.primitive, op->u.draw.vertex_start,
+                     op->u.draw.vertex_count, op->u.draw.instance_count);
+        break;
+    case MGL_BATCH_OP_DRAW_INDEXED:
+        n = snprintf(buf, cap,
+                     "draw_indexed(prim=%u count=%u type=0x%x off=%u inst=%u)",
+                     op->u.draw_indexed.primitive,
+                     op->u.draw_indexed.index_count,
+                     op->u.draw_indexed.index_type,
+                     op->u.draw_indexed.index_offset,
+                     op->u.draw_indexed.instance_count);
+        break;
+    case MGL_BATCH_OP_DRAW_INDIRECT:
+        n = snprintf(buf, cap, "draw_indirect(prim=%u buf=%p off=%llu)",
+                     op->u.draw_indirect.primitive,
+                     op->u.draw_indirect.indirect_buffer,
+                     (unsigned long long)op->u.draw_indirect.indirect_offset);
+        break;
+    case MGL_BATCH_OP_PAYLOAD_DRAW_ID:
+    case MGL_BATCH_OP_PAYLOAD_GS:
+    case MGL_BATCH_OP_PAYLOAD_TES:
+        n = snprintf(buf, cap, "%s(index=%u payload=0x%llx)",
+                     mglBatchOpKindName(op->kind), op->u.payload.index,
+                     (unsigned long long)op->u.payload.payload);
+        break;
+    default:
+        n = snprintf(buf, cap, "op(kind=%u)", (unsigned)op->kind);
+        break;
+    }
+    return n > 0 ? n : 0;
+}
+
+void mglBatchOpStreamDump(FILE *out, const MGLBatchOpStream *stream,
+                          const char *prefix)
+{
+    if (!out || !stream) {
+        return;
+    }
+    const char *lead = prefix ? prefix : "";
+    for (uint32_t i = 0; i < stream->count; i++) {
+        char line[192];
+        (void)mglBatchOpFormat(line, sizeof(line), &stream->ops[i]);
+        fprintf(out, "%s[%u] %s\n", lead, i, line);
+    }
+}
