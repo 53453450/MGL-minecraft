@@ -233,6 +233,25 @@ void mglRecordBufferCowSnapshot(uint64_t bytes)
 
 #include <mach/mach_time.h>
 
+static FILE *mglPerfOutputStream(void)
+{
+    static FILE *s_out = NULL;
+    static int s_tried = 0;
+    if (!s_tried) {
+        s_tried = 1;
+        const char *path = getenv("MGL_PERF_FILE");
+        if (path && path[0]) {
+            s_out = fopen(path, "a");
+            /* The file sink is block-buffered; the summaries must land
+             * while the process keeps running. */
+            if (s_out) {
+                setvbuf(s_out, NULL, _IOLBF, 0);
+            }
+        }
+    }
+    return s_out ? s_out : stderr;
+}
+
 void mglPrintPerfSummary(double frame_interval_ms)
 {
     if (!mglPerfSummaryEnabled()) return;
@@ -246,7 +265,7 @@ void mglPrintPerfSummary(double frame_interval_ms)
     MGLPerfCounters c = mglSnapshotPerfCounters();
 
     /* One concise line per frame */
-    fprintf(stderr, "MGL PERF: frame=%.1fms | draws: dir=%llu mdi=%llu sm=%llu skip=%llu | "
+    fprintf(mglPerfOutputStream(), "MGL PERF: frame=%.1fms | draws: dir=%llu mdi=%llu sm=%llu skip=%llu | "
           "batches: d=%llu m=%llu sm=%llu | pipe: hit=%llu miss=%llu evict=%llu | "
           "shaders: %llu/%.1fms | enc: vb=%llu(%llu skip) fb=%llu(%llu skip) ps=%llu(%llu skip) | "
           "encoder: new=%llu fboRot=%llu | "
@@ -281,10 +300,10 @@ void mglPrintPerfSummary(double frame_interval_ms)
           c.batches_replayed, c.same_key_oracle_would_skip,
           c.hazard_active_bindings, c.hazard_range_count, c.hazard_overflow_flushes,
           c.pso_dedup_hits, c.pso_dedup_misses);
-    fprintf(stderr, "MGL PERF2: flush: total=%llu bindTex=%llu bindBuf=%llu texW=%llu bufR=%llu war=%llu cap=%llu other=%llu",
+    fprintf(mglPerfOutputStream(), "MGL PERF2: flush: total=%llu bindTex=%llu bindBuf=%llu texW=%llu bufR=%llu war=%llu cap=%llu other=%llu",
           c.flush_total, c.flush_bind_texture, c.flush_bind_buffer, c.flush_tex_write,
           c.flush_buffer_range, c.flush_active_tex_war, c.flush_capacity, c.flush_other);
-    fprintf(stderr, "MGL PERF3: skip=%llu skipFail: keyDiffer=%llu bindInvalid=%llu noEncoder=%llu passMismatch=%llu | "
+    fprintf(mglPerfOutputStream(), "MGL PERF3: skip=%llu skipFail: keyDiffer=%llu bindInvalid=%llu noEncoder=%llu passMismatch=%llu | "
           "deltaNarrow=%llu batchesReplayed=%llu | "
           "deltaDomain: prog=%llu vao=%llu tex=%llu rs=%llu rsUboOnly=%llu | "
           "smPrep=%llu/%llu smNeg=%llu smDemote=%llu | elScan=%llu/%llu/%llu",
@@ -300,13 +319,13 @@ void mglPrintPerfSummary(double frame_interval_ms)
           c.stream_demoted_to_direct,
           c.element_scan_cache_hit, c.element_scan_cache_cover_hit,
           c.element_scan_cache_miss);
-    fprintf(stderr, "MGL PERF4: encReason: fbo=%llu null=%llu clear=%llu draw=%llu vao=%llu rs=%llu cmd=%llu other=%llu | "
+    fprintf(mglPerfOutputStream(), "MGL PERF4: encReason: fbo=%llu null=%llu clear=%llu draw=%llu vao=%llu rs=%llu cmd=%llu other=%llu | "
           "fboRotKind: def=%llu named=%llu",
           c.encoder_reason_fbo, c.encoder_reason_nil, c.encoder_reason_clear,
           c.encoder_reason_draw, c.encoder_reason_vao, c.encoder_reason_rs,
           c.encoder_reason_cmd, c.encoder_reason_other,
           c.encoder_fbo_rot_default, c.encoder_fbo_rot_named);
-    fprintf(stderr, "MGL PERF5: metal alive(+created/-released): buf=+%llu/-%llu tex=+%llu/-%llu smp=+%llu/-%llu "
+    fprintf(mglPerfOutputStream(), "MGL PERF5: metal alive(+created/-released): buf=+%llu/-%llu tex=+%llu/-%llu smp=+%llu/-%llu "
           "lib=+%llu/-%llu fn=+%llu/-%llu pso=+%llu/-%llu other=+%llu/-%llu | "
           "loadAct: Load=%llu Clear=%llu DontCare=%llu invFbo=%llu | "
           "clrEnc: reuse=%llu fall=%llu fullDisc=%llu",
@@ -320,7 +339,7 @@ void mglPrintPerfSummary(double frame_interval_ms)
           c.load_action_load, c.load_action_clear, c.load_action_dontcare,
           c.invalidate_framebuffer, c.clear_encoder_reuse,
           c.clear_encoder_fallback, c.clear_full_coverage_discard);
-    fprintf(stderr, "MGL PERF6: fallback: sampled=%llu rt=%llu bindBuf=%llu mdi=%llu sampler=%llu | "
+    fprintf(mglPerfOutputStream(), "MGL PERF6: fallback: sampled=%llu rt=%llu bindBuf=%llu mdi=%llu sampler=%llu | "
           "batch: simple=%llu legacy=%llu allSimpleFlush=%llu | "
           "ops: recorded=%llu bad=%llu | "
           "shadow: batches=%llu pathBad=%llu fail=%llu",

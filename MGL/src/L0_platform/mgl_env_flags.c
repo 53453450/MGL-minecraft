@@ -173,6 +173,14 @@ static const MGLEnvFlagDesc s_flags[MGL_ENV_FLAG_COUNT] = {
         "MGL_CULL_DBG",
         "log fully-culled draws and take the immediate dispatch path",
         0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_DIAGNOSTIC, 0},
+    [MGL_ENV_SHADOW_PLAN] = {
+        "MGL_SHADOW_PLAN",
+        "shadow-run the planner and executor on every flush",
+        0, MGL_ENV_PARSE_TRUTHY, MGL_ENV_KIND_DIAGNOSTIC, 0},
+    [MGL_ENV_PERF_FILE] = {
+        "MGL_PERF_FILE",
+        "append the MGL PERF summary to this file instead of stderr",
+        0, MGL_ENV_PARSE_VALUE, MGL_ENV_KIND_DIAGNOSTIC, 0},
 };
 
 _Static_assert(sizeof(s_flags) / sizeof(s_flags[0]) == MGL_ENV_FLAG_COUNT,

@@ -69,6 +69,8 @@ static const char *const k_expected_names[] = {
     "MGL_AIR_VERIFY_FAIL",
     "MGL_BIND_NO_FLUSH",
     "MGL_CULL_DBG",
+    "MGL_SHADOW_PLAN",
+    "MGL_PERF_FILE",
 };
 
 static void test_table(void)

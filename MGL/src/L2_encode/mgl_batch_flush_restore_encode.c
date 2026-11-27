@@ -275,6 +275,9 @@ static void mglBatchShadowPlan(void *renderer, GLMContext glm_ctx,
                                MGLCommandBuffer *cb, int skip_enabled)
 {
     static MGLBatchPlanStep s_steps[MGL_MAX_BATCHES];
+    if (!mglEnvFlagIsEnabled(MGL_ENV_SHADOW_PLAN)) {
+        return;
+    }
     if (!renderer || !glm_ctx || !cb || !cb->batches || cb->batch_count == 0u ||
         cb->batch_count > (uint32_t)MGL_MAX_BATCHES) {
         return;

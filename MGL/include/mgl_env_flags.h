@@ -63,6 +63,10 @@ typedef enum {
     MGL_ENV_AIR_VERIFY_FAIL,
     MGL_ENV_BIND_NO_FLUSH,
     MGL_ENV_CULL_DBG,
+    /* Shadow planner/executor over every flush (dry run, counters only). */
+    MGL_ENV_SHADOW_PLAN,
+    /* File the PERF summary is appended to (value: path). */
+    MGL_ENV_PERF_FILE,
     MGL_ENV_FLAG_COUNT
 } MGLEnvFlagId;
 
