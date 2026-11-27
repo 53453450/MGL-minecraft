@@ -47,6 +47,11 @@ typedef enum MGLBatchOpKind {
     MGL_BATCH_OP_PAYLOAD_DRAW_ID,
     MGL_BATCH_OP_PAYLOAD_GS,
     MGL_BATCH_OP_PAYLOAD_TES,
+    /* GL uniform-buffer binding point (slot = GL binding index, object =
+     * GL Buffer*).  Appended last so existing kind values stay stable; a
+     * single kind covers both shader stages — the consumer splits them via
+     * the program's resource reflection. */
+    MGL_BATCH_OP_SET_UNIFORM_BUFFER,
     MGL_BATCH_OP_COUNT
 } MGLBatchOpKind;
 

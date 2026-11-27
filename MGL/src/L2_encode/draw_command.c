@@ -896,10 +896,7 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch)
      * `object` the GL Buffer* — mapping both to a Metal buffer index is the
      * consumer's job (the pipeline's vertex descriptor decides, the same
      * resolution the flush-side VBIND pass does).  stride/divisor are
-     * vertex-descriptor state baked into the PSO, not bind-op payload.
-     * Uniform buffers are not recorded yet: a GL UBO binding point feeds
-     * both shader stages and the stage split needs the program's resource
-     * reflection, so it waits for the consumer design. */
+     * vertex-descriptor state baked into the PSO, not bind-op payload. */
     const VertexArray *vao = ctx->active_state->vao;
     if (vao) {
         for (uint32_t i = 0; i < MGL_MAX_VERTEX_ATTRIB_BINDINGS; i++) {
@@ -909,6 +906,30 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch)
                                            MGL_BATCH_OP_SET_VERTEX_BUFFER,
                                            (uint16_t)i, vb->buffer,
                                            (uint64_t)vb->offset);
+            }
+        }
+    }
+
+    /* Uniform buffer binding points: slot is the GL binding index and one
+     * op kind covers both shader stages — which stage(s) a binding feeds
+     * is the consumer's job via the program's resource reflection.  The
+     * active_mask bitmap keeps this to the slots that are actually bound. */
+    const BufferBase *ubo = &ctx->active_state->buffer_base[_UNIFORM_BUFFER];
+    for (uint32_t w = 0; w < MGL_BUFFER_BASE_ACTIVE_WORDS; w++) {
+        uint64_t mask = ubo->active_mask[w];
+        while (mask) {
+            const uint32_t bit = (uint32_t)__builtin_ctzll(mask);
+            const uint32_t i = w * 64u + bit;
+            mask &= mask - 1u;
+            if (i >= MAX_BINDABLE_BUFFERS) {
+                continue;
+            }
+            const BufferBaseTarget *t = &ubo->buffers[i];
+            if (t->buf) {
+                (void)mglBatchOpRecordBind(&batch->ops,
+                                           MGL_BATCH_OP_SET_UNIFORM_BUFFER,
+                                           (uint16_t)i, t->buf,
+                                           (uint64_t)t->offset);
             }
         }
     }

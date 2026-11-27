@@ -124,7 +124,8 @@ int mglBatchOpRecordBind(MGLBatchOpStream *stream, uint16_t kind, uint16_t slot,
         kind != MGL_BATCH_OP_SET_FRAGMENT_BUFFER &&
         kind != MGL_BATCH_OP_SET_INDEX_BUFFER &&
         kind != MGL_BATCH_OP_SET_TEXTURE &&
-        kind != MGL_BATCH_OP_SET_SAMPLER) {
+        kind != MGL_BATCH_OP_SET_SAMPLER &&
+        kind != MGL_BATCH_OP_SET_UNIFORM_BUFFER) {
         return 0;
     }
     if (!mglBatchOpPushZeroed(stream, kind, slot)) {
@@ -267,6 +268,7 @@ const char *mglBatchOpKindName(uint16_t kind)
     case MGL_BATCH_OP_SET_INDEX_BUFFER: return "set_index_buffer";
     case MGL_BATCH_OP_SET_TEXTURE: return "set_texture";
     case MGL_BATCH_OP_SET_SAMPLER: return "set_sampler";
+    case MGL_BATCH_OP_SET_UNIFORM_BUFFER: return "set_uniform_buffer";
     case MGL_BATCH_OP_SET_VIEWPORT: return "set_viewport";
     case MGL_BATCH_OP_SET_SCISSOR: return "set_scissor";
     case MGL_BATCH_OP_SET_RASTER: return "set_raster";
@@ -295,6 +297,7 @@ int mglBatchOpFormat(char *buf, size_t cap, const MGLBatchOp *op)
     case MGL_BATCH_OP_SET_INDEX_BUFFER:
     case MGL_BATCH_OP_SET_TEXTURE:
     case MGL_BATCH_OP_SET_SAMPLER:
+    case MGL_BATCH_OP_SET_UNIFORM_BUFFER:
         n = snprintf(buf, cap, "%s(slot=%u obj=%p off=%llu)",
                      mglBatchOpKindName(op->kind) ? mglBatchOpKindName(op->kind)
                                                   : "bind",
