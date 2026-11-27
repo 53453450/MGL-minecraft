@@ -20,6 +20,9 @@
 #include "mgl_vertex_attrib_query.h"
 #include "mgl_renderer_state_areas.h"  /* MGLPipelineCachePort */
 #include "mgl_pipeline_cache_state.h"
+#include "mgl_draw_buffer.h"           /* mglDefaultDrawBufferIndexForGL */
+#include "mgl_ports_present.h"         /* mglRendererLayerMetrics */
+#include "mgl_renderer_core_state.h"   /* _MAX_DRAW_BUFFERS */
 
 void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan)
 {
@@ -123,7 +126,8 @@ static int mglBatchTextureSize(void *tex, uint32_t *width, uint32_t *height)
     return 1;
 }
 
-int mglBatchOpsPassSize(GLMContext ctx, const MGLDrawBatch *batch,
+int mglBatchOpsPassSize(void *renderer, GLMContext ctx,
+                        const MGLDrawBatch *batch,
                         uint32_t *width, uint32_t *height)
 {
     if (!ctx || !batch || !width || !height) {
@@ -131,10 +135,26 @@ int mglBatchOpsPassSize(GLMContext ctx, const MGLDrawBatch *batch,
     }
     Framebuffer *fbo = mglBatchKeyFramebuffer(ctx, &batch->key);
     if (!fbo) {
-        /* Default framebuffer or an unresolvable name: the pass size is
-         * not derivable from the key alone — the caller must treat the
-         * batch as "not provably empty" rather than guess. */
-        return 0;
+        if (!renderer || batch->key.fbo_name != 0) {
+            /* Unresolvable named FBO: pass size not derivable. */
+            return 0;
+        }
+        /* Default framebuffer: the pass extent is the layer drawable,
+         * unless the selected draw buffer targets an offscreen default
+         * attachment whose size is not derivable here — never guess. */
+        const GLuint idx =
+            mglDefaultDrawBufferIndexForGL((GLenum)batch->path_draw_buffer);
+        if (mglRenderDefaultDrawBufferIsOffscreen(idx, _MAX_DRAW_BUFFERS)) {
+            return 0;
+        }
+        MGLRendererLayerMetricsValue metrics;
+        if (mglRendererLayerMetrics(renderer, &metrics) != 0 ||
+            metrics.drawable_width <= 0.0 || metrics.drawable_height <= 0.0) {
+            return 0;
+        }
+        *width = (uint32_t)metrics.drawable_width;
+        *height = (uint32_t)metrics.drawable_height;
+        return 1;
     }
     /* GL requires every attachment of an FBO to share the render-target
      * dimensions, so the first attachment with a texture gives the pass
@@ -162,13 +182,14 @@ int mglBatchOpsPassSize(GLMContext ctx, const MGLDrawBatch *batch,
     return 0;
 }
 
-int mglBatchOpsRasterizationEmpty(GLMContext ctx, const MGLDrawBatch *batch)
+int mglBatchOpsRasterizationEmpty(void *renderer, GLMContext ctx,
+                                  const MGLDrawBatch *batch)
 {
     if (!ctx || !batch) {
         return 0;
     }
     uint32_t pass_w = 0, pass_h = 0;
-    if (!mglBatchOpsPassSize(ctx, batch, &pass_w, &pass_h)) {
+    if (!mglBatchOpsPassSize(renderer, ctx, batch, &pass_w, &pass_h)) {
         /* Unknown pass size means "not provably empty" — never skip on
          * a guess. */
         return 0;

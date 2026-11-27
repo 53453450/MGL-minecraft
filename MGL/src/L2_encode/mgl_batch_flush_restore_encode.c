@@ -267,7 +267,7 @@ static int mglBatchFlushWsFreeBatchEligible(void *renderer,
      * without a derivable pass size we cannot compute it. */
     if (!batch->key.scissor_enabled) {
         uint32_t w = 0, h = 0;
-        if (!mglBatchOpsPassSize(glm_ctx, batch, &w, &h)) {
+        if (!mglBatchOpsPassSize(renderer, glm_ctx, batch, &w, &h)) {
             return 0;
         }
     }
@@ -347,7 +347,7 @@ static void mglBatchFlushRunBatchesWsFree(void *renderer,
         encOwner =
             mglRendererCommandStateFor(renderer)->currentRenderEncoderOwner;
         enc.render_encoder_owner = encOwner;
-        if (mglBatchOpsRasterizationEmpty(glm_ctx, batch)) {
+        if (mglBatchOpsRasterizationEmpty(renderer, glm_ctx, batch)) {
             mglBatchTraceSkipCommands(renderer, batch, glm_ctx, pass->hit, b,
                                       "SKIP_EMPTY_RASTER",
                                       "empty_rasterization", &skipped);
@@ -379,7 +379,7 @@ static void mglBatchFlushRunBatchesWsFree(void *renderer,
         }
         if (!batch->key.scissor_enabled) {
             uint32_t w = 0, h = 0;
-            if (mglBatchOpsPassSize(glm_ctx, batch, &w, &h)) {
+            if (mglBatchOpsPassSize(renderer, glm_ctx, batch, &w, &h)) {
                 mglRenderBindingSetScissorForOwner(
                     bindingOwner, encOwner, 0, 0,
                     (uint64_t)w, (uint64_t)h);

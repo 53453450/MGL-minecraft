@@ -84,11 +84,14 @@ Framebuffer *mglBatchKeyFramebuffer(GLMContext ctx, const MGLStateKey *key);
 
 /* Render-pass size for the batch key's FBO, derived from the shared
  * Framebuffer object's attachments (GL requires uniform attachment
- * dimensions).  Returns 0 when the size is not derivable — default
- * framebuffer, unresolvable name, or an attachment-less FBO without
- * default dimensions; callers must treat that as "unknown", never as
- * zero-size. */
-int mglBatchOpsPassSize(GLMContext ctx, const MGLDrawBatch *batch,
+ * dimensions); for the default framebuffer (fbo_name == 0) the layer
+ * drawable size is used unless the selected draw buffer is an offscreen
+ * default attachment.  Returns 0 when the size is not derivable —
+ * unresolvable name, offscreen default draw buffer, or an
+ * attachment-less FBO without default dimensions; callers must treat
+ * that as "unknown", never as zero-size. */
+int mglBatchOpsPassSize(void *renderer, GLMContext ctx,
+                        const MGLDrawBatch *batch,
                         uint32_t *width, uint32_t *height);
 
 /* Workspace-free empty-rasterization check: viewport + scissor come
@@ -96,7 +99,8 @@ int mglBatchOpsPassSize(GLMContext ctx, const MGLDrawBatch *batch,
  * test is the shared pure mglRenderRasterizationIsEmpty.  Returns 1
  * only when the batch provably rasterizes zero pixels; unknown pass
  * size returns 0 (never skip on a guess). */
-int mglBatchOpsRasterizationEmpty(GLMContext ctx, const MGLDrawBatch *batch);
+int mglBatchOpsRasterizationEmpty(void *renderer, GLMContext ctx,
+                                  const MGLDrawBatch *batch);
 
 /* Workspace-free pass-match: resolves the batch key's FBO through the
  * shared object table and compares the live render pass against it using
