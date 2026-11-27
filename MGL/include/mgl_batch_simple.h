@@ -44,6 +44,14 @@ typedef struct MGLBatchSimpleInputs {
  * NULL is never simple.  Unknown path values are never simple. */
 int mglBatchIsSimple(const MGLBatchSimpleInputs *in);
 
+/* Workspace-free fully-culled check for the op-stream path: the same
+ * inputs the legacy check phase feeds mglDrawModeIsFullyCulled — GL
+ * cull-face enable, the GL cull-face mode enum, and the first draw
+ * command's GL mode.  Pure; the caller supplies the batch's recorded
+ * path_cull_face / path_cull_face_mode / commands[0].mode. */
+int mglBatchSimpleFullyCulled(int cull_face_enabled,
+                              uint32_t cull_face_mode, uint64_t gl_mode);
+
 #ifdef __cplusplus
 }
 #endif

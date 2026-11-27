@@ -1181,6 +1181,9 @@ static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
         ctx->active_state->caps.primitive_restart_fixed_index ? 1u : 0u;
     batch->draw_primitive_restart_index =
         ctx->active_state->var.primitive_restart_index;
+    batch->path_cull_face = ctx->active_state->caps.cull_face ? 1u : 0u;
+    batch->path_cull_face_mode =
+        (uint32_t)ctx->active_state->var.cull_face_mode;
 }
 
 void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)

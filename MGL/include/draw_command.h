@@ -288,6 +288,12 @@ typedef struct {
     uint8_t         path_polygon_mode_point;
     uint8_t         path_polygon_mode_line;
     uint8_t         path_primitive_restart;
+    /* GL cull state for the workspace-free fully-culled check
+     * (mglRenderDrawModeFullyCulled needs the GL enum, not the resolved
+     * MTLCullMode the raster op carries). */
+    uint8_t         path_cull_face;
+    uint8_t         path_cull_face_pad[3];
+    uint32_t        path_cull_face_mode;
     /* Raw draw-expansion inputs captured at the same point: enough to build
      * an MGLDrawEncodeState per draw op without a GLMState (polygon_mode +
      * the primitive-restart triple).  The path_* booleans above are the

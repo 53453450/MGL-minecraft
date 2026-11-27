@@ -8,6 +8,8 @@
 #include "mgl_batch_simple.h"
 
 #include "mgl_batch_path.h" /* MGL_BATCH_SELECT_DIRECT */
+#include "mgl_draw_mode.h"  /* mglRenderDrawModeProducesPolygons */
+#include "mgl_pso_format_class.h" /* mglRenderDrawModeFullyCulled */
 
 int mglBatchIsSimple(const MGLBatchSimpleInputs *in)
 {
@@ -26,4 +28,12 @@ int mglBatchIsSimple(const MGLBatchSimpleInputs *in)
         return 0;
     }
     return 1;
+}
+
+int mglBatchSimpleFullyCulled(int cull_face_enabled,
+                              uint32_t cull_face_mode, uint64_t gl_mode)
+{
+    return mglRenderDrawModeFullyCulled(
+               cull_face_enabled, cull_face_mode,
+               mglRenderDrawModeProducesPolygons(gl_mode) ? 1 : 0) != 0;
 }
