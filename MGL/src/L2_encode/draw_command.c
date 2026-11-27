@@ -846,6 +846,25 @@ static void mglRecordBatchOps(GLMContext ctx, MGLDrawBatch *batch,
     const GLint *vp = ctx->active_state->viewport;
     (void)mglBatchOpRecordRect(&batch->ops, MGL_BATCH_OP_SET_VIEWPORT,
                                vp[0], vp[1], vp[2], vp[3]);
+
+    /* Sampled textures the program can see: walk the same active-mask the
+     * flush uses.  `slot` is the GL texture unit here; mapping to the Metal
+     * stage/slot is the consumer's job (the flush path resolves it through
+     * the program's sampler resources). */
+    for (uint32_t w = 0; w < 4u; w++) {
+        unsigned mask = ctx->active_state->active_texture_mask[w];
+        while (mask) {
+            const uint32_t bit = (uint32_t)__builtin_ctz(mask);
+            const uint32_t unit = w * 32u + bit;
+            Texture *tex = ctx->active_state->active_textures[unit];
+            if (tex) {
+                (void)mglBatchOpRecordBind(&batch->ops,
+                                           MGL_BATCH_OP_SET_TEXTURE,
+                                           (uint16_t)unit, tex, 0);
+            }
+            mask &= mask - 1u;
+        }
+    }
     if (cmd_uses_elements) {
         (void)mglBatchOpRecordDrawIndexed(&batch->ops, cmd->mode, cmd->count,
                                           cmd->indexType, cmd->indexBufferOffset,
