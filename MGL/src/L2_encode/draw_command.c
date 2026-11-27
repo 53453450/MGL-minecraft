@@ -1184,6 +1184,14 @@ static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
     batch->path_cull_face = ctx->active_state->caps.cull_face ? 1u : 0u;
     batch->path_cull_face_mode =
         (uint32_t)ctx->active_state->var.cull_face_mode;
+    /* Draw-buffer selection is per-FBO state; capture the values the
+     * bound FBO (or the default framebuffer's saved set) resolved to at
+     * record time for the workspace-free pass-match. */
+    batch->path_draw_buffer = ctx->active_state->draw_buffer;
+    batch->path_draw_buffer_count = ctx->active_state->draw_buffer_count;
+    for (int i = 0; i < MAX_COLOR_ATTACHMENTS; i++) {
+        batch->path_draw_buffers[i] = ctx->active_state->draw_buffers[i];
+    }
 }
 
 void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)

@@ -37,6 +37,7 @@
 #include <string.h>
 
 #include "mgl_backend_handles.h"
+#include "glm_limits.h"           /* MAX_COLOR_ATTACHMENTS */
 #include "mgl_batch_arena.h"
 #include "mgl_batch_op_record.h"
 
@@ -294,6 +295,14 @@ typedef struct {
     uint8_t         path_cull_face;
     uint8_t         path_cull_face_pad[3];
     uint32_t        path_cull_face_mode;
+    /* Draw-buffer selection captured at record time.  glDrawBuffer(s)
+     * state is per-FBO (stored on the FBO object for named FBOs, in
+     * default_draw_buffer* for the default framebuffer); the
+     * workspace-free pass-match needs the batch's own values rather than
+     * whatever is live at consume time. */
+    uint32_t        path_draw_buffer;
+    int32_t         path_draw_buffer_count;
+    uint32_t        path_draw_buffers[MAX_COLOR_ATTACHMENTS];
     /* Raw draw-expansion inputs captured at the same point: enough to build
      * an MGLDrawEncodeState per draw op without a GLMState (polygon_mode +
      * the primitive-restart triple).  The path_* booleans above are the
