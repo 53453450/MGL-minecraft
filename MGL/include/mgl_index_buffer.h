@@ -134,28 +134,46 @@ static inline bool mglScanIndexRangeIgnoringRestart(const uint8_t *indexBytes,
  * context's caps (primitive_restart / primitive_restart_fixed_index).
  * Returns false (and leaves *outRestartIndex untouched) if restart is not
  * enabled. */
-static inline bool mglPrimitiveRestartIndexForType(GLMContext ctx,
-                                                   GLenum indexType,
-                                                   uint32_t *outRestartIndex)
+/* State-value variant of mglPrimitiveRestartIndexForType: identical logic
+ * driven by explicit state values so callers without a live GLMContext
+ * (deferred-draw op replay) can resolve the restart index. */
+static inline bool mglPrimitiveRestartIndexForStateValues(
+        int primitiveRestart, int primitiveRestartFixedIndex,
+        uint32_t primitiveRestartIndexValue,
+        GLenum indexType, uint32_t *outRestartIndex)
 {
-    if (!ctx || (!ctx->active_state->caps.primitive_restart && !ctx->active_state->caps.primitive_restart_fixed_index)) {
+    if (!primitiveRestart && !primitiveRestartFixedIndex) {
         return false;
     }
 
     uint32_t restartIndex = 0u;
-    if (ctx->active_state->caps.primitive_restart_fixed_index) {
+    if (primitiveRestartFixedIndex) {
         if (mglRenderPrimitiveRestartFixedIndex((uint64_t)indexType,
                                                    &restartIndex) != 1) {
             return false;
         }
     } else {
-        restartIndex = ctx->active_state->var.primitive_restart_index;
+        restartIndex = primitiveRestartIndexValue;
     }
 
     if (outRestartIndex) {
         *outRestartIndex = restartIndex;
     }
     return true;
+}
+
+static inline bool mglPrimitiveRestartIndexForType(GLMContext ctx,
+                                                   GLenum indexType,
+                                                   uint32_t *outRestartIndex)
+{
+    if (!ctx) {
+        return false;
+    }
+    return mglPrimitiveRestartIndexForStateValues(
+        ctx->active_state->caps.primitive_restart ? 1 : 0,
+        ctx->active_state->caps.primitive_restart_fixed_index ? 1 : 0,
+        ctx->active_state->var.primitive_restart_index,
+        indexType, outRestartIndex);
 }
 
 /* Computes the total triangle index count for `sourceIndexCount` vertices

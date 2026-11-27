@@ -109,11 +109,13 @@ static inline bool mglDrawModeProducesPolygons(GLenum mode)
     return mglRenderDrawModeProducesPolygons((uint64_t)mode) != 0;
 }
 
-/* Returns true if the context's polygon_mode is GL_POINT and `mode` produces
- * polygons — the draw path must expand the draw into indexed points. */
-static inline bool mglPolygonModePointForDrawMode(GLMContext ctx, GLenum mode)
+/* State-value variants of the polygon-mode predicates: identical logic
+ * driven by an explicit polygon_mode instead of a live GLMContext, so the
+ * deferred-draw op replay path can decide expansion without a state
+ * workspace. */
+static inline bool mglPolygonModePointForMode(GLenum polygonMode, GLenum mode)
 {
-    if (!ctx || ctx->active_state->var.polygon_mode != GL_POINT) {
+    if (polygonMode != GL_POINT) {
         return false;
     }
 
@@ -128,13 +130,25 @@ static inline bool mglPolygonModePointForDrawMode(GLMContext ctx, GLenum mode)
     }
 }
 
+static inline bool mglPolygonModeLineForMode(GLenum polygonMode, GLenum mode)
+{
+    return polygonMode == GL_LINE && mglDrawModeProducesPolygons(mode);
+}
+
+/* Returns true if the context's polygon_mode is GL_POINT and `mode` produces
+ * polygons — the draw path must expand the draw into indexed points. */
+static inline bool mglPolygonModePointForDrawMode(GLMContext ctx, GLenum mode)
+{
+    return ctx &&
+           mglPolygonModePointForMode(ctx->active_state->var.polygon_mode, mode);
+}
+
 /* Returns true if the context's polygon_mode is GL_LINE and `mode` produces
  * polygons — the draw path must expand the draw into indexed lines. */
 static inline bool mglPolygonModeLineForDrawMode(GLMContext ctx, GLenum mode)
 {
     return ctx &&
-           ctx->active_state->var.polygon_mode == GL_LINE &&
-           mglDrawModeProducesPolygons(mode);
+           mglPolygonModeLineForMode(ctx->active_state->var.polygon_mode, mode);
 }
 
 #ifdef __cplusplus

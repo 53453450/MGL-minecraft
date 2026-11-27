@@ -32,6 +32,7 @@
 #include "glcorearb.h"
 
 #include <stdbool.h>
+#include <string.h>
 
 #include "glm_context.h"
 #include "mgl_index_buffer.h"
@@ -82,6 +83,32 @@ typedef enum MGLPrimitiveRestartEncodeResult {
     MGLPrimitiveRestartEncodeHandled = 1,
     MGLPrimitiveRestartEncodeFailed = 2,
 } MGLPrimitiveRestartEncodeResult;
+
+/* The complete set of GLMState fields the draw-encode expansion tree reads:
+ * polygon_mode (point/line emulation) and the primitive-restart triple.
+ * Op-stream replay supplies these from recorded batch inputs instead of a
+ * replay workspace; mglDrawEncodeStateFromCtx extracts them for the legacy
+ * ctx-driven entry points. */
+typedef struct MGLDrawEncodeState {
+    GLenum polygon_mode;
+    int primitive_restart;
+    int primitive_restart_fixed;
+    uint32_t primitive_restart_index;
+} MGLDrawEncodeState;
+
+static inline MGLDrawEncodeState mglDrawEncodeStateFromCtx(GLMContext ctx)
+{
+    MGLDrawEncodeState st;
+    memset(&st, 0, sizeof(st));
+    if (ctx && ctx->active_state) {
+        st.polygon_mode = ctx->active_state->var.polygon_mode;
+        st.primitive_restart = ctx->active_state->caps.primitive_restart ? 1 : 0;
+        st.primitive_restart_fixed =
+            ctx->active_state->caps.primitive_restart_fixed_index ? 1 : 0;
+        st.primitive_restart_index = ctx->active_state->var.primitive_restart_index;
+    }
+    return st;
+}
 
 /* Owner-aware primitive emulation. C++ resolves the active encoder from
  * renderEncoderOwner; no borrowed render encoder crosses this API. */
@@ -139,6 +166,20 @@ mglEncodePrimitiveRestartedElementDrawForRenderEncoderOwner(
     size_t instanceCount, int64_t baseVertex,
     size_t baseInstance, const char *label);
 
+/* State-value variants: identical behaviour driven by an explicit
+ * MGLDrawEncodeState instead of a live GLMContext. The ctx-based entries
+ * above forward through mglDrawEncodeStateFromCtx. */
+MGLPrimitiveRestartEncodeResult
+mglEncodePrimitiveRestartedElementDrawForRenderEncoderOwnerWithState(
+    void *renderEncoderOwner,
+    MGLDrawMetalHandle device, const MGLDrawEncodeState *st,
+    Buffer *glElementBuffer,
+    MGLDrawMetalHandle metalElementBuffer, GLenum mode,
+    uint32_t primitiveType, GLenum glIndexType,
+    uint32_t metalIndexType, size_t indexOffset, GLsizei count,
+    size_t instanceCount, int64_t baseVertex,
+    size_t baseInstance, const char *label);
+
 /* Prepared array/element draw: polygon-mode / fan / loop / quads / restart /
  * Metal primitives. Cull-distance expansion stays in the ObjC caller. */
 bool mglEncodeDrawArraysForRenderEncoderOwner(
@@ -167,10 +208,56 @@ bool mglEncodeDrawElementsForRenderEncoderOwner(
     size_t baseInstance,
     const char *label);
 
+bool mglEncodeDrawArraysForRenderEncoderOwnerWithState(
+    void *renderEncoderOwner,
+    const MGLDrawEncodeState *st,
+    MGLDrawMetalHandle device,
+    GLenum mode,
+    GLint first,
+    GLsizei count,
+    size_t instanceCount,
+    size_t baseInstance,
+    const char *label);
+
+bool mglEncodeDrawElementsForRenderEncoderOwnerWithState(
+    void *renderEncoderOwner,
+    const MGLDrawEncodeState *st,
+    MGLDrawMetalHandle device,
+    Buffer *glElementBuffer,
+    MGLDrawMetalHandle metalElementBuffer,
+    GLenum mode,
+    GLenum glIndexType,
+    size_t indexOffset,
+    GLsizei count,
+    size_t instanceCount,
+    int64_t baseVertex,
+    size_t baseInstance,
+    const char *label);
+
 bool mglEncodeDrawArraysIndirectForRenderEncoderOwner(
     void *renderEncoderOwner,
     GLMContext ctx,
     GLenum mode,
+    MGLDrawMetalHandle indirectBuffer,
+    size_t indirectOffset,
+    const char *label);
+
+bool mglEncodeDrawArraysIndirectForRenderEncoderOwnerWithState(
+    void *renderEncoderOwner,
+    const MGLDrawEncodeState *st,
+    GLenum mode,
+    MGLDrawMetalHandle indirectBuffer,
+    size_t indirectOffset,
+    const char *label);
+
+bool mglEncodeDrawElementsIndirectForRenderEncoderOwnerWithState(
+    void *renderEncoderOwner,
+    const MGLDrawEncodeState *st,
+    MGLDrawMetalHandle device,
+    Buffer *glElementBuffer,
+    MGLDrawMetalHandle metalElementBuffer,
+    GLenum mode,
+    GLenum glIndexType,
     MGLDrawMetalHandle indirectBuffer,
     size_t indirectOffset,
     const char *label);

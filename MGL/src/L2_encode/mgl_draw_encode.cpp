@@ -716,7 +716,7 @@ static bool mglEncodeRestartSegmentTarget(void *renderEncoderOwner,
 
 static MGLPrimitiveRestartEncodeResult mglEncodePrimitiveRestartedElementDrawTarget(void *renderEncoderOwner,
                                                                               MGLDrawMetalHandle device,
-                                                                              GLMContext ctx,
+                                                                              const MGLDrawEncodeState *st,
                                                                               Buffer *glElementBuffer,
                                                                               MGLDrawMetalHandle metalElementBuffer,
                                                                               GLenum mode,
@@ -731,7 +731,11 @@ static MGLPrimitiveRestartEncodeResult mglEncodePrimitiveRestartedElementDrawTar
                                                                               const char *label)
 {
     uint32_t restartIndex = 0u;
-    if (!mglPrimitiveRestartIndexForType(ctx, glIndexType, &restartIndex)) {
+    if (!mglPrimitiveRestartIndexForStateValues(
+            st ? st->primitive_restart : 0,
+            st ? st->primitive_restart_fixed : 0,
+            st ? st->primitive_restart_index : 0u,
+            glIndexType, &restartIndex)) {
         return MGLPrimitiveRestartEncodeNotNeeded;
     }
     if (count <= 0) {
@@ -860,7 +864,7 @@ static MGLPrimitiveRestartEncodeResult mglEncodePrimitiveRestartedElementDrawTar
                                          instanceCount,
                                          baseVertex,
                                          baseInstance,
-                                         mglPolygonModeLineForDrawMode(ctx, mode),
+                                         mglPolygonModeLineForMode(st ? st->polygon_mode : 0, mode),
                                          restartIndex, label)) {
                 encodedAllSegments = false;
                 break;
@@ -880,7 +884,7 @@ static MGLPrimitiveRestartEncodeResult mglEncodePrimitiveRestartedElementDrawTar
                                                  glIndexType, preparedIndexType, indexOffset,
                                                  segmentStart, segmentCount, instanceCount,
                                                  baseVertex, baseInstance,
-                                                 mglPolygonModeLineForDrawMode(ctx, mode),
+                                                 mglPolygonModeLineForMode(st ? st->polygon_mode : 0, mode),
                                                  restartIndex, label)) {
                         encodedAllSegments = false;
                         break;
@@ -898,7 +902,7 @@ static MGLPrimitiveRestartEncodeResult mglEncodePrimitiveRestartedElementDrawTar
                                                  glIndexType, preparedIndexType, indexOffset,
                                                  segmentStart, segmentCount, instanceCount,
                                                  baseVertex, baseInstance,
-                                                 mglPolygonModeLineForDrawMode(ctx, mode),
+                                                 mglPolygonModeLineForMode(st ? st->polygon_mode : 0, mode),
                                                  restartIndex, label)) {
                         encodedAllSegments = false;
                         break;
@@ -916,7 +920,7 @@ static MGLPrimitiveRestartEncodeResult mglEncodePrimitiveRestartedElementDrawTar
                                                  glIndexType, preparedIndexType, indexOffset,
                                                  segmentStart, segmentCount, instanceCount,
                                                  baseVertex, baseInstance,
-                                                 mglPolygonModeLineForDrawMode(ctx, mode),
+                                                 mglPolygonModeLineForMode(st ? st->polygon_mode : 0, mode),
                                                  restartIndex, label)) {
                         encodedAllSegments = false;
                         break;
@@ -943,7 +947,7 @@ static MGLPrimitiveRestartEncodeResult mglEncodePrimitiveRestartedElementDrawTar
                                                      instanceCount,
                                                      baseVertex,
                                                      baseInstance,
-                                                     mglPolygonModeLineForDrawMode(ctx, mode),
+                                                     mglPolygonModeLineForMode(st ? st->polygon_mode : 0, mode),
                                                      restartIndex, label);
     }
 
@@ -1025,9 +1029,9 @@ bool mglEncodeArrayPolygonPointForRenderEncoderOwner(
         instanceCount, baseInstance, label);
 }
 
-bool mglEncodeDrawArraysForRenderEncoderOwner(
+bool mglEncodeDrawArraysForRenderEncoderOwnerWithState(
     void *renderEncoderOwner,
-    GLMContext ctx,
+    const MGLDrawEncodeState *st,
     MGLDrawMetalHandle device,
     GLenum mode,
     GLint first,
@@ -1039,7 +1043,7 @@ bool mglEncodeDrawArraysForRenderEncoderOwner(
     if (!renderEncoderOwner) {
         return false;
     }
-    if (mglPolygonModePointForDrawMode(ctx, mode)) {
+    if (mglPolygonModePointForMode(st ? st->polygon_mode : 0, mode)) {
         return mglEncodeArrayPolygonPointForRenderEncoderOwner(
             renderEncoderOwner, device, mode, first, count,
             instanceCount, baseInstance, label);
@@ -1051,14 +1055,14 @@ bool mglEncodeDrawArraysForRenderEncoderOwner(
     }
     if (mglRenderEmulateLineLoop((uint32_t)mode)) {
         return mglEncodeArrayLineLoopForRenderEncoderOwner(
-            renderEncoderOwner, ctx, device, count, first,
+            renderEncoderOwner, NULL, device, count, first,
             instanceCount, baseInstance, label);
     }
     if (mglRenderEmulateQuads((uint32_t)mode, 0)) {
         return mglEncodeArrayQuadsForRenderEncoderOwner(
             renderEncoderOwner, device, count, first,
             instanceCount, baseInstance,
-            mglPolygonModeLineForDrawMode(ctx, mode), label);
+            mglPolygonModeLineForMode(st ? st->polygon_mode : 0, mode), label);
     }
     if (mglRenderEmulateAdjacency((uint32_t)mode)) {
         return mglEncodeArrayAdjacencyTarget(
@@ -1080,9 +1084,26 @@ bool mglEncodeDrawArraysForRenderEncoderOwner(
     return true;
 }
 
-bool mglEncodeDrawElementsForRenderEncoderOwner(
+bool mglEncodeDrawArraysForRenderEncoderOwner(
     void *renderEncoderOwner,
     GLMContext ctx,
+    MGLDrawMetalHandle device,
+    GLenum mode,
+    GLint first,
+    GLsizei count,
+    size_t instanceCount,
+    size_t baseInstance,
+    const char *label)
+{
+    const MGLDrawEncodeState st = mglDrawEncodeStateFromCtx(ctx);
+    return mglEncodeDrawArraysForRenderEncoderOwnerWithState(
+        renderEncoderOwner, &st, device, mode, first, count,
+        instanceCount, baseInstance, label);
+}
+
+bool mglEncodeDrawElementsForRenderEncoderOwnerWithState(
+    void *renderEncoderOwner,
+    const MGLDrawEncodeState *st,
     MGLDrawMetalHandle device,
     Buffer *glElementBuffer,
     MGLDrawMetalHandle metalElementBuffer,
@@ -1109,7 +1130,8 @@ bool mglEncodeDrawElementsForRenderEncoderOwner(
         return false;
     }
 
-    const bool polygonModePoint = mglPolygonModePointForDrawMode(ctx, mode);
+    const bool polygonModePoint =
+        mglPolygonModePointForMode(st ? st->polygon_mode : 0, mode);
     const bool emulateAdjacency =
         mglRenderEmulateAdjacency((uint32_t)mode) && !polygonModePoint;
     uint32_t primitiveType;
@@ -1135,8 +1157,8 @@ bool mglEncodeDrawElementsForRenderEncoderOwner(
     }
 
     const MGLPrimitiveRestartEncodeResult restartResult =
-        mglEncodePrimitiveRestartedElementDrawForRenderEncoderOwner(
-            renderEncoderOwner, device, ctx, glElementBuffer,
+        mglEncodePrimitiveRestartedElementDrawForRenderEncoderOwnerWithState(
+            renderEncoderOwner, device, st, glElementBuffer,
             metalElementBuffer, mode, primitiveType, glIndexType,
             metalIndexType, indexOffset, count, instanceCount,
             baseVertex, baseInstance, label);
@@ -1176,7 +1198,7 @@ bool mglEncodeDrawElementsForRenderEncoderOwner(
             renderEncoderOwner, device, glElementBuffer, metalElementBuffer,
             glIndexType, indexOffset, count, instanceCount,
             baseVertex, baseInstance,
-            mglPolygonModeLineForDrawMode(ctx, mode), label);
+            mglPolygonModeLineForMode(st ? st->polygon_mode : 0, mode), label);
     }
 
     size_t drawIndexOffset = indexOffset;
@@ -1194,6 +1216,28 @@ bool mglEncodeDrawElementsForRenderEncoderOwner(
     return true;
 }
 
+bool mglEncodeDrawElementsForRenderEncoderOwner(
+    void *renderEncoderOwner,
+    GLMContext ctx,
+    MGLDrawMetalHandle device,
+    Buffer *glElementBuffer,
+    MGLDrawMetalHandle metalElementBuffer,
+    GLenum mode,
+    GLenum glIndexType,
+    size_t indexOffset,
+    GLsizei count,
+    size_t instanceCount,
+    int64_t baseVertex,
+    size_t baseInstance,
+    const char *label)
+{
+    const MGLDrawEncodeState st = mglDrawEncodeStateFromCtx(ctx);
+    return mglEncodeDrawElementsForRenderEncoderOwnerWithState(
+        renderEncoderOwner, &st, device, glElementBuffer, metalElementBuffer,
+        mode, glIndexType, indexOffset, count, instanceCount, baseVertex,
+        baseInstance, label);
+}
+
 bool mglEncodeElementPolygonPointForRenderEncoderOwner(
     void *renderEncoderOwner,
     MGLDrawMetalHandle device, Buffer *glElementBuffer,
@@ -1208,6 +1252,21 @@ bool mglEncodeElementPolygonPointForRenderEncoderOwner(
 }
 
 MGLPrimitiveRestartEncodeResult
+mglEncodePrimitiveRestartedElementDrawForRenderEncoderOwnerWithState(
+    void *renderEncoderOwner,
+    MGLDrawMetalHandle device, const MGLDrawEncodeState *st, Buffer *glElementBuffer,
+    MGLDrawMetalHandle metalElementBuffer, GLenum mode,
+    uint32_t primitiveType, GLenum glIndexType,
+    uint32_t metalIndexType, size_t indexOffset, GLsizei count,
+    size_t instanceCount, int64_t baseVertex,
+    size_t baseInstance, const char *label)
+{
+    return mglEncodePrimitiveRestartedElementDrawTarget(renderEncoderOwner, device, st, glElementBuffer,
+        metalElementBuffer, mode, primitiveType, glIndexType, metalIndexType,
+        indexOffset, count, instanceCount, baseVertex, baseInstance, label);
+}
+
+MGLPrimitiveRestartEncodeResult
 mglEncodePrimitiveRestartedElementDrawForRenderEncoderOwner(
     void *renderEncoderOwner,
     MGLDrawMetalHandle device, GLMContext ctx, Buffer *glElementBuffer,
@@ -1217,14 +1276,16 @@ mglEncodePrimitiveRestartedElementDrawForRenderEncoderOwner(
     size_t instanceCount, int64_t baseVertex,
     size_t baseInstance, const char *label)
 {
-    return mglEncodePrimitiveRestartedElementDrawTarget(renderEncoderOwner, device, ctx, glElementBuffer,
-        metalElementBuffer, mode, primitiveType, glIndexType, metalIndexType,
-        indexOffset, count, instanceCount, baseVertex, baseInstance, label);
+    const MGLDrawEncodeState st = mglDrawEncodeStateFromCtx(ctx);
+    return mglEncodePrimitiveRestartedElementDrawForRenderEncoderOwnerWithState(
+        renderEncoderOwner, device, &st, glElementBuffer, metalElementBuffer, mode,
+        primitiveType, glIndexType, metalIndexType, indexOffset, count,
+        instanceCount, baseVertex, baseInstance, label);
 }
 
-bool mglEncodeDrawArraysIndirectForRenderEncoderOwner(
+bool mglEncodeDrawArraysIndirectForRenderEncoderOwnerWithState(
     void *renderEncoderOwner,
-    GLMContext ctx,
+    const MGLDrawEncodeState *st,
     GLenum mode,
     MGLDrawMetalHandle indirectBuffer,
     size_t indirectOffset,
@@ -1235,7 +1296,7 @@ bool mglEncodeDrawArraysIndirectForRenderEncoderOwner(
         return false;
     }
     const uint32_t primitiveType =
-        mglPolygonModePointForDrawMode(ctx, mode)
+        mglPolygonModePointForMode(st ? st->polygon_mode : 0, mode)
             ? (uint32_t)MGL_DRAW_PRIMITIVE_POINT
             : mglRenderMTLPrimitiveTypeForGLMode((uint32_t)mode);
     if (primitiveType == 0xFFFFFFFFu) {
@@ -1254,9 +1315,22 @@ bool mglEncodeDrawArraysIndirectForRenderEncoderOwner(
                reinterpret_cast<MGLRenderEncoderOwner*>(renderEncoderOwner), &plan, NULL, 0) == 0;
 }
 
-bool mglEncodeDrawElementsIndirectForRenderEncoderOwner(
+bool mglEncodeDrawArraysIndirectForRenderEncoderOwner(
     void *renderEncoderOwner,
     GLMContext ctx,
+    GLenum mode,
+    MGLDrawMetalHandle indirectBuffer,
+    size_t indirectOffset,
+    const char *label)
+{
+    const MGLDrawEncodeState st = mglDrawEncodeStateFromCtx(ctx);
+    return mglEncodeDrawArraysIndirectForRenderEncoderOwnerWithState(
+        renderEncoderOwner, &st, mode, indirectBuffer, indirectOffset, label);
+}
+
+bool mglEncodeDrawElementsIndirectForRenderEncoderOwnerWithState(
+    void *renderEncoderOwner,
+    const MGLDrawEncodeState *st,
     MGLDrawMetalHandle device,
     Buffer *glElementBuffer,
     MGLDrawMetalHandle metalElementBuffer,
@@ -1278,7 +1352,7 @@ bool mglEncodeDrawElementsIndirectForRenderEncoderOwner(
         return false;
     }
     const uint32_t primitiveType =
-        mglPolygonModePointForDrawMode(ctx, mode)
+        mglPolygonModePointForMode(st ? st->polygon_mode : 0, mode)
             ? (uint32_t)MGL_DRAW_PRIMITIVE_POINT
             : mglRenderMTLPrimitiveTypeForGLMode((uint32_t)mode);
     if (primitiveType == 0xFFFFFFFFu) {
@@ -1306,6 +1380,24 @@ bool mglEncodeDrawElementsIndirectForRenderEncoderOwner(
     };
     return mglRenderEncodeDrawForRenderEncoderOwner(
                reinterpret_cast<MGLRenderEncoderOwner*>(renderEncoderOwner), &plan, NULL, 0) == 0;
+}
+
+bool mglEncodeDrawElementsIndirectForRenderEncoderOwner(
+    void *renderEncoderOwner,
+    GLMContext ctx,
+    MGLDrawMetalHandle device,
+    Buffer *glElementBuffer,
+    MGLDrawMetalHandle metalElementBuffer,
+    GLenum mode,
+    GLenum glIndexType,
+    MGLDrawMetalHandle indirectBuffer,
+    size_t indirectOffset,
+    const char *label)
+{
+    const MGLDrawEncodeState st = mglDrawEncodeStateFromCtx(ctx);
+    return mglEncodeDrawElementsIndirectForRenderEncoderOwnerWithState(
+        renderEncoderOwner, &st, device, glElementBuffer, metalElementBuffer,
+        mode, glIndexType, indirectBuffer, indirectOffset, label);
 }
 
 
