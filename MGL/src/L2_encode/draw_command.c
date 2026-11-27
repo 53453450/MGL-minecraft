@@ -1192,6 +1192,12 @@ static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
     for (int i = 0; i < MAX_COLOR_ATTACHMENTS; i++) {
         batch->path_draw_buffers[i] = ctx->active_state->draw_buffers[i];
     }
+    batch->path_depth_test = ctx->active_state->caps.depth_test ? 1u : 0u;
+    batch->path_stencil_test =
+        ctx->active_state->caps.stencil_test ? 1u : 0u;
+    batch->path_has_stencil_format = ctx->stencil_format.format ? 1u : 0u;
+    batch->path_max_color_attachments =
+        (uint8_t)ctx->active_state->max_color_attachments;
 }
 
 void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)

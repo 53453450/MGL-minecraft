@@ -303,6 +303,13 @@ typedef struct {
     uint32_t        path_draw_buffer;
     int32_t         path_draw_buffer_count;
     uint32_t        path_draw_buffers[MAX_COLOR_ATTACHMENTS];
+    /* Remaining pass-match inputs the workspace version reads from
+     * caps/stencil_format: whether depth/stencil attachments are
+     * expected, and the max color attachment count. */
+    uint8_t         path_depth_test;
+    uint8_t         path_stencil_test;
+    uint8_t         path_has_stencil_format;
+    uint8_t         path_max_color_attachments;
     /* Raw draw-expansion inputs captured at the same point: enough to build
      * an MGLDrawEncodeState per draw op without a GLMState (polygon_mode +
      * the primitive-restart triple).  The path_* booleans above are the
