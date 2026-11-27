@@ -939,6 +939,54 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch)
         }
     }
 
+    /* Default-block (plain) uniforms: per-program buffer tables indexed by
+     * uniform location — the common glUniform* path, disjoint from the GL
+     * UBO binding indices above, so these carry the PLAIN_UNIFORM flag and
+     * the consumer resolves stage + Metal slot through program reflection.
+     * Separable pipelines resolve each stage's own program; identical
+     * program pointers are walked once. */
+    {
+        Program *progs[2] = {NULL, NULL};
+        uint32_t nprogs = 0;
+        const int stages[2] = {_VERTEX_SHADER, _FRAGMENT_SHADER};
+        for (uint32_t s = 0; s < 2u; s++) {
+            Program *prog =
+                mglResolveProgramForStageFromState(ctx, stages[s]);
+            if (!prog) {
+                continue;
+            }
+            uint32_t dup = 0;
+            for (uint32_t p = 0; p < nprogs; p++) {
+                if (progs[p] == prog) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (dup) {
+                continue;
+            }
+            progs[nprogs++] = prog;
+            for (uint32_t w = 0; w < MGL_PLAIN_UNIFORM_ACTIVE_WORDS; w++) {
+                uint64_t mask = prog->plain_uniform_active_mask[w];
+                while (mask) {
+                    const uint32_t bit = (uint32_t)__builtin_ctzll(mask);
+                    const uint32_t i = w * 64u + bit;
+                    mask &= mask - 1u;
+                    if (i >= MAX_PLAIN_UNIFORM_LOCATIONS) {
+                        continue;
+                    }
+                    const BufferBaseTarget *t =
+                        &prog->plain_uniform_buffers[i];
+                    if (t->buf) {
+                        (void)mglBatchOpRecordPlainUniform(
+                            &batch->ops, (uint16_t)i, t->buf,
+                            (uint64_t)t->offset);
+                    }
+                }
+            }
+        }
+    }
+
     /* Encoder raster state that is not baked into the PSO, resolved with
      * the same helpers the flush sync (mgl_render_pass_sync_ops.c) uses so
      * the stream carries Metal-ready values.  Blend/depth-test/stencil/

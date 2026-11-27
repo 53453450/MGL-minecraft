@@ -106,6 +106,14 @@ static void test_recorders(void)
               bias->u.raster.slope_scale == -0.75f,
           "depth bias floats");
 
+    CHECK(mglBatchOpRecordPlainUniform(&stream, 7, (void *)0x40, 32) == 1,
+          "plain uniform record");
+    const MGLBatchOp *pu = &stream.ops[stream.count - 1];
+    CHECK(pu->kind == MGL_BATCH_OP_SET_UNIFORM_BUFFER &&
+              pu->slot == 7 && pu->flags == MGL_BATCH_OP_BIND_PLAIN_UNIFORM &&
+              pu->u.bind.object == (void *)0x40 && pu->u.bind.offset == 32,
+          "plain uniform payload");
+
     CHECK(mglBatchOpRecordDrawIndexed(&stream, 3, 6, 0x1405, 12, 1) == 1,
           "draw indexed");
     CHECK(mglBatchOpRecordDrawIndirect(&stream, 3, (void *)0x30, 8) == 1,

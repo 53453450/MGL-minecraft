@@ -64,6 +64,10 @@ int mglBatchOpRecordRaster(MGLBatchOpStream *stream, uint16_t slot,
 /* DEPTH_BIAS carries three floats; the generic u32 recorders cannot. */
 int mglBatchOpRecordDepthBias(MGLBatchOpStream *stream, float bias,
                               float clamp, float slope_scale);
+/* Default-block uniform buffer: SET_UNIFORM_BUFFER with the PLAIN_UNIFORM
+ * flag; slot is the uniform location, not a GL UBO binding index. */
+int mglBatchOpRecordPlainUniform(MGLBatchOpStream *stream, uint16_t location,
+                                 void *object, uint64_t offset);
 int mglBatchOpRecordDraw(MGLBatchOpStream *stream, uint32_t primitive,
                          uint32_t vertex_start, uint32_t vertex_count,
                          uint32_t instance_count);

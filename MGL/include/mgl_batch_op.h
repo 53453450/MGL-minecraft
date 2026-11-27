@@ -50,7 +50,10 @@ typedef enum MGLBatchOpKind {
     /* GL uniform-buffer binding point (slot = GL binding index, object =
      * GL Buffer*).  Appended last so existing kind values stay stable; a
      * single kind covers both shader stages — the consumer splits them via
-     * the program's resource reflection. */
+     * the program's resource reflection.  flags ==
+     * MGL_BATCH_OP_BIND_PLAIN_UNIFORM marks default-block uniform buffers:
+     * those are per-program tables indexed by uniform location (slot), a
+     * namespace disjoint from GL UBO binding indices. */
     MGL_BATCH_OP_SET_UNIFORM_BUFFER,
     MGL_BATCH_OP_COUNT
 } MGLBatchOpKind;
@@ -120,6 +123,11 @@ typedef enum MGLBatchRasterState {
 
 /* Bumped when the record layout changes; trace consumers compare it. */
 #define MGL_BATCH_OP_ABI_VERSION 1
+
+/* u.bind.flags for MGL_BATCH_OP_SET_UNIFORM_BUFFER: the op binds a
+ * default-block (plain) uniform buffer from the program's per-location
+ * table rather than a GL UBO binding point. */
+#define MGL_BATCH_OP_BIND_PLAIN_UNIFORM 0x1u
 
 /* The stream is a flat array of fixed-size records; a size change is an ABI
  * change and must bump MGL_BATCH_OP_ABI_VERSION. */

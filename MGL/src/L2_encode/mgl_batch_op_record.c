@@ -184,6 +184,20 @@ int mglBatchOpRecordDepthBias(MGLBatchOpStream *stream, float bias,
     return 1;
 }
 
+int mglBatchOpRecordPlainUniform(MGLBatchOpStream *stream, uint16_t location,
+                                 void *object, uint64_t offset)
+{
+    if (!mglBatchOpPushZeroed(stream, MGL_BATCH_OP_SET_UNIFORM_BUFFER,
+                              location)) {
+        return 0;
+    }
+    MGLBatchOp *dst = &stream->ops[stream->count - 1];
+    dst->flags = MGL_BATCH_OP_BIND_PLAIN_UNIFORM;
+    dst->u.bind.object = object;
+    dst->u.bind.offset = offset;
+    return 1;
+}
+
 int mglBatchOpRecordDraw(MGLBatchOpStream *stream, uint32_t primitive,
                          uint32_t vertex_start, uint32_t vertex_count,
                          uint32_t instance_count)
