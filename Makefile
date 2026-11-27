@@ -849,6 +849,22 @@ $(build_dir)/test_batch_flush_classify: test_legacy_compat/test_batch_flush_clas
 test-batch-flush-classify: $(build_dir)/test_batch_flush_classify
 	$(build_dir)/test_batch_flush_classify
 
+# P2 staging: op-stream container + recorders (no encoder required).
+$(build_dir)/test_batch_op_record: test_legacy_compat/test_batch_op_record.c \
+		MGL/src/L2_encode/mgl_batch_op_record.c \
+		MGL/include/mgl_batch_op_record.h MGL/include/mgl_batch_op.h
+	@mkdir -p $(dir $@)
+	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
+		$(CFLAGS) \
+		-IMGL/include -IMGL/include/GL -IMGL/src \
+		-isysroot $(SDK_ROOT) \
+		test_legacy_compat/test_batch_op_record.c \
+		MGL/src/L2_encode/mgl_batch_op_record.c \
+		-o $@
+
+test-batch-op-record: $(build_dir)/test_batch_op_record
+	$(build_dir)/test_batch_op_record
+
 $(build_dir)/test_batch_hazard: test_legacy_compat/test_batch_hazard.c \
 	MGL/src/L2_encode/mgl_batch_hazard.c MGL/include/mgl_batch_hazard.h \
 	MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
@@ -1684,6 +1700,7 @@ test-all:
 	$(MAKE) build_dir=$(build_dir) test-batch-op
 	$(MAKE) build_dir=$(build_dir) test-batch-simple
 	$(MAKE) build_dir=$(build_dir) test-batch-flush-classify
+	$(MAKE) build_dir=$(build_dir) test-batch-op-record
 	$(MAKE) build_dir=$(build_dir) test-batch-hazard
 	$(MAKE) build_dir=$(build_dir) test-batch-icb
 	$(MAKE) build_dir=$(build_dir) test-batch-restore
