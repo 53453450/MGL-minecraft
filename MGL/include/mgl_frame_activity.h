@@ -260,6 +260,11 @@ extern MGL_ATOMIC(uint64_t) g_mglRenderTargetFallbackSinceSwap;
 extern MGL_ATOMIC(uint64_t) g_mglFallbackBindingBufferSinceSwap;
 extern MGL_ATOMIC(uint64_t) g_mglMdiFallbackSinceSwap;
 extern MGL_ATOMIC(uint64_t) g_mglSamplerFallbackSinceSwap;
+/* P1 staging: per-swap batch classification (simple vs legacy) and how many
+ * flushes were entirely simple. */
+extern MGL_ATOMIC(uint64_t) g_mglFlushSimpleBatchesSinceSwap;
+extern MGL_ATOMIC(uint64_t) g_mglFlushLegacyBatchesSinceSwap;
+extern MGL_ATOMIC(uint64_t) g_mglFlushAllSimpleSinceSwap;
 
 int mglPerfSummaryEnabled(void);
 uint64_t mglPerfSummaryInterval(void);
@@ -468,6 +473,9 @@ typedef struct MGLPerfCounters {
     uint64_t fallback_binding_buffer;
     uint64_t mdi_fallback;
     uint64_t sampler_fallback;
+    uint64_t flush_simple_batches;
+    uint64_t flush_legacy_batches;
+    uint64_t flush_all_simple;
 } MGLPerfCounters;
 
 static inline MGLPerfCounters mglSnapshotPerfCounters(void)
@@ -573,6 +581,9 @@ static inline MGLPerfCounters mglSnapshotPerfCounters(void)
         MGL_FRAME_LOAD(g_mglFallbackBindingBufferSinceSwap);
     c.mdi_fallback = MGL_FRAME_LOAD(g_mglMdiFallbackSinceSwap);
     c.sampler_fallback = MGL_FRAME_LOAD(g_mglSamplerFallbackSinceSwap);
+    c.flush_simple_batches = MGL_FRAME_LOAD(g_mglFlushSimpleBatchesSinceSwap);
+    c.flush_legacy_batches = MGL_FRAME_LOAD(g_mglFlushLegacyBatchesSinceSwap);
+    c.flush_all_simple = MGL_FRAME_LOAD(g_mglFlushAllSimpleSinceSwap);
     return c;
 }
 
@@ -673,6 +684,9 @@ static inline void mglResetPerfCounters(void)
     MGL_FRAME_STORE(g_mglFallbackBindingBufferSinceSwap, 0);
     MGL_FRAME_STORE(g_mglMdiFallbackSinceSwap, 0);
     MGL_FRAME_STORE(g_mglSamplerFallbackSinceSwap, 0);
+    MGL_FRAME_STORE(g_mglFlushSimpleBatchesSinceSwap, 0);
+    MGL_FRAME_STORE(g_mglFlushLegacyBatchesSinceSwap, 0);
+    MGL_FRAME_STORE(g_mglFlushAllSimpleSinceSwap, 0);
 }
 
 /* Print per-frame perf summary if MGL_PERF_SUMMARY=1.  frame_interval_ms is

@@ -830,6 +830,25 @@ $(build_dir)/test_batch_simple: test_legacy_compat/test_batch_simple.c \
 test-batch-simple: $(build_dir)/test_batch_simple
 	$(build_dir)/test_batch_simple
 
+# P1 staging: how many pending batches could skip the replay workspace.
+$(build_dir)/test_batch_flush_classify: test_legacy_compat/test_batch_flush_classify.c \
+		MGL/src/L2_encode/mgl_batch_flush_classify.c \
+		MGL/src/L2_encode/mgl_batch_simple.c \
+		MGL/include/mgl_batch_flush_classify.h MGL/include/mgl_batch_simple.h \
+		MGL/include/mgl_batch_path.h MGL/include/draw_command.h
+	@mkdir -p $(dir $@)
+	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
+		$(CFLAGS) \
+		-IMGL/include -IMGL/include/GL -IMGL/src \
+		-isysroot $(SDK_ROOT) \
+		test_legacy_compat/test_batch_flush_classify.c \
+		MGL/src/L2_encode/mgl_batch_flush_classify.c \
+		MGL/src/L2_encode/mgl_batch_simple.c \
+		-o $@
+
+test-batch-flush-classify: $(build_dir)/test_batch_flush_classify
+	$(build_dir)/test_batch_flush_classify
+
 $(build_dir)/test_batch_hazard: test_legacy_compat/test_batch_hazard.c \
 	MGL/src/L2_encode/mgl_batch_hazard.c MGL/include/mgl_batch_hazard.h \
 	MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
@@ -1664,6 +1683,7 @@ test-all:
 	$(MAKE) build_dir=$(build_dir) test-batch-path
 	$(MAKE) build_dir=$(build_dir) test-batch-op
 	$(MAKE) build_dir=$(build_dir) test-batch-simple
+	$(MAKE) build_dir=$(build_dir) test-batch-flush-classify
 	$(MAKE) build_dir=$(build_dir) test-batch-hazard
 	$(MAKE) build_dir=$(build_dir) test-batch-icb
 	$(MAKE) build_dir=$(build_dir) test-batch-restore

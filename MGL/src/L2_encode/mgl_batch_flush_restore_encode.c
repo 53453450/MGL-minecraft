@@ -25,6 +25,7 @@
 #include "mgl_batch_replay.h"
 #include "mgl_state_replay.h"
 #include "mgl_batch_issue.h"
+#include "mgl_batch_flush_classify.h"
 #include "mgl_batch_mtl_encode.h"
 #include "mgl_draw_command_shared.h"
 #include "mgl_types_state.h"
@@ -216,6 +217,29 @@ int mglBatchFlushBegin(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pa
     static uint64_t s_hit = 0;
     pass->hit = ++s_hit;
     pass->skipped = 0;
+
+    /* P1 staging: classify the pending batches.  Counter-only today — the
+     * flush still runs through the replay workspace.  All-simple flushes are
+     * the population that can later skip the GLMState copy and the
+     * active_state switch once the record side emits op streams.
+     * uses_shader_draw_params is approximated from 0 here; the record side
+     * does not carry it per batch yet (P2). */
+    {
+        MGLBatchFlushClassifyInputs classify_in;
+        classify_in.draw_defer_enabled = glm_ctx->draw_defer_enabled ? 1u : 0u;
+        classify_in.uses_shader_draw_params = 0u;
+        MGLBatchFlushClassifyResult classify_out;
+        mglBatchFlushClassify(cb->batches, cb->batch_count, &classify_in,
+                              &classify_out);
+        MGL_PERF_ADD(g_mglFlushSimpleBatchesSinceSwap,
+                     classify_out.simple_batches);
+        MGL_PERF_ADD(g_mglFlushLegacyBatchesSinceSwap,
+                     classify_out.legacy_batches);
+        if (classify_out.all_simple) {
+            MGL_PERF_INC(g_mglFlushAllSimpleSinceSwap);
+        }
+    }
+
     /* The session owns the workspace copy, saved/live pointers, error slots
      * and the active_state switch (was pass->saved + mglCoreActivateReplayState). */
     if (!mglStateReplayBegin(&pass->replay, glm_ctx)) {
