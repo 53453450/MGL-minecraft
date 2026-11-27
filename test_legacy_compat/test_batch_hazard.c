@@ -5,8 +5,11 @@
  */
 
 #include "mgl_batch_hazard.h"
+#include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 static int g_fails;
 
@@ -55,9 +58,37 @@ static void test_query_degraded(void)
     expect(mgl_batch_hazard_query_degraded(1) == 1, "latch → degraded");
 }
 
+/* TODO §4 gate: the BIND_NO_FLUSH switch must be exercised in both states.
+ * The switch gates whether a bind flushes pending draws; it must not change
+ * the overflow policy (test_policy_select above).  Parsing lives in the flag
+ * registry, so this checks the default-on / =0 / =1 / unset cycle. */
+static void test_bind_no_flush_switch(void)
+{
+    unsetenv("MGL_BIND_NO_FLUSH");
+    mgl_env_flag_cache_invalidate();
+    expect(mglEnvFlagIsEnabled(MGL_ENV_BIND_NO_FLUSH) == 1,
+           "BIND_NO_FLUSH default on");
+
+    setenv("MGL_BIND_NO_FLUSH", "0", 1);
+    mgl_env_flag_cache_invalidate();
+    expect(mglEnvFlagIsEnabled(MGL_ENV_BIND_NO_FLUSH) == 0,
+           "BIND_NO_FLUSH=0 turns it off");
+
+    setenv("MGL_BIND_NO_FLUSH", "1", 1);
+    mgl_env_flag_cache_invalidate();
+    expect(mglEnvFlagIsEnabled(MGL_ENV_BIND_NO_FLUSH) == 1,
+           "BIND_NO_FLUSH=1 turns it on");
+
+    unsetenv("MGL_BIND_NO_FLUSH");
+    mgl_env_flag_cache_invalidate();
+    expect(mglEnvFlagIsEnabled(MGL_ENV_BIND_NO_FLUSH) == 1,
+           "unset restores the default");
+}
+
 int main(void)
 {
     test_policy_select();
+    test_bind_no_flush_switch();
     test_sticky_capacity();
     test_flush_and_continue();
     test_query_degraded();

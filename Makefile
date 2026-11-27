@@ -831,7 +831,9 @@ test-batch-simple: $(build_dir)/test_batch_simple
 	$(build_dir)/test_batch_simple
 
 $(build_dir)/test_batch_hazard: test_legacy_compat/test_batch_hazard.c \
-	MGL/src/L2_encode/mgl_batch_hazard.c MGL/include/mgl_batch_hazard.h
+	MGL/src/L2_encode/mgl_batch_hazard.c MGL/include/mgl_batch_hazard.h \
+	MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
+	MGL/include/mgl_env_flags.h MGL/include/mgl_env_flag.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
@@ -839,6 +841,7 @@ $(build_dir)/test_batch_hazard: test_legacy_compat/test_batch_hazard.c \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_batch_hazard.c \
 		MGL/src/L2_encode/mgl_batch_hazard.c \
+		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
 		-o $@
 
 test-batch-hazard: $(build_dir)/test_batch_hazard
