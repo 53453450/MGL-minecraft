@@ -26,6 +26,8 @@
 #include "mgl_state_replay.h"
 #include "mgl_batch_issue.h"
 #include "mgl_batch_flush_classify.h"
+#include "mgl_batch_planner.h"
+#include "mgl_batch_executor.h"
 #include "mgl_batch_mtl_encode.h"
 #include "mgl_draw_command_shared.h"
 #include "mgl_types_state.h"
@@ -249,6 +251,72 @@ int mglBatchFlushBegin(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pa
     return 1;
 }
 
+/* Shadow plan: run the planner + executor over the same batches the real
+ * loop just handled, and compare its predicted path with
+ * mglBatchScheduleDrawBatch().  Dry run only — restore/issue are stubs — so
+ * the flush output is unchanged. */
+typedef struct { uint32_t restore_calls; uint32_t issue_calls; } ShadowCtx;
+
+static int mglBatchShadowRestore(void *ctx, const MGLBatchPlanStep *step)
+{
+    (void)step;
+    ((ShadowCtx *)ctx)->restore_calls++;
+    return 1;
+}
+
+static int mglBatchShadowIssue(void *ctx, const MGLBatchPlanStep *step)
+{
+    (void)step;
+    ((ShadowCtx *)ctx)->issue_calls++;
+    return 1;
+}
+
+static void mglBatchShadowPlan(void *renderer, GLMContext glm_ctx,
+                               MGLCommandBuffer *cb, int skip_enabled)
+{
+    static MGLBatchPlanStep s_steps[MGL_MAX_BATCHES];
+    if (!renderer || !glm_ctx || !cb || !cb->batches || cb->batch_count == 0u ||
+        cb->batch_count > (uint32_t)MGL_MAX_BATCHES) {
+        return;
+    }
+    MGLBatchIcbConfig icb = mgl_batch_icb_config();
+    MGLBatchPlanInputs in;
+    in.draw_defer_enabled = glm_ctx->draw_defer_enabled ? 1u : 0u;
+    in.disable_mdi = mglEnvFlagIsEnabled(MGL_ENV_DISABLE_MDI) ? 1u : 0u;
+    in.icb_enable = icb.enable;
+    in.icb_disable = icb.disable;
+    in.skip_enabled = skip_enabled ? 1u : 0u;
+
+    MGLBatchPlan plan;
+    if (!mglBatchPlanFlush(cb->batches, cb->batch_count, &in, s_steps,
+                           MGL_MAX_BATCHES, &plan)) {
+        MGL_PERF_INC(g_mglShadowPlanFailSinceSwap);
+        return;
+    }
+    ShadowCtx sc = {0, 0};
+    MGLBatchExecuteOps eops;
+    eops.ctx = &sc;
+    eops.restore = mglBatchShadowRestore;
+    eops.issue = mglBatchShadowIssue;
+    eops.count = NULL;
+    MGLBatchExecuteResult res;
+    if (!mglBatchExecutePlan(&plan, &eops, &res) ||
+        res.executed + res.skipped != plan.step_count) {
+        MGL_PERF_INC(g_mglShadowPlanFailSinceSwap);
+    }
+
+    uint32_t path_bad = 0;
+    for (uint32_t i = 0; i < plan.step_count; i++) {
+        const int actual = (int)mglBatchScheduleDrawBatch(
+            renderer, &cb->batches[i], glm_ctx);
+        if ((uint8_t)actual != s_steps[i].path) {
+            path_bad++;
+        }
+    }
+    MGL_PERF_ADD(g_mglShadowPlanBatchesSinceSwap, plan.step_count);
+    MGL_PERF_ADD(g_mglShadowPathMismatchSinceSwap, path_bad);
+}
+
 /* The @try body: run the flush loop and log the per-flush summary. */
 void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pass)
 {
@@ -278,6 +346,8 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
         .oracle_env_enabled = mglEnvFlagIsEnabled(MGL_ENV_SKIP_SAME_KEY_ORACLE) ? 1u : 0u,
     };
     mgl_batch_flush_run_batches(&st, &ops);
+    mglBatchShadowPlan(renderer, glm_ctx, cb,
+                       bs && bs->skipSameKeyRestoreEnabled ? 1 : 0);
     pass->skipped = skipped;
     MGL_FRAME_STORE(g_mglLastDrawArraysSeconds, mglTraceNowSeconds());
     if (mgl_batch_flush_should_trace_log(

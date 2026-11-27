@@ -218,6 +218,9 @@ _Atomic uint64_t g_mglFlushLegacyBatchesSinceSwap        = 0;
 _Atomic uint64_t g_mglFlushAllSimpleSinceSwap            = 0;
 _Atomic uint64_t g_mglBatchOpsRecordedSinceSwap         = 0;
 _Atomic uint64_t g_mglBatchOpsMismatchSinceSwap         = 0;
+_Atomic uint64_t g_mglShadowPlanBatchesSinceSwap        = 0;
+_Atomic uint64_t g_mglShadowPathMismatchSinceSwap       = 0;
+_Atomic uint64_t g_mglShadowPlanFailSinceSwap           = 0;
 
 void mglRecordBufferCowSnapshot(uint64_t bytes)
 {
@@ -319,11 +322,13 @@ void mglPrintPerfSummary(double frame_interval_ms)
           c.clear_encoder_fallback, c.clear_full_coverage_discard);
     fprintf(stderr, "MGL PERF6: fallback: sampled=%llu rt=%llu bindBuf=%llu mdi=%llu sampler=%llu | "
           "batch: simple=%llu legacy=%llu allSimpleFlush=%llu | "
-          "ops: recorded=%llu bad=%llu",
+          "ops: recorded=%llu bad=%llu | "
+          "shadow: batches=%llu pathBad=%llu fail=%llu",
           c.sampled_fallback, c.render_target_fallback,
           c.fallback_binding_buffer, c.mdi_fallback, c.sampler_fallback,
           c.flush_simple_batches, c.flush_legacy_batches, c.flush_all_simple,
-          c.batch_ops_recorded, c.batch_ops_mismatch);
+          c.batch_ops_recorded, c.batch_ops_mismatch,
+          c.shadow_plan_batches, c.shadow_path_mismatch, c.shadow_plan_fail);
 
     if (frame_interval_ms > 33.0) {
         fprintf(stderr, "MGL PERF SLOW FRAME: %.1fms — see counters above for breakdown", frame_interval_ms);
