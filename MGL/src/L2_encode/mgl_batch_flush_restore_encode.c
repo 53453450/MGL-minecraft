@@ -243,7 +243,8 @@ static int mglBatchFlushWsFreeBatchEligibleEx(void *renderer,
                                               GLMContext glm_ctx,
                                               MGLDrawBatch *batch,
                                               const char **why,
-                                              int check_pass_match)
+                                              int check_pass_match,
+                                              int allow_pso_build)
 {
 #define WSFREE_NO(c) do { if (why) *why = (c); return 0; } while (0)
     if (!batch->ops_eligible || batch->ops.count == 0u ||
@@ -263,8 +264,15 @@ static int mglBatchFlushWsFreeBatchEligibleEx(void *renderer,
         WSFREE_NO("fbo_resolve");
     }
     void *pipeline = NULL;
-    if (!mglBatchPsoLookupPipeline(renderer, batch, &pipeline) ||
-        !pipeline) {
+    if ((!mglBatchPsoLookupPipeline(renderer, batch, &pipeline) ||
+         !pipeline) &&
+        !(allow_pso_build && batch->state_snapshot)) {
+        /* PSO miss is only survivable where a legacy fallback exists
+         * (the hybrid loop): the issue stage then builds the pipeline
+         * under the merged batch-state view, or returns 0 so the batch
+         * takes the normal restore+check path.  The all-ws-free flush
+         * has no fallback — a failed build would drop the batch's
+         * draws — so it keeps requiring a cache hit. */
         WSFREE_NO("pso");
     }
     MGLBatchBindResolveCtx rc;
@@ -312,7 +320,7 @@ static int mglBatchFlushWsFreeEligible(void *renderer, GLMContext glm_ctx,
         }
         const char *why = NULL;
         if (!mglBatchFlushWsFreeBatchEligibleEx(renderer, glm_ctx, batch,
-                                                &why, 1)) {
+                                                &why, 1, 0)) {
             return 0;
         }
     }
@@ -329,6 +337,75 @@ static int mglBatchFlushWsFreeEligible(void *renderer, GLMContext glm_ctx,
  * an encoder ended mid-flush rotates the owner.  Returns 1 when the
  * batch was issued or legitimately skipped, 0 on hard failure (caller
  * decides between drop and legacy fallback). */
+/* Merged batch-state view for ws-free consumers that must read
+ * ctx->active_state (slot rebind, PSO build): the snapshot carries only
+ * hot fields — its embedded object HashTables are uninitialized — so
+ * start from the current state (cold tables are the live global
+ * registries) and overlay the batch's hot fields.  Returns the saved
+ * active_state to restore, or NULL when the batch has no snapshot.
+ * Writes during use land in tmp_out and are discarded by the caller. */
+static GLMState *mglBatchFlushWsFreeStateView(GLMContext ctx,
+                                              MGLDrawBatch *batch,
+                                              GLMState *tmp_out)
+{
+    if (!batch->state_snapshot) {
+        return NULL;
+    }
+    GLMState *saved = ctx->active_state;
+    memcpy(tmp_out, saved, sizeof(GLMState));
+    mglCopyHotStateFields(tmp_out, (GLMState *)batch->state_snapshot);
+    ctx->active_state = tmp_out;
+    return saved;
+}
+
+/* PSO key/pipeline-cache miss under ws-free: run the regular pipeline
+ * sync against the merged batch-state view — descriptor generation and
+ * cache lookup see exactly the state legacy processGLState would —
+ * then record the resulting key words + activation so sibling batches
+ * with the same key take the fast path.  Returns 0 on any failure; the
+ * caller falls back to the legacy path which redoes the same work
+ * inside the workspace. */
+static int mglBatchFlushWsFreeBuildPso(void *renderer, GLMContext glm_ctx,
+                                       MGLDrawBatch *batch,
+                                       void **pipeline_out)
+{
+    static int s_wsPsoBuild = -1;
+    if (s_wsPsoBuild < 0) {
+        s_wsPsoBuild = getenv("MGL_DISABLE_WS_PSO_BUILD") ? 0 : 1;
+    }
+    if (pipeline_out) {
+        *pipeline_out = NULL;
+    }
+    if (!s_wsPsoBuild || !batch->state_snapshot) {
+        return 0;
+    }
+    GLMState tmp;
+    GLMState *saved_state =
+        mglBatchFlushWsFreeStateView(glm_ctx, batch, &tmp);
+    if (!saved_state) {
+        return 0;
+    }
+    const int ok = mglRenderPassSyncPipelineState(renderer, 0);
+    void *pipeline = ok ? mglRenderPassResolvedPipelineState(renderer) : NULL;
+    uint64_t words[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS];
+    MGLBatchPsoActivation activation;
+    const int have_words = ok && mglRenderPassLastPipelineKeyWords(words);
+    const int have_activation =
+        ok && mglBatchPsoCaptureActivation(renderer, &activation);
+    glm_ctx->active_state = saved_state;
+    if (!pipeline) {
+        return 0;
+    }
+    if (have_words) {
+        mglBatchPsoKeyCacheStore(&batch->key, words,
+                                 have_activation ? &activation : NULL);
+    }
+    if (pipeline_out) {
+        *pipeline_out = pipeline;
+    }
+    return 1;
+}
+
 static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
                                          uint64_t hit, uint32_t batch_index,
                                          MGLDrawBatch *batch,
@@ -363,7 +440,13 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
     }
     void *pipeline = NULL;
     if (!mglBatchPsoActivateForBatch(renderer, batch, &pipeline) ||
-        !pipeline ||
+        !pipeline) {
+        /* PSO key/pipeline-cache miss: build under the merged
+         * batch-state view; failure falls through to the legacy path. */
+        (void)mglBatchFlushWsFreeBuildPso(renderer, glm_ctx, batch,
+                                          &pipeline);
+    }
+    if (!pipeline ||
         mglRenderBindingSetPipelineIfNeededForOwner(
             bindingOwner, encOwner, pipeline) < 0) {
         return 0;
@@ -401,24 +484,17 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
     if (s_wsSlots < 0) {
         s_wsSlots = getenv("MGL_DISABLE_WS_SLOTS") ? 0 : 1;
     }
-    if (s_wsSlots && batch->state_snapshot) {
-        /* The snapshot only carries hot fields — its embedded object
-         * HashTables are uninitialized.  Borrowing it as active_state
-         * directly would feed garbage to STATE(*_table) lookups, so
-         * build a complete view instead: start from the current state
-         * (whose cold tables are the live global registries) and overlay
-         * the batch's hot fields.  Writes during the call land in tmp
-         * and are discarded with it. */
+    if (s_wsSlots) {
         GLMState tmp;
-        GLMState *saved_state = glm_ctx->active_state;
-        memcpy(&tmp, saved_state, sizeof(GLMState));
-        mglCopyHotStateFields(&tmp, (GLMState *)batch->state_snapshot);
-        glm_ctx->active_state = &tmp;
-        Program *frag_prog =
-            mglResolveProgramForStageFromState(glm_ctx, _FRAGMENT_SHADER);
-        (void)mglRenderPassBindDrawBuiltinSlots(renderer, glm_ctx, frag_prog,
-                                                1);
-        glm_ctx->active_state = saved_state;
+        GLMState *saved_state =
+            mglBatchFlushWsFreeStateView(glm_ctx, batch, &tmp);
+        if (saved_state) {
+            Program *frag_prog =
+                mglResolveProgramForStageFromState(glm_ctx, _FRAGMENT_SHADER);
+            (void)mglRenderPassBindDrawBuiltinSlots(renderer, glm_ctx,
+                                                    frag_prog, 1);
+            glm_ctx->active_state = saved_state;
+        }
     }
     mglRendererSetTraceReplayIdentity(renderer, hit, batch_index);
     mglBatchTraceReplayBatch(renderer, batch, glm_ctx, hit, batch_index,
@@ -473,7 +549,7 @@ static int fTryWsFree(void *v, uint32_t b)
      * pass-mismatched batch reaches the rotation tier below without a
      * second preflight pass. */
     const char *why = NULL;
-    if (!mglBatchFlushWsFreeBatchEligibleEx(c->r, c->ctx, batch, &why, 0)) {
+    if (!mglBatchFlushWsFreeBatchEligibleEx(c->r, c->ctx, batch, &why, 0, 1)) {
         return 0;
     }
     if (!mglBatchOpsPassMatches(c->r, c->ctx, batch)) {
