@@ -75,6 +75,20 @@ static int mglBatchResolveVertexAttribForPlan(void *user, GLuint attribute,
                : 1;
 }
 
+Framebuffer *mglBatchKeyFramebuffer(GLMContext ctx, const MGLStateKey *key)
+{
+    if (!ctx || !key || key->fbo_name == 0u) {
+        /* name 0 = default framebuffer. */
+        return NULL;
+    }
+    Framebuffer *fbo = (Framebuffer *)searchHashTable(
+        &ctx->state.framebuffer_table, key->fbo_name);
+    if (!fbo || fbo->name != key->fbo_name) {
+        return NULL;
+    }
+    return fbo;
+}
+
 int mglBatchBuildVertexBindingPlan(GLMContext ctx,
                                    const MGLDrawBatch *batch,
                                    MGLBatchVertexBindingPlan *plan)

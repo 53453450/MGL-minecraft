@@ -31,6 +31,7 @@
 #include "mgl_types_buffer.h"   /* BufferMapList */
 #include "mgl_types_program.h"  /* Program, _MAX_SHADER_TYPES */
 #include "mgl_types_vertex.h"   /* MGL_MAX_VERTEX_ATTRIB_BINDINGS */
+#include "mgl_types_framebuffer.h" /* Framebuffer */
 #include "mgl_texture_binding_resolve.h" /* MGLTextureSampledFacts */
 
 #ifdef __cplusplus
@@ -73,6 +74,13 @@ typedef struct MGLBatchBindResolveCtx {
     MGLTextureSampledFacts tex_facts[TEXTURE_UNITS];
     uint32_t tex_facts_set[TEXTURE_UNITS / 32];
 } MGLBatchBindResolveCtx;
+
+/* Resolve the batch key's FBO name to the shared Framebuffer object
+ * (object tables are shared between live and replay state).  Returns
+ * NULL for the default framebuffer (fbo_name == 0) and for names that
+ * no longer resolve — callers must treat NULL+nonzero-name as
+ * "unknown", not "default". */
+Framebuffer *mglBatchKeyFramebuffer(GLMContext ctx, const MGLStateKey *key);
 
 void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan);
 
