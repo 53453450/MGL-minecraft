@@ -71,6 +71,14 @@ typedef struct MGLBatchFlushPass {
      * activate/teardown steps; the pass only carries the session plus batch
      * hit/skipped counters. */
     MGLStateReplaySession replay;
+    /* P1 workspace-free split: Begin sets this when every pending batch
+     * is simple AND the consume-side preflight passes (live encoder +
+     * pass state, per-batch pass-match, PSO key/activation cache hit,
+     * bind-op resolution).  When set, no replay workspace was created:
+     * RunBatches replays the op streams directly against live encoder
+     * state and TeardownReplay only resets batch bookkeeping. */
+    uint8_t workspace_free;
+    uint8_t _pad[7];
 } MGLBatchFlushPass;
 
 /* Bind the context, snapshot the live state, switch to the replay workspace.

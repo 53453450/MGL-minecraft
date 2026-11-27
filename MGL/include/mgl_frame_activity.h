@@ -265,6 +265,9 @@ extern MGL_ATOMIC(uint64_t) g_mglSamplerFallbackSinceSwap;
 extern MGL_ATOMIC(uint64_t) g_mglFlushSimpleBatchesSinceSwap;
 extern MGL_ATOMIC(uint64_t) g_mglFlushLegacyBatchesSinceSwap;
 extern MGL_ATOMIC(uint64_t) g_mglFlushAllSimpleSinceSwap;
+/* P1: flushes that skipped the replay workspace entirely (all-simple
+ * batches + consume-side preflight passed). */
+extern MGL_ATOMIC(uint64_t) g_mglFlushWorkspaceFreeSinceSwap;
 /* P2 staging: batches that recorded an op stream, and self-check failures
  * (must stay zero). */
 extern MGL_ATOMIC(uint64_t) g_mglBatchOpsRecordedSinceSwap;
@@ -489,6 +492,7 @@ typedef struct MGLPerfCounters {
     uint64_t flush_simple_batches;
     uint64_t flush_legacy_batches;
     uint64_t flush_all_simple;
+    uint64_t flush_workspace_free;
     uint64_t batch_ops_recorded;
     uint64_t batch_ops_mismatch;
     uint64_t batch_ops_replay;
@@ -604,6 +608,7 @@ static inline MGLPerfCounters mglSnapshotPerfCounters(void)
     c.flush_simple_batches = MGL_FRAME_LOAD(g_mglFlushSimpleBatchesSinceSwap);
     c.flush_legacy_batches = MGL_FRAME_LOAD(g_mglFlushLegacyBatchesSinceSwap);
     c.flush_all_simple = MGL_FRAME_LOAD(g_mglFlushAllSimpleSinceSwap);
+    c.flush_workspace_free = MGL_FRAME_LOAD(g_mglFlushWorkspaceFreeSinceSwap);
     c.batch_ops_recorded = MGL_FRAME_LOAD(g_mglBatchOpsRecordedSinceSwap);
     c.batch_ops_mismatch = MGL_FRAME_LOAD(g_mglBatchOpsMismatchSinceSwap);
     c.batch_ops_replay = MGL_FRAME_LOAD(g_mglBatchOpsReplaySinceSwap);
@@ -714,6 +719,7 @@ static inline void mglResetPerfCounters(void)
     MGL_FRAME_STORE(g_mglFlushSimpleBatchesSinceSwap, 0);
     MGL_FRAME_STORE(g_mglFlushLegacyBatchesSinceSwap, 0);
     MGL_FRAME_STORE(g_mglFlushAllSimpleSinceSwap, 0);
+    MGL_FRAME_STORE(g_mglFlushWorkspaceFreeSinceSwap, 0);
     MGL_FRAME_STORE(g_mglBatchOpsRecordedSinceSwap, 0);
     MGL_FRAME_STORE(g_mglBatchOpsMismatchSinceSwap, 0);
     MGL_FRAME_STORE(g_mglBatchOpsReplaySinceSwap, 0);

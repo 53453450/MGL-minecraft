@@ -24,6 +24,7 @@
 /* The public entry points moved to mgl_batch_public.h; this header
  * keeps the cluster-internal declarations only. */
 #include "mgl_batch_public.h"
+#include "mgl_batch_binding_plan.h" /* MGLBatchBindResolveCtx */
 #include "draw_command.h"
 #include "mgl_encode_context.h"
 #include "mgl_types_vertex.h"   /* VertexArray */
@@ -356,6 +357,15 @@ void mglBatchIssueDirectBatch(void *renderer, MGLDrawBatch *batch,
 int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
                                 GLMContext glm_ctx,
                                 const MGLEncodeContext *encode_context);
+
+/* Shared bind-op preflight for the op replay path: builds the vertex
+ * binding plan and resolves every bind op without encoding.  Returns 1
+ * when every bind op resolves; rc_out (optional) receives the built
+ * resolve context.  The workspace-free flush preflight uses this
+ * because no legacy fallback exists on that path. */
+int mglBatchOpsPreflightBinds(void *renderer, GLMContext glm_ctx,
+                              MGLDrawBatch *batch,
+                              MGLBatchBindResolveCtx *rc_out);
 
 /* Stream-MDI and indirect-command-buffer issue (mgl_batch_icb_mdi_encode.c).
  * 1 = issued, 0 = the plan declined / fell back. */

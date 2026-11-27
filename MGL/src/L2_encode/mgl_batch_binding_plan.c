@@ -18,6 +18,8 @@
 #include "mgl_vertex_attrib_plan.h"
 #include "mgl_vertex_attrib_binding.h"
 #include "mgl_vertex_attrib_query.h"
+#include "mgl_renderer_state_areas.h"  /* MGLPipelineCachePort */
+#include "mgl_pipeline_cache_state.h"
 
 void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan)
 {
@@ -421,8 +423,10 @@ int mglBatchOpsPassMatches(void *renderer, GLMContext ctx,
 typedef struct MGLBatchPsoKeyEntry_t {
     MGLStateKey key;
     uint64_t    words[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS];
+    MGLBatchPsoActivation activation;
     uint8_t     valid;
-    uint8_t     _pad[7];
+    uint8_t     activation_valid;
+    uint8_t     _pad[6];
 } MGLBatchPsoKeyEntry;
 
 static MGLBatchPsoKeyEntry g_mglBatchPsoKeyCache[MGL_BATCH_PSO_KEY_CACHE_SIZE];
@@ -440,7 +444,8 @@ static uint32_t mglBatchPsoKeyHash(const MGLStateKey *key)
 }
 
 void mglBatchPsoKeyCacheStore(const MGLStateKey *key,
-                              const uint64_t *words)
+                              const uint64_t *words,
+                              const MGLBatchPsoActivation *activation)
 {
     if (!key || !words) {
         return;
@@ -450,6 +455,13 @@ void mglBatchPsoKeyCacheStore(const MGLStateKey *key,
                                (MGL_BATCH_PSO_KEY_CACHE_SIZE - 1u)];
     memcpy(&e->key, key, sizeof(e->key));
     memcpy(e->words, words, sizeof(e->words));
+    if (activation) {
+        e->activation = *activation;
+        e->activation_valid = 1;
+    } else {
+        memset(&e->activation, 0, sizeof(e->activation));
+        e->activation_valid = 0;
+    }
     e->valid = 1;
 }
 
@@ -466,5 +478,119 @@ int mglBatchPsoKeyCacheLookup(const MGLStateKey *key,
         return 0;
     }
     memcpy(words_out, e->words, sizeof(e->words));
+    return 1;
+}
+
+static const MGLBatchPsoKeyEntry *mglBatchPsoKeyCacheFind(
+    const MGLStateKey *key)
+{
+    if (!key) {
+        return NULL;
+    }
+    const MGLBatchPsoKeyEntry *e =
+        &g_mglBatchPsoKeyCache[mglBatchPsoKeyHash(key) &
+                               (MGL_BATCH_PSO_KEY_CACHE_SIZE - 1u)];
+    if (!e->valid || memcmp(&e->key, key, sizeof(e->key)) != 0) {
+        return NULL;
+    }
+    return e;
+}
+
+int mglBatchPsoCaptureActivation(void *renderer,
+                                 MGLBatchPsoActivation *activation_out)
+{
+    if (!renderer || !activation_out) {
+        return 0;
+    }
+    MGLPipelineCachePort cache = mglRendererPipelineCachePort(renderer);
+    const MGLPipelineCacheState *state = cache.state;
+    if (!state) {
+        return 0;
+    }
+    memset(activation_out, 0, sizeof(*activation_out));
+    activation_out->color0_format = state->pipelineColor0Format;
+    activation_out->depth_format = state->pipelineDepthFormat;
+    activation_out->stencil_format = state->pipelineStencilFormat;
+    activation_out->program_name = state->pipelineProgramName;
+    activation_out->vertex_function = state->pipelineVertexFunction;
+    activation_out->fragment_function = state->pipelineFragmentFunction;
+    return 1;
+}
+
+static int mglBatchPsoLookupEntryPipeline(void *renderer,
+                                          const MGLBatchPsoKeyEntry *entry,
+                                          void **pipeline_out,
+                                          void **vertex_function_out,
+                                          void **fragment_function_out)
+{
+    if (pipeline_out) *pipeline_out = NULL;
+    if (vertex_function_out) *vertex_function_out = NULL;
+    if (fragment_function_out) *fragment_function_out = NULL;
+    if (!renderer || !entry) {
+        return 0;
+    }
+    MGLPipelineCachePort cache = mglRendererPipelineCachePort(renderer);
+    if (!cache.lookup_pipeline) {
+        return 0;
+    }
+    void *pipeline = NULL, *vfn = NULL, *ffn = NULL;
+    if (!cache.lookup_pipeline(cache.object, entry->words, &pipeline,
+                               &vfn, &ffn) ||
+        !pipeline) {
+        return 0;
+    }
+    if (pipeline_out) *pipeline_out = pipeline;
+    if (vertex_function_out) *vertex_function_out = vfn;
+    if (fragment_function_out) *fragment_function_out = ffn;
+    return 1;
+}
+
+int mglBatchPsoLookupPipeline(void *renderer, const MGLDrawBatch *batch,
+                              void **pipeline_out)
+{
+    if (!batch) {
+        return 0;
+    }
+    return mglBatchPsoLookupEntryPipeline(
+        renderer, mglBatchPsoKeyCacheFind(&batch->key), pipeline_out,
+        NULL, NULL);
+}
+
+int mglBatchPsoActivateForBatch(void *renderer, const MGLDrawBatch *batch,
+                                void **pipeline_out)
+{
+    if (pipeline_out) {
+        *pipeline_out = NULL;
+    }
+    if (!renderer || !batch) {
+        return 0;
+    }
+    const MGLBatchPsoKeyEntry *entry =
+        mglBatchPsoKeyCacheFind(&batch->key);
+    if (!entry || !entry->activation_valid) {
+        return 0;
+    }
+    void *pipeline = NULL, *vfn = NULL, *ffn = NULL;
+    if (!mglBatchPsoLookupEntryPipeline(renderer, entry, &pipeline, &vfn,
+                                        &ffn)) {
+        return 0;
+    }
+    MGLPipelineCachePort cache = mglRendererPipelineCachePort(renderer);
+    if (cache.activate) {
+        /* Same fallback order as the sync path: prefer the functions the
+         * lookup returned, fall back to the recorded pair when the cache
+         * entry carries no function metadata. */
+        cache.activate(
+            cache.object, pipeline,
+            (uint32_t)entry->activation.color0_format,
+            (uint32_t)entry->activation.depth_format,
+            (uint32_t)entry->activation.stencil_format,
+            entry->activation.program_name,
+            vfn ? vfn : entry->activation.vertex_function,
+            ffn ? ffn : entry->activation.fragment_function);
+    }
+    if (pipeline_out) {
+        *pipeline_out = pipeline;
+    }
     return 1;
 }

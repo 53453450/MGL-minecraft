@@ -279,6 +279,12 @@ void mglBatchRtMarkColorAttachmentWritten(void *renderer, GLMContext ctx,
 void mglBatchRtMarkCurrentFramebufferDrawAttachments(void *renderer,
                                                      GLMContext ctx);
 
+/* Workspace-free variant for the batch op path: the framebuffer and the
+ * draw-buffer/depth/stencil selection come from the batch key's path_*
+ * capture rather than ctx->active_state. */
+void mglBatchRtMarkDrawAttachmentsForBatch(void *renderer, GLMContext ctx,
+                                           const MGLDrawBatch *batch);
+
 /* ---- A3: trace fill helpers (shrink replay_trace ObjC) ---- */
 
 int mgl_batch_trace_should_emit(int log_enabled, int should_log_replay,

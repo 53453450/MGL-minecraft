@@ -236,6 +236,64 @@ void mglBatchIssueDirectBatch(void *renderer, MGLDrawBatch *batch, GLMContext gl
  * mglBatchIssueDirectBatch (ineligible batch, failed binding plan, or
  * any unresolvable bind). */
 
+/* Shared bind-op preflight for the op replay path: builds the vertex
+ * binding plan and resolves every bind op exactly as the issue path
+ * does before encoding.  mglBatchIssueDirectBatchOps uses it so a
+ * resolve failure cannot leave half-encoded draws behind a legacy
+ * re-issue; the workspace-free flush preflight uses it because no
+ * legacy fallback exists there.  Returns 1 when every bind op
+ * resolves; rc_out (optional) receives the built context. */
+int mglBatchOpsPreflightBinds(void *renderer, GLMContext glm_ctx,
+                              MGLDrawBatch *batch,
+                              MGLBatchBindResolveCtx *rc_out)
+{
+    if (!renderer || !glm_ctx || !batch || batch->ops.count == 0u ||
+        !batch->ops.ops) {
+        return 0;
+    }
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+    void *bindingOwner =
+        areas.binding_state_owner ? *areas.binding_state_owner : NULL;
+    if (!bindingOwner) {
+        return 0;
+    }
+    MGLBatchBindResolveCtx rc;
+    memset(&rc, 0, sizeof(rc));
+    rc.ctx = glm_ctx;
+    rc.batch = batch;
+    rc.renderer = renderer;
+    if (!mglBatchBuildVertexBindingPlan(glm_ctx, batch, &rc.vplan) ||
+        rc.vplan.state != 1) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < batch->ops.count; i++) {
+        const MGLBatchOp *op = &batch->ops.ops[i];
+        switch (op->kind) {
+        case MGL_BATCH_OP_SET_VERTEX_BUFFER:
+        case MGL_BATCH_OP_SET_FRAGMENT_BUFFER:
+        case MGL_BATCH_OP_SET_INDEX_BUFFER:
+        case MGL_BATCH_OP_SET_TEXTURE:
+        case MGL_BATCH_OP_SET_SAMPLER:
+        case MGL_BATCH_OP_SET_UNIFORM_BUFFER: {
+            MGLBatchOpBindResolution rs[8];
+            if (mglBatchOpResolveBind(&rc, op, rs,
+                                      (uint32_t)(sizeof(rs) /
+                                                 sizeof(rs[0]))) < 0) {
+                return 0;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    if (rc_out) {
+        *rc_out = rc;
+    }
+    return 1;
+}
+
 int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
                                 GLMContext glm_ctx,
                                 const MGLEncodeContext *encCtx)
@@ -259,43 +317,15 @@ int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
     }
 
     MGLBatchBindResolveCtx rc;
-    memset(&rc, 0, sizeof(rc));
-    rc.ctx = glm_ctx;
-    rc.batch = batch;
-    rc.renderer = renderer;
-    if (!mglBatchBuildVertexBindingPlan(glm_ctx, batch, &rc.vplan) ||
-        rc.vplan.state != 1) {
-        MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);
-        return 0;
-    }
-
     /* Preflight: resolve every bind op before the walker encodes
      * anything.  A resolve failure mid-stream would leave already
      * encoded draws behind while the caller falls back to the legacy
      * issue (which re-encodes every command) — resolving up front keeps
      * the fallback clean and doubles as the buffer/texture
      * materialization pass (mglBufferMtl, sampler/texture facts). */
-    for (uint32_t i = 0; i < batch->ops.count; i++) {
-        const MGLBatchOp *op = &batch->ops.ops[i];
-        switch (op->kind) {
-        case MGL_BATCH_OP_SET_VERTEX_BUFFER:
-        case MGL_BATCH_OP_SET_FRAGMENT_BUFFER:
-        case MGL_BATCH_OP_SET_INDEX_BUFFER:
-        case MGL_BATCH_OP_SET_TEXTURE:
-        case MGL_BATCH_OP_SET_SAMPLER:
-        case MGL_BATCH_OP_SET_UNIFORM_BUFFER: {
-            MGLBatchOpBindResolution rs[8];
-            if (mglBatchOpResolveBind(&rc, op, rs,
-                                      (uint32_t)(sizeof(rs) /
-                                                 sizeof(rs[0]))) < 0) {
-                MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);
-                return 0;
-            }
-            break;
-        }
-        default:
-            break;
-        }
+    if (!mglBatchOpsPreflightBinds(renderer, glm_ctx, batch, &rc)) {
+        MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);
+        return 0;
     }
 
     MGLDrawEncodeState dst;

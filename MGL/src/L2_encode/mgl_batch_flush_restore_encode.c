@@ -31,6 +31,8 @@
 #include "mgl_batch_mtl_encode.h"
 #include "mgl_batch_binding_plan.h" /* mglBatchPsoKeyCacheStore */
 #include "mgl_pso_build_ops.h"      /* mglRenderPassLastPipelineKeyWords */
+#include "mgl_batch_simple.h"       /* mglBatchSimpleFullyCulled */
+#include "mgl_render_pass_ops_shared.h" /* mglRenderPassGetPersistentState */
 #include "mgl_draw_command_shared.h"
 #include "mgl_types_state.h"
 #include <assert.h>
@@ -141,7 +143,11 @@ static int cProc(void *v)
   if (rc) {
       uint64_t words[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS];
       if (mglRenderPassLastPipelineKeyWords(words)) {
-          mglBatchPsoKeyCacheStore(&c->batch->key, words);
+          MGLBatchPsoActivation activation;
+          const int have_act =
+              mglBatchPsoCaptureActivation(c->r, &activation);
+          mglBatchPsoKeyCacheStore(&c->batch->key, words,
+                                   have_act ? &activation : NULL);
       }
   }
   return rc; }
@@ -221,6 +227,204 @@ static void skipTraceCmd(void *v, uint32_t i)
       &c->batch->commands[i], c->ctx, c->hit, c->bi, i, "SKIP", c->reason); }
 
 
+/* ==== P1 workspace-free flush ==========================================
+ * When every pending batch is planner-simple AND the consume-side
+ * preflight below passes, the flush skips the replay workspace entirely:
+ * no GLMState copy, no active_state switch, no per-batch restore.  The
+ * op streams carry everything the draws need; the live encoder/pass
+ * must already match every batch (all batches share one pass — FBO
+ * rotation is a legacy-path concern until a workspace-free encoder
+ * creation variant exists). */
+
+static int mglBatchFlushWsFreeBatchEligible(void *renderer,
+                                            GLMContext glm_ctx,
+                                            MGLDrawBatch *batch)
+{
+    if (!batch->ops_eligible || batch->ops.count == 0u ||
+        !batch->ops.ops || batch->path_uses_cull_distance) {
+        return 0;
+    }
+    if (!mglBatchOpsPassMatches(renderer, glm_ctx, batch)) {
+        return 0;
+    }
+    /* rt_mark needs the FBO object for named targets; an unresolvable
+     * name would silently drop hazard marks, so reject it here. */
+    if (batch->key.fbo_name != 0 &&
+        !mglBatchKeyFramebuffer(glm_ctx, &batch->key)) {
+        return 0;
+    }
+    void *pipeline = NULL;
+    if (!mglBatchPsoLookupPipeline(renderer, batch, &pipeline) ||
+        !pipeline) {
+        return 0;
+    }
+    MGLBatchBindResolveCtx rc;
+    if (!mglBatchOpsPreflightBinds(renderer, glm_ctx, batch, &rc)) {
+        return 0;
+    }
+    /* A scissor-disabled batch needs a full-extent scissor reset at
+     * consume time (the encoder keeps the previous batch's rect);
+     * without a derivable pass size we cannot compute it. */
+    if (!batch->key.scissor_enabled) {
+        uint32_t w = 0, h = 0;
+        if (!mglBatchOpsPassSize(glm_ctx, batch, &w, &h)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int mglBatchFlushWsFreeEligible(void *renderer, GLMContext glm_ctx,
+                                       MGLCommandBuffer *cb)
+{
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+    MGLCommandState *command = areas.command;
+    MGLRenderEncoderOwner *encOwner =
+        command ? command->currentRenderEncoderOwner : NULL;
+    if (!encOwner || !mglRenderEncoderOwnerHasCurrent(encOwner)) {
+        return 0;
+    }
+    MGLRenderPassState passState;
+    if (!command ||
+        !mglRenderPassGetPersistentState(command, &passState)) {
+        return 0;
+    }
+    void *bindingOwner =
+        areas.binding_state_owner ? *areas.binding_state_owner : NULL;
+    if (!bindingOwner) {
+        return 0;
+    }
+    for (uint32_t b = 0; b < cb->batch_count; b++) {
+        MGLDrawBatch *batch = &cb->batches[b];
+        if (batch->command_count == 0u) {
+            continue;
+        }
+        if (!mglBatchFlushWsFreeBatchEligible(renderer, glm_ctx, batch)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Workspace-free flush loop: every batch replays its op stream against
+ * the live encoder.  Skip predicates mirror the legacy check stage;
+ * PSO activation mirrors what processGLState would have left in the
+ * pipeline cache; raster state comes from the recorded ops. */
+static void mglBatchFlushRunBatchesWsFree(void *renderer,
+                                          GLMContext glm_ctx,
+                                          MGLBatchFlushPass *pass)
+{
+    MGLCommandBuffer *cb = &glm_ctx->draw_command_buffer;
+    MGLBatchFlushLoopState st;
+    memset(&st, 0, sizeof(st));
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+    void *bindingOwner =
+        areas.binding_state_owner ? *areas.binding_state_owner : NULL;
+    MGLRenderEncoderOwner *encOwner =
+        mglRendererCommandStateFor(renderer)->currentRenderEncoderOwner;
+    MGLEncodeContext enc;
+    memset(&enc, 0, sizeof(enc));
+    enc.render_encoder_owner = encOwner;
+    enc.state = glm_ctx->active_state;
+    uint32_t skipped = pass->skipped;
+    for (uint32_t b = 0; b < cb->batch_count; b++) {
+        MGLDrawBatch *batch = &cb->batches[b];
+        const uint32_t cmd_count = batch->command_count;
+        if (cmd_count == 0u) {
+            continue;
+        }
+        if (mglBatchOpsRasterizationEmpty(glm_ctx, batch)) {
+            mglBatchTraceSkipCommands(renderer, batch, glm_ctx, pass->hit, b,
+                                      "SKIP_EMPTY_RASTER",
+                                      "empty_rasterization", &skipped);
+            continue;
+        }
+        if (mglBatchSimpleFullyCulled(batch->path_cull_face,
+                                      batch->path_cull_face_mode,
+                                      batch->commands[0].mode)) {
+            mglBatchTraceSkipCommands(renderer, batch, glm_ctx, pass->hit, b,
+                                      "SKIP_FULLY_CULLED",
+                                      "front_and_back_culled", &skipped);
+            continue;
+        }
+        void *pipeline = NULL;
+        if (!bindingOwner || !encOwner ||
+            !mglBatchPsoActivateForBatch(renderer, batch, &pipeline) ||
+            !pipeline ||
+            mglRenderBindingSetPipelineIfNeededForOwner(
+                bindingOwner, encOwner, pipeline) < 0) {
+            static uint64_t s_wsfreePsoDrop = 0;
+            const uint64_t hitn = ++s_wsfreePsoDrop;
+            if (hitn <= 8ull || (hitn % 512ull) == 0ull) {
+                fprintf(stderr,
+                        "MGL WARNING: ws-free flush dropped batch %u "
+                        "(PSO resolve/set failed) hit=%llu\n",
+                        (unsigned)b, (unsigned long long)pass->hit);
+            }
+            continue;
+        }
+        if (!batch->key.scissor_enabled) {
+            uint32_t w = 0, h = 0;
+            if (mglBatchOpsPassSize(glm_ctx, batch, &w, &h)) {
+                mglRenderBindingSetScissorForOwner(
+                    bindingOwner, encOwner, 0, 0,
+                    (uint64_t)w, (uint64_t)h);
+            }
+        }
+        mglRendererSetTraceReplayIdentity(renderer, pass->hit, b);
+        mglBatchTraceReplayBatch(renderer, batch, glm_ctx, pass->hit, b,
+                                 "ISSUE_DIRECT");
+        MGL_PERF_INC(g_mglBatchesDirectSinceSwap);
+        MGL_PERF_ADD(g_mglDrawDirectSinceSwap, cmd_count);
+        mgl_batch_flush_accum_path(&st.path_stats, MGL_BATCH_SELECT_DIRECT,
+                                   cmd_count);
+        if (!mglBatchIssueDirectBatchOps(renderer, batch, glm_ctx, &enc)) {
+            /* Preflight proved every bind resolves, so a 0 here means an
+             * encode-side failure; there is no workspace to fall back
+             * to, so drop the batch loudly. */
+            static uint64_t s_wsfreeIssueDrop = 0;
+            const uint64_t hitn = ++s_wsfreeIssueDrop;
+            if (hitn <= 8ull || (hitn % 512ull) == 0ull) {
+                fprintf(stderr,
+                        "MGL WARNING: ws-free flush dropped batch %u "
+                        "(op replay failed) hit=%llu\n",
+                        (unsigned)b, (unsigned long long)pass->hit);
+            }
+            MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);
+            continue;
+        }
+        MGL_PERF_INC(g_mglBatchOpsReplaySinceSwap);
+        MGLBatchCmdFrameStats fst;
+        mgl_batch_flush_accum_cmd_frame_stats(batch, &fst);
+        MGL_FRAME_ADD(g_mglDrawArraysSinceSwap, fst.array_draws);
+        MGL_FRAME_ADD(g_mglDrawArrayVerticesSinceSwap, fst.array_vertices);
+        MGL_FRAME_ADD(g_mglDrawElementsSinceSwap, fst.element_draws);
+        MGL_FRAME_ADD(g_mglDrawElementIndicesSinceSwap, fst.element_indices);
+        mglBatchRtMarkDrawAttachmentsForBatch(renderer, glm_ctx, batch);
+    }
+    pass->skipped = skipped;
+    MGL_FRAME_STORE(g_mglLastDrawArraysSeconds, mglTraceNowSeconds());
+    if (mgl_batch_flush_should_trace_log(
+            pass->hit, cb->total_commands, kMGLDiagnosticStateLogs ? 1 : 0,
+            skipped, 0)) {
+        mglTraceLog(
+            "MGL TRACE flushDrawBuffer hit=%llu batches=%u totalCommands=%u "
+            "arrays=%u elements=%u streamMergedBatches=%u streamMergedCommands=%u "
+            "mdiBatches=%u mdiCommands=%u icbBatches=%u icbCommands=%u "
+            "directBatches=%u directCommands=%u skippedCommands=%u "
+            "workspaceFree=1",
+            (unsigned long long)pass->hit, cb->batch_count, cb->total_commands,
+            cb->array_cmd_count, cb->element_cmd_count,
+            st.path_stats.stream_batches, st.path_stats.stream_commands,
+            st.path_stats.mdi_batches, st.path_stats.mdi_commands,
+            st.path_stats.icb_batches, st.path_stats.icb_commands,
+            st.path_stats.direct_batches, st.path_stats.direct_commands,
+            skipped);
+    }
+}
+
 /* Body of the former flushDrawBufferLocked: up to (not including) the @try --
  * bind the context, take the batch snapshot and switch to the replay workspace.
  * Returns 0 when there is nothing to replay. */
@@ -238,12 +442,13 @@ int mglBatchFlushBegin(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pa
     pass->hit = ++s_hit;
     pass->skipped = 0;
 
-    /* P1 staging: classify the pending batches.  Counter-only today — the
-     * flush still runs through the replay workspace.  All-simple flushes are
-     * the population that can later skip the GLMState copy and the
-     * active_state switch once the record side emits op streams.
+    /* P1 staging: classify the pending batches.  All-simple flushes whose
+     * consume-side preflight also passes skip the replay workspace
+     * entirely (workspace_free below); the rest still copy GLMState into
+     * the replay workspace.
      * uses_shader_draw_params is approximated from 0 here; the record side
      * does not carry it per batch yet (P2). */
+    int all_simple = 0;
     {
         MGLBatchFlushClassifyInputs classify_in;
         classify_in.draw_defer_enabled = glm_ctx->draw_defer_enabled ? 1u : 0u;
@@ -255,9 +460,18 @@ int mglBatchFlushBegin(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pa
                      classify_out.simple_batches);
         MGL_PERF_ADD(g_mglFlushLegacyBatchesSinceSwap,
                      classify_out.legacy_batches);
-        if (classify_out.all_simple) {
+        all_simple = classify_out.all_simple;
+        if (all_simple) {
             MGL_PERF_INC(g_mglFlushAllSimpleSinceSwap);
         }
+    }
+
+    pass->workspace_free = 0;
+    if (all_simple &&
+        mglBatchFlushWsFreeEligible(renderer, glm_ctx, cb)) {
+        pass->workspace_free = 1;
+        MGL_PERF_INC(g_mglFlushWorkspaceFreeSinceSwap);
+        return 1;
     }
 
     /* The session owns the workspace copy, saved/live pointers, error slots
@@ -343,6 +557,11 @@ static void mglBatchShadowPlan(void *renderer, GLMContext glm_ctx,
 void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pass)
 {
     MGLCommandBuffer *cb = &glm_ctx->draw_command_buffer;
+    if (pass->workspace_free) {
+        mglBatchFlushRunBatchesWsFree(renderer, glm_ctx, pass);
+        mglBatchShadowPlan(renderer, glm_ctx, cb, 0);
+        return;
+    }
     uint64_t hit = pass->hit;
     uint32_t skipped = pass->skipped;
     MGLRendererStateView areas; mglRendererFillStateView(renderer, &areas);
@@ -436,6 +655,12 @@ void mglBatchTeardownReplay(void *renderer, GLMContext glm_ctx, MGLBatchFlushPas
 {
     MGLRendererStateView areas; mglRendererFillStateView(renderer, &areas);
     mglCoreAssertDualProxy(areas.core, glm_ctx);
+    if (pass->workspace_free) {
+        /* No replay workspace was ever activated: only the batch-side
+         * bookkeeping teardown applies. */
+        mglBatchResetFlushState(renderer, glm_ctx);
+        return;
+    }
     /* Phase 1: sync hash tables back onto live state and point active_state
      * at &ctx->state again (was the inline T11-1 teardown block). */
     mglStateReplayPrepareTeardown(&pass->replay);

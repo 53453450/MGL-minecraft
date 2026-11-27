@@ -310,6 +310,14 @@ typedef struct {
     uint8_t         path_stencil_test;
     uint8_t         path_has_stencil_format;
     uint8_t         path_max_color_attachments;
+    /* Write masks feeding the workspace-free RT-write marks: legacy
+     * mglBatchRtMarkCurrentFramebufferDrawAttachments gates the depth and
+     * stencil marks on these; capture them with the rest of the path
+     * inputs so the mark does not need the replay workspace. */
+    uint8_t         path_depth_writemask;
+    uint8_t         path_stencil_writemask;
+    uint8_t         path_stencil_back_writemask;
+    uint8_t         _path_pad;
     /* Raw draw-expansion inputs captured at the same point: enough to build
      * an MGLDrawEncodeState per draw op without a GLMState (polygon_mode +
      * the primitive-restart triple).  The path_* booleans above are the

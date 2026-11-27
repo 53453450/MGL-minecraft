@@ -45,7 +45,10 @@
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_command.h"
 #include "mgl_render_api_binding.h"
+#include "mgl_render_api_buffer.h"   /* DrawBufferIsColorAttachment/DefaultFBOCompat */
 #include "mgl_texture_backend.h"
+#include "mgl_batch_binding_plan.h" /* mglBatchKeyFramebuffer */
+#include "mgl_pso_format_class.h"   /* mglRenderDrawBufferIsNone */
 
 /* Defined in MGLRenderer+Draw.m (C linkage); the ObjC private header declares
  * it, so C declares it here. */
@@ -110,10 +113,11 @@ static int mglBatchRtMarkHostRpHas(void *v, void *mtl)
     return 0;
 }
 
-void mglBatchRtMarkColorAttachmentWritten(void *renderer, GLMContext ctx,
-                                          uint32_t attachment_index)
+static void mglBatchRtMarkColorAttachmentWrittenForFbo(void *renderer,
+                                                       GLMContext ctx,
+                                                       Framebuffer *fbo,
+                                                       uint32_t attachment_index)
 {
-    Framebuffer *fbo = (ctx && ctx->active_state) ? ctx->active_state->framebuffer : NULL;
     if (!fbo ||
         !mgl_batch_rt_attachment_active(fbo->color_attachment_bitfield,
                                         attachment_index,
@@ -124,6 +128,14 @@ void mglBatchRtMarkColorAttachmentWritten(void *renderer, GLMContext ctx,
     Texture *tex = mglRendererAttachmentTextureFor(ctx, attachment);
     mglMarkTextureLevelRenderTargetWrittenImpl(tex, attachment->level,
                                               __func__, __LINE__);
+}
+
+void mglBatchRtMarkColorAttachmentWritten(void *renderer, GLMContext ctx,
+                                          uint32_t attachment_index)
+{
+    Framebuffer *fbo = (ctx && ctx->active_state) ? ctx->active_state->framebuffer : NULL;
+    mglBatchRtMarkColorAttachmentWrittenForFbo(renderer, ctx, fbo,
+                                               attachment_index);
 }
 
 void mglBatchRtMarkCurrentFramebufferDrawAttachments(void *renderer,
@@ -196,4 +208,143 @@ void mglBatchRecordElementDrawSubmitted(void *renderer, GLMContext ctx, GLenum m
     MGL_FRAME_INC(g_mglDrawElementsSinceSwap);
     MGL_FRAME_ADD(g_mglDrawElementIndicesSinceSwap, index_count);
     mglBatchRtMarkCurrentFramebufferDrawAttachments(renderer, ctx);
+}
+
+/* ==== workspace-free batch variant ====
+ * The batch op path has no replay workspace: ctx->active_state still
+ * points at live state, so the framebuffer and the draw-buffer/depth/
+ * stencil selection must come from the batch key's path_* capture. */
+
+typedef struct {
+    void *renderer;
+    GLMContext glm;
+    Framebuffer *fbo;
+    const uint32_t *draw_buffers;
+    uint32_t draw_buffer_count;
+    uint32_t max_color_attachments;
+} MGLBatchRtMarkBatchCtx;
+
+static int mglBatchRtMarkBatchResolveSlot(void *v, uint32_t slot,
+                                          uint32_t *att_out)
+{
+    MGLBatchRtMarkBatchCtx *c = (MGLBatchRtMarkBatchCtx *)v;
+    if (slot >= c->draw_buffer_count) {
+        return 0;
+    }
+    const uint32_t db = c->draw_buffers[slot];
+    if (mglRenderDrawBufferIsNone(db)) {
+        return 0;
+    }
+    uint32_t att = 0u;
+    if (mglRenderDrawBufferIsColorAttachment(db, c->max_color_attachments,
+                                             &att)) {
+        if (att_out) {
+            *att_out = att;
+        }
+        return 1;
+    }
+    if (mglRenderDrawBufferIsDefaultFBOCompat(db)) {
+        if (att_out) {
+            *att_out = 0u;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static void mglBatchRtMarkBatchMarkAttachment(void *v, uint32_t att)
+{
+    MGLBatchRtMarkBatchCtx *c = (MGLBatchRtMarkBatchCtx *)v;
+    mglBatchRtMarkColorAttachmentWrittenForFbo(c->renderer, c->glm, c->fbo,
+                                               att);
+}
+
+static void *mglBatchRtMarkBatchAttachmentMtl(void *v, uint32_t att)
+{
+    MGLBatchRtMarkBatchCtx *c = (MGLBatchRtMarkBatchCtx *)v;
+    Texture *tex =
+        mglRendererAttachmentTextureFor(c->glm,
+                                        &c->fbo->color_attachments[att]);
+    return (tex && mglTextureMtl(tex)) ? mglTextureMtl(tex) : NULL;
+}
+
+static int mglBatchRtMarkBatchRpHas(void *v, void *mtl)
+{
+    MGLBatchRtMarkBatchCtx *c = (MGLBatchRtMarkBatchCtx *)v;
+    void *owner =
+        mglRendererCommandStateFor(c->renderer)->renderPassStateOwner;
+    for (GLuint slot = 0u; slot < MAX_COLOR_ATTACHMENTS; slot++) {
+        if (mglRenderGetRenderPassAttachmentTextureOwner(
+                owner, MGL_RENDER_RENDER_PASS_ATTACHMENT_COLOR, slot) == mtl) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void mglBatchRtMarkDrawAttachmentsForBatch(void *renderer, GLMContext ctx,
+                                           const MGLDrawBatch *batch)
+{
+    if (!renderer || !ctx || !batch) {
+        return;
+    }
+    /* fbo_name == 0 is the default framebuffer: the legacy path sees
+     * active_state->framebuffer == NULL there and marks nothing, so the
+     * batch variant does the same.  A named FBO that no longer resolves
+     * cannot be marked safely — the ws-free preflight rejects those
+     * batches, so reaching here with NULL means default. */
+    Framebuffer *fbo = NULL;
+    if (batch->key.fbo_name != 0) {
+        fbo = mglBatchKeyFramebuffer(ctx, &batch->key);
+        if (!fbo) {
+            return;
+        }
+    } else {
+        return;
+    }
+    MGLBatchRtMarkBatchCtx c;
+    memset(&c, 0, sizeof(c));
+    c.renderer = renderer;
+    c.glm = ctx;
+    c.fbo = fbo;
+    c.draw_buffers = batch->path_draw_buffers;
+    c.draw_buffer_count = batch->path_draw_buffer_count > 0
+        ? (uint32_t)batch->path_draw_buffer_count
+        : 0u;
+    if (c.draw_buffer_count > MAX_COLOR_ATTACHMENTS) {
+        c.draw_buffer_count = MAX_COLOR_ATTACHMENTS;
+    }
+    c.max_color_attachments = batch->path_max_color_attachments;
+    MGLBatchRtDrawMarkOps ops = {
+        .ctx = &c,
+        .max_attachments = MAX_COLOR_ATTACHMENTS,
+        .draw_buffer_count = c.draw_buffer_count,
+        .color_attachment_bitfield = fbo->color_attachment_bitfield,
+        .resolve_draw_slot = mglBatchRtMarkBatchResolveSlot,
+        .mark_attachment = mglBatchRtMarkBatchMarkAttachment,
+        .has_rp_owner =
+            mglRendererCommandStateFor(renderer)->renderPassStateOwner ? 1 : 0,
+        .attachment_mtl = mglBatchRtMarkBatchAttachmentMtl,
+        .rp_has_mtl = mglBatchRtMarkBatchRpHas,
+    };
+    mgl_batch_rt_run_draw_attachments(&ops);
+
+    /* Same GL 4.6 §17.3.3/§17.3.4 gating as the workspace variant, fed by
+     * the batch's record-time path capture. */
+    Texture *depth = NULL;
+    if (fbo->depth.texture && batch->path_depth_test &&
+        batch->path_depth_writemask) {
+        depth = mglRendererAttachmentTextureFor(ctx, &fbo->depth);
+        mglMarkTextureLevelRenderTargetWrittenImpl(depth, fbo->depth.level,
+                                                  __func__, __LINE__);
+    }
+    if (fbo->stencil.texture && batch->path_stencil_test &&
+        (batch->path_stencil_writemask || batch->path_stencil_back_writemask)) {
+        Texture *stencil =
+            mglRendererAttachmentTextureFor(ctx, &fbo->stencil);
+        if (stencil != depth) {
+            mglMarkTextureLevelRenderTargetWrittenImpl(
+                stencil, fbo->stencil.level, __func__, __LINE__);
+        }
+    }
 }

@@ -109,15 +109,49 @@ int mglBatchOpsRasterizationEmpty(GLMContext ctx, const MGLDrawBatch *batch);
 int mglBatchOpsPassMatches(void *renderer, GLMContext ctx,
                            const MGLDrawBatch *batch);
 
+/* PSO activation record: the values cache.activate() would have been
+ * called with for this batch's state, captured at flush time next to
+ * the key words.  The workspace-free consume path replays them so
+ * MGLPipelineCacheState mirrors what the sync path leaves behind. */
+typedef struct MGLBatchPsoActivation_t {
+    uint64_t color0_format;
+    uint64_t depth_format;
+    uint64_t stencil_format;
+    uint32_t program_name;
+    uint32_t _pad;
+    void *vertex_function;
+    void *fragment_function;
+} MGLBatchPsoActivation;
+
 /* PSO key cache: MGLStateKey -> the 7-word pipeline-cache key the sync
- * path computed for that state.  Populated during the legacy per-batch
- * flush (zero extra cost — the words come out of the sync itself) and
- * consulted by the workspace-free consume path.  Lookup misses and
- * collisions only mean "not eligible", never wrong. */
+ * path computed for that state plus the activation record that
+ * accompanied it.  Populated during the legacy per-batch flush (zero
+ * extra cost — both come out of the sync itself) and consulted by the
+ * workspace-free consume path.  Lookup misses and collisions only mean
+ * "not eligible", never wrong. */
 void mglBatchPsoKeyCacheStore(const MGLStateKey *key,
-                              const uint64_t *words);
+                              const uint64_t *words,
+                              const MGLBatchPsoActivation *activation);
 int mglBatchPsoKeyCacheLookup(const MGLStateKey *key,
                               uint64_t *words_out);
+
+/* Capture the current MGLPipelineCacheState activation fields (the
+ * values the last cache.activate stored).  Returns 0 when the cache
+ * state is unavailable. */
+int mglBatchPsoCaptureActivation(void *renderer,
+                                 MGLBatchPsoActivation *activation_out);
+
+/* Workspace-free PSO resolve for `batch`: key cache -> words ->
+ * MGLPipelineCachePort.lookup_pipeline.  No side effects; the preflight
+ * uses this to prove a live pipeline exists for the batch's key. */
+int mglBatchPsoLookupPipeline(void *renderer, const MGLDrawBatch *batch,
+                              void **pipeline_out);
+
+/* lookup_pipeline + cache.activate with the stored activation record,
+ * leaving MGLPipelineCacheState exactly as the sync path would have.
+ * Returns the resolved pipeline for SetPipelineIfNeededForOwner. */
+int mglBatchPsoActivateForBatch(void *renderer, const MGLDrawBatch *batch,
+                                void **pipeline_out);
 
 void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan);
 
