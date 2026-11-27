@@ -1,27 +1,34 @@
 #ifndef MGL_BATCH_BINDING_PLAN_H
 #define MGL_BATCH_BINDING_PLAN_H
 
-/* Per-batch vertex binding plan for op-stream replay.
+/* Per-batch binding plan for op-stream replay.
  *
- * The recorded SET_VERTEX_BUFFER ops carry GL binding indices; the Metal
- * vertex buffer slots come from mglRenderPlanVertexAttribBuffers, which
- * groups enabled/program-used attributes by (buffer, stride, divisor) —
- * not a trivial GL-index -> slot map.  This module builds that plan once
- * per batch from the batch key's VAO/program names (object tables are
- * shared between live and replay state, so ctx->state lookups are valid
- * without a replay workspace) and answers "GL binding index -> Metal
- * slot + bind offset" queries for mglBatchOpResolveBind.
+ * The recorded bind ops carry GL objects and GL-side slots; the Metal
+ * slots come from program/VAO reflection that the flush path normally
+ * reads out of the replay workspace.  This module resolves those inputs
+ * once per batch from the batch key's object names (the object tables
+ * are shared between live and replay state, so ctx->state lookups are
+ * valid without a workspace) and answers the consumer's queries:
  *
- * The plan deliberately fails closed: if any mapped attribute stream is
- * not reachable through a binding-table index (the non-table compat path
- * leaves attrib->buffer set while vao->bindings[i] is empty, and the op
- * stream only records binding points), the whole plan is marked failed so
- * the caller falls back to the legacy restore+issue path rather than
- * silently dropping vertex data. */
+ *  - vertex: GL binding index -> Metal vertex buffer slot + offset, via
+ *    mglRenderPlanVertexAttribBuffers (attribs grouped by
+ *    buffer/stride/divisor — not a trivial index map);
+ *  - stage programs: key -> Program* per shader stage, used by
+ *    mglBatchOpResolveBind for UBO / plain-uniform reflection through
+ *    the program's cached MGLBufferBindingPlan;
+ *  - coverage: resource types the op stream does not record (SSBO,
+ *    images, separate image/sampler, non-vertex-stage inputs, ...) mark
+ *    the plan failed so the caller falls back to legacy rather than
+ *    silently dropping binds.
+ *
+ * The plan fails closed throughout: any mapped attribute stream that is
+ * only reachable through the non-table attrib->buffer path, or any
+ * program resource type without a recorded op, fails the whole plan. */
 
 #include "glm_context.h"
 #include "draw_command.h"         /* MGLDrawBatch, MGLStateKey */
 #include "mgl_types_buffer.h"   /* BufferMapList */
+#include "mgl_types_program.h"  /* Program, _MAX_SHADER_TYPES */
 #include "mgl_types_vertex.h"   /* MGL_MAX_VERTEX_ATTRIB_BINDINGS */
 
 #ifdef __cplusplus
@@ -34,6 +41,11 @@ typedef struct MGLBatchVertexBindingPlan {
     uint32_t program_name;   /* vertex-stage program name used */
     BufferMapList map;       /* attrib-stream entries; buffer_base_index
                               * is the Metal vertex buffer slot */
+    /* Borrowed per-stage program pointers resolved from the key
+     * (monolithic program_name covers every stage; a separable pipeline
+     * contributes stage_programs[]).  NULL = no program bound for that
+     * stage. */
+    Program *stage_programs[_MAX_SHADER_TYPES];
     struct {
         uint32_t metal_slot;
         int64_t  offset;     /* plan entry offset — authoritative for
@@ -46,11 +58,11 @@ typedef struct MGLBatchVertexBindingPlan {
 
 void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan);
 
-/* Build the plan for `batch` (uses batch->key.vao_name and the
- * vertex-stage program name).  Returns 1 when the plan is usable
+/* Build the plan for `batch` (uses batch->key.vao_name plus the key's
+ * program/pipeline names).  Returns 1 when the plan is usable
  * (plan->state == 1, possibly with zero entries — a program with no
  * stage inputs legitimately maps nothing), 0 on failure
- * (plan->state == -1). */
+ * (plan->state == -1, including unrecorded resource coverage). */
 int mglBatchBuildVertexBindingPlan(GLMContext ctx,
                                    const MGLDrawBatch *batch,
                                    MGLBatchVertexBindingPlan *plan);

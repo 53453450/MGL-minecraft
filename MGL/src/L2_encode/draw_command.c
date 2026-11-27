@@ -44,6 +44,7 @@
 #include "mgl_batch_hazard.h"
 #include "mgl_batch_binding_plan.h"
 #include "mgl_batch_mtl_encode.h"
+#include "mgl_buffer_plan.h"
 #include "mgl_env_flag.h"
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_binding.h"
@@ -1609,24 +1610,104 @@ Texture *mglNamedTexture(GLMContext ctx, GLuint name)
  * kinds need the per-batch binding plan (GL slot -> Metal slot) that the
  * buffer-map external-binding-source refactor produces; until then they
  * return 0 and the caller falls back to the legacy path. */
+/* Resolve a GL UBO binding point or plain-uniform location into one
+ * buffer bind per consuming (stage, element).  The program's cached
+ * MGLBufferBindingPlan maps client bindings (GL binding index for UBOs,
+ * uniform location for plain uniforms) to Metal argument slots; the op
+ * already carries the recorded GL Buffer* + offset, which is the same
+ * BufferBaseTarget/plain_uniform_buffers slot the plan path reads.
+ * Returns the number of resolutions written, or -1 on failure. */
+static int mglBatchResolveStageBufferBinds(
+    const MGLBatchVertexBindingPlan *vplan, const MGLBatchOp *op,
+    int wantPlainUniform, MGLBatchOpBindResolution *out, uint32_t max_out)
+{
+    const int rtype =
+        wantPlainUniform ? _UNIFORM_CONSTANT_RES : _UNIFORM_BUFFER_RES;
+    int n = 0;
+    for (int stage = 0; stage < _MAX_SHADER_TYPES; stage++) {
+        Program *prog = vplan->stage_programs[stage];
+        if (!prog) {
+            continue;
+        }
+        const MGLBufferBindingPlan *bplan =
+            mglBufferBindingPlanEnsureBuilt(prog);
+        const MGLStageBufferPlan *splan =
+            bplan ? mglStageBufferPlan(bplan, stage) : NULL;
+        if (!splan) {
+            continue;
+        }
+        for (uint32_t e = 0; e < splan->entry_count; e++) {
+            const MGLBufferPlanEntry *entry = &splan->entries[e];
+            if ((int)entry->resource_type != rtype ||
+                entry->resource_index >=
+                    prog->shader_resources_list[stage][rtype].count) {
+                continue;
+            }
+            /* Struct-packed plain uniforms bind a freshly packed buffer;
+             * the binding plan already failed closed on those, so this
+             * is defensive only. */
+            if (wantPlainUniform &&
+                mglRenderBufferPlanIsStructPacked(entry->flags)) {
+                return -1;
+            }
+            MGLShaderResource *res =
+                &prog->shader_resources_list[stage][rtype]
+                     .list[entry->resource_index];
+            for (uint32_t el = 0; el < entry->element_count; el++) {
+                if (mglBufferPlanClientBindingForElement(entry, res, el) !=
+                    op->slot) {
+                    continue;
+                }
+                if (n >= (int)max_out) {
+                    return -1;
+                }
+                Buffer *glBuf = (Buffer *)op->u.bind.object;
+                void *mtl = glBuf ? mglBufferMtl(glBuf) : NULL;
+                if (!mtl) {
+                    return -1;
+                }
+                memset(&out[n], 0, sizeof(out[n]));
+                out[n].mtl_object = mtl;
+                out[n].offset = op->u.bind.offset;
+                out[n].metal_slot =
+                    mglBufferPlanMetalBindingForElement(entry, el);
+                out[n].is_vertex_stage =
+                    (stage == _VERTEX_SHADER) ? 1u : 0u;
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
+/* Returns the number of resolutions written to `out` (up to max_out),
+ * 0 when the op legitimately binds nothing, -1 when the caller must
+ * fall back to the legacy path. */
 int mglBatchOpResolveBind(GLMContext ctx, const void *batch_void,
                           const MGLBatchVertexBindingPlan *vplan,
                           const MGLBatchOp *op,
-                          MGLBatchOpBindResolution *out)
+                          MGLBatchOpBindResolution *out, uint32_t max_out)
 {
-    if (!ctx || !batch_void || !op || !out) {
-        return 0;
+    if (!ctx || !batch_void || !op || !out || max_out == 0u) {
+        return -1;
     }
     const MGLDrawBatch *batch = (const MGLDrawBatch *)batch_void;
     (void)batch;
-    memset(out, 0, sizeof(*out));
+    memset(out, 0, sizeof(*out) * max_out);
+
+    /* The binding plan gates the whole stream: unbuilt or failed means
+     * the op stream is known-incomplete for this batch, so every bind
+     * (including the index buffer) must fall back to legacy. */
+    if (!vplan || vplan->state != 1) {
+        return -1;
+    }
 
     switch (op->kind) {
     case MGL_BATCH_OP_SET_INDEX_BUFFER: {
         Buffer *glBuf = (Buffer *)op->u.bind.object;
         void *mtl = glBuf ? mglBufferMtl(glBuf) : NULL;
         if (!mtl) {
-            return 0;
+            return -1;
         }
         out->mtl_object = mtl;
         out->offset = op->u.bind.offset;
@@ -1640,12 +1721,12 @@ int mglBatchOpResolveBind(GLMContext ctx, const void *batch_void,
         int64_t planOffset = 0;
         if (!vplan ||
             !mglBatchVertexPlanLookup(vplan, op->slot, &slot, &planOffset)) {
-            return 0;
+            return -1;
         }
         Buffer *glBuf = (Buffer *)op->u.bind.object;
         void *mtl = glBuf ? mglBufferMtl(glBuf) : NULL;
         if (!mtl) {
-            return 0;
+            return -1;
         }
         out->mtl_object = mtl;
         out->offset = (uint64_t)planOffset;
@@ -1654,16 +1735,20 @@ int mglBatchOpResolveBind(GLMContext ctx, const void *batch_void,
         return 1;
     }
     case MGL_BATCH_OP_SET_FRAGMENT_BUFFER:
-    case MGL_BATCH_OP_SET_UNIFORM_BUFFER:
-        /* Need the per-batch binding plan: GL binding index -> Metal slot
-         * via the program UBO reflection. */
+        /* Recorded for completeness; no producer emits it yet — the
+         * stage-buffer reflection below covers VS/FS uniformly. */
         return 0;
+    case MGL_BATCH_OP_SET_UNIFORM_BUFFER:
+        return mglBatchResolveStageBufferBinds(
+            vplan, op,
+            (op->flags & MGL_BATCH_OP_BIND_PLAIN_UNIFORM) != 0u,
+            out, max_out);
     case MGL_BATCH_OP_SET_TEXTURE:
     case MGL_BATCH_OP_SET_SAMPLER:
         /* Need program sampler-resource reflection: texture unit ->
          * (stage, metal_slot). */
-        return 0;
+        return -1;
     default:
-        return 0;
+        return -1;
     }
 }

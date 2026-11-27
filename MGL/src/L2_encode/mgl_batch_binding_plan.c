@@ -8,6 +8,8 @@
 #include "draw_command.h"
 #include "hash_table.h"
 #include "mgl_buffer_backend.h"       /* mglBufferMtl (plan diagnostics) */
+#include "mgl_buffer_plan.h"          /* MGLBufferBindingPlan, struct-packed flag */
+#include "mgl_render_api_buffer.h"   /* mglRenderBufferPlanIsStructPacked */
 #include "mgl_types_program.h"        /* Program, mglProgramPointerUsableForName */
 #include "mgl_vertex_attrib_plan.h"
 #include "mgl_vertex_attrib_binding.h"
@@ -22,29 +24,35 @@ void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan)
     plan->state = 0;
 }
 
-/* Resolve the batch key's vertex-stage program without touching
- * ctx->active_state: a monolithic program_name covers both stages; a
- * separable pipeline contributes vertex_program_name.  Mirrors
- * mglResolveProgramForStageFromState's precedence. */
-static Program *mglBatchKeyVertexProgram(GLMContext ctx,
-                                         const MGLStateKey *key)
+/* Resolve the program bound to `stage` from the batch key without
+ * touching ctx->active_state: a monolithic program_name covers every
+ * stage; a separable pipeline contributes stage_programs[stage].
+ * Mirrors mglResolveProgramForStageFromState's precedence. */
+static Program *mglBatchKeyProgramForStage(GLMContext ctx,
+                                           const MGLStateKey *key, int stage)
 {
-    if (!ctx || !key) {
+    if (!ctx || !key || stage < 0 || stage >= _MAX_SHADER_TYPES) {
         return NULL;
     }
-    GLuint name = key->program_name != 0u
-                      ? key->program_name
-                      : key->vertex_program_name;
-    if (name == 0u) {
-        return NULL;
-    }
-    Program *program =
-        (Program *)searchHashTable(&ctx->state.program_table, name);
-    if (!program) {
-        return NULL;
-    }
-    if (!mglProgramPointerUsableForName(ctx, program, name)) {
-        return NULL;
+    Program *program = NULL;
+    if (key->program_name != 0u) {
+        program = (Program *)searchHashTable(&ctx->state.program_table,
+                                             key->program_name);
+        if (program &&
+            !mglProgramPointerUsableForName(ctx, program, key->program_name)) {
+            program = NULL;
+        }
+    } else if (key->program_pipeline_name != 0u) {
+        ProgramPipeline *pipeline =
+            (ProgramPipeline *)searchHashTable(
+                &ctx->state.program_pipeline_table,
+                key->program_pipeline_name);
+        if (pipeline && pipeline->stage_programs[stage] &&
+            mglProgramPointerUsableForName(
+                ctx, pipeline->stage_programs[stage],
+                pipeline->stage_programs[stage]->name)) {
+            program = pipeline->stage_programs[stage];
+        }
     }
     return program;
 }
@@ -88,7 +96,14 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
         return 1;
     }
 
-    Program *vertexProgram = mglBatchKeyVertexProgram(ctx, &batch->key);
+    /* Resolve every stage's program up front: the vertex attrib plan
+     * needs the VS program, and resolve_bind needs all of them for
+     * UBO/plain-uniform reflection. */
+    for (int stage = 0; stage < _MAX_SHADER_TYPES; stage++) {
+        plan->stage_programs[stage] =
+            mglBatchKeyProgramForStage(ctx, &batch->key, stage);
+    }
+    Program *vertexProgram = plan->stage_programs[_VERTEX_SHADER];
     plan->program_name = vertexProgram ? vertexProgram->name : 0u;
 
     /* Same candidate mask as mglRendererMapGLBuffersToMTLBufferMap:
@@ -167,6 +182,59 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
         if (!entry_has_table_attrib && entry->buf != NULL) {
             plan->state = -1;
             return 0;
+        }
+    }
+
+    /* Coverage check: the op stream only records vertex attrib binds,
+     * GL UBO binding points, plain uniforms, texture/sampler units and
+     * the index buffer.  Any other program resource would be silently
+     * unbound on the op path — fail the plan so the caller falls back.
+     * (Texture-sampled resources are still unresolved consumer-side, so
+     * they count as uncovered until that lands.) */
+    for (int stage = 0; stage < _MAX_SHADER_TYPES; stage++) {
+        Program *prog = plan->stage_programs[stage];
+        if (!prog) {
+            continue;
+        }
+        for (int type = 0; type < MGL_MAX_SHADER_RESOURCES; type++) {
+            if (prog->shader_resources_list[stage][type].count == 0) {
+                continue;
+            }
+            /* Buffer binds only express VS/FS stages (the bind request
+             * carries a single is_vertex_stage flag); UBO/plain-uniform
+             * resources in TES/GS programs are uncovered. */
+            const int bufferStage =
+                (stage == _VERTEX_SHADER || stage == _FRAGMENT_SHADER);
+            const int covered =
+                ((type == _UNIFORM_BUFFER_RES ||
+                  type == _UNIFORM_CONSTANT_RES) &&
+                 bufferStage) ||
+                (type == _STAGE_INPUT_RES && stage == _VERTEX_SHADER);
+            /* _SAMPLED_IMAGE_RES/_SEPARATE_* resolve through the texture
+             * ops once consumer-side sampler reflection lands; until
+             * then they are uncovered. */
+            if (!covered) {
+                plan->state = -1;
+                return 0;
+            }
+        }
+        /* Struct-packed plain uniforms bind a freshly packed buffer per
+         * draw — not the recorded per-location GL buffers — so they
+         * need the buffer-map packing path and stay uncovered. */
+        const MGLBufferBindingPlan *bplan =
+            mglBufferBindingPlanEnsureBuilt(prog);
+        const MGLStageBufferPlan *splan =
+            bplan ? mglStageBufferPlan(bplan, stage) : NULL;
+        if (splan) {
+            for (uint32_t e = 0; e < splan->entry_count; e++) {
+                if (splan->entries[e].resource_type ==
+                        _UNIFORM_CONSTANT_RES &&
+                    mglRenderBufferPlanIsStructPacked(
+                        splan->entries[e].flags)) {
+                    plan->state = -1;
+                    return 0;
+                }
+            }
         }
     }
 

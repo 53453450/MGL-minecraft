@@ -251,9 +251,13 @@ typedef struct MGLBatchOpReplayOps {
     const MGLDrawEncodeState *draw_state;
     /* Resolve one bind op's recorded GL payload (op->u.bind.object is the
      * GL Buffer/Texture/Sampler object; op->slot/flags carry the GL-side
-     * slot).  Fill *out and return 1; return 0 to abort the batch. */
+     * slot).  Fills up to max_out resolutions — one op can fan out to
+     * several stage binds (e.g. a UBO consumed by both shader stages).
+     * Returns the number of resolutions written; -1 aborts the batch
+     * (caller falls back to legacy), 0 means the op legitimately binds
+     * nothing and is skipped. */
     int (*resolve_bind)(void *ctx, const MGLBatchOp *op,
-                        MGLBatchOpBindResolution *out);
+                        MGLBatchOpBindResolution *out, uint32_t max_out);
 } MGLBatchOpReplayOps;
 
 /* `batch` supplies the op stream (batch->ops) and is otherwise unused —
@@ -271,7 +275,8 @@ struct MGLBatchVertexBindingPlan;
 int mglBatchOpResolveBind(GLMContext ctx, const void *batch,
                           const struct MGLBatchVertexBindingPlan *vplan,
                           const MGLBatchOp *op,
-                          MGLBatchOpBindResolution *out);
+                          MGLBatchOpBindResolution *out,
+                          uint32_t max_out);
 
 #ifdef __cplusplus
 }

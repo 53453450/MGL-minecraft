@@ -907,43 +907,54 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
         case MGL_BATCH_OP_SET_VERTEX_BUFFER:
         case MGL_BATCH_OP_SET_FRAGMENT_BUFFER:
         case MGL_BATCH_OP_SET_UNIFORM_BUFFER: {
-            MGLBatchOpBindResolution r;
-            memset(&r, 0, sizeof(r));
-            if (!ops->resolve_bind(ops->ctx, op, &r) || !r.mtl_object) {
+            MGLBatchOpBindResolution rs[8];
+            const int n = ops->resolve_bind(
+                ops->ctx, op, rs,
+                (uint32_t)(sizeof(rs) / sizeof(rs[0])));
+            if (n < 0) {
                 return 0;
             }
-            if (nbuf >= MGL_BATCH_MTL_BUFFER_BIND_MAX) {
-                return 0;
+            for (int k = 0; k < n; k++) {
+                if (nbuf >= MGL_BATCH_MTL_BUFFER_BIND_MAX ||
+                    !rs[k].mtl_object) {
+                    return 0;
+                }
+                bufReqs[nbuf].mtl_buffer = rs[k].mtl_object;
+                bufReqs[nbuf].gl_buffer = op->u.bind.object;
+                bufReqs[nbuf].offset = rs[k].offset;
+                bufReqs[nbuf].metal_slot = rs[k].metal_slot;
+                bufReqs[nbuf].is_vertex_stage = rs[k].is_vertex_stage;
+                nbuf++;
             }
-            bufReqs[nbuf].mtl_buffer = r.mtl_object;
-            bufReqs[nbuf].gl_buffer = op->u.bind.object;
-            bufReqs[nbuf].offset = r.offset;
-            bufReqs[nbuf].metal_slot = r.metal_slot;
-            bufReqs[nbuf].is_vertex_stage = r.is_vertex_stage;
-            nbuf++;
             break;
         }
         case MGL_BATCH_OP_SET_TEXTURE:
         case MGL_BATCH_OP_SET_SAMPLER: {
-            MGLBatchOpBindResolution r;
-            memset(&r, 0, sizeof(r));
-            if (!ops->resolve_bind(ops->ctx, op, &r) || !r.mtl_object) {
+            MGLBatchOpBindResolution rs[8];
+            const int n = ops->resolve_bind(
+                ops->ctx, op, rs,
+                (uint32_t)(sizeof(rs) / sizeof(rs[0])));
+            if (n < 0) {
                 return 0;
             }
-            if (nres >= MGL_BATCH_MTL_RESOURCE_BIND_MAX) {
-                return 0;
+            for (int k = 0; k < n; k++) {
+                if (nres >= MGL_BATCH_MTL_RESOURCE_BIND_MAX ||
+                    !rs[k].mtl_object) {
+                    return 0;
+                }
+                resReqs[nres].resource = rs[k].mtl_object;
+                resReqs[nres].metal_slot = rs[k].metal_slot;
+                resReqs[nres].binding_stage = rs[k].binding_stage;
+                resReqs[nres].kind = rs[k].resource_kind;
+                nres++;
             }
-            resReqs[nres].resource = r.mtl_object;
-            resReqs[nres].metal_slot = r.metal_slot;
-            resReqs[nres].binding_stage = r.binding_stage;
-            resReqs[nres].kind = r.resource_kind;
-            nres++;
             break;
         }
         case MGL_BATCH_OP_SET_INDEX_BUFFER: {
             MGLBatchOpBindResolution r;
             memset(&r, 0, sizeof(r));
-            if (!ops->resolve_bind(ops->ctx, op, &r) || !r.mtl_object) {
+            const int n = ops->resolve_bind(ops->ctx, op, &r, 1u);
+            if (n <= 0 || !r.mtl_object) {
                 return 0;
             }
             indexGL = op->u.bind.object;
