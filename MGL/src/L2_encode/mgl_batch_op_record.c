@@ -169,6 +169,21 @@ int mglBatchOpRecordRaster(MGLBatchOpStream *stream, uint16_t slot,
     return 1;
 }
 
+int mglBatchOpRecordDepthBias(MGLBatchOpStream *stream, float bias,
+                              float clamp, float slope_scale)
+{
+    if (!mglBatchOpPushZeroed(stream, MGL_BATCH_OP_SET_RASTER,
+                              (uint16_t)MGL_BATCH_RASTER_DEPTH_BIAS)) {
+        return 0;
+    }
+    MGLBatchOp *dst = &stream->ops[stream->count - 1];
+    dst->u.raster.state = MGL_BATCH_RASTER_DEPTH_BIAS;
+    dst->u.raster.bias = bias;
+    dst->u.raster.clamp = clamp;
+    dst->u.raster.slope_scale = slope_scale;
+    return 1;
+}
+
 int mglBatchOpRecordDraw(MGLBatchOpStream *stream, uint32_t primitive,
                          uint32_t vertex_start, uint32_t vertex_count,
                          uint32_t instance_count)
@@ -311,8 +326,15 @@ int mglBatchOpFormat(char *buf, size_t cap, const MGLBatchOp *op)
                      op->u.rect.y, op->u.rect.w, op->u.rect.h);
         break;
     case MGL_BATCH_OP_SET_RASTER:
-        n = snprintf(buf, cap, "set_raster(state=%u value=%u)",
-                     op->u.raster.state, op->u.raster.value);
+        if (op->u.raster.state == MGL_BATCH_RASTER_DEPTH_BIAS) {
+            n = snprintf(buf, cap,
+                         "set_raster(depth_bias=%.6g,%.6g,%.6g)",
+                         (double)op->u.raster.bias, (double)op->u.raster.clamp,
+                         (double)op->u.raster.slope_scale);
+        } else {
+            n = snprintf(buf, cap, "set_raster(state=%u value=%u)",
+                         op->u.raster.state, op->u.raster.value);
+        }
         break;
     case MGL_BATCH_OP_DRAW:
         n = snprintf(buf, cap,

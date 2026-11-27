@@ -61,6 +61,9 @@ int mglBatchOpRecordRect(MGLBatchOpStream *stream, uint16_t kind,
                          int32_t x, int32_t y, int32_t w, int32_t h);
 int mglBatchOpRecordRaster(MGLBatchOpStream *stream, uint16_t slot,
                            uint32_t state, uint32_t value);
+/* DEPTH_BIAS carries three floats; the generic u32 recorders cannot. */
+int mglBatchOpRecordDepthBias(MGLBatchOpStream *stream, float bias,
+                              float clamp, float slope_scale);
 int mglBatchOpRecordDraw(MGLBatchOpStream *stream, uint32_t primitive,
                          uint32_t vertex_start, uint32_t vertex_count,
                          uint32_t instance_count);

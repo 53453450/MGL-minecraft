@@ -92,6 +92,11 @@ typedef struct MGLBatchOp {
         struct {
             uint32_t state;       /* MGLBatchRasterState */
             uint32_t value;
+            /* DEPTH_BIAS payload: polygon-offset bias/clamp/slope as floats
+             * (a u32 `value` cannot carry them).  Zero for other states. */
+            float bias;
+            float slope_scale;
+            float clamp;
         } raster;
         struct {
             uint32_t index;       /* gl_DrawID index / payload slot */
@@ -109,6 +114,7 @@ typedef enum MGLBatchRasterState {
     MGL_BATCH_RASTER_DEPTH_BIAS,
     MGL_BATCH_RASTER_DEPTH_SLOPE_SCALE,
     MGL_BATCH_RASTER_DEPTH_BIAS_CLAMP,
+    MGL_BATCH_RASTER_DEPTH_CLIP,
     MGL_BATCH_RASTER_COUNT
 } MGLBatchRasterState;
 

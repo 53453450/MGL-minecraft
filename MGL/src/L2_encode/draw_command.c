@@ -49,6 +49,11 @@
 #include "mgl_draw_command_shared.h"
 #include "mgl_draw_mode.h"
 #include "mgl_index_buffer.h"
+#include "mgl_pso_format_class.h"
+#include "mgl_raster_orientation_state.h"
+#include "mgl_state_compat.h"
+#include "mgl_vertex_format.h"
+#include "mgl_renderer_backend.h"
 
 extern Buffer *findBuffer(GLMContext ctx, GLuint buffer);
 extern Texture *findTexture(GLMContext ctx, GLuint texture);
@@ -931,6 +936,56 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch)
                                            (uint16_t)i, t->buf,
                                            (uint64_t)t->offset);
             }
+        }
+    }
+
+    /* Encoder raster state that is not baked into the PSO, resolved with
+     * the same helpers the flush sync (mgl_render_pass_sync_ops.c) uses so
+     * the stream carries Metal-ready values.  Blend/depth-test/stencil/
+     * fill-mode stay PSO material and are deliberately absent. */
+    {
+        GLMState *st = ctx->active_state;
+        const int fs_sampled =
+            mglRendererGetProgramBindingCount(ctx, _FRAGMENT_SHADER,
+                                              _SAMPLED_IMAGE_RES) > 0
+                ? 1
+                : 0;
+        const int sampled_pass =
+            mglRenderSkipCullForSampledPass(st->framebuffer ? 1 : 0,
+                                            st->caps.depth_test ? 1 : 0,
+                                            fs_sampled, 0) != 0;
+        const uint32_t cull = mglRenderCullModeFromGL(
+            (st->caps.cull_face && !sampled_pass) ? 1 : 0,
+            (uint32_t)st->var.cull_face_mode);
+        (void)mglBatchOpRecordRaster(&batch->ops, MGL_BATCH_RASTER_CULL_MODE,
+                                     MGL_BATCH_RASTER_CULL_MODE, cull);
+
+        /* Same repair-then-resolve order as the sync path: an invalid
+         * front_face falls back to CCW before the winding lookup. */
+        const uint32_t front_face =
+            mglRenderFrontFaceOrCCW((uint32_t)st->var.front_face);
+        const MGLRasterOrientationPlan orient =
+            mglRasterOrientationForState(st);
+        const uint32_t winding = mglMaybeInvertMTLWinding(
+            mglMTLWindingForGL((GLenum)front_face),
+            orient.invert_winding != 0);
+        (void)mglBatchOpRecordRaster(&batch->ops, MGL_BATCH_RASTER_FRONT_FACE,
+                                     MGL_BATCH_RASTER_FRONT_FACE, winding);
+
+        (void)mglBatchOpRecordRaster(
+            &batch->ops, MGL_BATCH_RASTER_DEPTH_CLIP,
+            MGL_BATCH_RASTER_DEPTH_CLIP,
+            mglRenderDepthClipMode(st->caps.depth_clamp ? 1 : 0));
+
+        if (mglRenderPolygonOffsetEnabled(
+                st->caps.polygon_offset_fill ? 1 : 0,
+                st->caps.polygon_offset_line ? 1 : 0,
+                st->caps.polygon_offset_point ? 1 : 0)) {
+            (void)mglBatchOpRecordDepthBias(
+                &batch->ops, st->var.polygon_offset_units,
+                st->var.polygon_offset_clamp, st->var.polygon_offset_factor);
+        } else {
+            (void)mglBatchOpRecordDepthBias(&batch->ops, 0.0f, 0.0f, 0.0f);
         }
     }
     batch->ops_eligible = true;

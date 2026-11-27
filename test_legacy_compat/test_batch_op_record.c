@@ -95,6 +95,17 @@ static void test_recorders(void)
     CHECK(mglBatchOpRecordRaster(&stream, MGL_BATCH_RASTER_COUNT, 0, 0) == 0,
           "raster rejects unknown state");
 
+    CHECK(mglBatchOpRecordDepthBias(&stream, 0.5f, 0.25f, -0.75f) == 1,
+          "depth bias record");
+    const MGLBatchOp *bias = &stream.ops[stream.count - 1];
+    CHECK(bias->kind == MGL_BATCH_OP_SET_RASTER &&
+              bias->slot == (uint16_t)MGL_BATCH_RASTER_DEPTH_BIAS,
+          "depth bias kind and slot");
+    CHECK(bias->u.raster.bias == 0.5f &&
+              bias->u.raster.clamp == 0.25f &&
+              bias->u.raster.slope_scale == -0.75f,
+          "depth bias floats");
+
     CHECK(mglBatchOpRecordDrawIndexed(&stream, 3, 6, 0x1405, 12, 1) == 1,
           "draw indexed");
     CHECK(mglBatchOpRecordDrawIndirect(&stream, 3, (void *)0x30, 8) == 1,
