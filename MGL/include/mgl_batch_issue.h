@@ -227,6 +227,14 @@ typedef struct MGLBatchFlushLoopOps {
     void (*issue_icb)(void *ctx, uint32_t batch_index);
     void (*issue_direct)(void *ctx, uint32_t batch_index);
     void (*record_stats)(void *ctx, uint32_t batch_index);
+    /* Optional per-batch workspace-free fast path, consulted before the
+     * same-key skip / restore / check_execute sequence.  Return 1 when the
+     * batch was fully handled (issued or legitimately skipped) — the
+     * callback owns last_* bookkeeping through its ctx.  Return 0 to let
+     * the normal legacy path run for this batch.  Used by the flush to
+     * give op-replay-eligible batches the no-restore/no-cProc path even
+     * when sibling batches still need the replay workspace. */
+    int (*try_wsfree)(void *ctx, uint32_t batch_index);
     uint32_t vao_buffer_dirty_mask; /* DIRTY_VAO|DIRTY_BUFFER */
     uint8_t skip_enabled;
     uint8_t oracle_env_enabled;

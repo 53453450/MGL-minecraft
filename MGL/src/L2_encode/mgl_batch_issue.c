@@ -380,6 +380,9 @@ void mgl_batch_flush_run_batches(MGLBatchFlushLoopState *st,
         if (cmd_count == 0u) {
             continue;
         }
+        if (ops->try_wsfree && ops->try_wsfree(ctx, b)) {
+            continue;
+        }
 
         MGLBatchSameKeySkipIn skip_in;
         memset(&skip_in, 0, sizeof(skip_in));

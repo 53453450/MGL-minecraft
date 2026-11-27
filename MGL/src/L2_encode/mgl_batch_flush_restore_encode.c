@@ -318,6 +318,156 @@ static int mglBatchFlushWsFreeEligible(void *renderer, GLMContext glm_ctx,
     return 1;
 }
 
+/* Issue one batch through the workspace-free path: skip predicates,
+ * PSO activation, scissor reset, depth-stencil values, op replay, frame
+ * stats and rt_mark — everything the legacy check+issue stages would
+ * have done, sourced from recorded batch inputs instead of the replay
+ * workspace.  enc->state must already point at the caller's state view
+ * (live state for the all-ws-free flush, replay workspace for the
+ * per-batch hybrid); render_encoder_owner is refreshed per call because
+ * an encoder ended mid-flush rotates the owner.  Returns 1 when the
+ * batch was issued or legitimately skipped, 0 on hard failure (caller
+ * decides between drop and legacy fallback). */
+static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
+                                         uint64_t hit, uint32_t batch_index,
+                                         MGLDrawBatch *batch,
+                                         uint32_t *skipped_io,
+                                         MGLBatchFlushLoopState *loop_st,
+                                         MGLEncodeContext *enc)
+{
+    const uint32_t cmd_count = batch->command_count;
+    MGLRendererStateView bareas;
+    mglRendererFillStateView(renderer, &bareas);
+    void *bindingOwner =
+        bareas.binding_state_owner ? *bareas.binding_state_owner : NULL;
+    MGLRenderEncoderOwner *encOwner =
+        mglRendererCommandStateFor(renderer)->currentRenderEncoderOwner;
+    enc->render_encoder_owner = encOwner;
+    if (!bindingOwner || !encOwner) {
+        return 0;
+    }
+    if (mglBatchOpsRasterizationEmpty(renderer, glm_ctx, batch)) {
+        mglBatchTraceSkipCommands(renderer, batch, glm_ctx, hit, batch_index,
+                                  "SKIP_EMPTY_RASTER",
+                                  "empty_rasterization", skipped_io);
+        return 1;
+    }
+    if (mglBatchSimpleFullyCulled(batch->path_cull_face,
+                                  batch->path_cull_face_mode,
+                                  batch->commands[0].mode)) {
+        mglBatchTraceSkipCommands(renderer, batch, glm_ctx, hit, batch_index,
+                                  "SKIP_FULLY_CULLED",
+                                  "front_and_back_culled", skipped_io);
+        return 1;
+    }
+    void *pipeline = NULL;
+    if (!mglBatchPsoActivateForBatch(renderer, batch, &pipeline) ||
+        !pipeline ||
+        mglRenderBindingSetPipelineIfNeededForOwner(
+            bindingOwner, encOwner, pipeline) < 0) {
+        return 0;
+    }
+    if (!batch->key.scissor_enabled) {
+        uint32_t w = 0, h = 0;
+        if (mglBatchOpsPassSize(renderer, glm_ctx, batch, &w, &h)) {
+            mglRenderBindingSetScissorForOwner(
+                bindingOwner, encOwner, 0, 0,
+                (uint64_t)w, (uint64_t)h);
+        }
+    }
+    /* Encoder depth-stencil state + blend color are not in the PSO
+     * and not recorded as ops — apply the batch's captured GL values
+     * so consecutive batches cannot pollute each other's
+     * MTLDepthStencilState.  repair_state NULL: the batch owns its
+     * copy; invalid enums fall back inside the descriptor build. */
+    {
+        Framebuffer *dsFbo =
+            mglBatchKeyFramebuffer(glm_ctx, &batch->key);
+        mglRenderPassApplyDepthStencilValues(
+            renderer, &batch->ds_values, batch->path_draw_buffer,
+            batch->key.fbo_name,
+            dsFbo ? (dsFbo->stencil.layered ? 1 : 0) : 0,
+            NULL);
+    }
+    mglRendererSetTraceReplayIdentity(renderer, hit, batch_index);
+    mglBatchTraceReplayBatch(renderer, batch, glm_ctx, hit, batch_index,
+                             "ISSUE_DIRECT");
+    if (!mglBatchIssueDirectBatchOps(renderer, batch, glm_ctx, enc)) {
+        return 0;
+    }
+    /* g_mglBatchOpsReplaySinceSwap is incremented inside
+     * mglBatchIssueDirectBatchOps on success — do not double-count. */
+    MGL_PERF_INC(g_mglBatchesDirectSinceSwap);
+    MGL_PERF_ADD(g_mglDrawDirectSinceSwap, cmd_count);
+    if (loop_st) {
+        mgl_batch_flush_accum_path(&loop_st->path_stats,
+                                   MGL_BATCH_SELECT_DIRECT, cmd_count);
+    }
+    MGLBatchCmdFrameStats fst;
+    mgl_batch_flush_accum_cmd_frame_stats(batch, &fst);
+    MGL_FRAME_ADD(g_mglDrawArraysSinceSwap, fst.array_draws);
+    MGL_FRAME_ADD(g_mglDrawArrayVerticesSinceSwap, fst.array_vertices);
+    MGL_FRAME_ADD(g_mglDrawElementsSinceSwap, fst.element_draws);
+    MGL_FRAME_ADD(g_mglDrawElementIndicesSinceSwap, fst.element_indices);
+    mglBatchRtMarkDrawAttachmentsForBatch(renderer, glm_ctx, batch);
+    return 1;
+}
+
+/* Per-batch workspace-free fast path inside an active replay
+ * workspace: an op-replay-eligible batch skips restore + processGLState
+ * and draws straight through its recorded op stream.  Pass-match is
+ * re-evaluated against the CURRENT encoder pass on every call, so a
+ * batch following a pass-rotating legacy sibling is judged correctly.
+ * enc->state is the replay workspace (fEnc) — the op consume path reads
+ * batch-recorded values and shared object tables only, never
+ * active_state, so the workspace contents do not matter here.
+ *
+ * Safety bridge: the batch bypasses restore, so the workspace still
+ * holds the previous batch's state and encoder-only dimensions the op
+ * stream does not cover (anything outside PSO + ops + depth-stencil
+ * values) may be stale relative to this batch's key.  The next legacy
+ * batch's delta dirty-bit plan assumes encoder == last executed key;
+ * reporting last_key_valid=0 forces canDelta to fail, which leaves
+ * replayDirtyBits at kFull — a full state re-sync — and disables the
+ * same-key skip for exactly one batch.  Self-clears on the next
+ * mark_execute_ok. */
+static int fTryWsFree(void *v, uint32_t b)
+{
+    FCtx *c = v;
+    MGLDrawBatch *batch = FB(c, b);
+    if (!batch || batch->command_count == 0u) {
+        return 0;
+    }
+    const char *why = NULL;
+    if (!mglBatchFlushWsFreeBatchEligible(c->r, c->ctx, batch, &why)) {
+        return 0;
+    }
+    fEnc(c);
+    const uint32_t skipped_before = *c->skipped;
+    if (!mglBatchFlushWsFreeIssueBatch(c->r, c->ctx, c->hit, b, batch,
+                                       c->skipped, c->st, &c->enc)) {
+        /* PSO activate / bind resolve / encode failure: the workspace is
+         * live, so the normal restore+check+issue path can still run. */
+        MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);
+        return 0;
+    }
+    if (*c->skipped != skipped_before) {
+        /* Legitimately skipped (empty raster / fully culled): mirror
+         * the legacy check_execute-fail bookkeeping — encoder state was
+         * not advanced, so last_key_valid is left alone. */
+        c->st->last_execute_ok = 0;
+        return 1;
+    }
+    /* Issued: mirror mark_execute_ok, but invalidate last_key_valid so
+     * the following batch re-syncs fully (see comment above). */
+    c->key = batch->key;
+    MGL_PERF_INC(g_mglBatchesReplayedSinceSwap);
+    c->st->last_execute_ok = 1;
+    c->st->last_key_valid = 0;
+    c->st->last_was_stream = 0;
+    return 1;
+}
+
 /* Workspace-free flush loop: every batch replays its op stream against
  * the live encoder.  Skip predicates mirror the legacy check stage;
  * PSO activation mirrors what processGLState would have left in the
@@ -329,98 +479,17 @@ static void mglBatchFlushRunBatchesWsFree(void *renderer,
     MGLCommandBuffer *cb = &glm_ctx->draw_command_buffer;
     MGLBatchFlushLoopState st;
     memset(&st, 0, sizeof(st));
-    MGLRendererStateView areas;
-    mglRendererFillStateView(renderer, &areas);
-    void *bindingOwner =
-        areas.binding_state_owner ? *areas.binding_state_owner : NULL;
-    MGLRenderEncoderOwner *encOwner =
-        mglRendererCommandStateFor(renderer)->currentRenderEncoderOwner;
     MGLEncodeContext enc;
     memset(&enc, 0, sizeof(enc));
-    enc.render_encoder_owner = encOwner;
     enc.state = glm_ctx->active_state;
     uint32_t skipped = pass->skipped;
     for (uint32_t b = 0; b < cb->batch_count; b++) {
         MGLDrawBatch *batch = &cb->batches[b];
-        const uint32_t cmd_count = batch->command_count;
-        if (cmd_count == 0u) {
+        if (batch->command_count == 0u) {
             continue;
         }
-        /* Refresh the encode target per batch like fEnc does in the
-         * workspace loop: an encoder ended mid-flush (blit / texture
-         * upload) rotates currentRenderEncoderOwner, and the ForOwner
-         * bind setters key their last-bound skip on the owner — a stale
-         * owner would draw into a dead encoder. */
-        MGLRendererStateView bareas;
-        mglRendererFillStateView(renderer, &bareas);
-        bindingOwner = bareas.binding_state_owner
-            ? *bareas.binding_state_owner : NULL;
-        encOwner =
-            mglRendererCommandStateFor(renderer)->currentRenderEncoderOwner;
-        enc.render_encoder_owner = encOwner;
-        if (mglBatchOpsRasterizationEmpty(renderer, glm_ctx, batch)) {
-            mglBatchTraceSkipCommands(renderer, batch, glm_ctx, pass->hit, b,
-                                      "SKIP_EMPTY_RASTER",
-                                      "empty_rasterization", &skipped);
-            continue;
-        }
-        if (mglBatchSimpleFullyCulled(batch->path_cull_face,
-                                      batch->path_cull_face_mode,
-                                      batch->commands[0].mode)) {
-            mglBatchTraceSkipCommands(renderer, batch, glm_ctx, pass->hit, b,
-                                      "SKIP_FULLY_CULLED",
-                                      "front_and_back_culled", &skipped);
-            continue;
-        }
-        void *pipeline = NULL;
-        if (!bindingOwner || !encOwner ||
-            !mglBatchPsoActivateForBatch(renderer, batch, &pipeline) ||
-            !pipeline ||
-            mglRenderBindingSetPipelineIfNeededForOwner(
-                bindingOwner, encOwner, pipeline) < 0) {
-            static uint64_t s_wsfreePsoDrop = 0;
-            const uint64_t hitn = ++s_wsfreePsoDrop;
-            if (hitn <= 8ull || (hitn % 512ull) == 0ull) {
-                fprintf(stderr,
-                        "MGL WARNING: ws-free flush dropped batch %u "
-                        "(PSO resolve/set failed) hit=%llu\n",
-                        (unsigned)b, (unsigned long long)pass->hit);
-            }
-            continue;
-        }
-        if (!batch->key.scissor_enabled) {
-            uint32_t w = 0, h = 0;
-            if (mglBatchOpsPassSize(renderer, glm_ctx, batch, &w, &h)) {
-                mglRenderBindingSetScissorForOwner(
-                    bindingOwner, encOwner, 0, 0,
-                    (uint64_t)w, (uint64_t)h);
-            }
-        }
-        /* Encoder depth-stencil state + blend color are not in the PSO
-         * and not recorded as ops — apply the batch's captured GL values
-         * so consecutive batches cannot pollute each other's
-         * MTLDepthStencilState.  repair_state NULL: the batch owns its
-         * copy; invalid enums fall back inside the descriptor build. */
-        {
-            Framebuffer *dsFbo =
-                mglBatchKeyFramebuffer(glm_ctx, &batch->key);
-            mglRenderPassApplyDepthStencilValues(
-                renderer, &batch->ds_values, batch->path_draw_buffer,
-                batch->key.fbo_name,
-                dsFbo ? (dsFbo->stencil.layered ? 1 : 0) : 0,
-                NULL);
-        }
-        mglRendererSetTraceReplayIdentity(renderer, pass->hit, b);
-        mglBatchTraceReplayBatch(renderer, batch, glm_ctx, pass->hit, b,
-                                 "ISSUE_DIRECT");
-        MGL_PERF_INC(g_mglBatchesDirectSinceSwap);
-        MGL_PERF_ADD(g_mglDrawDirectSinceSwap, cmd_count);
-        mgl_batch_flush_accum_path(&st.path_stats, MGL_BATCH_SELECT_DIRECT,
-                                   cmd_count);
-        if (!mglBatchIssueDirectBatchOps(renderer, batch, glm_ctx, &enc)) {
-            /* Preflight proved every bind resolves, so a 0 here means an
-             * encode-side failure; there is no workspace to fall back
-             * to, so drop the batch loudly. */
+        if (!mglBatchFlushWsFreeIssueBatch(renderer, glm_ctx, pass->hit, b,
+                                           batch, &skipped, &st, &enc)) {
             static uint64_t s_wsfreeIssueDrop = 0;
             const uint64_t hitn = ++s_wsfreeIssueDrop;
             if (hitn <= 8ull || (hitn % 512ull) == 0ull) {
@@ -432,14 +501,6 @@ static void mglBatchFlushRunBatchesWsFree(void *renderer,
             MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);
             continue;
         }
-        MGL_PERF_INC(g_mglBatchOpsReplaySinceSwap);
-        MGLBatchCmdFrameStats fst;
-        mgl_batch_flush_accum_cmd_frame_stats(batch, &fst);
-        MGL_FRAME_ADD(g_mglDrawArraysSinceSwap, fst.array_draws);
-        MGL_FRAME_ADD(g_mglDrawArrayVerticesSinceSwap, fst.array_vertices);
-        MGL_FRAME_ADD(g_mglDrawElementsSinceSwap, fst.element_draws);
-        MGL_FRAME_ADD(g_mglDrawElementIndicesSinceSwap, fst.element_indices);
-        mglBatchRtMarkDrawAttachmentsForBatch(renderer, glm_ctx, batch);
     }
     pass->skipped = skipped;
     MGL_FRAME_STORE(g_mglLastDrawArraysSeconds, mglTraceNowSeconds());
@@ -619,6 +680,10 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
         .schedule = fSched, .trace_phase = fTrace, .perf_stream = fPerfS,
         .perf_direct = fPerfD, .issue_stream = fIssS, .issue_mdi = fIssM,
         .issue_icb = fIssI, .issue_direct = fIssD, .record_stats = fRec,
+        .try_wsfree = (getenv("MGL_DISABLE_WSFREE") ||
+                       getenv("MGL_DISABLE_OPS_REPLAY"))
+                          ? NULL
+                          : fTryWsFree,
         .vao_buffer_dirty_mask = (DIRTY_VAO | DIRTY_BUFFER),
         .skip_enabled = bs && bs->skipSameKeyRestoreEnabled ? 1u : 0u,
         .oracle_env_enabled = mglEnvFlagIsEnabled(MGL_ENV_SKIP_SAME_KEY_ORACLE) ? 1u : 0u,
