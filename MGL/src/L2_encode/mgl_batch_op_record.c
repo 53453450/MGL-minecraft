@@ -343,7 +343,11 @@ int mglBatchOpFormat(char *buf, size_t cap, const MGLBatchOp *op)
         n = snprintf(buf, cap, "op(kind=%u)", (unsigned)op->kind);
         break;
     }
-    return n > 0 ? n : 0;
+    if (n < 0) {
+        return 0;
+    }
+    /* snprintf reports the would-be length; report what actually fit. */
+    return (size_t)n < cap ? n : (int)cap - 1;
 }
 
 void mglBatchOpStreamDump(FILE *out, const MGLBatchOpStream *stream,

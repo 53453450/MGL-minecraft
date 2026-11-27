@@ -24,6 +24,7 @@
 #include "mgl_frame_activity.h"
 #include <stdbool.h>
 #include <stdio.h>
+#include "mgl_env_flags.h"
 #include "mgl_metal_ref.h"
 
 #include <stdatomic.h>
@@ -239,7 +240,7 @@ static FILE *mglPerfOutputStream(void)
     static int s_tried = 0;
     if (!s_tried) {
         s_tried = 1;
-        const char *path = getenv("MGL_PERF_FILE");
+        const char *path = mglEnvFlagValue(MGL_ENV_PERF_FILE);
         if (path && path[0]) {
             s_out = fopen(path, "a");
             /* The file sink is block-buffered; the summaries must land
