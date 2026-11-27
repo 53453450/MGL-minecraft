@@ -288,6 +288,15 @@ typedef struct {
     uint8_t         path_polygon_mode_point;
     uint8_t         path_polygon_mode_line;
     uint8_t         path_primitive_restart;
+    /* Raw draw-expansion inputs captured at the same point: enough to build
+     * an MGLDrawEncodeState per draw op without a GLMState (polygon_mode +
+     * the primitive-restart triple).  The path_* booleans above are the
+     * planner-facing projections of these. */
+    uint32_t        draw_polygon_mode;
+    uint8_t         draw_primitive_restart;
+    uint8_t         draw_primitive_restart_fixed;
+    uint16_t        _draw_pad;
+    uint32_t        draw_primitive_restart_index;
 } MGLDrawBatch;
 
 typedef struct {

@@ -1075,17 +1075,21 @@ static void mglBatchOpsRecordCommand(GLMContext ctx, MGLDrawBatch *batch,
         }
         (void)mglBatchOpRecordDrawIndexed(&batch->ops, cmd->mode, cmd->count,
                                           cmd->indexType, cmd->indexBufferOffset,
-                                          cmd->instanceCount);
+                                          cmd->instanceCount,
+                                          (int32_t)cmd->baseVertex,
+                                          cmd->baseInstance);
     } else {
         (void)mglBatchOpRecordDraw(&batch->ops, cmd->mode, cmd->first,
-                                   cmd->count, cmd->instanceCount);
+                                   cmd->count, cmd->instanceCount,
+                                   cmd->baseInstance);
     }
 
     /* The stream must describe the command that produced it; a mismatch
      * means a future direct-encode replay would draw something else. */
     if (!mglBatchOpsDrawMatches(&batch->ops, cmd->mode, cmd->first, cmd->count,
                                 cmd->instanceCount, cmd_uses_elements ? 1 : 0,
-                                cmd->indexType, cmd->indexBufferOffset)) {
+                                cmd->indexType, cmd->indexBufferOffset,
+                                (int32_t)cmd->baseVertex, cmd->baseInstance)) {
         MGL_PERF_INC(g_mglBatchOpsMismatchSinceSwap);
     }
 }
@@ -1113,6 +1117,17 @@ static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
          mglPrimitiveRestartIndexForType(ctx, cmd->indexType, &restart_index))
             ? 1u
             : 0u;
+
+    /* Raw expansion inputs for op-stream replay: the consumer rebuilds an
+     * MGLDrawEncodeState per draw op from these instead of reading
+     * ctx->active_state at flush time. */
+    batch->draw_polygon_mode = ctx->active_state->var.polygon_mode;
+    batch->draw_primitive_restart =
+        ctx->active_state->caps.primitive_restart ? 1u : 0u;
+    batch->draw_primitive_restart_fixed =
+        ctx->active_state->caps.primitive_restart_fixed_index ? 1u : 0u;
+    batch->draw_primitive_restart_index =
+        ctx->active_state->var.primitive_restart_index;
 }
 
 void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)

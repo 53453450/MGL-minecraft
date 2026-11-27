@@ -200,7 +200,7 @@ int mglBatchOpRecordPlainUniform(MGLBatchOpStream *stream, uint16_t location,
 
 int mglBatchOpRecordDraw(MGLBatchOpStream *stream, uint32_t primitive,
                          uint32_t vertex_start, uint32_t vertex_count,
-                         uint32_t instance_count)
+                         uint32_t instance_count, uint32_t base_instance)
 {
     if (!mglBatchOpPushZeroed(stream, MGL_BATCH_OP_DRAW, 0)) {
         return 0;
@@ -210,13 +210,15 @@ int mglBatchOpRecordDraw(MGLBatchOpStream *stream, uint32_t primitive,
     dst->u.draw.vertex_start = vertex_start;
     dst->u.draw.vertex_count = vertex_count;
     dst->u.draw.instance_count = instance_count;
+    dst->u.draw.base_instance = base_instance;
     return 1;
 }
 
 int mglBatchOpRecordDrawIndexed(MGLBatchOpStream *stream, uint32_t primitive,
                                 uint32_t index_count, uint32_t index_type,
                                 uint32_t index_offset,
-                                uint32_t instance_count)
+                                uint32_t instance_count,
+                                int32_t base_vertex, uint32_t base_instance)
 {
     if (!mglBatchOpPushZeroed(stream, MGL_BATCH_OP_DRAW_INDEXED, 0)) {
         return 0;
@@ -227,6 +229,8 @@ int mglBatchOpRecordDrawIndexed(MGLBatchOpStream *stream, uint32_t primitive,
     dst->u.draw_indexed.index_type = index_type;
     dst->u.draw_indexed.index_offset = index_offset;
     dst->u.draw_indexed.instance_count = instance_count;
+    dst->u.draw_indexed.base_vertex = base_vertex;
+    dst->u.draw_indexed.base_instance = base_instance;
     return 1;
 }
 
@@ -263,7 +267,8 @@ int mglBatchOpRecordPayload(MGLBatchOpStream *stream, uint16_t kind,
 int mglBatchOpsDrawMatches(const MGLBatchOpStream *stream,
                            uint32_t mode, uint32_t first, uint32_t count,
                            uint32_t instances, int uses_elements,
-                           uint32_t index_type, uint32_t index_offset)
+                           uint32_t index_type, uint32_t index_offset,
+                           int32_t base_vertex, uint32_t base_instance)
 {
     if (!stream || stream->count == 0u || !stream->ops) {
         return 0;
@@ -277,7 +282,9 @@ int mglBatchOpsDrawMatches(const MGLBatchOpStream *stream,
                op->u.draw_indexed.index_count == count &&
                op->u.draw_indexed.index_type == index_type &&
                op->u.draw_indexed.index_offset == index_offset &&
-               op->u.draw_indexed.instance_count == instances;
+               op->u.draw_indexed.instance_count == instances &&
+               op->u.draw_indexed.base_vertex == base_vertex &&
+               op->u.draw_indexed.base_instance == base_instance;
     }
     if (op->kind != MGL_BATCH_OP_DRAW) {
         return 0;
@@ -285,7 +292,8 @@ int mglBatchOpsDrawMatches(const MGLBatchOpStream *stream,
     return op->u.draw.primitive == mode &&
            op->u.draw.vertex_start == first &&
            op->u.draw.vertex_count == count &&
-           op->u.draw.instance_count == instances;
+           op->u.draw.instance_count == instances &&
+           op->u.draw.base_instance == base_instance;
 }
 
 const char *mglBatchOpKindName(uint16_t kind)
@@ -352,18 +360,21 @@ int mglBatchOpFormat(char *buf, size_t cap, const MGLBatchOp *op)
         break;
     case MGL_BATCH_OP_DRAW:
         n = snprintf(buf, cap,
-                     "draw(prim=%u start=%u count=%u inst=%u)",
+                     "draw(prim=%u start=%u count=%u inst=%u base_inst=%u)",
                      op->u.draw.primitive, op->u.draw.vertex_start,
-                     op->u.draw.vertex_count, op->u.draw.instance_count);
+                     op->u.draw.vertex_count, op->u.draw.instance_count,
+                     op->u.draw.base_instance);
         break;
     case MGL_BATCH_OP_DRAW_INDEXED:
         n = snprintf(buf, cap,
-                     "draw_indexed(prim=%u count=%u type=0x%x off=%u inst=%u)",
+                     "draw_indexed(prim=%u count=%u type=0x%x off=%u inst=%u bv=%d bi=%u)",
                      op->u.draw_indexed.primitive,
                      op->u.draw_indexed.index_count,
                      op->u.draw_indexed.index_type,
                      op->u.draw_indexed.index_offset,
-                     op->u.draw_indexed.instance_count);
+                     op->u.draw_indexed.instance_count,
+                     (int)op->u.draw_indexed.base_vertex,
+                     op->u.draw_indexed.base_instance);
         break;
     case MGL_BATCH_OP_DRAW_INDIRECT:
         n = snprintf(buf, cap, "draw_indirect(prim=%u buf=%p off=%llu)",

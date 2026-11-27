@@ -70,11 +70,12 @@ int mglBatchOpRecordPlainUniform(MGLBatchOpStream *stream, uint16_t location,
                                  void *object, uint64_t offset);
 int mglBatchOpRecordDraw(MGLBatchOpStream *stream, uint32_t primitive,
                          uint32_t vertex_start, uint32_t vertex_count,
-                         uint32_t instance_count);
+                         uint32_t instance_count, uint32_t base_instance);
 int mglBatchOpRecordDrawIndexed(MGLBatchOpStream *stream, uint32_t primitive,
                                 uint32_t index_count, uint32_t index_type,
                                 uint32_t index_offset,
-                                uint32_t instance_count);
+                                uint32_t instance_count,
+                                int32_t base_vertex, uint32_t base_instance);
 int mglBatchOpRecordDrawIndirect(MGLBatchOpStream *stream, uint32_t primitive,
                                  void *indirect_buffer, uint64_t offset);
 int mglBatchOpRecordPayload(MGLBatchOpStream *stream, uint16_t kind,
@@ -100,7 +101,8 @@ void mglBatchOpStreamDump(FILE *out, const MGLBatchOpStream *stream,
 int mglBatchOpsDrawMatches(const MGLBatchOpStream *stream,
                            uint32_t mode, uint32_t first, uint32_t count,
                            uint32_t instances, int uses_elements,
-                           uint32_t index_type, uint32_t index_offset);
+                           uint32_t index_type, uint32_t index_offset,
+                           int32_t base_vertex, uint32_t base_instance);
 
 #ifdef __cplusplus
 }

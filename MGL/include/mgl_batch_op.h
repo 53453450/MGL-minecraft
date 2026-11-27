@@ -67,17 +67,21 @@ typedef struct MGLBatchOp {
     uint32_t flags;  /* op-specific, see the payload comments */
     union {
         struct {
-            uint32_t primitive;   /* Metal primitive type */
+            uint32_t primitive;   /* GL enum mode; consumer resolves expansion */
             uint32_t vertex_start;
             uint32_t vertex_count;
             uint32_t instance_count;
+            uint32_t base_instance;
+            uint32_t _pad;
         } draw;
         struct {
-            uint32_t primitive;
+            uint32_t primitive;   /* GL enum mode; consumer resolves expansion */
             uint32_t index_count;
-            uint32_t index_type;
-            uint32_t index_offset;
+            uint32_t index_type;  /* GL enum index type */
+            uint32_t index_offset;/* same units the legacy issue path passes */
             uint32_t instance_count;
+            int32_t  base_vertex;
+            uint32_t base_instance;
         } draw_indexed;
         struct {
             uint32_t primitive;
@@ -122,7 +126,7 @@ typedef enum MGLBatchRasterState {
 } MGLBatchRasterState;
 
 /* Bumped when the record layout changes; trace consumers compare it. */
-#define MGL_BATCH_OP_ABI_VERSION 1
+#define MGL_BATCH_OP_ABI_VERSION 2
 
 /* u.bind.flags for MGL_BATCH_OP_SET_UNIFORM_BUFFER: the op binds a
  * default-block (plain) uniform buffer from the program's per-location
@@ -132,9 +136,9 @@ typedef enum MGLBatchRasterState {
 /* The stream is a flat array of fixed-size records; a size change is an ABI
  * change and must bump MGL_BATCH_OP_ABI_VERSION. */
 #if defined(__cplusplus)
-static_assert(sizeof(MGLBatchOp) == 32, "MGLBatchOp layout changed");
+static_assert(sizeof(MGLBatchOp) == 40, "MGLBatchOp layout changed");
 #else
-_Static_assert(sizeof(MGLBatchOp) == 32, "MGLBatchOp layout changed");
+_Static_assert(sizeof(MGLBatchOp) == 40, "MGLBatchOp layout changed");
 #endif
 
 #ifdef __cplusplus
