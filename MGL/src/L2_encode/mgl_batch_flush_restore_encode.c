@@ -387,18 +387,15 @@ MGLBatchPath mglBatchScheduleDrawBatch(void *renderer, MGLDrawBatch *batch,
     in.enable_icb = icb.enable; in.disable_icb = icb.disable;
     in.disable_mdi = mglEnvFlagIsEnabled(MGL_ENV_DISABLE_MDI) ? 1u : 0u;
     if (__builtin_available(macOS 10.14, *)) in.icb_os_supported = 1u;
-    Program *vertexProgram = mglResolveProgramForStageFromState(glm_ctx, _VERTEX_SHADER);
-    if (vertexProgram && vertexProgram->uses_cull_distance) in.uses_cull_distance = 1u;
-    if (batch->command_count > 0u) {
-        in.polygon_mode_point =
-            mglPolygonModePointForDrawMode(glm_ctx, batch->commands[0].mode) ? 1u : 0u;
-        if (batch->uses_elements) {
-            uint32_t dummy = 0u;
-            in.primitive_restart =
-                mglPrimitiveRestartIndexForType(glm_ctx, batch->commands[0].indexType, &dummy)
-                    ? 1u : 0u;
-        }
-    }
+    /* Path inputs were captured at record time (mglBatchCapturePathInputs)
+     * from the same state the legacy restore replays, so the scheduler no
+     * longer depends on which batch's state happens to be live — the
+     * all-simple flush has no replay workspace at all, and the shadow-plan
+     * comparison no longer depends on loop ordering. */
+    (void)glm_ctx;
+    in.uses_cull_distance = batch->path_uses_cull_distance ? 1u : 0u;
+    in.polygon_mode_point = batch->path_polygon_mode_point ? 1u : 0u;
+    in.primitive_restart = batch->path_primitive_restart ? 1u : 0u;
     return (MGLBatchPath)mgl_batch_select_path(&in);
 }
 
