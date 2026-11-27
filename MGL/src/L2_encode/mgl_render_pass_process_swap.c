@@ -453,6 +453,9 @@ static int mglPdNoVaoEncoderTryBody(void *renderer)
 
 typedef struct MglPdSetPipelineCtx_t {
     MGLRendererStateAreas *areas;
+    /* Resolved pipeline from a plan step; NULL keeps the historical behaviour
+     * of reading the renderer's pipeline cache. */
+    void *pipeline_state;
 } MglPdSetPipelineCtx;
 
 /* @try of the set-pipeline block: the body has no failure path, so 0 from the
@@ -466,12 +469,14 @@ static int mglPdSetPipelineTryBody(void *renderer, void *rawCtx)
     void *bindingOwner = ctx->areas->binding_state_owner
                              ? *ctx->areas->binding_state_owner
                              : NULL;
+    void *pipeline = ctx->pipeline_state;
+    if (!pipeline) {
+        pipeline = mglRenderPassResolvedPipelineState(renderer);
+    }
     if (mglRenderBindingSetPipelineIfNeededForOwner(
             bindingOwner,
             commandState->currentRenderEncoderOwner,
-            ctx->areas->pipeline_cache
-                ? ctx->areas->pipeline_cache->pipelineState
-                : NULL) > 0) {
+            pipeline) > 0) {
         MGL_PERF_INC(g_mglSetRenderPipelineStateCallsSinceSwap);
     } else {
         MGL_PERF_INC(g_mglSetRenderPipelineStateSkipsSinceSwap);
@@ -983,7 +988,7 @@ int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command)
     }
 
     if (after.set_pipeline) {
-        MglPdSetPipelineCtx setCtx = {&areas};
+        MglPdSetPipelineCtx setCtx = {&areas, NULL};
         if (!mglPlatformShellGuardedCallCtx(renderer, "set render pipeline state",
                                             mglPdSetPipelineTryBody, &setCtx,
                                             NULL)) {

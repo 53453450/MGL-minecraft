@@ -801,6 +801,15 @@ static int mglPdBindingStatePipelineMatches(void *owner, void *pipeline)
 }
 
 /* -syncPipelineStateWithDeferredBufferMap: */
+void *mglRenderPassResolvedPipelineState(void *renderer)
+{
+    if (!renderer) {
+        return NULL;
+    }
+    const MGLPipelineCachePort cache = mglRendererPipelineCachePort(renderer);
+    return cache.state ? cache.state->pipelineState : NULL;
+}
+
 int mglRenderPassSyncPipelineState(void *renderer,
                                    int deferredBufferMapForPipelineBuild)
 {

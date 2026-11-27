@@ -35,6 +35,13 @@ extern "C" {
  * the draw, 0 when the caller must skip it.  Replaces the
  * mglRendererSyncPipelineStateWithDeferredBufferMapPort wrapper.
  * deferredBufferMapForPipelineBuild is the caller's deferred-buffer-map flag. */
+/* Read the pipeline the renderer's cache currently holds (NULL when none).
+ *
+ * This is the decision half's output: mglRenderPassSyncPipelineState resolves
+ * and stores it, callers that only need the handle (a plan step, the
+ * set-pipeline body) read it here instead of poking the cache struct. */
+void *mglRenderPassResolvedPipelineState(void *renderer);
+
 int mglRenderPassSyncPipelineState(void *renderer,
                                    int deferredBufferMapForPipelineBuild);
 
