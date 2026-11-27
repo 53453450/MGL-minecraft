@@ -849,9 +849,20 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch)
         return;
     }
 
-    const GLint *vp = ctx->active_state->viewport;
+    /* The prefix describes the batch key — the same snapshot the legacy
+     * restore applies — not whatever live state happens to be at append
+     * time. */
     (void)mglBatchOpRecordRect(&batch->ops, MGL_BATCH_OP_SET_VIEWPORT,
-                               vp[0], vp[1], vp[2], vp[3]);
+                               batch->key.viewport[0], batch->key.viewport[1],
+                               batch->key.viewport[2], batch->key.viewport[3]);
+    /* SET_SCISSOR is emitted only when the key has scissor enabled; its
+     * absence tells the consumer to leave the full-drawable rect (or track
+     * last scissor) — GL_SCISSOR_TEST off has no Metal equivalent op. */
+    if (batch->key.scissor_enabled) {
+        (void)mglBatchOpRecordRect(&batch->ops, MGL_BATCH_OP_SET_SCISSOR,
+                                   batch->key.scissor[0], batch->key.scissor[1],
+                                   batch->key.scissor[2], batch->key.scissor[3]);
+    }
 
     /* Sampled textures the program can see: walk the same active-mask the
      * flush uses.  `slot` is the GL texture unit here; mapping to the Metal
