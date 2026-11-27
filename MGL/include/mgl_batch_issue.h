@@ -350,6 +350,13 @@ void mglBatchIssueDirectBatch(void *renderer, MGLDrawBatch *batch,
                               GLMContext glm_ctx,
                               const MGLEncodeContext *encode_context);
 
+/* P1: try the batch's recorded op stream first (binds + draws replayed
+ * through mgl_batch_mtl_replay_ops).  Returns 1 when replayed; 0 means
+ * the caller must run mglBatchIssueDirectBatch instead. */
+int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
+                                GLMContext glm_ctx,
+                                const MGLEncodeContext *encode_context);
+
 /* Stream-MDI and indirect-command-buffer issue (mgl_batch_icb_mdi_encode.c).
  * 1 = issued, 0 = the plan declined / fell back. */
 int mglBatchIssueStreamMergedMDIBatch(void *renderer, MGLDrawBatch *batch,

@@ -108,7 +108,13 @@ static void fIssM(void *v, uint32_t b)
 static void fIssI(void *v, uint32_t b)
 { FCtx *c = v; fEnc(c); mglBatchIssueIndirectCommandBufferBatch(c->r, FB(c, b), c->ctx, &c->enc); }
 static void fIssD(void *v, uint32_t b)
-{ FCtx *c = v; fEnc(c); mglBatchIssueDirectBatch(c->r, FB(c, b), c->ctx, &c->enc); }
+{ FCtx *c = v; fEnc(c);
+  /* P1: prefer the recorded op stream; any resolution failure falls
+   * back to the legacy per-command issue inside the same workspace. */
+  if (!mglBatchIssueDirectBatchOps(c->r, FB(c, b), c->ctx, &c->enc)) {
+      mglBatchIssueDirectBatch(c->r, FB(c, b), c->ctx, &c->enc);
+  }
+}
 static void fRec(void *v, uint32_t b)
 { mglBatchRecordCommandStats(((FCtx *)v)->r, FB(v, b), ((FCtx *)v)->ctx); }
 

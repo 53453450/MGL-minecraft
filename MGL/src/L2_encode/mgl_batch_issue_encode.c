@@ -15,9 +15,11 @@
 #include "mgl_draw_encode.h"
 #include "mgl_batch_replay.h"
 #include "mgl_batch_issue.h"
+#include "mgl_batch_binding_plan.h"
 #include "mgl_batch_mtl_encode.h"
 #include "mgl_batch_rt_mark.h"    /* mglBatchTraceReplayCommand */
 #include "mgl_batch_encode_shared.h"
+#include "mgl_frame_activity.h"
 
 
 typedef struct {
@@ -222,3 +224,89 @@ void mglBatchIssueDirectBatch(void *renderer, MGLDrawBatch *batch, GLMContext gl
     mgl_batch_issue_direct_batch(&ops);
 }
 
+
+/* ---- P1: op-stream issue ----
+ *
+ * Replay the batch's recorded MGLBatchOpStream through
+ * mgl_batch_mtl_replay_ops instead of the per-command legacy issue.
+ * Runs inside the replay workspace like the legacy issue (P1a keeps the
+ * workspace; the binds/draws themselves come from the op stream, so the
+ * buffer-map rebuild and per-command bind diffing are skipped).
+ * Returns 1 when the stream was replayed; 0 means the caller must run
+ * mglBatchIssueDirectBatch (ineligible batch, failed binding plan, or
+ * any unresolvable bind). */
+
+typedef struct {
+    GLMContext ctx;
+    MGLDrawBatch *batch;
+    MGLBatchVertexBindingPlan vplan;
+} MGLBatchOpIssueThunk;
+
+static int mglBatchOpIssueResolve(void *v, const MGLBatchOp *op,
+                                  MGLBatchOpBindResolution *out,
+                                  uint32_t max_out)
+{
+    MGLBatchOpIssueThunk *t = (MGLBatchOpIssueThunk *)v;
+    return mglBatchOpResolveBind(t->ctx, t->batch, &t->vplan, op, out,
+                                 max_out);
+}
+
+int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
+                                GLMContext glm_ctx,
+                                const MGLEncodeContext *encCtx)
+{
+    if (!renderer || !batch || !glm_ctx || !encCtx ||
+        !batch->ops_eligible || batch->ops.count == 0u || !batch->ops.ops ||
+        /* Cull-distance emulation is a separate encode path the op
+         * stream does not cover. */
+        batch->path_uses_cull_distance) {
+        return 0;
+    }
+    /* Past the eligibility guard the batch counts as an op-replay
+     * attempt: every remaining early-out is a fallback. */
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+    void *bindingOwner =
+        areas.binding_state_owner ? *areas.binding_state_owner : NULL;
+    if (!bindingOwner || !encCtx->render_encoder_owner) {
+        MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);
+        return 0;
+    }
+
+    MGLBatchOpIssueThunk thunk;
+    memset(&thunk, 0, sizeof(thunk));
+    thunk.ctx = glm_ctx;
+    thunk.batch = batch;
+    if (!mglBatchBuildVertexBindingPlan(glm_ctx, batch, &thunk.vplan) ||
+        thunk.vplan.state != 1) {
+        MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);
+        return 0;
+    }
+
+    MGLDrawEncodeState dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.polygon_mode = (GLenum)batch->draw_polygon_mode;
+    dst.primitive_restart = batch->draw_primitive_restart ? 1 : 0;
+    dst.primitive_restart_fixed =
+        batch->draw_primitive_restart_fixed ? 1 : 0;
+    dst.primitive_restart_index = batch->draw_primitive_restart_index;
+
+    MGLEncodeContext live = *encCtx;
+    live.render_encoder_owner =
+        mglRendererCommandStateFor(renderer)->currentRenderEncoderOwner;
+
+    MGLBatchOpReplayOps ops;
+    memset(&ops, 0, sizeof(ops));
+    ops.ctx = &thunk;
+    ops.binding_state_owner = bindingOwner;
+    ops.render_encoder_owner = live.render_encoder_owner;
+    ops.device = mglDrawHostDevice(renderer);
+    ops.draw_state = &dst;
+    ops.resolve_bind = mglBatchOpIssueResolve;
+    if (mgl_batch_mtl_replay_ops(batch, &ops)) {
+        MGL_PERF_INC(g_mglBatchOpsReplaySinceSwap);
+        return 1;
+    }
+    MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);
+    return 0;
+}
