@@ -70,9 +70,24 @@ int mglBatchPlanFlush(const MGLDrawBatch *batches, uint32_t count,
 
         MGLBatchSimpleInputs simple_in;
         simple_in.draw_defer_enabled = in->draw_defer_enabled ? 1u : 0u;
-        simple_in.is_patches = 0;
+        /* The remaining predicate inputs are exact-by-construction, not
+         * approximations: the draw dispatch gates keep them out of the
+         * deferred buffer entirely —
+         *   is_patches:              draw_buffers.c S11, mode == GL_PATCHES
+         *                            always takes the immediate path;
+         *   uses_shader_draw_params: every multidraw and single-draw
+         *                            entry checks
+         *                            mglCurrentProgramUsesShaderDrawParams
+         *                            before mglRecordDrawCommand;
+         *   ms_immediate / xfb_immediate: computed in mglDrawDispatch and
+         *                            only !xfb && !ms draws are deferred
+         *                            (ms even flushes pending batches
+         *                            first).  primitive_type is still read
+         *                            from the key as a defensive check. */
+        simple_in.is_patches =
+            (batch->key.primitive_type == GL_PATCHES) ? 1u : 0u;
         simple_in.has_geometry_shader = batch->retained_geometry_program != NULL;
-        simple_in.uses_shader_draw_params = 0; /* not recorded yet (P2) */
+        simple_in.uses_shader_draw_params = 0;
         simple_in.ms_immediate = 0;
         simple_in.xfb_immediate = 0;
         simple_in.path = step->path;

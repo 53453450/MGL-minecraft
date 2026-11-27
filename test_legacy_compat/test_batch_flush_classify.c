@@ -122,10 +122,14 @@ static void test_defer_and_draw_params_veto(void)
     CHECK(out.legacy_batches == 1 && out.all_simple == 0,
           "defer off is legacy");
 
+    /* uses_shader_draw_params is a reserved input: draws that set it are
+     * filtered before mglRecordDrawCommand, so no pending batch can carry
+     * it.  The field must not influence classification. */
     in = ok_inputs();
     in.uses_shader_draw_params = 1;
     out = classify(&batch, 1, &in);
-    CHECK(out.legacy_batches == 1, "gl_DrawID approximation vetoes simple");
+    CHECK(out.simple_batches == 1 && out.all_simple == 1,
+          "reserved draw-params input is ignored");
 }
 
 static void test_mixed(void)

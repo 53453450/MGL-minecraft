@@ -833,9 +833,14 @@ test-batch-simple: $(build_dir)/test_batch_simple
 # P1 staging: how many pending batches could skip the replay workspace.
 $(build_dir)/test_batch_flush_classify: test_legacy_compat/test_batch_flush_classify.c \
 		MGL/src/L2_encode/mgl_batch_flush_classify.c \
+		MGL/src/L2_encode/mgl_batch_planner.c \
 		MGL/src/L2_encode/mgl_batch_simple.c \
-		MGL/include/mgl_batch_flush_classify.h MGL/include/mgl_batch_simple.h \
-		MGL/include/mgl_batch_path.h MGL/include/draw_command.h
+		MGL/src/L2_encode/mgl_batch_path.c \
+		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
+		MGL/include/mgl_batch_flush_classify.h MGL/include/mgl_batch_planner.h \
+		MGL/include/mgl_batch_simple.h MGL/include/mgl_batch_path.h \
+		MGL/include/mgl_env_flags.h MGL/include/mgl_env_flag.h \
+		MGL/include/draw_command.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
@@ -843,7 +848,10 @@ $(build_dir)/test_batch_flush_classify: test_legacy_compat/test_batch_flush_clas
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_batch_flush_classify.c \
 		MGL/src/L2_encode/mgl_batch_flush_classify.c \
+		MGL/src/L2_encode/mgl_batch_planner.c \
 		MGL/src/L2_encode/mgl_batch_simple.c \
+		MGL/src/L2_encode/mgl_batch_path.c \
+		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
 		-o $@
 
 test-batch-flush-classify: $(build_dir)/test_batch_flush_classify

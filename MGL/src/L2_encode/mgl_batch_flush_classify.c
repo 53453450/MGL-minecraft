@@ -9,30 +9,15 @@
 #include "mgl_batch_flush_classify.h"
 
 #include "mgl_batch_path.h"
-#include "mgl_batch_simple.h"
+#include "mgl_batch_planner.h"
+#include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 
-static int mglBatchClassifyIsDirect(const MGLDrawBatch *batch)
-{
-    if (!batch) {
-        return 0;
-    }
-    /* The three reasons a batch leaves DIRECT that the record side already
-     * tracks.  ICB/MDI capability probes are not consulted here: both stay
-     * on the legacy path for the first cut regardless of the switch. */
-    if (batch->stream_merged) {
-        return 0;
-    }
-    if (batch->has_dynamic_uniform_bindings ||
-        batch->has_dynamic_vertex_bindings ||
-        batch->has_dynamic_texture_bindings) {
-        return 0;
-    }
-    if (batch->sampler_snapshots_mixed) {
-        return 0;
-    }
-    return 1;
-}
-
+/* The flush classifier is a thin read-only view over the planner: path
+ * selection (DIRECT / MDI / ICB / stream-merge) and the simple predicate
+ * live in exactly one place, so the all_simple gate cannot drift from what
+ * the executor would actually do.  Capability probes (ICB OS support, MDI
+ * kill switch) are resolved here because the planner stays pure. */
 void mglBatchFlushClassify(const MGLDrawBatch *batches, uint32_t count,
                            const MGLBatchFlushClassifyInputs *in,
                            MGLBatchFlushClassifyResult *out)
@@ -47,29 +32,39 @@ void mglBatchFlushClassify(const MGLDrawBatch *batches, uint32_t count,
         return;
     }
 
-    const uint8_t draw_defer_enabled = in ? in->draw_defer_enabled : 0u;
-    const uint8_t draw_params = in ? in->uses_shader_draw_params : 0u;
+    static MGLBatchPlanStep s_steps[MGL_MAX_BATCHES];
+    if (count > (uint32_t)MGL_MAX_BATCHES) {
+        /* Defensive: the command buffer caps batches at MGL_MAX_BATCHES, so
+         * this cannot happen; fail closed by reporting everything legacy. */
+        out->legacy_batches = count;
+        return;
+    }
 
-    for (uint32_t i = 0; i < count; i++) {
-        const MGLDrawBatch *batch = &batches[i];
-        if (!mglBatchClassifyIsDirect(batch)) {
-            out->legacy_batches++;
-            continue;
-        }
-        MGLBatchSimpleInputs simple;
-        simple.draw_defer_enabled = draw_defer_enabled;
-        simple.is_patches = 0; /* never recorded: GL_PATCHES draws immediately */
-        simple.has_geometry_shader = batch->retained_geometry_program != NULL;
-        simple.uses_shader_draw_params = draw_params;
-        simple.ms_immediate = 0; /* never recorded: MSAA takes the immediate path */
-        simple.xfb_immediate = 0;
-        simple.path = (uint8_t)MGL_BATCH_SELECT_DIRECT;
-        if (mglBatchIsSimple(&simple)) {
+    MGLBatchIcbConfig icb = mgl_batch_icb_config();
+    MGLBatchPlanInputs plan_in;
+    plan_in.draw_defer_enabled = in ? in->draw_defer_enabled : 0u;
+    plan_in.disable_mdi = mglEnvFlagIsEnabled(MGL_ENV_DISABLE_MDI) ? 1u : 0u;
+    plan_in.icb_enable = icb.enable;
+    plan_in.icb_disable = icb.disable;
+    plan_in.icb_os_supported = 0u;
+    if (__builtin_available(macOS 10.14, *)) {
+        plan_in.icb_os_supported = 1u;
+    }
+    plan_in.skip_enabled = 0u;
+
+    MGLBatchPlan plan;
+    if (!mglBatchPlanFlush(batches, count, &plan_in, s_steps,
+                           (uint32_t)MGL_MAX_BATCHES, &plan)) {
+        out->legacy_batches = count;
+        return;
+    }
+
+    for (uint32_t i = 0; i < plan.step_count; i++) {
+        if (plan.steps[i].restore == MGL_PLAN_RESTORE_NONE) {
             out->simple_batches++;
         } else {
             out->legacy_batches++;
         }
     }
-    out->all_simple =
-        (out->legacy_batches == 0u && out->simple_batches > 0u) ? 1u : 0u;
+    out->all_simple = plan.all_simple;
 }

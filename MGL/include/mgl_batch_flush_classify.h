@@ -8,9 +8,12 @@
  * the flush still runs through the replay workspace, and the counters it
  * feeds are the evidence for when the direct path can be switched on.
  *
- * Inputs that the record side does not carry yet (gl_DrawID, cull distance,
- * primitive restart, polygon mode) are approximated by the caller and marked
- * as such; the counts are an upper bound until P2 records them per batch.
+ * The classification delegates to mglBatchPlanFlush so path selection and
+ * the simple predicate have a single implementation.  Path inputs that an
+ * earlier revision approximated (cull distance, polygon mode, primitive
+ * restart) are now captured per batch at record time; uses_shader_draw_params
+ * stays an input only for ABI compatibility — draws that set it never reach
+ * the deferred buffer (draw_buffers.c checks it before mglRecordDrawCommand).
  */
 
 #ifndef MGL_BATCH_FLUSH_CLASSIFY_H
@@ -26,8 +29,8 @@ extern "C" {
 
 typedef struct MGLBatchFlushClassifyInputs {
     uint8_t draw_defer_enabled;
-    /* Per-flush approximation from the live program; P2 records it per
-     * batch instead. */
+    /* Reserved: gl_DrawID draws are filtered before recording, so every
+     * pending batch has this clear.  Kept for ABI compatibility. */
     uint8_t uses_shader_draw_params;
 } MGLBatchFlushClassifyInputs;
 
