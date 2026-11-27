@@ -269,6 +269,35 @@ int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
         return 0;
     }
 
+    /* Preflight: resolve every bind op before the walker encodes
+     * anything.  A resolve failure mid-stream would leave already
+     * encoded draws behind while the caller falls back to the legacy
+     * issue (which re-encodes every command) — resolving up front keeps
+     * the fallback clean and doubles as the buffer/texture
+     * materialization pass (mglBufferMtl, sampler/texture facts). */
+    for (uint32_t i = 0; i < batch->ops.count; i++) {
+        const MGLBatchOp *op = &batch->ops.ops[i];
+        switch (op->kind) {
+        case MGL_BATCH_OP_SET_VERTEX_BUFFER:
+        case MGL_BATCH_OP_SET_FRAGMENT_BUFFER:
+        case MGL_BATCH_OP_SET_INDEX_BUFFER:
+        case MGL_BATCH_OP_SET_TEXTURE:
+        case MGL_BATCH_OP_SET_SAMPLER:
+        case MGL_BATCH_OP_SET_UNIFORM_BUFFER: {
+            MGLBatchOpBindResolution rs[8];
+            if (mglBatchOpResolveBind(&rc, op, rs,
+                                      (uint32_t)(sizeof(rs) /
+                                                 sizeof(rs[0]))) < 0) {
+                MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);
+                return 0;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+
     MGLDrawEncodeState dst;
     memset(&dst, 0, sizeof(dst));
     dst.polygon_mode = (GLenum)batch->draw_polygon_mode;
