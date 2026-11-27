@@ -393,6 +393,7 @@ static void mglReleaseBatchMemory(MGLDrawBatch *batch)
         batch->vao_snapshot = NULL;
     }
     batch->source_vao = NULL;
+    mglBatchOpStreamDestroy(&batch->ops);
 }
 
 void mglReleaseBatch(GLMContext ctx, MGLDrawBatch *batch)
@@ -818,6 +819,43 @@ void mglResetCommandBufferForContext(GLMContext ctx, MGLCommandBuffer *cb)
 
 
 
+/* P2 staging: record the op stream for batches that can later take the
+ * direct-encode path.  Only values that need no encoder are recorded here;
+ * PSO and buffer/texture resolution stay flush-side until the planner lands.
+ * The stream is not consumed yet — mglBatchFlushBegin still restores and
+ * replays through the legacy path. */
+static void mglRecordBatchOps(GLMContext ctx, MGLDrawBatch *batch,
+                              const MGLDrawCommand *cmd, bool cmd_uses_elements)
+{
+    if (!ctx || !batch || !cmd) {
+        return;
+    }
+    if (!ctx->draw_defer_enabled ||
+        batch->stream_merged || batch->retained_geometry_program ||
+        batch->has_dynamic_uniform_bindings ||
+        batch->has_dynamic_vertex_bindings ||
+        batch->has_dynamic_texture_bindings ||
+        batch->sampler_snapshots_mixed) {
+        return;
+    }
+    if (!mglBatchOpStreamInit(&batch->ops, 8u)) {
+        return;
+    }
+    batch->ops_eligible = true;
+
+    const GLint *vp = ctx->active_state->viewport;
+    (void)mglBatchOpRecordRect(&batch->ops, MGL_BATCH_OP_SET_VIEWPORT,
+                               vp[0], vp[1], vp[2], vp[3]);
+    if (cmd_uses_elements) {
+        (void)mglBatchOpRecordDrawIndexed(&batch->ops, cmd->mode, cmd->count,
+                                          cmd->indexType, cmd->indexBufferOffset,
+                                          cmd->instanceCount);
+    } else {
+        (void)mglBatchOpRecordDraw(&batch->ops, cmd->mode, cmd->first,
+                                   cmd->count, cmd->instanceCount);
+    }
+}
+
 void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
 {
     MGL_SIGNPOST_BEGIN(RecordDrawCommand);
@@ -1061,6 +1099,9 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
             }
         }
 
+        if (!can_stream_merge) {
+            mglRecordBatchOps(ctx, batch, &stored_cmd, cmd_uses_elements);
+        }
         cb->batch_count++;
     }
 

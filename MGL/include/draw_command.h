@@ -38,6 +38,7 @@
 
 #include "mgl_backend_handles.h"
 #include "mgl_batch_arena.h"
+#include "mgl_batch_op_record.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -273,6 +274,11 @@ typedef struct {
      * state_snapshot/vao_snapshot instead of owning a capture.  It must not
      * free them; the donor does.  See mglInitializeOrShareBatchStateSnapshot. */
     bool            snapshot_shared;
+    /* P2 staging: resolved encode ops for the DIRECT path.  Recorded but not
+     * consumed yet (the flush still restores and issues through the legacy
+     * path); ops_eligible marks that the stream was built for this batch. */
+    MGLBatchOpStream ops;
+    bool            ops_eligible;
 } MGLDrawBatch;
 
 typedef struct {

@@ -69,6 +69,7 @@ typedef struct MGLBatchOp {
             uint32_t index_count;
             uint32_t index_type;
             uint32_t index_offset;
+            uint32_t instance_count;
         } draw_indexed;
         struct {
             uint32_t primitive;

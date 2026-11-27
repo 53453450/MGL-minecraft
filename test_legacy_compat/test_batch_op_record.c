@@ -95,7 +95,7 @@ static void test_recorders(void)
     CHECK(mglBatchOpRecordRaster(&stream, MGL_BATCH_RASTER_COUNT, 0, 0) == 0,
           "raster rejects unknown state");
 
-    CHECK(mglBatchOpRecordDrawIndexed(&stream, 3, 6, 0x1405, 12) == 1,
+    CHECK(mglBatchOpRecordDrawIndexed(&stream, 3, 6, 0x1405, 12, 1) == 1,
           "draw indexed");
     CHECK(mglBatchOpRecordDrawIndirect(&stream, 3, (void *)0x30, 8) == 1,
           "draw indirect");

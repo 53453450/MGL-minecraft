@@ -65,7 +65,8 @@ int mglBatchOpRecordDraw(MGLBatchOpStream *stream, uint32_t primitive,
                          uint32_t instance_count);
 int mglBatchOpRecordDrawIndexed(MGLBatchOpStream *stream, uint32_t primitive,
                                 uint32_t index_count, uint32_t index_type,
-                                uint32_t index_offset);
+                                uint32_t index_offset,
+                                uint32_t instance_count);
 int mglBatchOpRecordDrawIndirect(MGLBatchOpStream *stream, uint32_t primitive,
                                  void *indirect_buffer, uint64_t offset);
 int mglBatchOpRecordPayload(MGLBatchOpStream *stream, uint16_t kind,

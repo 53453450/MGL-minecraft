@@ -185,7 +185,8 @@ int mglBatchOpRecordDraw(MGLBatchOpStream *stream, uint32_t primitive,
 
 int mglBatchOpRecordDrawIndexed(MGLBatchOpStream *stream, uint32_t primitive,
                                 uint32_t index_count, uint32_t index_type,
-                                uint32_t index_offset)
+                                uint32_t index_offset,
+                                uint32_t instance_count)
 {
     if (!mglBatchOpPushZeroed(stream, MGL_BATCH_OP_DRAW_INDEXED, 0)) {
         return 0;
@@ -195,6 +196,7 @@ int mglBatchOpRecordDrawIndexed(MGLBatchOpStream *stream, uint32_t primitive,
     dst->u.draw_indexed.index_count = index_count;
     dst->u.draw_indexed.index_type = index_type;
     dst->u.draw_indexed.index_offset = index_offset;
+    dst->u.draw_indexed.instance_count = instance_count;
     return 1;
 }
 
