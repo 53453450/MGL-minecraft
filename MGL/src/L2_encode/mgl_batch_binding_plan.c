@@ -10,6 +10,8 @@
 #include "mgl_buffer_backend.h"       /* mglBufferMtl (plan diagnostics) */
 #include "mgl_buffer_plan.h"          /* MGLBufferBindingPlan, struct-packed flag */
 #include "mgl_render_api_buffer.h"   /* mglRenderBufferPlanIsStructPacked */
+#include "mgl_render_api_draw.h"     /* mglRenderRasterizationIsEmpty */
+#include "mgl_render_api_texture.h"  /* mglRenderGetTextureInfo */
 #include "mgl_types_program.h"        /* Program, mglProgramPointerUsableForName */
 #include "mgl_vertex_attrib_plan.h"
 #include "mgl_vertex_attrib_binding.h"
@@ -87,6 +89,93 @@ Framebuffer *mglBatchKeyFramebuffer(GLMContext ctx, const MGLStateKey *key)
         return NULL;
     }
     return fbo;
+}
+
+/* Backing texture of one FBO attachment (renderbuffers wrap a Texture). */
+static Texture *mglBatchFboAttachmentTexture(const FBOAttachment *att)
+{
+    if (!att) {
+        return NULL;
+    }
+    if (att->textarget == GL_RENDERBUFFER) {
+        return att->buf.rbo ? att->buf.rbo->tex : NULL;
+    }
+    return att->buf.tex;
+}
+
+static int mglBatchTextureSize(void *tex, uint32_t *width, uint32_t *height)
+{
+    if (!tex) {
+        return 0;
+    }
+    MGLRenderTextureInfo info;
+    memset(&info, 0, sizeof(info));
+    if (mglRenderGetTextureInfo(tex, &info) != 0 ||
+        info.width == 0 || info.height == 0) {
+        return 0;
+    }
+    *width = (uint32_t)info.width;
+    *height = (uint32_t)info.height;
+    return 1;
+}
+
+int mglBatchOpsPassSize(GLMContext ctx, const MGLDrawBatch *batch,
+                        uint32_t *width, uint32_t *height)
+{
+    if (!ctx || !batch || !width || !height) {
+        return 0;
+    }
+    Framebuffer *fbo = mglBatchKeyFramebuffer(ctx, &batch->key);
+    if (!fbo) {
+        /* Default framebuffer or an unresolvable name: the pass size is
+         * not derivable from the key alone — the caller must treat the
+         * batch as "not provably empty" rather than guess. */
+        return 0;
+    }
+    /* GL requires every attachment of an FBO to share the render-target
+     * dimensions, so the first attachment with a texture gives the pass
+     * size (same fallback order as the legacy pass-size probe: color,
+     * depth, stencil). */
+    for (int i = 0; i < MAX_COLOR_ATTACHMENTS; i++) {
+        if (mglBatchTextureSize(
+                mglBatchFboAttachmentTexture(&fbo->color_attachments[i]),
+                width, height)) {
+            return 1;
+        }
+    }
+    if (mglBatchTextureSize(mglBatchFboAttachmentTexture(&fbo->depth),
+                            width, height) ||
+        mglBatchTextureSize(mglBatchFboAttachmentTexture(&fbo->stencil),
+                            width, height)) {
+        return 1;
+    }
+    /* Attachment-less FBO: the default width/height is the target size. */
+    if (fbo->default_width > 0 && fbo->default_height > 0) {
+        *width = (uint32_t)fbo->default_width;
+        *height = (uint32_t)fbo->default_height;
+        return 1;
+    }
+    return 0;
+}
+
+int mglBatchOpsRasterizationEmpty(GLMContext ctx, const MGLDrawBatch *batch)
+{
+    if (!ctx || !batch) {
+        return 0;
+    }
+    uint32_t pass_w = 0, pass_h = 0;
+    if (!mglBatchOpsPassSize(ctx, batch, &pass_w, &pass_h)) {
+        /* Unknown pass size means "not provably empty" — never skip on
+         * a guess. */
+        return 0;
+    }
+    const MGLStateKey *key = &batch->key;
+    return mglRenderRasterizationIsEmpty(
+               key->viewport[0], key->viewport[1],
+               key->viewport[2], key->viewport[3],
+               pass_w, pass_h, key->scissor_enabled ? 1 : 0,
+               key->scissor[0], key->scissor[1],
+               key->scissor[2], key->scissor[3]) != 0;
 }
 
 int mglBatchBuildVertexBindingPlan(GLMContext ctx,

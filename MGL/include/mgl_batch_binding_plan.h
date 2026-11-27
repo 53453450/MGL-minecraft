@@ -82,6 +82,22 @@ typedef struct MGLBatchBindResolveCtx {
  * "unknown", not "default". */
 Framebuffer *mglBatchKeyFramebuffer(GLMContext ctx, const MGLStateKey *key);
 
+/* Render-pass size for the batch key's FBO, derived from the shared
+ * Framebuffer object's attachments (GL requires uniform attachment
+ * dimensions).  Returns 0 when the size is not derivable — default
+ * framebuffer, unresolvable name, or an attachment-less FBO without
+ * default dimensions; callers must treat that as "unknown", never as
+ * zero-size. */
+int mglBatchOpsPassSize(GLMContext ctx, const MGLDrawBatch *batch,
+                        uint32_t *width, uint32_t *height);
+
+/* Workspace-free empty-rasterization check: viewport + scissor come
+ * from the batch key, pass size from mglBatchOpsPassSize, and the core
+ * test is the shared pure mglRenderRasterizationIsEmpty.  Returns 1
+ * only when the batch provably rasterizes zero pixels; unknown pass
+ * size returns 0 (never skip on a guess). */
+int mglBatchOpsRasterizationEmpty(GLMContext ctx, const MGLDrawBatch *batch);
+
 void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan);
 
 /* Build the plan for `batch` (uses batch->key.vao_name plus the key's
