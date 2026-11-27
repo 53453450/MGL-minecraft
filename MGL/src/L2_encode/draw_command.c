@@ -41,6 +41,10 @@
 #include "mgl_frame_activity.h"
 #include "mgl_trace_log.h"
 #include "mgl_sampler_compat.h"
+#include "mgl_texture_compat.h"
+#include "mgl_texture_binding_resolve.h"
+#include "mgl_sampled_fallback.h"
+#include "mgl_texture_sampler.h"
 #include "mgl_batch_hazard.h"
 #include "mgl_batch_binding_plan.h"
 #include "mgl_batch_mtl_encode.h"
@@ -877,28 +881,55 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch)
                                    batch->key.scissor[2], batch->key.scissor[3]);
     }
 
-    /* Sampled textures the program can see: walk the same active-mask the
-     * flush uses.  `slot` is the GL texture unit here; mapping to the Metal
-     * stage/slot is the consumer's job (the flush path resolves it through
-     * the program's sampler resources). */
-    for (uint32_t w = 0; w < 4u; w++) {
-        unsigned mask = ctx->active_state->active_texture_mask[w];
-        while (mask) {
-            const uint32_t bit = (uint32_t)__builtin_ctz(mask);
-            const uint32_t unit = w * 32u + bit;
-            Texture *tex = ctx->active_state->active_textures[unit];
-            if (tex) {
-                (void)mglBatchOpRecordBind(&batch->ops,
-                                           MGL_BATCH_OP_SET_TEXTURE,
-                                           (uint16_t)unit, tex, 0);
-                Sampler *smp = ctx->active_state->texture_samplers[unit];
-                if (smp) {
-                    (void)mglBatchOpRecordBind(&batch->ops,
-                                               MGL_BATCH_OP_SET_SAMPLER,
-                                               (uint16_t)unit, smp, 0);
+    /* Sampled texture units the stage programs actually read.  Every
+     * sampled unit gets ops — including units with no bound texture
+     * (object=NULL) — so the consumer emits the fallback texture and
+     * sampler instead of leaving whatever a previous batch bound in the
+     * slot.  `slot` is the GL texture unit; mapping to Metal stage/slot
+     * is the consumer's job via program sampler-resource reflection.
+     * Array resources cannot be mapped per-element — disqualify. */
+    {
+        uint32_t sampled_units[TEXTURE_UNITS / 32] = {0};
+        int sampled_array = 0;
+        const int stages[2] = {_VERTEX_SHADER, _FRAGMENT_SHADER};
+        for (int s = 0; s < 2; s++) {
+            Program *prog = mglResolveProgramForStageFromState(ctx, stages[s]);
+            if (!prog) {
+                continue;
+            }
+            MGLShaderResourceList *list =
+                &prog->shader_resources_list[stages[s]][_SAMPLED_IMAGE_RES];
+            for (GLuint i = 0; i < list->count; i++) {
+                MGLShaderResource *res = &list->list[i];
+                if (res->is_array) {
+                    sampled_array = 1;
+                    continue;
+                }
+                const GLuint unit = mglTextureUnitForSampledResource(
+                    res, prog, res->binding, stages[s]);
+                if (unit < TEXTURE_UNITS) {
+                    sampled_units[unit >> 5] |= 1u << (unit & 31u);
                 }
             }
-            mask &= mask - 1u;
+        }
+        if (sampled_array) {
+            mglBatchOpStreamDestroy(&batch->ops);
+            batch->ops_eligible = false;
+            return;
+        }
+        for (uint32_t w = 0; w < TEXTURE_UNITS / 32u; w++) {
+            uint32_t mask = sampled_units[w];
+            while (mask) {
+                const uint32_t bit = (uint32_t)__builtin_ctz(mask);
+                const uint32_t unit = w * 32u + bit;
+                (void)mglBatchOpRecordBind(
+                    &batch->ops, MGL_BATCH_OP_SET_TEXTURE, (uint16_t)unit,
+                    ctx->active_state->active_textures[unit], 0);
+                (void)mglBatchOpRecordBind(
+                    &batch->ops, MGL_BATCH_OP_SET_SAMPLER, (uint16_t)unit,
+                    ctx->active_state->texture_samplers[unit], 0);
+                mask &= mask - 1u;
+            }
         }
     }
 
@@ -1680,19 +1711,127 @@ static int mglBatchResolveStageBufferBinds(
     return n;
 }
 
+/* Resolve a SET_TEXTURE / SET_SAMPLER op: `op->slot` is the GL texture
+ * unit; every stage program whose sampler resources read that unit gets
+ * one resolution at the resource's Metal slot.  Texture resolution
+ * mirrors mglDynSampledResolve's object selection (bound texture ->
+ * sampled view, else the per-(type,kind) fallback); a dirty or
+ * render-target texture fails the batch closed.  Sampler resolution
+ * prefers the explicitly bound Sampler, then the paired texture's own
+ * param sampler (cached by the preceding SET_TEXTURE resolve), then the
+ * renderer fallback sampler state. */
+static int mglBatchResolveSampledBinds(MGLBatchBindResolveCtx *rc,
+                                       const MGLBatchOp *op,
+                                       int wantSampler,
+                                       MGLBatchOpBindResolution *out,
+                                       uint32_t max_out)
+{
+    const GLuint unit = op->slot;
+    int n = 0;
+    for (int stage = 0; stage < _MAX_SHADER_TYPES; stage++) {
+        if (stage != _VERTEX_SHADER && stage != _FRAGMENT_SHADER) {
+            continue;
+        }
+        Program *prog = rc->vplan.stage_programs[stage];
+        if (!prog) {
+            continue;
+        }
+        MGLShaderResourceList *list =
+            &prog->shader_resources_list[stage][_SAMPLED_IMAGE_RES];
+        for (GLuint i = 0; i < list->count; i++) {
+            MGLShaderResource *res = &list->list[i];
+            if (res->is_array) {
+                return -1;
+            }
+            const GLuint resUnit = mglTextureUnitForSampledResource(
+                res, prog, res->binding, stage);
+            if (resUnit != unit) {
+                continue;
+            }
+            if (n >= (int)max_out) {
+                return -1;
+            }
+            memset(&out[n], 0, sizeof(out[n]));
+            out[n].binding_stage =
+                (stage == _VERTEX_SHADER)
+                    ? MGL_RENDER_BINDING_STAGE_VERTEX
+                    : MGL_RENDER_BINDING_STAGE_FRAGMENT;
+            out[n].is_vertex_stage = (stage == _VERTEX_SHADER) ? 1u : 0u;
+            if (!wantSampler) {
+                Texture *tex = (Texture *)op->u.bind.object;
+                MGLTextureSampledFacts facts;
+                mglTextureSampledFacts(tex, &facts);
+                /* Cache for the paired SET_SAMPLER resolve. */
+                if (unit < TEXTURE_UNITS) {
+                    rc->tex_facts[unit] = facts;
+                    rc->tex_facts_set[unit >> 5] |= 1u << (unit & 31u);
+                }
+                void *texture = NULL;
+                if (tex && facts.has_mtl && !facts.dirty) {
+                    if (facts.is_rt) {
+                        /* Sampling a render-target texture is outside
+                         * the recorded semantics — legacy gates it
+                         * out; fail the batch instead of guessing. */
+                        return -1;
+                    }
+                    texture = mglSampledTextureViewForBaseLevel(
+                        tex, facts.mtl_texture);
+                }
+                if (!texture) {
+                    if (!rc->renderer) {
+                        return -1;
+                    }
+                    texture = mglSampledFallbackTextureForExpectedType(
+                        rc->renderer,
+                        mglExpectedTextureTypeForResource(prog, stage, res),
+                        mglExpectedTextureDataKindForResource(
+                            prog, stage, res));
+                }
+                if (!texture) {
+                    return -1;
+                }
+                out[n].mtl_object = texture;
+                out[n].metal_slot = mglMetalResourceSlotForElement(res, 0);
+                out[n].resource_kind = MGL_RENDER_RESOURCE_BINDING_TEXTURE;
+            } else {
+                Sampler *smp = (Sampler *)op->u.bind.object;
+                void *sampler = smp ? mglSamplerCleanMtl(smp) : NULL;
+                if (!sampler && unit < TEXTURE_UNITS &&
+                    ((rc->tex_facts_set[unit >> 5] >> (unit & 31u)) &
+                     1u) != 0u) {
+                    sampler = rc->tex_facts[unit].param_sampler_mtl;
+                }
+                if (!sampler && rc->renderer) {
+                    sampler =
+                        mglTextureFallbackSamplerState(rc->renderer);
+                }
+                if (!sampler) {
+                    return -1;
+                }
+                out[n].mtl_object = sampler;
+                out[n].metal_slot = mglMetalCombinedSamplerSlot(res);
+                out[n].resource_kind = MGL_RENDER_RESOURCE_BINDING_SAMPLER;
+            }
+            n++;
+        }
+    }
+    return n;
+}
+
 /* Returns the number of resolutions written to `out` (up to max_out),
  * 0 when the op legitimately binds nothing, -1 when the caller must
  * fall back to the legacy path. */
-int mglBatchOpResolveBind(GLMContext ctx, const void *batch_void,
-                          const MGLBatchVertexBindingPlan *vplan,
+int mglBatchOpResolveBind(void *resolve_ctx_v,
                           const MGLBatchOp *op,
                           MGLBatchOpBindResolution *out, uint32_t max_out)
 {
-    if (!ctx || !batch_void || !op || !out || max_out == 0u) {
+    MGLBatchBindResolveCtx *rc = (MGLBatchBindResolveCtx *)resolve_ctx_v;
+    if (!rc || !rc->ctx || !rc->batch || !op || !out || max_out == 0u) {
         return -1;
     }
-    const MGLDrawBatch *batch = (const MGLDrawBatch *)batch_void;
-    (void)batch;
+    GLMContext ctx = rc->ctx;
+    const MGLBatchVertexBindingPlan *vplan = &rc->vplan;
+    (void)ctx;
     memset(out, 0, sizeof(*out) * max_out);
 
     /* The binding plan gates the whole stream: unbuilt or failed means
@@ -1744,10 +1883,9 @@ int mglBatchOpResolveBind(GLMContext ctx, const void *batch_void,
             (op->flags & MGL_BATCH_OP_BIND_PLAIN_UNIFORM) != 0u,
             out, max_out);
     case MGL_BATCH_OP_SET_TEXTURE:
+        return mglBatchResolveSampledBinds(rc, op, 0, out, max_out);
     case MGL_BATCH_OP_SET_SAMPLER:
-        /* Need program sampler-resource reflection: texture unit ->
-         * (stage, metal_slot). */
-        return -1;
+        return mglBatchResolveSampledBinds(rc, op, 1, out, max_out);
     default:
         return -1;
     }

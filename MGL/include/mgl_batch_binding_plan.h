@@ -26,10 +26,12 @@
  * program resource type without a recorded op, fails the whole plan. */
 
 #include "glm_context.h"
+#include "glm_limits.h"         /* TEXTURE_UNITS */
 #include "draw_command.h"         /* MGLDrawBatch, MGLStateKey */
 #include "mgl_types_buffer.h"   /* BufferMapList */
 #include "mgl_types_program.h"  /* Program, _MAX_SHADER_TYPES */
 #include "mgl_types_vertex.h"   /* MGL_MAX_VERTEX_ATTRIB_BINDINGS */
+#include "mgl_texture_binding_resolve.h" /* MGLTextureSampledFacts */
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,6 +57,22 @@ typedef struct MGLBatchVertexBindingPlan {
         uint8_t  valid;
     } binding[MGL_MAX_VERTEX_ATTRIB_BINDINGS];
 } MGLBatchVertexBindingPlan;
+
+/* Resolve context handed to mglBatchOpResolveBind through the replay
+ * ops->ctx pointer.  `vplan` is built once per batch by the caller;
+ * `renderer` is needed for fallback texture/sampler materialization.
+ * tex_facts caches the last resolved texture facts per GL unit so the
+ * SET_SAMPLER op that follows each SET_TEXTURE can reach the texture's
+ * own param sampler when no explicit sampler was bound (the record
+ * emits texture→sampler pairs per unit in order). */
+typedef struct MGLBatchBindResolveCtx {
+    GLMContext ctx;
+    const MGLDrawBatch *batch;
+    MGLBatchVertexBindingPlan vplan;
+    void *renderer;
+    MGLTextureSampledFacts tex_facts[TEXTURE_UNITS];
+    uint32_t tex_facts_set[TEXTURE_UNITS / 32];
+} MGLBatchBindResolveCtx;
 
 void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan);
 

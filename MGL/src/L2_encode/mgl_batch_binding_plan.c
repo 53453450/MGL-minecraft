@@ -202,20 +202,31 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
             }
             /* Buffer binds only express VS/FS stages (the bind request
              * carries a single is_vertex_stage flag); UBO/plain-uniform
-             * resources in TES/GS programs are uncovered. */
+             * and sampled-image resources in TES/GS programs are
+             * uncovered. */
             const int bufferStage =
                 (stage == _VERTEX_SHADER || stage == _FRAGMENT_SHADER);
             const int covered =
                 ((type == _UNIFORM_BUFFER_RES ||
-                  type == _UNIFORM_CONSTANT_RES) &&
+                  type == _UNIFORM_CONSTANT_RES ||
+                  type == _SAMPLED_IMAGE_RES) &&
                  bufferStage) ||
                 (type == _STAGE_INPUT_RES && stage == _VERTEX_SHADER);
-            /* _SAMPLED_IMAGE_RES/_SEPARATE_* resolve through the texture
-             * ops once consumer-side sampler reflection lands; until
-             * then they are uncovered. */
             if (!covered) {
                 plan->state = -1;
                 return 0;
+            }
+            /* Sampled-image arrays cannot be mapped per-element; the
+             * record side also disqualifies them, this is defensive. */
+            if (type == _SAMPLED_IMAGE_RES) {
+                MGLShaderResourceList *list =
+                    &prog->shader_resources_list[stage][type];
+                for (GLuint ri = 0; ri < list->count; ri++) {
+                    if (list->list[ri].is_array) {
+                        plan->state = -1;
+                        return 0;
+                    }
+                }
             }
         }
         /* Struct-packed plain uniforms bind a freshly packed buffer per

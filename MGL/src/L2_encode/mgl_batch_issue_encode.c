@@ -236,21 +236,6 @@ void mglBatchIssueDirectBatch(void *renderer, MGLDrawBatch *batch, GLMContext gl
  * mglBatchIssueDirectBatch (ineligible batch, failed binding plan, or
  * any unresolvable bind). */
 
-typedef struct {
-    GLMContext ctx;
-    MGLDrawBatch *batch;
-    MGLBatchVertexBindingPlan vplan;
-} MGLBatchOpIssueThunk;
-
-static int mglBatchOpIssueResolve(void *v, const MGLBatchOp *op,
-                                  MGLBatchOpBindResolution *out,
-                                  uint32_t max_out)
-{
-    MGLBatchOpIssueThunk *t = (MGLBatchOpIssueThunk *)v;
-    return mglBatchOpResolveBind(t->ctx, t->batch, &t->vplan, op, out,
-                                 max_out);
-}
-
 int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
                                 GLMContext glm_ctx,
                                 const MGLEncodeContext *encCtx)
@@ -273,12 +258,13 @@ int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
         return 0;
     }
 
-    MGLBatchOpIssueThunk thunk;
-    memset(&thunk, 0, sizeof(thunk));
-    thunk.ctx = glm_ctx;
-    thunk.batch = batch;
-    if (!mglBatchBuildVertexBindingPlan(glm_ctx, batch, &thunk.vplan) ||
-        thunk.vplan.state != 1) {
+    MGLBatchBindResolveCtx rc;
+    memset(&rc, 0, sizeof(rc));
+    rc.ctx = glm_ctx;
+    rc.batch = batch;
+    rc.renderer = renderer;
+    if (!mglBatchBuildVertexBindingPlan(glm_ctx, batch, &rc.vplan) ||
+        rc.vplan.state != 1) {
         MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);
         return 0;
     }
@@ -297,12 +283,12 @@ int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
 
     MGLBatchOpReplayOps ops;
     memset(&ops, 0, sizeof(ops));
-    ops.ctx = &thunk;
+    ops.ctx = &rc;
     ops.binding_state_owner = bindingOwner;
     ops.render_encoder_owner = live.render_encoder_owner;
     ops.device = mglDrawHostDevice(renderer);
     ops.draw_state = &dst;
-    ops.resolve_bind = mglBatchOpIssueResolve;
+    ops.resolve_bind = mglBatchOpResolveBind;
     if (mgl_batch_mtl_replay_ops(batch, &ops)) {
         MGL_PERF_INC(g_mglBatchOpsReplaySinceSwap);
         return 1;
