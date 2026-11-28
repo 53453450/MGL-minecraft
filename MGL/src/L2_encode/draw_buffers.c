@@ -1901,6 +1901,21 @@ static void mglDrawDispatch(GLMContext ctx, const MGLDrawCommand *cmd)
      * preserved by that shared entry). */
     int expansionDeferredOk = 1;
     if (has_gs || cmd->mode == GL_PATCHES) {
+        /* A bound program/pipeline with no vertex stage makes the draw
+         * invalid — the renderer raises GL_INVALID_OPERATION, but only
+         * deep in the issue path.  Deferred expansion draws would surface
+         * that error at flush time instead of inside the glDraw call, so
+         * detect it synchronously here (same class as the topology check
+         * below; covers KHR-GL46.geometry_shader.api.fs_gs_draw_call and
+         * pipeline_program_without_active_vs). */
+        const int missingVertexStage =
+            (mono && !mono->shader_slots[_VERTEX_SHADER]) ||
+            (pp && !pp->stage_programs[_VERTEX_SHADER]);
+        if (missingVertexStage) {
+            mglDispatchError(ctx, "geometryDraw",
+                             (GLenum)mglRenderErrorInvalidOperation());
+            return;
+        }
         if (xfb_capturing ||
             mglDrawDispatchBracketedQueryActive(ctx)) {
             if (ctx->draw_command_buffer.batch_count > 0u) {

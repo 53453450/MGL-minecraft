@@ -939,13 +939,67 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch,
             while (mask) {
                 const uint32_t bit = (uint32_t)__builtin_ctz(mask);
                 const uint32_t unit = w * 32u + bit;
+                mask &= mask - 1u;
+                /* A texture unit keeps one binding per GL target, and a
+                 * unit can feed several sampled resources of different
+                 * types (e.g. sampler2D + sampler2DMS —
+                 * mglTextureForSampledResource has dedicated per-target
+                 * resolution for exactly this).  active_textures[unit]
+                 * only tracks the most recently bound object, so resolve
+                 * each resource on this unit the same way the legacy
+                 * sampled-bind path does.  The op carries a single
+                 * object per unit: when the resources disagree (or mix a
+                 * texture with no binding) the stream cannot represent
+                 * the state — disqualify and let the legacy issue run. */
+                Texture *unit_tex = NULL;
+                int unit_tex_set = 0;
+                int unit_tex_ambiguous = 0;
+                for (int s = 0; s < 2 && !unit_tex_ambiguous; s++) {
+                    Program *prog =
+                        mglResolveProgramForStageFromState(ctx, stages[s]);
+                    if (!prog) {
+                        continue;
+                    }
+                    MGLShaderResourceList *rlist =
+                        &prog->shader_resources_list[stages[s]]
+                             [_SAMPLED_IMAGE_RES];
+                    for (GLuint ri = 0; ri < rlist->count; ri++) {
+                        MGLShaderResource *res = &rlist->list[ri];
+                        if (res->is_array ||
+                            mglTextureUnitForSampledResource(
+                                res, prog, res->binding, stages[s]) !=
+                                unit) {
+                            continue;
+                        }
+                        const uint32_t lookup_type =
+                            (uint32_t)mglDeclaredTextureTypeFromResource(res);
+                        const uint32_t expected_type =
+                            (uint32_t)mglExpectedTextureTypeForResource(
+                                prog, stages[s], res);
+                        Texture *resolved = mglTextureForSampledResource(
+                            ctx, res, res->binding, stages[s],
+                            lookup_type ? lookup_type : expected_type,
+                            unit);
+                        if (!unit_tex_set) {
+                            unit_tex = resolved;
+                            unit_tex_set = 1;
+                        } else if (unit_tex != resolved) {
+                            unit_tex_ambiguous = 1;
+                            break;
+                        }
+                    }
+                }
+                if (unit_tex_ambiguous) {
+                    mglBatchOpStreamDestroy(&batch->ops);
+                    batch->ops_eligible = false;
+                    return;
+                }
                 (void)mglBatchOpRecordBind(
                     &batch->ops, MGL_BATCH_OP_SET_TEXTURE, (uint16_t)unit,
-                    ctx->active_state->active_textures[unit], 0);
+                    unit_tex, 0);
                 (void)mglBatchOpRecordBind(
                     &batch->ops, MGL_BATCH_OP_SET_SAMPLER, (uint16_t)unit,
                     ctx->active_state->texture_samplers[unit], 0);
-                mask &= mask - 1u;
             }
         }
     }
