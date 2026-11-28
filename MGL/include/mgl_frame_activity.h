@@ -262,7 +262,7 @@ extern MGL_ATOMIC(uint64_t) g_mglMdiFallbackSinceSwap;
 extern MGL_ATOMIC(uint64_t) g_mglSamplerFallbackSinceSwap;
 /* Flushes where every batch ran on the native op-stream path (zero host
  * fallback batches). */
-extern MGL_ATOMIC(uint64_t) g_mglFlushWorkspaceFreeSinceSwap;
+extern MGL_ATOMIC(uint64_t) g_mglFlushOpStreamOnlySinceSwap;
 /* Batches that recorded an op stream, and self-check failures (must stay 0). */
 extern MGL_ATOMIC(uint64_t) g_mglBatchOpsRecordedSinceSwap;
 extern MGL_ATOMIC(uint64_t) g_mglBatchOpsMismatchSinceSwap;
@@ -270,7 +270,7 @@ extern MGL_ATOMIC(uint64_t) g_mglBatchOpsMismatchSinceSwap;
 extern MGL_ATOMIC(uint64_t) g_mglBatchOpsReplaySinceSwap;
 extern MGL_ATOMIC(uint64_t) g_mglBatchOpsReplayFallbackSinceSwap;
 /* Batches issued through the native op-stream issue helper. */
-extern MGL_ATOMIC(uint64_t) g_mglBatchWsFreeIssueSinceSwap;
+extern MGL_ATOMIC(uint64_t) g_mglBatchOpStreamIssueSinceSwap;
 
 int mglPerfSummaryEnabled(void);
 uint64_t mglPerfSummaryInterval(void);
@@ -479,12 +479,12 @@ typedef struct MGLPerfCounters {
     uint64_t fallback_binding_buffer;
     uint64_t mdi_fallback;
     uint64_t sampler_fallback;
-    uint64_t flush_workspace_free;
+    uint64_t flush_op_stream_only;
     uint64_t batch_ops_recorded;
     uint64_t batch_ops_mismatch;
     uint64_t batch_ops_replay;
     uint64_t batch_ops_replay_fallback;
-    uint64_t batch_wsfree_issue;
+    uint64_t batch_op_stream_issue;
 } MGLPerfCounters;
 
 static inline MGLPerfCounters mglSnapshotPerfCounters(void)
@@ -590,12 +590,12 @@ static inline MGLPerfCounters mglSnapshotPerfCounters(void)
         MGL_FRAME_LOAD(g_mglFallbackBindingBufferSinceSwap);
     c.mdi_fallback = MGL_FRAME_LOAD(g_mglMdiFallbackSinceSwap);
     c.sampler_fallback = MGL_FRAME_LOAD(g_mglSamplerFallbackSinceSwap);
-    c.flush_workspace_free = MGL_FRAME_LOAD(g_mglFlushWorkspaceFreeSinceSwap);
+    c.flush_op_stream_only = MGL_FRAME_LOAD(g_mglFlushOpStreamOnlySinceSwap);
     c.batch_ops_recorded = MGL_FRAME_LOAD(g_mglBatchOpsRecordedSinceSwap);
     c.batch_ops_mismatch = MGL_FRAME_LOAD(g_mglBatchOpsMismatchSinceSwap);
     c.batch_ops_replay = MGL_FRAME_LOAD(g_mglBatchOpsReplaySinceSwap);
     c.batch_ops_replay_fallback = MGL_FRAME_LOAD(g_mglBatchOpsReplayFallbackSinceSwap);
-    c.batch_wsfree_issue = MGL_FRAME_LOAD(g_mglBatchWsFreeIssueSinceSwap);
+    c.batch_op_stream_issue = MGL_FRAME_LOAD(g_mglBatchOpStreamIssueSinceSwap);
     return c;
 }
 
@@ -696,12 +696,12 @@ static inline void mglResetPerfCounters(void)
     MGL_FRAME_STORE(g_mglFallbackBindingBufferSinceSwap, 0);
     MGL_FRAME_STORE(g_mglMdiFallbackSinceSwap, 0);
     MGL_FRAME_STORE(g_mglSamplerFallbackSinceSwap, 0);
-    MGL_FRAME_STORE(g_mglFlushWorkspaceFreeSinceSwap, 0);
+    MGL_FRAME_STORE(g_mglFlushOpStreamOnlySinceSwap, 0);
     MGL_FRAME_STORE(g_mglBatchOpsRecordedSinceSwap, 0);
     MGL_FRAME_STORE(g_mglBatchOpsMismatchSinceSwap, 0);
     MGL_FRAME_STORE(g_mglBatchOpsReplaySinceSwap, 0);
     MGL_FRAME_STORE(g_mglBatchOpsReplayFallbackSinceSwap, 0);
-    MGL_FRAME_STORE(g_mglBatchWsFreeIssueSinceSwap, 0);
+    MGL_FRAME_STORE(g_mglBatchOpStreamIssueSinceSwap, 0);
 }
 
 /* Print per-frame perf summary if MGL_PERF_SUMMARY=1.  frame_interval_ms is

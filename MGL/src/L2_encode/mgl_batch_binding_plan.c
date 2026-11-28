@@ -553,7 +553,7 @@ typedef struct MGLBatchPsoKeyEntry_t {
     MGLBatchPsoActivation activation;
     uint8_t             valid;
     uint8_t             activation_valid;
-    uint8_t             wsfree_verified;
+    uint8_t             op_stream_verified;
     uint8_t             _pad[5];
 } MGLBatchPsoKeyEntry;
 
@@ -681,7 +681,7 @@ void mglBatchPsoKeyCacheStore(GLMContext ctx,
         e->activation_valid = 0;
     }
     if (!same_entry) {
-        e->wsfree_verified = 0;
+        e->op_stream_verified = 0;
     }
     e->valid = 1;
 }
@@ -704,26 +704,26 @@ int mglBatchPsoKeyCacheLookup(GLMContext ctx,
     return 1;
 }
 
-void mglBatchPsoKeyCacheMarkWsFreeVerified(GLMContext ctx,
-                                           const MGLStateKey *key,
-                                           int absolute_offsets,
-                                           uint8_t reduction_mask)
+void mglBatchPsoKeyCacheMarkOpStreamVerified(GLMContext ctx,
+                                             const MGLStateKey *key,
+                                             int absolute_offsets,
+                                             uint8_t reduction_mask)
 {
     MGLBatchPsoKeyEntry *e =
         mglBatchPsoKeyCacheFindMut(ctx, key, absolute_offsets, reduction_mask);
     if (e && e->activation_valid) {
-        e->wsfree_verified = 1u;
+        e->op_stream_verified = 1u;
     }
 }
 
-int mglBatchPsoKeyCacheIsWsFreeVerified(GLMContext ctx,
-                                        const MGLStateKey *key,
-                                        int absolute_offsets,
-                                        uint8_t reduction_mask)
+int mglBatchPsoKeyCacheIsOpStreamVerified(GLMContext ctx,
+                                          const MGLStateKey *key,
+                                          int absolute_offsets,
+                                          uint8_t reduction_mask)
 {
     const MGLBatchPsoKeyEntry *e =
         mglBatchPsoKeyCacheFindMut(ctx, key, absolute_offsets, reduction_mask);
-    return (e && e->activation_valid && e->wsfree_verified) ? 1 : 0;
+    return (e && e->activation_valid && e->op_stream_verified) ? 1 : 0;
 }
 
 int mglBatchPsoCaptureActivation(void *renderer,

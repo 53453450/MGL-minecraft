@@ -39,7 +39,7 @@ int mglRenderPassMatchesFramebufferState(void *renderer, void *framebuffer,
                                          unsigned int framebuffer_name,
                                          const MGLRenderPassDrawStateView *dsv);
 
-/* Minimal pass-identity view for workspace-free batch pass rotation:
+/* Minimal pass-identity view for op-stream batch pass rotation:
  * replaces the full 92KB GLMState merged view with the 8 pass-setup fields
  * mglRenderPassSyncRenderPassStateForContext / encoder creation actually read. */
 typedef struct MGLRenderPassBatchSyncView_t {
@@ -55,7 +55,7 @@ typedef struct MGLRenderPassBatchSyncView_t {
 
 /* Sync / rotate the Metal render encoder to match `view` without copying
  * GLMState or requiring a batch state_snapshot.  Skips post-encoder state
- * and buffer binds because the ws-free batch issue applies them directly. */
+ * and buffer binds because op-stream batch issue applies them directly. */
 int mglRenderPassSyncRenderPassForBatchView(
     void *renderer, GLMContext glm_ctx,
     const MGLRenderPassBatchSyncView *view);

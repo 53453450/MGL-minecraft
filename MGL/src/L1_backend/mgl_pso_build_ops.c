@@ -1044,7 +1044,7 @@ int mglRenderPassPipelineKeyWordsForContext(
 }
 
 /* Last pipeline-cache key words computed by mglRenderPassSyncPipelineState.
- * Read by the batch flush right after processGLState so the workspace-free
+ * Read by the batch flush right after processGLState so the op-stream
  * op path can capture a batch's PSO key for free — the sync already paid
  * for descriptor generation + signature computation.  Single GL thread;
  * valid is cleared at every sync entry and set only when the key block

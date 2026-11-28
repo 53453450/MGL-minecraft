@@ -210,7 +210,7 @@ void mglBatchRecordElementDrawSubmitted(void *renderer, GLMContext ctx, GLenum m
     mglBatchRtMarkCurrentFramebufferDrawAttachments(renderer, ctx);
 }
 
-/* ==== workspace-free batch variant ====
+/* ==== op-stream batch variant ====
  * The batch op path has no replay workspace: ctx->active_state still
  * points at live state, so the framebuffer and the draw-buffer/depth/
  * stencil selection must come from the batch key's path_* capture. */
@@ -291,7 +291,7 @@ void mglBatchRtMarkDrawAttachmentsForBatch(void *renderer, GLMContext ctx,
     /* fbo_name == 0 is the default framebuffer: the legacy path sees
      * active_state->framebuffer == NULL there and marks nothing, so the
      * batch variant does the same.  A named FBO that no longer resolves
-     * cannot be marked safely — the ws-free preflight rejects those
+     * cannot be marked safely — op-stream preflight rejects those
      * batches, so reaching here with NULL means default. */
     Framebuffer *fbo = NULL;
     if (batch->key.fbo_name != 0) {

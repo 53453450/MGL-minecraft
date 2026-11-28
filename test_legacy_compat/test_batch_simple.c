@@ -1,6 +1,6 @@
 /*
  * test_batch_simple.c — unit tests for pure batch predicates
- * (mglBatchSimpleFullyCulled and mglBatchWsFreeShapeOk).
+ * (mglBatchSimpleFullyCulled and mglBatchOpStreamShapeOk).
  */
 
 #include "mgl_batch_simple.h"
@@ -56,9 +56,9 @@ static void test_fully_culled_predicate(void)
           "adjacency is not claimed polygon-producing");
 }
 
-static MGLBatchWsFreeInputs wsfree_base(void)
+static MGLBatchOpStreamShapeInputs op_stream_shape_base(void)
 {
-    MGLBatchWsFreeInputs in;
+    MGLBatchOpStreamShapeInputs in;
     memset(&in, 0, sizeof(in));
     in.ops_eligible = 1;
     in.has_ops = 1;
@@ -66,29 +66,29 @@ static MGLBatchWsFreeInputs wsfree_base(void)
     return in;
 }
 
-static void test_wsfree_shape(void)
+static void test_op_stream_shape(void)
 {
-    MGLBatchWsFreeInputs in = wsfree_base();
-    CHECK(mglBatchWsFreeShapeOk(&in) == 1, "live op stream -> ws-free ok");
-    CHECK(mglBatchWsFreeShapeOk(NULL) == 0, "NULL inputs rejected");
+    MGLBatchOpStreamShapeInputs in = op_stream_shape_base();
+    CHECK(mglBatchOpStreamShapeOk(&in) == 1, "live op stream -> eligible");
+    CHECK(mglBatchOpStreamShapeOk(NULL) == 0, "NULL inputs rejected");
 
-    in = wsfree_base();
+    in = op_stream_shape_base();
     in.ops_eligible = 0;
-    CHECK(mglBatchWsFreeShapeOk(&in) == 0, "ops_eligible=0 rejected");
+    CHECK(mglBatchOpStreamShapeOk(&in) == 0, "ops_eligible=0 rejected");
 
-    in = wsfree_base();
+    in = op_stream_shape_base();
     in.has_ops = 0;
-    CHECK(mglBatchWsFreeShapeOk(&in) == 0, "missing op storage rejected");
+    CHECK(mglBatchOpStreamShapeOk(&in) == 0, "missing op storage rejected");
 
-    in = wsfree_base();
+    in = op_stream_shape_base();
     in.ops_count = 0;
-    CHECK(mglBatchWsFreeShapeOk(&in) == 0, "empty op stream rejected");
+    CHECK(mglBatchOpStreamShapeOk(&in) == 0, "empty op stream rejected");
 }
 
 int main(void)
 {
     test_fully_culled_predicate();
-    test_wsfree_shape();
+    test_op_stream_shape();
 
     if (failures) {
         fprintf(stderr, "test_batch_simple: %d failure(s)\n", failures);

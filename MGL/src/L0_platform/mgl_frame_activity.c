@@ -214,12 +214,12 @@ _Atomic uint64_t g_mglRenderTargetFallbackSinceSwap      = 0;
 _Atomic uint64_t g_mglFallbackBindingBufferSinceSwap     = 0;
 _Atomic uint64_t g_mglMdiFallbackSinceSwap               = 0;
 _Atomic uint64_t g_mglSamplerFallbackSinceSwap           = 0;
-_Atomic uint64_t g_mglFlushWorkspaceFreeSinceSwap       = 0;
+_Atomic uint64_t g_mglFlushOpStreamOnlySinceSwap       = 0;
 _Atomic uint64_t g_mglBatchOpsRecordedSinceSwap         = 0;
 _Atomic uint64_t g_mglBatchOpsMismatchSinceSwap         = 0;
 _Atomic uint64_t g_mglBatchOpsReplaySinceSwap          = 0;
 _Atomic uint64_t g_mglBatchOpsReplayFallbackSinceSwap  = 0;
-_Atomic uint64_t g_mglBatchWsFreeIssueSinceSwap        = 0;
+_Atomic uint64_t g_mglBatchOpStreamIssueSinceSwap      = 0;
 
 void mglRecordBufferCowSnapshot(uint64_t bytes)
 {
@@ -339,11 +339,11 @@ void mglPrintPerfSummary(double frame_interval_ms)
           c.invalidate_framebuffer, c.clear_encoder_reuse,
           c.clear_encoder_fallback, c.clear_full_coverage_discard);
     fprintf(mglPerfOutputStream(), "MGL PERF6: fallback: sampled=%llu rt=%llu bindBuf=%llu mdi=%llu sampler=%llu | "
-          "batch: wsFree=%llu wsIssue=%llu | "
+          "batch: opStreamFlush=%llu opStreamBatch=%llu | "
           "ops: recorded=%llu bad=%llu replay=%llu replayFallback=%llu",
           c.sampled_fallback, c.render_target_fallback,
           c.fallback_binding_buffer, c.mdi_fallback, c.sampler_fallback,
-          c.flush_workspace_free, c.batch_wsfree_issue,
+          c.flush_op_stream_only, c.batch_op_stream_issue,
           c.batch_ops_recorded, c.batch_ops_mismatch,
           c.batch_ops_replay, c.batch_ops_replay_fallback);
 

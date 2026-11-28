@@ -66,7 +66,7 @@ typedef enum {
     MGL_ENV_PERF_FILE,
     /* Batch op-stream kill-switch: presence forces all batches onto the
      * per-batch host fallback path for A/B diagnostics. */
-    MGL_ENV_DISABLE_WSFREE,
+    MGL_ENV_DISABLE_OP_STREAM,
     /* MooGL-style eager submit: commit the command buffer as soon as
      * work is encoded at explicit sync points (glFenceSync, non-deferred
      * FBO leave) instead of waiting for the next pass boundary. */

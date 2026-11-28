@@ -1,9 +1,9 @@
 /*
  * SPDX-License-Identifier: Apache-2.0 AND LGPL-3.0-only
  *
- * Contract tests for the workspace-free flush pass and minimal per-batch
- * host-fallback restore helpers (mgl_batch_restore.c / mgl_batch_public.h).
- * No Metal.
+ * Contract tests for the lightweight op-stream flush pass and minimal
+ * per-batch host-fallback restore helpers (mgl_batch_restore.c /
+ * mgl_batch_public.h).  No Metal.
  */
 
 #include "mgl_batch_restore.h"
@@ -22,7 +22,7 @@ static void expect(int cond, const char *msg)
     }
 }
 
-static void test_flush_pass_workspace_free_contract(void)
+static void test_flush_pass_op_stream_contract(void)
 {
     /* P5 contract: MGLBatchFlushPass no longer embeds a 92KB GLMState
      * replay workspace — it holds only lightweight per-flush metadata and a
@@ -130,7 +130,7 @@ static void test_restore_from_key(void)
 
 int main(void)
 {
-    test_flush_pass_workspace_free_contract();
+    test_flush_pass_op_stream_contract();
     test_full_dirty_bits();
     test_restore_from_key();
     if (g_fails) {

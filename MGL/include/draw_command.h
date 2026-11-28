@@ -314,7 +314,7 @@ typedef struct {
      * needs its own flag.  Such batches route DIRECT and issue through
      * mglIssueDraw* (tess host expansion), same as GS. */
     uint8_t         path_is_patches;
-    /* GL cull state for the workspace-free fully-culled check
+    /* GL cull state for the op-stream fully-culled check
      * (mglRenderDrawModeFullyCulled needs the GL enum, not the resolved
      * MTLCullMode the raster op carries). */
     uint8_t         path_cull_face;
@@ -328,23 +328,22 @@ typedef struct {
     uint32_t        path_cull_face_mode;
     /* Draw-buffer selection captured at record time.  glDrawBuffer(s)
      * state is per-FBO (stored on the FBO object for named FBOs, in
-     * default_draw_buffer* for the default framebuffer); the
-     * workspace-free pass-match needs the batch's own values rather than
-     * whatever is live at consume time. */
+     * default_draw_buffer* for the default framebuffer); op-stream
+     * pass-match needs the batch's own values rather than whatever is
+     * live at consume time. */
     uint32_t        path_draw_buffer;
     int32_t         path_draw_buffer_count;
     uint32_t        path_draw_buffers[MAX_COLOR_ATTACHMENTS];
-    /* Remaining pass-match inputs the workspace version reads from
-     * caps/stencil_format: whether depth/stencil attachments are
+    /* Remaining pass-match inputs: whether depth/stencil attachments are
      * expected, and the max color attachment count. */
     uint8_t         path_depth_test;
     uint8_t         path_stencil_test;
     uint8_t         path_has_stencil_format;
     uint8_t         path_max_color_attachments;
-    /* Write masks feeding the workspace-free RT-write marks: legacy
+    /* Write masks feeding op-stream RT-write marks: host-fallback
      * mglBatchRtMarkCurrentFramebufferDrawAttachments gates the depth and
      * stencil marks on these; capture them with the rest of the path
-     * inputs so the mark does not need the replay workspace. */
+     * inputs so RT marking stays snapshot-free. */
     uint8_t         path_depth_writemask;
     uint8_t         path_stencil_writemask;
     uint8_t         path_stencil_back_writemask;
@@ -354,22 +353,21 @@ typedef struct {
     uint8_t         path_sampler_reduction;
     /* GL clip origin (GL_LOWER_LEFT / GL_UPPER_LEFT) and point-sprite
      * coord origin feeding the raster-orientation / fragCoord-slot
-     * calculations on the workspace-free path. */
+     * calculations on the op-stream path. */
     uint32_t        path_clip_origin;
     uint32_t        path_point_sprite_coord_origin;
     /* Raw draw-expansion inputs captured at the same point: enough to build
      * an MGLDrawEncodeState per draw op without a GLMState (polygon_mode +
      * the primitive-restart triple).  The path_* booleans above are the
-     * planner-facing projections of these. */
+     * scheduler-facing projections of these. */
     uint32_t        draw_polygon_mode;
     uint8_t         draw_primitive_restart;
     uint8_t         draw_primitive_restart_fixed;
     uint16_t        _draw_pad;
     uint32_t        draw_primitive_restart_index;
     /* Encoder depth-stencil descriptor inputs + blend color + stencil
-     * refs, captured at record time.  The workspace-free flush applies
-     * these per batch (they are encoder state, not PSO and not recorded
-     * ops); the workspace path keeps deriving them from GLMState. */
+     * refs, captured at record time.  The op-stream flush applies these
+     * per batch (they are encoder state, not PSO and not recorded ops). */
     MGLRenderDepthStencilValues ds_values;
 } MGLDrawBatch;
 

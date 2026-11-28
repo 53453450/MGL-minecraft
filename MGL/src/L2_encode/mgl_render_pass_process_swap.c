@@ -589,10 +589,10 @@ static int mglRenderBindFragmentSparseResidency(void *renderer,
  * fragCoord/sample params, per-stage LOD-bias packs, fragment sparse
  * residency, post-depth-coverage inputs and the sampler-wrap table.
  * These are encoder bytes — not PSO state and not op-stream payload —
- * so paths that skip processGLState (the ws-free batch issue) must
+ * so paths that skip processGLState (op-stream batch issue) must
  * rebind them per batch.  The WithView entry reads only the explicit
  * view (recorded batch fields + op-stream texture/sampler tables), so
- * ws-free batches no longer construct a merged GLMState copy. */
+ * op-stream batches do not construct a merged GLMState copy. */
 int mglRenderPassBindDrawBuiltinSlotsWithView(void *renderer, GLMContext ctx, /* C5-EXEMPT: binds encoder slots through renderer areas */
                                               const MGLDrawBuiltinSlotsView *view,
                                               int draw_command)

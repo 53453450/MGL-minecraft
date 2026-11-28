@@ -152,7 +152,7 @@ int mglBatchOpsPassMatches(void *renderer, GLMContext ctx,
 
 /* PSO activation record: the values cache.activate() would have been
  * called with for this batch's state, captured at flush time next to
- * the key words.  The workspace-free consume path replays them so
+ * the key words.  The op-stream consume path replays them so
  * MGLPipelineCacheState mirrors what the sync path leaves behind. */
 typedef struct MGLBatchPsoActivation_t {
     uint64_t color0_format;
@@ -166,10 +166,10 @@ typedef struct MGLBatchPsoActivation_t {
 
 /* PSO key cache: MGLStateKey -> the 7-word pipeline-cache key the sync
  * path computed for that state plus the activation record that
- * accompanied it.  Populated during the legacy per-batch flush (zero
- * extra cost — both come out of the sync itself) and consulted by the
- * workspace-free consume path.  Lookup misses and collisions only mean
- * "not eligible", never wrong. */
+ * accompanied it.  Populated during pipeline sync (zero extra cost —
+ * both come out of the sync itself) and consulted by the op-stream
+ * consume path.  Lookup misses and collisions only mean "not eligible",
+ * never wrong. */
 void mglBatchPsoKeyCacheStore(GLMContext ctx,
                               const MGLStateKey *key,
                               int absolute_offsets,
@@ -181,14 +181,14 @@ int mglBatchPsoKeyCacheLookup(GLMContext ctx,
                               int absolute_offsets,
                               uint8_t reduction_mask,
                               uint64_t *words_out);
-void mglBatchPsoKeyCacheMarkWsFreeVerified(GLMContext ctx,
-                                           const MGLStateKey *key,
-                                           int absolute_offsets,
-                                           uint8_t reduction_mask);
-int mglBatchPsoKeyCacheIsWsFreeVerified(GLMContext ctx,
-                                        const MGLStateKey *key,
-                                        int absolute_offsets,
-                                        uint8_t reduction_mask);
+void mglBatchPsoKeyCacheMarkOpStreamVerified(GLMContext ctx,
+                                             const MGLStateKey *key,
+                                             int absolute_offsets,
+                                             uint8_t reduction_mask);
+int mglBatchPsoKeyCacheIsOpStreamVerified(GLMContext ctx,
+                                          const MGLStateKey *key,
+                                          int absolute_offsets,
+                                          uint8_t reduction_mask);
 
 /* Capture the current MGLPipelineCacheState activation fields (the
  * values the last cache.activate stored).  Returns 0 when the cache

@@ -459,13 +459,13 @@ int mglRenderPassSyncRenderPassForBatchView(
 
     int ok = 1;
     Framebuffer *framebuffer = mglRendererGetValidatedFramebuffer(
-        glm_ctx, "wsFreePassSync.dirtyFBO");
+        glm_ctx, "opStreamPassSync.dirtyFBO");
     if (framebuffer && (framebuffer->dirty_bits & DIRTY_FBO_BINDING)) {
         if (!mglRendererBindFramebufferAttachmentTextures(renderer)) {
             ok = 0;
         } else {
             framebuffer = mglRendererGetValidatedFramebuffer(
-                glm_ctx, "wsFreePassSync.afterBind");
+                glm_ctx, "opStreamPassSync.afterBind");
             if (framebuffer) {
                 framebuffer->dirty_bits &= ~DIRTY_FBO_BINDING;
             }
@@ -905,7 +905,7 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
     void *bindingOwner =
         areas.binding_state_owner ? *areas.binding_state_owner : NULL;
     /* Encoder depth-stencil + blend color: parameterized so the
-     * workspace-free batch flush can feed per-batch captured GL values
+     * op-stream batch flush can feed per-batch captured GL values
      * (repair_state == state keeps the legacy write-back behavior). */
     {
         GLMState *dsSt = state;

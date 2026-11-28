@@ -17,7 +17,7 @@ int mglBatchSimpleFullyCulled(int cull_face_enabled,
                mglRenderDrawModeProducesPolygons(gl_mode) ? 1 : 0) != 0;
 }
 
-int mglBatchWsFreeShapeOk(const MGLBatchWsFreeInputs *in)
+int mglBatchOpStreamShapeOk(const MGLBatchOpStreamShapeInputs *in)
 {
     if (!in) {
         return 0;

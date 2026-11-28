@@ -326,7 +326,7 @@ void mglBatchIssueDirectBatch(void *renderer, MGLDrawBatch *batch, GLMContext gl
  * binding plan and resolves every bind op exactly as the issue path
  * does before encoding.  mglBatchIssueDirectBatchOps uses it so a
  * resolve failure cannot leave half-encoded draws behind a legacy
- * re-issue; the workspace-free flush preflight uses it because no
+ * re-issue; the op-stream flush preflight uses it because no
  * legacy fallback exists there.  Returns 1 when every bind op
  * resolves; rc_out (optional) receives the built context. */
 int mglBatchOpsPreflightBinds(void *renderer, GLMContext glm_ctx,
@@ -474,7 +474,7 @@ static int mglBatchOpsXformRect(void *vctx, const MGLBatchOp *op,
  * path the legacy expansion loop uses (mglIssueDrawArrays/Elements →
  * tess/GS/XFB handlers → processGLStateLocked per draw).  That path
  * reads ctx->active_state, which under op replay is NOT the batch state
- * (ws-free keeps live/workspace state), so install the merged view —
+ * (op-stream leaves live state intact), so install the merged view —
  * live state + the batch snapshot's hot fields — for the duration of
  * the call, exactly like the PSO-build and builtin-slot helpers. */
 static void *mglOpsIssueExpansionDraw(void *v, const MGLBatchOp *op,

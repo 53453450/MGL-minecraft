@@ -173,9 +173,9 @@ static const MGLEnvFlagDesc s_flags[MGL_ENV_FLAG_COUNT] = {
         "MGL_PERF_FILE",
         "append the MGL PERF summary to this file instead of stderr",
         0, MGL_ENV_PARSE_VALUE, MGL_ENV_KIND_DIAGNOSTIC, 0},
-    [MGL_ENV_DISABLE_WSFREE] = {
-        "MGL_DISABLE_WSFREE",
-        "disable workspace-free batch flush paths",
+    [MGL_ENV_DISABLE_OP_STREAM] = {
+        "MGL_DISABLE_OP_STREAM",
+        "disable native op-stream batch flush and force per-batch host fallback",
         0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_EXPERIMENTAL, 0},
     [MGL_ENV_EAGER_COMMIT] = {
         "MGL_EAGER_COMMIT",

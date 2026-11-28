@@ -61,8 +61,8 @@ extern "C" {
  * The platform shell drives a deferred flush in three steps because it owns the
  * exception frame: Begin validates pending batches and initializes the light
  * pass record (no flush-wide GLMState copy), RunBatches issues each batch
- * (native workspace-free op replay first, self-contained per-batch host
- * fallback when needed), and TeardownReplay must run even when a draw raises.
+ * (native op-stream replay first, self-contained per-batch host fallback
+ * when needed), and TeardownReplay must run even when a draw raises.
  * The pass record is therefore part of the public contract - the caller
  * stack-allocates it (mgl_platform_shell.cpp).
  * ------------------------------------------------------------------------ */
@@ -75,9 +75,9 @@ typedef struct MGLBatchFlushPass {
     uint8_t _pad[3];
     /* Lazily heap-allocated scratch GLMState used only when a batch requires
      * per-batch host issue (ICB, SSBO/image, dynamic textures, mixed sampler
-     * snapshots, or ws-free preflight failure).  Owned by the pass so
-     * TeardownReplay can sync hash tables and restore active_state even if an
-     * exception unwinds mid-batch. */
+     * snapshots, multi-viewport arrays, or op-stream preflight failure).
+     * Owned by the pass so TeardownReplay can sync hash tables and restore
+     * active_state even if an exception unwinds mid-batch. */
     void *host_scratch_state;
 } MGLBatchFlushPass;
 

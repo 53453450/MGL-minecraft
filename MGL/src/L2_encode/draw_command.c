@@ -328,7 +328,7 @@ static void mglReleaseBatchBufferReferences(GLMContext ctx, MGLDrawBatch *batch)
             }
         }
     } else if (batch->ops.ops) {
-        /* Snapshot-less ws-free batch: release UBO / plain-uniform buffers
+        /* Snapshot-less op-stream batch: release UBO / plain-uniform buffers
          * retained when recording the op-stream state prefix. */
         for (uint32_t i = 0; i < batch->ops.count; i++) {
             const MGLBatchOp *op = &batch->ops.ops[i];
@@ -539,9 +539,9 @@ void mglRetainBatchProgramReferences(GLMContext ctx, MGLDrawBatch *batch)
 
 /* Check whether any sampled unit of VS/FS uses GL_MIN/GL_MAX reduction
  * (bit0 = VS, bit1 = FS) AND optionally whether all sampled textures are
- * non-RT, non-array, unambiguous (safe for snapshot-less ws-free op replay). */
+ * non-RT, non-array, unambiguous (safe for snapshot-less op-stream replay). */
 static uint8_t mglBatchInspectLiveSampledState(GLMContext ctx,
-                                               int *out_wsfree_sampled_ok)
+                                               int *out_op_stream_sampled_ok)
 {
     uint8_t red_mask = 0u;
     int sampled_ok = 1;
@@ -590,7 +590,7 @@ static uint8_t mglBatchInspectLiveSampledState(GLMContext ctx,
                     }
                 }
             }
-            if (tex && out_wsfree_sampled_ok) {
+            if (tex && out_op_stream_sampled_ok) {
                 MGLTextureSampledFacts facts;
                 mglTextureSampledFacts(tex, &facts);
                 if (facts.is_rt) {
@@ -599,8 +599,8 @@ static uint8_t mglBatchInspectLiveSampledState(GLMContext ctx,
             }
         }
     }
-    if (out_wsfree_sampled_ok) {
-        *out_wsfree_sampled_ok = sampled_ok;
+    if (out_op_stream_sampled_ok) {
+        *out_op_stream_sampled_ok = sampled_ok;
     }
     return red_mask;
 }
@@ -610,7 +610,7 @@ bool mglBatchCanSkipStateSnapshot(GLMContext ctx, const MGLStateKey *key)
     if (!ctx || !key || !ctx->draw_defer_enabled) {
         return false;
     }
-    if (mglEnvFlagIsEnabled(MGL_ENV_DISABLE_WSFREE) ||
+    if (mglEnvFlagIsEnabled(MGL_ENV_DISABLE_OP_STREAM) ||
         mgl_batch_icb_support_indirect_command_buffers()) {
         return false;
     }
@@ -619,7 +619,7 @@ bool mglBatchCanSkipStateSnapshot(GLMContext ctx, const MGLStateKey *key)
     if (!sampled_ok) {
         return false;
     }
-    return mglBatchPsoKeyCacheIsWsFreeVerified(ctx, key, 0, red_mask) != 0;
+    return mglBatchPsoKeyCacheIsOpStreamVerified(ctx, key, 0, red_mask) != 0;
 }
 
 bool mglInitializeBatchStateSnapshot(GLMContext ctx, MGLDrawBatch *batch)
@@ -1448,7 +1448,7 @@ static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
         (uint32_t)ctx->active_state->var.cull_face_mode;
     /* Draw-buffer selection is per-FBO state; capture the values the
      * bound FBO (or the default framebuffer's saved set) resolved to at
-     * record time for the workspace-free pass-match. */
+     * record time for the op-stream pass-match. */
     batch->path_draw_buffer = ctx->active_state->draw_buffer;
     batch->path_draw_buffer_count = ctx->active_state->draw_buffer_count;
     for (int i = 0; i < MAX_COLOR_ATTACHMENTS; i++) {
@@ -1474,7 +1474,7 @@ static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
     batch->path_point_sprite_coord_origin =
         (uint32_t)ctx->active_state->var.point_sprite_coord_origin;
     /* Encoder depth-stencil descriptor inputs + blend color + stencil
-     * refs for the workspace-free flush: these live on the encoder, not
+     * refs for the op-stream flush: these live on the encoder, not
      * in the PSO or the op stream, so each batch must carry its own
      * copy. */
     {
@@ -2068,7 +2068,7 @@ Texture *mglNamedTexture(GLMContext ctx, GLuint name)
  * (mgl_stage_buffer_bind.c): materialize the backend MTLBuffer on first
  * bind, then flush CPU-dirty shadow data through the CoW path so the
  * snapshot bound here carries the content as of this draw — the
- * workspace-free flush has no bind stage to do it. */
+ * op-stream flush has no bind stage to do it. */
 static void *mglBatchResolveBufferMtl(MGLBatchBindResolveCtx *rc,
                                       Buffer *glBuf)
 {

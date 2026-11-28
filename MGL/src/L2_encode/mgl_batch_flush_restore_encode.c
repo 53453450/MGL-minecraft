@@ -61,9 +61,9 @@ static int cProc(void *v)
   const int rc = mglRenderPassProcessGLStateLocked(c->r, 1);
   /* Capture the PSO cache key the sync just computed for this batch's
    * state — free (the words were already produced) and feeds the
-   * workspace-free op path's key->words cache for later flushes.
+   * op-stream path's key->words cache for later flushes.
    * Skip when pipeline_wants_icb is set so an ICB-variant PSO never
-   * pollutes the non-ICB ws-free cache. */
+   * pollutes the non-ICB op-stream cache. */
   if (rc && !mglRendererCommandStateFor(c->r)->pipeline_wants_icb) {
       uint64_t words[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS];
       if (mglRenderPassLastPipelineKeyWords(words)) {
@@ -153,67 +153,60 @@ static void skipTraceCmd(void *v, uint32_t i)
       &c->batch->commands[i], c->ctx, c->hit, c->bi, i, "SKIP", c->reason); }
 
 
-/* ==== P1 workspace-free flush ==========================================
- * When every pending batch is planner-simple AND the consume-side
- * preflight below passes, the flush skips the replay workspace entirely:
- * no GLMState copy, no active_state switch, no per-batch restore.  The
- * op streams carry everything the draws need; the live encoder/pass
- * must already match every batch (all batches share one pass — FBO
- * rotation is a legacy-path concern until a workspace-free encoder
- * creation variant exists). */
+/* ==== Op-stream batch flush ============================================
+ *
+ * Primary execution path for deferred draw batches: each batch with a live
+ * op stream (PSO + bindings + viewport/scissor + draws) executes directly
+ * against the live render encoder with zero GLMState copy, no active_state
+ * switch, and per-batch zero-copy pass rotation.  Batches that require
+ * host-side state (ICB, SSBO/storage-image, sampled-image arrays,
+ * struct-packed uniforms, dynamic textures, mixed sampler snapshots,
+ * multi-viewport arrays) take mglBatchFlushHostIssueBatch(). */
 
-static int mglBatchFlushWsFreeBatchEligibleEx(void *renderer,
-                                              GLMContext glm_ctx,
-                                              MGLDrawBatch *batch,
-                                              const char **why,
-                                              int check_pass_match,
-                                              int allow_pso_build,
-                                              MGLBatchBindResolveCtx *rc_out)
+static int mglBatchOpStreamEligible(void *renderer,
+                                    GLMContext glm_ctx,
+                                    MGLDrawBatch *batch,
+                                    const char **why,
+                                    MGLBatchBindResolveCtx *rc_out)
 {
-#define WSFREE_NO(c) do { if (why) *why = (c); return 0; } while (0)
+#define OPSTREAM_NO(c) do { if (why) *why = (c); return 0; } while (0)
     {
-        const MGLBatchWsFreeInputs shape = {
+        const MGLBatchOpStreamShapeInputs shape = {
             .ops_eligible = batch->ops_eligible ? 1u : 0u,
             .has_ops = batch->ops.ops ? 1u : 0u,
             .ops_count = batch->ops.count,
         };
-        if (!mglBatchWsFreeShapeOk(&shape)) {
-            WSFREE_NO("ops");
+        if (!mglBatchOpStreamShapeOk(&shape)) {
+            OPSTREAM_NO("ops");
         }
     }
     /* An ICB-selected batch must keep its indirect-command-buffer issue:
-     * ws-free op replay would silently bypass the opt-in encode strategy
+     * op-stream replay would silently bypass the opt-in encode strategy
      * (N immediate draws instead of one submission).  Path selection is
      * pure, so recompute the same path the scheduler will pick. */
     if (mglBatchScheduleDrawBatch(renderer, batch, glm_ctx) ==
         MGL_BATCH_PATH_ICB) {
-        WSFREE_NO("icb_path");
-    }
-    if (check_pass_match && !mglBatchOpsPassMatches(renderer, glm_ctx, batch)) {
-        WSFREE_NO("pass_match");
+        OPSTREAM_NO("icb_path");
     }
     /* rt_mark needs the FBO object for named targets; an unresolvable
      * name would silently drop hazard marks, so reject it here. */
     if (batch->key.fbo_name != 0 &&
         !mglBatchKeyFramebuffer(glm_ctx, &batch->key)) {
-        WSFREE_NO("fbo_resolve");
+        OPSTREAM_NO("fbo_resolve");
     }
     void *pipeline = NULL;
     if ((!mglBatchPsoLookupPipeline(renderer, glm_ctx, batch, &pipeline) ||
          !pipeline) &&
-        !(allow_pso_build && batch->state_snapshot)) {
-        /* PSO miss is only survivable where a legacy fallback exists:
-         * the issue stage then builds the pipeline under the merged
-         * batch-state view, or returns 0 so the batch takes the normal
-         * restore+check path (hybrid loop) / the done_map degrade
-         * (all-ws-free flush).  Batches without a state snapshot cannot
-         * build — the merged view needs the recorded hot fields. */
-        WSFREE_NO("pso");
+        !batch->state_snapshot) {
+        /* PSO miss is survivable when a state_snapshot is present:
+         * mglBatchOpStreamBuildPso builds the pipeline under a temporary
+         * merged state view, or falls back to per-batch host issue. */
+        OPSTREAM_NO("pso");
     }
     MGLBatchBindResolveCtx local_rc;
     MGLBatchBindResolveCtx *rc = rc_out ? rc_out : &local_rc;
     if (!mglBatchOpsPreflightBinds(renderer, glm_ctx, batch, rc)) {
-        WSFREE_NO("binds");
+        OPSTREAM_NO("binds");
     }
     /* A scissor-disabled batch needs a full-extent scissor reset at
      * consume time (the encoder keeps the previous batch's rect);
@@ -221,21 +214,21 @@ static int mglBatchFlushWsFreeBatchEligibleEx(void *renderer,
     if (!batch->key.scissor_enabled) {
         uint32_t w = 0, h = 0;
         if (!mglBatchOpsPassSize(renderer, glm_ctx, batch, &w, &h)) {
-            WSFREE_NO("pass_size");
+            OPSTREAM_NO("pass_size");
         }
     }
     return 1;
-#undef WSFREE_NO
+#undef OPSTREAM_NO
 }
 
-/* Merged batch-state view for ws-free PSO build on cache miss: the snapshot
+/* Merged batch-state view for op-stream PSO build on cache miss: the snapshot
  * carries only hot fields (its embedded object HashTables are uninitialized),
  * so start from live state and overlay the batch's hot fields, activating
  * tmp_out via the core active-state helper.  Returns 1 when activated, 0 when
  * the batch has no snapshot. */
-static int mglBatchFlushWsFreeEnterStateView(GLMContext ctx,
-                                             MGLDrawBatch *batch,
-                                             GLMState *tmp_out)
+static int mglBatchOpStreamEnterStateView(GLMContext ctx,
+                                          MGLDrawBatch *batch,
+                                          GLMState *tmp_out)
 {
     if (!batch->state_snapshot) {
         return 0;
@@ -246,15 +239,14 @@ static int mglBatchFlushWsFreeEnterStateView(GLMContext ctx,
     return 1;
 }
 
-/* PSO key/pipeline-cache miss under ws-free: run the regular pipeline
- * sync against the merged batch-state view — descriptor generation and
- * cache lookup see exactly the state processGLState would — then record
- * the resulting key words + activation so sibling batches with the same
- * key take the fast path.  Returns 0 on any failure; the caller falls
- * back to per-batch host issue. */
-static int mglBatchFlushWsFreeBuildPso(void *renderer, GLMContext glm_ctx,
-                                       MGLDrawBatch *batch,
-                                       void **pipeline_out)
+/* PSO key/pipeline-cache miss on the op-stream path: run pipeline sync
+ * against the merged batch-state view — descriptor generation and cache
+ * lookup see the exact recorded state — then store the resulting key words
+ * + activation so sibling batches with the same key take the fast path.
+ * Returns 0 on any failure; the caller falls back to per-batch host issue. */
+static int mglBatchOpStreamBuildPso(void *renderer, GLMContext glm_ctx,
+                                    MGLDrawBatch *batch,
+                                    void **pipeline_out)
 {
     if (pipeline_out) {
         *pipeline_out = NULL;
@@ -263,7 +255,7 @@ static int mglBatchFlushWsFreeBuildPso(void *renderer, GLMContext glm_ctx,
         return 0;
     }
     GLMState tmp;
-    if (!mglBatchFlushWsFreeEnterStateView(glm_ctx, batch, &tmp)) {
+    if (!mglBatchOpStreamEnterStateView(glm_ctx, batch, &tmp)) {
         return 0;
     }
     const int ok = mglRenderPassSyncPipelineState(renderer, 0);
@@ -290,13 +282,13 @@ static int mglBatchFlushWsFreeBuildPso(void *renderer, GLMContext glm_ctx,
     return 1;
 }
 
-static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
-                                         uint64_t hit, uint32_t batch_index,
-                                         MGLDrawBatch *batch,
-                                         uint32_t *skipped_io,
-                                         MGLBatchFlushLoopState *loop_st,
-                                         MGLEncodeContext *enc,
-                                         MGLBatchBindResolveCtx *preflight_rc)
+static int mglBatchOpStreamIssueBatch(void *renderer, GLMContext glm_ctx,
+                                      uint64_t hit, uint32_t batch_index,
+                                      MGLDrawBatch *batch,
+                                      uint32_t *skipped_io,
+                                      MGLBatchFlushLoopState *loop_st,
+                                      MGLEncodeContext *enc,
+                                      MGLBatchBindResolveCtx *preflight_rc)
 {
     const uint32_t cmd_count = batch->command_count;
     MGLRendererStateView bareas;
@@ -364,9 +356,9 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
     if (!mglBatchPsoActivateForBatch(renderer, glm_ctx, batch, &pipeline) ||
         !pipeline) {
         /* PSO key/pipeline-cache miss: build under the merged
-         * batch-state view; failure falls through to the legacy path. */
-        (void)mglBatchFlushWsFreeBuildPso(renderer, glm_ctx, batch,
-                                          &pipeline);
+         * batch-state view; failure falls back to per-batch host issue. */
+        (void)mglBatchOpStreamBuildPso(renderer, glm_ctx, batch,
+                                       &pipeline);
     }
     if (!pipeline ||
         mglRenderBindingSetPipelineIfNeededForOwner(
@@ -400,7 +392,7 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
      * encoder bytes — not PSO state and not op-stream payload.  Build
      * the explicit MGLDrawBuiltinSlotsView directly from recorded batch
      * fields and the op stream's prefix SET_TEXTURE/SET_SAMPLER ops so
-     * steady-state ws-free batches avoid copying GLMState entirely. */
+     * steady-state op-stream batches avoid copying GLMState entirely. */
     {
         Program *vs_prog = mglBatchKeyProgramForStage(
             glm_ctx, &batch->key, _VERTEX_SHADER);
@@ -455,7 +447,7 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
                                                    enc, preflight_rc)) {
         return 0;
     }
-    /* Mark this state key as ws-free verified so steady-state stream-merged
+    /* Mark this state key as op-stream verified so steady-state stream-merged
      * batches with the same key can skip allocating/copying the 61KB
      * GLMState snapshot at record time. */
     if (!batch->path_has_geometry_shader &&
@@ -464,17 +456,12 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
         !batch->path_uses_cull_distance &&
         !batch->has_dynamic_texture_bindings &&
         !batch->sampler_snapshots_mixed) {
-        mglBatchPsoKeyCacheMarkWsFreeVerified(
+        mglBatchPsoKeyCacheMarkOpStreamVerified(
             glm_ctx, &batch->key,
             batch->has_dynamic_vertex_bindings ? 1 : 0,
             batch->path_sampler_reduction);
     }
-    /* g_mglBatchOpsReplaySinceSwap is incremented inside
-     * mglBatchIssueDirectBatchOps on success — do not double-count.
-     * wsIssue counts the batch-level ws-free issue itself (all-ws-free
-     * loop, hybrid try_wsfree and pass-rotation tier share this
-     * helper), which replay= cannot distinguish from legacy fIssD. */
-    MGL_PERF_INC(g_mglBatchWsFreeIssueSinceSwap);
+    MGL_PERF_INC(g_mglBatchOpStreamIssueSinceSwap);
     MGL_PERF_INC(g_mglBatchesDirectSinceSwap);
     MGL_PERF_ADD(g_mglDrawDirectSinceSwap, cmd_count);
     if (loop_st) {
@@ -492,13 +479,13 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
 }
 
 /* Per-batch self-contained host issue fallback for batches that cannot
- * execute on the native workspace-free op stream (ICB, SSBO/storage-image,
- * sampled arrays, struct-packed uniforms, generic/disabled vertex attribs,
- * dynamic textures, mixed sampler snapshots, or ws-free preflight/issue
- * failure).  No flush-wide replay workspace exists: a scratch GLMState is
- * lazily allocated on pass->host_scratch_state, populated from live state +
- * batch snapshot/key for just this batch, synced back (hash tables + dirty
- * latches) and restored to live &ctx->state before returning. */
+ * execute on the native op stream (ICB, SSBO/storage-image, sampled arrays,
+ * struct-packed uniforms, generic/disabled vertex attribs, dynamic textures,
+ * mixed sampler snapshots, multi-viewport arrays, or op-stream preflight
+ * failure).  A scratch GLMState is lazily allocated on
+ * pass->host_scratch_state, populated from live state + batch snapshot/key
+ * for just this batch, synced back (hash tables + dirty latches) and
+ * restored to live &ctx->state before returning. */
 static void mglBatchFlushHostIssueBatch(void *renderer, GLMContext glm_ctx,
                                         MGLBatchFlushPass *pass,
                                         uint32_t batch_index,
@@ -633,7 +620,7 @@ int mglBatchFlushBegin(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pa
     return 1;
 }
 
-/* The @try body: unified workspace-free flush loop with per-batch
+/* The @try body: unified op-stream flush loop with per-batch
  * self-contained host fallback. */
 void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pass)
 {
@@ -644,8 +631,8 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
     void *bindingOwner =
         areas.binding_state_owner ? *areas.binding_state_owner : NULL;
     MGLRenderPassState passState;
-    const int allow_wsfree =
-        !mglEnvFlagIsEnabled(MGL_ENV_DISABLE_WSFREE) &&
+    const int allow_op_stream =
+        !mglEnvFlagIsEnabled(MGL_ENV_DISABLE_OP_STREAM) &&
         command != NULL &&
         mglRenderPassGetPersistentState(command, &passState) &&
         bindingOwner != NULL;
@@ -662,15 +649,15 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
         if (batch->command_count == 0u) {
             continue;
         }
-        if (allow_wsfree) {
+        if (allow_op_stream) {
             mglBatchFlushSetIcbPipelineHint(renderer, 0);
             const char *why = NULL;
             MGLBatchBindResolveCtx preflight_rc;
-            if (mglBatchFlushWsFreeBatchEligibleEx(renderer, glm_ctx, batch,
-                                                   &why, 0, 1, &preflight_rc)) {
-                if (mglBatchFlushWsFreeIssueBatch(renderer, glm_ctx, pass->hit,
-                                                  b, batch, &skipped, &st,
-                                                  &enc, &preflight_rc)) {
+            if (mglBatchOpStreamEligible(renderer, glm_ctx, batch,
+                                         &why, &preflight_rc)) {
+                if (mglBatchOpStreamIssueBatch(renderer, glm_ctx, pass->hit,
+                                               b, batch, &skipped, &st,
+                                               &enc, &preflight_rc)) {
                     continue;
                 }
                 MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);
@@ -681,7 +668,7 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
     }
 
     if (!pass->had_host_issue) {
-        MGL_PERF_INC(g_mglFlushWorkspaceFreeSinceSwap);
+        MGL_PERF_INC(g_mglFlushOpStreamOnlySinceSwap);
     }
     /* No batch is mid-issue after the loop: clear the ICB pipeline hint so
      * later non-batch pipeline syncs never request the icb variant. */

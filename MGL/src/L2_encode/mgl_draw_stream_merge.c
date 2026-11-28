@@ -1450,8 +1450,8 @@ bool mglInitializeStreamMergedBatch(GLMContext ctx,
         return false;
     }
 
-    /* Steady-state ws-free optimization: when this exact MGLStateKey has
-     * already been verified on the ws-free op-stream path (PSO cached,
+    /* Steady-state op-stream optimization: when this exact MGLStateKey has
+     * already been verified on the native op-stream path (PSO cached,
      * pass rotation & builtin slots snapshot-free), skip allocating and
      * copying the 61KB hot GLMState snapshot — keep only vao_snapshot
      * (~4KB) + transient stream buffers. */

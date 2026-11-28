@@ -111,7 +111,7 @@ int mglBatchOpsDrawMatches(const MGLBatchOpStream *stream,
 /* Record-side eligibility inputs — the renderer-independent half of
  * mglBatchOpsDisqualified (draw_command.c): defer must be on and none
  * of the batch disqualifiers may be set.  A batch that fails this never
- * carries a live op stream, which caps ws-free/op-replay coverage. */
+ * carries a live op stream, which caps op-stream replay coverage. */
 typedef struct MGLBatchOpsEligibleInputs {
     uint8_t draw_defer_enabled;
     uint8_t has_dynamic_uniform_bindings;

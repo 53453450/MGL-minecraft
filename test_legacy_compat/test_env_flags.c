@@ -69,7 +69,7 @@ static const char *const k_expected_names[] = {
     "MGL_BIND_NO_FLUSH",
     "MGL_CULL_DBG",
     "MGL_PERF_FILE",
-    "MGL_DISABLE_WSFREE",
+    "MGL_DISABLE_OP_STREAM",
     "MGL_EAGER_COMMIT",
 };
 

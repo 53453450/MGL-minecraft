@@ -67,7 +67,7 @@ void *mglPdColorTextureFor(const MGLCommandState *commandState, size_t colorInde
 uint64_t mglPdRenderTargetHeightFor(const MGLCommandState *commandState);
 
 /* Explicit view for mglRenderPassBindDrawBuiltinSlotsWithView: lets the
- * workspace-free batch path bind built-in shader slots from recorded batch
+ * op-stream batch path bind built-in shader slots from recorded batch
  * fields + op-stream texture/sampler tables without constructing a merged
  * GLMState copy. */
 typedef struct MGLDrawBuiltinSlotsView {

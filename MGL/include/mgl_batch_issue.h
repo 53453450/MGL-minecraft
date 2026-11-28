@@ -329,7 +329,7 @@ int mglBatchIssueDirectBatchOpsWithResolveCtx(
 /* Shared bind-op preflight for the op replay path: builds the vertex
  * binding plan and resolves every bind op without encoding.  Returns 1
  * when every bind op resolves; rc_out (optional) receives the built
- * resolve context.  The workspace-free flush preflight uses this
+ * resolve context.  The op-stream flush preflight uses this
  * because no legacy fallback exists on that path. */
 int mglBatchOpsPreflightBinds(void *renderer, GLMContext glm_ctx,
                               MGLDrawBatch *batch,

@@ -68,10 +68,10 @@ int mglRenderPassRotateRenderEncoderForCurrentFramebufferLocked(void *renderer);
 void mglRenderPassUpdateCurrentRenderEncoder(void *renderer);
 
 /* Encoder depth-stencil descriptor + stencil references + blend color,
- * parameterized on captured GL values so the workspace-free batch flush
+ * parameterized on captured GL values so the op-stream batch flush
  * can apply per-batch state without a GLMState.  draw_buffer/fbo_name/
  * stencil_layered feed the missing-attachment warnings and trace; pass
- * repair_state == NULL to skip GL-state write-back (ws-free batches own
+ * repair_state == NULL to skip GL-state write-back (op-stream batches own
  * their captured copy). */
 void mglRenderPassApplyDepthStencilValues(
     void *renderer, const MGLRenderDepthStencilValues *vals,
