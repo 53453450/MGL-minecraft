@@ -656,7 +656,7 @@ constexpr size_t kSharedPoolBucketCount =
     (kSharedPoolMaxShift - kSharedPoolMinShift) + 1;
 constexpr size_t kSharedPoolCacheModes = 2; /* 0 = Default, 1 = WriteCombined */
 constexpr uint64_t kSharedPoolMaxBytes = 64ull << 20;
-constexpr size_t kSharedPoolMaxPerBucket = 2048;
+constexpr size_t kSharedPoolMaxPerBucket = 8192;
 
 struct PooledSharedBuffer {
     MTL::Buffer* buffer = nullptr;
