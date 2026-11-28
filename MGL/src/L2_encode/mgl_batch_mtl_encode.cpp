@@ -851,7 +851,7 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
                     binding, enc,
                     (double)use->u.rect.x, (double)use->u.rect.y,
                     (double)use->u.rect.w, (double)use->u.rect.h,
-                    use->u.rect.znear, use->u.rect.zfar) != 0) {
+                    use->u.rect.znear, use->u.rect.zfar) < 0) {
                 return 0;
             }
             break;
@@ -871,7 +871,7 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
                     (uint64_t)(uint32_t)use->u.rect.x,
                     (uint64_t)(uint32_t)use->u.rect.y,
                     (uint64_t)(uint32_t)use->u.rect.w,
-                    (uint64_t)(uint32_t)use->u.rect.h) != 0) {
+                    (uint64_t)(uint32_t)use->u.rect.h) < 0) {
                 return 0;
             }
             break;
@@ -883,13 +883,13 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
             switch ((MGLBatchRasterState)op->u.raster.state) {
             case MGL_BATCH_RASTER_CULL_MODE:
                 if (mglRenderBindingSetCullIfNeededForOwner(
-                        binding, enc, op->u.raster.value) != 0) {
+                        binding, enc, op->u.raster.value) < 0) {
                     return 0;
                 }
                 break;
             case MGL_BATCH_RASTER_FRONT_FACE:
                 if (mglRenderBindingSetWindingIfNeededForOwner(
-                        binding, enc, op->u.raster.value) != 0) {
+                        binding, enc, op->u.raster.value) < 0) {
                     return 0;
                 }
                 break;
@@ -897,19 +897,19 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
                 if (mglRenderBindingSetDepthBiasIfNeededForOwner(
                         binding, enc, op->u.raster.bias,
                         op->u.raster.clamp,
-                        op->u.raster.slope_scale) != 0) {
+                        op->u.raster.slope_scale) < 0) {
                     return 0;
                 }
                 break;
             case MGL_BATCH_RASTER_TRIANGLE_FILL:
                 if (mglRenderBindingSetTriangleFillForOwner(
-                        binding, enc, op->u.raster.value) != 0) {
+                        binding, enc, op->u.raster.value) < 0) {
                     return 0;
                 }
                 break;
             case MGL_BATCH_RASTER_DEPTH_CLIP:
                 if (mglRenderSetDepthClipModeForOwner(enc,
-                                                      op->u.raster.value) != 0) {
+                                                      op->u.raster.value) < 0) {
                     return 0;
                 }
                 break;
@@ -924,7 +924,7 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
              * applied directly when present. */
             if (!flushBinds() ||
                 mglRenderBindingSetPipelineIfNeededForOwner(
-                    binding, enc, op->u.bind.object) != 0) {
+                    binding, enc, op->u.bind.object) < 0) {
                 return 0;
             }
             break;
