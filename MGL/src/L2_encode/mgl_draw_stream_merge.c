@@ -618,7 +618,7 @@ typedef struct MGLTransientPoolNode {
     uint64_t generation;   /* reading commit's generation at release time */
 } MGLTransientPoolNode;
 
-#define MGL_TRANSIENT_POOL_MAX 64
+#define MGL_TRANSIENT_POOL_MAX 512
 
 static int mglTransientPoolSlot(GLenum target)
 {

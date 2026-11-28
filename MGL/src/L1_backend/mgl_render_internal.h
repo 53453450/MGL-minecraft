@@ -468,11 +468,28 @@ inline BufferCowPool* bufferCowPool(Buffer* owner, bool create) {
     return pool;
 }
 
+/* Global generation-fenced size-class pool for small/medium StorageModeShared
+ * MTL::Buffers (CoW snapshots and transient stream-merge buffers <= 256 KB).
+ * Declared here and implemented in mgl_render_buffer.cpp. */
+MTL::Buffer* mglRenderSharedBufferPoolAcquire(MTL::Device* device,
+                                              size_t minLength,
+                                              MTL::ResourceOptions options);
+bool mglRenderSharedBufferPoolRecycle(MTL::Buffer* buffer);
+void mglRenderSharedBufferPoolShutdown(void);
+
 inline BufferCowSnapshot takeBufferCowSnapshot(MTL::Device* device,
                                         MTL::Buffer* oldBuffer,
                                         size_t length,
                                         MTL::ResourceOptions options,
                                         Buffer* owner) {
+    constexpr size_t kGlobalPoolMaxBytes = 256u << 10;
+    if (device && length > 0 && length <= kGlobalPoolMaxBytes) {
+        if (MTL::Buffer* pooled =
+                mglRenderSharedBufferPoolAcquire(device, length, options)) {
+            return {pooled, false};
+        }
+    }
+
     BufferCowPool* pool = bufferCowPool(owner, true);
     const uint64_t completed =
         gBufferCompletedGeneration.load(std::memory_order_acquire);
@@ -594,7 +611,17 @@ inline void installBufferCowSnapshot(Buffer* owner,
     if (snapshot.poolOwnsReference) snapshot.buffer->retain();
     MGLBufferBackend* backend = mglBufferBackendEnsure(owner);
     retireBufferCowStore(backend);
-    releaseBridgedObject(&backend->mtl_data);
+    if (backend->mtl_data && !backend->owns_cpu_storage &&
+        (!backend->cow_pool ||
+         static_cast<BufferCowPool*>(backend->cow_pool)->slots.empty())) {
+        if (mglRenderSharedBufferPoolRecycle(
+                static_cast<MTL::Buffer*>(backend->mtl_data))) {
+            backend->mtl_data = nullptr;
+        }
+    }
+    if (backend->mtl_data) {
+        releaseBridgedObject(&backend->mtl_data);
+    }
     backend->mtl_data = snapshot.buffer;
 }
 

@@ -169,6 +169,7 @@ void mglRenderShutdown(void) {
             }
         }
         mglRenderTextureStagingPoolShutdown();
+        mgl::mglRenderSharedBufferPoolShutdown();
         mgl::releasePipelineCaches(renderer);
         mgl::releaseBindingStates(renderer);
         mgl::releasePackedStructBuffers(renderer);

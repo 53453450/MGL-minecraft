@@ -712,22 +712,46 @@ int mglRenderBindBufferStorage(Buffer* buffer,
      * buffer_size), not the GL size — Metal's deallocator frees that length. */
 
     void* metalBuffer = nullptr;
-    mglMetalCountCreate(mgl::kMetalKindBuffer);
-    int result = noCopy
-        ? mglRenderCreateBufferWithBytesNoCopy(
-              bytes, allocationSize, options, nullptr, 1, &metalBuffer)
-        : (bytes
-            ? mglRenderCreateBufferWithBytes(
-                  bytes, allocationSize, options, nullptr, &metalBuffer)
-            : mglRenderCreateBuffer(
-                  allocationSize, options, nullptr, &metalBuffer));
-    if (result != 0 || !metalBuffer) {
-        if (err && errcap) {
-            snprintf(err, errcap, "Metal buffer creation failed size=%zu",
-                     allocationSize);
+    constexpr size_t kGlobalPoolMaxBytes = 256u << 10;
+    if (!noCopy && allocationSize > 0 && allocationSize <= kGlobalPoolMaxBytes) {
+        MTL::Device* device = mgl::renderer().device;
+        if (MTL::Buffer* pooled = mgl::mglRenderSharedBufferPoolAcquire(
+                device, allocationSize,
+                static_cast<MTL::ResourceOptions>(options))) {
+            uint8_t* dst = static_cast<uint8_t*>(pooled->contents());
+            const size_t pooledLen = static_cast<size_t>(pooled->length());
+            if (dst) {
+                if (bytes) {
+                    memcpy(dst, bytes, allocationSize);
+                    if (pooledLen > allocationSize) {
+                        memset(dst + allocationSize, 0,
+                               pooledLen - allocationSize);
+                    }
+                } else {
+                    memset(dst, 0, pooledLen);
+                }
+            }
+            metalBuffer = pooled;
         }
-        mglBufferBackendEnsure(buffer)->mtl_data = nullptr;
-        return MGL_RENDER_BUFFER_ERROR;
+    }
+    if (!metalBuffer) {
+        mglMetalCountCreate(mgl::kMetalKindBuffer);
+        int result = noCopy
+            ? mglRenderCreateBufferWithBytesNoCopy(
+                  bytes, allocationSize, options, nullptr, 1, &metalBuffer)
+            : (bytes
+                ? mglRenderCreateBufferWithBytes(
+                      bytes, allocationSize, options, nullptr, &metalBuffer)
+                : mglRenderCreateBuffer(
+                      allocationSize, options, nullptr, &metalBuffer));
+        if (result != 0 || !metalBuffer) {
+            if (err && errcap) {
+                snprintf(err, errcap, "Metal buffer creation failed size=%zu",
+                         allocationSize);
+            }
+            mglBufferBackendEnsure(buffer)->mtl_data = nullptr;
+            return MGL_RENDER_BUFFER_ERROR;
+        }
     }
 
     MGLBufferBackend* backend = mglBufferBackendEnsure(buffer);
