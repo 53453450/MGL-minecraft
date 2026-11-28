@@ -179,8 +179,9 @@ static int cProc(void *v)
           MGLBatchPsoActivation activation;
           const int have_act =
               mglBatchPsoCaptureActivation(c->r, &activation);
-          mglBatchPsoKeyCacheStore(&c->batch->key,
+          mglBatchPsoKeyCacheStore(c->ctx, &c->batch->key,
                                    c->batch->has_dynamic_vertex_bindings ? 1 : 0,
+                                   c->batch->path_sampler_reduction,
                                    words, have_act ? &activation : NULL);
       }
   }
@@ -306,7 +307,7 @@ static int mglBatchFlushWsFreeBatchEligibleEx(void *renderer,
         WSFREE_NO("fbo_resolve");
     }
     void *pipeline = NULL;
-    if ((!mglBatchPsoLookupPipeline(renderer, batch, &pipeline) ||
+    if ((!mglBatchPsoLookupPipeline(renderer, glm_ctx, batch, &pipeline) ||
          !pipeline) &&
         !(allow_pso_build && batch->state_snapshot)) {
         /* PSO miss is only survivable where a legacy fallback exists:
@@ -446,8 +447,9 @@ static int mglBatchFlushWsFreeBuildPso(void *renderer, GLMContext glm_ctx,
         return 0;
     }
     if (have_words) {
-        mglBatchPsoKeyCacheStore(&batch->key,
+        mglBatchPsoKeyCacheStore(glm_ctx, &batch->key,
                                  batch->has_dynamic_vertex_bindings ? 1 : 0,
+                                 batch->path_sampler_reduction,
                                  words,
                                  have_activation ? &activation : NULL);
     }
@@ -527,7 +529,7 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
             batch->has_dynamic_vertex_bindings ? 1u : 0u;
     }
     void *pipeline = NULL;
-    if (!mglBatchPsoActivateForBatch(renderer, batch, &pipeline) ||
+    if (!mglBatchPsoActivateForBatch(renderer, glm_ctx, batch, &pipeline) ||
         !pipeline) {
         /* PSO key/pipeline-cache miss: build under the merged
          * batch-state view; failure falls through to the legacy path. */
@@ -624,6 +626,20 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
                              "ISSUE_DIRECT");
     if (!mglBatchIssueDirectBatchOps(renderer, batch, glm_ctx, enc)) {
         return 0;
+    }
+    /* Mark this state key as ws-free verified so steady-state stream-merged
+     * batches with the same key can skip allocating/copying the 61KB
+     * GLMState snapshot at record time. */
+    if (!batch->path_has_geometry_shader &&
+        !batch->retained_geometry_program &&
+        !batch->path_is_patches &&
+        !batch->path_uses_cull_distance &&
+        !batch->has_dynamic_texture_bindings &&
+        !batch->sampler_snapshots_mixed) {
+        mglBatchPsoKeyCacheMarkWsFreeVerified(
+            glm_ctx, &batch->key,
+            batch->has_dynamic_vertex_bindings ? 1 : 0,
+            batch->path_sampler_reduction);
     }
     /* g_mglBatchOpsReplaySinceSwap is incremented inside
      * mglBatchIssueDirectBatchOps on success — do not double-count.

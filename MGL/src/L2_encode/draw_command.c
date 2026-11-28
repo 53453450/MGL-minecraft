@@ -47,6 +47,7 @@
 #include "mgl_sampled_fallback.h"
 #include "mgl_texture_sampler.h"
 #include "mgl_batch_hazard.h"
+#include "mgl_batch_path.h"
 #include "mgl_batch_binding_plan.h"
 #include "mgl_batch_mtl_encode.h"
 #include "mgl_buffer_plan.h"
@@ -298,12 +299,14 @@ static void mglReleaseVAOBufferReferences(GLMContext ctx, const VertexArray *vao
 
 void mglRetainBatchBufferReferences(MGLDrawBatch *batch)
 {
+    if (!batch) return;
     GLMState *snap = (GLMState *)batch->state_snapshot;
-    if (!snap) return;
-    for (size_t t = 0; t < kMGLSnapshotBufferBaseTypeCount; t++) {
-        BufferBaseTarget *slots = snap->buffer_base[kMGLSnapshotBufferBaseTypes[t]].buffers;
-        for (size_t i = 0; i < MAX_BINDABLE_BUFFERS; i++) {
-            if (slots[i].buf) mglRetainBufferReference(slots[i].buf);
+    if (snap) {
+        for (size_t t = 0; t < kMGLSnapshotBufferBaseTypeCount; t++) {
+            BufferBaseTarget *slots = snap->buffer_base[kMGLSnapshotBufferBaseTypes[t]].buffers;
+            for (size_t i = 0; i < MAX_BINDABLE_BUFFERS; i++) {
+                if (slots[i].buf) mglRetainBufferReference(slots[i].buf);
+            }
         }
     }
     /* VAO snapshot is a shallow copy — retain every Buffer it still points at
@@ -311,16 +314,33 @@ void mglRetainBatchBufferReferences(MGLDrawBatch *batch)
     mglRetainVAOBufferReferences((const VertexArray *)batch->vao_snapshot);
 }
 
-/* Must be called BEFORE state_snapshot is freed, since it reads buf pointers
- * from the snapshot. */
+/* Must be called BEFORE state_snapshot / ops are freed, since it reads
+ * buf pointers from the snapshot (or op stream for snapshot-less batches). */
 static void mglReleaseBatchBufferReferences(GLMContext ctx, MGLDrawBatch *batch)
 {
+    if (!batch) return;
     GLMState *snap = (GLMState *)batch->state_snapshot;
-    if (!snap) return;
-    for (size_t t = 0; t < kMGLSnapshotBufferBaseTypeCount; t++) {
-        BufferBaseTarget *slots = snap->buffer_base[kMGLSnapshotBufferBaseTypes[t]].buffers;
-        for (size_t i = 0; i < MAX_BINDABLE_BUFFERS; i++) {
-            if (slots[i].buf) mglReleaseBufferReference(ctx, slots[i].buf);
+    if (snap) {
+        for (size_t t = 0; t < kMGLSnapshotBufferBaseTypeCount; t++) {
+            BufferBaseTarget *slots = snap->buffer_base[kMGLSnapshotBufferBaseTypes[t]].buffers;
+            for (size_t i = 0; i < MAX_BINDABLE_BUFFERS; i++) {
+                if (slots[i].buf) mglReleaseBufferReference(ctx, slots[i].buf);
+            }
+        }
+    } else if (batch->ops.ops) {
+        /* Snapshot-less ws-free batch: release UBO / plain-uniform buffers
+         * retained when recording the op-stream state prefix. */
+        for (uint32_t i = 0; i < batch->ops.count; i++) {
+            const MGLBatchOp *op = &batch->ops.ops[i];
+            if (op->kind == MGL_BATCH_OP_DRAW ||
+                op->kind == MGL_BATCH_OP_DRAW_INDEXED ||
+                op->kind == MGL_BATCH_OP_DRAW_INDIRECT) {
+                break;
+            }
+            if (op->kind == MGL_BATCH_OP_SET_UNIFORM_BUFFER &&
+                op->u.bind.object) {
+                mglReleaseBufferReference(ctx, (Buffer *)op->u.bind.object);
+            }
         }
     }
     mglReleaseVAOBufferReferences(ctx, (const VertexArray *)batch->vao_snapshot);
@@ -515,6 +535,92 @@ void mglRetainBatchProgramReferences(GLMContext ctx, MGLDrawBatch *batch)
                                     ? pipeline->stage_programs[_COMPUTE_SHADER]->name
                                     : 0u,
                                 &batch->retained_compute_program);
+}
+
+/* Check whether any sampled unit of VS/FS uses GL_MIN/GL_MAX reduction
+ * (bit0 = VS, bit1 = FS) AND optionally whether all sampled textures are
+ * non-RT, non-array, unambiguous (safe for snapshot-less ws-free op replay). */
+static uint8_t mglBatchInspectLiveSampledState(GLMContext ctx,
+                                               int *out_wsfree_sampled_ok)
+{
+    uint8_t red_mask = 0u;
+    int sampled_ok = 1;
+    const int stages[2] = {_VERTEX_SHADER, _FRAGMENT_SHADER};
+    for (int s = 0; s < 2; s++) {
+        Program *prog = mglResolveProgramForStageFromState(ctx, stages[s]);
+        if (!prog) {
+            continue;
+        }
+        MGLShaderResourceList *list =
+            &prog->shader_resources_list[stages[s]][_SAMPLED_IMAGE_RES];
+        for (GLuint ri = 0; list->list && ri < list->count; ri++) {
+            MGLShaderResource *res = &list->list[ri];
+            if (res->is_array) {
+                sampled_ok = 0;
+                continue;
+            }
+            const GLuint unit = mglTextureUnitForSampledResource(
+                res, prog, res->binding, stages[s]);
+            if (unit >= TEXTURE_UNITS) {
+                continue;
+            }
+            Sampler *smp = ctx->active_state->texture_samplers[unit];
+            const uint32_t lookup_type =
+                (uint32_t)mglDeclaredTextureTypeFromResource(res);
+            const uint32_t expected_type =
+                (uint32_t)mglExpectedTextureTypeForResource(
+                    prog, stages[s], res);
+            Texture *tex = mglTextureForSampledResource(
+                ctx, res, res->binding, stages[s],
+                lookup_type ? lookup_type : expected_type, unit);
+            const TextureParameter *p =
+                smp ? &smp->params : (tex ? &tex->params : NULL);
+            if (p && (p->reduction_mode == GL_MIN ||
+                      p->reduction_mode == GL_MAX)) {
+                red_mask |= (uint8_t)(1u << s);
+            }
+            if (!smp) {
+                for (int t = 0; t < _MAX_TEXTURE_TYPES; t++) {
+                    Texture *cand =
+                        ctx->active_state->texture_units[unit].textures[t];
+                    if (cand && (cand->params.reduction_mode == GL_MIN ||
+                                 cand->params.reduction_mode == GL_MAX)) {
+                        red_mask |= (uint8_t)(1u << s);
+                        break;
+                    }
+                }
+            }
+            if (tex && out_wsfree_sampled_ok) {
+                MGLTextureSampledFacts facts;
+                mglTextureSampledFacts(tex, &facts);
+                if (facts.is_rt) {
+                    sampled_ok = 0;
+                }
+            }
+        }
+    }
+    if (out_wsfree_sampled_ok) {
+        *out_wsfree_sampled_ok = sampled_ok;
+    }
+    return red_mask;
+}
+
+bool mglBatchCanSkipStateSnapshot(GLMContext ctx, const MGLStateKey *key)
+{
+    if (!ctx || !key || !ctx->draw_defer_enabled) {
+        return false;
+    }
+    if (mglEnvFlagIsEnabled(MGL_ENV_DISABLE_WSFREE) ||
+        mglEnvFlagIsEnabled(MGL_ENV_DISABLE_OPS_REPLAY) ||
+        mgl_batch_icb_support_indirect_command_buffers()) {
+        return false;
+    }
+    int sampled_ok = 1;
+    const uint8_t red_mask = mglBatchInspectLiveSampledState(ctx, &sampled_ok);
+    if (!sampled_ok) {
+        return false;
+    }
+    return mglBatchPsoKeyCacheIsWsFreeVerified(ctx, key, 0, red_mask) != 0;
 }
 
 bool mglInitializeBatchStateSnapshot(GLMContext ctx, MGLDrawBatch *batch)
@@ -1060,10 +1166,13 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch,
             }
             const BufferBaseTarget *t = &ubo->buffers[i];
             if (t->buf) {
-                (void)mglBatchOpRecordBind(&batch->ops,
-                                           MGL_BATCH_OP_SET_UNIFORM_BUFFER,
-                                           (uint16_t)i, t->buf,
-                                           (uint64_t)t->offset);
+                if (mglBatchOpRecordBind(&batch->ops,
+                                         MGL_BATCH_OP_SET_UNIFORM_BUFFER,
+                                         (uint16_t)i, t->buf,
+                                         (uint64_t)t->offset) &&
+                    !batch->state_snapshot) {
+                    mglRetainBufferReference(t->buf);
+                }
             }
         }
     }
@@ -1107,9 +1216,12 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch,
                     const BufferBaseTarget *t =
                         &prog->plain_uniform_buffers[i];
                     if (t->buf) {
-                        (void)mglBatchOpRecordPlainUniform(
-                            &batch->ops, (uint16_t)i, t->buf,
-                            (uint64_t)t->offset);
+                        if (mglBatchOpRecordPlainUniform(
+                                &batch->ops, (uint16_t)i, t->buf,
+                                (uint64_t)t->offset) &&
+                            !batch->state_snapshot) {
+                            mglRetainBufferReference(t->buf);
+                        }
                     }
                 }
             }
@@ -1351,6 +1463,7 @@ static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
     batch->path_blend = ctx->active_state->caps.blend ? 1u : 0u;
     batch->path_framebuffer_srgb =
         ctx->active_state->caps.framebuffer_srgb ? 1u : 0u;
+    batch->path_sampler_reduction = mglBatchInspectLiveSampledState(ctx, NULL);
     batch->path_clip_origin = (uint32_t)ctx->active_state->var.clip_origin;
     batch->path_point_sprite_coord_origin =
         (uint32_t)ctx->active_state->var.point_sprite_coord_origin;
@@ -1474,12 +1587,16 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
                 (const VertexArray *)(last->stream_merged
                                           ? last->source_vao
                                           : last->vao_snapshot);
+            /* When last skipped state_snapshot (verified ws-free stream batch),
+             * it has no disabled/generic vertex attribs, so compare both VAOs
+             * against the same current_vertex_attrib array rather than hashing
+             * NULL vs non-NULL (which falsely rejected tolerant merges). */
             const CurrentVertexAttrib *last_attribs =
                 last->state_snapshot
                     ? (const CurrentVertexAttrib *)
                           &((const GLMState *)last->state_snapshot)
                                ->current_vertex_attrib[0]
-                    : NULL;
+                    : ctx->active_state->current_vertex_attrib;
             bool tolerant_equal =
                 mglStateKeysEqualIgnoringUniformRanges(&last->key, &key) ||
                 mglStateKeysEqualIgnoringUniformAndElementRanges(

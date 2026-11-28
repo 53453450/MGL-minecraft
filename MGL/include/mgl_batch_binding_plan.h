@@ -170,13 +170,25 @@ typedef struct MGLBatchPsoActivation_t {
  * extra cost — both come out of the sync itself) and consulted by the
  * workspace-free consume path.  Lookup misses and collisions only mean
  * "not eligible", never wrong. */
-void mglBatchPsoKeyCacheStore(const MGLStateKey *key,
+void mglBatchPsoKeyCacheStore(GLMContext ctx,
+                              const MGLStateKey *key,
                               int absolute_offsets,
+                              uint8_t reduction_mask,
                               const uint64_t *words,
                               const MGLBatchPsoActivation *activation);
-int mglBatchPsoKeyCacheLookup(const MGLStateKey *key,
+int mglBatchPsoKeyCacheLookup(GLMContext ctx,
+                              const MGLStateKey *key,
                               int absolute_offsets,
+                              uint8_t reduction_mask,
                               uint64_t *words_out);
+void mglBatchPsoKeyCacheMarkWsFreeVerified(GLMContext ctx,
+                                           const MGLStateKey *key,
+                                           int absolute_offsets,
+                                           uint8_t reduction_mask);
+int mglBatchPsoKeyCacheIsWsFreeVerified(GLMContext ctx,
+                                        const MGLStateKey *key,
+                                        int absolute_offsets,
+                                        uint8_t reduction_mask);
 
 /* Capture the current MGLPipelineCacheState activation fields (the
  * values the last cache.activate stored).  Returns 0 when the cache
@@ -187,13 +199,15 @@ int mglBatchPsoCaptureActivation(void *renderer,
 /* Workspace-free PSO resolve for `batch`: key cache -> words ->
  * MGLPipelineCachePort.lookup_pipeline.  No side effects; the preflight
  * uses this to prove a live pipeline exists for the batch's key. */
-int mglBatchPsoLookupPipeline(void *renderer, const MGLDrawBatch *batch,
+int mglBatchPsoLookupPipeline(void *renderer, GLMContext ctx,
+                              const MGLDrawBatch *batch,
                               void **pipeline_out);
 
 /* lookup_pipeline + cache.activate with the stored activation record,
  * leaving MGLPipelineCacheState exactly as the sync path would have.
  * Returns the resolved pipeline for SetPipelineIfNeededForOwner. */
-int mglBatchPsoActivateForBatch(void *renderer, const MGLDrawBatch *batch,
+int mglBatchPsoActivateForBatch(void *renderer, GLMContext ctx,
+                                const MGLDrawBatch *batch,
                                 void **pipeline_out);
 
 void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan);

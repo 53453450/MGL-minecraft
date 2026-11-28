@@ -1450,25 +1450,37 @@ bool mglInitializeStreamMergedBatch(GLMContext ctx,
         return false;
     }
 
+    /* Steady-state ws-free optimization: when this exact MGLStateKey has
+     * already been verified on the ws-free op-stream path (PSO cached,
+     * pass rotation & builtin slots snapshot-free), skip allocating and
+     * copying the 61KB hot GLMState snapshot — keep only vao_snapshot
+     * (~4KB) + transient stream buffers. */
+    const bool skip_state_snapshot =
+        mglBatchCanSkipStateSnapshot(ctx, &batch->key);
     MGLBatchArena *arena = ctx->batch_arena;
     if (arena && arena->enabled) {
-        batch->state_snapshot = arenaAlloc(arena, sizeof(GLMState));
+        batch->state_snapshot =
+            skip_state_snapshot ? NULL : arenaAlloc(arena, sizeof(GLMState));
         batch->vao_snapshot = arenaAlloc(arena, sizeof(VertexArray));
         batch->arena_managed = true;
     } else {
-        batch->state_snapshot = malloc(sizeof(GLMState));
+        batch->state_snapshot =
+            skip_state_snapshot ? NULL : malloc(sizeof(GLMState));
         batch->vao_snapshot = malloc(sizeof(VertexArray));
         batch->arena_managed = false;
     }
     batch->stream_vertex_buffer = mglAcquireTransientBatchBuffer(ctx, GL_ARRAY_BUFFER);
     batch->stream_index_buffer = mglAcquireTransientBatchBuffer(ctx, GL_ELEMENT_ARRAY_BUFFER);
-    if (!batch->state_snapshot || !batch->vao_snapshot ||
+    if ((!skip_state_snapshot && !batch->state_snapshot) ||
+        !batch->vao_snapshot ||
         !batch->stream_vertex_buffer || !batch->stream_index_buffer) {
         MGL_SIGNPOST_END(InitStreamMergedBatch);
         return false;
     }
 
-    mglCopyHotStateFields((GLMState *)batch->state_snapshot, ctx->active_state);
+    if (batch->state_snapshot) {
+        mglCopyHotStateFields((GLMState *)batch->state_snapshot, ctx->active_state);
+    }
     memcpy(batch->vao_snapshot, candidate->vao, sizeof(VertexArray));
 
     VertexArray *vao = (VertexArray *)batch->vao_snapshot;
@@ -1495,13 +1507,15 @@ bool mglInitializeStreamMergedBatch(GLMContext ctx,
         }
     }
 
-    GLMState *snapshot = (GLMState *)batch->state_snapshot;
-    snapshot->vao = vao;
-    snapshot->buffers[_ARRAY_BUFFER] = vertexBuffer;
-    snapshot->buffers[_ELEMENT_ARRAY_BUFFER] = indexBuffer;
-    snapshot->var.array_buffer_binding = 0;
-    snapshot->var.element_array_buffer_binding = 0;
-    snapshot->dirty_bits |= DIRTY_VAO | DIRTY_BUFFER;
+    if (batch->state_snapshot) {
+        GLMState *snapshot = (GLMState *)batch->state_snapshot;
+        snapshot->vao = vao;
+        snapshot->buffers[_ARRAY_BUFFER] = vertexBuffer;
+        snapshot->buffers[_ELEMENT_ARRAY_BUFFER] = indexBuffer;
+        snapshot->var.array_buffer_binding = 0;
+        snapshot->var.element_array_buffer_binding = 0;
+        snapshot->dirty_bits |= DIRTY_VAO | DIRTY_BUFFER;
+    }
 
     batch->stream_merged = true;
     batch->stream_layout_hash = candidate->layout_hash;
@@ -1511,15 +1525,12 @@ bool mglInitializeStreamMergedBatch(GLMContext ctx,
      * transient vao_snapshot carries the merged scratch buffers instead. */
     batch->source_vao = candidate->vao;
 
-    MGL_PERF_INC(g_mglSnapshotAllocationCountSinceSwap);
-    /* Report the bytes actually written (hot state copy + VAO freeze), not
-     * the allocation size: this counter is the snapshot-cost metric the
-     * state-machine migration tracks (STATE_MACHINE_REVIEW 4.3).  The
-     * allocation itself remains sizeof(GLMState)+sizeof(VertexArray) per
-     * batch regardless. */
+    if (batch->state_snapshot) {
+        MGL_PERF_INC(g_mglSnapshotAllocationCountSinceSwap);
+    }
     MGL_PERF_ADD(g_mglSnapshotBytesAllocatedSinceSwap,
-                 mglSnapshotHotStateBytes() +
-                 (batch->vao_snapshot ? sizeof(VertexArray) : 0));
+                 (batch->state_snapshot ? mglSnapshotHotStateBytes() : 0u) +
+                 (batch->vao_snapshot ? sizeof(VertexArray) : 0u));
 
     mglRetainBatchProgramReferences(ctx, batch);
     mglRetainBatchBufferReferences(batch);

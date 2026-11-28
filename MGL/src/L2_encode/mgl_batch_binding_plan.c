@@ -517,55 +517,161 @@ int mglBatchOpsPassMatches(void *renderer, GLMContext ctx,
 
 
 
-/* === PSO key cache: MGLStateKey -> pipeline-cache key words ============
- * Populated for free during the legacy per-batch flush (the sync already
- * computed the words; cProc copies them out via
- * mglRenderPassLastPipelineKeyWords).  The workspace-free consume path
- * consults this so a batch whose state was seen in an earlier flush can
- * skip the workspace entirely.  Direct-mapped; collisions and misses
- * simply mean "not workspace-free eligible" — never wrong, only slower. */
+/* === PSO key cache: PSO-relevant key projection -> pipeline key words ===
+ * Keyed on the exact fields that can affect a Metal RenderPipelineState:
+ * program/pipeline names, VAO/vertex layout + absolute_offsets, FBO name
+ * + attachment generation, primitive type, caps, render-state hash with
+ * uniform_buffer_hash XORed out (UBO ring offsets never change the PSO),
+ * and soft minmax sampler-reduction mask (the only texture/sampler state
+ * that alters PSO functions).  2-way set-associative (1024 sets x 2 ways
+ * = 2048 entries) — collapses MC's UBO-ring + per-entity-texture churn
+ * into ~12-30 steady-state entries with zero thrash. */
 
-#define MGL_BATCH_PSO_KEY_CACHE_SIZE 256u
+#define MGL_BATCH_PSO_KEY_CACHE_SETS 1024u
+#define MGL_BATCH_PSO_KEY_CACHE_WAYS 2u
+
+typedef struct MGLBatchPsoCacheKey_t {
+    uint32_t program_name;
+    uint32_t program_pipeline_name;
+    uint32_t vertex_program_name;
+    uint32_t fragment_program_name;
+    uint32_t vao_name;
+    uint32_t fbo_name;
+    uint64_t fbo_gen;
+    uint64_t rs_no_ubo_hash;
+    uint64_t vertex_layout_hash;
+    uint16_t caps_flags;
+    uint8_t  primitive_type;
+    uint8_t  absolute_offsets;
+    uint8_t  reduction_mask;
+    uint8_t  _pad[3];
+} MGLBatchPsoCacheKey;
 
 typedef struct MGLBatchPsoKeyEntry_t {
-    MGLStateKey key;
-    uint64_t    words[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS];
+    MGLBatchPsoCacheKey pkey;
+    uint64_t            words[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS];
     MGLBatchPsoActivation activation;
-    uint8_t     valid;
-    uint8_t     activation_valid;
-    uint8_t     absolute_offsets;
-    uint8_t     _pad[5];
+    uint8_t             valid;
+    uint8_t             activation_valid;
+    uint8_t             wsfree_verified;
+    uint8_t             _pad[5];
 } MGLBatchPsoKeyEntry;
 
-static MGLBatchPsoKeyEntry g_mglBatchPsoKeyCache[MGL_BATCH_PSO_KEY_CACHE_SIZE];
+static MGLBatchPsoKeyEntry
+    g_mglBatchPsoKeyCache[MGL_BATCH_PSO_KEY_CACHE_SETS]
+                         [MGL_BATCH_PSO_KEY_CACHE_WAYS];
+static uint8_t g_mglBatchPsoKeyCacheNextWay[MGL_BATCH_PSO_KEY_CACHE_SETS];
 
-static uint32_t mglBatchPsoKeyHash(const MGLStateKey *key, int absolute_offsets)
+static uint64_t mglBatchPsoKeyFboGen(GLMContext ctx, const MGLStateKey *key)
 {
-    /* FNV-1a over the whole key + absoluteVertexBindingOffsets mode —
-     * mglStateKeysEqual is memcmp, so any deterministic byte hash is
-     * consistent with it. */
-    const unsigned char *p = (const unsigned char *)key;
+    if (!ctx || !key || key->fbo_name == 0u) {
+        return 0u;
+    }
+    Framebuffer *fbo = mglBatchKeyFramebuffer(ctx, key);
+    return fbo ? fbo->fbo_attachment_generation : UINT64_MAX;
+}
+
+static void mglBatchBuildPsoCacheKey(GLMContext ctx, const MGLStateKey *key,
+                                     int absolute_offsets,
+                                     uint8_t reduction_mask,
+                                     MGLBatchPsoCacheKey *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->program_name = key->program_name;
+    out->program_pipeline_name = key->program_pipeline_name;
+    out->vertex_program_name = key->vertex_program_name;
+    out->fragment_program_name = key->fragment_program_name;
+    out->vao_name = key->vao_name;
+    out->fbo_name = key->fbo_name;
+    out->fbo_gen = mglBatchPsoKeyFboGen(ctx, key);
+    out->rs_no_ubo_hash = key->render_state_hash ^ key->uniform_buffer_hash;
+    out->vertex_layout_hash = key->vertex_layout_hash;
+    out->caps_flags = key->caps_flags;
+    out->primitive_type = key->primitive_type;
+    out->absolute_offsets = absolute_offsets ? 1u : 0u;
+    out->reduction_mask = reduction_mask & 0x3u;
+}
+
+static int mglBatchPsoKeyProgramsClean(GLMContext ctx, const MGLStateKey *key)
+{
+    if (!ctx || !key) {
+        return 0;
+    }
+    Program *vs = mglBatchKeyProgramForStage(ctx, key, _VERTEX_SHADER);
+    Program *fs = mglBatchKeyProgramForStage(ctx, key, _FRAGMENT_SHADER);
+    if ((vs && (vs->dirty_bits & DIRTY_PROGRAM) != 0u) ||
+        (fs && (fs->dirty_bits & DIRTY_PROGRAM) != 0u)) {
+        return 0;
+    }
+    return 1;
+}
+
+static uint32_t mglBatchPsoKeyHash(const MGLBatchPsoCacheKey *pkey)
+{
+    const unsigned char *p = (const unsigned char *)pkey;
     uint32_t h = 2166136261u;
-    for (size_t i = 0; i < sizeof(*key); i++) {
+    for (size_t i = 0; i < sizeof(*pkey); i++) {
         h = (h ^ p[i]) * 16777619u;
     }
-    h = (h ^ (uint32_t)(absolute_offsets ? 1u : 0u)) * 16777619u;
     return h;
 }
 
-void mglBatchPsoKeyCacheStore(const MGLStateKey *key,
+static MGLBatchPsoKeyEntry *mglBatchPsoKeyCacheFindMut(
+    GLMContext ctx, const MGLStateKey *key, int absolute_offsets,
+    uint8_t reduction_mask)
+{
+    if (!key) {
+        return NULL;
+    }
+    if (ctx && !mglBatchPsoKeyProgramsClean(ctx, key)) {
+        return NULL;
+    }
+    MGLBatchPsoCacheKey pkey;
+    mglBatchBuildPsoCacheKey(ctx, key, absolute_offsets, reduction_mask, &pkey);
+    const uint32_t set =
+        mglBatchPsoKeyHash(&pkey) & (MGL_BATCH_PSO_KEY_CACHE_SETS - 1u);
+    for (uint32_t w = 0; w < MGL_BATCH_PSO_KEY_CACHE_WAYS; w++) {
+        MGLBatchPsoKeyEntry *e = &g_mglBatchPsoKeyCache[set][w];
+        if (e->valid && memcmp(&e->pkey, &pkey, sizeof(pkey)) == 0) {
+            return e;
+        }
+    }
+    return NULL;
+}
+
+void mglBatchPsoKeyCacheStore(GLMContext ctx,
+                              const MGLStateKey *key,
                               int absolute_offsets,
+                              uint8_t reduction_mask,
                               const uint64_t *words,
                               const MGLBatchPsoActivation *activation)
 {
     if (!key || !words) {
         return;
     }
-    const uint8_t abs_flag = absolute_offsets ? 1u : 0u;
-    MGLBatchPsoKeyEntry *e =
-        &g_mglBatchPsoKeyCache[mglBatchPsoKeyHash(key, abs_flag) &
-                               (MGL_BATCH_PSO_KEY_CACHE_SIZE - 1u)];
-    memcpy(&e->key, key, sizeof(e->key));
+    MGLBatchPsoCacheKey pkey;
+    mglBatchBuildPsoCacheKey(ctx, key, absolute_offsets, reduction_mask, &pkey);
+    const uint32_t set =
+        mglBatchPsoKeyHash(&pkey) & (MGL_BATCH_PSO_KEY_CACHE_SETS - 1u);
+    MGLBatchPsoKeyEntry *e = NULL;
+    for (uint32_t w = 0; w < MGL_BATCH_PSO_KEY_CACHE_WAYS; w++) {
+        MGLBatchPsoKeyEntry *cand = &g_mglBatchPsoKeyCache[set][w];
+        if (!cand->valid || memcmp(&cand->pkey, &pkey, sizeof(pkey)) == 0) {
+            e = cand;
+            break;
+        }
+    }
+    if (!e) {
+        const uint8_t way =
+            g_mglBatchPsoKeyCacheNextWay[set] &
+            (MGL_BATCH_PSO_KEY_CACHE_WAYS - 1u);
+        g_mglBatchPsoKeyCacheNextWay[set] = (uint8_t)(way + 1u);
+        e = &g_mglBatchPsoKeyCache[set][way];
+    }
+    const int same_entry =
+        e->valid && memcmp(&e->pkey, &pkey, sizeof(pkey)) == 0 &&
+        memcmp(e->words, words, sizeof(e->words)) == 0;
+    e->pkey = pkey;
     memcpy(e->words, words, sizeof(e->words));
     if (activation) {
         e->activation = *activation;
@@ -574,44 +680,50 @@ void mglBatchPsoKeyCacheStore(const MGLStateKey *key,
         memset(&e->activation, 0, sizeof(e->activation));
         e->activation_valid = 0;
     }
-    e->absolute_offsets = abs_flag;
+    if (!same_entry) {
+        e->wsfree_verified = 0;
+    }
     e->valid = 1;
 }
 
-int mglBatchPsoKeyCacheLookup(const MGLStateKey *key,
+int mglBatchPsoKeyCacheLookup(GLMContext ctx,
+                              const MGLStateKey *key,
                               int absolute_offsets,
+                              uint8_t reduction_mask,
                               uint64_t *words_out)
 {
     if (!key || !words_out) {
         return 0;
     }
-    const uint8_t abs_flag = absolute_offsets ? 1u : 0u;
     const MGLBatchPsoKeyEntry *e =
-        &g_mglBatchPsoKeyCache[mglBatchPsoKeyHash(key, abs_flag) &
-                               (MGL_BATCH_PSO_KEY_CACHE_SIZE - 1u)];
-    if (!e->valid || e->absolute_offsets != abs_flag ||
-        memcmp(&e->key, key, sizeof(e->key)) != 0) {
+        mglBatchPsoKeyCacheFindMut(ctx, key, absolute_offsets, reduction_mask);
+    if (!e) {
         return 0;
     }
     memcpy(words_out, e->words, sizeof(e->words));
     return 1;
 }
 
-static const MGLBatchPsoKeyEntry *mglBatchPsoKeyCacheFind(
-    const MGLStateKey *key, int absolute_offsets)
+void mglBatchPsoKeyCacheMarkWsFreeVerified(GLMContext ctx,
+                                           const MGLStateKey *key,
+                                           int absolute_offsets,
+                                           uint8_t reduction_mask)
 {
-    if (!key) {
-        return NULL;
+    MGLBatchPsoKeyEntry *e =
+        mglBatchPsoKeyCacheFindMut(ctx, key, absolute_offsets, reduction_mask);
+    if (e && e->activation_valid) {
+        e->wsfree_verified = 1u;
     }
-    const uint8_t abs_flag = absolute_offsets ? 1u : 0u;
+}
+
+int mglBatchPsoKeyCacheIsWsFreeVerified(GLMContext ctx,
+                                        const MGLStateKey *key,
+                                        int absolute_offsets,
+                                        uint8_t reduction_mask)
+{
     const MGLBatchPsoKeyEntry *e =
-        &g_mglBatchPsoKeyCache[mglBatchPsoKeyHash(key, abs_flag) &
-                               (MGL_BATCH_PSO_KEY_CACHE_SIZE - 1u)];
-    if (!e->valid || e->absolute_offsets != abs_flag ||
-        memcmp(&e->key, key, sizeof(e->key)) != 0) {
-        return NULL;
-    }
-    return e;
+        mglBatchPsoKeyCacheFindMut(ctx, key, absolute_offsets, reduction_mask);
+    return (e && e->activation_valid && e->wsfree_verified) ? 1 : 0;
 }
 
 int mglBatchPsoCaptureActivation(void *renderer,
@@ -663,7 +775,8 @@ static int mglBatchPsoLookupEntryPipeline(void *renderer,
     return 1;
 }
 
-int mglBatchPsoLookupPipeline(void *renderer, const MGLDrawBatch *batch,
+int mglBatchPsoLookupPipeline(void *renderer, GLMContext ctx,
+                              const MGLDrawBatch *batch,
                               void **pipeline_out)
 {
     if (!batch) {
@@ -671,12 +784,14 @@ int mglBatchPsoLookupPipeline(void *renderer, const MGLDrawBatch *batch,
     }
     return mglBatchPsoLookupEntryPipeline(
         renderer,
-        mglBatchPsoKeyCacheFind(&batch->key,
-                                batch->has_dynamic_vertex_bindings ? 1 : 0),
+        mglBatchPsoKeyCacheFindMut(ctx, &batch->key,
+                                   batch->has_dynamic_vertex_bindings ? 1 : 0,
+                                   batch->path_sampler_reduction),
         pipeline_out, NULL, NULL);
 }
 
-int mglBatchPsoActivateForBatch(void *renderer, const MGLDrawBatch *batch,
+int mglBatchPsoActivateForBatch(void *renderer, GLMContext ctx,
+                                const MGLDrawBatch *batch,
                                 void **pipeline_out)
 {
     if (pipeline_out) {
@@ -685,8 +800,9 @@ int mglBatchPsoActivateForBatch(void *renderer, const MGLDrawBatch *batch,
     if (!renderer || !batch) {
         return 0;
     }
-    const MGLBatchPsoKeyEntry *entry = mglBatchPsoKeyCacheFind(
-        &batch->key, batch->has_dynamic_vertex_bindings ? 1 : 0);
+    const MGLBatchPsoKeyEntry *entry = mglBatchPsoKeyCacheFindMut(
+        ctx, &batch->key, batch->has_dynamic_vertex_bindings ? 1 : 0,
+        batch->path_sampler_reduction);
     if (!entry || !entry->activation_valid) {
         return 0;
     }

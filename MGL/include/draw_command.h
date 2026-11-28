@@ -349,7 +349,8 @@ typedef struct {
     uint8_t         path_stencil_back_writemask;
     uint8_t         path_blend;
     uint8_t         path_framebuffer_srgb;
-    uint8_t         path_clip_origin_pad[1];
+    /* Bit0: VS bound sampler uses GL_MIN/GL_MAX reduction; Bit1: FS. */
+    uint8_t         path_sampler_reduction;
     /* GL clip origin (GL_LOWER_LEFT / GL_UPPER_LEFT) and point-sprite
      * coord origin feeding the raster-orientation / fragCoord-slot
      * calculations on the workspace-free path. */
