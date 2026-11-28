@@ -169,6 +169,15 @@ typedef struct {
     GLsizei  instanceCount;
     GLint    baseVertex;
     GLuint   baseInstance;
+    /* gl_DrawID for programs using shader draw params.  MultiDraw*
+     * sub-draws stamp their index here when deferred; single draws and
+     * non-multidraw sources leave it 0 (memset-initialized). */
+    GLint    draw_id;
+    /* gl_BaseVertex the shader must observe.  Normally equals
+     * baseVertex, but stream-merge bakes the source baseVertex into the
+     * transposed indices and stores baseVertex=0 — this field keeps the
+     * original for the draw-params payload. */
+    GLint    shader_base_vertex;
     GLenum   indexType;
     GLuint   indexBufferOffset;
     GLuint   element_buffer_name;

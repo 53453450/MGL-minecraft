@@ -861,8 +861,6 @@ static int mglBatchOpsDisqualified(GLMContext ctx, const MGLDrawBatch *batch)
     MGLBatchOpsEligibleInputs in;
     memset(&in, 0, sizeof(in));
     in.draw_defer_enabled = ctx->draw_defer_enabled ? 1u : 0u;
-    in.uses_shader_draw_params =
-        batch->path_uses_shader_draw_params ? 1u : 0u;
     in.retained_geometry_program = batch->retained_geometry_program ? 1u : 0u;
     in.has_dynamic_uniform_bindings =
         batch->has_dynamic_uniform_bindings ? 1u : 0u;
@@ -1133,7 +1131,8 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch,
 
 static void mglBatchOpsRecordCommand(GLMContext ctx, MGLDrawBatch *batch,
                                      const MGLDrawCommand *cmd,
-                                     bool cmd_uses_elements)
+                                     bool cmd_uses_elements,
+                                     GLint payload_base_vertex)
 {
     if (!ctx || !batch || !cmd) {
         return;
@@ -1154,6 +1153,17 @@ static void mglBatchOpsRecordCommand(GLMContext ctx, MGLDrawBatch *batch,
         return;
     }
 
+    /* Programs reading gl_DrawID need the reserved draw-params vertex
+     * block re-emitted per draw; the op stream carries it as a payload
+     * op the consumer writes before the draw.  base_vertex travels in
+     * the payload (not the draw op) because stream-merge bakes the
+     * source baseVertex into the transposed indices and stores 0 —
+     * gl_BaseVertex still needs the original value. */
+    if (batch->path_uses_shader_draw_params) {
+        (void)mglBatchOpRecordPayload(
+            &batch->ops, MGL_BATCH_OP_PAYLOAD_DRAW_ID,
+            (uint32_t)cmd->draw_id, (uint64_t)(int64_t)payload_base_vertex);
+    }
     if (cmd_uses_elements) {
         /* The element buffer is a per-command field (element_buffer_name),
          * so it is recorded per command, not in the batch prefix.  The GL
@@ -1629,6 +1639,10 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
         batch->command_capacity = newCapacity;
     }
     mglUpdateBatchSamplerSnapshotState(batch, stored_cmd.sampler_snapshot_id);
+    /* gl_BaseVertex for the shader draw-params block: the source
+     * command's baseVertex, preserved even when stream-merge baked it
+     * into the transposed indices and zeroed stored_cmd->baseVertex. */
+    stored_cmd.shader_base_vertex = cmd->baseVertex;
     if (batch->command_count == 0u) {
         mglBatchCapturePathInputs(ctx, batch, &stored_cmd);
     }
@@ -1637,7 +1651,8 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
      * indexed (the merge rewrites every draw through stream_index_buffer)
      * regardless of the source command's element flag. */
     mglBatchOpsRecordCommand(ctx, batch, &stored_cmd,
-                             cmd_uses_elements || can_stream_merge);
+                             cmd_uses_elements || can_stream_merge,
+                             stored_cmd.shader_base_vertex);
     batch->commands[batch->command_count] = stored_cmd;
     batch->command_count++;
     cb->total_commands++;

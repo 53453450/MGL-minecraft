@@ -101,6 +101,20 @@ static void test_mdi_and_restart(void)
            "DISABLE_MDI→DIRECT");
 }
 
+static void test_draw_params_forces_direct(void)
+{
+    MGLBatchSelectInputs in = base_in();
+    in.uses_shader_draw_params = 1u;
+    expect(mgl_batch_select_path(&in) == MGL_BATCH_SELECT_DIRECT,
+           "draw params beats MDI");
+    in.enable_icb = 1u;
+    expect(mgl_batch_select_path(&in) == MGL_BATCH_SELECT_DIRECT,
+           "draw params beats ICB");
+    in.stream_merged = 1u;
+    expect(mgl_batch_select_path(&in) == MGL_BATCH_SELECT_STREAM_MERGE,
+           "stream merge outranks draw-params veto");
+}
+
 static void test_fill_select_inputs(void)
 {
     MGLBatchSelectInputs in;
@@ -120,6 +134,7 @@ int main(void)
     test_empty_and_mixed();
     test_cull_forces_direct();
     test_stream_merge();
+    test_draw_params_forces_direct();
     test_icb();
     test_mdi_and_restart();
     if (g_fails) {

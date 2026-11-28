@@ -447,6 +447,11 @@ int mglBatchTryReplaySimpleBatch(void *renderer, MGLDrawBatch *batch,
                                  const MGLEncodeContext *encCtx)
 {
     if (!batch || batch->command_count == 0u) return 0;
+    /* The simple replay draws through MGLRenderReplayBatch plans which
+     * cannot emit the per-draw shader-draw-params vertex block — leave
+     * such batches to the op stream (payload ops) or the per-command
+     * direct issue that stamps ctx->shader_draw_id/base_vertex. */
+    if (batch->path_uses_shader_draw_params) return 0;
     Program *batchProgram = mglResolveProgramForStageFromState(glm_ctx, _VERTEX_SHADER);
     const GLenum batchMode = batch->commands[0].mode;
     /* Either restart switch (PRIMITIVE_RESTART or the fixed-index one) sends

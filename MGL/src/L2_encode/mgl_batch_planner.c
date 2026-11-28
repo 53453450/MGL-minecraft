@@ -31,6 +31,8 @@ static int mglBatchPlanPath(const MGLDrawBatch *batch,
         batch->has_dynamic_texture_bindings ? 1u : 0u;
     sel.mdi_compatible = batch->mdi_compatible ? 1u : 0u;
     sel.uses_elements = batch->uses_elements ? 1u : 0u;
+    sel.uses_shader_draw_params =
+        batch->path_uses_shader_draw_params ? 1u : 0u;
     sel.polygon_mode_point = batch->path_polygon_mode_point ? 1u : 0u;
     sel.primitive_restart = batch->path_primitive_restart ? 1u : 0u;
     sel.primitive_type = batch->key.primitive_type;
@@ -75,19 +77,21 @@ int mglBatchPlanFlush(const MGLDrawBatch *batches, uint32_t count,
          * deferred buffer entirely —
          *   is_patches:              draw_buffers.c S11, mode == GL_PATCHES
          *                            always takes the immediate path;
-         *   uses_shader_draw_params: every multidraw and single-draw
-         *                            entry checks
-         *                            mglCurrentProgramUsesShaderDrawParams
-         *                            before mglRecordDrawCommand;
          *   ms_immediate / xfb_immediate: computed in mglDrawDispatch and
          *                            only !xfb && !ms draws are deferred
          *                            (ms even flushes pending batches
          *                            first).  primitive_type is still read
-         *                            from the key as a defensive check. */
+         *                            from the key as a defensive check.
+         * uses_shader_draw_params IS deferred (single draws and, since
+         * the op payload landed, multidraw sub-draws carry draw_id); the
+         * op stream replays it correctly, but keep such batches out of
+         * the all-ws-free flush — that path has no legacy fallback if
+         * the per-draw params emit ever fails. */
         simple_in.is_patches =
             (batch->key.primitive_type == GL_PATCHES) ? 1u : 0u;
         simple_in.has_geometry_shader = batch->retained_geometry_program != NULL;
-        simple_in.uses_shader_draw_params = 0;
+        simple_in.uses_shader_draw_params =
+            batch->path_uses_shader_draw_params ? 1u : 0u;
         simple_in.ms_immediate = 0;
         simple_in.xfb_immediate = 0;
         simple_in.path = step->path;

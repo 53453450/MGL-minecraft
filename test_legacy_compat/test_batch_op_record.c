@@ -261,10 +261,6 @@ static void test_ops_record_eligible(void)
     CHECK(mglBatchOpsRecordEligible(&in) == 0, "dyn texture veto");
     in = ops_base(); in.sampler_snapshots_mixed = 1;
     CHECK(mglBatchOpsRecordEligible(&in) == 0, "mixed sampler veto");
-    /* gl_DrawID payloads are not in the op stream yet — replaying such
-     * a batch would draw with a stale shader-draw-params block. */
-    in = ops_base(); in.uses_shader_draw_params = 1;
-    CHECK(mglBatchOpsRecordEligible(&in) == 0, "draw params veto");
 }
 
 int main(void)

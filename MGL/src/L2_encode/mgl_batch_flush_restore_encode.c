@@ -929,6 +929,8 @@ MGLBatchPath mglBatchScheduleDrawBatch(void *renderer, MGLDrawBatch *batch,
         batch->has_dynamic_vertex_bindings ? 1 : 0,
         batch->has_dynamic_texture_bindings ? 1 : 0, batch->mdi_compatible ? 1 : 0,
         batch->uses_elements ? 1 : 0, batch->key.primitive_type, &in);
+    in.uses_shader_draw_params =
+        batch->path_uses_shader_draw_params ? 1u : 0u;
     MGLBatchIcbConfig icb = mgl_batch_icb_config();
     in.enable_icb = icb.enable; in.disable_icb = icb.disable;
     in.disable_mdi = mglEnvFlagIsEnabled(MGL_ENV_DISABLE_MDI) ? 1u : 0u;

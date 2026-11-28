@@ -922,6 +922,10 @@ extern "C" void mgl_batch_issue_direct_batch(const MGLBatchDirectIssueOps *ops)
             continue;
         }
 
+        if (ops->prepare_draw) {
+            ops->prepare_draw(ctx, i, &cmd);
+        }
+
         const int poly_pt =
             ops->polygon_mode_point ? ops->polygon_mode_point(ctx, cmd.mode) : 0;
         MGLBatchReplayDirectPrimPlan primPlan;

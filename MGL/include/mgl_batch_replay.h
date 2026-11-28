@@ -319,6 +319,10 @@ typedef struct MGLBatchDirectCmdView {
     int32_t first;
     int32_t instance_count;
     uint32_t base_instance;
+    /* Shader-draw-params payload (gl_DrawID / gl_BaseVertex); the host
+     * stamps them into ctx before encoding each command. */
+    int32_t draw_id;
+    int32_t shader_base_vertex;
 } MGLBatchDirectCmdView;
 
 typedef struct MGLBatchDirectIssueOps {
@@ -335,6 +339,11 @@ typedef struct MGLBatchDirectIssueOps {
     int (*after_cull_ok)(void *ctx);
     int (*apply_dyn_bindings)(void *ctx, uint32_t cmd_index);
     int (*apply_cmd_sampler)(void *ctx, uint32_t cmd_index);
+    /* Per-command hook run after all skip decisions, before encode:
+     * lets the host stamp per-draw values (shader draw params) that the
+     * generic loop cannot see. */
+    void (*prepare_draw)(void *ctx, uint32_t cmd_index,
+                         const MGLBatchDirectCmdView *cmd);
     int (*polygon_mode_point)(void *ctx, uint32_t mode);
     void (*trace_skip)(void *ctx, uint32_t cmd_index, const char *reason);
     /* Finer MTL hooks; submit decision trees in mgl_batch_issue_*. */

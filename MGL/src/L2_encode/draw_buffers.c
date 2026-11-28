@@ -1632,14 +1632,6 @@ static Program *mglCurrentExpandedGeometryDrawProgram(GLMContext ctx)
     return mglCurrentGeometryDrawProgram(ctx);
 }
 
-/* MultiDraw* must stamp gl_DrawID per sub-draw; the deferred DRAW_ARRAYS /
- * DRAW_ELEMENTS expansion loses that index. */
-static int mglCurrentProgramUsesShaderDrawParams(GLMContext ctx)
-{
-    Program *vs = mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
-    return vs && vs->uses_shader_draw_params;
-}
-
 /* The 8-step unified draw frontend (S1-S11 + S14/S15). */
 static void mglDrawDispatch(GLMContext ctx, const MGLDrawCommand *cmd)
 {
@@ -2423,7 +2415,6 @@ void mglMultiDrawArrays(GLMContext ctx, GLenum mode, const GLint *first, const G
     }
 
     if (ctx->draw_defer_enabled && mode != GL_PATCHES &&
-        !mglCurrentProgramUsesShaderDrawParams(ctx) &&
         !mglMultiDrawNeedsXfbImmediate(ctx)) {
         for (GLsizei i = 0; i < drawcount; i++) {
             if (count[i] == 0) {
@@ -2437,6 +2428,7 @@ void mglMultiDrawArrays(GLMContext ctx, GLenum mode, const GLint *first, const G
             cmd.first = first[i];
             cmd.count = count[i];
             cmd.instanceCount = 1;
+            cmd.draw_id = (GLint)i;
             mglRecordDrawCommand(ctx, &cmd);
         }
         return;
@@ -2485,7 +2477,6 @@ void mglMultiDrawElements(GLMContext ctx, GLenum mode, const GLsizei *count, GLe
     }
 
     if (ctx->draw_defer_enabled && mode != GL_PATCHES &&
-        !mglCurrentProgramUsesShaderDrawParams(ctx) &&
         !mglMultiDrawNeedsXfbImmediate(ctx)) {
         Buffer *elementBuffer = mglCurrentElementBuffer(ctx, __func__);
         for (GLsizei i = 0; i < drawcount; i++) {
@@ -2502,6 +2493,7 @@ void mglMultiDrawElements(GLMContext ctx, GLenum mode, const GLsizei *count, GLe
             cmd.indexBufferOffset = (GLuint)(uintptr_t)indices[i];
             cmd.element_buffer_name = elementBuffer ? elementBuffer->name : 0u;
             cmd.instanceCount = 1;
+            cmd.draw_id = (GLint)i;
             mglRecordDrawCommand(ctx, &cmd);
         }
         return;
@@ -2569,6 +2561,7 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
             cmd.element_buffer_name = elementBuffer ? elementBuffer->name : 0u;
             cmd.baseVertex = basevertex[i];
             cmd.instanceCount = 1;
+            cmd.draw_id = (GLint)i;
             mglRecordDrawCommand(ctx, &cmd);
         }
         return;

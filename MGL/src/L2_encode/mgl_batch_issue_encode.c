@@ -78,6 +78,7 @@ static void mglDirFill(void *v, uint32_t i, MGLBatchDirectCmdView *out)
     out->type = (uint32_t)cmd->type; out->mode = (uint32_t)cmd->mode;
     out->count = cmd->count; out->first = cmd->first;
     out->instance_count = cmd->instanceCount; out->base_instance = cmd->baseInstance;
+    out->draw_id = cmd->draw_id; out->shader_base_vertex = cmd->shader_base_vertex;
 }
 static int mglDirCullUse(void *v)
 { Program *p = mglResolveProgramForStageFromState(((MGLIssueEncCtx *)v)->ctx, _VERTEX_SHADER);
@@ -86,6 +87,18 @@ static uint32_t mglDirPrim(void *v)
 { return (uint32_t)((MGLIssueEncCtx *)v)->batch->key.primitive_type; }
 static int mglDirSnapMix(void *v)
 { return ((MGLIssueEncCtx *)v)->batch->sampler_snapshots_mixed ? 1 : 0; }
+static void mglDirPrepareDraw(void *v, uint32_t i,
+                              const MGLBatchDirectCmdView *cmd)
+{
+    (void)i;
+    MGLIssueEncCtx *c = v;
+    /* The stage-encode drivers emit the reserved draw-params vertex
+     * block from these ctx slots; deferred commands carry their own
+     * gl_DrawID / gl_BaseVertex (multidraw sub-draw index, original
+     * baseVertex preserved across stream-merge). */
+    c->ctx->shader_draw_id = cmd->draw_id;
+    c->ctx->shader_base_vertex = cmd->shader_base_vertex;
+}
 static int mglDirDynTex(void *v)
 { return ((MGLIssueEncCtx *)v)->batch->has_dynamic_texture_bindings ? 1 : 0; }
 static int mglDirCullCap(void *v, uint32_t i, int cullPath)
@@ -213,7 +226,8 @@ void mglBatchIssueDirectBatch(void *renderer, MGLDrawBatch *batch, GLMContext gl
         .batch_primitive_type = mglDirPrim, .snapshots_mixed = mglDirSnapMix,
         .has_dyn_texture = mglDirDynTex, .cull_capture = mglDirCullCap,
         .after_cull_ok = mglDirAfterCull, .apply_dyn_bindings = mglDirDyn,
-        .apply_cmd_sampler = mglDirSamp, .polygon_mode_point = mglDirPolyPt,
+        .apply_cmd_sampler = mglDirSamp, .prepare_draw = mglDirPrepareDraw,
+        .polygon_mode_point = mglDirPolyPt,
         .trace_skip = mglDirSkip,
         .array_submit = {.ctx = &ctx, .try_cull_array_split = mglDirTryCullArr,
                          .bind_cull_emu_arrays = mglDirBindCullEmu,
@@ -224,6 +238,10 @@ void mglBatchIssueDirectBatch(void *renderer, MGLDrawBatch *batch, GLMContext gl
                            .encode_elements = mglDirEncEl, .on_trace = mglIssueTrace},
     };
     mgl_batch_issue_direct_batch(&ops);
+    /* prepare_draw leaves the last command's gl_DrawID in ctx; single
+     * immediate draws do not re-stamp it, so reset to the GL default
+     * (multidraw loops restore 0 the same way). */
+    glm_ctx->shader_draw_id = 0;
 }
 
 

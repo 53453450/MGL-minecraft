@@ -9,6 +9,9 @@
 #include "mgl_batch_issue.h"
 #include "mgl_frame_activity.h"
 #include "mgl_index_buffer.h"
+#include "mgl_buffer_slots.h"
+#include "mgl_batch_binding_plan.h"
+#include "mgl_renderer_binding_ops.h"
 #include "mgl_buffer_map.h"   /* mglNoteBufferEncoded */
 
 #include "mgl_batch_restore.h"
@@ -817,6 +820,42 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
     /* Most recent SET_INDEX_BUFFER resolution feeds DRAW_INDEXED. */
     void *indexGL = NULL;
     void *indexMTL = NULL;
+    /* PAYLOAD_DRAW_ID ops arm the per-draw shader-draw-params block
+     * ({draw_id, base_vertex} at kMGLShaderDrawParamsBufferIndex).  The
+     * payload carries both values — the draw op's own base_vertex is
+     * 0 for stream-merged elements (the source value is baked into the
+     * transposed indices), while gl_BaseVertex still needs the
+     * original. */
+    int32_t pendingDrawId = 0;
+    int32_t pendingBaseVertex = 0;
+    int haveDrawIdPayload = 0;
+    int32_t lastParamsId = INT32_MIN;
+    int32_t lastParamsBaseVertex = INT32_MIN;
+    const auto emitDrawParams = [&]() -> int {
+        if (!haveDrawIdPayload) {
+            return 1;
+        }
+        const int32_t params[2] = {pendingDrawId, pendingBaseVertex};
+        if (params[0] == lastParamsId && params[1] == lastParamsBaseVertex) {
+            return 1;
+        }
+        if (mglRenderSetRenderBytesForOwner(
+                enc, params, sizeof(params), MGL_RENDER_BINDING_STAGE_VERTEX,
+                kMGLShaderDrawParamsBufferIndex) != 0) {
+            return 0;
+        }
+        MGLBatchBindResolveCtx *rc =
+            (MGLBatchBindResolveCtx *)ops->ctx;
+        if (rc && rc->renderer) {
+            mglRendererBindingInvalidateLastBoundVertexBufferAtIndex(
+                rc->renderer, kMGLShaderDrawParamsBufferIndex);
+        }
+        mglRenderBindingOrVertexBufferMask(
+            binding, 1u << kMGLShaderDrawParamsBufferIndex);
+        lastParamsId = params[0];
+        lastParamsBaseVertex = params[1];
+        return 1;
+    };
 
     const auto flushBinds = [&]() -> int {
         if (nbuf > 0u) {
@@ -986,8 +1025,13 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
             indexMTL = r.mtl_object;
             break;
         }
+        case MGL_BATCH_OP_PAYLOAD_DRAW_ID:
+            pendingDrawId = (int32_t)op->u.payload.index;
+            pendingBaseVertex = (int32_t)(int64_t)op->u.payload.payload;
+            haveDrawIdPayload = 1;
+            break;
         case MGL_BATCH_OP_DRAW:
-            if (!flushBinds() ||
+            if (!flushBinds() || !emitDrawParams() ||
                 !mglEncodeDrawArraysForRenderEncoderOwnerWithState(
                     enc, dst, ops->device, (GLenum)op->u.draw.primitive,
                     (GLint)op->u.draw.vertex_start,
@@ -999,6 +1043,7 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
             break;
         case MGL_BATCH_OP_DRAW_INDEXED:
             if (!indexGL || !indexMTL || !flushBinds() ||
+                !emitDrawParams() ||
                 !mglEncodeDrawElementsForRenderEncoderOwnerWithState(
                     enc, dst, ops->device, (Buffer *)indexGL,
                     (MGLDrawMetalHandle)indexMTL,

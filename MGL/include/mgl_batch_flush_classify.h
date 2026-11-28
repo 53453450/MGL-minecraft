@@ -12,8 +12,9 @@
  * the simple predicate have a single implementation.  Path inputs that an
  * earlier revision approximated (cull distance, polygon mode, primitive
  * restart) are now captured per batch at record time; uses_shader_draw_params
- * stays an input only for ABI compatibility — draws that set it never reach
- * the deferred buffer (draw_buffers.c checks it before mglRecordDrawCommand).
+ * is read per batch from path_uses_shader_draw_params — draw-params batches
+ * stay out of the all-ws-free flush (no legacy fallback there) but still
+ * take the hybrid per-batch ws-free path via their PAYLOAD_DRAW_ID ops.
  */
 
 #ifndef MGL_BATCH_FLUSH_CLASSIFY_H
@@ -29,8 +30,9 @@ extern "C" {
 
 typedef struct MGLBatchFlushClassifyInputs {
     uint8_t draw_defer_enabled;
-    /* Reserved: gl_DrawID draws are filtered before recording, so every
-     * pending batch has this clear.  Kept for ABI compatibility. */
+    /* Unused: draw-params batches are classified per batch from
+     * path_uses_shader_draw_params inside the planner.  Kept for ABI
+     * compatibility. */
     uint8_t uses_shader_draw_params;
 } MGLBatchFlushClassifyInputs;
 

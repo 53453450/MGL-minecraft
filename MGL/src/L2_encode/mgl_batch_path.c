@@ -32,6 +32,16 @@ int mgl_batch_select_path(const MGLBatchSelectInputs *in)
         return MGL_BATCH_SELECT_STREAM_MERGE;
     }
 
+    if (in->uses_shader_draw_params) {
+        /* gl_DrawID / gl_BaseVertex vary per command; indirect (ICB/MDI)
+         * encode cannot express per-draw vertex bytes.  The op stream
+         * carries them as payload ops and the direct fallback stamps
+         * them per command, so DIRECT is the only safe legacy path.
+         * Stream-merged batches keep STREAM_MERGE (checked above): the
+         * direct issue cannot resolve their transient index buffers. */
+        return MGL_BATCH_SELECT_DIRECT;
+    }
+
     if (!in->has_dynamic_uniform_bindings && !in->has_dynamic_vertex_bindings &&
         !in->has_dynamic_texture_bindings && !in->sampler_snapshots_mixed &&
         in->enable_icb && !in->disable_icb && in->icb_os_supported &&
