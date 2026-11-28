@@ -713,7 +713,8 @@ int mglRenderBindBufferStorage(Buffer* buffer,
 
     void* metalBuffer = nullptr;
     constexpr size_t kGlobalPoolMaxBytes = 256u << 10;
-    if (!noCopy && allocationSize > 0 && allocationSize <= kGlobalPoolMaxBytes) {
+    if (buffer->transient_batch_buffer && !noCopy && allocationSize > 0 &&
+        allocationSize <= kGlobalPoolMaxBytes) {
         MTL::Device* device = mgl::renderer().device;
         if (MTL::Buffer* pooled = mgl::mglRenderSharedBufferPoolAcquire(
                 device, allocationSize,

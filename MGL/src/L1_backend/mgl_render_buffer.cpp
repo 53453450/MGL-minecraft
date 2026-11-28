@@ -853,7 +853,8 @@ void mglRenderReleaseBufferMetalData(GLMContext glm_ctx, Buffer* buffer) {
     (void)glm_ctx;
     MGLBufferBackend* backend = mglBufferBackendEnsure(buffer);
     mgl::retireBufferCowStore(backend);
-    if (backend->mtl_data && !backend->owns_cpu_storage &&
+    if (buffer->transient_batch_buffer && backend->mtl_data &&
+        !backend->owns_cpu_storage &&
         (!backend->cow_pool ||
          static_cast<mgl::BufferCowPool*>(backend->cow_pool)->slots.empty())) {
         if (mgl::mglRenderSharedBufferPoolRecycle(
@@ -874,7 +875,8 @@ void mglRenderReleaseBufferBackend(Buffer* buffer) {
     if (backend->mtl_data) {
         const bool poolEmpty = !backend->cow_pool ||
             static_cast<mgl::BufferCowPool*>(backend->cow_pool)->slots.empty();
-        if (!backend->owns_cpu_storage && poolEmpty &&
+        if (buffer->transient_batch_buffer && !backend->owns_cpu_storage &&
+            poolEmpty &&
             mgl::mglRenderSharedBufferPoolRecycle(
                 static_cast<MTL::Buffer*>(backend->mtl_data))) {
             backend->mtl_data = nullptr;

@@ -483,7 +483,8 @@ inline BufferCowSnapshot takeBufferCowSnapshot(MTL::Device* device,
                                         MTL::ResourceOptions options,
                                         Buffer* owner) {
     constexpr size_t kGlobalPoolMaxBytes = 256u << 10;
-    if (device && length > 0 && length <= kGlobalPoolMaxBytes) {
+    if (device && owner && owner->transient_batch_buffer &&
+        length > 0 && length <= kGlobalPoolMaxBytes) {
         if (MTL::Buffer* pooled =
                 mglRenderSharedBufferPoolAcquire(device, length, options)) {
             return {pooled, false};
@@ -611,7 +612,8 @@ inline void installBufferCowSnapshot(Buffer* owner,
     if (snapshot.poolOwnsReference) snapshot.buffer->retain();
     MGLBufferBackend* backend = mglBufferBackendEnsure(owner);
     retireBufferCowStore(backend);
-    if (backend->mtl_data && !backend->owns_cpu_storage &&
+    if (owner && owner->transient_batch_buffer && backend->mtl_data &&
+        !backend->owns_cpu_storage &&
         (!backend->cow_pool ||
          static_cast<BufferCowPool*>(backend->cow_pool)->slots.empty())) {
         if (mglRenderSharedBufferPoolRecycle(
