@@ -44,10 +44,22 @@ typedef struct {
     MGLStateReplaySession *session; /* owns workspace/error slot */
     uint64_t hit; GLenum err; uint32_t *skipped; MGLStateKey key;
     MGLBatchFlushLoopState *st; MGLEncodeContext enc;
+    /* Batches already issued by the workspace-free pass before a
+     * mid-flush degrade to the replay workspace: fCmds reports 0 for
+     * them so the generic loop skips re-issuing. */
+    const uint8_t *wsfree_done;
 } FCtx;
 static MGLDrawBatch *FB(FCtx *c, uint32_t b) { return &c->ctx->draw_command_buffer.batches[b]; }
 static uint32_t fCount(void *v) { return ((FCtx *)v)->ctx->draw_command_buffer.batch_count; }
-static uint32_t fCmds(void *v, uint32_t b) { return FB(v, b)->command_count; }
+static uint32_t fCmds(void *v, uint32_t b)
+{
+    FCtx *c = (FCtx *)v;
+    if (c->wsfree_done && b < MGL_MAX_BATCHES &&
+        (c->wsfree_done[b >> 3] & (uint8_t)(1u << (b & 7u)))) {
+        return 0;
+    }
+    return FB(c, b)->command_count;
+}
 static void fSkipIn(void *v, uint32_t b, MGLBatchSameKeySkipIn *in, int *wa)
 {
     FCtx *c = v; MGLDrawBatch *batch = FB(c, b);
@@ -620,9 +632,13 @@ static int fTryWsFree(void *v, uint32_t b)
  * the live encoder.  Skip predicates mirror the legacy check stage;
  * PSO activation mirrors what processGLState would have left in the
  * pipeline cache; raster state comes from the recorded ops. */
-static void mglBatchFlushRunBatchesWsFree(void *renderer,
-                                          GLMContext glm_ctx,
-                                          MGLBatchFlushPass *pass)
+/* Returns the number of batches whose op issue failed.  Issued batches
+ * are marked in done_map (MGL_MAX_BATCHES bits) so a degrade to the
+ * replay workspace can skip them instead of double-issuing. */
+static int mglBatchFlushRunBatchesWsFree(void *renderer,
+                                         GLMContext glm_ctx,
+                                         MGLBatchFlushPass *pass,
+                                         uint8_t *done_map)
 {
     MGLCommandBuffer *cb = &glm_ctx->draw_command_buffer;
     MGLBatchFlushLoopState st;
@@ -631,6 +647,7 @@ static void mglBatchFlushRunBatchesWsFree(void *renderer,
     memset(&enc, 0, sizeof(enc));
     enc.state = glm_ctx->active_state;
     uint32_t skipped = pass->skipped;
+    int fails = 0;
     for (uint32_t b = 0; b < cb->batch_count; b++) {
         MGLDrawBatch *batch = &cb->batches[b];
         if (batch->command_count == 0u) {
@@ -642,17 +659,22 @@ static void mglBatchFlushRunBatchesWsFree(void *renderer,
             const uint64_t hitn = ++s_wsfreeIssueDrop;
             if (hitn <= 8ull || (hitn % 512ull) == 0ull) {
                 fprintf(stderr,
-                        "MGL WARNING: ws-free flush dropped batch %u "
-                        "(op replay failed) hit=%llu\n",
+                        "MGL WARNING: ws-free flush deferred batch %u "
+                        "(op replay failed, legacy fallback) hit=%llu\n",
                         (unsigned)b, (unsigned long long)pass->hit);
             }
             MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);
+            fails++;
             continue;
+        }
+        if (done_map && b < MGL_MAX_BATCHES) {
+            done_map[b >> 3] |= (uint8_t)(1u << (b & 7u));
         }
     }
     pass->skipped = skipped;
     MGL_FRAME_STORE(g_mglLastDrawArraysSeconds, mglTraceNowSeconds());
-    if (mgl_batch_flush_should_trace_log(
+    if (fails == 0 &&
+        mgl_batch_flush_should_trace_log(
             pass->hit, cb->total_commands, kMGLDiagnosticStateLogs ? 1 : 0,
             skipped, 0)) {
         mglTraceLog(
@@ -669,6 +691,7 @@ static void mglBatchFlushRunBatchesWsFree(void *renderer,
             st.path_stats.direct_batches, st.path_stats.direct_commands,
             skipped);
     }
+    return fails;
 }
 
 /* Body of the former flushDrawBufferLocked: up to (not including) the @try --
@@ -803,10 +826,37 @@ static void mglBatchShadowPlan(void *renderer, GLMContext glm_ctx,
 void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pass)
 {
     MGLCommandBuffer *cb = &glm_ctx->draw_command_buffer;
+    uint8_t wsfree_done[MGL_MAX_BATCHES / 8u];
+    const uint8_t *done_map = NULL;
     if (pass->workspace_free) {
-        mglBatchFlushRunBatchesWsFree(renderer, glm_ctx, pass);
-        mglBatchShadowPlan(renderer, glm_ctx, cb, 0);
-        return;
+        memset(wsfree_done, 0, sizeof(wsfree_done));
+        const int wsfree_fails =
+            mglBatchFlushRunBatchesWsFree(renderer, glm_ctx, pass,
+                                          wsfree_done);
+        if (wsfree_fails == 0) {
+            mglBatchShadowPlan(renderer, glm_ctx, cb, 0);
+            return;
+        }
+        /* Degrade: start the replay workspace now and let the generic
+         * loop re-issue only the failed batches — done_map makes
+         * fCmds report 0 for the ones ws-free already issued.  The
+         * generic loop's fresh loop state has last_key_valid=0, so the
+         * first legacy batch takes a full dirty re-sync, which also
+         * covers encoder state the op stream never wrote.  If the
+         * workspace cannot start, the failed batches stay dropped
+         * (pre-fallback behaviour) and workspace_free keeps teardown
+         * on the bookkeeping-only path. */
+        if (mglStateReplayBegin(&pass->replay, glm_ctx)) {
+            pass->workspace_free = 0;
+            done_map = wsfree_done;
+        } else {
+            fprintf(stderr,
+                    "MGL WARNING: ws-free flush could not start replay "
+                    "workspace; %d batch(es) dropped hit=%llu\n",
+                    wsfree_fails, (unsigned long long)pass->hit);
+            mglBatchShadowPlan(renderer, glm_ctx, cb, 0);
+            return;
+        }
     }
     uint64_t hit = pass->hit;
     uint32_t skipped = pass->skipped;
@@ -815,7 +865,8 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
     MGLStateReplaySession *session = &pass->replay;
     MGLBatchFlushLoopState st; memset(&st, 0, sizeof(st));
     FCtx fc = {.r = renderer, .ctx = glm_ctx, .session = session,
-               .hit = hit, .skipped = &skipped, .st = &st};
+               .hit = hit, .skipped = &skipped, .st = &st,
+               .wsfree_done = done_map};
     memset(&fc.key, 0, sizeof(fc.key));
     memset(&fc.enc, 0, sizeof(fc.enc));
     assert(mglStateReplayWorkspace(session) == glm_ctx->active_state);
