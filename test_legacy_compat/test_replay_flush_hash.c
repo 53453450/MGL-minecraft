@@ -29,7 +29,8 @@
 #include "glm_context.h"
 #include "hash_table.h"
 #include "mgl_platform_shell_result.h"
-#include "mgl_state_replay.h"
+#include "mgl_batch_public.h"
+#include "mgl_renderer_core_state.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -69,42 +70,49 @@ static int missing_names(GLMState *state, GLuint base, GLuint count)
 
 static void test_apply_preserves_replay_growth(void)
 {
+    CHECK(sizeof(MGLBatchFlushPass) < 128u,
+          "MGLBatchFlushPass does not embed a 92KB GLMState workspace");
+
     GLMContextRec ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.active_state = &ctx.state;
     initHashTable(&ctx.state.vao_table, 4);
     insert_range(&ctx.state, 1u, 6u, 0x1000u);
 
-    MGLStateReplaySession session;
-    memset(&session, 0, sizeof(session));
-    CHECK(mglStateReplayBegin(&session, &ctx) == 1, "session begin succeeds");
-    CHECK(ctx.active_state == &session.workspace,
-          "session begin activates the workspace");
+    GLMState tmp;
+    memcpy(&tmp, &ctx.state, sizeof(tmp));
+    mglCoreActivateReplayState(NULL, &ctx, &tmp);
+    CHECK(ctx.active_state == &tmp,
+          "per-batch host scratch activates");
 
-    /* Trigger premise: the replay workspace table grows between batches.
-     * This is exactly what a lazy object creation on the upload path would
-     * do (STATE(buffer_table) in uniforms.c), and it is what rehashes and
-     * frees the pre-flush storage. */
-    insert_range(&session.workspace, 7u, 200u, 0x2000u);
-    CHECK(session.workspace.vao_table.count == 206u,
-          "workspace table records the replay-time inserts");
+    /* Trigger premise: the temporary host table grows (rehashing and freeing
+     * pre-flush storage), then a batch hot-field snapshot is overlaid.
+     * Hot-copy must skip the 11 embedded HashTables, and sync must publish
+     * the grown table back onto live &ctx.state. */
+    insert_range(&tmp, 7u, 200u, 0x2000u);
+    CHECK(tmp.vao_table.count == 206u,
+          "temp host table records inserts");
 
     GLMState snapshot;
     memset(&snapshot, 0, sizeof(snapshot));
     snapshot.viewport[0] = 17;
-    (void)mglStateReplayApplySnapshot(&session, &snapshot, 0);
+    mglCopyHotStateFields(&tmp, &snapshot);
 
-    /* One apply must not roll the table back to the pre-flush struct. */
-    CHECK(session.workspace.vao_table.count == 206u,
-          "apply keeps the replay-grown table count");
-    CHECK(missing_names(&session.workspace, 1u, 6u) == 0,
-          "apply keeps pre-flush object names");
-    CHECK(missing_names(&session.workspace, 7u, 200u) == 0,
-          "apply keeps names inserted during replay");
-    CHECK(session.workspace.viewport[0] == 17,
-          "apply still lands the hot state fields");
+    CHECK(tmp.vao_table.count == 206u,
+          "hot-field copy preserves grown table count");
+    CHECK(missing_names(&tmp, 1u, 6u) == 0,
+          "hot-field copy keeps pre-flush object names");
+    CHECK(missing_names(&tmp, 7u, 200u) == 0,
+          "hot-field copy keeps names inserted while temp is active");
+    CHECK(tmp.viewport[0] == 17,
+          "hot-field copy still lands hot state fields");
 
-    ctx.active_state = &ctx.state;
+    mglCoreSyncTempTablesAndRestoreLive(&ctx, &tmp);
+    CHECK(ctx.active_state == &ctx.state,
+          "sync restores live active_state");
+    CHECK(ctx.state.vao_table.count == 206u &&
+          missing_names(&ctx.state, 1u, 206u) == 0,
+          "sync publishes grown table back onto live state");
 }
 
 /* ---- B: real deferred flush ------------------------------------------ */

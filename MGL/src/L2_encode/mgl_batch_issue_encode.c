@@ -503,7 +503,7 @@ static void *mglOpsIssueExpansionDraw(void *v, const MGLBatchOp *op,
     memcpy(&tmp, glm_ctx->active_state, sizeof(GLMState));
     mglCopyHotStateFields(&tmp, (GLMState *)rc->batch->state_snapshot);
     GLMState *saved_state = glm_ctx->active_state;
-    glm_ctx->active_state = &tmp;
+    mglCoreActivateReplayState(NULL, glm_ctx, &tmp);
 
     /* mglIssueDraw* refreshes shader_base_vertex from its baseVertex
      * argument internally; only the draw id needs stamping here (the
@@ -587,7 +587,7 @@ static void *mglOpsIssueExpansionDraw(void *v, const MGLBatchOp *op,
     }
     (void)draw_base_vertex;
 
-    glm_ctx->active_state = saved_state;
+    mglCoreActivateReplayState(NULL, glm_ctx, saved_state);
     glm_ctx->shader_draw_id = 0;
     /* Expansion rotates the render encoder (compute passes, pipeline
      * switches); hand the walker's current owner back. */

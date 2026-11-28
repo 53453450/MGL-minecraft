@@ -247,19 +247,10 @@ typedef struct GLMContextRec_t {
     GLint shader_draw_id;
     /* Current GL baseVertex for DrawElements*BaseVertex (0 otherwise). */
     GLint shader_base_vertex;
-
-    /* Trailing replay workspace fallback (R3 / T11-1).  Flush prefers the
-     * MGLStateReplaySession workspace as the single workspace; this field
-     * remains for callers that activate replay without a flush pass
-     * (NULL workspace → copy here).
-     * Kept last so inserting it does not shift earlier GLMContextRec offsets. */
-    GLMState replay_state;
 } GLMContextRec;
 
-/* 1 when flush has redirected active_state away from the live ctx->state.
- * T11-1: the workspace is the MGLStateReplaySession workspace during a batch
- * flush; ctx->replay_state remains reachable only through the legacy
- * mglCoreActivateReplayState fallback. */
+/* 1 when a per-batch host helper has temporarily redirected active_state away
+ * from live ctx->state. */
 static inline int mglCtxActiveIsReplayWorkspace(GLMContext ctx)
 {
     return ctx && ctx->active_state && ctx->active_state != &ctx->state;

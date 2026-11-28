@@ -266,21 +266,22 @@ static void test_r3_draw_state(void)
                key.scissor[0] == 5 && key.scissor_enabled,
            "R3 state key captures viewport/scissor");
 
-    /* Simulate independent replay workspace storage without shallow-copying
+    /* Simulate independent temporary host state storage without shallow-copying
      * HashTables (those aliases would dangle after destroy). */
     GLint live_vp0 = ctx->state.viewport[0];
-    memset(&ctx->replay_state, 0, sizeof(ctx->replay_state));
-    ctx->replay_state.viewport[0] = 99;
-    ctx->replay_state.viewport[1] = ctx->state.viewport[1];
+    GLMState scratch;
+    memset(&scratch, 0, sizeof(scratch));
+    scratch.viewport[0] = 99;
+    scratch.viewport[1] = ctx->state.viewport[1];
     expect(ctx->state.viewport[0] == live_vp0,
-           "R3 replay_state storage is distinct from live viewport");
+           "R3 scratch state storage is distinct from live viewport");
     expect(ctx->active_state == &ctx->state,
            "R3 active_state defaults to live outside flush");
-    /* Redirect pattern used by flushDrawBufferLocked. */
-    ctx->active_state = &ctx->replay_state;
+    /* Redirect pattern used by per-batch host fallback. */
+    ctx->active_state = &scratch;
     expect(ctx->active_state->viewport[0] == 99 &&
                ctx->state.viewport[0] == live_vp0,
-           "R3 redirect reads replay without mutating live");
+           "R3 redirect reads scratch without mutating live");
     ctx->active_state = &ctx->state;
 
     destroyGLMContext(ctx);

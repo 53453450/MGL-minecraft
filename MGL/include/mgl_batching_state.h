@@ -31,8 +31,6 @@ extern "C" {
 typedef struct MGLBatchingState_t {
     MGLBatchArena batchArena;
     uint8_t arenaSnapshotEnabled;
-    uint8_t skipSameKeyRestoreEnabled;
-    uint8_t dirtyKeyDeltaEnabled;
     /* Replay of a BindNoFlush batch that captured per-draw BindVertexBuffer
      * overrides.  Descriptor bakes only relativeoffset; setVertexBuffer uses
      * the absolute VERTEX_BINDING_OFFSET so overrides are not double-counted. */

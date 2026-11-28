@@ -2302,10 +2302,6 @@ static void mglShellCreateAndBind(MGLObjectId self, SEL cmd, GLMContext glm_ctx,
             fprintf(stderr, "MGL WARNING: Snapshot arena malloc failed; falling back to per-batch malloc\n");
         }
     }
-    ivars->_batching.skipSameKeyRestoreEnabled =
-        mglEnvFlagEnabledDefaultOn("MGL_SKIP_SAME_KEY_RESTORE") ? 1 : 0;
-    ivars->_batching.dirtyKeyDeltaEnabled =
-        mglEnvFlagEnabledDefaultOn("MGL_DIRTY_KEY_DELTA") ? 1 : 0;
     /* Initialize last-bound render encoder dedup state to a clean slate.
      * The C++ binding state's valid bit starts false so the first bind on the first encoder is
      * never incorrectly skipped. */
@@ -2315,12 +2311,10 @@ static void mglShellCreateAndBind(MGLObjectId self, SEL cmd, GLMContext glm_ctx,
         const MGLPipelineCacheState *cacheState = mglRendererCacheState(ivars);
         fprintf(stderr,
                 "MGL INFO: perf gates pso_dedup=%d ds_cache=%d arena=%d "
-                "same_key_restore=%d dirty_key_delta=%d (set VAR=0 to disable)\n",
+                "(set VAR=0 to disable)\n",
                 (cacheState && cacheState->psoDedupEnabled) ? 1 : 0,
                 (cacheState && cacheState->dsCacheEnabled) ? 1 : 0,
-                ivars->_batching.arenaSnapshotEnabled ? 1 : 0,
-                ivars->_batching.skipSameKeyRestoreEnabled ? 1 : 0,
-                ivars->_batching.dirtyKeyDeltaEnabled ? 1 : 0);
+                ivars->_batching.arenaSnapshotEnabled ? 1 : 0);
     }
 
     if (glm_ctx->renderer_backend) {

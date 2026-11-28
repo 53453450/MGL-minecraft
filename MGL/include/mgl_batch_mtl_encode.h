@@ -186,16 +186,6 @@ int mgl_batch_mtl_encode_resource_binds(void *binding_state_owner,
                                         const MGLBatchResourceBindReq *reqs,
                                         uint32_t count);
 
-/* Dirty-key delta from MGLStateKey* (renderer). */
-uint32_t mgl_batch_mtl_restore_plan_delta_dirty(int can_delta,
-                                                const void *prev_key,
-                                                const void *cur_key,
-                                                uint32_t full_bits,
-                                                MGLBatchDirtyDeltaFlags *flags_out);
-
-void mgl_batch_mtl_restore_note_delta_perf(const MGLBatchDirtyDeltaFlags *flags);
-void mgl_batch_mtl_restore_note_skip_fail_perf(int skip_dec);
-
 /* Resolved sampler snapshot entries → resource binds (loop in C++). */
 typedef struct MGLBatchResolvedSamplerBind {
     void *sampler;

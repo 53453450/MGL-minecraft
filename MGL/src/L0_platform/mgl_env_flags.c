@@ -129,10 +129,6 @@ static const MGLEnvFlagDesc s_flags[MGL_ENV_FLAG_COUNT] = {
         "MGL_PTVS_NO_SPECIALS",
         "PT-VS diagnostic: omit layer/viewport special outputs",
         0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_EXPERIMENTAL, 0},
-    [MGL_ENV_SKIP_SAME_KEY_ORACLE] = {
-        "MGL_SKIP_SAME_KEY_ORACLE",
-        "count same-key batches a skip would have restored (no skip)",
-        0, MGL_ENV_PARSE_TRUTHY, MGL_ENV_KIND_DIAGNOSTIC, 0},
     [MGL_ENV_STAGE_COPY_BACK_CPU] = {
         "MGL_STAGE_COPY_BACK_CPU",
         "force the CPU stage copy-back path",
@@ -188,10 +184,6 @@ static const MGLEnvFlagDesc s_flags[MGL_ENV_FLAG_COUNT] = {
     [MGL_ENV_DISABLE_OPS_REPLAY] = {
         "MGL_DISABLE_OPS_REPLAY",
         "disable batch op-stream record and replay",
-        0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_EXPERIMENTAL, 0},
-    [MGL_ENV_DISABLE_TIER1] = {
-        "MGL_DISABLE_TIER1",
-        "disable the ws-free pass-rotation tier in hybrid flushes",
         0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_EXPERIMENTAL, 0},
     [MGL_ENV_DISABLE_WSFREE] = {
         "MGL_DISABLE_WSFREE",

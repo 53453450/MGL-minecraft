@@ -60,12 +60,8 @@ typedef struct MGLRendererCoreState_t {
     _Atomic bool drawableSizeDirty;
 } MGLRendererCoreState;
 
-/* Point ctx->active_state at a flush-owned replay workspace.
- * `workspace` must already hold a valid copy of the pre-flush live state
- * (typically the MGLStateReplaySession workspace).  Passing NULL falls back
- * to ctx->replay_state and copies live into it — a legacy path for callers
- * with no replay session; the batch flush now goes through
- * mglStateReplayBegin and never reaches this fallback. */
+/* Point ctx->active_state at a caller-owned temporary GLMState (e.g. per-batch
+ * host fallback or PSO-build merged view).  NULL workspace is a no-op. */
 void mglCoreActivateReplayState(MGLRendererCoreState *core, GLMContext ctx,
                                 GLMState *workspace);
 

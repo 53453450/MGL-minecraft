@@ -2,23 +2,10 @@
 
 #include "mgl_renderer_core_state.h"
 #include "mgl_encode_context.h"
-#include "mgl_state_replay.h"
 #include "hash_table.h"
 
 #include <stdio.h>
 #include <string.h>
-
-/* mgl_renderer_core_state.c also implements MGLStateReplaySession, whose
- * snapshot/teardown paths call the renderer program/pipeline restore.  This
- * test only exercises the active-state helpers, so provide a link stub for
- * that renderer entry (it is never called here). */
-void mglRestoreProgramPipelinePair(GLMContext ctx, GLuint programName,
-                                   GLuint pipelineName)
-{
-    (void)ctx;
-    (void)programName;
-    (void)pipelineName;
-}
 
 static int failures;
 
@@ -33,21 +20,25 @@ static int failures;
 int main(void)
 {
     GLMContextRec ctx;
-    GLMState workspace;
+    GLMState scratch;
     memset(&ctx, 0, sizeof(ctx));
-    memset(&workspace, 0, sizeof(workspace));
+    memset(&scratch, 0, sizeof(scratch));
     ctx.active_state = &ctx.state;
 
     mglCoreActivateReplayState(NULL, NULL, NULL);
+    mglCoreActivateReplayState(NULL, &ctx, NULL);
     mglCoreRestoreLiveActiveState(NULL, NULL);
-    CHECK(ctx.active_state == &ctx.state, "NULL calls preserve live state");
+    mglCoreSyncTempTablesAndRestoreLive(NULL, NULL);
+    CHECK(ctx.active_state == &ctx.state,
+          "NULL calls preserve live active_state");
 
-    workspace.dirty_bits = 0x12345678u;
-    mglCoreActivateReplayState(NULL, &ctx, &workspace);
-    CHECK(ctx.active_state == &workspace, "caller workspace becomes active");
-    CHECK(mglCtxActiveIsReplayWorkspace(&ctx), "workspace is marked replay");
-    CHECK(workspace.dirty_bits == 0x12345678u,
-          "caller workspace is not overwritten by a second copy");
+    scratch.dirty_bits = 0x12345678u;
+    mglCoreActivateReplayState(NULL, &ctx, &scratch);
+    CHECK(ctx.active_state == &scratch, "caller scratch state becomes active");
+    CHECK(mglCtxActiveIsReplayWorkspace(&ctx),
+          "scratch state is marked non-live");
+    CHECK(scratch.dirty_bits == 0x12345678u,
+          "caller scratch state is not overwritten on activate");
     {
         MGLEncodeContext enc;
         memset(&enc, 0, sizeof(enc));
@@ -56,85 +47,53 @@ int main(void)
     }
 
     mglCoreRestoreLiveActiveState(NULL, &ctx);
-    CHECK(ctx.active_state == &ctx.state, "teardown restores live state");
+    CHECK(ctx.active_state == &ctx.state, "restore returns to live state");
     CHECK(!mglCtxActiveIsReplayWorkspace(&ctx), "live state is not replay");
     mglCoreAssertDualProxy(NULL, &ctx);
 
-    ctx.state.dirty_bits = 0xabcdef01u;
-    mglCoreActivateReplayState(NULL, &ctx, NULL);
-    CHECK(ctx.active_state == &ctx.replay_state,
-          "fallback selects the context replay state");
-    CHECK(ctx.replay_state.dirty_bits == ctx.state.dirty_bits,
-          "fallback snapshots the live state exactly once");
-    mglCoreRestoreLiveActiveState(NULL, &ctx);
-    CHECK(ctx.active_state == &ctx.state, "fallback teardown restores live state");
-
-    /* MGLStateReplaySession owns the same workspace lifecycle the flush pass
-     * used to drive inline: begin switches active_state to the workspace,
-     * apply refreshes hot fields, and the two teardown phases restore live. */
+    /* Per-batch host fallback sync: hash tables grown while active on a
+     * temporary GLMState must be copied back to live, and dirty-hash latches
+     * must OR-merge so live invalidations are never cleared. */
     {
-        MGLStateReplaySession session;
-        GLMState snap;
-        memset(&session, 0, sizeof(session));
-        memset(&snap, 0, sizeof(snap));
-        ctx.active_state = &ctx.state;
+        GLMState tmp;
+        memcpy(&tmp, &ctx.state, sizeof(tmp));
+        ctx.state.texture_dirty = 1u;
+        ctx.state.vertex_layout_dirty = 0u;
+        ctx.state.render_state_dirty = 1u;
+        ctx.state.uniform_buffer_dirty = 0u;
 
-        CHECK(mglStateReplayBegin(&session, &ctx), "session begin succeeds");
-        CHECK(ctx.active_state == &session.workspace,
-              "session begin activates the workspace");
-        CHECK(mglStateReplayReplayError(&session) == GL_NO_ERROR,
-              "session replay error starts clean");
-        CHECK(mglStateReplayWorkspace(&session) == ctx.active_state,
-              "session workspace accessor is the active state");
+        tmp.vao_table.size = 0x40;
+        tmp.vao_table.count = 0x12;
+        tmp.buffer_table.count = 0x34;
+        tmp.texture_dirty = 0u;        /* live=1 must survive */
+        tmp.vertex_layout_dirty = 1u;  /* tmp=1 must propagate */
+        tmp.render_state_dirty = 0u;   /* live=1 must survive */
+        tmp.uniform_buffer_dirty = 1u; /* tmp=1 must propagate */
 
-        /* The workspace tables come from the Begin copy and must not be
-         * re-based on the live struct: a replay-time insert can rehash (and
-         * free) them, and re-basing would drop those names. */
-        const size_t table_size_at_begin = session.workspace.vao_table.size;
-        const size_t table_count_at_begin = session.workspace.vao_table.count;
-        ctx.state.vao_table.size = 0x111;
-        ctx.state.vao_table.count = 0x222;
+        mglCoreActivateReplayState(NULL, &ctx, &tmp);
+        CHECK(ctx.active_state == &tmp, "temp host state activates");
 
-        mglStateReplayMarkDirty(&session, DIRTY_BUFFER);
-        CHECK((session.workspace.dirty_bits & DIRTY_BUFFER) != 0u,
-              "session mark dirty sets workspace bits");
-        mglStateReplayClearDirty(&session);
-        CHECK(session.workspace.dirty_bits == 0u,
-              "session clear dirty drops workspace bits");
-
-        snap.dirty_bits = DIRTY_VAO;
-        snap.viewport[0] = 17;
-        CHECK(mglStateReplayApplySnapshot(&session, &snap, 0) > 0,
-              "session apply snapshot copies hot fields");
-        CHECK(session.workspace.viewport[0] == 17,
-              "session apply snapshot lands in the workspace");
-        CHECK(session.workspace.vao_table.size == table_size_at_begin &&
-              session.workspace.vao_table.count == table_count_at_begin,
-              "session apply snapshot leaves the workspace tables alone");
-
-        /* EnsureActive re-points active_state at the workspace if it moved. */
-        ctx.active_state = &ctx.state;
-        mglStateReplayEnsureActive(&session);
-        CHECK(ctx.active_state == &session.workspace,
-              "session ensure active restores the workspace");
-
-        /* The flush check path reports a nonzero error through the session;
-         * FinishTeardown propagates it. */
-        mglStateReplayNoteError(&session, GL_NO_ERROR);
-        CHECK(mglStateReplayReplayError(&session) == GL_NO_ERROR,
-              "session note error ignores a clean error");
-        mglStateReplayNoteError(&session, GL_INVALID_OPERATION);
-        CHECK(mglStateReplayReplayError(&session) == GL_INVALID_OPERATION,
-              "session note error records a nonzero error");
-
-        mglStateReplayPrepareTeardown(&session);
+        mglCoreSyncTempTablesAndRestoreLive(&ctx, &tmp);
         CHECK(ctx.active_state == &ctx.state,
-              "session prepare teardown restores live active_state");
-        mglStateReplayFinishTeardown(&session);
+              "sync restores live active_state");
+        CHECK(ctx.state.vao_table.size == 0x40 &&
+              ctx.state.vao_table.count == 0x12 &&
+              ctx.state.buffer_table.count == 0x34,
+              "sync propagates hash table growth to live");
+        CHECK(ctx.state.texture_dirty == 1u &&
+              ctx.state.vertex_layout_dirty == 1u &&
+              ctx.state.render_state_dirty == 1u &&
+              ctx.state.uniform_buffer_dirty == 1u,
+              "sync OR-merges dirty-hash latches without clearing live bits");
+
+        /* Exception-unwind path (tmp == NULL falls back to active_state). */
+        tmp.sampler_table.count = 0x56;
+        mglCoreActivateReplayState(NULL, &ctx, &tmp);
+        mglCoreSyncTempTablesAndRestoreLive(&ctx, NULL);
         CHECK(ctx.active_state == &ctx.state,
-              "session finish teardown keeps live active_state");
-        CHECK(ctx.state.error == GL_INVALID_OPERATION,
-              "session finish teardown propagates replay error to live state");
+              "NULL-tmp unwind sync restores live active_state");
+        CHECK(ctx.state.sampler_table.count == 0x56,
+              "NULL-tmp unwind sync still syncs active_state tables");
     }
 
     if (failures) {

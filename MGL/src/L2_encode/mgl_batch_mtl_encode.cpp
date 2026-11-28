@@ -184,35 +184,6 @@ extern "C" void mgl_batch_mtl_issue_stream_mdi_draws(
     }
 }
 
-extern "C" void mgl_batch_state_key_view_from_key(const void *state_key,
-                                                  MGLBatchStateKeyView *out)
-{
-    const MGLStateKey *key = (const MGLStateKey *)state_key;
-    if (!out) {
-        return;
-    }
-    memset(out, 0, sizeof(*out));
-    if (!key) {
-        return;
-    }
-    out->program_name = key->program_name;
-    out->program_pipeline_name = key->program_pipeline_name;
-    out->vertex_program_name = key->vertex_program_name;
-    out->fragment_program_name = key->fragment_program_name;
-    out->vao_name = key->vao_name;
-    out->vertex_layout_hash = key->vertex_layout_hash;
-    out->texture_hash = key->texture_hash;
-    out->render_state_hash = key->render_state_hash;
-    out->uniform_buffer_hash = key->uniform_buffer_hash;
-    out->caps_flags = key->caps_flags;
-    out->scissor_enabled = key->scissor_enabled;
-    out->primitive_type = key->primitive_type;
-    memcpy(out->viewport, key->viewport, sizeof(out->viewport));
-    memcpy(out->scissor, key->scissor, sizeof(out->scissor));
-}
-
-
-
 extern "C" int mgl_batch_mtl_encode_buffer_binds(void *binding_state_owner,
                                                  void *render_encoder_owner,
                                                  const MGLBatchBufferBindReq *reqs,
@@ -304,66 +275,6 @@ extern "C" int mgl_batch_mtl_encode_resource_binds(
     return mglRenderEncodeResourceBindingSnapshotForRenderEncoderOwner(
                reinterpret_cast<MGLBindingState*>(binding_state_owner), reinterpret_cast<MGLRenderEncoderOwner*>(render_encoder_owner), &snapshot, NULL,
                0) == 0;
-}
-
-extern "C" uint32_t mgl_batch_mtl_restore_plan_delta_dirty(
-    int can_delta, const void *prev_key, const void *cur_key,
-    uint32_t full_bits, MGLBatchDirtyDeltaFlags *flags_out)
-{
-    MGLBatchDirtyDomainMasks masks;
-    mgl_batch_restore_default_domain_masks(&masks);
-    MGLBatchStateKeyView prevView;
-    MGLBatchStateKeyView curView;
-    mgl_batch_state_key_view_from_key(prev_key, &prevView);
-    mgl_batch_state_key_view_from_key(cur_key, &curView);
-    return mgl_batch_compute_key_delta_dirty_bits(
-        can_delta, can_delta ? &prevView : NULL, &curView, full_bits, &masks,
-        flags_out);
-}
-
-extern "C" void mgl_batch_mtl_restore_note_delta_perf(
-    const MGLBatchDirtyDeltaFlags *flags)
-{
-    if (!flags) {
-        return;
-    }
-    if (flags->domain_program) {
-        MGL_PERF_INC(g_mglDeltaDomainProgramSinceSwap);
-    }
-    if (flags->domain_vao) {
-        MGL_PERF_INC(g_mglDeltaDomainVAOSinceSwap);
-    }
-    if (flags->domain_texture) {
-        MGL_PERF_INC(g_mglDeltaDomainTextureSinceSwap);
-    }
-    if (flags->domain_render_state_ubo_only) {
-        MGL_PERF_INC(g_mglDeltaDomainRenderStateUboOnlySinceSwap);
-    } else if (flags->domain_render_state) {
-        MGL_PERF_INC(g_mglDeltaDomainRenderStateSinceSwap);
-    }
-    if (flags->narrowed) {
-        MGL_PERF_INC(g_mglDirtyKeyDeltaNarrowSinceSwap);
-    }
-}
-
-extern "C" void mgl_batch_mtl_restore_note_skip_fail_perf(int skip_dec)
-{
-    switch (skip_dec) {
-    case MGL_BATCH_SAME_KEY_FAIL_NO_ENCODER:
-        MGL_PERF_INC(g_mglSkipFailNoEncoderSinceSwap);
-        break;
-    case MGL_BATCH_SAME_KEY_FAIL_BIND:
-        MGL_PERF_INC(g_mglSkipFailBindInvalidSinceSwap);
-        break;
-    case MGL_BATCH_SAME_KEY_FAIL_KEY:
-        MGL_PERF_INC(g_mglSkipFailKeyDifferSinceSwap);
-        break;
-    case MGL_BATCH_SAME_KEY_FAIL_PASS:
-        MGL_PERF_INC(g_mglSkipFailPassMismatchSinceSwap);
-        break;
-    default:
-        break;
-    }
 }
 
 static void mgl_batch_mtl_trace_mdi(const MGLBatchMdiIssueOps *ops, uint32_t i,

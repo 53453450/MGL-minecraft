@@ -58,7 +58,6 @@ static const char *const k_expected_names[] = {
     "MGL_NO_STAGING_POOL",
     "MGL_OPT_DIRTY_HASH",
     "MGL_PTVS_NO_SPECIALS",
-    "MGL_SKIP_SAME_KEY_ORACLE",
     "MGL_STAGE_COPY_BACK_CPU",
     "MGL_SYNC_AFTER_GS",
     "MGL_SYNC_STRICT",
@@ -71,6 +70,13 @@ static const char *const k_expected_names[] = {
     "MGL_CULL_DBG",
     "MGL_SHADOW_PLAN",
     "MGL_PERF_FILE",
+    "MGL_DISABLE_ATTRIB_OPS",
+    "MGL_DISABLE_OPS_REPLAY",
+    "MGL_DISABLE_WSFREE",
+    "MGL_DISABLE_WS_PSO_BUILD",
+    "MGL_DISABLE_WS_SLOTS",
+    "MGL_DISABLE_XFORM",
+    "MGL_EAGER_COMMIT",
 };
 
 static void test_table(void)
