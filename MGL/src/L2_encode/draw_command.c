@@ -1560,69 +1560,72 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
 
     MGLStateKey key;
     mglComputeStateKey(ctx, cmd->mode, cmd_uses_elements, &key);
+    const uint64_t cur_nodatamove_hash =
+        ctx->active_state->cached_vertex_layout_nodatamove_hash;
 
     MGLStreamMergeCandidate streamCandidate;
     bool can_stream_merge = false;
+    /* Cheap structural gate + early demotion check before paying for
+     * mglPrepareStreamMergeCandidate (attrib walk + element index scan).
+     * When the previous batch already differs only in UBO/VAO/EBO data
+     * movement or sampler snapshot, demoting up front avoids preparing a
+     * stream candidate that would immediately be discarded (~75% of MC draws). */
+    bool stream_merge_demoted = false;
     if (mglStreamMergeCannotMergeCached(ctx)) {
         MGL_PERF_INC(g_mglStreamMergePrepareNegHitsSinceSwap);
-    } else {
-        MGL_PERF_INC(g_mglStreamMergePrepareCallsSinceSwap);
-        can_stream_merge =
-            mglPrepareStreamMergeCandidate(ctx, cmd, cmd_uses_elements, &streamCandidate);
-        /* GS draws must keep their per-command element buffer semantics:
-         * the merge rewrites them through a transient index buffer the
-         * GS expansion host path cannot resolve (it reads the bound
-         * element buffer). */
-        if (can_stream_merge && mglBatchProgramHasGeometryStage(ctx)) {
-            can_stream_merge = false;
+    } else if (!mglEnvFlagIsEnabled(MGL_ENV_DISABLE_STREAM_MERGE) &&
+               cmd->mode == GL_TRIANGLES && cmd->count > 0 &&
+               cmd->instanceCount == 1 && cmd->baseInstance == 0 &&
+               ctx->active_state->var.polygon_mode == GL_FILL &&
+               !mglBatchProgramHasGeometryStage(ctx)) {
+        if (cb->batch_count > 0) {
+            MGLDrawBatch *last = &cb->batches[cb->batch_count - 1];
+            bool last_keys_match = mglStateKeysEqual(&last->key, &key);
+            if (last_keys_match &&
+                (last->sampler_snapshots_mixed ||
+                 last->sampler_snapshot_id != stored_cmd.sampler_snapshot_id)) {
+                /* Once sampler state changes, keep subsequent draws in one
+                 * mixed direct batch instead of consuming a stream batch per
+                 * snapshot. */
+                stream_merge_demoted = true;
+            } else if (!last_keys_match) {
+                const VertexArray *last_real_vao =
+                    (const VertexArray *)(last->stream_merged
+                                              ? last->source_vao
+                                              : last->vao_snapshot);
+                const CurrentVertexAttrib *last_attribs =
+                    last->state_snapshot
+                        ? (const CurrentVertexAttrib *)
+                              &((const GLMState *)last->state_snapshot)
+                                   ->current_vertex_attrib[0]
+                        : ctx->active_state->current_vertex_attrib;
+                bool tolerant_equal =
+                    mglStateKeysEqualIgnoringUniformRanges(&last->key, &key) ||
+                    mglStateKeysEqualIgnoringUniformAndElementRanges(
+                        &last->key, &key, last_real_vao,
+                        ctx->active_state->vao, last_attribs,
+                        ctx->active_state->current_vertex_attrib,
+                        cmd_uses_elements,
+                        last->vertex_layout_nodatamove_hash,
+                        cur_nodatamove_hash);
+                if (tolerant_equal) {
+                    /* Keys differ only in uniform-range identity or per-section
+                     * data movement (per-draw UBO offsets / EBOs / vertex slices
+                     * — MC 1.21.11 dynamic transforms and terrain sections).
+                     * Demote to a direct draw so the dynamic-capture merge path
+                     * can absorb it instead. */
+                    stream_merge_demoted = true;
+                    MGL_PERF_INC(g_mglStreamDemotedToDirectSinceSwap);
+                }
+            }
         }
-        if (can_stream_merge) {
-            MGL_PERF_INC(g_mglStreamMergePrepareOkSinceSwap);
-        }
-    }
-    if (can_stream_merge && cb->batch_count > 0) {
-        MGLDrawBatch *last = &cb->batches[cb->batch_count - 1];
-        bool last_keys_match = mglStateKeysEqual(&last->key, &key);
-        if (last_keys_match &&
-            (last->sampler_snapshots_mixed ||
-             last->sampler_snapshot_id != stored_cmd.sampler_snapshot_id)) {
-            /* Once sampler state changes, keep subsequent draws in one mixed
-             * direct batch instead of consuming a stream batch per snapshot. */
-            can_stream_merge = false;
-        } else if (!last_keys_match) {
-            const VertexArray *last_real_vao =
-                (const VertexArray *)(last->stream_merged
-                                          ? last->source_vao
-                                          : last->vao_snapshot);
-            /* When last skipped state_snapshot (verified ws-free stream batch),
-             * it has no disabled/generic vertex attribs, so compare both VAOs
-             * against the same current_vertex_attrib array rather than hashing
-             * NULL vs non-NULL (which falsely rejected tolerant merges). */
-            const CurrentVertexAttrib *last_attribs =
-                last->state_snapshot
-                    ? (const CurrentVertexAttrib *)
-                          &((const GLMState *)last->state_snapshot)
-                               ->current_vertex_attrib[0]
-                    : ctx->active_state->current_vertex_attrib;
-            bool tolerant_equal =
-                mglStateKeysEqualIgnoringUniformRanges(&last->key, &key) ||
-                mglStateKeysEqualIgnoringUniformAndElementRanges(
-                    &last->key, &key, last_real_vao,
-                    ctx->active_state->vao, last_attribs,
-                    ctx->active_state->current_vertex_attrib,
-                    cmd_uses_elements);
-            if (tolerant_equal) {
-                /* Keys differ only in uniform-range identity or per-section
-                 * data movement (per-draw UBO offsets / EBOs / vertex slices
-                 * — MC 1.21.11 dynamic transforms and terrain sections).  A
-                 * stream batch cannot express per-sub-draw overrides, so as
-                 * a stream candidate this draw would open a single-draw
-                 * stream batch and also block the tolerant merge branches
-                 * below (they require !can_stream_merge).  Demote to a
-                 * direct draw so the dynamic-capture merge path can absorb
-                 * it instead. */
-                can_stream_merge = false;
-                MGL_PERF_INC(g_mglStreamDemotedToDirectSinceSwap);
+        if (!stream_merge_demoted) {
+            MGL_PERF_INC(g_mglStreamMergePrepareCallsSinceSwap);
+            can_stream_merge =
+                mglPrepareStreamMergeCandidate(ctx, cmd, cmd_uses_elements,
+                                               &streamCandidate);
+            if (can_stream_merge) {
+                MGL_PERF_INC(g_mglStreamMergePrepareOkSinceSwap);
             }
         }
     }
@@ -1730,6 +1733,7 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
         memset(batch, 0, sizeof(*batch));
         batch->sampler_snapshot_id = MGL_INVALID_SAMPLER_SNAPSHOT_ID;
         batch->key = key;
+        batch->vertex_layout_nodatamove_hash = cur_nodatamove_hash;
         batch->uses_elements = cmd_uses_elements;
         /* The frontend command is zero-initialized and does not own the
          * command-buffer-local snapshot ID.  Check the normalized copy so a
@@ -1748,6 +1752,7 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
                 memset(batch, 0, sizeof(*batch));
                 batch->sampler_snapshot_id = MGL_INVALID_SAMPLER_SNAPSHOT_ID;
                 batch->key = key;
+                batch->vertex_layout_nodatamove_hash = cur_nodatamove_hash;
                 batch->mdi_compatible = false;
                 batch->uses_elements = cmd_uses_elements;
                 can_stream_merge = false;
@@ -1802,6 +1807,7 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
                 memset(batch, 0, sizeof(*batch));
                 batch->sampler_snapshot_id = MGL_INVALID_SAMPLER_SNAPSHOT_ID;
                 batch->key = key;
+                batch->vertex_layout_nodatamove_hash = cur_nodatamove_hash;
                 batch->mdi_compatible = false;
                 batch->uses_elements = cmd_uses_elements;
                 if (!mglInitializeOrShareBatchStateSnapshot(ctx, cb, batch,

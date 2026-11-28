@@ -251,6 +251,7 @@ _Static_assert(sizeof(MGLStateKey) == 96,
 
 typedef struct {
     MGLStateKey     key;
+    uint64_t        vertex_layout_nodatamove_hash;
     uint32_t        command_count;
     uint32_t        command_capacity;
     MGLDrawCommand *commands;

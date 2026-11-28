@@ -170,7 +170,8 @@ static int mglBatchFlushWsFreeBatchEligibleEx(void *renderer,
                                               MGLDrawBatch *batch,
                                               const char **why,
                                               int check_pass_match,
-                                              int allow_pso_build)
+                                              int allow_pso_build,
+                                              MGLBatchBindResolveCtx *rc_out)
 {
 #define WSFREE_NO(c) do { if (why) *why = (c); return 0; } while (0)
     {
@@ -212,8 +213,9 @@ static int mglBatchFlushWsFreeBatchEligibleEx(void *renderer,
          * build — the merged view needs the recorded hot fields. */
         WSFREE_NO("pso");
     }
-    MGLBatchBindResolveCtx rc;
-    if (!mglBatchOpsPreflightBinds(renderer, glm_ctx, batch, &rc)) {
+    MGLBatchBindResolveCtx local_rc;
+    MGLBatchBindResolveCtx *rc = rc_out ? rc_out : &local_rc;
+    if (!mglBatchOpsPreflightBinds(renderer, glm_ctx, batch, rc)) {
         WSFREE_NO("binds");
     }
     /* A scissor-disabled batch needs a full-extent scissor reset at
@@ -301,7 +303,8 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
                                          MGLDrawBatch *batch,
                                          uint32_t *skipped_io,
                                          MGLBatchFlushLoopState *loop_st,
-                                         MGLEncodeContext *enc)
+                                         MGLEncodeContext *enc,
+                                         MGLBatchBindResolveCtx *preflight_rc)
 {
     const uint32_t cmd_count = batch->command_count;
     MGLRendererStateView bareas;
@@ -461,7 +464,8 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
     mglRendererSetTraceReplayIdentity(renderer, hit, batch_index);
     mglBatchTraceReplayBatch(renderer, batch, glm_ctx, hit, batch_index,
                              "ISSUE_DIRECT");
-    if (!mglBatchIssueDirectBatchOps(renderer, batch, glm_ctx, enc)) {
+    if (!mglBatchIssueDirectBatchOpsWithResolveCtx(renderer, batch, glm_ctx,
+                                                   enc, preflight_rc)) {
         return 0;
     }
     /* Mark this state key as ws-free verified so steady-state stream-merged
@@ -768,11 +772,12 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
         if (allow_wsfree) {
             mglBatchFlushSetIcbPipelineHint(renderer, 0);
             const char *why = NULL;
+            MGLBatchBindResolveCtx preflight_rc;
             if (mglBatchFlushWsFreeBatchEligibleEx(renderer, glm_ctx, batch,
-                                                   &why, 0, 1)) {
+                                                   &why, 0, 1, &preflight_rc)) {
                 if (mglBatchFlushWsFreeIssueBatch(renderer, glm_ctx, pass->hit,
                                                   b, batch, &skipped, &st,
-                                                  &enc)) {
+                                                  &enc, &preflight_rc)) {
                     continue;
                 }
                 MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);

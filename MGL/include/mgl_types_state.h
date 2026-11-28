@@ -178,6 +178,7 @@ typedef struct {
      * dirty flags indicate which hashes need recomputation. */
     uint64_t cached_texture_hash;
     uint64_t cached_vertex_layout_hash;
+    uint64_t cached_vertex_layout_nodatamove_hash;
     uint64_t cached_render_state_hash;
     uint64_t cached_uniform_buffer_hash;
     uint8_t  texture_dirty;

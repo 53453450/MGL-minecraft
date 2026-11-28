@@ -695,6 +695,7 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
     STATE(uniform_buffer_dirty) = 1;
     STATE(cached_texture_hash) = 0;
     STATE(cached_vertex_layout_hash) = 0;
+    STATE(cached_vertex_layout_nodatamove_hash) = 0;
     STATE(cached_render_state_hash) = 0;
     STATE(cached_uniform_buffer_hash) = 0;
 

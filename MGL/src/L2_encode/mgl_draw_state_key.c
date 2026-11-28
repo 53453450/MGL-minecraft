@@ -261,56 +261,80 @@ static void mglHashElementArrayState(uint64_t *hash, const VertexArray *vao)
     *hash ^= mglRotateLeft64((uint64_t)(uintptr_t)vao->element_array.ptr, 17);
 }
 
-static uint64_t mglComputeVertexArrayStateHashVAO(const VertexArray *vao,
-                                                  const CurrentVertexAttrib *current_attribs,
-                                                  bool uses_elements,
-                                                  bool include_element)
+static void mglComputeVertexArrayStateHashesVAO(const VertexArray *vao,
+                                                const CurrentVertexAttrib *current_attribs,
+                                                bool uses_elements,
+                                                uint64_t *out_full,
+                                                uint64_t *out_nodatamove)
 {
-    if (!vao) return 0u;
+    if (!vao) {
+        if (out_full) *out_full = 0u;
+        if (out_nodatamove) *out_nodatamove = 0u;
+        return;
+    }
 
-    uint64_t hash = 0x56414f5354415445ULL;
-    hash ^= mglRotateLeft64((uint64_t)vao->name, 3);
-    hash ^= mglRotateLeft64((uint64_t)vao->enabled_attribs, 7);
+    uint64_t base = 0x56414f5354415445ULL;
+    base ^= mglRotateLeft64((uint64_t)vao->name, 3);
+    base ^= mglRotateLeft64((uint64_t)vao->enabled_attribs, 7);
+
+    uint64_t full = base;
+    uint64_t nodata = base;
 
     GLuint maxAttribs = MAX_ATTRIBS;
     for (GLuint i = 0; i < maxAttribs; i++) {
         const VertexAttrib *attrib = &vao->attrib[i];
         uint64_t salt = 0x100u + (uint64_t)i * 17u;
-        if (include_element)
-            mglHashBufferPointerName(&hash, attrib->buffer, salt);
-        hash ^= mglRotateLeft64((uint64_t)attrib->size, (salt + 1u) & 63);
-        hash ^= mglRotateLeft64((uint64_t)attrib->type, (salt + 2u) & 63);
-        hash ^= mglRotateLeft64((uint64_t)attrib->normalized, (salt + 3u) & 63);
-        hash ^= mglRotateLeft64((uint64_t)attrib->integer, (salt + 4u) & 63);
-        hash ^= mglRotateLeft64((uint64_t)attrib->long_attribute, (salt + 5u) & 63);
-        hash ^= mglRotateLeft64((uint64_t)attrib->stride, (salt + 6u) & 63);
-        hash ^= mglRotateLeft64((uint64_t)attrib->divisor, (salt + 7u) & 63);
-        hash ^= mglRotateLeft64((uint64_t)attrib->relativeoffset, (salt + 8u) & 63);
-        if (include_element)
-            hash ^= mglRotateLeft64((uint64_t)attrib->binding_offset,
-                                    (salt + 9u) & 63);
-        hash ^= mglRotateLeft64((uint64_t)attrib->buffer_bindingindex, (salt + 10u) & 63);
+        uint64_t common = 0u;
+        common ^= mglRotateLeft64((uint64_t)attrib->size, (salt + 1u) & 63);
+        common ^= mglRotateLeft64((uint64_t)attrib->type, (salt + 2u) & 63);
+        common ^= mglRotateLeft64((uint64_t)attrib->normalized, (salt + 3u) & 63);
+        common ^= mglRotateLeft64((uint64_t)attrib->integer, (salt + 4u) & 63);
+        common ^= mglRotateLeft64((uint64_t)attrib->long_attribute, (salt + 5u) & 63);
+        common ^= mglRotateLeft64((uint64_t)attrib->stride, (salt + 6u) & 63);
+        common ^= mglRotateLeft64((uint64_t)attrib->divisor, (salt + 7u) & 63);
+        common ^= mglRotateLeft64((uint64_t)attrib->relativeoffset, (salt + 8u) & 63);
+        common ^= mglRotateLeft64((uint64_t)attrib->buffer_bindingindex, (salt + 10u) & 63);
         if ((vao->enabled_attribs & (1u << i)) == 0u && current_attribs) {
-            mglHashCurrentVertexAttrib(&hash, &current_attribs[i],
+            mglHashCurrentVertexAttrib(&common, &current_attribs[i],
                                        0x300u + (uint64_t)i * 23u);
         }
+        nodata ^= common;
+        full ^= common;
+        mglHashBufferPointerName(&full, attrib->buffer, salt);
+        full ^= mglRotateLeft64((uint64_t)attrib->binding_offset,
+                                (salt + 9u) & 63);
     }
 
     for (GLuint i = 0; i < MGL_MAX_VERTEX_ATTRIB_BINDINGS; i++) {
         const BufferBinding *binding = &vao->bindings[i];
         uint64_t salt = 0x500u + (uint64_t)i * 19u;
-        if (include_element)
-            mglHashBufferPointerName(&hash, binding->buffer, salt);
-        if (include_element)
-            hash ^= mglRotateLeft64((uint64_t)binding->offset, (salt + 1u) & 63);
-        hash ^= mglRotateLeft64((uint64_t)binding->stride, (salt + 2u) & 63);
-        hash ^= mglRotateLeft64((uint64_t)binding->divisor, (salt + 3u) & 63);
+        uint64_t common =
+            mglRotateLeft64((uint64_t)binding->stride, (salt + 2u) & 63) ^
+            mglRotateLeft64((uint64_t)binding->divisor, (salt + 3u) & 63);
+        nodata ^= common;
+        full ^= common;
+        mglHashBufferPointerName(&full, binding->buffer, salt);
+        full ^= mglRotateLeft64((uint64_t)binding->offset, (salt + 1u) & 63);
     }
 
-    if (uses_elements && include_element)
-        mglHashElementArrayState(&hash, vao);
+    if (uses_elements)
+        mglHashElementArrayState(&full, vao);
 
-    return hash;
+    if (out_full) *out_full = full;
+    if (out_nodatamove) *out_nodatamove = nodata;
+}
+
+static uint64_t mglComputeVertexArrayStateHashVAO(const VertexArray *vao,
+                                                  const CurrentVertexAttrib *current_attribs,
+                                                  bool uses_elements,
+                                                  bool include_element)
+{
+    uint64_t full = 0u;
+    uint64_t nodata = 0u;
+    mglComputeVertexArrayStateHashesVAO(vao, current_attribs, uses_elements,
+                                        include_element ? &full : NULL,
+                                        include_element ? NULL : &nodata);
+    return include_element ? full : nodata;
 }
 
 static uint64_t mglComputeVertexArrayStateHash(GLMContext ctx, bool uses_elements)
@@ -557,12 +581,17 @@ void mglComputeStateKey(GLMContext ctx, GLenum mode, bool uses_elements, MGLStat
         out->texture_hash = ctx->active_state->cached_texture_hash;
 
         if (ctx->active_state->vertex_layout_dirty) {
-            /* Cache only the draw-arrays-independent portion.  Element-array
+            /* Cache both the draw-arrays-independent full hash and the
+             * data-movement-free layout hash in one VAO pass.  Element-array
              * state is added below for indexed draws so changing draw kind
              * cannot reuse a hash computed with the opposite uses_elements
              * value. */
-            ctx->active_state->cached_vertex_layout_hash =
-                mglComputeVertexArrayStateHash(ctx, false);
+            mglComputeVertexArrayStateHashesVAO(
+                ctx->active_state->vao,
+                ctx->active_state->current_vertex_attrib,
+                false,
+                &ctx->active_state->cached_vertex_layout_hash,
+                &ctx->active_state->cached_vertex_layout_nodatamove_hash);
             ctx->active_state->vertex_layout_dirty = 0;
             MGL_PERF_INC(g_mglHashRecomputeVertexSinceSwap);
         }
@@ -637,7 +666,12 @@ void mglComputeStateKey(GLMContext ctx, GLenum mode, bool uses_elements, MGLStat
     } else {
         /* Legacy path: unconditional hash computation */
         out->texture_hash = mglComputeTextureHash(ctx);
-        out->vertex_layout_hash = mglComputeVertexArrayStateHash(ctx, uses_elements);
+        mglComputeVertexArrayStateHashesVAO(
+            ctx->active_state->vao,
+            ctx->active_state->current_vertex_attrib,
+            uses_elements,
+            &out->vertex_layout_hash,
+            &ctx->active_state->cached_vertex_layout_nodatamove_hash);
         out->render_state_hash = mglComputeRenderStateHash(ctx) ^
                                  mglComputeDrawBufferBindingHash(ctx) ^
                                  mglRotateLeft64((uint64_t)mode, 21);
@@ -737,7 +771,8 @@ bool mglStateKeysEqualIgnoringUniformAndElementRanges(
     const MGLStateKey *a, const MGLStateKey *b,
     const VertexArray *vao_a, const VertexArray *vao_b,
     const CurrentVertexAttrib *current_attribs_a,
-    const CurrentVertexAttrib *current_attribs_b, bool uses_elements)
+    const CurrentVertexAttrib *current_attribs_b, bool uses_elements,
+    uint64_t nodatamove_hash_a, uint64_t nodatamove_hash_b)
 {
     if ((a->render_state_hash ^ a->uniform_buffer_hash) !=
         (b->render_state_hash ^ b->uniform_buffer_hash)) {
@@ -772,10 +807,14 @@ bool mglStateKeysEqualIgnoringUniformAndElementRanges(
     if (!mglVertexDataMovementIsNativelyRebindable(vao_a, vao_b)) {
         return false;
     }
-    uint64_t hash_a = mglComputeVertexArrayStateHashVAO(vao_a, current_attribs_a,
-                                                        uses_elements, false);
-    uint64_t hash_b = mglComputeVertexArrayStateHashVAO(vao_b, current_attribs_b,
-                                                        uses_elements, false);
+    uint64_t hash_a = nodatamove_hash_a
+        ? nodatamove_hash_a
+        : mglComputeVertexArrayStateHashVAO(vao_a, current_attribs_a,
+                                            uses_elements, false);
+    uint64_t hash_b = nodatamove_hash_b
+        ? nodatamove_hash_b
+        : mglComputeVertexArrayStateHashVAO(vao_b, current_attribs_b,
+                                            uses_elements, false);
     return hash_a == hash_b;
 }
 
@@ -787,7 +826,8 @@ bool mglStateKeysEqualIgnoringUniformElementAndTextures(
     const MGLStateKey *a, const MGLStateKey *b,
     const VertexArray *vao_a, const VertexArray *vao_b,
     const CurrentVertexAttrib *current_attribs_a,
-    const CurrentVertexAttrib *current_attribs_b, bool uses_elements)
+    const CurrentVertexAttrib *current_attribs_b, bool uses_elements,
+    uint64_t nodatamove_hash_a, uint64_t nodatamove_hash_b)
 {
     if ((a->render_state_hash ^ a->uniform_buffer_hash) !=
         (b->render_state_hash ^ b->uniform_buffer_hash)) {
@@ -822,10 +862,14 @@ bool mglStateKeysEqualIgnoringUniformElementAndTextures(
     if (!mglVertexDataMovementIsNativelyRebindable(vao_a, vao_b)) {
         return false;
     }
-    uint64_t hash_a = mglComputeVertexArrayStateHashVAO(vao_a, current_attribs_a,
-                                                        uses_elements, false);
-    uint64_t hash_b = mglComputeVertexArrayStateHashVAO(vao_b, current_attribs_b,
-                                                        uses_elements, false);
+    uint64_t hash_a = nodatamove_hash_a
+        ? nodatamove_hash_a
+        : mglComputeVertexArrayStateHashVAO(vao_a, current_attribs_a,
+                                            uses_elements, false);
+    uint64_t hash_b = nodatamove_hash_b
+        ? nodatamove_hash_b
+        : mglComputeVertexArrayStateHashVAO(vao_b, current_attribs_b,
+                                            uses_elements, false);
     return hash_a == hash_b;
 }
 

@@ -322,6 +322,10 @@ void mglBatchIssueDirectBatch(void *renderer, MGLDrawBatch *batch,
 int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
                                 GLMContext glm_ctx,
                                 const MGLEncodeContext *encode_context);
+int mglBatchIssueDirectBatchOpsWithResolveCtx(
+    void *renderer, MGLDrawBatch *batch, GLMContext glm_ctx,
+    const MGLEncodeContext *encode_context,
+    MGLBatchBindResolveCtx *preflight_rc);
 
 /* Shared bind-op preflight for the op replay path: builds the vertex
  * binding plan and resolves every bind op without encoding.  Returns 1

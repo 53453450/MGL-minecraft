@@ -230,11 +230,13 @@ bool mglStateKeysEqualIgnoringUniformRanges(const MGLStateKey *a,
 bool mglStateKeysEqualIgnoringUniformAndElementRanges(
     const MGLStateKey *a, const MGLStateKey *b, const VertexArray *vao_a,
     const VertexArray *vao_b, const CurrentVertexAttrib *current_attribs_a,
-    const CurrentVertexAttrib *current_attribs_b, bool uses_elements);
+    const CurrentVertexAttrib *current_attribs_b, bool uses_elements,
+    uint64_t nodatamove_hash_a, uint64_t nodatamove_hash_b);
 bool mglStateKeysEqualIgnoringUniformElementAndTextures(
     const MGLStateKey *a, const MGLStateKey *b, const VertexArray *vao_a,
     const VertexArray *vao_b, const CurrentVertexAttrib *current_attribs_a,
-    const CurrentVertexAttrib *current_attribs_b, bool uses_elements);
+    const CurrentVertexAttrib *current_attribs_b, bool uses_elements,
+    uint64_t nodatamove_hash_a, uint64_t nodatamove_hash_b);
 
 bool mglBatchInitMDICompatible(const MGLDrawBatch *batch, const MGLDrawCommand *cmd);
 void mglBatchUpdateMDIOnAppend(MGLDrawBatch *batch, const MGLDrawCommand *cmd);

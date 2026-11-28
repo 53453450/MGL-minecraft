@@ -59,10 +59,15 @@ Texture *mglRendererAttachmentTextureFor(GLMContext ctx, FBOAttachment *att)
             }
         }
     }
-    if (!tex) {
-        fprintf(stderr,
-                "MGL WARN: framebuffer attachment has no texture (target=0x%x)\n",
-                (unsigned)att->textarget);
+    if (!tex && (att->textarget != 0 || att->texture != 0)) {
+        static _Atomic uint32_t s_warn_count = 0;
+        uint32_t n = atomic_fetch_add_explicit(&s_warn_count, 1u,
+                                               memory_order_relaxed);
+        if (n < 16u) {
+            fprintf(stderr,
+                    "MGL WARN: framebuffer attachment has no texture (target=0x%x)\n",
+                    (unsigned)att->textarget);
+        }
     }
 
     return tex;

@@ -305,19 +305,41 @@ void mglTrackPendingReadRange(GLMContext ctx, Buffer *buffer, uint64_t start, ui
 
     /* Walk only this buffer's bucket chain instead of every recorded range —
      * the previous full scan made a flush window with N ranges cost O(N)
-     * per insert (O(N²) total). */
+     * per insert (O(N²) total).  Coalesce both overlapping and adjacent
+     * intervals (start <= range->end && range->start <= end) and cascade-
+     * absorb any further intervals in the same bucket that become adjacent
+     * after expansion; sequential UBO ring slices [i*256, (i+1)*256) collapse
+     * from O(N) nodes to 1 interval. */
     MGLCommandBuffer *cb = &ctx->draw_command_buffer;
     uint32_t bucket = mglBufferRangeBucket(buffer);
     if (cb->buffer_read_range_next) {
-        for (uint32_t link = cb->buffer_read_range_bucket[bucket]; link;
-             link = cb->buffer_read_range_next[link - 1u]) {
-            MGLBufferReadRange *range = &cb->buffer_read_ranges[link - 1u];
+        MGLBufferReadRange *merged = NULL;
+        uint32_t *link_ptr = &cb->buffer_read_range_bucket[bucket];
+        while (*link_ptr) {
+            uint32_t idx = *link_ptr - 1u;
+            MGLBufferReadRange *range = &cb->buffer_read_ranges[idx];
             if (range->buffer == buffer &&
-                mglRangesOverlap(range->start, range->end, start, end)) {
-                if (start < range->start) range->start = start;
-                if (end > range->end) range->end = end;
-                return;
+                start <= range->end && range->start <= end) {
+                if (!merged) {
+                    if (start < range->start) range->start = start;
+                    if (end > range->end) range->end = end;
+                    merged = range;
+                    start = merged->start;
+                    end = merged->end;
+                    link_ptr = &cb->buffer_read_range_next[idx];
+                } else {
+                    if (range->start < merged->start) merged->start = range->start;
+                    if (range->end > merged->end) merged->end = range->end;
+                    start = merged->start;
+                    end = merged->end;
+                    *link_ptr = cb->buffer_read_range_next[idx];
+                }
+            } else {
+                link_ptr = &cb->buffer_read_range_next[idx];
             }
+        }
+        if (merged) {
+            return;
         }
     }
 
