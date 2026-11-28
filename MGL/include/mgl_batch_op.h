@@ -61,6 +61,13 @@ typedef enum MGLBatchOpKind {
      * consumer maps (attrib -> BufferMap stream) through the binding
      * plan, which knows which Metal slot each attrib stream landed on. */
     MGL_BATCH_OP_SET_VERTEX_ATTRIB_BUFFER,
+    /* Per-command dynamic binding override marker: u.payload.index is the
+     * index into batch->commands whose dynamic_vertex/uniform/texture
+     * binding lists the consumer must apply before the next draw op
+     * (same per-command apply the legacy direct issue runs).  The lists
+     * themselves live on the command — the op only carries the index so
+     * the fixed-size record stays 40B. */
+    MGL_BATCH_OP_PAYLOAD_DYN_BINDS,
     MGL_BATCH_OP_COUNT
 } MGLBatchOpKind;
 

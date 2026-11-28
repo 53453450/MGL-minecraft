@@ -43,6 +43,7 @@ static const char *op_name(int kind)
     case MGL_BATCH_OP_PAYLOAD_DRAW_ID: return "payload_draw_id";
     case MGL_BATCH_OP_PAYLOAD_GS: return "payload_gs";
     case MGL_BATCH_OP_PAYLOAD_TES: return "payload_tes";
+    case MGL_BATCH_OP_PAYLOAD_DYN_BINDS: return "payload_dyn_binds";
     case MGL_BATCH_OP_SET_UNIFORM_BUFFER: return "set_uniform_buffer";
     case MGL_BATCH_OP_SET_VERTEX_ATTRIB_BUFFER:
         return "set_vertex_attrib_buffer";
@@ -52,7 +53,7 @@ static const char *op_name(int kind)
 
 static void test_kind_set(void)
 {
-    CHECK(MGL_BATCH_OP_COUNT == 17, "op set has exactly the 17 frozen kinds");
+    CHECK(MGL_BATCH_OP_COUNT == 18, "op set has exactly the 18 frozen kinds");
     for (int kind = 0; kind < (int)MGL_BATCH_OP_COUNT; kind++) {
         CHECK(op_name(kind) != NULL, "every kind has a name");
     }

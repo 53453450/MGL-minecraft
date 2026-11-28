@@ -270,7 +270,8 @@ int mglBatchOpRecordPayload(MGLBatchOpStream *stream, uint16_t kind,
 {
     if (kind != MGL_BATCH_OP_PAYLOAD_DRAW_ID &&
         kind != MGL_BATCH_OP_PAYLOAD_GS &&
-        kind != MGL_BATCH_OP_PAYLOAD_TES) {
+        kind != MGL_BATCH_OP_PAYLOAD_TES &&
+        kind != MGL_BATCH_OP_PAYLOAD_DYN_BINDS) {
         return 0;
     }
     if (!mglBatchOpPushZeroed(stream, kind, 0)) {
@@ -335,6 +336,7 @@ const char *mglBatchOpKindName(uint16_t kind)
     case MGL_BATCH_OP_PAYLOAD_DRAW_ID: return "payload_draw_id";
     case MGL_BATCH_OP_PAYLOAD_GS: return "payload_gs";
     case MGL_BATCH_OP_PAYLOAD_TES: return "payload_tes";
+    case MGL_BATCH_OP_PAYLOAD_DYN_BINDS: return "payload_dyn_binds";
     default: return NULL;
     }
 }
@@ -406,6 +408,7 @@ int mglBatchOpFormat(char *buf, size_t cap, const MGLBatchOp *op)
     case MGL_BATCH_OP_PAYLOAD_DRAW_ID:
     case MGL_BATCH_OP_PAYLOAD_GS:
     case MGL_BATCH_OP_PAYLOAD_TES:
+    case MGL_BATCH_OP_PAYLOAD_DYN_BINDS:
         n = snprintf(buf, cap, "%s(index=%u payload=0x%llx)",
                      mglBatchOpKindName(op->kind), op->u.payload.index,
                      (unsigned long long)op->u.payload.payload);
@@ -440,12 +443,11 @@ int mglBatchOpsRecordEligible(const MGLBatchOpsEligibleInputs *in)
     if (!in || !in->draw_defer_enabled) {
         return 0;
     }
-    /* Expansion batches (GS / tessellation patches) ARE op-eligible:
-     * their DRAW ops route through the host issue path at consume time
-     * (issue_expansion_draw), which reads the merged batch-state view —
-     * the op stream only needs to carry binds + draw params. */
-    return !(in->has_dynamic_uniform_bindings ||
-             in->has_dynamic_vertex_bindings ||
-             in->has_dynamic_texture_bindings ||
+    /* Dynamic uniform/vertex bindings are op-eligible: each command
+     * emits PAYLOAD_DYN_BINDS and draws route through the host issue
+     * hook, which applies the overrides to the merged state view.
+     * Dynamic texture bindings stay vetoed (per-command sampler
+     * snapshots are not representable), as do mixed sampler snapshots. */
+    return !(in->has_dynamic_texture_bindings ||
              in->sampler_snapshots_mixed);
 }

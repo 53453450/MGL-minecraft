@@ -468,11 +468,18 @@ static int mglBatchOpsXformRect(void *vctx, const MGLBatchOp *op,
  * the call, exactly like the PSO-build and builtin-slot helpers. */
 static void *mglOpsIssueExpansionDraw(void *v, const MGLBatchOp *op,
                                       int32_t draw_id, int32_t draw_base_vertex,
-                                      int have_draw_params)
+                                      int have_draw_params,
+                                      int32_t cmd_index)
 {
     MGLBatchBindResolveCtx *rc = (MGLBatchBindResolveCtx *)v;
     if (!rc || !rc->ctx || !rc->renderer || !rc->batch || !op ||
         !rc->batch->state_snapshot) {
+        return NULL;
+    }
+    if (cmd_index >= 0 && (uint32_t)cmd_index >= rc->batch->command_count) {
+        /* Out-of-range payload index means a corrupt stream; validate
+         * before installing the stack-allocated merged view so we never
+         * leave ctx->active_state dangling on failure. */
         return NULL;
     }
     GLMContext glm_ctx = rc->ctx;
@@ -489,25 +496,80 @@ static void *mglOpsIssueExpansionDraw(void *v, const MGLBatchOp *op,
      * payload carries the per-command values). */
     glm_ctx->shader_draw_id = have_draw_params ? draw_id : 0;
 
-    if (op->kind == MGL_BATCH_OP_DRAW) {
-        mglIssueDrawArrays(glm_ctx, renderer,
-                           (GLenum)op->u.draw.primitive,
-                           (GLint)op->u.draw.vertex_start,
-                           (GLsizei)op->u.draw.vertex_count,
-                           (GLsizei)op->u.draw.instance_count,
-                           (GLuint)op->u.draw.base_instance,
-                           "batchOpsExpansion");
-    } else {
-        mglIssueDrawElements(glm_ctx, renderer,
-                             (GLenum)op->u.draw_indexed.primitive,
-                             (GLsizei)op->u.draw_indexed.index_count,
-                             (GLenum)op->u.draw_indexed.index_type,
-                             (const void *)(uintptr_t)
-                                 op->u.draw_indexed.index_offset,
-                             (GLsizei)op->u.draw_indexed.instance_count,
-                             (GLint)op->u.draw_indexed.base_vertex,
-                             (GLuint)op->u.draw_indexed.base_instance,
-                             "batchOpsExpansion");
+    /* PAYLOAD_DYN_BINDS: cmd_index indexes batch->commands.  Apply the
+     * command's dynamic overrides to the merged state view itself —
+     * vertex bindings via a transient VAO copy, UBO ranges via
+     * buffer_base offsets, and the per-command element buffer via a
+     * transient VAO element_array swap — so mglIssueDraw* binds the
+     * overridden values like any other state (the encoder-apply variant
+     * used by the legacy per-command issue would be overwritten by the
+     * host path's per-draw state re-derivation).  tmp is rebuilt fresh
+     * per draw, so no restore is needed; the transient VAOs only need
+     * to outlive this synchronous call.  A failed apply skips this draw
+     * only (legacy `continue`), not the batch. */
+    int skip_draw = 0;
+    VertexArray dyn_vao;
+    VertexArray elem_vao;
+    memset(&dyn_vao, 0, sizeof(dyn_vao));
+    memset(&elem_vao, 0, sizeof(elem_vao));
+    if (cmd_index >= 0 && rc->batch->command_count > 0 &&
+        (uint32_t)cmd_index < rc->batch->command_count) {
+        const MGLDrawCommand *cmd = &rc->batch->commands[cmd_index];
+        if (cmd->dynamic_vertex_binding_count > 0) {
+            if (!tmp.vao ||
+                !mgl_batch_replay_build_dynamic_vertex_array(
+                    glm_ctx, tmp.vao, cmd, &dyn_vao)) {
+                skip_draw = 1;
+            } else {
+                dyn_vao.transient_batch_vao = 1u;
+                tmp.vao = &dyn_vao;
+            }
+        }
+        if (!skip_draw && cmd->dynamic_uniform_binding_count > 0 &&
+            !mgl_batch_replay_apply_uniform_range_overrides(glm_ctx,
+                                                            cmd)) {
+            skip_draw = 1;
+        }
+        /* The element buffer is a per-command field
+         * (element_buffer_name); the merged view only carries the
+         * batch-base VAO binding, so swap in this command's buffer on a
+         * transient VAO copy (preserving any dyn vertex bindings). */
+        if (!skip_draw && op->kind == MGL_BATCH_OP_DRAW_INDEXED &&
+            cmd->element_buffer_name != 0u) {
+            Buffer *eb = mglDrawCommandElementBuffer(glm_ctx, cmd);
+            VertexArray *cur = tmp.vao;
+            if (!eb || !cur) {
+                skip_draw = 1;
+            } else if (cur->element_array.buffer != eb) {
+                elem_vao = *cur;
+                elem_vao.element_array.buffer = eb;
+                elem_vao.transient_batch_vao = 1u;
+                tmp.vao = &elem_vao;
+            }
+        }
+    }
+
+    if (!skip_draw) {
+        if (op->kind == MGL_BATCH_OP_DRAW) {
+            mglIssueDrawArrays(glm_ctx, renderer,
+                               (GLenum)op->u.draw.primitive,
+                               (GLint)op->u.draw.vertex_start,
+                               (GLsizei)op->u.draw.vertex_count,
+                               (GLsizei)op->u.draw.instance_count,
+                               (GLuint)op->u.draw.base_instance,
+                               "batchOpsExpansion");
+        } else {
+            mglIssueDrawElements(glm_ctx, renderer,
+                                 (GLenum)op->u.draw_indexed.primitive,
+                                 (GLsizei)op->u.draw_indexed.index_count,
+                                 (GLenum)op->u.draw_indexed.index_type,
+                                 (const void *)(uintptr_t)
+                                     op->u.draw_indexed.index_offset,
+                                 (GLsizei)op->u.draw_indexed.instance_count,
+                                 (GLint)op->u.draw_indexed.base_vertex,
+                                 (GLuint)op->u.draw_indexed.base_instance,
+                                 "batchOpsExpansion");
+        }
     }
     (void)draw_base_vertex;
 

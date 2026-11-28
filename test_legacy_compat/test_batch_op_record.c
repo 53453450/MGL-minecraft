@@ -255,10 +255,15 @@ static void test_ops_record_eligible(void)
      * veto: their draw ops route through the expansion issue hook at
      * consume time.  Eligibility is covered by ops_base() above; the
      * batch flags live on MGLDrawBatch, not in these inputs. */
+    /* Dynamic uniform/vertex bindings are ops-eligible: draws route
+     * through the host issue hook which applies the overrides to the
+     * merged state view.  Dynamic texture bindings stay vetoed —
+     * per-command sampler snapshots are not representable in the op
+     * stream. */
     in = ops_base(); in.has_dynamic_uniform_bindings = 1;
-    CHECK(mglBatchOpsRecordEligible(&in) == 0, "dyn uniform veto");
+    CHECK(mglBatchOpsRecordEligible(&in) == 1, "dyn uniform eligible");
     in = ops_base(); in.has_dynamic_vertex_bindings = 1;
-    CHECK(mglBatchOpsRecordEligible(&in) == 0, "dyn vertex veto");
+    CHECK(mglBatchOpsRecordEligible(&in) == 1, "dyn vertex eligible");
     in = ops_base(); in.has_dynamic_texture_bindings = 1;
     CHECK(mglBatchOpsRecordEligible(&in) == 0, "dyn texture veto");
     in = ops_base(); in.sampler_snapshots_mixed = 1;

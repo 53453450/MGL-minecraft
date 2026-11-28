@@ -849,8 +849,8 @@ void mglResetCommandBufferForContext(GLMContext ctx, MGLCommandBuffer *cb)
  * Recording is per command, at the append point: the first command of a
  * batch also emits the state prefix (viewport + sampled textures — identical
  * for every command in the batch because the state key matches), and every
- * command then appends its own draw op.  A batch that gains a disqualifying
- * flag mid-merge (dynamic bindings, mixed sampler snapshots) has its
+ * command then appends its own draw op.  A batch that gains a
+ * disqualifying flag mid-merge (mixed sampler snapshots) has its
  * partial stream destroyed and ops_eligible cleared, so the flag always
  * means "the stream covers every command in this batch".  Expansion
  * batches (GS / GL_PATCHES) are eligible: their draw ops are consumed by
@@ -1218,6 +1218,27 @@ static void mglBatchOpsRecordCommand(GLMContext ctx, MGLDrawBatch *batch,
         (void)mglBatchOpRecordPayload(
             &batch->ops, MGL_BATCH_OP_PAYLOAD_DRAW_ID,
             (uint32_t)cmd->draw_id, (uint64_t)(int64_t)payload_base_vertex);
+    }
+    /* PAYLOAD_DYN_BINDS marks which command the next draw belongs to.
+     * Two consumers need it: dynamic-binding batches (uniform/vertex
+     * range overrides applied to the merged state view) and indexed
+     * draws whose element_buffer_name differs from the batch-base VAO
+     * binding (host-path draws swap it into a transient VAO).  The
+     * native encode path ignores the payload — it already gets the
+     * element buffer from the per-command SET_INDEX_BUFFER op.  Batch
+     * flags are updated by the merge before this runs; element_buffer_
+     * name is a per-command field.  command_count is still the
+     * pre-append index here (incremented after RecordCommand returns). */
+    if (batch->has_dynamic_uniform_bindings ||
+        batch->has_dynamic_vertex_bindings ||
+        batch->has_dynamic_texture_bindings ||
+        cmd->dynamic_vertex_binding_count > 0 ||
+        cmd->dynamic_uniform_binding_count > 0 ||
+        cmd->dynamic_texture_binding_count > 0 ||
+        cmd->element_buffer_name != 0u) {
+        (void)mglBatchOpRecordPayload(
+            &batch->ops, MGL_BATCH_OP_PAYLOAD_DYN_BINDS,
+            batch->command_count, 0);
     }
     if (cmd_uses_elements) {
         /* The element buffer is a per-command field (element_buffer_name),

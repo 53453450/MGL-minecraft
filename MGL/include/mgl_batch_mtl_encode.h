@@ -281,9 +281,28 @@ typedef struct MGLBatchOpReplayOps {
      * encoders, so it may differ from the incoming one — or NULL to
      * abort the batch (caller falls back to legacy).  NULL hook on an
      * expansion batch fails closed. */
+    /* Host-path draw hook: routes a DRAW/DRAW_INDEXED op through the
+     * host issue path (mglIssueDrawArrays/Elements).  Used for
+     * expansion batches (GS / tessellation / cull-distance) AND for
+     * batches with dynamic bindings, whose per-command overrides the
+     * direct encode entries cannot express.
+     * cmd_index is the PAYLOAD_DYN_BINDS command index (-1 when the
+     * draw carries none): the hook must then run the same per-command
+     * dynamic-binding + sampler-snapshot apply the legacy direct issue
+     * runs before issuing the draw, mirroring
+     * mglBatchIssueDirectBatchExpansion — apply failure skips the draw
+     * (legacy `continue` semantics), not the batch.
+     * The host path reads ctx->active_state, so the caller must invoke
+     * this only where active_state already holds the batch state (the
+     * hook installs the merged batch-state view itself).
+     * Dynamic binds can rotate the render encoder (texture uploads
+     * close/reopen it), so like the expansion path the hook MUST
+     * return the current encoder owner after the call — NULL aborts
+     * the batch (caller falls back). */
     void *(*issue_expansion_draw)(void *ctx, const MGLBatchOp *op,
                                   int32_t draw_id, int32_t draw_base_vertex,
-                                  int have_draw_params);
+                                  int have_draw_params,
+                                  int32_t cmd_index);
 } MGLBatchOpReplayOps;
 
 /* `batch` supplies the op stream (batch->ops) and is otherwise unused —

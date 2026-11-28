@@ -816,17 +816,22 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
     const MGLBatchOpStream *stream = &batch->ops;
 
     /* Host-path batches (geometry shader / tessellation patches /
-     * cull-distance emulation) route their draw ops through the host
-     * issue path: it reads ctx->active_state (installed as the merged
-     * batch-state view by the hook), runs the expansion/capture/split
-     * machinery, and may rotate the render encoder — the direct encode
-     * entries cannot express any of that.  Fail closed when the host
-     * did not supply the hook: the caller falls back to legacy issue. */
+     * cull-distance emulation / dynamic bindings) route their draw ops
+     * through the host issue path: it reads ctx->active_state
+     * (installed as the merged batch-state view by the hook), runs the
+     * expansion/capture/dyn-apply machinery, and may rotate the render
+     * encoder — the direct encode entries cannot express any of that.
+     * Fail closed when the host did not supply the hook: the caller
+     * falls back to legacy issue. */
     const int is_expansion = batch->path_has_geometry_shader ||
                              batch->retained_geometry_program ||
                              batch->path_is_patches ||
                              batch->path_uses_cull_distance;
-    if (is_expansion && !ops->issue_expansion_draw) {
+    const int has_dyn_binds =
+        batch->has_dynamic_uniform_bindings ||
+        batch->has_dynamic_vertex_bindings;
+    const int use_host_draw = is_expansion || has_dyn_binds;
+    if (use_host_draw && !ops->issue_expansion_draw) {
         return 0;
     }
 
@@ -848,6 +853,10 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
     int32_t pendingDrawId = 0;
     int32_t pendingBaseVertex = 0;
     int haveDrawIdPayload = 0;
+    /* PAYLOAD_DYN_BINDS carries the command index into the batch's
+     * command array; the next draw op consumes it (the hook runs the
+     * per-command dynamic-binding/sampler apply). */
+    int32_t pendingDynCmd = -1;
     int32_t lastParamsId = INT32_MIN;
     int32_t lastParamsBaseVertex = INT32_MIN;
     const auto emitDrawParams = [&]() -> int {
@@ -1034,7 +1043,7 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
             break;
         }
         case MGL_BATCH_OP_SET_INDEX_BUFFER: {
-            if (is_expansion) {
+            if (use_host_draw) {
                 /* The host issue path resolves the GL element buffer
                  * itself (mglIssueDrawElements → host resolve); the
                  * walker's MTL index binding goes unused, so skip a
@@ -1053,25 +1062,33 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
             indexMTL = r.mtl_object;
             break;
         }
+        case MGL_BATCH_OP_PAYLOAD_DYN_BINDS:
+            pendingDynCmd = (int32_t)op->u.payload.index;
+            break;
         case MGL_BATCH_OP_PAYLOAD_DRAW_ID:
             pendingDrawId = (int32_t)op->u.payload.index;
             pendingBaseVertex = (int32_t)(int64_t)op->u.payload.payload;
             haveDrawIdPayload = 1;
             break;
         case MGL_BATCH_OP_DRAW:
-            if (is_expansion) {
+            if (use_host_draw) {
                 if (!flushBinds()) {
                     return 0;
                 }
                 void *newEnc = ops->issue_expansion_draw(
                     ops->ctx, op, pendingDrawId, pendingBaseVertex,
-                    haveDrawIdPayload);
+                    haveDrawIdPayload, pendingDynCmd);
                 if (!newEnc) {
                     return 0;
                 }
                 enc = (MGLRenderEncoderOwner *)newEnc;
+                pendingDynCmd = -1;
                 break;
             }
+            /* PAYLOAD_DYN_BINDS is advisory for the native path: the
+             * element buffer already arrives via SET_INDEX_BUFFER and
+             * dyn batches never reach this branch (use_host_draw). */
+            pendingDynCmd = -1;
             if (!flushBinds() || !emitDrawParams() ||
                 !mglEncodeDrawArraysForRenderEncoderOwnerWithState(
                     enc, dst, ops->device, (GLenum)op->u.draw.primitive,
@@ -1083,19 +1100,21 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
             }
             break;
         case MGL_BATCH_OP_DRAW_INDEXED:
-            if (is_expansion) {
+            if (use_host_draw) {
                 if (!flushBinds()) {
                     return 0;
                 }
                 void *newEnc = ops->issue_expansion_draw(
                     ops->ctx, op, pendingDrawId, pendingBaseVertex,
-                    haveDrawIdPayload);
+                    haveDrawIdPayload, pendingDynCmd);
                 if (!newEnc) {
                     return 0;
                 }
                 enc = (MGLRenderEncoderOwner *)newEnc;
+                pendingDynCmd = -1;
                 break;
             }
+            pendingDynCmd = -1;
             if (!indexGL || !indexMTL || !flushBinds() ||
                 !emitDrawParams() ||
                 !mglEncodeDrawElementsForRenderEncoderOwnerWithState(
