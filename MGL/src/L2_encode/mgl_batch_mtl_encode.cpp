@@ -811,6 +811,18 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
     const MGLDrawEncodeState *dst = ops->draw_state;
     const MGLBatchOpStream *stream = &batch->ops;
 
+    /* Expansion batches (geometry shader / tessellation patches) route
+     * their draw ops through the host issue path, which reads
+     * ctx->active_state and may rotate the render encoder — the direct
+     * encode entries cannot express either.  Fail closed when the host
+     * did not supply the hook: the caller falls back to legacy issue. */
+    const int is_expansion = batch->path_has_geometry_shader ||
+                             batch->retained_geometry_program ||
+                             batch->path_is_patches;
+    if (is_expansion && !ops->issue_expansion_draw) {
+        return 0;
+    }
+
     /* Pending resolved binds, flushed before any state/draw op so encoder
      * order matches the recorded stream. */
     MGLBatchBufferBindReq bufReqs[MGL_BATCH_MTL_BUFFER_BIND_MAX];
@@ -1015,6 +1027,15 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
             break;
         }
         case MGL_BATCH_OP_SET_INDEX_BUFFER: {
+            if (is_expansion) {
+                /* The expansion issue path resolves the GL element
+                 * buffer itself (mglIssueDrawElements → host resolve);
+                 * the walker's MTL index binding goes unused, so skip a
+                 * resolve that could fail on transient buffers. */
+                indexGL = op->u.bind.object;
+                indexMTL = NULL;
+                break;
+            }
             MGLBatchOpBindResolution r;
             memset(&r, 0, sizeof(r));
             const int n = ops->resolve_bind(ops->ctx, op, &r, 1u);
@@ -1031,6 +1052,19 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
             haveDrawIdPayload = 1;
             break;
         case MGL_BATCH_OP_DRAW:
+            if (is_expansion) {
+                if (!flushBinds()) {
+                    return 0;
+                }
+                void *newEnc = ops->issue_expansion_draw(
+                    ops->ctx, op, pendingDrawId, pendingBaseVertex,
+                    haveDrawIdPayload);
+                if (!newEnc) {
+                    return 0;
+                }
+                enc = (MGLRenderEncoderOwner *)newEnc;
+                break;
+            }
             if (!flushBinds() || !emitDrawParams() ||
                 !mglEncodeDrawArraysForRenderEncoderOwnerWithState(
                     enc, dst, ops->device, (GLenum)op->u.draw.primitive,
@@ -1042,6 +1076,19 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
             }
             break;
         case MGL_BATCH_OP_DRAW_INDEXED:
+            if (is_expansion) {
+                if (!flushBinds()) {
+                    return 0;
+                }
+                void *newEnc = ops->issue_expansion_draw(
+                    ops->ctx, op, pendingDrawId, pendingBaseVertex,
+                    haveDrawIdPayload);
+                if (!newEnc) {
+                    return 0;
+                }
+                enc = (MGLRenderEncoderOwner *)newEnc;
+                break;
+            }
             if (!indexGL || !indexMTL || !flushBinds() ||
                 !emitDrawParams() ||
                 !mglEncodeDrawElementsForRenderEncoderOwnerWithState(

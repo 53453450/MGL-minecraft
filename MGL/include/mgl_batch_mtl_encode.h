@@ -264,6 +264,22 @@ typedef struct MGLBatchOpReplayOps {
      * out_op and return 1; return <=0 to abort the batch (caller falls
      * back).  NULL = apply the recorded rect verbatim. */
     int (*xform_rect)(void *ctx, const MGLBatchOp *op, MGLBatchOp *out_op);
+    /* Expansion batches only (batch->path_has_geometry_shader /
+     * retained_geometry_program / path_is_patches): DRAW/DRAW_INDEXED
+     * ops route here instead of the direct encode entries.  The hook
+     * runs the host issue path (mglIssueDrawArrays/Elements → tess/GS
+     * expansion), which reads ctx->active_state — the implementation
+     * installs the merged batch-state view around the call.  draw_id /
+     * draw_base_vertex carry the pending PAYLOAD_DRAW_ID values
+     * (have_draw_params=0 when none armed); the hook stamps them into
+     * ctx->shader_draw_id / shader_base_vertex itself.  Must return the
+     * current render encoder owner after the draw — expansion rotates
+     * encoders, so it may differ from the incoming one — or NULL to
+     * abort the batch (caller falls back to legacy).  NULL hook on an
+     * expansion batch fails closed. */
+    void *(*issue_expansion_draw)(void *ctx, const MGLBatchOp *op,
+                                  int32_t draw_id, int32_t draw_base_vertex,
+                                  int have_draw_params);
 } MGLBatchOpReplayOps;
 
 /* `batch` supplies the op stream (batch->ops) and is otherwise unused —

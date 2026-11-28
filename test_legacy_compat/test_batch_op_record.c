@@ -251,17 +251,10 @@ static void test_ops_record_eligible(void)
     /* Stream-merged batches are ops-eligible: the merge rewrites every
      * draw through the transient index buffer, so the op stream covers
      * them like any other batch. */
-    in = ops_base(); in.retained_geometry_program = 1;
-    CHECK(mglBatchOpsRecordEligible(&in) == 0, "retained GS veto");
-    /* Monolithic programs carrying a GS stage (no pipeline, so
-     * retained_geometry_program stays NULL) are vetoed via the captured
-     * path flag instead. */
-    in = ops_base(); in.has_geometry_shader = 1;
-    CHECK(mglBatchOpsRecordEligible(&in) == 0, "GS-stage program veto");
-    /* GL_PATCHES batches run the tessellation host expansion at issue;
-     * the op stream cannot express it, so they stay legacy-only. */
-    in = ops_base(); in.is_patches = 1;
-    CHECK(mglBatchOpsRecordEligible(&in) == 0, "patches veto");
+    /* Expansion batches (GS programs, GL_PATCHES) carry no ops-level
+     * veto: their draw ops route through the expansion issue hook at
+     * consume time.  Eligibility is covered by ops_base() above; the
+     * batch flags live on MGLDrawBatch, not in these inputs. */
     in = ops_base(); in.has_dynamic_uniform_bindings = 1;
     CHECK(mglBatchOpsRecordEligible(&in) == 0, "dyn uniform veto");
     in = ops_base(); in.has_dynamic_vertex_bindings = 1;

@@ -440,9 +440,11 @@ int mglBatchOpsRecordEligible(const MGLBatchOpsEligibleInputs *in)
     if (!in || !in->draw_defer_enabled) {
         return 0;
     }
-    return !(in->retained_geometry_program || in->has_geometry_shader ||
-             in->is_patches ||
-             in->has_dynamic_uniform_bindings ||
+    /* Expansion batches (GS / tessellation patches) ARE op-eligible:
+     * their DRAW ops route through the host issue path at consume time
+     * (issue_expansion_draw), which reads the merged batch-state view —
+     * the op stream only needs to carry binds + draw params. */
+    return !(in->has_dynamic_uniform_bindings ||
              in->has_dynamic_vertex_bindings ||
              in->has_dynamic_texture_bindings ||
              in->sampler_snapshots_mixed);

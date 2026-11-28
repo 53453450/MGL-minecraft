@@ -459,6 +459,65 @@ static int mglBatchOpsXformRect(void *vctx, const MGLBatchOp *op,
     return 1;
 }
 
+/* Expansion-batch draw hook for the op walker: runs the same host issue
+ * path the legacy expansion loop uses (mglIssueDrawArrays/Elements →
+ * tess/GS/XFB handlers → processGLStateLocked per draw).  That path
+ * reads ctx->active_state, which under op replay is NOT the batch state
+ * (ws-free keeps live/workspace state), so install the merged view —
+ * live state + the batch snapshot's hot fields — for the duration of
+ * the call, exactly like the PSO-build and builtin-slot helpers. */
+static void *mglOpsIssueExpansionDraw(void *v, const MGLBatchOp *op,
+                                      int32_t draw_id, int32_t draw_base_vertex,
+                                      int have_draw_params)
+{
+    MGLBatchBindResolveCtx *rc = (MGLBatchBindResolveCtx *)v;
+    if (!rc || !rc->ctx || !rc->renderer || !rc->batch || !op ||
+        !rc->batch->state_snapshot) {
+        return NULL;
+    }
+    GLMContext glm_ctx = rc->ctx;
+    void *renderer = rc->renderer;
+
+    GLMState tmp;
+    memcpy(&tmp, glm_ctx->active_state, sizeof(GLMState));
+    mglCopyHotStateFields(&tmp, (GLMState *)rc->batch->state_snapshot);
+    GLMState *saved_state = glm_ctx->active_state;
+    glm_ctx->active_state = &tmp;
+
+    /* mglIssueDraw* refreshes shader_base_vertex from its baseVertex
+     * argument internally; only the draw id needs stamping here (the
+     * payload carries the per-command values). */
+    glm_ctx->shader_draw_id = have_draw_params ? draw_id : 0;
+
+    if (op->kind == MGL_BATCH_OP_DRAW) {
+        mglIssueDrawArrays(glm_ctx, renderer,
+                           (GLenum)op->u.draw.primitive,
+                           (GLint)op->u.draw.vertex_start,
+                           (GLsizei)op->u.draw.vertex_count,
+                           (GLsizei)op->u.draw.instance_count,
+                           (GLuint)op->u.draw.base_instance,
+                           "batchOpsExpansion");
+    } else {
+        mglIssueDrawElements(glm_ctx, renderer,
+                             (GLenum)op->u.draw_indexed.primitive,
+                             (GLsizei)op->u.draw_indexed.index_count,
+                             (GLenum)op->u.draw_indexed.index_type,
+                             (const void *)(uintptr_t)
+                                 op->u.draw_indexed.index_offset,
+                             (GLsizei)op->u.draw_indexed.instance_count,
+                             (GLint)op->u.draw_indexed.base_vertex,
+                             (GLuint)op->u.draw_indexed.base_instance,
+                             "batchOpsExpansion");
+    }
+    (void)draw_base_vertex;
+
+    glm_ctx->active_state = saved_state;
+    glm_ctx->shader_draw_id = 0;
+    /* Expansion rotates the render encoder (compute passes, pipeline
+     * switches); hand the walker's current owner back. */
+    return mglRendererCommandStateFor(renderer)->currentRenderEncoderOwner;
+}
+
 int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
                                 GLMContext glm_ctx,
                                 const MGLEncodeContext *encCtx)
@@ -516,6 +575,7 @@ int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
     ops.xform_rect = mglEnvFlagIsEnabled(MGL_ENV_DISABLE_XFORM)
                          ? NULL
                          : mglBatchOpsXformRect;
+    ops.issue_expansion_draw = mglOpsIssueExpansionDraw;
     if (mgl_batch_mtl_replay_ops(batch, &ops)) {
         MGL_PERF_INC(g_mglBatchOpsReplaySinceSwap);
         return 1;

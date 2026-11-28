@@ -843,16 +843,15 @@ void mglResetCommandBufferForContext(GLMContext ctx, MGLCommandBuffer *cb)
 /* P2 staging: record the op stream for batches that can later take the
  * direct-encode path.  Only values that need no encoder are recorded here;
  * PSO and buffer/texture resolution stay flush-side until the planner lands.
- * The stream is not consumed yet — mglBatchFlushBegin still restores and
- * replays through the legacy path.
- *
  * Recording is per command, at the append point: the first command of a
  * batch also emits the state prefix (viewport + sampled textures — identical
  * for every command in the batch because the state key matches), and every
  * command then appends its own draw op.  A batch that gains a disqualifying
- * flag mid-merge (dynamic bindings, mixed sampler snapshots, GS program)
- * has its partial stream destroyed and ops_eligible cleared, so the flag
- * always means "the stream covers every command in this batch". */
+ * flag mid-merge (dynamic bindings, mixed sampler snapshots) has its
+ * partial stream destroyed and ops_eligible cleared, so the flag always
+ * means "the stream covers every command in this batch".  Expansion
+ * batches (GS / GL_PATCHES) are eligible: their draw ops are consumed by
+ * the expansion issue hook, not the direct encode entries. */
 static int mglBatchOpsDisqualified(GLMContext ctx, const MGLDrawBatch *batch)
 {
     if (!ctx || !batch) {
@@ -861,9 +860,6 @@ static int mglBatchOpsDisqualified(GLMContext ctx, const MGLDrawBatch *batch)
     MGLBatchOpsEligibleInputs in;
     memset(&in, 0, sizeof(in));
     in.draw_defer_enabled = ctx->draw_defer_enabled ? 1u : 0u;
-    in.retained_geometry_program = batch->retained_geometry_program ? 1u : 0u;
-    in.has_geometry_shader = batch->path_has_geometry_shader ? 1u : 0u;
-    in.is_patches = batch->path_is_patches ? 1u : 0u;
     in.has_dynamic_uniform_bindings =
         batch->has_dynamic_uniform_bindings ? 1u : 0u;
     in.has_dynamic_vertex_bindings =

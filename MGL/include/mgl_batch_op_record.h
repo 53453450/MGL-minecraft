@@ -114,9 +114,6 @@ int mglBatchOpsDrawMatches(const MGLBatchOpStream *stream,
  * carries a live op stream, which caps ws-free/op-replay coverage. */
 typedef struct MGLBatchOpsEligibleInputs {
     uint8_t draw_defer_enabled;
-    uint8_t retained_geometry_program;
-    uint8_t has_geometry_shader; /* monolithic-program GS stage */
-    uint8_t is_patches;          /* GL_PATCHES tessellation expansion */
     uint8_t has_dynamic_uniform_bindings;
     uint8_t has_dynamic_vertex_bindings;
     uint8_t has_dynamic_texture_bindings;

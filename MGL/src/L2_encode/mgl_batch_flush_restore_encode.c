@@ -339,6 +339,14 @@ static int mglBatchFlushWsFreeEligible(void *renderer, GLMContext glm_ctx,
         if (batch->command_count == 0u) {
             continue;
         }
+        /* Expansion batches (GS / tessellation) need the host issue
+         * path's per-draw processGLState under a batch-state view; the
+         * all-ws-free flush has no workspace to fall back on, so they
+         * stay on the hybrid/legacy paths. */
+        if (batch->path_has_geometry_shader ||
+            batch->retained_geometry_program || batch->path_is_patches) {
+            return 0;
+        }
         const char *why = NULL;
         if (!mglBatchFlushWsFreeBatchEligibleEx(renderer, glm_ctx, batch,
                                                 &why, 1, 0)) {
