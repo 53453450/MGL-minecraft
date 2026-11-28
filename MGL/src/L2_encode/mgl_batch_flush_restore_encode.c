@@ -359,15 +359,6 @@ static int mglBatchFlushWsFreeEligible(void *renderer, GLMContext glm_ctx,
         if (batch->command_count == 0u) {
             continue;
         }
-        /* Host-path batches (GS / tessellation / cull-distance) need
-         * the issue hook's per-draw processGLState under a merged
-         * batch-state view; the all-ws-free flush has no workspace to
-         * fall back on, so they stay on the hybrid/legacy paths. */
-        if (batch->path_has_geometry_shader ||
-            batch->retained_geometry_program || batch->path_is_patches ||
-            batch->path_uses_cull_distance) {
-            return 0;
-        }
         const char *why = NULL;
         if (!mglBatchFlushWsFreeBatchEligibleEx(renderer, glm_ctx, batch,
                                                 &why, 1, 0)) {
@@ -777,7 +768,13 @@ int mglBatchFlushBegin(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pa
     }
 
     pass->workspace_free = 0;
-    if (all_simple && !mglEnvFlagIsEnabled(MGL_ENV_DISABLE_WSFREE) &&
+    /* P5: the gate is consume-side eligibility, not planner simplicity —
+     * op-eligible non-simple batches (GS/TES expansion, cull-distance,
+     * draw-params) issue through the same op stream + host hook, which
+     * builds its own merged batch-state view and never touches the
+     * replay workspace.  WsFreeEligible fails fast on the first
+     * ineligible batch, so legacy flushes pay only the shape check. */
+    if (!mglEnvFlagIsEnabled(MGL_ENV_DISABLE_WSFREE) &&
         mglBatchFlushWsFreeEligible(renderer, glm_ctx, cb)) {
         pass->workspace_free = 1;
         MGL_PERF_INC(g_mglFlushWorkspaceFreeSinceSwap);
