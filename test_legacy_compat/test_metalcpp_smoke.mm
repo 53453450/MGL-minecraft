@@ -91,6 +91,7 @@ extern "C" void mglMetalCountCreate(int) { ++s_metalCreateCount; }
 extern "C" int mglPerfSummaryEnabled(void) { return 0; }
 extern "C" std::atomic<uint64_t> g_mglConvertCacheHitSinceSwap{0};
 extern "C" std::atomic<uint64_t> g_mglConvertCacheCreateSinceSwap{0};
+extern "C" std::atomic<uint64_t> g_mglFallbackBindingBufferSinceSwap{0};
 extern "C" uint8_t *mglUploadExpandScratchAcquire(size_t size)
 {
     return static_cast<uint8_t *>(malloc(size));

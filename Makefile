@@ -1514,7 +1514,8 @@ $(build_dir)/test_mglair: test_legacy_compat/test_mglair.mm \
 	MGL/src/compiler/mgl_frontend_session.c MGL/include/mgl_frontend_session.h \
 	MGL/src/compiler/mgl_air_reflect.c MGL/src/compiler/mgl_buffer_layout.c MGL/src/compiler/mgl_glsl_sema.c \
 	MGL/src/compiler/mgl_glsl_cpp.c MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c \
-	MGL/src/compiler/mgl_ir.c MGL/src/L0_platform/mgl_env_flag.c
+	MGL/src/compiler/mgl_ir.c MGL/src/L0_platform/mgl_env_flag.c \
+	$(build_dir)/mcrepro_L0_platform/mgl_env_flags.o
 	$(LLVM_CXX) -x objective-c++ -fobjc-arc -gfull -O0 $(LLVM_CXXFLAGS) $(LLVM_LDFLAGS) \
 		-framework Cocoa -framework Foundation -framework Metal \
 		test_legacy_compat/test_mglair.mm \
@@ -1524,6 +1525,7 @@ $(build_dir)/test_mglair: test_legacy_compat/test_mglair.mm \
 		MGL/src/compiler/mgl_air_reflect.c MGL/src/compiler/mgl_buffer_layout.c MGL/src/compiler/mgl_glsl_sema.c \
 		MGL/src/compiler/mgl_glsl_cpp.c MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c \
 		MGL/src/compiler/mgl_ir.c MGL/src/L0_platform/mgl_env_flag.c \
+		-x none $(build_dir)/mcrepro_L0_platform/mgl_env_flags.o \
 		-o $@
 
 test-mglair: $(build_dir)/test_mglair
@@ -1533,7 +1535,8 @@ test-mglair: $(build_dir)/test_mglair
 # AIR backend.  C sources build as C (they are not valid C++).
 MCREPRO_CSRC := MGL/src/compiler/mgl_air_reflect.c MGL/src/compiler/mgl_buffer_layout.c MGL/src/compiler/mgl_glsl_sema.c \
 	MGL/src/compiler/mgl_glsl_cpp.c MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c MGL/src/compiler/mgl_ir.c \
-	MGL/src/L4_context/mgl_legacy_compat.c MGL/src/compiler/mgl_frontend_session.c MGL/src/L0_platform/mgl_env_flag.c
+	MGL/src/L4_context/mgl_legacy_compat.c MGL/src/compiler/mgl_frontend_session.c MGL/src/L0_platform/mgl_env_flag.c \
+	MGL/src/L0_platform/mgl_env_flags.c
 MCREPRO_COBJ := $(patsubst MGL/src/%.c,$(build_dir)/mcrepro_%.o,$(MCREPRO_CSRC))
 deps += $(MCREPRO_COBJ:.o=.d)
 
@@ -1562,6 +1565,7 @@ test-mcrepro: $(build_dir)/test_mcrepro
 # goes the same way because it does not compile as Objective-C++.
 METALCPP_C_SRC := MGL/src/L3_validate/mgl_binding_texture_log.c MGL/src/L0_platform/mgl_trace_log.c \
                   MGL/src/L4_context/pixel_utils.c MGL/src/L0_platform/mgl_env_flag.c \
+                  MGL/src/L0_platform/mgl_env_flags.c \
                   MGL/src/L4_context/mgl_context_renderer_backend.c \
                   MGL/src/L3_validate/mgl_pixel_tables.c MGL/src/L3_validate/mgl_sampler_plan.c \
                   MGL/src/L3_validate/mgl_draw_mode.c MGL/src/L3_validate/mgl_vertex_tables.c \
@@ -1680,6 +1684,7 @@ $(build_dir)/test_mglair_gtest: test_legacy_compat/test_mglair_gtest.cpp \
 	MGL/src/compiler/mgl_air_reflect.c MGL/src/compiler/mgl_buffer_layout.c MGL/src/compiler/mgl_glsl_sema.c \
 	MGL/src/compiler/mgl_glsl_cpp.c MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c \
 	MGL/src/compiler/mgl_ir.c MGL/src/L0_platform/mgl_env_flag.c \
+	$(build_dir)/mcrepro_L0_platform/mgl_env_flags.o \
 	$(GTEST_STAMP)
 	$(LLVM_CXX) -x c++ $(LLVM_CXXFLAGS) $(GTEST_CXXFLAGS) $(LLVM_LDFLAGS) \
 		test_legacy_compat/test_mglair_gtest.cpp \
@@ -1688,7 +1693,7 @@ $(build_dir)/test_mglair_gtest: test_legacy_compat/test_mglair_gtest.cpp \
 		MGL/src/compiler/mgl_air_reflect.c MGL/src/compiler/mgl_buffer_layout.c MGL/src/compiler/mgl_glsl_sema.c \
 		MGL/src/compiler/mgl_glsl_cpp.c MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c \
 		MGL/src/compiler/mgl_ir.c MGL/src/L0_platform/mgl_env_flag.c \
-		-x none $(GTEST_LIBS) -o $@
+		-x none $(build_dir)/mcrepro_L0_platform/mgl_env_flags.o $(GTEST_LIBS) -o $@
 
 test-mglair-gtest: $(build_dir)/test_mglair_gtest
 	$(build_dir)/test_mglair_gtest
