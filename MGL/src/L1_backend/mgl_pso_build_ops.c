@@ -175,6 +175,38 @@ void mglRenderPassInsertPipelineStateIntoCache(
     }
 }
 
+/* Record that programName's icb-enabled pipeline variant was rejected by
+ * Metal, so mglBatchScheduleDrawBatch keeps it on DIRECT, and lift the
+ * pipeline-retry gates: the next sync is expected to build the plain
+ * variant immediately rather than serve the emergency stub. */
+static void mglPsoBuildMarkIcbProgramDenied(void *renderer,
+                                            unsigned int programName)
+{
+    if (programName == 0) {
+        return;
+    }
+    MGLRendererStateAreas areas;
+    mglRendererFillStateAreas(renderer, &areas);
+    MGLCommandState *cmd = areas.command;
+    if (cmd) {
+        int found = 0;
+        for (uint32_t i = 0; i < cmd->icbDeniedCount; i++) {
+            if (cmd->icbDeniedPrograms[i] == (GLuint)programName) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found && cmd->icbDeniedCount < MGL_ICB_DENIED_PROGRAMS_MAX) {
+            cmd->icbDeniedPrograms[cmd->icbDeniedCount++] = (GLuint)programName;
+        }
+    }
+    if (areas.gpu_recovery) {
+        areas.gpu_recovery->pipelineRetryAfter = 0.0;
+        areas.gpu_recovery->programMismatchRetryAfter = 0.0;
+        areas.gpu_recovery->interfaceMismatchRetryAfter = 0.0;
+    }
+}
+
 /* -buildPipelineStateOnCacheMissWithState:... */
 int mglRenderPassBuildPipelineStateOnCacheMiss(
     void *renderer, const struct MGLRenderPipelineDescriptorState *pipelineState,
@@ -234,6 +266,11 @@ int mglRenderPassBuildPipelineStateOnCacheMiss(
      * rather than from the program's own shaders.  It decides whether the
      * result may be filed in the pipeline cache (see the publish block). */
     int safeFallbackUsed = 0;
+    /* Set when the icb-enabled create was retried without the flag: the
+     * resulting plain pipeline is activated for this draw but must not be
+     * filed under the icb-bearing cache key words (a later ICB sync would
+     * otherwise pick it up and GPU-fault inside executeCommandsInBuffer). */
+    int icbPlainRetryUsed = 0;
     char cppError[512] = {0};
 
     void *psoPtr = NULL;
@@ -290,6 +327,36 @@ int mglRenderPassBuildPipelineStateOnCacheMiss(
                 mglMetalCountCreate(MGLMetalKindPSO);
                 successfulState = finalState;
                 haveSuccessfulState = 1;
+            }
+        }
+
+        /* Metal refuses supportIndirectCommandBuffers pipelines for some
+         * programs ("shader cannot be used with indirect command buffers").
+         * Retry once without the flag: the denylist mark reschedules the
+         * batch to DIRECT, for which the plain variant is the correct
+         * pipeline — this keeps even the first encounter correct instead
+         * of binding the emergency stub. */
+        if (!compiledPSO && finalState.icb_enabled && cppError[0] &&
+            strstr(cppError, "indirect command buffers") != NULL) {
+            mglPsoBuildMarkIcbProgramDenied(renderer, currentProgramName);
+            finalState.icb_enabled = 0;
+            icbPlainRetryUsed = 1;
+            psoPtr = NULL;
+            cppError[0] = '\0';
+            failed = 0;
+            MglPdPsoCreateCtx retryCtx = {
+                .cache = mglRendererPipelineCachePort(renderer),
+                .state = &finalState, .vertex_function = vertexFunction,
+                .fragment_function = fragmentFunction, .pso_out = &psoPtr,
+                .error_text = cppError, .error_capacity = sizeof(cppError),
+                .result = 0};
+            if (mglPdPsoCreateGuarded(renderer, &retryCtx) == 0 && psoPtr) {
+                compiledPSO = psoPtr;
+                mglMetalCountCreate(MGLMetalKindPSO);
+                successfulState = finalState;
+                haveSuccessfulState = 1;
+            } else {
+                failed = 1;
             }
         }
 
@@ -567,6 +634,15 @@ int mglRenderPassBuildPipelineStateOnCacheMiss(
                 fprintf(stderr, "MGL CRITICAL: %s\n", cppError);
             }
         }
+        /* An icb-enabled pipeline variant Metal refuses means this program
+         * can never execute under executeCommandsInBuffer: denylist it so
+         * the batch scheduler keeps it on DIRECT and later syncs build the
+         * plain variant (marked on the GL program name the batch key also
+         * carries — mglBatchScheduleDrawBatch consults the same list). */
+        if (finalState.icb_enabled && cppError[0] &&
+            strstr(cppError, "indirect command buffers") != NULL) {
+            mglPsoBuildMarkIcbProgramDenied(renderer, currentProgramName);
+        }
         const int forceSafeFallback = s_forceSafeFallbackForTest;
         if (!MGLCapabilityHasBug(areas.core ? &areas.core->capability : NULL,
                                  MGL_BUG_MSL_PIPELINE_REJECTION) &&
@@ -712,8 +788,11 @@ int mglRenderPassBuildPipelineStateOnCacheMiss(
                     "cached; the real pipeline will be retried on the next "
                     "pipeline sync\n",
                     (unsigned)currentProgramName);
-        } else {
-            /* Archive lookup/add is owned by PipelineCacheOwner's C++ builder. */
+        } else if (!icbPlainRetryUsed) {
+            /* Archive lookup/add is owned by PipelineCacheOwner's C++ builder.
+             * icbPlainRetryUsed pipelines were built without the flag but
+             * would be filed under icb-bearing key words — skip the insert
+             * (same hazard class as the safe-fallback stub above). */
             mglRenderPassInsertPipelineStateIntoCache(
                 renderer, pipelineCacheKeyWords, pipelineSig, vertexSig,
                 &successfulState, vertexFunction, fragmentFunction,

@@ -54,7 +54,11 @@ static void *mglBlitLookupAuxRenderPipeline(
     uint32_t rasterSampleCount)
 {
     void *pipeline = NULL;
-    int icbEnabled = mgl_batch_icb_support_indirect_command_buffers();
+    /* Blit pipelines only ever run through explicit blit encoders, never
+     * inside executeCommandsInBuffer, so they must not advertise ICB
+     * support: several aux fragment shaders are rejected by Metal with
+     * "Fragment shader cannot be used with indirect command buffers". */
+    const int icbEnabled = 0;
     if (mglRenderGetOrCreateAuxRenderPipeline(
             NULL, NULL, kind, variant, (uint32_t)colorFormat,
             (uint32_t)depthFormat, (uint32_t)stencilFormat,
@@ -82,7 +86,7 @@ static void *mglBlitCreateAuxRenderPipelineFromAsset(
     }
     void *pipeline = NULL;
     char message[512] = {0};
-    int icbEnabled = mgl_batch_icb_support_indirect_command_buffers();
+    const int icbEnabled = 0; /* see mglBlitLookupAuxRenderPipeline */
     if (mglRenderGetOrCreateAuxRenderPipelineFromMetallib(
             asset->data, asset->size, asset->hash,
             vsEntry, fsEntry, kind, variant,

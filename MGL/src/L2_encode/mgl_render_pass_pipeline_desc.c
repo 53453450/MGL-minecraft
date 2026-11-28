@@ -38,6 +38,7 @@
 #include "mgl_render_pass_clear.h"   /* mglRenderPassPlanClearValues */
 #include "mgl_program_resource.h"   /* mglProgramStageBuiltinMask */
 #include "mgl_shader_abi.h"         /* mglAIRPerVertexStrideForResources, mglShaderCompileGLSL */
+#include "mgl_batch_public.h"      /* mgl_batch_icb_support_indirect_command_buffers */
 #include "mgl_buffer_slots.h"       /* mglProgramStageHasSamplers (shared with the link gate) */
 #include "mgl_metal_ref.h"         /* mglReleaseMetalObjNoNull */
 #include "mgl_draw_gs.h"           /* mglDrawGsPassthroughDeclType */
@@ -347,6 +348,19 @@ int mglRenderPassGeneratePipelineDescriptorState(
         fragmentProgram ? mglProgramBackendView(fragmentProgram)->pipeline_cache_generation : 0u;
     desc->color_count = MAX_COLOR_ATTACHMENTS;
     desc->rasterization_enabled = 1;
+    /* Only pipelines for batches actually scheduled on the ICB path may
+     * advertise supportIndirectCommandBuffers: Metal hard-fails pipeline
+     * creation for shaders it deems ICB-incompatible ("Vertex/Fragment
+     * shader cannot be used with indirect command buffers"), so setting
+     * the flag unconditionally breaks ordinary rendering whenever ICB is
+     * enabled.  The flush loop raises commandState->pipeline_wants_icb
+     * only while checking/issuing an ICB-scheduled batch; the runtime
+     * gate is ANDed again in mgl_air_loader.  Expansion pipelines are
+     * excluded outright: those batches never take the ICB path. */
+    desc->icb_enabled =
+        mgl_batch_icb_support_indirect_command_buffers() &&
+        commandState->pipeline_wants_icb &&
+        !(nativeTES || tessCompute || tessVertex || geometryExpansion);
 
     desc->max_tessellation_factor = mglRenderMaxTessellationFactor();
 

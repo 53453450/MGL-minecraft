@@ -95,8 +95,24 @@ static void fSetAbs(void *v, int w)
 static void fRestore(void *v, uint32_t b, uint32_t forced)
 { FCtx *c = v; mglBatchRestoreStateForBatch(c->r, FB(c, b), c->ctx, c->session,
       (c->st->last_key_valid ? &c->key : NULL), forced); }
+static void mglBatchFlushSetIcbPipelineHint(void *r, int want)
+{
+    MGLRendererStateAreas areas;
+    mglRendererFillStateAreas(r, &areas);
+    if (areas.command) areas.command->pipeline_wants_icb = want;
+}
+
 static int fCheck(void *v, uint32_t b)
 { FCtx *c = v; c->err = (GLenum)mglRenderErrorNone();
+  /* The scheduled path is a pure function of recorded batch fields, so it
+   * can be computed before processGLState (inside check_execute) builds
+   * the pipeline: ICB-bound batches need the icb-enabled pipeline variant,
+   * everything else must keep the plain one (Metal rejects the flag on
+   * ICB-incompatible shaders).  fTryWsFree clears it for ws-free batches
+   * and the flush tail resets it so post-flush syncs never see a stale 1. */
+  mglBatchFlushSetIcbPipelineHint(
+      c->r, mglBatchScheduleDrawBatch(c->r, FB(c, b), c->ctx) ==
+                MGL_BATCH_PATH_ICB ? 1 : 0);
   const int rc = mglBatchCheckShouldExecute(c->r, FB(c, b), c->ctx, c->hit, b,
       &c->err, c->skipped);
   mglStateReplayNoteError(c->session, c->err);
@@ -118,13 +134,16 @@ static void fEnc(FCtx *c)
     c->enc.state = mglStateReplayWorkspace(c->session); /* T0-1: explicit workspace */
 }
 static void fIssS(void *v, uint32_t b)
-{ FCtx *c = v; fEnc(c); mglBatchIssueStreamMergedBatch(c->r, FB(c, b), c->ctx, &c->enc); }
+{ FCtx *c = v; fEnc(c); mglBatchFlushSetIcbPipelineHint(c->r, 0);
+  mglBatchIssueStreamMergedBatch(c->r, FB(c, b), c->ctx, &c->enc); }
 static void fIssM(void *v, uint32_t b)
-{ FCtx *c = v; fEnc(c); mglBatchIssueMDIBatch(c->r, FB(c, b), c->ctx, &c->enc); }
+{ FCtx *c = v; fEnc(c); mglBatchFlushSetIcbPipelineHint(c->r, 0);
+  mglBatchIssueMDIBatch(c->r, FB(c, b), c->ctx, &c->enc); }
 static void fIssI(void *v, uint32_t b)
-{ FCtx *c = v; fEnc(c); mglBatchIssueIndirectCommandBufferBatch(c->r, FB(c, b), c->ctx, &c->enc); }
+{ FCtx *c = v; fEnc(c); mglBatchFlushSetIcbPipelineHint(c->r, 1);
+  mglBatchIssueIndirectCommandBufferBatch(c->r, FB(c, b), c->ctx, &c->enc); }
 static void fIssD(void *v, uint32_t b)
-{ FCtx *c = v; fEnc(c);
+{ FCtx *c = v; fEnc(c); mglBatchFlushSetIcbPipelineHint(c->r, 0);
   /* P1: prefer the recorded op stream; any resolution failure falls
    * back to the legacy per-command issue inside the same workspace. */
   int opsDone = !mglEnvFlagIsEnabled(MGL_ENV_DISABLE_OPS_REPLAY) &&
@@ -580,6 +599,10 @@ static int fTryWsFree(void *v, uint32_t b)
 {
     FCtx *c = v;
     MGLDrawBatch *batch = FB(c, b);
+    /* ws-free batches never take the ICB path (excluded in eligibility);
+     * keep the pipeline hint clear so their PSO build sees a plain
+     * pipeline request even right after an ICB batch in the same flush. */
+    mglBatchFlushSetIcbPipelineHint(c->r, 0);
     if (!batch || batch->command_count == 0u) {
         return 0;
     }
@@ -908,6 +931,10 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
         .oracle_env_enabled = mglEnvFlagIsEnabled(MGL_ENV_SKIP_SAME_KEY_ORACLE) ? 1u : 0u,
     };
     mgl_batch_flush_run_batches(&st, &ops);
+    /* No batch is mid-issue after the loop: clear the ICB pipeline hint so
+     * later non-batch pipeline syncs (immediate draws, blits, next flush's
+     * early syncs) never request the icb variant spuriously. */
+    mglBatchFlushSetIcbPipelineHint(renderer, 0);
     mglBatchShadowPlan(renderer, glm_ctx, cb,
                        bs && bs->skipSameKeyRestoreEnabled ? 1 : 0);
     pass->skipped = skipped;
@@ -932,7 +959,6 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
 MGLBatchPath mglBatchScheduleDrawBatch(void *renderer, MGLDrawBatch *batch,
                                       GLMContext glm_ctx)
 {
-    (void)renderer;
     MGLBatchSelectInputs in = {0};
     if (!batch) return (MGLBatchPath)mgl_batch_select_path(&in);
     mgl_batch_fill_select_inputs_from_batch_flags(
@@ -960,7 +986,25 @@ MGLBatchPath mglBatchScheduleDrawBatch(void *renderer, MGLDrawBatch *batch,
     in.uses_cull_distance = batch->path_uses_cull_distance ? 1u : 0u;
     in.polygon_mode_point = batch->path_polygon_mode_point ? 1u : 0u;
     in.primitive_restart = batch->path_primitive_restart ? 1u : 0u;
-    return (MGLBatchPath)mgl_batch_select_path(&in);
+    MGLBatchPath path = (MGLBatchPath)mgl_batch_select_path(&in);
+    /* Programs whose icb pipeline variant Metal refused are denylisted in
+     * the command state (marked at pipeline-build time in
+     * mgl_pso_build_ops): keep them on DIRECT so their pipelines are built
+     * without supportIndirectCommandBuffers. */
+    if (path == MGL_BATCH_PATH_ICB) {
+        const MGLCommandState *cmdState = mglRendererCommandStateFor(renderer);
+        const GLuint denied[2] = {batch->key.program_name,
+                                  batch->key.fragment_program_name};
+        for (int d = 0; d < 2; d++) {
+            if (denied[d] == 0 || !cmdState) continue;
+            for (uint32_t i = 0; i < cmdState->icbDeniedCount; i++) {
+                if (cmdState->icbDeniedPrograms[i] == denied[d]) {
+                    return MGL_BATCH_PATH_DIRECT;
+                }
+            }
+        }
+    }
+    return path;
 }
 
 /* Batch-owned half of the teardown protocol: drop the absolute-offsets

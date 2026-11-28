@@ -30,6 +30,8 @@
 extern "C" {
 #endif
 
+#define MGL_ICB_DENIED_PROGRAMS_MAX 128
+
 typedef struct MGLCommandState_t {
     MGLRenderPassIdentityOwner *_Nullable renderPassIdentityOwner;
     MGLRenderPassStateOwner *_Nullable renderPassStateOwner;
@@ -58,6 +60,19 @@ typedef struct MGLCommandState_t {
     uint64_t lastFboMatchFboGeneration;
     uint8_t lastFboMatchResult;
     GLMContext _Nullable runtimeContext;
+    /* Set by the batch flush loop while a batch scheduled for the ICB path
+     * is being checked/issued: pipeline descriptor generation ANDs this
+     * into desc->icb_enabled so only ICB-bound program pipelines advertise
+     * supportIndirectCommandBuffers (Metal rejects the flag on shaders it
+     * deems ICB-incompatible, which would break ordinary rendering). */
+    int pipeline_wants_icb;
+    /* Programs whose icb-enabled pipeline variant Metal refused to build
+     * ("shader cannot be used with indirect command buffers").  The batch
+     * scheduler forces these programs onto the DIRECT path so their
+     * pipelines are always built without the flag.  Fixed-size, saturating;
+     * entries are GL program names (0 = empty slot). */
+    GLuint icbDeniedPrograms[MGL_ICB_DENIED_PROGRAMS_MAX];
+    uint8_t icbDeniedCount;
 } MGLCommandState;
 
 #ifdef __cplusplus
