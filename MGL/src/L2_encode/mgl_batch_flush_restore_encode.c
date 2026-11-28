@@ -308,12 +308,12 @@ static int mglBatchFlushWsFreeBatchEligibleEx(void *renderer,
     if ((!mglBatchPsoLookupPipeline(renderer, batch, &pipeline) ||
          !pipeline) &&
         !(allow_pso_build && batch->state_snapshot)) {
-        /* PSO miss is only survivable where a legacy fallback exists
-         * (the hybrid loop): the issue stage then builds the pipeline
-         * under the merged batch-state view, or returns 0 so the batch
-         * takes the normal restore+check path.  The all-ws-free flush
-         * has no fallback — a failed build would drop the batch's
-         * draws — so it keeps requiring a cache hit. */
+        /* PSO miss is only survivable where a legacy fallback exists:
+         * the issue stage then builds the pipeline under the merged
+         * batch-state view, or returns 0 so the batch takes the normal
+         * restore+check path (hybrid loop) / the done_map degrade
+         * (all-ws-free flush).  Batches without a state snapshot cannot
+         * build — the merged view needs the recorded hot fields. */
         WSFREE_NO("pso");
     }
     MGLBatchBindResolveCtx rc;
@@ -339,11 +339,11 @@ static int mglBatchFlushWsFreeEligible(void *renderer, GLMContext glm_ctx,
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     MGLCommandState *command = areas.command;
-    MGLRenderEncoderOwner *encOwner =
-        command ? command->currentRenderEncoderOwner : NULL;
-    if (!encOwner || !mglRenderEncoderOwnerHasCurrent(encOwner)) {
-        return 0;
-    }
+    /* Neither an encoder owner nor an open encoder is disqualifying:
+     * the issue stage runs the same render-pass sync legacy cFbo runs,
+     * and that sync creates the encoder (and its owner) for the batch's
+     * FBO when none is open.  A sync failure degrades the batch to the
+     * replay-workspace fallback via done_map. */
     MGLRenderPassState passState;
     if (!command ||
         !mglRenderPassGetPersistentState(command, &passState)) {
@@ -359,9 +359,15 @@ static int mglBatchFlushWsFreeEligible(void *renderer, GLMContext glm_ctx,
         if (batch->command_count == 0u) {
             continue;
         }
+        /* Pass mismatches no longer disqualify the flush: the issue
+         * stage rotates the render pass per batch under the merged
+         * batch-state view (same sync legacy cFbo runs).  PSO misses are
+         * likewise survivable: the issue stage builds the pipeline under
+         * the merged view, and a failed build degrades just that batch
+         * to the workspace fallback via done_map. */
         const char *why = NULL;
         if (!mglBatchFlushWsFreeBatchEligibleEx(renderer, glm_ctx, batch,
-                                                &why, 1, 0)) {
+                                                &why, 0, 1)) {
             return 0;
         }
     }
@@ -463,7 +469,9 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
     MGLRenderEncoderOwner *encOwner =
         mglRendererCommandStateFor(renderer)->currentRenderEncoderOwner;
     enc->render_encoder_owner = encOwner;
-    if (!bindingOwner || !encOwner) {
+    /* encOwner may be NULL (no encoder open): the pass sync below
+     * creates the encoder + owner for the batch's FBO. */
+    if (!bindingOwner) {
         return 0;
     }
     if (mglBatchOpsRasterizationEmpty(renderer, glm_ctx, batch)) {
@@ -479,6 +487,33 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
                                   "SKIP_FULLY_CULLED",
                                   "front_and_back_culled", skipped_io);
         return 1;
+    }
+    /* P5: per-batch pass rotation.  Batches in one flush may target
+     * different FBOs / draw-buffer sets; the batch's pass state lives in
+     * its snapshot, so run the same render-pass sync legacy cFbo runs —
+     * under the merged batch-state view — whenever the live pass does
+     * not already match.  Encoder rotation refreshes encOwner; a sync
+     * failure degrades this batch to the workspace fallback. */
+    if (!encOwner || !mglRenderEncoderOwnerHasCurrent(encOwner) ||
+        !mglBatchOpsPassMatches(renderer, glm_ctx, batch)) {
+        GLMState tmp;
+        GLMState *saved_state =
+            mglBatchFlushWsFreeStateView(glm_ctx, batch, &tmp);
+        if (!saved_state) {
+            return 0;
+        }
+        const int pass_ok =
+            mglRenderPassSyncRenderPassStateForContext(renderer, glm_ctx);
+        glm_ctx->active_state = saved_state;
+        if (!pass_ok) {
+            return 0;
+        }
+        encOwner =
+            mglRendererCommandStateFor(renderer)->currentRenderEncoderOwner;
+        enc->render_encoder_owner = encOwner;
+        if (!encOwner) {
+            return 0;
+        }
     }
     void *pipeline = NULL;
     if (!mglBatchPsoActivateForBatch(renderer, batch, &pipeline) ||
