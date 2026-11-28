@@ -523,10 +523,7 @@ int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
                                 const MGLEncodeContext *encCtx)
 {
     if (!renderer || !batch || !glm_ctx || !encCtx ||
-        !batch->ops_eligible || batch->ops.count == 0u || !batch->ops.ops ||
-        /* Cull-distance emulation is a separate encode path the op
-         * stream does not cover. */
-        batch->path_uses_cull_distance) {
+        !batch->ops_eligible || batch->ops.count == 0u || !batch->ops.ops) {
         return 0;
     }
     /* Past the eligibility guard the batch counts as an op-replay

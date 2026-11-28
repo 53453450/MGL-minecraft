@@ -54,13 +54,14 @@ int mglBatchSimpleFullyCulled(int cull_face_enabled,
 
 /* Workspace-free batch gate — the renderer-independent head of
  * mglBatchFlushWsFreeBatchEligibleEx: the batch must carry a live op
- * stream and must not need the separate cull-distance encode path.
+ * stream.  Host-path draws (expansion, cull-distance) ride the same
+ * stream through the issue_expansion_draw hook; the all-ws-free flush
+ * excludes them separately for lack of a fallback workspace.
  * Pass-match / PSO / bind preflight stay renderer-side. */
 typedef struct MGLBatchWsFreeInputs {
     uint8_t ops_eligible;         /* batch->ops_eligible */
     uint8_t has_ops;              /* batch->ops.ops != NULL */
     uint32_t ops_count;           /* batch->ops.count */
-    uint8_t uses_cull_distance;   /* batch->path_uses_cull_distance */
 } MGLBatchWsFreeInputs;
 
 /* 1 when the batch's recorded state is sufficient for the

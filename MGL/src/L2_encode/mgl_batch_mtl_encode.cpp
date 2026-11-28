@@ -811,14 +811,17 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
     const MGLDrawEncodeState *dst = ops->draw_state;
     const MGLBatchOpStream *stream = &batch->ops;
 
-    /* Expansion batches (geometry shader / tessellation patches) route
-     * their draw ops through the host issue path, which reads
-     * ctx->active_state and may rotate the render encoder — the direct
-     * encode entries cannot express either.  Fail closed when the host
+    /* Host-path batches (geometry shader / tessellation patches /
+     * cull-distance emulation) route their draw ops through the host
+     * issue path: it reads ctx->active_state (installed as the merged
+     * batch-state view by the hook), runs the expansion/capture/split
+     * machinery, and may rotate the render encoder — the direct encode
+     * entries cannot express any of that.  Fail closed when the host
      * did not supply the hook: the caller falls back to legacy issue. */
     const int is_expansion = batch->path_has_geometry_shader ||
                              batch->retained_geometry_program ||
-                             batch->path_is_patches;
+                             batch->path_is_patches ||
+                             batch->path_uses_cull_distance;
     if (is_expansion && !ops->issue_expansion_draw) {
         return 0;
     }
@@ -1028,9 +1031,9 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
         }
         case MGL_BATCH_OP_SET_INDEX_BUFFER: {
             if (is_expansion) {
-                /* The expansion issue path resolves the GL element
-                 * buffer itself (mglIssueDrawElements → host resolve);
-                 * the walker's MTL index binding goes unused, so skip a
+                /* The host issue path resolves the GL element buffer
+                 * itself (mglIssueDrawElements → host resolve); the
+                 * walker's MTL index binding goes unused, so skip a
                  * resolve that could fail on transient buffers. */
                 indexGL = op->u.bind.object;
                 indexMTL = NULL;

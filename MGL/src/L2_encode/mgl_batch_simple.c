@@ -42,6 +42,5 @@ int mglBatchWsFreeShapeOk(const MGLBatchWsFreeInputs *in)
     if (!in) {
         return 0;
     }
-    return in->ops_eligible && in->has_ops && in->ops_count != 0u &&
-           !in->uses_cull_distance;
+    return in->ops_eligible && in->has_ops && in->ops_count != 0u;
 }

@@ -264,15 +264,9 @@ static int mglBatchFlushWsFreeBatchEligibleEx(void *renderer,
             .ops_eligible = batch->ops_eligible ? 1u : 0u,
             .has_ops = batch->ops.ops ? 1u : 0u,
             .ops_count = batch->ops.count,
-            .uses_cull_distance = batch->path_uses_cull_distance ? 1u : 0u,
         };
         if (!mglBatchWsFreeShapeOk(&shape)) {
-            /* Same why ordering as the inline checks this replaces:
-             * a missing op stream reports "ops" before cull distance. */
-            WSFREE_NO((!shape.ops_eligible || !shape.has_ops ||
-                       shape.ops_count == 0u)
-                          ? "ops"
-                          : "cull_distance");
+            WSFREE_NO("ops");
         }
     }
     /* An ICB-selected batch must keep its indirect-command-buffer issue:
@@ -347,12 +341,13 @@ static int mglBatchFlushWsFreeEligible(void *renderer, GLMContext glm_ctx,
         if (batch->command_count == 0u) {
             continue;
         }
-        /* Expansion batches (GS / tessellation) need the host issue
-         * path's per-draw processGLState under a batch-state view; the
-         * all-ws-free flush has no workspace to fall back on, so they
-         * stay on the hybrid/legacy paths. */
+        /* Host-path batches (GS / tessellation / cull-distance) need
+         * the issue hook's per-draw processGLState under a merged
+         * batch-state view; the all-ws-free flush has no workspace to
+         * fall back on, so they stay on the hybrid/legacy paths. */
         if (batch->path_has_geometry_shader ||
-            batch->retained_geometry_program || batch->path_is_patches) {
+            batch->retained_geometry_program || batch->path_is_patches ||
+            batch->path_uses_cull_distance) {
             return 0;
         }
         const char *why = NULL;

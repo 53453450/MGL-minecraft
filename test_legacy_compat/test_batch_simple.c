@@ -151,11 +151,6 @@ static void test_wsfree_shape(void)
     in = wsfree_base();
     in.ops_count = 0;
     CHECK(mglBatchWsFreeShapeOk(&in) == 0, "empty op stream rejected");
-
-    in = wsfree_base();
-    in.uses_cull_distance = 1;
-    CHECK(mglBatchWsFreeShapeOk(&in) == 0,
-          "cull-distance path rejected (separate encode path)");
 }
 
 int main(void)
