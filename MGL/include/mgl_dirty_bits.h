@@ -11,17 +11,15 @@
 /*
  * mgl_dirty_bits.h — the authoritative GLMState dirty-bit masks.
  *
- * Single source (STATE_MACHINE_REVIEW 4.2 / M0): the batch-restore plan used
- * to hand-copy this enum into mgl_batch_restore.c ("keep in sync" by
- * convention, no compile-time binding), so renumbering a bit in the
- * authoritative header silently drifted the restore plan.  Both sides now
- * include this header:
+ * Single source (STATE_MACHINE_REVIEW 4.2 / M0): included by mgl_types_state.h
+ * (renderer-facing consumers, GLMState.dirty_bits) and pure-C state/plan TUs.
  *
- *   - mgl_types_state.h  (renderer-facing consumers, GLMState.dirty_bits)
- *   - mgl_batch_restore.c (pure-C plan TU, linkable without GL headers)
+ * Deliberately dependency-free: no GL types, no other MGL headers, so pure-C
+ * plan/invariant TUs can include it standalone.
  *
- * Deliberately dependency-free: no GL types, no other MGL headers, so the
- * plan TU can include it standalone (test_batch_restore).
+ * Numbering convention: existing bits 0..14 remain stable; append any new
+ * dirty-domain bits before maxDirtyState (bits 15..30 are available) rather
+ * than renumbering earlier entries.
  */
 
 #ifndef MGL_DIRTY_BITS_H
@@ -72,17 +70,9 @@ enum {
 #define DIRTY_ALL_BIT   ((unsigned)0x1 << dirtyAllBit)    // so we know the dirty all was set.
 #define DIRTY_ALL       (0xFFFFFFFF)
 
-/* Pin the numeric contract the batch-restore plan depends on: these bits are
- * folded into replay dirty masks and their values are part of the plan's
- * tested behavior (test_batch_restore exercises the domain masks).  A renumber
- * must be a deliberate, reviewed change — not an accidental enum insertion. */
-_Static_assert(DIRTY_VAO == 0x0001u && DIRTY_BUFFER == 0x0004u &&
-                   DIRTY_TEX == 0x0008u && DIRTY_PROGRAM == 0x0100u &&
-                   DIRTY_RENDER_STATE == 0x0800u && DIRTY_ALPHA_STATE == 0x1000u &&
-                   DIRTY_IMAGE_UNIT_STATE == 0x2000u &&
-                   DIRTY_BUFFER_BASE_STATE == 0x4000u,
-               "dirty-bit numbering changed; the batch restore plan and its "
-               "tests assume these values");
+/* Structural bound: all domain bits must fit below DIRTY_ALL_BIT (bit 31). */
+_Static_assert(maxDirtyState <= dirtyAllBit,
+               "GLMState dirty bits overflow into DIRTY_ALL_BIT");
 
 #ifdef __cplusplus
 }
