@@ -177,7 +177,11 @@ static int mglBatchOpStreamEligible(void *renderer,
             .ops_count = batch->ops.count,
         };
         if (!mglBatchOpStreamShapeOk(&shape)) {
-            OPSTREAM_NO("ops");
+            OPSTREAM_NO(batch->has_dynamic_uniform_bindings ? "ops:dyn_ubo"
+                        : batch->has_dynamic_vertex_bindings ? "ops:dyn_vb"
+                        : batch->has_dynamic_texture_bindings ? "ops:dyn_tex"
+                        : batch->sampler_snapshots_mixed ? "ops:smp_mixed"
+                        : "ops:other");
         }
     }
     /* An ICB-selected batch must keep its indirect-command-buffer issue:
@@ -205,8 +209,9 @@ static int mglBatchOpStreamEligible(void *renderer,
     }
     MGLBatchBindResolveCtx local_rc;
     MGLBatchBindResolveCtx *rc = rc_out ? rc_out : &local_rc;
+    g_mglBatchOpsFailWhy = NULL;
     if (!mglBatchOpsPreflightBinds(renderer, glm_ctx, batch, rc)) {
-        OPSTREAM_NO("binds");
+        OPSTREAM_NO(g_mglBatchOpsFailWhy ? g_mglBatchOpsFailWhy : "binds");
     }
     /* A scissor-disabled batch needs a full-extent scissor reset at
      * consume time (the encoder keeps the previous batch's rect);
@@ -661,6 +666,8 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
                     continue;
                 }
                 MGL_PERF_INC(g_mglBatchOpsReplayFallbackSinceSwap);
+            } else {
+                mglPerfTallyOpStreamReject(why);
             }
         }
         mglBatchFlushHostIssueBatch(renderer, glm_ctx, pass, b, batch,

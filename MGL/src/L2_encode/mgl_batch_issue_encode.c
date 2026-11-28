@@ -342,6 +342,7 @@ int mglBatchOpsPreflightBinds(void *renderer, GLMContext glm_ctx,
     void *bindingOwner =
         areas.binding_state_owner ? *areas.binding_state_owner : NULL;
     if (!bindingOwner) {
+        g_mglBatchOpsFailWhy = "binds:no_owner";
         return 0;
     }
     MGLBatchBindResolveCtx rc;
@@ -389,10 +390,26 @@ int mglBatchOpsPreflightBinds(void *renderer, GLMContext glm_ctx,
         case MGL_BATCH_OP_SET_SAMPLER:
         case MGL_BATCH_OP_SET_UNIFORM_BUFFER: {
             MGLBatchOpBindResolution rs[8];
+            g_mglBatchOpsFailWhy = NULL;
             const int n = mglBatchOpResolveBind(&rc, op, rs,
                                       (uint32_t)(sizeof(rs) /
                                                  sizeof(rs[0])));
             if (n < 0) {
+                if (!g_mglBatchOpsFailWhy) {
+                    static const char *const kKindWhy[] = {
+                        [MGL_BATCH_OP_SET_VERTEX_BUFFER] = "binds:vb",
+                        [MGL_BATCH_OP_SET_VERTEX_ATTRIB_BUFFER] = "binds:attrib",
+                        [MGL_BATCH_OP_SET_FRAGMENT_BUFFER] = "binds:fb",
+                        [MGL_BATCH_OP_SET_INDEX_BUFFER] = "binds:ib",
+                        [MGL_BATCH_OP_SET_TEXTURE] = "binds:tex",
+                        [MGL_BATCH_OP_SET_SAMPLER] = "binds:smp",
+                        [MGL_BATCH_OP_SET_UNIFORM_BUFFER] = "binds:ubo",
+                    };
+                    const unsigned k = (unsigned)op->kind;
+                    g_mglBatchOpsFailWhy =
+                        (k < sizeof(kKindWhy) / sizeof(kKindWhy[0]) &&
+                         kKindWhy[k]) ? kKindWhy[k] : "binds:other";
+                }
                 return 0;
             }
             break;

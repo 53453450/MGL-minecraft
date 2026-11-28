@@ -676,7 +676,11 @@ Buffer *mglAcquireTransientBatchBuffer(GLMContext ctx, GLenum target)
         MGLTransientPoolNode *node = *head;
         while (node) {
             if (node->generation <= completed) {
-                return mglTakeTransientPoolNode(ctx, slot, link, node, target);
+                Buffer *buf = mglTakeTransientPoolNode(ctx, slot, link, node, target);
+                if (buf && buf->backend) {
+                    buf->backend->transient_mtl_idle = 1u;
+                }
+                return buf;
             }
             link = &node->next;
             node = node->next;
@@ -686,7 +690,11 @@ Buffer *mglAcquireTransientBatchBuffer(GLMContext ctx, GLenum target)
          * CoW-protects the in-flight Metal store; without this, each
          * in-flight batch beyond the pool depth paid CreateBufferWithBytes. */
         node = *head;
-        return mglTakeTransientPoolNode(ctx, slot, head, node, target);
+        Buffer *buf = mglTakeTransientPoolNode(ctx, slot, head, node, target);
+        if (buf && buf->backend) {
+            buf->backend->transient_mtl_idle = 0u;
+        }
+        return buf;
     }
 
     return mglNewTransientBatchBuffer(target);
@@ -1621,9 +1629,9 @@ bool mglAppendStreamMergedData(MGLDrawBatch *batch,
     return true;
 }
 
-void mglTrackPendingDrawBufferReads(GLMContext ctx,
-                                           const MGLDrawCommand *cmd,
-                                           bool uses_elements)
+void mglTrackPendingDrawVertexIndexReads(GLMContext ctx,
+                                         const MGLDrawCommand *cmd,
+                                         bool uses_elements)
 {
     if (!ctx || !cmd) return;
 
@@ -1678,7 +1686,14 @@ void mglTrackPendingDrawBufferReads(GLMContext ctx,
             }
         }
     }
+}
 
+void mglTrackPendingDrawBufferReads(GLMContext ctx,
+                                    const MGLDrawCommand *cmd,
+                                    bool uses_elements)
+{
+    if (!ctx || !cmd) return;
+    mglTrackPendingDrawVertexIndexReads(ctx, cmd, uses_elements);
     mglTrackPendingBaseBufferReads(ctx);
 }
 

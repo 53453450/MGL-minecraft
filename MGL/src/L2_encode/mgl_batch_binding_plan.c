@@ -25,6 +25,19 @@
 #include "mgl_renderer_core_state.h"   /* _MAX_DRAW_BUFFERS */
 #include "mgl_batch_replay.h"          /* mgl_batch_replay_attrib_can_bind_directly */
 
+const char *g_mglBatchOpsFailWhy = NULL;
+
+#define MGL_PLAN_FAIL(plan, why) \
+    do { (plan)->state = -1; g_mglBatchOpsFailWhy = (why); return 0; } while (0)
+
+static const char *const kMGLPlanUncoveredWhy[MGL_MAX_SHADER_RESOURCES] = {
+    "vplan:res_unknown", "vplan:res_ubo_stage", "vplan:res_plain_stage",
+    "vplan:res_ssbo", "vplan:res_in", "vplan:res_out", "vplan:res_subpass",
+    "vplan:res_image", "vplan:res_sampled_stage", "vplan:res_atomic",
+    "vplan:res_push", "vplan:res_sep_image", "vplan:res_sep_sampler",
+    "vplan:res_accel", "vplan:res_rayq",
+};
+
 void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan)
 {
     if (!plan) {
@@ -254,8 +267,7 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
         }
         if (explicitAttribMask &&
             (vao->enabled_attribs & (0x1u << att)) == 0u) {
-            plan->state = -1;
-            return 0;
+            MGL_PLAN_FAIL(plan, "vplan:attrib_disabled");
         }
         candidateMask |= (0x1u << att);
     }
@@ -282,8 +294,7 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
 
     plan->map.count = 0;
     if (mglRenderPlanVertexAttribBuffers(&plan->map, &planInput) != 0) {
-        plan->state = -1;
-        return 0;
+        MGL_PLAN_FAIL(plan, "vplan:attrib_plan");
     }
 
     /* Resolve every attribute once, then derive both bind maps:
@@ -305,8 +316,7 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
             /* Consumed attribute has no bound vertex buffer (e.g.
              * enabled_attribs==0 generic constant attrib): op stream
              * cannot emit current_vertex_attrib[] — fail closed. */
-            plan->state = -1;
-            return 0;
+            MGL_PLAN_FAIL(plan, "vplan:attrib_unbound");
         }
     }
     /* Vertex attrib buffers bind at offset 0 in the normal descriptor
@@ -366,8 +376,7 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
             }
         }
         if (!entry_covered && entry->buf != NULL) {
-            plan->state = -1;
-            return 0;
+            MGL_PLAN_FAIL(plan, "vplan:stream_uncovered");
         }
     }
 
@@ -404,8 +413,7 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
                 type == _STAGE_INPUT_RES ||
                 type == _STAGE_OUTPUT_RES;
             if (!covered) {
-                plan->state = -1;
-                return 0;
+                MGL_PLAN_FAIL(plan, kMGLPlanUncoveredWhy[type]);
             }
             /* Sampled-image arrays cannot be mapped per-element; the
              * record side also disqualifies them, this is defensive. */
@@ -414,15 +422,14 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
                     &prog->shader_resources_list[stage][type];
                 for (GLuint ri = 0; ri < list->count; ri++) {
                     if (list->list[ri].is_array) {
-                        plan->state = -1;
-                        return 0;
+                        MGL_PLAN_FAIL(plan, "vplan:sampled_array");
                     }
                 }
             }
         }
-        /* Struct-packed plain uniforms bind a freshly packed buffer per
-         * draw — not the recorded per-location GL buffers — so they
-         * need the buffer-map packing path and stay uncovered. */
+        /* Struct-packed plain uniforms up to 4KB are packed into the
+         * resolve context's inline scratch and bound via set*Bytes on the
+         * op-stream path; only oversized (>4KB) structs stay on host. */
         const MGLBufferBindingPlan *bplan =
             mglBufferBindingPlanEnsureBuilt(prog);
         const MGLStageBufferPlan *splan =
@@ -433,8 +440,11 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
                         _UNIFORM_CONSTANT_RES &&
                     mglRenderBufferPlanIsStructPacked(
                         splan->entries[e].flags)) {
-                    plan->state = -1;
-                    return 0;
+                    if (splan->entries[e].struct_size == 0u ||
+                        splan->entries[e].struct_size > 4096u ||
+                        splan->entries[e].element_count == 0u) {
+                        MGL_PLAN_FAIL(plan, "vplan:struct_packed_uniform");
+                    }
                 }
             }
         }

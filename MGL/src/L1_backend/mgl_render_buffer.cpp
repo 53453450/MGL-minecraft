@@ -60,6 +60,31 @@ extern "C" {
 #include <objc/runtime.h>
 #include "mgl_buffer_backend.h"
 
+/* PERF7 CoW attribution: call site of the next snapshot (render thread). */
+extern "C" int mglPerfSummaryEnabled(void);
+extern "C" void mglPerfTallyBufferCow(unsigned name, const char* site,
+                                      uint64_t bytes, int64_t size,
+                                      unsigned target, unsigned usage,
+                                      unsigned storage_flags,
+                                      unsigned access_flags,
+                                      unsigned attr_bits);
+static const char* s_mglCowSite = "?";
+
+static void mglTallyBufferCow(const Buffer* buffer, uint64_t bytes) {
+    if (!buffer || !mglPerfSummaryEnabled()) return;
+    unsigned attr = 0;
+    if (buffer->mapped) attr |= 1u;
+    if (mglBufferStorageIsPersistent(buffer->access_flags)) attr |= 2u;
+    if (mglBufferMapIsCoherent(buffer->access_flags)) attr |= 4u;
+    if (buffer->plain_uniform_slot) attr |= 8u;
+    if (buffer->gpu_write_target) attr |= 16u;
+    if (buffer->transient_batch_buffer) attr |= 32u;
+    mglPerfTallyBufferCow(buffer->name, s_mglCowSite, bytes,
+                          static_cast<int64_t>(buffer->size),
+                          0u, 0u,
+                          buffer->storage_flags, buffer->access_flags, attr);
+}
+
 int mglRenderBufferSubDataStorage(Buffer* buffer,
                                      size_t offset,
                                      size_t size,
@@ -110,8 +135,11 @@ int mglRenderBufferSubDataStorage(Buffer* buffer,
 
     MTL::Buffer* bufferBeforeSnapshot = metalBuffer;
     if (cpuBase && cpuBase != metalBase) {
-        memmove(cpuBase + offset, bytes, size);
+        if (bytes != cpuBase + offset) {
+            memmove(cpuBase + offset, bytes, size);
+        }
         void* snapshotBuffer = nullptr;
+        s_mglCowSite = "subdata";
         if (mglRenderSnapshotSharedDirtyBuffer(
                 buffer, &snapshotBuffer, err, errcap) != 0) {
             return MGL_RENDER_BUFFER_OPERATION_ERROR;
@@ -123,6 +151,13 @@ int mglRenderBufferSubDataStorage(Buffer* buffer,
         if (!metalBuffer || !metalBase) {
             if (err && errcap) snprintf(err, errcap, "snapshot has no contents");
             return MGL_RENDER_BUFFER_OPERATION_ERROR;
+        }
+        if (metalBuffer != bufferBeforeSnapshot &&
+            !mglBufferMapIsCoherent(buffer->access_flags)) {
+            /* Snapshot already holds the full up-to-date CPU shadow; clear
+             * dirty_bits + written range so the next draw flush does not
+             * CoW-clone the exact same buffer a second time. */
+            mglBufferMarkSyncedToMetal(buffer);
         }
     }
 
@@ -1033,6 +1068,7 @@ void mglRenderNoteBufferEncoded(Buffer* buffer) {
         mgl::gBufferFrameGeneration.load(std::memory_order_acquire);
     MGLBufferBackend* backend = mglBufferBackendEnsure(buffer);
     backend->mtl_last_use_generation = generation;
+    backend->transient_mtl_idle = 0u;
     mgl::gBufferWindowTagged.store(true, std::memory_order_release);
 
     mgl::BufferCowPool* pool = mgl::bufferCowPool(buffer, false);
@@ -1079,6 +1115,16 @@ int mglRenderSnapshotSharedDirtyBuffer(Buffer* buffer,
         snapshotLength = std::min(snapshotLength, buffer->data.buffer_size);
     }
     if (snapshotLength == 0) return 0;
+
+    /* Recycled transient_batch_buffer whose GPU generation has already
+     * completed (proven by mglAcquireTransientBatchBuffer's generation
+     * fence): overwrite its Metal store in place once instead of CoW-cloning. */
+    if (buffer->transient_batch_buffer && buffer->backend &&
+        buffer->backend->transient_mtl_idle &&
+        metalLength >= snapshotLength) {
+        buffer->backend->transient_mtl_idle = 0u;
+        return 0;
+    }
 
     /* Indexed GPU-write targets (SSBO / atomic / XFB) share one Metal store
      * across VS and FS.  Cloning the CPU shadow per stage bind left the
@@ -1162,6 +1208,7 @@ int mglRenderSnapshotSharedDirtyBuffer(Buffer* buffer,
     mgl::installBufferCowSnapshot(buffer, snapshot);
     mglRenderNoteBufferEncoded(buffer);
     mglRecordBufferCowSnapshot(cowBytes);
+    mglTallyBufferCow(buffer, cowBytes);
     *metal_buffer_out = mglBufferMtl(buffer);
     return 0;
 }
@@ -1225,6 +1272,8 @@ int mglRenderSnapshotSharedBufferRange(Buffer* buffer,
     mgl::installBufferCowSnapshot(buffer, snapshot);
     mglRenderNoteBufferEncoded(buffer);
     mglRecordBufferCowSnapshot(metalLength);
+    s_mglCowSite = "range";
+    mglTallyBufferCow(buffer, metalLength);
     *metal_buffer_out = mglBufferMtl(buffer);
     return 0;
 }
@@ -1238,6 +1287,7 @@ int mglRenderUpdateDirtyBuffer(Buffer* buffer,
         return MGL_RENDER_BUFFER_OPERATION_ERROR;
     }
 
+    bool freshlyBound = false;
     auto ensureMetalBuffer = [&]() -> int {
         if (mglBufferMtl(buffer)) {
             return MGL_RENDER_BUFFER_OPERATION_HANDLED;
@@ -1245,6 +1295,7 @@ int mglRenderUpdateDirtyBuffer(Buffer* buffer,
         const int bindResult =
             mglRenderBindBufferStorage(buffer, err, errcap);
         if (bindResult == MGL_RENDER_BUFFER_BOUND) {
+            freshlyBound = (buffer->data.buffer_data != 0);
             return MGL_RENDER_BUFFER_OPERATION_HANDLED;
         }
         if (bindResult == MGL_RENDER_BUFFER_NOT_APPLICABLE) {
@@ -1279,11 +1330,19 @@ int mglRenderUpdateDirtyBuffer(Buffer* buffer,
         if (bindResult != MGL_RENDER_BUFFER_OPERATION_HANDLED) {
             return bindResult;
         }
+        if (freshlyBound) {
+            /* mglRenderBindBufferStorage just created and initialized the
+             * Metal store from cpuData — skip redundant CoW + memmove. */
+            mglBufferMarkAbsorbedByMetal(
+                buffer, mglBufferMapIsCoherent(buffer->access_flags));
+            return MGL_RENDER_BUFFER_OPERATION_HANDLED;
+        }
 
         MTL::Buffer* metalBuffer =
             static_cast<MTL::Buffer*>(mglBufferMtl(buffer));
         MTL::Buffer* bufferBeforeSnapshot = metalBuffer;
         void* snapshotBuffer = nullptr;
+        s_mglCowSite = "upd_small";
         if (mglRenderSnapshotSharedDirtyBuffer(
                 buffer, &snapshotBuffer, err, errcap) != 0) {
             return MGL_RENDER_BUFFER_OPERATION_ERROR;
@@ -1370,7 +1429,20 @@ int mglRenderUpdateDirtyBuffer(Buffer* buffer,
     if (bindResult != MGL_RENDER_BUFFER_OPERATION_HANDLED) {
         return bindResult;
     }
+    if (freshlyBound) {
+        const bool coherentMapped =
+            mglBufferMapIsCoherent(buffer->access_flags);
+        if (coherentMapped) {
+            mglBufferAssignDirtyBitsOf(buffer, DIRTY_BUFFER_DATA);
+        } else {
+            mglBufferMarkSyncedToMetal(buffer);
+        }
+        return MGL_RENDER_BUFFER_OPERATION_HANDLED;
+    }
+    MTL::Buffer* bufferBeforeSnapshot =
+        static_cast<MTL::Buffer*>(mglBufferMtl(buffer));
     void* snapshotBuffer = nullptr;
+    s_mglCowSite = "upd_large";
     if (mglRenderSnapshotSharedDirtyBuffer(
             buffer, &snapshotBuffer, err, errcap) != 0) {
         return MGL_RENDER_BUFFER_OPERATION_ERROR;
@@ -1405,13 +1477,20 @@ int mglRenderUpdateDirtyBuffer(Buffer* buffer,
         if (buffer->data.buffer_size > 0) {
             modifyLength = std::min(modifyLength, buffer->data.buffer_size);
         }
+        if (buffer->transient_batch_buffer && buffer->size > 0) {
+            modifyLength = std::min(modifyLength, static_cast<size_t>(buffer->size));
+        }
         uint8_t* cpuData = buffer->data.buffer_data >= 0x1000u
             ? reinterpret_cast<uint8_t*>(
                   static_cast<uintptr_t>(buffer->data.buffer_data))
             : nullptr;
         uint8_t* metalData =
             static_cast<uint8_t*>(metalBuffer->contents());
-        if (cpuData && metalData && cpuData != metalData && modifyLength > 0) {
+        /* Only upload in-place when CoW did NOT replace the Metal store;
+         * mglRenderSnapshotSharedDirtyBuffer already populated the new
+         * snapshot (matching the < 4096 path above). */
+        if (metalBuffer == bufferBeforeSnapshot && cpuData && metalData &&
+            cpuData != metalData && modifyLength > 0) {
             size_t uploadOffset = 0;
             size_t uploadLength = 0;
             if (mgl::bufferShadowUploadRange(

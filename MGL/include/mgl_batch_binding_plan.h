@@ -105,6 +105,20 @@ typedef struct MGLBatchBindResolveCtx {
     uint64_t base_vb_off[MGL_MAX_VERTEX_ATTRIB_BINDINGS];
     uint8_t  dyn_vb_dirty_slots[MGL_MAX_DYNAMIC_VERTEX_BINDINGS];
     uint8_t  dyn_vb_dirty_count;
+    /* Per-batch scratch for struct-packed plain uniforms & small inline
+     * plain uniforms resolved during preflight and reused during op replay
+     * via Metal setVertexBytes/setFragmentBytes (zero MTL::Buffer allocs). */
+    uint8_t  inline_pack_buf[4096];
+    uint32_t inline_pack_used;
+    struct {
+        uint8_t  stage;
+        uint16_t entry_index;
+        uint32_t element;
+        uint32_t metal_slot;
+        uint32_t offset;
+        uint32_t length;
+    } struct_pack_cache[16];
+    uint8_t  struct_pack_count;
 } MGLBatchBindResolveCtx;
 
 /* Resolve the program bound to `stage` from the batch key via the
@@ -211,6 +225,11 @@ int mglBatchPsoActivateForBatch(void *renderer, GLMContext ctx,
                                 void **pipeline_out);
 
 void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan);
+
+/* Diagnostic: string literal naming the most recent op-stream plan /
+ * preflight failure (render thread only).  Cleared by the eligibility
+ * check before preflight; read for the PERF7 reject tally. */
+extern const char *g_mglBatchOpsFailWhy;
 
 /* Build the plan for `batch` (uses batch->key.vao_name plus the key's
  * program/pipeline names).  Returns 1 when the plan is usable

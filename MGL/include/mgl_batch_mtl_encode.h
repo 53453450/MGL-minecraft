@@ -143,7 +143,9 @@ enum { MGL_BATCH_MTL_BUFFER_BIND_MAX = 64 };
 typedef struct MGLBatchBufferBindReq {
     void *mtl_buffer;
     void *gl_buffer; /* optional; mglNoteBufferEncoded when encoded */
+    const void *inline_bytes; /* non-NULL: set*Bytes instead of set*Buffer */
     uint64_t offset;
+    uint32_t inline_length;
     uint32_t metal_slot;
     uint8_t is_vertex_stage; /* 1 = VS, 0 = FS */
 } MGLBatchBufferBindReq;
@@ -212,7 +214,9 @@ int mgl_batch_mtl_apply_sampler_snapshot(
 
 typedef struct MGLBatchOpBindResolution {
     void *mtl_object;        /* MTLBuffer / MTLTexture / MTLSamplerState */
+    const void *inline_bytes;/* non-NULL: bind inline bytes via set*Bytes */
     uint64_t offset;         /* buffer offset after resolution (0 for tex) */
+    uint32_t inline_length;  /* byte count when inline_bytes != NULL */
     uint32_t metal_slot;     /* resolved Metal binding slot */
     uint32_t binding_stage;  /* MGL_RENDER_BINDING_STAGE_* */
     uint32_t resource_kind;  /* MGL_RENDER_RESOURCE_BINDING_* */

@@ -254,6 +254,9 @@ bool mglAppendStreamMergedData(MGLDrawBatch *batch,
                                const MGLDrawCommand *srcCmd,
                                MGLDrawCommand *storedCmd);
 void mglTrackPendingBaseBufferReads(GLMContext ctx);
+void mglTrackPendingDrawVertexIndexReads(GLMContext ctx,
+                                         const MGLDrawCommand *cmd,
+                                         bool uses_elements);
 void mglTrackPendingDrawBufferReads(GLMContext ctx, const MGLDrawCommand *cmd,
                                     bool uses_elements);
 

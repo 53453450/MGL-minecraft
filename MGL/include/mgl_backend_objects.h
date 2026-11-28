@@ -189,6 +189,10 @@ struct MGLBufferBackend {
     size_t element_emulation_out_index_count;
     /* The no-copy MTLBuffer's deallocator owns the CPU range in BufferData. */
     uint8_t owns_cpu_storage;
+    /* Set when a recycled transient_batch_buffer's Metal store is provably
+     * idle (node->generation <= completed), letting UpdateDirty overwrite it
+     * in place once instead of CoW-cloning.  Cleared on first write/encode. */
+    uint8_t transient_mtl_idle;
     /* Generation of the last encode that referenced mtl_data (0 = never).
      * Lets unpooled Shared stores take the same idle in-place upload path as
      * CoW pool slots once gBufferCompletedGeneration catches up. */

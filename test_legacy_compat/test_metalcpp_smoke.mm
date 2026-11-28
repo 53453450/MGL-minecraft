@@ -98,6 +98,9 @@ extern "C" uint8_t *mglUploadExpandScratchAcquire(size_t size)
 }
 extern "C" void mglUploadExpandScratchRelease(uint8_t *ptr) { free(ptr); }
 extern "C" void mglRecordBufferCowSnapshot(uint64_t) {}
+extern "C" void mglPerfTallyBufferCow(unsigned, const char *, uint64_t, int64_t,
+                                      unsigned, unsigned, unsigned, unsigned,
+                                      unsigned) {}
 extern "C" void mglDispatchError(GLMContext, const char *, GLenum) {}
 extern "C" bool mglTexLevelInternalFormatCompressed(GLint) { return false; }
 extern "C" GLint mglCompressedInternalFormatToSizedUncompressed(GLint internalformat)

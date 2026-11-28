@@ -231,6 +231,129 @@ void mglRecordBufferCowSnapshot(uint64_t bytes)
 }
 
 #include <mach/mach_time.h>
+#include <os/lock.h>
+#include <string.h>
+
+/* ---- PERF7 keyed tallies ------------------------------------------------ */
+
+#define MGL_TALLY_REJECT_SLOTS 48
+#define MGL_TALLY_COW_SLOTS    96
+typedef struct { const char *why; uint64_t n; } MGLRejectTally;
+typedef struct {
+    unsigned name; const char *site;
+    uint64_t n, bytes;
+    int64_t size; unsigned target, usage, storage_flags, access_flags, attr;
+} MGLCowTally;
+static os_unfair_lock s_tally_lock = OS_UNFAIR_LOCK_INIT;
+static MGLRejectTally s_reject_tally[MGL_TALLY_REJECT_SLOTS];
+static uint32_t s_reject_tally_count;
+static MGLCowTally s_cow_tally[MGL_TALLY_COW_SLOTS];
+static uint32_t s_cow_tally_count;
+static uint64_t s_cow_tally_other_n, s_cow_tally_other_bytes;
+
+void mglPerfTallyOpStreamReject(const char *why)
+{
+    if (!why || !mglPerfSummaryEnabled()) return;
+    os_unfair_lock_lock(&s_tally_lock);
+    uint32_t i = 0;
+    for (; i < s_reject_tally_count; i++) {
+        if (s_reject_tally[i].why == why ||
+            strcmp(s_reject_tally[i].why, why) == 0) {
+            s_reject_tally[i].n++;
+            break;
+        }
+    }
+    if (i == s_reject_tally_count && i < MGL_TALLY_REJECT_SLOTS) {
+        s_reject_tally[i].why = why;
+        s_reject_tally[i].n = 1;
+        s_reject_tally_count++;
+    }
+    os_unfair_lock_unlock(&s_tally_lock);
+}
+
+void mglPerfTallyBufferCow(unsigned name, const char *site, uint64_t bytes,
+                           int64_t size, unsigned target, unsigned usage,
+                           unsigned storage_flags, unsigned access_flags,
+                           unsigned attr_bits)
+{
+    if (!mglPerfSummaryEnabled()) return;
+    if (!site) site = "?";
+    os_unfair_lock_lock(&s_tally_lock);
+    uint32_t i = 0;
+    for (; i < s_cow_tally_count; i++) {
+        if (s_cow_tally[i].name == name && s_cow_tally[i].site == site) {
+            break;
+        }
+    }
+    if (i == s_cow_tally_count) {
+        if (i >= MGL_TALLY_COW_SLOTS) {
+            s_cow_tally_other_n++;
+            s_cow_tally_other_bytes += bytes;
+            os_unfair_lock_unlock(&s_tally_lock);
+            return;
+        }
+        memset(&s_cow_tally[i], 0, sizeof(s_cow_tally[i]));
+        s_cow_tally[i].name = name;
+        s_cow_tally[i].site = site;
+        s_cow_tally_count++;
+    }
+    MGLCowTally *t = &s_cow_tally[i];
+    t->n++;
+    t->bytes += bytes;
+    t->size = size;
+    t->target = target;
+    t->usage = usage;
+    t->storage_flags = storage_flags;
+    t->access_flags = access_flags;
+    t->attr = attr_bits;
+    os_unfair_lock_unlock(&s_tally_lock);
+}
+
+static void mglPrintPerfTallies(FILE *out, uint64_t frames)
+{
+    os_unfair_lock_lock(&s_tally_lock);
+    if (frames == 0) frames = 1;
+    fprintf(out, "MGL PERF7: opStreamReject/%llu frames:",
+            (unsigned long long)frames);
+    /* Sort descending (tiny arrays: selection sort). */
+    for (uint32_t a = 0; a < s_reject_tally_count; a++) {
+        uint32_t best = a;
+        for (uint32_t b = a + 1; b < s_reject_tally_count; b++) {
+            if (s_reject_tally[b].n > s_reject_tally[best].n) best = b;
+        }
+        MGLRejectTally tmp = s_reject_tally[a];
+        s_reject_tally[a] = s_reject_tally[best];
+        s_reject_tally[best] = tmp;
+        fprintf(out, " %s=%llu", s_reject_tally[a].why,
+                (unsigned long long)s_reject_tally[a].n);
+    }
+    for (uint32_t a = 0; a < s_cow_tally_count; a++) {
+        uint32_t best = a;
+        for (uint32_t b = a + 1; b < s_cow_tally_count; b++) {
+            if (s_cow_tally[b].bytes > s_cow_tally[best].bytes) best = b;
+        }
+        MGLCowTally tmp = s_cow_tally[a];
+        s_cow_tally[a] = s_cow_tally[best];
+        s_cow_tally[best] = tmp;
+    }
+    fprintf(out, " | cowTop:");
+    for (uint32_t a = 0; a < s_cow_tally_count && a < 10; a++) {
+        const MGLCowTally *t = &s_cow_tally[a];
+        fprintf(out, " [buf=%u %s n=%llu bytes=%llu size=%lld tgt=0x%x "
+                     "usage=0x%x sf=0x%x af=0x%x attr=0x%x]",
+                t->name, t->site, (unsigned long long)t->n,
+                (unsigned long long)t->bytes, (long long)t->size, t->target,
+                t->usage, t->storage_flags, t->access_flags, t->attr);
+    }
+    fprintf(out, " other: n=%llu bytes=%llu\n",
+            (unsigned long long)s_cow_tally_other_n,
+            (unsigned long long)s_cow_tally_other_bytes);
+    s_reject_tally_count = 0;
+    s_cow_tally_count = 0;
+    s_cow_tally_other_n = 0;
+    s_cow_tally_other_bytes = 0;
+    os_unfair_lock_unlock(&s_tally_lock);
+}
 
 static FILE *mglPerfOutputStream(void)
 {
@@ -346,6 +469,7 @@ void mglPrintPerfSummary(double frame_interval_ms)
           c.flush_op_stream_only, c.batch_op_stream_issue,
           c.batch_ops_recorded, c.batch_ops_mismatch,
           c.batch_ops_replay, c.batch_ops_replay_fallback);
+    mglPrintPerfTallies(mglPerfOutputStream(), interval > 1 ? interval : 1);
 
     if (frame_interval_ms > 33.0) {
         fprintf(stderr, "MGL PERF SLOW FRAME: %.1fms — see counters above for breakdown", frame_interval_ms);

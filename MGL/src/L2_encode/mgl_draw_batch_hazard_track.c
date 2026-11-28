@@ -314,32 +314,65 @@ void mglTrackPendingReadRange(GLMContext ctx, Buffer *buffer, uint64_t start, ui
     uint32_t bucket = mglBufferRangeBucket(buffer);
     if (cb->buffer_read_range_next) {
         MGLBufferReadRange *merged = NULL;
+        uint32_t same_buf_nodes = 0u;
         uint32_t *link_ptr = &cb->buffer_read_range_bucket[bucket];
         while (*link_ptr) {
             uint32_t idx = *link_ptr - 1u;
             MGLBufferReadRange *range = &cb->buffer_read_ranges[idx];
-            if (range->buffer == buffer &&
-                start <= range->end && range->start <= end) {
-                if (!merged) {
-                    if (start < range->start) range->start = start;
-                    if (end > range->end) range->end = end;
-                    merged = range;
-                    start = merged->start;
-                    end = merged->end;
-                    link_ptr = &cb->buffer_read_range_next[idx];
-                } else {
-                    if (range->start < merged->start) merged->start = range->start;
-                    if (range->end > merged->end) merged->end = range->end;
-                    start = merged->start;
-                    end = merged->end;
-                    *link_ptr = cb->buffer_read_range_next[idx];
+            if (range->buffer == buffer) {
+                same_buf_nodes++;
+                if (start <= range->end && range->start <= end) {
+                    if (!merged) {
+                        if (start < range->start) range->start = start;
+                        if (end > range->end) range->end = end;
+                        merged = range;
+                        start = merged->start;
+                        end = merged->end;
+                        link_ptr = &cb->buffer_read_range_next[idx];
+                    } else {
+                        if (range->start < merged->start) merged->start = range->start;
+                        if (range->end > merged->end) merged->end = range->end;
+                        start = merged->start;
+                        end = merged->end;
+                        *link_ptr = cb->buffer_read_range_next[idx];
+                    }
+                    continue;
                 }
-            } else {
-                link_ptr = &cb->buffer_read_range_next[idx];
             }
+            link_ptr = &cb->buffer_read_range_next[idx];
         }
         if (merged) {
             return;
+        }
+        /* Bound per-buffer bucket chain length: multi-draw terrain arenas
+         * (Sodium) issue hundreds of disjoint sub-ranges in one VBO per flush.
+         * Once one buffer exceeds 16 disjoint intervals, collapse all of its
+         * intervals in this bucket into one bounding [min, max] range so
+         * inserts stay O(1) instead of O(K^2). */
+        if (same_buf_nodes >= 16u) {
+            MGLBufferReadRange *hull = NULL;
+            uint32_t *lp = &cb->buffer_read_range_bucket[bucket];
+            while (*lp) {
+                uint32_t idx = *lp - 1u;
+                MGLBufferReadRange *range = &cb->buffer_read_ranges[idx];
+                if (range->buffer == buffer) {
+                    if (!hull) {
+                        if (start < range->start) range->start = start;
+                        if (end > range->end) range->end = end;
+                        hull = range;
+                        lp = &cb->buffer_read_range_next[idx];
+                    } else {
+                        if (range->start < hull->start) hull->start = range->start;
+                        if (range->end > hull->end) hull->end = range->end;
+                        *lp = cb->buffer_read_range_next[idx];
+                    }
+                } else {
+                    lp = &cb->buffer_read_range_next[idx];
+                }
+            }
+            if (hull) {
+                return;
+            }
         }
     }
 

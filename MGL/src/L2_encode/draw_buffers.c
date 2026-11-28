@@ -2526,24 +2526,9 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
     if (ctx->draw_defer_enabled && mode != GL_PATCHES &&
         !mglMultiDrawNeedsXfbImmediate(ctx)) {
         Buffer *elementBuffer = mglCurrentElementBuffer(ctx, __func__);
-        for (GLsizei i = 0; i < drawcount; i++) {
-            if (count[i] == 0) {
-                continue;
-            }
-
-            MGLDrawCommand cmd;
-            memset(&cmd, 0, sizeof(cmd));
-            cmd.type = MGL_CMD_DRAW_ELEMENTS_BASE_VERTEX;
-            cmd.mode = mode;
-            cmd.count = count[i];
-            cmd.indexType = type;
-            cmd.indexBufferOffset = (GLuint)(uintptr_t)indices[i];
-            cmd.element_buffer_name = elementBuffer ? elementBuffer->name : 0u;
-            cmd.baseVertex = basevertex[i];
-            cmd.instanceCount = 1;
-            cmd.draw_id = (GLint)i;
-            mglRecordDrawCommand(ctx, &cmd);
-        }
+        mglRecordMultiDrawElementsBaseVertex(
+            ctx, mode, count, type, indices, drawcount, basevertex,
+            elementBuffer ? elementBuffer->name : 0u);
         return;
     }
 

@@ -457,6 +457,12 @@ void mglDrainTransientPoolForContext(GLMContext ctx);
 void mglComputeStateKey(GLMContext ctx, GLenum mode, bool uses_elements, MGLStateKey *out);
 bool mglStateKeysEqual(const MGLStateKey *a, const MGLStateKey *b);
 void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd);
+void mglRecordMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode,
+                                          const GLsizei *count, GLenum type,
+                                          const void *const *indices,
+                                          GLsizei drawcount,
+                                          const GLint *basevertex,
+                                          GLuint element_buffer_name);
 void mglFlushCommandBuffer(GLMContext ctx);
 void mglFlushPendingDraws(GLMContext ctx);
 /* MGL_EAGER_COMMIT: submit the command buffer once work is already

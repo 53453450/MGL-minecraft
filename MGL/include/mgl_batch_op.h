@@ -150,10 +150,15 @@ typedef enum MGLBatchRasterState {
 /* Bumped when the record layout changes; trace consumers compare it. */
 #define MGL_BATCH_OP_ABI_VERSION 2
 
-/* u.bind.flags for MGL_BATCH_OP_SET_UNIFORM_BUFFER: the op binds a
- * default-block (plain) uniform buffer from the program's per-location
- * table rather than a GL UBO binding point. */
-#define MGL_BATCH_OP_BIND_PLAIN_UNIFORM 0x1u
+/* u.bind.flags for MGL_BATCH_OP_SET_UNIFORM_BUFFER:
+ *  - PLAIN_UNIFORM: default-block (plain) uniform buffer from the program's
+ *    per-location table rather than a GL UBO binding point.
+ *  - STRUCT_PACKED: packed default-block uniform struct entry (slot = index
+ *    in stage's MGLStageBufferPlan, object = Program*, offset = element index).
+ *  - STAGE_FRAGMENT: stage selector for STRUCT_PACKED (0 = VS, 1 = FS). */
+#define MGL_BATCH_OP_BIND_PLAIN_UNIFORM  0x1u
+#define MGL_BATCH_OP_BIND_STRUCT_PACKED  0x2u
+#define MGL_BATCH_OP_BIND_STAGE_FRAGMENT 0x4u
 
 /* The stream is a flat array of fixed-size records; a size change is an ABI
  * change and must bump MGL_BATCH_OP_ABI_VERSION. */

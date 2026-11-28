@@ -513,7 +513,12 @@ inline BufferCowSnapshot takeBufferCowSnapshot(MTL::Device* device,
         : nullptr;
     if (!snapshot) return {};
 
-    if (pool && pool->slots.size() < 8) {
+    /* Keep small buffers (< 4KB) at 8 slots (matches unit-test cap); allow
+     * 32 slots for medium dynamic buffers (4KB–256KB, e.g. MC/Sodium ring
+     * subdata buffers CoW'd ~20x/frame) to eliminate AGXBuffer kernel churn. */
+    const size_t maxPoolSlots =
+        (length >= 4096u && length <= kGlobalPoolMaxBytes) ? 32u : 8u;
+    if (pool && pool->slots.size() < maxPoolSlots) {
         try {
             pool->slots.push_back({snapshot, 0});
             return {snapshot, true};

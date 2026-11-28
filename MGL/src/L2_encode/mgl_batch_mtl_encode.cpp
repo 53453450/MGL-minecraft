@@ -194,6 +194,32 @@ extern "C" int mgl_batch_mtl_encode_buffer_binds(void *binding_state_owner,
     MGLRenderBindingSnapshot snapshot = {0};
     for (uint32_t i = 0; i < count; i++) {
         const MGLBatchBufferBindReq *r = &reqs[i];
+        if (r->inline_bytes && r->inline_length > 0u) {
+            if (r->is_vertex_stage) {
+                mglRenderBindingUpdateVertexBuffer(
+                    reinterpret_cast<MGLBindingState*>(binding_state_owner),
+                    NULL, 0u, r->metal_slot);
+                MGL_PERF_INC(g_mglSetVertexBufferCallsSinceSwap);
+                if (snapshot.vertex_op_count <
+                    MGL_RENDER_BINDING_SNAPSHOT_MAX_OPS) {
+                    snapshot.vertex_ops[snapshot.vertex_op_count++] =
+                        (MGLRenderBindingOp){1u, r->metal_slot, 0u, NULL,
+                                             r->inline_bytes, r->inline_length};
+                }
+            } else {
+                mglRenderBindingUpdateFragmentBuffer(
+                    reinterpret_cast<MGLBindingState*>(binding_state_owner),
+                    NULL, 0u, r->metal_slot);
+                MGL_PERF_INC(g_mglSetFragmentBufferCallsSinceSwap);
+                if (snapshot.fragment_op_count <
+                    MGL_RENDER_BINDING_SNAPSHOT_MAX_OPS) {
+                    snapshot.fragment_ops[snapshot.fragment_op_count++] =
+                        (MGLRenderBindingOp){1u, r->metal_slot, 0u, NULL,
+                                             r->inline_bytes, r->inline_length};
+                }
+            }
+            continue;
+        }
         if (!r->mtl_buffer) {
             continue;
         }
@@ -796,6 +822,8 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
             }
             bufReqs[nbuf].mtl_buffer = dynRs[k].mtl_object;
             bufReqs[nbuf].gl_buffer = dynGl[k];
+            bufReqs[nbuf].inline_bytes = NULL;
+            bufReqs[nbuf].inline_length = 0u;
             bufReqs[nbuf].offset = dynRs[k].offset;
             bufReqs[nbuf].metal_slot = dynRs[k].metal_slot;
             bufReqs[nbuf].is_vertex_stage = dynRs[k].is_vertex_stage;
@@ -910,12 +938,17 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
                 return 0;
             }
             for (int k = 0; k < n; k++) {
+                const int has_inline =
+                    (rs[k].inline_bytes != NULL && rs[k].inline_length > 0u);
                 if (nbuf >= MGL_BATCH_MTL_BUFFER_BIND_MAX ||
-                    !rs[k].mtl_object) {
+                    (!rs[k].mtl_object && !has_inline)) {
                     return 0;
                 }
                 bufReqs[nbuf].mtl_buffer = rs[k].mtl_object;
-                bufReqs[nbuf].gl_buffer = op->u.bind.object;
+                bufReqs[nbuf].gl_buffer =
+                    has_inline ? NULL : op->u.bind.object;
+                bufReqs[nbuf].inline_bytes = rs[k].inline_bytes;
+                bufReqs[nbuf].inline_length = rs[k].inline_length;
                 bufReqs[nbuf].offset = rs[k].offset;
                 bufReqs[nbuf].metal_slot = rs[k].metal_slot;
                 bufReqs[nbuf].is_vertex_stage = rs[k].is_vertex_stage;

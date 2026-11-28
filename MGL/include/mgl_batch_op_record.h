@@ -72,6 +72,9 @@ int mglBatchOpRecordDepthBias(MGLBatchOpStream *stream, float bias,
  * flag; slot is the uniform location, not a GL UBO binding index. */
 int mglBatchOpRecordPlainUniform(MGLBatchOpStream *stream, uint16_t location,
                                  void *object, uint64_t offset);
+int mglBatchOpRecordStructPackedUniform(MGLBatchOpStream *stream,
+                                        uint16_t entry_index, int is_fragment,
+                                        uint32_t element);
 int mglBatchOpRecordDraw(MGLBatchOpStream *stream, uint32_t primitive,
                          uint32_t vertex_start, uint32_t vertex_count,
                          uint32_t instance_count, uint32_t base_instance);
