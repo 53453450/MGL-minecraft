@@ -605,14 +605,16 @@ extern "C" int mgl_batch_mtl_issue_icb_batch(
     }
 
     const int indexed = batch->uses_elements ? 1 : 0;
+    uint64_t icbBase = 0;
     void *icb =
-        ops->create_icb(ops->ctx, indexed, (uint64_t)batch->command_count);
+        ops->create_icb(ops->ctx, indexed, (uint64_t)batch->command_count,
+                        &icbBase);
     if (!icb) {
         /* create_icb traces FALLBACK itself on exception/nil. */
         return 0;
     }
 
-    (void)mgl_batch_mtl_reset_icb(icb, 0, (uint64_t)batch->command_count);
+    (void)mgl_batch_mtl_reset_icb(icb, icbBase, (uint64_t)batch->command_count);
     const uint32_t primType = (uint32_t)batch->key.primitive_type;
 
     if (indexed) {
@@ -637,7 +639,8 @@ extern "C" int mgl_batch_mtl_issue_icb_batch(
                     !mtlIndex ? "icb_resolve_element" : "icb_prepared_index");
                 return 0;
             }
-            void *indirectCommand = mgl_batch_mtl_icb_command(icb, (uint64_t)i);
+            void *indirectCommand =
+                mgl_batch_mtl_icb_command(icb, icbBase + (uint64_t)i);
             if (!indirectCommand) {
                 mgl_batch_mtl_trace_icb(ops, i, "FALLBACK", "icb_command_nil");
                 return 0;
@@ -652,7 +655,8 @@ extern "C" int mgl_batch_mtl_issue_icb_batch(
     } else {
         for (uint32_t i = 0; i < batch->command_count; i++) {
             const MGLDrawCommand *cmd = &batch->commands[i];
-            void *indirectCommand = mgl_batch_mtl_icb_command(icb, (uint64_t)i);
+            void *indirectCommand =
+                mgl_batch_mtl_icb_command(icb, icbBase + (uint64_t)i);
             if (!indirectCommand) {
                 mgl_batch_mtl_trace_icb(ops, i, "FALLBACK", "icb_command_nil");
                 return 0;
@@ -668,7 +672,7 @@ extern "C" int mgl_batch_mtl_issue_icb_batch(
     }
 
     (void)mgl_batch_mtl_use_render_resource(render_encoder_owner, icb, 1u, 1u);
-    (void)mgl_batch_mtl_execute_icb(render_encoder_owner, icb, 0,
+    (void)mgl_batch_mtl_execute_icb(render_encoder_owner, icb, icbBase,
                                     (uint64_t)batch->command_count);
     for (uint32_t i = 0; i < batch->command_count; i++) {
         mgl_batch_mtl_trace_icb(ops, i, "SUBMIT", "icb");

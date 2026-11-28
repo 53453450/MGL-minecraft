@@ -24,13 +24,16 @@
 #include "mgl_batch_encode_shared.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include "mgl_buffer_backend.h"
+#include "mgl_render_api_lifecycle.h"   /* mglRenderReleaseMetalObject */
 
 typedef struct {
     void *r;
     MGLDrawBatch *batch;
     GLMContext ctx;
     const MGLEncodeContext *enc;
-    void *sticky_icb; /* +1 reference held for the C driver's lifetime */
+    /* Only used when no MGLCommandState is reachable (early init): the
+     * created ICB is then owned per-call and released at issue end. */
+    void *sticky_icb;
 } MGLIcbMdiCtx;
 
 static void mglIcbTrace(void *v, uint32_t i, const char *phase, const char *reason)
@@ -77,9 +80,30 @@ static int mglIcbResolve(void *v, uint32_t i, uint32_t gl_itype, void **mtl,
     return 1;
 }
 
-static void *mglIcbCreate(void *v, int indexed, uint64_t count)
+static void *mglIcbCreate(void *v, int indexed, uint64_t count,
+                          uint64_t *base_out)
 {
     MGLIcbMdiCtx *c = (MGLIcbMdiCtx *)v;
+    if (base_out) {
+        *base_out = 0;
+    }
+    MGLCommandState *cs = mglRendererMutableCommandStateFor(c->r);
+    if (cs) {
+        if (!cs->icbOwner &&
+            mglRenderCreateICBOwner(&cs->icbOwner) != 0) {
+            cs->icbOwner = NULL;
+        }
+        if (cs->icbOwner) {
+            void *icb = mglRenderAcquireICBRange(cs->icbOwner, indexed, count,
+                                                 base_out);
+            if (icb) {
+                return icb;
+            }
+            mglIcbTrace(v, 0, "FALLBACK", "icb_acquire_nil");
+        }
+    }
+    /* No command state / owner unavailable: per-call creation, released at
+     * issue end via the sticky slot (pre-CODING-F3 behaviour). */
     int failed = 0;
     void *icb = mglRendererCreateIndirectCommandBuffer(c->r, indexed, count,
                                                            &failed);
@@ -91,12 +115,8 @@ static void *mglIcbCreate(void *v, int indexed, uint64_t count)
         mglIcbTrace(v, 0, "FALLBACK", "icb_create_nil");
         return NULL;
     }
-    if (c->sticky_icb) {
-        CFRelease(c->sticky_icb);
-        c->sticky_icb = NULL;
-    }
     c->sticky_icb = icb;
-    return c->sticky_icb;
+    return icb;
 }
 
 static void *mglStreamIdx(void *v)
@@ -163,7 +183,7 @@ int mglBatchIssueIndirectCommandBufferBatch(void *renderer, MGLDrawBatch *batch,
         (int)icbCfg.enable, (int)icbCfg.disable, os_ok,
         encCtx ? encCtx->render_encoder_owner : NULL, &ops);
     if (ctx.sticky_icb) {
-        CFRelease(ctx.sticky_icb);
+        mglRenderReleaseMetalObject(ctx.sticky_icb);
         ctx.sticky_icb = NULL;
     }
     return ok ? 1 : 0;

@@ -5,6 +5,7 @@
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_pixel.h"
 #include "mgl_render_api_lifecycle.h"
+#include "mgl_render_api_command.h"
 #include "mgl_render_pixel.h"
 extern "C" {
 #include "pixel_utils.h"
@@ -575,6 +576,106 @@ void mglRenderDestroyMDIScratchOwner(MGLMDIScratchOwner ** owner_handle) {
     if (!owner_handle || !*owner_handle) return;
     mgl::MDIScratchOwner* owner =
         reinterpret_cast<mgl::MDIScratchOwner*>(*owner_handle);
+    *owner_handle = nullptr;
+    delete owner;
+}
+
+int mglRenderCreateICBOwner(MGLICBOwner ** owner_out) {
+    if (owner_out) *owner_out = nullptr;
+    if (!owner_out) return -1;
+    mgl::ICBOwner* owner = new (std::nothrow) mgl::ICBOwner();
+    if (!owner) return -1;
+    *owner_out = reinterpret_cast<decltype(*owner_out)>(owner);
+    return 0;
+}
+
+void *mglRenderAcquireICBRange(MGLICBOwner * owner_handle, int indexed,
+                               uint64_t command_count, uint64_t * base_out) {
+    if (base_out) *base_out = 0;
+    mgl::ICBOwner* owner =
+        reinterpret_cast<mgl::ICBOwner*>(static_cast<void*>(owner_handle));
+    if (!owner || command_count == 0 || indexed < 0 || indexed > 1) {
+        return nullptr;
+    }
+    const int slot = indexed ? 1 : 0;
+    const bool need_alloc =
+        !owner->slots[slot] ||
+        owner->used[slot] >
+            std::numeric_limits<uint64_t>::max() - command_count ||
+        owner->used[slot] + command_count > owner->capacity[slot];
+    if (need_alloc) {
+        /* Out of room (or fresh slot): allocate a bigger segment.  The old
+         * segment moves to the retired ring — earlier batches in this CB
+         * already encoded executeCommandsInBuffer ranges against it, and
+         * useResource keeps it alive on the command buffer regardless.
+         * Capacity doubles geometrically so a growing CB does not segment
+         * per batch. */
+        uint64_t newcap = owner->capacity[slot]
+                              ? owner->capacity[slot] * 2u
+                              : 128u;
+        while (newcap < command_count) {
+            if (newcap > std::numeric_limits<uint64_t>::max() / 2u) {
+                newcap = command_count;
+                break;
+            }
+            newcap *= 2u;
+        }
+        const uint32_t command_types = indexed ? 2u : 1u;
+        void* buffer = nullptr;
+        if (mglRenderCreateIndirectCommandBuffer(
+                command_types, 1, 1, 0, 0, newcap, 32u, &buffer) != 0 ||
+            !buffer) {
+            return nullptr;
+        }
+        if (owner->slots[slot]) {
+            owner->retired.push_back(owner->slots[slot]);
+        }
+        constexpr size_t kMaxRetiredICB = 8u;
+        while (owner->retired.size() > kMaxRetiredICB) {
+            void* oldest = owner->retired.front();
+            owner->retired.erase(owner->retired.begin());
+            if (oldest) {
+                static_cast<NS::Object*>(oldest)->release();
+            }
+        }
+        owner->slots[slot] = buffer;
+        owner->capacity[slot] = newcap;
+        owner->used[slot] = 0;
+    }
+    const uint64_t base = owner->used[slot];
+    owner->used[slot] += command_count;
+    if (base_out) *base_out = base;
+    return owner->slots[slot];
+}
+
+void mglRenderResetICBOwner(MGLICBOwner * owner_handle) {
+    mgl::ICBOwner* owner =
+        reinterpret_cast<mgl::ICBOwner*>(static_cast<void*>(owner_handle));
+    if (!owner) return;
+    /* CB boundary: retire the live segments (same deferred-release ring as
+     * MDIScratchOwner — earlier CBs may still be in flight). */
+    for (int i = 0; i < 2; i++) {
+        if (owner->slots[i]) {
+            owner->retired.push_back(owner->slots[i]);
+            owner->slots[i] = nullptr;
+        }
+        owner->capacity[i] = 0;
+        owner->used[i] = 0;
+    }
+    constexpr size_t kMaxRetiredICB = 8u;
+    while (owner->retired.size() > kMaxRetiredICB) {
+        void* oldest = owner->retired.front();
+        owner->retired.erase(owner->retired.begin());
+        if (oldest) {
+            static_cast<NS::Object*>(oldest)->release();
+        }
+    }
+}
+
+void mglRenderDestroyICBOwner(MGLICBOwner ** owner_handle) {
+    if (!owner_handle || !*owner_handle) return;
+    mgl::ICBOwner* owner =
+        reinterpret_cast<mgl::ICBOwner*>(*owner_handle);
     *owner_handle = nullptr;
     delete owner;
 }

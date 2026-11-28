@@ -22,6 +22,13 @@ extern "C" {
 void *mglRendererMdiScratchBuffer(void *renderer, uint64_t length,
                                   uint64_t *offset_out);
 const MGLCommandState *mglRendererCommandStateFor(void *renderer);
+/* Mutable twin for callers that update command-state fields (ICB hints,
+ * denylist, icbOwner).  Same GL-thread confinement as the const accessor. */
+MGLCommandState *mglRendererMutableCommandStateFor(void *renderer);
+/* Mutable GPU-recovery state for callers that reset retry gates. */
+struct MGLGPURecoveryState_t;
+typedef struct MGLGPURecoveryState_t MGLGPURecoveryState;
+MGLGPURecoveryState *mglRendererMutableGPURecoveryFor(void *renderer);
 bool mglRenderUpdateDirtyBaseBufferList(GLMContext ctx,
                                         BufferMapList *buffer_map_list,
                                         const char *where);

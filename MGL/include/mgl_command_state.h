@@ -73,6 +73,11 @@ typedef struct MGLCommandState_t {
      * entries are GL program names (0 = empty slot). */
     GLuint icbDeniedPrograms[MGL_ICB_DENIED_PROGRAMS_MAX];
     uint8_t icbDeniedCount;
+    /* Per-command-buffer ICB arena (CODING-F3): batches bump-allocate
+     * disjoint command ranges inside one indirect command buffer per
+     * (CB, indexedness), retired into a deferred ring at CB boundaries —
+     * same lifecycle as mdiArgsScratchOwner.  NULL until first ICB batch. */
+    MGLICBOwner *_Nullable icbOwner;
 } MGLCommandState;
 
 #ifdef __cplusplus

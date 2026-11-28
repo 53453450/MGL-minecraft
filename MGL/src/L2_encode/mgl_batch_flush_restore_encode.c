@@ -97,9 +97,8 @@ static void fRestore(void *v, uint32_t b, uint32_t forced)
       (c->st->last_key_valid ? &c->key : NULL), forced); }
 static void mglBatchFlushSetIcbPipelineHint(void *r, int want)
 {
-    MGLRendererStateAreas areas;
-    mglRendererFillStateAreas(r, &areas);
-    if (areas.command) areas.command->pipeline_wants_icb = want;
+    MGLCommandState *cs = mglRendererMutableCommandStateFor(r);
+    if (cs) cs->pipeline_wants_icb = want;
 }
 
 static int fCheck(void *v, uint32_t b)

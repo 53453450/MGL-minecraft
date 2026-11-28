@@ -245,6 +245,16 @@ int mglRenderCreateAuxFunctions(
  * persistent +1 reference; returned buffers are borrowed migration views. */
 int mglRenderCreateMDIScratchOwner(MGLMDIScratchOwner **owner_out);
 
+/* Per-command-buffer ICB arena (CODING-F3): Acquire bump-allocates a
+ * command range inside the current CB's indirect command buffer and
+ * reports its base index through base_out (may be NULL).  Returns NULL on
+ * allocation failure — callers fall back to per-batch creation. */
+int mglRenderCreateICBOwner(MGLICBOwner **owner_out);
+void *mglRenderAcquireICBRange(MGLICBOwner *owner, int indexed,
+                               uint64_t command_count, uint64_t *base_out);
+void mglRenderResetICBOwner(MGLICBOwner *owner);
+void mglRenderDestroyICBOwner(MGLICBOwner **owner);
+
 void mglRenderResetMDIScratchOwner(MGLMDIScratchOwner *owner);
 
 void mglRenderDestroyMDIScratchOwner(MGLMDIScratchOwner **owner);

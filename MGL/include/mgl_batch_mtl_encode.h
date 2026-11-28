@@ -119,8 +119,12 @@ typedef struct MGLBatchIcbIssueOps {
     void *ctx;
     void (*on_trace)(void *ctx, uint32_t cmd_index, const char *phase,
                      const char *reason);
-    /* ObjC @try create; return ICB or NULL. */
-    void *(*create_icb)(void *ctx, int indexed, uint64_t command_count);
+    /* Create/obtain the ICB for this batch.  On success returns the buffer
+     * and writes the command-range base index to *base_out (when non-NULL);
+     * the batch's commands occupy [base, base + command_count).  Returns
+     * NULL → caller falls back. */
+    void *(*create_icb)(void *ctx, int indexed, uint64_t command_count,
+                        uint64_t *base_out);
     int (*resolve_index)(void *ctx, uint32_t cmd_index, uint32_t gl_index_type,
                          void **mtl_index_out, uint64_t *index_offset_inout,
                          uint32_t *mtl_index_type_out);

@@ -883,6 +883,45 @@ struct MDIScratchOwner {
     uint64_t offset = 0;
 };
 
+/* Per-command-buffer indirect command buffer arena (CODING-F3).  One
+ * MTLIndirectCommandBuffer per (CB, indexedness) slot; batches bump-allocate
+ * disjoint command ranges inside it via Acquire, so K ICB batches in one CB
+ * cost one allocation instead of K.  At CB boundaries (same points as
+ * MDIScratchOwner reset) both slots are retired into `retired` — the ring
+ * keeps the Metal references alive while earlier CBs may still be in flight,
+ * mirroring the AUDIT-037/037 heuristic for scratch buffers. */
+struct ICBOwner {
+    ~ICBOwner() {
+        flushRetired();
+        releaseSlots();
+    }
+
+    void flushRetired() {
+        for (void* icb : retired) {
+            if (icb) {
+                static_cast<NS::Object*>(icb)->release();
+            }
+        }
+        retired.clear();
+    }
+
+    void releaseSlots() {
+        for (int i = 0; i < 2; i++) {
+            if (slots[i]) {
+                static_cast<NS::Object*>(slots[i])->release();
+                slots[i] = nullptr;
+            }
+            capacity[i] = 0;
+            used[i] = 0;
+        }
+    }
+
+    void *slots[2] = {nullptr, nullptr};
+    uint64_t capacity[2] = {0, 0};
+    uint64_t used[2] = {0, 0};
+    std::vector<void*> retired;
+};
+
 struct RenderPassIdentityOwner {
     MGLRenderPassIdentityState state{};
     MGLRenderFboMatchCacheState cache{};

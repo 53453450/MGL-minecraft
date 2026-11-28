@@ -23,6 +23,7 @@
 #include "mgl_capability.h"        /* MGLCapabilityHasBug */
 #include "mgl_frame_activity.h"
 #include "mgl_gpu_recovery.h"      /* mglPlatformShellGuardedCallCtx */
+#include "mgl_gpu_recovery_state.h" /* MGLGPURecoveryState retry gates */
 #include "mgl_env_flag.h"        /* mgl_env_flag_enabled (uncached) */
 #include "mgl_metal_ref.h"
 #include "mgl_pso_format_class.h"
@@ -185,9 +186,7 @@ static void mglPsoBuildMarkIcbProgramDenied(void *renderer,
     if (programName == 0) {
         return;
     }
-    MGLRendererStateAreas areas;
-    mglRendererFillStateAreas(renderer, &areas);
-    MGLCommandState *cmd = areas.command;
+    MGLCommandState *cmd = mglRendererMutableCommandStateFor(renderer);
     if (cmd) {
         int found = 0;
         for (uint32_t i = 0; i < cmd->icbDeniedCount; i++) {
@@ -200,10 +199,11 @@ static void mglPsoBuildMarkIcbProgramDenied(void *renderer,
             cmd->icbDeniedPrograms[cmd->icbDeniedCount++] = (GLuint)programName;
         }
     }
-    if (areas.gpu_recovery) {
-        areas.gpu_recovery->pipelineRetryAfter = 0.0;
-        areas.gpu_recovery->programMismatchRetryAfter = 0.0;
-        areas.gpu_recovery->interfaceMismatchRetryAfter = 0.0;
+    MGLGPURecoveryState *recovery = mglRendererMutableGPURecoveryFor(renderer);
+    if (recovery) {
+        recovery->pipelineRetryAfter = 0.0;
+        recovery->programMismatchRetryAfter = 0.0;
+        recovery->interfaceMismatchRetryAfter = 0.0;
     }
 }
 

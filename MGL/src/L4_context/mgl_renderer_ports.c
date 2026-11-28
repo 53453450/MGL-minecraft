@@ -78,6 +78,20 @@ const MGLCommandState *mglRendererCommandStateFor(void *renderer)
     return areas.command;
 }
 
+MGLCommandState *mglRendererMutableCommandStateFor(void *renderer)
+{
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+    return (MGLCommandState *)areas.command;
+}
+
+MGLGPURecoveryState *mglRendererMutableGPURecoveryFor(void *renderer)
+{
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+    return (MGLGPURecoveryState *)areas.gpu_recovery;
+}
+
 /* Body of the former -[MGLRenderPassManager mdiArgumentScratchBufferWithDevice:
  * length:offset:].  The arena itself is C++ (mglRenderAllocateMDIScratch) and
  * the owner pointer is a field of the command state, so no Objective-C message

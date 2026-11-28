@@ -30,6 +30,7 @@ typedef struct MGLCommandBufferOwner MGLCommandBufferOwner;
 typedef struct MGLCommandBufferRecoveryOwner MGLCommandBufferRecoveryOwner;
 typedef struct MGLCommandQueueOwner MGLCommandQueueOwner;
 typedef struct MGLCullDistanceIndexPlan MGLCullDistanceIndexPlan;
+typedef struct MGLICBOwner MGLICBOwner;
 typedef struct MGLMDIScratchOwner MGLMDIScratchOwner;
 typedef struct MGLPendingEventOwner MGLPendingEventOwner;
 typedef struct MGLPipelineCacheOwner MGLPipelineCacheOwner;

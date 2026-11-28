@@ -411,6 +411,9 @@ void mglPassManagerResetMDIScratch(MGLRenderPassManager *manager)
     if (manager->state->mdiArgsScratchOwner) {
         mglRenderResetMDIScratchOwner(manager->state->mdiArgsScratchOwner);
     }
+    /* ICB segments follow the same CB-boundary retirement as MDI scratch:
+     * a new CB may overwrite ranges the previous CB is still reading. */
+    mglRenderResetICBOwner(manager->state->icbOwner);
 }
 
 void mglPassManagerInstallNewRenderPassDescriptor(MGLRenderPassManager *manager)
@@ -466,6 +469,7 @@ void mglPassManagerShutdown(MGLRenderPassManager *manager)
     mglPassManagerClearCurrentRenderEncoder(manager);
     mglPassManagerDiscardCurrentCommandBuffer(manager);
     mglRenderDestroyMDIScratchOwner(&state->mdiArgsScratchOwner);
+    mglRenderDestroyICBOwner(&state->icbOwner);
     mglPassManagerReleaseDetachedCommandBufferIfOwned(manager, NULL);
     mglPassManagerEndCommandBufferCommit(manager);
     mglRenderDestroyCommandBufferOwner(&state->currentCommandBufferOwner);
