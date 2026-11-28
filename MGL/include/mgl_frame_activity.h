@@ -276,6 +276,11 @@ extern MGL_ATOMIC(uint64_t) g_mglBatchOpsMismatchSinceSwap;
  * the legacy per-command issue. */
 extern MGL_ATOMIC(uint64_t) g_mglBatchOpsReplaySinceSwap;
 extern MGL_ATOMIC(uint64_t) g_mglBatchOpsReplayFallbackSinceSwap;
+/* Batches issued through the workspace-free issue helper — covers the
+ * all-ws-free flush, the hybrid per-batch path and the pass-rotation
+ * tier, so hybrid engagement is visible even when no flush is
+ * all-simple (wsFree= only counts whole-flush workspace skips). */
+extern MGL_ATOMIC(uint64_t) g_mglBatchWsFreeIssueSinceSwap;
 /* Shadow plan: batches planned, path predictions that disagree with the
  * real scheduler, and planner/executor failures. */
 extern MGL_ATOMIC(uint64_t) g_mglShadowPlanBatchesSinceSwap;
@@ -497,6 +502,7 @@ typedef struct MGLPerfCounters {
     uint64_t batch_ops_mismatch;
     uint64_t batch_ops_replay;
     uint64_t batch_ops_replay_fallback;
+    uint64_t batch_wsfree_issue;
     uint64_t shadow_plan_batches;
     uint64_t shadow_path_mismatch;
     uint64_t shadow_plan_fail;
@@ -613,6 +619,7 @@ static inline MGLPerfCounters mglSnapshotPerfCounters(void)
     c.batch_ops_mismatch = MGL_FRAME_LOAD(g_mglBatchOpsMismatchSinceSwap);
     c.batch_ops_replay = MGL_FRAME_LOAD(g_mglBatchOpsReplaySinceSwap);
     c.batch_ops_replay_fallback = MGL_FRAME_LOAD(g_mglBatchOpsReplayFallbackSinceSwap);
+    c.batch_wsfree_issue = MGL_FRAME_LOAD(g_mglBatchWsFreeIssueSinceSwap);
     c.shadow_plan_batches = MGL_FRAME_LOAD(g_mglShadowPlanBatchesSinceSwap);
     c.shadow_path_mismatch = MGL_FRAME_LOAD(g_mglShadowPathMismatchSinceSwap);
     c.shadow_plan_fail = MGL_FRAME_LOAD(g_mglShadowPlanFailSinceSwap);
@@ -724,6 +731,7 @@ static inline void mglResetPerfCounters(void)
     MGL_FRAME_STORE(g_mglBatchOpsMismatchSinceSwap, 0);
     MGL_FRAME_STORE(g_mglBatchOpsReplaySinceSwap, 0);
     MGL_FRAME_STORE(g_mglBatchOpsReplayFallbackSinceSwap, 0);
+    MGL_FRAME_STORE(g_mglBatchWsFreeIssueSinceSwap, 0);
     MGL_FRAME_STORE(g_mglShadowPlanBatchesSinceSwap, 0);
     MGL_FRAME_STORE(g_mglShadowPathMismatchSinceSwap, 0);
     MGL_FRAME_STORE(g_mglShadowPlanFailSinceSwap, 0);

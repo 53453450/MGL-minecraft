@@ -526,7 +526,11 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
         return 0;
     }
     /* g_mglBatchOpsReplaySinceSwap is incremented inside
-     * mglBatchIssueDirectBatchOps on success — do not double-count. */
+     * mglBatchIssueDirectBatchOps on success — do not double-count.
+     * wsIssue counts the batch-level ws-free issue itself (all-ws-free
+     * loop, hybrid try_wsfree and pass-rotation tier share this
+     * helper), which replay= cannot distinguish from legacy fIssD. */
+    MGL_PERF_INC(g_mglBatchWsFreeIssueSinceSwap);
     MGL_PERF_INC(g_mglBatchesDirectSinceSwap);
     MGL_PERF_ADD(g_mglDrawDirectSinceSwap, cmd_count);
     if (loop_st) {
