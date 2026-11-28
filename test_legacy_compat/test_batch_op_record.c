@@ -248,10 +248,9 @@ static void test_ops_record_eligible(void)
     in.draw_defer_enabled = 0;
     CHECK(mglBatchOpsRecordEligible(&in) == 0, "defer off rejected");
 
-    /* Every disqualifier independently vetoes the op stream — this is
-     * the coverage ceiling for ws-free/op replay. */
-    in = ops_base(); in.stream_merged = 1;
-    CHECK(mglBatchOpsRecordEligible(&in) == 0, "stream_merged veto");
+    /* Stream-merged batches are ops-eligible: the merge rewrites every
+     * draw through the transient index buffer, so the op stream covers
+     * them like any other batch. */
     in = ops_base(); in.retained_geometry_program = 1;
     CHECK(mglBatchOpsRecordEligible(&in) == 0, "retained GS veto");
     in = ops_base(); in.has_dynamic_uniform_bindings = 1;

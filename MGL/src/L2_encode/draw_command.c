@@ -43,6 +43,7 @@
 #include "mgl_sampler_compat.h"
 #include "mgl_texture_compat.h"
 #include "mgl_texture_binding_resolve.h"
+#include "mgl_texture_bind.h"
 #include "mgl_sampled_fallback.h"
 #include "mgl_texture_sampler.h"
 #include "mgl_batch_hazard.h"
@@ -860,7 +861,6 @@ static int mglBatchOpsDisqualified(GLMContext ctx, const MGLDrawBatch *batch)
     MGLBatchOpsEligibleInputs in;
     memset(&in, 0, sizeof(in));
     in.draw_defer_enabled = ctx->draw_defer_enabled ? 1u : 0u;
-    in.stream_merged = batch->stream_merged ? 1u : 0u;
     in.retained_geometry_program = batch->retained_geometry_program ? 1u : 0u;
     in.has_dynamic_uniform_bindings =
         batch->has_dynamic_uniform_bindings ? 1u : 0u;
@@ -953,8 +953,13 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch,
      * `object` the GL Buffer* — mapping both to a Metal buffer index is the
      * consumer's job (the pipeline's vertex descriptor decides, the same
      * resolution the flush-side VBIND pass does).  stride/divisor are
-     * vertex-descriptor state baked into the PSO, not bind-op payload. */
-    const VertexArray *vao = ctx->active_state->vao;
+     * vertex-descriptor state baked into the PSO, not bind-op payload.
+     * Stream-merged batches draw from the transient vao_snapshot (its
+     * bindings/attribs point at stream_vertex_buffer), not the live VAO. */
+    const VertexArray *vao =
+        batch->stream_merged
+            ? (const VertexArray *)batch->vao_snapshot
+            : ctx->active_state->vao;
     if (vao) {
         for (uint32_t i = 0; i < MGL_MAX_VERTEX_ATTRIB_BINDINGS; i++) {
             const BufferBinding *vb = &vao->bindings[i];
@@ -1153,6 +1158,13 @@ static void mglBatchOpsRecordCommand(GLMContext ctx, MGLDrawBatch *batch,
          * Buffer* is stored; resolving it to MTLBuffer stays consumer-side
          * like the texture binds above. */
         Buffer *ebo = mglDrawCommandElementBuffer(ctx, cmd);
+        if (!ebo && batch->stream_index_buffer) {
+            /* Stream-merge stores its transposed index data in a pooled
+             * transient buffer whose name is 0, so the name lookup above
+             * cannot resolve it; the batch field is the authoritative
+             * source (same one the legacy stream issue consumes). */
+            ebo = (Buffer *)batch->stream_index_buffer;
+        }
         if (ebo) {
             (void)mglBatchOpRecordBind(&batch->ops, MGL_BATCH_OP_SET_INDEX_BUFFER,
                                        0, ebo, 0);
@@ -1616,9 +1628,12 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
     if (batch->command_count == 0u) {
         mglBatchCapturePathInputs(ctx, batch, &stored_cmd);
     }
-    if (!can_stream_merge) {
-        mglBatchOpsRecordCommand(ctx, batch, &stored_cmd, cmd_uses_elements);
-    }
+    /* Stream-merged appends record ops too: stored_cmd already carries
+     * the merged index buffer + byte offset, and merged output is always
+     * indexed (the merge rewrites every draw through stream_index_buffer)
+     * regardless of the source command's element flag. */
+    mglBatchOpsRecordCommand(ctx, batch, &stored_cmd,
+                             cmd_uses_elements || can_stream_merge);
     batch->commands[batch->command_count] = stored_cmd;
     batch->command_count++;
     cb->total_commands++;
@@ -1770,6 +1785,12 @@ static void *mglBatchResolveBufferMtl(MGLBatchBindResolveCtx *rc,
     if (!mglBufferMtl(glBuf)) {
         mglRendererBindMTLBuffer(rc->renderer, glBuf);
     }
+    if (!mglBufferMtl(glBuf)) {
+        /* Transient stream-merge buffers materialize through the
+         * process-buffer port (same call the legacy stream issue makes
+         * before binding stream_index_buffer), not BindMTLBuffer. */
+        (void)mglRendererProcessBuffer(rc->renderer, glBuf);
+    }
     if (mglBufferMtl(glBuf) &&
         mglRenderBufferHasCPUDirty(glBuf->data.dirty_bits)) {
         (void)mglRendererUpdateDirtyBuffer(rc->renderer, glBuf);
@@ -1891,6 +1912,16 @@ static int mglBatchResolveSampledBinds(MGLBatchBindResolveCtx *rc,
                 Texture *tex = (Texture *)op->u.bind.object;
                 MGLTextureSampledFacts facts;
                 mglTextureSampledFacts(tex, &facts);
+                if (tex && rc->renderer &&
+                    (!facts.has_mtl || facts.dirty)) {
+                    /* Dirty/missing Metal texture: run the same
+                     * materialize+upload entry the legacy sampled bind
+                     * uses, then re-read facts.  Without this a texture
+                     * with pending CPU uploads would silently bind the
+                     * fallback texture. */
+                    (void)mglRendererBindMTLTexture(rc->renderer, tex);
+                    mglTextureSampledFacts(tex, &facts);
+                }
                 /* Cache for the paired SET_SAMPLER resolve. */
                 if (unit < TEXTURE_UNITS) {
                     rc->tex_facts[unit] = facts;
