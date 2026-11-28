@@ -863,6 +863,7 @@ static int mglBatchOpsDisqualified(GLMContext ctx, const MGLDrawBatch *batch)
     in.draw_defer_enabled = ctx->draw_defer_enabled ? 1u : 0u;
     in.retained_geometry_program = batch->retained_geometry_program ? 1u : 0u;
     in.has_geometry_shader = batch->path_has_geometry_shader ? 1u : 0u;
+    in.is_patches = batch->path_is_patches ? 1u : 0u;
     in.has_dynamic_uniform_bindings =
         batch->has_dynamic_uniform_bindings ? 1u : 0u;
     in.has_dynamic_vertex_bindings =
@@ -1665,6 +1666,12 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
     if (batch->command_count == 0u) {
         mglBatchCapturePathInputs(ctx, batch, &stored_cmd);
     }
+    /* Mode-derived flag updated per command, not just at capture: the
+     * state key collapses every emulated mode (patches, fans, quads,
+     * adjacency) into primitive_type 0xFF, so a batch could in principle
+     * mix GL_PATCHES with another emulated mode — flag it if ANY
+     * appended draw is GL_PATCHES. */
+    batch->path_is_patches |= (stored_cmd.mode == GL_PATCHES) ? 1u : 0u;
     /* Stream-merged appends record ops too: stored_cmd already carries
      * the merged index buffer + byte offset, and merged output is always
      * indexed (the merge rewrites every draw through stream_index_buffer)

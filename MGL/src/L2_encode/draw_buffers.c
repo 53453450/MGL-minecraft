@@ -1628,6 +1628,34 @@ static Program *mglCurrentGeometryDrawProgram(GLMContext ctx)
     return pipeline ? pipeline->stage_programs[_GEOMETRY_SHADER] : NULL;
 }
 
+/* CPU-bracketed query check for expansion draws (GS / tessellation).
+ * Pipeline-statistic, primitive, shader-invocation, clipping and
+ * transform-feedback query results are recorded while the draw issues;
+ * an expansion's counts only exist after its GPU passes run, and
+ * mglEndQuery does not flush the deferred buffer for these targets —
+ * so an active one forces the draw onto the immediate path (ordinary
+ * draws survive deferral because S8 records their counters synchronously
+ * at record time; expansion counts cannot be known until the GPU work
+ * finishes).  Sample queries (slots 0-2) are GPU-side visibility counts
+ * and stay deferrable; GL_TIME_ELAPSED (slot 5) flushes at both ends. */
+static int mglDrawDispatchBracketedQueryActive(GLMContext ctx)
+{
+    if (!ctx) {
+        return 0;
+    }
+    for (uint32_t slot = 3; slot < MGL_QUERY_TARGET_SLOT_COUNT; slot++) {
+        if (slot == 5u) {
+            continue;
+        }
+        for (uint32_t i = 0; i < MGL_QUERY_MAX_INDEX; i++) {
+            if (ctx->active_query_by_target[slot][i] != 0u) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static Program *mglCurrentExpandedGeometryDrawProgram(GLMContext ctx)
 {
     return mglCurrentGeometryDrawProgram(ctx);
@@ -1772,75 +1800,25 @@ static void mglDrawDispatch(GLMContext ctx, const MGLDrawCommand *cmd)
      * rgb10a2_shadow textures exist; fixes omission in 7/11 old entries). */
     mglInvalidateColorShadowsForDraw(ctx);
 
-    /* S11: GL_PATCHES bypasses deferred (tessellation compute kernel path /
-     * native TES).  All draw shapes — arrays, indexed, base-vertex, instanced
-     * — route through the renderer's tessellation handler, which either runs
-     * the AIR compute/native path or reports a GL error for unsupported
-     * shapes.  Batch replay has no tessellation expansion, so recording an
-     * indexed patch draw here would drop the patch stream silently. */
-    if (cmd->mode == GL_PATCHES) {
-        switch (cmd->type) {
-            case MGL_CMD_DRAW_ARRAYS:
-                mglRendererDrawArrays(
-                    ctx, cmd->mode, cmd->first, cmd->count);
-                return;
-            case MGL_CMD_DRAW_ARRAYS_INSTANCED:
-                mglRendererDrawArraysInstanced(
-                    ctx, cmd->mode, cmd->first, cmd->count,
-                    cmd->instanceCount);
-                return;
-            case MGL_CMD_DRAW_ARRAYS_INSTANCED_BASE_INSTANCE:
-                mglRendererDrawArraysInstancedBaseInstance(
-                    ctx, cmd->mode, cmd->first, cmd->count,
-                    cmd->instanceCount, cmd->baseInstance);
-                return;
-            case MGL_CMD_DRAW_ELEMENTS:
-                mglRendererDrawElements(
-                    ctx, cmd->mode, cmd->count, cmd->indexType,
-                    (const void *)(uintptr_t)cmd->indexBufferOffset);
-                return;
-            case MGL_CMD_DRAW_ELEMENTS_INSTANCED:
-                mglRendererDrawElementsInstanced(
-                    ctx, cmd->mode, cmd->count, cmd->indexType,
-                    (const void *)(uintptr_t)cmd->indexBufferOffset,
-                    cmd->instanceCount);
-                return;
-            case MGL_CMD_DRAW_ELEMENTS_BASE_VERTEX:
-                mglRendererDrawElementsBaseVertex(
-                    ctx, cmd->mode, cmd->count, cmd->indexType,
-                    (const void *)(uintptr_t)cmd->indexBufferOffset,
-                    cmd->baseVertex);
-                return;
-            case MGL_CMD_DRAW_ELEMENTS_INSTANCED_BASE_VERTEX:
-                mglRendererDrawElementsInstancedBaseVertex(
-                    ctx, cmd->mode, cmd->count, cmd->indexType,
-                    (const void *)(uintptr_t)cmd->indexBufferOffset,
-                    cmd->instanceCount, cmd->baseVertex);
-                return;
-            case MGL_CMD_DRAW_ELEMENTS_INSTANCED_BASE_INSTANCE:
-                mglRendererDrawElementsInstancedBaseInstance(
-                    ctx, cmd->mode, cmd->count, cmd->indexType,
-                    (const void *)(uintptr_t)cmd->indexBufferOffset,
-                    cmd->instanceCount, cmd->baseInstance);
-                return;
-            case MGL_CMD_DRAW_ELEMENTS_INSTANCED_BASE_VERTEX_BASE_INSTANCE:
-                mglRendererDrawElementsInstancedBaseVertexBaseInstance(
-                    ctx, cmd->mode, cmd->count, cmd->indexType,
-                    (const void *)(uintptr_t)cmd->indexBufferOffset,
-                    cmd->instanceCount, cmd->baseVertex, cmd->baseInstance);
-                return;
-            default:
-                break;
-        }
-    }
+    /* S11 (former): GL_PATCHES used to bypass deferred unconditionally —
+     * the tessellation compute/native path had no batch representation.
+     * Patch draws now record into batches like GS draws (see the unified
+     * expansion gate below); CPU-bracketed side effects still take the
+     * immediate path, which lands in the S15 dispatch switch that covers
+     * every command type.  Tessellation shape errors surface at issue
+     * time rather than at the glDraw call — same deferred-error timing
+     * class as every other batched draw. */
 
-    /* Geometry-shader draws are recorded into batches like any other
-     * command: batch keying isolates them into dedicated batches (the
-     * program is part of the key), the planner routes them DIRECT, and
-     * the issue stage dispatches each command through mglIssueDraw* —
-     * the same entry immediate draws use — so tess/GS/XFB ordering,
+    /* Expansion draws — a GS program, or GL_PATCHES tessellation (which
+     * may itself feed a GS stage) — are recorded into batches like any
+     * other command: batch keying isolates them (program + primitive
+     * type are key inputs), the planner routes them DIRECT, and the
+     * issue stage dispatches each command through mglIssueDraw* — the
+     * same entry immediate draws use — so tess/GS/XFB ordering,
      * encoder rotation and element-buffer resolution are preserved.
-     * MultiDraw* GS variants still forward to the renderer above. */
+     * They defer only when they carry no CPU-bracketed side effects
+     * (transform feedback or pipeline queries); see the gate below.
+     * MultiDraw* expansion variants still forward to the renderer. */
 
     /* S14: deferred path — record command for batch replay.  Transform
      * feedback capture is stateful and ordered: the renderer's per-vertex
@@ -1904,42 +1882,32 @@ static void mglDrawDispatch(GLMContext ctx, const MGLDrawCommand *cmd)
             }
         }
     }
-    /* GS draws join batches only when they carry no CPU-bracketed side
-     * effects.  Transform-feedback capture and the pipeline/GS primitive
-     * queries are bracketed by Begin/End calls on the CPU, but the GS
-     * expansion's emitted/invocation/generated counts only exist after
-     * its compute pass runs — a deferred draw would execute after
+    /* Expansion draws — a GS program or GL_PATCHES tessellation — join
+     * batches only when they carry no CPU-bracketed side effects.
+     * Transform-feedback capture and the pipeline/shader/primitive/
+     * clipping/XFB queries are bracketed by Begin/End calls on the CPU,
+     * but an expansion's emitted/invocation/generated counts only exist
+     * after its GPU passes run — a deferred draw would execute after
      * EndQuery / EndTransformFeedback already closed the bracket
      * (ordinary draws survive because S8 records their counters
-     * synchronously at record time; GS counts cannot be known until the
-     * expansion finishes, and mglEndQuery does not flush for these
-     * targets).  Unsupported GS input topology must also raise
+     * synchronously at record time; expansion counts cannot be known
+     * until the expansion finishes, and mglEndQuery does not flush for
+     * these targets).  Unsupported GS input topology must also raise
      * GL_INVALID_OPERATION while the app can still observe it via
      * glGetError, so it reports synchronously here instead of deferring
-     * the failure to flush time.  Query-free, XFB-free, supported GS
+     * the failure to flush time.  Bracket-free, supported expansion
      * draws record normally and issue through mglIssueDraw* (tess/GS/XFB
      * ordering, encoder rotation and element-buffer resolution are
      * preserved by that shared entry). */
-    int gsDeferredOk = 1;
-    if (has_gs) {
-        int gsImmediate = xfb_capturing ? 1 : 0;
-        if (!gsImmediate) {
-            extern GLboolean mglHasActiveGeometryShaderQuery(GLMContext ctx);
-            extern GLboolean mglHasActivePrimitiveQuery(GLMContext ctx);
-            extern GLboolean mglHasActiveIndexedPrimitiveQuery(GLMContext ctx);
-            gsImmediate =
-                (mglHasActiveGeometryShaderQuery(ctx) ||
-                 mglHasActivePrimitiveQuery(ctx) ||
-                 mglHasActiveIndexedPrimitiveQuery(ctx))
-                    ? 1
-                    : 0;
-        }
-        if (gsImmediate) {
+    int expansionDeferredOk = 1;
+    if (has_gs || cmd->mode == GL_PATCHES) {
+        if (xfb_capturing ||
+            mglDrawDispatchBracketedQueryActive(ctx)) {
             if (ctx->draw_command_buffer.batch_count > 0u) {
                 mglFlushCommandBuffer(ctx);
             }
-            gsDeferredOk = 0;
-        } else {
+            expansionDeferredOk = 0;
+        } else if (has_gs && cmd->mode != GL_PATCHES) {
             Program *gsProg = mono ? mono
                                    : (pp ? pp->stage_programs[_GEOMETRY_SHADER]
                                          : NULL);
@@ -1958,7 +1926,7 @@ static void mglDrawDispatch(GLMContext ctx, const MGLDrawCommand *cmd)
         }
     }
     if (ctx->draw_defer_enabled && !xfbImmediate && !msImmediate &&
-        gsDeferredOk) {
+        expansionDeferredOk) {
         mglTraceLogExternal("DRAW_DISPATCH_FRONTEND type=%u mode=0x%x first=%d count=%d "
                             "inst=%d bv=%d bi=%u program=%u defer=1",
                             (unsigned)cmd->type, (unsigned)cmd->mode, (int)cmd->first,

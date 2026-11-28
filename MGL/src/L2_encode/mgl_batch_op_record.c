@@ -441,6 +441,7 @@ int mglBatchOpsRecordEligible(const MGLBatchOpsEligibleInputs *in)
         return 0;
     }
     return !(in->retained_geometry_program || in->has_geometry_shader ||
+             in->is_patches ||
              in->has_dynamic_uniform_bindings ||
              in->has_dynamic_vertex_bindings ||
              in->has_dynamic_texture_bindings ||

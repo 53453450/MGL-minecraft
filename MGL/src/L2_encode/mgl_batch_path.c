@@ -37,6 +37,17 @@ int mgl_batch_select_path(const MGLBatchSelectInputs *in)
         return MGL_BATCH_SELECT_DIRECT;
     }
 
+    if (in->uses_tessellation) {
+        /* Tessellation expansion (mglIssueTessIfNeeded -> host compute/
+         * native path) has the same constraint as GS: only the direct
+         * legacy issue dispatches it.  Checked before ICB/MDI —
+         * indirect encode cannot express the host expansion.  Batches
+         * flag this via path_is_patches: key.primitive_type maps
+         * GL_PATCHES to 0xFF together with every other emulated mode,
+         * so it cannot identify patch batches on its own. */
+        return MGL_BATCH_SELECT_DIRECT;
+    }
+
     if (in->stream_merged) {
         return MGL_BATCH_SELECT_STREAM_MERGE;
     }

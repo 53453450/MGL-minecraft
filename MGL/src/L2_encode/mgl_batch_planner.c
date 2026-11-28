@@ -36,6 +36,7 @@ static int mglBatchPlanPath(const MGLDrawBatch *batch,
     sel.uses_geometry_shader =
         (batch->path_has_geometry_shader ||
          batch->retained_geometry_program) ? 1u : 0u;
+    sel.uses_tessellation = batch->path_is_patches ? 1u : 0u;
     sel.polygon_mode_point = batch->path_polygon_mode_point ? 1u : 0u;
     sel.primitive_restart = batch->path_primitive_restart ? 1u : 0u;
     sel.primitive_type = batch->key.primitive_type;
@@ -78,8 +79,12 @@ int mglBatchPlanFlush(const MGLDrawBatch *batches, uint32_t count,
         /* The remaining predicate inputs are exact-by-construction, not
          * approximations: the draw dispatch gates keep them out of the
          * deferred buffer entirely —
-         *   is_patches:              draw_buffers.c S11, mode == GL_PATCHES
-         *                            always takes the immediate path;
+         *   is_patches:              path_is_patches, set at append when
+         *                            cmd->mode == GL_PATCHES (the defer
+         *                            gate keeps bracketed patch draws
+         *                            immediate, but unbracketed ones DO
+         *                            record now — they issue through the
+         *                            expansion dispatch);
          *   ms_immediate / xfb_immediate: computed in mglDrawDispatch and
          *                            only !xfb && !ms draws are deferred
          *                            (ms even flushes pending batches
@@ -90,8 +95,7 @@ int mglBatchPlanFlush(const MGLDrawBatch *batches, uint32_t count,
          * op stream replays it correctly, but keep such batches out of
          * the all-ws-free flush — that path has no legacy fallback if
          * the per-draw params emit ever fails. */
-        simple_in.is_patches =
-            (batch->key.primitive_type == GL_PATCHES) ? 1u : 0u;
+        simple_in.is_patches = batch->path_is_patches ? 1u : 0u;
         simple_in.has_geometry_shader =
             (batch->path_has_geometry_shader ||
              batch->retained_geometry_program != NULL) ? 1u : 0u;

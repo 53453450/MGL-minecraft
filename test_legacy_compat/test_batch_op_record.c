@@ -258,6 +258,10 @@ static void test_ops_record_eligible(void)
      * path flag instead. */
     in = ops_base(); in.has_geometry_shader = 1;
     CHECK(mglBatchOpsRecordEligible(&in) == 0, "GS-stage program veto");
+    /* GL_PATCHES batches run the tessellation host expansion at issue;
+     * the op stream cannot express it, so they stay legacy-only. */
+    in = ops_base(); in.is_patches = 1;
+    CHECK(mglBatchOpsRecordEligible(&in) == 0, "patches veto");
     in = ops_base(); in.has_dynamic_uniform_bindings = 1;
     CHECK(mglBatchOpsRecordEligible(&in) == 0, "dyn uniform veto");
     in = ops_base(); in.has_dynamic_vertex_bindings = 1;

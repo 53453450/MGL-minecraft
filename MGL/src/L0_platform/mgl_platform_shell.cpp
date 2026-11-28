@@ -2022,15 +2022,27 @@ void mglRendererFillStateAreas(void *renderer, MGLRendererStateAreas *areas_out)
  * exception must then keep going.  An RAII guard gives both halves. */
 void mglRendererFlushDrawBufferLocked(void *renderer, GLMContext glm_ctx)
 {
-    MGLBatchFlushPass pass;
-    if (!mglBatchFlushBegin(renderer, glm_ctx, &pass)) {
+    if (!renderer || !glm_ctx) {
         return;
     }
-    auto teardown = mglScopeExit([&] {
-        mglRendererSetTraceReplayIdentity(renderer, 0u, 0u);
-        mglBatchTeardownReplay(renderer, glm_ctx, &pass);
-    });
-    mglBatchFlushRunBatches(renderer, glm_ctx, &pass);
+    MGLCommandBuffer *cb = &glm_ctx->draw_command_buffer;
+    if (cb->flush_active) {
+        /* Nested flush during batch issue (expansion host paths call back
+         * into GL entries that flush): batches are still resident, so a
+         * re-entrant flush would re-issue the batch being consumed.
+         * The outer flush drains everything in order — no-op here. */
+        return;
+    }
+    cb->flush_active = true;
+    MGLBatchFlushPass pass;
+    if (mglBatchFlushBegin(renderer, glm_ctx, &pass)) {
+        auto teardown = mglScopeExit([&] {
+            mglRendererSetTraceReplayIdentity(renderer, 0u, 0u);
+            mglBatchTeardownReplay(renderer, glm_ctx, &pass);
+        });
+        mglBatchFlushRunBatches(renderer, glm_ctx, &pass);
+    }
+    cb->flush_active = false;
 }
 
 /* === compute dispatch entries (T5 merge from MGLRenderer+Compute.m) ======

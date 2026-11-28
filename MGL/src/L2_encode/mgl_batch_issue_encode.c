@@ -212,12 +212,13 @@ void mglBatchIssueMDIBatch(void *renderer, MGLDrawBatch *batch, GLMContext glm_c
                                   encCtx ? encCtx->render_encoder_owner : NULL, &ops);
 }
 
-/* GS batches bypass the encode-fold loop: expansion runs through the
- * same mglIssueDraw* entries immediate draws use (tess/GS/XFB ordering,
- * encoder rotation, element-buffer resolution all preserved).  Only
- * per-command dynamic bindings and sampler snapshots are applied first —
- * everything else mglIssueDraw* re-derives from the restored state. */
-static void mglBatchIssueDirectBatchGs(void *renderer, MGLDrawBatch *batch,
+/* Expansion batches (GS program or GL_PATCHES tessellation) bypass the
+ * encode-fold loop: expansion runs through the same mglIssueDraw*
+ * entries immediate draws use (tess/GS/XFB ordering, encoder rotation,
+ * element-buffer resolution all preserved).  Only per-command dynamic
+ * bindings and sampler snapshots are applied first — everything else
+ * mglIssueDraw* re-derives from the restored state. */
+static void mglBatchIssueDirectBatchExpansion(void *renderer, MGLDrawBatch *batch,
                                        GLMContext glm_ctx,
                                        const MGLEncodeContext *encCtx)
 {
@@ -246,13 +247,13 @@ static void mglBatchIssueDirectBatchGs(void *renderer, MGLDrawBatch *batch,
                                                  &reason, &cullReason);
             (void)reason; (void)cullReason;
             mglIssueDrawArrays(glm_ctx, renderer, cmd->mode, cmd->first,
-                               cmd->count, ic, bi, "batchGs");
+                               cmd->count, ic, bi, "batchExpansion");
         } else {
             mglIssueDrawElements(glm_ctx, renderer, cmd->mode, cmd->count,
                                  cmd->indexType,
                                  (const void *)(uintptr_t)cmd->indexBufferOffset,
                                  cmd->instanceCount, cmd->baseVertex,
-                                 cmd->baseInstance, "batchGs");
+                                 cmd->baseInstance, "batchExpansion");
         }
     }
 }
@@ -261,8 +262,9 @@ void mglBatchIssueDirectBatch(void *renderer, MGLDrawBatch *batch, GLMContext gl
                               const MGLEncodeContext *encCtx)
 {
     mglEncodeContextRequireReplayState(encCtx, glm_ctx);
-    if (batch->path_has_geometry_shader || batch->retained_geometry_program) {
-        mglBatchIssueDirectBatchGs(renderer, batch, glm_ctx, encCtx);
+    if (batch->path_has_geometry_shader || batch->retained_geometry_program ||
+        batch->path_is_patches) {
+        mglBatchIssueDirectBatchExpansion(renderer, batch, glm_ctx, encCtx);
         return;
     }
     MGLEncodeContext live = *encCtx;

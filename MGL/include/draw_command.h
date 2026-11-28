@@ -308,11 +308,16 @@ typedef struct {
     uint8_t         path_polygon_mode_point;
     uint8_t         path_polygon_mode_line;
     uint8_t         path_primitive_restart;
+    /* Batch contains a GL_PATCHES draw: key.primitive_type collapses
+     * patches into 0xFF with every other emulated mode, so the batch
+     * needs its own flag.  Such batches route DIRECT and issue through
+     * mglIssueDraw* (tess host expansion), same as GS. */
+    uint8_t         path_is_patches;
     /* GL cull state for the workspace-free fully-culled check
      * (mglRenderDrawModeFullyCulled needs the GL enum, not the resolved
      * MTLCullMode the raster op carries). */
     uint8_t         path_cull_face;
-    uint8_t         path_cull_face_pad[3];
+    uint8_t         path_cull_face_pad[2];
     uint32_t        path_cull_face_mode;
     /* Draw-buffer selection captured at record time.  glDrawBuffer(s)
      * state is per-FBO (stored on the FBO object for named FBOs, in
@@ -367,6 +372,13 @@ typedef struct {
 typedef struct {
     MGLDrawBatch batches[MGL_MAX_BATCHES];
     uint32_t     batch_count;
+    /* Re-entrancy guard: batches stay in the buffer for the whole flush,
+     * so a nested flush triggered by expansion host paths (tess/GS
+     * issue calling back into GL entries that flush) would re-issue the
+     * batch currently being consumed — infinite recursion.  Set for the
+     * duration of mglRendererFlushDrawBufferLocked; nested calls no-op
+     * (the outer flush already drains everything in order). */
+    bool         flush_active;
     uint32_t     total_commands;
     void        *mdi_scratch_buffer;
     size_t       mdi_scratch_capacity;

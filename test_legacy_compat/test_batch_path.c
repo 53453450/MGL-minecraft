@@ -115,6 +115,26 @@ static void test_draw_params_forces_direct(void)
            "stream merge outranks draw-params veto");
 }
 
+static void test_tessellation_forces_direct(void)
+{
+    /* GL_PATCHES batches run the tessellation host expansion at issue;
+     * only the direct legacy path dispatches it (same constraint as GS).
+     * key.primitive_type cannot express this — it maps patches to 0xFF
+     * with every other emulated mode — so the flag is path_is_patches
+     * surfaced as uses_tessellation. */
+    MGLBatchSelectInputs in = base_in();
+    in.uses_tessellation = 1u;
+    expect(mgl_batch_select_path(&in) == MGL_BATCH_SELECT_DIRECT,
+           "tessellation beats MDI");
+    in.enable_icb = 1u;
+    expect(mgl_batch_select_path(&in) == MGL_BATCH_SELECT_DIRECT,
+           "tessellation beats ICB");
+    in.stream_merged = 1u;
+    expect(mgl_batch_select_path(&in) == MGL_BATCH_SELECT_DIRECT,
+           "tessellation veto precedes stream merge (unreachable in "
+           "practice: merge only accepts GL_TRIANGLES)");
+}
+
 static void test_fill_select_inputs(void)
 {
     MGLBatchSelectInputs in;
@@ -135,6 +155,7 @@ int main(void)
     test_cull_forces_direct();
     test_stream_merge();
     test_draw_params_forces_direct();
+    test_tessellation_forces_direct();
     test_icb();
     test_mdi_and_restart();
     if (g_fails) {
