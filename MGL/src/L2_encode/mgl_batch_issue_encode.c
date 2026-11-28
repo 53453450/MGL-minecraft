@@ -426,8 +426,9 @@ int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
     ops.device = mglDrawHostDevice(renderer);
     ops.draw_state = &dst;
     ops.resolve_bind = mglBatchOpResolveBind;
-    ops.xform_rect = getenv("MGL_DISABLE_XFORM") ? NULL
-                                                : mglBatchOpsXformRect;
+    ops.xform_rect = mglEnvFlagIsEnabled(MGL_ENV_DISABLE_XFORM)
+                         ? NULL
+                         : mglBatchOpsXformRect;
     if (mgl_batch_mtl_replay_ops(batch, &ops)) {
         MGL_PERF_INC(g_mglBatchOpsReplaySinceSwap);
         return 1;

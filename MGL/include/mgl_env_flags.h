@@ -67,6 +67,15 @@ typedef enum {
     MGL_ENV_SHADOW_PLAN,
     /* File the PERF summary is appended to (value: path). */
     MGL_ENV_PERF_FILE,
+    /* Batch/replay kill-switches: presence disables the named path
+     * (ablation switches for the op-stream / ws-free work). */
+    MGL_ENV_DISABLE_ATTRIB_OPS,
+    MGL_ENV_DISABLE_OPS_REPLAY,
+    MGL_ENV_DISABLE_TIER1,
+    MGL_ENV_DISABLE_WSFREE,
+    MGL_ENV_DISABLE_WS_PSO_BUILD,
+    MGL_ENV_DISABLE_WS_SLOTS,
+    MGL_ENV_DISABLE_XFORM,
     MGL_ENV_FLAG_COUNT
 } MGLEnvFlagId;
 

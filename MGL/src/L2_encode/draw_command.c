@@ -50,6 +50,7 @@
 #include "mgl_batch_mtl_encode.h"
 #include "mgl_buffer_plan.h"
 #include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_buffer_backend.h"
@@ -2022,7 +2023,7 @@ int mglBatchOpResolveBind(void *resolve_ctx_v,
         /* Direct attrib->buffer path: slot is the GL attribute index;
          * the plan maps it to the BufferMap stream (Metal slot +
          * stream offset) and lends the GL Buffer* for mtlBufferMtl. */
-        if (getenv("MGL_DISABLE_ATTRIB_OPS")) {
+        if (mglEnvFlagIsEnabled(MGL_ENV_DISABLE_ATTRIB_OPS)) {
             return -1;
         }
         uint32_t slot = 0;

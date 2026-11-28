@@ -127,7 +127,7 @@ static void fIssD(void *v, uint32_t b)
 { FCtx *c = v; fEnc(c);
   /* P1: prefer the recorded op stream; any resolution failure falls
    * back to the legacy per-command issue inside the same workspace. */
-  int opsDone = !getenv("MGL_DISABLE_OPS_REPLAY") &&
+  int opsDone = !mglEnvFlagIsEnabled(MGL_ENV_DISABLE_OPS_REPLAY) &&
                 mglBatchIssueDirectBatchOps(c->r, FB(c, b), c->ctx,
                                             &c->enc);
   if (!opsDone) {
@@ -392,7 +392,8 @@ static int mglBatchFlushWsFreeBuildPso(void *renderer, GLMContext glm_ctx,
 {
     static int s_wsPsoBuild = -1;
     if (s_wsPsoBuild < 0) {
-        s_wsPsoBuild = getenv("MGL_DISABLE_WS_PSO_BUILD") ? 0 : 1;
+        s_wsPsoBuild =
+            mglEnvFlagIsEnabled(MGL_ENV_DISABLE_WS_PSO_BUILD) ? 0 : 1;
     }
     if (pipeline_out) {
         *pipeline_out = NULL;
@@ -503,7 +504,8 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
      * the shared helper compute exactly the values legacy would emit. */
     static int s_wsSlots = -1;
     if (s_wsSlots < 0) {
-        s_wsSlots = getenv("MGL_DISABLE_WS_SLOTS") ? 0 : 1;
+        s_wsSlots =
+            mglEnvFlagIsEnabled(MGL_ENV_DISABLE_WS_SLOTS) ? 0 : 1;
     }
     if (s_wsSlots) {
         GLMState tmp;
@@ -574,7 +576,8 @@ static int fTryWsFree(void *v, uint32_t b)
         return 0;
     }
     if (!mglBatchOpsPassMatches(c->r, c->ctx, batch)) {
-        if (getenv("MGL_DISABLE_TIER1") || !batch->state_snapshot) {
+        if (mglEnvFlagIsEnabled(MGL_ENV_DISABLE_TIER1) ||
+            !batch->state_snapshot) {
             return 0;
         }
         /* Pass-rotation tier: the encoder creation chain reads the
@@ -736,7 +739,7 @@ int mglBatchFlushBegin(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pa
     }
 
     pass->workspace_free = 0;
-    if (all_simple && !getenv("MGL_DISABLE_WSFREE") &&
+    if (all_simple && !mglEnvFlagIsEnabled(MGL_ENV_DISABLE_WSFREE) &&
         mglBatchFlushWsFreeEligible(renderer, glm_ctx, cb)) {
         pass->workspace_free = 1;
         MGL_PERF_INC(g_mglFlushWorkspaceFreeSinceSwap);
@@ -879,10 +882,11 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
         .schedule = fSched, .trace_phase = fTrace, .perf_stream = fPerfS,
         .perf_direct = fPerfD, .issue_stream = fIssS, .issue_mdi = fIssM,
         .issue_icb = fIssI, .issue_direct = fIssD, .record_stats = fRec,
-        .try_wsfree = (getenv("MGL_DISABLE_WSFREE") ||
-                       getenv("MGL_DISABLE_OPS_REPLAY"))
-                          ? NULL
-                          : fTryWsFree,
+        .try_wsfree =
+            (mglEnvFlagIsEnabled(MGL_ENV_DISABLE_WSFREE) ||
+             mglEnvFlagIsEnabled(MGL_ENV_DISABLE_OPS_REPLAY))
+                ? NULL
+                : fTryWsFree,
         .vao_buffer_dirty_mask = (DIRTY_VAO | DIRTY_BUFFER),
         .skip_enabled = bs && bs->skipSameKeyRestoreEnabled ? 1u : 0u,
         .oracle_env_enabled = mglEnvFlagIsEnabled(MGL_ENV_SKIP_SAME_KEY_ORACLE) ? 1u : 0u,
