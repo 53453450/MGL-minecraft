@@ -1897,7 +1897,7 @@ int mglRenderEncodeComputeExecutionPlanForCommandBufferOwner(MGLCommandBufferOwn
     }
     for (uint32_t i = 0; i < plan->binding_op_count; i++) {
         const MGLRenderComputeBindingOp* op = &plan->binding_ops[i];
-        if (op->kind > 3u || (op->kind == 1u && !op->bytes)) {
+        if (op->kind > 4u || (op->kind == 1u && !op->bytes)) {
             if (err && errcap) {
                 snprintf(err, errcap, "invalid compute binding op %u", i);
             }
@@ -2027,6 +2027,13 @@ int mglRenderEncodeComputeExecutionPlanForCommandBufferOwner(MGLCommandBufferOwn
             case 3u:
                 encoder->setSamplerState(
                     static_cast<MTL::SamplerState*>(op->buffer), op->index);
+                break;
+            case 4u:
+                if (op->buffer) {
+                    encoder->useResource(
+                        static_cast<MTL::Resource*>(op->buffer),
+                        static_cast<MTL::ResourceUsage>(op->index));
+                }
                 break;
             default:
                 encoder->endEncoding();

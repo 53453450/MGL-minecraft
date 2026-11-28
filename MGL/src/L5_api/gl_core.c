@@ -6437,6 +6437,31 @@ GLboolean glIsTextureHandleResidentARB(GLuint64 handle)
     return mglIsTextureHandleResidentARB(ctx, handle);
 }
 
+GLuint64 glGetImageHandleARB(GLuint texture, GLint level, GLboolean layered,
+                             GLint layer, GLenum format)
+{
+    GLMContext ctx = GET_CONTEXT();
+    return mglGetImageHandleARB(ctx, texture, level, layered, layer, format);
+}
+
+void glMakeImageHandleResidentARB(GLuint64 handle, GLenum access)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglMakeImageHandleResidentARB(ctx, handle, access);
+}
+
+void glMakeImageHandleNonResidentARB(GLuint64 handle)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglMakeImageHandleNonResidentARB(ctx, handle);
+}
+
+GLboolean glIsImageHandleResidentARB(GLuint64 handle)
+{
+    GLMContext ctx = GET_CONTEXT();
+    return mglIsImageHandleResidentARB(ctx, handle);
+}
+
 void glTexStorage2DMultisample(GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height, GLboolean fixedsamplelocations)
 {
     GLMContext ctx = GET_CONTEXT();

@@ -970,38 +970,78 @@ void mglClearTexSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xoff
         mglRendererFlush(ctx, true);
     }
 
-    if (mglClearTextureLevelCPU(lvl, tex->internalformat, xoffset, yoffset, zoffset, width, height, depth, format, type, data)) {
+    if (tex->target == GL_TEXTURE_CUBE_MAP) {
+        if (zoffset < 0 || zoffset + depth > 6) {
+            ERROR_RETURN(GL_INVALID_VALUE);
+            return;
+        }
+        bool all_cpu = true;
+        for (GLint f = zoffset; f < zoffset + depth; f++) {
+            if (!tex->faces[f].levels || !tex->faces[f].levels[level].complete) {
+                ERROR_RETURN(GL_INVALID_OPERATION);
+                return;
+            }
+            if (!mglClearTextureLevelCPU(&tex->faces[f].levels[level],
+                                         tex->internalformat, xoffset, yoffset,
+                                         0, width, height, 1, format, type,
+                                         data)) {
+                all_cpu = false;
+            }
+        }
+        if (all_cpu) {
+            tex->dirty_bits |= DIRTY_TEXTURE_DATA;
+            return;
+        }
+    } else if (mglClearTextureLevelCPU(lvl, tex->internalformat, xoffset, yoffset, zoffset, width, height, depth, format, type, data)) {
         tex->dirty_bits |= DIRTY_TEXTURE_DATA;
         return;
     }
-    
+
     size_t pixel_size = sizeForFormatType(format, type);
+    const GLsizei upload_depth =
+        (tex->target == GL_TEXTURE_CUBE_MAP) ? 1 : depth;
 
     // CRITICAL SECURITY FIX: Prevent integer overflow in texture subimage allocation
-    if (width > SIZE_MAX / height / depth / pixel_size) {
-        fprintf(stderr, "MGL SECURITY ERROR: Texture subimage allocation would overflow: %dx%dx%dx%zu\n", width, height, depth, pixel_size);
+    if (width > SIZE_MAX / height / upload_depth / pixel_size) {
+        fprintf(stderr, "MGL SECURITY ERROR: Texture subimage allocation would overflow: %dx%dx%dx%zu\n", width, height, upload_depth, pixel_size);
         mglDispatchError(ctx, __FUNCTION__, GL_OUT_OF_MEMORY);
         return;
     }
 
-    size_t size = width * height * depth * pixel_size;
-    
+    size_t size = (size_t)width * (size_t)height * (size_t)upload_depth * pixel_size;
+
+    /* GL 4.6 §8.11: ClearTexSubImage reads from client memory, never from
+     * GL_PIXEL_UNPACK_BUFFER, and ignores pixel unpack row/alignment state. */
+    Buffer *saved_unpack_buf = STATE(buffers[_PIXEL_UNPACK_BUFFER]);
+    STATE(buffers[_PIXEL_UNPACK_BUFFER]) = NULL;
+
+    void *tmp_data = NULL;
     if (data == NULL) {
-        void *clear_data = calloc(1, size);
-        if (clear_data) {
-            texSubImage(ctx, tex, 0, level, xoffset, yoffset, zoffset, width, height, depth, format, type, clear_data);
-            free(clear_data);
-        }
+        tmp_data = calloc(1, size);
     } else {
-        void *fill_data = malloc(size);
-        if (fill_data) {
-            for (size_t i = 0; i < width * height * depth; i++) {
-                memcpy((char*)fill_data + i * pixel_size, data, pixel_size);
+        tmp_data = malloc(size);
+        if (tmp_data) {
+            const size_t n_px =
+                (size_t)width * (size_t)height * (size_t)upload_depth;
+            for (size_t i = 0; i < n_px; i++) {
+                memcpy((char *)tmp_data + i * pixel_size, data, pixel_size);
             }
-            texSubImage(ctx, tex, 0, level, xoffset, yoffset, zoffset, width, height, depth, format, type, fill_data);
-            free(fill_data);
         }
     }
+    if (tmp_data) {
+        if (tex->target == GL_TEXTURE_CUBE_MAP) {
+            for (GLint f = zoffset; f < zoffset + depth; f++) {
+                texSubImage(ctx, tex, (GLuint)f, level, xoffset, yoffset, 0,
+                            width, height, 1, format, type, tmp_data);
+            }
+        } else {
+            texSubImage(ctx, tex, 0, level, xoffset, yoffset, zoffset,
+                        width, height, depth, format, type, tmp_data);
+        }
+        free(tmp_data);
+    }
+
+    STATE(buffers[_PIXEL_UNPACK_BUFFER]) = saved_unpack_buf;
 }
 
 #pragma mark compressed tex image

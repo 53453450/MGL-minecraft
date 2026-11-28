@@ -629,6 +629,20 @@ const uint8_t *mglReadableBufferBytes(Buffer *gl_buffer,
                                       MGLIndexMetalHandle metal_buffer,
                                       size_t *out_count) {
     if (out_count) *out_count = 0u;
+    /* Prefer the Metal buffer's contents when it is CPU-readable and not
+     * waiting for a CPU->GPU upload: GPU compute/SSBO/copy/XFB writes update
+     * metal_buffer directly without touching the CPU shadow buffer_data. */
+    const bool cpu_shadow_dirty =
+        gl_buffer && ((gl_buffer->data.dirty_bits & DIRTY_BUFFER_DATA) != 0u);
+    if (!cpu_shadow_dirty && metal_buffer) {
+        void *contents = nullptr;
+        uint64_t length = 0;
+        if (mglRenderGetBufferContents(
+                metal_buffer, &contents, &length) == 0 && contents && length) {
+            if (out_count) *out_count = static_cast<size_t>(length);
+            return static_cast<const uint8_t *>(contents);
+        }
+    }
     if (gl_buffer && gl_buffer->data.buffer_data) {
         size_t count = gl_buffer->data.buffer_size > 0
             ? static_cast<size_t>(gl_buffer->data.buffer_size)

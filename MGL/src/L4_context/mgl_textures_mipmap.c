@@ -1354,9 +1354,9 @@ bool createTextureLevel(GLMContext ctx, Texture *tex, GLuint face, GLint level, 
                 store_target =
                     (GLenum)(GL_TEXTURE_CUBE_MAP_POSITIVE_X + (GLint)face);
             }
-            return mglStoreCompressedTextureImage(
-                ctx, store_target, level, (GLenum)internalformat, width, height,
-                store_depth, 0, image_size, NULL);
+            return mglStoreCompressedTextureImageForTex(
+                ctx, tex, store_target, level, (GLenum)internalformat, width,
+                height, store_depth, 0, image_size, NULL);
         }
         /* Proxy / view: keep compressed IF; fall through for metadata-only. */
         tex->compressed_internalformat = internalformat;
@@ -1405,9 +1405,9 @@ bool createTextureLevel(GLMContext ctx, Texture *tex, GLuint face, GLint level, 
                     store_target =
                         (GLenum)(GL_TEXTURE_CUBE_MAP_POSITIVE_X + (GLint)face);
                 }
-                if (!mglStoreCompressedTextureImage(
-                        ctx, store_target, level, (GLenum)internalformat, width,
-                        height, store_depth, 0, image_size, NULL)) {
+                if (!mglStoreCompressedTextureImageForTex(
+                        ctx, tex, store_target, level, (GLenum)internalformat,
+                        width, height, store_depth, 0, image_size, NULL)) {
                     return false;
                 }
                 return texSubImage(ctx, tex, face, level, 0, 0, 0, width, height,

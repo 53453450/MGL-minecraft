@@ -436,12 +436,10 @@ const char *mglBufferSlotReservedName(GLuint slot)
             return "vertex attribute stream region "
                    "(kMGLVertexAttribBufferBase..30, VS VAO buffer bindings)";
         case 22:
-            return "MGL_AIR_TESS_SLOT_XFB_OUT / MGL_AIR_GS_SLOT_XFB (TES/GS transform-feedback stream, disjoint encoders)";
+            return "kMGLBindlessHeapBufferIndex (ARB_bindless_texture BindlessHeap) / MGL_AIR_TESS_SLOT_XFB_OUT / MGL_AIR_GS_SLOT_XFB (disjoint encoders)";
         case 23:
             return "kMGLSamplerWrapBufferIndex (VS/FS integer textureGather wrap table, every draw) / "
                    "MGL_COMPUTE_ABI_RUNTIME_ARRAY_SIZE_BUFFER_INDEX (GS/compute-TES runtime-sized SSBO sizing)";
-        case 11:
-            return "kMGLBindlessHeapBufferIndex (ARB_bindless_texture BindlessHeap)";
         case 12:
             return "kMGLSparseResidencyDefaultBufferIndex (sparse commit rect table)";
         case 14:

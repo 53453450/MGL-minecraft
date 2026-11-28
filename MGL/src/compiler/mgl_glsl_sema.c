@@ -829,6 +829,13 @@ static MGLIRType *apply_decl_array_dims(Sema *s, const MGLDecl *d,
         return t;
     }
     if (d->array_count > 1) {
+        /* GLSL 4.30+ allows an unsized outermost dimension on an initialized
+         * array of arrays, e.g. `const float DitherPattern[][4] = { ... };`. */
+        if (d->array_dims[0] == 0 && d->init &&
+            d->init->kind == MGL_EXPR_INIT_LIST &&
+            d->init->u.init_list.arg_count > 0) {
+            ((MGLDecl *)d)->array_dims[0] = d->init->u.init_list.arg_count;
+        }
         for (uint32_t i = 0; i < d->array_count; i++) {
             if (d->array_dims[i] == 0) {
                 sema_error(s, d->line,
@@ -1485,7 +1492,24 @@ static int ir_type_equal(const MGLIRType *a, const MGLIRType *b)
         return a->array_size == b->array_size && aoa_shape_equal(a, b) &&
                ir_type_equal(a->elem_type, b->elem_type);
     case MGLIR_TYPE_STRUCT:
-        return a->member_count == b->member_count;
+        if (a->member_count != b->member_count) {
+            return 0;
+        }
+        if (a->name && b->name && strcmp(a->name, b->name) != 0) {
+            return 0;
+        }
+        for (uint32_t i = 0; i < a->member_count; i++) {
+            if (a->member_names && b->member_names &&
+                a->member_names[i] && b->member_names[i] &&
+                strcmp(a->member_names[i], b->member_names[i]) != 0) {
+                return 0;
+            }
+            if (a->members && b->members &&
+                !ir_type_equal(a->members[i], b->members[i])) {
+                return 0;
+            }
+        }
+        return 1;
     case MGLIR_TYPE_SAMPLER:
     case MGLIR_TYPE_IMAGE:
         return a->tex_kind == b->tex_kind && a->tex_depth == b->tex_depth;
@@ -3283,6 +3307,13 @@ static int check_constructor(Sema *s, uint32_t line, const char *tname,
 {
     int ok = 1;
     if (t->kind == MGLIR_TYPE_SCALAR) {
+        /* ARB_bindless_texture: uint64_t(sampler/image) converts a handle. */
+        if (t->scalar == MGLIR_SCALAR_UINT64 && argc == 1 && ats[0] &&
+            s && s->tu && s->tu->ext_bindless_texture &&
+            (ats[0]->kind == MGLIR_TYPE_SAMPLER ||
+             ats[0]->kind == MGLIR_TYPE_IMAGE)) {
+            return 1;
+        }
         /* GLSL 4.60 §5.4.2: a scalar constructor takes one argument; if that
          * argument is a vector or matrix, the first component is used. */
         if (argc != 1 || !ats[0] ||
@@ -3299,8 +3330,34 @@ static int check_constructor(Sema *s, uint32_t line, const char *tname,
         }
         return ok;
     }
+    if (t->kind == MGLIR_TYPE_SAMPLER || t->kind == MGLIR_TYPE_IMAGE) {
+        /* ARB_bindless_texture: sampler*(uvec2|uint64_t) and
+         * image*(uvec2|uint64_t) construct an opaque handle. */
+        int arg_ok = 0;
+        if (argc == 1 && ats[0] && s && s->tu && s->tu->ext_bindless_texture) {
+            if ((ats[0]->kind == MGLIR_TYPE_VECTOR &&
+                 ats[0]->scalar == MGLIR_SCALAR_UINT && ats[0]->cols == 2) ||
+                (ats[0]->kind == MGLIR_TYPE_SCALAR &&
+                 ats[0]->scalar == MGLIR_SCALAR_UINT64)) {
+                arg_ok = 1;
+            }
+        }
+        if (!arg_ok) {
+            sema_error(s, line,
+                       "bindless constructor '%s' expects uvec2 or uint64_t",
+                       tname);
+        }
+        return arg_ok;
+    }
     if (t->kind == MGLIR_TYPE_VECTOR) {
         uint32_t n = t->cols;
+        if (argc == 1 && ats[0] && t->scalar == MGLIR_SCALAR_UINT && n == 2 &&
+            s && s->tu && s->tu->ext_bindless_texture &&
+            (ats[0]->kind == MGLIR_TYPE_SAMPLER ||
+             ats[0]->kind == MGLIR_TYPE_IMAGE)) {
+            /* ARB_bindless_texture: uvec2(sampler/image). */
+            return 1;
+        }
         if (argc == 1 && ats[0] && ats[0]->kind == MGLIR_TYPE_SCALAR) {
             /* broadcast: vec2(1.0) */
             return constructor_scalar_convert(ats[0], t->scalar);
@@ -4599,6 +4656,23 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
             MGLTypeSpec fake;
             memset(&fake, 0, sizeof(fake));
             int known = builtin_type_spec(e->u.call.name, &fake);
+            if (known != 0 && s->tu && s->tu->ext_bindless_texture) {
+                MGLIRTexKind okind;
+                MGLIRScalar ostorage;
+                int odepth;
+                size_t nlen = strlen(e->u.call.name);
+                if (parse_opaque_name(e->u.call.name, nlen, 1, &okind,
+                                      &ostorage, &odepth) == 0) {
+                    fake.base = MGL_AST_TYPE_SAMPLER;
+                    fake.name = (char *)e->u.call.name;
+                    known = 0;
+                } else if (parse_opaque_name(e->u.call.name, nlen, 0, &okind,
+                                             &ostorage, &odepth) == 0) {
+                    fake.base = MGL_AST_TYPE_IMAGE;
+                    fake.name = (char *)e->u.call.name;
+                    known = 0;
+                }
+            }
             int is_struct_ctor = 0;
             if (known != 0) {
                 Sym *st = symtab_lookup(tab, e->u.call.name);

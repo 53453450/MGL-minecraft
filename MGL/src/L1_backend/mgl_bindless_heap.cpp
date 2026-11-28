@@ -21,8 +21,12 @@ extern "C" {
 enum {
     kMGLBindlessUsageSampleRead =
         (int)MTL::ResourceUsageRead | (int)MTL::ResourceUsageSample,
+    kMGLBindlessUsageSampleReadWrite =
+        (int)MTL::ResourceUsageRead | (int)MTL::ResourceUsageWrite |
+        (int)MTL::ResourceUsageSample,
     kMGLBindlessStagesVF =
         (int)MTL::RenderStageVertex | (int)MTL::RenderStageFragment,
+    kMGLBindlessHeapArrayCount = 5u,
 };
 
 static uint64_t mglBindlessGpuIdFromTexture(MTL::Texture *tex)
@@ -49,6 +53,62 @@ static int mglBindlessStageNeedsHeap(Program *program, int stage)
     return mglProgramModuleView(program, stage)->needs_bindless_heap ? 1 : 0;
 }
 
+static unsigned mglBindlessPopulateHeap(
+    void *renderer, GLMContext ctx,
+    uint64_t heap[kMGLBindlessHeapCapacity * kMGLBindlessHeapArrayCount],
+    void *resources[kMGLBindlessHeapCapacity],
+    uint32_t usages[kMGLBindlessHeapCapacity])
+{
+    /* Layout matches AIR mgl.BindlessHeap:
+     *   [0] tex[N]   (texture2d<float, sample>)
+     *   [1] smp[N]   (sampler)
+     *   [2] img[N]   (texture2d<float, read_write>)
+     *   [3] cube[N]  (texturecube<float, sample>)
+     *   [4] dcube[N] (depthcube<float, sample>) */
+    std::memset(heap, 0,
+                sizeof(uint64_t) * kMGLBindlessHeapCapacity *
+                    kMGLBindlessHeapArrayCount);
+    uint64_t *tex_ids = heap;
+    uint64_t *smp_ids = heap + kMGLBindlessHeapCapacity;
+    uint64_t *img_ids = heap + kMGLBindlessHeapCapacity * 2u;
+    uint64_t *cube_ids = heap + kMGLBindlessHeapCapacity * 3u;
+    uint64_t *dcube_ids = heap + kMGLBindlessHeapCapacity * 4u;
+
+    void *tex_handles[kMGLBindlessHeapCapacity];
+    void *smp_handles[kMGLBindlessHeapCapacity];
+    uint8_t flags[kMGLBindlessHeapCapacity];
+    mglBindlessGatherResidentHandles(ctx, renderer, tex_handles, smp_handles,
+                                     flags, (unsigned)kMGLBindlessHeapCapacity);
+
+    unsigned resource_count = 0u;
+    for (GLuint i = 0; i < kMGLBindlessHeapCapacity; i++) {
+        MTL::Texture *mtl_tex = static_cast<MTL::Texture *>(tex_handles[i]);
+        if (!mtl_tex) {
+            continue;
+        }
+        const uint64_t tid = mglBindlessGpuIdFromTexture(mtl_tex);
+        const uint64_t sid = mglBindlessGpuIdFromSampler(
+            static_cast<MTL::SamplerState *>(smp_handles[i]));
+        smp_ids[i] = sid;
+        if (flags[i] & kMGLBindlessFlagCube) {
+            cube_ids[i] = tid;
+            dcube_ids[i] = tid;
+        } else {
+            tex_ids[i] = tid;
+            img_ids[i] = tid;
+        }
+        if (resource_count < kMGLBindlessHeapCapacity) {
+            resources[resource_count] = mtl_tex;
+            usages[resource_count] =
+                (flags[i] & kMGLBindlessFlagImage)
+                    ? (uint32_t)kMGLBindlessUsageSampleReadWrite
+                    : (uint32_t)kMGLBindlessUsageSampleRead;
+            resource_count++;
+        }
+    }
+    return resource_count;
+}
+
 extern "C" int mglRenderBindBindlessHeap(void *renderer, GLMContext ctx,
                                          Program *vertex_program,
                                          Program *fragment_program)
@@ -71,32 +131,11 @@ extern "C" int mglRenderBindBindlessHeap(void *renderer, GLMContext ctx,
         return -1;
     }
 
-    /* Layout matches AIR mgl.BindlessHeap: tex[N] then smp[N], 8 bytes each. */
-    uint64_t heap[kMGLBindlessHeapCapacity * 2u];
-    std::memset(heap, 0, sizeof(heap));
-    uint64_t *tex_ids = heap;
-    uint64_t *smp_ids = heap + kMGLBindlessHeapCapacity;
-
+    uint64_t heap[kMGLBindlessHeapCapacity * kMGLBindlessHeapArrayCount];
     void *resources[kMGLBindlessHeapCapacity];
-    unsigned resource_count = 0u;
-
-    void *tex_handles[kMGLBindlessHeapCapacity];
-    void *smp_handles[kMGLBindlessHeapCapacity];
-    mglBindlessGatherResidentHandles(ctx, renderer, tex_handles, smp_handles,
-                                     (unsigned)kMGLBindlessHeapCapacity);
-
-    for (GLuint i = 0; i < kMGLBindlessHeapCapacity; i++) {
-        MTL::Texture *mtl_tex = static_cast<MTL::Texture *>(tex_handles[i]);
-        if (!mtl_tex) {
-            continue;
-        }
-        tex_ids[i] = mglBindlessGpuIdFromTexture(mtl_tex);
-        smp_ids[i] = mglBindlessGpuIdFromSampler(
-            static_cast<MTL::SamplerState *>(smp_handles[i]));
-        if (resource_count < kMGLBindlessHeapCapacity) {
-            resources[resource_count++] = mtl_tex;
-        }
-    }
+    uint32_t usages[kMGLBindlessHeapCapacity];
+    const unsigned resource_count =
+        mglBindlessPopulateHeap(renderer, ctx, heap, resources, usages);
 
     void *buffer = NULL;
     if (mglRenderCreateBufferWithBytes(heap, sizeof(heap), 0u, NULL, &buffer) !=
@@ -124,7 +163,7 @@ extern "C" int mglRenderBindBindlessHeap(void *renderer, GLMContext ctx,
     if (rc == 0) {
         for (unsigned r = 0; r < resource_count; r++) {
             (void)mglRenderUseRenderResourceForOwner(
-                encoderOwner, resources[r], (uint32_t)kMGLBindlessUsageSampleRead,
+                encoderOwner, resources[r], usages[r],
                 (uint32_t)kMGLBindlessStagesVF);
         }
     }
@@ -140,4 +179,61 @@ extern "C" int mglRenderBindBindlessHeap(void *renderer, GLMContext ctx,
         areas.command ? areas.command->currentCommandBufferOwner : NULL);
     mglRendererTemporariesReleaseOnCommandBuffer(temporaries, commandBuffer);
     return rc;
+}
+
+extern "C" int mglRenderBindComputeBindlessHeap(void *renderer, GLMContext ctx,
+                                                Program *compute_program,
+                                                void *plan_void,
+                                                void *temporaries)
+{
+    if (!ctx || !renderer || !plan_void) {
+        return 0;
+    }
+    if (!mglBindlessStageNeedsHeap(compute_program, _COMPUTE_SHADER)) {
+        return 0;
+    }
+
+    MGLRenderComputeExecutionPlan *plan =
+        static_cast<MGLRenderComputeExecutionPlan *>(plan_void);
+    uint64_t heap[kMGLBindlessHeapCapacity * kMGLBindlessHeapArrayCount];
+    void *resources[kMGLBindlessHeapCapacity];
+    uint32_t usages[kMGLBindlessHeapCapacity];
+    const unsigned resource_count =
+        mglBindlessPopulateHeap(renderer, ctx, heap, resources, usages);
+
+    void *buffer = NULL;
+    if (mglRenderCreateBufferWithBytes(heap, sizeof(heap), 0u, NULL, &buffer) !=
+            0 ||
+        !buffer) {
+        return -1;
+    }
+
+    if (plan->binding_op_count + 1u + resource_count >
+        MGL_RENDER_COMPUTE_EXECUTION_MAX_OPS) {
+        CFRelease((CFTypeRef)buffer);
+        return -1;
+    }
+
+    MGLRenderComputeBindingOp *buf_op =
+        &plan->binding_ops[plan->binding_op_count++];
+    std::memset(buf_op, 0, sizeof(*buf_op));
+    buf_op->kind = 0u;
+    buf_op->index = kMGLBindlessHeapBufferIndex;
+    buf_op->offset = 0u;
+    buf_op->buffer = buffer;
+
+    for (unsigned r = 0; r < resource_count; r++) {
+        MGLRenderComputeBindingOp *use_op =
+            &plan->binding_ops[plan->binding_op_count++];
+        std::memset(use_op, 0, sizeof(*use_op));
+        use_op->kind = 4u;
+        use_op->index = usages[r];
+        use_op->buffer = resources[r];
+    }
+
+    if (temporaries) {
+        mglRendererTemporariesAdd(temporaries, buffer);
+    }
+    CFRelease((CFTypeRef)buffer);
+    return 0;
 }

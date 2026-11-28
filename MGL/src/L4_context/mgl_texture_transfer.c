@@ -2567,15 +2567,32 @@ bool mglVerifyInternalFormatAndFormatTypeForCall(GLMContext ctx, GLint internalf
     return false;
 }
 bool mglStoreCompressedTextureImage(GLMContext ctx,
-                                           GLenum target,
-                                           GLint level,
-                                           GLenum internalformat,
-                                           GLsizei width,
-                                           GLsizei height,
-                                           GLsizei depth,
-                                           GLint border,
-                                           GLsizei imageSize,
-                                           const void *data)
+                                    GLenum target,
+                                    GLint level,
+                                    GLenum internalformat,
+                                    GLsizei width,
+                                    GLsizei height,
+                                    GLsizei depth,
+                                    GLint border,
+                                    GLsizei imageSize,
+                                    const void *data)
+{
+    return mglStoreCompressedTextureImageForTex(
+        ctx, getTex(ctx, 0, target), target, level, internalformat, width,
+        height, depth, border, imageSize, data);
+}
+
+bool mglStoreCompressedTextureImageForTex(GLMContext ctx,
+                                          Texture *tex,
+                                          GLenum target,
+                                          GLint level,
+                                          GLenum internalformat,
+                                          GLsizei width,
+                                          GLsizei height,
+                                          GLsizei depth,
+                                          GLint border,
+                                          GLsizei imageSize,
+                                          const void *data)
 {
     if (level < 0 || width < 0 || height < 0 || depth < 0 || border != 0 || imageSize < 0) {
         ERROR_RETURN_VALUE(GL_INVALID_VALUE, false);
@@ -2584,7 +2601,6 @@ bool mglStoreCompressedTextureImage(GLMContext ctx,
         ERROR_RETURN_VALUE(GL_INVALID_ENUM, false);
     }
 
-    Texture *tex = getTex(ctx, 0, target);
     if (!tex || tex->immutable_storage) {
         ERROR_RETURN_VALUE(GL_INVALID_OPERATION, false);
     }

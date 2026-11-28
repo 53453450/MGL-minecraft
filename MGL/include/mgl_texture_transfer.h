@@ -222,6 +222,18 @@ bool mglVerifyInternalFormatAndFormatTypeForCall(GLMContext ctx,
  * Compressed texture image storage and sub-image updates.
  * ------------------------------------------------------------------------- */
 
+bool mglStoreCompressedTextureImageForTex(GLMContext ctx,
+                                          Texture *tex,
+                                          GLenum target,
+                                          GLint level,
+                                          GLenum internalformat,
+                                          GLsizei width,
+                                          GLsizei height,
+                                          GLsizei depth,
+                                          GLint border,
+                                          GLsizei imageSize,
+                                          const void *data);
+
 bool mglStoreCompressedTextureImage(GLMContext ctx,
                                     GLenum target,
                                     GLint level,

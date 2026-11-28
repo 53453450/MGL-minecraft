@@ -744,9 +744,39 @@ void mglBindlessForgetTexture(GLMContext ctx, GLuint texture)
     }
 }
 
+static uint8_t mglBindlessFlagsForTexture(const Texture *tex, GLboolean is_image)
+{
+    uint8_t flags = 0u;
+    if (!tex) {
+        return 0u;
+    }
+    if (tex->target == GL_TEXTURE_CUBE_MAP) {
+        flags |= kMGLBindlessFlagCube;
+    }
+    switch (tex->internalformat) {
+    case GL_DEPTH_COMPONENT:
+    case GL_DEPTH_COMPONENT16:
+    case GL_DEPTH_COMPONENT24:
+    case GL_DEPTH_COMPONENT32:
+    case GL_DEPTH_COMPONENT32F:
+    case GL_DEPTH_STENCIL:
+    case GL_DEPTH24_STENCIL8:
+    case GL_DEPTH32F_STENCIL8:
+        flags |= kMGLBindlessFlagDepth;
+        break;
+    default:
+        break;
+    }
+    if (is_image) {
+        flags |= kMGLBindlessFlagImage;
+    }
+    return flags;
+}
+
 void mglBindlessGatherResidentHandles(GLMContext ctx, void *renderer,
                                       void **tex_handles_out,
                                       void **smp_handles_out,
+                                      uint8_t *flags_out,
                                       unsigned capacity)
 {
     if (!ctx || !tex_handles_out || !smp_handles_out) {
@@ -758,6 +788,9 @@ void mglBindlessGatherResidentHandles(GLMContext ctx, void *renderer,
     for (unsigned i = 0; i < n; i++) {
         tex_handles_out[i] = NULL;
         smp_handles_out[i] = NULL;
+        if (flags_out) {
+            flags_out[i] = 0u;
+        }
         const MGLBindlessSlot *slot = &ctx->bindless.slots[i];
         if (!slot->resident || slot->texture == 0u) {
             continue;
@@ -766,12 +799,15 @@ void mglBindlessGatherResidentHandles(GLMContext ctx, void *renderer,
         if (!tex) {
             continue;
         }
-        if (renderer && !mglTextureMtl(tex)) {
+        if (renderer && (!mglTextureMtl(tex) || tex->dirty_bits != 0u)) {
             if (!mglRendererBindMTLTexture(renderer, tex)) {
                 continue;
             }
         }
         tex_handles_out[i] = mglTextureMtl(tex);
+        if (flags_out) {
+            flags_out[i] = mglBindlessFlagsForTexture(tex, slot->is_image);
+        }
 
         void *smp_obj = NULL;
         if (slot->sampler != 0u) {
@@ -800,13 +836,13 @@ static MGLBindlessSlot *mglBindlessLookup(GLMContext ctx, GLuint64 handle)
 }
 
 static GLuint64 mglBindlessAllocHandle(GLMContext ctx, GLuint texture,
-                                       GLuint sampler)
+                                       GLuint sampler, GLboolean is_image)
 {
-    /* Reuse an existing (texture, sampler) handle. */
+    /* Reuse an existing (texture, sampler, is_image) handle. */
     for (GLuint i = 0; i < kMGLBindlessHeapCapacity; i++) {
         MGLBindlessSlot *slot = &ctx->bindless.slots[i];
         if (slot->texture == texture && slot->sampler == sampler &&
-            slot->generation != 0u) {
+            slot->is_image == is_image && slot->generation != 0u) {
             return mglBindlessMakeHandle(i, slot->generation);
         }
     }
@@ -831,6 +867,7 @@ static GLuint64 mglBindlessAllocHandle(GLMContext ctx, GLuint texture,
     slot->sampler = sampler;
     slot->generation = gen;
     slot->resident = GL_FALSE;
+    slot->is_image = is_image;
     return mglBindlessMakeHandle(free_slot, gen);
 }
 
@@ -847,7 +884,7 @@ GLuint64 mglGetTextureHandleARB(GLMContext ctx, GLuint texture)
     if (!tex->immutable_storage) {
         ERROR_RETURN_VALUE(GL_INVALID_OPERATION, 0ull);
     }
-    return mglBindlessAllocHandle(ctx, texture, 0u);
+    return mglBindlessAllocHandle(ctx, texture, 0u, GL_FALSE);
 }
 
 GLuint64 mglGetTextureSamplerHandleARB(GLMContext ctx, GLuint texture,
@@ -866,7 +903,7 @@ GLuint64 mglGetTextureSamplerHandleARB(GLMContext ctx, GLuint texture,
     if (sampler != 0u && !findSampler(ctx, sampler)) {
         ERROR_RETURN_VALUE(GL_INVALID_VALUE, 0ull);
     }
-    return mglBindlessAllocHandle(ctx, texture, sampler);
+    return mglBindlessAllocHandle(ctx, texture, sampler, GL_FALSE);
 }
 
 void mglMakeTextureHandleResidentARB(GLMContext ctx, GLuint64 handle)
@@ -892,7 +929,7 @@ void mglMakeTextureHandleResidentARB(GLMContext ctx, GLuint64 handle)
 
     /* Ensure Metal texture exists so draw-time heap encode can read GPU IDs. */
     void *renderer = ctx->platform_renderer_shell;
-    if (renderer && !mglTextureMtl(tex)) {
+    if (renderer && (!mglTextureMtl(tex) || tex->dirty_bits != 0u)) {
         if (!mglRendererBindMTLTexture(renderer, tex)) {
             ERROR_RETURN(GL_OUT_OF_MEMORY);
         }
@@ -940,5 +977,42 @@ GLboolean mglIsTextureHandleResidentARB(GLMContext ctx, GLuint64 handle)
 {
     MGLBindlessSlot *slot = mglBindlessLookup(ctx, handle);
     return (slot && slot->resident) ? GL_TRUE : GL_FALSE;
+}
+
+GLuint64 mglGetImageHandleARB(GLMContext ctx, GLuint texture, GLint level,
+                              GLboolean layered, GLint layer, GLenum format)
+{
+    (void)level;
+    (void)layered;
+    (void)layer;
+    (void)format;
+    if (!ctx) {
+        return 0ull;
+    }
+    Texture *tex = findTexture(ctx, texture);
+    if (!tex) {
+        ERROR_RETURN_VALUE(GL_INVALID_VALUE, 0ull);
+    }
+    if (!tex->immutable_storage) {
+        ERROR_RETURN_VALUE(GL_INVALID_OPERATION, 0ull);
+    }
+    return mglBindlessAllocHandle(ctx, texture, 0u, GL_TRUE);
+}
+
+void mglMakeImageHandleResidentARB(GLMContext ctx, GLuint64 handle,
+                                   GLenum access)
+{
+    (void)access;
+    mglMakeTextureHandleResidentARB(ctx, handle);
+}
+
+void mglMakeImageHandleNonResidentARB(GLMContext ctx, GLuint64 handle)
+{
+    mglMakeTextureHandleNonResidentARB(ctx, handle);
+}
+
+GLboolean mglIsImageHandleResidentARB(GLMContext ctx, GLuint64 handle)
+{
+    return mglIsTextureHandleResidentARB(ctx, handle);
 }
 

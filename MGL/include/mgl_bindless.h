@@ -24,7 +24,14 @@ typedef struct MGLBindlessSlot {
     GLuint sampler;   /* 0 = texture's own sampler params */
     GLuint generation;
     GLboolean resident;
+    GLboolean is_image; /* GL_TRUE when allocated via glGetImageHandleARB */
 } MGLBindlessSlot;
+
+enum {
+    kMGLBindlessFlagCube  = 1u << 0,
+    kMGLBindlessFlagDepth = 1u << 1,
+    kMGLBindlessFlagImage = 1u << 2,
+};
 
 typedef struct MGLBindlessState {
     MGLBindlessSlot slots[kMGLBindlessHeapCapacity];
@@ -32,7 +39,7 @@ typedef struct MGLBindlessState {
     GLuint resident_count;
 } MGLBindlessState;
 
-/* Handle layout: low 6 bits = slot, high 32 bits = generation. */
+/* Handle layout: low bits = slot, high 32 bits = generation. */
 static inline GLuint mglBindlessHandleSlot(GLuint64 handle)
 {
     return (GLuint)(handle & (GLuint64)(kMGLBindlessHeapCapacity - 1u));
@@ -50,11 +57,13 @@ static inline GLuint64 mglBindlessMakeHandle(GLuint slot, GLuint generation)
 
 void mglBindlessStateInit(MGLBindlessState *state);
 void mglBindlessForgetTexture(GLMContext ctx, GLuint texture);
-/* Gather backend texture/sampler handles for every resident bindless slot so
- * L1_backend/mgl_bindless_heap.cpp stays independent of GLMContext internals. */
+/* Gather backend texture/sampler handles and kind flags for every resident
+ * bindless slot so L1_backend/mgl_bindless_heap.cpp stays independent of
+ * GLMContext internals. */
 void mglBindlessGatherResidentHandles(GLMContext ctx, void *renderer,
                                       void **tex_handles_out,
                                       void **smp_handles_out,
+                                      uint8_t *flags_out,
                                       unsigned capacity);
 
 GLuint64 mglGetTextureHandleARB(GLMContext ctx, GLuint texture);
@@ -64,12 +73,27 @@ void mglMakeTextureHandleResidentARB(GLMContext ctx, GLuint64 handle);
 void mglMakeTextureHandleNonResidentARB(GLMContext ctx, GLuint64 handle);
 GLboolean mglIsTextureHandleResidentARB(GLMContext ctx, GLuint64 handle);
 
+GLuint64 mglGetImageHandleARB(GLMContext ctx, GLuint texture, GLint level,
+                              GLboolean layered, GLint layer, GLenum format);
+void mglMakeImageHandleResidentARB(GLMContext ctx, GLuint64 handle,
+                                   GLenum access);
+void mglMakeImageHandleNonResidentARB(GLMContext ctx, GLuint64 handle);
+GLboolean mglIsImageHandleResidentARB(GLMContext ctx, GLuint64 handle);
+
 /* Encode resident GPU resource IDs into BindlessHeap and bind slot 11 for
  * every linked stage that compiled with GL_ARB_bindless_texture.  Returns 0
  * on success, -1 on failure. */
 int mglRenderBindBindlessHeap(void *renderer, GLMContext ctx,
                               struct Program_t *vertex_program,
                               struct Program_t *fragment_program);
+
+/* Encode resident GPU resource IDs into BindlessHeap and append slot 11 +
+ * useResource ops to a compute execution plan when compute_program uses
+ * GL_ARB_bindless_texture.  Returns 0 on success, -1 on failure. */
+int mglRenderBindComputeBindlessHeap(void *renderer, GLMContext ctx,
+                                     struct Program_t *compute_program,
+                                     void *plan_void,
+                                     void *temporaries);
 
 #ifdef __cplusplus
 }

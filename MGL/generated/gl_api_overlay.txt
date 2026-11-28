@@ -96,6 +96,7 @@ glGetDoublei_vEXT
 glGetFloatIndexedvEXT
 glGetFloati_vEXT
 glGetIntegerIndexedvEXT
+glGetImageHandleARB
 glGetLightfv
 glGetLightiv
 glGetMapdv
@@ -130,6 +131,7 @@ glIndexubv
 glInitNames
 glInterleavedArrays
 glIsEnabledIndexedEXT
+glIsImageHandleResidentARB
 glIsList
 glIsTextureHandleResidentARB
 glLightModelf
@@ -148,6 +150,8 @@ glLoadMatrixf
 glLoadName
 glLoadTransposeMatrixd
 glLoadTransposeMatrixf
+glMakeImageHandleNonResidentARB
+glMakeImageHandleResidentARB
 glMakeTextureHandleNonResidentARB
 glMakeTextureHandleResidentARB
 glMap1d

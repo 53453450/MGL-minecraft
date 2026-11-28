@@ -105,10 +105,10 @@ int mglRenderSetComputeThreadgroupMemoryLength(void *compute_encoder,
 #define MGL_RENDER_COMPUTE_BINDING_SNAPSHOT_MAX_OPS 32u
 
 typedef struct MGLRenderComputeBindingOp_t {
-    uint32_t kind;      /* 0 = buffer, 1 = bytes, 2 = texture, 3 = sampler */
-    uint32_t index;     /* Metal slot */
+    uint32_t kind;      /* 0 = buffer, 1 = bytes, 2 = texture, 3 = sampler, 4 = useResource */
+    uint32_t index;     /* Metal slot (kind 4: MTL::ResourceUsage bits) */
     uint64_t offset;    /* kind 0: byte offset */
-    void *buffer;       /* kind 0/2/3: borrowed MTL object (NULL = clear) */
+    void *buffer;       /* kind 0/2/3/4: borrowed MTL object (NULL = clear) */
     const void *bytes;  /* kind 1: borrowed byte pointer */
     uint32_t length;    /* kind 1: byte length */
 } MGLRenderComputeBindingOp;

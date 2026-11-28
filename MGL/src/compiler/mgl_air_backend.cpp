@@ -796,23 +796,45 @@ static int astTypeMatchesIR(const MGLDecl *p, const MGLIRType *ir)
     return ir->kind == MGLIR_TYPE_SCALAR;
 }
 
-static int mtypeConvRank(const MType &from, const MGLIRType *to)
+static int mtypeConvRank(const MType &from, const MGLIRType *fromIR,
+                         const MGLIRType *to)
 {
     if (!to) return -1;
     /* GLSL has no implicit conversion for arrays or matrices; opaque and
-     * struct parameters are already type-checked by sema. */
+     * struct parameters must match their exact IR struct/opaque kind so
+     * overloaded helpers like Unpack(PackedVec4) vs Unpack(PackedUVec4)
+     * dispatch to the right overload. */
     if (to->kind == MGLIR_TYPE_ARRAY) {
         if (!from.arr || !to->elem_type) return -1;
         MType e = from;
         e.arr = 0;
-        return mtypeConvRank(e, to->elem_type) == 0 ? 0 : -1;
+        const MGLIRType *elemIR =
+            (fromIR && fromIR->kind == MGLIR_TYPE_ARRAY) ? fromIR->elem_type
+                                                         : nullptr;
+        return mtypeConvRank(e, elemIR, to->elem_type) == 0 ? 0 : -1;
     }
     if (from.arr) return -1;
     if (to->kind == MGLIR_TYPE_MATRIX)
         return from.cols == to->cols && from.rows == to->rows &&
                from.scalar == to->scalar ? 0 : -1;
     if (from.cols) return -1;
-    if (to->kind == MGLIR_TYPE_STRUCT || to->kind == MGLIR_TYPE_SAMPLER ||
+    if (to->kind == MGLIR_TYPE_STRUCT) {
+        if (fromIR) {
+            if (fromIR->kind != MGLIR_TYPE_STRUCT ||
+                fromIR->member_count != to->member_count)
+                return -1;
+            if (fromIR->name && to->name &&
+                strcmp(fromIR->name, to->name) != 0)
+                return -1;
+            return 0;
+        }
+        if (from.scalar != MGLIR_SCALAR_VOID || from.vec != 0)
+            return -1;
+        return 0;
+    }
+    if (fromIR && fromIR->kind == MGLIR_TYPE_STRUCT)
+        return -1;
+    if (to->kind == MGLIR_TYPE_SAMPLER ||
         to->kind == MGLIR_TYPE_IMAGE || to->kind == MGLIR_TYPE_ATOMIC_COUNTER)
         return 0;
     if (to->kind == MGLIR_TYPE_VECTOR) {
@@ -859,6 +881,66 @@ static const MGLIRSymbol *fnSymForDecl(const MGLIRModule *mod, const MGLDecl *d)
     return nullptr;
 }
 
+static bool parseBindlessOpaqueCtor(const char *name, bool *outIsImage,
+                                    MGLIRTexKind *outKind,
+                                    MGLIRScalar *outStorage, int *outDepth)
+{
+    if (!name) return false;
+    const char *p = name;
+    MGLIRScalar storage = MGLIR_SCALAR_FLOAT;
+    bool isImage = false;
+    if (strncmp(p, "usampler", 8) == 0) {
+        storage = MGLIR_SCALAR_UINT;
+        p += 8;
+    } else if (strncmp(p, "isampler", 8) == 0) {
+        storage = MGLIR_SCALAR_INT;
+        p += 8;
+    } else if (strncmp(p, "sampler", 7) == 0) {
+        p += 7;
+    } else if (strncmp(p, "uimage", 6) == 0) {
+        isImage = true;
+        storage = MGLIR_SCALAR_UINT;
+        p += 6;
+    } else if (strncmp(p, "iimage", 6) == 0) {
+        isImage = true;
+        storage = MGLIR_SCALAR_INT;
+        p += 6;
+    } else if (strncmp(p, "image", 5) == 0) {
+        isImage = true;
+        p += 5;
+    } else {
+        return false;
+    }
+    int depth = 0;
+    std::string suffix(p);
+    if (!isImage && suffix.size() > 6 &&
+        suffix.compare(suffix.size() - 6, 6, "Shadow") == 0) {
+        depth = 1;
+        suffix.resize(suffix.size() - 6);
+    }
+    MGLIRTexKind kind;
+    if (suffix == "1D") kind = MGLIR_TEX_1D;
+    else if (suffix == "2D") kind = MGLIR_TEX_2D;
+    else if (suffix == "3D") kind = MGLIR_TEX_3D;
+    else if (suffix == "Cube") kind = MGLIR_TEX_CUBE;
+    else if (suffix == "2DRect") kind = MGLIR_TEX_2D_RECT;
+    else if (suffix == "1DArray") kind = MGLIR_TEX_1D_ARRAY;
+    else if (suffix == "2DArray") kind = MGLIR_TEX_2D_ARRAY;
+    else if (suffix == "CubeArray") kind = MGLIR_TEX_CUBE_ARRAY;
+    else if (suffix == "Buffer") kind = MGLIR_TEX_BUFFER;
+    else if (suffix == "2DMS") kind = MGLIR_TEX_2D_MS;
+    else if (suffix == "2DMSArray") kind = MGLIR_TEX_2D_MS_ARRAY;
+    else return false;
+    if (outIsImage) *outIsImage = isImage;
+    if (outKind) *outKind = kind;
+    if (outStorage) *outStorage = storage;
+    if (outDepth) *outDepth = depth;
+    return true;
+}
+
+MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
+               const std::map<std::string, MType> &locals);
+
 static MGLIRScalar astBaseToIRScalar(uint32_t base) {
     switch (base) {
     case MGL_AST_TYPE_BOOL: return MGLIR_SCALAR_BOOL;
@@ -901,13 +983,18 @@ static MGLIRType *cloneIRType(const MGLIRType *src) {
         return mglIRTypeStruct(members.data(), names.data(),
                                src->member_count, src->name);
     }
+    case MGLIR_TYPE_SAMPLER:
+        return mglIRTypeSampler(src->tex_kind, src->tex_storage, src->tex_depth);
+    case MGLIR_TYPE_IMAGE:
+        return mglIRTypeImage(src->tex_kind, src->tex_storage, 0);
     default:
         return nullptr;
     }
 }
 
 /* Resolve a declarator's type to IR (scalars/vectors/matrices/named
- * structs + array dims).  Named struct members clone the registered type. */
+ * structs/bindless sampler+image + array dims).  Named struct members clone
+ * the registered type. */
 static MGLIRType *astDeclToIRType(Codegen &cg, const MGLDecl *d) {
     if (!d || !d->type) return nullptr;
     const MGLTypeSpec *ts = d->type;
@@ -917,6 +1004,16 @@ static MGLIRType *astDeclToIRType(Codegen &cg, const MGLDecl *d) {
         auto it = cg.structTypes.find(ts->name);
         if (it == cg.structTypes.end()) return nullptr;
         base = cloneIRType(it->second);
+    } else if (ts->base == MGL_AST_TYPE_SAMPLER ||
+               ts->base == MGL_AST_TYPE_IMAGE) {
+        bool isImg = (ts->base == MGL_AST_TYPE_IMAGE);
+        MGLIRTexKind tk = MGLIR_TEX_2D;
+        MGLIRScalar sc = MGLIR_SCALAR_FLOAT;
+        int depth = 0;
+        if (ts->name)
+            parseBindlessOpaqueCtor(ts->name, &isImg, &tk, &sc, &depth);
+        base = isImg ? mglIRTypeImage(tk, sc, 0)
+                     : mglIRTypeSampler(tk, sc, depth);
     } else if (ts->mat_cols > 1) {
         base = mglIRTypeMatrix(astBaseToIRScalar(ts->base),
                                (uint32_t)ts->mat_cols,
@@ -951,28 +1048,30 @@ static void registerStructTypeDecl(Codegen &cg, const MGLDecl *d) {
         return;
     if (cg.structTypes.count(d->type->name))
         return;
-    std::vector<MGLIRType *> members(d->struct_member_count);
-    std::vector<const char *> names(d->struct_member_count);
+    std::vector<MGLIRType *> members;
+    std::vector<const char *> names;
     int ok = 1;
-    for (uint32_t j = 0; j < d->struct_member_count; j++) {
-        MGLDecl *m = d->struct_members[j];
-        members[j] = astDeclToIRType(cg, m);
-        names[j] = m && m->name ? m->name : "";
-        if (!members[j]) {
-            ok = 0;
-            break;
+    for (uint32_t j = 0; j < d->struct_member_count && ok; j++) {
+        for (MGLDecl *m = d->struct_members[j]; m; m = m->next_declarator) {
+            MGLIRType *mt = astDeclToIRType(cg, m);
+            if (!mt) {
+                ok = 0;
+                break;
+            }
+            members.push_back(mt);
+            names.push_back(m->name ? m->name : "");
         }
     }
-    if (!ok) {
-        for (uint32_t j = 0; j < d->struct_member_count; j++)
-            if (members[j]) mglIRTypeDestroy(members[j]);
+    if (!ok || members.empty()) {
+        for (MGLIRType *mt : members)
+            if (mt) mglIRTypeDestroy(mt);
         return;
     }
     MGLIRType *st = mglIRTypeStruct(members.data(), names.data(),
-                                    d->struct_member_count, d->type->name);
+                                    (uint32_t)members.size(), d->type->name);
     if (!st) {
-        for (uint32_t j = 0; j < d->struct_member_count; j++)
-            mglIRTypeDestroy(members[j]);
+        for (MGLIRType *mt : members)
+            mglIRTypeDestroy(mt);
         return;
     }
     cg.structTypes[d->type->name] = st;
@@ -1068,11 +1167,67 @@ static const MGLIRType *exprIRType(
     }
     case MGL_EXPR_CALL: {
         auto it = cg.structTypes.find(e->u.call.name);
-        if (it == cg.structTypes.end())
-            return nullptr;
-        /* Array-of-struct constructors register the array type on the
-         * declaring local; the call itself yields the element struct. */
-        return it->second;
+        if (it != cg.structTypes.end())
+            /* Array-of-struct constructors register the array type on the
+             * declaring local; the call itself yields the element struct. */
+            return it->second;
+        bool isImg = false;
+        MGLIRTexKind tk = MGLIR_TEX_2D;
+        MGLIRScalar ts = MGLIR_SCALAR_FLOAT;
+        int td = 0;
+        if (cg.resources.bindlessHeapPtr &&
+            parseBindlessOpaqueCtor(e->u.call.name, &isImg, &tk, &ts, &td)) {
+            MGLIRType *ot = isImg ? mglIRTypeImage(tk, ts, 0)
+                                  : mglIRTypeSampler(tk, ts, td);
+            if (ot && cg.ownedIRTypes)
+                cg.ownedIRTypes->push_back(ot);
+            return ot;
+        }
+        if (mod && e->u.call.name) {
+            const MGLIRSymbol *chosen = nullptr;
+            int best_max = 0, best_sum = 0, best_exact = -1;
+            std::vector<MType> argt(e->u.call.arg_count);
+            std::vector<const MGLIRType *> argIR(e->u.call.arg_count);
+            for (uint32_t i = 0; i < e->u.call.arg_count; i++) {
+                argt[i] = exprType(cg, e->u.call.args[i], mod, locals);
+                argIR[i] = exprIRType(cg, e->u.call.args[i], mod, locals);
+            }
+            for (uint32_t si = 0; si < mod->symbol_count; si++) {
+                const MGLIRSymbol *fs = mod->symbols[si];
+                if (!fs || !fs->is_function || !fs->name ||
+                    strcmp(fs->name, e->u.call.name) != 0 ||
+                    fs->param_count != e->u.call.arg_count)
+                    continue;
+                int maxr = 0, sum = 0, exact = 0, ok = 1;
+                for (uint32_t i = 0; i < e->u.call.arg_count; i++) {
+                    int r = mtypeConvRank(
+                        argt[i], argIR[i],
+                        fs->param_types ? fs->param_types[i] : nullptr);
+                    if (r < 0) { ok = 0; break; }
+                    if (r == 0) exact++;
+                    sum += r;
+                    if (r > maxr) maxr = r;
+                }
+                if (!ok) continue;
+                int better = !chosen || maxr < best_max ||
+                             (maxr == best_max && sum < best_sum) ||
+                             (maxr == best_max && sum == best_sum &&
+                              exact > best_exact);
+                if (better) {
+                    chosen = fs;
+                    best_max = maxr;
+                    best_sum = sum;
+                    best_exact = exact;
+                }
+            }
+            if (chosen && chosen->return_type &&
+                (chosen->return_type->kind == MGLIR_TYPE_STRUCT ||
+                 chosen->return_type->kind == MGLIR_TYPE_ARRAY ||
+                 chosen->return_type->kind == MGLIR_TYPE_SAMPLER ||
+                 chosen->return_type->kind == MGLIR_TYPE_IMAGE))
+                return chosen->return_type;
+        }
+        return nullptr;
     }
     default:
         return nullptr;
@@ -1666,13 +1821,62 @@ static llvm::Value *resolveImageTex(
                ia->u.index.object->kind == MGL_EXPR_VAR_REF) {
         imageName = ia->u.index.object->u.var_ref.name;
         indexExpr = ia->u.index.index;
-    } else {
+    }
+    const MGLIRType *imgTy =
+        imageName ? imageElementType(findSymbol(mod, imageName)) : nullptr;
+    if (!imgTy && cg.resources.bindlessHeapPtr) {
+        /* ARB_bindless_texture: image2D(uvec2/uint64_t) or image handle
+         * loaded from UBO/SSBO -> BindlessHeap.img[handle & (N-1)]. */
+        const MGLIRType *bt = exprIRType(cg, ia, mod, locals);
+        if (bt && bt->kind == MGLIR_TYPE_IMAGE) {
+            llvm::Value *handle = emitExpr(cg, ia, mod, locals);
+            if (!handle) return nullptr;
+            if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(
+                    handle->getType())) {
+                if (vt->getNumElements() == 2u &&
+                    vt->getElementType()->isIntegerTy(32)) {
+                    handle = cg.b->CreateBitCast(handle, cg.b->getInt64Ty());
+                }
+            }
+            if (!handle->getType()->isIntegerTy(64)) {
+                if (handle->getType()->isIntegerTy(32))
+                    handle = cg.b->CreateZExt(handle, cg.b->getInt64Ty());
+                else {
+                    cg.err = 1;
+                    cg.errmsg =
+                        "codegen: bindless image handle must be a 64-bit integer";
+                    return nullptr;
+                }
+            }
+            const uint32_t cap = cg.resources.bindlessHeapCapacity
+                                     ? cg.resources.bindlessHeapCapacity
+                                     : kMGLBindlessHeapCapacity;
+            llvm::Value *idx = cg.b->CreateTrunc(
+                cg.b->CreateURem(handle, cg.b->getInt64(cap)),
+                cg.b->getInt32Ty());
+            llvm::Type *heapTy = cg.resources.bindlessHeapTy;
+            if (!heapTy) {
+                cg.err = 1;
+                cg.errmsg = "codegen: bindless heap type missing";
+                return nullptr;
+            }
+            auto *st = llvm::cast<llvm::StructType>(heapTy);
+            llvm::Type *imgArrTy = st->getElementType(2);
+            llvm::Type *imgElTy =
+                llvm::cast<llvm::ArrayType>(imgArrTy)->getElementType();
+            llvm::Value *imgSlot = cg.b->CreateInBoundsGEP(
+                heapTy, cg.resources.bindlessHeapPtr,
+                {cg.b->getInt32(0), cg.b->getInt32(2), idx});
+            if (outImgTy) *outImgTy = bt;
+            return cg.b->CreateLoad(imgElTy, imgSlot, "bindless.img");
+        }
+    }
+    if (!imageName) {
         cg.err = 1;
         cg.errmsg =
             "codegen: image first argument must be an image variable";
         return nullptr;
     }
-    const MGLIRType *imgTy = imageElementType(findSymbol(mod, imageName));
     if (!imgTy) {
         cg.err = 1;
         cg.errmsg = "codegen: requires an image variable";
@@ -2959,7 +3163,11 @@ static llvm::Value *emitSSBOAggregateLoad(Codegen &cg, llvm::Value *base,
             llvm::Value *mp =
                 cg.b->CreateGEP(cg.b->getInt8Ty(), base, cg.b->getInt64(moff));
             llvm::Value *mv;
-            if (mt->kind == MGLIR_TYPE_STRUCT || mt->kind == MGLIR_TYPE_ARRAY)
+            if (mt->kind == MGLIR_TYPE_MATRIX)
+                mv = emitUBOMatrixLoad(cg, mp, cg.b->getInt64(0), mt,
+                                       typeFromIR(mt));
+            else if (mt->kind == MGLIR_TYPE_STRUCT ||
+                     mt->kind == MGLIR_TYPE_ARRAY)
                 mv = emitSSBOAggregateLoad(cg, mp, mt);
             else
                 mv = emitUBOLeafLoad(cg, mp, 0u, mt, typeFromIR(mt));
@@ -2987,7 +3195,11 @@ static llvm::Value *emitSSBOAggregateLoad(Codegen &cg, llvm::Value *base,
                 cg.b->getInt8Ty(), base,
                 cg.b->getInt64((uint64_t)i * stride));
             llvm::Value *ev;
-            if (et->kind == MGLIR_TYPE_STRUCT || et->kind == MGLIR_TYPE_ARRAY)
+            if (et->kind == MGLIR_TYPE_MATRIX)
+                ev = emitUBOMatrixLoad(cg, ep, cg.b->getInt64(0), et,
+                                       typeFromIR(et));
+            else if (et->kind == MGLIR_TYPE_STRUCT ||
+                     et->kind == MGLIR_TYPE_ARRAY)
                 ev = emitSSBOAggregateLoad(cg, ep, et);
             else
                 ev = emitUBOLeafLoad(cg, ep, 0u, et, typeFromIR(et));
@@ -5741,7 +5953,14 @@ static llvm::Value *emitBlockMemberChain(Codegen &cg, const MGLExpr *e,
             llvm::Value *off = cg.b->getInt64(soff);
             if (dynOff) off = cg.b->CreateAdd(off, dynOff);
             vt = typeFromIR(ct);
-            if (ct->kind == MGLIR_TYPE_MATRIX) {
+            if (ct->kind == MGLIR_TYPE_SAMPLER ||
+                ct->kind == MGLIR_TYPE_IMAGE) {
+                llvm::Type *i64 = cg.b->getInt64Ty();
+                llvm::Value *p =
+                    cg.b->CreateGEP(cg.b->getInt8Ty(), base, off);
+                p = cg.b->CreateBitCast(p, i64->getPointerTo(1));
+                v = cg.b->CreateAlignedLoad(i64, p, llvm::Align(8));
+            } else if (ct->kind == MGLIR_TYPE_MATRIX) {
                 v = emitUBOMatrixLoad(cg, base, off, ct, vt);
             } else if (vt.vec && vt.scalar == MGLIR_SCALAR_BOOL) {
                 llvm::Type *wordsTy = llvm::FixedVectorType::get(
@@ -5817,14 +6036,24 @@ static llvm::Value *emitBlockMemberChain(Codegen &cg, const MGLExpr *e,
         }
     }
     if (!v) {
-        if (!ct || ct->kind == MGLIR_TYPE_STRUCT) {
+        if (!ct) {
             cg.err = 1;
             cg.errmsg = std::string("codegen: uniform block '") + objName +
-                        "' whole-struct members are not readable";
+                        "' has null member type";
             return nullptr;
         }
         llvm::Value *off = cg.b->getInt64(soff);
         if (dynOff) off = cg.b->CreateAdd(off, dynOff);
+        if (ct->kind == MGLIR_TYPE_SAMPLER || ct->kind == MGLIR_TYPE_IMAGE) {
+            llvm::Type *i64 = cg.b->getInt64Ty();
+            llvm::Value *p = cg.b->CreateGEP(cg.b->getInt8Ty(), base, off);
+            p = cg.b->CreateBitCast(p, i64->getPointerTo(1));
+            return cg.b->CreateAlignedLoad(i64, p, llvm::Align(8));
+        }
+        if (ct->kind == MGLIR_TYPE_STRUCT || ct->kind == MGLIR_TYPE_ARRAY) {
+            llvm::Value *p = cg.b->CreateGEP(cg.b->getInt8Ty(), base, off);
+            return emitSSBOAggregateLoad(cg, p, ct);
+        }
         vt = typeFromIR(ct);
         llvm::Type *t = llvmType(vt, *cg.ctx);
         llvm::Value *p = cg.b->CreateGEP(cg.b->getInt8Ty(), base, off);
@@ -7141,6 +7370,15 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                         llvm::Value *obj =
                             emitExpr(cg, e->u.member.object, mod, locals);
                         if (!obj) return nullptr;
+                        auto *sty =
+                            llvm::dyn_cast<llvm::StructType>(obj->getType());
+                        if (!sty || i >= sty->getNumElements()) {
+                            cg.err = 1;
+                            cg.errmsg = std::string("codegen: member '") +
+                                        e->u.member.field +
+                                        "' on non-matching struct value";
+                            return nullptr;
+                        }
                         return cg.b->CreateExtractValue(obj, i);
                     }
                 }
@@ -9707,6 +9945,7 @@ static bool emitCallTexelFetch(
         const bool topLevelSamplerArray =
             sa->kind == MGL_EXPR_INDEX && sa->u.index.object &&
             sa->u.index.object->kind == MGL_EXPR_VAR_REF;
+        const MGLIRType *bindlessFetchType = nullptr;
         if (topLevelSamplerArray) {
             /* Same pattern as texture(): texInput[i] with constant or
              * dynamic i (CTS texture_barrier usampler2D[N] loops). */
@@ -9733,14 +9972,57 @@ static bool emitCallTexelFetch(
                 arrayIndex = index;
                 texArray = &ti->second;
             }
-        } else if (!resolveSamplerAccessName(sa, &samplerPath)) {
+        } else if (resolveSamplerAccessName(sa, &samplerPath) &&
+                   (tex = samplerTexValue(cg, samplerPath.c_str()))) {
+            samplerName = samplerPath.c_str();
+        } else if (cg.resources.bindlessHeapPtr) {
+            /* ARB_bindless_texture: UBO/SSBO sampler handle -> BindlessHeap. */
+            bindlessFetchType = exprIRType(cg, sa, mod, locals);
+            llvm::Value *handle = emitExpr(cg, sa, mod, locals);
+            if (!handle) return true;
+            if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(
+                    handle->getType())) {
+                if (vt->getNumElements() == 2u &&
+                    vt->getElementType()->isIntegerTy(32)) {
+                    handle = cg.b->CreateBitCast(handle, cg.b->getInt64Ty());
+                }
+            }
+            if (!handle->getType()->isIntegerTy(64)) {
+                if (handle->getType()->isIntegerTy(32))
+                    handle = cg.b->CreateZExt(handle, cg.b->getInt64Ty());
+                else {
+                    cg.err = 1;
+                    cg.errmsg = "codegen: bindless texelFetch handle must be "
+                                "a 64-bit integer";
+                    return true;
+                }
+            }
+            const uint32_t cap = cg.resources.bindlessHeapCapacity
+                                     ? cg.resources.bindlessHeapCapacity
+                                     : kMGLBindlessHeapCapacity;
+            llvm::Value *idx = cg.b->CreateTrunc(
+                cg.b->CreateURem(handle, cg.b->getInt64(cap)),
+                cg.b->getInt32Ty());
+            llvm::Type *heapTy = cg.resources.bindlessHeapTy;
+            if (!heapTy) {
+                cg.err = 1;
+                cg.errmsg = "codegen: bindless heap type missing";
+                return true;
+            }
+            auto *st = llvm::cast<llvm::StructType>(heapTy);
+            llvm::Type *texArrTy = st->getElementType(0);
+            llvm::Type *texElTy =
+                llvm::cast<llvm::ArrayType>(texArrTy)->getElementType();
+            llvm::Value *texSlot = cg.b->CreateInBoundsGEP(
+                heapTy, cg.resources.bindlessHeapPtr,
+                {cg.b->getInt32(0), cg.b->getInt32(0), idx});
+            tex = cg.b->CreateLoad(texElTy, texSlot, "bindless.tex");
+            samplerName = "<bindless>";
+        } else {
             cg.err = 1;
             cg.errmsg = "codegen: texelFetch first argument must be a "
                         "sampler variable";
             return true;
-        } else {
-            samplerName = samplerPath.c_str();
-            tex = samplerTexValue(cg, samplerName);
         }
         if (!dynamicSamplerArray && !tex) {
             cg.err = 1;
@@ -9748,13 +10030,15 @@ static bool emitCallTexelFetch(
                         "sampler variable";
             return true;
         }
-        const MGLIRType *sampleType = nullptr;
-        auto sti = cg.resources.samplerIRTypes.find(samplerName);
-        if (sti != cg.resources.samplerIRTypes.end())
-            sampleType = sti->second;
-        else {
-            const MGLIRSymbol *ts = findSymbol(mod, samplerName);
-            sampleType = ts ? ts->type : nullptr;
+        const MGLIRType *sampleType = bindlessFetchType;
+        if (!sampleType) {
+            auto sti = cg.resources.samplerIRTypes.find(samplerName);
+            if (sti != cg.resources.samplerIRTypes.end())
+                sampleType = sti->second;
+            else {
+                const MGLIRSymbol *ts = findSymbol(mod, samplerName);
+                sampleType = ts ? ts->type : nullptr;
+            }
         }
         if (sampleType && sampleType->kind == MGLIR_TYPE_ARRAY &&
             sampleType->elem_type)
@@ -10115,6 +10399,35 @@ static bool emitCallConstructors(
         }
         return (*out = res, true);
     }
+    /* ARB_bindless_texture: sampler*(uvec2|uint64_t) / image*(uvec2|uint64_t)
+     * convert a 64-bit handle (uvec2 lo/hi or uint64_t) into an opaque handle
+     * carried in SSA as i64. */
+    if (cg.resources.bindlessHeapPtr &&
+        parseBindlessOpaqueCtor(name, nullptr, nullptr, nullptr, nullptr)) {
+        if (e->u.call.arg_count != 1) {
+            cg.err = 1;
+            cg.errmsg = std::string("codegen: bindless constructor '") + name +
+                        "' expects 1 argument";
+            return true;
+        }
+        llvm::Value *arg = emitExpr(cg, e->u.call.args[0], mod, locals);
+        if (!arg) return true;
+        if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(arg->getType())) {
+            if (vt->getNumElements() == 2u &&
+                vt->getElementType()->isIntegerTy(32)) {
+                return (*out = cg.b->CreateBitCast(arg, cg.b->getInt64Ty()),
+                        true);
+            }
+        }
+        if (arg->getType()->isIntegerTy(64))
+            return (*out = arg, true);
+        if (arg->getType()->isIntegerTy(32))
+            return (*out = cg.b->CreateZExt(arg, cg.b->getInt64Ty()), true);
+        cg.err = 1;
+        cg.errmsg = std::string("codegen: bindless constructor '") + name +
+                    "' requires uvec2 or uint64_t";
+        return true;
+    }
     /* Scalar constructors / conversions.
      * `double` is an i64 IEEE754 payload (AGX has no f64 ALU). */
     if (strcmp(name, "float") == 0 || strcmp(name, "double") == 0 ||
@@ -10187,6 +10500,21 @@ static bool emitCallConstructors(
     }
     if (vn && vn[0] >= '2' && vn[0] <= '4' && vn[1] == '\0') {
         vlanes = (uint32_t)(vn[0] - '0');
+        /* ARB_bindless_texture: uvec2(sampler/image) bitcasts i64 handle. */
+        if (vlanes == 2u && velt == MGLIR_SCALAR_UINT &&
+            e->u.call.arg_count == 1u && cg.resources.bindlessHeapPtr) {
+            const MGLIRType *aIR =
+                exprIRType(cg, e->u.call.args[0], mod, locals);
+            if (aIR && (aIR->kind == MGLIR_TYPE_SAMPLER ||
+                        aIR->kind == MGLIR_TYPE_IMAGE)) {
+                llvm::Value *hv = emitExpr(cg, e->u.call.args[0], mod, locals);
+                if (!hv) return true;
+                llvm::Type *v2i32 =
+                    llvm::FixedVectorType::get(cg.b->getInt32Ty(), 2);
+                if (hv->getType()->isIntegerTy(64))
+                    return (*out = cg.b->CreateBitCast(hv, v2i32), true);
+            }
+        }
         llvm::Type *eltTy = llvmScalar(velt, *cg.ctx);
         llvm::Type *vt = llvm::FixedVectorType::get(eltTy, vlanes);
         llvm::Value *res = llvm::Constant::getNullValue(vt);
@@ -11012,8 +11340,11 @@ static bool emitCallUserFunction(
         if (mod) {
             int best_max = 0, best_sum = 0, best_exact = -1;
             std::vector<MType> argt(e->u.call.arg_count);
-            for (uint32_t i = 0; i < e->u.call.arg_count; i++)
+            std::vector<const MGLIRType *> argIR(e->u.call.arg_count);
+            for (uint32_t i = 0; i < e->u.call.arg_count; i++) {
                 argt[i] = exprType(cg, e->u.call.args[i], mod, locals);
+                argIR[i] = exprIRType(cg, e->u.call.args[i], mod, locals);
+            }
             for (uint32_t si = 0; si < mod->symbol_count; si++) {
                 const MGLIRSymbol *fs = mod->symbols[si];
                 if (!fs || !fs->is_function || !fs->name ||
@@ -11023,7 +11354,7 @@ static bool emitCallUserFunction(
                 int maxr = 0, sum = 0, exact = 0, ok = 1;
                 for (uint32_t i = 0; i < e->u.call.arg_count; i++) {
                     int r = mtypeConvRank(
-                        argt[i],
+                        argt[i], argIR[i],
                         fs->param_types ? fs->param_types[i] : nullptr);
                     if (r < 0) {
                         ok = 0;
@@ -11069,6 +11400,10 @@ static bool emitCallUserFunction(
                  * float[3] a (CTS arrays.unnamed_parameter.*_fragment). */
                 std::map<std::string, llvm::Value *> savedArrMem;
                 std::map<std::string, llvm::Type *> savedArrMemTypes;
+                std::map<std::string, llvm::Value *> savedTexVals;
+                std::map<std::string, llvm::Value *> savedSmpVals;
+                std::map<std::string, const MGLIRType *> savedSmpIR;
+                std::vector<std::string> boundSamplerParams;
                 /* Inner decls (CTS `bool result` vs caller `vec4 result`)
                  * must not clobber the caller's SSA map. */
                 std::map<std::string, llvm::Value *> callerLvalues =
@@ -11130,6 +11465,42 @@ static bool emitCallUserFunction(
                         savedArrMemTypes[pd->name] =
                             cg.arrayMemTypes[pd->name];
                         cg.arrayMemTypes.erase(pd->name);
+                    }
+                    if (pd->type &&
+                        pd->type->base == MGL_AST_TYPE_SAMPLER) {
+                        std::string argPath;
+                        const bool hasPath = resolveSamplerAccessName(
+                            e->u.call.args[a], &argPath);
+                        boundSamplerParams.push_back(pd->name);
+                        auto tvIt = cg.resources.texValues.find(pd->name);
+                        if (tvIt != cg.resources.texValues.end())
+                            savedTexVals[pd->name] = tvIt->second;
+                        auto svIt = cg.resources.smpValues.find(pd->name);
+                        if (svIt != cg.resources.smpValues.end())
+                            savedSmpVals[pd->name] = svIt->second;
+                        auto siIt = cg.resources.samplerIRTypes.find(pd->name);
+                        if (siIt != cg.resources.samplerIRTypes.end())
+                            savedSmpIR[pd->name] = siIt->second;
+                        cg.resources.texValues[pd->name] = av;
+                        if (hasPath) {
+                            auto asv = cg.resources.smpValues.find(argPath);
+                            if (asv != cg.resources.smpValues.end())
+                                cg.resources.smpValues[pd->name] = asv->second;
+                        }
+                        const MGLIRType *sIR = nullptr;
+                        if (hasPath) {
+                            auto asi =
+                                cg.resources.samplerIRTypes.find(argPath);
+                            if (asi != cg.resources.samplerIRTypes.end())
+                                sIR = asi->second;
+                        }
+                        if (!sIR && chosen && chosen->param_types &&
+                            a < chosen->param_count)
+                            sIR = chosen->param_types[a];
+                        if (!sIR)
+                            sIR = exprIRType(cg, e->u.call.args[a], mod, locals);
+                        if (sIR)
+                            cg.resources.samplerIRTypes[pd->name] = sIR;
                     }
                     if (pd->type &&
                         pd->type->base == MGL_AST_TYPE_STRUCT &&
@@ -11376,6 +11747,23 @@ static bool emitCallUserFunction(
                     cg.arrayMem[kv.first] = kv.second;
                 for (const auto &kv : savedArrMemTypes)
                     cg.arrayMemTypes[kv.first] = kv.second;
+                for (const std::string &spName : boundSamplerParams) {
+                    auto tvIt = savedTexVals.find(spName);
+                    if (tvIt != savedTexVals.end())
+                        cg.resources.texValues[spName] = tvIt->second;
+                    else
+                        cg.resources.texValues.erase(spName);
+                    auto svIt = savedSmpVals.find(spName);
+                    if (svIt != savedSmpVals.end())
+                        cg.resources.smpValues[spName] = svIt->second;
+                    else
+                        cg.resources.smpValues.erase(spName);
+                    auto siIt = savedSmpIR.find(spName);
+                    if (siIt != savedSmpIR.end())
+                        cg.resources.samplerIRTypes[spName] = siIt->second;
+                    else
+                        cg.resources.samplerIRTypes.erase(spName);
+                }
                 /* Callee locals that shadow a name (e.g. bool result vs
                  * out vec4 result) must restore the caller SSA.  Shader
                  * globals — including freestanding temps like Ambient
@@ -11554,6 +11942,8 @@ static bool emitCallUserFunction(
                     for (llvm::Value *sv : kv.second)
                         args.push_back(sv);
             }
+            if (cg.resources.bindlessHeapPtr)
+                args.push_back(cg.resources.bindlessHeapPtr);
             if (cg.bufferPtr)
                 args.push_back(cg.bufferPtr);
             for (const auto &kv : cg.outPtrs)
@@ -12022,6 +12412,8 @@ static llvm::Value *sparseResidencyCode(Codegen &cg, llvm::Value *sampled,
         samplerName = e->u.call.args[0]->u.var_ref.name;
     }
     if (!samplerName) {
+        if (cg.resources.bindlessHeapPtr && strncmp(name, "sparse", 6) != 0)
+            return nullptr;
         cg.err = 1;
         cg.errmsg = "sparse access has no sampler/image resource";
         return nullptr;
@@ -12032,6 +12424,8 @@ static llvm::Value *sparseResidencyCode(Codegen &cg, llvm::Value *sampled,
     }
     auto slotIt = cg.resources.texMetalIndex.find(samplerName);
     if (slotIt == cg.resources.texMetalIndex.end()) {
+        if (cg.resources.bindlessHeapPtr && strncmp(name, "sparse", 6) != 0)
+            return nullptr;
         cg.err = 1;
         cg.errmsg = "sparse access has no Metal texture slot";
         return nullptr;
@@ -12488,9 +12882,17 @@ static bool emitCallTextureSample(
             if (si != cg.resources.smpValues.end()) smp = si->second;
         } else if (cg.resources.bindlessHeapPtr) {
             /* ARB_bindless_texture: sampler expression → 64-bit handle →
-             * BindlessHeap[tex|smp][handle & (N-1)]. */
+             * BindlessHeap.{tex|cube|dcube,smp}[handle & (N-1)]. */
+            bindlessSampleType = exprIRType(cg, sa, mod, locals);
             llvm::Value *handle = emitExpr(cg, sa, mod, locals);
             if (!handle) return true;
+            if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(
+                    handle->getType())) {
+                if (vt->getNumElements() == 2u &&
+                    vt->getElementType()->isIntegerTy(32)) {
+                    handle = cg.b->CreateBitCast(handle, cg.b->getInt64Ty());
+                }
+            }
             if (!handle->getType()->isIntegerTy(64)) {
                 if (handle->getType()->isIntegerTy(32))
                     handle = cg.b->CreateZExt(handle, cg.b->getInt64Ty());
@@ -12514,7 +12916,13 @@ static bool emitCallTextureSample(
                 return true;
             }
             auto *st = llvm::cast<llvm::StructType>(heapTy);
-            llvm::Type *texArrTy = st->getElementType(0);
+            uint32_t texField = 0u;
+            if (bindlessSampleType &&
+                bindlessSampleType->kind == MGLIR_TYPE_SAMPLER &&
+                bindlessSampleType->tex_kind == MGLIR_TEX_CUBE) {
+                texField = bindlessSampleType->tex_depth ? 4u : 3u;
+            }
+            llvm::Type *texArrTy = st->getElementType(texField);
             llvm::Type *smpArrTy = st->getElementType(1);
             llvm::Type *texElTy =
                 llvm::cast<llvm::ArrayType>(texArrTy)->getElementType();
@@ -12522,13 +12930,12 @@ static bool emitCallTextureSample(
                 llvm::cast<llvm::ArrayType>(smpArrTy)->getElementType();
             llvm::Value *texSlot = cg.b->CreateInBoundsGEP(
                 heapTy, cg.resources.bindlessHeapPtr,
-                {cg.b->getInt32(0), cg.b->getInt32(0), idx});
+                {cg.b->getInt32(0), cg.b->getInt32(texField), idx});
             llvm::Value *smpSlot = cg.b->CreateInBoundsGEP(
                 heapTy, cg.resources.bindlessHeapPtr,
                 {cg.b->getInt32(0), cg.b->getInt32(1), idx});
             tex = cg.b->CreateLoad(texElTy, texSlot, "bindless.tex");
             smp = cg.b->CreateLoad(smpElTy, smpSlot, "bindless.smp");
-            bindlessSampleType = exprIRType(cg, sa, mod, locals);
             /* Non-null sentinel so later findSymbol / map lookups that
              * assume a sampler uniform name do not strcmp(NULL). */
             samplerName = "<bindless>";
@@ -12547,8 +12954,10 @@ static bool emitCallTextureSample(
         if (!smp && !dynamicSamplerArray) {
             /* Function parameter: use the read sampler
              * (filtered sampling inside helpers is not wired). */
-            llvm::Type *smpT = llvm::StructType::get(
+            llvm::StructType *smpT = llvm::StructType::getTypeByName(
                 *cg.ctx, "struct._sampler_t");
+            if (!smpT)
+                smpT = llvm::StructType::create(*cg.ctx, "struct._sampler_t");
             smp = callAirFn(cg, "air.get_read_sampler",
                             smpT->getPointerTo(2), {});
         }
@@ -12991,8 +13400,11 @@ static bool emitCallTextureSample(
              * at floor(P*size-0.5)+offsets[i]. */
             llvm::Value *uv = emitExpr(cg, e->u.call.args[1], mod, locals);
             if (!uv) return true;
-            const MGLIRSymbol *sampsym = findSymbol(mod, samplerName);
-            const MGLIRType *sampleType = sampsym ? sampsym->type : nullptr;
+            const MGLIRType *sampleType = sampleTypeForDim;
+            if (!sampleType) {
+                const MGLIRSymbol *sampsym = findSymbol(mod, samplerName);
+                sampleType = sampsym ? sampsym->type : nullptr;
+            }
             if (sampleType && sampleType->kind == MGLIR_TYPE_ARRAY &&
                 sampleType->elem_type)
                 sampleType = sampleType->elem_type;
@@ -13216,8 +13628,11 @@ static bool emitCallTextureSample(
          * union's var_ref member is not valid.  Use the resolved base
          * name selected above so integer sampler arrays choose the
          * correct AIR intrinsic and result type. */
-        const MGLIRSymbol *sampsym = findSymbol(mod, samplerName);
-        const MGLIRType *sampleType = sampsym ? sampsym->type : nullptr;
+        const MGLIRType *sampleType = sampleTypeForDim;
+        if (!sampleType) {
+            const MGLIRSymbol *sampsym = findSymbol(mod, samplerName);
+            sampleType = sampsym ? sampsym->type : nullptr;
+        }
         if (sampleType && sampleType->kind == MGLIR_TYPE_ARRAY &&
             sampleType->elem_type)
             sampleType = sampleType->elem_type;
@@ -17324,6 +17739,8 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
         llvm::StructType::create(ctx, "struct._texture_3d_t");
     llvm::StructType *texTyCube =
         llvm::StructType::create(ctx, "struct._texture_cube_t");
+    llvm::StructType *texTyDepthCube =
+        llvm::StructType::create(ctx, "struct._depth_cube_t");
     llvm::StructType *texTyCubeArray =
         llvm::StructType::create(ctx, "struct._texture_cube_array_t");
     llvm::StructType *texTyBuf =
@@ -17334,10 +17751,15 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
     if (needsBindlessHeap) {
         llvm::Type *texEl = texTy2d->getPointerTo(1);
         llvm::Type *smpEl = smpTy->getPointerTo(2);
+        llvm::Type *cubeEl = texTyCube->getPointerTo(1);
+        llvm::Type *dcubeEl = texTyDepthCube->getPointerTo(1);
         bindlessHeapTy = llvm::StructType::create(
             ctx,
             {llvm::ArrayType::get(texEl, kMGLBindlessHeapCapacity),
-             llvm::ArrayType::get(smpEl, kMGLBindlessHeapCapacity)},
+             llvm::ArrayType::get(smpEl, kMGLBindlessHeapCapacity),
+             llvm::ArrayType::get(texEl, kMGLBindlessHeapCapacity),
+             llvm::ArrayType::get(cubeEl, kMGLBindlessHeapCapacity),
+             llvm::ArrayType::get(dcubeEl, kMGLBindlessHeapCapacity)},
             "mgl.BindlessHeap");
     }
     llvm::StructType *patchControlTy = isTES
@@ -18803,6 +19225,8 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
                 for (llvm::Value *sv : kv.second)
                     pts.push_back(sv->getType());
         }
+        if (cg.resources.bindlessHeapPtr)
+            pts.push_back(cg.resources.bindlessHeapPtr->getType());
         if (cg.bufferPtr)
             pts.push_back(cg.bufferPtr->getType());
         for (const auto &kv : cg.outPtrs)
@@ -18999,6 +19423,12 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
                     fc.resources.smpArrayValues[kv.first] = std::move(smps);
                 }
             }
+            if (cg.resources.bindlessHeapPtr) {
+                fc.resources.bindlessHeapPtr = f->getArg(hidx++);
+                fc.resources.bindlessHeapTy = cg.resources.bindlessHeapTy;
+                fc.resources.bindlessHeapCapacity =
+                    cg.resources.bindlessHeapCapacity;
+            }
             if (cg.bufferPtr)
                 fc.bufferPtr = f->getArg(hidx++);
             fc.outPtrs.clear();
@@ -19039,7 +19469,7 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
     for (uint32_t i = 0; i < tu->decl_count && !globalInitFailed; i++) {
       for (MGLDecl *d = tu->decls[i]; d && !globalInitFailed;
            d = d->next_declarator) {
-        if (!d->name || d->body || !d->init) continue;
+        if (!d->name || d->body) continue;
         const MGLIRSymbol *gs = findSymbol(&mod, d->name);
         if (!gs || gs->is_function) continue;
         if (gs->qualifiers & (MGL_AST_Q_BUFFER |
@@ -19052,15 +19482,17 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
         const bool isUniform = (gs->qualifiers & MGL_AST_Q_UNIFORM) != 0;
         if (isUniform && !isConst)
             continue; /* pack load; defaults seeded at link (program.c) */
-        /* Non-const file-scope arrays (ESSL CTS often omits `const` on
-         * `vec2 g_quad[4] = ...`) need memory backing so dynamic indices
-         * work; skipping the init left reads as zero and blackened
-         * advanced-write-fragment-{fs,cs}. */
-        if (gt.isArray() && !isConst && !isUniform) {
-            llvm::Type *arrTy = llvmType(gt, ctx);
+        /* Non-const file-scope arrays (initialized OR uninitialized, including
+         * struct arrays like `Fragment fragments[10];`) need memory backing so
+         * dynamic indices and writes work. */
+        if (gs->type && gs->type->kind == MGLIR_TYPE_ARRAY &&
+            gs->type->array_size > 0 && !isConst && !isUniform) {
+            llvm::Type *arrTy = llvmTypeFromIR(gs->type, ctx);
             if (!arrTy || !arrTy->isArrayTy())
                 continue;
-            llvm::Value *gv = emitExpr(cg, d->init, &mod, locals);
+            llvm::Value *gv = d->init
+                ? emitExpr(cg, d->init, &mod, locals)
+                : llvm::Constant::getNullValue(arrTy);
             if (!gv) {
                 globalInitFailed = true;
                 break;
@@ -19072,6 +19504,7 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
             cg.arrayMemTypes[d->name] = arrTy;
             continue;
         }
+        if (!d->init) continue;
         llvm::Value *gv = emitExpr(cg, d->init, &mod, locals);
         if (!gv) {
             globalInitFailed = true;
@@ -21182,8 +21615,11 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
     } else if (isCullCapture || isTessCapture) {
         llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
         uint32_t cullParamsArg = (uint32_t)paramTys.size() - 4u -
+            (needsDrawParams ? 1u : 0u) -
             (needsSamplerWrapBuf ? 1u : 0u) -
-            (needsLodBias ? 1u : 0u);
+            (needsLodBias ? 1u : 0u) -
+            (needsSparseResidency ? 1u : 0u) -
+            (needsBindlessHeap ? 1u : 0u);
         argNodes.push_back(llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(
                 llvm::ConstantInt::get(i32, cullParamsArg)),
@@ -21212,9 +21648,10 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
         const unsigned lodBiasTail = needsLodBias ? 1u : 0u;
         const unsigned wrapTail = needsSamplerWrapBuf ? 1u : 0u;
         const unsigned drawTail = needsDrawParams ? 1u : 0u;
+        const unsigned sparseTail = needsSparseResidency ? 1u : 0u;
         const unsigned bindlessTail = needsBindlessHeap ? 1u : 0u;
         const unsigned tail =
-            wrapTail + drawTail + lodBiasTail + bindlessTail;
+            wrapTail + drawTail + lodBiasTail + sparseTail + bindlessTail;
         argNodes.push_back(llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                 llvm::Type::getInt32Ty(ctx),
@@ -21248,7 +21685,7 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
             argNodes.push_back(llvm::MDNode::get(ctx, {
                 llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                     i32, (unsigned)paramTys.size() - 1u - wrapTail -
-                             lodBiasTail)),
+                             lodBiasTail - sparseTail - bindlessTail)),
                 llvm::MDString::get(ctx, "air.buffer"),
                 llvm::MDString::get(ctx, "air.location_index"),
                 llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
@@ -21338,10 +21775,14 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
     }
     if (needsBindlessHeap) {
         llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
-        const unsigned heapBytes =
-            (unsigned)kMGLBindlessHeapCapacity * 8u * 2u;
-        const unsigned texLoc = cg.resources.bindlessTexLoc0;
-        const unsigned smpLoc = cg.resources.bindlessSmpLoc0;
+        const unsigned arrBytes = (unsigned)kMGLBindlessHeapCapacity * 8u;
+        const unsigned heapBytes = arrBytes * 5u;
+        const unsigned cap = (unsigned)kMGLBindlessHeapCapacity;
+        const unsigned texLoc = 0u;
+        const unsigned smpLoc = cap;
+        const unsigned imgLoc = cap * 2u;
+        const unsigned cubeLoc = cap * 3u;
+        const unsigned dcubeLoc = cap * 4u;
         auto *texIndirect = llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 0)),
             llvm::MDString::get(ctx, "air.texture"),
@@ -21365,6 +21806,42 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
             llvm::MDString::get(ctx, "sampler"),
             llvm::MDString::get(ctx, "air.arg_name"),
             llvm::MDString::get(ctx, "smp")});
+        auto *imgIndirect = llvm::MDNode::get(ctx, {
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 2)),
+            llvm::MDString::get(ctx, "air.texture"),
+            llvm::MDString::get(ctx, "air.location_index"),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, imgLoc)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
+            llvm::MDString::get(ctx, "air.read_write"),
+            llvm::MDString::get(ctx, "air.arg_type_name"),
+            llvm::MDString::get(ctx, "texture2d<float, read_write>"),
+            llvm::MDString::get(ctx, "air.arg_name"),
+            llvm::MDString::get(ctx, "img")});
+        auto *cubeIndirect = llvm::MDNode::get(ctx, {
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 3)),
+            llvm::MDString::get(ctx, "air.texture"),
+            llvm::MDString::get(ctx, "air.location_index"),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, cubeLoc)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
+            llvm::MDString::get(ctx, "air.sample"),
+            llvm::MDString::get(ctx, "air.arg_type_name"),
+            llvm::MDString::get(ctx, "texturecube<float, sample>"),
+            llvm::MDString::get(ctx, "air.arg_name"),
+            llvm::MDString::get(ctx, "cube")});
+        auto *dcubeIndirect = llvm::MDNode::get(ctx, {
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 4)),
+            llvm::MDString::get(ctx, "air.texture"),
+            llvm::MDString::get(ctx, "air.location_index"),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, dcubeLoc)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
+            llvm::MDString::get(ctx, "air.sample"),
+            llvm::MDString::get(ctx, "air.arg_type_name"),
+            llvm::MDString::get(ctx, "depthcube<float, sample>"),
+            llvm::MDString::get(ctx, "air.arg_name"),
+            llvm::MDString::get(ctx, "dcube")});
         auto *sti = llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 0)),
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 8)),
@@ -21375,14 +21852,41 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
             llvm::MDString::get(ctx, "air.indirect_argument"),
             texIndirect,
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                i32, (unsigned)kMGLBindlessHeapCapacity * 8u)),
+                i32, arrBytes)),
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 8)),
             llvm::ConstantAsMetadata::get(
                 llvm::ConstantInt::get(i32, kMGLBindlessHeapCapacity)),
             llvm::MDString::get(ctx, "sampler"),
             llvm::MDString::get(ctx, "smp"),
             llvm::MDString::get(ctx, "air.indirect_argument"),
-            smpIndirect});
+            smpIndirect,
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+                i32, arrBytes * 2u)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 8)),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, kMGLBindlessHeapCapacity)),
+            llvm::MDString::get(ctx, "texture2d<float, read_write>"),
+            llvm::MDString::get(ctx, "img"),
+            llvm::MDString::get(ctx, "air.indirect_argument"),
+            imgIndirect,
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+                i32, arrBytes * 3u)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 8)),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, kMGLBindlessHeapCapacity)),
+            llvm::MDString::get(ctx, "texturecube<float, sample>"),
+            llvm::MDString::get(ctx, "cube"),
+            llvm::MDString::get(ctx, "air.indirect_argument"),
+            cubeIndirect,
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+                i32, arrBytes * 4u)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 8)),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, kMGLBindlessHeapCapacity)),
+            llvm::MDString::get(ctx, "depthcube<float, sample>"),
+            llvm::MDString::get(ctx, "dcube"),
+            llvm::MDString::get(ctx, "air.indirect_argument"),
+            dcubeIndirect});
         argNodes.push_back(llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                 i32, (unsigned)paramTys.size() - 1u)),

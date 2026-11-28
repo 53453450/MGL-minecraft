@@ -31,6 +31,7 @@
 
 #include "mgl_render_pass_sync_ops.h"
 #include "mgl_compute_dispatch.h"
+#include "mgl_bindless.h"
 #include "mgl_compute_bind.h"
 #include "mgl_stage_copy_back.h"
 #include "mgl_renderer_ports.h"     /* state areas + host entries */
@@ -141,6 +142,12 @@ bool mglComputeProcess(void *renderer, void *encoder,
 
     RETURN_FALSE_ON_FAILURE(mglComputeBindTexturesToEncoder(
         renderer, _COMPUTE_SHADER, encoder, plan, temporaries));
+
+    if (plan &&
+        mglRenderBindComputeBindlessHeap(renderer, ctx, program, plan,
+                                         temporaries) != 0) {
+        return false;
+    }
 
     /* setSamplerState:atIndex: / setSamplerStates:... / setThreadgroupMemoryLength:atIndex:
      * are issued by the binding layers above; nothing left to encode here. */

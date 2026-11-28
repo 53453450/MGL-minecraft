@@ -1791,6 +1791,7 @@ int mglRenderCreateSampler(void* sampler_descriptor,
     mgl::Renderer& renderer = mgl::renderer();
     std::lock_guard<std::mutex> lock(renderer.mutex);
     if (!renderer.device) return -1;
+    descriptor->setSupportArgumentBuffers(true);
     MTL::SamplerState* sampler = renderer.device->newSamplerState(descriptor);
     if (!sampler) return -1;
     *sampler_out = sampler;
@@ -1931,6 +1932,7 @@ int mglRenderCreateSamplerForGL(const TextureParameter* params,
         }
     }
 
+    descriptor->setSupportArgumentBuffers(true);
     MTL::SamplerState* sampler = renderer.device->newSamplerState(descriptor);
     descriptor->release();
     if (!sampler) {

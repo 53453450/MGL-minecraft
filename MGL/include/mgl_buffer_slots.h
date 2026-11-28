@@ -121,9 +121,10 @@ typedef enum {
     kMGLEmulatedMSPlaneBufferIndex = 1,
 
     /* ARB_bindless_texture BindlessHeap argument buffer (air.indirect_buffer).
-     * Holds up to kMGLBindlessHeapCapacity texture/sampler pairs; GL handles
-     * index into this table.  Bound when the linked stage enables bindless. */
-    kMGLBindlessHeapBufferIndex = 11,
+     * Holds up to kMGLBindlessHeapCapacity texture/sampler/image slots; GL
+     * handles index into this table.  Slot 22 stays clear of low UBO/SSBO
+     * slots (0..15) and only overlaps TES/GS XFB in disjoint encoders. */
+    kMGLBindlessHeapBufferIndex = 22,
 
     /* Default sparse texture commit-rectangle table slot.  Link relocates the
      * table when this or any other candidate is occupied by the stage. */
@@ -182,9 +183,10 @@ enum {
     kMGLPostDepthParamsBufferIndex = 24,
 };
 
-/* Texture/sampler pairs in the BindlessHeap argument buffer.  64 leaves
- * headroom under air.max_textures (128) while keeping the buffer ≤1 KiB. */
-#define kMGLBindlessHeapCapacity 64u
+/* Texture/sampler/image slots in the BindlessHeap argument buffer.  256
+ * gives headroom for full PBR scenes (e.g. Sponza ~100 bindless handles)
+ * while staying compact (~10 KiB across the 5 typed indirect arrays). */
+#define kMGLBindlessHeapCapacity 256u
 
 #define MGL_SAMPLER_WRAP_SLOT_COUNT 16
 typedef struct MGLSamplerWrapSlot {
