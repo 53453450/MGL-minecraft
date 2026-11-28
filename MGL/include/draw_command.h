@@ -347,7 +347,9 @@ typedef struct {
     uint8_t         path_depth_writemask;
     uint8_t         path_stencil_writemask;
     uint8_t         path_stencil_back_writemask;
-    uint8_t         path_clip_origin_pad[3];
+    uint8_t         path_blend;
+    uint8_t         path_framebuffer_srgb;
+    uint8_t         path_clip_origin_pad[1];
     /* GL clip origin (GL_LOWER_LEFT / GL_UPPER_LEFT) and point-sprite
      * coord origin feeding the raster-orientation / fragCoord-slot
      * calculations on the workspace-free path. */

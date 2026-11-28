@@ -1348,6 +1348,9 @@ static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
         ctx->active_state->var.stencil_writemask ? 1u : 0u;
     batch->path_stencil_back_writemask =
         ctx->active_state->var.stencil_back_writemask ? 1u : 0u;
+    batch->path_blend = ctx->active_state->caps.blend ? 1u : 0u;
+    batch->path_framebuffer_srgb =
+        ctx->active_state->caps.framebuffer_srgb ? 1u : 0u;
     batch->path_clip_origin = (uint32_t)ctx->active_state->var.clip_origin;
     batch->path_point_sprite_coord_origin =
         (uint32_t)ctx->active_state->var.point_sprite_coord_origin;

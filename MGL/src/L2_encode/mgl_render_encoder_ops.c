@@ -1137,7 +1137,8 @@ void mglRenderPassLogClearResolve(
 }
 
 /* -newRenderEncoderLockedWithReason: */
-static int mglPdNewRenderEncoderBody(void *renderer)
+static int mglPdNewRenderEncoderBodyCore(void *renderer,
+                                         int skip_post_state_bind)
 {
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
@@ -1254,33 +1255,45 @@ static int mglPdNewRenderEncoderBody(void *renderer)
         return 0;
     }
 
-    /* Apply dynamic state that is not part of the render-pass owner state. */
-    mglRenderPassUpdateCurrentRenderEncoder(renderer);
+    if (!skip_post_state_bind) {
+        /* Apply dynamic state that is not part of the render-pass owner state. */
+        mglRenderPassUpdateCurrentRenderEncoder(renderer);
 
-    /* Only bind buffers when creating the encoder. Sampled textures depend on
-     * the current GL program/MSL reflection and are rebound after the pipeline
-     * state is selected for the draw. */
-    if (glState->vao) {
-        MGLEncodeContext encCtx = {
-            .render_encoder_owner =
-                commandState->currentRenderEncoderOwner,
-        };
-        if (mglStageEncodeBindVertexBuffers(renderer, &encCtx) == false) {
-            DEBUG_PRINT("vertex buffer binding failed\n");
-            mglRendererRecordGPUError(renderer);
-            return 0;
-        }
+        /* Only bind buffers when creating the encoder. Sampled textures depend on
+         * the current GL program/MSL reflection and are rebound after the pipeline
+         * state is selected for the draw. */
+        if (glState->vao) {
+            MGLEncodeContext encCtx = {
+                .render_encoder_owner =
+                    commandState->currentRenderEncoderOwner,
+            };
+            if (mglStageEncodeBindVertexBuffers(renderer, &encCtx) == false) {
+                DEBUG_PRINT("vertex buffer binding failed\n");
+                mglRendererRecordGPUError(renderer);
+                return 0;
+            }
 
-        if (mglStageEncodeBindFragmentBuffers(renderer, &encCtx) == false) {
-            DEBUG_PRINT("fragment buffer binding failed\n");
-            mglRendererRecordGPUError(renderer);
-            return 0;
+            if (mglStageEncodeBindFragmentBuffers(renderer, &encCtx) == false) {
+                DEBUG_PRINT("fragment buffer binding failed\n");
+                mglRendererRecordGPUError(renderer);
+                return 0;
+            }
         }
     }
 
     /* Record successful render encoder creation (final success) */
     mglRendererRecordGPUSuccess(renderer);
     return 1;
+}
+
+static int mglPdNewRenderEncoderBody(void *renderer)
+{
+    return mglPdNewRenderEncoderBodyCore(renderer, 0);
+}
+
+static int mglPdNewRenderEncoderBatchBody(void *renderer)
+{
+    return mglPdNewRenderEncoderBodyCore(renderer, 1);
 }
 
 int mglRenderPassNewRenderEncoderLockedWithReason(void *renderer,
@@ -1295,4 +1308,16 @@ int mglRenderPassNewRenderEncoderLockedWithReason(void *renderer,
     /* The .m wrapped the body in @autoreleasepool; the shell forwarder runs the
      * C body inside one so autoreleased temporaries still drain here. */
     return mglPlatformShellAutoreleasePoolCall(renderer, mglPdNewRenderEncoderBody);
+}
+
+int mglRenderPassNewRenderEncoderForBatchLocked(void *renderer,
+                                                uint32_t reason)
+{
+    MGL_PERF_INC(g_mglEncoderCreationsSinceSwap);
+    if ((unsigned)reason >= (unsigned)MGL_ENC_REASON_COUNT) {
+        reason = MGL_ENC_REASON_OTHER;
+    }
+    MGL_PERF_INC(g_mglEncoderCreateReasonSinceSwap[reason]);
+    return mglPlatformShellAutoreleasePoolCall(renderer,
+                                               mglPdNewRenderEncoderBatchBody);
 }

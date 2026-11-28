@@ -491,24 +491,24 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
                                   "front_and_back_culled", skipped_io);
         return 1;
     }
-    /* P5: per-batch pass rotation.  Batches in one flush may target
-     * different FBOs / draw-buffer sets; the batch's pass state lives in
-     * its snapshot, so run the same render-pass sync legacy cFbo runs —
-     * under the merged batch-state view — whenever the live pass does
-     * not already match.  Encoder rotation refreshes encOwner; a sync
-     * failure degrades this batch to the workspace fallback. */
+    /* P5: per-batch pass rotation without GLMState copy or state_snapshot.
+     * Batches in one flush may target different FBOs / draw-buffer sets;
+     * sync/rotate using only the batch's recorded pass-identity fields.
+     * Encoder rotation refreshes encOwner; failure degrades this batch. */
     if (!encOwner || !mglRenderEncoderOwnerHasCurrent(encOwner) ||
         !mglBatchOpsPassMatches(renderer, glm_ctx, batch)) {
-        GLMState tmp;
-        GLMState *saved_state =
-            mglBatchFlushWsFreeStateView(glm_ctx, batch, &tmp);
-        if (!saved_state) {
-            return 0;
-        }
-        const int pass_ok =
-            mglRenderPassSyncRenderPassStateForContext(renderer, glm_ctx);
-        glm_ctx->active_state = saved_state;
-        if (!pass_ok) {
+        MGLRenderPassBatchSyncView pview;
+        memset(&pview, 0, sizeof(pview));
+        pview.framebuffer = mglBatchKeyFramebuffer(glm_ctx, &batch->key);
+        pview.draw_buffer = batch->path_draw_buffer;
+        pview.draw_buffer_count = batch->path_draw_buffer_count;
+        pview.draw_buffers = batch->path_draw_buffers;
+        pview.depth_test = batch->path_depth_test;
+        pview.stencil_test = batch->path_stencil_test;
+        pview.blend = batch->path_blend;
+        pview.framebuffer_srgb = batch->path_framebuffer_srgb;
+        if (!mglRenderPassSyncRenderPassForBatchView(renderer, glm_ctx,
+                                                     &pview)) {
             return 0;
         }
         encOwner =

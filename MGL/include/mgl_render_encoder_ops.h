@@ -54,6 +54,12 @@ void mglRenderPassLogClearResolve(
 int mglRenderPassNewRenderEncoderLockedWithReason(void *renderer,
                                                   uint32_t reason);
 
+/* Workspace-free batch pass-rotation twin: creates the render encoder
+ * without running the redundant post-encoder UpdateCurrentRenderEncoder
+ * or stage buffer binds (the ws-free batch issue applies those directly). */
+int mglRenderPassNewRenderEncoderForBatchLocked(void *renderer,
+                                                uint32_t reason);
+
 #ifdef __cplusplus
 }
 #endif

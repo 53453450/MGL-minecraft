@@ -39,6 +39,27 @@ int mglRenderPassMatchesFramebufferState(void *renderer, void *framebuffer,
                                          unsigned int framebuffer_name,
                                          const MGLRenderPassDrawStateView *dsv);
 
+/* Minimal pass-identity view for workspace-free batch pass rotation:
+ * replaces the full 92KB GLMState merged view with the 8 pass-setup fields
+ * mglRenderPassSyncRenderPassStateForContext / encoder creation actually read. */
+typedef struct MGLRenderPassBatchSyncView_t {
+    void           *framebuffer; /* Framebuffer* (NULL = default FBO) */
+    uint32_t        draw_buffer;
+    int32_t         draw_buffer_count;
+    const uint32_t *draw_buffers; /* MAX_COLOR_ATTACHMENTS entries */
+    uint8_t         depth_test;
+    uint8_t         stencil_test;
+    uint8_t         blend;
+    uint8_t         framebuffer_srgb;
+} MGLRenderPassBatchSyncView;
+
+/* Sync / rotate the Metal render encoder to match `view` without copying
+ * GLMState or requiring a batch state_snapshot.  Skips post-encoder state
+ * and buffer binds because the ws-free batch issue applies them directly. */
+int mglRenderPassSyncRenderPassForBatchView(
+    void *renderer, GLMContext glm_ctx,
+    const MGLRenderPassBatchSyncView *view);
+
 /* Dirty-domain apply inside processGLState (Flush 驱动). */
 bool mglRenderPassProcessDirtyStateDomains(void *renderer, int draw_command,
                                            MGLResourceSyncWork *work);

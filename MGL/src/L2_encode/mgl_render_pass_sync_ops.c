@@ -419,6 +419,89 @@ int mglRenderPassSyncRenderPassStateForContext(void *renderer,
     return 1;
 }
 
+int mglRenderPassSyncRenderPassForBatchView(
+    void *renderer, GLMContext glm_ctx,
+    const MGLRenderPassBatchSyncView *view)
+{
+    if (!renderer || !glm_ctx || !glm_ctx->active_state || !view) {
+        return 0;
+    }
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+    GLMState *st = glm_ctx->active_state;
+
+    /* Save only the 8 pass-setup fields on active_state (~64 B) instead
+     * of copying 92 KB GLMState + 61 KB hot fields from state_snapshot.
+     * Pending default-FBO clears stay live on st so consuming them
+     * clears default_fbo_clear_bitmask directly. */
+    Framebuffer *saved_fbo = st->framebuffer;
+    GLenum saved_draw_buffer = st->draw_buffer;
+    GLsizei saved_draw_buffer_count = st->draw_buffer_count;
+    GLenum saved_draw_buffers[MAX_COLOR_ATTACHMENTS];
+    memcpy(saved_draw_buffers, st->draw_buffers, sizeof(saved_draw_buffers));
+    bool saved_depth_test = st->caps.depth_test;
+    bool saved_stencil_test = st->caps.stencil_test;
+    bool saved_blend = st->caps.blend;
+    bool saved_srgb = st->caps.framebuffer_srgb;
+
+    st->framebuffer = (Framebuffer *)view->framebuffer;
+    st->draw_buffer = (GLenum)view->draw_buffer;
+    st->draw_buffer_count = (GLsizei)view->draw_buffer_count;
+    if (view->draw_buffers) {
+        for (int i = 0; i < MAX_COLOR_ATTACHMENTS; i++) {
+            st->draw_buffers[i] = (GLenum)view->draw_buffers[i];
+        }
+    }
+    st->caps.depth_test = view->depth_test ? true : false;
+    st->caps.stencil_test = view->stencil_test ? true : false;
+    st->caps.blend = view->blend ? true : false;
+    st->caps.framebuffer_srgb = view->framebuffer_srgb ? true : false;
+
+    int ok = 1;
+    Framebuffer *framebuffer = mglRendererGetValidatedFramebuffer(
+        glm_ctx, "wsFreePassSync.dirtyFBO");
+    if (framebuffer && (framebuffer->dirty_bits & DIRTY_FBO_BINDING)) {
+        if (!mglRendererBindFramebufferAttachmentTextures(renderer)) {
+            ok = 0;
+        } else {
+            framebuffer = mglRendererGetValidatedFramebuffer(
+                glm_ctx, "wsFreePassSync.afterBind");
+            if (framebuffer) {
+                framebuffer->dirty_bits &= ~DIRTY_FBO_BINDING;
+            }
+        }
+    }
+
+    if (ok &&
+        !(areas.command &&
+          mglRenderEncoderOwnerHasCurrent(
+              areas.command->currentRenderEncoderOwner) == 1 &&
+          mglRenderPassMatchesCurrentFramebuffer(renderer))) {
+        MGL_PERF_INC(g_mglEncoderFBORotationsSinceSwap);
+        const GLuint fbo_name = framebuffer ? framebuffer->name : 0u;
+        if (fbo_name == 0u) {
+            MGL_PERF_INC(g_mglEncoderFboRotDefaultSinceSwap);
+        } else {
+            MGL_PERF_INC(g_mglEncoderFboRotNamedSinceSwap);
+        }
+        mglRendererEndRenderEncodingLocked(renderer);
+        if (!mglRenderPassNewRenderEncoderForBatchLocked(
+                renderer, MGL_ENC_REASON_FBO)) {
+            ok = 0;
+        }
+    }
+
+    st->framebuffer = saved_fbo;
+    st->draw_buffer = saved_draw_buffer;
+    st->draw_buffer_count = saved_draw_buffer_count;
+    memcpy(st->draw_buffers, saved_draw_buffers, sizeof(saved_draw_buffers));
+    st->caps.depth_test = saved_depth_test;
+    st->caps.stencil_test = saved_stencil_test;
+    st->caps.blend = saved_blend;
+    st->caps.framebuffer_srgb = saved_srgb;
+    return ok;
+}
+
 /* -rotateRenderEncoderForCurrentFramebufferLocked */
 int mglRenderPassRotateRenderEncoderForCurrentFramebufferLocked(void *renderer)
 {

@@ -242,16 +242,20 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
 
     /* Same candidate mask as mglRendererMapGLBuffersToMTLBufferMap:
      * VAO-enabled (or all when the VAO has no explicit mask) attribs that
-     * the vertex program actually consumes. */
+     * the vertex program actually consumes.  If the vertex program reads
+     * a disabled (generic glVertexAttrib*) attribute, the op stream does
+     * not carry current_vertex_attrib[] constant-buffer binds — fail the
+     * plan closed so the batch falls back to the stage vertex-bind path. */
     const bool explicitAttribMask = (vao->enabled_attribs != 0u);
     uint32_t candidateMask = 0u;
     for (GLuint att = 0u; att < MAX_ATTRIBS; att++) {
-        if (explicitAttribMask &&
-            (vao->enabled_attribs & (0x1u << att)) == 0u) {
-            continue;
-        }
         if (!mglRendererProgramUsesVertexAttrib(vertexProgram, att)) {
             continue;
+        }
+        if (explicitAttribMask &&
+            (vao->enabled_attribs & (0x1u << att)) == 0u) {
+            plan->state = -1;
+            return 0;
         }
         candidateMask |= (0x1u << att);
     }
@@ -297,6 +301,12 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
                 ctx, vao, att, "batchVertexBindingPlanDerive",
                 &attResolved[att]) != 0) {
             attOk[att >> 3] |= (uint8_t)(1u << (att & 7u));
+        } else if ((candidateMask & (0x1u << att)) != 0u) {
+            /* Consumed attribute has no bound vertex buffer (e.g.
+             * enabled_attribs==0 generic constant attrib): op stream
+             * cannot emit current_vertex_attrib[] — fail closed. */
+            plan->state = -1;
+            return 0;
         }
     }
     /* Vertex attrib buffers bind at offset 0 in the normal descriptor
