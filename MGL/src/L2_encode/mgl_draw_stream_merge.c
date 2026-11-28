@@ -973,11 +973,18 @@ static bool mglProgramUsesStreamMergeUnsafeBuiltin(const Program *program)
      * gl_BaseVertex} vertex bytes cannot be expressed — the draw-params
      * block would keep whatever was last bound.  Veto the merge; such
      * programs stay on direct batches where the op stream's
-     * PAYLOAD_DRAW_ID / legacy prepare_draw stamp params per draw. */
+     * PAYLOAD_DRAW_ID / legacy prepare_draw stamp params per draw.
+     *
+     * uses_cull_distance: the merged draw's indices live in a transient
+     * stream_index_buffer (name=0) that neither the legacy direct issue
+     * nor the op-stream expansion hook can resolve as a GL element
+     * buffer — cull capture/split would read the wrong buffer.  Cull
+     * programs stay unmerged so their draws keep real element buffers. */
     return program &&
            (program->uses_vertex_id == GL_TRUE ||
             program->uses_primitive_id == GL_TRUE ||
-            program->uses_shader_draw_params == GL_TRUE);
+            program->uses_shader_draw_params == GL_TRUE ||
+            program->uses_cull_distance == GL_TRUE);
 }
 
 static bool mglCurrentProgramUsesStreamMergeUnsafeBuiltin(GLMContext ctx)
