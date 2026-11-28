@@ -722,8 +722,9 @@ int mglBatchFlushBegin(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pa
      * consume-side preflight also passes skip the replay workspace
      * entirely (workspace_free below); the rest still copy GLMState into
      * the replay workspace.
-     * uses_shader_draw_params is approximated from 0 here; the record side
-     * does not carry it per batch yet (P2). */
+     * uses_shader_draw_params is read per batch from
+     * path_uses_shader_draw_params inside the planner (the inputs field
+     * is unused ABI). */
     int all_simple = 0;
     {
         MGLBatchFlushClassifyInputs classify_in;

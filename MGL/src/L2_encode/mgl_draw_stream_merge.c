@@ -968,9 +968,16 @@ static bool mglStreamMergeExclusionStateOK(GLMContext ctx,
 
 static bool mglProgramUsesStreamMergeUnsafeBuiltin(const Program *program)
 {
+    /* uses_shader_draw_params: a merged batch issues as ONE
+     * drawIndexedPrimitives, so per-source-draw {gl_DrawID,
+     * gl_BaseVertex} vertex bytes cannot be expressed — the draw-params
+     * block would keep whatever was last bound.  Veto the merge; such
+     * programs stay on direct batches where the op stream's
+     * PAYLOAD_DRAW_ID / legacy prepare_draw stamp params per draw. */
     return program &&
            (program->uses_vertex_id == GL_TRUE ||
-            program->uses_primitive_id == GL_TRUE);
+            program->uses_primitive_id == GL_TRUE ||
+            program->uses_shader_draw_params == GL_TRUE);
 }
 
 static bool mglCurrentProgramUsesStreamMergeUnsafeBuiltin(GLMContext ctx)
