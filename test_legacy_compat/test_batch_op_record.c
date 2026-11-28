@@ -230,6 +230,40 @@ static void test_null_guards(void)
           "zero-capacity stream refuses");
 }
 
+static MGLBatchOpsEligibleInputs ops_base(void)
+{
+    MGLBatchOpsEligibleInputs in;
+    memset(&in, 0, sizeof(in));
+    in.draw_defer_enabled = 1;
+    return in;
+}
+
+static void test_ops_record_eligible(void)
+{
+    MGLBatchOpsEligibleInputs in = ops_base();
+    CHECK(mglBatchOpsRecordEligible(&in) == 1, "clean batch eligible");
+    CHECK(mglBatchOpsRecordEligible(NULL) == 0, "NULL rejected");
+
+    in = ops_base();
+    in.draw_defer_enabled = 0;
+    CHECK(mglBatchOpsRecordEligible(&in) == 0, "defer off rejected");
+
+    /* Every disqualifier independently vetoes the op stream — this is
+     * the coverage ceiling for ws-free/op replay. */
+    in = ops_base(); in.stream_merged = 1;
+    CHECK(mglBatchOpsRecordEligible(&in) == 0, "stream_merged veto");
+    in = ops_base(); in.retained_geometry_program = 1;
+    CHECK(mglBatchOpsRecordEligible(&in) == 0, "retained GS veto");
+    in = ops_base(); in.has_dynamic_uniform_bindings = 1;
+    CHECK(mglBatchOpsRecordEligible(&in) == 0, "dyn uniform veto");
+    in = ops_base(); in.has_dynamic_vertex_bindings = 1;
+    CHECK(mglBatchOpsRecordEligible(&in) == 0, "dyn vertex veto");
+    in = ops_base(); in.has_dynamic_texture_bindings = 1;
+    CHECK(mglBatchOpsRecordEligible(&in) == 0, "dyn texture veto");
+    in = ops_base(); in.sampler_snapshots_mixed = 1;
+    CHECK(mglBatchOpsRecordEligible(&in) == 0, "mixed sampler veto");
+}
+
 int main(void)
 {
     test_external_buffer();
@@ -238,6 +272,7 @@ int main(void)
     test_draw_matches();
     test_format();
     test_null_guards();
+    test_ops_record_eligible();
 
     if (failures) {
         fprintf(stderr, "test_batch_op_record: %d failure(s)\n", failures);

@@ -52,6 +52,21 @@ int mglBatchIsSimple(const MGLBatchSimpleInputs *in);
 int mglBatchSimpleFullyCulled(int cull_face_enabled,
                               uint32_t cull_face_mode, uint64_t gl_mode);
 
+/* Workspace-free batch gate — the renderer-independent head of
+ * mglBatchFlushWsFreeBatchEligibleEx: the batch must carry a live op
+ * stream and must not need the separate cull-distance encode path.
+ * Pass-match / PSO / bind preflight stay renderer-side. */
+typedef struct MGLBatchWsFreeInputs {
+    uint8_t ops_eligible;         /* batch->ops_eligible */
+    uint8_t has_ops;              /* batch->ops.ops != NULL */
+    uint32_t ops_count;           /* batch->ops.count */
+    uint8_t uses_cull_distance;   /* batch->path_uses_cull_distance */
+} MGLBatchWsFreeInputs;
+
+/* 1 when the batch's recorded state is sufficient for the
+ * workspace-free issue path.  NULL is never eligible. */
+int mglBatchWsFreeShapeOk(const MGLBatchWsFreeInputs *in);
+
 #ifdef __cplusplus
 }
 #endif

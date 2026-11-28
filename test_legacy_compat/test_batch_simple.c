@@ -124,12 +124,47 @@ static void test_fully_culled_predicate(void)
           "adjacency is not claimed polygon-producing");
 }
 
+static MGLBatchWsFreeInputs wsfree_base(void)
+{
+    MGLBatchWsFreeInputs in;
+    memset(&in, 0, sizeof(in));
+    in.ops_eligible = 1;
+    in.has_ops = 1;
+    in.ops_count = 4;
+    return in;
+}
+
+static void test_wsfree_shape(void)
+{
+    MGLBatchWsFreeInputs in = wsfree_base();
+    CHECK(mglBatchWsFreeShapeOk(&in) == 1, "live op stream -> ws-free ok");
+    CHECK(mglBatchWsFreeShapeOk(NULL) == 0, "NULL inputs rejected");
+
+    in = wsfree_base();
+    in.ops_eligible = 0;
+    CHECK(mglBatchWsFreeShapeOk(&in) == 0, "ops_eligible=0 rejected");
+
+    in = wsfree_base();
+    in.has_ops = 0;
+    CHECK(mglBatchWsFreeShapeOk(&in) == 0, "missing op storage rejected");
+
+    in = wsfree_base();
+    in.ops_count = 0;
+    CHECK(mglBatchWsFreeShapeOk(&in) == 0, "empty op stream rejected");
+
+    in = wsfree_base();
+    in.uses_cull_distance = 1;
+    CHECK(mglBatchWsFreeShapeOk(&in) == 0,
+          "cull-distance path rejected (separate encode path)");
+}
+
 int main(void)
 {
     test_simple_when_all_hold();
     test_each_veto_blocks_simple();
     test_invalid_inputs();
     test_fully_culled_predicate();
+    test_wsfree_shape();
 
     if (failures) {
         fprintf(stderr, "test_batch_simple: %d failure(s)\n", failures);

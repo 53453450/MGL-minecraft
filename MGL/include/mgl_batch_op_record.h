@@ -108,6 +108,24 @@ int mglBatchOpsDrawMatches(const MGLBatchOpStream *stream,
                            uint32_t index_type, uint32_t index_offset,
                            int32_t base_vertex, uint32_t base_instance);
 
+/* Record-side eligibility inputs — the renderer-independent half of
+ * mglBatchOpsDisqualified (draw_command.c): defer must be on and none
+ * of the batch disqualifiers may be set.  A batch that fails this never
+ * carries a live op stream, which caps ws-free/op-replay coverage. */
+typedef struct MGLBatchOpsEligibleInputs {
+    uint8_t draw_defer_enabled;
+    uint8_t stream_merged;
+    uint8_t retained_geometry_program;
+    uint8_t has_dynamic_uniform_bindings;
+    uint8_t has_dynamic_vertex_bindings;
+    uint8_t has_dynamic_texture_bindings;
+    uint8_t sampler_snapshots_mixed;
+} MGLBatchOpsEligibleInputs;
+
+/* 1 when the batch may record/replay through the op stream.  NULL is
+ * never eligible. */
+int mglBatchOpsRecordEligible(const MGLBatchOpsEligibleInputs *in);
+
 #ifdef __cplusplus
 }
 #endif

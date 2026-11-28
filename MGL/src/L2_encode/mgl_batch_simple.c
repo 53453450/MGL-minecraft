@@ -36,3 +36,12 @@ int mglBatchSimpleFullyCulled(int cull_face_enabled,
                cull_face_enabled, cull_face_mode,
                mglRenderDrawModeProducesPolygons(gl_mode) ? 1 : 0) != 0;
 }
+
+int mglBatchWsFreeShapeOk(const MGLBatchWsFreeInputs *in)
+{
+    if (!in) {
+        return 0;
+    }
+    return in->ops_eligible && in->has_ops && in->ops_count != 0u &&
+           !in->uses_cull_distance;
+}

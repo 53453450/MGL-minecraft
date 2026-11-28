@@ -247,12 +247,21 @@ static int mglBatchFlushWsFreeBatchEligibleEx(void *renderer,
                                               int allow_pso_build)
 {
 #define WSFREE_NO(c) do { if (why) *why = (c); return 0; } while (0)
-    if (!batch->ops_eligible || batch->ops.count == 0u ||
-        !batch->ops.ops) {
-        WSFREE_NO("ops");
-    }
-    if (batch->path_uses_cull_distance) {
-        WSFREE_NO("cull_distance");
+    {
+        const MGLBatchWsFreeInputs shape = {
+            .ops_eligible = batch->ops_eligible ? 1u : 0u,
+            .has_ops = batch->ops.ops ? 1u : 0u,
+            .ops_count = batch->ops.count,
+            .uses_cull_distance = batch->path_uses_cull_distance ? 1u : 0u,
+        };
+        if (!mglBatchWsFreeShapeOk(&shape)) {
+            /* Same why ordering as the inline checks this replaces:
+             * a missing op stream reports "ops" before cull distance. */
+            WSFREE_NO((!shape.ops_eligible || !shape.has_ops ||
+                       shape.ops_count == 0u)
+                          ? "ops"
+                          : "cull_distance");
+        }
     }
     if (check_pass_match && !mglBatchOpsPassMatches(renderer, glm_ctx, batch)) {
         WSFREE_NO("pass_match");

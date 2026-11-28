@@ -853,12 +853,22 @@ void mglResetCommandBufferForContext(GLMContext ctx, MGLCommandBuffer *cb)
  * always means "the stream covers every command in this batch". */
 static int mglBatchOpsDisqualified(GLMContext ctx, const MGLDrawBatch *batch)
 {
-    return !ctx || !ctx->draw_defer_enabled || !batch || batch->stream_merged ||
-           batch->retained_geometry_program ||
-           batch->has_dynamic_uniform_bindings ||
-           batch->has_dynamic_vertex_bindings ||
-           batch->has_dynamic_texture_bindings ||
-           batch->sampler_snapshots_mixed;
+    if (!ctx || !batch) {
+        return 1;
+    }
+    MGLBatchOpsEligibleInputs in;
+    memset(&in, 0, sizeof(in));
+    in.draw_defer_enabled = ctx->draw_defer_enabled ? 1u : 0u;
+    in.stream_merged = batch->stream_merged ? 1u : 0u;
+    in.retained_geometry_program = batch->retained_geometry_program ? 1u : 0u;
+    in.has_dynamic_uniform_bindings =
+        batch->has_dynamic_uniform_bindings ? 1u : 0u;
+    in.has_dynamic_vertex_bindings =
+        batch->has_dynamic_vertex_bindings ? 1u : 0u;
+    in.has_dynamic_texture_bindings =
+        batch->has_dynamic_texture_bindings ? 1u : 0u;
+    in.sampler_snapshots_mixed = batch->sampler_snapshots_mixed ? 1u : 0u;
+    return !mglBatchOpsRecordEligible(&in);
 }
 
 static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch,
