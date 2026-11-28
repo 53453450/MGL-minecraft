@@ -564,7 +564,7 @@ typedef struct MGLScissorRectValue_t {
 static void mglRsUpdateViewportAndScissor(void *renderer);
 
 /* -updateCurrentRenderEncoder */
-void mglRenderPassApplyDepthStencilValues(
+void mglRenderPassApplyDepthStencilValues( /* C5-EXEMPT: applies DS state through renderer areas */
     void *renderer,
     const MGLRenderDepthStencilValues *vals,
     uint32_t draw_buffer,

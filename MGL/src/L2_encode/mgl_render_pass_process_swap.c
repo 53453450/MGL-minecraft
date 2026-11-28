@@ -580,7 +580,7 @@ static int mglRenderBindFragmentSparseResidency(void *renderer,
  * rebind them per batch.  Everything is derived from ctx->active_state;
  * the ws-free caller points that at the batch snapshot for the call so
  * the emitted values match what legacy processGLState would produce. */
-int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx,
+int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx, /* C5-EXEMPT: binds encoder slots through renderer areas */
                                       Program *fragmentProgram,
                                       int draw_command)
 {
