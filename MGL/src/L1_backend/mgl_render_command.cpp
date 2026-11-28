@@ -2410,12 +2410,18 @@ int mglRenderCommitCommandBufferTransaction(MGLCommandBufferOwner * owner_handle
                 mglRenderCommandRecoveryTakeResetRequest(
                     recovery_owner) == 1 ? 1u : 0u;
         }
-        if (result_out->has_error) return -1;
     }
     /* Taking a submission leaves the owner without a current command buffer.
      * Owners created from the C++ queue rotate the next buffer here so the
      * lifecycle transaction owns creation as well as submission. Adopted ObjC
-     * buffers have no queue and keep the legacy reset adapter. */
+     * buffers have no queue and keep the legacy reset adapter.
+     *
+     * Rotation must also run when the committed buffer reported a GPU error:
+     * the commit already happened, so owner->current is committed either way.
+     * Returning early on has_error used to leave the errored buffer installed
+     * as current, and callers that register completion handlers on it
+     * (e.g. mglRendererTemporariesReleaseOnCommandBuffer) tripped Metal's
+     * "Completed handler provided after commit call" assertion. */
     if (owner_handle) {
         void* next = nullptr;
         int nextResult = mglRenderCommandBufferOwnerCreateNext(
@@ -2434,6 +2440,7 @@ int mglRenderCommitCommandBufferTransaction(MGLCommandBufferOwner * owner_handle
     if (recovery) {
         snapshotCommandRecoveryOwner(recovery, &result_out->recovery);
     }
+    if (result_out->has_error) return -1;
     return 0;
 }
 
