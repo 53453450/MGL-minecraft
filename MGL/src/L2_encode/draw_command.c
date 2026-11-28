@@ -966,6 +966,13 @@ static int mglBatchOpsDisqualified(GLMContext ctx, const MGLDrawBatch *batch)
     if (!ctx || !batch) {
         return 1;
     }
+    /* MGL_BATCH_OP_SET_VIEWPORT / SET_SCISSOR only encode slot 0.  Multi-
+     * viewport array state (glViewportIndexedf*, glViewportArrayv) must take
+     * per-batch host issue so mglRenderPassUpdateCurrentRenderEncoder uploads
+     * all 16 Metal viewports/scissor rects. */
+    if (ctx->active_state && ctx->active_state->viewport_array_set) {
+        return 1;
+    }
     MGLBatchOpsEligibleInputs in;
     memset(&in, 0, sizeof(in));
     in.draw_defer_enabled = ctx->draw_defer_enabled ? 1u : 0u;
