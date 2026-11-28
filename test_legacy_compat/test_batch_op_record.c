@@ -253,6 +253,11 @@ static void test_ops_record_eligible(void)
      * them like any other batch. */
     in = ops_base(); in.retained_geometry_program = 1;
     CHECK(mglBatchOpsRecordEligible(&in) == 0, "retained GS veto");
+    /* Monolithic programs carrying a GS stage (no pipeline, so
+     * retained_geometry_program stays NULL) are vetoed via the captured
+     * path flag instead. */
+    in = ops_base(); in.has_geometry_shader = 1;
+    CHECK(mglBatchOpsRecordEligible(&in) == 0, "GS-stage program veto");
     in = ops_base(); in.has_dynamic_uniform_bindings = 1;
     CHECK(mglBatchOpsRecordEligible(&in) == 0, "dyn uniform veto");
     in = ops_base(); in.has_dynamic_vertex_bindings = 1;

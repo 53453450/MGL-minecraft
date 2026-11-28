@@ -28,6 +28,15 @@ int mgl_batch_select_path(const MGLBatchSelectInputs *in)
         return MGL_BATCH_SELECT_DIRECT;
     }
 
+    if (in->uses_geometry_shader) {
+        /* GS expansion rotates render/compute encoders and resolves the
+         * bound element buffer per draw; only the direct legacy issue
+         * dispatches it (mglIssueDraw* -> mglDrawHostHandleGeometry).
+         * Checked before stream_merged too: the stream-merge encode has
+         * no GS branch. */
+        return MGL_BATCH_SELECT_DIRECT;
+    }
+
     if (in->stream_merged) {
         return MGL_BATCH_SELECT_STREAM_MERGE;
     }

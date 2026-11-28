@@ -297,9 +297,14 @@ typedef struct {
      * state the record side already sees). */
     uint8_t         path_uses_cull_distance;
     /* VS program reads gl_DrawID / gl_BaseVertex via the reserved
-     * shader-draw-params vertex slot: the op stream does not carry that
-     * payload yet, so such batches must not op-replay. */
+     * shader-draw-params vertex slot; the op stream carries it as
+     * PAYLOAD_DRAW_ID ops. */
     uint8_t         path_uses_shader_draw_params;
+    /* Program has a geometry-shader stage: draws go through the GS
+     * expansion host path (mglDrawHostHandleGeometry), which rotates
+     * encoders — such batches must stay DIRECT + legacy issue and are
+     * op-ineligible. */
+    uint8_t         path_has_geometry_shader;
     uint8_t         path_polygon_mode_point;
     uint8_t         path_polygon_mode_line;
     uint8_t         path_primitive_restart;

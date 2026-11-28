@@ -862,6 +862,7 @@ static int mglBatchOpsDisqualified(GLMContext ctx, const MGLDrawBatch *batch)
     memset(&in, 0, sizeof(in));
     in.draw_defer_enabled = ctx->draw_defer_enabled ? 1u : 0u;
     in.retained_geometry_program = batch->retained_geometry_program ? 1u : 0u;
+    in.has_geometry_shader = batch->path_has_geometry_shader ? 1u : 0u;
     in.has_dynamic_uniform_bindings =
         batch->has_dynamic_uniform_bindings ? 1u : 0u;
     in.has_dynamic_vertex_bindings =
@@ -1208,6 +1209,15 @@ static void mglBatchOpsRecordCommand(GLMContext ctx, MGLDrawBatch *batch,
  * first draw mode, primitive restart for the first index type), so the
  * plan and the scheduler read the same inputs instead of the planner
  * guessing with zeroed fields. */
+/* True when the draw's program carries a geometry-shader stage — same
+ * predicate mglIssueGsIfNeeded applies (resolved stage program must own
+ * the GS slot; covers monolithic programs and separable pipelines). */
+static int mglBatchProgramHasGeometryStage(GLMContext ctx)
+{
+    Program *gs = mglResolveProgramForStageFromState(ctx, _GEOMETRY_SHADER);
+    return (gs && gs->shader_slots[_GEOMETRY_SHADER]) ? 1 : 0;
+}
+
 static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
                                       const MGLDrawCommand *cmd)
 {
@@ -1215,6 +1225,8 @@ static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
     batch->path_uses_cull_distance = (p && p->uses_cull_distance) ? 1u : 0u;
     batch->path_uses_shader_draw_params =
         (p && p->uses_shader_draw_params) ? 1u : 0u;
+    batch->path_has_geometry_shader =
+        (uint8_t)mglBatchProgramHasGeometryStage(ctx);
     batch->path_polygon_mode_point =
         mglPolygonModePointForDrawMode(ctx, cmd->mode) ? 1u : 0u;
     /* Line mode drives the same draw-expansion decision tree in
@@ -1357,6 +1369,13 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
         MGL_PERF_INC(g_mglStreamMergePrepareCallsSinceSwap);
         can_stream_merge =
             mglPrepareStreamMergeCandidate(ctx, cmd, cmd_uses_elements, &streamCandidate);
+        /* GS draws must keep their per-command element buffer semantics:
+         * the merge rewrites them through a transient index buffer the
+         * GS expansion host path cannot resolve (it reads the bound
+         * element buffer). */
+        if (can_stream_merge && mglBatchProgramHasGeometryStage(ctx)) {
+            can_stream_merge = false;
+        }
         if (can_stream_merge) {
             MGL_PERF_INC(g_mglStreamMergePrepareOkSinceSwap);
         }

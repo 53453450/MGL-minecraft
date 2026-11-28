@@ -33,6 +33,9 @@ static int mglBatchPlanPath(const MGLDrawBatch *batch,
     sel.uses_elements = batch->uses_elements ? 1u : 0u;
     sel.uses_shader_draw_params =
         batch->path_uses_shader_draw_params ? 1u : 0u;
+    sel.uses_geometry_shader =
+        (batch->path_has_geometry_shader ||
+         batch->retained_geometry_program) ? 1u : 0u;
     sel.polygon_mode_point = batch->path_polygon_mode_point ? 1u : 0u;
     sel.primitive_restart = batch->path_primitive_restart ? 1u : 0u;
     sel.primitive_type = batch->key.primitive_type;
@@ -89,7 +92,9 @@ int mglBatchPlanFlush(const MGLDrawBatch *batches, uint32_t count,
          * the per-draw params emit ever fails. */
         simple_in.is_patches =
             (batch->key.primitive_type == GL_PATCHES) ? 1u : 0u;
-        simple_in.has_geometry_shader = batch->retained_geometry_program != NULL;
+        simple_in.has_geometry_shader =
+            (batch->path_has_geometry_shader ||
+             batch->retained_geometry_program != NULL) ? 1u : 0u;
         simple_in.uses_shader_draw_params =
             batch->path_uses_shader_draw_params ? 1u : 0u;
         simple_in.ms_immediate = 0;

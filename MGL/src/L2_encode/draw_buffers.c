@@ -46,6 +46,7 @@
 #include "mgl_program_reflection.h"
 #include "vertex_arrays.h"
 #include "mgl_render_api_query.h" /* mglRenderIsEmulatedMSPlaneTarget */
+#include "mgl_draw_gs.h" /* GS topology predicates for the defer gate */
 #include "mgl_render_api_draw.h"  /* mglRenderCheckedProduct (AUDIT-059) */
 #include "mgl_render_api_binding.h" /* mglResolveProgramForStageFromState */
 #include "mgl_draw_buffer.h"        /* mglMetalDrawBufferCount / At */
@@ -1833,71 +1834,13 @@ static void mglDrawDispatch(GLMContext ctx, const MGLDrawCommand *cmd)
         }
     }
 
-    /* Geometry expansion rotates render/compute encoders and therefore cannot
-     * be replayed as an ordinary deferred render draw.  Preserve ordering by
-     * draining older commands only when a deferred batch actually exists;
-     * calling the full flush entry point for an empty batch needlessly breaks
-     * the current defer window.  The renderer's GS helper then runs the AIR
-     * compute route for both array and indexed shapes. */
-    Program *geometryProgram = mglCurrentExpandedGeometryDrawProgram(ctx);
-    if (geometryProgram) {
-        if (ctx->draw_command_buffer.batch_count > 0u) {
-            mglFlushCommandBuffer(ctx);
-        }
-        switch (cmd->type) {
-            case MGL_CMD_DRAW_ARRAYS:
-                mglRendererDrawArrays(
-                    ctx, cmd->mode, cmd->first, cmd->count);
-                return;
-            case MGL_CMD_DRAW_ARRAYS_INSTANCED:
-                mglRendererDrawArraysInstanced(
-                    ctx, cmd->mode, cmd->first, cmd->count,
-                    cmd->instanceCount);
-                return;
-            case MGL_CMD_DRAW_ARRAYS_INSTANCED_BASE_INSTANCE:
-                mglRendererDrawArraysInstancedBaseInstance(
-                    ctx, cmd->mode, cmd->first, cmd->count,
-                    cmd->instanceCount, cmd->baseInstance);
-                return;
-            case MGL_CMD_DRAW_ELEMENTS:
-                mglRendererDrawElements(
-                    ctx, cmd->mode, cmd->count, cmd->indexType,
-                    (const void *)(uintptr_t)cmd->indexBufferOffset);
-                return;
-            case MGL_CMD_DRAW_ELEMENTS_INSTANCED:
-                mglRendererDrawElementsInstanced(
-                    ctx, cmd->mode, cmd->count, cmd->indexType,
-                    (const void *)(uintptr_t)cmd->indexBufferOffset,
-                    cmd->instanceCount);
-                return;
-            case MGL_CMD_DRAW_ELEMENTS_BASE_VERTEX:
-                mglRendererDrawElementsBaseVertex(
-                    ctx, cmd->mode, cmd->count, cmd->indexType,
-                    (const void *)(uintptr_t)cmd->indexBufferOffset,
-                    cmd->baseVertex);
-                return;
-            case MGL_CMD_DRAW_ELEMENTS_INSTANCED_BASE_VERTEX:
-                mglRendererDrawElementsInstancedBaseVertex(
-                    ctx, cmd->mode, cmd->count, cmd->indexType,
-                    (const void *)(uintptr_t)cmd->indexBufferOffset,
-                    cmd->instanceCount, cmd->baseVertex);
-                return;
-            case MGL_CMD_DRAW_ELEMENTS_INSTANCED_BASE_INSTANCE:
-                mglRendererDrawElementsInstancedBaseInstance(
-                    ctx, cmd->mode, cmd->count, cmd->indexType,
-                    (const void *)(uintptr_t)cmd->indexBufferOffset,
-                    cmd->instanceCount, cmd->baseInstance);
-                return;
-            case MGL_CMD_DRAW_ELEMENTS_INSTANCED_BASE_VERTEX_BASE_INSTANCE:
-                mglRendererDrawElementsInstancedBaseVertexBaseInstance(
-                    ctx, cmd->mode, cmd->count, cmd->indexType,
-                    (const void *)(uintptr_t)cmd->indexBufferOffset,
-                    cmd->instanceCount, cmd->baseVertex, cmd->baseInstance);
-                return;
-            default:
-                break;
-        }
-    }
+    /* Geometry-shader draws are recorded into batches like any other
+     * command: batch keying isolates them into dedicated batches (the
+     * program is part of the key), the planner routes them DIRECT, and
+     * the issue stage dispatches each command through mglIssueDraw* —
+     * the same entry immediate draws use — so tess/GS/XFB ordering,
+     * encoder rotation and element-buffer resolution are preserved.
+     * MultiDraw* GS variants still forward to the renderer above. */
 
     /* S14: deferred path — record command for batch replay.  Transform
      * feedback capture is stateful and ordered: the renderer's per-vertex
@@ -1961,7 +1904,61 @@ static void mglDrawDispatch(GLMContext ctx, const MGLDrawCommand *cmd)
             }
         }
     }
-    if (ctx->draw_defer_enabled && !xfbImmediate && !msImmediate) {
+    /* GS draws join batches only when they carry no CPU-bracketed side
+     * effects.  Transform-feedback capture and the pipeline/GS primitive
+     * queries are bracketed by Begin/End calls on the CPU, but the GS
+     * expansion's emitted/invocation/generated counts only exist after
+     * its compute pass runs — a deferred draw would execute after
+     * EndQuery / EndTransformFeedback already closed the bracket
+     * (ordinary draws survive because S8 records their counters
+     * synchronously at record time; GS counts cannot be known until the
+     * expansion finishes, and mglEndQuery does not flush for these
+     * targets).  Unsupported GS input topology must also raise
+     * GL_INVALID_OPERATION while the app can still observe it via
+     * glGetError, so it reports synchronously here instead of deferring
+     * the failure to flush time.  Query-free, XFB-free, supported GS
+     * draws record normally and issue through mglIssueDraw* (tess/GS/XFB
+     * ordering, encoder rotation and element-buffer resolution are
+     * preserved by that shared entry). */
+    int gsDeferredOk = 1;
+    if (has_gs) {
+        int gsImmediate = xfb_capturing ? 1 : 0;
+        if (!gsImmediate) {
+            extern GLboolean mglHasActiveGeometryShaderQuery(GLMContext ctx);
+            extern GLboolean mglHasActivePrimitiveQuery(GLMContext ctx);
+            extern GLboolean mglHasActiveIndexedPrimitiveQuery(GLMContext ctx);
+            gsImmediate =
+                (mglHasActiveGeometryShaderQuery(ctx) ||
+                 mglHasActivePrimitiveQuery(ctx) ||
+                 mglHasActiveIndexedPrimitiveQuery(ctx))
+                    ? 1
+                    : 0;
+        }
+        if (gsImmediate) {
+            if (ctx->draw_command_buffer.batch_count > 0u) {
+                mglFlushCommandBuffer(ctx);
+            }
+            gsDeferredOk = 0;
+        } else {
+            Program *gsProg = mono ? mono
+                                   : (pp ? pp->stage_programs[_GEOMETRY_SHADER]
+                                         : NULL);
+            GLenum gsInMode = 0, gsOutMode = 0;
+            uint32_t gsOutPrim = 0;
+            mglDrawGsInitDefaultTopology(&gsInMode, &gsOutMode, &gsOutPrim);
+            mglDrawGsNormalizeTopology(gsProg, &gsInMode, &gsOutMode,
+                                       &gsOutPrim);
+            const int gsIndexed = mglCmdIsIndexed(cmd->type);
+            if (!mglDrawGsInputModeAccepts(gsInMode, cmd->mode) ||
+                (!gsIndexed && cmd->first < 0)) {
+                mglDispatchError(ctx, "geometryDraw",
+                                 (GLenum)mglRenderErrorInvalidOperation());
+                return;
+            }
+        }
+    }
+    if (ctx->draw_defer_enabled && !xfbImmediate && !msImmediate &&
+        gsDeferredOk) {
         mglTraceLogExternal("DRAW_DISPATCH_FRONTEND type=%u mode=0x%x first=%d count=%d "
                             "inst=%d bv=%d bi=%u program=%u defer=1",
                             (unsigned)cmd->type, (unsigned)cmd->mode, (int)cmd->first,

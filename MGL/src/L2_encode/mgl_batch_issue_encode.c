@@ -212,10 +212,59 @@ void mglBatchIssueMDIBatch(void *renderer, MGLDrawBatch *batch, GLMContext glm_c
                                   encCtx ? encCtx->render_encoder_owner : NULL, &ops);
 }
 
+/* GS batches bypass the encode-fold loop: expansion runs through the
+ * same mglIssueDraw* entries immediate draws use (tess/GS/XFB ordering,
+ * encoder rotation, element-buffer resolution all preserved).  Only
+ * per-command dynamic bindings and sampler snapshots are applied first —
+ * everything else mglIssueDraw* re-derives from the restored state. */
+static void mglBatchIssueDirectBatchGs(void *renderer, MGLDrawBatch *batch,
+                                       GLMContext glm_ctx,
+                                       const MGLEncodeContext *encCtx)
+{
+    MGLEncodeContext live = *encCtx;
+    live.render_encoder_owner =
+        mglRendererCommandStateFor(renderer)->currentRenderEncoderOwner;
+    live.state = encCtx->state;
+    const int snap_mixed = batch->sampler_snapshots_mixed ? 1 : 0;
+    const int dyn_tex = batch->has_dynamic_texture_bindings ? 1 : 0;
+    for (uint32_t i = 0; i < batch->command_count; i++) {
+        MGLDrawCommand *cmd = &batch->commands[i];
+        if (mglBatchApplyDynamicBindings(renderer, cmd, glm_ctx, &live) != 1) {
+            continue;
+        }
+        if (mgl_batch_issue_should_apply_cmd_sampler(snap_mixed, dyn_tex) &&
+            mglBatchApplySamplerSnapshot(renderer, cmd, glm_ctx, &live) != 1) {
+            continue;
+        }
+        if (mgl_batch_replay_cmd_is_array_draw((uint32_t)cmd->type)) {
+            int32_t ic = 0;
+            uint32_t bi = 0u;
+            const char *reason = NULL;
+            const char *cullReason = NULL;
+            mgl_batch_issue_direct_arrays_params(cmd->type, cmd->instanceCount,
+                                                 cmd->baseInstance, &ic, &bi,
+                                                 &reason, &cullReason);
+            (void)reason; (void)cullReason;
+            mglIssueDrawArrays(glm_ctx, renderer, cmd->mode, cmd->first,
+                               cmd->count, ic, bi, "batchGs");
+        } else {
+            mglIssueDrawElements(glm_ctx, renderer, cmd->mode, cmd->count,
+                                 cmd->indexType,
+                                 (const void *)(uintptr_t)cmd->indexBufferOffset,
+                                 cmd->instanceCount, cmd->baseVertex,
+                                 cmd->baseInstance, "batchGs");
+        }
+    }
+}
+
 void mglBatchIssueDirectBatch(void *renderer, MGLDrawBatch *batch, GLMContext glm_ctx,
                               const MGLEncodeContext *encCtx)
 {
     mglEncodeContextRequireReplayState(encCtx, glm_ctx);
+    if (batch->path_has_geometry_shader || batch->retained_geometry_program) {
+        mglBatchIssueDirectBatchGs(renderer, batch, glm_ctx, encCtx);
+        return;
+    }
     MGLEncodeContext live = *encCtx;
     live.render_encoder_owner = mglRendererCommandStateFor(renderer)->currentRenderEncoderOwner;
     live.state = encCtx->state;
