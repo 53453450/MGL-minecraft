@@ -1671,6 +1671,19 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
      * mix GL_PATCHES with another emulated mode — flag it if ANY
      * appended draw is GL_PATCHES. */
     batch->path_is_patches |= (stored_cmd.mode == GL_PATCHES) ? 1u : 0u;
+    /* Image binds flush pending draws, so the flag is uniform within a
+     * batch in practice; still OR per command for safety. */
+    if (!batch->path_uses_images && ctx->active_state) {
+        GLMState *st = ctx->active_state;
+        GLuint miu = st->var.max_image_units;
+        if (miu > TEXTURE_UNITS) miu = TEXTURE_UNITS;
+        for (GLuint iu = 0; iu < miu; iu++) {
+            if (st->image_units[iu].tex) {
+                batch->path_uses_images = 1u;
+                break;
+            }
+        }
+    }
     /* Stream-merged appends record ops too: stored_cmd already carries
      * the merged index buffer + byte offset, and merged output is always
      * indexed (the merge rewrites every draw through stream_index_buffer)

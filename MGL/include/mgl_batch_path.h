@@ -51,6 +51,7 @@ typedef struct MGLBatchSelectInputs {
     uint8_t uses_shader_draw_params; /* gl_DrawID / gl_BaseVertex */
     uint8_t uses_geometry_shader;    /* GS expansion host path */
     uint8_t uses_tessellation;        /* GL_PATCHES tess host expansion */
+    uint8_t uses_images;              /* storage-image bindings present */
     uint8_t polygon_mode_point;
     uint8_t primitive_restart;
     uint8_t primitive_type; /* 0xFF = unset / invalid for ICB */

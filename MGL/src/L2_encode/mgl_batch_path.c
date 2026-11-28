@@ -64,8 +64,13 @@ int mgl_batch_select_path(const MGLBatchSelectInputs *in)
 
     if (!in->has_dynamic_uniform_bindings && !in->has_dynamic_vertex_bindings &&
         !in->has_dynamic_texture_bindings && !in->sampler_snapshots_mixed &&
+        !in->uses_images &&
         in->enable_icb && !in->disable_icb && in->icb_os_supported &&
         in->primitive_type != 0xFFu) {
+        /* uses_images veto: storage-image encoder bindings do not
+         * survive executeCommandsInBuffer state inheritance (black draws
+         * + readback transaction faults, image_size_array_index).  MDI /
+         * stream-merge keep their paths — they do not use ICB. */
         return MGL_BATCH_SELECT_ICB;
     }
 

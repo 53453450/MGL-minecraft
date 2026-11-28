@@ -317,7 +317,13 @@ typedef struct {
      * (mglRenderDrawModeFullyCulled needs the GL enum, not the resolved
      * MTLCullMode the raster op carries). */
     uint8_t         path_cull_face;
-    uint8_t         path_cull_face_pad[2];
+    uint8_t         path_cull_face_pad[1];
+    /* Any image unit bound at record time (glBindImageTexture).  ICB
+     * batches with image state are vetoed from the indirect path: the
+     * storage-image encoder binding is suspected of not surviving
+     * executeCommandsInBuffer state inheritance (black draws + readback
+     * faults under MGL_ENABLE_ICB). */
+    uint8_t         path_uses_images;
     uint32_t        path_cull_face_mode;
     /* Draw-buffer selection captured at record time.  glDrawBuffer(s)
      * state is per-FBO (stored on the FBO object for named FBOs, in

@@ -973,6 +973,7 @@ MGLBatchPath mglBatchScheduleDrawBatch(void *renderer, MGLDrawBatch *batch,
         (batch->path_has_geometry_shader ||
          batch->retained_geometry_program) ? 1u : 0u;
     in.uses_tessellation = batch->path_is_patches ? 1u : 0u;
+    in.uses_images = batch->path_uses_images ? 1u : 0u;
     MGLBatchIcbConfig icb = mgl_batch_icb_config();
     in.enable_icb = icb.enable; in.disable_icb = icb.disable;
     in.disable_mdi = mglEnvFlagIsEnabled(MGL_ENV_DISABLE_MDI) ? 1u : 0u;
