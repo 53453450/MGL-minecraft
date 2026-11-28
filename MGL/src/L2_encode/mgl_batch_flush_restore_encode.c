@@ -809,7 +809,11 @@ int mglBatchFlushBegin(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pa
      * builds its own merged batch-state view and never touches the
      * replay workspace.  WsFreeEligible fails fast on the first
      * ineligible batch, so legacy flushes pay only the shape check. */
+    /* OPS_REPLAY gates this too: the ws-free flush IS op replay, so the
+     * diagnostic flag must suppress it exactly like the hybrid
+     * try_wsfree hook and fIssD do. */
     if (!mglEnvFlagIsEnabled(MGL_ENV_DISABLE_WSFREE) &&
+        !mglEnvFlagIsEnabled(MGL_ENV_DISABLE_OPS_REPLAY) &&
         mglBatchFlushWsFreeEligible(renderer, glm_ctx, cb)) {
         pass->workspace_free = 1;
         MGL_PERF_INC(g_mglFlushWorkspaceFreeSinceSwap);
