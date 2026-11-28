@@ -113,6 +113,8 @@ glGetTexEnviv
 glGetTexGendv
 glGetTexGenfv
 glGetTexGeniv
+glGetTextureHandleARB
+glGetTextureSamplerHandleARB
 glIndexMask
 glIndexPointer
 glIndexd
@@ -129,6 +131,7 @@ glInitNames
 glInterleavedArrays
 glIsEnabledIndexedEXT
 glIsList
+glIsTextureHandleResidentARB
 glLightModelf
 glLightModelfv
 glLightModeli
@@ -145,6 +148,8 @@ glLoadMatrixf
 glLoadName
 glLoadTransposeMatrixd
 glLoadTransposeMatrixf
+glMakeTextureHandleNonResidentARB
+glMakeTextureHandleResidentARB
 glMap1d
 glMap1f
 glMap2d

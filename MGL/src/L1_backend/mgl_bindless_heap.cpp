@@ -6,23 +6,17 @@
 
 extern "C" {
 #include "mgl_bindless.h"
-#include "glm_context.h"
+#include "mgl_types_program.h"
 #include "mgl_program_backend.h"
-#include "mgl_texture_backend.h"
-#include "mgl_sampler_backend.h"
 #include "mgl_renderer_state_areas.h"
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_command.h"
 #include "mgl_ports_present.h"
-#include "mgl_texture_bind.h"
 }
 
 #include <cstring>
 #include <cstdint>
-
-extern "C" Texture *findTexture(GLMContext ctx, GLuint texture);
-extern "C" Sampler *findSampler(GLMContext ctx, GLuint sampler);
 
 enum {
     kMGLBindlessUsageSampleRead =
@@ -86,36 +80,20 @@ extern "C" int mglRenderBindBindlessHeap(void *renderer, GLMContext ctx,
     void *resources[kMGLBindlessHeapCapacity];
     unsigned resource_count = 0u;
 
+    void *tex_handles[kMGLBindlessHeapCapacity];
+    void *smp_handles[kMGLBindlessHeapCapacity];
+    mglBindlessGatherResidentHandles(ctx, renderer, tex_handles, smp_handles,
+                                     (unsigned)kMGLBindlessHeapCapacity);
+
     for (GLuint i = 0; i < kMGLBindlessHeapCapacity; i++) {
-        const MGLBindlessSlot *slot = &ctx->bindless.slots[i];
-        if (!slot->resident || slot->texture == 0u) {
+        MTL::Texture *mtl_tex = static_cast<MTL::Texture *>(tex_handles[i]);
+        if (!mtl_tex) {
             continue;
         }
-        Texture *tex = findTexture(ctx, slot->texture);
-        if (!tex) {
-            continue;
-        }
-        if (!mglTextureMtl(tex)) {
-            if (!mglRendererBindMTLTexture(renderer, tex)) {
-                continue;
-            }
-        }
-        MTL::Texture *mtl_tex =
-            static_cast<MTL::Texture *>(mglTextureMtl(tex));
         tex_ids[i] = mglBindlessGpuIdFromTexture(mtl_tex);
-
-        void *smp_obj = NULL;
-        if (slot->sampler != 0u) {
-            Sampler *samp = findSampler(ctx, slot->sampler);
-            smp_obj = samp ? mglSamplerBackendState(samp) : NULL;
-        }
-        if (!smp_obj) {
-            smp_obj = mglTextureSamplerState(tex);
-        }
         smp_ids[i] = mglBindlessGpuIdFromSampler(
-            static_cast<MTL::SamplerState *>(smp_obj));
-
-        if (mtl_tex && resource_count < kMGLBindlessHeapCapacity) {
+            static_cast<MTL::SamplerState *>(smp_handles[i]));
+        if (resource_count < kMGLBindlessHeapCapacity) {
             resources[resource_count++] = mtl_tex;
         }
     }

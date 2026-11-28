@@ -50,6 +50,12 @@ static inline GLuint64 mglBindlessMakeHandle(GLuint slot, GLuint generation)
 
 void mglBindlessStateInit(MGLBindlessState *state);
 void mglBindlessForgetTexture(GLMContext ctx, GLuint texture);
+/* Gather backend texture/sampler handles for every resident bindless slot so
+ * L1_backend/mgl_bindless_heap.cpp stays independent of GLMContext internals. */
+void mglBindlessGatherResidentHandles(GLMContext ctx, void *renderer,
+                                      void **tex_handles_out,
+                                      void **smp_handles_out,
+                                      unsigned capacity);
 
 GLuint64 mglGetTextureHandleARB(GLMContext ctx, GLuint texture);
 GLuint64 mglGetTextureSamplerHandleARB(GLMContext ctx, GLuint texture,

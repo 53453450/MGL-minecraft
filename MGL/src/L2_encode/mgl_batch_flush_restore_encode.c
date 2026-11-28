@@ -32,6 +32,7 @@
 #include "mgl_attachment_binding.h" /* mglRendererBindFramebufferAttachmentTextures */
 #include "mgl_types_framebuffer.h"  /* mglFramebufferBindingDirty */
 #include "mgl_draw_command_shared.h"
+#include "mgl_bindless.h"
 #include "mgl_types_state.h"
 #include <assert.h>
 #include <stdlib.h>
@@ -444,6 +445,15 @@ static int mglBatchOpStreamIssueBatch(void *renderer, GLMContext glm_ctx,
         sview.unit_samplers = need_units ? unit_samplers : NULL;
         (void)mglRenderPassBindDrawBuiltinSlotsWithView(renderer, glm_ctx,
                                                         &sview, 1);
+        /* ARB_bindless_texture: bind the GPU handle heap at slot 11 when VS
+         * or FS uses bindless handles (no-op when neither stage needs it). */
+        if (mglRenderBindBindlessHeap(renderer, glm_ctx, vs_prog, fs_prog) !=
+            0) {
+            return 0;
+        }
+        encOwner =
+            mglRendererCommandStateFor(renderer)->currentRenderEncoderOwner;
+        enc->render_encoder_owner = encOwner;
     }
     mglRendererSetTraceReplayIdentity(renderer, hit, batch_index);
     mglBatchTraceReplayBatch(renderer, batch, glm_ctx, hit, batch_index,
