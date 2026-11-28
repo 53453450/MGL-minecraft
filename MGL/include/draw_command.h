@@ -451,6 +451,9 @@ bool mglStateKeysEqual(const MGLStateKey *a, const MGLStateKey *b);
 void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd);
 void mglFlushCommandBuffer(GLMContext ctx);
 void mglFlushPendingDraws(GLMContext ctx);
+/* MGL_EAGER_COMMIT: submit the command buffer once work is already
+ * encoded (call after mglFlushPendingDraws at explicit sync points). */
+void mglFlushCommitEncodedWork(GLMContext ctx);
 bool mglPendingDrawsReadBufferRange(GLMContext ctx, void *buffer, int64_t offset, int64_t size);
 bool mglPendingDrawsWriteTexture(GLMContext ctx, void *texture);
 bool mglPendingDrawsReadTexture(GLMContext ctx, void *texture);

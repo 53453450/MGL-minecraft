@@ -57,6 +57,9 @@
 #include "mgl_buffer_backend.h"
 #include "mgl_buffer_map.h"
 #include "mgl_ports_batch_flush.h"
+#include "mgl_render_pass_sync_ops.h"
+#include "mgl_renderer_state_areas.h"
+#include "mgl_batching_state.h"
 #include "mgl_draw_command_shared.h"
 #include "mgl_draw_mode.h"
 #include "mgl_render_api_draw.h"
@@ -1735,6 +1738,33 @@ void mglFlushPendingDraws(GLMContext ctx)
 {
     if (!ctx || !ctx->draw_defer_enabled) return;
     mglFlushCommandBuffer(ctx);
+}
+
+/* MooGL-style eager submit (MGL_EAGER_COMMIT): commit the current command
+ * buffer once work is already encoded instead of waiting for the next
+ * pass boundary or swap.  Callers must have drained pending draws first
+ * (mglFlushPendingDraws) — FlushCommandBuffer's own draw drain then
+ * no-ops, and deferred batches stay deferred for callers that skip the
+ * drain.  Gates on currentCommandBufferHasWork so an empty CB is never
+ * committed. */
+void mglFlushCommitEncodedWork(GLMContext ctx)
+{
+    if (!ctx || !mglEnvFlagIsEnabled(MGL_ENV_EAGER_COMMIT)) {
+        return;
+    }
+    MGLRendererBackendLease backend_lease = {};
+    if (mglRendererBackendBeginContext(ctx, &backend_lease) != 0) {
+        return;
+    }
+    void *renderer = ctx->platform_renderer_shell;
+    if (renderer) {
+        MGLRendererStateView areas;
+        mglRendererFillStateView(renderer, &areas);
+        if (areas.batching && areas.batching->currentCommandBufferHasWork) {
+            mglRenderPassFlushCommandBuffer(renderer, 0);
+        }
+    }
+    mglRendererBackendEnd(&backend_lease);
 }
 
 const char *mglDrawCommandTypeName(MGLDrawCommandType type)

@@ -76,6 +76,10 @@ typedef enum {
     MGL_ENV_DISABLE_WS_PSO_BUILD,
     MGL_ENV_DISABLE_WS_SLOTS,
     MGL_ENV_DISABLE_XFORM,
+    /* MooGL-style eager submit: commit the command buffer as soon as
+     * work is encoded at explicit sync points (glFenceSync, non-deferred
+     * FBO leave) instead of waiting for the next pass boundary. */
+    MGL_ENV_EAGER_COMMIT,
     MGL_ENV_FLAG_COUNT
 } MGLEnvFlagId;
 

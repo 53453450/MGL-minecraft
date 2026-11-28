@@ -981,6 +981,11 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
     if (drawFboChanged && !deferFboRotation) {
         mglFlushPendingDraws(ctx);
         mglRendererInvalidateRenderPass(ctx);
+        /* MGL_EAGER_COMMIT: the just-flushed pass is complete — submit it
+         * now so the GPU overlaps it with the next FBO's encode.  The
+         * deferred regime skips this: pending batches are not encoded
+         * yet, and flushing them here would break batching. */
+        mglFlushCommitEncodedWork(ctx);
     }
 
     switch(target) {

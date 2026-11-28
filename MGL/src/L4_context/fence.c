@@ -276,6 +276,11 @@ GLsync mglFenceSync(GLMContext ctx, GLenum condition, GLbitfield flags)
      * rotate the C++ owner without selector-forwarding into the renderer. */
     mglFlushPendingDraws(ctx);
     mglRendererGetSync(ctx, ptr);
+    /* MGL_EAGER_COMMIT: submit now so the fence (and all prior work) starts
+     * on the GPU immediately instead of waiting for the next pass boundary.
+     * GetSync already ended the render encoder and hung the fence on this
+     * CB, so the commit below covers exactly the fenced work. */
+    mglFlushCommitEncodedWork(ctx);
 
     /* Register in sync_table so destroyGLMContext can release Metal resources.
      * Publication is locked so a concurrent wait cannot observe a half-built

@@ -209,6 +209,10 @@ static const MGLEnvFlagDesc s_flags[MGL_ENV_FLAG_COUNT] = {
         "MGL_DISABLE_XFORM",
         "disable GL-to-Metal viewport/scissor rect transform in op replay",
         0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_EXPERIMENTAL, 0},
+    [MGL_ENV_EAGER_COMMIT] = {
+        "MGL_EAGER_COMMIT",
+        "commit the command buffer at glFenceSync / non-deferred FBO leave",
+        0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_EXPERIMENTAL, 0},
 };
 
 _Static_assert(sizeof(s_flags) / sizeof(s_flags[0]) == MGL_ENV_FLAG_COUNT,
