@@ -72,6 +72,12 @@ void mglCoreActivateReplayState(MGLRendererCoreState *core, GLMContext ctx,
 /* Point ctx->active_state back at the live state (batch replay teardown). */
 void mglCoreRestoreLiveActiveState(MGLRendererCoreState *core, GLMContext ctx);
 
+/* Sync the 11 embedded object hash tables and 4 dirty-hash latches from a
+ * temporary per-batch host GLMState back onto &ctx->state, then point
+ * ctx->active_state back at &ctx->state.  Safe when tmp == NULL or when
+ * ctx->active_state is already live. */
+void mglCoreSyncTempTablesAndRestoreLive(GLMContext ctx, const GLMState *tmp);
+
 /* Debug checkpoint: ctx->active_state non-NULL (ARCH-003). */
 void mglCoreAssertDualProxy(const MGLRendererCoreState *core, GLMContext ctx);
 

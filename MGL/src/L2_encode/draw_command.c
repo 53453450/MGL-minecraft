@@ -2252,22 +2252,74 @@ static int mglBatchResolveSampledBinds(MGLBatchBindResolveCtx *rc,
                 out[n].metal_slot = mglMetalResourceSlotForElement(res, 0);
                 out[n].resource_kind = MGL_RENDER_RESOURCE_BINDING_TEXTURE;
             } else {
-                Sampler *smp = (Sampler *)op->u.bind.object;
-                void *sampler = smp ? mglSamplerCleanMtl(smp) : NULL;
-                if (!sampler && unit < TEXTURE_UNITS &&
-                    ((rc->tex_facts_set[unit >> 5] >> (unit & 31u)) &
-                     1u) != 0u) {
-                    sampler = rc->tex_facts[unit].param_sampler_mtl;
+                const uint32_t metal_slot = mglMetalCombinedSamplerSlot(res);
+                void *sampler = NULL;
+                /* Prefer the per-batch captured sampler snapshot when present:
+                 * deferred glSamplerParameter/glTexParameter mutations can
+                 * change the live Sampler/Texture object after the draw was
+                 * recorded, so the snapshot is the authoritative state. */
+                if (rc->renderer && rc->ctx && rc->batch &&
+                    !rc->batch->sampler_snapshots_mixed &&
+                    rc->batch->sampler_snapshot_id !=
+                        MGL_INVALID_SAMPLER_SNAPSHOT_ID) {
+                    const MGLCommandBuffer *cb = &rc->ctx->draw_command_buffer;
+                    if (rc->batch->sampler_snapshot_id <
+                        cb->sampler_snapshot_set_count) {
+                        const MGLSamplerSnapshotSet *set =
+                            &cb->sampler_snapshot_sets
+                                 [rc->batch->sampler_snapshot_id];
+                        for (uint32_t ei = 0;
+                             ei < set->count &&
+                             ei < MGL_MAX_SAMPLER_SNAPSHOT_ENTRIES;
+                             ei++) {
+                            const MGLSamplerSnapshotEntry *entry =
+                                &set->entries[ei];
+                            if ((int)entry->stage == stage &&
+                                (uint32_t)entry->metal_slot == metal_slot) {
+                                if (entry->key_index ==
+                                    MGL_FALLBACK_SAMPLER_KEY_INDEX) {
+                                    sampler = mglTextureFallbackSamplerState(
+                                        rc->renderer);
+                                } else if (entry->key_index <
+                                           cb->sampler_snapshot_key_count) {
+                                    sampler =
+                                        mglRendererSamplerStateForSnapshotKey(
+                                            rc->renderer,
+                                            &cb->sampler_snapshot_keys
+                                                 [entry->key_index]);
+                                }
+                                break;
+                            }
+                        }
+                    }
                 }
-                if (!sampler && rc->renderer) {
-                    sampler =
-                        mglTextureFallbackSamplerState(rc->renderer);
+                if (!sampler) {
+                    Sampler *smp = (Sampler *)op->u.bind.object;
+                    if (smp) {
+                        sampler = mglSamplerCleanMtl(smp);
+                        if (!sampler) {
+                            /* Bound GL Sampler object is dirty/unmaterialized:
+                             * fail closed rather than silently falling back
+                             * to the texture's sampler or default sampler. */
+                            return -1;
+                        }
+                    } else {
+                        if (unit < TEXTURE_UNITS &&
+                            ((rc->tex_facts_set[unit >> 5] >> (unit & 31u)) &
+                             1u) != 0u) {
+                            sampler = rc->tex_facts[unit].param_sampler_mtl;
+                        }
+                        if (!sampler && rc->renderer) {
+                            sampler =
+                                mglTextureFallbackSamplerState(rc->renderer);
+                        }
+                    }
                 }
                 if (!sampler) {
                     return -1;
                 }
                 out[n].mtl_object = sampler;
-                out[n].metal_slot = mglMetalCombinedSamplerSlot(res);
+                out[n].metal_slot = metal_slot;
                 out[n].resource_kind = MGL_RENDER_RESOURCE_BINDING_SAMPLER;
             }
             n++;

@@ -38,8 +38,8 @@
 #ifndef MGL_BATCH_PUBLIC_H
 #define MGL_BATCH_PUBLIC_H
 
+#include <GL/glcorearb.h>
 #include "glm_context_fwd.h" /* opaque GLMContext — G5 */
-#include "mgl_state_replay.h" /* MGLStateReplaySession for MGLBatchFlushPass */
 
 /* MGLSamplerSnapshotKey (draw_command.h) and TextureParameter
  * (mgl_types_texture.h) are the argument/return types of the sampler entry
@@ -59,38 +59,39 @@ extern "C" {
  * 1. Flush lifecycle
  *
  * The platform shell drives a deferred flush in three steps because it owns the
- * exception frame: Begin switches to the replay workspace, RunBatches is the
- * body, TeardownReplay must run even when a draw raises.  The pass record is
- * therefore part of the public contract, not a cluster internal - the caller
+ * exception frame: Begin validates pending batches and initializes the light
+ * pass record (no flush-wide GLMState copy), RunBatches issues each batch
+ * (native workspace-free op replay first, self-contained per-batch host
+ * fallback when needed), and TeardownReplay must run even when a draw raises.
+ * The pass record is therefore part of the public contract - the caller
  * stack-allocates it (mgl_platform_shell.cpp).
  * ------------------------------------------------------------------------ */
 typedef struct MGLBatchFlushPass {
     uint64_t hit;
     uint32_t skipped;
-    /* State replay owns the workspace GLMState, error slot and the
-     * activate/teardown steps; the pass only carries the session plus batch
-     * hit/skipped counters. */
-    MGLStateReplaySession replay;
-    /* P1 workspace-free split: Begin sets this when every pending batch
-     * is simple AND the consume-side preflight passes (live encoder +
-     * pass state, per-batch pass-match, PSO key/activation cache hit,
-     * bind-op resolution).  When set, no replay workspace was created:
-     * RunBatches replays the op streams directly against live encoder
-     * state and TeardownReplay only resets batch bookkeeping. */
-    uint8_t workspace_free;
-    uint8_t _pad[7];
+    uint32_t saved_error;   /* GLenum: live state.error at flush entry */
+    uint32_t replay_error;  /* GLenum: nonzero error observed during host issue */
+    uint8_t had_host_issue; /* 1 if any batch fell back to per-batch host issue */
+    uint8_t _pad[3];
+    /* Lazily heap-allocated scratch GLMState used only when a batch requires
+     * per-batch host issue (ICB, SSBO/image, dynamic textures, mixed sampler
+     * snapshots, or ws-free preflight failure).  Owned by the pass so
+     * TeardownReplay can sync hash tables and restore active_state even if an
+     * exception unwinds mid-batch. */
+    void *host_scratch_state;
 } MGLBatchFlushPass;
 
-/* Bind the context, snapshot the live state, switch to the replay workspace.
- * Returns 0 when the context has no batches to replay. */
+/* Bind the context and initialize the flush pass record.
+ * Returns 0 when the context has no batches to flush. */
 int mglBatchFlushBegin(void *renderer, GLMContext glm_ctx,
                        MGLBatchFlushPass *pass);
 
-/* The body: run the flush loop and log the per-flush summary. */
+/* The body: run the unified flush loop and log the per-flush summary. */
 void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx,
                              MGLBatchFlushPass *pass);
 
-/* Replay-workspace teardown, driven by the pass state. */
+/* Flush teardown: release any per-batch host scratch state, reset the command
+ * buffer and batch arena, and propagate any replay error onto live state. */
 void mglBatchTeardownReplay(void *renderer, GLMContext glm_ctx,
                             MGLBatchFlushPass *pass);
 

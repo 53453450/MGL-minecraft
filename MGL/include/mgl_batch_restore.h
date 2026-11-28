@@ -23,6 +23,7 @@
 /* The public entry points moved to mgl_batch_public.h; this header
  * keeps the cluster-internal declarations only. */
 #include "mgl_batch_public.h"
+#include "mgl_state_replay.h"
 #include "draw_command.h"
 
 #include <stdint.h>
@@ -176,6 +177,8 @@ int mglBatchBindingStateIsValid(void *owner);
  * defined in mgl_batch_restore_host.c): restores program/pipeline, VAO, FBO,
  * viewport and scissor from a batch key.  The replay workspace comes from
  * `session` (must be the current ctx->active_state during flush). */
+void mglBatchRestoreStateFromKeyToState(const MGLStateKey *key,
+                                        GLMContext glm_ctx, GLMState *dst);
 void mglBatchRestoreStateFromKey(const MGLStateKey *key, GLMContext glm_ctx,
                                  MGLStateReplaySession *session);
 

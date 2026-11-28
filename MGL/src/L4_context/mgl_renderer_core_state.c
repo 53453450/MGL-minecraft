@@ -212,6 +212,19 @@ void mglCoreAssertDualProxy(const MGLRendererCoreState *core, GLMContext ctx)
     mglContextAssertActiveState(ctx);
 }
 
+void mglCoreSyncTempTablesAndRestoreLive(GLMContext ctx, const GLMState *tmp)
+{
+    if (!ctx) {
+        return;
+    }
+    if (tmp && tmp != &ctx->state) {
+        mglStateReplaySyncHashTablesFromReplay(&ctx->state, tmp);
+    } else if (ctx->active_state && ctx->active_state != &ctx->state) {
+        mglStateReplaySyncHashTablesFromReplay(&ctx->state, ctx->active_state);
+    }
+    mglContextSetActiveState(ctx, &ctx->state);
+}
+
 void mglEncodeContextRequireReplayState(const MGLEncodeContext *enc,
                                         GLMContext ctx)
 {

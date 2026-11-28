@@ -79,13 +79,12 @@ static void mglKeyRestoreViewportScissor(void *v, const int32_t vp[4], int sc_en
     }
 }
 
-void mglBatchRestoreStateFromKey(const MGLStateKey *key, GLMContext glm_ctx,
-                                 MGLStateReplaySession *session)
+void mglBatchRestoreStateFromKeyToState(const MGLStateKey *key,
+                                        GLMContext glm_ctx, GLMState *dst)
 {
-    GLMState *replay = session ? mglStateReplayWorkspace(session) : NULL;
-    if (!key || !glm_ctx || !replay) return;
-    assert(replay == glm_ctx->active_state);
-    MGLKeyRestoreCtx c = {.glm = glm_ctx, .replay = replay};
+    if (!key || !glm_ctx || !dst) return;
+    assert(dst == glm_ctx->active_state);
+    MGLKeyRestoreCtx c = {.glm = glm_ctx, .replay = dst};
     MGLBatchRestoreFromKeyOps ops = {
         .ctx = &c, .program_name = key->program_name,
         .program_pipeline_name = key->program_pipeline_name,
@@ -100,6 +99,13 @@ void mglBatchRestoreStateFromKey(const MGLStateKey *key, GLMContext glm_ctx,
         ops.scissor[i] = key->scissor[i];
     }
     mgl_batch_restore_apply_from_key(&ops);
+}
+
+void mglBatchRestoreStateFromKey(const MGLStateKey *key, GLMContext glm_ctx,
+                                 MGLStateReplaySession *session)
+{
+    GLMState *replay = session ? mglStateReplayWorkspace(session) : NULL;
+    mglBatchRestoreStateFromKeyToState(key, glm_ctx, replay);
 }
 
 /* Validity of the binding-state snapshot (was mglRendererBindingStateIsValidPort;
