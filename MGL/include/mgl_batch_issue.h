@@ -19,7 +19,6 @@
 
 /* glm_context.h must precede draw_command.h: the latter expects GL base types
  * (GLenum/GLuint/GLintptr/...) to already be declared. */
-#include "mgl_batch_restore.h"
 #include "glm_context.h"
 /* The public entry points moved to mgl_batch_public.h; this header
  * keeps the cluster-internal declarations only. */
@@ -363,9 +362,6 @@ int mglBatchApplySamplerSnapshot(void *renderer, const MGLDrawCommand *cmd,
 int mglBatchApplyDynamicBindings(void *renderer, const MGLDrawCommand *cmd,
                                  GLMContext glm_ctx,
                                  MGLEncodeContext *encode_context);
-int mglBatchTryReplaySimpleBatch(void *renderer, MGLDrawBatch *batch,
-                                 GLMContext glm_ctx,
-                                 const MGLEncodeContext *encode_context);
 
 /* Flush-path drivers of the batch plans (mgl_batch_flush_restore_encode.c). */
 MGLBatchPath mglBatchScheduleDrawBatch(void *renderer, MGLDrawBatch *batch,

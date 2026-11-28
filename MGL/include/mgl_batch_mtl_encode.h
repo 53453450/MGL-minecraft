@@ -7,7 +7,6 @@
 #ifndef MGL_BATCH_MTL_ENCODE_H
 #define MGL_BATCH_MTL_ENCODE_H
 
-#include "mgl_batch_restore.h"
 #include "mgl_batch_op.h"
 #include "mgl_draw_encode.h"
 
@@ -136,21 +135,6 @@ int mgl_batch_mtl_issue_icb_batch(const void *batch, int has_device,
                                   int icb_disable, int os_supported,
                                   void *render_encoder_owner,
                                   const MGLBatchIcbIssueOps *ops);
-
-
-/* Simple replay: eligibility checked by caller; fill+encode loop in C++. */
-typedef struct MGLBatchSimpleReplayOps {
-    void *ctx;
-    /* Elements cmds only: prepare index. Return 1 ok. */
-    int (*resolve_index)(void *ctx, uint32_t cmd_index, uint32_t gl_index_type,
-                         void **mtl_index_out, uint64_t *index_offset_inout,
-                         uint32_t *mtl_index_type_out);
-} MGLBatchSimpleReplayOps;
-
-/* Returns 1 on success. Caller must ensure simple_eligible. */
-int mgl_batch_mtl_issue_simple_replay(const void *batch,
-                                      void *render_encoder_owner,
-                                      const MGLBatchSimpleReplayOps *ops);
 
 /* ---- A3 residual: dyn-bind set*Buffer / resource ports ---- */
 

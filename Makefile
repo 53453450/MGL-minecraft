@@ -818,8 +818,7 @@ test-batch-op: $(build_dir)/test_batch_op
 $(build_dir)/test_batch_simple: test_legacy_compat/test_batch_simple.c \
 		MGL/src/L2_encode/mgl_batch_simple.c \
 		MGL/src/L3_validate/mgl_draw_mode.c \
-		MGL/include/mgl_batch_simple.h MGL/include/mgl_batch_path.h \
-		MGL/include/mgl_draw_mode.h
+		MGL/include/mgl_batch_simple.h MGL/include/mgl_draw_mode.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
@@ -832,35 +831,6 @@ $(build_dir)/test_batch_simple: test_legacy_compat/test_batch_simple.c \
 
 test-batch-simple: $(build_dir)/test_batch_simple
 	$(build_dir)/test_batch_simple
-
-# P1 staging: how many pending batches could skip the replay workspace.
-$(build_dir)/test_batch_flush_classify: test_legacy_compat/test_batch_flush_classify.c \
-		MGL/src/L2_encode/mgl_batch_flush_classify.c \
-		MGL/src/L2_encode/mgl_batch_planner.c \
-		MGL/src/L2_encode/mgl_batch_simple.c \
-		MGL/src/L2_encode/mgl_batch_path.c \
-		MGL/src/L3_validate/mgl_draw_mode.c \
-		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
-		MGL/include/mgl_batch_flush_classify.h MGL/include/mgl_batch_planner.h \
-		MGL/include/mgl_batch_simple.h MGL/include/mgl_batch_path.h \
-		MGL/include/mgl_env_flags.h MGL/include/mgl_env_flag.h \
-		MGL/include/draw_command.h
-	@mkdir -p $(dir $@)
-	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
-		$(CFLAGS) \
-		-IMGL/include -IMGL/include/GL -IMGL/src \
-		-isysroot $(SDK_ROOT) \
-		test_legacy_compat/test_batch_flush_classify.c \
-		MGL/src/L2_encode/mgl_batch_flush_classify.c \
-		MGL/src/L2_encode/mgl_batch_planner.c \
-		MGL/src/L2_encode/mgl_batch_simple.c \
-		MGL/src/L2_encode/mgl_batch_path.c \
-		MGL/src/L3_validate/mgl_draw_mode.c \
-		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
-		-o $@
-
-test-batch-flush-classify: $(build_dir)/test_batch_flush_classify
-	$(build_dir)/test_batch_flush_classify
 
 # P2 staging: op-stream container + recorders (no encoder required).
 $(build_dir)/test_batch_op_record: test_legacy_compat/test_batch_op_record.c \
@@ -877,49 +847,6 @@ $(build_dir)/test_batch_op_record: test_legacy_compat/test_batch_op_record.c \
 
 test-batch-op-record: $(build_dir)/test_batch_op_record
 	$(build_dir)/test_batch_op_record
-
-# P2/P3: the decision layer (one plan step per batch).
-$(build_dir)/test_batch_planner: test_legacy_compat/test_batch_planner.c \
-		MGL/src/L2_encode/mgl_batch_planner.c \
-		MGL/src/L2_encode/mgl_batch_simple.c \
-		MGL/src/L2_encode/mgl_batch_path.c \
-		MGL/src/L3_validate/mgl_draw_mode.c \
-		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
-		MGL/include/mgl_batch_planner.h MGL/include/mgl_batch_simple.h \
-		MGL/include/mgl_batch_path.h MGL/include/draw_command.h \
-		MGL/include/mgl_env_flags.h MGL/include/mgl_env_flag.h
-	@mkdir -p $(dir $@)
-	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
-		$(CFLAGS) \
-		-IMGL/include -IMGL/include/GL -IMGL/src \
-		-isysroot $(SDK_ROOT) \
-		test_legacy_compat/test_batch_planner.c \
-		MGL/src/L2_encode/mgl_batch_planner.c \
-		MGL/src/L2_encode/mgl_batch_simple.c \
-		MGL/src/L2_encode/mgl_batch_path.c \
-		MGL/src/L3_validate/mgl_draw_mode.c \
-		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
-		-o $@
-
-test-batch-planner: $(build_dir)/test_batch_planner
-	$(build_dir)/test_batch_planner
-
-# Plan consumer: no policy, three ops (restore / issue / count).
-$(build_dir)/test_batch_executor: test_legacy_compat/test_batch_executor.c \
-		MGL/src/L2_encode/mgl_batch_executor.c \
-		MGL/include/mgl_batch_executor.h MGL/include/mgl_batch_planner.h \
-		MGL/include/draw_command.h
-	@mkdir -p $(dir $@)
-	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
-		$(CFLAGS) \
-		-IMGL/include -IMGL/include/GL -IMGL/src \
-		-isysroot $(SDK_ROOT) \
-		test_legacy_compat/test_batch_executor.c \
-		MGL/src/L2_encode/mgl_batch_executor.c \
-		-o $@
-
-test-batch-executor: $(build_dir)/test_batch_executor
-	$(build_dir)/test_batch_executor
 
 $(build_dir)/test_batch_hazard: test_legacy_compat/test_batch_hazard.c \
 	MGL/src/L2_encode/mgl_batch_hazard.c MGL/include/mgl_batch_hazard.h \
@@ -1760,10 +1687,7 @@ test-all:
 	$(MAKE) build_dir=$(build_dir) test-batch-path
 	$(MAKE) build_dir=$(build_dir) test-batch-op
 	$(MAKE) build_dir=$(build_dir) test-batch-simple
-	$(MAKE) build_dir=$(build_dir) test-batch-flush-classify
 	$(MAKE) build_dir=$(build_dir) test-batch-op-record
-	$(MAKE) build_dir=$(build_dir) test-batch-planner
-	$(MAKE) build_dir=$(build_dir) test-batch-executor
 	$(MAKE) build_dir=$(build_dir) test-batch-hazard
 	$(MAKE) build_dir=$(build_dir) test-batch-icb
 	$(MAKE) build_dir=$(build_dir) test-batch-restore

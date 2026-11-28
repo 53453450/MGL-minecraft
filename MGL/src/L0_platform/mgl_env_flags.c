@@ -169,37 +169,13 @@ static const MGLEnvFlagDesc s_flags[MGL_ENV_FLAG_COUNT] = {
         "MGL_CULL_DBG",
         "log fully-culled draws and take the immediate dispatch path",
         0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_DIAGNOSTIC, 0},
-    [MGL_ENV_SHADOW_PLAN] = {
-        "MGL_SHADOW_PLAN",
-        "shadow-run the planner and executor on every flush",
-        0, MGL_ENV_PARSE_TRUTHY, MGL_ENV_KIND_DIAGNOSTIC, 0},
     [MGL_ENV_PERF_FILE] = {
         "MGL_PERF_FILE",
         "append the MGL PERF summary to this file instead of stderr",
         0, MGL_ENV_PARSE_VALUE, MGL_ENV_KIND_DIAGNOSTIC, 0},
-    [MGL_ENV_DISABLE_ATTRIB_OPS] = {
-        "MGL_DISABLE_ATTRIB_OPS",
-        "disable per-attrib vertex buffer ops in batch op streams",
-        0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_EXPERIMENTAL, 0},
-    [MGL_ENV_DISABLE_OPS_REPLAY] = {
-        "MGL_DISABLE_OPS_REPLAY",
-        "disable batch op-stream record and replay",
-        0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_EXPERIMENTAL, 0},
     [MGL_ENV_DISABLE_WSFREE] = {
         "MGL_DISABLE_WSFREE",
         "disable workspace-free batch flush paths",
-        0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_EXPERIMENTAL, 0},
-    [MGL_ENV_DISABLE_WS_PSO_BUILD] = {
-        "MGL_DISABLE_WS_PSO_BUILD",
-        "disable PSO construction under the ws-free merged state view",
-        0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_EXPERIMENTAL, 0},
-    [MGL_ENV_DISABLE_WS_SLOTS] = {
-        "MGL_DISABLE_WS_SLOTS",
-        "disable built-in shader slot rebinding for ws-free batches",
-        0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_EXPERIMENTAL, 0},
-    [MGL_ENV_DISABLE_XFORM] = {
-        "MGL_DISABLE_XFORM",
-        "disable GL-to-Metal viewport/scissor rect transform in op replay",
         0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_EXPERIMENTAL, 0},
     [MGL_ENV_EAGER_COMMIT] = {
         "MGL_EAGER_COMMIT",

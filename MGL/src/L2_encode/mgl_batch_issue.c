@@ -11,7 +11,6 @@
 #include "mgl_batch_issue.h"
 
 #include "mgl_batch_path.h"
-#include "mgl_batch_restore.h"
 
 #include <limits.h>
 #include <string.h>

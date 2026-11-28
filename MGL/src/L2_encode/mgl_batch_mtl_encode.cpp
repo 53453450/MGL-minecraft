@@ -14,7 +14,6 @@
 #include "mgl_renderer_binding_ops.h"
 #include "mgl_buffer_map.h"   /* mglNoteBufferEncoded */
 
-#include "mgl_batch_restore.h"
 /* draw_command.h expects GL base types (GLenum/GLuint/...) to already be
  * declared; pull in the canonical dispatch chain first. */
 #include "glm_dispatch.h"
@@ -589,52 +588,6 @@ extern "C" int mgl_batch_mtl_issue_icb_batch(
         mgl_batch_mtl_trace_icb(ops, i, "SUBMIT", "icb");
     }
     return 1;
-}
-
-
-extern "C" int mgl_batch_mtl_issue_simple_replay(
-    const void *batch_void, void *render_encoder_owner,
-    const MGLBatchSimpleReplayOps *ops)
-{
-    const MGLDrawBatch *batch = (const MGLDrawBatch *)batch_void;
-    if (!batch || !ops || batch->command_count == 0u ||
-        batch->command_count > MGL_RENDER_REPLAY_BATCH_MAX_COMMANDS) {
-        return 0;
-    }
-    MGLRenderReplayBatchCommand cmds[MGL_RENDER_REPLAY_BATCH_MAX_COMMANDS];
-    for (uint32_t i = 0; i < batch->command_count; i++) {
-        const MGLDrawCommand *cmd = &batch->commands[i];
-        MGLRenderReplayBatchCommand *out = &cmds[i];
-        mgl_batch_replay_fill_simple_cmd_common(cmd, out);
-        if (mgl_batch_replay_cmd_is_array_draw((uint32_t)cmd->type)) {
-            continue;
-        }
-        if (!mgl_batch_replay_cmd_is_elements_draw((uint32_t)cmd->type)) {
-            return 0;
-        }
-        if (!ops->resolve_index) {
-            return 0;
-        }
-        void *mtlIndex = NULL;
-        uint64_t idxOff = (uint64_t)cmd->indexBufferOffset;
-        uint32_t mtlType = 0u;
-        if (!ops->resolve_index(ops->ctx, i, (uint32_t)cmd->indexType, &mtlIndex,
-                                &idxOff, &mtlType) ||
-            !mtlIndex || mtlType == 0xFFFFFFFFu) {
-            return 0;
-        }
-        out->index_type = mtlType;
-        out->index_buffer_offset = (uint32_t)idxOff;
-        out->index_buffer = mtlIndex;
-    }
-    MGLRenderReplayBatch replayBatch = {
-        .primitive_type = (uint32_t)batch->key.primitive_type,
-        .command_count = batch->command_count,
-        .commands = cmds,
-    };
-    return mglRenderReplayBatchDrawsForRenderEncoderOwner(
-               reinterpret_cast<MGLRenderEncoderOwner*>(render_encoder_owner), &replayBatch, NULL, 0) ==
-           MGL_RENDER_REPLAY_BATCH_OK;
 }
 
 

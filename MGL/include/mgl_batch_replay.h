@@ -102,15 +102,6 @@ void mgl_batch_replay_fill_stream_mdi_indexed_args(
     const MGLDrawBatch *batch,
     MGLDrawIndexedPrimitivesIndirectArguments *args);
 
-/* True when tryReplaySimpleBatch may proceed (encoder/mtl resolve still ObjC). */
-int mgl_batch_replay_simple_eligible(const MGLDrawBatch *batch,
-                                     uint32_t max_commands,
-                                     int has_active_encoder,
-                                     int uses_cull_distance,
-                                     int primitive_restart,
-                                     int polygon_mode_point,
-                                     int mode_needs_emulate);
-
 typedef struct MGLBatchReplayDirectPrimPlan {
     uint8_t polygon_mode_point;
     uint8_t emulate_triangle_fan;
@@ -185,11 +176,6 @@ int mgl_batch_replay_uniform_range_fits(uint64_t offset, uint64_t size,
                                         uint64_t buffer_length);
 
 int mgl_batch_replay_cmd_is_array_draw(uint32_t cmd_type);
-
-/* Fill common fields of a simple-replay command (index buffer still ObjC). */
-void mgl_batch_replay_fill_simple_cmd_common(
-    const MGLDrawCommand *cmd, struct MGLRenderReplayBatchCommand_t *out);
-
 
 /* ---- A3 residual: uniform / sampled-texture materialize plans ---- */
 
@@ -328,7 +314,6 @@ typedef struct MGLBatchDirectCmdView {
 typedef struct MGLBatchDirectIssueOps {
     void *ctx;
     void (*refresh_encoder)(void *ctx);
-    int (*try_simple_replay)(void *ctx);
     uint32_t (*command_count)(void *ctx);
     void (*fill_cmd)(void *ctx, uint32_t i, MGLBatchDirectCmdView *out);
     int (*uses_cull_distance)(void *ctx);

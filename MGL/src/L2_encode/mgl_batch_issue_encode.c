@@ -68,9 +68,6 @@ static int mglMdiResolve(void *v, uint32_t i, uint32_t gl_itype, void **mtl,
 static void mglDirRefresh(void *v)
 { MGLIssueEncCtx *c = v; c->enc->render_encoder_owner =
       mglRendererCommandStateFor(c->r)->currentRenderEncoderOwner; }
-static int mglDirSimple(void *v)
-{ MGLIssueEncCtx *c = v;
-  return mglBatchTryReplaySimpleBatch(c->r, c->batch, c->ctx, c->enc); }
 static uint32_t mglDirCount(void *v) { return ((MGLIssueEncCtx *)v)->batch->command_count; }
 static void mglDirFill(void *v, uint32_t i, MGLBatchDirectCmdView *out)
 {
@@ -289,7 +286,7 @@ void mglBatchIssueDirectBatch(void *renderer, MGLDrawBatch *batch, GLMContext gl
     live.state = encCtx->state;
     MGLIssueEncCtx ctx = {.r = renderer, .batch = batch, .ctx = glm_ctx, .enc = &live};
     MGLBatchDirectIssueOps ops = {
-        .ctx = &ctx, .refresh_encoder = mglDirRefresh, .try_simple_replay = mglDirSimple,
+        .ctx = &ctx, .refresh_encoder = mglDirRefresh,
         .command_count = mglDirCount, .fill_cmd = mglDirFill, .uses_cull_distance = mglDirCullUse,
         .batch_primitive_type = mglDirPrim, .snapshots_mixed = mglDirSnapMix,
         .has_dyn_texture = mglDirDynTex, .cull_capture = mglDirCullCap,
@@ -649,9 +646,7 @@ int mglBatchIssueDirectBatchOpsWithResolveCtx(
     ops.device = mglDrawHostDevice(renderer);
     ops.draw_state = &dst;
     ops.resolve_bind = mglBatchOpResolveBind;
-    ops.xform_rect = mglEnvFlagIsEnabled(MGL_ENV_DISABLE_XFORM)
-                         ? NULL
-                         : mglBatchOpsXformRect;
+    ops.xform_rect = mglBatchOpsXformRect;
     ops.issue_expansion_draw = mglOpsIssueExpansionDraw;
     ops.resolve_dyn_binds = mglBatchOpResolveDynBinds;
     ops.dyn_vertex_direct_ok = rc->vplan.dyn_vertex_direct_ok;

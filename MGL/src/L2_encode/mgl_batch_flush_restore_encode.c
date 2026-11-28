@@ -24,9 +24,6 @@
 #include "mgl_batch_path.h"
 #include "mgl_batch_replay.h"
 #include "mgl_batch_issue.h"
-#include "mgl_batch_flush_classify.h"
-#include "mgl_batch_planner.h"
-#include "mgl_batch_executor.h"
 #include "mgl_batch_mtl_encode.h"
 #include "mgl_batch_binding_plan.h" /* mglBatchPsoKeyCacheStore */
 #include "mgl_pso_build_ops.h"      /* mglRenderPassLastPipelineKeyWords */
@@ -259,15 +256,10 @@ static int mglBatchFlushWsFreeBuildPso(void *renderer, GLMContext glm_ctx,
                                        MGLDrawBatch *batch,
                                        void **pipeline_out)
 {
-    static int s_wsPsoBuild = -1;
-    if (s_wsPsoBuild < 0) {
-        s_wsPsoBuild =
-            mglEnvFlagIsEnabled(MGL_ENV_DISABLE_WS_PSO_BUILD) ? 0 : 1;
-    }
     if (pipeline_out) {
         *pipeline_out = NULL;
     }
-    if (!s_wsPsoBuild || !batch->state_snapshot) {
+    if (!batch->state_snapshot) {
         return 0;
     }
     GLMState tmp;
@@ -409,12 +401,7 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
      * the explicit MGLDrawBuiltinSlotsView directly from recorded batch
      * fields and the op stream's prefix SET_TEXTURE/SET_SAMPLER ops so
      * steady-state ws-free batches avoid copying GLMState entirely. */
-    static int s_wsSlots = -1;
-    if (s_wsSlots < 0) {
-        s_wsSlots =
-            mglEnvFlagIsEnabled(MGL_ENV_DISABLE_WS_SLOTS) ? 0 : 1;
-    }
-    if (s_wsSlots) {
+    {
         Program *vs_prog = mglBatchKeyProgramForStage(
             glm_ctx, &batch->key, _VERTEX_SHADER);
         Program *fs_prog = mglBatchKeyProgramForStage(
@@ -615,12 +602,7 @@ static void mglBatchFlushHostIssueBatch(void *renderer, GLMContext glm_ctx,
             mglBatchFlushSetIcbPipelineHint(renderer, 0);
             MGL_PERF_INC(g_mglBatchesDirectSinceSwap);
             MGL_PERF_ADD(g_mglDrawDirectSinceSwap, cmd_count);
-            int opsDone = !mglEnvFlagIsEnabled(MGL_ENV_DISABLE_OPS_REPLAY) &&
-                          mglBatchIssueDirectBatchOps(renderer, batch, glm_ctx,
-                                                      &enc);
-            if (!opsDone) {
-                mglBatchIssueDirectBatch(renderer, batch, glm_ctx, &enc);
-            }
+            mglBatchIssueDirectBatch(renderer, batch, glm_ctx, &enc);
         }
         mglBatchRecordCommandStats(renderer, batch, glm_ctx);
     }
@@ -648,95 +630,7 @@ int mglBatchFlushBegin(void *renderer, GLMContext glm_ctx, MGLBatchFlushPass *pa
     pass->hit = ++s_hit;
     pass->saved_error = (uint32_t)glm_ctx->state.error;
     pass->replay_error = (uint32_t)mglRenderErrorNone();
-
-    /* Classify pending batches for PERF6 accounting. */
-    {
-        MGLBatchFlushClassifyInputs classify_in;
-        classify_in.draw_defer_enabled = glm_ctx->draw_defer_enabled ? 1u : 0u;
-        classify_in.uses_shader_draw_params = 0u;
-        MGLBatchFlushClassifyResult classify_out;
-        mglBatchFlushClassify(cb->batches, cb->batch_count, &classify_in,
-                              &classify_out);
-        MGL_PERF_ADD(g_mglFlushSimpleBatchesSinceSwap,
-                     classify_out.simple_batches);
-        MGL_PERF_ADD(g_mglFlushLegacyBatchesSinceSwap,
-                     classify_out.legacy_batches);
-        if (classify_out.all_simple) {
-            MGL_PERF_INC(g_mglFlushAllSimpleSinceSwap);
-        }
-    }
-
     return 1;
-}
-
-/* Shadow plan: run the planner + executor over the same batches the real
- * loop just handled, and compare its predicted path with
- * mglBatchScheduleDrawBatch().  Dry run only — restore/issue are stubs — so
- * the flush output is unchanged. */
-typedef struct { uint32_t restore_calls; uint32_t issue_calls; } ShadowCtx;
-
-static int mglBatchShadowRestore(void *ctx, const MGLBatchPlanStep *step)
-{
-    (void)step;
-    ((ShadowCtx *)ctx)->restore_calls++;
-    return 1;
-}
-
-static int mglBatchShadowIssue(void *ctx, const MGLBatchPlanStep *step)
-{
-    (void)step;
-    ((ShadowCtx *)ctx)->issue_calls++;
-    return 1;
-}
-
-static void mglBatchShadowPlan(void *renderer, GLMContext glm_ctx,
-                               MGLCommandBuffer *cb, int skip_enabled)
-{
-    static MGLBatchPlanStep s_steps[MGL_MAX_BATCHES];
-    if (!mglEnvFlagIsEnabled(MGL_ENV_SHADOW_PLAN)) {
-        return;
-    }
-    if (!renderer || !glm_ctx || !cb || !cb->batches || cb->batch_count == 0u ||
-        cb->batch_count > (uint32_t)MGL_MAX_BATCHES) {
-        return;
-    }
-    MGLBatchIcbConfig icb = mgl_batch_icb_config();
-    MGLBatchPlanInputs in;
-    in.draw_defer_enabled = glm_ctx->draw_defer_enabled ? 1u : 0u;
-    in.disable_mdi = mglEnvFlagIsEnabled(MGL_ENV_DISABLE_MDI) ? 1u : 0u;
-    in.icb_enable = icb.enable;
-    in.icb_disable = icb.disable;
-    if (__builtin_available(macOS 10.14, *)) in.icb_os_supported = 1u;
-    in.skip_enabled = skip_enabled ? 1u : 0u;
-
-    MGLBatchPlan plan;
-    if (!mglBatchPlanFlush(cb->batches, cb->batch_count, &in, s_steps,
-                           MGL_MAX_BATCHES, &plan)) {
-        MGL_PERF_INC(g_mglShadowPlanFailSinceSwap);
-        return;
-    }
-    ShadowCtx sc = {0, 0};
-    MGLBatchExecuteOps eops;
-    eops.ctx = &sc;
-    eops.restore = mglBatchShadowRestore;
-    eops.issue = mglBatchShadowIssue;
-    eops.count = NULL;
-    MGLBatchExecuteResult res;
-    if (!mglBatchExecutePlan(&plan, &eops, &res) ||
-        res.executed + res.skipped != plan.step_count) {
-        MGL_PERF_INC(g_mglShadowPlanFailSinceSwap);
-    }
-
-    uint32_t path_bad = 0;
-    for (uint32_t i = 0; i < plan.step_count; i++) {
-        const int actual = (int)mglBatchScheduleDrawBatch(
-            renderer, &cb->batches[i], glm_ctx);
-        if ((uint8_t)actual != s_steps[i].path) {
-            path_bad++;
-        }
-    }
-    MGL_PERF_ADD(g_mglShadowPlanBatchesSinceSwap, plan.step_count);
-    MGL_PERF_ADD(g_mglShadowPathMismatchSinceSwap, path_bad);
 }
 
 /* The @try body: unified workspace-free flush loop with per-batch
@@ -752,7 +646,6 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
     MGLRenderPassState passState;
     const int allow_wsfree =
         !mglEnvFlagIsEnabled(MGL_ENV_DISABLE_WSFREE) &&
-        !mglEnvFlagIsEnabled(MGL_ENV_DISABLE_OPS_REPLAY) &&
         command != NULL &&
         mglRenderPassGetPersistentState(command, &passState) &&
         bindingOwner != NULL;
@@ -793,7 +686,6 @@ void mglBatchFlushRunBatches(void *renderer, GLMContext glm_ctx, MGLBatchFlushPa
     /* No batch is mid-issue after the loop: clear the ICB pipeline hint so
      * later non-batch pipeline syncs never request the icb variant. */
     mglBatchFlushSetIcbPipelineHint(renderer, 0);
-    mglBatchShadowPlan(renderer, glm_ctx, cb, 0);
     pass->skipped = skipped;
     MGL_FRAME_STORE(g_mglLastDrawArraysSeconds, mglTraceNowSeconds());
     if (mgl_batch_flush_should_trace_log(

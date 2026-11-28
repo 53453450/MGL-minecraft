@@ -611,7 +611,6 @@ bool mglBatchCanSkipStateSnapshot(GLMContext ctx, const MGLStateKey *key)
         return false;
     }
     if (mglEnvFlagIsEnabled(MGL_ENV_DISABLE_WSFREE) ||
-        mglEnvFlagIsEnabled(MGL_ENV_DISABLE_OPS_REPLAY) ||
         mgl_batch_icb_support_indirect_command_buffers()) {
         return false;
     }
@@ -2406,9 +2405,6 @@ int mglBatchOpResolveBind(void *resolve_ctx_v,
         /* Direct attrib->buffer path: slot is the GL attribute index;
          * the plan maps it to the BufferMap stream (Metal slot +
          * stream offset) and lends the GL Buffer* for mtlBufferMtl. */
-        if (mglEnvFlagIsEnabled(MGL_ENV_DISABLE_ATTRIB_OPS)) {
-            return -1;
-        }
         uint32_t slot = 0;
         int64_t planOffset = 0;
         Buffer *glBuf = NULL;

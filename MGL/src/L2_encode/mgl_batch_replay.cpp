@@ -276,33 +276,6 @@ extern "C" void mgl_batch_replay_fill_stream_mdi_indexed_args(
     }
 }
 
-extern "C" int mgl_batch_replay_simple_eligible(
-    const MGLDrawBatch *batch, uint32_t max_commands, int has_active_encoder,
-    int uses_cull_distance, int primitive_restart, int polygon_mode_point,
-    int mode_needs_emulate)
-{
-    if (!has_active_encoder || !batch || batch->command_count == 0u ||
-        batch->command_count > max_commands) {
-        return 0;
-    }
-    if (uses_cull_distance || primitive_restart) {
-        return 0;
-    }
-    if (batch->has_dynamic_vertex_bindings ||
-        batch->has_dynamic_uniform_bindings ||
-        batch->has_dynamic_texture_bindings || batch->has_sampler_snapshots ||
-        batch->sampler_snapshots_mixed) {
-        return 0;
-    }
-    if (batch->key.primitive_type == 0xFFu) {
-        return 0;
-    }
-    if (polygon_mode_point || mode_needs_emulate) {
-        return 0;
-    }
-    return 1;
-}
-
 extern "C" void mgl_batch_replay_direct_prim_plan(
     uint32_t mode, int polygon_mode_point, uint32_t batch_primitive_type,
     MGLBatchReplayDirectPrimPlan *out)
@@ -525,25 +498,6 @@ extern "C" int mgl_batch_replay_cmd_is_array_draw(uint32_t cmd_type)
     default:
         return 0;
     }
-}
-
-extern "C" void mgl_batch_replay_fill_simple_cmd_common(
-    const MGLDrawCommand *cmd, MGLRenderReplayBatchCommand *out) /* struct tag OK */
-{
-    if (!cmd || !out) {
-        return;
-    }
-    *out = MGLRenderReplayBatchCommand{
-        .cmd_type = (uint32_t)cmd->type,
-        .first = cmd->first,
-        .count = (uint32_t)cmd->count,
-        .instance_count = (uint32_t)cmd->instanceCount,
-        .base_vertex = cmd->baseVertex,
-        .base_instance = cmd->baseInstance,
-        .index_type = 0u,
-        .index_buffer_offset = 0u,
-        .index_buffer = nullptr,
-    };
 }
 
 #include "mgl_renderer_backend.h"
@@ -874,9 +828,6 @@ extern "C" void mgl_batch_issue_direct_batch(const MGLBatchDirectIssueOps *ops)
     void *ctx = ops->ctx;
     if (ops->refresh_encoder) {
         ops->refresh_encoder(ctx);
-    }
-    if (ops->try_simple_replay && ops->try_simple_replay(ctx)) {
-        return;
     }
     const uint32_t n = ops->command_count(ctx);
     const int uses_cull =

@@ -62,18 +62,11 @@ typedef enum {
     MGL_ENV_AIR_VERIFY_FAIL,
     MGL_ENV_BIND_NO_FLUSH,
     MGL_ENV_CULL_DBG,
-    /* Shadow planner/executor over every flush (dry run, counters only). */
-    MGL_ENV_SHADOW_PLAN,
     /* File the PERF summary is appended to (value: path). */
     MGL_ENV_PERF_FILE,
-    /* Batch/replay kill-switches: presence disables the named path
-     * (ablation switches for the op-stream / ws-free work). */
-    MGL_ENV_DISABLE_ATTRIB_OPS,
-    MGL_ENV_DISABLE_OPS_REPLAY,
+    /* Batch op-stream kill-switch: presence forces all batches onto the
+     * per-batch host fallback path for A/B diagnostics. */
     MGL_ENV_DISABLE_WSFREE,
-    MGL_ENV_DISABLE_WS_PSO_BUILD,
-    MGL_ENV_DISABLE_WS_SLOTS,
-    MGL_ENV_DISABLE_XFORM,
     /* MooGL-style eager submit: commit the command buffer as soon as
      * work is encoded at explicit sync points (glFenceSync, non-deferred
      * FBO leave) instead of waiting for the next pass boundary. */

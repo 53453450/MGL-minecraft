@@ -7,7 +7,6 @@
 #include "mgl_batch_issue.h"
 #include "mgl_batch_rt_mark.h"
 #include "mgl_batch_path.h"
-#include "mgl_batch_restore.h"
 
 #include <stdio.h>
 #include <string.h>

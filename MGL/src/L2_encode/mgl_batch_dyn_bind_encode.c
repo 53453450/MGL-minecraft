@@ -257,26 +257,6 @@ static void mglSampAfter(void *v, uint32_t i, const MGLBatchResolvedSamplerBind 
             (double)key->max_lod, (double)key->max_anisotropy);
 }
 
-typedef struct {
-    void *r; MGLDrawBatch *batch; GLMContext ctx;
-} MGLSimpleReplayCtx;
-static int mglSimpleResolve(void *v, uint32_t i, uint32_t gl_itype, void **mtl,
-                            uint64_t *ioff, uint32_t *mtype)
-{
-    MGLSimpleReplayCtx *c = v; MGLDrawCommand *cmd = &c->batch->commands[i];
-    Buffer *glBuf = NULL; void *idxBuf = NULL;
-    if (!mglRendererResolveElementBufferForCommand(c->r, cmd, "cppBatchReplay", c->ctx,
-                                             &glBuf, &idxBuf))
-        return 0;
-    size_t off = ioff ? (size_t)*ioff : (size_t)cmd->indexBufferOffset;
-    uint64_t itype = mglRenderMTLIndexTypeForGLType((uint32_t)gl_itype);
-    void *prepared = mglPreparedElementIndexBuffer(mglDrawHostDevice(c->r), glBuf, idxBuf,
-                                                   (GLenum)gl_itype, &off, &itype);
-    if (ioff) *ioff = (uint64_t)off; if (mtype) *mtype = (uint32_t)itype;
-    if (mtl) *mtl = prepared; return prepared ? 1 : 0;
-}
-
-
 int mglBatchDynBindVertexDirect(void *renderer, VertexArray *vao,
                                 const MGLDrawCommand *cmd, GLMContext glm_ctx,
                                 const MGLEncodeContext *encCtx)
@@ -440,36 +420,4 @@ int mglBatchApplyDynamicBindings(void *renderer, const MGLDrawCommand *cmd,
             tex_saved[idx].active;
     }
     return ok;
-}
-
-int mglBatchTryReplaySimpleBatch(void *renderer, MGLDrawBatch *batch,
-                                 GLMContext glm_ctx,
-                                 const MGLEncodeContext *encCtx)
-{
-    if (!batch || batch->command_count == 0u) return 0;
-    /* The simple replay draws through MGLRenderReplayBatch plans which
-     * cannot emit the per-draw shader-draw-params vertex block — leave
-     * such batches to the op stream (payload ops) or the per-command
-     * direct issue that stamps ctx->shader_draw_id/base_vertex. */
-    if (batch->path_uses_shader_draw_params) return 0;
-    Program *batchProgram = mglResolveProgramForStageFromState(glm_ctx, _VERTEX_SHADER);
-    const GLenum batchMode = batch->commands[0].mode;
-    /* Either restart switch (PRIMITIVE_RESTART or the fixed-index one) sends
-     * an element batch to the path that splits draws at restart indices. */
-    uint32_t restartIndex = 0u;
-    const int restart =
-        batch->uses_elements &&
-        mglPrimitiveRestartIndexForType(glm_ctx, batch->commands[0].indexType,
-                                        &restartIndex);
-    if (!mgl_batch_replay_simple_eligible(
-            batch, MGL_RENDER_REPLAY_BATCH_MAX_COMMANDS,
-            mglBatchReplayHasActiveEncoder(encCtx) ? 1 : 0,
-            (batchProgram && batchProgram->uses_cull_distance) ? 1 : 0,
-            restart ? 1 : 0,
-            mglPolygonModePointForDrawMode(glm_ctx, batchMode) ? 1 : 0,
-            mglRenderDrawModeNeedsEmulate((uint32_t)batchMode) ? 1 : 0))
-        return 0;
-    MGLSimpleReplayCtx ctx = {renderer, batch, glm_ctx};
-    MGLBatchSimpleReplayOps ops = {.ctx = &ctx, .resolve_index = mglSimpleResolve};
-    return mgl_batch_mtl_issue_simple_replay(batch, encCtx->render_encoder_owner, &ops) ? 1 : 0;
 }
