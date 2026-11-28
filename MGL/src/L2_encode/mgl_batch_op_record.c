@@ -440,7 +440,7 @@ int mglBatchOpsRecordEligible(const MGLBatchOpsEligibleInputs *in)
     if (!in || !in->draw_defer_enabled) {
         return 0;
     }
-    return !(in->retained_geometry_program ||
+    return !(in->uses_shader_draw_params || in->retained_geometry_program ||
              in->has_dynamic_uniform_bindings ||
              in->has_dynamic_vertex_bindings ||
              in->has_dynamic_texture_bindings ||

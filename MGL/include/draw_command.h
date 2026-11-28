@@ -287,6 +287,10 @@ typedef struct {
      * program property, polygon-mode-point and primitive-restart are draw
      * state the record side already sees). */
     uint8_t         path_uses_cull_distance;
+    /* VS program reads gl_DrawID / gl_BaseVertex via the reserved
+     * shader-draw-params vertex slot: the op stream does not carry that
+     * payload yet, so such batches must not op-replay. */
+    uint8_t         path_uses_shader_draw_params;
     uint8_t         path_polygon_mode_point;
     uint8_t         path_polygon_mode_line;
     uint8_t         path_primitive_restart;

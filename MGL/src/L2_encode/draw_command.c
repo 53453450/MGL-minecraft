@@ -861,6 +861,8 @@ static int mglBatchOpsDisqualified(GLMContext ctx, const MGLDrawBatch *batch)
     MGLBatchOpsEligibleInputs in;
     memset(&in, 0, sizeof(in));
     in.draw_defer_enabled = ctx->draw_defer_enabled ? 1u : 0u;
+    in.uses_shader_draw_params =
+        batch->path_uses_shader_draw_params ? 1u : 0u;
     in.retained_geometry_program = batch->retained_geometry_program ? 1u : 0u;
     in.has_dynamic_uniform_bindings =
         batch->has_dynamic_uniform_bindings ? 1u : 0u;
@@ -1201,6 +1203,8 @@ static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
 {
     Program *p = mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
     batch->path_uses_cull_distance = (p && p->uses_cull_distance) ? 1u : 0u;
+    batch->path_uses_shader_draw_params =
+        (p && p->uses_shader_draw_params) ? 1u : 0u;
     batch->path_polygon_mode_point =
         mglPolygonModePointForDrawMode(ctx, cmd->mode) ? 1u : 0u;
     /* Line mode drives the same draw-expansion decision tree in
