@@ -14,10 +14,30 @@
 #include "mgl_state_apply.h" /* mglStateApplyDirtyDomains / MGLResourceSyncWork */
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Draw-state view for pass-match: every GL-state input the comparison
+ * needs, so callers can feed either GLMState (legacy path) or a batch's
+ * record-time capture (op-stream path). */
+typedef struct MGLRenderPassDrawStateView_t {
+    uint32_t draw_buffer;
+    int32_t  draw_buffer_count;
+    const uint32_t *draw_buffers; /* MAX_COLOR_ATTACHMENTS entries */
+    uint32_t max_color_attachments;
+    int      depth_test;
+    int      stencil_test;
+    int      has_stencil_format;
+} MGLRenderPassDrawStateView;
+
+/* Compare the live Metal render pass against `framebuffer` using
+ * explicit draw-state inputs instead of reading ctx->active_state. */
+int mglRenderPassMatchesFramebufferState(void *renderer, void *framebuffer,
+                                         unsigned int framebuffer_name,
+                                         const MGLRenderPassDrawStateView *dsv);
 
 /* Dirty-domain apply inside processGLState (Flush 驱动). */
 bool mglRenderPassProcessDirtyStateDomains(void *renderer, int draw_command,

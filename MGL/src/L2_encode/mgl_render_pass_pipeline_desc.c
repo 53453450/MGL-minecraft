@@ -38,7 +38,6 @@
 #include "mgl_render_pass_clear.h"   /* mglRenderPassPlanClearValues */
 #include "mgl_program_resource.h"   /* mglProgramStageBuiltinMask */
 #include "mgl_shader_abi.h"         /* mglAIRPerVertexStrideForResources, mglShaderCompileGLSL */
-#include "mgl_batch_public.h"      /* mgl_batch_icb_support_indirect_command_buffers */
 #include "mgl_buffer_slots.h"       /* mglProgramStageHasSamplers (shared with the link gate) */
 #include "mgl_metal_ref.h"         /* mglReleaseMetalObjNoNull */
 #include "mgl_draw_gs.h"           /* mglDrawGsPassthroughDeclType */
@@ -358,7 +357,6 @@ int mglRenderPassGeneratePipelineDescriptorState(
      * gate is ANDed again in mgl_air_loader.  Expansion pipelines are
      * excluded outright: those batches never take the ICB path. */
     desc->icb_enabled =
-        mgl_batch_icb_support_indirect_command_buffers() &&
         commandState->pipeline_wants_icb &&
         !(nativeTES || tessCompute || tessVertex || geometryExpansion);
 

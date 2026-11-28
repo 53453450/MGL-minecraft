@@ -11,7 +11,7 @@
 #include "mgl_buffer_plan.h"          /* MGLBufferBindingPlan, struct-packed flag */
 #include "mgl_render_api_buffer.h"   /* mglRenderBufferPlanIsStructPacked */
 #include "mgl_render_api_draw.h"     /* mglRenderRasterizationIsEmpty */
-#include "mgl_render_pass_manager_ops.h" /* MGLRenderPassDrawStateView */
+#include "mgl_render_pass_public.h"  /* MGLRenderPassDrawStateView */
 #include "mgl_render_api_binding.h"    /* MGL_RENDER_PIPELINE_CACHE_KEY_WORDS */
 #include "mgl_render_api_texture.h"  /* mglRenderGetTextureInfo */
 #include "mgl_types_program.h"        /* Program, mglProgramPointerUsableForName */

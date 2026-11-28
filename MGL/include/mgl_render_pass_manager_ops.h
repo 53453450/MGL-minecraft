@@ -34,28 +34,12 @@ bool mglRenderPassProcessDirtyStateDomains(void *renderer, int draw_command,
                                            MGLResourceSyncWork *work);
 /* -ensureRasterEncoderForDraw is C now (log 168). */
 int mglRenderPassEnsureRasterEncoderForDraw(void *renderer);
+#include "mgl_render_pass_public.h" /* MGLRenderPassDrawStateView, mglRenderPassMatchesFramebufferState */
+
 /* -mglRenderPassMatchesFramebufferImpl:name: is C now (log 169): the render
  * pass the context currently has must still describe `framebuffer`. */
 int mglRenderPassMatchesFramebufferImpl(void *renderer, void *framebuffer,
                                         unsigned int framebuffer_name);
-/* Draw-state view for pass-match: every GL-state input the comparison
- * needs, so callers can feed either the replay workspace's GLMState
- * (legacy path, via mglRenderPassMatchesFramebufferImpl) or a batch's
- * record-time capture (op-stream path). */
-typedef struct MGLRenderPassDrawStateView_t {
-    GLuint  draw_buffer;
-    GLsizei draw_buffer_count;
-    const uint32_t *draw_buffers; /* MAX_COLOR_ATTACHMENTS entries */
-    GLuint  max_color_attachments;
-    int     depth_test;
-    int     stencil_test;
-    int     has_stencil_format;
-} MGLRenderPassDrawStateView;
-/* Same comparison as mglRenderPassMatchesFramebufferImpl but takes the
- * draw-state inputs explicitly instead of reading ctx->active_state. */
-int mglRenderPassMatchesFramebufferState(void *renderer, void *framebuffer,
-                                         unsigned int framebuffer_name,
-                                         const MGLRenderPassDrawStateView *dsv);
 /* -configureUserFBOAttachmentsLocked is C now (log 170): the renderer state
  * areas carry the command state and the context, and every helper it needs
  * is already C. */
