@@ -64,7 +64,7 @@ GLAPI void APIENTRY glGetClipPlane(GLenum plane, GLdouble *equation);
 
 #define REG_W 128
 #define REG_H 128
-#define MAX_TESTS 238
+#define MAX_TESTS 239
 #define SOAK_ITERATIONS 100000u
 #define SOAK_SAMPLE_INTERVAL 4096u
 #define SOAK_DEFAULT_GROWTH_LIMIT_MB 64u
@@ -31302,6 +31302,93 @@ static int test_sample_mask_state_key(unsigned char *pixels, const char *out_pat
     return failures == 0 ? 0 : 1;
 }
 
+/* ---- gl_DrawID through deferred MultiDraw ----
+ * Two sub-draws of one glMultiDrawArrays share program/VAO/state — the
+ * stream-merge candidate shape — but the VS reads gl_DrawID, so each
+ * sub-draw must observe its own index (0=red left, 1=green right).  The
+ * per-command PAYLOAD_DRAW_ID ops must stamp the right value no matter
+ * which issue path replays the batch. */
+static int test_draw_id_multidraw(unsigned char *pixels, const char *out_path)
+{
+    (void)out_path;
+    int rc = 0;
+    GLuint fbo = 0, color_tex = 0, program = 0, vao = 0, vbo = 0;
+
+    fbo = make_fbo(REG_W, REG_H, &color_tex);
+    if (!fbo) return 1;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+    program = link_program(
+        "#version 460 core\n"
+        "layout(location=0) in vec2 pos;\n"
+        "flat out float did;\n"
+        "void main(){\n"
+        "  did = float(gl_DrawID);\n"
+        "  gl_Position = vec4(pos, 0.0, 1.0);\n"
+        "}\n",
+        "#version 460 core\n"
+        "flat in float did;\n"
+        "layout(location=0) out vec4 frag;\n"
+        "void main(){\n"
+        "  frag = did < 0.5 ? vec4(1.0,0.0,0.0,1.0)\n"
+        "                   : vec4(0.0,1.0,0.0,1.0);\n"
+        "}\n");
+    if (!program) {
+        rc = 2;
+        goto cleanup;
+    }
+    glUseProgram(program);
+
+    /* Two disjoint triangles: left centroid ~(-0.5,-0.27), right ~(0.5,-0.27). */
+    static const float positions[] = {
+        -0.9f, -0.8f,  -0.1f, -0.8f,  -0.5f,  0.8f,
+         0.1f, -0.8f,   0.9f, -0.8f,   0.5f,  0.8f,
+    };
+    static const GLint firsts[] = {0, 3};
+    static const GLsizei counts[] = {3, 3};
+
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(positions), positions, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
+
+    clear_color(0.0f, 0.0f, 0.0f);
+    glMultiDrawArrays(GL_TRIANGLES, firsts, counts, 2);
+    glFinish();
+    glReadPixels(0, 0, REG_W, REG_H, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    if (glGetError() != GL_NO_ERROR) {
+        fprintf(stderr, "draw_id_multidraw: multi-draw failed\n");
+        rc = 3;
+        goto cleanup;
+    }
+    {
+        /* NDC (-0.5,-0.2667) -> col 32, row ~47; (0.5,-0.2667) -> col 96. */
+        const unsigned char *left  = &pixels[(47 * REG_W + 32) * 4];
+        const unsigned char *right = &pixels[(47 * REG_W + 96) * 4];
+        if (left[0] < 200 || left[1] > 60 || left[2] > 60 ||
+            right[1] < 200 || right[0] > 60 || right[2] > 60) {
+            fprintf(stderr,
+                    "draw_id_multidraw: per-draw ids not honored "
+                    "(left=%u,%u,%u right=%u,%u,%u)\n",
+                    left[0], left[1], left[2],
+                    right[0], right[1], right[2]);
+            rc = 4;
+            goto cleanup;
+        }
+    }
+
+cleanup:
+    if (vbo) glDeleteBuffers(1, &vbo);
+    if (vao) glDeleteVertexArrays(1, &vao);
+    if (program) glDeleteProgram(program);
+    if (fbo) glDeleteFramebuffers(1, &fbo);
+    if (color_tex) glDeleteTextures(1, &color_tex);
+    return rc;
+}
+
 #define GOLDEN_TEST(name, fn)              { name, fn, 0, 0 }
 #define SELF_CHECK_TEST(name, fn)          { name, fn, 1, 0 }
 #define EXPLICIT_SELF_CHECK_TEST(name, fn) { name, fn, 1, 1 }
@@ -31693,6 +31780,7 @@ static const TestCase TESTS[] = {
     SELF_CHECK_TEST("agx_3d_texture_workarounds",
                     test_agx_3d_texture_workarounds),
     SELF_CHECK_TEST("air_cull_distance", test_air_cull_distance),
+    SELF_CHECK_TEST("draw_id_multidraw", test_draw_id_multidraw),
     SELF_CHECK_TEST("air_geometry_varying", test_air_geometry_varying),
     SELF_CHECK_TEST("air_geometry_resources", test_air_geometry_resources),
     SELF_CHECK_TEST("gs_query_instanced_probe", test_gs_query_instanced_probe),

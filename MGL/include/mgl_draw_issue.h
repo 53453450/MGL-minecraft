@@ -49,6 +49,13 @@ void mglIssueDrawElementsIndirect(GLMContext ctx, void *renderer, GLenum mode,
                                   GLenum type, const void *indirect,
                                   const char *label);
 
+/* Emits the reserved {gl_DrawID, gl_BaseVertex} vertex-bytes block when
+ * the current VS uses shader draw params.  Self-gates on the program
+ * flag; callers stamp ctx->shader_draw_id / ctx->shader_base_vertex
+ * first.  Used per draw by the immediate issue path and by the legacy
+ * batch issue paths that bypass mglIssueDraw*. */
+void mglIssueStampShaderDrawParams(GLMContext ctx, void *renderer);
+
 void mglIssueMultiDrawArraysIndirect(GLMContext ctx, void *renderer,
                                      GLenum mode, const void *indirect,
                                      GLsizei drawcount, GLsizei stride,

@@ -32,7 +32,7 @@ extern "C" Program *mglResolveProgramForStageFromState(GLMContext ctx,
 
 /* Stage-encode may skip rebinding when nothing is dirty; MultiDraw still
  * needs a fresh gl_DrawID / gl_BaseVertex stamp before each draw. */
-static void mglIssueStampShaderDrawParams(GLMContext ctx, void *renderer)
+extern "C" void mglIssueStampShaderDrawParams(GLMContext ctx, void *renderer)
 {
     if (!ctx || !renderer) {
         return;

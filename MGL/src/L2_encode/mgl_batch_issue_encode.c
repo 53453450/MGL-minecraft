@@ -98,6 +98,14 @@ static void mglDirPrepareDraw(void *v, uint32_t i,
      * baseVertex preserved across stream-merge). */
     c->ctx->shader_draw_id = cmd->draw_id;
     c->ctx->shader_base_vertex = cmd->shader_base_vertex;
+    /* This legacy path encodes primitives directly — the per-draw vertex
+     * binding pass that immediate draws run (and that emits the
+     * draw-params block) already happened once per batch, so stamp the
+     * block explicitly.  Self-gates on uses_shader_draw_params; gated
+     * here too so ordinary batches pay nothing. */
+    if (c->batch->path_uses_shader_draw_params) {
+        mglIssueStampShaderDrawParams(c->ctx, c->r);
+    }
 }
 static int mglDirDynTex(void *v)
 { return ((MGLIssueEncCtx *)v)->batch->has_dynamic_texture_bindings ? 1 : 0; }
@@ -237,6 +245,11 @@ static void mglBatchIssueDirectBatchExpansion(void *renderer, MGLDrawBatch *batc
             mglBatchApplySamplerSnapshot(renderer, cmd, glm_ctx, &live) != 1) {
             continue;
         }
+        /* mglIssueDraw* stamps the draw-params block from these ctx slots
+         * per call — feed each command's own values (multidraw sub-draw
+         * index, original baseVertex). */
+        glm_ctx->shader_draw_id = cmd->draw_id;
+        glm_ctx->shader_base_vertex = cmd->shader_base_vertex;
         if (mgl_batch_replay_cmd_is_array_draw((uint32_t)cmd->type)) {
             int32_t ic = 0;
             uint32_t bi = 0u;
@@ -256,6 +269,10 @@ static void mglBatchIssueDirectBatchExpansion(void *renderer, MGLDrawBatch *batc
                                  cmd->baseInstance, "batchExpansion");
         }
     }
+    /* Same reset as the ordinary direct path below: single immediate
+     * draws do not re-stamp the slots, so leave the GL default. */
+    glm_ctx->shader_draw_id = 0;
+    glm_ctx->shader_base_vertex = 0;
 }
 
 void mglBatchIssueDirectBatch(void *renderer, MGLDrawBatch *batch, GLMContext glm_ctx,
@@ -289,10 +306,11 @@ void mglBatchIssueDirectBatch(void *renderer, MGLDrawBatch *batch, GLMContext gl
                            .encode_elements = mglDirEncEl, .on_trace = mglIssueTrace},
     };
     mgl_batch_issue_direct_batch(&ops);
-    /* prepare_draw leaves the last command's gl_DrawID in ctx; single
-     * immediate draws do not re-stamp it, so reset to the GL default
-     * (multidraw loops restore 0 the same way). */
+    /* prepare_draw leaves the last command's params in ctx; single
+     * immediate draws re-stamp them per call, but reset to the GL
+     * default anyway (multidraw loops restore 0 the same way). */
     glm_ctx->shader_draw_id = 0;
+    glm_ctx->shader_base_vertex = 0;
 }
 
 
