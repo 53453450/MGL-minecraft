@@ -275,6 +275,14 @@ static int mglBatchFlushWsFreeBatchEligibleEx(void *renderer,
                           : "cull_distance");
         }
     }
+    /* An ICB-selected batch must keep its indirect-command-buffer issue:
+     * ws-free op replay would silently bypass the opt-in encode strategy
+     * (N immediate draws instead of one submission).  Path selection is
+     * pure, so recompute the same path the scheduler will pick. */
+    if (mglBatchScheduleDrawBatch(renderer, batch, glm_ctx) ==
+        MGL_BATCH_PATH_ICB) {
+        WSFREE_NO("icb_path");
+    }
     if (check_pass_match && !mglBatchOpsPassMatches(renderer, glm_ctx, batch)) {
         WSFREE_NO("pass_match");
     }
