@@ -195,13 +195,17 @@ static void mglSnapshotMSDepthStencilPlanes(void *renderer, GLMContext ctx,
     s_postDepthSnapshot.samples = (uint32_t)samples;
 }
 
-int mglRendererBindPostDepthCoverageInputs(void *renderer, GLMContext ctx,
-                                           Program *fragment_program)
+int mglRendererBindPostDepthCoverageInputsValues(
+    void *renderer, Program *fragment_program,
+    const MGLRenderDepthStencilValues *ds, int target_gl_order)
 {
     if (!fragment_program ||
         !mglProgramStageUsesBuiltin(fragment_program, _FRAGMENT_SHADER,
                                     MGL_AIR_BUILTIN_POST_DEPTH_COVERAGE)) {
         return 1;
+    }
+    if (!ds) {
+        return 0;
     }
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
@@ -210,26 +214,25 @@ int mglRendererBindPostDepthCoverageInputs(void *renderer, GLMContext ctx,
     if (!encoder) {
         return 0;
     }
-    const GLMState *state = ctx->active_state;
     const int inLoop = mglPlatformShellMSSampleInLoop(renderer);
     void *depth = inLoop ? s_postDepthSnapshot.depth : NULL;
     void *stencil = inLoop ? s_postDepthSnapshot.stencil : NULL;
-    const uint32_t depthOn = depth && state->caps.depth_test ? 1u : 0u;
-    const uint32_t stencilOn = stencil && state->caps.stencil_test ? 1u : 0u;
+    const uint32_t depthOn = depth && ds->depth_test ? 1u : 0u;
+    const uint32_t stencilOn = stencil && ds->stencil_test ? 1u : 0u;
     /* Word layout read by emitPostDepthCoverageMask; compare functions are
      * GL enums relative to GL_NEVER. */
     const uint32_t params[11] = {
         (depthOn || stencilOn) ? s_postDepthSnapshot.samples : 0u,
         depthOn,
         stencilOn,
-        (uint32_t)state->var.depth_func - GL_NEVER,
-        (uint32_t)state->var.stencil_func - GL_NEVER,
-        (uint32_t)state->var.stencil_ref,
-        (uint32_t)state->var.stencil_value_mask,
-        (uint32_t)state->var.stencil_back_func - GL_NEVER,
-        (uint32_t)state->var.stencil_back_ref,
-        (uint32_t)state->var.stencil_back_value_mask,
-        mglRasterTargetStoresGLOrder(state) ? 1u : 0u,
+        ds->depth_func - GL_NEVER,
+        ds->stencil_func - GL_NEVER,
+        ds->stencil_ref,
+        ds->stencil_value_mask,
+        ds->stencil_back_func - GL_NEVER,
+        ds->stencil_back_ref,
+        ds->stencil_back_value_mask,
+        target_gl_order ? 1u : 0u,
     };
     if (!depth) {
         depth = mglSampledFallbackTextureForExpectedType(
@@ -254,6 +257,34 @@ int mglRendererBindPostDepthCoverageInputs(void *renderer, GLMContext ctx,
     mglRendererBindingInvalidateLastBoundFragmentBufferAtIndex(
         renderer, kMGLPostDepthParamsBufferIndex);
     return 1;
+}
+
+int mglRendererBindPostDepthCoverageInputs(void *renderer, GLMContext ctx,
+                                           Program *fragment_program)
+{
+    if (!fragment_program ||
+        !mglProgramStageUsesBuiltin(fragment_program, _FRAGMENT_SHADER,
+                                    MGL_AIR_BUILTIN_POST_DEPTH_COVERAGE)) {
+        return 1;
+    }
+    const GLMState *state = ctx ? ctx->active_state : NULL;
+    if (!state) {
+        return 0;
+    }
+    MGLRenderDepthStencilValues ds;
+    memset(&ds, 0, sizeof(ds));
+    ds.depth_test = state->caps.depth_test ? 1u : 0u;
+    ds.stencil_test = state->caps.stencil_test ? 1u : 0u;
+    ds.depth_func = (uint32_t)state->var.depth_func;
+    ds.stencil_func = (uint32_t)state->var.stencil_func;
+    ds.stencil_ref = (uint32_t)state->var.stencil_ref;
+    ds.stencil_value_mask = (uint32_t)state->var.stencil_value_mask;
+    ds.stencil_back_func = (uint32_t)state->var.stencil_back_func;
+    ds.stencil_back_ref = (uint32_t)state->var.stencil_back_ref;
+    ds.stencil_back_value_mask = (uint32_t)state->var.stencil_back_value_mask;
+    return mglRendererBindPostDepthCoverageInputsValues(
+        renderer, fragment_program, &ds,
+        mglRasterTargetStoresGLOrder(state) ? 1 : 0);
 }
 
 int mglRendererRunEmulatedMSSampleDrawLoopIfNeeded(

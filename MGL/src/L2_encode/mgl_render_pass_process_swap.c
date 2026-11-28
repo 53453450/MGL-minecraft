@@ -486,7 +486,8 @@ static int mglPdSetPipelineTryBody(void *renderer, void *rawCtx)
 
 static int mglRenderBindFragmentSparseResidency(void *renderer,
                                                  GLMContext ctx,
-                                                 Program *program)
+                                                 Program *program,
+                                                 Texture *const *unit_textures)
 {
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
@@ -512,11 +513,23 @@ static int mglRenderBindFragmentSparseResidency(void *renderer,
         for (GLint element = 0; element < elements; element++) {
             const GLuint metalSlot = resource->binding + (GLuint)element;
             if (metalSlot >= TEXTURE_UNITS) break;
-            const uint32_t base = resource->sampler_unit >= 0
-                ? (uint32_t)resource->sampler_unit : resource->gl_binding;
-            Texture *texture = mglTextureForSampledResource(
-                ctx, resource, metalSlot, _FRAGMENT_SHADER, declaredType,
-                base + (uint32_t)element);
+            Texture *texture = NULL;
+            if (unit_textures) {
+                const GLuint unit =
+                    mglTextureUnitForSampledResource(
+                        resource, program, resource->binding,
+                        _FRAGMENT_SHADER) +
+                    (GLuint)element;
+                if (unit < TEXTURE_UNITS) {
+                    texture = unit_textures[unit];
+                }
+            } else {
+                const uint32_t base = resource->sampler_unit >= 0
+                    ? (uint32_t)resource->sampler_unit : resource->gl_binding;
+                texture = mglTextureForSampledResource(
+                    ctx, resource, metalSlot, _FRAGMENT_SHADER, declaredType,
+                    base + (uint32_t)element);
+            }
             if (!texture) continue;
             if (mglSparseResidencyBuildSlot(texture, NULL, &slots[metalSlot],
                                             &rects, &rectCount, &rectCap) != 0) {
@@ -577,22 +590,24 @@ static int mglRenderBindFragmentSparseResidency(void *renderer,
  * residency, post-depth-coverage inputs and the sampler-wrap table.
  * These are encoder bytes — not PSO state and not op-stream payload —
  * so paths that skip processGLState (the ws-free batch issue) must
- * rebind them per batch.  Everything is derived from ctx->active_state;
- * the ws-free caller points that at the batch snapshot for the call so
- * the emitted values match what legacy processGLState would produce. */
-int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx, /* C5-EXEMPT: binds encoder slots through renderer areas */
-                                      Program *fragmentProgram,
-                                      int draw_command)
+ * rebind them per batch.  The WithView entry reads only the explicit
+ * view (recorded batch fields + op-stream texture/sampler tables), so
+ * ws-free batches no longer construct a merged GLMState copy. */
+int mglRenderPassBindDrawBuiltinSlotsWithView(void *renderer, GLMContext ctx, /* C5-EXEMPT: binds encoder slots through renderer areas */
+                                              const MGLDrawBuiltinSlotsView *view,
+                                              int draw_command)
 {
+    if (!renderer || !view) {
+        return 0;
+    }
     MGLRendererStateAreas areas;
     mglRendererFillStateAreas(renderer, &areas);
     MGLCommandState *commandState = areas.command;
     if (!commandState || !commandState->currentRenderEncoderOwner) {
         return 0;
     }
-    GLMState *glState = mglPdState(&areas);
-    Program *vertexProgram =
-        mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
+    Program *vertexProgram = view->vertex_program;
+    Program *fragmentProgram = view->fragment_program;
 
     const int frag_needs_fragcoord =
         fragmentProgram && mglRenderSamplerUnitExplicit(
@@ -626,7 +641,7 @@ int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx, /* C5-EXEM
 
         uint32_t numSamples = 1;
         uint32_t sampleBuffers = 0;
-        Framebuffer *fbo = glState->framebuffer;
+        Framebuffer *fbo = view->framebuffer;
         if (fbo && (fbo->color_attachment_bitfield & 1u)) {
             FBOAttachment *att = &fbo->color_attachments[0];
             Texture *tex = NULL;
@@ -652,13 +667,17 @@ int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx, /* C5-EXEM
             }
         }
         float fragCoordParams[5] = {0.f, 0.f, 0.f, 0.f, 0.f};
-        const MGLRasterOrientationPlan orientation =
-            mglRasterOrientationForState(glState);
+        MGLRasterOrientationInput oin;
+        oin.clip_origin = view->clip_origin;
+        oin.target_gl_order = view->target_gl_order ? 1 : 0;
+        MGLRasterOrientationPlan orientation;
+        memset(&orientation, 0, sizeof(orientation));
+        (void)mglRasterOrientationPlanBuild(&oin, &orientation);
         /* Metal's point_coord counts rows; a GL-order target counts them from
          * the bottom, so the sprite origin flips with it. */
         const int pointLowerLeft =
-            (glState->var.point_sprite_coord_origin == GL_LOWER_LEFT) !=
-            (mglRasterTargetStoresGLOrder(glState) != 0);
+            (view->point_sprite_coord_origin == GL_LOWER_LEFT) !=
+            (view->target_gl_order != 0);
         mglRenderFillFragCoordSlot(
             useFragCoordParams, useSampleParams, (uint32_t)passHeight,
             orientation.fragcoord_from_top != 0,
@@ -682,8 +701,16 @@ int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx, /* C5-EXEM
         if (bind_fs_lod || bind_vs_lod) {
             float pack[kMGLLodBiasPackHeaderFloats + TEXTURE_UNITS];
             if (bind_fs_lod) {
-                mglFillLodBiasPack(ctx, fragmentProgram, _FRAGMENT_SHADER,
-                                   pack);
+                if (view->use_unit_tables) {
+                    mglFillLodBiasPackFromUnits(
+                        ctx, fragmentProgram, _FRAGMENT_SHADER,
+                        view->framebuffer, view->viewport,
+                        view->max_texture_lod_bias,
+                        view->unit_textures, view->unit_samplers, pack);
+                } else {
+                    mglFillLodBiasPack(ctx, fragmentProgram, _FRAGMENT_SHADER,
+                                       pack);
+                }
                 mglRenderSetRenderBytesForOwner(
                     commandState->currentRenderEncoderOwner, pack, sizeof(pack),
                     MGL_RENDER_BINDING_STAGE_FRAGMENT,
@@ -692,7 +719,15 @@ int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx, /* C5-EXEM
                     renderer, kMGLLodBiasMaxBufferIndex);
             }
             if (bind_vs_lod) {
-                mglFillLodBiasPack(ctx, vertexProgram, _VERTEX_SHADER, pack);
+                if (view->use_unit_tables) {
+                    mglFillLodBiasPackFromUnits(
+                        ctx, vertexProgram, _VERTEX_SHADER,
+                        view->framebuffer, view->viewport,
+                        view->max_texture_lod_bias,
+                        view->unit_textures, view->unit_samplers, pack);
+                } else {
+                    mglFillLodBiasPack(ctx, vertexProgram, _VERTEX_SHADER, pack);
+                }
                 mglRenderSetRenderBytesForOwner(
                     commandState->currentRenderEncoderOwner, pack, sizeof(pack),
                     MGL_RENDER_BINDING_STAGE_VERTEX,
@@ -703,21 +738,39 @@ int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx, /* C5-EXEM
         }
     }
 
-    if (!mglRenderBindFragmentSparseResidency(renderer, ctx, fragmentProgram)) {
+    if (!mglRenderBindFragmentSparseResidency(
+            renderer, ctx, fragmentProgram,
+            view->use_unit_tables ? view->unit_textures : NULL)) {
         return 0;
     }
-    if (draw_command &&
-        !mglRendererBindPostDepthCoverageInputs(renderer, ctx,
-                                                fragmentProgram)) {
-        return 0;
+    if (draw_command) {
+        const int pdc_ok = view->use_unit_tables
+            ? mglRendererBindPostDepthCoverageInputsValues(
+                  renderer, fragmentProgram, view->ds_values,
+                  view->target_gl_order)
+            : mglRendererBindPostDepthCoverageInputs(
+                  renderer, ctx, fragmentProgram);
+        if (!pdc_ok) {
+            return 0;
+        }
     }
 
     if (draw_command) {
         MGLSamplerWrapSlot vs_slots[MGL_SAMPLER_WRAP_SLOT_COUNT];
         MGLSamplerWrapSlot fs_slots[MGL_SAMPLER_WRAP_SLOT_COUNT];
-        mglFillSamplerWrapTable(ctx, vertexProgram, _VERTEX_SHADER, vs_slots);
-        mglFillSamplerWrapTable(ctx, fragmentProgram, _FRAGMENT_SHADER,
-                                fs_slots);
+        if (view->use_unit_tables) {
+            mglFillSamplerWrapTableFromUnits(
+                vertexProgram, _VERTEX_SHADER, view->unit_textures,
+                view->unit_samplers, vs_slots);
+            mglFillSamplerWrapTableFromUnits(
+                fragmentProgram, _FRAGMENT_SHADER, view->unit_textures,
+                view->unit_samplers, fs_slots);
+        } else {
+            mglFillSamplerWrapTable(ctx, vertexProgram, _VERTEX_SHADER,
+                                    vs_slots);
+            mglFillSamplerWrapTable(ctx, fragmentProgram, _FRAGMENT_SHADER,
+                                    fs_slots);
+        }
         mglRenderSetRenderBytesForOwner(
             commandState->currentRenderEncoderOwner, vs_slots, sizeof(vs_slots),
             MGL_RENDER_BINDING_STAGE_VERTEX, kMGLSamplerWrapBufferIndex);
@@ -730,6 +783,30 @@ int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx, /* C5-EXEM
             renderer, kMGLSamplerWrapBufferIndex);
     }
     return 1;
+}
+
+int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx,
+                                      Program *fragmentProgram,
+                                      int draw_command)
+{
+    if (!ctx || !ctx->active_state) {
+        return 0;
+    }
+    const GLMState *glState = ctx->active_state;
+    MGLDrawBuiltinSlotsView view;
+    memset(&view, 0, sizeof(view));
+    view.vertex_program = mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
+    view.fragment_program = fragmentProgram;
+    view.framebuffer = glState->framebuffer;
+    view.viewport = glState->viewport;
+    view.max_texture_lod_bias = glState->var.max_texture_lod_bias;
+    view.clip_origin = (uint32_t)glState->var.clip_origin;
+    view.point_sprite_coord_origin =
+        (uint32_t)glState->var.point_sprite_coord_origin;
+    view.target_gl_order = mglRasterTargetStoresGLOrder(glState) ? 1 : 0;
+    view.use_unit_tables = 0;
+    return mglRenderPassBindDrawBuiltinSlotsWithView(renderer, ctx, &view,
+                                                     draw_command);
 }
 
 /* -processGLStateLocked:. */

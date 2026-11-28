@@ -23,6 +23,7 @@
 #include "mgl_draw_buffer.h"           /* mglDefaultDrawBufferIndexForGL */
 #include "mgl_ports_present.h"         /* mglRendererLayerMetrics */
 #include "mgl_renderer_core_state.h"   /* _MAX_DRAW_BUFFERS */
+#include "mgl_batch_replay.h"          /* mgl_batch_replay_attrib_can_bind_directly */
 
 void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan)
 {
@@ -37,8 +38,8 @@ void mglBatchVertexBindingPlanInit(MGLBatchVertexBindingPlan *plan)
  * touching ctx->active_state: a monolithic program_name covers every
  * stage; a separable pipeline contributes stage_programs[stage].
  * Mirrors mglResolveProgramForStageFromState's precedence. */
-static Program *mglBatchKeyProgramForStage(GLMContext ctx,
-                                           const MGLStateKey *key, int stage)
+Program *mglBatchKeyProgramForStage(GLMContext ctx,
+                                    const MGLStateKey *key, int stage)
 {
     if (!ctx || !key || stage < 0 || stage >= _MAX_SHADER_TYPES) {
         return NULL;
@@ -211,10 +212,17 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
     mglBatchVertexBindingPlanInit(plan);
     plan->vao_name = batch->key.vao_name;
 
-    VertexArray *vao = batch->key.vao_name != 0u
-        ? (VertexArray *)searchHashTable(&ctx->state.vao_table,
-                                         batch->key.vao_name)
-        : NULL;
+    /* Prefer the batch's recorded vao_snapshot over live vao_table:
+     * for dynamic-vertex-binding batches the live VAO has already been
+     * mutated by later draws in the batch, and for stream-merged batches
+     * vao_snapshot points at the transient stream VBO. */
+    VertexArray *vao = NULL;
+    if (batch->vao_snapshot) {
+        vao = (VertexArray *)batch->vao_snapshot;
+    } else if (batch->key.vao_name != 0u) {
+        vao = (VertexArray *)searchHashTable(&ctx->state.vao_table,
+                                             batch->key.vao_name);
+    }
     if (!vao || vao->magic != MGL_VAO_MAGIC) {
         /* No VAO identity: nothing to plan.  Mark built-empty so resolve
          * simply finds no bindings (caller falls back per-op). */
@@ -300,9 +308,11 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
      * the bind — mirror want_abs = has_dynamic_vertex_bindings so a
      * future eligible variant still resolves correctly. */
     const int absoluteOffsets = batch->has_dynamic_vertex_bindings ? 1 : 0;
+    plan->dyn_vertex_direct_ok = 1u;
     for (GLuint i = 0; i < plan->map.count; i++) {
         BufferMap *entry = &plan->map.buffers[i];
         int entry_covered = 0;
+        int entry_binding_index = -1;
         for (GLuint att = 0u; att < MAX_ATTRIBS; att++) {
             if ((entry->attribute_mask & (0x1u << att)) == 0u ||
                 !(attOk[att >> 3] & (uint8_t)(1u << (att & 7u)))) {
@@ -312,6 +322,18 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
             if (ra->uses_binding_table) {
                 entry_covered = 1;
                 const GLuint bi = ra->binding_index;
+                if (entry_binding_index < 0) {
+                    entry_binding_index = (int)bi;
+                } else if (entry_binding_index != (int)bi) {
+                    /* Two GL binding indices share one Metal slot:
+                     * overriding one would clobber the other. */
+                    plan->dyn_vertex_direct_ok = 0u;
+                }
+                if (batch->has_dynamic_vertex_bindings &&
+                    !mgl_batch_replay_attrib_can_bind_directly(
+                        vertexProgram, att, &vao->attrib[att])) {
+                    plan->dyn_vertex_direct_ok = 0u;
+                }
                 if (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS &&
                     !plan->binding[bi].valid) {
                     plan->binding[bi].valid = 1;
@@ -322,6 +344,7 @@ int mglBatchBuildVertexBindingPlan(GLMContext ctx,
                 }
             } else if (ra->buffer) {
                 entry_covered = 1;
+                plan->dyn_vertex_direct_ok = 0u;
                 if (!plan->attrib_bind[att].valid) {
                     plan->attrib_bind[att].valid = 1;
                     plan->attrib_bind[att].metal_slot =
@@ -500,32 +523,37 @@ typedef struct MGLBatchPsoKeyEntry_t {
     MGLBatchPsoActivation activation;
     uint8_t     valid;
     uint8_t     activation_valid;
-    uint8_t     _pad[6];
+    uint8_t     absolute_offsets;
+    uint8_t     _pad[5];
 } MGLBatchPsoKeyEntry;
 
 static MGLBatchPsoKeyEntry g_mglBatchPsoKeyCache[MGL_BATCH_PSO_KEY_CACHE_SIZE];
 
-static uint32_t mglBatchPsoKeyHash(const MGLStateKey *key)
+static uint32_t mglBatchPsoKeyHash(const MGLStateKey *key, int absolute_offsets)
 {
-    /* FNV-1a over the whole key — mglStateKeysEqual is memcmp, so any
-     * deterministic byte hash is consistent with it. */
+    /* FNV-1a over the whole key + absoluteVertexBindingOffsets mode —
+     * mglStateKeysEqual is memcmp, so any deterministic byte hash is
+     * consistent with it. */
     const unsigned char *p = (const unsigned char *)key;
     uint32_t h = 2166136261u;
     for (size_t i = 0; i < sizeof(*key); i++) {
         h = (h ^ p[i]) * 16777619u;
     }
+    h = (h ^ (uint32_t)(absolute_offsets ? 1u : 0u)) * 16777619u;
     return h;
 }
 
 void mglBatchPsoKeyCacheStore(const MGLStateKey *key,
+                              int absolute_offsets,
                               const uint64_t *words,
                               const MGLBatchPsoActivation *activation)
 {
     if (!key || !words) {
         return;
     }
+    const uint8_t abs_flag = absolute_offsets ? 1u : 0u;
     MGLBatchPsoKeyEntry *e =
-        &g_mglBatchPsoKeyCache[mglBatchPsoKeyHash(key) &
+        &g_mglBatchPsoKeyCache[mglBatchPsoKeyHash(key, abs_flag) &
                                (MGL_BATCH_PSO_KEY_CACHE_SIZE - 1u)];
     memcpy(&e->key, key, sizeof(e->key));
     memcpy(e->words, words, sizeof(e->words));
@@ -536,19 +564,23 @@ void mglBatchPsoKeyCacheStore(const MGLStateKey *key,
         memset(&e->activation, 0, sizeof(e->activation));
         e->activation_valid = 0;
     }
+    e->absolute_offsets = abs_flag;
     e->valid = 1;
 }
 
 int mglBatchPsoKeyCacheLookup(const MGLStateKey *key,
+                              int absolute_offsets,
                               uint64_t *words_out)
 {
     if (!key || !words_out) {
         return 0;
     }
+    const uint8_t abs_flag = absolute_offsets ? 1u : 0u;
     const MGLBatchPsoKeyEntry *e =
-        &g_mglBatchPsoKeyCache[mglBatchPsoKeyHash(key) &
+        &g_mglBatchPsoKeyCache[mglBatchPsoKeyHash(key, abs_flag) &
                                (MGL_BATCH_PSO_KEY_CACHE_SIZE - 1u)];
-    if (!e->valid || memcmp(&e->key, key, sizeof(e->key)) != 0) {
+    if (!e->valid || e->absolute_offsets != abs_flag ||
+        memcmp(&e->key, key, sizeof(e->key)) != 0) {
         return 0;
     }
     memcpy(words_out, e->words, sizeof(e->words));
@@ -556,15 +588,17 @@ int mglBatchPsoKeyCacheLookup(const MGLStateKey *key,
 }
 
 static const MGLBatchPsoKeyEntry *mglBatchPsoKeyCacheFind(
-    const MGLStateKey *key)
+    const MGLStateKey *key, int absolute_offsets)
 {
     if (!key) {
         return NULL;
     }
+    const uint8_t abs_flag = absolute_offsets ? 1u : 0u;
     const MGLBatchPsoKeyEntry *e =
-        &g_mglBatchPsoKeyCache[mglBatchPsoKeyHash(key) &
+        &g_mglBatchPsoKeyCache[mglBatchPsoKeyHash(key, abs_flag) &
                                (MGL_BATCH_PSO_KEY_CACHE_SIZE - 1u)];
-    if (!e->valid || memcmp(&e->key, key, sizeof(e->key)) != 0) {
+    if (!e->valid || e->absolute_offsets != abs_flag ||
+        memcmp(&e->key, key, sizeof(e->key)) != 0) {
         return NULL;
     }
     return e;
@@ -626,8 +660,10 @@ int mglBatchPsoLookupPipeline(void *renderer, const MGLDrawBatch *batch,
         return 0;
     }
     return mglBatchPsoLookupEntryPipeline(
-        renderer, mglBatchPsoKeyCacheFind(&batch->key), pipeline_out,
-        NULL, NULL);
+        renderer,
+        mglBatchPsoKeyCacheFind(&batch->key,
+                                batch->has_dynamic_vertex_bindings ? 1 : 0),
+        pipeline_out, NULL, NULL);
 }
 
 int mglBatchPsoActivateForBatch(void *renderer, const MGLDrawBatch *batch,
@@ -639,8 +675,8 @@ int mglBatchPsoActivateForBatch(void *renderer, const MGLDrawBatch *batch,
     if (!renderer || !batch) {
         return 0;
     }
-    const MGLBatchPsoKeyEntry *entry =
-        mglBatchPsoKeyCacheFind(&batch->key);
+    const MGLBatchPsoKeyEntry *entry = mglBatchPsoKeyCacheFind(
+        &batch->key, batch->has_dynamic_vertex_bindings ? 1 : 0);
     if (!entry || !entry->activation_valid) {
         return 0;
     }

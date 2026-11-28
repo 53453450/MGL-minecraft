@@ -11,12 +11,24 @@
 #include "mgl_buffer_slots.h"
 #include "mgl_renderer_backend.h"
 #include "mgl_render_pass_manager.h"
+#include "mgl_render_api_lifecycle.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 
 void mglFillLodBiasPack(GLMContext ctx, Program *prog, int stage,                               float *pack /* [4 + TEXTURE_UNITS] */);
+void mglFillLodBiasPackFromUnits(GLMContext ctx, Program *prog, int stage,
+                                 Framebuffer *fbo,
+                                 const int32_t viewport[4],
+                                 float max_texture_lod_bias,
+                                 Texture *const *unit_textures,
+                                 Sampler *const *unit_samplers,
+                                 float *pack /* [4 + TEXTURE_UNITS] */);
 void mglFillSamplerWrapTable(GLMContext ctx, Program *prog, int stage,                                    MGLSamplerWrapSlot *slots);
+void mglFillSamplerWrapTableFromUnits(Program *prog, int stage,
+                                      Texture *const *unit_textures,
+                                      Sampler *const *unit_samplers,
+                                      MGLSamplerWrapSlot *slots);
 /* 1 if any sampler slot used by prog/stage has GL_MIN/GL_MAX reduction. */
 int mglProgramBoundSamplersNeedReduction(GLMContext ctx, Program *prog,
                                         int stage);
@@ -54,10 +66,33 @@ void *mglPdColorTextureFor(const MGLCommandState *commandState, size_t colorInde
 
 uint64_t mglPdRenderTargetHeightFor(const MGLCommandState *commandState);
 
+/* Explicit view for mglRenderPassBindDrawBuiltinSlotsWithView: lets the
+ * workspace-free batch path bind built-in shader slots from recorded batch
+ * fields + op-stream texture/sampler tables without constructing a merged
+ * GLMState copy. */
+typedef struct MGLDrawBuiltinSlotsView {
+    Program *vertex_program;
+    Program *fragment_program;
+    Framebuffer *framebuffer;
+    const MGLRenderDepthStencilValues *ds_values;
+    const int32_t *viewport; /* int32_t[4] */
+    float max_texture_lod_bias;
+    uint32_t clip_origin;
+    uint32_t point_sprite_coord_origin;
+    int target_gl_order;
+    int use_unit_tables;
+    Texture *const *unit_textures;
+    Sampler *const *unit_samplers;
+} MGLDrawBuiltinSlotsView;
+
 /* Rebinds the built-in shader slots (fragCoord/sample params, LOD-bias
  * packs, sampler-wrap table, sparse residency, post-depth coverage) on
- * the current render encoder.  Reads ctx->active_state — callers that
- * bypass processGLState point active_state at a batch-state view. */
+ * the current render encoder. */
+int mglRenderPassBindDrawBuiltinSlotsWithView(
+    void *renderer, GLMContext ctx, const MGLDrawBuiltinSlotsView *view,
+    int draw_command);
+
+/* Legacy wrapper deriving the view from ctx->active_state. */
 int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx,
                                       Program *fragmentProgram,
                                       int draw_command);

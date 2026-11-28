@@ -89,6 +89,60 @@ extern int mglPlatformShellGuardedCall(void *renderer, const char *what,
 
 enum { kMGLLodBiasPackHeaderFloats = 4 };
 
+void mglFillLodBiasPackFromUnits(GLMContext ctx, Program *prog, int stage,
+                                 Framebuffer *fbo,
+                                 const int32_t viewport[4],
+                                 float max_texture_lod_bias,
+                                 Texture *const *unit_textures,
+                                 Sampler *const *unit_samplers,
+                                 float *pack /* [4 + TEXTURE_UNITS] */)
+{
+    GLuint fb_w = 1u, fb_h = 1u;
+    memset(pack, 0,
+           (size_t)(kMGLLodBiasPackHeaderFloats + TEXTURE_UNITS) *
+               sizeof(float));
+    pack[0] = max_texture_lod_bias > 0.0f ? max_texture_lod_bias : 14.0f;
+    pack[1] = 1.0f;
+    pack[2] = 1.0f;
+    if (viewport) {
+        GLint vp_w = viewport[2] < 1 ? 1 : viewport[2];
+        GLint vp_h = viewport[3] < 1 ? 1 : viewport[3];
+        if (ctx && fbo &&
+            mglFramebufferPrimaryColorSize(ctx, fbo, &fb_w, &fb_h) &&
+            fb_w != 0u && fb_h != 0u) {
+            double cx = viewport[0];
+            double cy = viewport[1];
+            double cw = vp_w, ch = vp_h;
+            mglRenderClampViewport(&cx, &cy, &cw, &ch, fb_w, fb_h);
+            pack[1] = (float)(cw / (double)vp_w);
+            pack[2] = (float)(ch / (double)vp_h);
+        }
+    }
+    if (!prog || stage < 0 || stage >= _MAX_SHADER_TYPES) {
+        return;
+    }
+    MGLShaderResourceList *resources =
+        &prog->shader_resources_list[stage][_SAMPLED_IMAGE_RES];
+    for (GLuint ri = 0u; resources->list && ri < resources->count; ri++) {
+        MGLShaderResource *res = &resources->list[ri];
+        const GLint elements = res->gl_array_size > 0 ? res->gl_array_size : 1;
+        const GLuint baseUnit =
+            mglTextureUnitForSampledResource(res, prog, res->binding, stage);
+        for (GLint el = 0; el < elements; el++) {
+            const GLuint slot = res->binding + (GLuint)el;
+            const GLuint unit = baseUnit + (GLuint)el;
+            if (slot >= TEXTURE_UNITS || unit >= TEXTURE_UNITS) {
+                break;
+            }
+            Sampler *smp = unit_samplers ? unit_samplers[unit] : NULL;
+            Texture *tex = unit_textures ? unit_textures[unit] : NULL;
+            pack[kMGLLodBiasPackHeaderFloats + slot] =
+                smp ? smp->params.lod_bias
+                    : (tex ? tex->params.lod_bias : 0.0f);
+        }
+    }
+}
+
 void mglFillLodBiasPack(GLMContext ctx, Program *prog, int stage,
                                float *pack /* [4 + TEXTURE_UNITS] */)
 {
@@ -231,6 +285,62 @@ int mglProgramBoundSamplersNeedReduction(GLMContext ctx, Program *prog,
         }
     }
     return 0;
+}
+
+void mglFillSamplerWrapTableFromUnits(Program *prog, int stage,
+                                      Texture *const *unit_textures,
+                                      Sampler *const *unit_samplers,
+                                      MGLSamplerWrapSlot *slots)
+{
+    memset(slots, 0, sizeof(MGLSamplerWrapSlot) * MGL_SAMPLER_WRAP_SLOT_COUNT);
+    for (int i = 0; i < MGL_SAMPLER_WRAP_SLOT_COUNT; i++) {
+        slots[i].wrap_s = (int32_t)GL_REPEAT;
+        slots[i].wrap_t = (int32_t)GL_REPEAT;
+        slots[i].wrap_r = (int32_t)GL_REPEAT;
+    }
+    if (!prog || stage < 0 || stage >= _MAX_SHADER_TYPES) {
+        return;
+    }
+    MGLShaderResourceList *resources =
+        &prog->shader_resources_list[stage][_SAMPLED_IMAGE_RES];
+    for (GLuint ri = 0u; resources->list && ri < resources->count; ri++) {
+        MGLShaderResource *res = &resources->list[ri];
+        const GLint elements = res->gl_array_size > 0 ? res->gl_array_size : 1;
+        const GLuint baseUnit =
+            mglTextureUnitForSampledResource(res, prog, res->binding, stage);
+        for (GLint el = 0; el < elements; el++) {
+            const GLuint slot = res->binding + (GLuint)el;
+            const GLuint unit = baseUnit + (GLuint)el;
+            if (slot >= MGL_SAMPLER_WRAP_SLOT_COUNT || unit >= TEXTURE_UNITS) {
+                break;
+            }
+            Sampler *smp = unit_samplers ? unit_samplers[unit] : NULL;
+            Texture *tex = unit_textures ? unit_textures[unit] : NULL;
+            TextureParameter *p = smp ? &smp->params : (tex ? &tex->params : NULL);
+            if (!p) {
+                continue;
+            }
+            slots[slot].wrap_s = (int32_t)p->wrap_s;
+            slots[slot].wrap_t = (int32_t)p->wrap_t;
+            slots[slot].wrap_r = (int32_t)p->wrap_r;
+            slots[slot].reduction_mode = p->reduction_mode == GL_MIN ? 1u
+                                         : p->reduction_mode == GL_MAX ? 2u : 0u;
+            slots[slot].filters = ((uint32_t)p->min_filter & 0xffffu) |
+                                  ((uint32_t)p->mag_filter << 16);
+            for (int c = 0; c < 4; c++) {
+                memcpy(&slots[slot].border_float[c], &p->border_color[c],
+                       sizeof(slots[slot].border_float[c]));
+            }
+            for (int c = 0; c < 4; c++) {
+                if (p->border_color_type == GL_INT)
+                    slots[slot].border[c] = p->border_color_i[c];
+                else if (p->border_color_type == GL_UNSIGNED_INT)
+                    slots[slot].border[c] = (int32_t)p->border_color_ui[c];
+                else
+                    slots[slot].border[c] = (int32_t)lrintf(p->border_color[c]);
+            }
+        }
+    }
 }
 
 void mglFillSamplerWrapTable(GLMContext ctx, Program *prog, int stage,

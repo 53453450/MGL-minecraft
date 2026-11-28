@@ -348,11 +348,11 @@ typedef struct {
     uint8_t         path_stencil_writemask;
     uint8_t         path_stencil_back_writemask;
     uint8_t         path_clip_origin_pad[3];
-    /* GL clip origin (GL_LOWER_LEFT / GL_UPPER_LEFT) feeding the
-     * raster-orientation plan the op consumer needs to transform
-     * recorded GL-space viewport/scissor rects into encoder space. */
+    /* GL clip origin (GL_LOWER_LEFT / GL_UPPER_LEFT) and point-sprite
+     * coord origin feeding the raster-orientation / fragCoord-slot
+     * calculations on the workspace-free path. */
     uint32_t        path_clip_origin;
-    uint8_t         _path_pad;
+    uint32_t        path_point_sprite_coord_origin;
     /* Raw draw-expansion inputs captured at the same point: enough to build
      * an MGLDrawEncodeState per draw op without a GLMState (polygon_mode +
      * the primitive-restart triple).  The path_* booleans above are the

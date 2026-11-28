@@ -13,6 +13,7 @@
 #define MGL_MS_SAMPLE_LOOP_H
 
 #include "glm_context.h"
+#include "mgl_render_api_lifecycle.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,6 +27,9 @@ int mglRendererRunEmulatedMSSampleDrawLoopIfNeeded(
 /* Binds the depth/stencil sample-plane copies and test state a
  * post_depth_coverage fragment program reads (1 also when the program needs
  * none); 0 when the active render encoder could not take them. */
+int mglRendererBindPostDepthCoverageInputsValues(
+    void *renderer, Program *fragment_program,
+    const MGLRenderDepthStencilValues *ds, int target_gl_order);
 int mglRendererBindPostDepthCoverageInputs(void *renderer, GLMContext ctx,
                                            Program *fragment_program);
 

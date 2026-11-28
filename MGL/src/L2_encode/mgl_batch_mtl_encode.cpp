@@ -830,7 +830,11 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
     const int has_dyn_binds =
         batch->has_dynamic_uniform_bindings ||
         batch->has_dynamic_vertex_bindings;
-    const int use_host_draw = is_expansion || has_dyn_binds;
+    const int can_native_dyn =
+        !is_expansion && ops->resolve_dyn_binds != NULL &&
+        (!batch->has_dynamic_vertex_bindings || ops->dyn_vertex_direct_ok);
+    const int use_host_draw =
+        is_expansion || (has_dyn_binds && !can_native_dyn);
     if (use_host_draw && !ops->issue_expansion_draw) {
         return 0;
     }
@@ -897,6 +901,41 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
                 return 0;
             }
             nres = 0u;
+        }
+        return 1;
+    };
+
+    /* Native per-command dynamic binding apply: returns 1 on success,
+     * 0 to skip this single draw (legacy `continue` semantics), or -1
+     * to abort the batch (caller falls back to legacy). */
+    const auto applyNativeDynBinds = [&]() -> int {
+        if (!has_dyn_binds) {
+            return 1;
+        }
+        MGLBatchOpBindResolution dynRs[MGL_BATCH_MTL_BUFFER_BIND_MAX];
+        void *dynGl[MGL_BATCH_MTL_BUFFER_BIND_MAX];
+        const int dn = ops->resolve_dyn_binds(
+            ops->ctx, pendingDynCmd, dynRs, dynGl,
+            (uint32_t)MGL_BATCH_MTL_BUFFER_BIND_MAX);
+        if (dn == -2) {
+            return 0;
+        }
+        if (dn < 0) {
+            return -1;
+        }
+        for (int k = 0; k < dn; k++) {
+            if (!dynRs[k].mtl_object) {
+                return -1;
+            }
+            if (nbuf >= MGL_BATCH_MTL_BUFFER_BIND_MAX && !flushBinds()) {
+                return -1;
+            }
+            bufReqs[nbuf].mtl_buffer = dynRs[k].mtl_object;
+            bufReqs[nbuf].gl_buffer = dynGl[k];
+            bufReqs[nbuf].offset = dynRs[k].offset;
+            bufReqs[nbuf].metal_slot = dynRs[k].metal_slot;
+            bufReqs[nbuf].is_vertex_stage = dynRs[k].is_vertex_stage;
+            nbuf++;
         }
         return 1;
     };
@@ -1070,7 +1109,7 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
             pendingBaseVertex = (int32_t)(int64_t)op->u.payload.payload;
             haveDrawIdPayload = 1;
             break;
-        case MGL_BATCH_OP_DRAW:
+        case MGL_BATCH_OP_DRAW: {
             if (use_host_draw) {
                 if (!flushBinds()) {
                     return 0;
@@ -1085,10 +1124,14 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
                 pendingDynCmd = -1;
                 break;
             }
-            /* PAYLOAD_DYN_BINDS is advisory for the native path: the
-             * element buffer already arrives via SET_INDEX_BUFFER and
-             * dyn batches never reach this branch (use_host_draw). */
+            const int dynRc = applyNativeDynBinds();
             pendingDynCmd = -1;
+            if (dynRc < 0) {
+                return 0;
+            }
+            if (dynRc == 0) {
+                break;
+            }
             if (!flushBinds() || !emitDrawParams() ||
                 !mglEncodeDrawArraysForRenderEncoderOwnerWithState(
                     enc, dst, ops->device, (GLenum)op->u.draw.primitive,
@@ -1099,7 +1142,8 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
                 return 0;
             }
             break;
-        case MGL_BATCH_OP_DRAW_INDEXED:
+        }
+        case MGL_BATCH_OP_DRAW_INDEXED: {
             if (use_host_draw) {
                 if (!flushBinds()) {
                     return 0;
@@ -1114,7 +1158,14 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
                 pendingDynCmd = -1;
                 break;
             }
+            const int dynRc = applyNativeDynBinds();
             pendingDynCmd = -1;
+            if (dynRc < 0) {
+                return 0;
+            }
+            if (dynRc == 0) {
+                break;
+            }
             if (!indexGL || !indexMTL || !flushBinds() ||
                 !emitDrawParams() ||
                 !mglEncodeDrawElementsForRenderEncoderOwnerWithState(
@@ -1130,6 +1181,7 @@ extern "C" int mgl_batch_mtl_replay_ops(const void *batch_void,
                 return 0;
             }
             break;
+        }
         default:
             /* PAYLOAD_* / DRAW_INDIRECT are not part of the simple op
              * contract; an unrecognized op fails closed. */

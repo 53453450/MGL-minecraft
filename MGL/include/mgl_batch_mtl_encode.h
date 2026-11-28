@@ -303,6 +303,18 @@ typedef struct MGLBatchOpReplayOps {
                                   int32_t draw_id, int32_t draw_base_vertex,
                                   int have_draw_params,
                                   int32_t cmd_index);
+    /* Native per-command dynamic binding resolver (non-expansion batches):
+     * emits dynamic UBO range / vertex buffer overrides for `cmd_index`
+     * (and restores any slot dirtied by an earlier command in this batch)
+     * directly into `out[0..max_out)` / `out_gl_bufs[0..max_out)`.
+     * Returns count >= 0 on success, -2 to skip this single draw (legacy
+     * `continue` semantics), or -1 to abort the batch (caller falls back). */
+    int (*resolve_dyn_binds)(void *ctx, int32_t cmd_index,
+                             MGLBatchOpBindResolution *out,
+                             void **out_gl_bufs, uint32_t max_out);
+    /* 1 when a batch with has_dynamic_vertex_bindings can safely rebind
+     * its vertex buffers directly on the native op-walker path. */
+    uint8_t dyn_vertex_direct_ok;
 } MGLBatchOpReplayOps;
 
 /* `batch` supplies the op stream (batch->ops) and is otherwise unused —
@@ -319,6 +331,10 @@ int mgl_batch_mtl_replay_ops(const void *batch,
 int mglBatchOpResolveBind(void *resolve_ctx, const MGLBatchOp *op,
                           MGLBatchOpBindResolution *out,
                           uint32_t max_out);
+
+int mglBatchOpResolveDynBinds(void *resolve_ctx, int32_t cmd_index,
+                              MGLBatchOpBindResolution *out,
+                              void **out_gl_bufs, uint32_t max_out);
 
 #ifdef __cplusplus
 }

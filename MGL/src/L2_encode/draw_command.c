@@ -1349,6 +1349,8 @@ static void mglBatchCapturePathInputs(GLMContext ctx, MGLDrawBatch *batch,
     batch->path_stencil_back_writemask =
         ctx->active_state->var.stencil_back_writemask ? 1u : 0u;
     batch->path_clip_origin = (uint32_t)ctx->active_state->var.clip_origin;
+    batch->path_point_sprite_coord_origin =
+        (uint32_t)ctx->active_state->var.point_sprite_coord_origin;
     /* Encoder depth-stencil descriptor inputs + blend color + stencil
      * refs for the workspace-free flush: these live on the encoder, not
      * in the PSO or the op stream, so each batch must carry its own
@@ -2204,7 +2206,13 @@ int mglBatchOpResolveBind(void *resolve_ctx_v,
             return -1;
         }
         out->mtl_object = mtl;
-        out->offset = (uint64_t)planOffset;
+        /* In absolute-offset mode (dynamic vertex bindings), the vertex
+         * descriptor holds relative attribute offsets only and Metal
+         * needs the recorded per-batch base binding offset (not the
+         * live VAO's mutated offset).  In normal mode planOffset is 0. */
+        out->offset = rc->batch->has_dynamic_vertex_bindings
+                          ? op->u.bind.offset
+                          : (uint64_t)planOffset;
         out->metal_slot = slot;
         out->is_vertex_stage = 1;
         return 1;
@@ -2230,7 +2238,13 @@ int mglBatchOpResolveBind(void *resolve_ctx_v,
             return -1;
         }
         out->mtl_object = mtl;
-        out->offset = (uint64_t)planOffset;
+        /* In absolute-offset mode (dynamic vertex bindings), the vertex
+         * descriptor holds relative attribute offsets only and Metal
+         * needs the recorded per-batch base binding offset (not the
+         * live VAO's mutated offset).  In normal mode planOffset is 0. */
+        out->offset = rc->batch->has_dynamic_vertex_bindings
+                          ? op->u.bind.offset
+                          : (uint64_t)planOffset;
         out->metal_slot = slot;
         out->is_vertex_stage = 1;
         return 1;
@@ -2251,4 +2265,188 @@ int mglBatchOpResolveBind(void *resolve_ctx_v,
     default:
         return -1;
     }
+}
+
+int mglBatchOpResolveDynBinds(void *resolve_ctx_v, int32_t cmd_index,
+                              MGLBatchOpBindResolution *out,
+                              void **out_gl_bufs, uint32_t max_out)
+{
+    MGLBatchBindResolveCtx *rc = (MGLBatchBindResolveCtx *)resolve_ctx_v;
+    if (!rc || !rc->ctx || !rc->batch || !out || !out_gl_bufs ||
+        max_out == 0u || rc->vplan.state != 1) {
+        return -1;
+    }
+    const MGLDrawBatch *batch = rc->batch;
+    const MGLDrawCommand *cmd = NULL;
+    if (cmd_index >= 0) {
+        if ((uint32_t)cmd_index >= batch->command_count) {
+            return -1;
+        }
+        cmd = &batch->commands[cmd_index];
+    }
+
+    int n = 0;
+
+    /* 1. Restore any UBO slot dirtied by an earlier command in this batch
+     *    that the current command does not override. */
+    for (uint8_t di = 0; di < rc->dyn_ubo_dirty_count; di++) {
+        const uint8_t bi = rc->dyn_ubo_dirty_slots[di];
+        int still_overridden = 0;
+        if (cmd) {
+            for (uint8_t j = 0; j < cmd->dynamic_uniform_binding_count; j++) {
+                if (cmd->dynamic_uniform_bindings[j].binding_index == bi) {
+                    still_overridden = 1;
+                    break;
+                }
+            }
+        }
+        if (still_overridden || bi >= MAX_BINDABLE_BUFFERS ||
+            !rc->base_ubo_buf[bi]) {
+            continue;
+        }
+        MGLBatchOp syn;
+        memset(&syn, 0, sizeof(syn));
+        syn.kind = MGL_BATCH_OP_SET_UNIFORM_BUFFER;
+        syn.slot = bi;
+        syn.u.bind.object = rc->base_ubo_buf[bi];
+        syn.u.bind.offset = rc->base_ubo_off[bi];
+        const int k = mglBatchResolveStageBufferBinds(
+            rc, &syn, 0, &out[n], max_out - (uint32_t)n);
+        if (k < 0) {
+            return -1;
+        }
+        for (int m = 0; m < k; m++) {
+            out_gl_bufs[n + m] = rc->base_ubo_buf[bi];
+        }
+        n += k;
+    }
+
+    /* 2. Restore any vertex binding slot dirtied by an earlier command
+     *    that the current command does not override. */
+    for (uint8_t di = 0; di < rc->dyn_vb_dirty_count; di++) {
+        const uint8_t bi = rc->dyn_vb_dirty_slots[di];
+        int still_overridden = 0;
+        if (cmd) {
+            for (uint8_t j = 0; j < cmd->dynamic_vertex_binding_count; j++) {
+                if (cmd->dynamic_vertex_bindings[j].binding_index == bi) {
+                    still_overridden = 1;
+                    break;
+                }
+            }
+        }
+        if (still_overridden || bi >= MGL_MAX_VERTEX_ATTRIB_BINDINGS ||
+            !rc->base_vb_buf[bi]) {
+            continue;
+        }
+        uint32_t slot = 0;
+        int64_t planOffset = 0;
+        if (!mglBatchVertexPlanLookup(&rc->vplan, bi, &slot, &planOffset)) {
+            continue;
+        }
+        void *mtl = mglBatchResolveBufferMtl(rc, rc->base_vb_buf[bi]);
+        if (!mtl || (uint32_t)n >= max_out) {
+            return -1;
+        }
+        memset(&out[n], 0, sizeof(out[n]));
+        out[n].mtl_object = mtl;
+        out[n].offset = rc->base_vb_off[bi];
+        out[n].metal_slot = slot;
+        out[n].is_vertex_stage = 1;
+        out_gl_bufs[n] = rc->base_vb_buf[bi];
+        n++;
+    }
+
+    uint8_t next_ubo_dirty[MGL_MAX_DYNAMIC_UNIFORM_BINDINGS];
+    uint8_t next_ubo_count = 0;
+    uint8_t next_vb_dirty[MGL_MAX_DYNAMIC_VERTEX_BINDINGS];
+    uint8_t next_vb_count = 0;
+
+    if (cmd) {
+        /* 3. Dynamic uniform range overrides (same GL Buffer*, new offset). */
+        for (uint8_t i = 0; i < cmd->dynamic_uniform_binding_count; i++) {
+            const MGLDynamicUniformBinding *ov =
+                &cmd->dynamic_uniform_bindings[i];
+            if (ov->binding_index >= MAX_BINDABLE_BUFFERS ||
+                ov->offset < 0 || ov->size <= 0) {
+                return -2;
+            }
+            Buffer *glBuf = rc->base_ubo_buf[ov->binding_index];
+            if (!glBuf) {
+                return -2;
+            }
+            void *mtl = mglBatchResolveBufferMtl(rc, glBuf);
+            MGLRenderBufferInfo info;
+            memset(&info, 0, sizeof(info));
+            if (!mtl || mglRenderGetBufferInfo(mtl, &info) != 0 ||
+                (uint64_t)ov->offset > info.length ||
+                (uint64_t)ov->size > info.length - (uint64_t)ov->offset) {
+                return -2;
+            }
+            MGLBatchOp syn;
+            memset(&syn, 0, sizeof(syn));
+            syn.kind = MGL_BATCH_OP_SET_UNIFORM_BUFFER;
+            syn.slot = ov->binding_index;
+            syn.u.bind.object = glBuf;
+            syn.u.bind.offset = (uint64_t)ov->offset;
+            const int k = mglBatchResolveStageBufferBinds(
+                rc, &syn, 0, &out[n], max_out - (uint32_t)n);
+            if (k < 0) {
+                return -1;
+            }
+            for (int m = 0; m < k; m++) {
+                out_gl_bufs[n + m] = glBuf;
+            }
+            n += k;
+            if (next_ubo_count < MGL_MAX_DYNAMIC_UNIFORM_BINDINGS) {
+                next_ubo_dirty[next_ubo_count++] = (uint8_t)ov->binding_index;
+            }
+        }
+
+        /* 4. Dynamic vertex buffer overrides (direct binding-table slots). */
+        for (uint8_t i = 0; i < cmd->dynamic_vertex_binding_count; i++) {
+            const MGLDynamicVertexBinding *ov =
+                &cmd->dynamic_vertex_bindings[i];
+            if (!ov->buffer_name ||
+                ov->binding_index >= MGL_MAX_VERTEX_ATTRIB_BINDINGS) {
+                return -2;
+            }
+            Buffer *vb = mglNamedBuffer(rc->ctx, ov->buffer_name);
+            if (!vb) {
+                return -2;
+            }
+            uint32_t slot = 0;
+            int64_t planOffset = 0;
+            if (!mglBatchVertexPlanLookup(&rc->vplan, ov->binding_index, &slot,
+                                          &planOffset)) {
+                /* Unused binding index on this program; nothing to rebind. */
+                continue;
+            }
+            void *mtl = mglBatchResolveBufferMtl(rc, vb);
+            MGLRenderBufferInfo info;
+            memset(&info, 0, sizeof(info));
+            if (!mtl || mglRenderGetBufferInfo(mtl, &info) != 0 ||
+                (uint64_t)ov->offset > info.length) {
+                return -2;
+            }
+            if ((uint32_t)n >= max_out) {
+                return -1;
+            }
+            memset(&out[n], 0, sizeof(out[n]));
+            out[n].mtl_object = mtl;
+            out[n].offset = (uint64_t)ov->offset;
+            out[n].metal_slot = slot;
+            out[n].is_vertex_stage = 1;
+            out_gl_bufs[n] = vb;
+            n++;
+            if (next_vb_count < MGL_MAX_DYNAMIC_VERTEX_BINDINGS) {
+                next_vb_dirty[next_vb_count++] = ov->binding_index;
+            }
+        }
+    }
+
+    memcpy(rc->dyn_ubo_dirty_slots, next_ubo_dirty, next_ubo_count);
+    rc->dyn_ubo_dirty_count = next_ubo_count;
+    memcpy(rc->dyn_vb_dirty_slots, next_vb_dirty, next_vb_count);
+    rc->dyn_vb_dirty_count = next_vb_count;
+    return n;
 }

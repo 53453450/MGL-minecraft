@@ -179,8 +179,9 @@ static int cProc(void *v)
           MGLBatchPsoActivation activation;
           const int have_act =
               mglBatchPsoCaptureActivation(c->r, &activation);
-          mglBatchPsoKeyCacheStore(&c->batch->key, words,
-                                   have_act ? &activation : NULL);
+          mglBatchPsoKeyCacheStore(&c->batch->key,
+                                   c->batch->has_dynamic_vertex_bindings ? 1 : 0,
+                                   words, have_act ? &activation : NULL);
       }
   }
   return rc; }
@@ -445,7 +446,9 @@ static int mglBatchFlushWsFreeBuildPso(void *renderer, GLMContext glm_ctx,
         return 0;
     }
     if (have_words) {
-        mglBatchPsoKeyCacheStore(&batch->key, words,
+        mglBatchPsoKeyCacheStore(&batch->key,
+                                 batch->has_dynamic_vertex_bindings ? 1 : 0,
+                                 words,
                                  have_activation ? &activation : NULL);
     }
     if (pipeline_out) {
@@ -515,6 +518,14 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
             return 0;
         }
     }
+    /* Match legacy fSetAbs: dynamic-vertex-binding batches require a
+     * pipeline whose vertex descriptor carries relative attribute
+     * offsets only, so per-draw setVertexBuffer offsets do not double-
+     * count the base binding offset. */
+    if (bareas.batching) {
+        ((MGLBatchingState *)bareas.batching)->absoluteVertexBindingOffsets =
+            batch->has_dynamic_vertex_bindings ? 1u : 0u;
+    }
     void *pipeline = NULL;
     if (!mglBatchPsoActivateForBatch(renderer, batch, &pipeline) ||
         !pipeline) {
@@ -552,27 +563,61 @@ static int mglBatchFlushWsFreeIssueBatch(void *renderer, GLMContext glm_ctx,
     }
     /* Built-in shader slots (fragCoord params, LOD-bias packs,
      * sampler-wrap table, sparse residency, post-depth coverage) are
-     * encoder bytes — not PSO state and not op-stream payload.  A batch
-     * whose program differs from whatever last ran processGLState would
-     * otherwise draw with stale slot bytes, so rebind them from the
-     * batch snapshot: temporarily point active_state at it, which makes
-     * the shared helper compute exactly the values legacy would emit. */
+     * encoder bytes — not PSO state and not op-stream payload.  Build
+     * the explicit MGLDrawBuiltinSlotsView directly from recorded batch
+     * fields and the op stream's prefix SET_TEXTURE/SET_SAMPLER ops so
+     * steady-state ws-free batches avoid copying GLMState entirely. */
     static int s_wsSlots = -1;
     if (s_wsSlots < 0) {
         s_wsSlots =
             mglEnvFlagIsEnabled(MGL_ENV_DISABLE_WS_SLOTS) ? 0 : 1;
     }
     if (s_wsSlots) {
-        GLMState tmp;
-        GLMState *saved_state =
-            mglBatchFlushWsFreeStateView(glm_ctx, batch, &tmp);
-        if (saved_state) {
-            Program *frag_prog =
-                mglResolveProgramForStageFromState(glm_ctx, _FRAGMENT_SHADER);
-            (void)mglRenderPassBindDrawBuiltinSlots(renderer, glm_ctx,
-                                                    frag_prog, 1);
-            glm_ctx->active_state = saved_state;
+        Program *vs_prog = mglBatchKeyProgramForStage(
+            glm_ctx, &batch->key, _VERTEX_SHADER);
+        Program *fs_prog = mglBatchKeyProgramForStage(
+            glm_ctx, &batch->key, _FRAGMENT_SHADER);
+        Texture *unit_textures[TEXTURE_UNITS];
+        Sampler *unit_samplers[TEXTURE_UNITS];
+        const int need_units =
+            (vs_prog && mglProgramStageHasSamplers(vs_prog, _VERTEX_SHADER)) ||
+            (fs_prog && mglProgramStageHasSamplers(fs_prog, _FRAGMENT_SHADER));
+        if (need_units) {
+            memset(unit_textures, 0, sizeof(unit_textures));
+            memset(unit_samplers, 0, sizeof(unit_samplers));
+            for (uint32_t oi = 0; oi < batch->ops.count; oi++) {
+                const MGLBatchOp *op = &batch->ops.ops[oi];
+                if (op->kind == MGL_BATCH_OP_DRAW ||
+                    op->kind == MGL_BATCH_OP_DRAW_INDEXED ||
+                    op->kind == MGL_BATCH_OP_DRAW_INDIRECT) {
+                    break;
+                }
+                if (op->kind == MGL_BATCH_OP_SET_TEXTURE &&
+                    op->slot < TEXTURE_UNITS) {
+                    unit_textures[op->slot] = (Texture *)op->u.bind.object;
+                } else if (op->kind == MGL_BATCH_OP_SET_SAMPLER &&
+                           op->slot < TEXTURE_UNITS) {
+                    unit_samplers[op->slot] = (Sampler *)op->u.bind.object;
+                }
+            }
         }
+        Framebuffer *slotFbo = mglBatchKeyFramebuffer(glm_ctx, &batch->key);
+        MGLDrawBuiltinSlotsView sview;
+        memset(&sview, 0, sizeof(sview));
+        sview.vertex_program = vs_prog;
+        sview.fragment_program = fs_prog;
+        sview.framebuffer = slotFbo;
+        sview.ds_values = &batch->ds_values;
+        sview.viewport = batch->key.viewport;
+        sview.max_texture_lod_bias = glm_ctx->state.var.max_texture_lod_bias;
+        sview.clip_origin = batch->path_clip_origin;
+        sview.point_sprite_coord_origin = batch->path_point_sprite_coord_origin;
+        sview.target_gl_order = slotFbo ? 1 : 0;
+        sview.use_unit_tables = 1;
+        sview.unit_textures = need_units ? unit_textures : NULL;
+        sview.unit_samplers = need_units ? unit_samplers : NULL;
+        (void)mglRenderPassBindDrawBuiltinSlotsWithView(renderer, glm_ctx,
+                                                        &sview, 1);
     }
     mglRendererSetTraceReplayIdentity(renderer, hit, batch_index);
     mglBatchTraceReplayBatch(renderer, batch, glm_ctx, hit, batch_index,

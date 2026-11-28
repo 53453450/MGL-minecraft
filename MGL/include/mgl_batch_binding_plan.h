@@ -68,6 +68,11 @@ typedef struct MGLBatchVertexBindingPlan {
         Buffer  *buffer;
         uint8_t  valid;
     } attrib_bind[MAX_ATTRIBS];
+    /* 1 when every enabled/consumed vertex attribute on the batch VAO
+     * uses a dedicated binding-table Metal slot and can bind directly
+     * without CPU format conversion — allowing PAYLOAD_DYN_BINDS to
+     * rebind dynamic vertex buffers natively in the op walker. */
+    uint8_t dyn_vertex_direct_ok;
 } MGLBatchVertexBindingPlan;
 
 /* Resolve context handed to mglBatchOpResolveBind through the replay
@@ -89,7 +94,23 @@ typedef struct MGLBatchBindResolveCtx {
      * resolve can compute the effective min/mag filter for the
      * completeness check without reading live sampler state. */
     Sampler *unit_samplers[TEXTURE_UNITS];
+    /* Prefix UBO / vertex buffer bindings captured from the op stream so
+     * native PAYLOAD_DYN_BINDS can rebind overridden offsets and restore
+     * slots when a later command reverts to the batch base. */
+    Buffer  *base_ubo_buf[MAX_BINDABLE_BUFFERS];
+    uint64_t base_ubo_off[MAX_BINDABLE_BUFFERS];
+    uint8_t  dyn_ubo_dirty_slots[MGL_MAX_DYNAMIC_UNIFORM_BINDINGS];
+    uint8_t  dyn_ubo_dirty_count;
+    Buffer  *base_vb_buf[MGL_MAX_VERTEX_ATTRIB_BINDINGS];
+    uint64_t base_vb_off[MGL_MAX_VERTEX_ATTRIB_BINDINGS];
+    uint8_t  dyn_vb_dirty_slots[MGL_MAX_DYNAMIC_VERTEX_BINDINGS];
+    uint8_t  dyn_vb_dirty_count;
 } MGLBatchBindResolveCtx;
+
+/* Resolve the program bound to `stage` from the batch key via the
+ * shared live object tables (no replay workspace needed). */
+Program *mglBatchKeyProgramForStage(GLMContext ctx,
+                                    const MGLStateKey *key, int stage);
 
 /* Resolve the batch key's FBO name to the shared Framebuffer object
  * (object tables are shared between live and replay state).  Returns
@@ -150,9 +171,11 @@ typedef struct MGLBatchPsoActivation_t {
  * workspace-free consume path.  Lookup misses and collisions only mean
  * "not eligible", never wrong. */
 void mglBatchPsoKeyCacheStore(const MGLStateKey *key,
+                              int absolute_offsets,
                               const uint64_t *words,
                               const MGLBatchPsoActivation *activation);
 int mglBatchPsoKeyCacheLookup(const MGLStateKey *key,
+                              int absolute_offsets,
                               uint64_t *words_out);
 
 /* Capture the current MGLPipelineCacheState activation fields (the

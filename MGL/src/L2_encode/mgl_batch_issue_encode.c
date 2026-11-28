@@ -356,15 +356,29 @@ int mglBatchOpsPreflightBinds(void *renderer, GLMContext glm_ctx,
         rc.vplan.state != 1) {
         return 0;
     }
-    /* First pass: collect the per-unit sampler objects so the texture
-     * resolve's completeness check sees the same effective filters the
-     * legacy path reads (record order puts SET_TEXTURE before its
-     * paired SET_SAMPLER, so a single pass would resolve too early). */
+    /* First pass (prefix only — stops at the first draw op): collect
+     * per-unit sampler objects so texture completeness checks see the
+     * effective filters, plus prefix UBO and vertex-buffer bindings for
+     * native per-command PAYLOAD_DYN_BINDS resolution and restoration. */
     for (uint32_t i = 0; i < batch->ops.count; i++) {
         const MGLBatchOp *op = &batch->ops.ops[i];
+        if (op->kind == MGL_BATCH_OP_DRAW ||
+            op->kind == MGL_BATCH_OP_DRAW_INDEXED ||
+            op->kind == MGL_BATCH_OP_DRAW_INDIRECT) {
+            break;
+        }
         if (op->kind == MGL_BATCH_OP_SET_SAMPLER &&
             op->slot < TEXTURE_UNITS) {
             rc.unit_samplers[op->slot] = (Sampler *)op->u.bind.object;
+        } else if (op->kind == MGL_BATCH_OP_SET_UNIFORM_BUFFER &&
+                   (op->flags & MGL_BATCH_OP_BIND_PLAIN_UNIFORM) == 0u &&
+                   op->slot < MAX_BINDABLE_BUFFERS) {
+            rc.base_ubo_buf[op->slot] = (Buffer *)op->u.bind.object;
+            rc.base_ubo_off[op->slot] = op->u.bind.offset;
+        } else if (op->kind == MGL_BATCH_OP_SET_VERTEX_BUFFER &&
+                   op->slot < MGL_MAX_VERTEX_ATTRIB_BINDINGS) {
+            rc.base_vb_buf[op->slot] = (Buffer *)op->u.bind.object;
+            rc.base_vb_off[op->slot] = op->u.bind.offset;
         }
     }
     for (uint32_t i = 0; i < batch->ops.count; i++) {
@@ -635,6 +649,8 @@ int mglBatchIssueDirectBatchOps(void *renderer, MGLDrawBatch *batch,
                          ? NULL
                          : mglBatchOpsXformRect;
     ops.issue_expansion_draw = mglOpsIssueExpansionDraw;
+    ops.resolve_dyn_binds = mglBatchOpResolveDynBinds;
+    ops.dyn_vertex_direct_ok = rc.vplan.dyn_vertex_direct_ok;
     if (mgl_batch_mtl_replay_ops(batch, &ops)) {
         MGL_PERF_INC(g_mglBatchOpsReplaySinceSwap);
         return 1;
