@@ -699,14 +699,15 @@ void mglRegisterPendingClearFBO(GLMContext ctx, Framebuffer *fbo)
     if (!ctx || !fbo) {
         return;
     }
+    /* Always close any currently open render encoder (no CB split) so the next
+     * draw on this FBO opens a fresh render pass that executes MTLLoadActionClear,
+     * even if this FBO was already registered in pending_clear_fbos. */
+    mglRendererInvalidateRenderPass(ctx);
     for (uint32_t i = 0u; i < ctx->pending_clear_fbo_count; ++i) {
         if (ctx->pending_clear_fbos[i] == fbo) {
             return;
         }
     }
-    /* Close any currently open render encoder (no CB split) so the next draw
-     * on this FBO opens a fresh render pass that executes MTLLoadActionClear. */
-    mglRendererInvalidateRenderPass(ctx);
     if (ctx->pending_clear_fbo_count >= 8u) {
         mglFlushPendingFBOClears(ctx, fbo);
     }
@@ -857,6 +858,13 @@ void mglClear(GLMContext ctx, GLbitfield mask)
     }
 
     Framebuffer *fbo = STATE(framebuffer);
+    /* Preserve GL clear ordering across distinct FBOs (e.g. Minecraft's mainFbo
+     * and GlCommandEncoder scratch drawFbo sharing the same color texture) and
+     * any pending glClearTexSubImage slice clears.  Clearing multiple buffers on
+     * the same FBO passes except_fbo == fbo and remains coalesced. */
+    if (ctx->pending_clear_fbo_count > 0u || ctx->pending_tex_clear.active) {
+        mglFlushPendingFBOClears(ctx, fbo);
+    }
     GLbitfield previousMask = STATE(clear_bitmask);
     STATE(clear_bitmask) = mask;
 
@@ -931,8 +939,10 @@ void mglClear(GLMContext ctx, GLbitfield mask)
 
         if (fbo)
         {
-            fbo->depth.clear_bitmask |= GL_DEPTH_BUFFER_BIT;
-            fbo->depth.clear_color[0] = (GLfloat)STATE(var).depth_clear_value;
+            if (fbo->depth.texture) {
+                fbo->depth.clear_bitmask |= GL_DEPTH_BUFFER_BIT;
+                fbo->depth.clear_color[0] = (GLfloat)STATE(var).depth_clear_value;
+            }
         }
         else
         {
@@ -948,8 +958,10 @@ clear_stencil:
 
         if (fbo)
         {
-            fbo->stencil.clear_bitmask |= GL_STENCIL_BUFFER_BIT;
-            fbo->stencil.clear_color[0] = (GLfloat)STATE(var).stencil_clear_value;
+            if (fbo->stencil.texture) {
+                fbo->stencil.clear_bitmask |= GL_STENCIL_BUFFER_BIT;
+                fbo->stencil.clear_color[0] = (GLfloat)STATE(var).stencil_clear_value;
+            }
         }
         else
         {
@@ -1042,6 +1054,9 @@ void mglClearBufferColor(GLMContext ctx, const MGLRendererClearValues *values)
     }
 
     Framebuffer *fbo = STATE(framebuffer);
+    if (ctx->pending_clear_fbo_count > 0u || ctx->pending_tex_clear.active) {
+        mglFlushPendingFBOClears(ctx, fbo);
+    }
     if (fbo) {
         GLuint attachmentIndex = 0u;
         if (!mglResolveDrawBufferSlotToColorAttachment(ctx, slot, &attachmentIndex) ||
@@ -1344,11 +1359,13 @@ void mglDrawBuffer(GLMContext ctx, GLenum buf)
                 changed = GL_TRUE;
         }
 
-        if (changed)
+        if (changed) {
             mglFlushPendingDraws(ctx);
-
-        if (changed)
+            if (ctx->pending_clear_fbo_count > 0u) {
+                mglFlushPendingFBOClears(ctx, NULL);
+            }
             mglRendererInvalidateRenderPass(ctx);
+        }
 
         STATE(draw_buffer) = GL_NONE;
         STATE(draw_buffer_count) = 1;
@@ -1409,11 +1426,13 @@ void mglDrawBuffer(GLMContext ctx, GLenum buf)
             changed = GL_TRUE;
     }
 
-    if (changed)
+    if (changed) {
         mglFlushPendingDraws(ctx);
-
-    if (changed)
+        if (ctx->pending_clear_fbo_count > 0u) {
+            mglFlushPendingFBOClears(ctx, NULL);
+        }
         mglRendererInvalidateRenderPass(ctx);
+    }
 
     if ((buf >= GL_COLOR_ATTACHMENT0) &&
         (buf < (GL_COLOR_ATTACHMENT0 + STATE(max_color_attachments))))

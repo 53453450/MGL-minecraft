@@ -64,7 +64,7 @@ GLAPI void APIENTRY glGetClipPlane(GLenum plane, GLdouble *equation);
 
 #define REG_W 128
 #define REG_H 128
-#define MAX_TESTS 246
+#define MAX_TESTS 247
 #define SOAK_ITERATIONS 100000u
 #define SOAK_SAMPLE_INTERVAL 4096u
 #define SOAK_DEFAULT_GROWTH_LIMIT_MB 64u
@@ -31702,6 +31702,181 @@ cleanup:
     return result;
 }
 
+/* Regression test for Wave 3A deferred user-FBO clear ordering across distinct
+ * FBOs sharing a backing texture (Minecraft 1.21.11 Mojang loading splash):
+ * 1) mainFbo (color + depth) is cleared to black (deferred).
+ * 2) scratch drawFbo attaches the same depth texture, clears depth, detaches.
+ * 3) scratch drawFbo attaches the same color texture, clears to Mojang Red,
+ *    and detaches it.
+ * 4) mainFbo draws a white center quad without clearing color.
+ * The earlier deferred black clear on mainFbo must have flushed BEFORE drawFbo's
+ * Mojang Red clear — never after — so the background stays Mojang Red while the
+ * center quad is white.  Also verifies repeated color+depth clears on a
+ * color-only FBO with an open encoder never drop the second clear. */
+static int test_cross_fbo_shared_texture_clear_order(unsigned char *pixels,
+                                                     const char *out_path)
+{
+    (void)pixels;
+    (void)out_path;
+    static const char *vs_src =
+        "#version 410 core\n"
+        "layout(location=0) in vec2 pos;\n"
+        "void main() { gl_Position = vec4(pos, 0.0, 1.0); }\n";
+    static const char *fs_src =
+        "#version 410 core\n"
+        "out vec4 fragColor;\n"
+        "void main() { fragColor = vec4(1.0, 1.0, 1.0, 1.0); }\n";
+    static const float quad[12] = {
+        -0.25f, -0.25f,  0.25f, -0.25f,  0.25f,  0.25f,
+        -0.25f, -0.25f,  0.25f,  0.25f, -0.25f,  0.25f,
+    };
+
+    GLuint prog = 0, vao = 0, vbo = 0;
+    GLuint colorTex = 0, depthTex = 0, colorOnlyTex = 0;
+    GLuint drawFbo = 0, mainFbo = 0, colorOnlyFbo = 0;
+    int result = -1;
+
+    prog = link_program(vs_src, fs_src);
+    if (!prog) goto cleanup;
+
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
+
+    glGenTextures(1, &colorTex);
+    glBindTexture(GL_TEXTURE_2D, colorTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, NULL);
+
+    glGenTextures(1, &depthTex);
+    glBindTexture(GL_TEXTURE_2D, depthTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, 64, 64, 0,
+                 GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+
+    glGenTextures(1, &colorOnlyTex);
+    glBindTexture(GL_TEXTURE_2D, colorOnlyTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, NULL);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    glCreateFramebuffers(1, &drawFbo);
+    glCreateFramebuffers(1, &mainFbo);
+    glCreateFramebuffers(1, &colorOnlyFbo);
+    glNamedFramebufferTexture(mainFbo, GL_COLOR_ATTACHMENT0, colorTex, 0);
+    glNamedFramebufferTexture(mainFbo, GL_DEPTH_ATTACHMENT, depthTex, 0);
+    glNamedFramebufferTexture(colorOnlyFbo, GL_COLOR_ATTACHMENT0, colorOnlyTex, 0);
+
+    for (int frame = 0; frame < 2; frame++) {
+        /* Step 1: Minecraft.render -> clear mainFbo to black + depth 1.0 */
+        glBindFramebuffer(GL_FRAMEBUFFER, mainFbo);
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearDepth(1.0);
+        glDepthMask(GL_TRUE);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+        /* Step 2: GameRenderer -> clearDepthTexture on scratch drawFbo */
+        glNamedFramebufferTexture(drawFbo, GL_COLOR_ATTACHMENT0, 0, 0);
+        glNamedFramebufferTexture(drawFbo, GL_DEPTH_ATTACHMENT, depthTex, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, drawFbo);
+        glDrawBuffer(GL_NONE);
+        glClearDepth(1.0);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_SCISSOR_TEST);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glDrawBuffer(GL_COLOR_ATTACHMENT0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                               GL_TEXTURE_2D, 0, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+        /* Step 3: LoadingOverlay -> clearColorTexture(Mojang Red) on drawFbo */
+        glNamedFramebufferTexture(drawFbo, GL_COLOR_ATTACHMENT0, colorTex, 0);
+        glNamedFramebufferTexture(drawFbo, GL_DEPTH_ATTACHMENT, 0, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, drawFbo);
+        glClearColor(239.0f / 255.0f, 50.0f / 255.0f, 61.0f / 255.0f, 1.0f);
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D, 0, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+        /* Step 4: GuiRenderer -> draw white quad onto mainFbo (no color clear) */
+        glBindFramebuffer(GL_FRAMEBUFFER, mainFbo);
+        glViewport(0, 0, 64, 64);
+        glUseProgram(prog);
+        glBindVertexArray(vao);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+
+        unsigned char bg[4] = {0}, fg[4] = {0};
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, mainFbo);
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, bg);
+        glReadPixels(32, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, fg);
+        if (bg[0] < 230 || bg[1] < 40 || bg[1] > 60 ||
+            bg[2] < 50 || bg[2] > 72 || bg[3] < 250) {
+            fprintf(stderr,
+                    "cross_fbo_shared_texture_clear_order frame %d: "
+                    "expected Mojang Red bg (239,50,61,255), got (%u,%u,%u,%u)\n",
+                    frame, bg[0], bg[1], bg[2], bg[3]);
+            goto cleanup;
+        }
+        if (fg[0] < 250 || fg[1] < 250 || fg[2] < 250 || fg[3] < 250) {
+            fprintf(stderr,
+                    "cross_fbo_shared_texture_clear_order frame %d: "
+                    "expected white center quad, got (%u,%u,%u,%u)\n",
+                    frame, fg[0], fg[1], fg[2], fg[3]);
+            goto cleanup;
+        }
+    }
+
+    /* Part 2: color-only FBO cleared with COLOR|DEPTH, drawn (leaves encoder
+     * open), then cleared to green and drawn again. */
+    glBindFramebuffer(GL_FRAMEBUFFER, colorOnlyFbo);
+    glViewport(0, 0, 64, 64);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glUseProgram(prog);
+    glBindVertexArray(vao);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    {
+        unsigned char bg[4] = {0};
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, bg);
+        if (bg[0] > 10 || bg[1] < 245 || bg[2] > 10) {
+            fprintf(stderr,
+                    "cross_fbo_shared_texture_clear_order color-only FBO: "
+                    "expected green bg after second clear, got (%u,%u,%u,%u)\n",
+                    bg[0], bg[1], bg[2], bg[3]);
+            goto cleanup;
+        }
+    }
+
+    result = 0;
+
+cleanup:
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (prog) glDeleteProgram(prog);
+    if (vao) glDeleteVertexArrays(1, &vao);
+    if (vbo) glDeleteBuffers(1, &vbo);
+    if (drawFbo) glDeleteFramebuffers(1, &drawFbo);
+    if (mainFbo) glDeleteFramebuffers(1, &mainFbo);
+    if (colorOnlyFbo) glDeleteFramebuffers(1, &colorOnlyFbo);
+    if (colorTex) glDeleteTextures(1, &colorTex);
+    if (depthTex) glDeleteTextures(1, &depthTex);
+    if (colorOnlyTex) glDeleteTextures(1, &colorOnlyTex);
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    return result;
+}
+
 /* ------------------------------------------------------------------ */
 /* Test registry                                                      */
 /* ------------------------------------------------------------------ */
@@ -33506,6 +33681,8 @@ static const TestCase TESTS[] = {
     SELF_CHECK_TEST("imgui_backend_draw", test_imgui_backend_draw),
     SELF_CHECK_TEST("blit_offscreen_to_default_orientation",
                     test_blit_offscreen_to_default_orientation),
+    SELF_CHECK_TEST("cross_fbo_shared_texture_clear_order",
+                    test_cross_fbo_shared_texture_clear_order),
     /* depth_test/stencil use probe-style fns (test_depth_probe /
      * test_stencil_probe): hardcoded per-program values.
      * uniform_alias gates the cross-stage uniform-location fix (program.c

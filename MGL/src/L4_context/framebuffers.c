@@ -2409,6 +2409,18 @@ void framebufferTexture(GLMContext ctx, GLenum target, GLenum attachment_type, G
     mglFlushPendingDrawsForAttachmentTextures(
         ctx, mglAttachmentBackingTexture(fbo_attachment_ptr), tex);
 
+    /* Flush any deferred clears (on this FBO or another FBO sharing old/new
+     * backing textures) before detaching or replacing the attachment. */
+    if ((ctx->pending_clear_fbo_count > 0u || ctx->pending_tex_clear.active) &&
+        (fbo_attachment_ptr->texture != texture ||
+         fbo_attachment_ptr->textarget != effective_textarget ||
+         fbo_attachment_ptr->level != (GLuint)level ||
+         fbo_attachment_ptr->layer != (GLuint)layer ||
+         fbo_attachment_ptr->layered != new_layered ||
+         fbo_attachment_ptr->clear_bitmask != 0u)) {
+        mglFlushPendingFBOClears(ctx, NULL);
+    }
+
     if (mglAttachmentChangeNeedsPendingClearFlush(fbo_attachment_ptr,
                                                   texture,
                                                   effective_textarget,
@@ -2637,11 +2649,20 @@ void mglFramebufferRenderbuffer(GLMContext ctx, GLenum target, GLenum attachment
         }
     }
 
+    if (ctx->pending_clear_fbo_count > 0u || ctx->pending_tex_clear.active) {
+        mglFlushPendingFBOClears(ctx, NULL);
+    }
+
     fbo_attachment_ptr->textarget = GL_RENDERBUFFER;
     fbo_attachment_ptr->texture = renderbuffer;
     fbo_attachment_ptr->level = 0;
     fbo_attachment_ptr->layer = 0;
     fbo_attachment_ptr->layered = GL_FALSE;
+    fbo_attachment_ptr->clear_bitmask = 0;
+    fbo_attachment_ptr->clear_color[0] = 0.f;
+    fbo_attachment_ptr->clear_color[1] = 0.f;
+    fbo_attachment_ptr->clear_color[2] = 0.f;
+    fbo_attachment_ptr->clear_color[3] = 0.f;
     fbo_attachment_ptr->buf.rbo = rbo;
     if (fbo_attachment_ptr->buf.rbo)
     {
@@ -2661,6 +2682,11 @@ void mglFramebufferRenderbuffer(GLMContext ctx, GLenum target, GLenum attachment
         stencil_att->level = 0;
         stencil_att->layer = 0;
         stencil_att->layered = GL_FALSE;
+        stencil_att->clear_bitmask = 0;
+        stencil_att->clear_color[0] = 0.f;
+        stencil_att->clear_color[1] = 0.f;
+        stencil_att->clear_color[2] = 0.f;
+        stencil_att->clear_color[3] = 0.f;
         stencil_att->buf.rbo = rbo;
         if (stencil_att->buf.rbo)
         {
@@ -3625,6 +3651,9 @@ static void mglRecordFramebufferInvalidateHints(GLMContext ctx,
     if (!ctx || !fbo || numAttachments <= 0 || !attachments) {
         return;
     }
+    if (ctx->pending_clear_fbo_count > 0u || ctx->pending_tex_clear.active) {
+        mglFlushPendingFBOClears(ctx, fbo);
+    }
     if (fbo->invalidated_epoch != ctx->tex_write_epoch) {
         fbo->invalidated_color_mask = 0u;
         fbo->invalidated_depth = 0u;
@@ -3935,6 +3964,9 @@ void mglNamedFramebufferDrawBuffers(GLMContext ctx, GLuint framebuffer, GLsizei 
 
     if (changed) {
         mglFlushPendingDraws(ctx);
+        if (ctx->pending_clear_fbo_count > 0u) {
+            mglFlushPendingFBOClears(ctx, NULL);
+        }
     }
 
     for (GLsizei i = 0; i < n; ++i) {

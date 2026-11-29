@@ -900,6 +900,10 @@ void mglRenderPassConfigureUserFBOLoadStoreActions(
             mglRendererAttachmentTextureFor(ctx, &fbo->depth), fbo->depth.level,
             __func__, __LINE__);
     } else {
+        if (!depthLoadStore.texture_present && fbo->depth.clear_bitmask != 0u) {
+            fbo->depth.clear_bitmask = (GLbitfield)mglRenderClearMaskClearDepth(
+                (uint32_t)fbo->depth.clear_bitmask);
+        }
         const uint32_t depthLoadAction =
             (fboInvalidValid && fbo->invalidated_depth && depthLoadStore.texture_present)
                 ? MGLLoadActionDontCare
@@ -940,6 +944,10 @@ void mglRenderPassConfigureUserFBOLoadStoreActions(
         fbo->stencil.clear_bitmask = (GLbitfield)mglRenderClearMaskClearStencil(
             (uint32_t)fbo->stencil.clear_bitmask);
     } else {
+        if (!stencilLoadStore.texture_present && fbo->stencil.clear_bitmask != 0u) {
+            fbo->stencil.clear_bitmask = (GLbitfield)mglRenderClearMaskClearStencil(
+                (uint32_t)fbo->stencil.clear_bitmask);
+        }
         const uint32_t stencilLoadAction =
             (fboInvalidValid && fbo->invalidated_stencil && stencilLoadStore.texture_present)
                 ? MGLLoadActionDontCare
