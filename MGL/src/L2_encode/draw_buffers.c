@@ -1919,6 +1919,11 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
     mglInvalidateColorShadowsForDraw(ctx);
 
     if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+        mglContextSyncFeBlocks(ctx,
+                               (1u << MGL_BLK_VERTEX_INPUT) |
+                               (1u << MGL_BLK_PROGRAM) |
+                               (1u << MGL_BLK_FRAMEBUFFER) |
+                               (1u << MGL_BLK_RESOURCES));
         uint32_t inst = instanced ? (uint32_t)cmd->instanceCount : 1u;
         if (!indexed) {
             (void)mglRecPushDraw(ctx->fe_recorder, ctx->fe_state,
@@ -2678,6 +2683,11 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
     ERROR_CHECK_RETURN(validate_program(ctx, mode), GL_INVALID_OPERATION);
 
     if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+        mglContextSyncFeBlocks(ctx,
+                               (1u << MGL_BLK_VERTEX_INPUT) |
+                               (1u << MGL_BLK_PROGRAM) |
+                               (1u << MGL_BLK_FRAMEBUFFER) |
+                               (1u << MGL_BLK_RESOURCES));
         MGLPayloadMultiDrawIndexed stack_items[64];
         MGLPayloadMultiDrawIndexed *items =
             (drawcount <= 64)

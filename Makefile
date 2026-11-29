@@ -1607,6 +1607,20 @@ test-api-gen: $(build_dir)/test_api_gen
 	python3 scripts/gen_gl_api_v2.py --check
 	$(build_dir)/test_api_gen
 
+$(build_dir)/test_v2_live_smoke: test_legacy_compat/test_v2_live_smoke.c $(build_dir)/libmgl.dylib
+	@mkdir -p $(dir $@)
+	$(APPLE_CLANG) -std=c11 -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
+		$(CFLAGS) -DMGL_GL_CORE -isysroot $(SDK_ROOT) \
+		test_legacy_compat/test_v2_live_smoke.c \
+		-L$(build_dir) -lmgl \
+		-framework Cocoa -framework CoreFoundation -framework CoreGraphics \
+		-framework IOKit -framework Foundation -framework QuartzCore \
+		-framework Metal -framework OpenGL \
+		-o $@
+
+test-v2-live-smoke: $(build_dir)/test_v2_live_smoke
+	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_v2_live_smoke
+
 test-v2-all:
 	$(MAKE) test-v2-gates
 	$(MAKE) build_dir=$(build_dir) test-frontend-blocks

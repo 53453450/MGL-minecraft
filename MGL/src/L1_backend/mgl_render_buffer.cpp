@@ -947,6 +947,10 @@ extern "C" void* mglRenderBufferHandle(const Buffer* buffer) {
     return mglBufferMtl(buffer);
 }
 
+extern "C" uint32_t mglRenderBufferV2ResourceId(const Buffer* buffer) {
+    return (buffer && buffer->backend) ? buffer->backend->v2_resource_id : 0u;
+}
+
 Buffer* mglRenderAcquirePackedStructBuffer(const void* data,
                                                size_t size,
                                                char* err,

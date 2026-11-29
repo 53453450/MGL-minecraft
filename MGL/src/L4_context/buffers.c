@@ -2702,8 +2702,8 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
 
     if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder) {
         MGLPayloadCopyBuf64 cp;
-        cp.src = (MGLResourceId)src_buf->name;
-        cp.dst = (MGLResourceId)dst_buf->name;
+        cp.src = (MGLResourceId)mglRenderBufferV2ResourceId(src_buf);
+        cp.dst = (MGLResourceId)mglRenderBufferV2ResourceId(dst_buf);
         cp.src_offset = (uint64_t)readOffset;
         cp.dst_offset = (uint64_t)writeOffset;
         cp.size = (uint64_t)size;

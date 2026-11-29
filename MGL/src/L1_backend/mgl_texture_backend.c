@@ -32,6 +32,11 @@ void *mglRenderTextureHandle(const Texture *texture)
     return mglTextureMtl(texture);
 }
 
+uint32_t mglRenderTextureV2ResourceId(const Texture *texture)
+{
+    return (texture && texture->backend) ? texture->backend->v2_resource_id : 0u;
+}
+
 void *mglRenderTextureSamplerHandle(const Texture *texture)
 {
     return mglTextureSamplerState(texture);

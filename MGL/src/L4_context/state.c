@@ -23,6 +23,9 @@
 #include "glm_context.h"
 #include "mgl_safety.h"
 #include "glm_limits.h"
+#include "mgl_render_api_buffer.h"
+#include "mgl_render_api_texture.h"
+#include "mgl_render_api_program.h"
 #include "../frontend/fe_state.h"
 
 void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
@@ -148,7 +151,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         if (vao) {
             if (vao->element_array.buffer) {
                 fe->vertex_input.element_buffer_id =
-                    mglResourceIdMake(vao->element_array.buffer->name, 1u);
+                    (MGLResourceId)mglRenderBufferV2ResourceId(vao->element_array.buffer);
             }
             fe->vertex_input.enabled_attrib_mask = (uint16_t)(vao->enabled_attribs & 0xFFFFu);
             uint16_t used_mask = 0u;
@@ -168,7 +171,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 const BufferBinding *b = &vao->bindings[i];
                 if (b->buffer) {
                     fe->vertex_input.bindings[i].buffer_id =
-                        mglResourceIdMake(b->buffer->name, 1u);
+                        (MGLResourceId)mglRenderBufferV2ResourceId(b->buffer);
                     used_mask |= (uint16_t)(1u << i);
                 }
                 fe->vertex_input.bindings[i].stride = (uint32_t)b->stride;
@@ -184,12 +187,16 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         Program *prog = STATE(program);
         ProgramPipeline *pipe = STATE(program_pipeline);
         if (prog) {
+            const uint64_t pk = mglRenderProgramV2Key(prog);
             fe->program.active_stage_mask = (uint32_t)prog->attached_shader_mask;
             for (uint32_t s = 0u; s < MGL_ABI_MAX_STAGES && s < _MAX_SHADER_TYPES; s++) {
                 if (prog->shader_slots[s]) {
                     fe->program.executable_id[s] =
                         ((uint64_t)prog->name << 8) | (uint64_t)(s + 1u);
                 }
+            }
+            if (pk != 0u) {
+                fe->program.executable_id[0] = pk;
             }
             uint32_t pflags = 0u;
             if (prog->linked_program_separable) pflags |= 1u << 0;
@@ -204,8 +211,10 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 Program *sp = pipe->stage_programs[s];
                 if (sp && sp->shader_slots[s]) {
                     smask |= (1u << s);
-                    fe->program.executable_id[s] =
-                        ((uint64_t)sp->name << 8) | (uint64_t)(s + 1u);
+                    const uint64_t spk = mglRenderProgramV2Key(sp);
+                    fe->program.executable_id[s] = spk != 0u
+                        ? spk
+                        : (((uint64_t)sp->name << 8) | (uint64_t)(s + 1u));
                 }
             }
             if (smask & (1u << _GEOMETRY_SHADER)) pflags |= 1u << 1;
@@ -216,6 +225,49 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             fe->program.flags = pflags;
         }
         mglFeStateMarkDirty(fe, MGL_BLK_PROGRAM);
+    }
+    if (blk_mask & (1u << MGL_BLK_RESOURCES)) {
+        memset(&fe->resources, 0, sizeof(fe->resources));
+        uint32_t tcount = 0u;
+        for (uint32_t u = 0u; u < TEXTURE_UNITS && tcount < MGL_ABI_MAX_STAGE_TEXTURES; u++) {
+            Texture *tex = STATE(active_textures)[u];
+            if (!tex) continue;
+            uint32_t rid = mglRenderTextureV2ResourceId(tex);
+            if (rid == 0u) continue;
+            fe->resources.texture_slots[tcount].texture_id = (MGLResourceId)rid;
+            fe->resources.texture_slots[tcount].metal_slot = (uint16_t)u;
+            fe->resources.texture_slots[tcount].stage = 1u; /* fragment default */
+            tcount++;
+        }
+        fe->resources.texture_slot_count = tcount;
+        uint32_t bcount = 0u;
+        const uint32_t btypes[2] = { _UNIFORM_BUFFER, _SHADER_STORAGE_BUFFER };
+        const uint8_t bkinds[2] = { 0u, 2u };
+        for (uint32_t bt = 0u; bt < 2u && bcount < MGL_ABI_MAX_STAGE_BUFFERS; bt++) {
+            const BufferBase *bb = &STATE(buffer_base)[btypes[bt]];
+            for (uint32_t w = 0u; w < MGL_BUFFER_BASE_ACTIVE_WORDS && bcount < MGL_ABI_MAX_STAGE_BUFFERS; w++) {
+                uint64_t m = bb->active_mask[w];
+                while (m && bcount < MGL_ABI_MAX_STAGE_BUFFERS) {
+                    uint32_t bit = (uint32_t)__builtin_ctzll(m);
+                    m &= m - 1ull;
+                    uint32_t slot = w * 64u + bit;
+                    if (slot >= MAX_BINDABLE_BUFFERS) break;
+                    const BufferBaseTarget *tgt = &bb->buffers[slot];
+                    if (!tgt->buf) continue;
+                    uint32_t rid = mglRenderBufferV2ResourceId(tgt->buf);
+                    if (rid == 0u) continue;
+                    fe->resources.buffer_slots[bcount].buffer_id = (MGLResourceId)rid;
+                    fe->resources.buffer_slots[bcount].metal_slot = (uint16_t)slot;
+                    fe->resources.buffer_slots[bcount].stage = 0u;
+                    fe->resources.buffer_slots[bcount].access_kind = bkinds[bt];
+                    fe->resources.buffer_slots[bcount].offset = (uint64_t)(tgt->offset > 0 ? tgt->offset : 0);
+                    fe->resources.buffer_slots[bcount].size = (uint64_t)(tgt->size > 0 ? tgt->size : (tgt->buf->size > 0 ? tgt->buf->size : 0));
+                    bcount++;
+                }
+            }
+        }
+        fe->resources.buffer_slot_count = bcount;
+        mglFeStateMarkDirty(fe, MGL_BLK_RESOURCES);
     }
     if (blk_mask & (1u << MGL_BLK_FRAMEBUFFER)) {
         memset(&fe->framebuffer, 0, sizeof(fe->framebuffer));
@@ -239,16 +291,14 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             for (uint32_t i = 0u; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; i++) {
                 if ((fbo->color_attachment_bitfield >> i) & 1u) {
                     const FBOAttachment *att = &fbo->color_attachments[i];
-                    if (att->texture != 0u) {
-                        fe->framebuffer.color[i].texture_id =
-                            mglResourceIdMake(att->texture, 1u);
-                    }
-                    fe->framebuffer.color[i].level = att->level;
-                    fe->framebuffer.color[i].layer = att->layer;
-                    fe->framebuffer.color[i].layered = att->layered ? 1u : 0u;
                     Texture *t = (att->textarget == GL_RENDERBUFFER)
                         ? (att->buf.rbo ? att->buf.rbo->tex : NULL)
                         : att->buf.tex;
+                    fe->framebuffer.color[i].texture_id =
+                        (MGLResourceId)mglRenderTextureV2ResourceId(t);
+                    fe->framebuffer.color[i].level = att->level;
+                    fe->framebuffer.color[i].layer = att->layer;
+                    fe->framebuffer.color[i].layered = att->layered ? 1u : 0u;
                     if (t) {
                         fe->framebuffer.color[i].gl_format = (uint32_t)t->internalformat;
                         if (fe->framebuffer.width == 0u) fe->framebuffer.width = t->width;
@@ -264,13 +314,19 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         : 0xFFu;
             }
             if (fbo->depth.texture != 0u) {
-                fe->framebuffer.depth.texture_id = mglResourceIdMake(fbo->depth.texture, 1u);
+                Texture *dt = (fbo->depth.textarget == GL_RENDERBUFFER)
+                    ? (fbo->depth.buf.rbo ? fbo->depth.buf.rbo->tex : NULL)
+                    : fbo->depth.buf.tex;
+                fe->framebuffer.depth.texture_id = (MGLResourceId)mglRenderTextureV2ResourceId(dt);
                 fe->framebuffer.depth.level = fbo->depth.level;
                 fe->framebuffer.depth.layer = fbo->depth.layer;
                 fe->framebuffer.depth.layered = fbo->depth.layered ? 1u : 0u;
             }
             if (fbo->stencil.texture != 0u) {
-                fe->framebuffer.stencil.texture_id = mglResourceIdMake(fbo->stencil.texture, 1u);
+                Texture *st = (fbo->stencil.textarget == GL_RENDERBUFFER)
+                    ? (fbo->stencil.buf.rbo ? fbo->stencil.buf.rbo->tex : NULL)
+                    : fbo->stencil.buf.tex;
+                fe->framebuffer.stencil.texture_id = (MGLResourceId)mglRenderTextureV2ResourceId(st);
                 fe->framebuffer.stencil.level = fbo->stencil.level;
                 fe->framebuffer.stencil.layer = fbo->stencil.layer;
                 fe->framebuffer.stencil.layered = fbo->stencil.layered ? 1u : 0u;

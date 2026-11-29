@@ -339,6 +339,11 @@ uint64_t mglRenderProgramPipelineCacheInstanceId(const Program *program)
     return mglProgramBackendView(program)->pipeline_cache_instance_id;
 }
 
+uint64_t mglRenderProgramV2Key(const Program *program)
+{
+    return mglProgramBackendView(program)->v2_program_key;
+}
+
 void mglRenderProgramAssignPipelineCacheInstanceId(Program *program,
                                                    uint64_t instance_id)
 {

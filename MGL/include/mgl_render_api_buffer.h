@@ -162,6 +162,9 @@ int mglRenderBufferOwnsCPUStorage(const Buffer *buffer);
 /* FE-safe: borrowed Metal buffer handle, or NULL. */
 void *mglRenderBufferHandle(const Buffer *buffer);
 
+/* FE-safe: v2 resource table handle for this buffer, or 0 if unregistered. */
+uint32_t mglRenderBufferV2ResourceId(const Buffer *buffer);
+
 void mglRenderBufferSubData(GLMContext glm_ctx,
                                Buffer *buffer,
                                size_t offset,

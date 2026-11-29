@@ -804,6 +804,7 @@ void mglClear(GLMContext ctx, GLbitfield mask)
         return;
 
     if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+        mglContextSyncFeBlocks(ctx, (1u << MGL_BLK_FRAMEBUFFER));
         MGLPayloadClear clr;
         memset(&clr, 0, sizeof(clr));
         clr.clear_mask = (uint32_t)mask;

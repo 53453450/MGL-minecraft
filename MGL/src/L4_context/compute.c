@@ -75,6 +75,9 @@ void mglDispatchCompute(GLMContext ctx, GLuint num_groups_x, GLuint num_groups_y
         return;
 
     if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+        mglContextSyncFeBlocks(ctx,
+                               (1u << MGL_BLK_PROGRAM) |
+                               (1u << MGL_BLK_RESOURCES));
         (void)mglRecPushDispatch(ctx->fe_recorder, ctx->fe_state,
                                  num_groups_x, num_groups_y, num_groups_z);
     }
