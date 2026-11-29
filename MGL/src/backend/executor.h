@@ -30,6 +30,9 @@ typedef struct MGLExecutorHooks {
                                       const MGLBlockBlend *blend,
                                       bool is_mesh_gs);
     const void *(*resolve_ds)(void *user, const MGLDepthStencilKey *key);
+    const void *(*resolve_ds_block)(void *user,
+                                    const MGLDepthStencilKey *key,
+                                    const MGLBlockDepthStencil *ds);
     void *(*begin_render_pass)(void *user, void *mtl_cb, MGLBlockId fbo_blk,
                                bool has_clear, const MGLPayloadClear *clear_data);
     void *(*begin_render_pass_fb)(void *user, void *mtl_cb,
@@ -42,6 +45,10 @@ typedef struct MGLExecutorHooks {
                          bool buffers, bool textures);
     void (*dispatch_compute)(void *user, void *mtl_compute_encoder,
                              uint32_t gx, uint32_t gy, uint32_t gz);
+    void (*dispatch_compute_blocks)(void *user, void *mtl_compute_encoder,
+                                    const MGLBlockProgram *prog,
+                                    const MGLBlockResources *res,
+                                    uint32_t gx, uint32_t gy, uint32_t gz);
     void (*blit_copy_buffer)(void *user, void *mtl_blit_encoder,
                              const void *src_mtl, uint64_t src_off,
                              const void *dst_mtl, uint64_t dst_off,

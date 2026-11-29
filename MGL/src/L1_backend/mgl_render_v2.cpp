@@ -72,6 +72,7 @@ V2ProgramRegistry& v2ProgramRegistry() {
 struct V2PipelineCache {
     std::mutex mutex;
     std::unordered_map<uint64_t, MTL::RenderPipelineState*> render_psos;
+    std::unordered_map<uint64_t, MTL::ComputePipelineState*> compute_psos;
 
     void clear() {
         std::lock_guard<std::mutex> lock(mutex);
@@ -79,6 +80,10 @@ struct V2PipelineCache {
             if (kv.second) kv.second->release();
         }
         render_psos.clear();
+        for (auto& kv : compute_psos) {
+            if (kv.second) kv.second->release();
+        }
+        compute_psos.clear();
     }
 };
 
@@ -134,6 +139,133 @@ MTL::CompareFunction glCompareToMtl(uint32_t gl_func) {
     }
 }
 
+MTL::StencilOperation glStencilOpToMtl(uint32_t gl_op) {
+    switch (gl_op) {
+    case 0x0000: return MTL::StencilOperationZero;
+    case 0x1E01: return MTL::StencilOperationReplace;
+    case 0x1E02: return MTL::StencilOperationIncrementClamp;
+    case 0x1E03: return MTL::StencilOperationDecrementClamp;
+    case 0x150A: return MTL::StencilOperationInvert;
+    case 0x8507: return MTL::StencilOperationIncrementWrap;
+    case 0x8508: return MTL::StencilOperationDecrementWrap;
+    case 0x1E00:
+    default:     return MTL::StencilOperationKeep;
+    }
+}
+
+MTL::BlendFactor glBlendFactorToMtl(uint32_t f) {
+    switch (f) {
+    case 0x0000: return MTL::BlendFactorZero;
+    case 0x0001: return MTL::BlendFactorOne;
+    case 0x0300: return MTL::BlendFactorSourceColor;
+    case 0x0301: return MTL::BlendFactorOneMinusSourceColor;
+    case 0x0302: return MTL::BlendFactorSourceAlpha;
+    case 0x0303: return MTL::BlendFactorOneMinusSourceAlpha;
+    case 0x0304: return MTL::BlendFactorDestinationAlpha;
+    case 0x0305: return MTL::BlendFactorOneMinusDestinationAlpha;
+    case 0x0306: return MTL::BlendFactorDestinationColor;
+    case 0x0307: return MTL::BlendFactorOneMinusDestinationColor;
+    case 0x0308: return MTL::BlendFactorSourceAlphaSaturated;
+    case 0x8001: return MTL::BlendFactorBlendColor;
+    case 0x8002: return MTL::BlendFactorOneMinusBlendColor;
+    case 0x8003: return MTL::BlendFactorBlendAlpha;
+    case 0x8004: return MTL::BlendFactorOneMinusBlendAlpha;
+    default:     return MTL::BlendFactorOne;
+    }
+}
+
+MTL::BlendOperation glBlendOpToMtl(uint32_t op) {
+    switch (op) {
+    case 0x800A: return MTL::BlendOperationSubtract;
+    case 0x800B: return MTL::BlendOperationReverseSubtract;
+    case 0x8007: return MTL::BlendOperationMin;
+    case 0x8008: return MTL::BlendOperationMax;
+    case 0x8006:
+    default:     return MTL::BlendOperationAdd;
+    }
+}
+
+MTL::VertexFormat glVertexFormatToMtl(uint32_t gl_type, uint8_t size, uint8_t flags) {
+    const bool normalized = (flags & (1u << 1)) != 0u;
+    switch (gl_type) {
+    case 0x1406: /* GL_FLOAT */
+        switch (size) {
+        case 1: return MTL::VertexFormatFloat;
+        case 2: return MTL::VertexFormatFloat2;
+        case 3: return MTL::VertexFormatFloat3;
+        default: return MTL::VertexFormatFloat4;
+        }
+    case 0x1400: /* GL_BYTE */
+        if (normalized) {
+            switch (size) {
+            case 2: return MTL::VertexFormatChar2Normalized;
+            case 3: return MTL::VertexFormatChar3Normalized;
+            default: return MTL::VertexFormatChar4Normalized;
+            }
+        }
+        switch (size) {
+        case 2: return MTL::VertexFormatChar2;
+        case 3: return MTL::VertexFormatChar3;
+        default: return MTL::VertexFormatChar4;
+        }
+    case 0x1401: /* GL_UNSIGNED_BYTE */
+        if (normalized) {
+            switch (size) {
+            case 2: return MTL::VertexFormatUChar2Normalized;
+            case 3: return MTL::VertexFormatUChar3Normalized;
+            default: return MTL::VertexFormatUChar4Normalized;
+            }
+        }
+        switch (size) {
+        case 2: return MTL::VertexFormatUChar2;
+        case 3: return MTL::VertexFormatUChar3;
+        default: return MTL::VertexFormatUChar4;
+        }
+    case 0x1402: /* GL_SHORT */
+        if (normalized) {
+            switch (size) {
+            case 2: return MTL::VertexFormatShort2Normalized;
+            case 3: return MTL::VertexFormatShort3Normalized;
+            default: return MTL::VertexFormatShort4Normalized;
+            }
+        }
+        switch (size) {
+        case 2: return MTL::VertexFormatShort2;
+        case 3: return MTL::VertexFormatShort3;
+        default: return MTL::VertexFormatShort4;
+        }
+    case 0x1403: /* GL_UNSIGNED_SHORT */
+        if (normalized) {
+            switch (size) {
+            case 2: return MTL::VertexFormatUShort2Normalized;
+            case 3: return MTL::VertexFormatUShort3Normalized;
+            default: return MTL::VertexFormatUShort4Normalized;
+            }
+        }
+        switch (size) {
+        case 2: return MTL::VertexFormatUShort2;
+        case 3: return MTL::VertexFormatUShort3;
+        default: return MTL::VertexFormatUShort4;
+        }
+    case 0x1404: /* GL_INT */
+        switch (size) {
+        case 1: return MTL::VertexFormatInt;
+        case 2: return MTL::VertexFormatInt2;
+        case 3: return MTL::VertexFormatInt3;
+        default: return MTL::VertexFormatInt4;
+        }
+    case 0x1405: /* GL_UNSIGNED_INT */
+        switch (size) {
+        case 1: return MTL::VertexFormatUInt;
+        case 2: return MTL::VertexFormatUInt2;
+        case 3: return MTL::VertexFormatUInt3;
+        default: return MTL::VertexFormatUInt4;
+        }
+    default:
+        return MTL::VertexFormatFloat4;
+    }
+}
+
 void* v2BeginCommandBuffer(void* user) {
     auto* r = static_cast<mgl::Renderer*>(user);
     if (!r || !r->v2Queue) return nullptr;
@@ -149,7 +281,9 @@ void v2CommitCommandBuffer(void* /*user*/, void* mtl_cb) {
     cb->release();
 }
 
-const void* v2ResolveDS(void* user, const MGLDepthStencilKey* key) {
+const void* v2ResolveDSBlock(void* user,
+                             const MGLDepthStencilKey* key,
+                             const MGLBlockDepthStencil* ds_blk) {
     auto* r = static_cast<mgl::Renderer*>(user);
     if (!r || !r->device || !key) return nullptr;
     V2DepthStencilCache& cache = v2DepthStencilCache();
@@ -166,6 +300,29 @@ const void* v2ResolveDS(void* user, const MGLDepthStencilKey* key) {
                                       ? glCompareToMtl(key->depth_func)
                                       : MTL::CompareFunctionAlways);
     desc->setDepthWriteEnabled(key->depth_test_enable && key->depth_write_enable);
+    if (key->stencil_test_enable && ds_blk) {
+        auto fillFace = [](const MGLStencilFaceDesc& f) -> MTL::StencilDescriptor* {
+            MTL::StencilDescriptor* sd = MTL::StencilDescriptor::alloc()->init();
+            if (!sd) return nullptr;
+            sd->setStencilCompareFunction(glCompareToMtl(f.compare_func));
+            sd->setStencilFailureOperation(glStencilOpToMtl(f.fail_op));
+            sd->setDepthFailureOperation(glStencilOpToMtl(f.depth_fail_op));
+            sd->setDepthStencilPassOperation(glStencilOpToMtl(f.pass_op));
+            sd->setReadMask(f.read_mask);
+            sd->setWriteMask(f.write_mask);
+            return sd;
+        };
+        MTL::StencilDescriptor* front = fillFace(ds_blk->front);
+        MTL::StencilDescriptor* back = fillFace(ds_blk->back);
+        if (front) {
+            desc->setFrontFaceStencil(front);
+            front->release();
+        }
+        if (back) {
+            desc->setBackFaceStencil(back);
+            back->release();
+        }
+    }
     MTL::DepthStencilState* state = r->device->newDepthStencilState(desc);
     desc->release();
     if (!state) return nullptr;
@@ -325,10 +482,24 @@ void v2BlitCopyBuffer(void* /*user*/,
                         static_cast<NS::UInteger>(size));
 }
 
+void applyBlendAttachment(MTL::RenderPipelineColorAttachmentDescriptor* ca,
+                          const MGLAttachmentBlendDesc& ab) {
+    ca->setBlendingEnabled(ab.enable != 0u);
+    ca->setWriteMask(static_cast<MTL::ColorWriteMask>(ab.write_mask));
+    if (ab.enable != 0u) {
+        ca->setRgbBlendOperation(glBlendOpToMtl(ab.op_rgb));
+        ca->setAlphaBlendOperation(glBlendOpToMtl(ab.op_alpha));
+        ca->setSourceRGBBlendFactor(glBlendFactorToMtl(ab.src_rgb));
+        ca->setDestinationRGBBlendFactor(glBlendFactorToMtl(ab.dst_rgb));
+        ca->setSourceAlphaBlendFactor(glBlendFactorToMtl(ab.src_alpha));
+        ca->setDestinationAlphaBlendFactor(glBlendFactorToMtl(ab.dst_alpha));
+    }
+}
+
 const void* v2ResolvePSOBlocks(void* user,
                                const MGLPsoKey* key,
                                const MGLBlockProgram* prog,
-                               const MGLBlockVertexInput* /*vtx*/,
+                               const MGLBlockVertexInput* vtx,
                                const MGLBlockFramebuffer* fb,
                                const MGLBlockBlend* blend,
                                bool is_mesh_gs) {
@@ -372,6 +543,39 @@ const void* v2ResolvePSOBlocks(void* user,
     if (fs) desc->setFragmentFunction(fs);
     desc->setRasterSampleCount(pso_key.samples ? pso_key.samples : 1u);
 
+    if (vtx && vtx->enabled_attrib_mask != 0u) {
+        MTL::VertexDescriptor* vd = MTL::VertexDescriptor::alloc()->init();
+        if (vd) {
+            uint16_t layout_mask = 0u;
+            for (uint32_t i = 0; i < MGL_ABI_MAX_VERTEX_ATTRIBS; ++i) {
+                if ((vtx->enabled_attrib_mask & (1u << i)) == 0u) continue;
+                const MGLVertexAttribDesc& a = vtx->attribs[i];
+                auto* attr = vd->attributes()->object(i);
+                attr->setFormat(glVertexFormatToMtl(a.gl_type, a.size, a.flags));
+                attr->setOffset(a.relative_offset);
+                attr->setBufferIndex(a.binding_index);
+                if (a.binding_index < MGL_ABI_MAX_VERTEX_BINDINGS) {
+                    layout_mask |= static_cast<uint16_t>(1u << a.binding_index);
+                }
+            }
+            for (uint32_t b = 0; b < MGL_ABI_MAX_VERTEX_BINDINGS; ++b) {
+                if ((layout_mask & (1u << b)) == 0u) continue;
+                const MGLVertexBindingDesc& bd = vtx->bindings[b];
+                auto* lay = vd->layouts()->object(b);
+                lay->setStride(bd.stride ? bd.stride : 16u);
+                if (bd.divisor != 0u) {
+                    lay->setStepFunction(MTL::VertexStepFunctionPerInstance);
+                    lay->setStepRate(bd.divisor);
+                } else {
+                    lay->setStepFunction(MTL::VertexStepFunctionPerVertex);
+                    lay->setStepRate(1u);
+                }
+            }
+            desc->setVertexDescriptor(vd);
+            vd->release();
+        }
+    }
+
     MGLResourceTable* res_tbl = r->v2Runtime ? mglV2RuntimeResources(r->v2Runtime) : nullptr;
     if (fb && !fb->is_default_fbo) {
         for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
@@ -385,10 +589,7 @@ const void* v2ResolvePSOBlocks(void* user,
             }
             auto* ca = desc->colorAttachments()->object(i);
             ca->setPixelFormat(pf);
-            if (blend) {
-                ca->setBlendingEnabled(blend->attachments[i].enable != 0u);
-                ca->setWriteMask(static_cast<MTL::ColorWriteMask>(blend->attachments[i].write_mask));
-            }
+            if (blend) applyBlendAttachment(ca, blend->attachments[i]);
         }
         if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
             const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->depth.texture_id);
@@ -407,10 +608,7 @@ const void* v2ResolvePSOBlocks(void* user,
     } else if (!key->is_depth_only) {
         auto* ca = desc->colorAttachments()->object(0);
         ca->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
-        if (blend) {
-            ca->setBlendingEnabled(blend->attachments[0].enable != 0u);
-            ca->setWriteMask(static_cast<MTL::ColorWriteMask>(blend->attachments[0].write_mask));
-        }
+        if (blend) applyBlendAttachment(ca, blend->attachments[0]);
     }
 
     NS::Error* err = nullptr;
@@ -427,6 +625,85 @@ const void* v2ResolvePSOBlocks(void* user,
         return it->second;
     }
     return pso;
+}
+
+void v2DispatchComputeBlocks(void* user,
+                             void* mtl_compute_encoder,
+                             const MGLBlockProgram* prog,
+                             const MGLBlockResources* rb,
+                             uint32_t gx,
+                             uint32_t gy,
+                             uint32_t gz) {
+    auto* r = static_cast<mgl::Renderer*>(user);
+    auto* enc = static_cast<MTL::ComputeCommandEncoder*>(mtl_compute_encoder);
+    if (!r || !r->device || !enc || !prog || gx == 0u || gy == 0u || gz == 0u) return;
+
+    const uint64_t prog_key = prog->executable_id[0] ? prog->executable_id[0] : prog->content_hash;
+    if (prog_key == 0u) return;
+
+    MTL::ComputePipelineState* cpso = nullptr;
+    V2PipelineCache& cache = v2PipelineCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.compute_psos.find(prog_key);
+        if (it != cache.compute_psos.end()) {
+            cpso = it->second;
+        }
+    }
+    if (!cpso) {
+        MTL::Function* cs = nullptr;
+        {
+            V2ProgramRegistry& reg = v2ProgramRegistry();
+            std::lock_guard<std::mutex> lock(reg.mutex);
+            auto it = reg.entries.find(prog_key);
+            if (it != reg.entries.end() && it->second.cs) {
+                cs = it->second.cs;
+                cs->retain();
+            }
+        }
+        if (!cs) return;
+        NS::Error* err = nullptr;
+        MTL::ComputePipelineState* created = r->device->newComputePipelineState(cs, &err);
+        cs->release();
+        if (!created) return;
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto [it, inserted] = cache.compute_psos.emplace(prog_key, created);
+        if (!inserted) {
+            created->release();
+            cpso = it->second;
+        } else {
+            cpso = created;
+        }
+    }
+
+    enc->setComputePipelineState(cpso);
+    MGLResourceTable* res_tbl = r->v2Runtime ? mglV2RuntimeResources(r->v2Runtime) : nullptr;
+    if (res_tbl && rb) {
+        const uint32_t tcount = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
+            ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+        for (uint32_t i = 0; i < tcount; ++i) {
+            if (rb->texture_slots[i].texture_id == MGL_RESOURCE_ID_INVALID) continue;
+            const MGLBackendResource* tr =
+                mglResourceTableGetConst(res_tbl, rb->texture_slots[i].texture_id);
+            if (tr && tr->mtl_object) {
+                enc->setTexture(static_cast<MTL::Texture*>(tr->mtl_object),
+                                rb->texture_slots[i].metal_slot);
+            }
+        }
+        const uint32_t bcount = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
+            ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
+        for (uint32_t i = 0; i < bcount; ++i) {
+            if (rb->buffer_slots[i].buffer_id == MGL_RESOURCE_ID_INVALID) continue;
+            const MGLBackendResource* br =
+                mglResourceTableGetConst(res_tbl, rb->buffer_slots[i].buffer_id);
+            if (br && br->mtl_object) {
+                enc->setBuffer(static_cast<MTL::Buffer*>(br->mtl_object),
+                               static_cast<NS::UInteger>(rb->buffer_slots[i].offset),
+                               rb->buffer_slots[i].metal_slot);
+            }
+        }
+    }
+    enc->dispatchThreadgroups(MTL::Size::Make(gx, gy, gz), MTL::Size::Make(1, 1, 1));
 }
 
 void v2PresentDrawable(void* /*user*/, void* mtl_cb) {
@@ -462,12 +739,13 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     cfg.encode_thread_hooks.commit_command_buffer = &v2CommitCommandBuffer;
     cfg.executor_hooks.user = &renderer;
     cfg.executor_hooks.resolve_pso_blocks = &v2ResolvePSOBlocks;
-    cfg.executor_hooks.resolve_ds = &v2ResolveDS;
+    cfg.executor_hooks.resolve_ds_block = &v2ResolveDSBlock;
     cfg.executor_hooks.begin_render_pass_fb = &v2BeginRenderPassFB;
     cfg.executor_hooks.begin_compute_pass = &v2BeginComputePass;
     cfg.executor_hooks.begin_blit_pass = &v2BeginBlitPass;
     cfg.executor_hooks.end_pass = &v2EndPass;
     cfg.executor_hooks.emit_barrier = &v2EmitBarrier;
+    cfg.executor_hooks.dispatch_compute_blocks = &v2DispatchComputeBlocks;
     cfg.executor_hooks.blit_copy_buffer = &v2BlitCopyBuffer;
     cfg.executor_hooks.present_drawable = &v2PresentDrawable;
     renderer.v2Runtime = mglV2RuntimeCreate(&cfg);

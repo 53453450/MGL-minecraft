@@ -126,7 +126,16 @@ struct MGLExecutor {
             const void* pso = hooks.resolve_pso(hooks.user, &op.pso_key, is_mesh_gs);
             if (pso) mglEncoderShadowSetPSO(&shadow, pso);
         }
-        if (hooks.resolve_ds) {
+        if (hooks.resolve_ds_block) {
+            const auto* ds_blk =
+                (lookup && op.sv.blk[MGL_BLK_DEPTH_STENCIL] != MGL_BLOCK_ID_INVALID)
+                    ? static_cast<const MGLBlockDepthStencil*>(
+                          lookup(block_store, MGL_BLK_DEPTH_STENCIL,
+                                 op.sv.blk[MGL_BLK_DEPTH_STENCIL]))
+                    : nullptr;
+            const void* ds = hooks.resolve_ds_block(hooks.user, &op.ds_key, ds_blk);
+            if (ds) mglEncoderShadowSetDepthStencil(&shadow, ds);
+        } else if (hooks.resolve_ds) {
             const void* ds = hooks.resolve_ds(hooks.user, &op.ds_key);
             if (ds) mglEncoderShadowSetDepthStencil(&shadow, ds);
         }
@@ -188,6 +197,49 @@ struct MGLExecutor {
                         if (r && r->mtl_object) {
                             mglEncoderShadowSetBuffer(&shadow, MGL_SHADOW_STAGE_VERTEX,
                                                       i, r->mtl_object, vi->bindings[i].offset);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (resources && lookup && op.sv.blk[MGL_BLK_RESOURCES] != MGL_BLOCK_ID_INVALID) {
+            const auto* rb = static_cast<const MGLBlockResources*>(
+                lookup(block_store, MGL_BLK_RESOURCES, op.sv.blk[MGL_BLK_RESOURCES]));
+            if (rb) {
+                const uint32_t tcount = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
+                    ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+                for (uint32_t i = 0; i < tcount; ++i) {
+                    const MGLTextureBindingSlot& ts = rb->texture_slots[i];
+                    const MGLShadowStage stg = (ts.stage == 0u)
+                        ? MGL_SHADOW_STAGE_VERTEX : MGL_SHADOW_STAGE_FRAGMENT;
+                    if (ts.texture_id != MGL_RESOURCE_ID_INVALID) {
+                        const MGLBackendResource* tr =
+                            mglResourceTableGetConst(resources, ts.texture_id);
+                        if (tr && tr->mtl_object) {
+                            mglEncoderShadowSetTexture(&shadow, stg, ts.metal_slot, tr->mtl_object);
+                        }
+                    }
+                    if (ts.sampler_id != MGL_RESOURCE_ID_INVALID) {
+                        const MGLBackendResource* sr =
+                            mglResourceTableGetConst(resources, ts.sampler_id);
+                        if (sr && sr->mtl_object) {
+                            mglEncoderShadowSetSampler(&shadow, stg, ts.metal_slot, sr->mtl_object);
+                        }
+                    }
+                }
+                const uint32_t bcount = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
+                    ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
+                for (uint32_t i = 0; i < bcount; ++i) {
+                    const MGLBufferBindingSlot& bs = rb->buffer_slots[i];
+                    const MGLShadowStage stg = (bs.stage == 1u)
+                        ? MGL_SHADOW_STAGE_FRAGMENT : MGL_SHADOW_STAGE_VERTEX;
+                    if (bs.buffer_id != MGL_RESOURCE_ID_INVALID) {
+                        const MGLBackendResource* br =
+                            mglResourceTableGetConst(resources, bs.buffer_id);
+                        if (br && br->mtl_object) {
+                            mglEncoderShadowSetBuffer(&shadow, stg, bs.metal_slot,
+                                                      br->mtl_object, bs.offset);
                         }
                     }
                 }
@@ -415,9 +467,28 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{true, false, false, MGL_PASS_COMPUTE, 1};
                     exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
-                    if (exec->hooks.dispatch_compute && exec->active_encoder) {
-                        exec->hooks.dispatch_compute(exec->hooks.user, exec->active_encoder,
-                                                     op.arg0, op.arg1, static_cast<uint32_t>(op.arg2));
+                    if (exec->active_encoder) {
+                        if (exec->hooks.dispatch_compute_blocks) {
+                            const auto* prog =
+                                (lookup && op.sv.blk[MGL_BLK_PROGRAM] != MGL_BLOCK_ID_INVALID)
+                                    ? static_cast<const MGLBlockProgram*>(
+                                          lookup(block_store, MGL_BLK_PROGRAM,
+                                                 op.sv.blk[MGL_BLK_PROGRAM]))
+                                    : nullptr;
+                            const auto* rb =
+                                (lookup && op.sv.blk[MGL_BLK_RESOURCES] != MGL_BLOCK_ID_INVALID)
+                                    ? static_cast<const MGLBlockResources*>(
+                                          lookup(block_store, MGL_BLK_RESOURCES,
+                                                 op.sv.blk[MGL_BLK_RESOURCES]))
+                                    : nullptr;
+                            exec->hooks.dispatch_compute_blocks(
+                                exec->hooks.user, exec->active_encoder, prog, rb,
+                                op.arg0, op.arg1, static_cast<uint32_t>(op.arg2));
+                        } else if (exec->hooks.dispatch_compute) {
+                            exec->hooks.dispatch_compute(
+                                exec->hooks.user, exec->active_encoder,
+                                op.arg0, op.arg1, static_cast<uint32_t>(op.arg2));
+                        }
                     }
                     exec->stats.compute_dispatches++;
                     break;
