@@ -64,7 +64,7 @@ GLAPI void APIENTRY glGetClipPlane(GLenum plane, GLdouble *equation);
 
 #define REG_W 128
 #define REG_H 128
-#define MAX_TESTS 241
+#define MAX_TESTS 245
 #define SOAK_ITERATIONS 100000u
 #define SOAK_SAMPLE_INTERVAL 4096u
 #define SOAK_DEFAULT_GROWTH_LIMIT_MB 64u
@@ -25697,6 +25697,7 @@ static int test_high_uniform_location(unsigned char *pixels, const char *out_pat
             glDeleteProgram(p3);
         }
     }
+
     {
         static const char *fs_aoa =
             "#version 430 core\n"
@@ -30474,6 +30475,1147 @@ static int test_air_geometry_buffer_slot_conflict(unsigned char *pixels,
     }
     return 0;
 }
+/* glNamedBufferData on a buffer that already owns a mutable store must
+ * re-specify that store (GL 4.6 §6.2.1).  mglNamedBufferData gated the
+ * immutable-storage rejection on `ptr->storage_flags`, and its own success
+ * path writes exactly that field, so the second call on any buffer returned
+ * GL_INVALID_OPERATION.  Callers that grow a buffer — ImGui's vertex/index
+ * staging store is one — then keep a stale too-small store, and every later
+ * glNamedBufferSubData overflows it with GL_INVALID_VALUE. */
+static int test_named_buffer_data_respecify(unsigned char *pixels,
+                                            const char *out_path)
+{
+    (void)pixels;
+    (void)out_path;
+    GLuint mutable_buf = 0u, immutable_buf = 0u;
+    unsigned char payload[256];
+    GLint64 size = 0;
+    int result = 1;
+
+    for (int i = 0; i < (int)sizeof payload; i++)
+        payload[i] = (unsigned char)(i * 7 + 3);
+
+    /* DSA: the buffer object itself must exist, so create rather than gen. */
+    glCreateBuffers(1, &mutable_buf);
+    glCreateBuffers(1, &immutable_buf);
+
+    /* 1. first sizing of a fresh mutable buffer */
+    glNamedBufferData(mutable_buf, 64, NULL, GL_DYNAMIC_DRAW);
+    if (glGetError() != GL_NO_ERROR) {
+        fprintf(stderr,
+                "named_buffer_data_respecify: first glNamedBufferData "
+                "failed\n");
+        goto cleanup;
+    }
+
+    /* 2. re-specify larger — legal, and it must take effect */
+    glNamedBufferData(mutable_buf, 256, NULL, GL_DYNAMIC_DRAW);
+    if (glGetError() != GL_NO_ERROR) {
+        fprintf(stderr,
+                "named_buffer_data_respecify: re-specify of an existing "
+                "mutable store was rejected\n");
+        goto cleanup;
+    }
+
+    glGetNamedBufferParameteri64v(mutable_buf, GL_BUFFER_SIZE, &size);
+    if (size != 256) {
+        fprintf(stderr,
+                "named_buffer_data_respecify: GL_BUFFER_SIZE is %lld after "
+                "re-specify to 256\n",
+                (long long)size);
+        goto cleanup;
+    }
+
+    /* 3. the grown store must accept a full-range sub-data write */
+    glNamedBufferSubData(mutable_buf, 0, (GLsizeiptr)sizeof payload, payload);
+    if (glGetError() != GL_NO_ERROR) {
+        fprintf(stderr,
+                "named_buffer_data_respecify: full-range sub-data write on "
+                "the respecified store overflowed it\n");
+        goto cleanup;
+    }
+
+    /* 4. negative control: immutable storage still rejects glNamedBufferData */
+    glNamedBufferStorage(immutable_buf, 64, NULL, GL_DYNAMIC_STORAGE_BIT);
+    if (glGetError() != GL_NO_ERROR) {
+        fprintf(stderr,
+                "named_buffer_data_respecify: glNamedBufferStorage setup "
+                "failed\n");
+        goto cleanup;
+    }
+    glNamedBufferData(immutable_buf, 128, NULL, GL_STATIC_DRAW);
+    if (glGetError() != GL_INVALID_OPERATION) {
+        fprintf(stderr,
+                "named_buffer_data_respecify: glNamedBufferData on immutable "
+                "storage must raise GL_INVALID_OPERATION\n");
+        goto cleanup;
+    }
+
+    result = 0;
+
+cleanup:
+    glDeleteBuffers(1, &mutable_buf);
+    glDeleteBuffers(1, &immutable_buf);
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    return result;
+}
+
+/* GL_QUADS is a compatibility-profile primitive; the GL 3.2+ core profile
+ * removed it and MGL advertises GL_CONTEXT_CORE_PROFILE_BIT, so the default
+ * must reject the mode.  MGL_COMPAT_QUADS=1 opts into emulation, expanding
+ * each quad into the two triangles (v0,v1,v2) (v0,v2,v3) through the scratch
+ * EBO.  This case pins both halves, because a quirk that silently widens the
+ * default would break core-profile conformance without any visible symptom
+ * other than a missing GL_INVALID_ENUM.
+ *
+ * The flag is a runtime env flag, so the case flips it and invalidates the
+ * cache itself (same idiom as dontcare_load_preserves_color). */
+static int test_compat_quads(unsigned char *pixels, const char *out_path)
+{
+    (void)out_path;
+    enum { size = 64 };
+    static const char *quad_vs =
+        "#version 330 core\n"
+        "void main() {\n"
+        "    /* one quad covering the left half of the viewport */\n"
+        "    vec2 p[4] = vec2[4](vec2(-1.0, -1.0), vec2(-1.0, 1.0),\n"
+        "                        vec2( 0.0,  1.0), vec2( 0.0, -1.0));\n"
+        "    gl_Position = vec4(p[gl_VertexID], 0.0, 1.0);\n"
+        "}\n";
+    static const char *red_fs =
+        "#version 330 core\n"
+        "out vec4 color;\n"
+        "void main() { color = vec4(1.0, 0.0, 0.0, 1.0); }\n";
+    GLuint prog = 0u, fbo = 0u, tex = 0u, vao = 0u;
+    unsigned char left[4] = {0}, right[4] = {0};
+    int result = 1;
+
+    prog = link_program(quad_vs, red_fs);
+    if (!prog) {
+        fprintf(stderr, "compat_quads: program link failed\n");
+        return 1;
+    }
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, size, size);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                           GL_TEXTURE_2D, tex, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        fprintf(stderr, "compat_quads: framebuffer incomplete\n");
+        goto cleanup;
+    }
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glUseProgram(prog);
+    glViewport(0, 0, size, size);
+
+    /* --- half 1: default is spec-faithful rejection ------------------- */
+    unsetenv("MGL_COMPAT_QUADS");
+    mgl_env_flag_cache_invalidate();
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawArrays(GL_QUADS, 0, 4);
+    {
+        const GLenum err = glGetError();
+        if (err != GL_INVALID_ENUM) {
+            fprintf(stderr,
+                    "compat_quads: GL_QUADS without MGL_COMPAT_QUADS must "
+                    "raise GL_INVALID_ENUM, got 0x%x\n",
+                    (unsigned)err);
+            while (glGetError() != GL_NO_ERROR) {
+            }
+            goto cleanup;
+        }
+    }
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    glFinish();
+    glReadPixels(size / 4, size / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, left);
+    if (left[0] != 0u || left[1] != 0u || left[2] != 0u) {
+        fprintf(stderr,
+                "compat_quads: rejected GL_QUADS still wrote pixels "
+                "(%u,%u,%u)\n",
+                left[0], left[1], left[2]);
+        goto cleanup;
+    }
+
+    /* --- half 2: opt-in emulation must actually rasterise ------------- */
+    if (setenv("MGL_COMPAT_QUADS", "1", 1) != 0) {
+        fprintf(stderr, "compat_quads: setenv failed\n");
+        goto cleanup;
+    }
+    mgl_env_flag_cache_invalidate();
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawArrays(GL_QUADS, 0, 4);
+    {
+        const GLenum err = glGetError();
+        if (err != GL_NO_ERROR) {
+            fprintf(stderr,
+                    "compat_quads: emulated GL_QUADS raised 0x%x\n",
+                    (unsigned)err);
+            while (glGetError() != GL_NO_ERROR) {
+            }
+            goto restore;
+        }
+    }
+    glFinish();
+    glReadPixels(size / 4, size / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, left);
+    glReadPixels(3 * size / 4, size / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                 right);
+    if (left[0] != 255u || left[1] != 0u || left[2] != 0u) {
+        fprintf(stderr,
+                "compat_quads: emulated quad missing at the left half "
+                "(got %u,%u,%u)\n",
+                left[0], left[1], left[2]);
+        goto restore;
+    }
+    if (right[0] != 0u || right[1] != 0u || right[2] != 0u) {
+        fprintf(stderr,
+                "compat_quads: emulated quad bled outside its vertices "
+                "(got %u,%u,%u)\n",
+                right[0], right[1], right[2]);
+        goto restore;
+    }
+    result = 0;
+
+restore:
+    unsetenv("MGL_COMPAT_QUADS");
+    mgl_env_flag_cache_invalidate();
+cleanup:
+    if (vao) glDeleteVertexArrays(1, &vao);
+    if (fbo) glDeleteFramebuffers(1, &fbo);
+    if (tex) glDeleteTextures(1, &tex);
+    if (prog) glDeleteProgram(prog);
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    (void)pixels;
+    return result;
+}
+
+/* ImGui's OpenGL3 backend draws with a very specific shape, and it is the
+ * only drawing path in IDKEngine that exercises it:
+ *
+ *   - one interleaved buffer, stride 20: vec2 position, vec2 texcoord,
+ *     4 x GL_UNSIGNED_BYTE normalised colour at offset 16
+ *   - a default-block `uniform mat4 ProjMtx` (no uniform buffer object --
+ *     every other IDKEngine shader uses std140 UBOs)
+ *   - GL_UNSIGNED_SHORT element indices via glDrawElementsBaseVertex
+ *   - blending enabled, depth test and cull face disabled
+ *
+ * Symptom under investigation: the IDKEngine window stays black even though
+ * the scene renders (a synchronous texture readback of the offscreen colour
+ * target is full of content) and an MGL-internal clear of the drawable does
+ * reach the screen.  That leaves "these draws rasterise nothing" as the only
+ * remaining explanation, so pin the feature combination here.
+ *
+ * Three sub-cases separate the moving parts:
+ *   A. float colour attribute  -> matrix uniform + interleaved stream + indices
+ *   B. ubyte colour attribute  -> adds the normalised-integer attribute path
+ *   C. same draw into the default framebuffer -> adds the drawable pixel format
+ */
+typedef struct {
+    float pos[2];
+    float uv[2];
+    unsigned char col[4];
+} ImguiStyleVert;
+
+typedef struct {
+    float pos[2];
+    float uv[2];
+    float col[4];
+} ImguiStyleVertF;
+
+static void imgui_style_ortho(float *m, float w, float h)
+{
+    /* ImGui::GetIO().DisplaySize with a y-down orthographic projection. */
+    const float l = 0.0f, r = w, t = 0.0f, b = h;
+    m[0] = 2.0f / (r - l);  m[1] = 0.0f;            m[2] = 0.0f;  m[3] = 0.0f;
+    m[4] = 0.0f;            m[5] = 2.0f / (t - b);  m[6] = 0.0f;  m[7] = 0.0f;
+    m[8] = 0.0f;            m[9] = 0.0f;            m[10] = -1.0f; m[11] = 0.0f;
+    m[12] = (r + l) / (l - r); m[13] = (t + b) / (b - t); m[14] = 0.0f;
+    m[15] = 1.0f;
+}
+
+static int test_imgui_style_draw(unsigned char *pixels, const char *out_path)
+{
+    (void)pixels;
+    (void)out_path;
+    enum { size = 64, kExpectR = 255, kExpectG = 128, kExpectB = 0 };
+    static const char *vs_src =
+        "#version 460 core\n"
+        "layout(location = 0) in vec2 aPos;\n"
+        "layout(location = 1) in vec2 aUV;\n"
+        "layout(location = 2) in vec4 aColor;\n"
+        "uniform mat4 ProjMtx;\n"
+        "out vec2 vUV;\n"
+        "out vec4 vColor;\n"
+        "void main() {\n"
+        "    vUV = aUV;\n"
+        "    vColor = aColor;\n"
+        "    gl_Position = ProjMtx * vec4(aPos, 0.0, 1.0);\n"
+        "}\n";
+    static const char *fs_src =
+        "#version 460 core\n"
+        "in vec2 vUV;\n"
+        "in vec4 vColor;\n"
+        "out vec4 oColor;\n"
+        "void main() { oColor = vColor; }\n";
+
+    ImguiStyleVert verts[4] = {
+        {{0.0f, 0.0f}, {0.0f, 0.0f}, {255u, 128u, 0u, 255u}},
+        {{(float)size, 0.0f}, {1.0f, 0.0f}, {255u, 128u, 0u, 255u}},
+        {{(float)size, (float)size}, {1.0f, 1.0f}, {255u, 128u, 0u, 255u}},
+        {{0.0f, (float)size}, {0.0f, 1.0f}, {255u, 128u, 0u, 255u}},
+    };
+    ImguiStyleVertF verts_f[4];
+    const GLushort indices[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+    GLuint prog = 0u, fbo = 0u, tex = 0u;
+    GLuint vao_ubyte = 0u, vao_float = 0u, vbo_ubyte = 0u, vbo_float = 0u;
+    GLuint ebo = 0u;
+    GLint proj_loc = -1;
+    float proj[16];
+    unsigned char px[4] = {0};
+    int result = 1;
+
+    for (int i = 0; i < 4; ++i) {
+        verts_f[i].pos[0] = verts[i].pos[0];
+        verts_f[i].pos[1] = verts[i].pos[1];
+        verts_f[i].uv[0] = verts[i].uv[0];
+        verts_f[i].uv[1] = verts[i].uv[1];
+        verts_f[i].col[0] = (float)verts[i].col[0] / 255.0f;
+        verts_f[i].col[1] = (float)verts[i].col[1] / 255.0f;
+        verts_f[i].col[2] = (float)verts[i].col[2] / 255.0f;
+        verts_f[i].col[3] = (float)verts[i].col[3] / 255.0f;
+    }
+    imgui_style_ortho(proj, (float)size, (float)size);
+
+    prog = link_program(vs_src, fs_src);
+    if (!prog) {
+        fprintf(stderr, "imgui_style_draw: program link failed\n");
+        return 1;
+    }
+
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, size, size);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                           GL_TEXTURE_2D, tex, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        fprintf(stderr, "imgui_style_draw: framebuffer incomplete\n");
+        goto cleanup;
+    }
+
+    glGenBuffers(1, &ebo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices,
+                 GL_STATIC_DRAW);
+
+    /* --- ubyte-normalised colour variant (ImGui's real layout) --------- */
+    glGenVertexArrays(1, &vao_ubyte);
+    glBindVertexArray(vao_ubyte);
+    glGenBuffers(1, &vbo_ubyte);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo_ubyte);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+    glEnableVertexAttribArray(0u);
+    glVertexAttribPointer(0u, 2, GL_FLOAT, GL_FALSE, sizeof(ImguiStyleVert),
+                          (const void *)0);
+    glEnableVertexAttribArray(1u);
+    glVertexAttribPointer(1u, 2, GL_FLOAT, GL_FALSE, sizeof(ImguiStyleVert),
+                          (const void *)(2 * sizeof(float)));
+    glEnableVertexAttribArray(2u);
+    glVertexAttribPointer(2u, 4, GL_UNSIGNED_BYTE, GL_TRUE,
+                          sizeof(ImguiStyleVert),
+                          (const void *)(4 * sizeof(float)));
+
+    /* --- float colour variant ----------------------------------------- */
+    glGenVertexArrays(1, &vao_float);
+    glBindVertexArray(vao_float);
+    glGenBuffers(1, &vbo_float);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo_float);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(verts_f), verts_f, GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+    glEnableVertexAttribArray(0u);
+    glVertexAttribPointer(0u, 2, GL_FLOAT, GL_FALSE, sizeof(ImguiStyleVertF),
+                          (const void *)0);
+    glEnableVertexAttribArray(1u);
+    glVertexAttribPointer(1u, 2, GL_FLOAT, GL_FALSE, sizeof(ImguiStyleVertF),
+                          (const void *)(2 * sizeof(float)));
+    glEnableVertexAttribArray(2u);
+    glVertexAttribPointer(2u, 4, GL_FLOAT, GL_FALSE, sizeof(ImguiStyleVertF),
+                          (const void *)(4 * sizeof(float)));
+
+    glUseProgram(prog);
+    proj_loc = glGetUniformLocation(prog, "ProjMtx");
+    if (proj_loc < 0) {
+        fprintf(stderr, "imgui_style_draw: ProjMtx location missing\n");
+        goto cleanup;
+    }
+    glUniformMatrix4fv(proj_loc, 1, GL_FALSE, proj);
+
+    /* ImGui's pipeline state, minus the parts under test. */
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glViewport(0, 0, size, size);
+    glDisable(GL_SCISSOR_TEST);
+
+    /* --- A: float colour into an FBO ---------------------------------- */
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindVertexArray(vao_float);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)0);
+    glFinish();
+    glReadPixels(size / 2, size / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (px[0] != kExpectR || px[1] != kExpectG || px[2] != kExpectB) {
+        fprintf(stderr,
+                "imgui_style_draw: float-colour draw into an FBO rasterised "
+                "nothing (got %u,%u,%u want %d,%d,%d)\n",
+                px[0], px[1], px[2], kExpectR, kExpectG, kExpectB);
+        goto cleanup;
+    }
+
+    /* --- B: ubyte-normalised colour into an FBO ----------------------- */
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindVertexArray(vao_ubyte);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)0);
+    glFinish();
+    glReadPixels(size / 2, size / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (px[0] != kExpectR || px[1] != kExpectG || px[2] != kExpectB) {
+        fprintf(stderr,
+                "imgui_style_draw: ubyte-normalised colour attribute lost "
+                "(got %u,%u,%u want %d,%d,%d)\n",
+                px[0], px[1], px[2], kExpectR, kExpectG, kExpectB);
+        goto cleanup;
+    }
+
+    /* --- C: same draw into the default framebuffer -------------------- */
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindVertexArray(vao_ubyte);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)0);
+    glFinish();
+    {
+        GLint vp[4] = {0, 0, 0, 0};
+        glGetIntegerv(GL_VIEWPORT, vp);
+        glReadPixels(vp[2] / 2, vp[3] / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    }
+    if (px[0] != kExpectR || px[1] != kExpectG || px[2] != kExpectB) {
+        fprintf(stderr,
+                "imgui_style_draw: default-framebuffer draw rasterised nothing "
+                "(got %u,%u,%u want %d,%d,%d)\n",
+                px[0], px[1], px[2], kExpectR, kExpectG, kExpectB);
+        goto cleanup;
+    }
+    result = 0;
+
+cleanup:
+    glBindVertexArray(0);
+    if (ebo) glDeleteBuffers(1, &ebo);
+    if (vbo_ubyte) glDeleteBuffers(1, &vbo_ubyte);
+    if (vbo_float) glDeleteBuffers(1, &vbo_float);
+    if (vao_ubyte) glDeleteVertexArrays(1, &vao_ubyte);
+    if (vao_float) glDeleteVertexArrays(1, &vao_float);
+    if (fbo) glDeleteFramebuffers(1, &fbo);
+    if (tex) glDeleteTextures(1, &tex);
+    if (prog) glDeleteProgram(prog);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    return result;
+}
+
+/* IDKEngine's own ImGui renderer (IDKEngine/Source/ThirdParty/ImGuiBackend.cs)
+ * is the only consumer of a second, much narrower drawing recipe:
+ *
+ *   - `layout(location = 0) uniform mat4 Projection` -- an explicit location
+ *     on a default-block uniform, uploaded with
+ *     glProgramUniformMatrix4fv(program, 0, 1, GL_FALSE, mvp) (no lookup)
+ *   - `layout(binding = 0) uniform sampler2D SamplerFont` -- explicit binding
+ *     on a default-block sampler, fed by glBindTextureUnit(0, ...)
+ *   - the whole vertex array is configured through DSA only
+ *     (glVertexArrayVertexBuffer / glVertexArrayAttribFormat /
+ *      glVertexArrayAttribBinding / glVertexArrayElementBuffer)
+ *   - every frame re-specifies the streams with glNamedBufferData(NULL) and
+ *     refills them with glNamedBufferSubData
+ *   - glDrawElementsBaseVertex with GL_UNSIGNED_SHORT indices
+ *
+ * A zeroed Projection matrix collapses every vertex onto one point, which
+ * rasterises nothing while raising no GL error -- so a broken upload here
+ * shows up as a black overlay, not as a failure code.  The three variants
+ * below separate "the explicit location never receives the matrix" from "the
+ * DSA vertex array is set up wrong".
+ */
+static void imgui_backend_draw_once(GLuint prog, GLuint vao, GLuint vbo,
+                                    GLuint ebo, GLuint tex, const float *mvp,
+                                    int upload_mode, int stream_buffers,
+                                    int tex_bind_mode, unsigned char *out_px)
+{
+    const float quad[4][2] = {
+        {0.0f, 0.0f}, {64.0f, 0.0f}, {64.0f, 64.0f}, {0.0f, 64.0f}};
+    ImguiStyleVert verts[4];
+    const GLushort indices[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+
+    for (int i = 0; i < 4; ++i) {
+        verts[i].pos[0] = quad[i][0];
+        verts[i].pos[1] = quad[i][1];
+        verts[i].uv[0] = (i == 1 || i == 2) ? 1.0f : 0.0f;
+        verts[i].uv[1] = (i >= 2) ? 1.0f : 0.0f;
+        verts[i].col[0] = 255u;
+        verts[i].col[1] = 128u;
+        verts[i].col[2] = 0u;
+        verts[i].col[3] = 255u;
+    }
+
+    if (stream_buffers) {
+        /* Streaming refresh exactly like the application: orphan, then
+         * subdata, every draw. */
+        glNamedBufferData(vbo, (GLsizeiptr)sizeof(verts), NULL, GL_STATIC_DRAW);
+        glNamedBufferSubData(vbo, 0, (GLsizeiptr)sizeof(verts), verts);
+        glNamedBufferData(ebo, (GLsizeiptr)sizeof(indices), NULL,
+                          GL_STATIC_DRAW);
+        glNamedBufferSubData(ebo, 0, (GLsizeiptr)sizeof(indices), indices);
+    } else {
+        /* One-shot upload of the same data through the same DSA entry. */
+        glNamedBufferSubData(vbo, 0, (GLsizeiptr)sizeof(verts), verts);
+        glNamedBufferSubData(ebo, 0, (GLsizeiptr)sizeof(indices), indices);
+    }
+
+    glUseProgram(prog);
+    switch (upload_mode) {
+    case 0: /* what the application does: no lookup, location literal 0 */
+        glProgramUniformMatrix4fv(prog, 0, 1, GL_FALSE, mvp);
+        break;
+    case 1: { /* classic per-program state: looked-up location */
+        const GLint loc = glGetUniformLocation(prog, "Projection");
+        glUseProgram(prog);
+        glUniformMatrix4fv(loc, 1, GL_FALSE, mvp);
+        break;
+    }
+    default: { /* DSA entry point with a looked-up location */
+        const GLint loc = glGetUniformLocation(prog, "Projection");
+        glProgramUniformMatrix4fv(prog, loc, 1, GL_FALSE, mvp);
+        break;
+    }
+    }
+
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, 64, 64);
+
+    glBindVertexArray(vao);
+    switch (tex_bind_mode) {
+    case 0: /* what the application does: DSA unit bind, no uniform write */
+        glBindTextureUnit(0, tex);
+        break;
+    case 1: /* classic bind through glActiveTexture */
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        break;
+    case 2: /* classic bind + explicit sampler uniform write */
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glUseProgram(prog);
+        glUniform1i(glGetUniformLocation(prog, "SamplerFont"), 0);
+        break;
+    default: /* DSA unit bind + explicit sampler uniform write */
+        glBindTextureUnit(0, tex);
+        glUseProgram(prog);
+        glUniform1i(glGetUniformLocation(prog, "SamplerFont"), 0);
+        break;
+    }
+    glDrawElementsBaseVertex(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT,
+                             (const void *)0, 0);
+    glDisable(GL_SCISSOR_TEST);
+
+    glFinish();
+    {
+        GLint vp[4] = {0, 0, 0, 0};
+        glGetIntegerv(GL_VIEWPORT, vp);
+        glReadPixels(vp[2] / 2, vp[3] / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                     out_px);
+    }
+}
+
+static int test_imgui_backend_draw(unsigned char *pixels, const char *out_path)
+{
+    (void)pixels;
+    (void)out_path;
+    enum { size = 64 };
+    static const char *vs_src =
+        "#version 460 core\n"
+        "layout(location = 0) uniform mat4 Projection;\n"
+        "layout(location = 0) in vec2 Position;\n"
+        "layout(location = 1) in vec2 TexCoord;\n"
+        "layout(location = 2) in vec4 Color;\n"
+        "out InOutData\n"
+        "{\n"
+        "    vec4 Color;\n"
+        "    vec2 TexCoord;\n"
+        "} outData;\n"
+        "void main()\n"
+        "{\n"
+        "    gl_Position = Projection * vec4(Position, 0.0, 1.0);\n"
+        "    outData.Color = Color;\n"
+        "    outData.TexCoord = TexCoord;\n"
+        "}\n";
+    static const char *fs_src =
+        "#version 460 core\n"
+        "layout(location = 0) out vec4 FragColor;\n"
+        "layout(binding = 0) uniform sampler2D SamplerFont;\n"
+        "in InOutData\n"
+        "{\n"
+        "    vec4 Color;\n"
+        "    vec2 TexCoord;\n"
+        "} inData;\n"
+        "void main()\n"
+        "{\n"
+        "    FragColor = texture(SamplerFont, inData.TexCoord) * inData.Color;\n"
+        "}\n";
+    static const char *variant_name[3] = {
+        "glProgramUniformMatrix4fv(program, 0, ...) [as the application does]",
+        "glUseProgram + glUniformMatrix4fv(looked-up location)",
+        "glProgramUniformMatrix4fv(looked-up location)",
+    };
+    const unsigned char white_texel[4] = {255u, 255u, 255u, 255u};
+    GLuint prog = 0u, fbo = 0u, tex_target = 0u, font_tex = 0u;
+    GLuint vao = 0u, vao_classic = 0u, vbo = 0u, ebo = 0u;
+    int any_fail = 0;
+    float mvp[16];
+    unsigned char px[4] = {0};
+    int result = 1;
+
+    imgui_style_ortho(mvp, (float)size, (float)size);
+
+    prog = link_program(vs_src, fs_src);
+    if (!prog) {
+        fprintf(stderr, "imgui_backend_draw: program link failed\n");
+        return 1;
+    }
+
+    fprintf(stderr,
+            "imgui_backend_draw: Projection location=%d SamplerFont location=%d "
+            "Position=%d TexCoord=%d Color=%d\n",
+            (int)glGetUniformLocation(prog, "Projection"),
+            (int)glGetUniformLocation(prog, "SamplerFont"),
+            (int)glGetAttribLocation(prog, "Position"),
+            (int)glGetAttribLocation(prog, "TexCoord"),
+            (int)glGetAttribLocation(prog, "Color"));
+
+    /* 1x1 opaque white "font atlas" through the DSA texture path. */
+    glCreateTextures(GL_TEXTURE_2D, 1, &font_tex);
+    glTextureStorage2D(font_tex, 1, GL_RGBA8, 1, 1);
+    glTextureSubImage2D(font_tex, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                        white_texel);
+    glTextureParameteri(font_tex, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTextureParameteri(font_tex, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    {
+        unsigned char atlas_texel[4] = {0u, 0u, 0u, 0u};
+        glGetTextureImage(font_tex, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                          (GLsizei)sizeof(atlas_texel), atlas_texel);
+        fprintf(stderr,
+                "imgui_backend_draw: DSA 1x1 texture readback = %u,%u,%u,%u "
+                "(want 255,255,255,255)\n",
+                atlas_texel[0], atlas_texel[1], atlas_texel[2], atlas_texel[3]);
+    }
+
+    glGenTextures(1, &tex_target);
+    glBindTexture(GL_TEXTURE_2D, tex_target);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, size, size);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                           GL_TEXTURE_2D, tex_target, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        fprintf(stderr, "imgui_backend_draw: framebuffer incomplete\n");
+        goto cleanup;
+    }
+    glViewport(0, 0, size, size);
+
+    /* DSA-only vertex array, mirroring ImGuiBackend.CreateDeviceObjects. */
+    glCreateVertexArrays(1, &vao);
+    glCreateBuffers(1, &vbo);
+    glCreateBuffers(1, &ebo);
+    glNamedBufferData(vbo, (GLsizeiptr)(4 * sizeof(ImguiStyleVert)), NULL,
+                      GL_STATIC_DRAW);
+    glNamedBufferData(ebo, (GLsizeiptr)(6 * sizeof(GLushort)), NULL,
+                      GL_STATIC_DRAW);
+    glVertexArrayVertexBuffer(vao, 0, vbo, 0, (GLsizei)sizeof(ImguiStyleVert));
+    glVertexArrayElementBuffer(vao, ebo);
+    glEnableVertexArrayAttrib(vao, 0);
+    glVertexArrayAttribFormat(vao, 0, 2, GL_FLOAT, GL_FALSE, 0);
+    glVertexArrayAttribBinding(vao, 0, 0);
+    glEnableVertexArrayAttrib(vao, 1);
+    glVertexArrayAttribFormat(vao, 1, 2, GL_FLOAT, GL_FALSE, 8);
+    glVertexArrayAttribBinding(vao, 1, 0);
+    glEnableVertexArrayAttrib(vao, 2);
+    glVertexArrayAttribFormat(vao, 2, 4, GL_UNSIGNED_BYTE, GL_TRUE, 16);
+    glVertexArrayAttribBinding(vao, 2, 0);
+
+    /* Second array with the classic (non-DSA) attribute setup, so the two
+     * configuration routes can be compared against the same program. */
+    glGenVertexArrays(1, &vao_classic);
+    glBindVertexArray(vao_classic);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+    glEnableVertexAttribArray(0u);
+    glVertexAttribPointer(0u, 2, GL_FLOAT, GL_FALSE, sizeof(ImguiStyleVert),
+                          (const void *)0);
+    glEnableVertexAttribArray(1u);
+    glVertexAttribPointer(1u, 2, GL_FLOAT, GL_FALSE, sizeof(ImguiStyleVert),
+                          (const void *)8);
+    glEnableVertexAttribArray(2u);
+    glVertexAttribPointer(2u, 4, GL_UNSIGNED_BYTE, GL_TRUE,
+                          sizeof(ImguiStyleVert), (const void *)16);
+
+    {
+        static const char *case_name[4] = {
+            "DSA array + streaming buffers",
+            "DSA array + one-shot buffers",
+            "classic array + streaming buffers",
+            "classic array + one-shot buffers",
+        };
+        int failed_variants = 0;
+        for (int c = 0; c < 4; ++c) {
+            const GLuint use_vao = (c < 2) ? vao : vao_classic;
+            const int stream = (c % 2 == 0) ? 1 : 0;
+            const int upload_mode = (c == 0) ? 0 : 1;
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            /* Blue clear: it separates "the quad rasterised but sampled a
+             * black texel" (black pixel) from "the geometry collapsed"
+             * (blue pixel, i.e. the clear colour survived). */
+            glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            imgui_backend_draw_once(prog, use_vao, vbo, ebo, font_tex, mvp,
+                                    upload_mode, stream, 0, px);
+            if (px[0] != 255u || px[1] != 128u || px[2] != 0u) {
+                const char *diagnosis =
+                    (px[0] == 0u && px[1] == 0u && px[2] == 255u)
+                        ? "geometry collapsed (clear colour survived)"
+                        : ((px[0] == 0u && px[1] == 0u && px[2] == 0u)
+                               ? "quad rasterised but the sampled texel was black"
+                               : "unexpected colour");
+                fprintf(stderr,
+                        "imgui_backend_draw: case %d (%s, matrix via %s): %s "
+                        "(got %u,%u,%u want 255,128,0)\n",
+                        c, case_name[c], variant_name[upload_mode], diagnosis,
+                        px[0], px[1], px[2]);
+                failed_variants++;
+            }
+        }
+        if (failed_variants != 0) {
+            any_fail = 1;
+        }
+    }
+    /* Which qualifier breaks the program?  Rebuild the same shaders without
+     * the explicit location on the matrix and/or without the explicit binding
+     * on the sampler; 2x2 says exactly which one MGL mishandles. */
+    {
+        static const char *vs_explicit =
+            "#version 460 core\n"
+            "layout(location = 0) uniform mat4 Projection;\n"
+            "layout(location = 0) in vec2 Position;\n"
+            "layout(location = 1) in vec2 TexCoord;\n"
+            "layout(location = 2) in vec4 Color;\n"
+            "out InOutData { vec4 Color; vec2 TexCoord; } outData;\n"
+            "void main() {\n"
+            "    gl_Position = Projection * vec4(Position, 0.0, 1.0);\n"
+            "    outData.Color = Color;\n"
+            "    outData.TexCoord = TexCoord;\n"
+            "}\n";
+        static const char *vs_plain =
+            "#version 460 core\n"
+            "uniform mat4 Projection;\n"
+            "layout(location = 0) in vec2 Position;\n"
+            "layout(location = 1) in vec2 TexCoord;\n"
+            "layout(location = 2) in vec4 Color;\n"
+            "out InOutData { vec4 Color; vec2 TexCoord; } outData;\n"
+            "void main() {\n"
+            "    gl_Position = Projection * vec4(Position, 0.0, 1.0);\n"
+            "    outData.Color = Color;\n"
+            "    outData.TexCoord = TexCoord;\n"
+            "}\n";
+        static const char *fs_explicit =
+            "#version 460 core\n"
+            "layout(location = 0) out vec4 FragColor;\n"
+            "layout(binding = 0) uniform sampler2D SamplerFont;\n"
+            "in InOutData { vec4 Color; vec2 TexCoord; } inData;\n"
+            "void main() {\n"
+            "    FragColor = texture(SamplerFont, inData.TexCoord) * inData.Color;\n"
+            "}\n";
+        static const char *fs_plain =
+            "#version 460 core\n"
+            "layout(location = 0) out vec4 FragColor;\n"
+            "uniform sampler2D SamplerFont;\n"
+            "in InOutData { vec4 Color; vec2 TexCoord; } inData;\n"
+            "void main() {\n"
+            "    FragColor = texture(SamplerFont, inData.TexCoord) * inData.Color;\n"
+            "}\n";
+        int still_failing = 0;
+        for (int vi = 0; vi < 2; ++vi) {
+            for (int fi = 0; fi < 2; ++fi) {
+                const GLuint p2 = link_program(vi == 0 ? vs_explicit : vs_plain,
+                                               fi == 0 ? fs_explicit : fs_plain);
+                if (!p2) {
+                    fprintf(stderr,
+                            "imgui_backend_draw: qualifier case vs=%s fs=%s "
+                            "failed to link\n",
+                            vi == 0 ? "explicit" : "plain",
+                            fi == 0 ? "explicit" : "plain");
+                    still_failing++;
+                    continue;
+                }
+                glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+                glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+                glClear(GL_COLOR_BUFFER_BIT);
+                imgui_backend_draw_once(p2, vao_classic, vbo, ebo, font_tex,
+                                        mvp, 1, 0, 0, px);
+                if (px[0] != 255u || px[1] != 128u || px[2] != 0u) {
+                    fprintf(stderr,
+                            "imgui_backend_draw: vs=%s fs=%s -> got %u,%u,%u "
+                            "(Projection loc=%d, SamplerFont loc=%d)\n",
+                            vi == 0 ? "explicit-location" : "plain",
+                            fi == 0 ? "explicit-binding" : "plain", px[0],
+                            px[1], px[2],
+                            (int)glGetUniformLocation(p2, "Projection"),
+                            (int)glGetUniformLocation(p2, "SamplerFont"));
+                    still_failing++;
+                }
+                glDeleteProgram(p2);
+            }
+        }
+        if (still_failing != 0) {
+            any_fail = 1;
+        }
+    }
+
+    /* Which texture-binding route actually feeds the sampler?  This is the
+     * decisive one: the fragment stage multiplies by the atlas sample, so a
+     * sampler that reads nothing turns every ImGui pixel transparent. */
+    {
+        static const char *bind_name[4] = {
+            "glBindTextureUnit(0) only [as the application does]",
+            "glActiveTexture + glBindTexture",
+            "glActiveTexture + glBindTexture + glUniform1i",
+            "glBindTextureUnit(0) + glUniform1i",
+        };
+        int bind_fail = 0;
+        for (int b = 0; b < 4; ++b) {
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            imgui_backend_draw_once(prog, vao_classic, vbo, ebo, font_tex, mvp,
+                                    1, 0, b, px);
+            fprintf(stderr,
+                    "imgui_backend_draw: bind=%d (%s) -> %u,%u,%u,%u\n",
+                    b, bind_name[b], px[0], px[1], px[2], px[3]);
+            if (px[0] != 255u || px[1] != 128u || px[2] != 0u) {
+                bind_fail++;
+            }
+        }
+        if (bind_fail == 4) {
+            fprintf(stderr,
+                    "imgui_backend_draw: no texture-binding route reaches the "
+                    "sampler\n");
+        }
+    }
+
+    /* GL 4.6 section 7.6: a matrix uniform consumes one location per column,
+     * so `mat4 A; mat4 B; sampler2D S;` must report 0, 4 and 8.  Overlapping
+     * locations are what lets the per-frame matrix upload clobber the
+     * sampler's unit selection -- and a sampler that has lost its unit reads
+     * zero, which is invisible against a black background. */
+    {
+        static const char *loc_vs =
+            "#version 460 core\n"
+            "uniform mat4 A;\n"
+            "uniform mat4 B;\n"
+            "layout(location = 0) in vec2 P;\n"
+            "void main() { gl_Position = A * B * vec4(P, 0.0, 1.0); }\n";
+        static const char *loc_fs =
+            "#version 460 core\n"
+            "uniform sampler2D S;\n"
+            "layout(location = 0) out vec4 C;\n"
+            "void main() { C = texture(S, vec2(0.5, 0.5)); }\n";
+        GLuint p3 = link_program(loc_vs, loc_fs);
+        if (!p3) {
+            fprintf(stderr,
+                    "imgui_backend_draw: location-numbering program failed to "
+                    "link\n");
+            any_fail = 1;
+        } else {
+            const GLint a = glGetUniformLocation(p3, "A");
+            const GLint b = glGetUniformLocation(p3, "B");
+            const GLint smp = glGetUniformLocation(p3, "S");
+            fprintf(stderr,
+                    "imgui_backend_draw: mat4 A=%d mat4 B=%d sampler S=%d "
+                    "(spec expects 0, 4, 8)\n",
+                    (int)a, (int)b, (int)smp);
+            if (b != 4 || smp != 8) {
+                fprintf(stderr,
+                        "imgui_backend_draw: uniform locations do not advance "
+                        "past a matrix, so a later sampler shares a slot with "
+                        "it\n");
+                any_fail = 1;
+            }
+            glDeleteProgram(p3);
+        }
+    }
+    /* Same sampler, but preceded by a plain float instead of a matrix.  If
+     * this one samples, the sampler only breaks behind a matrix; if it fails
+     * too, a sampler simply cannot live outside location 0. */
+    {
+        static const char *pad_vs =
+            "#version 460 core\n"
+            "uniform float Pad;\n"
+            "layout(location = 0) in vec2 P;\n"
+            "layout(location = 1) in vec2 T;\n"
+            "out vec2 vT;\n"
+            "void main() { vT = T; gl_Position = vec4(P * 2.0 - 1.0, Pad * 0.0, 1.0); }\n";
+        static const char *pad_fs =
+            "#version 460 core\n"
+            "uniform sampler2D S;\n"
+            "layout(location = 0) out vec4 C;\n"
+            "in vec2 vT;\n"
+            "void main() { C = texture(S, vT) * vec4(1.0, 0.5, 0.0, 1.0); }\n";
+        GLuint p5 = link_program(pad_vs, pad_fs);
+        if (!p5) {
+            fprintf(stderr,
+                    "imgui_backend_draw: float-pad program failed to link\n");
+            any_fail = 1;
+        } else {
+            fprintf(stderr,
+                    "imgui_backend_draw: float-pad program Pad=%d S=%d\n",
+                    (int)glGetUniformLocation(p5, "Pad"),
+                    (int)glGetUniformLocation(p5, "S"));
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glUseProgram(p5);
+            glViewport(0, 0, size, size);
+            glDisable(GL_SCISSOR_TEST);
+            glBindVertexArray(vao_classic);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, font_tex);
+            {
+                ImguiStyleVert v[4];
+                const float p[4][2] = {{0.0f, 0.0f}, {1.0f, 0.0f},
+                                       {1.0f, 1.0f}, {0.0f, 1.0f}};
+                const GLushort idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+                for (int i = 0; i < 4; ++i) {
+                    v[i].pos[0] = p[i][0];
+                    v[i].pos[1] = p[i][1];
+                    v[i].uv[0] = 0.5f;
+                    v[i].uv[1] = 0.5f;
+                    v[i].col[0] = 255u;
+                    v[i].col[1] = 255u;
+                    v[i].col[2] = 255u;
+                    v[i].col[3] = 255u;
+                }
+                glNamedBufferSubData(vbo, 0, (GLsizeiptr)sizeof(v), v);
+                glNamedBufferSubData(ebo, 0, (GLsizeiptr)sizeof(idx), idx);
+            }
+            glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)0);
+            glFinish();
+            glReadPixels(size / 2, size / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            fprintf(stderr,
+                    "imgui_backend_draw: float-pad result -> %u,%u,%u "
+                    "(want 255,128,0)\n",
+                    px[0], px[1], px[2]);
+            if (px[0] != 255u || px[1] != 128u || px[2] != 0u) {
+                fprintf(stderr,
+                        "imgui_backend_draw: a sampler at a non-zero location "
+                        "does not see its texture\n");
+                any_fail = 1;
+            }
+            glDeleteProgram(p5);
+        }
+    }
+
+    /* Push the sampler to location 4 with plain vectors instead of a matrix.
+     * Fails  -> the breakage follows the location number, not the type.
+     * Passes -> only a matrix damages the sampler. */
+    {
+        static const char *vec_vs =
+            "#version 460 core\n"
+            "uniform vec4 P0;\n"
+            "uniform vec4 P1;\n"
+            "uniform vec4 P2;\n"
+            "uniform vec4 P3;\n"
+            "layout(location = 0) in vec2 P;\n"
+            "layout(location = 1) in vec2 T;\n"
+            "out vec2 vT;\n"
+            "void main() {\n"
+            "    vT = T;\n"
+            "    float z = (P0.x + P1.x + P2.x + P3.x) * 0.0;\n"
+            "    gl_Position = vec4(P * 2.0 - 1.0, z, 1.0);\n"
+            "}\n";
+        static const char *vec_fs =
+            "#version 460 core\n"
+            "uniform sampler2D S;\n"
+            "layout(location = 0) out vec4 C;\n"
+            "in vec2 vT;\n"
+            "void main() { C = texture(S, vT) * vec4(1.0, 0.5, 0.0, 1.0); }\n";
+        GLuint p6 = link_program(vec_vs, vec_fs);
+        if (!p6) {
+            fprintf(stderr,
+                    "imgui_backend_draw: vec-pad program failed to link\n");
+            any_fail = 1;
+        } else {
+            fprintf(stderr,
+                    "imgui_backend_draw: vec-pad program P0=%d P1=%d P2=%d "
+                    "P3=%d S=%d\n",
+                    (int)glGetUniformLocation(p6, "P0"),
+                    (int)glGetUniformLocation(p6, "P1"),
+                    (int)glGetUniformLocation(p6, "P2"),
+                    (int)glGetUniformLocation(p6, "P3"),
+                    (int)glGetUniformLocation(p6, "S"));
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glUseProgram(p6);
+            glViewport(0, 0, size, size);
+            glDisable(GL_SCISSOR_TEST);
+            glBindVertexArray(vao_classic);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, font_tex);
+            {
+                ImguiStyleVert v[4];
+                const float q[4][2] = {{0.0f, 0.0f}, {1.0f, 0.0f},
+                                       {1.0f, 1.0f}, {0.0f, 1.0f}};
+                const GLushort idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+                for (int i = 0; i < 4; ++i) {
+                    v[i].pos[0] = q[i][0];
+                    v[i].pos[1] = q[i][1];
+                    v[i].uv[0] = 0.5f;
+                    v[i].uv[1] = 0.5f;
+                    v[i].col[0] = 255u;
+                    v[i].col[1] = 255u;
+                    v[i].col[2] = 255u;
+                    v[i].col[3] = 255u;
+                }
+                glNamedBufferSubData(vbo, 0, (GLsizeiptr)sizeof(v), v);
+                glNamedBufferSubData(ebo, 0, (GLsizeiptr)sizeof(idx), idx);
+            }
+            glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)0);
+            glFinish();
+            glReadPixels(size / 2, size / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            fprintf(stderr,
+                    "imgui_backend_draw: vec-pad result -> %u,%u,%u "
+                    "(want 255,128,0)\n",
+                    px[0], px[1], px[2]);
+            if (px[0] != 255u || px[1] != 128u || px[2] != 0u) {
+                fprintf(stderr,
+                        "imgui_backend_draw: a sampler behind plain vectors "
+                        "also loses its texture (location-dependent)\n");
+                any_fail = 1;
+            }
+            glDeleteProgram(p6);
+        }
+    }
+
+    /* Control: the same sampler with no matrix in front of it.  If this one
+     * samples correctly, the sampler path itself is fine and the matrix is
+     * what destroys it. */
+    {
+        static const char *solo_vs =
+            "#version 460 core\n"
+            "layout(location = 0) in vec2 P;\n"
+            "layout(location = 1) in vec2 T;\n"
+            "out vec2 vT;\n"
+            "void main() { vT = T; gl_Position = vec4(P * 2.0 - 1.0, 0.0, 1.0); }\n";
+        static const char *solo_fs =
+            "#version 460 core\n"
+            "uniform sampler2D S;\n"
+            "layout(location = 0) out vec4 C;\n"
+            "in vec2 vT;\n"
+            "void main() { C = texture(S, vT) * vec4(1.0, 0.5, 0.0, 1.0); }\n";
+        GLuint p4 = link_program(solo_vs, solo_fs);
+        if (!p4) {
+            fprintf(stderr,
+                    "imgui_backend_draw: sampler-only program failed to link\n");
+            any_fail = 1;
+        } else {
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glUseProgram(p4);
+            glViewport(0, 0, size, size);
+            glDisable(GL_SCISSOR_TEST);
+            glBindVertexArray(vao_classic);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, font_tex);
+            glBindBuffer(GL_ARRAY_BUFFER, vbo);
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(4 * sizeof(ImguiStyleVert)),
+                         NULL, GL_STATIC_DRAW);
+            {
+                float p[4][2] = {{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f},
+                                 {0.0f, 1.0f}};
+                ImguiStyleVert v[4];
+                const GLushort idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+                for (int i = 0; i < 4; ++i) {
+                    v[i].pos[0] = p[i][0];
+                    v[i].pos[1] = p[i][1];
+                    v[i].uv[0] = 0.5f;
+                    v[i].uv[1] = 0.5f;
+                    v[i].col[0] = 255u;
+                    v[i].col[1] = 255u;
+                    v[i].col[2] = 255u;
+                    v[i].col[3] = 255u;
+                }
+                glNamedBufferSubData(vbo, 0, (GLsizeiptr)sizeof(v), v);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+                glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)sizeof(idx),
+                             NULL, GL_STATIC_DRAW);
+                glNamedBufferSubData(ebo, 0, (GLsizeiptr)sizeof(idx), idx);
+            }
+            glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)0);
+            glFinish();
+            glReadPixels(size / 2, size / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            fprintf(stderr,
+                    "imgui_backend_draw: sampler-only control -> %u,%u,%u "
+                    "(want 255,128,0)\n",
+                    px[0], px[1], px[2]);
+            if (px[0] != 255u || px[1] != 128u || px[2] != 0u) {
+                fprintf(stderr,
+                        "imgui_backend_draw: even a lone default-block sampler "
+                        "does not see its texture\n");
+                any_fail = 1;
+            }
+            glDeleteProgram(p4);
+        }
+    }
+
+    if (any_fail != 0) {
+        goto cleanup;
+    }
+    result = 0;
+
+cleanup:
+    glBindVertexArray(0);
+    if (vao) glDeleteVertexArrays(1, &vao);
+    if (vbo) glDeleteBuffers(1, &vbo);
+    if (ebo) glDeleteBuffers(1, &ebo);
+    if (vao_classic) glDeleteVertexArrays(1, &vao_classic);
+    if (font_tex) glDeleteTextures(1, &font_tex);
+    if (fbo) glDeleteFramebuffers(1, &fbo);
+    if (tex_target) glDeleteTextures(1, &tex_target);
+    if (prog) glDeleteProgram(prog);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    return result;
+}
+
 /* ------------------------------------------------------------------ */
 /* Test registry                                                      */
 /* ------------------------------------------------------------------ */
@@ -32271,6 +33413,11 @@ static const TestCase TESTS[] = {
                     test_draw_buffer_texture_attachment),
     SELF_CHECK_TEST("buffer_subdata_inflight_cow",
                     test_buffer_subdata_inflight_cow),
+    SELF_CHECK_TEST("named_buffer_data_respecify",
+                    test_named_buffer_data_respecify),
+    SELF_CHECK_TEST("compat_quads", test_compat_quads),
+    SELF_CHECK_TEST("imgui_style_draw", test_imgui_style_draw),
+    SELF_CHECK_TEST("imgui_backend_draw", test_imgui_backend_draw),
     /* depth_test/stencil use probe-style fns (test_depth_probe /
      * test_stencil_probe): hardcoded per-program values.
      * uniform_alias gates the cross-stage uniform-location fix (program.c

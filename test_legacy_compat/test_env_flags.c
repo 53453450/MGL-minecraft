@@ -62,6 +62,7 @@ static const char *const k_expected_names[] = {
     "MGL_SYNC_AFTER_GS",
     "MGL_SYNC_STRICT",
     "MGL_UNLOCKED_SKIP_PRESENT",
+    "MGL_COMPAT_QUADS",
     "MGL_VAR_DBG",
     "MGL_ABLATE_GS_REBIND",
     "MGL_AIR_VERIFY",

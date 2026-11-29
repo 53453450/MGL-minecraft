@@ -333,6 +333,27 @@ static GLuint mglCurrentElementBufferName(GLMContext ctx, const char *caller)
     return buf ? buf->name : 0u;
 }
 
+/* --- GL_QUADS compatibility quirk (MGL_COMPAT_QUADS=1) -------------------
+ * GL_QUADS is a compatibility-profile primitive: the GL 3.2+ core profile
+ * removes it, and MGL advertises GL_CONTEXT_CORE_PROFILE_BIT (glm_params.c),
+ * so a spec-faithful core context must raise GL_INVALID_ENUM.  Applications
+ * written against desktop GL still emit it, because a desktop driver handed
+ * no profile hint defaults to compatibility — IDKEngine's sky box and its
+ * debug box renderer both draw 24 quads.
+ *
+ * The quirk is OFF by default so CTS and core-profile correctness are
+ * untouched.  Enabled, each quad becomes the two triangles (v0,v1,v2) and
+ * (v0,v2,v3) through the same scratch-EBO path that glDrawElements client
+ * pointers already use; gl_VertexID stays correct because the generated
+ * indices carry the source `first` offset and baseVertex is unchanged.
+ *
+ * Indexed GL_QUADS stays unsupported: expanding it would mean rewriting the
+ * application's index stream, which lives in GPU memory by then. */
+static int mglCompatQuadsEnabled(void)
+{
+    return mglEnvFlagIsEnabled(MGL_ENV_COMPAT_QUADS) != 0;
+}
+
 bool check_draw_modes(GLenum mode)
 {
     switch(mode)
@@ -1662,7 +1683,98 @@ static Program *mglCurrentExpandedGeometryDrawProgram(GLMContext ctx)
 }
 
 /* The 8-step unified draw frontend (S1-S11 + S14/S15). */
-static void mglDrawDispatch(GLMContext ctx, const MGLDrawCommand *cmd)
+/* Build the triangle-list equivalent of a non-indexed GL_QUADS command and
+ * stage its indices in the context scratch EBO.  Returns 1 when *dst is ready,
+ * 0 when the draw should be dropped.
+ *
+ * The scratch EBO is deliberately left bound afterwards: the renderer
+ * resolves an indexed draw's element buffer from the live VAO on the
+ * immediate path, exactly as the glDrawElements client-pointer path does, and
+ * mglEnsureElementBufferForDraw already tells that scratch buffer apart from
+ * an application-owned EBO. */
+static int mglExpandQuadsCommand(GLMContext ctx, const MGLDrawCommand *src,
+                                 MGLDrawCommand *dst)
+{
+    static uint64_t s_indexed_quads_rejected = 0;
+    static uint64_t s_quads_expanded = 0;
+    Buffer *scratch;
+    GLuint *idx;
+    GLsizei quads, nidx, k;
+
+    if (mglCmdIsIndexed(src->type)) {
+        if (should_log_throttled(&s_indexed_quads_rejected, 1, 1000)) {
+            fprintf(stderr,
+                    "MGL WARNING: indexed GL_QUADS is not emulated even with "
+                    "MGL_COMPAT_QUADS=1; the draw is dropped "
+                    "(occurrence=%llu)\n",
+                    (unsigned long long)s_indexed_quads_rejected);
+        }
+        ERROR_RETURN(GL_INVALID_ENUM);
+        return 0;
+    }
+    /* An incomplete trailing quad is ignored, matching compatibility-profile
+     * behaviour for a vertex count that is not a multiple of four. */
+    switch (src->type) {
+        case MGL_CMD_DRAW_ARRAYS:
+        case MGL_CMD_DRAW_ARRAYS_INSTANCED:
+        case MGL_CMD_DRAW_ARRAYS_INSTANCED_BASE_INSTANCE:
+            break;
+        default:
+            return 0;
+    }
+    quads = src->count / 4;
+    if (quads <= 0 || src->first < 0) {
+        return 0;
+    }
+    if (quads > (GLsizei)(INT32_MAX / 6)) {
+        return 0;
+    }
+    nidx = quads * 6;
+    idx = (GLuint *)malloc((size_t)nidx * sizeof(GLuint));
+    if (!idx) {
+        return 0;
+    }
+    for (k = 0; k < quads; k++) {
+        const GLuint base = (GLuint)(src->first + (GLint)k * 4);
+        idx[6 * k + 0] = base;
+        idx[6 * k + 1] = base + 1u;
+        idx[6 * k + 2] = base + 2u;
+        idx[6 * k + 3] = base;
+        idx[6 * k + 4] = base + 2u;
+        idx[6 * k + 5] = base + 3u;
+    }
+
+    if (!mglUploadClientElementIndices(ctx, nidx, GL_UNSIGNED_INT, idx)) {
+        free(idx);
+        return 0;
+    }
+    free(idx);
+    scratch = mglCurrentElementBuffer(ctx, "mglExpandQuadsCommand");
+    if (!scratch) {
+        return 0;
+    }
+
+    *dst = *src;
+    /* The command-type enum pairs every DRAW_ARRAYS_* with its indexed
+     * counterpart at the next value (draw_command.h). */
+    dst->type = (MGLDrawCommandType)(src->type + 1);
+    dst->mode = GL_TRIANGLES;
+    dst->first = 0;
+    dst->count = nidx;
+    dst->indexType = GL_UNSIGNED_INT;
+    dst->indexBufferOffset = 0u;
+    dst->element_buffer_name = scratch->name;
+
+    if (should_log_throttled(&s_quads_expanded, 1, 1000)) {
+        fprintf(stderr,
+                "MGL NOTE: MGL_COMPAT_QUADS=1 emulates GL_QUADS: %d quad(s) "
+                "expanded to %d triangles (first=%d)\n",
+                (int)quads, (int)nidx / 3, (int)src->first);
+    }
+    return 1;
+}
+
+static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
 {
     const bool indexed   = mglCmdIsIndexed(cmd->type);
     const bool instanced = mglCmdIsInstanced(cmd->type);
@@ -2021,6 +2133,28 @@ static void mglDrawDispatch(GLMContext ctx, const MGLDrawCommand *cmd)
             ERROR_RETURN(GL_INVALID_OPERATION);
             break;
     }
+}
+
+/* Front door for every non-indirect draw.  GL_QUADS is a compatibility-profile
+ * mode that the core profile removed; with MGL_COMPAT_QUADS=1 it is rewritten
+ * into an indexed triangle list before the core validator ever sees it, so the
+ * spec-faithful `check_draw_modes` path stays untouched for every other mode. */
+static void mglDrawDispatch(GLMContext ctx, const MGLDrawCommand *cmd)
+{
+    MGLDrawCommand expanded;
+
+    /* The entry points hand QUADS straight here, so the quirk flag has to be
+     * honoured on this path: with the flag off the command falls through to
+     * the core validator, which raises GL_INVALID_ENUM exactly as a
+     * core-profile context must. */
+    if (cmd->mode == GL_QUADS && mglCompatQuadsEnabled()) {
+        if (!mglExpandQuadsCommand(ctx, cmd, &expanded)) {
+            return;
+        }
+        mglDrawDispatchCore(ctx, &expanded);
+        return;
+    }
+    mglDrawDispatchCore(ctx, cmd);
 }
 
 

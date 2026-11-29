@@ -2210,8 +2210,15 @@ void mglNamedBufferData(GLMContext ctx, GLuint buffer, GLsizeiptr size, const vo
 
 
     // buffer was created via buffer storage call for immutable storage
-    if (ptr->storage_flags)
+    if (ptr->immutable_storage)
     {
+        /* Per GL 4.6 §6.2.1, glNamedBufferData on a buffer with immutable
+         * storage (created via glNamedBufferStorage) generates
+         * GL_INVALID_OPERATION.  The predicate must be immutable_storage, not
+         * storage_flags: the success path below writes storage_flags itself,
+         * so gating on it rejected the second re-specify of any buffer and
+         * left callers (ImGui's vertex/index staging store among them) with a
+         * stale too-small store.  Matches mglBufferData above. */
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
     }

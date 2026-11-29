@@ -6433,6 +6433,7 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
                                                 : UINT32_MAX;
                 ms->block_name = strdup(var_name);
                 ms->block_member_index = m;
+                ms->is_anon_block_member = is_anon_block ? 1 : 0;
                 s->module->symbols = (MGLIRSymbol **)realloc(
                     s->module->symbols,
                     (s->module->symbol_count + 1) * sizeof(MGLIRSymbol *));

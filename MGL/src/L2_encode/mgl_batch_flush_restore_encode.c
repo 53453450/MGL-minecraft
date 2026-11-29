@@ -299,6 +299,16 @@ static int mglBatchOpStreamIssueBatch(void *renderer, GLMContext glm_ctx,
     const uint32_t cmd_count = batch->command_count;
     MGLRendererStateView bareas;
     mglRendererFillStateView(renderer, &bareas);
+    /* Publish this batch's primitive mode before anything below can build the
+     * pipeline.  The immediate issue path stamps the mode per draw, but a
+     * deferred batch reaches the PSO build through the pass sync / PSO cache
+     * first, with the renderer's value still at its zero-initialised
+     * GL_POINTS.  mglRenderNeedsExplicitTopology then requests
+     * MTLPrimitiveTopologyClassPoint for a triangle batch; Metal rejects the
+     * mixture and silently drops every fragment (no GL error, empty render
+     * target) -- which is what made an all-triangles ImGui layer render black.
+     * The batch is a single PSO, so the first command's mode describes it. */
+    mglDrawHostSetLastPrimitiveMode(renderer, (GLenum)batch->commands[0].mode);
     void *bindingOwner =
         bareas.binding_state_owner ? *bareas.binding_state_owner : NULL;
     MGLRenderEncoderOwner *encOwner =

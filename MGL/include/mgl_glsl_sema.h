@@ -90,6 +90,9 @@ typedef struct MGLIRSymbol {
     MGLIRType **param_types;    /* owned array of copies */
     /* 1 = declared as `in|out Block { ... } [inst]`. */
     int is_io_block;
+    /* 1 = flattened member of an anonymous interface block (global namespace);
+     * 0 = member of a named block instance (accessed only as inst.field). */
+    int is_anon_block_member;
 } MGLIRSymbol;
 
 /* Shader-level module produced by semantic analysis.  Layouts on

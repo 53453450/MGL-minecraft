@@ -563,10 +563,10 @@ static GLint mglPlainUniformLocationCount(const MGLShaderResource *resource)
     if (resource->ubo_members && resource->ubo_member_count > 0u) {
         return 1;
     }
-    if (resource->gl_array_size > 1) {
-        return resource->gl_array_size;
-    }
-    return 1;
+    /* A matrix claims one location per column, so a mat4 behind another mat4
+     * starts at 4 rather than 1 (GL 4.6 §7.6). */
+    return mglUniformTypeLocationSpan(resource->gl_type,
+                                      resource->gl_array_size);
 }
 
 static int mglPlainUniformSpanAvailable(

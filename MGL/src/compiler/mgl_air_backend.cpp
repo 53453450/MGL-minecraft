@@ -3298,12 +3298,13 @@ llvm::Value *varValue(Codegen &cg, const VarSym &v, const MGLIRModule *mod) {
         return emitUBOLeafLoad(cg, cg.bufferPtr, off,
                                us ? us->type : nullptr, v.type);
     }
-    auto amit = cg.arrayMem.find(v.name);
+    const std::string key = mgl::air::lvalueStorageKey(v);
+    auto amit = cg.arrayMem.find(key);
     if (amit != cg.arrayMem.end()) {
-        llvm::Type *arrTy = cg.arrayMemTypes[v.name];
+        llvm::Type *arrTy = cg.arrayMemTypes[key];
         return cg.b->CreateAlignedLoad(arrTy, amit->second, llvm::Align(4));
     }
-    auto it = cg.lvalues.find(v.name);
+    auto it = cg.lvalues.find(key);
     if (it != cg.lvalues.end())
         return it->second;
     /* Unwritten out/attribute: undef. */
@@ -5207,8 +5208,9 @@ static void storeTessComputeVaryings(Codegen &cg, llvm::Value *record)
          * was written as undef -- KHR-GL46.tessellation_shader.tessellation_
          * shader_tessellation.max_in_out_attributes captured zeros for all 31
          * `Vertex.value[i]` fields. */
-        if (varying.type.isArray() && cg.arrayMem.count(varying.name)) {
-            auto memIt = cg.arrayMemTypes.find(varying.name);
+        const std::string vkey = mgl::air::lvalueStorageKey(varying);
+        if (varying.type.isArray() && cg.arrayMem.count(vkey)) {
+            auto memIt = cg.arrayMemTypes.find(vkey);
             if (memIt == cg.arrayMemTypes.end()) continue;
             auto *aty = llvm::dyn_cast<llvm::ArrayType>(memIt->second);
             if (!aty) continue;
@@ -5218,8 +5220,8 @@ static void storeTessComputeVaryings(Codegen &cg, llvm::Value *record)
             elem.type = elTy;
             const uint32_t n = (uint32_t)varying.type.arr;
             for (uint32_t k = 0; k < n; k++) {
-                llvm::Value *ep = arrayMemGEP(cg, varying.name,
-                                              cg.arrayMem[varying.name],
+                llvm::Value *ep = arrayMemGEP(cg, vkey,
+                                              cg.arrayMem[vkey],
                                               cg.b->getInt32(k));
                 llvm::Value *el = cg.b->CreateAlignedLoad(
                     aty->getElementType(), ep, llvm::Align(4));
@@ -5229,8 +5231,8 @@ static void storeTessComputeVaryings(Codegen &cg, llvm::Value *record)
             continue;
         }
         llvm::Type *ty = llvmType(varying.type, *cg.ctx);
-        llvm::Value *value = cg.lvalues.count(varying.name)
-            ? cg.lvalues[varying.name] : llvm::UndefValue::get(ty);
+        llvm::Value *value = cg.lvalues.count(vkey)
+            ? cg.lvalues[vkey] : llvm::UndefValue::get(ty);
         storeVaryingValueAtLocation(cg, record, varying, value);
     }
 }
@@ -5595,8 +5597,9 @@ static void storeGeometryStageOutStreamVaryings(Codegen &cg,
         if (v.kind != VarSym::OUTPUT || v.location == UINT32_MAX) continue;
         if (v.stream != stream) continue;
         llvm::Type *ty = llvmType(v.type, *cg.ctx);
-        llvm::Value *value = cg.lvalues.count(v.name)
-            ? cg.lvalues[v.name] : llvm::UndefValue::get(ty);
+        const std::string vkey = mgl::air::lvalueStorageKey(v);
+        llvm::Value *value = cg.lvalues.count(vkey)
+            ? cg.lvalues[vkey] : llvm::UndefValue::get(ty);
         storeVaryingValueAtLocation(cg, record, v, value);
     }
 }
@@ -8600,7 +8603,9 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                 llvm::Type *ty = llvmType(member->type, *cg.ctx);
                 if (v->getType() != ty)
                     v = coerceScalar(cg, v, member->type.scalar);
-                cg.lvalues[member->name] = v;
+                const std::string mkey = mgl::air::lvalueStorageKey(*member);
+                cg.lvalues[mkey] = v;
+                storeStageOut(cg, mkey.c_str(), v);
                 return v;
             }
         }
@@ -8715,9 +8720,10 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                     if (!idx) return nullptr;
                     MType elemTy = bmem->type;
                     elemTy.arr = 0;
-                    if (cg.arrayMem.count(bmem->name)) {
-                        llvm::Value *ep = arrayMemGEP(cg, bmem->name,
-                                                      cg.arrayMem[bmem->name],
+                    const std::string bkey = mgl::air::lvalueStorageKey(*bmem);
+                    if (cg.arrayMem.count(bkey)) {
+                        llvm::Value *ep = arrayMemGEP(cg, bkey,
+                                                      cg.arrayMem[bkey],
                                                       idx);
                         if (binop) {
                             llvm::Type *ety = llvmType(elemTy, *cg.ctx);
@@ -8733,10 +8739,10 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                     /* Value-semantics fallback: member aggregate lives in
                      * lvalues (assembled into the stage-out record at
                      * return). */
-                    if (!cg.lvalues.count(bmem->name))
-                        cg.lvalues[bmem->name] = llvm::UndefValue::get(
+                    if (!cg.lvalues.count(bkey))
+                        cg.lvalues[bkey] = llvm::UndefValue::get(
                             llvmType(bmem->type, *cg.ctx));
-                    llvm::Value *agg = cg.lvalues[bmem->name];
+                    llvm::Value *agg = cg.lvalues[bkey];
                     if (binop) {
                         llvm::Value *cur =
                             emitIndexValue(cg, agg, bmem->type, idx);
@@ -8758,7 +8764,8 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                                     "member lvalue";
                         return nullptr;
                     }
-                    cg.lvalues[bmem->name] = nv;
+                    cg.lvalues[bkey] = nv;
+                    storeStageOut(cg, bkey.c_str(), nv);
                     return v;
                 }
             }
@@ -11663,8 +11670,10 @@ static bool emitCallUserFunction(
                         /* Non-arrayed block members (VS/TES/GS) are
                          * SSA'd by member name; the stage-out epilogue
                          * publishes them. */
-                        cg.lvalues[bm->name] = pit->second;
-                        wroteBack.insert(bm->name);
+                        const std::string bkey = mgl::air::lvalueStorageKey(*bm);
+                        cg.lvalues[bkey] = pit->second;
+                        wroteBack.insert(bkey);
+                        storeStageOut(cg, bkey.c_str(), pit->second);
                         continue;
                     }
                     if (arg->kind == MGL_EXPR_VAR_REF &&
@@ -16404,13 +16413,14 @@ llvm::Value *assembleReturn(Codegen &cg) {
             }
             for (uint32_t i = 0; i < cg.varyings.size(); i++) {
                 VarSym *var = cg.varyings[i];
-                if (var->type.isArray() && cg.arrayMem.count(var->name)) {
+                const std::string vkey = mgl::air::lvalueStorageKey(*var);
+                if (var->type.isArray() && cg.arrayMem.count(vkey)) {
                     uint32_t n = (uint32_t)var->type.arr;
-                    llvm::Value *slot = cg.arrayMem[var->name];
+                    llvm::Value *slot = cg.arrayMem[vkey];
                     for (uint32_t k = 0; k < n; k++) {
                         llvm::Value *ep = arrayMemGEP(
-                            cg, var->name, slot, cg.b->getInt32(k));
-                        llvm::Type *arrTy = cg.arrayMemTypes[var->name];
+                            cg, vkey, slot, cg.b->getInt32(k));
+                        llvm::Type *arrTy = cg.arrayMemTypes[vkey];
                         auto *aty = llvm::cast<llvm::ArrayType>(arrTy);
                         llvm::Value *el = cg.b->CreateAlignedLoad(
                             aty->getElementType(), ep, llvm::Align(4));
@@ -16431,8 +16441,8 @@ llvm::Value *assembleReturn(Codegen &cg) {
                     }
                     continue;
                 }
-                llvm::Value *base = cg.lvalues.count(var->name)
-                    ? cg.lvalues[var->name]
+                llvm::Value *base = cg.lvalues.count(vkey)
+                    ? cg.lvalues[vkey]
                     : llvm::UndefValue::get(llvmType(var->type, *cg.ctx));
                 if (isMatrixArray(var->type)) {
                     /* Element-major columns: one return field per column,
@@ -18416,6 +18426,7 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
         }
         if ((isVS && isCapture && v.kind == VarSym::ATTR) ||
             (!isVS && !isTES && !isKernel && v.kind == VarSym::VARYING)) {
+            const std::string vkey = mgl::air::lvalueStorageKey(v);
             if (isMatrixArray(v.type)) {
                 /* Array of matrices: element-major columns (see
                  * varyingExpansion).  A varying column decodes the integer
@@ -18441,7 +18452,7 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
                     }
                     agg = cg.b->CreateInsertValue(agg, mat, element);
                 }
-                cg.lvalues[v.name] = agg;
+                cg.lvalues[vkey] = agg;
             } else if (v.type.isArray() && v.type.arr > 0) {
                 /* Flattened stage-in: N scalar args assembled into a
                  * single aggregate lvalue so the read paths (readIndexChain
@@ -18451,8 +18462,8 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
                 MType aggType = (v.kind == VarSym::ATTR)
                     ? attrMetalIfaceType(v.type) : v.type;
                 uint32_t n = (uint32_t)v.type.arr;
-                if (needsArrayMem(cg, v.name, aggType)) {
-                    llvm::Value *slot = ensureArrayMem(cg, v.name, aggType);
+                if (needsArrayMem(cg, vkey, aggType)) {
+                    llvm::Value *slot = ensureArrayMem(cg, vkey, aggType);
                     for (uint32_t k = 0; k < n; k++) {
                         llvm::Value *arg = fn->getArg(argSlot++);
                         if (v.kind == VarSym::VARYING &&
@@ -18461,7 +18472,7 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
                                                      llvmType(el, ctx));
                         }
                         llvm::Value *ep = arrayMemGEP(
-                            cg, v.name, slot, cg.b->getInt32(k));
+                            cg, vkey, slot, cg.b->getInt32(k));
                         cg.b->CreateAlignedStore(arg, ep, llvm::Align(4));
                     }
                 } else {
@@ -18476,7 +18487,7 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
                         }
                         agg = cg.b->CreateInsertValue(agg, arg, k);
                     }
-                    cg.lvalues[v.name] = agg;
+                    cg.lvalues[vkey] = agg;
                 }
             } else if (v.type.isMatrix()) {
                 MType colTy = matrixColumnType(v.type);
@@ -18498,13 +18509,13 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
                     }
                     agg = cg.b->CreateInsertValue(agg, arg, c);
                 }
-                cg.lvalues[v.name] = agg;
+                cg.lvalues[vkey] = agg;
                 } else {
                     if (v.kind == VarSym::VARYING &&
                         uintUsesSplitFloatCarrier(v.type, has_gs)) {
                         llvm::Value *lo = fn->getArg(argSlot++);
                         llvm::Value *hi = fn->getArg(argSlot++);
-                        cg.lvalues[v.name] = decodeUintSplitFloatCarrier(
+                        cg.lvalues[vkey] = decodeUintSplitFloatCarrier(
                             cg, lo, hi, llvmType(v.type, ctx));
                     } else {
                         llvm::Value *arg = fn->getArg(argSlot++);
@@ -18518,7 +18529,7 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
                             arg = decodeFloatCarrier(cg, arg, v.type.scalar,
                                                      llvmType(v.type, ctx));
                         }
-                        cg.lvalues[v.name] = arg;
+                        cg.lvalues[vkey] = arg;
                     }
                 }
         }
@@ -18548,10 +18559,11 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
          * the final value. */
         for (VarSym &v : syms) {
             if (v.kind != VarSym::VARYING) continue;
-            if (needsArrayMem(cg, v.name, v.type))
-                ensureArrayMem(cg, v.name, v.type);
+            const std::string vkey = mgl::air::lvalueStorageKey(v);
+            if (needsArrayMem(cg, vkey, v.type))
+                ensureArrayMem(cg, vkey, v.type);
             else
-                cg.lvalues[v.name] =
+                cg.lvalues[vkey] =
                     llvm::UndefValue::get(llvmType(v.type, ctx));
         }
     }
@@ -18561,10 +18573,11 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
          * pre-registered undef aggregate as the non-capture path. */
         for (VarSym &v : syms) {
             if (v.kind != VarSym::VARYING) continue;
-            if (needsArrayMem(cg, v.name, v.type))
-                ensureArrayMem(cg, v.name, v.type);
+            const std::string vkey = mgl::air::lvalueStorageKey(v);
+            if (needsArrayMem(cg, vkey, v.type))
+                ensureArrayMem(cg, vkey, v.type);
             else
-                cg.lvalues[v.name] =
+                cg.lvalues[vkey] =
                     llvm::UndefValue::get(llvmType(v.type, ctx));
         }
     }
@@ -18920,7 +18933,7 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
                                       llvm::cast<llvm::Constant>(half)}));
         for (VarSym &v : syms) {
             if (v.kind != VarSym::VARYING || !v.isSample) continue;
-            auto it = cg.lvalues.find(v.name);
+            auto it = cg.lvalues.find(mgl::air::lvalueStorageKey(v));
             if (it == cg.lvalues.end() || !it->second) continue;
             llvm::Value *adj =
                 emitInterpolateAtOffsetValue(cg, it->second, off);
@@ -19046,7 +19059,7 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
                 ((isVS || isTES) && v.kind == VarSym::VARYING) ||
                 (!isVS && !isTES && !isTCS && !isGS && !isKernel &&
                  v.kind == VarSym::OUTPUT);
-            if (isStageOut) addOut(v.name, v.type);
+            if (isStageOut) addOut(mgl::air::lvalueStorageKey(v), v.type);
         }
         if ((isVS || isTES || isTESCompute) && !isGS) {
             MType pos;
@@ -19968,9 +19981,10 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
                 if (!isTessCapture) {
                     for (uint32_t i = 0; i < cg.varyings.size(); i++) {
                         VarSym *var = cg.varyings[i];
+                        const std::string vkey = mgl::air::lvalueStorageKey(*var);
                         llvm::Value *base =
-                            cg.lvalues.count(var->name)
-                                ? cg.lvalues[var->name]
+                            cg.lvalues.count(vkey)
+                                ? cg.lvalues[vkey]
                                 : llvm::UndefValue::get(llvmType(var->type, ctx));
                         if (isMatrixArray(var->type)) {
                             /* Element-major columns: one record field per
@@ -20156,8 +20170,9 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
                     MType mt = varying->type;
                     const bool wasArray = mt.isArray() && mt.arr > 0;
                     if (wasArray) mt.arr = 0;
-                    llvm::Value *value = cg.lvalues.count(varying->name)
-                        ? cg.lvalues[varying->name]
+                    const std::string vkey = mgl::air::lvalueStorageKey(*varying);
+                    llvm::Value *value = cg.lvalues.count(vkey)
+                        ? cg.lvalues[vkey]
                         : llvm::UndefValue::get(llvmType(varying->type, ctx));
                     if (wasArray) {
                         for (uint32_t ei = 0; ei < varying->type.arr; ++ei) {

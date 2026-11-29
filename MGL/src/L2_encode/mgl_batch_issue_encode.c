@@ -128,7 +128,19 @@ static int mglDirAfterCull(void *v)
       mglRenderEncoderOwnerHasCurrent(mglRendererCommandStateFor(c->r)->currentRenderEncoderOwner))
       ? 1 : 0; }
 static int mglDirDyn(void *v, uint32_t i)
-{ MGLIssueEncCtx *c = v; return mglBatchApplyDynamicBindings(
+{ MGLIssueEncCtx *c = v;
+  /* Replay must re-stamp the primitive mode the immediate path publishes
+   * before it issues, and it has to happen before the first step that can
+   * build a pipeline.  A deferred draw never reaches
+   * mglDrawHostSetLastPrimitiveMode, so the descriptor stayed at the
+   * zero-initialised value -- which is GL_POINTS (0x0), not "unset".
+   * mglRenderNeedsExplicitTopology then forced
+   * MTLPrimitiveTopologyClassPoint on a triangle draw; Metal rejects that and
+   * silently drops every fragment of the batch, leaving an empty render
+   * target without a GL error.  Applying the dynamic bindings below already
+   * runs processGLState, so the stamp has to precede it. */
+  mglDrawHostSetLastPrimitiveMode(c->r, (GLenum)c->batch->commands[i].mode);
+  return mglBatchApplyDynamicBindings(
       c->r, &c->batch->commands[i], c->ctx, c->enc) ? 1 : 0; }
 static int mglDirSamp(void *v, uint32_t i)
 { MGLIssueEncCtx *c = v; return mglBatchApplySamplerSnapshot(

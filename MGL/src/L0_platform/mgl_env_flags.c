@@ -145,6 +145,12 @@ static const MGLEnvFlagDesc s_flags[MGL_ENV_FLAG_COUNT] = {
         "MGL_UNLOCKED_SKIP_PRESENT",
         "tristate present-skip override: unset=auto, 0=off, 1=on",
         0, MGL_ENV_PARSE_VALUE, MGL_ENV_KIND_BEHAVIOUR, 1},
+    [MGL_ENV_COMPAT_QUADS] = {
+        "MGL_COMPAT_QUADS",
+        "emulate the compatibility-profile GL_QUADS primitive (each quad "
+        "becomes two triangles); off by default to keep a core-profile "
+        "context rejecting the mode",
+        0, MGL_ENV_PARSE_TRUTHY, MGL_ENV_KIND_BEHAVIOUR, 0},
     [MGL_ENV_VAR_DBG] = {
         "MGL_VAR_DBG",
         "AIR variable-debug logging",

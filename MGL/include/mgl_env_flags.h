@@ -56,6 +56,10 @@ typedef enum {
     MGL_ENV_SYNC_AFTER_GS,
     MGL_ENV_SYNC_STRICT,
     MGL_ENV_UNLOCKED_SKIP_PRESENT,
+    /* Compatibility-profile primitive emulation: accept GL_QUADS and expand
+     * each quad into two triangles.  Off by default so a core-profile context
+     * keeps rejecting the mode with GL_INVALID_ENUM as GL 3.2+ requires. */
+    MGL_ENV_COMPAT_QUADS,
     MGL_ENV_VAR_DBG,
     MGL_ENV_ABLATE_GS_REBIND,
     MGL_ENV_AIR_VERIFY,

@@ -152,6 +152,7 @@ void collectStageVarSyms(const MGLIRModule *mod, const MGLTranslationUnit *tu,
         v.blendIndex = s->index != UINT32_MAX ? s->index : 0u;
         v.stream = s->stream;
         v.blockName = s->block_name ? s->block_name : "";
+        v.isAnonBlock = (s->is_anon_block_member != 0);
         uint32_t q = s->qualifiers;
         v.isPatch = (q & MGL_AST_Q_PATCH) != 0;
         v.isSample = (q & MGL_AST_Q_SAMPLE) != 0;

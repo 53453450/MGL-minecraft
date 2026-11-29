@@ -69,6 +69,7 @@ struct VarSym {
                                   * blend input 0 or 1 */
     int32_t stream = 0;          /* GS output stream for OUTPUT vars */
     std::string blockName;       /* owning interface block, or empty */
+    bool isAnonBlock = false;    /* anonymous block member (global namespace) */
     bool isPatch = false;
     bool isSample = false;       /* `sample in` / `sample out` qualifier */
     bool isFlat = false;
@@ -76,6 +77,19 @@ struct VarSym {
     bool written = false;
     const MGLIRType *opaqueType = nullptr; /* nested sampler/image leaf */
 };
+
+/* Storage key for cg.lvalues / cg.arrayMem / cg.outPtrs.
+ * Named interface-block members (`out Block { vec4 Color; } outData;`) are
+ * accessed exclusively via `outData.Color`, so they must be qualified with
+ * `blockName` to avoid colliding with freestanding variables of the same name
+ * (e.g. `in vec4 Color;` in VS or `out vec4 Color;` in FS).  Anonymous blocks
+ * (`out Block { vec4 Color; };`) live in the global namespace and keep `name`. */
+inline std::string lvalueStorageKey(const VarSym &v)
+{
+    if (!v.blockName.empty() && !v.isAnonBlock)
+        return v.blockName + "." + v.name;
+    return v.name;
+}
 
 struct InlineState {
     /* STMT_RETURN captures into retVal instead of emitting CreateRet. */
