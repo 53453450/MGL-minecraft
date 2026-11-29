@@ -899,6 +899,10 @@ void mglRenderReleaseBufferMetalData(GLMContext glm_ctx, Buffer* buffer) {
             backend->mtl_data = nullptr;
         }
     }
+    if (backend->v2_resource_id != 0u) {
+        mglRenderV2UnregisterResource(backend->v2_resource_id);
+        backend->v2_resource_id = 0u;
+    }
     if (backend->mtl_data) {
         mgl::releaseBridgedObject(&backend->mtl_data);
     }
@@ -909,6 +913,10 @@ void mglRenderReleaseBufferBackend(Buffer* buffer) {
     if (!buffer || !buffer->backend) return;
     MGLBufferBackend* backend = buffer->backend;
     buffer->backend = nullptr;
+    if (backend->v2_resource_id != 0u) {
+        mglRenderV2UnregisterResource(backend->v2_resource_id);
+        backend->v2_resource_id = 0u;
+    }
     if (backend->mtl_data) {
         const bool poolEmpty = !backend->cow_pool ||
             static_cast<mgl::BufferCowPool*>(backend->cow_pool)->slots.empty();

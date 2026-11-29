@@ -758,6 +758,9 @@ int mglRenderBindBufferStorage(Buffer* buffer,
     MGLBufferBackend* backend = mglBufferBackendEnsure(buffer);
     backend->mtl_data = metalBuffer;
     backend->mtl_last_use_generation = 0;
+    backend->v2_resource_id = mglRenderV2SyncResource(
+        backend->v2_resource_id, MGL_RENDER_V2_RES_BUFFER, metalBuffer,
+        allocationSize, persistentNoCopy || clientStorage);
     mglBufferBackendSetOwnsCPUStorage(buffer, noCopy ? 1 : 0);
     if (!bytes) buffer->data.buffer_data = 0;
     return MGL_RENDER_BUFFER_BOUND;
@@ -974,16 +977,35 @@ int mglRenderBindAIRProgram(Program* program,
     }
     if (!hasAIRStage) return MGL_RENDER_AIR_PROGRAM_NOT_APPLICABLE;
 
+    void* v2_vs = nullptr;
+    void* v2_fs = nullptr;
+    void* v2_cs = nullptr;
     for (int stage = _VERTEX_SHADER; stage < _MAX_SHADER_TYPES; ++stage) {
         Shader* shader = program->shader_slots[stage];
         if (!shader) {
             continue;
         }
-        if (!mglRenderEnsureStageVariantFunction(program, stage, mainKey,
-                                                 err, errcap)) {
+        void* fn = mglRenderEnsureStageVariantFunction(program, stage, mainKey,
+                                                       err, errcap);
+        if (!fn) {
             if (failed_stage_out) *failed_stage_out = stage;
             return MGL_RENDER_AIR_PROGRAM_ERROR;
         }
+        if (stage == _VERTEX_SHADER) v2_vs = fn;
+        else if (stage == _FRAGMENT_SHADER) v2_fs = fn;
+        else if (stage == _COMPUTE_SHADER) v2_cs = fn;
+    }
+    if (mglRenderV2PacketPathEnabled() && (v2_vs || v2_fs || v2_cs)) {
+        struct MGLProgramBackend* pbe = mglProgramBackendEnsure(program);
+        uint64_t pkey = pbe->pipeline_cache_instance_id
+            ? ((pbe->pipeline_cache_instance_id << 16) ^ (pbe->pipeline_cache_generation + 1u))
+            : static_cast<uint64_t>(program->name);
+        if (pkey == 0u) pkey = 1u;
+        if (pbe->v2_program_key != 0u && pbe->v2_program_key != pkey) {
+            mglRenderV2UnregisterProgramFunctions(pbe->v2_program_key);
+        }
+        pbe->v2_program_key = pkey;
+        mglRenderV2RegisterProgramFunctions(pkey, v2_vs, v2_fs, v2_cs);
     }
     return MGL_RENDER_AIR_PROGRAM_BOUND;
 }

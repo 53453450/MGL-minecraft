@@ -19,6 +19,7 @@
 #include "mgl_uniform_reflection.h"
 #include "mgl_program_backend.h"
 #include "mgl_render_api_program.h"
+#include "mgl_render_api_v2.h"
 
 _Static_assert(sizeof(((struct MGLProgramBackend *)0)->modules) <=
                    (size_t)MGL_RENDER_PROGRAM_MODULE_BACKEND_BLOB,
@@ -75,6 +76,10 @@ void mglProgramBackendRelease(Program *program)
 {
     if (!program || !program->backend) {
         return;
+    }
+    if (program->backend->v2_program_key != 0u) {
+        mglRenderV2UnregisterProgramFunctions(program->backend->v2_program_key);
+        program->backend->v2_program_key = 0u;
     }
     for (int stage = 0; stage < MGL_PROGRAM_BACKEND_STAGES; stage++) {
         mglShaderModuleBackendClear(&program->backend->modules[stage]);

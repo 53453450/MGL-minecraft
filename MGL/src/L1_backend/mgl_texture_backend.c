@@ -7,6 +7,7 @@
 #include "mgl_texture_backend.h"
 #include "mgl_render_api_lifecycle.h" /* mglRenderReleaseMetalObject */
 #include "mgl_render_api_texture.h"
+#include "mgl_render_api_v2.h"
 #include "mgl_texture_binding_resolve.h"
 
 void mglTextureSampledFacts(const Texture *tex, MGLTextureSampledFacts *out)
@@ -93,10 +94,25 @@ void mglTextureBackendDropBaseLevelView(GLMContext ctx, Texture *texture)
            sizeof(texture->backend->base_level_view));
 }
 
+void mglTextureBackendSyncV2Resource(Texture *texture)
+{
+    if (!texture || !mglRenderV2PacketPathEnabled()) {
+        return;
+    }
+    struct MGLTextureBackend *backend = mglTextureBackendEnsure(texture);
+    backend->v2_resource_id = mglRenderV2SyncResource(
+        backend->v2_resource_id, MGL_RENDER_V2_RES_TEXTURE,
+        backend->mtl_data, 0u, false);
+}
+
 void mglTextureBackendRelease(GLMContext ctx, Texture *texture)
 {
     if (!texture || !texture->backend) {
         return;
+    }
+    if (texture->backend->v2_resource_id != 0u) {
+        mglRenderV2UnregisterResource(texture->backend->v2_resource_id);
+        texture->backend->v2_resource_id = 0u;
     }
     mglTextureBackendDropBaseLevelView(ctx, texture);
     free(texture->backend);

@@ -18,6 +18,13 @@ bool envFlagTrueDefault(const char* name, bool default_val) {
 
 #ifndef MGL_PLATFORM_SHELL_SMOKE
 
+static_assert(static_cast<uint32_t>(MGL_RENDER_V2_RES_BUFFER) == static_cast<uint32_t>(MGL_RES_BUFFER),
+              "MGLRenderV2ResourceKind buffer mismatch");
+static_assert(static_cast<uint32_t>(MGL_RENDER_V2_RES_TEXTURE) == static_cast<uint32_t>(MGL_RES_TEXTURE),
+              "MGLRenderV2ResourceKind texture mismatch");
+static_assert(static_cast<uint32_t>(MGL_RENDER_V2_RES_SAMPLER) == static_cast<uint32_t>(MGL_RES_SAMPLER),
+              "MGLRenderV2ResourceKind sampler mismatch");
+
 struct V2DepthStencilCache {
     std::mutex mutex;
     std::unordered_map<uint64_t, MTL::DepthStencilState*> states;
@@ -33,6 +40,83 @@ struct V2DepthStencilCache {
 
 V2DepthStencilCache& v2DepthStencilCache() {
     static V2DepthStencilCache* instance = new V2DepthStencilCache();
+    return *instance;
+}
+
+struct V2ProgramFunctions {
+    MTL::Function* vs = nullptr;
+    MTL::Function* fs = nullptr;
+    MTL::Function* cs = nullptr;
+};
+
+struct V2ProgramRegistry {
+    std::mutex mutex;
+    std::unordered_map<uint64_t, V2ProgramFunctions> entries;
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto& kv : entries) {
+            if (kv.second.vs) kv.second.vs->release();
+            if (kv.second.fs) kv.second.fs->release();
+            if (kv.second.cs) kv.second.cs->release();
+        }
+        entries.clear();
+    }
+};
+
+V2ProgramRegistry& v2ProgramRegistry() {
+    static V2ProgramRegistry* instance = new V2ProgramRegistry();
+    return *instance;
+}
+
+struct V2PipelineCache {
+    std::mutex mutex;
+    std::unordered_map<uint64_t, MTL::RenderPipelineState*> render_psos;
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto& kv : render_psos) {
+            if (kv.second) kv.second->release();
+        }
+        render_psos.clear();
+    }
+};
+
+V2PipelineCache& v2PipelineCache() {
+    static V2PipelineCache* instance = new V2PipelineCache();
+    return *instance;
+}
+
+struct V2PresentState {
+    std::mutex mutex;
+    MTL::Drawable* pending = nullptr;
+
+    void set(MTL::Drawable* d) {
+        if (d) d->retain();
+        MTL::Drawable* old = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            old = pending;
+            pending = d;
+        }
+        if (old) old->release();
+    }
+
+    MTL::Drawable* take() {
+        std::lock_guard<std::mutex> lock(mutex);
+        MTL::Drawable* d = pending;
+        pending = nullptr;
+        return d;
+    }
+
+    void clear() {
+        MTL::Drawable* d = take();
+        if (d) d->release();
+    }
+};
+
+V2PresentState& v2PresentState() {
+    static V2PresentState* instance = new V2PresentState();
     return *instance;
 }
 
@@ -241,6 +325,120 @@ void v2BlitCopyBuffer(void* /*user*/,
                         static_cast<NS::UInteger>(size));
 }
 
+const void* v2ResolvePSOBlocks(void* user,
+                               const MGLPsoKey* key,
+                               const MGLBlockProgram* prog,
+                               const MGLBlockVertexInput* /*vtx*/,
+                               const MGLBlockFramebuffer* fb,
+                               const MGLBlockBlend* blend,
+                               bool is_mesh_gs) {
+    auto* r = static_cast<mgl::Renderer*>(user);
+    if (!r || !r->device || !key || !prog || is_mesh_gs) return nullptr;
+
+    V2PipelineCache& cache = v2PipelineCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.render_psos.find(key->hash);
+        if (it != cache.render_psos.end()) {
+            return it->second;
+        }
+    }
+
+    const uint64_t prog_key = prog->executable_id[0] ? prog->executable_id[0] : prog->content_hash;
+    if (prog_key == 0u) return nullptr;
+    MTL::Function* vs = nullptr;
+    MTL::Function* fs = nullptr;
+    {
+        V2ProgramRegistry& reg = v2ProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto it = reg.entries.find(prog_key);
+        if (it == reg.entries.end() || !it->second.vs) return nullptr;
+        vs = it->second.vs;
+        vs->retain();
+        if (!key->is_depth_only && it->second.fs) {
+            fs = it->second.fs;
+            fs->retain();
+        }
+    }
+
+    MTL::RenderPipelineDescriptor* desc = MTL::RenderPipelineDescriptor::alloc()->init();
+    if (!desc) {
+        vs->release();
+        if (fs) fs->release();
+        return nullptr;
+    }
+    const MGLPsoKey pso_key = *key;
+    desc->setVertexFunction(vs);
+    if (fs) desc->setFragmentFunction(fs);
+    desc->setRasterSampleCount(pso_key.samples ? pso_key.samples : 1u);
+
+    MGLResourceTable* res_tbl = r->v2Runtime ? mglV2RuntimeResources(r->v2Runtime) : nullptr;
+    if (fb && !fb->is_default_fbo) {
+        for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
+            if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
+            MTL::PixelFormat pf = MTL::PixelFormatBGRA8Unorm;
+            if (res_tbl && fb->color[i].texture_id != MGL_RESOURCE_ID_INVALID) {
+                const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->color[i].texture_id);
+                if (res && res->mtl_object) {
+                    pf = static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat();
+                }
+            }
+            auto* ca = desc->colorAttachments()->object(i);
+            ca->setPixelFormat(pf);
+            if (blend) {
+                ca->setBlendingEnabled(blend->attachments[i].enable != 0u);
+                ca->setWriteMask(static_cast<MTL::ColorWriteMask>(blend->attachments[i].write_mask));
+            }
+        }
+        if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
+            const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->depth.texture_id);
+            if (res && res->mtl_object) {
+                desc->setDepthAttachmentPixelFormat(
+                    static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat());
+            }
+        }
+        if (res_tbl && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
+            const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->stencil.texture_id);
+            if (res && res->mtl_object) {
+                desc->setStencilAttachmentPixelFormat(
+                    static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat());
+            }
+        }
+    } else if (!key->is_depth_only) {
+        auto* ca = desc->colorAttachments()->object(0);
+        ca->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
+        if (blend) {
+            ca->setBlendingEnabled(blend->attachments[0].enable != 0u);
+            ca->setWriteMask(static_cast<MTL::ColorWriteMask>(blend->attachments[0].write_mask));
+        }
+    }
+
+    NS::Error* err = nullptr;
+    MTL::RenderPipelineState* pso = r->device->newRenderPipelineState(desc, &err);
+    desc->release();
+    vs->release();
+    if (fs) fs->release();
+    if (!pso) return nullptr;
+
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    auto [it, inserted] = cache.render_psos.emplace(key->hash, pso);
+    if (!inserted) {
+        pso->release();
+        return it->second;
+    }
+    return pso;
+}
+
+void v2PresentDrawable(void* /*user*/, void* mtl_cb) {
+    auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
+    MTL::Drawable* drawable = v2PresentState().take();
+    if (!drawable) return;
+    if (cb) {
+        cb->presentDrawable(drawable);
+    }
+    drawable->release();
+}
+
 #endif /* !MGL_PLATFORM_SHELL_SMOKE */
 
 }  // namespace
@@ -263,6 +461,7 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     cfg.encode_thread_hooks.begin_command_buffer = &v2BeginCommandBuffer;
     cfg.encode_thread_hooks.commit_command_buffer = &v2CommitCommandBuffer;
     cfg.executor_hooks.user = &renderer;
+    cfg.executor_hooks.resolve_pso_blocks = &v2ResolvePSOBlocks;
     cfg.executor_hooks.resolve_ds = &v2ResolveDS;
     cfg.executor_hooks.begin_render_pass_fb = &v2BeginRenderPassFB;
     cfg.executor_hooks.begin_compute_pass = &v2BeginComputePass;
@@ -270,6 +469,7 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     cfg.executor_hooks.end_pass = &v2EndPass;
     cfg.executor_hooks.emit_barrier = &v2EmitBarrier;
     cfg.executor_hooks.blit_copy_buffer = &v2BlitCopyBuffer;
+    cfg.executor_hooks.present_drawable = &v2PresentDrawable;
     renderer.v2Runtime = mglV2RuntimeCreate(&cfg);
 #else
     (void)renderer;
@@ -282,6 +482,9 @@ void mglRenderV2ShutdownLocked(mgl::Renderer& renderer) {
         mglV2RuntimeDestroy(renderer.v2Runtime);
         renderer.v2Runtime = nullptr;
     }
+    v2PresentState().clear();
+    v2PipelineCache().clear();
+    v2ProgramRegistry().clear();
     v2DepthStencilCache().clear();
     if (renderer.v2Queue) {
         renderer.v2Queue->release();
@@ -409,11 +612,56 @@ uint32_t mglRenderV2RegisterResource(uint32_t kind,
 #endif
 }
 
-void mglRenderV2UnregisterResource(uint32_t resource_id) {
+uint32_t mglRenderV2SyncResource(uint32_t current_id,
+                                 uint32_t kind,
+                                 void* mtl_object,
+                                 uint64_t size_bytes,
+                                 bool pin_shared) {
+    if (!mglRenderV2PacketPathEnabled()) {
+        return current_id;
+    }
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
     std::lock_guard<std::mutex> lock(r.mutex);
-    if (!r.v2Runtime || resource_id == MGL_RESOURCE_ID_INVALID) return;
+    if (!r.v2Runtime && r.device) {
+        mglRenderV2InitLocked(r);
+    }
+    if (!r.v2Runtime) return MGL_RESOURCE_ID_INVALID;
+    MGLResourceTable* tbl = mglV2RuntimeResources(r.v2Runtime);
+    if (!tbl) return MGL_RESOURCE_ID_INVALID;
+    if (!mtl_object) {
+        if (current_id != MGL_RESOURCE_ID_INVALID) {
+            void* old_obj = nullptr;
+            MGLTimelineValue old_tl = 0u;
+            (void)mglResourceTableFree(tbl, current_id, &old_obj, &old_tl);
+        }
+        return MGL_RESOURCE_ID_INVALID;
+    }
+    if (current_id != MGL_RESOURCE_ID_INVALID) {
+        void* old_obj = nullptr;
+        MGLTimelineValue old_tl = 0u;
+        if (mglResourceTableReplaceObject(tbl, current_id, mtl_object, size_bytes,
+                                          &old_obj, &old_tl)) {
+            return current_id;
+        }
+    }
+    return mglResourceTableAlloc(tbl, static_cast<MGLResourceKind>(kind),
+                                 mtl_object, size_bytes, pin_shared);
+#else
+    (void)kind;
+    (void)mtl_object;
+    (void)size_bytes;
+    (void)pin_shared;
+    return current_id;
+#endif
+}
+
+void mglRenderV2UnregisterResource(uint32_t resource_id) {
+    if (resource_id == 0u) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    if (!r.v2Runtime) return;
     MGLResourceTable* tbl = mglV2RuntimeResources(r.v2Runtime);
     if (!tbl) return;
     void* old_obj = nullptr;
@@ -421,6 +669,67 @@ void mglRenderV2UnregisterResource(uint32_t resource_id) {
     (void)mglResourceTableFree(tbl, resource_id, &old_obj, &old_tl);
 #else
     (void)resource_id;
+#endif
+}
+
+void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
+                                         void* vs_function,
+                                         void* fs_function,
+                                         void* cs_function) {
+    if (program_key == 0u || !mglRenderV2PacketPathEnabled()) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* vs = static_cast<MTL::Function*>(vs_function);
+    auto* fs = static_cast<MTL::Function*>(fs_function);
+    auto* cs = static_cast<MTL::Function*>(cs_function);
+    if (vs) vs->retain();
+    if (fs) fs->retain();
+    if (cs) cs->retain();
+    V2ProgramFunctions old{};
+    {
+        V2ProgramRegistry& reg = v2ProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto it = reg.entries.find(program_key);
+        if (it != reg.entries.end()) {
+            old = it->second;
+            it->second = {vs, fs, cs};
+        } else {
+            reg.entries.emplace(program_key, V2ProgramFunctions{vs, fs, cs});
+        }
+    }
+    if (old.vs) old.vs->release();
+    if (old.fs) old.fs->release();
+    if (old.cs) old.cs->release();
+#else
+    (void)vs_function;
+    (void)fs_function;
+    (void)cs_function;
+#endif
+}
+
+void mglRenderV2UnregisterProgramFunctions(uint64_t program_key) {
+    if (program_key == 0u) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    V2ProgramFunctions old{};
+    {
+        V2ProgramRegistry& reg = v2ProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto it = reg.entries.find(program_key);
+        if (it != reg.entries.end()) {
+            old = it->second;
+            reg.entries.erase(it);
+        }
+    }
+    if (old.vs) old.vs->release();
+    if (old.fs) old.fs->release();
+    if (old.cs) old.cs->release();
+#endif
+}
+
+void mglRenderV2SetPendingPresentDrawable(void* drawable) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    v2PresentState().set(static_cast<MTL::Drawable*>(drawable));
+#else
+    (void)drawable;
 #endif
 }
 

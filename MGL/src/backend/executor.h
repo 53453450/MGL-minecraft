@@ -22,6 +22,13 @@ extern "C" {
 typedef struct MGLExecutorHooks {
     void *user;
     const void *(*resolve_pso)(void *user, const MGLPsoKey *key, bool is_mesh_gs);
+    const void *(*resolve_pso_blocks)(void *user,
+                                      const MGLPsoKey *key,
+                                      const MGLBlockProgram *prog,
+                                      const MGLBlockVertexInput *vtx,
+                                      const MGLBlockFramebuffer *fb,
+                                      const MGLBlockBlend *blend,
+                                      bool is_mesh_gs);
     const void *(*resolve_ds)(void *user, const MGLDepthStencilKey *key);
     void *(*begin_render_pass)(void *user, void *mtl_cb, MGLBlockId fbo_blk,
                                bool has_clear, const MGLPayloadClear *clear_data);

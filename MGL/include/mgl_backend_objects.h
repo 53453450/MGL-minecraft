@@ -93,6 +93,8 @@ struct MGLProgramBackend {
      * last built for it and the generation of that build. */
     uint64_t pipeline_cache_instance_id;
     uint64_t pipeline_cache_generation;
+    /* Registered v2 program key in V2ProgramRegistry (0 = unregistered). */
+    uint64_t v2_program_key;
 };
 
 /* Sampler: the MTLSamplerState built from the sampler's parameters. */
@@ -131,6 +133,8 @@ struct MGLTextureBackend {
     uint8_t storage_is_fallback;
     /* Generation of the last render-pass write (0 = never written). */
     uint32_t render_target_write_version;
+    /* Registered v2 MGLResourceId in MGLV2Runtime (0 = unregistered). */
+    uint32_t v2_resource_id;
 };
 
 /* Image unit: the Metal texture view (or 3D slice staging texture) bound for
@@ -183,6 +187,8 @@ struct MGLBufferBackend {
      * While equal to current GPU encode epoch, zero GPU commands have seen
      * mtl_data yet, so consecutive SubData calls write in place with zero CoW. */
     uint64_t cow_fresh_epoch;
+    /* Registered v2 MGLResourceId in MGLV2Runtime (0 = unregistered). */
+    uint32_t v2_resource_id;
 };
 
 #ifdef __cplusplus

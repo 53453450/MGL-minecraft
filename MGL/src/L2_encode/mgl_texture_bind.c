@@ -183,6 +183,7 @@ static bool mglTextureBindBPTCFloatCloneStorage(void *renderer, Texture *tex,
         (const void *)(uintptr_t)root_lvl->data, root_lvl->pitch,
         root_lvl->data_size, root_lvl->width, root_lvl->height, 1u, 0u, 0u, 0);
     mglTextureBackendEnsure(tex)->mtl_data = cloned;
+    mglTextureBackendSyncV2Resource(tex);
     mglTextureClearDirtyBits(tex, DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA);
     tex->metal_data_authoritative = 1;
     view_lvl->metal_data_authoritative = 1;
@@ -302,6 +303,7 @@ static bool mglTextureBindViewStorage(void *renderer, Texture *tex)
     }
     mglSafeReleaseMetalObj((void **)&mglTextureBackendEnsure(tex)->mtl_data);
     mglTextureBackendEnsure(tex)->mtl_data = view;
+    mglTextureBackendSyncV2Resource(tex);
     if (source != mglTextureViewParent(tex)) {
         mglTextureBindReleaseAlias(mglTextureViewParent(tex));
         mglTextureBackendEnsure(tex)->view_parent =
@@ -472,6 +474,7 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
             if (oldTexture && dimensionsMatch) {
                 /* The creation port's +1 moves into the texture slot. */
                 mglTextureBackendEnsure(tex)->mtl_data = newTexture;
+                mglTextureBackendSyncV2Resource(tex);
                 const void *metalTexture = newTexture;
                 newTexture = NULL;
                 const bool packedDepthStencil =
@@ -712,6 +715,7 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
     if (mglTextureSamplerState(tex)) {
         mglTextureClearDirtyBits(tex, DIRTY_TEXTURE_PARAM);
     }
+    mglTextureBackendSyncV2Resource(tex);
 
     if (mglMipDiagEnabled()) {
         void *mtlTex = mglTextureMtl(tex);

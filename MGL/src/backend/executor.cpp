@@ -94,7 +94,35 @@ struct MGLExecutor {
                          MGLBlockLookupFn lookup,
                          const void* block_store,
                          bool is_mesh_gs) {
-        if (hooks.resolve_pso) {
+        if (hooks.resolve_pso_blocks) {
+            const auto* prog =
+                (lookup && op.sv.blk[MGL_BLK_PROGRAM] != MGL_BLOCK_ID_INVALID)
+                    ? static_cast<const MGLBlockProgram*>(
+                          lookup(block_store, MGL_BLK_PROGRAM,
+                                 op.sv.blk[MGL_BLK_PROGRAM]))
+                    : nullptr;
+            const auto* vtx =
+                (lookup && op.sv.blk[MGL_BLK_VERTEX_INPUT] != MGL_BLOCK_ID_INVALID)
+                    ? static_cast<const MGLBlockVertexInput*>(
+                          lookup(block_store, MGL_BLK_VERTEX_INPUT,
+                                 op.sv.blk[MGL_BLK_VERTEX_INPUT]))
+                    : nullptr;
+            const auto* fb =
+                (lookup && op.sv.blk[MGL_BLK_FRAMEBUFFER] != MGL_BLOCK_ID_INVALID)
+                    ? static_cast<const MGLBlockFramebuffer*>(
+                          lookup(block_store, MGL_BLK_FRAMEBUFFER,
+                                 op.sv.blk[MGL_BLK_FRAMEBUFFER]))
+                    : nullptr;
+            const auto* bl =
+                (lookup && op.sv.blk[MGL_BLK_BLEND] != MGL_BLOCK_ID_INVALID)
+                    ? static_cast<const MGLBlockBlend*>(
+                          lookup(block_store, MGL_BLK_BLEND,
+                                 op.sv.blk[MGL_BLK_BLEND]))
+                    : nullptr;
+            const void* pso = hooks.resolve_pso_blocks(
+                hooks.user, &op.pso_key, prog, vtx, fb, bl, is_mesh_gs);
+            if (pso) mglEncoderShadowSetPSO(&shadow, pso);
+        } else if (hooks.resolve_pso) {
             const void* pso = hooks.resolve_pso(hooks.user, &op.pso_key, is_mesh_gs);
             if (pso) mglEncoderShadowSetPSO(&shadow, pso);
         }

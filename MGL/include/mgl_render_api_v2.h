@@ -41,12 +41,35 @@ void mglRenderV2Drain(void);
 /* Reclaim completed UMA upload ring slices & retired Metal objects. */
 void mglRenderV2Reclaim(uint64_t completed_timeline_value);
 
-/* Register/unregister a Metal object in the v2 MGLResourceTable. */
+typedef enum MGLRenderV2ResourceKind {
+    MGL_RENDER_V2_RES_NONE = 0,
+    MGL_RENDER_V2_RES_BUFFER = 1,
+    MGL_RENDER_V2_RES_TEXTURE = 2,
+    MGL_RENDER_V2_RES_SAMPLER = 3,
+    MGL_RENDER_V2_RES_QUERY_POOL = 4,
+} MGLRenderV2ResourceKind;
+
+/* Register/replace/unregister a Metal object in the v2 MGLResourceTable. */
 uint32_t mglRenderV2RegisterResource(uint32_t kind,
                                      void *mtl_object,
                                      uint64_t size_bytes,
                                      bool pin_shared);
+uint32_t mglRenderV2SyncResource(uint32_t current_id,
+                                 uint32_t kind,
+                                 void *mtl_object,
+                                 uint64_t size_bytes,
+                                 bool pin_shared);
 void mglRenderV2UnregisterResource(uint32_t resource_id);
+
+/* Register/unregister compiled Metal shader functions for v2 PSO resolution. */
+void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
+                                         void *vs_function,
+                                         void *fs_function,
+                                         void *cs_function);
+void mglRenderV2UnregisterProgramFunctions(uint64_t program_key);
+
+/* Hand a Metal drawable to be presented by the next MGL_OP_PRESENT on v2Queue. */
+void mglRenderV2SetPendingPresentDrawable(void *drawable);
 
 /* Query live v2 executor counters for diagnostics / regression tests. */
 void mglRenderV2GetStats(uint64_t *packets_executed,

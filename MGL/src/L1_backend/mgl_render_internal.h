@@ -673,6 +673,10 @@ inline void installBufferCowSnapshot(Buffer* owner,
         releaseBridgedObject(&backend->mtl_data);
     }
     backend->mtl_data = snapshot.buffer;
+    backend->v2_resource_id = mglRenderV2SyncResource(
+        backend->v2_resource_id, MGL_RENDER_V2_RES_BUFFER, snapshot.buffer,
+        snapshot.buffer ? static_cast<uint64_t>(snapshot.buffer->length()) : 0u,
+        false);
 }
 
 struct SampledSamplerCacheEntry {

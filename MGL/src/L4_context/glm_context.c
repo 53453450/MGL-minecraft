@@ -926,6 +926,11 @@ void MGLswapBuffers(GLMContext ctx)
     }
     mglDebugFboStatsAtSwap(ctx, (GLuint)ctx->state.viewport[2],
                            (GLuint)ctx->state.viewport[3]);
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+        (void)mglRecPushPresent(ctx->fe_recorder, ctx->fe_state);
+        mglRecorderFlush(ctx->fe_recorder);
+        mglRenderV2Kick();
+    }
     mglRendererSwapBuffers(ctx);
 }
 

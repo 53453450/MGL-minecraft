@@ -30,6 +30,10 @@ void mglTextureBackendDropBaseLevelView(GLMContext ctx, Texture *texture);
 /* Drop everything the backend keeps for `texture` and free the struct. */
 void mglTextureBackendRelease(GLMContext ctx, Texture *texture);
 
+/* Synchronize `texture`'s Metal handle with the v2 MGLResourceTable (no-op when
+ * MGL_V2_PACKET_PATH is unset). */
+void mglTextureBackendSyncV2Resource(Texture *texture);
+
 /* The Metal view kept for an image unit, or NULL. */
 static inline void *mglImageUnitView(const ImageUnit *unit);
 /* Keep `view` (a reference the caller hands over) for the image unit and
