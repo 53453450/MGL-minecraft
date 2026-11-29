@@ -3150,9 +3150,23 @@ int mglRenderClearTextureSlicesForCommandBufferOwner(
     MTL::RenderPassDescriptor* rpd = MTL::RenderPassDescriptor::alloc()->init();
     if (!rpd) return -1;
 
-    for (uint32_t i = 0; i < slice_count; ++i) {
+    /* Layered clear: clear all faces/slices of a Cube/2DArray/CubeArray in a
+     * single render pass (renderTargetArrayLength = slice_count) instead of N
+     * separate tile passes + barriers (e.g. 6 cubemap faces -> 1 encoder). */
+    const bool canLayeredClear =
+        !is_3d && slice_start == 0u && slice_count > 1u &&
+        (texType == MTL::TextureTypeCube ||
+         texType == MTL::TextureType2DArray ||
+         texType == MTL::TextureTypeCubeArray);
+    const uint32_t passCount = canLayeredClear ? 1u : slice_count;
+    if (canLayeredClear) {
+        rpd->setRenderTargetArrayLength(static_cast<NS::UInteger>(slice_count));
+    }
+
+    for (uint32_t i = 0; i < passCount; ++i) {
         const NS::UInteger targetSlice =
-            is_3d ? 0u : static_cast<NS::UInteger>(slice_start + i);
+            (is_3d || canLayeredClear) ? 0u
+                                       : static_cast<NS::UInteger>(slice_start + i);
         const NS::UInteger targetDepthPlane =
             is_3d ? static_cast<NS::UInteger>(slice_start + i) : 0u;
 

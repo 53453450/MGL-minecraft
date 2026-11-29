@@ -228,6 +228,8 @@ void mglGenerateMipmap(GLMContext ctx, GLenum target)
 
 void mglGenerateTextureMipmap(GLMContext ctx, GLuint texture)
 {
+    mglFlushPendingFBOClears(ctx, NULL);
+    ctx->tex_write_epoch++;
     generateMipmaps(ctx, texture, 0);
 }
 

@@ -73,6 +73,8 @@ void mglDispatchCompute(GLMContext ctx, GLuint num_groups_x, GLuint num_groups_y
         return;
 
     mglFlushCommandBuffer(ctx);
+    mglFlushPendingFBOClears(ctx, NULL);
+    ctx->tex_write_epoch++;
     mglRendererDispatchCompute(ctx, num_groups_x, num_groups_y, num_groups_z);
     if (ctx->sync_strict) {
         mglFlushCommandBuffer(ctx);
@@ -139,6 +141,8 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
     }
 
     mglFlushCommandBuffer(ctx);
+    mglFlushPendingFBOClears(ctx, NULL);
+    ctx->tex_write_epoch++;
     mglRendererDispatchComputeIndirect(ctx, indirect);
     if (ctx->sync_strict) {
         mglFlushCommandBuffer(ctx);

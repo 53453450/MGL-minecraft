@@ -1576,6 +1576,9 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
     }
 
     if (shouldPresent) {
+        if (activeCtx && activeCtx->pending_clear_fbo_count > 0u) {
+            mglFlushPendingFBOClears(activeCtx, NULL);
+        }
         mglRendererFlushDrawBufferLocked(renderer, activeCtx);
 
         if (!mglRenderPassProcessGLStateLocked(renderer, 0)) {

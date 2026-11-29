@@ -527,6 +527,13 @@ void mglRenderProgramSetModuleNeedsBindlessHeap(Program *program, int stage,
         needs ? 1u : 0u;
 }
 
+void mglRenderProgramSetModuleIsNoopFragment(Program *program, int stage,
+                                             int is_noop)
+{
+    mglProgramModuleBackend(program, stage)->is_noop_fragment =
+        is_noop ? 1u : 0u;
+}
+
 /* Evaluate a GLSL constant initializer into up to 16 x 32-bit words.
  * Covers scalar / small-vector literals and constructors used as uniform
  * defaults (CTS `uniform uint id = 2;`). Returns word count, or 0. */

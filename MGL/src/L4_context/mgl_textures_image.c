@@ -472,6 +472,8 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
                                                     height,
                                                     depth,
                                                     0u);
+    mglFlushPendingFBOClears(ctx, NULL);
+    ctx->tex_write_epoch++;
     mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
 
     /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */

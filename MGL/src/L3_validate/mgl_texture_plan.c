@@ -354,8 +354,9 @@ int mglTexturePlanBuild(const MGLTexturePlanInput *in, MGLTexturePlan *out) {
     const int needs_cpu_upload =
         in->dirty_texture_data && has_uploadable_cpu_data;
     desc->storage_mode =
-        mglRenderPreferSharedStorage(needs_cpu_upload ? 1 : 0,
-                                     in->format_is_depth_or_stencil ? 1 : 0)
+        mglRenderPreferSharedStorage(
+            needs_cpu_upload ? 1 : 0,
+            (in->format_is_depth_or_stencil && !in->prefer_private_depth) ? 1 : 0)
             ? MGL_TEXTURE_RESOURCE_STORAGE_SHARED
             : MGL_TEXTURE_STORAGE_PRIVATE;
     desc->sample_count = plan_max_u64(desc->sample_count, 1u);
@@ -422,6 +423,9 @@ int mglTexturePlanBuild(const MGLTexturePlanInput *in, MGLTexturePlan *out) {
         return 0;
     }
     desc->usage = access_usage;
+    if (in->omit_shader_write && !mglRenderPixelFormatNeedsShaderAtomic(pixel_format)) {
+        desc->usage &= ~MGL_TEXTURE_USAGE_SHADER_WRITE;
+    }
     if (mglRenderPixelFormatNeedsShaderAtomic(pixel_format)) {
         desc->usage |= MGL_TEXTURE_USAGE_SHADER_ATOMIC;
     }
@@ -438,8 +442,11 @@ int mglTexturePlanBuild(const MGLTexturePlanInput *in, MGLTexturePlan *out) {
             MGL_TEXTURE_USAGE_RENDER_TARGET | MGL_TEXTURE_USAGE_SHADER_READ;
     }
     /* Same-memory format reinterpretation (RGBA8 <-> BGRA8) for the blit and
-     * present paths whose attachment and drawable formats differ. */
-    desc->usage |= MGL_TEXTURE_USAGE_PIXEL_FORMAT_VIEW;
+     * present paths whose attachment and drawable formats differ.  Omitted on
+     * FBC-eligible non-sRGB render targets unless a view/image cast is needed. */
+    if (!in->omit_pixel_format_view) {
+        desc->usage |= MGL_TEXTURE_USAGE_PIXEL_FORMAT_VIEW;
+    }
 
     out->status = MGL_TEXTURE_PLAN_OK;
     return 0;

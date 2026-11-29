@@ -344,6 +344,19 @@ void mglBindImageTexture(GLMContext ctx, GLuint unit, GLuint texture, GLint leve
         }
     }
 
+    /* Promote FBC-optimized render targets/depth textures if now bound as a
+     * GL storage image (needs ShaderWrite + PixelFormatView). */
+    if (ptr->target != GL_TEXTURE_BUFFER &&
+        (!ptr->needs_shader_write || !ptr->needs_pixel_format_view)) {
+        ptr->needs_shader_write = GL_TRUE;
+        ptr->needs_pixel_format_view = GL_TRUE;
+        ptr->dirty_bits |= DIRTY_TEXTURE_PARAM;
+        if (mglRenderTextureHandle(ptr)) {
+            mglFlushPendingFBOClears(ctx, NULL);
+            mglRendererBindTexture(ctx, ptr);
+        }
+    }
+
     /* GL_TEXTURE_BUFFER has no mipmap faces/levels array; completeness is
      * tracked on tex->complete itself and only level==0 is valid per spec. */
     if (ptr->target == GL_TEXTURE_BUFFER) {
@@ -495,6 +508,8 @@ void mglDeleteTextures(GLMContext ctx, GLsizei n, const GLuint *textures)
     if (n == 0 || !textures)
         return;
 
+    mglFlushPendingFBOClears(ctx, NULL);
+    ctx->tex_write_epoch++;
     mglFlushPendingDraws(ctx);
 
     while(n--)

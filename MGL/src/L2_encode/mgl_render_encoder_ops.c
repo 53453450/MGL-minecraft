@@ -721,6 +721,8 @@ void mglRenderPassConfigureUserFBOLoadStoreActions(
     const GLsizei drawBufferCount = mglMetalDrawBufferCount(ctx);
 
     const int dontCareLoadEnabled = mglEnvFlagEnabled("MGL_ENABLE_DONTCARE_LOAD");
+    const int fboInvalidValid =
+        (ctx && fbo->invalidated_epoch == ctx->tex_write_epoch) ? 1 : 0;
     for (int i = 0; i < drawBufferCount; ++i) {
         GLuint attachmentIndex = 0u;
         const GLuint colorSlot =
@@ -747,6 +749,9 @@ void mglRenderPassConfigureUserFBOLoadStoreActions(
 
         Texture *attachmentTextureForClear =
             mglRendererAttachmentTextureFor(ctx, att);
+        const int attInvalidated =
+            fboInvalidValid &&
+            ((fbo->invalidated_color_mask >> attachmentIndex) & 1u) != 0u;
         MGLRenderPassLoadStoreInput loadStore = {0};
         loadStore.attachment_kind = MGL_RP_ATTACHMENT_COLOR;
         loadStore.attachment_present = 1;
@@ -756,8 +761,9 @@ void mglRenderPassConfigureUserFBOLoadStoreActions(
             (attachmentTextureForClear && mglTextureMtl(attachmentTextureForClear))
                 ? 1
                 : 0;
-        loadStore.dontcare_enabled = dontCareLoadEnabled ? 1 : 0;
-        loadStore.contents_undefined = (undefinedColorSlots >> colorSlot) & 1u;
+        loadStore.dontcare_enabled = (dontCareLoadEnabled || attInvalidated) ? 1 : 0;
+        loadStore.contents_undefined =
+            (((undefinedColorSlots >> colorSlot) & 1u) || attInvalidated) ? 1u : 0u;
         loadStore.blend_enabled =
             (ctx && glState->caps.blend) ? 1 : 0;
         MGLRenderPassLoadStorePlan loadStorePlan = {0};
@@ -894,10 +900,14 @@ void mglRenderPassConfigureUserFBOLoadStoreActions(
             mglRendererAttachmentTextureFor(ctx, &fbo->depth), fbo->depth.level,
             __func__, __LINE__);
     } else {
+        const uint32_t depthLoadAction =
+            (fboInvalidValid && fbo->invalidated_depth && depthLoadStore.texture_present)
+                ? MGLLoadActionDontCare
+                : depthPlan.load_action;
         mglPdSetPersistentLoadAction(commandState,
                                      MGL_RENDER_RENDER_PASS_ATTACHMENT_DEPTH, 0,
-                                     depthPlan.load_action);
-        mglCountLoadAction(depthPlan.load_action);
+                                     depthLoadAction);
+        mglCountLoadAction(depthLoadAction);
         if (depthPlan.set_store_action) {
             mglPdSetPersistentStoreAction(
                 commandState, MGL_RENDER_RENDER_PASS_ATTACHMENT_DEPTH, 0,
@@ -930,13 +940,32 @@ void mglRenderPassConfigureUserFBOLoadStoreActions(
         fbo->stencil.clear_bitmask = (GLbitfield)mglRenderClearMaskClearStencil(
             (uint32_t)fbo->stencil.clear_bitmask);
     } else {
+        const uint32_t stencilLoadAction =
+            (fboInvalidValid && fbo->invalidated_stencil && stencilLoadStore.texture_present)
+                ? MGLLoadActionDontCare
+                : stencilPlan.load_action;
         mglPdSetPersistentLoadAction(
             commandState, MGL_RENDER_RENDER_PASS_ATTACHMENT_STENCIL, 0,
-            stencilPlan.load_action);
+            stencilLoadAction);
         if (stencilPlan.set_store_action) {
             mglPdSetPersistentStoreAction(
                 commandState, MGL_RENDER_RENDER_PASS_ATTACHMENT_STENCIL, 0,
                 stencilPlan.store_action);
+        }
+    }
+    fbo->invalidated_color_mask = 0u;
+    fbo->invalidated_depth = 0u;
+    fbo->invalidated_stencil = 0u;
+    if (ctx && ctx->pending_clear_fbo_count > 0u) {
+        int anyClearLeft =
+            (fbo->depth.clear_bitmask != 0u || fbo->stencil.clear_bitmask != 0u);
+        for (GLuint ai = 0u; !anyClearLeft && ai < MAX_COLOR_ATTACHMENTS; ++ai) {
+            if (fbo->color_attachments[ai].clear_bitmask != 0u) {
+                anyClearLeft = 1;
+            }
+        }
+        if (!anyClearLeft) {
+            mglUnregisterPendingClearFBO(ctx, fbo);
         }
     }
 }

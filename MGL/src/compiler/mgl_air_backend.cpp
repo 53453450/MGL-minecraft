@@ -65,10 +65,13 @@
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Transforms/IPO/AlwaysInliner.h"
+#include "llvm/Transforms/IPO/GlobalDCE.h"
 #include "llvm/Transforms/InstCombine/InstCombine.h"
+#include "llvm/Transforms/Scalar/ADCE.h"
 #include "llvm/Transforms/Scalar/DCE.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
 #include "llvm/Transforms/Scalar/SROA.h"
+#include "llvm/Transforms/Scalar/SimplifyCFG.h"
 
 #include "mgl_glsl_ast.h"
 #include "mgl_glsl_parser.h"
@@ -16943,6 +16946,7 @@ struct CompileOptions {
     bool fs_clip_emulate = false;
     bool software_sampler_reduction = false;
     int advanced_blend_equation = -1;
+    bool *out_noop_fragment = nullptr;
     /* Fragment logical-operation variant, or null. */
     const MGLLogicOpVariant *logic_op = nullptr;
     const char *const *attrib_names = nullptr;
@@ -19253,7 +19257,7 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
         }
         llvm::Function *f = llvm::Function::Create(
             llvm::FunctionType::get(rt, pts, false),
-            llvm::Function::ExternalLinkage,
+            llvm::Function::InternalLinkage,
             (std::string("mgl_fn_") + d->name + "_" +
              std::to_string(fs->param_count) + "_" +
              userFnKey("", fs->param_count, fs->param_types)),
@@ -19272,6 +19276,11 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
         llvm::BasicBlock *entry =
             llvm::BasicBlock::Create(ctx, "entry", f);
         llvm::IRBuilder<> fb(entry);
+        {
+            llvm::FastMathFlags fmf;
+            fmf.setFast();
+            fb.setFastMathFlags(fmf);
+        }
         Codegen fc;
         fc.ctx = cg.ctx;
         fc.b = &fb;
@@ -22121,13 +22130,25 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
 
         llvm::ModulePassManager MPM;
         MPM.addPass(llvm::AlwaysInlinerPass());
+        MPM.addPass(llvm::GlobalDCEPass());
         llvm::FunctionPassManager FPM;
+        FPM.addPass(llvm::SimplifyCFGPass());
         FPM.addPass(llvm::SROAPass());
         FPM.addPass(llvm::EarlyCSEPass());
         FPM.addPass(llvm::InstCombinePass());
+        FPM.addPass(llvm::ADCEPass());
         FPM.addPass(llvm::DCEPass());
+        FPM.addPass(llvm::SimplifyCFGPass());
         MPM.addPass(llvm::createModuleToFunctionPassAdaptor(std::move(FPM)));
         MPM.run(module, MAM);
+    }
+
+    if (opt.out_noop_fragment) {
+        *opt.out_noop_fragment =
+            (stage == MGL_STAGE_FRAGMENT && fn &&
+             fn->getReturnType()->isVoidTy() && fn->size() == 1 &&
+             fn->getEntryBlock().size() == 1 &&
+             llvm::isa<llvm::ReturnInst>(fn->getEntryBlock().front()));
     }
 
     /* Poison guard, after the pass pipeline so the aggregate is in its final
@@ -22788,6 +22809,8 @@ static int compileGLSLEntry(
             : -1;
 
     opt.logic_op = logic_op;
+    bool noop_fragment = false;
+    opt.out_noop_fragment = stage_info ? &noop_fragment : nullptr;
 
     int rc = compileGLSLImpl(sess.src, opt, metallib_out, size_out, err_buf,
                              err_cap);
@@ -22796,6 +22819,7 @@ static int compileGLSLEntry(
             stage_info->needs_sparse_residency
                 ? sparse_residency_buffer_index
                 : 0u;
+        stage_info->is_noop_fragment = noop_fragment ? 1u : 0u;
     }
     if (rc == 0 && tu_out)
         *tu_out = mglFrontendSessionStealTU(&sess);

@@ -2079,6 +2079,7 @@ void mglFlushCommandBuffer(GLMContext ctx)
 
     MGL_PERF_INC(g_mglFlushTotalSinceSwap);
     mglRendererFlushDrawBuffer(ctx);
+    ctx->tex_write_epoch++;
 }
 
 /*
@@ -2094,7 +2095,8 @@ void mglFlushCommandBuffer(GLMContext ctx)
  */
 void mglFlushPendingDraws(GLMContext ctx)
 {
-    if (!ctx || !ctx->draw_defer_enabled) return;
+    if (!ctx) return;
+    if (!ctx->draw_defer_enabled) return;
     mglFlushCommandBuffer(ctx);
 }
 

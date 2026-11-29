@@ -267,6 +267,8 @@ void mglCopyTexImageCommon(GLMContext ctx, GLenum target, GLuint face, GLint lev
     }
 
     // Copy from framebuffer to texture
+    mglFlushPendingFBOClears(ctx, NULL);
+    ctx->tex_write_epoch++;
     mglFlushPendingDraws(ctx);
 
     /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */
@@ -335,6 +337,8 @@ void mglCopyTexSubImage1D(GLMContext ctx, GLenum target, GLint level, GLint xoff
     if (!mglCopyTextureSubImageValidate(ctx, tex, level, xoffset, 0, 0, width, 1)) {
         return;
     }
+    mglFlushPendingFBOClears(ctx, NULL);
+    ctx->tex_write_epoch++;
     mglFlushPendingDraws(ctx);
 
     /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */
@@ -395,6 +399,8 @@ void mglCopyTexSubImage2D(GLMContext ctx, GLenum target, GLint level, GLint xoff
 
     // This copies from the current read framebuffer to the texture; pending
     // draws may still be writing the read attachment, not just the texture.
+    mglFlushPendingFBOClears(ctx, NULL);
+    ctx->tex_write_epoch++;
     mglFlushPendingDraws(ctx);
 
     /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */
@@ -429,6 +435,8 @@ void mglCopyTexSubImage3D(GLMContext ctx, GLenum target, GLint level, GLint xoff
         ERROR_RETURN(GL_INVALID_VALUE);
         return;
     }
+    mglFlushPendingFBOClears(ctx, NULL);
+    ctx->tex_write_epoch++;
     mglFlushPendingDraws(ctx);
 
     /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */
@@ -461,6 +469,8 @@ void mglCopyTextureSubImage1D(GLMContext ctx, GLuint texture, GLint level, GLint
     if (!mglCopyTextureSubImageValidate(ctx, tex, level, xoffset, 0, 0, width, 1)) {
         return;
     }
+    mglFlushPendingFBOClears(ctx, NULL);
+    ctx->tex_write_epoch++;
     mglFlushPendingDraws(ctx);
 
     /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */
@@ -508,6 +518,8 @@ void mglCopyTextureSubImage2D(GLMContext ctx, GLuint texture, GLint level, GLint
             ERROR_RETURN(GL_INVALID_VALUE);
             return;
         }
+        mglFlushPendingFBOClears(ctx, NULL);
+        ctx->tex_write_epoch++;
         mglFlushPendingDraws(ctx);
 
         /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */
@@ -573,6 +585,8 @@ void mglCopyTextureSubImage3D(GLMContext ctx, GLuint texture, GLint level, GLint
         }
         slice = (GLuint)zoffset;
     }
+    mglFlushPendingFBOClears(ctx, NULL);
+    ctx->tex_write_epoch++;
     mglFlushPendingDraws(ctx);
 
     /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */

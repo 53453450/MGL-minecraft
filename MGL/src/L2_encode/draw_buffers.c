@@ -1839,6 +1839,10 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         return;
     }
 
+    if (ctx->pending_clear_fbo_count > 0u) {
+        mglFlushPendingFBOClears(ctx, STATE(framebuffer));
+    }
+
     /* S7.25: XFB active without GS/tess — draw mode must match
      * BeginTransformFeedback primitiveMode (GL 4.6 §13.2.2).  With
      * tessellation the draw mode is GL_PATCHES and the XFB mode matches
@@ -2356,6 +2360,9 @@ void mglDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirect)
     mglRecordPipelineStatsFromIndirect(ctx, mode, indirect, 1, 0, true);
 
     mglFlushCommandBuffer(ctx);
+    if (ctx->pending_clear_fbo_count > 0u) {
+        mglFlushPendingFBOClears(ctx, STATE(framebuffer));
+    }
     mglTraceLogExternal("DRAW_ARRAYS_INDIRECT_FRONTEND_DISPATCH mode=0x%x indirect=%p program=%u",
                         (unsigned)mode, indirect, (unsigned)mglTraceDrawProgram(ctx));
     mglRendererDrawArraysIndirect(ctx, mode, indirect);
@@ -2425,6 +2432,9 @@ void mglDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, const voi
     mglRecordPipelineStatsFromIndirect(ctx, mode, indirect, 1, 0, false);
 
     mglFlushCommandBuffer(ctx);
+    if (ctx->pending_clear_fbo_count > 0u) {
+        mglFlushPendingFBOClears(ctx, STATE(framebuffer));
+    }
     mglTraceLogExternal("DRAW_ELEMENTS_INDIRECT_FRONTEND_DISPATCH mode=0x%x type=0x%x indirect=%p program=%u",
                         (unsigned)mode, (unsigned)type, indirect, (unsigned)mglTraceDrawProgram(ctx));
     mglRendererDrawElementsIndirect(ctx, mode, type, indirect);
@@ -2735,6 +2745,9 @@ void mglMultiDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirec
 
 
     mglFlushCommandBuffer(ctx);
+    if (ctx->pending_clear_fbo_count > 0u) {
+        mglFlushPendingFBOClears(ctx, STATE(framebuffer));
+    }
     mglTraceLogExternal("MULTI_DRAW_ARRAYS_INDIRECT_FRONTEND_DISPATCH mode=0x%x indirect=%p drawcount=%d stride=%d program=%u",
                         (unsigned)mode, indirect, (int)drawcount, (int)stride, (unsigned)mglTraceDrawProgram(ctx));
     mglRendererMultiDrawArraysIndirect(ctx, mode, indirect, drawcount, stride);
@@ -2819,6 +2832,9 @@ void mglMultiDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, cons
 
 
     mglFlushCommandBuffer(ctx);
+    if (ctx->pending_clear_fbo_count > 0u) {
+        mglFlushPendingFBOClears(ctx, STATE(framebuffer));
+    }
     mglTraceLogExternal("MULTI_DRAW_ELEMENTS_INDIRECT_FRONTEND_DISPATCH mode=0x%x type=0x%x indirect=%p drawcount=%d stride=%d program=%u",
                         (unsigned)mode, (unsigned)type, indirect, (int)drawcount, (int)stride, (unsigned)mglTraceDrawProgram(ctx));
     mglRendererMultiDrawElementsIndirect(ctx, mode, type, indirect, drawcount, stride);

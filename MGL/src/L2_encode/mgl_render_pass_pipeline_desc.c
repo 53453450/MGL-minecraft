@@ -723,6 +723,29 @@ int mglRenderPassGeneratePipelineDescriptorState(
         }
     }
 
+    /* Depth/stencil-only pass with a provably side-effect-free empty fragment
+     * shader (e.g. shadow maps, Z-prepass): omit fragmentFunction so Apple AGX
+     * runs fixed-function 2x depth-only rasterization (rasterizationEnabled
+     * stays true, so vertex shader side effects and depth/stencil still run). */
+    if (fragmentModule && fragmentModule->is_noop_fragment &&
+        !used_fs_stub && !fragmentCarrierAbi && !rasterizerDiscard &&
+        !tessVertexCapture && !cullDistanceCapture && !geometryExpansion &&
+        !tessCompute && !desc->alpha_to_coverage_enabled &&
+        !desc->alpha_to_one_enabled && !glState->caps.color_logic_op &&
+        (desc->depth_format != 0u || desc->stencil_format != 0u)) {
+        int hasColor = 0;
+        for (int i = 0; i < MAX_COLOR_ATTACHMENTS; i++) {
+            if (desc->color_format[i] != 0u &&
+                !mglRenderPixelFormatIsInvalid(desc->color_format[i])) {
+                hasColor = 1;
+                break;
+            }
+        }
+        if (!hasColor) {
+            fragmentFunction = NULL;
+        }
+    }
+
     functions_out->vertex_function = vertexFunction;
     functions_out->fragment_function = fragmentFunction;
     return 1;

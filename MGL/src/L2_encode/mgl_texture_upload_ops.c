@@ -3139,6 +3139,26 @@ void *mglTextureCreateFromGLTexture(void *renderer, Texture *tex,
     planIn.dirty_texture_data = (tex->dirty_bits & DIRTY_TEXTURE_DATA) ? 1 : 0;
     planIn.conservative_cpu_cache =
         MGLCapabilityUseConservativeCPUCache(mglUpCapability(renderer)) ? 1 : 0;
+    /* Enable Apple AGX lossless framebuffer/depth compression (FBC + Hi-Z) on
+     * GPU render targets and depth/stencil textures by omitting ShaderWrite
+     * and PixelFormatView unless needed, and storing GPU-only depth/stencil
+     * textures in Private storage.  sRGB-capable 8-bit RGBA/BGRA and packed
+     * depth-stencil formats keep PixelFormatView for sRGB/stencil views. */
+    if ((tex->is_render_target || planIn.format_is_depth_or_stencil) &&
+        !tex->params.swizzled && !tex->view_root && tex->view_count == 0u) {
+        const int is_srgb_or_rgba8_bgra8 =
+            (pixelFormat == 70u || pixelFormat == 71u ||
+             pixelFormat == 80u || pixelFormat == 81u);
+        const int is_packed_ds =
+            (pixelFormat == 255u || pixelFormat == 260u);
+        planIn.omit_shader_write = !tex->needs_shader_write ? 1 : 0;
+        planIn.omit_pixel_format_view =
+            (!tex->needs_pixel_format_view && !is_srgb_or_rgba8_bgra8 &&
+             !is_packed_ds)
+                ? 1
+                : 0;
+        planIn.prefer_private_depth = 1;
+    }
     MGLTexturePlan plan;
     (void)mglTexturePlanBuild(&planIn, &plan);
     if (plan.clear_tex_mipmapped) {

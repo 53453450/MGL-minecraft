@@ -67,6 +67,10 @@ typedef struct MGLTexturePlanInput {
     uint32_t first_uploadable_level;
     int dirty_texture_data;         /* DIRTY_TEXTURE_DATA is set */
     int conservative_cpu_cache;     /* device capability */
+    /* Apple AGX FBC/Hi-Z hints: default 0 preserves legacy behavior. */
+    int omit_shader_write;          /* omit MTLTextureUsageShaderWrite (unless atomic) */
+    int omit_pixel_format_view;     /* omit MTLTextureUsagePixelFormatView */
+    int prefer_private_depth;       /* allow StorageModePrivate for GPU-only depth/stencil */
 } MGLTexturePlanInput;
 
 #define MGL_TEXTURE_PLAN_NO_LEVEL 0xffffffffu

@@ -239,6 +239,12 @@ typedef struct Texture_t {
     GLboolean fixed_sample_locations;
     TextureFace faces[6];
     GLboolean metal_data_authoritative; // set when Metal texture data is more recent than CPU data (e.g. after copyImageSubData blit)
+    /* Lazy Metal usage flags: pure render targets / depth textures omit
+     * ShaderWrite and PixelFormatView so Apple AGX enables lossless
+     * framebuffer/depth compression (FBC), and promote via content-preserving
+     * blit if later bound as a storage image or reinterpreted TextureView. */
+    GLboolean needs_shader_write;
+    GLboolean needs_pixel_format_view;
     /* F22/F24's fallback flag lives in MGLTextureBackend::storage_is_fallback:
      * it describes the Metal storage, not the GL object. */
     Buffer  *texture_buffer;

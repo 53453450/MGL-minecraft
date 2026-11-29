@@ -86,6 +86,8 @@ void mglRenderProgramSetModuleNeedsSparseResidency(Program *program,
                                                    uint32_t buffer_index);
 void mglRenderProgramSetModuleNeedsBindlessHeap(Program *program, int stage,
                                                 int needs);
+void mglRenderProgramSetModuleIsNoopFragment(Program *program, int stage,
+                                             int is_noop);
 
 #ifdef __cplusplus
 }

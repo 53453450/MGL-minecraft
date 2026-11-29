@@ -1003,6 +1003,16 @@ GLuint64 mglGetImageHandleARB(GLMContext ctx, GLuint texture, GLint level,
     if (!tex->immutable_storage) {
         ERROR_RETURN_VALUE(GL_INVALID_OPERATION, 0ull);
     }
+    if (tex->target != GL_TEXTURE_BUFFER &&
+        (!tex->needs_shader_write || !tex->needs_pixel_format_view)) {
+        tex->needs_shader_write = GL_TRUE;
+        tex->needs_pixel_format_view = GL_TRUE;
+        tex->dirty_bits |= DIRTY_TEXTURE_PARAM;
+        if (mglRenderTextureHandle(tex)) {
+            mglFlushPendingFBOClears(ctx, NULL);
+            mglRendererBindTexture(ctx, tex);
+        }
+    }
     return mglBindlessAllocHandle(ctx, texture, 0u, GL_TRUE);
 }
 

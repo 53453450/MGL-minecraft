@@ -65,7 +65,7 @@ typedef struct GLMContextRec_t *GLMContext;
  */
 /* Plain integer (no u suffix): the pipeline archive key stringizes this macro,
  * and a suffix would end up inside the file name. */
-#define MGL_AIR_CODEGEN_EPOCH 5
+#define MGL_AIR_CODEGEN_EPOCH 6
 
 #ifdef __cplusplus
 extern "C" {
@@ -151,6 +151,10 @@ typedef struct MGLAIRStageInfo {
     uint32_t sparse_residency_buffer_index;
     /* 1 when #extension GL_ARB_bindless_texture was enabled for this TU. */
     uint32_t needs_bindless_heap;
+    /* 1 when a fragment stage optimizes down to a pure side-effect-free
+     * `ret void` (no color/depth/sampleMask outputs, no discard, no memory
+     * stores), enabling Metal depth-only pipelines (fragmentFunction = nil). */
+    uint32_t is_noop_fragment;
     /* FS: blend_support_* qualifiers (MGL_AST_BLEND_SUPPORT_* bits). */
     uint32_t blend_support;
     /* GS multi-stream (GL 4.6 §11.1.3.4): stream 0 is rasterized; streams

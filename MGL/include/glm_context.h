@@ -170,6 +170,34 @@ typedef struct GLMContextRec_t {
     bool            draw_defer_enabled;
     bool            sync_strict;
 
+    /* Deferred full-surface clears on user FBOs awaiting next draw on that FBO
+     * (merged into MTLLoadActionClear) or a consumer barrier (materialized
+     * once as a single combined clear pass). */
+    Framebuffer    *pending_clear_fbos[8];
+    uint32_t        pending_clear_fbo_count;
+    uint8_t         clearing_fbo_in_progress;
+    /* Coalesced contiguous full-slice glClearTexSubImage clears (e.g., 6
+     * per-face cubemap clears -> 1 layered Metal render pass). */
+    struct {
+        Texture    *tex;
+        uint32_t    level;
+        uint32_t    slice_start;
+        uint32_t    slice_count;
+        int         is_3d;
+        int         is_depth;
+        int         is_stencil;
+        double      cr;
+        double      cg;
+        double      cb;
+        double      ca;
+        double      cdepth;
+        uint32_t    cstencil;
+        uint8_t     active;
+    } pending_tex_clear;
+    /* Monotonic epoch bumped on non-draw texture/FBO mutations so
+     * glInvalidateFramebuffer DontCare hints expire safely if redefined. */
+    uint64_t        tex_write_epoch;
+
     /* Recycled transient batch scratch (stream-merge vertex/index), owned by
      * the context so it survives the per-flush command-buffer reset (see
      * draw_command.c mglRecycleTransientBatchBuffer).  A per-draw batch
@@ -357,6 +385,11 @@ bool mglValidateReadFramebuffer(GLMContext ctx);
 bool mglValidateDrawFramebuffer(GLMContext ctx);
 bool mglImplementationColorRead(GLMContext ctx, GLenum pname, GLint *value);
 GLboolean mglGetCapState(GLMContext ctx, GLenum cap, GLboolean *enabled);
+void mglRegisterPendingClearFBO(GLMContext ctx, Framebuffer *fbo);
+void mglUnregisterPendingClearFBO(GLMContext ctx, Framebuffer *fbo);
+void mglFlushPendingFBOClearsOnly(GLMContext ctx, Framebuffer *except_fbo);
+void mglFlushPendingFBOClears(GLMContext ctx, Framebuffer *except_fbo);
+void mglFlushPendingTexSliceClear(GLMContext ctx);
 
 
 #ifdef __cplusplus

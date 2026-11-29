@@ -2728,6 +2728,8 @@ void mglCopyImageSubData(GLMContext ctx, GLuint srcName, GLenum srcTarget, GLint
 		ERROR_RETURN(err);
 		return;
 	}
+	mglFlushPendingFBOClears(ctx, NULL);
+	ctx->tex_write_epoch++;
 
 	/* Validate width/height/depth are non-negative */
 	if (srcWidth < 0 || srcHeight < 0 || srcDepth < 0) {

@@ -81,6 +81,12 @@ typedef struct Framebuffer_t {
      * comparison when neither the FBO nor the render pass has changed.
      * Starts at 0 (bzero in newFramebuffer); 0 is a valid generation. */
     uint64_t fbo_attachment_generation;
+    /* glInvalidateFramebuffer / glInvalidateNamedFramebufferData hints valid
+     * while invalidated_epoch == ctx->tex_write_epoch. */
+    uint32_t invalidated_color_mask;
+    uint8_t  invalidated_depth;
+    uint8_t  invalidated_stencil;
+    uint64_t invalidated_epoch;
     char *debug_label;
 } Framebuffer;
 

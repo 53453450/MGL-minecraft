@@ -688,6 +688,8 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
         stage_info.sparse_residency_buffer_index);
     mglRenderProgramSetModuleNeedsBindlessHeap(
         pptr, stage, stage_info.needs_bindless_heap ? 1 : 0);
+    mglRenderProgramSetModuleIsNoopFragment(
+        pptr, stage, stage_info.is_noop_fragment ? 1 : 0);
     if (pptr->modules[stage].entry_point) {
         free(pptr->modules[stage].entry_point);
     }

@@ -214,6 +214,11 @@ void mglTextureView(GLMContext ctx, GLuint texture, GLenum target, GLuint origte
         if (root_ms) {
             root->is_render_target = GL_TRUE;
         }
+        if (!root->needs_pixel_format_view) {
+            root->needs_pixel_format_view = GL_TRUE;
+            root->dirty_bits |= DIRTY_TEXTURE_PARAM;
+        }
+        mglFlushPendingFBOClears(ctx, NULL);
         mglRendererBindTexture(ctx, root);
         if (root_ms) {
             root->is_render_target = GL_FALSE;

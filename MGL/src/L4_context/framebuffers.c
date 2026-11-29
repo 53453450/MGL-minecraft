@@ -979,7 +979,8 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
      * readback, attachment mutation and FBO deletion retain their explicit
      * flushes. */
     if (drawFboChanged && !deferFboRotation) {
-        mglFlushPendingDraws(ctx);
+        mglFlushCommandBuffer(ctx);
+        mglFlushPendingFBOClears(ctx, ptr);
         mglRendererInvalidateRenderPass(ctx);
         /* MGL_EAGER_COMMIT: the just-flushed pass is complete — submit it
          * now so the GPU overlaps it with the next FBO's encode.  The
@@ -1139,6 +1140,7 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
 void mglDeleteFramebuffers(GLMContext ctx, GLsizei n, const GLuint *framebuffers)
 {
     mglFlushPendingDraws(ctx);
+    mglFlushPendingFBOClears(ctx, NULL);
 
     for (GLsizei i = 0; i < n; i++)
     {
@@ -1148,6 +1150,8 @@ void mglDeleteFramebuffers(GLMContext ctx, GLsizei n, const GLuint *framebuffers
         Framebuffer *fbo = findFrameBuffer(ctx, framebuffers[i]);
         if (!fbo)
             continue;
+
+        mglUnregisterPendingClearFBO(ctx, fbo);
             
         // Unbind if currently bound; restore default draw/read buffer state.
         // Without Load*Buffer, read_buffer stays GL_COLOR_ATTACHMENT0 and
@@ -3245,6 +3249,8 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
         ERROR_RETURN(GL_INVALID_ENUM);
         return;
     }
+    mglFlushPendingFBOClears(ctx, NULL);
+    ctx->tex_write_epoch++;
     if ((mask & (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)) != 0u && filter != GL_NEAREST) {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
@@ -3611,6 +3617,42 @@ static GLboolean mglValidateInvalidateFramebufferAttachments(GLMContext ctx,
 /* Invalidate is a hint. Keep draw ordering, but do not carry a discard
  * decision to a later pass: uploads, copies, or writes through texture
  * views can redefine the invalidated image before that pass begins. */
+static void mglRecordFramebufferInvalidateHints(GLMContext ctx,
+                                                Framebuffer *fbo,
+                                                GLsizei numAttachments,
+                                                const GLenum *attachments)
+{
+    if (!ctx || !fbo || numAttachments <= 0 || !attachments) {
+        return;
+    }
+    if (fbo->invalidated_epoch != ctx->tex_write_epoch) {
+        fbo->invalidated_color_mask = 0u;
+        fbo->invalidated_depth = 0u;
+        fbo->invalidated_stencil = 0u;
+    }
+    for (GLsizei i = 0; i < numAttachments; ++i) {
+        GLenum att = attachments[i];
+        if (att >= GL_COLOR_ATTACHMENT0 &&
+            att < (GLenum)(GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS)) {
+            GLuint idx = (GLuint)(att - GL_COLOR_ATTACHMENT0);
+            fbo->invalidated_color_mask |= (1u << idx);
+            fbo->color_attachments[idx].clear_bitmask &= ~GL_COLOR_BUFFER_BIT;
+        } else if (att == GL_DEPTH_ATTACHMENT) {
+            fbo->invalidated_depth = 1u;
+            fbo->depth.clear_bitmask &= ~GL_DEPTH_BUFFER_BIT;
+        } else if (att == GL_STENCIL_ATTACHMENT) {
+            fbo->invalidated_stencil = 1u;
+            fbo->stencil.clear_bitmask &= ~GL_STENCIL_BUFFER_BIT;
+        } else if (att == GL_DEPTH_STENCIL_ATTACHMENT) {
+            fbo->invalidated_depth = 1u;
+            fbo->invalidated_stencil = 1u;
+            fbo->depth.clear_bitmask &= ~GL_DEPTH_BUFFER_BIT;
+            fbo->stencil.clear_bitmask &= ~GL_STENCIL_BUFFER_BIT;
+        }
+    }
+    fbo->invalidated_epoch = ctx->tex_write_epoch;
+}
+
 static void mglFlushForFramebufferInvalidate(GLMContext ctx,
                                              GLsizei numAttachments)
 {
@@ -3618,7 +3660,7 @@ static void mglFlushForFramebufferInvalidate(GLMContext ctx,
         return;
     }
     MGL_PERF_INC(g_mglInvalidateFramebufferSinceSwap);
-    mglFlushPendingDraws(ctx);
+    mglFlushCommandBuffer(ctx);
 }
 
 void mglInvalidateFramebuffer(GLMContext ctx, GLenum target, GLsizei numAttachments, const GLenum *attachments)
@@ -3643,6 +3685,8 @@ void mglInvalidateFramebuffer(GLMContext ctx, GLenum target, GLsizei numAttachme
     }
 
     mglFlushForFramebufferInvalidate(ctx, numAttachments);
+    mglRecordFramebufferInvalidateHints(ctx, currentFBOForType(ctx, target),
+                                        numAttachments, attachments);
 }
 
 void mglInvalidateSubFramebuffer(GLMContext ctx, GLenum target, GLsizei numAttachments, const GLenum *attachments, GLint x, GLint y, GLsizei width, GLsizei height)
@@ -4021,6 +4065,7 @@ void mglInvalidateNamedFramebufferData(GLMContext ctx, GLuint framebuffer, GLsiz
         return;
     }
     mglFlushForFramebufferInvalidate(ctx, numAttachments);
+    mglRecordFramebufferInvalidateHints(ctx, fbo, numAttachments, attachments);
 }
 
 void mglInvalidateNamedFramebufferSubData(GLMContext ctx, GLuint framebuffer, GLsizei numAttachments, const GLenum *attachments, GLint x, GLint y, GLsizei width, GLsizei height)
@@ -4057,7 +4102,7 @@ void mglClearNamedFramebufferiv(GLMContext ctx, GLuint framebuffer, GLenum buffe
 
     MGLFramebufferBindingSnapshot snapshot;
     mglFramebufferCaptureBindingSnapshot(ctx, &snapshot);
-    mglFlushPendingDraws(ctx);
+    mglFlushCommandBuffer(ctx);
     mglFramebufferUseTemporaryDrawBinding(ctx, fbo);
     mglClearBufferiv(ctx, buffer, drawbuffer, value);
     mglFramebufferRestoreBindingSnapshot(ctx, &snapshot);
@@ -4073,7 +4118,7 @@ void mglClearNamedFramebufferuiv(GLMContext ctx, GLuint framebuffer, GLenum buff
 
     MGLFramebufferBindingSnapshot snapshot;
     mglFramebufferCaptureBindingSnapshot(ctx, &snapshot);
-    mglFlushPendingDraws(ctx);
+    mglFlushCommandBuffer(ctx);
     mglFramebufferUseTemporaryDrawBinding(ctx, fbo);
     mglClearBufferuiv(ctx, buffer, drawbuffer, value);
     mglFramebufferRestoreBindingSnapshot(ctx, &snapshot);
@@ -4089,7 +4134,7 @@ void mglClearNamedFramebufferfv(GLMContext ctx, GLuint framebuffer, GLenum buffe
 
     MGLFramebufferBindingSnapshot snapshot;
     mglFramebufferCaptureBindingSnapshot(ctx, &snapshot);
-    mglFlushPendingDraws(ctx);
+    mglFlushCommandBuffer(ctx);
     mglFramebufferUseTemporaryDrawBinding(ctx, fbo);
     mglClearBufferfv(ctx, buffer, drawbuffer, value);
     mglFramebufferRestoreBindingSnapshot(ctx, &snapshot);
@@ -4105,7 +4150,7 @@ void mglClearNamedFramebufferfi(GLMContext ctx, GLuint framebuffer, GLenum buffe
 
     MGLFramebufferBindingSnapshot snapshot;
     mglFramebufferCaptureBindingSnapshot(ctx, &snapshot);
-    mglFlushPendingDraws(ctx);
+    mglFlushCommandBuffer(ctx);
     mglFramebufferUseTemporaryDrawBinding(ctx, fbo);
     mglClearBufferfi(ctx, buffer, drawbuffer, depth, stencil);
     mglFramebufferRestoreBindingSnapshot(ctx, &snapshot);

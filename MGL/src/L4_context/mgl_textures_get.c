@@ -176,6 +176,7 @@ void mglGetTexImageImpl(GLMContext ctx, Texture *tex, GLenum target,
     }
     Buffer *pack_buffer = NULL;
     uintptr_t pack_offset = (uintptr_t)pixels;
+    mglFlushPendingFBOClears(ctx, NULL);
     if (!mglResolvePackBufferDst(ctx, "glGetTexImage", &pixels, &pack_buffer)) {
         return;
     }

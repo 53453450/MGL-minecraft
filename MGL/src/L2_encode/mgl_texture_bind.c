@@ -382,12 +382,14 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
         }
     }
 
-    /* If this texture is now used as a render target but was previously created
-     * without render-target usage, force a recreate with proper usage flags.
-     * When the old texture already has GPU-written data (e.g. from imageStore
-     * in a compute shader), preserve it via a GPU-to-GPU blit instead of
-     * re-uploading potentially stale CPU data. */
-    if (mglTextureMtl(tex) && mglTextureIsRenderTarget(tex)) {
+    /* If this texture is now used as a render target, storage image, or
+     * reinterpreted view, but was previously created without the required
+     * Metal usage flags (e.g., FBC-optimized RT omitting ShaderWrite or
+     * PixelFormatView), recreate with the expanded usage and preserve GPU
+     * contents via a GPU-to-GPU blit. */
+    if (mglTextureMtl(tex) &&
+        (mglTextureIsRenderTarget(tex) || tex->needs_shader_write ||
+         tex->needs_pixel_format_view || tex->params.swizzled)) {
         void *existingTexture = mglTextureMtl(tex);
         MGLRenderTextureInfo existingInfo = {0};
         bool hasExistingInfo = existingTexture &&
@@ -398,7 +400,16 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
                     tex->name);
             return false;
         }
-        const uint64_t requiredRenderTargetUsage = (1ull << 2) | (1ull << 0);
+        uint64_t requiredUsage = 0ull;
+        if (mglTextureIsRenderTarget(tex)) {
+            requiredUsage |= (1ull << 2) | (1ull << 0);
+        }
+        if (tex->needs_shader_write) {
+            requiredUsage |= (1ull << 1);
+        }
+        if (tex->needs_pixel_format_view || tex->params.swizzled) {
+            requiredUsage |= (1ull << 4);
+        }
         /* Prefer populated num_levels over allocation capacity (mipmap_levels).
          * Capacity-only sizing recreated MC atlases as 11-level Metal textures
          * when only 2 GL levels were uploaded. */
@@ -409,10 +420,10 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
                        ? (uint64_t)tex->num_levels
                        : ((tex->mipmap_levels > 1u) ? (uint64_t)tex->mipmap_levels : 1u));
         bool usageMismatch = hasExistingInfo &&
-            ((existingInfo.usage & requiredRenderTargetUsage) != requiredRenderTargetUsage);
+            ((existingInfo.usage & requiredUsage) != requiredUsage);
         /* Grow when RT needs more mips; also shrink when populated num_levels
          * is known and smaller than an over-allocated Metal chain (atlas case). */
-        bool mipCountMismatch = hasExistingInfo &&
+        bool mipCountMismatch = hasExistingInfo && mglTextureIsRenderTarget(tex) &&
             (requiredMipLevels > existingInfo.mipmap_level_count ||
              (tex->num_levels > 1u &&
               requiredMipLevels < existingInfo.mipmap_level_count));

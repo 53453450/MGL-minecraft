@@ -422,12 +422,60 @@ static void test_sweep(void)
     CHECK(agree, "the plan matches the retired inline sequence on every swept input");
 }
 
+static void test_fbc_and_private_depth(void)
+{
+    MGLTexturePlan plan;
+    MGLTexturePlanInput in = input_for(GL_TEXTURE_2D, 0u, 92u /* RG11B10Float */);
+    in.is_render_target = 1;
+    in.omit_shader_write = 1;
+    in.omit_pixel_format_view = 1;
+    mglTexturePlanBuild(&in, &plan);
+    CHECK(plan.status == MGL_TEXTURE_PLAN_OK &&
+              plan.desc.storage_mode == MGL_TEXTURE_STORAGE_PRIVATE &&
+              plan.desc.usage == (MGL_TEXTURE_USAGE_RENDER_TARGET |
+                                  MGL_TEXTURE_USAGE_SHADER_READ),
+          "FBC-eligible RT omits ShaderWrite and PixelFormatView");
+
+    /* Atomic R32UI keeps ShaderWrite + ShaderAtomic even when omit_shader_write=1. */
+    in = input_for(GL_TEXTURE_2D, 0u, 53u /* R32Uint */);
+    in.is_render_target = 1;
+    in.omit_shader_write = 1;
+    in.omit_pixel_format_view = 1;
+    mglTexturePlanBuild(&in, &plan);
+    CHECK((plan.desc.usage & (MGL_TEXTURE_USAGE_SHADER_WRITE |
+                              MGL_TEXTURE_USAGE_SHADER_ATOMIC)) ==
+              (MGL_TEXTURE_USAGE_SHADER_WRITE |
+               MGL_TEXTURE_USAGE_SHADER_ATOMIC),
+          "atomic R32Uint keeps ShaderWrite and ShaderAtomic");
+
+    /* GPU-only depth texture uses Private storage when prefer_private_depth=1. */
+    in = input_for(GL_TEXTURE_CUBE_MAP, 0u, 250u /* Depth16Unorm */);
+    in.height = 64u;
+    in.format_is_depth_or_stencil = 1;
+    in.omit_shader_write = 1;
+    in.omit_pixel_format_view = 1;
+    in.prefer_private_depth = 1;
+    mglTexturePlanBuild(&in, &plan);
+    CHECK(plan.desc.storage_mode == MGL_TEXTURE_STORAGE_PRIVATE &&
+              plan.desc.usage == (MGL_TEXTURE_USAGE_RENDER_TARGET |
+                                  MGL_TEXTURE_USAGE_SHADER_READ),
+          "GPU-only depth cubemap uses Private storage and FBC-clean usage");
+
+    /* Depth texture with pending CPU upload stays Shared even when prefer_private_depth=1. */
+    in.dirty_texture_data = 1;
+    in.first_uploadable_level = 0u;
+    mglTexturePlanBuild(&in, &plan);
+    CHECK(plan.desc.storage_mode == MGL_TEXTURE_RESOURCE_STORAGE_SHARED,
+          "depth texture with CPU upload stays Shared");
+}
+
 int main(void)
 {
     printf("texture creation plan harness (audit P4)\n");
     test_basic_shapes();
     test_multisample();
     test_format_usage_and_storage();
+    test_fbc_and_private_depth();
     test_sweep();
     printf("test_texture_plan: %d/%d passed\n", tests_passed, tests_run);
     return (tests_passed == tests_run) ? 0 : 1;

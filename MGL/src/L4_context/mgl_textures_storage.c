@@ -817,6 +817,45 @@ void mglTextureStorage3DMultisample(GLMContext ctx, GLuint texture, GLsizei samp
 }
 
 
+void mglFlushPendingTexSliceClear(GLMContext ctx)
+{
+    if (!ctx || !ctx->pending_tex_clear.active) {
+        return;
+    }
+    Texture *tex = ctx->pending_tex_clear.tex;
+    const uint32_t level = ctx->pending_tex_clear.level;
+    const uint32_t slice_start = ctx->pending_tex_clear.slice_start;
+    const uint32_t slice_count = ctx->pending_tex_clear.slice_count;
+    const int is_3d = ctx->pending_tex_clear.is_3d;
+    const int is_depth = ctx->pending_tex_clear.is_depth;
+    const int is_stencil = ctx->pending_tex_clear.is_stencil;
+    const double cr = ctx->pending_tex_clear.cr;
+    const double cg = ctx->pending_tex_clear.cg;
+    const double cb = ctx->pending_tex_clear.cb;
+    const double ca = ctx->pending_tex_clear.ca;
+    const double cdepth = ctx->pending_tex_clear.cdepth;
+    const uint32_t cstencil = ctx->pending_tex_clear.cstencil;
+    ctx->pending_tex_clear.active = 0u;
+    ctx->pending_tex_clear.tex = NULL;
+    if (!tex || slice_count == 0u) {
+        return;
+    }
+    mglFlushCommandBuffer(ctx);
+    if (mglRendererClearTextureSlicesGPU(
+            ctx, tex, level, slice_start, slice_count,
+            is_3d, is_depth, is_stencil, cr, cg, cb, ca, cdepth, cstencil)) {
+        if (tex->target == GL_TEXTURE_CUBE_MAP) {
+            for (uint32_t f = slice_start; f < slice_start + slice_count && f < 6u; ++f) {
+                if (tex->faces[f].levels && level < tex->num_levels) {
+                    tex->faces[f].levels[level].metal_data_authoritative = GL_TRUE;
+                }
+            }
+        } else if (tex->faces[0].levels && level < tex->num_levels) {
+            tex->faces[0].levels[level].metal_data_authoritative = GL_TRUE;
+        }
+    }
+}
+
 #pragma mark clear tex image
 static bool mglTryClearTexSubImageGPU(GLMContext ctx, Texture *tex,
                                       TextureLevel *lvl, GLint level,
@@ -1057,7 +1096,69 @@ static bool mglTryClearTexSubImageGPU(GLMContext ctx, Texture *tex,
     }
 
     if (!can_gpu_clear) {
+        if (ctx->pending_tex_clear.active) {
+            mglFlushPendingTexSliceClear(ctx);
+        }
         return false;
+    }
+
+    /* Coalesce consecutive full-slice clears on Cube/2DArray/CubeArray into a
+     * single layered Metal render pass (e.g. 6 cubemap face clears -> 1 pass). */
+    const bool can_coalesce_slices =
+        !is_3d &&
+        (tex->target == GL_TEXTURE_CUBE_MAP ||
+         tex->target == GL_TEXTURE_2D_ARRAY ||
+         tex->target == GL_TEXTURE_CUBE_MAP_ARRAY);
+    if (can_coalesce_slices) {
+        if (ctx->pending_tex_clear.active) {
+            const bool same_params =
+                ctx->pending_tex_clear.tex == tex &&
+                ctx->pending_tex_clear.level == (uint32_t)level &&
+                ctx->pending_tex_clear.is_3d == is_3d &&
+                ctx->pending_tex_clear.is_depth == is_depth &&
+                ctx->pending_tex_clear.is_stencil == is_stencil &&
+                ctx->pending_tex_clear.cr == cr &&
+                ctx->pending_tex_clear.cg == cg &&
+                ctx->pending_tex_clear.cb == cb &&
+                ctx->pending_tex_clear.ca == ca &&
+                ctx->pending_tex_clear.cdepth == cdepth &&
+                ctx->pending_tex_clear.cstencil == cstencil;
+            if (same_params &&
+                slice_start == ctx->pending_tex_clear.slice_start +
+                                   ctx->pending_tex_clear.slice_count) {
+                ctx->pending_tex_clear.slice_count += slice_count;
+                return true;
+            }
+            if (same_params &&
+                slice_start + slice_count == ctx->pending_tex_clear.slice_start) {
+                ctx->pending_tex_clear.slice_start = slice_start;
+                ctx->pending_tex_clear.slice_count += slice_count;
+                return true;
+            }
+            mglFlushPendingTexSliceClear(ctx);
+        }
+        /* Only defer once the texture is GPU-authoritative and RT-capable;
+         * the very first clear runs synchronously so CPU fallback still works. */
+        if ((tex->is_render_target || is_depth || is_stencil) &&
+            lvl->metal_data_authoritative) {
+            ctx->pending_tex_clear.tex = tex;
+            ctx->pending_tex_clear.level = (uint32_t)level;
+            ctx->pending_tex_clear.slice_start = slice_start;
+            ctx->pending_tex_clear.slice_count = slice_count;
+            ctx->pending_tex_clear.is_3d = is_3d;
+            ctx->pending_tex_clear.is_depth = is_depth;
+            ctx->pending_tex_clear.is_stencil = is_stencil;
+            ctx->pending_tex_clear.cr = cr;
+            ctx->pending_tex_clear.cg = cg;
+            ctx->pending_tex_clear.cb = cb;
+            ctx->pending_tex_clear.ca = ca;
+            ctx->pending_tex_clear.cdepth = cdepth;
+            ctx->pending_tex_clear.cstencil = cstencil;
+            ctx->pending_tex_clear.active = 1u;
+            return true;
+        }
+    } else if (ctx->pending_tex_clear.active) {
+        mglFlushPendingTexSliceClear(ctx);
     }
 
     mglFlushCommandBuffer(ctx);
@@ -1113,6 +1214,8 @@ void mglClearTexImage(GLMContext ctx, GLuint texture, GLint level, GLenum format
         ERROR_RETURN(compatibility_error);
         return;
     }
+    mglFlushPendingFBOClearsOnly(ctx, NULL);
+    ctx->tex_write_epoch++;
 
     mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
 
@@ -1228,6 +1331,8 @@ void mglClearTexSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xoff
         ERROR_RETURN(compatibility_error);
         return;
     }
+    mglFlushPendingFBOClearsOnly(ctx, NULL);
+    ctx->tex_write_epoch++;
 
     if (width == 0 || height == 0 || depth == 0) {
         return;
