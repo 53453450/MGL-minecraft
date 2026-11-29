@@ -730,6 +730,7 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     }
     MGLV2RuntimeConfig cfg{};
     cfg.mtl_device = renderer.device;
+    cfg.shared_timeline = renderer.timeline;
     cfg.ring_capacity_bytes = 4u * 1024u * 1024u;
     cfg.initial_resource_capacity = 1024u;
     cfg.async_encode_thread = envFlagTrueDefault("MGL_ENCODE_THREAD", true);

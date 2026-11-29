@@ -204,7 +204,13 @@ typedef struct MGLBlockMisc {
 
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockRaster) == 40, "MGLBlockRaster layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockDepthStencil) == 88, "MGLBlockDepthStencil layout check");
+MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockBlend) == 296, "MGLBlockBlend layout check");
+MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockViewport) == 1040, "MGLBlockViewport layout check");
+MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockVertexInput) == 656, "MGLBlockVertexInput layout check");
+MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockProgram) == 64, "MGLBlockProgram layout check");
+MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockResources) == 1168, "MGLBlockResources layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockUniforms) == 40, "MGLBlockUniforms layout check");
+MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockFramebuffer) == 240, "MGLBlockFramebuffer layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockMisc) == 40, "MGLBlockMisc layout check");
 
 #ifdef __cplusplus

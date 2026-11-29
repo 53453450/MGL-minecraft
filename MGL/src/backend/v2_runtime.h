@@ -20,6 +20,7 @@ extern "C" {
 
 typedef struct MGLV2RuntimeConfig {
     void                  *mtl_device; /* NULL for GPU-free dry-run tests */
+    MGLTimeline           *shared_timeline; /* optional borrowed timeline (single SharedEvent) */
     uint64_t               ring_capacity_bytes;
     uint32_t               initial_resource_capacity;
     bool                   async_encode_thread;

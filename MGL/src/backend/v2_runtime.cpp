@@ -19,6 +19,7 @@ struct MGLV2Runtime {
     MGLHazardTracker  *hazard = nullptr;
     MGLRetireQueue    *retire_queue = nullptr;
     MGLTimeline       *timeline = nullptr;
+    bool               owns_timeline = false;
     MGLMemoryPool     *memory_pool = nullptr;
     MGLExecutor       *executor = nullptr;
     MGLEncodeThread   *encode_thread = nullptr;
@@ -37,9 +38,13 @@ MGLV2Runtime* mglV2RuntimeCreate(const MGLV2RuntimeConfig* cfg) {
     rt->hazard = mglHazardTrackerCreate(defaults.paranoid_hazard);
     rt->retire_queue = mglRetireQueueCreate();
 #ifndef MGL_V2_RUNTIME_DRY_RUN
-    if (defaults.mtl_device) {
+    if (defaults.shared_timeline) {
+        rt->timeline = defaults.shared_timeline;
+        rt->owns_timeline = false;
+    } else if (defaults.mtl_device) {
         rt->timeline = mglTimelineCreate(defaults.mtl_device,
                                          &runtimeKickFromTimeline, rt);
+        rt->owns_timeline = (rt->timeline != nullptr);
     }
 #else
     (void)&runtimeKickFromTimeline;
@@ -93,10 +98,11 @@ void mglV2RuntimeDestroy(MGLV2Runtime* rt) {
         rt->retire_queue = nullptr;
     }
 #ifndef MGL_V2_RUNTIME_DRY_RUN
-    if (rt->timeline) {
+    if (rt->timeline && rt->owns_timeline) {
         mglTimelineDestroy(rt->timeline);
-        rt->timeline = nullptr;
     }
+    rt->timeline = nullptr;
+    rt->owns_timeline = false;
 #endif
     if (rt->hazard) {
         mglHazardTrackerDestroy(rt->hazard);

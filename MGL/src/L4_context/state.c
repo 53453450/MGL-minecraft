@@ -229,15 +229,22 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
     if (blk_mask & (1u << MGL_BLK_RESOURCES)) {
         memset(&fe->resources, 0, sizeof(fe->resources));
         uint32_t tcount = 0u;
-        for (uint32_t u = 0u; u < TEXTURE_UNITS && tcount < MGL_ABI_MAX_STAGE_TEXTURES; u++) {
-            Texture *tex = STATE(active_textures)[u];
-            if (!tex) continue;
-            uint32_t rid = mglRenderTextureV2ResourceId(tex);
-            if (rid == 0u) continue;
-            fe->resources.texture_slots[tcount].texture_id = (MGLResourceId)rid;
-            fe->resources.texture_slots[tcount].metal_slot = (uint16_t)u;
-            fe->resources.texture_slots[tcount].stage = 1u; /* fragment default */
-            tcount++;
+        for (uint32_t w = 0u; w < 4u && tcount < MGL_ABI_MAX_STAGE_TEXTURES; w++) {
+            unsigned mask = STATE(active_texture_mask)[w];
+            while (mask && tcount < MGL_ABI_MAX_STAGE_TEXTURES) {
+                uint32_t bit = (uint32_t)__builtin_ctz(mask);
+                mask &= mask - 1u;
+                uint32_t u = w * 32u + bit;
+                if (u >= TEXTURE_UNITS) break;
+                Texture *tex = STATE(active_textures)[u];
+                if (!tex) continue;
+                uint32_t rid = mglRenderTextureV2ResourceId(tex);
+                if (rid == 0u) continue;
+                fe->resources.texture_slots[tcount].texture_id = (MGLResourceId)rid;
+                fe->resources.texture_slots[tcount].metal_slot = (uint16_t)u;
+                fe->resources.texture_slots[tcount].stage = 1u; /* fragment default */
+                tcount++;
+            }
         }
         fe->resources.texture_slot_count = tcount;
         uint32_t bcount = 0u;

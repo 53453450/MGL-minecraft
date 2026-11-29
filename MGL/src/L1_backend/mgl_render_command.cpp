@@ -2370,6 +2370,21 @@ int mglRenderCommitCommandBufferTransaction(MGLCommandBufferOwner * owner_handle
     }
     result_out->completion_registered = recovery ? 1u : 0u;
     mglRegisterBufferGenerationCompletion(command_buffer);
+    MGLTimeline* finish_timeline = nullptr;
+    MGLTimelineValue finish_tl_val = 0u;
+    if (wait_for_completion) {
+        mgl::Renderer& renderer = mgl::renderer();
+        {
+            std::lock_guard<std::mutex> lock(renderer.mutex);
+            finish_timeline = renderer.timeline;
+        }
+        if (finish_timeline) {
+            finish_tl_val = mglTimelineAllocValue(finish_timeline);
+            if (!mglTimelineEncodeSignal(finish_timeline, command, finish_tl_val)) {
+                finish_tl_val = 0u;
+            }
+        }
+    }
     try {
         if (submission_handle && *submission_handle &&
             mglRenderCommandBufferSubmissionMatchesBuffer(
@@ -2402,6 +2417,9 @@ int mglRenderCommitCommandBufferTransaction(MGLCommandBufferOwner * owner_handle
         if (!recovery) result_out->has_error = 1u;
         return -1;
     }
+    if (finish_timeline && finish_tl_val != 0u) {
+        mglTimelineMarkSubmitted(finish_timeline, finish_tl_val);
+    }
     if (owner_handle) {
         mgl::setLastSubmitted(
             reinterpret_cast<mgl::CommandBufferOwner*>(static_cast<void*>(owner_handle)), command);
@@ -2412,7 +2430,11 @@ int mglRenderCommitCommandBufferTransaction(MGLCommandBufferOwner * owner_handle
     if (wait_for_completion) {
         result_out->waited = 1u;
         try {
-            command->waitUntilCompleted();
+            if (finish_timeline && finish_tl_val != 0u) {
+                (void)mglTimelineWait(finish_timeline, finish_tl_val, UINT64_MAX);
+            } else {
+                command->waitUntilCompleted();
+            }
         } catch (...) {
             applyCommandRecoveryTransactionFailure(
                 recovery_completion.context, recovery, nullptr, result_out);
