@@ -2557,7 +2557,30 @@ void mglMultiDrawArrays(GLMContext ctx, GLenum mode, const GLint *first, const G
 
     ERROR_CHECK_RETURN(validate_program(ctx, mode), GL_INVALID_OPERATION);
 
-
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+        mglContextSyncFeBlocks(ctx,
+                               (1u << MGL_BLK_VERTEX_INPUT) |
+                               (1u << MGL_BLK_PROGRAM) |
+                               (1u << MGL_BLK_FRAMEBUFFER) |
+                               (1u << MGL_BLK_RESOURCES) |
+                               (1u << MGL_BLK_UNIFORMS));
+        MGLPayloadMultiDraw stack_items[64];
+        MGLPayloadMultiDraw *items =
+            (drawcount <= 64)
+                ? stack_items
+                : (MGLPayloadMultiDraw *)malloc((size_t)drawcount * sizeof(MGLPayloadMultiDraw));
+        if (items) {
+            for (GLsizei i = 0; i < drawcount; i++) {
+                items[i].first = (uint32_t)first[i];
+                items[i].count = (uint32_t)count[i];
+            }
+            (void)mglRecPushMultiDraw(ctx->fe_recorder, ctx->fe_state,
+                                      (uint8_t)mode, items, (uint32_t)drawcount, 0u);
+            if (items != stack_items) {
+                free(items);
+            }
+        }
+    }
 
     if (mglCurrentExpandedGeometryDrawProgram(ctx)) {
         /* GS expansion cannot be replayed as a deferred batch; forward
@@ -2619,7 +2642,36 @@ void mglMultiDrawElements(GLMContext ctx, GLenum mode, const GLsizei *count, GLe
 
     ERROR_CHECK_RETURN(validate_program(ctx, mode), GL_INVALID_OPERATION);
 
-
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+        mglContextSyncFeBlocks(ctx,
+                               (1u << MGL_BLK_VERTEX_INPUT) |
+                               (1u << MGL_BLK_PROGRAM) |
+                               (1u << MGL_BLK_FRAMEBUFFER) |
+                               (1u << MGL_BLK_RESOURCES) |
+                               (1u << MGL_BLK_UNIFORMS));
+        MGLPayloadMultiDrawIndexed stack_items[64];
+        MGLPayloadMultiDrawIndexed *items =
+            (drawcount <= 64)
+                ? stack_items
+                : (MGLPayloadMultiDrawIndexed *)malloc(
+                      (size_t)drawcount * sizeof(MGLPayloadMultiDrawIndexed));
+        if (items) {
+            for (GLsizei i = 0; i < drawcount; i++) {
+                items[i].count = (uint32_t)count[i];
+                items[i].base_vertex = 0;
+                items[i].index_offset = (uint32_t)(uintptr_t)indices[i];
+            }
+            uint16_t pkt_flags = (type == GL_UNSIGNED_INT)
+                                     ? (uint16_t)MGL_PKT_FLAG_INDEX_U32
+                                     : 0u;
+            (void)mglRecPushMultiDrawIndexed(ctx->fe_recorder, ctx->fe_state,
+                                             (uint8_t)mode, pkt_flags,
+                                             items, (uint32_t)drawcount, 0u);
+            if (items != stack_items) {
+                free(items);
+            }
+        }
+    }
 
     if (mglCurrentExpandedGeometryDrawProgram(ctx)) {
         /* GS expansion cannot be replayed as a deferred batch. */

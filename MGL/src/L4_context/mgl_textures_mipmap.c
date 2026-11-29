@@ -56,6 +56,8 @@
 #include "mgl_pixel_format.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_lifecycle.h"
+#include "mgl_render_api_v2.h"
+#include "../frontend/recorder.h"
 #include "mgl_texture_debug.h"
 #include "mgl_texture_transfer.h"
 #include "mgl_texture_compat.h"
@@ -202,6 +204,12 @@ void generateMipmaps(GLMContext ctx, GLuint texture, GLenum target)
     }
 
     mglRendererGenerateMipmaps(ctx, ptr);
+    if (ctx && ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+        uint32_t rid = mglRenderTextureV2ResourceId(ptr);
+        if (rid != MGL_RESOURCE_ID_INVALID) {
+            (void)mglRecPushGenerateMipmap(ctx->fe_recorder, (MGLResourceId)rid);
+        }
+    }
 }
 
 void mglGenerateMipmap(GLMContext ctx, GLenum target)

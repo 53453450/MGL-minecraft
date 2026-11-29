@@ -160,6 +160,42 @@ int mglRecPushDrawIndexed(MGLRecorder *rec,
     return mglRecorderPush(rec, &pkt, NULL, 0u);
 }
 
+int mglRecPushMultiDraw(MGLRecorder *rec,
+                        MGLFrontendState *fe,
+                        uint8_t prim_mode,
+                        const MGLPayloadMultiDraw *items,
+                        uint32_t draw_count,
+                        uint32_t base_instance)
+{
+    if (!rec || !fe || (draw_count > 0u && !items)) return -1;
+    if (draw_count == 0u) return 0;
+    const uint32_t max_items_per_chunk =
+        MGL_REC_CHUNK_PAYLOAD_BYTES / (uint32_t)sizeof(MGLPayloadMultiDraw);
+    MGLStateVector sv =
+        mglFePublishStateVector(fe, rec->pool, MGL_REC_DRAW_BLOCKS_MASK);
+    uint32_t offset = 0u;
+    while (offset < draw_count) {
+        uint32_t batch = draw_count - offset;
+        if (batch > max_items_per_chunk) {
+            batch = max_items_per_chunk;
+        }
+        MGLPacket pkt;
+        memset(&pkt, 0, sizeof(pkt));
+        pkt.kind = MGL_PKT_MULTI_DRAW;
+        pkt.prim_mode = prim_mode;
+        pkt.sv = sv;
+        pkt.u.multi.draw_count = batch;
+        pkt.u.multi.base_instance = base_instance;
+        pkt.u.multi.stride = (uint32_t)sizeof(MGLPayloadMultiDraw);
+        if (mglRecorderPush(rec, &pkt, items + offset,
+                            batch * (uint32_t)sizeof(MGLPayloadMultiDraw)) != 0) {
+            return -1;
+        }
+        offset += batch;
+    }
+    return 0;
+}
+
 int mglRecPushMultiDrawIndexed(MGLRecorder *rec,
                                MGLFrontendState *fe,
                                uint8_t prim_mode,
@@ -237,6 +273,49 @@ int mglRecPushCopyBuffer(MGLRecorder *rec,
     pkt.u.copy_buf.src = copy_payload->src;
     pkt.u.copy_buf.dst = copy_payload->dst;
     return mglRecorderPush(rec, &pkt, copy_payload, (uint32_t)sizeof(*copy_payload));
+}
+
+int mglRecPushUpdateBuffer(MGLRecorder *rec,
+                           const MGLPayloadCopyBuf64 *copy_payload)
+{
+    if (!rec || !copy_payload) return -1;
+    MGLPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.kind = MGL_PKT_UPDATE_BUFFER;
+    pkt.u.copy_buf.src = copy_payload->src;
+    pkt.u.copy_buf.dst = copy_payload->dst;
+    return mglRecorderPush(rec, &pkt, copy_payload, (uint32_t)sizeof(*copy_payload));
+}
+
+int mglRecPushUpdateTexture(MGLRecorder *rec,
+                            const MGLPayloadUpdateTex *update_payload)
+{
+    if (!rec || !update_payload) return -1;
+    MGLPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.kind = MGL_PKT_UPDATE_TEXTURE;
+    pkt.u.resource.res_id = update_payload->dst_tex;
+    return mglRecorderPush(rec, &pkt, update_payload, (uint32_t)sizeof(*update_payload));
+}
+
+int mglRecPushGenerateMipmap(MGLRecorder *rec, MGLResourceId tex_id)
+{
+    if (!rec || tex_id == MGL_RESOURCE_ID_INVALID) return -1;
+    MGLPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.kind = MGL_PKT_GENERATE_MIPMAP;
+    pkt.u.resource.res_id = tex_id;
+    return mglRecorderPush(rec, &pkt, NULL, 0u);
+}
+
+int mglRecPushMemoryBarrier(MGLRecorder *rec, bool texture_only, uint32_t scope_bits)
+{
+    if (!rec) return -1;
+    MGLPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.kind = texture_only ? MGL_PKT_TEXTURE_BARRIER : MGL_PKT_MEMORY_BARRIER;
+    pkt.u.resource.arg0 = scope_bits;
+    return mglRecorderPush(rec, &pkt, NULL, 0u);
 }
 
 int mglRecPushSignal(MGLRecorder *rec, MGLTimelineValue timeline_value)

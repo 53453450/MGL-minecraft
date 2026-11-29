@@ -541,6 +541,9 @@ void mglTextureBarrier(GLMContext ctx)
     if (!ctx) {
         return;
     }
+    if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+        (void)mglRecPushMemoryBarrier(ctx->fe_recorder, true, 2u);
+    }
 
     /* GL 4.6 §9.3.1: texels written before the barrier must be visible to
      * later fetches.  Ending the render pass refreshes the sampled RT copies
@@ -574,6 +577,34 @@ void mglMemoryBarrier(GLMContext ctx, GLbitfield barriers)
 
     if (!ctx) {
         return;
+    }
+    if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+        uint32_t scope = 0u;
+        if (barriers == GL_ALL_BARRIER_BITS) {
+            scope = 3u;
+        } else {
+            const GLbitfield buf_bits =
+                GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT |
+                GL_ELEMENT_ARRAY_BARRIER_BIT |
+                GL_UNIFORM_BARRIER_BIT |
+                GL_COMMAND_BARRIER_BIT |
+                GL_PIXEL_BUFFER_BARRIER_BIT |
+                GL_BUFFER_UPDATE_BARRIER_BIT |
+                GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT |
+                GL_TRANSFORM_FEEDBACK_BARRIER_BIT |
+                GL_ATOMIC_COUNTER_BARRIER_BIT |
+                GL_SHADER_STORAGE_BARRIER_BIT;
+            const GLbitfield tex_bits =
+                GL_TEXTURE_FETCH_BARRIER_BIT |
+                GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
+                GL_TEXTURE_UPDATE_BARRIER_BIT |
+                GL_FRAMEBUFFER_BARRIER_BIT;
+            if (barriers & buf_bits) scope |= 1u;
+            if (barriers & tex_bits) scope |= 2u;
+        }
+        if (scope != 0u) {
+            (void)mglRecPushMemoryBarrier(ctx->fe_recorder, false, scope);
+        }
     }
 
     /*

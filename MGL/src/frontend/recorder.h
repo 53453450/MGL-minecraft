@@ -73,6 +73,13 @@ int mglRecPushDrawIndexed(MGLRecorder *rec,
                           int32_t base_vertex,
                           uint32_t index_offset);
 
+int mglRecPushMultiDraw(MGLRecorder *rec,
+                        MGLFrontendState *fe,
+                        uint8_t prim_mode,
+                        const MGLPayloadMultiDraw *items,
+                        uint32_t draw_count,
+                        uint32_t base_instance);
+
 int mglRecPushMultiDrawIndexed(MGLRecorder *rec,
                                MGLFrontendState *fe,
                                uint8_t prim_mode,
@@ -93,6 +100,16 @@ int mglRecPushClear(MGLRecorder *rec,
 
 int mglRecPushCopyBuffer(MGLRecorder *rec,
                          const MGLPayloadCopyBuf64 *copy_payload);
+
+int mglRecPushUpdateBuffer(MGLRecorder *rec,
+                           const MGLPayloadCopyBuf64 *copy_payload);
+
+int mglRecPushUpdateTexture(MGLRecorder *rec,
+                            const MGLPayloadUpdateTex *update_payload);
+
+int mglRecPushGenerateMipmap(MGLRecorder *rec, MGLResourceId tex_id);
+
+int mglRecPushMemoryBarrier(MGLRecorder *rec, bool texture_only, uint32_t scope_bits);
 
 int mglRecPushSignal(MGLRecorder *rec, MGLTimelineValue timeline_value);
 int mglRecPushPresent(MGLRecorder *rec, MGLFrontendState *fe);
