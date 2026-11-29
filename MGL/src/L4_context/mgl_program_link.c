@@ -940,15 +940,17 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
         return;
     }
 
+    const MGLShaderVariantKey mainKey =
+        mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u);
     MGLSavedLinkExecutable saved_executable;
     GLboolean have_saved_executable = GL_FALSE;
     if (pptr->link_success ||
-        mglRenderProgramModuleMetallibBytes(pptr, _VERTEX_SHADER) ||
-        mglRenderProgramModuleMetallibBytes(pptr, _FRAGMENT_SHADER) ||
-        mglRenderProgramModuleMetallibBytes(pptr, _COMPUTE_SHADER) ||
-        mglRenderProgramModuleMetallibBytes(pptr, _GEOMETRY_SHADER) ||
-        mglRenderProgramModuleMetallibBytes(pptr, _TESS_CONTROL_SHADER) ||
-        mglRenderProgramModuleMetallibBytes(pptr, _TESS_EVALUATION_SHADER)) {
+        mglRenderProgramHasVariant(pptr, _VERTEX_SHADER, mainKey) ||
+        mglRenderProgramHasVariant(pptr, _FRAGMENT_SHADER, mainKey) ||
+        mglRenderProgramHasVariant(pptr, _COMPUTE_SHADER, mainKey) ||
+        mglRenderProgramHasVariant(pptr, _GEOMETRY_SHADER, mainKey) ||
+        mglRenderProgramHasVariant(pptr, _TESS_CONTROL_SHADER, mainKey) ||
+        mglRenderProgramHasVariant(pptr, _TESS_EVALUATION_SHADER, mainKey)) {
         mglCaptureLinkExecutable(pptr, &saved_executable);
         have_saved_executable = GL_TRUE;
     }
@@ -1280,8 +1282,10 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
      * (position + point size).  It accepts every core GS input topology and
      * expands point/line/triangle strips to Metal list primitives. */
     if (pptr->attached_shader_mask & GEOMETRY_SHADER_MASK_BIT) {
+        const int hasGsAir =
+            mglRenderProgramHasVariant(pptr, _GEOMETRY_SHADER, mainKey);
         bool computeRoute =
-            mglRenderProgramModuleMetallibBytes(pptr, _GEOMETRY_SHADER) != NULL &&
+            hasGsAir != 0 &&
             (pptr->geometry_input_type == GL_POINTS ||
              pptr->geometry_input_type == GL_LINES ||
              pptr->geometry_input_type == GL_LINES_ADJACENCY ||
@@ -1308,8 +1312,7 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
                     "geometry shader is outside the AIR compute-expansion "
                     "subset (air=%d in=0x%x out=0x%x max=%u inv=%u)\n",
                     pptr->name,
-                    mglRenderProgramModuleMetallibBytes(pptr, _GEOMETRY_SHADER) !=
-                        NULL,
+                    hasGsAir != 0,
                     pptr->geometry_input_type,
                     pptr->geometry_output_type,
                     pptr->geometry_vertices_out,
@@ -1665,7 +1668,7 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
     /* Populate renderer feature caches from AIR reflection. */
     {
         uint32_t attr_mask = 0u;
-        if (mglRenderProgramModuleMetallibBytes(pptr, _VERTEX_SHADER)) {
+        if (mglRenderProgramHasVariant(pptr, _VERTEX_SHADER, mainKey)) {
             MGLShaderResourceList *ins =
                 &pptr->shader_resources_list[_VERTEX_SHADER]
                                            [_STAGE_INPUT_RES];

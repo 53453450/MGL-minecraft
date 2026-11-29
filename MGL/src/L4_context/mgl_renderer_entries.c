@@ -481,9 +481,12 @@ Program *mglResolveProgramFromState(GLMContext ctx)
     }
 
     if (!resolved->link_success &&
-        !mglProgramModuleView(resolved, _VERTEX_SHADER)->metallib_bytes &&
-        !mglProgramModuleView(resolved, _FRAGMENT_SHADER)->metallib_bytes &&
-        !mglProgramModuleView(resolved, _COMPUTE_SHADER)->metallib_bytes) {
+        !mglShaderModuleHasVariant(mglProgramModuleView(resolved, _VERTEX_SHADER),
+                                   mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u)) &&
+        !mglShaderModuleHasVariant(mglProgramModuleView(resolved, _FRAGMENT_SHADER),
+                                   mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u)) &&
+        !mglShaderModuleHasVariant(mglProgramModuleView(resolved, _COMPUTE_SHADER),
+                                   mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u))) {
         fprintf(stderr, "MGL PROGRAM RESOLVE pending: name=%u ptr=%p not linked\n",
               (unsigned)ctx->active_state->program_name, resolved);
         return NULL;
@@ -649,12 +652,18 @@ Program *mglResolveProgramForStageFromState(GLMContext ctx, int stage)
     }
 
     if (!stageProgram->link_success &&
-        !mglProgramModuleView(stageProgram, _VERTEX_SHADER)->metallib_bytes &&
-        !mglProgramModuleView(stageProgram, _FRAGMENT_SHADER)->metallib_bytes &&
-        !mglProgramModuleView(stageProgram, _COMPUTE_SHADER)->metallib_bytes &&
-        !mglProgramModuleView(stageProgram, _GEOMETRY_SHADER)->metallib_bytes &&
-        !mglProgramModuleView(stageProgram, _TESS_CONTROL_SHADER)->metallib_bytes &&
-        !mglProgramModuleView(stageProgram, _TESS_EVALUATION_SHADER)->metallib_bytes) {
+        !mglShaderModuleHasVariant(mglProgramModuleView(stageProgram, _VERTEX_SHADER),
+                                   mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u)) &&
+        !mglShaderModuleHasVariant(mglProgramModuleView(stageProgram, _FRAGMENT_SHADER),
+                                   mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u)) &&
+        !mglShaderModuleHasVariant(mglProgramModuleView(stageProgram, _COMPUTE_SHADER),
+                                   mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u)) &&
+        !mglShaderModuleHasVariant(mglProgramModuleView(stageProgram, _GEOMETRY_SHADER),
+                                   mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u)) &&
+        !mglShaderModuleHasVariant(mglProgramModuleView(stageProgram, _TESS_CONTROL_SHADER),
+                                   mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u)) &&
+        !mglShaderModuleHasVariant(mglProgramModuleView(stageProgram, _TESS_EVALUATION_SHADER),
+                                   mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u))) {
         fprintf(stderr, "MGL PROGRAM PIPELINE RESOLVE pending stage program pipeline=%u stage=%s program=%u\n",
               (unsigned)pipeline->name,
               mglShaderStageName(stage),

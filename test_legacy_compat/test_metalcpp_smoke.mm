@@ -1317,16 +1317,29 @@ static int verifyAIRProgramClassification(void) {
 
     program.shader_slots[_VERTEX_SHADER] = NULL;
     program.shader_slots[_GEOMETRY_SHADER] = &shader;
-    mglProgramModuleBackend(&program, _GEOMETRY_SHADER)->metallib_bytes =
-        reinterpret_cast<unsigned char *>(&program);
-    mglProgramModuleBackend(&program, _GEOMETRY_SHADER)->metallib_size = 1;
+    struct MGLShaderVariantEntry gsVariant = {};
+    gsVariant.key = mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u);
+    gsVariant.state = MGL_VARIANT_STATE_HAS_BYTES;
+    gsVariant.metallib_bytes = reinterpret_cast<unsigned char *>(&program);
+    gsVariant.metallib_size = 1;
+    struct MGLShaderModuleBackend *gsMod =
+        mglProgramModuleBackend(&program, _GEOMETRY_SHADER);
+    gsMod->variants = &gsVariant;
+    gsMod->variant_count = 1u;
+    gsMod->variant_cap = 1u;
     if (mglRenderBindAIRProgram(&program, &failedStage, message,
                                    sizeof(message)) !=
             MGL_RENDER_AIR_PROGRAM_ERROR ||
         failedStage != _GEOMETRY_SHADER) {
+        gsMod->variants = nullptr;
+        gsMod->variant_count = 0u;
+        gsMod->variant_cap = 0u;
         fprintf(stderr, "FAIL: unsupported GS route was not rejected\n");
         return 1;
     }
+    gsMod->variants = nullptr;
+    gsMod->variant_count = 0u;
+    gsMod->variant_cap = 0u;
     return 0;
 }
 
@@ -5339,42 +5352,42 @@ static int verifyNativeTESInterfaceGuards(void) {
      * constructed in the smoke). */
     void *fn = (void *)(uintptr_t)0x1;
     if (mglRenderNativeTESInterfaceSupported(
-            NULL, 64, 0, 0, GL_TRIANGLES, NULL, 0, 0) != 0) {
+            NULL, 1, 0, 0, GL_TRIANGLES, NULL, 0, 0) != 0) {
         fprintf(stderr, "FAIL: TES iface null function\n");
         return 1;
     }
     if (mglRenderNativeTESInterfaceSupported(
             fn, 0, 0, 0, GL_TRIANGLES, NULL, 0, 0) != 0) {
-        fprintf(stderr, "FAIL: TES iface no metallib\n");
+        fprintf(stderr, "FAIL: TES iface no variant\n");
         return 1;
     }
     if (mglRenderNativeTESInterfaceSupported(
-            fn, 64, 1, 0, GL_TRIANGLES, NULL, 0, 0) != 0) {
+            fn, 1, 1, 0, GL_TRIANGLES, NULL, 0, 0) != 0) {
         fprintf(stderr, "FAIL: TES iface point mode\n");
         return 1;
     }
     if (mglRenderNativeTESInterfaceSupported(
-            fn, 64, 0, 1, GL_TRIANGLES, NULL, 0, 0) != 0) {
+            fn, 1, 0, 1, GL_TRIANGLES, NULL, 0, 0) != 0) {
         fprintf(stderr, "FAIL: TES iface xfb\n");
         return 1;
     }
     if (mglRenderNativeTESInterfaceSupported(
-            fn, 64, 0, 0, GL_ISOLINES, NULL, 0, 0) != 0) {
+            fn, 1, 0, 0, GL_ISOLINES, NULL, 0, 0) != 0) {
         fprintf(stderr, "FAIL: TES iface gen mode\n");
         return 1;
     }
     if (mglRenderNativeTESInterfaceSupported(
-            fn, 64, 0, 0, GL_TRIANGLES, fn, 0, 4) != 0) {
-        fprintf(stderr, "FAIL: TES iface tcs no metallib\n");
+            fn, 1, 0, 0, GL_TRIANGLES, fn, 0, 4) != 0) {
+        fprintf(stderr, "FAIL: TES iface tcs no variant\n");
         return 1;
     }
     if (mglRenderNativeTESInterfaceSupported(
-            fn, 64, 0, 0, GL_TRIANGLES, fn, 64, 0) != 0) {
+            fn, 1, 0, 0, GL_TRIANGLES, fn, 1, 0) != 0) {
         fprintf(stderr, "FAIL: TES iface tcs zero vertices\n");
         return 1;
     }
     if (mglRenderNativeTESInterfaceSupported(
-            fn, 64, 0, 0, GL_TRIANGLES, fn, 64, 33) != 0) {
+            fn, 1, 0, 0, GL_TRIANGLES, fn, 1, 33) != 0) {
         fprintf(stderr, "FAIL: TES iface tcs vertices > 32\n");
         return 1;
     }

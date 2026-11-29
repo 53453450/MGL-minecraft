@@ -10,6 +10,7 @@
 #define MGL_RENDER_API_PROGRAM_H
 
 #include "mgl_render_fwd.h"
+#include "mgl_shader_variant_key.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -36,49 +37,20 @@ void mglRenderProgramRestoreModuleBackends(Program *program, const void *blob,
 void mglRenderProgramClearCapturedModuleBackend(void *blob, size_t blob_bytes,
                                                 int stage);
 
-/* Stage metallib accessors — FE must not touch MGLShaderModuleBackend. */
-const unsigned char *mglRenderProgramModuleMetallibBytes(const Program *program,
-                                                         int stage);
-void mglRenderProgramSetModuleMetallib(Program *program, int stage,
-                                       unsigned char *bytes, size_t size);
-void mglRenderProgramSetModuleTessCaptureMetallib(Program *program, int stage,
-                                                  unsigned char *bytes,
-                                                  size_t size);
-void mglRenderProgramSetModuleCullCaptureMetallib(Program *program, int stage,
-                                                  unsigned char *bytes,
-                                                  size_t size);
-void mglRenderProgramSetModuleTesComputeMetallib(Program *program, int stage,
-                                                 unsigned char *bytes,
-                                                 size_t size);
-void mglRenderProgramSetModuleSamplerReductionMetallib(Program *program,
-                                                       int stage,
-                                                       unsigned char *bytes,
-                                                       size_t size);
-/* The program's fragment function with a logical operation applied against
- * the render targets (compiled on first use, cached on the program), or NULL
- * when it cannot be built.  The function stays owned by the program. */
-struct MGLLogicOpVariant;
-void *mglProgramLogicOpFragmentFunction(Program *program,
-                                        const struct MGLLogicOpVariant *variant);
+/* Unified VariantKey facade (FE-safe). */
+int mglRenderProgramPublishVariantMetallib(Program *program, int stage,
+                                           MGLShaderVariantKey key,
+                                           unsigned char *bytes, size_t size);
+int mglRenderProgramHasVariant(const Program *program, int stage,
+                               MGLShaderVariantKey key);
+int mglRenderProgramSetStageRecipe(Program *program, int stage,
+                                   const char *source, uint32_t air_flags,
+                                   const void *iface_peers,
+                                   uint32_t sparse_index,
+                                   uint32_t tess_patch_vertices,
+                                   const char *const *attrib_names,
+                                   uint32_t attrib_name_count);
 
-/* Frees a fragment variant cache and releases its Metal objects. */
-struct MGLFragmentVariantCache;
-void mglFragmentVariantCacheFree(struct MGLFragmentVariantCache *cache);
-
-/* Keeps the fragment stage's compile inputs (the source is copied) for
- * variants compiled at draw time; drops variants built from older inputs. */
-void mglRenderProgramSetModuleVariantSource(Program *program,
-                                            const char *source,
-                                            uint32_t air_flags,
-                                            const void *iface_peers,
-                                            uint32_t sparse_index);
-
-void mglRenderProgramSetModuleAdvancedBlendMetallib(Program *program,
-                                                    int equation_index,
-                                                    unsigned char *bytes,
-                                                    size_t size);
-void mglRenderProgramSetModulePrimitiveIdVaryingMetallib(
-    Program *program, int stage, unsigned char *bytes, size_t size);
 void mglRenderProgramSetModuleNeedsRuntimeArraySizeBuffer(Program *program,
                                                           int stage, int needs);
 void mglRenderProgramSetModuleNeedsSparseResidency(Program *program,

@@ -164,15 +164,23 @@ extern "C" bool mglTessNativeInterfaceSupported(Program *tcs, Program *tes)
     if (!tes) {
         return false;
     }
+    const MGLShaderVariantKey mainKey =
+        mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u);
+    const struct MGLShaderModuleBackend *tesMod =
+        mglProgramModuleView(tes, _TESS_EVALUATION_SHADER);
+    const struct MGLShaderModuleBackend *tcsMod =
+        tcs ? mglProgramModuleView(tcs, _TESS_CONTROL_SHADER) : NULL;
     return mglRenderNativeTESInterfaceSupported(
-               mglProgramModuleView(tes, _TESS_EVALUATION_SHADER)->mtl_function,
-               (uint64_t)mglProgramModuleView(tes, _TESS_EVALUATION_SHADER)->metallib_bytes,
+               mglRenderEnsureStageVariantFunction(
+                   tes, _TESS_EVALUATION_SHADER, mainKey, NULL, 0u),
+               mglShaderModuleHasVariant(tesMod, mainKey),
                (uint32_t)tes->tess_gen_point_mode,
                (uint32_t)tes->transform_feedback_varying_count,
                (uint32_t)tes->tess_gen_mode,
-               tcs ? mglProgramModuleView(tcs, _TESS_CONTROL_SHADER)->mtl_function : NULL,
-               tcs ? (uint64_t)mglProgramModuleView(tcs, _TESS_CONTROL_SHADER)->metallib_bytes
-                   : 0u,
+               tcs ? mglRenderEnsureStageVariantFunction(
+                         tcs, _TESS_CONTROL_SHADER, mainKey, NULL, 0u)
+                   : NULL,
+               tcsMod ? mglShaderModuleHasVariant(tcsMod, mainKey) : 0,
                tcs ? (uint32_t)tcs->tess_control_output_vertices : 0u) != 0;
 }
 
@@ -224,7 +232,11 @@ extern "C" bool mglTessPlanDrawPath(GLMContext ctx, GLenum mode, GLsizei count,
     out->has_tcs = tcs ? 1u : 0u;
     out->has_tes = tes ? 1u : 0u;
     out->air_tes =
-        tes && mglProgramModuleView(tes, _TESS_EVALUATION_SHADER)->metallib_bytes ? 1u : 0u;
+        tes && mglShaderModuleHasVariant(
+                   mglProgramModuleView(tes, _TESS_EVALUATION_SHADER),
+                   mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u))
+            ? 1u
+            : 0u;
     out->indexed = indexType != 0u ? 1u : 0u;
     out->native_ok =
         (mglTessNativeInterfaceSupported(tcs, tes) &&
@@ -2811,7 +2823,9 @@ extern "C" void *mglTessRunVertexCaptureArray(
     }
     Program *vertexProgram = mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
     if (!vertexProgram || !ops->bind_mtl_program(ops->renderer, vertexProgram) ||
-        !mglProgramModuleView(vertexProgram, _VERTEX_SHADER)->mtl_tess_capture_function) {
+        !mglRenderEnsureStageVariantFunction(
+            vertexProgram, _VERTEX_SHADER,
+            mglShaderVariantKeyMake(MGL_VARIANT_TESS_CAPTURE, 0u), NULL, 0u)) {
         return nullptr;
     }
     MGLTessVertexCapturePlan plan = {};
@@ -2866,7 +2880,9 @@ extern "C" void *mglTessRunVertexCaptureIndexed(
     }
     Program *vertexProgram = mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
     if (!vertexProgram || !ops->bind_mtl_program(ops->renderer, vertexProgram) ||
-        !mglProgramModuleView(vertexProgram, _VERTEX_SHADER)->mtl_tess_capture_function) {
+        !mglRenderEnsureStageVariantFunction(
+            vertexProgram, _VERTEX_SHADER,
+            mglShaderVariantKeyMake(MGL_VARIANT_TESS_CAPTURE, 0u), NULL, 0u)) {
         return nullptr;
     }
     MGLTessVertexCapturePlan plan = {};

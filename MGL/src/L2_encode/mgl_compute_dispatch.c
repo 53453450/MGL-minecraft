@@ -103,7 +103,9 @@ bool mglComputeProcess(void *renderer, void *encoder,
         return false;
     }
 
-    void *func = mglProgramModuleView(program, _COMPUTE_SHADER)->mtl_function;
+    void *func = mglRenderEnsureStageVariantFunction(
+        program, _COMPUTE_SHADER,
+        mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u), NULL, 0u);
     if (!func) {
         fprintf(stderr,
                 "MGL COMPUTE ERROR: compute shader for program %u has no Metal function\n",

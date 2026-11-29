@@ -85,4 +85,103 @@ mglProgramModuleBackend(Program *program, int stage)
     return &mglProgramBackendEnsure(program)->modules[stage];
 }
 
+static inline const struct MGLShaderVariantEntry *
+mglShaderModuleFindVariantView(const struct MGLShaderModuleBackend *mod,
+                               MGLShaderVariantKey key)
+{
+    if (!mod || !mod->variants) {
+        return NULL;
+    }
+    if (key.kind == MGL_VARIANT_MAIN && mod->variant_count > 0u &&
+        mglShaderVariantKeyEqual(mod->variants[0].key, key)) {
+        return &mod->variants[0];
+    }
+    for (uint32_t i = 0; i < mod->variant_count; i++) {
+        if (mglShaderVariantKeyEqual(mod->variants[i].key, key)) {
+            return &mod->variants[i];
+        }
+    }
+    return NULL;
+}
+
+static inline struct MGLShaderVariantEntry *
+mglShaderModuleFindVariant(struct MGLShaderModuleBackend *mod,
+                           MGLShaderVariantKey key)
+{
+    if (!mod || !mod->variants) {
+        return NULL;
+    }
+    if (key.kind == MGL_VARIANT_MAIN && mod->variant_count > 0u &&
+        mglShaderVariantKeyEqual(mod->variants[0].key, key)) {
+        return &mod->variants[0];
+    }
+    for (uint32_t i = 0; i < mod->variant_count; i++) {
+        if (mglShaderVariantKeyEqual(mod->variants[i].key, key)) {
+            return &mod->variants[i];
+        }
+    }
+    return NULL;
+}
+
+static inline int
+mglShaderModuleHasVariant(const struct MGLShaderModuleBackend *mod,
+                          MGLShaderVariantKey key)
+{
+    const struct MGLShaderVariantEntry *entry =
+        mglShaderModuleFindVariantView(mod, key);
+    if (!entry) {
+        return 0;
+    }
+    return entry->state == MGL_VARIANT_STATE_LOADED ||
+           (entry->state == MGL_VARIANT_STATE_HAS_BYTES &&
+            entry->metallib_bytes != NULL && entry->metallib_size > 0u);
+}
+
+static inline void *
+mglShaderModuleVariantFunction(const struct MGLShaderModuleBackend *mod,
+                               MGLShaderVariantKey key)
+{
+    const struct MGLShaderVariantEntry *entry =
+        mglShaderModuleFindVariantView(mod, key);
+    return entry ? entry->mtl_function : NULL;
+}
+
+static inline void *
+mglShaderModuleVariantLibrary(const struct MGLShaderModuleBackend *mod,
+                              MGLShaderVariantKey key)
+{
+    const struct MGLShaderVariantEntry *entry =
+        mglShaderModuleFindVariantView(mod, key);
+    return entry ? entry->mtl_library : NULL;
+}
+
+static inline const unsigned char *
+mglShaderModuleVariantBytes(const struct MGLShaderModuleBackend *mod,
+                            MGLShaderVariantKey key)
+{
+    const struct MGLShaderVariantEntry *entry =
+        mglShaderModuleFindVariantView(mod, key);
+    return entry ? entry->metallib_bytes : NULL;
+}
+
+static inline size_t
+mglShaderModuleVariantSize(const struct MGLShaderModuleBackend *mod,
+                           MGLShaderVariantKey key)
+{
+    const struct MGLShaderVariantEntry *entry =
+        mglShaderModuleFindVariantView(mod, key);
+    return entry ? entry->metallib_size : 0u;
+}
+
+static inline void
+mglShaderVariantDropBytes(struct MGLShaderVariantEntry *entry)
+{
+    if (!entry) {
+        return;
+    }
+    free(entry->metallib_bytes);
+    entry->metallib_bytes = NULL;
+    entry->metallib_size = 0u;
+}
+
 #endif /* MGL_PROGRAM_BACKEND_H */

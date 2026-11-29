@@ -45,12 +45,12 @@ uint64_t mglRenderTESXFBVertexStride(const void *program);
  * by both gates; the ObjC caller passes __bridge'd MTL::Function pointers. */
 int mglRenderNativeTESInterfaceSupported(
     void *tes_function,
-    uint64_t tes_metallib_bytes,
+    int has_tes_variant,
     uint32_t tes_gen_point_mode,
     uint32_t tes_xfb_varying_count,
     uint32_t tes_gen_mode,
     void *tcs_function,
-    uint64_t tcs_metallib_bytes,
+    int has_tcs_variant,
     uint32_t tcs_output_vertices);
 
 /* pure viewport/scissor/framebuffer intersection

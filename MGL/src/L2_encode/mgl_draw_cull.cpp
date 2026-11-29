@@ -62,7 +62,9 @@ extern "C" int mglDrawRunCullDistanceArrayCapture(
     Program *vertexProgram = cull_vs(ctx);
     if (!vertexProgram || !vertexProgram->uses_cull_distance ||
         !ops->bind_mtl_program(ops->renderer, vertexProgram) ||
-        !mglProgramModuleView(vertexProgram, _VERTEX_SHADER)->mtl_cull_capture_function) {
+        !mglRenderEnsureStageVariantFunction(
+            vertexProgram, _VERTEX_SHADER,
+            mglShaderVariantKeyMake(MGL_VARIANT_CULL_CAPTURE, 0u), NULL, 0u)) {
         return 0;
     }
 
@@ -176,7 +178,9 @@ extern "C" int mglDrawEncodeCullDistanceElement(
     }
     void *captureBuffer =
         ops->load_cull_capture ? ops->load_cull_capture(ops->renderer) : nullptr;
-    if (mglProgramModuleView(active, _VERTEX_SHADER)->mtl_cull_capture_function &&
+    if (mglRenderEnsureStageVariantFunction(
+            active, _VERTEX_SHADER,
+            mglShaderVariantKeyMake(MGL_VARIANT_CULL_CAPTURE, 0u), NULL, 0u) &&
         !captureBuffer) {
         return 1; /* handled as no-op (match ObjC early YES) */
     }
@@ -252,7 +256,9 @@ extern "C" int mglDrawPrepareAndEncodeCullDistanceElement(
         return 1;
     }
 
-    if (mglProgramModuleView(active, _VERTEX_SHADER)->mtl_cull_capture_function) {
+    if (mglRenderEnsureStageVariantFunction(
+            active, _VERTEX_SHADER,
+            mglShaderVariantKeyMake(MGL_VARIANT_CULL_CAPTURE, 0u), NULL, 0u)) {
         if (!mglDrawRunCullDistanceElementCapture(
                 ctx, indexBytes, indexType, count, baseVertex, instanceCount,
                 baseInstance, ops) ||

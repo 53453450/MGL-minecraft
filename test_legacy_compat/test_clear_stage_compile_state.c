@@ -14,6 +14,7 @@
  */
 
 #include "mgl_program_reflection.h"
+#include "mgl_render_api_program.h"
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
@@ -47,6 +48,18 @@ static unsigned char *bytes_of(size_t n)
     return b;
 }
 
+static void attach_handles(struct MGLShaderModuleBackend *m,
+                           MGLShaderVariantKey key, int with_library)
+{
+    struct MGLShaderVariantEntry *e = mglShaderModuleFindVariant(m, key);
+    if (!e) return;
+    e->mtl_function = retained_object();
+    if (with_library) {
+        e->mtl_library = retained_object();
+    }
+    e->state = MGL_VARIANT_STATE_LOADED;
+}
+
 int main(void)
 {
     printf("clearStageCompileState harness (audit P6)\n");
@@ -57,50 +70,43 @@ int main(void)
     MGLShaderModule *identity = &program.modules[stage];
     struct MGLShaderModuleBackend *m = mglProgramModuleBackend(&program, stage);
 
-    m->metallib_bytes = bytes_of(16);
-    m->metallib_size = 16;
-    m->metallib_tess_capture_bytes = bytes_of(8);
-    m->metallib_tess_capture_size = 8;
-    m->metallib_cull_capture_bytes = bytes_of(8);
-    m->metallib_cull_capture_size = 8;
-    m->metallib_bytes_tes_compute = bytes_of(32);
-    m->metallib_size_tes_compute = 32;
+    const MGLShaderVariantKey kMain = mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u);
+    const MGLShaderVariantKey kTess = mglShaderVariantKeyMake(MGL_VARIANT_TESS_CAPTURE, 0u);
+    const MGLShaderVariantKey kCull = mglShaderVariantKeyMake(MGL_VARIANT_CULL_CAPTURE, 0u);
+    const MGLShaderVariantKey kTesC = mglShaderVariantKeyMake(MGL_VARIANT_TES_COMPUTE, 0u);
+
+    mglRenderProgramPublishVariantMetallib(&program, stage, kMain, bytes_of(16), 16);
+    mglRenderProgramPublishVariantMetallib(&program, stage, kTess, bytes_of(8), 8);
+    mglRenderProgramPublishVariantMetallib(&program, stage, kCull, bytes_of(8), 8);
+    mglRenderProgramPublishVariantMetallib(&program, stage, kTesC, bytes_of(32), 32);
     identity->entry_point = strdup("main");
     m->needs_runtime_array_size_buffer = GL_TRUE;
-    m->mtl_function = retained_object();
-    m->mtl_library = retained_object();
-    m->mtl_tess_capture_function = retained_object();
-    m->mtl_tess_capture_library = retained_object();
-    m->mtl_cull_capture_function = retained_object();
-    m->mtl_cull_capture_library = retained_object();
-    m->mtl_function_compute = retained_object();
+    attach_handles(m, kMain, 1);
+    attach_handles(m, kTess, 1);
+    attach_handles(m, kCull, 1);
+    attach_handles(m, kTesC, 0);
 
     clearStageCompileState(&program, stage);
 
-    CHECK(m->metallib_bytes == NULL && m->metallib_size == 0,
+    CHECK(!mglShaderModuleHasVariant(m, kMain) &&
+              mglShaderModuleVariantSize(m, kMain) == 0,
           "the main metallib is gone");
-    CHECK(m->metallib_tess_capture_bytes == NULL &&
-              m->metallib_tess_capture_size == 0 &&
-              m->metallib_cull_capture_bytes == NULL &&
-              m->metallib_cull_capture_size == 0,
+    CHECK(!mglShaderModuleHasVariant(m, kTess) &&
+              !mglShaderModuleHasVariant(m, kCull),
           "the capture variants are gone");
-    CHECK(m->metallib_bytes_tes_compute == NULL &&
-              m->metallib_size_tes_compute == 0,
+    CHECK(!mglShaderModuleHasVariant(m, kTesC) &&
+              mglShaderModuleVariantSize(m, kTesC) == 0,
           "the TES compute metallib and its size are gone");
-    CHECK(m->mtl_function_compute == NULL,
+    CHECK(mglShaderModuleVariantFunction(m, kTesC) == NULL,
           "the TES compute function is released and cleared");
-    CHECK(m->mtl_function == NULL && m->mtl_library == NULL &&
-              m->mtl_tess_capture_function == NULL &&
-              m->mtl_tess_capture_library == NULL &&
-              m->mtl_cull_capture_function == NULL &&
-              m->mtl_cull_capture_library == NULL,
-          "every other Metal handle is cleared");
+    CHECK(m->variants == NULL && m->variant_count == 0 && m->recipe == NULL,
+          "every variant entry and recipe is cleared");
     CHECK(identity->entry_point == NULL && !m->needs_runtime_array_size_buffer,
           "entry point and the runtime-array flag are reset");
 
-    CHECK(mglProgramModuleView(&program, stage)->metallib_bytes == NULL &&
-              mglProgramModuleView(NULL, stage)->metallib_bytes == NULL &&
-              mglProgramModuleView(&program, -1)->metallib_bytes == NULL,
+    CHECK(!mglShaderModuleHasVariant(mglProgramModuleView(&program, stage), kMain) &&
+              !mglShaderModuleHasVariant(mglProgramModuleView(NULL, stage), kMain) &&
+              !mglShaderModuleHasVariant(mglProgramModuleView(&program, -1), kMain),
           "a view of a cleared, missing or out-of-range stage reads as zero");
 
     clearStageCompileState(&program, stage);
@@ -110,9 +116,8 @@ int main(void)
     clearStageCompileState(&program, _MAX_SHADER_TYPES);
     CHECK(1, "a NULL program or out-of-range stage is ignored");
 
-    m->metallib_bytes = bytes_of(16);
-    m->metallib_size = 16;
-    m->mtl_function = retained_object();
+    mglRenderProgramPublishVariantMetallib(&program, stage, kMain, bytes_of(16), 16);
+    attach_handles(m, kMain, 0);
     program.backend->pipeline_cache_instance_id = 7u;
     mglProgramBackendRelease(&program);
     CHECK(program.backend == NULL &&

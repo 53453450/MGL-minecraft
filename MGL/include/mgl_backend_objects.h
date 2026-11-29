@@ -19,6 +19,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "mgl_shader_variant_key.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -33,76 +35,51 @@ struct MGLSyncBackend {
     int completed;
 };
 
-/* Program: what the AIR backend built for one linked stage.  The metallib
- * bytes are the serialized output of the compile; the Metal functions and
- * libraries are created from them on first use. */
 /* KHR_blend_equation_advanced equation count; mgl_shader_abi.h asserts it
  * matches MGL_ADVANCED_BLEND_EQUATION_COUNT. */
 #define MGL_BACKEND_ADVANCED_BLEND_SLOTS 15
 
-/* Logical-operation FS variants cached per program. */
+/* Max cached logical-operation FS variants per program (LRU/ring eviction). */
 #define MGL_BACKEND_LOGIC_OP_SLOTS 4
 
-/* What a fragment stage was compiled from, kept for variants that can only
- * be compiled at draw time once the render target formats are known, and
- * the variants built so far (key: logic op and per-target classes). */
-struct MGLFragmentVariantCache {
-    char *source;
-    uint32_t air_flags;
-    const void *iface_peers;
-    uint32_t sparse_index;
-    struct {
-        uint64_t key;
-        void *function;
-        void *library;
-    } logic_op[MGL_BACKEND_LOGIC_OP_SLOTS];
-    uint32_t logic_op_next;
+/* One compiled/loaded variant entry inside MGLShaderModuleBackend::variants. */
+struct MGLShaderVariantEntry {
+    MGLShaderVariantKey key;
+    unsigned char      *metallib_bytes; /* freed immediately after LOADED */
+    size_t              metallib_size;
+    void               *mtl_library;    /* retained MTL::Library*, or NULL */
+    void               *mtl_function;   /* retained MTL::Function*, or NULL */
+    uint8_t             state;          /* MGLShaderVariantState */
 };
 
+/* On-demand compile recipe kept for variants that depend on draw-time state
+ * (e.g. GL_COLOR_LOGIC_OP target classes) or lazy variant compilation. */
+struct MGLStageCompileRecipe {
+    char       *source;              /* owned GLSL source */
+    uint32_t    air_flags;           /* base compile flags from link */
+    uint32_t    sparse_index;        /* relocated sparse residency slot */
+    uint32_t    tess_patch_vertices; /* TES patch control point count */
+    const void *iface_peers;         /* borrowed stage interface peer list */
+    char      **attrib_names;        /* optional owned attrib name array */
+    uint32_t    attrib_name_count;
+};
+
+/* Program: what the AIR backend built for one linked stage.  All primary and
+ * auxiliary variants live in `variants[]` keyed by MGLShaderVariantKey;
+ * variants[0] holds MGL_VARIANT_MAIN when present. */
 struct MGLShaderModuleBackend {
-    unsigned char *metallib_bytes;
-    size_t metallib_size;
-    /* VS: tessellation capture.  FS: GS/TES gl_PrimitiveID carrier alongside
-     * the direct primitive-id variant. */
-    unsigned char *metallib_tess_capture_bytes;
-    size_t metallib_tess_capture_size;
-    unsigned char *metallib_cull_capture_bytes;
-    size_t metallib_cull_capture_size;
-    /* TES render-vertex / compute dual-emit: when the TES is an isolines or
-     * point_mode program eligible for the render-vertex path, the compute
-     * expansion kernel is also stored here so indexed draws (glDrawElements /
-     * glMultiDrawElements) can fall back to the verified compute path, which
-     * carries the gather ABI the render-vertex ABI lacks. */
-    unsigned char *metallib_bytes_tes_compute;
-    size_t metallib_size_tes_compute;
-    void *mtl_function;
-    void *mtl_library;
-    void *mtl_tess_capture_function;
-    void *mtl_tess_capture_library;
-    void *mtl_cull_capture_function;
-    void *mtl_cull_capture_library;
-    /* Cached Metal function for metallib_bytes_tes_compute (TES kernel). */
-    void *mtl_function_compute;
-    /* VS/FS variant with ARB_texture_filter_minmax software reduction. */
-    unsigned char *metallib_bytes_sampler_reduction;
-    size_t metallib_size_sampler_reduction;
-    void *mtl_function_sampler_reduction;
-    void *mtl_library_sampler_reduction;
-    /* FS: one framebuffer-fetch variant per KHR_blend_equation_advanced
-     * equation the shader declares (indexed by mglAdvancedBlendEquationIndex). */
-    unsigned char *metallib_bytes_advanced_blend[MGL_BACKEND_ADVANCED_BLEND_SLOTS];
-    size_t metallib_size_advanced_blend[MGL_BACKEND_ADVANCED_BLEND_SLOTS];
-    void *mtl_function_advanced_blend[MGL_BACKEND_ADVANCED_BLEND_SLOTS];
-    void *mtl_library_advanced_blend[MGL_BACKEND_ADVANCED_BLEND_SLOTS];
-    /* FS: inputs and cache for variants compiled at draw time (heap). */
-    struct MGLFragmentVariantCache *fragment_variants;
-    uint8_t needs_runtime_array_size_buffer;
-    uint8_t needs_sparse_residency;
-    uint8_t sparse_residency_buffer_index;
+    struct MGLShaderVariantEntry *variants;
+    uint32_t                      variant_count;
+    uint32_t                      variant_cap;
+    uint32_t                      logic_op_next;
+    struct MGLStageCompileRecipe *recipe;
+    uint8_t                       needs_runtime_array_size_buffer;
+    uint8_t                       needs_sparse_residency;
+    uint8_t                       sparse_residency_buffer_index;
     /* 1 when the TU enabled GL_ARB_bindless_texture (BindlessHeap at slot 11). */
-    uint8_t needs_bindless_heap;
+    uint8_t                       needs_bindless_heap;
     /* 1 when a fragment shader has zero outputs and zero side effects. */
-    uint8_t is_noop_fragment;
+    uint8_t                       is_noop_fragment;
 };
 
 /* One slot per shader stage (_MAX_SHADER_TYPES; checked in

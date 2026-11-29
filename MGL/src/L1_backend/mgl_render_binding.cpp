@@ -763,6 +763,179 @@ int mglRenderBindBufferStorage(Buffer* buffer,
     return MGL_RENDER_BUFFER_BOUND;
 }
 
+static MGLShaderVariantEntry* appendOrEvictShaderVariantEntry(
+    MGLShaderModuleBackend* mod,
+    MGLShaderVariantKey key) {
+    if (!mod) return nullptr;
+    if (key.kind == MGL_VARIANT_LOGIC_OP) {
+        uint32_t logic_count = 0u;
+        uint32_t logic_indices[MGL_BACKEND_LOGIC_OP_SLOTS] = {};
+        for (uint32_t i = 0u; i < mod->variant_count; ++i) {
+            if (mod->variants[i].key.kind == MGL_VARIANT_LOGIC_OP) {
+                if (logic_count < MGL_BACKEND_LOGIC_OP_SLOTS) {
+                    logic_indices[logic_count] = i;
+                }
+                ++logic_count;
+            }
+        }
+        if (logic_count >= MGL_BACKEND_LOGIC_OP_SLOTS) {
+            uint32_t evict_idx =
+                logic_indices[mod->logic_op_next++ % MGL_BACKEND_LOGIC_OP_SLOTS];
+            MGLShaderVariantEntry* dst = &mod->variants[evict_idx];
+            free(dst->metallib_bytes);
+            mgl::releaseBridgedObject(&dst->mtl_function);
+            mgl::releaseBridgedObject(&dst->mtl_library);
+            memset(dst, 0, sizeof(*dst));
+            dst->key = key;
+            return dst;
+        }
+    }
+    if (mod->variant_count >= mod->variant_cap) {
+        uint32_t new_cap = mod->variant_cap ? mod->variant_cap * 2u : 4u;
+        MGLShaderVariantEntry* grown = static_cast<MGLShaderVariantEntry*>(
+            realloc(mod->variants, static_cast<size_t>(new_cap) * sizeof(*grown)));
+        if (!grown) return nullptr;
+        mod->variants = grown;
+        mod->variant_cap = new_cap;
+    }
+    MGLShaderVariantEntry* dst = &mod->variants[mod->variant_count++];
+    memset(dst, 0, sizeof(*dst));
+    dst->key = key;
+    return dst;
+}
+
+static MGLStageVariantCompileFn s_stageVariantCompiler = nullptr;
+
+void mglRenderSetStageVariantCompiler(MGLStageVariantCompileFn fn) {
+    s_stageVariantCompiler = fn;
+}
+
+static void* compileAndLoadVariantFromRecipe(Program* program,
+                                             int stage,
+                                             MGLShaderModuleBackend* mod,
+                                             MGLShaderVariantKey key,
+                                             MTL::Device* device,
+                                             char* err,
+                                             size_t errcap) {
+    MGLStageCompileRecipe* recipe = mod ? mod->recipe : nullptr;
+    if (!s_stageVariantCompiler || !recipe || !recipe->source || !device) {
+        return nullptr;
+    }
+    const bool isOnDemandKind =
+        key.kind == MGL_VARIANT_LOGIC_OP ||
+        key.kind == MGL_VARIANT_SAMPLER_REDUCTION ||
+        key.kind == MGL_VARIANT_TESS_CAPTURE ||
+        key.kind == MGL_VARIANT_CULL_CAPTURE ||
+        key.kind == MGL_VARIANT_ADVANCED_BLEND;
+    if (!isOnDemandKind) {
+        return nullptr;
+    }
+
+    unsigned char* bytes = nullptr;
+    size_t size = 0u;
+    char localErr[512] = {};
+    const int compileRc = s_stageVariantCompiler(
+        program, stage, key, recipe, &bytes, &size, localErr, sizeof(localErr));
+    if (compileRc > 0) {
+        free(bytes);
+        return nullptr;
+    }
+    if (compileRc != 0 || !bytes || size == 0u) {
+        free(bytes);
+        if (err && errcap && localErr[0]) {
+            snprintf(err, errcap, "%s", localErr);
+        }
+        if (key.kind != MGL_VARIANT_LOGIC_OP) {
+            if (MGLShaderVariantEntry* failedEntry =
+                    appendOrEvictShaderVariantEntry(mod, key)) {
+                failedEntry->state = MGL_VARIANT_STATE_FAILED;
+            }
+        }
+        return nullptr;
+    }
+
+    void* library = nullptr;
+    void* function = nullptr;
+    const int loadRc = mgl::loadAIRMainFunction(
+        device, bytes, size, &library, &function, localErr, sizeof(localErr));
+    free(bytes);
+    if (loadRc != 0 || !library || !function) {
+        mgl::releaseBridgedObject(&function);
+        mgl::releaseBridgedObject(&library);
+        if (err && errcap && localErr[0]) {
+            snprintf(err, errcap, "%s", localErr);
+        }
+        if (key.kind != MGL_VARIANT_LOGIC_OP) {
+            if (MGLShaderVariantEntry* failedEntry =
+                    appendOrEvictShaderVariantEntry(mod, key)) {
+                failedEntry->state = MGL_VARIANT_STATE_FAILED;
+            }
+        }
+        return nullptr;
+    }
+
+    MGLShaderVariantEntry* dst = appendOrEvictShaderVariantEntry(mod, key);
+    if (!dst) {
+        mgl::releaseBridgedObject(&function);
+        mgl::releaseBridgedObject(&library);
+        return nullptr;
+    }
+    dst->mtl_library = library;
+    dst->mtl_function = function;
+    dst->state = MGL_VARIANT_STATE_LOADED;
+    return function;
+}
+
+void* mglRenderEnsureStageVariantFunction(Program* program,
+                                          int stage,
+                                          MGLShaderVariantKey key,
+                                          char* err,
+                                          size_t errcap) {
+    if (err && errcap) err[0] = '\0';
+    if (!program || stage < 0 || stage >= _MAX_SHADER_TYPES) {
+        if (err && errcap) snprintf(err, errcap, "invalid Program or shader stage");
+        return nullptr;
+    }
+    MGLShaderModuleBackend* spirv = mglProgramModuleBackend(program, stage);
+    MGLShaderVariantEntry* entry = mglShaderModuleFindVariant(spirv, key);
+    MTL::Device* device = mgl::renderer().device;
+    if (!entry) {
+        return compileAndLoadVariantFromRecipe(
+            program, stage, spirv, key, device, err, errcap);
+    }
+    if (entry->state == MGL_VARIANT_STATE_LOADED && entry->mtl_function) {
+        return entry->mtl_function;
+    }
+    if (entry->state == MGL_VARIANT_STATE_FAILED) {
+        if (err && errcap) {
+            snprintf(err, errcap, "shader variant previously failed to load");
+        }
+        return nullptr;
+    }
+    if (!entry->metallib_bytes || entry->metallib_size == 0u) {
+        return nullptr;
+    }
+    if (!device) {
+        if (err && errcap) snprintf(err, errcap, "renderer is not initialized");
+        return nullptr;
+    }
+    mgl::releaseBridgedObject(&entry->mtl_function);
+    mgl::releaseBridgedObject(&entry->mtl_library);
+    if (mgl::loadAIRMainFunction(
+            device, entry->metallib_bytes, entry->metallib_size,
+            &entry->mtl_library, &entry->mtl_function,
+            err, errcap) != 0 ||
+        !entry->mtl_library || !entry->mtl_function) {
+        mgl::releaseBridgedObject(&entry->mtl_function);
+        mgl::releaseBridgedObject(&entry->mtl_library);
+        entry->state = MGL_VARIANT_STATE_FAILED;
+        return nullptr;
+    }
+    entry->state = MGL_VARIANT_STATE_LOADED;
+    mglShaderVariantDropBytes(entry);
+    return entry->mtl_function;
+}
+
 int mglRenderBindAIRProgram(Program* program,
                                int* failed_stage_out,
                                char* err,
@@ -776,6 +949,8 @@ int mglRenderBindAIRProgram(Program* program,
     }
     mglProgramClearDirtyFlags(program, DIRTY_PROGRAM);
 
+    const MGLShaderVariantKey mainKey =
+        mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u);
     bool hasAIRStage = false;
     for (int stage = _VERTEX_SHADER; stage < _MAX_SHADER_TYPES; ++stage) {
         Shader* shader = program->shader_slots[stage];
@@ -792,7 +967,7 @@ int mglRenderBindAIRProgram(Program* program,
             }
         }
         const MGLShaderModuleBackend* spirv = mglProgramModuleView(program, stage);
-        if (!spirv->metallib_bytes || spirv->metallib_size == 0u) {
+        if (!mglShaderModuleHasVariant(spirv, mainKey)) {
             return MGL_RENDER_AIR_PROGRAM_NOT_APPLICABLE;
         }
         hasAIRStage = true;
@@ -804,85 +979,10 @@ int mglRenderBindAIRProgram(Program* program,
         if (!shader) {
             continue;
         }
-        MGLShaderModuleBackend* spirv = mglProgramModuleBackend(program, stage);
-        if (!spirv->mtl_library || !spirv->mtl_function) {
-            mgl::releaseBridgedObject(&spirv->mtl_function);
-            mgl::releaseBridgedObject(&spirv->mtl_library);
-            if (mgl::loadAIRMainFunction(
-                    device, spirv->metallib_bytes, spirv->metallib_size,
-                    &spirv->mtl_library, &spirv->mtl_function,
-                    err, errcap) != 0) {
-                if (failed_stage_out) *failed_stage_out = stage;
-                return MGL_RENDER_AIR_PROGRAM_ERROR;
-            }
-        }
-        for (int eq = 0; eq < MGL_BACKEND_ADVANCED_BLEND_SLOTS; eq++) {
-            if (!spirv->metallib_bytes_advanced_blend[eq] ||
-                spirv->metallib_size_advanced_blend[eq] == 0u ||
-                (spirv->mtl_library_advanced_blend[eq] &&
-                 spirv->mtl_function_advanced_blend[eq])) {
-                continue;
-            }
-            mgl::releaseBridgedObject(&spirv->mtl_function_advanced_blend[eq]);
-            mgl::releaseBridgedObject(&spirv->mtl_library_advanced_blend[eq]);
-            if (mgl::loadAIRMainFunction(
-                    device, spirv->metallib_bytes_advanced_blend[eq],
-                    spirv->metallib_size_advanced_blend[eq],
-                    &spirv->mtl_library_advanced_blend[eq],
-                    &spirv->mtl_function_advanced_blend[eq], err,
-                    errcap) != 0) {
-                if (failed_stage_out) *failed_stage_out = stage;
-                return MGL_RENDER_AIR_PROGRAM_ERROR;
-            }
-        }
-        if (spirv->metallib_bytes_sampler_reduction &&
-            spirv->metallib_size_sampler_reduction > 0u &&
-            (!spirv->mtl_library_sampler_reduction ||
-             !spirv->mtl_function_sampler_reduction)) {
-            mgl::releaseBridgedObject(&spirv->mtl_function_sampler_reduction);
-            mgl::releaseBridgedObject(&spirv->mtl_library_sampler_reduction);
-            if (mgl::loadAIRMainFunction(
-                    device, spirv->metallib_bytes_sampler_reduction,
-                    spirv->metallib_size_sampler_reduction,
-                    &spirv->mtl_library_sampler_reduction,
-                    &spirv->mtl_function_sampler_reduction, err,
-                    errcap) != 0) {
-                if (failed_stage_out) *failed_stage_out = stage;
-                return MGL_RENDER_AIR_PROGRAM_ERROR;
-            }
-        }
-
-        if (stage == _VERTEX_SHADER &&
-            spirv->metallib_tess_capture_bytes &&
-            (!spirv->mtl_tess_capture_library ||
-             !spirv->mtl_tess_capture_function)) {
-            mgl::releaseBridgedObject(&spirv->mtl_tess_capture_function);
-            mgl::releaseBridgedObject(&spirv->mtl_tess_capture_library);
-            if (mgl::loadAIRMainFunction(
-                    device, spirv->metallib_tess_capture_bytes,
-                    spirv->metallib_tess_capture_size,
-                    &spirv->mtl_tess_capture_library,
-                    &spirv->mtl_tess_capture_function,
-                    err, errcap) != 0) {
-                if (failed_stage_out) *failed_stage_out = stage;
-                return MGL_RENDER_AIR_PROGRAM_ERROR;
-            }
-        }
-        if (stage == _VERTEX_SHADER &&
-            spirv->metallib_cull_capture_bytes &&
-            (!spirv->mtl_cull_capture_library ||
-             !spirv->mtl_cull_capture_function)) {
-            mgl::releaseBridgedObject(&spirv->mtl_cull_capture_function);
-            mgl::releaseBridgedObject(&spirv->mtl_cull_capture_library);
-            if (mgl::loadAIRMainFunction(
-                    device, spirv->metallib_cull_capture_bytes,
-                    spirv->metallib_cull_capture_size,
-                    &spirv->mtl_cull_capture_library,
-                    &spirv->mtl_cull_capture_function,
-                    err, errcap) != 0) {
-                if (failed_stage_out) *failed_stage_out = stage;
-                return MGL_RENDER_AIR_PROGRAM_ERROR;
-            }
+        if (!mglRenderEnsureStageVariantFunction(program, stage, mainKey,
+                                                 err, errcap)) {
+            if (failed_stage_out) *failed_stage_out = stage;
+            return MGL_RENDER_AIR_PROGRAM_ERROR;
         }
     }
     return MGL_RENDER_AIR_PROGRAM_BOUND;
@@ -2013,37 +2113,21 @@ int mglGetOrCreateProgramComputePipeline(Program* program,
         if (err && errcap) snprintf(err, errcap, "invalid Program or shader stage");
         return -1;
     }
-    MGLShaderModuleBackend* spirv = mglProgramModuleBackend(program, stage);
-    /* TES render-vertex / compute dual emit: when the TES carries a separate
-     * compute expansion kernel (metallib_bytes_tes_compute) for the
-     * indexed-fallback route, build the compute pipeline from that kernel
-     * rather than the render-vertex mtl_function.  The kernel function is
-     * loaded lazily here because the program may have been bound (and its
-     * stages loaded) before the kernel blob was published at link time. */
+    const MGLShaderVariantKey tesComputeKey =
+        mglShaderVariantKeyMake(MGL_VARIANT_TES_COMPUTE, 0u);
     const bool hasComputeVariant =
-        (stage == _TESS_EVALUATION_SHADER) &&
-        spirv->metallib_bytes_tes_compute != nullptr &&
-        spirv->metallib_size_tes_compute > 0u;
-    if (hasComputeVariant && !spirv->mtl_function_compute) {
-        void *kernelLibrary = nullptr;
-        void *loadedFunction = nullptr;
-        if (mglRenderLoadAIRMainFunction(
-                spirv->metallib_bytes_tes_compute,
-                spirv->metallib_size_tes_compute,
-                &kernelLibrary, &loadedFunction, err, errcap) == 0 &&
-            kernelLibrary && loadedFunction) {
-            spirv->mtl_function_compute = loadedFunction;
-            mgl::releaseBridgedObject(&kernelLibrary);
-        } else {
-            if (kernelLibrary) mgl::releaseBridgedObject(&kernelLibrary);
-            if (loadedFunction) mgl::releaseBridgedObject(&loadedFunction);
-            return -1;
-        }
-    }
-    void *kernelFunction =
-        hasComputeVariant ? spirv->mtl_function_compute : spirv->mtl_function;
+        stage == _TESS_EVALUATION_SHADER &&
+        mglShaderModuleHasVariant(mglProgramModuleView(program, stage),
+                                  tesComputeKey) != 0;
+    void *kernelFunction = mglRenderEnsureStageVariantFunction(
+        program, stage,
+        hasComputeVariant ? tesComputeKey
+                          : mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u),
+        err, errcap);
     if (!kernelFunction) {
-        if (err && errcap) snprintf(err, errcap, "compiled compute function is unavailable");
+        if (err && errcap && !err[0]) {
+            snprintf(err, errcap, "compiled compute function is unavailable");
+        }
         return -1;
     }
     return mglRenderGetOrCreateComputePipeline(

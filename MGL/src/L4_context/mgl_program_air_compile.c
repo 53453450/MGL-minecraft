@@ -65,6 +65,12 @@
 #include <stdbool.h>
 
 
+static int mglAirCompileStageVariantFromRecipe(
+    Program *program, int stage, MGLShaderVariantKey key,
+    const struct MGLStageCompileRecipe *recipe,
+    unsigned char **bytes_out, size_t *size_out,
+    char *err, size_t errcap);
+
 /* Protos for helpers defined in mgl_program_link.c */
 Program *findProgram(GLMContext ctx, GLuint program); GLuint mglProgramAttachedShaderCount(Program *program, GLuint stage); GLboolean mglProgramHasAttachedShader(Program *program, GLuint stage, Shader *shader); GLuint mglTransformFeedbackTypeComponents(GLuint type); bool mglTransformFeedbackBaseName(const char *name, char out[96]); int mglCompileCaptureVariant(const char *src, const char *const *attrib_names, uint32_t flags, unsigned char **bytes, size_t *size, char *err, size_t err_cap); const char *mglSkipGLSLVersionDirective(const char *s); char *mglConcatSameStageSources(Program *pptr, int stage); void mglCopyExplicitBinding(MGLShaderResource *dst, const MGLShaderResource *src); void mglProgramPushBuiltinResource(MGLShaderResource *slots, GLuint *count, const char *name, GLuint gl_type, GLint array_size, GLboolean is_array); /* A16: keep the last successful executable until a new link commits. */ typedef struct MGLSavedLinkExecutable;
 GLuint mglProgramAttachedShaderCount(Program *program, GLuint stage); GLboolean mglProgramHasAttachedShader(Program *program, GLuint stage, Shader *shader); GLuint mglTransformFeedbackTypeComponents(GLuint type); bool mglTransformFeedbackBaseName(const char *name, char out[96]); int mglCompileCaptureVariant(const char *src, const char *const *attrib_names, uint32_t flags, unsigned char **bytes, size_t *size, char *err, size_t err_cap); const char *mglSkipGLSLVersionDirective(const char *s); char *mglConcatSameStageSources(Program *pptr, int stage); void mglCopyExplicitBinding(MGLShaderResource *dst, const MGLShaderResource *src); void mglProgramPushBuiltinResource(MGLShaderResource *slots, GLuint *count, const char *name, GLuint gl_type, GLint array_size, GLboolean is_array); /* A16: keep the last successful executable until a new link commits. */ typedef struct MGLSavedLinkExecutable;
@@ -389,9 +395,6 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
     if (stage == _FRAGMENT_SHADER)
         pptr->fragment_blend_support = stage_info.blend_support;
 
-    /* Capture variants must see the same bindAttribLocation map as the
-     * reflected VS, or sparse locations (CTS enable_disable) misalign
-     * [[attribute(N)]] with the vertex descriptor. */
     if (stage == _VERTEX_SHADER) {
         pptr->uses_cull_distance = stage_info.uses_cull_distance
             ? GL_TRUE : GL_FALSE;
@@ -399,62 +402,6 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
         if (stage_info.clip_distance_count > pptr->clip_distance_count)
             pptr->clip_distance_count = stage_info.clip_distance_count;
         pptr->ir_uses_cull_distance = pptr->uses_cull_distance;
-        unsigned char *capture_bytes = NULL;
-        size_t capture_size = 0;
-        char capture_err[512] = {0};
-        if (mglCompileCaptureVariant(
-                shader->src, attrib_snapshot, MGL_AIR_COMPILE_TESS_CAPTURE,
-                &capture_bytes, &capture_size, capture_err,
-                sizeof capture_err) == 0) {
-            mglRenderProgramSetModuleTessCaptureMetallib(pptr, stage,
-                                                         capture_bytes,
-                                                         capture_size);
-            if (getenv("MGL_DUMP_AIR")) {
-                FILE *f = fopen("/tmp/poison_capvar.air", "wb");
-                if (f) {
-                    fwrite(capture_bytes, 1, capture_size, f);
-                    fclose(f);
-                    FILE *fsrc =
-                        fopen("/tmp/poison_capvar_src.glsl", "wb");
-                    if (fsrc) {
-                        fwrite(shader->src, 1, strlen(shader->src), fsrc);
-                        fclose(fsrc);
-                    }
-                    fprintf(stderr,
-                            "MGL DUMP: capvar.air %zu bytes\n",
-                            capture_size);
-                }
-            }
-        } else {
-            fprintf(stderr,
-                    "MGL WARNING: AIR tess VS capture compile failed "
-                    "program %u: %s\n",
-                    pptr->name, capture_err);
-        }
-        if (stage_info.uses_cull_distance) {
-            unsigned char *cull_capture_bytes = NULL;
-            size_t cull_capture_size = 0;
-            char cull_capture_err[512] = {0};
-            if (mglCompileCaptureVariant(
-                    shader->src, attrib_snapshot, MGL_AIR_COMPILE_CULL_CAPTURE,
-                    &cull_capture_bytes, &cull_capture_size, cull_capture_err,
-                    sizeof cull_capture_err) == 0) {
-                mglRenderProgramSetModuleCullCaptureMetallib(
-                    pptr, stage, cull_capture_bytes, cull_capture_size);
-                if (getenv("MGL_DUMP_AIR")) {
-                    FILE *f = fopen("/tmp/cullcap.air", "wb");
-                    if (f) {
-                        fwrite(cull_capture_bytes, 1, cull_capture_size, f);
-                        fclose(f);
-                    }
-                }
-            } else {
-                fprintf(stderr,
-                        "MGL WARNING: AIR cull-distance capture compile failed "
-                        "program %u: %s\n",
-                        pptr->name, cull_capture_err);
-            }
-        }
     }
     /* TES render-vertex / compute dual emit: when the TES is an isolines or
      * point_mode program eligible for the render-vertex path, also emit the
@@ -476,9 +423,10 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
         int compute_rc = mglCompileArtifactFromPlan(
             &compute_plan, &compute_art, compute_err, sizeof compute_err);
         if (compute_rc == 0 && compute_art.complete) {
-            mglRenderProgramSetModuleTesComputeMetallib(
-                pptr, stage, compute_art.metallib_bytes,
-                compute_art.metallib_size);
+            (void)mglRenderProgramPublishVariantMetallib(
+                pptr, stage,
+                mglShaderVariantKeyMake(MGL_VARIANT_TES_COMPUTE, 0u),
+                compute_art.metallib_bytes, compute_art.metallib_size);
             compute_art.metallib_bytes = NULL;
             compute_art.metallib_size = 0;
             mglCompileArtifactDestroy(&compute_art);
@@ -505,9 +453,10 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
         int varying_rc = mglCompileArtifactFromPlan(
             &varying_plan, &varying_art, varying_err, sizeof varying_err);
         if (varying_rc == 0 && varying_art.complete) {
-            mglRenderProgramSetModulePrimitiveIdVaryingMetallib(
-                pptr, stage, varying_art.metallib_bytes,
-                varying_art.metallib_size);
+            (void)mglRenderProgramPublishVariantMetallib(
+                pptr, stage,
+                mglShaderVariantKeyMake(MGL_VARIANT_PRIMITIVE_ID_CARRIER, 0u),
+                varying_art.metallib_bytes, varying_art.metallib_size);
             varying_art.metallib_bytes = NULL;
             varying_art.metallib_size = 0;
             mglCompileArtifactDestroy(&varying_art);
@@ -520,6 +469,18 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
         }
     }
 
+    /* Save on-demand compile recipe for VS (tess/cull capture, sampler
+     * reduction) and FS (logic op, sampler reduction, advanced blend) before
+     * freeing attrib_snapshot. */
+    if (stage == _VERTEX_SHADER || stage == _FRAGMENT_SHADER) {
+        mglRenderSetStageVariantCompiler(mglAirCompileStageVariantFromRecipe);
+        (void)mglRenderProgramSetStageRecipe(
+            pptr, stage, compile_src, plan.air_flags,
+            plan.iface_peers, plan.sparse_residency_buffer_index,
+            plan.tess_patch_vertices,
+            stage == _VERTEX_SHADER ? (const char *const *)attrib_snapshot : NULL,
+            stage == _VERTEX_SHADER ? (uint32_t)MAX_ATTRIBS : 0u);
+    }
     for (int ai = 0; ai < MAX_ATTRIBS; ai++) {
         free((void *)attrib_snapshot[ai]);
     }
@@ -535,73 +496,9 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
                                            : 1u;
         pptr->shared_memory_bytes = stage_info.shared_memory_bytes;
     }
-    mglRenderProgramSetModuleMetallib(pptr, stage, bytes, size);
-    /* Second metallib with software sampler reduction for VS/FS that
-     * actually sample. Bound only when a MIN/MAX reduction sampler is
-     * active this draw; skip emit when the stage has no samplers so
-     * ordinary links do not pay an extra frontend parse. */
-    if ((stage == _VERTEX_SHADER || stage == _FRAGMENT_SHADER) &&
-        mglProgramStageHasSamplers(pptr, stage)) {
-        MGLCompilePlan red_plan = plan;
-        red_plan.air_flags |= MGL_AIR_COMPILE_SOFTWARE_SAMPLER_REDUCTION;
-        MGLCompileArtifact red_art;
-        mglCompileArtifactInit(&red_art);
-        char red_err[512];
-        red_err[0] = '\0';
-        if (mglCompileArtifactFromPlan(&red_plan, &red_art, red_err,
-                                       sizeof red_err) == 0 &&
-            red_art.complete) {
-            mglRenderProgramSetModuleSamplerReductionMetallib(
-                pptr, stage, red_art.metallib_bytes, red_art.metallib_size);
-            red_art.metallib_bytes = NULL;
-            red_art.metallib_size = 0;
-            mglCompileArtifactDestroy(&red_art);
-        } else {
-            mglCompileArtifactDestroy(&red_art);
-            fprintf(stderr,
-                    "MGL WARNING: sampler-reduction metallib emit failed "
-                    "program %u stage %d: %s\n",
-                    pptr->name, (int)stage, red_err);
-        }
-    }
-    /* KHR_blend_equation_advanced: one framebuffer-fetch FS per equation
-     * the shader declares with blend_support_*.  Draws without an advanced
-     * equation keep the ordinary function and Metal fixed-function blending. */
-    if (stage == _FRAGMENT_SHADER && stage_info.blend_support != 0u) {
-        for (int eq = 0; eq < MGL_ADVANCED_BLEND_EQUATION_COUNT; eq++) {
-            if (!(stage_info.blend_support & (1u << eq)))
-                continue;
-            MGLCompilePlan blend_plan = plan;
-            blend_plan.air_flags |= mglAdvancedBlendCompileFlags(eq);
-            MGLCompileArtifact blend_art;
-            mglCompileArtifactInit(&blend_art);
-            char blend_err[512];
-            blend_err[0] = '\0';
-            if (mglCompileArtifactFromPlan(&blend_plan, &blend_art, blend_err,
-                                           sizeof blend_err) == 0 &&
-                blend_art.complete) {
-                mglRenderProgramSetModuleAdvancedBlendMetallib(
-                    pptr, eq, blend_art.metallib_bytes,
-                    blend_art.metallib_size);
-                blend_art.metallib_bytes = NULL;
-                blend_art.metallib_size = 0;
-            } else {
-                fprintf(stderr,
-                        "MGL WARNING: advanced-blend metallib emit failed "
-                        "program %u equation %d: %s\n",
-                        pptr->name, eq, blend_err);
-            }
-            mglCompileArtifactDestroy(&blend_art);
-        }
-    }
-    /* A logical-operation variant depends on the render target formats, so
-     * it is compiled at draw time (mglProgramLogicOpFragmentFunction) from
-     * the same inputs as this stage. */
-    if (stage == _FRAGMENT_SHADER) {
-        mglRenderProgramSetModuleVariantSource(
-            pptr, compile_src, plan.air_flags, plan.iface_peers,
-            plan.sparse_residency_buffer_index);
-    }
+    (void)mglRenderProgramPublishVariantMetallib(
+        pptr, stage, mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u),
+        bytes, size);
     {
         /* MGL_DUMP_SHADER_DIR=<dir>: keep every linked stage's source,
          * metallib and its LLVM IR as prog<name>_stage<N>.{glsl,metallib,ll},
@@ -763,61 +660,103 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
     return 1;
 }
 
-void *mglProgramLogicOpFragmentFunction(Program *program,
-                                        const MGLLogicOpVariant *variant)
+static int mglAirCompileStageVariantFromRecipe(
+    Program *program, int stage, MGLShaderVariantKey key,
+    const struct MGLStageCompileRecipe *recipe,
+    unsigned char **bytes_out, size_t *size_out,
+    char *err, size_t errcap)
 {
-    if (!program || !variant) {
-        return NULL;
+    if (bytes_out) *bytes_out = NULL;
+    if (size_out) *size_out = 0u;
+    if (!program || !recipe || !recipe->source || !bytes_out || !size_out) {
+        return -1;
     }
-    struct MGLShaderModuleBackend *mod =
-        mglProgramModuleBackend(program, _FRAGMENT_SHADER);
-    struct MGLFragmentVariantCache *cache =
-        mod ? mod->fragment_variants : NULL;
-    if (!cache || !cache->source) {
-        return NULL;
-    }
-    uint64_t key = (1ull << 63) | (uint64_t)(variant->op & 0xfu);
-    for (int i = 0; i < MGL_LOGIC_OP_MAX_TARGETS; i++) {
-        key |= (uint64_t)(variant->target_class[i] & 0xfu) << (4 + 4 * i);
-    }
-    for (int i = 0; i < MGL_BACKEND_LOGIC_OP_SLOTS; i++) {
-        if (cache->logic_op[i].key == key && cache->logic_op[i].function) {
-            return cache->logic_op[i].function;
+    if (key.kind == MGL_VARIANT_LOGIC_OP) {
+        if (stage != _FRAGMENT_SHADER) return 1;
+        MGLLogicOpVariant variant;
+        memset(&variant, 0, sizeof(variant));
+        variant.op = (uint32_t)(key.param & 0xfu);
+        for (int i = 0; i < MGL_LOGIC_OP_MAX_TARGETS; i++) {
+            variant.target_class[i] =
+                (uint32_t)((key.param >> (4 + 4 * i)) & 0xfu);
         }
+        if (mglAirCompileGLSLLogicOpVariant(
+                recipe->source, NULL, bytes_out, size_out, recipe->air_flags,
+                (const MGLShaderResourceList *)recipe->iface_peers,
+                &variant, err, errcap, recipe->sparse_index) != 0) {
+            return -1;
+        }
+        return 0;
     }
-    unsigned char *bytes = NULL;
-    size_t size = 0;
-    char err[512];
-    err[0] = '\0';
-    if (mglAirCompileGLSLLogicOpVariant(
-            cache->source, NULL, &bytes, &size, cache->air_flags,
-            (const MGLShaderResourceList *)cache->iface_peers, variant, err,
-            sizeof err, cache->sparse_index) != 0) {
-        fprintf(stderr,
-                "MGL WARNING: logic-op FS variant compile failed program %u "
-                "op %u: %s\n",
-                (unsigned)program->name, (unsigned)variant->op, err);
-        mglShaderFree(bytes);
-        return NULL;
+    if (key.kind == MGL_VARIANT_TESS_CAPTURE ||
+        key.kind == MGL_VARIANT_CULL_CAPTURE) {
+        if (stage != _VERTEX_SHADER) return 1;
+        if (key.kind == MGL_VARIANT_CULL_CAPTURE &&
+            program->uses_cull_distance == GL_FALSE) {
+            return 1;
+        }
+        MGLCompileArtifact art;
+        mglCompileArtifactInit(&art);
+        int rc = mglCompileArtifactFromGLSLEx(
+            recipe->source, MGL_STAGE_VERTEX,
+            (const char *const *)recipe->attrib_names,
+            key.kind == MGL_VARIANT_TESS_CAPTURE
+                ? MGL_AIR_COMPILE_TESS_CAPTURE
+                : MGL_AIR_COMPILE_CULL_CAPTURE,
+            NULL, 0u, kMGLSparseResidencyDefaultBufferIndex,
+            &art, err, errcap);
+        if (rc == 0 && art.complete && art.metallib_bytes && art.metallib_size) {
+            *bytes_out = art.metallib_bytes;
+            *size_out = art.metallib_size;
+            art.metallib_bytes = NULL;
+            art.metallib_size = 0u;
+            mglCompileArtifactDestroy(&art);
+            return 0;
+        }
+        mglCompileArtifactDestroy(&art);
+        return -1;
     }
-    void *library = NULL;
-    void *function = NULL;
-    const int load_rc = mglRenderLoadAIRMainFunction(
-        bytes, size, &library, &function, err, sizeof err);
-    mglShaderFree(bytes);
-    if (load_rc != 0 || !function) {
-        fprintf(stderr,
-                "MGL WARNING: logic-op FS variant load failed program %u: %s\n",
-                (unsigned)program->name, err);
-        mglRenderReleaseMetalObject(function);
-        mglRenderReleaseMetalObject(library);
-        return NULL;
+    if (key.kind == MGL_VARIANT_SAMPLER_REDUCTION) {
+        if ((stage != _VERTEX_SHADER && stage != _FRAGMENT_SHADER) ||
+            !mglProgramStageHasSamplers(program, stage)) {
+            return 1;
+        }
+    } else if (key.kind == MGL_VARIANT_ADVANCED_BLEND) {
+        if (stage != _FRAGMENT_SHADER ||
+            key.param >= MGL_ADVANCED_BLEND_EQUATION_COUNT ||
+            (program->fragment_blend_support & (1u << key.param)) == 0u) {
+            return 1;
+        }
+    } else {
+        return 1;
     }
-    const uint32_t slot = cache->logic_op_next++ % MGL_BACKEND_LOGIC_OP_SLOTS;
-    mglRenderReleaseMetalObject(cache->logic_op[slot].function);
-    mglRenderReleaseMetalObject(cache->logic_op[slot].library);
-    cache->logic_op[slot].key = key;
-    cache->logic_op[slot].function = function;
-    cache->logic_op[slot].library = library;
-    return function;
+
+    const int air_stage =
+        (stage == _VERTEX_SHADER) ? MGL_STAGE_VERTEX : MGL_STAGE_FRAGMENT;
+    MGLCompilePlan plan;
+    mglCompilePlanInit(&plan, recipe->source, air_stage,
+                       (const char *const *)recipe->attrib_names);
+    plan.air_flags = recipe->air_flags;
+    plan.iface_peers = recipe->iface_peers;
+    plan.sparse_residency_buffer_index = recipe->sparse_index;
+    plan.tess_patch_vertices = recipe->tess_patch_vertices;
+    if (key.kind == MGL_VARIANT_SAMPLER_REDUCTION) {
+        plan.air_flags |= MGL_AIR_COMPILE_SOFTWARE_SAMPLER_REDUCTION;
+    } else if (key.kind == MGL_VARIANT_ADVANCED_BLEND) {
+        plan.air_flags |= mglAdvancedBlendCompileFlags((int)key.param);
+    }
+    MGLCompileArtifact art;
+    mglCompileArtifactInit(&art);
+    int rc = mglCompileArtifactFromPlan(&plan, &art, err, errcap);
+    if (rc == 0 && art.complete && art.metallib_bytes && art.metallib_size) {
+        *bytes_out = art.metallib_bytes;
+        *size_out = art.metallib_size;
+        art.metallib_bytes = NULL;
+        art.metallib_size = 0u;
+        mglCompileArtifactDestroy(&art);
+        return 0;
+    }
+    mglCompileArtifactDestroy(&art);
+    return -1;
 }
+

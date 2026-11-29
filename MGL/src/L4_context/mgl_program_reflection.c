@@ -30,31 +30,44 @@ _Static_assert(MGL_BACKEND_ADVANCED_BLEND_SLOTS ==
                    MGL_ADVANCED_BLEND_EQUATION_COUNT,
                "one backend slot per advanced blend equation");
 
+static void mglShaderVariantEntryClear(struct MGLShaderVariantEntry *entry)
+{
+    if (!entry) {
+        return;
+    }
+    free(entry->metallib_bytes);
+    mglSafeReleaseMetalObj(&entry->mtl_function);
+    mglSafeReleaseMetalObj(&entry->mtl_library);
+    memset(entry, 0, sizeof(*entry));
+}
+
+static void mglStageCompileRecipeFree(struct MGLStageCompileRecipe *recipe)
+{
+    if (!recipe) {
+        return;
+    }
+    free(recipe->source);
+    if (recipe->attrib_names) {
+        for (uint32_t i = 0; i < recipe->attrib_name_count; i++) {
+            free(recipe->attrib_names[i]);
+        }
+        free(recipe->attrib_names);
+    }
+    free(recipe);
+}
+
 void mglShaderModuleBackendClear(struct MGLShaderModuleBackend *module)
 {
     if (!module) {
         return;
     }
-    free(module->metallib_bytes);
-    free(module->metallib_tess_capture_bytes);
-    free(module->metallib_cull_capture_bytes);
-    free(module->metallib_bytes_tes_compute);
-    free(module->metallib_bytes_sampler_reduction);
-    for (int i = 0; i < MGL_BACKEND_ADVANCED_BLEND_SLOTS; i++) {
-        free(module->metallib_bytes_advanced_blend[i]);
-        mglSafeReleaseMetalObj(&module->mtl_function_advanced_blend[i]);
-        mglSafeReleaseMetalObj(&module->mtl_library_advanced_blend[i]);
+    if (module->variants) {
+        for (uint32_t i = 0; i < module->variant_count; i++) {
+            mglShaderVariantEntryClear(&module->variants[i]);
+        }
+        free(module->variants);
     }
-    mglFragmentVariantCacheFree(module->fragment_variants);
-    mglSafeReleaseMetalObj(&module->mtl_function);
-    mglSafeReleaseMetalObj(&module->mtl_function_compute);
-    mglSafeReleaseMetalObj(&module->mtl_library);
-    mglSafeReleaseMetalObj(&module->mtl_tess_capture_function);
-    mglSafeReleaseMetalObj(&module->mtl_tess_capture_library);
-    mglSafeReleaseMetalObj(&module->mtl_cull_capture_function);
-    mglSafeReleaseMetalObj(&module->mtl_cull_capture_library);
-    mglSafeReleaseMetalObj(&module->mtl_function_sampler_reduction);
-    mglSafeReleaseMetalObj(&module->mtl_library_sampler_reduction);
+    mglStageCompileRecipeFree(module->recipe);
     memset(module, 0, sizeof(*module));
 }
 
@@ -378,130 +391,131 @@ void mglRenderProgramClearCapturedModuleBackend(void *blob, size_t blob_bytes,
                                           (size_t)stage * one));
 }
 
-const unsigned char *mglRenderProgramModuleMetallibBytes(const Program *program,
-                                                         int stage)
+static struct MGLShaderVariantEntry *
+mglShaderModuleUpsertVariant(struct MGLShaderModuleBackend *mod,
+                             MGLShaderVariantKey key)
 {
-    return mglProgramModuleView(program, stage)->metallib_bytes;
+    if (!mod) {
+        return NULL;
+    }
+    struct MGLShaderVariantEntry *existing =
+        mglShaderModuleFindVariant(mod, key);
+    if (existing) {
+        return existing;
+    }
+    if (mod->variant_count >= mod->variant_cap) {
+        uint32_t new_cap = mod->variant_cap ? mod->variant_cap * 2u : 4u;
+        struct MGLShaderVariantEntry *grown =
+            (struct MGLShaderVariantEntry *)realloc(
+                mod->variants, (size_t)new_cap * sizeof(*grown));
+        if (!grown) {
+            return NULL;
+        }
+        mod->variants = grown;
+        mod->variant_cap = new_cap;
+    }
+    uint32_t insert_idx = mod->variant_count++;
+    /* Keep MGL_VARIANT_MAIN at slot 0 for O(1) hot-path lookup. */
+    if (key.kind == MGL_VARIANT_MAIN && insert_idx > 0u) {
+        memmove(&mod->variants[1], &mod->variants[0],
+                (size_t)insert_idx * sizeof(mod->variants[0]));
+        insert_idx = 0u;
+    }
+    struct MGLShaderVariantEntry *entry = &mod->variants[insert_idx];
+    memset(entry, 0, sizeof(*entry));
+    entry->key = key;
+    return entry;
 }
 
-
-void mglRenderProgramSetModuleMetallib(Program *program, int stage,
-                                       unsigned char *bytes, size_t size)
+int mglRenderProgramPublishVariantMetallib(Program *program, int stage,
+                                           MGLShaderVariantKey key,
+                                           unsigned char *bytes, size_t size)
 {
-    struct MGLShaderModuleBackend *mod = mglProgramModuleBackend(program, stage);
-    mod->metallib_bytes = bytes;
-    mod->metallib_size = size;
-}
-
-void mglRenderProgramSetModuleTessCaptureMetallib(Program *program, int stage,
-                                                  unsigned char *bytes,
-                                                  size_t size)
-{
-    struct MGLShaderModuleBackend *mod = mglProgramModuleBackend(program, stage);
-    mod->metallib_tess_capture_bytes = bytes;
-    mod->metallib_tess_capture_size = size;
-}
-
-void mglRenderProgramSetModuleCullCaptureMetallib(Program *program, int stage,
-                                                  unsigned char *bytes,
-                                                  size_t size)
-{
-    struct MGLShaderModuleBackend *mod = mglProgramModuleBackend(program, stage);
-    mod->metallib_cull_capture_bytes = bytes;
-    mod->metallib_cull_capture_size = size;
-}
-
-void mglRenderProgramSetModuleTesComputeMetallib(Program *program, int stage,
-                                                 unsigned char *bytes,
-                                                 size_t size)
-{
-    struct MGLShaderModuleBackend *mod = mglProgramModuleBackend(program, stage);
-    mod->metallib_bytes_tes_compute = bytes;
-    mod->metallib_size_tes_compute = size;
-}
-
-void mglRenderProgramSetModuleSamplerReductionMetallib(Program *program,
-                                                       int stage,
-                                                       unsigned char *bytes,
-                                                       size_t size)
-{
-    struct MGLShaderModuleBackend *mod = mglProgramModuleBackend(program, stage);
-    free(mod->metallib_bytes_sampler_reduction);
-    mglSafeReleaseMetalObj(&mod->mtl_function_sampler_reduction);
-    mglSafeReleaseMetalObj(&mod->mtl_library_sampler_reduction);
-    mod->metallib_bytes_sampler_reduction = bytes;
-    mod->metallib_size_sampler_reduction = size;
-    mod->mtl_function_sampler_reduction = NULL;
-    mod->mtl_library_sampler_reduction = NULL;
-}
-
-void mglRenderProgramSetModuleAdvancedBlendMetallib(Program *program,
-                                                    int equation_index,
-                                                    unsigned char *bytes,
-                                                    size_t size)
-{
-    if (equation_index < 0 ||
-        equation_index >= MGL_BACKEND_ADVANCED_BLEND_SLOTS) {
+    if (!program || stage < 0 || stage >= MGL_PROGRAM_BACKEND_STAGES) {
         free(bytes);
-        return;
+        return -1;
     }
-    struct MGLShaderModuleBackend *mod =
-        mglProgramModuleBackend(program, _FRAGMENT_SHADER);
-    free(mod->metallib_bytes_advanced_blend[equation_index]);
-    mglSafeReleaseMetalObj(&mod->mtl_function_advanced_blend[equation_index]);
-    mglSafeReleaseMetalObj(&mod->mtl_library_advanced_blend[equation_index]);
-    mod->metallib_bytes_advanced_blend[equation_index] = bytes;
-    mod->metallib_size_advanced_blend[equation_index] = size;
-}
-
-void mglFragmentVariantCacheFree(struct MGLFragmentVariantCache *cache)
-{
-    if (!cache) {
-        return;
-    }
-    free(cache->source);
-    for (int i = 0; i < MGL_BACKEND_LOGIC_OP_SLOTS; i++) {
-        mglSafeReleaseMetalObj(&cache->logic_op[i].function);
-        mglSafeReleaseMetalObj(&cache->logic_op[i].library);
-    }
-    free(cache);
-}
-
-void mglRenderProgramSetModuleVariantSource(Program *program,
-                                            const char *source,
-                                            uint32_t air_flags,
-                                            const void *iface_peers,
-                                            uint32_t sparse_index)
-{
-    struct MGLShaderModuleBackend *mod =
-        mglProgramModuleBackend(program, _FRAGMENT_SHADER);
-    mglFragmentVariantCacheFree(mod->fragment_variants);
-    mod->fragment_variants = NULL;
-    if (!source) {
-        return;
-    }
-    struct MGLFragmentVariantCache *cache =
-        (struct MGLFragmentVariantCache *)calloc(1, sizeof(*cache));
-    if (!cache) {
-        return;
-    }
-    cache->source = strdup(source);
-    if (!cache->source) {
-        free(cache);
-        return;
-    }
-    cache->air_flags = air_flags;
-    cache->iface_peers = iface_peers;
-    cache->sparse_index = sparse_index;
-    mod->fragment_variants = cache;
-}
-
-void mglRenderProgramSetModulePrimitiveIdVaryingMetallib(
-    Program *program, int stage, unsigned char *bytes, size_t size)
-{
     struct MGLShaderModuleBackend *mod = mglProgramModuleBackend(program, stage);
-    mod->metallib_tess_capture_bytes = bytes;
-    mod->metallib_tess_capture_size = size;
+    struct MGLShaderVariantEntry *entry = mglShaderModuleUpsertVariant(mod, key);
+    if (!entry) {
+        free(bytes);
+        return -1;
+    }
+    mglShaderVariantEntryClear(entry);
+    entry->key = key;
+    entry->metallib_bytes = bytes;
+    entry->metallib_size = bytes ? size : 0u;
+    entry->state = (bytes && size > 0u) ? MGL_VARIANT_STATE_HAS_BYTES
+                                        : MGL_VARIANT_STATE_EMPTY;
+    return 0;
+}
+
+int mglRenderProgramHasVariant(const Program *program, int stage,
+                               MGLShaderVariantKey key)
+{
+    return mglShaderModuleHasVariant(mglProgramModuleView(program, stage), key);
+}
+
+int mglRenderProgramSetStageRecipe(Program *program, int stage,
+                                   const char *source, uint32_t air_flags,
+                                   const void *iface_peers,
+                                   uint32_t sparse_index,
+                                   uint32_t tess_patch_vertices,
+                                   const char *const *attrib_names,
+                                   uint32_t attrib_name_count)
+{
+    if (!program || stage < 0 || stage >= MGL_PROGRAM_BACKEND_STAGES) {
+        return -1;
+    }
+    struct MGLShaderModuleBackend *mod = mglProgramModuleBackend(program, stage);
+    /* Drop any previously cached on-demand logic-op variants built from older inputs. */
+    if (mod->variants) {
+        uint32_t w = 0u;
+        for (uint32_t i = 0; i < mod->variant_count; i++) {
+            if (mod->variants[i].key.kind == MGL_VARIANT_LOGIC_OP) {
+                mglShaderVariantEntryClear(&mod->variants[i]);
+                continue;
+            }
+            if (w != i) {
+                mod->variants[w] = mod->variants[i];
+            }
+            w++;
+        }
+        mod->variant_count = w;
+    }
+    mod->logic_op_next = 0u;
+    mglStageCompileRecipeFree(mod->recipe);
+    mod->recipe = NULL;
+    if (!source) {
+        return 0;
+    }
+    struct MGLStageCompileRecipe *recipe =
+        (struct MGLStageCompileRecipe *)calloc(1, sizeof(*recipe));
+    if (!recipe) {
+        return -1;
+    }
+    recipe->source = strdup(source);
+    if (!recipe->source) {
+        free(recipe);
+        return -1;
+    }
+    recipe->air_flags = air_flags;
+    recipe->iface_peers = iface_peers;
+    recipe->sparse_index = sparse_index;
+    recipe->tess_patch_vertices = tess_patch_vertices;
+    if (attrib_names && attrib_name_count > 0u) {
+        recipe->attrib_names = (char **)calloc(attrib_name_count, sizeof(char *));
+        if (recipe->attrib_names) {
+            recipe->attrib_name_count = attrib_name_count;
+            for (uint32_t i = 0; i < attrib_name_count; i++) {
+                if (attrib_names[i]) {
+                    recipe->attrib_names[i] = strdup(attrib_names[i]);
+                }
+            }
+        }
+    }
+    mod->recipe = recipe;
+    return 0;
 }
 
 void mglRenderProgramSetModuleNeedsRuntimeArraySizeBuffer(Program *program,

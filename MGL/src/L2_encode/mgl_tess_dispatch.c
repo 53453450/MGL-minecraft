@@ -368,7 +368,9 @@ static void *mglTessDispatchNewTCSStageInBuffer(
         return NULL;
     }
 
-    if (!mglProgramModuleView(tcs_program, _TESS_CONTROL_SHADER)->metallib_bytes) {
+    if (!mglShaderModuleHasVariant(
+            mglProgramModuleView(tcs_program, _TESS_CONTROL_SHADER),
+            mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u))) {
         return NULL;
     }
 
@@ -506,7 +508,9 @@ bool mglTessDispatchControlShader(void *renderer, GLMContext glm_ctx,
     Shader *tcs_shader = tcs_program->shader_slots[_TESS_CONTROL_SHADER];
     if (!mglTessStageHasCompiledFunction(
             tcs_shader ? 1 : 0,
-            mglProgramModuleView(tcs_program, _TESS_CONTROL_SHADER)->mtl_function ? 1 : 0)) {
+            mglRenderEnsureStageVariantFunction(
+                tcs_program, _TESS_CONTROL_SHADER,
+                mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u), NULL, 0u) ? 1 : 0)) {
         fprintf(stderr,
                 "MGL TESS WARNING: TCS program %u has no compiled function",
                 tcs_program->name);
@@ -772,7 +776,9 @@ bool mglTessDispatchAIRTessEvalVertexRender(
     Shader *tes_shader = tes_program->shader_slots[_TESS_EVALUATION_SHADER];
     if (!mglTessStageHasCompiledFunction(
             tes_shader ? 1 : 0,
-            mglProgramModuleView(tes_program, _TESS_EVALUATION_SHADER)->mtl_function ? 1 : 0)) {
+            mglRenderEnsureStageVariantFunction(
+                tes_program, _TESS_EVALUATION_SHADER,
+                mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u), NULL, 0u) ? 1 : 0)) {
         fprintf(stderr,
                 "MGL TESS ERROR: TES-vertex program %u has no compiled function",
                 (unsigned)tes_program->name);
@@ -1112,7 +1118,9 @@ bool mglTessDispatchAIRTessEvalCompute(
     Shader *tes_shader = tes_program->shader_slots[_TESS_EVALUATION_SHADER];
     if (!mglTessStageHasCompiledFunction(
             tes_shader ? 1 : 0,
-            mglProgramModuleView(tes_program, _TESS_EVALUATION_SHADER)->mtl_function ? 1 : 0)) {
+            mglRenderEnsureStageVariantFunction(
+                tes_program, _TESS_EVALUATION_SHADER,
+                mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u), NULL, 0u) ? 1 : 0)) {
         fprintf(stderr,
                 "MGL TESS WARNING: TES program %u has no compiled function",
                 tes_program->name);

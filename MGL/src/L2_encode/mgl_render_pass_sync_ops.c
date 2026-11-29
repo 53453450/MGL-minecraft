@@ -48,7 +48,6 @@
 #include "mgl_buffer_map.h"       /* mglRendererMapBuffersToMTL */
 #include "mgl_stage_encode_drivers.h" /* mglStageEncodeBind*Buffers */
 #include "mgl_metal_ref.h"       /* mglSafeReleaseMetalObj */
-#include "mgl_draw_gs.h"         /* mglDrawGsStageShouldBlockDraw */
 #include "mgl_renderer_backend.h"  /* mglRendererGetProgramBindingCount */
 #include "mgl_state_compat.h"      /* mglMTLCompareFunctionForGL, mglLogRenderStateRepair */
 #include "mgl_render_pass_manager_ops.h"
@@ -1457,28 +1456,6 @@ static void mglRsSetPersistentActions(const MGLCommandState *commandState,
  * ("+1 retained for the caller"), which is exactly what the modules keep, so
  * the Objective-C version's __bridge_transfer / CFBridgingRetain pair
  * collapses into storing them. */
-static bool mglRsLoadAIRMainFunction(const unsigned char *bytes, size_t size,
-                                     void **libraryOut, void **functionOut,
-                                     char *errorText, size_t errorCap)
-{
-    if (libraryOut) *libraryOut = NULL;
-    if (functionOut) *functionOut = NULL;
-    if (!bytes || size == 0u || !libraryOut || !functionOut) {
-        if (errorText && errorCap) snprintf(errorText, errorCap, "bad args");
-        return false;
-    }
-    void *libraryHandle = NULL;
-    void *functionHandle = NULL;
-    if (mglRenderLoadAIRMainFunction(bytes, size, &libraryHandle,
-                                     &functionHandle, errorText,
-                                     errorCap) != 0 ||
-        !libraryHandle || !functionHandle) {
-        return false;
-    }
-    *libraryOut = libraryHandle;
-    *functionOut = functionHandle;
-    return true;
-}
 
 /* @try of the encoder create in the restore path (rule 58 (b)). */
 typedef struct MglRsCreateEncoderCtx_t {
@@ -1698,140 +1675,12 @@ int mglRenderPassBindMTLProgramLocked(void *renderer, Program *ptr)
     if (bindResult == MGL_RENDER_AIR_PROGRAM_BOUND) {
         return 1;
     }
-    if (bindResult == MGL_RENDER_AIR_PROGRAM_ERROR) {
-        fprintf(stderr, "MGL ERROR: Failed to bind AIR program=%u stage=%d: %s\n",
-              (unsigned)ptr->name, failedStage,
-              bindError[0] ? bindError : "?");
-        return 0;
-    }
-
-	    // Compile linked Program stages on demand.
-	    for(int i=_VERTEX_SHADER; i<_MAX_SHADER_TYPES; i++)
-	    {
-	        Shader *shader;
-	        shader = ptr->shader_slots[i];
-
-        if (shader)
-        {
-            if (mglDrawGsStageShouldBlockDraw(
-                    i, (uint32_t)ptr->gs_route, mglProgramModuleView(ptr, i)->metallib_bytes,
-                    (uint32_t)mglProgramModuleView(ptr, i)->metallib_size)) {
-                static uint64_t s_geometryShaderMetalSkipCount = 0;
-                uint64_t hit = ++s_geometryShaderMetalSkipCount;
-                if (hit <= 16ull || (hit % 512ull) == 0ull) {
-                    fprintf(stderr, "MGL WARNING: Blocking draw for unsupported geometry shader program=%u hit=%llu\n",
-                          (unsigned)ptr->name,
-                          (unsigned long long)hit);
-                }
-                return 0;
-            }
-            if (mglProgramModuleView(ptr, i)->metallib_bytes && mglProgramModuleView(ptr, i)->metallib_size > 0) {
-                /* AIR path: the stage was compiled by the self-hosted
-                 * frontend into a metallib blob; load it directly. */
-                if (mglProgramModuleView(ptr, i)->mtl_library == NULL || mglProgramModuleView(ptr, i)->mtl_function == NULL) {
-                    mglSafeReleaseMetalObj((void **)&mglProgramModuleBackend(ptr, i)->mtl_function);
-                    mglSafeReleaseMetalObj((void **)&mglProgramModuleBackend(ptr, i)->mtl_library);
-                    void *library = NULL;
-                    void *function = NULL;
-                    char loadError[256] = {0};
-                    if (!mglRsLoadAIRMainFunction(
-                            mglProgramModuleView(ptr, i)->metallib_bytes,
-                            mglProgramModuleView(ptr, i)->metallib_size, &library, &function,
-                            loadError, sizeof loadError)) {
-                        fprintf(stderr, "MGL ERROR: Failed to load AIR metallib program=%u stage=%d: %s\n",
-                              (unsigned)ptr->name, i,
-                              loadError[0] ? loadError : "?");
-                        return 0;
-                    }
-                    mglProgramModuleBackend(ptr, i)->mtl_library = library;
-                    mglProgramModuleBackend(ptr, i)->mtl_function = function;
-                }
-                if (mglProgramModuleView(ptr, i)->metallib_bytes_sampler_reduction &&
-                    mglProgramModuleView(ptr, i)->metallib_size_sampler_reduction >
-                        0u &&
-                    (mglProgramModuleView(ptr, i)->mtl_library_sampler_reduction ==
-                         NULL ||
-                     mglProgramModuleView(ptr, i)
-                             ->mtl_function_sampler_reduction == NULL)) {
-                    mglSafeReleaseMetalObj(
-                        (void **)&mglProgramModuleBackend(ptr, i)
-                                      ->mtl_function_sampler_reduction);
-                    mglSafeReleaseMetalObj(
-                        (void **)&mglProgramModuleBackend(ptr, i)
-                                      ->mtl_library_sampler_reduction);
-                    void *library = NULL;
-                    void *function = NULL;
-                    char loadError[256] = {0};
-                    if (!mglRsLoadAIRMainFunction(
-                            mglProgramModuleView(ptr, i)
-                                ->metallib_bytes_sampler_reduction,
-                            mglProgramModuleView(ptr, i)
-                                ->metallib_size_sampler_reduction,
-                            &library, &function, loadError,
-                            sizeof loadError)) {
-                        fprintf(stderr,
-                                "MGL ERROR: Failed to load sampler-reduction "
-                                "AIR metallib program=%u stage=%d: %s\n",
-                                (unsigned)ptr->name, i,
-                                loadError[0] ? loadError : "?");
-                        return 0;
-                    }
-                    mglProgramModuleBackend(ptr, i)
-                        ->mtl_library_sampler_reduction = library;
-                    mglProgramModuleBackend(ptr, i)
-                        ->mtl_function_sampler_reduction = function;
-                }
-                if (mglRenderVertexCaptureNeedsLoad(
-                        i, mglProgramModuleView(ptr, i)->metallib_tess_capture_bytes,
-                        mglProgramModuleView(ptr, i)->mtl_tess_capture_library,
-                        mglProgramModuleView(ptr, i)->mtl_tess_capture_function)) {
-                    void *library = NULL;
-                    void *function = NULL;
-                    char loadError[256] = {0};
-                    if (!mglRsLoadAIRMainFunction(
-                            mglProgramModuleView(ptr, i)->metallib_tess_capture_bytes,
-                            mglProgramModuleView(ptr, i)->metallib_tess_capture_size,
-                            &library, &function, loadError,
-                            sizeof loadError)) {
-                        fprintf(stderr, "MGL ERROR: Failed to load AIR tess VS capture program=%u: %s\n",
-                              (unsigned)ptr->name,
-                              loadError[0] ? loadError : "?");
-                        return 0;
-                    }
-                    mglProgramModuleBackend(ptr, i)->mtl_tess_capture_library = library;
-                    mglProgramModuleBackend(ptr, i)->mtl_tess_capture_function = function;
-                }
-                if (mglRenderVertexCaptureNeedsLoad(
-                        i, mglProgramModuleView(ptr, i)->metallib_cull_capture_bytes,
-                        mglProgramModuleView(ptr, i)->mtl_cull_capture_library,
-                        mglProgramModuleView(ptr, i)->mtl_cull_capture_function)) {
-                    void *library = NULL;
-                    void *function = NULL;
-                    char loadError[256] = {0};
-                    if (!mglRsLoadAIRMainFunction(
-                            mglProgramModuleView(ptr, i)->metallib_cull_capture_bytes,
-                            mglProgramModuleView(ptr, i)->metallib_cull_capture_size,
-                            &library, &function, loadError,
-                            sizeof loadError)) {
-                        fprintf(stderr,
-                                  "MGL ERROR: Failed to load AIR cull-distance "
-                                  "capture program=%u: %s\n",
-                              (unsigned)ptr->name,
-                              loadError[0] ? loadError : "?");
-                        return 0;
-                    }
-                    mglProgramModuleBackend(ptr, i)->mtl_cull_capture_library = library;
-                    mglProgramModuleBackend(ptr, i)->mtl_cull_capture_function = function;
-                }
-            } else {
-                fprintf(stderr, "MGL ERROR: Program %u stage %d has no AIR metallib\n",
-                      (unsigned)ptr->name, i);
-                return 0;
-            }
-        }
-    }
-
-    return 1;
+    fprintf(stderr, "MGL ERROR: Failed to bind AIR program=%u stage=%d: %s\n",
+          (unsigned)ptr->name, failedStage,
+          bindError[0] ? bindError :
+          (bindResult == MGL_RENDER_AIR_PROGRAM_NOT_APPLICABLE
+               ? "linked program has no AIR metallib" : "?"));
+    return 0;
 }
 
 /* -bindMTLProgram: (METAL_LOCK is the thread-affinity assertion only). */

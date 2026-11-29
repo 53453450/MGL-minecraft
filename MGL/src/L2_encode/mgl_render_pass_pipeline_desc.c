@@ -49,7 +49,6 @@
 #include "mgl_trace_log.h"         /* mglTraceLog, kMGLDiagnosticStateLogs */
 #include "mgl_gpu_recovery.h"      /* mglRendererRecordGPUError */
 #include "mgl_pso_format_class.h"  /* mglRenderDefaultColorPixelFormat */
-#include "mgl_render_api_program.h" /* mglProgramLogicOpFragmentFunction */
 #include "mgl_render.h"           /* attachment kinds, MS plane adjust */
 #include "mgl_texture_compat.h"   /* mglMetalTextureLevelDimension */
 
@@ -209,9 +208,9 @@ int mglRenderPassGeneratePipelineDescriptorState(
          * stream rasterizes directly); only the record-passthrough of the
          * compute expansion uses the generated slot-28 reader. */
         if (tess->tessVertexRenderActive) {
-            tessPassthroughFunction =
-                mglProgramModuleView(tess->tessComputeProgram,
-                                     _TESS_EVALUATION_SHADER)->mtl_function;
+            tessPassthroughFunction = mglRenderEnsureStageVariantFunction(
+                tess->tessComputeProgram, _TESS_EVALUATION_SHADER,
+                mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u), NULL, 0u);
         } else {
             (void)mglRendererBackendGetPassthroughFunction(
                 areas.backend, MGL_RENDERER_BACKEND_PASSTHROUGH_TESS_EVALUATION,
@@ -224,37 +223,54 @@ int mglRenderPassGeneratePipelineDescriptorState(
         : tessCompute
         ? tessPassthroughFunction
         : cullDistanceCapture
-        ? mglProgramModuleView(vertexProgram, _VERTEX_SHADER)->mtl_cull_capture_function
+        ? mglRenderEnsureStageVariantFunction(
+              vertexProgram, _VERTEX_SHADER,
+              mglShaderVariantKeyMake(MGL_VARIANT_CULL_CAPTURE, 0u), NULL, 0u)
         : tessVertexCapture
-        ? mglProgramModuleView(vertexProgram, _VERTEX_SHADER)->mtl_tess_capture_function
-        : mglProgramModuleView(vertexProgram, vertexStage)->mtl_function;
+        ? mglRenderEnsureStageVariantFunction(
+              vertexProgram, _VERTEX_SHADER,
+              mglShaderVariantKeyMake(MGL_VARIANT_TESS_CAPTURE, 0u), NULL, 0u)
+        : mglRenderEnsureStageVariantFunction(
+              vertexProgram, vertexStage,
+              mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u), NULL, 0u);
     void *vertexFunction = vertexFunctionPtr;
     if (vertexProgram && vertexProgram->active_sampler_reduction) {
-        const struct MGLShaderModuleBackend *vmod =
-            mglProgramModuleView(vertexProgram, vertexStage);
-        if (vmod->mtl_function_sampler_reduction)
-            vertexFunction = vmod->mtl_function_sampler_reduction;
+        void *vred = mglRenderEnsureStageVariantFunction(
+            vertexProgram, vertexStage,
+            mglShaderVariantKeyMake(MGL_VARIANT_SAMPLER_REDUCTION, 0u),
+            NULL, 0u);
+        if (vred)
+            vertexFunction = vred;
     }
 
     const struct MGLShaderModuleBackend *fragmentModule = fragmentProgram
         ? mglProgramModuleView(fragmentProgram, _FRAGMENT_SHADER) : NULL;
-    void *fragmentFunction = fragmentModule ? fragmentModule->mtl_function : NULL;
-    const int fragmentCarrierAbi =
-        fragmentModule &&
-        (geometryExpansion || tessCompute || tessVertexRender) &&
-        fragmentModule->mtl_tess_capture_function;
+    void *fragmentFunction = fragmentProgram
+        ? mglRenderEnsureStageVariantFunction(
+              fragmentProgram, _FRAGMENT_SHADER,
+              mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u), NULL, 0u)
+        : NULL;
+    void *fragmentCarrierFn =
+        (fragmentProgram && (geometryExpansion || tessCompute || tessVertexRender))
+            ? mglRenderEnsureStageVariantFunction(
+                  fragmentProgram, _FRAGMENT_SHADER,
+                  mglShaderVariantKeyMake(MGL_VARIANT_PRIMITIVE_ID_CARRIER, 0u),
+                  NULL, 0u)
+            : NULL;
+    const int fragmentCarrierAbi = fragmentCarrierFn != NULL;
     if (fragmentCarrierAbi) {
-        /* FS stores its GS/TES primitive-id carrier in the per-stage
-         * alternate-function slot; direct VS/native-TES keeps mtl_function. */
-        fragmentFunction = fragmentModule->mtl_tess_capture_function;
+        /* FS stores its GS/TES primitive-id carrier under MGL_VARIANT_PRIMITIVE_ID_CARRIER;
+         * direct VS/native-TES keeps MGL_VARIANT_MAIN. */
+        fragmentFunction = fragmentCarrierFn;
     } else if (fragmentProgram && fragmentProgram->active_advanced_blend >= 0) {
         /* The blend variant composites color 0 in the shader; it is compiled
          * without the MIN/MAX sampler-reduction footprint. */
-        void *blendFunction =
-            fragmentModule
-                ? fragmentModule->mtl_function_advanced_blend
-                      [fragmentProgram->active_advanced_blend]
-                : NULL;
+        void *blendFunction = mglRenderEnsureStageVariantFunction(
+            fragmentProgram, _FRAGMENT_SHADER,
+            mglShaderVariantKeyMake(
+                MGL_VARIANT_ADVANCED_BLEND,
+                (uint64_t)fragmentProgram->active_advanced_blend),
+            NULL, 0u);
         if (blendFunction) {
             fragmentFunction = blendFunction;
         } else {
@@ -265,19 +281,22 @@ int mglRenderPassGeneratePipelineDescriptorState(
                     (unsigned)fragmentProgram->name);
         }
     } else if (fragmentProgram && fragmentProgram->active_sampler_reduction) {
-        if (fragmentModule &&
-            fragmentModule->mtl_function_sampler_reduction) {
-            fragmentFunction = fragmentModule->mtl_function_sampler_reduction;
+        const MGLShaderVariantKey redKey =
+            mglShaderVariantKeyMake(MGL_VARIANT_SAMPLER_REDUCTION, 0u);
+        void *redFn = mglRenderEnsureStageVariantFunction(
+            fragmentProgram, _FRAGMENT_SHADER, redKey, NULL, 0u);
+        if (redFn) {
+            fragmentFunction = redFn;
         } else {
             fprintf(stderr,
                     "MGL WARN: sampler reduction needed but FS reduction "
                     "function missing program=%u lib=%p bytes=%zu\n",
                     (unsigned)(fragmentProgram ? fragmentProgram->name : 0u),
                     fragmentModule
-                        ? fragmentModule->mtl_library_sampler_reduction
+                        ? mglShaderModuleVariantLibrary(fragmentModule, redKey)
                         : NULL,
                     fragmentModule
-                        ? fragmentModule->metallib_size_sampler_reduction
+                        ? mglShaderModuleVariantSize(fragmentModule, redKey)
                         : 0u);
         }
     }
@@ -715,8 +734,12 @@ int mglRenderPassGeneratePipelineDescriptorState(
             affected |= variant.target_class[i] != MGL_LOGIC_OP_RT_PASSTHROUGH;
         }
         if (affected) {
-            void *logicFunction =
-                mglProgramLogicOpFragmentFunction(fragmentProgram, &variant);
+            uint64_t packed = mglShaderVariantKeyPackLogicOp(
+                variant.op, variant.target_class, MGL_LOGIC_OP_MAX_TARGETS);
+            void *logicFunction = mglRenderEnsureStageVariantFunction(
+                fragmentProgram, _FRAGMENT_SHADER,
+                mglShaderVariantKeyMake(MGL_VARIANT_LOGIC_OP, packed),
+                NULL, 0u);
             if (logicFunction) {
                 fragmentFunction = logicFunction;
             }

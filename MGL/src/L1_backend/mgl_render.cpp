@@ -1222,16 +1222,16 @@ GLuint sizeForInternalFormat(GLenum internalformat, GLenum format,
 
 extern "C"
 int mglRenderNativeTESInterfaceSupported(
-    void* tes_function, uint64_t tes_metallib_bytes,
+    void* tes_function, int has_tes_variant,
     uint32_t tes_gen_point_mode, uint32_t tes_xfb_varying_count,
     uint32_t tes_gen_mode,
-    void* tcs_function, uint64_t tcs_metallib_bytes,
+    void* tcs_function, int has_tcs_variant,
     uint32_t tcs_output_vertices) {
-    if (!tes_function || tes_metallib_bytes == 0u ||
+    if (!tes_function || !has_tes_variant ||
         tes_gen_point_mode != 0u || tes_xfb_varying_count > 0u) {
         return 0;
     }
-    if (tcs_function && (tcs_metallib_bytes == 0u ||
+    if (tcs_function && (!has_tcs_variant ||
                          tcs_output_vertices == 0u ||
                          tcs_output_vertices > 32u)) {
         return 0;

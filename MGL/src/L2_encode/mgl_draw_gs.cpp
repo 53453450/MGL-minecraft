@@ -1029,19 +1029,6 @@ extern "C" uint32_t mglDrawGsPassthroughDeclType(uint32_t output_type,
     return output_type;
 }
 
-extern "C" int mglDrawGsStageShouldBlockDraw(int stage, uint32_t gs_route,
-                                             const void *metallib_bytes,
-                                             uint32_t metallib_size)
-{
-    if (stage != (int)_GEOMETRY_SHADER) {
-        return 0;
-    }
-    return gs_route == (uint32_t)MGL_GS_ROUTE_COMPUTE && metallib_bytes &&
-                   metallib_size > 0u
-               ? 0
-               : 1;
-}
-
 #include "error.h"
 #include "mgl_index_buffer.h"
 
@@ -1103,7 +1090,9 @@ extern "C" int mglDrawGsRunDraw(GLMContext ctx, GLenum mode, GLint first,
     }
 
     if (!ops->bind_mtl_program(ops->renderer, program) ||
-        !mglProgramModuleView(program, _GEOMETRY_SHADER)->mtl_function) {
+        !mglRenderEnsureStageVariantFunction(
+            program, _GEOMETRY_SHADER,
+            mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u), NULL, 0u)) {
         std::fprintf(stderr,
                      "MGL GS ERROR: failed to load AIR kernel program=%u\n",
                      (unsigned)program->name);

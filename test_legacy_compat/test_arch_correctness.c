@@ -223,11 +223,21 @@ static void test_a16_failed_relink_keeps_modules(void)
     glGetProgramiv(prog, GL_LINK_STATUS, &linked);
     expect(linked == GL_TRUE, "A16 initial link succeeds");
 
+    const MGLShaderVariantKey main_key =
+        mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u);
     Program *pptr = (Program *)searchHashTable(&ctx->state.program_table, prog);
-    expect(pptr != NULL && mglProgramModuleView(pptr, _VERTEX_SHADER)->metallib_bytes != NULL,
+    expect(pptr != NULL &&
+               mglShaderModuleVariantBytes(
+                   mglProgramModuleView(pptr, _VERTEX_SHADER), main_key) != NULL,
            "A16 initial VS metallib present");
-    size_t vs_size = pptr ? mglProgramModuleView(pptr, _VERTEX_SHADER)->metallib_size : 0;
-    unsigned char *vs_bytes = pptr ? mglProgramModuleView(pptr, _VERTEX_SHADER)->metallib_bytes : NULL;
+    size_t vs_size = pptr
+        ? mglShaderModuleVariantSize(
+              mglProgramModuleView(pptr, _VERTEX_SHADER), main_key)
+        : 0;
+    const unsigned char *vs_bytes = pptr
+        ? mglShaderModuleVariantBytes(
+              mglProgramModuleView(pptr, _VERTEX_SHADER), main_key)
+        : NULL;
 
     glUseProgram(prog);
     glShaderSource(fs, 1, &kBadFS, NULL);
@@ -236,8 +246,13 @@ static void test_a16_failed_relink_keeps_modules(void)
     GLint relinked = 1;
     glGetProgramiv(prog, GL_LINK_STATUS, &relinked);
     expect(relinked == GL_FALSE, "A16 failed relink reports LINK_STATUS false");
-    expect(pptr && mglProgramModuleView(pptr, _VERTEX_SHADER)->metallib_bytes == vs_bytes &&
-               mglProgramModuleView(pptr, _VERTEX_SHADER)->metallib_size == vs_size &&
+    expect(pptr &&
+               mglShaderModuleVariantBytes(
+                   mglProgramModuleView(pptr, _VERTEX_SHADER), main_key) ==
+                   vs_bytes &&
+               mglShaderModuleVariantSize(
+                   mglProgramModuleView(pptr, _VERTEX_SHADER), main_key) ==
+                   vs_size &&
                vs_size > 0,
            "A16 failed relink keeps prior VS metallib bytes");
 

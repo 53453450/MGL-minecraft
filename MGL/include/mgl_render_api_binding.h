@@ -8,6 +8,7 @@
 
 #include <GL/glcorearb.h>
 #include "mgl_render_fwd.h"
+#include "mgl_shader_variant_key.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -363,6 +364,26 @@ int mglRenderBindAIRProgram(Program *program,
                                int *failed_stage_out,
                                char *err,
                                size_t errcap);
+
+/* Ensure a specific stage variant's MTLFunction is loaded (dropping its
+ * metallib bytes immediately upon load). Returns a borrowed MTLFunction* or
+ * NULL if the variant is absent or failed to load. */
+void *mglRenderEnsureStageVariantFunction(Program *program,
+                                          int stage,
+                                          MGLShaderVariantKey key,
+                                          char *err,
+                                          size_t errcap);
+
+struct MGLStageCompileRecipe;
+typedef int (*MGLStageVariantCompileFn)(Program *program,
+                                        int stage,
+                                        MGLShaderVariantKey key,
+                                        const struct MGLStageCompileRecipe *recipe,
+                                        unsigned char **bytes_out,
+                                        size_t *size_out,
+                                        char *err,
+                                        size_t errcap);
+void mglRenderSetStageVariantCompiler(MGLStageVariantCompileFn fn);
 
 /* Materialize shared, copy-backed, client-storage, and persistent no-copy
  * Buffer storage in Metal-cpp. No-copy buffers transfer VM-range cleanup to
