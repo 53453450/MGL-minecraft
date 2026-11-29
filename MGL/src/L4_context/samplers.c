@@ -22,8 +22,8 @@
 #include <string.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "glm_context.h"
-#include "mgl_metal_ref.h"
 
 #include "mgl_trace_log.h"
 #include "mgl_texture_binding_resolve.h" /* mglSamplerBackend* */

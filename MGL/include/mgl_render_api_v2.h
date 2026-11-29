@@ -74,6 +74,12 @@ void mglRenderV2UnregisterProgramFunctions(uint64_t program_key);
 /* Hand a Metal drawable to be presented by the next MGL_OP_PRESENT on v2Queue. */
 void mglRenderV2SetPendingPresentDrawable(void *drawable);
 
+/* Provide the live default framebuffer Metal textures (color/depth/stencil)
+ * so v2BeginRenderPassFB can encode passes targeting fb->is_default_fbo. */
+void mglRenderV2SetDefaultFramebufferTextures(void *color_tex,
+                                              void *depth_tex,
+                                              void *stencil_tex);
+
 /* Allocate a slice from the v2 UMA Shared upload ring for MGL_BLK_UNIFORMS.
  * Returns true on success with the registered MGLResourceId, byte offset,
  * and CPU-writable pointer. */

@@ -44,6 +44,7 @@ MGLPassKind passKindForOp(MGLLoweredOpKind kind) {
     switch (kind) {
     case MGL_OP_RENDER_DRAW:
     case MGL_OP_RENDER_DRAW_INDEXED:
+    case MGL_OP_RENDER_MULTI_DRAW:
     case MGL_OP_RENDER_MULTI_DRAW_INDEXED:
     case MGL_OP_RENDER_MESH_GS:
     case MGL_OP_RENDER_CLEAR:
@@ -51,6 +52,8 @@ MGLPassKind passKindForOp(MGLLoweredOpKind kind) {
     case MGL_OP_COMPUTE_DISPATCH:
         return MGL_PASS_COMPUTE;
     case MGL_OP_BLIT_COPY_BUFFER:
+    case MGL_OP_BLIT_UPDATE_TEXTURE:
+    case MGL_OP_BLIT_GENERATE_MIPMAPS:
         return MGL_PASS_BLIT;
     default:
         return MGL_PASS_NONE;
@@ -94,6 +97,18 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
                                           const MGLLoweredOp* op) {
     MGLHazardAction action = {};
     if (!ht || !op) return action;
+
+    if (op->kind == MGL_OP_MEMORY_BARRIER) {
+        action.target_pass_kind = ht->current_pass_kind;
+        action.new_pass_id = ht->current_pass_id;
+        if (ht->current_pass_kind == MGL_PASS_RENDER ||
+            ht->current_pass_kind == MGL_PASS_COMPUTE) {
+            const uint32_t bits = op->arg0 ? op->arg0 : 3u;
+            action.need_memory_barrier_buffers = (bits & 1u) != 0u;
+            action.need_memory_barrier_textures = (bits & 2u) != 0u;
+        }
+        return action;
+    }
 
     const MGLPassKind target = passKindForOp(op->kind);
     action.target_pass_kind = target;

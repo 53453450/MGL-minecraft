@@ -53,6 +53,15 @@ typedef struct MGLExecutorHooks {
                              const void *src_mtl, uint64_t src_off,
                              const void *dst_mtl, uint64_t dst_off,
                              uint64_t size);
+    void (*blit_update_texture)(void *user, void *mtl_blit_encoder,
+                                const void *src_buf_mtl, uint64_t src_off,
+                                uint32_t bytes_per_row, uint32_t bytes_per_image,
+                                const void *dst_tex_mtl,
+                                uint32_t level, uint32_t slice,
+                                uint32_t x, uint32_t y, uint32_t z,
+                                uint32_t w, uint32_t h, uint32_t d);
+    void (*blit_generate_mipmaps)(void *user, void *mtl_blit_encoder,
+                                  const void *tex_mtl);
     void (*present_drawable)(void *user, void *mtl_cb);
 } MGLExecutorHooks;
 

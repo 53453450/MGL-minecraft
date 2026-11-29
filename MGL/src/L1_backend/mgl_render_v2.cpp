@@ -125,6 +125,45 @@ V2PresentState& v2PresentState() {
     return *instance;
 }
 
+struct V2DefaultFBState {
+    std::mutex mutex;
+    MTL::Texture* color = nullptr;
+    MTL::Texture* depth = nullptr;
+    MTL::Texture* stencil = nullptr;
+
+    void set(MTL::Texture* c, MTL::Texture* d, MTL::Texture* s) {
+        if (c) c->retain();
+        if (d) d->retain();
+        if (s) s->retain();
+        MTL::Texture* old_c = nullptr;
+        MTL::Texture* old_d = nullptr;
+        MTL::Texture* old_s = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            old_c = color; color = c;
+            old_d = depth; depth = d;
+            old_s = stencil; stencil = s;
+        }
+        if (old_c) old_c->release();
+        if (old_d) old_d->release();
+        if (old_s) old_s->release();
+    }
+
+    void snapshot(MTL::Texture*& c, MTL::Texture*& d, MTL::Texture*& s) {
+        std::lock_guard<std::mutex> lock(mutex);
+        c = color; if (c) c->retain();
+        d = depth; if (d) d->retain();
+        s = stencil; if (s) s->retain();
+    }
+
+    void clear() { set(nullptr, nullptr, nullptr); }
+};
+
+V2DefaultFBState& v2DefaultFBState() {
+    static V2DefaultFBState* instance = new V2DefaultFBState();
+    return *instance;
+}
+
 struct V2UploadRingRegistry {
     std::mutex mutex;
     std::unordered_map<void*, uint32_t> buf_to_id;
@@ -367,6 +406,58 @@ void* v2BeginRenderPassFB(void* user,
     bool has_any_attachment = false;
     const uint32_t clr_mask = (has_clear && clear_data) ? clear_data->clear_mask : 0u;
 
+    if (fb->is_default_fbo) {
+        MTL::Texture* def_c = nullptr;
+        MTL::Texture* def_d = nullptr;
+        MTL::Texture* def_s = nullptr;
+        v2DefaultFBState().snapshot(def_c, def_d, def_s);
+        if (def_c) {
+            auto* att = rp->colorAttachments()->object(0);
+            att->setTexture(def_c);
+            if ((clr_mask & 0x4000u /* GL_COLOR_BUFFER_BIT */) &&
+                (clear_data->color_buf_mask & 1u)) {
+                att->setLoadAction(MTL::LoadActionClear);
+                att->setClearColor(MTL::ClearColor::Make(
+                    clear_data->color[0][0], clear_data->color[0][1],
+                    clear_data->color[0][2], clear_data->color[0][3]));
+            } else {
+                att->setLoadAction(MTL::LoadActionLoad);
+            }
+            att->setStoreAction(MTL::StoreActionStore);
+            has_any_attachment = true;
+        }
+        if (def_d) {
+            auto* datt = rp->depthAttachment();
+            datt->setTexture(def_d);
+            if (clr_mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) {
+                datt->setLoadAction(MTL::LoadActionClear);
+                datt->setClearDepth(clear_data->depth);
+            } else {
+                datt->setLoadAction(MTL::LoadActionLoad);
+            }
+            datt->setStoreAction(MTL::StoreActionStore);
+            has_any_attachment = true;
+        }
+        if (def_s) {
+            auto* satt = rp->stencilAttachment();
+            satt->setTexture(def_s);
+            if (clr_mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) {
+                satt->setLoadAction(MTL::LoadActionClear);
+                satt->setClearStencil(clear_data->stencil);
+            } else {
+                satt->setLoadAction(MTL::LoadActionLoad);
+            }
+            satt->setStoreAction(MTL::StoreActionStore);
+            has_any_attachment = true;
+        }
+        MTL::RenderCommandEncoder* enc = has_any_attachment ? cb->renderCommandEncoder(rp) : nullptr;
+        rp->release();
+        if (def_c) def_c->release();
+        if (def_d) def_d->release();
+        if (def_s) def_s->release();
+        return enc;
+    }
+
     for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
         if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
         MGLResourceId tex_id = fb->color[i].texture_id;
@@ -495,6 +586,42 @@ void v2BlitCopyBuffer(void* /*user*/,
                         const_cast<MTL::Buffer*>(static_cast<const MTL::Buffer*>(dst_mtl)),
                         static_cast<NS::UInteger>(dst_off),
                         static_cast<NS::UInteger>(size));
+}
+
+void v2BlitUpdateTexture(void* /*user*/,
+                         void* mtl_blit_encoder,
+                         const void* src_buf_mtl,
+                         uint64_t src_off,
+                         uint32_t bytes_per_row,
+                         uint32_t bytes_per_image,
+                         const void* dst_tex_mtl,
+                         uint32_t level,
+                         uint32_t slice,
+                         uint32_t x,
+                         uint32_t y,
+                         uint32_t z,
+                         uint32_t w,
+                         uint32_t h,
+                         uint32_t d) {
+    if (!mtl_blit_encoder || !src_buf_mtl || !dst_tex_mtl || w == 0u || h == 0u || d == 0u) return;
+    auto* enc = static_cast<MTL::BlitCommandEncoder*>(mtl_blit_encoder);
+    enc->copyFromBuffer(static_cast<const MTL::Buffer*>(src_buf_mtl),
+                        static_cast<NS::UInteger>(src_off),
+                        static_cast<NS::UInteger>(bytes_per_row),
+                        static_cast<NS::UInteger>(bytes_per_image),
+                        MTL::Size::Make(w, h, d),
+                        const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(dst_tex_mtl)),
+                        static_cast<NS::UInteger>(slice),
+                        static_cast<NS::UInteger>(level),
+                        MTL::Origin::Make(x, y, z));
+}
+
+void v2BlitGenerateMipmaps(void* /*user*/,
+                           void* mtl_blit_encoder,
+                           const void* tex_mtl) {
+    if (!mtl_blit_encoder || !tex_mtl) return;
+    auto* enc = static_cast<MTL::BlitCommandEncoder*>(mtl_blit_encoder);
+    enc->generateMipmaps(const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(tex_mtl)));
 }
 
 void applyBlendAttachment(MTL::RenderPipelineColorAttachmentDescriptor* ca,
@@ -763,6 +890,8 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     cfg.executor_hooks.emit_barrier = &v2EmitBarrier;
     cfg.executor_hooks.dispatch_compute_blocks = &v2DispatchComputeBlocks;
     cfg.executor_hooks.blit_copy_buffer = &v2BlitCopyBuffer;
+    cfg.executor_hooks.blit_update_texture = &v2BlitUpdateTexture;
+    cfg.executor_hooks.blit_generate_mipmaps = &v2BlitGenerateMipmaps;
     cfg.executor_hooks.present_drawable = &v2PresentDrawable;
     renderer.v2Runtime = mglV2RuntimeCreate(&cfg);
 #else
@@ -777,6 +906,7 @@ void mglRenderV2ShutdownLocked(mgl::Renderer& renderer) {
         renderer.v2Runtime = nullptr;
     }
     v2UploadRingRegistry().clear();
+    v2DefaultFBState().clear();
     v2PresentState().clear();
     v2PipelineCache().clear();
     v2ProgramRegistry().clear();
@@ -1029,6 +1159,20 @@ void mglRenderV2SetPendingPresentDrawable(void* drawable) {
     v2PresentState().set(static_cast<MTL::Drawable*>(drawable));
 #else
     (void)drawable;
+#endif
+}
+
+void mglRenderV2SetDefaultFramebufferTextures(void* color_tex,
+                                              void* depth_tex,
+                                              void* stencil_tex) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    v2DefaultFBState().set(static_cast<MTL::Texture*>(color_tex),
+                           static_cast<MTL::Texture*>(depth_tex),
+                           static_cast<MTL::Texture*>(stencil_tex));
+#else
+    (void)color_tex;
+    (void)depth_tex;
+    (void)stencil_tex;
 #endif
 }
 

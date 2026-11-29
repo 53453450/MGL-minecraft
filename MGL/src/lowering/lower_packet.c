@@ -134,10 +134,12 @@ int mglLowerPacket(const MGLPacket *pkt,
     switch (pkt->kind) {
     case MGL_PKT_DRAW:
     case MGL_PKT_DRAW_INDEXED:
+    case MGL_PKT_MULTI_DRAW:
     case MGL_PKT_MULTI_DRAW_INDEXED: {
         mglLowerComputePsoKey(prog, vtx, fb, blend, raster, &op->pso_key);
         mglLowerComputeDepthStencilKey(ds, &op->ds_key);
-        int indexed = (pkt->kind != MGL_PKT_DRAW);
+        int indexed = (pkt->kind == MGL_PKT_DRAW_INDEXED ||
+                       pkt->kind == MGL_PKT_MULTI_DRAW_INDEXED);
         mglLowerCollectDrawUsages(op, vtx, res, uni, fb, indexed);
         if (op->pso_key.is_mesh_gs) {
             op->kind = MGL_OP_RENDER_MESH_GS;
@@ -153,6 +155,11 @@ int mglLowerPacket(const MGLPacket *pkt,
             op->arg1 = pkt->u.indexed.instances;
             op->arg2 = pkt->u.indexed.base_vertex;
             op->arg3 = pkt->u.indexed.index_offset;
+        } else if (pkt->kind == MGL_PKT_MULTI_DRAW) {
+            op->kind = MGL_OP_RENDER_MULTI_DRAW;
+            op->arg0 = pkt->u.multi.draw_count;
+            op->arg1 = pkt->u.multi.base_instance;
+            op->arg3 = pkt->u.multi.stride;
         } else {
             op->kind = MGL_OP_RENDER_MULTI_DRAW_INDEXED;
             op->arg0 = pkt->u.multi.draw_count;
@@ -176,6 +183,7 @@ int mglLowerPacket(const MGLPacket *pkt,
         out_ops->count = 1u;
         return 0;
     case MGL_PKT_COPY_BUFFER:
+    case MGL_PKT_UPDATE_BUFFER:
         op->kind = MGL_OP_BLIT_COPY_BUFFER;
         if (payload_base &&
             pkt->payload_offset + sizeof(MGLPayloadCopyBuf64) <= payload_size) {
@@ -187,6 +195,32 @@ int mglLowerPacket(const MGLPacket *pkt,
             mglLowerPushUsage(op, pkt->u.copy_buf.src, 0u, 0u, MGL_ACCESS_BLIT_READ);
             mglLowerPushUsage(op, pkt->u.copy_buf.dst, 0u, 0u, MGL_ACCESS_BLIT_WRITE);
         }
+        out_ops->count = 1u;
+        return 0;
+    case MGL_PKT_UPDATE_TEXTURE:
+        op->kind = MGL_OP_BLIT_UPDATE_TEXTURE;
+        if (payload_base &&
+            pkt->payload_offset + sizeof(MGLPayloadUpdateTex) <= payload_size) {
+            MGLPayloadUpdateTex ut;
+            memcpy(&ut, payload_base + pkt->payload_offset, sizeof(ut));
+            mglLowerPushUsage(op, ut.src_ring_buf, 0u, 0u, MGL_ACCESS_BLIT_READ);
+            mglLowerPushUsage(op, ut.dst_tex, ut.level, ut.slice, MGL_ACCESS_BLIT_WRITE);
+        }
+        out_ops->count = 1u;
+        return 0;
+    case MGL_PKT_GENERATE_MIPMAP:
+        op->kind = MGL_OP_BLIT_GENERATE_MIPMAPS;
+        op->arg0 = pkt->u.resource.res_id;
+        mglLowerPushUsage(op, pkt->u.resource.res_id, 0u, 0u,
+                          MGL_ACCESS_BLIT_READ | MGL_ACCESS_BLIT_WRITE);
+        out_ops->count = 1u;
+        return 0;
+    case MGL_PKT_MEMORY_BARRIER:
+    case MGL_PKT_TEXTURE_BARRIER:
+        op->kind = MGL_OP_MEMORY_BARRIER;
+        op->arg0 = (pkt->kind == MGL_PKT_TEXTURE_BARRIER)
+            ? 2u /* textures */
+            : (pkt->u.resource.arg0 ? pkt->u.resource.arg0 : 3u /* buffers + textures */);
         out_ops->count = 1u;
         return 0;
     case MGL_PKT_SIGNAL:

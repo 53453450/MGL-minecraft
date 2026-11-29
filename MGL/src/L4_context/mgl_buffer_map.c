@@ -41,6 +41,7 @@
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_pixel.h"
 #include "mgl_render_api_draw.h"
+#include "mgl_render_api_lifecycle.h"
 #include "mgl_render_api_query.h"
 #include "mgl_renderer_backend.h"      /* mglRendererGetProgramBindingCount */
 #include "mgl_vertex_attrib_plan.h"    /* mglRenderPlanVertexAttribBuffers */
@@ -55,7 +56,6 @@
 #include "hash_table.h"                /* searchHashTable */
 #include "mgl_trace_log.h"             /* mglTraceLog / kMGLDiagnosticStateLogs */
 #include "mgl_buffer_backend.h"
-#include "mgl_metal_ref.h"
 
 /* === C prototypes for functions defined in Objective-C translation units ===
  * Their declarations live in MGLRenderer+Draw_Private.h, which a .c file
@@ -1085,7 +1085,7 @@ static void mglIsolateRingInstall(void *buffer, uint64_t capacity)
         if (completed < slot->last_use_generation) {
             return;
         }
-        mglReleaseMetalObjNoNull(slot->buffer);
+        mglRenderReleaseMetalObject(slot->buffer);
         slot->buffer = NULL;
         slot->capacity = 0u;
         slot->last_use_generation = 0u;

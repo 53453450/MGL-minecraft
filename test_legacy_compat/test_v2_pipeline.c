@@ -258,10 +258,114 @@ static void test_end_to_end_pipeline(void) {
            (unsigned long long)sh_stats.pso_skipped);
 }
 
+static uint32_t g_tex_updates = 0;
+static uint32_t g_mipmaps = 0;
+static uint32_t g_barriers = 0;
+
+static void test_blit_update_tex_cb(void *user, void *mtl_blit_encoder,
+                                    const void *src_buf_mtl, uint64_t src_off,
+                                    uint32_t bytes_per_row, uint32_t bytes_per_image,
+                                    const void *dst_tex_mtl,
+                                    uint32_t level, uint32_t slice,
+                                    uint32_t x, uint32_t y, uint32_t z,
+                                    uint32_t w, uint32_t h, uint32_t d) {
+    (void)user; (void)mtl_blit_encoder; (void)src_buf_mtl; (void)src_off;
+    (void)bytes_per_row; (void)bytes_per_image; (void)dst_tex_mtl;
+    (void)level; (void)slice; (void)x; (void)y; (void)z; (void)w; (void)h; (void)d;
+    g_tex_updates++;
+}
+
+static void test_blit_mipmaps_cb(void *user, void *mtl_blit_encoder, const void *tex_mtl) {
+    (void)user; (void)mtl_blit_encoder; (void)tex_mtl;
+    g_mipmaps++;
+}
+
+static void test_barrier_cb(void *user, MGLPassKind kind, void *mtl_encoder,
+                            bool buffers, bool textures) {
+    (void)user; (void)kind; (void)mtl_encoder; (void)buffers; (void)textures;
+    g_barriers++;
+}
+
+static int dummy_enc_tag = 42;
+static void *test_begin_render_cb(void *user, void *cb, MGLBlockId fb, bool clr, const MGLPayloadClear *c) {
+    (void)user; (void)cb; (void)fb; (void)clr; (void)c;
+    return &dummy_enc_tag;
+}
+static void *test_begin_blit_cb(void *user, void *cb) {
+    (void)user; (void)cb;
+    return &dummy_enc_tag;
+}
+
+static void test_extended_packets(void) {
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    int fake_ring = 1, fake_tex = 2;
+    MGLResourceId ring_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &fake_ring, 4096, true);
+    MGLResourceId tex_id  = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &fake_tex, 65536, false);
+
+    MGLExecutorHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.begin_render_pass = test_begin_render_cb;
+    hooks.begin_blit_pass = test_begin_blit_cb;
+    hooks.blit_update_texture = test_blit_update_tex_cb;
+    hooks.blit_generate_mipmaps = test_blit_mipmaps_cb;
+    hooks.emit_barrier = test_barrier_cb;
+
+    MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+    assert(exec != NULL);
+
+    uint8_t payload[256];
+    memset(payload, 0, sizeof(payload));
+    MGLPayloadMultiDraw md[2] = {{0, 3}, {3, 6}};
+    memcpy(payload, md, sizeof(md));
+    MGLPayloadUpdateTex ut;
+    memset(&ut, 0, sizeof(ut));
+    ut.dst_tex = tex_id;
+    ut.src_ring_buf = ring_id;
+    ut.width = 16; ut.height = 16; ut.depth = 1;
+    ut.bytes_per_row = 64; ut.bytes_per_image = 1024;
+    uint32_t ut_off = 64;
+    memcpy(payload + ut_off, &ut, sizeof(ut));
+
+    MGLPacket pkts[4];
+    memset(pkts, 0, sizeof(pkts));
+    pkts[0].kind = MGL_PKT_MULTI_DRAW;
+    pkts[0].prim_mode = 0x0004;
+    pkts[0].payload_offset = 0;
+    pkts[0].u.multi.draw_count = 2;
+
+    pkts[1].kind = MGL_PKT_MEMORY_BARRIER;
+    pkts[1].u.resource.arg0 = 3u;
+
+    pkts[2].kind = MGL_PKT_UPDATE_TEXTURE;
+    pkts[2].payload_offset = ut_off;
+
+    pkts[3].kind = MGL_PKT_GENERATE_MIPMAP;
+    pkts[3].u.resource.res_id = tex_id;
+
+    g_tex_updates = 0; g_mipmaps = 0; g_barriers = 0;
+    mglExecutorBeginCommandBuffer(exec, NULL);
+    assert(mglExecutorExecutePackets(exec, pkts, 4, payload, sizeof(payload), NULL, NULL) == 0);
+    mglExecutorEndCommandBuffer(exec);
+
+    MGLExecutorStats st = mglExecutorGetStats(exec);
+    assert(st.multi_draw_batches == 1);
+    assert(st.draws_issued == 2);
+    assert(st.barriers_emitted == 1 && g_barriers == 1);
+    assert(st.blit_copies == 2 && g_tex_updates == 1 && g_mipmaps == 1);
+    assert(st.passes_opened == 2); /* Render -> Blit */
+
+    mglExecutorDestroy(exec);
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] v2_extended_packets (multi_draw + barrier + update_tex + mipmap)\n");
+}
+
 int main(void) {
     printf("=== test_v2_pipeline ===\n");
     test_memory_pool();
     test_end_to_end_pipeline();
+    test_extended_packets();
     printf("ALL V2 PIPELINE TESTS PASSED.\n");
     return 0;
 }

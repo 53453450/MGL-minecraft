@@ -541,6 +541,103 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     break;
                 }
 
+                case MGL_OP_RENDER_MULTI_DRAW: {
+                    const MGLBlockFramebuffer* fb_data =
+                        (lookup && op.sv.blk[MGL_BLK_FRAMEBUFFER] != MGL_BLOCK_ID_INVALID)
+                            ? static_cast<const MGLBlockFramebuffer*>(
+                                  lookup(block_store, MGL_BLK_FRAMEBUFFER,
+                                         op.sv.blk[MGL_BLK_FRAMEBUFFER]))
+                            : nullptr;
+                    MGLHazardAction act = exec->hazard
+                        ? mglHazardTrackerPrepareOp(exec->hazard, &op)
+                        : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
+                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data, false, nullptr);
+                    exec->bindRenderState(op, lookup, block_store, false);
+                    const uint32_t draw_count = op.arg0;
+                    const uint32_t base_instance = op.arg1;
+                    const uint32_t prim = glPrimToMtl(op.prim_mode);
+                    if (payload_base &&
+                        op.payload_offset + draw_count * sizeof(MGLPayloadMultiDraw) <= payload_size) {
+                        const auto* items = reinterpret_cast<const MGLPayloadMultiDraw*>(
+                            payload_base + op.payload_offset);
+                        for (uint32_t d = 0; d < draw_count; ++d) {
+                            if (items[d].count == 0) continue;
+                            mglEncoderShadowDrawPrimitives(&exec->shadow,
+                                                           prim,
+                                                           items[d].first,
+                                                           items[d].count,
+                                                           1u,
+                                                           base_instance);
+                            exec->stats.draws_issued++;
+                        }
+                    }
+                    exec->stats.multi_draw_batches++;
+                    break;
+                }
+
+                case MGL_OP_BLIT_UPDATE_TEXTURE: {
+                    MGLHazardAction act = exec->hazard
+                        ? mglHazardTrackerPrepareOp(exec->hazard, &op)
+                        : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1};
+                    exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
+                    if (exec->hooks.blit_update_texture && exec->active_encoder &&
+                        exec->resources && payload_base &&
+                        op.payload_offset + sizeof(MGLPayloadUpdateTex) <= payload_size) {
+                        const auto* ut = reinterpret_cast<const MGLPayloadUpdateTex*>(
+                            payload_base + op.payload_offset);
+                        const MGLBackendResource* src_r =
+                            mglResourceTableGetConst(exec->resources, ut->src_ring_buf);
+                        const MGLBackendResource* dst_r =
+                            mglResourceTableGetConst(exec->resources, ut->dst_tex);
+                        if (src_r && dst_r && src_r->mtl_object && dst_r->mtl_object &&
+                            ut->width > 0u && ut->height > 0u && ut->depth > 0u) {
+                            exec->hooks.blit_update_texture(
+                                exec->hooks.user, exec->active_encoder,
+                                src_r->mtl_object, ut->src_offset,
+                                ut->bytes_per_row, ut->bytes_per_image,
+                                dst_r->mtl_object, ut->level, ut->slice,
+                                ut->x, ut->y, ut->z,
+                                ut->width, ut->height, ut->depth);
+                        }
+                    }
+                    exec->stats.blit_copies++;
+                    break;
+                }
+
+                case MGL_OP_BLIT_GENERATE_MIPMAPS: {
+                    MGLHazardAction act = exec->hazard
+                        ? mglHazardTrackerPrepareOp(exec->hazard, &op)
+                        : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1};
+                    exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
+                    if (exec->hooks.blit_generate_mipmaps && exec->active_encoder &&
+                        exec->resources && op.arg0 != MGL_RESOURCE_ID_INVALID) {
+                        const MGLBackendResource* tr =
+                            mglResourceTableGetConst(exec->resources, op.arg0);
+                        if (tr && tr->mtl_object) {
+                            exec->hooks.blit_generate_mipmaps(
+                                exec->hooks.user, exec->active_encoder, tr->mtl_object);
+                        }
+                    }
+                    exec->stats.blit_copies++;
+                    break;
+                }
+
+                case MGL_OP_MEMORY_BARRIER: {
+                    MGLHazardAction act = exec->hazard
+                        ? mglHazardTrackerPrepareOp(exec->hazard, &op)
+                        : MGLHazardAction{false, true, true, exec->active_pass_kind, 0};
+                    if (act.need_memory_barrier_buffers || act.need_memory_barrier_textures) {
+                        exec->stats.barriers_emitted++;
+                        if (exec->hooks.emit_barrier && exec->active_encoder) {
+                            exec->hooks.emit_barrier(exec->hooks.user, exec->active_pass_kind,
+                                                     exec->active_encoder,
+                                                     act.need_memory_barrier_buffers,
+                                                     act.need_memory_barrier_textures);
+                        }
+                    }
+                    break;
+                }
+
                 case MGL_OP_SIGNAL_TIMELINE: {
                     exec->closeActivePass();
                     if (exec->timeline && exec->current_cb) {
