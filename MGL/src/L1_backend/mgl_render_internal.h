@@ -10,6 +10,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <objc/runtime.h>
@@ -183,6 +184,28 @@ struct DepthStencilCacheKey {
     }
 };
 
+struct PipelineCacheKeyHash {
+    size_t operator()(const PipelineCacheKey& key) const noexcept {
+        uint64_t h = 14695981039346656037ull;
+        for (uint64_t w : key.words) {
+            h ^= w;
+            h *= 1099511628211ull;
+        }
+        return static_cast<size_t>(h ^ (h >> 33));
+    }
+};
+
+struct DepthStencilCacheKeyHash {
+    size_t operator()(const DepthStencilCacheKey& key) const noexcept {
+        uint64_t h = 14695981039346656037ull;
+        for (uint32_t w : key.words) {
+            h ^= w;
+            h *= 1099511628211ull;
+        }
+        return static_cast<size_t>(h ^ (h >> 33));
+    }
+};
+
 struct PipelineCacheEntry {
     ~PipelineCacheEntry() {
         if (pipeline) pipeline->release();
@@ -193,10 +216,12 @@ struct PipelineCacheEntry {
     MTL::RenderPipelineState* pipeline = nullptr;
     MTL::Function* vertexFunction = nullptr;
     MTL::Function* fragmentFunction = nullptr;
+    std::list<PipelineCacheKey>::iterator lruIt;
 };
 
 struct PipelineCacheDescriptorEntry {
     MGLRenderPipelineDescriptorState state{};
+    std::list<PipelineCacheKey>::iterator lruIt;
 };
 
 struct PipelineCacheDepthStencilEntry {
@@ -205,6 +230,7 @@ struct PipelineCacheDepthStencilEntry {
     }
 
     MTL::DepthStencilState* state = nullptr;
+    std::list<DepthStencilCacheKey>::iterator lruIt;
 };
 
 struct PipelineCacheOwner {
@@ -280,16 +306,10 @@ struct PipelineCacheOwner {
         return key;
     }
 
-    static void touch(std::list<PipelineCacheKey>& lru,
-                      const PipelineCacheKey& key) {
-        lru.remove(key);
-        lru.push_back(key);
-    }
-
-    static void touch(std::list<DepthStencilCacheKey>& lru,
-                      const DepthStencilCacheKey& key) {
-        lru.remove(key);
-        lru.push_back(key);
+    template <typename KeyT>
+    static void touchIt(std::list<KeyT>& lru,
+                        typename std::list<KeyT>::iterator it) {
+        lru.splice(lru.end(), lru, it);
     }
 
     std::mutex mutex;
@@ -305,14 +325,19 @@ struct PipelineCacheOwner {
         static_cast<uint32_t>(MTL::PixelFormatInvalid), 0};
     std::array<MGLRenderPipelineBlendState,
                MGL_RENDER_PIPELINE_COLOR_ATTACHMENTS> blend{};
-    std::map<PipelineCacheKey, std::unique_ptr<PipelineCacheEntry>>
+    std::unordered_map<PipelineCacheKey, std::unique_ptr<PipelineCacheEntry>,
+                       PipelineCacheKeyHash>
         pipelineCache;
     std::list<PipelineCacheKey> pipelineCacheLRU;
-    std::map<PipelineCacheKey,
-             std::unique_ptr<PipelineCacheDescriptorEntry>> descriptorCache;
+    std::unordered_map<PipelineCacheKey,
+                       std::unique_ptr<PipelineCacheDescriptorEntry>,
+                       PipelineCacheKeyHash>
+        descriptorCache;
     std::list<PipelineCacheKey> descriptorCacheLRU;
-    std::map<DepthStencilCacheKey,
-             std::unique_ptr<PipelineCacheDepthStencilEntry>> depthStencilCache;
+    std::unordered_map<DepthStencilCacheKey,
+                       std::unique_ptr<PipelineCacheDepthStencilEntry>,
+                       DepthStencilCacheKeyHash>
+        depthStencilCache;
     std::list<DepthStencilCacheKey> depthStencilCacheLRU;
 };
 
@@ -849,6 +874,7 @@ struct CommandBufferOwner {
      * bit beside `current` avoids an ObjC lifecycle mirror while allowing the
      * caller to consume the already-created buffer exactly once. */
     bool transaction_created_current = false;
+    bool has_encoded_work = false;
 };
 
 inline void setLastSubmitted(CommandBufferOwner* owner,

@@ -108,6 +108,10 @@ typedef struct MGLStageBufferPlan {
     GLboolean valid;                 /* GL_FALSE until built; checked at draw */
     uint32_t  entry_count;           /* number of entries across all 4 mapped types */
     MGLBufferPlanEntry *entries;     /* allocated array, entry_count entries */
+    /* Direct O(1) lookup from GL plain uniform location [0..MAX_PLAIN_UNIFORM_LOCATIONS)
+     * to Metal buffer slot (-1 if unused or struct-packed). NULL when stage has no
+     * non-struct plain uniform entries. */
+    int16_t  *plain_loc_metal_slot;
 } MGLStageBufferPlan;
 
 /* ------------------------------------------------------------------ */

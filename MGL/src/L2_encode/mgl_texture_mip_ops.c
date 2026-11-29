@@ -234,7 +234,33 @@ void mglTextureGenerateMipmaps(void *renderer, GLMContext glm_ctx,
         return;
     }
 
-    RETURN_ON_FAILURE(mglRenderPassProcessGLState(renderer, 0));
+    /* Flush any deferred FBO clear targeting this texture before generating
+     * mipmaps; otherwise skip processGLState to avoid opening and immediately
+     * tearing down a dummy render pass. */
+    Framebuffer *fbo = glm_ctx->state.framebuffer;
+    if (fbo) {
+        int has_pending_clear = 0;
+        for (int i = 0; i < MAX_COLOR_ATTACHMENTS; i++) {
+            if (fbo->color_attachments[i].clear_bitmask != 0u &&
+                fbo->color_attachments[i].textarget != GL_RENDERBUFFER &&
+                fbo->color_attachments[i].buf.tex == tex) {
+                has_pending_clear = 1;
+                break;
+            }
+        }
+        if (!has_pending_clear &&
+            ((fbo->depth.clear_bitmask != 0u &&
+              fbo->depth.textarget != GL_RENDERBUFFER &&
+              fbo->depth.buf.tex == tex) ||
+             (fbo->stencil.clear_bitmask != 0u &&
+              fbo->stencil.textarget != GL_RENDERBUFFER &&
+              fbo->stencil.buf.tex == tex))) {
+            has_pending_clear = 1;
+        }
+        if (has_pending_clear) {
+            RETURN_ON_FAILURE(mglRenderPassProcessGLState(renderer, 0));
+        }
+    }
 
     // end encoding on current render encoder
     mglRendererEndRenderEncodingLocked(renderer);
@@ -296,6 +322,8 @@ void mglTextureGenerateMipmaps(void *renderer, GLMContext glm_ctx,
         }
         mglDispatchError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorInvalidOperation());
+    } else {
+        mglRendererSetCommandBufferHasWork(renderer, 1);
     }
 }
 

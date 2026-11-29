@@ -1119,7 +1119,7 @@ int mglRenderLookupPipeline(MGLPipelineCacheOwner * owner_handle, const uint64_t
     state_out->pipeline_state = found->second->pipeline;
     state_out->vertex_function = found->second->vertexFunction;
     state_out->fragment_function = found->second->fragmentFunction;
-    mgl::PipelineCacheOwner::touch(owner->pipelineCacheLRU, key);
+    mgl::PipelineCacheOwner::touchIt(owner->pipelineCacheLRU, found->second->lruIt);
     return 1;
 }
 
@@ -1142,8 +1142,8 @@ int mglRenderStorePipeline(MGLPipelineCacheOwner * owner_handle, const uint64_t 
         if (entry->vertexFunction) entry->vertexFunction->retain();
         if (entry->fragmentFunction) entry->fragmentFunction->retain();
 
-        const bool replacing = owner->pipelineCache.find(key) !=
-                               owner->pipelineCache.end();
+        auto existing = owner->pipelineCache.find(key);
+        const bool replacing = (existing != owner->pipelineCache.end());
         uint32_t removed = 0;
         /* PERF-030: match mgl_air_loader kPSOCacheLimit (1024). */
         if (!replacing && owner->pipelineCache.size() >= 1024u) {
@@ -1156,8 +1156,16 @@ int mglRenderStorePipeline(MGLPipelineCacheOwner * owner_handle, const uint64_t 
                 removed += owner->pipelineCache.erase(oldest) ? 1u : 0u;
             }
         }
-        owner->pipelineCache[key] = std::move(entry);
-        mgl::PipelineCacheOwner::touch(owner->pipelineCacheLRU, key);
+        if (replacing) {
+            entry->lruIt = existing->second->lruIt;
+            existing->second = std::move(entry);
+            mgl::PipelineCacheOwner::touchIt(owner->pipelineCacheLRU,
+                                             existing->second->lruIt);
+        } else {
+            owner->pipelineCacheLRU.push_back(key);
+            entry->lruIt = std::prev(owner->pipelineCacheLRU.end());
+            owner->pipelineCache.emplace(key, std::move(entry));
+        }
         if (evicted_out) *evicted_out = removed;
         return 0;
     } catch (...) {
@@ -1175,7 +1183,8 @@ int mglRenderLookupPipelineDescriptorState(MGLPipelineCacheOwner * owner_handle,
     auto found = owner->descriptorCache.find(key);
     if (found == owner->descriptorCache.end()) return 0;
     *state_out = found->second->state;
-    mgl::PipelineCacheOwner::touch(owner->descriptorCacheLRU, key);
+    mgl::PipelineCacheOwner::touchIt(owner->descriptorCacheLRU,
+                                     found->second->lruIt);
     return 1;
 }
 
@@ -1190,8 +1199,17 @@ int mglRenderStorePipelineDescriptorState(MGLPipelineCacheOwner * owner_handle, 
     const mgl::PipelineCacheKey key =
         mgl::PipelineCacheOwner::makeKey(key_words);
     try {
-        owner->descriptorCache[key] = std::move(entry);
-        mgl::PipelineCacheOwner::touch(owner->descriptorCacheLRU, key);
+        auto existing = owner->descriptorCache.find(key);
+        if (existing != owner->descriptorCache.end()) {
+            entry->lruIt = existing->second->lruIt;
+            existing->second = std::move(entry);
+            mgl::PipelineCacheOwner::touchIt(owner->descriptorCacheLRU,
+                                             existing->second->lruIt);
+        } else {
+            owner->descriptorCacheLRU.push_back(key);
+            entry->lruIt = std::prev(owner->descriptorCacheLRU.end());
+            owner->descriptorCache.emplace(key, std::move(entry));
+        }
         while (owner->descriptorCache.size() > 128u &&
                !owner->descriptorCacheLRU.empty()) {
             const mgl::PipelineCacheKey oldest =

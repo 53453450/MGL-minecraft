@@ -154,11 +154,15 @@ typedef enum MGLBatchRasterState {
  *  - PLAIN_UNIFORM: default-block (plain) uniform buffer from the program's
  *    per-location table rather than a GL UBO binding point.
  *  - STRUCT_PACKED: packed default-block uniform struct entry (slot = index
- *    in stage's MGLStageBufferPlan, object = Program*, offset = element index).
- *  - STAGE_FRAGMENT: stage selector for STRUCT_PACKED (0 = VS, 1 = FS). */
-#define MGL_BATCH_OP_BIND_PLAIN_UNIFORM  0x1u
-#define MGL_BATCH_OP_BIND_STRUCT_PACKED  0x2u
-#define MGL_BATCH_OP_BIND_STAGE_FRAGMENT 0x4u
+ *    in stage's MGLStageBufferPlan when non-inline, or Metal slot when
+ *    INLINE_SNAPSHOT is also set).
+ *  - STAGE_FRAGMENT: stage selector for STRUCT_PACKED (0 = VS, 1 = FS).
+ *  - INLINE_SNAPSHOT: uniform bytes were snapshotted into ctx->batch_arena at
+ *    draw-record time (object = byte ptr, offset = padded length). */
+#define MGL_BATCH_OP_BIND_PLAIN_UNIFORM   0x1u
+#define MGL_BATCH_OP_BIND_STRUCT_PACKED   0x2u
+#define MGL_BATCH_OP_BIND_STAGE_FRAGMENT  0x4u
+#define MGL_BATCH_OP_BIND_INLINE_SNAPSHOT 0x8u
 
 /* The stream is a flat array of fixed-size records; a size change is an ABI
  * change and must bump MGL_BATCH_OP_ABI_VERSION. */

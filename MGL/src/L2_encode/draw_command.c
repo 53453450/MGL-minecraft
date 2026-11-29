@@ -340,7 +340,8 @@ static void mglReleaseBatchBufferReferences(GLMContext ctx, MGLDrawBatch *batch)
                 break;
             }
             if (op->kind == MGL_BATCH_OP_SET_UNIFORM_BUFFER &&
-                (op->flags & MGL_BATCH_OP_BIND_STRUCT_PACKED) == 0u &&
+                (op->flags & (MGL_BATCH_OP_BIND_STRUCT_PACKED |
+                              MGL_BATCH_OP_BIND_INLINE_SNAPSHOT)) == 0u &&
                 op->u.bind.object) {
                 mglReleaseBufferReference(ctx, (Buffer *)op->u.bind.object);
             }
@@ -988,6 +989,119 @@ static int mglBatchOpsDisqualified(GLMContext ctx, const MGLDrawBatch *batch)
     return !mglBatchOpsRecordEligible(&in);
 }
 
+static void mglPackStructUniformElement(const MGLBufferPlanEntry *entry,
+                                        const BufferBaseTarget *buffers,
+                                        uint32_t element,
+                                        uint8_t *packed,
+                                        uint32_t padded_size)
+{
+    memset(packed, 0, padded_size);
+    const uint32_t struct_size = entry->struct_size;
+    const GLuint loc_step = entry->loc_step;
+    const GLuint elem_loc_start = element * loc_step;
+    const GLuint elem_loc_end = (element + 1u) * loc_step;
+    const GLuint elem_byte_start = element * struct_size;
+
+    for (GLuint m = 0; m < entry->struct_member_count; m++) {
+        const MGLBufferPlanStructMember *sm = &entry->struct_members[m];
+        if (!mglRenderStructMemberInElementRange(
+                sm->member_loc_off, elem_loc_start, elem_loc_end)) {
+            continue;
+        }
+        const GLuint member_offset = mglRenderMemberOffsetInElement(
+            sm->member_offset_in_elem, elem_byte_start);
+        if (!mglRenderMemberOffsetInStruct(member_offset, struct_size)) {
+            continue;
+        }
+        const GLint member_loc = sm->member_loc;
+        if (!mglRenderBindableLocValid(member_loc,
+                                       MAX_PLAIN_UNIFORM_LOCATIONS)) {
+            continue;
+        }
+        if (sm->is_array_member) {
+            const GLuint elem_stride = sm->member_array_stride;
+            const GLuint src_stride = mglRenderStructPackSrcStride(
+                sm->member_src_stride, elem_stride);
+            for (GLint ai = 0; ai < (GLint)sm->member_size; ai++) {
+                const GLint elem_loc = member_loc + ai;
+                if (!mglRenderBindableLocValid(elem_loc,
+                                               MAX_PLAIN_UNIFORM_LOCATIONS)) {
+                    continue;
+                }
+                Buffer *mbuf = buffers[elem_loc].buf;
+                if (!mbuf ||
+                    !mglRenderCPUShadowReadable(
+                        (const void *)(uintptr_t)mbuf->data.buffer_data,
+                        mbuf->size)) {
+                    continue;
+                }
+                if (mglRenderStructPackUseBulk(
+                        ai, mbuf->size, sm->member_size, src_stride)) {
+                    if (elem_stride == src_stride) {
+                        const size_t copy_size =
+                            (size_t)mglRenderClampCopyToStruct(
+                                (uint64_t)member_offset, (uint64_t)mbuf->size,
+                                (uint64_t)struct_size);
+                        if (copy_size > 0) {
+                            memcpy(packed + member_offset,
+                                   (const void *)(uintptr_t)mbuf->data.buffer_data,
+                                   copy_size);
+                        }
+                    } else {
+                        const uint8_t *src =
+                            (const uint8_t *)(uintptr_t)mbuf->data.buffer_data;
+                        for (GLint sj = 0; sj < (GLint)sm->member_size; sj++) {
+                            const size_t dest_off =
+                                (size_t)member_offset +
+                                (size_t)sj * (size_t)elem_stride;
+                            const size_t copy_size =
+                                (size_t)mglRenderClampCopyToStruct(
+                                    (uint64_t)dest_off, (uint64_t)src_stride,
+                                    (uint64_t)struct_size);
+                            if (copy_size == 0) {
+                                break;
+                            }
+                            memcpy(packed + dest_off,
+                                   src + (size_t)sj * src_stride, copy_size);
+                        }
+                    }
+                    break;
+                }
+                const size_t dest_off =
+                    (size_t)member_offset + (size_t)ai * (size_t)elem_stride;
+                size_t copy_size = (size_t)mbuf->size;
+                if (copy_size > (size_t)src_stride) {
+                    copy_size = (size_t)src_stride;
+                }
+                copy_size = (size_t)mglRenderClampCopyToStruct(
+                    (uint64_t)dest_off, (uint64_t)copy_size,
+                    (uint64_t)struct_size);
+                if (copy_size > 0) {
+                    memcpy(packed + dest_off,
+                           (const void *)(uintptr_t)mbuf->data.buffer_data,
+                           copy_size);
+                }
+            }
+        } else {
+            Buffer *mbuf = buffers[member_loc].buf;
+            if (!mbuf ||
+                !mglRenderCPUShadowReadable(
+                    (const void *)(uintptr_t)mbuf->data.buffer_data,
+                    mbuf->size)) {
+                continue;
+            }
+            const size_t copy_size = (size_t)mglRenderClampCopyToStruct(
+                (uint64_t)member_offset, (uint64_t)mbuf->size,
+                (uint64_t)struct_size);
+            if (copy_size > 0) {
+                memcpy(packed + member_offset,
+                       (const void *)(uintptr_t)mbuf->data.buffer_data,
+                       copy_size);
+            }
+        }
+    }
+}
+
 static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch,
                                          GLenum first_mode)
 {
@@ -1196,31 +1310,14 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch,
         Program *progs[2] = {NULL, NULL};
         uint32_t nprogs = 0;
         const int stages[2] = {_VERTEX_SHADER, _FRAGMENT_SHADER};
+        Program *stage_progs[2] = {NULL, NULL};
+        uint32_t plain_epoch = 0u;
         for (uint32_t s = 0; s < 2u; s++) {
             Program *prog =
                 mglResolveProgramForStageFromState(ctx, stages[s]);
+            stage_progs[s] = prog;
             if (!prog) {
                 continue;
-            }
-            /* Struct-packed default-block uniforms: emit one op per stage
-             * plan entry/element (even when no glUniform* was called yet,
-             * so zero-initialized members are bound identically to host). */
-            const MGLBufferBindingPlan *bplan =
-                mglBufferBindingPlanEnsureBuilt(prog);
-            const MGLStageBufferPlan *splan =
-                bplan ? mglStageBufferPlan(bplan, stages[s]) : NULL;
-            if (splan) {
-                const int is_frag = (stages[s] == _FRAGMENT_SHADER) ? 1 : 0;
-                for (uint32_t e = 0; e < splan->entry_count; e++) {
-                    const MGLBufferPlanEntry *entry = &splan->entries[e];
-                    if (entry->resource_type == _UNIFORM_CONSTANT_RES &&
-                        mglRenderBufferPlanIsStructPacked(entry->flags)) {
-                        for (uint32_t el = 0; el < entry->element_count; el++) {
-                            (void)mglBatchOpRecordStructPackedUniform(
-                                &batch->ops, (uint16_t)e, is_frag, el);
-                        }
-                    }
-                }
             }
             uint32_t dup = 0;
             for (uint32_t p = 0; p < nprogs; p++) {
@@ -1229,10 +1326,112 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch,
                     break;
                 }
             }
-            if (dup) {
+            if (!dup) {
+                progs[nprogs++] = prog;
+                plain_epoch += prog->plain_uniform_mutation_epoch;
+            }
+        }
+        bool can_inline_snap =
+            (nprogs == 1u && ctx->batch_arena && ctx->batch_arena->enabled);
+        if (can_inline_snap) {
+            Program *p0 = progs[0];
+            if (p0->shader_slots[_GEOMETRY_SHADER] ||
+                p0->shader_slots[_TESS_CONTROL_SHADER] ||
+                p0->shader_slots[_TESS_EVALUATION_SHADER]) {
+                can_inline_snap = false;
+            }
+        }
+
+        uint64_t struct_member_mask[MGL_PLAIN_UNIFORM_ACTIVE_WORDS];
+        uint64_t inline_mask_local[MGL_PLAIN_UNIFORM_ACTIVE_WORDS];
+        uint64_t failed_plain_mask[MGL_PLAIN_UNIFORM_ACTIVE_WORDS];
+        memset(struct_member_mask, 0, sizeof(struct_member_mask));
+        memset(inline_mask_local, 0, sizeof(inline_mask_local));
+        memset(failed_plain_mask, 0, sizeof(failed_plain_mask));
+
+        for (uint32_t s = 0; s < 2u; s++) {
+            Program *prog = stage_progs[s];
+            if (!prog) {
                 continue;
             }
-            progs[nprogs++] = prog;
+            /* Struct-packed default-block uniforms (including AIR's
+             * air_uniforms_s0/s4 aggregate): pack into ctx->batch_arena at
+             * draw-record time so subsequent glUniform* mutations (such as
+             * iris_ChunkOffset) split batches cleanly without flushing the
+             * command buffer. */
+            const MGLBufferBindingPlan *bplan =
+                mglBufferBindingPlanEnsureBuilt(prog);
+            const MGLStageBufferPlan *splan =
+                bplan ? mglStageBufferPlan(bplan, stages[s]) : NULL;
+            if (!splan) {
+                continue;
+            }
+            const int is_frag = (stages[s] == _FRAGMENT_SHADER) ? 1 : 0;
+            for (uint32_t e = 0; e < splan->entry_count; e++) {
+                const MGLBufferPlanEntry *entry = &splan->entries[e];
+                if (entry->resource_type != _UNIFORM_CONSTANT_RES ||
+                    !mglRenderBufferPlanIsStructPacked(entry->flags)) {
+                    continue;
+                }
+                const uint32_t struct_size = entry->struct_size;
+                const uint32_t padded_size =
+                    (struct_size < 16u) ? 16u : struct_size;
+                const bool can_pack_inline =
+                    can_inline_snap && struct_size > 0u &&
+                    struct_size <= 4096u;
+                bool entry_all_inlined = can_pack_inline;
+                for (uint32_t el = 0; el < entry->element_count; el++) {
+                    bool el_inlined = false;
+                    if (can_pack_inline) {
+                        void *packed = arenaAlloc(ctx->batch_arena, padded_size);
+                        if (packed) {
+                            mglPackStructUniformElement(
+                                entry, prog->plain_uniform_buffers, el,
+                                (uint8_t *)packed, padded_size);
+                            const uint32_t metal_slot =
+                                mglBufferPlanMetalBindingForElement(entry, el);
+                            if (metal_slot <= 65535u &&
+                                mglBatchOpRecordStructPackedUniformInline(
+                                    &batch->ops, (uint16_t)metal_slot, is_frag,
+                                    packed, padded_size)) {
+                                el_inlined = true;
+                            }
+                        }
+                    }
+                    if (!el_inlined) {
+                        entry_all_inlined = false;
+                        (void)mglBatchOpRecordStructPackedUniform(
+                            &batch->ops, (uint16_t)e, is_frag, el);
+                    }
+                }
+                for (GLuint m = 0; m < entry->struct_member_count; m++) {
+                    const MGLBufferPlanStructMember *sm =
+                        &entry->struct_members[m];
+                    const GLint base_mloc = sm->member_loc;
+                    const GLuint mcount =
+                        (sm->is_array_member && sm->member_size > 1u)
+                            ? sm->member_size
+                            : 1u;
+                    for (GLuint ai = 0; ai < mcount; ai++) {
+                        const GLint loc = base_mloc + (GLint)ai;
+                        if (loc >= 0 &&
+                            loc < (GLint)MAX_PLAIN_UNIFORM_LOCATIONS) {
+                            const uint32_t wi = (uint32_t)loc >> 6;
+                            const uint64_t bm = 1ull << ((uint32_t)loc & 63u);
+                            struct_member_mask[wi] |= bm;
+                            if (entry_all_inlined) {
+                                inline_mask_local[wi] |= bm;
+                            } else {
+                                failed_plain_mask[wi] |= bm;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (uint32_t p = 0; p < nprogs; p++) {
+            Program *prog = progs[p];
             for (uint32_t w = 0; w < MGL_PLAIN_UNIFORM_ACTIVE_WORDS; w++) {
                 uint64_t mask = prog->plain_uniform_active_mask[w];
                 while (mask) {
@@ -1242,9 +1441,38 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch,
                     if (i >= MAX_PLAIN_UNIFORM_LOCATIONS) {
                         continue;
                     }
+                    /* Already covered by a STRUCT_PACKED op above. */
+                    if ((struct_member_mask[w] & (1ull << bit)) != 0ull) {
+                        continue;
+                    }
                     const BufferBaseTarget *t =
                         &prog->plain_uniform_buffers[i];
                     if (t->buf) {
+                        if (can_inline_snap && t->buf->plain_uniform_slot &&
+                            t->buf->data.buffer_data &&
+                            t->buf->size > 0 && t->buf->size <= 256) {
+                            const uint32_t sz = (uint32_t)t->buf->size;
+                            const uint32_t pad = (sz < 16u) ? 16u : sz;
+                            void *snap_bytes =
+                                arenaAlloc(ctx->batch_arena, pad);
+                            if (snap_bytes) {
+                                memcpy(snap_bytes,
+                                       (const void *)(uintptr_t)
+                                           t->buf->data.buffer_data,
+                                       sz);
+                                if (pad > sz) {
+                                    memset((uint8_t *)snap_bytes + sz, 0,
+                                           pad - sz);
+                                }
+                                if (mglBatchOpRecordPlainUniformInline(
+                                        &batch->ops, (uint16_t)i, snap_bytes,
+                                        pad)) {
+                                    inline_mask_local[w] |= (1ull << bit);
+                                    continue;
+                                }
+                            }
+                        }
+                        failed_plain_mask[w] |= (1ull << bit);
                         if (mglBatchOpRecordPlainUniform(
                                 &batch->ops, (uint16_t)i, t->buf,
                                 (uint64_t)t->offset) &&
@@ -1255,6 +1483,24 @@ static void mglBatchOpsRecordStatePrefix(GLMContext ctx, MGLDrawBatch *batch,
                 }
             }
         }
+
+        bool any_inlined = false;
+        for (uint32_t w = 0; w < MGL_PLAIN_UNIFORM_ACTIVE_WORDS; w++) {
+            inline_mask_local[w] &= ~failed_plain_mask[w];
+            if (inline_mask_local[w] != 0ull) {
+                any_inlined = true;
+            }
+        }
+        batch->inline_plain_mask = NULL;
+        if (any_inlined) {
+            uint64_t *arena_mask = (uint64_t *)arenaAlloc(
+                ctx->batch_arena, sizeof(inline_mask_local));
+            if (arena_mask) {
+                memcpy(arena_mask, inline_mask_local, sizeof(inline_mask_local));
+                batch->inline_plain_mask = arena_mask;
+            }
+        }
+        batch->recorded_plain_uniform_epoch = plain_epoch;
     }
 
     /* Encoder raster state that is not baked into the PSO, resolved with
@@ -1337,6 +1583,7 @@ static void mglBatchOpsRecordCommand(GLMContext ctx, MGLDrawBatch *batch,
         if (batch->ops_eligible || batch->ops.ops) {
             mglBatchOpStreamDestroy(&batch->ops);
             batch->ops_eligible = false;
+            batch->inline_plain_mask = NULL;
         }
         return;
     }
@@ -1584,6 +1831,13 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
     mglComputeStateKey(ctx, cmd->mode, cmd_uses_elements, &key);
     const uint64_t cur_nodatamove_hash =
         ctx->active_state->cached_vertex_layout_nodatamove_hash;
+    uint32_t cur_plain_epoch = 0u;
+    {
+        Program *vp = mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
+        Program *fp = mglResolveProgramForStageFromState(ctx, _FRAGMENT_SHADER);
+        if (vp) cur_plain_epoch += vp->plain_uniform_mutation_epoch;
+        if (fp && fp != vp) cur_plain_epoch += fp->plain_uniform_mutation_epoch;
+    }
 
     MGLStreamMergeCandidate streamCandidate;
     bool can_stream_merge = false;
@@ -1678,7 +1932,11 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
     MGLDrawBatch *batch = NULL;
     if (can_reuse_batch && cb->batch_count > 0) {
         MGLDrawBatch *last = &cb->batches[cb->batch_count - 1];
-        bool keys_match = mglStateKeysEqual(&last->key, &key);
+        const bool plain_epoch_matches =
+            (!last->inline_plain_mask ||
+             last->recorded_plain_uniform_epoch == cur_plain_epoch);
+        bool keys_match = plain_epoch_matches &&
+                          mglStateKeysEqual(&last->key, &key);
         if (keys_match &&
             last->uses_elements == cmd_uses_elements &&
             last->stream_merged == can_stream_merge &&
@@ -1694,7 +1952,8 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
             (!last->has_dynamic_vertex_bindings ||
              mglCaptureDynamicVertexBindings(ctx, last, &stored_cmd))) {
             batch = last;
-        } else if (!keys_match && !can_stream_merge && !last->stream_merged &&
+        } else if (plain_epoch_matches && !keys_match && !can_stream_merge &&
+                   !last->stream_merged &&
                    last->uses_elements == cmd_uses_elements &&
                    last->command_count < maxDrawsPerBatch &&
                    mglStateKeysEqualIgnoringUniformRanges(&last->key, &key) &&
@@ -1708,7 +1967,8 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
             batch = last;
             batch->has_dynamic_uniform_bindings = true;
             batch->mdi_compatible = false;
-        } else if (!keys_match && mglBindNoFlushEnabled() &&
+        } else if (plain_epoch_matches && !keys_match &&
+                   mglBindNoFlushEnabled() &&
                    !can_stream_merge && !last->stream_merged &&
                    last->uses_elements == cmd_uses_elements &&
                    last->command_count < maxDrawsPerBatch &&
@@ -1935,10 +2195,13 @@ void mglRecordDrawCommand(GLMContext ctx, const MGLDrawCommand *cmd)
         cb->array_cmd_count++;
     }
 
+    const uint64_t *inline_plain_mask =
+        batch->ops_eligible ? batch->inline_plain_mask : NULL;
     if (can_stream_merge) {
-        mglTrackPendingBaseBufferReads(ctx);
+        mglTrackPendingBaseBufferReads(ctx, inline_plain_mask);
     } else {
-        mglTrackPendingDrawBufferReads(ctx, cmd, cmd_uses_elements);
+        mglTrackPendingDrawBufferReads(ctx, cmd, cmd_uses_elements,
+                                       inline_plain_mask);
     }
     mglTrackPendingSampledTextureReads(ctx);
     mglTrackPendingFramebufferTextureWrites(ctx);
@@ -1966,6 +2229,7 @@ void mglRecordMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode,
 
     MGLDrawBatch *fast_batch = NULL;
     uint16_t fast_sampler_id = MGL_INVALID_SAMPLER_SNAPSHOT_ID;
+    uint32_t fast_hazard_start = 0u;
 
     for (GLsizei i = 0; i < drawcount; i++) {
         if (count[i] == 0) {
@@ -2020,7 +2284,14 @@ void mglRecordMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode,
                                                          newBytes);
                 }
                 if (!new_cmds) {
+                    if (fast_batch->command_count > fast_hazard_start) {
+                        mglTrackPendingMultiDrawVertexIndexReads(
+                            ctx, type, element_buffer_name,
+                            fast_batch->commands, fast_hazard_start,
+                            fast_batch->command_count - fast_hazard_start);
+                    }
                     fast_batch = NULL;
+                    fast_hazard_start = 0u;
                     mglRecordDrawCommand(ctx, &cmd);
                     continue;
                 }
@@ -2035,12 +2306,18 @@ void mglRecordMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode,
             cb->total_commands++;
             cb->element_cmd_count++;
             mglBatchUpdateMDIOnAppend(fast_batch, &cmd);
-            mglTrackPendingDrawVertexIndexReads(ctx, &cmd, true);
             continue;
         }
 
+        if (fast_batch && fast_batch->command_count > fast_hazard_start) {
+            mglTrackPendingMultiDrawVertexIndexReads(
+                ctx, type, element_buffer_name, fast_batch->commands,
+                fast_hazard_start,
+                fast_batch->command_count - fast_hazard_start);
+        }
         mglRecordDrawCommand(ctx, &cmd);
         fast_batch = NULL;
+        fast_hazard_start = 0u;
         if (cb->batch_count > 0) {
             MGLDrawBatch *cur = &cb->batches[cb->batch_count - 1];
             if (cur->uses_elements &&
@@ -2053,8 +2330,14 @@ void mglRecordMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode,
                 fast_batch = cur;
                 fast_sampler_id = cur->commands[cur->command_count - 1]
                                       .sampler_snapshot_id;
+                fast_hazard_start = cur->command_count;
             }
         }
+    }
+    if (fast_batch && fast_batch->command_count > fast_hazard_start) {
+        mglTrackPendingMultiDrawVertexIndexReads(
+            ctx, type, element_buffer_name, fast_batch->commands,
+            fast_hazard_start, fast_batch->command_count - fast_hazard_start);
     }
 }
 
@@ -2239,6 +2522,15 @@ static int mglBatchResolveStructPackedUniform(
     const int stage = (op->flags & MGL_BATCH_OP_BIND_STAGE_FRAGMENT)
                           ? _FRAGMENT_SHADER
                           : _VERTEX_SHADER;
+    if ((op->flags & MGL_BATCH_OP_BIND_INLINE_SNAPSHOT) != 0u &&
+        op->u.bind.object && op->u.bind.offset > 0u) {
+        memset(&out[0], 0, sizeof(out[0]));
+        out[0].inline_bytes = op->u.bind.object;
+        out[0].inline_length = (uint32_t)op->u.bind.offset;
+        out[0].metal_slot = (uint32_t)op->slot;
+        out[0].is_vertex_stage = (stage == _VERTEX_SHADER) ? 1u : 0u;
+        return 1;
+    }
     const uint16_t entry_idx = op->slot;
     const uint32_t element = (uint32_t)op->u.bind.offset;
 
@@ -2291,112 +2583,8 @@ static int mglBatchResolveStructPackedUniform(
     }
 
     uint8_t *packed = rc->inline_pack_buf + aligned_off;
-    memset(packed, 0, padded_size);
-
-    const GLuint loc_step = entry->loc_step;
-    const GLuint elem_loc_start = element * loc_step;
-    const GLuint elem_loc_end = (element + 1u) * loc_step;
-    const GLuint elem_byte_start = element * struct_size;
-    BufferBaseTarget *buffers = prog->plain_uniform_buffers;
-
-    for (GLuint m = 0; m < entry->struct_member_count; m++) {
-        const MGLBufferPlanStructMember *sm = &entry->struct_members[m];
-        if (!mglRenderStructMemberInElementRange(
-                sm->member_loc_off, elem_loc_start, elem_loc_end)) {
-            continue;
-        }
-        const GLuint member_offset = mglRenderMemberOffsetInElement(
-            sm->member_offset_in_elem, elem_byte_start);
-        if (!mglRenderMemberOffsetInStruct(member_offset, struct_size)) {
-            continue;
-        }
-        const GLint member_loc = sm->member_loc;
-        if (!mglRenderBindableLocValid(member_loc,
-                                       MAX_PLAIN_UNIFORM_LOCATIONS)) {
-            continue;
-        }
-        if (sm->is_array_member) {
-            const GLuint elem_stride = sm->member_array_stride;
-            const GLuint src_stride = mglRenderStructPackSrcStride(
-                sm->member_src_stride, elem_stride);
-            for (GLint ai = 0; ai < (GLint)sm->member_size; ai++) {
-                const GLint elem_loc = member_loc + ai;
-                if (!mglRenderBindableLocValid(elem_loc,
-                                               MAX_PLAIN_UNIFORM_LOCATIONS)) {
-                    continue;
-                }
-                Buffer *mbuf = buffers[elem_loc].buf;
-                if (!mbuf ||
-                    !mglRenderCPUShadowReadable(
-                        (const void *)(uintptr_t)mbuf->data.buffer_data,
-                        mbuf->size)) {
-                    continue;
-                }
-                if (mglRenderStructPackUseBulk(
-                        ai, mbuf->size, sm->member_size, src_stride)) {
-                    if (elem_stride == src_stride) {
-                        const size_t copy_size =
-                            (size_t)mglRenderClampCopyToStruct(
-                                (uint64_t)member_offset, (uint64_t)mbuf->size,
-                                (uint64_t)struct_size);
-                        if (copy_size > 0) {
-                            memcpy(packed + member_offset,
-                                   (const void *)(uintptr_t)mbuf->data.buffer_data,
-                                   copy_size);
-                        }
-                    } else {
-                        const uint8_t *src =
-                            (const uint8_t *)(uintptr_t)mbuf->data.buffer_data;
-                        for (GLint sj = 0; sj < (GLint)sm->member_size; sj++) {
-                            const size_t dest_off =
-                                (size_t)member_offset +
-                                (size_t)sj * (size_t)elem_stride;
-                            const size_t copy_size =
-                                (size_t)mglRenderClampCopyToStruct(
-                                    (uint64_t)dest_off, (uint64_t)src_stride,
-                                    (uint64_t)struct_size);
-                            if (copy_size == 0) {
-                                break;
-                            }
-                            memcpy(packed + dest_off,
-                                   src + (size_t)sj * src_stride, copy_size);
-                        }
-                    }
-                    break;
-                }
-                const size_t dest_off =
-                    (size_t)member_offset + (size_t)ai * (size_t)elem_stride;
-                size_t copy_size = (size_t)mbuf->size;
-                if (copy_size > (size_t)src_stride) {
-                    copy_size = (size_t)src_stride;
-                }
-                copy_size = (size_t)mglRenderClampCopyToStruct(
-                    (uint64_t)dest_off, (uint64_t)copy_size,
-                    (uint64_t)struct_size);
-                if (copy_size > 0) {
-                    memcpy(packed + dest_off,
-                           (const void *)(uintptr_t)mbuf->data.buffer_data,
-                           copy_size);
-                }
-            }
-        } else {
-            Buffer *mbuf = buffers[member_loc].buf;
-            if (!mbuf ||
-                !mglRenderCPUShadowReadable(
-                    (const void *)(uintptr_t)mbuf->data.buffer_data,
-                    mbuf->size)) {
-                continue;
-            }
-            const size_t copy_size = (size_t)mglRenderClampCopyToStruct(
-                (uint64_t)member_offset, (uint64_t)mbuf->size,
-                (uint64_t)struct_size);
-            if (copy_size > 0) {
-                memcpy(packed + member_offset,
-                       (const void *)(uintptr_t)mbuf->data.buffer_data,
-                       copy_size);
-            }
-        }
-    }
+    mglPackStructUniformElement(entry, prog->plain_uniform_buffers, element,
+                                packed, padded_size);
 
     const uint32_t metal_slot =
         mglBufferPlanMetalBindingForElement(entry, element);
@@ -2439,6 +2627,74 @@ static int mglBatchResolveStageBufferBinds(
         const MGLStageBufferPlan *splan =
             bplan ? mglStageBufferPlan(bplan, stage) : NULL;
         if (!splan) {
+            continue;
+        }
+        if (wantPlainUniform) {
+            if (!splan->plain_loc_metal_slot ||
+                op->slot >= MAX_PLAIN_UNIFORM_LOCATIONS) {
+                continue;
+            }
+            const int16_t metal_slot = splan->plain_loc_metal_slot[op->slot];
+            if (metal_slot < 0) {
+                continue;
+            }
+            if (n >= (int)max_out) {
+                return -1;
+            }
+            if ((op->flags & MGL_BATCH_OP_BIND_INLINE_SNAPSHOT) != 0u &&
+                op->u.bind.object && op->u.bind.offset > 0u) {
+                memset(&out[n], 0, sizeof(out[n]));
+                out[n].inline_bytes = op->u.bind.object;
+                out[n].inline_length = (uint32_t)op->u.bind.offset;
+                out[n].metal_slot = (uint32_t)metal_slot;
+                out[n].is_vertex_stage = (stage == _VERTEX_SHADER) ? 1u : 0u;
+                n++;
+                continue;
+            }
+            Buffer *glBuf = (Buffer *)op->u.bind.object;
+            if (glBuf && glBuf->plain_uniform_slot && !mglBufferMtl(glBuf) &&
+                glBuf->data.buffer_data && glBuf->size > 0 &&
+                glBuf->size <= 4096) {
+                const uint32_t sz = (uint32_t)glBuf->size;
+                const uint32_t pad = (sz < 16u) ? 16u : sz;
+                const void *src =
+                    (const void *)(uintptr_t)glBuf->data.buffer_data;
+                const void *bind_ptr = src;
+                if (pad > sz) {
+                    const uint32_t aoff = (rc->inline_pack_used + 15u) & ~15u;
+                    if (aoff + pad <= sizeof(rc->inline_pack_buf)) {
+                        uint8_t *dst = rc->inline_pack_buf + aoff;
+                        memset(dst, 0, pad);
+                        memcpy(dst, src, sz);
+                        rc->inline_pack_used = aoff + pad;
+                        bind_ptr = dst;
+                    } else {
+                        bind_ptr = NULL;
+                    }
+                }
+                if (bind_ptr) {
+                    memset(&out[n], 0, sizeof(out[n]));
+                    out[n].inline_bytes = bind_ptr;
+                    out[n].inline_length = pad;
+                    out[n].metal_slot = (uint32_t)metal_slot;
+                    out[n].is_vertex_stage =
+                        (stage == _VERTEX_SHADER) ? 1u : 0u;
+                    n++;
+                    continue;
+                }
+            }
+            void *mtl = mglBatchResolveBufferMtl(rc, glBuf);
+            if (!mtl) {
+                g_mglBatchOpsFailWhy =
+                    glBuf ? "binds:plain_nomtl" : "binds:plain_null";
+                return -1;
+            }
+            memset(&out[n], 0, sizeof(out[n]));
+            out[n].mtl_object = mtl;
+            out[n].offset = op->u.bind.offset;
+            out[n].metal_slot = (uint32_t)metal_slot;
+            out[n].is_vertex_stage = (stage == _VERTEX_SHADER) ? 1u : 0u;
+            n++;
             continue;
         }
         for (uint32_t e = 0; e < splan->entry_count; e++) {

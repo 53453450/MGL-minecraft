@@ -238,9 +238,11 @@ int mglRenderEncodeColorClearForCommandBufferOwner(MGLCommandBufferOwner * comma
     mgl::CommandBufferOwner* owner =
         reinterpret_cast<mgl::CommandBufferOwner*>(static_cast<void*>(command_buffer_owner));
     if (!owner || !owner->current) return -1;
-    return mglRenderEncodeColorClear(
+    int rc = mglRenderEncodeColorClear(
         owner->current, texture, level, slice, depth_plane,
         red, green, blue, alpha);
+    if (rc == 0) owner->has_encoded_work = true;
+    return rc;
 }
 
 int mglRenderEncodeDepthClear(void* command_buffer,
@@ -272,8 +274,10 @@ int mglRenderEncodeDepthClearForCommandBufferOwner(MGLCommandBufferOwner * comma
     mgl::CommandBufferOwner* owner =
         reinterpret_cast<mgl::CommandBufferOwner*>(static_cast<void*>(command_buffer_owner));
     if (!owner || !owner->current) return -1;
-    return mglRenderEncodeDepthClear(
+    int rc = mglRenderEncodeDepthClear(
         owner->current, texture, level, slice, depth_plane, clear_depth);
+    if (rc == 0) owner->has_encoded_work = true;
+    return rc;
 }
 
 int mglRenderEncodeDepthStencilClearForCommandBufferOwner(
@@ -311,6 +315,7 @@ int mglRenderEncodeDepthStencilClearForCommandBufferOwner(
         return -1;
     }
     static_cast<MTL::RenderCommandEncoder*>(encoder_handle)->endEncoding();
+    owner->has_encoded_work = true;
     return 0;
 }
 

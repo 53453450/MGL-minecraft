@@ -2285,12 +2285,16 @@ void mglBlitCopyImageSubData(void *renderer, GLMContext glm_ctx, Texture *src_te
 
     /* The blit is encoded and its encoder closed, so the destination write is
      * real: record it before anything can consult the freshness gate. */
+    mglRendererSetCommandBufferHasWork(renderer, 1);
     mglBdMarkTextureLevelCopied(dst_tex, (GLuint)dst_level);
 
-    /* Flush the command buffer to ensure the blit is executed before any
-     * subsequent readback (e.g. glGetTexImage).  Without this, the blit may
-     * still be pending in the command buffer when the readback occurs. */
-    mglRenderPassFlushCommandBuffer(renderer, 0);
+    /* Subsequent GPU encoders in the same Metal command buffer already observe
+     * this blit in order, and CPU readback paths (glGetTexImage / ReadPixels)
+     * flush & wait on demand. Only force an immediate CB split in sync_strict
+     * mode; avoids ~10+ mid-frame CB splits/frame in Iris shaderpacks. */
+    if (glm_ctx->sync_strict) {
+        mglRenderPassFlushCommandBuffer(renderer, 0);
+    }
 
     /* Readback only keeps a CPU level that something may still consult.  A
      * rendered destination is read back from Metal, and a copy that overwrites

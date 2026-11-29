@@ -1581,17 +1581,12 @@ void mglRenderPassFlushCommandBufferLocked(void *renderer, int finish)
 
     mglRendererEndRenderEncodingLocked(renderer);
 
-    /* Skip empty-CB commit when finish!=0: wait on the owner's last submit
-     * instead (Metal CBs execute serially on the same queue).  Any path that
-     * encodes work (draws/render/blit/compute) into the current CB MUST set
-     * currentCommandBufferHasWork before calling flushCommandBuffer:YES, else
-     * the skip drops uncommitted work. */
-    if (finish && !areas.batching->currentCommandBufferHasWork &&
-        mglPassManagerHasLastSubmittedCommandBuffer(manager)) {
-        return;
-    }
-    if (finish && !areas.batching->currentCommandBufferHasWork &&
-        !mglPassManagerHasLastSubmittedCommandBuffer(manager)) {
+    /* Never commit an empty (0-encoder) command buffer.  Check both the
+     * renderer work flag and the C++ CommandBufferOwner's exact encoder/event
+     * bit so no encoded render/blit/compute/present work can ever be skipped. */
+    if (!areas.batching->currentCommandBufferHasWork &&
+        mglRenderCommandBufferOwnerHasEncodedWork(
+            commandState->currentCommandBufferOwner) != 1) {
         return;
     }
 

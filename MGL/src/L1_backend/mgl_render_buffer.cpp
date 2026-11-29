@@ -1194,6 +1194,15 @@ int mglRenderSnapshotSharedDirtyBuffer(Buffer* buffer,
             memcpy(snapshotData + uploadOffset, cpuData + uploadOffset,
                    uploadLength);
         }
+    } else if (buffer->transient_batch_buffer && cpuData && buffer->size > 0) {
+        /* Transient stream-merge batch buffers live in pooled oversized Metal
+         * allocations (e.g. 64 KB for a 24-byte draw). Only [0, buffer->size)
+         * is read by the draw — skip copying current->contents() and skip
+         * zeroing the unused tail (eliminates ~1.2 GB/30s of CoW memcpy). */
+        const size_t liveLength =
+            std::min(static_cast<size_t>(buffer->size), snapshotLength);
+        memcpy(snapshotData, cpuData, liveLength);
+        cowBytes = liveLength;
     } else {
         size_t uploadOffset = 0;
         size_t uploadLength = 0;
@@ -2386,6 +2395,7 @@ int mglRenderEncodeBufferBlitSubDataForCommandBufferOwner(
                             static_cast<NS::UInteger>(dst_offset),
                             static_cast<NS::UInteger>(length));
     encoder->endEncoding();
+    owner->has_encoded_work = true;
 
     /* Generation-fenced pool keeps staging alive until the current CB finishes.
      * If unpooled (>256KB or pool full), hold staging via CB completion handler. */

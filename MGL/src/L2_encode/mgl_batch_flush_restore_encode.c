@@ -571,6 +571,13 @@ static void mglBatchFlushHostIssueBatch(void *renderer, GLMContext glm_ctx,
     mglBatchFlushSetIcbPipelineHint(renderer,
                                     pre_path == MGL_BATCH_PATH_ICB ? 1 : 0);
 
+    const MGLBatchOp *prev_inline_ops = glm_ctx->inline_uniform_override_ops;
+    const uint32_t prev_inline_count = glm_ctx->inline_uniform_override_count;
+    if (batch->inline_plain_mask && batch->ops.ops && batch->ops.count > 0u) {
+        glm_ctx->inline_uniform_override_ops = batch->ops.ops;
+        glm_ctx->inline_uniform_override_count = batch->ops.count;
+    }
+
     GLenum err = (GLenum)mglRenderErrorNone();
     const int ok = mglBatchCheckShouldExecute(renderer, batch, glm_ctx,
                                               pass->hit, batch_index,
@@ -619,6 +626,8 @@ static void mglBatchFlushHostIssueBatch(void *renderer, GLMContext glm_ctx,
         mglBatchRecordCommandStats(renderer, batch, glm_ctx);
     }
 
+    glm_ctx->inline_uniform_override_ops = prev_inline_ops;
+    glm_ctx->inline_uniform_override_count = prev_inline_count;
     mglBatchFlushSetIcbPipelineHint(renderer, 0);
     mglCoreSyncTempTablesAndRestoreLive(glm_ctx, tmp);
 }

@@ -291,6 +291,12 @@ typedef struct {
      * path); ops_eligible marks that the stream was built for this batch. */
     MGLBatchOpStream ops;
     bool            ops_eligible;
+    /* Arena-allocated bitmask (MGL_PLAIN_UNIFORM_ACTIVE_WORDS uint64_t words)
+     * of plain uniform locations whose bytes were snapshotted inline into
+     * batch->ops at record time (so subsequent glUniform* mutations do not
+     * require a bufR draw-batch flush). NULL when none were inlined. */
+    uint64_t       *inline_plain_mask;
+    uint32_t        recorded_plain_uniform_epoch;
     /* Per-batch path inputs captured at the first appended command, from the
      * same live state mglBatchScheduleDrawBatch reads at flush time.  The
      * planner consumes these instead of re-deriving them (cull distance is a

@@ -216,6 +216,26 @@ int mglBatchOpRecordPlainUniform(MGLBatchOpStream *stream, uint16_t location,
     return 1;
 }
 
+int mglBatchOpRecordPlainUniformInline(MGLBatchOpStream *stream,
+                                       uint16_t location,
+                                       const void *snapshot_bytes,
+                                       uint32_t padded_length)
+{
+    if (!snapshot_bytes || padded_length == 0u) {
+        return 0;
+    }
+    if (!mglBatchOpPushZeroed(stream, MGL_BATCH_OP_SET_UNIFORM_BUFFER,
+                              location)) {
+        return 0;
+    }
+    MGLBatchOp *dst = &stream->ops[stream->count - 1];
+    dst->flags = MGL_BATCH_OP_BIND_PLAIN_UNIFORM |
+                 MGL_BATCH_OP_BIND_INLINE_SNAPSHOT;
+    dst->u.bind.object = (void *)snapshot_bytes;
+    dst->u.bind.offset = (uint64_t)padded_length;
+    return 1;
+}
+
 int mglBatchOpRecordStructPackedUniform(MGLBatchOpStream *stream,
                                         uint16_t entry_index, int is_fragment,
                                         uint32_t element)
@@ -230,6 +250,29 @@ int mglBatchOpRecordStructPackedUniform(MGLBatchOpStream *stream,
                  (is_fragment ? MGL_BATCH_OP_BIND_STAGE_FRAGMENT : 0u);
     dst->u.bind.object = NULL;
     dst->u.bind.offset = (uint64_t)element;
+    return 1;
+}
+
+int mglBatchOpRecordStructPackedUniformInline(MGLBatchOpStream *stream,
+                                              uint16_t metal_slot,
+                                              int is_fragment,
+                                              const void *snapshot_bytes,
+                                              uint32_t padded_length)
+{
+    if (!snapshot_bytes || padded_length == 0u) {
+        return 0;
+    }
+    if (!mglBatchOpPushZeroed(stream, MGL_BATCH_OP_SET_UNIFORM_BUFFER,
+                              metal_slot)) {
+        return 0;
+    }
+    MGLBatchOp *dst = &stream->ops[stream->count - 1];
+    dst->flags = MGL_BATCH_OP_BIND_PLAIN_UNIFORM |
+                 MGL_BATCH_OP_BIND_STRUCT_PACKED |
+                 MGL_BATCH_OP_BIND_INLINE_SNAPSHOT |
+                 (is_fragment ? MGL_BATCH_OP_BIND_STAGE_FRAGMENT : 0u);
+    dst->u.bind.object = (void *)snapshot_bytes;
+    dst->u.bind.offset = (uint64_t)padded_length;
     return 1;
 }
 

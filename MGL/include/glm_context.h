@@ -278,6 +278,11 @@ typedef struct GLMContextRec_t {
     GLint shader_base_vertex;
     /* ARB_bindless_texture: handle → BindlessHeap slot table. */
     MGLBindlessState bindless;
+    /* Temporary inline uniform snapshot overrides active only during
+     * mglBatchFlushHostIssueBatch when a batch with record-time inline
+     * uniform snapshots falls back to host issue. */
+    const MGLBatchOp *inline_uniform_override_ops;
+    uint32_t inline_uniform_override_count;
 } GLMContextRec;
 
 /* 1 when a per-batch host helper has temporarily redirected active_state away

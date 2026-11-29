@@ -835,8 +835,10 @@ int mglRenderBeginComputeDispatchForCommandBufferOwner(MGLCommandBufferOwner * c
         if (compute_encoder_out) *compute_encoder_out = nullptr;
         return -1;
     }
-    return mglRenderBeginComputeDispatch(
+    int rc = mglRenderBeginComputeDispatch(
         owner->current, setup, compute_encoder_out, err, errcap);
+    if (rc == 0) owner->has_encoded_work = true;
+    return rc;
 }
 
 int mglRenderGetCommandBufferState(
@@ -1032,6 +1034,7 @@ int mglRenderResetCommandBufferOwner(MGLCommandBufferOwner * owner_handle, void*
     if (owner->current) owner->current->release();
     owner->current = commandBuffer;
     owner->transaction_created_current = false;
+    owner->has_encoded_work = false;
     owner->syncs.reset();
     *command_buffer_out = commandBuffer;
     return 0;
@@ -1063,6 +1066,12 @@ int mglRenderCommandBufferOwnerHasCurrent(MGLCommandBufferOwner * owner_handle) 
     mgl::CommandBufferOwner* owner =
         reinterpret_cast<mgl::CommandBufferOwner*>(static_cast<void*>(owner_handle));
     return owner ? (owner->current ? 1 : 0) : -1;
+}
+
+int mglRenderCommandBufferOwnerHasEncodedWork(MGLCommandBufferOwner * owner_handle) {
+    mgl::CommandBufferOwner* owner =
+        reinterpret_cast<mgl::CommandBufferOwner*>(static_cast<void*>(owner_handle));
+    return (owner && owner->current && owner->has_encoded_work) ? 1 : 0;
 }
 
 extern "C"
@@ -1100,6 +1109,7 @@ int mglRenderCommandBufferOwnerCreateNext(MGLCommandBufferOwner * owner_handle, 
     commandBuffer->retain();
     owner->current = commandBuffer;
     owner->transaction_created_current = false;
+    owner->has_encoded_work = false;
     owner->syncs.reset();
     *command_buffer_out = commandBuffer;
     return 0;
@@ -1176,6 +1186,7 @@ int mglRenderPresentDrawableForCommandBufferOwner(MGLCommandBufferOwner * owner_
         return 1;
     }
     owner->current->presentDrawable(surface);
+    owner->has_encoded_work = true;
     return 0;
 }
 
@@ -1191,6 +1202,7 @@ int mglRenderEncodeWaitForEventForCommandBufferOwner(MGLCommandBufferOwner * own
         return -1;
     }
     owner->current->encodeWait(metal_event, value);
+    owner->has_encoded_work = true;
     return 0;
 }
 
@@ -1212,6 +1224,7 @@ void mglRenderDiscardCommandBufferOwnerCurrent(MGLCommandBufferOwner * owner_han
     owner->current->release();
     owner->current = nullptr;
     owner->transaction_created_current = false;
+    owner->has_encoded_work = false;
     owner->syncs.reset();
 }
 
@@ -1230,6 +1243,7 @@ int mglRenderTakeCommandBufferSubmission(MGLCommandBufferOwner * owner_handle, v
     submission->buffer = owner->current;
     owner->current = nullptr;
     owner->transaction_created_current = false;
+    owner->has_encoded_work = false;
     *submission_out = submission;
     *command_buffer_out = submission->buffer;
     return 0;
@@ -1432,10 +1446,12 @@ int mglRenderEncodeMultisampleResolveForCommandBufferOwner(MGLCommandBufferOwner
     mgl::CommandBufferOwner* owner =
         reinterpret_cast<mgl::CommandBufferOwner*>(static_cast<void*>(command_buffer_owner));
     if (!owner || !owner->current) return -1;
-    return mglRenderEncodeMultisampleResolve(
+    int rc = mglRenderEncodeMultisampleResolve(
         owner->current, attachment_kind, source_texture, source_level,
         source_slice, source_depth_plane, resolve_texture, resolve_level,
         resolve_slice, resolve_depth_plane, resolve_filter);
+    if (rc == 0) owner->has_encoded_work = true;
+    return rc;
 }
 
 int mglRenderCreateRenderEncoderOwner(void* render_encoder, MGLRenderEncoderOwner ** owner_out) {
@@ -1716,8 +1732,10 @@ int mglRenderCreateRenderEncoderFromCommandBufferOwnerState(MGLCommandBufferOwne
     mgl::CommandBufferOwner* owner =
         reinterpret_cast<mgl::CommandBufferOwner*>(static_cast<void*>(command_buffer_owner));
     if (!owner || !owner->current) return -1;
-    return mglRenderCreateRenderEncoderFromState(
+    int rc = mglRenderCreateRenderEncoderFromState(
         owner->current, render_pass, render_encoder_out);
+    if (rc == 0) owner->has_encoded_work = true;
+    return rc;
 }
 
 void mglRenderDestroyRenderPassStateOwner(MGLRenderPassStateOwner ** owner_handle) {
@@ -1733,8 +1751,10 @@ int mglRenderCreateBlitEncoderFromCommandBufferOwner(MGLCommandBufferOwner * com
     mgl::CommandBufferOwner* owner =
         reinterpret_cast<mgl::CommandBufferOwner*>(static_cast<void*>(command_buffer_owner));
     if (!owner || !owner->current) return -1;
-    return mglRenderCreateBlitEncoder(
+    int rc = mglRenderCreateBlitEncoder(
         owner->current, blit_encoder_out);
+    if (rc == 0) owner->has_encoded_work = true;
+    return rc;
 }
 
 int mglRenderEncodeBufferCopiesForCommandBufferOwner(MGLCommandBufferOwner * command_buffer_owner, const MGLRenderBufferCopyEntry* entries, uint32_t entry_count) {
@@ -1770,6 +1790,7 @@ int mglRenderEncodeBufferCopiesForCommandBufferOwner(MGLCommandBufferOwner * com
             static_cast<NS::UInteger>(entry.length));
     }
     encoder->endEncoding();
+    owner->has_encoded_work = true;
     return 0;
 }
 
@@ -1778,8 +1799,10 @@ int mglRenderCreateComputeEncoderFromCommandBufferOwner(MGLCommandBufferOwner * 
     mgl::CommandBufferOwner* owner =
         reinterpret_cast<mgl::CommandBufferOwner*>(static_cast<void*>(command_buffer_owner));
     if (!owner || !owner->current) return -1;
-    return mglRenderCreateComputeEncoder(
+    int rc = mglRenderCreateComputeEncoder(
         owner->current, compute_encoder_out);
+    if (rc == 0) owner->has_encoded_work = true;
+    return rc;
 }
 
 int mglRenderCreateIndirectCommandBuffer(
@@ -1977,6 +2000,7 @@ int mglRenderEncodeComputeExecutionPlanForCommandBufferOwner(MGLCommandBufferOwn
         if (err && errcap) snprintf(err, errcap, "compute encoder failed");
         return -1;
     }
+    owner->has_encoded_work = true;
 
     encoder->setComputePipelineState(
         static_cast<MTL::ComputePipelineState*>(plan->pipeline));

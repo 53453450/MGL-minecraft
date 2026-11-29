@@ -258,6 +258,86 @@ static bool mglElementIndexScanCacheable(const Buffer *elementBuffer)
            !(elementBuffer->access_flags & GL_MAP_PERSISTENT_BIT);
 }
 
+static void mglClassifyElementIndexPattern(Buffer *elementBuffer,
+                                           GLenum indexType,
+                                           size_t indexSize)
+{
+    elementBuffer->index_pattern_version = elementBuffer->content_version;
+    elementBuffer->index_pattern_type = indexType;
+    elementBuffer->index_pattern_kind = 1u; /* none */
+
+    if ((indexType != GL_UNSIGNED_SHORT && indexType != GL_UNSIGNED_INT) ||
+        elementBuffer->size <= 0 ||
+        (uint64_t)elementBuffer->size > (8ull * 1024ull * 1024ull) ||
+        ((uint64_t)elementBuffer->size % (uint64_t)indexSize) != 0u) {
+        return;
+    }
+
+    const uint64_t totalIndices = (uint64_t)elementBuffer->size / (uint64_t)indexSize;
+    if (totalIndices < 6u) {
+        return;
+    }
+    const uint8_t *base = (const uint8_t *)(uintptr_t)elementBuffer->data.buffer_data;
+
+#define MGL_CLASSIFY_PATTERN(T, MAX_QUADS, MAX_LINEAR)                       \
+    do {                                                                     \
+        T first6[6];                                                         \
+        memcpy(first6, base, sizeof(first6));                                \
+        T lo0 = first6[0], hi0 = first6[0];                                  \
+        for (int k = 1; k < 6; k++) {                                        \
+            if (first6[k] < lo0) lo0 = first6[k];                            \
+            if (first6[k] > hi0) hi0 = first6[k];                            \
+        }                                                                    \
+        if (lo0 == 0u && hi0 == 3u && (totalIndices % 6u) == 0u &&           \
+            (totalIndices / 6u) <= (uint64_t)(MAX_QUADS)) {                  \
+            const uint64_t numQuads = totalIndices / 6u;                     \
+            bool ok = true;                                                  \
+            for (uint64_t q = 1u; q < numQuads; q++) {                       \
+                T g[6];                                                      \
+                memcpy(g, base + q * 6u * sizeof(T), sizeof(g));             \
+                T lo = g[0], hi = g[0];                                      \
+                for (int k = 1; k < 6; k++) {                                \
+                    if (g[k] < lo) lo = g[k];                                \
+                    if (g[k] > hi) hi = g[k];                                \
+                }                                                            \
+                const T wantLo = (T)(q * 4u);                                \
+                if (lo != wantLo || hi != (T)(wantLo + 3u)) {                \
+                    ok = false;                                              \
+                    break;                                                   \
+                }                                                            \
+            }                                                                \
+            if (ok) {                                                        \
+                elementBuffer->index_pattern_kind = 2u;                      \
+                return;                                                      \
+            }                                                                \
+        }                                                                    \
+        if (first6[0] == 0u && first6[1] == 1u && first6[2] == 2u &&         \
+            first6[3] == 3u && first6[4] == 4u && first6[5] == 5u &&         \
+            totalIndices <= (uint64_t)(MAX_LINEAR)) {                        \
+            bool ok = true;                                                  \
+            for (uint64_t i = 6u; i < totalIndices; i++) {                   \
+                T v;                                                         \
+                memcpy(&v, base + i * sizeof(T), sizeof(T));                 \
+                if (v != (T)i) {                                             \
+                    ok = false;                                              \
+                    break;                                                   \
+                }                                                            \
+            }                                                                \
+            if (ok) {                                                        \
+                elementBuffer->index_pattern_kind = 3u;                      \
+                return;                                                      \
+            }                                                                \
+        }                                                                    \
+    } while (0)
+
+    if (indexType == GL_UNSIGNED_SHORT) {
+        MGL_CLASSIFY_PATTERN(uint16_t, 16384u, 65536u);
+    } else {
+        MGL_CLASSIFY_PATTERN(uint32_t, 1000000000u, 1000000000u);
+    }
+#undef MGL_CLASSIFY_PATTERN
+}
+
 static bool mglScanCommandElementIndices(Buffer *elementBuffer,
                                          GLenum indexType,
                                          uint64_t indexOffset,
@@ -279,10 +359,51 @@ static bool mglScanCommandElementIndices(Buffer *elementBuffer,
     }
 
     const uint32_t restart32 = hasRestart ? (uint32_t)restart : 0u;
+    const bool cacheable = mglElementIndexScanCacheable(elementBuffer);
+    if (cacheable) {
+        if (elementBuffer->index_pattern_kind == 0u ||
+            elementBuffer->index_pattern_version != elementBuffer->content_version ||
+            elementBuffer->index_pattern_type != indexType) {
+            mglClassifyElementIndexPattern(elementBuffer, indexType, indexSize);
+        }
+        if (elementBuffer->index_pattern_kind == 2u) {
+            const uint64_t quadBytes = (uint64_t)indexSize * 6u;
+            if ((indexOffset % quadBytes) == 0u && ((uint64_t)count % 6u) == 0u) {
+                const uint64_t q0 = indexOffset / quadBytes;
+                const uint64_t qCount = (uint64_t)count / 6u;
+                const uint64_t lo = q0 * 4u;
+                const uint64_t hi = (q0 + qCount) * 4u - 1u;
+                if (!hasRestart || restart < lo || restart > hi) {
+                    out->min_index = lo;
+                    out->max_index = hi;
+                    out->all_min_index = lo;
+                    out->all_max_index = hi;
+                    out->live_valid = true;
+                    MGL_PERF_INC(g_mglElementScanCacheHitSinceSwap);
+                    return true;
+                }
+            }
+        } else if (elementBuffer->index_pattern_kind == 3u) {
+            if ((indexOffset % (uint64_t)indexSize) == 0u) {
+                const uint64_t lo = indexOffset / (uint64_t)indexSize;
+                const uint64_t hi = lo + (uint64_t)count - 1u;
+                if (!hasRestart || restart < lo || restart > hi) {
+                    out->min_index = lo;
+                    out->max_index = hi;
+                    out->all_min_index = lo;
+                    out->all_max_index = hi;
+                    out->live_valid = true;
+                    MGL_PERF_INC(g_mglElementScanCacheHitSinceSwap);
+                    return true;
+                }
+            }
+        }
+    }
+
     /* Exact (offset,count) hits only.  Covering/superset hits over-mark
      * pending vertex reads and increase hazard flushes on MC — measured
      * regress vs exact-only (elscan16 cover collect). */
-    if (mglElementIndexScanCacheable(elementBuffer)) {
+    if (cacheable) {
         for (unsigned s = 0; s < MGL_ELEMENT_SCAN_CACHE_SLOTS; s++) {
             typeof(elementBuffer->scan_cache[0]) *e =
                 &elementBuffer->scan_cache[s];
@@ -505,7 +626,8 @@ static void mglTrackPendingAttribRead(GLMContext ctx,
     mglTrackPendingReadRange(ctx, resolved->buffer, start, end);
 }
 
-void mglTrackPendingBaseBufferReads(GLMContext ctx)
+void mglTrackPendingBaseBufferReads(GLMContext ctx,
+                                    const uint64_t *inline_plain_mask)
 {
     if (!ctx) return;
 
@@ -554,6 +676,9 @@ void mglTrackPendingBaseBufferReads(GLMContext ctx)
          * scan; only slots with buf != NULL are visited. */
         for (int w = 0; w < (int)MGL_PLAIN_UNIFORM_ACTIVE_WORDS; w++) {
             uint64_t bits = program->plain_uniform_active_mask[w];
+            if (inline_plain_mask) {
+                bits &= ~inline_plain_mask[w];
+            }
             while (bits) {
                 int i = (int)((w * 64) + __builtin_ctzll(bits));
                 bits &= bits - 1;
@@ -1688,12 +1813,232 @@ void mglTrackPendingDrawVertexIndexReads(GLMContext ctx,
     }
 }
 
+void mglTrackPendingMultiDrawVertexIndexReads(GLMContext ctx,
+                                              GLenum indexType,
+                                              GLuint element_buffer_name,
+                                              const MGLDrawCommand *cmds,
+                                              uint32_t first_idx,
+                                              uint32_t count_cmds)
+{
+    if (!ctx || !cmds || count_cmds == 0u) return;
+
+    Buffer *elementBuffer = element_buffer_name
+                                ? findBuffer(ctx, element_buffer_name)
+                                : NULL;
+    size_t indexSize = mglCommandIndexSize(indexType);
+    if (element_buffer_name && !elementBuffer) {
+        return;
+    }
+
+    if (elementBuffer) {
+        if (indexSize == 0u) {
+            mglTrackPendingReadWholeBuffer(ctx, elementBuffer);
+        } else {
+            uint64_t eboMin = UINT64_MAX;
+            uint64_t eboMax = 0u;
+            bool allOffsetZero = true;
+            for (uint32_t k = 0u; k < count_cmds; k++) {
+                const MGLDrawCommand *c = &cmds[first_idx + k];
+                if (c->count <= 0) continue;
+                uint64_t off = (uint64_t)c->indexBufferOffset;
+                uint64_t bytes = (uint64_t)c->count * (uint64_t)indexSize;
+                uint64_t end = (bytes > UINT64_MAX - off) ? UINT64_MAX : off + bytes;
+                if (off != 0u) allOffsetZero = false;
+                if (off < eboMin) eboMin = off;
+                if (end > eboMax) eboMax = end;
+            }
+            if (eboMin < eboMax) {
+                if (allOffsetZero || count_cmds > 8u) {
+                    mglTrackPendingReadRange(ctx, elementBuffer, eboMin, eboMax);
+                } else {
+                    for (uint32_t k = 0u; k < count_cmds; k++) {
+                        const MGLDrawCommand *c = &cmds[first_idx + k];
+                        if (c->count <= 0) continue;
+                        mglTrackPendingReadBytes(
+                            ctx, elementBuffer, (uint64_t)c->indexBufferOffset,
+                            (uint64_t)c->count * (uint64_t)indexSize);
+                    }
+                }
+            }
+        }
+    }
+
+    VertexArray *vao = ctx->active_state ? ctx->active_state->vao : NULL;
+    if (!vao) return;
+
+    typedef struct {
+        Buffer *buffer;
+        uint64_t base_offset;
+        uint64_t stride;
+        uint64_t span_bytes;
+        bool whole_buffer;
+    } MGLCoalescedVertexStream;
+
+    MGLCoalescedVertexStream streams[MAX_ATTRIBS];
+    uint32_t nstreams = 0u;
+    const bool explicitAttribs = (vao->enabled_attribs != 0u);
+    for (GLuint i = 0; i < MAX_ATTRIBS; i++) {
+        bool useAttrib = explicitAttribs
+            ? ((vao->enabled_attribs & (1u << i)) != 0u)
+            : (mglCommandResolveVertexAttrib(vao, i, &(MGLCommandResolvedAttrib){0}));
+        if (!useAttrib) {
+            if (explicitAttribs && (vao->enabled_attribs >> (i + 1u)) == 0u) break;
+            continue;
+        }
+        MGLCommandResolvedAttrib resolved = {0};
+        if (!mglCommandResolveVertexAttrib(vao, i, &resolved) ||
+            !resolved.attrib || !resolved.buffer) {
+            continue;
+        }
+        if (resolved.divisor != 0u) {
+            continue;
+        }
+        size_t elemBytes =
+            mglCommandAttribElementBytes(resolved.attrib->type, resolved.attrib->size);
+        uint64_t stride = resolved.stride > 0 ? (uint64_t)resolved.stride
+                                              : (uint64_t)elemBytes;
+        if (elemBytes == 0u || stride == 0u ||
+            resolved.binding_offset < 0 || resolved.relativeoffset < 0) {
+            bool dup = false;
+            for (uint32_t s = 0u; s < nstreams; s++) {
+                if (streams[s].buffer == resolved.buffer && streams[s].whole_buffer) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup && nstreams < MAX_ATTRIBS) {
+                streams[nstreams++] = (MGLCoalescedVertexStream){
+                    .buffer = resolved.buffer,
+                    .whole_buffer = true,
+                };
+            }
+            continue;
+        }
+        uint64_t baseOff = (uint64_t)resolved.binding_offset +
+                           (uint64_t)resolved.relativeoffset;
+        uint64_t endOff = baseOff + (uint64_t)elemBytes;
+        bool merged = false;
+        for (uint32_t s = 0u; s < nstreams; s++) {
+            if (!streams[s].whole_buffer &&
+                streams[s].buffer == resolved.buffer &&
+                streams[s].stride == stride) {
+                uint64_t newBase = baseOff < streams[s].base_offset
+                                       ? baseOff
+                                       : streams[s].base_offset;
+                uint64_t curEnd = streams[s].base_offset + streams[s].span_bytes;
+                uint64_t newEnd = endOff > curEnd ? endOff : curEnd;
+                if (newEnd - newBase <= stride) {
+                    streams[s].base_offset = newBase;
+                    streams[s].span_bytes = newEnd - newBase;
+                    merged = true;
+                    break;
+                }
+            }
+        }
+        if (!merged && nstreams < MAX_ATTRIBS) {
+            streams[nstreams++] = (MGLCoalescedVertexStream){
+                .buffer = resolved.buffer,
+                .base_offset = baseOff,
+                .stride = stride,
+                .span_bytes = (uint64_t)elemBytes,
+                .whole_buffer = false,
+            };
+        }
+    }
+    if (nstreams == 0u) return;
+
+    uint64_t restart = 0u;
+    const bool hasRestart =
+        mglCommandPrimitiveRestartIndex(ctx, indexType, &restart);
+    const bool canScan =
+        (elementBuffer && elementBuffer->data.buffer_data && indexSize > 0u);
+
+    if (count_cmds > 8u) {
+        uint64_t minVtx = UINT64_MAX;
+        uint64_t maxVtx = 0u;
+        bool allKnown = canScan;
+        if (allKnown) {
+            for (uint32_t k = 0u; k < count_cmds; k++) {
+                const MGLDrawCommand *c = &cmds[first_idx + k];
+                if (c->count <= 0) continue;
+                MGLCommandElementIndexScan scan;
+                if (!mglScanCommandElementIndices(
+                        elementBuffer, indexType, (uint64_t)c->indexBufferOffset,
+                        c->count, hasRestart, restart, &scan) ||
+                    !scan.live_valid) {
+                    allKnown = false;
+                    break;
+                }
+                uint64_t lo = 0u, hi = 0u;
+                if (!mglCommandApplyBaseVertexToIndexRange(
+                        c, scan.min_index, scan.max_index, &lo, &hi)) {
+                    allKnown = false;
+                    break;
+                }
+                if (lo < minVtx) minVtx = lo;
+                if (hi > maxVtx) maxVtx = hi;
+            }
+        }
+        for (uint32_t s = 0u; s < nstreams; s++) {
+            const MGLCoalescedVertexStream *st = &streams[s];
+            if (!allKnown || st->whole_buffer || minVtx > maxVtx ||
+                minVtx > UINT64_MAX / st->stride ||
+                maxVtx > UINT64_MAX / st->stride) {
+                mglTrackPendingReadWholeBuffer(ctx, st->buffer);
+                continue;
+            }
+            uint64_t start = st->base_offset + minVtx * st->stride;
+            uint64_t end = st->base_offset + maxVtx * st->stride + st->span_bytes;
+            if (end <= start) {
+                mglTrackPendingReadWholeBuffer(ctx, st->buffer);
+            } else {
+                mglTrackPendingReadRange(ctx, st->buffer, start, end);
+            }
+        }
+        return;
+    }
+
+    for (uint32_t k = 0u; k < count_cmds; k++) {
+        const MGLDrawCommand *c = &cmds[first_idx + k];
+        if (c->count <= 0) continue;
+        uint64_t lo = 0u, hi = 0u;
+        bool known = false;
+        if (canScan) {
+            MGLCommandElementIndexScan scan;
+            if (mglScanCommandElementIndices(
+                    elementBuffer, indexType, (uint64_t)c->indexBufferOffset,
+                    c->count, hasRestart, restart, &scan) &&
+                scan.live_valid) {
+                known = mglCommandApplyBaseVertexToIndexRange(
+                    c, scan.min_index, scan.max_index, &lo, &hi);
+            }
+        }
+        for (uint32_t s = 0u; s < nstreams; s++) {
+            const MGLCoalescedVertexStream *st = &streams[s];
+            if (!known || st->whole_buffer ||
+                lo > UINT64_MAX / st->stride ||
+                hi > UINT64_MAX / st->stride) {
+                mglTrackPendingReadWholeBuffer(ctx, st->buffer);
+                continue;
+            }
+            uint64_t start = st->base_offset + lo * st->stride;
+            uint64_t end = st->base_offset + hi * st->stride + st->span_bytes;
+            if (end <= start) {
+                mglTrackPendingReadWholeBuffer(ctx, st->buffer);
+            } else {
+                mglTrackPendingReadRange(ctx, st->buffer, start, end);
+            }
+        }
+    }
+}
+
 void mglTrackPendingDrawBufferReads(GLMContext ctx,
                                     const MGLDrawCommand *cmd,
-                                    bool uses_elements)
+                                    bool uses_elements,
+                                    const uint64_t *inline_plain_mask)
 {
     if (!ctx || !cmd) return;
     mglTrackPendingDrawVertexIndexReads(ctx, cmd, uses_elements);
-    mglTrackPendingBaseBufferReads(ctx);
+    mglTrackPendingBaseBufferReads(ctx, inline_plain_mask);
 }
 

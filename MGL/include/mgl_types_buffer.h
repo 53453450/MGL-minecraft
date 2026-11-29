@@ -199,6 +199,13 @@ typedef struct Buffer_t {
         uint8_t  live_valid;      /* scan saw a non-restart index */
     } scan_cache[MGL_ELEMENT_SCAN_CACHE_SLOTS];
     uint8_t     scan_cache_insert; /* next round-robin store slot */
+    /* Cached structural index-buffer pattern (validated once per
+     * content_version): 0=unchecked, 1=none, 2=quad-6 (group q has
+     * min=4q, max=4q+3), 3=linear (index[i]==i). Enables O(1) exact
+     * min/max bounds without thrashing scan_cache on quad EBOs. */
+    uint64_t    index_pattern_version;
+    GLenum      index_pattern_type;
+    uint8_t     index_pattern_kind;
     /* PERF-024: skip restart-index rescans when this draw range had no restart
      * markers (Metal has no HW primitive restart; encode splits segments). */
     uint64_t    restart_absent_encode_key;

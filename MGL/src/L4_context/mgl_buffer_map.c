@@ -376,6 +376,61 @@ bool mglRendererMapShaderBufferResourcesViaPlan(
 
             for (GLuint element = 0; element < array_size; element++) {
                 GLuint metal_binding = mglBufferPlanMetalBindingForElement(entry, element);
+                const void *override_bytes = NULL;
+                size_t override_size = 0u;
+                if (ctx->inline_uniform_override_ops &&
+                    ctx->inline_uniform_override_count > 0u &&
+                    (stage == _VERTEX_SHADER || stage == _FRAGMENT_SHADER)) {
+                    const uint32_t want_flags =
+                        MGL_BATCH_OP_BIND_PLAIN_UNIFORM |
+                        MGL_BATCH_OP_BIND_STRUCT_PACKED |
+                        MGL_BATCH_OP_BIND_INLINE_SNAPSHOT |
+                        (stage == _FRAGMENT_SHADER
+                             ? MGL_BATCH_OP_BIND_STAGE_FRAGMENT
+                             : 0u);
+                    for (uint32_t oi = 0u;
+                         oi < ctx->inline_uniform_override_count; oi++) {
+                        const MGLBatchOp *op =
+                            &ctx->inline_uniform_override_ops[oi];
+                        if (op->kind == MGL_BATCH_OP_SET_UNIFORM_BUFFER &&
+                            op->flags == want_flags &&
+                            op->slot == (uint16_t)metal_binding &&
+                            op->u.bind.object && op->u.bind.offset > 0u) {
+                            override_bytes = op->u.bind.object;
+                            override_size = (size_t)op->u.bind.offset;
+                            break;
+                        }
+                    }
+                }
+                if (override_bytes) {
+                    Buffer *packedBuf =
+                        mglGetPackedStructBuffer(override_bytes, override_size);
+                    if (!packedBuf) {
+                        continue;
+                    }
+                    if (!mglRenderMappedBufferCountOK(
+                            (uint32_t)buffer_map->count, MAX_MAPPED_BUFFERS)) {
+                        fprintf(stderr,
+                                "MGL ERROR: mapShaderBufferResourcesViaPlan struct overflow: count=%d max=%d\n",
+                                buffer_map->count, MAX_MAPPED_BUFFERS);
+                        return false;
+                    }
+                    BufferMap *bentry = &buffer_map->buffers[buffer_map->count];
+                    bzero(bentry, sizeof(*bentry));
+                    bentry->attribute_mask = 0;
+                    bentry->buffer_base_index =
+                        (GLuint)(base_loc + (GLint)(loc_step * element));
+                    bentry->resource_type = (GLuint)spvc_type;
+                    bentry->resource_index = entry->resource_index;
+                    bentry->metal_binding_index = metal_binding;
+                    bentry->has_metal_binding =
+                        (GLboolean)mglRenderGLBoolean(1);
+                    bentry->buf = packedBuf;
+                    bentry->offset = 0;
+                    bentry->size = (GLsizeiptr)override_size;
+                    buffer_map->count++;
+                    continue;
+                }
                 GLuint elem_loc_start = element * loc_step;
                 GLuint elem_loc_end = (element + 1u) * loc_step;
                 GLuint elem_byte_start = element * (GLuint)struct_size;
@@ -566,6 +621,58 @@ bool mglRendererMapShaderBufferResourcesViaPlan(
                             (unsigned long long)hit);
                 }
                 continue;
+            }
+
+            if (spvc_type == _UNIFORM_CONSTANT_RES &&
+                ctx->inline_uniform_override_ops &&
+                ctx->inline_uniform_override_count > 0u) {
+                const uint32_t want_flags =
+                    MGL_BATCH_OP_BIND_PLAIN_UNIFORM |
+                    MGL_BATCH_OP_BIND_INLINE_SNAPSHOT;
+                const void *override_bytes = NULL;
+                size_t override_size = 0u;
+                for (uint32_t oi = 0u;
+                     oi < ctx->inline_uniform_override_count; oi++) {
+                    const MGLBatchOp *op =
+                        &ctx->inline_uniform_override_ops[oi];
+                    if (op->kind == MGL_BATCH_OP_SET_UNIFORM_BUFFER &&
+                        op->flags == want_flags &&
+                        op->slot == (uint16_t)client_binding &&
+                        op->u.bind.object && op->u.bind.offset > 0u) {
+                        override_bytes = op->u.bind.object;
+                        override_size = (size_t)op->u.bind.offset;
+                        break;
+                    }
+                }
+                if (override_bytes) {
+                    Buffer *packedBuf =
+                        mglGetPackedStructBuffer(override_bytes, override_size);
+                    if (packedBuf) {
+                        if (!mglRenderMappedBufferCountOK(
+                                (uint32_t)buffer_map->count,
+                                MAX_MAPPED_BUFFERS)) {
+                            fprintf(stderr,
+                                    "MGL ERROR: mapShaderBufferResourcesViaPlan overflow: count=%d max=%d\n",
+                                    buffer_map->count, MAX_MAPPED_BUFFERS);
+                            return false;
+                        }
+                        BufferMap *bentry =
+                            &buffer_map->buffers[buffer_map->count];
+                        bzero(bentry, sizeof(*bentry));
+                        bentry->attribute_mask = 0;
+                        bentry->buffer_base_index = client_binding;
+                        bentry->resource_type = (GLuint)spvc_type;
+                        bentry->resource_index = entry->resource_index;
+                        bentry->metal_binding_index = metal_binding;
+                        bentry->has_metal_binding =
+                            (GLboolean)mglRenderGLBoolean(1);
+                        bentry->buf = packedBuf;
+                        bentry->offset = 0;
+                        bentry->size = (GLsizeiptr)override_size;
+                        buffer_map->count++;
+                        continue;
+                    }
+                }
             }
 
             BufferBaseTarget *baseBinding = &buffers[client_binding];

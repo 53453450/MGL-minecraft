@@ -346,10 +346,10 @@ void mglTrackPendingReadRange(GLMContext ctx, Buffer *buffer, uint64_t start, ui
         }
         /* Bound per-buffer bucket chain length: multi-draw terrain arenas
          * (Sodium) issue hundreds of disjoint sub-ranges in one VBO per flush.
-         * Once one buffer exceeds 16 disjoint intervals, collapse all of its
+         * Once one buffer exceeds 8 disjoint intervals, collapse all of its
          * intervals in this bucket into one bounding [min, max] range so
          * inserts stay O(1) instead of O(K^2). */
-        if (same_buf_nodes >= 16u) {
+        if (same_buf_nodes >= 8u) {
             MGLBufferReadRange *hull = NULL;
             uint32_t *lp = &cb->buffer_read_range_bucket[bucket];
             while (*lp) {

@@ -68,8 +68,10 @@
 #include "llvm/Transforms/IPO/GlobalDCE.h"
 #include "llvm/Transforms/InstCombine/InstCombine.h"
 #include "llvm/Transforms/Scalar/ADCE.h"
+#include "llvm/Transforms/Scalar/BDCE.h"
 #include "llvm/Transforms/Scalar/DCE.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
+#include "llvm/Transforms/Scalar/Reassociate.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
 
@@ -22117,30 +22119,87 @@ static int compileGLSLImpl(const char *src, const CompileOptions &opt,
     }
 
     {
-        llvm::LoopAnalysisManager LAM;
-        llvm::FunctionAnalysisManager FAM;
-        llvm::CGSCCAnalysisManager CGAM;
-        llvm::ModuleAnalysisManager MAM;
-        llvm::PassBuilder PB;
-        PB.registerModuleAnalyses(MAM);
-        PB.registerCGSCCAnalyses(CGAM);
-        PB.registerFunctionAnalyses(FAM);
-        PB.registerLoopAnalyses(LAM);
-        PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
+        auto runCleanupPasses = [&]() {
+            llvm::LoopAnalysisManager LAM;
+            llvm::FunctionAnalysisManager FAM;
+            llvm::CGSCCAnalysisManager CGAM;
+            llvm::ModuleAnalysisManager MAM;
+            llvm::PassBuilder PB;
+            PB.registerModuleAnalyses(MAM);
+            PB.registerCGSCCAnalyses(CGAM);
+            PB.registerFunctionAnalyses(FAM);
+            PB.registerLoopAnalyses(LAM);
+            PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
 
-        llvm::ModulePassManager MPM;
-        MPM.addPass(llvm::AlwaysInlinerPass());
-        MPM.addPass(llvm::GlobalDCEPass());
-        llvm::FunctionPassManager FPM;
-        FPM.addPass(llvm::SimplifyCFGPass());
-        FPM.addPass(llvm::SROAPass());
-        FPM.addPass(llvm::EarlyCSEPass());
-        FPM.addPass(llvm::InstCombinePass());
-        FPM.addPass(llvm::ADCEPass());
-        FPM.addPass(llvm::DCEPass());
-        FPM.addPass(llvm::SimplifyCFGPass());
-        MPM.addPass(llvm::createModuleToFunctionPassAdaptor(std::move(FPM)));
-        MPM.run(module, MAM);
+            llvm::ModulePassManager MPM;
+            MPM.addPass(llvm::AlwaysInlinerPass());
+            MPM.addPass(llvm::GlobalDCEPass());
+            llvm::FunctionPassManager FPM;
+            FPM.addPass(llvm::SimplifyCFGPass());
+            FPM.addPass(llvm::SROAPass());
+            FPM.addPass(llvm::EarlyCSEPass());
+            FPM.addPass(llvm::ReassociatePass());
+            FPM.addPass(llvm::InstCombinePass());
+            FPM.addPass(llvm::BDCEPass());
+            FPM.addPass(llvm::ADCEPass());
+            FPM.addPass(llvm::DCEPass());
+            FPM.addPass(llvm::SimplifyCFGPass());
+            MPM.addPass(llvm::createModuleToFunctionPassAdaptor(std::move(FPM)));
+            MPM.addPass(llvm::GlobalDCEPass());
+            MPM.run(module, MAM);
+        };
+
+        /* Pass 1: clean up every helper function (SROA/CSE/InstCombine) so
+         * tiny GLSL helpers shrink to their true IR size before inline scoring. */
+        runCleanupPasses();
+
+        /* Bounded cost-based helper inlining (up to 2 rounds so A -> B -> leaf
+         * collapses cleanly): inline all single-caller internal helpers (zero
+         * code growth) and small hot helpers (<= 80 insts, capped per-function
+         * and per-module growth so exponential blowup is impossible). */
+        uint64_t moduleInlineBudget = 32000u;
+        for (int inlineRound = 0; inlineRound < 2; ++inlineRound) {
+            bool markedAny = false;
+            for (llvm::Function &f : module) {
+                if (&f == fn || f.isDeclaration() ||
+                    !f.hasInternalLinkage() ||
+                    f.hasFnAttribute(llvm::Attribute::AlwaysInline) ||
+                    f.hasFnAttribute(llvm::Attribute::NoInline)) {
+                    continue;
+                }
+                uint64_t nUses = 0u;
+                bool directCallsOnly = true;
+                for (const llvm::Use &u : f.uses()) {
+                    const auto *cb = llvm::dyn_cast<llvm::CallBase>(u.getUser());
+                    if (!cb || cb->getCalledFunction() != &f ||
+                        cb->getFunction() == &f) {
+                        directCallsOnly = false;
+                        break;
+                    }
+                    nUses++;
+                }
+                if (!directCallsOnly || nUses == 0u) {
+                    continue;
+                }
+                uint64_t nInsts = 0u;
+                for (const llvm::BasicBlock &bb : f) {
+                    nInsts += bb.size();
+                }
+                const bool singleCaller = (nUses == 1u);
+                const bool smallHot =
+                    (nInsts <= 80u) && (nInsts * nUses <= 2400u);
+                const uint64_t growth = singleCaller ? 0u : nInsts * (nUses - 1u);
+                if ((singleCaller || smallHot) && growth <= moduleInlineBudget) {
+                    f.addFnAttr(llvm::Attribute::AlwaysInline);
+                    moduleInlineBudget -= growth;
+                    markedAny = true;
+                }
+            }
+            if (!markedAny) {
+                break;
+            }
+            runCleanupPasses();
+        }
     }
 
     if (opt.out_noop_fragment) {

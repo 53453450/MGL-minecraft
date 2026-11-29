@@ -53,6 +53,10 @@ static void mglStageBufferPlanFree(MGLStageBufferPlan *stage_plan)
         free(stage_plan->entries);
         stage_plan->entries = NULL;
     }
+    if (stage_plan->plain_loc_metal_slot) {
+        free(stage_plan->plain_loc_metal_slot);
+        stage_plan->plain_loc_metal_slot = NULL;
+    }
     stage_plan->entry_count = 0;
     stage_plan->valid = GL_FALSE;
 }
@@ -245,6 +249,53 @@ void mglBufferBindingPlanBuild(Program *program)
         }
 
         stage_plan->entry_count = idx;
+
+        /* Build O(1) plain-uniform location -> Metal slot lookup table for
+         * non-struct _UNIFORM_CONSTANT_RES entries (eliminates O(U^2) scans in
+         * op-stream preflight/replay bind resolution). */
+        bool has_plain_direct = false;
+        for (uint32_t e = 0; e < idx; e++) {
+            const MGLBufferPlanEntry *ent = &stage_plan->entries[e];
+            if (ent->resource_type == _UNIFORM_CONSTANT_RES &&
+                !(ent->flags & MGL_BP_FLAG_STRUCT_PACKED)) {
+                has_plain_direct = true;
+                break;
+            }
+        }
+        if (has_plain_direct) {
+            int16_t *lut = (int16_t *)malloc(
+                (size_t)MAX_PLAIN_UNIFORM_LOCATIONS * sizeof(int16_t));
+            if (lut) {
+                for (uint32_t loc = 0; loc < MAX_PLAIN_UNIFORM_LOCATIONS; loc++) {
+                    lut[loc] = -1;
+                }
+                MGLShaderResourceList *uc_rl =
+                    &program->shader_resources_list[stage][_UNIFORM_CONSTANT_RES];
+                for (uint32_t e = 0; e < idx; e++) {
+                    const MGLBufferPlanEntry *ent = &stage_plan->entries[e];
+                    if (ent->resource_type != _UNIFORM_CONSTANT_RES ||
+                        (ent->flags & MGL_BP_FLAG_STRUCT_PACKED) ||
+                        ent->resource_index >= uc_rl->count) {
+                        continue;
+                    }
+                    const MGLShaderResource *res =
+                        &uc_rl->list[ent->resource_index];
+                    for (uint32_t el = 0; el < ent->element_count; el++) {
+                        GLuint loc = mglBufferPlanClientBindingForElement(
+                            ent, res, el);
+                        if (loc < MAX_PLAIN_UNIFORM_LOCATIONS) {
+                            GLuint slot =
+                                mglBufferPlanMetalBindingForElement(ent, el);
+                            if (slot <= 32767u) {
+                                lut[loc] = (int16_t)slot;
+                            }
+                        }
+                    }
+                }
+                stage_plan->plain_loc_metal_slot = lut;
+            }
+        }
+
         stage_plan->valid = GL_TRUE;
     }
 }

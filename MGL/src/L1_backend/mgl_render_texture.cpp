@@ -2078,6 +2078,7 @@ int mglRenderCopyMatchingTextureSubresourcesForCommandBufferOwner(MGLCommandBuff
     MTL::BlitCommandEncoder* encoder =
         owner->current->blitCommandEncoder();
     if (!encoder) return -1;
+    owner->has_encoded_work = true;
     for (NS::UInteger slice = 0; slice < slice_count; ++slice) {
         for (NS::UInteger level = 0; level < level_count; ++level) {
             const NS::UInteger width =
@@ -2149,12 +2150,14 @@ int mglRenderEncodeTextureUploadLayersForCommandBufferOwner(MGLCommandBufferOwne
         reinterpret_cast<mgl::CommandBufferOwner*>(static_cast<void*>(command_buffer_owner));
     if (!owner || !owner->current) return -1;
     mgl::bumpGpuEncodeEpoch();
-    return mglRenderEncodeTextureUploadLayers(
+    int rc = mglRenderEncodeTextureUploadLayers(
         owner->current, source_buffer, source_offset, source_bytes_per_row,
         source_bytes_per_image, source_layer_stride, source_width,
         source_height, source_depth, destination_texture,
         destination_base_slice, layer_count, destination_level,
         destination_x, destination_y, destination_z, flip_y);
+    if (rc == 0) owner->has_encoded_work = true;
+    return rc;
 }
 
 int mglRenderEncodePackedDepthStencilUploadForCommandBufferOwner(MGLCommandBufferOwner * command_buffer_owner, void* source_buffer, uint64_t width, uint64_t height, void* destination_texture, uint64_t destination_slice, uint64_t destination_level, uint64_t destination_x, uint64_t destination_y, int flip_y) {
@@ -2187,6 +2190,7 @@ int mglRenderEncodePackedDepthStencilUploadForCommandBufferOwner(MGLCommandBuffe
     };
     MTL::BlitCommandEncoder* encoder = owner->current->blitCommandEncoder();
     if (!encoder) return -1;
+    owner->has_encoded_work = true;
     for (const auto& plane : planes) {
         if (!flip_y) {
             encoder->copyFromBuffer(
@@ -3216,6 +3220,7 @@ int mglRenderClearTextureSlicesForCommandBufferOwner(
             rpd->release();
             return -1;
         }
+        owner->has_encoded_work = true;
         enc->endEncoding();
     }
 

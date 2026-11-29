@@ -322,6 +322,27 @@ void mglRenderGetSync(GLMContext glm_ctx, Sync* sync) {
         return;
     }
 
+    /* If the current command buffer has no encoded encoders/events/presents
+     * AND a previous command buffer has already been submitted, do not commit
+     * an empty 0-encoder CB (MC 1.21.11 / Sodium issue multiple back-to-back
+     * glFenceSync calls per frame).  Hanging the fence on lastSubmitted
+     * preserves exact GL_SYNC_GPU_COMMANDS_COMPLETE ordering; when no CB has
+     * been submitted yet, fall through to preserve initial capture/rotation. */
+    if (mglRenderCommandBufferOwnerHasEncodedWork(command_owner) == 0) {
+        MTL::CommandBuffer* last = static_cast<MTL::CommandBuffer*>(
+            mglRenderCommandBufferOwnerGetLastSubmitted(command_owner));
+        if (last &&
+            last->status() != MTL::CommandBufferStatusNotEnqueued) {
+            if (last->status() == MTL::CommandBufferStatusCompleted ||
+                last->status() == MTL::CommandBufferStatusError) {
+                attachHang(nullptr, 1);
+            } else {
+                attachHang(last, 0);
+            }
+            return;
+        }
+    }
+
     void* submission = nullptr;
     void* command_buffer = nullptr;
     if (mglRenderTakeCommandBufferSubmission(
@@ -548,6 +569,7 @@ int mglRenderExecuteComputeExecutionPlan(MGLCommandBufferOwner * command_buffer_
             if (err && errcap) snprintf(err, errcap, "compute copy-back encoder failed");
             return -1;
         }
+        owner->has_encoded_work = true;
         int encode_result = mglRenderEncodeStageBindingCopyBacks(
             copy_backs, copy_back_count, blit);
         blit->endEncoding();
@@ -722,7 +744,8 @@ int mglRenderGetOrCreateDepthStencilState(MGLPipelineCacheOwner * owner_handle, 
     auto found = owner->depthStencilCache.find(key);
     if (found != owner->depthStencilCache.end()) {
         *depth_stencil_state_out = found->second->state;
-        mgl::PipelineCacheOwner::touch(owner->depthStencilCacheLRU, key);
+        mgl::PipelineCacheOwner::touchIt(owner->depthStencilCacheLRU,
+                                         found->second->lruIt);
         return 0;
     }
 
@@ -739,8 +762,9 @@ int mglRenderGetOrCreateDepthStencilState(MGLPipelineCacheOwner * owner_handle, 
     }
     entry->state = state;
     try {
+        owner->depthStencilCacheLRU.push_back(key);
+        entry->lruIt = std::prev(owner->depthStencilCacheLRU.end());
         owner->depthStencilCache.emplace(key, std::move(entry));
-        mgl::PipelineCacheOwner::touch(owner->depthStencilCacheLRU, key);
         while (owner->depthStencilCache.size() > 64u &&
                !owner->depthStencilCacheLRU.empty()) {
             const mgl::DepthStencilCacheKey oldest =

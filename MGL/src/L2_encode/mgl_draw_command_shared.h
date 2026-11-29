@@ -253,11 +253,19 @@ bool mglAppendStreamMergedData(MGLDrawBatch *batch,
                                const MGLStreamMergeCandidate *candidate,
                                const MGLDrawCommand *srcCmd,
                                MGLDrawCommand *storedCmd);
-void mglTrackPendingBaseBufferReads(GLMContext ctx);
+void mglTrackPendingBaseBufferReads(GLMContext ctx,
+                                    const uint64_t *inline_plain_mask);
 void mglTrackPendingDrawVertexIndexReads(GLMContext ctx,
                                          const MGLDrawCommand *cmd,
                                          bool uses_elements);
+void mglTrackPendingMultiDrawVertexIndexReads(GLMContext ctx,
+                                              GLenum indexType,
+                                              GLuint element_buffer_name,
+                                              const MGLDrawCommand *cmds,
+                                              uint32_t first_idx,
+                                              uint32_t count_cmds);
 void mglTrackPendingDrawBufferReads(GLMContext ctx, const MGLDrawCommand *cmd,
-                                    bool uses_elements);
+                                    bool uses_elements,
+                                    const uint64_t *inline_plain_mask);
 
 #endif

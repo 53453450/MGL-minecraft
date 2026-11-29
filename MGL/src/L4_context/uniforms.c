@@ -3547,7 +3547,15 @@ static void mglUniformStore(GLMContext ctx, Program *program, GLint location,
     /* initBufferData(isUniformConstant=true) internally memcmps and flushes
      * pending draws only when data actually changes — no need for the
      * redundant mglUniformBufferDataWouldChange pre-check here. */
+    const uint64_t prevContentVer = buf ? buf->content_version : 0ull;
+    const uint32_t prevDirtyBits = buf ? buf->data.dirty_bits : 0u;
     initBufferData(ctx, buf, size, ptr, true);
+    if (buf && (buf->content_version != prevContentVer ||
+                ((buf->data.dirty_bits & DIRTY_BUFFER_DATA) &&
+                 !(prevDirtyBits & DIRTY_BUFFER_DATA)) ||
+                prevUniformBuf == NULL || prevUniformSize != size)) {
+        program->plain_uniform_mutation_epoch++;
+    }
     uniformSlot->buffer = buf ? buf->name : 0u;
     uniformSlot->offset = 0;
     uniformSlot->size = size;

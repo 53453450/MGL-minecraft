@@ -219,6 +219,7 @@ static void mglBufferMarkAllocatedUninitialized(Buffer *ptr, MGLBufferInitSource
         ptr->scan_cache[s].live_valid = 0;
     }
     ptr->scan_cache_insert = 0;
+    ptr->index_pattern_kind = 0;
     ptr->last_init_source = source;
     ptr->last_write_offset = 0;
     ptr->last_write_size = ptr->size;
@@ -1643,17 +1644,20 @@ void mglBindBufferBase(GLMContext ctx, GLenum target, GLuint index, GLuint buffe
             base_slot->size != 0 ||
             base_slot->buf != ptr) {
             if (mglBindNoFlushEnabled()) {
-                if (base_slot->buf) {
-                    MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
-                    mglFlushPendingDrawsForBuffer(ctx, base_slot->buf);
-                }
-                /* Also hazard-check the NEW buffer: pending draws may be
-                 * reading it through a different binding slot.  Without
-                 * this, subsequent CPU writes through the new binding
-                 * race with those unflushed draws. */
-                if (ptr != base_slot->buf) {
-                    MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
-                    mglFlushPendingDrawsForBuffer(ctx, ptr);
+                /* Uniform buffers are strictly read-only in GL, and every
+                 * deferred batch snapshots + retains its bound UBO Buffer*
+                 * (any later CPU write flushes via mglFlushPendingDrawsForBuffer
+                 * on the Buffer* itself). Writable targets (SSBO/atomic/XFB)
+                 * still flush on rebind. */
+                if (target != GL_UNIFORM_BUFFER) {
+                    if (base_slot->buf) {
+                        MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
+                        mglFlushPendingDrawsForBuffer(ctx, base_slot->buf);
+                    }
+                    if (ptr != base_slot->buf) {
+                        MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
+                        mglFlushPendingDrawsForBuffer(ctx, ptr);
+                    }
                 }
             } else {
                 MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
@@ -1683,7 +1687,7 @@ void mglBindBufferBase(GLMContext ctx, GLenum target, GLuint index, GLuint buffe
         if (base_slot->buffer != 0 || base_slot->buf != NULL ||
             base_slot->offset != 0 || base_slot->size != 0) {
             if (mglBindNoFlushEnabled()) {
-                if (base_slot->buf) {
+                if (target != GL_UNIFORM_BUFFER && base_slot->buf) {
                     MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
                     mglFlushPendingDrawsForBuffer(ctx, base_slot->buf);
                 }
@@ -1812,7 +1816,7 @@ void mglBindBufferRange(GLMContext ctx, GLenum target, GLuint index, GLuint buff
         if (base_slot->buffer != 0 || base_slot->buf != NULL ||
             base_slot->offset != 0 || base_slot->size != 0) {
             if (mglBindNoFlushEnabled()) {
-                if (base_slot->buf) {
+                if (target != GL_UNIFORM_BUFFER && base_slot->buf) {
                     MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
                     mglFlushPendingDrawsForBuffer(ctx, base_slot->buf);
                 }
@@ -1863,25 +1867,24 @@ void mglBindBufferRange(GLMContext ctx, GLenum target, GLuint index, GLuint buff
             base_slot->size != size ||
             base_slot->buf != ptr) {
             if (mglBindNoFlushEnabled()) {
-                /* Deferred batches either snapshot BufferBaseTarget or store
-                 * a per-command range override.  A pure range rebind of the
-                 * same object is therefore immutable from older draws and is
-                 * not a buffer mutation hazard. */
-                if (base_slot->buf && ptr != base_slot->buf) {
-                    MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
-                    mglFlushPendingDrawsForBuffer(ctx, base_slot->buf);
-                }
-                if (target == GL_UNIFORM_BUFFER && base_slot->buf == ptr &&
-                    (base_slot->offset != offset || base_slot->size != size)) {
-                    ctx->draw_command_buffer.has_deferred_uniform_range_rebind = true;
-                }
-                /* Also hazard-check the NEW buffer: pending draws may be
-                 * reading it through a different binding slot.  Without
-                 * this, subsequent CPU writes through the new binding
-                 * race with those unflushed draws. */
-                if (ptr != base_slot->buf) {
-                    MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
-                    mglFlushPendingDrawsForBuffer(ctx, ptr);
+                /* Deferred batches snapshot + retain UBO BufferBaseTarget or
+                 * store per-command range overrides; UBOs are read-only so
+                 * rebinding a UBO slot is never a data mutation hazard. */
+                if (target == GL_UNIFORM_BUFFER) {
+                    if (base_slot->buf == ptr &&
+                        (base_slot->offset != offset ||
+                         base_slot->size != size)) {
+                        ctx->draw_command_buffer.has_deferred_uniform_range_rebind = true;
+                    }
+                } else {
+                    if (base_slot->buf && ptr != base_slot->buf) {
+                        MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
+                        mglFlushPendingDrawsForBuffer(ctx, base_slot->buf);
+                    }
+                    if (ptr != base_slot->buf) {
+                        MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
+                        mglFlushPendingDrawsForBuffer(ctx, ptr);
+                    }
                 }
             } else {
                 MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);

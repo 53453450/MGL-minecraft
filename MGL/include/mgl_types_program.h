@@ -491,6 +491,10 @@ typedef struct Program_t {
      * lookup).  Built lazily on first upload after link; freed together with
      * the active-uniform cache wherever uniform reflection is invalidated. */
     MGLPlainUniformTypeInfo *plain_uniform_type_table;
+    /* Monotonic counter bumped whenever any default-block (plain) uniform value
+     * in this program mutates. Used by inline plain-uniform snapshotting to
+     * split batches cleanly when glUniform* updates values without flushing. */
+    uint32_t plain_uniform_mutation_epoch;
     char *debug_label;
 } Program;
 /* Dirty-bit bookkeeping for the program record. */

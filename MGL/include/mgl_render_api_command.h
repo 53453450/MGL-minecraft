@@ -798,6 +798,10 @@ void *mglRenderCommandBufferOwnerGetCurrent(MGLCommandBufferOwner *owner);
 /* Returns 1 when current exists, 0 when empty, and -1 for a null owner. */
 int mglRenderCommandBufferOwnerHasCurrent(MGLCommandBufferOwner *owner);
 
+/* Returns 1 when current exists and at least one encoder/present/wait has been
+ * recorded onto it, 0 otherwise. */
+int mglRenderCommandBufferOwnerHasEncodedWork(MGLCommandBufferOwner *owner);
+
 /* Create the next current command buffer from the queue retained by the
  * owner.  Returns 0 on success, 1 when the owner has no queue (adopted
  * fallback), and -1 on allocation/argument failure. */
