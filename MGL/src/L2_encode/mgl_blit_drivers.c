@@ -64,6 +64,7 @@
 
 /* Declared next to its definition in the Objective-C
  * MGLRenderer+Blit_Private.h; repeated here for the C twin below. */
+extern MGLSizeValue mglPlatformShellApplyPendingDrawableSize(void *renderer);
 
 /* Record that `level` of `tex` was written by a GL copy
  * (glCopyImageSubData / its 3D workaround), which writes through Metal.
@@ -2345,16 +2346,26 @@ bool mglBlitResolveFramebufferAttachments(
     readfbo = glm_ctx->active_state->readbuffer;
     drawfbo = glm_ctx->active_state->framebuffer;
 
-    if (drawfbo == NULL) {
-        int max_dst_x = dst_x0 > dst_x1 ? dst_x0 : dst_x1;
-        int max_dst_y = dst_y0 > dst_y1 ? dst_y0 : dst_y1;
-        size_t requested_drawable_width = (size_t)(max_dst_x > 0 ? max_dst_x : 0);
-        size_t requested_drawable_height =
-            (size_t)(max_dst_y > 0 ? max_dst_y : 0);
-        if (mglRendererEnsureLayerDrawableSizeAtLeastWidth(
-                renderer, requested_drawable_width, requested_drawable_height,
-                "blitFramebuffer.defaultDraw")) {
-            mglRendererNextDrawable(renderer);
+    if (drawfbo == NULL || readfbo == NULL) {
+        if (drawfbo == NULL) {
+            int max_dst_x = dst_x0 > dst_x1 ? dst_x0 : dst_x1;
+            int max_dst_y = dst_y0 > dst_y1 ? dst_y0 : dst_y1;
+            size_t requested_drawable_width = (size_t)(max_dst_x > 0 ? max_dst_x : 0);
+            size_t requested_drawable_height =
+                (size_t)(max_dst_y > 0 ? max_dst_y : 0);
+            if (mglRendererEnsureLayerDrawableSizeAtLeastWidth(
+                    renderer, requested_drawable_width, requested_drawable_height,
+                    "blitFramebuffer.defaultDraw")) {
+                mglRendererNextDrawable(renderer);
+            }
+        }
+        /* Wave 2 defers CAMetalLayer nextDrawable acquisition on offscreen user
+         * FBO passes; acquire it on demand here before resolving default-FBO
+         * blit endpoints so userFBO -> FBO 0 blits (e.g. Minecraft MainTarget
+         * present) never bail with drawtexid == NULL. */
+        if (!mglRendererDrawableTexture(renderer)) {
+            (void)mglPlatformShellApplyPendingDrawableSize(renderer);
+            (void)mglRendererNextDrawable(renderer);
         }
     }
 

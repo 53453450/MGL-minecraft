@@ -64,7 +64,7 @@ GLAPI void APIENTRY glGetClipPlane(GLenum plane, GLdouble *equation);
 
 #define REG_W 128
 #define REG_H 128
-#define MAX_TESTS 245
+#define MAX_TESTS 246
 #define SOAK_ITERATIONS 100000u
 #define SOAK_SAMPLE_INTERVAL 4096u
 #define SOAK_DEFAULT_GROWTH_LIMIT_MB 64u
@@ -31617,6 +31617,92 @@ cleanup:
 }
 
 /* ------------------------------------------------------------------ */
+/* Regression: offscreen FBO -> default FBO glBlitFramebuffer when    */
+/* nextDrawable was deferred (e.g. Minecraft 1.21.11 MainTarget       */
+/* present).  Verifies the blit acquires the drawable on demand and   */
+/* preserves OpenGL bottom-left Y orientation (top=RED, bottom=BLUE)  */
+/* rather than bailing and letting swap fallback copy upside-down.    */
+/* ------------------------------------------------------------------ */
+static int test_blit_offscreen_to_default_orientation(unsigned char *pixels,
+                                                      const char *name)
+{
+    (void)pixels;
+    (void)name;
+    int result = -1;
+    GLuint fbo = 0, tex = 0;
+    unsigned char buf[64 * 64 * 4];
+    memset(buf, 0, sizeof(buf));
+
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                           GL_TEXTURE_2D, tex, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        fprintf(stderr, "blit_offscreen_to_default_orientation: FBO incomplete\n");
+        goto cleanup;
+    }
+
+    /* Run 2 frames: frame 0 may resize the layer; frame 1 exercises steady-state
+     * deferred nextDrawable (no resize) where glBlitFramebuffer -> FBO 0 must
+     * still acquire the drawable on demand and preserve GL bottom-left Y order. */
+    for (int frame = 0; frame < 2; frame++) {
+        MGLswapBuffers(NULL);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, 64, 64);
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 32, 64, 32);
+        glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDisable(GL_SCISSOR_TEST);
+
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        glBlitFramebuffer(0, 0, 64, 64, 0, 0, 64, 64,
+                          GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        glReadBuffer(GL_BACK);
+        glFinish();
+        memset(buf, 0, sizeof(buf));
+        glReadPixels(0, 0, 64, 64, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+
+        const unsigned char *bot = &buf[(16 * 64 + 32) * 4];
+        const unsigned char *top = &buf[(48 * 64 + 32) * 4];
+        if (bot[0] > 16 || bot[1] > 16 || bot[2] < 235 ||
+            top[0] < 235 || top[1] > 16 || top[2] > 16) {
+            fprintf(stderr,
+                    "blit_offscreen_to_default_orientation: FAIL frame=%d "
+                    "bot=(%u,%u,%u,%u) want=(0,0,255,255) "
+                    "top=(%u,%u,%u,%u) want=(255,0,0,255)\n",
+                    frame, bot[0], bot[1], bot[2], bot[3],
+                    top[0], top[1], top[2], top[3]);
+            goto cleanup;
+        }
+    }
+    result = 0;
+
+cleanup:
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (fbo) glDeleteFramebuffers(1, &fbo);
+    if (tex) glDeleteTextures(1, &tex);
+    while (glGetError() != GL_NO_ERROR) {
+    }
+    return result;
+}
+
+/* ------------------------------------------------------------------ */
 /* Test registry                                                      */
 /* ------------------------------------------------------------------ */
 typedef struct {
@@ -33418,6 +33504,8 @@ static const TestCase TESTS[] = {
     SELF_CHECK_TEST("compat_quads", test_compat_quads),
     SELF_CHECK_TEST("imgui_style_draw", test_imgui_style_draw),
     SELF_CHECK_TEST("imgui_backend_draw", test_imgui_backend_draw),
+    SELF_CHECK_TEST("blit_offscreen_to_default_orientation",
+                    test_blit_offscreen_to_default_orientation),
     /* depth_test/stencil use probe-style fns (test_depth_probe /
      * test_stencil_probe): hardcoded per-program values.
      * uniform_alias gates the cross-stage uniform-location fix (program.c

@@ -1116,7 +1116,7 @@ void mglTextureReadDrawable(void *renderer, GLMContext glm_ctx,
             (void)mglPlatformShellApplyPendingDrawableSize(renderer);
             (void)mglRendererNextDrawable(renderer);
         }
-        texture = areas.drawable ? mglRendererDrawableTexture(renderer) : NULL;
+        texture = mglRendererDrawableTexture(renderer);
     } else if (mglRenderDefaultDrawBufferIsOffscreen(mgl_drawbuffer,
                                                     _MAX_DRAW_BUFFERS)) {
         texture = mglRendererBackendGetDefaultDrawBufferAttachment(
