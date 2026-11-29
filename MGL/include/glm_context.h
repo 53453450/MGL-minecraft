@@ -104,6 +104,7 @@ void mglDispatchError(GLMContext ctx, const char *func, GLenum error);
 
 struct MGLBlockPool;
 struct MGLFrontendState;
+struct MGLRecorder;
 #include "mgl_types_sync.h"
 #include "glm_state.h" /* GLMState (+ mgl_types_state.h); G5 split */
 #include "mgl_renderer_backend.h"
@@ -286,9 +287,10 @@ typedef struct GLMContextRec_t {
      * uniform snapshots falls back to host issue. */
     const MGLBatchOp *inline_uniform_override_ops;
     uint32_t inline_uniform_override_count;
-    /* v2 immutable state block intern pool and mutable working copy. */
+    /* v2 immutable state block intern pool, mutable working copy, and recorder. */
     struct MGLBlockPool *fe_pool;
     struct MGLFrontendState *fe_state;
+    struct MGLRecorder *fe_recorder;
 } GLMContextRec;
 
 /* 1 when a per-batch host helper has temporarily redirected active_state away

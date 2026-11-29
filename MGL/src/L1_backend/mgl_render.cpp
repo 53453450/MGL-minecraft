@@ -177,6 +177,7 @@ void mglRenderShutdown(void) {
         mgl::releaseBindingStates(renderer);
         mgl::releasePackedStructBuffers(renderer);
         mglAirLoaderShutdown();
+        mglRenderV2ShutdownLocked(renderer);
         if (renderer.retireQueue) {
             mglRetireQueueDestroy(renderer.retireQueue);
             renderer.retireQueue = nullptr;
@@ -232,6 +233,7 @@ void mglRenderWaitForSync(GLMContext glm_ctx, Sync* sync) {
         if (renderer.retireQueue) {
             (void)mglRetireQueueDrainCompleted(renderer.retireQueue, renderer.timeline);
         }
+        mglRenderV2Reclaim(sync->backend->timeline_value);
     } else if (sync->backend && sync->backend->command_buffer) {
         MGLRenderCommandBufferState state = {};
         (void)mglRenderWaitCommandBufferState(

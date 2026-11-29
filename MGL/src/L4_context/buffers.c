@@ -45,6 +45,8 @@
 #include "mgl_safety.h"
 #include "mgl_frame_activity.h"
 #include "mgl_render_api_buffer.h"
+#include "mgl_render_api_v2.h"
+#include "../frontend/recorder.h"
 
 // Used to recover from a corrupted context pointer (e.g. small non-NULL values like 0x2f)
 extern void mgl_lazy_init(void);
@@ -2696,6 +2698,16 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
     {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
+    }
+
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder) {
+        MGLPayloadCopyBuf64 cp;
+        cp.src = (MGLResourceId)src_buf->name;
+        cp.dst = (MGLResourceId)dst_buf->name;
+        cp.src_offset = (uint64_t)readOffset;
+        cp.dst_offset = (uint64_t)writeOffset;
+        cp.size = (uint64_t)size;
+        (void)mglRecPushCopyBuffer(ctx->fe_recorder, &cp);
     }
 
     mglFlushPendingDrawsForBufferRange(ctx, dst_buf, writeOffset, size);

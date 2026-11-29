@@ -51,6 +51,8 @@
 #include "mgl_render_api_binding.h" /* mglResolveProgramForStageFromState */
 #include "mgl_draw_buffer.h"        /* mglMetalDrawBufferCount / At */
 #include "mgl_shader_abi.h"         /* mglAdvancedBlendEquationIndex */
+#include "mgl_render_api_v2.h"
+#include "../frontend/recorder.h"
 
 extern void mglInvalidateColorShadowsForDraw(GLMContext ctx);
 extern Program *mglResolveProgramForStageFromState(GLMContext ctx, int stage);
@@ -1916,6 +1918,24 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
      * rgb10a2_shadow textures exist; fixes omission in 7/11 old entries). */
     mglInvalidateColorShadowsForDraw(ctx);
 
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+        uint32_t inst = instanced ? (uint32_t)cmd->instanceCount : 1u;
+        if (!indexed) {
+            (void)mglRecPushDraw(ctx->fe_recorder, ctx->fe_state,
+                                 (uint8_t)cmd->mode, (uint32_t)cmd->first,
+                                 (uint32_t)cmd->count, inst, cmd->baseInstance);
+        } else {
+            uint16_t pkt_flags = (cmd->indexType == GL_UNSIGNED_INT)
+                                     ? (uint16_t)MGL_PKT_FLAG_INDEX_U32
+                                     : 0u;
+            (void)mglRecPushDrawIndexed(ctx->fe_recorder, ctx->fe_state,
+                                        (uint8_t)cmd->mode, pkt_flags,
+                                        (uint32_t)cmd->count, inst,
+                                        (int32_t)cmd->baseVertex,
+                                        (uint32_t)cmd->indexBufferOffset);
+        }
+    }
+
     /* S11 (former): GL_PATCHES used to bypass deferred unconditionally —
      * the tessellation compute/native path had no batch representation.
      * Patch draws now record into batches like GS draws (see the unified
@@ -2657,7 +2677,30 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
 
     ERROR_CHECK_RETURN(validate_program(ctx, mode), GL_INVALID_OPERATION);
 
-
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+        MGLPayloadMultiDrawIndexed stack_items[64];
+        MGLPayloadMultiDrawIndexed *items =
+            (drawcount <= 64)
+                ? stack_items
+                : (MGLPayloadMultiDrawIndexed *)malloc(
+                      (size_t)drawcount * sizeof(MGLPayloadMultiDrawIndexed));
+        if (items) {
+            for (GLsizei i = 0; i < drawcount; i++) {
+                items[i].count = (uint32_t)count[i];
+                items[i].base_vertex = (int32_t)basevertex[i];
+                items[i].index_offset = (uint32_t)(uintptr_t)indices[i];
+            }
+            uint16_t pkt_flags = (type == GL_UNSIGNED_INT)
+                                     ? (uint16_t)MGL_PKT_FLAG_INDEX_U32
+                                     : 0u;
+            (void)mglRecPushMultiDrawIndexed(ctx->fe_recorder, ctx->fe_state,
+                                             (uint8_t)mode, pkt_flags,
+                                             items, (uint32_t)drawcount, 0u);
+            if (items != stack_items) {
+                free(items);
+            }
+        }
+    }
 
     if (mglCurrentExpandedGeometryDrawProgram(ctx)) {
         /* GS expansion cannot be replayed as a deferred batch. */

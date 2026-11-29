@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
 #include "block_pool.h"
 
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -33,9 +34,10 @@ typedef struct MGLKindPool {
 } MGLKindPool;
 
 struct MGLBlockPool {
-    MGLKindPool kinds[MGL_BLK_COUNT];
-    uint64_t    hits;
-    uint64_t    misses;
+    pthread_mutex_t lock;
+    MGLKindPool     kinds[MGL_BLK_COUNT];
+    uint64_t        hits;
+    uint64_t        misses;
 };
 
 static size_t mglBlockKindSize(MGLBlockKind kind)
@@ -134,6 +136,10 @@ MGLBlockPool *mglBlockPoolCreate(void)
     if (!pool) {
         return NULL;
     }
+    if (pthread_mutex_init(&pool->lock, NULL) != 0) {
+        free(pool);
+        return NULL;
+    }
     for (int k = 0; k < MGL_BLK_COUNT; k++) {
         MGLKindPool *kp = &pool->kinds[k];
         kp->block_size = mglBlockKindSize((MGLBlockKind)k);
@@ -166,6 +172,7 @@ void mglBlockPoolDestroy(MGLBlockPool *pool)
         free(kp->free_list);
         free(kp->hash_table);
     }
+    pthread_mutex_destroy(&pool->lock);
     free(pool);
 }
 
@@ -177,14 +184,17 @@ MGLBlockId mglBlockPoolIntern(MGLBlockPool *pool,
     if (!pool || !block_data || (int)kind < 0 || kind >= MGL_BLK_COUNT) {
         return MGL_BLOCK_ID_INVALID;
     }
+    pthread_mutex_lock(&pool->lock);
     MGLKindPool *kp = &pool->kinds[kind];
     if (size != kp->block_size || kp->block_size == 0u) {
+        pthread_mutex_unlock(&pool->lock);
         return MGL_BLOCK_ID_INVALID;
     }
 
     uint64_t hash = mglBlockHashBytes(block_data, size);
     if ((kp->live_count + 1u) * 10u >= kp->hash_cap * 6u) {
         if (mglKindPoolRehash(kp, kp->hash_cap * 2u) != 0) {
+            pthread_mutex_unlock(&pool->lock);
             return MGL_BLOCK_ID_INVALID;
         }
     }
@@ -208,6 +218,7 @@ MGLBlockId mglBlockPoolIntern(MGLBlockPool *pool,
                 mglBlockEqualPayload(slot->data, block_data, size)) {
                 slot->refcount++;
                 pool->hits++;
+                pthread_mutex_unlock(&pool->lock);
                 return (MGLBlockId)entry;
             }
         }
@@ -223,6 +234,7 @@ MGLBlockId mglBlockPoolIntern(MGLBlockPool *pool,
             MGLBlockSlot *ns = (MGLBlockSlot *)realloc(
                 kp->slots, (size_t)new_cap * sizeof(MGLBlockSlot));
             if (!ns) {
+                pthread_mutex_unlock(&pool->lock);
                 return MGL_BLOCK_ID_INVALID;
             }
             memset(ns + kp->slot_cap, 0,
@@ -237,6 +249,7 @@ MGLBlockId mglBlockPoolIntern(MGLBlockPool *pool,
     if (!dst->data) {
         dst->data = (uint8_t *)malloc(size);
         if (!dst->data) {
+            pthread_mutex_unlock(&pool->lock);
             return MGL_BLOCK_ID_INVALID;
         }
     }
@@ -250,6 +263,7 @@ MGLBlockId mglBlockPoolIntern(MGLBlockPool *pool,
 
     uint32_t insert_pos = (first_tombstone != UINT32_MAX) ? first_tombstone : pos;
     kp->hash_table[insert_pos] = slot_idx;
+    pthread_mutex_unlock(&pool->lock);
     return (MGLBlockId)slot_idx;
 }
 
@@ -258,10 +272,12 @@ void mglBlockPoolRetain(MGLBlockPool *pool, MGLBlockKind kind, MGLBlockId id)
     if (!pool || (int)kind < 0 || kind >= MGL_BLK_COUNT || id == MGL_BLOCK_ID_INVALID) {
         return;
     }
+    pthread_mutex_lock(&pool->lock);
     MGLKindPool *kp = &pool->kinds[kind];
     if (id < kp->slot_used && kp->slots[id].in_use) {
         kp->slots[id].refcount++;
     }
+    pthread_mutex_unlock(&pool->lock);
 }
 
 void mglBlockPoolRelease(MGLBlockPool *pool, MGLBlockKind kind, MGLBlockId id)
@@ -269,13 +285,16 @@ void mglBlockPoolRelease(MGLBlockPool *pool, MGLBlockKind kind, MGLBlockId id)
     if (!pool || (int)kind < 0 || kind >= MGL_BLK_COUNT || id == MGL_BLOCK_ID_INVALID) {
         return;
     }
+    pthread_mutex_lock(&pool->lock);
     MGLKindPool *kp = &pool->kinds[kind];
     if (id >= kp->slot_used || !kp->slots[id].in_use) {
+        pthread_mutex_unlock(&pool->lock);
         return;
     }
     MGLBlockSlot *slot = &kp->slots[id];
     if (slot->refcount > 1u) {
         slot->refcount--;
+        pthread_mutex_unlock(&pool->lock);
         return;
     }
     mglKindPoolRemoveHash(kp, slot->content_hash, id);
@@ -294,6 +313,7 @@ void mglBlockPoolRelease(MGLBlockPool *pool, MGLBlockKind kind, MGLBlockId id)
     if (kp->free_count < kp->free_cap) {
         kp->free_list[kp->free_count++] = id;
     }
+    pthread_mutex_unlock(&pool->lock);
 }
 
 const void *mglBlockPoolGet(const MGLBlockPool *pool,
@@ -303,11 +323,15 @@ const void *mglBlockPoolGet(const MGLBlockPool *pool,
     if (!pool || (int)kind < 0 || kind >= MGL_BLK_COUNT || id == MGL_BLOCK_ID_INVALID) {
         return NULL;
     }
+    pthread_mutex_t *mtx = &((MGLBlockPool *)pool)->lock;
+    pthread_mutex_lock(mtx);
     const MGLKindPool *kp = &pool->kinds[kind];
-    if (id >= kp->slot_used || !kp->slots[id].in_use) {
-        return NULL;
+    const void *data = NULL;
+    if (id < kp->slot_used && kp->slots[id].in_use) {
+        data = kp->slots[id].data;
     }
-    return kp->slots[id].data;
+    pthread_mutex_unlock(mtx);
+    return data;
 }
 
 void mglBlockPoolStats(const MGLBlockPool *pool,
@@ -321,6 +345,8 @@ void mglBlockPoolStats(const MGLBlockPool *pool,
         if (live_blocks_out) *live_blocks_out = 0u;
         return;
     }
+    pthread_mutex_t *mtx = &((MGLBlockPool *)pool)->lock;
+    pthread_mutex_lock(mtx);
     if (hits_out) *hits_out = pool->hits;
     if (misses_out) *misses_out = pool->misses;
     if (live_blocks_out) {
@@ -330,6 +356,7 @@ void mglBlockPoolStats(const MGLBlockPool *pool,
         }
         *live_blocks_out = total;
     }
+    pthread_mutex_unlock(mtx);
 }
 
 double mglBlockPoolHitRate(const MGLBlockPool *pool)
@@ -337,6 +364,10 @@ double mglBlockPoolHitRate(const MGLBlockPool *pool)
     if (!pool) {
         return 0.0;
     }
+    pthread_mutex_t *mtx = &((MGLBlockPool *)pool)->lock;
+    pthread_mutex_lock(mtx);
     uint64_t total = pool->hits + pool->misses;
-    return total ? ((double)pool->hits / (double)total) : 0.0;
+    double rate = total ? ((double)pool->hits / (double)total) : 0.0;
+    pthread_mutex_unlock(mtx);
+    return rate;
 }

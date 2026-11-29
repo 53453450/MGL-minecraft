@@ -36,6 +36,8 @@
 #include "glm_context.h"
 #include "draw_command.h"
 #include "mgl.h" /* mglFlush for ClientWaitSync FLUSH_COMMANDS_BIT */
+#include "mgl_render_api_v2.h"
+#include "../frontend/recorder.h"
 
 Sync *newSync(GLMContext ctx)
 {
@@ -380,9 +382,16 @@ GLenum  mglClientWaitSync(GLMContext ctx, GLsync sync, GLbitfield flags, GLuint6
         goto cleanup;
     }
 
-    /* timeout == 0 is a non-blocking probe: return immediately without waiting. */
+    /* timeout == 0 is a non-blocking probe: auto-kick v2 encode thread so
+     * Sodium fence polling never stalls, then return immediately without waiting. */
     if (timeout == 0)
     {
+        if (mglRenderV2PacketPathEnabled()) {
+            if (ctx && ctx->fe_recorder) {
+                mglRecorderFlush(ctx->fe_recorder);
+            }
+            mglRenderV2Kick();
+        }
         result = GL_TIMEOUT_EXPIRED;
         goto cleanup;
     }

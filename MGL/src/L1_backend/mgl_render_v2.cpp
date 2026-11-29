@@ -1,0 +1,456 @@
+/* SPDX-License-Identifier: LGPL-3.0-only */
+#include "mgl_metal.h"
+#include "mgl_air_loader.h"
+#include "mgl_env_flag.h"
+#include "mgl_render_internal.h"
+
+#include <cstdlib>
+#include <unordered_map>
+
+namespace {
+
+bool envFlagTrueDefault(const char* name, bool default_val) {
+    const char* v = std::getenv(name);
+    if (!v || !v[0]) return default_val;
+    if (v[0] == '0' && v[1] == '\0') return false;
+    return true;
+}
+
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+
+struct V2DepthStencilCache {
+    std::mutex mutex;
+    std::unordered_map<uint64_t, MTL::DepthStencilState*> states;
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto& kv : states) {
+            if (kv.second) kv.second->release();
+        }
+        states.clear();
+    }
+};
+
+V2DepthStencilCache& v2DepthStencilCache() {
+    static V2DepthStencilCache* instance = new V2DepthStencilCache();
+    return *instance;
+}
+
+MTL::CompareFunction glCompareToMtl(uint32_t gl_func) {
+    switch (gl_func) {
+    case 0x0200: return MTL::CompareFunctionNever;
+    case 0x0201: return MTL::CompareFunctionLess;
+    case 0x0202: return MTL::CompareFunctionEqual;
+    case 0x0203: return MTL::CompareFunctionLessEqual;
+    case 0x0204: return MTL::CompareFunctionGreater;
+    case 0x0205: return MTL::CompareFunctionNotEqual;
+    case 0x0206: return MTL::CompareFunctionGreaterEqual;
+    case 0x0207:
+    default:     return MTL::CompareFunctionAlways;
+    }
+}
+
+void* v2BeginCommandBuffer(void* user) {
+    auto* r = static_cast<mgl::Renderer*>(user);
+    if (!r || !r->v2Queue) return nullptr;
+    MTL::CommandBuffer* cb = r->v2Queue->commandBuffer();
+    if (cb) cb->retain();
+    return cb;
+}
+
+void v2CommitCommandBuffer(void* /*user*/, void* mtl_cb) {
+    auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
+    if (!cb) return;
+    cb->commit();
+    cb->release();
+}
+
+const void* v2ResolveDS(void* user, const MGLDepthStencilKey* key) {
+    auto* r = static_cast<mgl::Renderer*>(user);
+    if (!r || !r->device || !key) return nullptr;
+    V2DepthStencilCache& cache = v2DepthStencilCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.states.find(key->hash);
+        if (it != cache.states.end()) {
+            return it->second;
+        }
+    }
+    MTL::DepthStencilDescriptor* desc = MTL::DepthStencilDescriptor::alloc()->init();
+    if (!desc) return nullptr;
+    desc->setDepthCompareFunction(key->depth_test_enable
+                                      ? glCompareToMtl(key->depth_func)
+                                      : MTL::CompareFunctionAlways);
+    desc->setDepthWriteEnabled(key->depth_test_enable && key->depth_write_enable);
+    MTL::DepthStencilState* state = r->device->newDepthStencilState(desc);
+    desc->release();
+    if (!state) return nullptr;
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    auto [it, inserted] = cache.states.emplace(key->hash, state);
+    if (!inserted) {
+        state->release();
+        return it->second;
+    }
+    return state;
+}
+
+void* v2BeginRenderPassFB(void* user,
+                          void* mtl_cb,
+                          const MGLBlockFramebuffer* fb,
+                          bool has_clear,
+                          const MGLPayloadClear* clear_data) {
+    auto* r = static_cast<mgl::Renderer*>(user);
+    auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
+    if (!r || !r->v2Runtime || !cb || !fb) return nullptr;
+    MGLResourceTable* res_tbl = mglV2RuntimeResources(r->v2Runtime);
+    if (!res_tbl) return nullptr;
+
+    MTL::RenderPassDescriptor* rp = MTL::RenderPassDescriptor::alloc()->init();
+    if (!rp) return nullptr;
+
+    bool has_any_attachment = false;
+    const uint32_t clr_mask = (has_clear && clear_data) ? clear_data->clear_mask : 0u;
+
+    for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
+        if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
+        MGLResourceId tex_id = fb->color[i].texture_id;
+        if (tex_id == MGL_RESOURCE_ID_INVALID) continue;
+        const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, tex_id);
+        if (!res || !res->mtl_object) continue;
+        auto* att = rp->colorAttachments()->object(i);
+        att->setTexture(static_cast<MTL::Texture*>(res->mtl_object));
+        att->setLevel(fb->color[i].level);
+        att->setSlice(fb->color[i].layer);
+        if ((clr_mask & 0x4000u /* GL_COLOR_BUFFER_BIT */) &&
+            (clear_data->color_buf_mask & (1u << i))) {
+            att->setLoadAction(MTL::LoadActionClear);
+            att->setClearColor(MTL::ClearColor::Make(
+                clear_data->color[i][0], clear_data->color[i][1],
+                clear_data->color[i][2], clear_data->color[i][3]));
+        } else {
+            att->setLoadAction(MTL::LoadActionLoad);
+        }
+        att->setStoreAction(MTL::StoreActionStore);
+        has_any_attachment = true;
+    }
+
+    if (fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
+        const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->depth.texture_id);
+        if (res && res->mtl_object) {
+            auto* datt = rp->depthAttachment();
+            datt->setTexture(static_cast<MTL::Texture*>(res->mtl_object));
+            datt->setLevel(fb->depth.level);
+            datt->setSlice(fb->depth.layer);
+            if (clr_mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) {
+                datt->setLoadAction(MTL::LoadActionClear);
+                datt->setClearDepth(clear_data->depth);
+            } else {
+                datt->setLoadAction(MTL::LoadActionLoad);
+            }
+            datt->setStoreAction(MTL::StoreActionStore);
+            has_any_attachment = true;
+        }
+    }
+
+    if (fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
+        const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->stencil.texture_id);
+        if (res && res->mtl_object) {
+            auto* satt = rp->stencilAttachment();
+            satt->setTexture(static_cast<MTL::Texture*>(res->mtl_object));
+            satt->setLevel(fb->stencil.level);
+            satt->setSlice(fb->stencil.layer);
+            if (clr_mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) {
+                satt->setLoadAction(MTL::LoadActionClear);
+                satt->setClearStencil(clear_data->stencil);
+            } else {
+                satt->setLoadAction(MTL::LoadActionLoad);
+            }
+            satt->setStoreAction(MTL::StoreActionStore);
+            has_any_attachment = true;
+        }
+    }
+
+    MTL::RenderCommandEncoder* enc = nullptr;
+    if (has_any_attachment) {
+        enc = cb->renderCommandEncoder(rp);
+    }
+    rp->release();
+    return enc;
+}
+
+void* v2BeginComputePass(void* /*user*/, void* mtl_cb) {
+    auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
+    return cb ? cb->computeCommandEncoder() : nullptr;
+}
+
+void* v2BeginBlitPass(void* /*user*/, void* mtl_cb) {
+    auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
+    return cb ? cb->blitCommandEncoder() : nullptr;
+}
+
+void v2EndPass(void* /*user*/, MGLPassKind kind, void* mtl_encoder) {
+    if (!mtl_encoder) return;
+    switch (kind) {
+    case MGL_PASS_RENDER:
+        static_cast<MTL::RenderCommandEncoder*>(mtl_encoder)->endEncoding();
+        break;
+    case MGL_PASS_COMPUTE:
+        static_cast<MTL::ComputeCommandEncoder*>(mtl_encoder)->endEncoding();
+        break;
+    case MGL_PASS_BLIT:
+        static_cast<MTL::BlitCommandEncoder*>(mtl_encoder)->endEncoding();
+        break;
+    case MGL_PASS_NONE:
+    default:
+        break;
+    }
+}
+
+void v2EmitBarrier(void* /*user*/,
+                   MGLPassKind kind,
+                   void* mtl_encoder,
+                   bool buffers,
+                   bool textures) {
+    if (!mtl_encoder || (!buffers && !textures)) return;
+    MTL::BarrierScope scope = static_cast<MTL::BarrierScope>(0);
+    if (buffers) scope |= MTL::BarrierScopeBuffers;
+    if (textures) scope |= MTL::BarrierScopeTextures;
+    if (kind == MGL_PASS_RENDER) {
+        static_cast<MTL::RenderCommandEncoder*>(mtl_encoder)->memoryBarrier(
+            scope,
+            MTL::RenderStageVertex | MTL::RenderStageFragment,
+            MTL::RenderStageVertex | MTL::RenderStageFragment);
+    } else if (kind == MGL_PASS_COMPUTE) {
+        static_cast<MTL::ComputeCommandEncoder*>(mtl_encoder)->memoryBarrier(scope);
+    }
+}
+
+void v2BlitCopyBuffer(void* /*user*/,
+                      void* mtl_blit_encoder,
+                      const void* src_mtl,
+                      uint64_t src_off,
+                      const void* dst_mtl,
+                      uint64_t dst_off,
+                      uint64_t size) {
+    if (!mtl_blit_encoder || !src_mtl || !dst_mtl || size == 0u) return;
+    auto* enc = static_cast<MTL::BlitCommandEncoder*>(mtl_blit_encoder);
+    enc->copyFromBuffer(static_cast<const MTL::Buffer*>(src_mtl),
+                        static_cast<NS::UInteger>(src_off),
+                        const_cast<MTL::Buffer*>(static_cast<const MTL::Buffer*>(dst_mtl)),
+                        static_cast<NS::UInteger>(dst_off),
+                        static_cast<NS::UInteger>(size));
+}
+
+#endif /* !MGL_PLATFORM_SHELL_SMOKE */
+
+}  // namespace
+
+void mglRenderV2InitLocked(mgl::Renderer& renderer) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (!mglRenderV2PacketPathEnabled() || !renderer.device || renderer.v2Runtime) {
+        return;
+    }
+    if (!renderer.v2Queue) {
+        renderer.v2Queue = renderer.device->newCommandQueue();
+    }
+    MGLV2RuntimeConfig cfg{};
+    cfg.mtl_device = renderer.device;
+    cfg.ring_capacity_bytes = 4u * 1024u * 1024u;
+    cfg.initial_resource_capacity = 1024u;
+    cfg.async_encode_thread = envFlagTrueDefault("MGL_ENCODE_THREAD", true);
+    cfg.paranoid_hazard = mgl_env_flag_enabled("MGL_HAZARD_STRICT_PARANOID") != 0;
+    cfg.encode_thread_hooks.user = &renderer;
+    cfg.encode_thread_hooks.begin_command_buffer = &v2BeginCommandBuffer;
+    cfg.encode_thread_hooks.commit_command_buffer = &v2CommitCommandBuffer;
+    cfg.executor_hooks.user = &renderer;
+    cfg.executor_hooks.resolve_ds = &v2ResolveDS;
+    cfg.executor_hooks.begin_render_pass_fb = &v2BeginRenderPassFB;
+    cfg.executor_hooks.begin_compute_pass = &v2BeginComputePass;
+    cfg.executor_hooks.begin_blit_pass = &v2BeginBlitPass;
+    cfg.executor_hooks.end_pass = &v2EndPass;
+    cfg.executor_hooks.emit_barrier = &v2EmitBarrier;
+    cfg.executor_hooks.blit_copy_buffer = &v2BlitCopyBuffer;
+    renderer.v2Runtime = mglV2RuntimeCreate(&cfg);
+#else
+    (void)renderer;
+#endif
+}
+
+void mglRenderV2ShutdownLocked(mgl::Renderer& renderer) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (renderer.v2Runtime) {
+        mglV2RuntimeDestroy(renderer.v2Runtime);
+        renderer.v2Runtime = nullptr;
+    }
+    v2DepthStencilCache().clear();
+    if (renderer.v2Queue) {
+        renderer.v2Queue->release();
+        renderer.v2Queue = nullptr;
+    }
+#else
+    (void)renderer;
+#endif
+}
+
+extern "C" {
+
+bool mglRenderV2PacketPathEnabled(void) {
+    return mgl_env_flag_enabled("MGL_V2_PACKET_PATH") != 0;
+}
+
+uint64_t mglRenderV2SubmitPackets(const void* packets,
+                                  uint32_t packet_count,
+                                  const uint8_t* payload_base,
+                                  uint32_t payload_size,
+                                  MGLRenderV2BlockLookupFn lookup_fn,
+                                  const void* block_store,
+                                  void* chunk_handle,
+                                  MGLRenderV2ChunkReleaseFn release_fn,
+                                  void* release_user,
+                                  bool commit_after) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    MGLV2Runtime* rt = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        if (!r.v2Runtime && r.device && mglRenderV2PacketPathEnabled()) {
+            mglRenderV2InitLocked(r);
+        }
+        rt = r.v2Runtime;
+    }
+    if (!rt || !packets || packet_count == 0u) {
+        if (release_fn) release_fn(chunk_handle, release_user);
+        return 0u;
+    }
+    MGLEncodeWorkItem item{};
+    item.packets = static_cast<const MGLPacket*>(packets);
+    item.packet_count = packet_count;
+    item.payload_base = payload_base;
+    item.payload_size = payload_size;
+    item.lookup_fn = reinterpret_cast<MGLBlockLookupFn>(lookup_fn);
+    item.block_store = block_store;
+    item.chunk_handle = chunk_handle;
+    item.release_fn = release_fn;
+    item.release_user = release_user;
+    item.commit_after = commit_after;
+    return mglV2RuntimeSubmitChunk(rt, &item);
+#else
+    (void)packets;
+    (void)packet_count;
+    (void)payload_base;
+    (void)payload_size;
+    (void)lookup_fn;
+    (void)block_store;
+    (void)commit_after;
+    if (release_fn) release_fn(chunk_handle, release_user);
+    return 0u;
+#endif
+}
+
+void mglRenderV2Kick(void) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    MGLV2Runtime* rt = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        rt = r.v2Runtime;
+    }
+    if (rt) mglV2RuntimeKick(rt);
+#endif
+}
+
+void mglRenderV2Drain(void) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    MGLV2Runtime* rt = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        rt = r.v2Runtime;
+    }
+    if (rt) mglV2RuntimeDrain(rt);
+#endif
+}
+
+void mglRenderV2Reclaim(uint64_t completed_timeline_value) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    MGLV2Runtime* rt = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        rt = r.v2Runtime;
+    }
+    if (rt) mglV2RuntimeReclaim(rt, completed_timeline_value);
+#else
+    (void)completed_timeline_value;
+#endif
+}
+
+uint32_t mglRenderV2RegisterResource(uint32_t kind,
+                                     void* mtl_object,
+                                     uint64_t size_bytes,
+                                     bool pin_shared) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    if (!r.v2Runtime && r.device && mglRenderV2PacketPathEnabled()) {
+        mglRenderV2InitLocked(r);
+    }
+    if (!r.v2Runtime) return MGL_RESOURCE_ID_INVALID;
+    MGLResourceTable* tbl = mglV2RuntimeResources(r.v2Runtime);
+    if (!tbl) return MGL_RESOURCE_ID_INVALID;
+    return mglResourceTableAlloc(tbl, static_cast<MGLResourceKind>(kind),
+                                 mtl_object, size_bytes, pin_shared);
+#else
+    (void)kind;
+    (void)mtl_object;
+    (void)size_bytes;
+    (void)pin_shared;
+    return 0u;
+#endif
+}
+
+void mglRenderV2UnregisterResource(uint32_t resource_id) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    if (!r.v2Runtime || resource_id == MGL_RESOURCE_ID_INVALID) return;
+    MGLResourceTable* tbl = mglV2RuntimeResources(r.v2Runtime);
+    if (!tbl) return;
+    void* old_obj = nullptr;
+    MGLTimelineValue old_tl = 0u;
+    (void)mglResourceTableFree(tbl, resource_id, &old_obj, &old_tl);
+#else
+    (void)resource_id;
+#endif
+}
+
+void mglRenderV2GetStats(uint64_t* packets_executed,
+                         uint64_t* draws_issued,
+                         uint64_t* multi_draw_batches,
+                         uint64_t* compute_dispatches,
+                         uint64_t* blit_copies) {
+    if (packets_executed) *packets_executed = 0u;
+    if (draws_issued) *draws_issued = 0u;
+    if (multi_draw_batches) *multi_draw_batches = 0u;
+    if (compute_dispatches) *compute_dispatches = 0u;
+    if (blit_copies) *blit_copies = 0u;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    MGLV2Runtime* rt = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        rt = r.v2Runtime;
+    }
+    if (!rt) return;
+    MGLExecutor* exec = mglV2RuntimeExecutor(rt);
+    if (!exec) return;
+    MGLExecutorStats st = mglExecutorGetStats(exec);
+    if (packets_executed) *packets_executed = st.packets_executed;
+    if (draws_issued) *draws_issued = st.draws_issued;
+    if (multi_draw_batches) *multi_draw_batches = st.multi_draw_batches;
+    if (compute_dispatches) *compute_dispatches = st.compute_dispatches;
+    if (blit_copies) *blit_copies = st.blit_copies;
+#endif
+}
+
+}  // extern "C"

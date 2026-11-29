@@ -49,6 +49,7 @@ struct MGLExecutor {
 
     void ensurePass(const MGLHazardAction& act,
                     MGLBlockId fbo_blk,
+                    const MGLBlockFramebuffer* fb_data,
                     bool has_clear,
                     const MGLPayloadClear* clear_data) {
         if (act.need_end_pass) {
@@ -59,9 +60,15 @@ struct MGLExecutor {
             active_pass_kind = act.target_pass_kind;
             stats.passes_opened++;
             if (act.target_pass_kind == MGL_PASS_RENDER) {
-                active_encoder = hooks.begin_render_pass
-                    ? hooks.begin_render_pass(hooks.user, current_cb, fbo_blk, has_clear, clear_data)
-                    : nullptr;
+                if (hooks.begin_render_pass_fb) {
+                    active_encoder = hooks.begin_render_pass_fb(
+                        hooks.user, current_cb, fb_data, has_clear, clear_data);
+                } else if (hooks.begin_render_pass) {
+                    active_encoder = hooks.begin_render_pass(
+                        hooks.user, current_cb, fbo_blk, has_clear, clear_data);
+                } else {
+                    active_encoder = nullptr;
+                }
                 mglEncoderShadowReset(&shadow, active_encoder);
             } else if (act.target_pass_kind == MGL_PASS_COMPUTE) {
                 active_encoder = hooks.begin_compute_pass
@@ -229,18 +236,31 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         clr = reinterpret_cast<const MGLPayloadClear*>(
                             payload_base + op.payload_offset);
                     }
+                    const MGLBlockFramebuffer* fb_data =
+                        (lookup && op.sv.blk[MGL_BLK_FRAMEBUFFER] != MGL_BLOCK_ID_INVALID)
+                            ? static_cast<const MGLBlockFramebuffer*>(
+                                  lookup(block_store, MGL_BLK_FRAMEBUFFER,
+                                         op.sv.blk[MGL_BLK_FRAMEBUFFER]))
+                            : nullptr;
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
-                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], clr != nullptr, clr);
+                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data,
+                                     clr != nullptr, clr);
                     break;
                 }
 
                 case MGL_OP_RENDER_DRAW: {
+                    const MGLBlockFramebuffer* fb_data =
+                        (lookup && op.sv.blk[MGL_BLK_FRAMEBUFFER] != MGL_BLOCK_ID_INVALID)
+                            ? static_cast<const MGLBlockFramebuffer*>(
+                                  lookup(block_store, MGL_BLK_FRAMEBUFFER,
+                                         op.sv.blk[MGL_BLK_FRAMEBUFFER]))
+                            : nullptr;
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
-                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], false, nullptr);
+                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data, false, nullptr);
                     exec->bindRenderState(op, lookup, block_store, false);
                     mglEncoderShadowDrawPrimitives(&exec->shadow,
                                                    glPrimToMtl(op.prim_mode),
@@ -252,10 +272,16 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 }
 
                 case MGL_OP_RENDER_DRAW_INDEXED: {
+                    const MGLBlockFramebuffer* fb_data =
+                        (lookup && op.sv.blk[MGL_BLK_FRAMEBUFFER] != MGL_BLOCK_ID_INVALID)
+                            ? static_cast<const MGLBlockFramebuffer*>(
+                                  lookup(block_store, MGL_BLK_FRAMEBUFFER,
+                                         op.sv.blk[MGL_BLK_FRAMEBUFFER]))
+                            : nullptr;
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
-                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], false, nullptr);
+                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data, false, nullptr);
                     exec->bindRenderState(op, lookup, block_store, false);
                     const void* ibo_mtl = nullptr;
                     if (exec->resources && lookup &&
@@ -284,10 +310,16 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
 
                 case MGL_OP_RENDER_MULTI_DRAW_INDEXED: {
                     /* Sodium hot path: single packet, single state bind, tight draw loop. */
+                    const MGLBlockFramebuffer* fb_data =
+                        (lookup && op.sv.blk[MGL_BLK_FRAMEBUFFER] != MGL_BLOCK_ID_INVALID)
+                            ? static_cast<const MGLBlockFramebuffer*>(
+                                  lookup(block_store, MGL_BLK_FRAMEBUFFER,
+                                         op.sv.blk[MGL_BLK_FRAMEBUFFER]))
+                            : nullptr;
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
-                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], false, nullptr);
+                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data, false, nullptr);
                     exec->bindRenderState(op, lookup, block_store, false);
                     const void* ibo_mtl = nullptr;
                     if (exec->resources && lookup &&
@@ -329,10 +361,16 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
 
                 case MGL_OP_RENDER_MESH_GS: {
                     /* Single-path Metal Mesh Shader GS lowering. */
+                    const MGLBlockFramebuffer* fb_data =
+                        (lookup && op.sv.blk[MGL_BLK_FRAMEBUFFER] != MGL_BLOCK_ID_INVALID)
+                            ? static_cast<const MGLBlockFramebuffer*>(
+                                  lookup(block_store, MGL_BLK_FRAMEBUFFER,
+                                         op.sv.blk[MGL_BLK_FRAMEBUFFER]))
+                            : nullptr;
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
-                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], false, nullptr);
+                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data, false, nullptr);
                     exec->bindRenderState(op, lookup, block_store, true);
                     const uint32_t prim_count = op.arg1 > 0 ? op.arg1 : 1u;
                     const uint32_t grid_x = (prim_count + 31u) / 32u;
@@ -348,7 +386,11 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{true, false, false, MGL_PASS_COMPUTE, 1};
-                    exec->ensurePass(act, MGL_BLOCK_ID_INVALID, false, nullptr);
+                    exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
+                    if (exec->hooks.dispatch_compute && exec->active_encoder) {
+                        exec->hooks.dispatch_compute(exec->hooks.user, exec->active_encoder,
+                                                     op.arg0, op.arg1, static_cast<uint32_t>(op.arg2));
+                    }
                     exec->stats.compute_dispatches++;
                     break;
                 }
@@ -357,7 +399,23 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1};
-                    exec->ensurePass(act, MGL_BLOCK_ID_INVALID, false, nullptr);
+                    exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
+                    if (exec->hooks.blit_copy_buffer && exec->active_encoder &&
+                        exec->resources && payload_base &&
+                        op.payload_offset + sizeof(MGLPayloadCopyBuf64) <= payload_size) {
+                        const auto* cp = reinterpret_cast<const MGLPayloadCopyBuf64*>(
+                            payload_base + op.payload_offset);
+                        const MGLBackendResource* src_r =
+                            mglResourceTableGetConst(exec->resources, cp->src);
+                        const MGLBackendResource* dst_r =
+                            mglResourceTableGetConst(exec->resources, cp->dst);
+                        if (src_r && dst_r && src_r->mtl_object && dst_r->mtl_object && cp->size > 0u) {
+                            exec->hooks.blit_copy_buffer(exec->hooks.user, exec->active_encoder,
+                                                         src_r->mtl_object, cp->src_offset,
+                                                         dst_r->mtl_object, cp->dst_offset,
+                                                         cp->size);
+                        }
+                    }
                     exec->stats.blit_copies++;
                     break;
                 }

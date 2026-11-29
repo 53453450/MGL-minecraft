@@ -57,6 +57,8 @@
 #include "mgl_glfw_abi.h"
 #include "../frontend/block_pool.h"
 #include "../frontend/fe_state.h"
+#include "../frontend/recorder.h"
+#include "mgl_render_api_v2.h"
 
 extern void getMacOSDefaults(GLMContext glm_ctx);
 extern void init_dispatch(GLMContext ctx);
@@ -65,6 +67,92 @@ extern void mglFreeProgram(GLMContext ctx, Program *ptr);
 #include "mgl_trace_log.h"
 #include "mgl_texture_binding_resolve.h" /* mglSamplerBackend* */
 #include "mgl_texture_backend.h"
+
+typedef struct MGLV2SubmittedChunk {
+    MGLPacket    *packets;
+    uint8_t      *payload;
+    uint32_t      packet_count;
+    MGLBlockPool *pool;
+} MGLV2SubmittedChunk;
+
+static const void *mglContextV2BlockLookup(const void *block_store,
+                                           uint32_t kind,
+                                           uint32_t block_id)
+{
+    return mglBlockPoolGet((const MGLBlockPool *)block_store,
+                           (MGLBlockKind)kind,
+                           (MGLBlockId)block_id);
+}
+
+static void mglContextV2ReleaseChunk(void *chunk_handle, void *user)
+{
+    (void)user;
+    MGLV2SubmittedChunk *sub = (MGLV2SubmittedChunk *)chunk_handle;
+    if (!sub) return;
+    if (sub->pool && sub->packets) {
+        for (uint32_t i = 0u; i < sub->packet_count; i++) {
+            const MGLStateVector *sv = &sub->packets[i].sv;
+            for (int k = 0; k < MGL_BLK_COUNT; k++) {
+                if (sv->blk[k] != MGL_BLOCK_ID_INVALID) {
+                    mglBlockPoolRelease(sub->pool, (MGLBlockKind)k, sv->blk[k]);
+                }
+            }
+        }
+    }
+    free(sub->packets);
+    free(sub->payload);
+    free(sub);
+}
+
+static void mglContextV2ChunkDrain(void *user,
+                                   const MGLPacketChunk *chunk,
+                                   const MGLBlockPool *pool)
+{
+    (void)user;
+    if (!chunk || chunk->packet_count == 0u || !mglRenderV2PacketPathEnabled()) {
+        return;
+    }
+    MGLV2SubmittedChunk *sub = (MGLV2SubmittedChunk *)calloc(1, sizeof(*sub));
+    if (!sub) return;
+    size_t pkt_bytes = (size_t)chunk->packet_count * sizeof(MGLPacket);
+    sub->packets = (MGLPacket *)malloc(pkt_bytes);
+    if (!sub->packets) {
+        free(sub);
+        return;
+    }
+    memcpy(sub->packets, chunk->packets, pkt_bytes);
+    if (chunk->payload_used > 0u) {
+        sub->payload = (uint8_t *)malloc(chunk->payload_used);
+        if (!sub->payload) {
+            free(sub->packets);
+            free(sub);
+            return;
+        }
+        memcpy(sub->payload, chunk->payload, chunk->payload_used);
+    }
+    sub->packet_count = chunk->packet_count;
+    sub->pool = (MGLBlockPool *)pool;
+    if (sub->pool) {
+        for (uint32_t i = 0u; i < sub->packet_count; i++) {
+            const MGLStateVector *sv = &sub->packets[i].sv;
+            for (int k = 0; k < MGL_BLK_COUNT; k++) {
+                if (sv->blk[k] != MGL_BLOCK_ID_INVALID) {
+                    mglBlockPoolRetain(sub->pool, (MGLBlockKind)k, sv->blk[k]);
+                }
+            }
+        }
+    }
+    (void)mglRenderV2SubmitPackets(sub->packets,
+                                   sub->packet_count,
+                                   sub->payload,
+                                   chunk->payload_used,
+                                   mglContextV2BlockLookup,
+                                   pool,
+                                   sub,
+                                   mglContextV2ReleaseChunk,
+                                   NULL,
+                                   false);
+}
 
 static _Thread_local GLMContext _ctx = NULL;
 static _Thread_local GLboolean _ctx_explicitly_unbound = GL_FALSE;
@@ -746,6 +834,7 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
         mglFeStateInit(ctx->fe_state,
                        (ctx->context_flags & GL_CONTEXT_FLAG_NO_ERROR_BIT) != 0);
     }
+    ctx->fe_recorder = mglRecorderCreate(ctx->fe_pool, mglContextV2ChunkDrain, ctx, false);
     
     _ctx = save;
 
@@ -1093,6 +1182,13 @@ void destroyGLMContext(GLMContext ctx)
 
     #undef MGL_FREE_HASH_TABLE
 
+    if (ctx->fe_recorder) {
+        mglRecorderDestroy(ctx->fe_recorder);
+        ctx->fe_recorder = NULL;
+    }
+    if (mglRenderV2PacketPathEnabled()) {
+        mglRenderV2Drain();
+    }
     if (ctx->fe_state) {
         mglFeStateDestroy(ctx->fe_state, ctx->fe_pool);
         free(ctx->fe_state);

@@ -32,6 +32,8 @@
 #include "draw_command.h"
 #include "mgl_safety.h"
 #include "mgl_renderer_backend.h"
+#include "mgl_render_api_v2.h"
+#include "../frontend/recorder.h"
 #include <string.h>
 
 static GLboolean mglReadDispatchIndirectGroups(Buffer *buf,
@@ -72,6 +74,10 @@ void mglDispatchCompute(GLMContext ctx, GLuint num_groups_x, GLuint num_groups_y
     if (mglShouldSkipConditionalRender(ctx))
         return;
 
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+        (void)mglRecPushDispatch(ctx->fe_recorder, ctx->fe_state,
+                                 num_groups_x, num_groups_y, num_groups_z);
+    }
     mglFlushCommandBuffer(ctx);
     mglFlushPendingFBOClears(ctx, NULL);
     ctx->tex_write_epoch++;

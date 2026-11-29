@@ -20,6 +20,8 @@
 #include "mgl_renderer_backend.h"
 #include "../backend/timeline.h"
 #include "../backend/retire_queue.h"
+#include "../backend/v2_runtime.h"
+#include "mgl_render_api_v2.h"
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_command.h"
@@ -831,6 +833,8 @@ struct Renderer {
     MTL::Buffer* staticDrawIdBuffer = nullptr;
     MGLTimeline* timeline = nullptr;
     MGLRetireQueue* retireQueue = nullptr;
+    MTL::CommandQueue* v2Queue = nullptr;
+    MGLV2Runtime* v2Runtime = nullptr;
 };
 
 struct CommandQueueOwner {
@@ -1701,5 +1705,8 @@ MGLRenderPassAttachmentState* mglRenderAttachmentForOwner(
     mgl::RenderPassStateOwner* owner,
     uint32_t attachment_kind,
     uint32_t color_index);
+
+void mglRenderV2InitLocked(mgl::Renderer& renderer);
+void mglRenderV2ShutdownLocked(mgl::Renderer& renderer);
 
 #endif

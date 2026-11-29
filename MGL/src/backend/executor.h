@@ -25,11 +25,20 @@ typedef struct MGLExecutorHooks {
     const void *(*resolve_ds)(void *user, const MGLDepthStencilKey *key);
     void *(*begin_render_pass)(void *user, void *mtl_cb, MGLBlockId fbo_blk,
                                bool has_clear, const MGLPayloadClear *clear_data);
+    void *(*begin_render_pass_fb)(void *user, void *mtl_cb,
+                                  const MGLBlockFramebuffer *fb,
+                                  bool has_clear, const MGLPayloadClear *clear_data);
     void *(*begin_compute_pass)(void *user, void *mtl_cb);
     void *(*begin_blit_pass)(void *user, void *mtl_cb);
     void (*end_pass)(void *user, MGLPassKind kind, void *mtl_encoder);
     void (*emit_barrier)(void *user, MGLPassKind kind, void *mtl_encoder,
                          bool buffers, bool textures);
+    void (*dispatch_compute)(void *user, void *mtl_compute_encoder,
+                             uint32_t gx, uint32_t gy, uint32_t gz);
+    void (*blit_copy_buffer)(void *user, void *mtl_blit_encoder,
+                             const void *src_mtl, uint64_t src_off,
+                             const void *dst_mtl, uint64_t dst_off,
+                             uint64_t size);
     void (*present_drawable)(void *user, void *mtl_cb);
 } MGLExecutorHooks;
 

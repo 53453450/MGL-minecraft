@@ -49,6 +49,8 @@
 #include "mgl_trace_log.h"
 #include "mgl_texture_backend.h"
 #include "mgl_render_api_draw.h" /* mglRenderCheckedProduct */
+#include "mgl_render_api_v2.h"
+#include "../frontend/recorder.h"
 
 /* AUDIT-040/049: scissor origin+size is GLint and can wrap on addition. */
 static GLint mglScissorRight(GLMContext ctx)
@@ -801,6 +803,22 @@ void mglClear(GLMContext ctx, GLbitfield mask)
     if (!mglValidateDrawFramebuffer(ctx))
         return;
 
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+        MGLPayloadClear clr;
+        memset(&clr, 0, sizeof(clr));
+        clr.clear_mask = (uint32_t)mask;
+        clr.color_buf_mask = 0xFFu;
+        for (int i = 0; i < 8; i++) {
+            clr.color[i][0] = STATE(color_clear_value)[0];
+            clr.color[i][1] = STATE(color_clear_value)[1];
+            clr.color[i][2] = STATE(color_clear_value)[2];
+            clr.color[i][3] = STATE(color_clear_value)[3];
+        }
+        clr.depth = (double)STATE(var).depth_clear_value;
+        clr.stencil = (int32_t)STATE(var).stencil_clear_value;
+        (void)mglRecPushClear(ctx->fe_recorder, ctx->fe_state, &clr);
+    }
+
     // glClear mutates framebuffer contents, so deferred draws must land first.
     mglFlushCommandBuffer(ctx);
 
@@ -1226,6 +1244,12 @@ void mglFinish(GLMContext ctx)
             "MGL: mglFinish called (full GPU drain) hit=%llu",
             (unsigned long long)hit);
     }
+    if (ctx && ctx->fe_recorder) {
+        mglRecorderFlush(ctx->fe_recorder);
+    }
+    if (mglRenderV2PacketPathEnabled()) {
+        mglRenderV2Drain();
+    }
     mglFlushCommandBuffer(ctx);
     mglFlushPendingFBOClears(ctx, NULL);
     mglRendererFlush(ctx, true);
@@ -1233,6 +1257,12 @@ void mglFinish(GLMContext ctx)
 
 void mglFlush(GLMContext ctx)
 {
+    if (ctx && ctx->fe_recorder) {
+        mglRecorderFlush(ctx->fe_recorder);
+    }
+    if (mglRenderV2PacketPathEnabled()) {
+        mglRenderV2Kick();
+    }
     mglFlushCommandBuffer(ctx);
     mglFlushPendingFBOClears(ctx, NULL);
     mglRendererFlush(ctx, false);
