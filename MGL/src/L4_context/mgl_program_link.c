@@ -90,6 +90,7 @@ typedef struct MGLSavedLinkExecutable {
     uint32_t vertexAttribUsageMask;
     GLboolean uses_point_size_params;
     GLboolean uses_shader_draw_params;
+    GLboolean uses_base_vertex;
     GLboolean uses_cull_distance;
     uint32_t cull_distance_count;
     uint32_t clip_distance_count;
@@ -140,6 +141,7 @@ static void mglCaptureLinkExecutable(Program *pptr, MGLSavedLinkExecutable *out)
     out->vertexAttribUsageMask = pptr->vertexAttribUsageMask;
     out->uses_point_size_params = pptr->uses_point_size_params;
     out->uses_shader_draw_params = pptr->uses_shader_draw_params;
+    out->uses_base_vertex = pptr->uses_base_vertex;
     out->uses_cull_distance = pptr->uses_cull_distance;
     out->cull_distance_count = pptr->cull_distance_count;
     out->clip_distance_count = pptr->clip_distance_count;
@@ -219,6 +221,7 @@ static void mglRestoreSavedLinkExecutable(Program *pptr, MGLSavedLinkExecutable 
     pptr->vertexAttribUsageMask = saved->vertexAttribUsageMask;
     pptr->uses_point_size_params = saved->uses_point_size_params;
     pptr->uses_shader_draw_params = saved->uses_shader_draw_params;
+    pptr->uses_base_vertex = saved->uses_base_vertex;
     pptr->uses_cull_distance = saved->uses_cull_distance;
     pptr->cull_distance_count = saved->cull_distance_count;
     pptr->clip_distance_count = saved->clip_distance_count;
@@ -987,6 +990,7 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
     pptr->vertexAttribUsageMask = 0u;
     pptr->uses_point_size_params = GL_FALSE;
     pptr->uses_shader_draw_params = GL_FALSE;
+    pptr->uses_base_vertex = GL_FALSE;
     pptr->uses_cull_distance = GL_FALSE;
     pptr->cull_distance_count = 0u;
     pptr->clip_distance_count = 0u;
@@ -1250,6 +1254,10 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
         if (stage == _VERTEX_SHADER &&
             (bits & (MGL_AIR_BUILTIN_DRAW_ID | MGL_AIR_BUILTIN_BASE_VERTEX))) {
             pptr->uses_shader_draw_params = GL_TRUE;
+        }
+        if (stage == _VERTEX_SHADER &&
+            (bits & MGL_AIR_BUILTIN_BASE_VERTEX)) {
+            pptr->uses_base_vertex = GL_TRUE;
         }
     }
 

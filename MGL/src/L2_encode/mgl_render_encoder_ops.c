@@ -1176,8 +1176,10 @@ static int mglPdNewRenderEncoderBodyCore(void *renderer,
     /* end encoding on current render encoder */
     mglRendererEndRenderEncodingLocked(renderer);
 
-    /* grab the next drawable from CAMetalLayer */
-    if (areas.drawable == NULL) {
+    /* Only acquire a CAMetalLayer drawable when rendering to the default
+     * framebuffer; offscreen user FBO passes do not touch the swapchain and
+     * must not block the CPU waiting for CoreAnimation to recycle a drawable. */
+    if (glState->framebuffer == NULL && areas.drawable == NULL) {
         if (!areas.layer) {
             fprintf(stderr,
                     "MGL ERROR: Cannot get drawable - no CAMetalLayer available\n");

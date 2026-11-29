@@ -586,20 +586,25 @@ void mglMemoryBarrier(GLMContext ctx, GLbitfield barriers)
      * subsequent GL draws/reads. No explicit endComputeEncoding is needed here.
      */
     mglFlushCommandBuffer(ctx);
-    /* GL 4.6 §7.13.2: the bits below make shader writes visible to the CPU
-     * (buffer/texture readback, mapped pointers) and need the work finished.
-     * For the remaining bits every consumer is a later GPU command, which
-     * the in-order queue and Metal's resource hazard tracking already
-     * order; committing the command buffer without waiting is enough. */
+    /* GL 4.6 §7.13.2: Only CLIENT_MAPPED_BUFFER_BARRIER_BIT (or GL_ALL_BARRIER_BITS
+     * / MGL_SYNC_STRICT) makes GPU writes visible to a persistently mapped CPU
+     * pointer without another GL API call; every other GL readback / CPU update
+     * path (GetBufferSubData, MapBuffer, CopyBufferSubData, GetTexImage,
+     * BufferSubData, ClearTexSubImage) either synchronizes on demand or encodes
+     * a GPU-ordered blit/pass in the same Metal command buffer.
+     *
+     * On Metal with default MTLHazardTrackingModeTracked, consecutive encoders
+     * within the SAME MTLCommandBuffer are already hardware-synchronized.
+     * Ending the active render encoder (without splitting the CB) establishes
+     * full GPU visibility across compute/render/blit passes with zero stalls. */
     const GLbitfield cpu_visible_bits =
-        GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT |
-        GL_BUFFER_UPDATE_BARRIER_BIT |
-        GL_PIXEL_BUFFER_BARRIER_BIT |
-        GL_TEXTURE_UPDATE_BARRIER_BIT;
-    if (barriers == GL_ALL_BARRIER_BITS || (barriers & cpu_visible_bits)) {
+        GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT;
+    if (ctx->sync_strict ||
+        barriers == GL_ALL_BARRIER_BITS ||
+        (barriers & cpu_visible_bits)) {
         mglRendererFlush(ctx, true);
     } else {
-        mglRendererFlush(ctx, false);
+        mglRendererInvalidateRenderPass(ctx);
     }
     /* MGL_SYNC_STRICT: mglFlushCommandBuffer + mtlFlush(ctx, true)
      * (commit + waitUntilCompleted) already ran here, a conservative path

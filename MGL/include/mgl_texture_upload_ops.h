@@ -130,6 +130,19 @@ void mglUploadExpandScratchRelease(uint8_t *ptr);
 void *mglUploadAlignScratchAcquire(size_t alignment, size_t size);
 void mglUploadAlignScratchRelease(void *ptr);
 
+/* GPU-ordered blit subdata for gpu_write_target buffers (avoids CPU-GPU sync). */
+int mglBufferSubDataGPUOrdered(void *renderer, GLMContext glm_ctx,
+                               struct Buffer_t *buf, uint64_t offset,
+                               uint64_t size, const void *bytes);
+
+/* GPU-ordered LoadActionClear of full slices for glClearTexSubImage. */
+int mglTextureClearSlicesGPU(void *renderer, GLMContext glm_ctx, Texture *tex,
+                             uint32_t level, uint32_t slice_start,
+                             uint32_t slice_count, int is_3d, int is_depth,
+                             int is_stencil, double clear_r, double clear_g,
+                             double clear_b, double clear_a,
+                             double clear_depth, uint32_t clear_stencil);
+
 #ifdef __cplusplus
 }
 #endif

@@ -729,6 +729,7 @@ int mglRenderEncodeDraw(void* render_encoder,
         if (err && errcap) snprintf(err, errcap, "bad args");
         return -1;
     }
+    mgl::bumpGpuEncodeEpoch();
     switch (plan->kind) {
         case MGL_RENDER_DRAW_ARRAY:
             return mglRenderDrawPrimitives(
@@ -1758,6 +1759,7 @@ int mglRenderEncodeBufferCopiesForCommandBufferOwner(MGLCommandBufferOwner * com
     MTL::BlitCommandEncoder* encoder =
         owner->current->blitCommandEncoder();
     if (!encoder) return -1;
+    mgl::bumpGpuEncodeEpoch();
     for (uint32_t i = 0; i < entry_count; ++i) {
         const MGLRenderBufferCopyEntry& entry = entries[i];
         encoder->copyFromBuffer(
@@ -1872,6 +1874,7 @@ int mglRenderEncodeComputeExecutionPlanForCommandBufferOwner(MGLCommandBufferOwn
         if (err && errcap) snprintf(err, errcap, "bad compute execution plan");
         return -1;
     }
+    mgl::bumpGpuEncodeEpoch();
     if (plan->binding_op_count > MGL_RENDER_COMPUTE_EXECUTION_MAX_OPS) {
         if (err && errcap) snprintf(err, errcap, "compute execution op overflow");
         return -1;
@@ -1897,7 +1900,7 @@ int mglRenderEncodeComputeExecutionPlanForCommandBufferOwner(MGLCommandBufferOwn
     }
     for (uint32_t i = 0; i < plan->binding_op_count; i++) {
         const MGLRenderComputeBindingOp* op = &plan->binding_ops[i];
-        if (op->kind > 4u || (op->kind == 1u && !op->bytes)) {
+        if (op->kind > 5u || ((op->kind == 1u || op->kind == 5u) && !op->bytes)) {
             if (err && errcap) {
                 snprintf(err, errcap, "invalid compute binding op %u", i);
             }
@@ -2032,6 +2035,14 @@ int mglRenderEncodeComputeExecutionPlanForCommandBufferOwner(MGLCommandBufferOwn
                 if (op->buffer) {
                     encoder->useResource(
                         static_cast<MTL::Resource*>(op->buffer),
+                        static_cast<MTL::ResourceUsage>(op->index));
+                }
+                break;
+            case 5u:
+                if (op->bytes && op->length > 0u) {
+                    encoder->useResources(
+                        reinterpret_cast<const MTL::Resource* const*>(op->bytes),
+                        static_cast<NS::UInteger>(op->length),
                         static_cast<MTL::ResourceUsage>(op->index));
                 }
                 break;

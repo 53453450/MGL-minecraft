@@ -199,6 +199,10 @@ struct MGLBufferBackend {
      * Lets unpooled Shared stores take the same idle in-place upload path as
      * CoW pool slots once gBufferCompletedGeneration catches up. */
     uint64_t mtl_last_use_generation;
+    /* GPU encode epoch at which mtl_data was freshly CoW-allocated by SubData.
+     * While equal to current GPU encode epoch, zero GPU commands have seen
+     * mtl_data yet, so consecutive SubData calls write in place with zero CoW. */
+    uint64_t cow_fresh_epoch;
 };
 
 #ifdef __cplusplus

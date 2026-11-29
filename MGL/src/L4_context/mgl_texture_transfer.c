@@ -1323,6 +1323,68 @@ bool mglConvertTextureRectToCPU(GLenum internalformat,
     return true;
 }
 
+static void mglFillRowRepeating(uint8_t *row, GLsizei width,
+                                size_t pixel_size, const uint8_t *pixel)
+{
+    if (width <= 0 || pixel_size == 0u) return;
+    bool all_zero = true;
+    for (size_t i = 0; i < pixel_size; i++) {
+        if (pixel[i] != 0u) {
+            all_zero = false;
+            break;
+        }
+    }
+    if (all_zero) {
+        memset(row, 0, (size_t)width * pixel_size);
+        return;
+    }
+    if (pixel_size == 1u) {
+        memset(row, pixel[0], (size_t)width);
+        return;
+    }
+    if (pixel_size == 4u && (((uintptr_t)row) & 3u) == 0u) {
+        uint32_t v;
+        memcpy(&v, pixel, 4u);
+        uint32_t *dst = (uint32_t *)row;
+        for (GLsizei x = 0; x < width; x++) {
+            dst[x] = v;
+        }
+        return;
+    }
+    if (pixel_size == 2u && (((uintptr_t)row) & 1u) == 0u) {
+        uint16_t v;
+        memcpy(&v, pixel, 2u);
+        uint16_t *dst = (uint16_t *)row;
+        for (GLsizei x = 0; x < width; x++) {
+            dst[x] = v;
+        }
+        return;
+    }
+    if (pixel_size == 8u && (((uintptr_t)row) & 7u) == 0u) {
+        uint64_t v;
+        memcpy(&v, pixel, 8u);
+        uint64_t *dst = (uint64_t *)row;
+        for (GLsizei x = 0; x < width; x++) {
+            dst[x] = v;
+        }
+        return;
+    }
+    if (pixel_size == 16u && (((uintptr_t)row) & 7u) == 0u) {
+        uint64_t v0, v1;
+        memcpy(&v0, pixel, 8u);
+        memcpy(&v1, pixel + 8u, 8u);
+        uint64_t *dst = (uint64_t *)row;
+        for (GLsizei x = 0; x < width; x++) {
+            dst[(size_t)x * 2u] = v0;
+            dst[(size_t)x * 2u + 1u] = v1;
+        }
+        return;
+    }
+    for (GLsizei x = 0; x < width; x++) {
+        memcpy(row + ((size_t)x * pixel_size), pixel, pixel_size);
+    }
+}
+
 bool mglFillTextureRectCPU(GLenum internalformat,
                                   TextureLevel *lvl,
                                   GLint xoffset,
@@ -1374,10 +1436,8 @@ bool mglFillTextureRectCPU(GLenum internalformat,
         for (GLsizei z = 0; z < depth; z++) {
             uint8_t *slice = base + ((size_t)z * image_pitch);
             for (GLsizei y = 0; y < height; y++) {
-                uint8_t *row = slice + ((size_t)y * lvl->pitch);
-                for (GLsizei x = 0; x < width; x++) {
-                    memcpy(row + ((size_t)x * storage_pixel_size), clear_pixel, storage_pixel_size);
-                }
+                mglFillRowRepeating(slice + ((size_t)y * lvl->pitch), width,
+                                    storage_pixel_size, clear_pixel);
             }
         }
         return true;
@@ -1406,10 +1466,8 @@ bool mglFillTextureRectCPU(GLenum internalformat,
         for (GLsizei z = 0; z < depth; z++) {
             uint8_t *slice = base + ((size_t)z * image_pitch);
             for (GLsizei y = 0; y < height; y++) {
-                uint8_t *row = slice + ((size_t)y * lvl->pitch);
-                for (GLsizei x = 0; x < width; x++) {
-                    memcpy(row + ((size_t)x * storage_pixel_size), clear_src, storage_pixel_size);
-                }
+                mglFillRowRepeating(slice + ((size_t)y * lvl->pitch), width,
+                                    storage_pixel_size, clear_src);
             }
         }
         return true;

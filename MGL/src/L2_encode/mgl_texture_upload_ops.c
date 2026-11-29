@@ -4009,3 +4009,91 @@ static int mglUpFallbackBody(void *renderer, void *rawCtx)
         return 1;
     }
 }
+
+int mglBufferSubDataGPUOrdered(void *renderer, GLMContext glm_ctx,
+                               Buffer *buf, uint64_t offset, uint64_t size,
+                               const void *bytes)
+{
+    (void)glm_ctx;
+    if (!renderer || !buf || !bytes || size == 0u) {
+        return 0;
+    }
+    if (mglRendererShouldSkipGPUOperations(renderer)) {
+        return 0;
+    }
+    void *metalBuf = mglRenderBufferHandle(buf);
+    if (!metalBuf) {
+        return 0;
+    }
+    MGLRenderBufferInfo info = {0};
+    if (mglRenderGetBufferInfo(metalBuf, &info) != 0 ||
+        offset > info.length || size > info.length - offset) {
+        return 0;
+    }
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+    MGLCommandState *commandState = areas.command;
+    if (!commandState || !commandState->currentCommandBufferOwner) {
+        return 0;
+    }
+    mglRendererEndRenderEncodingLocked(renderer);
+    if (!mglRenderPassEnsureWritableCommandBufferLocked(
+            renderer, "buffer_subdata_gpu_ordered")) {
+        return 0;
+    }
+    if (mglRenderEncodeBufferBlitSubDataForCommandBufferOwner(
+            commandState->currentCommandBufferOwner, metalBuf, offset, size,
+            bytes) != 0) {
+        return 0;
+    }
+    if (areas.batching) {
+        mglRendererSetCommandBufferHasWork(renderer, 1);
+    }
+    return 1;
+}
+
+int mglTextureClearSlicesGPU(void *renderer, GLMContext glm_ctx, Texture *tex,
+                             uint32_t level, uint32_t slice_start,
+                             uint32_t slice_count, int is_3d, int is_depth,
+                             int is_stencil, double clear_r, double clear_g,
+                             double clear_b, double clear_a,
+                             double clear_depth, uint32_t clear_stencil)
+{
+    (void)glm_ctx;
+    if (!renderer || !tex || slice_count == 0u) {
+        return 0;
+    }
+    if (mglRendererShouldSkipGPUOperations(renderer)) {
+        return 0;
+    }
+    void *mtlTex = mglTextureMtl(tex);
+    if (!mtlTex) {
+        return 0;
+    }
+    MGLRenderTextureInfo info = mglPdTextureInfo(mtlTex);
+    if ((info.usage & MGLTextureUsageRenderTarget) == 0u) {
+        return 0;
+    }
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+    MGLCommandState *commandState = areas.command;
+    if (!commandState || !commandState->currentCommandBufferOwner) {
+        return 0;
+    }
+    mglRendererEndRenderEncodingLocked(renderer);
+    if (!mglRenderPassEnsureWritableCommandBufferLocked(
+            renderer, "clear_tex_sub_image_gpu")) {
+        return 0;
+    }
+    if (mglRenderClearTextureSlicesForCommandBufferOwner(
+            commandState->currentCommandBufferOwner, mtlTex, level,
+            slice_start, slice_count, is_3d, is_depth, is_stencil,
+            clear_r, clear_g, clear_b, clear_a, clear_depth,
+            clear_stencil) != 0) {
+        return 0;
+    }
+    if (areas.batching) {
+        mglRendererSetCommandBufferHasWork(renderer, 1);
+    }
+    return 1;
+}

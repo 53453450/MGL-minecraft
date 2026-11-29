@@ -2381,6 +2381,27 @@ void mglBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr
                                 ptr->data.dirty_bits);
         }
 
+        if (ptr->gpu_write_target && !ptr->cpu_shadow_pending &&
+            !(ptr->data.dirty_bits & DIRTY_BUFFER_DATA) &&
+            !ctx->sync_strict && size > 0 &&
+            !(ptr->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
+            mglRenderBufferHandle(ptr)) {
+            mglFlushCommandBuffer(ctx);
+            if (mglRendererBufferSubDataGPUOrdered(ctx, ptr, (size_t)offset,
+                                                   (size_t)size, data)) {
+                memcpy((char *)ptr->data.buffer_data + offset, data, size);
+                ptr->cpu_shadow_pending = GL_FALSE;
+                ptr->data.dirty_bits &= ~DIRTY_BUFFER_DATA;
+                mglBufferMarkWrite(ptr,
+                                   kInitBufferSubData,
+                                   offset,
+                                   size,
+                                   data,
+                                   src_hash_for_meta);
+                return;
+            }
+        }
+
         mglPrepareGpuWrittenBufferForCpuShadowWrite(ctx, ptr, offset, size);
         if (ptr->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) {
             /* Writes into uncommitted pages are silently discarded. */
@@ -2539,6 +2560,27 @@ void mglNamedBufferSubData(GLMContext ctx, GLuint buffer, GLintptr offset, GLsiz
         }
 
         // copy it to the backing and use processGLState to upload new data
+        if (ptr->gpu_write_target && !ptr->cpu_shadow_pending &&
+            !(ptr->data.dirty_bits & DIRTY_BUFFER_DATA) &&
+            !ctx->sync_strict && size > 0 &&
+            !(ptr->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
+            mglRenderBufferHandle(ptr)) {
+            mglFlushCommandBuffer(ctx);
+            if (mglRendererBufferSubDataGPUOrdered(ctx, ptr, (size_t)offset,
+                                                   (size_t)size, data)) {
+                memcpy((char *)ptr->data.buffer_data + offset, data, size);
+                ptr->cpu_shadow_pending = GL_FALSE;
+                ptr->data.dirty_bits &= ~DIRTY_BUFFER_DATA;
+                mglBufferMarkWrite(ptr,
+                                   kInitBufferSubData,
+                                   offset,
+                                   size,
+                                   data,
+                                   src_hash_for_meta);
+                return;
+            }
+        }
+
         mglPrepareGpuWrittenBufferForCpuShadowWrite(ctx, ptr, offset, size);
         memcpy((char*)ptr->data.buffer_data + offset, data, size);
         ptr->cpu_shadow_pending = GL_TRUE;

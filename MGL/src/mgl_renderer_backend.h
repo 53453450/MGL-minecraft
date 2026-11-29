@@ -323,6 +323,17 @@ void mglRendererBlitFramebuffer(GLMContext context,
                                 uint32_t mask, uint32_t filter);
 void mglRendererBufferSubData(GLMContext context, Buffer *buffer,
                               size_t offset, size_t size, const void *bytes);
+bool mglRendererBufferSubDataGPUOrdered(GLMContext context, Buffer *buffer,
+                                        size_t offset, size_t size,
+                                        const void *bytes);
+bool mglRendererClearTextureSlicesGPU(GLMContext context, Texture *texture,
+                                      uint32_t level, uint32_t slice_start,
+                                      uint32_t slice_count, int is_3d,
+                                      int is_depth, int is_stencil,
+                                      double clear_r, double clear_g,
+                                      double clear_b, double clear_a,
+                                      double clear_depth,
+                                      uint32_t clear_stencil);
 void *mglRendererMapUnmapBuffer(GLMContext context, Buffer *buffer,
                                 size_t offset, size_t size,
                                 uint32_t access, bool map);

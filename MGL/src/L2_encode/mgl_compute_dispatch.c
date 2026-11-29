@@ -444,4 +444,20 @@ void mglComputeMtlDispatchIndirectLocked(void *renderer, GLMContext glm_ctx,
             "glDispatchComputeIndirect")) {
         return;
     }
+
+    for (size_t unit = 0; unit < TEXTURE_UNITS; unit++) {
+        ImageUnit *imageUnit = &state->image_units[unit];
+        Texture *imageTexture = imageUnit->tex;
+        if (!imageTexture ||
+            !mglRenderImageAccessWritable((uint32_t)imageUnit->access)) {
+            continue;
+        }
+        imageTexture->metal_data_authoritative = (GLboolean)mglRenderGLBoolean(1);
+        if (imageTexture->faces[0].levels &&
+            imageUnit->level >= 0 &&
+            imageUnit->level < (GLint)imageTexture->num_levels) {
+            imageTexture->faces[0].levels[imageUnit->level].metal_data_authoritative =
+                (GLboolean)mglRenderGLBoolean(1);
+        }
+    }
 }

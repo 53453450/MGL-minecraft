@@ -782,15 +782,19 @@ void mglBindlessGatherResidentHandles(GLMContext ctx, void *renderer,
     if (!ctx || !tex_handles_out || !smp_handles_out) {
         return;
     }
-    const unsigned n = capacity < kMGLBindlessHeapCapacity
-                           ? capacity
-                           : (unsigned)kMGLBindlessHeapCapacity;
-    for (unsigned i = 0; i < n; i++) {
-        tex_handles_out[i] = NULL;
-        smp_handles_out[i] = NULL;
+    const unsigned max_scan =
+        ctx->bindless.max_slot_used < kMGLBindlessHeapCapacity
+            ? (unsigned)ctx->bindless.max_slot_used
+            : (unsigned)kMGLBindlessHeapCapacity;
+    const unsigned n = capacity < max_scan ? capacity : max_scan;
+    if (capacity > 0u) {
+        memset(tex_handles_out, 0, sizeof(void *) * capacity);
+        memset(smp_handles_out, 0, sizeof(void *) * capacity);
         if (flags_out) {
-            flags_out[i] = 0u;
+            memset(flags_out, 0, sizeof(uint8_t) * capacity);
         }
+    }
+    for (unsigned i = 0; i < n; i++) {
         const MGLBindlessSlot *slot = &ctx->bindless.slots[i];
         if (!slot->resident || slot->texture == 0u) {
             continue;
@@ -868,6 +872,9 @@ static GLuint64 mglBindlessAllocHandle(GLMContext ctx, GLuint texture,
     slot->generation = gen;
     slot->resident = GL_FALSE;
     slot->is_image = is_image;
+    if (free_slot + 1u > ctx->bindless.max_slot_used) {
+        ctx->bindless.max_slot_used = free_slot + 1u;
+    }
     return mglBindlessMakeHandle(free_slot, gen);
 }
 

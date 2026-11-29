@@ -331,6 +331,12 @@ int mglRenderUseRenderResource(void *render_encoder,
                                   uint32_t usage,
                                   uint32_t stages);
 
+int mglRenderUseRenderResources(void *render_encoder,
+                                void *const *resources,
+                                uint32_t count,
+                                uint32_t usage,
+                                uint32_t stages);
+
 int mglRenderExecuteIndirectCommands(void *render_encoder,
                                         void *indirect_buffer,
                                         uint64_t location,
@@ -339,6 +345,8 @@ int mglRenderExecuteIndirectCommands(void *render_encoder,
 int mglRenderReplayBatchDrawsForRenderEncoderOwner(MGLRenderEncoderOwner *render_encoder_owner, const MGLRenderReplayBatch *batch, char *err, size_t errcap);
 
 int mglRenderUseRenderResourceForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *resource, uint32_t usage, uint32_t stages);
+
+int mglRenderUseRenderResourcesForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *const *resources, uint32_t count, uint32_t usage, uint32_t stages);
 
 int mglRenderExecuteIndirectCommandsForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *indirect_buffer, uint64_t location, uint64_t length);
 

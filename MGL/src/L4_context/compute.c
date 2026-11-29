@@ -74,8 +74,10 @@ void mglDispatchCompute(GLMContext ctx, GLuint num_groups_x, GLuint num_groups_y
 
     mglFlushCommandBuffer(ctx);
     mglRendererDispatchCompute(ctx, num_groups_x, num_groups_y, num_groups_z);
-    mglFlushCommandBuffer(ctx);
-    mglRendererFlush(ctx, true);
+    if (ctx->sync_strict) {
+        mglFlushCommandBuffer(ctx);
+        mglRendererFlush(ctx, true);
+    }
 }
 
 void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
@@ -138,6 +140,8 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
 
     mglFlushCommandBuffer(ctx);
     mglRendererDispatchComputeIndirect(ctx, indirect);
-    mglFlushCommandBuffer(ctx);
-    mglRendererFlush(ctx, true);
+    if (ctx->sync_strict) {
+        mglFlushCommandBuffer(ctx);
+        mglRendererFlush(ctx, true);
+    }
 }

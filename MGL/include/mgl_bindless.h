@@ -37,6 +37,7 @@ typedef struct MGLBindlessState {
     MGLBindlessSlot slots[kMGLBindlessHeapCapacity];
     GLuint next_generation; /* non-zero; bumped per allocation */
     GLuint resident_count;
+    GLuint max_slot_used;   /* high-water mark + 1 of allocated slots */
 } MGLBindlessState;
 
 /* Handle layout: low bits = slot, high 32 bits = generation. */
@@ -94,6 +95,8 @@ int mglRenderBindComputeBindlessHeap(void *renderer, GLMContext ctx,
                                      struct Program_t *compute_program,
                                      void *plan_void,
                                      void *temporaries);
+
+void mglBindlessHeapCacheShutdown(void);
 
 #ifdef __cplusplus
 }

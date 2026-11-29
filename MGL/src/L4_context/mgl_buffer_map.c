@@ -901,8 +901,8 @@ static uint64_t mglBmBufferLength(void *buffer)
 }
 
 enum {
-    MGL_ISOLATE_RING_SLOTS = 4,
-    MGL_ISOLATE_RING_MAX_REUSE_BYTES = 64u * 1024u,
+    MGL_ISOLATE_RING_SLOTS = 64,
+    MGL_ISOLATE_RING_MAX_REUSE_BYTES = 512u * 1024u,
 };
 
 typedef struct MGLIsolateRingSlot {
@@ -1020,7 +1020,7 @@ void *mglBufferIsolatedStageBinding(void *renderer, const BufferMap *map,
         }
     }
 
-    memset(mglBmBufferContents(isolated), 0, requiredLength);
+    uint8_t *dstBytes = (uint8_t *)mglBmBufferContents(isolated);
     /* For UBOs, prefer the CPU shadow when present: the Metal backing may
      * not yet reflect a recent glBufferData before the first draw bind. */
     if (mglRenderIsolateUBOPrefersCPUShadow(
@@ -1031,15 +1031,19 @@ void *mglBufferIsolatedStageBinding(void *renderer, const BufferMap *map,
         copyLength = (size_t)mglRenderIsolateCopyLength(copyLength,
                                                         requiredLength);
         if (copyLength > 0) {
-            memcpy(mglBmBufferContents(isolated),
+            memcpy(dstBytes,
                    ((const uint8_t *)(uintptr_t)map->buf->data.buffer_data) +
                        (size_t)map->offset,
                    copyLength);
+            if (copyLength < requiredLength) {
+                memset(dstBytes + copyLength, 0, requiredLength - copyLength);
+            }
             return isolated;
         }
     }
 
     if (!source || map->offset < 0 || !mglBmBufferContents(source)) {
+        memset(dstBytes, 0, requiredLength);
         return isolated;
     }
 
@@ -1051,9 +1055,12 @@ void *mglBufferIsolatedStageBinding(void *renderer, const BufferMap *map,
         : mglBufferMapVisibleBackingBytes(map, mglBmBufferLength(source));
     copyLength = (size_t)mglRenderIsolateCopyLength(copyLength, requiredLength);
     if (copyLength > 0) {
-        memcpy(mglBmBufferContents(isolated),
+        memcpy(dstBytes,
                ((const uint8_t *)mglBmBufferContents(source)) + (size_t)map->offset,
                copyLength);
+    }
+    if (copyLength < requiredLength) {
+        memset(dstBytes + copyLength, 0, requiredLength - copyLength);
     }
     return isolated;
 }

@@ -818,6 +818,265 @@ void mglTextureStorage3DMultisample(GLMContext ctx, GLuint texture, GLsizei samp
 
 
 #pragma mark clear tex image
+static bool mglTryClearTexSubImageGPU(GLMContext ctx, Texture *tex,
+                                      TextureLevel *lvl, GLint level,
+                                      GLint xoffset, GLint yoffset,
+                                      GLint zoffset, GLsizei width,
+                                      GLsizei height, GLsizei depth,
+                                      GLenum format, GLenum type,
+                                      const void *data,
+                                      bool *out_error_emitted)
+{
+    if (out_error_emitted) *out_error_emitted = false;
+    if (ctx->sync_strict ||
+        (tex->dirty_bits & DIRTY_TEXTURE_DATA) ||
+        tex->params.swizzled ||
+        xoffset != 0 || yoffset != 0 ||
+        (GLuint)width != lvl->width || (GLuint)height != lvl->height) {
+        return false;
+    }
+    if (tex->target != GL_TEXTURE_2D &&
+        tex->target != GL_TEXTURE_2D_ARRAY &&
+        tex->target != GL_TEXTURE_CUBE_MAP &&
+        tex->target != GL_TEXTURE_CUBE_MAP_ARRAY &&
+        tex->target != GL_TEXTURE_3D) {
+        return false;
+    }
+
+    int is_3d = (tex->target == GL_TEXTURE_3D) ? 1 : 0;
+    uint32_t slice_start = 0u;
+    uint32_t slice_count = 0u;
+    if (tex->target == GL_TEXTURE_CUBE_MAP) {
+        if (zoffset < 0 || zoffset + depth > 6) {
+            ERROR_RETURN(GL_INVALID_VALUE);
+            if (out_error_emitted) *out_error_emitted = true;
+            return false;
+        }
+        for (GLint f = zoffset; f < zoffset + depth; f++) {
+            if (!tex->faces[f].levels || !tex->faces[f].levels[level].complete) {
+                ERROR_RETURN(GL_INVALID_OPERATION);
+                if (out_error_emitted) *out_error_emitted = true;
+                return false;
+            }
+        }
+        slice_start = (uint32_t)zoffset;
+        slice_count = (uint32_t)depth;
+    } else if (tex->target == GL_TEXTURE_2D) {
+        if (zoffset != 0 || depth != 1) {
+            return false;
+        }
+        slice_start = 0u;
+        slice_count = 1u;
+    } else {
+        if (zoffset < 0 || (GLuint)zoffset > lvl->depth ||
+            (GLuint)depth > lvl->depth - (GLuint)zoffset) {
+            return false;
+        }
+        slice_start = (uint32_t)zoffset;
+        slice_count = (uint32_t)depth;
+    }
+
+    bool is_srgb =
+        tex->internalformat == GL_SRGB ||
+        tex->internalformat == GL_SRGB8 ||
+        tex->internalformat == GL_SRGB_ALPHA ||
+        tex->internalformat == GL_SRGB8_ALPHA8;
+    bool is_rgb_emulated =
+        tex->internalformat == GL_RGB ||
+        tex->internalformat == GL_RGB8 ||
+        tex->internalformat == GL_RGB8_SNORM ||
+        tex->internalformat == GL_RGB16 ||
+        tex->internalformat == GL_RGB16_SNORM ||
+        tex->internalformat == GL_RGB16F ||
+        tex->internalformat == GL_RGB32F ||
+        tex->internalformat == GL_RGB8I ||
+        tex->internalformat == GL_RGB8UI ||
+        tex->internalformat == GL_RGB16I ||
+        tex->internalformat == GL_RGB16UI ||
+        tex->internalformat == GL_RGB32I ||
+        tex->internalformat == GL_RGB32UI;
+    if ((is_srgb && data != NULL) || is_rgb_emulated) {
+        return false;
+    }
+
+    bool can_gpu_clear = false;
+    int is_depth = 0;
+    int is_stencil = 0;
+    double cr = 0.0, cg = 0.0, cb = 0.0, ca = 0.0;
+    double cdepth = 0.0;
+    uint32_t cstencil = 0u;
+
+    if (format == GL_DEPTH_COMPONENT) {
+        is_depth = 1;
+        if (data == NULL) {
+            cdepth = 0.0;
+            can_gpu_clear = true;
+        } else if (type == GL_FLOAT) {
+            float d = 0.0f;
+            memcpy(&d, data, sizeof(d));
+            cdepth = (double)d;
+            if (cdepth < 0.0) cdepth = 0.0;
+            if (cdepth > 1.0) cdepth = 1.0;
+            can_gpu_clear = true;
+        } else if (type == GL_UNSIGNED_INT) {
+            uint32_t d = 0u;
+            memcpy(&d, data, sizeof(d));
+            cdepth = (double)d / 4294967295.0;
+            can_gpu_clear = true;
+        } else if (type == GL_UNSIGNED_SHORT) {
+            uint16_t d = 0u;
+            memcpy(&d, data, sizeof(d));
+            cdepth = (double)d / 65535.0;
+            can_gpu_clear = true;
+        }
+    } else if (format == GL_STENCIL_INDEX) {
+        is_stencil = 1;
+        if (data == NULL) {
+            cstencil = 0u;
+            can_gpu_clear = true;
+        } else if (type == GL_UNSIGNED_BYTE) {
+            cstencil = (uint32_t)(*(const uint8_t *)data);
+            can_gpu_clear = true;
+        } else if (type == GL_UNSIGNED_INT) {
+            uint32_t s = 0u;
+            memcpy(&s, data, sizeof(s));
+            cstencil = s & 0xffu;
+            can_gpu_clear = true;
+        }
+    } else if (format == GL_DEPTH_STENCIL) {
+        is_depth = 1;
+        is_stencil = 1;
+        if (data == NULL) {
+            cdepth = 0.0;
+            cstencil = 0u;
+            can_gpu_clear = true;
+        } else if (type == GL_UNSIGNED_INT_24_8) {
+            uint32_t packed = 0u;
+            memcpy(&packed, data, sizeof(packed));
+            cdepth = (double)(packed >> 8) / 16777215.0;
+            cstencil = packed & 0xffu;
+            can_gpu_clear = true;
+        } else if (type == GL_FLOAT_32_UNSIGNED_INT_24_8_REV) {
+            float d = 0.0f;
+            uint32_t s = 0u;
+            memcpy(&d, data, sizeof(d));
+            memcpy(&s, (const uint8_t *)data + 4, sizeof(s));
+            cdepth = (double)d;
+            if (cdepth < 0.0) cdepth = 0.0;
+            if (cdepth > 1.0) cdepth = 1.0;
+            cstencil = s & 0xffu;
+            can_gpu_clear = true;
+        }
+    } else if (data == NULL) {
+        can_gpu_clear = true;
+    } else {
+        int comps = 0;
+        bool is_bgra = false;
+        switch (format) {
+            case GL_RED:
+            case GL_RED_INTEGER:
+                comps = 1;
+                break;
+            case GL_RG:
+            case GL_RG_INTEGER:
+                comps = 2;
+                break;
+            case GL_RGB:
+            case GL_RGB_INTEGER:
+                comps = 3;
+                break;
+            case GL_RGBA:
+            case GL_RGBA_INTEGER:
+                comps = 4;
+                break;
+            case GL_BGRA:
+            case GL_BGRA_INTEGER:
+                comps = 4;
+                is_bgra = true;
+                break;
+            default:
+                comps = 0;
+                break;
+        }
+        if (comps > 0) {
+            double vals[4] = {0.0, 0.0, 0.0, 1.0};
+            bool decoded = true;
+            const bool is_int_fmt =
+                format == GL_RED_INTEGER || format == GL_RG_INTEGER ||
+                format == GL_RGB_INTEGER || format == GL_RGBA_INTEGER ||
+                format == GL_BGRA_INTEGER;
+            for (int c = 0; c < comps; c++) {
+                if (type == GL_FLOAT && !is_int_fmt) {
+                    float v = 0.0f;
+                    memcpy(&v, (const uint8_t *)data + (size_t)c * 4u, 4u);
+                    vals[c] = (double)v;
+                } else if (type == GL_UNSIGNED_BYTE) {
+                    uint8_t v = ((const uint8_t *)data)[c];
+                    vals[c] = is_int_fmt ? (double)v : ((double)v / 255.0);
+                } else if (type == GL_BYTE) {
+                    int8_t v = ((const int8_t *)data)[c];
+                    vals[c] = is_int_fmt ? (double)v
+                                         : fmax(-1.0, (double)v / 127.0);
+                } else if (type == GL_UNSIGNED_SHORT) {
+                    uint16_t v = 0u;
+                    memcpy(&v, (const uint8_t *)data + (size_t)c * 2u, 2u);
+                    vals[c] = is_int_fmt ? (double)v : ((double)v / 65535.0);
+                } else if (type == GL_SHORT) {
+                    int16_t v = 0;
+                    memcpy(&v, (const uint8_t *)data + (size_t)c * 2u, 2u);
+                    vals[c] = is_int_fmt ? (double)v
+                                         : fmax(-1.0, (double)v / 32767.0);
+                } else if (type == GL_UNSIGNED_INT) {
+                    uint32_t v = 0u;
+                    memcpy(&v, (const uint8_t *)data + (size_t)c * 4u, 4u);
+                    vals[c] = is_int_fmt ? (double)v
+                                         : ((double)v / 4294967295.0);
+                } else if (type == GL_INT) {
+                    int32_t v = 0;
+                    memcpy(&v, (const uint8_t *)data + (size_t)c * 4u, 4u);
+                    vals[c] = is_int_fmt ? (double)v
+                                         : fmax(-1.0, (double)v / 2147483647.0);
+                } else {
+                    decoded = false;
+                    break;
+                }
+            }
+            if (decoded) {
+                if (is_bgra) {
+                    double t = vals[0];
+                    vals[0] = vals[2];
+                    vals[2] = t;
+                }
+                cr = vals[0];
+                cg = vals[1];
+                cb = vals[2];
+                ca = vals[3];
+                can_gpu_clear = true;
+            }
+        }
+    }
+
+    if (!can_gpu_clear) {
+        return false;
+    }
+
+    mglFlushCommandBuffer(ctx);
+    if (!mglRendererClearTextureSlicesGPU(
+            ctx, tex, (uint32_t)level, slice_start, slice_count,
+            is_3d, is_depth, is_stencil, cr, cg, cb, ca, cdepth,
+            cstencil)) {
+        return false;
+    }
+    if (tex->target == GL_TEXTURE_CUBE_MAP) {
+        for (GLint f = zoffset; f < zoffset + depth; f++) {
+            tex->faces[f].levels[level].metal_data_authoritative = GL_TRUE;
+        }
+    } else {
+        lvl->metal_data_authoritative = GL_TRUE;
+    }
+    return true;
+}
+
 void mglClearTexImage(GLMContext ctx, GLuint texture, GLint level, GLenum format, GLenum type, const void *data)
 {
     if (texture == 0u) {
@@ -865,7 +1124,19 @@ void mglClearTexImage(GLMContext ctx, GLuint texture, GLint level, GLenum format
 
     GLsizei width = (GLsizei)lvl->width;
     GLsizei height = (GLsizei)MAX(lvl->height, 1u);
-    GLsizei depth = (GLsizei)MAX(lvl->depth, 1u);
+    GLsizei depth = (tex->target == GL_TEXTURE_CUBE_MAP)
+        ? 6
+        : (GLsizei)MAX(lvl->depth, 1u);
+    {
+        bool gpu_clear_err = false;
+        if (mglTryClearTexSubImageGPU(ctx, tex, lvl, level, 0, 0, 0,
+                                      width, height, depth, format, type,
+                                      data, &gpu_clear_err) ||
+            gpu_clear_err) {
+            return;
+        }
+    }
+    depth = (GLsizei)MAX(lvl->depth, 1u);
     if (mglClearTextureLevelCPU(lvl, tex->internalformat, 0, 0, 0, width, height, depth, format, type, data)) {
         tex->dirty_bits |= DIRTY_TEXTURE_DATA;
         return;
@@ -968,6 +1239,16 @@ void mglClearTexSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xoff
     if (ctx->sync_strict) {
         mglFlushCommandBuffer(ctx);
         mglRendererFlush(ctx, true);
+    }
+
+    {
+        bool gpu_clear_err = false;
+        if (mglTryClearTexSubImageGPU(ctx, tex, lvl, level, xoffset, yoffset,
+                                      zoffset, width, height, depth, format,
+                                      type, data, &gpu_clear_err) ||
+            gpu_clear_err) {
+            return;
+        }
     }
 
     if (tex->target == GL_TEXTURE_CUBE_MAP) {

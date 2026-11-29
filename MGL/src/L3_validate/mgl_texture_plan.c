@@ -428,6 +428,14 @@ int mglTexturePlanBuild(const MGLTexturePlanInput *in, MGLTexturePlan *out) {
     if (in->is_render_target) {
         desc->usage |=
             MGL_TEXTURE_USAGE_RENDER_TARGET | MGL_TEXTURE_USAGE_SHADER_READ;
+    } else if ((in->format_is_depth_or_stencil ||
+                mglRenderPixelFormatNeedsShaderAtomic(pixel_format)) &&
+               desc->texture_type != MGLTextureType1D &&
+               desc->texture_type != MGLTextureType1DArray) {
+        /* Allow GPU LoadActionClear (glClearTexSubImage) on depth and atomic
+         * R32UI/R32I textures without CPU shadow fills or texture recreation. */
+        desc->usage |=
+            MGL_TEXTURE_USAGE_RENDER_TARGET | MGL_TEXTURE_USAGE_SHADER_READ;
     }
     /* Same-memory format reinterpretation (RGBA8 <-> BGRA8) for the blit and
      * present paths whose attachment and drawable formats differ. */

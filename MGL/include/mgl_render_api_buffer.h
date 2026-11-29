@@ -385,6 +385,17 @@ int mglRenderSetTessellationFactorBuffer(void *render_encoder,
 
 int mglRenderSetRenderBufferForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *buffer, uint64_t offset, uint32_t stage, uint32_t index);
 
+int mglRenderSetRenderBufferOffsetForOwner(MGLRenderEncoderOwner *render_encoder_owner, uint64_t offset, uint32_t stage, uint32_t index);
+
+void *mglRenderGetStaticDrawIdBuffer(uint32_t *entry_count_out, uint32_t *entry_stride_out);
+
+int mglRenderEncodeBufferBlitSubDataForCommandBufferOwner(
+    MGLCommandBufferOwner *command_buffer_owner,
+    void *dst_metal_buffer,
+    uint64_t dst_offset,
+    uint64_t length,
+    const void *bytes);
+
 int mglRenderSetTessellationFactorBufferForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *buffer, uint64_t offset, uint64_t instance_stride);
 
 #ifdef __cplusplus

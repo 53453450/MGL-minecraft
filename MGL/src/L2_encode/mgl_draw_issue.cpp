@@ -19,6 +19,7 @@
 #include "mgl_trace_log.h"
 #include "mgl_types_buffer.h"
 #include "mgl_render_api_binding.h"
+#include "mgl_render_api_buffer.h"
 #include "mgl_render_api_draw.h"
 #include "mgl_types_program.h"
 
@@ -354,6 +355,12 @@ static bool mglIssueUsesShaderDrawParams(GLMContext ctx)
     return vs && vs->uses_shader_draw_params;
 }
 
+static bool mglIssueUsesBaseVertex(GLMContext ctx)
+{
+    Program *vs = mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
+    return vs && vs->uses_base_vertex;
+}
+
 /* VS-only XFB writes via mglDrawHostHandleXFB on the immediate DrawArrays /
  * DrawElements path. Native Metal indirect encodes never run that capture, so
  * active VS-only TF must expand to one IssueDraw* per command. */
@@ -372,12 +379,12 @@ static bool mglIssueNeedsVsOnlyXfbCapture(GLMContext ctx)
 
 static bool mglIssueIndirectNeedsCPUExpand(GLMContext ctx, GLenum mode)
 {
-    /* Native multi-draw cannot refresh gl_DrawID between sub-draws.
-     * VS-only XFB also cannot run on the native indirect encode path. */
+    /* Native multi-draw stamps gl_DrawID directly via static buffer offsets
+     * (no CPU readback needed). VS-only XFB and emulated topologies still
+     * expand on CPU. */
     return mode == GL_PATCHES || mode == GL_QUADS || mode == GL_LINE_LOOP ||
            mode == GL_TRIANGLE_FAN || mglRenderEmulateAdjacency((uint32_t)mode) ||
            mglDrawHostHasGeometry(ctx) || mglDrawHostUsesCullDistance(ctx) ||
-           mglIssueUsesShaderDrawParams(ctx) ||
            mglIssueNeedsVsOnlyXfbCapture(ctx);
 }
 
@@ -386,6 +393,7 @@ static bool mglIssueIndirectElementsNeedCPUExpand(GLMContext ctx, GLenum mode,
 {
     uint32_t restartIndex = 0u;
     return mglIssueIndirectNeedsCPUExpand(ctx, mode) ||
+           mglIssueUsesBaseVertex(ctx) ||
            mglPrimitiveRestartIndexForType(ctx, type, &restartIndex);
 }
 
@@ -626,6 +634,11 @@ extern "C" void mglIssueDrawArraysIndirect(GLMContext ctx, void *renderer,
         mglIssueOneArraysIndirectCommand(ctx, renderer, mode, &cmd, tag);
         return;
     }
+    if (mglIssueUsesShaderDrawParams(ctx)) {
+        ctx->shader_draw_id = 0;
+        ctx->shader_base_vertex = 0;
+        mglIssueStampShaderDrawParams(ctx, renderer);
+    }
     if (!mglEncodeDrawArraysIndirectForRenderEncoderOwner(
             mglDrawHostEncoderOwner(renderer), ctx, mode, metalIndirect,
             cmdOffset, tag)) {
@@ -683,6 +696,11 @@ extern "C" void mglIssueDrawElementsIndirect(GLMContext ctx, void *renderer,
         mglIssueOneElementsIndirectCommand(ctx, renderer, mode, type, &cmd,
                                            tag);
         return;
+    }
+    if (mglIssueUsesShaderDrawParams(ctx)) {
+        ctx->shader_draw_id = 0;
+        ctx->shader_base_vertex = 0;
+        mglIssueStampShaderDrawParams(ctx, renderer);
     }
     if (!mglEncodeDrawElementsIndirectForRenderEncoderOwner(
             mglDrawHostEncoderOwner(renderer), ctx, mglDrawHostDevice(renderer),
@@ -767,6 +785,19 @@ extern "C" void mglIssueMultiDrawArraysIndirect(GLMContext ctx, void *renderer,
     const size_t commandStride = mglIssueIndirectCommandStride(
         stride, sizeof(DrawArraysIndirectCommand));
     const size_t baseOffset = (size_t)(uintptr_t)indirect;
+    const bool stampDrawId = mglIssueUsesShaderDrawParams(ctx);
+    MGLRenderEncoderOwner *encoderOwner =
+        static_cast<MGLRenderEncoderOwner *>(mglDrawHostEncoderOwner(renderer));
+    uint32_t drawIdTableCount = 0u;
+    uint32_t drawIdTableStride = 0u;
+    void *drawIdTable = stampDrawId
+        ? mglRenderGetStaticDrawIdBuffer(&drawIdTableCount, &drawIdTableStride)
+        : NULL;
+    if (stampDrawId && drawIdTable && encoderOwner) {
+        (void)mglRenderSetRenderBufferForOwner(
+            encoderOwner, drawIdTable, 0u, MGL_RENDER_BINDING_STAGE_VERTEX,
+            (uint32_t)kMGLShaderDrawParamsBufferIndex);
+    }
     GLsizei submitted = 0;
     for (GLsizei i = 0; i < drawcount; ++i) {
         size_t offset = 0u;
@@ -774,14 +805,45 @@ extern "C" void mglIssueMultiDrawArraysIndirect(GLMContext ctx, void *renderer,
                                            &offset)) {
             break;
         }
+        if (stampDrawId && encoderOwner) {
+            if (drawIdTable && (uint32_t)i < drawIdTableCount) {
+                if (i > 0) {
+                    (void)mglRenderSetRenderBufferOffsetForOwner(
+                        encoderOwner, (uint64_t)i * (uint64_t)drawIdTableStride,
+                        MGL_RENDER_BINDING_STAGE_VERTEX,
+                        (uint32_t)kMGLShaderDrawParamsBufferIndex);
+                }
+            } else {
+                const int32_t draw_params[2] = { (int32_t)i, 0 };
+                (void)mglRenderSetRenderBytesForOwner(
+                    encoderOwner, draw_params, sizeof(draw_params),
+                    MGL_RENDER_BINDING_STAGE_VERTEX,
+                    (uint32_t)kMGLShaderDrawParamsBufferIndex);
+            }
+        }
         if (!mglEncodeDrawArraysIndirectForRenderEncoderOwner(
-                mglDrawHostEncoderOwner(renderer), ctx, mode, metalIndirect,
-                offset, tag)) {
+                encoderOwner, ctx, mode, metalIndirect, offset, tag)) {
+            if (stampDrawId && encoderOwner && drawIdTable) {
+                (void)mglRenderSetRenderBufferForOwner(
+                    encoderOwner, drawIdTable, 0u, MGL_RENDER_BINDING_STAGE_VERTEX,
+                    (uint32_t)kMGLShaderDrawParamsBufferIndex);
+            }
             mglTraceLog("MULTI_DRAW_ARRAYS_INDIRECT_MTL_SKIP reason=unsupported_mode mode=0x%x program=%u",
                         (unsigned)mode, mglIssueProgramName(ctx));
             return;
         }
         submitted++;
+    }
+    if (stampDrawId && encoderOwner) {
+        if (drawIdTable) {
+            (void)mglRenderSetRenderBufferForOwner(
+                encoderOwner, drawIdTable, 0u, MGL_RENDER_BINDING_STAGE_VERTEX,
+                (uint32_t)kMGLShaderDrawParamsBufferIndex);
+        } else {
+            ctx->shader_draw_id = 0;
+            ctx->shader_base_vertex = 0;
+            mglIssueStampShaderDrawParams(ctx, renderer);
+        }
     }
     if (submitted > 0) {
         mglDrawHostRecordArraySubmitted(renderer, mode, 0u);
@@ -866,6 +928,19 @@ extern "C" void mglIssueMultiDrawElementsIndirect(
     const size_t commandStride = mglIssueIndirectCommandStride(
         stride, sizeof(DrawElementsIndirectCommand));
     const size_t baseOffset = (size_t)(uintptr_t)indirect;
+    const bool stampDrawId = mglIssueUsesShaderDrawParams(ctx);
+    MGLRenderEncoderOwner *encoderOwner =
+        static_cast<MGLRenderEncoderOwner *>(mglDrawHostEncoderOwner(renderer));
+    uint32_t drawIdTableCount = 0u;
+    uint32_t drawIdTableStride = 0u;
+    void *drawIdTable = stampDrawId
+        ? mglRenderGetStaticDrawIdBuffer(&drawIdTableCount, &drawIdTableStride)
+        : NULL;
+    if (stampDrawId && drawIdTable && encoderOwner) {
+        (void)mglRenderSetRenderBufferForOwner(
+            encoderOwner, drawIdTable, 0u, MGL_RENDER_BINDING_STAGE_VERTEX,
+            (uint32_t)kMGLShaderDrawParamsBufferIndex);
+    }
     GLsizei submitted = 0;
     for (GLsizei i = 0; i < drawcount; ++i) {
         size_t offset = 0u;
@@ -873,15 +948,46 @@ extern "C" void mglIssueMultiDrawElementsIndirect(
                                            &offset)) {
             break;
         }
+        if (stampDrawId && encoderOwner) {
+            if (drawIdTable && (uint32_t)i < drawIdTableCount) {
+                if (i > 0) {
+                    (void)mglRenderSetRenderBufferOffsetForOwner(
+                        encoderOwner, (uint64_t)i * (uint64_t)drawIdTableStride,
+                        MGL_RENDER_BINDING_STAGE_VERTEX,
+                        (uint32_t)kMGLShaderDrawParamsBufferIndex);
+                }
+            } else {
+                const int32_t draw_params[2] = { (int32_t)i, 0 };
+                (void)mglRenderSetRenderBytesForOwner(
+                    encoderOwner, draw_params, sizeof(draw_params),
+                    MGL_RENDER_BINDING_STAGE_VERTEX,
+                    (uint32_t)kMGLShaderDrawParamsBufferIndex);
+            }
+        }
         if (!mglEncodeDrawElementsIndirectForRenderEncoderOwner(
-                mglDrawHostEncoderOwner(renderer), ctx,
-                mglDrawHostDevice(renderer), glElement, metalElement, mode,
-                type, metalIndirect, offset, tag)) {
+                encoderOwner, ctx, mglDrawHostDevice(renderer), glElement,
+                metalElement, mode, type, metalIndirect, offset, tag)) {
+            if (stampDrawId && encoderOwner && drawIdTable) {
+                (void)mglRenderSetRenderBufferForOwner(
+                    encoderOwner, drawIdTable, 0u, MGL_RENDER_BINDING_STAGE_VERTEX,
+                    (uint32_t)kMGLShaderDrawParamsBufferIndex);
+            }
             mglTraceLog("MULTI_DRAW_ELEMENTS_INDIRECT_MTL_SKIP reason=encode program=%u",
                         mglIssueProgramName(ctx));
             return;
         }
         submitted++;
+    }
+    if (stampDrawId && encoderOwner) {
+        if (drawIdTable) {
+            (void)mglRenderSetRenderBufferForOwner(
+                encoderOwner, drawIdTable, 0u, MGL_RENDER_BINDING_STAGE_VERTEX,
+                (uint32_t)kMGLShaderDrawParamsBufferIndex);
+        } else {
+            ctx->shader_draw_id = 0;
+            ctx->shader_base_vertex = 0;
+            mglIssueStampShaderDrawParams(ctx, renderer);
+        }
     }
     if (submitted > 0) {
         mglDrawHostRecordElementSubmitted(renderer, mode, 0u);

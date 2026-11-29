@@ -153,6 +153,11 @@ static void reference_plan(const MGLTexturePlanInput *in, Reference *r)
     }
     if (in->is_render_target) {
         d->usage |= 4u | 1u;
+    } else if ((in->format_is_depth_or_stencil ||
+                mglRenderPixelFormatNeedsShaderAtomic(pixel_format)) &&
+               d->texture_type != MGLTextureType1D &&
+               d->texture_type != MGLTextureType1DArray) {
+        d->usage |= 4u | 1u;
     }
     d->usage |= 16u;
 }

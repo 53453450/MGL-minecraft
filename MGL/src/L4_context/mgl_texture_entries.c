@@ -249,6 +249,51 @@ void mglRendererCopyImageSubData(GLMContext glm_ctx, Texture *source_texture,
     mglRendererBackendEnd(&backend_lease);
 }
 
+bool mglRendererBufferSubDataGPUOrdered(GLMContext glm_ctx, Buffer *buffer,
+                                        size_t offset, size_t size,
+                                        const void *bytes)
+{
+    MGLRendererBackendLease backend_lease = {};
+    if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) {
+        return false;
+    }
+    void *renderer = glm_ctx ? glm_ctx->platform_renderer_shell : NULL;
+    bool result = false;
+    if (renderer && glm_ctx && buffer && bytes && size > 0u) {
+        result = mglBufferSubDataGPUOrdered(renderer, glm_ctx, buffer,
+                                            (uint64_t)offset, (uint64_t)size,
+                                            bytes) != 0;
+    }
+    mglRendererBackendEnd(&backend_lease);
+    return result;
+}
+
+bool mglRendererClearTextureSlicesGPU(GLMContext glm_ctx, Texture *texture,
+                                      uint32_t level, uint32_t slice_start,
+                                      uint32_t slice_count, int is_3d,
+                                      int is_depth, int is_stencil,
+                                      double clear_r, double clear_g,
+                                      double clear_b, double clear_a,
+                                      double clear_depth,
+                                      uint32_t clear_stencil)
+{
+    MGLRendererBackendLease backend_lease = {};
+    if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) {
+        return false;
+    }
+    void *renderer = glm_ctx ? glm_ctx->platform_renderer_shell : NULL;
+    bool result = false;
+    if (renderer && glm_ctx && texture && slice_count > 0u) {
+        result = mglTextureClearSlicesGPU(renderer, glm_ctx, texture, level,
+                                          slice_start, slice_count, is_3d,
+                                          is_depth, is_stencil, clear_r,
+                                          clear_g, clear_b, clear_a,
+                                          clear_depth, clear_stencil) != 0;
+    }
+    mglRendererBackendEnd(&backend_lease);
+    return result;
+}
+
 
 
 

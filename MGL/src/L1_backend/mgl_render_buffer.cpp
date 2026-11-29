@@ -134,29 +134,41 @@ int mglRenderBufferSubDataStorage(Buffer* buffer,
     }
 
     MTL::Buffer* bufferBeforeSnapshot = metalBuffer;
+    const uint64_t encodeEpoch = mgl::currentGpuEncodeEpoch();
+    const bool freshCowWritableInPlace =
+        buffer->backend &&
+        buffer->backend->cow_fresh_epoch == encodeEpoch &&
+        encodeEpoch != 0u &&
+        !mglBufferMapIsCoherent(buffer->access_flags);
     if (cpuBase && cpuBase != metalBase) {
         if (bytes != cpuBase + offset) {
             memmove(cpuBase + offset, bytes, size);
         }
-        void* snapshotBuffer = nullptr;
-        s_mglCowSite = "subdata";
-        if (mglRenderSnapshotSharedDirtyBuffer(
-                buffer, &snapshotBuffer, err, errcap) != 0) {
-            return MGL_RENDER_BUFFER_OPERATION_ERROR;
-        }
-        metalBuffer = static_cast<MTL::Buffer*>(snapshotBuffer);
-        metalBase = metalBuffer
-            ? static_cast<uint8_t*>(metalBuffer->contents())
-            : nullptr;
-        if (!metalBuffer || !metalBase) {
-            if (err && errcap) snprintf(err, errcap, "snapshot has no contents");
-            return MGL_RENDER_BUFFER_OPERATION_ERROR;
-        }
-        if (metalBuffer != bufferBeforeSnapshot &&
-            !mglBufferMapIsCoherent(buffer->access_flags)) {
-            /* Snapshot already holds the full up-to-date CPU shadow; clear
-             * dirty_bits + written range so the next draw flush does not
-             * CoW-clone the exact same buffer a second time. */
+        if (!freshCowWritableInPlace) {
+            void* snapshotBuffer = nullptr;
+            s_mglCowSite = "subdata";
+            if (mglRenderSnapshotSharedDirtyBuffer(
+                    buffer, &snapshotBuffer, err, errcap) != 0) {
+                return MGL_RENDER_BUFFER_OPERATION_ERROR;
+            }
+            metalBuffer = static_cast<MTL::Buffer*>(snapshotBuffer);
+            metalBase = metalBuffer
+                ? static_cast<uint8_t*>(metalBuffer->contents())
+                : nullptr;
+            if (!metalBuffer || !metalBase) {
+                if (err && errcap) snprintf(err, errcap, "snapshot has no contents");
+                return MGL_RENDER_BUFFER_OPERATION_ERROR;
+            }
+            if (metalBuffer != bufferBeforeSnapshot &&
+                !mglBufferMapIsCoherent(buffer->access_flags)) {
+                /* Snapshot already holds the full up-to-date CPU shadow; clear
+                 * dirty_bits + written range so the next draw flush does not
+                 * CoW-clone the exact same buffer a second time. */
+                mglBufferMarkSyncedToMetal(buffer);
+                mglBufferBackendEnsure(buffer)->cow_fresh_epoch =
+                    mgl::currentGpuEncodeEpoch();
+            }
+        } else {
             mglBufferMarkSyncedToMetal(buffer);
         }
     }
@@ -657,6 +669,7 @@ int mglRenderSetRenderBuffer(void* render_encoder,
     MTL::RenderCommandEncoder* encoder =
         static_cast<MTL::RenderCommandEncoder*>(render_encoder);
     if (!encoder || stage > MGL_RENDER_BINDING_STAGE_FRAGMENT) return -1;
+    mgl::bumpGpuEncodeEpoch();
     MTL::Buffer* resource = static_cast<MTL::Buffer*>(buffer);
     if (stage == MGL_RENDER_BINDING_STAGE_VERTEX) {
         encoder->setVertexBuffer(resource, static_cast<NS::UInteger>(offset),
@@ -1034,6 +1047,7 @@ Buffer* mglRenderAcquirePackedStructBuffer(const void* data,
 }
 
 uint64_t mglRenderAdvanceBufferGeneration(void) {
+    mgl::bumpGpuEncodeEpoch();
     return mgl::gBufferFrameGeneration.fetch_add(
                1, std::memory_order_acq_rel) + 1;
 }
@@ -1069,6 +1083,7 @@ void mglRenderNoteBufferEncoded(Buffer* buffer) {
     MGLBufferBackend* backend = mglBufferBackendEnsure(buffer);
     backend->mtl_last_use_generation = generation;
     backend->transient_mtl_idle = 0u;
+    backend->cow_fresh_epoch = 0u;
     mgl::gBufferWindowTagged.store(true, std::memory_order_release);
 
     mgl::BufferCowPool* pool = mgl::bufferCowPool(buffer, false);
@@ -2278,6 +2293,125 @@ int mglRenderSetRenderBufferForOwner(MGLRenderEncoderOwner * render_encoder_owne
     return mglRenderSetRenderBuffer(
         mglRenderActiveRenderEncoder(render_encoder_owner),
         buffer, offset, stage, index);
+}
+
+int mglRenderSetRenderBufferOffsetForOwner(MGLRenderEncoderOwner * render_encoder_owner, uint64_t offset, uint32_t stage, uint32_t index) {
+    MTL::RenderCommandEncoder* encoder =
+        static_cast<MTL::RenderCommandEncoder*>(
+            mglRenderActiveRenderEncoder(render_encoder_owner));
+    if (!encoder || stage > MGL_RENDER_BINDING_STAGE_FRAGMENT) return -1;
+    if (stage == MGL_RENDER_BINDING_STAGE_VERTEX) {
+        encoder->setVertexBufferOffset(static_cast<NS::UInteger>(offset), index);
+    } else {
+        encoder->setFragmentBufferOffset(static_cast<NS::UInteger>(offset), index);
+    }
+    return 0;
+}
+
+void *mglRenderGetStaticDrawIdBuffer(uint32_t *entry_count_out,
+                                     uint32_t *entry_stride_out) {
+    constexpr uint32_t kStaticDrawIdCount = 4096u;
+    constexpr uint32_t kStaticDrawIdStride = 8u; /* int32_t[2]: {draw_id, 0} */
+    if (entry_count_out) *entry_count_out = kStaticDrawIdCount;
+    if (entry_stride_out) *entry_stride_out = kStaticDrawIdStride;
+
+    mgl::Renderer& renderer = mgl::renderer();
+    std::lock_guard<std::mutex> lock(renderer.mutex);
+    if (!renderer.device) return nullptr;
+    if (!renderer.staticDrawIdBuffer) {
+        MTL::Buffer* buf = renderer.device->newBuffer(
+            static_cast<NS::UInteger>(kStaticDrawIdCount * kStaticDrawIdStride),
+            MTL::ResourceStorageModeShared);
+        if (!buf) return nullptr;
+        mglMetalCountCreate(mgl::kMetalKindBuffer);
+        int32_t* dst = static_cast<int32_t*>(buf->contents());
+        for (uint32_t i = 0; i < kStaticDrawIdCount; ++i) {
+            dst[i * 2u] = static_cast<int32_t>(i);
+            dst[i * 2u + 1u] = 0;
+        }
+        buf->setLabel(NS::String::string("MGL.static_draw_id",
+                                         NS::UTF8StringEncoding));
+        renderer.staticDrawIdBuffer = buf;
+    }
+    return renderer.staticDrawIdBuffer;
+}
+
+int mglRenderEncodeBufferBlitSubDataForCommandBufferOwner(
+    MGLCommandBufferOwner * command_buffer_owner,
+    void *dst_metal_buffer,
+    uint64_t dst_offset,
+    uint64_t length,
+    const void *bytes) {
+    mgl::CommandBufferOwner* owner =
+        reinterpret_cast<mgl::CommandBufferOwner*>(
+            static_cast<void*>(command_buffer_owner));
+    MTL::Buffer* dst = static_cast<MTL::Buffer*>(dst_metal_buffer);
+    if (!owner || !owner->current || !dst || !bytes || length == 0u) {
+        return -1;
+    }
+    const uint64_t dstLength = static_cast<uint64_t>(dst->length());
+    if (dst_offset > dstLength || length > dstLength - dst_offset) {
+        return -1;
+    }
+    MTL::Device* device = dst->device();
+    if (!device) {
+        mgl::Renderer& renderer = mgl::renderer();
+        std::lock_guard<std::mutex> lock(renderer.mutex);
+        device = renderer.device;
+    }
+    if (!device) return -1;
+
+    bool fromPool = false;
+    MTL::Buffer* staging = mgl::mglRenderSharedBufferPoolAcquire(
+        device, static_cast<size_t>(length), MTL::ResourceStorageModeShared);
+    if (staging) {
+        fromPool = true;
+    } else {
+        staging = device->newBuffer(static_cast<NS::UInteger>(length),
+                                    MTL::ResourceStorageModeShared);
+        if (!staging) return -1;
+        mglMetalCountCreate(mgl::kMetalKindBuffer);
+    }
+    std::memcpy(staging->contents(), bytes, static_cast<size_t>(length));
+
+    MTL::BlitCommandEncoder* encoder = owner->current->blitCommandEncoder();
+    if (!encoder) {
+        if (!fromPool || !mgl::mglRenderSharedBufferPoolRecycle(staging)) {
+            mglMetalCountRelease(mgl::kMetalKindBuffer);
+            staging->release();
+        }
+        return -1;
+    }
+    encoder->copyFromBuffer(staging, 0, dst,
+                            static_cast<NS::UInteger>(dst_offset),
+                            static_cast<NS::UInteger>(length));
+    encoder->endEncoding();
+
+    /* Generation-fenced pool keeps staging alive until the current CB finishes.
+     * If unpooled (>256KB or pool full), hold staging via CB completion handler. */
+    if (!mgl::mglRenderSharedBufferPoolRecycle(staging)) {
+        MTL::Buffer* captured = staging;
+        MTL::CommandBufferHandler stackHandler = ^(MTL::CommandBuffer*) {
+            mglMetalCountRelease(mgl::kMetalKindBuffer);
+            captured->release();
+        };
+#ifdef __OBJC__
+        MTL::CommandBufferHandler handler = [stackHandler copy];
+#else
+        MTL::CommandBufferHandler handler = Block_copy(stackHandler);
+#endif
+        if (handler) {
+            owner->current->addCompletedHandler(handler);
+#ifndef __OBJC__
+            Block_release(handler);
+#endif
+        } else {
+            owner->current->waitUntilCompleted();
+            mglMetalCountRelease(mgl::kMetalKindBuffer);
+            captured->release();
+        }
+    }
+    return 0;
 }
 
 int mglRenderSetTessellationFactorBufferForOwner(MGLRenderEncoderOwner * render_encoder_owner, void* buffer, uint64_t offset, uint64_t instance_stride) {

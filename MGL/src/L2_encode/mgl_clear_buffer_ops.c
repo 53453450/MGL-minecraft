@@ -1059,7 +1059,7 @@ void mglRendererMTLClearBuffer(void *renderer, GLMContext glm_ctx,
             fbo->dirty_bits &= ~DIRTY_FBO_BINDING;
         }
 
-        if (!mglRenderPassNewRenderEncoderLockedWithReason(
+        if (!mglRenderPassNewRenderEncoderForBatchLocked(
                 renderer, MGL_ENC_REASON_CLEAR)) {
             fprintf(stderr, "failure %s:%d\n", __func__, __LINE__);
             return;

@@ -2148,6 +2148,7 @@ int mglRenderEncodeTextureUploadLayersForCommandBufferOwner(MGLCommandBufferOwne
     mgl::CommandBufferOwner* owner =
         reinterpret_cast<mgl::CommandBufferOwner*>(static_cast<void*>(command_buffer_owner));
     if (!owner || !owner->current) return -1;
+    mgl::bumpGpuEncodeEpoch();
     return mglRenderEncodeTextureUploadLayers(
         owner->current, source_buffer, source_offset, source_bytes_per_row,
         source_bytes_per_image, source_layer_stride, source_width,
@@ -3078,4 +3079,132 @@ void* mglRenderGetRenderPassAttachmentTextureOwner(MGLRenderPassStateOwner * own
     auto* attachment = mglRenderAttachmentForOwner(
         owner, attachment_kind, color_index);
     return attachment ? attachment->texture : nullptr;
+}
+
+int mglRenderClearTextureSlicesForCommandBufferOwner(
+    MGLCommandBufferOwner * command_buffer_owner,
+    void *texture,
+    uint32_t level,
+    uint32_t slice_start,
+    uint32_t slice_count,
+    int is_3d,
+    int is_depth,
+    int is_stencil,
+    double clear_r,
+    double clear_g,
+    double clear_b,
+    double clear_a,
+    double clear_depth,
+    uint32_t clear_stencil) {
+    mgl::CommandBufferOwner* owner =
+        reinterpret_cast<mgl::CommandBufferOwner*>(
+            static_cast<void*>(command_buffer_owner));
+    MTL::Texture* tex = static_cast<MTL::Texture*>(texture);
+    if (!owner || !owner->current || !tex || slice_count == 0u) {
+        return -1;
+    }
+    if ((tex->usage() & MTL::TextureUsageRenderTarget) == 0) {
+        return -1;
+    }
+    if (level >= tex->mipmapLevelCount()) {
+        return -1;
+    }
+    const auto texType = tex->textureType();
+    if (texType == MTL::TextureType1D || texType == MTL::TextureType1DArray) {
+        return -1;
+    }
+    uint64_t totalSlices = 1u;
+    if (is_3d) {
+        uint64_t d = tex->depth() >> level;
+        totalSlices = d > 0u ? d : 1u;
+    } else if (texType == MTL::TextureTypeCube) {
+        totalSlices = 6u;
+    } else if (texType == MTL::TextureTypeCubeArray) {
+        totalSlices = static_cast<uint64_t>(tex->arrayLength()) * 6u;
+    } else {
+        totalSlices = static_cast<uint64_t>(tex->arrayLength());
+    }
+    if (static_cast<uint64_t>(slice_start) + static_cast<uint64_t>(slice_count) >
+        totalSlices) {
+        return -1;
+    }
+    const auto pf = tex->pixelFormat();
+    const bool pfHasDepth =
+        pf == MTL::PixelFormatDepth16Unorm ||
+        pf == MTL::PixelFormatDepth32Float ||
+        pf == MTL::PixelFormatDepth24Unorm_Stencil8 ||
+        pf == MTL::PixelFormatDepth32Float_Stencil8;
+    const bool pfHasStencil =
+        pf == MTL::PixelFormatStencil8 ||
+        pf == MTL::PixelFormatDepth24Unorm_Stencil8 ||
+        pf == MTL::PixelFormatDepth32Float_Stencil8 ||
+        pf == MTL::PixelFormatX24_Stencil8 ||
+        pf == MTL::PixelFormatX32_Stencil8;
+    if ((is_depth && !pfHasDepth) || (is_stencil && !pfHasStencil)) {
+        return -1;
+    }
+    if (!is_depth && !is_stencil && (pfHasDepth || pfHasStencil)) {
+        return -1;
+    }
+
+    MTL::RenderPassDescriptor* rpd = MTL::RenderPassDescriptor::alloc()->init();
+    if (!rpd) return -1;
+
+    for (uint32_t i = 0; i < slice_count; ++i) {
+        const NS::UInteger targetSlice =
+            is_3d ? 0u : static_cast<NS::UInteger>(slice_start + i);
+        const NS::UInteger targetDepthPlane =
+            is_3d ? static_cast<NS::UInteger>(slice_start + i) : 0u;
+
+        if (is_depth || is_stencil) {
+            if (is_depth) {
+                MTL::RenderPassDepthAttachmentDescriptor* da =
+                    rpd->depthAttachment();
+                da->setTexture(tex);
+                da->setLevel(level);
+                da->setSlice(targetSlice);
+                da->setDepthPlane(targetDepthPlane);
+                da->setLoadAction(MTL::LoadActionClear);
+                da->setStoreAction(MTL::StoreActionStore);
+                da->setClearDepth(clear_depth);
+            } else if (pfHasDepth) {
+                rpd->depthAttachment()->setTexture(nullptr);
+            }
+            if (is_stencil) {
+                MTL::RenderPassStencilAttachmentDescriptor* sa =
+                    rpd->stencilAttachment();
+                sa->setTexture(tex);
+                sa->setLevel(level);
+                sa->setSlice(targetSlice);
+                sa->setDepthPlane(targetDepthPlane);
+                sa->setLoadAction(MTL::LoadActionClear);
+                sa->setStoreAction(MTL::StoreActionStore);
+                sa->setClearStencil(clear_stencil);
+            } else if (pfHasStencil) {
+                rpd->stencilAttachment()->setTexture(nullptr);
+            }
+        } else {
+            MTL::RenderPassColorAttachmentDescriptor* ca =
+                rpd->colorAttachments()->object(0);
+            ca->setTexture(tex);
+            ca->setLevel(level);
+            ca->setSlice(targetSlice);
+            ca->setDepthPlane(targetDepthPlane);
+            ca->setLoadAction(MTL::LoadActionClear);
+            ca->setStoreAction(MTL::StoreActionStore);
+            ca->setClearColor(MTL::ClearColor::Make(
+                clear_r, clear_g, clear_b, clear_a));
+        }
+
+        MTL::RenderCommandEncoder* enc =
+            owner->current->renderCommandEncoder(rpd);
+        if (!enc) {
+            rpd->release();
+            return -1;
+        }
+        enc->endEncoding();
+    }
+
+    rpd->release();
+    return 0;
 }

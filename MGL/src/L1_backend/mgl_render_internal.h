@@ -29,6 +29,7 @@
 extern "C" void mglMetalCountRelease(int kind);
 extern "C" void mglMetalCountCreate(int kind);
 extern "C" void mglRecordBufferCowSnapshot(uint64_t bytes);
+extern "C" void mglBindlessHeapCacheShutdown(void);
 
 /* Types shared by the render translation units. Include after mgl_metal.h,
  * mgl_renderer_backend.h, and glm_context_fwd.h. Not for C translation units. */
@@ -67,6 +68,19 @@ inline int metalObjectKind(void* object) {
     if (std::strstr(className, "Function")) return kMetalKindFunction;
     if (std::strstr(className, "Pipeline")) return kMetalKindPipeline;
     return kMetalKindOther;
+}
+
+inline std::atomic<uint64_t>& gpuEncodeEpoch() {
+    static std::atomic<uint64_t> s_epoch{1u};
+    return s_epoch;
+}
+
+inline void bumpGpuEncodeEpoch() {
+    gpuEncodeEpoch().fetch_add(1u, std::memory_order_relaxed);
+}
+
+inline uint64_t currentGpuEncodeEpoch() {
+    return gpuEncodeEpoch().load(std::memory_order_relaxed);
 }
 
 inline void releaseBridgedObject(void** slot) {
@@ -786,6 +800,8 @@ struct Renderer {
      * page (commit + scrub used to allocate one queue per tile). */
     MTL::CommandQueue* sparseQueue = nullptr;
     MTL4::CommandQueue* sparseMtl4Queue = nullptr;
+    /* Static table of {draw_id, 0} pairs for GPU-driven glMultiDraw*Indirect. */
+    MTL::Buffer* staticDrawIdBuffer = nullptr;
 };
 
 struct CommandQueueOwner {
@@ -1218,6 +1234,11 @@ inline void releasePipelineCaches(Renderer& renderer) {
     if (renderer.sparseMtl4Queue) {
         renderer.sparseMtl4Queue->release();
         renderer.sparseMtl4Queue = nullptr;
+    }
+    if (renderer.staticDrawIdBuffer) {
+        mglMetalCountRelease(kMetalKindBuffer);
+        renderer.staticDrawIdBuffer->release();
+        renderer.staticDrawIdBuffer = nullptr;
     }
 }
 

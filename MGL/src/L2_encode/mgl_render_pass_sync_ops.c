@@ -1186,7 +1186,7 @@ static void mglRsUpdateViewportAndScissor(void *renderer)
             }
 
             if (traceEncoderState) {
-                fprintf(stderr, "MGL SCISSOR apply pass=%lux%lu scissorEnabled=%d origin=0x%x raw=(%d,%d,%d,%d) glResolved=(%d,%d,%d,%d) metal=(%d,%d,%d,%d)\n",
+                mglTraceLog("MGL SCISSOR apply pass=%lux%lu scissorEnabled=%d origin=0x%x raw=(%d,%d,%d,%d) glResolved=(%d,%d,%d,%d) metal=(%d,%d,%d,%d)",
                       (unsigned long)passWidth, (unsigned long)passHeight,
                       state->caps.scissor_test ? 1 : 0,
                       state->var.clip_origin,
@@ -1917,11 +1917,33 @@ int mglRenderPassPrepareEmulatedIndirectCPURead(void *renderer,
 
     /* The C draw-indirect frontends already flush pending command buffers before
      * dispatching into these Metal entry points. If processGLState has just
-     * rebuilt a render encoder, keep it (a second flush can discard the fresh
-     * pass), but still wait for any previously submitted command buffer (such
-     * as a compute culling dispatch committed by glMemoryBarrier) so the CPU
-     * indirect read observes GPU-written DrawIndirect commands. */
+     * rebuilt a render encoder, check whether the CURRENT command buffer already
+     * carries GPU work (e.g. a compute culling dispatch whose glMemoryBarrier
+     * ended the previous encoder without splitting the CB). If so, commit and
+     * wait so the CPU indirect read observes those GPU writes, then reopen the
+     * render pass. Otherwise just wait for lastSubmitted. */
     if (mglRenderEncoderOwnerHasCurrent(commandState->currentRenderEncoderOwner) == 1) {
+        if (areas.batching && areas.batching->currentCommandBufferHasWork) {
+            mglRenderPassFlushCommandBuffer(renderer, 0);
+            MGLRenderCommandBufferState sync_state = {0};
+            if (commandState &&
+                (mglRenderWaitCommandBufferOwnerLastSubmitted(
+                     commandState->currentCommandBufferOwner, &sync_state) != 0 ||
+                 sync_state.has_error)) {
+                fprintf(stderr,
+                        "MGL WARNING: %s skipped because GPU work did not complete before CPU-read synchronization\n",
+                        label ? label : "indirect emulation");
+                return 0;
+            }
+            if (!mglRenderPassProcessGLState(renderer, 1) ||
+                mglRenderEncoderOwnerHasCurrent(commandState->currentRenderEncoderOwner) != 1) {
+                fprintf(stderr,
+                        "MGL WARNING: %s skipped because GL state could not be restored after CPU-read synchronization\n",
+                        label ? label : "indirect emulation");
+                return 0;
+            }
+            return 1;
+        }
         MGLRenderCommandBufferState sync_state = {0};
         if (commandState && commandState->currentCommandBufferOwner) {
             int wait_rc = mglRenderWaitCommandBufferOwnerLastSubmitted(

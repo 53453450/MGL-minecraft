@@ -170,6 +170,9 @@ void mglRenderShutdown(void) {
         }
         mglRenderTextureStagingPoolShutdown();
         mgl::mglRenderSharedBufferPoolShutdown();
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+        mglBindlessHeapCacheShutdown();
+#endif
         mgl::releasePipelineCaches(renderer);
         mgl::releaseBindingStates(renderer);
         mgl::releasePackedStructBuffers(renderer);
@@ -3832,6 +3835,7 @@ int mglRenderReplayBatchDraws(void* render_encoder,
     if (batch->command_count > MGL_RENDER_REPLAY_BATCH_MAX_COMMANDS) {
         return MGL_RENDER_REPLAY_BATCH_NEEDS_OBJC;
     }
+    mgl::bumpGpuEncodeEpoch();
     for (uint32_t i = 0; i < batch->command_count; i++) {
         const MGLRenderReplayBatchCommand* cmd = &batch->commands[i];
         if (cmd->count == 0) {
@@ -4046,6 +4050,23 @@ int mglRenderUseRenderResource(void* render_encoder,
     return 0;
 }
 
+int mglRenderUseRenderResources(void* render_encoder,
+                                void* const* resources,
+                                uint32_t count,
+                                uint32_t usage,
+                                uint32_t stages) {
+    if (count == 0u) return 0;
+    MTL::RenderCommandEncoder* encoder =
+        static_cast<MTL::RenderCommandEncoder*>(render_encoder);
+    if (!encoder || !resources) return -1;
+    encoder->useResources(
+        reinterpret_cast<const MTL::Resource* const*>(resources),
+        static_cast<NS::UInteger>(count),
+        static_cast<MTL::ResourceUsage>(usage),
+        static_cast<MTL::RenderStages>(stages));
+    return 0;
+}
+
 int mglRenderExecuteIndirectCommands(void* render_encoder,
                                         void* indirect_buffer,
                                         uint64_t location,
@@ -4074,6 +4095,12 @@ int mglRenderUseRenderResourceForOwner(MGLRenderEncoderOwner * render_encoder_ow
     return mglRenderUseRenderResource(
         mglRenderActiveRenderEncoder(render_encoder_owner),
         resource, usage, stages);
+}
+
+int mglRenderUseRenderResourcesForOwner(MGLRenderEncoderOwner * render_encoder_owner, void* const* resources, uint32_t count, uint32_t usage, uint32_t stages) {
+    return mglRenderUseRenderResources(
+        mglRenderActiveRenderEncoder(render_encoder_owner),
+        resources, count, usage, stages);
 }
 
 int mglRenderExecuteIndirectCommandsForOwner(MGLRenderEncoderOwner * render_encoder_owner, void* indirect_buffer, uint64_t location, uint64_t length) {

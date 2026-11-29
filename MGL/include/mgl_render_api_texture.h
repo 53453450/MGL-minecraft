@@ -95,6 +95,24 @@ int mglRenderTextureGetBytes(void *texture,
                                 uint64_t slice,
                                 int use_slice);
 
+/* GPU-ordered LoadActionClear of full slices of a render-target-capable
+ * Metal texture inside the current command buffer (zero CPU shadow fill). */
+int mglRenderClearTextureSlicesForCommandBufferOwner(
+    MGLCommandBufferOwner *command_buffer_owner,
+    void *texture,
+    uint32_t level,
+    uint32_t slice_start,
+    uint32_t slice_count,
+    int is_3d,
+    int is_depth,
+    int is_stencil,
+    double clear_r,
+    double clear_g,
+    double clear_b,
+    double clear_a,
+    double clear_depth,
+    uint32_t clear_stencil);
+
 /* GL texture creation target + sample count -> Metal descriptor shape.
  * The value result keeps Metal enums behind uint32_t and carries the legacy
  * upload/completeness flags that must stay consistent with the chosen type.

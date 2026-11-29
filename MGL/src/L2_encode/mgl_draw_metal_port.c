@@ -732,6 +732,13 @@ static void mglStageBeginNativeTES(void *renderer, Program *tes)
     if (!renderer) return;
     MGLRendererStateAreas areas; /* C5-EXEMPT: writes through the areas */
     mglRendererFillStateAreas(renderer, &areas);
+    /* Native TES may isolate undersized SSBO/UBO bindings via a CPU memcpy
+     * from source->contents() (mglBufferIsolatedStageBinding). Drain any
+     * uncommitted GPU work (e.g. GPU-ordered glBufferSubData blits or async
+     * compute writes) so source->contents() is current before isolation. */
+    if (areas.batching && areas.batching->currentCommandBufferHasWork) {
+        mglRenderPassFlushCommandBuffer(renderer, 1);
+    }
     areas.tessellation->nativeTESProgram = tes;
     areas.tessellation->nativeTESActive = 1;
 }
