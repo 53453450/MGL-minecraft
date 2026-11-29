@@ -82,10 +82,27 @@ int main(void)
     ErrLog err = {0, 0};
     assert(mglFeValidateDrawArraysParams(&fe, -1, 10, 1, record_err, &err) == 0);
     assert(err.last_err == 0x0501u && err.count == 1u);
+    assert(mglFeValidateDrawMode(&fe, 0xFFFFu, record_err, &err) == 0);
+    assert(err.last_err == 0x0500u && err.count == 2u);
+    assert(mglFeValidateDrawMode(&fe, 0x0004u, record_err, &err) == 1);
+    assert(mglFeValidateClearMask(&fe, 0x0001u, record_err, &err) == 0);
+    assert(err.last_err == 0x0501u && err.count == 3u);
+    assert(mglFeValidateClearMask(&fe, 0x4100u, record_err, &err) == 1);
+    assert(mglFeValidateDispatchSize(&fe, 65536u, 1u, 1u, 65535u, 65535u, 65535u, record_err, &err) == 0);
+    assert(err.count == 4u);
+    assert(mglFeValidatePositiveFloat(&fe, 0.0f, record_err, &err) == 0);
+    assert(err.count == 5u);
+    assert(mglFeValidateBlendIndex(&fe, 8u, 8u, record_err, &err) == 0);
+    assert(err.count == 6u);
 
     fe.no_error_context = true;
     assert(mglFeValidateDrawArraysParams(&fe, -1, 10, 1, record_err, &err) == 1);
-    assert(err.count == 1u);
+    assert(mglFeValidateDrawMode(&fe, 0xFFFFu, record_err, &err) == 1);
+    assert(mglFeValidateClearMask(&fe, 0x0001u, record_err, &err) == 1);
+    assert(mglFeValidateDispatchSize(&fe, 65536u, 1u, 1u, 65535u, 65535u, 65535u, record_err, &err) == 1);
+    assert(mglFeValidatePositiveFloat(&fe, -1.0f, record_err, &err) == 1);
+    assert(mglFeValidateBlendIndex(&fe, 8u, 8u, record_err, &err) == 1);
+    assert(err.count == 6u);
 
     mglFeStateDestroy(&fe, pool);
     uint64_t hits = 0, misses = 0;

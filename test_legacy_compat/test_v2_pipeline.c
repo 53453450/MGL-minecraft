@@ -138,10 +138,11 @@ static void test_end_to_end_pipeline(void) {
     MGLRetireQueue *rq = mglRetireQueueCreate();
     MGLMemoryPool *mp = mglMemoryPoolCreate(NULL, 16384, rq);
 
-    int fake_vbo = 10, fake_ebo = 11, fake_rt = 12;
+    int fake_vbo = 10, fake_ebo = 11, fake_rt = 12, fake_uni = 13;
     MGLResourceId vbo_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &fake_vbo, 4096, true);
     MGLResourceId ebo_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &fake_ebo, 2048, true);
     MGLResourceId rt_id  = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &fake_rt, 65536, false);
+    MGLResourceId uni_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &fake_uni, 4096, true);
 
     MGLExecutorHooks hooks;
     memset(&hooks, 0, sizeof(hooks));
@@ -165,8 +166,13 @@ static void test_end_to_end_pipeline(void) {
     fe.framebuffer.color_attachment_mask = 1u;
     fe.program.executable_id[0] = 1;
     fe.program.active_stage_mask = (1u << 0) | (1u << 4);
+    fe.uniforms.arena_buffer_id = uni_id;
+    fe.uniforms.vs_offset = 0u;
+    fe.uniforms.vs_size = 64u;
+    fe.uniforms.fs_offset = 0u;
+    fe.uniforms.fs_size = 64u;
     fe.dirty_block_mask |= (1u << MGL_BLK_VERTEX_INPUT) | (1u << MGL_BLK_FRAMEBUFFER) |
-                           (1u << MGL_BLK_PROGRAM);
+                           (1u << MGL_BLK_PROGRAM) | (1u << MGL_BLK_UNIFORMS);
 
     mglExecutorBeginCommandBuffer(exec, NULL);
 
@@ -224,6 +230,8 @@ static void test_end_to_end_pipeline(void) {
     const MGLShadowStats sh_stats = mglExecutorGetShadow(exec)->stats;
     assert(sh_stats.pso_set == 2);     /* std PSO + mesh GS PSO */
     assert(sh_stats.pso_skipped == 1); /* second std draw skipped PSO bind */
+    assert(sh_stats.buffer_set >= 3);  /* VBO + VS/FS uniform arena */
+    assert(sh_stats.buffer_skipped >= 3); /* deduped on subsequent draws */
     assert(sh_stats.draw_calls == 5);
     assert(sh_stats.mesh_draw_calls == 1);
 

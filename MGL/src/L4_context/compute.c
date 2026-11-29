@@ -33,8 +33,14 @@
 #include "mgl_safety.h"
 #include "mgl_renderer_backend.h"
 #include "mgl_render_api_v2.h"
+#include "../frontend/fe_validate.h"
 #include "../frontend/recorder.h"
 #include <string.h>
+
+static void mglComputeFeErrorSink(void *user, uint32_t gl_error, const char *func)
+{
+    mglDispatchError((GLMContext)user, func, (GLenum)gl_error);
+}
 
 static GLboolean mglReadDispatchIndirectGroups(Buffer *buf,
                                                GLintptr indirect,
@@ -67,9 +73,15 @@ void mglDispatchCompute(GLMContext ctx, GLuint num_groups_x, GLuint num_groups_y
     if (!ctx)
         return;
 
-    ERROR_CHECK_RETURN(num_groups_x <= (GLuint)STATE(var).max_compute_work_group_count[0], GL_INVALID_VALUE);
-    ERROR_CHECK_RETURN(num_groups_y <= (GLuint)STATE(var).max_compute_work_group_count[1], GL_INVALID_VALUE);
-    ERROR_CHECK_RETURN(num_groups_z <= (GLuint)STATE(var).max_compute_work_group_count[2], GL_INVALID_VALUE);
+    if (!mglFeValidateDispatchSize(
+            ctx->fe_state,
+            num_groups_x, num_groups_y, num_groups_z,
+            (uint32_t)STATE(var).max_compute_work_group_count[0],
+            (uint32_t)STATE(var).max_compute_work_group_count[1],
+            (uint32_t)STATE(var).max_compute_work_group_count[2],
+            mglComputeFeErrorSink, ctx)) {
+        return;
+    }
 
     if (mglShouldSkipConditionalRender(ctx))
         return;
@@ -77,7 +89,8 @@ void mglDispatchCompute(GLMContext ctx, GLuint num_groups_x, GLuint num_groups_y
     if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
         mglContextSyncFeBlocks(ctx,
                                (1u << MGL_BLK_PROGRAM) |
-                               (1u << MGL_BLK_RESOURCES));
+                               (1u << MGL_BLK_RESOURCES) |
+                               (1u << MGL_BLK_UNIFORMS));
         (void)mglRecPushDispatch(ctx->fe_recorder, ctx->fe_state,
                                  num_groups_x, num_groups_y, num_groups_z);
     }

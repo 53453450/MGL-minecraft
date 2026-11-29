@@ -52,7 +52,13 @@
 #include "mgl_draw_buffer.h"        /* mglMetalDrawBufferCount / At */
 #include "mgl_shader_abi.h"         /* mglAdvancedBlendEquationIndex */
 #include "mgl_render_api_v2.h"
+#include "../frontend/fe_validate.h"
 #include "../frontend/recorder.h"
+
+static void mglDrawFeErrorSink(void *user, uint32_t gl_error, const char *func)
+{
+    mglDispatchError((GLMContext)user, func, (GLenum)gl_error);
+}
 
 extern void mglInvalidateColorShadowsForDraw(GLMContext ctx);
 extern Program *mglResolveProgramForStageFromState(GLMContext ctx, int stage);
@@ -1782,30 +1788,30 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
     const bool instanced = mglCmdIsInstanced(cmd->type);
 
     /* S1: mode validation */
-    if (!check_draw_modes(cmd->mode)) {
-        ERROR_RETURN(GL_INVALID_ENUM);
+    if (!mglFeValidateDrawMode(ctx ? ctx->fe_state : NULL, (uint32_t)cmd->mode,
+                               mglDrawFeErrorSink, ctx)) {
         return;
     }
 
     /* S2: parameter validation */
     if (!indexed) {
-        if (cmd->first < 0) {
-            ERROR_RETURN(GL_INVALID_VALUE);
+        if (!mglFeValidateDrawArraysParams(ctx ? ctx->fe_state : NULL,
+                                           cmd->first, cmd->count,
+                                           instanced ? cmd->instanceCount : 1,
+                                           mglDrawFeErrorSink, ctx)) {
             return;
         }
-    }
-    if (cmd->count < 0) {
-        ERROR_RETURN(GL_INVALID_VALUE);
-        return;
+    } else {
+        if (!mglFeValidateDrawElementsParams(ctx ? ctx->fe_state : NULL,
+                                             cmd->count,
+                                             instanced ? cmd->instanceCount : 1,
+                                             (uint32_t)cmd->indexType,
+                                             mglDrawFeErrorSink, ctx)) {
+            return;
+        }
     }
     if (cmd->count == 0) return;
-    if (instanced) {
-        if (cmd->instanceCount < 0) {
-            ERROR_RETURN(GL_INVALID_VALUE);
-            return;
-        }
-        if (cmd->instanceCount == 0) return;
-    }
+    if (instanced && cmd->instanceCount == 0) return;
 
     /* S2.5: draw framebuffer completeness (GL 4.6 §9.4.4 / §10.4). */
     if (!mglValidateDrawFramebuffer(ctx))
@@ -1813,10 +1819,6 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
 
     /* S3+S4: element-specific validation (indexed only) */
     if (indexed) {
-        if (!check_element_type(cmd->indexType)) {
-            ERROR_RETURN(GL_INVALID_ENUM);
-            return;
-        }
         if (should_skip_indexed_draw_no_element_buffer(ctx, "mglDrawDispatch")) {
             /* Entry points should have staged client indices already. */
             ERROR_RETURN(GL_INVALID_OPERATION);
@@ -1923,7 +1925,8 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                                (1u << MGL_BLK_VERTEX_INPUT) |
                                (1u << MGL_BLK_PROGRAM) |
                                (1u << MGL_BLK_FRAMEBUFFER) |
-                               (1u << MGL_BLK_RESOURCES));
+                               (1u << MGL_BLK_RESOURCES) |
+                               (1u << MGL_BLK_UNIFORMS));
         uint32_t inst = instanced ? (uint32_t)cmd->instanceCount : 1u;
         if (!indexed) {
             (void)mglRecPushDraw(ctx->fe_recorder, ctx->fe_state,
@@ -2687,7 +2690,8 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
                                (1u << MGL_BLK_VERTEX_INPUT) |
                                (1u << MGL_BLK_PROGRAM) |
                                (1u << MGL_BLK_FRAMEBUFFER) |
-                               (1u << MGL_BLK_RESOURCES));
+                               (1u << MGL_BLK_RESOURCES) |
+                               (1u << MGL_BLK_UNIFORMS));
         MGLPayloadMultiDrawIndexed stack_items[64];
         MGLPayloadMultiDrawIndexed *items =
             (drawcount <= 64)

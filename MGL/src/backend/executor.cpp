@@ -245,6 +245,28 @@ struct MGLExecutor {
                 }
             }
         }
+
+        if (resources && lookup && op.sv.blk[MGL_BLK_UNIFORMS] != MGL_BLOCK_ID_INVALID) {
+            const auto* uni = static_cast<const MGLBlockUniforms*>(
+                lookup(block_store, MGL_BLK_UNIFORMS, op.sv.blk[MGL_BLK_UNIFORMS]));
+            if (uni && uni->arena_buffer_id != MGL_RESOURCE_ID_INVALID) {
+                const MGLBackendResource* ur =
+                    mglResourceTableGetConst(resources, uni->arena_buffer_id);
+                if (ur && ur->mtl_object) {
+                    constexpr uint32_t kV2UniformArenaSlot = MGL_SHADOW_MAX_BUFFERS - 1u;
+                    if (uni->vs_size > 0u) {
+                        mglEncoderShadowSetBuffer(&shadow, MGL_SHADOW_STAGE_VERTEX,
+                                                  kV2UniformArenaSlot, ur->mtl_object,
+                                                  uni->vs_offset);
+                    }
+                    if (uni->fs_size > 0u) {
+                        mglEncoderShadowSetBuffer(&shadow, MGL_SHADOW_STAGE_FRAGMENT,
+                                                  kV2UniformArenaSlot, ur->mtl_object,
+                                                  uni->fs_offset);
+                    }
+                }
+            }
+        }
     }
 };
 

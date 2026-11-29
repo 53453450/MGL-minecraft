@@ -125,6 +125,21 @@ V2PresentState& v2PresentState() {
     return *instance;
 }
 
+struct V2UploadRingRegistry {
+    std::mutex mutex;
+    std::unordered_map<void*, uint32_t> buf_to_id;
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex);
+        buf_to_id.clear();
+    }
+};
+
+V2UploadRingRegistry& v2UploadRingRegistry() {
+    static V2UploadRingRegistry* instance = new V2UploadRingRegistry();
+    return *instance;
+}
+
 MTL::CompareFunction glCompareToMtl(uint32_t gl_func) {
     switch (gl_func) {
     case 0x0200: return MTL::CompareFunctionNever;
@@ -761,6 +776,7 @@ void mglRenderV2ShutdownLocked(mgl::Renderer& renderer) {
         mglV2RuntimeDestroy(renderer.v2Runtime);
         renderer.v2Runtime = nullptr;
     }
+    v2UploadRingRegistry().clear();
     v2PresentState().clear();
     v2PipelineCache().clear();
     v2ProgramRegistry().clear();
@@ -778,6 +794,10 @@ extern "C" {
 
 bool mglRenderV2PacketPathEnabled(void) {
     return mgl_env_flag_enabled("MGL_V2_PACKET_PATH") != 0;
+}
+
+bool mglRenderV2ImmediateFlushEnabled(void) {
+    return mgl_env_flag_enabled("MGL_IMMEDIATE_FLUSH") != 0;
 }
 
 uint64_t mglRenderV2SubmitPackets(const void* packets,
@@ -1009,6 +1029,62 @@ void mglRenderV2SetPendingPresentDrawable(void* drawable) {
     v2PresentState().set(static_cast<MTL::Drawable*>(drawable));
 #else
     (void)drawable;
+#endif
+}
+
+bool mglRenderV2AllocUniformSlice(uint32_t size,
+                                  uint32_t align,
+                                  uint32_t* out_res_id,
+                                  uint32_t* out_offset,
+                                  void** out_cpu_ptr) {
+    if (out_res_id) *out_res_id = 0u;
+    if (out_offset) *out_offset = 0u;
+    if (out_cpu_ptr) *out_cpu_ptr = nullptr;
+    if (size == 0u || !mglRenderV2PacketPathEnabled()) return false;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    if (!r.v2Runtime && r.device) {
+        mglRenderV2InitLocked(r);
+    }
+    if (!r.v2Runtime) return false;
+    MGLMemoryPool* pool = mglV2RuntimeMemoryPool(r.v2Runtime);
+    MGLResourceTable* tbl = mglV2RuntimeResources(r.v2Runtime);
+    MGLTimeline* tl = mglV2RuntimeTimeline(r.v2Runtime);
+    if (!pool || !tbl) return false;
+    const MGLTimelineValue cur_tl = tl ? mglTimelineCurrentValue(tl) : 0u;
+    MGLUploadSlice slice{};
+    if (!mglMemoryPoolAllocUpload(pool, size, align ? align : 256u, cur_tl, &slice)) {
+        return false;
+    }
+    if (!slice.mtl_buffer || !slice.cpu_ptr || slice.offset > UINT32_MAX) {
+        return false;
+    }
+    uint32_t res_id = MGL_RESOURCE_ID_INVALID;
+    V2UploadRingRegistry& reg = v2UploadRingRegistry();
+    {
+        std::lock_guard<std::mutex> rlock(reg.mutex);
+        auto it = reg.buf_to_id.find(slice.mtl_buffer);
+        if (it != reg.buf_to_id.end()) {
+            res_id = it->second;
+        }
+    }
+    if (res_id == MGL_RESOURCE_ID_INVALID) {
+        res_id = mglResourceTableAlloc(tbl, MGL_RES_BUFFER, slice.mtl_buffer,
+                                       slice.offset + slice.size, true);
+        if (res_id == MGL_RESOURCE_ID_INVALID) return false;
+        if (!slice.is_overflow) {
+            std::lock_guard<std::mutex> rlock(reg.mutex);
+            reg.buf_to_id.emplace(slice.mtl_buffer, res_id);
+        }
+    }
+    if (out_res_id) *out_res_id = res_id;
+    if (out_offset) *out_offset = static_cast<uint32_t>(slice.offset);
+    if (out_cpu_ptr) *out_cpu_ptr = slice.cpu_ptr;
+    return true;
+#else
+    (void)align;
+    return false;
 #endif
 }
 

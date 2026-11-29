@@ -50,7 +50,13 @@
 #include "mgl_texture_backend.h"
 #include "mgl_render_api_draw.h" /* mglRenderCheckedProduct */
 #include "mgl_render_api_v2.h"
+#include "../frontend/fe_validate.h"
 #include "../frontend/recorder.h"
+
+static void mglRenderFeErrorSink(void *user, uint32_t gl_error, const char *func)
+{
+    mglDispatchError((GLMContext)user, func, (GLenum)gl_error);
+}
 
 /* AUDIT-040/049: scissor origin+size is GLint and can wrap on addition. */
 static GLint mglScissorRight(GLMContext ctx)
@@ -794,10 +800,8 @@ void mglClear(GLMContext ctx, GLbitfield mask)
     static uint64_t s_scissoredClearCount = 0;
     uint64_t callCount = ++s_mglClearCallCount;
 
-    if (mask & ~(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT))
-    {
-        fprintf(stderr, "MGL Error: mglClear: invalid mask 0x%x\n", mask);
-        ERROR_RETURN(GL_INVALID_VALUE);
+    if (!mglFeValidateClearMask(ctx ? ctx->fe_state : NULL, (uint32_t)mask,
+                                mglRenderFeErrorSink, ctx)) {
         return;
     }
     if (!mglValidateDrawFramebuffer(ctx))

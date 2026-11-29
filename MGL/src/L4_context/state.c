@@ -26,7 +26,44 @@
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_program.h"
+#include "mgl_render_api_v2.h"
 #include "../frontend/fe_state.h"
+#include "../frontend/fe_validate.h"
+
+static void mglStateFeErrorSink(void *user, uint32_t gl_error, const char *func)
+{
+    mglDispatchError((GLMContext)user, func, (GLenum)gl_error);
+}
+
+static uint32_t mglCapFeBlockMask(GLenum cap)
+{
+    switch (cap) {
+        case GL_CULL_FACE:
+        case GL_POLYGON_OFFSET_POINT:
+        case GL_POLYGON_OFFSET_LINE:
+        case GL_POLYGON_OFFSET_FILL:
+        case GL_DEPTH_CLAMP:
+        case GL_RASTERIZER_DISCARD:
+            return 1u << MGL_BLK_RASTER;
+        case GL_DEPTH_TEST:
+        case GL_STENCIL_TEST:
+            return 1u << MGL_BLK_DEPTH_STENCIL;
+        case GL_BLEND:
+        case GL_COLOR_LOGIC_OP:
+        case GL_SAMPLE_ALPHA_TO_COVERAGE:
+        case GL_SAMPLE_ALPHA_TO_ONE:
+            return 1u << MGL_BLK_BLEND;
+        case GL_SCISSOR_TEST:
+            return 1u << MGL_BLK_VIEWPORT;
+        case GL_FRAMEBUFFER_SRGB:
+        case GL_PRIMITIVE_RESTART:
+        case GL_PROGRAM_POINT_SIZE:
+        case GL_SAMPLE_SHADING:
+            return 1u << MGL_BLK_MISC;
+        default:
+            return 0u;
+    }
+}
 
 void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
 {
@@ -276,6 +313,77 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         fe->resources.buffer_slot_count = bcount;
         mglFeStateMarkDirty(fe, MGL_BLK_RESOURCES);
     }
+    if (blk_mask & (1u << MGL_BLK_UNIFORMS)) {
+        memset(&fe->uniforms, 0, sizeof(fe->uniforms));
+        Program *prog = STATE(program);
+        if (!prog && STATE(program_pipeline)) {
+            prog = STATE(program_pipeline)->active_program;
+        }
+        if (prog && mglRenderV2PacketPathEnabled()) {
+            uint32_t total_bytes = 0u;
+            for (uint32_t w = 0u; w < MGL_PLAIN_UNIFORM_ACTIVE_WORDS; w++) {
+                uint64_t m = prog->plain_uniform_active_mask[w];
+                while (m) {
+                    uint32_t bit = (uint32_t)__builtin_ctzll(m);
+                    m &= m - 1ull;
+                    uint32_t loc = w * 64u + bit;
+                    if (loc >= MAX_PLAIN_UNIFORM_LOCATIONS) break;
+                    const BufferBaseTarget *slot = &prog->plain_uniform_buffers[loc];
+                    if (!slot->buf || !slot->buf->data.buffer_data || slot->size <= 0) continue;
+                    uint32_t sz = (uint32_t)slot->size;
+                    uint32_t aligned = (sz + 15u) & ~15u;
+                    if (total_bytes <= UINT32_MAX - aligned) {
+                        total_bytes += aligned;
+                    }
+                }
+            }
+            if (total_bytes > 0u) {
+                uint32_t res_id = 0u;
+                uint32_t slice_off = 0u;
+                void *cpu_ptr = NULL;
+                if (mglRenderV2AllocUniformSlice(total_bytes, 256u, &res_id, &slice_off, &cpu_ptr) &&
+                    cpu_ptr != NULL && res_id != MGL_RESOURCE_ID_INVALID) {
+                    uint8_t *dst = (uint8_t *)cpu_ptr;
+                    uint32_t cursor = 0u;
+                    for (uint32_t w = 0u; w < MGL_PLAIN_UNIFORM_ACTIVE_WORDS; w++) {
+                        uint64_t m = prog->plain_uniform_active_mask[w];
+                        while (m) {
+                            uint32_t bit = (uint32_t)__builtin_ctzll(m);
+                            m &= m - 1ull;
+                            uint32_t loc = w * 64u + bit;
+                            if (loc >= MAX_PLAIN_UNIFORM_LOCATIONS) break;
+                            const BufferBaseTarget *slot = &prog->plain_uniform_buffers[loc];
+                            if (!slot->buf || !slot->buf->data.buffer_data || slot->size <= 0) continue;
+                            uint32_t sz = (uint32_t)slot->size;
+                            uint32_t aligned = (sz + 15u) & ~15u;
+                            if (cursor + aligned > total_bytes) break;
+                            memcpy(dst + cursor,
+                                   (const void *)(uintptr_t)slot->buf->data.buffer_data,
+                                   sz);
+                            if (aligned > sz) {
+                                memset(dst + cursor + sz, 0, aligned - sz);
+                            }
+                            cursor += aligned;
+                        }
+                    }
+                    fe->uniforms.arena_buffer_id = (MGLResourceId)res_id;
+                    if (prog->shader_slots[_VERTEX_SHADER]) {
+                        fe->uniforms.vs_offset = slice_off;
+                        fe->uniforms.vs_size = cursor;
+                    }
+                    if (prog->shader_slots[_FRAGMENT_SHADER]) {
+                        fe->uniforms.fs_offset = slice_off;
+                        fe->uniforms.fs_size = cursor;
+                    }
+                    if (prog->shader_slots[_COMPUTE_SHADER]) {
+                        fe->uniforms.cs_offset = slice_off;
+                        fe->uniforms.cs_size = cursor;
+                    }
+                }
+            }
+        }
+        mglFeStateMarkDirty(fe, MGL_BLK_UNIFORMS);
+    }
     if (blk_mask & (1u << MGL_BLK_FRAMEBUFFER)) {
         memset(&fe->framebuffer, 0, sizeof(fe->framebuffer));
         Framebuffer *fbo = STATE(framebuffer);
@@ -516,9 +624,7 @@ void mglDisable(GLMContext ctx, GLenum cap)
             fbo->dirty_bits |= DIRTY_FBO_BINDING;
         }
     }
-    mglContextSyncFeBlocks(ctx, (1u << MGL_BLK_RASTER) | (1u << MGL_BLK_DEPTH_STENCIL) |
-                        (1u << MGL_BLK_BLEND) | (1u << MGL_BLK_VIEWPORT) |
-                        (1u << MGL_BLK_MISC));
+    mglContextSyncFeBlocks(ctx, mglCapFeBlockMask(cap));
 }
 
 void mglEnable(GLMContext ctx, GLenum cap)
@@ -585,9 +691,7 @@ void mglEnable(GLMContext ctx, GLenum cap)
             fbo->dirty_bits |= DIRTY_FBO_BINDING;
         }
     }
-    mglContextSyncFeBlocks(ctx, (1u << MGL_BLK_RASTER) | (1u << MGL_BLK_DEPTH_STENCIL) |
-                        (1u << MGL_BLK_BLEND) | (1u << MGL_BLK_VIEWPORT) |
-                        (1u << MGL_BLK_MISC));
+    mglContextSyncFeBlocks(ctx, mglCapFeBlockMask(cap));
 }
 
 void mglCullFace(GLMContext ctx, GLenum mode)
@@ -656,7 +760,10 @@ void mglHint(GLMContext ctx, GLenum target, GLenum mode)
 
 void mglLineWidth(GLMContext ctx, GLfloat width)
 {
-    ERROR_CHECK_RETURN(width > 0.0f, GL_INVALID_VALUE);
+    if (!mglFeValidatePositiveFloat(ctx ? ctx->fe_state : NULL, width,
+                                    mglStateFeErrorSink, ctx)) {
+        return;
+    }
 
     STATE(var).line_width = width;
 
@@ -666,7 +773,10 @@ void mglLineWidth(GLMContext ctx, GLfloat width)
 
 void mglPointSize(GLMContext ctx, GLfloat size)
 {
-    ERROR_CHECK_RETURN(size > 0.0f, GL_INVALID_VALUE);
+    if (!mglFeValidatePositiveFloat(ctx ? ctx->fe_state : NULL, size,
+                                    mglStateFeErrorSink, ctx)) {
+        return;
+    }
 
     STATE(var).point_size = size;
 
@@ -701,8 +811,10 @@ void mglPolygonMode(GLMContext ctx, GLenum face, GLenum mode)
 
 void mglScissor(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei height)
 {
-    ERROR_CHECK_RETURN(width >= 0, GL_INVALID_VALUE);
-    ERROR_CHECK_RETURN(height >= 0, GL_INVALID_VALUE);
+    if (!mglFeValidateScissorSize(ctx ? ctx->fe_state : NULL, width, height,
+                                  mglStateFeErrorSink, ctx)) {
+        return;
+    }
 
     STATE(var).scissor_box[0] = x;
     STATE(var).scissor_box[1] = y;
@@ -1039,8 +1151,11 @@ void mglDepthRange(GLMContext ctx, GLdouble n, GLdouble f)
 
 void mglViewport(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei height)
 {
-    ERROR_CHECK_RETURN(width >= 0, GL_INVALID_VALUE);
-    ERROR_CHECK_RETURN(height >= 0, GL_INVALID_VALUE);
+    if (!mglFeValidateViewportSize(ctx ? ctx->fe_state : NULL,
+                                   (double)width, (double)height,
+                                   mglStateFeErrorSink, ctx)) {
+        return;
+    }
 
     if (ctx &&
         (STATE(viewport)[0] != x ||
@@ -1303,7 +1418,10 @@ void mglBlendEquationi(GLMContext ctx, GLuint buf, GLenum mode)
         return;
     }
 
-    ERROR_CHECK_RETURN(buf >=0 && buf < MAX_COLOR_ATTACHMENTS, GL_INVALID_VALUE);
+    if (!mglFeValidateBlendIndex(ctx ? ctx->fe_state : NULL, buf, MAX_COLOR_ATTACHMENTS,
+                                 mglStateFeErrorSink, ctx)) {
+        return;
+    }
 
     STATE(var).blend_equation_rgb[buf] = mode;
     STATE(var).blend_equation_alpha[buf] = mode;
@@ -1342,7 +1460,10 @@ void mglBlendEquationSeparatei(GLMContext ctx, GLuint buf, GLenum modeRGB, GLenu
             return;
     }
 
-    ERROR_CHECK_RETURN(buf >= 0 && buf < MAX_COLOR_ATTACHMENTS, GL_INVALID_VALUE);
+    if (!mglFeValidateBlendIndex(ctx ? ctx->fe_state : NULL, buf, MAX_COLOR_ATTACHMENTS,
+                                 mglStateFeErrorSink, ctx)) {
+        return;
+    }
 
     STATE(var).blend_equation_rgb[buf] = modeRGB;
     STATE(var).blend_equation_alpha[buf] = modeAlpha;
@@ -1481,7 +1602,10 @@ void mglBlendFunci(GLMContext ctx, GLuint buf, GLenum sfactor, GLenum dfactor)
             return;
     }
 
-    ERROR_CHECK_RETURN(buf >=0 && buf < MAX_COLOR_ATTACHMENTS, GL_INVALID_VALUE);
+    if (!mglFeValidateBlendIndex(ctx ? ctx->fe_state : NULL, buf, MAX_COLOR_ATTACHMENTS,
+                                 mglStateFeErrorSink, ctx)) {
+        return;
+    }
 
     STATE(var).blend_src_rgb[buf] = sfactor;
     STATE(var).blend_src_alpha[buf] = sfactor;
@@ -1608,7 +1732,10 @@ void mglBlendFuncSeparatei(GLMContext ctx, GLuint buf, GLenum srcRGB, GLenum dst
             return;
     }
 
-    ERROR_CHECK_RETURN(buf < MAX_COLOR_ATTACHMENTS, GL_INVALID_VALUE);
+    if (!mglFeValidateBlendIndex(ctx ? ctx->fe_state : NULL, buf, MAX_COLOR_ATTACHMENTS,
+                                 mglStateFeErrorSink, ctx)) {
+        return;
+    }
 
     STATE(var).blend_src_rgb[buf] = srcRGB;
     STATE(var).blend_dst_rgb[buf] = dstRGB;

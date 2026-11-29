@@ -44,6 +44,7 @@
 #include "mgl_safety.h"
 #include "draw_command.h"
 #include "mgl_buffer_plan.h"
+#include "mgl_render_api_v2.h"
 
 #pragma mark uniforms
 
@@ -3555,6 +3556,9 @@ static void mglUniformStore(GLMContext ctx, Program *program, GLint location,
                  !(prevDirtyBits & DIRTY_BUFFER_DATA)) ||
                 prevUniformBuf == NULL || prevUniformSize != size)) {
         program->plain_uniform_mutation_epoch++;
+        if (mglRenderV2PacketPathEnabled() && ctx->fe_state) {
+            mglContextSyncFeBlocks(ctx, 1u << 7 /* MGL_BLK_UNIFORMS */);
+        }
     }
     uniformSlot->buffer = buf ? buf->name : 0u;
     uniformSlot->offset = 0;

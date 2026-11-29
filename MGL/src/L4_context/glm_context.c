@@ -833,8 +833,10 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
     if (ctx->fe_state) {
         mglFeStateInit(ctx->fe_state,
                        (ctx->context_flags & GL_CONTEXT_FLAG_NO_ERROR_BIT) != 0);
+        mglContextSyncFeBlocks(ctx, MGL_ALL_BLOCKS_MASK);
     }
-    ctx->fe_recorder = mglRecorderCreate(ctx->fe_pool, mglContextV2ChunkDrain, ctx, false);
+    ctx->fe_recorder = mglRecorderCreate(ctx->fe_pool, mglContextV2ChunkDrain, ctx,
+                                         mglRenderV2ImmediateFlushEnabled());
     
     _ctx = save;
 
@@ -1200,6 +1202,17 @@ void destroyGLMContext(GLMContext ctx)
         ctx->fe_state = NULL;
     }
     if (ctx->fe_pool) {
+        if (mglRenderV2PacketPathEnabled()) {
+            uint64_t hits = 0u, misses = 0u;
+            uint32_t live = 0u;
+            mglBlockPoolStats(ctx->fe_pool, &hits, &misses, &live);
+            fprintf(stderr,
+                    "MGL v2 BlockPool: hit_rate=%.3f hits=%llu misses=%llu live=%u\n",
+                    mglBlockPoolHitRate(ctx->fe_pool),
+                    (unsigned long long)hits,
+                    (unsigned long long)misses,
+                    live);
+        }
         mglBlockPoolDestroy(ctx->fe_pool);
         ctx->fe_pool = NULL;
     }

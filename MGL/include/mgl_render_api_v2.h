@@ -17,6 +17,9 @@ typedef void (*MGLRenderV2ChunkReleaseFn)(void *chunk_handle, void *user);
 /* Returns true when MGL_V2_PACKET_PATH=1 is set in the environment. */
 bool mglRenderV2PacketPathEnabled(void);
 
+/* Returns true when MGL_IMMEDIATE_FLUSH=1 is set (MooGL-style per-packet inline drain). */
+bool mglRenderV2ImmediateFlushEnabled(void);
+
 /* Submit an immutable packet slice to the renderer's MGLV2Runtime.
  * Caller retains ownership of chunk memory until `release_fn(chunk_handle, release_user)`
  * runs on the encode thread (or inline when MGL_ENCODE_THREAD=0).
@@ -70,6 +73,15 @@ void mglRenderV2UnregisterProgramFunctions(uint64_t program_key);
 
 /* Hand a Metal drawable to be presented by the next MGL_OP_PRESENT on v2Queue. */
 void mglRenderV2SetPendingPresentDrawable(void *drawable);
+
+/* Allocate a slice from the v2 UMA Shared upload ring for MGL_BLK_UNIFORMS.
+ * Returns true on success with the registered MGLResourceId, byte offset,
+ * and CPU-writable pointer. */
+bool mglRenderV2AllocUniformSlice(uint32_t size,
+                                  uint32_t align,
+                                  uint32_t *out_res_id,
+                                  uint32_t *out_offset,
+                                  void **out_cpu_ptr);
 
 /* Query live v2 executor counters for diagnostics / regression tests. */
 void mglRenderV2GetStats(uint64_t *packets_executed,

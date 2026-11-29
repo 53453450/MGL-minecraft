@@ -50,6 +50,37 @@ int mglFeValidateScissorSize(const MGLFrontendState *state,
                              MGLFeErrorSink sink,
                              void *user);
 
+int mglFeValidateDrawMode(const MGLFrontendState *state,
+                          uint32_t mode,
+                          MGLFeErrorSink sink,
+                          void *user);
+
+int mglFeValidateClearMask(const MGLFrontendState *state,
+                           uint32_t mask,
+                           MGLFeErrorSink sink,
+                           void *user);
+
+int mglFeValidateDispatchSize(const MGLFrontendState *state,
+                              uint32_t gx,
+                              uint32_t gy,
+                              uint32_t gz,
+                              uint32_t max_x,
+                              uint32_t max_y,
+                              uint32_t max_z,
+                              MGLFeErrorSink sink,
+                              void *user);
+
+int mglFeValidatePositiveFloat(const MGLFrontendState *state,
+                               float value,
+                               MGLFeErrorSink sink,
+                               void *user);
+
+int mglFeValidateBlendIndex(const MGLFrontendState *state,
+                            uint32_t index,
+                            uint32_t max_attachments,
+                            MGLFeErrorSink sink,
+                            void *user);
+
 #ifdef __cplusplus
 }
 #endif
