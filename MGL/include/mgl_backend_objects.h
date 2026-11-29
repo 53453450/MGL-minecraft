@@ -100,6 +100,8 @@ struct MGLProgramBackend {
 /* Sampler: the MTLSamplerState built from the sampler's parameters. */
 struct MGLSamplerBackend {
     void *state; /* retained MTLSamplerState, or NULL until it is first needed */
+    /* Registered v2 MGLResourceId in MGLV2Runtime (0 = unregistered). */
+    uint32_t v2_resource_id;
 };
 
 /* Texture: the base-level view of the texture's Metal texture.
@@ -135,6 +137,8 @@ struct MGLTextureBackend {
     uint32_t render_target_write_version;
     /* Registered v2 MGLResourceId in MGLV2Runtime (0 = unregistered). */
     uint32_t v2_resource_id;
+    /* Registered v2 sampler MGLResourceId for embedded sampler_state (0 = unregistered). */
+    uint32_t v2_sampler_id;
 };
 
 /* Image unit: the Metal texture view (or 3D slice staging texture) bound for

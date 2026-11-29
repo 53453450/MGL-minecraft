@@ -269,6 +269,7 @@ void mglBindSampler(GLMContext ctx, GLuint unit, GLuint sampler)
 
     STATE(texture_samplers)[unit] = ptr;
     mglMarkStateDirtyBits(&ctx->state, DIRTY_SAMPLER);
+    mglContextSyncFeBlocks(ctx, 1u << 6 /* MGL_BLK_RESOURCES */);
 }
 
 void mglDeleteSamplers(GLMContext ctx, GLsizei count, const GLuint *samplers)
@@ -309,8 +310,10 @@ void mglDeleteSamplers(GLMContext ctx, GLsizei count, const GLuint *samplers)
                     cleared_binding = GL_TRUE;
                 }
             }
-            if (cleared_binding)
+            if (cleared_binding) {
                 mglMarkStateDirtyBits(&ctx->state, DIRTY_SAMPLER);
+                mglContextSyncFeBlocks(ctx, 1u << 6 /* MGL_BLK_RESOURCES */);
+            }
 
             deleteHashElement(&STATE(sampler_table), sampler);
 

@@ -37,6 +37,11 @@ uint32_t mglRenderTextureV2ResourceId(const Texture *texture)
     return (texture && texture->backend) ? texture->backend->v2_resource_id : 0u;
 }
 
+uint32_t mglRenderTextureV2SamplerId(const Texture *texture)
+{
+    return (texture && texture->backend) ? texture->backend->v2_sampler_id : 0u;
+}
+
 void *mglRenderTextureSamplerHandle(const Texture *texture)
 {
     return mglTextureSamplerState(texture);
@@ -55,7 +60,12 @@ void mglRenderTextureForgetHandle(Texture *texture)
 void mglRenderTextureClearSamplerHandle(Texture *texture)
 {
     if (texture) {
-        mglTextureBackendEnsure(texture)->sampler_state = NULL;
+        struct MGLTextureBackend *backend = mglTextureBackendEnsure(texture);
+        if (backend->v2_sampler_id != 0u) {
+            mglRenderV2UnregisterResource(backend->v2_sampler_id);
+            backend->v2_sampler_id = 0u;
+        }
+        backend->sampler_state = NULL;
     }
 }
 
@@ -108,6 +118,14 @@ void mglTextureBackendSyncV2Resource(Texture *texture)
     backend->v2_resource_id = mglRenderV2SyncResource(
         backend->v2_resource_id, MGL_RENDER_V2_RES_TEXTURE,
         backend->mtl_data, 0u, false);
+    if (backend->sampler_state) {
+        backend->v2_sampler_id = mglRenderV2SyncResource(
+            backend->v2_sampler_id, MGL_RENDER_V2_RES_SAMPLER,
+            backend->sampler_state, 0u, false);
+    } else if (backend->v2_sampler_id != 0u) {
+        mglRenderV2UnregisterResource(backend->v2_sampler_id);
+        backend->v2_sampler_id = 0u;
+    }
 }
 
 void mglTextureBackendRelease(GLMContext ctx, Texture *texture)
@@ -118,6 +136,10 @@ void mglTextureBackendRelease(GLMContext ctx, Texture *texture)
     if (texture->backend->v2_resource_id != 0u) {
         mglRenderV2UnregisterResource(texture->backend->v2_resource_id);
         texture->backend->v2_resource_id = 0u;
+    }
+    if (texture->backend->v2_sampler_id != 0u) {
+        mglRenderV2UnregisterResource(texture->backend->v2_sampler_id);
+        texture->backend->v2_sampler_id = 0u;
     }
     mglTextureBackendDropBaseLevelView(ctx, texture);
     free(texture->backend);

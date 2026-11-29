@@ -22,6 +22,7 @@ typedef struct Buffer_t Buffer;
 typedef struct Texture_t Texture;
 typedef struct TextureLevel_t TextureLevel;
 typedef struct TextureParameter_t TextureParameter;
+typedef struct Sampler_t Sampler;
 typedef struct Program_t Program;
 typedef struct __GLsync Sync;
 

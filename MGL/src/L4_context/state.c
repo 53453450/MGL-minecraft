@@ -265,9 +265,19 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
     }
     if (blk_mask & (1u << MGL_BLK_RESOURCES)) {
         memset(&fe->resources, 0, sizeof(fe->resources));
+        Program *res_prog = STATE(program);
+        const uint32_t *sampled_mask = NULL;
+        if (res_prog && res_prog->sampled_texture_unit_mask_valid) {
+            sampled_mask = res_prog->sampled_texture_unit_mask;
+        } else if (STATE(active_sampled_texture_unit_mask_valid)) {
+            sampled_mask = STATE(active_sampled_texture_unit_mask);
+        }
         uint32_t tcount = 0u;
         for (uint32_t w = 0u; w < 4u && tcount < MGL_ABI_MAX_STAGE_TEXTURES; w++) {
             unsigned mask = STATE(active_texture_mask)[w];
+            if (sampled_mask) {
+                mask &= sampled_mask[w];
+            }
             while (mask && tcount < MGL_ABI_MAX_STAGE_TEXTURES) {
                 uint32_t bit = (uint32_t)__builtin_ctz(mask);
                 mask &= mask - 1u;
@@ -277,7 +287,11 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 if (!tex) continue;
                 uint32_t rid = mglRenderTextureV2ResourceId(tex);
                 if (rid == 0u) continue;
+                Sampler *smp = STATE(texture_samplers)[u];
+                uint32_t sid = smp ? mglRenderSamplerV2ResourceId(smp)
+                                   : mglRenderTextureV2SamplerId(tex);
                 fe->resources.texture_slots[tcount].texture_id = (MGLResourceId)rid;
+                fe->resources.texture_slots[tcount].sampler_id = (MGLResourceId)sid;
                 fe->resources.texture_slots[tcount].metal_slot = (uint16_t)u;
                 fe->resources.texture_slots[tcount].stage = 1u; /* fragment default */
                 tcount++;
@@ -1199,6 +1213,13 @@ void mglViewport(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei height
 
 #define RET_CAP(_CAP_)  *enabled = STATE(caps)._CAP_; return GL_TRUE
 
+static inline const MGLFrontendState *mglStateFeRead(GLMContext ctx)
+{
+    return (ctx && ctx->fe_state && !mglCtxActiveIsReplayWorkspace(ctx))
+        ? ctx->fe_state
+        : NULL;
+}
+
 GLboolean mglGetCapState(GLMContext ctx, GLenum cap, GLboolean *enabled)
 {
     GLuint clipIndex = 0;
@@ -1206,6 +1227,40 @@ GLboolean mglGetCapState(GLMContext ctx, GLenum cap, GLboolean *enabled)
     {
         *enabled = STATE(caps).clip_distances[clipIndex];
         return GL_TRUE;
+    }
+
+    const MGLFrontendState *fe = mglStateFeRead(ctx);
+    if (fe) {
+        switch (cap) {
+            case GL_BLEND: {
+                GLboolean any_blend = GL_FALSE;
+                for (uint32_t i = 0u; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; i++) {
+                    if (fe->blend.attachments[i].enable) {
+                        any_blend = GL_TRUE;
+                        break;
+                    }
+                }
+                *enabled = any_blend;
+                return GL_TRUE;
+            }
+            case GL_COLOR_LOGIC_OP: *enabled = fe->blend.logic_op_enable ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            case GL_CULL_FACE: *enabled = (fe->raster.flags & (1u << 0)) ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            case GL_POLYGON_OFFSET_FILL: *enabled = (fe->raster.flags & (1u << 1)) ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            case GL_POLYGON_OFFSET_LINE: *enabled = (fe->raster.flags & (1u << 2)) ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            case GL_POLYGON_OFFSET_POINT: *enabled = (fe->raster.flags & (1u << 3)) ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            case GL_DEPTH_CLAMP: *enabled = (fe->raster.flags & (1u << 4)) ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            case GL_RASTERIZER_DISCARD: *enabled = (fe->raster.flags & (1u << 5)) ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            case GL_DEPTH_TEST: *enabled = fe->depth_stencil.depth_test_enable ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            case GL_STENCIL_TEST: *enabled = fe->depth_stencil.stencil_test_enable ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            case GL_SAMPLE_ALPHA_TO_COVERAGE: *enabled = (fe->blend.alpha_to_coverage_and_one & (1u << 0)) ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            case GL_SAMPLE_ALPHA_TO_ONE: *enabled = (fe->blend.alpha_to_coverage_and_one & (1u << 1)) ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            case GL_SCISSOR_TEST: *enabled = (fe->viewport.scissor_enable_mask & 1u) ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            case GL_FRAMEBUFFER_SRGB: *enabled = (fe->misc.flags & (1u << 0)) ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            case GL_PROGRAM_POINT_SIZE: *enabled = (fe->misc.flags & (1u << 1)) ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            case GL_SAMPLE_SHADING: *enabled = (fe->misc.flags & (1u << 2)) ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            case GL_PRIMITIVE_RESTART: *enabled = fe->misc.primitive_restart_enable ? GL_TRUE : GL_FALSE; return GL_TRUE;
+            default: break;
+        }
     }
 
     switch(cap)
@@ -1334,10 +1389,14 @@ GLboolean mglIsEnabledi(GLMContext ctx, GLenum target, GLuint index)
     if (!ctx)
         return GL_FALSE;
 
+    const MGLFrontendState *fe = mglStateFeRead(ctx);
     if (target == GL_BLEND)
     {
         if (index < MAX_COLOR_ATTACHMENTS)
         {
+            if (fe && index < MGL_ABI_MAX_COLOR_ATTACHMENTS) {
+                return fe->blend.attachments[index].enable ? GL_TRUE : GL_FALSE;
+            }
             return STATE(caps).blendi[index];
         }
 
@@ -1348,6 +1407,9 @@ GLboolean mglIsEnabledi(GLMContext ctx, GLenum target, GLuint index)
     {
         if (index < mglEffectiveMaxViewports(ctx))
         {
+            if (fe && index < MGL_ABI_MAX_VIEWPORTS) {
+                return ((fe->viewport.scissor_enable_mask >> index) & 1u) ? GL_TRUE : GL_FALSE;
+            }
             return STATE(caps).scissor_testi[index];
         }
 
