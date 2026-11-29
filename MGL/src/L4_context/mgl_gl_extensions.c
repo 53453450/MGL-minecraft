@@ -2393,6 +2393,7 @@ void mglClipControl(GLMContext ctx, GLenum origin, GLenum depth)
 	STATE(var.clip_origin) = origin;
 	STATE(var.clip_depth_mode) = depth;
 	mglMarkStateDirtyBits(ctx->active_state, DIRTY_RENDER_STATE | DIRTY_PROGRAM);
+	mglContextSyncFeBlocks(ctx, 1u << 0 /* MGL_BLK_RASTER */);
 }
 
 void mglColorMaski(GLMContext ctx, GLuint index, GLboolean r, GLboolean g, GLboolean b, GLboolean a)
@@ -2422,6 +2423,7 @@ void mglColorMaski(GLMContext ctx, GLuint index, GLboolean r, GLboolean g, GLboo
 
 	// Color write masks are part of the Metal pipeline descriptor.
 	mglMarkStateDirtyBits(ctx->active_state, DIRTY_RENDER_STATE | DIRTY_ALPHA_STATE);
+	mglContextSyncFeBlocks(ctx, 1u << 2 /* MGL_BLK_BLEND */);
 }
 
 void mglColorP3ui(GLMContext ctx, GLenum type, GLuint color)
@@ -3357,6 +3359,7 @@ void mglDepthRangeArrayv(GLMContext ctx, GLuint first, GLsizei count, const GLdo
 		}
 		mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
 	}
+	mglContextSyncFeBlocks(ctx, 1u << 3 /* MGL_BLK_VIEWPORT */);
 }
 
 void mglDepthRangeIndexed(GLMContext ctx, GLuint index, GLdouble n, GLdouble f)
@@ -3372,6 +3375,7 @@ void mglDepthRangeIndexed(GLMContext ctx, GLuint index, GLdouble n, GLdouble f)
 		STATE(var).depth_range[1] = f;
 	}
 	mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+	mglContextSyncFeBlocks(ctx, 1u << 3 /* MGL_BLK_VIEWPORT */);
 }
 
 void mglDepthRangef(GLMContext ctx, GLfloat n, GLfloat f)
@@ -7641,6 +7645,7 @@ void mglPatchParameteri(GLMContext ctx, GLenum pname, GLint value)
 				return;
 			}
 			STATE(var).patch_vertices = (GLuint)value;
+			mglContextSyncFeBlocks(ctx, 1u << 9 /* MGL_BLK_MISC */);
 			return;
 		default:
 			ERROR_RETURN(GL_INVALID_ENUM);
@@ -7693,6 +7698,7 @@ void mglPrimitiveRestartIndex(GLMContext ctx, GLuint index)
 {
 	STATE(var.primitive_restart_index) = index;
 	mglMarkStateDirtyBits(ctx->active_state, DIRTY_RENDER_STATE);
+	mglContextSyncFeBlocks(ctx, 1u << 9 /* MGL_BLK_MISC */);
 }
 
 void mglProgramBinary(GLMContext ctx, GLuint program, GLenum binaryFormat, const void *binary, GLsizei length)
@@ -7852,6 +7858,7 @@ void mglProvokingVertex(GLMContext ctx, GLenum mode)
 	}
 	STATE(var.provoking_vertex) = mode;
 	mglMarkStateDirtyBits(ctx->active_state, DIRTY_RENDER_STATE);
+	mglContextSyncFeBlocks(ctx, 1u << 9 /* MGL_BLK_MISC */);
 }
 
 void mglPushDebugGroup(GLMContext ctx, GLenum source, GLuint id, GLsizei length, const GLchar *message)
@@ -7973,6 +7980,7 @@ void mglSampleMaski(GLMContext ctx, GLuint maskNumber, GLbitfield mask)
 	 * and let a following draw with a different mask merge into the previous
 	 * batch entry. */
 	mglMarkStateDirtyBits(ctx->active_state, DIRTY_RENDER_STATE);
+	mglContextSyncFeBlocks(ctx, 1u << 9 /* MGL_BLK_MISC */);
 }
 
 void mglScissorArrayv(GLMContext ctx, GLuint first, GLsizei count, const GLint *v)
@@ -8003,6 +8011,7 @@ void mglScissorArrayv(GLMContext ctx, GLuint first, GLsizei count, const GLint *
 		}
 		mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
 	}
+	mglContextSyncFeBlocks(ctx, 1u << 3 /* MGL_BLK_VIEWPORT */);
 }
 
 void mglScissorIndexed(GLMContext ctx, GLuint index, GLint left, GLint bottom, GLsizei width, GLsizei height)

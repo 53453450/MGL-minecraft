@@ -1140,6 +1140,7 @@ void mglUseProgram(GLMContext ctx, GLuint program)
             pptr->refcount++;
         }
         mglMarkStateDirtyBits(ctx->active_state, DIRTY_PROGRAM);
+        mglContextSyncFeBlocks(ctx, 1u << 5 /* MGL_BLK_PROGRAM */);
     }
 
     /*
@@ -1625,6 +1626,7 @@ void mglDeleteProgramPipelines(GLMContext ctx, GLsizei n, const GLuint *pipeline
             STATE(program_pipeline) = NULL;
             STATE(var.program_pipeline_binding) = 0;
             mglMarkStateDirtyBits(ctx->active_state, DIRTY_PROGRAM);
+            mglContextSyncFeBlocks(ctx, 1u << 5 /* MGL_BLK_PROGRAM */);
         }
         
         /* Release every retained stage program reference before freeing
@@ -1658,6 +1660,7 @@ void mglBindProgramPipeline(GLMContext ctx, GLuint pipeline)
         STATE(program_pipeline) = NULL;
         STATE(var.program_pipeline_binding) = 0;
         mglMarkStateDirtyBits(ctx->active_state, DIRTY_PROGRAM);
+        mglContextSyncFeBlocks(ctx, 1u << 5 /* MGL_BLK_PROGRAM */);
         return;
     }
 
@@ -1671,6 +1674,7 @@ void mglBindProgramPipeline(GLMContext ctx, GLuint pipeline)
     STATE(program_pipeline) = ptr;
     STATE(var.program_pipeline_binding) = pipeline;
     mglMarkStateDirtyBits(ctx->active_state, DIRTY_PROGRAM);
+    mglContextSyncFeBlocks(ctx, 1u << 5 /* MGL_BLK_PROGRAM */);
     /* ARB_shader_subroutine + SSO: binding a pipeline re-currentizes its
      * stage programs, so their subroutine uniforms reset to defaults
      * (CTS shader_subroutine.subroutine_uniform_reset). */
@@ -1792,6 +1796,7 @@ void mglUseProgramStages(GLMContext ctx, GLuint pipeline, GLbitfield stages, GLu
 
     pipe_ptr->validated = GL_FALSE;
     mglMarkStateDirtyBits(ctx->active_state, DIRTY_PROGRAM);
+    mglContextSyncFeBlocks(ctx, 1u << 5 /* MGL_BLK_PROGRAM */);
     /* GL 4.6 §7.10 / ARB_shader_subroutine: UseProgramStages resets the
      * subroutine uniforms of every stage it touches. */
     if (prog_ptr) {

@@ -1067,15 +1067,13 @@ int mglRenderBlitSynchronizeTexture(void* blit_encoder,
                                        void* texture,
                                        uint64_t slice,
                                        uint64_t level) {
+    (void)slice;
+    (void)level;
     MTL::BlitCommandEncoder* encoder =
         static_cast<MTL::BlitCommandEncoder*>(blit_encoder);
     MTL::Texture* source = static_cast<MTL::Texture*>(texture);
     if (!encoder || !source) return -1;
-    /* Metal only accepts managed textures here; other storage modes have no
-     * CPU copy to synchronize. */
-    if (source->storageMode() != MTL::StorageModeManaged) return 0;
-    encoder->synchronizeTexture(source, static_cast<NS::UInteger>(slice),
-                                static_cast<NS::UInteger>(level));
+    /* Apple Silicon UMA has no Managed storage mode; nothing to synchronize. */
     return 0;
 }
 

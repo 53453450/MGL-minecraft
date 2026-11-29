@@ -1,0 +1,206 @@
+/* SPDX-License-Identifier: LGPL-3.0-only */
+#include "encode_thread.h"
+#include "spsc_ring.h"
+
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <new>
+#include <thread>
+
+struct MGLEncodeThread {
+    MGLExecutor         *exec = nullptr;
+    bool                 async_enabled = true;
+    MGLEncodeThreadHooks hooks{};
+
+    MGLSpscRing<MGLEncodeWorkItem, 64u> ring;
+
+    std::atomic<bool>     stop_flag{false};
+    std::atomic<bool>     kick_flag{false};
+    std::atomic<uint64_t> submitted_seq{0};
+    std::atomic<uint64_t> completed_seq{0};
+    std::atomic<uint64_t> kicks{0};
+    std::atomic<uint64_t> commits{0};
+    std::atomic<uint64_t> backpressure_waits{0};
+
+    std::mutex              wake_mutex;
+    std::condition_variable wake_cv;
+    std::mutex              done_mutex;
+    std::condition_variable done_cv;
+
+    std::thread worker;
+    void       *active_cb = nullptr;
+    bool        cb_open = false;
+
+    void openCbIfNeeded() {
+        if (cb_open) return;
+        active_cb = hooks.begin_command_buffer
+            ? hooks.begin_command_buffer(hooks.user)
+            : nullptr;
+        mglExecutorBeginCommandBuffer(exec, active_cb);
+        cb_open = true;
+    }
+
+    void commitCbIfOpen() {
+        if (!cb_open) return;
+        mglExecutorEndCommandBuffer(exec);
+        if (hooks.commit_command_buffer) {
+            hooks.commit_command_buffer(hooks.user, active_cb);
+        }
+        active_cb = nullptr;
+        cb_open = false;
+        commits.fetch_add(1u, std::memory_order_relaxed);
+    }
+
+    void processOne(const MGLEncodeWorkItem& item) {
+        if (item.packet_count > 0 && item.packets) {
+            openCbIfNeeded();
+            mglExecutorExecutePackets(exec,
+                                      item.packets,
+                                      item.packet_count,
+                                      item.payload_base,
+                                      item.payload_size,
+                                      item.lookup_fn,
+                                      item.block_store);
+        }
+        if (item.commit_after) {
+            commitCbIfOpen();
+        }
+        if (item.release_fn) {
+            item.release_fn(item.chunk_handle, item.release_user);
+        }
+        completed_seq.store(item.seq, std::memory_order_release);
+    }
+
+    void workerLoop() {
+        while (true) {
+            MGLEncodeWorkItem item{};
+            bool did_work = false;
+            while (ring.tryPop(item)) {
+                did_work = true;
+                processOne(item);
+            }
+            if (kick_flag.exchange(false, std::memory_order_acq_rel)) {
+                commitCbIfOpen();
+            }
+            if (did_work) {
+                std::lock_guard<std::mutex> lk(done_mutex);
+                done_cv.notify_all();
+                continue;
+            }
+            if (stop_flag.load(std::memory_order_acquire) && ring.empty()) {
+                commitCbIfOpen();
+                std::lock_guard<std::mutex> lk(done_mutex);
+                done_cv.notify_all();
+                break;
+            }
+            std::unique_lock<std::mutex> lk(wake_mutex);
+            wake_cv.wait(lk, [this]() {
+                return !ring.empty() ||
+                       kick_flag.load(std::memory_order_acquire) ||
+                       stop_flag.load(std::memory_order_acquire);
+            });
+        }
+    }
+};
+
+MGLEncodeThread* mglEncodeThreadCreate(MGLExecutor* exec,
+                                       bool async_enabled,
+                                       const MGLEncodeThreadHooks* hooks) {
+    if (!exec) return nullptr;
+    auto* et = new (std::nothrow) MGLEncodeThread();
+    if (!et) return nullptr;
+    et->exec = exec;
+    et->async_enabled = async_enabled;
+    if (hooks) et->hooks = *hooks;
+    if (async_enabled) {
+        et->worker = std::thread(&MGLEncodeThread::workerLoop, et);
+    }
+    return et;
+}
+
+void mglEncodeThreadDestroy(MGLEncodeThread* et) {
+    if (!et) return;
+    if (et->async_enabled) {
+        mglEncodeThreadDrain(et);
+        et->stop_flag.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lk(et->wake_mutex);
+            et->wake_cv.notify_one();
+        }
+        if (et->worker.joinable()) {
+            et->worker.join();
+        }
+    } else {
+        et->commitCbIfOpen();
+    }
+    delete et;
+}
+
+uint64_t mglEncodeThreadSubmit(MGLEncodeThread* et,
+                               const MGLEncodeWorkItem* item) {
+    if (!et || !item) return 0u;
+    MGLEncodeWorkItem copy = *item;
+    const uint64_t seq = et->submitted_seq.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    copy.seq = seq;
+
+    if (!et->async_enabled) {
+        et->processOne(copy);
+        return seq;
+    }
+
+    while (!et->ring.tryPush(copy)) {
+        et->backpressure_waits.fetch_add(1u, std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> lk(et->wake_mutex);
+            et->wake_cv.notify_one();
+        }
+        std::this_thread::yield();
+    }
+    {
+        std::lock_guard<std::mutex> lk(et->wake_mutex);
+        et->wake_cv.notify_one();
+    }
+    return seq;
+}
+
+void mglEncodeThreadKick(MGLEncodeThread* et) {
+    if (!et) return;
+    et->kicks.fetch_add(1u, std::memory_order_relaxed);
+    if (!et->async_enabled) {
+        et->commitCbIfOpen();
+        return;
+    }
+    et->kick_flag.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> lk(et->wake_mutex);
+    et->wake_cv.notify_one();
+}
+
+void mglEncodeThreadDrain(MGLEncodeThread* et) {
+    if (!et) return;
+    if (!et->async_enabled) {
+        et->commitCbIfOpen();
+        return;
+    }
+    const uint64_t target = et->submitted_seq.load(std::memory_order_acquire);
+    et->kick_flag.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(et->wake_mutex);
+        et->wake_cv.notify_one();
+    }
+    std::unique_lock<std::mutex> lk(et->done_mutex);
+    et->done_cv.wait(lk, [et, target]() {
+        return et->completed_seq.load(std::memory_order_acquire) >= target;
+    });
+}
+
+MGLEncodeThreadStats mglEncodeThreadGetStats(const MGLEncodeThread* et) {
+    MGLEncodeThreadStats st{};
+    if (!et) return st;
+    st.chunks_submitted = et->submitted_seq.load(std::memory_order_acquire);
+    st.chunks_completed = et->completed_seq.load(std::memory_order_acquire);
+    st.kicks = et->kicks.load(std::memory_order_relaxed);
+    st.commits = et->commits.load(std::memory_order_relaxed);
+    st.backpressure_waits = et->backpressure_waits.load(std::memory_order_relaxed);
+    return st;
+}

@@ -1,0 +1,198 @@
+/* SPDX-License-Identifier: LGPL-3.0-only */
+#ifndef MGL_ABI_PACKET_H
+#define MGL_ABI_PACKET_H
+
+#include "mgl_handles.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum MGLPacketKind {
+    MGL_PKT_NOP = 0,
+    MGL_PKT_DRAW = 1,
+    MGL_PKT_DRAW_INDEXED = 2,
+    MGL_PKT_MULTI_DRAW = 3,
+    MGL_PKT_MULTI_DRAW_INDEXED = 4,
+    MGL_PKT_DRAW_INDIRECT = 5,
+    MGL_PKT_MULTI_DRAW_INDIRECT = 6,
+    MGL_PKT_DISPATCH = 7,
+    MGL_PKT_DISPATCH_INDIRECT = 8,
+    MGL_PKT_CLEAR = 9,
+    MGL_PKT_BLIT_FRAMEBUFFER = 10,
+    MGL_PKT_COPY_BUFFER = 11,
+    MGL_PKT_COPY_IMAGE = 12,
+    MGL_PKT_UPDATE_BUFFER = 13,
+    MGL_PKT_UPDATE_TEXTURE = 14,
+    MGL_PKT_GENERATE_MIPMAP = 15,
+    MGL_PKT_INVALIDATE = 16,
+    MGL_PKT_QUERY_BEGIN = 17,
+    MGL_PKT_QUERY_END = 18,
+    MGL_PKT_QUERY_COUNTER = 19,
+    MGL_PKT_XFB_BEGIN = 20,
+    MGL_PKT_XFB_PAUSE = 21,
+    MGL_PKT_XFB_RESUME = 22,
+    MGL_PKT_XFB_END = 23,
+    MGL_PKT_MEMORY_BARRIER = 24,
+    MGL_PKT_TEXTURE_BARRIER = 25,
+    MGL_PKT_RESOURCE_CREATE = 26,
+    MGL_PKT_RESOURCE_DESTROY = 27,
+    MGL_PKT_SIGNAL = 28,
+    MGL_PKT_PRESENT = 29,
+} MGLPacketKind;
+
+typedef enum MGLPacketPrimMode {
+    MGL_PRIM_POINTS = 0,
+    MGL_PRIM_LINES = 1,
+    MGL_PRIM_LINE_LOOP = 2,
+    MGL_PRIM_LINE_STRIP = 3,
+    MGL_PRIM_TRIANGLES = 4,
+    MGL_PRIM_TRIANGLE_STRIP = 5,
+    MGL_PRIM_TRIANGLE_FAN = 6,
+    MGL_PRIM_QUADS = 7,
+    MGL_PRIM_LINES_ADJACENCY = 8,
+    MGL_PRIM_LINE_STRIP_ADJACENCY = 9,
+    MGL_PRIM_TRIANGLES_ADJACENCY = 10,
+    MGL_PRIM_TRIANGLE_STRIP_ADJACENCY = 11,
+    MGL_PRIM_PATCHES = 12,
+} MGLPacketPrimMode;
+
+enum {
+    MGL_PKT_FLAG_INDEX_U8 = 1u << 0,
+    MGL_PKT_FLAG_INDEX_U16 = 1u << 1,
+    MGL_PKT_FLAG_INDEX_U32 = 1u << 2,
+    MGL_PKT_FLAG_USES_DRAW_ID = 1u << 3,
+    MGL_PKT_FLAG_PRIMITIVE_RESTART = 1u << 4,
+    MGL_PKT_FLAG_INDIRECT_COUNT = 1u << 5,
+};
+
+typedef struct MGLPacket {
+    uint8_t        kind;
+    uint8_t        prim_mode;
+    uint16_t       flags;
+    uint32_t       payload_offset;
+    MGLStateVector sv;
+    union {
+        struct {
+            uint32_t first;
+            uint32_t count;
+            uint32_t instances;
+            uint32_t base_instance;
+        } draw;
+        struct {
+            uint32_t count;
+            uint32_t instances;
+            int32_t  base_vertex;
+            uint32_t index_offset;
+        } indexed;
+        struct {
+            uint32_t draw_count;
+            uint32_t base_instance;
+            uint32_t stride;
+            uint32_t flags2;
+        } multi;
+        struct {
+            MGLResourceId buf;
+            MGLResourceId count_buf;
+            uint32_t      offset;
+            uint32_t      max_draws;
+        } indirect;
+        struct {
+            uint32_t groups_x;
+            uint32_t groups_y;
+            uint32_t groups_z;
+            uint32_t reserved;
+        } dispatch;
+        struct {
+            MGLResourceId src;
+            MGLResourceId dst;
+            uint32_t      src_off;
+            uint32_t      dst_off;
+        } copy_buf;
+        struct {
+            MGLResourceId res_id;
+            uint32_t      kind;
+            uint32_t      arg0;
+            uint32_t      arg1;
+        } resource;
+        struct {
+            uint64_t timeline_value;
+            uint64_t aux;
+        } signal;
+    } u;
+} MGLPacket;
+
+MGL_ABI_STATIC_ASSERT(sizeof(MGLPacket) == 64, "MGLPacket must be exactly 64 bytes");
+
+/* Compact payload items for first-class MultiDraw (e.g. Sodium GLDrawBatch). */
+typedef struct MGLPayloadMultiDrawIndexed {
+    uint32_t count;
+    uint32_t index_offset;
+    int32_t  base_vertex;
+} MGLPayloadMultiDrawIndexed;
+
+typedef struct MGLPayloadMultiDraw {
+    uint32_t first;
+    uint32_t count;
+} MGLPayloadMultiDraw;
+
+typedef struct MGLPayloadClear {
+    uint32_t clear_mask;     /* color | depth | stencil */
+    uint32_t color_buf_mask;
+    float    color[8][4];
+    int32_t  icolor[8][4];
+    uint32_t ucolor[8][4];
+    double   depth;
+    int32_t  stencil;
+    uint32_t reserved;
+} MGLPayloadClear;
+
+typedef struct MGLPayloadBlit {
+    int32_t src_x0, src_y0, src_x1, src_y1;
+    int32_t dst_x0, dst_y0, dst_x1, dst_y1;
+    uint32_t mask;
+    uint32_t filter;
+} MGLPayloadBlit;
+
+typedef struct MGLPayloadCopyBuf64 {
+    MGLResourceId src;
+    MGLResourceId dst;
+    uint64_t      src_offset;
+    uint64_t      dst_offset;
+    uint64_t      size;
+} MGLPayloadCopyBuf64;
+
+typedef struct MGLPayloadUpdateTex {
+    MGLResourceId dst_tex;
+    MGLResourceId src_ring_buf;
+    uint64_t      src_offset;
+    uint32_t      level;
+    uint32_t      slice;
+    uint32_t      x, y, z;
+    uint32_t      width, height, depth;
+    uint32_t      bytes_per_row;
+    uint32_t      bytes_per_image;
+} MGLPayloadUpdateTex;
+
+typedef struct MGLPayloadResourceCreate {
+    MGLResourceId res_id;
+    uint32_t      res_kind;
+    uint32_t      flags;      /* pin_shared, etc. */
+    uint32_t      format;
+    uint64_t      size_bytes;
+    uint32_t      width, height, depth;
+    uint32_t      levels, layers, samples;
+} MGLPayloadResourceCreate;
+
+MGL_ABI_STATIC_ASSERT(sizeof(MGLPayloadMultiDrawIndexed) == 12,
+                      "MGLPayloadMultiDrawIndexed must be 12 bytes");
+MGL_ABI_STATIC_ASSERT(sizeof(MGLPayloadMultiDraw) == 8,
+                      "MGLPayloadMultiDraw must be 8 bytes");
+MGL_ABI_STATIC_ASSERT(sizeof(MGLPayloadCopyBuf64) == 32,
+                      "MGLPayloadCopyBuf64 must be 32 bytes");
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MGL_ABI_PACKET_H */

@@ -101,6 +101,9 @@ void mglDispatchError(GLMContext ctx, const char *func, GLenum error);
 #include "mgl_types_vertex.h"
 #include "mgl_types_program.h"
 #include "mgl_types_framebuffer.h"
+
+struct MGLBlockPool;
+struct MGLFrontendState;
 #include "mgl_types_sync.h"
 #include "glm_state.h" /* GLMState (+ mgl_types_state.h); G5 split */
 #include "mgl_renderer_backend.h"
@@ -283,6 +286,9 @@ typedef struct GLMContextRec_t {
      * uniform snapshots falls back to host issue. */
     const MGLBatchOp *inline_uniform_override_ops;
     uint32_t inline_uniform_override_count;
+    /* v2 immutable state block intern pool and mutable working copy. */
+    struct MGLBlockPool *fe_pool;
+    struct MGLFrontendState *fe_state;
 } GLMContextRec;
 
 /* 1 when a per-batch host helper has temporarily redirected active_state away
@@ -305,6 +311,9 @@ static inline void mglContextAssertActiveState(GLMContext ctx)
     assert(ctx && ctx->active_state &&
            "ARCH-003: ctx->active_state must be non-NULL");
 }
+
+/* Synchronize modified GL state into ctx->fe_state working copy blocks. */
+void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask);
 
 /* Profile selector.  A build still has one default profile (the ES image
  * defaults to ES so libmgl_es.dylib keeps working), but the caller can now ask

@@ -1,0 +1,191 @@
+/* SPDX-License-Identifier: LGPL-3.0-only */
+#include "hazard_tracker.h"
+
+#include <new>
+#include <unordered_map>
+
+namespace {
+
+struct SubresourceKey {
+    MGLResourceId res_id;
+    uint32_t mip;
+    uint32_t layer;
+
+    bool operator==(const SubresourceKey& o) const {
+        return res_id == o.res_id && mip == o.mip && layer == o.layer;
+    }
+};
+
+struct SubresourceKeyHash {
+    size_t operator()(const SubresourceKey& k) const {
+        uint64_t h = static_cast<uint64_t>(k.res_id) * 1099511628211ull;
+        h ^= (static_cast<uint64_t>(k.mip) << 32) | k.layer;
+        h ^= h >> 33;
+        return static_cast<size_t>(h);
+    }
+};
+
+struct SubresourceState {
+    uint32_t last_write_pass_id = 0u;
+    uint32_t last_write_access = 0u;
+    uint32_t last_read_pass_id = 0u;
+    uint32_t last_read_access = 0u;
+};
+
+constexpr uint32_t kWriteMask =
+    MGL_ACCESS_WRITE_RT | MGL_ACCESS_WRITE_DS |
+    MGL_ACCESS_WRITE_STORAGE | MGL_ACCESS_BLIT_WRITE;
+
+constexpr uint32_t kReadMask =
+    MGL_ACCESS_READ_VS | MGL_ACCESS_READ_FS | MGL_ACCESS_READ_CS |
+    MGL_ACCESS_BLIT_READ | MGL_ACCESS_INDIRECT_READ;
+
+MGLPassKind passKindForOp(MGLLoweredOpKind kind) {
+    switch (kind) {
+    case MGL_OP_RENDER_DRAW:
+    case MGL_OP_RENDER_DRAW_INDEXED:
+    case MGL_OP_RENDER_MULTI_DRAW_INDEXED:
+    case MGL_OP_RENDER_MESH_GS:
+    case MGL_OP_RENDER_CLEAR:
+        return MGL_PASS_RENDER;
+    case MGL_OP_COMPUTE_DISPATCH:
+        return MGL_PASS_COMPUTE;
+    case MGL_OP_BLIT_COPY_BUFFER:
+        return MGL_PASS_BLIT;
+    default:
+        return MGL_PASS_NONE;
+    }
+}
+
+}  // namespace
+
+struct MGLHazardTracker {
+    bool paranoid = false;
+    MGLPassKind current_pass_kind = MGL_PASS_NONE;
+    uint32_t current_pass_id = 0u;
+    MGLBlockId current_fb_block = MGL_BLOCK_ID_INVALID;
+    std::unordered_map<SubresourceKey, SubresourceState, SubresourceKeyHash> states;
+};
+
+MGLHazardTracker* mglHazardTrackerCreate(bool paranoid_mode) {
+    auto* ht = new (std::nothrow) MGLHazardTracker();
+    if (!ht) return nullptr;
+    ht->paranoid = paranoid_mode;
+    return ht;
+}
+
+void mglHazardTrackerDestroy(MGLHazardTracker* ht) {
+    delete ht;
+}
+
+void mglHazardTrackerSetParanoid(MGLHazardTracker* ht, bool paranoid_mode) {
+    if (ht) ht->paranoid = paranoid_mode;
+}
+
+void mglHazardTrackerBeginCommandBuffer(MGLHazardTracker* ht) {
+    if (!ht) return;
+    ht->current_pass_kind = MGL_PASS_NONE;
+    ht->current_pass_id = 0u;
+    ht->current_fb_block = MGL_BLOCK_ID_INVALID;
+    ht->states.clear();
+}
+
+MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
+                                          const MGLLoweredOp* op) {
+    MGLHazardAction action = {};
+    if (!ht || !op) return action;
+
+    const MGLPassKind target = passKindForOp(op->kind);
+    action.target_pass_kind = target;
+
+    if (target == MGL_PASS_NONE) {
+        /* SIGNAL / PRESENT end any active encoder. */
+        if (ht->current_pass_kind != MGL_PASS_NONE) {
+            action.need_end_pass = true;
+            ht->current_pass_kind = MGL_PASS_NONE;
+            ht->current_fb_block = MGL_BLOCK_ID_INVALID;
+        }
+        action.new_pass_id = ht->current_pass_id;
+        return action;
+    }
+
+    bool need_split = false;
+    if (ht->current_pass_kind != MGL_PASS_NONE &&
+        ht->current_pass_kind != target) {
+        need_split = true;
+    }
+    if (target == MGL_PASS_RENDER && ht->current_pass_kind == MGL_PASS_RENDER) {
+        const MGLBlockId fb_blk = op->sv.blk[MGL_BLK_FRAMEBUFFER];
+        if (fb_blk != ht->current_fb_block) {
+            need_split = true;
+        }
+    }
+    if (ht->paranoid && ht->current_pass_kind != MGL_PASS_NONE) {
+        need_split = true;
+        action.need_memory_barrier_buffers = true;
+        action.need_memory_barrier_textures = true;
+    }
+
+    for (uint32_t i = 0u; i < op->usage_count; ++i) {
+        const MGLResourceUsage& u = op->usages[i];
+        SubresourceKey key{u.res_id, u.mip, u.layer};
+        auto it = ht->states.find(key);
+        if (it == ht->states.end()) continue;
+        const SubresourceState& st = it->second;
+
+        const bool op_reads = (u.access_mask & kReadMask) != 0u;
+        const bool op_writes = (u.access_mask & kWriteMask) != 0u;
+
+        /* RAW hazard within the same pass */
+        if (op_reads && st.last_write_pass_id == ht->current_pass_id &&
+            ht->current_pass_id != 0u) {
+            if ((st.last_write_access & (MGL_ACCESS_WRITE_RT | MGL_ACCESS_WRITE_DS)) != 0u) {
+                /* Render target write -> texture read requires a RenderPass split */
+                need_split = true;
+            } else if ((st.last_write_access & MGL_ACCESS_WRITE_STORAGE) != 0u) {
+                action.need_memory_barrier_buffers = true;
+                action.need_memory_barrier_textures = true;
+            }
+        }
+        /* WAR / WAW hazard: reading a texture then rendering into it requires split */
+        if (op_writes && (u.access_mask & (MGL_ACCESS_WRITE_RT | MGL_ACCESS_WRITE_DS)) != 0u &&
+            st.last_read_pass_id == ht->current_pass_id &&
+            ht->current_pass_id != 0u) {
+            need_split = true;
+        }
+    }
+
+    if (need_split || ht->current_pass_kind == MGL_PASS_NONE) {
+        action.need_end_pass = (ht->current_pass_kind != MGL_PASS_NONE);
+        ht->current_pass_kind = target;
+        ht->current_pass_id++;
+        ht->current_fb_block =
+            (target == MGL_PASS_RENDER) ? op->sv.blk[MGL_BLK_FRAMEBUFFER]
+                                        : MGL_BLOCK_ID_INVALID;
+    }
+    action.new_pass_id = ht->current_pass_id;
+
+    /* Record this op's usages against current_pass_id */
+    for (uint32_t i = 0u; i < op->usage_count; ++i) {
+        const MGLResourceUsage& u = op->usages[i];
+        SubresourceKey key{u.res_id, u.mip, u.layer};
+        SubresourceState& st = ht->states[key];
+        if ((u.access_mask & kWriteMask) != 0u) {
+            st.last_write_pass_id = ht->current_pass_id;
+            st.last_write_access = u.access_mask & kWriteMask;
+        }
+        if ((u.access_mask & kReadMask) != 0u) {
+            st.last_read_pass_id = ht->current_pass_id;
+            st.last_read_access = u.access_mask & kReadMask;
+        }
+    }
+    return action;
+}
+
+MGLPassKind mglHazardTrackerCurrentPassKind(const MGLHazardTracker* ht) {
+    return ht ? ht->current_pass_kind : MGL_PASS_NONE;
+}
+
+uint32_t mglHazardTrackerCurrentPassId(const MGLHazardTracker* ht) {
+    return ht ? ht->current_pass_id : 0u;
+}

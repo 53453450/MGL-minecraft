@@ -1129,6 +1129,7 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
             ptr->dirty_bits |= DIRTY_FBO_BINDING;
         }
         mglMarkStateDirtyBits(ctx->active_state, DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE | DIRTY_PROGRAM);
+        mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
     }
     /* T3-1: read-only target changes intentionally omit dirty bits.
      * Deferred encode / batch keys consume draw FBO only; readbuffer is for
@@ -1175,6 +1176,7 @@ void mglDeleteFramebuffers(GLMContext ctx, GLsizei n, const GLuint *framebuffers
     }
     
     mglMarkStateDirtyBits(ctx->active_state, DIRTY_FBO);
+    mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
 }
 
 static GLboolean mglRenderbufferInternalFormatRenderable(GLint internalformat)
@@ -2476,6 +2478,7 @@ void framebufferTexture(GLMContext ctx, GLenum target, GLenum attachment_type, G
     fbo->dirty_bits |= DIRTY_FBO_BINDING;
     fbo->fbo_attachment_generation++;
     mglMarkStateDirtyBits(ctx->active_state, DIRTY_FBO);
+    mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
 }
 
 /*
@@ -2697,6 +2700,7 @@ void mglFramebufferRenderbuffer(GLMContext ctx, GLenum target, GLenum attachment
     fbo->dirty_bits |= DIRTY_FBO_BINDING;
     fbo->fbo_attachment_generation++;
     mglMarkStateDirtyBits(ctx->active_state, DIRTY_FBO);
+    mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
 }
 
 #pragma mark =====
@@ -3991,6 +3995,7 @@ void mglNamedFramebufferDrawBuffers(GLMContext ctx, GLuint framebuffer, GLsizei 
         fbo->fbo_attachment_generation++;
     }
     mglMarkStateDirtyBits(ctx->active_state, DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE);
+    mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
 }
 
 void mglNamedFramebufferReadBuffer(GLMContext ctx, GLuint framebuffer, GLenum src)

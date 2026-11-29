@@ -1,0 +1,80 @@
+/* SPDX-License-Identifier: LGPL-3.0-only */
+#ifndef MGL_BACKEND_EXECUTOR_H
+#define MGL_BACKEND_EXECUTOR_H
+
+#include "../abi/mgl_handles.h"
+#include "../abi/mgl_packet.h"
+#include "../lowering/lower_packet.h"
+#include "encoder_shadow.h"
+#include "hazard_tracker.h"
+#include "memory_pool.h"
+#include "resource_table.h"
+#include "timeline.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Optional backend hooks for PSO/DS/Pass creation when executing against a live
+ * Metal command buffer. All callbacks may be NULL in dry-run unit-test mode. */
+typedef struct MGLExecutorHooks {
+    void *user;
+    const void *(*resolve_pso)(void *user, const MGLPsoKey *key, bool is_mesh_gs);
+    const void *(*resolve_ds)(void *user, const MGLDepthStencilKey *key);
+    void *(*begin_render_pass)(void *user, void *mtl_cb, MGLBlockId fbo_blk,
+                               bool has_clear, const MGLPayloadClear *clear_data);
+    void *(*begin_compute_pass)(void *user, void *mtl_cb);
+    void *(*begin_blit_pass)(void *user, void *mtl_cb);
+    void (*end_pass)(void *user, MGLPassKind kind, void *mtl_encoder);
+    void (*emit_barrier)(void *user, MGLPassKind kind, void *mtl_encoder,
+                         bool buffers, bool textures);
+    void (*present_drawable)(void *user, void *mtl_cb);
+} MGLExecutorHooks;
+
+typedef struct MGLExecutorStats {
+    uint64_t packets_executed;
+    uint64_t ops_executed;
+    uint64_t passes_opened;
+    uint64_t barriers_emitted;
+    uint64_t draws_issued;
+    uint64_t multi_draw_batches;
+    uint64_t mesh_gs_draws;
+    uint64_t compute_dispatches;
+    uint64_t blit_copies;
+    uint64_t timeline_signals;
+    uint64_t presents;
+} MGLExecutorStats;
+
+typedef struct MGLExecutor MGLExecutor;
+
+MGLExecutor *mglExecutorCreate(MGLResourceTable *resources,
+                               MGLHazardTracker *hazard,
+                               MGLMemoryPool *memory_pool,
+                               MGLTimeline *timeline,
+                               const MGLExecutorHooks *hooks);
+void mglExecutorDestroy(MGLExecutor *exec);
+
+/* Begin/End a Metal command buffer scope on the executor. */
+void mglExecutorBeginCommandBuffer(MGLExecutor *exec, void *mtl_command_buffer);
+void mglExecutorEndCommandBuffer(MGLExecutor *exec);
+
+/* Execute a contiguous slice of v2 MGLPackets through:
+ *   mglLowerPacket -> mglHazardTrackerPrepareOp -> MGLEncoderShadow -> Metal. */
+int mglExecutorExecutePackets(MGLExecutor *exec,
+                              const MGLPacket *packets,
+                              uint32_t packet_count,
+                              const uint8_t *payload_base,
+                              uint32_t payload_size,
+                              MGLBlockLookupFn lookup,
+                              const void *block_store);
+
+MGLExecutorStats mglExecutorGetStats(const MGLExecutor *exec);
+const MGLEncoderShadow *mglExecutorGetShadow(const MGLExecutor *exec);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MGL_BACKEND_EXECUTOR_H */

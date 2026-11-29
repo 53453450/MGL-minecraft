@@ -78,11 +78,15 @@ LIBS += -framework Metal -framework OpenGL -framework Foundation \
 CFLAGS += -IMGL/include
 CFLAGS += -IMGL/include/GL # "glcorearb.h"
 CFLAGS += -IMGL/src                 # mgl_safety.h and flat-layer local headers
+CFLAGS += -IMGL/src/abi -IMGL/src/api -IMGL/src/frontend
+CFLAGS += -IMGL/src/lowering -IMGL/src/backend -IMGL/src/platform
 CFLAGS += -IMGL/src/compiler        # AIR/GLSL local headers after Phase 6 move
 CFLAGS += -IMGL/src/L0_platform     # shell/objc bridge after Phase 6 move
 CFLAGS += -IMGL/src/L1_backend -IMGL/src/L4_context
 CXXFLAGS += -IMGL/include -IMGL/include/GL
-CXXFLAGS += -IMGL/src -IMGL/src/compiler -IMGL/src/L0_platform
+CXXFLAGS += -IMGL/src -IMGL/src/abi -IMGL/src/api -IMGL/src/frontend
+CXXFLAGS += -IMGL/src/lowering -IMGL/src/backend -IMGL/src/platform
+CXXFLAGS += -IMGL/src/compiler -IMGL/src/L0_platform
 CXXFLAGS += -IMGL/src/L1_backend -IMGL/src/L4_context
 
 # GLFW configuration for shared library build
@@ -182,6 +186,12 @@ help:
 # Sources are grouped by physical layer. Profile-specific API TUs stay out of
 # the shared lib object list.
 mgl_srcs_c := $(filter-out %/gl_core.c %/gl_es.c %/gl_ext_direct_state_access.c %/mgl_fake_draw_executor.c, \
+	$(wildcard MGL/src/abi/*.c) \
+	$(wildcard MGL/src/api/*.c) \
+	$(wildcard MGL/src/frontend/*.c) \
+	$(wildcard MGL/src/lowering/*.c) \
+	$(wildcard MGL/src/backend/*.c) \
+	$(wildcard MGL/src/platform/*.c) \
 	$(wildcard MGL/src/compiler/*.c) \
 	$(wildcard MGL/src/L0_platform/*.c) \
 	$(wildcard MGL/src/L1_backend/*.c) \
@@ -223,6 +233,12 @@ $(build_core_dir)/MGL/src/L1_backend/mgl_aux_assets.o: $(AUX_ASSET_STAMP)
 $(build_es_dir)/MGL/src/L1_backend/mgl_aux_assets.o: $(AUX_ASSET_STAMP)
 
 mgl_srcs_cpp := \
+	$(wildcard MGL/src/abi/*.cpp) \
+	$(wildcard MGL/src/api/*.cpp) \
+	$(wildcard MGL/src/frontend/*.cpp) \
+	$(wildcard MGL/src/lowering/*.cpp) \
+	$(wildcard MGL/src/backend/*.cpp) \
+	$(wildcard MGL/src/platform/*.cpp) \
 	$(wildcard MGL/src/compiler/*.cpp) \
 	$(wildcard MGL/src/L0_platform/*.cpp) \
 	$(wildcard MGL/src/L1_backend/*.cpp) \
@@ -461,6 +477,7 @@ check-glfw-selectors: $(build_dir)/libglfw.dylib
 # deep inside a parallel build (e.g. "lambda expressions are not supported in
 # Metal" from MGL/aux_shaders/gs_xfb_scatter.metal).
 verify-toolchain:
+	@test "$(HOST_ARCH)" = "arm64" || { echo "ERROR: MGL v2 requires Apple Silicon (arm64), got '$(HOST_ARCH)'."; exit 1; }
 	@printf 'xcode:    '; xcodebuild -version 2>/dev/null | tr '\n' ' '; echo
 	@echo "sdk:      $(SDK_ROOT) ($(MACOS_SDK_VERSION))"
 	@echo "c/cxx:    $(CC) / $(CXX)"
@@ -1249,6 +1266,9 @@ verify-gl-api:
 check-c-duplicates:
 	python3 scripts/check_c_duplicates.py
 
+test-v2-gates:
+	python3 scripts/check_v2_arch.py
+
 # Layer boundaries from docs/AUDIT_LAYERING_2026-10-17.md; counts only go down.
 check-layering:
 	python3 scripts/check_layering.py
@@ -1357,6 +1377,246 @@ $(build_dir)/test_compile_plan: test_legacy_compat/test_compile_plan.c \
 
 test-compile-plan: $(build_dir)/test_compile_plan
 	$(build_dir)/test_compile_plan
+
+$(build_dir)/test_frontend_blocks: test_legacy_compat/test_frontend_blocks.c \
+	MGL/src/frontend/block_pool.c MGL/src/frontend/block_pool.h \
+	MGL/src/frontend/fe_state.c MGL/src/frontend/fe_state.h \
+	MGL/src/frontend/fe_resources.c MGL/src/frontend/fe_resources.h \
+	MGL/src/frontend/uniform_arena.c MGL/src/frontend/uniform_arena.h \
+	MGL/src/frontend/fe_validate.c MGL/src/frontend/fe_validate.h \
+	MGL/src/abi/mgl_handles.h MGL/src/abi/mgl_state_blocks.h
+	@mkdir -p $(build_dir)
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/src/frontend -IMGL/src/abi \
+		test_legacy_compat/test_frontend_blocks.c \
+		MGL/src/frontend/block_pool.c \
+		MGL/src/frontend/fe_state.c \
+		MGL/src/frontend/fe_resources.c \
+		MGL/src/frontend/uniform_arena.c \
+		MGL/src/frontend/fe_validate.c \
+		-o $@
+
+test-frontend-blocks: $(build_dir)/test_frontend_blocks
+	$(build_dir)/test_frontend_blocks
+
+$(build_dir)/test_lowering: test_legacy_compat/test_lowering.c \
+	MGL/src/frontend/block_pool.c MGL/src/frontend/block_pool.h \
+	MGL/src/frontend/fe_state.c MGL/src/frontend/fe_state.h \
+	MGL/src/frontend/fe_resources.c MGL/src/frontend/fe_resources.h \
+	MGL/src/frontend/recorder.c MGL/src/frontend/recorder.h \
+	MGL/src/lowering/lower_pso_key.c MGL/src/lowering/lower_pso_key.h \
+	MGL/src/lowering/lower_packet.c MGL/src/lowering/lower_packet.h \
+	MGL/src/abi/mgl_handles.h MGL/src/abi/mgl_state_blocks.h MGL/src/abi/mgl_packet.h
+	@mkdir -p $(build_dir)
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/src/frontend -IMGL/src/lowering -IMGL/src/abi \
+		test_legacy_compat/test_lowering.c \
+		MGL/src/frontend/block_pool.c \
+		MGL/src/frontend/fe_state.c \
+		MGL/src/frontend/fe_resources.c \
+		MGL/src/frontend/recorder.c \
+		MGL/src/lowering/lower_pso_key.c \
+		MGL/src/lowering/lower_packet.c \
+		-o $@
+
+test-lowering: $(build_dir)/test_lowering
+	$(build_dir)/test_lowering
+
+$(build_dir)/test_hazard_res_table.o: MGL/src/backend/resource_table.cpp MGL/src/backend/resource_table.h
+	@mkdir -p $(build_dir)
+	$(CXX) -std=c++20 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/src/backend -IMGL/src/abi -c $< -o $@
+
+$(build_dir)/test_hazard_tracker.o: MGL/src/backend/hazard_tracker.cpp MGL/src/backend/hazard_tracker.h
+	@mkdir -p $(build_dir)
+	$(CXX) -std=c++20 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/src/backend -IMGL/src/lowering -IMGL/src/abi -c $< -o $@
+
+$(build_dir)/test_hazard_shadow.o: MGL/src/backend/encoder_shadow.cpp MGL/src/backend/encoder_shadow.h
+	@mkdir -p $(build_dir)
+	$(CXX) -std=c++20 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-DMGL_ENCODER_SHADOW_DRY_RUN -IMGL/src/backend -c $< -o $@
+
+$(build_dir)/test_hazard: test_legacy_compat/test_hazard.c \
+	$(build_dir)/test_hazard_res_table.o \
+	$(build_dir)/test_hazard_tracker.o \
+	$(build_dir)/test_hazard_shadow.o
+	@mkdir -p $(build_dir)
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/src/backend -IMGL/src/lowering -IMGL/src/abi \
+		test_legacy_compat/test_hazard.c \
+		$(build_dir)/test_hazard_res_table.o \
+		$(build_dir)/test_hazard_tracker.o \
+		$(build_dir)/test_hazard_shadow.o \
+		-lc++ -o $@
+
+test-hazard: $(build_dir)/test_hazard
+	$(build_dir)/test_hazard
+
+$(build_dir)/test_v2_mempool.o: MGL/src/backend/memory_pool.cpp MGL/src/backend/memory_pool.h
+	@mkdir -p $(build_dir)
+	$(CXX) -std=c++20 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-DMGL_MEMORY_POOL_DRY_RUN -IMGL/src/backend -IMGL/src/abi -c $< -o $@
+
+$(build_dir)/test_v2_retire.o: MGL/src/backend/retire_queue.cpp MGL/src/backend/retire_queue.h
+	@mkdir -p $(build_dir)
+	$(CXX) -std=c++20 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/src/backend -IMGL/src/abi -c $< -o $@
+
+$(build_dir)/test_v2_executor.o: MGL/src/backend/executor.cpp MGL/src/backend/executor.h
+	@mkdir -p $(build_dir)
+	$(CXX) -std=c++20 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/src/backend -IMGL/src/lowering -IMGL/src/abi -c $< -o $@
+
+$(build_dir)/test_v2_pipeline: test_legacy_compat/test_v2_pipeline.c \
+	MGL/src/frontend/block_pool.c MGL/src/frontend/fe_state.c \
+	MGL/src/frontend/fe_resources.c MGL/src/frontend/recorder.c \
+	MGL/src/lowering/lower_pso_key.c MGL/src/lowering/lower_packet.c \
+	$(build_dir)/test_hazard_res_table.o \
+	$(build_dir)/test_hazard_tracker.o \
+	$(build_dir)/test_hazard_shadow.o \
+	$(build_dir)/test_v2_mempool.o \
+	$(build_dir)/test_v2_retire.o \
+	$(build_dir)/test_v2_executor.o
+	@mkdir -p $(build_dir)
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/src/frontend -IMGL/src/lowering -IMGL/src/backend -IMGL/src/abi \
+		test_legacy_compat/test_v2_pipeline.c \
+		MGL/src/frontend/block_pool.c \
+		MGL/src/frontend/fe_state.c \
+		MGL/src/frontend/fe_resources.c \
+		MGL/src/frontend/recorder.c \
+		MGL/src/lowering/lower_pso_key.c \
+		MGL/src/lowering/lower_packet.c \
+		$(build_dir)/test_hazard_res_table.o \
+		$(build_dir)/test_hazard_tracker.o \
+		$(build_dir)/test_hazard_shadow.o \
+		$(build_dir)/test_v2_mempool.o \
+		$(build_dir)/test_v2_retire.o \
+		$(build_dir)/test_v2_executor.o \
+		-lc++ -o $@
+
+test-v2-pipeline: $(build_dir)/test_v2_pipeline
+	$(build_dir)/test_v2_pipeline
+
+$(build_dir)/test_v2_encode_thread.o: MGL/src/backend/encode_thread.cpp MGL/src/backend/encode_thread.h MGL/src/backend/spsc_ring.h
+	@mkdir -p $(build_dir)
+	$(CXX) -std=c++20 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/src/backend -IMGL/src/lowering -IMGL/src/abi -c $< -o $@
+
+$(build_dir)/test_encode_thread: test_legacy_compat/test_encode_thread.c \
+	MGL/src/frontend/block_pool.c MGL/src/frontend/fe_state.c \
+	MGL/src/lowering/lower_pso_key.c MGL/src/lowering/lower_packet.c \
+	$(build_dir)/test_hazard_res_table.o \
+	$(build_dir)/test_hazard_tracker.o \
+	$(build_dir)/test_hazard_shadow.o \
+	$(build_dir)/test_v2_mempool.o \
+	$(build_dir)/test_v2_retire.o \
+	$(build_dir)/test_v2_executor.o \
+	$(build_dir)/test_v2_encode_thread.o
+	@mkdir -p $(build_dir)
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/src/frontend -IMGL/src/lowering -IMGL/src/backend -IMGL/src/abi \
+		test_legacy_compat/test_encode_thread.c \
+		MGL/src/frontend/block_pool.c \
+		MGL/src/frontend/fe_state.c \
+		MGL/src/lowering/lower_pso_key.c \
+		MGL/src/lowering/lower_packet.c \
+		$(build_dir)/test_hazard_res_table.o \
+		$(build_dir)/test_hazard_tracker.o \
+		$(build_dir)/test_hazard_shadow.o \
+		$(build_dir)/test_v2_mempool.o \
+		$(build_dir)/test_v2_retire.o \
+		$(build_dir)/test_v2_executor.o \
+		$(build_dir)/test_v2_encode_thread.o \
+		-lc++ -lpthread -o $@
+
+test-encode-thread: $(build_dir)/test_encode_thread
+	$(build_dir)/test_encode_thread
+
+$(build_dir)/test_compile_service.o: MGL/src/compiler/compile_service.cpp MGL/src/compiler/compile_service.h
+	@mkdir -p $(build_dir)
+	$(CXX) -std=c++20 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/src/compiler -c $< -o $@
+
+$(build_dir)/test_mesh_gs_and_compiler: test_legacy_compat/test_mesh_gs_and_compiler.c \
+	MGL/src/lowering/lower_mesh_gs.c MGL/src/lowering/lower_mesh_gs.h \
+	MGL/src/abi/mgl_air_mesh_gs_abi.h \
+	$(build_dir)/test_compile_service.o
+	@mkdir -p $(build_dir)
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/src/lowering -IMGL/src/compiler -IMGL/src/abi \
+		test_legacy_compat/test_mesh_gs_and_compiler.c \
+		MGL/src/lowering/lower_mesh_gs.c \
+		$(build_dir)/test_compile_service.o \
+		-lc++ -lpthread -o $@
+
+test-mesh-gs-compiler: $(build_dir)/test_mesh_gs_and_compiler
+	$(build_dir)/test_mesh_gs_and_compiler
+
+$(build_dir)/test_v2_runtime.o: MGL/src/backend/v2_runtime.cpp MGL/src/backend/v2_runtime.h
+	@mkdir -p $(build_dir)
+	$(CXX) -std=c++20 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-DMGL_V2_RUNTIME_DRY_RUN -IMGL/src/backend -IMGL/src/lowering -IMGL/src/compiler -IMGL/src/abi -c $< -o $@
+
+$(build_dir)/test_v2_runtime: test_legacy_compat/test_v2_runtime.c \
+	MGL/src/frontend/block_pool.c MGL/src/frontend/fe_state.c \
+	MGL/src/lowering/lower_pso_key.c MGL/src/lowering/lower_packet.c \
+	$(build_dir)/test_hazard_res_table.o \
+	$(build_dir)/test_hazard_tracker.o \
+	$(build_dir)/test_hazard_shadow.o \
+	$(build_dir)/test_v2_mempool.o \
+	$(build_dir)/test_v2_retire.o \
+	$(build_dir)/test_v2_executor.o \
+	$(build_dir)/test_v2_encode_thread.o \
+	$(build_dir)/test_compile_service.o \
+	$(build_dir)/test_v2_runtime.o
+	@mkdir -p $(build_dir)
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/src/frontend -IMGL/src/lowering -IMGL/src/backend -IMGL/src/compiler -IMGL/src/abi \
+		test_legacy_compat/test_v2_runtime.c \
+		MGL/src/frontend/block_pool.c \
+		MGL/src/frontend/fe_state.c \
+		MGL/src/lowering/lower_pso_key.c \
+		MGL/src/lowering/lower_packet.c \
+		$(build_dir)/test_hazard_res_table.o \
+		$(build_dir)/test_hazard_tracker.o \
+		$(build_dir)/test_hazard_shadow.o \
+		$(build_dir)/test_v2_mempool.o \
+		$(build_dir)/test_v2_retire.o \
+		$(build_dir)/test_v2_executor.o \
+		$(build_dir)/test_v2_encode_thread.o \
+		$(build_dir)/test_compile_service.o \
+		$(build_dir)/test_v2_runtime.o \
+		-lc++ -lpthread -o $@
+
+test-v2-runtime: $(build_dir)/test_v2_runtime
+	$(build_dir)/test_v2_runtime
+
+$(build_dir)/test_api_gen: test_legacy_compat/test_api_gen.c \
+	MGL/src/api/mgl_api_lookup.c MGL/src/api/mgl_api_lookup.h \
+	MGL/src/api/mgl_api_table_gen.h
+	@mkdir -p $(build_dir)
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/src/api \
+		test_legacy_compat/test_api_gen.c \
+		MGL/src/api/mgl_api_lookup.c \
+		-o $@
+
+test-api-gen: $(build_dir)/test_api_gen
+	python3 scripts/gen_gl_api_v2.py --check
+	$(build_dir)/test_api_gen
+
+test-v2-all:
+	$(MAKE) test-v2-gates
+	$(MAKE) build_dir=$(build_dir) test-frontend-blocks
+	$(MAKE) build_dir=$(build_dir) test-lowering
+	$(MAKE) build_dir=$(build_dir) test-hazard
+	$(MAKE) build_dir=$(build_dir) test-v2-pipeline
+	$(MAKE) build_dir=$(build_dir) test-encode-thread
+	$(MAKE) build_dir=$(build_dir) test-mesh-gs-compiler
+	$(MAKE) build_dir=$(build_dir) test-v2-runtime
+	$(MAKE) build_dir=$(build_dir) test-api-gen
 
 # Non-Metal C1b type golden: carrier / mangle / typeFromIR (LLVM only).
 $(build_dir)/test_mgl_air_type: test_legacy_compat/test_mgl_air_type.cpp \
@@ -1525,7 +1785,7 @@ $(build_dir)/metalcpp_%.o: MGL/src/%.cpp
 
 # Metal-cpp initialization smoke gate. Device bridging and repeated
 # initialization/shutdown must remain stable.
-METALCPP_RENDER_SRC := MGL/src/L1_backend/mgl_render.cpp $(wildcard MGL/src/L1_backend/mgl_render_*.cpp)
+METALCPP_RENDER_SRC := MGL/src/L1_backend/mgl_render.cpp $(wildcard MGL/src/L1_backend/mgl_render_*.cpp) MGL/src/backend/timeline.cpp MGL/src/backend/retire_queue.cpp
 
 $(build_dir)/test_metalcpp_smoke: test_legacy_compat/test_metalcpp_smoke.mm \
 	$(METALCPP_RENDER_SRC) MGL/include/mgl_render.h \

@@ -710,6 +710,12 @@ int mglRenderInit(void* objc_device) {
     }
     renderer.device = mgl::wrapDevice(objc_device);
     if (!renderer.device) return -1;
+    if (!renderer.timeline) {
+        renderer.timeline = mglTimelineCreate(renderer.device, nullptr, nullptr);
+    }
+    if (!renderer.retireQueue) {
+        renderer.retireQueue = mglRetireQueueCreate();
+    }
     renderer.users = 1;
     return 0;
 }

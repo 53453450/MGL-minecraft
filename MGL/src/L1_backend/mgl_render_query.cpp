@@ -119,6 +119,12 @@ unsigned int mglRenderGetSyncStatus(GLMContext glm_ctx, Sync* sync) {
          * pretend SIGNALED — that was AUDIT-044. */
         return mglQueryUnsignaledValue();
     }
+    mgl::Renderer& renderer = mgl::renderer();
+    if (sync->backend->timeline_value > 0u && renderer.timeline) {
+        return mglTimelinePoll(renderer.timeline, sync->backend->timeline_value)
+            ? mglQuerySignaledValue()
+            : mglQueryUnsignaledValue();
+    }
     if (sync->backend->completed || !sync->backend->command_buffer) {
         return sync->backend->completed ? mglQuerySignaledValue()
                                         : mglQueryUnsignaledValue();
@@ -282,11 +288,13 @@ void mglRenderGetSync(GLMContext glm_ctx, Sync* sync) {
         return;
     }
 
-    auto attachHang = [&](MTL::CommandBuffer* hang, int vacuous_completed) {
+    auto attachHang = [&](MTL::CommandBuffer* hang, int vacuous_completed,
+                          uint64_t tl_val) {
         sync->backend = new (std::nothrow) MGLSyncBackend();
         if (!sync->backend) return;
         sync->backend->completed = vacuous_completed;
         sync->backend->command_buffer = nullptr;
+        sync->backend->timeline_value = tl_val;
         if (hang) {
             hang->retain();
             sync->backend->command_buffer = hang;
@@ -313,9 +321,9 @@ void mglRenderGetSync(GLMContext glm_ctx, Sync* sync) {
         }
         if (hang &&
             hang->status() != MTL::CommandBufferStatusNotEnqueued) {
-            attachHang(hang, 0);
+            attachHang(hang, 0, 0u);
         } else {
-            attachHang(nullptr, 1);
+            attachHang(nullptr, 1, 0u);
         }
         void* next = nullptr;
         (void)mglRenderCommandBufferOwnerCreateNext(command_owner, &next);
@@ -335,9 +343,9 @@ void mglRenderGetSync(GLMContext glm_ctx, Sync* sync) {
             last->status() != MTL::CommandBufferStatusNotEnqueued) {
             if (last->status() == MTL::CommandBufferStatusCompleted ||
                 last->status() == MTL::CommandBufferStatusError) {
-                attachHang(nullptr, 1);
+                attachHang(nullptr, 1, 0u);
             } else {
-                attachHang(last, 0);
+                attachHang(last, 0, 0u);
             }
             return;
         }
@@ -350,13 +358,21 @@ void mglRenderGetSync(GLMContext glm_ctx, Sync* sync) {
         !submission || !command_buffer) {
         mglRenderDestroyCommandBufferSubmission(&submission);
         /* Nothing pending to fence: vacuous SIGNALED is correct. */
-        attachHang(nullptr, 1);
+        attachHang(nullptr, 1, 0u);
         return;
     }
 
     MTL::CommandBuffer* command =
         static_cast<MTL::CommandBuffer*>(command_buffer);
-    attachHang(command, 0);
+    mgl::Renderer& renderer = mgl::renderer();
+    MGLTimelineValue tl_val = 0u;
+    if (renderer.timeline) {
+        tl_val = mglTimelineAllocValue(renderer.timeline);
+        if (!mglTimelineEncodeSignal(renderer.timeline, command, tl_val)) {
+            tl_val = 0u;
+        }
+    }
+    attachHang(command, 0, tl_val);
 
     MGLRenderCommandBufferTransaction transaction = {};
     int result = mglRenderCommitCommandBufferTransaction(
@@ -369,6 +385,8 @@ void mglRenderGetSync(GLMContext glm_ctx, Sync* sync) {
         transaction.result !=
             MGL_RENDER_COMMAND_BUFFER_TRANSACTION_COMMITTED) {
         mglRenderReleaseSync(glm_ctx, sync);
+    } else if (tl_val > 0u && renderer.timeline) {
+        mglTimelineMarkSubmitted(renderer.timeline, tl_val);
     }
 }
 

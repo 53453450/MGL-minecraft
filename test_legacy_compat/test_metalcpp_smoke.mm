@@ -8040,7 +8040,7 @@ static int verifyRenderEncoderOwner(id<MTLDevice> device) {
                 MGL_RENDER_TEXTURE_UPLOAD_ROUTE_REPLACE_1D ||
             mglRenderTextureUploadRoute(
                 (uint32_t)MTLTextureType1DArray,
-                (uint32_t)MTLStorageModeManaged, 0) !=
+                (uint32_t)MTLStorageModeShared, 0) !=
                 MGL_RENDER_TEXTURE_UPLOAD_ROUTE_REPLACE_1D ||
             mglRenderTextureUploadRoute(
                 (uint32_t)MTLTextureType1D, (uint32_t)MTLStorageModePrivate, 0) !=
@@ -8091,7 +8091,7 @@ static int verifyRenderEncoderOwner(id<MTLDevice> device) {
 
         if (mglRenderBuildTextureUploadPlan(
                 GL_TEXTURE_1D_ARRAY, (uint32_t)MTLTextureType2DArray,
-                (uint32_t)MTLStorageModeManaged,
+                (uint32_t)MTLStorageModeShared,
                 (uint32_t)MTLPixelFormatRGBA8Unorm, 0,
                 16u, 7u, 1u, 64u, 448u, 3u, 5u, &plan) != 0 ||
             plan.route != MGL_RENDER_TEXTURE_UPLOAD_ROUTE_REPLACE_1D ||

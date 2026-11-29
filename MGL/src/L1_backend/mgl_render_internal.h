@@ -18,6 +18,8 @@
 #include "mgl_backend_lease_scope.h"
 #include "mgl_backend_objects.h"
 #include "mgl_renderer_backend.h"
+#include "../backend/timeline.h"
+#include "../backend/retire_queue.h"
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_command.h"
@@ -827,6 +829,8 @@ struct Renderer {
     MTL4::CommandQueue* sparseMtl4Queue = nullptr;
     /* Static table of {draw_id, 0} pairs for GPU-driven glMultiDraw*Indirect. */
     MTL::Buffer* staticDrawIdBuffer = nullptr;
+    MGLTimeline* timeline = nullptr;
+    MGLRetireQueue* retireQueue = nullptr;
 };
 
 struct CommandQueueOwner {

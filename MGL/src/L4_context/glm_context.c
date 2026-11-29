@@ -55,6 +55,8 @@
  * update mgl_glfw_abi.h fails to compile on the MGL side too, instead of
  * drifting against hand-written consumer declarations (H4-2). */
 #include "mgl_glfw_abi.h"
+#include "../frontend/block_pool.h"
+#include "../frontend/fe_state.h"
 
 extern void getMacOSDefaults(GLMContext glm_ctx);
 extern void init_dispatch(GLMContext ctx);
@@ -737,6 +739,13 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
     ctx->error_func = error_func;
 
     ctx->client_element_array_buffer = 0u;
+
+    ctx->fe_pool = mglBlockPoolCreate();
+    ctx->fe_state = (struct MGLFrontendState *)calloc(1, sizeof(MGLFrontendState));
+    if (ctx->fe_state) {
+        mglFeStateInit(ctx->fe_state,
+                       (ctx->context_flags & GL_CONTEXT_FLAG_NO_ERROR_BIT) != 0);
+    }
     
     _ctx = save;
 
@@ -1083,6 +1092,16 @@ void destroyGLMContext(GLMContext ctx)
     MGL_FREE_HASH_TABLE(ctx->state.sync_table);
 
     #undef MGL_FREE_HASH_TABLE
+
+    if (ctx->fe_state) {
+        mglFeStateDestroy(ctx->fe_state, ctx->fe_pool);
+        free(ctx->fe_state);
+        ctx->fe_state = NULL;
+    }
+    if (ctx->fe_pool) {
+        mglBlockPoolDestroy(ctx->fe_pool);
+        ctx->fe_pool = NULL;
+    }
 
     mglContextDestroyRendererBackend(ctx);
     if (ctx->platform_renderer_shell) {

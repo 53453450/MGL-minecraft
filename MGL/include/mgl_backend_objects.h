@@ -33,6 +33,7 @@ struct MGLSyncBackend {
      * command stream at FenceSync). Distinguishes "vacuous SIGNALED" from
      * "GetSync failed / no backend" which must stay UNSIGNALED (AUDIT-044). */
     int completed;
+    uint64_t timeline_value; /* MGLTimeline value signaled by this fence */
 };
 
 /* KHR_blend_equation_advanced equation count; mgl_shader_abi.h asserts it

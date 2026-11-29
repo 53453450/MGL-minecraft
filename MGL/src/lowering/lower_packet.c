@@ -1,0 +1,206 @@
+/* SPDX-License-Identifier: LGPL-3.0-only */
+#include "lower_packet.h"
+
+#include <string.h>
+
+static void mglLowerPushUsage(MGLLoweredOp *op,
+                              MGLResourceId res_id,
+                              uint32_t mip,
+                              uint32_t layer,
+                              uint32_t access_mask)
+{
+    if (!op || res_id == MGL_RESOURCE_ID_INVALID || access_mask == 0u) {
+        return;
+    }
+    for (uint32_t i = 0u; i < op->usage_count; i++) {
+        if (op->usages[i].res_id == res_id &&
+            op->usages[i].mip == mip &&
+            op->usages[i].layer == layer) {
+            op->usages[i].access_mask |= access_mask;
+            return;
+        }
+    }
+    if (op->usage_count < MGL_LOWERED_MAX_USAGES) {
+        MGLResourceUsage *u = &op->usages[op->usage_count++];
+        u->res_id = res_id;
+        u->mip = mip;
+        u->layer = layer;
+        u->access_mask = access_mask;
+    }
+}
+
+static void mglLowerCollectDrawUsages(MGLLoweredOp *op,
+                                      const MGLBlockVertexInput *vtx,
+                                      const MGLBlockResources *res,
+                                      const MGLBlockUniforms *uni,
+                                      const MGLBlockFramebuffer *fb,
+                                      int indexed)
+{
+    if (vtx) {
+        if (indexed && vtx->element_buffer_id != MGL_RESOURCE_ID_INVALID) {
+            mglLowerPushUsage(op, vtx->element_buffer_id, 0u, 0u, MGL_ACCESS_READ_VS);
+        }
+        for (uint32_t i = 0u; i < MGL_ABI_MAX_VERTEX_BINDINGS; i++) {
+            if ((vtx->used_binding_mask & (1u << i)) != 0u &&
+                vtx->bindings[i].buffer_id != MGL_RESOURCE_ID_INVALID) {
+                mglLowerPushUsage(op, vtx->bindings[i].buffer_id, 0u, 0u, MGL_ACCESS_READ_VS);
+            }
+        }
+    }
+    if (uni && uni->arena_buffer_id != MGL_RESOURCE_ID_INVALID) {
+        uint32_t mask = 0u;
+        if (uni->vs_size > 0u) mask |= MGL_ACCESS_READ_VS;
+        if (uni->fs_size > 0u) mask |= MGL_ACCESS_READ_FS;
+        if (uni->cs_size > 0u) mask |= MGL_ACCESS_READ_CS;
+        mglLowerPushUsage(op, uni->arena_buffer_id, 0u, 0u, mask);
+    }
+    if (res) {
+        for (uint32_t i = 0u; i < res->texture_slot_count && i < MGL_ABI_MAX_STAGE_TEXTURES; i++) {
+            uint32_t access = (res->texture_slots[i].stage == 0u) ? MGL_ACCESS_READ_VS
+                            : (res->texture_slots[i].stage == 4u ? MGL_ACCESS_READ_FS : MGL_ACCESS_READ_CS);
+            mglLowerPushUsage(op, res->texture_slots[i].texture_id, 0u, 0u, access);
+        }
+        for (uint32_t i = 0u; i < res->buffer_slot_count && i < MGL_ABI_MAX_STAGE_BUFFERS; i++) {
+            uint32_t access = (res->buffer_slots[i].access_kind >= 2u)
+                ? (MGL_ACCESS_READ_FS | MGL_ACCESS_WRITE_STORAGE)
+                : ((res->buffer_slots[i].stage == 0u) ? MGL_ACCESS_READ_VS : MGL_ACCESS_READ_FS);
+            mglLowerPushUsage(op, res->buffer_slots[i].buffer_id, 0u, 0u, access);
+        }
+    }
+    if (fb && !fb->is_default_fbo) {
+        for (uint32_t i = 0u; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; i++) {
+            if ((fb->color_attachment_mask & (1u << i)) != 0u) {
+                mglLowerPushUsage(op, fb->color[i].texture_id,
+                                  fb->color[i].level, fb->color[i].layer,
+                                  MGL_ACCESS_WRITE_RT);
+            }
+        }
+        if (fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
+            mglLowerPushUsage(op, fb->depth.texture_id,
+                              fb->depth.level, fb->depth.layer,
+                              MGL_ACCESS_WRITE_DS);
+        }
+        if (fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
+            mglLowerPushUsage(op, fb->stencil.texture_id,
+                              fb->stencil.level, fb->stencil.layer,
+                              MGL_ACCESS_WRITE_DS);
+        }
+    }
+}
+
+int mglLowerPacket(const MGLPacket *pkt,
+                   const uint8_t *payload_base,
+                   uint32_t payload_size,
+                   MGLBlockLookupFn lookup,
+                   const void *block_store,
+                   MGLLoweredOpList *out_ops)
+{
+    if (!pkt || !out_ops) {
+        return -1;
+    }
+    memset(out_ops, 0, sizeof(*out_ops));
+
+    const MGLBlockRaster *raster = lookup
+        ? (const MGLBlockRaster *)lookup(block_store, MGL_BLK_RASTER, pkt->sv.blk[MGL_BLK_RASTER])
+        : NULL;
+    const MGLBlockDepthStencil *ds = lookup
+        ? (const MGLBlockDepthStencil *)lookup(block_store, MGL_BLK_DEPTH_STENCIL, pkt->sv.blk[MGL_BLK_DEPTH_STENCIL])
+        : NULL;
+    const MGLBlockBlend *blend = lookup
+        ? (const MGLBlockBlend *)lookup(block_store, MGL_BLK_BLEND, pkt->sv.blk[MGL_BLK_BLEND])
+        : NULL;
+    const MGLBlockVertexInput *vtx = lookup
+        ? (const MGLBlockVertexInput *)lookup(block_store, MGL_BLK_VERTEX_INPUT, pkt->sv.blk[MGL_BLK_VERTEX_INPUT])
+        : NULL;
+    const MGLBlockProgram *prog = lookup
+        ? (const MGLBlockProgram *)lookup(block_store, MGL_BLK_PROGRAM, pkt->sv.blk[MGL_BLK_PROGRAM])
+        : NULL;
+    const MGLBlockResources *res = lookup
+        ? (const MGLBlockResources *)lookup(block_store, MGL_BLK_RESOURCES, pkt->sv.blk[MGL_BLK_RESOURCES])
+        : NULL;
+    const MGLBlockUniforms *uni = lookup
+        ? (const MGLBlockUniforms *)lookup(block_store, MGL_BLK_UNIFORMS, pkt->sv.blk[MGL_BLK_UNIFORMS])
+        : NULL;
+    const MGLBlockFramebuffer *fb = lookup
+        ? (const MGLBlockFramebuffer *)lookup(block_store, MGL_BLK_FRAMEBUFFER, pkt->sv.blk[MGL_BLK_FRAMEBUFFER])
+        : NULL;
+
+    MGLLoweredOp *op = &out_ops->ops[0];
+    op->sv = pkt->sv;
+    op->prim_mode = pkt->prim_mode;
+    op->flags = pkt->flags;
+    op->payload_offset = pkt->payload_offset;
+
+    switch (pkt->kind) {
+    case MGL_PKT_DRAW:
+    case MGL_PKT_DRAW_INDEXED:
+    case MGL_PKT_MULTI_DRAW_INDEXED: {
+        mglLowerComputePsoKey(prog, vtx, fb, blend, raster, &op->pso_key);
+        mglLowerComputeDepthStencilKey(ds, &op->ds_key);
+        int indexed = (pkt->kind != MGL_PKT_DRAW);
+        mglLowerCollectDrawUsages(op, vtx, res, uni, fb, indexed);
+        if (op->pso_key.is_mesh_gs) {
+            op->kind = MGL_OP_RENDER_MESH_GS;
+        } else if (pkt->kind == MGL_PKT_DRAW) {
+            op->kind = MGL_OP_RENDER_DRAW;
+            op->arg0 = pkt->u.draw.first;
+            op->arg1 = pkt->u.draw.count;
+            op->arg2 = (int32_t)pkt->u.draw.instances;
+            op->arg3 = pkt->u.draw.base_instance;
+        } else if (pkt->kind == MGL_PKT_DRAW_INDEXED) {
+            op->kind = MGL_OP_RENDER_DRAW_INDEXED;
+            op->arg0 = pkt->u.indexed.count;
+            op->arg1 = pkt->u.indexed.instances;
+            op->arg2 = pkt->u.indexed.base_vertex;
+            op->arg3 = pkt->u.indexed.index_offset;
+        } else {
+            op->kind = MGL_OP_RENDER_MULTI_DRAW_INDEXED;
+            op->arg0 = pkt->u.multi.draw_count;
+            op->arg1 = pkt->u.multi.base_instance;
+            op->arg3 = pkt->u.multi.stride;
+        }
+        out_ops->count = 1u;
+        return 0;
+    }
+    case MGL_PKT_DISPATCH:
+        op->kind = MGL_OP_COMPUTE_DISPATCH;
+        op->arg0 = pkt->u.dispatch.groups_x;
+        op->arg1 = pkt->u.dispatch.groups_y;
+        op->arg3 = pkt->u.dispatch.groups_z;
+        mglLowerCollectDrawUsages(op, NULL, res, uni, NULL, 0);
+        out_ops->count = 1u;
+        return 0;
+    case MGL_PKT_CLEAR:
+        op->kind = MGL_OP_RENDER_CLEAR;
+        mglLowerCollectDrawUsages(op, NULL, NULL, NULL, fb, 0);
+        out_ops->count = 1u;
+        return 0;
+    case MGL_PKT_COPY_BUFFER:
+        op->kind = MGL_OP_BLIT_COPY_BUFFER;
+        if (payload_base &&
+            pkt->payload_offset + sizeof(MGLPayloadCopyBuf64) <= payload_size) {
+            MGLPayloadCopyBuf64 cp;
+            memcpy(&cp, payload_base + pkt->payload_offset, sizeof(cp));
+            mglLowerPushUsage(op, cp.src, 0u, 0u, MGL_ACCESS_BLIT_READ);
+            mglLowerPushUsage(op, cp.dst, 0u, 0u, MGL_ACCESS_BLIT_WRITE);
+        } else {
+            mglLowerPushUsage(op, pkt->u.copy_buf.src, 0u, 0u, MGL_ACCESS_BLIT_READ);
+            mglLowerPushUsage(op, pkt->u.copy_buf.dst, 0u, 0u, MGL_ACCESS_BLIT_WRITE);
+        }
+        out_ops->count = 1u;
+        return 0;
+    case MGL_PKT_SIGNAL:
+        op->kind = MGL_OP_SIGNAL_TIMELINE;
+        op->timeline_value = pkt->u.signal.timeline_value;
+        out_ops->count = 1u;
+        return 0;
+    case MGL_PKT_PRESENT:
+        op->kind = MGL_OP_PRESENT;
+        out_ops->count = 1u;
+        return 0;
+    default:
+        op->kind = MGL_OP_NOP;
+        out_ops->count = 0u;
+        return 0;
+    }
+}

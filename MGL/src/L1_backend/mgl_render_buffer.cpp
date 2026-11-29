@@ -175,9 +175,6 @@ int mglRenderBufferSubDataStorage(Buffer* buffer,
 
     if (metalBuffer == bufferBeforeSnapshot) {
         memcpy(metalBase + offset, bytes, size);
-        if (metalBuffer->storageMode() == MTL::StorageModeManaged) {
-            metalBuffer->didModifyRange(NS::Range::Make(offset, size));
-        }
     }
     return MGL_RENDER_BUFFER_OPERATION_HANDLED;
 }
@@ -272,9 +269,6 @@ int mglRenderMapBufferStorage(Buffer* buffer,
             buffer->written_max = end;
         }
         buffer->cpu_shadow_pending = 1;
-    } else if (!cpuBase &&
-               metalBuffer->storageMode() == MTL::StorageModeManaged) {
-        metalBuffer->didModifyRange(NS::Range::Make(offset, safeLength));
     }
     return MGL_RENDER_BUFFER_OPERATION_HANDLED;
 }
@@ -374,11 +368,6 @@ int mglRenderFlushBufferRangeStorage(Buffer* buffer,
             return MGL_RENDER_BUFFER_OPERATION_ERROR;
         }
         metalBuffer = static_cast<MTL::Buffer*>(snapshotBuffer);
-    }
-    if (metalBuffer &&
-        metalBuffer->storageMode() == MTL::StorageModeManaged) {
-        metalBuffer->didModifyRange(
-            NS::Range::Make(safeOffset, safeLength));
     }
     return MGL_RENDER_BUFFER_OPERATION_HANDLED;
 }
@@ -1401,26 +1390,6 @@ int mglRenderUpdateDirtyBuffer(Buffer* buffer,
                     memmove(metalData + uploadOffset,
                             cpuData + uploadOffset, uploadLength);
                 }
-                if (metalBuffer->storageMode() == MTL::StorageModeManaged) {
-                    metalBuffer->didModifyRange(
-                        NS::Range::Make(uploadOffset, uploadLength));
-                }
-            }
-        } else if (metalBuffer == bufferBeforeSnapshot && metalData &&
-                   copyLength > 0) {
-            size_t modifyOffset = 0;
-            size_t modifyLength = copyLength;
-            if (buffer->mapped_length > 0 && buffer->mapped_offset >= 0 &&
-                static_cast<size_t>(buffer->mapped_offset) < metalLength) {
-                modifyOffset = static_cast<size_t>(buffer->mapped_offset);
-                modifyLength = std::min(
-                    static_cast<size_t>(buffer->mapped_length),
-                    metalLength - modifyOffset);
-            }
-            if (modifyLength > 0 &&
-                metalBuffer->storageMode() == MTL::StorageModeManaged) {
-                metalBuffer->didModifyRange(
-                    NS::Range::Make(modifyOffset, modifyLength));
             }
         }
 
@@ -1490,11 +1459,8 @@ int mglRenderUpdateDirtyBuffer(Buffer* buffer,
                 static_cast<size_t>(buffer->mapped_length),
                 metalLength - modifyOffset);
         }
-        if (modifyLength > 0 &&
-            metalBuffer->storageMode() == MTL::StorageModeManaged) {
-            metalBuffer->didModifyRange(
-                NS::Range::Make(modifyOffset, modifyLength));
-        }
+        (void)modifyOffset;
+        (void)modifyLength;
         mglBufferAssignDirtyBitsOf(buffer, DIRTY_BUFFER_DATA);
     } else {
         size_t modifyLength = metalLength;
@@ -1522,10 +1488,6 @@ int mglRenderUpdateDirtyBuffer(Buffer* buffer,
                 memmove(metalData + uploadOffset, cpuData + uploadOffset,
                         uploadLength);
             }
-        }
-        if (modifyLength > 0 &&
-            metalBuffer->storageMode() == MTL::StorageModeManaged) {
-            metalBuffer->didModifyRange(NS::Range::Make(0, modifyLength));
         }
         mglBufferMarkSyncedToMetal(buffer);
     }

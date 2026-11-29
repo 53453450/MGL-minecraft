@@ -177,6 +177,14 @@ void mglRenderShutdown(void) {
         mgl::releaseBindingStates(renderer);
         mgl::releasePackedStructBuffers(renderer);
         mglAirLoaderShutdown();
+        if (renderer.retireQueue) {
+            mglRetireQueueDestroy(renderer.retireQueue);
+            renderer.retireQueue = nullptr;
+        }
+        if (renderer.timeline) {
+            mglTimelineDestroy(renderer.timeline);
+            renderer.timeline = nullptr;
+        }
         if (renderer.device) {
             renderer.device->release();
             renderer.device = nullptr;
@@ -218,7 +226,13 @@ void mglRenderDeleteMTLObj(GLMContext glm_ctx, void* object) {
 void mglRenderWaitForSync(GLMContext glm_ctx, Sync* sync) {
     (void)glm_ctx;
     if (!sync) return;
-    if (sync->backend && sync->backend->command_buffer) {
+    mgl::Renderer& renderer = mgl::renderer();
+    if (sync->backend && sync->backend->timeline_value > 0u && renderer.timeline) {
+        (void)mglTimelineWait(renderer.timeline, sync->backend->timeline_value, UINT64_MAX);
+        if (renderer.retireQueue) {
+            (void)mglRetireQueueDrainCompleted(renderer.retireQueue, renderer.timeline);
+        }
+    } else if (sync->backend && sync->backend->command_buffer) {
         MGLRenderCommandBufferState state = {};
         (void)mglRenderWaitCommandBufferState(
             sync->backend->command_buffer, &state);

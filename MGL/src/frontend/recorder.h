@@ -1,0 +1,104 @@
+/* SPDX-License-Identifier: LGPL-3.0-only */
+#ifndef MGL_FRONTEND_RECORDER_H
+#define MGL_FRONTEND_RECORDER_H
+
+#include "../abi/mgl_handles.h"
+#include "../abi/mgl_packet.h"
+#include "block_pool.h"
+#include "fe_state.h"
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum {
+    MGL_REC_CHUNK_MAX_PACKETS = 1024u, /* 1024 * 64B = 64 KB */
+    MGL_REC_CHUNK_PAYLOAD_BYTES = 256u * 1024u, /* 256 KB */
+};
+
+typedef struct MGLPacketChunk {
+    MGLPacket packets[MGL_REC_CHUNK_MAX_PACKETS];
+    uint8_t   payload[MGL_REC_CHUNK_PAYLOAD_BYTES];
+    uint32_t  packet_count;
+    uint32_t  payload_used;
+} MGLPacketChunk;
+
+typedef void (*MGLChunkDrainFn)(void *user,
+                                const MGLPacketChunk *chunk,
+                                const MGLBlockPool *pool);
+
+typedef struct MGLRecorder {
+    MGLPacketChunk *active;
+    MGLChunkDrainFn drain_fn;
+    void           *drain_user;
+    MGLBlockPool   *pool;
+    uint32_t        kick_threshold;
+    bool            immediate_flush;
+    uint64_t        total_packets;
+    uint64_t        total_flushes;
+} MGLRecorder;
+
+MGLRecorder *mglRecorderCreate(MGLBlockPool *pool,
+                               MGLChunkDrainFn drain_fn,
+                               void *drain_user,
+                               bool immediate_flush);
+void mglRecorderDestroy(MGLRecorder *rec);
+
+void mglRecorderFlush(MGLRecorder *rec);
+
+/* Push a raw packet (optionally with payload bytes copied into the chunk arena).
+ * Retains all non-zero BlockIds in pkt->sv until the chunk is drained. */
+int mglRecorderPush(MGLRecorder *rec,
+                    const MGLPacket *pkt,
+                    const void *payload,
+                    uint32_t payload_bytes);
+
+int mglRecPushDraw(MGLRecorder *rec,
+                   MGLFrontendState *fe,
+                   uint8_t prim_mode,
+                   uint32_t first,
+                   uint32_t count,
+                   uint32_t instances,
+                   uint32_t base_instance);
+
+int mglRecPushDrawIndexed(MGLRecorder *rec,
+                          MGLFrontendState *fe,
+                          uint8_t prim_mode,
+                          uint16_t flags,
+                          uint32_t count,
+                          uint32_t instances,
+                          int32_t base_vertex,
+                          uint32_t index_offset);
+
+int mglRecPushMultiDrawIndexed(MGLRecorder *rec,
+                               MGLFrontendState *fe,
+                               uint8_t prim_mode,
+                               uint16_t flags,
+                               const MGLPayloadMultiDrawIndexed *items,
+                               uint32_t draw_count,
+                               uint32_t base_instance);
+
+int mglRecPushDispatch(MGLRecorder *rec,
+                       MGLFrontendState *fe,
+                       uint32_t gx,
+                       uint32_t gy,
+                       uint32_t gz);
+
+int mglRecPushClear(MGLRecorder *rec,
+                    MGLFrontendState *fe,
+                    const MGLPayloadClear *clear_payload);
+
+int mglRecPushCopyBuffer(MGLRecorder *rec,
+                         const MGLPayloadCopyBuf64 *copy_payload);
+
+int mglRecPushSignal(MGLRecorder *rec, MGLTimelineValue timeline_value);
+int mglRecPushPresent(MGLRecorder *rec, MGLFrontendState *fe);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MGL_FRONTEND_RECORDER_H */
