@@ -56,6 +56,7 @@ MGLPassKind passKindForOp(MGLLoweredOpKind kind) {
     case MGL_OP_BLIT_COPY_BUFFER:
     case MGL_OP_BLIT_UPDATE_TEXTURE:
     case MGL_OP_BLIT_GENERATE_MIPMAPS:
+    case MGL_OP_BLIT_FRAMEBUFFER:
         return MGL_PASS_BLIT;
     default:
         return MGL_PASS_NONE;
@@ -109,6 +110,12 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
             action.need_memory_barrier_buffers = (bits & 1u) != 0u;
             action.need_memory_barrier_textures = (bits & 2u) != 0u;
         }
+        return action;
+    }
+    if (op->kind == MGL_OP_QUERY_BEGIN || op->kind == MGL_OP_QUERY_END ||
+        op->kind == MGL_OP_QUERY_COUNTER || op->kind == MGL_OP_XFB_CONTROL) {
+        action.target_pass_kind = ht->current_pass_kind;
+        action.new_pass_id = ht->current_pass_id;
         return action;
     }
 

@@ -244,6 +244,43 @@ int mglLowerPacket(const MGLPacket *pkt,
             : (pkt->u.resource.arg0 ? pkt->u.resource.arg0 : 3u /* buffers + textures */);
         out_ops->count = 1u;
         return 0;
+    case MGL_PKT_BLIT_FRAMEBUFFER:
+        op->kind = MGL_OP_BLIT_FRAMEBUFFER;
+        op->arg0 = pkt->u.copy_buf.src;
+        op->arg1 = pkt->u.copy_buf.dst;
+        mglLowerPushUsage(op, pkt->u.copy_buf.src, 0u, 0u, MGL_ACCESS_BLIT_READ);
+        mglLowerPushUsage(op, pkt->u.copy_buf.dst, 0u, 0u, MGL_ACCESS_BLIT_WRITE);
+        out_ops->count = 1u;
+        return 0;
+    case MGL_PKT_QUERY_BEGIN:
+        op->kind = MGL_OP_QUERY_BEGIN;
+        op->arg0 = pkt->u.resource.res_id;
+        op->arg1 = pkt->u.resource.kind;
+        op->arg3 = pkt->u.resource.arg0;
+        out_ops->count = 1u;
+        return 0;
+    case MGL_PKT_QUERY_END:
+        op->kind = MGL_OP_QUERY_END;
+        op->arg0 = pkt->u.resource.res_id;
+        op->arg1 = pkt->u.resource.kind;
+        op->arg3 = pkt->u.resource.arg0;
+        out_ops->count = 1u;
+        return 0;
+    case MGL_PKT_QUERY_COUNTER:
+        op->kind = MGL_OP_QUERY_COUNTER;
+        op->arg0 = pkt->u.resource.res_id;
+        op->arg1 = pkt->u.resource.kind;
+        out_ops->count = 1u;
+        return 0;
+    case MGL_PKT_XFB_BEGIN:
+    case MGL_PKT_XFB_PAUSE:
+    case MGL_PKT_XFB_RESUME:
+    case MGL_PKT_XFB_END:
+        op->kind = MGL_OP_XFB_CONTROL;
+        op->arg0 = pkt->kind;
+        op->arg1 = pkt->u.resource.arg0;
+        out_ops->count = 1u;
+        return 0;
     case MGL_PKT_SIGNAL:
         op->kind = MGL_OP_SIGNAL_TIMELINE;
         op->timeline_value = pkt->u.signal.timeline_value;

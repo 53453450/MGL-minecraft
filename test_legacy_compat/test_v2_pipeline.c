@@ -297,6 +297,9 @@ static void *test_begin_blit_cb(void *user, void *cb) {
 }
 
 static uint32_t g_dispatch_indirect = 0;
+static uint32_t g_blit_fb = 0;
+static uint32_t g_queries = 0;
+static uint32_t g_xfbs = 0;
 static void test_dispatch_indirect_cb(void *user, void *mtl_compute_encoder,
                                       const MGLBlockProgram *prog,
                                       const MGLBlockResources *res,
@@ -305,6 +308,23 @@ static void test_dispatch_indirect_cb(void *user, void *mtl_compute_encoder,
     (void)user; (void)mtl_compute_encoder; (void)prog; (void)res;
     (void)indirect_buf_mtl; (void)offset;
     g_dispatch_indirect++;
+}
+static void test_blit_fb_cb(void *user, void *mtl_blit_encoder,
+                            const void *src_tex_mtl, const void *dst_tex_mtl,
+                            const MGLPayloadBlit *blit) {
+    (void)user; (void)mtl_blit_encoder; (void)src_tex_mtl; (void)dst_tex_mtl; (void)blit;
+    g_blit_fb++;
+}
+static void test_query_cb(void *user, MGLLoweredOpKind kind,
+                          void *mtl_cb, void *mtl_encoder,
+                          uint32_t query_id, uint32_t target, uint32_t index) {
+    (void)user; (void)kind; (void)mtl_cb; (void)mtl_encoder;
+    (void)query_id; (void)target; (void)index;
+    g_queries++;
+}
+static void test_xfb_cb(void *user, uint32_t pkt_kind, uint32_t prim_mode) {
+    (void)user; (void)pkt_kind; (void)prim_mode;
+    g_xfbs++;
 }
 static void *test_begin_compute_cb(void *user, void *cb) {
     (void)user; (void)cb;
@@ -326,6 +346,9 @@ static void test_extended_packets(void) {
     hooks.begin_blit_pass = test_begin_blit_cb;
     hooks.blit_update_texture = test_blit_update_tex_cb;
     hooks.blit_generate_mipmaps = test_blit_mipmaps_cb;
+    hooks.blit_framebuffer = test_blit_fb_cb;
+    hooks.query_control = test_query_cb;
+    hooks.xfb_control = test_xfb_cb;
     hooks.emit_barrier = test_barrier_cb;
     hooks.dispatch_compute_indirect = test_dispatch_indirect_cb;
 
@@ -344,35 +367,55 @@ static void test_extended_packets(void) {
     ut.bytes_per_row = 64; ut.bytes_per_image = 1024;
     uint32_t ut_off = 64;
     memcpy(payload + ut_off, &ut, sizeof(ut));
+    MGLPayloadBlit bl = {0, 0, 16, 16, 0, 0, 16, 16, 0x4000u, 0x2600u};
+    uint32_t bl_off = 160;
+    memcpy(payload + bl_off, &bl, sizeof(bl));
 
-    MGLPacket pkts[6];
+    MGLPacket pkts[11];
     memset(pkts, 0, sizeof(pkts));
-    pkts[0].kind = MGL_PKT_MULTI_DRAW;
-    pkts[0].prim_mode = 0x0004;
-    pkts[0].payload_offset = 0;
-    pkts[0].u.multi.draw_count = 2;
+    pkts[0].kind = MGL_PKT_QUERY_BEGIN;
+    pkts[0].u.resource.res_id = 1u;
 
-    pkts[1].kind = MGL_PKT_DRAW_INDIRECT;
-    pkts[1].prim_mode = 0x0004;
-    pkts[1].u.indirect.buf = ind_id;
-    pkts[1].u.indirect.offset = 0;
+    pkts[1].kind = MGL_PKT_XFB_BEGIN;
+    pkts[1].u.resource.arg0 = 0x0004u;
 
-    pkts[2].kind = MGL_PKT_MEMORY_BARRIER;
-    pkts[2].u.resource.arg0 = 3u;
+    pkts[2].kind = MGL_PKT_MULTI_DRAW;
+    pkts[2].prim_mode = 0x0004;
+    pkts[2].payload_offset = 0;
+    pkts[2].u.multi.draw_count = 2;
 
-    pkts[3].kind = MGL_PKT_DISPATCH_INDIRECT;
+    pkts[3].kind = MGL_PKT_DRAW_INDIRECT;
+    pkts[3].prim_mode = 0x0004;
     pkts[3].u.indirect.buf = ind_id;
-    pkts[3].u.indirect.offset = 16;
+    pkts[3].u.indirect.offset = 0;
 
-    pkts[4].kind = MGL_PKT_UPDATE_TEXTURE;
-    pkts[4].payload_offset = ut_off;
+    pkts[4].kind = MGL_PKT_XFB_END;
 
-    pkts[5].kind = MGL_PKT_GENERATE_MIPMAP;
-    pkts[5].u.resource.res_id = tex_id;
+    pkts[5].kind = MGL_PKT_QUERY_END;
+    pkts[5].u.resource.res_id = 1u;
+
+    pkts[6].kind = MGL_PKT_MEMORY_BARRIER;
+    pkts[6].u.resource.arg0 = 3u;
+
+    pkts[7].kind = MGL_PKT_DISPATCH_INDIRECT;
+    pkts[7].u.indirect.buf = ind_id;
+    pkts[7].u.indirect.offset = 16;
+
+    pkts[8].kind = MGL_PKT_UPDATE_TEXTURE;
+    pkts[8].payload_offset = ut_off;
+
+    pkts[9].kind = MGL_PKT_GENERATE_MIPMAP;
+    pkts[9].u.resource.res_id = tex_id;
+
+    pkts[10].kind = MGL_PKT_BLIT_FRAMEBUFFER;
+    pkts[10].payload_offset = bl_off;
+    pkts[10].u.copy_buf.src = tex_id;
+    pkts[10].u.copy_buf.dst = tex_id;
 
     g_tex_updates = 0; g_mipmaps = 0; g_barriers = 0; g_dispatch_indirect = 0;
+    g_blit_fb = 0; g_queries = 0; g_xfbs = 0;
     mglExecutorBeginCommandBuffer(exec, NULL);
-    assert(mglExecutorExecutePackets(exec, pkts, 6, payload, sizeof(payload), NULL, NULL) == 0);
+    assert(mglExecutorExecutePackets(exec, pkts, 11, payload, sizeof(payload), NULL, NULL) == 0);
     mglExecutorEndCommandBuffer(exec);
 
     MGLExecutorStats st = mglExecutorGetStats(exec);
@@ -380,13 +423,15 @@ static void test_extended_packets(void) {
     assert(st.draws_issued == 3); /* 2 multi_draw + 1 draw_indirect */
     assert(st.compute_dispatches == 1 && g_dispatch_indirect == 1);
     assert(st.barriers_emitted == 1 && g_barriers == 1);
-    assert(st.blit_copies == 2 && g_tex_updates == 1 && g_mipmaps == 1);
+    assert(st.blit_copies == 3 && g_tex_updates == 1 && g_mipmaps == 1 && g_blit_fb == 1);
+    assert(st.queries_executed == 2 && g_queries == 2);
+    assert(st.xfb_ops == 2 && g_xfbs == 2);
     assert(st.passes_opened == 3); /* Render -> Compute -> Blit */
 
     mglExecutorDestroy(exec);
     mglHazardTrackerDestroy(ht);
     mglResourceTableDestroy(rt);
-    printf("  [PASS] v2_extended_packets (multi_draw + draw/dispatch_indirect + barrier + update_tex + mipmap)\n");
+    printf("  [PASS] v2_extended_packets (multi_draw + draw/dispatch_indirect + barrier + update_tex + mipmap + blit_fb + query + xfb)\n");
 }
 
 int main(void) {

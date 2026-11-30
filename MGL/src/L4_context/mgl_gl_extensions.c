@@ -31,6 +31,7 @@
 #include "mgl_draw_tess.h" /* mglXfbPrimitiveModeAccepts */
 #include "mgl_render_api_draw.h" /* mglRenderCheckedProduct (AUDIT-061) */
 #include "mgl_render_api_v2.h"
+#include "frontend/recorder.h"
 #include "mgl_pso_format_class.h"
 
 #include "mgl_trace_log.h"
@@ -2077,6 +2078,9 @@ static void mglBeginQueryAtIndex(GLMContext ctx, GLenum target,
 		mglFlushCommandBuffer(ctx);
 		mglRendererBeginTimerQuery(ctx);
 	}
+	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+		(void)mglRecPushQueryBegin(ctx->fe_recorder, id, (uint32_t)target, index);
+	}
 }
 
 void mglBeginQuery(GLMContext ctx, GLenum target, GLuint id)
@@ -2153,6 +2157,9 @@ void mglBeginTransformFeedback(GLMContext ctx, GLenum primitiveMode)
 	      sizeof(STATE(transform_feedback)->buffer_write_offsets));
 	bzero(STATE(transform_feedback)->stream_vertices,
 	      sizeof(STATE(transform_feedback)->stream_vertices));
+	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+		(void)mglRecPushXfbControl(ctx->fe_recorder, MGL_PKT_XFB_BEGIN, (uint32_t)primitiveMode);
+	}
 }
 
 void mglBindFragDataLocation(GLMContext ctx, GLuint program, GLuint color, const GLchar *name)
@@ -3530,6 +3537,9 @@ static void mglEndQueryAtIndex(GLMContext ctx, GLenum target, GLuint index)
 		q->timer_result_known = GL_TRUE;
 	}
 
+	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+		(void)mglRecPushQueryEnd(ctx->fe_recorder, id, (uint32_t)target, index);
+	}
 	mgl_finish_query_result(ctx, q);
 	ctx->active_query_by_target[slot][index] = 0;
 }
@@ -3558,6 +3568,9 @@ void mglEndTransformFeedback(GLMContext ctx)
 	       STATE(transform_feedback)->stream_vertices,
 	       sizeof(STATE(transform_feedback)->draw_vertices));
 	STATE(transform_feedback)->ended = GL_TRUE;
+	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+		(void)mglRecPushXfbControl(ctx->fe_recorder, MGL_PKT_XFB_END, 0u);
+	}
 }
 
 void mglGenQueries(GLMContext ctx, GLsizei n, GLuint *ids)
@@ -7663,6 +7676,9 @@ void mglPauseTransformFeedback(GLMContext ctx)
 	}
 
 	STATE(transform_feedback)->paused = GL_TRUE;
+	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+		(void)mglRecPushXfbControl(ctx->fe_recorder, MGL_PKT_XFB_PAUSE, 0u);
+	}
 }
 
 void mglPolygonOffsetClamp(GLMContext ctx, GLfloat factor, GLfloat units, GLfloat clamp)
@@ -7929,6 +7945,9 @@ void mglQueryCounter(GLMContext ctx, GLuint id, GLenum target)
 	/* Keep the GL ordering boundary at the semantic call site. */
 	mglFlushCommandBuffer(ctx);
 	q->result = mglRendererGetGPUTimestamp(ctx);
+	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+		(void)mglRecPushQueryCounter(ctx->fe_recorder, id, (uint32_t)target);
+	}
 }
 
 void mglReadnPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, GLsizei bufSize, void *data)

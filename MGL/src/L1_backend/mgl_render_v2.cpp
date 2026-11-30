@@ -726,6 +726,47 @@ void v2BlitGenerateMipmaps(void* /*user*/,
     enc->generateMipmaps(const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(tex_mtl)));
 }
 
+void v2BlitFramebuffer(void* /*user*/,
+                       void* mtl_blit_encoder,
+                       const void* src_tex_mtl,
+                       const void* dst_tex_mtl,
+                       const MGLPayloadBlit* blit) {
+    if (!mtl_blit_encoder || !blit) return;
+    MTL::Texture* def_c = nullptr;
+    MTL::Texture* def_d = nullptr;
+    MTL::Texture* def_s = nullptr;
+    const MTL::Texture* src = static_cast<const MTL::Texture*>(src_tex_mtl);
+    MTL::Texture* dst = const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(dst_tex_mtl));
+    if (!src || !dst) {
+        v2DefaultFBState().snapshot(def_c, def_d, def_s);
+        if (!src) src = def_c;
+        if (!dst) dst = def_c;
+    }
+    if (src && dst && src->pixelFormat() == dst->pixelFormat()) {
+        const int32_t sw = blit->src_x1 - blit->src_x0;
+        const int32_t sh = blit->src_y1 - blit->src_y0;
+        const int32_t dw = blit->dst_x1 - blit->dst_x0;
+        const int32_t dh = blit->dst_y1 - blit->dst_y0;
+        if (sw > 0 && sh > 0 && sw == dw && sh == dh &&
+            blit->src_x0 >= 0 && blit->src_y0 >= 0 &&
+            blit->dst_x0 >= 0 && blit->dst_y0 >= 0 &&
+            static_cast<NS::UInteger>(blit->src_x0 + sw) <= src->width() &&
+            static_cast<NS::UInteger>(blit->src_y0 + sh) <= src->height() &&
+            static_cast<NS::UInteger>(blit->dst_x0 + dw) <= dst->width() &&
+            static_cast<NS::UInteger>(blit->dst_y0 + dh) <= dst->height()) {
+            auto* enc = static_cast<MTL::BlitCommandEncoder*>(mtl_blit_encoder);
+            enc->copyFromTexture(src, 0u, 0u,
+                                 MTL::Origin::Make(blit->src_x0, blit->src_y0, 0u),
+                                 MTL::Size::Make(sw, sh, 1u),
+                                 dst, 0u, 0u,
+                                 MTL::Origin::Make(blit->dst_x0, blit->dst_y0, 0u));
+        }
+    }
+    if (def_c) def_c->release();
+    if (def_d) def_d->release();
+    if (def_s) def_s->release();
+}
+
 void applyBlendAttachment(MTL::RenderPipelineColorAttachmentDescriptor* ca,
                           const MGLAttachmentBlendDesc& ab) {
     ca->setBlendingEnabled(ab.enable != 0u);
@@ -1160,6 +1201,7 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     cfg.executor_hooks.blit_copy_buffer = &v2BlitCopyBuffer;
     cfg.executor_hooks.blit_update_texture = &v2BlitUpdateTexture;
     cfg.executor_hooks.blit_generate_mipmaps = &v2BlitGenerateMipmaps;
+    cfg.executor_hooks.blit_framebuffer = &v2BlitFramebuffer;
     cfg.executor_hooks.present_drawable = &v2PresentDrawable;
     renderer.v2Runtime = mglV2RuntimeCreate(&cfg);
 #else

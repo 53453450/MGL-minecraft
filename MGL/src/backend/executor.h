@@ -67,6 +67,13 @@ typedef struct MGLExecutorHooks {
                                 uint32_t w, uint32_t h, uint32_t d);
     void (*blit_generate_mipmaps)(void *user, void *mtl_blit_encoder,
                                   const void *tex_mtl);
+    void (*blit_framebuffer)(void *user, void *mtl_blit_encoder,
+                             const void *src_tex_mtl, const void *dst_tex_mtl,
+                             const MGLPayloadBlit *blit);
+    void (*query_control)(void *user, MGLLoweredOpKind kind,
+                          void *mtl_cb, void *mtl_encoder,
+                          uint32_t query_id, uint32_t target, uint32_t index);
+    void (*xfb_control)(void *user, uint32_t pkt_kind, uint32_t prim_mode);
     void (*present_drawable)(void *user, void *mtl_cb);
 } MGLExecutorHooks;
 
@@ -80,6 +87,8 @@ typedef struct MGLExecutorStats {
     uint64_t mesh_gs_draws;
     uint64_t compute_dispatches;
     uint64_t blit_copies;
+    uint64_t queries_executed;
+    uint64_t xfb_ops;
     uint64_t timeline_signals;
     uint64_t presents;
 } MGLExecutorStats;

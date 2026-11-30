@@ -124,6 +124,30 @@ int mglRecPushGenerateMipmap(MGLRecorder *rec, MGLResourceId tex_id);
 
 int mglRecPushMemoryBarrier(MGLRecorder *rec, bool texture_only, uint32_t scope_bits);
 
+int mglRecPushBlitFramebuffer(MGLRecorder *rec,
+                              MGLFrontendState *fe,
+                              MGLResourceId src_tex,
+                              MGLResourceId dst_tex,
+                              const MGLPayloadBlit *blit_payload);
+
+int mglRecPushQueryBegin(MGLRecorder *rec,
+                         uint32_t query_id,
+                         uint32_t target,
+                         uint32_t index);
+
+int mglRecPushQueryEnd(MGLRecorder *rec,
+                       uint32_t query_id,
+                       uint32_t target,
+                       uint32_t index);
+
+int mglRecPushQueryCounter(MGLRecorder *rec,
+                           uint32_t query_id,
+                           uint32_t target);
+
+int mglRecPushXfbControl(MGLRecorder *rec,
+                         MGLPacketKind xfb_kind,
+                         uint32_t prim_mode);
+
 int mglRecPushSignal(MGLRecorder *rec, MGLTimelineValue timeline_value);
 int mglRecPushPresent(MGLRecorder *rec, MGLFrontendState *fe);
 

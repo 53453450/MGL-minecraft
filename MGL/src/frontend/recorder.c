@@ -354,6 +354,77 @@ int mglRecPushMemoryBarrier(MGLRecorder *rec, bool texture_only, uint32_t scope_
     return mglRecorderPush(rec, &pkt, NULL, 0u);
 }
 
+int mglRecPushBlitFramebuffer(MGLRecorder *rec,
+                              MGLFrontendState *fe,
+                              MGLResourceId src_tex,
+                              MGLResourceId dst_tex,
+                              const MGLPayloadBlit *blit_payload)
+{
+    if (!rec || !fe || !blit_payload) return -1;
+    MGLPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.kind = MGL_PKT_BLIT_FRAMEBUFFER;
+    pkt.sv = mglFePublishStateVector(fe, rec->pool, 1u << MGL_BLK_FRAMEBUFFER);
+    pkt.u.copy_buf.src = src_tex;
+    pkt.u.copy_buf.dst = dst_tex;
+    return mglRecorderPush(rec, &pkt, blit_payload, (uint32_t)sizeof(*blit_payload));
+}
+
+int mglRecPushQueryBegin(MGLRecorder *rec,
+                         uint32_t query_id,
+                         uint32_t target,
+                         uint32_t index)
+{
+    if (!rec) return -1;
+    MGLPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.kind = MGL_PKT_QUERY_BEGIN;
+    pkt.u.resource.res_id = query_id;
+    pkt.u.resource.kind = target;
+    pkt.u.resource.arg0 = index;
+    return mglRecorderPush(rec, &pkt, NULL, 0u);
+}
+
+int mglRecPushQueryEnd(MGLRecorder *rec,
+                       uint32_t query_id,
+                       uint32_t target,
+                       uint32_t index)
+{
+    if (!rec) return -1;
+    MGLPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.kind = MGL_PKT_QUERY_END;
+    pkt.u.resource.res_id = query_id;
+    pkt.u.resource.kind = target;
+    pkt.u.resource.arg0 = index;
+    return mglRecorderPush(rec, &pkt, NULL, 0u);
+}
+
+int mglRecPushQueryCounter(MGLRecorder *rec,
+                           uint32_t query_id,
+                           uint32_t target)
+{
+    if (!rec) return -1;
+    MGLPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.kind = MGL_PKT_QUERY_COUNTER;
+    pkt.u.resource.res_id = query_id;
+    pkt.u.resource.kind = target;
+    return mglRecorderPush(rec, &pkt, NULL, 0u);
+}
+
+int mglRecPushXfbControl(MGLRecorder *rec,
+                         MGLPacketKind xfb_kind,
+                         uint32_t prim_mode)
+{
+    if (!rec) return -1;
+    MGLPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.kind = (uint8_t)xfb_kind;
+    pkt.u.resource.arg0 = prim_mode;
+    return mglRecorderPush(rec, &pkt, NULL, 0u);
+}
+
 int mglRecPushSignal(MGLRecorder *rec, MGLTimelineValue timeline_value)
 {
     if (!rec) return -1;

@@ -713,6 +713,55 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     break;
                 }
 
+                case MGL_OP_BLIT_FRAMEBUFFER: {
+                    MGLHazardAction act = exec->hazard
+                        ? mglHazardTrackerPrepareOp(exec->hazard, &op)
+                        : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1};
+                    exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
+                    if (exec->hooks.blit_framebuffer && exec->active_encoder &&
+                        payload_base &&
+                        op.payload_offset + sizeof(MGLPayloadBlit) <= payload_size) {
+                        const auto* bl = reinterpret_cast<const MGLPayloadBlit*>(
+                            payload_base + op.payload_offset);
+                        const void* src_mtl = nullptr;
+                        const void* dst_mtl = nullptr;
+                        if (exec->resources && op.arg0 != MGL_RESOURCE_ID_INVALID) {
+                            const MGLBackendResource* sr =
+                                mglResourceTableGetConst(exec->resources, op.arg0);
+                            if (sr) src_mtl = sr->mtl_object;
+                        }
+                        if (exec->resources && op.arg1 != MGL_RESOURCE_ID_INVALID) {
+                            const MGLBackendResource* dr =
+                                mglResourceTableGetConst(exec->resources, op.arg1);
+                            if (dr) dst_mtl = dr->mtl_object;
+                        }
+                        exec->hooks.blit_framebuffer(exec->hooks.user, exec->active_encoder,
+                                                     src_mtl, dst_mtl, bl);
+                    }
+                    exec->stats.blit_copies++;
+                    break;
+                }
+
+                case MGL_OP_QUERY_BEGIN:
+                case MGL_OP_QUERY_END:
+                case MGL_OP_QUERY_COUNTER: {
+                    if (exec->hooks.query_control) {
+                        exec->hooks.query_control(exec->hooks.user, op.kind,
+                                                  exec->current_cb, exec->active_encoder,
+                                                  op.arg0, op.arg1, op.arg3);
+                    }
+                    exec->stats.queries_executed++;
+                    break;
+                }
+
+                case MGL_OP_XFB_CONTROL: {
+                    if (exec->hooks.xfb_control) {
+                        exec->hooks.xfb_control(exec->hooks.user, op.arg0, op.arg1);
+                    }
+                    exec->stats.xfb_ops++;
+                    break;
+                }
+
                 case MGL_OP_SIGNAL_TIMELINE: {
                     exec->closeActivePass();
                     if (exec->timeline && exec->current_cb) {
