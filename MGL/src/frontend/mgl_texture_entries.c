@@ -137,7 +137,10 @@ void mglRendererGenerateMipmaps(GLMContext glm_ctx, Texture *texture)
     if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) return;
     void *renderer = glm_ctx ? glm_ctx->platform_renderer_shell : NULL;
     if (renderer && glm_ctx) {
-        mglTextureGenerateMipmaps(renderer, glm_ctx, texture);
+        uint32_t err = mglTextureGenerateMipmaps(renderer, glm_ctx, texture);
+        if (err != 0u) {
+            mglDispatchError(glm_ctx, "mglTextureGenerateMipmaps", (GLenum)err);
+        }
     }
     mglRendererBackendEnd(&backend_lease);
 }

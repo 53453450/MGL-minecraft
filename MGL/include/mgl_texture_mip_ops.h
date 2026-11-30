@@ -31,8 +31,8 @@ extern "C" {
 
 struct Texture_t;
 
-void mglTextureGenerateMipmaps(void *renderer, GLMContext glm_ctx,
-                               struct Texture_t *tex);
+uint32_t mglTextureGenerateMipmaps(void *renderer, GLMContext glm_ctx,
+                                   struct Texture_t *tex);
 void mglTextureSyncBufferFromImage(void *renderer, GLMContext glm_ctx,
                                    struct Texture_t *tex);
 void mglTexturePrepareImageUnitSlice(void *renderer, GLMContext glm_ctx,
