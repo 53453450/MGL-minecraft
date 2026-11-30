@@ -48,6 +48,8 @@ enum MTLBFunctionType {
     MTLB_FN_VERTEX = 0,
     MTLB_FN_FRAGMENT = 1,
     MTLB_FN_KERNEL = 2,
+    MTLB_FN_OBJECT = 7,
+    MTLB_FN_MESH = 8,
 };
 
 struct MTLBFunction {
