@@ -95,6 +95,33 @@ int main(void)
     assert(mglFeValidateBlendIndex(&fe, 8u, 8u, record_err, &err) == 0);
     assert(err.count == 6u);
 
+    /* Phase 1.2: centralized draw/dispatch/blit frontend validators */
+    assert(mglFeValidateGeometryInputMode(&fe, 0x0004u, 0x0001u, record_err, &err) == 0);
+    assert(err.last_err == 0x0502u && err.count == 7u);
+    assert(mglFeValidateGeometryInputMode(&fe, 0x0004u, 0x0005u, record_err, &err) == 1);
+    assert(mglFeValidateTessDrawMode(&fe, 1, 0, 0x000Eu, record_err, &err) == 0);
+    assert(err.last_err == 0x0502u && err.count == 8u);
+    assert(mglFeValidateTessDrawMode(&fe, 1, 1, 0x000Eu, record_err, &err) == 1);
+    assert(mglFeValidateVertexStagePresent(&fe, 1, 0, record_err, &err) == 0);
+    assert(err.last_err == 0x0502u && err.count == 9u);
+    assert(mglFeValidateXfbDrawMode(&fe, 1, 0x0004u, 0, 0x0000u, record_err, &err) == 0);
+    assert(err.last_err == 0x0502u && err.count == 10u);
+    assert(mglFeValidateXfbDrawMode(&fe, 1, 0x0004u, 0, 0x0005u, record_err, &err) == 1);
+    assert(mglFeValidateIndirectBufferRange(&fe, 0, 0, 0, 1, 0, 16, 64, record_err, &err) == 0);
+    assert(err.last_err == 0x0502u && err.count == 11u);
+    assert(mglFeValidateIndirectBufferRange(&fe, 1, 0, 2, 1, 0, 16, 64, record_err, &err) == 0);
+    assert(err.last_err == 0x0501u && err.count == 12u);
+    assert(mglFeValidateIndirectBufferRange(&fe, 1, 0, 0, 5, 16, 16, 64, record_err, &err) == 0);
+    assert(err.last_err == 0x0502u && err.count == 13u);
+    assert(mglFeValidateIndirectBufferRange(&fe, 1, 0, 0, 4, 16, 16, 64, record_err, &err) == 1);
+    assert(mglFeValidateMultiDrawCount(&fe, 0, 1, 0, record_err, &err) == 0);
+    assert(err.last_err == 0x0501u && err.count == 14u);
+    assert(mglFeValidateBlitParams(&fe, 0x0100u, 0x2601u, 0u, 0u, 16, 16, 16, 16, record_err, &err) == 0);
+    assert(err.last_err == 0x0502u && err.count == 15u);
+    assert(mglFeValidateBlitParams(&fe, 0x4000u, 0x2600u, 4u, 0u, 16, 16, 32, 32, record_err, &err) == 0);
+    assert(err.last_err == 0x0502u && err.count == 16u);
+    assert(mglFeValidateBlitParams(&fe, 0x4000u, 0x2600u, 4u, 4u, 16, 16, 16, 16, record_err, &err) == 1);
+
     fe.no_error_context = true;
     assert(mglFeValidateDrawArraysParams(&fe, -1, 10, 1, record_err, &err) == 1);
     assert(mglFeValidateDrawMode(&fe, 0xFFFFu, record_err, &err) == 1);
@@ -102,7 +129,14 @@ int main(void)
     assert(mglFeValidateDispatchSize(&fe, 65536u, 1u, 1u, 65535u, 65535u, 65535u, record_err, &err) == 1);
     assert(mglFeValidatePositiveFloat(&fe, -1.0f, record_err, &err) == 1);
     assert(mglFeValidateBlendIndex(&fe, 8u, 8u, record_err, &err) == 1);
-    assert(err.count == 6u);
+    assert(mglFeValidateGeometryInputMode(&fe, 0x0004u, 0x0001u, record_err, &err) == 1);
+    assert(mglFeValidateTessDrawMode(&fe, 1, 0, 0x000Eu, record_err, &err) == 1);
+    assert(mglFeValidateVertexStagePresent(&fe, 1, 0, record_err, &err) == 1);
+    assert(mglFeValidateXfbDrawMode(&fe, 1, 0x0004u, 0, 0x0000u, record_err, &err) == 1);
+    assert(mglFeValidateIndirectBufferRange(&fe, 0, 0, -4, -1, 3, 16, 0, record_err, &err) == 1);
+    assert(mglFeValidateMultiDrawCount(&fe, -1, 1, 3, record_err, &err) == 1);
+    assert(mglFeValidateBlitParams(&fe, 0xFFFFu, 0xFFFFu, 4u, 2u, 8, 8, 16, 16, record_err, &err) == 1);
+    assert(err.count == 16u);
 
     mglFeStateDestroy(&fe, pool);
     uint64_t hits = 0, misses = 0;

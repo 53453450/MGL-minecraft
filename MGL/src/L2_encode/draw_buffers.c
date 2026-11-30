@@ -131,86 +131,25 @@ static bool mglValidateDrawIndirectCommands(GLMContext ctx,
                                             GLsizeiptr commandSize)
 {
     Buffer *buf = ctx ? STATE(buffers[_DRAW_INDIRECT_BUFFER]) : NULL;
-    const char *caller = label ? label : "DRAW_INDIRECT";
-    intptr_t baseOffset = (intptr_t)indirect;
-    GLsizeiptr commandStride;
-    GLsizeiptr lastOffset;
-
-    if (!buf) {
-        mglTraceLogExternal("%s_SKIP reason=no_draw_indirect_buffer program=%u",
-                            caller,
-                            (unsigned)mglTraceDrawProgram(ctx));
-        mglDispatchError(ctx, caller, GL_INVALID_OPERATION);
-        return false;
-    }
-    if (buf->mapped && !(buf->access_flags & GL_MAP_PERSISTENT_BIT)) {
-        mglTraceLogExternal("%s_SKIP reason=draw_indirect_buffer_mapped buffer=%u program=%u",
-                            caller,
-                            (unsigned)buf->name,
-                            (unsigned)mglTraceDrawProgram(ctx));
-        mglDispatchError(ctx, caller, GL_INVALID_OPERATION);
-        return false;
-    }
-    if (baseOffset < 0 || (baseOffset & 3) != 0) {
-        mglTraceLogExternal("%s_SKIP reason=bad_indirect_offset offset=%lld program=%u",
-                            caller,
-                            (long long)baseOffset,
-                            (unsigned)mglTraceDrawProgram(ctx));
-        mglDispatchError(ctx, caller, GL_INVALID_VALUE);
-        return false;
-    }
-    if (drawcount < 0 || stride < 0 || (stride & 3) != 0) {
-        mglTraceLogExternal("%s_SKIP reason=bad_drawcount_or_stride drawcount=%d stride=%d program=%u",
-                            caller,
+    int non_persistent_mapped =
+        (buf && buf->mapped && !(buf->access_flags & GL_MAP_PERSISTENT_BIT)) ? 1 : 0;
+    if (!mglFeValidateIndirectBufferRange(ctx ? ctx->fe_state : NULL,
+                                          buf != NULL ? 1 : 0,
+                                          non_persistent_mapped,
+                                          (int64_t)(intptr_t)indirect,
+                                          (int32_t)drawcount,
+                                          (int32_t)stride,
+                                          (int64_t)commandSize,
+                                          buf ? (int64_t)buf->size : -1,
+                                          mglDrawFeErrorSink, ctx)) {
+        mglTraceLogExternal("%s_SKIP reason=fe_validate_indirect offset=%lld drawcount=%d stride=%d program=%u",
+                            label ? label : "DRAW_INDIRECT",
+                            (long long)(intptr_t)indirect,
                             (int)drawcount,
                             (int)stride,
                             (unsigned)mglTraceDrawProgram(ctx));
-        mglDispatchError(ctx, caller, GL_INVALID_VALUE);
         return false;
     }
-    if (drawcount == 0) {
-        return true;
-    }
-    if (commandSize <= 0 || buf->size < 0 || baseOffset > buf->size) {
-        mglTraceLogExternal("%s_SKIP reason=bad_indirect_range offset=%lld size=%lld commandSize=%lld program=%u",
-                            caller,
-                            (long long)baseOffset,
-                            (long long)(buf ? buf->size : -1),
-                            (long long)commandSize,
-                            (unsigned)mglTraceDrawProgram(ctx));
-        mglDispatchError(ctx, caller, GL_INVALID_OPERATION);
-        return false;
-    }
-
-    commandStride = stride ? (GLsizeiptr)stride : commandSize;
-    if (drawcount > 1 &&
-        commandStride > 0 &&
-        (GLsizeiptr)(drawcount - 1) > (GLsizeiptr)((INTPTR_MAX - baseOffset) / commandStride)) {
-        mglTraceLogExternal("%s_SKIP reason=indirect_offset_overflow offset=%lld drawcount=%d stride=%lld program=%u",
-                            caller,
-                            (long long)baseOffset,
-                            (int)drawcount,
-                            (long long)commandStride,
-                            (unsigned)mglTraceDrawProgram(ctx));
-        mglDispatchError(ctx, caller, GL_INVALID_OPERATION);
-        return false;
-    }
-
-    lastOffset = (GLsizeiptr)baseOffset + (GLsizeiptr)(drawcount - 1) * commandStride;
-    if (lastOffset > buf->size || commandSize > buf->size - lastOffset) {
-        mglTraceLogExternal("%s_SKIP reason=indirect_range_oob buffer=%u offset=%lld drawcount=%d stride=%lld commandSize=%lld size=%lld program=%u",
-                            caller,
-                            (unsigned)buf->name,
-                            (long long)baseOffset,
-                            (int)drawcount,
-                            (long long)commandStride,
-                            (long long)commandSize,
-                            (long long)buf->size,
-                            (unsigned)mglTraceDrawProgram(ctx));
-        mglDispatchError(ctx, caller, GL_INVALID_OPERATION);
-        return false;
-    }
-
     return true;
 }
 
@@ -1877,11 +1816,18 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
     bool xfb_capturing = STATE(transform_feedback) &&
         STATE(transform_feedback)->active &&
         !STATE(transform_feedback)->paused;
-    if (xfb_capturing) {
-        if (!has_gs && !has_tcs && !has_tes && vs &&
-            !mglXfbPrimitiveModeAccepts(
-                STATE(transform_feedback)->primitive_mode, cmd->mode)) {
-            ERROR_RETURN(GL_INVALID_OPERATION);
+    if (!mglFeValidateTessDrawMode(ctx ? ctx->fe_state : NULL,
+                                   has_tcs, has_tes, (uint32_t)cmd->mode,
+                                   mglDrawFeErrorSink, ctx)) {
+        return;
+    }
+    if (xfb_capturing && vs) {
+        if (!mglFeValidateXfbDrawMode(ctx ? ctx->fe_state : NULL,
+                                      1,
+                                      (uint32_t)STATE(transform_feedback)->primitive_mode,
+                                      (has_gs || has_tcs || has_tes) ? 1 : 0,
+                                      (uint32_t)cmd->mode,
+                                      mglDrawFeErrorSink, ctx)) {
             return;
         }
     }
@@ -2053,12 +1999,12 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
          * detect it synchronously here (same class as the topology check
          * below; covers KHR-GL46.geometry_shader.api.fs_gs_draw_call and
          * pipeline_program_without_active_vs). */
-        const int missingVertexStage =
-            (mono && !mono->shader_slots[_VERTEX_SHADER]) ||
-            (pp && !pp->stage_programs[_VERTEX_SHADER]);
-        if (missingVertexStage) {
-            mglDispatchError(ctx, "geometryDraw",
-                             (GLenum)mglRenderErrorInvalidOperation());
+        const int hasProgram = (mono != NULL || pp != NULL) ? 1 : 0;
+        const int hasVs = (mono && mono->shader_slots[_VERTEX_SHADER]) ||
+                          (pp && pp->stage_programs[_VERTEX_SHADER]) ? 1 : 0;
+        if (!mglFeValidateVertexStagePresent(ctx ? ctx->fe_state : NULL,
+                                             hasProgram, hasVs,
+                                             mglDrawFeErrorSink, ctx)) {
             return;
         }
         if (xfb_capturing ||
@@ -2076,11 +2022,10 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
             mglDrawGsInitDefaultTopology(&gsInMode, &gsOutMode, &gsOutPrim);
             mglDrawGsNormalizeTopology(gsProg, &gsInMode, &gsOutMode,
                                        &gsOutPrim);
-            const int gsIndexed = mglCmdIsIndexed(cmd->type);
-            if (!mglDrawGsInputModeAccepts(gsInMode, cmd->mode) ||
-                (!gsIndexed && cmd->first < 0)) {
-                mglDispatchError(ctx, "geometryDraw",
-                                 (GLenum)mglRenderErrorInvalidOperation());
+            if (!mglFeValidateGeometryInputMode(ctx ? ctx->fe_state : NULL,
+                                                (uint32_t)gsInMode,
+                                                (uint32_t)cmd->mode,
+                                                mglDrawFeErrorSink, ctx)) {
                 return;
             }
         }

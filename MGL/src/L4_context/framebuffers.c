@@ -39,7 +39,13 @@
 #include "glm_context.h"
 #include "mgl_render_api_texture.h"  /* mglRenderTextureDropBacking */
 #include "mgl_render_api_v2.h"
+#include "frontend/fe_validate.h"
 #include "frontend/recorder.h"
+
+static void mglFboFeErrorSink(void *user, uint32_t gl_error, const char *func)
+{
+    mglDispatchError((GLMContext)user, func, (GLenum)gl_error);
+}
 #include "draw_command.h"
 #include "mgl_safety.h"
 #include "mgl_pixel_format.h"
@@ -3272,21 +3278,14 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
                 srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask);
     }
 
-    const GLbitfield validMask = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
-    if ((mask & ~validMask) != 0u) {
-        ERROR_RETURN(GL_INVALID_VALUE);
-        return;
-    }
-    if (filter != GL_NEAREST && filter != GL_LINEAR) {
-        ERROR_RETURN(GL_INVALID_ENUM);
+    if (!mglFeValidateBlitParams(ctx ? ctx->fe_state : NULL,
+                                 (uint32_t)mask, (uint32_t)filter,
+                                 0u, 0u, 0, 0, 0, 0,
+                                 mglFboFeErrorSink, ctx)) {
         return;
     }
     mglFlushPendingFBOClears(ctx, NULL);
     ctx->tex_write_epoch++;
-    if ((mask & (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)) != 0u && filter != GL_NEAREST) {
-        ERROR_RETURN(GL_INVALID_OPERATION);
-        return;
-    }
     if (mglCheckFramebufferStatus(ctx, GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
         mglCheckFramebufferStatus(ctx, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         ERROR_RETURN(GL_INVALID_FRAMEBUFFER_OPERATION);
@@ -3295,14 +3294,12 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
     {
         GLuint read_samples = mglFramebufferSamples(STATE(readbuffer));
         GLuint draw_samples = mglFramebufferSamples(STATE(framebuffer));
-        if ((read_samples > 0u || draw_samples > 0u) &&
-            (abs(srcX1 - srcX0) != abs(dstX1 - dstX0) ||
-             abs(srcY1 - srcY0) != abs(dstY1 - dstY0))) {
-            ERROR_RETURN(GL_INVALID_OPERATION);
-            return;
-        }
-        if (read_samples > 0u && draw_samples > 0u && read_samples != draw_samples) {
-            ERROR_RETURN(GL_INVALID_OPERATION);
+        if (!mglFeValidateBlitParams(ctx ? ctx->fe_state : NULL,
+                                     (uint32_t)mask, (uint32_t)filter,
+                                     read_samples, draw_samples,
+                                     abs(srcX1 - srcX0), abs(srcY1 - srcY0),
+                                     abs(dstX1 - dstX0), abs(dstY1 - dstY0),
+                                     mglFboFeErrorSink, ctx)) {
             return;
         }
     }

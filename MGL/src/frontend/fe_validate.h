@@ -81,6 +81,64 @@ int mglFeValidateBlendIndex(const MGLFrontendState *state,
                             MGLFeErrorSink sink,
                             void *user);
 
+/* Phase 1.2: Frontend-centralized GL draw/dispatch/blit validation. */
+int mglFeValidateGeometryInputMode(const MGLFrontendState *state,
+                                   uint32_t gs_input_mode,
+                                   uint32_t draw_mode,
+                                   MGLFeErrorSink sink,
+                                   void *user);
+
+int mglFeValidateTessDrawMode(const MGLFrontendState *state,
+                              int has_tcs,
+                              int has_tes,
+                              uint32_t draw_mode,
+                              MGLFeErrorSink sink,
+                              void *user);
+
+int mglFeValidateVertexStagePresent(const MGLFrontendState *state,
+                                    int has_program,
+                                    int has_vs,
+                                    MGLFeErrorSink sink,
+                                    void *user);
+
+int mglFeValidateXfbDrawMode(const MGLFrontendState *state,
+                             int xfb_capturing,
+                             uint32_t xfb_primitive_mode,
+                             int has_gs_or_tess,
+                             uint32_t draw_mode,
+                             MGLFeErrorSink sink,
+                             void *user);
+
+int mglFeValidateIndirectBufferRange(const MGLFrontendState *state,
+                                     int has_buffer,
+                                     int non_persistent_mapped,
+                                     int64_t offset,
+                                     int32_t drawcount,
+                                     int32_t stride,
+                                     int64_t cmd_size,
+                                     int64_t buffer_size,
+                                     MGLFeErrorSink sink,
+                                     void *user);
+
+int mglFeValidateMultiDrawCount(const MGLFrontendState *state,
+                                int32_t drawcount,
+                                int require_positive,
+                                int32_t stride,
+                                MGLFeErrorSink sink,
+                                void *user);
+
+int mglFeValidateBlitParams(const MGLFrontendState *state,
+                            uint32_t mask,
+                            uint32_t filter,
+                            uint32_t read_samples,
+                            uint32_t draw_samples,
+                            int32_t src_w,
+                            int32_t src_h,
+                            int32_t dst_w,
+                            int32_t dst_h,
+                            MGLFeErrorSink sink,
+                            void *user);
+
 #ifdef __cplusplus
 }
 #endif

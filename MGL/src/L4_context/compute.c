@@ -116,32 +116,22 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
     if (mglShouldSkipConditionalRender(ctx))
         return;
 
-    if (indirect < 0)
-    {
-        ERROR_RETURN(GL_INVALID_VALUE);
-        return;
-    }
-    if ((indirect & 0x3) != 0)
-    {
-        ERROR_RETURN(GL_INVALID_VALUE);
-        return;
-    }
-
     buf = STATE(buffers)[_DISPATCH_INDIRECT_BUFFER];
-    if (STATE(var).dispatch_indirect_buffer_binding == 0 || !buf)
     {
-        ERROR_RETURN(GL_INVALID_OPERATION);
-        return;
-    }
-    if (buf->mapped && !(buf->access_flags & GL_MAP_PERSISTENT_BIT))
-    {
-        ERROR_RETURN(GL_INVALID_OPERATION);
-        return;
-    }
-    if (buf->size < 0 || indirect > buf->size || (GLsizeiptr)(3u * sizeof(GLuint)) > buf->size - indirect)
-    {
-        ERROR_RETURN(GL_INVALID_OPERATION);
-        return;
+        int has_buf = (STATE(var).dispatch_indirect_buffer_binding != 0 && buf != NULL) ? 1 : 0;
+        int non_persistent_mapped =
+            (buf && buf->mapped && !(buf->access_flags & GL_MAP_PERSISTENT_BIT)) ? 1 : 0;
+        if (!mglFeValidateIndirectBufferRange(ctx->fe_state,
+                                              has_buf,
+                                              non_persistent_mapped,
+                                              (int64_t)indirect,
+                                              1,
+                                              0,
+                                              (int64_t)(3u * sizeof(GLuint)),
+                                              buf ? (int64_t)buf->size : -1,
+                                              mglComputeFeErrorSink, ctx)) {
+            return;
+        }
     }
 
     if (!mglReadDispatchIndirectGroups(buf, indirect, groups))
@@ -150,16 +140,17 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
         return;
     }
 
-    if ((STATE(var).max_compute_work_group_count[0] > 0 &&
-         groups[0] > (GLuint)STATE(var).max_compute_work_group_count[0]) ||
-        (STATE(var).max_compute_work_group_count[1] > 0 &&
-         groups[1] > (GLuint)STATE(var).max_compute_work_group_count[1]) ||
-        (STATE(var).max_compute_work_group_count[2] > 0 &&
-         groups[2] > (GLuint)STATE(var).max_compute_work_group_count[2]))
+    if (!mglFeValidateDispatchSize(
+            ctx->fe_state,
+            groups[0], groups[1], groups[2],
+            STATE(var).max_compute_work_group_count[0] > 0
+                ? (uint32_t)STATE(var).max_compute_work_group_count[0] : UINT32_MAX,
+            STATE(var).max_compute_work_group_count[1] > 0
+                ? (uint32_t)STATE(var).max_compute_work_group_count[1] : UINT32_MAX,
+            STATE(var).max_compute_work_group_count[2] > 0
+                ? (uint32_t)STATE(var).max_compute_work_group_count[2] : UINT32_MAX,
+            mglComputeFeErrorSink, ctx))
     {
-    /* GL 4.6 §7.12.9: an indirect count outside the compute work-group
-     * limit is GL_INVALID_VALUE; report it instead of silently skipping. */
-        ERROR_RETURN(GL_INVALID_VALUE);
         return;
     }
 
