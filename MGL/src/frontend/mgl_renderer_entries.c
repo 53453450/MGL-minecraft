@@ -2684,7 +2684,10 @@ void mglRendererClearBuffer(GLMContext glm_ctx,
     if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) return;
     void *renderer = glm_ctx ? glm_ctx->platform_renderer_shell : NULL;
     if (renderer && glm_ctx) {
-        mglRendererMTLClearBuffer((void *)renderer, glm_ctx, flags, mask);
+        uint32_t err = mglRendererMTLClearBuffer((void *)renderer, glm_ctx, flags, mask);
+        if (err != 0u) {
+            mglDispatchError(glm_ctx, __func__, (GLenum)err);
+        }
     }
     mglRendererBackendEnd(&backend_lease);
 }
@@ -2708,7 +2711,10 @@ void mglRendererClearBufferValues(GLMContext glm_ctx, uint32_t mask,
     if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) return;
     void *renderer = glm_ctx ? glm_ctx->platform_renderer_shell : NULL;
     if (renderer && glm_ctx && values) {
-        mglRendererMTLClearBufferValues((void *)renderer, glm_ctx, mask, values);
+        uint32_t err = mglRendererMTLClearBufferValues((void *)renderer, glm_ctx, mask, values);
+        if (err != 0u) {
+            mglDispatchError(glm_ctx, __func__, (GLenum)err);
+        }
     }
     mglRendererBackendEnd(&backend_lease);
 }

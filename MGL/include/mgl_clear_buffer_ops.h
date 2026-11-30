@@ -33,14 +33,15 @@ void *mglRendererNewDrawBufferWithCustomSize(uint32_t pixelFormat,
                                              int depthStencil, uint64_t width,
                                              uint64_t height);
 
-/* -mtlClearBuffer:type:mask:.  flags takes MGL_RENDERER_CLEAR_MASKED. */
-void mglRendererMTLClearBuffer(void *renderer, GLMContext glm_ctx,
-                               unsigned int flags, unsigned int mask);
+/* -mtlClearBuffer:type:mask:.  flags takes MGL_RENDERER_CLEAR_MASKED.
+ * Returns 0 on success or a GL error code to dispatch in the frontend. */
+uint32_t mglRendererMTLClearBuffer(void *renderer, GLMContext glm_ctx,
+                                   unsigned int flags, unsigned int mask);
 
 struct MGLRendererClearValues;
-void mglRendererMTLClearBufferValues(void *renderer, GLMContext glm_ctx,
-                                     unsigned int mask,
-                                     const struct MGLRendererClearValues *values);
+uint32_t mglRendererMTLClearBufferValues(void *renderer, GLMContext glm_ctx,
+                                         unsigned int mask,
+                                         const struct MGLRendererClearValues *values);
 
 #ifdef __cplusplus
 }

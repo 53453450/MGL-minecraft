@@ -360,13 +360,13 @@ static void *mglPdNewClearValueTexture(void *colorTexture,
 
 /* One clear draw: an optional color target plus the depth / stencil targets
  * named by wantsDepth / wantsStencil.  Integer color targets are drawn alone. */
-static void mglPdClearRectDraw(void *renderer, GLMContext glm_ctx,
-                               MGLRendererStateAreas *areas,
-                               const MGLPdClearColorTarget *color,
-                               const MGLPdClearDepthStencil *ds, int wantsDepth,
-                               int wantsStencil,
-                               const MGLRendererClearValues *values,
-                               GLint rawX, GLint rawY, GLint rawW, GLint rawH)
+static uint32_t mglPdClearRectDraw(void *renderer, GLMContext glm_ctx,
+                                   MGLRendererStateAreas *areas,
+                                   const MGLPdClearColorTarget *color,
+                                   const MGLPdClearDepthStencil *ds, int wantsDepth,
+                                   int wantsStencil,
+                                   const MGLRendererClearValues *values,
+                                   GLint rawX, GLint rawY, GLint rawW, GLint rawH)
 {
     GLMState *glState = mglPdState(areas);
     MGLCommandState *commandState = areas->command;
@@ -387,7 +387,7 @@ static void mglPdClearRectDraw(void *renderer, GLMContext glm_ctx,
         depthSubresource = stencilSubresource;
     }
     if (!wantsColor && !wantsDepth && !wantsStencil) {
-        return;
+        return 0u;
     }
 
     void *sizeTexture = colorTexture ? colorTexture
@@ -396,7 +396,7 @@ static void mglPdClearRectDraw(void *renderer, GLMContext glm_ctx,
     const uint64_t passWidth = mglPdTextureInfo(sizeTexture).width;
     const uint64_t passHeight = mglPdTextureInfo(sizeTexture).height;
     if (passWidth == 0u || passHeight == 0u) {
-        return;
+        return 0u;
     }
 
     GLint x0 = rawX;
@@ -408,7 +408,7 @@ static void mglPdClearRectDraw(void *renderer, GLMContext glm_ctx,
     if (x1 > (GLint)passWidth) x1 = (GLint)passWidth;
     if (y1 > (GLint)passHeight) y1 = (GLint)passHeight;
     if (x1 <= x0 || y1 <= y0) {
-        return;
+        return 0u;
     }
 
     const GLint clearW = x1 - x0;
@@ -448,10 +448,7 @@ static void mglPdClearRectDraw(void *renderer, GLMContext glm_ctx,
                 (unsigned long)colorFormat, (unsigned long)depthFormat,
                 (unsigned long)stencilFormat, wantsColor ? 1 : 0,
                 wantsDepth ? 1 : 0);
-        if (glm_ctx) {
-            mglDispatchError(glm_ctx, __func__, GL_INVALID_OPERATION);
-        }
-        return;
+        return (uint32_t)GL_INVALID_OPERATION;
     }
 
     void *depthStencilState =
@@ -634,8 +631,7 @@ static void mglPdClearRectDraw(void *renderer, GLMContext glm_ctx,
             if (!valueTexture) {
                 fprintf(stderr,
                         "MGL ERROR: integer clear failed to create value texture\n");
-                mglDispatchError(glm_ctx, __FUNCTION__, GL_OUT_OF_MEMORY);
-                return;
+                return (uint32_t)GL_OUT_OF_MEMORY;
             }
         }
 
@@ -692,8 +688,7 @@ static void mglPdClearRectDraw(void *renderer, GLMContext glm_ctx,
             if (valueTexture) {
                 mglReleaseMetalObjNoNull(valueTexture);
             }
-            mglDispatchError(glm_ctx, __FUNCTION__, GL_OUT_OF_MEMORY);
-            return;
+            return (uint32_t)GL_OUT_OF_MEMORY;
         }
 
         /* Only the color attachment may use DontCare.  Depth/stencil must
@@ -746,8 +741,7 @@ static void mglPdClearRectDraw(void *renderer, GLMContext glm_ctx,
                 if (valueTexture) {
                     mglReleaseMetalObjNoNull(valueTexture);
                 }
-                mglDispatchError(glm_ctx, __FUNCTION__, GL_OUT_OF_MEMORY);
-                return;
+                return (uint32_t)GL_OUT_OF_MEMORY;
             }
 
             mglPdSetEncoderViewport(clearEncoder, viewport);
@@ -806,13 +800,15 @@ static void mglPdClearRectDraw(void *renderer, GLMContext glm_ctx,
         mglMarkTextureLevelRenderTargetWrittenImpl(
             ds->stencil_obj, ds->stencil_attachment->level, __func__, __LINE__);
     }
+    (void)glm_ctx;
+    return 0u;
 }
 
 /* Draw-based clear of every selected draw buffer (values->draw_buffer, or all
  * when negative) with its own write mask, plus depth / stencil, inside the
  * scissor box (§17.4.3). */
-static void mglPdClearRects(void *renderer, GLMContext glm_ctx, unsigned int mask,
-                            const MGLRendererClearValues *values)
+static uint32_t mglPdClearRects(void *renderer, GLMContext glm_ctx, unsigned int mask,
+                                const MGLRendererClearValues *values)
 {
     MGLRendererStateAreas areas;
     mglRendererFillStateAreas(renderer, &areas);
@@ -824,7 +820,7 @@ static void mglPdClearRects(void *renderer, GLMContext glm_ctx, unsigned int mas
     const GLint rawW = scissored ? glState->var.scissor_box[2] : INT_MAX / 2;
     const GLint rawH = scissored ? glState->var.scissor_box[3] : INT_MAX / 2;
     if (rawW <= 0 || rawH <= 0) {
-        return;
+        return 0u;
     }
 
     MGLPdClearColorTarget colors[MAX_COLOR_ATTACHMENTS];
@@ -1000,15 +996,21 @@ static void mglPdClearRects(void *renderer, GLMContext glm_ctx, unsigned int mas
             break;
         }
     }
+    uint32_t err = 0u;
     if (first >= 0 || wantsDepth || wantsStencil) {
-        mglPdClearRectDraw(renderer, glm_ctx, &areas,
-                           first >= 0 ? &colors[first] : NULL, &ds, wantsDepth,
-                           wantsStencil, values, rawX, rawY, rawW, rawH);
+        err = mglPdClearRectDraw(renderer, glm_ctx, &areas,
+                                 first >= 0 ? &colors[first] : NULL, &ds,
+                                 wantsDepth, wantsStencil, values, rawX, rawY,
+                                 rawW, rawH);
     }
     for (int i = 0; i < colorCount; i++) {
         if (i != first) {
-            mglPdClearRectDraw(renderer, glm_ctx, &areas, &colors[i], &ds, 0, 0,
-                               values, rawX, rawY, rawW, rawH);
+            uint32_t drawErr = mglPdClearRectDraw(
+                renderer, glm_ctx, &areas, &colors[i], &ds, 0, 0, values, rawX,
+                rawY, rawW, rawH);
+            if (!err) {
+                err = drawErr;
+            }
         }
     }
 
@@ -1020,13 +1022,14 @@ static void mglPdClearRects(void *renderer, GLMContext glm_ctx, unsigned int mas
 
     mglMarkRendererDirtyBits(glm_ctx->active_state,
                              DIRTY_FBO | DIRTY_RENDER_STATE);
+    return err;
 }
 
-void mglRendererMTLClearBuffer(void *renderer, GLMContext glm_ctx,
-                               unsigned int flags, unsigned int mask)
+uint32_t mglRendererMTLClearBuffer(void *renderer, GLMContext glm_ctx,
+                                   unsigned int flags, unsigned int mask)
 {
     if (!glm_ctx || !mglRenderClearMaskHasAny((uint32_t)mask)) {
-        return;
+        return 0u;
     }
 
     MGLRendererStateAreas areas;
@@ -1050,14 +1053,14 @@ void mglRendererMTLClearBuffer(void *renderer, GLMContext glm_ctx,
             !mglRenderPassNewCommandBufferLocked(renderer)) {
             fprintf(stderr,
                     "MGL ERROR: immediate clear failed to create command buffer\n");
-            return;
+            return 0u;
         }
 
         Framebuffer *fbo = glState->framebuffer;
         if (fbo && (fbo->dirty_bits & DIRTY_FBO_BINDING)) {
             if (!mglRendererBindFramebufferAttachmentTextures(renderer)) {
                 fprintf(stderr, "failure %s:%d\n", __func__, __LINE__);
-                return;
+                return 0u;
             }
             fbo->dirty_bits &= ~DIRTY_FBO_BINDING;
         }
@@ -1065,12 +1068,12 @@ void mglRendererMTLClearBuffer(void *renderer, GLMContext glm_ctx,
         if (!mglRenderPassNewRenderEncoderForBatchLocked(
                 renderer, MGL_ENC_REASON_CLEAR)) {
             fprintf(stderr, "failure %s:%d\n", __func__, __LINE__);
-            return;
+            return 0u;
         }
         mglRendererEndRenderEncodingLocked(renderer);
         mglMarkRendererDirtyBits(glm_ctx->active_state,
                                  DIRTY_FBO | DIRTY_RENDER_STATE);
-        return;
+        return 0u;
     }
 
     MGLRendererClearValues values;
@@ -1082,16 +1085,16 @@ void mglRendererMTLClearBuffer(void *renderer, GLMContext glm_ctx,
     }
     values.depth = (float)glState->var.depth_clear_value;
     values.stencil = glState->var.stencil_clear_value;
-    mglPdClearRects(renderer, glm_ctx, mask, &values);
+    return mglPdClearRects(renderer, glm_ctx, mask, &values);
 }
 
-void mglRendererMTLClearBufferValues(void *renderer, GLMContext glm_ctx,
-                                     unsigned int mask,
-                                     const MGLRendererClearValues *values)
+uint32_t mglRendererMTLClearBufferValues(void *renderer, GLMContext glm_ctx,
+                                         unsigned int mask,
+                                         const MGLRendererClearValues *values)
 {
     if (!glm_ctx || !values || !mglRenderClearMaskHasAny((uint32_t)mask)) {
-        return;
+        return 0u;
     }
     mglPlatformShellSetContext(renderer, glm_ctx);
-    mglPdClearRects(renderer, glm_ctx, mask, values);
+    return mglPdClearRects(renderer, glm_ctx, mask, values);
 }
