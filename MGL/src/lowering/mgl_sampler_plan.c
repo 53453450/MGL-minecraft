@@ -6,7 +6,8 @@
  * GL sampler state -> MGLSamplerPlan (see mgl_sampler_plan.h).
  */
 
-#include "glm_context.h"
+#include <stddef.h>
+#include "mgl_types_texture.h"
 #include "mgl_sampler_plan.h"
 
 static int mglSamplerWrapFromGL(uint32_t value, uint8_t *out)

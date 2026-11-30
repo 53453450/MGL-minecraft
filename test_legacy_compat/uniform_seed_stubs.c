@@ -41,3 +41,13 @@ STUB_UNIFORM_VECTOR(mglUniform4uiv, GLuint)
 
 #undef STUB_UNIFORM_SCALAR
 #undef STUB_UNIFORM_VECTOR
+
+void mglRenderReleaseMetalObject(void *obj)
+{
+    (void)obj;
+}
+
+void mglRenderV2UnregisterProgramFunctions(uint64_t program_key)
+{
+    (void)program_key;
+}

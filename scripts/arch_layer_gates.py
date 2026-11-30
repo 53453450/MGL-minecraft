@@ -57,9 +57,9 @@ LAYER_DIRS = {
     "L0": "platform",
     "L1": "L1_backend",
     "L2": "L2_encode",
-    "L3": "L3_validate",
-    "L4": "L4_context",
-    "L5": "L5_api",
+    "L3": "lowering",
+    "L4": "frontend",
+    "L5": "api",
 }
 
 FE_FILES = (
