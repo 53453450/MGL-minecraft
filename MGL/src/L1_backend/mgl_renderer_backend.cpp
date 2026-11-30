@@ -27,6 +27,7 @@
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_query.h"
 #include "mgl_render_api_lifecycle.h"
+#include "mgl_render_api_v2.h"
 #include "mgl_backend_handles.h"
 #include "mgl_shader_resource.h"
 
@@ -884,23 +885,39 @@ extern "C" int mglRendererBackendSetDefaultDrawBufferAttachment(
     MGLRendererBackendDefaultDrawBufferAttachmentKind kind, void *texture)
 {
     if (!backend || draw_buffer_index >= 6u) return -1;
-    std::lock_guard<std::mutex> lock(backend->mutex);
-    if (backend->destroying) return -1;
-    switch (kind) {
-        case MGL_RENDERER_BACKEND_DEFAULT_DRAW_BUFFER_COLOR:
-            mglRendererBackendReplaceObject(backend,
-                backend->default_draw_buffer_colors[draw_buffer_index], texture);
-            return 0;
-        case MGL_RENDERER_BACKEND_DEFAULT_DRAW_BUFFER_DEPTH:
-            mglRendererBackendReplaceObject(backend,
-                backend->default_draw_buffer_depths[draw_buffer_index], texture);
-            return 0;
-        case MGL_RENDERER_BACKEND_DEFAULT_DRAW_BUFFER_STENCIL:
-            mglRendererBackendReplaceObject(backend,
-                backend->default_draw_buffer_stencils[draw_buffer_index], texture);
-            return 0;
+    void *v2_c = nullptr;
+    void *v2_d = nullptr;
+    void *v2_s = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(backend->mutex);
+        if (backend->destroying) return -1;
+        switch (kind) {
+            case MGL_RENDERER_BACKEND_DEFAULT_DRAW_BUFFER_COLOR:
+                mglRendererBackendReplaceObject(backend,
+                    backend->default_draw_buffer_colors[draw_buffer_index], texture);
+                break;
+            case MGL_RENDERER_BACKEND_DEFAULT_DRAW_BUFFER_DEPTH:
+                mglRendererBackendReplaceObject(backend,
+                    backend->default_draw_buffer_depths[draw_buffer_index], texture);
+                break;
+            case MGL_RENDERER_BACKEND_DEFAULT_DRAW_BUFFER_STENCIL:
+                mglRendererBackendReplaceObject(backend,
+                    backend->default_draw_buffer_stencils[draw_buffer_index], texture);
+                break;
+            default:
+                return -1;
+        }
+        if (draw_buffer_index == 0u && mglRenderV2PacketPathEnabled()) {
+            v2_c = backend->default_draw_buffer_colors[0];
+            v2_d = backend->default_draw_buffer_depths[0];
+            v2_s = backend->default_draw_buffer_stencils[0];
+        }
     }
-    return -1;
+    if (draw_buffer_index == 0u && mglRenderV2PacketPathEnabled() &&
+        (v2_c || v2_d || v2_s)) {
+        mglRenderV2SetDefaultFramebufferTextures(v2_c, v2_d, v2_s);
+    }
+    return 0;
 }
 
 extern "C" void *mglRendererBackendGetDefaultDrawBufferAttachment(

@@ -149,6 +149,10 @@ static void mglSyncBufferForCpuRead(GLMContext ctx, Buffer *ptr,
     if (!ctx || !ptr || size <= 0) {
         return;
     }
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder) {
+        mglRecorderFlush(ctx->fe_recorder);
+        mglRenderV2Drain();
+    }
     mglFlushPendingDrawsForBufferRange(ctx, ptr, offset, size);
     if (!mglBufferNeedsGpuSyncForCpuRead(ptr)) {
         return;

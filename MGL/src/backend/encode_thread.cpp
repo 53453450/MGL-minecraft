@@ -16,7 +16,8 @@ struct MGLEncodeThread {
     MGLSpscRing<MGLEncodeWorkItem, 64u> ring;
 
     std::atomic<bool>     stop_flag{false};
-    std::atomic<bool>     kick_flag{false};
+    std::atomic<uint64_t> kick_req{0};
+    std::atomic<uint64_t> kick_done{0};
     std::atomic<uint64_t> submitted_seq{0};
     std::atomic<uint64_t> completed_seq{0};
     std::atomic<uint64_t> kicks{0};
@@ -80,8 +81,11 @@ struct MGLEncodeThread {
                 did_work = true;
                 processOne(item);
             }
-            if (kick_flag.exchange(false, std::memory_order_acq_rel)) {
+            const uint64_t cur_kick = kick_req.load(std::memory_order_acquire);
+            if (cur_kick > kick_done.load(std::memory_order_relaxed)) {
                 commitCbIfOpen();
+                kick_done.store(cur_kick, std::memory_order_release);
+                did_work = true;
             }
             if (did_work) {
                 std::lock_guard<std::mutex> lk(done_mutex);
@@ -97,7 +101,8 @@ struct MGLEncodeThread {
             std::unique_lock<std::mutex> lk(wake_mutex);
             wake_cv.wait(lk, [this]() {
                 return !ring.empty() ||
-                       kick_flag.load(std::memory_order_acquire) ||
+                       kick_req.load(std::memory_order_acquire) >
+                           kick_done.load(std::memory_order_relaxed) ||
                        stop_flag.load(std::memory_order_acquire);
             });
         }
@@ -171,7 +176,7 @@ void mglEncodeThreadKick(MGLEncodeThread* et) {
         et->commitCbIfOpen();
         return;
     }
-    et->kick_flag.store(true, std::memory_order_release);
+    et->kick_req.fetch_add(1u, std::memory_order_release);
     std::lock_guard<std::mutex> lk(et->wake_mutex);
     et->wake_cv.notify_one();
 }
@@ -183,14 +188,15 @@ void mglEncodeThreadDrain(MGLEncodeThread* et) {
         return;
     }
     const uint64_t target = et->submitted_seq.load(std::memory_order_acquire);
-    et->kick_flag.store(true, std::memory_order_release);
+    const uint64_t target_kick = et->kick_req.fetch_add(1u, std::memory_order_release) + 1u;
     {
         std::lock_guard<std::mutex> lk(et->wake_mutex);
         et->wake_cv.notify_one();
     }
     std::unique_lock<std::mutex> lk(et->done_mutex);
-    et->done_cv.wait(lk, [et, target]() {
-        return et->completed_seq.load(std::memory_order_acquire) >= target;
+    et->done_cv.wait(lk, [et, target, target_kick]() {
+        return et->completed_seq.load(std::memory_order_acquire) >= target &&
+               et->kick_done.load(std::memory_order_acquire) >= target_kick;
     });
 }
 

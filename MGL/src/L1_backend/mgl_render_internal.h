@@ -1712,5 +1712,6 @@ MGLRenderPassAttachmentState* mglRenderAttachmentForOwner(
 
 void mglRenderV2InitLocked(mgl::Renderer& renderer);
 void mglRenderV2ShutdownLocked(mgl::Renderer& renderer);
+void mglRenderWaitTimeline(MGLTimeline* tl, MGLTimelineValue target);
 
 #endif

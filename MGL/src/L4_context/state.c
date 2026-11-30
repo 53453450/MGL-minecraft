@@ -27,6 +27,7 @@
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_program.h"
 #include "mgl_render_api_v2.h"
+#include "mgl_buffer_plan.h"
 #include "../frontend/fe_state.h"
 #include "../frontend/fe_validate.h"
 
@@ -214,14 +215,30 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             }
             for (uint32_t i = 0u; i < MGL_ABI_MAX_VERTEX_BINDINGS; i++) {
                 const BufferBinding *b = &vao->bindings[i];
-                if (b->buffer) {
+                Buffer *vbuf = b->buffer;
+                uint32_t vstride = (uint32_t)b->stride;
+                uint32_t vdivisor = b->divisor;
+                uint64_t voffset = (uint64_t)b->offset;
+                if (!vbuf) {
+                    for (uint32_t ai = 0u; ai < MGL_ABI_MAX_VERTEX_ATTRIBS; ai++) {
+                        if (((vao->enabled_attribs >> ai) & 1u) == 0u) continue;
+                        if (vao->attrib[ai].buffer_bindingindex == i && vao->attrib[ai].buffer) {
+                            vbuf = vao->attrib[ai].buffer;
+                            if (vstride == 0u) vstride = (uint32_t)vao->attrib[ai].stride;
+                            if (vdivisor == 0u) vdivisor = vao->attrib[ai].divisor;
+                            if (voffset == 0u) voffset = (uint64_t)vao->attrib[ai].binding_offset;
+                            break;
+                        }
+                    }
+                }
+                if (vbuf) {
                     fe->vertex_input.bindings[i].buffer_id =
-                        (MGLResourceId)mglRenderBufferEnsureV2ResourceId(b->buffer);
+                        (MGLResourceId)mglRenderBufferEnsureV2ResourceId(vbuf);
                     used_mask |= (uint16_t)(1u << i);
                 }
-                fe->vertex_input.bindings[i].stride = (uint32_t)b->stride;
-                fe->vertex_input.bindings[i].divisor = b->divisor;
-                fe->vertex_input.bindings[i].offset = (uint64_t)b->offset;
+                fe->vertex_input.bindings[i].stride = vstride;
+                fe->vertex_input.bindings[i].divisor = vdivisor;
+                fe->vertex_input.bindings[i].offset = voffset;
             }
             fe->vertex_input.used_binding_mask = used_mask;
         }
@@ -273,65 +290,165 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
     }
     if (blk_mask & (1u << MGL_BLK_RESOURCES)) {
         memset(&fe->resources, 0, sizeof(fe->resources));
-        Program *res_prog = STATE(program);
-        const uint32_t *sampled_mask = NULL;
-        if (res_prog && res_prog->sampled_texture_unit_mask_valid) {
-            sampled_mask = res_prog->sampled_texture_unit_mask;
-        } else if (STATE(active_sampled_texture_unit_mask_valid)) {
-            sampled_mask = STATE(active_sampled_texture_unit_mask);
-        }
+        Program *mono_prog = STATE(program);
+        ProgramPipeline *res_pipe = (!mono_prog && STATE(program_name) == 0u)
+            ? STATE(program_pipeline) : NULL;
+        const int gl_stages[3] = { _VERTEX_SHADER, _FRAGMENT_SHADER, _COMPUTE_SHADER };
+        const uint8_t v2_stages[3] = { 0u, 1u, 2u };
         uint32_t tcount = 0u;
-        for (uint32_t w = 0u; w < 4u && tcount < MGL_ABI_MAX_STAGE_TEXTURES; w++) {
-            unsigned mask = STATE(active_texture_mask)[w];
-            if (sampled_mask) {
-                mask &= sampled_mask[w];
-            }
-            while (mask && tcount < MGL_ABI_MAX_STAGE_TEXTURES) {
-                uint32_t bit = (uint32_t)__builtin_ctz(mask);
-                mask &= mask - 1u;
-                uint32_t u = w * 32u + bit;
-                if (u >= TEXTURE_UNITS) break;
-                Texture *tex = STATE(active_textures)[u];
-                if (!tex) continue;
-                uint32_t rid = mglRenderTextureV2ResourceId(tex);
-                if (rid == 0u) continue;
-                Sampler *smp = STATE(texture_samplers)[u];
-                uint32_t sid = smp ? mglRenderSamplerV2ResourceId(smp)
-                                   : mglRenderTextureV2SamplerId(tex);
-                fe->resources.texture_slots[tcount].texture_id = (MGLResourceId)rid;
-                fe->resources.texture_slots[tcount].sampler_id = (MGLResourceId)sid;
-                fe->resources.texture_slots[tcount].metal_slot = (uint16_t)u;
-                fe->resources.texture_slots[tcount].stage = 1u; /* fragment default */
-                tcount++;
-            }
-        }
-        fe->resources.texture_slot_count = tcount;
         uint32_t bcount = 0u;
-        const uint32_t btypes[2] = { _UNIFORM_BUFFER, _SHADER_STORAGE_BUFFER };
-        const uint8_t bkinds[2] = { 0u, 2u };
-        for (uint32_t bt = 0u; bt < 2u && bcount < MGL_ABI_MAX_STAGE_BUFFERS; bt++) {
-            const BufferBase *bb = &STATE(buffer_base)[btypes[bt]];
-            for (uint32_t w = 0u; w < MGL_BUFFER_BASE_ACTIVE_WORDS && bcount < MGL_ABI_MAX_STAGE_BUFFERS; w++) {
-                uint64_t m = bb->active_mask[w];
-                while (m && bcount < MGL_ABI_MAX_STAGE_BUFFERS) {
-                    uint32_t bit = (uint32_t)__builtin_ctzll(m);
-                    m &= m - 1ull;
-                    uint32_t slot = w * 64u + bit;
-                    if (slot >= MAX_BINDABLE_BUFFERS) break;
-                    const BufferBaseTarget *tgt = &bb->buffers[slot];
-                    if (!tgt->buf) continue;
-                    uint32_t rid = mglRenderBufferEnsureV2ResourceId(tgt->buf);
-                    if (rid == 0u) continue;
-                    fe->resources.buffer_slots[bcount].buffer_id = (MGLResourceId)rid;
-                    fe->resources.buffer_slots[bcount].metal_slot = (uint16_t)slot;
-                    fe->resources.buffer_slots[bcount].stage = 0u;
-                    fe->resources.buffer_slots[bcount].access_kind = bkinds[bt];
-                    fe->resources.buffer_slots[bcount].offset = (uint64_t)(tgt->offset > 0 ? tgt->offset : 0);
-                    fe->resources.buffer_slots[bcount].size = (uint64_t)(tgt->size > 0 ? tgt->size : (tgt->buf->size > 0 ? tgt->buf->size : 0));
-                    bcount++;
+        bool used_reflected_tex = false;
+        bool used_reflected_buf = false;
+        for (uint32_t si = 0u; si < 3u; si++) {
+            Program *sp_prog = mono_prog ? mono_prog
+                : (res_pipe ? res_pipe->stage_programs[gl_stages[si]] : NULL);
+            if (!sp_prog || !sp_prog->shader_slots[gl_stages[si]]) continue;
+            /* Reflected textures & images -> exact Metal texture/sampler slots. */
+            const int tex_res_types[2] = { _SAMPLED_IMAGE_RES, _STORAGE_IMAGE_RES };
+            for (uint32_t tr = 0u; tr < 2u && tcount < MGL_ABI_MAX_STAGE_TEXTURES; tr++) {
+                const MGLShaderResourceList *rlist =
+                    &sp_prog->shader_resources_list[gl_stages[si]][tex_res_types[tr]];
+                if (!rlist->list || rlist->count == 0u) continue;
+                used_reflected_tex = true;
+                for (GLuint ri = 0u; ri < rlist->count && tcount < MGL_ABI_MAX_STAGE_TEXTURES; ri++) {
+                    const MGLShaderResource *res = &rlist->list[ri];
+                    const GLint elems = (res->gl_array_size > 1) ? res->gl_array_size : 1;
+                    const uint32_t base_unit = (res->sampler_unit >= 0)
+                        ? (uint32_t)res->sampler_unit : (uint32_t)res->gl_binding;
+                    for (GLint el = 0; el < elems && tcount < MGL_ABI_MAX_STAGE_TEXTURES; el++) {
+                        const uint32_t u = base_unit + (uint32_t)el;
+                        if (u >= TEXTURE_UNITS) continue;
+                        Texture *tex = (tex_res_types[tr] == _STORAGE_IMAGE_RES)
+                            ? STATE(image_units)[u].tex : STATE(active_textures)[u];
+                        if (!tex) continue;
+                        uint32_t rid = mglRenderTextureV2ResourceId(tex);
+                        if (rid == 0u) continue;
+                        uint32_t sid = 0u;
+                        if (tex_res_types[tr] == _SAMPLED_IMAGE_RES) {
+                            Sampler *smp = STATE(texture_samplers)[u];
+                            sid = smp ? mglRenderSamplerV2ResourceId(smp)
+                                      : mglRenderTextureV2SamplerId(tex);
+                        }
+                        fe->resources.texture_slots[tcount].texture_id = (MGLResourceId)rid;
+                        fe->resources.texture_slots[tcount].sampler_id = (MGLResourceId)sid;
+                        fe->resources.texture_slots[tcount].metal_slot = (uint16_t)(res->binding + (uint32_t)el);
+                        fe->resources.texture_slots[tcount].stage = v2_stages[si];
+                        tcount++;
+                    }
+                }
+            }
+            /* Reflected UBOs, SSBOs, atomic counters & plain uniforms via MGLBufferBindingPlan. */
+            const MGLBufferBindingPlan *bplan = mglBufferBindingPlanEnsureBuilt(sp_prog);
+            const MGLStageBufferPlan *splan = mglStageBufferPlan(bplan, gl_stages[si]);
+            if (splan && splan->valid && splan->entry_count > 0u) {
+                used_reflected_buf = true;
+                for (uint32_t pi = 0u; pi < splan->entry_count && bcount < MGL_ABI_MAX_STAGE_BUFFERS; pi++) {
+                    const MGLBufferPlanEntry *ent = &splan->entries[pi];
+                    if (ent->flags & MGL_BP_FLAG_STRUCT_PACKED) continue;
+                    const int rtype = (int)ent->resource_type;
+                    const MGLShaderResourceList *rlist =
+                        &sp_prog->shader_resources_list[gl_stages[si]][rtype];
+                    if (!rlist->list || ent->resource_index >= rlist->count) continue;
+                    const MGLShaderResource *res = &rlist->list[ent->resource_index];
+                    const BufferBaseTarget *btgt_arr = NULL;
+                    uint32_t cap = 0u;
+                    uint8_t akind = 0u;
+                    if (rtype == _UNIFORM_CONSTANT_RES) {
+                        btgt_arr = sp_prog->plain_uniform_buffers;
+                        cap = MAX_PLAIN_UNIFORM_LOCATIONS;
+                        akind = 0u;
+                    } else if (rtype == _UNIFORM_BUFFER_RES) {
+                        btgt_arr = STATE(buffer_base)[_UNIFORM_BUFFER].buffers;
+                        cap = MAX_BINDABLE_BUFFERS;
+                        akind = 0u;
+                    } else if (rtype == _STORAGE_BUFFER_RES) {
+                        btgt_arr = STATE(buffer_base)[_SHADER_STORAGE_BUFFER].buffers;
+                        cap = MAX_BINDABLE_BUFFERS;
+                        akind = 2u;
+                    } else if (rtype == _ATOMIC_COUNTER_RES) {
+                        btgt_arr = STATE(buffer_base)[_ATOMIC_COUNTER_BUFFER].buffers;
+                        cap = MAX_BINDABLE_BUFFERS;
+                        akind = 2u;
+                    } else {
+                        continue;
+                    }
+                    for (GLuint el = 0u; el < ent->element_count && bcount < MGL_ABI_MAX_STAGE_BUFFERS; el++) {
+                        const GLuint mslot = mglBufferPlanMetalBindingForElement(ent, el);
+                        const GLuint cbind = mglBufferPlanClientBindingForElement(ent, res, el);
+                        if (cbind >= cap) continue;
+                        const BufferBaseTarget *tgt = &btgt_arr[cbind];
+                        if (!tgt->buf) continue;
+                        uint32_t rid = mglRenderBufferEnsureV2ResourceId(tgt->buf);
+                        if (rid == 0u) continue;
+                        fe->resources.buffer_slots[bcount].buffer_id = (MGLResourceId)rid;
+                        fe->resources.buffer_slots[bcount].metal_slot = (uint16_t)mslot;
+                        fe->resources.buffer_slots[bcount].stage = v2_stages[si];
+                        fe->resources.buffer_slots[bcount].access_kind = akind;
+                        fe->resources.buffer_slots[bcount].offset = (uint64_t)(tgt->offset > 0 ? tgt->offset : 0);
+                        fe->resources.buffer_slots[bcount].size = (uint64_t)(tgt->size > 0 ? tgt->size : (tgt->buf->size > 0 ? tgt->buf->size : 0));
+                        bcount++;
+                    }
                 }
             }
         }
+        if (!used_reflected_tex && tcount == 0u) {
+            const uint32_t *sampled_mask = NULL;
+            if (mono_prog && mono_prog->sampled_texture_unit_mask_valid) {
+                sampled_mask = mono_prog->sampled_texture_unit_mask;
+            } else if (STATE(active_sampled_texture_unit_mask_valid)) {
+                sampled_mask = STATE(active_sampled_texture_unit_mask);
+            }
+            for (uint32_t w = 0u; w < 4u && tcount < MGL_ABI_MAX_STAGE_TEXTURES; w++) {
+                unsigned mask = STATE(active_texture_mask)[w];
+                if (sampled_mask) mask &= sampled_mask[w];
+                while (mask && tcount < MGL_ABI_MAX_STAGE_TEXTURES) {
+                    uint32_t bit = (uint32_t)__builtin_ctz(mask);
+                    mask &= mask - 1u;
+                    uint32_t u = w * 32u + bit;
+                    if (u >= TEXTURE_UNITS) break;
+                    Texture *tex = STATE(active_textures)[u];
+                    if (!tex) continue;
+                    uint32_t rid = mglRenderTextureV2ResourceId(tex);
+                    if (rid == 0u) continue;
+                    Sampler *smp = STATE(texture_samplers)[u];
+                    uint32_t sid = smp ? mglRenderSamplerV2ResourceId(smp)
+                                       : mglRenderTextureV2SamplerId(tex);
+                    fe->resources.texture_slots[tcount].texture_id = (MGLResourceId)rid;
+                    fe->resources.texture_slots[tcount].sampler_id = (MGLResourceId)sid;
+                    fe->resources.texture_slots[tcount].metal_slot = (uint16_t)u;
+                    fe->resources.texture_slots[tcount].stage = 1u;
+                    tcount++;
+                }
+            }
+        }
+        if (!used_reflected_buf && bcount == 0u) {
+            const uint32_t btypes[2] = { _UNIFORM_BUFFER, _SHADER_STORAGE_BUFFER };
+            const uint8_t bkinds[2] = { 0u, 2u };
+            for (uint32_t bt = 0u; bt < 2u && bcount < MGL_ABI_MAX_STAGE_BUFFERS; bt++) {
+                const BufferBase *bb = &STATE(buffer_base)[btypes[bt]];
+                for (uint32_t w = 0u; w < MGL_BUFFER_BASE_ACTIVE_WORDS && bcount < MGL_ABI_MAX_STAGE_BUFFERS; w++) {
+                    uint64_t m = bb->active_mask[w];
+                    while (m && bcount < MGL_ABI_MAX_STAGE_BUFFERS) {
+                        uint32_t bit = (uint32_t)__builtin_ctzll(m);
+                        m &= m - 1ull;
+                        uint32_t slot = w * 64u + bit;
+                        if (slot >= MAX_BINDABLE_BUFFERS) break;
+                        const BufferBaseTarget *tgt = &bb->buffers[slot];
+                        if (!tgt->buf) continue;
+                        uint32_t rid = mglRenderBufferEnsureV2ResourceId(tgt->buf);
+                        if (rid == 0u) continue;
+                        fe->resources.buffer_slots[bcount].buffer_id = (MGLResourceId)rid;
+                        fe->resources.buffer_slots[bcount].metal_slot = (uint16_t)slot;
+                        fe->resources.buffer_slots[bcount].stage = 0u;
+                        fe->resources.buffer_slots[bcount].access_kind = bkinds[bt];
+                        fe->resources.buffer_slots[bcount].offset = (uint64_t)(tgt->offset > 0 ? tgt->offset : 0);
+                        fe->resources.buffer_slots[bcount].size = (uint64_t)(tgt->size > 0 ? tgt->size : (tgt->buf->size > 0 ? tgt->buf->size : 0));
+                        bcount++;
+                    }
+                }
+            }
+        }
+        fe->resources.texture_slot_count = tcount;
         fe->resources.buffer_slot_count = bcount;
         mglFeStateMarkDirty(fe, MGL_BLK_RESOURCES);
     }

@@ -281,6 +281,8 @@ V2UploadRingRegistry& v2UploadRingRegistry() {
     return *instance;
 }
 
+std::atomic<uint64_t> g_v2_last_committed_tl{0u};
+
 MTL::CompareFunction glCompareToMtl(uint32_t gl_func) {
     switch (gl_func) {
     case 0x0200: return MTL::CompareFunctionNever;
@@ -351,15 +353,24 @@ MTL::VertexFormat glVertexFormatToMtl(uint32_t gl_type, uint8_t size, uint8_t fl
         case 3: return MTL::VertexFormatFloat3;
         default: return MTL::VertexFormatFloat4;
         }
+    case 0x140B: /* GL_HALF_FLOAT */
+        switch (size) {
+        case 1: return MTL::VertexFormatHalf;
+        case 2: return MTL::VertexFormatHalf2;
+        case 3: return MTL::VertexFormatHalf3;
+        default: return MTL::VertexFormatHalf4;
+        }
     case 0x1400: /* GL_BYTE */
         if (normalized) {
             switch (size) {
+            case 1: return MTL::VertexFormatCharNormalized;
             case 2: return MTL::VertexFormatChar2Normalized;
             case 3: return MTL::VertexFormatChar3Normalized;
             default: return MTL::VertexFormatChar4Normalized;
             }
         }
         switch (size) {
+        case 1: return MTL::VertexFormatChar;
         case 2: return MTL::VertexFormatChar2;
         case 3: return MTL::VertexFormatChar3;
         default: return MTL::VertexFormatChar4;
@@ -367,12 +378,14 @@ MTL::VertexFormat glVertexFormatToMtl(uint32_t gl_type, uint8_t size, uint8_t fl
     case 0x1401: /* GL_UNSIGNED_BYTE */
         if (normalized) {
             switch (size) {
+            case 1: return MTL::VertexFormatUCharNormalized;
             case 2: return MTL::VertexFormatUChar2Normalized;
             case 3: return MTL::VertexFormatUChar3Normalized;
             default: return MTL::VertexFormatUChar4Normalized;
             }
         }
         switch (size) {
+        case 1: return MTL::VertexFormatUChar;
         case 2: return MTL::VertexFormatUChar2;
         case 3: return MTL::VertexFormatUChar3;
         default: return MTL::VertexFormatUChar4;
@@ -380,12 +393,14 @@ MTL::VertexFormat glVertexFormatToMtl(uint32_t gl_type, uint8_t size, uint8_t fl
     case 0x1402: /* GL_SHORT */
         if (normalized) {
             switch (size) {
+            case 1: return MTL::VertexFormatShortNormalized;
             case 2: return MTL::VertexFormatShort2Normalized;
             case 3: return MTL::VertexFormatShort3Normalized;
             default: return MTL::VertexFormatShort4Normalized;
             }
         }
         switch (size) {
+        case 1: return MTL::VertexFormatShort;
         case 2: return MTL::VertexFormatShort2;
         case 3: return MTL::VertexFormatShort3;
         default: return MTL::VertexFormatShort4;
@@ -393,12 +408,14 @@ MTL::VertexFormat glVertexFormatToMtl(uint32_t gl_type, uint8_t size, uint8_t fl
     case 0x1403: /* GL_UNSIGNED_SHORT */
         if (normalized) {
             switch (size) {
+            case 1: return MTL::VertexFormatUShortNormalized;
             case 2: return MTL::VertexFormatUShort2Normalized;
             case 3: return MTL::VertexFormatUShort3Normalized;
             default: return MTL::VertexFormatUShort4Normalized;
             }
         }
         switch (size) {
+        case 1: return MTL::VertexFormatUShort;
         case 2: return MTL::VertexFormatUShort2;
         case 3: return MTL::VertexFormatUShort3;
         default: return MTL::VertexFormatUShort4;
@@ -440,12 +457,25 @@ void* v2BeginCommandBuffer(void* user) {
     return cb;
 }
 
-void v2CommitCommandBuffer(void* /*user*/, void* mtl_cb) {
+void v2CommitCommandBuffer(void* user, void* mtl_cb) {
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
     if (!cb) return;
     V2AutoreleaseScope arp;
     if (mglRenderV2OwnsCommit()) {
+        auto* r = static_cast<mgl::Renderer*>(user);
+        MGLTimeline* tl = (r && r->v2Runtime) ? mglV2RuntimeTimeline(r->v2Runtime) : nullptr;
+        MGLTimelineValue sig_val = 0u;
+        if (tl) {
+            sig_val = mglTimelineAllocValue(tl);
+            if (!mglTimelineEncodeSignal(tl, cb, sig_val)) {
+                sig_val = 0u;
+            }
+        }
         cb->commit();
+        if (tl && sig_val > 0u) {
+            mglTimelineMarkSubmitted(tl, sig_val);
+            g_v2_last_committed_tl.store(sig_val, std::memory_order_release);
+        }
     }
     cb->release();
 }
@@ -985,22 +1015,28 @@ const void* v2ResolvePSOBlocks(void* user,
         if (vtx && vtx->enabled_attrib_mask != 0u) {
             MTL::VertexDescriptor* vd = MTL::VertexDescriptor::alloc()->init();
             if (vd) {
+                constexpr uint32_t kV2VertexAttribBufferBase = 16u;
+                constexpr uint32_t kV2MaxMetalVertexBuffers = 31u;
                 uint16_t layout_mask = 0u;
                 for (uint32_t i = 0; i < MGL_ABI_MAX_VERTEX_ATTRIBS; ++i) {
                     if ((vtx->enabled_attrib_mask & (1u << i)) == 0u) continue;
                     const MGLVertexAttribDesc& a = vtx->attribs[i];
+                    const uint32_t bidx = a.binding_index;
+                    if (bidx >= MGL_ABI_MAX_VERTEX_BINDINGS ||
+                        kV2VertexAttribBufferBase + bidx >= kV2MaxMetalVertexBuffers) {
+                        continue;
+                    }
                     auto* attr = vd->attributes()->object(i);
                     attr->setFormat(glVertexFormatToMtl(a.gl_type, a.size, a.flags));
                     attr->setOffset(a.relative_offset);
-                    attr->setBufferIndex(a.binding_index);
-                    if (a.binding_index < MGL_ABI_MAX_VERTEX_BINDINGS) {
-                        layout_mask |= static_cast<uint16_t>(1u << a.binding_index);
-                    }
+                    attr->setBufferIndex(kV2VertexAttribBufferBase + bidx);
+                    layout_mask |= static_cast<uint16_t>(1u << bidx);
                 }
                 for (uint32_t b = 0; b < MGL_ABI_MAX_VERTEX_BINDINGS; ++b) {
                     if ((layout_mask & (1u << b)) == 0u) continue;
+                    if (kV2VertexAttribBufferBase + b >= kV2MaxMetalVertexBuffers) break;
                     const MGLVertexBindingDesc& bd = vtx->bindings[b];
-                    auto* lay = vd->layouts()->object(b);
+                    auto* lay = vd->layouts()->object(kV2VertexAttribBufferBase + b);
                     lay->setStride(bd.stride ? bd.stride : 16u);
                     if (bd.divisor != 0u) {
                         lay->setStepFunction(MTL::VertexStepFunctionPerInstance);
@@ -1275,6 +1311,7 @@ void mglRenderV2ShutdownLocked(mgl::Renderer& renderer) {
         mglV2RuntimeDestroy(renderer.v2Runtime);
         renderer.v2Runtime = nullptr;
     }
+    g_v2_last_committed_tl.store(0u, std::memory_order_release);
     v2BinaryArchiveCache().flushAndClear();
     v2UploadRingRegistry().clear();
     v2DefaultFBState().clear();
@@ -1387,7 +1424,17 @@ void mglRenderV2Drain(void) {
         std::lock_guard<std::mutex> lock(r.mutex);
         rt = r.v2Runtime;
     }
-    if (rt) mglV2RuntimeDrain(rt);
+    if (rt) {
+        mglV2RuntimeDrain(rt);
+        const MGLTimelineValue target =
+            g_v2_last_committed_tl.load(std::memory_order_acquire);
+        if (target > 0u) {
+            MGLTimeline* tl = mglV2RuntimeTimeline(rt);
+            if (tl) {
+                mglRenderWaitTimeline(tl, target);
+            }
+        }
+    }
 #endif
 }
 

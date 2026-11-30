@@ -953,11 +953,8 @@ extern "C" uint32_t mglRenderBufferV2ResourceId(const Buffer* buffer) {
 
 extern "C" uint32_t mglRenderBufferEnsureV2ResourceId(Buffer* buffer) {
     if (!buffer) return 0u;
-    if (buffer->backend && buffer->backend->v2_resource_id != 0u) {
-        return buffer->backend->v2_resource_id;
-    }
     if (!mglRenderV2PacketPathEnabled() || buffer->size <= 0) {
-        return 0u;
+        return (buffer->backend) ? buffer->backend->v2_resource_id : 0u;
     }
     void* mtl = mglBufferMtl(buffer);
     if (!mtl) {
@@ -966,7 +963,13 @@ extern "C" uint32_t mglRenderBufferEnsureV2ResourceId(Buffer* buffer) {
             MGL_RENDER_BUFFER_BOUND) {
             return 0u;
         }
-        return buffer->backend ? buffer->backend->v2_resource_id : 0u;
+        mtl = mglBufferMtl(buffer);
+        if (!mtl) return 0u;
+    } else if ((mglBufferDirtyBitsOf(buffer) & (DIRTY_BUFFER_DATA | DIRTY_BUFFER_ADDR)) != 0u) {
+        char err[128] = {};
+        (void)mglRenderUpdateDirtyBuffer(buffer, err, sizeof(err));
+        mtl = mglBufferMtl(buffer);
+        if (!mtl) return 0u;
     }
     MGLBufferBackend* backend = mglBufferBackendEnsure(buffer);
     backend->v2_resource_id = mglRenderV2SyncResource(

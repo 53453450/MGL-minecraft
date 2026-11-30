@@ -61,6 +61,8 @@
 #include "mgl_texture_compat.h"
 #include "mgl_readback_policy.h"
 #include "mgl_rt_sync.h"
+#include "mgl_render_api_v2.h"
+#include "../frontend/recorder.h"
 
 extern void *getBufferData(GLMContext ctx, Buffer *ptr);
 extern Buffer *findBuffer(GLMContext ctx, GLuint buffer);
@@ -177,6 +179,10 @@ void mglGetTexImageImpl(GLMContext ctx, Texture *tex, GLenum target,
     Buffer *pack_buffer = NULL;
     uintptr_t pack_offset = (uintptr_t)pixels;
     mglFlushPendingFBOClears(ctx, NULL);
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder) {
+        mglRecorderFlush(ctx->fe_recorder);
+        mglRenderV2Drain();
+    }
     if (!mglResolvePackBufferDst(ctx, "glGetTexImage", &pixels, &pack_buffer)) {
         return;
     }
@@ -608,6 +614,10 @@ void mglGetTextureSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xo
         return;
     }
 
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder) {
+        mglRecorderFlush(ctx->fe_recorder);
+        mglRenderV2Drain();
+    }
     mglFlushPendingDraws(ctx);
     bool gpu_authoritative =
         (tex->is_render_target && mglTextureWriteVersion(tex) != 0u) ||

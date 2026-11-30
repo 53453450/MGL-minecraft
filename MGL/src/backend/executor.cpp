@@ -151,7 +151,16 @@ struct MGLExecutor {
                 lookup(block_store, MGL_BLK_RASTER, op.sv.blk[MGL_BLK_RASTER]));
             if (r) {
                 const uint32_t depth_clip_mode = (r->flags & (1u << 4)) ? 1u : 0u;
-                mglEncoderShadowSetRaster(&shadow, r->cull_mode, r->front_face,
+                /* GL_CULL_FACE is enabled only when bit 0 of r->flags is set.
+                 * MTL::CullMode: 0=None, 1=Front, 2=Back.
+                 * MTL::Winding: 0=Clockwise, 1=CounterClockwise; fe->raster.front_face
+                 * uses 0=GL_CCW, 1=GL_CW so invert to match Metal. */
+                const uint32_t mtl_cull =
+                    (r->flags & 1u)
+                        ? (r->cull_mode == 1u ? 1u : (r->cull_mode == 2u ? 2u : 0u))
+                        : 0u;
+                const uint32_t mtl_winding = (r->front_face == 0u) ? 1u : 0u;
+                mglEncoderShadowSetRaster(&shadow, mtl_cull, mtl_winding,
                                           r->polygon_mode, depth_clip_mode);
                 if (r->flags & (1u << 1)) {
                     mglEncoderShadowSetDepthBias(&shadow, r->depth_bias_units,
@@ -181,9 +190,11 @@ struct MGLExecutor {
             const auto* vp = static_cast<const MGLBlockViewport*>(
                 lookup(block_store, MGL_BLK_VIEWPORT, op.sv.blk[MGL_BLK_VIEWPORT]));
             if (vp) {
-                mglEncoderShadowSetViewport(&shadow, vp->viewports[0].x, vp->viewports[0].y,
-                                            vp->viewports[0].width, vp->viewports[0].height,
-                                            vp->viewports[0].znear, vp->viewports[0].zfar);
+                if (vp->viewports[0].width > 0.0 && vp->viewports[0].height > 0.0) {
+                    mglEncoderShadowSetViewport(&shadow, vp->viewports[0].x, vp->viewports[0].y,
+                                                vp->viewports[0].width, vp->viewports[0].height,
+                                                vp->viewports[0].znear, vp->viewports[0].zfar);
+                }
                 if (vp->scissor_enable_mask & 1u) {
                     uint32_t sx = vp->scissors[0].x;
                     uint32_t sy = vp->scissors[0].y;
@@ -196,6 +207,10 @@ struct MGLExecutor {
                         else if (sh > fb_for_scissor->height - sy) { sh = fb_for_scissor->height - sy; }
                     }
                     mglEncoderShadowSetScissor(&shadow, sx, sy, sw, sh);
+                } else if (shadow.scissor_valid &&
+                           fb_for_scissor && fb_for_scissor->width > 0u && fb_for_scissor->height > 0u) {
+                    mglEncoderShadowSetScissor(&shadow, 0u, 0u,
+                                               fb_for_scissor->width, fb_for_scissor->height);
                 }
             }
         }
@@ -204,13 +219,19 @@ struct MGLExecutor {
             const auto* vi = static_cast<const MGLBlockVertexInput*>(
                 lookup(block_store, MGL_BLK_VERTEX_INPUT, op.sv.blk[MGL_BLK_VERTEX_INPUT]));
             if (vi) {
+                /* MGL's AIR vertex shaders place VAO attribute buffers at
+                 * kMGLVertexAttribBufferBase (16..30) so slots 0..15 stay
+                 * available for UBOs, SSBOs, plain uniforms and tables. */
+                constexpr uint32_t kV2VertexAttribBufferBase = 16u;
                 for (uint32_t i = 0; i < MGL_ABI_MAX_VERTEX_BINDINGS; ++i) {
+                    if (kV2VertexAttribBufferBase + i >= MGL_SHADOW_MAX_BUFFERS) break;
                     if (vi->bindings[i].buffer_id != MGL_RESOURCE_ID_INVALID) {
                         const MGLBackendResource* r =
                             mglResourceTableGetConst(resources, vi->bindings[i].buffer_id);
                         if (r && r->mtl_object) {
                             mglEncoderShadowSetBuffer(&shadow, MGL_SHADOW_STAGE_VERTEX,
-                                                      i, r->mtl_object, vi->bindings[i].offset);
+                                                      kV2VertexAttribBufferBase + i,
+                                                      r->mtl_object, vi->bindings[i].offset);
                         }
                     }
                 }

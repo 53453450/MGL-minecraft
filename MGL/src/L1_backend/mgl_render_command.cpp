@@ -2700,3 +2700,9 @@ int mglRenderGetRenderPassAttachmentActionsOwner(MGLRenderPassStateOwner * owner
     }
     return 0;
 }
+
+void mglRenderWaitTimeline(MGLTimeline* tl, MGLTimelineValue target) {
+    if (tl && target > 0u) {
+        (void)mglTimelineWait(tl, target, UINT64_MAX);
+    }
+}
