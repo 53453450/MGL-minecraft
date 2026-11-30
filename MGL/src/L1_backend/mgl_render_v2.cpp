@@ -433,7 +433,9 @@ void* v2BeginCommandBuffer(void* user) {
 void v2CommitCommandBuffer(void* /*user*/, void* mtl_cb) {
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
     if (!cb) return;
-    cb->commit();
+    if (mglRenderV2OwnsCommit()) {
+        cb->commit();
+    }
     cb->release();
 }
 
@@ -1270,6 +1272,12 @@ bool mglRenderV2ImmediateFlushEnabled(void) {
 bool mglRenderV2OwnsPresent(void) {
     return mglRenderV2PacketPathEnabled() &&
            (mgl_env_flag_enabled("MGL_V2_PRESENT") != 0);
+}
+
+bool mglRenderV2OwnsCommit(void) {
+    return mglRenderV2PacketPathEnabled() &&
+           ((mgl_env_flag_enabled("MGL_V2_COMMIT") != 0) ||
+            (mgl_env_flag_enabled("MGL_V2_PRESENT") != 0));
 }
 
 uint64_t mglRenderV2SubmitPackets(const void* packets,
