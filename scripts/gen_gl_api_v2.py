@@ -18,6 +18,7 @@ OUT_HEADER = os.path.join(ROOT, "MGL", "src", "api", "mgl_api_table_gen.h")
 OUT_CORE_EXPORTS = os.path.join(ROOT, "MGL", "src", "api", "gen_gl_exports.c")
 OUT_ES_EXPORTS = os.path.join(ROOT, "MGL", "src", "api", "gen_gl_es_exports.c")
 OUT_DISPATCH = os.path.join(ROOT, "MGL", "src", "api", "gen_dispatch_tables.c")
+OUT_UNIMPL = os.path.join(ROOT, "MGL", "src", "api", "gen_unimplemented.c")
 
 
 def collect_commands(root: ET.Element, api: str, max_ver: float, core_only: bool) -> set[str]:
@@ -308,6 +309,52 @@ def generate_dispatch_c(manifest: dict, digest: str) -> str:
     return "\n".join(lines)
 
 
+def generate_unimplemented_c(stubs: list[dict], sigs: dict[str, tuple[str, list[tuple[str, str]]]],
+                             digest: str) -> str:
+    lines: list[str] = [
+        "/* SPDX-License-Identifier: LGPL-3.0-only */",
+        f"/* Auto-generated unimplemented legacy GL stubs from gl.xml (sha256={digest}) + scripts/api_manifest.json. */",
+        "/* Do not edit by hand; regenerate via scripts/gen_gl_api_v2.py --write */",
+        "",
+        '#include "mgl.h"',
+        "",
+        "#define MGL_UNIMPLEMENTED() do { \\",
+        "    static int _once = 0; \\",
+        "    if (!_once) { _once = 1; \\",
+        '      fprintf(stderr, "MGL: unimplemented %s called\\n", __FUNCTION__); \\',
+        "    } \\",
+        "    ERROR_RETURN(GL_INVALID_OPERATION); \\",
+        "    return; \\",
+        "} while(0)",
+        "",
+        "#define MGL_UNIMPLEMENTED_RETURN(val) do { \\",
+        "    static int _once = 0; \\",
+        "    if (!_once) { _once = 1; \\",
+        '      fprintf(stderr, "MGL: unimplemented %s called\\n", __FUNCTION__); \\',
+        "    } \\",
+        "    ERROR_RETURN_VALUE(GL_INVALID_OPERATION, (val)); \\",
+        "} while(0)",
+        "",
+    ]
+    for item in stubs:
+        gl_name = item["name"]
+        if gl_name not in sigs:
+            raise KeyError(f"{gl_name} missing from gl.xml")
+        mgl_name = "mgl" + gl_name[2:]
+        ret_type, params = sigs[gl_name]
+        param_decl = ", ".join(["GLMContext ctx"] + [_format_c_decl(t, n) for t, n in params])
+        lines.append(f"{_format_c_decl(ret_type, mgl_name)}({param_decl})")
+        lines.append("{")
+        if ret_type == "void":
+            lines.append("    MGL_UNIMPLEMENTED();")
+        else:
+            rv = item.get("return_value", "0")
+            lines.append(f"    MGL_UNIMPLEMENTED_RETURN(({ret_type})({rv}));")
+        lines.append("}")
+        lines.append("")
+    return "\n".join(lines)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true", help="write generated files")
@@ -334,6 +381,7 @@ def main() -> int:
         OUT_CORE_EXPORTS: _generate_exports_c(manifest["core_exports"], sigs, digest, "GL 4.6 Core"),
         OUT_ES_EXPORTS: _generate_exports_c(manifest["es_exports"], sigs, digest, "GL ES 3.2"),
         OUT_DISPATCH: generate_dispatch_c(manifest, digest),
+        OUT_UNIMPL: generate_unimplemented_c(manifest.get("unimplemented_stubs", []), sigs, digest),
     }
 
     if args.check:

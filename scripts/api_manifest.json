@@ -11744,5 +11744,1103 @@
       "slot": "max_shader_compiler_threads_es",
       "impl": "mglMaxShaderCompilerThreadsKHR"
     }
+  ],
+  "unimplemented_stubs": [
+    {
+      "name": "glArrayElement"
+    },
+    {
+      "name": "glBegin"
+    },
+    {
+      "name": "glNewList"
+    },
+    {
+      "name": "glEndList"
+    },
+    {
+      "name": "glCallList"
+    },
+    {
+      "name": "glCallLists"
+    },
+    {
+      "name": "glDeleteLists"
+    },
+    {
+      "name": "glGenLists",
+      "return_value": "0"
+    },
+    {
+      "name": "glListBase"
+    },
+    {
+      "name": "glBitmap"
+    },
+    {
+      "name": "glColor3b"
+    },
+    {
+      "name": "glColor3bv"
+    },
+    {
+      "name": "glColor3d"
+    },
+    {
+      "name": "glColor3dv"
+    },
+    {
+      "name": "glColor3f"
+    },
+    {
+      "name": "glColor3fv"
+    },
+    {
+      "name": "glColor3i"
+    },
+    {
+      "name": "glColor3iv"
+    },
+    {
+      "name": "glColor3s"
+    },
+    {
+      "name": "glColor3sv"
+    },
+    {
+      "name": "glColor3ub"
+    },
+    {
+      "name": "glColor3ubv"
+    },
+    {
+      "name": "glColor3ui"
+    },
+    {
+      "name": "glColor3uiv"
+    },
+    {
+      "name": "glColor3us"
+    },
+    {
+      "name": "glColor3usv"
+    },
+    {
+      "name": "glColor4b"
+    },
+    {
+      "name": "glColor4bv"
+    },
+    {
+      "name": "glColor4d"
+    },
+    {
+      "name": "glColor4dv"
+    },
+    {
+      "name": "glColor4f"
+    },
+    {
+      "name": "glColor4fv"
+    },
+    {
+      "name": "glColor4i"
+    },
+    {
+      "name": "glColor4iv"
+    },
+    {
+      "name": "glColor4s"
+    },
+    {
+      "name": "glColor4sv"
+    },
+    {
+      "name": "glColor4ub"
+    },
+    {
+      "name": "glColor4ubv"
+    },
+    {
+      "name": "glColor4ui"
+    },
+    {
+      "name": "glColor4uiv"
+    },
+    {
+      "name": "glColor4us"
+    },
+    {
+      "name": "glColor4usv"
+    },
+    {
+      "name": "glEnd"
+    },
+    {
+      "name": "glEdgeFlag"
+    },
+    {
+      "name": "glEdgeFlagv"
+    },
+    {
+      "name": "glIndexd"
+    },
+    {
+      "name": "glIndexdv"
+    },
+    {
+      "name": "glIndexf"
+    },
+    {
+      "name": "glIndexfv"
+    },
+    {
+      "name": "glIndexi"
+    },
+    {
+      "name": "glIndexiv"
+    },
+    {
+      "name": "glIndexs"
+    },
+    {
+      "name": "glIndexsv"
+    },
+    {
+      "name": "glNormal3b"
+    },
+    {
+      "name": "glNormal3bv"
+    },
+    {
+      "name": "glNormal3d"
+    },
+    {
+      "name": "glNormal3dv"
+    },
+    {
+      "name": "glNormal3f"
+    },
+    {
+      "name": "glNormal3fv"
+    },
+    {
+      "name": "glNormal3i"
+    },
+    {
+      "name": "glNormal3iv"
+    },
+    {
+      "name": "glNormal3s"
+    },
+    {
+      "name": "glNormal3sv"
+    },
+    {
+      "name": "glRasterPos2d"
+    },
+    {
+      "name": "glRasterPos2dv"
+    },
+    {
+      "name": "glRasterPos2f"
+    },
+    {
+      "name": "glRasterPos2fv"
+    },
+    {
+      "name": "glRasterPos2i"
+    },
+    {
+      "name": "glRasterPos2iv"
+    },
+    {
+      "name": "glRasterPos2s"
+    },
+    {
+      "name": "glRasterPos2sv"
+    },
+    {
+      "name": "glRasterPos3d"
+    },
+    {
+      "name": "glRasterPos3dv"
+    },
+    {
+      "name": "glRasterPos3f"
+    },
+    {
+      "name": "glRasterPos3fv"
+    },
+    {
+      "name": "glRasterPos3i"
+    },
+    {
+      "name": "glRasterPos3iv"
+    },
+    {
+      "name": "glRasterPos3s"
+    },
+    {
+      "name": "glRasterPos3sv"
+    },
+    {
+      "name": "glRasterPos4d"
+    },
+    {
+      "name": "glRasterPos4dv"
+    },
+    {
+      "name": "glRasterPos4f"
+    },
+    {
+      "name": "glRasterPos4fv"
+    },
+    {
+      "name": "glRasterPos4i"
+    },
+    {
+      "name": "glRasterPos4iv"
+    },
+    {
+      "name": "glRasterPos4s"
+    },
+    {
+      "name": "glRasterPos4sv"
+    },
+    {
+      "name": "glRectd"
+    },
+    {
+      "name": "glRectdv"
+    },
+    {
+      "name": "glRectf"
+    },
+    {
+      "name": "glRectfv"
+    },
+    {
+      "name": "glRecti"
+    },
+    {
+      "name": "glRectiv"
+    },
+    {
+      "name": "glRects"
+    },
+    {
+      "name": "glRectsv"
+    },
+    {
+      "name": "glTexCoord1d"
+    },
+    {
+      "name": "glTexCoord1dv"
+    },
+    {
+      "name": "glTexCoord1f"
+    },
+    {
+      "name": "glTexCoord1fv"
+    },
+    {
+      "name": "glTexCoord1i"
+    },
+    {
+      "name": "glTexCoord1iv"
+    },
+    {
+      "name": "glTexCoord1s"
+    },
+    {
+      "name": "glTexCoord1sv"
+    },
+    {
+      "name": "glTexCoord2d"
+    },
+    {
+      "name": "glTexCoord2dv"
+    },
+    {
+      "name": "glTexCoord2f"
+    },
+    {
+      "name": "glTexCoord2fv"
+    },
+    {
+      "name": "glTexCoord2i"
+    },
+    {
+      "name": "glTexCoord2iv"
+    },
+    {
+      "name": "glTexCoord2s"
+    },
+    {
+      "name": "glTexCoord2sv"
+    },
+    {
+      "name": "glTexCoord3d"
+    },
+    {
+      "name": "glTexCoord3dv"
+    },
+    {
+      "name": "glTexCoord3f"
+    },
+    {
+      "name": "glTexCoord3fv"
+    },
+    {
+      "name": "glTexCoord3i"
+    },
+    {
+      "name": "glTexCoord3iv"
+    },
+    {
+      "name": "glTexCoord3s"
+    },
+    {
+      "name": "glTexCoord3sv"
+    },
+    {
+      "name": "glTexCoord4d"
+    },
+    {
+      "name": "glTexCoord4dv"
+    },
+    {
+      "name": "glTexCoord4f"
+    },
+    {
+      "name": "glTexCoord4fv"
+    },
+    {
+      "name": "glTexCoord4i"
+    },
+    {
+      "name": "glTexCoord4iv"
+    },
+    {
+      "name": "glTexCoord4s"
+    },
+    {
+      "name": "glTexCoord4sv"
+    },
+    {
+      "name": "glVertex2d"
+    },
+    {
+      "name": "glVertex2dv"
+    },
+    {
+      "name": "glVertex2f"
+    },
+    {
+      "name": "glVertex2fv"
+    },
+    {
+      "name": "glVertex2i"
+    },
+    {
+      "name": "glVertex2iv"
+    },
+    {
+      "name": "glVertex2s"
+    },
+    {
+      "name": "glVertex2sv"
+    },
+    {
+      "name": "glVertex3d"
+    },
+    {
+      "name": "glVertex3dv"
+    },
+    {
+      "name": "glVertex3f"
+    },
+    {
+      "name": "glVertex3fv"
+    },
+    {
+      "name": "glVertex3i"
+    },
+    {
+      "name": "glVertex3iv"
+    },
+    {
+      "name": "glVertex3s"
+    },
+    {
+      "name": "glVertex3sv"
+    },
+    {
+      "name": "glVertex4d"
+    },
+    {
+      "name": "glVertex4dv"
+    },
+    {
+      "name": "glVertex4f"
+    },
+    {
+      "name": "glVertex4fv"
+    },
+    {
+      "name": "glVertex4i"
+    },
+    {
+      "name": "glVertex4iv"
+    },
+    {
+      "name": "glVertex4s"
+    },
+    {
+      "name": "glVertex4sv"
+    },
+    {
+      "name": "glColorMaterial"
+    },
+    {
+      "name": "glFogf"
+    },
+    {
+      "name": "glFogfv"
+    },
+    {
+      "name": "glFogi"
+    },
+    {
+      "name": "glFogiv"
+    },
+    {
+      "name": "glLightf"
+    },
+    {
+      "name": "glLightfv"
+    },
+    {
+      "name": "glLighti"
+    },
+    {
+      "name": "glLightiv"
+    },
+    {
+      "name": "glLightModelf"
+    },
+    {
+      "name": "glLightModelfv"
+    },
+    {
+      "name": "glLightModeli"
+    },
+    {
+      "name": "glLightModeliv"
+    },
+    {
+      "name": "glLineStipple"
+    },
+    {
+      "name": "glMaterialf"
+    },
+    {
+      "name": "glMaterialfv"
+    },
+    {
+      "name": "glMateriali"
+    },
+    {
+      "name": "glMaterialiv"
+    },
+    {
+      "name": "glPolygonStipple"
+    },
+    {
+      "name": "glShadeModel"
+    },
+    {
+      "name": "glTexEnvf"
+    },
+    {
+      "name": "glTexEnvfv"
+    },
+    {
+      "name": "glTexEnvi"
+    },
+    {
+      "name": "glTexEnviv"
+    },
+    {
+      "name": "glTexGend"
+    },
+    {
+      "name": "glTexGendv"
+    },
+    {
+      "name": "glTexGenf"
+    },
+    {
+      "name": "glTexGenfv"
+    },
+    {
+      "name": "glTexGeni"
+    },
+    {
+      "name": "glTexGeniv"
+    },
+    {
+      "name": "glFeedbackBuffer"
+    },
+    {
+      "name": "glSelectBuffer"
+    },
+    {
+      "name": "glRenderMode",
+      "return_value": "-1"
+    },
+    {
+      "name": "glPixelMapfv"
+    },
+    {
+      "name": "glPixelMapuiv"
+    },
+    {
+      "name": "glPixelMapusv"
+    },
+    {
+      "name": "glCopyPixels"
+    },
+    {
+      "name": "glDrawPixels"
+    },
+    {
+      "name": "glGetLightfv"
+    },
+    {
+      "name": "glGetLightiv"
+    },
+    {
+      "name": "glGetMapdv"
+    },
+    {
+      "name": "glGetMapfv"
+    },
+    {
+      "name": "glGetMapiv"
+    },
+    {
+      "name": "glGetMaterialfv"
+    },
+    {
+      "name": "glGetMaterialiv"
+    },
+    {
+      "name": "glGetPixelMapfv"
+    },
+    {
+      "name": "glGetPixelMapuiv"
+    },
+    {
+      "name": "glGetPixelMapusv"
+    },
+    {
+      "name": "glGetPolygonStipple"
+    },
+    {
+      "name": "glGetTexEnvfv"
+    },
+    {
+      "name": "glGetTexEnviv"
+    },
+    {
+      "name": "glGetTexGendv"
+    },
+    {
+      "name": "glGetTexGenfv"
+    },
+    {
+      "name": "glGetTexGeniv"
+    },
+    {
+      "name": "glIsList",
+      "return_value": "0"
+    },
+    {
+      "name": "glFrustum"
+    },
+    {
+      "name": "glLoadIdentity"
+    },
+    {
+      "name": "glLoadMatrixf"
+    },
+    {
+      "name": "glLoadMatrixd"
+    },
+    {
+      "name": "glMatrixMode"
+    },
+    {
+      "name": "glMultMatrixf"
+    },
+    {
+      "name": "glMultMatrixd"
+    },
+    {
+      "name": "glOrtho"
+    },
+    {
+      "name": "glPopMatrix"
+    },
+    {
+      "name": "glPushMatrix"
+    },
+    {
+      "name": "glRotated"
+    },
+    {
+      "name": "glRotatef"
+    },
+    {
+      "name": "glScaled"
+    },
+    {
+      "name": "glScalef"
+    },
+    {
+      "name": "glTranslated"
+    },
+    {
+      "name": "glTranslatef"
+    },
+    {
+      "name": "glInitNames"
+    },
+    {
+      "name": "glLoadName"
+    },
+    {
+      "name": "glPassThrough"
+    },
+    {
+      "name": "glPopName"
+    },
+    {
+      "name": "glPushName"
+    },
+    {
+      "name": "glClearAccum"
+    },
+    {
+      "name": "glClearIndex"
+    },
+    {
+      "name": "glIndexMask"
+    },
+    {
+      "name": "glAccum"
+    },
+    {
+      "name": "glMap1d"
+    },
+    {
+      "name": "glMap1f"
+    },
+    {
+      "name": "glMap2d"
+    },
+    {
+      "name": "glMap2f"
+    },
+    {
+      "name": "glMapGrid1d"
+    },
+    {
+      "name": "glMapGrid1f"
+    },
+    {
+      "name": "glMapGrid2d"
+    },
+    {
+      "name": "glMapGrid2f"
+    },
+    {
+      "name": "glEvalCoord1d"
+    },
+    {
+      "name": "glEvalCoord1dv"
+    },
+    {
+      "name": "glEvalCoord1f"
+    },
+    {
+      "name": "glEvalCoord1fv"
+    },
+    {
+      "name": "glEvalCoord2d"
+    },
+    {
+      "name": "glEvalCoord2dv"
+    },
+    {
+      "name": "glEvalCoord2f"
+    },
+    {
+      "name": "glEvalCoord2fv"
+    },
+    {
+      "name": "glEvalMesh1"
+    },
+    {
+      "name": "glEvalPoint1"
+    },
+    {
+      "name": "glEvalMesh2"
+    },
+    {
+      "name": "glEvalPoint2"
+    },
+    {
+      "name": "glAlphaFunc"
+    },
+    {
+      "name": "glPixelZoom"
+    },
+    {
+      "name": "glPixelTransferf"
+    },
+    {
+      "name": "glPixelTransferi"
+    },
+    {
+      "name": "glGetnPolygonStipple"
+    },
+    {
+      "name": "glGetnColorTable"
+    },
+    {
+      "name": "glGetnConvolutionFilter"
+    },
+    {
+      "name": "glGetnSeparableFilter"
+    },
+    {
+      "name": "glGetnHistogram"
+    },
+    {
+      "name": "glGetnMinmax"
+    },
+    {
+      "name": "glColorPointer"
+    },
+    {
+      "name": "glDisableClientState"
+    },
+    {
+      "name": "glEdgeFlagPointer"
+    },
+    {
+      "name": "glEnableClientState"
+    },
+    {
+      "name": "glIndexPointer"
+    },
+    {
+      "name": "glInterleavedArrays"
+    },
+    {
+      "name": "glNormalPointer"
+    },
+    {
+      "name": "glTexCoordPointer"
+    },
+    {
+      "name": "glVertexPointer"
+    },
+    {
+      "name": "glFogCoordf"
+    },
+    {
+      "name": "glFogCoordfv"
+    },
+    {
+      "name": "glFogCoordd"
+    },
+    {
+      "name": "glFogCoorddv"
+    },
+    {
+      "name": "glFogCoordPointer"
+    },
+    {
+      "name": "glSecondaryColor3b"
+    },
+    {
+      "name": "glSecondaryColor3bv"
+    },
+    {
+      "name": "glSecondaryColor3d"
+    },
+    {
+      "name": "glSecondaryColor3dv"
+    },
+    {
+      "name": "glSecondaryColor3f"
+    },
+    {
+      "name": "glSecondaryColor3fv"
+    },
+    {
+      "name": "glSecondaryColor3i"
+    },
+    {
+      "name": "glSecondaryColor3iv"
+    },
+    {
+      "name": "glSecondaryColor3s"
+    },
+    {
+      "name": "glSecondaryColor3sv"
+    },
+    {
+      "name": "glSecondaryColor3ub"
+    },
+    {
+      "name": "glSecondaryColor3ubv"
+    },
+    {
+      "name": "glSecondaryColor3ui"
+    },
+    {
+      "name": "glSecondaryColor3uiv"
+    },
+    {
+      "name": "glSecondaryColor3us"
+    },
+    {
+      "name": "glSecondaryColor3usv"
+    },
+    {
+      "name": "glSecondaryColorPointer"
+    },
+    {
+      "name": "glWindowPos2d"
+    },
+    {
+      "name": "glWindowPos2dv"
+    },
+    {
+      "name": "glWindowPos2f"
+    },
+    {
+      "name": "glWindowPos2fv"
+    },
+    {
+      "name": "glWindowPos2i"
+    },
+    {
+      "name": "glWindowPos2iv"
+    },
+    {
+      "name": "glWindowPos2s"
+    },
+    {
+      "name": "glWindowPos2sv"
+    },
+    {
+      "name": "glWindowPos3d"
+    },
+    {
+      "name": "glWindowPos3dv"
+    },
+    {
+      "name": "glWindowPos3f"
+    },
+    {
+      "name": "glWindowPos3fv"
+    },
+    {
+      "name": "glWindowPos3i"
+    },
+    {
+      "name": "glWindowPos3iv"
+    },
+    {
+      "name": "glWindowPos3s"
+    },
+    {
+      "name": "glWindowPos3sv"
+    },
+    {
+      "name": "glTexCoordP1ui"
+    },
+    {
+      "name": "glTexCoordP1uiv"
+    },
+    {
+      "name": "glTexCoordP2ui"
+    },
+    {
+      "name": "glTexCoordP2uiv"
+    },
+    {
+      "name": "glTexCoordP3ui"
+    },
+    {
+      "name": "glTexCoordP3uiv"
+    },
+    {
+      "name": "glTexCoordP4ui"
+    },
+    {
+      "name": "glTexCoordP4uiv"
+    },
+    {
+      "name": "glMultiTexCoordP1ui"
+    },
+    {
+      "name": "glMultiTexCoordP1uiv"
+    },
+    {
+      "name": "glMultiTexCoordP2ui"
+    },
+    {
+      "name": "glMultiTexCoordP2uiv"
+    },
+    {
+      "name": "glMultiTexCoordP3ui"
+    },
+    {
+      "name": "glMultiTexCoordP3uiv"
+    },
+    {
+      "name": "glMultiTexCoordP4ui"
+    },
+    {
+      "name": "glMultiTexCoordP4uiv"
+    },
+    {
+      "name": "glMultiTexCoord1d"
+    },
+    {
+      "name": "glMultiTexCoord1dv"
+    },
+    {
+      "name": "glMultiTexCoord1f"
+    },
+    {
+      "name": "glMultiTexCoord1fv"
+    },
+    {
+      "name": "glMultiTexCoord1i"
+    },
+    {
+      "name": "glMultiTexCoord1iv"
+    },
+    {
+      "name": "glMultiTexCoord1s"
+    },
+    {
+      "name": "glMultiTexCoord1sv"
+    },
+    {
+      "name": "glMultiTexCoord2d"
+    },
+    {
+      "name": "glMultiTexCoord2dv"
+    },
+    {
+      "name": "glMultiTexCoord2f"
+    },
+    {
+      "name": "glMultiTexCoord2fv"
+    },
+    {
+      "name": "glMultiTexCoord2i"
+    },
+    {
+      "name": "glMultiTexCoord2iv"
+    },
+    {
+      "name": "glMultiTexCoord2s"
+    },
+    {
+      "name": "glMultiTexCoord2sv"
+    },
+    {
+      "name": "glMultiTexCoord3d"
+    },
+    {
+      "name": "glMultiTexCoord3dv"
+    },
+    {
+      "name": "glMultiTexCoord3f"
+    },
+    {
+      "name": "glMultiTexCoord3fv"
+    },
+    {
+      "name": "glMultiTexCoord3i"
+    },
+    {
+      "name": "glMultiTexCoord3iv"
+    },
+    {
+      "name": "glMultiTexCoord3s"
+    },
+    {
+      "name": "glMultiTexCoord3sv"
+    },
+    {
+      "name": "glMultiTexCoord4d"
+    },
+    {
+      "name": "glMultiTexCoord4dv"
+    },
+    {
+      "name": "glMultiTexCoord4f"
+    },
+    {
+      "name": "glMultiTexCoord4fv"
+    },
+    {
+      "name": "glMultiTexCoord4i"
+    },
+    {
+      "name": "glMultiTexCoord4iv"
+    },
+    {
+      "name": "glMultiTexCoord4s"
+    },
+    {
+      "name": "glMultiTexCoord4sv"
+    },
+    {
+      "name": "glLoadTransposeMatrixf"
+    },
+    {
+      "name": "glLoadTransposeMatrixd"
+    },
+    {
+      "name": "glMultTransposeMatrixf"
+    },
+    {
+      "name": "glMultTransposeMatrixd"
+    },
+    {
+      "name": "glIndexub"
+    },
+    {
+      "name": "glIndexubv"
+    },
+    {
+      "name": "glAreTexturesResident",
+      "return_value": "0"
+    },
+    {
+      "name": "glPrioritizeTextures"
+    }
   ]
 }
