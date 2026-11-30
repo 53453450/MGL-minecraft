@@ -33,6 +33,8 @@
 #include "mgl_air_varsym.h"
 #include "mgl_air_sparse_residency.h"
 #include "mgl_shader_abi.h"
+#include "mgl_buffer_slots.h"
+#include "mgl_buffer_layout.h"
 
 struct MGLExpr;
 struct MGLIRModule;
@@ -206,6 +208,51 @@ inline MGLIRScalar astBaseToIRScalar(uint32_t base) {
     default: return MGLIR_SCALAR_FLOAT;
     }
 }
+
+
+inline MGLAIRGSOutputPrimitive airGSOutputFromAST(uint32_t ast)
+{
+    switch (ast) {
+    case MGL_AST_GS_OUT_POINTS: return MGL_AIR_GS_OUT_POINTS;
+    case MGL_AST_GS_OUT_LINE_STRIP: return MGL_AIR_GS_OUT_LINE_STRIP;
+    case MGL_AST_GS_OUT_TRIANGLE_STRIP:
+    default: return MGL_AIR_GS_OUT_TRIANGLE_STRIP;
+    }
+}
+
+inline MType controlPointRecordFieldType(const MType &t)
+{
+    MType el = controlPointLocationType(t);
+    return controlPointSlotIsIntCarrier(el) ? floatCarrierType(el) : el;
+}
+
+struct AttrExpansion {
+    uint32_t count = 1;
+    MType argType;
+    MType aggType;
+};
+
+inline AttrExpansion attrExpansion(const MType &t)
+{
+    AttrExpansion e;
+    e.aggType = attrMetalIfaceType(t);
+    e.count = varyingLocationSpan(t);
+    e.argType = attrMetalIfaceType(controlPointLocationType(t));
+    return e;
+}
+
+inline MType varyingFieldType(const MType &fieldType, bool carrierStage)
+{
+    return varyingUsesFloatCarrier(fieldType, carrierStage)
+        ? floatCarrierType(fieldType) : fieldType;
+}
+
+struct LogicTarget {
+    uint32_t field;
+    uint32_t location;
+    uint8_t targetClass;
+    MGLIRScalar scalar;
+};
 
 /* ---- Cross-TU declarations ---------------------------------------------- */
 
@@ -514,6 +561,111 @@ char *airPrepareLegacySource(const char *src, int air_stage);
 int compileGLSLImpl(const char *src, const CompileOptions &opt,
                     unsigned char **metallib_out, size_t *size_out,
                     char *err_buf, size_t err_cap);
+
+/* air_module.cpp helpers */
+const MGLIRSymbol *fnSymForDecl(const MGLIRModule *mod, const MGLDecl *d);
+MGLIRType *astDeclToIRType(Codegen &cg, const MGLDecl *d);
+void collectStructTypes(Codegen &cg, const MGLTranslationUnit *tu);
+
+/* air_metadata.cpp */
+bool mglAirTargetSelfCheck(void);
+
+struct AirMetadataContext {
+    const CompileOptions &opt;
+    int stage;
+    bool has_gs;
+    int advancedBlendEquation;
+    const char *const *attrib_names;
+    uint32_t tessPatchVertices;
+    uint32_t sparseResidencyBufferIndex;
+    bool isVS;
+    bool isTCS;
+    bool isTES;
+    bool isGS;
+    bool isCompute;
+    bool isCapture;
+    bool isTessCapture;
+    bool isCullCapture;
+    bool isTESVertex;
+    bool ifaceGs;
+    bool isTESCompute;
+    bool isKernel;
+    MGLTranslationUnit *tu;
+    MGLIRModule &mod;
+    bool needsBufferSizeBuffer;
+    uint32_t sharedMemoryBytes;
+    bool hasSharedMem;
+    bool usesCullDistance;
+    bool needsDrawParams;
+    uint32_t activeCullCount;
+    bool usesCullDistancePassthrough;
+    bool usesFragmentCullDistance;
+    uint32_t activeClipCount;
+    bool usesFragmentClipDistance;
+    uint32_t runtimeArraySizeBufferIndex;
+    std::vector<Uniform> &uniforms;
+    uint32_t bufferSize;
+    std::vector<VarSym> &syms;
+    uint32_t ssboCount;
+    uint32_t uboCount;
+    uint32_t acCount;
+    uint32_t texCount;
+    uint32_t imageCount;
+    uint32_t texArgSlots;
+    bool needsSamplerWrapBuf;
+    bool needsLodBias;
+    bool needsSparseResidency;
+    bool needsBindlessHeap;
+    uint32_t tessCaptureStride;
+    uint32_t vsXfbCaptureStride;
+    llvm::LLVMContext &ctx;
+    llvm::Module &module;
+    std::vector<VarSym *> &varyings;
+    std::vector<VarSym *> &fragOutputs;
+    std::vector<LogicTarget> &logicTargets;
+    bool usesFragCoord;
+    bool usesFrontFacing;
+    bool usesPointCoord;
+    bool usesFragDepth;
+    bool usesPrimitiveId;
+    bool primitiveIdFromVarying;
+    bool usesLayer;
+    bool usesViewportIndex;
+    bool usesSampleID;
+    bool usesSamplePosition;
+    bool usesSampleMaskIn;
+    bool postDepthMaskIn;
+    bool usesSampleMask;
+    bool needSampleID;
+    bool needFragCoordParams;
+    bool needParamsBuffer;
+    bool usesWorkGroupID;
+    bool usesNumWorkGroups;
+    bool usesLocalInvocationID;
+    bool usesLocalInvocationIndex;
+    bool usesLocalInvocation;
+    bool usesLayerViewport;
+    bool usesPointSize;
+    bool emitClipDistanceOutputs;
+    bool usesTesVertexCull;
+    std::vector<llvm::Type *> &retElems;
+    std::vector<llvm::Type *> &paramTys;
+    bool hasBuffer;
+    uint32_t attrCount;
+    MGLBufferSlotLayout &slotLayout;
+    uint32_t hasBufferArgIdx;
+    uint32_t cullBufferArgIdx;
+    uint32_t cullParamsArgIdx;
+    llvm::Function *fn;
+    llvm::Function *controlPointGetter;
+    Codegen &cg;
+    unsigned char **metallib_out;
+    size_t *size_out;
+    char *err_buf;
+    size_t err_cap;
+};
+
+int emitAirMetadataAndSerialize(AirMetadataContext &mc);
 } /* namespace mgl::air */
 
 #endif /* MGL_AIR_BACKEND_INTERNAL_H */

@@ -39,6 +39,7 @@
 #include "mgl_air_sparse_residency.h"
 #include "mgl_air_resource.h"
 #include "mgl_air_varsym.h"
+#include "mgl_air_stmt.h"
 #include "mgl_air_backend_internal.h"
 
 namespace mgl::air {
@@ -206,6 +207,406 @@ char *airPrepareLegacySource(const char *src, int air_stage) {
     return translated;
 }
 
+
+
+/* ---- expression codegen ----------------------------------------------- */
+
+std::string userFnKey(const char *name, uint32_t n,
+                             MGLIRType *const *pts)
+{
+    std::string k = std::string(name ? name : "") + "#" + std::to_string(n);
+    for (uint32_t i = 0; i < n; i++) {
+        const MGLIRType *t = pts ? pts[i] : nullptr;
+        k += '_';
+        if (!t) {
+            k += 'x';
+            continue;
+        }
+        if (t->kind == MGLIR_TYPE_ARRAY && t->elem_type) {
+            k += 'a';
+            t = t->elem_type;
+        }
+        char s = 'f';
+        if (t->scalar == MGLIR_SCALAR_INT) s = 'i';
+        else if (t->scalar == MGLIR_SCALAR_UINT) s = 'u';
+        else if (t->scalar == MGLIR_SCALAR_INT64) s = 'q';
+        else if (t->scalar == MGLIR_SCALAR_UINT64) s = 'Q';
+        else if (t->scalar == MGLIR_SCALAR_BOOL) s = 'b';
+        k += s;
+        if (t->kind == MGLIR_TYPE_VECTOR) {
+            k += 'v';
+            k += (char)('0' + (t->cols % 10));
+        } else if (t->kind == MGLIR_TYPE_MATRIX) {
+            k += 'm';
+            k += (char)('0' + (t->cols % 10));
+            k += (char)('0' + (t->rows % 10));
+        } else if (t->kind == MGLIR_TYPE_STRUCT && t->name) {
+            k += 's';
+            k += t->name;
+        }
+    }
+    return k;
+}
+
+static int astTypeMatchesIR(const MGLDecl *p, const MGLIRType *ir)
+{
+    if (!p || !p->type || !ir) return 0;
+    const MGLTypeSpec *t = p->type;
+    if (p->array_count) {
+        if (ir->kind != MGLIR_TYPE_ARRAY || !ir->elem_type) return 0;
+        ir = ir->elem_type;
+    } else if (ir->kind == MGLIR_TYPE_ARRAY) {
+        return 0;
+    }
+    MGLIRScalar sc = MGLIR_SCALAR_FLOAT;
+    switch (t->base) {
+    case MGL_AST_TYPE_INT: sc = MGLIR_SCALAR_INT; break;
+    case MGL_AST_TYPE_UINT: sc = MGLIR_SCALAR_UINT; break;
+    case MGL_AST_TYPE_BOOL: sc = MGLIR_SCALAR_BOOL; break;
+    case MGL_AST_TYPE_DOUBLE: sc = MGLIR_SCALAR_DOUBLE; break;
+    case MGL_AST_TYPE_INT64: sc = MGLIR_SCALAR_INT64; break;
+    case MGL_AST_TYPE_UINT64: sc = MGLIR_SCALAR_UINT64; break;
+    case MGL_AST_TYPE_STRUCT:
+        return ir->kind == MGLIR_TYPE_STRUCT &&
+               (!t->name || !ir->name || strcmp(t->name, ir->name) == 0);
+    case MGL_AST_TYPE_SAMPLER: return ir->kind == MGLIR_TYPE_SAMPLER;
+    case MGL_AST_TYPE_IMAGE: return ir->kind == MGLIR_TYPE_IMAGE;
+    case MGL_AST_TYPE_ATOMIC_UINT: return ir->kind == MGLIR_TYPE_ATOMIC_COUNTER;
+    default: break;
+    }
+    if (ir->scalar != sc) return 0;
+    if (t->mat_cols > 0)
+        return ir->kind == MGLIR_TYPE_MATRIX &&
+               ir->cols == (uint32_t)t->mat_cols &&
+               ir->rows == (uint32_t)t->mat_rows;
+    if (t->vec_size > 1)
+        return ir->kind == MGLIR_TYPE_VECTOR &&
+               ir->cols == (uint32_t)t->vec_size;
+    return ir->kind == MGLIR_TYPE_SCALAR;
+}
+
+int mtypeConvRank(const MType &from, const MGLIRType *fromIR,
+                         const MGLIRType *to)
+{
+    if (!to) return -1;
+    /* GLSL has no implicit conversion for arrays or matrices; opaque and
+     * struct parameters must match their exact IR struct/opaque kind so
+     * overloaded helpers like Unpack(PackedVec4) vs Unpack(PackedUVec4)
+     * dispatch to the right overload. */
+    if (to->kind == MGLIR_TYPE_ARRAY) {
+        if (!from.arr || !to->elem_type) return -1;
+        MType e = from;
+        e.arr = 0;
+        const MGLIRType *elemIR =
+            (fromIR && fromIR->kind == MGLIR_TYPE_ARRAY) ? fromIR->elem_type
+                                                         : nullptr;
+        return mtypeConvRank(e, elemIR, to->elem_type) == 0 ? 0 : -1;
+    }
+    if (from.arr) return -1;
+    if (to->kind == MGLIR_TYPE_MATRIX)
+        return from.cols == to->cols && from.rows == to->rows &&
+               from.scalar == to->scalar ? 0 : -1;
+    if (from.cols) return -1;
+    if (to->kind == MGLIR_TYPE_STRUCT) {
+        if (fromIR) {
+            if (fromIR->kind != MGLIR_TYPE_STRUCT ||
+                fromIR->member_count != to->member_count)
+                return -1;
+            if (fromIR->name && to->name &&
+                strcmp(fromIR->name, to->name) != 0)
+                return -1;
+            return 0;
+        }
+        if (from.scalar != MGLIR_SCALAR_VOID || from.vec != 0)
+            return -1;
+        return 0;
+    }
+    if (fromIR && fromIR->kind == MGLIR_TYPE_STRUCT)
+        return -1;
+    if (to->kind == MGLIR_TYPE_SAMPLER ||
+        to->kind == MGLIR_TYPE_IMAGE || to->kind == MGLIR_TYPE_ATOMIC_COUNTER)
+        return 0;
+    if (to->kind == MGLIR_TYPE_VECTOR) {
+        if (from.vec != to->cols) return -1;
+    } else if (to->kind == MGLIR_TYPE_SCALAR) {
+        if (from.vec != 0) return -1;
+    } else {
+        return -1;
+    }
+    if (from.scalar == to->scalar) return 0;
+    auto rnk = [](MGLIRScalar s) -> int {
+        if (s == MGLIR_SCALAR_INT) return 0;
+        if (s == MGLIR_SCALAR_UINT) return 1;
+        if (s == MGLIR_SCALAR_FLOAT || s == MGLIR_SCALAR_HALF) return 2;
+        if (s == MGLIR_SCALAR_DOUBLE) return 3;
+        return -1;
+    };
+    int fi = rnk(from.scalar), ti = rnk(to->scalar);
+    if (fi < 0 || ti < 0 || fi > ti) return -1;
+    return ti;
+}
+
+const MGLIRSymbol *fnSymForDecl(const MGLIRModule *mod, const MGLDecl *d)
+{
+    if (!mod || !d || !d->name) return nullptr;
+    for (uint32_t i = 0; i < mod->symbol_count; i++) {
+        const MGLIRSymbol *fs = mod->symbols[i];
+        if (!fs || !fs->is_function || !fs->name ||
+            strcmp(fs->name, d->name) != 0 ||
+            fs->param_count != d->param_count)
+            continue;
+        int ok = 1;
+        for (uint32_t p = 0; p < d->param_count; p++) {
+            if (!d->params[p] ||
+                !astTypeMatchesIR(d->params[p],
+                                  fs->param_types ? fs->param_types[p]
+                                                  : nullptr)) {
+                ok = 0;
+                break;
+            }
+        }
+        if (ok) return fs;
+    }
+    return nullptr;
+}
+
+bool parseBindlessOpaqueCtor(const char *name, bool *outIsImage,
+                                    MGLIRTexKind *outKind,
+                                    MGLIRScalar *outStorage, int *outDepth)
+{
+    if (!name) return false;
+    const char *p = name;
+    MGLIRScalar storage = MGLIR_SCALAR_FLOAT;
+    bool isImage = false;
+    if (strncmp(p, "usampler", 8) == 0) {
+        storage = MGLIR_SCALAR_UINT;
+        p += 8;
+    } else if (strncmp(p, "isampler", 8) == 0) {
+        storage = MGLIR_SCALAR_INT;
+        p += 8;
+    } else if (strncmp(p, "sampler", 7) == 0) {
+        p += 7;
+    } else if (strncmp(p, "uimage", 6) == 0) {
+        isImage = true;
+        storage = MGLIR_SCALAR_UINT;
+        p += 6;
+    } else if (strncmp(p, "iimage", 6) == 0) {
+        isImage = true;
+        storage = MGLIR_SCALAR_INT;
+        p += 6;
+    } else if (strncmp(p, "image", 5) == 0) {
+        isImage = true;
+        p += 5;
+    } else {
+        return false;
+    }
+    int depth = 0;
+    std::string suffix(p);
+    if (!isImage && suffix.size() > 6 &&
+        suffix.compare(suffix.size() - 6, 6, "Shadow") == 0) {
+        depth = 1;
+        suffix.resize(suffix.size() - 6);
+    }
+    MGLIRTexKind kind;
+    if (suffix == "1D") kind = MGLIR_TEX_1D;
+    else if (suffix == "2D") kind = MGLIR_TEX_2D;
+    else if (suffix == "3D") kind = MGLIR_TEX_3D;
+    else if (suffix == "Cube") kind = MGLIR_TEX_CUBE;
+    else if (suffix == "2DRect") kind = MGLIR_TEX_2D_RECT;
+    else if (suffix == "1DArray") kind = MGLIR_TEX_1D_ARRAY;
+    else if (suffix == "2DArray") kind = MGLIR_TEX_2D_ARRAY;
+    else if (suffix == "CubeArray") kind = MGLIR_TEX_CUBE_ARRAY;
+    else if (suffix == "Buffer") kind = MGLIR_TEX_BUFFER;
+    else if (suffix == "2DMS") kind = MGLIR_TEX_2D_MS;
+    else if (suffix == "2DMSArray") kind = MGLIR_TEX_2D_MS_ARRAY;
+    else return false;
+    if (outIsImage) *outIsImage = isImage;
+    if (outKind) *outKind = kind;
+    if (outStorage) *outStorage = storage;
+    if (outDepth) *outDepth = depth;
+    return true;
+}
+
+
+
+static MGLIRType *cloneIRType(const MGLIRType *src) {
+    if (!src) return nullptr;
+    switch (src->kind) {
+    case MGLIR_TYPE_SCALAR:
+        return mglIRTypeScalar(src->scalar);
+    case MGLIR_TYPE_VECTOR:
+        return mglIRTypeVector(src->scalar, src->cols);
+    case MGLIR_TYPE_MATRIX:
+        return mglIRTypeMatrix(src->scalar, src->cols, src->rows);
+    case MGLIR_TYPE_ARRAY: {
+        MGLIRType *el = cloneIRType(src->elem_type);
+        if (!el) return nullptr;
+        return mglIRTypeArray(el, src->array_size);
+    }
+    case MGLIR_TYPE_STRUCT: {
+        std::vector<MGLIRType *> members(src->member_count);
+        std::vector<const char *> names(src->member_count);
+        for (uint32_t i = 0; i < src->member_count; i++) {
+            members[i] = cloneIRType(src->members[i]);
+            names[i] = src->member_names[i];
+            if (!members[i]) {
+                for (uint32_t j = 0; j < i; j++)
+                    mglIRTypeDestroy(members[j]);
+                return nullptr;
+            }
+        }
+        return mglIRTypeStruct(members.data(), names.data(),
+                               src->member_count, src->name);
+    }
+    case MGLIR_TYPE_SAMPLER:
+        return mglIRTypeSampler(src->tex_kind, src->tex_storage, src->tex_depth);
+    case MGLIR_TYPE_IMAGE:
+        return mglIRTypeImage(src->tex_kind, src->tex_storage, 0);
+    default:
+        return nullptr;
+    }
+}
+
+/* Resolve a declarator's type to IR (scalars/vectors/matrices/named
+ * structs/bindless sampler+image + array dims).  Named struct members clone
+ * the registered type. */
+MGLIRType *astDeclToIRType(Codegen &cg, const MGLDecl *d) {
+    if (!d || !d->type) return nullptr;
+    const MGLTypeSpec *ts = d->type;
+    MGLIRType *base = nullptr;
+    if (ts->base == MGL_AST_TYPE_STRUCT) {
+        if (!ts->name) return nullptr;
+        auto it = cg.structTypes.find(ts->name);
+        if (it == cg.structTypes.end()) return nullptr;
+        base = cloneIRType(it->second);
+    } else if (ts->base == MGL_AST_TYPE_SAMPLER ||
+               ts->base == MGL_AST_TYPE_IMAGE) {
+        bool isImg = (ts->base == MGL_AST_TYPE_IMAGE);
+        MGLIRTexKind tk = MGLIR_TEX_2D;
+        MGLIRScalar sc = MGLIR_SCALAR_FLOAT;
+        int depth = 0;
+        if (ts->name)
+            parseBindlessOpaqueCtor(ts->name, &isImg, &tk, &sc, &depth);
+        base = isImg ? mglIRTypeImage(tk, sc, 0)
+                     : mglIRTypeSampler(tk, sc, depth);
+    } else if (ts->mat_cols > 1) {
+        base = mglIRTypeMatrix(astBaseToIRScalar(ts->base),
+                               (uint32_t)ts->mat_cols,
+                               (uint32_t)(ts->mat_rows > 0 ? ts->mat_rows
+                                                           : ts->mat_cols));
+    } else if (ts->vec_size > 1) {
+        base = mglIRTypeVector(astBaseToIRScalar(ts->base),
+                               (uint32_t)ts->vec_size);
+    } else if (ts->base <= MGL_AST_TYPE_DOUBLE ||
+               ts->base == MGL_AST_TYPE_INT64 ||
+               ts->base == MGL_AST_TYPE_UINT64) {
+        base = mglIRTypeScalar(astBaseToIRScalar(ts->base));
+    }
+    if (!base) return nullptr;
+    if (d->array_count > 0 && d->array_dims) {
+        for (int i = (int)d->array_count - 1; i >= 0; i--) {
+            MGLIRType *arr = mglIRTypeArray(base, d->array_dims[i]);
+            if (!arr) {
+                mglIRTypeDestroy(base);
+                return nullptr;
+            }
+            base = arr;
+        }
+    }
+    return base;
+}
+
+static void registerStructTypeDecl(Codegen &cg, const MGLDecl *d) {
+    if (!d || !d->type || d->type->base != MGL_AST_TYPE_STRUCT ||
+        !d->type->name || !d->struct_members ||
+        d->struct_member_count == 0)
+        return;
+    if (cg.structTypes.count(d->type->name))
+        return;
+    std::vector<MGLIRType *> members;
+    std::vector<const char *> names;
+    int ok = 1;
+    for (uint32_t j = 0; j < d->struct_member_count && ok; j++) {
+        for (MGLDecl *m = d->struct_members[j]; m; m = m->next_declarator) {
+            MGLIRType *mt = astDeclToIRType(cg, m);
+            if (!mt) {
+                ok = 0;
+                break;
+            }
+            members.push_back(mt);
+            names.push_back(m->name ? m->name : "");
+        }
+    }
+    if (!ok || members.empty()) {
+        for (MGLIRType *mt : members)
+            if (mt) mglIRTypeDestroy(mt);
+        return;
+    }
+    MGLIRType *st = mglIRTypeStruct(members.data(), names.data(),
+                                    (uint32_t)members.size(), d->type->name);
+    if (!st) {
+        for (MGLIRType *mt : members)
+            mglIRTypeDestroy(mt);
+        return;
+    }
+    cg.structTypes[d->type->name] = st;
+    if (cg.ownedIRTypes)
+        cg.ownedIRTypes->push_back(st);
+}
+
+static void collectStructTypesFromStmt(Codegen &cg, const MGLStmt *st) {
+    if (!st) return;
+    switch (st->kind) {
+    case MGL_STMT_COMPOUND:
+        for (uint32_t i = 0; i < st->u.compound.count; i++)
+            collectStructTypesFromStmt(cg, st->u.compound.stmts[i]);
+        break;
+    case MGL_STMT_DECL:
+        for (const MGLDecl *d = st->u.decl.decl; d; d = d->next_declarator)
+            registerStructTypeDecl(cg, d);
+        break;
+    case MGL_STMT_IF:
+        collectStructTypesFromStmt(cg, st->u.ifs.then);
+        collectStructTypesFromStmt(cg, st->u.ifs.else_);
+        break;
+    case MGL_STMT_FOR:
+        collectStructTypesFromStmt(cg, st->u.loop.init);
+        collectStructTypesFromStmt(cg, st->u.loop.body);
+        break;
+    case MGL_STMT_WHILE:
+    case MGL_STMT_DO_WHILE:
+        collectStructTypesFromStmt(cg, st->u.whilex.body);
+        break;
+    case MGL_STMT_SWITCH:
+        collectStructTypesFromStmt(cg, st->u.switchx.body);
+        break;
+    default:
+        break;
+    }
+}
+
+void collectStructTypes(Codegen &cg, const MGLTranslationUnit *tu) {
+    if (!tu) return;
+    for (uint32_t i = 0; i < tu->decl_count; i++) {
+        MGLDecl *d = tu->decls[i];
+        registerStructTypeDecl(cg, d);
+        /* Local `struct S { … };` inside functions are not TU decls. */
+        if (d && d->body)
+            collectStructTypesFromStmt(cg, d->body);
+    }
+}
+
+void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
+                         std::map<std::string, MType> *locals)
+{
+    static const mgl::air::AirStmtDeps deps = {
+        emitExpr,
+        exprType,
+        assembleReturn,
+        cloneIRType,
+    };
+    mgl::air::emitStmt(cg, st, mod, locals, deps);
+}
 
 } /* namespace mgl::air */
 
