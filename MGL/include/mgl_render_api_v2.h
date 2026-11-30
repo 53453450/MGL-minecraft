@@ -84,6 +84,10 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
                                          void *vs_function,
                                          void *fs_function,
                                          void *cs_function);
+void mglRenderV2SetProgramComputeLocalSize(uint64_t program_key,
+                                           uint32_t lx,
+                                           uint32_t ly,
+                                           uint32_t lz);
 void mglRenderV2RegisterProgramMeshFunctions(uint64_t program_key,
                                              void *object_function,
                                              void *mesh_function,
@@ -98,6 +102,8 @@ void mglRenderV2SetPendingPresentDrawable(void *drawable);
 void mglRenderV2SetDefaultFramebufferTextures(void *color_tex,
                                               void *depth_tex,
                                               void *stencil_tex);
+void mglRenderV2GetDefaultFramebufferSize(uint32_t *out_width,
+                                          uint32_t *out_height);
 
 /* Allocate a slice from the v2 UMA Shared upload ring for MGL_BLK_UNIFORMS.
  * Returns true on success with the registered MGLResourceId, byte offset,

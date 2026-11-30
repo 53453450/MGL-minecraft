@@ -27,9 +27,23 @@
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_program.h"
 #include "mgl_render_api_v2.h"
+#include "mgl_renderer_backend.h"
 #include "mgl_buffer_plan.h"
 #include "../frontend/fe_state.h"
 #include "../frontend/fe_validate.h"
+
+static uint32_t mglStateEnsureTextureV2Id(GLMContext ctx, Texture *tex)
+{
+    if (!tex) return 0u;
+    uint32_t rid = mglRenderTextureV2ResourceId(tex);
+    if (rid == 0u ||
+        (tex->dirty_bits & (DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA |
+                            DIRTY_TEXTURE_ACCESS | DIRTY_TEXTURE_PARAM)) != 0u) {
+        mglRendererBindTexture(ctx, tex);
+        rid = mglRenderTextureV2ResourceId(tex);
+    }
+    return rid;
+}
 
 static void mglStateFeErrorSink(void *user, uint32_t gl_error, const char *func)
 {
@@ -249,7 +263,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         Program *prog = STATE(program);
         ProgramPipeline *pipe = STATE(program_pipeline);
         if (prog) {
-            const uint64_t pk = mglRenderProgramV2Key(prog);
+            const uint64_t pk = mglRenderProgramEnsureV2Key(prog);
             fe->program.active_stage_mask = (uint32_t)prog->attached_shader_mask;
             for (uint32_t s = 0u; s < MGL_ABI_MAX_STAGES && s < _MAX_SHADER_TYPES; s++) {
                 if (prog->shader_slots[s]) {
@@ -273,7 +287,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 Program *sp = pipe->stage_programs[s];
                 if (sp && sp->shader_slots[s]) {
                     smask |= (1u << s);
-                    const uint64_t spk = mglRenderProgramV2Key(sp);
+                    const uint64_t spk = mglRenderProgramEnsureV2Key(sp);
                     fe->program.executable_id[s] = spk != 0u
                         ? spk
                         : (((uint64_t)sp->name << 8) | (uint64_t)(s + 1u));
@@ -321,7 +335,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         Texture *tex = (tex_res_types[tr] == _STORAGE_IMAGE_RES)
                             ? STATE(image_units)[u].tex : STATE(active_textures)[u];
                         if (!tex) continue;
-                        uint32_t rid = mglRenderTextureV2ResourceId(tex);
+                        uint32_t rid = mglStateEnsureTextureV2Id(ctx, tex);
                         if (rid == 0u) continue;
                         uint32_t sid = 0u;
                         if (tex_res_types[tr] == _SAMPLED_IMAGE_RES) {
@@ -344,7 +358,81 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 used_reflected_buf = true;
                 for (uint32_t pi = 0u; pi < splan->entry_count && bcount < MGL_ABI_MAX_STAGE_BUFFERS; pi++) {
                     const MGLBufferPlanEntry *ent = &splan->entries[pi];
-                    if (ent->flags & MGL_BP_FLAG_STRUCT_PACKED) continue;
+                    if (ent->flags & MGL_BP_FLAG_STRUCT_PACKED) {
+                        const uint32_t struct_size = ent->struct_size;
+                        if (struct_size == 0u || !ent->struct_members) continue;
+                        for (GLuint el = 0u; el < ent->element_count && bcount < MGL_ABI_MAX_STAGE_BUFFERS; el++) {
+                            uint32_t res_id = 0u;
+                            uint32_t slice_off = 0u;
+                            void *cpu_ptr = NULL;
+                            if (!mglRenderV2AllocUniformSlice(struct_size, 16u, &res_id, &slice_off, &cpu_ptr) ||
+                                !cpu_ptr || res_id == MGL_RESOURCE_ID_INVALID) {
+                                continue;
+                            }
+                            uint8_t *packed = (uint8_t *)cpu_ptr;
+                            memset(packed, 0, struct_size);
+                            const GLuint elem_loc_start = el * ent->loc_step;
+                            const GLuint elem_loc_end = (el + 1u) * ent->loc_step;
+                            const GLuint elem_byte_start = el * struct_size;
+                            for (GLuint m = 0u; m < ent->struct_member_count; m++) {
+                                const MGLBufferPlanStructMember *sm = &ent->struct_members[m];
+                                if (sm->member_loc_off < elem_loc_start ||
+                                    sm->member_loc_off >= elem_loc_end) continue;
+                                if (sm->member_offset_in_elem < elem_byte_start) continue;
+                                const uint32_t moff = sm->member_offset_in_elem - elem_byte_start;
+                                if (moff >= struct_size) continue;
+                                if (sm->member_loc < 0 || sm->member_loc >= MAX_PLAIN_UNIFORM_LOCATIONS) continue;
+                                if (sm->is_array_member) {
+                                    const uint32_t estride = sm->member_array_stride;
+                                    const uint32_t sstride = sm->member_src_stride ? sm->member_src_stride : estride;
+                                    for (GLint ai = 0; ai < (GLint)sm->member_size; ai++) {
+                                        const GLint eloc = sm->member_loc + ai;
+                                        if (eloc < 0 || eloc >= MAX_PLAIN_UNIFORM_LOCATIONS) continue;
+                                        const BufferBaseTarget *mb = &sp_prog->plain_uniform_buffers[eloc];
+                                        if (!mb->buf || !mb->buf->data.buffer_data || mb->buf->size <= 0) continue;
+                                        const uint8_t *src = (const uint8_t *)(uintptr_t)mb->buf->data.buffer_data;
+                                        if (ai == 0 && (uint64_t)mb->buf->size >= (uint64_t)sm->member_size * sstride) {
+                                            if (estride == sstride) {
+                                                size_t csz = (size_t)mb->buf->size;
+                                                if (csz > (size_t)(struct_size - moff)) csz = (size_t)(struct_size - moff);
+                                                memcpy(packed + moff, src, csz);
+                                            } else {
+                                                for (GLint sj = 0; sj < (GLint)sm->member_size; sj++) {
+                                                    size_t doff = (size_t)moff + (size_t)sj * (size_t)estride;
+                                                    if (doff >= struct_size) break;
+                                                    size_t csz = sstride;
+                                                    if (csz > (size_t)struct_size - doff) csz = (size_t)struct_size - doff;
+                                                    memcpy(packed + doff, src + (size_t)sj * sstride, csz);
+                                                }
+                                            }
+                                            break;
+                                        }
+                                        size_t doff = (size_t)moff + (size_t)ai * (size_t)estride;
+                                        if (doff >= struct_size) continue;
+                                        size_t csz = (size_t)mb->buf->size;
+                                        if (csz > sstride) csz = sstride;
+                                        if (csz > (size_t)struct_size - doff) csz = (size_t)struct_size - doff;
+                                        memcpy(packed + doff, src, csz);
+                                    }
+                                } else {
+                                    const BufferBaseTarget *mb = &sp_prog->plain_uniform_buffers[sm->member_loc];
+                                    if (!mb->buf || !mb->buf->data.buffer_data || mb->buf->size <= 0) continue;
+                                    size_t csz = (size_t)mb->buf->size;
+                                    if (csz > (size_t)(struct_size - moff)) csz = (size_t)(struct_size - moff);
+                                    memcpy(packed + moff, (const void *)(uintptr_t)mb->buf->data.buffer_data, csz);
+                                }
+                            }
+                            const GLuint mslot = mglBufferPlanMetalBindingForElement(ent, el);
+                            fe->resources.buffer_slots[bcount].buffer_id = (MGLResourceId)res_id;
+                            fe->resources.buffer_slots[bcount].metal_slot = (uint16_t)mslot;
+                            fe->resources.buffer_slots[bcount].stage = v2_stages[si];
+                            fe->resources.buffer_slots[bcount].access_kind = 0u;
+                            fe->resources.buffer_slots[bcount].offset = (uint64_t)slice_off;
+                            fe->resources.buffer_slots[bcount].size = (uint64_t)struct_size;
+                            bcount++;
+                        }
+                        continue;
+                    }
                     const int rtype = (int)ent->resource_type;
                     const MGLShaderResourceList *rlist =
                         &sp_prog->shader_resources_list[gl_stages[si]][rtype];
@@ -408,7 +496,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     if (u >= TEXTURE_UNITS) break;
                     Texture *tex = STATE(active_textures)[u];
                     if (!tex) continue;
-                    uint32_t rid = mglRenderTextureV2ResourceId(tex);
+                    uint32_t rid = mglStateEnsureTextureV2Id(ctx, tex);
                     if (rid == 0u) continue;
                     Sampler *smp = STATE(texture_samplers)[u];
                     uint32_t sid = smp ? mglRenderSamplerV2ResourceId(smp)
@@ -527,7 +615,11 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         memset(&fe->framebuffer, 0, sizeof(fe->framebuffer));
         Framebuffer *fbo = STATE(framebuffer);
         if (!fbo) {
+            uint32_t def_w = 0u, def_h = 0u;
+            mglRenderV2GetDefaultFramebufferSize(&def_w, &def_h);
             fe->framebuffer.is_default_fbo = 1u;
+            fe->framebuffer.width = def_w;
+            fe->framebuffer.height = def_h;
             fe->framebuffer.draw_buffer_count = (uint32_t)(STATE(draw_buffer_count) > 0
                 ? STATE(draw_buffer_count) : 1);
             for (uint32_t i = 0u; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; i++) {
@@ -549,7 +641,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         ? (att->buf.rbo ? att->buf.rbo->tex : NULL)
                         : att->buf.tex;
                     fe->framebuffer.color[i].texture_id =
-                        (MGLResourceId)mglRenderTextureV2ResourceId(t);
+                        (MGLResourceId)mglStateEnsureTextureV2Id(ctx, t);
                     fe->framebuffer.color[i].level = att->level;
                     fe->framebuffer.color[i].layer = att->layer;
                     fe->framebuffer.color[i].layered = att->layered ? 1u : 0u;
@@ -571,7 +663,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 Texture *dt = (fbo->depth.textarget == GL_RENDERBUFFER)
                     ? (fbo->depth.buf.rbo ? fbo->depth.buf.rbo->tex : NULL)
                     : fbo->depth.buf.tex;
-                fe->framebuffer.depth.texture_id = (MGLResourceId)mglRenderTextureV2ResourceId(dt);
+                fe->framebuffer.depth.texture_id = (MGLResourceId)mglStateEnsureTextureV2Id(ctx, dt);
                 fe->framebuffer.depth.level = fbo->depth.level;
                 fe->framebuffer.depth.layer = fbo->depth.layer;
                 fe->framebuffer.depth.layered = fbo->depth.layered ? 1u : 0u;
@@ -580,7 +672,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 Texture *st = (fbo->stencil.textarget == GL_RENDERBUFFER)
                     ? (fbo->stencil.buf.rbo ? fbo->stencil.buf.rbo->tex : NULL)
                     : fbo->stencil.buf.tex;
-                fe->framebuffer.stencil.texture_id = (MGLResourceId)mglRenderTextureV2ResourceId(st);
+                fe->framebuffer.stencil.texture_id = (MGLResourceId)mglStateEnsureTextureV2Id(ctx, st);
                 fe->framebuffer.stencil.level = fbo->stencil.level;
                 fe->framebuffer.stencil.layer = fbo->stencil.layer;
                 fe->framebuffer.stencil.layered = fbo->stencil.layered ? 1u : 0u;

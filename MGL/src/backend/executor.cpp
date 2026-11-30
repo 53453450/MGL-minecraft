@@ -146,20 +146,28 @@ struct MGLExecutor {
             if (ds) mglEncoderShadowSetDepthStencil(&shadow, ds);
         }
 
+        bool upper_left = false;
+        const bool gl_order = (fb_for_scissor != nullptr && !fb_for_scissor->is_default_fbo);
         if (lookup && op.sv.blk[MGL_BLK_RASTER] != MGL_BLOCK_ID_INVALID) {
             const auto* r = static_cast<const MGLBlockRaster*>(
                 lookup(block_store, MGL_BLK_RASTER, op.sv.blk[MGL_BLK_RASTER]));
             if (r) {
+                upper_left = (r->flags & (1u << 7)) != 0u;
+                const bool invert_winding = (upper_left != gl_order);
                 const uint32_t depth_clip_mode = (r->flags & (1u << 4)) ? 1u : 0u;
                 /* GL_CULL_FACE is enabled only when bit 0 of r->flags is set.
                  * MTL::CullMode: 0=None, 1=Front, 2=Back.
                  * MTL::Winding: 0=Clockwise, 1=CounterClockwise; fe->raster.front_face
-                 * uses 0=GL_CCW, 1=GL_CW so invert to match Metal. */
+                 * uses 0=GL_CCW, 1=GL_CW so invert to match Metal, then apply
+                 * raster orientation inversion (matches mglRasterOrientationPlanBuild). */
                 const uint32_t mtl_cull =
                     (r->flags & 1u)
                         ? (r->cull_mode == 1u ? 1u : (r->cull_mode == 2u ? 2u : 0u))
                         : 0u;
-                const uint32_t mtl_winding = (r->front_face == 0u) ? 1u : 0u;
+                uint32_t mtl_winding = (r->front_face == 0u) ? 1u : 0u;
+                if (invert_winding) {
+                    mtl_winding = (mtl_winding == 1u) ? 0u : 1u;
+                }
                 mglEncoderShadowSetRaster(&shadow, mtl_cull, mtl_winding,
                                           r->polygon_mode, depth_clip_mode);
                 if (r->flags & (1u << 1)) {
@@ -190,9 +198,24 @@ struct MGLExecutor {
             const auto* vp = static_cast<const MGLBlockViewport*>(
                 lookup(block_store, MGL_BLK_VIEWPORT, op.sv.blk[MGL_BLK_VIEWPORT]));
             if (vp) {
+                const bool viewport_from_top = !gl_order;
+                const bool scissor_from_top = !gl_order && !upper_left;
+                const bool negative_viewport_height = (upper_left != gl_order);
+                const uint32_t pass_h = fb_for_scissor ? fb_for_scissor->height : 0u;
                 if (vp->viewports[0].width > 0.0 && vp->viewports[0].height > 0.0) {
-                    mglEncoderShadowSetViewport(&shadow, vp->viewports[0].x, vp->viewports[0].y,
-                                                vp->viewports[0].width, vp->viewports[0].height,
+                    double vx = vp->viewports[0].x;
+                    double vy = vp->viewports[0].y;
+                    double vw = vp->viewports[0].width;
+                    double vh = vp->viewports[0].height;
+                    if (viewport_from_top && pass_h > 0u) {
+                        double my = static_cast<double>(pass_h) - (vy + vh);
+                        vy = my < 0.0 ? 0.0 : my;
+                    }
+                    if (negative_viewport_height && vh != 0.0) {
+                        vy = vy + vh;
+                        vh = -vh;
+                    }
+                    mglEncoderShadowSetViewport(&shadow, vx, vy, vw, vh,
                                                 vp->viewports[0].znear, vp->viewports[0].zfar);
                 }
                 if (vp->scissor_enable_mask & 1u) {
@@ -205,6 +228,9 @@ struct MGLExecutor {
                         else if (sw > fb_for_scissor->width - sx) { sw = fb_for_scissor->width - sx; }
                         if (sy >= fb_for_scissor->height) { sy = 0u; sh = 0u; }
                         else if (sh > fb_for_scissor->height - sy) { sh = fb_for_scissor->height - sy; }
+                    }
+                    if (scissor_from_top && pass_h > 0u) {
+                        sy = (pass_h > sy + sh) ? (pass_h - (sy + sh)) : 0u;
                     }
                     mglEncoderShadowSetScissor(&shadow, sx, sy, sw, sh);
                 } else if (shadow.scissor_valid &&

@@ -87,13 +87,18 @@ void mglDispatchCompute(GLMContext ctx, GLuint num_groups_x, GLuint num_groups_y
     if (mglShouldSkipConditionalRender(ctx))
         return;
 
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state &&
+        (!mglRenderV2OwnsCommit() || mglRenderV2OnlyEnabled())) {
         mglContextSyncFeBlocks(ctx,
                                (1u << MGL_BLK_PROGRAM) |
                                (1u << MGL_BLK_RESOURCES) |
                                (1u << MGL_BLK_UNIFORMS));
         (void)mglRecPushDispatch(ctx->fe_recorder, ctx->fe_state,
                                  num_groups_x, num_groups_y, num_groups_z);
+        if (mglRenderV2OnlyEnabled()) {
+            ctx->tex_write_epoch++;
+            return;
+        }
     }
     mglFlushCommandBuffer(ctx);
     mglFlushPendingFBOClears(ctx, NULL);
@@ -154,7 +159,8 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
         return;
     }
 
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state &&
+        (!mglRenderV2OwnsCommit() || mglRenderV2OnlyEnabled())) {
         uint32_t rid = mglRenderBufferEnsureV2ResourceId(buf);
         if (rid != MGL_RESOURCE_ID_INVALID) {
             mglContextSyncFeBlocks(ctx,
@@ -163,6 +169,10 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
                                    (1u << MGL_BLK_UNIFORMS));
             (void)mglRecPushDispatchIndirect(ctx->fe_recorder, ctx->fe_state,
                                              (MGLResourceId)rid, (uint32_t)indirect);
+            if (mglRenderV2OnlyEnabled()) {
+                ctx->tex_write_epoch++;
+                return;
+            }
         }
     }
     mglFlushCommandBuffer(ctx);

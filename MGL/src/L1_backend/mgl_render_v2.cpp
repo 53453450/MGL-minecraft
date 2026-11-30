@@ -51,6 +51,9 @@ struct V2ProgramFunctions {
     MTL::Function* cs = nullptr;
     MTL::Function* object_fn = nullptr;
     MTL::Function* mesh_fn = nullptr;
+    uint32_t local_size_x = 1u;
+    uint32_t local_size_y = 1u;
+    uint32_t local_size_z = 1u;
 };
 
 struct V2ProgramRegistry {
@@ -258,6 +261,12 @@ struct V2DefaultFBState {
         s = stencil; if (s) s->retain();
     }
 
+    void getSize(uint32_t* out_w, uint32_t* out_h) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (out_w) *out_w = color ? static_cast<uint32_t>(color->width()) : 0u;
+        if (out_h) *out_h = color ? static_cast<uint32_t>(color->height()) : 0u;
+    }
+
     void clear() { set(nullptr, nullptr, nullptr); }
 };
 
@@ -340,6 +349,32 @@ MTL::BlendOperation glBlendOpToMtl(uint32_t op) {
     case 0x8008: return MTL::BlendOperationMax;
     case 0x8006:
     default:     return MTL::BlendOperationAdd;
+    }
+}
+
+uint32_t glVertexAttribTightStride(uint32_t gl_type, uint8_t size) {
+    const uint32_t comps = (size >= 1u && size <= 4u) ? static_cast<uint32_t>(size) : 4u;
+    switch (gl_type) {
+    case 0x1400: /* GL_BYTE */
+    case 0x1401: /* GL_UNSIGNED_BYTE */
+        return comps * 1u;
+    case 0x1402: /* GL_SHORT */
+    case 0x1403: /* GL_UNSIGNED_SHORT */
+    case 0x140B: /* GL_HALF_FLOAT */
+        return comps * 2u;
+    case 0x1404: /* GL_INT */
+    case 0x1405: /* GL_UNSIGNED_INT */
+    case 0x1406: /* GL_FLOAT */
+    case 0x140C: /* GL_FIXED */
+        return comps * 4u;
+    case 0x140A: /* GL_DOUBLE */
+        return comps * 8u;
+    case 0x8368: /* GL_UNSIGNED_INT_2_10_10_10_REV */
+    case 0x8D9F: /* GL_INT_2_10_10_10_REV */
+    case 0x8C3B: /* GL_UNSIGNED_INT_10F_11F_11F_REV */
+        return 4u;
+    default:
+        return comps * 4u;
     }
 }
 
@@ -949,10 +984,28 @@ const void* v2ResolvePSOBlocks(void* user,
                     if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                 }
             }
-        } else if (!key->is_depth_only) {
-            auto* ca = mdesc->colorAttachments()->object(0);
-            ca->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
-            if (blend) applyBlendAttachment(ca, blend->attachments[0]);
+        } else {
+            MTL::Texture* def_c = nullptr;
+            MTL::Texture* def_d = nullptr;
+            MTL::Texture* def_s = nullptr;
+            v2DefaultFBState().snapshot(def_c, def_d, def_s);
+            if (!key->is_depth_only) {
+                auto* ca = mdesc->colorAttachments()->object(0);
+                ca->setPixelFormat(def_c ? def_c->pixelFormat() : MTL::PixelFormatBGRA8Unorm);
+                if (blend) applyBlendAttachment(ca, blend->attachments[0]);
+                if (def_c && def_c->sampleCount() > raster_samples) raster_samples = def_c->sampleCount();
+            }
+            if (def_d) {
+                mdesc->setDepthAttachmentPixelFormat(def_d->pixelFormat());
+                if (def_d->sampleCount() > raster_samples) raster_samples = def_d->sampleCount();
+            }
+            if (def_s) {
+                mdesc->setStencilAttachmentPixelFormat(def_s->pixelFormat());
+                if (def_s->sampleCount() > raster_samples) raster_samples = def_s->sampleCount();
+            }
+            if (def_c) def_c->release();
+            if (def_d) def_d->release();
+            if (def_s) def_s->release();
         }
         mdesc->setRasterSampleCount(raster_samples);
 
@@ -1036,8 +1089,20 @@ const void* v2ResolvePSOBlocks(void* user,
                     if ((layout_mask & (1u << b)) == 0u) continue;
                     if (kV2VertexAttribBufferBase + b >= kV2MaxMetalVertexBuffers) break;
                     const MGLVertexBindingDesc& bd = vtx->bindings[b];
+                    uint32_t stride = bd.stride;
+                    if (stride == 0u) {
+                        for (uint32_t ai = 0; ai < MGL_ABI_MAX_VERTEX_ATTRIBS; ++ai) {
+                            if ((vtx->enabled_attrib_mask & (1u << ai)) == 0u) continue;
+                            if (vtx->attribs[ai].binding_index != b) continue;
+                            const uint32_t end_off =
+                                vtx->attribs[ai].relative_offset +
+                                glVertexAttribTightStride(vtx->attribs[ai].gl_type, vtx->attribs[ai].size);
+                            if (end_off > stride) stride = end_off;
+                        }
+                        if (stride == 0u) stride = 16u;
+                    }
                     auto* lay = vd->layouts()->object(kV2VertexAttribBufferBase + b);
-                    lay->setStride(bd.stride ? bd.stride : 16u);
+                    lay->setStride(stride);
                     if (bd.divisor != 0u) {
                         lay->setStepFunction(MTL::VertexStepFunctionPerInstance);
                         lay->setStepRate(bd.divisor);
@@ -1083,10 +1148,28 @@ const void* v2ResolvePSOBlocks(void* user,
                     if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                 }
             }
-        } else if (!key->is_depth_only) {
-            auto* ca = desc->colorAttachments()->object(0);
-            ca->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
-            if (blend) applyBlendAttachment(ca, blend->attachments[0]);
+        } else {
+            MTL::Texture* def_c = nullptr;
+            MTL::Texture* def_d = nullptr;
+            MTL::Texture* def_s = nullptr;
+            v2DefaultFBState().snapshot(def_c, def_d, def_s);
+            if (!key->is_depth_only) {
+                auto* ca = desc->colorAttachments()->object(0);
+                ca->setPixelFormat(def_c ? def_c->pixelFormat() : MTL::PixelFormatBGRA8Unorm);
+                if (blend) applyBlendAttachment(ca, blend->attachments[0]);
+                if (def_c && def_c->sampleCount() > raster_samples) raster_samples = def_c->sampleCount();
+            }
+            if (def_d) {
+                desc->setDepthAttachmentPixelFormat(def_d->pixelFormat());
+                if (def_d->sampleCount() > raster_samples) raster_samples = def_d->sampleCount();
+            }
+            if (def_s) {
+                desc->setStencilAttachmentPixelFormat(def_s->pixelFormat());
+                if (def_s->sampleCount() > raster_samples) raster_samples = def_s->sampleCount();
+            }
+            if (def_c) def_c->release();
+            if (def_d) def_d->release();
+            if (def_s) def_s->release();
         }
         desc->setRasterSampleCount(raster_samples);
 
@@ -1206,6 +1289,18 @@ void v2BindComputeResources(mgl::Renderer* r,
     }
 }
 
+void v2LookupComputeLocalSize(uint64_t prog_key, uint32_t& lx, uint32_t& ly, uint32_t& lz) {
+    lx = 1u; ly = 1u; lz = 1u;
+    V2ProgramRegistry& reg = v2ProgramRegistry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    auto it = reg.entries.find(prog_key);
+    if (it != reg.entries.end()) {
+        lx = it->second.local_size_x ? it->second.local_size_x : 1u;
+        ly = it->second.local_size_y ? it->second.local_size_y : 1u;
+        lz = it->second.local_size_z ? it->second.local_size_z : 1u;
+    }
+}
+
 void v2DispatchComputeBlocks(void* user,
                              void* mtl_compute_encoder,
                              const MGLBlockProgram* prog,
@@ -1219,9 +1314,11 @@ void v2DispatchComputeBlocks(void* user,
     const uint64_t prog_key = prog->executable_id[0] ? prog->executable_id[0] : prog->content_hash;
     MTL::ComputePipelineState* cpso = v2ResolveComputePSO(r, prog_key);
     if (!cpso) return;
+    uint32_t lx = 1u, ly = 1u, lz = 1u;
+    v2LookupComputeLocalSize(prog_key, lx, ly, lz);
     enc->setComputePipelineState(cpso);
     v2BindComputeResources(r, enc, rb);
-    enc->dispatchThreadgroups(MTL::Size::Make(gx, gy, gz), MTL::Size::Make(1, 1, 1));
+    enc->dispatchThreadgroups(MTL::Size::Make(gx, gy, gz), MTL::Size::Make(lx, ly, lz));
 }
 
 void v2DispatchComputeIndirect(void* user,
@@ -1236,11 +1333,13 @@ void v2DispatchComputeIndirect(void* user,
     const uint64_t prog_key = prog->executable_id[0] ? prog->executable_id[0] : prog->content_hash;
     MTL::ComputePipelineState* cpso = v2ResolveComputePSO(r, prog_key);
     if (!cpso) return;
+    uint32_t lx = 1u, ly = 1u, lz = 1u;
+    v2LookupComputeLocalSize(prog_key, lx, ly, lz);
     enc->setComputePipelineState(cpso);
     v2BindComputeResources(r, enc, rb);
     enc->dispatchThreadgroups(static_cast<const MTL::Buffer*>(indirect_buf_mtl),
                               static_cast<NS::UInteger>(offset),
-                              MTL::Size::Make(1, 1, 1));
+                              MTL::Size::Make(lx, ly, lz));
 }
 
 void v2PresentDrawable(void* /*user*/, void* mtl_cb) {
@@ -1568,7 +1667,7 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
             it->second.fs = fs;
             it->second.cs = cs;
         } else {
-            reg.entries.emplace(program_key, V2ProgramFunctions{vs, fs, cs, nullptr, nullptr});
+            reg.entries.emplace(program_key, V2ProgramFunctions{vs, fs, cs, nullptr, nullptr, 1u, 1u, 1u});
         }
     }
     if (old.vs) old.vs->release();
@@ -1578,6 +1677,27 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
     (void)vs_function;
     (void)fs_function;
     (void)cs_function;
+#endif
+}
+
+void mglRenderV2SetProgramComputeLocalSize(uint64_t program_key,
+                                           uint32_t lx,
+                                           uint32_t ly,
+                                           uint32_t lz) {
+    if (program_key == 0u || !mglRenderV2PacketPathEnabled()) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    V2ProgramRegistry& reg = v2ProgramRegistry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    auto it = reg.entries.find(program_key);
+    if (it != reg.entries.end()) {
+        it->second.local_size_x = lx ? lx : 1u;
+        it->second.local_size_y = ly ? ly : 1u;
+        it->second.local_size_z = lz ? lz : 1u;
+    }
+#else
+    (void)lx;
+    (void)ly;
+    (void)lz;
 #endif
 }
 
@@ -1608,7 +1728,7 @@ void mglRenderV2RegisterProgramMeshFunctions(uint64_t program_key,
                 it->second.fs = fs;
             }
         } else {
-            reg.entries.emplace(program_key, V2ProgramFunctions{nullptr, fs, nullptr, obj_fn, mesh_fn});
+            reg.entries.emplace(program_key, V2ProgramFunctions{nullptr, fs, nullptr, obj_fn, mesh_fn, 1u, 1u, 1u});
         }
     }
     if (old.object_fn) old.object_fn->release();
@@ -1661,6 +1781,15 @@ void mglRenderV2SetDefaultFramebufferTextures(void* color_tex,
     (void)color_tex;
     (void)depth_tex;
     (void)stencil_tex;
+#endif
+}
+
+void mglRenderV2GetDefaultFramebufferSize(uint32_t* out_width,
+                                          uint32_t* out_height) {
+    if (out_width) *out_width = 0u;
+    if (out_height) *out_height = 0u;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    v2DefaultFBState().getSize(out_width, out_height);
 #endif
 }
 

@@ -1007,6 +1007,13 @@ int mglRenderBindAIRProgram(Program* program,
         }
         pbe->v2_program_key = pkey;
         mglRenderV2RegisterProgramFunctions(pkey, v2_vs, v2_fs, v2_cs);
+        if (v2_cs) {
+            mglRenderV2SetProgramComputeLocalSize(
+                pkey,
+                program->local_workgroup_size.x ? program->local_workgroup_size.x : 1u,
+                program->local_workgroup_size.y ? program->local_workgroup_size.y : 1u,
+                program->local_workgroup_size.z ? program->local_workgroup_size.z : 1u);
+        }
 #ifndef MGL_PLATFORM_SHELL_SMOKE
         Shader* gs_shader = program->shader_slots[_GEOMETRY_SHADER];
         if (gs_shader && gs_shader->src && gs_shader->src[0]) {
@@ -1052,6 +1059,16 @@ int mglRenderBindAIRProgram(Program* program,
 #endif
     }
     return MGL_RENDER_AIR_PROGRAM_BOUND;
+}
+
+extern "C" uint64_t mglRenderProgramEnsureV2Key(Program* program) {
+    if (!program || !mglRenderV2PacketPathEnabled()) return 0u;
+    uint64_t pk = mglProgramBackendView(program)->v2_program_key;
+    if (pk != 0u) return pk;
+    int failedStage = -1;
+    char err[128] = {};
+    (void)mglRenderBindAIRProgram(program, &failedStage, err, sizeof(err));
+    return mglProgramBackendView(program)->v2_program_key;
 }
 
 int mglRenderCreatePipelineCacheOwner(int pso_dedup_enabled, int depth_stencil_cache_enabled, int binary_archive_enabled, MGLPipelineCacheOwner ** owner_out) {
