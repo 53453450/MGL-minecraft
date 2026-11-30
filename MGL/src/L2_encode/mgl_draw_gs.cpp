@@ -1242,5 +1242,10 @@ extern "C" int mglDrawGsRunDraw(GLMContext ctx, GLenum mode, GLint first,
     if (input_owned && input) {
         CFRelease(input);
     }
+    if (rc < 0) {
+        mglDispatchError(ctx, label ? label : "geometryDraw",
+                         (GLenum)mglRenderErrorOutOfMemory());
+        return 1;
+    }
     return rc;
 }

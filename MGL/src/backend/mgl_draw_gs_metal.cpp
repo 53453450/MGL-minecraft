@@ -13,7 +13,6 @@
 
 #include "glm_limits.h"
 
-#include "error.h"
 #include "mgl_air_gs_abi.h"
 #include "mgl_aux_assets.h"
 #include "mgl_compute_pipeline_cache.h"
@@ -213,9 +212,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
     if (!output || !counts || !ops->buffer_contents(output) ||
         !ops->buffer_contents(counts)) {
         ctx->active_state->dirty_bits = DIRTY_ALL;
-        mglDispatchError(ctx, label ? label : "geometryDraw",
-                         (GLenum)mglRenderErrorOutOfMemory());
-        return 1;
+        return -1;
     }
     std::memset(ops->buffer_contents(counts), 0,
                 (size_t)workItemCount * (size_t)countsRecordBytes);
@@ -391,9 +388,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
             if (!xfbTemporary || !xfbVisBuffer || !xfbOffsetBuffer ||
                 !xfbWrittenBuffer || !scatterPipeline) {
                 ctx->active_state->dirty_bits = DIRTY_ALL;
-                mglDispatchError(ctx, label ? label : "geometryDraw",
-                                 (GLenum)mglRenderErrorOutOfMemory());
-                return 1;
+                return -1;
             }
         }
     }
@@ -425,9 +420,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
     owned.track(xfbMetaBuf);
     if (!xfbMetaBuf) {
         ctx->active_state->dirty_bits = DIRTY_ALL;
-        mglDispatchError(ctx, label ? label : "geometryDraw",
-                         (GLenum)mglRenderErrorOutOfMemory());
-        return 1;
+        return -1;
     }
 
     MGLRenderComputeExecutionResult executionResult = {0};
@@ -441,9 +434,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
             xfbVisBuffer ? xfbVisBuffer : counts, &gparams,
             (uint32_t)sizeof(gparams))) {
         ctx->active_state->dirty_bits = DIRTY_ALL;
-        mglDispatchError(ctx, label ? label : "geometryDraw",
-                         (GLenum)mglRenderErrorOutOfMemory());
-        return 1;
+        return -1;
     }
     if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG)) {
         Program *gp =
@@ -560,10 +551,8 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
                 output, xfbCaptureBuffer, xfbWrittenBuffer,
                 (uint32_t)workItemCount)) {
             ctx->active_state->dirty_bits = DIRTY_ALL;
-            mglDispatchError(ctx, label ? label : "geometryDraw",
-                             (GLenum)mglRenderErrorOutOfMemory());
             ops->set_expansion(ops->renderer, NULL, 0, 0);
-            return 1;
+            return -1;
         }
         MGLRenderComputeExecutionResult scatterResult = {0};
         char scatterError[256] = {0};
