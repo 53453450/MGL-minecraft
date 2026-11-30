@@ -19,7 +19,10 @@
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Type.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/Value.h"
+#include "mgl_glsl_ast.h"
 
 #include "mgl_air_codegen.h"
 #include "mgl_air_expr_support.h"
@@ -34,6 +37,8 @@ struct MGLExpr;
 struct MGLIRModule;
 struct MGLIRSymbol;
 struct MGLIRType;
+struct MGLStmt;
+struct MGLSubroutineType;
 struct MGLTranslationUnit;
 
 namespace mgl::air {
@@ -166,6 +171,37 @@ inline llvm::Value *defaultClipDistances(Codegen &cg)
             result, llvm::ConstantFP::get(f32, 1.0), i);
     }
     return result;
+}
+
+
+inline MGLIRScalar scalarFromType(llvm::Type *t) {
+    if (auto *fv = llvm::dyn_cast<llvm::FixedVectorType>(t))
+        t = fv->getElementType();
+    if (t->isFloatingPointTy()) return MGLIR_SCALAR_FLOAT;
+    if (t->isIntegerTy(1)) return MGLIR_SCALAR_BOOL;
+    if (t->isIntegerTy(32)) return MGLIR_SCALAR_INT;
+    return MGLIR_SCALAR_FLOAT;
+}
+
+inline void storeStageOut(Codegen &cg, const char *name, llvm::Value *v)
+{
+    if (!name || !v) return;
+    auto it = cg.outPtrs.find(name);
+    if (it == cg.outPtrs.end()) return;
+    cg.b->CreateStore(v, it->second);
+}
+
+inline MGLIRScalar astBaseToIRScalar(uint32_t base) {
+    switch (base) {
+    case MGL_AST_TYPE_BOOL: return MGLIR_SCALAR_BOOL;
+    case MGL_AST_TYPE_INT: return MGLIR_SCALAR_INT;
+    case MGL_AST_TYPE_UINT: return MGLIR_SCALAR_UINT;
+    case MGL_AST_TYPE_DOUBLE: return MGLIR_SCALAR_DOUBLE;
+    case MGL_AST_TYPE_INT64: return MGLIR_SCALAR_INT64;
+    case MGL_AST_TYPE_UINT64: return MGLIR_SCALAR_UINT64;
+    case MGL_AST_TYPE_FLOAT:
+    default: return MGLIR_SCALAR_FLOAT;
+    }
 }
 
 /* ---- Cross-TU declarations ---------------------------------------------- */
@@ -383,6 +419,59 @@ bool emitCallArrayLength(
     Codegen &cg, const MGLExpr *e, const char *name,
     const MGLIRModule *mod, const std::map<std::string, MType> &locals,
     llvm::Value **out);
+
+/* mgl_air_backend.cpp (bridged for air_calls.cpp) */
+bool parseBindlessOpaqueCtor(const char *name, bool *outIsImage,
+                             MGLIRTexKind *outKind,
+                             MGLIRScalar *outStorage, int *outDepth);
+int mtypeConvRank(const MType &from, const MGLIRType *fromIR,
+                  const MGLIRType *to);
+std::string userFnKey(const char *name, uint32_t n, MGLIRType *const *pts);
+llvm::Value *emitMatrixBuiltin(Codegen &cg, const MGLExpr *e,
+                               const char *name, const MGLIRModule *mod,
+                               const std::map<std::string, MType> &locals);
+llvm::Value *updateIndexPath(Codegen &cg, const MGLExpr *lhs,
+                             llvm::Value *rootVal, llvm::Value *val,
+                             const MGLIRModule *mod,
+                             const std::map<std::string, MType> &locals);
+void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
+              std::map<std::string, MType> *locals);
+
+/* air_calls.cpp */
+llvm::CallInst *callAirSIMDFn(Codegen &cg, const char *name,
+                              llvm::Type *retTy,
+                              llvm::ArrayRef<llvm::Value *> args);
+llvm::Value *subgroupLane(Codegen &cg);
+llvm::Value *subgroupMask(Codegen &cg, const char *name);
+llvm::Value *uvec4FromU64(Codegen &cg, llvm::Value *bits64);
+llvm::Value *emitSubgroupKHR(Codegen &cg, const MGLExpr *e,
+                             const char *name, const MGLIRModule *mod,
+                             const std::map<std::string, MType> &locals);
+bool emitCallConstructors(
+    Codegen &cg, const MGLExpr *e, const char *name,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals,
+    llvm::Value **out);
+bool emitCallDerivativeBuiltins(
+    Codegen &cg, const MGLExpr *e, const char *name,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals,
+    llvm::Value **out);
+int subroutineAssignSlots(const MGLSubroutineType *st,
+                          std::vector<bool> *taken,
+                          uint32_t *slotOfImpl);
+bool emitCallUserFunction(
+    Codegen &cg, const MGLExpr *e, const char *name,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals,
+    llvm::Value **out);
+bool emitCallGeometryStream(
+    Codegen &cg, const MGLExpr *e, const char *name,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals,
+    llvm::Value **out);
+llvm::Value *emitCallUnimplemented(
+    Codegen &cg, const MGLExpr *e, const char *name,
+    const MGLIRModule *mod);
+llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
+                             const char *name, const MGLIRModule *mod,
+                             const std::map<std::string, MType> &locals);
 } /* namespace mgl::air */
 
 #endif /* MGL_AIR_BACKEND_INTERNAL_H */
