@@ -1,0 +1,4 @@
+# Architecture-gate debt present when G-path was added.
+# Format: rule path count.  Counts may only go down; see the script.
+
+G-path MGL/src/L1_backend/mgl_render_draw.cpp 6
