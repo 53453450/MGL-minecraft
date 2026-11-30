@@ -638,6 +638,81 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     break;
                 }
 
+                case MGL_OP_RENDER_DRAW_INDIRECT: {
+                    const MGLBlockFramebuffer* fb_data =
+                        (lookup && op.sv.blk[MGL_BLK_FRAMEBUFFER] != MGL_BLOCK_ID_INVALID)
+                            ? static_cast<const MGLBlockFramebuffer*>(
+                                  lookup(block_store, MGL_BLK_FRAMEBUFFER,
+                                         op.sv.blk[MGL_BLK_FRAMEBUFFER]))
+                            : nullptr;
+                    MGLHazardAction act = exec->hazard
+                        ? mglHazardTrackerPrepareOp(exec->hazard, &op)
+                        : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
+                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data, false, nullptr);
+                    exec->bindRenderState(op, lookup, block_store, false);
+                    const void* indirect_mtl = nullptr;
+                    if (exec->resources && op.arg0 != MGL_RESOURCE_ID_INVALID) {
+                        const MGLBackendResource* ir =
+                            mglResourceTableGetConst(exec->resources, op.arg0);
+                        if (ir) indirect_mtl = ir->mtl_object;
+                    }
+                    if (op.arg2 != 0) {
+                        const void* ibo_mtl = nullptr;
+                        if (exec->resources && lookup &&
+                            op.sv.blk[MGL_BLK_VERTEX_INPUT] != MGL_BLOCK_ID_INVALID) {
+                            const auto* vi = static_cast<const MGLBlockVertexInput*>(
+                                lookup(block_store, MGL_BLK_VERTEX_INPUT,
+                                       op.sv.blk[MGL_BLK_VERTEX_INPUT]));
+                            if (vi && vi->element_buffer_id != MGL_RESOURCE_ID_INVALID) {
+                                const MGLBackendResource* r =
+                                    mglResourceTableGetConst(exec->resources, vi->element_buffer_id);
+                                if (r) ibo_mtl = r->mtl_object;
+                            }
+                        }
+                        mglEncoderShadowDrawIndexedPrimitivesIndirect(
+                            &exec->shadow, glPrimToMtl(op.prim_mode),
+                            flagsToMtlIndexType(op.flags), ibo_mtl, 0u,
+                            indirect_mtl, op.arg1);
+                    } else {
+                        mglEncoderShadowDrawPrimitivesIndirect(
+                            &exec->shadow, glPrimToMtl(op.prim_mode),
+                            indirect_mtl, op.arg1);
+                    }
+                    exec->stats.draws_issued++;
+                    break;
+                }
+
+                case MGL_OP_COMPUTE_DISPATCH_INDIRECT: {
+                    MGLHazardAction act = exec->hazard
+                        ? mglHazardTrackerPrepareOp(exec->hazard, &op)
+                        : MGLHazardAction{true, false, false, MGL_PASS_COMPUTE, 1};
+                    exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
+                    if (exec->active_encoder && exec->hooks.dispatch_compute_indirect &&
+                        exec->resources && op.arg0 != MGL_RESOURCE_ID_INVALID) {
+                        const MGLBackendResource* ir =
+                            mglResourceTableGetConst(exec->resources, op.arg0);
+                        if (ir && ir->mtl_object) {
+                            const auto* prog =
+                                (lookup && op.sv.blk[MGL_BLK_PROGRAM] != MGL_BLOCK_ID_INVALID)
+                                    ? static_cast<const MGLBlockProgram*>(
+                                          lookup(block_store, MGL_BLK_PROGRAM,
+                                                 op.sv.blk[MGL_BLK_PROGRAM]))
+                                    : nullptr;
+                            const auto* rb =
+                                (lookup && op.sv.blk[MGL_BLK_RESOURCES] != MGL_BLOCK_ID_INVALID)
+                                    ? static_cast<const MGLBlockResources*>(
+                                          lookup(block_store, MGL_BLK_RESOURCES,
+                                                 op.sv.blk[MGL_BLK_RESOURCES]))
+                                    : nullptr;
+                            exec->hooks.dispatch_compute_indirect(
+                                exec->hooks.user, exec->active_encoder,
+                                prog, rb, ir->mtl_object, op.arg1);
+                        }
+                    }
+                    exec->stats.compute_dispatches++;
+                    break;
+                }
+
                 case MGL_OP_SIGNAL_TIMELINE: {
                     exec->closeActivePass();
                     if (exec->timeline && exec->current_cb) {

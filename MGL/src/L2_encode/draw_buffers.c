@@ -51,6 +51,7 @@
 #include "mgl_render_api_binding.h" /* mglResolveProgramForStageFromState */
 #include "mgl_draw_buffer.h"        /* mglMetalDrawBufferCount / At */
 #include "mgl_shader_abi.h"         /* mglAdvancedBlendEquationIndex */
+#include "mgl_render_api_buffer.h"
 #include "mgl_render_api_v2.h"
 #include "../frontend/fe_validate.h"
 #include "../frontend/recorder.h"
@@ -2393,6 +2394,22 @@ void mglDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirect)
     }
     mglTraceLogExternal("DRAW_ARRAYS_INDIRECT_FRONTEND_DISPATCH mode=0x%x indirect=%p program=%u",
                         (unsigned)mode, indirect, (unsigned)mglTraceDrawProgram(ctx));
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+        Buffer *ibuf = STATE(buffers[_DRAW_INDIRECT_BUFFER]);
+        uint32_t rid = mglRenderBufferV2ResourceId(ibuf);
+        if (rid != MGL_RESOURCE_ID_INVALID) {
+            mglContextSyncFeBlocks(ctx,
+                                   (1u << MGL_BLK_VERTEX_INPUT) |
+                                   (1u << MGL_BLK_PROGRAM) |
+                                   (1u << MGL_BLK_FRAMEBUFFER) |
+                                   (1u << MGL_BLK_RESOURCES) |
+                                   (1u << MGL_BLK_UNIFORMS));
+            (void)mglRecPushDrawIndirect(ctx->fe_recorder, ctx->fe_state,
+                                         (uint8_t)mode, 0u,
+                                         (MGLResourceId)rid,
+                                         (uint32_t)(uintptr_t)indirect, false);
+        }
+    }
     mglRendererDrawArraysIndirect(ctx, mode, indirect);
 }
 
@@ -2465,6 +2482,25 @@ void mglDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, const voi
     }
     mglTraceLogExternal("DRAW_ELEMENTS_INDIRECT_FRONTEND_DISPATCH mode=0x%x type=0x%x indirect=%p program=%u",
                         (unsigned)mode, (unsigned)type, indirect, (unsigned)mglTraceDrawProgram(ctx));
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+        Buffer *ibuf = STATE(buffers[_DRAW_INDIRECT_BUFFER]);
+        uint32_t rid = mglRenderBufferV2ResourceId(ibuf);
+        if (rid != MGL_RESOURCE_ID_INVALID) {
+            mglContextSyncFeBlocks(ctx,
+                                   (1u << MGL_BLK_VERTEX_INPUT) |
+                                   (1u << MGL_BLK_PROGRAM) |
+                                   (1u << MGL_BLK_FRAMEBUFFER) |
+                                   (1u << MGL_BLK_RESOURCES) |
+                                   (1u << MGL_BLK_UNIFORMS));
+            uint16_t pkt_flags = (type == GL_UNSIGNED_INT)
+                                     ? (uint16_t)MGL_PKT_FLAG_INDEX_U32
+                                     : 0u;
+            (void)mglRecPushDrawIndirect(ctx->fe_recorder, ctx->fe_state,
+                                         (uint8_t)mode, pkt_flags,
+                                         (MGLResourceId)rid,
+                                         (uint32_t)(uintptr_t)indirect, true);
+        }
+    }
     mglRendererDrawElementsIndirect(ctx, mode, type, indirect);
 }
 

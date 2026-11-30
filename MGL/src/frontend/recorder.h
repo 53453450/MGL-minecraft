@@ -88,11 +88,24 @@ int mglRecPushMultiDrawIndexed(MGLRecorder *rec,
                                uint32_t draw_count,
                                uint32_t base_instance);
 
+int mglRecPushDrawIndirect(MGLRecorder *rec,
+                           MGLFrontendState *fe,
+                           uint8_t prim_mode,
+                           uint16_t flags,
+                           MGLResourceId indirect_buf,
+                           uint32_t offset,
+                           bool indexed);
+
 int mglRecPushDispatch(MGLRecorder *rec,
                        MGLFrontendState *fe,
                        uint32_t gx,
                        uint32_t gy,
                        uint32_t gz);
+
+int mglRecPushDispatchIndirect(MGLRecorder *rec,
+                               MGLFrontendState *fe,
+                               MGLResourceId indirect_buf,
+                               uint32_t offset);
 
 int mglRecPushClear(MGLRecorder *rec,
                     MGLFrontendState *fe,

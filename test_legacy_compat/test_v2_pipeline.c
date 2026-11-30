@@ -296,20 +296,38 @@ static void *test_begin_blit_cb(void *user, void *cb) {
     return &dummy_enc_tag;
 }
 
+static uint32_t g_dispatch_indirect = 0;
+static void test_dispatch_indirect_cb(void *user, void *mtl_compute_encoder,
+                                      const MGLBlockProgram *prog,
+                                      const MGLBlockResources *res,
+                                      const void *indirect_buf_mtl,
+                                      uint64_t offset) {
+    (void)user; (void)mtl_compute_encoder; (void)prog; (void)res;
+    (void)indirect_buf_mtl; (void)offset;
+    g_dispatch_indirect++;
+}
+static void *test_begin_compute_cb(void *user, void *cb) {
+    (void)user; (void)cb;
+    return &dummy_enc_tag;
+}
+
 static void test_extended_packets(void) {
     MGLResourceTable *rt = mglResourceTableCreate(16);
     MGLHazardTracker *ht = mglHazardTrackerCreate(false);
-    int fake_ring = 1, fake_tex = 2;
+    int fake_ring = 1, fake_tex = 2, fake_ind = 3;
     MGLResourceId ring_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &fake_ring, 4096, true);
     MGLResourceId tex_id  = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &fake_tex, 65536, false);
+    MGLResourceId ind_id  = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &fake_ind, 256, true);
 
     MGLExecutorHooks hooks;
     memset(&hooks, 0, sizeof(hooks));
     hooks.begin_render_pass = test_begin_render_cb;
+    hooks.begin_compute_pass = test_begin_compute_cb;
     hooks.begin_blit_pass = test_begin_blit_cb;
     hooks.blit_update_texture = test_blit_update_tex_cb;
     hooks.blit_generate_mipmaps = test_blit_mipmaps_cb;
     hooks.emit_barrier = test_barrier_cb;
+    hooks.dispatch_compute_indirect = test_dispatch_indirect_cb;
 
     MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
     assert(exec != NULL);
@@ -327,38 +345,48 @@ static void test_extended_packets(void) {
     uint32_t ut_off = 64;
     memcpy(payload + ut_off, &ut, sizeof(ut));
 
-    MGLPacket pkts[4];
+    MGLPacket pkts[6];
     memset(pkts, 0, sizeof(pkts));
     pkts[0].kind = MGL_PKT_MULTI_DRAW;
     pkts[0].prim_mode = 0x0004;
     pkts[0].payload_offset = 0;
     pkts[0].u.multi.draw_count = 2;
 
-    pkts[1].kind = MGL_PKT_MEMORY_BARRIER;
-    pkts[1].u.resource.arg0 = 3u;
+    pkts[1].kind = MGL_PKT_DRAW_INDIRECT;
+    pkts[1].prim_mode = 0x0004;
+    pkts[1].u.indirect.buf = ind_id;
+    pkts[1].u.indirect.offset = 0;
 
-    pkts[2].kind = MGL_PKT_UPDATE_TEXTURE;
-    pkts[2].payload_offset = ut_off;
+    pkts[2].kind = MGL_PKT_MEMORY_BARRIER;
+    pkts[2].u.resource.arg0 = 3u;
 
-    pkts[3].kind = MGL_PKT_GENERATE_MIPMAP;
-    pkts[3].u.resource.res_id = tex_id;
+    pkts[3].kind = MGL_PKT_DISPATCH_INDIRECT;
+    pkts[3].u.indirect.buf = ind_id;
+    pkts[3].u.indirect.offset = 16;
 
-    g_tex_updates = 0; g_mipmaps = 0; g_barriers = 0;
+    pkts[4].kind = MGL_PKT_UPDATE_TEXTURE;
+    pkts[4].payload_offset = ut_off;
+
+    pkts[5].kind = MGL_PKT_GENERATE_MIPMAP;
+    pkts[5].u.resource.res_id = tex_id;
+
+    g_tex_updates = 0; g_mipmaps = 0; g_barriers = 0; g_dispatch_indirect = 0;
     mglExecutorBeginCommandBuffer(exec, NULL);
-    assert(mglExecutorExecutePackets(exec, pkts, 4, payload, sizeof(payload), NULL, NULL) == 0);
+    assert(mglExecutorExecutePackets(exec, pkts, 6, payload, sizeof(payload), NULL, NULL) == 0);
     mglExecutorEndCommandBuffer(exec);
 
     MGLExecutorStats st = mglExecutorGetStats(exec);
     assert(st.multi_draw_batches == 1);
-    assert(st.draws_issued == 2);
+    assert(st.draws_issued == 3); /* 2 multi_draw + 1 draw_indirect */
+    assert(st.compute_dispatches == 1 && g_dispatch_indirect == 1);
     assert(st.barriers_emitted == 1 && g_barriers == 1);
     assert(st.blit_copies == 2 && g_tex_updates == 1 && g_mipmaps == 1);
-    assert(st.passes_opened == 2); /* Render -> Blit */
+    assert(st.passes_opened == 3); /* Render -> Compute -> Blit */
 
     mglExecutorDestroy(exec);
     mglHazardTrackerDestroy(ht);
     mglResourceTableDestroy(rt);
-    printf("  [PASS] v2_extended_packets (multi_draw + barrier + update_tex + mipmap)\n");
+    printf("  [PASS] v2_extended_packets (multi_draw + draw/dispatch_indirect + barrier + update_tex + mipmap)\n");
 }
 
 int main(void) {

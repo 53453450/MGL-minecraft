@@ -32,6 +32,7 @@
 #include "draw_command.h"
 #include "mgl_safety.h"
 #include "mgl_renderer_backend.h"
+#include "mgl_render_api_buffer.h"
 #include "mgl_render_api_v2.h"
 #include "../frontend/fe_validate.h"
 #include "../frontend/recorder.h"
@@ -162,6 +163,17 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
         return;
     }
 
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+        uint32_t rid = mglRenderBufferV2ResourceId(buf);
+        if (rid != MGL_RESOURCE_ID_INVALID) {
+            mglContextSyncFeBlocks(ctx,
+                                   (1u << MGL_BLK_PROGRAM) |
+                                   (1u << MGL_BLK_RESOURCES) |
+                                   (1u << MGL_BLK_UNIFORMS));
+            (void)mglRecPushDispatchIndirect(ctx->fe_recorder, ctx->fe_state,
+                                             (MGLResourceId)rid, (uint32_t)indirect);
+        }
+    }
     mglFlushCommandBuffer(ctx);
     mglFlushPendingFBOClears(ctx, NULL);
     ctx->tex_write_epoch++;

@@ -49,6 +49,11 @@ typedef struct MGLExecutorHooks {
                                     const MGLBlockProgram *prog,
                                     const MGLBlockResources *res,
                                     uint32_t gx, uint32_t gy, uint32_t gz);
+    void (*dispatch_compute_indirect)(void *user, void *mtl_compute_encoder,
+                                      const MGLBlockProgram *prog,
+                                      const MGLBlockResources *res,
+                                      const void *indirect_buf_mtl,
+                                      uint64_t offset);
     void (*blit_copy_buffer)(void *user, void *mtl_blit_encoder,
                              const void *src_mtl, uint64_t src_off,
                              const void *dst_mtl, uint64_t dst_off,

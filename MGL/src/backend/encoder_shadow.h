@@ -152,6 +152,19 @@ void mglEncoderShadowDrawMeshThreadgroups(MGLEncoderShadow *shadow,
                                           uint32_t obj_tg_x, uint32_t obj_tg_y, uint32_t obj_tg_z,
                                           uint32_t mesh_tg_x, uint32_t mesh_tg_y, uint32_t mesh_tg_z);
 
+void mglEncoderShadowDrawPrimitivesIndirect(MGLEncoderShadow *shadow,
+                                            uint32_t mtl_primitive_type,
+                                            const void *mtl_indirect_buffer,
+                                            uint64_t indirect_buffer_offset);
+
+void mglEncoderShadowDrawIndexedPrimitivesIndirect(MGLEncoderShadow *shadow,
+                                                   uint32_t mtl_primitive_type,
+                                                   uint32_t mtl_index_type,
+                                                   const void *mtl_index_buffer,
+                                                   uint64_t index_buffer_offset,
+                                                   const void *mtl_indirect_buffer,
+                                                   uint64_t indirect_buffer_offset);
+
 #ifdef __cplusplus
 }
 #endif

@@ -169,12 +169,33 @@ int mglLowerPacket(const MGLPacket *pkt,
         out_ops->count = 1u;
         return 0;
     }
+    case MGL_PKT_DRAW_INDIRECT: {
+        int indexed = (pkt->u.indirect.max_draws & 1u) != 0u;
+        mglLowerComputePsoKey(prog, vtx, fb, blend, raster, &op->pso_key);
+        mglLowerComputeDepthStencilKey(ds, &op->ds_key);
+        mglLowerCollectDrawUsages(op, vtx, res, uni, fb, indexed);
+        mglLowerPushUsage(op, pkt->u.indirect.buf, 0u, 0u, MGL_ACCESS_INDIRECT_READ);
+        op->kind = MGL_OP_RENDER_DRAW_INDIRECT;
+        op->arg0 = pkt->u.indirect.buf;
+        op->arg1 = pkt->u.indirect.offset;
+        op->arg2 = indexed ? 1 : 0;
+        out_ops->count = 1u;
+        return 0;
+    }
     case MGL_PKT_DISPATCH:
         op->kind = MGL_OP_COMPUTE_DISPATCH;
         op->arg0 = pkt->u.dispatch.groups_x;
         op->arg1 = pkt->u.dispatch.groups_y;
         op->arg3 = pkt->u.dispatch.groups_z;
         mglLowerCollectDrawUsages(op, NULL, res, uni, NULL, 0);
+        out_ops->count = 1u;
+        return 0;
+    case MGL_PKT_DISPATCH_INDIRECT:
+        op->kind = MGL_OP_COMPUTE_DISPATCH_INDIRECT;
+        op->arg0 = pkt->u.indirect.buf;
+        op->arg1 = pkt->u.indirect.offset;
+        mglLowerCollectDrawUsages(op, NULL, res, uni, NULL, 0);
+        mglLowerPushUsage(op, pkt->u.indirect.buf, 0u, 0u, MGL_ACCESS_INDIRECT_READ);
         out_ops->count = 1u;
         return 0;
     case MGL_PKT_CLEAR:

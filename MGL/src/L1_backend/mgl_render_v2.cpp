@@ -848,6 +848,86 @@ void v2DispatchComputeBlocks(void* user,
     enc->dispatchThreadgroups(MTL::Size::Make(gx, gy, gz), MTL::Size::Make(1, 1, 1));
 }
 
+void v2DispatchComputeIndirect(void* user,
+                               void* mtl_compute_encoder,
+                               const MGLBlockProgram* prog,
+                               const MGLBlockResources* rb,
+                               const void* indirect_buf_mtl,
+                               uint64_t offset) {
+    auto* r = static_cast<mgl::Renderer*>(user);
+    auto* enc = static_cast<MTL::ComputeCommandEncoder*>(mtl_compute_encoder);
+    if (!r || !r->device || !enc || !prog || !indirect_buf_mtl) return;
+
+    const uint64_t prog_key = prog->executable_id[0] ? prog->executable_id[0] : prog->content_hash;
+    if (prog_key == 0u) return;
+
+    MTL::ComputePipelineState* cpso = nullptr;
+    V2PipelineCache& cache = v2PipelineCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.compute_psos.find(prog_key);
+        if (it != cache.compute_psos.end()) {
+            cpso = it->second;
+        }
+    }
+    if (!cpso) {
+        MTL::Function* cs = nullptr;
+        {
+            V2ProgramRegistry& reg = v2ProgramRegistry();
+            std::lock_guard<std::mutex> lock(reg.mutex);
+            auto it = reg.entries.find(prog_key);
+            if (it != reg.entries.end() && it->second.cs) {
+                cs = it->second.cs;
+                cs->retain();
+            }
+        }
+        if (!cs) return;
+        NS::Error* err = nullptr;
+        MTL::ComputePipelineState* created = r->device->newComputePipelineState(cs, &err);
+        cs->release();
+        if (!created) return;
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto [it, inserted] = cache.compute_psos.emplace(prog_key, created);
+        if (!inserted) {
+            created->release();
+            cpso = it->second;
+        } else {
+            cpso = created;
+        }
+    }
+
+    enc->setComputePipelineState(cpso);
+    MGLResourceTable* res_tbl = r->v2Runtime ? mglV2RuntimeResources(r->v2Runtime) : nullptr;
+    if (res_tbl && rb) {
+        const uint32_t tcount = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
+            ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+        for (uint32_t i = 0; i < tcount; ++i) {
+            if (rb->texture_slots[i].texture_id == MGL_RESOURCE_ID_INVALID) continue;
+            const MGLBackendResource* tr =
+                mglResourceTableGetConst(res_tbl, rb->texture_slots[i].texture_id);
+            if (tr && tr->mtl_object) {
+                enc->setTexture(static_cast<MTL::Texture*>(tr->mtl_object),
+                                rb->texture_slots[i].metal_slot);
+            }
+        }
+        const uint32_t bcount = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
+            ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
+        for (uint32_t i = 0; i < bcount; ++i) {
+            if (rb->buffer_slots[i].buffer_id == MGL_RESOURCE_ID_INVALID) continue;
+            const MGLBackendResource* br =
+                mglResourceTableGetConst(res_tbl, rb->buffer_slots[i].buffer_id);
+            if (br && br->mtl_object) {
+                enc->setBuffer(static_cast<MTL::Buffer*>(br->mtl_object),
+                               static_cast<NS::UInteger>(rb->buffer_slots[i].offset),
+                               rb->buffer_slots[i].metal_slot);
+            }
+        }
+    }
+    enc->dispatchThreadgroups(static_cast<const MTL::Buffer*>(indirect_buf_mtl),
+                              static_cast<NS::UInteger>(offset),
+                              MTL::Size::Make(1, 1, 1));
+}
+
 void v2PresentDrawable(void* /*user*/, void* mtl_cb) {
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
     MTL::Drawable* drawable = v2PresentState().take();
@@ -889,6 +969,7 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     cfg.executor_hooks.end_pass = &v2EndPass;
     cfg.executor_hooks.emit_barrier = &v2EmitBarrier;
     cfg.executor_hooks.dispatch_compute_blocks = &v2DispatchComputeBlocks;
+    cfg.executor_hooks.dispatch_compute_indirect = &v2DispatchComputeIndirect;
     cfg.executor_hooks.blit_copy_buffer = &v2BlitCopyBuffer;
     cfg.executor_hooks.blit_update_texture = &v2BlitUpdateTexture;
     cfg.executor_hooks.blit_generate_mipmaps = &v2BlitGenerateMipmaps;
