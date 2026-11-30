@@ -5,6 +5,8 @@
 #include "mgl_render_internal.h"
 
 #include <cstdlib>
+#include <string>
+#include <sys/stat.h>
 #include <unordered_map>
 
 namespace {
@@ -47,6 +49,8 @@ struct V2ProgramFunctions {
     MTL::Function* vs = nullptr;
     MTL::Function* fs = nullptr;
     MTL::Function* cs = nullptr;
+    MTL::Function* object_fn = nullptr;
+    MTL::Function* mesh_fn = nullptr;
 };
 
 struct V2ProgramRegistry {
@@ -59,6 +63,8 @@ struct V2ProgramRegistry {
             if (kv.second.vs) kv.second.vs->release();
             if (kv.second.fs) kv.second.fs->release();
             if (kv.second.cs) kv.second.cs->release();
+            if (kv.second.object_fn) kv.second.object_fn->release();
+            if (kv.second.mesh_fn) kv.second.mesh_fn->release();
         }
         entries.clear();
     }
@@ -89,6 +95,102 @@ struct V2PipelineCache {
 
 V2PipelineCache& v2PipelineCache() {
     static V2PipelineCache* instance = new V2PipelineCache();
+    return *instance;
+}
+
+struct V2BinaryArchiveCache {
+    std::mutex mutex;
+    MTL::BinaryArchive* archive = nullptr;
+    std::string path;
+    bool dirty = false;
+
+    void init(MTL::Device* device) {
+        if (!device || !envFlagTrueDefault("MGL_V2_PSO_CACHE", true)) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (archive) return;
+        const char* home = std::getenv("HOME");
+        if (!home || !home[0]) return;
+        std::string lib_dir = std::string(home) + "/Library/Caches";
+        std::string mgl_dir = lib_dir + "/MGL";
+        (void)::mkdir(lib_dir.c_str(), 0755);
+        (void)::mkdir(mgl_dir.c_str(), 0755);
+        path = mgl_dir + "/pso_v2.metallib";
+
+        MTL::BinaryArchiveDescriptor* desc = MTL::BinaryArchiveDescriptor::alloc()->init();
+        if (!desc) return;
+        struct stat st {};
+        const bool exists = (::stat(path.c_str(), &st) == 0 && st.st_size > 0);
+        NS::Error* err = nullptr;
+        if (exists) {
+            NS::URL* url = NS::URL::fileURLWithPath(
+                NS::String::string(path.c_str(), NS::UTF8StringEncoding));
+            desc->setUrl(url);
+            archive = device->newBinaryArchive(desc, &err);
+        }
+        if (!archive) {
+            desc->setUrl(nullptr);
+            err = nullptr;
+            archive = device->newBinaryArchive(desc, &err);
+        }
+        desc->release();
+        dirty = false;
+    }
+
+    MTL::BinaryArchive* retainArchive() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!archive) return nullptr;
+        archive->retain();
+        return archive;
+    }
+
+    void addRender(const MTL::RenderPipelineDescriptor* desc) {
+        if (!desc) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!archive) return;
+        NS::Error* err = nullptr;
+        if (archive->addRenderPipelineFunctions(desc, &err)) {
+            dirty = true;
+        }
+    }
+
+    void addMesh(const MTL::MeshRenderPipelineDescriptor* desc) {
+        if (!desc) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!archive) return;
+        NS::Error* err = nullptr;
+        if (archive->addMeshRenderPipelineFunctions(desc, &err)) {
+            dirty = true;
+        }
+    }
+
+    void addCompute(const MTL::ComputePipelineDescriptor* desc) {
+        if (!desc) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!archive) return;
+        NS::Error* err = nullptr;
+        if (archive->addComputePipelineFunctions(desc, &err)) {
+            dirty = true;
+        }
+    }
+
+    void flushAndClear() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (archive) {
+            if (dirty && !path.empty()) {
+                NS::URL* url = NS::URL::fileURLWithPath(
+                    NS::String::string(path.c_str(), NS::UTF8StringEncoding));
+                NS::Error* err = nullptr;
+                (void)archive->serializeToURL(url, &err);
+            }
+            archive->release();
+            archive = nullptr;
+        }
+        dirty = false;
+    }
+};
+
+V2BinaryArchiveCache& v2BinaryArchiveCache() {
+    static V2BinaryArchiveCache* instance = new V2BinaryArchiveCache();
     return *instance;
 }
 
@@ -646,7 +748,7 @@ const void* v2ResolvePSOBlocks(void* user,
                                const MGLBlockBlend* blend,
                                bool is_mesh_gs) {
     auto* r = static_cast<mgl::Renderer*>(user);
-    if (!r || !r->device || !key || !prog || is_mesh_gs) return nullptr;
+    if (!r || !r->device || !key || !prog) return nullptr;
 
     V2PipelineCache& cache = v2PipelineCache();
     {
@@ -659,106 +761,217 @@ const void* v2ResolvePSOBlocks(void* user,
 
     const uint64_t prog_key = prog->executable_id[0] ? prog->executable_id[0] : prog->content_hash;
     if (prog_key == 0u) return nullptr;
-    MTL::Function* vs = nullptr;
-    MTL::Function* fs = nullptr;
-    {
-        V2ProgramRegistry& reg = v2ProgramRegistry();
-        std::lock_guard<std::mutex> lock(reg.mutex);
-        auto it = reg.entries.find(prog_key);
-        if (it == reg.entries.end() || !it->second.vs) return nullptr;
-        vs = it->second.vs;
-        vs->retain();
-        if (!key->is_depth_only && it->second.fs) {
-            fs = it->second.fs;
-            fs->retain();
-        }
-    }
+    MGLResourceTable* res_tbl = r->v2Runtime ? mglV2RuntimeResources(r->v2Runtime) : nullptr;
+    const MGLPsoKey pso_key = *key;
+    MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
+    MTL::RenderPipelineState* pso = nullptr;
 
-    MTL::RenderPipelineDescriptor* desc = MTL::RenderPipelineDescriptor::alloc()->init();
-    if (!desc) {
+    if (is_mesh_gs) {
+        MTL::Function* obj_fn = nullptr;
+        MTL::Function* mesh_fn = nullptr;
+        MTL::Function* fs = nullptr;
+        {
+            V2ProgramRegistry& reg = v2ProgramRegistry();
+            std::lock_guard<std::mutex> lock(reg.mutex);
+            auto it = reg.entries.find(prog_key);
+            if (it == reg.entries.end() || !it->second.mesh_fn) {
+                if (archive) archive->release();
+                return nullptr;
+            }
+            obj_fn = it->second.object_fn;
+            if (obj_fn) obj_fn->retain();
+            mesh_fn = it->second.mesh_fn;
+            mesh_fn->retain();
+            if (!key->is_depth_only && it->second.fs) {
+                fs = it->second.fs;
+                fs->retain();
+            }
+        }
+        MTL::MeshRenderPipelineDescriptor* mdesc = MTL::MeshRenderPipelineDescriptor::alloc()->init();
+        if (!mdesc) {
+            if (obj_fn) obj_fn->release();
+            mesh_fn->release();
+            if (fs) fs->release();
+            if (archive) archive->release();
+            return nullptr;
+        }
+        if (obj_fn) mdesc->setObjectFunction(obj_fn);
+        mdesc->setMeshFunction(mesh_fn);
+        if (fs) mdesc->setFragmentFunction(fs);
+        mdesc->setRasterSampleCount(pso_key.samples ? pso_key.samples : 1u);
+
+        if (fb && !fb->is_default_fbo) {
+            for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
+                if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
+                MTL::PixelFormat pf = MTL::PixelFormatBGRA8Unorm;
+                if (res_tbl && fb->color[i].texture_id != MGL_RESOURCE_ID_INVALID) {
+                    const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->color[i].texture_id);
+                    if (res && res->mtl_object) {
+                        pf = static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat();
+                    }
+                }
+                auto* ca = mdesc->colorAttachments()->object(i);
+                ca->setPixelFormat(pf);
+                if (blend) applyBlendAttachment(ca, blend->attachments[i]);
+            }
+            if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
+                const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->depth.texture_id);
+                if (res && res->mtl_object) {
+                    mdesc->setDepthAttachmentPixelFormat(
+                        static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat());
+                }
+            }
+            if (res_tbl && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
+                const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->stencil.texture_id);
+                if (res && res->mtl_object) {
+                    mdesc->setStencilAttachmentPixelFormat(
+                        static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat());
+                }
+            }
+        } else if (!key->is_depth_only) {
+            auto* ca = mdesc->colorAttachments()->object(0);
+            ca->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
+            if (blend) applyBlendAttachment(ca, blend->attachments[0]);
+        }
+
+        NS::Error* err = nullptr;
+        if (archive) {
+            mdesc->setBinaryArchives(NS::Array::array(archive));
+            pso = r->device->newRenderPipelineState(
+                mdesc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
+        }
+        const bool archive_miss = (archive != nullptr && pso == nullptr);
+        if (!pso) {
+            err = nullptr;
+            pso = r->device->newRenderPipelineState(
+                mdesc, MTL::PipelineOptionNone, nullptr, &err);
+            if (pso && archive_miss) {
+                v2BinaryArchiveCache().addMesh(mdesc);
+            }
+        }
+        mdesc->release();
+        if (obj_fn) obj_fn->release();
+        mesh_fn->release();
+        if (fs) fs->release();
+        if (archive) archive->release();
+        if (!pso) return nullptr;
+    } else {
+        MTL::Function* vs = nullptr;
+        MTL::Function* fs = nullptr;
+        {
+            V2ProgramRegistry& reg = v2ProgramRegistry();
+            std::lock_guard<std::mutex> lock(reg.mutex);
+            auto it = reg.entries.find(prog_key);
+            if (it == reg.entries.end() || !it->second.vs) {
+                if (archive) archive->release();
+                return nullptr;
+            }
+            vs = it->second.vs;
+            vs->retain();
+            if (!key->is_depth_only && it->second.fs) {
+                fs = it->second.fs;
+                fs->retain();
+            }
+        }
+
+        MTL::RenderPipelineDescriptor* desc = MTL::RenderPipelineDescriptor::alloc()->init();
+        if (!desc) {
+            vs->release();
+            if (fs) fs->release();
+            if (archive) archive->release();
+            return nullptr;
+        }
+        desc->setVertexFunction(vs);
+        if (fs) desc->setFragmentFunction(fs);
+        desc->setRasterSampleCount(pso_key.samples ? pso_key.samples : 1u);
+
+        if (vtx && vtx->enabled_attrib_mask != 0u) {
+            MTL::VertexDescriptor* vd = MTL::VertexDescriptor::alloc()->init();
+            if (vd) {
+                uint16_t layout_mask = 0u;
+                for (uint32_t i = 0; i < MGL_ABI_MAX_VERTEX_ATTRIBS; ++i) {
+                    if ((vtx->enabled_attrib_mask & (1u << i)) == 0u) continue;
+                    const MGLVertexAttribDesc& a = vtx->attribs[i];
+                    auto* attr = vd->attributes()->object(i);
+                    attr->setFormat(glVertexFormatToMtl(a.gl_type, a.size, a.flags));
+                    attr->setOffset(a.relative_offset);
+                    attr->setBufferIndex(a.binding_index);
+                    if (a.binding_index < MGL_ABI_MAX_VERTEX_BINDINGS) {
+                        layout_mask |= static_cast<uint16_t>(1u << a.binding_index);
+                    }
+                }
+                for (uint32_t b = 0; b < MGL_ABI_MAX_VERTEX_BINDINGS; ++b) {
+                    if ((layout_mask & (1u << b)) == 0u) continue;
+                    const MGLVertexBindingDesc& bd = vtx->bindings[b];
+                    auto* lay = vd->layouts()->object(b);
+                    lay->setStride(bd.stride ? bd.stride : 16u);
+                    if (bd.divisor != 0u) {
+                        lay->setStepFunction(MTL::VertexStepFunctionPerInstance);
+                        lay->setStepRate(bd.divisor);
+                    } else {
+                        lay->setStepFunction(MTL::VertexStepFunctionPerVertex);
+                        lay->setStepRate(1u);
+                    }
+                }
+                desc->setVertexDescriptor(vd);
+                vd->release();
+            }
+        }
+
+        if (fb && !fb->is_default_fbo) {
+            for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
+                if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
+                MTL::PixelFormat pf = MTL::PixelFormatBGRA8Unorm;
+                if (res_tbl && fb->color[i].texture_id != MGL_RESOURCE_ID_INVALID) {
+                    const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->color[i].texture_id);
+                    if (res && res->mtl_object) {
+                        pf = static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat();
+                    }
+                }
+                auto* ca = desc->colorAttachments()->object(i);
+                ca->setPixelFormat(pf);
+                if (blend) applyBlendAttachment(ca, blend->attachments[i]);
+            }
+            if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
+                const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->depth.texture_id);
+                if (res && res->mtl_object) {
+                    desc->setDepthAttachmentPixelFormat(
+                        static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat());
+                }
+            }
+            if (res_tbl && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
+                const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->stencil.texture_id);
+                if (res && res->mtl_object) {
+                    desc->setStencilAttachmentPixelFormat(
+                        static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat());
+                }
+            }
+        } else if (!key->is_depth_only) {
+            auto* ca = desc->colorAttachments()->object(0);
+            ca->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
+            if (blend) applyBlendAttachment(ca, blend->attachments[0]);
+        }
+
+        NS::Error* err = nullptr;
+        if (archive && fs) {
+            desc->setBinaryArchives(NS::Array::array(archive));
+            pso = r->device->newRenderPipelineState(
+                desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
+        }
+        const bool archive_miss = (archive != nullptr && fs != nullptr && pso == nullptr);
+        if (!pso) {
+            err = nullptr;
+            pso = r->device->newRenderPipelineState(desc, &err);
+            if (pso && archive_miss) {
+                v2BinaryArchiveCache().addRender(desc);
+            }
+        }
+        desc->release();
         vs->release();
         if (fs) fs->release();
-        return nullptr;
+        if (archive) archive->release();
+        if (!pso) return nullptr;
     }
-    const MGLPsoKey pso_key = *key;
-    desc->setVertexFunction(vs);
-    if (fs) desc->setFragmentFunction(fs);
-    desc->setRasterSampleCount(pso_key.samples ? pso_key.samples : 1u);
-
-    if (vtx && vtx->enabled_attrib_mask != 0u) {
-        MTL::VertexDescriptor* vd = MTL::VertexDescriptor::alloc()->init();
-        if (vd) {
-            uint16_t layout_mask = 0u;
-            for (uint32_t i = 0; i < MGL_ABI_MAX_VERTEX_ATTRIBS; ++i) {
-                if ((vtx->enabled_attrib_mask & (1u << i)) == 0u) continue;
-                const MGLVertexAttribDesc& a = vtx->attribs[i];
-                auto* attr = vd->attributes()->object(i);
-                attr->setFormat(glVertexFormatToMtl(a.gl_type, a.size, a.flags));
-                attr->setOffset(a.relative_offset);
-                attr->setBufferIndex(a.binding_index);
-                if (a.binding_index < MGL_ABI_MAX_VERTEX_BINDINGS) {
-                    layout_mask |= static_cast<uint16_t>(1u << a.binding_index);
-                }
-            }
-            for (uint32_t b = 0; b < MGL_ABI_MAX_VERTEX_BINDINGS; ++b) {
-                if ((layout_mask & (1u << b)) == 0u) continue;
-                const MGLVertexBindingDesc& bd = vtx->bindings[b];
-                auto* lay = vd->layouts()->object(b);
-                lay->setStride(bd.stride ? bd.stride : 16u);
-                if (bd.divisor != 0u) {
-                    lay->setStepFunction(MTL::VertexStepFunctionPerInstance);
-                    lay->setStepRate(bd.divisor);
-                } else {
-                    lay->setStepFunction(MTL::VertexStepFunctionPerVertex);
-                    lay->setStepRate(1u);
-                }
-            }
-            desc->setVertexDescriptor(vd);
-            vd->release();
-        }
-    }
-
-    MGLResourceTable* res_tbl = r->v2Runtime ? mglV2RuntimeResources(r->v2Runtime) : nullptr;
-    if (fb && !fb->is_default_fbo) {
-        for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
-            if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
-            MTL::PixelFormat pf = MTL::PixelFormatBGRA8Unorm;
-            if (res_tbl && fb->color[i].texture_id != MGL_RESOURCE_ID_INVALID) {
-                const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->color[i].texture_id);
-                if (res && res->mtl_object) {
-                    pf = static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat();
-                }
-            }
-            auto* ca = desc->colorAttachments()->object(i);
-            ca->setPixelFormat(pf);
-            if (blend) applyBlendAttachment(ca, blend->attachments[i]);
-        }
-        if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
-            const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->depth.texture_id);
-            if (res && res->mtl_object) {
-                desc->setDepthAttachmentPixelFormat(
-                    static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat());
-            }
-        }
-        if (res_tbl && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
-            const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->stencil.texture_id);
-            if (res && res->mtl_object) {
-                desc->setStencilAttachmentPixelFormat(
-                    static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat());
-            }
-        }
-    } else if (!key->is_depth_only) {
-        auto* ca = desc->colorAttachments()->object(0);
-        ca->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
-        if (blend) applyBlendAttachment(ca, blend->attachments[0]);
-    }
-
-    NS::Error* err = nullptr;
-    MTL::RenderPipelineState* pso = r->device->newRenderPipelineState(desc, &err);
-    desc->release();
-    vs->release();
-    if (fs) fs->release();
-    if (!pso) return nullptr;
 
     std::lock_guard<std::mutex> lock(cache.mutex);
     auto [it, inserted] = cache.render_psos.emplace(key->hash, pso);
@@ -767,6 +980,92 @@ const void* v2ResolvePSOBlocks(void* user,
         return it->second;
     }
     return pso;
+}
+
+MTL::ComputePipelineState* v2ResolveComputePSO(mgl::Renderer* r, uint64_t prog_key) {
+    if (!r || !r->device || prog_key == 0u) return nullptr;
+    V2PipelineCache& cache = v2PipelineCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.compute_psos.find(prog_key);
+        if (it != cache.compute_psos.end()) {
+            return it->second;
+        }
+    }
+    MTL::Function* cs = nullptr;
+    {
+        V2ProgramRegistry& reg = v2ProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto it = reg.entries.find(prog_key);
+        if (it != reg.entries.end() && it->second.cs) {
+            cs = it->second.cs;
+            cs->retain();
+        }
+    }
+    if (!cs) return nullptr;
+    MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
+    MTL::ComputePipelineState* created = nullptr;
+    NS::Error* err = nullptr;
+    if (archive) {
+        MTL::ComputePipelineDescriptor* cdesc = MTL::ComputePipelineDescriptor::alloc()->init();
+        if (cdesc) {
+            cdesc->setComputeFunction(cs);
+            cdesc->setBinaryArchives(NS::Array::array(archive));
+            created = r->device->newComputePipelineState(
+                cdesc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
+            if (!created) {
+                err = nullptr;
+                created = r->device->newComputePipelineState(
+                    cdesc, MTL::PipelineOptionNone, nullptr, &err);
+                if (created) v2BinaryArchiveCache().addCompute(cdesc);
+            }
+            cdesc->release();
+        }
+        archive->release();
+    }
+    if (!created) {
+        err = nullptr;
+        created = r->device->newComputePipelineState(cs, &err);
+    }
+    cs->release();
+    if (!created) return nullptr;
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    auto [it, inserted] = cache.compute_psos.emplace(prog_key, created);
+    if (!inserted) {
+        created->release();
+        return it->second;
+    }
+    return created;
+}
+
+void v2BindComputeResources(mgl::Renderer* r,
+                            MTL::ComputeCommandEncoder* enc,
+                            const MGLBlockResources* rb) {
+    MGLResourceTable* res_tbl = r->v2Runtime ? mglV2RuntimeResources(r->v2Runtime) : nullptr;
+    if (!res_tbl || !rb) return;
+    const uint32_t tcount = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
+        ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+    for (uint32_t i = 0; i < tcount; ++i) {
+        if (rb->texture_slots[i].texture_id == MGL_RESOURCE_ID_INVALID) continue;
+        const MGLBackendResource* tr =
+            mglResourceTableGetConst(res_tbl, rb->texture_slots[i].texture_id);
+        if (tr && tr->mtl_object) {
+            enc->setTexture(static_cast<MTL::Texture*>(tr->mtl_object),
+                            rb->texture_slots[i].metal_slot);
+        }
+    }
+    const uint32_t bcount = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
+        ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
+    for (uint32_t i = 0; i < bcount; ++i) {
+        if (rb->buffer_slots[i].buffer_id == MGL_RESOURCE_ID_INVALID) continue;
+        const MGLBackendResource* br =
+            mglResourceTableGetConst(res_tbl, rb->buffer_slots[i].buffer_id);
+        if (br && br->mtl_object) {
+            enc->setBuffer(static_cast<MTL::Buffer*>(br->mtl_object),
+                           static_cast<NS::UInteger>(rb->buffer_slots[i].offset),
+                           rb->buffer_slots[i].metal_slot);
+        }
+    }
 }
 
 void v2DispatchComputeBlocks(void* user,
@@ -779,72 +1078,11 @@ void v2DispatchComputeBlocks(void* user,
     auto* r = static_cast<mgl::Renderer*>(user);
     auto* enc = static_cast<MTL::ComputeCommandEncoder*>(mtl_compute_encoder);
     if (!r || !r->device || !enc || !prog || gx == 0u || gy == 0u || gz == 0u) return;
-
     const uint64_t prog_key = prog->executable_id[0] ? prog->executable_id[0] : prog->content_hash;
-    if (prog_key == 0u) return;
-
-    MTL::ComputePipelineState* cpso = nullptr;
-    V2PipelineCache& cache = v2PipelineCache();
-    {
-        std::lock_guard<std::mutex> lock(cache.mutex);
-        auto it = cache.compute_psos.find(prog_key);
-        if (it != cache.compute_psos.end()) {
-            cpso = it->second;
-        }
-    }
-    if (!cpso) {
-        MTL::Function* cs = nullptr;
-        {
-            V2ProgramRegistry& reg = v2ProgramRegistry();
-            std::lock_guard<std::mutex> lock(reg.mutex);
-            auto it = reg.entries.find(prog_key);
-            if (it != reg.entries.end() && it->second.cs) {
-                cs = it->second.cs;
-                cs->retain();
-            }
-        }
-        if (!cs) return;
-        NS::Error* err = nullptr;
-        MTL::ComputePipelineState* created = r->device->newComputePipelineState(cs, &err);
-        cs->release();
-        if (!created) return;
-        std::lock_guard<std::mutex> lock(cache.mutex);
-        auto [it, inserted] = cache.compute_psos.emplace(prog_key, created);
-        if (!inserted) {
-            created->release();
-            cpso = it->second;
-        } else {
-            cpso = created;
-        }
-    }
-
+    MTL::ComputePipelineState* cpso = v2ResolveComputePSO(r, prog_key);
+    if (!cpso) return;
     enc->setComputePipelineState(cpso);
-    MGLResourceTable* res_tbl = r->v2Runtime ? mglV2RuntimeResources(r->v2Runtime) : nullptr;
-    if (res_tbl && rb) {
-        const uint32_t tcount = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
-            ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
-        for (uint32_t i = 0; i < tcount; ++i) {
-            if (rb->texture_slots[i].texture_id == MGL_RESOURCE_ID_INVALID) continue;
-            const MGLBackendResource* tr =
-                mglResourceTableGetConst(res_tbl, rb->texture_slots[i].texture_id);
-            if (tr && tr->mtl_object) {
-                enc->setTexture(static_cast<MTL::Texture*>(tr->mtl_object),
-                                rb->texture_slots[i].metal_slot);
-            }
-        }
-        const uint32_t bcount = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
-            ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
-        for (uint32_t i = 0; i < bcount; ++i) {
-            if (rb->buffer_slots[i].buffer_id == MGL_RESOURCE_ID_INVALID) continue;
-            const MGLBackendResource* br =
-                mglResourceTableGetConst(res_tbl, rb->buffer_slots[i].buffer_id);
-            if (br && br->mtl_object) {
-                enc->setBuffer(static_cast<MTL::Buffer*>(br->mtl_object),
-                               static_cast<NS::UInteger>(rb->buffer_slots[i].offset),
-                               rb->buffer_slots[i].metal_slot);
-            }
-        }
-    }
+    v2BindComputeResources(r, enc, rb);
     enc->dispatchThreadgroups(MTL::Size::Make(gx, gy, gz), MTL::Size::Make(1, 1, 1));
 }
 
@@ -857,72 +1095,11 @@ void v2DispatchComputeIndirect(void* user,
     auto* r = static_cast<mgl::Renderer*>(user);
     auto* enc = static_cast<MTL::ComputeCommandEncoder*>(mtl_compute_encoder);
     if (!r || !r->device || !enc || !prog || !indirect_buf_mtl) return;
-
     const uint64_t prog_key = prog->executable_id[0] ? prog->executable_id[0] : prog->content_hash;
-    if (prog_key == 0u) return;
-
-    MTL::ComputePipelineState* cpso = nullptr;
-    V2PipelineCache& cache = v2PipelineCache();
-    {
-        std::lock_guard<std::mutex> lock(cache.mutex);
-        auto it = cache.compute_psos.find(prog_key);
-        if (it != cache.compute_psos.end()) {
-            cpso = it->second;
-        }
-    }
-    if (!cpso) {
-        MTL::Function* cs = nullptr;
-        {
-            V2ProgramRegistry& reg = v2ProgramRegistry();
-            std::lock_guard<std::mutex> lock(reg.mutex);
-            auto it = reg.entries.find(prog_key);
-            if (it != reg.entries.end() && it->second.cs) {
-                cs = it->second.cs;
-                cs->retain();
-            }
-        }
-        if (!cs) return;
-        NS::Error* err = nullptr;
-        MTL::ComputePipelineState* created = r->device->newComputePipelineState(cs, &err);
-        cs->release();
-        if (!created) return;
-        std::lock_guard<std::mutex> lock(cache.mutex);
-        auto [it, inserted] = cache.compute_psos.emplace(prog_key, created);
-        if (!inserted) {
-            created->release();
-            cpso = it->second;
-        } else {
-            cpso = created;
-        }
-    }
-
+    MTL::ComputePipelineState* cpso = v2ResolveComputePSO(r, prog_key);
+    if (!cpso) return;
     enc->setComputePipelineState(cpso);
-    MGLResourceTable* res_tbl = r->v2Runtime ? mglV2RuntimeResources(r->v2Runtime) : nullptr;
-    if (res_tbl && rb) {
-        const uint32_t tcount = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
-            ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
-        for (uint32_t i = 0; i < tcount; ++i) {
-            if (rb->texture_slots[i].texture_id == MGL_RESOURCE_ID_INVALID) continue;
-            const MGLBackendResource* tr =
-                mglResourceTableGetConst(res_tbl, rb->texture_slots[i].texture_id);
-            if (tr && tr->mtl_object) {
-                enc->setTexture(static_cast<MTL::Texture*>(tr->mtl_object),
-                                rb->texture_slots[i].metal_slot);
-            }
-        }
-        const uint32_t bcount = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
-            ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
-        for (uint32_t i = 0; i < bcount; ++i) {
-            if (rb->buffer_slots[i].buffer_id == MGL_RESOURCE_ID_INVALID) continue;
-            const MGLBackendResource* br =
-                mglResourceTableGetConst(res_tbl, rb->buffer_slots[i].buffer_id);
-            if (br && br->mtl_object) {
-                enc->setBuffer(static_cast<MTL::Buffer*>(br->mtl_object),
-                               static_cast<NS::UInteger>(rb->buffer_slots[i].offset),
-                               rb->buffer_slots[i].metal_slot);
-            }
-        }
-    }
+    v2BindComputeResources(r, enc, rb);
     enc->dispatchThreadgroups(static_cast<const MTL::Buffer*>(indirect_buf_mtl),
                               static_cast<NS::UInteger>(offset),
                               MTL::Size::Make(1, 1, 1));
@@ -947,6 +1124,7 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     if (!mglRenderV2PacketPathEnabled() || !renderer.device || renderer.v2Runtime) {
         return;
     }
+    v2BinaryArchiveCache().init(renderer.device);
     if (!renderer.v2Queue) {
         renderer.v2Queue = renderer.device->newCommandQueue();
     }
@@ -986,6 +1164,7 @@ void mglRenderV2ShutdownLocked(mgl::Renderer& renderer) {
         mglV2RuntimeDestroy(renderer.v2Runtime);
         renderer.v2Runtime = nullptr;
     }
+    v2BinaryArchiveCache().flushAndClear();
     v2UploadRingRegistry().clear();
     v2DefaultFBState().clear();
     v2PresentState().clear();
@@ -1200,10 +1379,14 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
         std::lock_guard<std::mutex> lock(reg.mutex);
         auto it = reg.entries.find(program_key);
         if (it != reg.entries.end()) {
-            old = it->second;
-            it->second = {vs, fs, cs};
+            old.vs = it->second.vs;
+            old.fs = it->second.fs;
+            old.cs = it->second.cs;
+            it->second.vs = vs;
+            it->second.fs = fs;
+            it->second.cs = cs;
         } else {
-            reg.entries.emplace(program_key, V2ProgramFunctions{vs, fs, cs});
+            reg.entries.emplace(program_key, V2ProgramFunctions{vs, fs, cs, nullptr, nullptr});
         }
     }
     if (old.vs) old.vs->release();
@@ -1213,6 +1396,46 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
     (void)vs_function;
     (void)fs_function;
     (void)cs_function;
+#endif
+}
+
+void mglRenderV2RegisterProgramMeshFunctions(uint64_t program_key,
+                                             void* object_function,
+                                             void* mesh_function,
+                                             void* fs_function) {
+    if (program_key == 0u || !mglRenderV2PacketPathEnabled()) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* obj_fn = static_cast<MTL::Function*>(object_function);
+    auto* mesh_fn = static_cast<MTL::Function*>(mesh_function);
+    auto* fs = static_cast<MTL::Function*>(fs_function);
+    if (obj_fn) obj_fn->retain();
+    if (mesh_fn) mesh_fn->retain();
+    if (fs) fs->retain();
+    V2ProgramFunctions old{};
+    {
+        V2ProgramRegistry& reg = v2ProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto it = reg.entries.find(program_key);
+        if (it != reg.entries.end()) {
+            old.object_fn = it->second.object_fn;
+            old.mesh_fn = it->second.mesh_fn;
+            it->second.object_fn = obj_fn;
+            it->second.mesh_fn = mesh_fn;
+            if (fs) {
+                old.fs = it->second.fs;
+                it->second.fs = fs;
+            }
+        } else {
+            reg.entries.emplace(program_key, V2ProgramFunctions{nullptr, fs, nullptr, obj_fn, mesh_fn});
+        }
+    }
+    if (old.object_fn) old.object_fn->release();
+    if (old.mesh_fn) old.mesh_fn->release();
+    if (old.fs) old.fs->release();
+#else
+    (void)object_function;
+    (void)mesh_function;
+    (void)fs_function;
 #endif
 }
 
@@ -1232,6 +1455,8 @@ void mglRenderV2UnregisterProgramFunctions(uint64_t program_key) {
     if (old.vs) old.vs->release();
     if (old.fs) old.fs->release();
     if (old.cs) old.cs->release();
+    if (old.object_fn) old.object_fn->release();
+    if (old.mesh_fn) old.mesh_fn->release();
 #endif
 }
 

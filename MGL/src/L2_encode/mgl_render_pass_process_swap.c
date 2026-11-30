@@ -73,6 +73,7 @@
 #include "mgl_ports_present.h"
 #include "mgl_draw_support.h"            /* mglDrawAdvancedBlendEquation */
 #include "mgl_ms_sample_loop.h"            /* post-depth coverage inputs */
+#include "mgl_render_api_v2.h"
 
 extern void mglLogRenderPassLifecycle(const char *tag, uint64_t call,
                                       GLMContext ctx, void *commandBufferOwner,
@@ -1052,6 +1053,12 @@ int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command)
                 0) {
             (void)mglPlatformShellApplyPendingDrawableSize(renderer);
             (void)mglRendererNextDrawable(renderer);
+            if (mglRenderV2PacketPathEnabled()) {
+                mglRenderV2SetDefaultFramebufferTextures(
+                    mglRendererDrawableTexture(renderer),
+                    mglPdDepthTextureFor(commandState),
+                    mglPdStencilTextureFor(commandState));
+            }
         }
     }
 
@@ -1361,6 +1368,13 @@ static int mglPdPresentTryBody(void *renderer, void *rawCtx)
                 (unsigned long)currentDrawableInfo.pixel_format);
     }
 
+    if (mglRenderV2PacketPathEnabled()) {
+        mglRenderV2SetDefaultFramebufferTextures(
+            currentDrawableTexture,
+            mglPdDepthTextureFor(commandState),
+            mglPdStencilTextureFor(commandState));
+        mglRenderV2SetPendingPresentDrawable(ctx->drawable);
+    }
     if (mglRenderPresentDrawableForCommandBufferOwner(
             commandState->currentCommandBufferOwner, ctx->drawable, NULL) != 0) {
         fprintf(stderr,
@@ -1791,6 +1805,12 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
                     (unsigned long long)swapCall);
             }
             (void)mglRendererNextDrawable(renderer);
+            if (mglRenderV2PacketPathEnabled()) {
+                mglRenderV2SetDefaultFramebufferTextures(
+                    mglRendererDrawableTexture(renderer),
+                    mglPdDepthTextureFor(commandState),
+                    mglPdStencilTextureFor(commandState));
+            }
             if (traceSwap) {
                 void *tex = mglRendererDrawableTexture(renderer);
                 mglTraceLog(

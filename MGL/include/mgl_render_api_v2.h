@@ -69,6 +69,10 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
                                          void *vs_function,
                                          void *fs_function,
                                          void *cs_function);
+void mglRenderV2RegisterProgramMeshFunctions(uint64_t program_key,
+                                             void *object_function,
+                                             void *mesh_function,
+                                             void *fs_function);
 void mglRenderV2UnregisterProgramFunctions(uint64_t program_key);
 
 /* Hand a Metal drawable to be presented by the next MGL_OP_PRESENT on v2Queue. */
