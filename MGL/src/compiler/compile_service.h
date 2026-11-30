@@ -75,6 +75,14 @@ bool mglCompileServiceWait(MGLCompileService *svc,
 
 void mglCompileResultFree(MGLCompileResult *res);
 
+/* Adjust active compile worker concurrency limit (for glMaxShaderCompilerThreadsKHR).
+ * Passing 0 restores the service's worker pool size; values > pool size are clamped. */
+void mglCompileServiceSetMaxThreads(MGLCompileService *svc, uint32_t max_threads);
+uint32_t mglCompileServiceGetMaxThreads(const MGLCompileService *svc);
+
+/* Set maximum disk cache budget in bytes (default 256 MB; 0 disables eviction). */
+void mglCompileServiceSetDiskCacheLimit(MGLCompileService *svc, uint64_t max_bytes);
+
 MGLCompileServiceStats mglCompileServiceGetStats(const MGLCompileService *svc);
 
 #ifdef __cplusplus

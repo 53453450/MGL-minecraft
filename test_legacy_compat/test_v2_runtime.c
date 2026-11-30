@@ -62,12 +62,20 @@ int main(void) {
     assert(mglV2RuntimeEncodeThread(rt) != NULL);
     assert(mglV2RuntimeCompiler(rt) != NULL);
 
-    /* 1. Async shader compile through runtime's compiler service. */
+    /* 1. Async shader compile through runtime's compiler service + KHR thread control. */
+    MGLCompileService *cs = mglV2RuntimeCompiler(rt);
+    assert(mglCompileServiceGetMaxThreads(cs) == 2);
+    mglCompileServiceSetMaxThreads(cs, 1);
+    assert(mglCompileServiceGetMaxThreads(cs) == 1);
+    mglCompileServiceSetMaxThreads(cs, 0);
+    assert(mglCompileServiceGetMaxThreads(cs) == 2);
+    mglCompileServiceSetDiskCacheLimit(cs, 1024u * 1024u);
+
     const char *glsl = "#version 460 core\nvoid main(){}";
     MGLCompileJobDesc job = {glsl, strlen(glsl), 0, 0, 28};
-    MGLCompileTicket tk = mglCompileServiceSubmit(mglV2RuntimeCompiler(rt), &job);
+    MGLCompileTicket tk = mglCompileServiceSubmit(cs, &job);
     MGLCompileResult cres;
-    assert(mglCompileServiceWait(mglV2RuntimeCompiler(rt), tk, &cres));
+    assert(mglCompileServiceWait(cs, tk, &cres));
     assert(cres.success && cres.metallib_size == 8);
     mglCompileResultFree(&cres);
 

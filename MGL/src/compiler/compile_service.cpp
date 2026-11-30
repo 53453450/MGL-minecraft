@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
 #include "compile_service.h"
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
@@ -75,6 +76,39 @@ bool writeDiskCacheAtomic(const std::string& dir, uint64_t key,
     return true;
 }
 
+void evictDiskCacheIfNeeded(const std::string& dir, uint64_t max_bytes) {
+    if (dir.empty() || max_bytes == 0u) return;
+    std::error_code ec;
+    struct Entry {
+        std::filesystem::path path;
+        uint64_t size;
+        std::filesystem::file_time_type mtime;
+    };
+    std::vector<Entry> entries;
+    uint64_t total = 0u;
+    for (const auto& de : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec) break;
+        if (!de.is_regular_file(ec)) continue;
+        if (de.path().extension() != ".mglair") continue;
+        const uint64_t sz = de.file_size(ec);
+        if (ec) continue;
+        const auto mt = de.last_write_time(ec);
+        if (ec) continue;
+        entries.push_back({de.path(), sz, mt});
+        total += sz;
+    }
+    if (total <= max_bytes) return;
+    std::sort(entries.begin(), entries.end(),
+              [](const Entry& a, const Entry& b) { return a.mtime < b.mtime; });
+    for (const auto& e : entries) {
+        if (total <= max_bytes) break;
+        std::error_code rm_ec;
+        if (std::filesystem::remove(e.path, rm_ec) && !rm_ec) {
+            total = (total >= e.size) ? (total - e.size) : 0u;
+        }
+    }
+}
+
 struct JobState {
     MGLCompileTicket     ticket = 0;
     uint64_t             key = 0;
@@ -102,6 +136,9 @@ struct MGLCompileService {
     std::condition_variable queue_cv;
     std::condition_variable done_cv;
     bool stop = false;
+    uint32_t max_active_workers = 4u;
+    uint32_t active_workers = 0u;
+    uint64_t max_disk_cache_bytes = 256ull * 1024ull * 1024ull;
 
     MGLCompileTicket next_ticket = 1;
     std::deque<std::shared_ptr<JobState>> queue;
@@ -173,6 +210,12 @@ struct MGLCompileService {
                 if (writeDiskCacheAtomic(cache_dir, job->key,
                                          out_bytes, out_size, job->ticket)) {
                     disk_cache_writes.fetch_add(1u, std::memory_order_relaxed);
+                    uint64_t limit = 0u;
+                    {
+                        std::lock_guard<std::mutex> lk(mutex);
+                        limit = max_disk_cache_bytes;
+                    }
+                    evictDiskCacheIfNeeded(cache_dir, limit);
                 }
             } else {
                 job->success = false;
@@ -197,12 +240,21 @@ struct MGLCompileService {
             std::shared_ptr<JobState> job;
             {
                 std::unique_lock<std::mutex> lk(mutex);
-                queue_cv.wait(lk, [this]() { return stop || !queue.empty(); });
+                queue_cv.wait(lk, [this]() {
+                    return stop || (!queue.empty() && active_workers < max_active_workers);
+                });
                 if (stop && queue.empty()) break;
+                if (queue.empty() || active_workers >= max_active_workers) continue;
                 job = std::move(queue.front());
                 queue.pop_front();
+                ++active_workers;
             }
             if (job) executeJob(job);
+            {
+                std::lock_guard<std::mutex> lk(mutex);
+                if (active_workers > 0u) --active_workers;
+            }
+            queue_cv.notify_one();
         }
     }
 };
@@ -232,6 +284,7 @@ MGLCompileService* mglCompileServiceCreate(uint32_t worker_count,
     }
     if (worker_count == 0u) worker_count = 2u;
     if (worker_count > 8u) worker_count = 8u;
+    svc->max_active_workers = worker_count;
     svc->workers.reserve(worker_count);
     for (uint32_t i = 0; i < worker_count; ++i) {
         svc->workers.emplace_back(&MGLCompileService::workerLoop, svc);
@@ -331,6 +384,39 @@ void mglCompileResultFree(MGLCompileResult* res) {
     std::free(res->metallib_bytes);
     std::free(res->error_log);
     std::memset(res, 0, sizeof(*res));
+}
+
+void mglCompileServiceSetMaxThreads(MGLCompileService* svc, uint32_t max_threads) {
+    if (!svc) return;
+    {
+        std::lock_guard<std::mutex> lk(svc->mutex);
+        const uint32_t pool_size = static_cast<uint32_t>(svc->workers.size());
+        if (max_threads == 0u || max_threads > pool_size) {
+            svc->max_active_workers = pool_size ? pool_size : 1u;
+        } else {
+            svc->max_active_workers = max_threads;
+        }
+    }
+    svc->queue_cv.notify_all();
+}
+
+uint32_t mglCompileServiceGetMaxThreads(const MGLCompileService* svc) {
+    if (!svc) return 0u;
+    std::lock_guard<std::mutex> lk(const_cast<MGLCompileService*>(svc)->mutex);
+    return svc->max_active_workers;
+}
+
+void mglCompileServiceSetDiskCacheLimit(MGLCompileService* svc, uint64_t max_bytes) {
+    if (!svc) return;
+    std::string dir;
+    {
+        std::lock_guard<std::mutex> lk(svc->mutex);
+        svc->max_disk_cache_bytes = max_bytes;
+        dir = svc->cache_dir;
+    }
+    if (max_bytes > 0u) {
+        evictDiskCacheIfNeeded(dir, max_bytes);
+    }
 }
 
 MGLCompileServiceStats mglCompileServiceGetStats(const MGLCompileService* svc) {

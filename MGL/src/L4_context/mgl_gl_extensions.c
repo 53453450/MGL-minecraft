@@ -30,6 +30,7 @@
 #include "pixel_utils.h"
 #include "mgl_draw_tess.h" /* mglXfbPrimitiveModeAccepts */
 #include "mgl_render_api_draw.h" /* mglRenderCheckedProduct (AUDIT-061) */
+#include "mgl_render_api_v2.h"
 #include "mgl_pso_format_class.h"
 
 #include "mgl_trace_log.h"
@@ -7672,10 +7673,10 @@ void mglPolygonOffsetClamp(GLMContext ctx, GLfloat factor, GLfloat units, GLfloa
 
 void mglMaxShaderCompilerThreadsKHR(GLMContext ctx, GLuint count)
 {
-	/* GL_ARB/KHR_parallel_shader_compile: the spec permits this to be a no-op
-	 * hint; we only store the value so GL_MAX_SHADER_COMPILER_THREADS_KHR
-	 * queries echo the last set value (initial value 0). */
 	STATE(var.max_shader_compiler_threads) = count;
+	if (mglRenderV2PacketPathEnabled()) {
+		mglRenderV2SetMaxShaderCompilerThreads((uint32_t)count);
+	}
 }
 
 void mglPopDebugGroup(GLMContext ctx)

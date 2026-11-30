@@ -1128,6 +1128,13 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     if (!renderer.v2Queue) {
         renderer.v2Queue = renderer.device->newCommandQueue();
     }
+    std::string shader_cache_dir;
+    if (envFlagTrueDefault("MGL_V2_SHADER_CACHE", true)) {
+        const char* home = std::getenv("HOME");
+        if (home && home[0]) {
+            shader_cache_dir = std::string(home) + "/Library/Caches/MGL/shaders_v2";
+        }
+    }
     MGLV2RuntimeConfig cfg{};
     cfg.mtl_device = renderer.device;
     cfg.shared_timeline = renderer.timeline;
@@ -1135,6 +1142,8 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     cfg.initial_resource_capacity = 1024u;
     cfg.async_encode_thread = envFlagTrueDefault("MGL_ENCODE_THREAD", true);
     cfg.paranoid_hazard = mgl_env_flag_enabled("MGL_HAZARD_STRICT_PARANOID") != 0;
+    cfg.compile_workers = 4u;
+    cfg.compile_cache_dir = shader_cache_dir.empty() ? nullptr : shader_cache_dir.c_str();
     cfg.encode_thread_hooks.user = &renderer;
     cfg.encode_thread_hooks.begin_command_buffer = &v2BeginCommandBuffer;
     cfg.encode_thread_hooks.commit_command_buffer = &v2CommitCommandBuffer;
@@ -1535,6 +1544,23 @@ bool mglRenderV2AllocUniformSlice(uint32_t size,
 #else
     (void)align;
     return false;
+#endif
+}
+
+void mglRenderV2SetMaxShaderCompilerThreads(uint32_t count) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    MGLV2Runtime* rt = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        rt = r.v2Runtime;
+    }
+    if (rt) {
+        MGLCompileService* svc = mglV2RuntimeCompiler(rt);
+        if (svc) mglCompileServiceSetMaxThreads(svc, count);
+    }
+#else
+    (void)count;
 #endif
 }
 

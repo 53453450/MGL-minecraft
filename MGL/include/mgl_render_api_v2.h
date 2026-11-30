@@ -93,6 +93,9 @@ bool mglRenderV2AllocUniformSlice(uint32_t size,
                                   uint32_t *out_offset,
                                   void **out_cpu_ptr);
 
+/* Control v2 async shader compiler concurrency (glMaxShaderCompilerThreadsKHR). */
+void mglRenderV2SetMaxShaderCompilerThreads(uint32_t count);
+
 /* Query live v2 executor counters for diagnostics / regression tests. */
 void mglRenderV2GetStats(uint64_t *packets_executed,
                          uint64_t *draws_issued,
