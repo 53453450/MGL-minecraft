@@ -31,6 +31,7 @@
 #include "mgl_air_tess_abi.h"
 #include "mgl_air_type.h"
 #include "mgl_air_varsym.h"
+#include "mgl_air_sparse_residency.h"
 #include "mgl_shader_abi.h"
 
 struct MGLExpr;
@@ -39,6 +40,8 @@ struct MGLIRSymbol;
 struct MGLIRType;
 struct MGLStmt;
 struct MGLSubroutineType;
+struct MGLFrontendSession;
+struct MGLLogicOpVariant;
 struct MGLTranslationUnit;
 
 namespace mgl::air {
@@ -472,6 +475,45 @@ llvm::Value *emitCallUnimplemented(
 llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
                              const char *name, const MGLIRModule *mod,
                              const std::map<std::string, MType> &locals);
+
+/* air_module.cpp / mgl_air_backend.cpp entry contract */
+enum class CaptureKind {
+    None = 0,
+    VsXfb = 1,
+    Tess = 2,
+    CullDistance = 3,
+};
+
+struct CompileOptions {
+    int stage = 0;
+    CaptureKind capture = CaptureKind::None;
+    bool has_gs = false;
+    bool direct_primitive_id = false;
+    bool force_tes_compute = false;
+    bool tes_vertex_render = false;
+    bool clip_depth_zero_to_one = false;
+    bool fs_clip_emulate = false;
+    bool software_sampler_reduction = false;
+    int advanced_blend_equation = -1;
+    bool *out_noop_fragment = nullptr;
+    const MGLLogicOpVariant *logic_op = nullptr;
+    const char *const *attrib_names = nullptr;
+    uint32_t tessPatchVertices = 0;
+    uint32_t sparseResidencyBufferIndex =
+        kMGLSparseResidencyDefaultBufferIndex;
+    const MGLShaderResourceList *iface_location_peers = nullptr;
+    MGLFrontendSession *session_in = nullptr;
+};
+
+void mglAirSetErr(char *err_buf, size_t err_cap, const char *fmt, ...);
+bool translationUnitUsesRuntimeArrayLength(
+    const MGLTranslationUnit *tu, const MGLIRModule *mod);
+uint32_t airSharedVarSize(const MGLIRType *ty);
+uint32_t airSharedMemoryBytes(const MGLIRModule *mod);
+char *airPrepareLegacySource(const char *src, int air_stage);
+int compileGLSLImpl(const char *src, const CompileOptions &opt,
+                    unsigned char **metallib_out, size_t *size_out,
+                    char *err_buf, size_t err_cap);
 } /* namespace mgl::air */
 
 #endif /* MGL_AIR_BACKEND_INTERNAL_H */
