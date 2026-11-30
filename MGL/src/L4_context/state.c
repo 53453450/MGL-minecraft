@@ -188,7 +188,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         if (vao) {
             if (vao->element_array.buffer) {
                 fe->vertex_input.element_buffer_id =
-                    (MGLResourceId)mglRenderBufferV2ResourceId(vao->element_array.buffer);
+                    (MGLResourceId)mglRenderBufferEnsureV2ResourceId(vao->element_array.buffer);
             }
             fe->vertex_input.enabled_attrib_mask = (uint16_t)(vao->enabled_attribs & 0xFFFFu);
             uint16_t used_mask = 0u;
@@ -208,7 +208,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 const BufferBinding *b = &vao->bindings[i];
                 if (b->buffer) {
                     fe->vertex_input.bindings[i].buffer_id =
-                        (MGLResourceId)mglRenderBufferV2ResourceId(b->buffer);
+                        (MGLResourceId)mglRenderBufferEnsureV2ResourceId(b->buffer);
                     used_mask |= (uint16_t)(1u << i);
                 }
                 fe->vertex_input.bindings[i].stride = (uint32_t)b->stride;
@@ -312,7 +312,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     if (slot >= MAX_BINDABLE_BUFFERS) break;
                     const BufferBaseTarget *tgt = &bb->buffers[slot];
                     if (!tgt->buf) continue;
-                    uint32_t rid = mglRenderBufferV2ResourceId(tgt->buf);
+                    uint32_t rid = mglRenderBufferEnsureV2ResourceId(tgt->buf);
                     if (rid == 0u) continue;
                     fe->resources.buffer_slots[bcount].buffer_id = (MGLResourceId)rid;
                     fe->resources.buffer_slots[bcount].metal_slot = (uint16_t)slot;

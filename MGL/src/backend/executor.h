@@ -91,6 +91,8 @@ typedef struct MGLExecutorStats {
     uint64_t xfb_ops;
     uint64_t timeline_signals;
     uint64_t presents;
+    uint64_t draw_skipped_missing_ibo;
+    uint64_t draw_skipped_missing_indirect;
 } MGLExecutorStats;
 
 typedef struct MGLExecutor MGLExecutor;

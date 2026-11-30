@@ -155,7 +155,7 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
     }
 
     if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
-        uint32_t rid = mglRenderBufferV2ResourceId(buf);
+        uint32_t rid = mglRenderBufferEnsureV2ResourceId(buf);
         if (rid != MGL_RESOURCE_ID_INVALID) {
             mglContextSyncFeBlocks(ctx,
                                    (1u << MGL_BLK_PROGRAM) |

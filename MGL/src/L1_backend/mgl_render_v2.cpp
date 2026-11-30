@@ -1147,11 +1147,10 @@ void v2DispatchComputeIndirect(void* user,
 }
 
 void v2PresentDrawable(void* /*user*/, void* mtl_cb) {
-    auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
     MTL::Drawable* drawable = v2PresentState().take();
     if (!drawable) return;
-    if (cb) {
-        cb->presentDrawable(drawable);
+    if (mtl_cb && mglRenderV2OwnsPresent()) {
+        static_cast<MTL::CommandBuffer*>(mtl_cb)->presentDrawable(drawable);
     }
     drawable->release();
 }
@@ -1239,6 +1238,11 @@ bool mglRenderV2PacketPathEnabled(void) {
 
 bool mglRenderV2ImmediateFlushEnabled(void) {
     return mgl_env_flag_enabled("MGL_IMMEDIATE_FLUSH") != 0;
+}
+
+bool mglRenderV2OwnsPresent(void) {
+    return mglRenderV2PacketPathEnabled() &&
+           (mgl_env_flag_enabled("MGL_V2_PRESENT") != 0);
 }
 
 uint64_t mglRenderV2SubmitPackets(const void* packets,
@@ -1632,6 +1636,35 @@ void mglRenderV2GetStats(uint64_t* packets_executed,
     if (multi_draw_batches) *multi_draw_batches = st.multi_draw_batches;
     if (compute_dispatches) *compute_dispatches = st.compute_dispatches;
     if (blit_copies) *blit_copies = st.blit_copies;
+#endif
+}
+
+void mglRenderV2GetSkipStats(uint64_t* exec_missing_ibo,
+                             uint64_t* exec_missing_indirect,
+                             uint64_t* shadow_missing_ibo,
+                             uint64_t* shadow_missing_indirect) {
+    if (exec_missing_ibo) *exec_missing_ibo = 0u;
+    if (exec_missing_indirect) *exec_missing_indirect = 0u;
+    if (shadow_missing_ibo) *shadow_missing_ibo = 0u;
+    if (shadow_missing_indirect) *shadow_missing_indirect = 0u;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    MGLV2Runtime* rt = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        rt = r.v2Runtime;
+    }
+    if (!rt) return;
+    MGLExecutor* exec = mglV2RuntimeExecutor(rt);
+    if (!exec) return;
+    MGLExecutorStats st = mglExecutorGetStats(exec);
+    if (exec_missing_ibo) *exec_missing_ibo = st.draw_skipped_missing_ibo;
+    if (exec_missing_indirect) *exec_missing_indirect = st.draw_skipped_missing_indirect;
+    const MGLEncoderShadow* sh = mglExecutorGetShadow(exec);
+    if (sh) {
+        if (shadow_missing_ibo) *shadow_missing_ibo = sh->stats.draw_skipped_missing_ibo;
+        if (shadow_missing_indirect) *shadow_missing_indirect = sh->stats.draw_skipped_missing_indirect;
+    }
 #endif
 }
 

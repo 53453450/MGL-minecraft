@@ -1373,7 +1373,9 @@ static int mglPdPresentTryBody(void *renderer, void *rawCtx)
             currentDrawableTexture,
             mglPdDepthTextureFor(commandState),
             mglPdStencilTextureFor(commandState));
-        mglRenderV2SetPendingPresentDrawable(ctx->drawable);
+        if (mglRenderV2OwnsPresent()) {
+            mglRenderV2SetPendingPresentDrawable(ctx->drawable);
+        }
     }
     if (mglRenderPresentDrawableForCommandBufferOwner(
             commandState->currentCommandBufferOwner, ctx->drawable, NULL) != 0) {

@@ -434,11 +434,109 @@ static void test_extended_packets(void) {
     printf("  [PASS] v2_extended_packets (multi_draw + draw/dispatch_indirect + barrier + update_tex + mipmap + blit_fb + query + xfb)\n");
 }
 
+static uint32_t g_dispatch_gx = 0, g_dispatch_gy = 0, g_dispatch_gz = 0;
+static void test_dispatch_compute_cb(void *user, void *mtl_compute_encoder,
+                                     uint32_t gx, uint32_t gy, uint32_t gz) {
+    (void)user; (void)mtl_compute_encoder;
+    g_dispatch_gx = gx;
+    g_dispatch_gy = gy;
+    g_dispatch_gz = gz;
+}
+
+static void test_null_buffer_guards_and_dispatch_gz(void) {
+    /* 1. Direct EncoderShadow null-buffer guards (must not dereference encoder). */
+    MGLEncoderShadow sh;
+    memset(&sh, 0, sizeof(sh));
+    mglEncoderShadowReset(&sh, &dummy_enc_tag);
+    mglEncoderShadowDrawIndexedPrimitives(&sh, 0x0004u, 6u, 0x1403u, NULL, 0u, 1u, 0, 0u);
+    mglEncoderShadowDrawPrimitivesIndirect(&sh, 0x0004u, NULL, 0u);
+    mglEncoderShadowDrawIndexedPrimitivesIndirect(&sh, 0x0004u, 0x1403u, NULL, 0u, &dummy_enc_tag, 0u);
+    mglEncoderShadowDrawIndexedPrimitivesIndirect(&sh, 0x0004u, 0x1403u, &dummy_enc_tag, 0u, NULL, 0u);
+    assert(sh.stats.draw_calls == 0);
+    assert(sh.stats.draw_skipped_missing_ibo == 2);
+    assert(sh.stats.draw_skipped_missing_indirect == 2);
+
+    /* 2. Executor null-IBO / null-indirect guards + MGL_OP_COMPUTE_DISPATCH groups_z. */
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    int fake_ind = 99;
+    MGLResourceId ind_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &fake_ind, 256, true);
+
+    MGLExecutorHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.begin_render_pass = test_begin_render_cb;
+    hooks.begin_compute_pass = test_begin_compute_cb;
+    hooks.dispatch_compute = test_dispatch_compute_cb;
+
+    MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+    assert(exec != NULL);
+
+    MGLPayloadMultiDrawIndexed mdi[2] = {{6, 0, 0}, {6, 12, 4}};
+    uint8_t payload[64];
+    memset(payload, 0, sizeof(payload));
+    memcpy(payload, mdi, sizeof(mdi));
+
+    MGLPacket pkts[5];
+    memset(pkts, 0, sizeof(pkts));
+    /* Indexed draw with no bound vertex_input / element_buffer_id == 0 */
+    pkts[0].kind = MGL_PKT_DRAW_INDEXED;
+    pkts[0].prim_mode = 0x0004u;
+    pkts[0].flags = MGL_PKT_FLAG_INDEX_U16;
+    pkts[0].u.indexed.count = 6;
+    pkts[0].u.indexed.instances = 1;
+
+    /* Multi-draw indexed (2 sub-draws) with missing IBO */
+    pkts[1].kind = MGL_PKT_MULTI_DRAW_INDEXED;
+    pkts[1].prim_mode = 0x0004u;
+    pkts[1].flags = MGL_PKT_FLAG_INDEX_U16;
+    pkts[1].payload_offset = 0;
+    pkts[1].u.multi.draw_count = 2;
+
+    /* Indirect non-indexed draw with missing indirect buffer */
+    pkts[2].kind = MGL_PKT_DRAW_INDIRECT;
+    pkts[2].prim_mode = 0x0004u;
+    pkts[2].u.indirect.buf = 0;
+
+    /* Indirect indexed draw with valid indirect buffer but missing IBO */
+    pkts[3].kind = MGL_PKT_DRAW_INDIRECT;
+    pkts[3].prim_mode = 0x0004u;
+    pkts[3].flags = MGL_PKT_FLAG_INDEX_U16;
+    pkts[3].u.indirect.buf = ind_id;
+    pkts[3].u.indirect.max_draws = 1u;
+
+    /* Compute dispatch verifying groups_z (op.arg3) forwarding */
+    pkts[4].kind = MGL_PKT_DISPATCH;
+    pkts[4].u.dispatch.groups_x = 4;
+    pkts[4].u.dispatch.groups_y = 5;
+    pkts[4].u.dispatch.groups_z = 7;
+
+    g_dispatch_gx = g_dispatch_gy = g_dispatch_gz = 0;
+    mglExecutorBeginCommandBuffer(exec, NULL);
+    assert(mglExecutorExecutePackets(exec, pkts, 5, payload, sizeof(payload), NULL, NULL) == 0);
+    mglExecutorEndCommandBuffer(exec);
+
+    MGLExecutorStats st = mglExecutorGetStats(exec);
+    assert(st.draws_issued == 0);
+    assert(st.draw_skipped_missing_ibo == 3);      /* 1 draw_indexed + 1 multi_draw_indexed + 1 indirect_indexed */
+    assert(st.draw_skipped_missing_indirect == 1); /* 1 indirect missing buf */
+    assert(st.compute_dispatches == 1);
+    assert(g_dispatch_gx == 4 && g_dispatch_gy == 5 && g_dispatch_gz == 7);
+
+    mglExecutorDestroy(exec);
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] v2_null_buffer_guards_and_dispatch_gz (ibo_skip=%llu, ind_skip=%llu, gz=%u)\n",
+           (unsigned long long)st.draw_skipped_missing_ibo,
+           (unsigned long long)st.draw_skipped_missing_indirect,
+           g_dispatch_gz);
+}
+
 int main(void) {
     printf("=== test_v2_pipeline ===\n");
     test_memory_pool();
     test_end_to_end_pipeline();
     test_extended_packets();
+    test_null_buffer_guards_and_dispatch_gz();
     printf("ALL V2 PIPELINE TESTS PASSED.\n");
     return 0;
 }

@@ -20,6 +20,10 @@ bool mglRenderV2PacketPathEnabled(void);
 /* Returns true when MGL_IMMEDIATE_FLUSH=1 is set (MooGL-style per-packet inline drain). */
 bool mglRenderV2ImmediateFlushEnabled(void);
 
+/* Returns true only when v2 owns drawable presentation (MGL_V2_PRESENT=1).
+ * In default shadow mode the legacy swap path owns CAMetalDrawable. */
+bool mglRenderV2OwnsPresent(void);
+
 /* Submit an immutable packet slice to the renderer's MGLV2Runtime.
  * Caller retains ownership of chunk memory until `release_fn(chunk_handle, release_user)`
  * runs on the encode thread (or inline when MGL_ENCODE_THREAD=0).
@@ -102,6 +106,12 @@ void mglRenderV2GetStats(uint64_t *packets_executed,
                          uint64_t *multi_draw_batches,
                          uint64_t *compute_dispatches,
                          uint64_t *blit_copies);
+
+/* Query live v2 skipped-draw miss counters (missing IBO / indirect buffer). */
+void mglRenderV2GetSkipStats(uint64_t *exec_missing_ibo,
+                             uint64_t *exec_missing_indirect,
+                             uint64_t *shadow_missing_ibo,
+                             uint64_t *shadow_missing_indirect);
 
 #ifdef __cplusplus
 }

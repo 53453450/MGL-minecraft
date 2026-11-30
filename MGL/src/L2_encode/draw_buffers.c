@@ -2341,7 +2341,7 @@ void mglDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirect)
                         (unsigned)mode, indirect, (unsigned)mglTraceDrawProgram(ctx));
     if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
         Buffer *ibuf = STATE(buffers[_DRAW_INDIRECT_BUFFER]);
-        uint32_t rid = mglRenderBufferV2ResourceId(ibuf);
+        uint32_t rid = mglRenderBufferEnsureV2ResourceId(ibuf);
         if (rid != MGL_RESOURCE_ID_INVALID) {
             mglContextSyncFeBlocks(ctx,
                                    (1u << MGL_BLK_VERTEX_INPUT) |
@@ -2429,7 +2429,7 @@ void mglDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, const voi
                         (unsigned)mode, (unsigned)type, indirect, (unsigned)mglTraceDrawProgram(ctx));
     if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
         Buffer *ibuf = STATE(buffers[_DRAW_INDIRECT_BUFFER]);
-        uint32_t rid = mglRenderBufferV2ResourceId(ibuf);
+        uint32_t rid = mglRenderBufferEnsureV2ResourceId(ibuf);
         if (rid != MGL_RESOURCE_ID_INVALID) {
             mglContextSyncFeBlocks(ctx,
                                    (1u << MGL_BLK_VERTEX_INPUT) |

@@ -165,6 +165,11 @@ void *mglRenderBufferHandle(const Buffer *buffer);
 /* FE-safe: v2 resource table handle for this buffer, or 0 if unregistered. */
 uint32_t mglRenderBufferV2ResourceId(const Buffer *buffer);
 
+/* FE-safe: materialize Metal storage + v2 resource table entry on demand when
+ * MGL_V2_PACKET_PATH=1 so draw packets recorded before legacy encode see a
+ * valid handle. Returns 0 when v2 is off or storage cannot be bound. */
+uint32_t mglRenderBufferEnsureV2ResourceId(Buffer *buffer);
+
 void mglRenderBufferSubData(GLMContext glm_ctx,
                                Buffer *buffer,
                                size_t offset,

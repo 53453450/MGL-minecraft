@@ -41,6 +41,8 @@ typedef struct MGLShadowStats {
     uint64_t sampler_skipped;
     uint64_t draw_calls;
     uint64_t mesh_draw_calls;
+    uint64_t draw_skipped_missing_ibo;
+    uint64_t draw_skipped_missing_indirect;
 } MGLShadowStats;
 
 typedef struct MGLEncoderShadow {

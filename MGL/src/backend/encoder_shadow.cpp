@@ -373,6 +373,10 @@ void mglEncoderShadowDrawIndexedPrimitives(MGLEncoderShadow* shadow,
                                            int32_t base_vertex,
                                            uint32_t base_instance) {
     if (!shadow) return;
+    if (!mtl_index_buffer) {
+        shadow->stats.draw_skipped_missing_ibo++;
+        return;
+    }
     shadow->stats.draw_calls++;
 #ifndef MGL_ENCODER_SHADOW_DRY_RUN
     if (auto* enc = asEncoder(shadow->encoder)) {
@@ -423,14 +427,16 @@ void mglEncoderShadowDrawPrimitivesIndirect(MGLEncoderShadow* shadow,
                                             const void* mtl_indirect_buffer,
                                             uint64_t indirect_buffer_offset) {
     if (!shadow) return;
+    if (!mtl_indirect_buffer) {
+        shadow->stats.draw_skipped_missing_indirect++;
+        return;
+    }
     shadow->stats.draw_calls++;
 #ifndef MGL_ENCODER_SHADOW_DRY_RUN
     if (auto* enc = asEncoder(shadow->encoder)) {
-        if (mtl_indirect_buffer) {
-            enc->drawPrimitives(static_cast<MTL::PrimitiveType>(mtl_primitive_type),
-                                static_cast<const MTL::Buffer*>(mtl_indirect_buffer),
-                                static_cast<NS::UInteger>(indirect_buffer_offset));
-        }
+        enc->drawPrimitives(static_cast<MTL::PrimitiveType>(mtl_primitive_type),
+                            static_cast<const MTL::Buffer*>(mtl_indirect_buffer),
+                            static_cast<NS::UInteger>(indirect_buffer_offset));
     }
 #else
     (void)mtl_primitive_type;
@@ -447,18 +453,24 @@ void mglEncoderShadowDrawIndexedPrimitivesIndirect(MGLEncoderShadow* shadow,
                                                    const void* mtl_indirect_buffer,
                                                    uint64_t indirect_buffer_offset) {
     if (!shadow) return;
+    if (!mtl_index_buffer) {
+        shadow->stats.draw_skipped_missing_ibo++;
+        return;
+    }
+    if (!mtl_indirect_buffer) {
+        shadow->stats.draw_skipped_missing_indirect++;
+        return;
+    }
     shadow->stats.draw_calls++;
 #ifndef MGL_ENCODER_SHADOW_DRY_RUN
     if (auto* enc = asEncoder(shadow->encoder)) {
-        if (mtl_index_buffer && mtl_indirect_buffer) {
-            enc->drawIndexedPrimitives(
-                static_cast<MTL::PrimitiveType>(mtl_primitive_type),
-                static_cast<MTL::IndexType>(mtl_index_type),
-                static_cast<const MTL::Buffer*>(mtl_index_buffer),
-                static_cast<NS::UInteger>(index_buffer_offset),
-                static_cast<const MTL::Buffer*>(mtl_indirect_buffer),
-                static_cast<NS::UInteger>(indirect_buffer_offset));
-        }
+        enc->drawIndexedPrimitives(
+            static_cast<MTL::PrimitiveType>(mtl_primitive_type),
+            static_cast<MTL::IndexType>(mtl_index_type),
+            static_cast<const MTL::Buffer*>(mtl_index_buffer),
+            static_cast<NS::UInteger>(index_buffer_offset),
+            static_cast<const MTL::Buffer*>(mtl_indirect_buffer),
+            static_cast<NS::UInteger>(indirect_buffer_offset));
     }
 #else
     (void)mtl_primitive_type;

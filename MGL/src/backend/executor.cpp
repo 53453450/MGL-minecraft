@@ -397,6 +397,10 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                             if (r) ibo_mtl = r->mtl_object;
                         }
                     }
+                    if (!ibo_mtl) {
+                        exec->stats.draw_skipped_missing_ibo++;
+                        break;
+                    }
                     mglEncoderShadowDrawIndexedPrimitives(&exec->shadow,
                                                           glPrimToMtl(op.prim_mode),
                                                           op.arg0,
@@ -434,6 +438,10 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                 mglResourceTableGetConst(exec->resources, vi->element_buffer_id);
                             if (r) ibo_mtl = r->mtl_object;
                         }
+                    }
+                    if (!ibo_mtl) {
+                        exec->stats.draw_skipped_missing_ibo++;
+                        break;
                     }
                     const uint32_t draw_count = op.arg0;
                     const uint32_t base_instance = op.arg1;
@@ -505,11 +513,11 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                     : nullptr;
                             exec->hooks.dispatch_compute_blocks(
                                 exec->hooks.user, exec->active_encoder, prog, rb,
-                                op.arg0, op.arg1, static_cast<uint32_t>(op.arg2));
+                                op.arg0, op.arg1, op.arg3);
                         } else if (exec->hooks.dispatch_compute) {
                             exec->hooks.dispatch_compute(
                                 exec->hooks.user, exec->active_encoder,
-                                op.arg0, op.arg1, static_cast<uint32_t>(op.arg2));
+                                op.arg0, op.arg1, op.arg3);
                         }
                     }
                     exec->stats.compute_dispatches++;
@@ -656,6 +664,10 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                             mglResourceTableGetConst(exec->resources, op.arg0);
                         if (ir) indirect_mtl = ir->mtl_object;
                     }
+                    if (!indirect_mtl) {
+                        exec->stats.draw_skipped_missing_indirect++;
+                        break;
+                    }
                     if (op.arg2 != 0) {
                         const void* ibo_mtl = nullptr;
                         if (exec->resources && lookup &&
@@ -668,6 +680,10 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                     mglResourceTableGetConst(exec->resources, vi->element_buffer_id);
                                 if (r) ibo_mtl = r->mtl_object;
                             }
+                        }
+                        if (!ibo_mtl) {
+                            exec->stats.draw_skipped_missing_ibo++;
+                            break;
                         }
                         mglEncoderShadowDrawIndexedPrimitivesIndirect(
                             &exec->shadow, glPrimToMtl(op.prim_mode),

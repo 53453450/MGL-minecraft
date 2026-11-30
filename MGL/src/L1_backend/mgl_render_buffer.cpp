@@ -951,6 +951,32 @@ extern "C" uint32_t mglRenderBufferV2ResourceId(const Buffer* buffer) {
     return (buffer && buffer->backend) ? buffer->backend->v2_resource_id : 0u;
 }
 
+extern "C" uint32_t mglRenderBufferEnsureV2ResourceId(Buffer* buffer) {
+    if (!buffer) return 0u;
+    if (buffer->backend && buffer->backend->v2_resource_id != 0u) {
+        return buffer->backend->v2_resource_id;
+    }
+    if (!mglRenderV2PacketPathEnabled() || buffer->size <= 0) {
+        return 0u;
+    }
+    void* mtl = mglBufferMtl(buffer);
+    if (!mtl) {
+        char err[128] = {};
+        if (mglRenderBindBufferStorage(buffer, err, sizeof(err)) !=
+            MGL_RENDER_BUFFER_BOUND) {
+            return 0u;
+        }
+        return buffer->backend ? buffer->backend->v2_resource_id : 0u;
+    }
+    MGLBufferBackend* backend = mglBufferBackendEnsure(buffer);
+    backend->v2_resource_id = mglRenderV2SyncResource(
+        backend->v2_resource_id, MGL_RENDER_V2_RES_BUFFER, mtl,
+        static_cast<uint64_t>(buffer->size),
+        mglBufferStorageIsPersistent(buffer->storage_flags) ||
+            mglBufferStorageIsClient(buffer->storage_flags));
+    return backend->v2_resource_id;
+}
+
 Buffer* mglRenderAcquirePackedStructBuffer(const void* data,
                                                size_t size,
                                                char* err,
