@@ -3347,7 +3347,7 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
     if (mask & GL_COLOR_BUFFER_BIT) {
         mglBlitRGB10A2Shadow(ctx, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1);
     }
-    if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+    if (ctx->fe_recorder && ctx->fe_state && mglRenderV2PacketPathEnabled()) {
         MGLResourceId src_id = MGL_RESOURCE_ID_INVALID;
         MGLResourceId dst_id = MGL_RESOURCE_ID_INVALID;
         Framebuffer *rfbo = STATE(readbuffer);
@@ -3361,7 +3361,7 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
             if (t) dst_id = mglRenderTextureV2ResourceId(t);
         }
         MGLPayloadBlit bl = {srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, (uint32_t)mask, (uint32_t)filter};
-        (void)mglRecPushBlitFramebuffer(ctx->fe_recorder, &ctx->fe_state, src_id, dst_id, &bl);
+        (void)mglRecPushBlitFramebuffer(ctx->fe_recorder, ctx->fe_state, src_id, dst_id, &bl);
     }
     GLbitfield backendMask = mask;
     if (backendMask != 0u) {

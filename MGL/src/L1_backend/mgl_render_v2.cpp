@@ -742,7 +742,9 @@ void v2BlitFramebuffer(void* /*user*/,
         if (!src) src = def_c;
         if (!dst) dst = def_c;
     }
-    if (src && dst && src->pixelFormat() == dst->pixelFormat()) {
+    if (src && dst &&
+        src->pixelFormat() == dst->pixelFormat() &&
+        src->sampleCount() == dst->sampleCount()) {
         const int32_t sw = blit->src_x1 - blit->src_x0;
         const int32_t sh = blit->src_y1 - blit->src_y0;
         const int32_t dw = blit->dst_x1 - blit->dst_x0;
