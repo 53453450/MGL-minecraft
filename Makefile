@@ -220,12 +220,12 @@ $(AUX_BUILD_DIR)/%.metallib: $(AUX_BUILD_DIR)/%.air
 $(AUX_ASSET_STAMP): MGL/aux_shaders/MANIFEST $(AUX_METALLIBS) scripts/gen_aux_assets.py
 	@mkdir -p $(dir $@)
 	python3 scripts/gen_aux_assets.py MGL/aux_shaders/MANIFEST \
-		$(AUX_BUILD_DIR) MGL/include/mgl_aux_assets.h MGL/src/L1_backend/mgl_aux_assets.c
+		$(AUX_BUILD_DIR) MGL/include/mgl_aux_assets.h MGL/src/backend/mgl_aux_assets.c
 	@touch $@
 
 # The generated table is part of both dylibs; regenerate it before compiling.
-$(build_core_dir)/MGL/src/L1_backend/mgl_aux_assets.o: $(AUX_ASSET_STAMP)
-$(build_es_dir)/MGL/src/L1_backend/mgl_aux_assets.o: $(AUX_ASSET_STAMP)
+$(build_core_dir)/MGL/src/backend/mgl_aux_assets.o: $(AUX_ASSET_STAMP)
+$(build_es_dir)/MGL/src/backend/mgl_aux_assets.o: $(AUX_ASSET_STAMP)
 
 mgl_srcs_cpp := \
 	$(wildcard MGL/src/abi/*.cpp) \
@@ -356,7 +356,7 @@ LLVM_ROOT ?= $(if $(strip $(BREW_LLVM15)),$(BREW_LLVM15),/opt/homebrew/opt/llvm@
 LLVM_CXX ?= $(APPLE_CLANG)
 LLVM_CXXFLAGS := -std=c++20 -isysroot $(SDK_ROOT) -I$(LLVM_ROOT)/include -IMGL/include \
 	-IMGL/src -IMGL/src/compiler -IMGL/src/platform \
-	-IMGL/src/L1_backend \
+	-IMGL/src/backend -IMGL/src/L1_backend \
 	-IMGL/include/GL \
 	-Iexternal/metal-cpp
 LLVM_LDFLAGS := -L$(LLVM_ROOT)/lib -lLLVM-15 -lc++
@@ -367,7 +367,7 @@ LLVM_LDFLAGS := -L$(LLVM_ROOT)/lib -lLLVM-15 -lc++
 # mgl_types_sync.h / mgl_frame_activity.h (C++ branches use <atomic>).
 M1_AIR_CXXFLAGS := -std=c++20 -I$(LLVM_ROOT)/include -IMGL/include \
 	-IMGL/src -IMGL/src/compiler -IMGL/src/platform \
-	-IMGL/src/L1_backend \
+	-IMGL/src/backend -IMGL/src/L1_backend \
 	-IMGL/include/GL \
 	-Iexternal/metal-cpp
 CXXFLAGS_GL_CORE := $(CXXFLAGS) -DMGL_GL_CORE $(M1_AIR_CXXFLAGS)
@@ -995,7 +995,7 @@ $(build_dir)/test_clear_stage_compile_state: test_legacy_compat/test_clear_stage
 		test_legacy_compat/uniform_seed_stubs.c \
 	MGL/src/frontend/mgl_program_reflection.c MGL/include/mgl_program_reflection.h \
 	MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c MGL/src/compiler/mgl_glsl_cpp.c \
-	MGL/src/L1_backend/mgl_metal_ref.c MGL/include/mgl_metal_ref.h \
+	MGL/src/backend/mgl_metal_ref.c MGL/include/mgl_metal_ref.h \
 	MGL/src/compiler/mgl_uniform_reflection.c MGL/src/lowering/mgl_binding_policy.c
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
@@ -1004,7 +1004,7 @@ $(build_dir)/test_clear_stage_compile_state: test_legacy_compat/test_clear_stage
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_clear_stage_compile_state.c \
 		test_legacy_compat/uniform_seed_stubs.c \
-		MGL/src/frontend/mgl_program_reflection.c MGL/src/L1_backend/mgl_metal_ref.c \
+		MGL/src/frontend/mgl_program_reflection.c MGL/src/backend/mgl_metal_ref.c \
 		MGL/src/compiler/mgl_uniform_reflection.c MGL/src/lowering/mgl_binding_policy.c \
 		MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c MGL/src/compiler/mgl_glsl_cpp.c \
 		-framework CoreFoundation -framework Foundation -framework Metal \
@@ -1017,7 +1017,7 @@ $(build_dir)/test_per_vertex_signature: test_legacy_compat/test_per_vertex_signa
 		test_legacy_compat/uniform_seed_stubs.c \
 	MGL/src/frontend/mgl_program_reflection.c MGL/include/mgl_program_reflection.h \
 	MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c MGL/src/compiler/mgl_glsl_cpp.c \
-	MGL/src/L1_backend/mgl_metal_ref.c MGL/include/mgl_metal_ref.h \
+	MGL/src/backend/mgl_metal_ref.c MGL/include/mgl_metal_ref.h \
 	MGL/src/compiler/mgl_uniform_reflection.c MGL/src/lowering/mgl_binding_policy.c
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
@@ -1026,7 +1026,7 @@ $(build_dir)/test_per_vertex_signature: test_legacy_compat/test_per_vertex_signa
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_per_vertex_signature.c \
 		test_legacy_compat/uniform_seed_stubs.c \
-		MGL/src/frontend/mgl_program_reflection.c MGL/src/L1_backend/mgl_metal_ref.c \
+		MGL/src/frontend/mgl_program_reflection.c MGL/src/backend/mgl_metal_ref.c \
 		MGL/src/compiler/mgl_uniform_reflection.c MGL/src/lowering/mgl_binding_policy.c \
 		MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c MGL/src/compiler/mgl_glsl_cpp.c \
 		-framework CoreFoundation -framework Foundation -framework Metal \
@@ -1151,17 +1151,17 @@ $(build_dir)/test_sampler_plan: test_legacy_compat/test_sampler_plan.c \
 test-sampler-plan: $(build_dir)/test_sampler_plan
 	$(build_dir)/test_sampler_plan
 
-$(build_dir)/test_sampler_backend_impl.o: MGL/src/L1_backend/mgl_sampler_backend.c \
+$(build_dir)/test_sampler_backend_impl.o: MGL/src/backend/mgl_sampler_backend.c \
 		MGL/include/mgl_sampler_backend.h MGL/include/mgl_backend_objects.h
 	@mkdir -p $(dir $@)
 	$(CC) -Wall -Wextra -Werror -g -O0 -std=c11 -isysroot $(SDK_ROOT) \
 		-IMGL/include -IMGL/include/GL -Dcalloc=mglTestCalloc -c $< -o $@
 
 $(build_dir)/test_sampler_backend: test_legacy_compat/test_sampler_backend.c \
-		$(build_dir)/test_sampler_backend_impl.o MGL/src/L1_backend/mgl_metal_ref.c
+		$(build_dir)/test_sampler_backend_impl.o MGL/src/backend/mgl_metal_ref.c
 	$(CC) -Wall -Wextra -Werror -g -O0 -std=c11 -isysroot $(SDK_ROOT) \
 		-IMGL/include -IMGL/include/GL test_legacy_compat/test_sampler_backend.c \
-		$(build_dir)/test_sampler_backend_impl.o MGL/src/L1_backend/mgl_metal_ref.c \
+		$(build_dir)/test_sampler_backend_impl.o MGL/src/backend/mgl_metal_ref.c \
 		-framework CoreFoundation -o $@
 
 test-sampler-backend: $(build_dir)/test_sampler_backend
@@ -1825,7 +1825,7 @@ $(build_dir)/metalcpp_%.o: MGL/src/%.cpp
 
 # Metal-cpp initialization smoke gate. Device bridging and repeated
 # initialization/shutdown must remain stable.
-METALCPP_RENDER_SRC := MGL/src/L1_backend/mgl_render.cpp $(wildcard MGL/src/L1_backend/mgl_render_*.cpp) MGL/src/backend/timeline.cpp MGL/src/backend/retire_queue.cpp
+METALCPP_RENDER_SRC := MGL/src/L1_backend/mgl_render.cpp $(wildcard MGL/src/L1_backend/mgl_render_*.cpp) $(wildcard MGL/src/backend/mgl_render_*.cpp) MGL/src/backend/timeline.cpp MGL/src/backend/retire_queue.cpp
 
 $(build_dir)/test_metalcpp_smoke: test_legacy_compat/test_metalcpp_smoke.mm \
 	$(METALCPP_RENDER_SRC) MGL/include/mgl_render.h \
@@ -1841,14 +1841,14 @@ $(build_dir)/test_metalcpp_smoke: test_legacy_compat/test_metalcpp_smoke.mm \
 	MGL/src/lowering/mgl_tess_factor_normalize.c MGL/src/lowering/mgl_tess_domain_gen.c \
 	MGL/include/mgl_tess_domain.h \
 	MGL/src/L1_backend/mgl_renderer_backend.cpp MGL/src/mgl_renderer_backend.h \
-	MGL/src/L1_backend/mgl_render_internal.h MGL/src/mgl_render_pixel.h \
+	MGL/src/backend/mgl_render_internal.h MGL/src/mgl_render_pixel.h \
 	MGL/src/compiler/mgl_air_loader.h MGL/src/mgl_metal.h \
 	MGL/include/mgl_backend_handles.h \
 	$(METALCPP_PLATFORM_SHELL_OBJ) $(METALCPP_PLATFORM_SHELL_SRC) \
 	MGL/include/mgl_platform_shell_result.h \
 	MGL/src/platform/mgl_objc_bridge.h \
 	MGL/include/MGLPlatformRendererShell.h \
-	MGL/src/L1_backend/mgl_aux_assets.c \
+	MGL/src/backend/mgl_aux_assets.c \
 	MGL/src/frontend/mgl_buffer_slots.c \
 	MGL/src/L2_encode/mgl_sync.c \
 	MGL/src/lowering/mgl_texture_plan.c MGL/include/mgl_texture_plan.h \
@@ -1872,7 +1872,7 @@ $(build_dir)/test_metalcpp_smoke: test_legacy_compat/test_metalcpp_smoke.mm \
 		MGL/src/lowering/mgl_tess_factor_normalize.c \
 		MGL/src/lowering/mgl_tess_domain_gen.c \
 		MGL/src/L1_backend/mgl_renderer_backend.cpp \
-		MGL/src/L1_backend/mgl_aux_assets.c \
+		MGL/src/backend/mgl_aux_assets.c \
 		MGL/src/frontend/mgl_buffer_slots.c \
 		MGL/src/L2_encode/mgl_sync.c \
 		-x none $(METALCPP_C_OBJ) $(METALCPP_PLATFORM_SHELL_OBJ) \

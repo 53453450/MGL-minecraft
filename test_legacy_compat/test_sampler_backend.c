@@ -3,6 +3,8 @@
 #include "mgl_sampler_backend.h"
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -13,6 +15,15 @@ void *mglTestCalloc(size_t count, size_t size)
 {
     return fail_calloc ? NULL : calloc(count, size);
 }
+
+bool mglRenderV2PacketPathEnabled(void) { return false; }
+uint32_t mglRenderV2SyncResource(uint32_t current_id, uint32_t kind, void *mtl_object,
+                                 uint64_t size_bytes, bool pin_shared)
+{
+    (void)current_id; (void)kind; (void)mtl_object; (void)size_bytes; (void)pin_shared;
+    return 0u;
+}
+void mglRenderV2UnregisterResource(uint32_t resource_id) { (void)resource_id; }
 
 #define CHECK(condition, message)                  \
     do {                                           \

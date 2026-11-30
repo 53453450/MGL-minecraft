@@ -53,8 +53,8 @@
 #include "mgl_shader_abi.h"         /* mglAdvancedBlendEquationIndex */
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_v2.h"
-#include "../frontend/fe_validate.h"
-#include "../frontend/recorder.h"
+#include "fe_validate.h"
+#include "recorder.h"
 
 static void mglDrawFeErrorSink(void *user, uint32_t gl_error, const char *func)
 {
