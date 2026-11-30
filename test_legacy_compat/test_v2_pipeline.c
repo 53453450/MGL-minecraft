@@ -341,6 +341,7 @@ static void test_extended_packets(void) {
 
     MGLExecutorHooks hooks;
     memset(&hooks, 0, sizeof(hooks));
+    hooks.resolve_pso = resolve_pso_cb;
     hooks.begin_render_pass = test_begin_render_cb;
     hooks.begin_compute_pass = test_begin_compute_cb;
     hooks.begin_blit_pass = test_begin_blit_cb;
@@ -444,10 +445,18 @@ static void test_dispatch_compute_cb(void *user, void *mtl_compute_encoder,
 }
 
 static void test_null_buffer_guards_and_dispatch_gz(void) {
-    /* 1. Direct EncoderShadow null-buffer guards (must not dereference encoder). */
+    /* 1a. Direct EncoderShadow missing-PSO guard (must not dereference encoder). */
     MGLEncoderShadow sh;
     memset(&sh, 0, sizeof(sh));
     mglEncoderShadowReset(&sh, &dummy_enc_tag);
+    mglEncoderShadowDrawPrimitives(&sh, 0x0004u, 0u, 3u, 1u, 0u);
+    mglEncoderShadowDrawIndexedPrimitives(&sh, 0x0004u, 6u, 0x1403u, &dummy_enc_tag, 0u, 1u, 0, 0u);
+    mglEncoderShadowDrawMeshThreadgroups(&sh, 1u, 1u, 1u, 1u, 1u, 1u, 32u, 1u, 1u);
+    assert(sh.stats.draw_calls == 0 && sh.stats.mesh_draw_calls == 0);
+    assert(sh.stats.draw_skipped_missing_pso == 3);
+
+    /* 1b. Direct EncoderShadow null-buffer guards with valid PSO. */
+    assert(mglEncoderShadowSetPSO(&sh, &dummy_pso_std) == true);
     mglEncoderShadowDrawIndexedPrimitives(&sh, 0x0004u, 6u, 0x1403u, NULL, 0u, 1u, 0, 0u);
     mglEncoderShadowDrawPrimitivesIndirect(&sh, 0x0004u, NULL, 0u);
     mglEncoderShadowDrawIndexedPrimitivesIndirect(&sh, 0x0004u, 0x1403u, NULL, 0u, &dummy_enc_tag, 0u);
@@ -464,6 +473,7 @@ static void test_null_buffer_guards_and_dispatch_gz(void) {
 
     MGLExecutorHooks hooks;
     memset(&hooks, 0, sizeof(hooks));
+    hooks.resolve_pso = resolve_pso_cb;
     hooks.begin_render_pass = test_begin_render_cb;
     hooks.begin_compute_pass = test_begin_compute_cb;
     hooks.dispatch_compute = test_dispatch_compute_cb;
@@ -522,10 +532,30 @@ static void test_null_buffer_guards_and_dispatch_gz(void) {
     assert(st.compute_dispatches == 1);
     assert(g_dispatch_gx == 4 && g_dispatch_gy == 5 && g_dispatch_gz == 7);
 
+    /* 3. Executor missing-PSO guard when resolve_pso returns NULL. */
+    MGLExecutorHooks no_pso_hooks;
+    memset(&no_pso_hooks, 0, sizeof(no_pso_hooks));
+    no_pso_hooks.begin_render_pass = test_begin_render_cb;
+    MGLExecutor *exec_no_pso = mglExecutorCreate(rt, ht, NULL, NULL, &no_pso_hooks);
+    assert(exec_no_pso != NULL);
+    MGLPacket draw_pkt;
+    memset(&draw_pkt, 0, sizeof(draw_pkt));
+    draw_pkt.kind = MGL_PKT_DRAW;
+    draw_pkt.prim_mode = 0x0004u;
+    draw_pkt.u.draw.count = 3;
+    draw_pkt.u.draw.instances = 1;
+    mglExecutorBeginCommandBuffer(exec_no_pso, NULL);
+    assert(mglExecutorExecutePackets(exec_no_pso, &draw_pkt, 1, NULL, 0, NULL, NULL) == 0);
+    mglExecutorEndCommandBuffer(exec_no_pso);
+    MGLExecutorStats st_no_pso = mglExecutorGetStats(exec_no_pso);
+    assert(st_no_pso.draws_issued == 0 && st_no_pso.draw_skipped_missing_pso == 1);
+    mglExecutorDestroy(exec_no_pso);
+
     mglExecutorDestroy(exec);
     mglHazardTrackerDestroy(ht);
     mglResourceTableDestroy(rt);
-    printf("  [PASS] v2_null_buffer_guards_and_dispatch_gz (ibo_skip=%llu, ind_skip=%llu, gz=%u)\n",
+    printf("  [PASS] v2_null_buffer_guards_and_dispatch_gz (pso_skip=%llu, ibo_skip=%llu, ind_skip=%llu, gz=%u)\n",
+           (unsigned long long)st_no_pso.draw_skipped_missing_pso,
            (unsigned long long)st.draw_skipped_missing_ibo,
            (unsigned long long)st.draw_skipped_missing_indirect,
            g_dispatch_gz);

@@ -158,10 +158,18 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             }
             fe->viewport.viewports[i].znear = STATE(depth_range_array)[i][0];
             fe->viewport.viewports[i].zfar = STATE(depth_range_array)[i][1];
-            fe->viewport.scissors[i].x = (uint32_t)STATE(scissor_box_array)[i][0];
-            fe->viewport.scissors[i].y = (uint32_t)STATE(scissor_box_array)[i][1];
-            fe->viewport.scissors[i].width = (uint32_t)STATE(scissor_box_array)[i][2];
-            fe->viewport.scissors[i].height = (uint32_t)STATE(scissor_box_array)[i][3];
+            int32_t sc_x = STATE(scissor_box_array)[i][0];
+            int32_t sc_y = STATE(scissor_box_array)[i][1];
+            int32_t sc_w = STATE(scissor_box_array)[i][2];
+            int32_t sc_h = STATE(scissor_box_array)[i][3];
+            if (sc_x < 0) { sc_w = (sc_w > -sc_x) ? (sc_w + sc_x) : 0; sc_x = 0; }
+            if (sc_y < 0) { sc_h = (sc_h > -sc_y) ? (sc_h + sc_y) : 0; sc_y = 0; }
+            if (sc_w < 0) sc_w = 0;
+            if (sc_h < 0) sc_h = 0;
+            fe->viewport.scissors[i].x = (uint32_t)sc_x;
+            fe->viewport.scissors[i].y = (uint32_t)sc_y;
+            fe->viewport.scissors[i].width = (uint32_t)sc_w;
+            fe->viewport.scissors[i].height = (uint32_t)sc_h;
         }
         fe->viewport.scissor_enable_mask = smask;
         mglFeStateMarkDirty(fe, MGL_BLK_VIEWPORT);

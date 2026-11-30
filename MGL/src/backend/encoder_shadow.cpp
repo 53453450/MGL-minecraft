@@ -24,7 +24,7 @@ void mglEncoderShadowReset(MGLEncoderShadow* shadow, void* mtl_render_encoder) {
 }
 
 bool mglEncoderShadowSetPSO(MGLEncoderShadow* shadow, const void* mtl_pso) {
-    if (!shadow) return false;
+    if (!shadow || !mtl_pso) return false;
     if (shadow->pso == mtl_pso) {
         shadow->stats.pso_skipped++;
         return false;
@@ -346,7 +346,11 @@ void mglEncoderShadowDrawPrimitives(MGLEncoderShadow* shadow,
                                     uint32_t vertex_count,
                                     uint32_t instance_count,
                                     uint32_t base_instance) {
-    if (!shadow) return;
+    if (!shadow || vertex_count == 0u || instance_count == 0u) return;
+    if (shadow->encoder && !shadow->pso) {
+        shadow->stats.draw_skipped_missing_pso++;
+        return;
+    }
     shadow->stats.draw_calls++;
 #ifndef MGL_ENCODER_SHADOW_DRY_RUN
     if (auto* enc = asEncoder(shadow->encoder)) {
@@ -372,7 +376,11 @@ void mglEncoderShadowDrawIndexedPrimitives(MGLEncoderShadow* shadow,
                                            uint32_t instance_count,
                                            int32_t base_vertex,
                                            uint32_t base_instance) {
-    if (!shadow) return;
+    if (!shadow || index_count == 0u || instance_count == 0u) return;
+    if (shadow->encoder && !shadow->pso) {
+        shadow->stats.draw_skipped_missing_pso++;
+        return;
+    }
     if (!mtl_index_buffer) {
         shadow->stats.draw_skipped_missing_ibo++;
         return;
@@ -407,6 +415,10 @@ void mglEncoderShadowDrawMeshThreadgroups(MGLEncoderShadow* shadow,
                                           uint32_t obj_tg_x, uint32_t obj_tg_y, uint32_t obj_tg_z,
                                           uint32_t mesh_tg_x, uint32_t mesh_tg_y, uint32_t mesh_tg_z) {
     if (!shadow) return;
+    if (shadow->encoder && !shadow->pso) {
+        shadow->stats.draw_skipped_missing_pso++;
+        return;
+    }
     shadow->stats.mesh_draw_calls++;
 #ifndef MGL_ENCODER_SHADOW_DRY_RUN
     if (auto* enc = asEncoder(shadow->encoder)) {
@@ -427,6 +439,10 @@ void mglEncoderShadowDrawPrimitivesIndirect(MGLEncoderShadow* shadow,
                                             const void* mtl_indirect_buffer,
                                             uint64_t indirect_buffer_offset) {
     if (!shadow) return;
+    if (shadow->encoder && !shadow->pso) {
+        shadow->stats.draw_skipped_missing_pso++;
+        return;
+    }
     if (!mtl_indirect_buffer) {
         shadow->stats.draw_skipped_missing_indirect++;
         return;
@@ -453,6 +469,10 @@ void mglEncoderShadowDrawIndexedPrimitivesIndirect(MGLEncoderShadow* shadow,
                                                    const void* mtl_indirect_buffer,
                                                    uint64_t indirect_buffer_offset) {
     if (!shadow) return;
+    if (shadow->encoder && !shadow->pso) {
+        shadow->stats.draw_skipped_missing_pso++;
+        return;
+    }
     if (!mtl_index_buffer) {
         shadow->stats.draw_skipped_missing_ibo++;
         return;

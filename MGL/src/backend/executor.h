@@ -93,6 +93,7 @@ typedef struct MGLExecutorStats {
     uint64_t presents;
     uint64_t draw_skipped_missing_ibo;
     uint64_t draw_skipped_missing_indirect;
+    uint64_t draw_skipped_missing_pso;
 } MGLExecutorStats;
 
 typedef struct MGLExecutor MGLExecutor;

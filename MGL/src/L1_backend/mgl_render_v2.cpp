@@ -802,6 +802,11 @@ const void* v2ResolvePSOBlocks(void* user,
 
     const uint64_t prog_key = prog->executable_id[0] ? prog->executable_id[0] : prog->content_hash;
     if (prog_key == 0u) return nullptr;
+    /* Tessellation programs (TCS/TES active) use post-tessellation pipelines,
+     * not VS+FS graphics pipelines; skip building a mismatched VS+FS PSO. */
+    if (!is_mesh_gs && (prog->flags & (1u << 2)) != 0u) {
+        return nullptr;
+    }
     MGLResourceTable* res_tbl = r->v2Runtime ? mglV2RuntimeResources(r->v2Runtime) : nullptr;
     const MGLPsoKey pso_key = *key;
     MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
