@@ -7988,6 +7988,9 @@ void mglResumeTransformFeedback(GLMContext ctx)
 	}
 
 	STATE(transform_feedback)->paused = GL_FALSE;
+	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+		(void)mglRecPushXfbControl(ctx->fe_recorder, MGL_PKT_XFB_RESUME, 0u);
+	}
 }
 
 void mglSampleMaski(GLMContext ctx, GLuint maskNumber, GLbitfield mask)

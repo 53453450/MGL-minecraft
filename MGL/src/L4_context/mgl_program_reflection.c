@@ -15,7 +15,7 @@
 #include "mgl_program_reflection.h"
 #include "mgl.h"
 #include "mgl_glsl_ast.h" /* MGLTranslationUnit / MGLDecl: gl_PerVertex redeclarations */
-#include "mgl_metal_ref.h"
+#include "mgl_render_api_lifecycle.h" /* mglRenderReleaseMetalObject */
 #include "mgl_uniform_reflection.h"
 #include "mgl_program_backend.h"
 #include "mgl_render_api_program.h"
@@ -37,8 +37,14 @@ static void mglShaderVariantEntryClear(struct MGLShaderVariantEntry *entry)
         return;
     }
     free(entry->metallib_bytes);
-    mglSafeReleaseMetalObj(&entry->mtl_function);
-    mglSafeReleaseMetalObj(&entry->mtl_library);
+    if (entry->mtl_function) {
+        mglRenderReleaseMetalObject(entry->mtl_function);
+        entry->mtl_function = NULL;
+    }
+    if (entry->mtl_library) {
+        mglRenderReleaseMetalObject(entry->mtl_library);
+        entry->mtl_library = NULL;
+    }
     memset(entry, 0, sizeof(*entry));
 }
 

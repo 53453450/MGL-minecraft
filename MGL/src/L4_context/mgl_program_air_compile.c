@@ -59,7 +59,6 @@
 #include "mgl_render_api_program.h"
 #include "mgl_render_api_lifecycle.h" /* mglRenderLoadAIRMainFunction */
 #include "mgl_program_backend.h"
-#include "mgl_backend_objects.h"
 
 #include "mgl_trace_log.h"
 #include <stdbool.h>

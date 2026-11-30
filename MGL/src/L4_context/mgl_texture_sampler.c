@@ -18,7 +18,7 @@
 #include "mgl_renderer_state_areas.h"
 #include "mgl_draw_issue.h"        /* mglDrawHostDevice */
 #include "mgl_render_api_texture.h"
-#include "mgl_metal_ref.h"
+#include "mgl_render_api_lifecycle.h" /* mglRenderReleaseMetalObject */
 #include "glm_context.h"
 
 #include <stdio.h>
@@ -71,7 +71,6 @@ static void mglTextureAdjustCubeSamplerForSeamless(
 void *mglTextureCreateSamplerForTexParam(const TextureParameter *tex_param,
                                          uint32_t target)
 {
-    mglMetalCountCreate(MGLMetalKindSampler);
     void *sampler = NULL;
     char error[256] = {0};
     TextureParameter local;
@@ -110,10 +109,10 @@ void *mglTextureFallbackSamplerState(void *renderer)
     if (mglRendererBackendSetFallbackResource(
             areas.backend, MGL_RENDERER_BACKEND_FALLBACK_SAMPLER,
             sampler) != 0) {
-        mglReleaseMetalObjNoNull(sampler);
+        mglRenderReleaseMetalObject(sampler);
         return NULL;
     }
-    mglReleaseMetalObjNoNull(sampler);   /* the backend cache retains it now */
+    mglRenderReleaseMetalObject(sampler);   /* the backend cache retains it now */
     return mglRendererBackendGetFallbackResource(
         areas.backend, MGL_RENDERER_BACKEND_FALLBACK_SAMPLER);
 }

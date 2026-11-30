@@ -1818,6 +1818,7 @@ int mglRenderCreateSamplerForGL(const TextureParameter* params,
                                    size_t errcap) {
     if (sampler_out) *sampler_out = nullptr;
     if (err && errcap) err[0] = '\0';
+    mglMetalCountCreate(MGLMetalKindSampler);
     if (!params || !sampler_out) {
         if (err && errcap) snprintf(err, errcap, "invalid sampler parameters");
         return -1;
