@@ -320,6 +320,69 @@ int translationUnitNeedsSparseResidency(const MGLIRModule *mod,
                                         const MGLTranslationUnit *tu);
 llvm::Type *postDepthTextureType(llvm::LLVMContext &ctx, bool depth);
 
+
+/* mgl_air_backend.cpp (bridged for air_resources.cpp) */
+llvm::Value *emitIndexValue(Codegen &cg, llvm::Value *obj, const MType &bt,
+                            llvm::Value *idx);
+llvm::Value *emitGLSLTypeLength(Codegen &cg, const MGLExpr *object,
+                                const MGLIRModule *mod,
+                                const std::map<std::string, MType> &locals);
+
+/* air_resources.cpp */
+const MGLIRType *imageElementType(const MGLIRSymbol *s);
+llvm::Value *bufferLoad(Codegen &cg, uint32_t offset, llvm::Type *loadTy);
+void bufferStore(Codegen &cg, uint32_t offset, llvm::Type *storeTy,
+                 llvm::Value *val);
+const MGLIRSymbol *ssboRootSym(const MGLExpr *e, const MGLIRModule *mod);
+const MGLIRType *ssboExprType(const MGLExpr *e, const MGLIRSymbol *sb,
+                              uint32_t *staticOffset);
+llvm::Value *ssboAddress(Codegen &cg, const MGLExpr *e,
+                         const MGLIRSymbol *sb, const MGLIRModule *mod,
+                         const std::map<std::string, MType> &locals,
+                         const MGLIRType **outTy);
+llvm::Value *emitSSBORead(Codegen &cg, const MGLExpr *e,
+                          const MGLIRSymbol *sb, const MGLIRModule *mod,
+                          const std::map<std::string, MType> &locals);
+void emitSSBOWrite(Codegen &cg, const MGLExpr *e, const MGLIRSymbol *sb,
+                   const MGLIRModule *mod,
+                   const std::map<std::string, MType> &locals,
+                   llvm::Value *v);
+llvm::Value *emitUBOMatrixLoad(Codegen &cg, llvm::Value *base,
+                               llvm::Value *off, const MGLIRType *ct,
+                               const MType &vt);
+llvm::Value *emitUBOLeafLoad(Codegen &cg, llvm::Value *base,
+                             llvm::Value *off, const MGLIRType *ct,
+                             const MType &vt);
+llvm::Value *emitUBOLeafLoad(Codegen &cg, llvm::Value *base,
+                             uint32_t moff, const MGLIRType *ct,
+                             const MType &vt);
+llvm::Value *arrayMemLValuePtr(
+    Codegen &cg, const MGLExpr *lhs, const MGLIRModule *mod,
+    const std::map<std::string, MType> &locals, llvm::Type **outTy);
+llvm::Value *varValue(Codegen &cg, const VarSym &v, const MGLIRModule *mod);
+llvm::Value *emitBlockMemberChain(Codegen &cg, const MGLExpr *e,
+                                  llvm::Value *base,
+                                  const MGLIRType *ubStruct,
+                                  const char *objName,
+                                  const MGLIRModule *mod,
+                                  const std::map<std::string, MType> &locals,
+                                  uint32_t startOff = 0);
+bool emitCallImageAtomic(
+    Codegen &cg, const MGLExpr *e, const char *name,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals,
+    llvm::Value **out);
+bool emitCallAtomicCounter(
+    Codegen &cg, const MGLExpr *e, const char *name,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals,
+    llvm::Value **out);
+bool emitCallSsboAtomic(
+    Codegen &cg, const MGLExpr *e, const char *name,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals,
+    llvm::Value **out);
+bool emitCallArrayLength(
+    Codegen &cg, const MGLExpr *e, const char *name,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals,
+    llvm::Value **out);
 } /* namespace mgl::air */
 
 #endif /* MGL_AIR_BACKEND_INTERNAL_H */
