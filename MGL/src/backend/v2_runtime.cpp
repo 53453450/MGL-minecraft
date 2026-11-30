@@ -35,6 +35,8 @@ MGLV2Runtime* mglV2RuntimeCreate(const MGLV2RuntimeConfig* cfg) {
 
     rt->resources = mglResourceTableCreate(
         defaults.initial_resource_capacity ? defaults.initial_resource_capacity : 1024u);
+    mglResourceTableSetOwnership(rt->resources, defaults.resource_retain,
+                                 defaults.resource_release);
     rt->hazard = mglHazardTrackerCreate(defaults.paranoid_hazard);
     rt->retire_queue = mglRetireQueueCreate();
 #ifndef MGL_V2_RUNTIME_DRY_RUN
@@ -129,6 +131,11 @@ void mglV2RuntimeKick(MGLV2Runtime* rt) {
 void mglV2RuntimeDrain(MGLV2Runtime* rt) {
     if (!rt || !rt->encode_thread) return;
     mglEncodeThreadDrain(rt->encode_thread);
+    /* Every queued packet is encoded by now, and the encoders hold their own
+     * references, so objects retired while packets were pending can go. */
+    if (rt->resources) {
+        mglResourceTableDrainDeferred(rt->resources);
+    }
 }
 
 void mglV2RuntimeReclaim(MGLV2Runtime* rt, MGLTimelineValue completed) {

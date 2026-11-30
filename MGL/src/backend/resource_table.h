@@ -21,8 +21,21 @@ typedef struct MGLBackendResource {
 
 typedef struct MGLResourceTable MGLResourceTable;
 
+/* Optional ownership hooks.  The table is a borrowed registry by default.
+ * When a retain/release pair is installed the table keeps one strong reference
+ * per registered object, so an id stays dereferenceable for packets that are
+ * still queued or encoded in flight even after the owning GL object drops its
+ * own reference.  The table releases that reference on replace / free / destroy;
+ * callers keep owning their own reference either way. */
+typedef void *(*MGLResourceRetainFn)(void *mtl_object);
+typedef void (*MGLResourceReleaseFn)(void *mtl_object);
+
 MGLResourceTable *mglResourceTableCreate(uint32_t initial_capacity);
 void mglResourceTableDestroy(MGLResourceTable *table);
+
+void mglResourceTableSetOwnership(MGLResourceTable *table,
+                                  MGLResourceRetainFn retain_fn,
+                                  MGLResourceReleaseFn release_fn);
 
 /* Allocate a fresh generation-tagged MGLResourceId in O(1). */
 MGLResourceId mglResourceTableAlloc(MGLResourceTable *table,
@@ -38,8 +51,10 @@ MGLBackendResource *mglResourceTableGet(MGLResourceTable *table,
 const MGLBackendResource *mglResourceTableGetConst(const MGLResourceTable *table,
                                                    MGLResourceId id);
 
-/* Buffer renaming: swap the underlying Metal object on an existing ResourceId
- * and return the previous object + its last_used_timeline for RetireQueue. */
+/* Buffer renaming: swap the underlying Metal object on an existing ResourceId.
+ * Owning mode (release hook installed): the table retains the incoming object
+ * and parks the previous one until the next drain, so `old_mtl_object_out`
+ * stays NULL.  Borrowed mode: the previous object is reported for retirement. */
 bool mglResourceTableReplaceObject(MGLResourceTable *table,
                                    MGLResourceId id,
                                    void *new_mtl_object,
@@ -47,14 +62,19 @@ bool mglResourceTableReplaceObject(MGLResourceTable *table,
                                    void **old_mtl_object_out,
                                    MGLTimelineValue *old_timeline_out);
 
-/* Free a handle slot and bump its generation; returns the old mtl_object so
- * the caller can push it to MGLRetireQueue. */
+/* Free a handle slot and bump its generation.  Owning mode parks the object for
+ * the next drain and reports NULL; borrowed mode hands the object back. */
 bool mglResourceTableFree(MGLResourceTable *table,
                           MGLResourceId id,
                           void **old_mtl_object_out,
                           MGLTimelineValue *old_timeline_out);
 
 uint32_t mglResourceTableLiveCount(const MGLResourceTable *table);
+
+/* Release objects that were replaced/freed while packets were still queued.
+ * Call once the encoder has caught up (runtime drain / teardown); before that
+ * point a deferred object may still be referenced by an in-flight packet. */
+void mglResourceTableDrainDeferred(MGLResourceTable *table);
 
 #ifdef __cplusplus
 }

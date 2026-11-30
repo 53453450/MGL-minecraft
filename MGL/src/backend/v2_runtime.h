@@ -31,6 +31,10 @@ typedef struct MGLV2RuntimeConfig {
     void                  *compile_backend_user;
     MGLExecutorHooks       executor_hooks;
     MGLEncodeThreadHooks   encode_thread_hooks;
+    /* Optional: make the resource table own a reference per registered object
+     * so ids stay valid for packets encoded after the owner drops its ref. */
+    MGLResourceRetainFn    resource_retain;
+    MGLResourceReleaseFn   resource_release;
 } MGLV2RuntimeConfig;
 
 typedef struct MGLV2Runtime MGLV2Runtime;

@@ -1351,6 +1351,20 @@ void v2PresentDrawable(void* /*user*/, void* mtl_cb) {
     drawable->release();
 }
 
+/* The v2 resource table keeps a strong reference per registered id so a packet
+ * encoded after the GL owner drops its own reference still sees a live object.
+ * Without this the COW swap released the buffer while a queued packet (or an
+ * in-flight command buffer) still referenced it; Metal's completion handler then
+ * over-released it (objc_release on AGXG16GFamilyBuffer). */
+void* v2ResourceRetain(void* mtl_object) {
+    if (mtl_object) static_cast<NS::Object*>(mtl_object)->retain();
+    return mtl_object;
+}
+
+void v2ResourceRelease(void* mtl_object) {
+    if (mtl_object) static_cast<NS::Object*>(mtl_object)->release();
+}
+
 #endif /* !MGL_PLATFORM_SHELL_SMOKE */
 
 }  // namespace
@@ -1384,6 +1398,8 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     cfg.encode_thread_hooks.begin_command_buffer = &v2BeginCommandBuffer;
     cfg.encode_thread_hooks.commit_command_buffer = &v2CommitCommandBuffer;
     cfg.executor_hooks.user = &renderer;
+    cfg.resource_retain = &v2ResourceRetain;
+    cfg.resource_release = &v2ResourceRelease;
     cfg.executor_hooks.resolve_pso_blocks = &v2ResolvePSOBlocks;
     cfg.executor_hooks.resolve_ds_block = &v2ResolveDSBlock;
     cfg.executor_hooks.begin_render_pass_fb = &v2BeginRenderPassFB;
