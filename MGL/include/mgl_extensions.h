@@ -3,4 +3,6 @@
 
 #define MGL_NUM_EXTENSIONS 71
 
+extern const char *const kMglExtensions[MGL_NUM_EXTENSIONS];
+
 #endif /* mgl_extensions_h */

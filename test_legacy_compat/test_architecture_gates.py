@@ -143,8 +143,8 @@ class ArchitectureGateTests(unittest.TestCase):
         cpp = (ROOT / "MGL/src/compiler/mgl_glsl_cpp.c").read_text()
         table = cpp.split("kMglGLSLExtensionMacros[] = {", 1)[1].split("};", 1)[0]
         macros = re.findall(r'"(GL_[A-Za-z0-9_]+)"', table)
-        get_c = (ROOT / "MGL/src/L4_context/get.c").read_text()
-        listed = get_c.split("kMglExtensions[] = {", 1)[1].split("};", 1)[0]
+        ext_c = (ROOT / "MGL/src/api/gen_extensions.c").read_text()
+        listed = ext_c.split("kMglExtensions[MGL_NUM_EXTENSIONS] = {", 1)[1].split("};", 1)[0]
         advertised = set(re.findall(r'^\s*"(GL_[A-Za-z0-9_]+)"', listed, re.M))
         self.assertTrue(macros)
         self.assertEqual([m for m in macros if m not in advertised], [])

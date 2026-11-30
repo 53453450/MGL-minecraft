@@ -19,6 +19,18 @@ OUT_CORE_EXPORTS = os.path.join(ROOT, "MGL", "src", "api", "gen_gl_exports.c")
 OUT_ES_EXPORTS = os.path.join(ROOT, "MGL", "src", "api", "gen_gl_es_exports.c")
 OUT_DISPATCH = os.path.join(ROOT, "MGL", "src", "api", "gen_dispatch_tables.c")
 OUT_UNIMPL = os.path.join(ROOT, "MGL", "src", "api", "gen_unimplemented.c")
+OUT_EXTENSIONS = os.path.join(ROOT, "MGL", "src", "api", "gen_extensions.c")
+
+# GLSL-only subgroup feature strings not listed in gl.xml <extensions>.
+GLSL_ONLY_EXTENSIONS = {
+    "GL_KHR_shader_subgroup_basic",
+    "GL_KHR_shader_subgroup_vote",
+    "GL_KHR_shader_subgroup_arithmetic",
+    "GL_KHR_shader_subgroup_ballot",
+    "GL_KHR_shader_subgroup_shuffle",
+    "GL_KHR_shader_subgroup_shuffle_relative",
+    "GL_KHR_shader_subgroup_quad",
+}
 
 
 def collect_commands(root: ET.Element, api: str, max_ver: float, core_only: bool) -> set[str]:
@@ -355,6 +367,33 @@ def generate_unimplemented_c(stubs: list[dict], sigs: dict[str, tuple[str, list[
     return "\n".join(lines)
 
 
+def generate_extensions_c(root: ET.Element, exts: list[str], digest: str) -> str:
+    xml_exts = {e.get("name") for e in root.findall("./extensions/extension")}
+    unknown = [e for e in exts if e not in xml_exts and e not in GLSL_ONLY_EXTENSIONS]
+    if unknown:
+        raise ValueError(f"Unknown extensions not in gl.xml: {unknown}")
+
+    lines: list[str] = [
+        "/* SPDX-License-Identifier: LGPL-3.0-only */",
+        f"/* Auto-generated advertised GL extension table from gl.xml (sha256={digest}) + scripts/api_manifest.json. */",
+        "/* Do not edit by hand; regenerate via scripts/gen_gl_api_v2.py --write */",
+        "",
+        '#include <assert.h>',
+        '#include "mgl_extensions.h"',
+        "",
+        "const char *const kMglExtensions[MGL_NUM_EXTENSIONS] = {",
+    ]
+    for ext in exts:
+        lines.append(f'    "{ext}",')
+    lines.extend([
+        "};",
+        "static_assert((sizeof(kMglExtensions) / sizeof(kMglExtensions[0])) == MGL_NUM_EXTENSIONS,",
+        '              "MGL_NUM_EXTENSIONS must match kMglExtensions");',
+        "",
+    ])
+    return "\n".join(lines)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true", help="write generated files")
@@ -382,6 +421,7 @@ def main() -> int:
         OUT_ES_EXPORTS: _generate_exports_c(manifest["es_exports"], sigs, digest, "GL ES 3.2"),
         OUT_DISPATCH: generate_dispatch_c(manifest, digest),
         OUT_UNIMPL: generate_unimplemented_c(manifest.get("unimplemented_stubs", []), sigs, digest),
+        OUT_EXTENSIONS: generate_extensions_c(root, manifest.get("advertised_extensions", []), digest),
     }
 
     if args.check:
