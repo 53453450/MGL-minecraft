@@ -186,7 +186,7 @@ def main():
     state_h = os.path.join(ROOT, "MGL/include/mgl_types_state.h")
     key_h = os.path.join(ROOT, "MGL/include/draw_command.h")
     identity_h = os.path.join(ROOT, "MGL/include/mgl_state_identity_table.h")
-    key_c = os.path.join(ROOT, "MGL/src/L2_encode/mgl_draw_state_key.c")
+    key_c = os.path.join(ROOT, "MGL/src/frontend/mgl_draw_state_key.c")
 
     state_src = read(state_h)
     key_src = read(key_h)
