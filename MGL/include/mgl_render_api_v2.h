@@ -25,10 +25,15 @@ bool mglRenderV2ImmediateFlushEnabled(void);
 bool mglRenderV2OwnsPresent(void);
 
 /* Returns true only when v2 owns GPU command buffer submission
- * (MGL_V2_COMMIT=1 or MGL_V2_PRESENT=1). In default shadow mode v2 encodes and
- * validates Metal encoders without committing onto the shared FBO textures so
- * it never races with legacy commandQueue writes. */
+ * (MGL_V2_COMMIT=1, MGL_V2_PRESENT=1, or MGL_V2_ONLY=1). In default shadow
+ * mode v2 avoids allocating uncommitted MTLCommandBuffers from v2Queue so it
+ * neither deadlocks the queue semaphore nor races with legacy FBO writes. */
 bool mglRenderV2OwnsCommit(void);
+
+/* Returns true when MGL_V2_PACKET_PATH=1 and MGL_V2_ONLY=1 are both set:
+ * standard draws/clears return after recording v2 packets so legacy does not
+ * double-draw onto the same FBO. */
+bool mglRenderV2OnlyEnabled(void);
 
 /* Submit an immutable packet slice to the renderer's MGLV2Runtime.
  * Caller retains ownership of chunk memory until `release_fn(chunk_handle, release_user)`

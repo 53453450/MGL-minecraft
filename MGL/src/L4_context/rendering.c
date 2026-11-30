@@ -807,21 +807,68 @@ void mglClear(GLMContext ctx, GLbitfield mask)
     if (!mglValidateDrawFramebuffer(ctx))
         return;
 
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state &&
+        !STATE(caps).rasterizer_discard) {
         mglContextSyncFeBlocks(ctx, (1u << MGL_BLK_FRAMEBUFFER));
         MGLPayloadClear clr;
         memset(&clr, 0, sizeof(clr));
-        clr.clear_mask = (uint32_t)mask;
-        clr.color_buf_mask = 0xFFu;
-        for (int i = 0; i < 8; i++) {
-            clr.color[i][0] = STATE(color_clear_value)[0];
-            clr.color[i][1] = STATE(color_clear_value)[1];
-            clr.color[i][2] = STATE(color_clear_value)[2];
-            clr.color[i][3] = STATE(color_clear_value)[3];
+        uint32_t v2_mask = 0u;
+        bool handled_all = true;
+        const bool scissor_on = STATE(caps).scissor_test != GL_FALSE;
+        if (mask & GL_COLOR_BUFFER_BIT) {
+            uint32_t cbuf_mask = 0u;
+            const Framebuffer *fbo = STATE(framebuffer);
+            for (int i = 0; i < 8; i++) {
+                GLenum db = fbo ? fbo->draw_buffers[i] : STATE(draw_buffers)[i];
+                if (db == GL_NONE) continue;
+                bool r = STATE(var).color_writemask[i][0] != GL_FALSE;
+                bool g = STATE(var).color_writemask[i][1] != GL_FALSE;
+                bool b = STATE(var).color_writemask[i][2] != GL_FALSE;
+                bool a = STATE(var).color_writemask[i][3] != GL_FALSE;
+                if (!r && !g && !b && !a) continue;
+                if (scissor_on || !(r && g && b && a)) {
+                    handled_all = false;
+                    continue;
+                }
+                cbuf_mask |= (1u << i);
+                clr.color[i][0] = STATE(color_clear_value)[0];
+                clr.color[i][1] = STATE(color_clear_value)[1];
+                clr.color[i][2] = STATE(color_clear_value)[2];
+                clr.color[i][3] = STATE(color_clear_value)[3];
+            }
+            if (cbuf_mask != 0u) {
+                v2_mask |= GL_COLOR_BUFFER_BIT;
+                clr.color_buf_mask = cbuf_mask;
+            }
         }
-        clr.depth = (double)STATE(var).depth_clear_value;
-        clr.stencil = (int32_t)STATE(var).stencil_clear_value;
-        (void)mglRecPushClear(ctx->fe_recorder, ctx->fe_state, &clr);
+        if (mask & GL_DEPTH_BUFFER_BIT) {
+            if (!STATE(var).depth_writemask) {
+                /* Masked depth clear is a no-op. */
+            } else if (scissor_on) {
+                handled_all = false;
+            } else {
+                v2_mask |= GL_DEPTH_BUFFER_BIT;
+                clr.depth = (double)STATE(var).depth_clear_value;
+            }
+        }
+        if (mask & GL_STENCIL_BUFFER_BIT) {
+            uint32_t smask = STATE(var).stencil_writemask & 0xFFu;
+            if (smask == 0u) {
+                /* Masked stencil clear is a no-op. */
+            } else if (scissor_on || smask != 0xFFu) {
+                handled_all = false;
+            } else {
+                v2_mask |= GL_STENCIL_BUFFER_BIT;
+                clr.stencil = (int32_t)STATE(var).stencil_clear_value;
+            }
+        }
+        if (v2_mask != 0u) {
+            clr.clear_mask = v2_mask;
+            (void)mglRecPushClear(ctx->fe_recorder, ctx->fe_state, &clr);
+        }
+        if (mglRenderV2OnlyEnabled() && handled_all) {
+            return;
+        }
     }
 
     // glClear mutates framebuffer contents, so deferred draws must land first.

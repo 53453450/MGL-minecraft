@@ -1889,6 +1889,11 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                                         (int32_t)cmd->baseVertex,
                                         (uint32_t)cmd->indexBufferOffset);
         }
+        if (mglRenderV2OnlyEnabled() &&
+            !has_gs && !has_tcs && !has_tes && !xfb_capturing &&
+            cmd->mode != GL_PATCHES) {
+            return;
+        }
     }
 
     /* S11 (former): GL_PATCHES used to bypass deferred unconditionally —

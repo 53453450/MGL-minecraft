@@ -422,9 +422,19 @@ MTL::VertexFormat glVertexFormatToMtl(uint32_t gl_type, uint8_t size, uint8_t fl
     }
 }
 
+struct V2AutoreleaseScope {
+    NS::AutoreleasePool* pool = nullptr;
+    V2AutoreleaseScope() : pool(NS::AutoreleasePool::alloc()->init()) {}
+    ~V2AutoreleaseScope() {
+        if (pool) pool->release();
+    }
+};
+
 void* v2BeginCommandBuffer(void* user) {
+    if (!mglRenderV2OwnsCommit()) return nullptr;
     auto* r = static_cast<mgl::Renderer*>(user);
     if (!r || !r->v2Queue) return nullptr;
+    V2AutoreleaseScope arp;
     MTL::CommandBuffer* cb = r->v2Queue->commandBuffer();
     if (cb) cb->retain();
     return cb;
@@ -433,6 +443,7 @@ void* v2BeginCommandBuffer(void* user) {
 void v2CommitCommandBuffer(void* /*user*/, void* mtl_cb) {
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
     if (!cb) return;
+    V2AutoreleaseScope arp;
     if (mglRenderV2OwnsCommit()) {
         cb->commit();
     }
@@ -501,6 +512,7 @@ void* v2BeginRenderPassFB(void* user,
     auto* r = static_cast<mgl::Renderer*>(user);
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
     if (!r || !r->v2Runtime || !cb || !fb) return nullptr;
+    V2AutoreleaseScope arp;
     MGLResourceTable* res_tbl = mglV2RuntimeResources(r->v2Runtime);
     if (!res_tbl) return nullptr;
 
@@ -555,6 +567,7 @@ void* v2BeginRenderPassFB(void* user,
             has_any_attachment = true;
         }
         MTL::RenderCommandEncoder* enc = has_any_attachment ? cb->renderCommandEncoder(rp) : nullptr;
+        if (enc) enc->retain();
         rp->release();
         if (def_c) def_c->release();
         if (def_d) def_d->release();
@@ -624,6 +637,7 @@ void* v2BeginRenderPassFB(void* user,
     MTL::RenderCommandEncoder* enc = nullptr;
     if (has_any_attachment) {
         enc = cb->renderCommandEncoder(rp);
+        if (enc) enc->retain();
     }
     rp->release();
     return enc;
@@ -631,26 +645,44 @@ void* v2BeginRenderPassFB(void* user,
 
 void* v2BeginComputePass(void* /*user*/, void* mtl_cb) {
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
-    return cb ? cb->computeCommandEncoder() : nullptr;
+    if (!cb) return nullptr;
+    V2AutoreleaseScope arp;
+    MTL::ComputeCommandEncoder* enc = cb->computeCommandEncoder();
+    if (enc) enc->retain();
+    return enc;
 }
 
 void* v2BeginBlitPass(void* /*user*/, void* mtl_cb) {
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
-    return cb ? cb->blitCommandEncoder() : nullptr;
+    if (!cb) return nullptr;
+    V2AutoreleaseScope arp;
+    MTL::BlitCommandEncoder* enc = cb->blitCommandEncoder();
+    if (enc) enc->retain();
+    return enc;
 }
 
 void v2EndPass(void* /*user*/, MGLPassKind kind, void* mtl_encoder) {
     if (!mtl_encoder) return;
+    V2AutoreleaseScope arp;
     switch (kind) {
-    case MGL_PASS_RENDER:
-        static_cast<MTL::RenderCommandEncoder*>(mtl_encoder)->endEncoding();
+    case MGL_PASS_RENDER: {
+        auto* enc = static_cast<MTL::RenderCommandEncoder*>(mtl_encoder);
+        enc->endEncoding();
+        enc->release();
         break;
-    case MGL_PASS_COMPUTE:
-        static_cast<MTL::ComputeCommandEncoder*>(mtl_encoder)->endEncoding();
+    }
+    case MGL_PASS_COMPUTE: {
+        auto* enc = static_cast<MTL::ComputeCommandEncoder*>(mtl_encoder);
+        enc->endEncoding();
+        enc->release();
         break;
-    case MGL_PASS_BLIT:
-        static_cast<MTL::BlitCommandEncoder*>(mtl_encoder)->endEncoding();
+    }
+    case MGL_PASS_BLIT: {
+        auto* enc = static_cast<MTL::BlitCommandEncoder*>(mtl_encoder);
+        enc->endEncoding();
+        enc->release();
         break;
+    }
     case MGL_PASS_NONE:
     default:
         break;
@@ -1277,7 +1309,13 @@ bool mglRenderV2OwnsPresent(void) {
 bool mglRenderV2OwnsCommit(void) {
     return mglRenderV2PacketPathEnabled() &&
            ((mgl_env_flag_enabled("MGL_V2_COMMIT") != 0) ||
-            (mgl_env_flag_enabled("MGL_V2_PRESENT") != 0));
+            (mgl_env_flag_enabled("MGL_V2_PRESENT") != 0) ||
+            (mgl_env_flag_enabled("MGL_V2_ONLY") != 0));
+}
+
+bool mglRenderV2OnlyEnabled(void) {
+    return mglRenderV2PacketPathEnabled() &&
+           (mgl_env_flag_enabled("MGL_V2_ONLY") != 0);
 }
 
 uint64_t mglRenderV2SubmitPackets(const void* packets,
