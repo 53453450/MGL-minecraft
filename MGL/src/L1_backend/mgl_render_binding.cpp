@@ -12,6 +12,7 @@ extern "C" {
 #include "mgl_renderer_backend.h"
 #include "mgl_air_loader.h"
 #include "mgl_air_tess_abi.h"
+#include "abi/mgl_air_mesh_gs_abi.h"
 #include "mgl_aux_assets.h"
 #include "mgl_compute_pipeline_cache.h"
 #include "mgl_env_flag.h"
@@ -1006,6 +1007,49 @@ int mglRenderBindAIRProgram(Program* program,
         }
         pbe->v2_program_key = pkey;
         mglRenderV2RegisterProgramFunctions(pkey, v2_vs, v2_fs, v2_cs);
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+        Shader* gs_shader = program->shader_slots[_GEOMETRY_SHADER];
+        if (gs_shader && gs_shader->src && gs_shader->src[0]) {
+            Shader* vs_shader = program->shader_slots[_VERTEX_SHADER];
+            const bool has_tes = program->shader_slots[_TESS_EVALUATION_SHADER] != nullptr;
+            MGLMeshGSCompileOptions mopt{};
+            mopt.vs_glsl = (!has_tes && vs_shader) ? vs_shader->src : nullptr;
+            mopt.gs_glsl = gs_shader->src;
+            mopt.from_tess_ring = has_tes ? 1u : 0u;
+            mopt.xfb_enable = (program->transform_feedback_varying_count > 0) ? 1u : 0u;
+            MGLMeshGSCompileResult mres{};
+            char merr[256] = {};
+            if (mglAirCompileMeshGS(&mopt, &mres, merr, sizeof(merr)) == 0 &&
+                mres.metallib_bytes && mres.metallib_size > 0u) {
+                dispatch_data_t dd = dispatch_data_create(
+                    mres.metallib_bytes, mres.metallib_size, nullptr,
+                    DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+                if (dd) {
+                    NS::Error* nsErr = nullptr;
+                    MTL::Library* lib = device->newLibrary(dd, &nsErr);
+#ifndef __OBJC__
+                    dispatch_release(dd);
+#endif
+                    if (lib) {
+                        MTL::Function* mesh_fn = lib->newFunction(
+                            NS::String::string(mres.mesh_fn_name, NS::UTF8StringEncoding));
+                        MTL::Function* obj_fn = mres.has_object_shader
+                            ? lib->newFunction(NS::String::string(
+                                  mres.object_fn_name, NS::UTF8StringEncoding))
+                            : nullptr;
+                        if (mesh_fn) {
+                            mglRenderV2RegisterProgramMeshFunctions(
+                                pkey, obj_fn, mesh_fn, v2_fs);
+                        }
+                        if (obj_fn) obj_fn->release();
+                        if (mesh_fn) mesh_fn->release();
+                        lib->release();
+                    }
+                }
+                mglAirFreeMeshGSResult(&mres);
+            }
+        }
+#endif
     }
     return MGL_RENDER_AIR_PROGRAM_BOUND;
 }

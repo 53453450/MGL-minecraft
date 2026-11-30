@@ -1621,10 +1621,30 @@ $(build_dir)/test_v2_live_smoke: test_legacy_compat/test_v2_live_smoke.c $(build
 test-v2-live-smoke: $(build_dir)/test_v2_live_smoke
 	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_v2_live_smoke
 
+$(build_dir)/test_lowering_p4: test_legacy_compat/test_lowering_p4.c \
+	MGL/src/lowering/lower_tess.c MGL/src/lowering/lower_tess.h \
+	MGL/src/lowering/lower_quads.c MGL/src/lowering/lower_quads.h \
+	MGL/src/lowering/lower_msaa.c MGL/src/lowering/lower_msaa.h \
+	MGL/src/lowering/lower_query_xfb.c MGL/src/lowering/lower_query_xfb.h \
+	MGL/src/abi/mgl_handles.h MGL/src/abi/mgl_packet.h MGL/src/abi/mgl_state_blocks.h
+	@mkdir -p $(build_dir)
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/src/lowering -IMGL/src/abi \
+		test_legacy_compat/test_lowering_p4.c \
+		MGL/src/lowering/lower_tess.c \
+		MGL/src/lowering/lower_quads.c \
+		MGL/src/lowering/lower_msaa.c \
+		MGL/src/lowering/lower_query_xfb.c \
+		-o $@
+
+test-lowering-p4: $(build_dir)/test_lowering_p4
+	$(build_dir)/test_lowering_p4
+
 test-v2-all:
 	$(MAKE) test-v2-gates
 	$(MAKE) build_dir=$(build_dir) test-frontend-blocks
 	$(MAKE) build_dir=$(build_dir) test-lowering
+	$(MAKE) build_dir=$(build_dir) test-lowering-p4
 	$(MAKE) build_dir=$(build_dir) test-hazard
 	$(MAKE) build_dir=$(build_dir) test-v2-pipeline
 	$(MAKE) build_dir=$(build_dir) test-encode-thread
