@@ -841,10 +841,15 @@ const void* v2ResolvePSOBlocks(void* user,
             if (archive) archive->release();
             return nullptr;
         }
+        const bool mesh_raster_disabled = ((pso_key.raster_flags & (1u << 5)) != 0u) || !fs;
         if (obj_fn) mdesc->setObjectFunction(obj_fn);
         mdesc->setMeshFunction(mesh_fn);
-        if (fs) mdesc->setFragmentFunction(fs);
-        mdesc->setRasterSampleCount(pso_key.samples ? pso_key.samples : 1u);
+        if (mesh_raster_disabled) {
+            mdesc->setRasterizationEnabled(false);
+        } else {
+            mdesc->setFragmentFunction(fs);
+        }
+        NS::UInteger raster_samples = 1u;
 
         if (fb && !fb->is_default_fbo) {
             for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
@@ -853,7 +858,9 @@ const void* v2ResolvePSOBlocks(void* user,
                 if (res_tbl && fb->color[i].texture_id != MGL_RESOURCE_ID_INVALID) {
                     const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->color[i].texture_id);
                     if (res && res->mtl_object) {
-                        pf = static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat();
+                        auto* tex = static_cast<MTL::Texture*>(res->mtl_object);
+                        pf = tex->pixelFormat();
+                        if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                     }
                 }
                 auto* ca = mdesc->colorAttachments()->object(i);
@@ -863,15 +870,17 @@ const void* v2ResolvePSOBlocks(void* user,
             if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
                 const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->depth.texture_id);
                 if (res && res->mtl_object) {
-                    mdesc->setDepthAttachmentPixelFormat(
-                        static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat());
+                    auto* tex = static_cast<MTL::Texture*>(res->mtl_object);
+                    mdesc->setDepthAttachmentPixelFormat(tex->pixelFormat());
+                    if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                 }
             }
             if (res_tbl && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
                 const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->stencil.texture_id);
                 if (res && res->mtl_object) {
-                    mdesc->setStencilAttachmentPixelFormat(
-                        static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat());
+                    auto* tex = static_cast<MTL::Texture*>(res->mtl_object);
+                    mdesc->setStencilAttachmentPixelFormat(tex->pixelFormat());
+                    if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                 }
             }
         } else if (!key->is_depth_only) {
@@ -879,6 +888,7 @@ const void* v2ResolvePSOBlocks(void* user,
             ca->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
             if (blend) applyBlendAttachment(ca, blend->attachments[0]);
         }
+        mdesc->setRasterSampleCount(raster_samples);
 
         NS::Error* err = nullptr;
         if (archive) {
@@ -927,9 +937,14 @@ const void* v2ResolvePSOBlocks(void* user,
             if (archive) archive->release();
             return nullptr;
         }
+        const bool std_raster_disabled = ((pso_key.raster_flags & (1u << 5)) != 0u) || (!fs && !key->is_depth_only);
         desc->setVertexFunction(vs);
-        if (fs) desc->setFragmentFunction(fs);
-        desc->setRasterSampleCount(pso_key.samples ? pso_key.samples : 1u);
+        if (std_raster_disabled) {
+            desc->setRasterizationEnabled(false);
+        } else if (fs) {
+            desc->setFragmentFunction(fs);
+        }
+        NS::UInteger raster_samples = 1u;
 
         if (vtx && vtx->enabled_attrib_mask != 0u) {
             MTL::VertexDescriptor* vd = MTL::VertexDescriptor::alloc()->init();
@@ -971,7 +986,9 @@ const void* v2ResolvePSOBlocks(void* user,
                 if (res_tbl && fb->color[i].texture_id != MGL_RESOURCE_ID_INVALID) {
                     const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->color[i].texture_id);
                     if (res && res->mtl_object) {
-                        pf = static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat();
+                        auto* tex = static_cast<MTL::Texture*>(res->mtl_object);
+                        pf = tex->pixelFormat();
+                        if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                     }
                 }
                 auto* ca = desc->colorAttachments()->object(i);
@@ -981,15 +998,17 @@ const void* v2ResolvePSOBlocks(void* user,
             if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
                 const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->depth.texture_id);
                 if (res && res->mtl_object) {
-                    desc->setDepthAttachmentPixelFormat(
-                        static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat());
+                    auto* tex = static_cast<MTL::Texture*>(res->mtl_object);
+                    desc->setDepthAttachmentPixelFormat(tex->pixelFormat());
+                    if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                 }
             }
             if (res_tbl && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
                 const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->stencil.texture_id);
                 if (res && res->mtl_object) {
-                    desc->setStencilAttachmentPixelFormat(
-                        static_cast<MTL::Texture*>(res->mtl_object)->pixelFormat());
+                    auto* tex = static_cast<MTL::Texture*>(res->mtl_object);
+                    desc->setStencilAttachmentPixelFormat(tex->pixelFormat());
+                    if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                 }
             }
         } else if (!key->is_depth_only) {
@@ -997,6 +1016,7 @@ const void* v2ResolvePSOBlocks(void* user,
             ca->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
             if (blend) applyBlendAttachment(ca, blend->attachments[0]);
         }
+        desc->setRasterSampleCount(raster_samples);
 
         NS::Error* err = nullptr;
         if (archive && fs) {
