@@ -226,7 +226,6 @@ void *mglBlitScaledPipelineForPixelFormat(void *renderer, uint32_t pixelFormat)
         fprintf(stderr,
                 "MGL ERROR: scaled blit asset pipeline create failed pixelFormat=%lu error=%s\n",
                 (unsigned long)pixelFormat, error[0] ? error : "(none)");
-        if (areas.ctx) mglDispatchError(areas.ctx, __func__, (GLenum)mglRenderErrorInvalidOperation());
         return NULL;
     }
     fprintf(stderr, "MGL INFO: created scaled blit pipeline pixelFormat=%lu (Metal-cpp asset)\n",
@@ -261,7 +260,6 @@ void *mglBlitScaledDepthPipelineForPixelFormat(void *renderer, uint32_t pixelFor
         fprintf(stderr,
                 "MGL ERROR: scaled depth asset pipeline create failed depthPixelFormat=%lu error=%s\n",
                 (unsigned long)pixelFormat, error[0] ? error : "(none)");
-        if (areas.ctx) mglDispatchError(areas.ctx, __func__, (GLenum)mglRenderErrorInvalidOperation());
         return NULL;
     }
     fprintf(stderr,
@@ -289,7 +287,6 @@ void *mglBlitMsaaIntegerResolvePipeline(void *renderer, int signedInteger)
         fprintf(stderr,
                 "MGL ERROR: MSAA integer resolve asset pipeline create failed signed=%d error=%s\n",
                 signedInteger ? 1 : 0, error[0] ? error : "(none)");
-        if (areas.ctx) mglDispatchError(areas.ctx, __func__, (GLenum)mglRenderErrorInvalidOperation());
         return NULL;
     }
     return pipeline;
@@ -312,9 +309,6 @@ void *mglBlitEmulatedMsResolvePipeline(void *renderer)
                 "MGL ERROR: emulated MS resolve asset pipeline create failed "
                 "error=%s\n",
                 error[0] ? error : "(none)");
-        if (areas.ctx)
-            mglDispatchError(areas.ctx, __func__,
-                             (GLenum)mglRenderErrorInvalidOperation());
         return NULL;
     }
     return pipeline;
@@ -356,7 +350,6 @@ void *mglBlitClearRectPipeline(void *renderer, uint32_t colorFormat,
                 (unsigned long)colorFormat, (unsigned long)depthFormat,
                 writesColor ? 1 : 0, writesDepth ? 1 : 0,
                 error[0] ? error : "(none)");
-        if (areas.ctx) mglDispatchError(areas.ctx, __func__, (GLenum)mglRenderErrorInvalidOperation());
         return NULL;
     }
     fprintf(stderr, "MGL INFO: created scissored clear pipeline (Metal-cpp asset)\n");
@@ -392,7 +385,6 @@ void *mglBlitClearIntegerPipeline(void *renderer, uint32_t colorFormat,
         fprintf(stderr,
                 "MGL ERROR: integer clear pipeline create failed pixelFormat=%lu error=%s\n",
                 (unsigned long)colorFormat, error[0] ? error : "(none)");
-        if (areas.ctx) mglDispatchError(areas.ctx, __func__, (GLenum)mglRenderErrorInvalidOperation());
         return NULL;
     }
     return pipeline;

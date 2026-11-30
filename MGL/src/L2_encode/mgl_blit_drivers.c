@@ -2857,6 +2857,10 @@ bool mglBlitFramebufferScaledColorWithState(void *renderer,
         renderer, mglBdTextureInfo(drawtexid).pixel_format);
     void *sampler = mglBlitScaledSamplerForFilter(renderer, filter);
     if (!pipeline || !sampler) {
+        if (!pipeline && glm_ctx) {
+            mglDispatchError(glm_ctx, __func__,
+                             (GLenum)mglRenderErrorInvalidOperation());
+        }
         fprintf(stderr,
                 "MGL WARN: mtlBlitFramebuffer scaled path unavailable "
                 "pipeline=%p sampler=%p\n",

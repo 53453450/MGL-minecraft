@@ -331,6 +331,10 @@ bool mglBlitResolveIntegerMultisampleTexture(void *renderer, void *source_textur
         mglMetalPixelFormatIsSignedIntegerColor(
             mglBcTextureInfo(source_texture).pixel_format));
     if (!pipeline) {
+        if (areas.ctx) {
+            mglDispatchError(areas.ctx, __func__,
+                             (GLenum)mglRenderErrorInvalidOperation());
+        }
         return false;
     }
 
@@ -1106,6 +1110,10 @@ GLbitfield mglBlitDepthStencil(void *renderer, GLMContext glm_ctx, GLint src_x0,
                                 }
                             }
                         } else if (ds_in.has_depth) {
+                            if (!depth_pipeline && glm_ctx) {
+                                mglDispatchError(glm_ctx, __func__,
+                                                 (GLenum)mglRenderErrorInvalidOperation());
+                            }
                             static uint64_t s_scaled_depth_blit_skip_count = 0;
                             uint64_t hit = ++s_scaled_depth_blit_skip_count;
                             if (hit <= 32ull || (hit % 512ull) == 0ull) {

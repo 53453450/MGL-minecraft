@@ -448,6 +448,9 @@ static void mglPdClearRectDraw(void *renderer, GLMContext glm_ctx,
                 (unsigned long)colorFormat, (unsigned long)depthFormat,
                 (unsigned long)stencilFormat, wantsColor ? 1 : 0,
                 wantsDepth ? 1 : 0);
+        if (glm_ctx) {
+            mglDispatchError(glm_ctx, __func__, GL_INVALID_OPERATION);
+        }
         return;
     }
 
