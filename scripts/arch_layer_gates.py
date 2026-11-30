@@ -54,7 +54,7 @@ BASELINE = os.path.join(ROOT, "scripts", "arch_layer_gates_baseline.txt")
 SRC = os.path.join(ROOT, "MGL", "src")
 INC = os.path.join(ROOT, "MGL", "include")
 LAYER_DIRS = {
-    "L0": "L0_platform",
+    "L0": "platform",
     "L1": "L1_backend",
     "L2": "L2_encode",
     "L3": "L3_validate",

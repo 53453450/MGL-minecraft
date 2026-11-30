@@ -81,12 +81,11 @@ CFLAGS += -IMGL/src                 # mgl_safety.h and flat-layer local headers
 CFLAGS += -IMGL/src/abi -IMGL/src/api -IMGL/src/frontend
 CFLAGS += -IMGL/src/lowering -IMGL/src/backend -IMGL/src/platform
 CFLAGS += -IMGL/src/compiler        # AIR/GLSL local headers after Phase 6 move
-CFLAGS += -IMGL/src/L0_platform     # shell/objc bridge after Phase 6 move
 CFLAGS += -IMGL/src/L1_backend -IMGL/src/L4_context
 CXXFLAGS += -IMGL/include -IMGL/include/GL
 CXXFLAGS += -IMGL/src -IMGL/src/abi -IMGL/src/api -IMGL/src/frontend
 CXXFLAGS += -IMGL/src/lowering -IMGL/src/backend -IMGL/src/platform
-CXXFLAGS += -IMGL/src/compiler -IMGL/src/L0_platform
+CXXFLAGS += -IMGL/src/compiler
 CXXFLAGS += -IMGL/src/L1_backend -IMGL/src/L4_context
 
 # GLFW configuration for shared library build
@@ -193,7 +192,6 @@ mgl_srcs_c := $(filter-out %/gen_gl_exports.c %/gen_gl_es_exports.c %/gl_core.c 
 	$(wildcard MGL/src/backend/*.c) \
 	$(wildcard MGL/src/platform/*.c) \
 	$(wildcard MGL/src/compiler/*.c) \
-	$(wildcard MGL/src/L0_platform/*.c) \
 	$(wildcard MGL/src/L1_backend/*.c) \
 	$(wildcard MGL/src/L2_encode/*.c) \
 	$(wildcard MGL/src/L3_validate/*.c) \
@@ -240,7 +238,6 @@ mgl_srcs_cpp := \
 	$(wildcard MGL/src/backend/*.cpp) \
 	$(wildcard MGL/src/platform/*.cpp) \
 	$(wildcard MGL/src/compiler/*.cpp) \
-	$(wildcard MGL/src/L0_platform/*.cpp) \
 	$(wildcard MGL/src/L1_backend/*.cpp) \
 	$(wildcard MGL/src/L2_encode/*.cpp) \
 	$(wildcard MGL/src/L3_validate/*.cpp) \
@@ -364,7 +361,7 @@ BREW_LLVM15 := $(shell brew --prefix llvm@15 2>/dev/null)
 LLVM_ROOT ?= $(if $(strip $(BREW_LLVM15)),$(BREW_LLVM15),/opt/homebrew/opt/llvm@15)
 LLVM_CXX ?= $(APPLE_CLANG)
 LLVM_CXXFLAGS := -std=c++20 -isysroot $(SDK_ROOT) -I$(LLVM_ROOT)/include -IMGL/include \
-	-IMGL/src -IMGL/src/compiler -IMGL/src/L0_platform \
+	-IMGL/src -IMGL/src/compiler -IMGL/src/platform \
 	-IMGL/src/L1_backend -IMGL/src/L4_context \
 	-IMGL/include/GL \
 	-Iexternal/metal-cpp
@@ -375,7 +372,7 @@ LLVM_LDFLAGS := -L$(LLVM_ROOT)/lib -lLLVM-15 -lc++
 # survive C++23.  The <stdatomic.h>/<atomic> clash is instead resolved inside
 # mgl_types_sync.h / mgl_frame_activity.h (C++ branches use <atomic>).
 M1_AIR_CXXFLAGS := -std=c++20 -I$(LLVM_ROOT)/include -IMGL/include \
-	-IMGL/src -IMGL/src/compiler -IMGL/src/L0_platform \
+	-IMGL/src -IMGL/src/compiler -IMGL/src/platform \
 	-IMGL/src/L1_backend -IMGL/src/L4_context \
 	-IMGL/include/GL \
 	-Iexternal/metal-cpp
@@ -802,8 +799,8 @@ test-xfb-plan: $(build_dir)/test_xfb_plan
 
 $(build_dir)/test_batch_path: test_legacy_compat/test_batch_path.c \
 	MGL/src/L2_encode/mgl_batch_path.c MGL/include/mgl_batch_path.h \
-	MGL/src/L0_platform/mgl_env_flag.c MGL/include/mgl_env_flag.h \
-	MGL/src/L0_platform/mgl_env_flags.c MGL/include/mgl_env_flags.h
+	MGL/src/platform/mgl_env_flag.c MGL/include/mgl_env_flag.h \
+	MGL/src/platform/mgl_env_flags.c MGL/include/mgl_env_flags.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
@@ -811,8 +808,8 @@ $(build_dir)/test_batch_path: test_legacy_compat/test_batch_path.c \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_batch_path.c \
 		MGL/src/L2_encode/mgl_batch_path.c \
-		MGL/src/L0_platform/mgl_env_flag.c \
-		MGL/src/L0_platform/mgl_env_flags.c \
+		MGL/src/platform/mgl_env_flag.c \
+		MGL/src/platform/mgl_env_flags.c \
 		-o $@
 
 test-batch-path: $(build_dir)/test_batch_path
@@ -867,7 +864,7 @@ test-batch-op-record: $(build_dir)/test_batch_op_record
 
 $(build_dir)/test_batch_hazard: test_legacy_compat/test_batch_hazard.c \
 	MGL/src/L2_encode/mgl_batch_hazard.c MGL/include/mgl_batch_hazard.h \
-	MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
+	MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
 	MGL/include/mgl_env_flags.h MGL/include/mgl_env_flag.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
@@ -876,7 +873,7 @@ $(build_dir)/test_batch_hazard: test_legacy_compat/test_batch_hazard.c \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_batch_hazard.c \
 		MGL/src/L2_encode/mgl_batch_hazard.c \
-		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
+		MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
 		-o $@
 
 test-batch-hazard: $(build_dir)/test_batch_hazard
@@ -884,8 +881,8 @@ test-batch-hazard: $(build_dir)/test_batch_hazard
 
 $(build_dir)/test_batch_icb: test_legacy_compat/test_batch_icb.c \
 	MGL/src/L2_encode/mgl_batch_path.c MGL/include/mgl_batch_path.h \
-	MGL/src/L0_platform/mgl_env_flag.c MGL/include/mgl_env_flag.h \
-	MGL/src/L0_platform/mgl_env_flags.c MGL/include/mgl_env_flags.h
+	MGL/src/platform/mgl_env_flag.c MGL/include/mgl_env_flag.h \
+	MGL/src/platform/mgl_env_flags.c MGL/include/mgl_env_flags.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
@@ -893,8 +890,8 @@ $(build_dir)/test_batch_icb: test_legacy_compat/test_batch_icb.c \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_batch_icb.c \
 		MGL/src/L2_encode/mgl_batch_path.c \
-		MGL/src/L0_platform/mgl_env_flag.c \
-		MGL/src/L0_platform/mgl_env_flags.c \
+		MGL/src/platform/mgl_env_flag.c \
+		MGL/src/platform/mgl_env_flags.c \
 		-o $@
 
 test-batch-icb: $(build_dir)/test_batch_icb
@@ -918,8 +915,8 @@ $(build_dir)/test_batch_issue: test_legacy_compat/test_batch_issue.c \
 	MGL/src/L2_encode/mgl_batch_issue.c MGL/include/mgl_batch_issue.h \
 	MGL/src/L2_encode/mgl_batch_rt_mark.c MGL/include/mgl_batch_rt_mark.h \
 	MGL/src/L2_encode/mgl_batch_restore.c MGL/src/L2_encode/mgl_batch_path.c \
-	MGL/src/L0_platform/mgl_env_flag.c MGL/include/mgl_env_flag.h \
-	MGL/src/L0_platform/mgl_env_flags.c MGL/include/mgl_env_flags.h
+	MGL/src/platform/mgl_env_flag.c MGL/include/mgl_env_flag.h \
+	MGL/src/platform/mgl_env_flags.c MGL/include/mgl_env_flags.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
@@ -928,8 +925,8 @@ $(build_dir)/test_batch_issue: test_legacy_compat/test_batch_issue.c \
 		test_legacy_compat/test_batch_issue.c \
 		MGL/src/L2_encode/mgl_batch_issue.c MGL/src/L2_encode/mgl_batch_rt_mark.c \
 		MGL/src/L2_encode/mgl_batch_restore.c MGL/src/L2_encode/mgl_batch_path.c \
-		MGL/src/L0_platform/mgl_env_flag.c \
-		MGL/src/L0_platform/mgl_env_flags.c \
+		MGL/src/platform/mgl_env_flag.c \
+		MGL/src/platform/mgl_env_flags.c \
 		-o $@
 
 test-batch-issue: $(build_dir)/test_batch_issue
@@ -1190,7 +1187,7 @@ $(build_dir)/test_binding_texture: test_legacy_compat/test_binding_texture.c \
 	MGL/src/L3_validate/mgl_binding_texture.c MGL/include/mgl_binding_texture.h \
 	MGL/src/L3_validate/mgl_binding_stage.c MGL/include/mgl_binding_stage.h \
 	MGL/src/L3_validate/mgl_binding_policy.c MGL/include/mgl_binding_policy.h \
-	MGL/src/L0_platform/mgl_byte_hash.c MGL/include/mgl_byte_hash.h
+	MGL/src/platform/mgl_byte_hash.c MGL/include/mgl_byte_hash.h
 	@mkdir -p $(dir $@)
 	$(CC) -isysroot $(SDK_ROOT) -Wall -Wextra -Werror -g -O0 -std=c11 \
 		-IMGL/include -IMGL/src \
@@ -1198,9 +1195,9 @@ $(build_dir)/test_binding_texture: test_legacy_compat/test_binding_texture.c \
 		MGL/src/L3_validate/mgl_binding_texture.c \
 		MGL/src/L3_validate/mgl_binding_stage.c \
 		MGL/src/L3_validate/mgl_binding_policy.c \
-		MGL/src/L0_platform/mgl_byte_hash.c \
-		MGL/src/L0_platform/mgl_trace_log.c \
-		MGL/src/L0_platform/mgl_env_flag.c \
+		MGL/src/platform/mgl_byte_hash.c \
+		MGL/src/platform/mgl_trace_log.c \
+		MGL/src/platform/mgl_env_flag.c \
 		-o $@
 
 test-binding-stage: $(build_dir)/test_binding_stage $(build_dir)/test_binding_texture
@@ -1320,13 +1317,13 @@ test-replay-flush-hash: $(build_dir)/test_replay_flush_hash
 # Behavioural flag registry: table completeness, parse semantics (truthy /
 # presence / value) and cache invalidation.
 $(build_dir)/test_env_flags: test_legacy_compat/test_env_flags.c \
-		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
+		MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
 		MGL/include/mgl_env_flags.h MGL/include/mgl_env_flag.h
 	@mkdir -p $(dir $@)
 	$(CC) -Wall -Wextra -Werror -g -O0 -std=gnu11 -isysroot $(SDK_ROOT) \
 		-IMGL/include -IMGL/include/GL \
 		test_legacy_compat/test_env_flags.c \
-		MGL/src/L0_platform/mgl_env_flags.c MGL/src/L0_platform/mgl_env_flag.c \
+		MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
 		-o $@
 
 test-env-flags: $(build_dir)/test_env_flags
@@ -1736,8 +1733,8 @@ $(build_dir)/test_mglair: test_legacy_compat/test_mglair.mm \
 	MGL/src/compiler/mgl_frontend_session.c MGL/include/mgl_frontend_session.h \
 	MGL/src/compiler/mgl_air_reflect.c MGL/src/compiler/mgl_buffer_layout.c MGL/src/compiler/mgl_glsl_sema.c \
 	MGL/src/compiler/mgl_glsl_cpp.c MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c \
-	MGL/src/compiler/mgl_ir.c MGL/src/L0_platform/mgl_env_flag.c \
-	$(build_dir)/mcrepro_L0_platform/mgl_env_flags.o
+	MGL/src/compiler/mgl_ir.c MGL/src/platform/mgl_env_flag.c \
+	$(build_dir)/mcrepro_platform/mgl_env_flags.o
 	$(LLVM_CXX) -x objective-c++ -fobjc-arc -gfull -O0 $(LLVM_CXXFLAGS) $(LLVM_LDFLAGS) \
 		-framework Cocoa -framework Foundation -framework Metal \
 		test_legacy_compat/test_mglair.mm \
@@ -1746,8 +1743,8 @@ $(build_dir)/test_mglair: test_legacy_compat/test_mglair.mm \
 		MGL/src/compiler/mgl_frontend_session.c \
 		MGL/src/compiler/mgl_air_reflect.c MGL/src/compiler/mgl_buffer_layout.c MGL/src/compiler/mgl_glsl_sema.c \
 		MGL/src/compiler/mgl_glsl_cpp.c MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c \
-		MGL/src/compiler/mgl_ir.c MGL/src/L0_platform/mgl_env_flag.c \
-		-x none $(build_dir)/mcrepro_L0_platform/mgl_env_flags.o \
+		MGL/src/compiler/mgl_ir.c MGL/src/platform/mgl_env_flag.c \
+		-x none $(build_dir)/mcrepro_platform/mgl_env_flags.o \
 		-o $@
 
 test-mglair: $(build_dir)/test_mglair
@@ -1757,8 +1754,8 @@ test-mglair: $(build_dir)/test_mglair
 # AIR backend.  C sources build as C (they are not valid C++).
 MCREPRO_CSRC := MGL/src/compiler/mgl_air_reflect.c MGL/src/compiler/mgl_buffer_layout.c MGL/src/compiler/mgl_glsl_sema.c \
 	MGL/src/compiler/mgl_glsl_cpp.c MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c MGL/src/compiler/mgl_ir.c \
-	MGL/src/L4_context/mgl_legacy_compat.c MGL/src/compiler/mgl_frontend_session.c MGL/src/L0_platform/mgl_env_flag.c \
-	MGL/src/L0_platform/mgl_env_flags.c
+	MGL/src/L4_context/mgl_legacy_compat.c MGL/src/compiler/mgl_frontend_session.c MGL/src/platform/mgl_env_flag.c \
+	MGL/src/platform/mgl_env_flags.c
 MCREPRO_COBJ := $(patsubst MGL/src/%.c,$(build_dir)/mcrepro_%.o,$(MCREPRO_CSRC))
 deps += $(MCREPRO_COBJ:.o=.d)
 
@@ -1799,18 +1796,18 @@ test-air-mesh-gs: $(build_dir)/test_air_mesh_gs
 # linked into the smoke target with -x none (they used to be Objective-C, which
 # the smoke gate compiled itself; ObjC-zeroing moved them to C). pixel_utils.c
 # goes the same way because it does not compile as Objective-C++.
-METALCPP_C_SRC := MGL/src/L3_validate/mgl_binding_texture_log.c MGL/src/L0_platform/mgl_trace_log.c \
-                  MGL/src/L4_context/pixel_utils.c MGL/src/L0_platform/mgl_env_flag.c \
-                  MGL/src/L0_platform/mgl_env_flags.c \
+METALCPP_C_SRC := MGL/src/L3_validate/mgl_binding_texture_log.c MGL/src/platform/mgl_trace_log.c \
+                  MGL/src/L4_context/pixel_utils.c MGL/src/platform/mgl_env_flag.c \
+                  MGL/src/platform/mgl_env_flags.c \
                   MGL/src/L4_context/mgl_context_renderer_backend.c \
                   MGL/src/L3_validate/mgl_pixel_tables.c MGL/src/L3_validate/mgl_sampler_plan.c \
                   MGL/src/L3_validate/mgl_draw_mode.c MGL/src/L3_validate/mgl_vertex_tables.c \
-                  MGL/src/L0_platform/mgl_byte_hash.c
+                  MGL/src/platform/mgl_byte_hash.c
 # The platform shell is C++ (log 210): it cannot go through the smoke gate's
 # -x objective-c++ -fobjc-arc invocation any more, so it is compiled to its own
 # objects first and linked with -x none like the other C sources.
-METALCPP_PLATFORM_SHELL_SRC := MGL/src/L0_platform/mgl_platform_shell.cpp \
-                               MGL/src/L0_platform/mgl_objc_exception_bridge.cpp
+METALCPP_PLATFORM_SHELL_SRC := MGL/src/platform/mgl_platform_shell.cpp \
+                               MGL/src/platform/mgl_objc_exception_bridge.cpp
 METALCPP_PLATFORM_SHELL_OBJ := \
 	$(build_dir)/metalcpp_platform_shell.o \
 	$(build_dir)/metalcpp_objc_exception_bridge.o
@@ -1820,11 +1817,11 @@ $(build_dir)/metalcpp_%.o: MGL/src/%.c
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -MMD $(CFLAGS_GL_CORE) -c $< -o $@
 
-$(build_dir)/metalcpp_platform_shell.o: MGL/src/L0_platform/mgl_platform_shell.cpp
+$(build_dir)/metalcpp_platform_shell.o: MGL/src/platform/mgl_platform_shell.cpp
 	@mkdir -p $(dir $@)
 	$(LLVM_CXX) -x c++ -g -O0 $(LLVM_CXXFLAGS) -DMGL_PLATFORM_SHELL_SMOKE -c $< -o $@
 
-$(build_dir)/metalcpp_objc_exception_bridge.o: MGL/src/L0_platform/mgl_objc_exception_bridge.cpp
+$(build_dir)/metalcpp_objc_exception_bridge.o: MGL/src/platform/mgl_objc_exception_bridge.cpp
 	@mkdir -p $(dir $@)
 	$(LLVM_CXX) -x c++ -g -O0 $(LLVM_CXXFLAGS) -DMGL_PLATFORM_SHELL_SMOKE -c $< -o $@
 
@@ -1855,7 +1852,7 @@ $(build_dir)/test_metalcpp_smoke: test_legacy_compat/test_metalcpp_smoke.mm \
 	MGL/include/mgl_backend_handles.h \
 	$(METALCPP_PLATFORM_SHELL_OBJ) $(METALCPP_PLATFORM_SHELL_SRC) \
 	MGL/include/mgl_platform_shell_result.h \
-	MGL/src/L0_platform/mgl_objc_bridge.h \
+	MGL/src/platform/mgl_objc_bridge.h \
 	MGL/include/MGLPlatformRendererShell.h \
 	MGL/src/L1_backend/mgl_aux_assets.c \
 	MGL/src/L4_context/mgl_buffer_slots.c \
@@ -1919,8 +1916,8 @@ $(build_dir)/test_mglair_gtest: test_legacy_compat/test_mglair_gtest.cpp \
 	MGL/src/compiler/mgl_frontend_session.c MGL/include/mgl_frontend_session.h \
 	MGL/src/compiler/mgl_air_reflect.c MGL/src/compiler/mgl_buffer_layout.c MGL/src/compiler/mgl_glsl_sema.c \
 	MGL/src/compiler/mgl_glsl_cpp.c MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c \
-	MGL/src/compiler/mgl_ir.c MGL/src/L0_platform/mgl_env_flag.c \
-	$(build_dir)/mcrepro_L0_platform/mgl_env_flags.o \
+	MGL/src/compiler/mgl_ir.c MGL/src/platform/mgl_env_flag.c \
+	$(build_dir)/mcrepro_platform/mgl_env_flags.o \
 	$(GTEST_STAMP)
 	$(LLVM_CXX) -x c++ $(LLVM_CXXFLAGS) $(GTEST_CXXFLAGS) $(LLVM_LDFLAGS) \
 		test_legacy_compat/test_mglair_gtest.cpp \
@@ -1928,8 +1925,8 @@ $(build_dir)/test_mglair_gtest: test_legacy_compat/test_mglair_gtest.cpp \
 		MGL/src/L4_context/mgl_legacy_compat.c MGL/src/compiler/mgl_frontend_session.c \
 		MGL/src/compiler/mgl_air_reflect.c MGL/src/compiler/mgl_buffer_layout.c MGL/src/compiler/mgl_glsl_sema.c \
 		MGL/src/compiler/mgl_glsl_cpp.c MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c \
-		MGL/src/compiler/mgl_ir.c MGL/src/L0_platform/mgl_env_flag.c \
-		-x none $(build_dir)/mcrepro_L0_platform/mgl_env_flags.o $(GTEST_LIBS) -o $@
+		MGL/src/compiler/mgl_ir.c MGL/src/platform/mgl_env_flag.c \
+		-x none $(build_dir)/mcrepro_platform/mgl_env_flags.o $(GTEST_LIBS) -o $@
 
 test-mglair-gtest: $(build_dir)/test_mglair_gtest
 	$(build_dir)/test_mglair_gtest
