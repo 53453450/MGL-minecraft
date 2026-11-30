@@ -11,7 +11,9 @@
 
 #include <cstdint>
 #include <map>
+#include <functional>
 #include <string>
+#include <vector>
 
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DerivedTypes.h"
@@ -32,10 +34,19 @@ struct MGLExpr;
 struct MGLIRModule;
 struct MGLIRSymbol;
 struct MGLIRType;
+struct MGLTranslationUnit;
 
 namespace mgl::air {
 
 /* ---- Shared inline helpers ---------------------------------------------- */
+
+inline llvm::Value *samplerTexValue(Codegen &cg, const char *name) {
+    auto t = cg.resources.texValues.find(name);
+    if (t != cg.resources.texValues.end()) return t->second;
+    auto l = cg.lvalues.find(name);
+    if (l != cg.lvalues.end()) return l->second;
+    return nullptr;
+}
 
 inline MType controlPointLocationType(const MType &t)
 {
@@ -262,6 +273,52 @@ const MGLIRSymbol *blockChainRoot(const MGLExpr *e,
                                   const MGLIRModule *mod);
 const MGLIRType *blockMemberLeafType(const MGLExpr *e,
                                      const MGLIRModule *mod);
+
+
+/* mgl_air_backend.cpp (bridged for air_intrinsics.cpp) */
+const MGLIRType *exprIRType(Codegen &cg, const MGLExpr *e,
+                            const MGLIRModule *mod,
+                            const std::map<std::string, MType> &locals);
+llvm::Value *selectArrayElement(Codegen &cg, llvm::Value *index,
+                                const std::vector<llvm::Value *> &values);
+llvm::Value *sampleArrayElementBySwitch(
+    Codegen &cg, llvm::Value *index,
+    const std::vector<llvm::Value *> &texValues,
+    const std::vector<llvm::Value *> &smpValues, llvm::Type *resultVecTy,
+    const std::function<llvm::Value *(llvm::Value *, llvm::Value *)>
+        &emitSample);
+bool emitCallImageLoadStore(
+    Codegen &cg, const MGLExpr *e, const char *name,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals,
+    llvm::Value **out);
+bool emitCallTexelFetch(
+    Codegen &cg, const MGLExpr *e, const char *name,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals,
+    llvm::Value **out);
+
+/* air_intrinsics.cpp */
+llvm::Value *sparseResidencyCode(
+    Codegen &cg, llvm::Value *sampled, const MGLExpr *e, const char *name,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals);
+bool emitCallSparseTexture(
+    Codegen &cg, const MGLExpr *e, const char *name,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals,
+    llvm::Value **out);
+bool emitCallTextureSample(
+    Codegen &cg, const MGLExpr *e, const char *name,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals,
+    llvm::Value **out);
+bool emitCallTextureQuery(Codegen &cg, const MGLExpr *e, const char *name,
+                          const MGLIRModule *mod, llvm::Value **out);
+enum { kMGLLodBiasPackHeaderFloats = 4 };
+llvm::Value *insertSwizzleValue(Codegen &cg, llvm::Value *obj,
+                                const std::vector<uint32_t> &idx,
+                                llvm::Value *val);
+int translationUnitNeedsFragmentSparseResidency(
+    const MGLIRModule *mod, const MGLTranslationUnit *tu);
+int translationUnitNeedsSparseResidency(const MGLIRModule *mod,
+                                        const MGLTranslationUnit *tu);
+llvm::Type *postDepthTextureType(llvm::LLVMContext &ctx, bool depth);
 
 } /* namespace mgl::air */
 
