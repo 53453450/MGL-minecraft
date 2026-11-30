@@ -54,6 +54,10 @@ void *mglRenderTextureViewParentHandle(const Texture *texture)
 
 void mglRenderTextureForgetHandle(Texture *texture)
 {
+    if (texture && texture->backend && texture->backend->v2_resource_id != 0u) {
+        mglRenderV2UnregisterResource(texture->backend->v2_resource_id);
+        texture->backend->v2_resource_id = 0u;
+    }
     mglTextureForgetMtlData(texture);
 }
 

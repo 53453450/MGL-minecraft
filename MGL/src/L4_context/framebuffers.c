@@ -1892,6 +1892,7 @@ void mglDeleteRenderbuffers(GLMContext ctx, GLsizei n, const GLuint *renderbuffe
 
         if (rbo->tex) {
             invalidateTexture(ctx, rbo->tex);
+            mglRenderTextureReleaseBackend(ctx, rbo->tex);
             free(rbo->tex);
             rbo->tex = NULL;
         }

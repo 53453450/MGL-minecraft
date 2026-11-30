@@ -2910,6 +2910,10 @@ void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei heig
         return;
 
     mglFlushPendingFBOClears(ctx, NULL);
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder) {
+        mglRecorderFlush(ctx->fe_recorder);
+        mglRenderV2Drain();
+    }
     if (width == 0 || height == 0)
     {
         return;

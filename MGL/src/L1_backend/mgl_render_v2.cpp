@@ -1431,9 +1431,16 @@ void mglRenderV2UnregisterResource(uint32_t resource_id) {
     if (resource_id == 0u) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
-    std::lock_guard<std::mutex> lock(r.mutex);
-    if (!r.v2Runtime) return;
-    MGLResourceTable* tbl = mglV2RuntimeResources(r.v2Runtime);
+    MGLV2Runtime* rt = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        rt = r.v2Runtime;
+    }
+    if (!rt) return;
+    /* Drain encode thread before unregistering so in-flight packets finish
+     * reading the Metal object before the caller releases it. */
+    mglV2RuntimeDrain(rt);
+    MGLResourceTable* tbl = mglV2RuntimeResources(rt);
     if (!tbl) return;
     void* old_obj = nullptr;
     MGLTimelineValue old_tl = 0u;

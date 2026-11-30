@@ -278,8 +278,9 @@ void invalidateTexture(GLMContext ctx, Texture *tex)
 
     if (mglRenderTextureHandle(tex))
     {
-        mglRendererDeleteMetalObject(ctx, mglRenderTextureHandle(tex));
+        void *tex_handle = mglRenderTextureHandle(tex);
         mglRenderTextureForgetHandle(tex);
+        mglRendererDeleteMetalObject(ctx, tex_handle);
     }
 
     if (mglRenderTextureSamplerHandle(tex))
