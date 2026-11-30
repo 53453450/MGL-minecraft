@@ -30,6 +30,8 @@
 
 struct MGLExpr;
 struct MGLIRModule;
+struct MGLIRSymbol;
+struct MGLIRType;
 
 namespace mgl::air {
 
@@ -41,6 +43,45 @@ inline MType controlPointLocationType(const MType &t)
     if (el.isArray() && el.arr > 0) el.arr = 0;
     if (el.isMatrix() && el.cols > 0) el = matrixColumnType(el);
     return el;
+}
+
+inline bool controlPointSlotIsIntCarrier(const MType &slot)
+{
+    return varyingNeedsFloatRecordCarrier(slot) &&
+           slot.scalar != MGLIR_SCALAR_DOUBLE;
+}
+
+inline llvm::Value *extractControlPointField(Codegen &cg, llvm::Value *record,
+                                             uint32_t base, const MType &type)
+{
+    const uint32_t span = varyingLocationSpan(type);
+    const MType slotType = controlPointLocationType(type);
+    const bool intCarrier = controlPointSlotIsIntCarrier(slotType);
+    auto slot = [&](uint32_t loc) -> llvm::Value * {
+        llvm::Value *v = cg.b->CreateExtractValue(record, loc);
+        if (intCarrier)
+            v = decodeFloatCarrier(cg, v, slotType.scalar,
+                                   llvmType(slotType, *cg.ctx));
+        return v;
+    };
+    if (span <= 1u) return slot(base);
+    llvm::Value *agg = llvm::UndefValue::get(llvmType(type, *cg.ctx));
+    if (type.isArray() && type.isMatrix() && type.arr > 0 && type.cols > 0) {
+        const MType col = matrixColumnType(type);
+        uint32_t loc = base;
+        for (uint32_t element = 0; element < (uint32_t)type.arr; element++) {
+            llvm::Value *mat = llvm::UndefValue::get(llvmType(col, *cg.ctx));
+            for (uint32_t c = 0; c < (uint32_t)type.cols; c++) {
+                mat = cg.b->CreateInsertValue(
+                    mat, cg.b->CreateExtractValue(record, loc++), c);
+            }
+            agg = cg.b->CreateInsertValue(agg, mat, element);
+        }
+        return agg;
+    }
+    for (uint32_t k = 0; k < span; k++)
+        agg = cg.b->CreateInsertValue(agg, slot(base + k), k);
+    return agg;
 }
 
 inline bool isMatrixArray(const MType &t)
@@ -136,6 +177,91 @@ llvm::Value *emitInterpolateAtBuiltin(
     const std::map<std::string, MType> &locals);
 MType fragColorRTType(const MType &t);
 llvm::Value *assembleReturn(Codegen &cg);
+
+
+/* mgl_air_backend.cpp */
+MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
+               const std::map<std::string, MType> &locals);
+
+/* air_tess.cpp */
+bool perVertexPath(const MGLExpr *e, const char **root,
+                          const MGLExpr **index, const char **field);
+VarSym *codegenStageSymbol(Codegen &cg, const char *name,
+                                  VarSym::Kind kind);
+VarSym *codegenBlockMember(Codegen &cg, const char *instName,
+                                  const char *field, VarSym::Kind kind);
+VarSym *blockMemberArgSym(Codegen &cg, const MGLExpr *arg);
+llvm::Value *emitPatchVaryingLoad(Codegen &cg, const VarSym &sym);
+bool emitPatchVaryingStore(Codegen &cg, const VarSym &sym,
+                                  llvm::Value *value);
+void flushTCSTessLevels(Codegen &cg);
+llvm::Value *emitPatchArrayElementLoad(
+    Codegen &cg, const VarSym &sym, llvm::Value *index);
+bool emitPatchArrayElementStore(Codegen &cg, const VarSym &sym,
+                                       llvm::Value *index,
+                                       llvm::Value *value);
+llvm::Value *emitGeometryBlockLoad(
+    Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
+    const std::map<std::string, MType> &locals);
+llvm::Value *emitGeometryBlockArrayLoad(
+    Codegen &cg, const MGLExpr *indexExpr, const MGLIRModule *mod,
+    const std::map<std::string, MType> &locals);
+bool tessStageIndexPath(const MGLExpr *e, const char **nameOut,
+                               const MGLExpr **invOut, const MGLExpr **elemOut);
+llvm::Value *emitTessStageArrayLoad(
+    Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
+    const std::map<std::string, MType> &locals);
+bool emitTessStageArrayStore(
+    Codegen &cg, const MGLExpr *lhs, llvm::Value *value,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals);
+bool tessBlockMemberPath(const MGLExpr *e, const char **instOut,
+                                const MGLExpr **indexOut, const char **fieldOut);
+bool emitTessBlockMemberStore(
+    Codegen &cg, const MGLExpr *lhs, llvm::Value *value,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals);
+llvm::Value *emitTessBlockMemberLoad(
+    Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
+    const std::map<std::string, MType> &locals);
+bool tessBlockArrayPath(const MGLExpr *e, const char **instOut,
+                               const MGLExpr **vertexOut,
+                               const char **fieldOut,
+                               const MGLExpr **elemOut);
+llvm::Value *emitTessBlockArrayLoad(
+    Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
+    const std::map<std::string, MType> &locals);
+bool emitTessBlockArrayStore(
+    Codegen &cg, const MGLExpr *lhs, llvm::Value *value,
+    const MGLIRModule *mod, const std::map<std::string, MType> &locals);
+llvm::Value *emitPerVertexLoad(Codegen &cg, const MGLExpr *e,
+                                      const MGLIRModule *mod,
+                                      const std::map<std::string, MType> &locals);
+bool emitPerVertexStore(Codegen &cg, const MGLExpr *lhs, llvm::Value *value,
+                               const MGLIRModule *mod,
+                               const std::map<std::string, MType> &locals);
+llvm::Value *geometryCounterPtr(Codegen &cg, uint32_t field);
+bool emitTessEvalOutputArrayStore(
+    Codegen &cg, VarSym &member, const MGLExpr *elemE, llvm::Value *value,
+    uint32_t binop, const MGLExpr *vertexE, const MGLIRModule *mod,
+    const std::map<std::string, MType> &locals);
+void storeGeometryPosition(Codegen &cg, llvm::Value *record,
+                                  llvm::Value *position);
+void storeGeometryPointSize(Codegen &cg, llvm::Value *record,
+                                   llvm::Value *pointSize);
+void storeGeometryCullDistances(Codegen &cg, llvm::Value *record,
+                                       llvm::Value *distances);
+void storeGeometryClipDistances(Codegen &cg, llvm::Value *record,
+                                       llvm::Value *distances);
+void storeGeometryPrimitiveId(Codegen &cg, llvm::Value *record);
+void storeTessComputeVaryings(Codegen &cg, llvm::Value *record);
+llvm::Value *emitGeometryVertex(Codegen &cg);
+llvm::Value *emitGeometryStreamVertex(Codegen &cg, int32_t stream);
+const MGLIRSymbol *blockChainRoot(const MGLExpr *e,
+                                  const MGLExpr *chain[16],
+                                  uint32_t *chain_len,
+                                  const MGLExpr **rootIndex,
+                                  const MGLIRModule *mod);
+const MGLIRType *blockMemberLeafType(const MGLExpr *e,
+                                     const MGLIRModule *mod);
 
 } /* namespace mgl::air */
 
