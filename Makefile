@@ -749,14 +749,14 @@ $(build_dir)/test_image_units_16: test_legacy_compat/test_image_units_16.c $(bui
 test-image-units-16: $(build_dir)/test_image_units_16
 	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_image_units_16
 
-$(build_dir)/test_arch_correctness: test_legacy_compat/test_arch_correctness.c MGL/src/L2_encode/mgl_fake_draw_executor.c $(build_dir)/libmgl.dylib
+$(build_dir)/test_arch_correctness: test_legacy_compat/test_arch_correctness.c MGL/src/lowering/mgl_fake_draw_executor.c $(build_dir)/libmgl.dylib
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
 		-IMGL/include -IMGL/include/GL -IMGL/src \
 		-DMGL_GL_CORE \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_arch_correctness.c \
-		MGL/src/L2_encode/mgl_fake_draw_executor.c \
+		MGL/src/lowering/mgl_fake_draw_executor.c \
 		-L$(build_dir) -lmgl \
 		-framework Cocoa -framework CoreFoundation -framework CoreGraphics \
 		-framework IOKit -framework Foundation -framework QuartzCore \
@@ -792,7 +792,7 @@ test-xfb-plan: $(build_dir)/test_xfb_plan
 	$(build_dir)/test_xfb_plan
 
 $(build_dir)/test_batch_path: test_legacy_compat/test_batch_path.c \
-	MGL/src/L2_encode/mgl_batch_path.c MGL/include/mgl_batch_path.h \
+	MGL/src/lowering/mgl_batch_path.c MGL/include/mgl_batch_path.h \
 	MGL/src/platform/mgl_env_flag.c MGL/include/mgl_env_flag.h \
 	MGL/src/platform/mgl_env_flags.c MGL/include/mgl_env_flags.h
 	@mkdir -p $(dir $@)
@@ -801,7 +801,7 @@ $(build_dir)/test_batch_path: test_legacy_compat/test_batch_path.c \
 		-IMGL/include -IMGL/include/GL -IMGL/src \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_batch_path.c \
-		MGL/src/L2_encode/mgl_batch_path.c \
+		MGL/src/lowering/mgl_batch_path.c \
 		MGL/src/platform/mgl_env_flag.c \
 		MGL/src/platform/mgl_env_flags.c \
 		-o $@
@@ -824,7 +824,7 @@ test-batch-op: $(build_dir)/test_batch_op
 	$(build_dir)/test_batch_op
 
 $(build_dir)/test_batch_simple: test_legacy_compat/test_batch_simple.c \
-		MGL/src/L2_encode/mgl_batch_simple.c \
+		MGL/src/lowering/mgl_batch_simple.c \
 		MGL/src/lowering/mgl_draw_mode.c \
 		MGL/include/mgl_batch_simple.h MGL/include/mgl_draw_mode.h
 	@mkdir -p $(dir $@)
@@ -833,7 +833,7 @@ $(build_dir)/test_batch_simple: test_legacy_compat/test_batch_simple.c \
 		-IMGL/include -IMGL/include/GL -IMGL/src \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_batch_simple.c \
-		MGL/src/L2_encode/mgl_batch_simple.c \
+		MGL/src/lowering/mgl_batch_simple.c \
 		MGL/src/lowering/mgl_draw_mode.c \
 		-o $@
 
@@ -842,7 +842,7 @@ test-batch-simple: $(build_dir)/test_batch_simple
 
 # P2 staging: op-stream container + recorders (no encoder required).
 $(build_dir)/test_batch_op_record: test_legacy_compat/test_batch_op_record.c \
-		MGL/src/L2_encode/mgl_batch_op_record.c \
+		MGL/src/lowering/mgl_batch_op_record.c \
 		MGL/include/mgl_batch_op_record.h MGL/include/mgl_batch_op.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
@@ -850,14 +850,14 @@ $(build_dir)/test_batch_op_record: test_legacy_compat/test_batch_op_record.c \
 		-IMGL/include -IMGL/include/GL -IMGL/src \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_batch_op_record.c \
-		MGL/src/L2_encode/mgl_batch_op_record.c \
+		MGL/src/lowering/mgl_batch_op_record.c \
 		-o $@
 
 test-batch-op-record: $(build_dir)/test_batch_op_record
 	$(build_dir)/test_batch_op_record
 
 $(build_dir)/test_batch_hazard: test_legacy_compat/test_batch_hazard.c \
-	MGL/src/L2_encode/mgl_batch_hazard.c MGL/include/mgl_batch_hazard.h \
+	MGL/src/lowering/mgl_batch_hazard.c MGL/include/mgl_batch_hazard.h \
 	MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
 	MGL/include/mgl_env_flags.h MGL/include/mgl_env_flag.h
 	@mkdir -p $(dir $@)
@@ -866,7 +866,7 @@ $(build_dir)/test_batch_hazard: test_legacy_compat/test_batch_hazard.c \
 		-IMGL/include -IMGL/include/GL -IMGL/src \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_batch_hazard.c \
-		MGL/src/L2_encode/mgl_batch_hazard.c \
+		MGL/src/lowering/mgl_batch_hazard.c \
 		MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
 		-o $@
 
@@ -874,7 +874,7 @@ test-batch-hazard: $(build_dir)/test_batch_hazard
 	$(build_dir)/test_batch_hazard
 
 $(build_dir)/test_batch_icb: test_legacy_compat/test_batch_icb.c \
-	MGL/src/L2_encode/mgl_batch_path.c MGL/include/mgl_batch_path.h \
+	MGL/src/lowering/mgl_batch_path.c MGL/include/mgl_batch_path.h \
 	MGL/src/platform/mgl_env_flag.c MGL/include/mgl_env_flag.h \
 	MGL/src/platform/mgl_env_flags.c MGL/include/mgl_env_flags.h
 	@mkdir -p $(dir $@)
@@ -883,7 +883,7 @@ $(build_dir)/test_batch_icb: test_legacy_compat/test_batch_icb.c \
 		-IMGL/include -IMGL/include/GL -IMGL/src \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_batch_icb.c \
-		MGL/src/L2_encode/mgl_batch_path.c \
+		MGL/src/lowering/mgl_batch_path.c \
 		MGL/src/platform/mgl_env_flag.c \
 		MGL/src/platform/mgl_env_flags.c \
 		-o $@
@@ -892,23 +892,23 @@ test-batch-icb: $(build_dir)/test_batch_icb
 	$(build_dir)/test_batch_icb
 
 $(build_dir)/test_batch_restore: test_legacy_compat/test_batch_restore.c \
-	MGL/src/L2_encode/mgl_batch_restore.c MGL/include/mgl_batch_restore.h
+	MGL/src/lowering/mgl_batch_restore.c MGL/include/mgl_batch_restore.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
 		-IMGL/include -IMGL/include/GL -IMGL/src \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_batch_restore.c \
-		MGL/src/L2_encode/mgl_batch_restore.c \
+		MGL/src/lowering/mgl_batch_restore.c \
 		-o $@
 
 test-batch-restore: $(build_dir)/test_batch_restore
 	$(build_dir)/test_batch_restore
 
 $(build_dir)/test_batch_issue: test_legacy_compat/test_batch_issue.c \
-	MGL/src/L2_encode/mgl_batch_issue.c MGL/include/mgl_batch_issue.h \
-	MGL/src/L2_encode/mgl_batch_rt_mark.c MGL/include/mgl_batch_rt_mark.h \
-	MGL/src/L2_encode/mgl_batch_restore.c MGL/src/L2_encode/mgl_batch_path.c \
+	MGL/src/backend/mgl_batch_issue.c MGL/include/mgl_batch_issue.h \
+	MGL/src/backend/mgl_batch_rt_mark.c MGL/include/mgl_batch_rt_mark.h \
+	MGL/src/lowering/mgl_batch_restore.c MGL/src/lowering/mgl_batch_path.c \
 	MGL/src/platform/mgl_env_flag.c MGL/include/mgl_env_flag.h \
 	MGL/src/platform/mgl_env_flags.c MGL/include/mgl_env_flags.h
 	@mkdir -p $(dir $@)
@@ -917,8 +917,8 @@ $(build_dir)/test_batch_issue: test_legacy_compat/test_batch_issue.c \
 		-IMGL/include -IMGL/include/GL -IMGL/src \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_batch_issue.c \
-		MGL/src/L2_encode/mgl_batch_issue.c MGL/src/L2_encode/mgl_batch_rt_mark.c \
-		MGL/src/L2_encode/mgl_batch_restore.c MGL/src/L2_encode/mgl_batch_path.c \
+		MGL/src/backend/mgl_batch_issue.c MGL/src/backend/mgl_batch_rt_mark.c \
+		MGL/src/lowering/mgl_batch_restore.c MGL/src/lowering/mgl_batch_path.c \
 		MGL/src/platform/mgl_env_flag.c \
 		MGL/src/platform/mgl_env_flags.c \
 		-o $@
@@ -929,21 +929,21 @@ test-batch-issue: $(build_dir)/test_batch_issue
 
 
 $(build_dir)/test_process_gl_state_plan: test_legacy_compat/test_process_gl_state_plan.c \
-	MGL/src/L2_encode/mgl_render_pass_plan.c MGL/include/mgl_render_pass_plan.h
+	MGL/src/lowering/mgl_render_pass_plan.c MGL/include/mgl_render_pass_plan.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
 		-IMGL/include -IMGL/include/GL -IMGL/src \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_process_gl_state_plan.c \
-		MGL/src/L2_encode/mgl_render_pass_plan.c \
+		MGL/src/lowering/mgl_render_pass_plan.c \
 		-o $@
 
 test-process-gl-state-plan: $(build_dir)/test_process_gl_state_plan
 	$(build_dir)/test_process_gl_state_plan
 
 $(build_dir)/test_render_pass_clear_plan: test_legacy_compat/test_render_pass_clear_plan.c \
-	MGL/src/L2_encode/mgl_render_pass_plan.c MGL/include/mgl_render_pass_plan.h \
+	MGL/src/lowering/mgl_render_pass_plan.c MGL/include/mgl_render_pass_plan.h \
 	MGL/include/mgl_render_pass_clear.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
@@ -951,7 +951,7 @@ $(build_dir)/test_render_pass_clear_plan: test_legacy_compat/test_render_pass_cl
 		-IMGL/include -IMGL/include/GL -IMGL/src \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_render_pass_clear_plan.c \
-		MGL/src/L2_encode/mgl_render_pass_plan.c \
+		MGL/src/lowering/mgl_render_pass_plan.c \
 		-o $@
 
 test-render-pass-clear-plan: $(build_dir)/test_render_pass_clear_plan
@@ -1036,14 +1036,14 @@ test-per-vertex-signature: $(build_dir)/test_per_vertex_signature
 	$(build_dir)/test_per_vertex_signature
 
 $(build_dir)/test_render_pass_load_store_plan: test_legacy_compat/test_render_pass_load_store_plan.c \
-	MGL/src/L2_encode/mgl_render_pass_plan.c MGL/include/mgl_render_pass_plan.h
+	MGL/src/lowering/mgl_render_pass_plan.c MGL/include/mgl_render_pass_plan.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
 		-IMGL/include -IMGL/include/GL -IMGL/src \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_render_pass_load_store_plan.c \
-		MGL/src/L2_encode/mgl_render_pass_plan.c \
+		MGL/src/lowering/mgl_render_pass_plan.c \
 		-o $@
 
 test-render-pass-load-store: $(build_dir)/test_render_pass_load_store_plan
@@ -1109,7 +1109,7 @@ test-raster-orientation-plan: $(build_dir)/test_raster_orientation_plan
 	$(build_dir)/test_raster_orientation_plan
 
 $(build_dir)/test_render_pass_attachment_plan: test_legacy_compat/test_render_pass_attachment_plan.c \
-	MGL/src/L2_encode/mgl_render_pass_plan.c MGL/include/mgl_render_pass_plan.h \
+	MGL/src/lowering/mgl_render_pass_plan.c MGL/include/mgl_render_pass_plan.h \
 	MGL/include/mgl_render_pass_clear.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
@@ -1117,7 +1117,7 @@ $(build_dir)/test_render_pass_attachment_plan: test_legacy_compat/test_render_pa
 		-IMGL/include -IMGL/include/GL -IMGL/src \
 		-isysroot $(SDK_ROOT) \
 		test_legacy_compat/test_render_pass_attachment_plan.c \
-		MGL/src/L2_encode/mgl_render_pass_plan.c \
+		MGL/src/lowering/mgl_render_pass_plan.c \
 		-o $@
 
 test-render-pass-attachment-plan: $(build_dir)/test_render_pass_attachment_plan
@@ -1850,7 +1850,7 @@ $(build_dir)/test_metalcpp_smoke: test_legacy_compat/test_metalcpp_smoke.mm \
 	MGL/include/MGLPlatformRendererShell.h \
 	MGL/src/backend/mgl_aux_assets.c \
 	MGL/src/frontend/mgl_buffer_slots.c \
-	MGL/src/L2_encode/mgl_sync.c \
+	MGL/src/backend/mgl_sync.c \
 	MGL/src/lowering/mgl_texture_plan.c MGL/include/mgl_texture_plan.h \
 	MGL/src/lowering/mgl_pixel_tables.c MGL/include/mgl_pixel_format.h \
 	MGL/src/frontend/mgl_buffer_transient.c \
@@ -1874,7 +1874,7 @@ $(build_dir)/test_metalcpp_smoke: test_legacy_compat/test_metalcpp_smoke.mm \
 		MGL/src/L1_backend/mgl_renderer_backend.cpp \
 		MGL/src/backend/mgl_aux_assets.c \
 		MGL/src/frontend/mgl_buffer_slots.c \
-		MGL/src/L2_encode/mgl_sync.c \
+		MGL/src/backend/mgl_sync.c \
 		-x none $(METALCPP_C_OBJ) $(METALCPP_PLATFORM_SHELL_OBJ) \
 		-o $@
 
