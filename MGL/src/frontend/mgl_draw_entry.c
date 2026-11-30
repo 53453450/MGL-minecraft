@@ -17,6 +17,7 @@
 #include "mgl_env_flag.h"
 #include "mgl_draw_issue.h"
 #include "mgl_sampler_compat.h"    /* mglRendererResourceLooksSamplerLike */
+#include "error.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -62,6 +63,7 @@ static void *mglRendererDrawTarget(GLMContext glm_ctx)
 static inline int mglRendererEnterBackendLease(GLMContext context,
                                                MGLRendererBackendLease *lease)
 {
+    mglDrawHostSetErrorDispatcher(mglDispatchError);
     return mglRendererBackendBeginContext(context, lease);
 }
 

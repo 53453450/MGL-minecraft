@@ -223,6 +223,9 @@ void mglDrawHostGuardIssueElements(void *renderer, GLMContext ctx, GLenum mode,
                                    GLint baseVertex, GLuint baseInstance,
                                    const char *label, int with_ms);
 
+typedef void (*MGLDrawErrorDispatcher)(GLMContext ctx, const char *where, GLenum err);
+void mglDrawHostSetErrorDispatcher(MGLDrawErrorDispatcher fn);
+
 
 #ifdef __cplusplus
 }

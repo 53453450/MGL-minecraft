@@ -1595,6 +1595,13 @@ static MGLValidateArraysHostOps mglStageMakeValidateOps(void *renderer)
 
 /* O1.4: host ABI entry points fill HostOps and call C++ runners. */
 
+static MGLDrawErrorDispatcher s_draw_error_dispatcher = NULL;
+
+void mglDrawHostSetErrorDispatcher(MGLDrawErrorDispatcher fn)
+{
+    s_draw_error_dispatcher = fn;
+}
+
 static MGLXfbVsDrawHostOps mglStageMakeXfbVsOps(void *renderer)
 {
     return (MGLXfbVsDrawHostOps){
@@ -1604,7 +1611,7 @@ static MGLXfbVsDrawHostOps mglStageMakeXfbVsOps(void *renderer)
         .mark_cb_has_work = mglStageMarkCbHasWork,
         .flush_command_buffer = mglStageFlushCB,
         .buffer_contents = mglStageBufContents,
-        .dispatch_error = NULL,
+        .dispatch_error = s_draw_error_dispatcher,
     };
 }
 
@@ -1694,7 +1701,7 @@ bool mglDrawHostHandleTessellation(void *renderer, GLMContext ctx,
         .get_tess_indexed_draw = mglStageGetTessIndexed,
         .native_primitive_count = mglStageNativePrimCount,
         .record_primitive_query = mglStageRecordQuery,
-        .dispatch_error = NULL,
+        .dispatch_error = s_draw_error_dispatcher,
         .log_error = mglStageLogError,
     };
     return mglTessRunPatchDraw(ctx, mode, first, count, indexType, indices,
@@ -1724,7 +1731,7 @@ bool mglDrawHostHandleGeometry(void *renderer, GLMContext ctx, GLenum mode,
         .pending_gs_input_offset = mglStagePendingGsOff,
         .pending_gs_input_stride = mglStagePendingGsStride,
         .metal_ops = &metal_ops,
-        .dispatch_error = NULL,
+        .dispatch_error = s_draw_error_dispatcher,
         .log_diag = NULL,
     };
     return mglDrawGsRunDraw(ctx, mode, first, count, indexType, indices,

@@ -10,7 +10,6 @@
 
 #include "mgl_draw_tess.h"
 
-#include "error.h"
 #include "glcorearb.h"
 #include "glm_limits.h"
 #include "mgl_draw_encode.h"
@@ -3042,7 +3041,10 @@ static int mglXfbFinishVsOnlyCapture(GLMContext ctx, GLenum mode, GLsizei count,
                                      uint64_t captureOffset,
                                      uint32_t capture_pitch,
                                      const uint32_t *draw_to_record,
-                                     void *(*buffer_contents)(void *buffer))
+                                     void *(*buffer_contents)(void *buffer),
+                                     void (*dispatch_error)(GLMContext ctx,
+                                                            const char *where,
+                                                            GLenum err))
 {
     TransformFeedback *xfb = ctx->active_state->transform_feedback;
     const uint8_t *captureBytes =
@@ -3105,8 +3107,10 @@ static int mglXfbFinishVsOnlyCapture(GLMContext ctx, GLenum mode, GLsizei count,
         if (!gathered || !order) {
             free(gathered);
             free(order);
-            mglDispatchError(ctx, "vertexTransformFeedback",
-                             (GLenum)mglRenderErrorOutOfMemory());
+            if (dispatch_error) {
+                dispatch_error(ctx, "vertexTransformFeedback",
+                               (GLenum)mglRenderErrorOutOfMemory());
+            }
             CFRelease(capture);
             return 1;
         }
@@ -3140,8 +3144,10 @@ static int mglXfbFinishVsOnlyCapture(GLMContext ctx, GLenum mode, GLsizei count,
         uint8_t *packed = (uint8_t *)calloc(1u, writtenBytes);
         if (!packed) {
             free(gathered);
-            mglDispatchError(ctx, "vertexTransformFeedback",
-                             (GLenum)mglRenderErrorOutOfMemory());
+            if (dispatch_error) {
+                dispatch_error(ctx, "vertexTransformFeedback",
+                               (GLenum)mglRenderErrorOutOfMemory());
+            }
             CFRelease(capture);
             return 1;
         }
@@ -3266,7 +3272,8 @@ extern "C" int mglXfbRunVsOnlyDraw(GLMContext ctx, GLenum mode, GLint first,
     ops->flush_command_buffer(ops->renderer, 1);
     return mglXfbFinishVsOnlyCapture(ctx, mode, count, instanceCount, &plan,
                                      capture, captureOffset, (uint32_t)count,
-                                     NULL, ops->buffer_contents);
+                                     NULL, ops->buffer_contents,
+                                     ops->dispatch_error);
 }
 
 static bool mglXfbReadDrawIndex(const uint8_t *bytes, GLenum indexType,
@@ -3316,8 +3323,10 @@ extern "C" int mglXfbRunVsOnlyDrawElements(GLMContext ctx, GLenum mode,
     uint32_t *draw_to_record =
         (uint32_t *)malloc((size_t)count * sizeof(uint32_t));
     if (!draw_to_record) {
-        mglDispatchError(ctx, "vertexTransformFeedback",
-                         (GLenum)mglRenderErrorOutOfMemory());
+        if (ops->dispatch_error) {
+            ops->dispatch_error(ctx, "vertexTransformFeedback",
+                                (GLenum)mglRenderErrorOutOfMemory());
+        }
         return 1;
     }
     uint32_t maxIndex = 0u;
@@ -3350,7 +3359,8 @@ extern "C" int mglXfbRunVsOnlyDrawElements(GLMContext ctx, GLenum mode,
     ops->flush_command_buffer(ops->renderer, 1);
     const int result = mglXfbFinishVsOnlyCapture(
         ctx, mode, count, instanceCount, &plan, capture, captureOffset,
-        maxIndex + 1u, draw_to_record, ops->buffer_contents);
+        maxIndex + 1u, draw_to_record, ops->buffer_contents,
+        ops->dispatch_error);
     free(draw_to_record);
     return result;
 }
@@ -3540,8 +3550,10 @@ extern "C" int mglTessRunPatchDraw(GLMContext ctx, GLenum *mode, GLint first,
                 ops->log_error(
                     "MGL TESS ERROR: indexed TCS sparse capture failed");
             }
-            mglDispatchError(ctx, label ? label : "tessellationDraw",
-                             (GLenum)mglRenderErrorInvalidOperation());
+            if (ops->dispatch_error) {
+                ops->dispatch_error(ctx, label ? label : "tessellationDraw",
+                                    (GLenum)mglRenderErrorInvalidOperation());
+            }
             ops->set_tess_vertex_capture(ops->renderer, NULL, 0u, 0u, 0);
             ctx->active_state->dirty_bits = DIRTY_ALL;
             return 1;
@@ -3668,8 +3680,10 @@ extern "C" int mglTessRunPatchDraw(GLMContext ctx, GLenum *mode, GLint first,
             if (nativeFactors) {
                 CFRelease(nativeFactors);
             }
-            mglDispatchError(ctx, label ? label : "tessellationDraw",
-                             (GLenum)mglRenderErrorOutOfMemory());
+            if (ops->dispatch_error) {
+                ops->dispatch_error(ctx, label ? label : "tessellationDraw",
+                                    (GLenum)mglRenderErrorOutOfMemory());
+            }
             ctx->active_state->dirty_bits = DIRTY_ALL;
             ops->set_tess_vertex_capture(ops->renderer, NULL, 0u, 0u, 0);
             return 1;
@@ -3740,8 +3754,10 @@ extern "C" int mglTessRunPatchDraw(GLMContext ctx, GLenum *mode, GLint first,
                 ops->log_error("MGL TESS ERROR: failed to copy isolated native "
                                "TES writable buffer prefixes");
             }
-            mglDispatchError(ctx, label ? label : "tessellationDraw",
-                             (GLenum)mglRenderErrorOutOfMemory());
+            if (ops->dispatch_error) {
+                ops->dispatch_error(ctx, label ? label : "tessellationDraw",
+                                    (GLenum)mglRenderErrorOutOfMemory());
+            }
         }
 
         if (nativeFactors) {
@@ -3779,9 +3795,9 @@ extern "C" int mglTessRunPatchDraw(GLMContext ctx, GLenum *mode, GLint first,
             const int dispatched = ops->dispatch_air_tes_vertex(
                 ops->renderer, ctx, tesProgram, &contract, patchCount,
                 instanceCount, baseInstance);
-            if (!dispatched) {
-                mglDispatchError(ctx, label ? label : "tessellationDraw",
-                                 (GLenum)mglRenderErrorInvalidOperation());
+            if (!dispatched && ops->dispatch_error) {
+                ops->dispatch_error(ctx, label ? label : "tessellationDraw",
+                                    (GLenum)mglRenderErrorInvalidOperation());
             }
             ctx->active_state->dirty_bits = DIRTY_ALL;
             ops->set_tess_vertex_capture(ops->renderer, NULL, 0u, 0u, 0);
@@ -3792,9 +3808,9 @@ extern "C" int mglTessRunPatchDraw(GLMContext ctx, GLenum *mode, GLint first,
             const int dispatched = ops->dispatch_air_tes(
                 ops->renderer, ctx, tesProgram, &contract, patchCount,
                 instanceCount, baseInstance);
-            if (!dispatched) {
-                mglDispatchError(ctx, label ? label : "tessellationDraw",
-                                 (GLenum)mglRenderErrorInvalidOperation());
+            if (!dispatched && ops->dispatch_error) {
+                ops->dispatch_error(ctx, label ? label : "tessellationDraw",
+                                    (GLenum)mglRenderErrorInvalidOperation());
             }
             ctx->active_state->dirty_bits = DIRTY_ALL;
             ops->set_tess_vertex_capture(ops->renderer, NULL, 0u, 0u, 0);
