@@ -185,7 +185,7 @@ help:
 
 # Sources are grouped by physical layer. Profile-specific API TUs stay out of
 # the shared lib object list.
-mgl_srcs_c := $(filter-out %/gl_core.c %/gl_es.c %/gl_ext_direct_state_access.c %/mgl_fake_draw_executor.c, \
+mgl_srcs_c := $(filter-out %/gen_gl_exports.c %/gen_gl_es_exports.c %/gl_core.c %/gl_es.c %/gl_ext_direct_state_access.c %/mgl_fake_draw_executor.c, \
 	$(wildcard MGL/src/abi/*.c) \
 	$(wildcard MGL/src/api/*.c) \
 	$(wildcard MGL/src/frontend/*.c) \
@@ -247,8 +247,8 @@ mgl_srcs_cpp := \
 	$(wildcard MGL/src/L4_context/*.cpp) \
 	$(wildcard MGL/src/L5_api/*.cpp)
 
-mgl_core_c := MGL/src/L5_api/gl_core.c MGL/src/L5_api/gl_ext_direct_state_access.c
-mgl_es_c := MGL/src/L5_api/gl_es.c
+mgl_core_c := MGL/src/api/gen_gl_exports.c MGL/src/L5_api/gl_ext_direct_state_access.c
+mgl_es_c := MGL/src/api/gen_gl_es_exports.c
 
 mgl_core_obj := $(mgl_core_c:.c=.o)
 mgl_core_obj := $(addprefix $(build_core_dir)/,$(mgl_core_obj))

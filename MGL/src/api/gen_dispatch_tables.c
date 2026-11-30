@@ -1,17 +1,9 @@
-//
-// Hand-maintained; no longer regenerated from gl.xml
-//
-// Mike Larson
-//
-// October 2021
-//
+/* SPDX-License-Identifier: LGPL-3.0-only */
+/* Auto-generated dispatch tables from gl.xml (sha256=5dd1a3bcf16a9ec7) + scripts/api_manifest.json. */
+/* Do not edit by hand; regenerate via scripts/gen_gl_api_v2.py --write */
 
 #include "mgl.h"
 
-/* Both tables are compiled into both builds: one image can then serve either
- * profile, which is what stage 2 is for.  An ES image that links the desktop
- * table proves every mgl* implementation is shared (gl_core.c is only the
- * entry-point surface). */
 void init_dispatch_core(GLMContext ctx)
 {
     ctx->dispatch.cull_face = mglCullFace;
@@ -661,9 +653,6 @@ void init_dispatch_core(GLMContext ctx)
     ctx->dispatch.get_active_uniform_blockiv = mglGetActiveUniformBlockiv;
     ctx->dispatch.get_active_uniform_block_name = mglGetActiveUniformBlockName;
     ctx->dispatch.uniform_block_binding = mglUniformBlockBinding;
-    ctx->dispatch.bind_buffer_range = mglBindBufferRange;
-    ctx->dispatch.bind_buffer_base = mglBindBufferBase;
-    ctx->dispatch.get_integeri_v = mglGetIntegeri_v;
     ctx->dispatch.draw_elements_base_vertex = mglDrawElementsBaseVertex;
     ctx->dispatch.draw_range_elements_base_vertex = mglDrawRangeElementsBaseVertex;
     ctx->dispatch.draw_elements_instanced_base_vertex = mglDrawElementsInstancedBaseVertex;
@@ -803,7 +792,6 @@ void init_dispatch_core(GLMContext ctx)
     ctx->dispatch.gen_program_pipelines = mglGenProgramPipelines;
     ctx->dispatch.is_program_pipeline = mglIsProgramPipeline;
     ctx->dispatch.get_program_pipelineiv = mglGetProgramPipelineiv;
-    ctx->dispatch.program_parameteri = mglProgramParameteri;
     ctx->dispatch.program_uniform1i = mglProgramUniform1i;
     ctx->dispatch.program_uniform1iv = mglProgramUniform1iv;
     ctx->dispatch.program_uniform1f = mglProgramUniform1f;
@@ -931,7 +919,6 @@ void init_dispatch_core(GLMContext ctx)
     ctx->dispatch.get_object_label = mglGetObjectLabel;
     ctx->dispatch.object_ptr_label = mglObjectPtrLabel;
     ctx->dispatch.get_object_ptr_label = mglGetObjectPtrLabel;
-    ctx->dispatch.get_pointerv = mglGetPointerv;
     ctx->dispatch.buffer_storage = mglBufferStorage;
     ctx->dispatch.clear_tex_image = mglClearTexImage;
     ctx->dispatch.clear_tex_sub_image = mglClearTexSubImage;
@@ -1069,7 +1056,7 @@ void init_dispatch_core(GLMContext ctx)
     ctx->dispatch.polygon_offset_clamp = mglPolygonOffsetClamp;
     ctx->dispatch.tex_page_commitment = mglTexPageCommitmentARB;
     ctx->dispatch.max_shader_compiler_threads = mglMaxShaderCompilerThreadsKHR;
-};
+}
 
 void init_dispatch_es(GLMContext ctx)
 {
@@ -1312,22 +1299,12 @@ void init_dispatch_es(GLMContext ctx)
     ctx->dispatch.tex_buffer_range = mglTexBufferRange;
     ctx->dispatch.tex_storage3_d_multisample = mglTexStorage3DMultisample;
     ctx->dispatch.max_shader_compiler_threads_es = mglMaxShaderCompilerThreadsKHR;
-};
+}
 
 void init_dispatch(GLMContext ctx)
 {
     if (!ctx)
         return;
-
-    /* Fill the whole table first, then let the ES table override its 238
-     * entries.  Doing it this way means no slot is ever NULL, so an ES context
-     * cannot jump through a desktop-only entry point even if a client of the
-     * combined image reaches one -- it simply runs the desktop implementation.
-     *
-     * The alternative (leaving desktop-only slots NULL and guarding all 1,049
-     * shim call sites) buys a spec-accurate error for entry points that an ES
-     * client has no symbol to call in the first place, at the cost of a guard
-     * on every GL entry point in the driver.  Not worth it. */
     init_dispatch_core(ctx);
     if (ctx->is_es)
         init_dispatch_es(ctx);

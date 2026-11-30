@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""Generate v2 GL 4.6 Core + ES 3.2 API metadata and dispatch headers from gl.xml."""
+"""Generate v2 GL 4.6 Core + ES 3.2 API metadata, exports, and dispatch tables from gl.xml."""
 from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
+import re
 import sys
 import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GL_XML = os.path.join(ROOT, "external", "OpenGL-Registry", "xml", "gl.xml")
+MANIFEST_JSON = os.path.join(ROOT, "scripts", "api_manifest.json")
+
 OUT_HEADER = os.path.join(ROOT, "MGL", "src", "api", "mgl_api_table_gen.h")
+OUT_CORE_EXPORTS = os.path.join(ROOT, "MGL", "src", "api", "gen_gl_exports.c")
+OUT_ES_EXPORTS = os.path.join(ROOT, "MGL", "src", "api", "gen_gl_es_exports.c")
+OUT_DISPATCH = os.path.join(ROOT, "MGL", "src", "api", "gen_dispatch_tables.c")
 
 
 def collect_commands(root: ET.Element, api: str, max_ver: float, core_only: bool) -> set[str]:
@@ -42,12 +49,70 @@ def collect_commands(root: ET.Element, api: str, max_ver: float, core_only: bool
     return required - removed
 
 
-def generate_header(gl_xml: str) -> str:
-    with open(gl_xml, "rb") as fh:
-        digest = hashlib.sha256(fh.read()).hexdigest()[:16]
-    tree = ET.parse(gl_xml)
-    root = tree.getroot()
+def _clean_ws(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
 
+
+def _format_c_decl(type_str: str, name: str) -> str:
+    if type_str.endswith("*"):
+        return f"{type_str}{name}"
+    return f"{type_str} {name}"
+
+
+def parse_xml_signatures(root: ET.Element) -> dict[str, tuple[str, list[tuple[str, str]]]]:
+    """Return {glName: (ret_type, [(param_type, param_name), ...])} from gl.xml."""
+    sigs: dict[str, tuple[str, list[tuple[str, str]]]] = {}
+    for cmd in root.findall("./commands/command"):
+        proto = cmd.find("proto")
+        if proto is None:
+            continue
+        name_el = proto.find("name")
+        if name_el is None or not name_el.text:
+            continue
+        fn_name = name_el.text.strip()
+
+        # Collect return type tokens before <name>.
+        ret_parts: list[str] = []
+        if proto.text:
+            ret_parts.append(proto.text)
+        for child in proto:
+            if child is name_el:
+                break
+            if child.text:
+                ret_parts.append(child.text)
+            if child.tail:
+                ret_parts.append(child.tail)
+        ret_type = _clean_ws("".join(ret_parts))
+
+        params: list[tuple[str, str]] = []
+        for p in cmd.findall("param"):
+            pname_el = p.find("name")
+            if pname_el is None or not pname_el.text:
+                continue
+            pname = pname_el.text.strip()
+            p_parts: list[str] = []
+            if p.text:
+                p_parts.append(p.text)
+            for child in p:
+                if child is pname_el:
+                    break
+                if child.text:
+                    p_parts.append(child.text)
+                if child.tail:
+                    p_parts.append(child.tail)
+            ptype = _clean_ws("".join(p_parts))
+            # Handle trailing array suffix after <name>, e.g. [4]
+            if pname_el.tail and pname_el.tail.strip():
+                pname = pname + pname_el.tail.strip()
+            # Khronos glcorearb.h declares internalformat as GLint for TexImage{2,3}DMultisample.
+            if fn_name in ("glTexImage2DMultisample", "glTexImage3DMultisample") and pname == "internalformat":
+                ptype = "GLint"
+            params.append((ptype, pname))
+        sigs[fn_name] = (ret_type, params)
+    return sigs
+
+
+def generate_header(root: ET.Element, digest: str) -> str:
     gl46 = collect_commands(root, "gl", 4.6, core_only=True)
     gles32 = collect_commands(root, "gles2", 3.2, core_only=False)
     all_cmds = sorted(gl46 | gles32)
@@ -128,34 +193,170 @@ def generate_header(gl_xml: str) -> str:
     return "\n".join(lines)
 
 
+def _generate_exports_c(entries: list[dict], sigs: dict[str, tuple[str, list[tuple[str, str]]]],
+                        digest: str, label: str) -> str:
+    lines: list[str] = [
+        "/* SPDX-License-Identifier: LGPL-3.0-only */",
+        f"/* Auto-generated {label} exports from gl.xml (sha256={digest}) + scripts/api_manifest.json. */",
+        "/* Do not edit by hand; regenerate via scripts/gen_gl_api_v2.py --write */",
+        "",
+        '#include "glcorearb.h"',
+        '#include "glm_context.h"',
+        "",
+        "extern void mgl_lazy_init(void);",
+        "#define GET_CONTEXT() (mgl_lazy_init(), MGLgetCurrentContext())",
+        "",
+    ]
+
+    # Forward-declare direct mgl* targets and fallback helpers so prototypes are always visible.
+    direct_decls: list[str] = []
+    seen_decls: set[str] = set()
+    for e in entries:
+        fn_name = e["name"]
+        ret_type, params = sigs[fn_name]
+        param_sig = ", ".join(["GLMContext ctx"] + [_format_c_decl(t, n) for t, n in params])
+        if e["kind"] == "direct":
+            tgt = e["target"]
+            if tgt not in seen_decls:
+                seen_decls.add(tgt)
+                direct_decls.append(f"extern {_format_c_decl(ret_type, tgt)}({param_sig});")
+        elif e.get("fallback"):
+            fb = e["fallback"]
+            if fb not in seen_decls:
+                seen_decls.add(fb)
+                direct_decls.append(f"extern {_format_c_decl(ret_type, fb)}({param_sig});")
+
+    if direct_decls:
+        lines.extend(direct_decls)
+        lines.append("")
+
+    for e in entries:
+        fn_name = e["name"]
+        if fn_name not in sigs:
+            raise KeyError(f"{fn_name} missing from gl.xml")
+        ret_type, params = sigs[fn_name]
+        is_void = (ret_type == "void")
+        param_decl = "void" if not params else ", ".join(_format_c_decl(t, n) for t, n in params)
+        arg_names = [re.sub(r"\[.*$", "", n) for _, n in params]
+        ctx_args = ", ".join(["ctx"] + arg_names)
+        raw_args = ", ".join(arg_names)
+        ret_kw = "" if is_void else "return "
+
+        lines.append(f"{_format_c_decl(ret_type, fn_name)}({param_decl})")
+        lines.append("{")
+        kind = e["kind"]
+        if kind == "alias":
+            lines.append(f"    {ret_kw}{e['target']}({raw_args});")
+        elif kind == "direct":
+            lines.append("    GLMContext ctx = GET_CONTEXT();")
+            lines.append(f"    {ret_kw}{e['target']}({ctx_args});")
+        elif kind == "dispatch":
+            lines.append("    GLMContext ctx = GET_CONTEXT();")
+            slot = e["slot"]
+            if e.get("fallback"):
+                fb = e["fallback"]
+                lines.append(f"    if (ctx->dispatch.{slot}) {{")
+                lines.append(f"        {ret_kw}ctx->dispatch.{slot}({ctx_args});")
+                if is_void:
+                    lines.append("        return;")
+                lines.append("    }")
+                lines.append(f"    {ret_kw}{fb}({ctx_args});")
+            else:
+                lines.append(f"    {ret_kw}ctx->dispatch.{slot}({ctx_args});")
+        else:
+            raise ValueError(f"Unknown export kind {kind!r} for {fn_name}")
+        lines.append("}")
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def generate_dispatch_c(manifest: dict, digest: str) -> str:
+    lines: list[str] = [
+        "/* SPDX-License-Identifier: LGPL-3.0-only */",
+        f"/* Auto-generated dispatch tables from gl.xml (sha256={digest}) + scripts/api_manifest.json. */",
+        "/* Do not edit by hand; regenerate via scripts/gen_gl_api_v2.py --write */",
+        "",
+        '#include "mgl.h"',
+        "",
+        "void init_dispatch_core(GLMContext ctx)",
+        "{",
+    ]
+    for item in manifest["dispatch_core"]:
+        lines.append(f"    ctx->dispatch.{item['slot']} = {item['impl']};")
+    lines.extend([
+        "}",
+        "",
+        "void init_dispatch_es(GLMContext ctx)",
+        "{",
+    ])
+    for item in manifest["dispatch_es"]:
+        lines.append(f"    ctx->dispatch.{item['slot']} = {item['impl']};")
+    lines.extend([
+        "}",
+        "",
+        "void init_dispatch(GLMContext ctx)",
+        "{",
+        "    if (!ctx)",
+        "        return;",
+        "    init_dispatch_core(ctx);",
+        "    if (ctx->is_es)",
+        "        init_dispatch_es(ctx);",
+        "}",
+        "",
+    ])
+    return "\n".join(lines)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--write", action="store_true", help="write generated header")
-    parser.add_argument("--check", action="store_true", help="verify generated header is up to date")
+    parser.add_argument("--write", action="store_true", help="write generated files")
+    parser.add_argument("--check", action="store_true", help="verify generated files are up to date")
     args = parser.parse_args()
 
     if not os.path.isfile(GL_XML):
         print(f"error: missing {GL_XML}", file=sys.stderr)
         return 2
+    if not os.path.isfile(MANIFEST_JSON):
+        print(f"error: missing {MANIFEST_JSON}", file=sys.stderr)
+        return 2
 
-    content = generate_header(GL_XML)
+    with open(GL_XML, "rb") as fh:
+        digest = hashlib.sha256(fh.read()).hexdigest()[:16]
+    tree = ET.parse(GL_XML)
+    root = tree.getroot()
+    sigs = parse_xml_signatures(root)
+    with open(MANIFEST_JSON, "r", encoding="utf-8") as fh:
+        manifest = json.load(fh)
+
+    outputs = {
+        OUT_HEADER: generate_header(root, digest),
+        OUT_CORE_EXPORTS: _generate_exports_c(manifest["core_exports"], sigs, digest, "GL 4.6 Core"),
+        OUT_ES_EXPORTS: _generate_exports_c(manifest["es_exports"], sigs, digest, "GL ES 3.2"),
+        OUT_DISPATCH: generate_dispatch_c(manifest, digest),
+    }
 
     if args.check:
-        if not os.path.isfile(OUT_HEADER):
-            print(f"error: missing {OUT_HEADER}; run with --write", file=sys.stderr)
-            return 1
-        with open(OUT_HEADER, "r", encoding="utf-8") as fh:
-            existing = fh.read()
-        if existing != content:
-            print(f"error: {OUT_HEADER} is out of date; run scripts/gen_gl_api_v2.py --write", file=sys.stderr)
+        stale = []
+        for path, expected in outputs.items():
+            if not os.path.isfile(path):
+                stale.append(f"missing {os.path.relpath(path, ROOT)}")
+                continue
+            with open(path, "r", encoding="utf-8") as fh:
+                if fh.read() != expected:
+                    stale.append(f"out of date {os.path.relpath(path, ROOT)}")
+        if stale:
+            for msg in stale:
+                print(f"error: {msg}; run scripts/gen_gl_api_v2.py --write", file=sys.stderr)
             return 1
         print("gen_gl_api_v2: check ok")
         return 0
 
-    os.makedirs(os.path.dirname(OUT_HEADER), exist_ok=True)
-    with open(OUT_HEADER, "w", encoding="utf-8") as fh:
-        fh.write(content)
-    print(f"gen_gl_api_v2: wrote {OUT_HEADER}")
+    for path, content in outputs.items():
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        print(f"gen_gl_api_v2: wrote {os.path.relpath(path, ROOT)}")
     return 0
 
 

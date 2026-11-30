@@ -34,7 +34,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BASELINE = ROOT / 'scripts' / 'c_duplicate_baseline.txt'
-SKIP = {'gl_es.c'}
+SKIP = {'gl_es.c', 'gen_gl_es_exports.c'}
 SUFFIXES = {'.c', '.cpp', '.m', '.mm'}
 KEYWORDS = {'if', 'for', 'while', 'switch', 'return', 'sizeof', 'defined'}
 
