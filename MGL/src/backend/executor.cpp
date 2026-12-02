@@ -386,23 +386,9 @@ struct MGLExecutor {
                 }
                 for (uint32_t wi = 0; wi < 2u; ++wi) {
                     if (wi == 0u && skip_vs_wrap) continue;
-                    uint32_t wrap_res = 0u;
-                    uint32_t wrap_off = 0u;
-                    void* wrap_cpu = nullptr;
-                    if (!mglRenderV2AllocUniformSlice((uint32_t)wrap_bytes, 16u,
-                                                     &wrap_res, &wrap_off,
-                                                     &wrap_cpu) ||
-                        !wrap_cpu) {
-                        continue;
-                    }
-                    memcpy(wrap_cpu, wrap_tables[wi], wrap_bytes);
-                    const MGLBackendResource* wr =
-                        mglResourceTableGetConst(resources, wrap_res);
-                    if (wr && wr->mtl_object) {
-                        mglEncoderShadowSetBuffer(&shadow, wrap_stages[wi],
-                                                  MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX,
-                                                  wr->mtl_object, wrap_off);
-                    }
+                    mglEncoderShadowSetBytes(&shadow, wrap_stages[wi],
+                                             MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX,
+                                             wrap_tables[wi], wrap_bytes);
                 }
             }
         }
@@ -443,21 +429,9 @@ struct MGLExecutor {
             mglRenderFillFragCoordSlot(1, 0, fb_for_scissor->height, 0,
                                        1u, 0u, 0, 0u, point_lower_left,
                                        frag_params);
-            uint32_t frag_res = 0u;
-            uint32_t frag_off = 0u;
-            void* frag_cpu = nullptr;
-            if (mglRenderV2AllocUniformSlice(sizeof(frag_params), 16u,
-                                             &frag_res, &frag_off, &frag_cpu) &&
-                frag_cpu) {
-                memcpy(frag_cpu, frag_params, sizeof(frag_params));
-                const MGLBackendResource* fr =
-                    mglResourceTableGetConst(resources, frag_res);
-                if (fr && fr->mtl_object) {
-                    mglEncoderShadowSetBuffer(&shadow, MGL_SHADOW_STAGE_FRAGMENT,
-                                              MGL_ABI_FRAG_COORD_PARAMS_BUFFER_INDEX,
-                                              fr->mtl_object, frag_off);
-                }
-            }
+            mglEncoderShadowSetBytes(&shadow, MGL_SHADOW_STAGE_FRAGMENT,
+                                     MGL_ABI_FRAG_COORD_PARAMS_BUFFER_INDEX,
+                                     frag_params, sizeof(frag_params));
         }
         if (shadow.encoder)
             mglRenderV2BindBindlessHeap(hooks.user, shadow.encoder);

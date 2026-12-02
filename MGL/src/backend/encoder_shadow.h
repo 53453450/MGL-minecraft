@@ -25,7 +25,9 @@ typedef enum MGLShadowStage {
 typedef struct MGLShadowBufferSlot {
     const void *buffer;
     uint64_t    offset;
+    uint64_t    bytes_hash;
     bool        valid;
+    bool        is_bytes;
 } MGLShadowBufferSlot;
 
 typedef struct MGLShadowStats {
@@ -127,6 +129,12 @@ bool mglEncoderShadowSetBuffer(MGLEncoderShadow *shadow,
                                uint32_t slot,
                                const void *mtl_buffer,
                                uint64_t offset);
+
+bool mglEncoderShadowSetBytes(MGLEncoderShadow *shadow,
+                              MGLShadowStage stage,
+                              uint32_t slot,
+                              const void *bytes,
+                              size_t length);
 
 bool mglEncoderShadowSetTexture(MGLEncoderShadow *shadow,
                                 MGLShadowStage stage,

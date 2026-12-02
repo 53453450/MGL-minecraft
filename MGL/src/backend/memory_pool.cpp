@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <mutex>
 #include <new>
 #include <vector>
 
@@ -63,6 +64,7 @@ void releaseMtlBuffer(void* obj, void* /*user*/) {
 }  // namespace
 
 struct MGLMemoryPool {
+    mutable std::mutex mutex;
     void           *mtl_device = nullptr;
     MGLRetireQueue *retire_queue = nullptr;
 
@@ -154,6 +156,7 @@ void mglMemoryPoolDestroy(MGLMemoryPool* pool) {
 
 void mglMemoryPoolReclaim(MGLMemoryPool* pool, MGLTimelineValue completed_timeline) {
     if (!pool) return;
+    std::lock_guard<std::mutex> lock(pool->mutex);
     while (!pool->ring_fences.empty() &&
            pool->ring_fences.front().timeline <= completed_timeline) {
         pool->ring_tail = pool->ring_fences.front().end_offset;
@@ -168,6 +171,7 @@ bool mglMemoryPoolAllocUpload(MGLMemoryPool* pool,
                               MGLTimelineValue current_timeline,
                               MGLUploadSlice* out_slice) {
     if (!pool || !out_slice || size == 0) return false;
+    std::lock_guard<std::mutex> lock(pool->mutex);
     std::memset(out_slice, 0, sizeof(*out_slice));
     const uint64_t alloc_size = alignUp(size, align);
 
@@ -227,6 +231,7 @@ bool mglMemoryPoolAllocUpload(MGLMemoryPool* pool,
 
 void mglMemoryPoolMarkRingFence(MGLMemoryPool* pool, MGLTimelineValue timeline_value) {
     if (!pool) return;
+    std::lock_guard<std::mutex> lock(pool->mutex);
     if (!pool->ring_fences.empty() && pool->ring_fences.back().timeline == timeline_value) {
         pool->ring_fences.back().end_offset = pool->ring_head;
         return;
@@ -240,6 +245,7 @@ bool mglMemoryPoolAcquireBuffer(MGLMemoryPool* pool,
                                 MGLTimelineValue completed_timeline,
                                 MGLPoolBuffer* out_buf) {
     if (!pool || !out_buf || min_bytes == 0) return false;
+    std::lock_guard<std::mutex> lock(pool->mutex);
     uint64_t cap = 0;
     const uint32_t cls = sizeToClass(min_bytes, &cap);
     const int sidx = pin_shared ? 1 : 0;
@@ -273,6 +279,7 @@ void mglMemoryPoolRecycleBuffer(MGLMemoryPool* pool,
                                 const MGLPoolBuffer* buf,
                                 MGLTimelineValue retire_after) {
     if (!pool || !buf || !buf->mtl_buffer) return;
+    std::lock_guard<std::mutex> lock(pool->mutex);
     const int sidx = buf->is_shared ? 1 : 0;
     const uint32_t cls = buf->size_class;
     if (cls < kNumSizeClasses &&
@@ -292,5 +299,6 @@ void mglMemoryPoolRecycleBuffer(MGLMemoryPool* pool,
 
 MGLMemoryPoolStats mglMemoryPoolGetStats(const MGLMemoryPool* pool) {
     if (!pool) return MGLMemoryPoolStats{};
+    std::lock_guard<std::mutex> lock(pool->mutex);
     return pool->stats;
 }

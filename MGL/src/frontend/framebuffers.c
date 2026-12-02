@@ -974,7 +974,7 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
      * share it.  Replay rotates when key.fbo_name changes; non-draw paths use
      * EndIfFramebufferChangedForNonDraw. */
     GLboolean deferFboRotation =
-        drawFboChanged && ctx->draw_defer_enabled && mglBindNoFlushEnabled();
+        drawFboChanged && mglBindNoFlushEnabled();
 
     /* Deferred batches carry an FBO snapshot and replay already rotates the
      * render encoder when key.fbo_name changes.  Keep independent FBO draws

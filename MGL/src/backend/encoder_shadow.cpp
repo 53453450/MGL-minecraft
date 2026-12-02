@@ -244,15 +244,17 @@ bool mglEncoderShadowSetBuffer(MGLEncoderShadow* shadow,
         return false;
     }
     MGLShadowBufferSlot* cur = &shadow->buffers[stage][slot];
-    if (cur->valid && cur->buffer == mtl_buffer && cur->offset == offset) {
+    if (cur->valid && !cur->is_bytes && cur->buffer == mtl_buffer && cur->offset == offset) {
         shadow->stats.buffer_skipped++;
         return false;
     }
-    const bool same_buf = cur->valid && cur->buffer == mtl_buffer && mtl_buffer != nullptr;
+    const bool same_buf = cur->valid && !cur->is_bytes && cur->buffer == mtl_buffer && mtl_buffer != nullptr;
     (void)same_buf;
     cur->buffer = mtl_buffer;
     cur->offset = offset;
+    cur->bytes_hash = 0u;
     cur->valid = true;
+    cur->is_bytes = false;
     shadow->stats.buffer_set++;
 
 #ifndef MGL_ENCODER_SHADOW_DRY_RUN
@@ -274,6 +276,72 @@ bool mglEncoderShadowSetBuffer(MGLEncoderShadow* shadow,
             case MGL_SHADOW_STAGE_MESH:
                 if (same_buf) enc->setMeshBufferOffset(offset, slot);
                 else enc->setMeshBuffer(buf, offset, slot);
+                break;
+            default:
+                break;
+        }
+    }
+#endif
+    return true;
+}
+
+static inline uint64_t shadowHashBytes(const void* data, size_t len) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    uint64_t h = 0x9e3779b97f4a7c15ull ^ (uint64_t)len;
+    size_t i = 0;
+    for (; i + 8u <= len; i += 8u) {
+        uint64_t w;
+        std::memcpy(&w, p + i, sizeof(w));
+        h ^= w * 0xbf58476d1ce4e5b9ull;
+        h = (h << 31) | (h >> 33);
+        h *= 0x94d049bb133111ebull;
+    }
+    for (; i < len; ++i) {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdull;
+    h ^= h >> 33;
+    return h;
+}
+
+bool mglEncoderShadowSetBytes(MGLEncoderShadow* shadow,
+                              MGLShadowStage stage,
+                              uint32_t slot,
+                              const void* bytes,
+                              size_t length) {
+    if (!shadow || !bytes || length == 0u ||
+        stage >= MGL_SHADOW_STAGE_COUNT || slot >= MGL_SHADOW_MAX_BUFFERS) {
+        return false;
+    }
+    const uint64_t h = shadowHashBytes(bytes, length);
+    MGLShadowBufferSlot* cur = &shadow->buffers[stage][slot];
+    if (cur->valid && cur->is_bytes && cur->offset == length && cur->bytes_hash == h) {
+        shadow->stats.buffer_skipped++;
+        return false;
+    }
+    cur->buffer = nullptr;
+    cur->offset = length;
+    cur->bytes_hash = h;
+    cur->valid = true;
+    cur->is_bytes = true;
+    shadow->stats.buffer_set++;
+
+#ifndef MGL_ENCODER_SHADOW_DRY_RUN
+    if (auto* enc = asEncoder(shadow->encoder)) {
+        switch (stage) {
+            case MGL_SHADOW_STAGE_VERTEX:
+                enc->setVertexBytes(bytes, static_cast<NS::UInteger>(length), slot);
+                break;
+            case MGL_SHADOW_STAGE_FRAGMENT:
+                enc->setFragmentBytes(bytes, static_cast<NS::UInteger>(length), slot);
+                break;
+            case MGL_SHADOW_STAGE_OBJECT:
+                enc->setObjectBytes(bytes, static_cast<NS::UInteger>(length), slot);
+                break;
+            case MGL_SHADOW_STAGE_MESH:
+                enc->setMeshBytes(bytes, static_cast<NS::UInteger>(length), slot);
                 break;
             default:
                 break;

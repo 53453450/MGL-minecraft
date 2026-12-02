@@ -64,11 +64,32 @@ uint64_t mglBlockHashBytes(const void *block_data, size_t size)
     }
     const uint8_t *bytes = (const uint8_t *)block_data + sizeof(uint64_t);
     size_t len = size - sizeof(uint64_t);
-    uint64_t h = 14695981039346656037ull;
-    for (size_t i = 0; i < len; i++) {
-        h ^= (uint64_t)bytes[i];
-        h *= 1099511628211ull;
+    uint64_t h1 = 14695981039346656037ull ^ (uint64_t)len;
+    uint64_t h2 = 0x9e3779b97f4a7c15ull;
+    size_t i = 0;
+    for (; i + 16u <= len; i += 16u) {
+        uint64_t w1, w2;
+        memcpy(&w1, bytes + i, sizeof(w1));
+        memcpy(&w2, bytes + i + 8u, sizeof(w2));
+        h1 ^= w1 * 0xbf58476d1ce4e5b9ull;
+        h1 = (h1 << 31) | (h1 >> 33);
+        h1 *= 0x94d049bb133111ebull;
+        h2 ^= w2 * 0x94d049bb133111ebull;
+        h2 = (h2 << 27) | (h2 >> 37);
+        h2 *= 0xbf58476d1ce4e5b9ull;
     }
+    for (; i + 8u <= len; i += 8u) {
+        uint64_t w;
+        memcpy(&w, bytes + i, sizeof(w));
+        h1 ^= w * 0xbf58476d1ce4e5b9ull;
+        h1 = (h1 << 31) | (h1 >> 33);
+        h1 *= 0x94d049bb133111ebull;
+    }
+    for (; i < len; i++) {
+        h1 ^= (uint64_t)bytes[i];
+        h1 *= 1099511628211ull;
+    }
+    uint64_t h = h1 ^ (h2 * 0xff51afd7ed558ccdull);
     h ^= h >> 33;
     h *= 0xff51afd7ed558ccdull;
     h ^= h >> 33;
@@ -184,6 +205,9 @@ MGLBlockId mglBlockPoolIntern(MGLBlockPool *pool,
     if (!pool || !block_data || (int)kind < 0 || kind >= MGL_BLK_COUNT) {
         return MGL_BLOCK_ID_INVALID;
     }
+    /* Compute content hash before acquiring pool->lock so hashing never
+     * serializes the app thread against encode-thread releases. */
+    uint64_t hash = mglBlockHashBytes(block_data, size);
     pthread_mutex_lock(&pool->lock);
     MGLKindPool *kp = &pool->kinds[kind];
     if (size != kp->block_size || kp->block_size == 0u) {
@@ -191,7 +215,6 @@ MGLBlockId mglBlockPoolIntern(MGLBlockPool *pool,
         return MGL_BLOCK_ID_INVALID;
     }
 
-    uint64_t hash = mglBlockHashBytes(block_data, size);
     if ((kp->live_count + 1u) * 10u >= kp->hash_cap * 6u) {
         if (mglKindPoolRehash(kp, kp->hash_cap * 2u) != 0) {
             pthread_mutex_unlock(&pool->lock);

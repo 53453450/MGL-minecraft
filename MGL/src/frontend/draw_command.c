@@ -111,14 +111,30 @@ bool mglPendingDrawsWriteTexture(GLMContext ctx, void *texture)
 
 bool mglBindNoFlushEnabled(void)
 {
-    return false;
+    return true;
 }
 
 bool mglSamplerSnapshotCanDeferParameter(GLMContext ctx, GLenum pname)
 {
-    (void)ctx;
-    (void)pname;
-    return false;
+    if (!ctx) {
+        return false;
+    }
+    switch (pname) {
+        case GL_TEXTURE_MIN_FILTER:
+        case GL_TEXTURE_MAG_FILTER:
+        case GL_TEXTURE_WRAP_S:
+        case GL_TEXTURE_WRAP_T:
+        case GL_TEXTURE_WRAP_R:
+        case GL_TEXTURE_MIN_LOD:
+        case GL_TEXTURE_MAX_LOD:
+        case GL_TEXTURE_COMPARE_MODE:
+        case GL_TEXTURE_COMPARE_FUNC:
+        case GL_TEXTURE_BORDER_COLOR:
+        case GL_TEXTURE_MAX_ANISOTROPY:
+            return true;
+        default:
+            return false;
+    }
 }
 
 const char *mglDrawCommandTypeName(MGLDrawCommandType type)

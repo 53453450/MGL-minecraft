@@ -546,10 +546,15 @@ void v2CommitCommandBuffer(void* user, void* mtl_cb) {
                 sig_val = 0u;
             }
         }
+        MGLMemoryPool* pool = (r && r->v2Runtime) ? mglV2RuntimeMemoryPool(r->v2Runtime) : nullptr;
+        if (pool && sig_val > 0u) {
+            mglMemoryPoolMarkRingFence(pool, sig_val);
+        }
         cb->commit();
         if (tl && sig_val > 0u) {
             mglTimelineMarkSubmitted(tl, sig_val);
             g_v2_last_committed_tl.store(sig_val, std::memory_order_release);
+            mglV2RuntimeReclaim(r->v2Runtime, mglTimelineCompletedValue(tl));
         }
     }
     cb->release();
