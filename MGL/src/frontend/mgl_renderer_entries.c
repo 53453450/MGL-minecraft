@@ -35,6 +35,8 @@
 #include "mgl_readback_policy.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_buffer.h"
+#include "mgl_render_api_v2.h"
+#include "recorder.h"
 #include "mgl_gpu_recovery.h"
 #include "mgl_attachment_binding.h"  /* FBO attachment bind */
 #include <string.h>
@@ -2643,6 +2645,9 @@ static int mglMexSwapBody(void *renderer)
 
 void mglRendererSwapBuffers(GLMContext glm_ctx)
 {
+    if (glm_ctx && glm_ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+        mglRecorderFlush(glm_ctx->fe_recorder);
+    }
     MGLRendererBackendLease backend_lease = {};
     if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) return;
     void *renderer = glm_ctx ? glm_ctx->platform_renderer_shell : NULL;

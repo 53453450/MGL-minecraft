@@ -3343,25 +3343,24 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
     if (mask & GL_COLOR_BUFFER_BIT) {
         mglBlitRGB10A2Shadow(ctx, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1);
     }
-    if (ctx->fe_recorder && ctx->fe_state && mglRenderV2PacketPathEnabled()) {
-        MGLResourceId src_id = MGL_RESOURCE_ID_INVALID;
-        MGLResourceId dst_id = MGL_RESOURCE_ID_INVALID;
-        Framebuffer *rfbo = STATE(readbuffer);
-        Framebuffer *dfbo = STATE(framebuffer);
-        if (rfbo && (rfbo->color_attachment_bitfield & 1u)) {
-            Texture *t = mglAttachmentBackingTexture(&rfbo->color_attachments[0]);
-            if (t) src_id = mglRenderTextureV2ResourceId(t);
+    /* Order v2 CB -> blit CB -> next v2 CB purely on the GPU via MTLSharedEvent
+     * encodeWaitForEvent / encodeSignalEvent (zero CPU GPU-wait). */
+    if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+        mglRecorderFlush(ctx->fe_recorder);
+        const uint64_t v2_tl = mglRenderV2FlushCpuAndGetTimeline();
+        if (v2_tl > 0u) {
+            mglRendererEncodeWaitTimeline(ctx, v2_tl);
         }
-        if (dfbo && (dfbo->color_attachment_bitfield & 1u)) {
-            Texture *t = mglAttachmentBackingTexture(&dfbo->color_attachments[0]);
-            if (t) dst_id = mglRenderTextureV2ResourceId(t);
-        }
-        MGLPayloadBlit bl = {srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, (uint32_t)mask, (uint32_t)filter};
-        (void)mglRecPushBlitFramebuffer(ctx->fe_recorder, ctx->fe_state, src_id, dst_id, &bl);
     }
     GLbitfield backendMask = mask;
     if (backendMask != 0u) {
         mglRendererBlitFramebuffer(ctx, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, backendMask, filter);
+        if (mglRenderV2PacketPathEnabled()) {
+            const uint64_t blit_tl = mglRendererFlushAndGetTimeline(ctx);
+            if (blit_tl > 0u) {
+                mglRenderV2WaitAfterTimeline(blit_tl);
+            }
+        }
     }
 }
 
@@ -4217,7 +4216,6 @@ void mglBlitNamedFramebuffer(GLMContext ctx, GLuint readFramebuffer, GLuint draw
 
     MGLFramebufferBindingSnapshot snapshot;
     mglFramebufferCaptureBindingSnapshot(ctx, &snapshot);
-    mglFlushPendingDraws(ctx);
     mglFramebufferUseTemporaryReadDrawBinding(ctx, readFbo, drawFbo);
     mglBlitFramebuffer(ctx, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
     mglFramebufferRestoreBindingSnapshot(ctx, &snapshot);

@@ -34,6 +34,11 @@ bool mglTimelineEncodeSignal(MGLTimeline *tl,
                              void *mtl_command_buffer,
                              MGLTimelineValue val);
 
+/* Encode a GPU-side wait on a Metal command buffer (zero CPU stall). */
+bool mglTimelineEncodeWait(MGLTimeline *tl,
+                           void *mtl_command_buffer,
+                           MGLTimelineValue val);
+
 /* Non-blocking check; invokes kick_fn if val > submitted_value. */
 bool mglTimelinePoll(MGLTimeline *tl, MGLTimelineValue val);
 

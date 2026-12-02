@@ -1347,12 +1347,18 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
 
                 case MGL_OP_SIGNAL_TIMELINE: {
                     exec->closeActivePass();
-                    if (exec->timeline && exec->current_cb) {
-                        mglTimelineEncodeSignal(exec->timeline, exec->current_cb,
-                                                op.timeline_value);
+                    constexpr uint64_t kFenceTicketBit = 1ull << 63;
+                    uint64_t sig_val = op.timeline_value;
+                    if ((op.timeline_value & kFenceTicketBit) != 0u) {
+                        sig_val = exec->hooks.resolve_fence_ticket
+                            ? exec->hooks.resolve_fence_ticket(
+                                  exec->hooks.user, op.timeline_value, exec->current_cb)
+                            : 0u;
+                    } else if (exec->timeline && exec->current_cb && sig_val > 0u) {
+                        mglTimelineEncodeSignal(exec->timeline, exec->current_cb, sig_val);
                     }
-                    if (exec->memory_pool) {
-                        mglMemoryPoolMarkRingFence(exec->memory_pool, op.timeline_value);
+                    if (exec->memory_pool && sig_val > 0u) {
+                        mglMemoryPoolMarkRingFence(exec->memory_pool, sig_val);
                     }
                     exec->stats.timeline_signals++;
                     break;

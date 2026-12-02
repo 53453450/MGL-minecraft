@@ -522,13 +522,22 @@ MTL::Texture* v2DepthOnlyColor(MTL::Device* device, uint32_t width, uint32_t hei
     return tex;
 }
 
+static std::atomic<uint64_t> g_v2_pending_wait_tl{0u};
+
 void* v2BeginCommandBuffer(void* user) {
     if (!mglRenderV2OwnsCommit()) return nullptr;
     auto* r = static_cast<mgl::Renderer*>(user);
     if (!r || !r->v2Queue) return nullptr;
     V2AutoreleaseScope arp;
     MTL::CommandBuffer* cb = r->v2Queue->commandBuffer();
-    if (cb) cb->retain();
+    if (cb) {
+        cb->retain();
+        const uint64_t wait_tl = g_v2_pending_wait_tl.exchange(0u, std::memory_order_acq_rel);
+        MGLTimeline* tl = (r->v2Runtime) ? mglV2RuntimeTimeline(r->v2Runtime) : r->timeline;
+        if (wait_tl > 0u && tl) {
+            (void)mglTimelineEncodeWait(tl, cb, wait_tl);
+        }
+    }
     return cb;
 }
 
@@ -1713,6 +1722,52 @@ extern "C" void mglRenderV2FlushEmulatedMSColor(void* command_buffer) {
 
 static std::atomic<uint32_t> g_v2_runtime_epoch{1u};
 
+constexpr uint64_t kV2FenceTicketBit = 1ull << 63;
+constexpr size_t kV2FenceTableSize = 1024u;
+struct V2FenceTicketSlot {
+    std::atomic<uint64_t> ticket{0u};
+    std::atomic<uint64_t> tl_val{0u};
+};
+static V2FenceTicketSlot g_v2_fence_slots[kV2FenceTableSize];
+static std::atomic<uint64_t> g_v2_next_fence_ticket{1u};
+
+static uint64_t v2ResolveFenceTicket(void* user, uint64_t ticket, void* mtl_cb) {
+    auto* r = static_cast<mgl::Renderer*>(user);
+    MGLTimeline* tl = (r && r->v2Runtime) ? mglV2RuntimeTimeline(r->v2Runtime)
+                                          : (r ? r->timeline : nullptr);
+    uint64_t sig_val = 0u;
+    if (tl && mtl_cb) {
+        sig_val = mglTimelineAllocValue(tl);
+        if (!mglTimelineEncodeSignal(tl, mtl_cb, sig_val)) {
+            sig_val = 0u;
+        }
+    }
+    V2FenceTicketSlot& slot = g_v2_fence_slots[ticket & (kV2FenceTableSize - 1u)];
+    if (slot.ticket.load(std::memory_order_acquire) == ticket) {
+        slot.tl_val.store(sig_val ? sig_val : 1u, std::memory_order_release);
+    }
+    return sig_val;
+}
+
+uint64_t mglRenderV2AllocFenceTicket(void) {
+    const uint64_t seq = g_v2_next_fence_ticket.fetch_add(1u, std::memory_order_relaxed);
+    const uint64_t ticket = seq | kV2FenceTicketBit;
+    V2FenceTicketSlot& slot = g_v2_fence_slots[ticket & (kV2FenceTableSize - 1u)];
+    slot.tl_val.store(0u, std::memory_order_relaxed);
+    slot.ticket.store(ticket, std::memory_order_release);
+    return ticket;
+}
+
+uint64_t mglRenderV2LookupFenceTicket(uint64_t ticket) {
+    if ((ticket & kV2FenceTicketBit) == 0u) return ticket;
+    const V2FenceTicketSlot& slot = g_v2_fence_slots[ticket & (kV2FenceTableSize - 1u)];
+    if (slot.ticket.load(std::memory_order_acquire) != ticket) {
+        /* Over 1024 fences ago — already long completed. */
+        return 1u;
+    }
+    return slot.tl_val.load(std::memory_order_acquire);
+}
+
 uint32_t mglRenderV2RuntimeEpoch(void) {
     return g_v2_runtime_epoch.load(std::memory_order_acquire);
 }
@@ -1737,7 +1792,7 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     MGLV2RuntimeConfig cfg{};
     cfg.mtl_device = renderer.device;
     cfg.shared_timeline = renderer.timeline;
-    cfg.ring_capacity_bytes = 4u * 1024u * 1024u;
+    cfg.ring_capacity_bytes = 16u * 1024u * 1024u;
     cfg.initial_resource_capacity = 1024u;
     cfg.async_encode_thread = envFlagTrueDefault("MGL_ENCODE_THREAD", true);
     cfg.paranoid_hazard = mgl_env_flag_enabled("MGL_HAZARD_STRICT_PARANOID") != 0;
@@ -1762,6 +1817,7 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     cfg.executor_hooks.blit_update_texture = &v2BlitUpdateTexture;
     cfg.executor_hooks.blit_generate_mipmaps = &v2BlitGenerateMipmaps;
     cfg.executor_hooks.blit_framebuffer = &v2BlitFramebuffer;
+    cfg.executor_hooks.resolve_fence_ticket = &v2ResolveFenceTicket;
     cfg.executor_hooks.present_drawable = &v2PresentDrawable;
     renderer.v2Runtime = mglV2RuntimeCreate(&cfg);
 #else
@@ -1777,6 +1833,7 @@ void mglRenderV2ShutdownLocked(mgl::Renderer& renderer) {
     }
     g_v2_runtime_epoch.fetch_add(1u, std::memory_order_acq_rel);
     g_v2_last_committed_tl.store(0u, std::memory_order_release);
+    g_v2_pending_wait_tl.store(0u, std::memory_order_release);
     v2BinaryArchiveCache().flushAndClear();
     v2UploadRingRegistry().clear();
     v2DefaultFBState().clear();
@@ -1905,6 +1962,35 @@ void mglRenderV2Drain(void) {
             }
         }
     }
+#endif
+}
+
+uint64_t mglRenderV2FlushCpuAndGetTimeline(void) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    MGLV2Runtime* rt = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        rt = r.v2Runtime;
+    }
+    if (!rt) return 0u;
+    mglV2RuntimeDrain(rt);
+    return g_v2_last_committed_tl.load(std::memory_order_acquire);
+#else
+    return 0u;
+#endif
+}
+
+void mglRenderV2WaitAfterTimeline(uint64_t timeline_value) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (timeline_value == 0u) return;
+    uint64_t cur = g_v2_pending_wait_tl.load(std::memory_order_acquire);
+    while (cur < timeline_value &&
+           !g_v2_pending_wait_tl.compare_exchange_weak(
+               cur, timeline_value, std::memory_order_release, std::memory_order_acquire)) {
+    }
+#else
+    (void)timeline_value;
 #endif
 }
 

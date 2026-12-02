@@ -185,6 +185,9 @@ int mglRenderQueryCapability(void *device,
                                 MGLRenderCapabilityState *state_out);
 
 void mglRenderGetSync(GLMContext glm_ctx, Sync *sync);
+void mglRenderAttachSyncTimeline(GLMContext glm_ctx, Sync *sync, uint64_t timeline_value);
+void mglRenderEncodeWaitTimeline(GLMContext glm_ctx, uint64_t timeline_value);
+uint64_t mglRenderFlushAndGetTimeline(GLMContext glm_ctx);
 
 unsigned int mglRenderGetSyncStatus(GLMContext glm_ctx, Sync *sync);
 

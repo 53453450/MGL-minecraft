@@ -1334,9 +1334,12 @@ void mglFlush(GLMContext ctx)
     }
     if (mglRenderV2PacketPathEnabled()) {
         mglRenderV2Kick();
+    } else {
+        mglFlushCommandBuffer(ctx);
     }
-    mglFlushCommandBuffer(ctx);
-    mglFlushPendingFBOClears(ctx, NULL);
+    if (ctx && ctx->pending_clear_fbo_count > 0u) {
+        mglFlushPendingFBOClears(ctx, NULL);
+    }
     mglRendererFlush(ctx, false);
 }
 
@@ -1430,12 +1433,6 @@ void mglDrawBuffers(GLMContext ctx, GLsizei n, const GLenum *bufs)
             changed = GL_TRUE;
     }
 
-    if (changed)
-        mglFlushPendingDraws(ctx);
-
-    if (changed)
-        mglRendererInvalidateRenderPass(ctx);
-
     for (GLsizei i = 0; i < n; ++i)
         STATE(draw_buffers[i]) = bufs[i];
     for (GLsizei i = n; i < (GLsizei)MAX_COLOR_ATTACHMENTS; ++i)
@@ -1461,12 +1458,8 @@ void mglDrawBuffer(GLMContext ctx, GLenum buf)
                 changed = GL_TRUE;
         }
 
-        if (changed) {
-            mglFlushPendingDraws(ctx);
-            if (ctx->pending_clear_fbo_count > 0u) {
-                mglFlushPendingFBOClears(ctx, NULL);
-            }
-            mglRendererInvalidateRenderPass(ctx);
+        if (changed && ctx->pending_clear_fbo_count > 0u) {
+            mglFlushPendingFBOClears(ctx, NULL);
         }
 
         STATE(draw_buffer) = GL_NONE;
@@ -1528,12 +1521,8 @@ void mglDrawBuffer(GLMContext ctx, GLenum buf)
             changed = GL_TRUE;
     }
 
-    if (changed) {
-        mglFlushPendingDraws(ctx);
-        if (ctx->pending_clear_fbo_count > 0u) {
-            mglFlushPendingFBOClears(ctx, NULL);
-        }
-        mglRendererInvalidateRenderPass(ctx);
+    if (changed && ctx->pending_clear_fbo_count > 0u) {
+        mglFlushPendingFBOClears(ctx, NULL);
     }
 
     if ((buf >= GL_COLOR_ATTACHMENT0) &&

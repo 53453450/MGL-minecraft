@@ -121,7 +121,15 @@ unsigned int mglRenderGetSyncStatus(GLMContext glm_ctx, Sync* sync) {
     }
     mgl::Renderer& renderer = mgl::renderer();
     if (sync->backend->timeline_value > 0u && renderer.timeline) {
-        return mglTimelinePoll(renderer.timeline, sync->backend->timeline_value)
+        uint64_t tv = sync->backend->timeline_value;
+        if ((tv & (1ull << 63)) != 0u) {
+            tv = mglRenderV2LookupFenceTicket(tv);
+            if (tv == 0u) {
+                return mglQueryUnsignaledValue();
+            }
+            sync->backend->timeline_value = tv;
+        }
+        return mglTimelinePoll(renderer.timeline, tv)
             ? mglQuerySignaledValue()
             : mglQueryUnsignaledValue();
     }
@@ -264,6 +272,16 @@ int mglRenderIsInitialized(void) {
     mgl::Renderer& renderer = mgl::renderer();
     std::lock_guard<std::mutex> lock(renderer.mutex);
     return renderer.device && renderer.users > 0 ? 1 : 0;
+}
+
+void mglRenderAttachSyncTimeline(GLMContext glm_ctx, Sync* sync, uint64_t timeline_value) {
+    if (!sync) return;
+    mglRenderReleaseSync(glm_ctx, sync);
+    sync->backend = new (std::nothrow) MGLSyncBackend();
+    if (!sync->backend) return;
+    sync->backend->command_buffer = nullptr;
+    sync->backend->timeline_value = timeline_value;
+    sync->backend->completed = (timeline_value == 0u) ? 1 : 0;
 }
 
 void mglRenderGetSync(GLMContext glm_ctx, Sync* sync) {

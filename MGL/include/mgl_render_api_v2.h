@@ -48,8 +48,20 @@ uint64_t mglRenderV2SubmitPackets(const void *packets,
 /* Non-blocking wake of the v2 encode thread (glFlush / glClientWaitSync(0)). */
 void mglRenderV2Kick(void);
 
-/* Wait until all submitted v2 chunks have been encoded. */
+/* Wait until all submitted v2 chunks have been encoded and GPU-completed. */
 void mglRenderV2Drain(void);
+
+/* Wait until all submitted v2 chunks have been encoded and committed on the
+ * CPU encode thread WITHOUT blocking on GPU completion. Returns the last
+ * committed timeline value (0 if no v2 CB has been committed yet). */
+uint64_t mglRenderV2FlushCpuAndGetTimeline(void);
+void mglRenderV2WaitAfterTimeline(uint64_t timeline_value);
+
+/* Non-blocking v2 fence tickets (high bit set): allocated on the frontend,
+ * resolved to a strictly monotonic MTLSharedEvent timeline value on the
+ * encode thread when MGL_PKT_SIGNAL executes. */
+uint64_t mglRenderV2AllocFenceTicket(void);
+uint64_t mglRenderV2LookupFenceTicket(uint64_t ticket);
 
 /* Reclaim completed UMA upload ring slices & retired Metal objects. */
 void mglRenderV2Reclaim(uint64_t completed_timeline_value);

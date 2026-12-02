@@ -119,6 +119,16 @@ bool mglTimelineEncodeSignal(MGLTimeline* tl,
     return true;
 }
 
+bool mglTimelineEncodeWait(MGLTimeline* tl,
+                           void* mtl_command_buffer,
+                           MGLTimelineValue val) {
+    if (!tl || !tl->event || !mtl_command_buffer || val == 0u) return false;
+    MTL::CommandBuffer* cb =
+        static_cast<MTL::CommandBuffer*>(mtl_command_buffer);
+    cb->encodeWait(tl->event, val);
+    return true;
+}
+
 bool mglTimelinePoll(MGLTimeline* tl, MGLTimelineValue val) {
     if (!tl || !tl->event) return false;
     if (val == 0u) return true;

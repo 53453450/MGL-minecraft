@@ -240,6 +240,9 @@ typedef struct Buffer_t {
      * see a defined zero rather than stale fully-resident contents. */
     uint8_t *sparse_page_committed;
     GLuint sparse_page_count;
+    /* Set when a GPU-ordered v2 MGL_PKT_COPY_BUFFER upload is queued to this
+     * buffer; cleared after encode-thread drain on respecify or readback. */
+    uint8_t v2_pending_blit_write;
 } Buffer;
 
 /* Dirty-bit bookkeeping for the buffer record, so the backend asks instead of

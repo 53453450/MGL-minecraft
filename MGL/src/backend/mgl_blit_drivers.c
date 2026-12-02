@@ -3026,7 +3026,9 @@ void mglBlitFramebufferDispatch(void *renderer, GLMContext glm_ctx, GLint src_x0
      * snapshot), so glBlitFramebuffer right after a draw would otherwise copy
      * stale pre-draw content.  Mirrors mtlInvalidateRenderPass (flush + end
      * encoding); no-op when the batch buffer is empty. */
-    mglRendererFlushDrawBufferLocked(renderer, glm_ctx);
+    if (!mglRenderV2PacketPathEnabled()) {
+        mglRendererFlushDrawBufferLocked(renderer, glm_ctx);
+    }
     mglRendererEndRenderEncodingLocked(renderer);
 
     /* The depth/stencil blit is C now (log 138). */

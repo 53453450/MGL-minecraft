@@ -229,11 +229,23 @@ void mglRenderWaitForSync(GLMContext glm_ctx, Sync* sync) {
     if (!sync) return;
     mgl::Renderer& renderer = mgl::renderer();
     if (sync->backend && sync->backend->timeline_value > 0u && renderer.timeline) {
-        (void)mglTimelineWait(renderer.timeline, sync->backend->timeline_value, UINT64_MAX);
-        if (renderer.retireQueue) {
-            (void)mglRetireQueueDrainCompleted(renderer.retireQueue, renderer.timeline);
+        uint64_t tv = sync->backend->timeline_value;
+        if ((tv & (1ull << 63)) != 0u) {
+            uint64_t resolved = mglRenderV2LookupFenceTicket(tv);
+            if (resolved == 0u) {
+                (void)mglRenderV2FlushCpuAndGetTimeline();
+                resolved = mglRenderV2LookupFenceTicket(tv);
+            }
+            tv = resolved;
+            sync->backend->timeline_value = tv;
         }
-        mglRenderV2Reclaim(sync->backend->timeline_value);
+        if (tv > 0u) {
+            (void)mglTimelineWait(renderer.timeline, tv, UINT64_MAX);
+            if (renderer.retireQueue) {
+                (void)mglRetireQueueDrainCompleted(renderer.retireQueue, renderer.timeline);
+            }
+            mglRenderV2Reclaim(tv);
+        }
     } else if (sync->backend && sync->backend->command_buffer) {
         MGLRenderCommandBufferState state = {};
         (void)mglRenderWaitCommandBufferState(
@@ -244,6 +256,41 @@ void mglRenderWaitForSync(GLMContext glm_ctx, Sync* sync) {
 }
 
 
+
+void mglRenderEncodeWaitTimeline(GLMContext glm_ctx, uint64_t timeline_value) {
+    if (timeline_value == 0u) return;
+    mgl::Renderer& renderer = mgl::renderer();
+    if (!renderer.timeline) return;
+    MGLBackendLeaseScope lease(glm_ctx);
+    if (!lease.ok()) return;
+    MGLCommandBufferOwner* command_owner =
+        static_cast<MGLCommandBufferOwner*>(lease.owner(
+            MGL_RENDERER_BACKEND_OWNER_COMMAND_BUFFER));
+    if (!command_owner) return;
+    MGLRenderEncoderOwner* render_owner =
+        static_cast<MGLRenderEncoderOwner*>(lease.owner(
+            MGL_RENDERER_BACKEND_OWNER_RENDER_ENCODER));
+    if (render_owner && mglRenderEncoderOwnerHasCurrent(render_owner) == 1) {
+        (void)mglRenderEndRenderEncoderOwner(render_owner);
+    }
+    void* cb = mglRenderCommandBufferOwnerGetCurrent(command_owner);
+    if (!cb) {
+        (void)mglRenderCommandBufferOwnerCreateNext(command_owner, &cb);
+    }
+    if (cb) {
+        (void)mglTimelineEncodeWait(renderer.timeline, cb, timeline_value);
+    }
+}
+
+uint64_t mglRenderFlushAndGetTimeline(GLMContext glm_ctx) {
+    MGLBackendLeaseScope lease(glm_ctx);
+    if (!lease.ok()) return 0u;
+    Sync boundary = {};
+    mglRenderGetSync(glm_ctx, &boundary);
+    const uint64_t tl = boundary.backend ? boundary.backend->timeline_value : 0u;
+    mglRenderReleaseSync(glm_ctx, &boundary);
+    return tl;
+}
 
 void mglRenderFlush(GLMContext glm_ctx, bool finish) {
     MGLBackendLeaseScope lease(glm_ctx);

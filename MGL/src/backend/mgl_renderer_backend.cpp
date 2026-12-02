@@ -1764,6 +1764,27 @@ extern "C" void mglRendererGetSync(GLMContext context, Sync *sync)
     mglRenderGetSync(context, sync);
 }
 
+extern "C" void mglRendererAttachSyncTimeline(GLMContext context, Sync *sync, uint64_t timeline_value)
+{
+    MGLBackendLeaseScope lease(context);
+    if (!lease.ok()) return;
+    mglRenderAttachSyncTimeline(context, sync, timeline_value);
+}
+
+extern "C" void mglRendererEncodeWaitTimeline(GLMContext context, uint64_t timeline_value)
+{
+    MGLBackendLeaseScope lease(context);
+    if (!lease.ok()) return;
+    mglRenderEncodeWaitTimeline(context, timeline_value);
+}
+
+extern "C" uint64_t mglRendererFlushAndGetTimeline(GLMContext context)
+{
+    MGLBackendLeaseScope lease(context);
+    if (!lease.ok()) return 0u;
+    return mglRenderFlushAndGetTimeline(context);
+}
+
 extern "C" void mglRendererWaitForSync(GLMContext context, Sync *sync)
 {
     MGLBackendLeaseScope lease(context);

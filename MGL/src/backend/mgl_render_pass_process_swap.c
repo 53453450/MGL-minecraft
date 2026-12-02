@@ -1595,7 +1595,12 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
         if (activeCtx && activeCtx->pending_clear_fbo_count > 0u) {
             mglFlushPendingFBOClears(activeCtx, NULL);
         }
-        mglRendererFlushDrawBufferLocked(renderer, activeCtx);
+        uint64_t v2SwapWaitTl = 0u;
+        if (mglRenderV2PacketPathEnabled()) {
+            v2SwapWaitTl = mglRenderV2FlushCpuAndGetTimeline();
+        } else {
+            mglRendererFlushDrawBufferLocked(renderer, activeCtx);
+        }
 
         if (!mglRenderPassProcessGLStateLocked(renderer, 0)) {
             s_pdSwapProcessStateFailCount++;
@@ -1630,6 +1635,9 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
             fprintf(stderr,
                     "MGL ERROR: Failed to obtain writable command buffer in mtlSwapBuffers\n");
             return;
+        }
+        if (v2SwapWaitTl > 0u && activeCtx) {
+            mglRenderEncodeWaitTimeline(activeCtx, v2SwapWaitTl);
         }
 
         const int swapInterval = areas.swap_interval;

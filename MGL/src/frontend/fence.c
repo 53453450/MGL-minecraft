@@ -273,16 +273,30 @@ GLsync mglFenceSync(GLMContext ctx, GLenum condition, GLbitfield flags)
         return NULL;
     }
 
-    /* The GL semantic layer drains deferred draws before the backend captures
-     * the fence command buffer. The gate-on callback can then submit and
-     * rotate the C++ owner without selector-forwarding into the renderer. */
-    mglFlushPendingDraws(ctx);
-    mglRendererGetSync(ctx, ptr);
-    /* MGL_EAGER_COMMIT: submit now so the fence (and all prior work) starts
-     * on the GPU immediately instead of waiting for the next pass boundary.
-     * GetSync already ended the render encoder and hung the fence on this
-     * CB, so the commit below covers exactly the fenced work. */
-    mglFlushCommitEncodedWork(ctx);
+    /* In v2, glFenceSync is 100% non-blocking on both GPU and encode thread:
+     * allocate a fence ticket, push MGL_PKT_SIGNAL into the packet stream,
+     * flush+kick asynchronously, and attach the ticket to the Sync object. */
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder) {
+        const uint64_t ticket = mglRenderV2AllocFenceTicket();
+        if (mglRecPushSignal(ctx->fe_recorder, ticket) == 0) {
+            mglRecorderFlush(ctx->fe_recorder);
+            mglRenderV2Kick();
+            mglRendererAttachSyncTimeline(ctx, ptr, ticket);
+        } else {
+            mglRecorderFlush(ctx->fe_recorder);
+            const uint64_t tl_val = mglRenderV2FlushCpuAndGetTimeline();
+            if (tl_val > 0u) {
+                mglRendererAttachSyncTimeline(ctx, ptr, tl_val);
+            } else {
+                mglRendererGetSync(ctx, ptr);
+                mglFlushCommitEncodedWork(ctx);
+            }
+        }
+    } else {
+        mglFlushPendingDraws(ctx);
+        mglRendererGetSync(ctx, ptr);
+        mglFlushCommitEncodedWork(ctx);
+    }
 
     /* Register in sync_table so destroyGLMContext can release Metal resources.
      * Publication is locked so a concurrent wait cannot observe a half-built

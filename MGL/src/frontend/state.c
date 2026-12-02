@@ -1795,14 +1795,6 @@ void mglViewport(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei height
         return;
     }
 
-    if (ctx &&
-        (STATE(viewport)[0] != x ||
-         STATE(viewport)[1] != y ||
-         STATE(viewport)[2] != width ||
-         STATE(viewport)[3] != height)) {
-        mglFlushPendingDraws(ctx);
-    }
-
     STATE(viewport)[0] = x;
     STATE(viewport)[1] = y;
     STATE(viewport)[2] = width;

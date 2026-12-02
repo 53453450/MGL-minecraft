@@ -8938,13 +8938,6 @@ void mglViewportIndexedf(GLMContext ctx, GLuint index, GLfloat x, GLfloat y, GLf
 	STATE(viewport_array)[index][2] = w;
 	STATE(viewport_array)[index][3] = h;
 	if (index == 0) {
-		if (ctx &&
-		    (STATE(viewport)[0] != (GLint)x ||
-		     STATE(viewport)[1] != (GLint)y ||
-		     STATE(viewport)[2] != (GLsizei)w ||
-		     STATE(viewport)[3] != (GLsizei)h)) {
-			mglFlushPendingDraws(ctx);
-		}
 		STATE(viewport)[0] = (GLint)x;
 		STATE(viewport)[1] = (GLint)y;
 		STATE(viewport)[2] = (GLsizei)w;

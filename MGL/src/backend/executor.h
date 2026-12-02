@@ -74,6 +74,7 @@ typedef struct MGLExecutorHooks {
                           void *mtl_cb, void *mtl_encoder,
                           uint32_t query_id, uint32_t target, uint32_t index);
     void (*xfb_control)(void *user, uint32_t pkt_kind, uint32_t prim_mode);
+    uint64_t (*resolve_fence_ticket)(void *user, uint64_t ticket, void *mtl_cb);
     void (*present_drawable)(void *user, void *mtl_cb);
 } MGLExecutorHooks;
 
