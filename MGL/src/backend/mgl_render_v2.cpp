@@ -1711,11 +1711,18 @@ extern "C" void mglRenderV2FlushEmulatedMSColor(void* command_buffer) {
 }
 #endif
 
+static std::atomic<uint32_t> g_v2_runtime_epoch{1u};
+
+uint32_t mglRenderV2RuntimeEpoch(void) {
+    return g_v2_runtime_epoch.load(std::memory_order_acquire);
+}
+
 void mglRenderV2InitLocked(mgl::Renderer& renderer) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     if (!mglRenderV2PacketPathEnabled() || !renderer.device || renderer.v2Runtime) {
         return;
     }
+    g_v2_runtime_epoch.fetch_add(1u, std::memory_order_acq_rel);
     v2BinaryArchiveCache().init(renderer.device);
     if (!renderer.v2Queue) {
         renderer.v2Queue = renderer.device->newCommandQueue();
@@ -1768,6 +1775,7 @@ void mglRenderV2ShutdownLocked(mgl::Renderer& renderer) {
         mglV2RuntimeDestroy(renderer.v2Runtime);
         renderer.v2Runtime = nullptr;
     }
+    g_v2_runtime_epoch.fetch_add(1u, std::memory_order_acq_rel);
     g_v2_last_committed_tl.store(0u, std::memory_order_release);
     v2BinaryArchiveCache().flushAndClear();
     v2UploadRingRegistry().clear();

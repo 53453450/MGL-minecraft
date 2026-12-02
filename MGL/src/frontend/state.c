@@ -194,6 +194,23 @@ static uint32_t mglCapFeBlockMask(GLenum cap)
     }
 }
 
+static inline void mglFeCommitBlockIfChanged(MGLFrontendState *fe,
+                                             MGLBlockKind kind,
+                                             void *dst,
+                                             const void *src,
+                                             size_t size)
+{
+    if (fe->current_sv.blk[kind] == MGL_BLOCK_ID_INVALID ||
+        memcmp((const uint8_t *)dst + sizeof(uint64_t),
+               (const uint8_t *)src + sizeof(uint64_t),
+               size - sizeof(uint64_t)) != 0) {
+        memcpy((uint8_t *)dst + sizeof(uint64_t),
+               (const uint8_t *)src + sizeof(uint64_t),
+               size - sizeof(uint64_t));
+        mglFeStateMarkDirty(fe, kind);
+    }
+}
+
 void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
 {
     if (!ctx || !ctx->fe_state || (blk_mask & MGL_ALL_BLOCKS_MASK) == 0u) {
@@ -270,9 +287,10 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         mglFeStateMarkDirty(fe, MGL_BLK_BLEND);
     }
     if (blk_mask & (1u << MGL_BLK_VIEWPORT)) {
-        fe->viewport.viewport_count = STATE(viewport_array_set) ? MGL_ABI_MAX_VIEWPORTS : 1u;
+        const uint32_t vp_count = STATE(viewport_array_set) ? MGL_ABI_MAX_VIEWPORTS : 1u;
+        fe->viewport.viewport_count = vp_count;
         uint32_t smask = 0u;
-        for (uint32_t i = 0u; i < MGL_ABI_MAX_VIEWPORTS; i++) {
+        for (uint32_t i = 0u; i < vp_count; i++) {
             if (STATE(caps).scissor_testi[i]) smask |= 1u << i;
             if (STATE(viewport_array_set)) {
                 fe->viewport.viewports[i].x = STATE(viewport_array)[i][0];
@@ -280,10 +298,10 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 fe->viewport.viewports[i].width = STATE(viewport_array)[i][2];
                 fe->viewport.viewports[i].height = STATE(viewport_array)[i][3];
             } else {
-                fe->viewport.viewports[i].x = (double)STATE(viewport)[0];
-                fe->viewport.viewports[i].y = (double)STATE(viewport)[1];
-                fe->viewport.viewports[i].width = (double)STATE(viewport)[2];
-                fe->viewport.viewports[i].height = (double)STATE(viewport)[3];
+                fe->viewport.viewports[0].x = (double)STATE(viewport)[0];
+                fe->viewport.viewports[0].y = (double)STATE(viewport)[1];
+                fe->viewport.viewports[0].width = (double)STATE(viewport)[2];
+                fe->viewport.viewports[0].height = (double)STATE(viewport)[3];
             }
             fe->viewport.viewports[i].znear = STATE(depth_range_array)[i][0];
             fe->viewport.viewports[i].zfar = STATE(depth_range_array)[i][1];
@@ -321,128 +339,188 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         mglFeStateMarkDirty(fe, MGL_BLK_MISC);
     }
     if (blk_mask & (1u << MGL_BLK_VERTEX_INPUT)) {
-        memset(&fe->vertex_input, 0, sizeof(fe->vertex_input));
         VertexArray *vao = STATE(vao);
-        if (vao) {
-            if (vao->element_array.buffer) {
-                fe->vertex_input.element_buffer_id =
-                    (MGLResourceId)mglRenderBufferEnsureV2ResourceId(vao->element_array.buffer);
+        Program *vprog = STATE(program);
+        if (!vprog && STATE(program_pipeline)) {
+            vprog = STATE(program_pipeline)->stage_programs[_VERTEX_SHADER];
+        }
+        const bool vi_can_fast_ebo =
+            (vao != NULL &&
+             vao == (VertexArray *)ctx->fe_synced_vao &&
+             vprog == (Program *)ctx->fe_synced_vi_prog &&
+             !ctx->fe_vi_has_generic_attribs &&
+             !(ctx->fe_sync_dirty_mask & (1u << MGL_BLK_VERTEX_INPUT)) &&
+             !STATE(vertex_layout_dirty) &&
+             fe->current_sv.blk[MGL_BLK_VERTEX_INPUT] != MGL_BLOCK_ID_INVALID);
+        if (vi_can_fast_ebo) {
+            const MGLResourceId new_ebo = vao->element_array.buffer
+                ? (MGLResourceId)mglRenderBufferEnsureV2ResourceId(vao->element_array.buffer)
+                : MGL_RESOURCE_ID_INVALID;
+            if (new_ebo != fe->vertex_input.element_buffer_id) {
+                fe->vertex_input.element_buffer_id = new_ebo;
+                mglFeStateMarkDirty(fe, MGL_BLK_VERTEX_INPUT);
             }
-            fe->vertex_input.enabled_attrib_mask = (uint16_t)(vao->enabled_attribs & 0xFFFFu);
-            uint16_t used_mask = 0u;
-            for (uint32_t i = 0u; i < MGL_ABI_MAX_VERTEX_ATTRIBS; i++) {
-                const VertexAttrib *a = &vao->attrib[i];
-                fe->vertex_input.attribs[i].binding_index = (uint8_t)a->buffer_bindingindex;
-                uint8_t aflags = 0u;
-                if (vao->enabled_attribs & (1u << i)) aflags |= 1u << 0;
-                if (a->normalized) aflags |= 1u << 1;
-                if (a->integer) aflags |= 1u << 2;
-                fe->vertex_input.attribs[i].flags = aflags;
-                fe->vertex_input.attribs[i].relative_offset = (uint32_t)a->relativeoffset;
-                fe->vertex_input.attribs[i].gl_type = (uint32_t)a->type;
-                fe->vertex_input.attribs[i].size = (uint8_t)a->size;
-            }
-            for (uint32_t i = 0u; i < MGL_ABI_MAX_VERTEX_BINDINGS; i++) {
-                const BufferBinding *b = &vao->bindings[i];
-                Buffer *vbuf = b->buffer;
-                uint32_t vstride = (uint32_t)b->stride;
-                uint32_t vdivisor = b->divisor;
-                uint64_t voffset = (uint64_t)b->offset;
+            uint16_t um = fe->vertex_input.used_binding_mask;
+            while (um) {
+                const uint32_t bi = (uint32_t)__builtin_ctz(um);
+                um &= (uint16_t)(um - 1u);
+                Buffer *vbuf = vao->bindings[bi].buffer;
                 if (!vbuf) {
-                    for (uint32_t ai = 0u; ai < MGL_ABI_MAX_VERTEX_ATTRIBS; ai++) {
-                        if (((vao->enabled_attribs >> ai) & 1u) == 0u) continue;
-                        if (vao->attrib[ai].buffer_bindingindex == i && vao->attrib[ai].buffer) {
+                    uint32_t em = (uint32_t)(vao->enabled_attribs & ((1u << MGL_ABI_MAX_VERTEX_ATTRIBS) - 1u));
+                    while (em) {
+                        uint32_t ai = (uint32_t)__builtin_ctz(em);
+                        em &= em - 1u;
+                        if (vao->attrib[ai].buffer_bindingindex == bi && vao->attrib[ai].buffer) {
                             vbuf = vao->attrib[ai].buffer;
-                            if (vstride == 0u) vstride = (uint32_t)vao->attrib[ai].stride;
-                            if (vdivisor == 0u) vdivisor = vao->attrib[ai].divisor;
-                            if (voffset == 0u) voffset = (uint64_t)vao->attrib[ai].binding_offset;
                             break;
                         }
                     }
                 }
                 if (vbuf) {
-                    fe->vertex_input.bindings[i].buffer_id =
+                    const MGLResourceId nid =
                         (MGLResourceId)mglRenderBufferEnsureV2ResourceId(vbuf);
-                    used_mask |= (uint16_t)(1u << i);
-                }
-                fe->vertex_input.bindings[i].stride = vstride;
-                fe->vertex_input.bindings[i].divisor = vdivisor;
-                fe->vertex_input.bindings[i].offset = voffset;
-            }
-            /* Disabled shader inputs take the current generic attribute.
-             * reserved == 1 asks the vertex layout for a constant step. */
-            Program *vprog = STATE(program);
-            if (!vprog && STATE(program_pipeline)) {
-                vprog = STATE(program_pipeline)->stage_programs[_VERTEX_SHADER];
-            }
-            if (vprog && vprog->shader_slots[_VERTEX_SHADER]) {
-                const MGLShaderResourceList *ins =
-                    &vprog->shader_resources_list[_VERTEX_SHADER][_STAGE_INPUT_RES];
-                if (ins->list) {
-                    for (GLuint ri = 0u; ri < ins->count; ri++) {
-                        const MGLShaderResource *res = &ins->list[ri];
-                        const uint32_t loc = res->location;
-                        if (loc >= MGL_ABI_MAX_VERTEX_ATTRIBS) continue;
-                        if ((vao->enabled_attribs & (1u << loc)) != 0u) continue;
-                        uint32_t bidx = loc;
-                        if (fe->vertex_input.bindings[bidx].buffer_id != 0u) {
-                            bidx = MGL_ABI_MAX_VERTEX_BINDINGS;
-                            for (uint32_t b = 0u; b < MGL_ABI_MAX_VERTEX_BINDINGS; b++) {
-                                if (fe->vertex_input.bindings[b].buffer_id == 0u) {
-                                    bidx = b;
-                                    break;
-                                }
-                            }
-                            if (bidx >= MGL_ABI_MAX_VERTEX_BINDINGS) continue;
-                        }
-                        float packed[4] = {
-                            STATE(current_vertex_attrib)[loc].f[0],
-                            STATE(current_vertex_attrib)[loc].f[1],
-                            STATE(current_vertex_attrib)[loc].f[2],
-                            STATE(current_vertex_attrib)[loc].f[3],
-                        };
-                        uint32_t res_id = 0u, slice_off = 0u;
-                        void *cpu = NULL;
-                        if (!mglRenderV2AllocUniformSlice(sizeof(packed), 16u,
-                                                         &res_id, &slice_off, &cpu) ||
-                            !cpu || res_id == 0u) {
-                            continue;
-                        }
-                        memcpy(cpu, packed, sizeof(packed));
-                        fe->vertex_input.bindings[bidx].buffer_id = (MGLResourceId)res_id;
-                        fe->vertex_input.bindings[bidx].stride = 16u;
-                        fe->vertex_input.bindings[bidx].offset = slice_off;
-                        fe->vertex_input.bindings[bidx].reserved = 1u;
-                        fe->vertex_input.attribs[loc].binding_index = (uint8_t)bidx;
-                        fe->vertex_input.attribs[loc].gl_type = (uint32_t)GL_FLOAT;
-                        fe->vertex_input.attribs[loc].size = 4u;
-                        fe->vertex_input.attribs[loc].relative_offset = 0u;
-                        fe->vertex_input.attribs[loc].flags = 1u;
-                        fe->vertex_input.enabled_attrib_mask =
-                            (uint16_t)(fe->vertex_input.enabled_attrib_mask | (1u << loc));
-                        used_mask = (uint16_t)(used_mask | (1u << bidx));
+                    if (nid != fe->vertex_input.bindings[bi].buffer_id) {
+                        fe->vertex_input.bindings[bi].buffer_id = nid;
+                        mglFeStateMarkDirty(fe, MGL_BLK_VERTEX_INPUT);
                     }
                 }
             }
-            fe->vertex_input.used_binding_mask = used_mask;
+        } else {
+            memset(&fe->vertex_input, 0, sizeof(fe->vertex_input));
+            bool has_generic = false;
+            if (vao) {
+                if (vao->element_array.buffer) {
+                    fe->vertex_input.element_buffer_id =
+                        (MGLResourceId)mglRenderBufferEnsureV2ResourceId(vao->element_array.buffer);
+                }
+                fe->vertex_input.enabled_attrib_mask = (uint16_t)(vao->enabled_attribs & 0xFFFFu);
+                uint16_t used_mask = 0u;
+                for (uint32_t i = 0u; i < MGL_ABI_MAX_VERTEX_ATTRIBS; i++) {
+                    const VertexAttrib *a = &vao->attrib[i];
+                    fe->vertex_input.attribs[i].binding_index = (uint8_t)a->buffer_bindingindex;
+                    uint8_t aflags = 0u;
+                    if (vao->enabled_attribs & (1u << i)) aflags |= 1u << 0;
+                    if (a->normalized) aflags |= 1u << 1;
+                    if (a->integer) aflags |= 1u << 2;
+                    fe->vertex_input.attribs[i].flags = aflags;
+                    fe->vertex_input.attribs[i].relative_offset = (uint32_t)a->relativeoffset;
+                    fe->vertex_input.attribs[i].gl_type = (uint32_t)a->type;
+                    fe->vertex_input.attribs[i].size = (uint8_t)a->size;
+                }
+                const VertexAttrib *fallback_attrib[MGL_ABI_MAX_VERTEX_BINDINGS];
+                memset(fallback_attrib, 0, sizeof(fallback_attrib));
+                {
+                    uint32_t em = (uint32_t)(vao->enabled_attribs & ((1u << MGL_ABI_MAX_VERTEX_ATTRIBS) - 1u));
+                    while (em) {
+                        uint32_t ai = (uint32_t)__builtin_ctz(em);
+                        em &= em - 1u;
+                        const VertexAttrib *a = &vao->attrib[ai];
+                        uint32_t bi = (uint32_t)a->buffer_bindingindex;
+                        if (bi < MGL_ABI_MAX_VERTEX_BINDINGS && a->buffer && !fallback_attrib[bi]) {
+                            fallback_attrib[bi] = a;
+                        }
+                    }
+                }
+                for (uint32_t i = 0u; i < MGL_ABI_MAX_VERTEX_BINDINGS; i++) {
+                    const BufferBinding *b = &vao->bindings[i];
+                    Buffer *vbuf = b->buffer;
+                    uint32_t vstride = (uint32_t)b->stride;
+                    uint32_t vdivisor = b->divisor;
+                    uint64_t voffset = (uint64_t)b->offset;
+                    if (!vbuf && fallback_attrib[i]) {
+                        const VertexAttrib *fa = fallback_attrib[i];
+                        vbuf = fa->buffer;
+                        if (vstride == 0u) vstride = (uint32_t)fa->stride;
+                        if (vdivisor == 0u) vdivisor = fa->divisor;
+                        if (voffset == 0u) voffset = (uint64_t)fa->binding_offset;
+                    }
+                    if (vbuf) {
+                        fe->vertex_input.bindings[i].buffer_id =
+                            (MGLResourceId)mglRenderBufferEnsureV2ResourceId(vbuf);
+                        used_mask |= (uint16_t)(1u << i);
+                    }
+                    fe->vertex_input.bindings[i].stride = vstride;
+                    fe->vertex_input.bindings[i].divisor = vdivisor;
+                    fe->vertex_input.bindings[i].offset = voffset;
+                }
+                /* Disabled shader inputs take the current generic attribute.
+                 * reserved == 1 asks the vertex layout for a constant step. */
+                if (vprog && vprog->shader_slots[_VERTEX_SHADER]) {
+                    const MGLShaderResourceList *ins =
+                        &vprog->shader_resources_list[_VERTEX_SHADER][_STAGE_INPUT_RES];
+                    if (ins->list) {
+                        for (GLuint ri = 0u; ri < ins->count; ri++) {
+                            const MGLShaderResource *res = &ins->list[ri];
+                            const uint32_t loc = res->location;
+                            if (loc >= MGL_ABI_MAX_VERTEX_ATTRIBS) continue;
+                            if ((vao->enabled_attribs & (1u << loc)) != 0u) continue;
+                            has_generic = true;
+                            uint32_t bidx = loc;
+                            if (fe->vertex_input.bindings[bidx].buffer_id != 0u) {
+                                bidx = MGL_ABI_MAX_VERTEX_BINDINGS;
+                                for (uint32_t b = 0u; b < MGL_ABI_MAX_VERTEX_BINDINGS; b++) {
+                                    if (fe->vertex_input.bindings[b].buffer_id == 0u) {
+                                        bidx = b;
+                                        break;
+                                    }
+                                }
+                                if (bidx >= MGL_ABI_MAX_VERTEX_BINDINGS) continue;
+                            }
+                            float packed[4] = {
+                                STATE(current_vertex_attrib)[loc].f[0],
+                                STATE(current_vertex_attrib)[loc].f[1],
+                                STATE(current_vertex_attrib)[loc].f[2],
+                                STATE(current_vertex_attrib)[loc].f[3],
+                            };
+                            uint32_t res_id = 0u, slice_off = 0u;
+                            void *cpu = NULL;
+                            if (!mglRenderV2AllocUniformSlice(sizeof(packed), 16u,
+                                                             &res_id, &slice_off, &cpu) ||
+                                !cpu || res_id == 0u) {
+                                continue;
+                            }
+                            memcpy(cpu, packed, sizeof(packed));
+                            fe->vertex_input.bindings[bidx].buffer_id = (MGLResourceId)res_id;
+                            fe->vertex_input.bindings[bidx].stride = 16u;
+                            fe->vertex_input.bindings[bidx].offset = slice_off;
+                            fe->vertex_input.bindings[bidx].reserved = 1u;
+                            fe->vertex_input.attribs[loc].binding_index = (uint8_t)bidx;
+                            fe->vertex_input.attribs[loc].gl_type = (uint32_t)GL_FLOAT;
+                            fe->vertex_input.attribs[loc].size = 4u;
+                            fe->vertex_input.attribs[loc].relative_offset = 0u;
+                            fe->vertex_input.attribs[loc].flags = 1u;
+                            fe->vertex_input.enabled_attrib_mask =
+                                (uint16_t)(fe->vertex_input.enabled_attrib_mask | (1u << loc));
+                            used_mask = (uint16_t)(used_mask | (1u << bidx));
+                        }
+                    }
+                }
+                fe->vertex_input.used_binding_mask = used_mask;
+            }
+            STATE(vertex_layout_dirty) = 0;
+            ctx->fe_synced_vao = vao;
+            ctx->fe_synced_vi_prog = vprog;
+            ctx->fe_vi_has_generic_attribs = has_generic;
+            ctx->fe_sync_dirty_mask &= ~(1u << MGL_BLK_VERTEX_INPUT);
+            mglFeStateMarkDirty(fe, MGL_BLK_VERTEX_INPUT);
         }
-        mglFeStateMarkDirty(fe, MGL_BLK_VERTEX_INPUT);
     }
     if (blk_mask & (1u << MGL_BLK_PROGRAM)) {
-        memset(&fe->program, 0, sizeof(fe->program));
+        MGLBlockProgram tmp;
+        memset(&tmp, 0, sizeof(tmp));
         Program *prog = STATE(program);
         ProgramPipeline *pipe = STATE(program_pipeline);
         if (prog) {
             const uint64_t pk = mglRenderProgramEnsureV2Key(prog);
-            fe->program.active_stage_mask = (uint32_t)prog->attached_shader_mask;
+            tmp.active_stage_mask = (uint32_t)prog->attached_shader_mask;
             for (uint32_t s = 0u; s < MGL_ABI_MAX_STAGES && s < _MAX_SHADER_TYPES; s++) {
                 if (prog->shader_slots[s]) {
-                    fe->program.executable_id[s] =
+                    tmp.executable_id[s] =
                         ((uint64_t)prog->name << 8) | (uint64_t)(s + 1u);
                 }
             }
             if (pk != 0u) {
-                fe->program.executable_id[0] = pk;
+                tmp.executable_id[0] = pk;
             }
             uint32_t pflags = 0u;
             if (prog->linked_program_separable) pflags |= 1u << 0;
@@ -459,7 +537,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             if (prog->mesh_gs_usum) pflags |= 1u << 10;
             if (prog->mesh_gs_tess) pflags |= 1u << 11;
             if (prog->mesh_gs_level_gate == 11u) pflags |= 1u << 12;
-            fe->program.flags = pflags;
+            tmp.flags = pflags;
         } else if (pipe) {
             uint32_t smask = 0u;
             uint32_t pflags = 1u << 0; /* separable */
@@ -468,7 +546,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 if (sp && sp->shader_slots[s]) {
                     smask |= (1u << s);
                     const uint64_t spk = mglRenderProgramEnsureV2Key(sp);
-                    fe->program.executable_id[s] = spk != 0u
+                    tmp.executable_id[s] = spk != 0u
                         ? spk
                         : (((uint64_t)sp->name << 8) | (uint64_t)(s + 1u));
                 }
@@ -510,13 +588,14 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             if (pipe->stage_programs[_TESS_CONTROL_SHADER] &&
                 pipe->stage_programs[_TESS_CONTROL_SHADER]->mesh_gs_level_gate == 12u)
                 pflags |= 1u << 13;
-            fe->program.active_stage_mask = smask;
-            fe->program.flags = pflags;
+            tmp.active_stage_mask = smask;
+            tmp.flags = pflags;
         }
-        mglFeStateMarkDirty(fe, MGL_BLK_PROGRAM);
+        mglFeCommitBlockIfChanged(fe, MGL_BLK_PROGRAM, &fe->program, &tmp, sizeof(tmp));
     }
     if (blk_mask & (1u << MGL_BLK_RESOURCES)) {
-        memset(&fe->resources, 0, sizeof(fe->resources));
+        const uint32_t prev_tcount = fe->resources.texture_slot_count;
+        const uint32_t prev_bcount = fe->resources.buffer_slot_count;
         Program *mono_prog = STATE(program);
         ProgramPipeline *res_pipe = (!mono_prog && STATE(program_name) == 0u)
             ? STATE(program_pipeline) : NULL;
@@ -524,6 +603,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         const uint8_t v2_stages[3] = { 0u, 1u, 2u };
         uint32_t tcount = 0u;
         uint32_t bcount = 0u;
+        uint32_t stage_tex_mask = 0u;
         bool used_reflected_tex = false;
         bool used_reflected_buf = false;
         for (uint32_t si = 0u; si < 3u; si++) {
@@ -783,6 +863,18 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 }
             }
         }
+        if (tcount < prev_tcount && prev_tcount <= MGL_ABI_MAX_STAGE_TEXTURES) {
+            memset(&fe->resources.texture_slots[tcount], 0,
+                   (size_t)(prev_tcount - tcount) * sizeof(MGLTextureBindingSlot));
+        }
+        if (bcount < prev_bcount && prev_bcount <= MGL_ABI_MAX_STAGE_BUFFERS) {
+            memset(&fe->resources.buffer_slots[bcount], 0,
+                   (size_t)(prev_bcount - bcount) * sizeof(MGLBufferBindingSlot));
+        }
+        for (uint32_t ti = 0u; ti < tcount; ti++) {
+            const uint8_t stg = fe->resources.texture_slots[ti].stage;
+            stage_tex_mask |= (1u << (stg == 1u ? 1u : 0u));
+        }
         fe->resources.texture_slot_count = tcount;
         fe->resources.buffer_slot_count = bcount;
         {
@@ -790,86 +882,112 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 : (res_pipe ? res_pipe->stage_programs[_VERTEX_SHADER] : NULL);
             Program *fs_prog = mono_prog ? mono_prog
                 : (res_pipe ? res_pipe->stage_programs[_FRAGMENT_SHADER] : NULL);
-            mglFillSamplerWrapTable(ctx, vs_prog, _VERTEX_SHADER,
-                                    fe->resources.sampler_wrap_vs);
-            mglFillSamplerWrapTable(ctx, fs_prog, _FRAGMENT_SHADER,
-                                    fe->resources.sampler_wrap_fs);
+            if (stage_tex_mask & 1u) {
+                mglFillSamplerWrapTable(ctx, vs_prog, _VERTEX_SHADER,
+                                        fe->resources.sampler_wrap_vs);
+                ctx->fe_res_had_wrap_vs = true;
+            } else if (ctx->fe_res_had_wrap_vs) {
+                memset(fe->resources.sampler_wrap_vs, 0,
+                       sizeof(fe->resources.sampler_wrap_vs));
+                ctx->fe_res_had_wrap_vs = false;
+            }
+            if (stage_tex_mask & 2u) {
+                mglFillSamplerWrapTable(ctx, fs_prog, _FRAGMENT_SHADER,
+                                        fe->resources.sampler_wrap_fs);
+                ctx->fe_res_had_wrap_fs = true;
+            } else if (ctx->fe_res_had_wrap_fs) {
+                memset(fe->resources.sampler_wrap_fs, 0,
+                       sizeof(fe->resources.sampler_wrap_fs));
+                ctx->fe_res_had_wrap_fs = false;
+            }
         }
         mglFeStateMarkDirty(fe, MGL_BLK_RESOURCES);
     }
     if (blk_mask & (1u << MGL_BLK_UNIFORMS)) {
-        memset(&fe->uniforms, 0, sizeof(fe->uniforms));
         Program *prog = STATE(program);
         if (!prog && STATE(program_pipeline)) {
             prog = STATE(program_pipeline)->active_program;
         }
-        if (prog && mglRenderV2PacketPathEnabled()) {
-            uint32_t total_bytes = 0u;
-            for (uint32_t w = 0u; w < MGL_PLAIN_UNIFORM_ACTIVE_WORDS; w++) {
-                uint64_t m = prog->plain_uniform_active_mask[w];
-                while (m) {
-                    uint32_t bit = (uint32_t)__builtin_ctzll(m);
-                    m &= m - 1ull;
-                    uint32_t loc = w * 64u + bit;
-                    if (loc >= MAX_PLAIN_UNIFORM_LOCATIONS) break;
-                    const BufferBaseTarget *slot = &prog->plain_uniform_buffers[loc];
-                    if (!slot->buf || !slot->buf->data.buffer_data || slot->size <= 0) continue;
-                    uint32_t sz = (uint32_t)slot->size;
-                    uint32_t aligned = (sz + 15u) & ~15u;
-                    if (total_bytes <= UINT32_MAX - aligned) {
-                        total_bytes += aligned;
-                    }
-                }
-            }
-            if (total_bytes > 0u) {
-                uint32_t res_id = 0u;
-                uint32_t slice_off = 0u;
-                void *cpu_ptr = NULL;
-                if (mglRenderV2AllocUniformSlice(total_bytes, 256u, &res_id, &slice_off, &cpu_ptr) &&
-                    cpu_ptr != NULL && res_id != MGL_RESOURCE_ID_INVALID) {
-                    uint8_t *dst = (uint8_t *)cpu_ptr;
-                    uint32_t cursor = 0u;
-                    for (uint32_t w = 0u; w < MGL_PLAIN_UNIFORM_ACTIVE_WORDS; w++) {
-                        uint64_t m = prog->plain_uniform_active_mask[w];
-                        while (m) {
-                            uint32_t bit = (uint32_t)__builtin_ctzll(m);
-                            m &= m - 1ull;
-                            uint32_t loc = w * 64u + bit;
-                            if (loc >= MAX_PLAIN_UNIFORM_LOCATIONS) break;
-                            const BufferBaseTarget *slot = &prog->plain_uniform_buffers[loc];
-                            if (!slot->buf || !slot->buf->data.buffer_data || slot->size <= 0) continue;
-                            uint32_t sz = (uint32_t)slot->size;
-                            uint32_t aligned = (sz + 15u) & ~15u;
-                            if (cursor + aligned > total_bytes) break;
-                            memcpy(dst + cursor,
-                                   (const void *)(uintptr_t)slot->buf->data.buffer_data,
-                                   sz);
-                            if (aligned > sz) {
-                                memset(dst + cursor + sz, 0, aligned - sz);
-                            }
-                            cursor += aligned;
+        const GLuint cur_prog_name = prog ? prog->name : 0u;
+        const uint64_t cur_epoch = prog ? prog->plain_uniform_mutation_epoch : 0ull;
+        const bool uniforms_unchanged =
+            (fe->current_sv.blk[MGL_BLK_UNIFORMS] != MGL_BLOCK_ID_INVALID &&
+             ctx->fe_synced_uniform_prog_name == cur_prog_name &&
+             ctx->fe_synced_uniform_epoch == cur_epoch);
+        if (!uniforms_unchanged) {
+            MGLBlockUniforms tmp;
+            memset(&tmp, 0, sizeof(tmp));
+            if (prog && mglRenderV2PacketPathEnabled()) {
+                uint32_t total_bytes = 0u;
+                for (uint32_t w = 0u; w < MGL_PLAIN_UNIFORM_ACTIVE_WORDS; w++) {
+                    uint64_t m = prog->plain_uniform_active_mask[w];
+                    while (m) {
+                        uint32_t bit = (uint32_t)__builtin_ctzll(m);
+                        m &= m - 1ull;
+                        uint32_t loc = w * 64u + bit;
+                        if (loc >= MAX_PLAIN_UNIFORM_LOCATIONS) break;
+                        const BufferBaseTarget *slot = &prog->plain_uniform_buffers[loc];
+                        if (!slot->buf || !slot->buf->data.buffer_data || slot->size <= 0) continue;
+                        uint32_t sz = (uint32_t)slot->size;
+                        uint32_t aligned = (sz + 15u) & ~15u;
+                        if (total_bytes <= UINT32_MAX - aligned) {
+                            total_bytes += aligned;
                         }
                     }
-                    fe->uniforms.arena_buffer_id = (MGLResourceId)res_id;
-                    if (prog->shader_slots[_VERTEX_SHADER]) {
-                        fe->uniforms.vs_offset = slice_off;
-                        fe->uniforms.vs_size = cursor;
-                    }
-                    if (prog->shader_slots[_FRAGMENT_SHADER]) {
-                        fe->uniforms.fs_offset = slice_off;
-                        fe->uniforms.fs_size = cursor;
-                    }
-                    if (prog->shader_slots[_COMPUTE_SHADER]) {
-                        fe->uniforms.cs_offset = slice_off;
-                        fe->uniforms.cs_size = cursor;
+                }
+                if (total_bytes > 0u) {
+                    uint32_t res_id = 0u;
+                    uint32_t slice_off = 0u;
+                    void *cpu_ptr = NULL;
+                    if (mglRenderV2AllocUniformSlice(total_bytes, 256u, &res_id, &slice_off, &cpu_ptr) &&
+                        cpu_ptr != NULL && res_id != MGL_RESOURCE_ID_INVALID) {
+                        uint8_t *dst = (uint8_t *)cpu_ptr;
+                        uint32_t cursor = 0u;
+                        for (uint32_t w = 0u; w < MGL_PLAIN_UNIFORM_ACTIVE_WORDS; w++) {
+                            uint64_t m = prog->plain_uniform_active_mask[w];
+                            while (m) {
+                                uint32_t bit = (uint32_t)__builtin_ctzll(m);
+                                m &= m - 1ull;
+                                uint32_t loc = w * 64u + bit;
+                                if (loc >= MAX_PLAIN_UNIFORM_LOCATIONS) break;
+                                const BufferBaseTarget *slot = &prog->plain_uniform_buffers[loc];
+                                if (!slot->buf || !slot->buf->data.buffer_data || slot->size <= 0) continue;
+                                uint32_t sz = (uint32_t)slot->size;
+                                uint32_t aligned = (sz + 15u) & ~15u;
+                                if (cursor + aligned > total_bytes) break;
+                                memcpy(dst + cursor,
+                                       (const void *)(uintptr_t)slot->buf->data.buffer_data,
+                                       sz);
+                                if (aligned > sz) {
+                                    memset(dst + cursor + sz, 0, aligned - sz);
+                                }
+                                cursor += aligned;
+                            }
+                        }
+                        tmp.arena_buffer_id = (MGLResourceId)res_id;
+                        if (prog->shader_slots[_VERTEX_SHADER]) {
+                            tmp.vs_offset = slice_off;
+                            tmp.vs_size = cursor;
+                        }
+                        if (prog->shader_slots[_FRAGMENT_SHADER]) {
+                            tmp.fs_offset = slice_off;
+                            tmp.fs_size = cursor;
+                        }
+                        if (prog->shader_slots[_COMPUTE_SHADER]) {
+                            tmp.cs_offset = slice_off;
+                            tmp.cs_size = cursor;
+                        }
                     }
                 }
             }
+            ctx->fe_synced_uniform_prog_name = cur_prog_name;
+            ctx->fe_synced_uniform_epoch = cur_epoch;
+            mglFeCommitBlockIfChanged(fe, MGL_BLK_UNIFORMS, &fe->uniforms, &tmp, sizeof(tmp));
         }
-        mglFeStateMarkDirty(fe, MGL_BLK_UNIFORMS);
     }
     if (blk_mask & (1u << MGL_BLK_FRAMEBUFFER)) {
-        memset(&fe->framebuffer, 0, sizeof(fe->framebuffer));
+        MGLBlockFramebuffer tmp;
+        memset(&tmp, 0, sizeof(tmp));
         Framebuffer *fbo = STATE(framebuffer);
         if (!fbo) {
             /* v2-only skips processGLState, which is what acquires the
@@ -892,22 +1010,22 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             }
             uint32_t def_w = 0u, def_h = 0u;
             mglRenderV2GetDefaultFramebufferSize(&def_w, &def_h);
-            fe->framebuffer.is_default_fbo = 1u;
-            fe->framebuffer.width = def_w;
-            fe->framebuffer.height = def_h;
-            fe->framebuffer.draw_buffer_count = (uint32_t)(STATE(draw_buffer_count) > 0
+            tmp.is_default_fbo = 1u;
+            tmp.width = def_w;
+            tmp.height = def_h;
+            tmp.draw_buffer_count = (uint32_t)(STATE(draw_buffer_count) > 0
                 ? STATE(draw_buffer_count) : 1);
             for (uint32_t i = 0u; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; i++) {
-                fe->framebuffer.draw_buffers[i] =
+                tmp.draw_buffers[i] =
                     (STATE(draw_buffers)[i] != GL_NONE) ? (uint8_t)i : 0xFFu;
             }
         } else {
-            fe->framebuffer.is_default_fbo = 0u;
-            fe->framebuffer.width = (uint32_t)(fbo->default_width > 0 ? fbo->default_width : 0);
-            fe->framebuffer.height = (uint32_t)(fbo->default_height > 0 ? fbo->default_height : 0);
-            fe->framebuffer.samples = (uint32_t)(fbo->default_samples > 0 ? fbo->default_samples : 0);
-            fe->framebuffer.color_attachment_mask = (uint32_t)fbo->color_attachment_bitfield;
-            fe->framebuffer.draw_buffer_count = (uint32_t)(fbo->draw_buffer_count > 0
+            tmp.is_default_fbo = 0u;
+            tmp.width = (uint32_t)(fbo->default_width > 0 ? fbo->default_width : 0);
+            tmp.height = (uint32_t)(fbo->default_height > 0 ? fbo->default_height : 0);
+            tmp.samples = (uint32_t)(fbo->default_samples > 0 ? fbo->default_samples : 0);
+            tmp.color_attachment_mask = (uint32_t)fbo->color_attachment_bitfield;
+            tmp.draw_buffer_count = (uint32_t)(fbo->draw_buffer_count > 0
                 ? fbo->draw_buffer_count : 0);
             for (uint32_t i = 0u; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; i++) {
                 if ((fbo->color_attachment_bitfield >> i) & 1u) {
@@ -916,21 +1034,21 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         ? (att->buf.rbo ? att->buf.rbo->tex : NULL)
                         : att->buf.tex;
                     mglStateMarkAttachmentRenderable(t);
-                    fe->framebuffer.color[i].texture_id =
+                    tmp.color[i].texture_id =
                         (MGLResourceId)mglStateEnsureTextureV2Id(ctx, t);
-                    fe->framebuffer.color[i].level = att->level;
-                    fe->framebuffer.color[i].layer =
+                    tmp.color[i].level = att->level;
+                    tmp.color[i].layer =
                         mglStateAttachmentSlice(t, att->textarget, att->layer);
-                    fe->framebuffer.color[i].layered = att->layered ? 1u : 0u;
+                    tmp.color[i].layered = att->layered ? 1u : 0u;
                     if (t) {
-                        fe->framebuffer.color[i].gl_format = (uint32_t)t->internalformat;
-                        if (fe->framebuffer.width == 0u) fe->framebuffer.width = t->width;
-                        if (fe->framebuffer.height == 0u) fe->framebuffer.height = t->height;
-                        if (t->samples > fe->framebuffer.samples) fe->framebuffer.samples = t->samples;
+                        tmp.color[i].gl_format = (uint32_t)t->internalformat;
+                        if (tmp.width == 0u) tmp.width = t->width;
+                        if (tmp.height == 0u) tmp.height = t->height;
+                        if (t->samples > tmp.samples) tmp.samples = t->samples;
                     }
                 }
                 GLenum db = fbo->draw_buffers[i];
-                fe->framebuffer.draw_buffers[i] =
+                tmp.draw_buffers[i] =
                     (db >= GL_COLOR_ATTACHMENT0 &&
                      db < GL_COLOR_ATTACHMENT0 + MGL_ABI_MAX_COLOR_ATTACHMENTS)
                         ? (uint8_t)(db - GL_COLOR_ATTACHMENT0)
@@ -941,14 +1059,14 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     ? (fbo->depth.buf.rbo ? fbo->depth.buf.rbo->tex : NULL)
                     : fbo->depth.buf.tex;
                 mglStateMarkAttachmentRenderable(dt);
-                fe->framebuffer.depth.texture_id = (MGLResourceId)mglStateEnsureTextureV2Id(ctx, dt);
-                fe->framebuffer.depth.level = fbo->depth.level;
-                fe->framebuffer.depth.layer = mglStateAttachmentSlice(
+                tmp.depth.texture_id = (MGLResourceId)mglStateEnsureTextureV2Id(ctx, dt);
+                tmp.depth.level = fbo->depth.level;
+                tmp.depth.layer = mglStateAttachmentSlice(
                     dt, fbo->depth.textarget, fbo->depth.layer);
-                fe->framebuffer.depth.layered = fbo->depth.layered ? 1u : 0u;
+                tmp.depth.layered = fbo->depth.layered ? 1u : 0u;
                 if (dt) {
-                    if (fe->framebuffer.width == 0u) fe->framebuffer.width = dt->width;
-                    if (fe->framebuffer.height == 0u) fe->framebuffer.height = dt->height;
+                    if (tmp.width == 0u) tmp.width = dt->width;
+                    if (tmp.height == 0u) tmp.height = dt->height;
                 }
             }
             if (fbo->stencil.texture != 0u) {
@@ -956,18 +1074,18 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     ? (fbo->stencil.buf.rbo ? fbo->stencil.buf.rbo->tex : NULL)
                     : fbo->stencil.buf.tex;
                 mglStateMarkAttachmentRenderable(st);
-                fe->framebuffer.stencil.texture_id = (MGLResourceId)mglStateEnsureTextureV2Id(ctx, st);
-                fe->framebuffer.stencil.level = fbo->stencil.level;
-                fe->framebuffer.stencil.layer = mglStateAttachmentSlice(
+                tmp.stencil.texture_id = (MGLResourceId)mglStateEnsureTextureV2Id(ctx, st);
+                tmp.stencil.level = fbo->stencil.level;
+                tmp.stencil.layer = mglStateAttachmentSlice(
                     st, fbo->stencil.textarget, fbo->stencil.layer);
-                fe->framebuffer.stencil.layered = fbo->stencil.layered ? 1u : 0u;
+                tmp.stencil.layered = fbo->stencil.layered ? 1u : 0u;
                 if (st) {
-                    if (fe->framebuffer.width == 0u) fe->framebuffer.width = st->width;
-                    if (fe->framebuffer.height == 0u) fe->framebuffer.height = st->height;
+                    if (tmp.width == 0u) tmp.width = st->width;
+                    if (tmp.height == 0u) tmp.height = st->height;
                 }
             }
         }
-        mglFeStateMarkDirty(fe, MGL_BLK_FRAMEBUFFER);
+        mglFeCommitBlockIfChanged(fe, MGL_BLK_FRAMEBUFFER, &fe->framebuffer, &tmp, sizeof(tmp));
     }
 }
 
@@ -2559,6 +2677,7 @@ void mglPointParameteri(GLMContext ctx, GLenum pname, GLint param)
             else {
                 STATE(var).point_sprite_coord_origin = (GLenum)param;
                 mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_RENDER_STATE);
+                mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_MISC);
             }
             return;
         default:

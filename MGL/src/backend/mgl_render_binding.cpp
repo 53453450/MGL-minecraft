@@ -762,6 +762,9 @@ int mglRenderBindBufferStorage(Buffer* buffer,
     backend->v2_resource_id = mglRenderV2SyncResource(
         backend->v2_resource_id, MGL_RENDER_V2_RES_BUFFER, metalBuffer,
         allocationSize, persistentNoCopy || clientStorage);
+    backend->v2_synced_epoch = backend->v2_resource_id ? mglRenderV2RuntimeEpoch() : 0u;
+    backend->v2_synced_mtl = backend->v2_resource_id ? metalBuffer : nullptr;
+    backend->v2_synced_size = backend->v2_resource_id ? allocationSize : 0u;
     mglBufferBackendSetOwnsCPUStorage(buffer, noCopy ? 1 : 0);
     if (!bytes) buffer->data.buffer_data = 0;
     return MGL_RENDER_BUFFER_BOUND;

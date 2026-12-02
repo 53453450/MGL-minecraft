@@ -150,6 +150,9 @@ bool mglResourceTableReplaceObject(MGLResourceTable* table,
         Slot& s = table->slots[idx];
         if (!s.in_use || s.gen != gen) return false;
         if (old_timeline_out) *old_timeline_out = s.res.last_used_timeline;
+        if (s.res.mtl_object == new_mtl_object && s.res.size_bytes == new_size_bytes) {
+            return true;
+        }
         replaced_object = s.res.mtl_object;
         if (!table->release_fn && old_mtl_object_out) {
             /* Borrowed mode: report the object so the owner can retire it. */

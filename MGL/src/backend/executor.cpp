@@ -48,6 +48,7 @@ struct MGLExecutor {
     MGLPassKind      active_pass_kind = MGL_PASS_NONE;
     MGLEncoderShadow shadow{};
     MGLExecutorStats stats{};
+    bool             wrap_bound_zero[2] = {false, false};
 
     void closeActivePass() {
         if (active_pass_kind == MGL_PASS_NONE) return;
@@ -57,6 +58,8 @@ struct MGLExecutor {
         }
         active_encoder = nullptr;
         active_pass_kind = MGL_PASS_NONE;
+        wrap_bound_zero[0] = false;
+        wrap_bound_zero[1] = false;
         mglEncoderShadowReset(&shadow, nullptr);
         if (was_render)
             mglRenderV2FlushEmulatedMSColor(current_cb);
@@ -298,23 +301,24 @@ struct MGLExecutor {
             }
         }
 
+        const MGLBlockVertexInput* vi_blk = nullptr;
         if (resources && lookup && op.sv.blk[MGL_BLK_VERTEX_INPUT] != MGL_BLOCK_ID_INVALID) {
-            const auto* vi = static_cast<const MGLBlockVertexInput*>(
+            vi_blk = static_cast<const MGLBlockVertexInput*>(
                 lookup(block_store, MGL_BLK_VERTEX_INPUT, op.sv.blk[MGL_BLK_VERTEX_INPUT]));
-            if (vi) {
+            if (vi_blk) {
                 /* MGL's AIR vertex shaders place VAO attribute buffers at
                  * kMGLVertexAttribBufferBase (16..30) so slots 0..15 stay
                  * available for UBOs, SSBOs, plain uniforms and tables. */
                 constexpr uint32_t kV2VertexAttribBufferBase = 16u;
                 for (uint32_t i = 0; i < MGL_ABI_MAX_VERTEX_BINDINGS; ++i) {
                     if (kV2VertexAttribBufferBase + i >= MGL_SHADOW_MAX_BUFFERS) break;
-                    if (vi->bindings[i].buffer_id != MGL_RESOURCE_ID_INVALID) {
+                    if (vi_blk->bindings[i].buffer_id != MGL_RESOURCE_ID_INVALID) {
                         const MGLBackendResource* r =
-                            mglResourceTableGetConst(resources, vi->bindings[i].buffer_id);
+                            mglResourceTableGetConst(resources, vi_blk->bindings[i].buffer_id);
                         if (r && r->mtl_object) {
                             mglEncoderShadowSetBuffer(&shadow, MGL_SHADOW_STAGE_VERTEX,
                                                       kV2VertexAttribBufferBase + i,
-                                                      r->mtl_object, vi->bindings[i].offset);
+                                                      r->mtl_object, vi_blk->bindings[i].offset);
                         }
                     }
                 }
@@ -327,10 +331,12 @@ struct MGLExecutor {
             if (rb) {
                 const uint32_t tcount = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
                     ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+                uint32_t stage_tex_mask = 0u;
                 for (uint32_t i = 0; i < tcount; ++i) {
                     const MGLTextureBindingSlot& ts = rb->texture_slots[i];
                     const MGLShadowStage stg = (ts.stage == 0u)
                         ? MGL_SHADOW_STAGE_VERTEX : MGL_SHADOW_STAGE_FRAGMENT;
+                    stage_tex_mask |= (ts.stage == 0u) ? 1u : 2u;
                     if (ts.texture_id != MGL_RESOURCE_ID_INVALID) {
                         const MGLBackendResource* tr =
                             mglResourceTableGetConst(resources, ts.texture_id);
@@ -372,23 +378,37 @@ struct MGLExecutor {
                 /* Vertex attribute streams also start at slot 16, so
                  * attribute 7 is slot 23. Keep that buffer when it is bound. */
                 bool skip_vs_wrap = false;
-                if (lookup && op.sv.blk[MGL_BLK_VERTEX_INPUT] != MGL_BLOCK_ID_INVALID) {
-                    const auto* vi = static_cast<const MGLBlockVertexInput*>(
-                        lookup(block_store, MGL_BLK_VERTEX_INPUT,
-                               op.sv.blk[MGL_BLK_VERTEX_INPUT]));
+                if (vi_blk) {
                     const uint32_t attrib_at_wrap =
                         MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX - 16u;
-                    if (vi && attrib_at_wrap < MGL_ABI_MAX_VERTEX_BINDINGS &&
-                        vi->bindings[attrib_at_wrap].buffer_id !=
+                    if (attrib_at_wrap < MGL_ABI_MAX_VERTEX_BINDINGS &&
+                        vi_blk->bindings[attrib_at_wrap].buffer_id !=
                             MGL_RESOURCE_ID_INVALID) {
                         skip_vs_wrap = true;
                     }
                 }
+                static const MGLSamplerWrapSlot kZeroWrapTable[MGL_SAMPLER_WRAP_SLOT_COUNT] = {};
                 for (uint32_t wi = 0; wi < 2u; ++wi) {
                     if (wi == 0u && skip_vs_wrap) continue;
-                    mglEncoderShadowSetBytes(&shadow, wrap_stages[wi],
-                                             MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX,
-                                             wrap_tables[wi], wrap_bytes);
+                    const MGLShadowStage stg = wrap_stages[wi];
+                    if ((stage_tex_mask & (1u << wi)) == 0u) {
+                        const MGLShadowBufferSlot& cur =
+                            shadow.buffers[stg][MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX];
+                        if (wrap_bound_zero[wi] && cur.valid && cur.is_bytes &&
+                            cur.offset == wrap_bytes) {
+                            shadow.stats.buffer_skipped++;
+                            continue;
+                        }
+                        mglEncoderShadowSetBytes(&shadow, stg,
+                                                 MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX,
+                                                 kZeroWrapTable, wrap_bytes);
+                        wrap_bound_zero[wi] = true;
+                    } else {
+                        mglEncoderShadowSetBytes(&shadow, stg,
+                                                 MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX,
+                                                 wrap_tables[wi], wrap_bytes);
+                        wrap_bound_zero[wi] = false;
+                    }
                 }
             }
         }

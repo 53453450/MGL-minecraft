@@ -348,6 +348,72 @@ void mglFillSamplerWrapTable(GLMContext ctx, Program *prog, int stage,
 {
     int i;
     memset(slots, 0, sizeof(MGLSamplerWrapSlot) * MGL_SAMPLER_WRAP_SLOT_COUNT);
+    if (!ctx || !prog || stage < 0 || stage >= _MAX_SHADER_TYPES) {
+        for (i = 0; i < MGL_SAMPLER_WRAP_SLOT_COUNT; i++) {
+            slots[i].wrap_s = (int32_t)GL_REPEAT;
+            slots[i].wrap_t = (int32_t)GL_REPEAT;
+            slots[i].wrap_r = (int32_t)GL_REPEAT;
+        }
+        return;
+    }
+    const MGLShaderResourceList *rlist =
+        &prog->shader_resources_list[stage][_SAMPLED_IMAGE_RES];
+    if (rlist->list && rlist->count > 0u) {
+        for (i = 0; i < MGL_SAMPLER_WRAP_SLOT_COUNT; i++) {
+            slots[i].wrap_s = (int32_t)GL_REPEAT;
+            slots[i].wrap_t = (int32_t)GL_REPEAT;
+            slots[i].wrap_r = (int32_t)GL_REPEAT;
+        }
+        for (GLuint ri = 0u; ri < rlist->count; ri++) {
+            const MGLShaderResource *resource = &rlist->list[ri];
+            const GLint elems = (resource->gl_array_size > 1) ? resource->gl_array_size : 1;
+            const int target_index = mglSamplerWrapTargetIndex(resource);
+            for (GLint el = 0; el < elems; el++) {
+                const uint32_t slot = (uint32_t)resource->binding + (uint32_t)el;
+                if (slot >= MGL_SAMPLER_WRAP_SLOT_COUNT)
+                    continue;
+                GLint unit = prog->sampler_units_by_stage[stage][slot];
+                if (unit < 0)
+                    unit = (resource->sampler_unit >= 0)
+                        ? (resource->sampler_unit + el)
+                        : ((GLint)resource->gl_binding + el);
+                if (unit < 0 || unit >= TEXTURE_UNITS)
+                    unit = 0;
+                Sampler *smp = ctx->active_state->texture_samplers[unit];
+                Texture *tex = NULL;
+                if (!smp) {
+                    if (target_index >= 0 && target_index < _MAX_TEXTURE_TYPES) {
+                        tex = ctx->active_state->texture_units[unit].textures[target_index];
+                    } else {
+                        tex = ctx->active_state->active_textures[unit];
+                    }
+                }
+                const TextureParameter *p = smp ? &smp->params : (tex ? &tex->params : NULL);
+                if (!p)
+                    continue;
+                slots[slot].wrap_s = (int32_t)p->wrap_s;
+                slots[slot].wrap_t = (int32_t)p->wrap_t;
+                slots[slot].wrap_r = (int32_t)p->wrap_r;
+                slots[slot].reduction_mode = p->reduction_mode == GL_MIN ? 1u
+                                           : p->reduction_mode == GL_MAX ? 2u : 0u;
+                slots[slot].filters = ((uint32_t)p->min_filter & 0xffffu) |
+                                      ((uint32_t)p->mag_filter << 16);
+                memcpy(slots[slot].border_float, p->border_color, sizeof(slots[slot].border_float));
+                if (p->border_color_type == GL_INT) {
+                    memcpy(slots[slot].border, p->border_color_i, sizeof(slots[slot].border));
+                } else if (p->border_color_type == GL_UNSIGNED_INT) {
+                    for (int c = 0; c < 4; c++)
+                        slots[slot].border[c] = (int32_t)p->border_color_ui[c];
+                } else {
+                    for (int c = 0; c < 4; c++) {
+                        float bc = p->border_color[c];
+                        slots[slot].border[c] = (bc == 0.0f) ? 0 : (int32_t)lrintf(bc);
+                    }
+                }
+            }
+        }
+        return;
+    }
     for (i = 0; i < MGL_SAMPLER_WRAP_SLOT_COUNT; i++) {
         GLint unit;
         Sampler *smp;
@@ -357,8 +423,6 @@ void mglFillSamplerWrapTable(GLMContext ctx, Program *prog, int stage,
         slots[i].wrap_s = (int32_t)GL_REPEAT;
         slots[i].wrap_t = (int32_t)GL_REPEAT;
         slots[i].wrap_r = (int32_t)GL_REPEAT;
-        if (!ctx || !prog || stage < 0 || stage >= _MAX_SHADER_TYPES)
-            continue;
         unit = prog->sampler_units_by_stage[stage][i];
         if (unit < 0)
             unit = 0;

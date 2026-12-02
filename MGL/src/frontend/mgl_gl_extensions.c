@@ -8068,6 +8068,7 @@ void mglScissorIndexed(GLMContext ctx, GLuint index, GLint left, GLint bottom, G
 		STATE(scissor_box_defined) = GL_TRUE;
 	}
 	mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+	mglContextSyncFeBlocks(ctx, 1u << 3 /* MGL_BLK_VIEWPORT */);
 }
 
 void mglScissorIndexedv(GLMContext ctx, GLuint index, const GLint *v)
@@ -8965,6 +8966,7 @@ void mglViewportIndexedf(GLMContext ctx, GLuint index, GLfloat x, GLfloat y, GLf
 		STATE(viewport_array_set) = GL_TRUE;
 	}
 	mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+	mglContextSyncFeBlocks(ctx, 1u << 3 /* MGL_BLK_VIEWPORT */);
 }
 
 void mglViewportIndexedfv(GLMContext ctx, GLuint index, const GLfloat *v)

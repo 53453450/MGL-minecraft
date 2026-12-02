@@ -2,42 +2,48 @@
 #include "block_pool.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum {
     MGL_HASH_EMPTY = 0u,
     MGL_HASH_TOMBSTONE = 0xFFFFFFFFu,
-    MGL_INITIAL_SLOTS = 64u,
     MGL_INITIAL_HASH_CAP = 128u,
+    MGL_POOL_PAGE_SHIFT = 8u,
+    MGL_POOL_PAGE_SIZE = 1u << MGL_POOL_PAGE_SHIFT, /* 256 slots per page */
+    MGL_POOL_PAGE_MASK = MGL_POOL_PAGE_SIZE - 1u,
+    MGL_POOL_MAX_PAGES = 1024u, /* up to 262,144 live blocks per kind */
 };
 
 typedef struct MGLBlockSlot {
-    uint64_t content_hash;
-    uint32_t refcount;
-    uint8_t  in_use;
-    uint8_t  pad[3];
-    uint8_t *data;
+    uint64_t          content_hash;
+    _Atomic uint32_t  refcount;
+    uint8_t           in_use;
+    uint8_t           pad[3];
+    uint8_t          *data; /* immutable slab slice; valid for pool lifetime */
 } MGLBlockSlot;
 
 typedef struct MGLKindPool {
-    size_t        block_size;
-    MGLBlockSlot *slots;     /* 1-based indexing: slots[1..slot_cap-1] */
-    uint32_t      slot_cap;
-    uint32_t      slot_used; /* high-water mark */
-    uint32_t     *free_list;
-    uint32_t      free_count;
-    uint32_t      free_cap;
-    uint32_t     *hash_table; /* stores slot index, 0=empty, 0xFFFFFFFF=tombstone */
-    uint32_t      hash_cap;
-    uint32_t      live_count;
+    pthread_mutex_t          lock;
+    size_t                   block_size;
+    _Atomic(MGLBlockSlot *)  pages[MGL_POOL_MAX_PAGES];
+    uint8_t                 *data_slabs[MGL_POOL_MAX_PAGES];
+    uint32_t                 page_count;
+    _Atomic uint32_t         slot_used; /* 1-based high-water mark (slot 0 invalid) */
+    uint32_t                *free_list;
+    uint32_t                 free_count;
+    uint32_t                 free_cap;
+    uint32_t                *hash_table; /* slot index, 0=empty, 0xFFFFFFFF=tombstone */
+    uint32_t                 hash_cap;
+    uint32_t                 live_count;
+    uint32_t                 tombstone_count;
 } MGLKindPool;
 
 struct MGLBlockPool {
-    pthread_mutex_t lock;
-    MGLKindPool     kinds[MGL_BLK_COUNT];
-    uint64_t        hits;
-    uint64_t        misses;
+    MGLKindPool       kinds[MGL_BLK_COUNT];
+    _Atomic uint64_t  hits;
+    _Atomic uint64_t  misses;
 };
 
 static size_t mglBlockKindSize(MGLBlockKind kind)
@@ -57,45 +63,134 @@ static size_t mglBlockKindSize(MGLBlockKind kind)
     }
 }
 
-uint64_t mglBlockHashBytes(const void *block_data, size_t size)
+static inline MGLBlockSlot *mglKindPoolSlotLocked(const MGLKindPool *kp, uint32_t id)
 {
-    if (!block_data || size <= sizeof(uint64_t)) {
-        return 0u;
+    MGLBlockSlot *page = atomic_load_explicit(&kp->pages[id >> MGL_POOL_PAGE_SHIFT],
+                                              memory_order_relaxed);
+    return page ? &page[id & MGL_POOL_PAGE_MASK] : NULL;
+}
+
+static inline MGLBlockSlot *mglKindPoolSlotLockFree(const MGLKindPool *kp, uint32_t id)
+{
+    uint32_t used = atomic_load_explicit(&kp->slot_used, memory_order_acquire);
+    if (id == 0u || id >= used) {
+        return NULL;
     }
-    const uint8_t *bytes = (const uint8_t *)block_data + sizeof(uint64_t);
-    size_t len = size - sizeof(uint64_t);
-    uint64_t h1 = 14695981039346656037ull ^ (uint64_t)len;
-    uint64_t h2 = 0x9e3779b97f4a7c15ull;
+    uint32_t p = id >> MGL_POOL_PAGE_SHIFT;
+    if (p >= MGL_POOL_MAX_PAGES) {
+        return NULL;
+    }
+    MGLBlockSlot *page = atomic_load_explicit(&kp->pages[p], memory_order_acquire);
+    return page ? &page[id & MGL_POOL_PAGE_MASK] : NULL;
+}
+
+static int mglKindPoolAllocPageLocked(MGLKindPool *kp)
+{
+    if (kp->page_count >= MGL_POOL_MAX_PAGES || kp->block_size == 0u) {
+        return -1;
+    }
+    MGLBlockSlot *page = (MGLBlockSlot *)calloc(MGL_POOL_PAGE_SIZE, sizeof(MGLBlockSlot));
+    uint8_t *slab = (uint8_t *)calloc(MGL_POOL_PAGE_SIZE, kp->block_size);
+    if (!page || !slab) {
+        free(page);
+        free(slab);
+        return -1;
+    }
+    for (uint32_t i = 0u; i < MGL_POOL_PAGE_SIZE; i++) {
+        atomic_init(&page[i].refcount, 0u);
+        page[i].data = slab + (size_t)i * kp->block_size;
+    }
+    uint32_t pidx = kp->page_count++;
+    kp->data_slabs[pidx] = slab;
+    atomic_store_explicit(&kp->pages[pidx], page, memory_order_release);
+    return 0;
+}
+
+static inline uint64_t mglHashSpan(const uint8_t *bytes, size_t len, uint64_t seed)
+{
+    uint64_t h1 = seed ^ (uint64_t)len;
+    uint64_t h2 = 0x9e3779b97f4a7c15ull ^ seed;
+    uint64_t h3 = 0xbf58476d1ce4e5b9ull + (uint64_t)len;
+    uint64_t h4 = 0x94d049bb133111ebull - seed;
     size_t i = 0;
-    for (; i + 16u <= len; i += 16u) {
-        uint64_t w1, w2;
+    for (; i + 32u <= len; i += 32u) {
+        uint64_t w1, w2, w3, w4;
         memcpy(&w1, bytes + i, sizeof(w1));
         memcpy(&w2, bytes + i + 8u, sizeof(w2));
-        h1 ^= w1 * 0xbf58476d1ce4e5b9ull;
-        h1 = (h1 << 31) | (h1 >> 33);
-        h1 *= 0x94d049bb133111ebull;
-        h2 ^= w2 * 0x94d049bb133111ebull;
-        h2 = (h2 << 27) | (h2 >> 37);
-        h2 *= 0xbf58476d1ce4e5b9ull;
+        memcpy(&w3, bytes + i + 16u, sizeof(w3));
+        memcpy(&w4, bytes + i + 24u, sizeof(w4));
+        h1 = (h1 ^ (w1 * 0xbf58476d1ce4e5b9ull));
+        h1 = ((h1 << 31) | (h1 >> 33)) * 0x94d049bb133111ebull;
+        h2 = (h2 ^ (w2 * 0x94d049bb133111ebull));
+        h2 = ((h2 << 27) | (h2 >> 37)) * 0xbf58476d1ce4e5b9ull;
+        h3 = (h3 ^ (w3 * 0xff51afd7ed558ccdull));
+        h3 = ((h3 << 29) | (h3 >> 35)) * 0xc4ceb9fe1a85ec53ull;
+        h4 = (h4 ^ (w4 * 0xc4ceb9fe1a85ec53ull));
+        h4 = ((h4 << 33) | (h4 >> 31)) * 0xff51afd7ed558ccdull;
     }
     for (; i + 8u <= len; i += 8u) {
         uint64_t w;
         memcpy(&w, bytes + i, sizeof(w));
         h1 ^= w * 0xbf58476d1ce4e5b9ull;
-        h1 = (h1 << 31) | (h1 >> 33);
-        h1 *= 0x94d049bb133111ebull;
+        h1 = ((h1 << 31) | (h1 >> 33)) * 0x94d049bb133111ebull;
     }
     for (; i < len; i++) {
         h1 ^= (uint64_t)bytes[i];
         h1 *= 1099511628211ull;
     }
-    uint64_t h = h1 ^ (h2 * 0xff51afd7ed558ccdull);
+    uint64_t h = (h1 ^ (h2 * 0xff51afd7ed558ccdull)) ^
+                 ((h3 * 0xc4ceb9fe1a85ec53ull) ^ (h4 >> 17));
     h ^= h >> 33;
     h *= 0xff51afd7ed558ccdull;
     h ^= h >> 33;
     h *= 0xc4ceb9fe1a85ec53ull;
     h ^= h >> 33;
     return h ? h : 1ull;
+}
+
+uint64_t mglBlockHashBytes(const void *block_data, size_t size)
+{
+    if (!block_data || size <= sizeof(uint64_t)) {
+        return 0u;
+    }
+    return mglHashSpan((const uint8_t *)block_data + sizeof(uint64_t),
+                       size - sizeof(uint64_t),
+                       14695981039346656037ull);
+}
+
+static uint64_t mglBlockHashForKind(MGLBlockKind kind, const void *block_data, size_t size)
+{
+    if (kind == MGL_BLK_RESOURCES && size == sizeof(MGLBlockResources)) {
+        const MGLBlockResources *rb = (const MGLBlockResources *)block_data;
+        const uint32_t tcount = rb->texture_slot_count <= MGL_ABI_MAX_STAGE_TEXTURES
+            ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+        const uint32_t bcount = rb->buffer_slot_count <= MGL_ABI_MAX_STAGE_BUFFERS
+            ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
+        uint64_t h = 14695981039346656037ull ^
+                     (((uint64_t)tcount << 32) | (uint64_t)bcount);
+        if (tcount > 0u) {
+            h = mglHashSpan((const uint8_t *)rb->texture_slots,
+                            (size_t)tcount * sizeof(MGLTextureBindingSlot), h);
+            uint32_t stage_mask = 0u;
+            for (uint32_t i = 0u; i < tcount; i++) {
+                stage_mask |= (rb->texture_slots[i].stage == 0u) ? 1u : 2u;
+            }
+            if (stage_mask & 1u) {
+                h = mglHashSpan((const uint8_t *)rb->sampler_wrap_vs,
+                                sizeof(rb->sampler_wrap_vs), h);
+            }
+            if (stage_mask & 2u) {
+                h = mglHashSpan((const uint8_t *)rb->sampler_wrap_fs,
+                                sizeof(rb->sampler_wrap_fs), h);
+            }
+        }
+        if (bcount > 0u) {
+            h = mglHashSpan((const uint8_t *)rb->buffer_slots,
+                            (size_t)bcount * sizeof(MGLBufferBindingSlot), h);
+        }
+        return h ? h : 1ull;
+    }
+    return mglBlockHashBytes(block_data, size);
 }
 
 static int mglBlockEqualPayload(const void *a, const void *b, size_t size)
@@ -108,18 +203,25 @@ static int mglBlockEqualPayload(const void *a, const void *b, size_t size)
                   size - sizeof(uint64_t)) == 0;
 }
 
-static int mglKindPoolRehash(MGLKindPool *kp, uint32_t new_cap)
+static int mglKindPoolRehashLocked(MGLKindPool *kp, uint32_t new_cap)
 {
+    if (new_cap == kp->hash_cap && kp->live_count == 0u && kp->hash_table) {
+        memset(kp->hash_table, 0, (size_t)new_cap * sizeof(uint32_t));
+        kp->tombstone_count = 0u;
+        return 0;
+    }
     uint32_t *nt = (uint32_t *)calloc(new_cap, sizeof(uint32_t));
     if (!nt) {
         return -1;
     }
     uint32_t mask = new_cap - 1u;
-    for (uint32_t s = 1u; s < kp->slot_used; s++) {
-        if (!kp->slots[s].in_use) {
+    uint32_t used = atomic_load_explicit(&kp->slot_used, memory_order_relaxed);
+    for (uint32_t s = 1u; s < used; s++) {
+        MGLBlockSlot *slot = mglKindPoolSlotLocked(kp, s);
+        if (!slot || !slot->in_use) {
             continue;
         }
-        uint32_t pos = (uint32_t)(kp->slots[s].content_hash) & mask;
+        uint32_t pos = (uint32_t)(slot->content_hash) & mask;
         while (nt[pos] != MGL_HASH_EMPTY) {
             pos = (pos + 1u) & mask;
         }
@@ -128,10 +230,11 @@ static int mglKindPoolRehash(MGLKindPool *kp, uint32_t new_cap)
     free(kp->hash_table);
     kp->hash_table = nt;
     kp->hash_cap = new_cap;
+    kp->tombstone_count = 0u;
     return 0;
 }
 
-static void mglKindPoolRemoveHash(MGLKindPool *kp, uint64_t hash, uint32_t slot_idx)
+static void mglKindPoolRemoveHashLocked(MGLKindPool *kp, uint64_t hash, uint32_t slot_idx)
 {
     if (!kp->hash_table || kp->hash_cap == 0u) {
         return;
@@ -145,6 +248,7 @@ static void mglKindPoolRemoveHash(MGLKindPool *kp, uint64_t hash, uint32_t slot_
         }
         if (entry == slot_idx) {
             kp->hash_table[pos] = MGL_HASH_TOMBSTONE;
+            kp->tombstone_count++;
             return;
         }
         pos = (pos + 1u) & mask;
@@ -157,19 +261,25 @@ MGLBlockPool *mglBlockPoolCreate(void)
     if (!pool) {
         return NULL;
     }
-    if (pthread_mutex_init(&pool->lock, NULL) != 0) {
-        free(pool);
-        return NULL;
-    }
+    atomic_init(&pool->hits, 0ull);
+    atomic_init(&pool->misses, 0ull);
     for (int k = 0; k < MGL_BLK_COUNT; k++) {
         MGLKindPool *kp = &pool->kinds[k];
+        if (pthread_mutex_init(&kp->lock, NULL) != 0) {
+            for (int j = 0; j < k; j++) {
+                pthread_mutex_destroy(&pool->kinds[j].lock);
+            }
+            free(pool);
+            return NULL;
+        }
         kp->block_size = mglBlockKindSize((MGLBlockKind)k);
-        kp->slot_cap = MGL_INITIAL_SLOTS;
-        kp->slot_used = 1u; /* slot 0 reserved as invalid */
-        kp->slots = (MGLBlockSlot *)calloc(kp->slot_cap, sizeof(MGLBlockSlot));
+        atomic_init(&kp->slot_used, 1u); /* slot 0 reserved as invalid */
+        for (uint32_t p = 0u; p < MGL_POOL_MAX_PAGES; p++) {
+            atomic_init(&kp->pages[p], NULL);
+        }
         kp->hash_cap = MGL_INITIAL_HASH_CAP;
         kp->hash_table = (uint32_t *)calloc(kp->hash_cap, sizeof(uint32_t));
-        if (!kp->slots || !kp->hash_table) {
+        if (!kp->hash_table || mglKindPoolAllocPageLocked(kp) != 0) {
             mglBlockPoolDestroy(pool);
             return NULL;
         }
@@ -184,16 +294,15 @@ void mglBlockPoolDestroy(MGLBlockPool *pool)
     }
     for (int k = 0; k < MGL_BLK_COUNT; k++) {
         MGLKindPool *kp = &pool->kinds[k];
-        if (kp->slots) {
-            for (uint32_t i = 1u; i < kp->slot_used; i++) {
-                free(kp->slots[i].data);
-            }
-            free(kp->slots);
+        for (uint32_t p = 0u; p < kp->page_count; p++) {
+            MGLBlockSlot *page = atomic_load_explicit(&kp->pages[p], memory_order_relaxed);
+            free(page);
+            free(kp->data_slabs[p]);
         }
         free(kp->free_list);
         free(kp->hash_table);
+        pthread_mutex_destroy(&kp->lock);
     }
-    pthread_mutex_destroy(&pool->lock);
     free(pool);
 }
 
@@ -205,19 +314,20 @@ MGLBlockId mglBlockPoolIntern(MGLBlockPool *pool,
     if (!pool || !block_data || (int)kind < 0 || kind >= MGL_BLK_COUNT) {
         return MGL_BLOCK_ID_INVALID;
     }
-    /* Compute content hash before acquiring pool->lock so hashing never
-     * serializes the app thread against encode-thread releases. */
-    uint64_t hash = mglBlockHashBytes(block_data, size);
-    pthread_mutex_lock(&pool->lock);
+    uint64_t hash = mglBlockHashForKind(kind, block_data, size);
     MGLKindPool *kp = &pool->kinds[kind];
+
+    pthread_mutex_lock(&kp->lock);
     if (size != kp->block_size || kp->block_size == 0u) {
-        pthread_mutex_unlock(&pool->lock);
+        pthread_mutex_unlock(&kp->lock);
         return MGL_BLOCK_ID_INVALID;
     }
 
-    if ((kp->live_count + 1u) * 10u >= kp->hash_cap * 6u) {
-        if (mglKindPoolRehash(kp, kp->hash_cap * 2u) != 0) {
-            pthread_mutex_unlock(&pool->lock);
+    if ((kp->live_count + kp->tombstone_count + 1u) * 10u >= kp->hash_cap * 6u) {
+        uint32_t new_cap = ((kp->live_count + 1u) * 10u >= kp->hash_cap * 6u)
+            ? (kp->hash_cap * 2u) : kp->hash_cap;
+        if (mglKindPoolRehashLocked(kp, new_cap) != 0) {
+            pthread_mutex_unlock(&kp->lock);
             return MGL_BLOCK_ID_INVALID;
         }
     }
@@ -236,12 +346,14 @@ MGLBlockId mglBlockPoolIntern(MGLBlockPool *pool,
                 first_tombstone = pos;
             }
         } else {
-            MGLBlockSlot *slot = &kp->slots[entry];
-            if (slot->in_use && slot->content_hash == hash &&
+            MGLBlockSlot *slot = mglKindPoolSlotLocked(kp, entry);
+            if (slot && slot->in_use && slot->content_hash == hash &&
                 mglBlockEqualPayload(slot->data, block_data, size)) {
-                slot->refcount++;
-                pool->hits++;
-                pthread_mutex_unlock(&pool->lock);
+                /* Because refcount only transitions 1->0 while holding kp->lock,
+                 * a live entry in hash_table always has refcount >= 1 here. */
+                atomic_fetch_add_explicit(&slot->refcount, 1u, memory_order_relaxed);
+                atomic_fetch_add_explicit(&pool->hits, 1ull, memory_order_relaxed);
+                pthread_mutex_unlock(&kp->lock);
                 return (MGLBlockId)entry;
             }
         }
@@ -252,41 +364,42 @@ MGLBlockId mglBlockPoolIntern(MGLBlockPool *pool,
     if (kp->free_count > 0u) {
         slot_idx = kp->free_list[--kp->free_count];
     } else {
-        if (kp->slot_used >= kp->slot_cap) {
-            uint32_t new_cap = kp->slot_cap * 2u;
-            MGLBlockSlot *ns = (MGLBlockSlot *)realloc(
-                kp->slots, (size_t)new_cap * sizeof(MGLBlockSlot));
-            if (!ns) {
-                pthread_mutex_unlock(&pool->lock);
+        uint32_t used = atomic_load_explicit(&kp->slot_used, memory_order_relaxed);
+        uint32_t cap = kp->page_count * MGL_POOL_PAGE_SIZE;
+        if (used >= cap) {
+            if (mglKindPoolAllocPageLocked(kp) != 0) {
+                pthread_mutex_unlock(&kp->lock);
                 return MGL_BLOCK_ID_INVALID;
             }
-            memset(ns + kp->slot_cap, 0,
-                   (size_t)(new_cap - kp->slot_cap) * sizeof(MGLBlockSlot));
-            kp->slots = ns;
-            kp->slot_cap = new_cap;
         }
-        slot_idx = kp->slot_used++;
+        slot_idx = used;
+        atomic_store_explicit(&kp->slot_used, used + 1u, memory_order_release);
     }
 
-    MGLBlockSlot *dst = &kp->slots[slot_idx];
-    if (!dst->data) {
-        dst->data = (uint8_t *)malloc(size);
-        if (!dst->data) {
-            pthread_mutex_unlock(&pool->lock);
-            return MGL_BLOCK_ID_INVALID;
-        }
+    MGLBlockSlot *dst = mglKindPoolSlotLocked(kp, slot_idx);
+    if (!dst || !dst->data) {
+        pthread_mutex_unlock(&kp->lock);
+        return MGL_BLOCK_ID_INVALID;
     }
     memcpy(dst->data, block_data, size);
     memcpy(dst->data, &hash, sizeof(hash));
     dst->content_hash = hash;
-    dst->refcount = 1u;
     dst->in_use = 1u;
+    atomic_store_explicit(&dst->refcount, 1u, memory_order_release);
     kp->live_count++;
-    pool->misses++;
+    atomic_fetch_add_explicit(&pool->misses, 1ull, memory_order_relaxed);
 
-    uint32_t insert_pos = (first_tombstone != UINT32_MAX) ? first_tombstone : pos;
+    uint32_t insert_pos;
+    if (first_tombstone != UINT32_MAX) {
+        insert_pos = first_tombstone;
+        if (kp->tombstone_count > 0u) {
+            kp->tombstone_count--;
+        }
+    } else {
+        insert_pos = pos;
+    }
     kp->hash_table[insert_pos] = slot_idx;
-    pthread_mutex_unlock(&pool->lock);
+    pthread_mutex_unlock(&kp->lock);
     return (MGLBlockId)slot_idx;
 }
 
@@ -295,12 +408,14 @@ void mglBlockPoolRetain(MGLBlockPool *pool, MGLBlockKind kind, MGLBlockId id)
     if (!pool || (int)kind < 0 || kind >= MGL_BLK_COUNT || id == MGL_BLOCK_ID_INVALID) {
         return;
     }
-    pthread_mutex_lock(&pool->lock);
     MGLKindPool *kp = &pool->kinds[kind];
-    if (id < kp->slot_used && kp->slots[id].in_use) {
-        kp->slots[id].refcount++;
+    MGLBlockSlot *slot = mglKindPoolSlotLockFree(kp, id);
+    if (!slot) {
+        return;
     }
-    pthread_mutex_unlock(&pool->lock);
+    /* Caller already holds a live reference (refcount >= 1), so a single
+     * relaxed atomic fetch_add avoids a CAS loop on the hot draw path. */
+    atomic_fetch_add_explicit(&slot->refcount, 1u, memory_order_relaxed);
 }
 
 void mglBlockPoolRelease(MGLBlockPool *pool, MGLBlockKind kind, MGLBlockId id)
@@ -308,25 +423,48 @@ void mglBlockPoolRelease(MGLBlockPool *pool, MGLBlockKind kind, MGLBlockId id)
     if (!pool || (int)kind < 0 || kind >= MGL_BLK_COUNT || id == MGL_BLOCK_ID_INVALID) {
         return;
     }
-    pthread_mutex_lock(&pool->lock);
     MGLKindPool *kp = &pool->kinds[kind];
-    if (id >= kp->slot_used || !kp->slots[id].in_use) {
-        pthread_mutex_unlock(&pool->lock);
+    MGLBlockSlot *slot = mglKindPoolSlotLockFree(kp, id);
+    if (!slot) {
         return;
     }
-    MGLBlockSlot *slot = &kp->slots[id];
-    if (slot->refcount > 1u) {
-        slot->refcount--;
-        pthread_mutex_unlock(&pool->lock);
+
+    /* Lock-free fast path when another owner still holds a reference (refcount > 1).
+     * Never transitions 1 -> 0 without holding kp->lock. */
+    uint32_t cur = atomic_load_explicit(&slot->refcount, memory_order_acquire);
+    while (cur > 1u) {
+        if (atomic_compare_exchange_weak_explicit(&slot->refcount, &cur, cur - 1u,
+                                                  memory_order_acq_rel,
+                                                  memory_order_acquire)) {
+            return;
+        }
+    }
+    if (cur == 0u) {
         return;
     }
-    mglKindPoolRemoveHash(kp, slot->content_hash, id);
-    slot->refcount = 0u;
+
+    pthread_mutex_lock(&kp->lock);
+    cur = atomic_load_explicit(&slot->refcount, memory_order_acquire);
+    while (cur > 1u) {
+        if (atomic_compare_exchange_weak_explicit(&slot->refcount, &cur, cur - 1u,
+                                                  memory_order_acq_rel,
+                                                  memory_order_acquire)) {
+            pthread_mutex_unlock(&kp->lock);
+            return;
+        }
+    }
+    if (cur == 0u || !slot->in_use) {
+        pthread_mutex_unlock(&kp->lock);
+        return;
+    }
+
+    mglKindPoolRemoveHashLocked(kp, slot->content_hash, id);
+    atomic_store_explicit(&slot->refcount, 0u, memory_order_release);
     slot->in_use = 0u;
     kp->live_count--;
 
     if (kp->free_count >= kp->free_cap) {
-        uint32_t ncap = kp->free_cap ? kp->free_cap * 2u : 32u;
+        uint32_t ncap = kp->free_cap ? kp->free_cap * 2u : 64u;
         uint32_t *nfl = (uint32_t *)realloc(kp->free_list, (size_t)ncap * sizeof(uint32_t));
         if (nfl) {
             kp->free_list = nfl;
@@ -336,7 +474,7 @@ void mglBlockPoolRelease(MGLBlockPool *pool, MGLBlockKind kind, MGLBlockId id)
     if (kp->free_count < kp->free_cap) {
         kp->free_list[kp->free_count++] = id;
     }
-    pthread_mutex_unlock(&pool->lock);
+    pthread_mutex_unlock(&kp->lock);
 }
 
 const void *mglBlockPoolGet(const MGLBlockPool *pool,
@@ -346,15 +484,12 @@ const void *mglBlockPoolGet(const MGLBlockPool *pool,
     if (!pool || (int)kind < 0 || kind >= MGL_BLK_COUNT || id == MGL_BLOCK_ID_INVALID) {
         return NULL;
     }
-    pthread_mutex_t *mtx = &((MGLBlockPool *)pool)->lock;
-    pthread_mutex_lock(mtx);
     const MGLKindPool *kp = &pool->kinds[kind];
-    const void *data = NULL;
-    if (id < kp->slot_used && kp->slots[id].in_use) {
-        data = kp->slots[id].data;
+    MGLBlockSlot *slot = mglKindPoolSlotLockFree(kp, id);
+    if (!slot || atomic_load_explicit(&slot->refcount, memory_order_acquire) == 0u) {
+        return NULL;
     }
-    pthread_mutex_unlock(mtx);
-    return data;
+    return slot->data;
 }
 
 void mglBlockPoolStats(const MGLBlockPool *pool,
@@ -368,29 +503,24 @@ void mglBlockPoolStats(const MGLBlockPool *pool,
         if (live_blocks_out) *live_blocks_out = 0u;
         return;
     }
-    pthread_mutex_t *mtx = &((MGLBlockPool *)pool)->lock;
-    pthread_mutex_lock(mtx);
-    if (hits_out) *hits_out = pool->hits;
-    if (misses_out) *misses_out = pool->misses;
+    if (hits_out) *hits_out = atomic_load_explicit(&pool->hits, memory_order_relaxed);
+    if (misses_out) *misses_out = atomic_load_explicit(&pool->misses, memory_order_relaxed);
     if (live_blocks_out) {
-        uint32_t total = 0u;
+        uint32_t live = 0u;
         for (int k = 0; k < MGL_BLK_COUNT; k++) {
-            total += pool->kinds[k].live_count;
+            MGLKindPool *kp = &((MGLBlockPool *)pool)->kinds[k];
+            pthread_mutex_lock(&kp->lock);
+            live += kp->live_count;
+            pthread_mutex_unlock(&kp->lock);
         }
-        *live_blocks_out = total;
+        *live_blocks_out = live;
     }
-    pthread_mutex_unlock(mtx);
 }
 
 double mglBlockPoolHitRate(const MGLBlockPool *pool)
 {
-    if (!pool) {
-        return 0.0;
-    }
-    pthread_mutex_t *mtx = &((MGLBlockPool *)pool)->lock;
-    pthread_mutex_lock(mtx);
-    uint64_t total = pool->hits + pool->misses;
-    double rate = total ? ((double)pool->hits / (double)total) : 0.0;
-    pthread_mutex_unlock(mtx);
-    return rate;
+    uint64_t hits = 0u, misses = 0u;
+    mglBlockPoolStats(pool, &hits, &misses, NULL);
+    uint64_t total = hits + misses;
+    return total ? ((double)hits / (double)total) : 0.0;
 }

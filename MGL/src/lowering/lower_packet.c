@@ -98,7 +98,9 @@ int mglLowerPacket(const MGLPacket *pkt,
     if (!pkt || !out_ops) {
         return -1;
     }
-    memset(out_ops, 0, sizeof(*out_ops));
+    out_ops->count = 0u;
+    MGLLoweredOp *op = &out_ops->ops[0];
+    memset(op, 0, offsetof(MGLLoweredOp, usages));
 
     const MGLBlockRaster *raster = lookup
         ? (const MGLBlockRaster *)lookup(block_store, MGL_BLK_RASTER, pkt->sv.blk[MGL_BLK_RASTER])
@@ -125,7 +127,6 @@ int mglLowerPacket(const MGLPacket *pkt,
         ? (const MGLBlockFramebuffer *)lookup(block_store, MGL_BLK_FRAMEBUFFER, pkt->sv.blk[MGL_BLK_FRAMEBUFFER])
         : NULL;
 
-    MGLLoweredOp *op = &out_ops->ops[0];
     op->sv = pkt->sv;
     op->prim_mode = pkt->prim_mode;
     op->flags = pkt->flags;

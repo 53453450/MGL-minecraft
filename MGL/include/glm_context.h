@@ -281,6 +281,15 @@ typedef struct GLMContextRec_t {
     struct MGLBlockPool *fe_pool;
     struct MGLFrontendState *fe_state;
     struct MGLRecorder *fe_recorder;
+    /* Lightweight frontend sync cache to skip redundant block rebuilds/interns. */
+    uint32_t fe_sync_dirty_mask;
+    GLuint   fe_synced_uniform_prog_name;
+    uint64_t fe_synced_uniform_epoch;
+    void    *fe_synced_vao;
+    void    *fe_synced_vi_prog;
+    bool     fe_vi_has_generic_attribs;
+    bool     fe_res_had_wrap_vs;
+    bool     fe_res_had_wrap_fs;
 } GLMContextRec;
 
 /* 1 when a per-batch host helper has temporarily redirected active_state away

@@ -68,6 +68,7 @@ typedef enum MGLRenderV2ResourceKind {
 } MGLRenderV2ResourceKind;
 
 /* Register/replace/unregister a Metal object in the v2 MGLResourceTable. */
+uint32_t mglRenderV2RuntimeEpoch(void);
 uint32_t mglRenderV2RegisterResource(uint32_t kind,
                                      void *mtl_object,
                                      uint64_t size_bytes,

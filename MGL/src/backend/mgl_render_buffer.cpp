@@ -902,6 +902,9 @@ void mglRenderReleaseBufferMetalData(GLMContext glm_ctx, Buffer* buffer) {
     if (backend->v2_resource_id != 0u) {
         mglRenderV2UnregisterResource(backend->v2_resource_id);
         backend->v2_resource_id = 0u;
+        backend->v2_synced_epoch = 0u;
+        backend->v2_synced_mtl = nullptr;
+        backend->v2_synced_size = 0u;
     }
     if (backend->mtl_data) {
         mgl::releaseBridgedObject(&backend->mtl_data);
@@ -916,6 +919,9 @@ void mglRenderReleaseBufferBackend(Buffer* buffer) {
     if (backend->v2_resource_id != 0u) {
         mglRenderV2UnregisterResource(backend->v2_resource_id);
         backend->v2_resource_id = 0u;
+        backend->v2_synced_epoch = 0u;
+        backend->v2_synced_mtl = nullptr;
+        backend->v2_synced_size = 0u;
     }
     if (backend->mtl_data) {
         const bool poolEmpty = !backend->cow_pool ||
@@ -977,11 +983,27 @@ extern "C" uint32_t mglRenderBufferEnsureV2ResourceId(Buffer* buffer) {
         if (!mtl) return 0u;
     }
     MGLBufferBackend* backend = mglBufferBackendEnsure(buffer);
+    const uint64_t sz = static_cast<uint64_t>(buffer->size);
+    const uint32_t epoch = mglRenderV2RuntimeEpoch();
+    if (backend->v2_resource_id != 0u &&
+        backend->v2_synced_epoch == epoch &&
+        backend->v2_synced_mtl == mtl &&
+        backend->v2_synced_size == sz) {
+        return backend->v2_resource_id;
+    }
     backend->v2_resource_id = mglRenderV2SyncResource(
-        backend->v2_resource_id, MGL_RENDER_V2_RES_BUFFER, mtl,
-        static_cast<uint64_t>(buffer->size),
+        backend->v2_resource_id, MGL_RENDER_V2_RES_BUFFER, mtl, sz,
         mglBufferStorageIsPersistent(buffer->storage_flags) ||
             mglBufferStorageIsClient(buffer->storage_flags));
+    if (backend->v2_resource_id != 0u) {
+        backend->v2_synced_epoch = mglRenderV2RuntimeEpoch();
+        backend->v2_synced_mtl = mtl;
+        backend->v2_synced_size = sz;
+    } else {
+        backend->v2_synced_epoch = 0u;
+        backend->v2_synced_mtl = nullptr;
+        backend->v2_synced_size = 0u;
+    }
     return backend->v2_resource_id;
 }
 

@@ -114,7 +114,7 @@ bool bindVertexBuffer(GLMContext ctx, GLuint vaobj, GLuint bindingindex, GLuint 
     vao->dirty_bits |= DIRTY_VAO_BUFFER_BASE;
     if (STATE(vao) == vao) {
         mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
-        mglContextSyncFeBlocks(ctx, 1u << 4 /* MGL_BLK_VERTEX_INPUT */);
+        ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 
     return true;

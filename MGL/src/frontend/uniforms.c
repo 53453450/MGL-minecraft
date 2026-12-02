@@ -3556,9 +3556,6 @@ static void mglUniformStore(GLMContext ctx, Program *program, GLint location,
                  !(prevDirtyBits & DIRTY_BUFFER_DATA)) ||
                 prevUniformBuf == NULL || prevUniformSize != size)) {
         program->plain_uniform_mutation_epoch++;
-        if (mglRenderV2PacketPathEnabled() && ctx->fe_state) {
-            mglContextSyncFeBlocks(ctx, 1u << 7 /* MGL_BLK_UNIFORMS */);
-        }
     }
     uniformSlot->buffer = buf ? buf->name : 0u;
     uniformSlot->offset = 0;
@@ -4198,8 +4195,9 @@ void _name_##Transpose (const _name_ *matrix, _transposed_name_ *result) { \
             mglDispatchError(ctx, __FUNCTION__, GL_OUT_OF_MEMORY); \
             return; \
         } \
-        size_t alloc_size = count * sizeof(_dst_type_); \
-        _dst_type_ *dst = (_dst_type_ *)malloc(alloc_size); \
+        size_t alloc_size = (size_t)count * sizeof(_dst_type_); \
+        _dst_type_ stack_dst[8]; \
+        _dst_type_ *dst = (count <= 8) ? stack_dst : (_dst_type_ *)malloc(alloc_size); \
         if (!dst) { \
             fprintf(stderr, "MGL SECURITY ERROR: Failed to allocate %zu bytes for uniform matrix\n", alloc_size); \
             mglDispatchError(ctx, __FUNCTION__, GL_OUT_OF_MEMORY); \
@@ -4208,8 +4206,10 @@ void _name_##Transpose (const _name_ *matrix, _transposed_name_ *result) { \
         for (int i = 0; i < count; i++) { \
             _transpose_func_(&src[i], &dst[i]); \
         } \
-        mglUniform(ctx, location, (void *)dst, count * sizeof(_dst_type_)); \
-        free(dst); \
+        mglUniform(ctx, location, (void *)dst, (GLsizeiptr)alloc_size); \
+        if (dst != stack_dst) { \
+            free(dst); \
+        } \
     } else { \
         mglUniform(ctx, location, (void *)value, uniformBytes); \
     }

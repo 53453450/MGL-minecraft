@@ -287,19 +287,38 @@ bool mglEncoderShadowSetBuffer(MGLEncoderShadow* shadow,
 
 static inline uint64_t shadowHashBytes(const void* data, size_t len) {
     const auto* p = static_cast<const uint8_t*>(data);
-    uint64_t h = 0x9e3779b97f4a7c15ull ^ (uint64_t)len;
+    uint64_t h1 = 0x9e3779b97f4a7c15ull ^ (uint64_t)len;
+    uint64_t h2 = 0xbf58476d1ce4e5b9ull + (uint64_t)len;
+    uint64_t h3 = 0x94d049bb133111ebull ^ ((uint64_t)len << 17);
+    uint64_t h4 = 0xff51afd7ed558ccdull;
     size_t i = 0;
+    for (; i + 32u <= len; i += 32u) {
+        uint64_t w1, w2, w3, w4;
+        std::memcpy(&w1, p + i, sizeof(w1));
+        std::memcpy(&w2, p + i + 8u, sizeof(w2));
+        std::memcpy(&w3, p + i + 16u, sizeof(w3));
+        std::memcpy(&w4, p + i + 24u, sizeof(w4));
+        h1 ^= w1 * 0xbf58476d1ce4e5b9ull;
+        h1 = ((h1 << 31) | (h1 >> 33)) * 0x94d049bb133111ebull;
+        h2 ^= w2 * 0x94d049bb133111ebull;
+        h2 = ((h2 << 27) | (h2 >> 37)) * 0xbf58476d1ce4e5b9ull;
+        h3 ^= w3 * 0xff51afd7ed558ccdull;
+        h3 = ((h3 << 29) | (h3 >> 35)) * 0xc4ceb9fe1a85ec53ull;
+        h4 ^= w4 * 0xc4ceb9fe1a85ec53ull;
+        h4 = ((h4 << 33) | (h4 >> 31)) * 0xff51afd7ed558ccdull;
+    }
     for (; i + 8u <= len; i += 8u) {
         uint64_t w;
         std::memcpy(&w, p + i, sizeof(w));
-        h ^= w * 0xbf58476d1ce4e5b9ull;
-        h = (h << 31) | (h >> 33);
-        h *= 0x94d049bb133111ebull;
+        h1 ^= w * 0xbf58476d1ce4e5b9ull;
+        h1 = ((h1 << 31) | (h1 >> 33)) * 0x94d049bb133111ebull;
     }
     for (; i < len; ++i) {
-        h ^= p[i];
-        h *= 1099511628211ull;
+        h1 ^= p[i];
+        h1 *= 1099511628211ull;
     }
+    uint64_t h = (h1 ^ (h2 * 0xff51afd7ed558ccdull)) ^
+                 ((h3 * 0xc4ceb9fe1a85ec53ull) ^ (h4 >> 17));
     h ^= h >> 33;
     h *= 0xff51afd7ed558ccdull;
     h ^= h >> 33;

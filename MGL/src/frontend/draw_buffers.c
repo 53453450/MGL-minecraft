@@ -2048,10 +2048,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                                (1u << MGL_BLK_PROGRAM) |
                                (1u << MGL_BLK_FRAMEBUFFER) |
                                (1u << MGL_BLK_RESOURCES) |
-                               (1u << MGL_BLK_UNIFORMS) |
-                               (1u << MGL_BLK_VIEWPORT) |
-                               (1u << MGL_BLK_RASTER) |
-                               (1u << MGL_BLK_MISC));
+                               (1u << MGL_BLK_UNIFORMS));
         Program *mesh_prog = mono;
         if (!mesh_prog && pp)
             mesh_prog = pp->stage_programs[_GEOMETRY_SHADER];
@@ -2873,9 +2870,7 @@ void mglDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirect)
                                    (1u << MGL_BLK_PROGRAM) |
                                    (1u << MGL_BLK_FRAMEBUFFER) |
                                    (1u << MGL_BLK_RESOURCES) |
-                                   (1u << MGL_BLK_UNIFORMS) |
-                               (1u << MGL_BLK_VIEWPORT) |
-                               (1u << MGL_BLK_MISC));
+                                   (1u << MGL_BLK_UNIFORMS));
             (void)mglRecPushDrawIndirect(ctx->fe_recorder, ctx->fe_state,
                                          (uint8_t)mode, 0u,
                                          (MGLResourceId)rid,
@@ -2965,9 +2960,7 @@ void mglDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, const voi
                                    (1u << MGL_BLK_PROGRAM) |
                                    (1u << MGL_BLK_FRAMEBUFFER) |
                                    (1u << MGL_BLK_RESOURCES) |
-                                   (1u << MGL_BLK_UNIFORMS) |
-                               (1u << MGL_BLK_VIEWPORT) |
-                               (1u << MGL_BLK_MISC));
+                                   (1u << MGL_BLK_UNIFORMS));
             uint16_t pkt_flags = (type == GL_UNSIGNED_INT)
                                      ? (uint16_t)MGL_PKT_FLAG_INDEX_U32
                                      : 0u;
@@ -3360,9 +3353,7 @@ void mglMultiDrawArrays(GLMContext ctx, GLenum mode, const GLint *first, const G
                                (1u << MGL_BLK_PROGRAM) |
                                (1u << MGL_BLK_FRAMEBUFFER) |
                                (1u << MGL_BLK_RESOURCES) |
-                               (1u << MGL_BLK_UNIFORMS) |
-                               (1u << MGL_BLK_VIEWPORT) |
-                               (1u << MGL_BLK_MISC));
+                               (1u << MGL_BLK_UNIFORMS));
         MGLPayloadMultiDraw stack_items[64];
         MGLPayloadMultiDraw *items =
             (drawcount <= 64)
@@ -3435,9 +3426,7 @@ void mglMultiDrawElements(GLMContext ctx, GLenum mode, const GLsizei *count, GLe
                                (1u << MGL_BLK_PROGRAM) |
                                (1u << MGL_BLK_FRAMEBUFFER) |
                                (1u << MGL_BLK_RESOURCES) |
-                               (1u << MGL_BLK_UNIFORMS) |
-                               (1u << MGL_BLK_VIEWPORT) |
-                               (1u << MGL_BLK_MISC));
+                               (1u << MGL_BLK_UNIFORMS));
         MGLPayloadMultiDrawIndexed stack_items[64];
         MGLPayloadMultiDrawIndexed *items =
             (drawcount <= 64)
@@ -3517,9 +3506,7 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
                                (1u << MGL_BLK_PROGRAM) |
                                (1u << MGL_BLK_FRAMEBUFFER) |
                                (1u << MGL_BLK_RESOURCES) |
-                               (1u << MGL_BLK_UNIFORMS) |
-                               (1u << MGL_BLK_VIEWPORT) |
-                               (1u << MGL_BLK_MISC));
+                               (1u << MGL_BLK_UNIFORMS));
         MGLPayloadMultiDrawIndexed stack_items[64];
         MGLPayloadMultiDrawIndexed *items =
             (drawcount <= 64)

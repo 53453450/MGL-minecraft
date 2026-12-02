@@ -197,6 +197,9 @@ struct MGLBufferBackend {
     uint64_t cow_fresh_epoch;
     /* Registered v2 MGLResourceId in MGLV2Runtime (0 = unregistered). */
     uint32_t v2_resource_id;
+    uint32_t v2_synced_epoch;
+    void *v2_synced_mtl;
+    uint64_t v2_synced_size;
 };
 
 #ifdef __cplusplus
