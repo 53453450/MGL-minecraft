@@ -865,6 +865,9 @@ void MGLsetCurrentContext(GLMContext ctx)
 {
     _ctx = ctx;
     _ctx_explicitly_unbound = (ctx == NULL) ? GL_TRUE : GL_FALSE;
+    if (ctx) {
+        mglRenderV2SetActiveContext(ctx);
+    }
 }
 
 GLMContext MGLgetCurrentContext(void)
@@ -1195,6 +1198,9 @@ void destroyGLMContext(GLMContext ctx)
     }
     if (mglRenderV2PacketPathEnabled()) {
         mglRenderV2Drain();
+    }
+    if (mglRenderV2ActiveContext() == (void *)ctx) {
+        mglRenderV2SetActiveContext(NULL);
     }
     if (ctx->fe_state) {
         mglFeStateDestroy(ctx->fe_state, ctx->fe_pool);

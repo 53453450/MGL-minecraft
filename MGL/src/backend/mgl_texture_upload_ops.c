@@ -40,8 +40,10 @@
     } while (0)
 
 #include "mgl_render_api_command.h"
-
+#include "mgl_render_api_buffer.h"
 #include "mgl_render_api_texture.h"
+#include "mgl_render_api_v2.h"
+#include "mgl_render_pass_sync_ops.h"
 
 #include "mgl_render_api_buffer.h"
 
@@ -364,6 +366,43 @@ int mglTextureCopyUploadWithDedicatedCommandBuffer(
         return 0;
     }
 
+    /* v2-only never commits the legacy command buffer before the packet
+     * draw samples this texture. A shared-storage replaceRegion is visible
+     * to that later command buffer. Callers drain the recorder first. */
+    if (mglRenderV2OnlyEnabled() && !flipY && layerCount == 1u &&
+        mglPdTextureInfo(texture).storage_mode != MGL_PD_TEXTURE_STORAGE_PRIVATE) {
+        void *contents = NULL;
+        uint64_t length = 0u;
+        if (mglRenderGetBufferContents(sourceBuffer, &contents, &length) == 0 &&
+            contents && sourceOffset < length) {
+            const void *bytes = (const uint8_t *)contents + sourceOffset;
+            MGLRegionValue region = sourceSize.depth > 1u
+                ? mglTextureRegion3D(destinationOrigin.x, destinationOrigin.y,
+                                     destinationOrigin.z, sourceSize.width,
+                                     sourceSize.height, sourceSize.depth)
+                : mglTextureRegion2D(destinationOrigin.x, destinationOrigin.y,
+                                     sourceSize.width, sourceSize.height);
+            const uint32_t uploaded_type = mglPdTextureInfo(texture).texture_type;
+            /* 3D needs the bytesPerImage overload. The 2D replaceRegion
+             * drops every depth plane after the first. */
+            const int use_slice =
+                uploaded_type == MGLTextureType3D ||
+                uploaded_type == MGLTextureTypeCube ||
+                uploaded_type == MGLTextureTypeCubeArray ||
+                uploaded_type == MGLTextureType2DArray ||
+                uploaded_type == MGLTextureType1DArray ||
+                uploaded_type == MGLTextureType2DMultisampleArray;
+            if (mglTextureReplaceRegionValue(
+                    texture, region, destinationLevel, destinationSlice,
+                    bytes, sourceBytesPerRow, sourceBytesPerImage, use_slice)) {
+                if (staging_owner_io) {
+                    mglRenderDestroyTextureStagingOwner(staging_owner_io);
+                }
+                return 1;
+            }
+        }
+    }
+
     if (!kMglPdUseDedicatedTextureUploadCommandBuffer) {
         /* Texture uploads are GL commands and must stay ordered with draws in
          * the same context.  Committing a standalone upload command buffer here
@@ -394,6 +433,11 @@ int mglTextureCopyUploadWithDedicatedCommandBuffer(
         if (areas.batching) {
             mglRendererSetCommandBufferHasWork(renderer, 1);
         }
+        /* v2-only draws are a different command buffer. Finish this blit
+         * before they are recorded, or a later draw is overwritten by the
+         * upload when ReadPixels finally flushes the legacy buffer. */
+        if (mglRenderV2OnlyEnabled())
+            mglRenderPassCommitEncodedCommandBuffer(renderer);
         /* The blit rides in the frame's command buffer: the pool's generation
          * guard keeps these bytes out of circulation until that buffer
          * completes, so returning the owner now is safe. */
@@ -559,6 +603,10 @@ static int mglUpUploadPackedDepthStencil(void *renderer, void *texture,
         if (uploaded && areas.batching) {
             mglRendererSetCommandBufferHasWork(renderer, 1);
         }
+        /* The blit is on the legacy queue. v2-only draws sample from another
+         * queue, so wait here or they see the texture from before this upload. */
+        if (uploaded && mglRenderV2OnlyEnabled())
+            mglRenderPassCommitEncodedCommandBuffer(renderer);
     }
     mglRenderDestroyTextureStagingOwner(&stagingOwner);
     free(planes);
@@ -4114,6 +4162,10 @@ int mglTextureClearSlicesGPU(void *renderer, GLMContext glm_ctx, Texture *tex,
     }
     if (areas.batching) {
         mglRendererSetCommandBufferHasWork(renderer, 1);
+    }
+    if (mglRenderV2OnlyEnabled()) {
+        /* v2 draws on its own queue. Wait so the next sample sees this clear. */
+        mglRenderPassCommitEncodedCommandBuffer(renderer);
     }
     return 1;
 }

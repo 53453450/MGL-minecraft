@@ -36,6 +36,8 @@
 #include <stdio.h>
 
 #include "glm_context.h"         /* GLMContext, before the type headers that need it */
+#include "mgl_render_api_v2.h"
+#include "mgl_render_pass_sync_ops.h"
 #include "mgl_texture_upload_ops.h"
 #include "mgl_texture_bind.h"
 #include "mgl_texture_plan.h" /* MGL_TEXTURE_MS_PLANE_STRIDE */
@@ -519,6 +521,11 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
                             mglTextureBindReleaseAlias(oldTexture);
                             return false;
                         }
+                        /* v2-only clears and draws are a different command
+                         * buffer. Finish the blit before those packets, or
+                         * the later flush copies the pre-clear image back. */
+                        if (mglRenderV2OnlyEnabled())
+                            mglRenderPassCommitEncodedCommandBuffer(renderer);
                     }
                     /* CPU levels respecified since the old texture was built
                      * still need their upload. */

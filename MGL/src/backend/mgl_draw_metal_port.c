@@ -59,6 +59,7 @@ static inline bool mglVboRangeValidationEnabled(void)
 #include "mgl_draw_issue.h"
 #include "mgl_batch_public.h"
 #include "mgl_index_buffer.h"
+#include "mgl_ports_batch_flush.h"
 #include "mgl_buffer_query.h"
 #include "glm_limits.h"
 #include "mgl_frame_activity.h"
@@ -926,13 +927,6 @@ static void mglStageLogError(const char *msg)
     if (msg) fprintf(stderr, "%s\n", msg);
 }
 
-static int mglStageEnsurePassthrough(void *renderer, Program *program,
-                                     uint32_t output_primitive)
-{
-    return mglRenderPassEnsureAIRGeometryPassthroughFunctionForProgram(renderer, program,
-                                                       output_primitive);
-}
-
 static int mglStagePendingGsActive(void *renderer)
 {
     if (!renderer) return 0;
@@ -1191,30 +1185,6 @@ static void mglGsMetalGpuCaptureStop(void *renderer)
     mglPlatformShellGpuCaptureStop(renderer);
 }
 
-static void mglGsMetalSetVertexBuffer(void *encoder_owner, void *buffer,
-                                      uint64_t offset, uint32_t index)
-{
-    mglDrawSupportSetVertexBuffer(encoder_owner, buffer,
-                                  (size_t)offset, index);
-}
-
-static void mglGsMetalDrawPrims(void *encoder_owner, uint32_t output_primitive,
-                                uint32_t vertex_start, uint32_t vertex_count,
-                                uint32_t instance_count, uint32_t base_instance)
-{
-    mglDrawSupportDrawPrimitives(encoder_owner, output_primitive, vertex_start,
-                                 vertex_count, instance_count, base_instance);
-}
-
-static void mglGsMetalDrawPrimsIndirect(void *encoder_owner,
-                                        uint32_t output_primitive, void *counts,
-                                        uint64_t offset)
-{
-    mglDrawSupportDrawPrimitivesIndirect(encoder_owner, output_primitive,
-                                         counts,
-                                         (size_t)offset);
-}
-
 static void mglGsMetalLogDiag(const char *msg)
 {
     if (msg) fprintf(stderr, "%s\n", msg);
@@ -1254,9 +1224,6 @@ static MGLGsMetalExpansionHostOps mglGsMetalMakeExpansionOps(void *renderer)
         .record_queries = mglGsMetalRecordQueries,
         .gpu_capture_start = mglGsMetalGpuCaptureStart,
         .gpu_capture_stop = mglGsMetalGpuCaptureStop,
-        .set_vertex_buffer = mglGsMetalSetVertexBuffer,
-        .draw_primitives = mglGsMetalDrawPrims,
-        .draw_primitives_indirect = mglGsMetalDrawPrimsIndirect,
         .log_diag = mglGsMetalLogDiag,
     };
 }
@@ -1602,6 +1569,13 @@ void mglDrawHostSetErrorDispatcher(MGLDrawErrorDispatcher fn)
     s_draw_error_dispatcher = fn;
 }
 
+void mglDrawHostReportError(GLMContext ctx, const char *where, GLenum err)
+{
+    if (s_draw_error_dispatcher) {
+        s_draw_error_dispatcher(ctx, where, err);
+    }
+}
+
 static MGLXfbVsDrawHostOps mglStageMakeXfbVsOps(void *renderer)
 {
     return (MGLXfbVsDrawHostOps){
@@ -1721,7 +1695,6 @@ bool mglDrawHostHandleGeometry(void *renderer, GLMContext ctx, GLenum mode,
     MGLGsDrawHostOps ops = {
         .renderer = renderer,
         .bind_mtl_program = mglStageBindProgram,
-        .ensure_passthrough = mglStageEnsurePassthrough,
         .process_buffer = mglStageProcessBuffer,
         .capture_array = mglStageCaptureArray,
         .capture_indexed = mglStageCaptureIndexed,
@@ -1867,6 +1840,69 @@ bool mglDrawHostCaptureCullDistanceArray(void *renderer, GLMContext ctx,
     MGLCullDistanceHostOps ops = mglStageMakeCullOps(renderer);
     return mglDrawRunCullDistanceArrayCapture(ctx, first, count, instanceCount,
                                               baseInstance, &ops) != 0;
+}
+
+bool mglDrawHostCopyCullCapture(void *renderer, void **buffer,
+                                uint32_t *first_instance,
+                                uint32_t *instance_stride)
+{
+    if (buffer) *buffer = NULL;
+    if (first_instance) *first_instance = 0u;
+    if (instance_stride) *instance_stride = 0u;
+    if (!renderer) return false;
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+    void *buf = mglRendererBackendGetCullDistanceCaptureBuffer(areas.backend);
+    if (!buf) return false;
+    if (buffer) *buffer = buf;
+    if (first_instance)
+        *first_instance = areas.tess_cull_capture_first_instance;
+    if (instance_stride)
+        *instance_stride = areas.tess_cull_capture_instance_stride;
+    return true;
+}
+
+bool mglDrawHostPrepareCullDistanceElement(void *renderer, GLMContext ctx,
+                                           GLenum mode, GLenum indexType,
+                                           GLsizei count, GLint baseVertex,
+                                           GLsizei instanceCount,
+                                           GLuint baseInstance,
+                                           uint32_t indexOffset,
+                                           void **plan_out,
+                                           void **index_buf_out)
+{
+    if (plan_out) *plan_out = NULL;
+    if (index_buf_out) *index_buf_out = NULL;
+    if (!renderer || !ctx || !plan_out || !index_buf_out || count <= 0)
+        return false;
+    Buffer *eb = NULL;
+    void *meb = NULL;
+    if (!mglRendererResolveElementBufferForDraw(renderer, "cullDistanceCapture",
+                                                ctx, &eb, &meb))
+        return false;
+    const uint8_t *src = mglElementIndexSourceForDraw(
+        eb, meb, indexType, (size_t)indexOffset, count);
+    if (!src) return false;
+    if (!mglDrawHostCaptureCullDistanceElement(renderer, ctx, src, indexType,
+                                              count, baseVertex, instanceCount,
+                                              baseInstance))
+        return false;
+    void *plan = NULL;
+    void *index_buf = NULL;
+    uint64_t prim_count = 0u;
+    const int rc = mglRenderCreateCullDistanceIndexPlan(
+        mglDrawHostDevice(renderer), src, (uint32_t)indexType, (uint64_t)count,
+        (uint32_t)mode, 0, 0u, (int64_t)baseVertex, 0,
+        (MGLCullDistanceIndexPlan **)&plan, &index_buf, &prim_count);
+    if (rc != 0 || !plan) {
+        if (plan)
+            mglRenderDestroyCullDistanceIndexPlan(
+                (MGLCullDistanceIndexPlan **)&plan);
+        return false;
+    }
+    *plan_out = plan;
+    *index_buf_out = index_buf;
+    return true;
 }
 
 bool mglDrawHostCaptureCullDistanceElement(void *renderer, GLMContext ctx,

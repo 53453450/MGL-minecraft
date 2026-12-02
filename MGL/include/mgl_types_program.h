@@ -111,8 +111,7 @@ typedef enum MGLShaderTextureDataKind {
  * capability reporting and the glGetProgramiv geometry reflection. */
 typedef enum MGLGSRoute {
     MGL_GS_ROUTE_NONE = 0,          /* no GS attached */
-    MGL_GS_ROUTE_COMPUTE,           /* Compute expansion path. */
-    MGL_GS_ROUTE_MESH,              /* Mesh-shader path. */
+    MGL_GS_ROUTE_MESH,              /* Mesh-shader path (single path). */
     MGL_GS_ROUTE_UNSUPPORTED        /* GS attached, no execution path yet */
 } MGLGSRoute;
 
@@ -343,6 +342,45 @@ typedef struct Program_t {
     GLuint tess_control_output_vertices;  /* from TCS layout(vertices=N) out; */
     /* Geometry shader execution route, decided at link time. */
     MGLGSRoute gs_route;
+    /* Set when the mesh shader executes this program's EmitVertex body.
+     * Link leaves it 0; AIR bind sets it. */
+    unsigned char mesh_gs_body;
+    /* Mesh body reads gl_in / attributes. One threadgroup per input point. */
+    unsigned char mesh_gs_dynamic;
+    /* Tightly packed interleaved XFB stride. 0 keeps capture on Compute GS. */
+    GLuint mesh_gs_xfb_stride;
+    /* Output primitives one input primitive emits. */
+    GLuint mesh_gs_out_prims;
+    /* Cull can drop a primitive from the capture. Written is counted on the GPU. */
+    unsigned char mesh_gs_xfb_cull;
+    /* One plain uniform copied into the mesh params. comps 0 means none. */
+    char mesh_gs_plain_name[64];
+    unsigned char mesh_gs_plain_comps;
+    /* Separate-attribs capture: buffer 1 stride. 0 keeps one interleaved buffer. */
+    unsigned char mesh_gs_xfb_separate;
+    GLuint mesh_gs_xfb_stride1;
+    /* Primitives one input emits on stream 1. 0 means that stream is unused. */
+    GLuint mesh_gs_stream1_prims;
+    /* 1 when the mesh body increments the binding-0 atomic counter. */
+    unsigned char mesh_gs_atomic;
+    /* std430 block. 1 load, 2 store, 3 both. binding is 0 or 1. */
+    unsigned char mesh_gs_ssbo;
+    unsigned char mesh_gs_ssbo_binding;
+    /* 1 when the mesh body loads one vec4 uniform block. */
+    unsigned char mesh_gs_ubo;
+    unsigned char mesh_gs_ubo_binding;
+    /* 1 when the mesh body writes image binding 1. */
+    unsigned char mesh_gs_image;
+    /* 1 when the mesh body samples sampler binding 0. */
+    unsigned char mesh_gs_tex;
+    /* 1 when the mesh body sums a plain ivec4 array into one uint. */
+    unsigned char mesh_gs_usum;
+    /* 1 when a level-1 triangle patch is drawn as one mesh triangle. */
+    unsigned char mesh_gs_tess;
+    /* Control points per patch. 0 means 3. 4 is the quad point mesh. */
+    unsigned char mesh_gs_patch_verts;
+    /* 1 when mesh tess requires default outer {2,2,2} and inner 2. */
+    unsigned char mesh_gs_level_gate;
     GLenum geometry_input_type;
     GLenum geometry_output_type;
     GLuint geometry_vertices_out;

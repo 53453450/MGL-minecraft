@@ -27,10 +27,111 @@
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_program.h"
 #include "mgl_render_api_v2.h"
+#include "mgl_texture_sampler.h"
+#include "mgl_texture_compat.h"
+#include "mgl_texture_plan.h"
+#include "mgl_sampled_fallback.h"
+#include "mgl_pixel_format.h"
+#include "mgl_render_values.h"
+#include "mgl_ports_present.h"
+#include "mgl_pso_format_class.h"
 #include "mgl_renderer_backend.h"
 #include "mgl_buffer_plan.h"
+#include "mgl_buffer_slots.h"
+
+void mglFillSamplerWrapTable(GLMContext ctx, Program *prog, int stage,
+                             MGLSamplerWrapSlot *slots);
 #include "../frontend/fe_state.h"
 #include "../frontend/fe_validate.h"
+#include "recorder.h"
+
+/* The sampler type selects the texture target on the unit. active_textures
+ * is whichever target was bound last, so a 2D bind must not hide the
+ * multisample texture an isampler2DMS still samples. */
+/* Emulated multisample storage is a 2D array with a fixed stride of 8
+ * planes per GL layer. The framebuffer block's layer is the Metal slice. */
+static uint32_t mglStateAttachmentSlice(const Texture *tex, GLenum textarget,
+                                        uint32_t layer)
+{
+    const uint32_t target = (textarget == GL_RENDERBUFFER || textarget == 0u)
+        ? (tex ? tex->target : textarget)
+        : textarget;
+    if (mglTextureTargetIsMultisample(target) ||
+        (tex && mglTextureTargetIsMultisample(tex->target))) {
+        return layer * MGL_TEXTURE_MS_PLANE_STRIDE;
+    }
+    return layer;
+}
+
+static int mglStateSamplerTargetIndex(const MGLShaderResource *resource)
+{
+    if (!resource) return -1;
+    switch ((MGLImageDimension)resource->image_dim) {
+        case MGL_IMAGE_DIM_1D:
+            return resource->image_arrayed ? _TEXTURE_1D_ARRAY : _TEXTURE_1D;
+        case MGL_IMAGE_DIM_2D:
+            if (resource->image_multisampled) {
+                return resource->image_arrayed
+                    ? _TEXTURE_2D_MULTISAMPLE_ARRAY
+                    : _TEXTURE_2D_MULTISAMPLE;
+            }
+            return resource->image_arrayed ? _TEXTURE_2D_ARRAY : _TEXTURE_2D;
+        case MGL_IMAGE_DIM_3D:
+            return _TEXTURE_3D;
+        case MGL_IMAGE_DIM_CUBE:
+            return resource->image_arrayed
+                ? _TEXTURE_CUBE_MAP_ARRAY
+                : _TEXTURE_CUBE_MAP;
+        case MGL_IMAGE_DIM_RECT:
+            return _TEXTURE_RECTANGLE;
+        case MGL_IMAGE_DIM_BUFFER:
+            return _TEXTURE_BUFFER_TARGET;
+        default:
+            return -1;
+    }
+}
+
+static uint32_t mglStateIncompleteSampleResource(GLMContext ctx, GLenum target,
+                                                uint32_t data_kind)
+{
+    static uint32_t ids[2][5];
+    if (!ctx || !ctx->platform_renderer_shell) return 0u;
+    if (data_kind >= 5u) data_kind = MGLTextureDataKindFloat;
+    const int is_cube = (target == GL_TEXTURE_CUBE_MAP ||
+                         target == GL_TEXTURE_CUBE_MAP_ARRAY);
+    uint32_t *slot = &ids[is_cube][data_kind];
+    if (*slot != 0u) return *slot;
+    /* Integer samplers need a uint/sint (0,0,0,1). The unorm texel stores
+     * alpha as 255, which an integer sampler reads back as 255. The fallback
+     * cache only answers while this thread holds the renderer lease, and
+     * resource publish runs after texture bind has dropped it. */
+    MGLRendererBackendLease lease = {NULL, 0};
+    const int began = mglRendererBackendBeginContext(ctx, &lease);
+    void *mtl = NULL;
+    if (data_kind == MGLTextureDataKindFloat) {
+        mtl = is_cube
+            ? mglSampledFallbackCubeTexture(ctx->platform_renderer_shell)
+            : mglSampledFallbackTexture(ctx->platform_renderer_shell);
+    } else {
+        const uint32_t tex_type = is_cube ? MGLTextureTypeCube : MGLTextureType2D;
+        mtl = mglSampledFallbackTextureForExpectedType(
+            ctx->platform_renderer_shell, tex_type, data_kind);
+    }
+    if (began == 0) mglRendererBackendEnd(&lease);
+    if (!mtl) return 0u;
+    *slot = mglRenderV2RegisterResource(MGL_RENDER_V2_RES_TEXTURE, mtl, 0u, false);
+    return *slot;
+}
+
+static void mglStateDrainV2BeforeTextureUpload(GLMContext ctx)
+{
+    if (!mglRenderV2OnlyEnabled() || !ctx || !ctx->fe_recorder)
+        return;
+    /* Prior packets still name this texture. Finish them before a CPU
+     * upload replaces its bytes. */
+    mglRecorderFlush(ctx->fe_recorder);
+    mglRenderV2Drain();
+}
 
 static uint32_t mglStateEnsureTextureV2Id(GLMContext ctx, Texture *tex)
 {
@@ -39,10 +140,23 @@ static uint32_t mglStateEnsureTextureV2Id(GLMContext ctx, Texture *tex)
     if (rid == 0u ||
         (tex->dirty_bits & (DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA |
                             DIRTY_TEXTURE_ACCESS | DIRTY_TEXTURE_PARAM)) != 0u) {
+        mglStateDrainV2BeforeTextureUpload(ctx);
         mglRendererBindTexture(ctx, tex);
         rid = mglRenderTextureV2ResourceId(tex);
     }
     return rid;
+}
+
+/* FBO attachments must exist as Metal render targets before a packet is
+ * recorded. The legacy draw path sets this inside processGLState, which
+ * v2-only skips. A texture created by glTexImage has no render-target
+ * usage, so a later pass cannot store into it. */
+static void mglStateMarkAttachmentRenderable(Texture *tex)
+{
+    if (!tex || tex->is_render_target)
+        return;
+    tex->is_render_target = true;
+    tex->dirty_bits |= DIRTY_TEXTURE_PARAM;
 }
 
 static void mglStateFeErrorSink(void *user, uint32_t gl_error, const char *func)
@@ -137,12 +251,12 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             fe->blend.attachments[i].src_alpha = (uint32_t)STATE(var).blend_src_alpha[i];
             fe->blend.attachments[i].dst_alpha = (uint32_t)STATE(var).blend_dst_alpha[i];
             fe->blend.attachments[i].op_alpha = (uint32_t)STATE(var).blend_equation_alpha[i];
-            uint8_t wm = 0u;
-            if (STATE(var).color_writemask[i][0]) wm |= 1u << 0;
-            if (STATE(var).color_writemask[i][1]) wm |= 1u << 1;
-            if (STATE(var).color_writemask[i][2]) wm |= 1u << 2;
-            if (STATE(var).color_writemask[i][3]) wm |= 1u << 3;
-            fe->blend.attachments[i].write_mask = wm;
+            fe->blend.attachments[i].write_mask = (uint8_t)mglRenderColorWriteMaskFromChannels(
+                1,
+                STATE(var).color_writemask[i][0] != 0,
+                STATE(var).color_writemask[i][1] != 0,
+                STATE(var).color_writemask[i][2] != 0,
+                STATE(var).color_writemask[i][3] != 0);
         }
         for (int c = 0; c < 4; c++) {
             fe->blend.blend_color[c] = STATE(var).blend_color[c];
@@ -202,6 +316,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         if (STATE(caps).framebuffer_srgb) mflags |= 1u << 0;
         if (STATE(caps).program_point_size) mflags |= 1u << 1;
         if (STATE(caps).sample_shading) mflags |= 1u << 2;
+        if (STATE(var).point_sprite_coord_origin == GL_LOWER_LEFT) mflags |= 1u << 3;
         fe->misc.flags = mflags;
         mglFeStateMarkDirty(fe, MGL_BLK_MISC);
     }
@@ -254,6 +369,61 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 fe->vertex_input.bindings[i].divisor = vdivisor;
                 fe->vertex_input.bindings[i].offset = voffset;
             }
+            /* Disabled shader inputs take the current generic attribute.
+             * reserved == 1 asks the vertex layout for a constant step. */
+            Program *vprog = STATE(program);
+            if (!vprog && STATE(program_pipeline)) {
+                vprog = STATE(program_pipeline)->stage_programs[_VERTEX_SHADER];
+            }
+            if (vprog && vprog->shader_slots[_VERTEX_SHADER]) {
+                const MGLShaderResourceList *ins =
+                    &vprog->shader_resources_list[_VERTEX_SHADER][_STAGE_INPUT_RES];
+                if (ins->list) {
+                    for (GLuint ri = 0u; ri < ins->count; ri++) {
+                        const MGLShaderResource *res = &ins->list[ri];
+                        const uint32_t loc = res->location;
+                        if (loc >= MGL_ABI_MAX_VERTEX_ATTRIBS) continue;
+                        if ((vao->enabled_attribs & (1u << loc)) != 0u) continue;
+                        uint32_t bidx = loc;
+                        if (fe->vertex_input.bindings[bidx].buffer_id != 0u) {
+                            bidx = MGL_ABI_MAX_VERTEX_BINDINGS;
+                            for (uint32_t b = 0u; b < MGL_ABI_MAX_VERTEX_BINDINGS; b++) {
+                                if (fe->vertex_input.bindings[b].buffer_id == 0u) {
+                                    bidx = b;
+                                    break;
+                                }
+                            }
+                            if (bidx >= MGL_ABI_MAX_VERTEX_BINDINGS) continue;
+                        }
+                        float packed[4] = {
+                            STATE(current_vertex_attrib)[loc].f[0],
+                            STATE(current_vertex_attrib)[loc].f[1],
+                            STATE(current_vertex_attrib)[loc].f[2],
+                            STATE(current_vertex_attrib)[loc].f[3],
+                        };
+                        uint32_t res_id = 0u, slice_off = 0u;
+                        void *cpu = NULL;
+                        if (!mglRenderV2AllocUniformSlice(sizeof(packed), 16u,
+                                                         &res_id, &slice_off, &cpu) ||
+                            !cpu || res_id == 0u) {
+                            continue;
+                        }
+                        memcpy(cpu, packed, sizeof(packed));
+                        fe->vertex_input.bindings[bidx].buffer_id = (MGLResourceId)res_id;
+                        fe->vertex_input.bindings[bidx].stride = 16u;
+                        fe->vertex_input.bindings[bidx].offset = slice_off;
+                        fe->vertex_input.bindings[bidx].reserved = 1u;
+                        fe->vertex_input.attribs[loc].binding_index = (uint8_t)bidx;
+                        fe->vertex_input.attribs[loc].gl_type = (uint32_t)GL_FLOAT;
+                        fe->vertex_input.attribs[loc].size = 4u;
+                        fe->vertex_input.attribs[loc].relative_offset = 0u;
+                        fe->vertex_input.attribs[loc].flags = 1u;
+                        fe->vertex_input.enabled_attrib_mask =
+                            (uint16_t)(fe->vertex_input.enabled_attrib_mask | (1u << loc));
+                        used_mask = (uint16_t)(used_mask | (1u << bidx));
+                    }
+                }
+            }
             fe->vertex_input.used_binding_mask = used_mask;
         }
         mglFeStateMarkDirty(fe, MGL_BLK_VERTEX_INPUT);
@@ -279,6 +449,16 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             if (prog->shader_slots[_GEOMETRY_SHADER]) pflags |= 1u << 1;
             if (prog->shader_slots[_TESS_CONTROL_SHADER] ||
                 prog->shader_slots[_TESS_EVALUATION_SHADER]) pflags |= 1u << 2;
+            if (prog->mesh_gs_xfb_stride != 0u) pflags |= 1u << 3;
+            if (prog->mesh_gs_xfb_separate) pflags |= 1u << 4;
+            if (prog->mesh_gs_atomic) pflags |= 1u << 5;
+            if (prog->mesh_gs_ssbo) pflags |= 1u << 6;
+            if (prog->mesh_gs_image) pflags |= 1u << 7;
+            if (prog->mesh_gs_tex) pflags |= 1u << 8;
+            if (prog->mesh_gs_ubo) pflags |= 1u << 9;
+            if (prog->mesh_gs_usum) pflags |= 1u << 10;
+            if (prog->mesh_gs_tess) pflags |= 1u << 11;
+            if (prog->mesh_gs_level_gate == 11u) pflags |= 1u << 12;
             fe->program.flags = pflags;
         } else if (pipe) {
             uint32_t smask = 0u;
@@ -297,6 +477,39 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             if (smask & ((1u << _TESS_CONTROL_SHADER) | (1u << _TESS_EVALUATION_SHADER))) {
                 pflags |= 1u << 2;
             }
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_xfb_stride != 0u)
+                pflags |= 1u << 3;
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_xfb_separate)
+                pflags |= 1u << 4;
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_atomic)
+                pflags |= 1u << 5;
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_ssbo)
+                pflags |= 1u << 6;
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_image)
+                pflags |= 1u << 7;
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_tex)
+                pflags |= 1u << 8;
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_ubo)
+                pflags |= 1u << 9;
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_usum)
+                pflags |= 1u << 10;
+            if (pipe->stage_programs[_TESS_EVALUATION_SHADER] &&
+                pipe->stage_programs[_TESS_EVALUATION_SHADER]->mesh_gs_tess)
+                pflags |= 1u << 11;
+            if (pipe->stage_programs[_TESS_CONTROL_SHADER] &&
+                pipe->stage_programs[_TESS_CONTROL_SHADER]->mesh_gs_tess)
+                pflags |= 1u << 11;
+            if (pipe->stage_programs[_TESS_CONTROL_SHADER] &&
+                pipe->stage_programs[_TESS_CONTROL_SHADER]->mesh_gs_level_gate == 12u)
+                pflags |= 1u << 13;
             fe->program.active_stage_mask = smask;
             fe->program.flags = pflags;
         }
@@ -332,14 +545,44 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     for (GLint el = 0; el < elems && tcount < MGL_ABI_MAX_STAGE_TEXTURES; el++) {
                         const uint32_t u = base_unit + (uint32_t)el;
                         if (u >= TEXTURE_UNITS) continue;
-                        Texture *tex = (tex_res_types[tr] == _STORAGE_IMAGE_RES)
-                            ? STATE(image_units)[u].tex : STATE(active_textures)[u];
+                        Texture *tex = NULL;
+                        if (tex_res_types[tr] == _STORAGE_IMAGE_RES) {
+                            tex = STATE(image_units)[u].tex;
+                        } else {
+                            const int tindex = mglStateSamplerTargetIndex(res);
+                            if (tindex >= 0)
+                                tex = STATE(texture_units)[u].textures[tindex];
+                            if (!tex)
+                                tex = STATE(active_textures)[u];
+                        }
                         if (!tex) continue;
                         uint32_t rid = mglStateEnsureTextureV2Id(ctx, tex);
                         if (rid == 0u) continue;
                         uint32_t sid = 0u;
                         if (tex_res_types[tr] == _SAMPLED_IMAGE_RES) {
                             Sampler *smp = STATE(texture_samplers)[u];
+                            const GLenum min_filter = smp ? smp->params.min_filter
+                                                          : tex->params.min_filter;
+                            const GLenum mag_filter = smp ? smp->params.mag_filter
+                                                          : tex->params.mag_filter;
+                            /* §8.17: an incomplete texture samples as (0,0,0,1). */
+                            if (!mglTextureSamplingComplete(tex, min_filter, mag_filter)) {
+                                uint32_t kind = MGLTextureDataKindFloat;
+                                if (mglInternalFormatIsInteger(tex->internalformat)) {
+                                    kind = mglInternalFormatIsUnsignedInteger(
+                                               tex->internalformat)
+                                               ? MGLTextureDataKindUint
+                                               : MGLTextureDataKindSint;
+                                }
+                                uint32_t fallback =
+                                    mglStateIncompleteSampleResource(ctx, tex->target, kind);
+                                if (fallback != 0u) rid = fallback;
+                            } else {
+                                uint32_t sample = mglRenderTextureV2SampleId(tex);
+                                if (sample != 0u) rid = sample;
+                            }
+                            if (smp)
+                                mglSamplerEnsureCurrentState(smp, tex->target);
                             sid = smp ? mglRenderSamplerV2ResourceId(smp)
                                       : mglRenderTextureV2SamplerId(tex);
                         }
@@ -498,7 +741,11 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     if (!tex) continue;
                     uint32_t rid = mglStateEnsureTextureV2Id(ctx, tex);
                     if (rid == 0u) continue;
+                    uint32_t sample = mglRenderTextureV2SampleId(tex);
+                    if (sample != 0u) rid = sample;
                     Sampler *smp = STATE(texture_samplers)[u];
+                    if (smp)
+                        mglSamplerEnsureCurrentState(smp, tex->target);
                     uint32_t sid = smp ? mglRenderSamplerV2ResourceId(smp)
                                        : mglRenderTextureV2SamplerId(tex);
                     fe->resources.texture_slots[tcount].texture_id = (MGLResourceId)rid;
@@ -538,6 +785,16 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         }
         fe->resources.texture_slot_count = tcount;
         fe->resources.buffer_slot_count = bcount;
+        {
+            Program *vs_prog = mono_prog ? mono_prog
+                : (res_pipe ? res_pipe->stage_programs[_VERTEX_SHADER] : NULL);
+            Program *fs_prog = mono_prog ? mono_prog
+                : (res_pipe ? res_pipe->stage_programs[_FRAGMENT_SHADER] : NULL);
+            mglFillSamplerWrapTable(ctx, vs_prog, _VERTEX_SHADER,
+                                    fe->resources.sampler_wrap_vs);
+            mglFillSamplerWrapTable(ctx, fs_prog, _FRAGMENT_SHADER,
+                                    fe->resources.sampler_wrap_fs);
+        }
         mglFeStateMarkDirty(fe, MGL_BLK_RESOURCES);
     }
     if (blk_mask & (1u << MGL_BLK_UNIFORMS)) {
@@ -615,6 +872,24 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         memset(&fe->framebuffer, 0, sizeof(fe->framebuffer));
         Framebuffer *fbo = STATE(framebuffer);
         if (!fbo) {
+            /* v2-only skips processGLState, which is what acquires the
+             * window drawable and publishes it. ReadPixels reads that same
+             * texture, so publish it before the clear or draw is recorded. */
+            if (mglRenderV2OnlyEnabled() && ctx && ctx->platform_renderer_shell) {
+                void *renderer = ctx->platform_renderer_shell;
+                void *tex = mglRendererDrawableTexture(renderer);
+                if (!tex) {
+                    mglRendererNextDrawable(renderer);
+                    tex = mglRendererDrawableTexture(renderer);
+                    if (tex)
+                        mglRenderV2SetDefaultFramebufferTextures(tex, NULL, NULL);
+                } else {
+                    uint32_t have_w = 0u, have_h = 0u;
+                    mglRenderV2GetDefaultFramebufferSize(&have_w, &have_h);
+                    if (have_w == 0u)
+                        mglRenderV2SetDefaultFramebufferTextures(tex, NULL, NULL);
+                }
+            }
             uint32_t def_w = 0u, def_h = 0u;
             mglRenderV2GetDefaultFramebufferSize(&def_w, &def_h);
             fe->framebuffer.is_default_fbo = 1u;
@@ -640,10 +915,12 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     Texture *t = (att->textarget == GL_RENDERBUFFER)
                         ? (att->buf.rbo ? att->buf.rbo->tex : NULL)
                         : att->buf.tex;
+                    mglStateMarkAttachmentRenderable(t);
                     fe->framebuffer.color[i].texture_id =
                         (MGLResourceId)mglStateEnsureTextureV2Id(ctx, t);
                     fe->framebuffer.color[i].level = att->level;
-                    fe->framebuffer.color[i].layer = att->layer;
+                    fe->framebuffer.color[i].layer =
+                        mglStateAttachmentSlice(t, att->textarget, att->layer);
                     fe->framebuffer.color[i].layered = att->layered ? 1u : 0u;
                     if (t) {
                         fe->framebuffer.color[i].gl_format = (uint32_t)t->internalformat;
@@ -663,19 +940,31 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 Texture *dt = (fbo->depth.textarget == GL_RENDERBUFFER)
                     ? (fbo->depth.buf.rbo ? fbo->depth.buf.rbo->tex : NULL)
                     : fbo->depth.buf.tex;
+                mglStateMarkAttachmentRenderable(dt);
                 fe->framebuffer.depth.texture_id = (MGLResourceId)mglStateEnsureTextureV2Id(ctx, dt);
                 fe->framebuffer.depth.level = fbo->depth.level;
-                fe->framebuffer.depth.layer = fbo->depth.layer;
+                fe->framebuffer.depth.layer = mglStateAttachmentSlice(
+                    dt, fbo->depth.textarget, fbo->depth.layer);
                 fe->framebuffer.depth.layered = fbo->depth.layered ? 1u : 0u;
+                if (dt) {
+                    if (fe->framebuffer.width == 0u) fe->framebuffer.width = dt->width;
+                    if (fe->framebuffer.height == 0u) fe->framebuffer.height = dt->height;
+                }
             }
             if (fbo->stencil.texture != 0u) {
                 Texture *st = (fbo->stencil.textarget == GL_RENDERBUFFER)
                     ? (fbo->stencil.buf.rbo ? fbo->stencil.buf.rbo->tex : NULL)
                     : fbo->stencil.buf.tex;
+                mglStateMarkAttachmentRenderable(st);
                 fe->framebuffer.stencil.texture_id = (MGLResourceId)mglStateEnsureTextureV2Id(ctx, st);
                 fe->framebuffer.stencil.level = fbo->stencil.level;
-                fe->framebuffer.stencil.layer = fbo->stencil.layer;
+                fe->framebuffer.stencil.layer = mglStateAttachmentSlice(
+                    st, fbo->stencil.textarget, fbo->stencil.layer);
                 fe->framebuffer.stencil.layered = fbo->stencil.layered ? 1u : 0u;
+                if (st) {
+                    if (fe->framebuffer.width == 0u) fe->framebuffer.width = st->width;
+                    if (fe->framebuffer.height == 0u) fe->framebuffer.height = st->height;
+                }
             }
         }
         mglFeStateMarkDirty(fe, MGL_BLK_FRAMEBUFFER);

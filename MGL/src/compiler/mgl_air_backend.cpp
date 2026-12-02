@@ -931,8 +931,13 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
     llvm::StructType *patchControlTy = isTES
         ? llvm::StructType::create(ctx, "struct._patch_control_point_t")
         : nullptr;
+    llvm::StructType *meshStructTy = isGS
+        ? llvm::StructType::create(ctx, "struct._mesh_t")
+        : nullptr;
     if (isCapture)
         paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
+    if (isGS)
+        paramTys.push_back(llvm::PointerType::get(meshStructTy, 7));
     if (isVS && !isCapture) {
         /* Vertex attributes come first (matching the Metal ABI: stage_in
          * value args precede buffers/textures).  Exception: the XFB
@@ -1120,6 +1125,13 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         if (needsDrawParams)
             paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
     }
+    else if (isGS) {
+        /* AIR 2.9 Mesh Shader GS: threadgroup_position_in_grid (uint3) +
+         * thread_index_in_threadgroup (uint). */
+        paramTys.push_back(llvm::FixedVectorType::get(
+            llvm::Type::getInt32Ty(ctx), 3));
+        paramTys.push_back(llvm::Type::getInt32Ty(ctx));
+    }
     else if (isKernel) {
         if (hasSharedMem)
             paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(3));
@@ -1273,7 +1285,8 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
     if (isCapture)
         fn->addParamAttr(0, llvm::Attribute::AttrKind::NoAlias);
     {
-        unsigned ssboIdx = (isCapture ? 1 : 0) +
+        const unsigned leadingArg = (isCapture || isGS) ? 1u : 0u;
+        unsigned ssboIdx = leadingArg +
                            (isCapture ? 0 : attrCount) +
                            ((isVS || isTES || isKernel) ? (hasBuffer ? 1 : 0) : 0);
         for (VarSym &v : syms) {
@@ -1302,7 +1315,8 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         }
     }
     if (needsBufferSizeBuffer) {
-        unsigned sizeIdx = (isCapture ? 1 : 0) +
+        const unsigned leadingArg = (isCapture || isGS) ? 1u : 0u;
+        unsigned sizeIdx = leadingArg +
                            (isVS && !isCapture ? attrCount : 0) +
                            ((isVS || isTES || isKernel) && hasBuffer ? 1 : 0) +
                            ssboCount + uboCount + acCount;
@@ -1397,6 +1411,8 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
     llvm::Value *sharedBlob = nullptr;
     if (isCapture)
         cg.captureBuf = fn->getArg(argSlot++);
+    if (isGS)
+        cg.meshOut = fn->getArg(argSlot++);
     if (isVS && !isCapture) {
         for (VarSym &v : syms) {
             if (v.kind != VarSym::ATTR) continue;
@@ -1782,6 +1798,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         cg.lvalues["gl_CullDistance"] = defaultCullDistances(cg);
         cg.cullParams = fn->getArg(argSlot++);
     }
+    llvm::Value *meshTidInTg = nullptr;
     if (isVS || isTESVertex) {
         if (usesCullDistance) {
             cg.cullBuffer = fn->getArg(argSlot++);
@@ -1808,6 +1825,12 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
             !cg.lvalues.count("gl_CullDistance")) {
             cg.lvalues["gl_CullDistance"] = defaultCullDistances(cg);
         }
+    }
+    else if (isGS) {
+        /* AIR 2.9 Mesh Shader GS: threadgroup_position_in_grid (uint3) +
+         * thread_index_in_threadgroup (uint). */
+        cg.threadPos = fn->getArg(argSlot++);
+        meshTidInTg = fn->getArg(argSlot++);
     }
     else if (isKernel) {
         if (hasSharedMem)
@@ -2142,20 +2165,63 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         cg.resources.bindlessSmpLoc0 =
             std::max(16u, texCount); /* keep clear of direct sampler slots */
     }
+    llvm::BasicBlock *meshRetBB = nullptr;
     if (isGS) {
-        cg.geometryWorkItemId = cg.threadPos
-            ? cg.b->CreateExtractElement(cg.threadPos, cg.b->getInt32(0))
-            : nullptr;
         const uint32_t invocationCount = tu->layout_invocations > 0
             ? (uint32_t)tu->layout_invocations : 1u;
-        cg.geometryPrimitiveId = cg.geometryWorkItemId
-            ? cg.b->CreateUDiv(cg.geometryWorkItemId,
-                               cg.b->getInt32(invocationCount))
+        llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
+        llvm::Type *f32 = llvm::Type::getFloatTy(ctx);
+        llvm::Type *cullArrTy = llvm::ArrayType::get(
+            f32, MGL_AIR_PER_VERTEX_CULL_DISTANCE_COUNT);
+
+        /* Allocate Mesh GS emission state in entry block (mem2reg promotes). */
+        cg.meshVtxCountPtr = cg.b->CreateAlloca(i32, nullptr, "mesh.vtx_cnt");
+        cg.meshPrimCountPtr = cg.b->CreateAlloca(i32, nullptr, "mesh.prim_cnt");
+        cg.meshStripCountPtr = cg.b->CreateAlloca(i32, nullptr, "mesh.strip_cnt");
+        cg.meshEmitCountPtr = cg.b->CreateAlloca(i32, nullptr, "mesh.emit_cnt");
+        cg.meshPrevV0Ptr = cg.b->CreateAlloca(i32, nullptr, "mesh.prev_v0");
+        cg.meshPrevV1Ptr = cg.b->CreateAlloca(i32, nullptr, "mesh.prev_v1");
+        cg.meshPrevCull0Ptr = cg.b->CreateAlloca(cullArrTy, nullptr, "mesh.prev_cull0");
+        cg.meshPrevCull1Ptr = cg.b->CreateAlloca(cullArrTy, nullptr, "mesh.prev_cull1");
+
+        /* Load runtime mesh_flags + primitives_per_instance from gather params. */
+        llvm::Value *gp32 = cg.geometryGatherParamsPtr
+            ? cg.b->CreateBitCast(cg.geometryGatherParamsPtr, i32->getPointerTo(1))
             : nullptr;
-        cg.geometryInvocationId = cg.geometryWorkItemId
-            ? cg.b->CreateURem(cg.geometryWorkItemId,
-                               cg.b->getInt32(invocationCount))
-            : nullptr;
+        cg.meshFlagsVal = gp32
+            ? static_cast<llvm::Value *>(cg.b->CreateAlignedLoad(
+                  i32,
+                  cg.b->CreateGEP(i32, gp32,
+                                  cg.b->getInt32((uint32_t)(offsetof(MGLAIRGSGatherParams, mesh_flags) / 4u))),
+                  llvm::Align(4)))
+            : static_cast<llvm::Value *>(cg.b->getInt32(0));
+
+        /* Grid is (primsPerInst, invocations, instances):
+         *   tgPos.x = primInInst, tgPos.y = invocId, tgPos.z = instId. */
+        llvm::Value *tgX = cg.threadPos
+            ? cg.b->CreateExtractElement(cg.threadPos, cg.b->getInt32(0))
+            : cg.b->getInt32(0);
+        llvm::Value *tgY = cg.threadPos
+            ? cg.b->CreateExtractElement(cg.threadPos, cg.b->getInt32(1))
+            : cg.b->getInt32(0);
+        llvm::Value *tgZ = cg.threadPos
+            ? cg.b->CreateExtractElement(cg.threadPos, cg.b->getInt32(2))
+            : cg.b->getInt32(0);
+        llvm::Value *primsPerInst = gp32
+            ? static_cast<llvm::Value *>(cg.b->CreateAlignedLoad(
+                  i32, cg.b->CreateGEP(i32, gp32, cg.b->getInt32(1)),
+                  llvm::Align(4)))
+            : static_cast<llvm::Value *>(cg.b->getInt32(1));
+        llvm::Value *safePrims = cg.b->CreateSelect(
+            cg.b->CreateICmpEQ(primsPerInst, cg.b->getInt32(0)),
+            cg.b->getInt32(1), primsPerInst);
+        llvm::Value *globalPrim = cg.b->CreateAdd(
+            cg.b->CreateMul(tgZ, safePrims), tgX);
+        cg.geometryPrimitiveId = globalPrim;
+        cg.geometryInvocationId = tgY;
+        cg.geometryWorkItemId = cg.b->CreateAdd(
+            cg.b->CreateMul(globalPrim, cg.b->getInt32(invocationCount)), tgY);
+
         switch (tu->layout_primitive) {
         case MGL_AST_GS_IN_POINTS: cg.geometryInputVertices = 1u; break;
         case MGL_AST_GS_IN_LINES: cg.geometryInputVertices = 2u; break;
@@ -2165,18 +2231,53 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         }
         cg.geometryOutputType = tu->layout_primitive_out;
         /* A zero/unspecified max_vertices GS is a valid no-output program.
-         * Keep the zero in the codegen state so EmitVertex remains rejected,
-         * while the ABI still allocates its two header records below. */
+         * Keep the zero in geometryMaxVertices so EmitVertex stays a no-op,
+         * while Metal's air.mesh_type_info requires >= 1. */
         cg.geometryMaxVertices = tu->layout_max_vertices >= 0
             ? (uint32_t)tu->layout_max_vertices : 0u;
-        /* Fixed ABI layout (mgl_air_gs_abi.h): the output record run is
-         * 2 header records + the expanded primitive vertices. */
         const MGLAIRGSOutputPrimitive outPrim =
             airGSOutputFromAST(cg.geometryOutputType);
         cg.geometryOutputVertices =
             mglAIRGSExpandedVertices(outPrim, cg.geometryMaxVertices);
         cg.geometryRecordCount =
             mglAIRGSRecordsPerPrimitive(outPrim, cg.geometryMaxVertices);
+
+        uint32_t mMaxV = cg.geometryMaxVertices ? cg.geometryMaxVertices : 1u;
+        if (mMaxV > 256u) mMaxV = 256u;
+        uint32_t mMaxP = mMaxV;
+        if (cg.geometryOutputType == MGL_AST_GS_OUT_LINE_STRIP)
+            mMaxP = (mMaxV >= 2u) ? (mMaxV - 1u) : 1u;
+        else if (cg.geometryOutputType != MGL_AST_GS_OUT_POINTS)
+            mMaxP = (mMaxV >= 3u) ? (mMaxV - 2u) : 1u;
+        if (mMaxP == 0u) mMaxP = 1u;
+        if (mMaxP > 512u) mMaxP = 512u;
+        cg.meshMaxVertices = mMaxV;
+        cg.meshMaxPrimitives = mMaxP;
+        cg.meshEmitPointSize = (cg.geometryOutputType == MGL_AST_GS_OUT_POINTS);
+        cg.meshClipCount =
+            (irClipCount > 0u ||
+             mglFrontendBuiltinUsed(&mod, tu, "gl_ClipDistance") != 0)
+                ? MGL_MAX_CLIP_DISTANCES
+                : 0u;
+        cg.meshUsesLayer = mglFrontendBuiltinUsed(&mod, tu, "gl_Layer") != 0;
+        cg.meshUsesViewport = mglFrontendBuiltinUsed(&mod, tu, "gl_ViewportIndex") != 0;
+        cg.meshUsesPrimId = true; /* always emit air.primitive_id for FS */
+
+        /* Assign deterministic 0-based air.mesh_vertex_data indices matching
+         * air_metadata.cpp one-for-one. */
+        uint32_t nextDataIdx = 0u;
+        for (VarSym &v : syms) {
+            if (v.kind != VarSym::OUTPUT || v.location == UINT32_MAX ||
+                v.stream != 0)
+                continue;
+            cg.meshLocToDataIdx[v.location] = nextDataIdx;
+            nextDataIdx += varyingExpansion(v.type).count;
+        }
+        if (cg.meshClipCount > 0u) {
+            cg.meshClipDataIdx0 = nextDataIdx;
+            nextDataIdx += cg.meshClipCount;
+        }
+        cg.meshPrimIdDataIdx = nextDataIdx++;
     } else if (isTESCompute) {
         /* Each work item expands exactly one vertex record. */
         cg.geometryRecordCount = 1u;
@@ -2489,6 +2590,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         /* tex/smp/outPtrs rebound from hidden args below — do not copy
          * main's Argument* values (illegal cross-function use). */
         fc.bufferOffsets = cg.bufferOffsets;
+        fc.bufferStrides = cg.bufferStrides;
         fc.position = cg.position;
         fc.userFns = &userFns;
         fc.userFnHidden = &userFnHidden;
@@ -2860,6 +2962,26 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         }
         cg.tessCoord = coord;
     }
+    if (isGS && meshTidInTg) {
+        llvm::BasicBlock *meshWorkBB =
+            llvm::BasicBlock::Create(ctx, "mesh.work", fn);
+        cg.meshEpilogueBB =
+            llvm::BasicBlock::Create(ctx, "mesh.epilogue", fn);
+        meshRetBB =
+            llvm::BasicBlock::Create(ctx, "mesh.ret", fn);
+        b.CreateCondBr(b.CreateICmpEQ(meshTidInTg, b.getInt32(0)),
+                       meshWorkBB, meshRetBB);
+        b.SetInsertPoint(meshWorkBB);
+        b.CreateStore(b.getInt32(0), cg.meshVtxCountPtr);
+        b.CreateStore(b.getInt32(0), cg.meshPrimCountPtr);
+        b.CreateStore(b.getInt32(0), cg.meshStripCountPtr);
+        b.CreateStore(b.getInt32(0), cg.meshEmitCountPtr);
+        b.CreateStore(b.getInt32(0), cg.meshPrevV0Ptr);
+        b.CreateStore(b.getInt32(0), cg.meshPrevV1Ptr);
+        llvm::Value *defCull = defaultCullDistances(cg);
+        b.CreateStore(defCull, cg.meshPrevCull0Ptr);
+        b.CreateStore(defCull, cg.meshPrevCull1Ptr);
+    }
     emitStmt(cg, mainDecl->body, &mod, &locals);
     if (isTCS && cg.tessFactorPtr && cg.patchPos &&
         !b.GetInsertBlock()->getTerminator()) {
@@ -2977,120 +3099,102 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         return -1;
     }
     /* Terminate if the body's last statement was a return. */
-    if (cg.err != 2) {
-        if (isKernel) {
-            if (isGS && cg.geometryXfbMetaPtr &&
-                cg.geometryCountPtr && cg.geometryWorkItemId) {
-                /* GL4 ordered terminal state (mgl_air_gs_abi.h §5b): the
-                 * stream-0 XFB path no longer appends through a GPU-atomic
-                 * cursor.  Instead the epilogue accumulates this work item's
-                 * visible stream-0 bytes into the visibility buffer (slot 26)
-                 * at a deterministic per-work-item index; the CPU prefix-sum
-                 * and the pass-2 scatter copy the records in emission order.
-                 * The visible count is the final stream-0 outputCount (draw
-                 * param word 0), read back from the counts record, and it is
-                 * attributed to every buffer fed by stream 0 (a single-stream
-                 * program may split varyings across buffers with
-                 * gl_NextBuffer).  The rasterization records stay in the
-                 * stage-out run untouched. */
-                llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
-                llvm::Type *i64 = llvm::Type::getInt64Ty(ctx);
-                llvm::Value *metaBase = b.CreateBitCast(
-                    cg.geometryXfbMetaPtr, i32->getPointerTo(1));
-                llvm::Value *fedStride[MGL_AIR_GS_MAX_STREAMS] = {nullptr};
-                llvm::Value *fedPred[MGL_AIR_GS_MAX_STREAMS] = {nullptr};
-                llvm::Value *captureOn = nullptr;
-                for (uint32_t buf = 0; buf < MGL_AIR_GS_MAX_STREAMS; buf++) {
-                    llvm::Value *bs = b.CreateAlignedLoad(
-                        i32, b.CreateGEP(i32, metaBase, b.getInt32(16u + buf)),
-                        llvm::Align(4));
-                    llvm::Value *match = b.CreateICmpEQ(bs, b.getInt32(0));
-                    llvm::Value *bsStride = b.CreateAlignedLoad(
-                        i32, b.CreateGEP(i32, metaBase,
-                                         b.getInt32(buf * 4u)),
-                        llvm::Align(4));
-                    llvm::Value *on = b.CreateAnd(
-                        match, b.CreateICmpNE(bsStride, b.getInt32(0)));
-                    fedStride[buf] = bsStride;
-                    fedPred[buf] = on;
-                    captureOn = captureOn ? b.CreateOr(captureOn, on) : on;
-                }
-                llvm::BasicBlock *xfbOnBB = llvm::BasicBlock::Create(
-                    ctx, "gs_xfb_on", cg.fn);
-                llvm::BasicBlock *xfbSkipBB = llvm::BasicBlock::Create(
-                    ctx, "gs_xfb_skip", cg.fn);
-                b.CreateCondBr(captureOn, xfbOnBB, xfbSkipBB);
-                b.SetInsertPoint(xfbOnBB);
-                llvm::Value *countsBase = b.CreateBitCast(
-                    cg.geometryCountPtr, i32->getPointerTo(1));
-                llvm::Value *countsOff = b.CreateMul(
-                    b.CreateZExt(cg.geometryWorkItemId, i64),
-                    b.getInt64(MGL_AIR_GS_COUNTS_RECORD_WORDS));
-                llvm::Value *visible = b.CreateAlignedLoad(
-                    i32, b.CreateGEP(i32, countsBase, countsOff),
+    if (isGS && cg.meshEpilogueBB && meshRetBB) {
+        if (cg.err != 2 && !b.GetInsertBlock()->getTerminator()) {
+            b.CreateBr(cg.meshEpilogueBB);
+        }
+        b.SetInsertPoint(cg.meshEpilogueBB);
+        llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
+        llvm::Type *i64 = llvm::Type::getInt64Ty(ctx);
+        llvm::Type *voidTy = llvm::Type::getVoidTy(ctx);
+        if (cg.geometryXfbMetaPtr && cg.geometryCountPtr &&
+            cg.geometryWorkItemId && cg.meshFlagsVal) {
+            llvm::Value *xfbActiveFlag = b.CreateICmpNE(
+                b.CreateAnd(cg.meshFlagsVal,
+                            b.getInt32(MGL_AIR_GS_FLAG_XFB_ACTIVE)),
+                b.getInt32(0));
+            llvm::BasicBlock *xfbCheckBB = llvm::BasicBlock::Create(
+                ctx, "gs_mesh_xfb_check", cg.fn);
+            llvm::BasicBlock *xfbDoneBB = llvm::BasicBlock::Create(
+                ctx, "gs_mesh_xfb_done", cg.fn);
+            b.CreateCondBr(xfbActiveFlag, xfbCheckBB, xfbDoneBB);
+            b.SetInsertPoint(xfbCheckBB);
+            llvm::Value *metaBase = b.CreateBitCast(
+                cg.geometryXfbMetaPtr, i32->getPointerTo(1));
+            llvm::Value *fedStride[MGL_AIR_GS_MAX_STREAMS] = {nullptr};
+            llvm::Value *fedPred[MGL_AIR_GS_MAX_STREAMS] = {nullptr};
+            llvm::Value *captureOn = nullptr;
+            for (uint32_t buf = 0; buf < MGL_AIR_GS_MAX_STREAMS; buf++) {
+                llvm::Value *bs = b.CreateAlignedLoad(
+                    i32, b.CreateGEP(i32, metaBase, b.getInt32(16u + buf)),
                     llvm::Align(4));
-                llvm::Value *hasVisible = b.CreateICmpNE(
-                    visible, b.getInt32(0));
-                llvm::BasicBlock *xfbVisBB = llvm::BasicBlock::Create(
-                    ctx, "gs_xfb_vis", cg.fn);
-                b.CreateCondBr(hasVisible, xfbVisBB, xfbSkipBB);
-                b.SetInsertPoint(xfbVisBB);
-                if (cg.geometryXfbVisPtr) {
-                    /* vis[workItem * 4 + b] += visible * stride[b] for every
-                     * buffer fed by stream 0.  Accumulate (never overwrite):
-                     * EmitStreamVertex may already have accumulated bytes
-                     * for buffers fed by streams > 0 earlier in this same
-                     * thread. */
-                    llvm::Value *visBase = b.CreateBitCast(
-                        cg.geometryXfbVisPtr, i32->getPointerTo(1));
-                    llvm::Value *visRun = b.CreateMul(
-                        cg.geometryWorkItemId,
-                        b.getInt32(MGL_AIR_GS_MAX_STREAMS));
-                    for (uint32_t buf = 0; buf < MGL_AIR_GS_MAX_STREAMS;
-                         buf++) {
-                        llvm::Value *add = b.CreateSelect(
-                            fedPred[buf],
-                            b.CreateMul(visible, fedStride[buf]),
-                            b.getInt32(0));
-                        llvm::Value *visPtr = b.CreateGEP(
-                            i32, visBase,
-                            b.CreateAdd(visRun, b.getInt32(buf)));
-                        llvm::Value *cur = b.CreateAlignedLoad(
-                            i32, visPtr, llvm::Align(4));
-                        b.CreateAlignedStore(b.CreateAdd(cur, add), visPtr,
-                                             llvm::Align(4));
-                    }
+                llvm::Value *match = b.CreateICmpEQ(bs, b.getInt32(0));
+                llvm::Value *bsStride = b.CreateAlignedLoad(
+                    i32, b.CreateGEP(i32, metaBase, b.getInt32(buf * 4u)),
+                    llvm::Align(4));
+                llvm::Value *on = b.CreateAnd(
+                    match, b.CreateICmpNE(bsStride, b.getInt32(0)));
+                fedStride[buf] = bsStride;
+                fedPred[buf] = on;
+                captureOn = captureOn ? b.CreateOr(captureOn, on) : on;
+            }
+            llvm::BasicBlock *xfbOnBB = llvm::BasicBlock::Create(
+                ctx, "gs_xfb_on", cg.fn);
+            b.CreateCondBr(captureOn, xfbOnBB, xfbDoneBB);
+            b.SetInsertPoint(xfbOnBB);
+            llvm::Value *countsBase = b.CreateBitCast(
+                cg.geometryCountPtr, i32->getPointerTo(1));
+            llvm::Value *countsOff = b.CreateMul(
+                b.CreateZExt(cg.geometryWorkItemId, i64),
+                b.getInt64(MGL_AIR_GS_COUNTS_RECORD_WORDS));
+            llvm::Value *visible = b.CreateAlignedLoad(
+                i32, b.CreateGEP(i32, countsBase, countsOff), llvm::Align(4));
+            llvm::Value *hasVisible = b.CreateICmpNE(visible, b.getInt32(0));
+            llvm::BasicBlock *xfbVisBB = llvm::BasicBlock::Create(
+                ctx, "gs_xfb_vis", cg.fn);
+            b.CreateCondBr(hasVisible, xfbVisBB, xfbDoneBB);
+            b.SetInsertPoint(xfbVisBB);
+            if (cg.geometryXfbVisPtr) {
+                llvm::Value *visBase = b.CreateBitCast(
+                    cg.geometryXfbVisPtr, i32->getPointerTo(1));
+                llvm::Value *visRun = b.CreateMul(
+                    cg.geometryWorkItemId,
+                    b.getInt32(MGL_AIR_GS_MAX_STREAMS));
+                for (uint32_t buf = 0; buf < MGL_AIR_GS_MAX_STREAMS; buf++) {
+                    llvm::Value *add = b.CreateSelect(
+                        fedPred[buf], b.CreateMul(visible, fedStride[buf]),
+                        b.getInt32(0));
+                    llvm::Value *visPtr = b.CreateGEP(
+                        i32, visBase, b.CreateAdd(visRun, b.getInt32(buf)));
+                    llvm::Value *cur = b.CreateAlignedLoad(
+                        i32, visPtr, llvm::Align(4));
+                    b.CreateAlignedStore(b.CreateAdd(cur, add), visPtr,
+                                         llvm::Align(4));
                 }
-                b.CreateBr(xfbSkipBB);
-                b.SetInsertPoint(xfbSkipBB);
             }
-            if (isGS && cg.geometryCountPtr && cg.geometryWorkItemId) {
-                /* ABI (mgl_air_gs_abi.h §3): finalize the per-work-item
-                 * MGLAIRGSIndirectArgs — instance_count=1, base_vertex=0,
-                 * base_instance=0 — so the rasterizing indirect draw is
-                 * well-defined.  The scratch strip/emit counters live in
-                 * words 4..6 and are deliberately NOT touched here. */
-                llvm::Value *off = b.CreateMul(
-                    b.CreateZExt(cg.geometryWorkItemId, b.getInt64Ty()),
-                    b.getInt64(MGL_AIR_GS_COUNTS_RECORD_WORDS));
-                llvm::Value *p = b.CreateGEP(
-                    b.getInt32Ty(),
-                    b.CreateBitCast(cg.geometryCountPtr,
-                                    b.getInt32Ty()->getPointerTo(1)),
-                    off);
-                llvm::Value *instanceCount = b.CreateGEP(
-                    b.getInt32Ty(), p, b.getInt32(1));
-                llvm::Value *vertexStart = b.CreateGEP(
-                    b.getInt32Ty(), p, b.getInt32(2));
-                llvm::Value *baseInstance = b.CreateGEP(
-                    b.getInt32Ty(), p, b.getInt32(3));
-                b.CreateAlignedStore(b.getInt32(1), instanceCount,
-                                     llvm::Align(4));
-                b.CreateAlignedStore(b.getInt32(0), vertexStart,
-                                     llvm::Align(4));
-                b.CreateAlignedStore(b.getInt32(0), baseInstance,
-                                     llvm::Align(4));
-            }
+            b.CreateBr(xfbDoneBB);
+            b.SetInsertPoint(xfbDoneBB);
+        }
+        /* Finalize Metal Mesh Shader output primitive count. */
+        llvm::Value *finalPrims = b.CreateLoad(i32, cg.meshPrimCountPtr);
+        llvm::Value *rDiscard = cg.meshFlagsVal
+            ? b.CreateICmpNE(
+                  b.CreateAnd(cg.meshFlagsVal,
+                              b.getInt32(MGL_AIR_GS_FLAG_RASTER_DISCARD)),
+                  b.getInt32(0))
+            : b.getInt1(false);
+        llvm::Value *outPrims = b.CreateSelect(rDiscard, b.getInt32(0),
+                                               finalPrims);
+        llvm::FunctionCallee setPrimCountFn = module.getOrInsertFunction(
+            "air.set_primitive_count_mesh",
+            llvm::FunctionType::get(voidTy, {cg.meshOut->getType(), i32},
+                                    false));
+        b.CreateCall(setPrimCountFn, {cg.meshOut, outPrims});
+        b.CreateBr(meshRetBB);
+        b.SetInsertPoint(meshRetBB);
+        b.CreateRetVoid();
+    } else if (cg.err != 2) {
+        if (isKernel) {
             b.CreateRetVoid();
         } else if (isCapture) {
             /* XFB capture: write the assembled output record into the

@@ -345,10 +345,122 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
 
     /* ---- AIR metadata ---- */
     std::vector<llvm::Metadata *> argNodes;
+    const uint32_t leadingArg = (isCapture || isGS) ? 1u : 0u;
     const uint32_t sizeBufferArg =
-        (isCapture ? 1u : 0u) + (isVS && !isCapture ? attrCount : 0u) +
+        leadingArg + (isVS && !isCapture ? attrCount : 0u) +
         (((isVS || isTES || isKernel) && hasBuffer) ? 1u : 0u) +
         ssboCount + uboCount + acCount;
+    if (isGS) {
+        /* Arg 0: AIR 2.9 Mesh Shader output object (%struct._mesh_t addrspace(7)*). */
+        auto mdI32 = [&](uint32_t v) {
+            return llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), v));
+        };
+        auto mdStr = [&](const char *s) { return llvm::MDString::get(ctx, s); };
+        const char *topo =
+            (cg.geometryOutputType == MGL_AST_GS_OUT_POINTS) ? "point"
+          : (cg.geometryOutputType == MGL_AST_GS_OUT_LINE_STRIP) ? "line"
+                                                                 : "triangle";
+        char airTopo[32];
+        snprintf(airTopo, sizeof(airTopo), "air.%s", topo);
+        const bool hasPrimOut =
+            cg.meshUsesLayer || cg.meshUsesViewport || cg.meshUsesPrimId;
+        char meshTypeName[96];
+        snprintf(meshTypeName, sizeof(meshTypeName),
+                 "mesh<mgl_vout, %s, %u, %u, %s>",
+                 hasPrimOut ? "mgl_pout" : "void",
+                 cg.meshMaxVertices, cg.meshMaxPrimitives, topo);
+
+        std::vector<llvm::Metadata *> vtxOutNodes;
+        vtxOutNodes.push_back(llvm::MDNode::get(
+            ctx, {mdStr("air.position"), mdStr("air.arg_type_name"),
+                  mdStr("float4"), mdStr("air.arg_name"), mdStr("position")}));
+        if (cg.meshEmitPointSize) {
+            vtxOutNodes.push_back(llvm::MDNode::get(
+                ctx, {mdStr("air.point_size"), mdStr("air.arg_type_name"),
+                      mdStr("float"), mdStr("air.arg_name"), mdStr("psize")}));
+        }
+        if (cg.meshClipCount > 0u) {
+            vtxOutNodes.push_back(llvm::MDNode::get(
+                ctx, {mdStr("air.clip_distance"),
+                      mdStr("air.clip_distance_array_size"),
+                      mdI32(cg.meshClipCount), mdStr("air.arg_type_name"),
+                      mdStr("float"), mdStr("air.arg_name"), mdStr("clip")}));
+        }
+        uint32_t dataIdx = 0u;
+        for (VarSym &v : syms) {
+            if (v.kind != VarSym::OUTPUT || v.location == UINT32_MAX ||
+                v.stream != 0)
+                continue;
+            const VaryingExpansion ve = varyingExpansion(v.type);
+            const MType outTy = varyingFieldType(ve.fieldType, /*has_gs=*/true);
+            const std::string tyName = mslTypeName(outTy);
+            for (uint32_t k = 0u; k < ve.count; ++k) {
+                std::string tag = varyingIfaceTag(v, k, /*has_gs=*/true);
+                std::string gen = airGenerated(tag, outTy);
+                vtxOutNodes.push_back(llvm::MDNode::get(
+                    ctx, {mdStr("air.mesh_vertex_data"), mdI32(dataIdx++),
+                          mdStr(gen.c_str()), mdStr("air.arg_type_name"),
+                          mdStr(tyName.c_str()), mdStr("air.arg_name"),
+                          mdStr(tag.c_str())}));
+            }
+        }
+        if (cg.meshClipCount > 0u) {
+            MType floatTy;
+            floatTy.scalar = MGLIR_SCALAR_FLOAT;
+            for (uint32_t ci = 0u; ci < cg.meshClipCount; ++ci) {
+                std::string elName =
+                    "gl_ClipDistance_elm" + std::to_string(ci);
+                std::string gen = airGenerated(elName, floatTy);
+                vtxOutNodes.push_back(llvm::MDNode::get(
+                    ctx, {mdStr("air.mesh_vertex_data"), mdI32(dataIdx++),
+                          mdStr(gen.c_str()), mdStr("air.arg_type_name"),
+                          mdStr("float"), mdStr("air.arg_name"),
+                          mdStr(elName.c_str())}));
+            }
+        }
+        if (cg.meshPrimIdDataIdx != UINT32_MAX) {
+            MType floatTy;
+            floatTy.scalar = MGLIR_SCALAR_FLOAT;
+            std::string primTag =
+                "mgl_loc_" + std::to_string((unsigned)MGL_AIR_PRIMITIVE_ID_LOCATION);
+            std::string gen = airGenerated(primTag, floatTy);
+            vtxOutNodes.push_back(llvm::MDNode::get(
+                ctx, {mdStr("air.mesh_vertex_data"), mdI32(dataIdx++),
+                      mdStr(gen.c_str()), mdStr("air.arg_type_name"),
+                      mdStr("float"), mdStr("air.arg_name"),
+                      mdStr(primTag.c_str())}));
+        }
+        std::vector<llvm::Metadata *> primOutNodes;
+        if (cg.meshUsesLayer) {
+            primOutNodes.push_back(llvm::MDNode::get(
+                ctx, {mdStr("air.render_target_array_index"),
+                      mdStr("air.arg_type_name"), mdStr("uint"),
+                      mdStr("air.arg_name"), mdStr("layer")}));
+        }
+        if (cg.meshUsesViewport) {
+            primOutNodes.push_back(llvm::MDNode::get(
+                ctx, {mdStr("air.viewport_array_index"),
+                      mdStr("air.arg_type_name"), mdStr("uint"),
+                      mdStr("air.arg_name"), mdStr("viewport")}));
+        }
+        if (cg.meshUsesPrimId) {
+            primOutNodes.push_back(llvm::MDNode::get(
+                ctx, {mdStr("air.primitive_id"), mdStr("air.arg_type_name"),
+                      mdStr("uint"), mdStr("air.arg_name"),
+                      mdStr("primitive_id")}));
+        }
+        llvm::Metadata *meshTypeInfo = llvm::MDNode::get(
+            ctx, {mdStr("air.mesh_type_info"),
+                  llvm::MDNode::get(ctx, vtxOutNodes),
+                  llvm::MDNode::get(ctx, primOutNodes),
+                  mdI32(cg.meshMaxVertices), mdI32(cg.meshMaxPrimitives),
+                  mdStr(airTopo)});
+        argNodes.push_back(llvm::MDNode::get(
+            ctx, {mdI32(0), mdStr("air.mesh"), meshTypeInfo,
+                  mdStr("air.arg_type_name"), mdStr(meshTypeName),
+                  mdStr("air.arg_name"), mdStr("out")}));
+    }
     if (isVS && !isCapture) {
         /* Vertex attributes are the first value arguments (Metal ABI:
          * stage_in value args precede buffers/textures). */
@@ -557,7 +669,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
          * LLVM arg index still skips attrs/pack only on VS/TES/kernel —
          * FS keeps SSBOs as leading args. */
         uint32_t loc = slotLayout.ssbo_base;
-        uint32_t ssboArg = (isCapture ? 1 : 0) +
+        uint32_t ssboArg = leadingArg +
                            ((isVS || isTES || isKernel) ? (hasBuffer ? 1 : 0) : 0) +
                            (isCapture ? 0 : attrCount);
         for (VarSym &v : syms) {
@@ -607,7 +719,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
          * metallib read slot 1 — VS UBO reads failed whenever GS/tess
          * capture ran without vertex attributes (420pack binding_uniform). */
         uint32_t loc = slotLayout.ubo_base;
-        uint32_t uboArg = (isCapture ? 1 : 0) +
+        uint32_t uboArg = leadingArg +
                           ((isVS || isTES || isKernel) ? (hasBuffer ? 1 : 0) : 0) +
                           ssboCount + (isCapture ? 0 : attrCount);
         for (VarSym &v : syms) {
@@ -651,7 +763,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
     /* Atomic counter buffers: one device buffer per atomic_uint instance. */
     {
         uint32_t loc = slotLayout.atomic_counter_base;
-        uint32_t acArg = (isCapture ? 1 : 0) +
+        uint32_t acArg = leadingArg +
                          ((isVS || isTES || isKernel) ? (hasBuffer ? 1 : 0) : 0) +
                          ssboCount + uboCount + (isCapture ? 0 : attrCount);
         for (VarSym &v : syms) {
@@ -713,7 +825,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
     /* Texture/sampler pairs: air.texture + air.sampler arguments. */
     {
         uint32_t texLoc = 0, smpLoc = 0;
-        uint32_t texArg = (isCapture ? 1 : 0) +
+        uint32_t texArg = leadingArg +
                        ((isVS || isTES || isKernel) ? (hasBuffer ? 1 : 0) : 0) +
                           ssboCount + uboCount + acCount +
                           (needsBufferSizeBuffer ? 1 : 0) +
@@ -1037,9 +1149,9 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 llvm::MDString::get(ctx, names[i])}));
         }
     } else if (isGS) {
-        uint32_t arg = (hasBuffer ? 1u : 0u) + ssboCount + uboCount + acCount +
-                       (needsBufferSizeBuffer ? 1u : 0u) + texArgSlots +
-                       imageCount;
+        uint32_t arg = leadingArg + (hasBuffer ? 1u : 0u) + ssboCount + uboCount +
+                       acCount + (needsBufferSizeBuffer ? 1u : 0u) +
+                       texArgSlots + imageCount;
         /* Fixed ABI slots (mgl_air_gs_abi.h §1/§5b/§7): input, output,
          * counts, indexed gather stream, gather params, XFB stream, XFB
          * meta, and the ordered-scatter visibility buffer.  The gather
@@ -1065,14 +1177,20 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 llvm::MDString::get(ctx, "air.address_space"),
                 llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                     llvm::Type::getInt32Ty(ctx), 1)),
+                llvm::MDString::get(ctx, "air.arg_type_size"),
+                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+                    llvm::Type::getInt32Ty(ctx), 1)),
+                llvm::MDString::get(ctx, "air.arg_type_align_size"),
+                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+                    llvm::Type::getInt32Ty(ctx), 1)),
                 llvm::MDString::get(ctx, "air.arg_type_name"),
-                llvm::MDString::get(ctx, "uchar*"),
+                llvm::MDString::get(ctx, "uchar"),
                 llvm::MDString::get(ctx, "air.arg_name"),
                 llvm::MDString::get(ctx, names[i])}));
         }
     }
     uint32_t mArgSlot =
-        (isCapture ? 1 : 0) +
+        leadingArg +
         ((isVS || isTES || isKernel) ? (hasBuffer ? 1 : 0) : 0) + ssboCount +
         uboCount + acCount + (needsBufferSizeBuffer ? 1 : 0) + texArgSlots +
         imageCount;
@@ -1471,7 +1589,25 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 llvm::MDString::get(ctx, argName.c_str())}));
         }
     }
-    if (isKernel) {
+    if (isGS) {
+        uint32_t kSlot = mArgSlot;
+        argNodes.push_back(llvm::MDNode::get(ctx, {
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+                llvm::Type::getInt32Ty(ctx), kSlot++)),
+            llvm::MDString::get(ctx, "air.threadgroup_position_in_grid"),
+            llvm::MDString::get(ctx, "air.arg_type_name"),
+            llvm::MDString::get(ctx, "uint3"),
+            llvm::MDString::get(ctx, "air.arg_name"),
+            llvm::MDString::get(ctx, "threadgroup_position_in_grid")}));
+        argNodes.push_back(llvm::MDNode::get(ctx, {
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+                llvm::Type::getInt32Ty(ctx), kSlot++)),
+            llvm::MDString::get(ctx, "air.thread_index_in_threadgroup"),
+            llvm::MDString::get(ctx, "air.arg_type_name"),
+            llvm::MDString::get(ctx, "uint"),
+            llvm::MDString::get(ctx, "air.arg_name"),
+            llvm::MDString::get(ctx, "thread_index_in_threadgroup")}));
+    } else if (isKernel) {
         if (hasSharedMem) {
             argNodes.push_back(llvm::MDNode::get(ctx, {
                 llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
@@ -2220,13 +2356,32 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             llvm::MDString::get(ctx, "early_fragment_tests"));
     }
     llvm::NamedMDNode *air = module.getOrInsertNamedMetadata(
-        isKernel ? "air.kernel"
-                 : ((isVS || isTES) ? "air.vertex" : "air.fragment"));
+        isGS ? "air.mesh"
+             : (isKernel ? "air.kernel"
+                         : ((isVS || isTES) ? "air.vertex" : "air.fragment")));
     air->addOperand(llvm::MDNode::get(ctx, stageElems));
 
     /* !air.version and !air.language_version: the container's per-function VERS
-     * tag carries the same numbers, so both sides read them from AirTarget. */
-    mgl::mglAirTargetApplyModuleMetadata(module, mgl::mglAirTarget());
+     * tag carries the same numbers, so both sides read them from AirTarget.
+     * Mesh shader intrinsics (air.set_position_mesh etc.) require AIR 2.9 / Metal 4.1. */
+    if (isGS) {
+        module.setTargetTriple("air64_v29-apple-macosx27.2.0");
+        if (llvm::NamedMDNode *n = module.getNamedMetadata("air.version"))
+            n->eraseFromParent();
+        if (llvm::NamedMDNode *n = module.getNamedMetadata("air.language_version"))
+            n->eraseFromParent();
+        auto u32 = [&ctx](uint32_t value) {
+            return llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), value));
+        };
+        module.getOrInsertNamedMetadata("air.version")->addOperand(
+            llvm::MDNode::get(ctx, {u32(2), u32(9), u32(0)}));
+        module.getOrInsertNamedMetadata("air.language_version")->addOperand(
+            llvm::MDNode::get(ctx, {llvm::MDString::get(ctx, "Metal"),
+                                    u32(4), u32(1), u32(0)}));
+    } else {
+        mgl::mglAirTargetApplyModuleMetadata(module, mgl::mglAirTarget());
+    }
     addModuleFlags(&module);
 
     /* AIR kernels using cross-lane operations must be convergent at the entry
@@ -2396,9 +2551,16 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
     std::vector<mgl::MTLBFunction> fns;
     mgl::MTLBFunction f;
     f.name = "main";
-    f.type = isKernel ? mgl::MTLB_FN_KERNEL
-                       : ((isVS || isTES) ? mgl::MTLB_FN_VERTEX
-                                         : mgl::MTLB_FN_FRAGMENT);
+    f.type = isGS ? mgl::MTLB_FN_MESH
+                  : (isKernel ? mgl::MTLB_FN_KERNEL
+                              : ((isVS || isTES) ? mgl::MTLB_FN_VERTEX
+                                                 : mgl::MTLB_FN_FRAGMENT));
+    if (isGS) {
+        f.air_major = 2;
+        f.air_minor = 9;
+        f.lang_major = 4;
+        f.lang_minor = 1;
+    }
     if (isTES && !isTESCompute && !isTESVertex) {
         /* The metallib TESS tag is 4 * controlPointCount + patchKind; it is
          * how Metal computes the per-patch control-point offset on the CPU

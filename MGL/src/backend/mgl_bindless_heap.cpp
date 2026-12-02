@@ -13,6 +13,7 @@ extern "C" {
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_command.h"
 #include "mgl_ports_present.h"
+#include "mgl_render_api_v2.h"
 }
 
 #include <cstring>
@@ -265,6 +266,45 @@ extern "C" int mglRenderBindBindlessHeap(void *renderer, GLMContext ctx,
         }
     }
     return rc;
+}
+
+extern "C" void mglRenderV2BindBindlessHeap(void *renderer, void *encoder)
+{
+    (void)renderer;
+    GLMContext ctx = static_cast<GLMContext>(mglRenderV2ActiveContext());
+    if (!ctx || !encoder || mglBindlessResidentCount(ctx) == 0u) {
+        return;
+    }
+    uint64_t heap[kMGLBindlessHeapWordCount];
+    void *read_resources[kMGLBindlessHeapCapacity];
+    void *rw_resources[kMGLBindlessHeapCapacity];
+    unsigned read_count = 0u;
+    unsigned rw_count = 0u;
+    mglBindlessPopulateHeapSplit(nullptr, ctx, heap, read_resources,
+                                 &read_count, rw_resources, &rw_count);
+    void *buffer = mglBindlessAcquireHeapBuffer(heap, nullptr);
+    if (!buffer) {
+        return;
+    }
+    auto *enc = static_cast<MTL::RenderCommandEncoder *>(encoder);
+    auto *buf = static_cast<MTL::Buffer *>(buffer);
+    enc->setFragmentBuffer(buf, 0u, kMGLBindlessHeapBufferIndex);
+    const MTL::ResourceUsage read_usage = static_cast<MTL::ResourceUsage>(
+        kMGLBindlessUsageSampleRead);
+    const MTL::ResourceUsage rw_usage = static_cast<MTL::ResourceUsage>(
+        kMGLBindlessUsageSampleReadWrite);
+    for (unsigned i = 0; i < read_count; i++) {
+        if (read_resources[i]) {
+            enc->useResource(static_cast<MTL::Resource *>(read_resources[i]),
+                             read_usage, MTL::RenderStageFragment);
+        }
+    }
+    for (unsigned i = 0; i < rw_count; i++) {
+        if (rw_resources[i]) {
+            enc->useResource(static_cast<MTL::Resource *>(rw_resources[i]),
+                             rw_usage, MTL::RenderStageFragment);
+        }
+    }
 }
 
 extern "C" int mglRenderBindComputeBindlessHeap(void *renderer, GLMContext ctx,

@@ -24,7 +24,7 @@ extern "C" {
 #include "mgl_types_program.h"
 #include "mgl_types_state.h"
 #include "mgl_types_sync.h"
-#include "glm_context_fwd.h"
+#include "mgl_render_api_v2.h"
 #include "mgl_render_internal.h"
 #include "mgl_capability.h"
 #include "mgl_sync.h"
@@ -693,6 +693,37 @@ void mglRenderBeginSampleQueryCallback(GLMContext glm_ctx,
             render_owner, mode, offset) != 0) {
         (void)mglRenderEndRenderEncoderOwner(render_owner);
     }
+}
+
+/* v2 draws never touch the legacy render encoder, so the slot BeginQuery
+ * reserved stays zero. Hand the same buffer to the v2 pass and take the
+ * next slot for the draws that pass actually runs. */
+extern "C" int mglRenderV2QueryVisibility(void **buffer_out,
+                                         uint32_t *mode_out,
+                                         uint64_t *offset_out) {
+    if (buffer_out) *buffer_out = nullptr;
+    if (mode_out) *mode_out = 0u;
+    if (offset_out) *offset_out = 0u;
+    GLMContext ctx = static_cast<GLMContext>(mglRenderV2ActiveContext());
+    if (!ctx || !buffer_out || !mode_out || !offset_out) return -1;
+    MGLBackendLeaseScope lease(ctx);
+    if (!lease.ok()) return -1;
+    MGLQueryStateOwner *query_owner =
+        static_cast<MGLQueryStateOwner *>(lease.owner(
+            MGL_RENDERER_BACKEND_OWNER_QUERY));
+    if (!query_owner) return -1;
+    void *visibility_buffer = nullptr;
+    if (mglRenderGetQueryVisibilityBuffer(
+            query_owner, &visibility_buffer) != 0 ||
+        !visibility_buffer) {
+        return -1;
+    }
+    if (mglRenderAcquireSampleQuerySlot(
+            query_owner, mode_out, offset_out) != 0) {
+        return -1;
+    }
+    *buffer_out = visibility_buffer;
+    return 0;
 }
 
 uint64_t mglRenderEndSampleQueryCallback(GLMContext glm_ctx) {

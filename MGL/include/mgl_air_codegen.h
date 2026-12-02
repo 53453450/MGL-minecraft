@@ -162,6 +162,28 @@ struct Codegen {
     uint32_t geometryMaxVertices = 0;
     uint32_t geometryOutputVertices = 0;
     uint32_t geometryRecordCount = 0;
+    /* General AIR 2.9 Mesh Shader GS output state (replaces Compute GS). */
+    llvm::Value *meshOut = nullptr;          /* %struct._mesh_t addrspace(7)* */
+    llvm::BasicBlock *meshEpilogueBB = nullptr; /* exit block for set_primitive_count_mesh */
+    llvm::Value *meshVtxCountPtr = nullptr;  /* alloca i32: emitted mesh vertices */
+    llvm::Value *meshPrimCountPtr = nullptr; /* alloca i32: emitted mesh primitives */
+    llvm::Value *meshStripCountPtr = nullptr;/* alloca i32: strip verts since EndPrimitive */
+    llvm::Value *meshEmitCountPtr = nullptr; /* alloca i32: total EmitVertex calls */
+    llvm::Value *meshPrevV0Ptr = nullptr;    /* alloca i32: prev-prev strip vertex idx */
+    llvm::Value *meshPrevV1Ptr = nullptr;    /* alloca i32: prev strip vertex idx */
+    llvm::Value *meshPrevCull0Ptr = nullptr; /* alloca [8 x float]: prev-prev cull */
+    llvm::Value *meshPrevCull1Ptr = nullptr; /* alloca [8 x float]: prev cull */
+    llvm::Value *meshFlagsVal = nullptr;     /* cached MGLAIRGSGatherParams::mesh_flags */
+    uint32_t meshMaxVertices = 0;            /* clamped 1..256 */
+    uint32_t meshMaxPrimitives = 0;          /* clamped 1..512 */
+    uint32_t meshPrimIdDataIdx = UINT32_MAX; /* air.mesh_vertex_data idx for mgl_loc_30 */
+    uint32_t meshClipDataIdx0 = UINT32_MAX;  /* air.mesh_vertex_data idx for gl_ClipDistance_elm0 */
+    uint32_t meshClipCount = 0;              /* activeClipCount for GS outputs */
+    bool meshUsesLayer = false;
+    bool meshUsesViewport = false;
+    bool meshUsesPrimId = false;
+    bool meshEmitPointSize = false;
+    std::map<uint32_t, uint32_t> meshLocToDataIdx; /* GS out location -> air.mesh_vertex_data idx */
     llvm::Value *patchControlPtr = nullptr; /* TES patch_control_point stage-in */
     llvm::Value *tessCoord = nullptr;    /* TES position_in_patch */
     llvm::Value *patchId = nullptr;      /* TES patch_id */

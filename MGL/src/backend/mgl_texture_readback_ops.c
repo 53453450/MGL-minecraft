@@ -17,7 +17,7 @@
 #include "mgl_render_pass_sync_ops.h"
 #include "mgl_texture_readback_ops.h"
 
-#include "error.h"                 /* mglDispatchError */
+#include "mgl_draw_issue.h"
 #include "mgl_blit_color_state.h"  /* mglBlitResolvedReadbackTexture */
 #include "mgl_metal_ref.h"         /* mglReleaseMetalObjNoNull */
 #include "mgl_pixel_format.h"      /* mglWriteExternalComponent */
@@ -51,7 +51,6 @@
 #include "mgl_texture_readback_clear.h" /* pending-clear helpers */
 #include "mgl_pso_format_class.h"       /* mglRenderColorAttachmentBitSet */
 #include "mgl_frame_activity.h"
-#include "error.h"
 #include "mgl_gpu_recovery.h"
 
 #include <stdio.h>
@@ -206,7 +205,7 @@ void *mglTextureReadbackStageAndWait(void *renderer, void *sourceTexture,
         fprintf(stderr,
                 "MGL WARNING: readPixels failed to create %s resources for %s\n",
                 logKind ? logKind : "readback", reason ? reason : "unknown");
-        mglDispatchError(ctx, __func__, (GLenum)mglRenderErrorOutOfMemory());
+        mglDrawHostReportError(ctx, __func__, (GLenum)mglRenderErrorOutOfMemory());
         if (readBuffer) mglReleaseMetalObjNoNull(readBuffer);
         return NULL;
     }
@@ -227,7 +226,7 @@ void *mglTextureReadbackStageAndWait(void *renderer, void *sourceTexture,
         fprintf(stderr,
                 "MGL WARNING: readPixels %s texture copy failed for %s\n",
                 logKind ? logKind : "readback", reason ? reason : "unknown");
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         mglReleaseMetalObjNoNull(readBuffer);
         return NULL;
@@ -247,7 +246,7 @@ void *mglTextureReadbackStageAndWait(void *renderer, void *sourceTexture,
         fprintf(stderr,
                 "MGL WARNING: readPixels %s owner transaction failed for %s\n",
                 logKind ? logKind : "readback", reason ? reason : "unknown");
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         if (outSuccess) {
             *outSuccess = 0;
@@ -261,7 +260,7 @@ void *mglTextureReadbackStageAndWait(void *renderer, void *sourceTexture,
                 logKind ? logKind : "readback", reason ? reason : "unknown",
                 mglRenderCommandBufferErrorDescription(
                     &readbackTransaction.completion));
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         if (outSuccess) {
             *outSuccess = 0;
@@ -309,7 +308,7 @@ int mglTextureReadColorAsBGRA8(void *renderer, void *sourceTexture,
                     "MGL WARNING: readPixels cannot read framebufferOnly texture for %s hit=%llu\n",
                     reason ? reason : "unknown", (unsigned long long)hit);
         }
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return 0;
     }
@@ -324,7 +323,7 @@ int mglTextureReadColorAsBGRA8(void *renderer, void *sourceTexture,
                     (unsigned long)mglPdTextureInfo(sourceTexture).pixel_format,
                     reason ? reason : "unknown", (unsigned long long)hit);
         }
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return 0;
     }
@@ -346,7 +345,7 @@ int mglTextureReadColorAsBGRA8(void *renderer, void *sourceTexture,
                 "MGL WARNING: readPixels destination row too small row=%lu width=%lu for %s\n",
                 (unsigned long)bytesPerRow, (unsigned long)region.size.width,
                 reason ? reason : "unknown");
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         goto done;
     }
@@ -362,7 +361,7 @@ int mglTextureReadColorAsBGRA8(void *renderer, void *sourceTexture,
                     (unsigned long)mglPdTextureInfo(sourceTexture)
                         .mipmap_level_count,
                     reason ? reason : "unknown");
-            mglDispatchError(ctx, __func__,
+            mglDrawHostReportError(ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
             goto done;
         }
@@ -408,14 +407,14 @@ int mglTextureReadColorAsBGRA8(void *renderer, void *sourceTexture,
         fprintf(stderr,
                 "MGL WARNING: readPixels clipped copy exceeds destination storage for %s\n",
                 reason ? reason : "unknown");
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         goto done;
     }
 
     if (!mglRenderPassEnsureWritableCommandBufferLocked(
             renderer, "mglReadColorTextureAsBGRA8")) {
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         goto done;
     }
@@ -488,7 +487,7 @@ int mglTextureReadDepthAsFloat(void *renderer, void *sourceTexture,
                     (unsigned long)mglPdTextureInfo(sourceTexture).pixel_format,
                     reason ? reason : "unknown", (unsigned long long)hit);
         }
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return 0;
     }
@@ -528,7 +527,7 @@ int mglTextureReadDepthAsFloat(void *renderer, void *sourceTexture,
                 "MGL WARNING: readPixels depth destination row too small row=%lu width=%lu for %s\n",
                 (unsigned long)bytesPerRow, (unsigned long)region.size.width,
                 reason ? reason : "unknown");
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         goto done;
     }
@@ -544,7 +543,7 @@ int mglTextureReadDepthAsFloat(void *renderer, void *sourceTexture,
                     (unsigned long)mglPdTextureInfo(sourceTexture)
                         .mipmap_level_count,
                     reason ? reason : "unknown");
-            mglDispatchError(ctx, __func__,
+            mglDrawHostReportError(ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
             goto done;
         }
@@ -597,14 +596,14 @@ int mglTextureReadDepthAsFloat(void *renderer, void *sourceTexture,
         fprintf(stderr,
                 "MGL WARNING: readPixels clipped depth copy exceeds destination storage for %s\n",
                 reason ? reason : "unknown");
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         goto done;
     }
 
     if (!mglRenderPassEnsureWritableCommandBufferLocked(
             renderer, "mglReadDepthTextureAsFloat")) {
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         goto done;
     }
@@ -666,7 +665,7 @@ int mglTextureReadIntegerAsRGBA32(void *renderer, void *sourceTexture,
     mglRenderIntegerReadbackSourceClassify(
         (uint32_t)mglPdTextureInfo(sourceTexture).pixel_format, &src);
     if (!src.recognized) {
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return 0;
     }
@@ -706,7 +705,7 @@ int mglTextureReadIntegerAsRGBA32(void *renderer, void *sourceTexture,
     const uint64_t readSize =
         bytesPerImage ? bytesPerImage : bytesPerRow * region.size.height;
     if (!pixelBytes || bytesPerRow < region.size.width * dstPixelBytes) {
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         goto done;
     }
@@ -752,7 +751,7 @@ int mglTextureReadIntegerAsRGBA32(void *renderer, void *sourceTexture,
     const uint64_t stagingSize = srcBytesPerRow * (uint64_t)copyH;
     if (!mglRenderPassEnsureWritableCommandBufferLocked(
             renderer, "mglReadIntegerTextureAsRGBA32")) {
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         goto done;
     }
@@ -764,7 +763,7 @@ int mglTextureReadIntegerAsRGBA32(void *renderer, void *sourceTexture,
                            commandState->currentCommandBufferOwner)
                      : NULL;
     if (!readBuffer || !blit) {
-        mglDispatchError(ctx, __func__,
+        mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorOutOfMemory());
         if (readBuffer) mglReleaseMetalObjNoNull(readBuffer);
         goto done;
@@ -868,7 +867,7 @@ void mglTextureReadDepthPixels(void *renderer, GLMContext glm_ctx,
             fprintf(stderr,
                     "MGL WARNING: readPixels FBO has no depth attachment fbo=%u\n",
                     fbo ? (unsigned)fbo->name : 0u);
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
             return;
         }
@@ -880,7 +879,7 @@ void mglTextureReadDepthPixels(void *renderer, GLMContext glm_ctx,
                     "MGL WARNING: readPixels could not bind FBO depth texture fbo=%u tex=%u\n",
                     fbo ? (unsigned)fbo->name : 0u,
                     (unsigned)readTextureObject->name);
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
             return;
         }
@@ -892,7 +891,7 @@ void mglTextureReadDepthPixels(void *renderer, GLMContext glm_ctx,
         mglRendererEndRenderEncodingLocked(renderer);
         if (!mglRenderPassEnsureWritableCommandBufferLocked(
                 renderer, "mtlReadDepthPixels.fbo")) {
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
             return;
         }
@@ -919,7 +918,7 @@ void mglTextureReadDepthPixels(void *renderer, GLMContext glm_ctx,
         fprintf(stderr,
                 "MGL WARNING: readPixels default framebuffer has no depth texture slot=%u\n",
                 (unsigned)drawBufferIndex);
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -927,7 +926,7 @@ void mglTextureReadDepthPixels(void *renderer, GLMContext glm_ctx,
     mglRendererEndRenderEncodingLocked(renderer);
     if (!mglRenderPassEnsureWritableCommandBufferLocked(
             renderer, "mtlReadDepthPixels.default")) {
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -952,7 +951,7 @@ void mglTextureReadIntegerPixels(void *renderer, GLMContext glm_ctx,
     if (!fbo ||
         !mglRenderDrawBufferIsColorAttachment(
             (uint32_t)readBuffer, (uint32_t)MAX_COLOR_ATTACHMENTS, &att)) {
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -961,7 +960,7 @@ void mglTextureReadIntegerPixels(void *renderer, GLMContext glm_ctx,
     Texture *textureObj = mglRendererAttachmentTextureFor(glm_ctx, attachment);
     if (!textureObj || !mglRendererBindMTLTexture(renderer, textureObj) ||
         !mglTextureMtl(textureObj)) {
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -973,7 +972,7 @@ void mglTextureReadIntegerPixels(void *renderer, GLMContext glm_ctx,
     mglRendererEndRenderEncodingLocked(renderer);
     if (!mglRenderPassEnsureWritableCommandBufferLocked(
             renderer, "mtlReadIntegerPixels.fbo")) {
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -1030,7 +1029,7 @@ void mglTextureReadDrawable(void *renderer, GLMContext glm_ctx,
                         (unsigned)glm_ctx->active_state->max_color_attachments,
                         (unsigned long long)hit);
             }
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
             return;
         }
@@ -1049,7 +1048,7 @@ void mglTextureReadDrawable(void *renderer, GLMContext glm_ctx,
                         (unsigned)readBuffer, (unsigned)fbo->name,
                         (unsigned long long)hit);
             }
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
             return;
         }
@@ -1061,7 +1060,7 @@ void mglTextureReadDrawable(void *renderer, GLMContext glm_ctx,
             fprintf(stderr,
                     "MGL WARNING: readPixels FBO attachment has no texture fbo=%u attachment=0x%x\n",
                     (unsigned)fbo->name, (unsigned)readBuffer);
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
             return;
         }
@@ -1073,7 +1072,7 @@ void mglTextureReadDrawable(void *renderer, GLMContext glm_ctx,
                     "MGL WARNING: readPixels could not bind FBO read texture fbo=%u attachment=0x%x tex=%u\n",
                     (unsigned)fbo->name, (unsigned)readBuffer,
                     (unsigned)readTextureObject->name);
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
             return;
         }
@@ -1084,7 +1083,7 @@ void mglTextureReadDrawable(void *renderer, GLMContext glm_ctx,
         mglRendererEndRenderEncodingLocked(renderer);
         if (!mglRenderPassEnsureWritableCommandBufferLocked(
                 renderer, "mtlReadDrawable.fbo")) {
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
             return;
         }
@@ -1105,7 +1104,7 @@ void mglTextureReadDrawable(void *renderer, GLMContext glm_ctx,
         fprintf(stderr,
                 "MGL WARNING: readPixels unsupported default read buffer=0x%x; returning zero data\n",
                 (unsigned)glm_ctx->active_state->read_buffer);
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -1128,7 +1127,7 @@ void mglTextureReadDrawable(void *renderer, GLMContext glm_ctx,
         fprintf(stderr,
                 "MGL WARNING: readPixels default drawbuffer slot=%u has no texture; returning zero data\n",
                 (unsigned)mgl_drawbuffer);
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -1136,7 +1135,7 @@ void mglTextureReadDrawable(void *renderer, GLMContext glm_ctx,
     mglRendererEndRenderEncodingLocked(renderer);
     if (!mglRenderPassEnsureWritableCommandBufferLocked(
             renderer, "mtlReadDrawable.default")) {
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -1221,7 +1220,7 @@ static void mglPdGetDepthStencilImage(
         fprintf(stderr,
                 "MGL ERROR: mtlGetTexImage unsupported depth-stencil readback texture=%u format=0x%x type=0x%x\n",
                 tex->name, (unsigned)format, (unsigned)type);
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -1235,7 +1234,7 @@ static void mglPdGetDepthStencilImage(
     void *staging = mglPdTextureCreateBuffer(
         stencilOffset + w * h, MGL_PD_TEXTURE_RESOURCE_STORAGE_SHARED);
     if (!staging) {
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorOutOfMemory());
         return;
     }
@@ -1246,7 +1245,7 @@ static void mglPdGetDepthStencilImage(
             mglRendererBackendGetCommandQueue(areas->backend), &blitCB) != 0 ||
         !blitCB || mglRenderCreateBlitEncoder(blitCB, &blitEncoder) != 0 ||
         !blitEncoder) {
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         mglReleaseMetalObjNoNull(staging);
         return;
@@ -1281,7 +1280,7 @@ static void mglPdGetDepthStencilImage(
         fprintf(stderr,
                 "MGL ERROR: mtlGetTexImage depth-stencil blit failed for texture %u: %s\n",
                 tex->name, mglRenderCommandBufferErrorDescription(&blitState));
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         mglReleaseMetalObjNoNull(staging);
         return;
@@ -1406,7 +1405,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
 
     if (!tex) {
         fprintf(stderr, "MGL ERROR: mtlGetTexImage called with NULL texture\n");
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -1423,7 +1422,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
         fprintf(stderr,
                 "MGL ERROR: mtlGetTexImage failed to bind texture %u\n",
                 tex->name);
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -1433,7 +1432,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
         fprintf(stderr,
                 "MGL ERROR: mtlGetTexImage texture %u has no Metal texture\n",
                 tex->name);
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -1442,14 +1441,14 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
         fprintf(stderr,
                 "MGL ERROR: Cannot read from framebuffer only texture %u\n\n",
                 tex->name);
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
 
     if (!mglRenderPassSynchronizeForTextureReadback(
             renderer, texture, "mtlGetTexImage")) {
-        mglDispatchError(glm_ctx, __func__,
+        mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -1538,7 +1537,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
             fprintf(stderr,
                     "MGL ERROR: mtlGetTexImage failed to allocate staging buffer for texture %u\n",
                     tex->name);
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorOutOfMemory());
             return;
         }
@@ -1550,7 +1549,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
             fprintf(stderr,
                     "MGL ERROR: mtlGetTexImage failed to create blit command buffer for texture %u\n",
                     tex->name);
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
             mglReleaseMetalObjNoNull(stagingBuffer);
             return;
@@ -1562,7 +1561,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
             fprintf(stderr,
                     "MGL ERROR: mtlGetTexImage failed to create blit encoder for texture %u\n",
                     tex->name);
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
             mglReleaseMetalObjNoNull(stagingBuffer);
             return;
@@ -1586,7 +1585,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
                     "MGL ERROR: mtlGetTexImage blit failed for texture %u: %s\n",
                     tex->name,
                     mglRenderCommandBufferErrorDescription(&blitState));
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
             mglReleaseMetalObjNoNull(stagingBuffer);
             return;
@@ -1602,7 +1601,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
                 fprintf(stderr,
                         "MGL ERROR: mtlGetTexImage unsupported BGRA8 conversion texture=%u format=0x%x type=0x%x\n",
                         tex->name, (unsigned)format, (unsigned)type);
-                mglDispatchError(glm_ctx, __func__,
+                mglDrawHostReportError(glm_ctx, __func__,
                                  (GLenum)mglRenderErrorInvalidOperation());
             }
         } else {
@@ -1656,7 +1655,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
         const uint64_t totalBytes = (uint64_t)plan.image_bytes;
         void *readback = calloc(1u, totalBytes ? totalBytes : 1u);
         if (!readback) {
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorOutOfMemory());
             return;
         }
@@ -1665,7 +1664,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
             fprintf(stderr,
                     "MGL ERROR: mtlGetTexImage texture read failed for texture %u\n",
                     tex->name);
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
             free(readback);
             return;
@@ -1677,7 +1676,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
             fprintf(stderr,
                     "MGL ERROR: mtlGetTexImage unsupported BGRA8 conversion texture=%u format=0x%x type=0x%x\n",
                     tex->name, (unsigned)format, (unsigned)type);
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
         }
         free(readback);
@@ -1688,7 +1687,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
             fprintf(stderr,
                     "MGL ERROR: mtlGetTexImage texture read failed for texture %u\n",
                     tex->name);
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
         }
     }

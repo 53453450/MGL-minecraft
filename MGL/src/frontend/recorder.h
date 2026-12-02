@@ -64,6 +64,15 @@ int mglRecPushDraw(MGLRecorder *rec,
                    uint32_t instances,
                    uint32_t base_instance);
 
+int mglRecPushDrawFlags(MGLRecorder *rec,
+                        MGLFrontendState *fe,
+                        uint8_t prim_mode,
+                        uint16_t flags,
+                        uint32_t first,
+                        uint32_t count,
+                        uint32_t instances,
+                        uint32_t base_instance);
+
 int mglRecPushDrawIndexed(MGLRecorder *rec,
                           MGLFrontendState *fe,
                           uint8_t prim_mode,

@@ -40,7 +40,6 @@
 #include "mgl_shader_abi.h"         /* mglAIRPerVertexStrideForResources, mglShaderCompileGLSL */
 #include "mgl_buffer_slots.h"       /* mglProgramStageHasSamplers (shared with the link gate) */
 #include "mgl_metal_ref.h"         /* mglReleaseMetalObjNoNull */
-#include "mgl_draw_gs.h"           /* mglDrawGsPassthroughDeclType */
 #include "mgl_render_pass_plan.h"    /* mglRenderProcessGLState*, plans */
 #include "mgl_buffer_slots.h"        /* kMGL*BufferIndex */
 #include "mgl_renderer_binding_ops.h"  /* mglRendererSyncResourceBindingsForContext */
@@ -67,8 +66,6 @@
 #include "mgl_texture_backend.h"
 #include "mgl_raster_orientation_state.h"
 
-uint32_t mglPdGeometryPassthroughLayerStride(GLMContext ctx);
-uint64_t mglPdGeometryPassthroughCacheKey(const Program *program,                                                 uint32_t layerStride);
 
 
 /* === AIR passthrough vertex builders (log 177) ========================= */
@@ -170,42 +167,42 @@ static bool mglPdLoadAIRMainFunction(const unsigned char *bytes, size_t size,
 }
 
 /* Twins of the .m geometry-passthrough type mappers. */
-static const char *mglPdGeometryPassthroughColumnSwizzle(unsigned rows)
+static const char *mglPdTessPassthroughColumnSwizzle(unsigned rows)
 {
     return mglRenderGLSLColumnSwizzle(rows);
 }
 
-static const char *mglPdGeometryPassthroughColumnType(unsigned rows)
+static const char *mglPdTessPassthroughColumnType(unsigned rows)
 {
     return mglRenderGLSLColumnType(rows);
 }
 
-static const char *mglPdGeometryPassthroughFloatType(GLenum type)
+static const char *mglPdTessPassthroughFloatType(GLenum type)
 {
     return mglRenderGLSLIntegerAsFloatType((uint32_t)type);
 }
 
-static const char *mglPdGeometryPassthroughSwizzle(GLenum type)
+static const char *mglPdTessPassthroughSwizzle(GLenum type)
 {
     return mglRenderGLSLTypeSwizzle((uint32_t)type);
 }
 
-static const char *mglPdGeometryPassthroughType(GLenum type)
+static const char *mglPdTessPassthroughType(GLenum type)
 {
     return mglRenderGLSLTypeName((uint32_t)type);
 }
 
-static unsigned mglPdGeometryPassthroughMatrixCols(GLenum type)
+static unsigned mglPdTessPassthroughMatrixCols(GLenum type)
 {
     return (unsigned)mglRenderGLSLMatrixCols((uint32_t)type);
 }
 
-static unsigned mglPdGeometryPassthroughMatrixRows(GLenum type)
+static unsigned mglPdTessPassthroughMatrixRows(GLenum type)
 {
     return (unsigned)mglRenderGLSLMatrixRows((uint32_t)type);
 }
 
-static bool mglPdGeometryPassthroughNeedsFlat(GLenum type)
+static bool mglPdTessPassthroughNeedsFlat(GLenum type)
 {
     return mglRenderGLSLNeedsFlat((uint32_t)type) != 0;
 }
@@ -261,377 +258,6 @@ static const char *mglPdPassthroughIdent(const MGLShaderResource *output,
     return buf;
 }
 
-static GLenum mglPdPassthroughDeclType(const MGLShaderResourceList *fsInputs,
-                                       const MGLShaderResource *output)
-{
-    uint32_t decl = output->gl_type;
-    for (GLuint fi = 0; fsInputs && fsInputs->list && fi < fsInputs->count;
-         fi++) {
-        const MGLShaderResource *in = &fsInputs->list[fi];
-        decl = mglDrawGsPassthroughDeclType(
-            decl, in->gl_type,
-            output->name && in->name && strcmp(in->name, output->name) == 0
-                ? 1
-                : 0);
-        if (decl != output->gl_type) {
-            return (GLenum)decl;
-        }
-    }
-    return (GLenum)decl;
-}
-
-/* -ensureAIRGeometryPassthroughFunctionForProgram:outputPrimitive:.  The
- * output-primitive argument was already unused in the .m body. */
-int mglRenderPassEnsureAIRGeometryPassthroughFunctionForProgram(
-    void *renderer, Program *program, uint32_t outputPrimitive)
-{
-    (void)outputPrimitive;
-    MGLRendererStateView areas;
-    mglRendererFillStateView(renderer, &areas);
-    GLMContext ctx = areas.ctx;
-
-    if (!program) return 0;
-    const uint32_t layerStride = mglPdGeometryPassthroughLayerStride(ctx);
-    const uint64_t passthroughKey =
-        mglPdGeometryPassthroughCacheKey(program, layerStride);
-    void *cachedFunction = NULL;
-    if (mglRendererBackendGetPassthroughFunction(
-            areas.backend, MGL_RENDERER_BACKEND_PASSTHROUGH_GEOMETRY,
-            passthroughKey, &cachedFunction) == 1) {
-        return 1;
-    }
-    (void)mglRendererBackendSetPassthroughFunction(
-        areas.backend, MGL_RENDERER_BACKEND_PASSTHROUGH_GEOMETRY, NULL, NULL,
-        0u);
-
-    MGLShaderResourceList *outputs =
-        &program->shader_resources_list[_GEOMETRY_SHADER][_STAGE_OUTPUT_RES];
-    const uint64_t recordStride = mglAIRPerVertexStrideForResources(outputs);
-    const uint64_t vec4Stride = recordStride / 16u;
-    MglPdSource src;
-    mglPdSourceInit(&src);
-    mglPdSourceAppendRaw(&src,
-                         "#version 460 core\n"
-                         "layout(std430, binding = 0) buffer MGLGSOutput {\n"
-                         "    vec4 records[];\n"
-                         "} mgl_gs_output;\n");
-    if (layerStride > 1u) {
-        /* Sample-loop plane offset; binding matches kMGLEmulatedMSPlaneBufferIndex. */
-        mglPdSourceAppendF(
-            &src,
-            "layout(std140, binding = %u) uniform MGLEmulatedMSPlaneBlock {\n"
-            "    int mgl_emulated_ms_plane;\n"
-            "};\n",
-            (unsigned)kMGLEmulatedMSPlaneBufferIndex);
-    }
-    /* The stage-out record stores every varying as a full vec4 slot, so the
-     * reflected gl_type of a GS output is promoted to the record width.  The
-     * passthrough VS must declare the interface with the *fragment shader's*
-     * input type instead: Metal rejects a pipeline whose vertex output type
-     * differs from the fragment input (e.g. record-promoted vec4 vs a declared
-     * vec3). */
-    const MGLShaderResourceList *fsInputs =
-        &program->shader_resources_list[_FRAGMENT_SHADER][_STAGE_INPUT_RES];
-
-    /* Builtins never appear in the reflected output list (all gl_ builtins are
-     * filtered during reflection), so ask the frontend for the exact per-stage
-     * usage mask instead of scanning the GS source text.  gl_PointSize
-     * forwarding matters because the pipeline builder rejects a vertex stage
-     * writing point size on a Line/Triangle topology, while Points-topology
-     * programs expect the real size. */
-    const uint32_t gsBuiltins =
-        mglProgramStageBuiltinMask(program, _GEOMETRY_SHADER);
-    int hasPointSize = (gsBuiltins & MGL_AIR_BUILTIN_POINT_SIZE) != 0u;
-    /* GS-written gl_PrimitiveID is parked at record offset 64 (vec4 slot 4,
-     * component x; layout v2 / A04) and ferried to the fragment stage as a flat
-     * float varying at the reserved location below. */
-    int hasPrimitiveId = (gsBuiltins & MGL_AIR_BUILTIN_PRIMITIVE_ID) != 0u;
-    int hasClipDistance = (gsBuiltins & MGL_AIR_BUILTIN_CLIP_DISTANCE) != 0u;
-    int result = 0;
-    if (hasPrimitiveId) {
-        /* Float carrier: the GS kernel stores sitofp(id) and a flat int
-         * stage_input that is actually read crashes Apple's AGX compiler (see
-         * storeGeometryPrimitiveId). */
-        mglPdSourceAppendF(
-            &src, "layout(location = %u) flat out float mgl_primitive_id;\n",
-            (unsigned)MGL_AIR_PRIMITIVE_ID_LOCATION);
-    }
-    if (hasClipDistance) {
-        mglPdSourceAppendF(&src, "out float gl_ClipDistance[%u];\n",
-                           (unsigned)MGL_AIR_PER_VERTEX_CLIP_DISTANCE_COUNT);
-    }
-    for (GLuint i = 0; outputs->list && i < outputs->count; i++) {
-        MGLShaderResource *output = &outputs->list[i];
-        if (output->is_per_patch) continue;
-
-        if (output->stream > 0) continue;
-        if (mglPdPassthroughSkipBuiltinOutput(output)) continue;
-        if (getenv("MGL_DUMP_AIR"))
-            fprintf(stderr, "MGL PTVS varying: name=%s gl_type=0x%x loc=%u\n",
-                    output->name ? output->name : "?",
-                    (unsigned)output->gl_type, (unsigned)output->location);
-        const GLenum declType = mglPdPassthroughDeclType(fsInputs, output);
-        const unsigned matCols = mglPdGeometryPassthroughMatrixCols(declType);
-        const unsigned matRows = mglPdGeometryPassthroughMatrixRows(declType);
-        char identBuf[32];
-        const char *ident =
-            mglPdPassthroughIdent(output, (unsigned)i, identBuf, sizeof identBuf);
-        if (matCols > 0u) {
-            /* Metal rejects matrix stage-out attributes; emit one vector
-             * output per column at consecutive locations (GL 4.6 4.4.1). */
-            const char *colType = mglPdGeometryPassthroughColumnType(matRows);
-            if (!colType || !ident) {
-                fprintf(stderr,
-                        "MGL GS ERROR: unsupported passthrough matrix type 0x%x\n",
-                        (unsigned)output->gl_type);
-                goto done;
-            }
-            for (unsigned c = 0; c < matCols; c++) {
-                mglPdSourceAppendF(
-                    &src, "layout(location = %u) out %s %s_c%u;\n",
-                    (unsigned)(output->location + c), colType, ident, c);
-            }
-            continue;
-        }
-        /* Integer varyings ride as float carriers (the AIR backend pairs this
-         * with an fptosi at the fragment entry; raw int attributes do not
-         * survive the GS-expansion pipeline plumbing). */
-        const char *type =
-            mglPdGeometryPassthroughNeedsFlat(declType)
-                ? mglPdGeometryPassthroughFloatType(declType)
-                : mglPdGeometryPassthroughType(declType);
-        if (!type || !ident) {
-            fprintf(stderr,
-                    "MGL GS ERROR: unsupported passthrough varying type 0x%x\n",
-                    (unsigned)output->gl_type);
-            goto done;
-        }
-        mglPdSourceAppendF(
-            &src, "layout(location = %u) %sout %s %s;\n",
-            (unsigned)output->location,
-            mglPdGeometryPassthroughNeedsFlat(output->gl_type) ? "flat " : "",
-            type, ident);
-    }
-    mglPdSourceAppendF(&src,
-                       "void main() {\n"
-                       "    int mgl_base = gl_VertexID * %lu;\n"
-                       "    gl_Position = mgl_gs_output.records[mgl_base];\n",
-                       (unsigned long)vec4Stride);
-    if (hasPointSize) {
-        /* Forward the kernel's point size (slot 1.x).  Only emitted when the GS
-         * declared gl_PointSize -- the pipeline builder rejects a vertex stage
-         * writing point size on a Line/Triangle topology.  Two-step load: the
-         * frontend rejects a member access directly on an SSBO array element. */
-        mglPdSourceAppendRaw(
-            &src, "    vec4 mgl_point_size = mgl_gs_output.records[mgl_base + 1];\n"
-                  "    gl_PointSize = mgl_point_size.x;\n");
-    }
-    if (hasPrimitiveId) {
-        /* Two-step load: the frontend rejects a member access directly on an
-         * SSBO array element.  The record already holds the float carrier, so
-         * forward it unchanged.  Layout v2: primitive_id @64. */
-        const unsigned primSlot =
-            (unsigned)(MGL_AIR_PER_VERTEX_PRIMITIVE_ID_OFFSET / 16u);
-        mglPdSourceAppendF(
-            &src,
-            "    vec4 mgl_prim_vec = mgl_gs_output.records[mgl_base + %u];\n"
-            "    mgl_primitive_id = mgl_prim_vec.x;\n",
-            primSlot);
-    }
-    if (hasClipDistance) {
-        /* Clip distances live at byte offset 64 (vec4 slots 4..5). */
-        const unsigned clipSlot =
-            (unsigned)(MGL_AIR_PER_VERTEX_CLIP_DISTANCE_OFFSET / 16u);
-        mglPdSourceAppendF(
-            &src,
-            "    vec4 mgl_clip0 = mgl_gs_output.records[mgl_base + %u];\n"
-            "    vec4 mgl_clip1 = mgl_gs_output.records[mgl_base + %u];\n"
-            "    gl_ClipDistance[0] = mgl_clip0.x;\n"
-            "    gl_ClipDistance[1] = mgl_clip0.y;\n"
-            "    gl_ClipDistance[2] = mgl_clip0.z;\n"
-            "    gl_ClipDistance[3] = mgl_clip0.w;\n"
-            "    gl_ClipDistance[4] = mgl_clip1.x;\n"
-            "    gl_ClipDistance[5] = mgl_clip1.y;\n"
-            "    gl_ClipDistance[6] = mgl_clip1.z;\n"
-            "    gl_ClipDistance[7] = mgl_clip1.w;\n",
-            clipSlot, clipSlot + 1u);
-    }
-    if (getenv("MGL_GS_PROBE")) {
-        /* Pixel probe: R = vertex id, G = GPU-read position.y remapped, B =
-         * GPU-read varying.r.  Renders the real positions so the geometry stays
-         * identifiable. */
-        mglPdSourceAppendRaw(
-            &src, "    vec4 mgl_probe_pos = mgl_gs_output.records[mgl_base];\n"
-                  "    vec4 mgl_probe_col = mgl_gs_output.records[mgl_base + 4];\n"
-                  "    gl_Position = mgl_probe_pos;\n"
-                  "    gs_fs_color = vec4(float(gl_VertexID) / 6.0,\n"
-                  "                        mgl_probe_pos.y * 0.5 + 0.5,\n"
-                  "                        abs(mgl_probe_col.r), 1.0);\n"
-                  "    return;\n");
-    }
-    if (getenv("MGL_GS_PROBE_VID")) {
-        /* Probe 2: ignore the SSBO entirely; geometry is derived from
-         * gl_VertexID alone (six points spread horizontally at mid height).
-         * Correct render => vertex ids / draw are sane and the defect is in the
-         * SSBO read path. */
-        mglPdSourceAppendRaw(
-            &src, "    float mgl_vid = float(gl_VertexID);\n"
-                  "    gl_Position = vec4(mgl_vid / 3.0 - 1.0, 0.25, 0.0, 1.0);\n"
-                  "    gs_fs_color = vec4(mgl_vid / 6.0, 1.0, 0.0, 1.0);\n"
-                  "    return;\n");
-    }
-    if (getenv("MGL_GS_PROBE_WAVE")) {
-        /* Probe 3: oscilloscope.  Vertex x is fixed by vid; the polyline y
-         * traces records[mgl_base].x as read on the GPU, and color carries
-         * .y/.z/.w.  One render reconstructs every slot the passthrough VS
-         * actually sees. */
-        mglPdSourceAppendRaw(
-            &src, "    float mgl_vid = float(gl_VertexID);\n"
-                  "    vec4 mgl_p0 = mgl_gs_output.records[mgl_base];\n"
-                  "    gl_Position = vec4(mgl_vid / 3.0 - 1.0, mgl_p0.x, 0.0, 1.0);\n"
-                  "    gs_fs_color = vec4(mgl_p0.y * 0.5 + 0.5,\n"
-                  "                       mgl_p0.z * 0.5 + 0.5,\n"
-                  "                       mgl_p0.w * 0.5 + 0.5, 1.0);\n"
-                  "    return;\n");
-    }
-    int fsNeedsLayer = 0;
-    int fsNeedsViewport = 0;
-    for (GLuint fi = 0; fsInputs && fsInputs->list && fi < fsInputs->count;
-         fi++) {
-        const MGLShaderResource *in = &fsInputs->list[fi];
-        if (!in->name) continue;
-        if (strcmp(in->name, "gl_Layer") == 0) fsNeedsLayer = 1;
-        if (strcmp(in->name, "gl_ViewportIndex") == 0) fsNeedsViewport = 1;
-    }
-    {
-        const uint32_t fsBuiltins =
-            mglProgramStageBuiltinMask(program, _FRAGMENT_SHADER);
-        if (!fsNeedsLayer && (fsBuiltins & MGL_AIR_BUILTIN_LAYER) != 0u)
-            fsNeedsLayer = 1;
-        if (!fsNeedsViewport &&
-            (fsBuiltins & MGL_AIR_BUILTIN_VIEWPORT_INDEX) != 0u)
-            fsNeedsViewport = 1;
-    }
-    if (mglEnvFlagIsEnabled(MGL_ENV_PTVS_NO_SPECIALS)) {
-        /* Diagnostic: omit the layer/viewport special outputs entirely so the
-         * vertex return carries only position + user varyings. */
-    } else if ((gsBuiltins &
-                (MGL_AIR_BUILTIN_LAYER | MGL_AIR_BUILTIN_VIEWPORT_INDEX)) != 0u ||
-               fsNeedsLayer || fsNeedsViewport) {
-
-        /* Layout v2 (A04): layer @52 / viewport @56 share vec4 slot 3 as .y /
-         * .z (stream occupies .w).  Emulated MS_ARRAY is flat =
-         * layer * stride + sample_plane; the plane comes from the host. */
-        const unsigned layerSlot =
-            (unsigned)(MGL_AIR_PER_VERTEX_LAYER_OFFSET / 16u);
-        if (layerStride > 1u) {
-            mglPdSourceAppendF(
-                &src,
-                "    vec4 mgl_layer_vp = mgl_gs_output.records[mgl_base + %u];\n"
-                "    gl_Layer = floatBitsToInt(mgl_layer_vp.y) * %u + "
-                "mgl_emulated_ms_plane;\n"
-                "    gl_ViewportIndex = floatBitsToInt(mgl_layer_vp.z);\n",
-                layerSlot, (unsigned)layerStride);
-        } else {
-            mglPdSourceAppendF(
-                &src,
-                "    vec4 mgl_layer_vp = mgl_gs_output.records[mgl_base + %u];\n"
-                "    gl_Layer = floatBitsToInt(mgl_layer_vp.y) * %u;\n"
-                "    gl_ViewportIndex = floatBitsToInt(mgl_layer_vp.z);\n",
-                layerSlot, (unsigned)layerStride);
-        }
-    }
-    for (GLuint i = 0; outputs->list && i < outputs->count; i++) {
-        MGLShaderResource *output = &outputs->list[i];
-        if (output->is_per_patch) continue;
-        if (output->stream > 0) continue;
-        if (mglPdPassthroughSkipBuiltinOutput(output)) continue;
-        const GLenum declType = mglPdPassthroughDeclType(fsInputs, output);
-        const unsigned matCols = mglPdGeometryPassthroughMatrixCols(declType);
-        const unsigned matRows = mglPdGeometryPassthroughMatrixRows(declType);
-        char identBuf[32];
-        const char *ident =
-            mglPdPassthroughIdent(output, (unsigned)i, identBuf, sizeof identBuf);
-        if (matCols > 0u) {
-            /* Stage-out stores one column per location slot (GL 4.6 4.4.1).
-             * Forward each column as its own vector varying. */
-            const char *colSwizzle =
-                mglPdGeometryPassthroughColumnSwizzle(matRows);
-            if (!colSwizzle || !ident) goto done;
-            const unsigned baseSlot =
-                (unsigned)(MGL_AIR_PER_VERTEX_STRIDE / 16u + output->location);
-            for (unsigned c = 0; c < matCols; c++) {
-                mglPdSourceAppendF(
-                    &src,
-                    "    vec4 mgl_slot_%u_%u = mgl_gs_output.records[mgl_base + %u];\n"
-                    "    %s_c%u = mgl_slot_%u_%u%s;\n",
-                    (unsigned)i, c, baseSlot + c, ident, c, (unsigned)i,
-                    c, colSwizzle);
-            }
-            continue;
-        }
-        const char *swizzle = mglPdGeometryPassthroughSwizzle(declType);
-        if (!swizzle || !ident) goto done;
-        /* Integer records already hold SIToFP/UIToFP float carriers - forward
-         * the float swizzle; do not floatBitsTo*. */
-        mglPdSourceAppendF(
-            &src,
-            "    vec4 mgl_slot_%u = mgl_gs_output.records[mgl_base + %u];\n"
-            "    %s = mgl_slot_%u%s;\n",
-            (unsigned)i,
-            (unsigned)(MGL_AIR_PER_VERTEX_STRIDE / 16u + output->location),
-            ident, (unsigned)i, swizzle);
-    }
-    mglPdSourceAppendRaw(&src, "}\n");
-    if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG)) {
-        fprintf(stderr, "MGL GS DIAG passthrough VS source:\n%s\n", src.data);
-    }
-    {
-        unsigned char *bytes = NULL;
-        size_t size = 0u;
-        char errorText[512] = {0};
-        if (mglShaderCompileGLSL(src.data, MGL_STAGE_VERTEX, &bytes, &size,
-                                 errorText, sizeof(errorText)) != 0 ||
-            !bytes || size == 0u) {
-            fprintf(stderr,
-                    "MGL GS ERROR: failed to compile AIR passthrough vertex: %s\n",
-                    errorText[0] ? errorText : "?");
-            mglShaderFree(bytes);
-            goto done;
-        }
-        if (getenv("MGL_DUMP_AIR")) {
-            FILE *f = fopen("/tmp/poison_ptvs.air", "wb");
-            if (f) {
-                fwrite(bytes, 1, size, f);
-                fclose(f);
-                fprintf(stderr, "MGL DUMP: ptvs.air %zu bytes\n", size);
-            }
-        }
-        void *library = NULL;
-        void *function = NULL;
-        const bool loaded = mglPdLoadAIRMainFunction(
-            bytes, size, &library, &function, errorText, sizeof(errorText));
-        mglShaderFree(bytes);
-        if (!loaded || !library || !function) {
-            fprintf(stderr,
-                    "MGL GS ERROR: failed to load AIR passthrough vertex: %s\n",
-                    errorText[0] ? errorText : "?");
-            goto done;
-        }
-        result = mglRendererBackendSetPassthroughFunction(
-                     areas.backend, MGL_RENDERER_BACKEND_PASSTHROUGH_GEOMETRY,
-                     library, function, passthroughKey) == 0
-                     ? 1
-                     : 0;
-        /* ARC released these at scope exit in the .m twin. */
-        mglReleaseMetalObjNoNull(library);
-        mglReleaseMetalObjNoNull(function);
-    }
-done:
-    mglPdSourceFree(&src);
-    return result;
-}
-
 /* -ensureAIRTessEvalPassthroughFunctionForProgram:. */
 int mglRenderPassEnsureAIRTessEvalPassthroughFunctionForProgram(void *renderer,
                                                                 Program *program)
@@ -682,15 +308,15 @@ int mglRenderPassEnsureAIRTessEvalPassthroughFunctionForProgram(void *renderer,
         /* Integer varyings are stored as float carriers in the TES record (same
          * ABI as GS expansion); declare float attributes and forward the
          * swizzle - FS converts with fptosi/fptoui. */
-        const unsigned matCols = mglPdGeometryPassthroughMatrixCols(
+        const unsigned matCols = mglPdTessPassthroughMatrixCols(
             output->gl_type);
-        const unsigned matRows = mglPdGeometryPassthroughMatrixRows(
+        const unsigned matRows = mglPdTessPassthroughMatrixRows(
             output->gl_type);
         char identBuf[32];
         const char *ident =
             mglPdPassthroughIdent(output, (unsigned)i, identBuf, sizeof identBuf);
         if (matCols > 0u) {
-            const char *colType = mglPdGeometryPassthroughColumnType(matRows);
+            const char *colType = mglPdTessPassthroughColumnType(matRows);
             if (!colType || !ident) {
                 fprintf(stderr,
                         "MGL TESS ERROR: unsupported passthrough matrix type 0x%x\n",
@@ -705,9 +331,9 @@ int mglRenderPassEnsureAIRTessEvalPassthroughFunctionForProgram(void *renderer,
             continue;
         }
         const char *type =
-            mglPdGeometryPassthroughNeedsFlat(output->gl_type)
-                ? mglPdGeometryPassthroughFloatType(output->gl_type)
-                : mglPdGeometryPassthroughType(output->gl_type);
+            mglPdTessPassthroughNeedsFlat(output->gl_type)
+                ? mglPdTessPassthroughFloatType(output->gl_type)
+                : mglPdTessPassthroughType(output->gl_type);
         if (!type || !ident) {
             fprintf(stderr,
                     "MGL TESS ERROR: unsupported passthrough varying type 0x%x\n",
@@ -717,7 +343,7 @@ int mglRenderPassEnsureAIRTessEvalPassthroughFunctionForProgram(void *renderer,
         mglPdSourceAppendF(
             &src, "layout(location = %u) %sout %s %s;\n",
             (unsigned)output->location,
-            mglPdGeometryPassthroughNeedsFlat(output->gl_type) ? "flat " : "",
+            mglPdTessPassthroughNeedsFlat(output->gl_type) ? "flat " : "",
             type, ident);
     }
     mglPdSourceAppendF(&src,
@@ -795,13 +421,13 @@ int mglRenderPassEnsureAIRTessEvalPassthroughFunctionForProgram(void *renderer,
         char identBuf[32];
         const char *ident =
             mglPdPassthroughIdent(output, (unsigned)i, identBuf, sizeof identBuf);
-        const unsigned matCols = mglPdGeometryPassthroughMatrixCols(
+        const unsigned matCols = mglPdTessPassthroughMatrixCols(
             output->gl_type);
-        const unsigned matRows = mglPdGeometryPassthroughMatrixRows(
+        const unsigned matRows = mglPdTessPassthroughMatrixRows(
             output->gl_type);
         if (matCols > 0u) {
             const char *colSwizzle =
-                mglPdGeometryPassthroughColumnSwizzle(matRows);
+                mglPdTessPassthroughColumnSwizzle(matRows);
             if (!colSwizzle || !ident) goto done;
             const unsigned baseSlot =
                 (unsigned)(MGL_AIR_PER_VERTEX_STRIDE / 16u + output->location);
@@ -815,7 +441,7 @@ int mglRenderPassEnsureAIRTessEvalPassthroughFunctionForProgram(void *renderer,
             }
             continue;
         }
-        const char *swizzle = mglPdGeometryPassthroughSwizzle(output->gl_type);
+        const char *swizzle = mglPdTessPassthroughSwizzle(output->gl_type);
         if (!swizzle || !ident) goto done;
         mglPdSourceAppendF(
             &src,

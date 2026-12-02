@@ -473,6 +473,12 @@ MGL_AIR_STATIC_ASSERT(MGL_COMPUTE_ABI_RUNTIME_ARRAY_SIZE_BUFFER_INDEX !=
                           MGL_AIR_GS_SLOT_GATHER_PARAMS,
                       "GS runtime-size table must not alias gather params");
 
+enum {
+    MGL_AIR_GS_FLAG_RASTER_DISCARD = 1u << 0, /* force set_primitive_count_mesh(0) */
+    MGL_AIR_GS_FLAG_XFB_ACTIVE     = 1u << 1, /* write XFB stage-out + counts + vis */
+    MGL_AIR_GS_FLAG_QUERY_ACTIVE   = 1u << 2, /* accumulate generated count in meta */
+};
+
 typedef struct MGLAIRGSGatherParams {
     uint32_t vertices_per_instance;   /* record span per instance (capture
                                        * stride = max index + 1 for indexed,
@@ -491,10 +497,12 @@ typedef struct MGLAIRGSGatherParams {
      * location, value = capture offset / 16).  0 marks an unmapped slot
      * and falls back to the identity mapping. */
     uint32_t loc_map[32];
+    /* Runtime flags for AIR 2.9 Mesh Shader GS (MGL_AIR_GS_FLAG_*). */
+    uint32_t mesh_flags;
 } MGLAIRGSGatherParams;
 
-MGL_AIR_STATIC_ASSERT(sizeof(MGLAIRGSGatherParams) == 148u,
-                      "GS gather params is stride word plus a 32-entry map");
+MGL_AIR_STATIC_ASSERT(sizeof(MGLAIRGSGatherParams) == 152u,
+                      "GS gather params is stride + 32-entry map + mesh_flags");
 MGL_AIR_STATIC_ASSERT(offsetof(MGLAIRGSGatherParams, vertices_per_instance) == 0u,
                       "vertices_per_instance must lead the params");
 MGL_AIR_STATIC_ASSERT(MGL_AIR_GS_SLOT_GATHER == 30u,

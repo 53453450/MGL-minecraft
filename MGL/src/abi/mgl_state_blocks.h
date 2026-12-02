@@ -8,6 +8,26 @@
 extern "C" {
 #endif
 
+#ifndef MGL_SAMPLER_WRAP_SLOT_DEFINED
+#define MGL_SAMPLER_WRAP_SLOT_DEFINED
+#define MGL_SAMPLER_WRAP_SLOT_COUNT 16
+typedef struct MGLSamplerWrapSlot {
+    int32_t  wrap_s;
+    int32_t  wrap_t;
+    int32_t  wrap_r;
+    uint32_t reduction_mode;  /* 0=average, 1=min, 2=max */
+    int32_t  border[4];
+    uint32_t filters;         /* min_filter | (mag_filter << 16) */
+    uint32_t border_float[4]; /* IEEE754 float border, independent of int view */
+} MGLSamplerWrapSlot;
+#endif
+enum {
+    MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX      = 23u,
+    MGL_ABI_FRAG_COORD_PARAMS_BUFFER_INDEX = 30u,
+};
+
+MGL_ABI_STATIC_ASSERT(sizeof(MGLSamplerWrapSlot) == 52, "MGLSamplerWrapSlot layout check");
+
 #define MGL_ABI_MAX_COLOR_ATTACHMENTS 8u
 #define MGL_ABI_MAX_VIEWPORTS 16u
 #define MGL_ABI_MAX_VERTEX_ATTRIBS 16u
@@ -152,6 +172,10 @@ typedef struct MGLBlockResources {
     uint32_t              buffer_slot_count;
     MGLTextureBindingSlot texture_slots[MGL_ABI_MAX_STAGE_TEXTURES];
     MGLBufferBindingSlot  buffer_slots[MGL_ABI_MAX_STAGE_BUFFERS];
+    /* Integer textureGather reads wrap and border from buffer slot 23.
+     * One table per stage; the shader indexes by its texture slot. */
+    MGLSamplerWrapSlot    sampler_wrap_vs[MGL_SAMPLER_WRAP_SLOT_COUNT];
+    MGLSamplerWrapSlot    sampler_wrap_fs[MGL_SAMPLER_WRAP_SLOT_COUNT];
 } MGLBlockResources;
 
 typedef struct MGLBlockUniforms {
@@ -208,7 +232,7 @@ MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockBlend) == 296, "MGLBlockBlend layout check"
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockViewport) == 1040, "MGLBlockViewport layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockVertexInput) == 656, "MGLBlockVertexInput layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockProgram) == 64, "MGLBlockProgram layout check");
-MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockResources) == 1168, "MGLBlockResources layout check");
+MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockResources) == 2832, "MGLBlockResources layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockUniforms) == 40, "MGLBlockUniforms layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockFramebuffer) == 240, "MGLBlockFramebuffer layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockMisc) == 40, "MGLBlockMisc layout check");

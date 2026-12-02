@@ -1036,14 +1036,57 @@ int main(int argc, const char *argv[]) {
                 fprintf(stderr, "newFunctionWithName FAIL (gs)\n");
                 return 1;
             }
+            if (gsFn.functionType != MTLFunctionTypeMesh) {
+                fprintf(stderr, "GS_FN_TYPE_FAIL: expected MTLFunctionTypeMesh (%lu), got %lu\n",
+                        (unsigned long)MTLFunctionTypeMesh,
+                        (unsigned long)gsFn.functionType);
+                return 1;
+            }
+            static const char *kGSFS =
+                "#version 450 core\n"
+                "layout(location = 0) in vec4 emitted_value;\n"
+                "layout(location = 0) out vec4 fragColor;\n"
+                "void main() { fragColor = vec4(emitted_value.r * 0.25, 0.5, 1.0, 1.0); }\n";
+            unsigned char *gsFsBytes = NULL;
+            size_t gsFsSize = 0;
+            if (mglShaderCompileGLSL(kGSFS, MGL_STAGE_FRAGMENT,
+                                     &gsFsBytes, &gsFsSize,
+                                     err, sizeof err) != 0) {
+                fprintf(stderr, "gs-fs compile FAIL: %s\n", err);
+                return 1;
+            }
+            id<MTLLibrary> gsFsLib = loadLibrary(dev, gsFsBytes, gsFsSize, "gs-fs");
+            mglShaderFree(gsFsBytes);
+            if (!gsFsLib) return 1;
+            id<MTLFunction> gsFsFn = [gsFsLib newFunctionWithName:@"main"];
+            if (!gsFsFn) {
+                fprintf(stderr, "newFunctionWithName FAIL (gs-fs)\n");
+                return 1;
+            }
+            MTLMeshRenderPipelineDescriptor *gsDesc =
+                [[MTLMeshRenderPipelineDescriptor alloc] init];
+            gsDesc.meshFunction = gsFn;
+            gsDesc.fragmentFunction = gsFsFn;
+            gsDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
             NSError *gsErr = nil;
-            id<MTLComputePipelineState> gsPso =
-                [dev newComputePipelineStateWithFunction:gsFn error:&gsErr];
+            id<MTLRenderPipelineState> gsPso =
+                [dev newRenderPipelineStateWithMeshDescriptor:gsDesc
+                                                      options:MTLPipelineOptionNone
+                                                   reflection:nil
+                                                        error:&gsErr];
             if (!gsPso) {
-                fprintf(stderr, "GS_PSO_FAIL: %s\n",
+                fprintf(stderr, "GS_MESH_PSO_FAIL: %s\n",
                         gsErr.localizedDescription.UTF8String ?: "?");
                 return 1;
             }
+            MTLTextureDescriptor *gsTexDesc =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                   width:16
+                                                                  height:16
+                                                               mipmapped:NO];
+            gsTexDesc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            gsTexDesc.storageMode = MTLStorageModeShared;
+            id<MTLTexture> gsRT = [dev newTextureWithDescriptor:gsTexDesc];
             float gsIn[3][MGL_AIR_PER_VERTEX_STRIDE / sizeof(float)] = {
                 {-1.0f, -1.0f, 0.0f, 1.0f, 2.0f},
                 { 1.0f, -1.0f, 0.0f, 1.0f, 4.0f},
@@ -1064,6 +1107,7 @@ int main(int argc, const char *argv[]) {
             gsGatherParams.vertices_per_instance = 3u;
             gsGatherParams.primitives_per_instance = 1u;
             gsGatherParams.stage_in_stride = MGL_AIR_PER_VERTEX_STRIDE;
+            gsGatherParams.mesh_flags = MGL_AIR_GS_FLAG_XFB_ACTIVE;
             const uint32_t gsGatherIndices[3] = {0u, 1u, 2u};
             id<MTLBuffer> gsGather = [dev newBufferWithBytes:gsGatherIndices
                                                      length:sizeof gsGatherIndices
@@ -1078,27 +1122,43 @@ int main(int argc, const char *argv[]) {
                                                           options:MTLResourceStorageModeShared];
             memset(gsOutput.contents, 0, gsOutput.length);
             memset(gsCount.contents, 0, gsCount.length);
+            MTLRenderPassDescriptor *gsRpd =
+                [MTLRenderPassDescriptor renderPassDescriptor];
+            gsRpd.colorAttachments[0].texture = gsRT;
+            gsRpd.colorAttachments[0].loadAction = MTLLoadActionClear;
+            gsRpd.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+            gsRpd.colorAttachments[0].storeAction = MTLStoreActionStore;
             id<MTLCommandBuffer> gcb = [cq commandBuffer];
-            id<MTLComputeCommandEncoder> genc = [gcb computeCommandEncoder];
-            [genc setComputePipelineState:gsPso];
-            [genc setBuffer:gsInput offset:0 atIndex:MGL_AIR_GS_SLOT_INPUT];
-            [genc setBuffer:gsOutput offset:0 atIndex:MGL_AIR_GS_SLOT_OUTPUT];
-            [genc setBuffer:gsCount offset:0 atIndex:MGL_AIR_GS_SLOT_COUNTS];
-            [genc setBuffer:gsGather offset:0 atIndex:MGL_AIR_GS_SLOT_GATHER];
-            [genc setBytes:&gsGatherParams length:sizeof gsGatherParams
-                   atIndex:MGL_AIR_GS_SLOT_GATHER_PARAMS];
-            [genc setBuffer:gsXfb offset:0 atIndex:MGL_AIR_GS_SLOT_XFB];
-            [genc setBuffer:gsMeta offset:0 atIndex:MGL_AIR_GS_SLOT_XFB_META];
-            [genc setBuffer:gsVisibility offset:0
-                   atIndex:MGL_AIR_GS_SLOT_XFB_VIS];
-            [genc dispatchThreads:MTLSizeMake(1, 1, 1)
-              threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+            id<MTLRenderCommandEncoder> genc =
+                [gcb renderCommandEncoderWithDescriptor:gsRpd];
+            [genc setRenderPipelineState:gsPso];
+            [genc setMeshBuffer:gsInput offset:0 atIndex:MGL_AIR_GS_SLOT_INPUT];
+            [genc setMeshBuffer:gsOutput offset:0 atIndex:MGL_AIR_GS_SLOT_OUTPUT];
+            [genc setMeshBuffer:gsCount offset:0 atIndex:MGL_AIR_GS_SLOT_COUNTS];
+            [genc setMeshBuffer:gsGather offset:0 atIndex:MGL_AIR_GS_SLOT_GATHER];
+            [genc setMeshBytes:&gsGatherParams length:sizeof gsGatherParams
+                       atIndex:MGL_AIR_GS_SLOT_GATHER_PARAMS];
+            [genc setMeshBuffer:gsXfb offset:0 atIndex:MGL_AIR_GS_SLOT_XFB];
+            [genc setMeshBuffer:gsMeta offset:0 atIndex:MGL_AIR_GS_SLOT_XFB_META];
+            [genc setMeshBuffer:gsVisibility offset:0
+                        atIndex:MGL_AIR_GS_SLOT_XFB_VIS];
+            [genc drawMeshThreadgroups:MTLSizeMake(1, 1, 1)
+           threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1)
+             threadsPerMeshThreadgroup:MTLSizeMake(32, 1, 1)];
             [genc endEncoding];
             [gcb commit];
             [gcb waitUntilCompleted];
             if (gcb.status == MTLCommandBufferStatusError) {
-                fprintf(stderr, "GS_DISPATCH_FAIL: %s\n",
+                fprintf(stderr, "GS_MESH_DRAW_FAIL: %s\n",
                         gcb.error.localizedDescription.UTF8String ?: "?");
+                return 1;
+            }
+            uint8_t gsPx[4] = {0, 0, 0, 0};
+            [gsRT getBytes:gsPx bytesPerRow:16 * 4
+                fromRegion:MTLRegionMake2D(2, 13, 1, 1) mipmapLevel:0];
+            if (gsPx[2] < 200 || gsPx[3] < 200) {
+                fprintf(stderr, "GS_MESH_RASTER_FAIL: px=(%u,%u,%u,%u)\n",
+                        gsPx[0], gsPx[1], gsPx[2], gsPx[3]);
                 return 1;
             }
             float *gsOut = (float *)gsOutput.contents +
@@ -1466,10 +1526,37 @@ int main(int argc, const char *argv[]) {
             if (!runtimeGSLib) return 1;
             id<MTLFunction> runtimeGSFn =
                 [runtimeGSLib newFunctionWithName:@"main"];
+            if (!runtimeGSFn || runtimeGSFn.functionType != MTLFunctionTypeMesh) {
+                fprintf(stderr, "GS_RUNTIME_LENGTH_FN_TYPE_FAIL\n");
+                return 1;
+            }
+            static const char *kRTDummyFS =
+                "#version 450 core\n"
+                "layout(location = 0) out vec4 c;\n"
+                "void main() { c = vec4(1.0); }\n";
+            unsigned char *rtFsBytes = NULL;
+            size_t rtFsSize = 0;
+            if (mglShaderCompileGLSL(kRTDummyFS, MGL_STAGE_FRAGMENT,
+                                     &rtFsBytes, &rtFsSize,
+                                     err, sizeof err) != 0) {
+                fprintf(stderr, "GS_RUNTIME_LENGTH_FS_FAIL: %s\n", err);
+                return 1;
+            }
+            id<MTLLibrary> rtFsLib = loadLibrary(dev, rtFsBytes, rtFsSize, "gs-rt-fs");
+            mglShaderFree(rtFsBytes);
+            if (!rtFsLib) return 1;
+            id<MTLFunction> rtFsFn = [rtFsLib newFunctionWithName:@"main"];
+            MTLMeshRenderPipelineDescriptor *rtDesc =
+                [[MTLMeshRenderPipelineDescriptor alloc] init];
+            rtDesc.meshFunction = runtimeGSFn;
+            rtDesc.fragmentFunction = rtFsFn;
+            rtDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
             NSError *runtimeGSErr = nil;
-            id<MTLComputePipelineState> runtimeGSPSO =
-                [dev newComputePipelineStateWithFunction:runtimeGSFn
-                                                   error:&runtimeGSErr];
+            id<MTLRenderPipelineState> runtimeGSPSO =
+                [dev newRenderPipelineStateWithMeshDescriptor:rtDesc
+                                                      options:MTLPipelineOptionNone
+                                                   reflection:nil
+                                                        error:&runtimeGSErr];
             if (!runtimeGSPSO) {
                 fprintf(stderr, "GS_RUNTIME_LENGTH_PSO_FAIL: %s\n",
                         runtimeGSErr.localizedDescription.UTF8String ?: "?");
@@ -1499,32 +1586,53 @@ int main(int argc, const char *argv[]) {
             const uint32_t gatherIndex = 0u;
             id<MTLBuffer> gather = [dev newBufferWithBytes:&gatherIndex
                 length:sizeof gatherIndex options:MTLResourceStorageModeShared];
-            const MGLAIRGSGatherParams gatherParams = {1u, 1u, 0u, 0u};
+            MGLAIRGSGatherParams gatherParams = {};
+            gatherParams.vertices_per_instance = 1u;
+            gatherParams.primitives_per_instance = 1u;
+            gatherParams.mesh_flags = MGL_AIR_GS_FLAG_RASTER_DISCARD;
             id<MTLBuffer> xfb = [dev newBufferWithLength:MGL_AIR_PER_VERTEX_STRIDE
                 options:MTLResourceStorageModeShared];
             MGLAIRGSXFBMeta xfbMeta = {};
             id<MTLBuffer> meta = [dev newBufferWithBytes:&xfbMeta
                 length:sizeof xfbMeta options:MTLResourceStorageModeShared];
+            id<MTLBuffer> vis = [dev newBufferWithLength:16u
+                options:MTLResourceStorageModeShared];
             memset(output.contents, 0, output.length);
             memset(counts.contents, 0, counts.length);
 
+            MTLTextureDescriptor *rtTexDesc =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                   width:4
+                                                                  height:4
+                                                               mipmapped:NO];
+            rtTexDesc.usage = MTLTextureUsageRenderTarget;
+            rtTexDesc.storageMode = MTLStorageModePrivate;
+            id<MTLTexture> rtTex = [dev newTextureWithDescriptor:rtTexDesc];
+            MTLRenderPassDescriptor *rtRpd =
+                [MTLRenderPassDescriptor renderPassDescriptor];
+            rtRpd.colorAttachments[0].texture = rtTex;
+            rtRpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+            rtRpd.colorAttachments[0].storeAction = MTLStoreActionDontCare;
+
             id<MTLCommandBuffer> runtimeGSCB = [cq commandBuffer];
-            id<MTLComputeCommandEncoder> runtimeGSEnc =
-                [runtimeGSCB computeCommandEncoder];
-            [runtimeGSEnc setComputePipelineState:runtimeGSPSO];
-            [runtimeGSEnc setBuffer:runtimeData offset:0 atIndex:0];
-            [runtimeGSEnc setBuffer:sizeTable offset:0
-                             atIndex:MGL_COMPUTE_ABI_RUNTIME_ARRAY_SIZE_BUFFER_INDEX];
-            [runtimeGSEnc setBuffer:input offset:0 atIndex:MGL_AIR_GS_SLOT_INPUT];
-            [runtimeGSEnc setBuffer:output offset:0 atIndex:MGL_AIR_GS_SLOT_OUTPUT];
-            [runtimeGSEnc setBuffer:counts offset:0 atIndex:MGL_AIR_GS_SLOT_COUNTS];
-            [runtimeGSEnc setBuffer:gather offset:0 atIndex:MGL_AIR_GS_SLOT_GATHER];
-            [runtimeGSEnc setBytes:&gatherParams length:sizeof gatherParams
-                           atIndex:MGL_AIR_GS_SLOT_GATHER_PARAMS];
-            [runtimeGSEnc setBuffer:xfb offset:0 atIndex:MGL_AIR_GS_SLOT_XFB];
-            [runtimeGSEnc setBuffer:meta offset:0 atIndex:MGL_AIR_GS_SLOT_XFB_META];
-            [runtimeGSEnc dispatchThreads:MTLSizeMake(1, 1, 1)
-                    threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+            id<MTLRenderCommandEncoder> runtimeGSEnc =
+                [runtimeGSCB renderCommandEncoderWithDescriptor:rtRpd];
+            [runtimeGSEnc setRenderPipelineState:runtimeGSPSO];
+            [runtimeGSEnc setMeshBuffer:runtimeData offset:0 atIndex:0];
+            [runtimeGSEnc setMeshBuffer:sizeTable offset:0
+                                atIndex:MGL_COMPUTE_ABI_RUNTIME_ARRAY_SIZE_BUFFER_INDEX];
+            [runtimeGSEnc setMeshBuffer:input offset:0 atIndex:MGL_AIR_GS_SLOT_INPUT];
+            [runtimeGSEnc setMeshBuffer:output offset:0 atIndex:MGL_AIR_GS_SLOT_OUTPUT];
+            [runtimeGSEnc setMeshBuffer:counts offset:0 atIndex:MGL_AIR_GS_SLOT_COUNTS];
+            [runtimeGSEnc setMeshBuffer:gather offset:0 atIndex:MGL_AIR_GS_SLOT_GATHER];
+            [runtimeGSEnc setMeshBytes:&gatherParams length:sizeof gatherParams
+                               atIndex:MGL_AIR_GS_SLOT_GATHER_PARAMS];
+            [runtimeGSEnc setMeshBuffer:xfb offset:0 atIndex:MGL_AIR_GS_SLOT_XFB];
+            [runtimeGSEnc setMeshBuffer:meta offset:0 atIndex:MGL_AIR_GS_SLOT_XFB_META];
+            [runtimeGSEnc setMeshBuffer:vis offset:0 atIndex:MGL_AIR_GS_SLOT_XFB_VIS];
+            [runtimeGSEnc drawMeshThreadgroups:MTLSizeMake(1, 1, 1)
+                   threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1)
+                     threadsPerMeshThreadgroup:MTLSizeMake(32, 1, 1)];
             [runtimeGSEnc endEncoding];
             [runtimeGSCB commit];
             [runtimeGSCB waitUntilCompleted];
@@ -1739,6 +1847,154 @@ int main(int argc, const char *argv[]) {
                 return 1;
             }
             printf("XFB_OK\n");
+        }
+
+        /* General GLSL 4.60 Mesh GS GPU execution: while-loop, helper function
+         * calling EmitVertex(), early return on invocation 0, UBO + SSBO,
+         * invocations = 2, gl_Layer, gl_ViewportIndex, gl_PrimitiveID. */
+        {
+            static const char *kGeneralMeshGS =
+                "#version 460 core\n"
+                "layout(points, invocations = 2) in;\n"
+                "layout(triangle_strip, max_vertices = 3) out;\n"
+                "layout(std140, binding = 0) uniform Params { vec4 tint; };\n"
+                "layout(std430, binding = 1) buffer Log { uint hits[2]; };\n"
+                "layout(location = 0) out vec4 vColor;\n"
+                "void emitTriVert(vec2 xy, vec4 col) {\n"
+                "    gl_Position = vec4(xy, 0.0, 1.0);\n"
+                "    gl_Layer = 0;\n"
+                "    gl_ViewportIndex = 0;\n"
+                "    gl_PrimitiveID = gl_PrimitiveIDIn + gl_InvocationID;\n"
+                "    vColor = col;\n"
+                "    EmitVertex();\n"
+                "}\n"
+                "void main() {\n"
+                "    if (gl_InvocationID == 0) {\n"
+                "        hits[0] = 42u;\n"
+                "        return;\n"
+                "    }\n"
+                "    hits[1] = 99u;\n"
+                "    int k = 0;\n"
+                "    while (k < 3) {\n"
+                "        vec2 p = (k == 0) ? vec2(-1.0, -1.0)\n"
+                "               : (k == 1) ? vec2( 3.0, -1.0)\n"
+                "                          : vec2(-1.0,  3.0);\n"
+                "        emitTriVert(p, tint);\n"
+                "        k++;\n"
+                "    }\n"
+                "    EndPrimitive();\n"
+                "}\n";
+            static const char *kGeneralMeshFS =
+                "#version 460 core\n"
+                "layout(location = 0) in vec4 vColor;\n"
+                "layout(location = 0) out vec4 fragColor;\n"
+                "void main() { fragColor = vColor; }\n";
+            unsigned char *gmBytes = NULL, *gmFsBytes = NULL;
+            size_t gmSize = 0, gmFsSize = 0;
+            if (mglShaderCompileGLSL(kGeneralMeshGS, MGL_STAGE_GEOMETRY,
+                                     &gmBytes, &gmSize, err, sizeof err) != 0) {
+                fprintf(stderr, "GENERAL_MESH_GS_COMPILE_FAIL: %s\n", err);
+                return 1;
+            }
+            if (mglShaderCompileGLSL(kGeneralMeshFS, MGL_STAGE_FRAGMENT,
+                                     &gmFsBytes, &gmFsSize, err, sizeof err) != 0) {
+                fprintf(stderr, "GENERAL_MESH_FS_COMPILE_FAIL: %s\n", err);
+                mglShaderFree(gmBytes);
+                return 1;
+            }
+            id<MTLLibrary> gmLib = loadLibrary(dev, gmBytes, gmSize, "gen-mesh-gs");
+            id<MTLLibrary> gmFsLib = loadLibrary(dev, gmFsBytes, gmFsSize, "gen-mesh-fs");
+            mglShaderFree(gmBytes);
+            mglShaderFree(gmFsBytes);
+            if (!gmLib || !gmFsLib) return 1;
+            id<MTLFunction> gmFn = [gmLib newFunctionWithName:@"main"];
+            id<MTLFunction> gmFsFn = [gmFsLib newFunctionWithName:@"main"];
+            if (!gmFn || !gmFsFn || gmFn.functionType != MTLFunctionTypeMesh) {
+                fprintf(stderr, "GENERAL_MESH_GS_FN_FAIL\n");
+                return 1;
+            }
+            MTLMeshRenderPipelineDescriptor *gmDesc =
+                [[MTLMeshRenderPipelineDescriptor alloc] init];
+            gmDesc.meshFunction = gmFn;
+            gmDesc.fragmentFunction = gmFsFn;
+            gmDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            NSError *gmErr = nil;
+            id<MTLRenderPipelineState> gmPso =
+                [dev newRenderPipelineStateWithMeshDescriptor:gmDesc
+                                                      options:MTLPipelineOptionNone
+                                                   reflection:nil
+                                                        error:&gmErr];
+            if (!gmPso) {
+                fprintf(stderr, "GENERAL_MESH_GS_PSO_FAIL: %s\n",
+                        gmErr.localizedDescription.UTF8String ?: "?");
+                return 1;
+            }
+            MTLTextureDescriptor *gmTexDesc =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                   width:8
+                                                                  height:8
+                                                               mipmapped:NO];
+            gmTexDesc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            gmTexDesc.storageMode = MTLStorageModeShared;
+            id<MTLTexture> gmRT = [dev newTextureWithDescriptor:gmTexDesc];
+            float uboTint[4] = {0.25f, 0.75f, 0.5f, 1.0f};
+            id<MTLBuffer> uboBuf = [dev newBufferWithBytes:uboTint length:sizeof uboTint
+                                                   options:MTLResourceStorageModeShared];
+            uint32_t ssboInit[2] = {0u, 0u};
+            id<MTLBuffer> ssboBuf = [dev newBufferWithBytes:ssboInit length:sizeof ssboInit
+                                                    options:MTLResourceStorageModeShared];
+            float gmIn[MGL_AIR_PER_VERTEX_STRIDE / sizeof(float)] = {0.0f, 0.0f, 0.0f, 1.0f};
+            id<MTLBuffer> gmInBuf = [dev newBufferWithBytes:gmIn length:sizeof gmIn
+                                                    options:MTLResourceStorageModeShared];
+            id<MTLBuffer> gmDummy = [dev newBufferWithLength:64 options:MTLResourceStorageModeShared];
+            memset(gmDummy.contents, 0, 64);
+            const uint32_t gmGatherIdx = 0u;
+            id<MTLBuffer> gmGather = [dev newBufferWithBytes:&gmGatherIdx length:4
+                                                     options:MTLResourceStorageModeShared];
+            MGLAIRGSGatherParams gmParams = {};
+            gmParams.vertices_per_instance = 1u;
+            gmParams.primitives_per_instance = 1u;
+            gmParams.stage_in_stride = MGL_AIR_PER_VERTEX_STRIDE;
+            MTLRenderPassDescriptor *gmRpd = [MTLRenderPassDescriptor renderPassDescriptor];
+            gmRpd.colorAttachments[0].texture = gmRT;
+            gmRpd.colorAttachments[0].loadAction = MTLLoadActionClear;
+            gmRpd.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+            gmRpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLCommandBuffer> gmCB = [cq commandBuffer];
+            id<MTLRenderCommandEncoder> gmEnc = [gmCB renderCommandEncoderWithDescriptor:gmRpd];
+            [gmEnc setRenderPipelineState:gmPso];
+            [gmEnc setMeshBuffer:ssboBuf offset:0 atIndex:0];
+            [gmEnc setMeshBuffer:uboBuf offset:0 atIndex:1];
+            [gmEnc setMeshBuffer:gmInBuf offset:0 atIndex:MGL_AIR_GS_SLOT_INPUT];
+            [gmEnc setMeshBuffer:gmDummy offset:0 atIndex:MGL_AIR_GS_SLOT_OUTPUT];
+            [gmEnc setMeshBuffer:gmDummy offset:0 atIndex:MGL_AIR_GS_SLOT_COUNTS];
+            [gmEnc setMeshBuffer:gmGather offset:0 atIndex:MGL_AIR_GS_SLOT_GATHER];
+            [gmEnc setMeshBytes:&gmParams length:sizeof gmParams
+                        atIndex:MGL_AIR_GS_SLOT_GATHER_PARAMS];
+            [gmEnc setMeshBuffer:gmDummy offset:0 atIndex:MGL_AIR_GS_SLOT_XFB];
+            [gmEnc setMeshBuffer:gmDummy offset:0 atIndex:MGL_AIR_GS_SLOT_XFB_META];
+            [gmEnc setMeshBuffer:gmDummy offset:0 atIndex:MGL_AIR_GS_SLOT_XFB_VIS];
+            [gmEnc drawMeshThreadgroups:MTLSizeMake(1, 2, 1)
+            threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1)
+              threadsPerMeshThreadgroup:MTLSizeMake(32, 1, 1)];
+            [gmEnc endEncoding];
+            [gmCB commit];
+            [gmCB waitUntilCompleted];
+            const uint32_t *hits = (const uint32_t *)ssboBuf.contents;
+            uint8_t gmPx[4] = {0, 0, 0, 0};
+            [gmRT getBytes:gmPx bytesPerRow:8 * 4
+                fromRegion:MTLRegionMake2D(4, 4, 1, 1) mipmapLevel:0];
+            if (gmCB.status == MTLCommandBufferStatusError ||
+                hits[0] != 42u || hits[1] != 99u ||
+                abs((int)gmPx[0] - 64) > 2 || abs((int)gmPx[1] - 191) > 2 ||
+                abs((int)gmPx[2] - 128) > 2 || gmPx[3] < 250) {
+                fprintf(stderr,
+                        "GENERAL_MESH_GS_VALUE_FAIL: status=%lu hits=(%u,%u) px=(%u,%u,%u,%u)\n",
+                        (unsigned long)gmCB.status, hits[0], hits[1],
+                        gmPx[0], gmPx[1], gmPx[2], gmPx[3]);
+                return 1;
+            }
+            printf("GENERAL_MESH_GS_OK\n");
         }
 
         return checkValues(dev, pso);

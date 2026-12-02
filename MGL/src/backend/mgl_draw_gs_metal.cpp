@@ -8,6 +8,15 @@
  * See LICENSE-APACHE-2.0, LICENSE, and LICENSING.md.
  */
 
+/*
+ * General AIR 2.9 Metal Mesh Shader Geometry Shader execution path.
+ *
+ * Replaces the legacy Compute GS + Passthrough VS expansion with direct
+ * MTLMeshRenderPipelineDescriptor + drawMeshThreadgroups execution inside
+ * the active render pass. Zero Compute GS pipeline, zero passthrough VS,
+ * zero intermediate GS output buffer on non-XFB draws.
+ */
+
 #include "mgl_draw_gs.h"
 #include "mgl_env_flags.h"
 
@@ -15,7 +24,6 @@
 
 #include "mgl_air_gs_abi.h"
 #include "mgl_aux_assets.h"
-#include "mgl_compute_pipeline_cache.h"
 #include "mgl_draw_encode.h"
 #include "mgl_draw_tess.h"
 #include "mgl_render_api_command.h"
@@ -40,13 +48,10 @@ extern "C" Program *mglResolveProgramForStageFromState(GLMContext ctx, int stage
 extern "C" GLboolean mglHasActiveIndexedPrimitiveQuery(GLMContext ctx);
 extern "C" GLboolean mglHasActivePrimitiveQuery(GLMContext ctx);
 extern "C" GLboolean mglHasActiveGeometryShaderQuery(GLMContext ctx);
-extern "C" int mglTessComputePipelineReady(int create_ok, int has_handle);
 extern "C" int mglTessCommandBufferNeedsNew(int has_state, uint32_t status);
 
 namespace {
 
-/* PERF-007: GS raster success mutates program/bindings/VBs/attachments, not
- * every GL domain; keep DIRTY_ALL on error/early-exit paths only. */
 constexpr uint32_t kMglGsRasterSuccessDirty =
     DIRTY_VAO | DIRTY_BUFFER | DIRTY_TEX | DIRTY_TEX_BINDING | DIRTY_SAMPLER |
     DIRTY_PROGRAM | DIRTY_RENDER_STATE | DIRTY_BUFFER_BASE_STATE | DIRTY_FBO;
@@ -102,17 +107,16 @@ static int gs_ops_ready(const MGLGsMetalExpansionHostOps *ops)
 {
     return ops && ops->renderer && ops->create_buffer &&
            ops->create_buffer_with_bytes && ops->buffer_contents &&
-           ops->buffer_length && ops->ensure_command_buffer && ops->bind_draw_textures &&
-           ops->mtl_for_buffer && ops->fill_compute_bindings &&
-           ops->command_buffer_owner && ops->recovery_owner &&
-           ops->set_expansion && ops->mark_cb_has_work && ops->begin_blit &&
-           ops->blit_copy && ops->end_blit && ops->process_gl_state &&
-           ops->encoder_has_current && ops->raster_empty && ops->fully_culled &&
+           ops->buffer_length && ops->ensure_command_buffer &&
+           ops->bind_draw_textures && ops->mtl_for_buffer &&
+           ops->fill_compute_bindings && ops->command_buffer_owner &&
+           ops->recovery_owner && ops->set_expansion && ops->mark_cb_has_work &&
+           ops->begin_blit && ops->blit_copy && ops->end_blit &&
+           ops->process_gl_state && ops->encoder_has_current &&
+           ops->raster_empty && ops->fully_culled &&
            ops->apply_polygon_offset && ops->binding_state_owner &&
            ops->rebind_fragment_after_gs && ops->encoder_owner &&
-           ops->flush_command_buffer &&
-           ops->record_queries && ops->set_vertex_buffer &&
-           ops->draw_primitives && ops->draw_primitives_indirect;
+           ops->flush_command_buffer && ops->record_queries;
 }
 
 } // namespace
@@ -134,6 +138,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
     (void)indices;
     (void)baseVertex;
     (void)baseInstance;
+    (void)label;
     (void)gs_input_mode;
     (void)indexed;
     (void)pending_stride;
@@ -147,7 +152,6 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
 
     OwnedList owned;
     owned.ops = ops;
-    int rc = 1;
 
     MGLAIRGSGatherParams gparams;
     std::memcpy(&gparams, gparams_in, sizeof(gparams));
@@ -158,32 +162,12 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
     const uint64_t recordsPerPrimitive = gsLayout.records_per_primitive;
     const uint32_t maxVertices =
         mglDrawGsMaxVerticesOut(program->geometry_vertices_out);
-    const GLuint primitiveCount =
-        gsLayout.work_item_count /
-        (uint32_t)(instanceCount > 0 ? instanceCount : 1);
-    (void)primitiveCount;
-
-    void *pipelineHandle = NULL;
-    char pipelineError[2048] = {0};
-    const int pipelineResult = mglGetOrCreateProgramComputePipeline(
-        program, _GEOMETRY_SHADER, &pipelineHandle, pipelineError,
-        sizeof(pipelineError));
-    void *pipeline =
-        mglTessComputePipelineReady(pipelineResult, pipelineHandle ? 1 : 0)
-            ? pipelineHandle
-            : NULL;
-    if (!pipeline) {
-        gs_logf(ops, "MGL GS ERROR: compute PSO failed program=%u: %s",
-                (unsigned)program->name,
-                pipelineError[0] ? pipelineError : "unknown error");
-        ctx->active_state->dirty_bits = DIRTY_ALL;
-        return 1;
-    }
-    owned.track(pipeline);
 
     MGLRenderCommandBufferState commandState = {0};
     const int hasCommandState = mglRenderCommandBufferOwnerHasState(
-        reinterpret_cast<MGLCommandBufferOwner*>(ops->command_buffer_owner(ops->renderer)), &commandState);
+        reinterpret_cast<MGLCommandBufferOwner *>(
+            ops->command_buffer_owner(ops->renderer)),
+        &commandState);
     if (mglTessCommandBufferNeedsNew(hasCommandState, commandState.status)) {
         if (!ops->ensure_command_buffer(ops->renderer)) {
             ctx->active_state->dirty_bits = DIRTY_ALL;
@@ -191,51 +175,58 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         }
     }
 
-    const uint64_t outputSize = (uint64_t)gsLayout.output_bytes;
-    void *output = ops->create_buffer(ops->renderer, outputSize);
-    owned.track(output);
-    if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG)) {
-        const uint64_t mtlLen =
-            output && ops->buffer_length ? ops->buffer_length(output) : 0u;
-        gs_logf(ops,
-                "MGL GS DIAG outputSize=%llu stride=%llu recordsPerPrim=%llu "
-                "workItems=%u mtlLen=%llu",
-                (unsigned long long)outputSize, (unsigned long long)outputStride,
-                (unsigned long long)recordsPerPrimitive, (unsigned)workItemCount,
-                (unsigned long long)mtlLen);
-    }
-
-    const uint64_t countsRecordBytes = MGL_AIR_GS_COUNTS_RECORD_BYTES;
-    void *counts =
-        ops->create_buffer(ops->renderer, (uint64_t)gsLayout.counts_bytes);
-    owned.track(counts);
-    if (!output || !counts || !ops->buffer_contents(output) ||
-        !ops->buffer_contents(counts)) {
-        ctx->active_state->dirty_bits = DIRTY_ALL;
-        return -1;
-    }
-    std::memset(ops->buffer_contents(counts), 0,
-                (size_t)workItemCount * (size_t)countsRecordBytes);
-    std::memset(ops->buffer_contents(output), 0, (size_t)outputSize);
-    mglDrawGsPresetCounts(ops->buffer_contents(counts), workItemCount);
-
-    if (!ops->bind_draw_textures(ops->renderer, ctx)) {
-        ctx->active_state->dirty_bits = DIRTY_ALL;
-        return 1;
-    }
-
-    /* NOTE: ObjC callers use MGL_STATE(ctx) (renderer ivar _activeState);
-     * this C++ port reads ctx->active_state directly, matching the
-     * surrounding encode-path code. */
     TransformFeedback *xfbState = ctx->active_state->transform_feedback;
     const bool xfbActive =
         mglDrawGsXFBActive(xfbState != NULL, xfbState && xfbState->active,
                            xfbState && xfbState->paused) != 0;
+    const bool hasActiveQuery =
+        mglHasActiveIndexedPrimitiveQuery(ctx) ||
+        mglHasActivePrimitiveQuery(ctx) ||
+        mglHasActiveGeometryShaderQuery(ctx);
+    const bool rasterDiscard =
+        ctx->active_state->caps.rasterizer_discard != 0;
     const int xfbDiag = std::getenv("MGL_GS_XFB_DIAG") != NULL;
 
-    const bool gsSeparate = mglXfbSeparateAttribs(
-                                program->transform_feedback_buffer_mode) != 0;
-    (void)gsSeparate;
+    /* Set Mesh GS runtime flags on MGLAIRGSGatherParams. */
+    gparams.mesh_flags = 0u;
+    if (rasterDiscard) {
+        gparams.mesh_flags |= MGL_AIR_GS_FLAG_RASTER_DISCARD;
+    }
+    if (xfbActive) {
+        gparams.mesh_flags |= MGL_AIR_GS_FLAG_XFB_ACTIVE;
+    }
+    if (hasActiveQuery || xfbActive) {
+        gparams.mesh_flags |= MGL_AIR_GS_FLAG_QUERY_ACTIVE;
+    }
+
+    /* Non-XFB Mesh GS draws need ZERO output/counts buffers — only a tiny
+     * 64-byte dummy buffer for unused ABI buffer slots. */
+    void *dummyBuf = ops->create_buffer(ops->renderer, 64u);
+    owned.track(dummyBuf);
+    if (!dummyBuf || !ops->buffer_contents(dummyBuf)) {
+        ctx->active_state->dirty_bits = DIRTY_ALL;
+        return -1;
+    }
+    std::memset(ops->buffer_contents(dummyBuf), 0, 64u);
+
+    void *output = dummyBuf;
+    void *counts = dummyBuf;
+    if (xfbActive) {
+        const uint64_t outputSize = (uint64_t)gsLayout.output_bytes;
+        output = ops->create_buffer(ops->renderer, outputSize);
+        owned.track(output);
+        counts = ops->create_buffer(ops->renderer, (uint64_t)gsLayout.counts_bytes);
+        owned.track(counts);
+        if (!output || !counts || !ops->buffer_contents(output) ||
+            !ops->buffer_contents(counts)) {
+            ctx->active_state->dirty_bits = DIRTY_ALL;
+            return -1;
+        }
+        std::memset(ops->buffer_contents(counts), 0,
+                    (size_t)workItemCount * (size_t)MGL_AIR_GS_COUNTS_RECORD_BYTES);
+        std::memset(ops->buffer_contents(output), 0, (size_t)outputSize);
+        mglDrawGsPresetCounts(ops->buffer_contents(counts), workItemCount);
+    }
 
     MGLAIRGSXFBScatterParams scatterParams;
     std::memset(&scatterParams, 0, sizeof(scatterParams));
@@ -255,22 +246,6 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
     void *scatterPipeline = NULL;
 
     if (xfbActive) {
-        const uint32_t fieldCount = scatterParams.field_count;
-        if (xfbDiag) {
-            gs_logf(ops,
-                    "MGL GS XFB DIAG fields=%u buffers=%u varyings=%d mode=0x%x",
-                    fieldCount, xfbBufferCount,
-                    program->transform_feedback_varying_count,
-                    program->transform_feedback_buffer_mode);
-            for (uint32_t f = 0u; f < fieldCount; f++) {
-                gs_logf(ops, "  field[%u] buf=%u src=%u dst=%u bytes=%u", f,
-                        scatterParams.fields[f].buffer_index,
-                        scatterParams.fields[f].src_offset,
-                        scatterParams.fields[f].dst_offset,
-                        scatterParams.fields[f].byte_count);
-            }
-        }
-
         MGLGsXFBBufferBinding xfbBindings[MGL_AIR_GS_MAX_STREAMS];
         std::memset(xfbBindings, 0, sizeof(xfbBindings));
         for (uint32_t b = 0u; b < xfbBufferCount; b++) {
@@ -281,17 +256,10 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
                 &ctx->active_state->buffer_base[_TRANSFORM_FEEDBACK_BUFFER]
                      .buffers[b];
             if (!slot->buf) {
-                if (xfbDiag) {
-                    gs_logf(ops, "MGL GS XFB DIAG buffer[%u] no bound GL buffer",
-                            b);
-                }
                 continue;
             }
             void *mtl = ops->mtl_for_buffer(ops->renderer, slot->buf);
             if (!mtl) {
-                if (xfbDiag) {
-                    gs_logf(ops, "MGL GS XFB DIAG buffer[%u] no MTL backing", b);
-                }
                 continue;
             }
             BufferMap map = {0};
@@ -325,17 +293,6 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
             bufferDstOffset[b] = destPlan.buffers[b].dst_offset;
             bufferCapBytes[b] = destPlan.buffers[b].cap_bytes;
             bufferPhysBase[b] = destPlan.buffers[b].phys_base;
-        }
-        if (xfbDiag) {
-            for (uint32_t b = 0u; b < xfbBufferCount; b++) {
-                gs_logf(ops,
-                        "  buffer[%u] stride=%u cap=%u base=%u physTotal=%llu "
-                        "dstMTL=%p",
-                        b, scatterParams.buffers[b].stride,
-                        scatterParams.buffers[b].capacity_bytes,
-                        scatterParams.buffers[b].capture_base,
-                        (unsigned long long)physTotal, bufferDstMTL[b]);
-            }
         }
         mglDrawGsFillXFBScatterRuntime(
             &scatterParams, xfbBufferCount, (uint32_t)workItemCount,
@@ -393,13 +350,10 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         }
     }
 
-    uint64_t streamStride[MGL_AIR_GS_MAX_STREAMS] = {0};
     uint64_t bufferStride[MGL_AIR_GS_MAX_STREAMS] = {0};
     for (uint32_t b = 0u; b < MGL_AIR_GS_MAX_STREAMS; b++) {
-        streamStride[b] = scatterParams.buffers[b].stride;
         bufferStride[b] = scatterParams.buffers[b].stride;
     }
-    (void)streamStride;
     const uint32_t gsStreamCount =
         mglDrawGsStreamCount(program->geometry_stream_count);
 
@@ -423,44 +377,29 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         return -1;
     }
 
-    MGLRenderComputeExecutionResult executionResult = {0};
-    int gsQueryCountersReady = 0;
-    MGLRenderComputeExecutionPlan executionPlan = {0};
-    executionPlan.pipeline = pipeline;
+    if (!ops->bind_draw_textures(ops->renderer, ctx)) {
+        ctx->active_state->dirty_bits = DIRTY_ALL;
+        return 1;
+    }
+
+    /* Assemble GS Mesh-stage bindings (8 ABI slots + all GS user UBOs, SSBOs,
+     * atomics, default uniforms, buffer sizes, textures, samplers, images). */
+    MGLRenderComputeExecutionPlan meshBindPlan = {0};
     if (!mglDrawGsAppendCoreBindings(
-            &executionPlan, input, input_offset, output, counts,
-            gather_buf ? gather_buf : counts,
-            xfbCaptureBuffer ? xfbCaptureBuffer : NULL, xfbMetaBuf,
-            xfbVisBuffer ? xfbVisBuffer : counts, &gparams,
+            &meshBindPlan, input, input_offset, output, counts,
+            gather_buf ? gather_buf : dummyBuf,
+            xfbCaptureBuffer ? xfbCaptureBuffer : dummyBuf, xfbMetaBuf,
+            xfbVisBuffer ? xfbVisBuffer : dummyBuf, &gparams,
             (uint32_t)sizeof(gparams))) {
         ctx->active_state->dirty_bits = DIRTY_ALL;
         return -1;
     }
-    if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG)) {
-        Program *gp =
-            mglResolveProgramForStageFromState(ctx, _GEOMETRY_SHADER);
-        gs_logf(ops, "MGL GS DIAG GS uniform-constant resources: %u",
-                gp ? gp->shader_resources_list[_GEOMETRY_SHADER]
-                         [_UNIFORM_CONSTANT_RES]
-                             .count
-                   : 0u);
-    }
-    if (ops->gpu_capture_start) {
-        ops->gpu_capture_start(ops->renderer);
-    }
 
     MGLRenderCopyBackEntry copyBackEntries[31] = {{0}};
     uint32_t copyBackEntryCount = 0u;
-    /* `fill_compute_bindings` stores only borrowed MTL pointers in the plan and
-     * returns before we encode it, so it hands back a +1 keep-alive set for the
-     * temporaries it created while filling (isolated buffers, runtime-array-size
-     * constants, fallback samplers, storage-image views).  Track it so the set
-     * (and hence every borrowed pointer below) stays alive until the plan has
-     * been encoded and dispatched; releasing it earlier made setBuffer: retain
-     * a deallocated buffer. */
     void *gsBindingTemporaries = NULL;
     const int fillOK =
-        ops->fill_compute_bindings(ops->renderer, ctx, &executionPlan,
+        ops->fill_compute_bindings(ops->renderer, ctx, &meshBindPlan,
                                    copyBackEntries, 31u, &copyBackEntryCount,
                                    &gsBindingTemporaries);
     owned.track(gsBindingTemporaries);
@@ -468,59 +407,94 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         ctx->active_state->dirty_bits = DIRTY_ALL;
         return 1;
     }
-    if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG)) {
-        for (uint32_t bi = 0; bi < executionPlan.binding_op_count; bi++) {
-            const MGLRenderComputeBindingOp *op = &executionPlan.binding_ops[bi];
-            gs_logf(ops,
-                    "MGL GS DIAG binding[%u] kind=%u slot=%u offset=%llu "
-                    "buffer=%p",
-                    (unsigned)bi, (unsigned)op->kind, (unsigned)op->index,
-                    (unsigned long long)op->offset, op->buffer);
-        }
-    }
 
-    executionPlan.dispatch = (MGLRenderComputePlan){
-        .dispatch_kind = MGL_RENDER_COMPUTE_DISPATCH_DIRECT,
-        .groups_x = (uint32_t)workItemCount,
-        .groups_y = 1u,
-        .groups_z = 1u,
-        .local_x = 1u,
-        .local_y = 1u,
-        .local_z = 1u,
-    };
-    executionPlan.barrier_scope =
-        copyBackEntryCount ? MGL_RENDER_COMPUTE_BARRIER_BUFFERS
-                           : MGL_RENDER_COMPUTE_BARRIER_NONE;
-    const int requireCPUVisibility = mglDrawGsNeedCPUVisibility(
-        xfbActive ? 1 : 0,
-        (mglHasActiveIndexedPrimitiveQuery(ctx) ||
-         mglHasActivePrimitiveQuery(ctx) ||
-         mglHasActiveGeometryShaderQuery(ctx))
-            ? 1
-            : 0);
-    const int gsDiagnostic = mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG) != 0;
-    char executionError[256] = {0};
-    if (mglRenderExecuteComputeExecutionPlan(
-            reinterpret_cast<MGLCommandBufferOwner*>(ops->command_buffer_owner(ops->renderer)),
-            reinterpret_cast<MGLCommandBufferRecoveryOwner*>(ops->recovery_owner(ops->renderer)), &executionPlan, copyBackEntries,
-            copyBackEntryCount,
-            (requireCPUVisibility || gsDiagnostic) ? 1u : 0u, &executionResult,
-            executionError, sizeof(executionError)) != 0) {
-        if (executionResult.transaction.device_reset_requested &&
-            ops->note_device_reset) {
-            ops->note_device_reset(ops->renderer);
-        }
-        gs_logf(ops, "MGL GS ERROR: C++ execution transaction failed: %s",
-                executionError[0] ? executionError : "unknown error");
+    /* Bind the MTLMeshRenderPipelineState (meshFunction = GS AIR 2.9 !air.mesh,
+     * fragmentFunction = FS or discard stub) and prepare the active RenderPass. */
+    ops->set_expansion(ops->renderer, program, 1,
+                       mglDrawGsLastDrawMode(output_primitive));
+    if (!ops->process_gl_state(ops->renderer) ||
+        !ops->encoder_has_current(ops->renderer)) {
+        ops->set_expansion(ops->renderer, NULL, 0, 0);
         ctx->active_state->dirty_bits = DIRTY_ALL;
         return 1;
     }
-    gsQueryCountersReady = executionResult.transaction.waited != 0;
 
-    ops->set_expansion(ops->renderer, program, 1,
-                       mglDrawGsLastDrawMode(output_primitive));
-    /* PERF-007: success raster uses kMglGsRasterSuccessDirty; errors keep DIRTY_ALL. */
+    if (!mglEnvFlagIsEnabled(MGL_ENV_ABLATE_GS_REBIND)) {
+        void *binding = ops->binding_state_owner(ops->renderer);
+        if (binding) {
+            for (uint32_t slot = 0u; slot < 31u; slot++) {
+                (void)mglRenderBindingClearFragmentBuffer(
+                    reinterpret_cast<MGLBindingState *>(binding), slot);
+            }
+            const uint32_t tex_slots = (uint32_t)TEXTURE_UNITS;
+            for (uint32_t slot = 0u; slot < tex_slots; slot++) {
+                (void)mglRenderBindingClearFragmentTexture(
+                    reinterpret_cast<MGLBindingState *>(binding), slot);
+            }
+        }
+        if (!ops->rebind_fragment_after_gs(ops->renderer, ctx)) {
+            ops->set_expansion(ops->renderer, NULL, 0, 0);
+            ctx->active_state->dirty_bits = DIRTY_ALL;
+            return 1;
+        }
+    }
+    ops->apply_polygon_offset(ops->renderer, gs_output_mode);
 
+    if (ops->gpu_capture_start) {
+        ops->gpu_capture_start(ops->renderer);
+    }
+
+    /* Dispatch the Geometry Shader directly as a Metal Mesh Shader!
+     * Grid = (primsPerInst, invocations, instances), tg = (32, 1, 1). */
+    const uint32_t primsPerInst =
+        gparams.primitives_per_instance ? gparams.primitives_per_instance : 1u;
+    const uint32_t invocations =
+        (program->geometry_invocations > 0u &&
+         program->geometry_invocations <= 32u)
+            ? program->geometry_invocations
+            : 1u;
+    const uint32_t instances =
+        instanceCount > 0 ? (uint32_t)instanceCount : 1u;
+    char meshErr[256] = {0};
+    if (mglRenderEncodeMeshDrawForRenderEncoderOwner(
+            reinterpret_cast<MGLRenderEncoderOwner *>(
+                ops->encoder_owner(ops->renderer)),
+            meshBindPlan.binding_ops, meshBindPlan.binding_op_count,
+            primsPerInst, invocations, instances, 32u,
+            meshErr, sizeof(meshErr)) != 0) {
+        gs_logf(ops, "MGL MESH GS ERROR: drawMeshThreadgroups failed: %s",
+                meshErr[0] ? meshErr : "unknown");
+        ops->set_expansion(ops->renderer, NULL, 0, 0);
+        ctx->active_state->dirty_bits = DIRTY_ALL;
+        return 1;
+    }
+
+    ops->mark_cb_has_work(ops->renderer);
+
+    /* Copy back any isolated writable buffers written by the Mesh GS. */
+    if (copyBackEntryCount > 0u) {
+        void *cbBlit = ops->begin_blit(ops->renderer);
+        if (cbBlit) {
+            for (uint32_t ci = 0u; ci < copyBackEntryCount; ++ci) {
+                const MGLRenderCopyBackEntry &e = copyBackEntries[ci];
+                if (e.temporary && e.destination && e.length > 0u) {
+                    ops->blit_copy(cbBlit, const_cast<void *>(e.temporary), 0u,
+                                   const_cast<void *>(e.destination),
+                                   e.destination_offset, e.length);
+                }
+            }
+            ops->end_blit(cbBlit);
+        }
+    }
+
+    const int requireCPUVisibility = mglDrawGsNeedCPUVisibility(
+        xfbActive ? 1 : 0, hasActiveQuery ? 1 : 0);
+    if (requireCPUVisibility || xfbActive || copyBackEntryCount > 0u ||
+        mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG)) {
+        ops->flush_command_buffer(ops->renderer, 1);
+    }
+
+    /* Ordered multi-stream XFB scatter (only when XFB is active). */
     uint64_t bufferWritten[MGL_AIR_GS_MAX_STREAMS] = {0};
     if (xfbActive && xfbVisBuffer && xfbOffsetBuffer && xfbWrittenBuffer &&
         scatterPipeline && xfbCaptureBuffer &&
@@ -529,18 +503,11 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         ops->buffer_contents(xfbWrittenBuffer)) {
         uint32_t *vis = (uint32_t *)ops->buffer_contents(xfbVisBuffer);
         uint32_t *offsets = (uint32_t *)ops->buffer_contents(xfbOffsetBuffer);
-        if (xfbDiag && counts && ops->buffer_contents(counts) && output &&
-            ops->buffer_contents(output)) {
+        if (xfbDiag && counts && ops->buffer_contents(counts)) {
             const uint32_t *cw =
                 (const uint32_t *)ops->buffer_contents(counts);
-            const float *outPos =
-                (const float *)ops->buffer_contents(output);
-            outPos += (MGL_AIR_GS_HEADER_RECORDS * outputStride) / sizeof(float);
-            gs_logf(ops,
-                    "MGL GS XFB DIAG pass1 vertex_count=%u emit=%u vis[0]=%u "
-                    "out.pos={%g,%g,%g,%g}",
-                    cw[0], cw[MGL_AIR_GS_COUNTS_ARGS_WORDS + 2u], vis[0],
-                    outPos[0], outPos[1], outPos[2], outPos[3]);
+            gs_logf(ops, "MGL MESH GS XFB DIAG vertex_count=%u vis[0]=%u",
+                    cw[0], vis[0]);
         }
         mglDrawGsExclusivePrefixSum(vis, offsets, (uint32_t)workItemCount,
                                     xfbBufferCount);
@@ -557,9 +524,12 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         MGLRenderComputeExecutionResult scatterResult = {0};
         char scatterError[256] = {0};
         if (mglRenderExecuteComputeExecutionPlan(
-                reinterpret_cast<MGLCommandBufferOwner*>(ops->command_buffer_owner(ops->renderer)),
-                reinterpret_cast<MGLCommandBufferRecoveryOwner*>(ops->recovery_owner(ops->renderer)), &scatterPlan, NULL, 0u, 1u,
-                &scatterResult, scatterError, sizeof(scatterError)) != 0) {
+                reinterpret_cast<MGLCommandBufferOwner *>(
+                    ops->command_buffer_owner(ops->renderer)),
+                reinterpret_cast<MGLCommandBufferRecoveryOwner *>(
+                    ops->recovery_owner(ops->renderer)),
+                &scatterPlan, NULL, 0u, 1u, &scatterResult, scatterError,
+                sizeof(scatterError)) != 0) {
             if (scatterResult.transaction.device_reset_requested &&
                 ops->note_device_reset) {
                 ops->note_device_reset(ops->renderer);
@@ -628,10 +598,6 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
                          ->buffer_base[_TRANSFORM_FEEDBACK_BUFFER]
                          .buffers[b];
                 if (xfbTempBytes && slot->buf) {
-                    /* GL 4.6 §11.1.2.1: bytes no varying covers
-                     * (gl_SkipComponents) keep the destination contents,
-                     * including writes by an earlier binding of the same
-                     * buffer object in this draw. */
                     const uint32_t stride = scatterParams.buffers[b].stride;
                     std::vector<uint8_t> covered(stride, 0u);
                     for (uint32_t f = 0u; f < scatterParams.field_count; f++) {
@@ -707,8 +673,6 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
                 ops->end_blit(xfbBlit);
             }
         }
-        /* GL 4.6 §13.3: a primitive that does not fit in every buffer of
-         * its stream is recorded in none; stream 0 may feed any buffer. */
         bool queryWrittenSet = false;
         for (uint32_t b = 0u; b < xfbBufferCount; b++) {
             if (meta->buffer_stream[b] != 0u ||
@@ -725,207 +689,27 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         }
     }
     if (!queryMeta && xfbMetaBuf && ops->buffer_contents(xfbMetaBuf) &&
-        (mglHasActiveIndexedPrimitiveQuery(ctx) ||
-         mglHasActivePrimitiveQuery(ctx) ||
-         mglHasActiveGeometryShaderQuery(ctx))) {
+        hasActiveQuery) {
         queryMeta =
             (const MGLAIRGSXFBMeta *)ops->buffer_contents(xfbMetaBuf);
     }
-    if (gsQueryCountersReady && counts && ops->buffer_contents(counts)) {
+    if (queryMeta) {
         queryGenerated = mglDrawGsReduceGeneratedPrimitives(
             gs_output_mode, (uint32_t)workItemCount, maxVertices,
-            (const uint32_t *)ops->buffer_contents(counts), queryMeta);
-    } else if (queryMeta) {
-        queryGenerated = mglDrawGsReduceGeneratedPrimitives(
-            gs_output_mode, (uint32_t)workItemCount, maxVertices, NULL,
+            xfbActive ? (const uint32_t *)ops->buffer_contents(counts) : NULL,
             queryMeta);
     }
 
-    auto finish_queries_and_clear = [&](uint32_t dirtyAfter) {
-        ops->record_queries(ctx, queryGenerated, queryWritten,
-                            xfbActive ? 1 : 0, queryMeta, gsStreamCount,
-                            bufferWritten, bufferStride, workItemCount);
-        ops->set_expansion(ops->renderer, NULL, 0, 0);
-        ctx->active_state->dirty_bits = dirtyAfter;
-    };
-
-    if (mglDrawGsSkipRaster(
-            xfbActive ? 1 : 0,
-            ctx->active_state->caps.rasterizer_discard ? 1 : 0)) {
-        ops->mark_cb_has_work(ops->renderer);
-        finish_queries_and_clear(DIRTY_ALL);
-        return 1;
-    }
-    if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG)) {
-        gs_logf(ops, "MGL GS DIAG rasterize-check empty=%d culled=%d enc=%d",
-                ops->raster_empty(ops->renderer),
-                ops->fully_culled(ops->renderer, gs_output_mode),
-                ops->encoder_has_current(ops->renderer));
-    }
-    if (!mglDrawGsPassthroughRasterReady(
-            ops->process_gl_state(ops->renderer),
-            ops->encoder_has_current(ops->renderer),
-            ops->raster_empty(ops->renderer),
-            ops->fully_culled(ops->renderer, gs_output_mode))) {
-        if (xfbActive || mglHasActiveIndexedPrimitiveQuery(ctx) ||
-            mglHasActivePrimitiveQuery(ctx) ||
-            mglHasActiveGeometryShaderQuery(ctx)) {
-            ops->mark_cb_has_work(ops->renderer);
-            finish_queries_and_clear(DIRTY_ALL);
-        } else {
-            ops->set_expansion(ops->renderer, NULL, 0, 0);
-            ctx->active_state->dirty_bits = DIRTY_ALL;
-        }
-        return 1;
-    }
-
-    if (!mglEnvFlagIsEnabled(MGL_ENV_ABLATE_GS_REBIND)) {
-        /* A1: clear stale fragment bindings in C++; ObjC only rebinds. */
-        void *binding = ops->binding_state_owner(ops->renderer);
-        if (binding) {
-            for (uint32_t slot = 0u; slot < 31u; slot++) {
-                (void)mglRenderBindingClearFragmentBuffer(reinterpret_cast<MGLBindingState*>(binding), slot);
-            }
-            const uint32_t tex_slots = (uint32_t)TEXTURE_UNITS;
-            for (uint32_t slot = 0u; slot < tex_slots; slot++) {
-                (void)mglRenderBindingClearFragmentTexture(reinterpret_cast<MGLBindingState*>(binding), slot);
-            }
-        }
-        if (!ops->rebind_fragment_after_gs(ops->renderer, ctx)) {
-            ops->set_expansion(ops->renderer, NULL, 0, 0);
-            ctx->active_state->dirty_bits = DIRTY_ALL;
-            return 1;
-        }
-    }
-    ops->apply_polygon_offset(ops->renderer, gs_output_mode);
-    if (mglEnvFlagIsEnabled(MGL_ENV_SYNC_AFTER_GS)) {
-        ops->flush_command_buffer(ops->renderer, 1);
-        gs_log(ops, "MGL GS sync: flushed after compute");
-    }
-    if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG) && ops->buffer_contents(counts)) {
-        const uint32_t *cw = (const uint32_t *)ops->buffer_contents(counts);
-        gs_logf(ops,
-                "MGL GS DIAG draw counts w0..6: %u %u %u %u %u %u %u "
-                "outputBuf=%p",
-                cw[0], cw[1], cw[2], cw[3], cw[4], cw[5], cw[6], output);
-    }
-
-    void *enc = ops->encoder_owner(ops->renderer);
-    if (mglEnvFlagIsEnabled(MGL_ENV_GS_SINGLE_DRAW)) {
-        const uint32_t totalVerts =
-            (uint32_t)(workItemCount * recordsPerPrimitive) -
-            MGL_AIR_GS_HEADER_RECORDS;
-        uint32_t *cw1 = (uint32_t *)ops->buffer_contents(counts);
-        cw1[0] = totalVerts;
-        cw1[1] = 1u;
-        ops->set_vertex_buffer(enc, output,
-                               MGL_AIR_GS_HEADER_RECORDS * outputStride, 0u);
-        ops->draw_primitives(enc, output_primitive, 0u, totalVerts, 1u, 0u);
-    } else if (mglEnvFlagIsEnabled(MGL_ENV_GS_COPY_DRAW)) {
-        const uint8_t *src = (const uint8_t *)ops->buffer_contents(output);
-        for (GLuint w = 0u; w < workItemCount; w++) {
-            uint64_t srcOff =
-                ((uint64_t)w * recordsPerPrimitive + MGL_AIR_GS_HEADER_RECORDS) *
-                outputStride;
-            uint64_t bytes = 9u * outputStride;
-            void *sub =
-                ops->create_buffer_with_bytes(ops->renderer, src + srcOff, bytes);
-            owned.track(sub);
-            const uint32_t *cwv =
-                (const uint32_t *)ops->buffer_contents(counts);
-            ops->set_vertex_buffer(enc, sub, 0u, 0u);
-            ops->draw_primitives(
-                enc, output_primitive, 0u,
-                cwv ? cwv[w * MGL_AIR_GS_COUNTS_RECORD_WORDS] : 0u, 1u, 0u);
-        }
-    } else {
-        const bool gsDiagEncode =
-            mglEnvFlagValue(MGL_ENV_GS_ONLY_PRIM) || mglEnvFlagValue(MGL_ENV_GS_DRAW_OFFSET) ||
-            mglEnvFlagIsEnabled(MGL_ENV_GS_VSTART_DRAW) || mglEnvFlagIsEnabled(MGL_ENV_GS_BIND_INPUT) ||
-            mglEnvFlagIsEnabled(MGL_ENV_GS_DIRECT_DRAW) || mglEnvFlagValue(MGL_ENV_GS_DRAW_VCOUNT) ||
-            mglEnvFlagValue(MGL_ENV_GS_REVERSE_DRAW) || mglEnvFlagIsEnabled(MGL_ENV_GS_DIAG);
-        if (!gsDiagEncode) {
-            const MGLGsPassthroughEncodeState gsEnc = {
-                .encoder_owner = enc,
-                .output_buffer = output,
-                .counts_buffer = counts,
-                .output_primitive = output_primitive,
-                .work_item_count = (uint32_t)workItemCount,
-                .records_per_primitive = (uint32_t)recordsPerPrimitive,
-                .output_stride = (uint32_t)outputStride,
-                .counts_record_bytes = (uint32_t)countsRecordBytes,
-            };
-            mglDrawGsEncodePassthrough(&gsEnc);
-        } else {
-            const char *onlyPrim = mglEnvFlagValue(MGL_ENV_GS_ONLY_PRIM);
-            for (GLuint iter = 0u; iter < workItemCount; iter++) {
-                GLuint primitive = mglEnvFlagValue(MGL_ENV_GS_REVERSE_DRAW)
-                                       ? (workItemCount - 1u - iter)
-                                       : iter;
-                if (onlyPrim && (GLint)primitive != std::atoi(onlyPrim)) {
-                    continue;
-                }
-                const char *offOverride = mglEnvFlagValue(MGL_ENV_GS_DRAW_OFFSET);
-                uint64_t offset =
-                    ((uint64_t)primitive * recordsPerPrimitive +
-                     MGL_AIR_GS_HEADER_RECORDS) *
-                    outputStride;
-                if (offOverride) {
-                    offset = (uint64_t)std::atol(offOverride);
-                }
-                if (mglEnvFlagIsEnabled(MGL_ENV_GS_VSTART_DRAW)) {
-                    uint32_t *cwStart =
-                        (uint32_t *)ops->buffer_contents(counts);
-                    cwStart[primitive * MGL_AIR_GS_COUNTS_RECORD_WORDS + 2] =
-                        primitive * (uint32_t)recordsPerPrimitive + 2u;
-                    offset = 0u;
-                }
-                void *ptvsSource = output;
-                uint64_t ptvsOffset = offset;
-                if (mglEnvFlagIsEnabled(MGL_ENV_GS_BIND_INPUT)) {
-                    ptvsSource = input;
-                    if (!mglEnvFlagValue(MGL_ENV_GS_DRAW_OFFSET)) {
-                        ptvsOffset = input_offset;
-                    }
-                    offset = 0u;
-                }
-                ops->set_vertex_buffer(enc, ptvsSource, ptvsOffset, 0u);
-                if (mglEnvFlagIsEnabled(MGL_ENV_GS_DIRECT_DRAW)) {
-                    const uint32_t *cw2 =
-                        (const uint32_t *)ops->buffer_contents(counts);
-                    ops->draw_primitives(
-                        enc, output_primitive, 0u,
-                        cw2 ? cw2[primitive * MGL_AIR_GS_COUNTS_RECORD_WORDS]
-                            : 0u,
-                        1u, 0u);
-                } else if (mglEnvFlagValue(MGL_ENV_GS_DRAW_VCOUNT)) {
-                    ops->draw_primitives(
-                        enc, output_primitive, 0u,
-                        (uint32_t)std::atol(mglEnvFlagValue(MGL_ENV_GS_DRAW_VCOUNT)),
-                        1u, 0u);
-                } else {
-                    ops->draw_primitives_indirect(
-                        enc, output_primitive, counts,
-                        offOverride ? 0u
-                                    : (uint64_t)primitive * countsRecordBytes);
-                }
-            }
-        }
-    }
-
-    if (std::getenv("MGL_GS_POST_DIAG")) {
-        ops->flush_command_buffer(ops->renderer, 1);
-        gs_logf(ops, "MGL GS POST-DIAG outputStride=%llu recordsPerPrim=%llu",
-                (unsigned long long)outputStride,
-                (unsigned long long)recordsPerPrimitive);
-    }
-    ops->mark_cb_has_work(ops->renderer);
     if (ops->gpu_capture_stop && std::getenv("MGL_GPU_CAPTURE")) {
         ops->flush_command_buffer(ops->renderer, 1);
         ops->gpu_capture_stop(ops->renderer);
         gs_log(ops, "MGL GPU capture stopped");
     }
-    finish_queries_and_clear(kMglGsRasterSuccessDirty);
-    rc = 1;
-    return rc;
+
+    ops->record_queries(ctx, queryGenerated, queryWritten,
+                        xfbActive ? 1 : 0, queryMeta, gsStreamCount,
+                        bufferWritten, bufferStride, workItemCount);
+    ops->set_expansion(ops->renderer, NULL, 0, 0);
+    ctx->active_state->dirty_bits = kMglGsRasterSuccessDirty;
+    return 1;
 }

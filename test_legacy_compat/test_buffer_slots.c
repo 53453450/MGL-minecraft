@@ -96,7 +96,7 @@ static GLboolean reference_conflicts(const Program *program, GLuint slot,
         }
         break;
     case _GEOMETRY_SHADER:
-        if (program->gs_route == MGL_GS_ROUTE_COMPUTE &&
+        if (program->gs_route == MGL_GS_ROUTE_MESH &&
             mglBufferSlotIsReservedForGeometry(slot)) {
             return GL_TRUE;
         }
@@ -127,7 +127,7 @@ static void configure(unsigned flags, int stage)
     g_program.uses_cull_distance = (flags & 8u) != 0;
     g_program.tess_eval_render_vertex = (flags & 16u) != 0;
     g_program.tess_eval_compute = (flags & 32u) != 0;
-    g_program.gs_route = (flags & 64u) ? MGL_GS_ROUTE_COMPUTE : MGL_GS_ROUTE_NONE;
+    g_program.gs_route = (flags & 64u) ? MGL_GS_ROUTE_MESH : MGL_GS_ROUTE_NONE;
     g_program.usesFragCoordParams = (flags & 128u) != 0;
     g_program.shader_resources_list[_VERTEX_SHADER][_STAGE_INPUT_RES].count =
         (flags & 256u) ? 1u : 0u;

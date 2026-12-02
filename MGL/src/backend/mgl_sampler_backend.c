@@ -6,6 +6,7 @@
 #include "mgl_metal_ref.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_v2.h"
+#include "mgl_texture_sampler.h"
 
 #include <stdlib.h>
 
@@ -30,6 +31,26 @@ void mglSamplerBackendResetState(Sampler *sampler)
     }
 }
 
+void mglSamplerBackendEnsureCurrent(Sampler *sampler, unsigned int target)
+{
+    if (!sampler) {
+        return;
+    }
+    if (sampler->backend && sampler->backend->state && !sampler->dirty_bits) {
+        return;
+    }
+    if (target == 0u) {
+        target = 0x0DE1u; /* GL_TEXTURE_2D */
+    }
+    void *state = mglTextureCreateSamplerForTexParam(
+        &sampler->params, (GLenum)target);
+    if (!state) {
+        return;
+    }
+    mglSamplerBackendSetState(sampler, state);
+    sampler->dirty_bits = 0;
+}
+
 void mglSamplerBackendSetState(Sampler *sampler, void *state)
 {
     if (!sampler) {
@@ -46,9 +67,9 @@ void mglSamplerBackendSetState(Sampler *sampler, void *state)
     mglSafeReleaseMetalObj(&sampler->backend->state);
     sampler->backend->state = state;
     if (mglRenderV2PacketPathEnabled()) {
-        sampler->backend->v2_resource_id = mglRenderV2SyncResource(
+        sampler->backend->v2_resource_id = mglRenderV2PublishDistinctResource(
             sampler->backend->v2_resource_id, MGL_RENDER_V2_RES_SAMPLER,
-            sampler->backend->state, 0u, false);
+            sampler->backend->state);
     }
 }
 

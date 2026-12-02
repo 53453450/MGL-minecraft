@@ -49,7 +49,7 @@
 #include "mgl_state_compat.h"   /* mglNearlyEqual */
 #include "mgl_types_texture.h"
 #include "mgl_region_value.h"      /* regions / origins / sizes */
-#include "error.h"               /* mglDispatchError */
+#include "mgl_draw_issue.h"
 #include "mgl_metal_ref.h"         /* metal reference helpers */
 #include "mgl_texture_bind.h"      /* mglRendererBindMTLTexture */
 #include "mgl_texture_readback_clear.h" /* pending FBO depth clear */
@@ -125,12 +125,6 @@ static void mglBcEndComputeEncoder(void *encoder)
         return;
     }
     (void)mglRenderEndComputeEncoder(encoder);
-}
-
-static void mglBcSynchronizeTexture(void *encoder, void *texture, size_t slice,
-                                   size_t level)
-{
-    (void)mglRenderBlitSynchronizeTexture(encoder, texture, slice, level);
 }
 
 static void mglBcCopyTexture(void *encoder, void *source, size_t source_slice,
@@ -332,7 +326,7 @@ bool mglBlitResolveIntegerMultisampleTexture(void *renderer, void *source_textur
             mglBcTextureInfo(source_texture).pixel_format));
     if (!pipeline) {
         if (areas.ctx) {
-            mglDispatchError(areas.ctx, __func__,
+            mglDrawHostReportError(areas.ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
         }
         return false;
@@ -340,7 +334,7 @@ bool mglBlitResolveIntegerMultisampleTexture(void *renderer, void *source_textur
 
     if (!mglRenderPassEnsureWritableCommandBufferLocked(
             renderer, "blitFramebuffer.msaaIntegerResolve")) {
-        mglDispatchError(areas.ctx,
+        mglDrawHostReportError(areas.ctx,
                          "-[MGLRenderer(Blit) resolveIntegerMultisampleTexture:"
                          "toTexture:srcOrigin:dstOrigin:size:reason:]",
                          (GLenum)mglRenderErrorInvalidOperation());
@@ -392,7 +386,6 @@ void mglBlitDirectColorWithState(void *renderer, const MGLBlitColorState *st)
 
     Framebuffer *drawfbo = st->drawfbo;
     FBOAttachment *draw_fbo_attachment = st->drawFBOAttachment;
-    Texture *read_texture_object = st->readTextureObject;
     Texture *draw_texture_object = st->drawTextureObject;
     MGLMetalAttachmentSubresource read_subresource = st->readSubresource;
     MGLMetalAttachmentSubresource draw_subresource = st->drawSubresource;
@@ -434,15 +427,6 @@ void mglBlitDirectColorWithState(void *renderer, const MGLBlitColorState *st)
                 (unsigned long)src_tex_h, (unsigned long)dst_tex_w,
                 (unsigned long)dst_tex_h);
         return;
-    }
-
-    /* If the source is a render target, ensure all GPU writes are visible
-     * before the blit encoder reads it.  Without this synchronizeTexture
-     * call, a tile-based Apple GPU may read stale tile memory when the
-     * texture was recently written by a preceding render pass. */
-    if (read_texture_object && read_texture_object->is_render_target) {
-        mglBcSynchronizeTexture(blit_command_encoder, readtexid,
-                                read_subresource.slice, read_subresource.level);
     }
 
     mglBcCopyTexture(
@@ -488,7 +472,6 @@ bool mglBlitIntegerColorWithState(void *renderer, const MGLBlitColorState *st)
     size_t src_tex_h = st->srcTexH;
     size_t dst_tex_w = st->dstTexW;
     size_t dst_tex_h = st->dstTexH;
-    Texture *read_texture_object = st->readTextureObject;
     Texture *draw_texture_object = st->drawTextureObject;
     FBOAttachment *draw_fbo_attachment = st->drawFBOAttachment;
     int blit_needs_flip = st->blitNeedsFlip;
@@ -572,11 +555,6 @@ bool mglBlitIntegerColorWithState(void *renderer, const MGLBlitColorState *st)
                     "MGL WARN: mtlBlitFramebuffer failed to create integer direct "
                     "blit encoder\n");
             return true;
-        }
-        if (read_texture_object && read_texture_object->is_render_target) {
-            mglBcSynchronizeTexture(integer_blit, readtexid,
-                                    read_subresource.slice,
-                                    read_subresource.level);
         }
         mglBcCopyTexture(
             integer_blit, readtexid, read_subresource.slice,
@@ -1111,7 +1089,7 @@ GLbitfield mglBlitDepthStencil(void *renderer, GLMContext glm_ctx, GLint src_x0,
                             }
                         } else if (ds_in.has_depth) {
                             if (!depth_pipeline && glm_ctx) {
-                                mglDispatchError(glm_ctx, __func__,
+                                mglDrawHostReportError(glm_ctx, __func__,
                                                  (GLenum)mglRenderErrorInvalidOperation());
                             }
                             static uint64_t s_scaled_depth_blit_skip_count = 0;
@@ -1188,7 +1166,7 @@ void *mglBlitResolvedReadbackTexture(void *renderer, void *source_texture,
                 reason ? reason : "unknown", (unsigned long)source_level,
                 (unsigned long)source_slice, (unsigned long)source_depth_plane,
                 (unsigned long)mglBcTextureInfo(source_texture).texture_type);
-        mglDispatchError(
+        mglDrawHostReportError(
             areas.ctx,
             "-[MGLRenderer(Blit) resolvedReadbackTextureForMultisampleTexture:"
             "sourceLevel:sourceSlice:sourceDepthPlane:reason:]",
@@ -1218,7 +1196,7 @@ void *mglBlitResolvedReadbackTexture(void *renderer, void *source_texture,
                 (unsigned long)mglBcTextureInfo(source_texture).width,
                 (unsigned long)mglBcTextureInfo(source_texture).height,
                 (unsigned long)mglBcTextureInfo(source_texture).sample_count);
-        mglDispatchError(
+        mglDrawHostReportError(
             areas.ctx,
             "-[MGLRenderer(Blit) resolvedReadbackTextureForMultisampleTexture:"
             "sourceLevel:sourceSlice:sourceDepthPlane:reason:]",
@@ -1228,7 +1206,7 @@ void *mglBlitResolvedReadbackTexture(void *renderer, void *source_texture,
 
     if (!mglRenderPassEnsureWritableCommandBufferLocked(renderer,
                                                     "readPixels.msaaResolve")) {
-        mglDispatchError(
+        mglDrawHostReportError(
             areas.ctx,
             "-[MGLRenderer(Blit) resolvedReadbackTextureForMultisampleTexture:"
             "sourceLevel:sourceSlice:sourceDepthPlane:reason:]",
@@ -1253,7 +1231,7 @@ void *mglBlitResolvedReadbackTexture(void *renderer, void *source_texture,
     fprintf(stderr,
             "MGL WARNING: readPixels failed to encode MSAA resolve for %s\n",
             reason ? reason : "unknown");
-    mglDispatchError(
+    mglDrawHostReportError(
         areas.ctx,
         "-[MGLRenderer(Blit) resolvedReadbackTextureForMultisampleTexture:"
         "sourceLevel:sourceSlice:sourceDepthPlane:reason:]",
@@ -1290,7 +1268,7 @@ void *mglBlitDepthFloatTextureForReadback(void *renderer, void *source_texture,
     desc.storage_mode = MGLStorageModePrivate;
     void *depth_texture = mglBcCreateTexture(&desc);
     if (!depth_texture) {
-        mglDispatchError(areas.ctx,
+        mglDrawHostReportError(areas.ctx,
                          "-[MGLRenderer(Blit) depthFloatTextureForDepthStencil"
                          "Readback:reason:]",
                          (GLenum)mglRenderErrorOutOfMemory());
@@ -1306,7 +1284,7 @@ void *mglBlitDepthFloatTextureForReadback(void *renderer, void *source_texture,
                 "MGL WARNING: readPixels DS depth extract unavailable for %s "
                 "pipeline=%p sampler=%p\n",
                 reason ? reason : "unknown", pipeline, sampler);
-        mglDispatchError(areas.ctx,
+        mglDrawHostReportError(areas.ctx,
                          "-[MGLRenderer(Blit) depthFloatTextureForDepthStencil"
                          "Readback:reason:]",
                          (GLenum)mglRenderErrorInvalidOperation());
@@ -1316,7 +1294,7 @@ void *mglBlitDepthFloatTextureForReadback(void *renderer, void *source_texture,
 
     if (!mglRenderPassEnsureWritableCommandBufferLocked(
             renderer, "readPixels.depthStencilExtract")) {
-        mglDispatchError(areas.ctx,
+        mglDrawHostReportError(areas.ctx,
                          "-[MGLRenderer(Blit) depthFloatTextureForDepthStencil"
                          "Readback:reason:]",
                          (GLenum)mglRenderErrorInvalidOperation());
@@ -1335,7 +1313,7 @@ void *mglBlitDepthFloatTextureForReadback(void *renderer, void *source_texture,
 
     void *encoder = mglBcCreateRenderEncoder(&areas, &pass_state);
     if (!encoder) {
-        mglDispatchError(areas.ctx,
+        mglDrawHostReportError(areas.ctx,
                          "-[MGLRenderer(Blit) depthFloatTextureForDepthStencil"
                          "Readback:reason:]",
                          (GLenum)mglRenderErrorInvalidOperation());

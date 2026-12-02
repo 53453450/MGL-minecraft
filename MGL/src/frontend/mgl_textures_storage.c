@@ -72,6 +72,8 @@ extern void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width,
 extern bool getParam(GLMContext ctx, TextureParameter *tex_params, GLenum pname, GLint *iparam, GLfloat *fparam);
 #include "mgl_trace_log.h"
 #include "mgl_textures_internal.h"
+#include "mgl_render_api_v2.h"
+#include "mgl_render_pass_sync_ops.h"
 
 void mglTexStorage1D(GLMContext ctx, GLenum target, GLsizei levels, GLenum internalformat, GLsizei width)
 {
@@ -1167,6 +1169,11 @@ static bool mglTryClearTexSubImageGPU(GLMContext ctx, Texture *tex,
             is_3d, is_depth, is_stencil, cr, cg, cb, ca, cdepth,
             cstencil)) {
         return false;
+    }
+    if (mglRenderV2OnlyEnabled() && ctx->platform_renderer_shell) {
+        /* The clear is on the legacy command buffer. A later v2 draw
+         * samples this texture, so the clear has to finish first. */
+        mglRenderPassCommitEncodedCommandBuffer(ctx->platform_renderer_shell);
     }
     if (tex->target == GL_TEXTURE_CUBE_MAP) {
         for (GLint f = zoffset; f < zoffset + depth; f++) {

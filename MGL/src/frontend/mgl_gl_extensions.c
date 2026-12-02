@@ -2938,6 +2938,13 @@ void mglCopyImageSubData(GLMContext ctx, GLuint srcName, GLenum srcTarget, GLint
 		}
 	}
 
+	/* The source may have been written by a packet that has not been
+	 * submitted yet (a depth attachment, for example). */
+	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+		mglRecorderFlush(ctx->fe_recorder);
+		mglRenderV2Drain();
+	}
+
 	// Use Metal blit to copy texture regions
 	mglRendererCopyImageSubData(ctx, srcTex, srcLevel, srcX, srcY, srcZ,
 	                                    dstTex, dstLevel, dstX, dstY, dstZ,
@@ -3518,7 +3525,13 @@ static void mglEndQueryAtIndex(GLMContext ctx, GLenum target, GLuint index)
 	if (mgl_query_target_is_sample(target))
 	{
 		/* Draws inside the query are normally still in MGL's deferred command
-		 * buffer. Replay them while the Metal visibility query is active. */
+		 * buffer. Replay them while the Metal visibility query is active.
+		 * ONLY draws live in the packet stream; the visibility buffer stays
+		 * zero until that command buffer has completed. */
+		if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+			mglRecorderFlush(ctx->fe_recorder);
+			mglRenderV2Drain();
+		}
 		mglFlushCommandBuffer(ctx);
 		GLuint64 gpuResult = mglRendererEndSampleQuery(ctx);
 		/* §17.3.5: ANY_SAMPLES_PASSED* results are booleans; the Metal

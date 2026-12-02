@@ -208,12 +208,20 @@ void writeRecordTags(TagWriter &w, const MTLBFunction &fn,
      * mglAirTargetIsConsistent refuses a non-zero patch - it would leave the
      * container disagreeing with the module with no visible edit. */
     const AirTarget &airTarget = mglAirTarget();
+    const uint16_t airMajor = fn.air_major ? fn.air_major
+                                           : uint16_t(airTarget.air_major);
+    const uint16_t airMinor = fn.air_major ? fn.air_minor
+                                           : uint16_t(airTarget.air_minor);
+    const uint16_t langMajor = fn.air_major ? fn.lang_major
+                                            : uint16_t(airTarget.language_major);
+    const uint16_t langMinor = fn.air_major ? fn.lang_minor
+                                            : uint16_t(airTarget.language_minor);
     w.fourcc("VERS");
     w.u16(8);
-    w.u16(uint16_t(airTarget.air_major)); /* air major */
-    w.u16(uint16_t(airTarget.air_minor)); /* air minor */
-    w.u16(uint16_t(airTarget.language_major)); /* language major */
-    w.u16(uint16_t(airTarget.language_minor)); /* language minor */
+    w.u16(airMajor);
+    w.u16(airMinor);
+    w.u16(langMajor);
+    w.u16(langMinor);
 
     /* Post-tessellation vertex functions carry a one-byte TESS tag in the
      * function record.  Apple's encoding is 4 * controlPointCount plus the

@@ -50,6 +50,10 @@
 #include "mgl_texture_backend.h"
 #include "mgl_render_api_draw.h" /* mglRenderCheckedProduct */
 #include "mgl_render_api_v2.h"
+#include "mgl_batch_rt_mark.h"
+#include "mgl_ports_batch_flush.h"
+#include "mgl_texture_compat.h"
+#include "mgl_renderer_attachment.h"
 #include "../frontend/fe_validate.h"
 #include "../frontend/recorder.h"
 
@@ -867,6 +871,22 @@ void mglClear(GLMContext ctx, GLbitfield mask)
             (void)mglRecPushClear(ctx->fe_recorder, ctx->fe_state, &clr);
         }
         if (mglRenderV2OnlyEnabled() && handled_all) {
+            void *renderer = ctx->platform_renderer_shell;
+            const MGLCommandState *cs =
+                renderer ? mglRendererCommandStateFor(renderer) : NULL;
+            if (cs)
+                mglBatchRtMarkCurrentFramebufferDrawAttachments(renderer, ctx);
+            Framebuffer *fbo = STATE(framebuffer);
+            if (fbo && (v2_mask & GL_DEPTH_BUFFER_BIT) && fbo->depth.texture) {
+                Texture *depth = mglRendererAttachmentTextureFor(ctx, &fbo->depth);
+                mglMarkTextureLevelRenderTargetWrittenImpl(
+                    depth, fbo->depth.level, __func__, __LINE__);
+            }
+            if (fbo && (v2_mask & GL_STENCIL_BUFFER_BIT) && fbo->stencil.texture) {
+                Texture *stencil = mglRendererAttachmentTextureFor(ctx, &fbo->stencil);
+                mglMarkTextureLevelRenderTargetWrittenImpl(
+                    stencil, fbo->stencil.level, __func__, __LINE__);
+            }
             return;
         }
     }

@@ -73,6 +73,8 @@
 #include "mgl_vertex_format.h"
 #include "mgl_vertex_attrib_binding.h" /* mglRendererResolveVertexAttribBinding */
 #include "mgl_renderer_backend.h"
+#include "mgl_render_api_v2.h"
+#include "recorder.h"
 
 extern Buffer *findBuffer(GLMContext ctx, GLuint buffer);
 extern Texture *findTexture(GLMContext ctx, GLuint texture);
@@ -2379,6 +2381,12 @@ void mglFlushCommandBuffer(GLMContext ctx)
 void mglFlushPendingDraws(GLMContext ctx)
 {
     if (!ctx) return;
+    if (mglRenderV2OnlyEnabled() && ctx->fe_recorder) {
+        /* The draw that still owns the read framebuffer is in the packet
+         * stream, not the legacy batch. Finish it before a copy or read. */
+        mglRecorderFlush(ctx->fe_recorder);
+        mglRenderV2Drain();
+    }
     if (!ctx->draw_defer_enabled) return;
     mglFlushCommandBuffer(ctx);
 }

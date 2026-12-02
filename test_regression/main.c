@@ -39,6 +39,7 @@
 #include "mgl_platform_shell_result.h"
 #include "mgl_env_flag.h"
 #include "mgl_pso_build_ops.h"   /* mglRenderPassForceSafeFallbackForTest */
+#include "mgl_render_api_v2.h"   /* mglRenderV2OnlyEnabled */
 #include "mgl_render_api_texture.h"
 #include "mgl_buffer_backend.h"
 
@@ -4017,7 +4018,7 @@ static int test_texture_parameter_switch(unsigned char *pixels,
     glDrawArrays(GL_TRIANGLES, 6, 3);
 
     GLMContext ctx = MGLgetCurrentContext();
-    if (mglSamplerSnapshotEnabled() &&
+    if (!mglRenderV2OnlyEnabled() && mglSamplerSnapshotEnabled() &&
         (!ctx || ctx->draw_command_buffer.total_commands != 3u)) {
         fprintf(stderr,
                 "texture_parameter_switch: parameter mutation flushed queued draws "
@@ -4085,7 +4086,7 @@ static int test_sampler_parameter_switch(unsigned char *pixels,
     glDrawArrays(GL_TRIANGLES, 6, 3);
 
     GLMContext ctx = MGLgetCurrentContext();
-    if (mglSamplerSnapshotEnabled() &&
+    if (!mglRenderV2OnlyEnabled() && mglSamplerSnapshotEnabled() &&
         (!ctx || ctx->draw_command_buffer.total_commands != 3u)) {
         fprintf(stderr,
                 "sampler_parameter_switch: parameter mutation flushed queued draws "
@@ -4144,7 +4145,9 @@ static int test_sampler_same_value_no_flush(unsigned char *pixels,
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
     GLMContext ctx = MGLgetCurrentContext();
-    if (!ctx || ctx->draw_command_buffer.total_commands != 1u) {
+    if (!ctx ||
+        (!mglRenderV2OnlyEnabled() &&
+         ctx->draw_command_buffer.total_commands != 1u)) {
         rc = 3;
     } else {
         MGLCommandBuffer *cb = &ctx->draw_command_buffer;
@@ -4167,8 +4170,9 @@ static int test_sampler_same_value_no_flush(unsigned char *pixels,
         if (error != GL_NO_ERROR ||
             texture_wrap != GL_CLAMP_TO_EDGE ||
             sampler_wrap != GL_CLAMP_TO_EDGE ||
-            !command_buffer_counts_equal(cb, total_commands, batch_count,
-                                         key_count, set_count)) {
+            (!mglRenderV2OnlyEnabled() &&
+             !command_buffer_counts_equal(cb, total_commands, batch_count,
+                                          key_count, set_count))) {
             fprintf(stderr,
                     "sampler_same_value_no_flush: error=0x%x tex=0x%x sampler=0x%x "
                     "pending=%u/%u sets=%u/%u\n",
@@ -4226,7 +4230,9 @@ static int test_sampler_invalid_no_flush(unsigned char *pixels,
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
     GLMContext ctx = MGLgetCurrentContext();
-    if (!ctx || ctx->draw_command_buffer.total_commands != 1u) {
+    if (!ctx ||
+        (!mglRenderV2OnlyEnabled() &&
+         ctx->draw_command_buffer.total_commands != 1u)) {
         rc = 3;
     } else {
         MGLCommandBuffer *cb = &ctx->draw_command_buffer;
@@ -4268,8 +4274,9 @@ static int test_sampler_invalid_no_flush(unsigned char *pixels,
             queried_texture_wrap != GL_CLAMP_TO_EDGE ||
             queried_sampler_wrap != GL_CLAMP_TO_EDGE ||
             queried_texture_lod != 0.75f || queried_sampler_lod != 0.75f ||
-            !command_buffer_counts_equal(cb, total_commands, batch_count,
-                                         key_count, set_count)) {
+            (!mglRenderV2OnlyEnabled() &&
+             !command_buffer_counts_equal(cb, total_commands, batch_count,
+                                          key_count, set_count))) {
             fprintf(stderr,
                     "sampler_invalid_no_flush: errors=0x%x/0x%x/0x%x "
                     "tex=0x%x/0x%x sampler=0x%x/0x%x lod=%.2f/%.2f "
@@ -4354,7 +4361,8 @@ static int test_sampler_snapshot_overflow(unsigned char *pixels,
 
             glDrawArrays(GL_TRIANGLES, 0, 3);
 
-            if (draw == MGL_MAX_SAMPLER_SNAPSHOT_SETS - 1 &&
+            if (!mglRenderV2OnlyEnabled() &&
+                draw == MGL_MAX_SAMPLER_SNAPSHOT_SETS - 1 &&
                 (cb->sampler_snapshot_set_count !=
                      MGL_MAX_SAMPLER_SNAPSHOT_SETS ||
                  cb->total_commands != MGL_MAX_SAMPLER_SNAPSHOT_SETS ||
@@ -4367,7 +4375,8 @@ static int test_sampler_snapshot_overflow(unsigned char *pixels,
                 rc = 4;
                 break;
             }
-            if (draw == MGL_MAX_SAMPLER_SNAPSHOT_SETS &&
+            if (!mglRenderV2OnlyEnabled() &&
+                draw == MGL_MAX_SAMPLER_SNAPSHOT_SETS &&
                 (cb->total_commands != 1u ||
                  cb->sampler_snapshot_set_count != 1u ||
                  cb->sampler_snapshot_key_count != 2u ||

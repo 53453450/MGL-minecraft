@@ -64,6 +64,26 @@ enum {
     MGL_PKT_FLAG_USES_DRAW_ID = 1u << 3,
     MGL_PKT_FLAG_PRIMITIVE_RESTART = 1u << 4,
     MGL_PKT_FLAG_INDIRECT_COUNT = 1u << 5,
+    /* VS writes gl_CullDistance. The draw reads the capture buffer. */
+    MGL_PKT_FLAG_CULL_DISTANCE = 1u << 6,
+    /* Mesh GS body reads the input vertex. arg0..arg3 carry the draw. */
+    MGL_PKT_FLAG_MESH_DYNAMIC = 1u << 7,
+    /* Set by lowering when the mesh draw is indexed. */
+    MGL_PKT_FLAG_MESH_INDEXED = 1u << 8,
+    /* The mesh function has an XFB buffer argument. */
+    MGL_PKT_FLAG_MESH_XFB_FN = 1u << 9,
+    /* This draw captures into that buffer. */
+    MGL_PKT_FLAG_MESH_XFB = 1u << 10,
+    /* Capture can drop culled primitives. The GPU counts how many were written. */
+    MGL_PKT_FLAG_MESH_XFB_CULL = 1u << 11,
+    /* The mesh body reads params.plain_i32. The draw noted those words. */
+    MGL_PKT_FLAG_MESH_PLAIN = 1u << 12,
+    /* The mesh function has a second XFB buffer argument. */
+    MGL_PKT_FLAG_MESH_XFB2 = 1u << 13,
+    /* Indexed mesh draw. base_instance is the next noted word, not arg3. */
+    MGL_PKT_FLAG_MESH_BASE = 1u << 14,
+    /* The mesh function increments the noted atomic-counter buffer. */
+    MGL_PKT_FLAG_MESH_ATOMIC = 1u << 15,
 };
 
 typedef struct MGLPacket {

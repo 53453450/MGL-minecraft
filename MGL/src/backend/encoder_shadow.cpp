@@ -192,6 +192,27 @@ bool mglEncoderShadowSetViewport(MGLEncoderShadow* shadow,
     return true;
 }
 
+bool mglEncoderShadowSetViewports(MGLEncoderShadow* shadow,
+                                  const double* xyzwh_near_far,
+                                  uint32_t count) {
+    if (!shadow || !xyzwh_near_far || count == 0u) return false;
+    shadow->viewport_valid = false;
+#ifndef MGL_ENCODER_SHADOW_DRY_RUN
+    if (auto* enc = asEncoder(shadow->encoder)) {
+        MTL::Viewport vps[16];
+        if (count > 16u) count = 16u;
+        for (uint32_t i = 0; i < count; ++i) {
+            const double *s = xyzwh_near_far + i * 6u;
+            vps[i] = {s[0], s[1], s[2], s[3], s[4], s[5]};
+        }
+        enc->setViewports(vps, count);
+    }
+#else
+    (void)count;
+#endif
+    return true;
+}
+
 bool mglEncoderShadowSetScissor(MGLEncoderShadow* shadow,
                                 uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (!shadow) return false;
@@ -431,6 +452,23 @@ void mglEncoderShadowDrawMeshThreadgroups(MGLEncoderShadow* shadow,
     (void)grid_x; (void)grid_y; (void)grid_z;
     (void)obj_tg_x; (void)obj_tg_y; (void)obj_tg_z;
     (void)mesh_tg_x; (void)mesh_tg_y; (void)mesh_tg_z;
+#endif
+}
+
+void mglEncoderShadowRawDrawMeshThreadgroups(void* mtl_render_encoder,
+                                             uint32_t grid_x, uint32_t grid_y, uint32_t grid_z,
+                                             uint32_t obj_tg_x, uint32_t mesh_tg_x) {
+#ifndef MGL_ENCODER_SHADOW_DRY_RUN
+    if (auto* enc = asEncoder(mtl_render_encoder)) {
+        enc->drawMeshThreadgroups(
+            MTL::Size::Make(grid_x, grid_y, grid_z),
+            MTL::Size::Make(obj_tg_x, 1u, 1u),
+            MTL::Size::Make(mesh_tg_x, 1u, 1u));
+    }
+#else
+    (void)mtl_render_encoder;
+    (void)grid_x; (void)grid_y; (void)grid_z;
+    (void)obj_tg_x; (void)mesh_tg_x;
 #endif
 }
 

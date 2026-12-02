@@ -1960,31 +1960,271 @@ static void geometryStream0GeneratedAdd(Codegen &cg, llvm::Value *count)
                           llvm::AtomicOrdering::Monotonic);
 }
 
+static void emitMeshPrimitiveAttrs(Codegen &cg, llvm::Value *primIdx,
+                                   llvm::Value *layer,
+                                   llvm::Value *viewportIndex,
+                                   llvm::Value *primIdVal)
+{
+    if (!cg.meshOut) return;
+    llvm::Type *voidTy = llvm::Type::getVoidTy(*cg.ctx);
+    llvm::Type *meshPtrTy = cg.meshOut->getType();
+    llvm::Type *i32 = cg.b->getInt32Ty();
+    if (cg.meshUsesLayer) {
+        llvm::Value *lv = coerceScalar(cg, layer, MGLIR_SCALAR_INT);
+        llvm::FunctionCallee fn = cg.mod->getOrInsertFunction(
+            "air.set_render_target_array_index_mesh.i32",
+            llvm::FunctionType::get(voidTy, {meshPtrTy, i32, i32}, false));
+        cg.b->CreateCall(fn, {cg.meshOut, primIdx, lv});
+    }
+    if (cg.meshUsesViewport) {
+        llvm::Value *vv = coerceScalar(cg, viewportIndex, MGLIR_SCALAR_INT);
+        llvm::FunctionCallee fn = cg.mod->getOrInsertFunction(
+            "air.set_viewport_array_index_mesh.i32",
+            llvm::FunctionType::get(voidTy, {meshPtrTy, i32, i32}, false));
+        cg.b->CreateCall(fn, {cg.meshOut, primIdx, vv});
+    }
+    if (cg.meshUsesPrimId) {
+        llvm::Value *pv = coerceScalar(cg, primIdVal, MGLIR_SCALAR_INT);
+        llvm::FunctionCallee fn = cg.mod->getOrInsertFunction(
+            "air.set_primitive_id_mesh",
+            llvm::FunctionType::get(voidTy, {meshPtrTy, i32, i32}, false));
+        cg.b->CreateCall(fn, {cg.meshOut, primIdx, pv});
+    }
+}
+
+static void emitMeshSetVertexDataSlot(Codegen &cg, uint32_t dataIdx,
+                                      llvm::Value *vtxIdx,
+                                      const MType &slotRawTy,
+                                      llvm::Value *rawVal)
+{
+    if (!cg.meshOut || !rawVal) return;
+    MType outTy = varyingFieldType(slotRawTy, /*has_gs=*/true);
+    llvm::Value *val = rawVal;
+    if (varyingUsesFloatCarrier(slotRawTy, /*has_gs=*/true)) {
+        val = encodeFloatCarrier(cg, val, slotRawTy.scalar);
+    }
+    llvm::Type *wantTy = llvmType(outTy, *cg.ctx);
+    if (val->getType() != wantTy) {
+        if (wantTy->isFPOrFPVectorTy())
+            val = coerceScalar(cg, val, MGLIR_SCALAR_FLOAT);
+        else if (wantTy->isIntOrIntVectorTy())
+            val = coerceScalar(cg, val, MGLIR_SCALAR_INT);
+        if (val->getType() != wantTy &&
+            val->getType()->getPrimitiveSizeInBits() ==
+                wantTy->getPrimitiveSizeInBits())
+            val = cg.b->CreateBitCast(val, wantTy);
+    }
+    const bool isInt = wantTy->isIntOrIntVectorTy();
+    uint32_t comps = 1u;
+    if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(wantTy))
+        comps = (uint32_t)vt->getElementCount().getFixedValue();
+    const char *iname = nullptr;
+    if (isInt) {
+        iname = comps == 2u ? "air.set_vertex_data_mesh.v2i32"
+              : comps == 3u ? "air.set_vertex_data_mesh.v3i32"
+              : comps == 4u ? "air.set_vertex_data_mesh.v4i32"
+                            : "air.set_vertex_data_mesh.i32";
+    } else {
+        iname = comps == 2u ? "air.set_vertex_data_mesh.v2f32"
+              : comps == 3u ? "air.set_vertex_data_mesh.v3f32"
+              : comps == 4u ? "air.set_vertex_data_mesh.v4f32"
+                            : "air.set_vertex_data_mesh.f32";
+    }
+    llvm::Type *voidTy = llvm::Type::getVoidTy(*cg.ctx);
+    llvm::Type *i32 = cg.b->getInt32Ty();
+    llvm::FunctionCallee setData = cg.mod->getOrInsertFunction(
+        iname, llvm::FunctionType::get(
+                   voidTy, {cg.meshOut->getType(), i32, i32, wantTy}, false));
+    cg.b->CreateCall(setData,
+                     {cg.meshOut, cg.b->getInt32(dataIdx), vtxIdx, val});
+}
+
+static void emitMeshGSVertexData(Codegen &cg, llvm::Value *vtxIdx,
+                                 llvm::Value *posGL, llvm::Value *pointSize,
+                                 llvm::Value *clipDistances,
+                                 llvm::Value *primIdVal)
+{
+    llvm::Type *voidTy = llvm::Type::getVoidTy(*cg.ctx);
+    llvm::Type *meshPtrTy = cg.meshOut->getType();
+    llvm::Type *i32 = cg.b->getInt32Ty();
+    llvm::Type *f32 = llvm::Type::getFloatTy(*cg.ctx);
+    llvm::Type *v4f = llvm::FixedVectorType::get(f32, 4);
+
+    /* OpenGL clip Z [-w, w] -> Metal [0, w] unless GL_ZERO_TO_ONE. */
+    llvm::Value *posMtl = posGL;
+    if (!cg.clipDepthZeroToOne) {
+        llvm::Value *z = cg.b->CreateExtractElement(posMtl, cg.b->getInt32(2));
+        llvm::Value *w = cg.b->CreateExtractElement(posMtl, cg.b->getInt32(3));
+        llvm::Value *half = llvm::ConstantFP::get(f32, 0.5);
+        z = cg.b->CreateFAdd(cg.b->CreateFMul(z, half),
+                             cg.b->CreateFMul(w, half));
+        posMtl = cg.b->CreateInsertElement(posMtl, z, cg.b->getInt32(2));
+    }
+    llvm::FunctionCallee setPosFn = cg.mod->getOrInsertFunction(
+        "air.set_position_mesh",
+        llvm::FunctionType::get(voidTy, {meshPtrTy, i32, v4f}, false));
+    cg.b->CreateCall(setPosFn, {cg.meshOut, vtxIdx, posMtl});
+
+    if (cg.meshEmitPointSize) {
+        llvm::FunctionCallee setPSizeFn = cg.mod->getOrInsertFunction(
+            "air.set_point_size_mesh",
+            llvm::FunctionType::get(voidTy, {meshPtrTy, i32, f32}, false));
+        cg.b->CreateCall(setPSizeFn, {cg.meshOut, vtxIdx, pointSize});
+    }
+
+    if (cg.meshClipCount > 0u) {
+        llvm::FunctionCallee setClipFn = cg.mod->getOrInsertFunction(
+            "air.set_clip_distance_mesh",
+            llvm::FunctionType::get(voidTy, {meshPtrTy, i32, i32, f32}, false));
+        MType floatTy;
+        floatTy.scalar = MGLIR_SCALAR_FLOAT;
+        uint32_t clipArrN = 0u;
+        if (clipDistances) {
+            if (auto *at = llvm::dyn_cast<llvm::ArrayType>(
+                    clipDistances->getType())) {
+                clipArrN = (uint32_t)at->getNumElements();
+            }
+        }
+        for (uint32_t ci = 0u; ci < cg.meshClipCount; ++ci) {
+            llvm::Value *cv = (ci < clipArrN)
+                ? cg.b->CreateExtractValue(clipDistances, ci)
+                : llvm::ConstantFP::get(f32, 1.0);
+            cg.b->CreateCall(setClipFn,
+                             {cg.meshOut, cg.b->getInt32(ci), vtxIdx, cv});
+            if (cg.meshClipDataIdx0 != UINT32_MAX) {
+                emitMeshSetVertexDataSlot(cg, cg.meshClipDataIdx0 + ci, vtxIdx,
+                                          floatTy, cv);
+            }
+        }
+    }
+
+    if (cg.auxSyms) {
+        for (VarSym &varying : *cg.auxSyms) {
+            if (varying.kind != VarSym::OUTPUT ||
+                varying.location == UINT32_MAX || varying.stream != 0)
+                continue;
+            auto it = cg.meshLocToDataIdx.find(varying.location);
+            if (it == cg.meshLocToDataIdx.end()) continue;
+            const uint32_t baseDataIdx = it->second;
+            const MType &t = varying.type;
+            const std::string vkey = mgl::air::lvalueStorageKey(varying);
+            if (t.isArray() && cg.arrayMem.count(vkey)) {
+                auto memIt = cg.arrayMemTypes.find(vkey);
+                if (memIt != cg.arrayMemTypes.end()) {
+                    if (auto *aty = llvm::dyn_cast<llvm::ArrayType>(memIt->second)) {
+                        MType elTy = t;
+                        elTy.arr = 0;
+                        for (uint32_t k = 0; k < (uint32_t)t.arr; ++k) {
+                            llvm::Value *ep = arrayMemGEP(
+                                cg, vkey, cg.arrayMem[vkey], cg.b->getInt32(k));
+                            llvm::Value *el = cg.b->CreateAlignedLoad(
+                                aty->getElementType(), ep, llvm::Align(4));
+                            emitMeshSetVertexDataSlot(cg, baseDataIdx + k,
+                                                      vtxIdx, elTy, el);
+                        }
+                        continue;
+                    }
+                }
+            }
+            llvm::Type *ty = llvmType(t, *cg.ctx);
+            llvm::Value *value = nullptr;
+            if (cg.lvalues.count(vkey))
+                value = cg.lvalues[vkey];
+            else if (cg.lvalues.count(varying.name))
+                value = cg.lvalues[varying.name];
+            else
+                value = llvm::UndefValue::get(ty);
+
+            const bool arr = t.isArray() && t.arr > 0;
+            const bool mat = t.isMatrix() && t.cols > 0;
+            if (arr || mat) {
+                const uint32_t elements = arr ? (uint32_t)t.arr : 1u;
+                const uint32_t cols = mat ? t.cols : 1u;
+                const MType locTy = controlPointLocationType(t);
+                for (uint32_t element = 0; element < elements; ++element) {
+                    llvm::Value *elem = value;
+                    if (elements > 1 && elem->getType()->isArrayTy())
+                        elem = cg.b->CreateExtractValue(elem, element);
+                    for (uint32_t c = 0; c < cols; ++c) {
+                        llvm::Value *locVal = elem;
+                        if (cols > 1 && elem->getType()->isArrayTy())
+                            locVal = cg.b->CreateExtractValue(elem, c);
+                        emitMeshSetVertexDataSlot(
+                            cg, baseDataIdx + element * cols + c, vtxIdx,
+                            locTy, locVal);
+                    }
+                }
+            } else {
+                emitMeshSetVertexDataSlot(cg, baseDataIdx, vtxIdx, t, value);
+            }
+        }
+    }
+
+    if (cg.meshPrimIdDataIdx != UINT32_MAX) {
+        llvm::Value *pid = coerceScalar(cg, primIdVal, MGLIR_SCALAR_INT);
+        llvm::Value *pidF = cg.b->CreateUIToFP(pid, f32);
+        MType floatTy;
+        floatTy.scalar = MGLIR_SCALAR_FLOAT;
+        emitMeshSetVertexDataSlot(cg, cg.meshPrimIdDataIdx, vtxIdx, floatTy,
+                                  pidF);
+    }
+}
+
+void emitGeometryEndPrimitive(Codegen &cg)
+{
+    if (cg.meshStripCountPtr) {
+        cg.b->CreateStore(cg.b->getInt32(0), cg.meshStripCountPtr);
+    }
+    if (cg.geometryCountPtr && cg.geometryWorkItemId && cg.meshFlagsVal) {
+        llvm::Value *xfbOn = cg.b->CreateICmpNE(
+            cg.b->CreateAnd(cg.meshFlagsVal,
+                            cg.b->getInt32(MGL_AIR_GS_FLAG_XFB_ACTIVE)),
+            cg.b->getInt32(0));
+        llvm::BasicBlock *xfbEndBB =
+            llvm::BasicBlock::Create(*cg.ctx, "gs_endprim_xfb", cg.fn);
+        llvm::BasicBlock *afterBB =
+            llvm::BasicBlock::Create(*cg.ctx, "gs_endprim_done", cg.fn);
+        cg.b->CreateCondBr(xfbOn, xfbEndBB, afterBB);
+        cg.b->SetInsertPoint(xfbEndBB);
+        cg.b->CreateAlignedStore(cg.b->getInt32(0), geometryCounterPtr(cg, 1),
+                                 llvm::Align(4));
+        cg.b->CreateBr(afterBB);
+        cg.b->SetInsertPoint(afterBB);
+    } else if (cg.geometryCountPtr && cg.geometryWorkItemId && !cg.meshOut) {
+        cg.b->CreateAlignedStore(cg.b->getInt32(0), geometryCounterPtr(cg, 1),
+                                 llvm::Align(4));
+    }
+}
+
 llvm::Value *emitGeometryVertex(Codegen &cg)
 {
-    if (!cg.isGeometry || !cg.geometryOutputPtr || !cg.geometryCountPtr ||
-        !cg.geometryPrimitiveId || cg.geometryRecordCount < 2) {
+    if (!cg.isGeometry || !cg.meshOut || !cg.geometryPrimitiveId ||
+        !cg.meshVtxCountPtr || !cg.meshPrimCountPtr || !cg.meshStripCountPtr ||
+        !cg.meshEmitCountPtr) {
         cg.err = 1;
-        cg.errmsg = "GS AIR codegen: EmitVertex requires the  output ABI";
+        cg.errmsg = "GS AIR codegen: EmitVertex requires the Mesh GS output ABI";
         return nullptr;
     }
+    llvm::Type *voidTy = llvm::Type::getVoidTy(*cg.ctx);
+    llvm::Type *i8 = cg.b->getInt8Ty();
+    llvm::Type *i32 = cg.b->getInt32Ty();
+    llvm::Type *f32 = llvm::Type::getFloatTy(*cg.ctx);
     llvm::Value *pos = cg.lvalues.count("gl_Position")
         ? cg.lvalues["gl_Position"]
         : llvm::ConstantVector::get({
-              llvm::ConstantFP::get(llvm::Type::getFloatTy(*cg.ctx), 0.0),
-              llvm::ConstantFP::get(llvm::Type::getFloatTy(*cg.ctx), 0.0),
-              llvm::ConstantFP::get(llvm::Type::getFloatTy(*cg.ctx), 0.0),
-              llvm::ConstantFP::get(llvm::Type::getFloatTy(*cg.ctx), 1.0)});
+              llvm::ConstantFP::get(f32, 0.0),
+              llvm::ConstantFP::get(f32, 0.0),
+              llvm::ConstantFP::get(f32, 0.0),
+              llvm::ConstantFP::get(f32, 1.0)});
     pos = coerceScalar(cg, pos, MGLIR_SCALAR_FLOAT);
-    llvm::Type *v4 = llvm::FixedVectorType::get(
-        llvm::Type::getFloatTy(*cg.ctx), 4);
+    llvm::Type *v4 = llvm::FixedVectorType::get(f32, 4);
     if (pos->getType() != v4) {
         if (pos->getType()->isVectorTy()) pos = cg.b->CreateBitCast(pos, v4);
         else pos = cg.b->CreateVectorSplat(4, pos);
     }
     llvm::Value *pointSize = cg.lvalues.count("gl_PointSize")
         ? coerceScalar(cg, cg.lvalues["gl_PointSize"], MGLIR_SCALAR_FLOAT)
-        : llvm::ConstantFP::get(llvm::Type::getFloatTy(*cg.ctx), 1.0);
+        : llvm::ConstantFP::get(f32, 1.0);
     llvm::Value *cullDistances = cg.lvalues.count("gl_CullDistance")
         ? cg.lvalues["gl_CullDistance"] : defaultCullDistances(cg);
     llvm::Value *clipDistances = cg.lvalues.count("gl_ClipDistance")
@@ -1993,6 +2233,180 @@ llvm::Value *emitGeometryVertex(Codegen &cg)
         ? cg.lvalues["gl_Layer"] : cg.b->getInt32(0);
     llvm::Value *viewportIndex = cg.lvalues.count("gl_ViewportIndex")
         ? cg.lvalues["gl_ViewportIndex"] : cg.b->getInt32(0);
+    llvm::Value *primIdVal = cg.lvalues.count("gl_PrimitiveID")
+        ? cg.lvalues["gl_PrimitiveID"] : cg.geometryPrimitiveId;
+
+    /* ---- Direct AIR 2.9 Mesh Shader output (zero intermediate buffer) ---- */
+    llvm::Value *mEmit = cg.b->CreateLoad(i32, cg.meshEmitCountPtr);
+    llvm::Value *mVtx = cg.b->CreateLoad(i32, cg.meshVtxCountPtr);
+    const uint32_t maxEmit = std::min(cg.geometryMaxVertices, cg.meshMaxVertices);
+    llvm::Value *canMeshEmit = cg.b->CreateAnd(
+        cg.b->CreateICmpULT(mEmit, cg.b->getInt32(maxEmit)),
+        cg.b->CreateICmpULT(mVtx, cg.b->getInt32(cg.meshMaxVertices)));
+    llvm::BasicBlock *meshEmitBB =
+        llvm::BasicBlock::Create(*cg.ctx, "gs_mesh_emit", cg.fn);
+    llvm::BasicBlock *afterMeshBB =
+        llvm::BasicBlock::Create(*cg.ctx, "gs_mesh_after", cg.fn);
+    cg.b->CreateCondBr(canMeshEmit, meshEmitBB, afterMeshBB);
+
+    cg.b->SetInsertPoint(meshEmitBB);
+    emitMeshGSVertexData(cg, mVtx, pos, pointSize, clipDistances, primIdVal);
+    llvm::FunctionCallee setIndexFn = cg.mod->getOrInsertFunction(
+        "air.set_index_mesh",
+        llvm::FunctionType::get(voidTy, {cg.meshOut->getType(), i32, i8},
+                                false));
+    llvm::Value *mStrip = cg.b->CreateLoad(i32, cg.meshStripCountPtr);
+    llvm::Value *mPrim = cg.b->CreateLoad(i32, cg.meshPrimCountPtr);
+    llvm::Value *trackGen = cg.meshFlagsVal
+        ? cg.b->CreateICmpNE(
+              cg.b->CreateAnd(cg.meshFlagsVal,
+                              cg.b->getInt32(MGL_AIR_GS_FLAG_XFB_ACTIVE |
+                                             MGL_AIR_GS_FLAG_QUERY_ACTIVE)),
+              cg.b->getInt32(0))
+        : cg.b->getInt1(false);
+    auto maybeCountGenerated = [&]() {
+        if (!cg.geometryXfbMetaPtr) return;
+        llvm::BasicBlock *cntBB =
+            llvm::BasicBlock::Create(*cg.ctx, "gs_mesh_gen_add", cg.fn);
+        llvm::BasicBlock *cntDoneBB =
+            llvm::BasicBlock::Create(*cg.ctx, "gs_mesh_gen_done", cg.fn);
+        cg.b->CreateCondBr(trackGen, cntBB, cntDoneBB);
+        cg.b->SetInsertPoint(cntBB);
+        geometryStream0GeneratedAdd(cg, cg.b->getInt32(1));
+        cg.b->CreateBr(cntDoneBB);
+        cg.b->SetInsertPoint(cntDoneBB);
+    };
+
+    if (cg.geometryOutputType == MGL_AST_GS_OUT_POINTS) {
+        maybeCountGenerated();
+        llvm::Value *notCulled = cg.b->CreateNot(
+            geometryPrimitiveCulled(cg, {cullDistances}));
+        llvm::Value *room = cg.b->CreateICmpULT(
+            mPrim, cg.b->getInt32(cg.meshMaxPrimitives));
+        llvm::BasicBlock *ptEmitBB =
+            llvm::BasicBlock::Create(*cg.ctx, "gs_mesh_pt_ok", cg.fn);
+        llvm::BasicBlock *ptDoneBB =
+            llvm::BasicBlock::Create(*cg.ctx, "gs_mesh_pt_done", cg.fn);
+        cg.b->CreateCondBr(cg.b->CreateAnd(notCulled, room), ptEmitBB,
+                           ptDoneBB);
+        cg.b->SetInsertPoint(ptEmitBB);
+        cg.b->CreateCall(setIndexFn,
+                         {cg.meshOut, mPrim, cg.b->CreateTrunc(mVtx, i8)});
+        emitMeshPrimitiveAttrs(cg, mPrim, layer, viewportIndex, primIdVal);
+        cg.b->CreateStore(cg.b->CreateAdd(mPrim, cg.b->getInt32(1)),
+                          cg.meshPrimCountPtr);
+        cg.b->CreateBr(ptDoneBB);
+        cg.b->SetInsertPoint(ptDoneBB);
+    } else if (cg.geometryOutputType == MGL_AST_GS_OUT_LINE_STRIP) {
+        llvm::Value *hasLine = cg.b->CreateICmpUGE(mStrip, cg.b->getInt32(1));
+        llvm::BasicBlock *lineBB =
+            llvm::BasicBlock::Create(*cg.ctx, "gs_mesh_line", cg.fn);
+        llvm::BasicBlock *lineAdvBB =
+            llvm::BasicBlock::Create(*cg.ctx, "gs_mesh_line_adv", cg.fn);
+        cg.b->CreateCondBr(hasLine, lineBB, lineAdvBB);
+        cg.b->SetInsertPoint(lineBB);
+        maybeCountGenerated();
+        llvm::Value *prevV1 = cg.b->CreateLoad(i32, cg.meshPrevV1Ptr);
+        llvm::Value *prevCull1 = cg.b->CreateLoad(
+            llvm::ArrayType::get(f32, MGL_AIR_PER_VERTEX_CULL_DISTANCE_COUNT),
+            cg.meshPrevCull1Ptr);
+        llvm::Value *notCulled = cg.b->CreateNot(
+            geometryPrimitiveCulled(cg, {prevCull1, cullDistances}));
+        llvm::Value *room = cg.b->CreateICmpULT(
+            mPrim, cg.b->getInt32(cg.meshMaxPrimitives));
+        llvm::BasicBlock *lineOkBB =
+            llvm::BasicBlock::Create(*cg.ctx, "gs_mesh_line_ok", cg.fn);
+        cg.b->CreateCondBr(cg.b->CreateAnd(notCulled, room), lineOkBB,
+                           lineAdvBB);
+        cg.b->SetInsertPoint(lineOkBB);
+        llvm::Value *baseIdx = cg.b->CreateMul(mPrim, cg.b->getInt32(2));
+        cg.b->CreateCall(setIndexFn,
+                         {cg.meshOut, baseIdx, cg.b->CreateTrunc(prevV1, i8)});
+        cg.b->CreateCall(setIndexFn,
+                         {cg.meshOut, cg.b->CreateAdd(baseIdx, cg.b->getInt32(1)),
+                          cg.b->CreateTrunc(mVtx, i8)});
+        emitMeshPrimitiveAttrs(cg, mPrim, layer, viewportIndex, primIdVal);
+        cg.b->CreateStore(cg.b->CreateAdd(mPrim, cg.b->getInt32(1)),
+                          cg.meshPrimCountPtr);
+        cg.b->CreateBr(lineAdvBB);
+        cg.b->SetInsertPoint(lineAdvBB);
+        cg.b->CreateStore(mVtx, cg.meshPrevV1Ptr);
+        cg.b->CreateStore(cullDistances, cg.meshPrevCull1Ptr);
+    } else {
+        /* Triangle strip (GL 4.6 §10.1.7 odd/even winding). */
+        llvm::Type *cullArrTy =
+            llvm::ArrayType::get(f32, MGL_AIR_PER_VERTEX_CULL_DISTANCE_COUNT);
+        llvm::Value *hasTri = cg.b->CreateICmpUGE(mStrip, cg.b->getInt32(2));
+        llvm::BasicBlock *triBB =
+            llvm::BasicBlock::Create(*cg.ctx, "gs_mesh_tri", cg.fn);
+        llvm::BasicBlock *triAdvBB =
+            llvm::BasicBlock::Create(*cg.ctx, "gs_mesh_tri_adv", cg.fn);
+        cg.b->CreateCondBr(hasTri, triBB, triAdvBB);
+        cg.b->SetInsertPoint(triBB);
+        maybeCountGenerated();
+        llvm::Value *prevV0 = cg.b->CreateLoad(i32, cg.meshPrevV0Ptr);
+        llvm::Value *prevV1 = cg.b->CreateLoad(i32, cg.meshPrevV1Ptr);
+        llvm::Value *prevCull0 = cg.b->CreateLoad(cullArrTy, cg.meshPrevCull0Ptr);
+        llvm::Value *prevCull1 = cg.b->CreateLoad(cullArrTy, cg.meshPrevCull1Ptr);
+        llvm::Value *odd = cg.b->CreateICmpNE(
+            cg.b->CreateAnd(mStrip, cg.b->getInt32(1)), cg.b->getInt32(0));
+        llvm::Value *v0 = cg.b->CreateSelect(odd, prevV1, prevV0);
+        llvm::Value *v1 = cg.b->CreateSelect(odd, prevV0, prevV1);
+        llvm::Value *notCulled = cg.b->CreateNot(geometryPrimitiveCulled(
+            cg, {prevCull0, prevCull1, cullDistances}));
+        llvm::Value *room = cg.b->CreateICmpULT(
+            mPrim, cg.b->getInt32(cg.meshMaxPrimitives));
+        llvm::BasicBlock *triOkBB =
+            llvm::BasicBlock::Create(*cg.ctx, "gs_mesh_tri_ok", cg.fn);
+        cg.b->CreateCondBr(cg.b->CreateAnd(notCulled, room), triOkBB, triAdvBB);
+        cg.b->SetInsertPoint(triOkBB);
+        llvm::Value *baseIdx = cg.b->CreateMul(mPrim, cg.b->getInt32(3));
+        cg.b->CreateCall(setIndexFn,
+                         {cg.meshOut, baseIdx, cg.b->CreateTrunc(v0, i8)});
+        cg.b->CreateCall(setIndexFn,
+                         {cg.meshOut, cg.b->CreateAdd(baseIdx, cg.b->getInt32(1)),
+                          cg.b->CreateTrunc(v1, i8)});
+        cg.b->CreateCall(setIndexFn,
+                         {cg.meshOut, cg.b->CreateAdd(baseIdx, cg.b->getInt32(2)),
+                          cg.b->CreateTrunc(mVtx, i8)});
+        emitMeshPrimitiveAttrs(cg, mPrim, layer, viewportIndex, primIdVal);
+        cg.b->CreateStore(cg.b->CreateAdd(mPrim, cg.b->getInt32(1)),
+                          cg.meshPrimCountPtr);
+        cg.b->CreateBr(triAdvBB);
+        cg.b->SetInsertPoint(triAdvBB);
+        llvm::Value *curPrevV1 = cg.b->CreateLoad(i32, cg.meshPrevV1Ptr);
+        llvm::Value *curPrevCull1 =
+            cg.b->CreateLoad(cullArrTy, cg.meshPrevCull1Ptr);
+        cg.b->CreateStore(curPrevV1, cg.meshPrevV0Ptr);
+        cg.b->CreateStore(mVtx, cg.meshPrevV1Ptr);
+        cg.b->CreateStore(curPrevCull1, cg.meshPrevCull0Ptr);
+        cg.b->CreateStore(cullDistances, cg.meshPrevCull1Ptr);
+    }
+    cg.b->CreateStore(cg.b->CreateAdd(mVtx, cg.b->getInt32(1)),
+                      cg.meshVtxCountPtr);
+    cg.b->CreateStore(cg.b->CreateAdd(mStrip, cg.b->getInt32(1)),
+                      cg.meshStripCountPtr);
+    cg.b->CreateStore(cg.b->CreateAdd(mEmit, cg.b->getInt32(1)),
+                      cg.meshEmitCountPtr);
+    cg.b->CreateBr(afterMeshBB);
+
+    cg.b->SetInsertPoint(afterMeshBB);
+    /* ---- Optional ordered-XFB stage-out capture (skipped when XFB is off) ---- */
+    if (!cg.geometryOutputPtr || !cg.geometryCountPtr ||
+        cg.geometryRecordCount < 2 || !cg.meshFlagsVal) {
+        return cg.b->getInt32(0);
+    }
+    llvm::Value *xfbActive = cg.b->CreateICmpNE(
+        cg.b->CreateAnd(cg.meshFlagsVal,
+                        cg.b->getInt32(MGL_AIR_GS_FLAG_XFB_ACTIVE)),
+        cg.b->getInt32(0));
+    llvm::BasicBlock *xfbCheckBB =
+        llvm::BasicBlock::Create(*cg.ctx, "gs_xfb_check", cg.fn);
+    llvm::BasicBlock *doneBB =
+        llvm::BasicBlock::Create(*cg.ctx, "gs_emit_done", cg.fn);
+    cg.b->CreateCondBr(xfbActive, xfbCheckBB, doneBB);
+
+    cg.b->SetInsertPoint(xfbCheckBB);
     llvm::Value *outputCountPtr = geometryCounterPtr(cg, 0);
     llvm::Value *stripCountPtr = geometryCounterPtr(cg, 1);
     llvm::Value *emitCountPtr = geometryCounterPtr(cg, 2);
@@ -2002,15 +2416,8 @@ llvm::Value *emitGeometryVertex(Codegen &cg)
         emitCount, cg.b->getInt32(cg.geometryMaxVertices));
     llvm::BasicBlock *emitBB = llvm::BasicBlock::Create(
         *cg.ctx, "gs_emit", cg.fn);
-    llvm::BasicBlock *doneBB = llvm::BasicBlock::Create(
-        *cg.ctx, "gs_emit_done", cg.fn);
-        cg.b->CreateCondBr(canEmit, emitBB, doneBB);
+    cg.b->CreateCondBr(canEmit, emitBB, doneBB);
     cg.b->SetInsertPoint(emitBB);
-
-    if (cg.geometryOutputType == MGL_AST_GS_OUT_POINTS &&
-        cg.geometryXfbMetaPtr) {
-        geometryStream0GeneratedAdd(cg, cg.b->getInt32(1));
-    }
 
     if (cg.geometryOutputType == MGL_AST_GS_OUT_POINTS) {
         llvm::Value *outputCount = cg.b->CreateAlignedLoad(
@@ -2097,7 +2504,6 @@ llvm::Value *emitGeometryVertex(Codegen &cg)
         cg.b->CreateAlignedStore(
             cg.b->CreateAdd(outputCount, lineIncrement),
             outputCountPtr, llvm::Align(4));
-        geometryStream0GeneratedAdd(cg, cg.b->getInt32(1));
         cg.b->CreateBr(advanceBB);
 
         cg.b->SetInsertPoint(advanceBB);
@@ -2215,7 +2621,6 @@ llvm::Value *emitGeometryVertex(Codegen &cg)
     cg.b->CreateAlignedStore(
         cg.b->CreateAdd(outputCount, triangleIncrement),
         outputCountPtr, llvm::Align(4));
-    geometryStream0GeneratedAdd(cg, cg.b->getInt32(1));
     cg.b->CreateBr(advanceBB);
 
     cg.b->SetInsertPoint(advanceBB);
@@ -2301,7 +2706,8 @@ llvm::Value *emitGeometryStreamVertex(Codegen &cg, int32_t stream)
     llvm::Value *cullDistances = cg.lvalues.count("gl_CullDistance")
         ? cg.lvalues["gl_CullDistance"] : defaultCullDistances(cg);
 
-    llvm::Value *emitCountPtr = geometryCounterPtr(cg, 2);
+    llvm::Value *emitCountPtr = cg.meshEmitCountPtr
+        ? cg.meshEmitCountPtr : geometryCounterPtr(cg, 2);
     llvm::Value *emitCount = cg.b->CreateAlignedLoad(
         cg.b->getInt32Ty(), emitCountPtr, llvm::Align(4));
     llvm::Value *canEmit = cg.b->CreateICmpULT(
@@ -2422,14 +2828,28 @@ llvm::Value *emitGeometryStreamVertex(Codegen &cg, int32_t stream)
     }
     cg.b->CreateBr(tailBB);
     cg.b->SetInsertPoint(tailBB);
-    llvm::Value *strip = cg.b->CreateAlignedLoad(
-        cg.b->getInt32Ty(), geometryCounterPtr(cg, 1), llvm::Align(4));
-    cg.b->CreateAlignedStore(
-        cg.b->CreateAdd(strip, cg.b->getInt32(1)),
-        geometryCounterPtr(cg, 1), llvm::Align(4));
     cg.b->CreateAlignedStore(
         cg.b->CreateAdd(emitCount, cg.b->getInt32(1)),
         emitCountPtr, llvm::Align(4));
+    if (cg.meshEmitCountPtr && cg.geometryCountPtr && cg.meshFlagsVal) {
+        llvm::Value *xfbOn = cg.b->CreateICmpNE(
+            cg.b->CreateAnd(cg.meshFlagsVal,
+                            cg.b->getInt32(MGL_AIR_GS_FLAG_XFB_ACTIVE)),
+            cg.b->getInt32(0));
+        llvm::BasicBlock *xfbCntBB =
+            llvm::BasicBlock::Create(*cg.ctx, "gs_stream_xfb_cnt", cg.fn);
+        cg.b->CreateCondBr(xfbOn, xfbCntBB, doneBB);
+        cg.b->SetInsertPoint(xfbCntBB);
+        llvm::Value *gEmitPtr = geometryCounterPtr(cg, 2);
+        llvm::Value *gEmit = cg.b->CreateAlignedLoad(i32, gEmitPtr, llvm::Align(4));
+        cg.b->CreateAlignedStore(cg.b->CreateAdd(gEmit, cg.b->getInt32(1)),
+                                 gEmitPtr, llvm::Align(4));
+        llvm::Value *strip = cg.b->CreateAlignedLoad(
+            i32, geometryCounterPtr(cg, 1), llvm::Align(4));
+        cg.b->CreateAlignedStore(
+            cg.b->CreateAdd(strip, cg.b->getInt32(1)),
+            geometryCounterPtr(cg, 1), llvm::Align(4));
+    }
     cg.b->CreateBr(doneBB);
     cg.b->SetInsertPoint(doneBB);
     return llvm::ConstantInt::get(llvm::Type::getInt32Ty(*cg.ctx), 0);

@@ -773,6 +773,11 @@ static uint8_t mglBindlessFlagsForTexture(const Texture *tex, GLboolean is_image
     return flags;
 }
 
+uint32_t mglBindlessResidentCount(GLMContext ctx)
+{
+    return ctx ? (uint32_t)ctx->bindless.resident_count : 0u;
+}
+
 void mglBindlessGatherResidentHandles(GLMContext ctx, void *renderer,
                                       void **tex_handles_out,
                                       void **smp_handles_out,

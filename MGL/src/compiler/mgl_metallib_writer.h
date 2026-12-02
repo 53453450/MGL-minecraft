@@ -48,8 +48,8 @@ enum MTLBFunctionType {
     MTLB_FN_VERTEX = 0,
     MTLB_FN_FRAGMENT = 1,
     MTLB_FN_KERNEL = 2,
-    MTLB_FN_OBJECT = 7,
-    MTLB_FN_MESH = 8,
+    MTLB_FN_MESH = 7,   /* matches MTLFunctionTypeMesh (7) */
+    MTLB_FN_OBJECT = 8, /* matches MTLFunctionTypeObject (8) */
 };
 
 struct MTLBFunction {
@@ -57,6 +57,12 @@ struct MTLBFunction {
     uint8_t type;                    /* MTLBFunctionType */
     uint8_t tessellation = 0;        /* 4 * control points + patch kind */
     std::vector<uint8_t> bitcode;    /* standalone module blob */
+    /* 0 means the container VERS tag uses mglAirTarget(). Mesh shaders
+     * on the current toolchain are AIR 2.9 and must say so. */
+    uint16_t air_major = 0;
+    uint16_t air_minor = 0;
+    uint16_t lang_major = 0;
+    uint16_t lang_minor = 0;
 };
 
 /* Serialize a function list into the MTLB container.  Each function's

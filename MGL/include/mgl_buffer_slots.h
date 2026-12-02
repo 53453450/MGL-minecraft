@@ -188,6 +188,8 @@ enum {
  * while staying compact (~10 KiB across the 5 typed indirect arrays). */
 #define kMGLBindlessHeapCapacity 256u
 
+#ifndef MGL_SAMPLER_WRAP_SLOT_DEFINED
+#define MGL_SAMPLER_WRAP_SLOT_DEFINED
 #define MGL_SAMPLER_WRAP_SLOT_COUNT 16
 typedef struct MGLSamplerWrapSlot {
     int32_t wrap_s;
@@ -198,6 +200,7 @@ typedef struct MGLSamplerWrapSlot {
     uint32_t filters;        /* min_filter | (mag_filter << 16) */
     uint32_t border_float[4]; /* IEEE754 float border, independent of int view */
 } MGLSamplerWrapSlot;
+#endif
 
 /* What the reserved-slot policy needs to know about one stage of a linked
  * program, by value.  mglBufferSlotFactsFromProgram is the only place that

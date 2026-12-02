@@ -143,6 +143,11 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
         if (fb_blk != ht->current_fb_block) {
             need_split = true;
         }
+        /* glClear is a load action. An open pass already loaded, so the
+         * clear has to start a new pass or it never reaches the texture. */
+        if (op->kind == MGL_OP_RENDER_CLEAR) {
+            need_split = true;
+        }
     }
     if (ht->paranoid && ht->current_pass_kind != MGL_PASS_NONE) {
         need_split = true;

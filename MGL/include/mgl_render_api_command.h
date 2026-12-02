@@ -1026,6 +1026,19 @@ int mglRenderEncodeDraw(void *render_encoder,
 
 int mglRenderEncodeDrawForRenderEncoderOwner(MGLRenderEncoderOwner *render_encoder_owner, const MGLRenderDrawPlan *plan, char *err, size_t errcap);
 
+/* Encodes mesh-stage resource bindings and a drawMeshThreadgroups call on the
+ * active render encoder (General AIR 2.9 Mesh Shader GS path). */
+int mglRenderEncodeMeshDrawForRenderEncoderOwner(
+    MGLRenderEncoderOwner *render_encoder_owner,
+    const MGLRenderComputeBindingOp *binding_ops,
+    uint32_t binding_op_count,
+    uint32_t grid_x,
+    uint32_t grid_y,
+    uint32_t grid_z,
+    uint32_t mesh_tg_x,
+    char *err,
+    size_t errcap);
+
 int mglRenderCreateIndirectCommandBuffer(
     uint32_t command_types,
     int inherit_pipeline_state,

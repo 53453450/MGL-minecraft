@@ -135,8 +135,12 @@ struct MGLTextureBackend {
     uint8_t storage_is_fallback;
     /* Generation of the last render-pass write (0 = never written). */
     uint32_t render_target_write_version;
-    /* Registered v2 MGLResourceId in MGLV2Runtime (0 = unregistered). */
+    /* Registered v2 MGLResourceId in MGLV2Runtime (0 = unregistered).
+     * This is the storage texture. Render targets must use it. */
     uint32_t v2_resource_id;
+    /* Sampled view (swizzle / base level / stencil aspect). 0 means sampling
+     * uses v2_resource_id. */
+    uint32_t v2_sample_resource_id;
     /* Registered v2 sampler MGLResourceId for embedded sampler_state (0 = unregistered). */
     uint32_t v2_sampler_id;
 };

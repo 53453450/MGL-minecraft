@@ -963,6 +963,11 @@ extern "C" uint32_t mglRenderBufferEnsureV2ResourceId(Buffer* buffer) {
             MGL_RENDER_BUFFER_BOUND) {
             return 0u;
         }
+        if (mglBufferMapIsCoherent(buffer->access_flags)) {
+            mglBufferAssignDirtyBitsOf(buffer, DIRTY_BUFFER_DATA);
+        } else {
+            mglBufferMarkSyncedToMetal(buffer);
+        }
         mtl = mglBufferMtl(buffer);
         if (!mtl) return 0u;
     } else if ((mglBufferDirtyBitsOf(buffer) & (DIRTY_BUFFER_DATA | DIRTY_BUFFER_ADDR)) != 0u) {

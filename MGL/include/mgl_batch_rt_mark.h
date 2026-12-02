@@ -275,10 +275,6 @@ void mgl_batch_rt_run_draw_attachments(const MGLBatchRtDrawMarkOps *ops);
 void mglBatchRtMarkColorAttachmentWritten(void *renderer, GLMContext ctx,
                                           uint32_t attachment_index);
 
-/* Marks every draw attachment of the current framebuffer as written. */
-void mglBatchRtMarkCurrentFramebufferDrawAttachments(void *renderer,
-                                                     GLMContext ctx);
-
 /* Workspace-free variant for the batch op path: the framebuffer and the
  * draw-buffer/depth/stencil selection come from the batch key's path_*
  * capture rather than ctx->active_state. */

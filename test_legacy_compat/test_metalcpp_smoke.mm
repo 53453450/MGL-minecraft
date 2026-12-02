@@ -102,6 +102,8 @@ extern "C" void mglPerfTallyBufferCow(unsigned, const char *, uint64_t, int64_t,
                                       unsigned, unsigned, unsigned, unsigned,
                                       unsigned) {}
 extern "C" void mglDispatchError(GLMContext, const char *, GLenum) {}
+extern "C" void mglDrawHostSetErrorDispatcher(
+    void (*)(GLMContext, const char *, GLenum)) {}
 extern "C" bool mglTexLevelInternalFormatCompressed(GLint) { return false; }
 extern "C" GLint mglCompressedInternalFormatToSizedUncompressed(GLint internalformat)
 {
@@ -7062,7 +7064,7 @@ static int verifyBufferSlotRegistry(void) {
         return 1;
     }
 
-    program.gs_route = MGL_GS_ROUTE_COMPUTE;
+    program.gs_route = MGL_GS_ROUTE_MESH;
     if (!mglBufferSlotConflictsForProgram(&program, 24u, _GEOMETRY_SHADER) ||
         !mglBufferSlotConflictsForProgram(&program, 22u, _GEOMETRY_SHADER) ||
         mglBufferSlotConflictsForProgram(&program, 24u, _VERTEX_SHADER)) {
@@ -7117,7 +7119,7 @@ static int verifyBufferSlotRegistry(void) {
     }
 
     program = {};
-    program.gs_route = MGL_GS_ROUTE_COMPUTE;
+    program.gs_route = MGL_GS_ROUTE_MESH;
     mglProgramModuleBackend(&program, _GEOMETRY_SHADER)->needs_runtime_array_size_buffer = GL_TRUE;
     if (!mglBufferSlotConflictsForProgram(&program, 23u, _GEOMETRY_SHADER) ||
         !mglBufferSlotConflictsForProgram(&program, 25u, _GEOMETRY_SHADER) ||
@@ -9546,25 +9548,25 @@ static int verifyRendererBackend(id<MTLDevice> device) {
     void *cachedPassthroughFunction = NULL;
     if (!passthroughLibrary || !passthroughFunction ||
         mglRendererBackendSetPassthroughFunction(
-            backend, MGL_RENDERER_BACKEND_PASSTHROUGH_GEOMETRY,
+            backend, MGL_RENDERER_BACKEND_PASSTHROUGH_TESS_EVALUATION,
             (__bridge void *)passthroughLibrary,
             (__bridge void *)passthroughFunction, 41u) != 0 ||
         mglRendererBackendGetPassthroughFunction(
-            backend, MGL_RENDERER_BACKEND_PASSTHROUGH_GEOMETRY,
+            backend, MGL_RENDERER_BACKEND_PASSTHROUGH_TESS_EVALUATION,
             42u, &cachedPassthroughFunction) != 0 ||
         cachedPassthroughFunction != NULL ||
         mglRendererBackendGetPassthroughFunction(
-            backend, MGL_RENDERER_BACKEND_PASSTHROUGH_GEOMETRY,
+            backend, MGL_RENDERER_BACKEND_PASSTHROUGH_TESS_EVALUATION,
             41u, &cachedPassthroughFunction) != 1 ||
         cachedPassthroughFunction != (__bridge void *)passthroughFunction ||
         mglRendererBackendSetPassthroughFunction(
-            backend, MGL_RENDERER_BACKEND_PASSTHROUGH_GEOMETRY,
+            backend, MGL_RENDERER_BACKEND_PASSTHROUGH_TESS_EVALUATION,
             (__bridge void *)passthroughLibrary, NULL, 41u) != -1 ||
         mglRendererBackendSetPassthroughFunction(
-            backend, MGL_RENDERER_BACKEND_PASSTHROUGH_GEOMETRY,
+            backend, MGL_RENDERER_BACKEND_PASSTHROUGH_TESS_EVALUATION,
             NULL, NULL, 0u) != 0 ||
         mglRendererBackendGetPassthroughFunction(
-            backend, MGL_RENDERER_BACKEND_PASSTHROUGH_GEOMETRY,
+            backend, MGL_RENDERER_BACKEND_PASSTHROUGH_TESS_EVALUATION,
             41u, &cachedPassthroughFunction) != 0 ||
         cachedPassthroughFunction != NULL) {
         fprintf(stderr, "FAIL: renderer backend passthrough cache\n");

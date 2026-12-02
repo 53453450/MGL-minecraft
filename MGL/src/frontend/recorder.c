@@ -116,6 +116,29 @@ int mglRecorderPush(MGLRecorder *rec,
     return 0;
 }
 
+int mglRecPushDrawFlags(MGLRecorder *rec,
+                        MGLFrontendState *fe,
+                        uint8_t prim_mode,
+                        uint16_t flags,
+                        uint32_t first,
+                        uint32_t count,
+                        uint32_t instances,
+                        uint32_t base_instance)
+{
+    if (!rec || !fe) return -1;
+    MGLPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.kind = MGL_PKT_DRAW;
+    pkt.prim_mode = prim_mode;
+    pkt.flags = flags;
+    pkt.sv = mglFePublishStateVector(fe, rec->pool, MGL_REC_DRAW_BLOCKS_MASK);
+    pkt.u.draw.first = first;
+    pkt.u.draw.count = count;
+    pkt.u.draw.instances = instances;
+    pkt.u.draw.base_instance = base_instance;
+    return mglRecorderPush(rec, &pkt, NULL, 0u);
+}
+
 int mglRecPushDraw(MGLRecorder *rec,
                    MGLFrontendState *fe,
                    uint8_t prim_mode,
@@ -124,17 +147,8 @@ int mglRecPushDraw(MGLRecorder *rec,
                    uint32_t instances,
                    uint32_t base_instance)
 {
-    if (!rec || !fe) return -1;
-    MGLPacket pkt;
-    memset(&pkt, 0, sizeof(pkt));
-    pkt.kind = MGL_PKT_DRAW;
-    pkt.prim_mode = prim_mode;
-    pkt.sv = mglFePublishStateVector(fe, rec->pool, MGL_REC_DRAW_BLOCKS_MASK);
-    pkt.u.draw.first = first;
-    pkt.u.draw.count = count;
-    pkt.u.draw.instances = instances;
-    pkt.u.draw.base_instance = base_instance;
-    return mglRecorderPush(rec, &pkt, NULL, 0u);
+    return mglRecPushDrawFlags(rec, fe, prim_mode, 0u, first, count,
+                               instances, base_instance);
 }
 
 int mglRecPushDrawIndexed(MGLRecorder *rec,

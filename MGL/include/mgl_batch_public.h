@@ -111,6 +111,10 @@ void mglBatchRecordElementDrawSubmitted(void *renderer, GLMContext glm_ctx,
  * 3. Binding / sampler helpers needed by the flush path from outside
  * ------------------------------------------------------------------------ */
 
+/* Marks every draw attachment of the current framebuffer as written. */
+void mglBatchRtMarkCurrentFramebufferDrawAttachments(void *renderer,
+                                                     GLMContext ctx);
+
 /* Re-materialise the sampled textures a pending batch reads, after the render
  * pass changed under it.  Returns 0 when the binding state is not valid.
  *

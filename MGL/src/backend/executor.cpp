@@ -4,6 +4,18 @@
 #include <cstring>
 #include <new>
 
+#include "lower_mesh_gs.h"
+
+#include "mgl_render_api_binding.h"
+#include "mgl_render_api_v2.h"
+
+extern "C" void mglRenderV2NoteEmulatedMSColor(void* command_buffer,
+                                              const void* texture,
+                                              uint32_t base_slice,
+                                              uint32_t samples);
+extern "C" void mglRenderV2FlushEmulatedMSColor(void* command_buffer);
+extern "C" void mglRenderV2BindBindlessHeap(void* renderer, void* encoder);
+
 namespace {
 
 /* Map GL primitive mode to MTLPrimitiveType integer values (0..4). */
@@ -39,12 +51,15 @@ struct MGLExecutor {
 
     void closeActivePass() {
         if (active_pass_kind == MGL_PASS_NONE) return;
+        const bool was_render = active_pass_kind == MGL_PASS_RENDER;
         if (hooks.end_pass && active_encoder) {
             hooks.end_pass(hooks.user, active_pass_kind, active_encoder);
         }
         active_encoder = nullptr;
         active_pass_kind = MGL_PASS_NONE;
         mglEncoderShadowReset(&shadow, nullptr);
+        if (was_render)
+            mglRenderV2FlushEmulatedMSColor(current_cb);
     }
 
     void ensurePass(const MGLHazardAction& act,
@@ -70,6 +85,17 @@ struct MGLExecutor {
                     active_encoder = nullptr;
                 }
                 mglEncoderShadowReset(&shadow, active_encoder);
+                if (fb_data && fb_data->samples > 1u && resources &&
+                    (fb_data->color_attachment_mask & 1u) != 0u &&
+                    fb_data->color[0].texture_id != MGL_RESOURCE_ID_INVALID) {
+                    const MGLBackendResource* cres = mglResourceTableGetConst(
+                        resources, fb_data->color[0].texture_id);
+                    if (cres && cres->mtl_object) {
+                        mglRenderV2NoteEmulatedMSColor(
+                            current_cb, cres->mtl_object,
+                            fb_data->color[0].layer, fb_data->samples);
+                    }
+                }
             } else if (act.target_pass_kind == MGL_PASS_COMPUTE) {
                 active_encoder = hooks.begin_compute_pass
                     ? hooks.begin_compute_pass(hooks.user, current_cb)
@@ -153,7 +179,13 @@ struct MGLExecutor {
                 lookup(block_store, MGL_BLK_RASTER, op.sv.blk[MGL_BLK_RASTER]));
             if (r) {
                 upper_left = (r->flags & (1u << 7)) != 0u;
-                const bool invert_winding = (upper_left != gl_order);
+                /* Default framebuffer is shifted to the bottom of the Metal
+                 * texture so readback's Y flip lands on GL window origin.
+                 * Negative height on that same rectangle keeps dFdy along
+                 * GL window +y. The shift alone leaves varyings inverted. */
+                const bool default_lower_left = !gl_order && !upper_left;
+                const bool invert_winding =
+                    (upper_left != gl_order) || default_lower_left;
                 const uint32_t depth_clip_mode = (r->flags & (1u << 4)) ? 1u : 0u;
                 /* GL_CULL_FACE is enabled only when bit 0 of r->flags is set.
                  * MTL::CullMode: 0=None, 1=Front, 2=Back.
@@ -198,11 +230,36 @@ struct MGLExecutor {
             const auto* vp = static_cast<const MGLBlockViewport*>(
                 lookup(block_store, MGL_BLK_VIEWPORT, op.sv.blk[MGL_BLK_VIEWPORT]));
             if (vp) {
+                const bool default_lower_left = !gl_order && !upper_left;
                 const bool viewport_from_top = !gl_order;
                 const bool scissor_from_top = !gl_order && !upper_left;
-                const bool negative_viewport_height = (upper_left != gl_order);
+                const bool negative_viewport_height =
+                    (upper_left != gl_order) || default_lower_left;
                 const uint32_t pass_h = fb_for_scissor ? fb_for_scissor->height : 0u;
-                if (vp->viewports[0].width > 0.0 && vp->viewports[0].height > 0.0) {
+                auto place = [&](const MGLViewportRect &src, double *out) {
+                    double vx = src.x;
+                    double vy = src.y;
+                    double vw = src.width;
+                    double vh = src.height;
+                    if (viewport_from_top && pass_h > 0u && vh > 0.0) {
+                        double my = static_cast<double>(pass_h) - (vy + vh);
+                        vy = my < 0.0 ? 0.0 : my;
+                    }
+                    if (negative_viewport_height && vh != 0.0) {
+                        vy = vy + vh;
+                        vh = -vh;
+                    }
+                    out[0] = vx; out[1] = vy; out[2] = vw; out[3] = vh;
+                    out[4] = src.znear; out[5] = src.zfar;
+                };
+                uint32_t vpc = vp->viewport_count;
+                if (vpc > MGL_ABI_MAX_VIEWPORTS) vpc = MGL_ABI_MAX_VIEWPORTS;
+                if (vpc > 1u) {
+                    double packed[MGL_ABI_MAX_VIEWPORTS * 6u];
+                    for (uint32_t i = 0; i < vpc; ++i)
+                        place(vp->viewports[i], packed + i * 6u);
+                    mglEncoderShadowSetViewports(&shadow, packed, vpc);
+                } else if (vp->viewports[0].width > 0.0 && vp->viewports[0].height > 0.0) {
                     double vx = vp->viewports[0].x;
                     double vy = vp->viewports[0].y;
                     double vw = vp->viewports[0].width;
@@ -304,6 +361,49 @@ struct MGLExecutor {
                         }
                     }
                 }
+                const size_t wrap_bytes =
+                    sizeof(MGLSamplerWrapSlot) * MGL_SAMPLER_WRAP_SLOT_COUNT;
+                const MGLSamplerWrapSlot* wrap_tables[2] = {
+                    rb->sampler_wrap_vs, rb->sampler_wrap_fs
+                };
+                const MGLShadowStage wrap_stages[2] = {
+                    MGL_SHADOW_STAGE_VERTEX, MGL_SHADOW_STAGE_FRAGMENT
+                };
+                /* Vertex attribute streams also start at slot 16, so
+                 * attribute 7 is slot 23. Keep that buffer when it is bound. */
+                bool skip_vs_wrap = false;
+                if (lookup && op.sv.blk[MGL_BLK_VERTEX_INPUT] != MGL_BLOCK_ID_INVALID) {
+                    const auto* vi = static_cast<const MGLBlockVertexInput*>(
+                        lookup(block_store, MGL_BLK_VERTEX_INPUT,
+                               op.sv.blk[MGL_BLK_VERTEX_INPUT]));
+                    const uint32_t attrib_at_wrap =
+                        MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX - 16u;
+                    if (vi && attrib_at_wrap < MGL_ABI_MAX_VERTEX_BINDINGS &&
+                        vi->bindings[attrib_at_wrap].buffer_id !=
+                            MGL_RESOURCE_ID_INVALID) {
+                        skip_vs_wrap = true;
+                    }
+                }
+                for (uint32_t wi = 0; wi < 2u; ++wi) {
+                    if (wi == 0u && skip_vs_wrap) continue;
+                    uint32_t wrap_res = 0u;
+                    uint32_t wrap_off = 0u;
+                    void* wrap_cpu = nullptr;
+                    if (!mglRenderV2AllocUniformSlice((uint32_t)wrap_bytes, 16u,
+                                                     &wrap_res, &wrap_off,
+                                                     &wrap_cpu) ||
+                        !wrap_cpu) {
+                        continue;
+                    }
+                    memcpy(wrap_cpu, wrap_tables[wi], wrap_bytes);
+                    const MGLBackendResource* wr =
+                        mglResourceTableGetConst(resources, wrap_res);
+                    if (wr && wr->mtl_object) {
+                        mglEncoderShadowSetBuffer(&shadow, wrap_stages[wi],
+                                                  MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX,
+                                                  wr->mtl_object, wrap_off);
+                    }
+                }
             }
         }
 
@@ -328,6 +428,39 @@ struct MGLExecutor {
                 }
             }
         }
+
+        if (fb_for_scissor && resources) {
+            bool origin_lower = false;
+            if (lookup && op.sv.blk[MGL_BLK_MISC] != MGL_BLOCK_ID_INVALID) {
+                const auto* misc = static_cast<const MGLBlockMisc*>(
+                    lookup(block_store, MGL_BLK_MISC, op.sv.blk[MGL_BLK_MISC]));
+                if (misc) origin_lower = (misc->flags & (1u << 3)) != 0u;
+            }
+            /* Same choice as the legacy pass: flip Metal's point coord when
+             * the sprite origin and the framebuffer's GL order disagree. */
+            const int point_lower_left = (origin_lower != gl_order) ? 1 : 0;
+            float frag_params[5];
+            mglRenderFillFragCoordSlot(1, 0, fb_for_scissor->height, 0,
+                                       1u, 0u, 0, 0u, point_lower_left,
+                                       frag_params);
+            uint32_t frag_res = 0u;
+            uint32_t frag_off = 0u;
+            void* frag_cpu = nullptr;
+            if (mglRenderV2AllocUniformSlice(sizeof(frag_params), 16u,
+                                             &frag_res, &frag_off, &frag_cpu) &&
+                frag_cpu) {
+                memcpy(frag_cpu, frag_params, sizeof(frag_params));
+                const MGLBackendResource* fr =
+                    mglResourceTableGetConst(resources, frag_res);
+                if (fr && fr->mtl_object) {
+                    mglEncoderShadowSetBuffer(&shadow, MGL_SHADOW_STAGE_FRAGMENT,
+                                              MGL_ABI_FRAG_COORD_PARAMS_BUFFER_INDEX,
+                                              fr->mtl_object, frag_off);
+                }
+            }
+        }
+        if (shadow.encoder)
+            mglRenderV2BindBindlessHeap(hooks.user, shadow.encoder);
         return true;
     }
 };
@@ -429,10 +562,19 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         exec->stats.draw_skipped_missing_pso++;
                         break;
                     }
+                    const uint32_t instances =
+                        static_cast<uint32_t>(op.arg2 > 0 ? op.arg2 : 1);
+                    if ((op.flags & MGL_PKT_FLAG_CULL_DISTANCE) &&
+                        mglRenderV2IssueCullArrayDraw(
+                            &exec->shadow, op.prim_mode, op.arg0, op.arg1,
+                            instances, op.arg3)) {
+                        exec->stats.draws_issued++;
+                        break;
+                    }
                     mglEncoderShadowDrawPrimitives(&exec->shadow,
                                                    glPrimToMtl(op.prim_mode),
                                                    op.arg0, op.arg1,
-                                                   static_cast<uint32_t>(op.arg2 > 0 ? op.arg2 : 1),
+                                                   instances,
                                                    op.arg3);
                     exec->stats.draws_issued++;
                     break;
@@ -467,6 +609,15 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     }
                     if (!ibo_mtl) {
                         exec->stats.draw_skipped_missing_ibo++;
+                        break;
+                    }
+                    const uint32_t indexed_instances =
+                        op.arg1 > 0 ? static_cast<uint32_t>(op.arg1) : 1u;
+                    if ((op.flags & MGL_PKT_FLAG_CULL_DISTANCE) &&
+                        mglRenderV2IssueCullIndexedDraw(
+                            &exec->shadow, op.prim_mode, indexed_instances,
+                            0u)) {
+                        exec->stats.draws_issued++;
                         break;
                     }
                     mglEncoderShadowDrawIndexedPrimitives(&exec->shadow,
@@ -542,6 +693,10 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
 
                 case MGL_OP_RENDER_MESH_GS: {
                     /* Single-path Metal Mesh Shader GS lowering. */
+                    int32_t plainWords[4] = {};
+                    const bool havePlain =
+                        (op.flags & MGL_PKT_FLAG_MESH_PLAIN) != 0u &&
+                        mglRenderV2TakeMeshPlain(plainWords) != 0;
                     const MGLBlockFramebuffer* fb_data =
                         (lookup && op.sv.blk[MGL_BLK_FRAMEBUFFER] != MGL_BLOCK_ID_INVALID)
                             ? static_cast<const MGLBlockFramebuffer*>(
@@ -556,10 +711,348 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         exec->stats.draw_skipped_missing_pso++;
                         break;
                     }
-                    const uint32_t prim_count = op.arg1 > 0 ? op.arg1 : 1u;
-                    const uint32_t grid_x = (prim_count + 31u) / 32u;
+                    uint32_t grid_x = 1u;
+                    uint32_t grid_z = 1u;
+                    if ((op.flags & MGL_PKT_FLAG_MESH_DYNAMIC) != 0u && exec->resources) {
+                        const bool indexed = (op.flags & MGL_PKT_FLAG_MESH_INDEXED) != 0u;
+                        const auto* vi =
+                            (lookup && op.sv.blk[MGL_BLK_VERTEX_INPUT] != MGL_BLOCK_ID_INVALID)
+                                ? static_cast<const MGLBlockVertexInput*>(
+                                      lookup(block_store, MGL_BLK_VERTEX_INPUT,
+                                             op.sv.blk[MGL_BLK_VERTEX_INPUT]))
+                                : nullptr;
+                        MGLMeshGSDrawInput draw{};
+                        draw.prim_mode = op.prim_mode;
+                        draw.indexed = indexed ? 1u : 0u;
+                        draw.index_size = (op.flags & MGL_PKT_FLAG_INDEX_U8) ? 1u
+                                        : (op.flags & MGL_PKT_FLAG_INDEX_U16) ? 2u
+                                        : 4u;
+                        draw.vertex_count = op.arg0;
+                        draw.first_vertex = op.arg1;
+                        draw.instance_count = indexed
+                                            ? (op.arg3 > 0 ? static_cast<uint32_t>(op.arg3) : 1u)
+                                            : (op.arg2 > 0 ? static_cast<uint32_t>(op.arg2) : 1u);
+                        draw.base_instance = indexed ? 0u : static_cast<uint32_t>(op.arg3);
+                        if (indexed && (op.flags & MGL_PKT_FLAG_MESH_BASE) != 0u) {
+                            uint32_t noted = 0u;
+                            if (mglRenderV2TakeMeshBase(&noted))
+                                draw.base_instance = noted;
+                        }
+                        draw.base_vertex = indexed ? op.arg2 : 0;
+                        if (lookup && op.sv.blk[MGL_BLK_MISC] != MGL_BLOCK_ID_INVALID) {
+                            const auto* misc = static_cast<const MGLBlockMisc*>(
+                                lookup(block_store, MGL_BLK_MISC, op.sv.blk[MGL_BLK_MISC]));
+                            const auto* tessProg =
+                                (op.sv.blk[MGL_BLK_PROGRAM] != MGL_BLOCK_ID_INVALID)
+                                    ? static_cast<const MGLBlockProgram*>(
+                                          lookup(block_store, MGL_BLK_PROGRAM,
+                                                 op.sv.blk[MGL_BLK_PROGRAM]))
+                                    : nullptr;
+                            /* Patches ignore primitive restart:
+                             * PRIMITIVE_RESTART_FOR_PATCHES_SUPPORTED is false. */
+                            if (misc && misc->primitive_restart_enable &&
+                                !(tessProg && (tessProg->flags & (1u << 11)) != 0u)) {
+                                draw.restart_enable = 1u;
+                                draw.restart_index = misc->primitive_restart_index;
+                            }
+                        }
+                        MGLMeshGSProgramMeta meta{};
+                        meta.invocations = 1u;
+                        if (lookup && op.sv.blk[MGL_BLK_PROGRAM] != MGL_BLOCK_ID_INVALID) {
+                            const auto* invProg = static_cast<const MGLBlockProgram*>(
+                                lookup(block_store, MGL_BLK_PROGRAM,
+                                       op.sv.blk[MGL_BLK_PROGRAM]));
+                            if (invProg) {
+                                const uint64_t pk = invProg->executable_id[0]
+                                                        ? invProg->executable_id[0]
+                                                        : invProg->content_hash;
+                                meta.invocations = mglRenderV2ProgramMeshInvocations(pk);
+                                /* A pipeline stores the mesh function on the
+                                 * geometry stage key, not the vertex key. */
+                                if (meta.invocations == 1u &&
+                                    invProg->executable_id[3] != 0u &&
+                                    invProg->executable_id[3] != pk)
+                                    meta.invocations = mglRenderV2ProgramMeshInvocations(
+                                        invProg->executable_id[3]);
+                            }
+                        }
+                        MGLMeshGSDispatchPlan plan{};
+                        if (mglLowerBuildMeshGSPlan(&draw, vi, &meta, &plan) == 0 &&
+                            !plan.empty_draw) {
+                            if ((op.flags & MGL_PKT_FLAG_MESH_XFB) != 0u)
+                                plan.params.xfb_enable = 1u;
+                            if (lookup && op.sv.blk[MGL_BLK_RASTER] != MGL_BLOCK_ID_INVALID) {
+                                const auto* raster = static_cast<const MGLBlockRaster*>(
+                                    lookup(block_store, MGL_BLK_RASTER,
+                                           op.sv.blk[MGL_BLK_RASTER]));
+                                if (raster && (raster->flags & (1u << 5)) != 0u)
+                                    plan.params.raster_discard = 1u;
+                            }
+                            uint32_t res = 0u, off = 0u;
+                            void* cpu = nullptr;
+                            void* params_cpu = nullptr;
+                            if (mglRenderV2AllocUniformSlice(
+                                    static_cast<uint32_t>(sizeof(plan.params)), 256u,
+                                    &res, &off, &cpu) && cpu) {
+                                std::memcpy(cpu, &plan.params, sizeof(plan.params));
+                                params_cpu = cpu;
+                                if (havePlain) {
+                                    std::memcpy(
+                                        static_cast<char *>(cpu) +
+                                            offsetof(MGLMeshGSParams, plain_i32),
+                                        plainWords, sizeof(plainWords));
+                                }
+                                if ((op.flags & MGL_PKT_FLAG_MESH_XFB_CULL) != 0u) {
+                                    mglRenderV2NoteMeshXfbWrittenPtr(
+                                        static_cast<char *>(cpu) +
+                                        offsetof(MGLMeshGSParams, reserved));
+                                }
+                                const MGLBackendResource* pr =
+                                    mglResourceTableGetConst(exec->resources, res);
+                                if (pr && pr->mtl_object) {
+                                    mglEncoderShadowSetBuffer(
+                                        &exec->shadow, MGL_SHADOW_STAGE_MESH,
+                                        MGL_MESH_GS_PARAMS_BUFFER_SLOT,
+                                        pr->mtl_object, off);
+                                }
+                            }
+                            if (vi) {
+                                for (uint32_t b = 0; b < 2u && b < MGL_ABI_MAX_VERTEX_BINDINGS; ++b) {
+                                    if (vi->bindings[b].buffer_id == MGL_RESOURCE_ID_INVALID)
+                                        continue;
+                                    const MGLBackendResource* br =
+                                        mglResourceTableGetConst(exec->resources,
+                                                                 vi->bindings[b].buffer_id);
+                                    if (br && br->mtl_object) {
+                                        mglEncoderShadowSetBuffer(
+                                            &exec->shadow, MGL_SHADOW_STAGE_MESH, b,
+                                            br->mtl_object, 0u);
+                                    }
+                                }
+                                if (vi->bindings[1].buffer_id == MGL_RESOURCE_ID_INVALID &&
+                                    vi->bindings[0].buffer_id != MGL_RESOURCE_ID_INVALID) {
+                                    const MGLBackendResource* br =
+                                        mglResourceTableGetConst(exec->resources,
+                                                                 vi->bindings[0].buffer_id);
+                                    if (br && br->mtl_object) {
+                                        mglEncoderShadowSetBuffer(
+                                            &exec->shadow, MGL_SHADOW_STAGE_MESH, 1u,
+                                            br->mtl_object, 0u);
+                                    }
+                                }
+                                if (indexed &&
+                                    vi->element_buffer_id != MGL_RESOURCE_ID_INVALID) {
+                                    const MGLBackendResource* ib =
+                                        mglResourceTableGetConst(exec->resources,
+                                                                 vi->element_buffer_id);
+                                    if (ib && ib->mtl_object) {
+                                        mglEncoderShadowSetBuffer(
+                                            &exec->shadow, MGL_SHADOW_STAGE_MESH,
+                                            MGL_MESH_GS_INDEX_BUFFER_SLOT,
+                                            ib->mtl_object, 0u);
+                                    }
+                                }
+                            }
+                            if (lookup && exec->resources &&
+                                op.sv.blk[MGL_BLK_PROGRAM] != MGL_BLOCK_ID_INVALID) {
+                                const auto* meshProg = static_cast<const MGLBlockProgram*>(
+                                    lookup(block_store, MGL_BLK_PROGRAM,
+                                           op.sv.blk[MGL_BLK_PROGRAM]));
+                                const uint32_t meshFlags = meshProg ? meshProg->flags : 0u;
+                                if ((meshFlags & (1u << 6)) != 0u) {
+                                    uint32_t sid = 0u, sbytes = 0u;
+                                    if (mglRenderV2TakeMeshSsbo(&sid, &sbytes)) {
+                                        if (sbytes != 0u && params_cpu) {
+                                            *reinterpret_cast<uint32_t *>(
+                                                static_cast<char *>(params_cpu) +
+                                                offsetof(MGLMeshGSParams, reserved) +
+                                                8u) = sbytes;
+                                        }
+                                        const MGLBackendResource* br =
+                                            mglResourceTableGetConst(exec->resources, sid);
+                                        if (br && br->mtl_object) {
+                                            mglEncoderShadowSetBuffer(
+                                                &exec->shadow, MGL_SHADOW_STAGE_MESH,
+                                                MGL_MESH_GS_SSBO_SLOT,
+                                                br->mtl_object, 0u);
+                                        }
+                                    }
+                                }
+                                if ((meshFlags & (1u << 10)) != 0u && lookup &&
+                                    op.sv.blk[MGL_BLK_UNIFORMS] != MGL_BLOCK_ID_INVALID) {
+                                    const auto* uni = static_cast<const MGLBlockUniforms*>(
+                                        lookup(block_store, MGL_BLK_UNIFORMS,
+                                               op.sv.blk[MGL_BLK_UNIFORMS]));
+                                    if (uni &&
+                                        uni->arena_buffer_id != MGL_RESOURCE_ID_INVALID &&
+                                        uni->vs_size > 0u) {
+                                        const MGLBackendResource* ur =
+                                            mglResourceTableGetConst(
+                                                exec->resources, uni->arena_buffer_id);
+                                        if (ur && ur->mtl_object) {
+                                            mglEncoderShadowSetBuffer(
+                                                &exec->shadow, MGL_SHADOW_STAGE_MESH,
+                                                MGL_MESH_GS_USUM_SLOT,
+                                                ur->mtl_object, uni->vs_offset);
+                                        }
+                                    }
+                                }
+                                if ((meshFlags & (1u << 9)) != 0u) {
+                                    uint32_t uid = 0u;
+                                    if (mglRenderV2TakeMeshUbo(&uid)) {
+                                        const MGLBackendResource* br =
+                                            mglResourceTableGetConst(exec->resources, uid);
+                                        if (br && br->mtl_object) {
+                                            mglEncoderShadowSetBuffer(
+                                                &exec->shadow, MGL_SHADOW_STAGE_MESH,
+                                                MGL_MESH_GS_UBO_SLOT,
+                                                br->mtl_object, 0u);
+                                        }
+                                    }
+                                }
+                                if ((meshFlags & ((1u << 12) | (1u << 13))) != 0u) {
+                                    const uint32_t slots3[3] = {
+                                        MGL_MESH_GS_IMAGE_SLOT, MGL_MESH_GS_TEX_SLOT,
+                                        MGL_MESH_GS_SSBO_SLOT};
+                                    const uint32_t slots8[8] = {
+                                        MGL_MESH_GS_IMAGE_SLOT, MGL_MESH_GS_TEX_SLOT,
+                                        MGL_MESH_GS_SSBO_SLOT, MGL_MESH_GS_UBO_SLOT,
+                                        MGL_MESH_GS_USUM_SLOT, MGL_MESH_GS_ATOMIC_BUFFER_SLOT,
+                                        MGL_MESH_GS_XFB_BUFFER1_SLOT, MGL_MESH_GS_XFB_BUFFER_SLOT};
+                                    const uint32_t *slots = (meshFlags & (1u << 13)) ? slots8 : slots3;
+                                    const uint32_t nslot = (meshFlags & (1u << 13)) ? 8u : 3u;
+                                    for (uint32_t si = 0; si < nslot; ++si) {
+                                        uint32_t iid = 0u;
+                                        if (!mglRenderV2TakeMeshImage(&iid))
+                                            break;
+                                        const MGLBackendResource* tr =
+                                            mglResourceTableGetConst(exec->resources, iid);
+                                        if (tr && tr->mtl_object) {
+                                            mglEncoderShadowSetTexture(
+                                                &exec->shadow, MGL_SHADOW_STAGE_MESH,
+                                                slots[si], tr->mtl_object);
+                                        }
+                                    }
+                                }
+                                if ((meshFlags & (1u << 7)) != 0u) {
+                                    uint32_t iid = 0u;
+                                    if (mglRenderV2TakeMeshImage(&iid)) {
+                                        const MGLBackendResource* tr =
+                                            mglResourceTableGetConst(exec->resources, iid);
+                                        if (tr && tr->mtl_object) {
+                                            mglEncoderShadowSetTexture(
+                                                &exec->shadow, MGL_SHADOW_STAGE_MESH,
+                                                MGL_MESH_GS_IMAGE_SLOT, tr->mtl_object);
+                                        }
+                                    }
+                                }
+                                if ((meshFlags & (1u << 8)) != 0u) {
+                                    uint32_t tid = 0u, sid = 0u;
+                                    if (mglRenderV2TakeMeshTex(&tid, &sid)) {
+                                        const MGLBackendResource* tr =
+                                            mglResourceTableGetConst(exec->resources, tid);
+                                        const MGLBackendResource* sr =
+                                            mglResourceTableGetConst(exec->resources, sid);
+                                        if (tr && tr->mtl_object) {
+                                            mglEncoderShadowSetTexture(
+                                                &exec->shadow, MGL_SHADOW_STAGE_MESH,
+                                                MGL_MESH_GS_TEX_SLOT, tr->mtl_object);
+                                        }
+                                        if (sr && sr->mtl_object) {
+                                            mglEncoderShadowSetSampler(
+                                                &exec->shadow, MGL_SHADOW_STAGE_MESH,
+                                                MGL_MESH_GS_SAMPLER_SLOT, sr->mtl_object);
+                                        }
+                                    }
+                                }
+                            }
+                            if ((op.flags & MGL_PKT_FLAG_MESH_ATOMIC) != 0u && exec->resources) {
+                                uint32_t aid = 0u;
+                                if (mglRenderV2TakeMeshAtomic(&aid)) {
+                                    const MGLBackendResource* ar =
+                                        mglResourceTableGetConst(exec->resources, aid);
+                                    if (ar && ar->mtl_object) {
+                                        mglEncoderShadowSetBuffer(
+                                            &exec->shadow, MGL_SHADOW_STAGE_MESH,
+                                            MGL_MESH_GS_ATOMIC_BUFFER_SLOT,
+                                            ar->mtl_object, 0u);
+                                    }
+                                }
+                            }
+                            if ((op.flags & MGL_PKT_FLAG_MESH_XFB_FN) != 0u && exec->resources) {
+                                uint32_t xid = 0u, xoff = 0u, xid1 = 0u, xoff1 = 0u;
+                                uint32_t xlimit = 0u;
+                                const void* xbuf = nullptr;
+                                const void* xbuf1 = nullptr;
+                                if ((op.flags & MGL_PKT_FLAG_MESH_XFB) != 0u &&
+                                    mglRenderV2TakeMeshXfb2(&xid, &xoff, &xid1, &xoff1,
+                                                            &xlimit)) {
+                                    if (xlimit != 0u && params_cpu) {
+                                        *reinterpret_cast<uint32_t *>(
+                                            static_cast<char *>(params_cpu) +
+                                            offsetof(MGLMeshGSParams, reserved) + 4u) =
+                                            xlimit;
+                                    }
+                                    const MGLBackendResource* xr =
+                                        mglResourceTableGetConst(exec->resources, xid);
+                                    if (xr && xr->mtl_object)
+                                        xbuf = xr->mtl_object;
+                                    if (xid1 != 0u) {
+                                        const MGLBackendResource* xr1 =
+                                            mglResourceTableGetConst(exec->resources, xid1);
+                                        if (xr1 && xr1->mtl_object)
+                                            xbuf1 = xr1->mtl_object;
+                                    }
+                                } else if (vi &&
+                                           vi->bindings[0].buffer_id != MGL_RESOURCE_ID_INVALID) {
+                                    const MGLBackendResource* br =
+                                        mglResourceTableGetConst(
+                                            exec->resources, vi->bindings[0].buffer_id);
+                                    if (br && br->mtl_object) {
+                                        xbuf = br->mtl_object;
+                                        xoff = 0u;
+                                        if ((op.flags & MGL_PKT_FLAG_MESH_XFB2) != 0u) {
+                                            xbuf1 = br->mtl_object;
+                                            xoff1 = 0u;
+                                        }
+                                    }
+                                }
+                                if (xbuf) {
+                                    mglEncoderShadowSetBuffer(
+                                        &exec->shadow, MGL_SHADOW_STAGE_MESH,
+                                        MGL_MESH_GS_XFB_BUFFER_SLOT, xbuf, xoff);
+                                }
+                                if (xbuf1) {
+                                    mglEncoderShadowSetBuffer(
+                                        &exec->shadow, MGL_SHADOW_STAGE_MESH,
+                                        MGL_MESH_GS_XFB_BUFFER1_SLOT, xbuf1, xoff1);
+                                }
+                            }
+                            grid_x = plan.grid_x ? plan.grid_x : 1u;
+                            grid_z = plan.grid_z ? plan.grid_z : 1u;
+                        }
+                    } else if (exec->resources) {
+                        /* A dynamic mesh body also runs for indirect draws.
+                         * A zero vertex count emits no primitives, so the
+                         * compute expansion keeps those pixels. */
+                        uint32_t res = 0u, off = 0u;
+                        void* cpu = nullptr;
+                        if (mglRenderV2AllocUniformSlice(
+                                static_cast<uint32_t>(sizeof(MGLMeshGSParams)), 256u,
+                                &res, &off, &cpu) && cpu) {
+                            std::memset(cpu, 0, sizeof(MGLMeshGSParams));
+                            const MGLBackendResource* pr =
+                                mglResourceTableGetConst(exec->resources, res);
+                            if (pr && pr->mtl_object) {
+                                mglEncoderShadowSetBuffer(
+                                    &exec->shadow, MGL_SHADOW_STAGE_MESH,
+                                    MGL_MESH_GS_PARAMS_BUFFER_SLOT,
+                                    pr->mtl_object, off);
+                            }
+                        }
+                    }
                     mglEncoderShadowDrawMeshThreadgroups(&exec->shadow,
-                                                         grid_x, 1u, 1u,
+                                                         grid_x, 1u, grid_z,
                                                          1u, 1u, 1u,
                                                          32u, 1u, 1u);
                     exec->stats.mesh_gs_draws++;

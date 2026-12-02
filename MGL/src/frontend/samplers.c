@@ -712,3 +712,8 @@ void mglGetSamplerParameteriv(GLMContext ctx, GLuint sampler, GLenum pname, GLin
 
     mglSamplerParameterUnhandled(ctx);
 }
+
+void mglSamplerEnsureCurrentState(Sampler *sampler, uint32_t target)
+{
+    mglSamplerBackendEnsureCurrent(sampler, target);
+}

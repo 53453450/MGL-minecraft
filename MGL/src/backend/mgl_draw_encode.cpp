@@ -116,9 +116,7 @@ static bool mglEncodeArrayLineLoopTarget(void *renderEncoderOwner,
         MGL_DRAW_ENCODE_DIAG("MGL WARNING: %s line loop array emulation invalid first=%d",
               label ? label : "draw",
               (int)firstVertex);
-        if (drawCtx) {
-            mglDispatchError(drawCtx, label ? label : __FUNCTION__, (GLenum)mglRenderErrorInvalidValue());
-        }
+        (void)drawCtx;
         return false;
     }
 

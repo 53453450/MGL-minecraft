@@ -320,35 +320,6 @@ extern "C" bool mglDrawGsGatherTopology(const uint8_t *indexBytes,
     return true;
 }
 
-extern "C" void mglDrawGsEncodePassthrough(const MGLGsPassthroughEncodeState *state)
-{
-    if (!state || !state->encoder_owner || !state->output_buffer ||
-        !state->counts_buffer || state->work_item_count == 0u ||
-        state->output_stride == 0u) {
-        return;
-    }
-    const uint64_t headerBytes =
-        (uint64_t)MGL_AIR_GS_HEADER_RECORDS * (uint64_t)state->output_stride;
-    for (uint32_t primitive = 0u; primitive < state->work_item_count;
-         primitive++) {
-        const uint64_t offset =
-            ((uint64_t)primitive * (uint64_t)state->records_per_primitive) *
-                (uint64_t)state->output_stride +
-            headerBytes;
-        (void)mglRenderSetRenderBufferForOwner(
-            reinterpret_cast<MGLRenderEncoderOwner*>(state->encoder_owner), state->output_buffer, offset,
-            MGL_RENDER_BINDING_STAGE_VERTEX, 0u);
-        MGLRenderDrawPlan plan = {};
-        plan.kind = MGL_RENDER_DRAW_ARRAY_INDIRECT;
-        plan.primitive_type = state->output_primitive;
-        plan.indirect_buffer = state->counts_buffer;
-        plan.indirect_buffer_offset =
-            (uint64_t)primitive * (uint64_t)state->counts_record_bytes;
-        (void)mglRenderEncodeDrawForRenderEncoderOwner(
-            reinterpret_cast<MGLRenderEncoderOwner*>(state->encoder_owner), &plan, NULL, 0);
-    }
-}
-
 static bool mglDrawGsPlanAppendBuffer(MGLRenderComputeExecutionPlan *plan,
                                       void *buffer, uint64_t offset,
                                       uint32_t index)
@@ -889,15 +860,6 @@ extern "C" int mglDrawGsSkipRaster(int xfb_active, int rasterizer_discard)
     return xfb_active && rasterizer_discard ? 1 : 0;
 }
 
-extern "C" int mglDrawGsPassthroughRasterReady(int state_ready, int has_encoder,
-                                               int raster_empty,
-                                               int fully_culled)
-{
-    return state_ready && has_encoder == 1 && !raster_empty && !fully_culled
-               ? 1
-               : 0;
-}
-
 extern "C" uint64_t mglDrawGsClampXFBCopy(uint64_t written, uint64_t remaining)
 {
     return written < remaining ? written : remaining;
@@ -1019,17 +981,6 @@ extern "C" uint64_t mglDrawGsReduceBufferWritten(const uint32_t *written,
     return total;
 }
 
-extern "C" uint32_t mglDrawGsPassthroughDeclType(uint32_t output_type,
-                                                 uint32_t fs_type,
-                                                 int names_match)
-{
-    if (names_match && fs_type != output_type) {
-        return fs_type;
-    }
-    return output_type;
-}
-
-#include "error.h"
 #include "mgl_index_buffer.h"
 
 #include <cstdio>
@@ -1037,6 +988,14 @@ extern "C" uint32_t mglDrawGsPassthroughDeclType(uint32_t output_type,
 
 extern "C" Program *mglResolveProgramForStageFromState(GLMContext ctx, int stage);
 extern "C" Buffer *getElementBuffer(GLMContext ctx);
+
+static void mglGsReport(const MGLGsDrawHostOps *ops, GLMContext ctx,
+                        const char *where, GLenum err)
+{
+    if (ops && ops->dispatch_error) {
+        ops->dispatch_error(ctx, where, err);
+    }
+}
 
 extern "C" int mglDrawGsRunDraw(GLMContext ctx, GLenum mode, GLint first,
                                 GLsizei count, GLenum indexType,
@@ -1047,7 +1006,7 @@ extern "C" int mglDrawGsRunDraw(GLMContext ctx, GLenum mode, GLint first,
     if (!ops || !ops->renderer || !ctx) {
         return 0;
     }
-    if (!ops->bind_mtl_program || !ops->ensure_passthrough ||
+    if (!ops->bind_mtl_program ||
         !ops->process_buffer || !ops->capture_array || !ops->capture_indexed ||
         !ops->create_buffer_with_bytes || !ops->pending_gs_input_active ||
         !ops->pending_gs_input || !ops->pending_gs_input_offset ||
@@ -1084,7 +1043,7 @@ extern "C" int mglDrawGsRunDraw(GLMContext ctx, GLenum mode, GLint first,
                          (unsigned)gsInputMode, (int)count, (int)instanceCount,
                          (unsigned)baseInstance);
         }
-        mglDispatchError(ctx, label ? label : "geometryDraw",
+        mglGsReport(ops, ctx, label ? label : "geometryDraw",
                          (GLenum)mglRenderErrorInvalidOperation());
         return 1;
     }
@@ -1094,16 +1053,10 @@ extern "C" int mglDrawGsRunDraw(GLMContext ctx, GLenum mode, GLint first,
             program, _GEOMETRY_SHADER,
             mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u), NULL, 0u)) {
         std::fprintf(stderr,
-                     "MGL GS ERROR: failed to load AIR kernel program=%u\n",
+                     "MGL GS ERROR: failed to load AIR Mesh GS program=%u\n",
                      (unsigned)program->name);
-        mglDispatchError(ctx, label ? label : "geometryDraw",
+        mglGsReport(ops, ctx, label ? label : "geometryDraw",
                          (GLenum)mglRenderErrorInvalidOperation());
-        return 1;
-    }
-
-    if (!ops->ensure_passthrough(ops->renderer, program, outputPrimitive)) {
-        mglDispatchError(ctx, label ? label : "geometryDraw",
-                         (GLenum)mglRenderErrorOutOfMemory());
         return 1;
     }
 
@@ -1122,7 +1075,7 @@ extern "C" int mglDrawGsRunDraw(GLMContext ctx, GLenum mode, GLint first,
         if (indexedDraw &&
             (!ebo || !ops->process_buffer(ops->renderer, ebo) ||
              !mglBufferMtl(ebo))) {
-            mglDispatchError(ctx, label ? label : "geometryDraw",
+            mglGsReport(ops, ctx, label ? label : "geometryDraw",
                              (GLenum)mglRenderErrorInvalidOperation());
             return 1;
         }
@@ -1132,7 +1085,7 @@ extern "C" int mglDrawGsRunDraw(GLMContext ctx, GLenum mode, GLint first,
             indexBytes = mglElementIndexSourceForDraw(
                 ebo, eboMetal, indexType, indexOffsetBytes, count);
             if (!indexBytes) {
-                mglDispatchError(ctx, label ? label : "geometryDraw",
+                mglGsReport(ops, ctx, label ? label : "geometryDraw",
                                  (GLenum)mglRenderErrorInvalidOperation());
                 return 1;
             }
@@ -1157,7 +1110,7 @@ extern "C" int mglDrawGsRunDraw(GLMContext ctx, GLenum mode, GLint first,
                     (int64_t)gatherArray[i] + (int64_t)baseVertex;
                 if (v < 0) {
                     free(gatherArray);
-                    mglDispatchError(ctx, label ? label : "geometryDraw",
+                    mglGsReport(ops, ctx, label ? label : "geometryDraw",
                                      (GLenum)mglRenderErrorInvalidValue());
                     return 1;
                 }
@@ -1173,7 +1126,7 @@ extern "C" int mglDrawGsRunDraw(GLMContext ctx, GLenum mode, GLint first,
         free(gatherArray);
         gatherArray = NULL;
         if (!gatherBuf) {
-            mglDispatchError(ctx, label ? label : "geometryDraw",
+            mglGsReport(ops, ctx, label ? label : "geometryDraw",
                              (GLenum)mglRenderErrorOutOfMemory());
             return 1;
         }
@@ -1186,7 +1139,7 @@ extern "C" int mglDrawGsRunDraw(GLMContext ctx, GLenum mode, GLint first,
     if (!mglDrawGsComputeLayout(program, gatherPrimitives,
                                 (uint32_t)instanceCount, gsOutputMode,
                                 &gsLayout)) {
-        mglDispatchError(ctx, label ? label : "geometryDraw",
+        mglGsReport(ops, ctx, label ? label : "geometryDraw",
                          (GLenum)mglRenderErrorOutOfMemory());
         return 1;
     }
@@ -1218,7 +1171,7 @@ extern "C" int mglDrawGsRunDraw(GLMContext ctx, GLenum mode, GLint first,
                                    instanceCount, baseInstance, &inputOffset);
     }
     if (!input) {
-        mglDispatchError(ctx, label ? label : "geometryDraw",
+        mglGsReport(ops, ctx, label ? label : "geometryDraw",
                          (GLenum)mglRenderErrorInvalidOperation());
         ctx->active_state->dirty_bits = DIRTY_ALL;
         return 1;
@@ -1243,7 +1196,7 @@ extern "C" int mglDrawGsRunDraw(GLMContext ctx, GLenum mode, GLint first,
         CFRelease(input);
     }
     if (rc < 0) {
-        mglDispatchError(ctx, label ? label : "geometryDraw",
+        mglGsReport(ops, ctx, label ? label : "geometryDraw",
                          (GLenum)mglRenderErrorOutOfMemory());
         return 1;
     }

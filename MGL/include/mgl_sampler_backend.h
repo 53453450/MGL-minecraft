@@ -12,6 +12,9 @@ extern "C" {
 #endif
 
 void *mglSamplerBackendState(const Sampler *sampler);
+/* Build the Metal sampler from the current GL parameters when it is missing
+ * or dirty. SetState publishes a new v2 id and leaves the previous one. */
+void mglSamplerBackendEnsureCurrent(Sampler *sampler, unsigned int target);
 /* SetState takes ownership of `state`; replacing or releasing the backend
  * releases the previously owned Metal object. */
 void mglSamplerBackendSetState(Sampler *sampler, void *state);

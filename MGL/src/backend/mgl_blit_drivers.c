@@ -32,7 +32,9 @@
 
 #include "mgl_texture_upload_ops.h"
 #include "mgl_render_pass_sync_ops.h"
+#include "mgl_render_api_v2.h"
 #include "mgl_blit_drivers.h"
+#include "mgl_draw_issue.h"
 #include "mgl_renderer_ports.h"    /* state areas */
 #include "mgl_renderer_backend.h"  /* device */
 #include "mgl_render.h"            /* blit helpers, texture info */
@@ -128,12 +130,6 @@ static MGLRenderTextureInfo mglBdTextureInfo(void *texture)
         (void)mglRenderGetTextureInfo(texture, &info);
     }
     return info;
-}
-
-static void mglBdSynchronizeTexture(void *encoder, void *texture, size_t slice,
-                                    size_t level)
-{
-    (void)mglRenderBlitSynchronizeTexture(encoder, texture, slice, level);
 }
 
 static void mglBdCopyTexture(void *encoder, void *source, size_t source_slice,
@@ -287,16 +283,6 @@ bool mglBlitResolveMsaaSource(void *renderer, void **read_texid_ptr,
             if (pipeline &&
                 mglRenderPassEnsureWritableCommandBufferLocked(
                     renderer, "blitFramebuffer.emulatedMsResolve")) {
-                if (read_texture_object->is_render_target) {
-                    void *sync_src = mglRenderCreateBlitEncoderBorrowed(
-                        mglBdCommandBufferOwner(&areas));
-                    if (sync_src) {
-                        mglBdSynchronizeTexture(sync_src, read_texid,
-                                                read_subresource.slice,
-                                                read_subresource.level);
-                        mglBdEndBlitEncoder(sync_src);
-                    }
-                }
                 void *encoder = mglRenderCreateComputeEncoderBorrowed(
                     mglBdCommandBufferOwner(&areas));
                 if (encoder) {
@@ -332,11 +318,6 @@ bool mglBlitResolveMsaaSource(void *renderer, void **read_texid_ptr,
                 void *copy_blit = mglRenderCreateBlitEncoderBorrowed(
                     mglBdCommandBufferOwner(&areas));
                 if (copy_blit) {
-                    if (read_texture_object->is_render_target) {
-                        mglBdSynchronizeTexture(copy_blit, read_texid,
-                                                read_subresource.slice,
-                                                read_subresource.level);
-                    }
                     mglBdCopyTexture(copy_blit, read_texid,
                                      read_subresource.slice,
                                      read_subresource.level,
@@ -351,15 +332,6 @@ bool mglBlitResolveMsaaSource(void *renderer, void **read_texid_ptr,
         }
         if (!resolve_encoded) {
             return false;
-        }
-
-        /* Synchronize the resolved texture so the subsequent blit/shader can
-         * read it on a tile-based Apple GPU without stale tile memory. */
-        void *sync_blit =
-            mglRenderCreateBlitEncoderBorrowed(mglBdCommandBufferOwner(&areas));
-        if (sync_blit) {
-            mglBdSynchronizeTexture(sync_blit, resolve_tex, 0, 0);
-            mglBdEndBlitEncoder(sync_blit);
         }
 
         static uint64_t s_msaa_resolve_log_count = 0;
@@ -1060,7 +1032,7 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
     }
 
     if (level >= mglBdTextureInfo(dest_texture).mipmap_level_count) {
-        mglDispatchError(
+        mglDrawHostReportError(
             glm_ctx,
             "-[MGLRenderer(Blit) mtlCopyTexSubImageViaTextureBlit:tex:"
             "destTexture:slice:level:xoffset:yoffset:x:y:width:height:]",
@@ -1076,7 +1048,7 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
         (size_t)yoffset > dest_level_height ||
         width > dest_level_width - (size_t)xoffset ||
         height > dest_level_height - (size_t)yoffset) {
-        mglDispatchError(
+        mglDrawHostReportError(
             glm_ctx,
             "-[MGLRenderer(Blit) mtlCopyTexSubImageViaTextureBlit:tex:"
             "destTexture:slice:level:xoffset:yoffset:x:y:width:height:]",
@@ -1111,7 +1083,7 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
     mglRendererEndRenderEncodingLocked(renderer);
     if (!mglRenderPassEnsureWritableCommandBufferLocked(
             renderer, "mtlCopyTexSubImageViaTextureBlit")) {
-        mglDispatchError(
+        mglDrawHostReportError(
             glm_ctx,
             "-[MGLRenderer(Blit) mtlCopyTexSubImageViaTextureBlit:tex:"
             "destTexture:slice:level:xoffset:yoffset:x:y:width:height:]",
@@ -1158,7 +1130,7 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
     void *blit_encoder =
         mglRenderCreateBlitEncoderBorrowed(mglBdCommandBufferOwner(&areas));
     if (!blit_encoder) {
-        mglDispatchError(
+        mglDrawHostReportError(
             glm_ctx,
             "-[MGLRenderer(Blit) mtlCopyTexSubImageViaTextureBlit:tex:"
             "destTexture:slice:level:xoffset:yoffset:x:y:width:height:]",
@@ -1188,7 +1160,7 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
         (void)mglPlatformShellGuardedCallCtx(
             renderer, "copyTexSubImage texture blit cleanup",
             mglBdCopyTexBlitCleanupGuarded, &blit_ctx, NULL);
-        mglDispatchError(
+        mglDrawHostReportError(
             glm_ctx,
             "-[MGLRenderer(Blit) mtlCopyTexSubImageViaTextureBlit:tex:"
             "destTexture:slice:level:xoffset:yoffset:x:y:width:height:]",
@@ -2127,12 +2099,12 @@ void mglBlitCopyImageSubData(void *renderer, GLMContext glm_ctx, Texture *src_te
     }
 
     if (!mglRendererBindMTLTexture(renderer, src_tex)) {
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
     if (!mglRendererBindMTLTexture(renderer, dst_tex)) {
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -2140,7 +2112,7 @@ void mglBlitCopyImageSubData(void *renderer, GLMContext glm_ctx, Texture *src_te
     void *src_texture = mglTextureMtl(src_tex);
     void *dst_texture = mglTextureMtl(dst_tex);
     if (!src_texture || !dst_texture) {
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -2150,7 +2122,7 @@ void mglBlitCopyImageSubData(void *renderer, GLMContext glm_ctx, Texture *src_te
 
     if ((size_t)src_level >= mglBdTextureInfo(src_texture).mipmap_level_count ||
         (size_t)dst_level >= mglBdTextureInfo(dst_texture).mipmap_level_count) {
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorInvalidValue());
         return;
     }
@@ -2237,7 +2209,7 @@ void mglBlitCopyImageSubData(void *renderer, GLMContext glm_ctx, Texture *src_te
         fprintf(stderr,
                 "MGL ERROR: mtlCopyImageSubData failed to create blit "
                 "encoder\n");
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorOutOfMemory());
         return;
     }
@@ -2278,7 +2250,7 @@ void mglBlitCopyImageSubData(void *renderer, GLMContext glm_ctx, Texture *src_te
         fprintf(stderr,
                 "MGL ERROR: mtlCopyImageSubData blit failed: caught "
                 "exception\n");
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -2291,8 +2263,11 @@ void mglBlitCopyImageSubData(void *renderer, GLMContext glm_ctx, Texture *src_te
     /* Subsequent GPU encoders in the same Metal command buffer already observe
      * this blit in order, and CPU readback paths (glGetTexImage / ReadPixels)
      * flush & wait on demand. Only force an immediate CB split in sync_strict
-     * mode; avoids ~10+ mid-frame CB splits/frame in Iris shaderpacks. */
-    if (glm_ctx->sync_strict) {
+     * mode; avoids ~10+ mid-frame CB splits/frame in Iris shaderpacks.
+     * v2 samples on another queue, so that blit has to finish first. */
+    if (mglRenderV2OnlyEnabled()) {
+        mglRenderPassCommitEncodedCommandBuffer(renderer);
+    } else if (glm_ctx->sync_strict) {
         mglRenderPassFlushCommandBuffer(renderer, 0);
     }
 
@@ -2858,7 +2833,7 @@ bool mglBlitFramebufferScaledColorWithState(void *renderer,
     void *sampler = mglBlitScaledSamplerForFilter(renderer, filter);
     if (!pipeline || !sampler) {
         if (!pipeline && glm_ctx) {
-            mglDispatchError(glm_ctx, __func__,
+            mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
         }
         fprintf(stderr,
@@ -3449,7 +3424,7 @@ void mglBlitCopyTexSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
         return;
     }
     if ((int64_t)level < 0 || xoffset < 0 || yoffset < 0) {
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorInvalidValue());
         return;
     }
@@ -3460,7 +3435,7 @@ void mglBlitCopyTexSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
                 "MGL ERROR: mtlCopyTexSubImage failed to bind destination "
                 "texture %u\n",
                 tex->name);
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -3470,7 +3445,7 @@ void mglBlitCopyTexSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
                 "MGL ERROR: mtlCopyTexSubImage destination texture %u has no "
                 "Metal texture\n",
                 tex->name);
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -3487,13 +3462,13 @@ void mglBlitCopyTexSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
     }
 
     if (width > (size_t)(SIZE_MAX / 4u)) {
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorOutOfMemory());
         return;
     }
     size_t bgra_row_bytes = (size_t)width * 4u;
     if (height > 0u && bgra_row_bytes > SIZE_MAX / (size_t)height) {
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorOutOfMemory());
         return;
     }
@@ -3505,7 +3480,7 @@ void mglBlitCopyTexSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
     if (!bgra_readback || !upload_data) {
         free(bgra_readback);
         free(upload_data);
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorOutOfMemory());
         return;
     }
@@ -3529,14 +3504,14 @@ void mglBlitCopyTexSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
                 (unsigned long)mglBdTextureInfo(texture).pixel_format, tex->name);
         free(bgra_readback);
         free(upload_data);
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
     if (level >= mglBdTextureInfo(texture).mipmap_level_count) {
         free(bgra_readback);
         free(upload_data);
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorInvalidValue());
         return;
     }
@@ -3552,7 +3527,7 @@ void mglBlitCopyTexSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
         height > level_height - (size_t)yoffset) {
         free(bgra_readback);
         free(upload_data);
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorInvalidValue());
         return;
     }
@@ -3566,7 +3541,7 @@ void mglBlitCopyTexSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
         if (slice >= level_depth) {
             free(bgra_readback);
             free(upload_data);
-            mglDispatchError(glm_ctx, __FUNCTION__,
+            mglDrawHostReportError(glm_ctx, __FUNCTION__,
                              (GLenum)mglRenderErrorInvalidValue());
             return;
         }
@@ -3582,7 +3557,7 @@ void mglBlitCopyTexSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
         if (destination_slice >= max_destination_slices) {
             free(bgra_readback);
             free(upload_data);
-            mglDispatchError(glm_ctx, __FUNCTION__,
+            mglDrawHostReportError(glm_ctx, __FUNCTION__,
                              (GLenum)mglRenderErrorInvalidValue());
             return;
         }
@@ -3597,7 +3572,7 @@ void mglBlitCopyTexSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
             0)) {
         free(bgra_readback);
         free(upload_data);
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }
@@ -3608,7 +3583,7 @@ void mglBlitCopyTexSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
     if (!upload_buffer) {
         free(bgra_readback);
         free(upload_data);
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorOutOfMemory());
         return;
     }
@@ -3622,7 +3597,7 @@ void mglBlitCopyTexSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
     free(bgra_readback);
     free(upload_data);
     if (!uploaded) {
-        mglDispatchError(glm_ctx, __FUNCTION__,
+        mglDrawHostReportError(glm_ctx, __FUNCTION__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
     }

@@ -1278,13 +1278,13 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
     mglAssignSamplerUniformLocations(pptr);
     mglUnifySamplerUniformLocations(pptr);
 
-    /* The AIR compute expansion consumes fixed 32-byte input records
-     * (position + point size).  It accepts every core GS input topology and
-     * expands point/line/triangle strips to Metal list primitives. */
+    /* Single-path Metal AIR 2.9 Mesh Shader GS: accepts every core GS input
+     * topology and emits point/line/triangle mesh primitives directly into
+     * the render pipeline (no Compute GS expansion or passthrough VS). */
     if (pptr->attached_shader_mask & GEOMETRY_SHADER_MASK_BIT) {
         const int hasGsAir =
             mglRenderProgramHasVariant(pptr, _GEOMETRY_SHADER, mainKey);
-        bool computeRoute =
+        bool meshRoute =
             hasGsAir != 0 &&
             (pptr->geometry_input_type == GL_POINTS ||
              pptr->geometry_input_type == GL_LINES ||
@@ -1294,23 +1294,16 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
             (pptr->geometry_output_type == GL_POINTS ||
              pptr->geometry_output_type == GL_LINE_STRIP ||
              pptr->geometry_output_type == GL_TRIANGLE_STRIP) &&
-            pptr->geometry_vertices_out <= 1024u &&
+            pptr->geometry_vertices_out <= 256u &&
             pptr->geometry_invocations > 0u &&
             pptr->geometry_invocations <= 32u;
-        /* GS expansion uses the shared compute-stage binders for UBOs,
-         * SSBOs, atomics, sampled textures and storage images.  Resource
-         * presence is therefore no longer a route restriction.  XFB runs
-         * the GL4 ordered 2-pass path (mgl_air_gs_abi.h §5b): pass 1 packs
-         * per-stream records into the stage-out run, pass 2 scatters them
-         * by the link-time plan; INTERLEAVED and SEPARATE modes are the
-         * same per-buffer packing, so both route here. */
-        pptr->gs_route = computeRoute
-            ? MGL_GS_ROUTE_COMPUTE : MGL_GS_ROUTE_UNSUPPORTED;
-        if (!computeRoute) {
+        pptr->gs_route = meshRoute
+            ? MGL_GS_ROUTE_MESH : MGL_GS_ROUTE_UNSUPPORTED;
+        if (!meshRoute) {
             fprintf(stderr,
                     "MGL WARNING: mglLinkProgram failed program %u: "
-                    "geometry shader is outside the AIR compute-expansion "
-                    "subset (air=%d in=0x%x out=0x%x max=%u inv=%u)\n",
+                    "geometry shader is outside the AIR Mesh GS "
+                    "limits (air=%d in=0x%x out=0x%x max=%u inv=%u)\n",
                     pptr->name,
                     hasGsAir != 0,
                     pptr->geometry_input_type,

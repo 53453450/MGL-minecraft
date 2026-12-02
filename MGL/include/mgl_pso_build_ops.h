@@ -96,6 +96,7 @@ void mglRenderPassInsertPipelineStateIntoCache(
  * The only legitimate caller is the air_pipeline_safe_fallback regression,
  * which links this library directly. */
 void mglRenderPassForceSafeFallbackForTest(int enabled);
+int mglRenderPassSafeFallbackForcedForTest(void);
 
 #ifdef __cplusplus
 }

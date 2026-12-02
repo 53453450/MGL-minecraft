@@ -113,6 +113,12 @@ bool mglEncoderShadowSetViewport(MGLEncoderShadow *shadow,
                                  double x, double y, double w, double h,
                                  double znear, double zfar);
 
+/* xyzwh_near_far is count * 6 doubles: x, y, width, height, znear, zfar.
+ * Replaces the single-viewport cache so the next setViewport is applied. */
+bool mglEncoderShadowSetViewports(MGLEncoderShadow *shadow,
+                                  const double *xyzwh_near_far,
+                                  uint32_t count);
+
 bool mglEncoderShadowSetScissor(MGLEncoderShadow *shadow,
                                 uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 
@@ -154,6 +160,9 @@ void mglEncoderShadowDrawMeshThreadgroups(MGLEncoderShadow *shadow,
                                           uint32_t grid_x, uint32_t grid_y, uint32_t grid_z,
                                           uint32_t obj_tg_x, uint32_t obj_tg_y, uint32_t obj_tg_z,
                                           uint32_t mesh_tg_x, uint32_t mesh_tg_y, uint32_t mesh_tg_z);
+void mglEncoderShadowRawDrawMeshThreadgroups(void *mtl_render_encoder,
+                                             uint32_t grid_x, uint32_t grid_y, uint32_t grid_z,
+                                             uint32_t obj_tg_x, uint32_t mesh_tg_x);
 
 void mglEncoderShadowDrawPrimitivesIndirect(MGLEncoderShadow *shadow,
                                             uint32_t mtl_primitive_type,

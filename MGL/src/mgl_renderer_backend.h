@@ -42,7 +42,6 @@ typedef enum MGLRendererBackendBlitCacheKind {
 } MGLRendererBackendBlitCacheKind;
 
 typedef enum MGLRendererBackendPassthroughKind {
-    MGL_RENDERER_BACKEND_PASSTHROUGH_GEOMETRY = 0,
     MGL_RENDERER_BACKEND_PASSTHROUGH_TESS_EVALUATION = 1,
 } MGLRendererBackendPassthroughKind;
 

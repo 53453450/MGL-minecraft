@@ -58,19 +58,6 @@ bool mglDrawGsGatherTopology(const uint8_t *indexBytes, GLenum indexType,
                              uint32_t *outGatherCount,
                              uint32_t *outPrimitiveCount, uint32_t *outMaxIndex);
 
-typedef struct MGLGsPassthroughEncodeState {
-    void *encoder_owner;
-    void *output_buffer;
-    void *counts_buffer;
-    uint32_t output_primitive;
-    uint32_t work_item_count;
-    uint32_t records_per_primitive;
-    uint32_t output_stride;
-    uint32_t counts_record_bytes;
-} MGLGsPassthroughEncodeState;
-
-void mglDrawGsEncodePassthrough(const MGLGsPassthroughEncodeState *state);
-
 typedef struct MGLRenderComputeExecutionPlan_t MGLRenderComputeExecutionPlan;
 typedef struct MGLAIRGSXFBScatterParams MGLAIRGSXFBScatterParams;
 
@@ -164,8 +151,6 @@ uint64_t mglDrawGsIndexedStreamWritten(int xfb_active, uint64_t buffer_written,
                                        uint64_t stride);
 uint64_t mglDrawGsStream0QueryWritten(int xfb_active, uint64_t written_stream0);
 int mglDrawGsSkipRaster(int xfb_active, int rasterizer_discard);
-int mglDrawGsPassthroughRasterReady(int state_ready, int has_encoder,
-                                    int raster_empty, int fully_culled);
 uint64_t mglDrawGsClampXFBCopy(uint64_t written, uint64_t remaining);
 int mglDrawGsXFBCopyReady(int has_dst, uint32_t stride, uint64_t written);
 void mglDrawGsInitDefaultTopology(GLenum *in_mode, GLenum *out_mode,
@@ -185,8 +170,6 @@ uint64_t mglDrawGsReduceGeneratedPrimitives(GLenum output_mode,
 uint64_t mglDrawGsReduceBufferWritten(const uint32_t *written,
                                       uint32_t work_item_count,
                                       uint32_t buffer_index);
-uint32_t mglDrawGsPassthroughDeclType(uint32_t output_type, uint32_t fs_type,
-                                      int names_match);
 
 
 /* O1.4+/A1: GS draw host runner. Topology/gather/input + Metal expansion in C++;
@@ -246,14 +229,6 @@ typedef struct MGLGsMetalExpansionHostOps {
                            uint64_t geometry_invocations);
     void (*gpu_capture_start)(void *renderer);
     void (*gpu_capture_stop)(void *renderer);
-    void (*set_vertex_buffer)(void *encoder_owner, void *buffer, uint64_t offset,
-                              uint32_t index);
-    void (*draw_primitives)(void *encoder_owner, uint32_t output_primitive,
-                            uint32_t vertex_start, uint32_t vertex_count,
-                            uint32_t instance_count, uint32_t base_instance);
-    void (*draw_primitives_indirect)(void *encoder_owner,
-                                     uint32_t output_primitive, void *counts,
-                                     uint64_t offset);
     void (*log_diag)(const char *msg);
 } MGLGsMetalExpansionHostOps;
 
@@ -271,8 +246,6 @@ int mglDrawGsExecuteMetalExpansion(
 typedef struct MGLGsDrawHostOps {
     void *renderer;
     int (*bind_mtl_program)(void *renderer, Program *program);
-    int (*ensure_passthrough)(void *renderer, Program *program,
-                              uint32_t output_primitive);
     int (*process_buffer)(void *renderer, Buffer *buf);
     void *(*capture_array)(void *renderer, GLMContext ctx, GLint first,
                            GLsizei count, GLsizei instanceCount,

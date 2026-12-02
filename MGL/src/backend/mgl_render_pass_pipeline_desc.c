@@ -67,9 +67,6 @@
 #include "mgl_texture_backend.h"
 #include "mgl_raster_orientation_state.h"
 
-uint32_t mglPdGeometryPassthroughLayerStride(GLMContext ctx);
-uint64_t mglPdGeometryPassthroughCacheKey(const Program *program, uint32_t layerStride);
-
 
 /* MGLRenderer+RenderPass_Private.h: `static const BOOL
  * kMGLVerbosePipelineLogs = NO;` - kept so the branches stay verbatim. */
@@ -192,15 +189,11 @@ int mglRenderPassGeneratePipelineDescriptorState(
         return 0;
     }
 
-    void *geometryPassthroughFunction = NULL;
+    void *geometryMeshFunction = NULL;
     if (geometryExpansion && geom->program) {
-        const uint32_t layerStride =
-            mglPdGeometryPassthroughLayerStride(ctx);
-        const uint64_t passthroughKey =
-            mglPdGeometryPassthroughCacheKey(geom->program, layerStride);
-        (void)mglRendererBackendGetPassthroughFunction(
-            areas.backend, MGL_RENDERER_BACKEND_PASSTHROUGH_GEOMETRY,
-            passthroughKey, &geometryPassthroughFunction);
+        geometryMeshFunction = mglRenderEnsureStageVariantFunction(
+            geom->program, _GEOMETRY_SHADER,
+            mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u), NULL, 0u);
     }
     void *tessPassthroughFunction = NULL;
     if (tessCompute && tess->tessComputeProgram) {
@@ -219,7 +212,7 @@ int mglRenderPassGeneratePipelineDescriptorState(
         }
     }
     void *vertexFunctionPtr = geometryExpansion
-        ? geometryPassthroughFunction
+        ? geometryMeshFunction
         : tessCompute
         ? tessPassthroughFunction
         : cullDistanceCapture
@@ -234,7 +227,7 @@ int mglRenderPassGeneratePipelineDescriptorState(
               vertexProgram, vertexStage,
               mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u), NULL, 0u);
     void *vertexFunction = vertexFunctionPtr;
-    if (vertexProgram && vertexProgram->active_sampler_reduction) {
+    if (!geometryExpansion && vertexProgram && vertexProgram->active_sampler_reduction) {
         void *vred = mglRenderEnsureStageVariantFunction(
             vertexProgram, vertexStage,
             mglShaderVariantKeyMake(MGL_VARIANT_SAMPLER_REDUCTION, 0u),

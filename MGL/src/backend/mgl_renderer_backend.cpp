@@ -175,7 +175,6 @@ struct MGLRendererBackendHandle {
     MTL::SamplerState *scaled_blit_nearest_sampler = nullptr;
     MTL::SamplerState *scaled_blit_linear_sampler = nullptr;
     MTL::DepthStencilState *clear_rect_depth_state = nullptr;
-    MGLRendererBackendPassthroughCache geometry_passthrough;
     MGLRendererBackendPassthroughCache tess_evaluation_passthrough;
     MGLRendererBackendSamplerSnapshotCache sampler_snapshots;
     MTL::Buffer *tess_factor_buffer = nullptr;
@@ -339,13 +338,6 @@ static void mglRendererBackendReleaseOwnedState(
         backend->clear_rect_depth_state->release();
         backend->clear_rect_depth_state = nullptr;
     }
-    if (backend->geometry_passthrough.function) {
-        backend->geometry_passthrough.function->release();
-    }
-    if (backend->geometry_passthrough.library) {
-        backend->geometry_passthrough.library->release();
-    }
-    backend->geometry_passthrough = {};
     if (backend->tess_evaluation_passthrough.function) {
         backend->tess_evaluation_passthrough.function->release();
     }
@@ -463,8 +455,6 @@ mglRendererBackendPassthroughCacheForKind(
 {
     if (!backend) return nullptr;
     switch (kind) {
-        case MGL_RENDERER_BACKEND_PASSTHROUGH_GEOMETRY:
-            return &backend->geometry_passthrough;
         case MGL_RENDERER_BACKEND_PASSTHROUGH_TESS_EVALUATION:
             return &backend->tess_evaluation_passthrough;
     }

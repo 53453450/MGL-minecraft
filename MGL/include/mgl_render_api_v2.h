@@ -14,25 +14,23 @@ typedef const void *(*MGLRenderV2BlockLookupFn)(const void *block_store,
                                                 uint32_t block_id);
 typedef void (*MGLRenderV2ChunkReleaseFn)(void *chunk_handle, void *user);
 
-/* Returns true when MGL_V2_PACKET_PATH=1 is set in the environment. */
+/* Returns true when the v2 packet engine is active (default ON; set
+ * MGL_V2_PACKET_PATH=0 to disable). */
 bool mglRenderV2PacketPathEnabled(void);
 
 /* Returns true when MGL_IMMEDIATE_FLUSH=1 is set (MooGL-style per-packet inline drain). */
 bool mglRenderV2ImmediateFlushEnabled(void);
 
 /* Returns true only when v2 owns drawable presentation (MGL_V2_PRESENT=1).
- * In default shadow mode the legacy swap path owns CAMetalDrawable. */
+ * In default mode the platform swap path owns CAMetalDrawable. */
 bool mglRenderV2OwnsPresent(void);
 
-/* Returns true only when v2 owns GPU command buffer submission
- * (MGL_V2_COMMIT=1, MGL_V2_PRESENT=1, or MGL_V2_ONLY=1). In default shadow
- * mode v2 avoids allocating uncommitted MTLCommandBuffers from v2Queue so it
- * neither deadlocks the queue semaphore nor races with legacy FBO writes. */
+/* Returns true when v2 owns GPU command buffer submission
+ * (default ON with MGL_V2_ONLY, or via MGL_V2_COMMIT=1 / MGL_V2_PRESENT=1). */
 bool mglRenderV2OwnsCommit(void);
 
-/* Returns true when MGL_V2_PACKET_PATH=1 and MGL_V2_ONLY=1 are both set:
- * standard draws/clears return after recording v2 packets so legacy does not
- * double-draw onto the same FBO. */
+/* Returns true when v2 is the sole draw/clear execution path (default ON when
+ * MGL_V2_PACKET_PATH is enabled; set MGL_V2_ONLY=0 for legacy fallback). */
 bool mglRenderV2OnlyEnabled(void);
 
 /* Submit an immutable packet slice to the renderer's MGLV2Runtime.
@@ -59,6 +57,11 @@ void mglRenderV2Drain(void);
 /* Reclaim completed UMA upload ring slices & retired Metal objects. */
 void mglRenderV2Reclaim(uint64_t completed_timeline_value);
 
+/* Publish or query the active GLMContext for encode-thread callbacks
+ * (MGLgetCurrentContext() is TLS and returns NULL off the App thread). */
+void mglRenderV2SetActiveContext(void *ctx);
+void *mglRenderV2ActiveContext(void);
+
 typedef enum MGLRenderV2ResourceKind {
     MGL_RENDER_V2_RES_NONE = 0,
     MGL_RENDER_V2_RES_BUFFER = 1,
@@ -77,6 +80,11 @@ uint32_t mglRenderV2SyncResource(uint32_t current_id,
                                  void *mtl_object,
                                  uint64_t size_bytes,
                                  bool pin_shared);
+/* Sampler states are immutable snapshots. A new Metal sampler keeps the
+ * previous id so an already recorded draw still samples with the old wrap. */
+uint32_t mglRenderV2PublishDistinctResource(uint32_t current_id,
+                                            uint32_t kind,
+                                            void *mtl_object);
 void mglRenderV2UnregisterResource(uint32_t resource_id);
 
 /* Register/unregister compiled Metal shader functions for v2 PSO resolution. */
@@ -87,11 +95,15 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
 void mglRenderV2SetProgramComputeLocalSize(uint64_t program_key,
                                            uint32_t lx,
                                            uint32_t ly,
-                                           uint32_t lz);
+                                           uint32_t lz,
+                                           uint32_t threadgroup_bytes);
 void mglRenderV2RegisterProgramMeshFunctions(uint64_t program_key,
                                              void *object_function,
                                              void *mesh_function,
                                              void *fs_function);
+void mglRenderV2SetProgramMeshInvocations(uint64_t program_key,
+                                          uint32_t invocations);
+uint32_t mglRenderV2ProgramMeshInvocations(uint64_t program_key);
 void mglRenderV2UnregisterProgramFunctions(uint64_t program_key);
 
 /* Hand a Metal drawable to be presented by the next MGL_OP_PRESENT on v2Queue. */
@@ -123,6 +135,76 @@ void mglRenderV2GetStats(uint64_t *packets_executed,
                          uint64_t *multi_draw_batches,
                          uint64_t *compute_dispatches,
                          uint64_t *blit_copies);
+
+/* The next mesh XFB draw binds this buffer at `byte_offset`. */
+void mglRenderV2NoteMeshXfb(uint32_t resource_id, uint32_t byte_offset);
+
+/* Pop one note. Returns 1 when a note was waiting. */
+int mglRenderV2TakeMeshXfb(uint32_t *resource_id, uint32_t *byte_offset);
+
+/* Clear the pending written-primitive counter, then point it at a GPU word. */
+void mglRenderV2ArmMeshXfbWritten(void);
+void mglRenderV2NoteMeshXfbWrittenPtr(void *word);
+/* Read the counter after the mesh draw's command buffer has completed. */
+uint32_t mglRenderV2ReadMeshXfbWritten(void);
+
+/* Queue the plain-uniform words a mesh draw reads from params.plain_i32. */
+void mglRenderV2NoteMeshPlain(const int32_t words[4]);
+int mglRenderV2TakeMeshPlain(int32_t words[4]);
+
+/* Indexed mesh draws have no base-instance field. Queue it beside the packet. */
+void mglRenderV2NoteMeshBase(uint32_t base_instance);
+int mglRenderV2TakeMeshBase(uint32_t *base_instance);
+
+/* Queue the atomic-counter buffer a mesh draw increments. */
+void mglRenderV2NoteMeshAtomic(uint32_t resource_id);
+int mglRenderV2TakeMeshAtomic(uint32_t *resource_id);
+
+/* Queue the SSBO, UBO, image, and sampler a mesh GS body uses.
+ * byte_size is the bound range. The length store reads it from params. */
+void mglRenderV2NoteMeshSsbo(uint32_t resource_id, uint32_t byte_size);
+int mglRenderV2TakeMeshSsbo(uint32_t *resource_id, uint32_t *byte_size);
+void mglRenderV2NoteMeshUbo(uint32_t resource_id);
+int mglRenderV2TakeMeshUbo(uint32_t *resource_id);
+void mglRenderV2NoteMeshImage(uint32_t resource_id);
+int mglRenderV2TakeMeshImage(uint32_t *resource_id);
+void mglRenderV2NoteMeshTex(uint32_t texture_id, uint32_t sampler_id);
+int mglRenderV2TakeMeshTex(uint32_t *texture_id, uint32_t *sampler_id);
+
+/* Queue two XFB buffers. The second id is 0 when the draw has one buffer. */
+void mglRenderV2NoteMeshXfb2(uint32_t id0, uint32_t off0,
+                             uint32_t id1, uint32_t off1);
+int mglRenderV2TakeMeshXfb2(uint32_t *id0, uint32_t *off0,
+                            uint32_t *id1, uint32_t *off1,
+                            uint32_t *prim_limit);
+/* Cap the last queued capture at this many primitives. 0 keeps every one. */
+void mglRenderV2NoteMeshXfbLimit(uint32_t prim_limit);
+
+/* Queue the cull-distance capture a v2-only draw will bind at slots 28/29.
+ * `buffer` is retained until the matching draw executes. */
+void mglRenderV2NoteCullCapture(void *buffer,
+                                uint32_t first_instance,
+                                uint32_t instance_stride,
+                                uint32_t distance_count,
+                                void *index_plan,
+                                void *index_buf);
+
+/* Bind the noted capture and, for strips/fans, issue the split draws.
+ * `shadow` is the MGLEncoderShadow for the open render encoder.
+ * Returns 1 when this call issued the draw. Returns 0 when the caller
+ * should issue its own draw; slots 28/29 are already bound in that case. */
+int mglRenderV2IssueCullArrayDraw(void *shadow,
+                                  uint32_t gl_mode,
+                                  uint32_t first,
+                                  uint32_t count,
+                                  uint32_t instances,
+                                  uint32_t base_instance);
+
+/* Indexed form. Uses the index plan stored with the note. */
+int mglRenderV2IssueCullIndexedDraw(void *shadow,
+                                    uint32_t gl_mode,
+                                    uint32_t instances,
+                                    uint32_t base_instance);
 
 /* Query live v2 skipped-draw miss counters (missing IBO / indirect buffer). */
 void mglRenderV2GetSkipStats(uint64_t *exec_missing_ibo,

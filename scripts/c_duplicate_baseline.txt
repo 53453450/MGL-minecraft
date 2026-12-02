@@ -18,7 +18,6 @@ mglPdClearValuesFor
 mglPdColorTextureFor
 mglPdCreateTexture
 mglPdDepthTextureFor
-mglPdGeometryPassthroughLayerStride
 mglPdGetPersistentAttachmentState
 mglPdLoadActionFor
 mglPdMaxU64

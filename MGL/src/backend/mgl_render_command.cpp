@@ -32,6 +32,7 @@ extern "C" {
 #include "mgl_buffer_slots.h"
 #include "mgl_buffer_plan.h"
 #include "mgl_tess_domain.h"
+#include "encoder_shadow.h"
 
 #include <algorithm>
 #include <array>
@@ -2655,6 +2656,63 @@ int mglRenderEncodeDrawForRenderEncoderOwner(MGLRenderEncoderOwner * render_enco
     return mglRenderEncodeDraw(
         mglRenderActiveRenderEncoder(render_encoder_owner),
         plan, err, errcap);
+}
+
+int mglRenderEncodeMeshDrawForRenderEncoderOwner(
+    MGLRenderEncoderOwner *render_encoder_owner,
+    const MGLRenderComputeBindingOp *binding_ops,
+    uint32_t binding_op_count,
+    uint32_t grid_x,
+    uint32_t grid_y,
+    uint32_t grid_z,
+    uint32_t mesh_tg_x,
+    char *err,
+    size_t errcap) {
+    if (err && errcap) err[0] = '\0';
+    void *raw_enc = mglRenderActiveRenderEncoder(render_encoder_owner);
+    if (!raw_enc) {
+        if (err && errcap) snprintf(err, errcap, "missing active render encoder");
+        return -1;
+    }
+    auto *enc = static_cast<MTL::RenderCommandEncoder *>(raw_enc);
+    for (uint32_t i = 0u; i < binding_op_count; ++i) {
+        const MGLRenderComputeBindingOp &op = binding_ops[i];
+        switch (op.kind) {
+            case 0u:
+                enc->setMeshBuffer(static_cast<MTL::Buffer *>(op.buffer),
+                                   op.offset, op.index);
+                break;
+            case 1u:
+                if (op.bytes && op.length > 0u) {
+                    enc->setMeshBytes(op.bytes, op.length, op.index);
+                }
+                break;
+            case 2u:
+                enc->setMeshTexture(static_cast<MTL::Texture *>(op.buffer),
+                                    op.index);
+                break;
+            case 3u:
+                enc->setMeshSamplerState(
+                    static_cast<MTL::SamplerState *>(op.buffer), op.index);
+                break;
+            case 4u:
+                if (op.buffer) {
+                    enc->useResource(
+                        static_cast<MTL::Resource *>(op.buffer),
+                        static_cast<MTL::ResourceUsage>(op.index),
+                        MTL::RenderStageMesh);
+                }
+                break;
+            default:
+                break;
+        }
+    }
+    const uint32_t gx = grid_x ? grid_x : 1u;
+    const uint32_t gy = grid_y ? grid_y : 1u;
+    const uint32_t gz = grid_z ? grid_z : 1u;
+    const uint32_t tx = mesh_tg_x ? mesh_tg_x : 32u;
+    mglEncoderShadowRawDrawMeshThreadgroups(raw_enc, gx, gy, gz, 1u, tx);
+    return 0;
 }
 
 

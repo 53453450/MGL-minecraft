@@ -200,7 +200,7 @@ void mglBufferSlotFactsFromProgram(const Program *program, int stage,
         0u;
     out->tess_eval_render_vertex = program->tess_eval_render_vertex ? 1 : 0;
     out->tess_eval_compute = program->tess_eval_compute ? 1 : 0;
-    out->gs_compute_route = program->gs_route == MGL_GS_ROUTE_COMPUTE ? 1 : 0;
+    out->gs_compute_route = program->gs_route == MGL_GS_ROUTE_MESH ? 1 : 0;
     out->uses_frag_coord_params = program->usesFragCoordParams ? 1 : 0;
     out->uses_sparse_residency =
         mglProgramModuleView(program, stage)->needs_sparse_residency ? 1 : 0;

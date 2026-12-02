@@ -22,6 +22,8 @@
 #include "mgl_render_api_buffer.h"
 #include "mgl_buffer_backend.h"
 #include "mgl_draw_command_shared.h"
+#include "mgl_render_api_v2.h"
+#include "recorder.h"
 
 extern Buffer *findBuffer(GLMContext ctx, GLuint buffer);
 extern Texture *findTexture(GLMContext ctx, GLuint texture);
@@ -866,6 +868,12 @@ void mglFlushPendingDrawsForBuffer(GLMContext ctx, void *buffer)
  */
 void mglFlushPendingDrawsForBufferRange(GLMContext ctx, void *buffer, int64_t offset, int64_t size)
 {
+    if (ctx && mglRenderV2OnlyEnabled() && ctx->fe_recorder) {
+        /* Recorded packets still name this buffer. Finish them before the
+         * CPU write replaces bytes they have not sampled yet. */
+        mglRecorderFlush(ctx->fe_recorder);
+        mglRenderV2Drain();
+    }
     if (mglPendingDrawsReadBufferRange(ctx, buffer, offset, size)) {
         MGL_PERF_INC(g_mglFlushReasonBufferRangeSinceSwap);
         mglFlushCommandBuffer(ctx);
@@ -981,6 +989,10 @@ void mglFlushPendingDrawsForTexture(GLMContext ctx, void *texture)
  */
 void mglFlushPendingDrawsBeforeTextureWrite(GLMContext ctx, void *texture)
 {
+    if (ctx && mglRenderV2OnlyEnabled() && ctx->fe_recorder) {
+        mglRecorderFlush(ctx->fe_recorder);
+        mglRenderV2Drain();
+    }
     if (!ctx || !texture || !ctx->draw_defer_enabled) return;
 
     MGLCommandBuffer *cb = &ctx->draw_command_buffer;

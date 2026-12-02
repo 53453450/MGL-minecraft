@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
 
 #include "glm_context.h"
+#include "mgl_draw_issue.h"
 #include "mgl_renderer_backend.h"
 
 int mglRendererBackendBeginContext(GLMContext context,
                                    MGLRendererBackendLease *lease_out)
 {
+    mglDrawHostSetErrorDispatcher(mglDispatchError);
     if (lease_out) {
         lease_out->backend = NULL;
         lease_out->generation = 0;

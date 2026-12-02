@@ -89,6 +89,22 @@ bool mglDrawHostCaptureCullDistanceArray(void *renderer, GLMContext ctx,
                                          GLint first, GLsizei count,
                                          GLsizei instanceCount,
                                          GLuint baseInstance);
+/* Capture buffer plus the instance base/stride stored with it.
+ * The buffer stays owned by the renderer. */
+bool mglDrawHostCopyCullCapture(void *renderer, void **buffer,
+                                uint32_t *first_instance,
+                                uint32_t *instance_stride);
+/* Capture the bound element buffer and build the per-primitive index plan.
+ * On success *plan_out owns *index_buf_out; destroy with
+ * mglRenderDestroyCullDistanceIndexPlan. */
+bool mglDrawHostPrepareCullDistanceElement(void *renderer, GLMContext ctx,
+                                           GLenum mode, GLenum indexType,
+                                           GLsizei count, GLint baseVertex,
+                                           GLsizei instanceCount,
+                                           GLuint baseInstance,
+                                           uint32_t indexOffset,
+                                           void **plan_out,
+                                           void **index_buf_out);
 bool mglDrawHostCaptureCullDistanceElement(void *renderer, GLMContext ctx,
                                            const uint8_t *indexBytes,
                                            GLenum indexType, GLsizei count,
@@ -225,6 +241,7 @@ void mglDrawHostGuardIssueElements(void *renderer, GLMContext ctx, GLenum mode,
 
 typedef void (*MGLDrawErrorDispatcher)(GLMContext ctx, const char *where, GLenum err);
 void mglDrawHostSetErrorDispatcher(MGLDrawErrorDispatcher fn);
+void mglDrawHostReportError(GLMContext ctx, const char *where, GLenum err);
 
 
 #ifdef __cplusplus

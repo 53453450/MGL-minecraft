@@ -81,12 +81,10 @@ CFLAGS += -IMGL/src                 # mgl_safety.h and flat-layer local headers
 CFLAGS += -IMGL/src/abi -IMGL/src/api -IMGL/src/frontend
 CFLAGS += -IMGL/src/lowering -IMGL/src/backend -IMGL/src/platform
 CFLAGS += -IMGL/src/compiler        # AIR/GLSL local headers after Phase 6 move
-CFLAGS += -IMGL/src/L1_backend
 CXXFLAGS += -IMGL/include -IMGL/include/GL
 CXXFLAGS += -IMGL/src -IMGL/src/abi -IMGL/src/api -IMGL/src/frontend
 CXXFLAGS += -IMGL/src/lowering -IMGL/src/backend -IMGL/src/platform
 CXXFLAGS += -IMGL/src/compiler
-CXXFLAGS += -IMGL/src/L1_backend
 
 # GLFW configuration for shared library build
 CFLAGS += -I./external/glfw/include -I./external/glfw/src
@@ -191,9 +189,7 @@ mgl_srcs_c := $(filter-out %/gen_gl_exports.c %/gen_gl_es_exports.c %/gl_core.c 
 	$(wildcard MGL/src/lowering/*.c) \
 	$(wildcard MGL/src/backend/*.c) \
 	$(wildcard MGL/src/platform/*.c) \
-	$(wildcard MGL/src/compiler/*.c) \
-	$(wildcard MGL/src/L1_backend/*.c) \
-	$(wildcard MGL/src/L2_encode/*.c))
+	$(wildcard MGL/src/compiler/*.c))
 
 # Aux shader assets: the precompiled metallib table embeds all helper
 # shaders; the runtime never compiles .metal source.  The table is regenerated
@@ -234,9 +230,7 @@ mgl_srcs_cpp := \
 	$(wildcard MGL/src/lowering/*.cpp) \
 	$(wildcard MGL/src/backend/*.cpp) \
 	$(wildcard MGL/src/platform/*.cpp) \
-	$(wildcard MGL/src/compiler/*.cpp) \
-	$(wildcard MGL/src/L1_backend/*.cpp) \
-	$(wildcard MGL/src/L2_encode/*.cpp)
+	$(wildcard MGL/src/compiler/*.cpp)
 
 mgl_core_c := MGL/src/api/gen_gl_exports.c MGL/src/api/gl_ext_direct_state_access.c
 mgl_es_c := MGL/src/api/gen_gl_es_exports.c
@@ -356,7 +350,7 @@ LLVM_ROOT ?= $(if $(strip $(BREW_LLVM15)),$(BREW_LLVM15),/opt/homebrew/opt/llvm@
 LLVM_CXX ?= $(APPLE_CLANG)
 LLVM_CXXFLAGS := -std=c++20 -isysroot $(SDK_ROOT) -I$(LLVM_ROOT)/include -IMGL/include \
 	-IMGL/src -IMGL/src/compiler -IMGL/src/platform \
-	-IMGL/src/backend -IMGL/src/L1_backend \
+	-IMGL/src/backend \
 	-IMGL/include/GL \
 	-Iexternal/metal-cpp
 LLVM_LDFLAGS := -L$(LLVM_ROOT)/lib -lLLVM-15 -lc++
@@ -367,7 +361,7 @@ LLVM_LDFLAGS := -L$(LLVM_ROOT)/lib -lLLVM-15 -lc++
 # mgl_types_sync.h / mgl_frame_activity.h (C++ branches use <atomic>).
 M1_AIR_CXXFLAGS := -std=c++20 -I$(LLVM_ROOT)/include -IMGL/include \
 	-IMGL/src -IMGL/src/compiler -IMGL/src/platform \
-	-IMGL/src/backend -IMGL/src/L1_backend \
+	-IMGL/src/backend \
 	-IMGL/include/GL \
 	-Iexternal/metal-cpp
 CXXFLAGS_GL_CORE := $(CXXFLAGS) -DMGL_GL_CORE $(M1_AIR_CXXFLAGS)
@@ -707,7 +701,7 @@ $(build_dir)/test_dirty_hash: test_dirty_hash/main.c $(build_dir)/libmgl.dylib
 		-o $@
 
 test-dirty-hash: $(build_dir)/test_dirty_hash
-	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_dirty_hash
+	MGL_V2_ONLY=0 DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_dirty_hash
 
 # M2 snapshot dedup contract: a revisited key must share an earlier equal-key
 # batch's snapshot instead of capturing its own, the replay must still be
@@ -729,9 +723,9 @@ $(build_dir)/test_state_snapshot_share: test_legacy_compat/test_state_snapshot_s
 
 test-state-snapshot-share: $(build_dir)/test_state_snapshot_share
 	@echo "--- arena path (MGL_ARENA_SNAPSHOT default ON) ---"
-	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_state_snapshot_share
+	MGL_V2_ONLY=0 DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_state_snapshot_share
 	@echo "--- non-arena path (MGL_ARENA_SNAPSHOT=0) ---"
-	MGL_ARENA_SNAPSHOT=0 DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_state_snapshot_share
+	MGL_V2_ONLY=0 MGL_ARENA_SNAPSHOT=0 DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_state_snapshot_share
 
 $(build_dir)/test_image_units_16: test_legacy_compat/test_image_units_16.c $(build_dir)/libmgl.dylib
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
@@ -1306,7 +1300,7 @@ $(build_dir)/test_replay_flush_hash: test_legacy_compat/test_replay_flush_hash.c
 		-framework QuartzCore -framework OpenGL -o $@
 
 test-replay-flush-hash: $(build_dir)/test_replay_flush_hash
-	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_replay_flush_hash
+	MGL_V2_ONLY=0 DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_replay_flush_hash
 
 # Behavioural flag registry: table completeness, parse semantics (truthy /
 # presence / value) and cache invalidation.
@@ -1457,12 +1451,14 @@ $(build_dir)/test_v2_retire.o: MGL/src/backend/retire_queue.cpp MGL/src/backend/
 $(build_dir)/test_v2_executor.o: MGL/src/backend/executor.cpp MGL/src/backend/executor.h
 	@mkdir -p $(build_dir)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
-		-IMGL/src/backend -IMGL/src/lowering -IMGL/src/abi -c $< -o $@
+		-IMGL/include -IMGL/src/backend -IMGL/src/lowering -IMGL/src/abi -c $< -o $@
 
 $(build_dir)/test_v2_pipeline: test_legacy_compat/test_v2_pipeline.c \
+	test_legacy_compat/test_v2_executor_stubs.c \
 	MGL/src/frontend/block_pool.c MGL/src/frontend/fe_state.c \
 	MGL/src/frontend/fe_resources.c MGL/src/frontend/recorder.c \
 	MGL/src/lowering/lower_pso_key.c MGL/src/lowering/lower_packet.c \
+	MGL/src/lowering/lower_mesh_gs.c \
 	$(build_dir)/test_hazard_res_table.o \
 	$(build_dir)/test_hazard_tracker.o \
 	$(build_dir)/test_hazard_shadow.o \
@@ -1473,12 +1469,14 @@ $(build_dir)/test_v2_pipeline: test_legacy_compat/test_v2_pipeline.c \
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
 		-IMGL/src/frontend -IMGL/src/lowering -IMGL/src/backend -IMGL/src/abi \
 		test_legacy_compat/test_v2_pipeline.c \
+		test_legacy_compat/test_v2_executor_stubs.c \
 		MGL/src/frontend/block_pool.c \
 		MGL/src/frontend/fe_state.c \
 		MGL/src/frontend/fe_resources.c \
 		MGL/src/frontend/recorder.c \
 		MGL/src/lowering/lower_pso_key.c \
 		MGL/src/lowering/lower_packet.c \
+		MGL/src/lowering/lower_mesh_gs.c \
 		$(build_dir)/test_hazard_res_table.o \
 		$(build_dir)/test_hazard_tracker.o \
 		$(build_dir)/test_hazard_shadow.o \
@@ -1496,8 +1494,10 @@ $(build_dir)/test_v2_encode_thread.o: MGL/src/backend/encode_thread.cpp MGL/src/
 		-IMGL/src/backend -IMGL/src/lowering -IMGL/src/abi -c $< -o $@
 
 $(build_dir)/test_encode_thread: test_legacy_compat/test_encode_thread.c \
+	test_legacy_compat/test_v2_executor_stubs.c \
 	MGL/src/frontend/block_pool.c MGL/src/frontend/fe_state.c \
 	MGL/src/lowering/lower_pso_key.c MGL/src/lowering/lower_packet.c \
+	MGL/src/lowering/lower_mesh_gs.c \
 	$(build_dir)/test_hazard_res_table.o \
 	$(build_dir)/test_hazard_tracker.o \
 	$(build_dir)/test_hazard_shadow.o \
@@ -1509,10 +1509,12 @@ $(build_dir)/test_encode_thread: test_legacy_compat/test_encode_thread.c \
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
 		-IMGL/src/frontend -IMGL/src/lowering -IMGL/src/backend -IMGL/src/abi \
 		test_legacy_compat/test_encode_thread.c \
+		test_legacy_compat/test_v2_executor_stubs.c \
 		MGL/src/frontend/block_pool.c \
 		MGL/src/frontend/fe_state.c \
 		MGL/src/lowering/lower_pso_key.c \
 		MGL/src/lowering/lower_packet.c \
+		MGL/src/lowering/lower_mesh_gs.c \
 		$(build_dir)/test_hazard_res_table.o \
 		$(build_dir)/test_hazard_tracker.o \
 		$(build_dir)/test_hazard_shadow.o \
@@ -1551,6 +1553,7 @@ $(build_dir)/test_v2_runtime.o: MGL/src/backend/v2_runtime.cpp MGL/src/backend/v
 		-DMGL_V2_RUNTIME_DRY_RUN -IMGL/src/backend -IMGL/src/lowering -IMGL/src/compiler -IMGL/src/abi -c $< -o $@
 
 $(build_dir)/test_v2_runtime: test_legacy_compat/test_v2_runtime.c \
+	test_legacy_compat/test_v2_executor_stubs.c \
 	MGL/src/frontend/block_pool.c MGL/src/frontend/fe_state.c \
 	MGL/src/lowering/lower_pso_key.c MGL/src/lowering/lower_packet.c \
 	$(build_dir)/test_hazard_res_table.o \
@@ -1566,10 +1569,12 @@ $(build_dir)/test_v2_runtime: test_legacy_compat/test_v2_runtime.c \
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
 		-IMGL/src/frontend -IMGL/src/lowering -IMGL/src/backend -IMGL/src/compiler -IMGL/src/abi \
 		test_legacy_compat/test_v2_runtime.c \
+		test_legacy_compat/test_v2_executor_stubs.c \
 		MGL/src/frontend/block_pool.c \
 		MGL/src/frontend/fe_state.c \
 		MGL/src/lowering/lower_pso_key.c \
 		MGL/src/lowering/lower_packet.c \
+		MGL/src/lowering/lower_mesh_gs.c \
 		$(build_dir)/test_hazard_res_table.o \
 		$(build_dir)/test_hazard_tracker.o \
 		$(build_dir)/test_hazard_shadow.o \
@@ -1825,7 +1830,7 @@ $(build_dir)/metalcpp_%.o: MGL/src/%.cpp
 
 # Metal-cpp initialization smoke gate. Device bridging and repeated
 # initialization/shutdown must remain stable.
-METALCPP_RENDER_SRC := MGL/src/L1_backend/mgl_render.cpp $(wildcard MGL/src/L1_backend/mgl_render_*.cpp) $(wildcard MGL/src/backend/mgl_render_*.cpp) MGL/src/backend/timeline.cpp MGL/src/backend/retire_queue.cpp
+METALCPP_RENDER_SRC := MGL/src/backend/mgl_render.cpp $(wildcard MGL/src/backend/mgl_render_*.cpp) MGL/src/backend/encoder_shadow.cpp MGL/src/backend/timeline.cpp MGL/src/backend/retire_queue.cpp
 
 $(build_dir)/test_metalcpp_smoke: test_legacy_compat/test_metalcpp_smoke.mm \
 	$(METALCPP_RENDER_SRC) MGL/include/mgl_render.h \
@@ -1840,7 +1845,7 @@ $(build_dir)/test_metalcpp_smoke: test_legacy_compat/test_metalcpp_smoke.mm \
 	MGL/src/lowering/mgl_pso_format_class.c MGL/include/mgl_pso_format_class.h \
 	MGL/src/lowering/mgl_tess_factor_normalize.c MGL/src/lowering/mgl_tess_domain_gen.c \
 	MGL/include/mgl_tess_domain.h \
-	MGL/src/L1_backend/mgl_renderer_backend.cpp MGL/src/mgl_renderer_backend.h \
+	MGL/src/backend/mgl_renderer_backend.cpp MGL/src/mgl_renderer_backend.h \
 	MGL/src/backend/mgl_render_internal.h MGL/src/mgl_render_pixel.h \
 	MGL/src/compiler/mgl_air_loader.h MGL/src/mgl_metal.h \
 	MGL/include/mgl_backend_handles.h \
@@ -1871,7 +1876,7 @@ $(build_dir)/test_metalcpp_smoke: test_legacy_compat/test_metalcpp_smoke.mm \
 		MGL/src/lowering/mgl_pso_format_class.c \
 		MGL/src/lowering/mgl_tess_factor_normalize.c \
 		MGL/src/lowering/mgl_tess_domain_gen.c \
-		MGL/src/L1_backend/mgl_renderer_backend.cpp \
+		MGL/src/backend/mgl_renderer_backend.cpp \
 		MGL/src/backend/mgl_aux_assets.c \
 		MGL/src/frontend/mgl_buffer_slots.c \
 		MGL/src/backend/mgl_sync.c \
@@ -1964,6 +1969,7 @@ test-air:
 # Keep the local gate serial: the GPU suites share Metal compiler/archive state.
 # The interactive GLFW application and performance benchmark remain explicit.
 test-all:
+	$(MAKE) build_dir=$(build_dir) test-v2-all
 	$(MAKE) build_dir=$(build_dir) test-architecture-gates
 	$(MAKE) build_dir=$(build_dir) verify-gl-api
 	$(MAKE) build_dir=$(build_dir) check-c-duplicates

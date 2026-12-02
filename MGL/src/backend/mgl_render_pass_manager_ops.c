@@ -813,43 +813,6 @@ uint32_t mglPdStubFSValueClass(uint32_t fmt)
     return mglRenderMetalPixelFormatValueClass(fmt);
 }
 
-/* Twins of the .m geometry-passthrough helpers. */
-uint32_t mglPdGeometryPassthroughLayerStride(GLMContext ctx)
-{
-    if (!ctx || !ctx->active_state || !ctx->active_state->framebuffer) {
-        return 1u;
-    }
-    Framebuffer *fbo = ctx->active_state->framebuffer;
-    for (GLuint i = 0u; i < MAX_COLOR_ATTACHMENTS; i++) {
-        const FBOAttachment *attachment = &fbo->color_attachments[i];
-        const uint32_t stride = mglRenderMSAAArrayLayerStride(
-            attachment->layered ? 1 : 0, (uint32_t)attachment->textarget);
-        if (stride > 1u) {
-            return stride;
-        }
-    }
-    const uint32_t depthStride = mglRenderMSAAArrayLayerStride(
-        fbo->depth.layered ? 1 : 0, (uint32_t)fbo->depth.textarget);
-    if (depthStride > 1u) {
-        return depthStride;
-    }
-    return mglRenderMSAAArrayLayerStride(fbo->stencil.layered ? 1 : 0,
-                                         (uint32_t)fbo->stencil.textarget);
-}
-
-uint64_t mglPdGeometryPassthroughCacheKey(const Program *program,
-                                                 uint32_t layerStride)
-{
-    uint64_t hash = 1469598103934665603ull;
-    hash = mglHashStepU64(
-        hash, program ? mglProgramBackendView(program)->pipeline_cache_instance_id : 0u);
-    hash = mglHashStepU64(hash,
-                          program ? mglProgramBackendView(program)->pipeline_cache_generation : 0u);
-    hash = mglHashStepU64(hash, layerStride);
-    /* v2: layered emulated-MS PTVS adds mgl_emulated_ms_plane (Metal slot 1). */
-    return mglHashStepU64(hash, layerStride > 1u ? 2u : 1u);
-}
-
 /* === new command buffer (log 174) ====================================== */
 
 /* MGLRenderer+RenderPass_Private.h: `static const BOOL
@@ -1652,6 +1615,56 @@ void mglRenderPassFlushCommandBufferLocked(void *renderer, int finish)
 
     if (!finish) {
         (void)mglRenderPassNewCommandBufferLocked(renderer);
+    }
+}
+
+void mglRenderPassCommitEncodedCommandBuffer(void *renderer)
+{
+    if (!renderer)
+        return;
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+    MGLRenderPassManager *manager = areas.render_pass_manager;
+    MGLCommandState *commandState = areas.command;
+    if (!manager || !commandState ||
+        !mglRendererBackendGetDevice(areas.backend) ||
+        !mglRendererBackendGetCommandQueue(areas.backend))
+        return;
+
+    mglRendererEndRenderEncodingLocked(renderer);
+    if (mglRenderCommandBufferOwnerHasEncodedWork(
+            commandState->currentCommandBufferOwner) != 1)
+        return;
+    if (!mglRenderPassEnsureWritableCommandBufferLocked(
+            renderer, "commitEncodedCommandBuffer"))
+        return;
+
+    MGLRenderCommandBufferState currentState = {0};
+    if (!mglRenderCommandBufferOwnerHasState(
+            commandState->currentCommandBufferOwner, &currentState))
+        return;
+    if ((uint32_t)currentState.status != MGLCommandBufferStatusNotEnqueued ||
+        currentState.has_error)
+        return;
+
+    void *commandBufferToCommit =
+        mglPassManagerDetachCurrentCommandBufferForSubmission(manager);
+    MglPdCommitCtx commitCtx = {commandBufferToCommit, 0};
+    if (!mglPlatformShellGuardedCallCtx(renderer, "command buffer commit",
+                                        mglPdCommitCommandBufferTryBody,
+                                        &commitCtx, NULL)) {
+        mglRendererRecordGPUError(renderer);
+        return;
+    }
+    (void)mglRenderPassNewCommandBufferLocked(renderer);
+
+    MGLRenderCommandBufferState finishState = {0};
+    int waitResult = mglPassManagerWaitForLastSubmittedCommandBuffer(
+        manager, &finishState);
+    if (waitResult < 0 || finishState.has_error) {
+        fprintf(stderr,
+                "MGL ERROR: encoded command buffer wait failed status=%u\n",
+                finishState.status);
     }
 }
 

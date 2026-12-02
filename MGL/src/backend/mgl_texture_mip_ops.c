@@ -220,8 +220,8 @@ static int mglTxGetBytesBody(void *renderer, void *rawCtx)
 }
 
 /* -mtlGenerateMipmaps:forTexture: */
-void mglTextureGenerateMipmaps(void *renderer, GLMContext glm_ctx,
-                               struct Texture_t *tex)
+uint32_t mglTextureGenerateMipmaps(void *renderer, GLMContext glm_ctx,
+                                   struct Texture_t *tex)
 {
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
@@ -230,8 +230,7 @@ void mglTextureGenerateMipmaps(void *renderer, GLMContext glm_ctx,
 
     if (!tex) {
         fprintf(stderr, "MGL ERROR: mtlGenerateMipmaps called with NULL texture\n");
-        mglDispatchError(glm_ctx, __FUNCTION__, (GLenum)mglRenderErrorInvalidOperation());
-        return;
+        return mglRenderErrorInvalidOperation();
     }
 
     /* Flush any deferred FBO clear targeting this texture before generating
@@ -258,30 +257,38 @@ void mglTextureGenerateMipmaps(void *renderer, GLMContext glm_ctx,
             has_pending_clear = 1;
         }
         if (has_pending_clear) {
-            RETURN_ON_FAILURE(mglRenderPassProcessGLState(renderer, 0));
+            if (!mglRenderPassProcessGLState(renderer, 0)) {
+                fprintf(stderr, "failure %s:%d\n", __FUNCTION__, __LINE__);
+                return 0u;
+            }
         }
     }
 
     // end encoding on current render encoder
     mglRendererEndRenderEncodingLocked(renderer);
 
-    RETURN_ON_FAILURE(mglRenderPassEnsureWritableCommandBufferLocked(
-        renderer, "mtlGenerateMipmaps"));
+    if (!mglRenderPassEnsureWritableCommandBufferLocked(
+            renderer, "mtlGenerateMipmaps")) {
+        fprintf(stderr, "failure %s:%d\n", __FUNCTION__, __LINE__);
+        return 0u;
+    }
 
     // no failure path..?
-    RETURN_ON_FAILURE(mglRendererBindMTLTexture(renderer, tex));
+    if (!mglRendererBindMTLTexture(renderer, tex)) {
+        fprintf(stderr, "failure %s:%d\n", __FUNCTION__, __LINE__);
+        return 0u;
+    }
 
     void *texture;
 
     texture = mglTextureMtl(tex);
     if (!texture) {
         fprintf(stderr, "MGL ERROR: mtlGenerateMipmaps texture %u has no Metal texture after bind\n", tex->name);
-        mglDispatchError(glm_ctx, __FUNCTION__, (GLenum)mglRenderErrorInvalidOperation());
-        return;
+        return mglRenderErrorInvalidOperation();
     }
 
     if (mglTxTextureInfo(texture).mipmap_level_count <= 1u) {
-        return;
+        return 0u;
     }
 
     // start blit encoder
@@ -290,7 +297,7 @@ void mglTextureGenerateMipmaps(void *renderer, GLMContext glm_ctx,
         commandState->currentCommandBufferOwner);
     if (!blitCommandEncoder) {
         fprintf(stderr, "MGL ERROR: Failed to create blit encoder for mipmap generation\n");
-        return;
+        return 0u;
     }
 
     /* The .m raised a synthetic NSException on a failed generate and ended the
@@ -320,11 +327,10 @@ void mglTextureGenerateMipmaps(void *renderer, GLMContext glm_ctx,
                     "MGL WARNING: failed to end mipmap blit encoder after exception: %s\n",
                     endFailure[0] ? endFailure : "(null)");
         }
-        mglDispatchError(glm_ctx, __FUNCTION__,
-                         (GLenum)mglRenderErrorInvalidOperation());
-    } else {
-        mglRendererSetCommandBufferHasWork(renderer, 1);
+        return mglRenderErrorInvalidOperation();
     }
+    mglRendererSetCommandBufferHasWork(renderer, 1);
+    return 0u;
 }
 
 /* -flushImageUnitSlice:unit: */

@@ -229,4 +229,9 @@ enum {
     MGLVertexFormatHalf = 53,
 };
 
+enum {
+    MGL_XFB_BUFFER_MODE_INTERLEAVED = 0x8C8Cu,
+    MGL_XFB_BUFFER_MODE_SEPARATE = 0x8C8Du,
+};
+
 #endif /* MGL_RENDER_VALUES_H */

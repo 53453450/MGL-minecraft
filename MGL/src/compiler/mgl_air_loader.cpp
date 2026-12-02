@@ -306,6 +306,49 @@ MTL::RenderPipelineDescriptor* buildRenderPipelineDescriptor(
     return rpd;
 }
 
+MTL::MeshRenderPipelineDescriptor* buildMeshRenderPipelineDescriptor(
+    const MGLRenderPipelineDescriptorState* desc) {
+    MTL::MeshRenderPipelineDescriptor* mpd =
+        MTL::MeshRenderPipelineDescriptor::alloc()->init();
+    if (!mpd) {
+        return nullptr;
+    }
+    mpd->setLabel(
+        NS::String::string("GLSL Mesh GS Pipeline", NS::UTF8StringEncoding));
+    mpd->setAlphaToCoverageEnabled(desc->alpha_to_coverage_enabled ? true : false);
+    mpd->setAlphaToOneEnabled(desc->alpha_to_one_enabled ? true : false);
+    if (desc->raster_sample_count > 0) {
+        mpd->setRasterSampleCount(desc->raster_sample_count);
+    }
+    for (uint32_t i = 0; i < desc->color_count && i < 8; i++) {
+        MTL::RenderPipelineColorAttachmentDescriptor* ca =
+            mpd->colorAttachments()->object(i);
+        ca->setPixelFormat((MTL::PixelFormat)desc->color_format[i]);
+        if (desc->color_format[i] !=
+            static_cast<uint32_t>(MTL::PixelFormatInvalid)) {
+            ca->setWriteMask((MTL::ColorWriteMask)desc->color_write_mask[i]);
+            if (desc->blending_enabled_mask & (1u << i)) {
+                ca->setBlendingEnabled(true);
+                ca->setSourceRGBBlendFactor(
+                    (MTL::BlendFactor)desc->source_rgb_blend_factor[i]);
+                ca->setDestinationRGBBlendFactor(
+                    (MTL::BlendFactor)desc->destination_rgb_blend_factor[i]);
+                ca->setSourceAlphaBlendFactor(
+                    (MTL::BlendFactor)desc->source_alpha_blend_factor[i]);
+                ca->setDestinationAlphaBlendFactor(
+                    (MTL::BlendFactor)desc->destination_alpha_blend_factor[i]);
+                ca->setRgbBlendOperation(
+                    (MTL::BlendOperation)desc->rgb_blend_operation[i]);
+                ca->setAlphaBlendOperation(
+                    (MTL::BlendOperation)desc->alpha_blend_operation[i]);
+            }
+        }
+    }
+    mpd->setDepthAttachmentPixelFormat((MTL::PixelFormat)desc->depth_format);
+    mpd->setStencilAttachmentPixelFormat((MTL::PixelFormat)desc->stencil_format);
+    return mpd;
+}
+
 static MTL::RenderPipelineState* mglMetalRPSAsyncWait(
     MTL::Device* device, MTL::RenderPipelineDescriptor* rpd, NS::Error** err_out) {
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -360,59 +403,84 @@ int createRenderPipelineInternal(
         }
     }
 
-    MTL::RenderPipelineDescriptor* rpd =
-        buildRenderPipelineDescriptor(&state);
-    if (!rpd) {
-        if (err && errcap) snprintf(err, errcap, "descriptor alloc failed");
-        return -1;
-    }
-    rpd->setVertexFunction(vsFn);
-    if (fsFn) {
-        rpd->setFragmentFunction(fsFn);
-    }
-    /* Metal accepts incomplete render pipelines used by capture/discard
-     * paths, but MTLBinaryArchive rejects either missing stage when it later
-     * serializes.  Match the ObjC archive gate and keep both vertex-only and
-     * fragment-only PSOs out of the archive. */
-    if (archiveEligible) {
-        rpd->setBinaryArchives(NS::Array::array(archive));
-    }
-
     NS::Error* nsErr = nullptr;
     MTL::RenderPipelineState* pso = nullptr;
-    if (archiveEligible) {
+    const bool isMeshFn = (vsFn->functionType() == MTL::FunctionTypeMesh);
+    if (isMeshFn) {
+        MTL::MeshRenderPipelineDescriptor* mpd =
+            buildMeshRenderPipelineDescriptor(&state);
+        if (!mpd) {
+            if (err && errcap) snprintf(err, errcap, "mesh descriptor alloc failed");
+            return -1;
+        }
+        mpd->setMeshFunction(vsFn);
+        if (fsFn) {
+            mpd->setFragmentFunction(fsFn);
+        }
+        /* Mesh-without-object AIR 2.9 pipelines are cached in psoCache() in
+         * memory; keep them out of MTLBinaryArchive because Apple's
+         * gpuarchiver rejects serializing object-less mesh pipelines. */
         pso = dev->newRenderPipelineState(
-            rpd, MTL::PipelineOptionFailOnBinaryArchiveMiss,
-            nullptr, &nsErr);
-    }
-    const bool archiveMiss = archiveEligible && !pso;
-    if (!pso) {
-        nsErr = nullptr;
-        /* PERF-029: async compile via completionHandler; GL waits on semaphore. */
-        pso = mglMetalRPSAsyncWait(dev, rpd, &nsErr);
-    }
-    if (archiveMiss && mglTraceLogIsEnabled()) {
-        static std::atomic<int> s_loggedArchiveMiss{0};
-        if (s_loggedArchiveMiss.exchange(1) == 0) {
-            mglTraceLog("MGL TRACE: binary archive PSO miss; compiled synchronously\n");
+            mpd, MTL::PipelineOptionNone, nullptr, &nsErr);
+        if (!pso) {
+            copyError(nsErr, err, errcap);
+            mpd->release();
+            return -1;
         }
-    }
-    if (!pso) {
-        copyError(nsErr, err, errcap);
+        mpd->release();
+    } else {
+        MTL::RenderPipelineDescriptor* rpd =
+            buildRenderPipelineDescriptor(&state);
+        if (!rpd) {
+            if (err && errcap) snprintf(err, errcap, "descriptor alloc failed");
+            return -1;
+        }
+        rpd->setVertexFunction(vsFn);
+        if (fsFn) {
+            rpd->setFragmentFunction(fsFn);
+        }
+        /* Metal accepts incomplete render pipelines used by capture/discard
+         * paths, but MTLBinaryArchive rejects either missing stage when it later
+         * serializes.  Match the ObjC archive gate and keep both vertex-only and
+         * fragment-only PSOs out of the archive. */
+        if (archiveEligible) {
+            rpd->setBinaryArchives(NS::Array::array(archive));
+        }
+
+        if (archiveEligible) {
+            pso = dev->newRenderPipelineState(
+                rpd, MTL::PipelineOptionFailOnBinaryArchiveMiss,
+                nullptr, &nsErr);
+        }
+        const bool archiveMiss = archiveEligible && !pso;
+        if (!pso) {
+            nsErr = nullptr;
+            /* PERF-029: async compile via completionHandler; GL waits on semaphore. */
+            pso = mglMetalRPSAsyncWait(dev, rpd, &nsErr);
+        }
+        if (archiveMiss && mglTraceLogIsEnabled()) {
+            static std::atomic<int> s_loggedArchiveMiss{0};
+            if (s_loggedArchiveMiss.exchange(1) == 0) {
+                mglTraceLog("MGL TRACE: binary archive PSO miss; compiled synchronously\n");
+            }
+        }
+        if (!pso) {
+            copyError(nsErr, err, errcap);
+            rpd->release();
+            return -1;
+        }
+        if (archiveMiss) {
+            NS::Error* addErr = nullptr;
+            if (!archive->addRenderPipelineFunctions(rpd, &addErr)) {
+                char addMessage[512] = {0};
+                copyError(addErr, addMessage, sizeof(addMessage));
+                fprintf(stderr,
+                        "MGL BINARY ARCHIVE: addRenderPipeline warning: %s\n",
+                        addMessage[0] ? addMessage : "unknown error");
+            }
+        }
         rpd->release();
-        return -1;
     }
-    if (archiveMiss) {
-        NS::Error* addErr = nullptr;
-        if (!archive->addRenderPipelineFunctions(rpd, &addErr)) {
-            char addMessage[512] = {0};
-            copyError(addErr, addMessage, sizeof(addMessage));
-            fprintf(stderr,
-                    "MGL BINARY ARCHIVE: addRenderPipeline warning: %s\n",
-                    addMessage[0] ? addMessage : "unknown error");
-        }
-    }
-    rpd->release();
 
     {
         std::lock_guard<std::mutex> lock(psoCacheMutex());

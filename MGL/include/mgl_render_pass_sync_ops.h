@@ -86,6 +86,9 @@ int mglRenderPassBindMTLProgram(void *renderer, struct Program_t *ptr);
 int mglRenderPassBindMTLProgramLocked(void *renderer, struct Program_t *ptr);
 int mglRenderPassProcessGLState(void *renderer, int draw_command);
 void mglRenderPassFlushCommandBuffer(void *renderer, int finish);
+/* Commit and wait the current command buffer. Does not run processGLState,
+ * so it is safe from inside a texture upload or render-target blit. */
+void mglRenderPassCommitEncodedCommandBuffer(void *renderer);
 int mglRenderPassPrepareIfFBOChanged(void *renderer, MGLDrawBatch *batch,
                                      GLMContext glm_ctx, GLenum *replay_error);
 int mglRenderPassPrepareEmulatedIndirectCPURead(void *renderer,

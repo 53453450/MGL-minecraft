@@ -352,6 +352,7 @@ void storeGeometryPrimitiveId(Codegen &cg, llvm::Value *record);
 void storeTessComputeVaryings(Codegen &cg, llvm::Value *record);
 llvm::Value *emitGeometryVertex(Codegen &cg);
 llvm::Value *emitGeometryStreamVertex(Codegen &cg, int32_t stream);
+void emitGeometryEndPrimitive(Codegen &cg);
 const MGLIRSymbol *blockChainRoot(const MGLExpr *e,
                                   const MGLExpr *chain[16],
                                   uint32_t *chain_len,

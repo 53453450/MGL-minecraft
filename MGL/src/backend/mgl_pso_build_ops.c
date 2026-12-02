@@ -69,6 +69,11 @@ void mglRenderPassForceSafeFallbackForTest(int enabled)
     s_forceSafeFallbackForTest = enabled ? 1 : 0;
 }
 
+int mglRenderPassSafeFallbackForcedForTest(void)
+{
+    return s_forceSafeFallbackForTest;
+}
+
 /* C-callable bridge for the stub factory (declared in the .m; log 172). */
 extern void *mglRenderPassDiscardStubFragmentFunction(uint32_t valueClass);
 
@@ -827,14 +832,9 @@ int mglRenderPassBuildPipelineStateOnCacheMiss(
  * and mglGeometryPipelineFunctionKey - are plain C and moved with it.
  */
 
-/* mglGeometryPassthroughLayerStride() from MGLRenderer+RenderPass.m: MSAA
- * array textures are represented by a 2D array whose physical slices are laid
- * out as [gl_layer][sample] with a fixed eight-slice stride.  A layered render
- * pass therefore needs to translate the logical GL layer before Metal consumes
- * [[render_target_array_index]].  Keep this decision in the render-pass domain:
- * ordinary 2D arrays remain a one-to-one map and non-layered
- * framebufferTextureLayer attachments keep their fixed slice. */
-static uint32_t mglPdGeometryPassthroughLayerStride(GLMContext context)
+/* MSAA array textures are represented by a 2D array whose physical slices are
+ * laid out as [gl_layer][sample] with a fixed eight-slice stride. */
+static uint32_t mglPdGeometryMeshLayerStride(GLMContext context)
 {
     if (!context || !context->active_state) {
         return 1u;
@@ -962,7 +962,7 @@ static void mglPdFillPipelineCacheKeyWords(
          * change. */
         vertexInstance = mglPdGeometryPipelineFunctionKey(
             currentVertexProgram, geometry->program,
-            mglPdGeometryPassthroughLayerStride(ctx));
+            mglPdGeometryMeshLayerStride(ctx));
     }
     uint64_t vertexGeneration = currentVertexProgram
         ? mglProgramBackendView(currentVertexProgram)->pipeline_cache_generation : 0u;

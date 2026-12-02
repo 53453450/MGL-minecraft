@@ -1799,6 +1799,44 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                     return col;
                 }
             }
+            /* Plain default-block uniform array: `uniform T arr[N]; arr[i]`.
+             * Address element `i` directly in cg.bufferPtr instead of loading
+             * all N elements into an SSA aggregate and extracting one (which
+             * turns a loop over a[1024] into 1M loads and triggers AGX GPU
+             * timeout). */
+            if (bs && !bs->block_name && !bs->is_function &&
+                (bs->qualifiers & MGL_AST_Q_UNIFORM) && bs->type &&
+                bs->type->kind == MGLIR_TYPE_ARRAY && bs->type->elem_type &&
+                cg.bufferPtr && cg.bufferOffsets.count(aname)) {
+                uint32_t stride = 0u;
+                auto sit = cg.bufferStrides.find(aname);
+                if (sit != cg.bufferStrides.end() && sit->second > 0u)
+                    stride = sit->second;
+                if (!stride)
+                    stride = bs->type->layout.array_stride;
+                if (!stride && bs->type->elem_type)
+                    stride = bs->type->elem_type->layout.size;
+                if (stride > 0u) {
+                    llvm::Value *idxVal =
+                        emitExpr(cg, e->u.index.index, mod, locals);
+                    if (!idxVal) return nullptr;
+                    idxVal = coerceScalar(cg, idxVal, MGLIR_SCALAR_INT);
+                    llvm::Value *i64 =
+                        cg.b->CreateSExt(idxVal, cg.b->getInt64Ty());
+                    if (bs->type->array_size > 0u) {
+                        i64 = cg.b->CreateBinaryIntrinsic(
+                            llvm::Intrinsic::umin, i64,
+                            cg.b->getInt64((uint64_t)bs->type->array_size - 1u));
+                    }
+                    uint32_t baseOff = cg.bufferOffsets[aname];
+                    llvm::Value *off = cg.b->CreateAdd(
+                        cg.b->getInt64(baseOff),
+                        cg.b->CreateMul(i64, cg.b->getInt64(stride)));
+                    const MGLIRType *elem = bs->type->elem_type;
+                    return emitUBOLeafLoad(cg, cg.bufferPtr, off, elem,
+                                           typeFromIR(elem));
+                }
+            }
             }
         }
         const MGLExpr *idxE = e->u.index.index;

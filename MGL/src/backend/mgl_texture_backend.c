@@ -37,6 +37,14 @@ uint32_t mglRenderTextureV2ResourceId(const Texture *texture)
     return (texture && texture->backend) ? texture->backend->v2_resource_id : 0u;
 }
 
+uint32_t mglRenderTextureV2SampleId(const Texture *texture)
+{
+    if (!texture || !texture->backend)
+        return 0u;
+    uint32_t sample = texture->backend->v2_sample_resource_id;
+    return sample != 0u ? sample : texture->backend->v2_resource_id;
+}
+
 uint32_t mglRenderTextureV2SamplerId(const Texture *texture)
 {
     return (texture && texture->backend) ? texture->backend->v2_sampler_id : 0u;
@@ -57,6 +65,10 @@ void mglRenderTextureForgetHandle(Texture *texture)
     if (texture && texture->backend && texture->backend->v2_resource_id != 0u) {
         mglRenderV2UnregisterResource(texture->backend->v2_resource_id);
         texture->backend->v2_resource_id = 0u;
+    }
+    if (texture && texture->backend && texture->backend->v2_sample_resource_id != 0u) {
+        mglRenderV2UnregisterResource(texture->backend->v2_sample_resource_id);
+        texture->backend->v2_sample_resource_id = 0u;
     }
     mglTextureForgetMtlData(texture);
 }
@@ -119,13 +131,29 @@ void mglTextureBackendSyncV2Resource(Texture *texture)
         return;
     }
     struct MGLTextureBackend *backend = mglTextureBackendEnsure(texture);
+    void *base = backend->mtl_data;
     backend->v2_resource_id = mglRenderV2SyncResource(
         backend->v2_resource_id, MGL_RENDER_V2_RES_TEXTURE,
-        backend->mtl_data, 0u, false);
+        base, 0u, false);
+    void *sampled = base;
+    if (base) {
+        void *view = NULL;
+        (void)mglRenderSampledTextureViewForBaseLevel(texture, base, &view);
+        if (view)
+            sampled = view;
+    }
+    if (sampled && sampled != base) {
+        backend->v2_sample_resource_id = mglRenderV2SyncResource(
+            backend->v2_sample_resource_id, MGL_RENDER_V2_RES_TEXTURE,
+            sampled, 0u, false);
+    } else if (backend->v2_sample_resource_id != 0u) {
+        mglRenderV2UnregisterResource(backend->v2_sample_resource_id);
+        backend->v2_sample_resource_id = 0u;
+    }
     if (backend->sampler_state) {
-        backend->v2_sampler_id = mglRenderV2SyncResource(
+        backend->v2_sampler_id = mglRenderV2PublishDistinctResource(
             backend->v2_sampler_id, MGL_RENDER_V2_RES_SAMPLER,
-            backend->sampler_state, 0u, false);
+            backend->sampler_state);
     } else if (backend->v2_sampler_id != 0u) {
         mglRenderV2UnregisterResource(backend->v2_sampler_id);
         backend->v2_sampler_id = 0u;
@@ -140,6 +168,10 @@ void mglTextureBackendRelease(GLMContext ctx, Texture *texture)
     if (texture->backend->v2_resource_id != 0u) {
         mglRenderV2UnregisterResource(texture->backend->v2_resource_id);
         texture->backend->v2_resource_id = 0u;
+    }
+    if (texture->backend->v2_sample_resource_id != 0u) {
+        mglRenderV2UnregisterResource(texture->backend->v2_sample_resource_id);
+        texture->backend->v2_sample_resource_id = 0u;
     }
     if (texture->backend->v2_sampler_id != 0u) {
         mglRenderV2UnregisterResource(texture->backend->v2_sampler_id);

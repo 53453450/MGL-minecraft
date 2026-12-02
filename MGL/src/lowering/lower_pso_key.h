@@ -20,7 +20,11 @@ typedef struct MGLPsoKey {
     uint32_t samples;
     uint8_t  is_mesh_gs;
     uint8_t  is_depth_only;
-    uint8_t  pad[6];
+    /* 1 = point class. An unspecified-class pipeline drops point draws.
+     * Triangle draws stay unspecified: a vertex function that writes
+     * gl_PointSize is rejected against a triangle class. */
+    uint8_t  input_topology;
+    uint8_t  pad[5];
 } MGLPsoKey;
 
 typedef struct MGLDepthStencilKey {
@@ -36,6 +40,7 @@ void mglLowerComputePsoKey(const MGLBlockProgram *prog,
                            const MGLBlockFramebuffer *fb,
                            const MGLBlockBlend *blend,
                            const MGLBlockRaster *raster,
+                           uint8_t prim_mode,
                            MGLPsoKey *out_key);
 
 void mglLowerComputeDepthStencilKey(const MGLBlockDepthStencil *ds,

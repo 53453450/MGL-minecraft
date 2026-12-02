@@ -21,10 +21,10 @@
 #ifndef MGL_TEXTURE_SAMPLER_H
 #define MGL_TEXTURE_SAMPLER_H
 
-#include "glm_context.h"
-#include "mgl_types_texture.h"   /* TextureParameter */
-
+#include <stddef.h>
 #include <stdint.h>
+
+#include "mgl_types_texture.h"   /* TextureParameter, Sampler */
 
 #ifdef __cplusplus
 extern "C" {
@@ -36,6 +36,9 @@ void *mglTextureCreateSamplerForTexParam(const TextureParameter *tex_param,
 
 /* Default sampler of the renderer, cached in the backend (borrowed). */
 void *mglTextureFallbackSamplerState(void *renderer);
+
+/* Ensure a Sampler object's backend Metal sampler + v2 resource id is current. */
+void mglSamplerEnsureCurrentState(Sampler *sampler, uint32_t target);
 
 #ifdef __cplusplus
 }

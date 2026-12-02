@@ -66,6 +66,7 @@ void mglBindlessGatherResidentHandles(GLMContext ctx, void *renderer,
                                       void **smp_handles_out,
                                       uint8_t *flags_out,
                                       unsigned capacity);
+uint32_t mglBindlessResidentCount(GLMContext ctx);
 
 GLuint64 mglGetTextureHandleARB(GLMContext ctx, GLuint texture);
 GLuint64 mglGetTextureSamplerHandleARB(GLMContext ctx, GLuint texture,

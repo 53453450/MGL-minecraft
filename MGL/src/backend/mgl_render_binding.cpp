@@ -960,7 +960,7 @@ int mglRenderBindAIRProgram(Program* program,
         Shader* shader = program->shader_slots[stage];
         if (!shader) continue;
         if (stage == _GEOMETRY_SHADER) {
-            if (program->gs_route != MGL_GS_ROUTE_COMPUTE) {
+            if (program->gs_route != MGL_GS_ROUTE_MESH) {
                 if (failed_stage_out) *failed_stage_out = stage;
                 if (err && errcap) {
                     snprintf(err, errcap,
@@ -996,7 +996,9 @@ int mglRenderBindAIRProgram(Program* program,
         else if (stage == _FRAGMENT_SHADER) v2_fs = fn;
         else if (stage == _COMPUTE_SHADER) v2_cs = fn;
     }
-    if (mglRenderV2PacketPathEnabled() && (v2_vs || v2_fs || v2_cs)) {
+    const bool v2_tess = program->shader_slots[_TESS_CONTROL_SHADER] != nullptr ||
+                         program->shader_slots[_TESS_EVALUATION_SHADER] != nullptr;
+    if (mglRenderV2PacketPathEnabled() && (v2_vs || v2_fs || v2_cs || v2_tess)) {
         struct MGLProgramBackend* pbe = mglProgramBackendEnsure(program);
         uint64_t pkey = pbe->pipeline_cache_instance_id
             ? ((pbe->pipeline_cache_instance_id << 16) ^ (pbe->pipeline_cache_generation + 1u))
@@ -1012,10 +1014,32 @@ int mglRenderBindAIRProgram(Program* program,
                 pkey,
                 program->local_workgroup_size.x ? program->local_workgroup_size.x : 1u,
                 program->local_workgroup_size.y ? program->local_workgroup_size.y : 1u,
-                program->local_workgroup_size.z ? program->local_workgroup_size.z : 1u);
+                program->local_workgroup_size.z ? program->local_workgroup_size.z : 1u,
+                program->shared_memory_bytes);
         }
 #ifndef MGL_PLATFORM_SHELL_SMOKE
         Shader* gs_shader = program->shader_slots[_GEOMETRY_SHADER];
+        program->mesh_gs_body = 0;
+        program->mesh_gs_dynamic = 0;
+        program->mesh_gs_xfb_stride = 0;
+        program->mesh_gs_out_prims = 0;
+        program->mesh_gs_xfb_cull = 0;
+        program->mesh_gs_plain_name[0] = '\0';
+        program->mesh_gs_plain_comps = 0;
+        program->mesh_gs_xfb_separate = 0;
+        program->mesh_gs_xfb_stride1 = 0;
+        program->mesh_gs_stream1_prims = 0;
+        program->mesh_gs_atomic = 0;
+        program->mesh_gs_ssbo = 0;
+        program->mesh_gs_ssbo_binding = 0;
+        program->mesh_gs_ubo = 0;
+        program->mesh_gs_ubo_binding = 0;
+        program->mesh_gs_image = 0;
+        program->mesh_gs_tex = 0;
+        program->mesh_gs_usum = 0;
+        program->mesh_gs_tess = 0;
+        program->mesh_gs_patch_verts = 0;
+        program->mesh_gs_level_gate = 0;
         if (gs_shader && gs_shader->src && gs_shader->src[0]) {
             Shader* vs_shader = program->shader_slots[_VERTEX_SHADER];
             const bool has_tes = program->shader_slots[_TESS_EVALUATION_SHADER] != nullptr;
@@ -1024,6 +1048,19 @@ int mglRenderBindAIRProgram(Program* program,
             mopt.gs_glsl = gs_shader->src;
             mopt.from_tess_ring = has_tes ? 1u : 0u;
             mopt.xfb_enable = (program->transform_feedback_varying_count > 0) ? 1u : 0u;
+            mopt.xfb_separate =
+                program->transform_feedback_buffer_mode == MGL_XFB_BUFFER_MODE_SEPARATE ? 1u : 0u;
+            const char *xfb_names[MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS];
+            uint32_t xfb_n = 0u;
+            if (mopt.xfb_enable) {
+                xfb_n = static_cast<uint32_t>(program->transform_feedback_varying_count);
+                if (xfb_n > MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS)
+                    xfb_n = MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS;
+                for (uint32_t ni = 0; ni < xfb_n; ++ni)
+                    xfb_names[ni] = program->transform_feedback_varying_names[ni];
+                mopt.xfb_names = xfb_names;
+                mopt.xfb_name_count = xfb_n;
+            }
             MGLMeshGSCompileResult mres{};
             char merr[256] = {};
             if (mglAirCompileMeshGS(&mopt, &mres, merr, sizeof(merr)) == 0 &&
@@ -1040,20 +1077,251 @@ int mglRenderBindAIRProgram(Program* program,
                     if (lib) {
                         MTL::Function* mesh_fn = lib->newFunction(
                             NS::String::string(mres.mesh_fn_name, NS::UTF8StringEncoding));
-                        MTL::Function* obj_fn = mres.has_object_shader
-                            ? lib->newFunction(NS::String::string(
-                                  mres.object_fn_name, NS::UTF8StringEncoding))
-                            : nullptr;
+                        /* The mesh grid's Y axis is the invocation. Binding
+                         * the object function would treat that grid as the
+                         * object grid and drop the primitive id. */
                         if (mesh_fn) {
                             mglRenderV2RegisterProgramMeshFunctions(
-                                pkey, obj_fn, mesh_fn, v2_fs);
+                                pkey, nullptr, mesh_fn, v2_fs);
+                            mglRenderV2SetProgramMeshInvocations(pkey, mres.invocations);
+                            program->mesh_gs_body = mres.body_lowered ? 1u : 0u;
+                            program->mesh_gs_dynamic = mres.body_dynamic ? 1u : 0u;
+                            if (mres.body_dynamic && mres.body_prims != 0u)
+                                program->mesh_gs_out_prims = mres.body_prims;
+                            if (mres.body_dynamic)
+                                program->mesh_gs_stream1_prims = mres.xfb_stream1_prims;
+                            if (mres.body_dynamic && mres.atomic_inc)
+                                program->mesh_gs_atomic = 1u;
+                            if (mres.body_dynamic && mres.ssbo_access) {
+                                program->mesh_gs_ssbo = (unsigned char)mres.ssbo_access;
+                                program->mesh_gs_ssbo_binding =
+                                    mres.ssbo_binding > 1u
+                                        ? 0u
+                                        : (unsigned char)mres.ssbo_binding;
+                            }
+                            if (mres.body_dynamic && mres.ubo_vec4)
+                                program->mesh_gs_ubo = 1u;
+                            if (mres.body_dynamic && mres.image_store)
+                                program->mesh_gs_image = 1u;
+                            if (mres.body_dynamic && mres.tex_sample)
+                                program->mesh_gs_tex = 1u;
+                            if (mres.body_dynamic && mres.uniform_sum)
+                                program->mesh_gs_usum = 1u;
+                            if (mres.body_dynamic && mres.plain_uniform_comps != 0u &&
+                                mres.plain_uniform[0] != '\0') {
+                                std::snprintf(program->mesh_gs_plain_name,
+                                              sizeof(program->mesh_gs_plain_name),
+                                              "%s", mres.plain_uniform);
+                                program->mesh_gs_plain_comps =
+                                    mres.plain_uniform_comps > 4u
+                                        ? 4u
+                                        : static_cast<unsigned char>(mres.plain_uniform_comps);
+                            }
+                            if (mres.body_dynamic && mres.xfb_vertex_stride != 0u &&
+                                mres.body_prims != 0u &&
+                                program->transform_feedback_buffer_mode ==
+                                    MGL_XFB_BUFFER_MODE_INTERLEAVED) {
+                                uint32_t expect = 0u;
+                                int layout_ok = 1;
+                                for (uint32_t ni = 0; ni < xfb_n; ++ni) {
+                                    const MGLTransformFeedbackVaryingPlan *pl =
+                                        &program->transform_feedback_layout[ni];
+                                    if (pl->buffer_index != 0u || pl->stream != 0 ||
+                                        pl->builtin || pl->component_count == 0u) {
+                                        layout_ok = 0;
+                                        break;
+                                    }
+                                    expect += pl->component_count * 4u;
+                                }
+                                if (layout_ok && expect == mres.xfb_vertex_stride) {
+                                    program->mesh_gs_xfb_stride = mres.xfb_vertex_stride;
+                                    program->mesh_gs_out_prims = mres.body_prims;
+                                    program->mesh_gs_xfb_cull = mres.xfb_cull ? 1u : 0u;
+                                }
+                            } else if (mres.body_dynamic && mres.xfb_separate &&
+                                       mres.xfb_vertex_stride != 0u &&
+                                       mres.body_prims != 0u &&
+                                       program->transform_feedback_buffer_mode ==
+                                           MGL_XFB_BUFFER_MODE_SEPARATE &&
+                                       xfb_n >= 1u && xfb_n <= 2u) {
+                                int layout_ok = 1;
+                                for (uint32_t ni = 0; ni < xfb_n; ++ni) {
+                                    const MGLTransformFeedbackVaryingPlan *pl =
+                                        &program->transform_feedback_layout[ni];
+                                    const uint32_t expect = pl->component_count * 4u;
+                                    const uint32_t got = ni == 0u
+                                                             ? mres.xfb_vertex_stride
+                                                             : mres.xfb_stride1;
+                                    if (pl->buffer_index != ni || pl->stream != 0 ||
+                                        pl->builtin || expect == 0u || expect != got) {
+                                        layout_ok = 0;
+                                        break;
+                                    }
+                                }
+                                if (layout_ok) {
+                                    program->mesh_gs_xfb_stride = mres.xfb_vertex_stride;
+                                    program->mesh_gs_xfb_stride1 = mres.xfb_stride1;
+                                    program->mesh_gs_out_prims = mres.body_prims;
+                                    program->mesh_gs_xfb_separate = 1u;
+                                }
+                            }
+                            if (program->mesh_gs_xfb_stride == 0u &&
+                                mres.body_dynamic && mres.xfb_vertex_stride != 0u &&
+                                mres.body_prims != 0u && !mres.xfb_separate &&
+                                program->transform_feedback_buffer_mode ==
+                                    MGL_XFB_BUFFER_MODE_SEPARATE &&
+                                xfb_n == 1u) {
+                                const MGLTransformFeedbackVaryingPlan *pl =
+                                    &program->transform_feedback_layout[0];
+                                if (pl->buffer_index == 0u && pl->stream == 0 &&
+                                    pl->component_count * 4u == mres.xfb_vertex_stride) {
+                                    program->mesh_gs_xfb_stride = mres.xfb_vertex_stride;
+                                    program->mesh_gs_out_prims = mres.body_prims;
+                                }
+                            }
+                            if (program->mesh_gs_xfb_stride == 0u &&
+                                mres.body_dynamic && mres.xfb_separate &&
+                                mres.xfb_vertex_stride != 0u &&
+                                mres.xfb_stride1 != 0u && mres.body_prims != 0u &&
+                                program->transform_feedback_buffer_mode ==
+                                    MGL_XFB_BUFFER_MODE_INTERLEAVED) {
+                                uint32_t expect[2] = {0u, 0u};
+                                int layout_ok = 1;
+                                for (uint32_t ni = 0; ni < xfb_n; ++ni) {
+                                    const MGLTransformFeedbackVaryingPlan *pl =
+                                        &program->transform_feedback_layout[ni];
+                                    if (pl->builtin)
+                                        continue;
+                                    if (pl->buffer_index > 1u ||
+                                        pl->component_count == 0u ||
+                                        pl->stream < 0 || pl->stream > 1 ||
+                                        (pl->stream != 0 &&
+                                         pl->stream != (GLint)pl->buffer_index)) {
+                                        layout_ok = 0;
+                                        break;
+                                    }
+                                    expect[pl->buffer_index] += pl->component_count * 4u;
+                                }
+                                if (layout_ok && expect[0] == mres.xfb_vertex_stride &&
+                                    expect[1] == mres.xfb_stride1) {
+                                    program->mesh_gs_xfb_stride = mres.xfb_vertex_stride;
+                                    program->mesh_gs_xfb_stride1 = mres.xfb_stride1;
+                                    program->mesh_gs_out_prims = mres.body_prims;
+                                    program->mesh_gs_xfb_separate = 1u;
+                                }
+                            }
                         }
-                        if (obj_fn) obj_fn->release();
                         if (mesh_fn) mesh_fn->release();
                         lib->release();
                     }
                 }
                 mglAirFreeMeshGSResult(&mres);
+            }
+        } else {
+            Shader* tcs_shader = program->shader_slots[_TESS_CONTROL_SHADER];
+            Shader* tes_shader = program->shader_slots[_TESS_EVALUATION_SHADER];
+            Shader* vs_shader = program->shader_slots[_VERTEX_SHADER];
+            if (tes_shader && vs_shader && tes_shader->src && vs_shader->src &&
+                tes_shader->src[0] && vs_shader->src[0]) {
+                const char *tcs_src = (tcs_shader && tcs_shader->src &&
+                                       tcs_shader->src[0])
+                                          ? tcs_shader->src
+                                          : nullptr;
+                MGLMeshGSCompileResult mres{};
+                char merr[256] = {};
+                if (mglAirCompileMeshTessLevel1(vs_shader->src, tcs_src,
+                                                tes_shader->src, &mres, merr,
+                                                sizeof(merr)) == 0 &&
+                    mres.metallib_bytes && mres.metallib_size > 0u &&
+                    mres.tess_level1) {
+                    dispatch_data_t dd = dispatch_data_create(
+                        mres.metallib_bytes, mres.metallib_size, nullptr,
+                        DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+                    if (dd) {
+                        NS::Error* nsErr = nullptr;
+                        MTL::Library* lib = device->newLibrary(dd, &nsErr);
+#ifndef __OBJC__
+                        dispatch_release(dd);
+#endif
+                        if (lib) {
+                            MTL::Function* mesh_fn = lib->newFunction(
+                                NS::String::string(mres.mesh_fn_name,
+                                                   NS::UTF8StringEncoding));
+                            if (mesh_fn) {
+                                mglRenderV2RegisterProgramMeshFunctions(
+                                    pkey, nullptr, mesh_fn, v2_fs);
+                                program->mesh_gs_body = 1u;
+                                program->mesh_gs_dynamic = 1u;
+                                program->mesh_gs_out_prims = mres.body_prims;
+                                program->mesh_gs_tess = 1u;
+                                if (mres.tess_patch_verts == 4u || mres.tess_patch_verts == 1u)
+                                    program->mesh_gs_patch_verts = (unsigned char)mres.tess_patch_verts;
+                                if (mres.tess_level_gate)
+                                    program->mesh_gs_level_gate = (unsigned char)mres.tess_level_gate;
+                                if (mres.tex_sample)
+                                    program->mesh_gs_tex = 1u;
+                                if (mres.ubo_vec4) {
+                                    program->mesh_gs_ubo = 1u;
+                                    program->mesh_gs_ubo_binding = 1u;
+                                }
+                                if (mres.ssbo_access) {
+                                    program->mesh_gs_ssbo = 1u;
+                                    program->mesh_gs_ssbo_binding =
+                                        (unsigned char)mres.ssbo_binding;
+                                }
+                                mesh_fn->release();
+                            }
+                            lib->release();
+                        }
+                    }
+                    mglAirFreeMeshGSResult(&mres);
+                }
+            } else if (tcs_shader && !tes_shader && !vs_shader &&
+                       tcs_shader->src && tcs_shader->src[0]) {
+                static const char vs_src[] =
+                    "#version 430 core\n"
+                    "void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n";
+                static const char tes_src[] =
+                    "#version 430 core\n"
+                    "layout(quads, point_mode) in;\n"
+                    "void main() {}\n";
+                MGLMeshGSCompileResult mres{};
+                char merr[256] = {};
+                const int crc = mglAirCompileMeshTessLevel1(vs_src, tcs_shader->src, tes_src,
+                                                            &mres, merr, sizeof(merr));
+                (void)merr;
+                if (crc == 0 &&
+                    mres.metallib_bytes && mres.metallib_size > 0u &&
+                    mres.tess_level_gate == 12u) {
+                    dispatch_data_t dd = dispatch_data_create(
+                        mres.metallib_bytes, mres.metallib_size, nullptr,
+                        DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+                    if (dd) {
+                        NS::Error* nsErr = nullptr;
+                        MTL::Library* lib = device->newLibrary(dd, &nsErr);
+#ifndef __OBJC__
+                        dispatch_release(dd);
+#endif
+                        if (lib) {
+                            MTL::Function* mesh_fn = lib->newFunction(
+                                NS::String::string(mres.mesh_fn_name,
+                                                   NS::UTF8StringEncoding));
+                            if (mesh_fn) {
+                                mglRenderV2RegisterProgramMeshFunctions(
+                                    pkey, nullptr, mesh_fn, nullptr);
+                                program->mesh_gs_body = 1u;
+                                program->mesh_gs_dynamic = 1u;
+                                program->mesh_gs_out_prims = mres.body_prims;
+                                program->mesh_gs_tess = 1u;
+                                program->mesh_gs_patch_verts = 1u;
+                                program->mesh_gs_level_gate = 12u;
+                                mesh_fn->release();
+                            }
+                            lib->release();
+                        }
+                    }
+                    mglAirFreeMeshGSResult(&mres);
+                }
             }
         }
 #endif

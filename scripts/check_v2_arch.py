@@ -46,14 +46,13 @@ DRAW_PAT = re.compile(
 
 SYNC_WAIT_WHITELIST = {
     os.path.join(SRC_DIR, "backend", "timeline.cpp"),
-    os.path.join(SRC_DIR, "L1_backend", "mgl_render.cpp"),
-    os.path.join(SRC_DIR, "L1_backend", "mgl_render_command.cpp"),
-    os.path.join(SRC_DIR, "L1_backend", "mgl_render_buffer.cpp"),
-    os.path.join(SRC_DIR, "L1_backend", "mgl_render_texture.cpp"),
-    os.path.join(SRC_DIR, "L1_backend", "mgl_render_lifecycle.cpp"),
-    os.path.join(SRC_DIR, "L1_backend", "mgl_render_readback.cpp"),
-    os.path.join(SRC_DIR, "L1_backend", "mgl_renderer_backend.cpp"),
-    os.path.join(SRC_DIR, "L1_backend", "mgl_air_loader.cpp"),
+    os.path.join(SRC_DIR, "backend", "mgl_render.cpp"),
+    os.path.join(SRC_DIR, "backend", "mgl_render_command.cpp"),
+    os.path.join(SRC_DIR, "backend", "mgl_render_buffer.cpp"),
+    os.path.join(SRC_DIR, "backend", "mgl_render_texture.cpp"),
+    os.path.join(SRC_DIR, "backend", "mgl_render_lifecycle.cpp"),
+    os.path.join(SRC_DIR, "backend", "mgl_render_readback.cpp"),
+    os.path.join(SRC_DIR, "backend", "mgl_renderer_backend.cpp"),
 }
 
 
@@ -288,6 +287,32 @@ def check_g_compat():
     return violations
 
 
+def check_g_no_compute_gs():
+    """Geometry Shaders must use Metal Mesh Shaders only — no Compute GS or GS passthrough VS."""
+    violations = []
+    banned = (
+        "MGL_GS_ROUTE_COMPUTE",
+        "mglRenderPassEnsureAIRGeometryPassthroughFunctionForProgram",
+        "MGL_RENDERER_BACKEND_PASSTHROUGH_GEOMETRY",
+        "mglDrawGsEncodePassthrough",
+    )
+    mgl_root = os.path.join(ROOT, "MGL")
+    for base, _, files in os.walk(mgl_root):
+        for fn in sorted(files):
+            if not fn.endswith((".c", ".cc", ".cpp", ".h", ".hpp", ".m", ".mm")):
+                continue
+            path = os.path.join(base, fn)
+            rel = os.path.relpath(path, ROOT)
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                for lineno, line in enumerate(f, 1):
+                    for tok in banned:
+                        if tok in line:
+                            violations.append(
+                                f"G-no-compute-gs {rel}:{lineno}: forbidden Compute GS token '{tok}'"
+                            )
+    return violations
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--update", action="store_true",
@@ -325,6 +350,7 @@ def main():
         ("G-abi", check_g_abi),
         ("G-pure", check_g_pure),
         ("G-compat", check_g_compat),
+        ("G-no-compute-gs", check_g_no_compute_gs),
     ):
         errs = fn()
         if errs:
@@ -352,7 +378,7 @@ def main():
         return 1
     pinned = sum(base.values())
     print("v2 architecture gates ok: G-uma, G-dep, G-err, G-sync, G-abi, G-pure, "
-          "G-compat passed; G-path %d baselined in %d file(s)"
+          "G-compat, G-no-compute-gs passed; G-path %d baselined in %d file(s)"
           % (pinned, len(base)))
     return 0
 

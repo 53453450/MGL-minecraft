@@ -2165,8 +2165,8 @@ bool emitCallGeometryStream(
                 cg.errmsg = "GS AIR codegen: stream must be a constant expression";
                 return true;
             }
-            if (!cg.isGeometry || !cg.geometryCountPtr ||
-                !cg.geometryPrimitiveId) {
+            if (!cg.isGeometry || !cg.geometryPrimitiveId ||
+                (!cg.meshStripCountPtr && !cg.geometryCountPtr)) {
                 cg.err = 1;
                 cg.errmsg = "GS AIR codegen: EndStreamPrimitive requires the GS output ABI";
                 return true;
@@ -2175,9 +2175,7 @@ bool emitCallGeometryStream(
              * points-only; EndStreamPrimitive there must not reset
              * stream 0's strip. */
             if (stream == 0) {
-                cg.b->CreateAlignedStore(cg.b->getInt32(0),
-                                         geometryCounterPtr(cg, 1),
-                                         llvm::Align(4));
+                emitGeometryEndPrimitive(cg);
             }
             return (*out = llvm::ConstantInt::get(llvm::Type::getInt32Ty(*cg.ctx), 0), true);
         } else if (e->u.call.arg_count != 0) {
@@ -2185,15 +2183,13 @@ bool emitCallGeometryStream(
             cg.errmsg = "GS AIR codegen: EndPrimitive takes no arguments";
             return true;
         }
-        if (!cg.isGeometry || !cg.geometryCountPtr ||
-            !cg.geometryPrimitiveId) {
+        if (!cg.isGeometry || !cg.geometryPrimitiveId ||
+            (!cg.meshStripCountPtr && !cg.geometryCountPtr)) {
             cg.err = 1;
-            cg.errmsg = "GS AIR codegen: EndPrimitive requires the  output ABI";
+            cg.errmsg = "GS AIR codegen: EndPrimitive requires the GS output ABI";
             return true;
         }
-        cg.b->CreateAlignedStore(cg.b->getInt32(0),
-                                 geometryCounterPtr(cg, 1),
-                                 llvm::Align(4));
+        emitGeometryEndPrimitive(cg);
         return (*out = llvm::ConstantInt::get(llvm::Type::getInt32Ty(*cg.ctx), 0), true);
     }
 

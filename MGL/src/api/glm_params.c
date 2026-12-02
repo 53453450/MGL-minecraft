@@ -93,7 +93,7 @@ static void mglApplyES32Limits(GLMContext glm_ctx)
     v->max_element_index = 0xFFFFFFFFu;
     v->max_framebuffer_width = 16384;
     v->max_framebuffer_height = 16384;
-    v->max_geometry_output_vertices = 1024;
+    v->max_geometry_output_vertices = 256;
     v->max_geometry_total_output_components = 1024;
     v->max_geometry_shader_invocations = 32;
     v->max_geometry_texture_image_units = 16;
@@ -691,7 +691,7 @@ apply_gl46_defaults:
     glm_ctx->active_state->var.max_transform_feedback_buffers = 4;
     /* GS compute expansion supports the GL minimums and up to the fixed
      * AIR record budget used by the renderer. */
-    glm_ctx->active_state->var.max_geometry_output_vertices = 1024;
+    glm_ctx->active_state->var.max_geometry_output_vertices = 256;
     glm_ctx->active_state->var.max_geometry_total_output_components = 1024;
     /* Headless CGL can report zero for geometry-stage limits even though the
      * advertised 4.6 context must expose the GLSL minimums. */

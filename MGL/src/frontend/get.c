@@ -38,6 +38,7 @@
 #include "mgl_texture_compat.h"
 #include "pixel_utils.h"
 #include "mgl_render_api_query.h"
+#include "mgl_render_values.h"
 #include "../frontend/fe_state.h"
 
 static inline const MGLFrontendState *mglGetFe(GLMContext ctx)
@@ -1815,10 +1816,10 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
                 const MGLFrontendState *fe = mglGetFe(ctx);
                 if (fe) {
                     uint8_t wm = fe->blend.attachments[index].write_mask;
-                    data[0] = (wm & (1u << 0)) ? GL_TRUE : GL_FALSE;
-                    data[1] = (wm & (1u << 1)) ? GL_TRUE : GL_FALSE;
-                    data[2] = (wm & (1u << 2)) ? GL_TRUE : GL_FALSE;
-                    data[3] = (wm & (1u << 3)) ? GL_TRUE : GL_FALSE;
+                    data[0] = (wm & MGLColorWriteMaskRed) ? GL_TRUE : GL_FALSE;
+                    data[1] = (wm & MGLColorWriteMaskGreen) ? GL_TRUE : GL_FALSE;
+                    data[2] = (wm & MGLColorWriteMaskBlue) ? GL_TRUE : GL_FALSE;
+                    data[3] = (wm & MGLColorWriteMaskAlpha) ? GL_TRUE : GL_FALSE;
                 } else {
                     data[0] = STATE(var).color_writemask[index][0] ? GL_TRUE : GL_FALSE;
                     data[1] = STATE(var).color_writemask[index][1] ? GL_TRUE : GL_FALSE;

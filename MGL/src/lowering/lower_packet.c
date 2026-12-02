@@ -136,13 +136,29 @@ int mglLowerPacket(const MGLPacket *pkt,
     case MGL_PKT_DRAW_INDEXED:
     case MGL_PKT_MULTI_DRAW:
     case MGL_PKT_MULTI_DRAW_INDEXED: {
-        mglLowerComputePsoKey(prog, vtx, fb, blend, raster, &op->pso_key);
+        mglLowerComputePsoKey(prog, vtx, fb, blend, raster, pkt->prim_mode, &op->pso_key);
         mglLowerComputeDepthStencilKey(ds, &op->ds_key);
         int indexed = (pkt->kind == MGL_PKT_DRAW_INDEXED ||
                        pkt->kind == MGL_PKT_MULTI_DRAW_INDEXED);
         mglLowerCollectDrawUsages(op, vtx, res, uni, fb, indexed);
         if (op->pso_key.is_mesh_gs) {
             op->kind = MGL_OP_RENDER_MESH_GS;
+            if (prog && (prog->flags & (1u << 3)) != 0u)
+                op->flags = (uint16_t)(op->flags | MGL_PKT_FLAG_MESH_XFB_FN);
+            if (prog && (prog->flags & (1u << 4)) != 0u)
+                op->flags = (uint16_t)(op->flags | MGL_PKT_FLAG_MESH_XFB2);
+            if (pkt->kind == MGL_PKT_DRAW) {
+                op->arg0 = pkt->u.draw.count;
+                op->arg1 = pkt->u.draw.first;
+                op->arg2 = (int32_t)pkt->u.draw.instances;
+                op->arg3 = pkt->u.draw.base_instance;
+            } else if (pkt->kind == MGL_PKT_DRAW_INDEXED) {
+                op->flags = (uint16_t)(op->flags | MGL_PKT_FLAG_MESH_INDEXED);
+                op->arg0 = pkt->u.indexed.count;
+                op->arg1 = pkt->u.indexed.index_offset;
+                op->arg2 = pkt->u.indexed.base_vertex;
+                op->arg3 = (int32_t)pkt->u.indexed.instances;
+            }
         } else if (pkt->kind == MGL_PKT_DRAW) {
             op->kind = MGL_OP_RENDER_DRAW;
             op->arg0 = pkt->u.draw.first;
@@ -171,7 +187,7 @@ int mglLowerPacket(const MGLPacket *pkt,
     }
     case MGL_PKT_DRAW_INDIRECT: {
         int indexed = (pkt->u.indirect.max_draws & 1u) != 0u;
-        mglLowerComputePsoKey(prog, vtx, fb, blend, raster, &op->pso_key);
+        mglLowerComputePsoKey(prog, vtx, fb, blend, raster, pkt->prim_mode, &op->pso_key);
         mglLowerComputeDepthStencilKey(ds, &op->ds_key);
         mglLowerCollectDrawUsages(op, vtx, res, uni, fb, indexed);
         mglLowerPushUsage(op, pkt->u.indirect.buf, 0u, 0u, MGL_ACCESS_INDIRECT_READ);

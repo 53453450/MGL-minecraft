@@ -303,7 +303,10 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
             }
             cg.b->CreateRet(v);
         } else if (cg.fn->getReturnType()->isVoidTy()) {
-            cg.b->CreateRetVoid();
+            if (cg.meshEpilogueBB)
+                cg.b->CreateBr(cg.meshEpilogueBB);
+            else
+                cg.b->CreateRetVoid();
         } else {
             /* Bare return; in a non-void stage function: assemble the
              * outputs (position / varyings / frag color) as at end of
