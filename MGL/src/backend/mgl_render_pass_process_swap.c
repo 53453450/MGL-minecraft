@@ -1341,9 +1341,6 @@ static int mglPdPresentTryBody(void *renderer, void *rawCtx)
             currentDrawableTexture,
             mglPdDepthTextureFor(commandState),
             mglPdStencilTextureFor(commandState));
-        if (mglRenderV2OwnsPresent()) {
-            mglRenderV2SetPendingPresentDrawable(ctx->drawable);
-        }
     }
     if (mglRenderPresentDrawableForCommandBufferOwner(
             commandState->currentCommandBufferOwner, ctx->drawable, NULL) != 0) {
@@ -1844,6 +1841,104 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
             atomic_load_explicit(&s_last_swap_time, memory_order_relaxed);
         if (prev > 0.0) interval = (now - prev) * 1000.0;
         atomic_store_explicit(&s_last_swap_time, now, memory_order_relaxed);
+        mglPrintPerfSummary(interval);
+        mglResetPerfCounters();
+    }
+}
+
+/* Single-queue v2 SwapBuffers fast path: presents directly on v2Queue via
+ * MGL_PKT_PRESENT without draining MGLEncodeThread or opening a second legacy
+ * MTLCommandBuffer / cross-queue MTLSharedEvent hop.
+ * Returns: 0 = fall back to dual-queue swap, 1 = present queued, 2 = skipPresent. */
+int mglRenderPassTryV2SwapBegin(void *renderer, GLMContext glm_ctx)
+{
+    if (!renderer || !glm_ctx || !mglRenderV2PacketPathEnabled() ||
+        !mglRenderV2OwnsPresent()) {
+        return 0;
+    }
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+    MGLCommandState *commandState = areas.command;
+    if (!commandState || !areas.layer) {
+        return 0;
+    }
+    if (glm_ctx->pending_clear_fbo_count > 0u) {
+        mglFlushPendingFBOClears(glm_ctx, NULL);
+    }
+    if (areas.gpu_recovery_command_owner &&
+        mglRenderCommandRecoveryTakeResetRequest(
+            *areas.gpu_recovery_command_owner) == 1) {
+        mglRendererRequestDeviceReset(renderer);
+        return 0;
+    }
+    if (mglRenderCommandBufferOwnerHasEncodedWork(
+            commandState->currentCommandBufferOwner) != 0) {
+        return 0;
+    }
+
+    const uint64_t swapCall = ++s_pdSwapCallCount;
+    const double swapStartSeconds = mglTraceNowSeconds();
+    mglTraceNoteFrameBoundary();
+    MGL_FRAME_STORE(g_mglSwapCallCount, swapCall);
+    MGL_FRAME_STORE(g_mglLastSwapSeconds, swapStartSeconds);
+
+    const int shouldPresent =
+        mglRenderShouldPresentDrawBuffer((uint32_t)mglContextDrawBuffer(glm_ctx)) != 0;
+    if (!shouldPresent) {
+        return 2;
+    }
+    const int swapInterval = areas.swap_interval;
+    const int skipPresent =
+        (swapInterval == 0) &&
+        mglPlatformShellShouldSkipPresentForUnlockedSwap(renderer);
+    if (skipPresent) {
+        return 2;
+    }
+
+    void *drawable = mglPlatformShellDrawablePointer(renderer);
+    if (!drawable) {
+        (void)mglPlatformShellApplyPendingDrawableSize(renderer);
+        (void)mglRendererNextDrawable(renderer);
+        drawable = mglPlatformShellDrawablePointer(renderer);
+    }
+    if (!drawable) {
+        return 0;
+    }
+    void *tex = mglRendererDrawableTexture(renderer);
+    if (!tex) {
+        return 0;
+    }
+    mglRenderV2SetPendingPresentDrawable(drawable);
+    return 1;
+}
+
+void mglRenderPassTryV2SwapFinish(void *renderer, GLMContext glm_ctx, int skip_present)
+{
+    if (!renderer || !glm_ctx) return;
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+    const int swapInterval = areas.swap_interval;
+    if (!skip_present) {
+        if (swapInterval == 0) {
+            mglPlatformShellSetDrawable(renderer, NULL);
+            mglRendererPrefetchNextDrawable(renderer);
+        } else {
+            (void)mglRendererNextDrawable(renderer);
+            void *next_tex = mglRendererDrawableTexture(renderer);
+            if (next_tex) {
+                mglRenderV2SetDefaultFramebufferColorTexture(next_tex);
+            }
+        }
+    }
+    mglRendererSetDefaultDrawableWritten(renderer, 0);
+    if (mglPerfSummaryEnabled()) {
+        const double now = mglTraceNowSeconds();
+        static _Atomic double s_last_v2_swap_time = 0.0;
+        double interval = 0.0;
+        const double prev =
+            atomic_load_explicit(&s_last_v2_swap_time, memory_order_relaxed);
+        if (prev > 0.0) interval = (now - prev) * 1000.0;
+        atomic_store_explicit(&s_last_v2_swap_time, now, memory_order_relaxed);
         mglPrintPerfSummary(interval);
         mglResetPerfCounters();
     }

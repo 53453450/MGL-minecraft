@@ -75,6 +75,8 @@ int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command);
 /* -mtlSwapBuffersLocked: is C now (log 180). */
 void mglRenderPassMTLSwapBuffersLocked(void *renderer,
                                        GLMContext glm_ctx);
+int mglRenderPassTryV2SwapBegin(void *renderer, GLMContext glm_ctx);
+void mglRenderPassTryV2SwapFinish(void *renderer, GLMContext glm_ctx, int skip_present);
 void mglRenderPassInvalidateCurrentPipelineState(void *renderer,
                                                  const char *reason);
 int mglRenderPassEnsureCurrentRenderPassMatchesFramebufferForDraw(

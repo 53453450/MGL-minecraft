@@ -3,6 +3,7 @@
 
 #include <cstring>
 #include <new>
+#include <vector>
 
 #include "lower_mesh_gs.h"
 #include "v2_tess.h"
@@ -50,9 +51,26 @@ struct MGLExecutor {
     MGLEncoderShadow shadow{};
     MGLExecutorStats stats{};
     bool             wrap_bound_zero[2] = {false, false};
+    std::vector<uint64_t> pending_fence_tickets;
+
+    void flushPendingFenceTickets() {
+        if (pending_fence_tickets.empty()) return;
+        for (uint64_t ticket : pending_fence_tickets) {
+            uint64_t sig_val = hooks.resolve_fence_ticket
+                ? hooks.resolve_fence_ticket(hooks.user, ticket, current_cb)
+                : 0u;
+            if (memory_pool && sig_val > 0u) {
+                mglMemoryPoolMarkRingFence(memory_pool, sig_val);
+            }
+        }
+        pending_fence_tickets.clear();
+    }
 
     void closeActivePass() {
-        if (active_pass_kind == MGL_PASS_NONE) return;
+        if (active_pass_kind == MGL_PASS_NONE) {
+            flushPendingFenceTickets();
+            return;
+        }
         const bool was_render = active_pass_kind == MGL_PASS_RENDER;
         if (hooks.end_pass && active_encoder) {
             hooks.end_pass(hooks.user, active_pass_kind, active_encoder);
@@ -64,6 +82,7 @@ struct MGLExecutor {
         mglEncoderShadowReset(&shadow, nullptr);
         if (was_render)
             mglRenderV2FlushEmulatedMSColor(current_cb);
+        flushPendingFenceTickets();
     }
 
     void ensurePass(const MGLHazardAction& act,
@@ -1428,15 +1447,28 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 }
 
                 case MGL_OP_SIGNAL_TIMELINE: {
-                    exec->closeActivePass();
                     constexpr uint64_t kFenceTicketBit = 1ull << 63;
-                    uint64_t sig_val = op.timeline_value;
                     if ((op.timeline_value & kFenceTicketBit) != 0u) {
-                        sig_val = exec->hooks.resolve_fence_ticket
-                            ? exec->hooks.resolve_fence_ticket(
-                                  exec->hooks.user, op.timeline_value, exec->current_cb)
-                            : 0u;
-                    } else if (exec->timeline && exec->current_cb && sig_val > 0u) {
+                        /* Defer fence-sync tickets until the active pass naturally
+                         * closes (or CB ends) so mid-pass glFenceSync calls (e.g.
+                         * Sodium) do not split Apple Silicon TBDR RenderPasses. */
+                        if (exec->active_pass_kind != MGL_PASS_NONE) {
+                            exec->pending_fence_tickets.push_back(op.timeline_value);
+                        } else {
+                            const uint64_t sig_val = exec->hooks.resolve_fence_ticket
+                                ? exec->hooks.resolve_fence_ticket(
+                                      exec->hooks.user, op.timeline_value, exec->current_cb)
+                                : 0u;
+                            if (exec->memory_pool && sig_val > 0u) {
+                                mglMemoryPoolMarkRingFence(exec->memory_pool, sig_val);
+                            }
+                        }
+                        exec->stats.timeline_signals++;
+                        break;
+                    }
+                    exec->closeActivePass();
+                    const uint64_t sig_val = op.timeline_value;
+                    if (exec->timeline && exec->current_cb && sig_val > 0u) {
                         mglTimelineEncodeSignal(exec->timeline, exec->current_cb, sig_val);
                     }
                     if (exec->memory_pool && sig_val > 0u) {

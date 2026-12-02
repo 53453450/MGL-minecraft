@@ -14,6 +14,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <dispatch/dispatch.h>
 #include <mutex>
 #include <string>
@@ -249,29 +250,32 @@ V2BinaryArchiveCache& v2BinaryArchiveCache() {
 
 struct V2PresentState {
     std::mutex mutex;
-    MTL::Drawable* pending = nullptr;
+    std::deque<MTL::Drawable*> queue;
 
     void set(MTL::Drawable* d) {
-        if (d) d->retain();
-        MTL::Drawable* old = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            old = pending;
-            pending = d;
-        }
-        if (old) old->release();
+        if (!d) return;
+        d->retain();
+        std::lock_guard<std::mutex> lock(mutex);
+        queue.push_back(d);
     }
 
     MTL::Drawable* take() {
         std::lock_guard<std::mutex> lock(mutex);
-        MTL::Drawable* d = pending;
-        pending = nullptr;
+        if (queue.empty()) return nullptr;
+        MTL::Drawable* d = queue.front();
+        queue.pop_front();
         return d;
     }
 
     void clear() {
-        MTL::Drawable* d = take();
-        if (d) d->release();
+        std::deque<MTL::Drawable*> old;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            old.swap(queue);
+        }
+        for (MTL::Drawable* d : old) {
+            if (d) d->release();
+        }
     }
 };
 
@@ -878,6 +882,15 @@ void* v2BeginRenderPassFB(void* user,
         MTL::Texture* def_d = nullptr;
         MTL::Texture* def_s = nullptr;
         v2DefaultFBState().snapshot(def_c, def_d, def_s);
+        if (fb->color[0].texture_id != MGL_RESOURCE_ID_INVALID) {
+            const MGLBackendResource* res =
+                mglResourceTableGetConst(res_tbl, fb->color[0].texture_id);
+            if (res && res->mtl_object) {
+                if (def_c) def_c->release();
+                def_c = static_cast<MTL::Texture*>(res->mtl_object);
+                def_c->retain();
+            }
+        }
         if (def_c) {
             auto* att = rp->colorAttachments()->object(0);
             att->setTexture(def_c);
@@ -2358,7 +2371,7 @@ bool mglRenderV2ImmediateFlushEnabled(void) {
 }
 
 bool mglRenderV2OwnsPresent(void) {
-    return mgl_env_flag_enabled("MGL_V2_PRESENT") != 0;
+    return envFlagTrueDefault("MGL_V2_PRESENT", true);
 }
 
 bool mglRenderV2OwnsCommit(void) {
@@ -3075,6 +3088,43 @@ void mglRenderV2SetDefaultFramebufferColorTexture(void* color_tex) {
     v2DefaultFBState().setColor(static_cast<MTL::Texture*>(color_tex));
 #else
     (void)color_tex;
+#endif
+}
+
+uint32_t mglRenderV2GetDrawableResourceId(void* drawable_tex) {
+    if (!drawable_tex || !mglRenderV2PacketPathEnabled()) return 0u;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    static std::mutex s_mu;
+    static void* s_last_tex = nullptr;
+    static uint32_t s_last_epoch = 0u;
+    static uint32_t s_last_rid = 0u;
+    const uint32_t cur_epoch = mglRenderV2RuntimeEpoch();
+    uint32_t old_rid = 0u;
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        if (s_last_tex == drawable_tex && s_last_epoch == cur_epoch && s_last_rid != 0u) {
+            return s_last_rid;
+        }
+        if (s_last_epoch == cur_epoch && s_last_rid != 0u) {
+            old_rid = s_last_rid;
+        }
+        s_last_tex = nullptr;
+        s_last_rid = 0u;
+    }
+    if (old_rid != 0u) {
+        mglRenderV2RetireResource(old_rid);
+    }
+    const uint32_t rid = mglRenderV2PublishDistinctResource(
+        0u, MGL_RENDER_V2_RES_TEXTURE, drawable_tex);
+    if (rid != 0u) {
+        std::lock_guard<std::mutex> lock(s_mu);
+        s_last_tex = drawable_tex;
+        s_last_epoch = cur_epoch;
+        s_last_rid = rid;
+    }
+    return rid;
+#else
+    return 0u;
 #endif
 }
 

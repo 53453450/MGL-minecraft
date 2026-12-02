@@ -3377,6 +3377,7 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
                 }
                 if (tex) {
                     mglRenderV2SetDefaultFramebufferColorTexture(tex);
+                    dst_rid = (MGLResourceId)mglRenderV2GetDrawableResourceId(tex);
                 } else {
                     can_v2_blit = false;
                 }

@@ -1001,8 +1001,11 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     mglRendererNextDrawable(renderer);
                     tex = mglRendererDrawableTexture(renderer);
                 }
-                if (tex)
+                if (tex) {
                     mglRenderV2SetDefaultFramebufferColorTexture(tex);
+                    tmp.color[0].texture_id =
+                        (MGLResourceId)mglRenderV2GetDrawableResourceId(tex);
+                }
             }
             uint32_t def_w = 0u, def_h = 0u;
             mglRenderV2GetDefaultFramebufferSize(&def_w, &def_h);

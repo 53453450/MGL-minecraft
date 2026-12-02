@@ -2645,13 +2645,28 @@ static int mglMexSwapBody(void *renderer)
 
 void mglRendererSwapBuffers(GLMContext glm_ctx)
 {
-    if (glm_ctx && glm_ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
-        mglRecorderFlush(glm_ctx->fe_recorder);
-    }
     MGLRendererBackendLease backend_lease = {};
     if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) return;
     void *renderer = glm_ctx ? glm_ctx->platform_renderer_shell : NULL;
     if (renderer && glm_ctx) {
+        if (glm_ctx->fe_recorder && glm_ctx->fe_state &&
+            mglRenderV2PacketPathEnabled() && mglRenderV2OwnsPresent()) {
+            mglClaimGLThread();
+            const int v2_rc = mglRenderPassTryV2SwapBegin(renderer, glm_ctx);
+            if (v2_rc > 0) {
+                if (v2_rc == 1) {
+                    (void)mglRecPushPresent(glm_ctx->fe_recorder, glm_ctx->fe_state);
+                }
+                mglRecorderFlush(glm_ctx->fe_recorder);
+                mglRenderV2Kick();
+                mglRenderPassTryV2SwapFinish(renderer, glm_ctx, v2_rc == 2 ? 1 : 0);
+                mglRendererBackendEnd(&backend_lease);
+                return;
+            }
+        }
+        if (glm_ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+            mglRecorderFlush(glm_ctx->fe_recorder);
+        }
         mglMexSwapContext = glm_ctx;
         (void)mglPlatformShellAutoreleasePoolCall(renderer, mglMexSwapBody);
     }

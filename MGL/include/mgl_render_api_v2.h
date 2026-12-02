@@ -152,6 +152,7 @@ void mglRenderV2SetDefaultFramebufferTextures(void *color_tex,
                                               void *depth_tex,
                                               void *stencil_tex);
 void mglRenderV2SetDefaultFramebufferColorTexture(void *color_tex);
+uint32_t mglRenderV2GetDrawableResourceId(void *drawable_tex);
 void mglRenderV2GetDefaultFramebufferSize(uint32_t *out_width,
                                           uint32_t *out_height);
 
