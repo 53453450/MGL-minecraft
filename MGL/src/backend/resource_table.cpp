@@ -210,6 +210,33 @@ bool mglResourceTableFree(MGLResourceTable* table,
     return freed;
 }
 
+bool mglResourceTableFreeImmediate(MGLResourceTable* table,
+                                   MGLResourceId id) {
+    if (!table || id == MGL_RESOURCE_ID_INVALID) return false;
+    void* freed_object = nullptr;
+    MGLResourceReleaseFn release_fn = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(table->mutex);
+        const uint32_t idx = mglResourceIdIndex(id);
+        const uint32_t gen = mglResourceIdGen(id);
+        if (idx == 0u || idx >= table->slots.size()) return false;
+        Slot& s = table->slots[idx];
+        if (!s.in_use || s.gen != gen) return false;
+        freed_object = s.res.mtl_object;
+        release_fn = table->release_fn;
+        s.in_use = false;
+        s.res = {};
+        s.gen = (s.gen + 1u) & MGL_RESOURCE_GEN_MASK;
+        if (s.gen == 0u) s.gen = 1u;
+        table->free_list.push_back(idx);
+        table->live_count--;
+    }
+    if (freed_object && release_fn) {
+        release_fn(freed_object);
+    }
+    return true;
+}
+
 uint32_t mglResourceTableLiveCount(const MGLResourceTable* table) {
     if (!table) return 0u;
     std::lock_guard<std::mutex> lock(table->mutex);

@@ -283,6 +283,16 @@ typedef struct GLMContextRec_t {
     bool     fe_vi_has_generic_attribs;
     bool     fe_res_had_wrap_vs;
     bool     fe_res_had_wrap_fs;
+    struct {
+        uint64_t commit_epoch;
+        uint64_t uniform_epoch;
+        uint32_t runtime_epoch;
+        GLuint   prog_name;
+        uint32_t key;
+        uint32_t struct_size;
+        uint32_t res_id;
+        uint32_t slice_off;
+    } fe_struct_packed_cache[16];
 } GLMContextRec;
 
 /* C/D: workspace switching deleted — always live ctx->state. */

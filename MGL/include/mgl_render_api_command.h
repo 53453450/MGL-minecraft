@@ -234,6 +234,7 @@ typedef struct MGLRenderCommandBufferState_t {
     uint32_t status;
     uint32_t has_error;
     int64_t error_code;
+    double gpu_duration_ms;
     char error_domain[MGL_RENDER_ERROR_DOMAIN_CAPACITY];
     char error_description[MGL_RENDER_ERROR_DESCRIPTION_CAPACITY];
 } MGLRenderCommandBufferState;

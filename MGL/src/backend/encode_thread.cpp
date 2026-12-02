@@ -19,6 +19,7 @@ struct MGLEncodeThread {
     std::atomic<uint64_t> kick_req{0};
     std::atomic<uint64_t> kick_done{0};
     std::atomic<uint64_t> submitted_seq{0};
+    std::atomic<uint64_t> encoded_seq{0};
     std::atomic<uint64_t> completed_seq{0};
     std::atomic<uint64_t> kicks{0};
     std::atomic<uint64_t> commits{0};
@@ -64,6 +65,7 @@ struct MGLEncodeThread {
                                       item.lookup_fn,
                                       item.block_store);
         }
+        encoded_seq.store(item.seq, std::memory_order_release);
         if (item.commit_after) {
             commitCbIfOpen();
         }
@@ -204,6 +206,7 @@ MGLEncodeThreadStats mglEncodeThreadGetStats(const MGLEncodeThread* et) {
     MGLEncodeThreadStats st{};
     if (!et) return st;
     st.chunks_submitted = et->submitted_seq.load(std::memory_order_acquire);
+    st.chunks_encoded = et->encoded_seq.load(std::memory_order_acquire);
     st.chunks_completed = et->completed_seq.load(std::memory_order_acquire);
     st.kicks = et->kicks.load(std::memory_order_relaxed);
     st.commits = et->commits.load(std::memory_order_relaxed);

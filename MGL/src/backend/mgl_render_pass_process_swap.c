@@ -1921,7 +1921,7 @@ void mglRenderPassTryV2SwapFinish(void *renderer, GLMContext glm_ctx, int skip_p
     if (!skip_present) {
         if (swapInterval == 0) {
             mglPlatformShellSetDrawable(renderer, NULL);
-            mglRendererPrefetchNextDrawable(renderer);
+            mglRenderV2SetDefaultFramebufferColorTexture(NULL);
         } else {
             (void)mglRendererNextDrawable(renderer);
             void *next_tex = mglRendererDrawableTexture(renderer);

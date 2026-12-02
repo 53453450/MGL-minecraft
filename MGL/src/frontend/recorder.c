@@ -306,10 +306,39 @@ int mglRecPushClear(MGLRecorder *rec,
                     const MGLPayloadClear *clear_payload)
 {
     if (!rec || !fe || !clear_payload) return -1;
+    MGLStateVector sv = mglFePublishStateVector(fe, rec->pool, MGL_REC_CLEAR_BLOCKS_MASK);
+    /* Coalesce consecutive full-RT clears targeting the exact same framebuffer
+     * block (e.g. glClear(COLOR) followed immediately by glClear(DEPTH)) into a
+     * single TBDR RenderPass instead of splitting into two passes. */
+    if (!rec->immediate_flush && rec->active && rec->active->packet_count > 0u) {
+        MGLPacket *prev = &rec->active->packets[rec->active->packet_count - 1u];
+        if (prev->kind == MGL_PKT_CLEAR &&
+            prev->sv.blk[MGL_BLK_FRAMEBUFFER] == sv.blk[MGL_BLK_FRAMEBUFFER] &&
+            prev->payload_offset + sizeof(MGLPayloadClear) <= rec->active->payload_used) {
+            MGLPayloadClear *dst =
+                (MGLPayloadClear *)(rec->active->payload + prev->payload_offset);
+            dst->clear_mask |= clear_payload->clear_mask;
+            if (clear_payload->clear_mask & 0x4000u /* GL_COLOR_BUFFER_BIT */) {
+                for (uint32_t i = 0u; i < 8u; i++) {
+                    if (clear_payload->color_buf_mask & (1u << i)) {
+                        memcpy(dst->color[i], clear_payload->color[i], sizeof(dst->color[i]));
+                    }
+                }
+                dst->color_buf_mask |= clear_payload->color_buf_mask;
+            }
+            if (clear_payload->clear_mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) {
+                dst->depth = clear_payload->depth;
+            }
+            if (clear_payload->clear_mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) {
+                dst->stencil = clear_payload->stencil;
+            }
+            return 0;
+        }
+    }
     MGLPacket pkt;
     memset(&pkt, 0, sizeof(pkt));
     pkt.kind = MGL_PKT_CLEAR;
-    pkt.sv = mglFePublishStateVector(fe, rec->pool, MGL_REC_CLEAR_BLOCKS_MASK);
+    pkt.sv = sv;
     return mglRecorderPush(rec, &pkt, clear_payload, (uint32_t)sizeof(*clear_payload));
 }
 

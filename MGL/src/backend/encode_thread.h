@@ -37,6 +37,7 @@ typedef struct MGLEncodeThreadHooks {
 
 typedef struct MGLEncodeThreadStats {
     uint64_t chunks_submitted;
+    uint64_t chunks_encoded;
     uint64_t chunks_completed;
     uint64_t kicks;
     uint64_t commits;

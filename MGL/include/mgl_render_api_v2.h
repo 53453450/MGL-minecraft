@@ -73,9 +73,12 @@ typedef struct MGLRenderV2PerfSnapshot {
     uint64_t timeline_signals;
     uint64_t pso_skips;
     uint64_t commits;
+    uint64_t gpu_time_us;
+    uint64_t gpu_cb_count;
 } MGLRenderV2PerfSnapshot;
 
 void mglRenderV2GetPerfSnapshot(MGLRenderV2PerfSnapshot *out);
+uint64_t mglRenderV2CommitEpoch(void);
 
 /* Reclaim completed UMA upload ring slices & retired Metal objects. */
 void mglRenderV2Reclaim(uint64_t completed_timeline_value);

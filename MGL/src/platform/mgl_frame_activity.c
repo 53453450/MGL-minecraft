@@ -31,6 +31,7 @@
 #include <stdatomic.h>
 #include <os/log.h>
 #include <stdlib.h>
+#include <time.h>
 
 /* Env-var caches can be queried from render and shader-compile paths. */
 static _Atomic int g_perf_summary_enabled = -1;
@@ -472,13 +473,30 @@ void mglPrintPerfSummary(double frame_interval_ms)
           c.batch_ops_replay, c.batch_ops_replay_fallback);
     {
         static MGLRenderV2PerfSnapshot s_prev_v2 = {0};
+        static double s_prev_v2_time = 0.0;
         MGLRenderV2PerfSnapshot cur_v2 = {0};
         mglRenderV2GetPerfSnapshot(&cur_v2);
+        const double now_s = (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 1e-9;
         const uint64_t div = interval > 1 ? interval : 1;
+        double avg_ms = 0.0;
+        double avg_fps = 0.0;
+        if (s_prev_v2_time > 0.0 && now_s > s_prev_v2_time) {
+            avg_ms = ((now_s - s_prev_v2_time) * 1000.0) / (double)div;
+            avg_fps = avg_ms > 0.0 ? (1000.0 / avg_ms) : 0.0;
+        }
+        s_prev_v2_time = now_s;
+        const uint64_t d_gpu_us = cur_v2.gpu_time_us - s_prev_v2.gpu_time_us;
+        const uint64_t d_gpu_cb = cur_v2.gpu_cb_count - s_prev_v2.gpu_cb_count;
+        const double gpu_ms = d_gpu_cb > 0u
+            ? ((double)d_gpu_us / 1000.0) / (double)div
+            : 0.0;
         fprintf(mglPerfOutputStream(),
-                "\nMGL PERF_V2(avg/%llu): passes=%.1f draws=%.1f mdi=%.1f blits=%.1f "
+                "\nMGL PERF_V2(avg/%llu): avgMs=%.2f fps=%.1f gpuMs=%.2f passes=%.1f draws=%.1f mdi=%.1f blits=%.1f "
                 "barriers=%.1f signals=%.1f commits=%.1f psoSkip=%llu\n",
                 (unsigned long long)div,
+                avg_ms,
+                avg_fps,
+                gpu_ms,
                 (double)(cur_v2.passes_opened - s_prev_v2.passes_opened) / (double)div,
                 (double)(cur_v2.draws_issued - s_prev_v2.draws_issued) / (double)div,
                 (double)(cur_v2.multi_draw_batches - s_prev_v2.multi_draw_batches) / (double)div,

@@ -96,6 +96,14 @@ inline void releaseBridgedObject(void** slot) {
     static_cast<NS::Object*>(object)->release();
 }
 
+inline void releaseBridgedBuffer(void** slot) {
+    if (!slot || !*slot) return;
+    void* object = *slot;
+    *slot = nullptr;
+    mglMetalCountRelease(kMetalKindBuffer);
+    static_cast<NS::Object*>(object)->release();
+}
+
 inline int loadAIRMainFunction(MTL::Device* device,
                         const unsigned char* bytes,
                         size_t size,
@@ -532,6 +540,7 @@ inline BufferCowSnapshot takeBufferCowSnapshot(MTL::Device* device,
                                         MTL::ResourceOptions options,
                                         Buffer* owner) {
     constexpr size_t kGlobalPoolMaxBytes = 256u << 10;
+    constexpr size_t kCowPoolMediumMaxBytes = 512u << 10;
     if (device && owner && owner->transient_batch_buffer &&
         length > 0 && length <= kGlobalPoolMaxBytes) {
         if (MTL::Buffer* pooled =
@@ -563,10 +572,14 @@ inline BufferCowSnapshot takeBufferCowSnapshot(MTL::Device* device,
     if (!snapshot) return {};
 
     /* Keep small buffers (< 4KB) at 8 slots (matches unit-test cap); allow
-     * 32 slots for medium dynamic buffers (4KB–256KB, e.g. MC/Sodium ring
-     * subdata buffers CoW'd ~20x/frame) to eliminate AGXBuffer kernel churn. */
+     * 96 slots for 4KB–256KB and 48 slots for 256KB–512KB dynamic buffers
+     * (MC/Sodium ring subdata buffers CoW'd ~30x/frame across 2-3 in-flight
+     * frames) to eliminate AGXBuffer IOGPUResourceCreate/Finalize churn and
+     * mid-pass Blit splits. */
     const size_t maxPoolSlots =
-        (length >= 4096u && length <= kGlobalPoolMaxBytes) ? 32u : 8u;
+        (length >= 4096u && length <= kGlobalPoolMaxBytes) ? 96u
+        : (length > kGlobalPoolMaxBytes && length <= kCowPoolMediumMaxBytes) ? 48u
+        : 8u;
     if (pool && pool->slots.size() < maxPoolSlots) {
         try {
             pool->slots.push_back({snapshot, 0});
@@ -676,7 +689,7 @@ inline void installBufferCowSnapshot(Buffer* owner,
         }
     }
     if (backend->mtl_data) {
-        releaseBridgedObject(&backend->mtl_data);
+        releaseBridgedBuffer(&backend->mtl_data);
     }
     backend->mtl_data = snapshot.buffer;
     const uint64_t snapLen =
@@ -1153,6 +1166,11 @@ inline int snapshotCommandBufferState(
     if (!commandBuffer || !state) return -1;
     memset(state, 0, sizeof(*state));
     state->status = static_cast<uint32_t>(commandBuffer->status());
+    const double g0 = static_cast<double>(commandBuffer->GPUStartTime());
+    const double g1 = static_cast<double>(commandBuffer->GPUEndTime());
+    if (g1 > g0 && (g1 - g0) < 10.0) {
+        state->gpu_duration_ms = (g1 - g0) * 1000.0;
+    }
     NS::Error* error = commandBuffer->error();
     if (!error) return 0;
     state->has_error = 1;

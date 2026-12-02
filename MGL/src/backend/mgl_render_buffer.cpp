@@ -136,6 +136,7 @@ int mglRenderBufferSubDataStorage(Buffer* buffer,
     const uint64_t encodeEpoch = mgl::currentGpuEncodeEpoch();
     const bool freshCowWritableInPlace =
         buffer->backend &&
+        !buffer->v2_pending_blit_write &&
         buffer->backend->cow_fresh_epoch == encodeEpoch &&
         encodeEpoch != 0u &&
         !mglBufferMapIsCoherent(buffer->access_flags);
@@ -1275,20 +1276,12 @@ int mglRenderSnapshotSharedDirtyBuffer(Buffer* buffer,
         memcpy(snapshotData, cpuData, liveLength);
         cowBytes = liveLength;
     } else {
-        size_t uploadOffset = 0;
-        size_t uploadLength = 0;
-        const bool hasDirty = cpuData && mgl::bufferDirtyShadowRange(
-                buffer, snapshotLength, &uploadOffset, &uploadLength);
-        if (hasDirty && uploadOffset == 0 && uploadLength >= snapshotLength) {
-            /* Dirty covers the whole shadow — skip the current→snapshot memcpy
-             * (was a full duplicate before the CPU overlay). */
-            memcpy(snapshotData, cpuData, snapshotLength);
-            cowBytes = snapshotLength;
-        } else if (hasDirty) {
-            memcpy(snapshotData, current->contents(), metalLength);
-            memcpy(snapshotData + uploadOffset, cpuData + uploadOffset,
-                   uploadLength);
-        } else if (cpuData) {
+        if (cpuData) {
+            /* Non-gpu_write_target buffers always maintain an authoritative
+             * cached CPU shadow in buffer_data. Copy directly from cpuData
+             * instead of reading current->contents(), which may be
+             * WriteCombined (uncached NC memory on Apple Silicon) and also
+             * avoids a redundant double-memcpy on partial dirty ranges. */
             memcpy(snapshotData, cpuData, snapshotLength);
             cowBytes = snapshotLength;
         } else {

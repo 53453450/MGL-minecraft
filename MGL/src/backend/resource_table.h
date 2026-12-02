@@ -69,6 +69,13 @@ bool mglResourceTableFree(MGLResourceTable *table,
                           void **old_mtl_object_out,
                           MGLTimelineValue *old_timeline_out);
 
+/* Free a handle slot and release the underlying object immediately (outside the
+ * table lock) without parking it in the deferred backlog.  Caller guarantees no
+ * queued packets still reference `id` (e.g. V2DeferredRetireQueue after the
+ * encode thread has encoded past `retire_after_seq`). */
+bool mglResourceTableFreeImmediate(MGLResourceTable *table,
+                                   MGLResourceId id);
+
 uint32_t mglResourceTableLiveCount(const MGLResourceTable *table);
 
 /* Release objects that were replaced/freed while packets were still queued.

@@ -2141,9 +2141,9 @@ void mglNamedBufferData(GLMContext ctx, GLuint buffer, GLsizeiptr size, const vo
     ptr->storage_flags = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_DYNAMIC_STORAGE_BIT;
 }
 
-/* Zero-pass-split BufferSubData for small/medium UBO/VBO buffers (<= 64 KB)
+/* Zero-pass-split BufferSubData for small/medium UBO/VBO buffers (<= 512 KB)
  * via BufferCowPool: each pooled slot carries an immutable v2_resource_id, so
- * updating in-flight small buffers never splits the active RenderEncoder into
+ * updating in-flight dynamic buffers never splits the active RenderEncoder into
  * Render -> Blit -> Render and never stalls the GPU. */
 static bool mglBufferSubDataViaV2CoW(GLMContext ctx,
                                      Buffer *ptr,
@@ -2156,9 +2156,8 @@ static bool mglBufferSubDataViaV2CoW(GLMContext ctx,
         !mglRenderV2PacketPathEnabled() || !ctx->fe_recorder || ctx->sync_strict) {
         return false;
     }
-    if (ptr->size <= 0 || ptr->size > 65536 ||
+    if (ptr->size <= 0 || ptr->size > (GLsizeiptr)(512u * 1024u) ||
         ptr->gpu_write_target ||
-        ptr->v2_pending_blit_write ||
         ptr->mapped ||
         ptr->cpu_shadow_pending ||
         (ptr->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) ||
@@ -2170,6 +2169,7 @@ static bool mglBufferSubDataViaV2CoW(GLMContext ctx,
         return false;
     }
     mglRendererBufferSubData(ctx, ptr, (size_t)offset, (size_t)size, data);
+    ptr->v2_pending_blit_write = 0u;
     ptr->cpu_shadow_pending = GL_FALSE;
     mglBufferMarkWrite(ptr, kInitBufferSubData, offset, size, data, src_hash_for_meta);
     return true;

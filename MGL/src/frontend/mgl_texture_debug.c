@@ -854,6 +854,9 @@ void mglTraceTextureUnitState(GLMContext ctx,
 {
     static uint64_t s_texture_unit_trace_count = 0;
 
+    if (!MGL_VERBOSE_TEXTURE_BIND_LOGS && !mglTraceLogIsEnabled()) {
+        return;
+    }
     if (!ctx || unit >= TEXTURE_UNITS) {
         return;
     }

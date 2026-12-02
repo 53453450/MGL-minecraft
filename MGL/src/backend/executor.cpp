@@ -51,6 +51,7 @@ struct MGLExecutor {
     MGLEncoderShadow shadow{};
     MGLExecutorStats stats{};
     bool             wrap_bound_zero[2] = {false, false};
+    MGLBlockId       last_wrap_res_blk[2] = {MGL_BLOCK_ID_INVALID, MGL_BLOCK_ID_INVALID};
     std::vector<uint64_t> pending_fence_tickets;
 
     void flushPendingFenceTickets() {
@@ -79,6 +80,8 @@ struct MGLExecutor {
         active_pass_kind = MGL_PASS_NONE;
         wrap_bound_zero[0] = false;
         wrap_bound_zero[1] = false;
+        last_wrap_res_blk[0] = MGL_BLOCK_ID_INVALID;
+        last_wrap_res_blk[1] = MGL_BLOCK_ID_INVALID;
         mglEncoderShadowReset(&shadow, nullptr);
         if (was_render)
             mglRenderV2FlushEmulatedMSColor(current_cb);
@@ -352,12 +355,14 @@ struct MGLExecutor {
             if (rb) {
                 const uint32_t tcount = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
                     ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
-                uint32_t stage_tex_mask = 0u;
+                uint32_t stage_wrap_mask = 0u;
                 for (uint32_t i = 0; i < tcount; ++i) {
                     const MGLTextureBindingSlot& ts = rb->texture_slots[i];
                     const MGLShadowStage stg = (ts.stage == 0u)
                         ? MGL_SHADOW_STAGE_VERTEX : MGL_SHADOW_STAGE_FRAGMENT;
-                    stage_tex_mask |= (ts.stage == 0u) ? 1u : 2u;
+                    if (ts.flags & 1u) {
+                        stage_wrap_mask |= (ts.stage == 0u) ? 1u : 2u;
+                    }
                     if (ts.texture_id != MGL_RESOURCE_ID_INVALID) {
                         const MGLBackendResource* tr =
                             mglResourceTableGetConst(resources, ts.texture_id);
@@ -408,11 +413,12 @@ struct MGLExecutor {
                         skip_vs_wrap = true;
                     }
                 }
+                const MGLBlockId cur_res_blk = op.sv.blk[MGL_BLK_RESOURCES];
                 static const MGLSamplerWrapSlot kZeroWrapTable[MGL_SAMPLER_WRAP_SLOT_COUNT] = {};
                 for (uint32_t wi = 0; wi < 2u; ++wi) {
                     if (wi == 0u && skip_vs_wrap) continue;
                     const MGLShadowStage stg = wrap_stages[wi];
-                    if ((stage_tex_mask & (1u << wi)) == 0u) {
+                    if ((stage_wrap_mask & (1u << wi)) == 0u) {
                         const MGLShadowBufferSlot& cur =
                             shadow.buffers[stg][MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX];
                         if (wrap_bound_zero[wi] && cur.valid && cur.is_bytes &&
@@ -424,11 +430,22 @@ struct MGLExecutor {
                                                  MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX,
                                                  kZeroWrapTable, wrap_bytes);
                         wrap_bound_zero[wi] = true;
+                        last_wrap_res_blk[wi] = MGL_BLOCK_ID_INVALID;
                     } else {
+                        const MGLShadowBufferSlot& cur =
+                            shadow.buffers[stg][MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX];
+                        if (!wrap_bound_zero[wi] &&
+                            cur_res_blk != MGL_BLOCK_ID_INVALID &&
+                            last_wrap_res_blk[wi] == cur_res_blk &&
+                            cur.valid && cur.is_bytes && cur.offset == wrap_bytes) {
+                            shadow.stats.buffer_skipped++;
+                            continue;
+                        }
                         mglEncoderShadowSetBytes(&shadow, stg,
                                                  MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX,
                                                  wrap_tables[wi], wrap_bytes);
                         wrap_bound_zero[wi] = false;
+                        last_wrap_res_blk[wi] = cur_res_blk;
                     }
                 }
             }

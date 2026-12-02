@@ -171,15 +171,17 @@ static uint64_t mglBlockHashForKind(MGLBlockKind kind, const void *block_data, s
         if (tcount > 0u) {
             h = mglHashSpan((const uint8_t *)rb->texture_slots,
                             (size_t)tcount * sizeof(MGLTextureBindingSlot), h);
-            uint32_t stage_mask = 0u;
+            uint32_t wrap_mask = 0u;
             for (uint32_t i = 0u; i < tcount; i++) {
-                stage_mask |= (rb->texture_slots[i].stage == 0u) ? 1u : 2u;
+                if (rb->texture_slots[i].flags & 1u) {
+                    wrap_mask |= (rb->texture_slots[i].stage == 0u) ? 1u : 2u;
+                }
             }
-            if (stage_mask & 1u) {
+            if (wrap_mask & 1u) {
                 h = mglHashSpan((const uint8_t *)rb->sampler_wrap_vs,
                                 sizeof(rb->sampler_wrap_vs), h);
             }
-            if (stage_mask & 2u) {
+            if (wrap_mask & 2u) {
                 h = mglHashSpan((const uint8_t *)rb->sampler_wrap_fs,
                                 sizeof(rb->sampler_wrap_fs), h);
             }
@@ -193,14 +195,89 @@ static uint64_t mglBlockHashForKind(MGLBlockKind kind, const void *block_data, s
     return mglBlockHashBytes(block_data, size);
 }
 
-static int mglBlockEqualPayload(const void *a, const void *b, size_t size)
+static int mglBlockEqualForKind(MGLBlockKind kind, const void *a, const void *b, size_t size)
 {
     if (size <= sizeof(uint64_t)) {
+        return 1;
+    }
+    if (kind == MGL_BLK_RESOURCES && size == sizeof(MGLBlockResources)) {
+        const MGLBlockResources *ra = (const MGLBlockResources *)a;
+        const MGLBlockResources *rb = (const MGLBlockResources *)b;
+        if (ra->texture_slot_count != rb->texture_slot_count ||
+            ra->buffer_slot_count != rb->buffer_slot_count) {
+            return 0;
+        }
+        const uint32_t tcount = ra->texture_slot_count <= MGL_ABI_MAX_STAGE_TEXTURES
+            ? ra->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+        const uint32_t bcount = ra->buffer_slot_count <= MGL_ABI_MAX_STAGE_BUFFERS
+            ? ra->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
+        if (tcount > 0u &&
+            memcmp(ra->texture_slots, rb->texture_slots,
+                   (size_t)tcount * sizeof(MGLTextureBindingSlot)) != 0) {
+            return 0;
+        }
+        if (bcount > 0u &&
+            memcmp(ra->buffer_slots, rb->buffer_slots,
+                   (size_t)bcount * sizeof(MGLBufferBindingSlot)) != 0) {
+            return 0;
+        }
+        uint32_t wrap_mask = 0u;
+        for (uint32_t i = 0u; i < tcount; i++) {
+            if (ra->texture_slots[i].flags & 1u) {
+                wrap_mask |= (ra->texture_slots[i].stage == 0u) ? 1u : 2u;
+            }
+        }
+        if ((wrap_mask & 1u) &&
+            memcmp(ra->sampler_wrap_vs, rb->sampler_wrap_vs,
+                   sizeof(ra->sampler_wrap_vs)) != 0) {
+            return 0;
+        }
+        if ((wrap_mask & 2u) &&
+            memcmp(ra->sampler_wrap_fs, rb->sampler_wrap_fs,
+                   sizeof(ra->sampler_wrap_fs)) != 0) {
+            return 0;
+        }
         return 1;
     }
     return memcmp((const uint8_t *)a + sizeof(uint64_t),
                   (const uint8_t *)b + sizeof(uint64_t),
                   size - sizeof(uint64_t)) == 0;
+}
+
+static void mglBlockCopyForKind(MGLBlockKind kind, void *dst_ptr, const void *src_ptr, size_t size)
+{
+    if (kind == MGL_BLK_RESOURCES && size == sizeof(MGLBlockResources)) {
+        MGLBlockResources *d = (MGLBlockResources *)dst_ptr;
+        const MGLBlockResources *s = (const MGLBlockResources *)src_ptr;
+        const uint32_t tcount = s->texture_slot_count <= MGL_ABI_MAX_STAGE_TEXTURES
+            ? s->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+        const uint32_t bcount = s->buffer_slot_count <= MGL_ABI_MAX_STAGE_BUFFERS
+            ? s->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
+        d->texture_slot_count = s->texture_slot_count;
+        d->buffer_slot_count = s->buffer_slot_count;
+        if (tcount > 0u) {
+            memcpy(d->texture_slots, s->texture_slots,
+                   (size_t)tcount * sizeof(MGLTextureBindingSlot));
+        }
+        if (bcount > 0u) {
+            memcpy(d->buffer_slots, s->buffer_slots,
+                   (size_t)bcount * sizeof(MGLBufferBindingSlot));
+        }
+        uint32_t wrap_mask = 0u;
+        for (uint32_t i = 0u; i < tcount; i++) {
+            if (s->texture_slots[i].flags & 1u) {
+                wrap_mask |= (s->texture_slots[i].stage == 0u) ? 1u : 2u;
+            }
+        }
+        if (wrap_mask & 1u) {
+            memcpy(d->sampler_wrap_vs, s->sampler_wrap_vs, sizeof(d->sampler_wrap_vs));
+        }
+        if (wrap_mask & 2u) {
+            memcpy(d->sampler_wrap_fs, s->sampler_wrap_fs, sizeof(d->sampler_wrap_fs));
+        }
+        return;
+    }
+    memcpy(dst_ptr, src_ptr, size);
 }
 
 static int mglKindPoolRehashLocked(MGLKindPool *kp, uint32_t new_cap)
@@ -348,7 +425,7 @@ MGLBlockId mglBlockPoolIntern(MGLBlockPool *pool,
         } else {
             MGLBlockSlot *slot = mglKindPoolSlotLocked(kp, entry);
             if (slot && slot->in_use && slot->content_hash == hash &&
-                mglBlockEqualPayload(slot->data, block_data, size)) {
+                mglBlockEqualForKind(kind, slot->data, block_data, size)) {
                 /* Because refcount only transitions 1->0 while holding kp->lock,
                  * a live entry in hash_table always has refcount >= 1 here. */
                 atomic_fetch_add_explicit(&slot->refcount, 1u, memory_order_relaxed);
@@ -381,7 +458,7 @@ MGLBlockId mglBlockPoolIntern(MGLBlockPool *pool,
         pthread_mutex_unlock(&kp->lock);
         return MGL_BLOCK_ID_INVALID;
     }
-    memcpy(dst->data, block_data, size);
+    mglBlockCopyForKind(kind, dst->data, block_data, size);
     memcpy(dst->data, &hash, sizeof(hash));
     dst->content_hash = hash;
     dst->in_use = 1u;

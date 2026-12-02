@@ -3437,9 +3437,9 @@ void mglMultiDrawElements(GLMContext ctx, GLenum mode, const GLsizei *count, GLe
                                (1u << MGL_BLK_FRAMEBUFFER) |
                                (1u << MGL_BLK_RESOURCES) |
                                (1u << MGL_BLK_UNIFORMS));
-        MGLPayloadMultiDrawIndexed stack_items[64];
+        MGLPayloadMultiDrawIndexed stack_items[512];
         MGLPayloadMultiDrawIndexed *items =
-            (drawcount <= 64)
+            (drawcount <= 512)
                 ? stack_items
                 : (MGLPayloadMultiDrawIndexed *)malloc(
                       (size_t)drawcount * sizeof(MGLPayloadMultiDrawIndexed));
@@ -3517,9 +3517,9 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
                                (1u << MGL_BLK_FRAMEBUFFER) |
                                (1u << MGL_BLK_RESOURCES) |
                                (1u << MGL_BLK_UNIFORMS));
-        MGLPayloadMultiDrawIndexed stack_items[64];
+        MGLPayloadMultiDrawIndexed stack_items[512];
         MGLPayloadMultiDrawIndexed *items =
-            (drawcount <= 64)
+            (drawcount <= 512)
                 ? stack_items
                 : (MGLPayloadMultiDrawIndexed *)malloc(
                       (size_t)drawcount * sizeof(MGLPayloadMultiDrawIndexed));

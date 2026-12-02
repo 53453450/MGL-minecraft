@@ -289,6 +289,9 @@ struct V2DefaultFBState {
     MTL::Texture* color = nullptr;
     MTL::Texture* depth = nullptr;
     MTL::Texture* stencil = nullptr;
+    uint32_t cached_width = 0u;
+    uint32_t cached_height = 0u;
+    MTL::PixelFormat cached_color_format = MTL::PixelFormatBGRA8Unorm;
 
     void set(MTL::Texture* c, MTL::Texture* d, MTL::Texture* s) {
         if (c) c->retain();
@@ -302,6 +305,14 @@ struct V2DefaultFBState {
             old_c = color; color = c;
             old_d = depth; depth = d;
             old_s = stencil; stencil = s;
+            if (c) {
+                cached_width = static_cast<uint32_t>(c->width());
+                cached_height = static_cast<uint32_t>(c->height());
+                cached_color_format = c->pixelFormat();
+            } else if (!d && !s) {
+                cached_width = 0u;
+                cached_height = 0u;
+            }
         }
         if (old_c) old_c->release();
         if (old_d) old_d->release();
@@ -313,7 +324,12 @@ struct V2DefaultFBState {
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (color == c) return;
-            if (c) c->retain();
+            if (c) {
+                c->retain();
+                cached_width = static_cast<uint32_t>(c->width());
+                cached_height = static_cast<uint32_t>(c->height());
+                cached_color_format = c->pixelFormat();
+            }
             old_c = color;
             color = c;
         }
@@ -327,10 +343,15 @@ struct V2DefaultFBState {
         s = stencil; if (s) s->retain();
     }
 
+    MTL::PixelFormat colorPixelFormat() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return color ? color->pixelFormat() : cached_color_format;
+    }
+
     void getSize(uint32_t* out_w, uint32_t* out_h) {
         std::lock_guard<std::mutex> lock(mutex);
-        if (out_w) *out_w = color ? static_cast<uint32_t>(color->width()) : 0u;
-        if (out_h) *out_h = color ? static_cast<uint32_t>(color->height()) : 0u;
+        if (out_w) *out_w = color ? static_cast<uint32_t>(color->width()) : cached_width;
+        if (out_h) *out_h = color ? static_cast<uint32_t>(color->height()) : cached_height;
     }
 
     void clear() { set(nullptr, nullptr, nullptr); }
@@ -358,6 +379,9 @@ V2UploadRingRegistry& v2UploadRingRegistry() {
 
 std::atomic<uint64_t> g_v2_last_committed_tl{0u};
 std::atomic<uint64_t> g_v2_last_submitted_seq{0u};
+std::atomic<uint64_t> g_v2_commit_epoch{1u};
+std::atomic<uint64_t> g_v2_gpu_time_us{0u};
+std::atomic<uint64_t> g_v2_gpu_cb_count{0u};
 std::atomic<bool> g_v2_async_encode{true};
 
 struct V2DeferredRetireQueue {
@@ -388,9 +412,7 @@ struct V2DeferredRetireQueue {
             pending.resize(write);
         }
         for (uint32_t rid : ready) {
-            void* old_obj = nullptr;
-            MGLTimelineValue old_tl = 0u;
-            (void)mglResourceTableFree(tbl, rid, &old_obj, &old_tl);
+            (void)mglResourceTableFreeImmediate(tbl, rid);
         }
     }
 
@@ -412,21 +434,36 @@ struct V2GenFenceEntry {
 
 static void v2BufferGenCompletedHandler(void* context,
                                         const MGLRenderCommandBufferState* state) {
-    (void)state;
-    mglRenderRecordBufferGenerationCompleted(
-        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(context)));
+    if (state && state->gpu_duration_ms > 0.0) {
+        g_v2_gpu_time_us.fetch_add(
+            static_cast<uint64_t>(state->gpu_duration_ms * 1000.0 + 0.5),
+            std::memory_order_relaxed);
+        g_v2_gpu_cb_count.fetch_add(1u, std::memory_order_relaxed);
+    }
+    const uint64_t gen = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(context));
+    if (gen > 0u) {
+        mglRenderRecordBufferGenerationCompleted(gen);
+    }
 }
 
 struct V2GenFenceQueue {
     std::mutex mutex;
     std::vector<V2GenFenceEntry> entries;
 
-    uint64_t prepareForCommit(uint64_t submitted_seq,
-                              uint64_t completed_seq,
-                              bool async_mode) {
+    void noteMainThreadCommitSubmitted(uint64_t commit_seq) {
+        if (commit_seq == 0u) return;
         const uint64_t prev_gen = mglRenderCurrentBufferGeneration();
         (void)mglRenderAdvanceBufferGeneration();
+        std::lock_guard<std::mutex> lock(mutex);
+        entries.push_back(V2GenFenceEntry{prev_gen, commit_seq});
+    }
+
+    uint64_t prepareForCommit(uint64_t submitted_seq,
+                              uint64_t encoded_seq,
+                              bool async_mode) {
         if (!async_mode) {
+            const uint64_t prev_gen = mglRenderCurrentBufferGeneration();
+            (void)mglRenderAdvanceBufferGeneration();
             std::lock_guard<std::mutex> lock(mutex);
             uint64_t ready_gen = prev_gen;
             for (const V2GenFenceEntry& e : entries) {
@@ -435,14 +472,12 @@ struct V2GenFenceQueue {
             entries.clear();
             return ready_gen;
         }
-        const uint64_t need_seq = submitted_seq + 1u;
         uint64_t ready_gen = 0u;
         std::lock_guard<std::mutex> lock(mutex);
-        entries.push_back(V2GenFenceEntry{prev_gen, need_seq});
         size_t write = 0u;
         for (size_t i = 0u; i < entries.size(); ++i) {
             const V2GenFenceEntry& e = entries[i];
-            if (e.need_seq <= completed_seq) {
+            if (e.need_seq <= encoded_seq) {
                 if (e.gen > ready_gen) ready_gen = e.gen;
             } else {
                 if (write != i) entries[write] = e;
@@ -450,6 +485,11 @@ struct V2GenFenceQueue {
             }
         }
         entries.resize(write);
+        if (ready_gen == 0u) {
+            const uint64_t prev_gen = mglRenderCurrentBufferGeneration();
+            (void)mglRenderAdvanceBufferGeneration();
+            entries.push_back(V2GenFenceEntry{prev_gen, submitted_seq + 1u});
+        }
         return ready_gen;
     }
 
@@ -474,6 +514,41 @@ struct V2GenFenceQueue {
 
 V2GenFenceQueue& v2GenFenceQueue() {
     static V2GenFenceQueue* instance = new V2GenFenceQueue();
+    return *instance;
+}
+
+struct V2DrawableRidCache {
+    std::mutex mutex;
+    void* last_tex = nullptr;
+    uint32_t last_epoch = 0u;
+    uint32_t last_rid = 0u;
+
+    void retireAtSeq(uint64_t exact_seq) {
+        uint32_t old_rid = 0u;
+        const uint32_t cur_epoch = mglRenderV2RuntimeEpoch();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (last_epoch == cur_epoch && last_rid != 0u) {
+                old_rid = last_rid;
+            }
+            last_tex = nullptr;
+            last_rid = 0u;
+        }
+        if (old_rid != 0u) {
+            v2DeferredRetireQueue().push(exact_seq, old_rid);
+        }
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex);
+        last_tex = nullptr;
+        last_epoch = 0u;
+        last_rid = 0u;
+    }
+};
+
+V2DrawableRidCache& v2DrawableRidCache() {
+    static V2DrawableRidCache* instance = new V2DrawableRidCache();
     return *instance;
 }
 
@@ -732,14 +807,12 @@ void v2CommitCommandBuffer(void* user, void* mtl_cb) {
         MGLEncodeThread* et = (r && r->v2Runtime) ? mglV2RuntimeEncodeThread(r->v2Runtime) : nullptr;
         const MGLEncodeThreadStats et_stats = et ? mglEncodeThreadGetStats(et) : MGLEncodeThreadStats{};
         const uint64_t ready_gen = v2GenFenceQueue().prepareForCommit(
-            et_stats.chunks_submitted, et_stats.chunks_completed,
+            et_stats.chunks_submitted, et_stats.chunks_encoded,
             g_v2_async_encode.load(std::memory_order_acquire));
-        if (ready_gen > 0u) {
-            (void)mglRenderAddCommandBufferCompletion(
-                cb, v2BufferGenCompletedHandler,
-                reinterpret_cast<void*>(static_cast<uintptr_t>(ready_gen)),
-                nullptr);
-        }
+        (void)mglRenderAddCommandBufferCompletion(
+            cb, v2BufferGenCompletedHandler,
+            reinterpret_cast<void*>(static_cast<uintptr_t>(ready_gen)),
+            nullptr);
         cb->commit();
         const MGLTimelineValue completed_tl = tl ? mglTimelineCompletedValue(tl) : 0u;
         if (tl && sig_val > 0u) {
@@ -749,7 +822,7 @@ void v2CommitCommandBuffer(void* user, void* mtl_cb) {
         }
         if (r && r->v2Runtime) {
             v2DeferredRetireQueue().drain(
-                mglV2RuntimeResources(r->v2Runtime), et_stats.chunks_completed, false);
+                mglV2RuntimeResources(r->v2Runtime), et_stats.chunks_encoded, false);
         }
     }
     cb->release();
@@ -1697,7 +1770,7 @@ const void* v2ResolvePSOBlocks(void* user,
             v2DefaultFBState().snapshot(def_c, def_d, def_s);
             if (!key->is_depth_only) {
                 auto* ca = mdesc->colorAttachments()->object(0);
-                ca->setPixelFormat(def_c ? def_c->pixelFormat() : MTL::PixelFormatBGRA8Unorm);
+                ca->setPixelFormat(def_c ? def_c->pixelFormat() : v2DefaultFBState().colorPixelFormat());
                 if (blend) applyBlendAttachment(ca, blend->attachments[0]);
                 if (def_c && def_c->sampleCount() > raster_samples) raster_samples = def_c->sampleCount();
             }
@@ -1911,7 +1984,7 @@ const void* v2ResolvePSOBlocks(void* user,
             v2DefaultFBState().snapshot(def_c, def_d, def_s);
             if (!key->is_depth_only) {
                 auto* ca = desc->colorAttachments()->object(0);
-                ca->setPixelFormat(def_c ? def_c->pixelFormat() : MTL::PixelFormatBGRA8Unorm);
+                ca->setPixelFormat(def_c ? def_c->pixelFormat() : v2DefaultFBState().colorPixelFormat());
                 if (blend) applyBlendAttachment(ca, blend->attachments[0]);
                 if (def_c && def_c->sampleCount() > raster_samples) raster_samples = def_c->sampleCount();
             }
@@ -2334,6 +2407,7 @@ void mglRenderV2ShutdownLocked(mgl::Renderer& renderer) {
     g_v2_pending_wait_tl.store(0u, std::memory_order_release);
     v2DeferredRetireQueue().clear();
     v2GenFenceQueue().clear();
+    v2DrawableRidCache().clear();
     v2BinaryArchiveCache().flushAndClear();
     v2UploadRingRegistry().clear();
     v2DefaultFBState().clear();
@@ -2424,6 +2498,13 @@ uint64_t mglRenderV2SubmitPackets(const void* packets,
                !g_v2_last_submitted_seq.compare_exchange_weak(
                    cur, seq, std::memory_order_release, std::memory_order_relaxed)) {
         }
+        if (commit_after) {
+            g_v2_commit_epoch.fetch_add(1u, std::memory_order_acq_rel);
+            if (g_v2_async_encode.load(std::memory_order_acquire)) {
+                v2GenFenceQueue().noteMainThreadCommitSubmitted(seq);
+            }
+            v2DrawableRidCache().retireAtSeq(seq);
+        }
     }
     return seq;
 #else
@@ -2471,6 +2552,7 @@ void mglRenderV2Drain(void) {
             }
         }
         v2GenFenceQueue().onDrainIdle();
+        g_v2_commit_epoch.fetch_add(1u, std::memory_order_acq_rel);
     }
 #endif
 }
@@ -3094,22 +3176,19 @@ void mglRenderV2SetDefaultFramebufferColorTexture(void* color_tex) {
 uint32_t mglRenderV2GetDrawableResourceId(void* drawable_tex) {
     if (!drawable_tex || !mglRenderV2PacketPathEnabled()) return 0u;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    static std::mutex s_mu;
-    static void* s_last_tex = nullptr;
-    static uint32_t s_last_epoch = 0u;
-    static uint32_t s_last_rid = 0u;
+    V2DrawableRidCache& cache = v2DrawableRidCache();
     const uint32_t cur_epoch = mglRenderV2RuntimeEpoch();
     uint32_t old_rid = 0u;
     {
-        std::lock_guard<std::mutex> lock(s_mu);
-        if (s_last_tex == drawable_tex && s_last_epoch == cur_epoch && s_last_rid != 0u) {
-            return s_last_rid;
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (cache.last_tex == drawable_tex && cache.last_epoch == cur_epoch && cache.last_rid != 0u) {
+            return cache.last_rid;
         }
-        if (s_last_epoch == cur_epoch && s_last_rid != 0u) {
-            old_rid = s_last_rid;
+        if (cache.last_epoch == cur_epoch && cache.last_rid != 0u) {
+            old_rid = cache.last_rid;
         }
-        s_last_tex = nullptr;
-        s_last_rid = 0u;
+        cache.last_tex = nullptr;
+        cache.last_rid = 0u;
     }
     if (old_rid != 0u) {
         mglRenderV2RetireResource(old_rid);
@@ -3117,10 +3196,10 @@ uint32_t mglRenderV2GetDrawableResourceId(void* drawable_tex) {
     const uint32_t rid = mglRenderV2PublishDistinctResource(
         0u, MGL_RENDER_V2_RES_TEXTURE, drawable_tex);
     if (rid != 0u) {
-        std::lock_guard<std::mutex> lock(s_mu);
-        s_last_tex = drawable_tex;
-        s_last_epoch = cur_epoch;
-        s_last_rid = rid;
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        cache.last_tex = drawable_tex;
+        cache.last_epoch = cur_epoch;
+        cache.last_rid = rid;
     }
     return rid;
 #else
@@ -3721,6 +3800,16 @@ void mglRenderV2GetPerfSnapshot(MGLRenderV2PerfSnapshot* out) {
     if (MGLEncodeThread* et = mglV2RuntimeEncodeThread(rt)) {
         out->commits = mglEncodeThreadGetStats(et).commits;
     }
+    out->gpu_time_us = g_v2_gpu_time_us.load(std::memory_order_relaxed);
+    out->gpu_cb_count = g_v2_gpu_cb_count.load(std::memory_order_relaxed);
+#endif
+}
+
+uint64_t mglRenderV2CommitEpoch(void) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    return g_v2_commit_epoch.load(std::memory_order_acquire);
+#else
+    return 1u;
 #endif
 }
 
