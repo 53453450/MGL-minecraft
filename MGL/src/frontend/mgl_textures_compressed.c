@@ -188,7 +188,7 @@ void mglCopyTexImageCommon(GLMContext ctx, GLenum target, GLuint face, GLint lev
      * Similarly, a depth-only internalformat requires depth attached, and a
      * stencil-only internalformat requires stencil attached. */
     {
-        Framebuffer *readFBO = STATE(readbuffer);
+        Framebuffer *readFBO = (ctx->state.readbuffer);
         if (readFBO)
         {
             GLboolean depth_attached = (readFBO->depth.texture != 0u);

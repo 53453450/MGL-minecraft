@@ -22,7 +22,6 @@ extern "C" {
 #include "mgl_types_buffer.h"
 #include "mgl_types_texture.h"
 #include "mgl_types_program.h"
-#include "mgl_types_state.h"
 #include "mgl_types_sync.h"
 #include "mgl_render_api_v2.h"
 #include "mgl_render_internal.h"
@@ -282,6 +281,11 @@ void mglRenderAttachSyncTimeline(GLMContext glm_ctx, Sync* sync, uint64_t timeli
     sync->backend->command_buffer = nullptr;
     sync->backend->timeline_value = timeline_value;
     sync->backend->completed = (timeline_value == 0u) ? 1 : 0;
+}
+
+uint64_t mglRenderGetSyncTimelineValue(const Sync* sync) {
+    if (!sync || !sync->backend) return 0u;
+    return sync->backend->timeline_value;
 }
 
 void mglRenderGetSync(GLMContext glm_ctx, Sync* sync) {

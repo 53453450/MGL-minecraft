@@ -193,8 +193,8 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
         pptr->program_separable != GL_FALSE,
         pptr->tess_eval_compute != GL_FALSE,
         pptr->tess_eval_render_vertex != GL_FALSE,
-        ctx && ctx->active_state &&
-            STATE(var).clip_depth_mode == GL_ZERO_TO_ONE,
+        ctx &&
+            (ctx->state.var).clip_depth_mode == GL_ZERO_TO_ONE,
         pptr->clip_distance_count);
     /* Native post-tessellation feeds FS directly: it cannot insert a GS
      * between TES and FS, and cannot feed transform feedback.  Force the

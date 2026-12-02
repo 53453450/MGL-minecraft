@@ -37,9 +37,9 @@
 #include "mgl_program_backend.h"
 
 /* MGL_STATE() from MGLRenderer_Private.h, in C. */
-static GLMState *mglSizeConstantsState(const MGLRendererStateView *areas)
+static MGLGlMachineState *mglSizeConstantsState(const MGLRendererStateView *areas)
 {
-    return areas->ctx ? areas->ctx->active_state : NULL;
+    return areas->ctx ? &areas->ctx->state : NULL;
 }
 
 /* Releases a +1 the facade handed back from a create: mglRenderCreateBuffer*
@@ -112,7 +112,7 @@ bool mglRendererBindBufferSizeConstantsForRenderEncoder(void *renderer)
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
-    GLMState *state = mglSizeConstantsState(&areas);
+    MGLGlMachineState *state = mglSizeConstantsState(&areas);
     void *renderEncoderOwner =
         areas.command ? areas.command->currentRenderEncoderOwner : NULL;
 

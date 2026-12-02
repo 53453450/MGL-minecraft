@@ -91,12 +91,6 @@ extern MGLSizeValue mglPlatformShellApplyPendingDrawableSize(void *renderer);
  * private header. */
 void *mglBlitClearRectDepthState(void *renderer);
 
-/* MGL_STATE(ctx) twin (same shape as mgl_render_pass_manager_ops.c). */
-static GLMState *mglPdState(const MGLRendererStateAreas *areas) /* C5-EXEMPT: read helper for the write side */
-{
-    return areas->ctx ? areas->ctx->active_state : NULL;
-}
-
 static uint64_t mglPdMaxU64(uint64_t a, uint64_t b) { return a > b ? a : b; }
 
 /* Twin of the .m's mglRendererCreateTextureFromState (returns the +1 handle). */
@@ -258,14 +252,14 @@ typedef struct MGLPdScaledBlitParams_t {
     vector_float3 _padding;
 } MGLPdScaledBlitParams;
 
-static uint32_t mglPdClearWriteMask(const GLMState *glState, GLuint slot)
+static uint32_t mglPdClearWriteMask(GLMContext ctx, GLuint slot)
 {
     return mglRenderColorWriteMaskFromChannels(
-        glState->caps.use_color_mask[slot] ? 1 : 0,
-        glState->var.color_writemask[slot][0] ? 1 : 0,
-        glState->var.color_writemask[slot][1] ? 1 : 0,
-        glState->var.color_writemask[slot][2] ? 1 : 0,
-        glState->var.color_writemask[slot][3] ? 1 : 0);
+        ctx->caps.use_color_mask[slot] ? 1 : 0,
+        ctx->state.var.color_writemask[slot][0] ? 1 : 0,
+        ctx->state.var.color_writemask[slot][1] ? 1 : 0,
+        ctx->state.var.color_writemask[slot][2] ? 1 : 0,
+        ctx->state.var.color_writemask[slot][3] ? 1 : 0);
 }
 
 static int mglPdClearColorIsInteger(void *texture)
@@ -368,7 +362,6 @@ static uint32_t mglPdClearRectDraw(void *renderer, GLMContext glm_ctx,
                                    const MGLRendererClearValues *values,
                                    GLint rawX, GLint rawY, GLint rawW, GLint rawH)
 {
-    GLMState *glState = mglPdState(areas);
     MGLCommandState *commandState = areas->command;
     void *colorTexture = color ? color->texture : NULL;
     const int wantsColor = colorTexture != NULL;
@@ -415,8 +408,8 @@ static uint32_t mglPdClearRectDraw(void *renderer, GLMContext glm_ctx,
     const GLint clearH = y1 - y0;
     GLint metalY = y0;
     {
-        const MGLRasterOrientationPlan orientation =
-            mglRasterOrientationForState(glState);
+        MGLRasterOrientationPlan orientation;
+        mglContextFillRasterOrientation(glm_ctx, &orientation);
         if (orientation.scissor_from_top) {
             metalY = (GLint)passHeight - y1;
             if (metalY < 0) {
@@ -812,9 +805,9 @@ static uint32_t mglPdClearRects(void *renderer, GLMContext glm_ctx, unsigned int
 {
     MGLRendererStateAreas areas;
     mglRendererFillStateAreas(renderer, &areas);
-    GLMState *glState = mglPdState(&areas);
+    __typeof__(mglPdState(&areas)) glState = mglPdState(&areas);
 
-    const int scissored = glState->caps.scissor_test != 0;
+    const int scissored = glm_ctx && glm_ctx->caps.scissor_test != 0;
     const GLint rawX = scissored ? glState->var.scissor_box[0] : 0;
     const GLint rawY = scissored ? glState->var.scissor_box[1] : 0;
     const GLint rawW = scissored ? glState->var.scissor_box[2] : INT_MAX / 2;
@@ -843,7 +836,7 @@ static uint32_t mglPdClearRects(void *renderer, GLMContext glm_ctx, unsigned int
                 if (values->draw_buffer >= 0 && slot != values->draw_buffer) {
                     continue;
                 }
-                const uint32_t writeMask = mglPdClearWriteMask(glState, (GLuint)slot);
+                const uint32_t writeMask = mglPdClearWriteMask(glm_ctx, (GLuint)slot);
                 GLuint attachmentIndex = 0u;
                 if (writeMask == MGLColorWriteMaskNone ||
                     !mglMetalResolveFboDrawAttachmentIndex(
@@ -891,7 +884,7 @@ static uint32_t mglPdClearRects(void *renderer, GLMContext glm_ctx, unsigned int
         const GLuint drawBufferIndex =
             mglDefaultDrawBufferIndexForGL(glState->draw_buffer);
         void *colorTexture = NULL;
-        const uint32_t writeMask = mglPdClearWriteMask(glState, 0u);
+        const uint32_t writeMask = mglPdClearWriteMask(glm_ctx, 0u);
         if (wantsColor && values->draw_buffer <= 0 &&
             writeMask != MGLColorWriteMaskNone) {
             if (mglRenderDefaultDrawBufferIsFront(drawBufferIndex)) {
@@ -1020,8 +1013,7 @@ static uint32_t mglPdClearRects(void *renderer, GLMContext glm_ctx, unsigned int
     mglRendererBroadcastEmulatedMSSamplePlanesAfterDrawIfNeeded(renderer,
                                                                 glm_ctx);
 
-    mglMarkRendererDirtyBits(glm_ctx->active_state,
-                             DIRTY_FBO | DIRTY_RENDER_STATE);
+    mglContextMarkRendererDirtyBits(glm_ctx, DIRTY_FBO | DIRTY_RENDER_STATE);
     return err;
 }
 
@@ -1034,11 +1026,11 @@ uint32_t mglRendererMTLClearBuffer(void *renderer, GLMContext glm_ctx,
 
     MGLRendererStateAreas areas;
     mglRendererFillStateAreas(renderer, &areas);
-    GLMState *glState = mglPdState(&areas);
+    __typeof__(mglPdState(&areas)) glState = mglPdState(&areas);
     MGLCommandState *commandState = areas.command;
     mglPlatformShellSetContext(renderer, glm_ctx);
 
-    const int scissored = glState->caps.scissor_test != 0;
+    const int scissored = glm_ctx->caps.scissor_test != 0;
     if (!scissored && !(flags & MGL_RENDERER_CLEAR_MASKED)) {
         /* Keep the immediate-clear path conservative.  An earlier attempt to
          * rewrite Store to DontCare here also hit attachments this clear does
@@ -1058,7 +1050,7 @@ uint32_t mglRendererMTLClearBuffer(void *renderer, GLMContext glm_ctx,
 
         Framebuffer *fbo = glState->framebuffer;
         if (fbo && (fbo->dirty_bits & DIRTY_FBO_BINDING)) {
-            if (!mglRendererBindFramebufferAttachmentTextures(renderer)) {
+            if (!mglRendererBindFramebufferAttachmentTextures(renderer, fbo)) {
                 fprintf(stderr, "failure %s:%d\n", __func__, __LINE__);
                 return 0u;
             }
@@ -1071,8 +1063,7 @@ uint32_t mglRendererMTLClearBuffer(void *renderer, GLMContext glm_ctx,
             return 0u;
         }
         mglRendererEndRenderEncodingLocked(renderer);
-        mglMarkRendererDirtyBits(glm_ctx->active_state,
-                                 DIRTY_FBO | DIRTY_RENDER_STATE);
+        mglContextMarkRendererDirtyBits(glm_ctx, DIRTY_FBO | DIRTY_RENDER_STATE);
         return 0u;
     }
 

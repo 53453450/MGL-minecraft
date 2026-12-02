@@ -112,7 +112,7 @@ static Sync *mglFindSyncLocked(GLMContext ctx, GLsync handle)
     }
 
     MGLSyncLookup lookup = { handle, NULL };
-    mglHashTableForEach(&STATE(sync_table), mglFindSyncByPointer, &lookup);
+    mglHashTableForEach(&(ctx->objects.sync_table), mglFindSyncByPointer, &lookup);
     return lookup.found;
 }
 
@@ -150,7 +150,7 @@ static Sync *mglDetachSyncForDelete(GLMContext ctx, GLsync handle)
 
     Sync *sync = mglFindSyncLocked(ctx, handle);
     if (sync) {
-        deleteHashElement(&STATE(sync_table), sync->name);
+        deleteHashElement(&(ctx->objects.sync_table), sync->name);
         atomic_store_explicit(&sync->delete_status, GL_TRUE,
                               memory_order_release);
     }
@@ -275,12 +275,12 @@ GLsync mglFenceSync(GLMContext ctx, GLenum condition, GLbitfield flags)
 
     /* In v2, glFenceSync is 100% non-blocking on both GPU and encode thread:
      * allocate a fence ticket, push MGL_PKT_SIGNAL into the packet stream,
-     * flush+kick asynchronously, and attach the ticket to the Sync object. */
+     * flush the recorder chunk asynchronously without forcing a mid-frame CB
+     * commit, and attach the ticket to the Sync object. */
     if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder) {
         const uint64_t ticket = mglRenderV2AllocFenceTicket();
         if (mglRecPushSignal(ctx->fe_recorder, ticket) == 0) {
             mglRecorderFlush(ctx->fe_recorder);
-            mglRenderV2Kick();
             mglRendererAttachSyncTimeline(ctx, ptr, ticket);
         } else {
             mglRecorderFlush(ctx->fe_recorder);
@@ -308,8 +308,8 @@ GLsync mglFenceSync(GLMContext ctx, GLenum condition, GLbitfield flags)
         mglSyncOperationLeave(ctx);
         return NULL;
     }
-    ptr->name = STATE(sync_name)++;
-    insertHashElement(&STATE(sync_table), ptr->name, ptr);
+    ptr->name = (ctx->misc.sync_name)++;
+    insertHashElement(&(ctx->objects.sync_table), ptr->name, ptr);
     (void)pthread_mutex_unlock(&ctx->sync_lock);
 
     mglSyncOperationLeave(ctx);
@@ -356,6 +356,20 @@ void mglDeleteSync(GLMContext ctx, GLsync sync)
     mglSyncOperationLeave(ctx);
 }
 
+static void mglSyncEnsureV2Committed(GLMContext ctx, Sync *owned)
+{
+    if (!mglRenderV2PacketPathEnabled() || !owned) {
+        return;
+    }
+    const uint64_t ticket = mglRendererGetSyncTimelineValue(owned);
+    if (ticket != 0u && !mglRenderV2FenceTicketIsCommitted(ticket)) {
+        if (ctx && ctx->fe_recorder) {
+            mglRecorderFlush(ctx->fe_recorder);
+        }
+        mglRenderV2Kick();
+    }
+}
+
 GLenum  mglClientWaitSync(GLMContext ctx, GLsync sync, GLbitfield flags, GLuint64 timeout)
 {
     GLenum result = GL_INVALID_VALUE;
@@ -396,19 +410,17 @@ GLenum  mglClientWaitSync(GLMContext ctx, GLsync sync, GLbitfield flags, GLuint6
         goto cleanup;
     }
 
-    /* timeout == 0 is a non-blocking probe: auto-kick v2 encode thread so
-     * Sodium fence polling never stalls, then return immediately without waiting. */
+    /* timeout == 0 is a non-blocking probe: kick v2 encode thread ONLY when
+     * the fence's CB has not been committed yet, so polling an already-committed
+     * fence (e.g. Sodium) never forces mid-frame CB splits. */
     if (timeout == 0)
     {
-        if (mglRenderV2PacketPathEnabled()) {
-            if (ctx && ctx->fe_recorder) {
-                mglRecorderFlush(ctx->fe_recorder);
-            }
-            mglRenderV2Kick();
-        }
+        mglSyncEnsureV2Committed(ctx, owned);
         result = GL_TIMEOUT_EXPIRED;
         goto cleanup;
     }
+
+    mglSyncEnsureV2Committed(ctx, owned);
 
     /* Finite timeout: the backend wait blocks until completion (which has no
      * timeout), so to honor a bounded timeout we poll the non-blocking status
@@ -480,6 +492,7 @@ void mglWaitSync(GLMContext ctx, GLsync sync, GLbitfield flags, GLuint64 timeout
      *
      * MGL_SYNC_STRICT: fence wait already performs conservative sync via
      * the same completion wait; no extra strict branch is needed. */
+    mglSyncEnsureV2Committed(ctx, owned);
     mglRendererWaitForSync(ctx, owned);
 
     mglReleaseSyncReference(ctx, owned);
@@ -526,6 +539,9 @@ void mglGetSynciv(GLMContext ctx, GLsync sync, GLenum pname, GLsizei count, GLsi
 
         case GL_SYNC_STATUS:
             *values = mglRendererGetSyncStatus(ctx, owned);
+            if (*values == GL_UNSIGNALED) {
+                mglSyncEnsureV2Committed(ctx, owned);
+            }
             break;
 
         case GL_SYNC_CONDITION:
@@ -690,9 +706,9 @@ void mglMemoryBarrier(GLMContext ctx, GLbitfield barriers)
         GL_TEXTURE_FETCH_BARRIER_BIT;
     if (barriers == GL_ALL_BARRIER_BITS || (barriers & image_relevant_bits))
     {
-        GLuint max_units = STATE(var).max_image_units;
+        GLuint max_units = (ctx->state.var).max_image_units;
         for (GLuint i = 0; i < max_units && i < TEXTURE_UNITS; i++) {
-            ImageUnit *iu = &STATE(image_units)[i];
+            ImageUnit *iu = &(ctx->state.image_units)[i];
             Texture *tex = iu->tex;
             if (!tex) {
                 continue;

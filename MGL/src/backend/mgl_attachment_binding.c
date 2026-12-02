@@ -50,7 +50,8 @@ int mglRendererBindFramebufferTexture(void *renderer, FBOAttachment *attachment,
     return 1;
 }
 
-int mglRendererBindFramebufferAttachmentTextures(void *renderer)
+int mglRendererBindFramebufferAttachmentTextures(void *renderer,
+                                                 Framebuffer *fbo)
 {
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
@@ -71,7 +72,6 @@ int mglRendererBindFramebufferAttachmentTextures(void *renderer)
         return 0;
     }
 
-    Framebuffer *fbo = ctx->active_state->framebuffer;
     if (!fbo) {
         fprintf(stderr,
                 "MGL ERROR: NULL framebuffer detected in bindFramebufferAttachmentTextures\n");

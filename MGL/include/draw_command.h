@@ -74,29 +74,12 @@ typedef struct {
     uint8_t  has_index_range;
 } MGLDrawCommand;
 
-/* Minimal placeholder kept on GLMContext so legacy call sites inspecting
- * batch_count / total_commands always see zero. */
-typedef struct {
-    uint32_t batch_count;
-    uint32_t total_commands;
-    bool     flush_active;
-    bool     has_deferred_uniform_range_rebind;
-} MGLCommandBuffer;
-
 void mglFlushCommandBuffer(GLMContext ctx);
 void mglFlushPendingDraws(GLMContext ctx);
 void mglFlushCommitEncodedWork(GLMContext ctx);
-void mglFlushPendingDrawsForBuffer(GLMContext ctx, void *buffer);
 void mglFlushPendingDrawsForBufferRange(GLMContext ctx, void *buffer,
                                         int64_t offset, int64_t size);
-void mglFlushPendingDrawsForTexture(GLMContext ctx, void *texture);
 void mglFlushPendingDrawsBeforeTextureWrite(GLMContext ctx, void *texture);
-void mglFlushPendingDrawsForVertexArray(GLMContext ctx, void *vao);
-bool mglPendingDrawsReadBufferRange(GLMContext ctx, void *buffer,
-                                    int64_t offset, int64_t size);
-bool mglPendingDrawsWriteTexture(GLMContext ctx, void *texture);
-bool mglBindNoFlushEnabled(void);
-bool mglSamplerSnapshotCanDeferParameter(GLMContext ctx, GLenum pname);
 const char *mglDrawCommandTypeName(MGLDrawCommandType type);
 bool mglDrawCommandUsesElements(const MGLDrawCommand *cmd);
 

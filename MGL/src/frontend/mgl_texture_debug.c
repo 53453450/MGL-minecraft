@@ -444,7 +444,7 @@ void mglDumpTexSubImageZeroCpuResourceTag(GLMContext ctx,
                                                  size_t pixel_size,
                                                  uint64_t warning_id)
 {
-    GLuint active_unit = ctx ? STATE(active_texture) : 0u;
+    GLuint active_unit = ctx ? (ctx->state.active_texture) : 0u;
     Texture *active_tex = NULL;
     Texture *bound_2d = NULL;
     Texture *bound_cube = NULL;
@@ -455,15 +455,15 @@ void mglDumpTexSubImageZeroCpuResourceTag(GLMContext ctx,
     GLuint program_name = 0u;
 
     if (ctx) {
-        program_name = STATE(program_name);
-        unpack = STATE(buffers)[_PIXEL_UNPACK_BUFFER];
+        program_name = (ctx->state.program_name);
+        unpack = (ctx->state.buffers)[_PIXEL_UNPACK_BUFFER];
         if (active_unit < TEXTURE_UNITS) {
-            active_tex = STATE(active_textures)[active_unit];
-            bound_2d = STATE(texture_units)[active_unit].textures[_TEXTURE_2D];
-            bound_cube = STATE(texture_units)[active_unit].textures[_TEXTURE_CUBE_MAP];
-            bound_2d_array = STATE(texture_units)[active_unit].textures[_TEXTURE_2D_ARRAY];
-            bound_sampler = STATE(texture_samplers)[active_unit];
-            mask_word = STATE(active_texture_mask)[active_unit / 32u];
+            active_tex = (ctx->state.active_textures)[active_unit];
+            bound_2d = (ctx->state.texture_units)[active_unit].textures[_TEXTURE_2D];
+            bound_cube = (ctx->state.texture_units)[active_unit].textures[_TEXTURE_CUBE_MAP];
+            bound_2d_array = (ctx->state.texture_units)[active_unit].textures[_TEXTURE_2D_ARRAY];
+            bound_sampler = (ctx->state.texture_samplers)[active_unit];
+            mask_word = (ctx->state.active_texture_mask)[active_unit / 32u];
         }
     }
 
@@ -519,12 +519,12 @@ void mglDumpTexSubImageZeroCpuResourceTag(GLMContext ctx,
             unpack ? (long long)unpack->written_min : -1ll,
             unpack ? (long long)unpack->written_max : -1ll,
             unpack ? mglBufferInitSourceName(unpack->last_init_source) : "none",
-            ctx ? STATE(unpack).row_length : 0,
-            ctx ? STATE(unpack).image_height : 0,
-            ctx ? STATE(unpack).alignment : 0,
-            ctx ? STATE(unpack).skip_pixels : 0,
-            ctx ? STATE(unpack).skip_rows : 0,
-            ctx ? STATE(unpack).skip_images : 0,
+            ctx ? (ctx->pixel.unpack).row_length : 0,
+            ctx ? (ctx->pixel.unpack).image_height : 0,
+            ctx ? (ctx->pixel.unpack).alignment : 0,
+            ctx ? (ctx->pixel.unpack).skip_pixels : 0,
+            ctx ? (ctx->pixel.unpack).skip_rows : 0,
+            ctx ? (ctx->pixel.unpack).skip_images : 0,
             required_bytes,
             compact_upload_bytes,
             src_pitch,
@@ -559,10 +559,10 @@ void mglDumpTexSubImageZeroCpuResourceTag(GLMContext ctx,
     if (ctx && tex) {
         unsigned printed = 0u;
         for (GLuint unit = 0; unit < TEXTURE_UNITS; unit++) {
-            Texture *unit_active = STATE(active_textures)[unit];
-            Texture *unit_2d = STATE(texture_units)[unit].textures[_TEXTURE_2D];
-            Texture *unit_cube = STATE(texture_units)[unit].textures[_TEXTURE_CUBE_MAP];
-            Texture *unit_2d_array = STATE(texture_units)[unit].textures[_TEXTURE_2D_ARRAY];
+            Texture *unit_active = (ctx->state.active_textures)[unit];
+            Texture *unit_2d = (ctx->state.texture_units)[unit].textures[_TEXTURE_2D];
+            Texture *unit_cube = (ctx->state.texture_units)[unit].textures[_TEXTURE_CUBE_MAP];
+            Texture *unit_2d_array = (ctx->state.texture_units)[unit].textures[_TEXTURE_2D_ARRAY];
             if (unit_active == tex || unit_2d == tex || unit_cube == tex || unit_2d_array == tex) {
                 fprintf(stderr,
                         "MGL ZERO CPU UPLOAD boundUnit warn=%" PRIu64 " unit=%u active=%u tex2D=%u cube=%u tex2DArray=%u sampler=%u\n",
@@ -572,7 +572,7 @@ void mglDumpTexSubImageZeroCpuResourceTag(GLMContext ctx,
                         unit_2d ? unit_2d->name : 0u,
                         unit_cube ? unit_cube->name : 0u,
                         unit_2d_array ? unit_2d_array->name : 0u,
-                        STATE(texture_samplers)[unit] ? STATE(texture_samplers)[unit]->name : 0u);
+                        (ctx->state.texture_samplers)[unit] ? (ctx->state.texture_samplers)[unit]->name : 0u);
                 printed++;
                 if (printed >= 8u) {
                     fprintf(stderr,
@@ -858,10 +858,10 @@ void mglTraceTextureUnitState(GLMContext ctx,
         return;
     }
 
-    Texture *unit_active = STATE(active_textures[unit]);
-    Texture *unit_buffer = STATE(texture_units[unit].textures[_TEXTURE_BUFFER_TARGET]);
-    Texture *unit_2d = STATE(texture_units[unit].textures[_TEXTURE_2D]);
-    Texture *unit_cube = STATE(texture_units[unit].textures[_TEXTURE_CUBE_MAP]);
+    Texture *unit_active = (ctx->state.active_textures[unit]);
+    Texture *unit_buffer = (ctx->state.texture_units[unit].textures[_TEXTURE_BUFFER_TARGET]);
+    Texture *unit_2d = (ctx->state.texture_units[unit].textures[_TEXTURE_2D]);
+    Texture *unit_cube = (ctx->state.texture_units[unit].textures[_TEXTURE_CUBE_MAP]);
     Texture *observed = bound ? bound : unit_active;
     GLenum observed_format = observed ? observed->internalformat : 0u;
     bool depth_or_stencil = mglTextureFormatLooksDepthOrStencil(observed_format);
@@ -901,7 +901,7 @@ void mglTraceTextureUnitState(GLMContext ctx,
                 api ? api : "?",
                 (unsigned long long)hit,
                 unit,
-                STATE(active_texture),
+                (ctx->state.active_texture),
                 target,
                 texture,
                 mglTraceTextureNameC(bound),
@@ -909,7 +909,7 @@ void mglTraceTextureUnitState(GLMContext ctx,
                 mglTraceTextureNameC(unit_buffer),
                 mglTraceTextureNameC(unit_2d),
                 mglTraceTextureNameC(unit_cube),
-                STATE(active_texture_mask[unit / 32]),
+                (ctx->state.active_texture_mask[unit / 32]),
                 observed_format,
                 depth_or_stencil ? 1 : 0,
                 dynamic_render_target_texture ? 1 : 0);
@@ -918,7 +918,7 @@ void mglTraceTextureUnitState(GLMContext ctx,
                             api ? api : "?",
                             (unsigned long long)hit,
                             unit,
-                            STATE(active_texture),
+                            (ctx->state.active_texture),
                             target,
                             texture,
                             mglTraceTextureNameC(bound),
@@ -926,7 +926,7 @@ void mglTraceTextureUnitState(GLMContext ctx,
                             mglTraceTextureNameC(unit_buffer),
                             mglTraceTextureNameC(unit_2d),
                             mglTraceTextureNameC(unit_cube),
-                            STATE(active_texture_mask[unit / 32]),
+                            (ctx->state.active_texture_mask[unit / 32]),
                             observed_format,
                             depth_or_stencil ? 1 : 0,
                             dynamic_render_target_texture ? 1 : 0);

@@ -233,7 +233,7 @@ void *mglApplySRGBStateToRenderTarget(void *texture, GLMContext ctx)
     uint32_t currentFmt = mglRendererTextureInfo(texture).pixel_format;
     uint32_t desiredFmt;
 
-    if (ctx->active_state->caps.framebuffer_srgb) {
+    if (ctx->caps.framebuffer_srgb) {
         // GL_FRAMEBUFFER_SRGB enabled: shader writes linear, GPU should encode to sRGB
         desiredFmt = mglSRGBPixelFormat(currentFmt);
     } else {
@@ -257,7 +257,7 @@ void *mglApplySRGBStateToRenderTarget(void *texture, GLMContext ctx)
     if (++s_srgbViewFailCount <= 8) {
         fprintf(stderr, "MGL WARNING: newTextureViewWithPixelFormat failed current=%lu desired=%lu srgb=%d\n",
               (unsigned long)currentFmt, (unsigned long)desiredFmt,
-              ctx->active_state->caps.framebuffer_srgb ? 1 : 0);
+              ctx->caps.framebuffer_srgb ? 1 : 0);
     }
     return texture;
 }
@@ -445,40 +445,40 @@ Program *mglResolveProgramFromState(GLMContext ctx)
      * state separable pipelines, if any, are resolved per stage below; never
      * resurrect a stale cached program pointer as GL_CURRENT_PROGRAM.
      */
-    if (ctx->active_state->program_name == 0) {
-        ctx->active_state->program = NULL;
+    if (ctx->state.program_name == 0) {
+        ctx->state.program = NULL;
         return NULL;
     }
 
-    Program *program = ctx->active_state->program;
+    Program *program = ctx->state.program;
     if (program) {
         /* program_name != 0 was enforced above, so it is the known name for
          * this pointer (decision D6). */
-        GLuint expectedName = ctx->active_state->program_name;
+        GLuint expectedName = ctx->state.program_name;
         if (!mglProgramPointerUsableForName(ctx, program, expectedName)) {
             fprintf(stderr, "MGL PROGRAM RESOLVE invalid cached pointer=%p name=%u\n",
                   program,
-                  (unsigned)ctx->active_state->program_name);
-            ctx->active_state->program = NULL;
+                  (unsigned)ctx->state.program_name);
+            ctx->state.program = NULL;
             program = NULL;
         }
     }
 
     if (program) {
-        if (ctx->active_state->program_name == 0 || ctx->active_state->program_name != program->name) {
-            ctx->active_state->program_name = program->name;
+        if (ctx->state.program_name == 0 || ctx->state.program_name != program->name) {
+            ctx->state.program_name = program->name;
         }
         return program;
     }
 
-    if (ctx->active_state->program_name == 0) {
+    if (ctx->state.program_name == 0) {
         return NULL;
     }
 
-    Program *resolved = (Program *)searchHashTable(&ctx->active_state->program_table, ctx->active_state->program_name);
+    Program *resolved = (Program *)searchHashTable(&ctx->objects.program_table, ctx->state.program_name);
     if (!resolved) {
-        fprintf(stderr, "MGL PROGRAM RESOLVE fail: name=%u missing in table\n", (unsigned)ctx->active_state->program_name);
-        ctx->active_state->program_name = 0;
+        fprintf(stderr, "MGL PROGRAM RESOLVE fail: name=%u missing in table\n", (unsigned)ctx->state.program_name);
+        ctx->state.program_name = 0;
         return NULL;
     }
 
@@ -490,16 +490,16 @@ Program *mglResolveProgramFromState(GLMContext ctx)
         !mglShaderModuleHasVariant(mglProgramModuleView(resolved, _COMPUTE_SHADER),
                                    mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u))) {
         fprintf(stderr, "MGL PROGRAM RESOLVE pending: name=%u ptr=%p not linked\n",
-              (unsigned)ctx->active_state->program_name, resolved);
+              (unsigned)ctx->state.program_name, resolved);
         return NULL;
     }
 
-    ctx->active_state->program = resolved;
+    ctx->state.program = resolved;
     resolved->refcount++;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_PROGRAM);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_PROGRAM);
 
     fprintf(stderr, "MGL PROGRAM RESOLVE recovered name=%u ptr=%p\n",
-          (unsigned)ctx->active_state->program_name, resolved);
+          (unsigned)ctx->state.program_name, resolved);
     return resolved;
 }
 
@@ -509,41 +509,41 @@ static ProgramPipeline *mglResolveProgramPipelineFromState(GLMContext ctx)
         return NULL;
     }
 
-    ProgramPipeline *pipeline = ctx->active_state->program_pipeline;
+    ProgramPipeline *pipeline = ctx->state.program_pipeline;
     if (pipeline) {
         if (!mglObjectPointerLooksPlausible(pipeline) ||
-            !mglRendererPointerInHashTable(&ctx->active_state->program_pipeline_table, pipeline)) {
+            !mglRendererPointerInHashTable(&ctx->objects.program_pipeline_table, pipeline)) {
             fprintf(stderr, "MGL PROGRAM PIPELINE RESOLVE invalid cached pointer=%p binding=%u\n",
                   pipeline,
-                  (unsigned)ctx->active_state->var.program_pipeline_binding);
-            ctx->active_state->program_pipeline = NULL;
+                  (unsigned)ctx->state.var.program_pipeline_binding);
+            ctx->state.program_pipeline = NULL;
             pipeline = NULL;
         } else {
-            if (ctx->active_state->var.program_pipeline_binding == 0 ||
-                ctx->active_state->var.program_pipeline_binding != pipeline->name) {
-                ctx->active_state->var.program_pipeline_binding = pipeline->name;
+            if (ctx->state.var.program_pipeline_binding == 0 ||
+                ctx->state.var.program_pipeline_binding != pipeline->name) {
+                ctx->state.var.program_pipeline_binding = pipeline->name;
             }
             return pipeline;
         }
     }
 
-    GLuint pipelineName = ctx->active_state->var.program_pipeline_binding;
+    GLuint pipelineName = ctx->state.var.program_pipeline_binding;
     if (pipelineName == 0) {
         return NULL;
     }
 
     ProgramPipeline *resolved =
-        (ProgramPipeline *)searchHashTable(&ctx->active_state->program_pipeline_table, pipelineName);
+        (ProgramPipeline *)searchHashTable(&ctx->objects.program_pipeline_table, pipelineName);
     if (!resolved ||
         !mglObjectPointerLooksPlausible(resolved)) {
         fprintf(stderr, "MGL PROGRAM PIPELINE RESOLVE fail: name=%u missing/invalid\n",
               (unsigned)pipelineName);
-        ctx->active_state->program_pipeline = NULL;
-        ctx->active_state->var.program_pipeline_binding = 0;
+        ctx->state.program_pipeline = NULL;
+        ctx->state.var.program_pipeline_binding = 0;
         return NULL;
     }
 
-    ctx->active_state->program_pipeline = resolved;
+    ctx->state.program_pipeline = resolved;
     return resolved;
 }
 
@@ -554,14 +554,14 @@ static Program *mglRestoreMonolithicProgramBinding(GLMContext ctx, GLuint progra
     }
 
     if (programName == 0u) {
-        ctx->active_state->program = NULL;
-        ctx->active_state->program_name = 0u;
+        ctx->state.program = NULL;
+        ctx->state.program_name = 0u;
         return NULL;
     }
 
-    Program *program = ctx->active_state->program;
+    Program *program = ctx->state.program;
     if (!mglProgramPointerUsableForName(ctx, program, programName)) {
-        program = (Program *)searchHashTable(&ctx->active_state->program_table, programName);
+        program = (Program *)searchHashTable(&ctx->objects.program_table, programName);
     }
     if (!program ||
         !mglProgramPointerUsableForName(ctx, program, programName)) {
@@ -569,8 +569,8 @@ static Program *mglRestoreMonolithicProgramBinding(GLMContext ctx, GLuint progra
         program = NULL;
     }
 
-    ctx->active_state->program = program;
-    ctx->active_state->program_name = programName;
+    ctx->state.program = program;
+    ctx->state.program_name = programName;
     return program;
 }
 
@@ -581,13 +581,13 @@ static ProgramPipeline *mglRestoreProgramPipelineBinding(GLMContext ctx, GLuint 
     }
 
     if (pipelineName == 0u) {
-        ctx->active_state->program_pipeline = NULL;
-        ctx->active_state->var.program_pipeline_binding = 0u;
+        ctx->state.program_pipeline = NULL;
+        ctx->state.var.program_pipeline_binding = 0u;
         return NULL;
     }
 
     ProgramPipeline *pipeline =
-        (ProgramPipeline *)searchHashTable(&ctx->active_state->program_pipeline_table, pipelineName);
+        (ProgramPipeline *)searchHashTable(&ctx->objects.program_pipeline_table, pipelineName);
     if (!pipeline ||
         !mglObjectPointerLooksPlausible(pipeline)) {
         fprintf(stderr, "MGL PROGRAM PIPELINE RESTORE missing/invalid pipeline=%u\n",
@@ -595,8 +595,8 @@ static ProgramPipeline *mglRestoreProgramPipelineBinding(GLMContext ctx, GLuint 
         pipeline = NULL;
     }
 
-    ctx->active_state->program_pipeline = pipeline;
-    ctx->active_state->var.program_pipeline_binding = pipelineName;
+    ctx->state.program_pipeline = pipeline;
+    ctx->state.var.program_pipeline_binding = pipelineName;
     return pipeline;
 }
 
@@ -626,7 +626,7 @@ Program *mglResolveProgramForStageFromState(GLMContext ctx, int stage)
      * Keep glUseProgram semantics authoritative and only fall back to the
      * per-stage pipeline table for true pipeline draws.
      */
-    if (ctx->active_state->program_name != 0) {
+    if (ctx->state.program_name != 0) {
         return NULL;
     }
 
@@ -682,10 +682,10 @@ void mglRendererSyncFramebufferBindingNames(GLMContext ctx)
         return;
     }
 
-    ctx->active_state->var.draw_framebuffer_binding =
-        ctx->active_state->framebuffer ? ctx->active_state->framebuffer->name : 0u;
-    ctx->active_state->var.read_framebuffer_binding =
-        ctx->active_state->readbuffer ? ctx->active_state->readbuffer->name : 0u;
+    ctx->state.var.draw_framebuffer_binding =
+        ctx->state.framebuffer ? ctx->state.framebuffer->name : 0u;
+    ctx->state.var.read_framebuffer_binding =
+        ctx->state.readbuffer ? ctx->state.readbuffer->name : 0u;
 }
 
 GLuint mglCurrentRenderProgramKey(GLMContext ctx)
@@ -696,8 +696,8 @@ GLuint mglCurrentRenderProgramKey(GLMContext ctx)
     }
 
     if (!mglRendererContextLikelyValid(ctx) ||
-        ctx->active_state->program_name != 0) {
-        return ctx ? ctx->active_state->program_name : 0u;
+        ctx->state.program_name != 0) {
+        return ctx ? ctx->state.program_name : 0u;
     }
 
     ProgramPipeline *pipeline = mglResolveProgramPipelineFromState(ctx);
@@ -956,12 +956,12 @@ void mglLogStateSnapshot(const char *tag,
     }
 
     Program *program = mglResolveProgramFromState(ctx);
-    GLuint programName = ctx->active_state->program_name ? ctx->active_state->program_name : (program ? program->name : 0);
-    Framebuffer *drawFBO = ctx->active_state->framebuffer;
+    GLuint programName = ctx->state.program_name ? ctx->state.program_name : (program ? program->name : 0);
+    Framebuffer *drawFBO = ctx->state.framebuffer;
     GLuint drawFBOName = 0;
     if (drawFBO) {
         if (mglObjectPointerLooksPlausible(drawFBO) &&
-            mglRendererPointerInHashTable(&ctx->active_state->framebuffer_table, drawFBO)) {
+            mglRendererPointerInHashTable(&ctx->objects.framebuffer_table, drawFBO)) {
             drawFBOName = drawFBO->name;
         } else {
             mglTraceLog("MGL TRACE %s invalid drawFBO=%p", tag ? tag : "snapshot", drawFBO);
@@ -978,7 +978,7 @@ void mglLogStateSnapshot(const char *tag,
     int hasRenderEncoder =
         mglRenderEncoderOwnerHasCurrent(renderEncoderOwner) == 1;
     char dirtyNames[256];
-    mglFormatDirtyBits((uint32_t)ctx->active_state->dirty_bits, dirtyNames, sizeof(dirtyNames));
+    mglFormatDirtyBits((uint32_t)ctx->state.dirty_bits, dirtyNames, sizeof(dirtyNames));
 
     MGLRenderPassState renderPassState = {0};
     int hasRenderPassState = renderPassStateOwner &&
@@ -1020,30 +1020,30 @@ void mglLogStateSnapshot(const char *tag,
           "depth=%p(%lu %s/%s) stencil=%p(%lu %s/%s) drawable=%p tex=%p d=%lux%lu",
           tag ? tag : "snapshot",
           (unsigned)programName,
-          (unsigned)ctx->active_state->dirty_bits,
+          (unsigned)ctx->state.dirty_bits,
           dirtyNames,
-          (unsigned)ctx->active_state->clear_bitmask,
-          (unsigned)ctx->active_state->draw_buffer,
-          (unsigned)ctx->active_state->read_buffer,
-          ctx->active_state->vao,
+          (unsigned)ctx->state.clear_bitmask,
+          (unsigned)ctx->state.draw_buffer,
+          (unsigned)ctx->state.read_buffer,
+          ctx->state.vao,
           drawFBO,
           (unsigned)drawFBOName,
-          (unsigned)ctx->active_state->viewport[0],
-          (unsigned)ctx->active_state->viewport[1],
-          (unsigned)ctx->active_state->viewport[2],
-          (unsigned)ctx->active_state->viewport[3],
-          ctx->active_state->caps.scissor_test ? 1 : 0,
-          (int)ctx->active_state->var.scissor_box[0],
-          (int)ctx->active_state->var.scissor_box[1],
-          (int)ctx->active_state->var.scissor_box[2],
-          (int)ctx->active_state->var.scissor_box[3],
-          ctx->active_state->caps.depth_test ? 1 : 0,
-          ctx->active_state->caps.blend ? 1 : 0,
-          ctx->active_state->caps.cull_face ? 1 : 0,
-          ctx->active_state->color_clear_value[0],
-          ctx->active_state->color_clear_value[1],
-          ctx->active_state->color_clear_value[2],
-          ctx->active_state->color_clear_value[3],
+          (unsigned)ctx->state.viewport[0],
+          (unsigned)ctx->state.viewport[1],
+          (unsigned)ctx->state.viewport[2],
+          (unsigned)ctx->state.viewport[3],
+          ctx->caps.scissor_test ? 1 : 0,
+          (int)ctx->state.var.scissor_box[0],
+          (int)ctx->state.var.scissor_box[1],
+          (int)ctx->state.var.scissor_box[2],
+          (int)ctx->state.var.scissor_box[3],
+          ctx->caps.depth_test ? 1 : 0,
+          ctx->caps.blend ? 1 : 0,
+          ctx->caps.cull_face ? 1 : 0,
+          ctx->state.color_clear_value[0],
+          ctx->state.color_clear_value[1],
+          ctx->state.color_clear_value[2],
+          ctx->state.color_clear_value[3],
           commandBufferOwner,
           mglCommandBufferStatusName(cbStatus),
           renderEncoderOwner,
@@ -1075,13 +1075,13 @@ void mglLogStateSnapshot(const char *tag,
 
     mglTraceLog("MGL TRACE %s masks color0(use=%d rgba=%d%d%d%d) depthWrite=%d stencilWrite=0x%x",
           tag ? tag : "snapshot",
-          ctx->active_state->caps.use_color_mask[0] ? 1 : 0,
-          ctx->active_state->var.color_writemask[0][0] ? 1 : 0,
-          ctx->active_state->var.color_writemask[0][1] ? 1 : 0,
-          ctx->active_state->var.color_writemask[0][2] ? 1 : 0,
-          ctx->active_state->var.color_writemask[0][3] ? 1 : 0,
-          ctx->active_state->var.depth_writemask ? 1 : 0,
-          (unsigned)ctx->active_state->var.stencil_writemask);
+          ctx->caps.use_color_mask[0] ? 1 : 0,
+          ctx->state.var.color_writemask[0][0] ? 1 : 0,
+          ctx->state.var.color_writemask[0][1] ? 1 : 0,
+          ctx->state.var.color_writemask[0][2] ? 1 : 0,
+          ctx->state.var.color_writemask[0][3] ? 1 : 0,
+          ctx->state.var.depth_writemask ? 1 : 0,
+          (unsigned)ctx->state.var.stencil_writemask);
 }
 
 
@@ -1131,10 +1131,10 @@ void mglLogRenderPassLifecycle(const char *tag,
                             renderPassState.color[0].clear_alpha)
         : mglRendererMakeClearColor(0.0, 0.0, 0.0, 0.0);
 
-    Framebuffer *fbo = ctx ? ctx->active_state->framebuffer : NULL;
+    Framebuffer *fbo = ctx ? ctx->state.framebuffer : NULL;
     if (fbo &&
         (!mglObjectPointerLooksPlausible(fbo) ||
-         !mglRendererPointerInHashTable(&ctx->active_state->framebuffer_table, fbo))) {
+         !mglRendererPointerInHashTable(&ctx->objects.framebuffer_table, fbo))) {
         mglTraceLog("RENDERPASS_%s invalid lifecycle fbo=%p", tag ? tag : "unknown", fbo);
         fbo = NULL;
     }
@@ -1157,17 +1157,17 @@ void mglLogRenderPassLifecycle(const char *tag,
                 "drawable=%p tex=%p size=%lux%lu",
                 tag ? tag : "unknown",
                 (unsigned long long)call,
-                (unsigned)(ctx ? ctx->active_state->program_name : 0u),
-                (unsigned)(ctx ? ctx->active_state->dirty_bits : 0u),
-                (unsigned)(ctx ? ctx->active_state->draw_buffer : 0u),
-                (unsigned)(ctx ? ctx->active_state->read_buffer : 0u),
+                (unsigned)(ctx ? ctx->state.program_name : 0u),
+                (unsigned)(ctx ? ctx->state.dirty_bits : 0u),
+                (unsigned)(ctx ? ctx->state.draw_buffer : 0u),
+                (unsigned)(ctx ? ctx->state.read_buffer : 0u),
                 (unsigned)fboName,
                 fbo,
                 (unsigned)renderPassFramebufferName,
                 renderPassFramebuffer,
                 (unsigned)renderPassDrawBuffer,
                 (int)renderPassDrawBufferCount,
-                ctx ? ctx->active_state->vao : NULL,
+                ctx ? ctx->state.vao : NULL,
                 commandBufferOwner,
                 mglCommandBufferStatusName(cbStatus),
                 renderEncoderOwner,
@@ -1231,11 +1231,11 @@ static void mglRendererDropCurrentVAO(GLMContext ctx)
         return;
     }
 
-    ctx->active_state->vao = NULL;
-    ctx->active_state->buffers[_ELEMENT_ARRAY_BUFFER] = ctx->active_state->default_vao_element_array_buffer;
-    ctx->active_state->var.element_array_buffer_binding =
-        ctx->active_state->default_vao_element_array_buffer ? ctx->active_state->default_vao_element_array_buffer->name : 0;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+    ctx->state.vao = NULL;
+    ctx->state.buffers[_ELEMENT_ARRAY_BUFFER] = ctx->state.default_vao_element_array_buffer;
+    ctx->state.var.element_array_buffer_binding =
+        ctx->state.default_vao_element_array_buffer ? ctx->state.default_vao_element_array_buffer->name : 0;
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
 }
 
 VertexArray *mglRendererGetValidatedVAO(GLMContext ctx, const char *where)
@@ -1244,7 +1244,7 @@ VertexArray *mglRendererGetValidatedVAO(GLMContext ctx, const char *where)
         return NULL;
     }
 
-    VertexArray *vao = ctx->active_state->vao;
+    VertexArray *vao = ctx->state.vao;
     if (!vao) {
         return NULL;
     }
@@ -1266,7 +1266,7 @@ VertexArray *mglRendererGetValidatedVAO(GLMContext ctx, const char *where)
     /* Fast path: hashtable membership implies the table holds a live
      * reference, so the memory is valid and its fields can be read
      * directly. */
-    if (mglRendererPointerInHashTable(&ctx->active_state->vao_table, vao)) {
+    if (mglRendererPointerInHashTable(&ctx->objects.vao_table, vao)) {
         if (vao->magic != MGL_VAO_MAGIC) {
             fprintf(stderr, "MGL VAO INVALID in %s: vao=%p magic=0x%x\n",
                   where ? where : "unknown", vao, vao->magic);
@@ -1318,7 +1318,7 @@ Buffer *mglRendererGetValidatedBuffer(GLMContext ctx, Buffer *candidate, const c
 
     /* Hashtable membership implies memory is valid (table holds a live
      * reference), so fields can be read directly. */
-    if (ctx && mglRendererPointerInHashTable(&ctx->active_state->buffer_table, candidate)) {
+    if (ctx && mglRendererPointerInHashTable(&ctx->objects.buffer_table, candidate)) {
         return candidate;
     }
     if (candidate->transient_batch_buffer) {
@@ -1393,7 +1393,7 @@ Framebuffer *mglRendererGetValidatedFramebuffer(GLMContext ctx, const char *wher
         return NULL;
     }
 
-    Framebuffer *fbo = ctx->active_state->framebuffer;
+    Framebuffer *fbo = ctx->state.framebuffer;
     if (!fbo) {
         return NULL;
     }
@@ -1401,18 +1401,18 @@ Framebuffer *mglRendererGetValidatedFramebuffer(GLMContext ctx, const char *wher
     if (!mglObjectPointerLooksPlausible(fbo)) {
         fprintf(stderr, "MGL FBO INVALID in %s: framebuffer=%p (suspicious pseudo-pointer)\n",
               where ? where : "unknown", fbo);
-        if (ctx->active_state->readbuffer == fbo) {
-            ctx->active_state->readbuffer = NULL;
+        if (ctx->state.readbuffer == fbo) {
+            ctx->state.readbuffer = NULL;
         }
-        ctx->active_state->framebuffer = NULL;
+        ctx->state.framebuffer = NULL;
         mglRendererSyncFramebufferBindingNames(ctx);
-        mglMarkStateDirtyBits(ctx->active_state, (DIRTY_FBO | DIRTY_STATE));
+        mglMarkStateDirtyBits(&ctx->state, (DIRTY_FBO | DIRTY_STATE));
         return NULL;
     }
 
     /* Fast path: hashtable membership implies memory is valid (table holds
      * a live reference), so fields can be read directly. */
-    if (mglRendererPointerInHashTable(&ctx->active_state->framebuffer_table, fbo)) {
+    if (mglRendererPointerInHashTable(&ctx->objects.framebuffer_table, fbo)) {
         return fbo;
     }
 
@@ -1420,12 +1420,12 @@ Framebuffer *mglRendererGetValidatedFramebuffer(GLMContext ctx, const char *wher
      * batch FBOs), so a non-member pointer is stale — fail closed. */
     fprintf(stderr, "MGL FBO INVALID in %s: framebuffer=%p (not found in sane framebuffer_table)\n",
           where ? where : "unknown", fbo);
-    if (ctx->active_state->readbuffer == fbo) {
-        ctx->active_state->readbuffer = NULL;
+    if (ctx->state.readbuffer == fbo) {
+        ctx->state.readbuffer = NULL;
     }
-    ctx->active_state->framebuffer = NULL;
+    ctx->state.framebuffer = NULL;
     mglRendererSyncFramebufferBindingNames(ctx);
-    mglMarkStateDirtyBits(ctx->active_state, (DIRTY_FBO | DIRTY_STATE));
+    mglMarkStateDirtyBits(&ctx->state, (DIRTY_FBO | DIRTY_STATE));
     return NULL;
 }
 
@@ -1448,7 +1448,7 @@ unsigned long mglRendererBuildCurrentVertexAttribBytes(GLMContext ctx,
         return 0u;
     }
     const CurrentVertexAttrib *current =
-        &ctx->active_state->current_vertex_attrib[attribute];
+        &ctx->state.current_vertex_attrib[attribute];
     uint32_t packType = (uint32_t)attrib->type;
     uint32_t packSize = (uint32_t)attrib->size;
     Program *program = mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
@@ -1496,7 +1496,7 @@ static int mglVertexAttribNeedsConvertedMetalStream(Program *program,
     return 0;
 }
 
-int mglRenderVertexBufferIndexForAttribute(GLMContext ctx, GLMState *state, int attribute, const char *where)
+int mglRenderVertexBufferIndexForAttribute(GLMContext ctx, MGLGlMachineState *state, int attribute, const char *where)
 {
     if (attribute < 0 || attribute >= MAX_ATTRIBS) {
         fprintf(stderr, "MGL ERROR: getVertexBufferIndexWithAttributeSet invalid attribute=%d\n", attribute);
@@ -2785,7 +2785,7 @@ Buffer *getElementBuffer(GLMContext ctx)
 
 Buffer *getIndirectBuffer(GLMContext ctx)
 {
-    Buffer *gl_indirect_buffer = ctx->active_state->buffers[_DRAW_INDIRECT_BUFFER];
+    Buffer *gl_indirect_buffer = ctx->state.buffers[_DRAW_INDIRECT_BUFFER];
 
     return gl_indirect_buffer;
 }

@@ -71,7 +71,7 @@ extern bool mglRenderCheckForDirtyBufferData(GLMContext ctx,
 extern bool mglRenderUpdateDirtyBaseBufferList(GLMContext ctx,
                                                BufferMapList *buffer_map_list,
                                                const char *where);
-extern int mglRenderVertexBufferIndexForAttribute(GLMContext ctx, GLMState *state,
+extern int mglRenderVertexBufferIndexForAttribute(GLMContext ctx, MGLGlMachineState *state,
                                                   int attribute,
                                                   const char *where);
 
@@ -88,9 +88,9 @@ extern int mglRenderVertexBufferIndexForAttribute(GLMContext ctx, GLMState *stat
 
 /* MGL_STATE() from MGLRenderer_Private.h, expressed in C: the core state's
  * active pointer wins, NULL means "the context's own state". */
-static GLMState *mglBufferMapState(const MGLRendererStateView *areas)
+static MGLGlMachineState *mglBufferMapState(const MGLRendererStateView *areas)
 {
-    return areas->ctx ? areas->ctx->active_state : NULL;
+    return areas->ctx ? &areas->ctx->state : NULL;
 }
 
 /* C twin of the Objective-C inline in MGLRenderer+Draw_Private.h (same policy,
@@ -318,7 +318,7 @@ bool mglRendererMapShaderBufferResourcesViaPlan(
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
-    GLMState *state = mglBufferMapState(&areas);
+    MGLGlMachineState *state = mglBufferMapState(&areas);
 
     if (!program || !stagePlan || !stagePlan->valid || !buffer_map) {
         return false;
@@ -575,7 +575,7 @@ bool mglRendererMapShaderBufferResourcesViaPlan(
 
             /* Recover from name/object map skew. */
             if (!buf && baseBinding->buffer != 0) {
-                Buffer *resolved = (Buffer *)searchHashTable(&state->buffer_table,
+                Buffer *resolved = (Buffer *)searchHashTable(&ctx->objects.buffer_table,
                                                              baseBinding->buffer);
                 resolved = mglRendererGetValidatedBuffer(ctx, resolved,
                                                          "mapShaderBufferResourcesViaPlan(base,recover)",
@@ -794,7 +794,7 @@ bool mglRendererMapBuffersToMTL(void *renderer)
 {
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
-    GLMState *state = mglBufferMapState(&areas);
+    MGLGlMachineState *state = mglBufferMapState(&areas);
 
     const int vertexStage = areas.tess_native_tes_active
         ? _TESS_EVALUATION_SHADER : _VERTEX_SHADER;

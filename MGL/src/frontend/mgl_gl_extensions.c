@@ -64,7 +64,7 @@ static void mglSetCurrentVertexAttribFloat(GLMContext ctx,
 	ERROR_CHECK_RETURN(ctx, GL_INVALID_OPERATION);
 	ERROR_CHECK_RETURN(index < MAX_ATTRIBS, GL_INVALID_VALUE);
 
-	CurrentVertexAttrib *attrib = &STATE(current_vertex_attrib)[index];
+	CurrentVertexAttrib *attrib = &(ctx->state.current_vertex_attrib)[index];
 	attrib->f[0] = x;
 	attrib->f[1] = y;
 	attrib->f[2] = z;
@@ -90,7 +90,7 @@ static void mglSetCurrentVertexAttribInt(GLMContext ctx,
 	ERROR_CHECK_RETURN(ctx, GL_INVALID_OPERATION);
 	ERROR_CHECK_RETURN(index < MAX_ATTRIBS, GL_INVALID_VALUE);
 
-	CurrentVertexAttrib *attrib = &STATE(current_vertex_attrib)[index];
+	CurrentVertexAttrib *attrib = &(ctx->state.current_vertex_attrib)[index];
 	attrib->i[0] = x;
 	attrib->i[1] = y;
 	attrib->i[2] = z;
@@ -116,7 +116,7 @@ static void mglSetCurrentVertexAttribUInt(GLMContext ctx,
 	ERROR_CHECK_RETURN(ctx, GL_INVALID_OPERATION);
 	ERROR_CHECK_RETURN(index < MAX_ATTRIBS, GL_INVALID_VALUE);
 
-	CurrentVertexAttrib *attrib = &STATE(current_vertex_attrib)[index];
+	CurrentVertexAttrib *attrib = &(ctx->state.current_vertex_attrib)[index];
 	attrib->u[0] = x;
 	attrib->u[1] = y;
 	attrib->u[2] = z;
@@ -142,7 +142,7 @@ static void mglSetCurrentVertexAttribDouble(GLMContext ctx,
 	ERROR_CHECK_RETURN(ctx, GL_INVALID_OPERATION);
 	ERROR_CHECK_RETURN(index < MAX_ATTRIBS, GL_INVALID_VALUE);
 
-	CurrentVertexAttrib *attrib = &STATE(current_vertex_attrib)[index];
+	CurrentVertexAttrib *attrib = &(ctx->state.current_vertex_attrib)[index];
 	attrib->d[0] = x;
 	attrib->d[1] = y;
 	attrib->d[2] = z;
@@ -273,7 +273,7 @@ static size_t mgl_round_up_16(size_t value)
 
 static GLuint mgl_effective_max_viewports(GLMContext ctx)
 {
-	GLuint max_viewports = ctx ? STATE(var).max_viewports : 1;
+	GLuint max_viewports = ctx ? (ctx->state.var).max_viewports : 1;
 	if (max_viewports == 0 || max_viewports > MGL_MAX_VIEWPORTS) {
 		max_viewports = MGL_MAX_VIEWPORTS;
 	}
@@ -504,11 +504,11 @@ void mglRecordActivePipelineStatisticsQueryDraw(GLMContext ctx, GLenum mode,
 	/* GL_PRIMITIVE_RESTART: restart indices are not submitted vertices.
 	 * CTS pipeline-stats harness plants exactly one restart index in the
 	 * element stream when the cap is enabled. */
-	if (indexed && STATE(caps).primitive_restart && verts_per > 0u)
+	if (indexed && (ctx->caps).primitive_restart && verts_per > 0u)
 		verts_per -= 1u;
 	GLuint64 verts = verts_per * instances;
-	GLuint patch_vertices = STATE(var).patch_vertices
-		? STATE(var).patch_vertices
+	GLuint patch_vertices = (ctx->state.var).patch_vertices
+		? (ctx->state.var).patch_vertices
 		: 3u;
 	GLuint64 prims_per =
 		mgl_pipeline_primitive_count(mode, verts_per, patch_vertices);
@@ -590,7 +590,7 @@ void mglRecordActivePrimitiveQueryDrawIndexed(GLMContext ctx,
 			written_query->result += written;
 	}
 
-	TransformFeedback *xfb = STATE(transform_feedback);
+	TransformFeedback *xfb = (ctx->state.transform_feedback);
 	if (xfb && xfb->active && !xfb->paused) {
 		/* GL 4.6 §13.3: overflow means some primitive on the stream was
 		 * not written for lack of buffer space. */
@@ -658,8 +658,8 @@ GLboolean mglHasActivePrimitiveQuery(GLMContext ctx)
 
 GLboolean mglShouldSkipConditionalRender(GLMContext ctx)
 {
-	return (ctx && STATE(conditional_render_active) &&
-	        STATE(conditional_render_skip)) ? GL_TRUE : GL_FALSE;
+	return (ctx && (ctx->misc.conditional_render_active) &&
+	        (ctx->misc.conditional_render_skip)) ? GL_TRUE : GL_FALSE;
 }
 
 static QueryObject *mgl_find_query(GLMContext ctx, GLuint id)
@@ -1960,7 +1960,7 @@ void mglBeginConditionalRender(GLMContext ctx, GLuint id, GLenum mode)
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_ENUM);
 		return;
 	}
-	if (STATE(conditional_render_active))
+	if ((ctx->misc.conditional_render_active))
 	{
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
 		return;
@@ -2005,10 +2005,10 @@ void mglBeginConditionalRender(GLMContext ctx, GLuint id, GLenum mode)
 			passed = !passed;
 	}
 
-	STATE(conditional_render_active) = GL_TRUE;
-	STATE(conditional_render_skip) = passed ? GL_FALSE : GL_TRUE;
-	STATE(conditional_render_query) = id;
-	STATE(conditional_render_mode) = mode;
+	(ctx->misc.conditional_render_active) = GL_TRUE;
+	(ctx->misc.conditional_render_skip) = passed ? GL_FALSE : GL_TRUE;
+	(ctx->misc.conditional_render_query) = id;
+	(ctx->misc.conditional_render_mode) = mode;
 }
 
 static void mglBeginQueryAtIndex(GLMContext ctx, GLenum target,
@@ -2095,17 +2095,17 @@ void mglBeginQueryIndexed(GLMContext ctx, GLenum target, GLuint index, GLuint id
 
 void mglBeginTransformFeedback(GLMContext ctx, GLenum primitiveMode)
 {
-	if (!STATE(transform_feedback))
+	if (!(ctx->state.transform_feedback))
 	{
-		STATE(transform_feedback) = getTransformFeedback(ctx, 0);
-		if (!STATE(transform_feedback))
+		(ctx->state.transform_feedback) = getTransformFeedback(ctx, 0);
+		if (!(ctx->state.transform_feedback))
 		{
 			mglDispatchError(ctx, __FUNCTION__, GL_OUT_OF_MEMORY);
 			return;
 		}
 	}
 
-	if (STATE(transform_feedback)->active)
+	if ((ctx->state.transform_feedback)->active)
 	{
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
 		return;
@@ -2115,9 +2115,9 @@ void mglBeginTransformFeedback(GLMContext ctx, GLenum primitiveMode)
 	 * binding point used by those varyings must have a buffer.  With a
 	 * bound program pipeline and UseProgram(0), the last vertex-processing
 	 * stage of the pipeline owns the capture varyings. */
-	Program *prog = STATE(program);
-	if (!prog && STATE(program_pipeline)) {
-		ProgramPipeline *pp = STATE(program_pipeline);
+	Program *prog = (ctx->state.program);
+	if (!prog && (ctx->state.program_pipeline)) {
+		ProgramPipeline *pp = (ctx->state.program_pipeline);
 		if (pp->stage_programs[_GEOMETRY_SHADER])
 			prog = pp->stage_programs[_GEOMETRY_SHADER];
 		else if (pp->stage_programs[_TESS_EVALUATION_SHADER])
@@ -2140,7 +2140,7 @@ void mglBeginTransformFeedback(GLMContext ctx, GLenum primitiveMode)
 			nbuf = 1;
 		for (GLsizei i = 0; i < nbuf; i++) {
 			BufferBaseTarget *slot =
-				&STATE(buffer_base)[_TRANSFORM_FEEDBACK_BUFFER].buffers[i];
+				&(ctx->state.buffer_base)[_TRANSFORM_FEEDBACK_BUFFER].buffers[i];
 			if (!slot->buf && slot->buffer == 0u) {
 				mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
 				return;
@@ -2148,15 +2148,15 @@ void mglBeginTransformFeedback(GLMContext ctx, GLenum primitiveMode)
 		}
 	}
 
-	STATE(transform_feedback)->active = GL_TRUE;
-	STATE(transform_feedback)->paused = GL_FALSE;
-	STATE(transform_feedback)->primitive_mode = primitiveMode;
-	STATE(transform_feedback)->primitives_generated = 0;
-	STATE(transform_feedback)->primitives_written = 0;
-	bzero(STATE(transform_feedback)->buffer_write_offsets,
-	      sizeof(STATE(transform_feedback)->buffer_write_offsets));
-	bzero(STATE(transform_feedback)->stream_vertices,
-	      sizeof(STATE(transform_feedback)->stream_vertices));
+	(ctx->state.transform_feedback)->active = GL_TRUE;
+	(ctx->state.transform_feedback)->paused = GL_FALSE;
+	(ctx->state.transform_feedback)->primitive_mode = primitiveMode;
+	(ctx->state.transform_feedback)->primitives_generated = 0;
+	(ctx->state.transform_feedback)->primitives_written = 0;
+	bzero((ctx->state.transform_feedback)->buffer_write_offsets,
+	      sizeof((ctx->state.transform_feedback)->buffer_write_offsets));
+	bzero((ctx->state.transform_feedback)->stream_vertices,
+	      sizeof((ctx->state.transform_feedback)->stream_vertices));
 	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
 		(void)mglRecPushXfbControl(ctx->fe_recorder, MGL_PKT_XFB_BEGIN, (uint32_t)primitiveMode);
 	}
@@ -2228,7 +2228,7 @@ void mglBindFragDataLocationIndexed(GLMContext ctx, GLuint program, GLuint color
 
 static void mglTransformFeedbackBindingsChanged(GLMContext ctx)
 {
-	mglBufferBaseRebuildActiveMask(&STATE(buffer_base)[_TRANSFORM_FEEDBACK_BUFFER]);
+	mglBufferBaseRebuildActiveMask(&(ctx->state.buffer_base)[_TRANSFORM_FEEDBACK_BUFFER]);
 	mglMarkStateDirtyBits(&ctx->state, (DIRTY_BUFFER | DIRTY_BUFFER_BASE_STATE));
 }
 
@@ -2239,7 +2239,7 @@ static void mglSwitchTransformFeedbackBindings(GLMContext ctx,
                                                TransformFeedback *from,
                                                TransformFeedback *to)
 {
-	BufferBase *base = &STATE(buffer_base)[_TRANSFORM_FEEDBACK_BUFFER];
+	BufferBase *base = &(ctx->state.buffer_base)[_TRANSFORM_FEEDBACK_BUFFER];
 
 	if (from == to)
 		return;
@@ -2253,10 +2253,10 @@ static BufferBaseTarget *mglTransformFeedbackSlot(GLMContext ctx,
                                                   TransformFeedback *xfb,
                                                   GLuint index)
 {
-	TransformFeedback *bound = STATE(transform_feedback)
-		? STATE(transform_feedback) : findTransformFeedback(ctx, 0);
+	TransformFeedback *bound = (ctx->state.transform_feedback)
+		? (ctx->state.transform_feedback) : findTransformFeedback(ctx, 0);
 	return xfb == bound
-		? &STATE(buffer_base)[_TRANSFORM_FEEDBACK_BUFFER].buffers[index]
+		? &(ctx->state.buffer_base)[_TRANSFORM_FEEDBACK_BUFFER].buffers[index]
 		: &xfb->buffers[index];
 }
 
@@ -2269,16 +2269,16 @@ void mglBindTransformFeedback(GLMContext ctx, GLenum target, GLuint id)
     }
 
     // Can't bind if current transform feedback is active and not paused
-    if (STATE(transform_feedback) && 
-        STATE(transform_feedback)->active && 
-        !STATE(transform_feedback)->paused)
+    if ((ctx->state.transform_feedback) && 
+        (ctx->state.transform_feedback)->active && 
+        !(ctx->state.transform_feedback)->paused)
     {
         mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
         return;
     }
 
-    TransformFeedback *current = STATE(transform_feedback)
-        ? STATE(transform_feedback) : getTransformFeedback(ctx, 0);
+    TransformFeedback *current = (ctx->state.transform_feedback)
+        ? (ctx->state.transform_feedback) : getTransformFeedback(ctx, 0);
     TransformFeedback *ptr = getTransformFeedback(ctx, id);
     if (!current || !ptr)
     {
@@ -2291,7 +2291,7 @@ void mglBindTransformFeedback(GLMContext ctx, GLenum target, GLuint id)
         ptr->created = GL_TRUE;
     }
     mglSwitchTransformFeedbackBindings(ctx, current, ptr);
-    STATE(transform_feedback) = ptr;
+    (ctx->state.transform_feedback) = ptr;
 }
 
 void mglClampColor(GLMContext ctx, GLenum target, GLenum clamp)
@@ -2301,7 +2301,7 @@ void mglClampColor(GLMContext ctx, GLenum target, GLenum clamp)
 		ERROR_RETURN(GL_INVALID_ENUM);
 		return;
 	}
-	STATE(var.clamp_read_color) = clamp;
+	(ctx->state.var.clamp_read_color) = clamp;
 }
 
 void mglClearBufferiv(GLMContext ctx, GLenum buffer, GLint drawbuffer, const GLint *value)
@@ -2312,7 +2312,7 @@ void mglClearBufferiv(GLMContext ctx, GLenum buffer, GLint drawbuffer, const GLi
 		return;
 	}
 
-	GLuint maxDrawBuffers = STATE(var.max_draw_buffers);
+	GLuint maxDrawBuffers = (ctx->state.var.max_draw_buffers);
 	if (maxDrawBuffers == 0 || maxDrawBuffers > MAX_COLOR_ATTACHMENTS)
 		maxDrawBuffers = MAX_COLOR_ATTACHMENTS;
 
@@ -2358,7 +2358,7 @@ void mglClearBufferuiv(GLMContext ctx, GLenum buffer, GLint drawbuffer, const GL
 		ERROR_RETURN(GL_INVALID_VALUE);
 		return;
 	}
-	GLuint maxDrawBuffers = STATE(var.max_draw_buffers);
+	GLuint maxDrawBuffers = (ctx->state.var.max_draw_buffers);
 	if (maxDrawBuffers == 0 || maxDrawBuffers > MAX_COLOR_ATTACHMENTS)
 		maxDrawBuffers = MAX_COLOR_ATTACHMENTS;
 
@@ -2398,9 +2398,9 @@ void mglClipControl(GLMContext ctx, GLenum origin, GLenum depth)
 		return;
 	}
 
-	STATE(var.clip_origin) = origin;
-	STATE(var.clip_depth_mode) = depth;
-	mglMarkStateDirtyBits(ctx->active_state, DIRTY_RENDER_STATE | DIRTY_PROGRAM);
+	(ctx->state.var.clip_origin) = origin;
+	(ctx->state.var.clip_depth_mode) = depth;
+	mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE | DIRTY_PROGRAM);
 	mglContextSyncFeBlocks(ctx, 1u << 0 /* MGL_BLK_RASTER */);
 }
 
@@ -2420,17 +2420,17 @@ void mglColorMaski(GLMContext ctx, GLuint index, GLboolean r, GLboolean g, GLboo
 	b = b ? GL_TRUE : GL_FALSE;
 	a = a ? GL_TRUE : GL_FALSE;
 
-	STATE(caps.use_color_mask[index]) = (r == GL_FALSE ||
+	(ctx->caps.use_color_mask[index]) = (r == GL_FALSE ||
 	                                     g == GL_FALSE ||
 	                                     b == GL_FALSE ||
 	                                     a == GL_FALSE) ? GL_TRUE : GL_FALSE;
-	STATE(var.color_writemask[index][0]) = r ? GL_TRUE : GL_FALSE;
-	STATE(var.color_writemask[index][1]) = g ? GL_TRUE : GL_FALSE;
-	STATE(var.color_writemask[index][2]) = b ? GL_TRUE : GL_FALSE;
-	STATE(var.color_writemask[index][3]) = a ? GL_TRUE : GL_FALSE;
+	(ctx->state.var.color_writemask[index][0]) = r ? GL_TRUE : GL_FALSE;
+	(ctx->state.var.color_writemask[index][1]) = g ? GL_TRUE : GL_FALSE;
+	(ctx->state.var.color_writemask[index][2]) = b ? GL_TRUE : GL_FALSE;
+	(ctx->state.var.color_writemask[index][3]) = a ? GL_TRUE : GL_FALSE;
 
 	// Color write masks are part of the Metal pipeline descriptor.
-	mglMarkStateDirtyBits(ctx->active_state, DIRTY_RENDER_STATE | DIRTY_ALPHA_STATE);
+	mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE | DIRTY_ALPHA_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 2 /* MGL_BLK_BLEND */);
 }
 
@@ -3053,7 +3053,7 @@ void mglCreateTransformFeedbacks(GLMContext ctx, GLsizei n, GLuint *ids)
 
 	for (GLsizei i = 0; i < n; i++)
 	{
-		ids[i] = getNewName(&STATE(transform_feedback_table));
+		ids[i] = getNewName(&(ctx->objects.transform_feedback_table));
 		if (ids[i] == 0)
 		{
 			mglDispatchError(ctx, __FUNCTION__, GL_OUT_OF_MEMORY);
@@ -3145,7 +3145,7 @@ static GLboolean mglDebugRuleCovers(const MGLDebugControlRule *n,
 
 static GLboolean mglDebugAddRule(GLMContext ctx, const MGLDebugControlRule *n)
 {
-	GLuint g = STATE(var.debug_group_stack_depth) - 1u;
+	GLuint g = (ctx->state.var.debug_group_stack_depth) - 1u;
 	GLuint w = 0u;
 	for (GLuint i = 0u; i < ctx->debug_groups[g].rule_count; i++) {
 		if (!mglDebugRuleCovers(n, &ctx->debug_groups[g].rules[i]))
@@ -3162,7 +3162,7 @@ static GLboolean mglDebugAddRule(GLMContext ctx, const MGLDebugControlRule *n)
 static GLboolean mglDebugMessageEnabled(GLMContext ctx, GLenum source, GLenum type,
                                         GLuint id, GLenum severity)
 {
-	GLuint g = STATE(var.debug_group_stack_depth) - 1u;
+	GLuint g = (ctx->state.var.debug_group_stack_depth) - 1u;
 	GLboolean enabled = severity != GL_DEBUG_SEVERITY_LOW;
 	for (GLuint i = 0u; i < ctx->debug_groups[g].rule_count; i++) {
 		const MGLDebugControlRule *r = &ctx->debug_groups[g].rules[i];
@@ -3218,7 +3218,7 @@ void mglDebugMessageControl(GLMContext ctx, GLenum source, GLenum type, GLenum s
 static void mglDebugEmit(GLMContext ctx, GLenum source, GLenum type, GLuint id,
                          GLenum severity, GLsizei length, const GLchar *buf)
 {
-	if (!ctx || !STATE(caps.debug_output) ||
+	if (!ctx || !(ctx->caps.debug_output) ||
 	    !mglDebugMessageEnabled(ctx, source, type, id, severity))
 		return;
 	GLsizei n = length;
@@ -3253,7 +3253,7 @@ static void mglDebugEmit(GLMContext ctx, GLenum source, GLenum type, GLuint id,
 
 void mglDebugMessageInsert(GLMContext ctx, GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar *buf)
 {
-	if (!ctx || !STATE(caps.debug_output))
+	if (!ctx || !(ctx->caps.debug_output))
 		return;
 	if ((source != GL_DEBUG_SOURCE_APPLICATION &&
 	     source != GL_DEBUG_SOURCE_THIRD_PARTY) ||
@@ -3266,7 +3266,7 @@ void mglDebugMessageInsert(GLMContext ctx, GLenum source, GLenum type, GLuint id
 		return;
 	}
 	size_t n = length < 0 ? strlen(buf) : (size_t)length;
-	if (n >= (size_t)STATE(var.max_debug_message_length)) {
+	if (n >= (size_t)(ctx->state.var.max_debug_message_length)) {
 		ERROR_RETURN(GL_INVALID_VALUE);
 		return;
 	}
@@ -3337,16 +3337,16 @@ void mglDeleteTransformFeedbacks(GLMContext ctx, GLsizei n, const GLuint *ids)
         }
             
         // If deleting currently bound transform feedback, unbind it
-        if (STATE(transform_feedback) == ptr)
+        if ((ctx->state.transform_feedback) == ptr)
         {
             TransformFeedback *default_xfb = getTransformFeedback(ctx, 0);
             if (default_xfb)
                 mglSwitchTransformFeedbackBindings(ctx, NULL, default_xfb);
-            STATE(transform_feedback) = default_xfb;
+            (ctx->state.transform_feedback) = default_xfb;
         }
         
         // Remove from hash table and free
-        deleteHashElement(&STATE(transform_feedback_table), ids[i]);
+        deleteHashElement(&(ctx->objects.transform_feedback_table), ids[i]);
         free(ptr->debug_label);
         free(ptr);
     }
@@ -3366,11 +3366,11 @@ void mglDepthRangeArrayv(GLMContext ctx, GLuint first, GLsizei count, const GLdo
 		f = f < 0.0 ? 0.0 : (f > 1.0 ? 1.0 : f);
 		if (index >= MGL_MAX_VIEWPORTS)
 			continue;
-		STATE(depth_range_array)[index][0] = n;
-		STATE(depth_range_array)[index][1] = f;
+		(ctx->state.depth_range_array)[index][0] = n;
+		(ctx->state.depth_range_array)[index][1] = f;
 		if (index == 0) {
-			STATE(var).depth_range[0] = n;
-			STATE(var).depth_range[1] = f;
+			(ctx->state.var).depth_range[0] = n;
+			(ctx->state.var).depth_range[1] = f;
 		}
 		mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
 	}
@@ -3383,11 +3383,11 @@ void mglDepthRangeIndexed(GLMContext ctx, GLuint index, GLdouble n, GLdouble f)
 	ERROR_CHECK_RETURN(index < MGL_MAX_VIEWPORTS, GL_INVALID_VALUE);
 	n = n < 0.0 ? 0.0 : (n > 1.0 ? 1.0 : n);
 	f = f < 0.0 ? 0.0 : (f > 1.0 ? 1.0 : f);
-	STATE(depth_range_array)[index][0] = n;
-	STATE(depth_range_array)[index][1] = f;
+	(ctx->state.depth_range_array)[index][0] = n;
+	(ctx->state.depth_range_array)[index][1] = f;
 	if (index == 0) {
-		STATE(var).depth_range[0] = n;
-		STATE(var).depth_range[1] = f;
+		(ctx->state.var).depth_range[0] = n;
+		(ctx->state.var).depth_range[1] = f;
 	}
 	mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 3 /* MGL_BLK_VIEWPORT */);
@@ -3407,7 +3407,7 @@ static void mglDrawTransformFeedbackCommon(GLMContext ctx, GLenum mode, GLuint i
 	TransformFeedback *xfb = id ? findTransformFeedback(ctx, id)
 	                            : getTransformFeedback(ctx, 0);
 
-	ERROR_CHECK_RETURN(stream < STATE(var.max_vertex_streams) &&
+	ERROR_CHECK_RETURN(stream < (ctx->state.var.max_vertex_streams) &&
 	                   stream < MGL_QUERY_MAX_INDEX, GL_INVALID_VALUE);
 	ERROR_CHECK_RETURN(xfb && (id == 0 || xfb->created), GL_INVALID_VALUE);
 	ERROR_CHECK_RETURN(instancecount >= 0, GL_INVALID_VALUE);
@@ -3418,7 +3418,7 @@ static void mglDrawTransformFeedbackCommon(GLMContext ctx, GLenum mode, GLuint i
 	 * Validate even when captured count is zero so CTS negative mode
 	 * checks still see INVALID_OPERATION. */
 	{
-		Program *prog = STATE(program);
+		Program *prog = (ctx->state.program);
 		if (prog && prog->shader_slots[_GEOMETRY_SHADER]) {
 			GLenum out = prog->geometry_output_type;
 			if (out == GL_POINTS && mode != GL_POINTS) {
@@ -3475,16 +3475,16 @@ void mglDrawTransformFeedbackStreamInstanced(GLMContext ctx, GLenum mode, GLuint
 
 void mglEndConditionalRender(GLMContext ctx)
 {
-	if (!STATE(conditional_render_active))
+	if (!(ctx->misc.conditional_render_active))
 	{
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
 		return;
 	}
 
-	STATE(conditional_render_active) = GL_FALSE;
-	STATE(conditional_render_skip) = GL_FALSE;
-	STATE(conditional_render_query) = 0;
-	STATE(conditional_render_mode) = 0;
+	(ctx->misc.conditional_render_active) = GL_FALSE;
+	(ctx->misc.conditional_render_skip) = GL_FALSE;
+	(ctx->misc.conditional_render_query) = 0;
+	(ctx->misc.conditional_render_mode) = 0;
 }
 
 static void mglEndQueryAtIndex(GLMContext ctx, GLenum target, GLuint index)
@@ -3569,18 +3569,18 @@ void mglEndQueryIndexed(GLMContext ctx, GLenum target, GLuint index)
 
 void mglEndTransformFeedback(GLMContext ctx)
 {
-	if (!STATE(transform_feedback) || !STATE(transform_feedback)->active)
+	if (!(ctx->state.transform_feedback) || !(ctx->state.transform_feedback)->active)
 	{
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
 		return;
 	}
 
-	STATE(transform_feedback)->active = GL_FALSE;
-	STATE(transform_feedback)->paused = GL_FALSE;
-	memcpy(STATE(transform_feedback)->draw_vertices,
-	       STATE(transform_feedback)->stream_vertices,
-	       sizeof(STATE(transform_feedback)->draw_vertices));
-	STATE(transform_feedback)->ended = GL_TRUE;
+	(ctx->state.transform_feedback)->active = GL_FALSE;
+	(ctx->state.transform_feedback)->paused = GL_FALSE;
+	memcpy((ctx->state.transform_feedback)->draw_vertices,
+	       (ctx->state.transform_feedback)->stream_vertices,
+	       sizeof((ctx->state.transform_feedback)->draw_vertices));
+	(ctx->state.transform_feedback)->ended = GL_TRUE;
 	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
 		(void)mglRecPushXfbControl(ctx->fe_recorder, MGL_PKT_XFB_END, 0u);
 	}
@@ -3614,7 +3614,7 @@ void mglGenTransformFeedbacks(GLMContext ctx, GLsizei n, GLuint *ids)
 
     for (GLsizei i = 0; i < n; i++)
     {
-        ids[i] = getNewName(&STATE(transform_feedback_table));
+        ids[i] = getNewName(&(ctx->objects.transform_feedback_table));
 		if (ids[i] == 0)
 		{
 			mglDispatchError(ctx, __FUNCTION__, GL_OUT_OF_MEMORY);
@@ -4201,19 +4201,19 @@ void mglGetDoublei_v(GLMContext ctx, GLenum target, GLuint index, GLdouble *data
 		case GL_VIEWPORT:
 			ERROR_CHECK_RETURN(index < mgl_effective_max_viewports(ctx), GL_INVALID_VALUE);
 			for (int i = 0; i < 4; i++) {
-				data[i] = (GLdouble)STATE(viewport_array)[index][i];
+				data[i] = (GLdouble)(ctx->state.viewport_array)[index][i];
 			}
 			return;
 		case GL_SCISSOR_BOX:
 			ERROR_CHECK_RETURN(index < mgl_effective_max_viewports(ctx), GL_INVALID_VALUE);
 			for (int i = 0; i < 4; i++) {
-				data[i] = (GLdouble)STATE(scissor_box_array)[index][i];
+				data[i] = (GLdouble)(ctx->state.scissor_box_array)[index][i];
 			}
 			return;
 		case GL_DEPTH_RANGE:
 			ERROR_CHECK_RETURN(index < mgl_effective_max_viewports(ctx), GL_INVALID_VALUE);
-			data[0] = STATE(depth_range_array)[index][0];
-			data[1] = STATE(depth_range_array)[index][1];
+			data[0] = (ctx->state.depth_range_array)[index][0];
+			data[1] = (ctx->state.depth_range_array)[index][1];
 			return;
 		default:
 			break;
@@ -4234,19 +4234,19 @@ void mglGetFloati_v(GLMContext ctx, GLenum target, GLuint index, GLfloat *data)
 		case GL_VIEWPORT:
 			ERROR_CHECK_RETURN(index < mgl_effective_max_viewports(ctx), GL_INVALID_VALUE);
 			for (int i = 0; i < 4; i++) {
-				data[i] = STATE(viewport_array)[index][i];
+				data[i] = (ctx->state.viewport_array)[index][i];
 			}
 			return;
 		case GL_SCISSOR_BOX:
 			ERROR_CHECK_RETURN(index < mgl_effective_max_viewports(ctx), GL_INVALID_VALUE);
 			for (int i = 0; i < 4; i++) {
-				data[i] = (GLfloat)STATE(scissor_box_array)[index][i];
+				data[i] = (GLfloat)(ctx->state.scissor_box_array)[index][i];
 			}
 			return;
 		case GL_DEPTH_RANGE:
 			ERROR_CHECK_RETURN(index < mgl_effective_max_viewports(ctx), GL_INVALID_VALUE);
-			data[0] = (GLfloat)STATE(depth_range_array)[index][0];
-			data[1] = (GLfloat)STATE(depth_range_array)[index][1];
+			data[0] = (GLfloat)(ctx->state.depth_range_array)[index][0];
+			data[1] = (GLfloat)(ctx->state.depth_range_array)[index][1];
 			return;
 		default:
 			break;
@@ -4314,8 +4314,8 @@ void mglGetMultisamplefv(GLMContext ctx, GLenum pname, GLuint index, GLfloat *va
 	 * get_sample_position() returns in the shader, so the CPU-side query
 	 * (glGetMultisamplefv) and the GPU-side gl_SamplePosition agree. */
 	GLsizei samples = 1;
-	if (ctx && STATE(framebuffer)) {
-		Framebuffer *fbo = STATE(framebuffer);
+	if (ctx && (ctx->state.framebuffer)) {
+		Framebuffer *fbo = (ctx->state.framebuffer);
 		GLint sc = (GLint)fbo->default_samples;
 		if (sc <= 1) {
 			FBOAttachment *a = &fbo->color_attachments[0];
@@ -5003,7 +5003,7 @@ void mglGetProgramInterfaceiv(GLMContext ctx, GLuint program, GLenum programInte
 void mglGetProgramPipelineInfoLog(GLMContext ctx, GLuint pipeline, GLsizei bufSize, GLsizei *length, GLchar *infoLog)
 {
 	ProgramPipeline *pp =
-		(ProgramPipeline *)searchHashTable(&STATE(program_pipeline_table), pipeline);
+		(ProgramPipeline *)searchHashTable(&(ctx->objects.program_pipeline_table), pipeline);
 	if (!pp)
 	{
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_VALUE);
@@ -5022,7 +5022,7 @@ void mglGetProgramPipelineInfoLog(GLMContext ctx, GLuint pipeline, GLsizei bufSi
 void mglGetProgramPipelineiv(GLMContext ctx, GLuint pipeline, GLenum pname, GLint *params)
 {
 	ProgramPipeline *pp =
-		(ProgramPipeline *)searchHashTable(&STATE(program_pipeline_table), pipeline);
+		(ProgramPipeline *)searchHashTable(&(ctx->objects.program_pipeline_table), pipeline);
 	if (!params)
 	{
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_VALUE);
@@ -6733,7 +6733,7 @@ void mglGetQueryIndexediv(GLMContext ctx, GLenum target, GLuint index, GLenum pn
 /* GL 4.6 §4.2.3: with a QUERY_BUFFER bound, params is an offset into it. */
 static GLuint mgl_bound_query_buffer(GLMContext ctx)
 {
-	Buffer *buf = STATE(buffers[_QUERY_BUFFER]);
+	Buffer *buf = (ctx->state.buffers[_QUERY_BUFFER]);
 	return buf ? buf->name : 0u;
 }
 
@@ -7025,7 +7025,7 @@ void mglGetTransformFeedbacki64_v(GLMContext ctx, GLuint xfb, GLenum pname, GLui
 	}
 	/* GL 4.6 §22.2 / CTS xfb_errors: index must be < MAX_TRANSFORM_FEEDBACK_BUFFERS
 	 * (not the larger generic MAX_BINDABLE_BUFFERS UBO/SSBO budget). */
-	GLuint maxXfb = STATE(var).max_transform_feedback_buffers;
+	GLuint maxXfb = (ctx->state.var).max_transform_feedback_buffers;
 	if (maxXfb == 0u || maxXfb > MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS)
 		maxXfb = MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS;
 	if (index >= maxXfb)
@@ -7060,7 +7060,7 @@ void mglGetTransformFeedbacki_v(GLMContext ctx, GLuint xfb, GLenum pname, GLuint
 	}
 	GLint64 value = 0;
 	mglGetTransformFeedbacki64_v(ctx, xfb, pname, index, &value);
-	if (STATE(error) == GL_NO_ERROR)
+	if ((ctx->errors.error) == GL_NO_ERROR)
 		*param = (GLint)value;
 }
 
@@ -7101,15 +7101,15 @@ void mglGetUniformSubroutineuiv(GLMContext ctx, GLenum shadertype, GLint locatio
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_ENUM);
 		return;
 	}
-	Program *pptr = STATE(program);
-	if (!pptr && STATE(program_pipeline)) {
+	Program *pptr = (ctx->state.program);
+	if (!pptr && (ctx->state.program_pipeline)) {
 		/* GL 4.6 §7.10: subroutine selections live in the stage program, so a
 		 * bound pipeline answers from that stage's program -- not from
 		 * `active_program`, which is the last stage bound and is NULL until
 		 * something draws.  CTS shader_subroutine.subroutine_uniform_reset
 		 * queries every stage of a pipeline. */
-		pptr = STATE(program_pipeline)->stage_programs[stage];
-		if (!pptr) pptr = STATE(program_pipeline)->active_program;
+		pptr = (ctx->state.program_pipeline)->stage_programs[stage];
+		if (!pptr) pptr = (ctx->state.program_pipeline)->active_program;
 	}
 	if (!pptr) {
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
@@ -7179,7 +7179,7 @@ void mglGetVertexAttribIiv(GLMContext ctx, GLuint index, GLenum pname, GLint *pa
 	ERROR_CHECK_RETURN(index < MAX_ATTRIBS, GL_INVALID_VALUE);
 	if (pname == GL_CURRENT_VERTEX_ATTRIB) {
 		for (int i = 0; i < 4; i++)
-			params[i] = STATE(current_vertex_attrib)[index].i[i];
+			params[i] = (ctx->state.current_vertex_attrib)[index].i[i];
 		return;
 	}
 	mglGetVertexAttribiv(ctx, index, pname, params);
@@ -7191,7 +7191,7 @@ void mglGetVertexAttribIuiv(GLMContext ctx, GLuint index, GLenum pname, GLuint *
 	ERROR_CHECK_RETURN(index < MAX_ATTRIBS, GL_INVALID_VALUE);
 	if (pname == GL_CURRENT_VERTEX_ATTRIB) {
 		for (int i = 0; i < 4; i++)
-			params[i] = STATE(current_vertex_attrib)[index].u[i];
+			params[i] = (ctx->state.current_vertex_attrib)[index].u[i];
 		return;
 	}
 	GLint value = 0;
@@ -7244,7 +7244,7 @@ void mglGetnPixelMapusv(GLMContext ctx, GLenum map, GLsizei bufSize, GLushort *v
 
 static bool mglQueryRaisedError(GLMContext ctx, GLuint raises_before)
 {
-	return LIVE_STATE(error_raises) != raises_before;
+	return (ctx->errors.error_raises) != raises_before;
 }
 
 void mglGetnUniformdv(GLMContext ctx, GLuint program, GLint location, GLsizei bufSize, GLdouble *params)
@@ -7262,7 +7262,7 @@ void mglGetnUniformdv(GLMContext ctx, GLuint program, GLint location, GLsizei bu
 		return;
 	}
 	{
-		GLuint queued = LIVE_STATE(error_raises);
+		GLuint queued = (ctx->errors.error_raises);
 		mglGetUniformfv(ctx, program, location, tmp);
 		if (mglQueryRaisedError(ctx, queued))
 			return;
@@ -7285,7 +7285,7 @@ void mglGetnUniformfv(GLMContext ctx, GLuint program, GLint location, GLsizei bu
 		return;
 	}
 	{
-		GLuint queued = LIVE_STATE(error_raises);
+		GLuint queued = (ctx->errors.error_raises);
 		mglGetUniformfv(ctx, program, location, tmp);
 		if (mglQueryRaisedError(ctx, queued))
 			return;
@@ -7312,7 +7312,7 @@ void mglGetnUniformiv(GLMContext ctx, GLuint program, GLint location, GLsizei bu
 		return;
 	}
 	{
-		GLuint queued = LIVE_STATE(error_raises);
+		GLuint queued = (ctx->errors.error_raises);
 		mglGetUniformiv(ctx, program, location, tmp);
 		if (mglQueryRaisedError(ctx, queued))
 			return;
@@ -7339,7 +7339,7 @@ void mglGetnUniformuiv(GLMContext ctx, GLuint program, GLint location, GLsizei b
 		return;
 	}
 	{
-		GLuint queued = LIVE_STATE(error_raises);
+		GLuint queued = (ctx->errors.error_raises);
 		mglGetUniformuiv(ctx, program, location, tmp);
 		if (mglQueryRaisedError(ctx, queued))
 			return;
@@ -7387,15 +7387,15 @@ static bool mglReadIndirectCountParameter(GLMContext ctx,
 		mglTraceLogExternal("%s_SKIP reason=bad_drawcount_offset drawcountOffset=%lld program=%u",
 		                    label ? label : "MULTI_DRAW_INDIRECT_COUNT",
 		                    (long long)drawcount,
-		                    (unsigned)STATE(program_name));
+		                    (unsigned)(ctx->state.program_name));
 		ERROR_RETURN_VALUE(GL_INVALID_VALUE, false);
 	}
 
-	parameter_buffer = STATE(buffers[_PARAMETER_BUFFER]);
+	parameter_buffer = (ctx->state.buffers[_PARAMETER_BUFFER]);
 	if (!parameter_buffer) {
 		mglTraceLogExternal("%s_SKIP reason=no_parameter_buffer program=%u",
 		                    label ? label : "MULTI_DRAW_INDIRECT_COUNT",
-		                    (unsigned)STATE(program_name));
+		                    (unsigned)(ctx->state.program_name));
 		ERROR_RETURN_VALUE(GL_INVALID_OPERATION, false);
 	}
 	if (parameter_buffer->mapped &&
@@ -7403,7 +7403,7 @@ static bool mglReadIndirectCountParameter(GLMContext ctx,
 		mglTraceLogExternal("%s_SKIP reason=parameter_buffer_mapped buffer=%u program=%u",
 		                    label ? label : "MULTI_DRAW_INDIRECT_COUNT",
 		                    (unsigned)parameter_buffer->name,
-		                    (unsigned)STATE(program_name));
+		                    (unsigned)(ctx->state.program_name));
 		ERROR_RETURN_VALUE(GL_INVALID_OPERATION, false);
 	}
 	if (parameter_buffer->size < 0 ||
@@ -7414,7 +7414,7 @@ static bool mglReadIndirectCountParameter(GLMContext ctx,
 		                    (unsigned)parameter_buffer->name,
 		                    (long long)drawcount,
 		                    (long long)parameter_buffer->size,
-		                    (unsigned)STATE(program_name));
+		                    (unsigned)(ctx->state.program_name));
 		ERROR_RETURN_VALUE(GL_INVALID_OPERATION, false);
 	}
 
@@ -7440,7 +7440,7 @@ static bool mglReadIndirectCountParameter(GLMContext ctx,
 		                    backing_size,
 		                    readable_size,
 		                    (long long)drawcount,
-		                    (unsigned)STATE(program_name));
+		                    (unsigned)(ctx->state.program_name));
 		ERROR_RETURN_VALUE(GL_INVALID_OPERATION, false);
 	}
 
@@ -7459,8 +7459,8 @@ void mglMinSampleShading(GLMContext ctx, GLfloat value)
 		return;
 	if (value < 0.0f) value = 0.0f;
 	if (value > 1.0f) value = 1.0f;
-	STATE_VAR(min_sample_shading) = value;
-	mglMarkStateDirtyBits(ctx->active_state, DIRTY_RENDER_STATE);
+	(ctx->state.var.min_sample_shading) = value;
+	mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
 }
 
 void mglMultiDrawArraysIndirectCount(GLMContext ctx, GLenum mode, const void *indirect, GLintptr drawcount, GLsizei maxdrawcount, GLsizei stride)
@@ -7475,20 +7475,20 @@ void mglMultiDrawArraysIndirectCount(GLMContext ctx, GLenum mode, const void *in
 	                    (long long)drawcount,
 	                    (int)maxdrawcount,
 	                    (int)stride,
-	                    (unsigned)(ctx ? STATE(program_name) : 0u));
+	                    (unsigned)(ctx ? (ctx->state.program_name) : 0u));
 
 	ERROR_CHECK_RETURN(ctx, GL_INVALID_OPERATION);
 	if (drawcount < 0 || maxdrawcount < 0) {
 		mglTraceLogExternal("MULTI_DRAW_ARRAYS_INDIRECT_COUNT_SKIP reason=bad_count_args drawcountOffset=%lld maxdrawcount=%d program=%u",
 		                    (long long)drawcount,
 		                    (int)maxdrawcount,
-		                    (unsigned)STATE(program_name));
+		                    (unsigned)(ctx->state.program_name));
 		ERROR_RETURN(GL_INVALID_VALUE);
 		return;
 	}
 	if (maxdrawcount == 0) {
 		mglTraceLogExternal("MULTI_DRAW_ARRAYS_INDIRECT_COUNT_SKIP reason=zero_maxdrawcount program=%u",
-	                    (unsigned)STATE(program_name));
+	                    (unsigned)(ctx->state.program_name));
 		return;
 	}
 
@@ -7511,7 +7511,7 @@ void mglMultiDrawArraysIndirectCount(GLMContext ctx, GLenum mode, const void *in
 	                    (int)maxdrawcount,
 	                    (int)stride,
 	                    (unsigned)(parameter_buffer ? parameter_buffer->name : 0u),
-	                    (unsigned)STATE(program_name));
+	                    (unsigned)(ctx->state.program_name));
 	mglMultiDrawArraysIndirect(ctx, mode, indirect, effective_drawcount, stride);
 }
 
@@ -7528,20 +7528,20 @@ void mglMultiDrawElementsIndirectCount(GLMContext ctx, GLenum mode, GLenum type,
 	                    (long long)drawcount,
 	                    (int)maxdrawcount,
 	                    (int)stride,
-	                    (unsigned)(ctx ? STATE(program_name) : 0u));
+	                    (unsigned)(ctx ? (ctx->state.program_name) : 0u));
 
 	ERROR_CHECK_RETURN(ctx, GL_INVALID_OPERATION);
 	if (drawcount < 0 || maxdrawcount < 0) {
 		mglTraceLogExternal("MULTI_DRAW_ELEMENTS_INDIRECT_COUNT_SKIP reason=bad_count_args drawcountOffset=%lld maxdrawcount=%d program=%u",
 		                    (long long)drawcount,
 		                    (int)maxdrawcount,
-		                    (unsigned)STATE(program_name));
+		                    (unsigned)(ctx->state.program_name));
 		ERROR_RETURN(GL_INVALID_VALUE);
 		return;
 	}
 	if (maxdrawcount == 0) {
 		mglTraceLogExternal("MULTI_DRAW_ELEMENTS_INDIRECT_COUNT_SKIP reason=zero_maxdrawcount program=%u",
-	                    (unsigned)STATE(program_name));
+	                    (unsigned)(ctx->state.program_name));
 		return;
 	}
 
@@ -7565,7 +7565,7 @@ void mglMultiDrawElementsIndirectCount(GLMContext ctx, GLenum mode, GLenum type,
 	                    (int)maxdrawcount,
 	                    (int)stride,
 	                    (unsigned)(parameter_buffer ? parameter_buffer->name : 0u),
-	                    (unsigned)STATE(program_name));
+	                    (unsigned)(ctx->state.program_name));
 	mglMultiDrawElementsIndirect(ctx, mode, type, indirect, effective_drawcount, stride);
 }
 
@@ -7590,7 +7590,7 @@ void mglObjectLabel(GLMContext ctx, GLenum identifier, GLuint name, GLsizei leng
 	size_t n = label ? (length < 0 ? strlen(label) : (size_t)length) : 0u;
 	if (identifier == GL_TEXTURE) {
 		Texture *tex = name ? findTexture(ctx, name) : NULL;
-		if (!tex || n >= STATE(var.max_label_length)) {
+		if (!tex || n >= (ctx->state.var.max_label_length)) {
 			mglDispatchError(ctx, __FUNCTION__, GL_INVALID_VALUE);
 			return;
 		}
@@ -7612,7 +7612,7 @@ void mglObjectLabel(GLMContext ctx, GLenum identifier, GLuint name, GLsizei leng
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_ENUM);
 		return;
 	}
-	if (!slot || n >= STATE(var.max_label_length)) {
+	if (!slot || n >= (ctx->state.var.max_label_length)) {
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_VALUE);
 		return;
 	}
@@ -7626,7 +7626,7 @@ void mglObjectPtrLabel(GLMContext ctx, const void *ptr, GLsizei length, const GL
 		return;
 	}
 	size_t n = label ? (length < 0 ? strlen(label) : (size_t)length) : 0u;
-	if (!isSync(ctx, (GLsync)ptr) || n >= STATE(var.max_label_length)) {
+	if (!isSync(ctx, (GLsync)ptr) || n >= (ctx->state.var.max_label_length)) {
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_VALUE);
 		return;
 	}
@@ -7646,14 +7646,14 @@ void mglPatchParameterfv(GLMContext ctx, GLenum pname, const GLfloat *values)
 	switch (pname)
 	{
 		case GL_PATCH_DEFAULT_INNER_LEVEL:
-			STATE(var).patch_default_inner_level[0] = values[0];
-			STATE(var).patch_default_inner_level[1] = values[1];
+			(ctx->state.var).patch_default_inner_level[0] = values[0];
+			(ctx->state.var).patch_default_inner_level[1] = values[1];
 			return;
 		case GL_PATCH_DEFAULT_OUTER_LEVEL:
-			STATE(var).patch_default_outer_level[0] = values[0];
-			STATE(var).patch_default_outer_level[1] = values[1];
-			STATE(var).patch_default_outer_level[2] = values[2];
-			STATE(var).patch_default_outer_level[3] = values[3];
+			(ctx->state.var).patch_default_outer_level[0] = values[0];
+			(ctx->state.var).patch_default_outer_level[1] = values[1];
+			(ctx->state.var).patch_default_outer_level[2] = values[2];
+			(ctx->state.var).patch_default_outer_level[3] = values[3];
 			return;
 		default:
 			ERROR_RETURN(GL_INVALID_ENUM);
@@ -7666,12 +7666,12 @@ void mglPatchParameteri(GLMContext ctx, GLenum pname, GLint value)
 	switch (pname)
 	{
 		case GL_PATCH_VERTICES:
-			if (value <= 0 || value > (GLint)STATE(var).max_patch_vertices)
+			if (value <= 0 || value > (GLint)(ctx->state.var).max_patch_vertices)
 			{
 				ERROR_RETURN(GL_INVALID_VALUE);
 				return;
 			}
-			STATE(var).patch_vertices = (GLuint)value;
+			(ctx->state.var).patch_vertices = (GLuint)value;
 			mglContextSyncFeBlocks(ctx, 1u << 9 /* MGL_BLK_MISC */);
 			return;
 		default:
@@ -7682,13 +7682,13 @@ void mglPatchParameteri(GLMContext ctx, GLenum pname, GLint value)
 
 void mglPauseTransformFeedback(GLMContext ctx)
 {
-	if (!STATE(transform_feedback) || !STATE(transform_feedback)->active || STATE(transform_feedback)->paused)
+	if (!(ctx->state.transform_feedback) || !(ctx->state.transform_feedback)->active || (ctx->state.transform_feedback)->paused)
 	{
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
 		return;
 	}
 
-	STATE(transform_feedback)->paused = GL_TRUE;
+	(ctx->state.transform_feedback)->paused = GL_TRUE;
 	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
 		(void)mglRecPushXfbControl(ctx->fe_recorder, MGL_PKT_XFB_PAUSE, 0u);
 	}
@@ -7697,12 +7697,12 @@ void mglPauseTransformFeedback(GLMContext ctx)
 void mglPolygonOffsetClamp(GLMContext ctx, GLfloat factor, GLfloat units, GLfloat clamp)
 {
 	mglPolygonOffset(ctx, factor, units);
-	STATE(var).polygon_offset_clamp = clamp;
+	(ctx->state.var).polygon_offset_clamp = clamp;
 }
 
 void mglMaxShaderCompilerThreadsKHR(GLMContext ctx, GLuint count)
 {
-	STATE(var.max_shader_compiler_threads) = count;
+	(ctx->state.var.max_shader_compiler_threads) = count;
 	if (mglRenderV2PacketPathEnabled()) {
 		mglRenderV2SetMaxShaderCompilerThreads((uint32_t)count);
 	}
@@ -7712,12 +7712,12 @@ void mglPopDebugGroup(GLMContext ctx)
 {
 	if (!ctx)
 		return;
-	GLuint depth = STATE(var.debug_group_stack_depth);
+	GLuint depth = (ctx->state.var.debug_group_stack_depth);
 	if (depth <= 1u) {
 		ERROR_RETURN(GL_STACK_UNDERFLOW);
 		return;
 	}
-	STATE(var.debug_group_stack_depth) = depth - 1u;
+	(ctx->state.var.debug_group_stack_depth) = depth - 1u;
 	const GLuint g = depth - 1u;
 	mglDebugEmit(ctx, ctx->debug_groups[g].source, GL_DEBUG_TYPE_POP_GROUP,
 	             ctx->debug_groups[g].id, GL_DEBUG_SEVERITY_NOTIFICATION,
@@ -7726,8 +7726,8 @@ void mglPopDebugGroup(GLMContext ctx)
 
 void mglPrimitiveRestartIndex(GLMContext ctx, GLuint index)
 {
-	STATE(var.primitive_restart_index) = index;
-	mglMarkStateDirtyBits(ctx->active_state, DIRTY_RENDER_STATE);
+	(ctx->state.var.primitive_restart_index) = index;
+	mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 9 /* MGL_BLK_MISC */);
 }
 
@@ -7793,12 +7793,12 @@ static GLboolean mgl_program_uniform_begin(GLMContext ctx, GLuint program,
 		return GL_FALSE;
 	}
 
-	saved->program = STATE(program);
-	saved->program_name = STATE(program_name);
-	saved->pipeline = STATE(program_pipeline);
-	STATE(program) = target;
-	STATE(program_name) = program;
-	STATE(program_pipeline) = NULL;
+	saved->program = (ctx->state.program);
+	saved->program_name = (ctx->state.program_name);
+	saved->pipeline = (ctx->state.program_pipeline);
+	(ctx->state.program) = target;
+	(ctx->state.program_name) = program;
+	(ctx->state.program_pipeline) = NULL;
 	return GL_TRUE;
 }
 
@@ -7807,9 +7807,9 @@ static void mgl_program_uniform_end(GLMContext ctx,
 {
 	if (!saved)
 		return;
-	STATE(program) = saved->program;
-	STATE(program_name) = saved->program_name;
-	STATE(program_pipeline) = saved->pipeline;
+	(ctx->state.program) = saved->program;
+	(ctx->state.program_name) = saved->program_name;
+	(ctx->state.program_pipeline) = saved->pipeline;
 }
 
 #define DEFINE_PROGRAM_UNIFORM_FORWARD(_suffix, _decl, ...) \
@@ -7886,8 +7886,8 @@ void mglProvokingVertex(GLMContext ctx, GLenum mode)
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_ENUM);
 		return;
 	}
-	STATE(var.provoking_vertex) = mode;
-	mglMarkStateDirtyBits(ctx->active_state, DIRTY_RENDER_STATE);
+	(ctx->state.var.provoking_vertex) = mode;
+	mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 9 /* MGL_BLK_MISC */);
 }
 
@@ -7902,12 +7902,12 @@ void mglPushDebugGroup(GLMContext ctx, GLenum source, GLuint id, GLsizei length,
 	GLsizei n = length;
 	if (n < 0)
 		n = message ? (GLsizei)strlen(message) : 0;
-	if (length < 0 && (GLuint)n >= STATE(var.max_debug_message_length)) {
+	if (length < 0 && (GLuint)n >= (ctx->state.var.max_debug_message_length)) {
 		ERROR_RETURN(GL_INVALID_VALUE);
 		return;
 	}
-	GLuint depth = STATE(var.debug_group_stack_depth);
-	if (depth >= STATE(var.max_debug_group_stack_depth)) {
+	GLuint depth = (ctx->state.var.debug_group_stack_depth);
+	if (depth >= (ctx->state.var.max_debug_group_stack_depth)) {
 		ERROR_RETURN(GL_STACK_OVERFLOW);
 		return;
 	}
@@ -7924,7 +7924,7 @@ void mglPushDebugGroup(GLMContext ctx, GLenum source, GLuint id, GLsizei length,
 	ctx->debug_groups[depth].rule_count = ctx->debug_groups[depth - 1u].rule_count;
 	memcpy(ctx->debug_groups[depth].rules, ctx->debug_groups[depth - 1u].rules,
 	       sizeof(ctx->debug_groups[depth].rules));
-	STATE(var.debug_group_stack_depth) = depth + 1u;
+	(ctx->state.var.debug_group_stack_depth) = depth + 1u;
 	mglDebugEmit(ctx, source, GL_DEBUG_TYPE_PUSH_GROUP, id,
 	             GL_DEBUG_SEVERITY_NOTIFICATION, n, ctx->debug_groups[depth].msg);
 }
@@ -7994,13 +7994,13 @@ void mglReleaseShaderCompiler(GLMContext ctx)
 
 void mglResumeTransformFeedback(GLMContext ctx)
 {
-	if (!STATE(transform_feedback) || !STATE(transform_feedback)->active || !STATE(transform_feedback)->paused)
+	if (!(ctx->state.transform_feedback) || !(ctx->state.transform_feedback)->active || !(ctx->state.transform_feedback)->paused)
 	{
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
 		return;
 	}
 
-	STATE(transform_feedback)->paused = GL_FALSE;
+	(ctx->state.transform_feedback)->paused = GL_FALSE;
 	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
 		(void)mglRecPushXfbControl(ctx->fe_recorder, MGL_PKT_XFB_RESUME, 0u);
 	}
@@ -8008,14 +8008,14 @@ void mglResumeTransformFeedback(GLMContext ctx)
 
 void mglSampleMaski(GLMContext ctx, GLuint maskNumber, GLbitfield mask)
 {
-	ERROR_CHECK_RETURN(maskNumber < STATE(var).max_sample_mask_words, GL_INVALID_VALUE);
-	STATE(var).sample_mask_value = mask;
+	ERROR_CHECK_RETURN(maskNumber < (ctx->state.var).max_sample_mask_words, GL_INVALID_VALUE);
+	(ctx->state.var).sample_mask_value = mask;
 	/* sample_mask_value is part of mglComputeRenderStateHash, but that hash is
 	 * cached and only recomputed while render_state_dirty is set, so writing
 	 * the field without dirtying DIRTY_RENDER_STATE left the cached key stale
 	 * and let a following draw with a different mask merge into the previous
 	 * batch entry. */
-	mglMarkStateDirtyBits(ctx->active_state, DIRTY_RENDER_STATE);
+	mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 9 /* MGL_BLK_MISC */);
 }
 
@@ -8034,16 +8034,16 @@ void mglScissorArrayv(GLMContext ctx, GLuint first, GLsizei count, const GLint *
 		const GLint *box = &v[i * 4];
 		if (index >= MGL_MAX_VIEWPORTS)
 			continue;
-		STATE(scissor_box_array)[index][0] = box[0];
-		STATE(scissor_box_array)[index][1] = box[1];
-		STATE(scissor_box_array)[index][2] = box[2];
-		STATE(scissor_box_array)[index][3] = box[3];
+		(ctx->state.scissor_box_array)[index][0] = box[0];
+		(ctx->state.scissor_box_array)[index][1] = box[1];
+		(ctx->state.scissor_box_array)[index][2] = box[2];
+		(ctx->state.scissor_box_array)[index][3] = box[3];
 		if (index == 0) {
-			STATE(var).scissor_box[0] = box[0];
-			STATE(var).scissor_box[1] = box[1];
-			STATE(var).scissor_box[2] = box[2];
-			STATE(var).scissor_box[3] = box[3];
-			STATE(scissor_box_defined) = GL_TRUE;
+			(ctx->state.var).scissor_box[0] = box[0];
+			(ctx->state.var).scissor_box[1] = box[1];
+			(ctx->state.var).scissor_box[2] = box[2];
+			(ctx->state.var).scissor_box[3] = box[3];
+			(ctx->state.scissor_box_defined) = GL_TRUE;
 		}
 		mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
 	}
@@ -8056,16 +8056,16 @@ void mglScissorIndexed(GLMContext ctx, GLuint index, GLint left, GLint bottom, G
 	ERROR_CHECK_RETURN(width >= 0, GL_INVALID_VALUE);
 	ERROR_CHECK_RETURN(height >= 0, GL_INVALID_VALUE);
 	ERROR_CHECK_RETURN(index < MGL_MAX_VIEWPORTS, GL_INVALID_VALUE);
-	STATE(scissor_box_array)[index][0] = left;
-	STATE(scissor_box_array)[index][1] = bottom;
-	STATE(scissor_box_array)[index][2] = width;
-	STATE(scissor_box_array)[index][3] = height;
+	(ctx->state.scissor_box_array)[index][0] = left;
+	(ctx->state.scissor_box_array)[index][1] = bottom;
+	(ctx->state.scissor_box_array)[index][2] = width;
+	(ctx->state.scissor_box_array)[index][3] = height;
 	if (index == 0) {
-		STATE(var).scissor_box[0] = left;
-		STATE(var).scissor_box[1] = bottom;
-		STATE(var).scissor_box[2] = width;
-		STATE(var).scissor_box[3] = height;
-		STATE(scissor_box_defined) = GL_TRUE;
+		(ctx->state.var).scissor_box[0] = left;
+		(ctx->state.var).scissor_box[1] = bottom;
+		(ctx->state.var).scissor_box[2] = width;
+		(ctx->state.var).scissor_box[3] = height;
+		(ctx->state.scissor_box_defined) = GL_TRUE;
 	}
 	mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 3 /* MGL_BLK_VIEWPORT */);
@@ -8165,12 +8165,12 @@ void mglShaderStorageBlockBinding(GLMContext ctx, GLuint program, GLuint storage
 void mglTexBuffer(GLMContext ctx, GLenum target, GLenum internalformat, GLuint buffer)
 {
     Texture *tex;
-    GLuint active_unit = ctx ? STATE(active_texture) : 0u;
+    GLuint active_unit = ctx ? (ctx->state.active_texture) : 0u;
 
     ERROR_CHECK_RETURN(target == GL_TEXTURE_BUFFER, GL_INVALID_ENUM);
 
     tex = (ctx && active_unit < TEXTURE_UNITS)
-        ? STATE(texture_units)[active_unit].textures[_TEXTURE_BUFFER_TARGET]
+        ? (ctx->state.texture_units)[active_unit].textures[_TEXTURE_BUFFER_TARGET]
         : NULL;
 
     if (MGL_VERBOSE_TEXBUFFER_LOGS) {
@@ -8199,12 +8199,12 @@ void mglTexBuffer(GLMContext ctx, GLenum target, GLenum internalformat, GLuint b
 void mglTexBufferRange(GLMContext ctx, GLenum target, GLenum internalformat, GLuint buffer, GLintptr offset, GLsizeiptr size)
 {
     Texture *tex;
-    GLuint active_unit = ctx ? STATE(active_texture) : 0u;
+    GLuint active_unit = ctx ? (ctx->state.active_texture) : 0u;
 
     ERROR_CHECK_RETURN(target == GL_TEXTURE_BUFFER, GL_INVALID_ENUM);
 
     tex = (ctx && active_unit < TEXTURE_UNITS)
-        ? STATE(texture_units)[active_unit].textures[_TEXTURE_BUFFER_TARGET]
+        ? (ctx->state.texture_units)[active_unit].textures[_TEXTURE_BUFFER_TARGET]
         : NULL;
 
     if (MGL_VERBOSE_TEXBUFFER_LOGS) {
@@ -8246,8 +8246,8 @@ void mglTexStorage2DMultisample(GLMContext ctx, GLenum target, GLsizei samples, 
         return;
     }
 
-    if (ctx && STATE(active_texture) < TEXTURE_UNITS) {
-        tex = STATE(texture_units)[STATE(active_texture)].textures[_TEXTURE_2D_MULTISAMPLE];
+    if (ctx && (ctx->state.active_texture) < TEXTURE_UNITS) {
+        tex = (ctx->state.texture_units)[(ctx->state.active_texture)].textures[_TEXTURE_2D_MULTISAMPLE];
     }
     ERROR_CHECK_RETURN(tex, GL_INVALID_OPERATION);
 
@@ -8275,8 +8275,8 @@ void mglTexStorage3DMultisample(GLMContext ctx, GLenum target, GLsizei samples, 
         return;
     }
 
-    if (ctx && STATE(active_texture) < TEXTURE_UNITS) {
-        tex = STATE(texture_units)[STATE(active_texture)].textures[_TEXTURE_2D_MULTISAMPLE_ARRAY];
+    if (ctx && (ctx->state.active_texture) < TEXTURE_UNITS) {
+        tex = (ctx->state.texture_units)[(ctx->state.active_texture)].textures[_TEXTURE_2D_MULTISAMPLE_ARRAY];
     }
     ERROR_CHECK_RETURN(tex, GL_INVALID_OPERATION);
 
@@ -8367,7 +8367,7 @@ void mglTransformFeedbackVaryings(GLMContext ctx, GLuint program, GLsizei count,
 	Program *pptr = findProgram(ctx, program);
 	ERROR_CHECK_RETURN(pptr, GL_INVALID_VALUE);
 	if (bufferMode == GL_SEPARATE_ATTRIBS &&
-	    (GLuint)count > STATE(var).max_transform_feedback_separate_attribs) {
+	    (GLuint)count > (ctx->state.var).max_transform_feedback_separate_attribs) {
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_VALUE);
 		return;
 	}
@@ -8385,7 +8385,7 @@ void mglTransformFeedbackVaryings(GLMContext ctx, GLuint program, GLsizei count,
 		}
 		if (strcmp(varyings[i], "gl_NextBuffer") == 0) {
 			nextBufferCount++;
-			if (nextBufferCount >= STATE(var).max_transform_feedback_buffers) {
+			if (nextBufferCount >= (ctx->state.var).max_transform_feedback_buffers) {
 				mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
 				return;
 			}
@@ -8435,7 +8435,7 @@ void mglValidateProgram(GLMContext ctx, GLuint program)
 void mglValidateProgramPipeline(GLMContext ctx, GLuint pipeline)
 {
 	ProgramPipeline *pp =
-		(ProgramPipeline *)searchHashTable(&STATE(program_pipeline_table), pipeline);
+		(ProgramPipeline *)searchHashTable(&(ctx->objects.program_pipeline_table), pipeline);
 	if (!pp)
 	{
 		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
@@ -8933,30 +8933,30 @@ void mglViewportIndexedf(GLMContext ctx, GLuint index, GLfloat x, GLfloat y, GLf
 	ERROR_CHECK_RETURN(w >= 0.0f, GL_INVALID_VALUE);
 	ERROR_CHECK_RETURN(h >= 0.0f, GL_INVALID_VALUE);
 	ERROR_CHECK_RETURN(index < MGL_MAX_VIEWPORTS, GL_INVALID_VALUE);
-	STATE(viewport_array)[index][0] = x;
-	STATE(viewport_array)[index][1] = y;
-	STATE(viewport_array)[index][2] = w;
-	STATE(viewport_array)[index][3] = h;
+	(ctx->state.viewport_array)[index][0] = x;
+	(ctx->state.viewport_array)[index][1] = y;
+	(ctx->state.viewport_array)[index][2] = w;
+	(ctx->state.viewport_array)[index][3] = h;
 	if (index == 0) {
-		STATE(viewport)[0] = (GLint)x;
-		STATE(viewport)[1] = (GLint)y;
-		STATE(viewport)[2] = (GLsizei)w;
-		STATE(viewport)[3] = (GLsizei)h;
-		if (!STATE(scissor_box_defined)) {
-			STATE(var).scissor_box[0] = (GLint)x;
-			STATE(var).scissor_box[1] = (GLint)y;
-			STATE(var).scissor_box[2] = (GLsizei)w;
-			STATE(var).scissor_box[3] = (GLsizei)h;
+		(ctx->state.viewport)[0] = (GLint)x;
+		(ctx->state.viewport)[1] = (GLint)y;
+		(ctx->state.viewport)[2] = (GLsizei)w;
+		(ctx->state.viewport)[3] = (GLsizei)h;
+		if (!(ctx->state.scissor_box_defined)) {
+			(ctx->state.var).scissor_box[0] = (GLint)x;
+			(ctx->state.var).scissor_box[1] = (GLint)y;
+			(ctx->state.var).scissor_box[2] = (GLsizei)w;
+			(ctx->state.var).scissor_box[3] = (GLsizei)h;
 			for (int i = 0; i < MGL_MAX_VIEWPORTS; i++) {
-				STATE(scissor_box_array)[i][0] = (GLint)x;
-				STATE(scissor_box_array)[i][1] = (GLint)y;
-				STATE(scissor_box_array)[i][2] = (GLsizei)w;
-				STATE(scissor_box_array)[i][3] = (GLsizei)h;
+				(ctx->state.scissor_box_array)[i][0] = (GLint)x;
+				(ctx->state.scissor_box_array)[i][1] = (GLint)y;
+				(ctx->state.scissor_box_array)[i][2] = (GLsizei)w;
+				(ctx->state.scissor_box_array)[i][3] = (GLsizei)h;
 			}
-			STATE(scissor_box_defined) = GL_TRUE;
+			(ctx->state.scissor_box_defined) = GL_TRUE;
 		}
 	} else {
-		STATE(viewport_array_set) = GL_TRUE;
+		(ctx->state.viewport_array_set) = GL_TRUE;
 	}
 	mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 3 /* MGL_BLK_VIEWPORT */);

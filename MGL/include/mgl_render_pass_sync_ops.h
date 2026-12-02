@@ -69,14 +69,14 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer);
 
 /* Encoder depth-stencil descriptor + stencil references + blend color,
  * parameterized on captured GL values so the op-stream batch flush
- * can apply per-batch state without a GLMState.  draw_buffer/fbo_name/
+ * can apply per-batch state without a MGLGlMachineState.  draw_buffer/fbo_name/
  * stencil_layered feed the missing-attachment warnings and trace; pass
  * repair_state == NULL to skip GL-state write-back (op-stream batches own
  * their captured copy). */
 void mglRenderPassApplyDepthStencilValues(
     void *renderer, const MGLRenderDepthStencilValues *vals,
     uint32_t draw_buffer, uint32_t fbo_name, int stencil_layered,
-    GLMState *repair_state);
+    void *repair_state);
 
 /* The close/entry leaves (log 193).  All of them used to be the last
  * Objective-C methods of MGLRenderer+RenderPass.m. */

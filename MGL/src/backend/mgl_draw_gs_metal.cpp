@@ -170,12 +170,12 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         &commandState);
     if (mglTessCommandBufferNeedsNew(hasCommandState, commandState.status)) {
         if (!ops->ensure_command_buffer(ops->renderer)) {
-            ctx->active_state->dirty_bits = DIRTY_ALL;
+            mglContextMarkDirtyAll(ctx);
             return 1;
         }
     }
 
-    TransformFeedback *xfbState = ctx->active_state->transform_feedback;
+    TransformFeedback *xfbState = mglContextTransformFeedback(ctx);
     const bool xfbActive =
         mglDrawGsXFBActive(xfbState != NULL, xfbState && xfbState->active,
                            xfbState && xfbState->paused) != 0;
@@ -183,8 +183,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         mglHasActiveIndexedPrimitiveQuery(ctx) ||
         mglHasActivePrimitiveQuery(ctx) ||
         mglHasActiveGeometryShaderQuery(ctx);
-    const bool rasterDiscard =
-        ctx->active_state->caps.rasterizer_discard != 0;
+    const bool rasterDiscard = mglContextRasterizerDiscardEnabled(ctx) != 0;
     const int xfbDiag = std::getenv("MGL_GS_XFB_DIAG") != NULL;
 
     /* Set Mesh GS runtime flags on MGLAIRGSGatherParams. */
@@ -204,7 +203,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
     void *dummyBuf = ops->create_buffer(ops->renderer, 64u);
     owned.track(dummyBuf);
     if (!dummyBuf || !ops->buffer_contents(dummyBuf)) {
-        ctx->active_state->dirty_bits = DIRTY_ALL;
+        mglContextMarkDirtyAll(ctx);
         return -1;
     }
     std::memset(ops->buffer_contents(dummyBuf), 0, 64u);
@@ -219,7 +218,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         owned.track(counts);
         if (!output || !counts || !ops->buffer_contents(output) ||
             !ops->buffer_contents(counts)) {
-            ctx->active_state->dirty_bits = DIRTY_ALL;
+            mglContextMarkDirtyAll(ctx);
             return -1;
         }
         std::memset(ops->buffer_contents(counts), 0,
@@ -252,10 +251,8 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
             if (scatterParams.buffers[b].stride == 0u) {
                 continue;
             }
-            BufferBaseTarget *slot =
-                &ctx->active_state->buffer_base[_TRANSFORM_FEEDBACK_BUFFER]
-                     .buffers[b];
-            if (!slot->buf) {
+            BufferBaseTarget *slot = mglContextXFBBufferBinding(ctx, b);
+            if (!slot || !slot->buf) {
                 continue;
             }
             void *mtl = ops->mtl_for_buffer(ops->renderer, slot->buf);
@@ -344,7 +341,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
             }
             if (!xfbTemporary || !xfbVisBuffer || !xfbOffsetBuffer ||
                 !xfbWrittenBuffer || !scatterPipeline) {
-                ctx->active_state->dirty_bits = DIRTY_ALL;
+                mglContextMarkDirtyAll(ctx);
                 return -1;
             }
         }
@@ -373,12 +370,12 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
                                                      sizeof(xfbMeta));
     owned.track(xfbMetaBuf);
     if (!xfbMetaBuf) {
-        ctx->active_state->dirty_bits = DIRTY_ALL;
+        mglContextMarkDirtyAll(ctx);
         return -1;
     }
 
     if (!ops->bind_draw_textures(ops->renderer, ctx)) {
-        ctx->active_state->dirty_bits = DIRTY_ALL;
+        mglContextMarkDirtyAll(ctx);
         return 1;
     }
 
@@ -391,7 +388,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
             xfbCaptureBuffer ? xfbCaptureBuffer : dummyBuf, xfbMetaBuf,
             xfbVisBuffer ? xfbVisBuffer : dummyBuf, &gparams,
             (uint32_t)sizeof(gparams))) {
-        ctx->active_state->dirty_bits = DIRTY_ALL;
+        mglContextMarkDirtyAll(ctx);
         return -1;
     }
 
@@ -404,7 +401,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
                                    &gsBindingTemporaries);
     owned.track(gsBindingTemporaries);
     if (!fillOK) {
-        ctx->active_state->dirty_bits = DIRTY_ALL;
+        mglContextMarkDirtyAll(ctx);
         return 1;
     }
 
@@ -415,7 +412,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
     if (!ops->process_gl_state(ops->renderer) ||
         !ops->encoder_has_current(ops->renderer)) {
         ops->set_expansion(ops->renderer, NULL, 0, 0);
-        ctx->active_state->dirty_bits = DIRTY_ALL;
+        mglContextMarkDirtyAll(ctx);
         return 1;
     }
 
@@ -434,7 +431,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         }
         if (!ops->rebind_fragment_after_gs(ops->renderer, ctx)) {
             ops->set_expansion(ops->renderer, NULL, 0, 0);
-            ctx->active_state->dirty_bits = DIRTY_ALL;
+            mglContextMarkDirtyAll(ctx);
             return 1;
         }
     }
@@ -465,7 +462,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
         gs_logf(ops, "MGL MESH GS ERROR: drawMeshThreadgroups failed: %s",
                 meshErr[0] ? meshErr : "unknown");
         ops->set_expansion(ops->renderer, NULL, 0, 0);
-        ctx->active_state->dirty_bits = DIRTY_ALL;
+        mglContextMarkDirtyAll(ctx);
         return 1;
     }
 
@@ -517,7 +514,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
                 (uint32_t)sizeof(scatterParams), xfbVisBuffer, xfbOffsetBuffer,
                 output, xfbCaptureBuffer, xfbWrittenBuffer,
                 (uint32_t)workItemCount)) {
-            ctx->active_state->dirty_bits = DIRTY_ALL;
+            mglContextMarkDirtyAll(ctx);
             ops->set_expansion(ops->renderer, NULL, 0, 0);
             return -1;
         }
@@ -536,7 +533,7 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
             }
             gs_logf(ops, "MGL GS XFB ERROR: scatter transaction failed: %s",
                     scatterError[0] ? scatterError : "unknown error");
-            ctx->active_state->dirty_bits = DIRTY_ALL;
+            mglContextMarkDirtyAll(ctx);
             ops->set_expansion(ops->renderer, NULL, 0, 0);
             return 1;
         }
@@ -589,15 +586,12 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
                     xfbBlit = ops->begin_blit(ops->renderer);
                     if (!xfbBlit) {
                         ops->set_expansion(ops->renderer, NULL, 0, 0);
-                        ctx->active_state->dirty_bits = DIRTY_ALL;
+                        mglContextMarkDirtyAll(ctx);
                         return 1;
                     }
                 }
-                BufferBaseTarget *slot =
-                    &ctx->active_state
-                         ->buffer_base[_TRANSFORM_FEEDBACK_BUFFER]
-                         .buffers[b];
-                if (xfbTempBytes && slot->buf) {
+                BufferBaseTarget *slot = mglContextXFBBufferBinding(ctx, b);
+                if (xfbTempBytes && slot && slot->buf) {
                     const uint32_t stride = scatterParams.buffers[b].stride;
                     std::vector<uint8_t> covered(stride, 0u);
                     for (uint32_t f = 0u; f < scatterParams.field_count; f++) {
@@ -710,6 +704,6 @@ extern "C" int mglDrawGsExecuteMetalExpansion(
                         xfbActive ? 1 : 0, queryMeta, gsStreamCount,
                         bufferWritten, bufferStride, workItemCount);
     ops->set_expansion(ops->renderer, NULL, 0, 0);
-    ctx->active_state->dirty_bits = kMglGsRasterSuccessDirty;
+    mglContextSetDirtyBits(ctx, kMglGsRasterSuccessDirty);
     return 1;
 }

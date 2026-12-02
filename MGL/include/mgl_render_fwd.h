@@ -24,6 +24,8 @@ typedef struct TextureLevel_t TextureLevel;
 typedef struct TextureParameter_t TextureParameter;
 typedef struct Sampler_t Sampler;
 typedef struct Program_t Program;
+typedef struct TransformFeedback_t TransformFeedback;
+typedef struct ImageUnit_t ImageUnit;
 typedef struct __GLsync Sync;
 
 typedef struct MGLBindingState MGLBindingState;

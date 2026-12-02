@@ -117,13 +117,13 @@ Shader *getShader(GLMContext ctx, GLenum type, GLuint shader)
 {
     Shader *ptr;
 
-    ptr = (Shader *)searchHashTable(&STATE(shader_table), shader);
+    ptr = (Shader *)searchHashTable(&(ctx->objects.shader_table), shader);
 
     if (!ptr)
     {
         ptr = newShader(ctx, type, shader);
 
-        insertHashElement(&STATE(shader_table), shader, ptr);
+        insertHashElement(&(ctx->objects.shader_table), shader, ptr);
     }
 
     return ptr;
@@ -133,7 +133,7 @@ int isShader(GLMContext ctx, GLuint shader)
 {
     Shader *ptr;
 
-    ptr = (Shader *)searchHashTable(&STATE(shader_table), shader);
+    ptr = (Shader *)searchHashTable(&(ctx->objects.shader_table), shader);
 
     /* GL §7.1: IsShader is TRUE for existing shader objects, including
      * those flagged for deletion but still attached to a program. */
@@ -144,7 +144,7 @@ Shader *findShader(GLMContext ctx, GLuint shader)
 {
     Shader *ptr;
 
-    ptr = (Shader *)searchHashTable(&STATE(shader_table), shader);
+    ptr = (Shader *)searchHashTable(&(ctx->objects.shader_table), shader);
 
     return ptr;
 }
@@ -167,11 +167,11 @@ GLuint mglCreateShader(GLMContext ctx, GLenum type)
             ERROR_RETURN_VALUE(GL_INVALID_ENUM, 0);
     }
 
-    shader = getNewName(&STATE(shader_table));
+    shader = getNewName(&(ctx->objects.shader_table));
     /* GL §7.1: shader and program objects share one name space. */
     while (shader != 0 &&
-           searchHashTable(&STATE(program_table), shader) != NULL) {
-        shader = getNewName(&STATE(shader_table));
+           searchHashTable(&(ctx->objects.program_table), shader) != NULL) {
+        shader = getNewName(&(ctx->objects.shader_table));
     }
 
     getShader(ctx, type, shader);
@@ -226,7 +226,7 @@ void mglDeleteShader(GLMContext ctx, GLuint shader)
 
     if (ptr->refcount == 0)
     {
-        deleteHashElement(&STATE(shader_table), shader);
+        deleteHashElement(&(ctx->objects.shader_table), shader);
         mglFreeShader(ctx, ptr);
     }
 }
@@ -476,7 +476,7 @@ void mglShaderBinary(GLMContext ctx, GLsizei count, const GLuint *shaders,
         return;
     }
 
-    if (STATE(var).num_shader_binary_formats == 0) {
+    if ((ctx->state.var).num_shader_binary_formats == 0) {
         ERROR_RETURN(GL_INVALID_ENUM);
         return;
     }

@@ -77,11 +77,11 @@ extern "C" MGLTessDrawClass mglTessClassifyDraw(GLMContext ctx, GLenum mode,
     if (instanceCount <= 0) {
         return MGL_TESS_DRAW_NOOP_HANDLED;
     }
-    if (!ctx->active_state) {
+    if (!mglContextHasLiveState(ctx)) {
         return MGL_TESS_DRAW_NOOP_HANDLED;
     }
     const GLuint patchVertices =
-        MAX(1u, (GLuint)ctx->active_state->var.patch_vertices);
+        MAX(1u, mglContextPatchVertices(ctx));
     const GLuint patchCount = (GLuint)count / patchVertices;
     if (patchCount == 0u) {
         return MGL_TESS_DRAW_NOOP_HANDLED;
@@ -101,7 +101,7 @@ extern "C" void mglTessFillDrawContract(MGLAIRTessDrawContract *contract,
         return;
     }
     memset(contract, 0, sizeof(*contract));
-    if (!ctx || !ctx->active_state) {
+    if (!ctx || !mglContextHasLiveState(ctx)) {
         return;
     }
     if (tcs && !tcs->shader_slots[_TESS_CONTROL_SHADER]) {
@@ -112,7 +112,7 @@ extern "C" void mglTessFillDrawContract(MGLAIRTessDrawContract *contract,
     }
 
     const GLuint patchVertices =
-        MAX(1u, (GLuint)ctx->active_state->var.patch_vertices);
+        MAX(1u, mglContextPatchVertices(ctx));
     const GLuint patchCount = (GLuint)count / patchVertices;
 
     contract->patch_vertices = patchVertices;
@@ -263,7 +263,7 @@ extern "C" bool mglTessPlanDrawPath(GLMContext ctx, GLenum mode, GLsizei count,
          * MGL_TES_VERTEX_RENDER flag gates that path for risk containment and
          * A/B comparison. */
         const int rasterizer_discard =
-            ctx && ctx->active_state && ctx->active_state->caps.rasterizer_discard
+            mglContextRasterizerDiscardEnabled(ctx)
                 ? 1
                 : 0;
         const int needs_partner_cull =
@@ -649,13 +649,13 @@ extern "C" uint64_t mglTessPassthroughInstanceOffset(uint32_t instance,
 
 extern "C" bool mglTessEvalOwnsXFB(GLMContext ctx, Program *gs)
 {
-    if (!ctx || !ctx->active_state) {
+    if (!ctx || !mglContextHasLiveState(ctx)) {
         return false;
     }
     if (mglTessNativeBlockedByGeometry(gs)) {
         return false;
     }
-    TransformFeedback *xfb = ctx->active_state->transform_feedback;
+    TransformFeedback *xfb = mglContextTransformFeedback(ctx);
     return xfb && xfb->active && !xfb->paused;
 }
 
@@ -3046,7 +3046,7 @@ static int mglXfbFinishVsOnlyCapture(GLMContext ctx, GLenum mode, GLsizei count,
                                                             const char *where,
                                                             GLenum err))
 {
-    TransformFeedback *xfb = ctx->active_state->transform_feedback;
+    TransformFeedback *xfb = mglContextTransformFeedback(ctx);
     const uint8_t *captureBytes =
         (const uint8_t *)buffer_contents(capture);
     const uint32_t vpp = mglXfbVerticesPerPrimitive(xfb->primitive_mode);
@@ -3070,9 +3070,10 @@ static int mglXfbFinishVsOnlyCapture(GLMContext ctx, GLenum mode, GLsizei count,
             continue;
         }
         BufferBaseTarget *slot =
-            &ctx->active_state
-                 ->buffer_base[_TRANSFORM_FEEDBACK_BUFFER]
-                 .buffers[buffer];
+            mglContextXFBBufferBinding(ctx, buffer);
+        if (!slot) {
+            continue;
+        }
         BufferMap map = {0};
         map.buf = slot->buf;
         map.offset = slot->offset;
@@ -3135,10 +3136,10 @@ static int mglXfbFinishVsOnlyCapture(GLMContext ctx, GLenum mode, GLsizei count,
         if (plan->buffer_stride[buffer] == 0u) {
             continue;
         }
-        BufferBaseTarget *slot =
-            &ctx->active_state
-                 ->buffer_base[_TRANSFORM_FEEDBACK_BUFFER]
-                 .buffers[buffer];
+        BufferBaseTarget *slot = mglContextXFBBufferBinding(ctx, buffer);
+        if (!slot) {
+            continue;
+        }
         const uint32_t writtenBytes =
             recordsWritten * plan->buffer_stride[buffer];
         uint8_t *packed = (uint8_t *)calloc(1u, writtenBytes);
@@ -3211,11 +3212,11 @@ static int mglXfbFinishVsOnlyCapture(GLMContext ctx, GLenum mode, GLsizei count,
     xfb->primitives_written += (GLuint64)primsWritten;
     mglRecordActivePrimitiveQueryDraw(ctx, (GLuint64)primsTotal,
                                       (GLuint64)primsWritten);
-    ctx->active_state->dirty_bits = DIRTY_ALL;
+    mglContextSetDirtyBitsAll(ctx);
     CFRelease(capture);
     /* VS-only capture is not rasterizer_discard: GL 4.6 §13.2 still emits
      * fragments unless discard is enabled. */
-    if (ctx->active_state->caps.rasterizer_discard) {
+    if (mglContextRasterizerDiscardEnabled(ctx)) {
         return 1;
     }
     xfb->vs_capture_replay = GL_TRUE;
@@ -3234,7 +3235,7 @@ static bool mglXfbVsOnlyDrawPrelude(GLMContext ctx, GLenum mode, GLsizei count,
     if (!ctx || count <= 0 || instanceCount <= 0) {
         return false;
     }
-    TransformFeedback *xfb = ctx->active_state->transform_feedback;
+    TransformFeedback *xfb = mglContextTransformFeedback(ctx);
     if (!xfb || !xfb->active || xfb->paused) {
         return false;
     }
@@ -3555,7 +3556,7 @@ extern "C" int mglTessRunPatchDraw(GLMContext ctx, GLenum *mode, GLint first,
                                     (GLenum)mglRenderErrorInvalidOperation());
             }
             ops->set_tess_vertex_capture(ops->renderer, NULL, 0u, 0u, 0);
-            ctx->active_state->dirty_bits = DIRTY_ALL;
+            mglContextSetDirtyBitsAll(ctx);
             return 1;
         }
     } else if (path.capture == MGL_TESS_CAPTURE_INDEXED_GATHER) {
@@ -3658,7 +3659,7 @@ extern "C" int mglTessRunPatchDraw(GLMContext ctx, GLenum *mode, GLint first,
 
     if (path.need_tcs) {
         if (!ops->dispatch_tcs(ops->renderer, ctx, tcsProgram, &contract)) {
-            ctx->active_state->dirty_bits = DIRTY_ALL;
+            mglContextSetDirtyBitsAll(ctx);
             ops->set_tess_vertex_capture(ops->renderer, NULL, 0u, 0u, 0);
             return 1;
         }
@@ -3684,21 +3685,21 @@ extern "C" int mglTessRunPatchDraw(GLMContext ctx, GLenum *mode, GLint first,
                 ops->dispatch_error(ctx, label ? label : "tessellationDraw",
                                     (GLenum)mglRenderErrorOutOfMemory());
             }
-            ctx->active_state->dirty_bits = DIRTY_ALL;
+            mglContextSetDirtyBitsAll(ctx);
             ops->set_tess_vertex_capture(ops->renderer, NULL, 0u, 0u, 0);
             return 1;
         }
 
         ops->begin_native_tes(ops->renderer, tesProgram);
         ops->clear_native_copybacks(ops->renderer);
-        ctx->active_state->dirty_bits = DIRTY_ALL;
+        mglContextSetDirtyBitsAll(ctx);
 
         const int stateReady = ops->process_gl_state(ops->renderer);
         if (!mglTessNativePipelineReady(
                 stateReady, ops->encoder_has_current(ops->renderer))) {
             ops->end_native_tes(ops->renderer);
             ops->set_tess_vertex_capture(ops->renderer, NULL, 0u, 0u, 0);
-            ctx->active_state->dirty_bits = DIRTY_ALL;
+            mglContextSetDirtyBitsAll(ctx);
             return 1;
         }
 
@@ -3767,16 +3768,13 @@ extern "C" int mglTessRunPatchDraw(GLMContext ctx, GLenum *mode, GLint first,
         ops->end_native_tes(ops->renderer);
         ops->set_tess_vertex_capture(ops->renderer, NULL, 0u, 0u, 0);
         ops->set_control_point_index_buffer(ops->renderer, NULL);
-        ctx->active_state->dirty_bits = DIRTY_ALL;
+        mglContextSetDirtyBitsAll(ctx);
         return 1;
     }
 
     if (airTES) {
         const int rasterizer_discard =
-            ctx && ctx->active_state &&
-                    ctx->active_state->caps.rasterizer_discard
-                ? 1
-                : 0;
+            mglContextRasterizerDiscardEnabled(ctx) ? 1 : 0;
         const int needs_partner_cull =
             tesProgram && tesProgram->tess_cull_distance_count > 0u &&
                     mglTessGenModeIsIsolines(
@@ -3799,7 +3797,7 @@ extern "C" int mglTessRunPatchDraw(GLMContext ctx, GLenum *mode, GLint first,
                 ops->dispatch_error(ctx, label ? label : "tessellationDraw",
                                     (GLenum)mglRenderErrorInvalidOperation());
             }
-            ctx->active_state->dirty_bits = DIRTY_ALL;
+            mglContextSetDirtyBitsAll(ctx);
             ops->set_tess_vertex_capture(ops->renderer, NULL, 0u, 0u, 0);
             return 1;
         }
@@ -3812,7 +3810,7 @@ extern "C" int mglTessRunPatchDraw(GLMContext ctx, GLenum *mode, GLint first,
                 ops->dispatch_error(ctx, label ? label : "tessellationDraw",
                                     (GLenum)mglRenderErrorInvalidOperation());
             }
-            ctx->active_state->dirty_bits = DIRTY_ALL;
+            mglContextSetDirtyBitsAll(ctx);
             ops->set_tess_vertex_capture(ops->renderer, NULL, 0u, 0u, 0);
             return 1;
         }
@@ -3820,7 +3818,7 @@ extern "C" int mglTessRunPatchDraw(GLMContext ctx, GLenum *mode, GLint first,
             ops->log_error(
                 "MGL TESS ERROR: native AIR TES interface unsupported");
         }
-        ctx->active_state->dirty_bits = DIRTY_ALL;
+        mglContextSetDirtyBitsAll(ctx);
         ops->set_tess_vertex_capture(ops->renderer, NULL, 0u, 0u, 0);
         return 1;
     }
@@ -3831,7 +3829,7 @@ extern "C" int mglTessRunPatchDraw(GLMContext ctx, GLenum *mode, GLint first,
         }
     }
 
-    ctx->active_state->dirty_bits = DIRTY_ALL;
+    mglContextSetDirtyBitsAll(ctx);
     ops->set_tess_vertex_capture(ops->renderer, NULL, 0u, 0u, 0);
     (void)label;
     return 1;

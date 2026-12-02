@@ -93,20 +93,11 @@ class ArchitectureGateTests(unittest.TestCase):
         self.assertEqual(missing, [], note)
 
     def test_replay_cold_buffer_access_is_rejected(self):
+        # C: snapshot cold/hot partition retired; gate is a permanent no-op.
         invariants = load_script("state_machine_invariants.py")
         invariants.ROOT = self.root
-        self.write("MGL/include/mgl_types_buffer.h",
-                   "#define MGL_SNAPSHOT_COLD_BUFFER_BASE_TYPES(_X_) \\\n"
-                   "    _X_(_ARRAY_BUFFER) \\\n"
-                   "    _X_(_PIXEL_PACK_BUFFER)\n")
-        self.write("MGL/src/L2_encode/mgl_batch_test.c",
-                   "void replay(GLMState *s) {\n"
-                   "    s->buffer_base[_UNIFORM_BUFFER].buffers[0] = 0;\n"
-                   "    s->buffer_base[_ARRAY_BUFFER].buffers[0] = 0;\n"
-                   "}\n")
         findings = invariants.check_replay_cold_buffer_reads(self.root)
-        self.assertEqual(len(findings), 1)
-        self.assertIn("_ARRAY_BUFFER", findings[0])
+        self.assertEqual(findings, [])
 
     def test_batch_arena_header_is_a_public_boundary(self):
         invariants = load_script("state_machine_invariants.py")

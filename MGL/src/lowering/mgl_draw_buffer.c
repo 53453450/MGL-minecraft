@@ -37,13 +37,14 @@ GLuint mglDefaultDrawBufferIndexForGL(GLenum drawBuffer)
 
 GLsizei mglMetalDrawBufferCount(GLMContext drawCtx)
 {
-    if (!drawCtx || drawCtx->active_state->draw_buffer_count <= 0) {
+    GLsizei count = mglContextDrawBufferCount(drawCtx);
+    if (count <= 0) {
         return 0;
     }
-    if (drawCtx->active_state->draw_buffer_count > (GLsizei)MAX_COLOR_ATTACHMENTS) {
+    if (count > (GLsizei)MAX_COLOR_ATTACHMENTS) {
         return MAX_COLOR_ATTACHMENTS;
     }
-    return drawCtx->active_state->draw_buffer_count;
+    return count;
 }
 
 GLenum mglMetalDrawBufferAt(GLMContext drawCtx, GLuint slot)
@@ -54,7 +55,7 @@ GLenum mglMetalDrawBufferAt(GLMContext drawCtx, GLuint slot)
 
     GLsizei count = mglMetalDrawBufferCount(drawCtx);
     if (slot < (GLuint)count) {
-        return drawCtx->active_state->draw_buffers[slot];
+        return mglContextDrawBufferAt(drawCtx, slot);
     }
 
     return (GLenum)mglRenderEmptyDrawBuffer();
@@ -69,7 +70,7 @@ bool mglMetalResolveFboDrawAttachmentIndex(GLMContext drawCtx,
     }
 
     uint32_t att = 0u;
-    uint32_t maxAtt = (uint32_t)drawCtx->active_state->max_color_attachments;
+    uint32_t maxAtt = mglContextMaxColorAttachments(drawCtx);
     if (mglRenderDrawBufferIsColorAttachment((uint32_t)drawBuffer, maxAtt, &att)) {
         if (attachmentIndex) {
             *attachmentIndex = att;
@@ -88,7 +89,7 @@ bool mglMetalResolveFboDrawAttachmentIndex(GLMContext drawCtx,
 
 GLuint mglMetalColorSlotForDrawBuffer(GLMContext drawCtx, GLuint drawBufferSlot)
 {
-    if (!drawCtx || drawCtx->active_state->draw_buffer_count == 1u) {
+    if (!drawCtx || mglContextDrawBufferCount(drawCtx) == 1) {
         return 0u;
     }
     return drawBufferSlot;

@@ -60,7 +60,7 @@
 #include "mgl_texture_bind.h"     /* mglRendererBindMTLTexture */
 #include "mgl_texture_readback_clear.h" /* pending FBO clear application */
 #include "mgl_trace_log.h"         /* mglTraceLog */
-#include "mgl_types_state.h"       /* GL boolean helper */
+#include "mgl_dirty_bits.h"
 #include "mgl_pso_format_class.h"
 #include "mgl_texture_backend.h"
 
@@ -984,7 +984,7 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
     /* Resolve the source framebuffer attachment. For depth destinations we
      * read from the depth attachment; for color destinations we read from
      * the current read buffer's color attachment. */
-    Framebuffer *fbo = glm_ctx->active_state->readbuffer;
+    Framebuffer *fbo = mglContextReadFramebuffer(glm_ctx);
     if (!fbo) {
         /* Default framebuffer: not supported via this path. */
         return false;
@@ -994,7 +994,7 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
     if (dest_is_depth) {
         src_attachment = &fbo->depth;
     } else {
-        GLenum read_buffer = glm_ctx->active_state->read_buffer;
+        GLenum read_buffer = mglContextReadBuffer(glm_ctx);
         uint32_t attachment_index = 0u;
         if (!mglRenderDrawBufferIsColorAttachment(
                 (uint32_t)read_buffer, (uint32_t)MAX_COLOR_ATTACHMENTS,
@@ -1097,7 +1097,7 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
         mglTextureApplyPendingFBODepthClearForReadback(
             renderer, fbo, src_attachment, src_tex_obj, src_texture);
     } else {
-        GLenum read_buffer = glm_ctx->active_state->read_buffer;
+        GLenum read_buffer = mglContextReadBuffer(glm_ctx);
         mglTextureApplyPendingFBOColorClearForReadback(
             renderer, fbo, src_attachment, src_tex_obj, src_texture,
             read_buffer);
@@ -1123,7 +1123,7 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
         mglBdSyncCopyTexSubImageCPU(renderer, tex, dest_texture, slice, level,
                                     xoffset, yoffset, width, height);
         tex->dirty_bits &= ~(DIRTY_TEXTURE_DATA | DIRTY_TEXTURE_LEVEL);
-        mglMarkRendererDirtyBits(&glm_ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
+        mglContextMarkRendererDirtyBits(glm_ctx, DIRTY_TEX | DIRTY_TEX_BINDING);
         return true;
     }
 
@@ -1172,7 +1172,7 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
     mglBdSyncCopyTexSubImageCPU(renderer, tex, dest_texture, slice, level,
                                 xoffset, yoffset, width, height);
     tex->dirty_bits &= ~(DIRTY_TEXTURE_DATA | DIRTY_TEXTURE_LEVEL);
-    mglMarkRendererDirtyBits(&glm_ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
+    mglContextMarkRendererDirtyBits(glm_ctx, DIRTY_TEX | DIRTY_TEX_BINDING);
     return true;
 }
 
@@ -2322,8 +2322,8 @@ bool mglBlitResolveFramebufferAttachments(
     MGLMetalAttachmentSubresource read_subresource = {0u, 0u, 0u};
     MGLMetalAttachmentSubresource draw_subresource = {0u, 0u, 0u};
 
-    readfbo = glm_ctx->active_state->readbuffer;
-    drawfbo = glm_ctx->active_state->framebuffer;
+    readfbo = mglContextReadFramebuffer(glm_ctx);
+    drawfbo = mglContextFramebuffer(glm_ctx);
 
     if (drawfbo == NULL || readfbo == NULL) {
         if (drawfbo == NULL) {
@@ -2359,7 +2359,7 @@ bool mglBlitResolveFramebufferAttachments(
             return false;
         }
     } else {
-        read_attachment = glm_ctx->active_state->read_buffer;
+        read_attachment = mglContextReadBuffer(glm_ctx);
         if (mglRenderDrawBufferIsNone((uint32_t)read_attachment)) {
             fprintf(stderr,
                     "MGL WARN: mtlBlitFramebuffer skipped color blit with "
@@ -2419,7 +2419,7 @@ bool mglBlitResolveFramebufferAttachments(
             return false;
         }
     } else {
-        draw_attachment = glm_ctx->active_state->draw_buffer;
+        draw_attachment = mglContextDrawBuffer(glm_ctx);
         if (mglRenderDrawBufferIsNone((uint32_t)draw_attachment)) {
             fprintf(stderr,
                     "MGL WARN: mtlBlitFramebuffer skipped color blit with "
@@ -2909,13 +2909,15 @@ bool mglBlitFramebufferScaledColorWithState(void *renderer,
     int64_t scissor_x1 = (int64_t)scissor_base.x1;
     int64_t scissor_y0 = (int64_t)scissor_base.y0;
     int64_t scissor_y1 = (int64_t)scissor_base.y1;
-    if (glm_ctx && glm_ctx->active_state->caps.scissor_test) {
-        int64_t gl_scissor_x0 = glm_ctx->active_state->var.scissor_box[0];
-        int64_t gl_scissor_y0 = glm_ctx->active_state->var.scissor_box[1];
+    if (glm_ctx && mglContextScissorTestEnabled(glm_ctx)) {
+        int32_t scissor_box[4];
+        mglContextScissorBox(glm_ctx, scissor_box);
+        int64_t gl_scissor_x0 = scissor_box[0];
+        int64_t gl_scissor_y0 = scissor_box[1];
         int64_t gl_scissor_x1 =
-            gl_scissor_x0 + glm_ctx->active_state->var.scissor_box[2];
+            gl_scissor_x0 + scissor_box[2];
         int64_t gl_scissor_y1 =
-            gl_scissor_y0 + glm_ctx->active_state->var.scissor_box[3];
+            gl_scissor_y0 + scissor_box[3];
         int64_t metal_scissor_y0 =
             st->dstGLOrder ? gl_scissor_y0 : (int64_t)dst_tex_h - gl_scissor_y1;
         int64_t metal_scissor_y1 =
@@ -3254,7 +3256,7 @@ void mglBlitFramebufferDispatch(void *renderer, GLMContext glm_ctx, GLint src_x0
             (uint32_t)src_tex_h, (uint32_t)dst_tex_w, (uint32_t)dst_tex_h,
             needs_format_conversion_blit ? 1 : 0,
             needs_render_target_sync_blit ? 1 : 0,
-            (glm_ctx && glm_ctx->active_state->caps.scissor_test) ? 1 : 0,
+            (glm_ctx && mglContextScissorTestEnabled(glm_ctx)) ? 1 : 0,
             &plan) != 0) {
         fprintf(stderr,
                 "MGL WARN: mtlBlitFramebuffer empty clipped region "
@@ -3343,8 +3345,8 @@ void mglBlitFramebufferDispatch(void *renderer, GLMContext glm_ctx, GLint src_x0
                     (unsigned long)src_tex_w, (unsigned long)src_tex_h, drawtexid,
                     (unsigned long)mglBdTextureInfo(drawtexid).pixel_format,
                     (unsigned long)dst_tex_w, (unsigned long)dst_tex_h,
-                    (unsigned)(glm_ctx ? glm_ctx->active_state->draw_buffer : 0u),
-                    (unsigned)(glm_ctx ? glm_ctx->active_state->read_buffer : 0u));
+                    (unsigned)(glm_ctx ? mglContextDrawBuffer(glm_ctx) : 0u),
+                    (unsigned)(glm_ctx ? mglContextReadBuffer(glm_ctx) : 0u));
     }
 
     /* Fill shared state for color blit helpers. */
@@ -3609,8 +3611,7 @@ void mglBlitCopyTexSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
                                 yoffset, width, height);
     tex->dirty_bits &= ~(DIRTY_TEXTURE_DATA | DIRTY_TEXTURE_LEVEL);
     if (glm_ctx) {
-        mglMarkRendererDirtyBits(&glm_ctx->state,
-                                 DIRTY_TEX | DIRTY_TEX_BINDING);
+        mglContextMarkRendererDirtyBits(glm_ctx, DIRTY_TEX | DIRTY_TEX_BINDING);
     }
 }
 

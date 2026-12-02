@@ -31,7 +31,6 @@
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_metal_ref.h"       /* mglSafeReleaseMetalObj */
-#include "mgl_types_state.h"     /* Sampler */
 #include "mgl_sampled_fallback.h" /* mglSampledFallbackTextureForExpectedType */
 #include "mgl_texture_compat.h"  /* pixel-format/kind compatibility */
 #include "mgl_rt_sync.h"         /* mglTextureHasGPUContent */
@@ -46,7 +45,6 @@
 #include "mgl_bindless.h"        /* mglRenderBindBindlessHeap */
 #include "mgl_texture_binding_resolve.h" /* mglTextureForSampledResourceForStage */
 #include "mgl_safety.h"          /* mglObjectPointerLooksPlausible / range check */
-#include "mgl_types_state.h"      /* MGLState / history depth */
 #include "mgl_trace_strategy.h"  /* focused/trace-file binding log gates */
 #include "mgl_texture_debug.h"   /* mglTraceTextureName */
 #include "mgl_byte_hash.h"       /* mglTraceHashBytes */
@@ -67,13 +65,6 @@ enum { kMaxFragmentSamplerSlots = 16 };
 
 /* MGLRenderer_Private.h declares this BOOL (signed char on macOS). */
 extern signed char mglEnvFlagEnabled(const char *name);
-
-/* MGL_STATE() from MGLRenderer_Private.h, in C (same twin as mgl_tess_dispatch.c). */
-static GLMState *mglSsState(const MGLRendererCoreState *core, GLMContext ctx)
-{
-    (void)core;
-    return ctx ? ctx->active_state : NULL;
-}
 
 static uint64_t mglSsTextureWidth(void *texture)
 {
@@ -136,7 +127,7 @@ void *mglSampledSamplerMaterialize(void *renderer, Texture *ptr,
         areas.binding_state_owner ? *areas.binding_state_owner : NULL;
 
     Sampler *gl_sampler = (texture_unit < TEXTURE_UNITS)
-                              ? mglSsState(areas.core, areas.ctx)->texture_samplers[texture_unit]
+                              ? mglContextTextureSampler(areas.ctx, texture_unit)
                               : NULL;
     if (force_default) {
         return default_sampler;
@@ -508,7 +499,7 @@ bool mglSampledBindSeparateSamplersAndArrayTextures(
                 areas.command ? areas.command->currentRenderEncoderOwner       \
                               : NULL) == 0) {                                  \
             if (ctx) {                                                         \
-                mglMarkRendererDirtyBits(ctx->active_state,                    \
+                mglContextMarkRendererDirtyBits(ctx, \
                                          (DIRTY_TEX | DIRTY_TEX_BINDING |      \
                                           DIRTY_RENDER_STATE));                \
             }                                                                  \
@@ -537,7 +528,7 @@ void mglSampledEmitDiagPorts(
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
-    GLMState *state = mglSsState(areas.core, areas.ctx);
+    __typeof__(mglPdStateView(&areas)) state = mglPdStateView(&areas);
 
     TextureLevel *level0 = mglTraceTextureBaseLevel(ptr);
     int expected_index = (int)mglRenderTextureIndexForMetalType(
@@ -732,7 +723,7 @@ bool mglSampledBindTexturesForStage(
         /* §11.1.3.5: an incomplete texture samples as (0,0,0,1), which is
          * what the missing-texture fallback below holds. */
         if (ptr && texture_unit < TEXTURE_UNITS) {
-            const Sampler *unit_sampler = mglSsState(areas.core, areas.ctx)->texture_samplers[texture_unit];
+            const Sampler *unit_sampler = mglContextTextureSampler(areas.ctx, texture_unit);
             const TextureParameter *sp = unit_sampler ? &unit_sampler->params : &ptr->params;
             if (!mglTextureSamplingComplete(ptr, sp->min_filter, sp->mag_filter)) {
                 ptr = NULL;
@@ -768,7 +759,7 @@ bool mglSampledBindTexturesForStage(
                     texture);
                 if (mglMipDiagEnabled() && texture_unit < TEXTURE_UNITS) {
                     Sampler *gl_sampler =
-                        mglSsState(areas.core, areas.ctx)->texture_samplers[texture_unit];
+                        mglContextTextureSampler(areas.ctx, texture_unit);
                     const TextureParameter *effective =
                         gl_sampler ? &gl_sampler->params : &ptr->params;
                     static uint64_t s_frag_sampler_state[TEXTURE_UNITS];

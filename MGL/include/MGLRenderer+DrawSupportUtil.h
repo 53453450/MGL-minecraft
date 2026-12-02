@@ -132,11 +132,11 @@ void mglRecordGeometryPrimitiveQueries(
     GLuint64 geometryInvocations);
 
 void * mglDefaultTessFactorBuffer(void * device,
-                                                GLMState *state,
+                                                GLMContext ctx,
                                                 GLuint patchCount);
 
 void * mglCachedDefaultTessFactorBuffer(
-    void * device, MGLRendererBackendHandle *backend, GLMState *state,
+    void * device, MGLRendererBackendHandle *backend, GLMContext ctx,
     GLuint patchCount);
 
 void * mglNativeTessFactorBuffer(void * device,

@@ -3,19 +3,24 @@
 #include "mgl_air_loader.h"
 #include "mgl_env_flag.h"
 #include "mgl_render_internal.h"
+#include "mgl_render_api_buffer.h"
 #include "mgl_render_api_draw.h"
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_aux_assets.h"
+#include "mgl_blit_clip.h"
 #include "mgl_pso_build_ops.h"
 #include "mgl_buffer_slots.h"
 #include "encoder_shadow.h"
 
 #include <cstdlib>
 #include <cstring>
+#include <dispatch/dispatch.h>
 #include <mutex>
 #include <string>
 #include <sys/stat.h>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -57,6 +62,8 @@ struct V2ProgramFunctions {
     MTL::Function* vs = nullptr;
     MTL::Function* fs = nullptr;
     MTL::Function* cs = nullptr;
+    MTL::Function* tes = nullptr; /* post-tessellation vertex (TES) */
+    MTL::Function* tcs = nullptr; /* TCS compute kernel */
     MTL::Function* object_fn = nullptr;
     MTL::Function* mesh_fn = nullptr;
     uint32_t local_size_x = 1u;
@@ -64,6 +71,15 @@ struct V2ProgramFunctions {
     uint32_t local_size_z = 1u;
     uint32_t threadgroup_memory_length = 0u;
     uint32_t mesh_invocations = 1u;
+    /* Tessellation program meta for native Metal path (GL 4.6 §11.2). */
+    uint8_t tess_domain = 0u;       /* 0=tri, 1=quad, 2=isoline */
+    uint8_t tess_spacing = 0u;      /* 0=equal, 1=frac_even, 2=frac_odd */
+    uint8_t tess_winding = 0u;      /* 0=ccw, 1=cw */
+    uint8_t tess_point_mode = 0u;
+    uint8_t tess_has_tcs = 0u;
+    uint8_t tcs_out_vertices = 0u;
+    uint16_t tess_pad = 0u;
+    uint32_t per_vertex_stride = 0u;
 };
 
 struct V2ProgramRegistry {
@@ -76,6 +92,8 @@ struct V2ProgramRegistry {
             if (kv.second.vs) kv.second.vs->release();
             if (kv.second.fs) kv.second.fs->release();
             if (kv.second.cs) kv.second.cs->release();
+            if (kv.second.tes) kv.second.tes->release();
+            if (kv.second.tcs) kv.second.tcs->release();
             if (kv.second.object_fn) kv.second.object_fn->release();
             if (kv.second.mesh_fn) kv.second.mesh_fn->release();
         }
@@ -93,6 +111,9 @@ struct V2PipelineCache {
     std::unordered_map<uint64_t, MTL::RenderPipelineState*> render_psos;
     std::unordered_map<uint64_t, MTL::ComputePipelineState*> compute_psos;
     MTL::RenderPipelineState* safe_fallback_pso = nullptr;
+    MTL::Library* scaled_blit_lib = nullptr;
+    std::unordered_map<uint32_t, MTL::RenderPipelineState*> scaled_blit_psos;
+    MTL::SamplerState* scaled_blit_samplers[2] = {nullptr, nullptr};
 
     void clear() {
         std::lock_guard<std::mutex> lock(mutex);
@@ -108,6 +129,20 @@ struct V2PipelineCache {
             if (kv.second) kv.second->release();
         }
         compute_psos.clear();
+        for (auto& kv : scaled_blit_psos) {
+            if (kv.second) kv.second->release();
+        }
+        scaled_blit_psos.clear();
+        for (int i = 0; i < 2; ++i) {
+            if (scaled_blit_samplers[i]) {
+                scaled_blit_samplers[i]->release();
+                scaled_blit_samplers[i] = nullptr;
+            }
+        }
+        if (scaled_blit_lib) {
+            scaled_blit_lib->release();
+            scaled_blit_lib = nullptr;
+        }
     }
 };
 
@@ -306,6 +341,125 @@ V2UploadRingRegistry& v2UploadRingRegistry() {
 }
 
 std::atomic<uint64_t> g_v2_last_committed_tl{0u};
+std::atomic<uint64_t> g_v2_last_submitted_seq{0u};
+std::atomic<bool> g_v2_async_encode{true};
+
+struct V2DeferredRetireQueue {
+    std::mutex mutex;
+    std::vector<std::pair<uint64_t, uint32_t>> pending;
+
+    void push(uint64_t retire_after_seq, uint32_t res_id) {
+        if (res_id == MGL_RESOURCE_ID_INVALID) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        pending.emplace_back(retire_after_seq, res_id);
+    }
+
+    void drain(MGLResourceTable* tbl, uint64_t completed_seq, bool drain_all) {
+        if (!tbl) return;
+        std::vector<uint32_t> ready;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (pending.empty()) return;
+            size_t write = 0u;
+            for (size_t i = 0u; i < pending.size(); ++i) {
+                if (drain_all || pending[i].first <= completed_seq) {
+                    ready.push_back(pending[i].second);
+                } else {
+                    if (write != i) pending[write] = pending[i];
+                    ++write;
+                }
+            }
+            pending.resize(write);
+        }
+        for (uint32_t rid : ready) {
+            void* old_obj = nullptr;
+            MGLTimelineValue old_tl = 0u;
+            (void)mglResourceTableFree(tbl, rid, &old_obj, &old_tl);
+        }
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex);
+        pending.clear();
+    }
+};
+
+V2DeferredRetireQueue& v2DeferredRetireQueue() {
+    static V2DeferredRetireQueue* instance = new V2DeferredRetireQueue();
+    return *instance;
+}
+
+struct V2GenFenceEntry {
+    uint64_t gen = 0u;
+    uint64_t need_seq = 0u;
+};
+
+static void v2BufferGenCompletedHandler(void* context,
+                                        const MGLRenderCommandBufferState* state) {
+    (void)state;
+    mglRenderRecordBufferGenerationCompleted(
+        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(context)));
+}
+
+struct V2GenFenceQueue {
+    std::mutex mutex;
+    std::vector<V2GenFenceEntry> entries;
+
+    uint64_t prepareForCommit(uint64_t submitted_seq,
+                              uint64_t completed_seq,
+                              bool async_mode) {
+        const uint64_t prev_gen = mglRenderCurrentBufferGeneration();
+        (void)mglRenderAdvanceBufferGeneration();
+        if (!async_mode) {
+            std::lock_guard<std::mutex> lock(mutex);
+            uint64_t ready_gen = prev_gen;
+            for (const V2GenFenceEntry& e : entries) {
+                if (e.gen > ready_gen) ready_gen = e.gen;
+            }
+            entries.clear();
+            return ready_gen;
+        }
+        const uint64_t need_seq = submitted_seq + 1u;
+        uint64_t ready_gen = 0u;
+        std::lock_guard<std::mutex> lock(mutex);
+        entries.push_back(V2GenFenceEntry{prev_gen, need_seq});
+        size_t write = 0u;
+        for (size_t i = 0u; i < entries.size(); ++i) {
+            const V2GenFenceEntry& e = entries[i];
+            if (e.need_seq <= completed_seq) {
+                if (e.gen > ready_gen) ready_gen = e.gen;
+            } else {
+                if (write != i) entries[write] = e;
+                ++write;
+            }
+        }
+        entries.resize(write);
+        return ready_gen;
+    }
+
+    void onDrainIdle() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            entries.clear();
+        }
+        /* Maintain the strict invariant completed < currentFrameGen so slots
+         * retired after this drain cannot appear already-completed before
+         * their command buffer commits and finishes on GPU. */
+        const uint64_t finished_gen = mglRenderCurrentBufferGeneration();
+        (void)mglRenderAdvanceBufferGeneration();
+        mglRenderRecordBufferGenerationCompleted(finished_gen);
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex);
+        entries.clear();
+    }
+};
+
+V2GenFenceQueue& v2GenFenceQueue() {
+    static V2GenFenceQueue* instance = new V2GenFenceQueue();
+    return *instance;
+}
 
 MTL::CompareFunction glCompareToMtl(uint32_t gl_func) {
     switch (gl_func) {
@@ -559,11 +713,27 @@ void v2CommitCommandBuffer(void* user, void* mtl_cb) {
         if (pool && sig_val > 0u) {
             mglMemoryPoolMarkRingFence(pool, sig_val);
         }
+        MGLEncodeThread* et = (r && r->v2Runtime) ? mglV2RuntimeEncodeThread(r->v2Runtime) : nullptr;
+        const MGLEncodeThreadStats et_stats = et ? mglEncodeThreadGetStats(et) : MGLEncodeThreadStats{};
+        const uint64_t ready_gen = v2GenFenceQueue().prepareForCommit(
+            et_stats.chunks_submitted, et_stats.chunks_completed,
+            g_v2_async_encode.load(std::memory_order_acquire));
+        if (ready_gen > 0u) {
+            (void)mglRenderAddCommandBufferCompletion(
+                cb, v2BufferGenCompletedHandler,
+                reinterpret_cast<void*>(static_cast<uintptr_t>(ready_gen)),
+                nullptr);
+        }
         cb->commit();
+        const MGLTimelineValue completed_tl = tl ? mglTimelineCompletedValue(tl) : 0u;
         if (tl && sig_val > 0u) {
             mglTimelineMarkSubmitted(tl, sig_val);
             g_v2_last_committed_tl.store(sig_val, std::memory_order_release);
-            mglV2RuntimeReclaim(r->v2Runtime, mglTimelineCompletedValue(tl));
+            mglV2RuntimeReclaim(r->v2Runtime, completed_tl);
+        }
+        if (r && r->v2Runtime) {
+            v2DeferredRetireQueue().drain(
+                mglV2RuntimeResources(r->v2Runtime), et_stats.chunks_completed, false);
         }
     }
     cb->release();
@@ -1007,6 +1177,287 @@ void v2BlitGenerateMipmaps(void* /*user*/,
     if (!mtl_blit_encoder || !tex_mtl) return;
     auto* enc = static_cast<MTL::BlitCommandEncoder*>(mtl_blit_encoder);
     enc->generateMipmaps(const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(tex_mtl)));
+}
+
+struct V2ScaledBlitParams {
+    float uvRect[4];
+    float forceOpaqueAlpha;
+    float _align_pad[3];
+    float _padding[4];
+};
+static_assert(sizeof(V2ScaledBlitParams) == 48u, "MSL float3 alignment");
+
+MTL::RenderPipelineState* v2GetScaledBlitPSO(MTL::Device* device,
+                                             MTL::PixelFormat dst_format) {
+    if (!device || dst_format == MTL::PixelFormatInvalid) return nullptr;
+    const uint32_t fmt_key = static_cast<uint32_t>(dst_format);
+    V2PipelineCache& cache = v2PipelineCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.scaled_blit_psos.find(fmt_key);
+        if (it != cache.scaled_blit_psos.end()) return it->second;
+    }
+
+    MTL::Library* lib = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (cache.scaled_blit_lib) {
+            lib = cache.scaled_blit_lib;
+            lib->retain();
+        }
+    }
+    if (!lib) {
+        const MGLAuxShaderAsset* asset = mglAuxShaderAssetFind("scaled_blit");
+        if (!asset || !asset->data || asset->size == 0u) return nullptr;
+        dispatch_data_t dd = dispatch_data_create(
+            asset->data, asset->size, nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+        if (!dd) return nullptr;
+        NS::Error* err = nullptr;
+        lib = device->newLibrary(dd, &err);
+        dispatch_release(dd);
+        if (!lib) return nullptr;
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (!cache.scaled_blit_lib) {
+            cache.scaled_blit_lib = lib;
+            cache.scaled_blit_lib->retain();
+        }
+    }
+
+    MTL::Function* vs = lib->newFunction(
+        NS::String::string("mgl_scaled_blit_vs", NS::UTF8StringEncoding));
+    MTL::Function* fs = lib->newFunction(
+        NS::String::string("mgl_scaled_blit_fs", NS::UTF8StringEncoding));
+    lib->release();
+    if (!vs || !fs) {
+        if (vs) vs->release();
+        if (fs) fs->release();
+        return nullptr;
+    }
+
+    MTL::RenderPipelineDescriptor* desc =
+        MTL::RenderPipelineDescriptor::alloc()->init();
+    if (!desc) {
+        vs->release();
+        fs->release();
+        return nullptr;
+    }
+    desc->setVertexFunction(vs);
+    desc->setFragmentFunction(fs);
+    desc->setRasterSampleCount(1u);
+    auto* ca = desc->colorAttachments()->object(0);
+    ca->setPixelFormat(dst_format);
+    ca->setBlendingEnabled(false);
+    ca->setWriteMask(MTL::ColorWriteMaskAll);
+
+    NS::Error* err = nullptr;
+    MTL::RenderPipelineState* pso = device->newRenderPipelineState(desc, &err);
+    desc->release();
+    vs->release();
+    fs->release();
+    if (!pso) return nullptr;
+
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    auto [it, inserted] = cache.scaled_blit_psos.emplace(fmt_key, pso);
+    if (!inserted) {
+        pso->release();
+        return it->second;
+    }
+    return pso;
+}
+
+MTL::SamplerState* v2GetScaledBlitSampler(MTL::Device* device, bool nearest) {
+    if (!device) return nullptr;
+    const int idx = nearest ? 0 : 1;
+    V2PipelineCache& cache = v2PipelineCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (cache.scaled_blit_samplers[idx]) return cache.scaled_blit_samplers[idx];
+    }
+    MTL::SamplerDescriptor* sd = MTL::SamplerDescriptor::alloc()->init();
+    if (!sd) return nullptr;
+    const MTL::SamplerMinMagFilter f = nearest
+        ? MTL::SamplerMinMagFilterNearest
+        : MTL::SamplerMinMagFilterLinear;
+    sd->setMinFilter(f);
+    sd->setMagFilter(f);
+    sd->setMipFilter(MTL::SamplerMipFilterNotMipmapped);
+    sd->setSAddressMode(MTL::SamplerAddressModeClampToEdge);
+    sd->setTAddressMode(MTL::SamplerAddressModeClampToEdge);
+    MTL::SamplerState* smp = device->newSamplerState(sd);
+    sd->release();
+    if (!smp) return nullptr;
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (cache.scaled_blit_samplers[idx]) {
+        smp->release();
+        return cache.scaled_blit_samplers[idx];
+    }
+    cache.scaled_blit_samplers[idx] = smp;
+    return smp;
+}
+
+void v2BlitFramebufferCB(void* user,
+                         void* mtl_cb,
+                         const void* src_tex_mtl,
+                         const void* dst_tex_mtl,
+                         const MGLPayloadBlit* blit) {
+    auto* r = static_cast<mgl::Renderer*>(user);
+    auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
+    if (!r || !r->device || !cb || !blit) return;
+    V2AutoreleaseScope arp;
+
+    const bool src_is_default =
+        ((blit->mask & (1u << 24)) != 0u) || (src_tex_mtl == nullptr);
+    const bool dst_is_default =
+        ((blit->mask & (1u << 25)) != 0u) || (dst_tex_mtl == nullptr);
+
+    MTL::Texture* def_c = nullptr;
+    MTL::Texture* def_d = nullptr;
+    MTL::Texture* def_s = nullptr;
+    if (src_is_default || dst_is_default) {
+        v2DefaultFBState().snapshot(def_c, def_d, def_s);
+    }
+    const MTL::Texture* src = src_tex_mtl
+        ? static_cast<const MTL::Texture*>(src_tex_mtl)
+        : def_c;
+    MTL::Texture* dst = dst_tex_mtl
+        ? const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(dst_tex_mtl))
+        : def_c;
+
+    if (src && dst) {
+        const uint32_t src_tex_w = static_cast<uint32_t>(src->width());
+        const uint32_t src_tex_h = static_cast<uint32_t>(src->height());
+        const uint32_t dst_tex_w = static_cast<uint32_t>(dst->width());
+        const uint32_t dst_tex_h = static_cast<uint32_t>(dst->height());
+        MGLBlitAxis axis_x = {
+            static_cast<double>(blit->src_x0), static_cast<double>(blit->src_x1),
+            static_cast<double>(blit->dst_x0), static_cast<double>(blit->dst_x1)
+        };
+        MGLBlitAxis axis_y = {
+            static_cast<double>(blit->src_y0), static_cast<double>(blit->src_y1),
+            static_cast<double>(blit->dst_y0), static_cast<double>(blit->dst_y1)
+        };
+        if (src_tex_w > 0u && src_tex_h > 0u && dst_tex_w > 0u && dst_tex_h > 0u &&
+            mglClipBlitAxis(&axis_x, static_cast<double>(src_tex_w), static_cast<double>(dst_tex_w)) &&
+            mglClipBlitAxis(&axis_y, static_cast<double>(src_tex_h), static_cast<double>(dst_tex_h))) {
+            const int needs_fmt_or_opaque =
+                (src->pixelFormat() != dst->pixelFormat() ||
+                 src->sampleCount() != dst->sampleCount() ||
+                 dst_is_default) ? 1 : 0;
+            MGLRenderBlitFramebufferPlan plan{};
+            if (mglRenderBlitFramebufferPlan(
+                    axis_x.src0, axis_x.src1, axis_y.src0, axis_y.src1,
+                    axis_x.dst0, axis_x.dst1, axis_y.dst0, axis_y.dst1,
+                    src_tex_w, src_tex_h, dst_tex_w, dst_tex_h,
+                    needs_fmt_or_opaque, 0, 0, &plan) == 0) {
+                const int src_gl_order = src_is_default ? 0 : 1;
+                const int dst_gl_order = dst_is_default ? 0 : 1;
+                mglRenderBlitPlanApplyStorageOrder(&plan, src_gl_order, dst_gl_order);
+
+                if (!plan.needs_scaled_blit && !dst_is_default &&
+                    src->pixelFormat() == dst->pixelFormat() &&
+                    src->sampleCount() == dst->sampleCount() &&
+                    plan.copy_w > 0 && plan.copy_h > 0) {
+                    MTL::BlitCommandEncoder* benc = cb->blitCommandEncoder();
+                    if (benc) {
+                        benc->copyFromTexture(
+                            src, 0u, 0u,
+                            MTL::Origin::Make(plan.copy_src_x, plan.src_metal_y, 0u),
+                            MTL::Size::Make(plan.copy_w, plan.copy_h, 1u),
+                            dst, 0u, 0u,
+                            MTL::Origin::Make(plan.copy_dst_x, plan.dst_metal_y, 0u));
+                        benc->endEncoding();
+                    }
+                } else {
+                    MTL::RenderPipelineState* pso =
+                        v2GetScaledBlitPSO(r->device, dst->pixelFormat());
+                    const bool nearest = (blit->filter != 0x2601u /* GL_LINEAR */);
+                    MTL::SamplerState* smp =
+                        v2GetScaledBlitSampler(r->device, nearest);
+                    if (pso && smp) {
+                        double uv_src_min_y = plan.src_min_y;
+                        double uv_src_max_y = plan.src_max_y;
+                        int uv_src_y_forward = plan.src_y_forward ? 1 : 0;
+                        int uv_dst_y_forward = plan.dst_y_forward ? 1 : 0;
+                        if (src_gl_order) {
+                            uv_src_min_y = static_cast<double>(src_tex_h) - plan.src_max_y;
+                            uv_src_max_y = static_cast<double>(src_tex_h) - plan.src_min_y;
+                            uv_src_y_forward = !uv_src_y_forward;
+                        }
+                        if (dst_gl_order) {
+                            uv_dst_y_forward = !uv_dst_y_forward;
+                        }
+                        MGLRenderScaledBlitUVs uvs{};
+                        mglRenderScaledBlitUVs(
+                            src_tex_w, src_tex_h,
+                            plan.src_min_x, plan.src_max_x,
+                            uv_src_min_y, uv_src_max_y,
+                            plan.src_x_forward ? 1 : 0, uv_src_y_forward,
+                            plan.dst_x_forward ? 1 : 0, uv_dst_y_forward, &uvs);
+                        V2ScaledBlitParams params{};
+                        params.uvRect[0] = uvs.uv_left;
+                        params.uvRect[1] = uvs.uv_top;
+                        params.uvRect[2] = uvs.uv_right;
+                        params.uvRect[3] = uvs.uv_bottom;
+                        params.forceOpaqueAlpha = dst_is_default ? 1.0f : 0.0f;
+
+                        MGLRenderBlitScissorRect srect{};
+                        mglRenderBlitScissorRect(
+                            plan.dst_min_x, plan.dst_max_x,
+                            plan.scaled_dst_metal_y, plan.dst_h,
+                            dst_tex_w, dst_tex_h, &srect);
+                        if (srect.x1 > srect.x0 && srect.y1 > srect.y0) {
+                            const bool full_dst =
+                                (srect.x0 == 0 && srect.y0 == 0 &&
+                                 static_cast<uint32_t>(srect.x1) == dst_tex_w &&
+                                 static_cast<uint32_t>(srect.y1) == dst_tex_h);
+                            MTL::RenderPassDescriptor* rp =
+                                MTL::RenderPassDescriptor::alloc()->init();
+                            if (rp) {
+                                auto* ca = rp->colorAttachments()->object(0);
+                                ca->setTexture(dst);
+                                ca->setLevel(0u);
+                                ca->setSlice(0u);
+                                ca->setLoadAction(full_dst ? MTL::LoadActionDontCare
+                                                           : MTL::LoadActionLoad);
+                                ca->setStoreAction(MTL::StoreActionStore);
+                                MTL::RenderCommandEncoder* renc = cb->renderCommandEncoder(rp);
+                                if (renc) {
+                                    MGLEncoderShadow bshadow{};
+                                    mglEncoderShadowReset(&bshadow, renc);
+                                    mglEncoderShadowSetPSO(&bshadow, pso);
+                                    renc->setVertexBytes(&params, sizeof(params), 0u);
+                                    renc->setFragmentBytes(&params, sizeof(params), 0u);
+                                    renc->setFragmentTexture(src, 0u);
+                                    renc->setFragmentSamplerState(smp, 0u);
+                                    MTL::Viewport vp{
+                                        plan.dst_min_x, plan.scaled_dst_metal_y,
+                                        plan.dst_w, plan.dst_h, 0.0, 1.0
+                                    };
+                                    renc->setViewport(vp);
+                                    MTL::ScissorRect sc{
+                                        static_cast<NS::UInteger>(srect.x0),
+                                        static_cast<NS::UInteger>(srect.y0),
+                                        static_cast<NS::UInteger>(srect.x1 - srect.x0),
+                                        static_cast<NS::UInteger>(srect.y1 - srect.y0)
+                                    };
+                                    renc->setScissorRect(sc);
+                                    mglEncoderShadowDrawPrimitives(
+                                        &bshadow, 4u /* MTLPrimitiveTypeTriangleStrip */,
+                                        0u, 4u, 1u, 0u);
+                                    renc->endEncoding();
+                                }
+                                rp->release();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (def_c) def_c->release();
+    if (def_d) def_d->release();
+    if (def_s) def_s->release();
 }
 
 void v2BlitFramebuffer(void* /*user*/,
@@ -1768,6 +2219,25 @@ uint64_t mglRenderV2LookupFenceTicket(uint64_t ticket) {
     return slot.tl_val.load(std::memory_order_acquire);
 }
 
+bool mglRenderV2FenceTicketIsCommitted(uint64_t ticket) {
+    if (ticket == 0u) return true;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    const uint64_t committed = g_v2_last_committed_tl.load(std::memory_order_acquire);
+    if ((ticket & kV2FenceTicketBit) == 0u) {
+        return ticket <= committed;
+    }
+    const V2FenceTicketSlot& slot = g_v2_fence_slots[ticket & (kV2FenceTableSize - 1u)];
+    if (slot.ticket.load(std::memory_order_acquire) != ticket) {
+        return true;
+    }
+    const uint64_t tl_val = slot.tl_val.load(std::memory_order_acquire);
+    if (tl_val == 0u) return false;
+    return tl_val <= committed;
+#else
+    return true;
+#endif
+}
+
 uint32_t mglRenderV2RuntimeEpoch(void) {
     return g_v2_runtime_epoch.load(std::memory_order_acquire);
 }
@@ -1795,6 +2265,7 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     cfg.ring_capacity_bytes = 16u * 1024u * 1024u;
     cfg.initial_resource_capacity = 1024u;
     cfg.async_encode_thread = envFlagTrueDefault("MGL_ENCODE_THREAD", true);
+    g_v2_async_encode.store(cfg.async_encode_thread, std::memory_order_release);
     cfg.paranoid_hazard = mgl_env_flag_enabled("MGL_HAZARD_STRICT_PARANOID") != 0;
     cfg.compile_workers = 4u;
     cfg.compile_cache_dir = shader_cache_dir.empty() ? nullptr : shader_cache_dir.c_str();
@@ -1817,6 +2288,7 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     cfg.executor_hooks.blit_update_texture = &v2BlitUpdateTexture;
     cfg.executor_hooks.blit_generate_mipmaps = &v2BlitGenerateMipmaps;
     cfg.executor_hooks.blit_framebuffer = &v2BlitFramebuffer;
+    cfg.executor_hooks.blit_framebuffer_cb = &v2BlitFramebufferCB;
     cfg.executor_hooks.resolve_fence_ticket = &v2ResolveFenceTicket;
     cfg.executor_hooks.present_drawable = &v2PresentDrawable;
     renderer.v2Runtime = mglV2RuntimeCreate(&cfg);
@@ -1833,7 +2305,10 @@ void mglRenderV2ShutdownLocked(mgl::Renderer& renderer) {
     }
     g_v2_runtime_epoch.fetch_add(1u, std::memory_order_acq_rel);
     g_v2_last_committed_tl.store(0u, std::memory_order_release);
+    g_v2_last_submitted_seq.store(0u, std::memory_order_release);
     g_v2_pending_wait_tl.store(0u, std::memory_order_release);
+    v2DeferredRetireQueue().clear();
+    v2GenFenceQueue().clear();
     v2BinaryArchiveCache().flushAndClear();
     v2UploadRingRegistry().clear();
     v2DefaultFBState().clear();
@@ -1917,7 +2392,15 @@ uint64_t mglRenderV2SubmitPackets(const void* packets,
     item.release_fn = release_fn;
     item.release_user = release_user;
     item.commit_after = commit_after;
-    return mglV2RuntimeSubmitChunk(rt, &item);
+    const uint64_t seq = mglV2RuntimeSubmitChunk(rt, &item);
+    if (seq > 0u) {
+        uint64_t cur = g_v2_last_submitted_seq.load(std::memory_order_relaxed);
+        while (seq > cur &&
+               !g_v2_last_submitted_seq.compare_exchange_weak(
+                   cur, seq, std::memory_order_release, std::memory_order_relaxed)) {
+        }
+    }
+    return seq;
 #else
     (void)packets;
     (void)packet_count;
@@ -1953,6 +2436,7 @@ void mglRenderV2Drain(void) {
     }
     if (rt) {
         mglV2RuntimeDrain(rt);
+        v2DeferredRetireQueue().drain(mglV2RuntimeResources(rt), 0u, true);
         const MGLTimelineValue target =
             g_v2_last_committed_tl.load(std::memory_order_acquire);
         if (target > 0u) {
@@ -1961,6 +2445,7 @@ void mglRenderV2Drain(void) {
                 mglRenderWaitTimeline(tl, target);
             }
         }
+        v2GenFenceQueue().onDrainIdle();
     }
 #endif
 }
@@ -1975,6 +2460,7 @@ uint64_t mglRenderV2FlushCpuAndGetTimeline(void) {
     }
     if (!rt) return 0u;
     mglV2RuntimeDrain(rt);
+    v2DeferredRetireQueue().drain(mglV2RuntimeResources(rt), 0u, true);
     return g_v2_last_committed_tl.load(std::memory_order_acquire);
 #else
     return 0u;
@@ -2127,6 +2613,17 @@ void mglRenderV2UnregisterResource(uint32_t resource_id) {
 #endif
 }
 
+void mglRenderV2RetireResource(uint32_t resource_id) {
+    if (resource_id == 0u) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    const uint64_t retire_after =
+        g_v2_last_submitted_seq.load(std::memory_order_acquire) + 1u;
+    v2DeferredRetireQueue().push(retire_after, resource_id);
+#else
+    (void)resource_id;
+#endif
+}
+
 void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
                                          void* vs_function,
                                          void* fs_function,
@@ -2152,7 +2649,11 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
             it->second.fs = fs;
             it->second.cs = cs;
         } else {
-            reg.entries.emplace(program_key, V2ProgramFunctions{vs, fs, cs, nullptr, nullptr, 1u, 1u, 1u});
+            V2ProgramFunctions entry{};
+            entry.vs = vs;
+            entry.fs = fs;
+            entry.cs = cs;
+            reg.entries.emplace(program_key, entry);
         }
     }
     if (old.vs) old.vs->release();
@@ -2162,6 +2663,68 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
     (void)vs_function;
     (void)fs_function;
     (void)cs_function;
+#endif
+}
+
+void mglRenderV2RegisterProgramTessFunctions(uint64_t program_key,
+                                             void* tes_function,
+                                             void* tcs_function,
+                                             uint8_t domain,
+                                             uint8_t spacing,
+                                             uint8_t winding,
+                                             uint8_t point_mode,
+                                             uint8_t has_tcs,
+                                             uint8_t tcs_out_vertices,
+                                             uint32_t per_vertex_stride) {
+    if (program_key == 0u || !mglRenderV2PacketPathEnabled()) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* tes = static_cast<MTL::Function*>(tes_function);
+    auto* tcs = static_cast<MTL::Function*>(tcs_function);
+    if (tes) tes->retain();
+    if (tcs) tcs->retain();
+    V2ProgramFunctions old{};
+    {
+        V2ProgramRegistry& reg = v2ProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto it = reg.entries.find(program_key);
+        if (it == reg.entries.end()) {
+            V2ProgramFunctions entry{};
+            entry.tes = tes;
+            entry.tcs = tcs;
+            entry.tess_domain = domain;
+            entry.tess_spacing = spacing;
+            entry.tess_winding = winding;
+            entry.tess_point_mode = point_mode;
+            entry.tess_has_tcs = has_tcs;
+            entry.tcs_out_vertices = tcs_out_vertices;
+            entry.per_vertex_stride = per_vertex_stride;
+            reg.entries.emplace(program_key, entry);
+        } else {
+            old.tes = it->second.tes;
+            old.tcs = it->second.tcs;
+            it->second.tes = tes;
+            it->second.tcs = tcs;
+            it->second.tess_domain = domain;
+            it->second.tess_spacing = spacing;
+            it->second.tess_winding = winding;
+            it->second.tess_point_mode = point_mode;
+            it->second.tess_has_tcs = has_tcs;
+            it->second.tcs_out_vertices = tcs_out_vertices;
+            it->second.per_vertex_stride = per_vertex_stride;
+        }
+    }
+    if (old.tes) old.tes->release();
+    if (old.tcs) old.tcs->release();
+#else
+    (void)tes_function;
+    (void)tcs_function;
+    (void)domain;
+    (void)spacing;
+    (void)winding;
+    (void)point_mode;
+    (void)has_tcs;
+    (void)tcs_out_vertices;
+    (void)per_vertex_stride;
 #endif
 }
 
@@ -2245,7 +2808,11 @@ void mglRenderV2RegisterProgramMeshFunctions(uint64_t program_key,
                 it->second.fs = fs;
             }
         } else {
-            reg.entries.emplace(program_key, V2ProgramFunctions{nullptr, fs, nullptr, obj_fn, mesh_fn, 1u, 1u, 1u});
+            V2ProgramFunctions entry{};
+            entry.fs = fs;
+            entry.object_fn = obj_fn;
+            entry.mesh_fn = mesh_fn;
+            reg.entries.emplace(program_key, entry);
         }
     }
     if (old.object_fn) old.object_fn->release();
@@ -2255,6 +2822,194 @@ void mglRenderV2RegisterProgramMeshFunctions(uint64_t program_key,
     (void)object_function;
     (void)mesh_function;
     (void)fs_function;
+#endif
+}
+
+int mglRenderV2LookupTessProgram(uint64_t program_key, MGLV2TessProgramInfo* out) {
+    if (!out || program_key == 0u) return 0;
+    memset(out, 0, sizeof(*out));
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    V2ProgramRegistry& reg = v2ProgramRegistry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    auto it = reg.entries.find(program_key);
+    if (it == reg.entries.end() || !it->second.tes) return 0;
+    out->tes_function = it->second.tes;
+    out->tcs_function = it->second.tcs;
+    out->fs_function = it->second.fs;
+    out->domain = it->second.tess_domain;
+    out->spacing = it->second.tess_spacing;
+    out->winding = it->second.tess_winding;
+    out->point_mode = it->second.tess_point_mode;
+    out->has_tcs = it->second.tess_has_tcs;
+    out->tcs_out_vertices = it->second.tcs_out_vertices;
+    out->per_vertex_stride = it->second.per_vertex_stride
+                                 ? it->second.per_vertex_stride
+                                 : 64u;
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+void* mglRenderV2MtlDevice(void* renderer_user) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (!renderer_user) return nullptr;
+    return static_cast<mgl::Renderer*>(renderer_user)->device;
+#else
+    (void)renderer_user;
+    return nullptr;
+#endif
+}
+
+const void* mglRenderV2ResolveTessComputePSO(void* mtl_device,
+                                             uint64_t program_key) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* device = static_cast<MTL::Device*>(mtl_device);
+    if (!device || program_key == 0u) return nullptr;
+
+    const uint64_t cache_key = program_key ^ 0x7C55000000000000ull;
+    V2PipelineCache& cache = v2PipelineCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.compute_psos.find(cache_key);
+        if (it != cache.compute_psos.end()) return it->second;
+    }
+
+    MTL::Function* tcs = nullptr;
+    {
+        V2ProgramRegistry& reg = v2ProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto it = reg.entries.find(program_key);
+        if (it == reg.entries.end() || !it->second.tcs) return nullptr;
+        tcs = it->second.tcs;
+        tcs->retain();
+    }
+
+    NS::Error* err = nullptr;
+    MTL::ComputePipelineState* pso =
+        device->newComputePipelineState(tcs, &err);
+    tcs->release();
+    if (!pso) return nullptr;
+
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto& slot = cache.compute_psos[cache_key];
+        if (slot) {
+            pso->release();
+            return slot;
+        }
+        slot = pso;
+    }
+    return pso;
+#else
+    (void)mtl_device;
+    (void)program_key;
+    return nullptr;
+#endif
+}
+
+const void* mglRenderV2ResolveTessPSO(void* mtl_device, uint64_t program_key,
+                                      uint32_t color_format, uint32_t sample_count,
+                                      uint8_t domain, uint8_t spacing,
+                                      uint8_t winding, uint32_t max_factor,
+                                      uint32_t control_point_count) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* device = static_cast<MTL::Device*>(mtl_device);
+    if (!device || program_key == 0u) return nullptr;
+
+    uint64_t cache_key = program_key;
+    cache_key ^= (uint64_t)color_format << 1;
+    cache_key ^= (uint64_t)sample_count << 33;
+    cache_key ^= (uint64_t)domain << 41;
+    cache_key ^= (uint64_t)spacing << 43;
+    cache_key ^= (uint64_t)winding << 45;
+    cache_key ^= (uint64_t)control_point_count << 48;
+    cache_key ^= 0x7E55000000000000ull; /* tag tess PSOs away from VS+FS keys */
+
+    V2PipelineCache& cache = v2PipelineCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.render_psos.find(cache_key);
+        if (it != cache.render_psos.end()) return it->second;
+    }
+
+    MTL::Function* tes = nullptr;
+    MTL::Function* fs = nullptr;
+    {
+        V2ProgramRegistry& reg = v2ProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto it = reg.entries.find(program_key);
+        if (it == reg.entries.end() || !it->second.tes) return nullptr;
+        tes = it->second.tes;
+        tes->retain();
+        if (it->second.fs) {
+            fs = it->second.fs;
+            fs->retain();
+        }
+    }
+
+    MTL::RenderPipelineDescriptor* desc =
+        MTL::RenderPipelineDescriptor::alloc()->init();
+    if (!desc) {
+        tes->release();
+        if (fs) fs->release();
+        return nullptr;
+    }
+    desc->setVertexFunction(tes);
+    if (fs) desc->setFragmentFunction(fs);
+    desc->setRasterSampleCount(sample_count ? sample_count : 1u);
+    if (auto* ca = desc->colorAttachments()->object(0)) {
+        ca->setPixelFormat(static_cast<MTL::PixelFormat>(
+            color_format ? color_format
+                         : (uint32_t)MTL::PixelFormatBGRA8Unorm));
+        ca->setBlendingEnabled(false);
+    }
+    /* spacing matches lower_tess: 0=Integer, 1=FractionalOdd, 2=FractionalEven. */
+    MTL::TessellationPartitionMode part = MTL::TessellationPartitionModeInteger;
+    if (spacing == 1u)
+        part = MTL::TessellationPartitionModeFractionalOdd;
+    else if (spacing == 2u)
+        part = MTL::TessellationPartitionModeFractionalEven;
+    (void)domain;
+    desc->setTessellationPartitionMode(part);
+    desc->setMaxTessellationFactor(max_factor ? max_factor : 64u);
+    desc->setTessellationFactorFormat(MTL::TessellationFactorFormatHalf);
+    desc->setTessellationControlPointIndexType(
+        MTL::TessellationControlPointIndexTypeNone);
+    desc->setTessellationFactorStepFunction(
+        MTL::TessellationFactorStepFunctionPerPatch);
+    desc->setTessellationOutputWindingOrder(
+        winding == 1u ? MTL::WindingClockwise : MTL::WindingCounterClockwise);
+
+    NS::Error* err = nullptr;
+    MTL::RenderPipelineState* pso =
+        device->newRenderPipelineState(desc, &err);
+    desc->release();
+    tes->release();
+    if (fs) fs->release();
+    if (!pso) return nullptr;
+
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto& slot = cache.render_psos[cache_key];
+        if (slot) {
+            pso->release();
+            return slot;
+        }
+        slot = pso;
+    }
+    return pso;
+#else
+    (void)mtl_device;
+    (void)program_key;
+    (void)color_format;
+    (void)sample_count;
+    (void)domain;
+    (void)spacing;
+    (void)winding;
+    (void)max_factor;
+    (void)control_point_count;
+    return nullptr;
 #endif
 }
 
@@ -2274,6 +3029,8 @@ void mglRenderV2UnregisterProgramFunctions(uint64_t program_key) {
     if (old.vs) old.vs->release();
     if (old.fs) old.fs->release();
     if (old.cs) old.cs->release();
+    if (old.tes) old.tes->release();
+    if (old.tcs) old.tcs->release();
     if (old.object_fn) old.object_fn->release();
     if (old.mesh_fn) old.mesh_fn->release();
 #endif
@@ -2867,6 +3624,33 @@ void mglRenderV2GetStats(uint64_t* packets_executed,
     if (multi_draw_batches) *multi_draw_batches = st.multi_draw_batches;
     if (compute_dispatches) *compute_dispatches = st.compute_dispatches;
     if (blit_copies) *blit_copies = st.blit_copies;
+#endif
+}
+
+void mglRenderV2GetPerfSnapshot(MGLRenderV2PerfSnapshot* out) {
+    if (!out) return;
+    std::memset(out, 0, sizeof(*out));
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    MGLV2Runtime* rt = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        rt = r.v2Runtime;
+    }
+    if (!rt) return;
+    if (MGLExecutor* exec = mglV2RuntimeExecutor(rt)) {
+        const MGLExecutorStats st = mglExecutorGetStats(exec);
+        out->passes_opened = st.passes_opened;
+        out->draws_issued = st.draws_issued;
+        out->multi_draw_batches = st.multi_draw_batches;
+        out->blit_copies = st.blit_copies;
+        out->barriers_emitted = st.barriers_emitted;
+        out->timeline_signals = st.timeline_signals;
+        out->pso_skips = st.draw_skipped_missing_pso;
+    }
+    if (MGLEncodeThread* et = mglV2RuntimeEncodeThread(rt)) {
+        out->commits = mglEncodeThreadGetStats(et).commits;
+    }
 #endif
 }
 

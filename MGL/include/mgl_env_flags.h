@@ -24,36 +24,10 @@ extern "C" {
 #endif
 
 typedef enum {
-    MGL_ENV_DISABLE_DRAW_DEFER = 0,
-    MGL_ENV_DISABLE_FINE_TEXTURE_PARAM_FLUSH,
-    MGL_ENV_DISABLE_ICB,
-    MGL_ENV_DISABLE_ICB_BATCH,
-    MGL_ENV_DISABLE_MDI,
-    MGL_ENV_DISABLE_STREAM_MERGE,
-    MGL_ENV_DISABLE_STREAM_MERGE_EXCLUSIONS,
-    MGL_ENV_DISABLE_ZERO_UPLOAD_JAVA_STACK,
-    MGL_ENV_DRAW_SAMPLER_SNAPSHOT,
-    MGL_ENV_ENABLE_ICB,
-    MGL_ENV_ENABLE_ICB_BATCH,
-    MGL_ENV_ENABLE_ICB_PIPELINES,
-    MGL_ENV_GS_BIND_INPUT,
-    MGL_ENV_GS_COPY_DRAW,
+    MGL_ENV_DISABLE_ZERO_UPLOAD_JAVA_STACK = 0,
     MGL_ENV_GS_DIAG,
-    MGL_ENV_GS_DIRECT_DRAW,
-    MGL_ENV_GS_DRAW_OFFSET,
-    MGL_ENV_GS_DRAW_VCOUNT,
-    MGL_ENV_GS_ONLY_PRIM,
-    MGL_ENV_GS_REVERSE_DRAW,
-    MGL_ENV_GS_SINGLE_DRAW,
-    MGL_ENV_GS_VSTART_DRAW,
-    MGL_ENV_HASH_CACHE_ORACLE,
-    MGL_ENV_HAZARD_OVERFLOW_FLUSH_CONTINUE,
-    MGL_ENV_HAZARD_OVERFLOW_STICKY,
     MGL_ENV_NO_STAGING_POOL,
-    MGL_ENV_OPT_DIRTY_HASH,
-    MGL_ENV_PTVS_NO_SPECIALS,
     MGL_ENV_STAGE_COPY_BACK_CPU,
-    MGL_ENV_SYNC_AFTER_GS,
     MGL_ENV_SYNC_STRICT,
     MGL_ENV_UNLOCKED_SKIP_PRESENT,
     /* Compatibility-profile primitive emulation: accept GL_QUADS and expand
@@ -64,17 +38,16 @@ typedef enum {
     MGL_ENV_ABLATE_GS_REBIND,
     MGL_ENV_AIR_VERIFY,
     MGL_ENV_AIR_VERIFY_FAIL,
-    MGL_ENV_BIND_NO_FLUSH,
     MGL_ENV_CULL_DBG,
     /* File the PERF summary is appended to (value: path). */
     MGL_ENV_PERF_FILE,
-    /* Batch op-stream kill-switch: presence forces all batches onto the
-     * per-batch host fallback path for A/B diagnostics. */
-    MGL_ENV_DISABLE_OP_STREAM,
     /* MooGL-style eager submit: commit the command buffer as soon as
      * work is encoded at explicit sync points (glFenceSync, non-deferred
      * FBO leave) instead of waiting for the next pass boundary. */
     MGL_ENV_EAGER_COMMIT,
+    /* Native Metal tessellation on the v2 packet path (default on; =0 forces
+     * the legacy immediate tess stack). */
+    MGL_ENV_V2_NATIVE_TESS,
     MGL_ENV_FLAG_COUNT
 } MGLEnvFlagId;
 

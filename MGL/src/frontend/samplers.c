@@ -62,17 +62,13 @@ static void mglCommitSamplerParameter(GLMContext ctx,
         return;
     }
 
-    if (!mglSamplerSnapshotCanDeferParameter(ctx, pname)) {
-        mglFlushPendingDraws(ctx);
-    }
-
     sampler->params = *candidate;
     mglMarkSamplerParameterDirty(sampler);
 }
 
 static void mglSamplerParameterUnhandled(GLMContext ctx)
 {
-    if (!ctx || STATE(error) == GL_NO_ERROR)
+    if (!ctx || (ctx->errors.error) == GL_NO_ERROR)
         ERROR_RETURN(GL_INVALID_ENUM);
 }
 /* GL 4.6 spec: GL_TEXTURE_SWIZZLE_* are texture-object state, not sampler
@@ -117,7 +113,7 @@ Sampler *newSampler(GLMContext ctx, GLuint sampler)
 
     ptr->name = sampler;
     if (ctx)
-        ptr->identity_generation = ctx->state.sampler_table.deletion_generation;
+        ptr->identity_generation = ctx->objects.sampler_table.deletion_generation;
 
     float black_color[] = {0,0,0,0};
 
@@ -152,13 +148,13 @@ Sampler *getSampler(GLMContext ctx, GLuint sampler)
     if (!ctx || sampler == 0)
         return NULL;
 
-    ptr = (Sampler *)searchHashTable(&STATE(sampler_table), sampler);
+    ptr = (Sampler *)searchHashTable(&(ctx->objects.sampler_table), sampler);
 
     if (!ptr)
     {
         ptr = newSampler(ctx, sampler);
 
-        insertHashElement(&STATE(sampler_table), sampler, ptr);
+        insertHashElement(&(ctx->objects.sampler_table), sampler, ptr);
     }
 
     return ptr;
@@ -171,7 +167,7 @@ bool isSampler(GLMContext ctx, GLuint sampler)
     if (!ctx || sampler == 0)
         return false;
 
-    ptr = (Sampler *)searchHashTable(&STATE(sampler_table), sampler);
+    ptr = (Sampler *)searchHashTable(&(ctx->objects.sampler_table), sampler);
 
     if (ptr)
         return true;
@@ -186,7 +182,7 @@ Sampler *findSampler(GLMContext ctx, GLuint sampler)
     if (!ctx || sampler == 0)
         return NULL;
 
-    ptr = (Sampler *)searchHashTable(&STATE(sampler_table), sampler);
+    ptr = (Sampler *)searchHashTable(&(ctx->objects.sampler_table), sampler);
 
     return ptr;
 }
@@ -207,7 +203,7 @@ void mglGenSamplers(GLMContext ctx, GLsizei count, GLuint *samplers)
 
     while(count--)
     {
-        GLuint name = getNewName(&STATE(sampler_table));
+        GLuint name = getNewName(&(ctx->objects.sampler_table));
         if (!getSampler(ctx, name))
             return;
         *samplers++ = name;
@@ -222,7 +218,7 @@ void mglBindSampler(GLMContext ctx, GLuint unit, GLuint sampler)
         return;
 
     // glBindSampler takes a zero-based texture unit index, not GL_TEXTURE0 + unit.
-    if (unit >= STATE_VAR(max_combined_texture_image_units) || unit >= TEXTURE_UNITS)
+    if (unit >= (ctx->state.var.max_combined_texture_image_units) || unit >= TEXTURE_UNITS)
     {
         ERROR_RETURN(GL_INVALID_VALUE);
         return;
@@ -247,7 +243,7 @@ void mglBindSampler(GLMContext ctx, GLuint unit, GLuint sampler)
         ptr = NULL;
     }
 
-    if (STATE(texture_samplers)[unit] == ptr) {
+    if ((ctx->state.texture_samplers)[unit] == ptr) {
         return;
     }
 
@@ -267,7 +263,7 @@ void mglBindSampler(GLMContext ctx, GLuint unit, GLuint sampler)
                         ptr ? (unsigned)ptr->params.compare_mode : 0u,
                         ptr ? (unsigned)ptr->params.compare_func : 0u);
 
-    STATE(texture_samplers)[unit] = ptr;
+    (ctx->state.texture_samplers)[unit] = ptr;
     mglMarkStateDirtyBits(&ctx->state, DIRTY_SAMPLER);
     mglContextSyncFeBlocks(ctx, 1u << 6 /* MGL_BLK_RESOURCES */);
 }
@@ -304,9 +300,9 @@ void mglDeleteSamplers(GLMContext ctx, GLsizei count, const GLuint *samplers)
             GLboolean cleared_binding = GL_FALSE;
             for(int i=0; i<TEXTURE_UNITS; i++)
             {
-                if (STATE(texture_samplers)[i] == ptr)
+                if ((ctx->state.texture_samplers)[i] == ptr)
                 {
-                    STATE(texture_samplers)[i] = NULL;
+                    (ctx->state.texture_samplers)[i] = NULL;
                     cleared_binding = GL_TRUE;
                 }
             }
@@ -315,7 +311,7 @@ void mglDeleteSamplers(GLMContext ctx, GLsizei count, const GLuint *samplers)
                 mglContextSyncFeBlocks(ctx, 1u << 6 /* MGL_BLK_RESOURCES */);
             }
 
-            deleteHashElement(&STATE(sampler_table), sampler);
+            deleteHashElement(&(ctx->objects.sampler_table), sampler);
 
             mglSamplerBackendRelease(ptr);
 
@@ -357,8 +353,8 @@ void mglBindSamplers(GLMContext ctx, GLuint first, GLsizei count, const GLuint *
     }
 
     if (count < 0 ||
-        first > STATE_VAR(max_combined_texture_image_units) ||
-        (GLuint)count > STATE_VAR(max_combined_texture_image_units) - first ||
+        first > (ctx->state.var.max_combined_texture_image_units) ||
+        (GLuint)count > (ctx->state.var.max_combined_texture_image_units) - first ||
         first > TEXTURE_UNITS ||
         (GLuint)count > TEXTURE_UNITS - first) {
         ERROR_RETURN(GL_INVALID_OPERATION);

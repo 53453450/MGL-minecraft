@@ -69,11 +69,11 @@ static void mglInitVertexArrayDefaults(VertexArray *vao)
 
 static void mglDropCurrentVAO(GLMContext ctx)
 {
-    STATE(vao) = NULL;
-    STATE(buffers[_ELEMENT_ARRAY_BUFFER]) = STATE(default_vao_element_array_buffer);
-    STATE_VAR(element_array_buffer_binding) =
-        STATE(default_vao_element_array_buffer) ? STATE(default_vao_element_array_buffer)->name : 0;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+    (ctx->state.vao) = NULL;
+    (ctx->state.buffers[_ELEMENT_ARRAY_BUFFER]) = (ctx->state.default_vao_element_array_buffer);
+    (ctx->state.var.element_array_buffer_binding) =
+        (ctx->state.default_vao_element_array_buffer) ? (ctx->state.default_vao_element_array_buffer)->name : 0;
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
 }
 
@@ -91,14 +91,14 @@ VertexArray *mglGetSafeCurrentVAO(GLMContext ctx, const char *caller)
     if (!ctx)
         return NULL;
 
-    vao = STATE(vao);
+    vao = (ctx->state.vao);
     if (!vao)
         return NULL;
 
     /* Table membership implies live memory (VAOs leave the table before
      * free), so no readability probe is needed on the hit path. */
     if (!mglObjectPointerLooksPlausible(vao) ||
-        !mglHashTableContainsData(&STATE(vao_table), vao))
+        !mglHashTableContainsData(&(ctx->objects.vao_table), vao))
     {
         if (mglInvalidVAOLogDue()) {
             fprintf(stderr,
@@ -190,14 +190,14 @@ VertexArray *newVAO(GLMContext ctx, GLuint vao)
 
 VertexArray *getVAO(GLMContext ctx, GLuint vao)
 {
-    return (VertexArray *)searchHashTable(&STATE(vao_table), vao);
+    return (VertexArray *)searchHashTable(&(ctx->objects.vao_table), vao);
 }
 
 int isVAO(GLMContext ctx, GLuint vao)
 {
     VertexArray *ptr;
 
-    ptr = (VertexArray *)searchHashTable(&STATE(vao_table), vao);
+    ptr = (VertexArray *)searchHashTable(&(ctx->objects.vao_table), vao);
 
     if (ptr)
         return 1;
@@ -213,13 +213,13 @@ void mglGenVertexArrays(GLMContext ctx, GLsizei n, GLuint *arrays)
     /* Gen only reserves names; IsVertexArray stays FALSE until Bind/Create. */
     while (n--)
     {
-        *arrays++ = getNewName(&STATE(vao_table));
+        *arrays++ = getNewName(&(ctx->objects.vao_table));
     }
 }
 
 GLboolean mglVertexArrayNameMayBind(GLMContext ctx, GLuint array)
 {
-    return ctx && array != 0u && array <= STATE(vao_table).current_name
+    return ctx && array != 0u && array <= (ctx->objects.vao_table).current_name
                ? GL_TRUE
                : GL_FALSE;
 }
@@ -238,12 +238,12 @@ void mglBindVertexArray(GLMContext ctx, GLuint array)
         if (!ptr)
         {
             /* First bind of a GenVertexArrays name creates the object. */
-            if (array <= STATE(vao_table).current_name)
+            if (array <= (ctx->objects.vao_table).current_name)
             {
                 ptr = newVAO(ctx, array);
                 if (!ptr)
                     return;
-                insertHashElement(&STATE(vao_table), array, ptr);
+                insertHashElement(&(ctx->objects.vao_table), array, ptr);
             }
             else
             {
@@ -253,22 +253,22 @@ void mglBindVertexArray(GLMContext ctx, GLuint array)
         }
     }
 
-    if (STATE(vao) != ptr)
+    if ((ctx->state.vao) != ptr)
     {
-        STATE(vao) = ptr;
+        (ctx->state.vao) = ptr;
         // GL_ELEMENT_ARRAY_BUFFER binding is VAO state. Keep the legacy state slot
         // synchronized with the newly bound VAO for existing code paths.
         if (ptr)
         {
-            STATE(buffers[_ELEMENT_ARRAY_BUFFER]) = ptr->element_array.buffer;
-            STATE_VAR(element_array_buffer_binding) = ptr->element_array.buffer ? ptr->element_array.buffer->name : 0;
+            (ctx->state.buffers[_ELEMENT_ARRAY_BUFFER]) = ptr->element_array.buffer;
+            (ctx->state.var.element_array_buffer_binding) = ptr->element_array.buffer ? ptr->element_array.buffer->name : 0;
         }
         else
         {
-            STATE(buffers[_ELEMENT_ARRAY_BUFFER]) = STATE(default_vao_element_array_buffer);
-            STATE_VAR(element_array_buffer_binding) = STATE(default_vao_element_array_buffer) ? STATE(default_vao_element_array_buffer)->name : 0;
+            (ctx->state.buffers[_ELEMENT_ARRAY_BUFFER]) = (ctx->state.default_vao_element_array_buffer);
+            (ctx->state.var.element_array_buffer_binding) = (ctx->state.default_vao_element_array_buffer) ? (ctx->state.default_vao_element_array_buffer)->name : 0;
         }
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -302,14 +302,13 @@ void mglDeleteVertexArrays(GLMContext ctx, GLsizei n, const GLuint *arrays)
         {
             VertexArray *ptr;
 
-            ptr = (VertexArray *)searchHashTable(&STATE(vao_table), vao);
+            ptr = (VertexArray *)searchHashTable(&(ctx->objects.vao_table), vao);
 
             if (ptr)
             {
-                mglFlushPendingDrawsForVertexArray(ctx, ptr);
 
                 // remove current VAO if bound
-                if (ptr == STATE(vao))
+                if (ptr == (ctx->state.vao))
                 {
                     mglBindVertexArray(ctx, 0);
                 }
@@ -321,7 +320,7 @@ void mglDeleteVertexArrays(GLMContext ctx, GLsizei n, const GLuint *arrays)
                 ptr->magic = 0;
             }
 
-            deleteHashElement(&STATE(vao_table), vao);
+            deleteHashElement(&(ctx->objects.vao_table), vao);
             free(ptr->debug_label);
             free(ptr);
         }
@@ -346,7 +345,7 @@ void mglGetVertexAttribdv(GLMContext ctx, GLuint index, GLenum pname, GLdouble *
         if (!params)
             return;
         for (int i = 0; i < 4; i++)
-            params[i] = STATE(current_vertex_attrib)[index].d[i];
+            params[i] = (ctx->state.current_vertex_attrib)[index].d[i];
         return;
     }
 
@@ -459,7 +458,7 @@ void mglGetVertexAttribdv(GLMContext ctx, GLuint index, GLenum pname, GLdouble *
 
         case GL_CURRENT_VERTEX_ATTRIB:
             for (int i = 0; i < 4; i++)
-                params[i] = STATE(current_vertex_attrib)[index].d[i];
+                params[i] = (ctx->state.current_vertex_attrib)[index].d[i];
             break;
 
         default:
@@ -473,7 +472,7 @@ void mglGetVertexAttribiv(GLMContext ctx, GLuint index, GLenum pname, GLint *par
 
     if (pname != GL_CURRENT_VERTEX_ATTRIB)
     {
-        ERROR_CHECK_RETURN(STATE(vao), GL_INVALID_OPERATION);
+        ERROR_CHECK_RETURN((ctx->state.vao), GL_INVALID_OPERATION);
     }
 
     /* Binding-related queries (GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING,
@@ -513,7 +512,7 @@ void mglGetVertexAttribfv(GLMContext ctx, GLuint index, GLenum pname, GLfloat *p
 
     if (pname != GL_CURRENT_VERTEX_ATTRIB)
     {
-        ERROR_CHECK_RETURN(STATE(vao), GL_INVALID_OPERATION);
+        ERROR_CHECK_RETURN((ctx->state.vao), GL_INVALID_OPERATION);
     }
 
     if (pname == GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING ||
@@ -573,7 +572,7 @@ void setVertexAttrib(GLMContext ctx,
             return;
         ERROR_CHECK_RETURN(vao, GL_INVALID_OPERATION);
     }
-    array_buffer = STATE(buffers[_ARRAY_BUFFER]);
+    array_buffer = (ctx->state.buffers[_ARRAY_BUFFER]);
     /* Desktop core needs the attribute data to live in a bound buffer; GLES
      * keeps buffer zero legal (the attribute simply has no data source), and
      * CTS's state reset calls this with nothing bound. */
@@ -599,7 +598,6 @@ void setVertexAttrib(GLMContext ctx,
         return;
     }
 
-    mglFlushPendingDrawsForVertexArray(ctx, vao);
 
     attrib->size = size;
     attrib->type = type;
@@ -618,7 +616,7 @@ void setVertexAttrib(GLMContext ctx,
     }
 
     vao->dirty_bits |= DIRTY_VAO_ATTRIB;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
 }
 
@@ -649,7 +647,7 @@ void mglVertexAttribPointer(GLMContext ctx, GLuint index, GLint size, GLenum typ
     {
         Buffer *ptr;
 
-        ptr = STATE(buffers[_ARRAY_BUFFER]);
+        ptr = (ctx->state.buffers[_ARRAY_BUFFER]);
 
         ERROR_CHECK_RETURN(ptr, GL_INVALID_OPERATION);
     }
@@ -701,7 +699,7 @@ void mglVertexAttribIPointer(GLMContext ctx, GLuint index, GLint size, GLenum ty
     {
         Buffer *ptr;
 
-        ptr = STATE(buffers[_ARRAY_BUFFER]);
+        ptr = (ctx->state.buffers[_ARRAY_BUFFER]);
 
         ERROR_CHECK_RETURN(ptr, GL_INVALID_OPERATION);
     }
@@ -749,7 +747,7 @@ void mglVertexAttribLPointer(GLMContext ctx, GLuint index, GLint size, GLenum ty
     {
         Buffer *ptr;
 
-        ptr = STATE(buffers[_ARRAY_BUFFER]);
+        ptr = (ctx->state.buffers[_ARRAY_BUFFER]);
 
         ERROR_CHECK_RETURN(ptr, GL_INVALID_OPERATION);
     }
@@ -819,13 +817,12 @@ void mglEnableVertexArrayAttrib(GLMContext ctx, GLuint vaobj, GLuint index)
     if ((ptr->enabled_attribs & (0x1 << index)) != 0)
         return;
 
-    mglFlushPendingDrawsForVertexArray(ctx, ptr);
 
     ptr->enabled_attribs |= (0x1 << index);
 
     ptr->dirty_bits |= DIRTY_VAO_ATTRIB;
-    if (STATE(vao) == ptr) {
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+    if ((ctx->state.vao) == ptr) {
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -843,13 +840,12 @@ void mglDisableVertexArrayAttrib(GLMContext ctx, GLuint vaobj, GLuint index)
     if ((ptr->enabled_attribs & (0x1 << index)) == 0)
         return;
 
-    mglFlushPendingDrawsForVertexArray(ctx, ptr);
 
     ptr->enabled_attribs &= ~(0x1 << index);
 
     ptr->dirty_bits |= DIRTY_VAO;
-    if (STATE(vao) == ptr) {
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+    if ((ctx->state.vao) == ptr) {
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -871,12 +867,11 @@ void mglEnableVertexAttribArray(GLMContext ctx, GLuint index)
     if ((vao->enabled_attribs & (0x1 << index)) != 0)
         return;
 
-    mglFlushPendingDrawsForVertexArray(ctx, vao);
 
     vao->enabled_attribs |= (0x1 << index);
 
     vao->dirty_bits |= DIRTY_VAO;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
 }
 
@@ -897,11 +892,10 @@ void mglDisableVertexAttribArray(GLMContext ctx, GLuint index)
     if ((vao->enabled_attribs & (0x1 << index)) == 0)
         return;
 
-    mglFlushPendingDrawsForVertexArray(ctx, vao);
 
     vao->enabled_attribs &= ~(0x1 << index);
     vao->dirty_bits |= DIRTY_VAO;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
 }
 
@@ -916,11 +910,11 @@ void mglCreateVertexArrays(GLMContext ctx, GLsizei n, GLuint *arrays)
 
     while (n--)
     {
-        GLuint name = getNewName(&STATE(vao_table));
+        GLuint name = getNewName(&(ctx->objects.vao_table));
         VertexArray *ptr = newVAO(ctx, name);
         if (!ptr)
             return;
-        insertHashElement(&STATE(vao_table), name, ptr);
+        insertHashElement(&(ctx->objects.vao_table), name, ptr);
         *arrays++ = name;
     }
 }
@@ -942,15 +936,14 @@ void mglVertexArrayElementBuffer(GLMContext ctx, GLuint vaobj, GLuint buffer)
     if (buffer == 0)
     {
         if (ptr->element_array.buffer != NULL) {
-            mglFlushPendingDrawsForVertexArray(ctx, ptr);
         }
         ptr->element_array.buffer = NULL;
         ptr->dirty_bits |= DIRTY_VAO_BUFFER_BASE;
-        if (STATE(vao) == ptr)
+        if ((ctx->state.vao) == ptr)
         {
-            STATE(buffers[_ELEMENT_ARRAY_BUFFER]) = NULL;
-            STATE_VAR(element_array_buffer_binding) = 0;
-            mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+            (ctx->state.buffers[_ELEMENT_ARRAY_BUFFER]) = NULL;
+            (ctx->state.var.element_array_buffer_binding) = 0;
+            mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
         }
         return;
@@ -962,23 +955,22 @@ void mglVertexArrayElementBuffer(GLMContext ctx, GLuint vaobj, GLuint buffer)
     ERROR_CHECK_RETURN(buf_ptr, GL_INVALID_OPERATION);
 
     if (ptr->element_array.buffer != buf_ptr) {
-        mglFlushPendingDrawsForVertexArray(ctx, ptr);
     }
     ptr->element_array.buffer = buf_ptr;
 
     ptr->dirty_bits |= DIRTY_VAO_BUFFER_BASE;
-    if (STATE(vao) == ptr)
+    if ((ctx->state.vao) == ptr)
     {
-        STATE(buffers[_ELEMENT_ARRAY_BUFFER]) = buf_ptr;
-        STATE_VAR(element_array_buffer_binding) = buf_ptr->name;
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+        (ctx->state.buffers[_ELEMENT_ARRAY_BUFFER]) = buf_ptr;
+        (ctx->state.var.element_array_buffer_binding) = buf_ptr->name;
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
 
 static GLuint mglAttribBindingLimit(GLMContext ctx)
 {
-    GLuint limit = ctx ? STATE(var).max_vertex_attrib_bindings : MAX_ATTRIBS;
+    GLuint limit = ctx ? (ctx->state.var).max_vertex_attrib_bindings : MAX_ATTRIBS;
     GLuint cap = MAX_ATTRIBS;
     if (cap > MGL_MAX_VERTEX_ATTRIB_BINDINGS)
         cap = MGL_MAX_VERTEX_ATTRIB_BINDINGS;
@@ -998,13 +990,12 @@ void setVertexBindingIndex(GLMContext ctx, VertexArray *vao, GLuint attribindex,
         return;
     }
 
-    mglFlushPendingDrawsForVertexArray(ctx, vao);
 
     attrib->buffer_bindingindex = bindingindex;
 
     vao->dirty_bits |= DIRTY_VAO_ATTRIB | DIRTY_VAO_BUFFER_BASE;
-    if (STATE(vao) == vao) {
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+    if ((ctx->state.vao) == vao) {
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -1013,7 +1004,7 @@ void mglVertexAttribBinding(GLMContext ctx, GLuint attribindex, GLuint bindingin
 {
     VertexArray *ptr;
 
-    ptr = STATE(vao);
+    ptr = (ctx->state.vao);
 
     /* GL 4.6: "no vertex array object is bound" is INVALID_OPERATION, not
      * INVALID_VALUE.  The DSA (mglVertexArray*) variants below already use
@@ -1037,7 +1028,7 @@ void mglVertexArrayAttribBinding(GLMContext ctx, GLuint vaobj, GLuint attribinde
 void setAttribFormat(GLMContext ctx, VertexArray *vao, GLuint attribindex, GLint size, GLenum type, GLboolean normalized, GLuint relativeoffset)
 {
     ERROR_CHECK_RETURN(attribindex < MAX_ATTRIBS, GL_INVALID_VALUE);
-    ERROR_CHECK_RETURN(relativeoffset <= STATE(var).max_vertex_attrib_relative_offset, GL_INVALID_VALUE);
+    ERROR_CHECK_RETURN(relativeoffset <= (ctx->state.var).max_vertex_attrib_relative_offset, GL_INVALID_VALUE);
 
     /* GL_BGRA is an allowed size for certain packed types (INVALID_OPERATION
      * when mismatched — not INVALID_VALUE). */
@@ -1088,7 +1079,6 @@ void setAttribFormat(GLMContext ctx, VertexArray *vao, GLuint attribindex, GLint
         return;
     }
 
-    mglFlushPendingDrawsForVertexArray(ctx, vao);
 
     attrib->size = size;
     attrib->type = type;
@@ -1098,8 +1088,8 @@ void setAttribFormat(GLMContext ctx, VertexArray *vao, GLuint attribindex, GLint
     attrib->relativeoffset = relativeoffset;
 
     vao->dirty_bits |= DIRTY_VAO_ATTRIB;
-    if (STATE(vao) == vao) {
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+    if ((ctx->state.vao) == vao) {
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -1108,7 +1098,7 @@ void mglVertexAttribFormat(GLMContext ctx, GLuint attribindex, GLint size, GLenu
 {
     VertexArray *ptr;
 
-    ptr = STATE(vao);
+    ptr = (ctx->state.vao);
 
     /* GL 4.6: "no vertex array object is bound" is INVALID_OPERATION, not
      * INVALID_VALUE.  The DSA (mglVertexArray*) variants below already use
@@ -1132,7 +1122,7 @@ void mglVertexArrayAttribFormat(GLMContext ctx, GLuint vaobj, GLuint attribindex
 void setAttribIFormat(GLMContext ctx, VertexArray *vao, GLuint attribindex, GLint size, GLenum type, GLuint relativeoffset)
 {
     ERROR_CHECK_RETURN(attribindex < MAX_ATTRIBS, GL_INVALID_VALUE);
-    ERROR_CHECK_RETURN(relativeoffset <= STATE(var).max_vertex_attrib_relative_offset, GL_INVALID_VALUE);
+    ERROR_CHECK_RETURN(relativeoffset <= (ctx->state.var).max_vertex_attrib_relative_offset, GL_INVALID_VALUE);
 
     switch(type)
     {
@@ -1165,7 +1155,6 @@ void setAttribIFormat(GLMContext ctx, VertexArray *vao, GLuint attribindex, GLin
         return;
     }
 
-    mglFlushPendingDrawsForVertexArray(ctx, vao);
 
     attrib->size = size;
     attrib->type = type;
@@ -1175,8 +1164,8 @@ void setAttribIFormat(GLMContext ctx, VertexArray *vao, GLuint attribindex, GLin
     attrib->relativeoffset = relativeoffset;
 
     vao->dirty_bits |= DIRTY_VAO_ATTRIB;
-    if (STATE(vao) == vao) {
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+    if ((ctx->state.vao) == vao) {
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -1185,7 +1174,7 @@ void mglVertexAttribIFormat(GLMContext ctx, GLuint attribindex, GLint size, GLen
 {
     VertexArray *ptr;
 
-    ptr = STATE(vao);
+    ptr = (ctx->state.vao);
 
     /* GL 4.6: "no vertex array object is bound" is INVALID_OPERATION, not
      * INVALID_VALUE.  The DSA (mglVertexArray*) variants below already use
@@ -1209,7 +1198,7 @@ void mglVertexArrayAttribIFormat(GLMContext ctx, GLuint vaobj, GLuint attribinde
 void setAttribLFormat(GLMContext ctx, VertexArray *vao, GLuint attribindex, GLint size, GLenum type, GLuint relativeoffset)
 {
     ERROR_CHECK_RETURN(attribindex < MAX_ATTRIBS, GL_INVALID_VALUE);
-    ERROR_CHECK_RETURN(relativeoffset <= STATE(var).max_vertex_attrib_relative_offset, GL_INVALID_VALUE);
+    ERROR_CHECK_RETURN(relativeoffset <= (ctx->state.var).max_vertex_attrib_relative_offset, GL_INVALID_VALUE);
 
     switch(type)
     {
@@ -1232,7 +1221,6 @@ void setAttribLFormat(GLMContext ctx, VertexArray *vao, GLuint attribindex, GLin
         return;
     }
 
-    mglFlushPendingDrawsForVertexArray(ctx, vao);
 
     attrib->size = size;
     attrib->type = type;
@@ -1242,8 +1230,8 @@ void setAttribLFormat(GLMContext ctx, VertexArray *vao, GLuint attribindex, GLin
     attrib->relativeoffset = relativeoffset;
 
     vao->dirty_bits |= DIRTY_VAO_ATTRIB;
-    if (STATE(vao) == vao) {
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+    if ((ctx->state.vao) == vao) {
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -1252,7 +1240,7 @@ void mglVertexAttribLFormat(GLMContext ctx, GLuint attribindex, GLint size, GLen
 {
     VertexArray *ptr;
 
-    ptr = STATE(vao);
+    ptr = (ctx->state.vao);
 
     /* GL 4.6: "no vertex array object is bound" is INVALID_OPERATION, not
      * INVALID_VALUE.  The DSA (mglVertexArray*) variants below already use
@@ -1277,12 +1265,12 @@ void mglVertexAttribDivisor(GLMContext ctx, GLuint index, GLuint divisor)
 {
     VertexArray *ptr;
 
-    ptr = STATE(vao);
+    ptr = (ctx->state.vao);
 
     /* GL 4.6: "no vertex array object is bound" is INVALID_OPERATION, not
      * INVALID_VALUE.  The DSA (mglVertexArray*) variants below already use
      * INVALID_OPERATION; these non-DSA entry points were inconsistent. */
-    /* GLES has a default vertex array object, kept here as a NULL STATE(vao)
+    /* GLES has a default vertex array object, kept here as a NULL (ctx->state.vao)
      * rather than a real object.  A divisor set on it cannot do anything (no
      * attribute data), so accept and ignore it there; desktop core raises.
      * TODO: give ES a real default VAO object so this can go away. */
@@ -1298,13 +1286,12 @@ void mglVertexAttribDivisor(GLMContext ctx, GLuint index, GLuint divisor)
         ptr->bindings[index].divisor == divisor)
         return;
 
-    mglFlushPendingDrawsForVertexArray(ctx, ptr);
 
     ptr->attrib[index].buffer_bindingindex = index;
     ptr->attrib[index].divisor = divisor;
     ptr->bindings[index].divisor = divisor;
     ptr->dirty_bits |= DIRTY_VAO_ATTRIB | DIRTY_VAO_BUFFER_BASE;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
 }
 
@@ -1316,7 +1303,6 @@ void setBindingDivisor(GLMContext ctx, VertexArray *vao, GLuint bindingindex, GL
     if (!changed)
         return;
 
-    mglFlushPendingDrawsForVertexArray(ctx, vao);
 
     vao->bindings[bindingindex].divisor = divisor;
     for (GLuint attrib = 0; attrib < MAX_ATTRIBS; attrib++) {
@@ -1326,8 +1312,8 @@ void setBindingDivisor(GLMContext ctx, VertexArray *vao, GLuint bindingindex, GL
     }
 
     vao->dirty_bits |= DIRTY_VAO_ATTRIB | DIRTY_VAO_BUFFER_BASE;
-    if (STATE(vao) == vao) {
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+    if ((ctx->state.vao) == vao) {
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -1336,7 +1322,7 @@ void mglVertexBindingDivisor(GLMContext ctx, GLuint bindingindex, GLuint divisor
 {
     VertexArray *ptr;
 
-    ptr = STATE(vao);
+    ptr = (ctx->state.vao);
 
     /* GL 4.6: "no vertex array object is bound" is INVALID_OPERATION, not
      * INVALID_VALUE.  The DSA (mglVertexArray*) variants below already use

@@ -33,7 +33,7 @@
 #include "mgl_texture_bind.h"          /* mglRendererBindMTLTexture */
 #include "mgl_texture_compat.h"     /* mglTextureLevelHasUploadableCPUData */
 #include "mgl_trace_log.h"
-#include "mgl_types_state.h"
+#include "mgl_dirty_bits.h"
 
 #include "mgl_render_api_command.h"
 
@@ -340,11 +340,11 @@ void mglTextureFlushImageUnitSlice(void *renderer, GLMContext glm_ctx,
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     MGLCommandState *commandState = areas.command;
-    if (!glm_ctx || unit >= glm_ctx->active_state->var.max_image_units ||
+    if (!glm_ctx || unit >= mglContextMaxImageUnits(glm_ctx) ||
         unit >= TEXTURE_UNITS) {
         return;
     }
-    ImageUnit *iu = &glm_ctx->active_state->image_units[unit];
+    ImageUnit *iu = mglContextImageUnit(glm_ctx, unit);
     if (!mglRenderImageUnitSliceNeedsFlush(
             iu->tex ? 1 : 0, mglImageUnitView(iu) ? 1 : 0, iu->layered ? 1 : 0,
             iu->tex ? (uint32_t)iu->tex->target : 0u,
@@ -391,11 +391,11 @@ void mglTexturePrepareImageUnitSlice(void *renderer, GLMContext glm_ctx,
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     MGLCommandState *commandState = areas.command;
-    if (!glm_ctx || unit >= glm_ctx->active_state->var.max_image_units ||
+    if (!glm_ctx || unit >= mglContextMaxImageUnits(glm_ctx) ||
         unit >= TEXTURE_UNITS) {
         return;
     }
-    ImageUnit *iu = &glm_ctx->active_state->image_units[unit];
+    ImageUnit *iu = mglContextImageUnit(glm_ctx, unit);
     if (!iu->tex || iu->layered ||
         !mglRenderTextureTargetIs3D((uint32_t)iu->tex->target)) {
         return;

@@ -367,17 +367,7 @@ int mglRenderPassMatchesFramebufferImpl(void *renderer, void *framebuffer,
     mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
     MGLRenderPassDrawStateView dsv;
-    memset(&dsv, 0, sizeof(dsv));
-    if (ctx && ctx->active_state) {
-        const GLMState *st = ctx->active_state;
-        dsv.draw_buffer = st->draw_buffer;
-        dsv.draw_buffer_count = st->draw_buffer_count;
-        dsv.draw_buffers = (const uint32_t *)st->draw_buffers;
-        dsv.max_color_attachments = st->max_color_attachments;
-        dsv.depth_test = st->caps.depth_test ? 1 : 0;
-        dsv.stencil_test = st->caps.stencil_test ? 1 : 0;
-        dsv.has_stencil_format = ctx->stencil_format.format ? 1 : 0;
-    }
+    mglContextFillRenderPassDrawStateView(ctx, &dsv);
     return mglRenderPassMatchesFramebufferState(renderer, framebuffer,
                                                 framebuffer_name, &dsv);
 }

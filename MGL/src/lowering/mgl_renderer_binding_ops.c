@@ -21,7 +21,6 @@
 #include "mgl_size_constants.h"    /* runtime-array size constants */
 #include "mgl_encode_context.h"    /* MGLEncodeContext */
 #include "mgl_texture_bind.h"      /* mglRendererBindMTLTexture */
-#include "mgl_types_state.h"       /* mglInvalidateStateHashCachesForDirtyBits */
 #include "mgl_dirty_bits.h"
 #include "mgl_render_api_binding.h"
 
@@ -75,12 +74,11 @@ void mglRendererBindingMarkSampledNeedsBind(void *renderer)
 
 int mglRendererBindActiveTexturesToMTL(void *renderer, GLMContext glm_ctx)
 {
-    if (!renderer || !glm_ctx || !glm_ctx->active_state) {
+    if (!renderer || !glm_ctx || !mglContextHasLiveState(glm_ctx)) {
         return 0;
     }
-    GLMState *state = glm_ctx->active_state;
     for (uint32_t w = 0; w < 4u; w++) {
-        unsigned mask = state->active_texture_mask[w];
+        unsigned mask = mglContextActiveTextureMaskWord(glm_ctx, w);
         if (!mask) {
             continue;
         }
@@ -89,11 +87,9 @@ int mglRendererBindActiveTexturesToMTL(void *renderer, GLMContext glm_ctx)
                 continue;
             }
             const uint32_t unit = w * 32u + bit;
-            Texture *tex = state->active_textures[unit];
+            Texture *tex = mglContextActiveTexture(glm_ctx, unit);
             if (!tex) {
-                state->active_texture_mask[w] &= ~(1u << bit);
-                mglInvalidateStateHashCachesForDirtyBits(state,
-                                                         DIRTY_TEX_BINDING);
+                mglContextClearActiveTextureMaskBit(glm_ctx, unit);
                 continue;
             }
             if (!mglRendererBindMTLTexture(renderer, tex)) {
@@ -107,21 +103,13 @@ int mglRendererBindActiveTexturesToMTL(void *renderer, GLMContext glm_ctx)
     return 1;
 }
 
-/* MGL_STATE() from MGLRenderer_Private.h, in C; the argument is the caller's
- * context, exactly as the method's MGL_STATE(glm_ctx) was. */
-static GLMState *mglRendererBindingDerivedState(const MGLRendererStateView *areas,
-                                             GLMContext glm_ctx)
-{
-    (void)areas;
-    return glm_ctx ? glm_ctx->active_state : NULL;
-}
-
 bool mglRendererSyncResourceBindingsForContext(
     void *renderer, GLMContext glm_ctx, const MGLResourceSyncWork *done)
 {
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
-    GLMState *state = mglRendererBindingDerivedState(&areas, glm_ctx);
+    __typeof__(mglPdStateView(&areas)) state = mglPdStateView(&areas);
+    (void)glm_ctx;
 
     if (!done || !done->mappedBuffers) {
         RETURN_FALSE_ON_FAILURE(mglRendererMapBuffersToMTL(renderer));

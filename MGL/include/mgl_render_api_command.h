@@ -331,43 +331,6 @@ typedef void (*MGLRenderDestroyContext)(void *context);
 
 #include "mgl_render_pass_plan.h"
 
-/* Replays a simple draw batch in C++. Eligible batches contain no dynamic
- * bindings, sampler snapshots, cull-distance state, polygon emulation, or
- * primitive restart. The command array remains a read-only arena snapshot. */
-#define MGL_RENDER_REPLAY_BATCH_MAX_COMMANDS 128u
-
-typedef struct MGLRenderReplayBatchCommand_t {
-    uint32_t cmd_type;          /* MGLDrawCommandType value. */
-    int32_t first;
-    uint32_t count;
-    uint32_t instance_count;
-    int32_t base_vertex;
-    uint32_t base_instance;
-    uint32_t index_type;        /* Converted MTLIndexType value. */
-    uint32_t index_buffer_offset;
-    void *index_buffer;         /* Borrowed prepared MTL::Buffer*. */
-} MGLRenderReplayBatchCommand;
-
-typedef struct MGLRenderReplayBatch_t {
-    uint32_t primitive_type;    /* MTLPrimitiveType（batch key） */
-    uint32_t command_count;
-    const MGLRenderReplayBatchCommand *commands;
-} MGLRenderReplayBatch;
-
-enum {
-    MGL_RENDER_REPLAY_BATCH_OK = 0,
-    MGL_RENDER_REPLAY_BATCH_NEEDS_OBJC = 1,
-    MGL_RENDER_REPLAY_BATCH_ERROR = -1,
-};
-
-/* The caller validates command kinds, index buffers, index types, and limits.
- * A non-success result requires replaying the entire batch through the caller;
- * partial fallback is not allowed. */
-int mglRenderReplayBatchDraws(void *render_encoder,
-                                 const MGLRenderReplayBatch *batch,
-                                 char *err,
-                                 size_t errcap);
-
 enum {
     MGL_RENDER_MAX_COLOR_ATTACHMENTS = 8,
     MGL_RENDER_MAX_SAMPLE_POSITIONS = 32,

@@ -30,36 +30,10 @@ static int failures;
 
 /* Enumeration order is part of the contract: the table is read by id. */
 static const char *const k_expected_names[] = {
-    "MGL_DISABLE_DRAW_DEFER",
-    "MGL_DISABLE_FINE_TEXTURE_PARAM_FLUSH",
-    "MGL_DISABLE_ICB",
-    "MGL_DISABLE_ICB_BATCH",
-    "MGL_DISABLE_MDI",
-    "MGL_DISABLE_STREAM_MERGE",
-    "MGL_DISABLE_STREAM_MERGE_EXCLUSIONS",
     "MGL_DISABLE_ZERO_UPLOAD_JAVA_STACK",
-    "MGL_DRAW_SAMPLER_SNAPSHOT",
-    "MGL_ENABLE_ICB",
-    "MGL_ENABLE_ICB_BATCH",
-    "MGL_ENABLE_ICB_PIPELINES",
-    "MGL_GS_BIND_INPUT",
-    "MGL_GS_COPY_DRAW",
     "MGL_GS_DIAG",
-    "MGL_GS_DIRECT_DRAW",
-    "MGL_GS_DRAW_OFFSET",
-    "MGL_GS_DRAW_VCOUNT",
-    "MGL_GS_ONLY_PRIM",
-    "MGL_GS_REVERSE_DRAW",
-    "MGL_GS_SINGLE_DRAW",
-    "MGL_GS_VSTART_DRAW",
-    "MGL_HASH_CACHE_ORACLE",
-    "MGL_HAZARD_OVERFLOW_FLUSH_CONTINUE",
-    "MGL_HAZARD_OVERFLOW_STICKY",
     "MGL_NO_STAGING_POOL",
-    "MGL_OPT_DIRTY_HASH",
-    "MGL_PTVS_NO_SPECIALS",
     "MGL_STAGE_COPY_BACK_CPU",
-    "MGL_SYNC_AFTER_GS",
     "MGL_SYNC_STRICT",
     "MGL_UNLOCKED_SKIP_PRESENT",
     "MGL_COMPAT_QUADS",
@@ -67,11 +41,10 @@ static const char *const k_expected_names[] = {
     "MGL_ABLATE_GS_REBIND",
     "MGL_AIR_VERIFY",
     "MGL_AIR_VERIFY_FAIL",
-    "MGL_BIND_NO_FLUSH",
     "MGL_CULL_DBG",
     "MGL_PERF_FILE",
-    "MGL_DISABLE_OP_STREAM",
     "MGL_EAGER_COMMIT",
+    "MGL_V2_NATIVE_TESS",
 };
 
 static void test_table(void)
@@ -121,8 +94,8 @@ static void reset_env(const char *name)
 
 static void test_truthy_flags(void)
 {
-    /* MGL_DISABLE_MDI: default off, truthy. */
-    const MGLEnvFlagId id = MGL_ENV_DISABLE_MDI;
+    /* MGL_COMPAT_QUADS: default off, truthy. */
+    const MGLEnvFlagId id = MGL_ENV_COMPAT_QUADS;
     const char *name = mglEnvFlagName(id);
 
     reset_env(name);
@@ -154,8 +127,8 @@ static void test_truthy_flags(void)
 
 static void test_default_on(void)
 {
-    /* MGL_BIND_NO_FLUSH: default on. */
-    const MGLEnvFlagId id = MGL_ENV_BIND_NO_FLUSH;
+    /* MGL_AIR_VERIFY_FAIL: default on. */
+    const MGLEnvFlagId id = MGL_ENV_AIR_VERIFY_FAIL;
     const char *name = mglEnvFlagName(id);
 
     reset_env(name);
@@ -171,8 +144,8 @@ static void test_default_on(void)
 
 static void test_presence_flags(void)
 {
-    /* MGL_DISABLE_STREAM_MERGE: legacy getenv() != NULL, so "0" still sets. */
-    const MGLEnvFlagId id = MGL_ENV_DISABLE_STREAM_MERGE;
+    /* MGL_SYNC_STRICT: legacy getenv() != NULL, so "0" still sets. */
+    const MGLEnvFlagId id = MGL_ENV_SYNC_STRICT;
     const char *name = mglEnvFlagName(id);
 
     reset_env(name);
@@ -192,18 +165,18 @@ static void test_presence_flags(void)
 
 static void test_value_flags(void)
 {
-    /* MGL_GS_DRAW_OFFSET: numeric override, read through mglEnvFlagValue. */
-    const MGLEnvFlagId id = MGL_ENV_GS_DRAW_OFFSET;
+    /* MGL_PERF_FILE: value override, read through mglEnvFlagValue. */
+    const MGLEnvFlagId id = MGL_ENV_PERF_FILE;
     const char *name = mglEnvFlagName(id);
 
     reset_env(name);
     CHECK(mglEnvFlagValue(id) == NULL, "value flag is NULL when unset");
     CHECK(mglEnvFlagIsEnabled(id) == 0, "value flag reports not set");
 
-    setenv(name, "4096", 1);
+    setenv(name, "/tmp/mgl_perf.log", 1);
     mgl_env_flag_cache_invalidate();
     const char *raw = mglEnvFlagValue(id);
-    CHECK(raw != NULL && strcmp(raw, "4096") == 0,
+    CHECK(raw != NULL && strcmp(raw, "/tmp/mgl_perf.log") == 0,
           "value flag returns the raw string");
     CHECK(mglEnvFlagIsEnabled(id) == 1, "value flag reports present");
 
@@ -214,7 +187,7 @@ static void test_value_flags(void)
 static void test_invalidation(void)
 {
     /* A second read after setenv must stay cached until invalidate. */
-    const MGLEnvFlagId id = MGL_ENV_DISABLE_MDI;
+    const MGLEnvFlagId id = MGL_ENV_AIR_VERIFY;
     const char *name = mglEnvFlagName(id);
 
     reset_env(name);

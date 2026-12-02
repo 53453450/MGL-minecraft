@@ -8,6 +8,7 @@
 
 #include "mgl_attachment_binding.h"
 #include "mgl_buffer_map.h"
+#include "mgl_dirty_bits.h"
 #include "mgl_encode_context.h"
 #include "mgl_frame_activity.h"
 #include "mgl_render_api_query.h"
@@ -26,20 +27,15 @@
 extern Framebuffer *mglRendererGetValidatedFramebuffer(GLMContext ctx,
                                                       const char *where);
 
-static GLMState *mglSaStateView(const MGLRendererStateView *view)
-{
-    return view->ctx ? view->ctx->active_state : NULL;
-}
-
 bool mglStateApplyDirtyDomains(void *renderer, int draw_command,
                                MGLResourceSyncWork *work)
 {
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
+    const unsigned dirty = mglContextDirtyBits(ctx);
     int fboBindingDirty = 0;
-    if ((mglSaStateView(&areas)->dirty_bits & (DIRTY_STATE | DIRTY_FBO)) ==
-        (DIRTY_STATE | DIRTY_FBO)) {
+    if ((dirty & (DIRTY_STATE | DIRTY_FBO)) == (DIRTY_STATE | DIRTY_FBO)) {
         Framebuffer *framebuffer =
             mglRendererGetValidatedFramebuffer(ctx, "processGLState.dirtyStateFBO");
         if (framebuffer && (framebuffer->dirty_bits & DIRTY_FBO_BINDING)) {
@@ -48,7 +44,7 @@ bool mglStateApplyDirtyDomains(void *renderer, int draw_command,
     }
     MGLDirtyDomainPlan plan = {0};
     if (mglRenderPlanDirtyDomains(
-            mglSaStateView(&areas)->dirty_bits, draw_command ? 1 : 0,
+            dirty, draw_command ? 1 : 0,
             areas.pipeline_cache->pipelineState != NULL ? 1 : 0, fboBindingDirty,
             &plan) != 0) {
         return false;
@@ -57,7 +53,7 @@ bool mglStateApplyDirtyDomains(void *renderer, int draw_command,
     bool deferredBufferMapForPipelineBuild = plan.defer_buffer_map;
     if (plan.has_dirty)
     {
-        if (mglSaStateView(&areas)->dirty_bits &
+        if (mglContextDirtyBits(ctx) &
             (DIRTY_TEX | DIRTY_TEX_PARAM | DIRTY_TEX_BINDING | DIRTY_SAMPLER |
              DIRTY_PROGRAM | DIRTY_IMAGE_UNIT_STATE)) {
             mglRendererBindingMarkSampledNeedsBind(renderer);
@@ -70,18 +66,21 @@ bool mglStateApplyDirtyDomains(void *renderer, int draw_command,
 
         if (plan.bind_fbo_attachments)
         {
-            RETURN_FALSE_ON_FAILURE(
-                mglRendererBindFramebufferAttachmentTextures(renderer));
             Framebuffer *framebuffer = mglRendererGetValidatedFramebuffer(
+                areas.ctx, "stateApply.bindFbo");
+            RETURN_FALSE_ON_FAILURE(
+                mglRendererBindFramebufferAttachmentTextures(renderer,
+                                                             framebuffer));
+            framebuffer = mglRendererGetValidatedFramebuffer(
                 ctx, "processGLState.dirtyStateFBO.afterBind");
             if (framebuffer) {
                 framebuffer->dirty_bits &= ~DIRTY_FBO_BINDING;
             }
         }
 
-        if (mglSaStateView(&areas)->dirty_bits & DIRTY_STATE)
+        if (mglContextDirtyBits(ctx) & DIRTY_STATE)
         {
-            mglSaStateView(&areas)->dirty_bits &= ~DIRTY_STATE;
+            mglContextAndNotDirtyBits(ctx, DIRTY_STATE);
         }
 
         if (plan.remap_buffers)
@@ -99,7 +98,7 @@ bool mglStateApplyDirtyDomains(void *renderer, int draw_command,
                 if (work) work->mappedBuffers = true;
             }
 
-            mglSaStateView(&areas)->dirty_bits &= ~DIRTY_BUFFER_BASE_STATE;
+            mglContextAndNotDirtyBits(ctx, DIRTY_BUFFER_BASE_STATE);
         }
 
         if (plan.bind_textures)
@@ -108,16 +107,17 @@ bool mglStateApplyDirtyDomains(void *renderer, int draw_command,
                 mglRendererBindActiveTexturesToMTL(renderer, ctx));
             if (work) work->boundActiveTextures = true;
 
-            mglSaStateView(&areas)->dirty_bits &=
-                ~(DIRTY_TEX | DIRTY_TEX_PARAM | DIRTY_TEX_BINDING | DIRTY_SAMPLER);
+            mglContextAndNotDirtyBits(
+                ctx,
+                DIRTY_TEX | DIRTY_TEX_PARAM | DIRTY_TEX_BINDING | DIRTY_SAMPLER);
         }
 
         if (plan.vao_path)
         {
             RETURN_FALSE_ON_FAILURE(mglRendererUpdateDirtyBaseBufferList(
-                renderer, &mglSaStateView(&areas)->vertex_buffer_map_list));
+                renderer, mglContextVertexBufferMapList(ctx)));
             RETURN_FALSE_ON_FAILURE(mglRendererUpdateDirtyBaseBufferList(
-                renderer, &mglSaStateView(&areas)->fragment_buffer_map_list));
+                renderer, mglContextFragmentBufferMapList(ctx)));
             if (work) work->updatedBaseLists = true;
 
             if (mglRenderEncoderOwnerHasCurrent(
@@ -129,17 +129,17 @@ bool mglStateApplyDirtyDomains(void *renderer, int draw_command,
 
             mglRenderPassUpdateCurrentRenderEncoder(renderer);
 
-            mglSaStateView(&areas)->dirty_bits &= ~DIRTY_RENDER_STATE;
+            mglContextAndNotDirtyBits(ctx, DIRTY_RENDER_STATE);
         }
         else if (plan.buffer_path)
         {
             RETURN_FALSE_ON_FAILURE(mglRendererUpdateDirtyBaseBufferList(
-                renderer, &mglSaStateView(&areas)->vertex_buffer_map_list));
+                renderer, mglContextVertexBufferMapList(ctx)));
             RETURN_FALSE_ON_FAILURE(mglRendererUpdateDirtyBaseBufferList(
-                renderer, &mglSaStateView(&areas)->fragment_buffer_map_list));
+                renderer, mglContextFragmentBufferMapList(ctx)));
             if (work) work->updatedBaseLists = true;
 
-            mglSaStateView(&areas)->dirty_bits &= ~DIRTY_BUFFER;
+            mglContextAndNotDirtyBits(ctx, DIRTY_BUFFER);
         }
         else if (plan.render_state_path)
         {
@@ -153,7 +153,7 @@ bool mglStateApplyDirtyDomains(void *renderer, int draw_command,
 
             mglRenderPassUpdateCurrentRenderEncoder(renderer);
 
-            mglSaStateView(&areas)->dirty_bits &= ~DIRTY_RENDER_STATE;
+            mglContextAndNotDirtyBits(ctx, DIRTY_RENDER_STATE);
         }
 
         if (plan.sync_pipeline)
@@ -162,29 +162,29 @@ bool mglStateApplyDirtyDomains(void *renderer, int draw_command,
                 renderer, deferredBufferMapForPipelineBuild));
         }
 
-        mglSaStateView(&areas)->dirty_bits = 0;
+        mglContextSetDirtyBits(ctx, 0);
     }
     else
     {
         MGLEncodeContext encCtx = {
             .render_encoder_owner = areas.command->currentRenderEncoderOwner,
         };
+        BufferMapList *vlist = mglContextVertexBufferMapList(ctx);
+        BufferMapList *flist = mglContextFragmentBufferMapList(ctx);
 
-        if (mglRendererCheckForDirtyBufferData(
-                renderer, &mglSaStateView(&areas)->vertex_buffer_map_list))
+        if (vlist && mglRendererCheckForDirtyBufferData(renderer, vlist))
         {
-            RETURN_FALSE_ON_FAILURE(mglRendererUpdateDirtyBaseBufferList(
-                renderer, &mglSaStateView(&areas)->vertex_buffer_map_list));
+            RETURN_FALSE_ON_FAILURE(
+                mglRendererUpdateDirtyBaseBufferList(renderer, vlist));
 
             RETURN_FALSE_ON_FAILURE(
                 mglStageEncodeBindVertexBuffers(renderer, &encCtx));
         }
 
-        if (mglRendererCheckForDirtyBufferData(
-                renderer, &mglSaStateView(&areas)->fragment_buffer_map_list))
+        if (flist && mglRendererCheckForDirtyBufferData(renderer, flist))
         {
-            RETURN_FALSE_ON_FAILURE(mglRendererUpdateDirtyBaseBufferList(
-                renderer, &mglSaStateView(&areas)->fragment_buffer_map_list));
+            RETURN_FALSE_ON_FAILURE(
+                mglRendererUpdateDirtyBaseBufferList(renderer, flist));
 
             RETURN_FALSE_ON_FAILURE(
                 mglStageEncodeBindFragmentBuffers(renderer, &encCtx));

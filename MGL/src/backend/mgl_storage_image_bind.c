@@ -40,17 +40,13 @@
 #include "mgl_binding_texture.h"  /* storage-image plan */
 #include "mgl_binding_policy.h"   /* mglRenderResourceMetalSlot */
 #include "mgl_texture_bind.h"     /* mglRendererBindMTLTexture */
-#include "mgl_types_state.h"      /* mglMarkRendererDirtyBits + DIRTY_* */
+#include "mgl_dirty_bits.h"
 #include "mgl_metal_ref.h"        /* shared metal reference helpers */
 #include "glm_context.h"          /* RETURN_FALSE_ON_FAILURE */
 #include "mgl_texture_backend.h"
 
 /* MGL_STATE() from MGLRenderer_Private.h, in C (the same twin as
  * mgl_compute_bind.c). */
-static GLMState *mglSiState(const MGLRendererStateView *areas)
-{
-    return areas->ctx ? areas->ctx->active_state : NULL;
-}
 
 /* The file statics of MGLRenderer+BindingState.m, in C. */
 static void *mglSiCreateStorageImageView(void *texture, ImageUnit *iu)
@@ -162,8 +158,7 @@ static bool mglSiAbortTBindIfEncoderClosed(const MGLRendererStateView *areas)
 {
     if (mglRenderEncoderOwnerHasCurrent(mglSiRenderEncoderOwner(areas)) == 0) {
         if (areas->ctx) {
-            mglMarkRendererDirtyBits(areas->ctx->active_state,
-                                     (DIRTY_TEX | DIRTY_TEX_BINDING |
+            mglContextMarkRendererDirtyBits(areas->ctx, (DIRTY_TEX | DIRTY_TEX_BINDING |
                                       DIRTY_RENDER_STATE));
         }
         return true;
@@ -227,9 +222,8 @@ bool mglBindingStateBindStorageImagesForStage(void *renderer, int shader_stage,
                 plan.action == MGL_SI_ACTION_SKIP) {
                 continue;
             }
-            Texture *ptr = plan.gl_unit < TEXTURE_UNITS
-                               ? mglSiState(&areas)->image_units[plan.gl_unit].tex
-                               : NULL;
+            ImageUnit *iu = mglContextImageUnit(areas.ctx, plan.gl_unit);
+            Texture *ptr = iu ? iu->tex : NULL;
             if (plan.action == MGL_SI_ACTION_ENSURE_TEX) {
                 if (ptr) {
                     RETURN_FALSE_ON_FAILURE(mglRendererBindMTLTexture(renderer, ptr));
@@ -242,8 +236,7 @@ bool mglBindingStateBindStorageImagesForStage(void *renderer, int shader_stage,
                     return false;
                 }
                 texture = mglTextureMtl(ptr);
-                texture = mglSiCreateStorageImageView(
-                    texture, &mglSiState(&areas)->image_units[plan.gl_unit]);
+                texture = mglSiCreateStorageImageView(texture, iu);
             }
             if (!mglSiQueueResourceBinding(
                     use_resource_snapshot, binding_owner,

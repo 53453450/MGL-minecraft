@@ -233,14 +233,14 @@ void mglTexImage2D(GLMContext ctx, GLenum target, GLint level, GLint internalfor
 
     tex->access = GL_READ_ONLY;
 
-    if (pixels == NULL && !STATE(buffers[_PIXEL_UNPACK_BUFFER]))
+    if (pixels == NULL && !(ctx->state.buffers[_PIXEL_UNPACK_BUFFER]))
     {
         created_ok = createTextureLevel(ctx, tex, face, level, is_array, internalformat, width, height, 1, format, type, NULL, proxy);
         if (created_ok)
         {
             tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
             tex->dirty_bits &= ~DIRTY_TEXTURE_DATA;
-            mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX);
+            mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
         }
 
         if (MGL_VERBOSE_TEXTURE_UPLOAD_LOGS) {
@@ -464,7 +464,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
     const uint8_t *resolved_src = NULL;
     Buffer *resolved_unpack_buf = NULL;
     uint64_t resolved_src_hash = 0ull;
-    Buffer *initial_unpack_buf = STATE(buffers[_PIXEL_UNPACK_BUFFER]);
+    Buffer *initial_unpack_buf = (ctx->state.buffers[_PIXEL_UNPACK_BUFFER]);
     GLuint initial_unpack_name = initial_unpack_buf ? initial_unpack_buf->name : 0u;
     bool trace_upload = mglShouldTraceTextureUpload(tex,
                                                     initial_unpack_name,
@@ -550,7 +550,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
         ERROR_RETURN_VALUE(GL_INVALID_OPERATION, false);
     }
 
-    if (!pixels && !STATE(buffers[_PIXEL_UNPACK_BUFFER]))
+    if (!pixels && !(ctx->state.buffers[_PIXEL_UNPACK_BUFFER]))
     {
         fprintf(stderr,
                 "MGL texSubImage skip upload: pixels=NULL tex=%u target=0x%x %dx%d\n",
@@ -732,7 +732,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
         lvl->metal_data_authoritative = GL_FALSE;
         lvl->last_init_source = resolved_unpack_buf ? kTexSubImagePBO : kTexSubImageCPU;
         tex->dirty_bits |= DIRTY_TEXTURE_DATA;
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX);
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
         return true;
     }
     if (is_bptc_float && lvl->pitch != 0u &&
@@ -750,7 +750,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
         lvl->metal_data_authoritative = GL_FALSE;
         lvl->last_init_source = resolved_unpack_buf ? kTexSubImagePBO : kTexSubImageCPU;
         tex->dirty_bits |= DIRTY_TEXTURE_DATA;
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX);
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
         return true;
     }
     
@@ -767,7 +767,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
                                     resolved_src,
                                     src_pitch,
                                     src_image_size,
-                                    STATE(unpack).swap_bytes == GL_TRUE)) {
+                                    (ctx->pixel.unpack).swap_bytes == GL_TRUE)) {
         unpackTexture(ctx, tex, face, level, (void *)resolved_src, texture_data, src_pitch, src_image_size, pixel_size, xoffset, yoffset, zoffset, width, height, depth);
     }
 
@@ -1185,7 +1185,7 @@ void mglTexSubImage2D(GLMContext ctx, GLenum target, GLint level, GLint xoffset,
     Texture *tex;
     GLuint face;
     bool updated_ok;
-    Buffer *unpack_buf = STATE(buffers[_PIXEL_UNPACK_BUFFER]);
+    Buffer *unpack_buf = (ctx->state.buffers[_PIXEL_UNPACK_BUFFER]);
     GLuint unpack_name = unpack_buf ? unpack_buf->name : 0u;
     bool trace_call = MGL_VERBOSE_TEXTURE_UPLOAD_LOGS ||
                       (mglTraceLogIsEnabled() &&
@@ -1207,11 +1207,11 @@ void mglTexSubImage2D(GLMContext ctx, GLenum target, GLint level, GLint xoffset,
                 type,
                 unpack_name,
                 pixels,
-                STATE(unpack).row_length,
-                STATE(unpack).alignment,
-                STATE(unpack).skip_pixels,
-                STATE(unpack).skip_rows,
-                STATE(unpack).skip_images);
+                (ctx->pixel.unpack).row_length,
+                (ctx->pixel.unpack).alignment,
+                (ctx->pixel.unpack).skip_pixels,
+                (ctx->pixel.unpack).skip_rows,
+                (ctx->pixel.unpack).skip_images);
     }
 
     face = 0;
@@ -1237,11 +1237,11 @@ void mglTexSubImage2D(GLMContext ctx, GLenum target, GLint level, GLint xoffset,
     }
 
     {
-        GLuint active_unit = STATE(active_texture);
+        GLuint active_unit = (ctx->state.active_texture);
         GLuint tex_index = textureIndexFromTarget(ctx, target);
         Texture *bound_tex = NULL;
         if (tex_index < _MAX_TEXTURE_TYPES) {
-            bound_tex = STATE(texture_units[active_unit].textures[tex_index]);
+            bound_tex = (ctx->state.texture_units[active_unit].textures[tex_index]);
         }
         if (mglTraceLogIsEnabled() && bound_tex && bound_tex->name == 13u) {
             trace_call = true;
@@ -1602,9 +1602,9 @@ bool mglSparseTexStorageAllowed(GLMContext ctx, Texture *tex,
                                       GLsizei levels, GLsizei width,
                                       GLsizei height, GLsizei depth)
 {
-    GLuint max_side = STATE(var).max_texture_size;
-    GLuint max_3d = STATE(var).max_3d_texture_size;
-    GLuint max_layers = STATE(var).max_array_texture_layers;
+    GLuint max_side = (ctx->state.var).max_texture_size;
+    GLuint max_3d = (ctx->state.var).max_3d_texture_size;
+    GLuint max_layers = (ctx->state.var).max_array_texture_layers;
     GLuint w;
     GLuint h;
     GLint page_x, page_y, page_z;

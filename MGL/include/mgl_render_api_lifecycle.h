@@ -56,7 +56,7 @@ typedef struct MGLRenderDepthStencilDescriptorState_t {
  * stencil reference values and blend color — the encoder-state half of
  * mglRenderPassUpdateCurrentRenderEncoder that the batch op stream does
  * not record as ops.  Captured per batch at record time so the
- * op-stream flush can apply the same state without a GLMState.
+ * op-stream flush can apply the same state without a MGLGlMachineState.
  * All fields are GL enums / masks / refs (GLuint-width) plus the four
  * blend-color floats. */
 typedef struct MGLRenderDepthStencilValues_t {

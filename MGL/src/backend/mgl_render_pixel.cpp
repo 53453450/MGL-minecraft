@@ -21,7 +21,6 @@ extern "C" {
 #include "mgl_types_buffer.h"
 #include "mgl_types_texture.h"
 #include "mgl_types_program.h"
-#include "mgl_types_state.h"
 #include "mgl_types_sync.h"
 #include "mgl_capability.h"
 #include "mgl_sync.h"

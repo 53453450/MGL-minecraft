@@ -218,97 +218,97 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
     }
     MGLFrontendState *fe = ctx->fe_state;
     if (blk_mask & (1u << MGL_BLK_RASTER)) {
-        fe->raster.cull_mode = (STATE(var).cull_face_mode == GL_FRONT) ? 1u
-            : (STATE(var).cull_face_mode == GL_FRONT_AND_BACK ? 3u : 2u);
-        fe->raster.front_face = (STATE(var).front_face == GL_CW) ? 1u : 0u;
-        fe->raster.polygon_mode = (STATE(var).polygon_mode == GL_LINE) ? 1u
-            : (STATE(var).polygon_mode == GL_POINT ? 2u : 0u);
+        fe->raster.cull_mode = ((ctx->state.var).cull_face_mode == GL_FRONT) ? 1u
+            : ((ctx->state.var).cull_face_mode == GL_FRONT_AND_BACK ? 3u : 2u);
+        fe->raster.front_face = ((ctx->state.var).front_face == GL_CW) ? 1u : 0u;
+        fe->raster.polygon_mode = ((ctx->state.var).polygon_mode == GL_LINE) ? 1u
+            : ((ctx->state.var).polygon_mode == GL_POINT ? 2u : 0u);
         uint32_t rflags = 0u;
-        if (STATE(caps).cull_face) rflags |= 1u << 0;
-        if (STATE(caps).polygon_offset_fill) rflags |= 1u << 1;
-        if (STATE(caps).polygon_offset_line) rflags |= 1u << 2;
-        if (STATE(caps).polygon_offset_point) rflags |= 1u << 3;
-        if (STATE(caps).depth_clamp) rflags |= 1u << 4;
-        if (STATE(caps).rasterizer_discard) rflags |= 1u << 5;
-        if (STATE(var).clip_depth_mode == GL_ZERO_TO_ONE) rflags |= 1u << 6;
-        if (STATE(var).clip_origin == GL_UPPER_LEFT) rflags |= 1u << 7;
+        if ((ctx->caps).cull_face) rflags |= 1u << 0;
+        if ((ctx->caps).polygon_offset_fill) rflags |= 1u << 1;
+        if ((ctx->caps).polygon_offset_line) rflags |= 1u << 2;
+        if ((ctx->caps).polygon_offset_point) rflags |= 1u << 3;
+        if ((ctx->caps).depth_clamp) rflags |= 1u << 4;
+        if ((ctx->caps).rasterizer_discard) rflags |= 1u << 5;
+        if ((ctx->state.var).clip_depth_mode == GL_ZERO_TO_ONE) rflags |= 1u << 6;
+        if ((ctx->state.var).clip_origin == GL_UPPER_LEFT) rflags |= 1u << 7;
         fe->raster.flags = rflags;
-        fe->raster.depth_bias_factor = STATE(var).polygon_offset_factor;
-        fe->raster.depth_bias_units = STATE(var).polygon_offset_units;
-        fe->raster.depth_bias_clamp = STATE(var).polygon_offset_clamp;
+        fe->raster.depth_bias_factor = (ctx->state.var).polygon_offset_factor;
+        fe->raster.depth_bias_units = (ctx->state.var).polygon_offset_units;
+        fe->raster.depth_bias_clamp = (ctx->state.var).polygon_offset_clamp;
         mglFeStateMarkDirty(fe, MGL_BLK_RASTER);
     }
     if (blk_mask & (1u << MGL_BLK_DEPTH_STENCIL)) {
-        fe->depth_stencil.depth_test_enable = STATE(caps).depth_test ? 1u : 0u;
-        fe->depth_stencil.depth_write_enable = STATE(var).depth_writemask ? 1u : 0u;
-        fe->depth_stencil.depth_func = (uint32_t)STATE(var).depth_func;
-        fe->depth_stencil.stencil_test_enable = STATE(caps).stencil_test ? 1u : 0u;
-        fe->depth_stencil.front.compare_func = (uint32_t)STATE(var).stencil_func;
-        fe->depth_stencil.front.fail_op = (uint32_t)STATE(var).stencil_fail;
-        fe->depth_stencil.front.depth_fail_op = (uint32_t)STATE(var).stencil_pass_depth_fail;
-        fe->depth_stencil.front.pass_op = (uint32_t)STATE(var).stencil_pass_depth_pass;
-        fe->depth_stencil.front.read_mask = (uint32_t)STATE(var).stencil_value_mask;
-        fe->depth_stencil.front.write_mask = (uint32_t)STATE(var).stencil_writemask;
-        fe->depth_stencil.front.ref_value = (uint32_t)STATE(var).stencil_ref;
-        fe->depth_stencil.back.compare_func = (uint32_t)STATE(var).stencil_back_func;
-        fe->depth_stencil.back.fail_op = (uint32_t)STATE(var).stencil_back_fail;
-        fe->depth_stencil.back.depth_fail_op = (uint32_t)STATE(var).stencil_back_pass_depth_fail;
-        fe->depth_stencil.back.pass_op = (uint32_t)STATE(var).stencil_back_pass_depth_pass;
-        fe->depth_stencil.back.read_mask = (uint32_t)STATE(var).stencil_back_value_mask;
-        fe->depth_stencil.back.write_mask = (uint32_t)STATE(var).stencil_back_writemask;
-        fe->depth_stencil.back.ref_value = (uint32_t)STATE(var).stencil_back_ref;
+        fe->depth_stencil.depth_test_enable = (ctx->caps).depth_test ? 1u : 0u;
+        fe->depth_stencil.depth_write_enable = (ctx->state.var).depth_writemask ? 1u : 0u;
+        fe->depth_stencil.depth_func = (uint32_t)(ctx->state.var).depth_func;
+        fe->depth_stencil.stencil_test_enable = (ctx->caps).stencil_test ? 1u : 0u;
+        fe->depth_stencil.front.compare_func = (uint32_t)(ctx->state.var).stencil_func;
+        fe->depth_stencil.front.fail_op = (uint32_t)(ctx->state.var).stencil_fail;
+        fe->depth_stencil.front.depth_fail_op = (uint32_t)(ctx->state.var).stencil_pass_depth_fail;
+        fe->depth_stencil.front.pass_op = (uint32_t)(ctx->state.var).stencil_pass_depth_pass;
+        fe->depth_stencil.front.read_mask = (uint32_t)(ctx->state.var).stencil_value_mask;
+        fe->depth_stencil.front.write_mask = (uint32_t)(ctx->state.var).stencil_writemask;
+        fe->depth_stencil.front.ref_value = (uint32_t)(ctx->state.var).stencil_ref;
+        fe->depth_stencil.back.compare_func = (uint32_t)(ctx->state.var).stencil_back_func;
+        fe->depth_stencil.back.fail_op = (uint32_t)(ctx->state.var).stencil_back_fail;
+        fe->depth_stencil.back.depth_fail_op = (uint32_t)(ctx->state.var).stencil_back_pass_depth_fail;
+        fe->depth_stencil.back.pass_op = (uint32_t)(ctx->state.var).stencil_back_pass_depth_pass;
+        fe->depth_stencil.back.read_mask = (uint32_t)(ctx->state.var).stencil_back_value_mask;
+        fe->depth_stencil.back.write_mask = (uint32_t)(ctx->state.var).stencil_back_writemask;
+        fe->depth_stencil.back.ref_value = (uint32_t)(ctx->state.var).stencil_back_ref;
         mglFeStateMarkDirty(fe, MGL_BLK_DEPTH_STENCIL);
     }
     if (blk_mask & (1u << MGL_BLK_BLEND)) {
         for (uint32_t i = 0u; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; i++) {
-            fe->blend.attachments[i].enable = STATE(caps).blendi[i] ? 1u : 0u;
-            fe->blend.attachments[i].src_rgb = (uint32_t)STATE(var).blend_src_rgb[i];
-            fe->blend.attachments[i].dst_rgb = (uint32_t)STATE(var).blend_dst_rgb[i];
-            fe->blend.attachments[i].op_rgb = (uint32_t)STATE(var).blend_equation_rgb[i];
-            fe->blend.attachments[i].src_alpha = (uint32_t)STATE(var).blend_src_alpha[i];
-            fe->blend.attachments[i].dst_alpha = (uint32_t)STATE(var).blend_dst_alpha[i];
-            fe->blend.attachments[i].op_alpha = (uint32_t)STATE(var).blend_equation_alpha[i];
+            fe->blend.attachments[i].enable = (ctx->caps).blendi[i] ? 1u : 0u;
+            fe->blend.attachments[i].src_rgb = (uint32_t)(ctx->state.var).blend_src_rgb[i];
+            fe->blend.attachments[i].dst_rgb = (uint32_t)(ctx->state.var).blend_dst_rgb[i];
+            fe->blend.attachments[i].op_rgb = (uint32_t)(ctx->state.var).blend_equation_rgb[i];
+            fe->blend.attachments[i].src_alpha = (uint32_t)(ctx->state.var).blend_src_alpha[i];
+            fe->blend.attachments[i].dst_alpha = (uint32_t)(ctx->state.var).blend_dst_alpha[i];
+            fe->blend.attachments[i].op_alpha = (uint32_t)(ctx->state.var).blend_equation_alpha[i];
             fe->blend.attachments[i].write_mask = (uint8_t)mglRenderColorWriteMaskFromChannels(
                 1,
-                STATE(var).color_writemask[i][0] != 0,
-                STATE(var).color_writemask[i][1] != 0,
-                STATE(var).color_writemask[i][2] != 0,
-                STATE(var).color_writemask[i][3] != 0);
+                (ctx->state.var).color_writemask[i][0] != 0,
+                (ctx->state.var).color_writemask[i][1] != 0,
+                (ctx->state.var).color_writemask[i][2] != 0,
+                (ctx->state.var).color_writemask[i][3] != 0);
         }
         for (int c = 0; c < 4; c++) {
-            fe->blend.blend_color[c] = STATE(var).blend_color[c];
+            fe->blend.blend_color[c] = (ctx->state.var).blend_color[c];
         }
-        fe->blend.logic_op_enable = STATE(caps).color_logic_op ? 1u : 0u;
-        fe->blend.logic_op_mode = (uint32_t)STATE(var).logic_op_mode;
+        fe->blend.logic_op_enable = (ctx->caps).color_logic_op ? 1u : 0u;
+        fe->blend.logic_op_mode = (uint32_t)(ctx->state.var).logic_op_mode;
         uint32_t aflags = 0u;
-        if (STATE(caps).sample_alpha_to_coverage) aflags |= 1u << 0;
-        if (STATE(caps).sample_alpha_to_one) aflags |= 1u << 1;
+        if ((ctx->caps).sample_alpha_to_coverage) aflags |= 1u << 0;
+        if ((ctx->caps).sample_alpha_to_one) aflags |= 1u << 1;
         fe->blend.alpha_to_coverage_and_one = aflags;
         mglFeStateMarkDirty(fe, MGL_BLK_BLEND);
     }
     if (blk_mask & (1u << MGL_BLK_VIEWPORT)) {
-        const uint32_t vp_count = STATE(viewport_array_set) ? MGL_ABI_MAX_VIEWPORTS : 1u;
+        const uint32_t vp_count = (ctx->state.viewport_array_set) ? MGL_ABI_MAX_VIEWPORTS : 1u;
         fe->viewport.viewport_count = vp_count;
         uint32_t smask = 0u;
         for (uint32_t i = 0u; i < vp_count; i++) {
-            if (STATE(caps).scissor_testi[i]) smask |= 1u << i;
-            if (STATE(viewport_array_set)) {
-                fe->viewport.viewports[i].x = STATE(viewport_array)[i][0];
-                fe->viewport.viewports[i].y = STATE(viewport_array)[i][1];
-                fe->viewport.viewports[i].width = STATE(viewport_array)[i][2];
-                fe->viewport.viewports[i].height = STATE(viewport_array)[i][3];
+            if ((ctx->caps).scissor_testi[i]) smask |= 1u << i;
+            if ((ctx->state.viewport_array_set)) {
+                fe->viewport.viewports[i].x = (ctx->state.viewport_array)[i][0];
+                fe->viewport.viewports[i].y = (ctx->state.viewport_array)[i][1];
+                fe->viewport.viewports[i].width = (ctx->state.viewport_array)[i][2];
+                fe->viewport.viewports[i].height = (ctx->state.viewport_array)[i][3];
             } else {
-                fe->viewport.viewports[0].x = (double)STATE(viewport)[0];
-                fe->viewport.viewports[0].y = (double)STATE(viewport)[1];
-                fe->viewport.viewports[0].width = (double)STATE(viewport)[2];
-                fe->viewport.viewports[0].height = (double)STATE(viewport)[3];
+                fe->viewport.viewports[0].x = (double)(ctx->state.viewport)[0];
+                fe->viewport.viewports[0].y = (double)(ctx->state.viewport)[1];
+                fe->viewport.viewports[0].width = (double)(ctx->state.viewport)[2];
+                fe->viewport.viewports[0].height = (double)(ctx->state.viewport)[3];
             }
-            fe->viewport.viewports[i].znear = STATE(depth_range_array)[i][0];
-            fe->viewport.viewports[i].zfar = STATE(depth_range_array)[i][1];
-            int32_t sc_x = STATE(scissor_box_array)[i][0];
-            int32_t sc_y = STATE(scissor_box_array)[i][1];
-            int32_t sc_w = STATE(scissor_box_array)[i][2];
-            int32_t sc_h = STATE(scissor_box_array)[i][3];
+            fe->viewport.viewports[i].znear = (ctx->state.depth_range_array)[i][0];
+            fe->viewport.viewports[i].zfar = (ctx->state.depth_range_array)[i][1];
+            int32_t sc_x = (ctx->state.scissor_box_array)[i][0];
+            int32_t sc_y = (ctx->state.scissor_box_array)[i][1];
+            int32_t sc_w = (ctx->state.scissor_box_array)[i][2];
+            int32_t sc_h = (ctx->state.scissor_box_array)[i][3];
             if (sc_x < 0) { sc_w = (sc_w > -sc_x) ? (sc_w + sc_x) : 0; sc_x = 0; }
             if (sc_y < 0) { sc_h = (sc_h > -sc_y) ? (sc_h + sc_y) : 0; sc_y = 0; }
             if (sc_w < 0) sc_w = 0;
@@ -322,27 +322,27 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         mglFeStateMarkDirty(fe, MGL_BLK_VIEWPORT);
     }
     if (blk_mask & (1u << MGL_BLK_MISC)) {
-        fe->misc.primitive_restart_enable = STATE(caps).primitive_restart ? 1u : 0u;
-        fe->misc.primitive_restart_index = STATE(var).primitive_restart_index;
+        fe->misc.primitive_restart_enable = (ctx->caps).primitive_restart ? 1u : 0u;
+        fe->misc.primitive_restart_index = (ctx->state.var).primitive_restart_index;
         fe->misc.provoking_vertex_first =
-            (STATE(var).provoking_vertex == GL_FIRST_VERTEX_CONVENTION) ? 1u : 0u;
-        fe->misc.patch_vertices = STATE(var).patch_vertices;
-        fe->misc.point_size = STATE(var).point_size;
-        fe->misc.line_width = STATE(var).line_width;
-        fe->misc.sample_mask = STATE(var).sample_mask_value;
+            ((ctx->state.var).provoking_vertex == GL_FIRST_VERTEX_CONVENTION) ? 1u : 0u;
+        fe->misc.patch_vertices = (ctx->state.var).patch_vertices;
+        fe->misc.point_size = (ctx->state.var).point_size;
+        fe->misc.line_width = (ctx->state.var).line_width;
+        fe->misc.sample_mask = (ctx->state.var).sample_mask_value;
         uint32_t mflags = 0u;
-        if (STATE(caps).framebuffer_srgb) mflags |= 1u << 0;
-        if (STATE(caps).program_point_size) mflags |= 1u << 1;
-        if (STATE(caps).sample_shading) mflags |= 1u << 2;
-        if (STATE(var).point_sprite_coord_origin == GL_LOWER_LEFT) mflags |= 1u << 3;
+        if ((ctx->caps).framebuffer_srgb) mflags |= 1u << 0;
+        if ((ctx->caps).program_point_size) mflags |= 1u << 1;
+        if ((ctx->caps).sample_shading) mflags |= 1u << 2;
+        if ((ctx->state.var).point_sprite_coord_origin == GL_LOWER_LEFT) mflags |= 1u << 3;
         fe->misc.flags = mflags;
         mglFeStateMarkDirty(fe, MGL_BLK_MISC);
     }
     if (blk_mask & (1u << MGL_BLK_VERTEX_INPUT)) {
-        VertexArray *vao = STATE(vao);
-        Program *vprog = STATE(program);
-        if (!vprog && STATE(program_pipeline)) {
-            vprog = STATE(program_pipeline)->stage_programs[_VERTEX_SHADER];
+        VertexArray *vao = (ctx->state.vao);
+        Program *vprog = (ctx->state.program);
+        if (!vprog && (ctx->state.program_pipeline)) {
+            vprog = (ctx->state.program_pipeline)->stage_programs[_VERTEX_SHADER];
         }
         const bool vi_can_fast_ebo =
             (vao != NULL &&
@@ -350,7 +350,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
              vprog == (Program *)ctx->fe_synced_vi_prog &&
              !ctx->fe_vi_has_generic_attribs &&
              !(ctx->fe_sync_dirty_mask & (1u << MGL_BLK_VERTEX_INPUT)) &&
-             !STATE(vertex_layout_dirty) &&
+             !(ctx->state.vertex_layout_dirty) &&
              fe->current_sv.blk[MGL_BLK_VERTEX_INPUT] != MGL_BLOCK_ID_INVALID);
         if (vi_can_fast_ebo) {
             const MGLResourceId new_ebo = vao->element_array.buffer
@@ -467,10 +467,10 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                 if (bidx >= MGL_ABI_MAX_VERTEX_BINDINGS) continue;
                             }
                             float packed[4] = {
-                                STATE(current_vertex_attrib)[loc].f[0],
-                                STATE(current_vertex_attrib)[loc].f[1],
-                                STATE(current_vertex_attrib)[loc].f[2],
-                                STATE(current_vertex_attrib)[loc].f[3],
+                                (ctx->state.current_vertex_attrib)[loc].f[0],
+                                (ctx->state.current_vertex_attrib)[loc].f[1],
+                                (ctx->state.current_vertex_attrib)[loc].f[2],
+                                (ctx->state.current_vertex_attrib)[loc].f[3],
                             };
                             uint32_t res_id = 0u, slice_off = 0u;
                             void *cpu = NULL;
@@ -497,7 +497,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 }
                 fe->vertex_input.used_binding_mask = used_mask;
             }
-            STATE(vertex_layout_dirty) = 0;
+            (ctx->state.vertex_layout_dirty) = 0;
             ctx->fe_synced_vao = vao;
             ctx->fe_synced_vi_prog = vprog;
             ctx->fe_vi_has_generic_attribs = has_generic;
@@ -508,8 +508,8 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
     if (blk_mask & (1u << MGL_BLK_PROGRAM)) {
         MGLBlockProgram tmp;
         memset(&tmp, 0, sizeof(tmp));
-        Program *prog = STATE(program);
-        ProgramPipeline *pipe = STATE(program_pipeline);
+        Program *prog = (ctx->state.program);
+        ProgramPipeline *pipe = (ctx->state.program_pipeline);
         if (prog) {
             const uint64_t pk = mglRenderProgramEnsureV2Key(prog);
             tmp.active_stage_mask = (uint32_t)prog->attached_shader_mask;
@@ -596,9 +596,9 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
     if (blk_mask & (1u << MGL_BLK_RESOURCES)) {
         const uint32_t prev_tcount = fe->resources.texture_slot_count;
         const uint32_t prev_bcount = fe->resources.buffer_slot_count;
-        Program *mono_prog = STATE(program);
-        ProgramPipeline *res_pipe = (!mono_prog && STATE(program_name) == 0u)
-            ? STATE(program_pipeline) : NULL;
+        Program *mono_prog = (ctx->state.program);
+        ProgramPipeline *res_pipe = (!mono_prog && (ctx->state.program_name) == 0u)
+            ? (ctx->state.program_pipeline) : NULL;
         const int gl_stages[3] = { _VERTEX_SHADER, _FRAGMENT_SHADER, _COMPUTE_SHADER };
         const uint8_t v2_stages[3] = { 0u, 1u, 2u };
         uint32_t tcount = 0u;
@@ -627,20 +627,20 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         if (u >= TEXTURE_UNITS) continue;
                         Texture *tex = NULL;
                         if (tex_res_types[tr] == _STORAGE_IMAGE_RES) {
-                            tex = STATE(image_units)[u].tex;
+                            tex = (ctx->state.image_units)[u].tex;
                         } else {
                             const int tindex = mglStateSamplerTargetIndex(res);
                             if (tindex >= 0)
-                                tex = STATE(texture_units)[u].textures[tindex];
+                                tex = (ctx->state.texture_units)[u].textures[tindex];
                             if (!tex)
-                                tex = STATE(active_textures)[u];
+                                tex = (ctx->state.active_textures)[u];
                         }
                         if (!tex) continue;
                         uint32_t rid = mglStateEnsureTextureV2Id(ctx, tex);
                         if (rid == 0u) continue;
                         uint32_t sid = 0u;
                         if (tex_res_types[tr] == _SAMPLED_IMAGE_RES) {
-                            Sampler *smp = STATE(texture_samplers)[u];
+                            Sampler *smp = (ctx->state.texture_samplers)[u];
                             const GLenum min_filter = smp ? smp->params.min_filter
                                                           : tex->params.min_filter;
                             const GLenum mag_filter = smp ? smp->params.mag_filter
@@ -769,15 +769,15 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         cap = MAX_PLAIN_UNIFORM_LOCATIONS;
                         akind = 0u;
                     } else if (rtype == _UNIFORM_BUFFER_RES) {
-                        btgt_arr = STATE(buffer_base)[_UNIFORM_BUFFER].buffers;
+                        btgt_arr = (ctx->state.buffer_base)[_UNIFORM_BUFFER].buffers;
                         cap = MAX_BINDABLE_BUFFERS;
                         akind = 0u;
                     } else if (rtype == _STORAGE_BUFFER_RES) {
-                        btgt_arr = STATE(buffer_base)[_SHADER_STORAGE_BUFFER].buffers;
+                        btgt_arr = (ctx->state.buffer_base)[_SHADER_STORAGE_BUFFER].buffers;
                         cap = MAX_BINDABLE_BUFFERS;
                         akind = 2u;
                     } else if (rtype == _ATOMIC_COUNTER_RES) {
-                        btgt_arr = STATE(buffer_base)[_ATOMIC_COUNTER_BUFFER].buffers;
+                        btgt_arr = (ctx->state.buffer_base)[_ATOMIC_COUNTER_BUFFER].buffers;
                         cap = MAX_BINDABLE_BUFFERS;
                         akind = 2u;
                     } else {
@@ -806,24 +806,24 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             const uint32_t *sampled_mask = NULL;
             if (mono_prog && mono_prog->sampled_texture_unit_mask_valid) {
                 sampled_mask = mono_prog->sampled_texture_unit_mask;
-            } else if (STATE(active_sampled_texture_unit_mask_valid)) {
-                sampled_mask = STATE(active_sampled_texture_unit_mask);
+            } else if ((ctx->state.active_sampled_texture_unit_mask_valid)) {
+                sampled_mask = (ctx->state.active_sampled_texture_unit_mask);
             }
             for (uint32_t w = 0u; w < 4u && tcount < MGL_ABI_MAX_STAGE_TEXTURES; w++) {
-                unsigned mask = STATE(active_texture_mask)[w];
+                unsigned mask = (ctx->state.active_texture_mask)[w];
                 if (sampled_mask) mask &= sampled_mask[w];
                 while (mask && tcount < MGL_ABI_MAX_STAGE_TEXTURES) {
                     uint32_t bit = (uint32_t)__builtin_ctz(mask);
                     mask &= mask - 1u;
                     uint32_t u = w * 32u + bit;
                     if (u >= TEXTURE_UNITS) break;
-                    Texture *tex = STATE(active_textures)[u];
+                    Texture *tex = (ctx->state.active_textures)[u];
                     if (!tex) continue;
                     uint32_t rid = mglStateEnsureTextureV2Id(ctx, tex);
                     if (rid == 0u) continue;
                     uint32_t sample = mglRenderTextureV2SampleId(tex);
                     if (sample != 0u) rid = sample;
-                    Sampler *smp = STATE(texture_samplers)[u];
+                    Sampler *smp = (ctx->state.texture_samplers)[u];
                     if (smp)
                         mglSamplerEnsureCurrentState(smp, tex->target);
                     uint32_t sid = smp ? mglRenderSamplerV2ResourceId(smp)
@@ -840,7 +840,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             const uint32_t btypes[2] = { _UNIFORM_BUFFER, _SHADER_STORAGE_BUFFER };
             const uint8_t bkinds[2] = { 0u, 2u };
             for (uint32_t bt = 0u; bt < 2u && bcount < MGL_ABI_MAX_STAGE_BUFFERS; bt++) {
-                const BufferBase *bb = &STATE(buffer_base)[btypes[bt]];
+                const BufferBase *bb = &(ctx->state.buffer_base)[btypes[bt]];
                 for (uint32_t w = 0u; w < MGL_BUFFER_BASE_ACTIVE_WORDS && bcount < MGL_ABI_MAX_STAGE_BUFFERS; w++) {
                     uint64_t m = bb->active_mask[w];
                     while (m && bcount < MGL_ABI_MAX_STAGE_BUFFERS) {
@@ -904,9 +904,9 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         mglFeStateMarkDirty(fe, MGL_BLK_RESOURCES);
     }
     if (blk_mask & (1u << MGL_BLK_UNIFORMS)) {
-        Program *prog = STATE(program);
-        if (!prog && STATE(program_pipeline)) {
-            prog = STATE(program_pipeline)->active_program;
+        Program *prog = (ctx->state.program);
+        if (!prog && (ctx->state.program_pipeline)) {
+            prog = (ctx->state.program_pipeline)->active_program;
         }
         const GLuint cur_prog_name = prog ? prog->name : 0u;
         const uint64_t cur_epoch = prog ? prog->plain_uniform_mutation_epoch : 0ull;
@@ -988,7 +988,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
     if (blk_mask & (1u << MGL_BLK_FRAMEBUFFER)) {
         MGLBlockFramebuffer tmp;
         memset(&tmp, 0, sizeof(tmp));
-        Framebuffer *fbo = STATE(framebuffer);
+        Framebuffer *fbo = (ctx->state.framebuffer);
         if (!fbo) {
             /* v2-only skips processGLState, which is what acquires the
              * window drawable and publishes it. ReadPixels reads that same
@@ -1013,11 +1013,11 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             tmp.is_default_fbo = 1u;
             tmp.width = def_w;
             tmp.height = def_h;
-            tmp.draw_buffer_count = (uint32_t)(STATE(draw_buffer_count) > 0
-                ? STATE(draw_buffer_count) : 1);
+            tmp.draw_buffer_count = (uint32_t)((ctx->state.draw_buffer_count) > 0
+                ? (ctx->state.draw_buffer_count) : 1);
             for (uint32_t i = 0u; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; i++) {
                 tmp.draw_buffers[i] =
-                    (STATE(draw_buffers)[i] != GL_NONE) ? (uint8_t)i : 0xFFu;
+                    ((ctx->state.draw_buffers)[i] != GL_NONE) ? (uint8_t)i : 0xFFu;
             }
         } else {
             tmp.is_default_fbo = 0u;
@@ -1089,8 +1089,8 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
     }
 }
 
-#define ENABLE_CAP(_cap_)   STATE(caps)._cap_ = true; break
-#define DISABLE_CAP(_cap_)   STATE(caps)._cap_ = false; break
+#define ENABLE_CAP(_cap_)   (ctx->caps)._cap_ = true; break
+#define DISABLE_CAP(_cap_)   (ctx->caps)._cap_ = false; break
 
 static Framebuffer *mglGetSafeDrawFramebuffer(GLMContext ctx, const char *where);
 
@@ -1101,14 +1101,14 @@ static void mglSetAllBlendEnables(GLMContext ctx, GLboolean enabled)
 
     for (GLuint i = 0; i < MAX_COLOR_ATTACHMENTS; i++)
     {
-        STATE(caps).blendi[i] = enabled ? GL_TRUE : GL_FALSE;
+        (ctx->caps).blendi[i] = enabled ? GL_TRUE : GL_FALSE;
     }
-    STATE(caps).blend = enabled ? GL_TRUE : GL_FALSE;
+    (ctx->caps).blend = enabled ? GL_TRUE : GL_FALSE;
 }
 
 static GLuint mglEffectiveMaxViewports(GLMContext ctx)
 {
-    GLuint max_viewports = ctx ? STATE(var).max_viewports : 1u;
+    GLuint max_viewports = ctx ? (ctx->state.var).max_viewports : 1u;
     if (max_viewports == 0u || max_viewports > MGL_MAX_VIEWPORTS)
         max_viewports = MGL_MAX_VIEWPORTS;
     return max_viewports ? max_viewports : 1u;
@@ -1121,9 +1121,9 @@ static void mglSetAllScissorEnables(GLMContext ctx, GLboolean enabled)
 
     for (GLuint i = 0; i < MGL_MAX_VIEWPORTS; i++)
     {
-        STATE(caps).scissor_testi[i] = enabled ? GL_TRUE : GL_FALSE;
+        (ctx->caps).scissor_testi[i] = enabled ? GL_TRUE : GL_FALSE;
     }
-    STATE(caps).scissor_test = enabled ? GL_TRUE : GL_FALSE;
+    (ctx->caps).scissor_test = enabled ? GL_TRUE : GL_FALSE;
 }
 
 static void mglUpdateGlobalScissorEnableFromIndexZero(GLMContext ctx)
@@ -1131,7 +1131,7 @@ static void mglUpdateGlobalScissorEnableFromIndexZero(GLMContext ctx)
     if (!ctx)
         return;
 
-    STATE(caps).scissor_test = STATE(caps).scissor_testi[0] ? GL_TRUE : GL_FALSE;
+    (ctx->caps).scissor_test = (ctx->caps).scissor_testi[0] ? GL_TRUE : GL_FALSE;
 }
 
 static Framebuffer *mglGetSafeDrawFramebuffer(GLMContext ctx, const char *where)
@@ -1141,21 +1141,21 @@ static Framebuffer *mglGetSafeDrawFramebuffer(GLMContext ctx, const char *where)
     if (!ctx)
         return NULL;
 
-    fbo = STATE(framebuffer);
+    fbo = (ctx->state.framebuffer);
     if (!fbo)
         return NULL;
 
     /* Table membership implies live memory (framebuffers leave the table
      * before free), so no readability probe is needed on the hit path. */
     if (!mglObjectPointerLooksPlausible(fbo) ||
-        !mglHashTableContainsData(&STATE(framebuffer_table), fbo))
+        !mglHashTableContainsData(&(ctx->objects.framebuffer_table), fbo))
     {
         fprintf(stderr, "MGL WARNING: %s dropping invalid draw framebuffer pointer %p\n",
                 where ? where : "state",
                 (void *)fbo);
-        if (STATE(readbuffer) == fbo)
-            STATE(readbuffer) = NULL;
-        STATE(framebuffer) = NULL;
+        if ((ctx->state.readbuffer) == fbo)
+            (ctx->state.readbuffer) = NULL;
+        (ctx->state.framebuffer) = NULL;
         return NULL;
     }
 
@@ -1171,14 +1171,14 @@ static void mglRecomputeGlobalBlendEnable(GLMContext ctx)
 
     for (GLuint i = 0; i < MAX_COLOR_ATTACHMENTS; i++)
     {
-        if (STATE(caps).blendi[i])
+        if ((ctx->caps).blendi[i])
         {
             enabled = GL_TRUE;
             break;
         }
     }
 
-    STATE(caps).blend = enabled;
+    (ctx->caps).blend = enabled;
 }
 
 static GLboolean mglClipDistanceIndex(GLMContext ctx, GLenum cap, GLuint *index)
@@ -1187,7 +1187,7 @@ static GLboolean mglClipDistanceIndex(GLMContext ctx, GLenum cap, GLuint *index)
         return GL_FALSE;
 
     GLuint idx = (GLuint)(cap - GL_CLIP_DISTANCE0);
-    GLuint limit = ctx ? STATE(var).max_clip_distances : MAX_CLIP_DISTANCES;
+    GLuint limit = ctx ? (ctx->state.var).max_clip_distances : MAX_CLIP_DISTANCES;
     if (limit == 0 || limit > MAX_CLIP_DISTANCES)
         limit = MAX_CLIP_DISTANCES;
     if (idx >= limit)
@@ -1204,7 +1204,7 @@ void mglDisable(GLMContext ctx, GLenum cap)
 
     if (mglClipDistanceIndex(ctx, cap, &clipIndex))
     {
-        STATE(caps).clip_distances[clipIndex] = GL_FALSE;
+        (ctx->caps).clip_distances[clipIndex] = GL_FALSE;
         mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_RENDER_STATE);
         return;
     }
@@ -1271,7 +1271,7 @@ void mglEnable(GLMContext ctx, GLenum cap)
 
     if (mglClipDistanceIndex(ctx, cap, &clipIndex))
     {
-        STATE(caps).clip_distances[clipIndex] = GL_TRUE;
+        (ctx->caps).clip_distances[clipIndex] = GL_TRUE;
         mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_RENDER_STATE);
         return;
     }
@@ -1339,7 +1339,7 @@ void mglCullFace(GLMContext ctx, GLenum mode)
         case GL_FRONT:
         case GL_BACK:
         case GL_FRONT_AND_BACK:
-            STATE(var).cull_face_mode = mode;
+            (ctx->state.var).cull_face_mode = mode;
             break;
 
         default:
@@ -1357,7 +1357,7 @@ void mglFrontFace(GLMContext ctx, GLenum mode)
     {
         case GL_CW:
         case GL_CCW:
-            STATE(var).front_face = mode;
+            (ctx->state.var).front_face = mode;
             break;
 
         default:
@@ -1369,7 +1369,7 @@ void mglFrontFace(GLMContext ctx, GLenum mode)
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_RASTER);
 }
 
-#define HINT(_target_) STATE(hints)._target_ = mode; break;
+#define HINT(_target_) (ctx->misc.hints)._target_ = mode; break;
 void mglHint(GLMContext ctx, GLenum target, GLenum mode)
 {
     switch(target)
@@ -1403,7 +1403,7 @@ void mglLineWidth(GLMContext ctx, GLfloat width)
         return;
     }
 
-    STATE(var).line_width = width;
+    (ctx->state.var).line_width = width;
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_MISC);
@@ -1416,7 +1416,7 @@ void mglPointSize(GLMContext ctx, GLfloat size)
         return;
     }
 
-    STATE(var).point_size = size;
+    (ctx->state.var).point_size = size;
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_MISC);
@@ -1435,7 +1435,7 @@ void mglPolygonMode(GLMContext ctx, GLenum face, GLenum mode)
         case GL_POINT:
         case GL_LINE:
         case GL_FILL:
-            STATE(var).polygon_mode = mode;
+            (ctx->state.var).polygon_mode = mode;
             break;
 
         default:
@@ -1454,17 +1454,17 @@ void mglScissor(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei height)
         return;
     }
 
-    STATE(var).scissor_box[0] = x;
-    STATE(var).scissor_box[1] = y;
-    STATE(var).scissor_box[2] = width;
-    STATE(var).scissor_box[3] = height;
+    (ctx->state.var).scissor_box[0] = x;
+    (ctx->state.var).scissor_box[1] = y;
+    (ctx->state.var).scissor_box[2] = width;
+    (ctx->state.var).scissor_box[3] = height;
     for (int i = 0; i < MGL_MAX_VIEWPORTS; i++) {
-        STATE(scissor_box_array)[i][0] = x;
-        STATE(scissor_box_array)[i][1] = y;
-        STATE(scissor_box_array)[i][2] = width;
-        STATE(scissor_box_array)[i][3] = height;
+        (ctx->state.scissor_box_array)[i][0] = x;
+        (ctx->state.scissor_box_array)[i][1] = y;
+        (ctx->state.scissor_box_array)[i][2] = width;
+        (ctx->state.scissor_box_array)[i][3] = height;
     }
-    STATE(scissor_box_defined) = GL_TRUE;
+    (ctx->state.scissor_box_defined) = GL_TRUE;
 
     mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_VIEWPORT);
@@ -1490,8 +1490,8 @@ void mglLogicOp(GLMContext ctx, GLenum opcode)
         case GL_AND_INVERTED:
         case GL_OR_REVERSE:
         case GL_OR_INVERTED:
-            STATE(var).logic_op_mode = opcode;
-            STATE(var).logic_op = opcode;
+            (ctx->state.var).logic_op_mode = opcode;
+            (ctx->state.var).logic_op = opcode;
             break;
 
         default:
@@ -1514,12 +1514,12 @@ void mglStencilFunc(GLMContext ctx, GLenum func, GLint ref, GLuint mask)
         case GL_NOTEQUAL:
         case GL_ALWAYS:
         case GL_NEVER:
-            STATE(var).stencil_func = func;
-            STATE(var).stencil_back_func = func;
-            STATE(var).stencil_ref = ref;
-            STATE(var).stencil_back_ref = ref;
-            STATE(var).stencil_value_mask = mask;
-            STATE(var).stencil_back_value_mask = mask;
+            (ctx->state.var).stencil_func = func;
+            (ctx->state.var).stencil_back_func = func;
+            (ctx->state.var).stencil_ref = ref;
+            (ctx->state.var).stencil_back_ref = ref;
+            (ctx->state.var).stencil_value_mask = mask;
+            (ctx->state.var).stencil_back_value_mask = mask;
             break;
 
         default:
@@ -1554,12 +1554,12 @@ void mglStencilOp(GLMContext ctx, GLenum fail, GLenum zfail, GLenum zpass)
     ERROR_CHECK_RETURN(validStencilOpSeparate(ctx, zfail), GL_INVALID_ENUM);
     ERROR_CHECK_RETURN(validStencilOpSeparate(ctx, zpass), GL_INVALID_ENUM);
 
-    STATE(var).stencil_fail = fail;
-    STATE(var).stencil_pass_depth_fail = zfail;
-    STATE(var).stencil_pass_depth_pass = zpass;
-    STATE(var).stencil_back_fail = fail;
-    STATE(var).stencil_back_pass_depth_fail = zfail;
-    STATE(var).stencil_back_pass_depth_pass = zpass;
+    (ctx->state.var).stencil_fail = fail;
+    (ctx->state.var).stencil_pass_depth_fail = zfail;
+    (ctx->state.var).stencil_pass_depth_pass = zpass;
+    (ctx->state.var).stencil_back_fail = fail;
+    (ctx->state.var).stencil_back_pass_depth_fail = zfail;
+    (ctx->state.var).stencil_back_pass_depth_pass = zpass;
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_DEPTH_STENCIL);
@@ -1568,8 +1568,8 @@ void mglStencilOp(GLMContext ctx, GLenum fail, GLenum zfail, GLenum zpass)
 
 void mglStencilMask(GLMContext ctx, GLuint mask)
 {
-    STATE(var).stencil_writemask = mask;
-    STATE(var).stencil_back_writemask = mask;
+    (ctx->state.var).stencil_writemask = mask;
+    (ctx->state.var).stencil_back_writemask = mask;
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_DEPTH_STENCIL);
@@ -1590,12 +1590,12 @@ void mglColorMask(GLMContext ctx, GLboolean red, GLboolean green, GLboolean blue
     {
         for(int i=0; i<MAX_COLOR_ATTACHMENTS; i++)
         {
-            STATE(caps.use_color_mask[i]) = true;
+            (ctx->caps.use_color_mask[i]) = true;
 
-            STATE(var).color_writemask[i][0] = red;
-            STATE(var).color_writemask[i][1] = green;
-            STATE(var).color_writemask[i][2] = blue;
-            STATE(var).color_writemask[i][3] = alpha;
+            (ctx->state.var).color_writemask[i][0] = red;
+            (ctx->state.var).color_writemask[i][1] = green;
+            (ctx->state.var).color_writemask[i][2] = blue;
+            (ctx->state.var).color_writemask[i][3] = alpha;
 
         }
     }
@@ -1603,12 +1603,12 @@ void mglColorMask(GLMContext ctx, GLboolean red, GLboolean green, GLboolean blue
     {
         for(int i=0; i<MAX_COLOR_ATTACHMENTS; i++)
         {
-            STATE(caps.use_color_mask[i]) = false;
+            (ctx->caps.use_color_mask[i]) = false;
 
-            STATE(var).color_writemask[i][0] = GL_TRUE;
-            STATE(var).color_writemask[i][1] = GL_TRUE;
-            STATE(var).color_writemask[i][2] = GL_TRUE;
-            STATE(var).color_writemask[i][3] = GL_TRUE;
+            (ctx->state.var).color_writemask[i][0] = GL_TRUE;
+            (ctx->state.var).color_writemask[i][1] = GL_TRUE;
+            (ctx->state.var).color_writemask[i][2] = GL_TRUE;
+            (ctx->state.var).color_writemask[i][3] = GL_TRUE;
         }
     }
 
@@ -1621,7 +1621,7 @@ void mglColorMask(GLMContext ctx, GLboolean red, GLboolean green, GLboolean blue
 
 void mglDepthMask(GLMContext ctx, GLboolean flag)
 {
-    STATE(var).depth_writemask = flag ? GL_TRUE : GL_FALSE;
+    (ctx->state.var).depth_writemask = flag ? GL_TRUE : GL_FALSE;
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_DEPTH_STENCIL);
@@ -1636,24 +1636,24 @@ void mglStencilOpSeparate(GLMContext ctx, GLenum face, GLenum sfail, GLenum dpfa
     switch(face)
     {
         case GL_FRONT:
-            STATE(var).stencil_fail = sfail;
-            STATE(var).stencil_pass_depth_fail = dpfail;
-            STATE(var).stencil_pass_depth_pass = dppass;
+            (ctx->state.var).stencil_fail = sfail;
+            (ctx->state.var).stencil_pass_depth_fail = dpfail;
+            (ctx->state.var).stencil_pass_depth_pass = dppass;
             break;
 
         case GL_BACK:
-            STATE(var).stencil_back_fail = sfail;
-            STATE(var).stencil_back_pass_depth_fail = dpfail;
-            STATE(var).stencil_back_pass_depth_pass = dppass;
+            (ctx->state.var).stencil_back_fail = sfail;
+            (ctx->state.var).stencil_back_pass_depth_fail = dpfail;
+            (ctx->state.var).stencil_back_pass_depth_pass = dppass;
             break;
 
         case GL_FRONT_AND_BACK:
-            STATE(var).stencil_fail = sfail;
-            STATE(var).stencil_pass_depth_fail = dpfail;
-            STATE(var).stencil_pass_depth_pass = dppass;
-            STATE(var).stencil_back_fail = sfail;
-            STATE(var).stencil_back_pass_depth_fail = dpfail;
-            STATE(var).stencil_back_pass_depth_pass = dppass;
+            (ctx->state.var).stencil_fail = sfail;
+            (ctx->state.var).stencil_pass_depth_fail = dpfail;
+            (ctx->state.var).stencil_pass_depth_pass = dppass;
+            (ctx->state.var).stencil_back_fail = sfail;
+            (ctx->state.var).stencil_back_pass_depth_fail = dpfail;
+            (ctx->state.var).stencil_back_pass_depth_pass = dppass;
             break;
 
         default:
@@ -1685,24 +1685,24 @@ void mglStencilFuncSeparate(GLMContext ctx, GLenum face, GLenum func, GLint ref,
     switch(face)
     {
         case GL_FRONT:
-            STATE(var).stencil_func = func;
-            STATE(var).stencil_ref = ref;
-            STATE(var).stencil_value_mask = mask;
+            (ctx->state.var).stencil_func = func;
+            (ctx->state.var).stencil_ref = ref;
+            (ctx->state.var).stencil_value_mask = mask;
             break;
 
         case GL_BACK:
-            STATE(var).stencil_back_func = func;
-            STATE(var).stencil_back_ref = ref;
-            STATE(var).stencil_back_value_mask = mask;
+            (ctx->state.var).stencil_back_func = func;
+            (ctx->state.var).stencil_back_ref = ref;
+            (ctx->state.var).stencil_back_value_mask = mask;
             break;
 
         case GL_FRONT_AND_BACK:
-            STATE(var).stencil_func = func;
-            STATE(var).stencil_ref = ref;
-            STATE(var).stencil_value_mask = mask;
-            STATE(var).stencil_back_func = func;
-            STATE(var).stencil_back_ref = ref;
-            STATE(var).stencil_back_value_mask = mask;
+            (ctx->state.var).stencil_func = func;
+            (ctx->state.var).stencil_ref = ref;
+            (ctx->state.var).stencil_value_mask = mask;
+            (ctx->state.var).stencil_back_func = func;
+            (ctx->state.var).stencil_back_ref = ref;
+            (ctx->state.var).stencil_back_value_mask = mask;
             break;
 
         default:
@@ -1718,16 +1718,16 @@ void mglStencilMaskSeparate(GLMContext ctx, GLenum face, GLuint mask)
     switch(face)
     {
         case GL_FRONT:
-            STATE(var).stencil_writemask = mask;
+            (ctx->state.var).stencil_writemask = mask;
             break;
 
         case GL_BACK:
-            STATE(var).stencil_back_writemask = mask;
+            (ctx->state.var).stencil_back_writemask = mask;
             break;
 
         case GL_FRONT_AND_BACK:
-            STATE(var).stencil_writemask = mask;
-            STATE(var).stencil_back_writemask = mask;
+            (ctx->state.var).stencil_writemask = mask;
+            (ctx->state.var).stencil_back_writemask = mask;
             break;
 
         default:
@@ -1750,7 +1750,7 @@ void mglDepthFunc(GLMContext ctx, GLenum func)
         case GL_NOTEQUAL:
         case GL_ALWAYS:
         case GL_NEVER:
-            STATE(var).depth_func = func;
+            (ctx->state.var).depth_func = func;
             break;
 
         default:
@@ -1776,11 +1776,11 @@ void mglDepthRange(GLMContext ctx, GLdouble n, GLdouble f)
     n = _clamp(n);
     f = _clamp(f);
 
-    STATE(var).depth_range[0] = n;
-    STATE(var).depth_range[1] = f;
+    (ctx->state.var).depth_range[0] = n;
+    (ctx->state.var).depth_range[1] = f;
     for (int i = 0; i < MGL_MAX_VIEWPORTS; i++) {
-        STATE(depth_range_array)[i][0] = n;
-        STATE(depth_range_array)[i][1] = f;
+        (ctx->state.depth_range_array)[i][0] = n;
+        (ctx->state.depth_range_array)[i][1] = f;
     }
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
@@ -1795,39 +1795,39 @@ void mglViewport(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei height
         return;
     }
 
-    STATE(viewport)[0] = x;
-    STATE(viewport)[1] = y;
-    STATE(viewport)[2] = width;
-    STATE(viewport)[3] = height;
+    (ctx->state.viewport)[0] = x;
+    (ctx->state.viewport)[1] = y;
+    (ctx->state.viewport)[2] = width;
+    (ctx->state.viewport)[3] = height;
     /* GL 4.6 §13.6.1: Viewport() writes every viewport index. */
     for (int i = 0; i < MGL_MAX_VIEWPORTS; i++) {
-        STATE(viewport_array)[i][0] = (GLfloat)x;
-        STATE(viewport_array)[i][1] = (GLfloat)y;
-        STATE(viewport_array)[i][2] = (GLfloat)width;
-        STATE(viewport_array)[i][3] = (GLfloat)height;
+        (ctx->state.viewport_array)[i][0] = (GLfloat)x;
+        (ctx->state.viewport_array)[i][1] = (GLfloat)y;
+        (ctx->state.viewport_array)[i][2] = (GLfloat)width;
+        (ctx->state.viewport_array)[i][3] = (GLfloat)height;
     }
     /* First window-sized Viewport() is the attach: seed scissor to match
      * (§14.9.2) so a later surface size (CTS FBO 256) is not left at the
      * dummy CGL 1024×768 from context alloc. glScissor sets the flag. */
-    if (!STATE(scissor_box_defined)) {
-        STATE(var).scissor_box[0] = x;
-        STATE(var).scissor_box[1] = y;
-        STATE(var).scissor_box[2] = width;
-        STATE(var).scissor_box[3] = height;
+    if (!(ctx->state.scissor_box_defined)) {
+        (ctx->state.var).scissor_box[0] = x;
+        (ctx->state.var).scissor_box[1] = y;
+        (ctx->state.var).scissor_box[2] = width;
+        (ctx->state.var).scissor_box[3] = height;
         for (int i = 0; i < MGL_MAX_VIEWPORTS; i++) {
-            STATE(scissor_box_array)[i][0] = x;
-            STATE(scissor_box_array)[i][1] = y;
-            STATE(scissor_box_array)[i][2] = width;
-            STATE(scissor_box_array)[i][3] = height;
+            (ctx->state.scissor_box_array)[i][0] = x;
+            (ctx->state.scissor_box_array)[i][1] = y;
+            (ctx->state.scissor_box_array)[i][2] = width;
+            (ctx->state.scissor_box_array)[i][3] = height;
         }
-        STATE(scissor_box_defined) = GL_TRUE;
+        (ctx->state.scissor_box_defined) = GL_TRUE;
     }
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_VIEWPORT);
 }
 
-#define RET_CAP(_CAP_)  *enabled = STATE(caps)._CAP_; return GL_TRUE
+#define RET_CAP(_CAP_)  *enabled = (ctx->caps)._CAP_; return GL_TRUE
 
 static inline const MGLFrontendState *mglStateFeRead(GLMContext ctx)
 {
@@ -1841,7 +1841,7 @@ GLboolean mglGetCapState(GLMContext ctx, GLenum cap, GLboolean *enabled)
     GLuint clipIndex = 0;
     if (mglClipDistanceIndex(ctx, cap, &clipIndex))
     {
-        *enabled = STATE(caps).clip_distances[clipIndex];
+        *enabled = (ctx->caps).clip_distances[clipIndex];
         return GL_TRUE;
     }
 
@@ -1931,7 +1931,7 @@ void mglEnablei(GLMContext ctx, GLenum target, GLuint index)
     {
         if (index < MAX_COLOR_ATTACHMENTS)
         {
-            STATE(caps).blendi[index] = GL_TRUE;
+            (ctx->caps).blendi[index] = GL_TRUE;
             mglRecomputeGlobalBlendEnable(ctx);
             mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_ALPHA_STATE | DIRTY_RENDER_STATE);
             mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_BLEND);
@@ -1946,7 +1946,7 @@ void mglEnablei(GLMContext ctx, GLenum target, GLuint index)
     {
         if (index < mglEffectiveMaxViewports(ctx))
         {
-            STATE(caps).scissor_testi[index] = GL_TRUE;
+            (ctx->caps).scissor_testi[index] = GL_TRUE;
             if (index == 0)
                 mglUpdateGlobalScissorEnableFromIndexZero(ctx);
             mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_RENDER_STATE);
@@ -1970,7 +1970,7 @@ void mglDisablei(GLMContext ctx, GLenum target, GLuint index)
     {
         if (index < MAX_COLOR_ATTACHMENTS)
         {
-            STATE(caps).blendi[index] = GL_FALSE;
+            (ctx->caps).blendi[index] = GL_FALSE;
             mglRecomputeGlobalBlendEnable(ctx);
             mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_ALPHA_STATE | DIRTY_RENDER_STATE);
             mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_BLEND);
@@ -1985,7 +1985,7 @@ void mglDisablei(GLMContext ctx, GLenum target, GLuint index)
     {
         if (index < mglEffectiveMaxViewports(ctx))
         {
-            STATE(caps).scissor_testi[index] = GL_FALSE;
+            (ctx->caps).scissor_testi[index] = GL_FALSE;
             if (index == 0)
                 mglUpdateGlobalScissorEnableFromIndexZero(ctx);
             mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_RENDER_STATE);
@@ -2013,7 +2013,7 @@ GLboolean mglIsEnabledi(GLMContext ctx, GLenum target, GLuint index)
             if (fe && index < MGL_ABI_MAX_COLOR_ATTACHMENTS) {
                 return fe->blend.attachments[index].enable ? GL_TRUE : GL_FALSE;
             }
-            return STATE(caps).blendi[index];
+            return (ctx->caps).blendi[index];
         }
 
         ERROR_RETURN_VALUE(GL_INVALID_VALUE, false);
@@ -2026,7 +2026,7 @@ GLboolean mglIsEnabledi(GLMContext ctx, GLenum target, GLuint index)
             if (fe && index < MGL_ABI_MAX_VIEWPORTS) {
                 return ((fe->viewport.scissor_enable_mask >> index) & 1u) ? GL_TRUE : GL_FALSE;
             }
-            return STATE(caps).scissor_testi[index];
+            return (ctx->caps).scissor_testi[index];
         }
 
         ERROR_RETURN_VALUE(GL_INVALID_VALUE, false);
@@ -2037,16 +2037,16 @@ GLboolean mglIsEnabledi(GLMContext ctx, GLenum target, GLuint index)
 
 void mglClearDepthf(GLMContext ctx, GLfloat d)
 {
-    STATE(var).depth_clear_value = _clamp(d);
+    (ctx->state.var).depth_clear_value = _clamp(d);
     mglMarkRendererDirtyBits(&ctx->state, DIRTY_STATE);
 }
 
 void mglBlendColor(GLMContext ctx, GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
 {
-    STATE(var).blend_color[0] = red;
-    STATE(var).blend_color[1] = green;
-    STATE(var).blend_color[2] = blue;
-    STATE(var).blend_color[3] = alpha;
+    (ctx->state.var).blend_color[0] = red;
+    (ctx->state.var).blend_color[1] = green;
+    (ctx->state.var).blend_color[2] = blue;
+    (ctx->state.var).blend_color[3] = alpha;
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_ALPHA_STATE | DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_BLEND);
@@ -2080,8 +2080,8 @@ void mglBlendEquation(GLMContext ctx, GLenum mode)
 
     for(int i=0; i<MAX_COLOR_ATTACHMENTS; i++)
     {
-        STATE(var).blend_equation_rgb[i] = mode;
-        STATE(var).blend_equation_alpha[i] = mode;
+        (ctx->state.var).blend_equation_rgb[i] = mode;
+        (ctx->state.var).blend_equation_alpha[i] = mode;
     }
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_ALPHA_STATE | DIRTY_RENDER_STATE);
@@ -2101,8 +2101,8 @@ void mglBlendEquationi(GLMContext ctx, GLuint buf, GLenum mode)
         return;
     }
 
-    STATE(var).blend_equation_rgb[buf] = mode;
-    STATE(var).blend_equation_alpha[buf] = mode;
+    (ctx->state.var).blend_equation_rgb[buf] = mode;
+    (ctx->state.var).blend_equation_alpha[buf] = mode;
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_ALPHA_STATE | DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_BLEND);
@@ -2143,8 +2143,8 @@ void mglBlendEquationSeparatei(GLMContext ctx, GLuint buf, GLenum modeRGB, GLenu
         return;
     }
 
-    STATE(var).blend_equation_rgb[buf] = modeRGB;
-    STATE(var).blend_equation_alpha[buf] = modeAlpha;
+    (ctx->state.var).blend_equation_rgb[buf] = modeRGB;
+    (ctx->state.var).blend_equation_alpha[buf] = modeAlpha;
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_ALPHA_STATE | DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_BLEND);
@@ -2211,10 +2211,10 @@ void mglBlendFunc(GLMContext ctx, GLenum sfactor, GLenum dfactor)
 
     for(int i=0; i<MAX_COLOR_ATTACHMENTS; i++)
     {
-        STATE(var).blend_src_rgb[i] = sfactor;
-        STATE(var).blend_src_alpha[i] = sfactor;
-        STATE(var).blend_dst_rgb[i] = dfactor;
-        STATE(var).blend_dst_alpha[i] = dfactor;
+        (ctx->state.var).blend_src_rgb[i] = sfactor;
+        (ctx->state.var).blend_src_alpha[i] = sfactor;
+        (ctx->state.var).blend_dst_rgb[i] = dfactor;
+        (ctx->state.var).blend_dst_alpha[i] = dfactor;
     }
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_ALPHA_STATE | DIRTY_RENDER_STATE);
@@ -2285,10 +2285,10 @@ void mglBlendFunci(GLMContext ctx, GLuint buf, GLenum sfactor, GLenum dfactor)
         return;
     }
 
-    STATE(var).blend_src_rgb[buf] = sfactor;
-    STATE(var).blend_src_alpha[buf] = sfactor;
-    STATE(var).blend_dst_rgb[buf] = dfactor;
-    STATE(var).blend_dst_alpha[buf] = dfactor;
+    (ctx->state.var).blend_src_rgb[buf] = sfactor;
+    (ctx->state.var).blend_src_alpha[buf] = sfactor;
+    (ctx->state.var).blend_dst_rgb[buf] = dfactor;
+    (ctx->state.var).blend_dst_alpha[buf] = dfactor;
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_ALPHA_STATE | DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_BLEND);
@@ -2415,10 +2415,10 @@ void mglBlendFuncSeparatei(GLMContext ctx, GLuint buf, GLenum srcRGB, GLenum dst
         return;
     }
 
-    STATE(var).blend_src_rgb[buf] = srcRGB;
-    STATE(var).blend_dst_rgb[buf] = dstRGB;
-    STATE(var).blend_src_alpha[buf] = srcAlpha;
-    STATE(var).blend_dst_alpha[buf] = dstAlpha;
+    (ctx->state.var).blend_src_rgb[buf] = srcRGB;
+    (ctx->state.var).blend_dst_rgb[buf] = dstRGB;
+    (ctx->state.var).blend_src_alpha[buf] = srcAlpha;
+    (ctx->state.var).blend_dst_alpha[buf] = dstAlpha;
     mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_ALPHA_STATE | DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_BLEND);
 }
@@ -2455,8 +2455,8 @@ void mglBlendEquationSeparate(GLMContext ctx, GLenum modeRGB, GLenum modeAlpha)
 
     for (int i = 0; i < MAX_COLOR_ATTACHMENTS; i++)
     {
-        STATE(var).blend_equation_rgb[i] = modeRGB;
-        STATE(var).blend_equation_alpha[i] = modeAlpha;
+        (ctx->state.var).blend_equation_rgb[i] = modeRGB;
+        (ctx->state.var).blend_equation_alpha[i] = modeAlpha;
     }
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_ALPHA_STATE | DIRTY_RENDER_STATE);
@@ -2491,9 +2491,9 @@ void mglPolygonOffset(GLMContext ctx, GLfloat factor, GLfloat units)
     if (!ctx)
         return;
 
-    STATE(var).polygon_offset_factor = factor;
-    STATE(var).polygon_offset_units = units;
-    STATE(var).polygon_offset_clamp = 0.0f;
+    (ctx->state.var).polygon_offset_factor = factor;
+    (ctx->state.var).polygon_offset_units = units;
+    (ctx->state.var).polygon_offset_clamp = 0.0f;
     mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_RASTER);
 }
@@ -2616,10 +2616,10 @@ void mglBlendFuncSeparate(GLMContext ctx, GLenum sfactorRGB, GLenum dfactorRGB, 
 
     for (int i = 0; i < MAX_COLOR_ATTACHMENTS; i++)
     {
-        STATE(var).blend_src_rgb[i] = sfactorRGB;
-        STATE(var).blend_dst_rgb[i] = dfactorRGB;
-        STATE(var).blend_src_alpha[i] = sfactorAlpha;
-        STATE(var).blend_dst_alpha[i] = dfactorAlpha;
+        (ctx->state.var).blend_src_rgb[i] = sfactorRGB;
+        (ctx->state.var).blend_dst_rgb[i] = dfactorRGB;
+        (ctx->state.var).blend_src_alpha[i] = sfactorAlpha;
+        (ctx->state.var).blend_dst_alpha[i] = dfactorAlpha;
     }
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_ALPHA_STATE | DIRTY_RENDER_STATE);
@@ -2634,7 +2634,7 @@ void mglPointParameterf(GLMContext ctx, GLenum pname, GLfloat param)
             if (param < 0.0f)
                 ERROR_RETURN(GL_INVALID_VALUE);
             else
-                STATE(var).point_fade_threshold_size = param;
+                (ctx->state.var).point_fade_threshold_size = param;
             return;
         case GL_POINT_SPRITE_COORD_ORIGIN:
             mglPointParameteri(ctx, pname, (GLint)param);
@@ -2667,7 +2667,7 @@ void mglPointParameteri(GLMContext ctx, GLenum pname, GLint param)
             if (param != GL_LOWER_LEFT && param != GL_UPPER_LEFT)
                 ERROR_RETURN(GL_INVALID_ENUM);
             else {
-                STATE(var).point_sprite_coord_origin = (GLenum)param;
+                (ctx->state.var).point_sprite_coord_origin = (GLenum)param;
                 mglMarkStateDirtyBits(&ctx->state, DIRTY_STATE | DIRTY_RENDER_STATE);
                 mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_MISC);
             }

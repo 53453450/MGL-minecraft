@@ -303,7 +303,7 @@ int mglHashTableContainsData(HashTable *table, const void *data)
         if (table->keys[i].data == data) {
             /* Repopulate the set so the next query is O(1) — but only when
              * no grow is needed: queries must stay allocation-free, because
-             * batch replay bitwise-copies GLMState (and the embedded table
+             * batch replay bitwise-copies MGLGlMachineState (and the embedded table
              * structs) around flushes, and a ptr_set realloc inside that
              * window would be restored as a dangling pointer. */
             if (table->ptr_set &&

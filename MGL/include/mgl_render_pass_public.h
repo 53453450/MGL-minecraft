@@ -21,7 +21,7 @@ extern "C" {
 #endif
 
 /* Draw-state view for pass-match: every GL-state input the comparison
- * needs, so callers can feed either GLMState (legacy path) or a batch's
+ * needs, so callers can feed either MGLGlMachineState (legacy path) or a batch's
  * record-time capture (op-stream path). */
 typedef struct MGLRenderPassDrawStateView_t {
     uint32_t draw_buffer;
@@ -34,13 +34,13 @@ typedef struct MGLRenderPassDrawStateView_t {
 } MGLRenderPassDrawStateView;
 
 /* Compare the live Metal render pass against `framebuffer` using
- * explicit draw-state inputs instead of reading ctx->active_state. */
+ * explicit draw-state inputs instead of reading &ctx->state. */
 int mglRenderPassMatchesFramebufferState(void *renderer, void *framebuffer,
                                          unsigned int framebuffer_name,
                                          const MGLRenderPassDrawStateView *dsv);
 
 /* Minimal pass-identity view for op-stream batch pass rotation:
- * replaces the full 92KB GLMState merged view with the 8 pass-setup fields
+ * replaces the full 92KB MGLGlMachineState merged view with the 8 pass-setup fields
  * mglRenderPassSyncRenderPassStateForContext / encoder creation actually read. */
 typedef struct MGLRenderPassBatchSyncView_t {
     void           *framebuffer; /* Framebuffer* (NULL = default FBO) */
@@ -54,7 +54,7 @@ typedef struct MGLRenderPassBatchSyncView_t {
 } MGLRenderPassBatchSyncView;
 
 /* Sync / rotate the Metal render encoder to match `view` without copying
- * GLMState or requiring a batch state_snapshot.  Skips post-encoder state
+ * MGLGlMachineState or requiring a batch state_snapshot.  Skips post-encoder state
  * and buffer binds because op-stream batch issue applies them directly. */
 int mglRenderPassSyncRenderPassForBatchView(
     void *renderer, GLMContext glm_ctx,

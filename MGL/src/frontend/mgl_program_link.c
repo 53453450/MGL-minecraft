@@ -288,7 +288,7 @@ static void mglProgramClearPlainUniformStorage(GLMContext ctx, Program *pptr)
             BufferBaseTarget *slot = &pptr->plain_uniform_buffers[i];
             Buffer *buf = slot->buf;
             if (buf) {
-                deleteHashElement(&STATE(buffer_table), buf->name);
+                deleteHashElement(&(ctx->objects.buffer_table), buf->name);
                 buf->delete_status = GL_TRUE;
                 mglReleaseBufferReference(ctx, buf);
             }
@@ -306,10 +306,10 @@ static void mglSeedLegacyMatrixIdentity(GLMContext ctx, Program *pptr)
 {
     enum { kMaxElems = 8 }; /* gl_TextureMatrix[gl_MaxTextureCoords] */
     GLfloat ident[kMaxElems * 16];
-    Program *prev_prog = STATE(program);
-    GLuint prev_name = STATE(program_name);
-    STATE(program) = pptr;
-    STATE(program_name) = pptr->name;
+    Program *prev_prog = (ctx->state.program);
+    GLuint prev_name = (ctx->state.program_name);
+    (ctx->state.program) = pptr;
+    (ctx->state.program_name) = pptr->name;
 
     GLint count = mglProgramActiveUniformCount(pptr);
     for (GLint i = 0; i < count; i++) {
@@ -340,8 +340,8 @@ static void mglSeedLegacyMatrixIdentity(GLMContext ctx, Program *pptr)
         }
     }
 
-    STATE(program) = prev_prog;
-    STATE(program_name) = prev_name;
+    (ctx->state.program) = prev_prog;
+    (ctx->state.program_name) = prev_name;
 }
 
 static bool mglValidateTransformFeedbackVaryings(GLMContext ctx, Program *pptr)
@@ -375,14 +375,14 @@ static bool mglValidateTransformFeedbackVaryings(GLMContext ctx, Program *pptr)
         return false;
 
     const GLuint maxInterleaved = ctx
-        ? STATE(var).max_transform_feedback_interleaved_components : 64u;
+        ? (ctx->state.var).max_transform_feedback_interleaved_components : 64u;
     const GLuint maxSeparateComponents = ctx
-        ? STATE(var).max_transform_feedback_separate_components : 4u;
+        ? (ctx->state.var).max_transform_feedback_separate_components : 4u;
     const GLuint maxBuffers = ctx
-        ? STATE(var).max_transform_feedback_buffers
+        ? (ctx->state.var).max_transform_feedback_buffers
         : MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS;
     const GLuint maxSeparateAttribs = ctx
-        ? STATE(var).max_transform_feedback_separate_attribs
+        ? (ctx->state.var).max_transform_feedback_separate_attribs
         : MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS;
     if (maxBuffers == 0u || maxBuffers > MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS ||
         maxSeparateAttribs == 0u ||
@@ -753,8 +753,8 @@ static bool mglValidateCombinedClipAndCullDistances(GLMContext ctx,
                                                     Program *pptr)
 {
     GLuint maxCombined =
-        ctx && STATE(var).max_combined_clip_and_cull_distances
-            ? STATE(var).max_combined_clip_and_cull_distances
+        ctx && (ctx->state.var).max_combined_clip_and_cull_distances
+            ? (ctx->state.var).max_combined_clip_and_cull_distances
             : 8u;
     GLuint clipSize = pptr->clip_distance_count;
     GLuint cullSize = pptr->cull_distance_count;
@@ -912,8 +912,8 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
     /* GL 4.6 §13.2.2 / ARB_transform_feedback2: cannot relink a program
      * that is in use by an active (including paused) transform feedback
      * object. */
-    if (STATE(program_name) == program &&
-        STATE(transform_feedback) && STATE(transform_feedback)->active) {
+    if ((ctx->state.program_name) == program &&
+        (ctx->state.transform_feedback) && (ctx->state.transform_feedback)->active) {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
     }
@@ -971,7 +971,7 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
             !mglProgramHasAttachedShader(pptr, stage, old_slot)) {
             old_slot->refcount--;
             if (old_slot->refcount == 0 && old_slot->delete_status) {
-                deleteHashElement(&STATE(shader_table), old_slot->name);
+                deleteHashElement(&(ctx->objects.shader_table), old_slot->name);
                 mglFreeShader(ctx, old_slot);
             }
         }
@@ -1213,22 +1213,22 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
             }
         }
         if (total_counters >
-            (GLuint)STATE(var).max_geometry_atomic_counters) {
+            (GLuint)(ctx->state.var).max_geometry_atomic_counters) {
             fprintf(stderr,
                     "MGL WARNING: mglLinkProgram failed program %u: "
                     "geometry shader uses %u atomic counters, limit %d\n",
                     pptr->name, total_counters,
-                    STATE(var).max_geometry_atomic_counters);
+                    (ctx->state.var).max_geometry_atomic_counters);
             goto link_fail;
         }
         if (distinct_bindings >
-            (GLuint)STATE(var).max_geometry_atomic_counter_buffers) {
+            (GLuint)(ctx->state.var).max_geometry_atomic_counter_buffers) {
             fprintf(stderr,
                     "MGL WARNING: mglLinkProgram failed program %u: "
                     "geometry shader uses %u atomic counter buffers, "
                     "limit %d\n",
                     pptr->name, distinct_bindings,
-                    STATE(var).max_geometry_atomic_counter_buffers);
+                    (ctx->state.var).max_geometry_atomic_counter_buffers);
             goto link_fail;
         }
     }
@@ -1344,14 +1344,14 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
                     GLuint b = rl->list[i].gl_binding;
                     GLuint n = rl->list[i].ubo_array_size > 0
                                    ? rl->list[i].ubo_array_size : 1;
-                    if (b + n > STATE(var).max_uniform_buffer_bindings) {
+                    if (b + n > (ctx->state.var).max_uniform_buffer_bindings) {
                         fprintf(stderr,
                                 "MGL LINK ERROR: program %u stage %d UBO '%s' binding %u (array size %u) "
                                 "exceeds GL_MAX_UNIFORM_BUFFER_BINDINGS (%u)\n",
                                 pptr->name, stage,
                                 rl->list[i].name ? rl->list[i].name : "(null)",
                                 b, n,
-                                STATE(var).max_uniform_buffer_bindings);
+                                (ctx->state.var).max_uniform_buffer_bindings);
                         binding_error = true;
                         break;
                     }
@@ -1364,14 +1364,14 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
                     &pptr->shader_resources_list[stage][_STORAGE_BUFFER_RES];
                 for (GLuint i = 0; i < rl->count; i++) {
                     GLuint b = rl->list[i].gl_binding;
-                    if (b >= STATE(var).max_shader_storage_buffer_bindings) {
+                    if (b >= (ctx->state.var).max_shader_storage_buffer_bindings) {
                         fprintf(stderr,
                                 "MGL LINK ERROR: program %u stage %d SSBO '%s' binding %u "
                                 "exceeds GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS (%u)\n",
                                 pptr->name, stage,
                                 rl->list[i].name ? rl->list[i].name : "(null)",
                                 b,
-                                STATE(var).max_shader_storage_buffer_bindings);
+                                (ctx->state.var).max_shader_storage_buffer_bindings);
                         binding_error = true;
                         break;
                     }
@@ -1384,14 +1384,14 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
                     &pptr->shader_resources_list[stage][_STORAGE_IMAGE_RES];
                 for (GLuint i = 0; i < rl->count; i++) {
                     GLuint b = rl->list[i].gl_binding;
-                    if (b >= STATE(var).max_image_units) {
+                    if (b >= (ctx->state.var).max_image_units) {
                         fprintf(stderr,
                                 "MGL LINK ERROR: program %u stage %d image '%s' binding %u "
                                 "exceeds GL_MAX_IMAGE_UNITS (%u)\n",
                                 pptr->name, stage,
                                 rl->list[i].name ? rl->list[i].name : "(null)",
                                 b,
-                                STATE(var).max_image_units);
+                                (ctx->state.var).max_image_units);
                         binding_error = true;
                         break;
                     }
@@ -1411,22 +1411,22 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
                 GLuint stage_max = 0u;
                 switch (stage) {
                 case _VERTEX_SHADER:
-                    stage_max = STATE(var).max_vertex_image_uniforms;
+                    stage_max = (ctx->state.var).max_vertex_image_uniforms;
                     break;
                 case _TESS_CONTROL_SHADER:
-                    stage_max = STATE(var).max_tess_control_image_uniforms;
+                    stage_max = (ctx->state.var).max_tess_control_image_uniforms;
                     break;
                 case _TESS_EVALUATION_SHADER:
-                    stage_max = STATE(var).max_tess_evaluation_image_uniforms;
+                    stage_max = (ctx->state.var).max_tess_evaluation_image_uniforms;
                     break;
                 case _GEOMETRY_SHADER:
-                    stage_max = STATE(var).max_geometry_image_uniforms;
+                    stage_max = (ctx->state.var).max_geometry_image_uniforms;
                     break;
                 case _FRAGMENT_SHADER:
-                    stage_max = STATE(var).max_fragment_image_uniforms;
+                    stage_max = (ctx->state.var).max_fragment_image_uniforms;
                     break;
                 case _COMPUTE_SHADER:
-                    stage_max = STATE(var).max_compute_image_uniforms;
+                    stage_max = (ctx->state.var).max_compute_image_uniforms;
                     break;
                 default:
                     break;
@@ -1446,14 +1446,14 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
                     &pptr->shader_resources_list[stage][_ATOMIC_COUNTER_RES];
                 for (GLuint i = 0; i < rl->count; i++) {
                     GLuint b = rl->list[i].gl_binding;
-                    if (b >= STATE(var).max_atomic_counter_buffer_bindings) {
+                    if (b >= (ctx->state.var).max_atomic_counter_buffer_bindings) {
                         fprintf(stderr,
                                 "MGL LINK ERROR: program %u stage %d atomic counter '%s' binding %u "
                                 "exceeds GL_MAX_ATOMIC_COUNTER_BUFFER_BINDINGS (%u)\n",
                                 pptr->name, stage,
                                 rl->list[i].name ? rl->list[i].name : "(null)",
                                 b,
-                                STATE(var).max_atomic_counter_buffer_bindings);
+                                (ctx->state.var).max_atomic_counter_buffer_bindings);
                         binding_error = true;
                         break;
                     }
@@ -1475,12 +1475,12 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
                     combined_images += elems;
                 }
             }
-            if (combined_images > STATE(var).max_combined_image_uniforms) {
+            if (combined_images > (ctx->state.var).max_combined_image_uniforms) {
                 fprintf(stderr,
                         "MGL LINK ERROR: program %u has %u combined active image "
                         "uniforms; exceeds GL_MAX_COMBINED_IMAGE_UNIFORMS (%u)\n",
                         pptr->name, combined_images,
-                        STATE(var).max_combined_image_uniforms);
+                        (ctx->state.var).max_combined_image_uniforms);
                 binding_error = true;
             }
         }
@@ -1654,8 +1654,8 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
      * only sets the renderer dirty bit directly, so the state-level cache
      * would otherwise stay valid while the active program changed what it
      * samples. */
-    if (ctx->active_state && ctx->active_state->program == pptr) {
-        ctx->active_state->active_sampled_texture_unit_mask_valid = 0u;
+    if (&ctx->state && ctx->state.program == pptr) {
+        ctx->state.active_sampled_texture_unit_mask_valid = 0u;
     }
 
     /* Populate renderer feature caches from AIR reflection. */

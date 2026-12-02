@@ -138,13 +138,12 @@ void mglPassManagerUpdateRenderPassIdentityForContext(
     }
     /* render pass identity changed — invalidate FBO match cache. */
     mglPassManagerClearFboMatchCache(manager);
-    GLMState *activeState = context ? context->active_state : NULL;
     MGLRenderPassIdentityState identity = {0};
-    identity.framebuffer = activeState ? activeState->framebuffer : NULL;
+    identity.framebuffer = mglContextFramebuffer(context);
     identity.framebuffer_name = identity.framebuffer
         ? ((Framebuffer *)identity.framebuffer)->name
         : 0u;
-    identity.draw_buffer = activeState ? activeState->draw_buffer : 0u;
+    identity.draw_buffer = mglContextDrawBuffer(context);
     identity.draw_buffer_count = context
         ? (uint32_t)mglMetalDrawBufferCount(context)
         : 0u;

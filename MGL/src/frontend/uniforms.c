@@ -262,9 +262,9 @@ static Program *mglUniformValidateProgramPointer(GLMContext ctx, Program *progra
                 "MGL WARNING: %s dropping invalid program pointer %p\n",
                 func ? func : "uniform",
                 (void *)program);
-        if (STATE(program) == program) {
-            STATE(program) = NULL;
-            STATE(program_name) = 0;
+        if ((ctx->state.program) == program) {
+            (ctx->state.program) = NULL;
+            (ctx->state.program_name) = 0;
         }
         return NULL;
     }
@@ -280,12 +280,12 @@ static Program *mglUniformGetCurrentProgram(GLMContext ctx, const char *func)
     /* GL 4.6 §7.6.1: without UseProgram, the bound pipeline's active program.
      * The state holds a reference on the pipeline, which retained its active
      * program, so reading its own name is safe (decision D6). */
-    if (!STATE(program) && STATE(program_pipeline)) {
-        Program *activeProgram = STATE(program_pipeline)->active_program;
+    if (!(ctx->state.program) && (ctx->state.program_pipeline)) {
+        Program *activeProgram = (ctx->state.program_pipeline)->active_program;
         return mglUniformValidateProgramPointer(
             ctx, activeProgram, activeProgram ? activeProgram->name : 0u, func);
     }
-    return mglUniformValidateProgramPointer(ctx, STATE(program), STATE(program_name), func);
+    return mglUniformValidateProgramPointer(ctx, (ctx->state.program), (ctx->state.program_name), func);
 }
 
 /* GL 4.6 §7.10: subroutine selections are per-stage state.  With a bound
@@ -299,8 +299,8 @@ static Program *mglUniformGetCurrentProgramForStage(GLMContext ctx, int stage,
     if (!ctx) {
         return NULL;
     }
-    if (!STATE(program) && STATE(program_pipeline)) {
-        ProgramPipeline *pipeline = STATE(program_pipeline);
+    if (!(ctx->state.program) && (ctx->state.program_pipeline)) {
+        ProgramPipeline *pipeline = (ctx->state.program_pipeline);
         Program *stage_program =
             (stage >= 0 && stage < _MAX_SHADER_TYPES)
                 ? pipeline->stage_programs[stage] : NULL;
@@ -310,7 +310,7 @@ static Program *mglUniformGetCurrentProgramForStage(GLMContext ctx, int stage,
         return mglUniformValidateProgramPointer(
             ctx, stage_program, stage_program ? stage_program->name : 0u, func);
     }
-    return mglUniformValidateProgramPointer(ctx, STATE(program), STATE(program_name), func);
+    return mglUniformValidateProgramPointer(ctx, (ctx->state.program), (ctx->state.program_name), func);
 }
 
 static Program *mglUniformGetNamedProgram(GLMContext ctx, GLuint program, const char *func)
@@ -1566,7 +1566,7 @@ static GLboolean mglSetSamplerUniformUnit(GLMContext ctx, GLint location, GLint 
     {
         GLint max_units = TEXTURE_UNITS;
         if (primaryResourceType == _STORAGE_IMAGE_RES) {
-            max_units = (GLint)STATE(var).max_image_units;
+            max_units = (GLint)(ctx->state.var).max_image_units;
         }
         if (unit < 0 || unit >= max_units) {
             ERROR_RETURN_VALUE(GL_INVALID_VALUE, GL_TRUE);
@@ -1619,9 +1619,7 @@ static GLboolean mglSetSamplerUniformUnit(GLMContext ctx, GLint location, GLint 
         }
     }
 
-    if (needs_update) {
-        mglFlushPendingDraws(ctx);
-    }
+    (void)needs_update;
 
     /* Pass 3: perform the update by iterating the collected matches
      * (replaces the original third full stage×resource scan). */
@@ -1691,7 +1689,7 @@ static GLboolean mglSetSamplerUniformUnit(GLMContext ctx, GLint location, GLint 
          * here, so without this the draw-command hazard/rebuild paths
          * would keep using the stale unit set. */
         program->sampled_texture_unit_mask_valid = 0u;
-        STATE(active_sampled_texture_unit_mask_valid) = 0u;
+        (ctx->state.active_sampled_texture_unit_mask_valid) = 0u;
         mglMarkRendererDirtyBits(&ctx->state,
                                  DIRTY_TEX_BINDING | DIRTY_SAMPLER);
     }
@@ -2950,9 +2948,7 @@ void mglUniformBlockBinding(GLMContext ctx, GLuint program, GLuint uniformBlockI
     const char *block_name = mglSafeCStringLength(block->name, NULL) ? block->name : NULL;
     GLuint block_element = block->ubo_array_element;
     GLuint old_binding = mglUniformBlockElementBinding(block, block_element);
-    if (old_binding != uniformBlockBinding) {
-        mglFlushPendingDraws(ctx);
-    }
+    (void)old_binding;
 
     mglTraceLogExternal("UNIFORM_BLOCK_BINDING program=%u blockIndex=%u blockName=%s oldBinding=%u newBinding=%u",
                         (unsigned)program,
@@ -3540,7 +3536,7 @@ static void mglUniformStore(GLMContext ctx, Program *program, GLint location,
         buf = uniformSlot->buf;
         if (buf) {
             buf->plain_uniform_slot = GL_TRUE;
-            insertHashElement(&STATE(buffer_table), internalName, buf);
+            insertHashElement(&(ctx->objects.buffer_table), internalName, buf);
             mglProgramPlainUniformSetActive(program, (GLuint)location);
         }
     }
@@ -4533,12 +4529,12 @@ void mglRefreshLegacyStateUniforms(GLMContext ctx)
     GLfloat planes[8][4];
     for (int i = 0; i < MAX_CLIP_DISTANCES; i++) {
         for (int k = 0; k < 4; k++) {
-            planes[i][k] = (GLfloat)STATE(var).clip_planes[i][k];
+            planes[i][k] = (GLfloat)(ctx->state.var).clip_planes[i][k];
         }
     }
     GLfloat enabled[8];
     for (int i = 0; i < MAX_CLIP_DISTANCES; i++) {
-        enabled[i] = (STATE(caps).clip_distances[i] != 0) ? 1.0f : 0.0f;
+        enabled[i] = ((ctx->caps).clip_distances[i] != 0) ? 1.0f : 0.0f;
     }
     /* Deliver each element at its own leaf location: the renderer's struct
      * packing path reads one plain-uniform slot per array element (CTS

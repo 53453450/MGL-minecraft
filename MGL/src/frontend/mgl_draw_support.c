@@ -138,10 +138,10 @@ int mglDrawRasterizationIsEmpty(void *renderer)
         return 0;
     }
 
-    GLint vx = ctx->active_state->viewport[0];
-    GLint vy = ctx->active_state->viewport[1];
-    GLint vw = ctx->active_state->viewport[2];
-    GLint vh = ctx->active_state->viewport[3];
+    GLint vx = ctx->state.viewport[0];
+    GLint vy = ctx->state.viewport[1];
+    GLint vw = ctx->state.viewport[2];
+    GLint vh = ctx->state.viewport[3];
 
     uint64_t passWidth = 0;
     uint64_t passHeight = 0;
@@ -191,11 +191,11 @@ int mglDrawRasterizationIsEmpty(void *renderer)
     return mglRenderRasterizationIsEmpty(
                vx, vy, vw, vh,
                (uint32_t)passWidth, (uint32_t)passHeight,
-               ctx->active_state->caps.scissor_test ? 1 : 0,
-               ctx->active_state->var.scissor_box[0],
-               ctx->active_state->var.scissor_box[1],
-               ctx->active_state->var.scissor_box[2],
-               ctx->active_state->var.scissor_box[3]) != 0;
+               ctx->caps.scissor_test ? 1 : 0,
+               ctx->state.var.scissor_box[0],
+               ctx->state.var.scissor_box[1],
+               ctx->state.var.scissor_box[2],
+               ctx->state.var.scissor_box[3]) != 0;
 }
 
 void mglDrawApplyPolygonOffset(void *renderer, uint32_t mode)
@@ -216,19 +216,19 @@ void mglDrawApplyPolygonOffset(void *renderer, uint32_t mode)
         mode,
         ctx ? 1 : 0,
         mglRenderDrawModeProducesPolygons((uint64_t)mode) ? 1 : 0,
-        (uint32_t)ctx->active_state->var.polygon_mode,
-        ctx->active_state->caps.polygon_offset_point ? 1 : 0,
-        ctx->active_state->caps.polygon_offset_line ? 1 : 0,
-        ctx->active_state->caps.polygon_offset_fill ? 1 : 0,
+        (uint32_t)ctx->state.var.polygon_mode,
+        ctx->caps.polygon_offset_point ? 1 : 0,
+        ctx->caps.polygon_offset_line ? 1 : 0,
+        ctx->caps.polygon_offset_fill ? 1 : 0,
         &decision);
     uint32_t triangleFillMode = decision.triangle_fill_mode ? 1u : 0u;
     if (decision.needs_polygon_mode_repair) {
         uint32_t repaired =
-            mglRenderPolygonModeOrFill((uint32_t)ctx->active_state->var.polygon_mode);
-        mglLogRenderStateRepair("polygon_mode", ctx->active_state->var.polygon_mode,
+            mglRenderPolygonModeOrFill((uint32_t)ctx->state.var.polygon_mode);
+        mglLogRenderStateRepair("polygon_mode", ctx->state.var.polygon_mode,
                                 (GLenum)repaired);
-        ctx->active_state->var.polygon_mode = (GLenum)repaired;
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_RENDER_STATE);
+        ctx->state.var.polygon_mode = (GLenum)repaired;
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
     }
 
     /* -[MGLRenderer setTriangleFillModeIfNeeded:] is a two-line forward to the
@@ -242,9 +242,9 @@ void mglDrawApplyPolygonOffset(void *renderer, uint32_t mode)
     int enableDepthBias = decision.enable_depth_bias != 0;
 
     if (enableDepthBias) {
-        float bias = ctx->active_state->var.polygon_offset_units;
-        float slope = ctx->active_state->var.polygon_offset_factor;
-        float clamp = ctx->active_state->var.polygon_offset_clamp;
+        float bias = ctx->state.var.polygon_offset_units;
+        float slope = ctx->state.var.polygon_offset_factor;
+        float clamp = ctx->state.var.polygon_offset_clamp;
         mglRenderBindingSetDepthBiasIfNeededForOwner(
             areas.binding_state_owner ? *areas.binding_state_owner : NULL,
             cs->currentRenderEncoderOwner, bias, clamp, slope);
@@ -264,24 +264,24 @@ int mglDrawModeIsFullyCulled(void *renderer, uint32_t mode)
         return 0;
     }
     return mglRenderDrawModeFullyCulled(
-               ctx->active_state->caps.cull_face ? 1 : 0,
-               (uint32_t)ctx->active_state->var.cull_face_mode,
+               ctx->caps.cull_face ? 1 : 0,
+               (uint32_t)ctx->state.var.cull_face_mode,
                mglRenderDrawModeProducesPolygons((uint64_t)mode) ? 1 : 0) != 0;
 }
 
 static int mglDrawSampleShadingRequiresPerSampleMS(GLMContext ctx)
 {
-    GLMState *st;
+    MGLGlMachineState *st;
     Texture *tex;
     GLint samples;
     GLint unique;
     GLfloat minv;
 
-    if (!ctx || !ctx->active_state) {
+    if (!ctx) {
         return 0;
     }
-    st = ctx->active_state;
-    if (!st->caps.sample_shading) {
+    st = &ctx->state;
+    if (!ctx->caps.sample_shading) {
         return 0;
     }
     minv = st->var.min_sample_shading;
@@ -308,9 +308,9 @@ static int mglDrawSampleShadingRequiresPerSampleMS(GLMContext ctx)
 
 int mglDrawAdvancedBlendEquation(GLMContext ctx)
 {
-    const GLMState *st = ctx ? ctx->active_state : NULL;
+    const MGLGlMachineState *st = ctx ? &ctx->state : NULL;
     /* Draw validation limits an advanced equation to draw buffer 0. */
-    if (!st || !st->caps.blendi[0] ||
+    if (!st || !ctx->caps.blendi[0] ||
         mglDrawBufferIsNone((uint32_t)mglMetalDrawBufferAt(ctx, 0u))) {
         return -1;
     }
@@ -357,7 +357,7 @@ Texture *mglDrawEmulatedMSColor0Texture(GLMContext ctx)
     if (!ctx) {
         return NULL;
     }
-    Framebuffer *fbo = ctx->active_state->framebuffer;
+    Framebuffer *fbo = ctx->state.framebuffer;
     if (!fbo || (fbo->color_attachment_bitfield & 1u) == 0u) {
         return NULL;
     }
@@ -366,12 +366,12 @@ Texture *mglDrawEmulatedMSColor0Texture(GLMContext ctx)
 
 int mglDrawSampleMaskExcludesSamples(GLMContext ctx, GLint samples)
 {
-    if (!ctx || !ctx->active_state || !ctx->active_state->caps.sample_mask ||
+    if (!ctx || !ctx->caps.sample_mask ||
         samples < 1 || samples > 32) {
         return 0;
     }
     const GLuint all = samples == 32 ? ~0u : ((1u << samples) - 1u);
-    return (ctx->active_state->var.sample_mask_value & all) != all;
+    return (ctx->state.var.sample_mask_value & all) != all;
 }
 
 Texture *mglDrawEmulatedMSAttachmentTexture(GLMContext ctx, FBOAttachment *att)

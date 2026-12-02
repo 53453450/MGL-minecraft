@@ -9,10 +9,10 @@
  */
 
 /*
- * mgl_dirty_bits.h — the authoritative GLMState dirty-bit masks.
+ * mgl_dirty_bits.h — the authoritative MGLGlMachineState dirty-bit masks.
  *
  * Single source (STATE_MACHINE_REVIEW 4.2 / M0): included by mgl_types_state.h
- * (renderer-facing consumers, GLMState.dirty_bits) and pure-C state/plan TUs.
+ * (renderer-facing consumers, MGLGlMachineState.dirty_bits) and pure-C state/plan TUs.
  *
  * Deliberately dependency-free: no GL types, no other MGL headers, so pure-C
  * plan/invariant TUs can include it standalone.
@@ -60,7 +60,7 @@ enum {
 #define DIRTY_PROGRAM   (0x1 << dirtyProgram)
 #define DIRTY_FBO       (0x1 << dirtyFBO)
 /* DIRTY_DRAWABLE: written by createGLMContext sRGB path (glm_context.c).
- * DIRTY_SHADER: also used on Shader_t.dirty_bits (shaders.c); GLMState restore
+ * DIRTY_SHADER: also used on Shader_t.dirty_bits (shaders.c); MGLGlMachineState restore
  * plans do not fold either bit (STATE_DATAFLOW T8 — keep, do not delete). */
 #define DIRTY_DRAWABLE      (0x1 << dirtyDrawable)
 #define DIRTY_RENDER_STATE  (0x1 << dirtyRenderState)
@@ -72,7 +72,7 @@ enum {
 
 /* Structural bound: all domain bits must fit below DIRTY_ALL_BIT (bit 31). */
 _Static_assert(maxDirtyState <= dirtyAllBit,
-               "GLMState dirty bits overflow into DIRTY_ALL_BIT");
+               "MGLGlMachineState dirty bits overflow into DIRTY_ALL_BIT");
 
 #ifdef __cplusplus
 }

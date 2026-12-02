@@ -123,24 +123,24 @@ bool mglComputeTexturePackLayout(GLMContext ctx,
     memset(layout, 0, sizeof(*layout));
     layout->pixel_size = pixel_size;
 
-    if (STATE(pack).row_length < 0 ||
-        STATE(pack).image_height < 0 ||
-        STATE(pack).skip_pixels < 0 ||
-        STATE(pack).skip_rows < 0 ||
-        STATE(pack).skip_images < 0) {
+    if ((ctx->pixel.pack).row_length < 0 ||
+        (ctx->pixel.pack).image_height < 0 ||
+        (ctx->pixel.pack).skip_pixels < 0 ||
+        (ctx->pixel.pack).skip_rows < 0 ||
+        (ctx->pixel.pack).skip_images < 0) {
         fprintf(stderr,
                 "MGL ERROR: %s invalid negative pack state rowLength=%d imageHeight=%d skipPixels=%d skipRows=%d skipImages=%d\n",
                 op ? op : "texture readback",
-                STATE(pack).row_length,
-                STATE(pack).image_height,
-                STATE(pack).skip_pixels,
-                STATE(pack).skip_rows,
-                STATE(pack).skip_images);
+                (ctx->pixel.pack).row_length,
+                (ctx->pixel.pack).image_height,
+                (ctx->pixel.pack).skip_pixels,
+                (ctx->pixel.pack).skip_rows,
+                (ctx->pixel.pack).skip_images);
         ERROR_RETURN_VALUE(GL_INVALID_VALUE, false);
     }
 
-    layout->row_length_pixels = STATE(pack).row_length > 0 ?
-                                (size_t)STATE(pack).row_length :
+    layout->row_length_pixels = (ctx->pixel.pack).row_length > 0 ?
+                                (size_t)(ctx->pixel.pack).row_length :
                                 (size_t)width;
 
     if (!mglMulSizeT((size_t)width, pixel_size, &layout->row_copy_bytes) ||
@@ -154,7 +154,7 @@ bool mglComputeTexturePackLayout(GLMContext ctx,
         ERROR_RETURN_VALUE(GL_OUT_OF_MEMORY, false);
     }
 
-    size_t alignment = (size_t)(STATE(pack).alignment > 0 ? STATE(pack).alignment : 1);
+    size_t alignment = (size_t)((ctx->pixel.pack).alignment > 0 ? (ctx->pixel.pack).alignment : 1);
     size_t align_rem = layout->dst_pitch % alignment;
     if (align_rem) {
         size_t pad = alignment - align_rem;
@@ -168,8 +168,8 @@ bool mglComputeTexturePackLayout(GLMContext ctx,
         }
     }
 
-    layout->dst_image_rows = STATE(pack).image_height > 0 ?
-                             (size_t)STATE(pack).image_height :
+    layout->dst_image_rows = (ctx->pixel.pack).image_height > 0 ?
+                             (size_t)(ctx->pixel.pack).image_height :
                              (size_t)height;
     if (!mglMulSizeT(layout->dst_pitch, layout->dst_image_rows, &layout->dst_image_size)) {
         fprintf(stderr,
@@ -183,17 +183,17 @@ bool mglComputeTexturePackLayout(GLMContext ctx,
     size_t skip_pixels_bytes = 0u;
     size_t skip_rows_bytes = 0u;
     size_t skip_images_bytes = 0u;
-    GLint skip_images = STATE(pack).skip_images;
-    if (!mglMulSizeT((size_t)STATE(pack).skip_pixels, pixel_size, &skip_pixels_bytes) ||
-        !mglMulSizeT((size_t)STATE(pack).skip_rows, layout->dst_pitch, &skip_rows_bytes) ||
+    GLint skip_images = (ctx->pixel.pack).skip_images;
+    if (!mglMulSizeT((size_t)(ctx->pixel.pack).skip_pixels, pixel_size, &skip_pixels_bytes) ||
+        !mglMulSizeT((size_t)(ctx->pixel.pack).skip_rows, layout->dst_pitch, &skip_rows_bytes) ||
         !mglMulSizeT((size_t)skip_images, layout->dst_image_size, &skip_images_bytes) ||
         !mglAddSizeT(skip_pixels_bytes, skip_rows_bytes, &layout->skip_offset_bytes) ||
         !mglAddSizeT(layout->skip_offset_bytes, skip_images_bytes, &layout->skip_offset_bytes)) {
         fprintf(stderr,
                 "MGL ERROR: %s pack skip computation overflow skipPixels=%d skipRows=%d skipImages=%d dstPitch=%zu imageSize=%zu pixelSize=%zu\n",
                 op ? op : "texture readback",
-                STATE(pack).skip_pixels,
-                STATE(pack).skip_rows,
+                (ctx->pixel.pack).skip_pixels,
+                (ctx->pixel.pack).skip_rows,
                 skip_images,
                 layout->dst_pitch,
                 layout->dst_image_size,
@@ -2221,24 +2221,24 @@ bool mglComputeTextureUnpackLayout(GLMContext ctx,
     memset(layout, 0, sizeof(*layout));
     layout->pixel_size = pixel_size;
 
-    if (STATE(unpack).row_length < 0 ||
-        STATE(unpack).image_height < 0 ||
-        STATE(unpack).skip_pixels < 0 ||
-        STATE(unpack).skip_rows < 0 ||
-        STATE(unpack).skip_images < 0) {
+    if ((ctx->pixel.unpack).row_length < 0 ||
+        (ctx->pixel.unpack).image_height < 0 ||
+        (ctx->pixel.unpack).skip_pixels < 0 ||
+        (ctx->pixel.unpack).skip_rows < 0 ||
+        (ctx->pixel.unpack).skip_images < 0) {
         fprintf(stderr,
                 "MGL ERROR: %s invalid negative unpack state rowLength=%d imageHeight=%d skipPixels=%d skipRows=%d skipImages=%d\n",
                 op ? op : "texture upload",
-                STATE(unpack).row_length,
-                STATE(unpack).image_height,
-                STATE(unpack).skip_pixels,
-                STATE(unpack).skip_rows,
-                STATE(unpack).skip_images);
+                (ctx->pixel.unpack).row_length,
+                (ctx->pixel.unpack).image_height,
+                (ctx->pixel.unpack).skip_pixels,
+                (ctx->pixel.unpack).skip_rows,
+                (ctx->pixel.unpack).skip_images);
         ERROR_RETURN_VALUE(GL_INVALID_VALUE, false);
     }
 
-    layout->row_length_pixels = STATE(unpack).row_length > 0 ?
-                                (size_t)STATE(unpack).row_length :
+    layout->row_length_pixels = (ctx->pixel.unpack).row_length > 0 ?
+                                (size_t)(ctx->pixel.unpack).row_length :
                                 (size_t)width;
 
     if (!mglMulSizeT((size_t)width, pixel_size, &layout->row_copy_bytes) ||
@@ -2252,7 +2252,7 @@ bool mglComputeTextureUnpackLayout(GLMContext ctx,
         ERROR_RETURN_VALUE(GL_INVALID_VALUE, false);
     }
 
-    size_t alignment = (size_t)(STATE(unpack).alignment > 0 ? STATE(unpack).alignment : 1);
+    size_t alignment = (size_t)((ctx->pixel.unpack).alignment > 0 ? (ctx->pixel.unpack).alignment : 1);
     size_t align_rem = layout->src_pitch % alignment;
     if (align_rem) {
         size_t pad = alignment - align_rem;
@@ -2266,8 +2266,8 @@ bool mglComputeTextureUnpackLayout(GLMContext ctx,
         }
     }
 
-    layout->src_image_rows = STATE(unpack).image_height > 0 ?
-                             (size_t)STATE(unpack).image_height :
+    layout->src_image_rows = (ctx->pixel.unpack).image_height > 0 ?
+                             (size_t)(ctx->pixel.unpack).image_height :
                              (size_t)height;
 
     if (!mglMulSizeT(layout->src_pitch, layout->src_image_rows, &layout->src_image_size)) {
@@ -2282,17 +2282,17 @@ bool mglComputeTextureUnpackLayout(GLMContext ctx,
     size_t skip_pixels_bytes = 0u;
     size_t skip_rows_bytes = 0u;
     size_t skip_images_bytes = 0u;
-    GLint skip_images = STATE(unpack).skip_images;
-    if (!mglMulSizeT((size_t)STATE(unpack).skip_pixels, pixel_size, &skip_pixels_bytes) ||
-        !mglMulSizeT((size_t)STATE(unpack).skip_rows, layout->src_pitch, &skip_rows_bytes) ||
+    GLint skip_images = (ctx->pixel.unpack).skip_images;
+    if (!mglMulSizeT((size_t)(ctx->pixel.unpack).skip_pixels, pixel_size, &skip_pixels_bytes) ||
+        !mglMulSizeT((size_t)(ctx->pixel.unpack).skip_rows, layout->src_pitch, &skip_rows_bytes) ||
         !mglMulSizeT((size_t)skip_images, layout->src_image_size, &skip_images_bytes) ||
         !mglAddSizeT(skip_pixels_bytes, skip_rows_bytes, &layout->skip_offset_bytes) ||
         !mglAddSizeT(layout->skip_offset_bytes, skip_images_bytes, &layout->skip_offset_bytes)) {
         fprintf(stderr,
                 "MGL ERROR: %s unpack skip computation overflow skipPixels=%d skipRows=%d skipImages=%d srcPitch=%zu imageSize=%zu pixelSize=%zu\n",
                 op ? op : "texture upload",
-                STATE(unpack).skip_pixels,
-                STATE(unpack).skip_rows,
+                (ctx->pixel.unpack).skip_pixels,
+                (ctx->pixel.unpack).skip_rows,
                 skip_images,
                 layout->src_pitch,
                 layout->src_image_size,
@@ -2375,7 +2375,7 @@ void mglHandleProxyTexImageQuery(GLMContext ctx,
         return;
     }
 
-    proxy_state = &STATE(proxy_texture_query[target_index]);
+    proxy_state = &(ctx->state.proxy_texture_query[target_index]);
     proxy_state->width = ok ? width : 0;
     proxy_state->height = ok ? height : 0;
     proxy_state->depth = ok ? depth : 0;
@@ -2417,7 +2417,7 @@ bool mglResolveTexSubImageSource(GLMContext ctx,
                                         const uint8_t **resolved_src_out,
                                         Buffer **unpack_buf_out)
 {
-    Buffer *unpack_buf = STATE(buffers[_PIXEL_UNPACK_BUFFER]);
+    Buffer *unpack_buf = (ctx->state.buffers[_PIXEL_UNPACK_BUFFER]);
     GLuint unpack_name = unpack_buf ? unpack_buf->name : 0u;
     const char *source_class = unpack_buf ? "PBO" : "CPU";
     const uint8_t *resolved_src = NULL;
@@ -2552,11 +2552,11 @@ bool mglResolveTexSubImageSource(GLMContext ctx,
                 pixels_raw,
                 resolved_src,
                 source_class,
-                STATE(unpack).row_length,
-                STATE(unpack).alignment,
-                STATE(unpack).skip_pixels,
-                STATE(unpack).skip_rows,
-                STATE(unpack).skip_images,
+                (ctx->pixel.unpack).row_length,
+                (ctx->pixel.unpack).alignment,
+                (ctx->pixel.unpack).skip_pixels,
+                (ctx->pixel.unpack).skip_rows,
+                (ctx->pixel.unpack).skip_images,
                 skip_offset_bytes,
                 required_bytes,
                 src_hash);
@@ -2612,13 +2612,13 @@ bool mglResolveTexSubImageSource(GLMContext ctx,
 }
 bool mglVerifyInternalFormatAndFormatTypeForCall(GLMContext ctx, GLint internalformat, GLenum format, GLenum type)
 {
-    GLuint old_error_raises = ctx ? LIVE_STATE(error_raises) : 0u;
+    GLuint old_error_raises = ctx ? (ctx->errors.error_raises) : 0u;
 
     if (verifyInternalFormatAndFormatType(ctx, internalformat, format, type)) {
         return true;
     }
 
-    if (ctx && LIVE_STATE(error_raises) == old_error_raises) {
+    if (ctx && (ctx->errors.error_raises) == old_error_raises) {
         ERROR_RETURN_VALUE(GL_INVALID_OPERATION, false);
     }
 
@@ -2672,7 +2672,7 @@ bool mglStoreCompressedTextureImageForTex(GLMContext ctx,
     if (level == 0) {
         if (tex->mipmap_levels == 0) {
             initBaseTexLevel(ctx, tex, internalformat, width, height, depth);
-            if (STATE(error) != GL_NO_ERROR) {
+            if ((ctx->errors.error) != GL_NO_ERROR) {
                 return false;
             }
             tex->compressed_internalformat = internalformat;
@@ -2688,7 +2688,7 @@ bool mglStoreCompressedTextureImageForTex(GLMContext ctx,
                    tex->internalformat != internalformat) {
             invalidateTexture(ctx, tex);
             initBaseTexLevel(ctx, tex, internalformat, width, height, depth);
-            if (STATE(error) != GL_NO_ERROR) {
+            if ((ctx->errors.error) != GL_NO_ERROR) {
                 return false;
             }
             tex->compressed_internalformat = internalformat;
@@ -2718,7 +2718,7 @@ bool mglStoreCompressedTextureImageForTex(GLMContext ctx,
      */
     const uint8_t *resolved_src = (const uint8_t *)data;
     size_t resolved_src_available = SIZE_MAX;
-    Buffer *unpack_buf = STATE(buffers[_PIXEL_UNPACK_BUFFER]);
+    Buffer *unpack_buf = (ctx->state.buffers[_PIXEL_UNPACK_BUFFER]);
     if (unpack_buf) {
         const uint8_t *pbo_data = (const uint8_t *)getBufferData(ctx, unpack_buf);
         if (mglUnpackMappedWithoutPersistent(unpack_buf) || !pbo_data) {
@@ -2746,17 +2746,17 @@ bool mglStoreCompressedTextureImageForTex(GLMContext ctx,
          * ceil(height / block_h) when UNPACK_IMAGE_HEIGHT is 0).  When layout
          * is already tight, fall through to a plain memcpy of imageSize bytes
          * (matches historic behaviour). */
-        GLint user_cbw = STATE(unpack).compressed_block_width;
-        GLint user_cbh = STATE(unpack).compressed_block_height;
-        GLint user_cbd = STATE(unpack).compressed_block_depth;
-        GLint user_cbs = STATE(unpack).compressed_block_size;
+        GLint user_cbw = (ctx->pixel.unpack).compressed_block_width;
+        GLint user_cbh = (ctx->pixel.unpack).compressed_block_height;
+        GLint user_cbd = (ctx->pixel.unpack).compressed_block_depth;
+        GLint user_cbs = (ctx->pixel.unpack).compressed_block_size;
         bool compressed_pixel_store_active = (user_cbw > 0 && user_cbs > 0);
         GLuint ubw = 0, ubh = 0, ubs = 0, ubd = 1;
-        GLint row_length  = STATE(unpack).row_length;
-        GLint image_height = (depth > 1) ? STATE(unpack).image_height : 0;
-        GLint skip_p = STATE(unpack).skip_pixels;
-        GLint skip_r = (height > 1) ? STATE(unpack).skip_rows : 0;
-        GLint skip_i = (depth > 1) ? STATE(unpack).skip_images : 0;
+        GLint row_length  = (ctx->pixel.unpack).row_length;
+        GLint image_height = (depth > 1) ? (ctx->pixel.unpack).image_height : 0;
+        GLint skip_p = (ctx->pixel.unpack).skip_pixels;
+        GLint skip_r = (height > 1) ? (ctx->pixel.unpack).skip_rows : 0;
+        GLint skip_i = (depth > 1) ? (ctx->pixel.unpack).skip_images : 0;
 
         if (compressed_pixel_store_active) {
             GLuint fmt_bh = 0, fmt_bd = 1;
@@ -2906,7 +2906,7 @@ bool mglStoreCompressedTextureImageForTex(GLMContext ctx,
     tex->num_levels = MAX(tex->num_levels, (GLuint)level + 1u);
     tex->complete = GL_TRUE;
     tex->dirty_bits |= DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
     return true;
 }
 bool mglCompressedSubImageUpdate(GLMContext ctx,
@@ -2990,7 +2990,7 @@ bool mglCompressedSubImageUpdate(GLMContext ctx,
      * NULL) and is used as-is, matching the historical behaviour.
      */
     const uint8_t *resolved_src = (const uint8_t *)data;
-    Buffer *unpack_buf = STATE(buffers[_PIXEL_UNPACK_BUFFER]);
+    Buffer *unpack_buf = (ctx->state.buffers[_PIXEL_UNPACK_BUFFER]);
     if (unpack_buf) {
         const uint8_t *pbo_data = (const uint8_t *)getBufferData(ctx, unpack_buf);
         if (mglUnpackMappedWithoutPersistent(unpack_buf) || !pbo_data) {
@@ -3053,7 +3053,7 @@ bool mglCompressedSubImageUpdate(GLMContext ctx,
     lvl->last_src_ptr = resolved_src;
     lvl->last_src_hash = resolved_src ? mglHashBytesSampled(resolved_src, (size_t)imageSize) : 0ull;
     tex->dirty_bits |= DIRTY_TEXTURE_DATA;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
     return true;
 }
 bool mglCopyTextureSubImageValidate(GLMContext ctx,

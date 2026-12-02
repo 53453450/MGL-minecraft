@@ -70,6 +70,9 @@ typedef struct MGLExecutorHooks {
     void (*blit_framebuffer)(void *user, void *mtl_blit_encoder,
                              const void *src_tex_mtl, const void *dst_tex_mtl,
                              const MGLPayloadBlit *blit);
+    void (*blit_framebuffer_cb)(void *user, void *mtl_cb,
+                                const void *src_tex_mtl, const void *dst_tex_mtl,
+                                const MGLPayloadBlit *blit);
     void (*query_control)(void *user, MGLLoweredOpKind kind,
                           void *mtl_cb, void *mtl_encoder,
                           uint32_t query_id, uint32_t target, uint32_t index);

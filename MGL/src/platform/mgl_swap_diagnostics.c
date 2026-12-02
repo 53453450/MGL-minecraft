@@ -55,10 +55,6 @@
 
 /* MGL_STATE() from MGLRenderer_Private.h, expressed in C: the core state's
  * active pointer wins, NULL means "the context's own state". */
-static GLMState *mglSwapStateForRenderer(const MGLRendererStateView *areas)
-{
-    return areas->ctx ? areas->ctx->active_state : NULL;
-}
 
 static void *mglSwapCommandBufferOwner(const MGLRendererStateView *areas)
 {
@@ -371,8 +367,7 @@ void mglSwapCopyRenderPassColorToDrawableIfNeeded(void *renderer, void *rp_color
      * When swapping the default framebuffer, the active render pass should
      * target the drawable.  If it still points to an offscreen texture, copy
      * that texture into the drawable before present. */
-    GLMState *gl_state = mglSwapStateForRenderer(&areas);
-    if (gl_state->framebuffer == NULL &&
+    if (mglContextFramebuffer(areas.ctx) == NULL &&
         !areas.core->defaultDrawableWrittenSinceLastSwap &&
         rp_color0 &&
         drawable_texture &&
@@ -470,7 +465,7 @@ void mglSwapCopyRenderPassColorToDrawableIfNeeded(void *renderer, void *rp_color
             mglTraceLog("MGL TRACE swap.copyToDrawable.end call=%llu",
                         (unsigned long long)swap_call);
         }
-    } else if (gl_state->framebuffer == NULL &&
+    } else if (mglContextFramebuffer(areas.ctx) == NULL &&
                areas.core->defaultDrawableWrittenSinceLastSwap &&
                rp_color0 &&
                drawable_texture &&

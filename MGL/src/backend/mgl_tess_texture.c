@@ -16,25 +16,24 @@
 #include "mgl_tess_texture.h"
 #include "mgl_texture_bind.h"   /* mglRendererBindMTLTexture */
 #include "mgl_texture_backend.h"
-
-static GLMState *mglTessTextureState(GLMContext draw_ctx)
-{
-    return draw_ctx ? draw_ctx->active_state : NULL;
-}
+#include "mgl_render_api_binding.h"
 
 int mglTessEnsureTextureMetalData(void *renderer,
                                   const MGLTessTextureBind *binds,
                                   uint32_t count, GLMContext draw_ctx)
 {
-    if (!binds || !draw_ctx || !draw_ctx->active_state) {
+    if (!binds || !draw_ctx || !mglContextHasLiveState(draw_ctx)) {
         return 1;
     }
-    GLMState *state = mglTessTextureState(draw_ctx);
     for (uint32_t i = 0; i < count; i++) {
         const GLuint unit = binds[i].gl_unit;
-        Texture *ptr = mglTessTextureBindIsStorage(binds[i].kind)
-            ? state->image_units[unit].tex
-            : state->active_textures[unit];
+        Texture *ptr = NULL;
+        if (mglTessTextureBindIsStorage(binds[i].kind)) {
+            ImageUnit *iu = mglContextImageUnit(draw_ctx, unit);
+            ptr = iu ? iu->tex : NULL;
+        } else {
+            ptr = mglContextActiveTexture(draw_ctx, unit);
+        }
         if (ptr && !mglTextureMtl(ptr)) {
             (void)mglRendererBindMTLTexture(renderer, ptr);
         }

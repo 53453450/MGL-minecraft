@@ -223,7 +223,7 @@ static void test_a16_failed_relink_keeps_modules(void)
 
     const MGLShaderVariantKey main_key =
         mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u);
-    Program *pptr = (Program *)searchHashTable(&ctx->state.program_table, prog);
+    Program *pptr = (Program *)searchHashTable(&ctx->objects.program_table, prog);
     expect(pptr != NULL &&
                mglShaderModuleVariantBytes(
                    mglProgramModuleView(pptr, _VERTEX_SHADER), main_key) != NULL,
@@ -263,8 +263,8 @@ static void test_r3_draw_state(void)
     expect(ctx != NULL, "R3 createGLMContext");
     if (!ctx)
         return;
-    expect(ctx->active_state == &ctx->state,
-           "R3 active_state defaults to live state");
+    expect(!mglCtxActiveIsReplayWorkspace(ctx),
+           "R3 workspace switching stays retired");
 
     MGLsetCurrentContext(ctx);
     glViewport(1, 2, 3, 4);
@@ -272,26 +272,23 @@ static void test_r3_draw_state(void)
     glScissor(5, 6, 7, 8);
 
     expect(ctx->state.viewport[0] == 1 && ctx->state.viewport[1] == 2 &&
-               ctx->state.var.scissor_box[0] == 5 && ctx->state.caps.scissor_test,
+               ctx->state.var.scissor_box[0] == 5 && ctx->caps.scissor_test,
            "R3 live state captures viewport/scissor");
 
     /* Simulate independent temporary host state storage without shallow-copying
      * HashTables (those aliases would dangle after destroy). */
     GLint live_vp0 = ctx->state.viewport[0];
-    GLMState scratch;
+    MGLGlMachineState scratch;
     memset(&scratch, 0, sizeof(scratch));
     scratch.viewport[0] = 99;
     scratch.viewport[1] = ctx->state.viewport[1];
     expect(ctx->state.viewport[0] == live_vp0,
            "R3 scratch state storage is distinct from live viewport");
-    expect(ctx->active_state == &ctx->state,
-           "R3 active_state defaults to live outside flush");
-    /* Redirect pattern used by per-batch host fallback. */
-    ctx->active_state = &scratch;
-    expect(ctx->active_state->viewport[0] == 99 &&
-               ctx->state.viewport[0] == live_vp0,
-           "R3 redirect reads scratch without mutating live");
-    ctx->active_state = &ctx->state;
+    expect(!mglCtxActiveIsReplayWorkspace(ctx),
+           "R3 workspace switching stays retired outside flush");
+    /* C/D: active_state pointer removed; scratch is independent storage only. */
+    expect(scratch.viewport[0] == 99 && ctx->state.viewport[0] == live_vp0,
+           "R3 scratch stays distinct from live without redirects");
 
     destroyGLMContext(ctx);
 }
@@ -338,7 +335,7 @@ static void test_a18_plain_uniform_cleared_on_relink(void)
     expect(loc >= 0, "A18 u_scale location");
     glUniform1f(loc, 0.25f);
 
-    Program *pptr = (Program *)searchHashTable(&ctx->state.program_table, prog);
+    Program *pptr = (Program *)searchHashTable(&ctx->objects.program_table, prog);
     expect(pptr != NULL, "A18 program table lookup");
     int had_active = 0;
     if (pptr) {

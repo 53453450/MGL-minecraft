@@ -129,8 +129,7 @@ extern "C" void mglIssueDrawArrays(GLMContext ctx, void *renderer, GLenum mode,
             : 0;
     if (mode == GL_POINTS && vs_storage_images) {
         mode = GL_TRIANGLE_STRIP;
-    } else if (ctx->active_state &&
-               ctx->active_state->caps.rasterizer_discard &&
+    } else if (mglContextRasterizerDiscardEnabled(ctx) &&
                mode == GL_POINTS && count >= 3 &&
                !mglResolveProgramForStageFromState(ctx, _FRAGMENT_SHADER)) {
         mode = GL_TRIANGLE_STRIP;
@@ -155,9 +154,8 @@ extern "C" void mglIssueDrawArrays(GLMContext ctx, void *renderer, GLenum mode,
     struct MGLXfbReplayClear {
         GLMContext ctx;
         ~MGLXfbReplayClear() {
-            if (ctx && ctx->active_state &&
-                ctx->active_state->transform_feedback) {
-                ctx->active_state->transform_feedback->vs_capture_replay =
+            if (TransformFeedback *xfb = mglContextTransformFeedback(ctx)) {
+                xfb->vs_capture_replay =
                     GL_FALSE;
             }
         }
@@ -247,9 +245,8 @@ extern "C" void mglIssueDrawElements(GLMContext ctx, void *renderer, GLenum mode
     struct MGLXfbReplayClear {
         GLMContext ctx;
         ~MGLXfbReplayClear() {
-            if (ctx && ctx->active_state &&
-                ctx->active_state->transform_feedback) {
-                ctx->active_state->transform_feedback->vs_capture_replay =
+            if (TransformFeedback *xfb = mglContextTransformFeedback(ctx)) {
+                xfb->vs_capture_replay =
                     GL_FALSE;
             }
         }
@@ -345,8 +342,7 @@ extern "C" void mglIssueMultiDrawElements(GLMContext ctx, void *renderer,
 
 static unsigned mglIssueProgramName(GLMContext ctx)
 {
-    return (ctx && ctx->active_state) ? (unsigned)ctx->active_state->program_name
-                                      : 0u;
+    return (unsigned)mglContextProgramName(ctx);
 }
 
 static bool mglIssueUsesShaderDrawParams(GLMContext ctx)
@@ -366,10 +362,10 @@ static bool mglIssueUsesBaseVertex(GLMContext ctx)
  * active VS-only TF must expand to one IssueDraw* per command. */
 static bool mglIssueNeedsVsOnlyXfbCapture(GLMContext ctx)
 {
-    if (!ctx || !ctx->active_state || !ctx->active_state->transform_feedback) {
+    TransformFeedback *xfb = mglContextTransformFeedback(ctx);
+    if (!xfb) {
         return false;
     }
-    TransformFeedback *xfb = ctx->active_state->transform_feedback;
     if (!xfb->active || xfb->paused) {
         return false;
     }

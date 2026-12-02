@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
 #include "lower_packet.h"
 
+#include "mgl_env_flags.h"
+
 #include <string.h>
 
 static void mglLowerPushUsage(MGLLoweredOp *op,
@@ -142,6 +144,16 @@ int mglLowerPacket(const MGLPacket *pkt,
         int indexed = (pkt->kind == MGL_PKT_DRAW_INDEXED ||
                        pkt->kind == MGL_PKT_MULTI_DRAW_INDEXED);
         mglLowerCollectDrawUsages(op, vtx, res, uni, fb, indexed);
+        /* Native tess: env-gated, TCS/TES present (flags bit 2) and not
+         * mesh_gs_tess (bit 11). Packet prim is GL_PATCHES (0x000E) or
+         * MGL_PRIM_PATCHES. Default off keeps orphan PATCHES packets on
+         * the regular draw lower so the legacy immediate path owns them. */
+        const int is_native_tess =
+            mglEnvFlagIsEnabled(MGL_ENV_V2_NATIVE_TESS) &&
+            prog && (prog->flags & (1u << 2)) != 0u &&
+            (prog->flags & (1u << 11)) == 0u &&
+            (pkt->prim_mode == (uint8_t)0x000Eu ||
+             pkt->prim_mode == (uint8_t)MGL_PRIM_PATCHES);
         if (op->pso_key.is_mesh_gs) {
             op->kind = MGL_OP_RENDER_MESH_GS;
             if (prog && (prog->flags & (1u << 3)) != 0u)
@@ -159,6 +171,23 @@ int mglLowerPacket(const MGLPacket *pkt,
                 op->arg1 = pkt->u.indexed.index_offset;
                 op->arg2 = pkt->u.indexed.base_vertex;
                 op->arg3 = (int32_t)pkt->u.indexed.instances;
+            }
+        } else if (is_native_tess) {
+            op->kind = MGL_OP_RENDER_TESS;
+            if (pkt->kind == MGL_PKT_DRAW) {
+                op->arg0 = pkt->u.draw.first;
+                op->arg1 = pkt->u.draw.count;
+                op->arg2 = (int32_t)pkt->u.draw.instances;
+                op->arg3 = pkt->u.draw.base_instance;
+            } else if (pkt->kind == MGL_PKT_DRAW_INDEXED) {
+                op->flags = (uint16_t)(op->flags | MGL_PKT_FLAG_MESH_INDEXED);
+                op->arg0 = pkt->u.indexed.count;
+                op->arg1 = pkt->u.indexed.instances;
+                op->arg2 = pkt->u.indexed.base_vertex;
+                op->arg3 = pkt->u.indexed.index_offset;
+            } else {
+                /* Multi-draw patches: not yet; leave as NOP-sized empty. */
+                op->kind = MGL_OP_NOP;
             }
         } else if (pkt->kind == MGL_PKT_DRAW) {
             op->kind = MGL_OP_RENDER_DRAW;

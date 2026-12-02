@@ -5,8 +5,6 @@
  */
 
 #include "mgl_extension_hooks.h"
-#include "glm_context.h"
-#include "draw_command.h"
 
 #include <string.h>
 

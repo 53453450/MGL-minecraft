@@ -147,11 +147,11 @@ smokeTextureDescriptorState(MTLTextureDescriptor *descriptor)
  * backend TUs, so keep fixed test implementations here. */
 extern "C" Program *mglResolveProgramForStageFromState(
     GLMContext context, int stage) {
-    if (!context || !context->active_state || stage < 0 ||
+    if (!context || stage < 0 ||
         stage >= _MAX_SHADER_TYPES) {
         return nullptr;
     }
-    return context->active_state->program;
+    return context->state.program;
 }
 
 extern "C" GLuint mglClientBufferBindingForResource(
@@ -4399,14 +4399,12 @@ static int verifyShaderResourceTextureTypes(void) {
 
 static int verifyProgramBindingQueries(void) {
     GLMContextRec_t context = {};
-    GLMState state = {};
     Program program = {};
     MGLShaderResource buffers[2] = {};
     MGLShaderResource texture = {};
 
-    context.active_state = &state;
-    state.program = &program;
-    state.program_name = 17u;
+    context.state.program = &program;
+    context.state.program_name = 17u;
     program.name = 17u;
 
     buffers[0].binding = 11u;
@@ -8544,67 +8542,6 @@ static int verifyRenderEncoderOwner(id<MTLDevice> device) {
             return 1;
         }
         printf("MIN_FILTER_MIPMAPS_OK\n");
-    }
-
-    /* P4.3c: whole-batch simple replay.  Valid batch encodes; unknown command
-     * type falls back to NEEDS_OBJC; bad args are rejected. */
-    {
-        id<MTLBuffer> replayIndexBuffer =
-            [device newBufferWithLength:64 options:MTLResourceStorageModeShared];
-        if (!replayIndexBuffer) {
-            fprintf(stderr, "FAIL: replay batch index buffer\n");
-            mglRenderDestroyRenderEncoderOwner(&adoptedStateEncoderOwner);
-            mglRenderDestroyRenderPassStateOwner(&stateOwner);
-            return 1;
-        }
-        MGLRenderReplayBatchCommand replayCmds[2] = {
-            {
-                .cmd_type = 0,   /* MGL_CMD_DRAW_ARRAYS */
-                .first = 0,
-                .count = 3,
-                .instance_count = 1,
-            },
-            {
-                .cmd_type = 1,   /* MGL_CMD_DRAW_ELEMENTS */
-                .count = 3,
-                .instance_count = 1,
-                .index_type = (uint32_t)MTLIndexTypeUInt16,
-                .index_buffer = (__bridge void *)replayIndexBuffer,
-                .index_buffer_offset = 0,
-            },
-        };
-        MGLRenderReplayBatch replayBatch = {
-            .primitive_type = (uint32_t)MTLPrimitiveTypeTriangle,
-            .command_count = 2,
-            .commands = replayCmds,
-        };
-        MGLRenderReplayBatch unknownType = replayBatch;
-        unknownType.commands = replayCmds;
-        MGLRenderReplayBatchCommand unknownCmd = replayCmds[0];
-        unknownCmd.cmd_type = 0x7f;
-        MGLRenderReplayBatchCommand badCmd[1] = {unknownCmd};
-        unknownType.commands = badCmd;
-        unknownType.command_count = 1;
-        MGLRenderReplayBatch emptyBatch = replayBatch;
-        emptyBatch.command_count = 0;
-        char replayError[128] = {0};
-        if (mglRenderReplayBatchDraws(
-                stateEncoder, &replayBatch, replayError,
-                sizeof(replayError)) != MGL_RENDER_REPLAY_BATCH_OK ||
-            mglRenderReplayBatchDraws(
-                stateEncoder, &unknownType, NULL, 0) !=
-                MGL_RENDER_REPLAY_BATCH_NEEDS_OBJC ||
-            mglRenderReplayBatchDraws(
-                stateEncoder, &emptyBatch, NULL, 0) !=
-                MGL_RENDER_REPLAY_BATCH_ERROR ||
-            mglRenderReplayBatchDraws(NULL, &replayBatch, NULL, 0) !=
-                MGL_RENDER_REPLAY_BATCH_ERROR) {
-            fprintf(stderr, "FAIL: replay batch draws\n");
-            mglRenderDestroyRenderEncoderOwner(&adoptedStateEncoderOwner);
-            mglRenderDestroyRenderPassStateOwner(&stateOwner);
-            return 1;
-        }
-        printf("REPLAY_BATCH_OK\n");
     }
 
     /* P4.3e: compute dispatch setup (begin/end).  Uses a private command

@@ -33,8 +33,7 @@ void mglBatchRtMarkColorAttachmentWritten(void *renderer, GLMContext ctx,
                                           uint32_t attachment_index)
 {
     (void)renderer;
-    Framebuffer *fbo =
-        (ctx && ctx->active_state) ? ctx->active_state->framebuffer : NULL;
+    Framebuffer *fbo = mglContextFramebuffer(ctx);
     if (!fbo || !mglRtAttachmentActive(fbo->color_attachment_bitfield,
                                        attachment_index)) {
         return;
@@ -48,8 +47,9 @@ void mglBatchRtMarkColorAttachmentWritten(void *renderer, GLMContext ctx,
 void mglBatchRtMarkCurrentFramebufferDrawAttachments(void *renderer,
                                                      GLMContext ctx)
 {
-    Framebuffer *fbo =
-        (ctx && ctx->active_state) ? ctx->active_state->framebuffer : NULL;
+    MGLRtWriteMarkView live;
+    mglContextFillRtWriteMarkView(ctx, &live);
+    Framebuffer *fbo = live.framebuffer;
     if (!fbo) {
         return;
     }
@@ -98,16 +98,14 @@ void mglBatchRtMarkCurrentFramebufferDrawAttachments(void *renderer,
         }
     }
 
-    GLMState *state = ctx->active_state;
     Texture *depth = NULL;
-    if (fbo->depth.texture && state->caps.depth_test &&
-        state->var.depth_writemask) {
+    if (fbo->depth.texture && live.depth_test && live.depth_writemask) {
         depth = mglRendererAttachmentTextureFor(ctx, &fbo->depth);
         mglMarkTextureLevelRenderTargetWrittenImpl(depth, fbo->depth.level,
                                                    __func__, __LINE__);
     }
-    if (fbo->stencil.texture && state->caps.stencil_test &&
-        (state->var.stencil_writemask || state->var.stencil_back_writemask)) {
+    if (fbo->stencil.texture && live.stencil_test &&
+        (live.stencil_writemask || live.stencil_back_writemask)) {
         Texture *stencil = mglRendererAttachmentTextureFor(ctx, &fbo->stencil);
         if (stencil != depth) {
             mglMarkTextureLevelRenderTargetWrittenImpl(

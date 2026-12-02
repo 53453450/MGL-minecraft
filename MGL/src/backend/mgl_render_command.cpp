@@ -21,7 +21,6 @@ extern "C" {
 #include "mgl_types_buffer.h"
 #include "mgl_types_texture.h"
 #include "mgl_types_program.h"
-#include "mgl_types_state.h"
 #include "mgl_types_sync.h"
 #include "glm_context_fwd.h"
 #include "mgl_render_internal.h"
@@ -568,7 +567,7 @@ static void mglBufferGenerationCompletedBody(
  * mid-frame flush, pre-readback flush).  Must run BEFORE commit: Metal asserts
  * when addCompletedHandler: is called on an already-committed buffer. */
 static void mglRegisterBufferGenerationCompletion(void *command_buffer) {
-    if (!command_buffer) {
+    if (!command_buffer || mglRenderV2OwnsCommit()) {
         return;
     }
     /* Consume the tag flag either way.  Pairing every commit with its own

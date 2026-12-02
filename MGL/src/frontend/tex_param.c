@@ -35,21 +35,6 @@ extern GLuint textureIndexFromTarget(GLMContext ctx, GLenum target);
 extern Texture *currentTexture(GLMContext ctx, GLuint index);
 Texture *getTex(GLMContext ctx, GLuint name, GLenum target);
 
-static bool mglDisableFineTextureParamFlush(void)
-{
-    return mglEnvFlagIsEnabled(MGL_ENV_DISABLE_FINE_TEXTURE_PARAM_FLUSH) != 0;
-}
-
-static void mglFlushPendingDrawsForTextureParameterChange(GLMContext ctx, Texture *tex)
-{
-    if (mglDisableFineTextureParamFlush())
-    {
-        mglFlushPendingDraws(ctx);
-        return;
-    }
-    mglFlushPendingDrawsForTexture(ctx, tex);
-}
-
 static bool mglTextureParameterAffectsTextureDescriptor(GLenum pname)
 {
     switch (pname) {
@@ -241,9 +226,9 @@ static void mglMarkTextureParameterDirty(GLMContext ctx, Texture *tex, GLenum pn
         }
     }
     if (ctx) {
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX_PARAM);
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX_PARAM);
         if (mglTextureParameterAffectsTextureDescriptor(pname)) {
-            mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX);
+            mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
         }
     }
 }
@@ -297,10 +282,6 @@ static void mglCommitTextureParameter(GLMContext ctx,
 
     if (mglTextureParameterValuesEqual(&tex->params, candidate)) {
         return;
-    }
-
-    if (!mglSamplerSnapshotCanDeferParameter(ctx, pname)) {
-        mglFlushPendingDrawsForTextureParameterChange(ctx, tex);
     }
 
     tex->params = *candidate;
@@ -703,7 +684,7 @@ static Texture *mglCurrentTextureForParameter(GLMContext ctx, GLenum target)
     }
 
     Texture *tex = getTex(ctx, 0, target);
-    if (!tex && (!ctx || STATE(error) == GL_NO_ERROR))
+    if (!tex && (!ctx || (ctx->errors.error) == GL_NO_ERROR))
     {
         ERROR_RETURN(GL_INVALID_OPERATION);
     }
@@ -719,7 +700,7 @@ static Texture *mglNamedTextureForParameter(GLMContext ctx, GLuint texture)
     }
 
     Texture *tex = getTex(ctx, texture, 0);
-    if (!tex && (!ctx || STATE(error) == GL_NO_ERROR))
+    if (!tex && (!ctx || (ctx->errors.error) == GL_NO_ERROR))
     {
         ERROR_RETURN(GL_INVALID_OPERATION);
     }
@@ -765,7 +746,7 @@ static bool mglTexParameterError(GLMContext ctx, GLenum error)
 
 static void mglTexParameterUnhandled(GLMContext ctx)
 {
-    if (!ctx || STATE(error) == GL_NO_ERROR)
+    if (!ctx || (ctx->errors.error) == GL_NO_ERROR)
     {
         ERROR_RETURN(GL_INVALID_ENUM);
     }
@@ -1839,7 +1820,7 @@ void mglGetTexLevelParameteriv(GLMContext ctx, GLenum target, GLint level, GLenu
             return;
         }
 
-        proxy_state = &STATE(proxy_texture_query[proxy_index]);
+        proxy_state = &(ctx->state.proxy_texture_query[proxy_index]);
         proxy_internal = (level == 0) ? proxy_state->internalformat : 0;
         switch (pname)
         {
@@ -1894,7 +1875,7 @@ void mglGetTexLevelParameteriv(GLMContext ctx, GLenum target, GLint level, GLenu
         *params = 0;        return;
     }
 
-    if (level > (GLint)ilog2(STATE(var).max_texture_size)) {
+    if (level > (GLint)ilog2((ctx->state.var).max_texture_size)) {
         ERROR_RETURN(GL_INVALID_VALUE);
         return;
     }

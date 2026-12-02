@@ -37,6 +37,10 @@
 #include "mgl_debug_fbo_stats.h"
 
 #include "glm_context.h"
+#include "mgl_ports_present.h"
+#include "mgl_renderer_state_areas.h"
+#include "mgl_rt_sync.h"
+#include "mgl_texture_compat.h"
 #include "mgl_render_api_texture.h"  /* mglRenderTextureDropBacking */
 #include "mgl_render_api_v2.h"
 #include "frontend/fe_validate.h"
@@ -52,7 +56,7 @@ static void mglFboFeErrorSink(void *user, uint32_t gl_error, const char *func)
 #include "pixel_utils.h"
 #include "utils.h"
 
-#define RENDBUF_STATE(_val_)    STATE(renderbuffer)->_val_
+#define RENDBUF_STATE(_val_)    (ctx->state.renderbuffer)->_val_
 
 #ifndef MGL_VERBOSE_FBO_LOGS
 #define MGL_VERBOSE_FBO_LOGS 0
@@ -67,9 +71,9 @@ static GLboolean mglDefaultFramebufferParamValid(GLMContext ctx, GLenum pname,
         return GL_FALSE;
     switch (pname) {
     case GL_FRAMEBUFFER_DEFAULT_LAYERS:
-        return (GLuint)param <= STATE(var).max_framebuffer_layers;
+        return (GLuint)param <= (ctx->state.var).max_framebuffer_layers;
     case GL_FRAMEBUFFER_DEFAULT_SAMPLES:
-        return (GLuint)param <= STATE(var).max_framebuffer_samples;
+        return (GLuint)param <= (ctx->state.var).max_framebuffer_samples;
     default:
         return GL_TRUE;
     }
@@ -123,21 +127,6 @@ static GLuint mglTraceSafeFramebufferName(GLMContext ctx, Framebuffer *fbo)
         return 0u;
     }
     return fbo->name;
-}
-
-static void mglFlushPendingDrawsForAttachmentTextures(GLMContext ctx,
-                                                      Texture *old_tex,
-                                                      Texture *new_tex)
-{
-    if (!ctx) {
-        return;
-    }
-    if (old_tex) {
-        mglFlushPendingDrawsForTexture(ctx, old_tex);
-    }
-    if (new_tex && new_tex != old_tex) {
-        mglFlushPendingDrawsForTexture(ctx, new_tex);
-    }
 }
 
 static Texture *mglTraceAttachmentTexture(GLMContext ctx, FBOAttachment *att)
@@ -287,7 +276,7 @@ static GLboolean mglFlushPendingColorClearToTexture(GLMContext ctx, FBOAttachmen
         return GL_FALSE;
     }
 
-    if (!STATE(caps).scissor_test) {
+    if (!(ctx->caps).scissor_test) {
         static unsigned s_immediate_flush_logs = 0u;
         if (s_immediate_flush_logs < 64u) {
             fprintf(stderr,
@@ -420,7 +409,7 @@ static GLboolean mglFlushPendingColorClearToTexture(GLMContext ctx, FBOAttachmen
     }
 
     tex->dirty_bits |= DIRTY_TEXTURE_DATA;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX | DIRTY_FBO);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_FBO);
     att->clear_bitmask &= ~GL_COLOR_BUFFER_BIT;
 
     return GL_TRUE;
@@ -451,7 +440,7 @@ static Renderbuffer *getRenderbuffer(GLMContext ctx, GLuint renderbuffer)
 {
     Renderbuffer *ptr;
 
-    ptr = (Renderbuffer *)searchHashTable(&STATE(renderbuffer_table), renderbuffer);
+    ptr = (Renderbuffer *)searchHashTable(&(ctx->objects.renderbuffer_table), renderbuffer);
 
     if (!ptr)
     {
@@ -459,7 +448,7 @@ static Renderbuffer *getRenderbuffer(GLMContext ctx, GLuint renderbuffer)
         if (!ptr)
             return NULL;
 
-        insertHashElement(&STATE(renderbuffer_table), renderbuffer, ptr);
+        insertHashElement(&(ctx->objects.renderbuffer_table), renderbuffer, ptr);
     }
 
     return ptr;
@@ -469,7 +458,7 @@ static int isRenderBuffer(GLMContext ctx, GLuint renderbuffer)
 {
     Renderbuffer *ptr;
 
-    ptr = (Renderbuffer *)searchHashTable(&STATE(renderbuffer_table), renderbuffer);
+    ptr = (Renderbuffer *)searchHashTable(&(ctx->objects.renderbuffer_table), renderbuffer);
 
     if (ptr)
         return 1;
@@ -481,7 +470,7 @@ Renderbuffer *findRenderbuffer(GLMContext ctx, GLuint renderbuffer)
 {
     Renderbuffer *ptr;
 
-    ptr = (Renderbuffer *)searchHashTable(&STATE(renderbuffer_table), renderbuffer);
+    ptr = (Renderbuffer *)searchHashTable(&(ctx->objects.renderbuffer_table), renderbuffer);
 
     return ptr;
 }
@@ -492,11 +481,11 @@ Framebuffer *currentFBOForType(GLMContext ctx, GLenum target)
     {
         case GL_FRAMEBUFFER:
         case GL_DRAW_FRAMEBUFFER:
-            return STATE(framebuffer);
+            return (ctx->state.framebuffer);
             break;
 
         case GL_READ_FRAMEBUFFER:
-            return STATE(readbuffer);
+            return (ctx->state.readbuffer);
             break;
 
         default:
@@ -535,7 +524,7 @@ static Framebuffer *getFramebuffer(GLMContext ctx, GLuint framebuffer)
 {
     Framebuffer *ptr;
 
-    ptr = (Framebuffer *)searchHashTable(&STATE(framebuffer_table), framebuffer);
+    ptr = (Framebuffer *)searchHashTable(&(ctx->objects.framebuffer_table), framebuffer);
 
     if (!ptr)
     {
@@ -543,7 +532,7 @@ static Framebuffer *getFramebuffer(GLMContext ctx, GLuint framebuffer)
         if (!ptr)
             return NULL;
 
-        insertHashElement(&STATE(framebuffer_table), framebuffer, ptr);
+        insertHashElement(&(ctx->objects.framebuffer_table), framebuffer, ptr);
     }
 
     return ptr;
@@ -553,7 +542,7 @@ static int isFramebuffer(GLMContext ctx, GLuint framebuffer)
 {
     Framebuffer *ptr;
 
-    ptr = (Framebuffer *)searchHashTable(&STATE(framebuffer_table), framebuffer);
+    ptr = (Framebuffer *)searchHashTable(&(ctx->objects.framebuffer_table), framebuffer);
 
     if (ptr)
         return 1;
@@ -565,7 +554,7 @@ Framebuffer *findFrameBuffer(GLMContext ctx, GLuint framebuffer)
 {
     Framebuffer *ptr;
 
-    ptr = (Framebuffer *)searchHashTable(&STATE(framebuffer_table), framebuffer);
+    ptr = (Framebuffer *)searchHashTable(&(ctx->objects.framebuffer_table), framebuffer);
 
     return ptr;
 }
@@ -614,7 +603,7 @@ static GLboolean mglFramebufferBufferIsColorAttachment(GLMContext ctx, GLenum bu
 {
     return ctx &&
            buffer >= GL_COLOR_ATTACHMENT0 &&
-           buffer < (GL_COLOR_ATTACHMENT0 + STATE(max_color_attachments)) &&
+           buffer < (GL_COLOR_ATTACHMENT0 + (ctx->state.max_color_attachments)) &&
            buffer < (GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS);
 }
 
@@ -647,7 +636,7 @@ static GLboolean mglIsDrawBuffersMultiBufferToken(GLenum buffer)
 
 static GLuint mglFramebufferMaxDrawBuffers(GLMContext ctx)
 {
-    GLuint maxDrawBuffers = ctx ? STATE(var).max_draw_buffers : 0u;
+    GLuint maxDrawBuffers = ctx ? (ctx->state.var).max_draw_buffers : 0u;
     if (maxDrawBuffers == 0u || maxDrawBuffers > MAX_COLOR_ATTACHMENTS) {
         maxDrawBuffers = MAX_COLOR_ATTACHMENTS;
     }
@@ -667,11 +656,11 @@ static GLboolean mglFramebufferStatusTraceEnabled(void)
 
 static void mglFramebufferSetSingleDrawBuffer(GLMContext ctx, GLenum buffer)
 {
-    STATE(draw_buffer) = buffer;
-    STATE(draw_buffer_count) = 1;
-    STATE(draw_buffers)[0] = buffer;
+    (ctx->state.draw_buffer) = buffer;
+    (ctx->state.draw_buffer_count) = 1;
+    (ctx->state.draw_buffers)[0] = buffer;
     for (GLuint i = 1; i < MAX_COLOR_ATTACHMENTS; ++i) {
-        STATE(draw_buffers)[i] = GL_NONE;
+        (ctx->state.draw_buffers)[i] = GL_NONE;
     }
 }
 
@@ -681,14 +670,14 @@ static void mglFramebufferStoreCurrentDrawBuffer(GLMContext ctx, Framebuffer *fb
         return;
     }
 
-    GLenum *drawBuffers = fbo ? fbo->draw_buffers : STATE(default_draw_buffers);
-    GLsizei *drawBufferCount = fbo ? &fbo->draw_buffer_count : &STATE(default_draw_buffer_count);
-    GLuint *drawBuffer = fbo ? &fbo->draw_buffer : &STATE(default_draw_buffer);
+    GLenum *drawBuffers = fbo ? fbo->draw_buffers : (ctx->state.default_draw_buffers);
+    GLsizei *drawBufferCount = fbo ? &fbo->draw_buffer_count : &(ctx->state.default_draw_buffer_count);
+    GLuint *drawBuffer = fbo ? &fbo->draw_buffer : &(ctx->state.default_draw_buffer);
 
-    *drawBuffer = STATE(draw_buffer);
-    *drawBufferCount = STATE(draw_buffer_count);
+    *drawBuffer = (ctx->state.draw_buffer);
+    *drawBufferCount = (ctx->state.draw_buffer_count);
     for (GLuint i = 0; i < MAX_COLOR_ATTACHMENTS; ++i) {
-        drawBuffers[i] = STATE(draw_buffers)[i];
+        drawBuffers[i] = (ctx->state.draw_buffers)[i];
     }
 }
 
@@ -699,9 +688,9 @@ static void mglFramebufferStoreCurrentReadBuffer(GLMContext ctx, Framebuffer *fb
     }
 
     if (fbo) {
-        fbo->read_buffer = STATE(read_buffer);
+        fbo->read_buffer = (ctx->state.read_buffer);
     } else {
-        STATE(default_read_buffer) = STATE(read_buffer);
+        (ctx->state.default_read_buffer) = (ctx->state.read_buffer);
     }
 }
 
@@ -711,19 +700,19 @@ static void mglFramebufferLoadDrawBuffer(GLMContext ctx, Framebuffer *fbo)
         return;
     }
 
-    const GLenum *drawBuffers = fbo ? fbo->draw_buffers : STATE(default_draw_buffers);
-    GLsizei drawBufferCount = fbo ? fbo->draw_buffer_count : STATE(default_draw_buffer_count);
-    GLenum drawBuffer = fbo ? fbo->draw_buffer : STATE(default_draw_buffer);
+    const GLenum *drawBuffers = fbo ? fbo->draw_buffers : (ctx->state.default_draw_buffers);
+    GLsizei drawBufferCount = fbo ? fbo->draw_buffer_count : (ctx->state.default_draw_buffer_count);
+    GLenum drawBuffer = fbo ? fbo->draw_buffer : (ctx->state.default_draw_buffer);
 
     if (drawBufferCount <= 0 || drawBufferCount > (GLsizei)MAX_COLOR_ATTACHMENTS) {
         drawBufferCount = 1;
         drawBuffer = fbo ? GL_COLOR_ATTACHMENT0 : GL_FRONT;
     }
 
-    STATE(draw_buffer) = drawBuffer;
-    STATE(draw_buffer_count) = drawBufferCount;
+    (ctx->state.draw_buffer) = drawBuffer;
+    (ctx->state.draw_buffer_count) = drawBufferCount;
     for (GLuint i = 0; i < MAX_COLOR_ATTACHMENTS; ++i) {
-        STATE(draw_buffers)[i] = (i < (GLuint)drawBufferCount) ? drawBuffers[i] : GL_NONE;
+        (ctx->state.draw_buffers)[i] = (i < (GLuint)drawBufferCount) ? drawBuffers[i] : GL_NONE;
     }
 }
 
@@ -733,11 +722,11 @@ static void mglFramebufferLoadReadBuffer(GLMContext ctx, Framebuffer *fbo)
         return;
     }
 
-    GLenum readBuffer = fbo ? fbo->read_buffer : STATE(default_read_buffer);
+    GLenum readBuffer = fbo ? fbo->read_buffer : (ctx->state.default_read_buffer);
     if (readBuffer == 0u) {
         readBuffer = fbo ? GL_COLOR_ATTACHMENT0 : GL_FRONT;
     }
-    STATE(read_buffer) = readBuffer;
+    (ctx->state.read_buffer) = readBuffer;
 }
 
 static void mglFramebufferSyncBindingNames(GLMContext ctx)
@@ -746,10 +735,10 @@ static void mglFramebufferSyncBindingNames(GLMContext ctx)
         return;
     }
 
-    STATE(var).draw_framebuffer_binding =
-        STATE(framebuffer) ? STATE(framebuffer)->name : 0u;
-    STATE(var).read_framebuffer_binding =
-        STATE(readbuffer) ? STATE(readbuffer)->name : 0u;
+    (ctx->state.var).draw_framebuffer_binding =
+        (ctx->state.framebuffer) ? (ctx->state.framebuffer)->name : 0u;
+    (ctx->state.var).read_framebuffer_binding =
+        (ctx->state.readbuffer) ? (ctx->state.readbuffer)->name : 0u;
 }
 
 static void mglFramebufferUseTemporaryDrawBinding(GLMContext ctx, Framebuffer *fbo)
@@ -758,7 +747,7 @@ static void mglFramebufferUseTemporaryDrawBinding(GLMContext ctx, Framebuffer *f
         return;
     }
 
-    STATE(framebuffer) = fbo;
+    (ctx->state.framebuffer) = fbo;
     mglFramebufferSyncBindingNames(ctx);
     mglFramebufferLoadDrawBuffer(ctx, fbo);
 }
@@ -771,8 +760,8 @@ static void mglFramebufferUseTemporaryReadDrawBinding(GLMContext ctx,
         return;
     }
 
-    STATE(readbuffer) = readFbo;
-    STATE(framebuffer) = drawFbo;
+    (ctx->state.readbuffer) = readFbo;
+    (ctx->state.framebuffer) = drawFbo;
     mglFramebufferSyncBindingNames(ctx);
     mglFramebufferLoadReadBuffer(ctx, readFbo);
     mglFramebufferLoadDrawBuffer(ctx, drawFbo);
@@ -794,13 +783,13 @@ static void mglFramebufferCaptureBindingSnapshot(GLMContext ctx, MGLFramebufferB
         return;
     }
 
-    snapshot->draw_fbo = STATE(framebuffer);
-    snapshot->read_fbo = STATE(readbuffer);
-    snapshot->draw_buffer = STATE(draw_buffer);
-    snapshot->draw_buffer_count = STATE(draw_buffer_count);
-    snapshot->read_buffer = STATE(read_buffer);
+    snapshot->draw_fbo = (ctx->state.framebuffer);
+    snapshot->read_fbo = (ctx->state.readbuffer);
+    snapshot->draw_buffer = (ctx->state.draw_buffer);
+    snapshot->draw_buffer_count = (ctx->state.draw_buffer_count);
+    snapshot->read_buffer = (ctx->state.read_buffer);
     for (GLuint i = 0; i < MAX_COLOR_ATTACHMENTS; ++i) {
-        snapshot->draw_buffers[i] = STATE(draw_buffers)[i];
+        snapshot->draw_buffers[i] = (ctx->state.draw_buffers)[i];
     }
 }
 
@@ -810,20 +799,20 @@ static void mglFramebufferRestoreBindingSnapshot(GLMContext ctx, const MGLFrameb
         return;
     }
 
-    STATE(framebuffer) = snapshot->draw_fbo;
-    STATE(readbuffer) = snapshot->read_fbo;
+    (ctx->state.framebuffer) = snapshot->draw_fbo;
+    (ctx->state.readbuffer) = snapshot->read_fbo;
     mglFramebufferSyncBindingNames(ctx);
-    STATE(draw_buffer) = snapshot->draw_buffer;
-    STATE(draw_buffer_count) = snapshot->draw_buffer_count;
-    STATE(read_buffer) = snapshot->read_buffer;
+    (ctx->state.draw_buffer) = snapshot->draw_buffer;
+    (ctx->state.draw_buffer_count) = snapshot->draw_buffer_count;
+    (ctx->state.read_buffer) = snapshot->read_buffer;
     for (GLuint i = 0; i < MAX_COLOR_ATTACHMENTS; ++i) {
-        STATE(draw_buffers)[i] = snapshot->draw_buffers[i];
+        (ctx->state.draw_buffers)[i] = snapshot->draw_buffers[i];
     }
-    if (STATE(framebuffer)) {
-        STATE(framebuffer)->dirty_bits |= DIRTY_FBO_BINDING;
+    if ((ctx->state.framebuffer)) {
+        (ctx->state.framebuffer)->dirty_bits |= DIRTY_FBO_BINDING;
     }
-    if (STATE(readbuffer)) {
-        STATE(readbuffer)->dirty_bits |= DIRTY_FBO_BINDING;
+    if ((ctx->state.readbuffer)) {
+        (ctx->state.readbuffer)->dirty_bits |= DIRTY_FBO_BINDING;
     }
     mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE);
 }
@@ -831,9 +820,9 @@ static void mglFramebufferRestoreBindingSnapshot(GLMContext ctx, const MGLFrameb
 static void mglNormalizeDrawBufferForFramebufferBinding(GLMContext ctx, Framebuffer *fbo)
 {
     GLboolean drawBufferIsColorAttachment =
-        mglFramebufferBufferIsColorAttachment(ctx, STATE(draw_buffer));
+        mglFramebufferBufferIsColorAttachment(ctx, (ctx->state.draw_buffer));
 
-    if (fbo && !drawBufferIsColorAttachment && STATE(draw_buffer) != GL_NONE) {
+    if (fbo && !drawBufferIsColorAttachment && (ctx->state.draw_buffer) != GL_NONE) {
         mglFramebufferSetSingleDrawBuffer(ctx, GL_COLOR_ATTACHMENT0);
     } else if (!fbo && drawBufferIsColorAttachment) {
         mglFramebufferSetSingleDrawBuffer(ctx, GL_FRONT);
@@ -845,12 +834,12 @@ static void mglNormalizeDrawBufferForFramebufferBinding(GLMContext ctx, Framebuf
 static void mglNormalizeReadBufferForFramebufferBinding(GLMContext ctx, Framebuffer *fbo)
 {
     GLboolean readBufferIsColorAttachment =
-        mglFramebufferBufferIsColorAttachment(ctx, STATE(read_buffer));
+        mglFramebufferBufferIsColorAttachment(ctx, (ctx->state.read_buffer));
 
-    if (fbo && !readBufferIsColorAttachment && STATE(read_buffer) != GL_NONE) {
-        STATE(read_buffer) = GL_COLOR_ATTACHMENT0;
+    if (fbo && !readBufferIsColorAttachment && (ctx->state.read_buffer) != GL_NONE) {
+        (ctx->state.read_buffer) = GL_COLOR_ATTACHMENT0;
     } else if (!fbo && readBufferIsColorAttachment) {
-        STATE(read_buffer) = GL_FRONT;
+        (ctx->state.read_buffer) = GL_FRONT;
     }
 
     mglFramebufferStoreCurrentReadBuffer(ctx, fbo);
@@ -882,7 +871,7 @@ void mglGenFramebuffers(GLMContext ctx, GLsizei n, GLuint *framebuffers)
 
     while(n--)
     {
-        *framebuffers++ = getNewName(&STATE(framebuffer_table));
+        *framebuffers++ = getNewName(&(ctx->objects.framebuffer_table));
     }
 }
 
@@ -907,27 +896,27 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
             return;
     }
 
-    oldDrawFbo = STATE(framebuffer);
-    oldReadFbo = STATE(readbuffer);
+    oldDrawFbo = (ctx->state.framebuffer);
+    oldReadFbo = (ctx->state.readbuffer);
 
     if ((target == GL_FRAMEBUFFER || target == GL_DRAW_FRAMEBUFFER) &&
         oldDrawFbo && framebuffer != oldDrawFbo->name) {
         mglDebugFboStatsOnDrawFramebufferChange(ctx, oldDrawFbo);
     }
 
-    VertexArray *currentVAO = STATE(vao);
+    VertexArray *currentVAO = (ctx->state.vao);
     /* Table membership implies live memory (VAOs leave the table before
      * free), so no readability probe is needed on the hit path. */
     if (currentVAO &&
         (!mglObjectPointerLooksPlausible(currentVAO) ||
-         !mglHashTableContainsData(&STATE(vao_table), currentVAO)))
+         !mglHashTableContainsData(&(ctx->objects.vao_table), currentVAO)))
     {
         fprintf(stderr, "MGL WARNING: VAO pointer polluted before BindFramebuffer: vao=%p not in sane VAO table, resetting\n",
                 (void *)currentVAO);
-        STATE(vao) = NULL;
-        STATE(buffers)[_ELEMENT_ARRAY_BUFFER] = STATE(default_vao_element_array_buffer);
-        STATE(var).element_array_buffer_binding =
-            STATE(default_vao_element_array_buffer) ? STATE(default_vao_element_array_buffer)->name : 0;
+        (ctx->state.vao) = NULL;
+        (ctx->state.buffers)[_ELEMENT_ARRAY_BUFFER] = (ctx->state.default_vao_element_array_buffer);
+        (ctx->state.var).element_array_buffer_binding =
+            (ctx->state.default_vao_element_array_buffer) ? (ctx->state.default_vao_element_array_buffer)->name : 0;
         mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
         currentVAO = NULL;
     }
@@ -936,17 +925,17 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
         fprintf(stderr, "MGL WARNING: VAO pointer polluted before BindFramebuffer: vao=%p magic=0x%x, resetting\n",
                 (void *)currentVAO,
                 currentVAO->magic);
-        STATE(vao) = NULL;
-        STATE(buffers)[_ELEMENT_ARRAY_BUFFER] = STATE(default_vao_element_array_buffer);
-        STATE(var).element_array_buffer_binding =
-            STATE(default_vao_element_array_buffer) ? STATE(default_vao_element_array_buffer)->name : 0;
+        (ctx->state.vao) = NULL;
+        (ctx->state.buffers)[_ELEMENT_ARRAY_BUFFER] = (ctx->state.default_vao_element_array_buffer);
+        (ctx->state.var).element_array_buffer_binding =
+            (ctx->state.default_vao_element_array_buffer) ? (ctx->state.default_vao_element_array_buffer)->name : 0;
         mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
     }
 
     if(framebuffer)
     {
         /* §9.2: the name must come from GenFramebuffers (core profile). */
-        if (!mglHashTableNameIsKnown(&STATE(framebuffer_table), framebuffer)) {
+        if (!mglHashTableNameIsKnown(&(ctx->objects.framebuffer_table), framebuffer)) {
             ERROR_RETURN(GL_INVALID_OPERATION);
             return;
         }
@@ -965,37 +954,10 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
         }
     }
 
-    GLboolean drawFboChanged =
-        (target == GL_DRAW_FRAMEBUFFER || target == GL_FRAMEBUFFER) &&
-        oldDrawFbo != ptr;
-    /* Defer regardless of whether the CB already has commands: with an empty
-     * CB the old gate still Invalidate'd the live encoder on every named-FBO
-     * rebind, paying a Metal pass break before the next deferred draw could
-     * share it.  Replay rotates when key.fbo_name changes; non-draw paths use
-     * EndIfFramebufferChangedForNonDraw. */
-    GLboolean deferFboRotation =
-        drawFboChanged && mglBindNoFlushEnabled();
-
-    /* Deferred batches carry an FBO snapshot and replay already rotates the
-     * render encoder when key.fbo_name changes.  Keep independent FBO draws
-     * in one Metal command buffer; texture read/write hazards, clears,
-     * readback, attachment mutation and FBO deletion retain their explicit
-     * flushes. */
-    if (drawFboChanged && !deferFboRotation) {
-        mglFlushCommandBuffer(ctx);
-        mglFlushPendingFBOClears(ctx, ptr);
-        mglRendererInvalidateRenderPass(ctx);
-        /* MGL_EAGER_COMMIT: the just-flushed pass is complete — submit it
-         * now so the GPU overlaps it with the next FBO's encode.  The
-         * deferred regime skips this: pending batches are not encoded
-         * yet, and flushing them here would break batching. */
-        mglFlushCommitEncodedWork(ctx);
-    }
-
     switch(target) {
         case GL_DRAW_FRAMEBUFFER:
             mglFramebufferStoreCurrentDrawBuffer(ctx, oldDrawFbo);
-            STATE(framebuffer) = ptr;
+            (ctx->state.framebuffer) = ptr;
             mglFramebufferSyncBindingNames(ctx);
             mglFramebufferLoadDrawBuffer(ctx, ptr);
             drawTargetChanged = GL_TRUE;
@@ -1003,7 +965,7 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
 
         case GL_READ_FRAMEBUFFER:
             mglFramebufferStoreCurrentReadBuffer(ctx, oldReadFbo);
-            STATE(readbuffer) = ptr;
+            (ctx->state.readbuffer) = ptr;
             mglFramebufferSyncBindingNames(ctx);
             mglFramebufferLoadReadBuffer(ctx, ptr);
             readTargetChanged = GL_TRUE;
@@ -1012,8 +974,8 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
         case GL_FRAMEBUFFER:
             mglFramebufferStoreCurrentDrawBuffer(ctx, oldDrawFbo);
             mglFramebufferStoreCurrentReadBuffer(ctx, oldReadFbo);
-            STATE(framebuffer) = ptr;
-            STATE(readbuffer) = ptr;
+            (ctx->state.framebuffer) = ptr;
+            (ctx->state.readbuffer) = ptr;
             mglFramebufferSyncBindingNames(ctx);
             mglFramebufferLoadDrawBuffer(ctx, ptr);
             mglFramebufferLoadReadBuffer(ctx, ptr);
@@ -1040,11 +1002,11 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
     {
         static uint64_t s_fbindTraceCount = 0;
         uint64_t hit = ++s_fbindTraceCount;
-        FBOAttachment *color0 = (STATE(framebuffer) &&
-                                 (STATE(framebuffer)->color_attachment_bitfield & 1u))
-            ? &STATE(framebuffer)->color_attachments[0]
+        FBOAttachment *color0 = ((ctx->state.framebuffer) &&
+                                 ((ctx->state.framebuffer)->color_attachment_bitfield & 1u))
+            ? &(ctx->state.framebuffer)->color_attachments[0]
             : NULL;
-        FBOAttachment *depth = STATE(framebuffer) ? &STATE(framebuffer)->depth : NULL;
+        FBOAttachment *depth = (ctx->state.framebuffer) ? &(ctx->state.framebuffer)->depth : NULL;
         Texture *color_tex = mglTraceAttachmentTexture(ctx, color0);
         Texture *depth_tex = mglTraceAttachmentTexture(ctx, depth);
         GLuint c_ever = 0u, c_full = 0u, c_source = 0u;
@@ -1059,10 +1021,10 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
                                    &d_ever,
                                    &d_full,
                                    &d_source);
-        GLboolean small_box = STATE(var).scissor_box[2] > 0 &&
-                              STATE(var).scissor_box[3] > 0 &&
-                              STATE(var).scissor_box[2] <= 128 &&
-                              STATE(var).scissor_box[3] <= 128;
+        GLboolean small_box = (ctx->state.var).scissor_box[2] > 0 &&
+                              (ctx->state.var).scissor_box[3] > 0 &&
+                              (ctx->state.var).scissor_box[2] <= 128 &&
+                              (ctx->state.var).scissor_box[3] <= 128;
         if (hit <= 256ull ||
             (hit % 512ull) == 0ull ||
             small_box ||
@@ -1079,14 +1041,14 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
                                 (unsigned)mglTraceSafeFramebufferName(ctx, oldReadFbo),
                                 drawTargetChanged ? 1 : 0,
                                 readTargetChanged ? 1 : 0,
-                                (unsigned)mglTraceSafeFramebufferName(ctx, STATE(framebuffer)),
-                                (unsigned)mglTraceSafeFramebufferName(ctx, STATE(readbuffer)),
-                                (unsigned)STATE(draw_buffer),
-                                (unsigned)STATE(read_buffer),
-                                (int)STATE(draw_buffer_count),
-                                (unsigned)ctx->draw_command_buffer.batch_count,
-                                (unsigned)ctx->draw_command_buffer.total_commands,
-                                (unsigned)STATE(dirty_bits),
+                                (unsigned)mglTraceSafeFramebufferName(ctx, (ctx->state.framebuffer)),
+                                (unsigned)mglTraceSafeFramebufferName(ctx, (ctx->state.readbuffer)),
+                                (unsigned)(ctx->state.draw_buffer),
+                                (unsigned)(ctx->state.read_buffer),
+                                (int)(ctx->state.draw_buffer_count),
+                                0u,
+                                0u,
+                                (unsigned)(ctx->state.dirty_bits),
                                 color0 ? (unsigned)color0->texture : 0u,
                                 color0 ? (unsigned)color0->textarget : 0u,
                                 color0 ? (unsigned)color0->level : 0u,
@@ -1113,15 +1075,15 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
                                 depth_tex ? (unsigned)mglRenderTextureWriteVersion(depth_tex) : 0u,
                                 0u,
                                 depth ? (unsigned)depth->clear_bitmask : 0u,
-                                (int)STATE(viewport)[0],
-                                (int)STATE(viewport)[1],
-                                (int)STATE(viewport)[2],
-                                (int)STATE(viewport)[3],
-                                STATE(caps).scissor_test ? 1 : 0,
-                                (int)STATE(var).scissor_box[0],
-                                (int)STATE(var).scissor_box[1],
-                                (int)STATE(var).scissor_box[2],
-                                (int)STATE(var).scissor_box[3]);
+                                (int)(ctx->state.viewport)[0],
+                                (int)(ctx->state.viewport)[1],
+                                (int)(ctx->state.viewport)[2],
+                                (int)(ctx->state.viewport)[3],
+                                (ctx->caps).scissor_test ? 1 : 0,
+                                (int)(ctx->state.var).scissor_box[0],
+                                (int)(ctx->state.var).scissor_box[1],
+                                (int)(ctx->state.var).scissor_box[2],
+                                (int)(ctx->state.var).scissor_box[3]);
         }
     }
     
@@ -1131,7 +1093,7 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
         {
             ptr->dirty_bits |= DIRTY_FBO_BINDING;
         }
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE | DIRTY_PROGRAM);
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE | DIRTY_PROGRAM);
         mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
     }
     /* T3-1: read-only target changes intentionally omit dirty bits.
@@ -1160,25 +1122,25 @@ void mglDeleteFramebuffers(GLMContext ctx, GLsizei n, const GLuint *framebuffers
         // Unbind if currently bound; restore default draw/read buffer state.
         // Without Load*Buffer, read_buffer stays GL_COLOR_ATTACHMENT0 and
         // subsequent default-framebuffer ReadPixels returns zeros (CTS load-ms).
-        if (STATE(framebuffer) == fbo) {
-            STATE(framebuffer) = NULL;
+        if ((ctx->state.framebuffer) == fbo) {
+            (ctx->state.framebuffer) = NULL;
             mglFramebufferLoadDrawBuffer(ctx, NULL);
         }
-        if (STATE(readbuffer) == fbo) {
-            STATE(readbuffer) = NULL;
+        if ((ctx->state.readbuffer) == fbo) {
+            (ctx->state.readbuffer) = NULL;
             mglFramebufferLoadReadBuffer(ctx, NULL);
         }
         mglFramebufferSyncBindingNames(ctx);
             
         // Remove from hash table
-        deleteHashElement(&STATE(framebuffer_table), framebuffers[i]);
+        deleteHashElement(&(ctx->objects.framebuffer_table), framebuffers[i]);
         
         // Free the framebuffer
         free(fbo->debug_label);
         free(fbo);
     }
     
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_FBO);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
     mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
 }
 
@@ -1383,8 +1345,8 @@ static GLuint mglRenderbufferStorageSamples(GLMContext ctx, GLsizei samples)
     GLuint sample_limit = MGL_GL_MIN_SAMPLES;
 
     if (ctx) {
-        GLuint fb_limit = STATE(var).max_framebuffer_samples;
-        GLuint render_limit = STATE(var).max_samples;
+        GLuint fb_limit = (ctx->state.var).max_framebuffer_samples;
+        GLuint render_limit = (ctx->state.var).max_samples;
         if (fb_limit == 0u) fb_limit = sample_limit;
         if (render_limit == 0u) render_limit = sample_limit;
         sample_limit = fb_limit < render_limit ? fb_limit : render_limit;
@@ -1401,13 +1363,13 @@ static GLenum mglRenderbufferStorageValidationError(GLMContext ctx, GLsizei samp
     }
 
     if (samples > 0 && ctx) {
-        GLuint max_samples = STATE(var).max_samples ? STATE(var).max_samples : MGL_GL_MIN_SAMPLES;
+        GLuint max_samples = (ctx->state.var).max_samples ? (ctx->state.var).max_samples : MGL_GL_MIN_SAMPLES;
         if ((GLuint)samples > max_samples) {
             return GL_INVALID_OPERATION;
         }
 
         if (mglInternalFormatIsInteger((GLint)internalformat)) {
-            GLuint max_integer_samples = STATE(var).max_integer_samples ? STATE(var).max_integer_samples : max_samples;
+            GLuint max_integer_samples = (ctx->state.var).max_integer_samples ? (ctx->state.var).max_integer_samples : max_samples;
             if ((GLuint)samples > max_integer_samples) {
                 return GL_INVALID_OPERATION;
             }
@@ -1565,15 +1527,15 @@ static GLenum mglCheckFramebufferStatusForObject(GLMContext ctx, Framebuffer *fb
         return mglFramebufferStatusReturn(ctx, fbo, GL_FRAMEBUFFER_COMPLETE, "default", 0u, NULL);
     }
 
-    if (fbo == STATE(framebuffer)) {
-        fbo->draw_buffer = STATE(draw_buffer);
-        fbo->draw_buffer_count = STATE(draw_buffer_count);
+    if (fbo == (ctx->state.framebuffer)) {
+        fbo->draw_buffer = (ctx->state.draw_buffer);
+        fbo->draw_buffer_count = (ctx->state.draw_buffer_count);
         for (GLuint i = 0; i < MAX_COLOR_ATTACHMENTS; i++) {
-            fbo->draw_buffers[i] = STATE(draw_buffers)[i];
+            fbo->draw_buffers[i] = (ctx->state.draw_buffers)[i];
         }
     }
-    if (fbo == STATE(readbuffer)) {
-        fbo->read_buffer = STATE(read_buffer);
+    if (fbo == (ctx->state.readbuffer)) {
+        fbo->read_buffer = (ctx->state.read_buffer);
     }
 
     if (!mglFramebufferHasAnyAttachment(fbo)) {
@@ -1583,7 +1545,7 @@ static GLenum mglCheckFramebufferStatusForObject(GLMContext ctx, Framebuffer *fb
         return mglFramebufferStatusReturn(ctx, fbo, GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT, "missing-attachment", 0u, NULL);
     }
 
-    for (GLuint i = 0; i < STATE(max_color_attachments) && i < MAX_COLOR_ATTACHMENTS; ++i) {
+    for (GLuint i = 0; i < (ctx->state.max_color_attachments) && i < MAX_COLOR_ATTACHMENTS; ++i) {
         if (((fbo->color_attachment_bitfield >> i) & 1u) == 0u) {
             continue;
         }
@@ -1727,11 +1689,11 @@ GLenum  mglCheckFramebufferStatus(GLMContext ctx, GLenum target)
     switch (target) {
         case GL_FRAMEBUFFER:
         case GL_DRAW_FRAMEBUFFER:
-            fbo = STATE(framebuffer);
+            fbo = (ctx->state.framebuffer);
             break;
 
         case GL_READ_FRAMEBUFFER:
-            fbo = STATE(readbuffer);
+            fbo = (ctx->state.readbuffer);
             break;
 
         default:
@@ -1767,7 +1729,7 @@ void mglGenRenderbuffers(GLMContext ctx, GLsizei n, GLuint *renderbuffers)
 
     while(n--)
     {
-        *renderbuffers++ = getNewName(&STATE(renderbuffer_table));
+        *renderbuffers++ = getNewName(&(ctx->objects.renderbuffer_table));
     }
 }
 
@@ -1776,7 +1738,7 @@ void mglBindRenderbuffer(GLMContext ctx, GLenum target, GLuint renderbuffer)
     Renderbuffer    *ptr;
     GLuint index;
 
-    // if (STATE(framebuffer) == NULL)
+    // if ((ctx->state.framebuffer) == NULL)
     // {
     //     // no fbo bound..
     //     assert(0);
@@ -1805,7 +1767,7 @@ void mglBindRenderbuffer(GLMContext ctx, GLenum target, GLuint renderbuffer)
         return;
     }
 
-    STATE(renderbuffer) = ptr;
+    (ctx->state.renderbuffer) = ptr;
     // no dirty state
 }
 
@@ -1878,11 +1840,11 @@ void mglDeleteRenderbuffers(GLMContext ctx, GLsizei n, const GLuint *renderbuffe
             continue;
         }
 
-        if (STATE(renderbuffer) == rbo) {
-            STATE(renderbuffer) = NULL;
+        if ((ctx->state.renderbuffer) == rbo) {
+            (ctx->state.renderbuffer) = NULL;
         }
 
-        mglHashTableForEach(&STATE(framebuffer_table),
+        mglHashTableForEach(&(ctx->objects.framebuffer_table),
                             mglDetachRenderbufferFromFramebuffers, rbo);
 
         if (rbo->tex) {
@@ -1892,12 +1854,12 @@ void mglDeleteRenderbuffers(GLMContext ctx, GLsizei n, const GLuint *renderbuffe
             rbo->tex = NULL;
         }
 
-        deleteHashElement(&STATE(renderbuffer_table), name);
+        deleteHashElement(&(ctx->objects.renderbuffer_table), name);
         free(rbo->debug_label);
         free(rbo);
     }
 
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_FBO);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
 }
 
 void mglRenderbufferStorage(GLMContext ctx, GLenum target, GLenum internalformat, GLsizei width, GLsizei height)
@@ -1918,14 +1880,10 @@ void mglRenderbufferStorage(GLMContext ctx, GLenum target, GLenum internalformat
         return;
     }
 
-    if(STATE(renderbuffer) == NULL)
+    if((ctx->state.renderbuffer) == NULL)
     {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
-    }
-
-    if (STATE(renderbuffer)->tex) {
-        mglFlushPendingDrawsForTexture(ctx, STATE(renderbuffer)->tex);
     }
 
     tex = newTexObj(ctx, target);
@@ -1943,7 +1901,7 @@ void mglRenderbufferStorage(GLMContext ctx, GLenum target, GLenum internalformat
     tex->num_levels = 1u;
     tex->mipmap_levels = 1u;
 
-    STATE(renderbuffer)->tex = tex;
+    (ctx->state.renderbuffer)->tex = tex;
 }
 
 void mglGetRenderbufferParameteriv(GLMContext ctx, GLenum target, GLenum pname, GLint *params)
@@ -1956,7 +1914,7 @@ void mglGetRenderbufferParameteriv(GLMContext ctx, GLenum target, GLenum pname, 
         ERROR_RETURN(GL_INVALID_VALUE);
         return;
     }
-    if (!STATE(renderbuffer)) {
+    if (!(ctx->state.renderbuffer)) {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
     }
@@ -2035,7 +1993,7 @@ FBOAttachment *getFBOAttachment(GLMContext ctx, Framebuffer *fbo, GLenum attachm
 bool isColorAttachment(GLMContext ctx, GLuint attachment)
 {
     return ((attachment >= GL_COLOR_ATTACHMENT0) &&
-            (attachment < (GL_COLOR_ATTACHMENT0 + STATE(max_color_attachments))));
+            (attachment < (GL_COLOR_ATTACHMENT0 + (ctx->state.max_color_attachments))));
 }
 
 static bool mglColorAttachmentIndex(GLMContext ctx, GLenum attachment, GLuint *index_out)
@@ -2045,7 +2003,7 @@ static bool mglColorAttachmentIndex(GLMContext ctx, GLenum attachment, GLuint *i
     }
 
     GLuint index = attachment - GL_COLOR_ATTACHMENT0;
-    if (index >= STATE(max_color_attachments) || index >= MAX_COLOR_ATTACHMENTS) {
+    if (index >= (ctx->state.max_color_attachments) || index >= MAX_COLOR_ATTACHMENTS) {
         return false;
     }
 
@@ -2064,14 +2022,14 @@ bool isCubeMapTarget(GLMContext ctx, GLuint textarget)
 static GLuint mglFramebufferTextureMaxMipLevel(GLMContext ctx,
                                                GLenum textarget)
 {
-    GLuint max_size = STATE_VAR(max_texture_size);
+    GLuint max_size = (ctx->state.var.max_texture_size);
 
     if (textarget == GL_TEXTURE_3D) {
-        max_size = STATE_VAR(max_3d_texture_size);
+        max_size = (ctx->state.var.max_3d_texture_size);
     } else if (textarget == GL_TEXTURE_CUBE_MAP ||
                textarget == GL_TEXTURE_CUBE_MAP_ARRAY ||
                isCubeMapTarget(ctx, textarget)) {
-        max_size = STATE_VAR(max_cube_map_texture_size);
+        max_size = (ctx->state.var.max_cube_map_texture_size);
     }
 
     return max_size > 0u ? ilog2(max_size) : 0u;
@@ -2100,10 +2058,10 @@ static GLenum mglFramebufferTextureLayerBoundTargetError(GLMContext ctx,
     switch (target) {
         case GL_FRAMEBUFFER:
         case GL_DRAW_FRAMEBUFFER:
-            fbo = ctx ? STATE(framebuffer) : NULL;
+            fbo = ctx ? (ctx->state.framebuffer) : NULL;
             break;
         case GL_READ_FRAMEBUFFER:
-            fbo = ctx ? STATE(readbuffer) : NULL;
+            fbo = ctx ? (ctx->state.readbuffer) : NULL;
             break;
         default:
             return GL_INVALID_ENUM;
@@ -2157,7 +2115,7 @@ static GLenum mglFramebufferTextureLayerObjectError(GLMContext ctx,
 
     switch (tex->target) {
         case GL_TEXTURE_3D:
-            if ((GLuint)layer >= STATE_VAR(max_3d_texture_size)) {
+            if ((GLuint)layer >= (ctx->state.var.max_3d_texture_size)) {
                 return GL_INVALID_VALUE;
             }
             break;
@@ -2167,7 +2125,7 @@ static GLenum mglFramebufferTextureLayerObjectError(GLMContext ctx,
             }
             break;
         default:
-            if ((GLuint)layer >= STATE_VAR(max_array_texture_layers)) {
+            if ((GLuint)layer >= (ctx->state.var.max_array_texture_layers)) {
                 return GL_INVALID_VALUE;
             }
             break;
@@ -2228,7 +2186,7 @@ void framebufferTexture(GLMContext ctx, GLenum target, GLenum attachment_type, G
             fprintf(stderr,
                     "MGL ERROR: framebufferTexture invalid attachment=0x%x maxColor=%u target=0x%x texture=%u textarget=0x%x level=%d\n",
                     attachment,
-                    STATE(max_color_attachments),
+                    (ctx->state.max_color_attachments),
                     target,
                     texture,
                     textarget,
@@ -2333,7 +2291,7 @@ void framebufferTexture(GLMContext ctx, GLenum target, GLenum attachment_type, G
                         fprintf(stderr,
                                 "MGL ERROR: framebufferTexture invalid 3D mip level=%d maxTex=%u target=0x%x attachment=0x%x texture=%u textarget=0x%x\n",
                                 level,
-                                STATE_VAR(max_3d_texture_size),
+                                (ctx->state.var.max_3d_texture_size),
                                 target,
                                 attachment,
                                 texture,
@@ -2360,7 +2318,7 @@ void framebufferTexture(GLMContext ctx, GLenum target, GLenum attachment_type, G
                             fprintf(stderr,
                                     "MGL ERROR: framebufferTexture invalid cube mip level=%d maxTex=%u target=0x%x attachment=0x%x texture=%u textarget=0x%x\n",
                                     level,
-                                    STATE_VAR(max_cube_map_texture_size),
+                                    (ctx->state.var.max_cube_map_texture_size),
                                     target,
                                     attachment,
                                     texture,
@@ -2379,7 +2337,7 @@ void framebufferTexture(GLMContext ctx, GLenum target, GLenum attachment_type, G
                         fprintf(stderr,
                                 "MGL ERROR: framebufferTexture invalid mip level=%d maxTex=%u target=0x%x attachment=0x%x texture=%u textarget=0x%x texTarget=0x%x texLevels=%u\n",
                                 level,
-                                STATE_VAR(max_texture_size),
+                                (ctx->state.var.max_texture_size),
                                 target,
                                 attachment,
                                 texture,
@@ -2412,8 +2370,6 @@ void framebufferTexture(GLMContext ctx, GLenum target, GLenum attachment_type, G
     new_layered = (texture != 0u &&
                    attachment_type == GL_NONE &&
                    mglFramebufferWholeTextureAttachmentIsLayered(effective_textarget));
-    mglFlushPendingDrawsForAttachmentTextures(
-        ctx, mglAttachmentBackingTexture(fbo_attachment_ptr), tex);
 
     /* Flush any deferred clears (on this FBO or another FBO sharing old/new
      * backing textures) before detaching or replacing the attachment. */
@@ -2481,7 +2437,7 @@ void framebufferTexture(GLMContext ctx, GLenum target, GLenum attachment_type, G
 
     fbo->dirty_bits |= DIRTY_FBO_BINDING;
     fbo->fbo_attachment_generation++;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_FBO);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
     mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
 }
 
@@ -2643,19 +2599,6 @@ void mglFramebufferRenderbuffer(GLMContext ctx, GLenum target, GLenum attachment
 
     fbo_attachment_ptr = getFBOAttachment(ctx, fbo, attachment);
 
-    {
-        Texture *old_tex = mglAttachmentBackingTexture(fbo_attachment_ptr);
-        Texture *new_tex = (rbo && rbo->tex) ? rbo->tex : NULL;
-        mglFlushPendingDrawsForAttachmentTextures(ctx, old_tex, new_tex);
-        if (attachment == GL_DEPTH_STENCIL_ATTACHMENT) {
-            Texture *old_stencil = mglAttachmentBackingTexture(&fbo->stencil);
-            if (old_stencil && old_stencil != old_tex &&
-                old_stencil != new_tex) {
-                mglFlushPendingDrawsForTexture(ctx, old_stencil);
-            }
-        }
-    }
-
     if (ctx->pending_clear_fbo_count > 0u || ctx->pending_tex_clear.active) {
         mglFlushPendingFBOClears(ctx, NULL);
     }
@@ -2703,7 +2646,7 @@ void mglFramebufferRenderbuffer(GLMContext ctx, GLenum target, GLenum attachment
 
     fbo->dirty_bits |= DIRTY_FBO_BINDING;
     fbo->fbo_attachment_generation++;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_FBO);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
     mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
 }
 
@@ -3045,11 +2988,11 @@ void getFramebufferAttachmentParameteriv(GLMContext ctx, GLuint framebuffer, GLe
     {
         case GL_DRAW_FRAMEBUFFER:
         case GL_FRAMEBUFFER:
-            fbo = STATE(framebuffer);
+            fbo = (ctx->state.framebuffer);
             break;
 
         case GL_READ_FRAMEBUFFER:
-            fbo = STATE(readbuffer);
+            fbo = (ctx->state.readbuffer);
             break;
 
         default:
@@ -3254,8 +3197,8 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
     if (blitHit <= 128ull ||
         (mask & (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)) != 0u ||
         (blitHit % 512ull) == 0ull) {
-        Framebuffer *drawFbo = ctx ? STATE(framebuffer) : NULL;
-        Framebuffer *readFbo = ctx ? STATE(readbuffer) : NULL;
+        Framebuffer *drawFbo = ctx ? (ctx->state.framebuffer) : NULL;
+        Framebuffer *readFbo = ctx ? (ctx->state.readbuffer) : NULL;
         mglTraceLogExternal("BLIT_FRAMEBUFFER call=%llu src=(%d,%d)-(%d,%d) dst=(%d,%d)-(%d,%d) mask=0x%x filter=0x%x drawFbo=%u readFbo=%u drawBuf=0x%x readBuf=0x%x depthStencil=%d",
                             (unsigned long long)blitHit,
                             srcX0, srcY0, srcX1, srcY1,
@@ -3264,8 +3207,8 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
                             (unsigned)filter,
                             (unsigned)mglTraceSafeFramebufferName(ctx, drawFbo),
                             (unsigned)mglTraceSafeFramebufferName(ctx, readFbo),
-                            (unsigned)(ctx ? STATE(draw_buffer) : 0u),
-                            (unsigned)(ctx ? STATE(read_buffer) : 0u),
+                            (unsigned)(ctx ? (ctx->state.draw_buffer) : 0u),
+                            (unsigned)(ctx ? (ctx->state.read_buffer) : 0u),
                             (mask & (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)) != 0u ? 1 : 0);
     }
 
@@ -3288,8 +3231,8 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
         return;
     }
     {
-        GLuint read_samples = mglFramebufferSamples(STATE(readbuffer));
-        GLuint draw_samples = mglFramebufferSamples(STATE(framebuffer));
+        GLuint read_samples = mglFramebufferSamples((ctx->state.readbuffer));
+        GLuint draw_samples = mglFramebufferSamples((ctx->state.framebuffer));
         if (!mglFeValidateBlitParams(ctx ? ctx->fe_state : NULL,
                                      (uint32_t)mask, (uint32_t)filter,
                                      read_samples, draw_samples,
@@ -3304,12 +3247,12 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
      * read buffer and every draw buffer must agree on fixed/float vs
      * unsigned vs signed integer.  Other format differences are converted. */
     if ((mask & GL_COLOR_BUFFER_BIT) != 0u) {
-        Framebuffer *srcFbo = ctx ? STATE(readbuffer) : NULL;
-        Framebuffer *dstFbo = ctx ? STATE(framebuffer) : NULL;
+        Framebuffer *srcFbo = ctx ? (ctx->state.readbuffer) : NULL;
+        Framebuffer *dstFbo = ctx ? (ctx->state.framebuffer) : NULL;
         GLint srcFmt = 0;
-        if (srcFbo && mglFramebufferBufferIsColorAttachment(ctx, STATE(read_buffer))) {
+        if (srcFbo && mglFramebufferBufferIsColorAttachment(ctx, (ctx->state.read_buffer))) {
             srcFmt = mglFramebufferAttachmentInternalFormat(
-                ctx, &srcFbo->color_attachments[STATE(read_buffer) - GL_COLOR_ATTACHMENT0]);
+                ctx, &srcFbo->color_attachments[(ctx->state.read_buffer) - GL_COLOR_ATTACHMENT0]);
         }
         if (srcFmt != 0 && filter == GL_LINEAR && mglInternalFormatIsInteger(srcFmt)) {
             ERROR_RETURN(GL_INVALID_OPERATION);
@@ -3318,8 +3261,8 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
         if (srcFmt != 0 && dstFbo) {
             bool srcInt = mglInternalFormatIsInteger(srcFmt);
             bool srcUint = mglInternalFormatIsUnsignedInteger(srcFmt);
-            for (GLsizei i = 0; i < STATE(draw_buffer_count); ++i) {
-                GLenum buf = STATE(draw_buffers)[i];
+            for (GLsizei i = 0; i < (ctx->state.draw_buffer_count); ++i) {
+                GLenum buf = (ctx->state.draw_buffers)[i];
                 if (!mglFramebufferBufferIsColorAttachment(ctx, buf)) {
                     continue;
                 }
@@ -3342,6 +3285,127 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
     }
     if (mask & GL_COLOR_BUFFER_BIT) {
         mglBlitRGB10A2Shadow(ctx, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1);
+    }
+    /* Fast single-path v2 BlitFramebuffer: clean single-sample non-integer
+     * 2D/default color-only blit without scissor or self-blit goes straight
+     * into the v2 packet stream on v2Queue (zero encode-thread drain, zero
+     * legacy command buffer, zero cross-queue SharedEvent hop). */
+    if (ctx->fe_recorder && ctx->fe_state && mglRenderV2PacketPathEnabled() &&
+        mask == GL_COLOR_BUFFER_BIT &&
+        !ctx->caps.scissor_test &&
+        srcX1 != srcX0 && srcY1 != srcY0 && dstX1 != dstX0 && dstY1 != dstY0) {
+        Framebuffer *readFbo = ctx->state.readbuffer;
+        Framebuffer *drawFbo = ctx->state.framebuffer;
+        const GLuint read_samples = mglFramebufferSamples(readFbo);
+        const GLuint draw_samples = mglFramebufferSamples(drawFbo);
+        bool can_v2_blit = (read_samples <= 1u && draw_samples <= 1u);
+        Texture *srcTex = NULL;
+        Texture *dstTex = NULL;
+        MGLResourceId src_rid = MGL_RESOURCE_ID_INVALID;
+        MGLResourceId dst_rid = MGL_RESOURCE_ID_INVALID;
+
+        if (can_v2_blit && readFbo != NULL) {
+            const GLenum rbuf = ctx->state.read_buffer;
+            if (!mglFramebufferBufferIsColorAttachment(ctx, rbuf)) {
+                can_v2_blit = false;
+            } else {
+                const FBOAttachment *ra = &readFbo->color_attachments[rbuf - GL_COLOR_ATTACHMENT0];
+                srcTex = mglAttachmentBackingTexture(ra);
+                if (!srcTex || ra->level != 0 || ra->layer != 0 ||
+                    srcTex->view_root != NULL || srcTex->dirty_bits != 0u ||
+                    (srcTex->target != GL_TEXTURE_2D && srcTex->target != GL_TEXTURE_RECTANGLE) ||
+                    mglInternalFormatIsInteger(srcTex->internalformat) ||
+                    srcTex->internalformat == GL_RGB10_A2 ||
+                    srcTex->internalformat == GL_RGB10_A2UI) {
+                    can_v2_blit = false;
+                } else {
+                    src_rid = (MGLResourceId)mglRenderTextureV2ResourceId(srcTex);
+                    if (src_rid == MGL_RESOURCE_ID_INVALID) can_v2_blit = false;
+                }
+            }
+        }
+        if (can_v2_blit && drawFbo != NULL) {
+            GLenum dbuf = GL_NONE;
+            int active_draw_bufs = 0;
+            for (GLsizei i = 0; i < ctx->state.draw_buffer_count; ++i) {
+                if (ctx->state.draw_buffers[i] != GL_NONE) {
+                    dbuf = ctx->state.draw_buffers[i];
+                    active_draw_bufs++;
+                }
+            }
+            if (active_draw_bufs != 1 || !mglFramebufferBufferIsColorAttachment(ctx, dbuf)) {
+                can_v2_blit = false;
+            } else {
+                const FBOAttachment *da = &drawFbo->color_attachments[dbuf - GL_COLOR_ATTACHMENT0];
+                dstTex = mglAttachmentBackingTexture(da);
+                if (!dstTex || da->level != 0 || da->layer != 0 ||
+                    dstTex->view_root != NULL || dstTex->dirty_bits != 0u ||
+                    (dstTex->target != GL_TEXTURE_2D && dstTex->target != GL_TEXTURE_RECTANGLE) ||
+                    mglInternalFormatIsInteger(dstTex->internalformat) ||
+                    dstTex->internalformat == GL_RGB10_A2 ||
+                    dstTex->internalformat == GL_RGB10_A2UI) {
+                    can_v2_blit = false;
+                } else {
+                    dst_rid = (MGLResourceId)mglRenderTextureV2ResourceId(dstTex);
+                    if (dst_rid == MGL_RESOURCE_ID_INVALID) can_v2_blit = false;
+                }
+            }
+        } else if (can_v2_blit && drawFbo == NULL) {
+            int active_draw_bufs = 0;
+            for (GLsizei i = 0; i < ctx->state.draw_buffer_count; ++i) {
+                if (ctx->state.draw_buffers[i] != GL_NONE) active_draw_bufs++;
+            }
+            if (active_draw_bufs == 0) {
+                can_v2_blit = false;
+            } else if (ctx->platform_renderer_shell) {
+                void *renderer = ctx->platform_renderer_shell;
+                void *tex = mglRendererDrawableTexture(renderer);
+                if (!tex) {
+                    mglRendererNextDrawable(renderer);
+                    tex = mglRendererDrawableTexture(renderer);
+                    if (tex) mglRenderV2SetDefaultFramebufferTextures(tex, NULL, NULL);
+                } else {
+                    uint32_t have_w = 0u, have_h = 0u;
+                    mglRenderV2GetDefaultFramebufferSize(&have_w, &have_h);
+                    if (have_w == 0u) mglRenderV2SetDefaultFramebufferTextures(tex, NULL, NULL);
+                }
+                if (!tex) can_v2_blit = false;
+            } else {
+                can_v2_blit = false;
+            }
+        }
+        /* Avoid self-blit hazards (same texture or default->default). */
+        if (can_v2_blit &&
+            ((readFbo == NULL && drawFbo == NULL) ||
+             (srcTex != NULL && srcTex == dstTex))) {
+            can_v2_blit = false;
+        }
+        if (can_v2_blit) {
+            MGLPayloadBlit bl;
+            bl.src_x0 = srcX0;
+            bl.src_y0 = srcY0;
+            bl.src_x1 = srcX1;
+            bl.src_y1 = srcY1;
+            bl.dst_x0 = dstX0;
+            bl.dst_y0 = dstY0;
+            bl.dst_x1 = dstX1;
+            bl.dst_y1 = dstY1;
+            bl.mask = (uint32_t)mask |
+                      (readFbo == NULL ? (1u << 24) : 0u) |
+                      (drawFbo == NULL ? (1u << 25) : 0u);
+            bl.filter = (uint32_t)filter;
+            if (mglRecPushBlitFramebuffer(ctx->fe_recorder, ctx->fe_state,
+                                          src_rid, dst_rid, &bl) == 0) {
+                if (drawFbo == NULL && ctx->platform_renderer_shell) {
+                    mglRendererSetDefaultDrawableWritten(ctx->platform_renderer_shell, 1);
+                }
+                if (dstTex) {
+                    mglRenderTargetMarkGPUAuthoritative(dstTex);
+                    mglMarkTextureLevelRenderTargetWrittenImpl(dstTex, 0u, __func__, __LINE__);
+                }
+                return;
+            }
+        }
     }
     /* Order v2 CB -> blit CB -> next v2 CB purely on the GPU via MTLSharedEvent
      * encodeWaitForEvent / encodeSignalEvent (zero CPU GPU-wait). */
@@ -3379,7 +3443,7 @@ void mglRenderbufferStorageMultisample(GLMContext ctx, GLenum target, GLsizei sa
         ERROR_RETURN(validation_error);
         return;
     }
-    if(STATE(renderbuffer) == NULL)
+    if((ctx->state.renderbuffer) == NULL)
     {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
@@ -3394,9 +3458,9 @@ void mglRenderbufferStorageMultisample(GLMContext ctx, GLenum target, GLsizei sa
      * createMTLTextureFromGLTexture would otherwise plan a single-sample 2D
      * backing; later blit resolve then sees type=2DArray/2D without
      * sample_count>1 and skips (ARCHITECTURE_AUDIT / air_msaa_resolve). */
-    if (STATE(renderbuffer) && STATE(renderbuffer)->tex)
+    if ((ctx->state.renderbuffer) && (ctx->state.renderbuffer)->tex)
     {
-        Texture *tex = STATE(renderbuffer)->tex;
+        Texture *tex = (ctx->state.renderbuffer)->tex;
         tex->samples = mglRenderbufferStorageSamples(ctx, samples);
         /* Drop any premature single-sample Metal texture so the next FBO bind
          * recreates with Multisample → array-emulated planes. */
@@ -3413,10 +3477,10 @@ void mglFramebufferParameteri(GLMContext ctx, GLenum target, GLenum pname, GLint
     switch(target) {
         case GL_FRAMEBUFFER:
         case GL_DRAW_FRAMEBUFFER:
-            fbo = STATE(framebuffer);
+            fbo = (ctx->state.framebuffer);
             break;
         case GL_READ_FRAMEBUFFER:
-            fbo = STATE(readbuffer);
+            fbo = (ctx->state.readbuffer);
             break;
         default:
             ERROR_RETURN(GL_INVALID_ENUM);
@@ -3508,11 +3572,11 @@ static GLuint mglFramebufferSamples(Framebuffer *fbo)
  * CopyTex*. */
 bool mglValidateReadFramebuffer(GLMContext ctx)
 {
-    if (!STATE(readbuffer))
+    if (!(ctx->state.readbuffer))
         return true;
     if (mglCheckFramebufferStatus(ctx, GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
         ERROR_RETURN_VALUE(GL_INVALID_FRAMEBUFFER_OPERATION, false);
-    if (mglFramebufferSamples(STATE(readbuffer)) > 0u)
+    if (mglFramebufferSamples((ctx->state.readbuffer)) > 0u)
         ERROR_RETURN_VALUE(GL_INVALID_OPERATION, false);
     return true;
 }
@@ -3520,7 +3584,7 @@ bool mglValidateReadFramebuffer(GLMContext ctx)
 /* GL 4.6 §9.4.4 / §10.4 / §17.4.3: Draw* and Clear* on the draw framebuffer. */
 bool mglValidateDrawFramebuffer(GLMContext ctx)
 {
-    if (!STATE(framebuffer))
+    if (!(ctx->state.framebuffer))
         return true;
     if (mglCheckFramebufferStatus(ctx, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
         ERROR_RETURN_VALUE(GL_INVALID_FRAMEBUFFER_OPERATION, false);
@@ -3531,8 +3595,8 @@ bool mglValidateDrawFramebuffer(GLMContext ctx)
  * buffer of the read framebuffer. */
 bool mglImplementationColorRead(GLMContext ctx, GLenum pname, GLint *value)
 {
-    Framebuffer *fbo = STATE(readbuffer);
-    GLenum readBuffer = STATE(read_buffer);
+    Framebuffer *fbo = (ctx->state.readbuffer);
+    GLenum readBuffer = (ctx->state.read_buffer);
     if (mglCheckFramebufferStatus(ctx, GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
         readBuffer == GL_NONE)
         ERROR_RETURN_VALUE(GL_INVALID_OPERATION, false);
@@ -3569,10 +3633,10 @@ void mglGetFramebufferParameteriv(GLMContext ctx, GLenum target, GLenum pname, G
     switch(target) {
         case GL_FRAMEBUFFER:
         case GL_DRAW_FRAMEBUFFER:
-            fbo = STATE(framebuffer);
+            fbo = (ctx->state.framebuffer);
             break;
         case GL_READ_FRAMEBUFFER:
-            fbo = STATE(readbuffer);
+            fbo = (ctx->state.readbuffer);
             break;
         default:
             ERROR_RETURN(GL_INVALID_ENUM);
@@ -3772,9 +3836,9 @@ void mglCreateFramebuffers(GLMContext ctx, GLsizei n, GLuint *framebuffers)
     }
 
     for (GLsizei i = 0; i < n; ++i) {
-        GLuint name = getNewName(&STATE(framebuffer_table));
+        GLuint name = getNewName(&(ctx->objects.framebuffer_table));
         Framebuffer *fbo = newFramebuffer(ctx, name);
-        insertHashElement(&STATE(framebuffer_table), name, fbo);
+        insertHashElement(&(ctx->objects.framebuffer_table), name, fbo);
         framebuffers[i] = name;
     }
 }
@@ -3839,7 +3903,7 @@ void mglNamedFramebufferParameteri(GLMContext ctx, GLuint framebuffer, GLenum pn
     }
 
     fbo->dirty_bits |= DIRTY_FBO_BINDING;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_FBO);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
 }
 
 void mglNamedFramebufferTexture(GLMContext ctx, GLuint framebuffer, GLenum attachment, GLuint texture, GLint level)
@@ -3960,9 +4024,9 @@ void mglNamedFramebufferDrawBuffers(GLMContext ctx, GLuint framebuffer, GLsizei 
         }
     }
 
-    GLenum *drawBuffers = fbo ? fbo->draw_buffers : STATE(default_draw_buffers);
-    GLsizei *drawBufferCount = fbo ? &fbo->draw_buffer_count : &STATE(default_draw_buffer_count);
-    GLuint *drawBuffer = fbo ? &fbo->draw_buffer : &STATE(default_draw_buffer);
+    GLenum *drawBuffers = fbo ? fbo->draw_buffers : (ctx->state.default_draw_buffers);
+    GLsizei *drawBufferCount = fbo ? &fbo->draw_buffer_count : &(ctx->state.default_draw_buffer_count);
+    GLuint *drawBuffer = fbo ? &fbo->draw_buffer : &(ctx->state.default_draw_buffer);
     GLboolean changed = (*drawBufferCount != n);
 
     for (GLsizei i = 0; !changed && i < n; ++i) {
@@ -3976,11 +4040,8 @@ void mglNamedFramebufferDrawBuffers(GLMContext ctx, GLuint framebuffer, GLsizei 
         }
     }
 
-    if (changed) {
-        mglFlushPendingDraws(ctx);
-        if (ctx->pending_clear_fbo_count > 0u) {
-            mglFlushPendingFBOClears(ctx, NULL);
-        }
+    if (changed && ctx->pending_clear_fbo_count > 0u) {
+        mglFlushPendingFBOClears(ctx, NULL);
     }
 
     for (GLsizei i = 0; i < n; ++i) {
@@ -3992,11 +4053,11 @@ void mglNamedFramebufferDrawBuffers(GLMContext ctx, GLuint framebuffer, GLsizei 
     *drawBufferCount = n;
     *drawBuffer = (n > 0) ? bufs[0] : GL_NONE;
 
-    if (fbo == STATE(framebuffer)) {
-        STATE(draw_buffer) = *drawBuffer;
-        STATE(draw_buffer_count) = *drawBufferCount;
+    if (fbo == (ctx->state.framebuffer)) {
+        (ctx->state.draw_buffer) = *drawBuffer;
+        (ctx->state.draw_buffer_count) = *drawBufferCount;
         for (GLuint i = 0; i < MAX_COLOR_ATTACHMENTS; ++i) {
-            STATE(draw_buffers)[i] = drawBuffers[i];
+            (ctx->state.draw_buffers)[i] = drawBuffers[i];
         }
     }
 
@@ -4004,7 +4065,7 @@ void mglNamedFramebufferDrawBuffers(GLMContext ctx, GLuint framebuffer, GLsizei 
         fbo->dirty_bits |= DIRTY_FBO_BINDING;
         fbo->fbo_attachment_generation++;
     }
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
 }
 
@@ -4040,17 +4101,17 @@ void mglNamedFramebufferReadBuffer(GLMContext ctx, GLuint framebuffer, GLenum sr
             ERROR_RETURN(GL_INVALID_ENUM);
             return;
         }
-        readBuffer = &STATE(default_read_buffer);
+        readBuffer = &(ctx->state.default_read_buffer);
     }
 
     if (readBuffer && *readBuffer != src) {
         *readBuffer = src;
     }
 
-    if (fbo == STATE(readbuffer)) {
-        STATE(read_buffer) = src;
-    } else if (!fbo && !STATE(readbuffer)) {
-        STATE(read_buffer) = src;
+    if (fbo == (ctx->state.readbuffer)) {
+        (ctx->state.read_buffer) = src;
+    } else if (!fbo && !(ctx->state.readbuffer)) {
+        (ctx->state.read_buffer) = src;
     }
 
 }
@@ -4059,7 +4120,7 @@ static GLboolean mglValidateInvalidateAttachments(GLMContext ctx, GLboolean isFb
                                                   GLsizei numAttachments,
                                                   const GLenum *attachments)
 {
-    GLuint maxColor = ctx ? STATE(max_color_attachments) : MAX_COLOR_ATTACHMENTS;
+    GLuint maxColor = ctx ? (ctx->state.max_color_attachments) : MAX_COLOR_ATTACHMENTS;
     if (maxColor > MAX_COLOR_ATTACHMENTS)
         maxColor = MAX_COLOR_ATTACHMENTS;
 
@@ -4323,9 +4384,9 @@ void mglCreateRenderbuffers(GLMContext ctx, GLsizei n, GLuint *renderbuffers)
     }
 
     for (GLsizei i = 0; i < n; ++i) {
-        GLuint name = getNewName(&STATE(renderbuffer_table));
+        GLuint name = getNewName(&(ctx->objects.renderbuffer_table));
         Renderbuffer *rbo = newRenderbuffer(ctx, name);
-        insertHashElement(&STATE(renderbuffer_table), name, rbo);
+        insertHashElement(&(ctx->objects.renderbuffer_table), name, rbo);
         renderbuffers[i] = name;
     }
 }
@@ -4360,7 +4421,7 @@ void mglNamedRenderbufferStorage(GLMContext ctx, GLuint renderbuffer, GLenum int
     tex->mipmap_levels = 1u;
     rbo->tex = tex;
     rbo->dirty_bits |= DIRTY_RENDBUF_TEX;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_FBO);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
 }
 
 void mglNamedRenderbufferStorageMultisample(GLMContext ctx, GLuint renderbuffer, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height)
@@ -4394,7 +4455,7 @@ void mglNamedRenderbufferStorageMultisample(GLMContext ctx, GLuint renderbuffer,
 
 void mglGetNamedRenderbufferParameteriv(GLMContext ctx, GLuint renderbuffer, GLenum pname, GLint *params)
 {
-    Renderbuffer *saved = STATE(renderbuffer);
+    Renderbuffer *saved = (ctx->state.renderbuffer);
     Renderbuffer *rbo = findRenderbuffer(ctx, renderbuffer);
 
     if (!params) {
@@ -4406,9 +4467,9 @@ void mglGetNamedRenderbufferParameteriv(GLMContext ctx, GLuint renderbuffer, GLe
         return;
     }
 
-    STATE(renderbuffer) = rbo;
+    (ctx->state.renderbuffer) = rbo;
     mglGetRenderbufferParameteriv(ctx, GL_RENDERBUFFER, pname, params);
-    STATE(renderbuffer) = saved;
+    (ctx->state.renderbuffer) = saved;
 }
 
 uint32_t mglFramebufferMultisampleLayerStride(const Framebuffer *fbo)

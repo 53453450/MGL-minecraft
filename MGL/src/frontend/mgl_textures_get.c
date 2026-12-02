@@ -78,7 +78,7 @@ extern bool getParam(GLMContext ctx, TextureParameter *tex_params, GLenum pname,
 bool mglResolvePackBufferDst(GLMContext ctx, const char *api,
                                     void **pixels, Buffer **pack_buffer_out)
 {
-    Buffer *ptr = STATE(buffers[_PIXEL_PACK_BUFFER]);
+    Buffer *ptr = (ctx->state.buffers[_PIXEL_PACK_BUFFER]);
     *pack_buffer_out = NULL;
     if (!ptr) {
         if (!*pixels) {
@@ -138,7 +138,7 @@ void mglApplyPackSwapBytes(GLMContext ctx, uint8_t *dst, size_t pitch,
                                   size_t row_bytes, size_t rows, GLenum type)
 {
     size_t elem_size = mglPixelTypeDatumBytes(type);
-    if (STATE(pack).swap_bytes != GL_TRUE || elem_size <= 1u) {
+    if ((ctx->pixel.pack).swap_bytes != GL_TRUE || elem_size <= 1u) {
         return;
     }
     for (size_t r = 0; r < rows; r++) {
@@ -307,9 +307,9 @@ void mglGetTexImageImpl(GLMContext ctx, Texture *tex, GLenum target,
      * writable image unit. Mirror the barrier's authoritative mark + finish so
      * we observe GPU image writes instead of the stale CPU upload. */
     if (!render_target_needs_readback) {
-        GLuint max_units = STATE(var).max_image_units;
+        GLuint max_units = (ctx->state.var).max_image_units;
         for (GLuint i = 0; i < max_units && i < TEXTURE_UNITS; i++) {
-            ImageUnit *iu = &STATE(image_units)[i];
+            ImageUnit *iu = &(ctx->state.image_units)[i];
             if (iu->tex != tex) {
                 continue;
             }
@@ -355,7 +355,7 @@ void mglGetTexImageImpl(GLMContext ctx, Texture *tex, GLenum target,
             if (mglCopyTextureLevelToPackBuffer(
                     read_lvl, view_if, width, height, depth, format,
                     type, &pack_layout, pixels,
-                    STATE(pack).swap_bytes == GL_TRUE)) {
+                    (ctx->pixel.pack).swap_bytes == GL_TRUE)) {
                 return;
             }
         }
@@ -408,7 +408,7 @@ void mglGetTexImageImpl(GLMContext ctx, Texture *tex, GLenum target,
                                               type,
                                               level,
                                               (GLuint)z);
-                if (STATE(error) != GL_NO_ERROR) {
+                if ((ctx->errors.error) != GL_NO_ERROR) {
                     return;
                 }
                 mglApplyPackSwapBytes(ctx, dst_base + ((size_t)z * slice_image_size),
@@ -515,15 +515,15 @@ void mglGetTextureImage(GLMContext ctx, GLuint texture, GLint level, GLenum form
                                      "glGetTextureImage", &layout)) {
         return;
     }
-    ERROR_CHECK_RETURN(STATE(buffers[_PIXEL_PACK_BUFFER]) ||
+    ERROR_CHECK_RETURN((ctx->state.buffers[_PIXEL_PACK_BUFFER]) ||
                        layout.required_bytes <= (size_t)bufSize,
                        GL_INVALID_OPERATION);
-    GLuint raises_before = LIVE_STATE(error_raises);
+    GLuint raises_before = (ctx->errors.error_raises);
     for (GLuint face = 0; face < 6u; face++) {
         mglGetTexImageImpl(ctx, tex, GL_TEXTURE_CUBE_MAP_POSITIVE_X + face,
                            level, format, type, -1,
                            (uint8_t *)pixels + face * layout.dst_image_size);
-        if (LIVE_STATE(error_raises) != raises_before) {
+        if ((ctx->errors.error_raises) != raises_before) {
             return;
         }
     }
@@ -643,7 +643,7 @@ void mglGetTextureSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xo
                                                    type,
                                                    &slice_layout,
                                                    dst_base + ((size_t)z * pack_layout.dst_image_size),
-                                                   STATE(pack).swap_bytes == GL_TRUE)) {
+                                                   (ctx->pixel.pack).swap_bytes == GL_TRUE)) {
                 memset(dst_base + ((size_t)z * pack_layout.dst_image_size), 0, pack_layout.write_span_bytes);
             }
         }
@@ -663,7 +663,7 @@ void mglGetTextureSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xo
                                           type,
                                           &pack_layout,
                                           pixels,
-                                          STATE(pack).swap_bytes == GL_TRUE)) {
+                                          (ctx->pixel.pack).swap_bytes == GL_TRUE)) {
         return;
     }
 

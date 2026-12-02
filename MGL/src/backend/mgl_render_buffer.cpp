@@ -21,7 +21,6 @@ extern "C" {
 #include "mgl_types_buffer.h"
 #include "mgl_types_texture.h"
 #include "mgl_types_program.h"
-#include "mgl_types_state.h"
 #include "mgl_types_sync.h"
 #include "glm_context_fwd.h"
 #include "mgl_render_internal.h"
@@ -900,8 +899,11 @@ void mglRenderReleaseBufferMetalData(GLMContext glm_ctx, Buffer* buffer) {
         }
     }
     if (backend->v2_resource_id != 0u) {
-        mglRenderV2UnregisterResource(backend->v2_resource_id);
+        if (!backend->v2_resource_id_is_pooled) {
+            mglRenderV2RetireResource(backend->v2_resource_id);
+        }
         backend->v2_resource_id = 0u;
+        backend->v2_resource_id_is_pooled = 0u;
         backend->v2_synced_epoch = 0u;
         backend->v2_synced_mtl = nullptr;
         backend->v2_synced_size = 0u;
@@ -917,8 +919,11 @@ void mglRenderReleaseBufferBackend(Buffer* buffer) {
     MGLBufferBackend* backend = buffer->backend;
     buffer->backend = nullptr;
     if (backend->v2_resource_id != 0u) {
-        mglRenderV2UnregisterResource(backend->v2_resource_id);
+        if (!backend->v2_resource_id_is_pooled) {
+            mglRenderV2RetireResource(backend->v2_resource_id);
+        }
         backend->v2_resource_id = 0u;
+        backend->v2_resource_id_is_pooled = 0u;
         backend->v2_synced_epoch = 0u;
         backend->v2_synced_mtl = nullptr;
         backend->v2_synced_size = 0u;
@@ -983,6 +988,10 @@ extern "C" uint32_t mglRenderBufferEnsureV2ResourceId(Buffer* buffer) {
         if (!mtl) return 0u;
     }
     MGLBufferBackend* backend = mglBufferBackendEnsure(buffer);
+    /* Any draw/op referencing this buffer ends the fresh-CoW in-place window
+     * so a subsequent SubData rotates to a distinct CoW slot without racing
+     * packets already queued in the async v2 ring. */
+    backend->cow_fresh_epoch = 0u;
     const uint64_t sz = static_cast<uint64_t>(buffer->size);
     const uint32_t epoch = mglRenderV2RuntimeEpoch();
     if (backend->v2_resource_id != 0u &&
@@ -991,10 +1000,15 @@ extern "C" uint32_t mglRenderBufferEnsureV2ResourceId(Buffer* buffer) {
         backend->v2_synced_size == sz) {
         return backend->v2_resource_id;
     }
+    if (backend->v2_resource_id != 0u && backend->v2_resource_id_is_pooled) {
+        backend->v2_resource_id = 0u;
+        backend->v2_resource_id_is_pooled = 0u;
+    }
     backend->v2_resource_id = mglRenderV2SyncResource(
         backend->v2_resource_id, MGL_RENDER_V2_RES_BUFFER, mtl, sz,
         mglBufferStorageIsPersistent(buffer->storage_flags) ||
             mglBufferStorageIsClient(buffer->storage_flags));
+    backend->v2_resource_id_is_pooled = 0u;
     if (backend->v2_resource_id != 0u) {
         backend->v2_synced_epoch = mglRenderV2RuntimeEpoch();
         backend->v2_synced_mtl = mtl;

@@ -628,8 +628,8 @@ void mglTextureStorage2DMultisample(GLMContext ctx, GLuint texture, GLsizei samp
         ERROR_RETURN(GL_INVALID_VALUE);
         return;
     }
-    if ((GLuint)width > STATE(var).max_texture_size ||
-        (GLuint)height > STATE(var).max_texture_size) {
+    if ((GLuint)width > (ctx->state.var).max_texture_size ||
+        (GLuint)height > (ctx->state.var).max_texture_size) {
         ERROR_RETURN(GL_INVALID_VALUE);
         return;
     }
@@ -787,9 +787,9 @@ void mglTextureStorage3DMultisample(GLMContext ctx, GLuint texture, GLsizei samp
         ERROR_RETURN(GL_INVALID_VALUE);
         return;
     }
-    if ((GLuint)width > STATE(var).max_texture_size ||
-        (GLuint)height > STATE(var).max_texture_size ||
-        (GLuint)depth > STATE(var).max_array_texture_layers) {
+    if ((GLuint)width > (ctx->state.var).max_texture_size ||
+        (GLuint)height > (ctx->state.var).max_texture_size ||
+        (GLuint)depth > (ctx->state.var).max_array_texture_layers) {
         ERROR_RETURN(GL_INVALID_VALUE);
         return;
     }
@@ -1405,8 +1405,8 @@ void mglClearTexSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xoff
 
     /* GL 4.6 §8.11: ClearTexSubImage reads from client memory, never from
      * GL_PIXEL_UNPACK_BUFFER, and ignores pixel unpack row/alignment state. */
-    Buffer *saved_unpack_buf = STATE(buffers[_PIXEL_UNPACK_BUFFER]);
-    STATE(buffers[_PIXEL_UNPACK_BUFFER]) = NULL;
+    Buffer *saved_unpack_buf = (ctx->state.buffers[_PIXEL_UNPACK_BUFFER]);
+    (ctx->state.buffers[_PIXEL_UNPACK_BUFFER]) = NULL;
 
     void *tmp_data = NULL;
     if (data == NULL) {
@@ -1434,7 +1434,7 @@ void mglClearTexSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xoff
         free(tmp_data);
     }
 
-    STATE(buffers[_PIXEL_UNPACK_BUFFER]) = saved_unpack_buf;
+    (ctx->state.buffers[_PIXEL_UNPACK_BUFFER]) = saved_unpack_buf;
 }
 
 #pragma mark compressed tex image

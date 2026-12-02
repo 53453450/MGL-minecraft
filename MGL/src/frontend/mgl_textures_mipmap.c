@@ -502,9 +502,9 @@ GLuint mglMultisampleCountLimit(GLMContext ctx)
 {
     GLuint max_samples = 4u;
     if (ctx) {
-        GLuint m = STATE(var).max_samples;
+        GLuint m = (ctx->state.var).max_samples;
         if (m == 0u) {
-            m = STATE(var).max_framebuffer_samples;
+            m = (ctx->state.var).max_framebuffer_samples;
         }
         if (m != 0u) {
             max_samples = m;
@@ -629,7 +629,7 @@ bool mglTextureStorageMultisampleMetadata(GLMContext ctx,
     }
 
     initBaseTexLevel(ctx, tex, internalformat, width, height, depth);
-    if (STATE(error) != GL_NO_ERROR)
+    if ((ctx->errors.error) != GL_NO_ERROR)
     {
         return false;
     }
@@ -675,7 +675,7 @@ bool mglTextureStorageMultisampleMetadata(GLMContext ctx,
         tex->view_num_layers = is_array ? (GLuint)depth : 1u;
     }
     tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
 
     /* Commitment looks up the placement heap, so a sparse multisample
      * texture has to exist before TexPageCommitment. */
@@ -1512,7 +1512,7 @@ bool createTextureLevel(GLMContext ctx, Texture *tex, GLuint face, GLint level, 
                 tex->depth = (GLuint)depth;
                 tex->complete = false;
                 tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
-                mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX);
+                mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
 
                 /* The chain is now rooted at the real base, so the capacity
                  * must cover the full base-derived chain. */
@@ -1663,7 +1663,7 @@ bool createTextureLevel(GLMContext ctx, Texture *tex, GLuint face, GLint level, 
         tex->faces[face].levels[level].complete = false;
         tex->complete = false;
         tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX);
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
         return true;
     }
 
@@ -1684,7 +1684,7 @@ bool createTextureLevel(GLMContext ctx, Texture *tex, GLuint face, GLint level, 
         tex->faces[face].levels[level].last_src_hash = 0ull;
         tex->faces[face].levels[level].complete = true;
         tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX);
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
         return true;
     }
 
@@ -1731,7 +1731,7 @@ bool createTextureLevel(GLMContext ctx, Texture *tex, GLuint face, GLint level, 
         ERROR_RETURN_VALUE(GL_OUT_OF_MEMORY, false);
     }
 
-    bool has_upload_source = (pixels != NULL) || (STATE(buffers[_PIXEL_UNPACK_BUFFER]) != NULL);
+    bool has_upload_source = (pixels != NULL) || ((ctx->state.buffers[_PIXEL_UNPACK_BUFFER]) != NULL);
 
     // Keep a CPU shadow even for private Metal formats such as depth textures.
     // GL readback and glClearTexImage operate on texture contents regardless of
@@ -1819,7 +1819,7 @@ bool createTextureLevel(GLMContext ctx, Texture *tex, GLuint face, GLint level, 
                                             resolved_src,
                                             src_pitch,
                                             unpack_layout.src_image_size,
-                                            STATE(unpack).swap_bytes == GL_TRUE)) {
+                                            (ctx->pixel.unpack).swap_bytes == GL_TRUE)) {
                 unpackTexture(ctx,
                               tex,
                               face,
@@ -1891,7 +1891,7 @@ bool createTextureLevel(GLMContext ctx, Texture *tex, GLuint face, GLint level, 
     }
 
     tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
 
     /* Populate depth_shadow for depth internal formats so that
      * glReadPixels(GL_DEPTH_COMPONENT) can read back uploaded data. */

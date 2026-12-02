@@ -76,3 +76,45 @@ void mglRenderFillFragCoordSlot(int use_fragcoord, int use_sample,
     (void)forced_sample_id; (void)point_coord_lower_left;
     if (out) memset(out, 0, sizeof(float) * 5u);
 }
+
+void *mglRenderV2MtlDevice(void *renderer_user) {
+    (void)renderer_user;
+    return NULL;
+}
+
+void mglV2TessScratchRelease(void *scratch) { (void)scratch; }
+
+int mglV2NativeTessNeedsTcs(const void *op, void *lookup, const void *block_store) {
+    (void)op; (void)lookup; (void)block_store;
+    return 0;
+}
+
+int mglV2DispatchNativeTCS(void *enc, void *resources, const void *op,
+                           void *lookup, const void *block_store, void *device,
+                           void *out_scratch) {
+    (void)enc; (void)resources; (void)op; (void)lookup; (void)block_store;
+    (void)device; (void)out_scratch;
+    return -1;
+}
+
+int mglV2EncodeNativeTessDraw(void *shadow, void *resources, void *pool,
+                              const void *op, void *lookup,
+                              const void *block_store, void *mtl_device,
+                              const void *scratch) {
+    (void)shadow; (void)resources; (void)pool; (void)op; (void)lookup;
+    (void)block_store; (void)mtl_device; (void)scratch;
+    return -1;
+}
+
+int mglV2ExecuteNativeTess(void *shadow, void *resources, void *pool,
+                           const void *op, void *lookup, const void *block_store,
+                           void *mtl_device) {
+    (void)shadow; (void)resources; (void)pool; (void)op; (void)lookup;
+    (void)block_store; (void)mtl_device;
+    return -1;
+}
+
+const void *mglRenderV2ResolveTessComputePSO(void *mtl_device, uint64_t program_key) {
+    (void)mtl_device; (void)program_key;
+    return NULL;
+}

@@ -38,7 +38,7 @@ Texture *mglTextureForSampledResource(GLMContext ctx, MGLShaderResource *sampled
     }
 
     if (mglRenderExpectedTypeUnset(expectedType)) {
-        return ctx->active_state->active_textures[textureUnit];
+        return mglContextActiveTexture(ctx, textureUnit);
     }
 
     /* AIR lowers sampler1D / samplerBuffer to texture2d, so expectedType is
@@ -48,11 +48,11 @@ Texture *mglTextureForSampledResource(GLMContext ctx, MGLShaderResource *sampled
         mglRenderPrefer1DSampler(sampledResource->image_dim,
                                  sampledResource->image_arrayed ? 1 : 0)) {
         Texture *tex1D =
-            ctx->active_state->texture_units[textureUnit].textures[_TEXTURE_1D];
+            mglContextTextureUnitTexture(ctx, textureUnit, _TEXTURE_1D);
         if (tex1D && tex1D->name != TEX_OBJ_RES_NAME) {
             return tex1D;
         }
-        Texture *activeTexture = ctx->active_state->active_textures[textureUnit];
+        Texture *activeTexture = mglContextActiveTexture(ctx, textureUnit);
         if (activeTexture &&
             mglRenderTextureTargetIs1D((uint32_t)activeTexture->target) &&
             activeTexture->name != TEX_OBJ_RES_NAME) {
@@ -66,12 +66,11 @@ Texture *mglTextureForSampledResource(GLMContext ctx, MGLShaderResource *sampled
         mglRenderPrefer1DArraySampler(sampledResource->image_dim,
                                       sampledResource->image_arrayed ? 1 : 0)) {
         Texture *tex1DA =
-            ctx->active_state->texture_units[textureUnit]
-                .textures[_TEXTURE_1D_ARRAY];
+            mglContextTextureUnitTexture(ctx, textureUnit, _TEXTURE_1D_ARRAY);
         if (tex1DA && !mglRenderTextureNameIsDefault(tex1DA->name)) {
             return tex1DA;
         }
-        Texture *activeTexture = ctx->active_state->active_textures[textureUnit];
+        Texture *activeTexture = mglContextActiveTexture(ctx, textureUnit);
         if (activeTexture &&
             mglRenderTextureTargetIs1DArray((uint32_t)activeTexture->target) &&
             !mglRenderTextureNameIsDefault(activeTexture->name)) {
@@ -81,12 +80,12 @@ Texture *mglTextureForSampledResource(GLMContext ctx, MGLShaderResource *sampled
     if (sampledResource &&
         mglRenderImageDimIsBuffer(sampledResource->image_dim)) {
         Texture *bufferTexture =
-            ctx->active_state->texture_units[textureUnit].textures[_TEXTURE_BUFFER];
+            mglContextTextureUnitTexture(ctx, textureUnit, _TEXTURE_BUFFER);
         if (bufferTexture &&
             !mglRenderTextureNameIsDefault(bufferTexture->name)) {
             return bufferTexture;
         }
-        Texture *activeTexture = ctx->active_state->active_textures[textureUnit];
+        Texture *activeTexture = mglContextActiveTexture(ctx, textureUnit);
         if (activeTexture &&
             mglRenderIsTextureBufferTarget(activeTexture->target) &&
             !mglRenderTextureNameIsDefault(activeTexture->name)) {
@@ -103,11 +102,11 @@ Texture *mglTextureForSampledResource(GLMContext ctx, MGLShaderResource *sampled
                                                     ? 1
                                                     : 0);
         Texture *msTexture =
-            ctx->active_state->texture_units[textureUnit].textures[msIndex];
+            mglContextTextureUnitTexture(ctx, textureUnit, msIndex);
         if (msTexture && !mglRenderTextureNameIsDefault(msTexture->name)) {
             return msTexture;
         }
-        Texture *activeTexture = ctx->active_state->active_textures[textureUnit];
+        Texture *activeTexture = mglContextActiveTexture(ctx, textureUnit);
         if (activeTexture &&
             mglRenderIsMultisampleTextureTarget(activeTexture->target) &&
             !mglRenderTextureNameIsDefault(activeTexture->name)) {
@@ -117,14 +116,14 @@ Texture *mglTextureForSampledResource(GLMContext ctx, MGLShaderResource *sampled
 
     int textureIndex = (int)mglRenderTextureIndexForMetalType(expectedType);
     if (textureIndex >= 0 && textureIndex < _MAX_TEXTURE_TYPES) {
-        Texture *typedTexture = ctx->active_state->texture_units[textureUnit].textures[textureIndex];
+        Texture *typedTexture = mglContextTextureUnitTexture(ctx, textureUnit, textureIndex);
         /* The AIR backend lowers sampler1D to texture2d, so expectedType is
          * MGLTextureType2D even for GL_TEXTURE_1D bindings. If the _TEXTURE_2D
          * slot only contains an auto-created default texture (name ==
          * TEX_OBJ_RES_NAME) while the unit's active texture is a real
          * GL_TEXTURE_1D, prefer the 1D texture. Otherwise the default 2D
          * texture leaks across test cases and masks the real 1D binding. */
-        Texture *activeTyped = ctx->active_state->active_textures[textureUnit];
+        Texture *activeTyped = mglContextActiveTexture(ctx, textureUnit);
         if (typedTexture &&
             mglRenderRejectDefaultTypedTexture(
                 mglRenderTextureNameIsDefault(typedTexture->name),
@@ -150,7 +149,7 @@ Texture *mglTextureForSampledResource(GLMContext ctx, MGLShaderResource *sampled
             if (sampledResource &&
                 mglRenderImageDimIsBuffer(sampledResource->image_dim)) {
                 Texture *bufferTexture =
-                    ctx->active_state->texture_units[textureUnit].textures[_TEXTURE_BUFFER];
+                    mglContextTextureUnitTexture(ctx, textureUnit, _TEXTURE_BUFFER);
                 if (bufferTexture &&
                     !mglRenderTextureNameIsDefault(bufferTexture->name)) {
                     return bufferTexture;
@@ -179,7 +178,7 @@ Texture *mglTextureForSampledResource(GLMContext ctx, MGLShaderResource *sampled
             static uint64_t s_missingTextureBufferBindingLogs = 0;
             uint64_t hit = ++s_missingTextureBufferBindingLogs;
             if (hit <= 32ull || (hit % 512ull) == 0ull) {
-                Texture *activeTexture = ctx->active_state->active_textures[textureUnit];
+                Texture *activeTexture = mglContextActiveTexture(ctx, textureUnit);
                 fprintf(stderr, "MGL TEXBUFFER BIND MISSING binding=%u unit=%u activeTex=%u activeTarget=0x%x hit=%llu" "\n", (unsigned)metalBinding,
                       (unsigned)textureUnit,
                       activeTexture ? (unsigned)activeTexture->name : 0u,
@@ -199,7 +198,7 @@ Texture *mglTextureForSampledResource(GLMContext ctx, MGLShaderResource *sampled
         static uint64_t s_missingTypedTextureBindingLogs = 0;
         uint64_t hit = ++s_missingTypedTextureBindingLogs;
         if (hit <= 64ull || (hit % 512ull) == 0ull) {
-            Texture *activeTexture = ctx->active_state->active_textures[textureUnit];
+            Texture *activeTexture = mglContextActiveTexture(ctx, textureUnit);
             fprintf(stderr, "MGL TEX TYPED BIND MISSING binding=%u stage=%s unit=%u expectedType=%lu expectedIndex=%d activeTex=%u activeTarget=0x%x hit=%llu" "\n", (unsigned)metalBinding,
                   mglShaderStageName(stage),
                   (unsigned)textureUnit,
@@ -212,7 +211,7 @@ Texture *mglTextureForSampledResource(GLMContext ctx, MGLShaderResource *sampled
         return NULL;
     }
 
-    return ctx->active_state->active_textures[textureUnit];
+    return mglContextActiveTexture(ctx, textureUnit);
 }
 
 Texture *mglTextureForSampledResourceForStage(GLMContext ctx, MGLShaderResource *sampledResource,

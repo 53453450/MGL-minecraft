@@ -53,11 +53,11 @@
 #include "mgl_buffer_backend.h"
 
 /* MGL_STATE() from MGLRenderer_Private.h, in C. */
-static GLMState *mglComputeDispatchState(const MGLRendererStateView *areas,
+static MGLGlMachineState *mglComputeDispatchState(const MGLRendererStateView *areas,
                                          GLMContext context)
 {
     (void)areas;
-    return context ? context->active_state : NULL;
+    return context ? &context->state : NULL;
 }
 
 bool mglComputeProcess(void *renderer, void *encoder,
@@ -74,7 +74,7 @@ bool mglComputeProcess(void *renderer, void *encoder,
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
-    GLMState *state = mglComputeDispatchState(&areas, ctx);
+    MGLGlMachineState *state = mglComputeDispatchState(&areas, ctx);
 
     Program *program = mglResolveProgramForStageFromState(ctx, _COMPUTE_SHADER);
     if (!program) {
@@ -166,7 +166,7 @@ bool mglComputeRunDispatchOrchestrationLocked(
 {
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
-    GLMState *state = mglComputeDispatchState(&areas, glm_ctx);
+    MGLGlMachineState *state = mglComputeDispatchState(&areas, glm_ctx);
     void *command_buffer_owner =
         areas.command ? areas.command->currentCommandBufferOwner : NULL;
     void *recovery_owner = areas.gpu_recovery_command_owner
@@ -313,7 +313,7 @@ bool mglComputeRunDispatchOrchestrationLocked(
     }
 
     mglMarkRendererDirtyBits(
-        glm_ctx->active_state,
+        &glm_ctx->state,
         DIRTY_STATE | DIRTY_FBO | DIRTY_PROGRAM | DIRTY_VAO |
         DIRTY_RENDER_STATE | DIRTY_TEX_BINDING | DIRTY_TEX |
         DIRTY_TEX_PARAM | DIRTY_SAMPLER | DIRTY_ALPHA_STATE |
@@ -363,7 +363,7 @@ void mglComputeMtlDispatchLocked(void *renderer, GLMContext glm_ctx,
 
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
-    GLMState *state = mglComputeDispatchState(&areas, glm_ctx);
+    MGLGlMachineState *state = mglComputeDispatchState(&areas, glm_ctx);
     for (size_t unit = 0; unit < TEXTURE_UNITS; unit++) {
         ImageUnit *imageUnit = &state->image_units[unit];
         Texture *imageTexture = imageUnit->tex;
@@ -394,7 +394,7 @@ void mglComputeMtlDispatchIndirectLocked(void *renderer, GLMContext glm_ctx,
 
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
-    GLMState *state = mglComputeDispatchState(&areas, glm_ctx);
+    MGLGlMachineState *state = mglComputeDispatchState(&areas, glm_ctx);
 
     Buffer *glIndirectBuffer = state->buffers[_DISPATCH_INDIRECT_BUFFER];
     if (state->var.dispatch_indirect_buffer_binding == 0 || !glIndirectBuffer) {

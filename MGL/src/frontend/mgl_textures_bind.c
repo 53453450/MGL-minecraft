@@ -87,7 +87,7 @@ void mglBindTexture(GLMContext ctx, GLenum target, GLuint texture)
                 "MGL TRACE BindTexture target=0x%x texture=%u activeUnit=%u ctx=%p\n",
                 target,
                 texture,
-                ctx ? STATE(active_texture) : 0u,
+                ctx ? (ctx->state.active_texture) : 0u,
                 (void *)ctx);
     }
 
@@ -108,7 +108,7 @@ void mglBindTexture(GLMContext ctx, GLenum target, GLuint texture)
     if (texture)
     {
         /* §8.1: the name must come from GenTextures (core profile). */
-        if (!mglHashTableNameIsKnown(&STATE(texture_table), texture)) {
+        if (!mglHashTableNameIsKnown(&(ctx->objects.texture_table), texture)) {
             ERROR_RETURN(GL_INVALID_OPERATION);
             return;
         }
@@ -127,7 +127,7 @@ void mglBindTexture(GLMContext ctx, GLenum target, GLuint texture)
         ptr = NULL;
     }
 
-    active_texture = STATE(active_texture);
+    active_texture = (ctx->state.active_texture);
     if (active_texture >= TEXTURE_UNITS) {
         fprintf(stderr,
                 "MGL ERROR: mglBindTexture active unit out of range unit=%u target=0x%x texture=%u\n",
@@ -138,31 +138,21 @@ void mglBindTexture(GLMContext ctx, GLenum target, GLuint texture)
         return;
     }
 
-    Texture *old_typed_ptr = STATE(texture_units[active_texture].textures[index]);
-    Texture *old_active_ptr = STATE(active_textures[active_texture]);
-    bool pending_write = ptr && mglPendingDrawsWriteTexture(ctx, ptr);
+    Texture *old_typed_ptr = (ctx->state.texture_units[active_texture].textures[index]);
+    Texture *old_active_ptr = (ctx->state.active_textures[active_texture]);
     bool binding_changed = (old_typed_ptr != ptr) || (ptr && old_active_ptr != ptr);
-    if (!binding_changed && !pending_write) {
+    if (!binding_changed) {
         return;
     }
-    if (pending_write) {
-        /* PERF-014: only flush draws that hazard this texture, not the whole
-         * pending CB. */
-        MGL_PERF_INC(g_mglFlushReasonOtherSinceSwap);
-        mglFlushPendingDrawsForTexture(ctx, ptr);
-    } else if (binding_changed && !mglBindNoFlushEnabled()) {
-        MGL_PERF_INC(g_mglFlushReasonBindTextureSinceSwap);
-        mglFlushPendingDraws(ctx);
-    }
 
-    STATE(texture_units[active_texture].textures[index]) = ptr;
+    (ctx->state.texture_units[active_texture].textures[index]) = ptr;
     if (ptr) {
-        STATE(active_textures[active_texture]) = ptr;
+        (ctx->state.active_textures[active_texture]) = ptr;
     }
     mglUpdateTextureUnitActiveMask(ctx, active_texture);
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX | DIRTY_TEX_BINDING);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
 
-    mglTraceTextureUnitState(ctx, ptr ? "BindTexture" : "BindTexture.unbindTarget", active_texture, target, texture, STATE(active_textures[active_texture]));
+    mglTraceTextureUnitState(ctx, ptr ? "BindTexture" : "BindTexture.unbindTarget", active_texture, target, texture, (ctx->state.active_textures[active_texture]));
 }
 
 GLboolean mglTextureTargetUsesImageLayerParameter(GLenum target)
@@ -236,7 +226,7 @@ void mglBindImageTexture(GLMContext ctx, GLuint unit, GLuint texture, GLint leve
     /* Per the GL 4.6 spec, glBindImageTexture generates GL_INVALID_VALUE if
      * <unit> is greater than or equal to GL_MAX_IMAGE_UNITS.  MGL reports
      * GL_MAX_IMAGE_UNITS == 16 (independent of TEXTURE_UNITS == 128). */
-    if (unit >= STATE(var).max_image_units) {
+    if (unit >= (ctx->state.var).max_image_units) {
         fprintf(stderr, "MGL Error: mglBindImageTexture: unit >= max_image_units (%d)\n", unit);
         ERROR_RETURN(GL_INVALID_VALUE);
         return;
@@ -251,7 +241,7 @@ void mglBindImageTexture(GLMContext ctx, GLuint unit, GLuint texture, GLint leve
     }
 
     if (texture == 0u) {
-        ImageUnit *iu = &STATE(image_units)[unit];
+        ImageUnit *iu = &(ctx->state.image_units)[unit];
         if (iu->texture != 0u || iu->tex != NULL) {
             /* Image-unit rebinds are not covered by dynamic texture capture /
              * MGL_BIND_NO_FLUSH batch merge; flush so pending draws keep the
@@ -334,9 +324,9 @@ void mglBindImageTexture(GLMContext ctx, GLuint unit, GLuint texture, GLint leve
             ptr->dirty_bits |= DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA;
             {
                 GLuint iu;
-                for (iu = 0u; iu < STATE(var).max_image_units; iu++) {
-                    if (STATE(image_units)[iu].tex == ptr) {
-                        mglImageUnitBackendRelease(&STATE(image_units)[iu]);
+                for (iu = 0u; iu < (ctx->state.var).max_image_units; iu++) {
+                    if ((ctx->state.image_units)[iu].tex == ptr) {
+                        mglImageUnitBackendRelease(&(ctx->state.image_units)[iu]);
                     }
                 }
             }
@@ -439,7 +429,7 @@ void mglBindImageTexture(GLMContext ctx, GLuint unit, GLuint texture, GLint leve
     unit_params.backend = NULL;
 
     {
-        const ImageUnit *cur = &STATE(image_units)[unit];
+        const ImageUnit *cur = &(ctx->state.image_units)[unit];
         const bool binding_changed =
             cur->texture != unit_params.texture ||
             cur->level != unit_params.level ||
@@ -456,8 +446,8 @@ void mglBindImageTexture(GLMContext ctx, GLuint unit, GLuint texture, GLint leve
         }
     }
 
-    mglImageUnitBackendRelease(&STATE(image_units)[unit]);
-    STATE(image_units)[unit] = unit_params;
+    mglImageUnitBackendRelease(&(ctx->state.image_units)[unit]);
+    (ctx->state.image_units)[unit] = unit_params;
 
     mglMarkStateDirtyBits(&ctx->state, DIRTY_IMAGE_UNIT_STATE);
     mglRendererPrepareImageUnitSlice(ctx, unit);
@@ -530,14 +520,14 @@ void mglDeleteTextures(GLMContext ctx, GLsizei n, const GLuint *textures)
             {
                 GLboolean cleared_unit = GL_FALSE;
 
-                if(STATE(active_textures)[i] == tex) {
-                    STATE(active_textures)[i] = NULL;
+                if((ctx->state.active_textures)[i] == tex) {
+                    (ctx->state.active_textures)[i] = NULL;
                     cleared_unit = GL_TRUE;
                 }
 
                 for (int target_index = 0; target_index < _MAX_TEXTURE_TYPES; target_index++) {
-                    if (STATE(texture_units)[i].textures[target_index] == tex) {
-                        STATE(texture_units)[i].textures[target_index] = NULL;
+                    if ((ctx->state.texture_units)[i].textures[target_index] == tex) {
+                        (ctx->state.texture_units)[i].textures[target_index] = NULL;
                         cleared_unit = GL_TRUE;
                     }
                 }
@@ -550,9 +540,9 @@ void mglDeleteTextures(GLMContext ctx, GLsizei n, const GLuint *textures)
 
             for(int i=0; i<TEXTURE_UNITS; i++)
             {
-                if(STATE(image_units)[i].texture == name)
+                if((ctx->state.image_units)[i].texture == name)
                 {
-                    mglResetImageUnit(&STATE(image_units)[i]);
+                    mglResetImageUnit(&(ctx->state.image_units)[i]);
 
                     mglMarkStateDirtyBits(&ctx->state, DIRTY_IMAGE_UNIT_STATE);
                 }
@@ -566,10 +556,10 @@ void mglDeleteTextures(GLMContext ctx, GLsizei n, const GLuint *textures)
              * FBOAttachment.buf.tex; without clearing them here the pointers
              * become dangling after free(tex) below, causing use-after-free
              * crashes in later draw calls that scan FBO attachments. */
-            mglHashTableForEach(&STATE(framebuffer_table),
+            mglHashTableForEach(&(ctx->objects.framebuffer_table),
                                 mglDetachTextureFromFramebuffers, tex);
 
-            deleteHashElement(&STATE(texture_table), name);
+            deleteHashElement(&(ctx->objects.texture_table), name);
             if (mglTextureViewUnlink(ctx, tex)) {
                 tex->internalformat = store_format;
                 continue;
@@ -660,7 +650,7 @@ void mglBindImageTextures(GLMContext ctx, GLuint first, GLsizei count, const GLu
         return;
     }
     {
-        GLuint max_units = STATE(var).max_image_units;
+        GLuint max_units = (ctx->state.var).max_image_units;
         if (max_units == 0u) {
             max_units = 8u;
         }
@@ -677,7 +667,7 @@ void mglBindImageTextures(GLMContext ctx, GLuint first, GLsizei count, const GLu
     for (GLsizei i = 0; i < count; i++) {
         GLuint tex_name = textures ? textures[i] : 0u;
         if (tex_name == 0u) {
-            mglResetImageUnit(&STATE(image_units)[first + i]);
+            mglResetImageUnit(&(ctx->state.image_units)[first + i]);
             continue;
         }
 
@@ -718,7 +708,7 @@ void mglBindImageTextures(GLMContext ctx, GLuint first, GLsizei count, const GLu
 void mglClientActiveTexture(GLMContext ctx, GLenum texture)
 {
     if (texture < GL_TEXTURE0 ||
-        (GLuint)(texture - GL_TEXTURE0) >= STATE_VAR(max_combined_texture_image_units)) {
+        (GLuint)(texture - GL_TEXTURE0) >= (ctx->state.var.max_combined_texture_image_units)) {
         ERROR_RETURN(GL_INVALID_ENUM);
         return;
     }
@@ -737,19 +727,19 @@ void mglActiveTexture(GLMContext ctx, GLenum texture)
 
     unit = (GLuint)(texture - GL_TEXTURE0);
 
-    if (unit >= TEXTURE_UNITS || unit >= STATE_VAR(max_combined_texture_image_units))
+    if (unit >= TEXTURE_UNITS || unit >= (ctx->state.var.max_combined_texture_image_units))
     {
         ERROR_RETURN(GL_INVALID_ENUM);
         return;
     }
 
-    if (STATE(active_texture) == unit) {
+    if ((ctx->state.active_texture) == unit) {
         return;
     }
 
-    STATE(active_texture) = unit;
+    (ctx->state.active_texture) = unit;
     mglMarkRendererDirtyBits(&ctx->state, DIRTY_TEX_BINDING);
-    mglTraceTextureUnitState(ctx, "ActiveTexture", unit, 0, 0, STATE(active_textures[unit]));
+    mglTraceTextureUnitState(ctx, "ActiveTexture", unit, 0, 0, (ctx->state.active_textures[unit]));
 }
 
 void mglBindTextures(GLMContext ctx, GLuint first, GLsizei count, const GLuint *textures)
@@ -771,13 +761,13 @@ void mglBindTextures(GLMContext ctx, GLuint first, GLsizei count, const GLuint *
 
     if (first > TEXTURE_UNITS ||
         (GLuint)count > TEXTURE_UNITS - first ||
-        first > STATE_VAR(max_combined_texture_image_units) ||
-        (GLuint)count > STATE_VAR(max_combined_texture_image_units) - first) {
+        first > (ctx->state.var.max_combined_texture_image_units) ||
+        (GLuint)count > (ctx->state.var.max_combined_texture_image_units) - first) {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
     }
 
-    old_active_texture = STATE(active_texture);
+    old_active_texture = (ctx->state.active_texture);
 
     GLboolean any_changed = GL_FALSE;
     for (int i=0; i < count; i++)
@@ -817,23 +807,15 @@ void mglBindTextures(GLMContext ctx, GLuint first, GLsizei count, const GLuint *
                 continue;
             }
 
-            Texture *old_typed_ptr = STATE(texture_units[unit].textures[index]);
-            Texture *old_active_ptr = STATE(active_textures[unit]);
-            bool pending_write = mglPendingDrawsWriteTexture(ctx, ptr);
+            Texture *old_typed_ptr = (ctx->state.texture_units[unit].textures[index]);
+            Texture *old_active_ptr = (ctx->state.active_textures[unit]);
             bool binding_changed = (old_typed_ptr != ptr) || (old_active_ptr != ptr);
-            if (!binding_changed && !pending_write) {
+            if (!binding_changed) {
                 continue;
             }
-            if (pending_write) {
-                MGL_PERF_INC(g_mglFlushReasonOtherSinceSwap);
-                mglFlushPendingDrawsForTexture(ctx, ptr);
-            } else if (binding_changed && !mglBindNoFlushEnabled()) {
-                MGL_PERF_INC(g_mglFlushReasonBindTextureSinceSwap);
-                mglFlushPendingDraws(ctx);
-            }
 
-            STATE(texture_units[unit].textures[index]) = ptr;
-            STATE(active_textures[unit]) = ptr;
+            (ctx->state.texture_units[unit].textures[index]) = ptr;
+            (ctx->state.active_textures[unit]) = ptr;
             mglUpdateTextureUnitActiveMask(ctx, unit);
             mglTraceTextureUnitState(ctx, "BindTextures", unit, ptr->target, texture, ptr);
             any_changed = GL_TRUE;
@@ -843,35 +825,30 @@ void mglBindTextures(GLMContext ctx, GLuint first, GLsizei count, const GLuint *
             GLboolean had_binding = GL_FALSE;
             for(GLuint index=0; index<_MAX_TEXTURE_TYPES; index++)
             {
-                if (STATE(texture_units[unit].textures[index]) != NULL) {
+                if ((ctx->state.texture_units[unit].textures[index]) != NULL) {
                     had_binding = GL_TRUE;
                 }
             }
-            if (STATE(active_textures[unit]) != NULL) {
+            if ((ctx->state.active_textures[unit]) != NULL) {
                 had_binding = GL_TRUE;
             }
-            if (had_binding) {
-                if (!mglBindNoFlushEnabled()) {
-                    MGL_PERF_INC(g_mglFlushReasonBindTextureSinceSwap);
-                    mglFlushPendingDraws(ctx);
-                }
-            } else {
+            if (!had_binding) {
                 continue;
             }
             for(GLuint index=0; index<_MAX_TEXTURE_TYPES; index++)
             {
-                STATE(texture_units[unit].textures[index]) = NULL;
+                (ctx->state.texture_units[unit].textures[index]) = NULL;
             }
-            STATE(active_textures[unit]) = NULL;
+            (ctx->state.active_textures[unit]) = NULL;
             mglUpdateTextureUnitActiveMask(ctx, unit);
             mglTraceTextureUnitState(ctx, "BindTextures.unbind", unit, 0, 0, NULL);
             any_changed = GL_TRUE;
         }
     }
 
-    STATE(active_texture) = old_active_texture;
+    (ctx->state.active_texture) = old_active_texture;
     if (any_changed) {
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX | DIRTY_TEX_BINDING);
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
     }
 }
 
@@ -890,27 +867,12 @@ void mglBindTextureUnit(GLMContext ctx, GLuint unit, GLuint texture)
     }
 
     if (texture == 0) {
-        GLboolean had_binding = GL_FALSE;
         for (index = 0; index < _MAX_TEXTURE_TYPES; index++) {
-            if (STATE(texture_units[unit].textures[index]) != NULL) {
-                had_binding = GL_TRUE;
-            }
+            (ctx->state.texture_units[unit].textures[index]) = NULL;
         }
-        if (STATE(active_textures[unit]) != NULL) {
-            had_binding = GL_TRUE;
-        }
-        if (had_binding) {
-            if (!mglBindNoFlushEnabled()) {
-                MGL_PERF_INC(g_mglFlushReasonBindTextureSinceSwap);
-                mglFlushPendingDraws(ctx);
-            }
-        }
-        for (index = 0; index < _MAX_TEXTURE_TYPES; index++) {
-            STATE(texture_units[unit].textures[index]) = NULL;
-        }
-        STATE(active_textures[unit]) = NULL;
+        (ctx->state.active_textures[unit]) = NULL;
         mglUpdateTextureUnitActiveMask(ctx, unit);
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX | DIRTY_TEX_BINDING);
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
         mglTraceTextureUnitState(ctx, "BindTextureUnit.unbind", unit, 0, 0, NULL);
         return;
     }
@@ -931,25 +893,17 @@ void mglBindTextureUnit(GLMContext ctx, GLuint unit, GLuint texture)
         return;
     }
 
-    Texture *old_typed_ptr = STATE(texture_units[unit].textures[index]);
-    Texture *old_active_ptr = STATE(active_textures[unit]);
-    bool pending_write = mglPendingDrawsWriteTexture(ctx, ptr);
+    Texture *old_typed_ptr = (ctx->state.texture_units[unit].textures[index]);
+    Texture *old_active_ptr = (ctx->state.active_textures[unit]);
     bool binding_changed = (old_typed_ptr != ptr) || (old_active_ptr != ptr);
-    if (!binding_changed && !pending_write) {
+    if (!binding_changed) {
         return;
     }
-    if (pending_write) {
-        MGL_PERF_INC(g_mglFlushReasonOtherSinceSwap);
-        mglFlushPendingDrawsForTexture(ctx, ptr);
-    } else if (binding_changed && !mglBindNoFlushEnabled()) {
-        MGL_PERF_INC(g_mglFlushReasonBindTextureSinceSwap);
-        mglFlushPendingDraws(ctx);
-    }
 
-    STATE(texture_units[unit].textures[index]) = ptr;
-    STATE(active_textures[unit]) = ptr;
+    (ctx->state.texture_units[unit].textures[index]) = ptr;
+    (ctx->state.active_textures[unit]) = ptr;
     mglUpdateTextureUnitActiveMask(ctx, unit);
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX | DIRTY_TEX_BINDING);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
     mglTraceTextureUnitState(ctx, "BindTextureUnit", unit, ptr->target, texture, ptr);
 }
 

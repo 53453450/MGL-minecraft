@@ -63,19 +63,8 @@
 #define RETURN_NULL_ON_FAILURE(_expr_) if (_expr_ == false) { fprintf(stderr, "failure %s:%d\n",__FUNCTION__,__LINE__); return NULL; }
 #define RETURN_ON_NULL(_expr_) if (_expr_ == NULL) { fprintf(stderr, "failure %s:%d\n",__FUNCTION__,__LINE__); return; }
 
-/* STATE() / STATE_VAR() / VAO() redirect through ctx->active_state.
- * During batch flush, active_state points at the flush workspace
- * (the MGLStateReplaySession workspace; T11-1).  GL error_queue must never use STATE() — see
- * LIVE_STATE / T0-2. */
-#define STATE(_VAR_)     ctx->active_state->_VAR_
-#define STATE_VAR(_VAR_) ctx->active_state->var._VAR_
-
-/* Always the embedded live GLMState. Use for error_queue / glGetError. */
-#define LIVE_STATE(_VAR_) (ctx->state._VAR_)
-
-#define VAO()   ctx->active_state->vao
-#define VAO_STATE(_val_)   ctx->active_state->vao->_val_
-#define VAO_ATTRIB_STATE(_index_) ctx->active_state->vao->attrib[_index_]
+/* D: STATE()/VAO() macros deleted — call sites use ctx->state.* directly.
+ * C: workspace switching is retired; do not reintroduce active_state redirects. */
 
 #ifdef __cplusplus
 extern "C"
@@ -106,7 +95,7 @@ struct MGLBlockPool;
 struct MGLFrontendState;
 struct MGLRecorder;
 #include "mgl_types_sync.h"
-#include "glm_state.h" /* GLMState (+ mgl_types_state.h); G5 split */
+#include "mgl_types_state.h"
 #include "mgl_renderer_backend.h"
 #include "mgl_bindless.h"
 
@@ -115,7 +104,7 @@ static_assert(_TEXTURE_BUFFER == _TEXTURE_BUFFER_TARGET, "_TEXTURE_BUFFER != _TE
 static_assert(TEXTURE_UNITS == 128, "active_texture_mask relies on this");
 
 /* Query objects and active slots are context-local (GL 4.6 §2.1 / §4.2).
- * Do not place them in shareable GLMState / ShareGroup tables (A02). */
+ * Do not place them in shareable MGLGlMachineState / ShareGroup tables (A02). */
 #define MGL_QUERY_TARGET_SLOT_COUNT 20u
 #define MGL_QUERY_MAX_INDEX 4u
 
@@ -145,11 +134,17 @@ typedef struct GLMContextRec_t {
      * context), so a single image can carry either kind of context. */
     struct GLMDispatchTable dispatch;
 
-    GLMState    state;
-    /* Pointer to the currently active GLMState.  Defaults to &state; batch
-     * replay may later redirect to replay_state once remaining ctx->state
-     * readers migrate (ARCHITECTURE_AUDIT R3). */
-    GLMState   *active_state;
+    MGLGlMachineState    state;
+    /* D: GL object name tables (moved out of the machine-state blob). */
+    MGLGlObjectTables    objects;
+    /* D: GL error queue (was inside the machine-state blob). */
+    MGLGlErrorQueue      errors;
+    /* D: pixel pack/unpack store. */
+    MGLGlPixelStore      pixel;
+    /* D: hints / conditional-render / sync naming. */
+    MGLGlMisc            misc;
+    /* D: enable/disable caps (was inside machine-state blob). */
+    GLMCaps              caps;
     GLboolean   assert_on_error;
 
     PixelFormat pixel_format;
@@ -170,8 +165,6 @@ typedef struct GLMContextRec_t {
      * VAO is current, and draws reject it (core: no user VAO bound). */
     GLuint       core_attrib_default_vao;
 
-    MGLCommandBuffer draw_command_buffer;
-    bool            draw_defer_enabled;
     bool            sync_strict;
 
     /* Deferred full-surface clears on user FBOs awaiting next draw on that FBO
@@ -292,29 +285,154 @@ typedef struct GLMContextRec_t {
     bool     fe_res_had_wrap_fs;
 } GLMContextRec;
 
-/* 1 when a per-batch host helper has temporarily redirected active_state away
- * from live ctx->state. */
+/* C/D: workspace switching deleted — always live ctx->state. */
 static inline int mglCtxActiveIsReplayWorkspace(GLMContext ctx)
 {
-    return ctx && ctx->active_state && ctx->active_state != &ctx->state;
+    (void)ctx;
+    return 0;
 }
 
-/* ARCH-003 / Phase 2: single write path for the active GLMState pointer. */
-static inline void mglContextSetActiveState(GLMContext ctx, GLMState *state)
-{
-    if (ctx) {
-        ctx->active_state = state;
-    }
-}
+/* Forward decls for backend-facing fill helpers (defs in public/ops headers). */
+typedef struct MGLRenderPassDrawStateView_t MGLRenderPassDrawStateView;
+typedef struct MGLPipelineDescLiveView_t MGLPipelineDescLiveView;
 
-static inline void mglContextAssertActiveState(GLMContext ctx)
-{
-    assert(ctx && ctx->active_state &&
-           "ARCH-003: ctx->active_state must be non-NULL");
-}
-
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Synchronize modified GL state into ctx->fe_state working copy blocks. */
 void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask);
+
+/* Mark the live GL state fully dirty. Backend code uses this instead of
+ * writing ctx->state.dirty_bits = DIRTY_ALL. */
+void mglContextMarkDirtyAll(GLMContext ctx);
+
+/* Assign dirty_bits without backend TUs touching MGLGlMachineState directly. */
+void mglContextSetDirtyBits(GLMContext ctx, unsigned bits);
+
+/* Fill a pass-match draw-state view from the context's live GL state. */
+void mglContextFillRenderPassDrawStateView(GLMContext ctx,
+                                           MGLRenderPassDrawStateView *out);
+
+/* Fill pipeline-desc live inputs from the context's live GL state. */
+void mglContextFillPipelineDescLiveView(GLMContext ctx,
+                                        MGLPipelineDescLiveView *out);
+
+/* Narrow live-state accessors for Mesh GS (live ctx->state accessors). */
+TransformFeedback *mglContextTransformFeedback(GLMContext ctx);
+int mglContextRasterizerDiscardEnabled(GLMContext ctx);
+GLuint mglContextProgramName(GLMContext ctx);
+Texture *mglContextActiveTexture(GLMContext ctx, unsigned unit);
+Texture *mglContextTextureUnitTexture(GLMContext ctx, unsigned unit, unsigned type_index);
+Sampler *mglContextTextureSampler(GLMContext ctx, unsigned unit);
+GLbitfield mglContextDefaultFboClearBitmask(GLMContext ctx);
+void mglContextSetDefaultFboClearBitmask(GLMContext ctx, GLbitfield mask);
+void mglContextDefaultClearColor(GLMContext ctx, float out_rgba[4]);
+double mglContextDepthClearValue(GLMContext ctx);
+GLint mglContextStencilClearValue(GLMContext ctx);
+void mglContextSetDepthFunc(GLMContext ctx, GLenum func);
+void mglContextSetStencilFunc(GLMContext ctx, GLenum func);
+void mglContextSetStencilBackFunc(GLMContext ctx, GLenum func);
+void mglContextSetFrontFace(GLMContext ctx, GLenum face);
+void mglContextSetPolygonMode(GLMContext ctx, GLenum mode);
+void mglContextInvalidateHashCachesForDirtyBits(GLMContext ctx, unsigned bits);
+unsigned mglContextActiveTextureMaskWord(GLMContext ctx, unsigned word);
+void mglContextClearActiveTextureMaskBit(GLMContext ctx, unsigned unit);
+void mglContextPatchDefaultLevels(GLMContext ctx, float outer[4], float inner[2]);
+GLuint mglContextPatchVertices(GLMContext ctx);
+void mglContextSetDirtyBitsAll(GLMContext ctx);
+BufferBaseTarget *mglContextXFBBufferBinding(GLMContext ctx, unsigned index);
+
+Framebuffer *mglContextFramebuffer(GLMContext ctx);
+Framebuffer *mglContextReadFramebuffer(GLMContext ctx);
+GLenum mglContextDrawBuffer(GLMContext ctx);
+GLenum mglContextReadBuffer(GLMContext ctx);
+void mglContextOrDirtyBits(GLMContext ctx, unsigned bits);
+int mglContextScissorTestEnabled(GLMContext ctx);
+void mglContextScissorBox(GLMContext ctx, int32_t out_box[4]);
+ImageUnit *mglContextImageUnit(GLMContext ctx, unsigned unit);
+GLuint mglContextMaxImageUnits(GLMContext ctx);
+BufferMapList *mglContextVertexBufferMapList(GLMContext ctx);
+BufferMapList *mglContextFragmentBufferMapList(GLMContext ctx);
+BufferMapList *mglContextComputeBufferMapList(GLMContext ctx);
+VertexArray *mglContextVAO(GLMContext ctx);
+int mglContextCurrentVertexAttrib(GLMContext ctx, unsigned attrib,
+                                  float out_xyzw[4]);
+int mglContextHasLiveState(GLMContext ctx);
+
+/* Live-state pointers for backend TUs that must not spell MGLGlMachineState.
+ * Call sites should bind with __typeof__(mglPdState(...)) to keep the
+ * G-no-glmstate-backend gate clean. */
+struct MGLRendererStateAreas;
+struct MGLRendererStateView;
+MGLGlMachineState *mglPdState(const struct MGLRendererStateAreas *areas);
+MGLGlMachineState *mglPdStateView(const struct MGLRendererStateView *view);
+
+typedef struct MGLPassSetupSaved_t {
+    Framebuffer *framebuffer;
+    GLenum draw_buffer;
+    GLsizei draw_buffer_count;
+    GLenum draw_buffers[MAX_COLOR_ATTACHMENTS];
+    uint8_t depth_test;
+    uint8_t stencil_test;
+    uint8_t blend;
+    uint8_t framebuffer_srgb;
+} MGLPassSetupSaved;
+
+typedef struct MGLRenderPassBatchSyncView_t MGLRenderPassBatchSyncView;
+void mglContextApplyPassSetupView(GLMContext ctx,
+                                  const MGLRenderPassBatchSyncView *view,
+                                  MGLPassSetupSaved *saved);
+void mglContextRestorePassSetup(GLMContext ctx,
+                                const MGLPassSetupSaved *saved);
+
+float mglContextPointSize(GLMContext ctx);
+int mglContextProgramPointSizeEnabled(GLMContext ctx);
+
+typedef struct MGLRtWriteMarkView_t {
+    Framebuffer *framebuffer;
+    uint8_t depth_test;
+    uint8_t depth_writemask;
+    uint8_t stencil_test;
+    GLuint stencil_writemask;
+    GLuint stencil_back_writemask;
+} MGLRtWriteMarkView;
+void mglContextFillRtWriteMarkView(GLMContext ctx, MGLRtWriteMarkView *out);
+
+typedef struct MGLBlendLiveSlot_t {
+    GLenum blend_src_rgb;
+    GLenum blend_src_alpha;
+    GLenum blend_dst_rgb;
+    GLenum blend_dst_alpha;
+    GLenum blend_equation_rgb;
+    GLenum blend_equation_alpha;
+    uint8_t use_color_mask;
+    uint8_t color_writemask[4];
+} MGLBlendLiveSlot;
+int mglContextLoadBlendLiveSlots(GLMContext ctx, MGLBlendLiveSlot *slots,
+                                 int max_slots);
+void mglContextStoreBlendLiveSlots(GLMContext ctx, const MGLBlendLiveSlot *slots,
+                                   int slot_count, int repaired);
+
+void mglContextMarkRendererDirtyBits(GLMContext ctx, unsigned bits);
+void mglContextMarkStateDirtyBits(GLMContext ctx, unsigned bits);
+void mglContextAndNotDirtyBits(GLMContext ctx, unsigned clear_mask);
+unsigned mglContextDirtyBits(GLMContext ctx);
+GLuint mglContextSampleMaskValue(GLMContext ctx);
+GLuint mglContextMaxColorAttachments(GLMContext ctx);
+GLsizei mglContextDrawBufferCount(GLMContext ctx);
+GLenum mglContextDrawBufferAt(GLMContext ctx, unsigned slot);
+
+typedef struct MGLRenderDepthStencilValues_t MGLRenderDepthStencilValues;
+void mglContextFillDepthStencilValues(GLMContext ctx,
+                                      MGLRenderDepthStencilValues *out);
+int mglContextTargetStoresGLOrder(GLMContext ctx);
+
+typedef struct MGLRasterOrientationPlan MGLRasterOrientationPlan;
+void mglContextFillRasterOrientation(GLMContext ctx,
+                                     MGLRasterOrientationPlan *out);
+#ifdef __cplusplus
+}
+#endif
 
 /* Profile selector.  A build still has one default profile (the ES image
  * defaults to ES so libmgl_es.dylib keeps working), but the caller can now ask

@@ -755,10 +755,10 @@ void mglSeedUniformInitializers(GLMContext ctx, Program *pptr)
     if (!ctx || !pptr) {
         return;
     }
-    Program *prev_prog = STATE(program);
-    GLuint prev_name = STATE(program_name);
-    STATE(program) = pptr;
-    STATE(program_name) = pptr->name;
+    Program *prev_prog = (ctx->state.program);
+    GLuint prev_name = (ctx->state.program_name);
+    (ctx->state.program) = pptr;
+    (ctx->state.program_name) = pptr->name;
 
     for (int stage = 0; stage < _MAX_SHADER_TYPES; stage++) {
         Shader *shader = pptr->shader_slots[stage];
@@ -945,6 +945,6 @@ void mglSeedUniformInitializers(GLMContext ctx, Program *pptr)
         }
     }
 
-    STATE(program) = prev_prog;
-    STATE(program_name) = prev_name;
+    (ctx->state.program) = prev_prog;
+    (ctx->state.program_name) = prev_name;
 }

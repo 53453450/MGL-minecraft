@@ -16,7 +16,7 @@
 #include "glm_context.h"
 #include "mgl_raster_orientation_plan.h"
 
-static inline int mglRasterTargetStoresGLOrder(const GLMState *state)
+static inline int mglRasterTargetStoresGLOrder(const MGLGlMachineState *state)
 {
     /* A user framebuffer's attachments; the default framebuffer is the
      * window-system target. */
@@ -24,7 +24,7 @@ static inline int mglRasterTargetStoresGLOrder(const GLMState *state)
 }
 
 static inline MGLRasterOrientationPlan
-mglRasterOrientationForState(const GLMState *state)
+mglRasterOrientationForState(const MGLGlMachineState *state)
 {
     MGLRasterOrientationInput in;
     in.clip_origin = (uint32_t)state->var.clip_origin;

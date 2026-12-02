@@ -333,9 +333,8 @@ bool mglBindingStateBindStageBufferMapEntries(
          * a second time. */
         if (!is_fragment &&
             map->resource_type == (GLuint)_ATOMIC_COUNTER_RES &&
-            areas.ctx && areas.ctx->active_state &&
-            areas.ctx->active_state->transform_feedback &&
-            areas.ctx->active_state->transform_feedback->vs_capture_replay) {
+            areas.ctx && mglContextTransformFeedback(areas.ctx) &&
+            mglContextTransformFeedback(areas.ctx)->vs_capture_replay) {
             plan.action = MGL_SB_ACTION_ISOLATE;
             plan.needs_copy_back = 0;
             if (plan.required_bytes < (uint32_t)sizeof(GLuint)) {

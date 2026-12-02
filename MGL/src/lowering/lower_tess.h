@@ -20,8 +20,8 @@ typedef enum MGLTessDomain {
 
 typedef enum MGLTessSpacing {
     MGL_TESS_SPACING_EQUAL = 0,          /* MTLTessellationPartitionModeInteger */
-    MGL_TESS_SPACING_FRACTIONAL_EVEN = 1,/* MTLTessellationPartitionModeFractionalEven */
-    MGL_TESS_SPACING_FRACTIONAL_ODD = 2, /* MTLTessellationPartitionModeFractionalOdd */
+    MGL_TESS_SPACING_FRACTIONAL_ODD = 1, /* MTLTessellationPartitionModeFractionalOdd */
+    MGL_TESS_SPACING_FRACTIONAL_EVEN = 2,/* MTLTessellationPartitionModeFractionalEven */
 } MGLTessSpacing;
 
 typedef enum MGLTessWinding {

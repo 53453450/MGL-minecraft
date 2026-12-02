@@ -94,7 +94,7 @@ static void mglRecordPipelineStatsFromIndirect(GLMContext ctx, GLenum mode,
 
     if (!ctx || drawcount <= 0)
         return;
-    buf = STATE(buffers[_DRAW_INDIRECT_BUFFER]);
+    buf = (ctx->state.buffers[_DRAW_INDIRECT_BUFFER]);
     if (!buf || !buf->data.buffer_data || buf->size <= 0)
         return;
     commandSize = arrays ? (GLsizeiptr)sizeof(DrawArraysIndirectCommand)
@@ -126,7 +126,7 @@ static void mglRecordPipelineStatsFromIndirect(GLMContext ctx, GLenum mode,
 
 static GLuint mglTraceDrawProgram(GLMContext ctx)
 {
-    return ctx ? STATE(program_name) : 0u;
+    return ctx ? (ctx->state.program_name) : 0u;
 }
 
 static bool mglValidateDrawIndirectCommands(GLMContext ctx,
@@ -136,7 +136,7 @@ static bool mglValidateDrawIndirectCommands(GLMContext ctx,
                                             GLsizei stride,
                                             GLsizeiptr commandSize)
 {
-    Buffer *buf = ctx ? STATE(buffers[_DRAW_INDIRECT_BUFFER]) : NULL;
+    Buffer *buf = ctx ? (ctx->state.buffers[_DRAW_INDIRECT_BUFFER]) : NULL;
     int non_persistent_mapped =
         (buf && buf->mapped && !(buf->access_flags & GL_MAP_PERSISTENT_BIT)) ? 1 : 0;
     if (!mglFeValidateIndirectBufferRange(ctx ? ctx->fe_state : NULL,
@@ -232,11 +232,11 @@ static bool mglUploadClientElementIndices(GLMContext ctx, GLsizei count,
         }
     }
     mglBindBuffer(ctx, GL_ELEMENT_ARRAY_BUFFER, ctx->client_element_array_buffer);
-    if (STATE(error) != GL_NO_ERROR) {
+    if ((ctx->errors.error) != GL_NO_ERROR) {
         return false;
     }
     mglBufferData(ctx, GL_ELEMENT_ARRAY_BUFFER, bytes, indices, GL_STREAM_DRAW);
-    if (STATE(error) != GL_NO_ERROR) {
+    if ((ctx->errors.error) != GL_NO_ERROR) {
         return false;
     }
     return vao->element_array.buffer != NULL;
@@ -357,7 +357,7 @@ bool processVAO(GLMContext ctx)
     if (vao->dirty_bits & DIRTY_VAO_BUFFER_BASE)
     {
         // map buffer bindings to vertex array
-        for(int i=0; i<STATE(max_vertex_attribs); i++)
+        for(int i=0; i<(ctx->state.max_vertex_attribs); i++)
         {
             if (vao->enabled_attribs & (0x1 << i))
             {
@@ -405,7 +405,7 @@ bool validate_vao(GLMContext ctx, bool uses_elements)
     }
 
     // no attribs enabled..
-    // if (VAO_STATE(enabled_attribs) == 0)
+    // if ((ctx->state.vao->enabled_attribs) == 0)
     //    return false;
 
     if (vao->dirty_bits)
@@ -459,7 +459,7 @@ bool validate_vao(GLMContext ctx, bool uses_elements)
  * xfb_captures_data_from_correct_stage, negative {VS,TCS,FS} pipeline case). */
 static bool program_missing_tes_for_patches(GLMContext ctx, GLenum mode)
 {
-    GLMState *st = ctx ? ctx->active_state : NULL;
+    MGLGlMachineState *st = ctx ? &ctx->state : NULL;
     if (!st || mode != GL_PATCHES) return false;
 
     Program *program = st->program;
@@ -480,13 +480,13 @@ static bool program_missing_tes_for_patches(GLMContext ctx, GLenum mode)
  * shader lacks the matching blend_support_* qualifier. */
 static bool mglAdvancedBlendDrawAllowed(GLMContext ctx)
 {
-    GLMState *st = ctx ? ctx->active_state : NULL;
-    if (!st || !st->caps.blend)
+    MGLGlMachineState *st = ctx ? &ctx->state : NULL;
+    if (!st || !ctx->caps.blend)
         return true;
     const GLsizei count = mglMetalDrawBufferCount(ctx);
     int equation = -1;
     for (GLsizei i = 0; i < count && equation < 0; i++) {
-        if (st->caps.blendi[i] &&
+        if (ctx->caps.blendi[i] &&
             !mglDrawBufferIsNone((uint32_t)mglMetalDrawBufferAt(ctx, (GLuint)i)))
             equation = mglAdvancedBlendEquationIndex(st->var.blend_equation_rgb[i]);
     }
@@ -505,7 +505,7 @@ static bool mglAdvancedBlendDrawAllowed(GLMContext ctx)
 
 bool validate_program(GLMContext ctx, GLenum mode)
 {
-    GLMState *st = ctx ? ctx->active_state : NULL;
+    MGLGlMachineState *st = ctx ? &ctx->state : NULL;
     Program *program = st ? st->program : NULL;
 
     if (program) {
@@ -686,7 +686,7 @@ static void mglCPUFeedbackReadAttrib(GLMContext ctx,
 
     VertexAttrib *attrib = &vao->attrib[attribIndex];
     if (((vao->enabled_attribs >> attribIndex) & 1u) == 0u) {
-        CurrentVertexAttrib *current = &STATE(current_vertex_attrib)[attribIndex];
+        CurrentVertexAttrib *current = &(ctx->state.current_vertex_attrib)[attribIndex];
         out[0] = current->f[0];
         out[1] = current->f[1];
         out[2] = current->f[2];
@@ -919,14 +919,14 @@ static bool mglCPUFeedbackResolveXFBSlot(GLMContext ctx,
                                          GLsizeiptr *sizeOut)
 {
     GLuint slotIndex = 0;
-    if (STATE(program) &&
-        STATE(program)->transform_feedback_buffer_mode == GL_SEPARATE_ATTRIBS) {
+    if ((ctx->state.program) &&
+        (ctx->state.program)->transform_feedback_buffer_mode == GL_SEPARATE_ATTRIBS) {
         slotIndex = varying;
     }
     if (slotIndex >= MAX_BINDABLE_BUFFERS) {
         return false;
     }
-    BufferBaseTarget *slot = &STATE(buffer_base)[_TRANSFORM_FEEDBACK_BUFFER].buffers[slotIndex];
+    BufferBaseTarget *slot = &(ctx->state.buffer_base)[_TRANSFORM_FEEDBACK_BUFFER].buffers[slotIndex];
     Buffer *buffer = slot->buf;
     if (!buffer || !buffer->data.buffer_data || buffer->size <= 0) {
         return false;
@@ -1100,11 +1100,11 @@ static void mglCPUFeedbackFlushAndCount(GLMContext ctx,
     }
 
     GLuint64 generated = mglCPUFeedbackPrimitiveCount(
-        STATE(transform_feedback)->primitive_mode, totalVertices);
+        (ctx->state.transform_feedback)->primitive_mode, totalVertices);
     GLuint64 written = mglCPUFeedbackPrimitiveCount(
-        STATE(transform_feedback)->primitive_mode, capturedVertices);
-    STATE(transform_feedback)->primitives_generated = generated;
-    STATE(transform_feedback)->primitives_written = written;
+        (ctx->state.transform_feedback)->primitive_mode, capturedVertices);
+    (ctx->state.transform_feedback)->primitives_generated = generated;
+    (ctx->state.transform_feedback)->primitives_written = written;
     mglRecordActivePrimitiveQueryDraw(ctx, generated, written);
 }
 
@@ -1313,9 +1313,9 @@ static bool mglCPUFeedbackCaptureGate(GLMContext ctx,
                                       VertexArray **vaoOut)
 {
     if (!ctx ||
-        !STATE(transform_feedback) ||
-        !STATE(transform_feedback)->active ||
-        STATE(transform_feedback)->paused) {
+        !(ctx->state.transform_feedback) ||
+        !(ctx->state.transform_feedback)->active ||
+        (ctx->state.transform_feedback)->paused) {
         mglCPUFeedbackGateReject(0u);
         return false;
     }
@@ -1327,8 +1327,8 @@ static bool mglCPUFeedbackCaptureGate(GLMContext ctx,
      * stages executed on the GPU path, so CPU passthrough capture must not
      * swallow such draws. */
     Program *program = NULL;
-    if (STATE(program_pipeline)) {
-        ProgramPipeline *pipeline = STATE(program_pipeline);
+    if ((ctx->state.program_pipeline)) {
+        ProgramPipeline *pipeline = (ctx->state.program_pipeline);
         if (pipeline->stage_programs[_GEOMETRY_SHADER] ||
             pipeline->stage_programs[_TESS_CONTROL_SHADER] ||
             pipeline->stage_programs[_TESS_EVALUATION_SHADER]) {
@@ -1337,7 +1337,7 @@ static bool mglCPUFeedbackCaptureGate(GLMContext ctx,
         }
         program = pipeline->stage_programs[_VERTEX_SHADER];
     } else {
-        program = STATE(program);
+        program = (ctx->state.program);
     }
     if (!program ||
         program->transform_feedback_varying_count <= 0 ||
@@ -1350,12 +1350,12 @@ static bool mglCPUFeedbackCaptureGate(GLMContext ctx,
     /* GL spec: for a program without a geometry shader, the draw primitive
      * mode must match the transform-feedback primitive mode. */
     if (!program->shader_slots[_GEOMETRY_SHADER] &&
-        mode != STATE(transform_feedback)->primitive_mode) {
+        mode != (ctx->state.transform_feedback)->primitive_mode) {
         mglCPUFeedbackGateReject(3u);
         return false;
     }
 
-    VertexArray *vao = STATE(vao);
+    VertexArray *vao = (ctx->state.vao);
     if (!vao) {
         /* Core profile: no VAO bound ⇒ fail the XFB capture gate
          * (draw path already rejects via validate_vao). */
@@ -1382,8 +1382,8 @@ bool mglTryCPUTransformFeedbackCapture(GLMContext ctx,
     }
     if (count <= 0) {
         /* Nothing to capture, but XFB is active: record zero primitives. */
-        STATE(transform_feedback)->primitives_generated = 0;
-        STATE(transform_feedback)->primitives_written = 0;
+        (ctx->state.transform_feedback)->primitives_generated = 0;
+        (ctx->state.transform_feedback)->primitives_written = 0;
         mglRecordActivePrimitiveQueryDraw(ctx, 0, 0);
         return true;
     }
@@ -1470,8 +1470,8 @@ bool mglTryCPUTransformFeedbackCaptureElements(GLMContext ctx,
         return false;
     }
     if (count <= 0) {
-        STATE(transform_feedback)->primitives_generated = 0;
-        STATE(transform_feedback)->primitives_written = 0;
+        (ctx->state.transform_feedback)->primitives_generated = 0;
+        (ctx->state.transform_feedback)->primitives_written = 0;
         mglRecordActivePrimitiveQueryDraw(ctx, 0, 0);
         return true;
     }
@@ -1601,12 +1601,12 @@ static Program *mglCurrentGeometryDrawProgram(GLMContext ctx)
     if (!ctx) {
         return NULL;
     }
-    if (STATE(program_name) != 0u) {
-        Program *program = STATE(program);
+    if ((ctx->state.program_name) != 0u) {
+        Program *program = (ctx->state.program);
         return program && program->shader_slots[_GEOMETRY_SHADER]
             ? program : NULL;
     }
-    ProgramPipeline *pipeline = STATE(program_pipeline);
+    ProgramPipeline *pipeline = (ctx->state.program_pipeline);
     return pipeline ? pipeline->stage_programs[_GEOMETRY_SHADER] : NULL;
 }
 
@@ -1713,7 +1713,7 @@ static int mglExpandQuadsCommand(GLMContext ctx, const MGLDrawCommand *src,
  * after the v2 draw. Fold it into the packet and drop the pending entry. */
 static void mglV2TakePendingClear(GLMContext ctx)
 {
-    Framebuffer *fbo = STATE(framebuffer);
+    Framebuffer *fbo = (ctx->state.framebuffer);
     if (!ctx || !fbo || !ctx->fe_recorder || !ctx->fe_state ||
         ctx->pending_clear_fbo_count == 0u)
         return;
@@ -1842,7 +1842,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
     }
 
     if (ctx->pending_clear_fbo_count > 0u) {
-        mglFlushPendingFBOClears(ctx, STATE(framebuffer));
+        mglFlushPendingFBOClears(ctx, (ctx->state.framebuffer));
     }
 
     /* S7.25: XFB active without GS/tess — draw mode must match
@@ -1852,9 +1852,9 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
      * with UseProgram(0) inspect pipeline stage slots, not the VS program
      * (a VS-only separable object has no tess slots even when TCS/TES are
      * bound on the pipeline). */
-    Program *mono = STATE(program);
-    ProgramPipeline *pp = (!mono && STATE(program_name) == 0u)
-        ? STATE(program_pipeline) : NULL;
+    Program *mono = (ctx->state.program);
+    ProgramPipeline *pp = (!mono && (ctx->state.program_name) == 0u)
+        ? (ctx->state.program_pipeline) : NULL;
     int has_gs = 0, has_tcs = 0, has_tes = 0;
     Program *vs = NULL;
     if (mono) {
@@ -1884,9 +1884,9 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
             return;
         }
     }
-    bool xfb_capturing = STATE(transform_feedback) &&
-        STATE(transform_feedback)->active &&
-        !STATE(transform_feedback)->paused;
+    bool xfb_capturing = (ctx->state.transform_feedback) &&
+        (ctx->state.transform_feedback)->active &&
+        !(ctx->state.transform_feedback)->paused;
     if (!mglFeValidateTessDrawMode(ctx ? ctx->fe_state : NULL,
                                    has_tcs, has_tes, (uint32_t)cmd->mode,
                                    mglDrawFeErrorSink, ctx)) {
@@ -1895,7 +1895,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
     if (xfb_capturing && vs) {
         if (!mglFeValidateXfbDrawMode(ctx ? ctx->fe_state : NULL,
                                       1,
-                                      (uint32_t)STATE(transform_feedback)->primitive_mode,
+                                      (uint32_t)(ctx->state.transform_feedback)->primitive_mode,
                                       (has_gs || has_tcs || has_tes) ? 1 : 0,
                                       (uint32_t)cmd->mode,
                                       mglDrawFeErrorSink, ctx)) {
@@ -1955,7 +1955,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         has_gs && !has_tcs && !has_tes && !indexed &&
         (instanced ? cmd->instanceCount : 1) == 1) {
         const int sep = mesh_prog_early->mesh_gs_xfb_separate != 0;
-        const GLenum xfb_mode = STATE(transform_feedback)->primitive_mode;
+        const GLenum xfb_mode = (ctx->state.transform_feedback)->primitive_mode;
         const int mode_ok =
             (!sep &&
              ((xfb_mode == GL_POINTS && cmd->mode == GL_POINTS &&
@@ -1974,11 +1974,11 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                 (cmd->mode == GL_TRIANGLES &&
                  mesh_prog_early->geometry_input_type == GL_TRIANGLES)))));
         if (mode_ok) {
-            TransformFeedback *xfb = STATE(transform_feedback);
+            TransformFeedback *xfb = (ctx->state.transform_feedback);
             mesh_xfb_verts = xfb_mode == GL_POINTS ? 1u
                              : xfb_mode == GL_LINES ? 2u : 3u;
             BufferBaseTarget *xslot =
-                &STATE(buffer_base)[_TRANSFORM_FEEDBACK_BUFFER].buffers[0];
+                &(ctx->state.buffer_base)[_TRANSFORM_FEEDBACK_BUFFER].buffers[0];
             Buffer *xbuf = xslot->buf;
             uint32_t in_prims = (cmd->mode == GL_POINTS)
                                     ? (uint32_t)cmd->count
@@ -1999,7 +1999,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                 uint32_t off1 = 0u;
                 if (sep) {
                     BufferBaseTarget *yslot =
-                        &STATE(buffer_base)[_TRANSFORM_FEEDBACK_BUFFER].buffers[1];
+                        &(ctx->state.buffer_base)[_TRANSFORM_FEEDBACK_BUFFER].buffers[1];
                     Buffer *ybuf = yslot->buf;
                     uint64_t per1 = (uint64_t)mesh_xfb_verts *
                                     mesh_prog_early->mesh_gs_xfb_stride1;
@@ -2068,7 +2068,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         uint32_t mesh_smp_id = 0u;
         if (mesh_prog && mesh_prog->mesh_gs_atomic) {
             const BufferBaseTarget *ab =
-                &STATE(buffer_base)[_ATOMIC_COUNTER_BUFFER].buffers[0];
+                &(ctx->state.buffer_base)[_ATOMIC_COUNTER_BUFFER].buffers[0];
             if (ab->buf && ab->offset <= 0) {
                 mesh_atomic_id = mglRenderBufferEnsureV2ResourceId(ab->buf);
                 /* The mesh shader stores the counter. The CPU shadow is no
@@ -2079,7 +2079,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         if (mesh_prog && mesh_prog->mesh_gs_ssbo &&
             mesh_prog->mesh_gs_ssbo_binding < MAX_BINDABLE_BUFFERS) {
             const BufferBaseTarget *sb =
-                &STATE(buffer_base)[_SHADER_STORAGE_BUFFER]
+                &(ctx->state.buffer_base)[_SHADER_STORAGE_BUFFER]
                      .buffers[mesh_prog->mesh_gs_ssbo_binding];
             if (sb->buf && sb->offset <= 0) {
                 GLsizeiptr nbytes = sb->size > 0 ? sb->size : sb->buf->size;
@@ -2091,17 +2091,17 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         if (mesh_prog && mesh_prog->mesh_gs_ubo &&
             mesh_prog->mesh_gs_ubo_binding < MAX_BINDABLE_BUFFERS) {
             const BufferBaseTarget *ub =
-                &STATE(buffer_base)[_UNIFORM_BUFFER]
+                &(ctx->state.buffer_base)[_UNIFORM_BUFFER]
                      .buffers[mesh_prog->mesh_gs_ubo_binding];
             if (ub->buf && ub->offset <= 0)
                 mesh_ubo_id = mglRenderBufferEnsureV2ResourceId(ub->buf);
         }
         if (mesh_prog && mesh_prog->mesh_gs_image &&
-            STATE(image_units)[1].tex)
-            mesh_image_id = mglRenderTextureV2ResourceId(STATE(image_units)[1].tex);
-        if (mesh_prog && mesh_prog->mesh_gs_tex && STATE(active_textures)[0]) {
-            Texture *tx = STATE(active_textures)[0];
-            Sampler *sm = STATE(texture_samplers)[0];
+            (ctx->state.image_units)[1].tex)
+            mesh_image_id = mglRenderTextureV2ResourceId((ctx->state.image_units)[1].tex);
+        if (mesh_prog && mesh_prog->mesh_gs_tex && (ctx->state.active_textures)[0]) {
+            Texture *tx = (ctx->state.active_textures)[0];
+            Sampler *sm = (ctx->state.texture_samplers)[0];
             mesh_tex_id = mglRenderTextureV2ResourceId(tx);
             mesh_smp_id = sm ? mglRenderSamplerV2ResourceId(sm)
                              : mglRenderTextureV2SamplerId(tx);
@@ -2134,8 +2134,8 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
             has_gs && !has_tcs && !has_tes && !xfb_capturing &&
             mesh_mode_ok && mesh_plain_ok && mesh_res_ok &&
             (!mesh_prog->mesh_gs_atomic || mesh_atomic_id != 0u);
-        const GLuint patch_verts = STATE(var).patch_vertices
-                                       ? STATE(var).patch_vertices
+        const GLuint patch_verts = (ctx->state.var).patch_vertices
+                                       ? (ctx->state.var).patch_vertices
                                        : 3u;
         const GLuint mesh_in =
             (mesh_prog && mesh_prog->mesh_gs_patch_verts)
@@ -2147,9 +2147,9 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         int tess_iso_segs = 0;
         int tess_fan_emit = 1;
         if (mesh_prog && mesh_prog->mesh_gs_level_gate == 2u && xfb_capturing) {
-            TransformFeedback *txfb = STATE(transform_feedback);
+            TransformFeedback *txfb = (ctx->state.transform_feedback);
             BufferBaseTarget *xslot =
-                &STATE(buffer_base)[_TRANSFORM_FEEDBACK_BUFFER].buffers[0];
+                &(ctx->state.buffer_base)[_TRANSFORM_FEEDBACK_BUFFER].buffers[0];
             Buffer *xbuf = xslot ? xslot->buf : NULL;
             if (txfb && xbuf) {
                 uint64_t cursor = (uint64_t)xslot->offset +
@@ -2164,8 +2164,8 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         }
         int levels_ok = 1;
         if (mesh_prog && mesh_prog->mesh_gs_level_gate == 1u) {
-            const GLfloat *outer = STATE(var).patch_default_outer_level;
-            const GLfloat *inner = STATE(var).patch_default_inner_level;
+            const GLfloat *outer = (ctx->state.var).patch_default_outer_level;
+            const GLfloat *inner = (ctx->state.var).patch_default_inner_level;
             if (outer[0] == 0.f && outer[1] == 0.f && outer[2] == 0.f) {
                 levels_ok = 1;
                 tess_fan_emit = 0;
@@ -2174,11 +2174,11 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                             inner[0] == 2.f;
             }
         } else if (mesh_prog && mesh_prog->mesh_gs_level_gate == 2u) {
-            const GLfloat *outer = STATE(var).patch_default_outer_level;
+            const GLfloat *outer = (ctx->state.var).patch_default_outer_level;
             levels_ok = outer[0] == 4.f && outer[1] == 2.f;
         } else if (mesh_prog && mesh_prog->mesh_gs_level_gate == 3u) {
-            const GLfloat *outer = STATE(var).patch_default_outer_level;
-            const GLfloat *inner = STATE(var).patch_default_inner_level;
+            const GLfloat *outer = (ctx->state.var).patch_default_outer_level;
+            const GLfloat *inner = (ctx->state.var).patch_default_inner_level;
             const int ni = (int)inner[0];
             levels_ok = outer[0] == 1.f && outer[1] == 1.f && outer[2] == 1.f &&
                         outer[3] == 1.f && inner[0] == inner[1] &&
@@ -2186,20 +2186,20 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
             if (levels_ok)
                 tess_inner_n = ni;
         } else if (mesh_prog && mesh_prog->mesh_gs_level_gate == 4u) {
-            const GLfloat *outer = STATE(var).patch_default_outer_level;
+            const GLfloat *outer = (ctx->state.var).patch_default_outer_level;
             levels_ok = outer[0] == 4.f && outer[1] == 2.f;
         } else if (mesh_prog && mesh_prog->mesh_gs_level_gate == 5u) {
-            const GLfloat *outer = STATE(var).patch_default_outer_level;
-            const GLfloat *inner = STATE(var).patch_default_inner_level;
+            const GLfloat *outer = (ctx->state.var).patch_default_outer_level;
+            const GLfloat *inner = (ctx->state.var).patch_default_inner_level;
             levels_ok = outer[0] == 1.f && outer[1] == 1.f && outer[2] == 1.f &&
                         outer[3] == 1.f && inner[0] == 3.f && inner[1] == 3.f;
         } else if (mesh_prog && mesh_prog->mesh_gs_level_gate == 6u) {
-            const GLfloat *outer = STATE(var).patch_default_outer_level;
-            const GLfloat *inner = STATE(var).patch_default_inner_level;
+            const GLfloat *outer = (ctx->state.var).patch_default_outer_level;
+            const GLfloat *inner = (ctx->state.var).patch_default_inner_level;
             levels_ok = outer[0] == 1.f && outer[1] == 1.f && outer[2] == 1.f &&
                         inner[0] == 3.f;
         } else if (mesh_prog && mesh_prog->mesh_gs_level_gate == 7u) {
-            const GLfloat *outer = STATE(var).patch_default_outer_level;
+            const GLfloat *outer = (ctx->state.var).patch_default_outer_level;
             const int nl = (int)outer[0];
             const int ns = (int)outer[1];
             levels_ok = outer[0] == (GLfloat)nl && outer[1] == (GLfloat)ns &&
@@ -2215,9 +2215,17 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
             (!xfb_capturing || tess_xfb_id != 0u) &&
             cmd->mode == GL_PATCHES && patch_verts == mesh_in && levels_ok &&
             cmd->count > 0 && (cmd->count % (GLsizei)mesh_in) == 0;
+        /* Env-gated native Metal tess: record packet and skip the legacy
+         * immediate stack. TES+GS / XFB stay on legacy / mesh for now. */
+        const int native_tess =
+            mglEnvFlagIsEnabled(MGL_ENV_V2_NATIVE_TESS) &&
+            mglRenderV2OnlyEnabled() && !mesh_tess &&
+            has_tes && !has_gs && !xfb_capturing &&
+            cmd->mode == GL_PATCHES && cmd->count > 0;
         if ((mglRenderV2OnlyEnabled() &&
              !has_gs && !has_tcs && !has_tes && !xfb_capturing &&
-             cmd->mode != GL_PATCHES) || mesh_point || mesh_dyn || mesh_tess)
+             cmd->mode != GL_PATCHES) || mesh_point || mesh_dyn || mesh_tess ||
+            native_tess)
             mglV2TakePendingClear(ctx);
         uint32_t inst = instanced ? (uint32_t)cmd->instanceCount : 1u;
         uint16_t cull_flags = 0u;
@@ -2342,13 +2350,13 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         if (mesh_tess && (mesh_prog->mesh_gs_level_gate == 11u ||
                           mesh_prog->mesh_gs_level_gate == 12u)) {
             int32_t words[4] = {
-                (int32_t)STATE(image_units)[1].level,
-                (int32_t)STATE(image_units)[2].level, 0, 0};
+                (int32_t)(ctx->state.image_units)[1].level,
+                (int32_t)(ctx->state.image_units)[2].level, 0, 0};
             mglRenderV2NoteMeshPlain(words);
             cull_flags = (uint16_t)(cull_flags | MGL_PKT_FLAG_MESH_PLAIN);
             const int nimg = mesh_prog->mesh_gs_level_gate == 12u ? 8 : 3;
             for (int iu = 0; iu < nimg; ++iu) {
-                Texture *it = STATE(image_units)[iu].tex;
+                Texture *it = (ctx->state.image_units)[iu].tex;
                 if (it && mglRenderTextureV2ResourceId(it) == 0u)
                     mglRendererBindTexture(ctx, it);
                 uint32_t iid = it ? mglRenderTextureV2ResourceId(it) : 0u;
@@ -2371,9 +2379,11 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
             uint16_t pkt_flags = cull_flags;
             if (cmd->indexType == GL_UNSIGNED_INT)
                 pkt_flags |= (uint16_t)MGL_PKT_FLAG_INDEX_U32;
-            else if ((mesh_dyn || mesh_tess) && cmd->indexType == GL_UNSIGNED_SHORT)
+            else if ((mesh_dyn || mesh_tess || native_tess) &&
+                     cmd->indexType == GL_UNSIGNED_SHORT)
                 pkt_flags |= (uint16_t)MGL_PKT_FLAG_INDEX_U16;
-            else if ((mesh_dyn || mesh_tess) && cmd->indexType == GL_UNSIGNED_BYTE)
+            else if ((mesh_dyn || mesh_tess || native_tess) &&
+                     cmd->indexType == GL_UNSIGNED_BYTE)
                 pkt_flags |= (uint16_t)MGL_PKT_FLAG_INDEX_U8;
             if ((mesh_dyn || mesh_tess) && cmd->baseInstance != 0u) {
                 mglRenderV2NoteMeshBase(cmd->baseInstance);
@@ -2389,7 +2399,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         if ((mglRenderV2OnlyEnabled() &&
              !has_gs && !has_tcs && !has_tes && !xfb_capturing &&
              cmd->mode != GL_PATCHES) || mesh_point || mesh_dyn || mesh_xfb ||
-            mesh_tess) {
+            mesh_tess || native_tess) {
             if ((mesh_dyn || mesh_xfb) && mesh_prog &&
                 mesh_prog->mesh_gs_out_prims != 0u) {
                 uint32_t ip = (uint32_t)cmd->count;
@@ -2453,8 +2463,8 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                                            : (GLuint64)patches * inst * per;
                     GLuint64 w = mesh_prog->mesh_gs_level_gate == 2u ? n : 0u;
                     mglRecordActivePrimitiveQueryDraw(ctx, n, w);
-                    if (w != 0u && STATE(transform_feedback))
-                        STATE(transform_feedback)->buffer_write_offsets[0] +=
+                    if (w != 0u && (ctx->state.transform_feedback))
+                        (ctx->state.transform_feedback)->buffer_write_offsets[0] +=
                             w * 2u * 8u;
                 }
             }
@@ -2510,10 +2520,10 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                         written = mesh_xfb_prims;
                 }
                 mglRecordActivePrimitiveQueryDraw(ctx, mesh_xfb_prims, written);
-                STATE(transform_feedback)->buffer_write_offsets[0] +=
+                (ctx->state.transform_feedback)->buffer_write_offsets[0] +=
                     written * mesh_xfb_verts * mesh_prog_early->mesh_gs_xfb_stride;
                 if (mesh_prog_early->mesh_gs_xfb_separate)
-                    STATE(transform_feedback)->buffer_write_offsets[1] +=
+                    (ctx->state.transform_feedback)->buffer_write_offsets[1] +=
                         written * mesh_xfb_verts * mesh_prog_early->mesh_gs_xfb_stride1;
             }
             /* Legacy batch flush is what marks the attachment GPU-authoritative.
@@ -2857,12 +2867,12 @@ void mglDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirect)
 
     mglFlushCommandBuffer(ctx);
     if (ctx->pending_clear_fbo_count > 0u) {
-        mglFlushPendingFBOClears(ctx, STATE(framebuffer));
+        mglFlushPendingFBOClears(ctx, (ctx->state.framebuffer));
     }
     mglTraceLogExternal("DRAW_ARRAYS_INDIRECT_FRONTEND_DISPATCH mode=0x%x indirect=%p program=%u",
                         (unsigned)mode, indirect, (unsigned)mglTraceDrawProgram(ctx));
     if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
-        Buffer *ibuf = STATE(buffers[_DRAW_INDIRECT_BUFFER]);
+        Buffer *ibuf = (ctx->state.buffers[_DRAW_INDIRECT_BUFFER]);
         uint32_t rid = mglRenderBufferEnsureV2ResourceId(ibuf);
         if (rid != MGL_RESOURCE_ID_INVALID) {
             mglContextSyncFeBlocks(ctx,
@@ -2947,12 +2957,12 @@ void mglDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, const voi
 
     mglFlushCommandBuffer(ctx);
     if (ctx->pending_clear_fbo_count > 0u) {
-        mglFlushPendingFBOClears(ctx, STATE(framebuffer));
+        mglFlushPendingFBOClears(ctx, (ctx->state.framebuffer));
     }
     mglTraceLogExternal("DRAW_ELEMENTS_INDIRECT_FRONTEND_DISPATCH mode=0x%x type=0x%x indirect=%p program=%u",
                         (unsigned)mode, (unsigned)type, indirect, (unsigned)mglTraceDrawProgram(ctx));
     if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
-        Buffer *ibuf = STATE(buffers[_DRAW_INDIRECT_BUFFER]);
+        Buffer *ibuf = (ctx->state.buffers[_DRAW_INDIRECT_BUFFER]);
         uint32_t rid = mglRenderBufferEnsureV2ResourceId(ibuf);
         if (rid != MGL_RESOURCE_ID_INVALID) {
             mglContextSyncFeBlocks(ctx,
@@ -3029,13 +3039,13 @@ void mglDrawElementsInstancedBaseVertexBaseInstance(GLMContext ctx, GLenum mode,
  * VS-only XFB capture (same gate as mglDrawDispatch's xfbImmediate). */
 static bool mglMultiDrawNeedsXfbImmediate(GLMContext ctx)
 {
-    if (!STATE(transform_feedback) || !STATE(transform_feedback)->active ||
-        STATE(transform_feedback)->paused) {
+    if (!(ctx->state.transform_feedback) || !(ctx->state.transform_feedback)->active ||
+        (ctx->state.transform_feedback)->paused) {
         return false;
     }
-    Program *vs_prog = STATE(program_pipeline)
-                           ? STATE(program_pipeline)->stage_programs[_VERTEX_SHADER]
-                           : (STATE(program_name) != 0u ? STATE(program) : NULL);
+    Program *vs_prog = (ctx->state.program_pipeline)
+                           ? (ctx->state.program_pipeline)->stage_programs[_VERTEX_SHADER]
+                           : ((ctx->state.program_name) != 0u ? (ctx->state.program) : NULL);
     return mglXfbVsOnlyEligible(vs_prog);
 }
 
@@ -3074,7 +3084,7 @@ static int mglV2OnlyExpandCullIndirect(GLMContext ctx, GLenum mode, GLenum type,
 
     if (!mglRenderV2OnlyEnabled() || !mglDrawHostUsesCullDistance(ctx))
         return 0;
-    buf = STATE(buffers[_DRAW_INDIRECT_BUFFER]);
+    buf = (ctx->state.buffers[_DRAW_INDIRECT_BUFFER]);
     if (!buf || !buf->data.buffer_data)
         return 0;
     commandSize = arrays ? (GLsizeiptr)sizeof(DrawArraysIndirectCommand)
@@ -3132,11 +3142,11 @@ static int mglMeshDynPointsDraw(GLMContext ctx, GLenum mode)
 
     if (!mglRenderV2OnlyEnabled() || !ctx)
         return 0;
-    if (STATE(transform_feedback) && STATE(transform_feedback)->active &&
-        !STATE(transform_feedback)->paused)
+    if ((ctx->state.transform_feedback) && (ctx->state.transform_feedback)->active &&
+        !(ctx->state.transform_feedback)->paused)
         return 0;
-    mono = STATE(program);
-    pp = (!mono && STATE(program_name) == 0u) ? STATE(program_pipeline) : NULL;
+    mono = (ctx->state.program);
+    pp = (!mono && (ctx->state.program_name) == 0u) ? (ctx->state.program_pipeline) : NULL;
     prog = mono;
     if (mono) {
         has_gs = mono->shader_slots[_GEOMETRY_SHADER] != NULL;
@@ -3167,11 +3177,11 @@ static int mglMeshTessPatchDraw(GLMContext ctx, GLenum mode)
 
     if (!mglRenderV2OnlyEnabled() || !ctx || mode != GL_PATCHES)
         return 0;
-    if (STATE(transform_feedback) && STATE(transform_feedback)->active &&
-        !STATE(transform_feedback)->paused)
+    if ((ctx->state.transform_feedback) && (ctx->state.transform_feedback)->active &&
+        !(ctx->state.transform_feedback)->paused)
         return 0;
-    mono = STATE(program);
-    pp = (!mono && STATE(program_name) == 0u) ? STATE(program_pipeline) : NULL;
+    mono = (ctx->state.program);
+    pp = (!mono && (ctx->state.program_name) == 0u) ? (ctx->state.program_pipeline) : NULL;
     prog = mono;
     if (mono) {
         has_gs = mono->shader_slots[_GEOMETRY_SHADER] != NULL;
@@ -3198,7 +3208,7 @@ static int mglV2OnlyExpandMeshDynIndirect(GLMContext ctx, GLenum mode, GLenum ty
 
     if (!mglMeshDynPointsDraw(ctx, mode) && !mglMeshTessPatchDraw(ctx, mode))
         return 0;
-    buf = STATE(buffers[_DRAW_INDIRECT_BUFFER]);
+    buf = (ctx->state.buffers[_DRAW_INDIRECT_BUFFER]);
     if (!buf || !buf->data.buffer_data)
         return 0;
     commandSize = arrays ? (GLsizeiptr)sizeof(DrawArraysIndirectCommand)
@@ -3621,7 +3631,7 @@ void mglMultiDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirec
     }
     mglFlushCommandBuffer(ctx);
     if (ctx->pending_clear_fbo_count > 0u) {
-        mglFlushPendingFBOClears(ctx, STATE(framebuffer));
+        mglFlushPendingFBOClears(ctx, (ctx->state.framebuffer));
     }
     mglTraceLogExternal("MULTI_DRAW_ARRAYS_INDIRECT_FRONTEND_DISPATCH mode=0x%x indirect=%p drawcount=%d stride=%d program=%u",
                         (unsigned)mode, indirect, (int)drawcount, (int)stride, (unsigned)mglTraceDrawProgram(ctx));
@@ -3717,7 +3727,7 @@ void mglMultiDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, cons
     }
     mglFlushCommandBuffer(ctx);
     if (ctx->pending_clear_fbo_count > 0u) {
-        mglFlushPendingFBOClears(ctx, STATE(framebuffer));
+        mglFlushPendingFBOClears(ctx, (ctx->state.framebuffer));
     }
     mglTraceLogExternal("MULTI_DRAW_ELEMENTS_INDIRECT_FRONTEND_DISPATCH mode=0x%x type=0x%x indirect=%p drawcount=%d stride=%d program=%u",
                         (unsigned)mode, (unsigned)type, indirect, (int)drawcount, (int)stride, (unsigned)mglTraceDrawProgram(ctx));

@@ -38,13 +38,13 @@
 #include "mgl_frame_activity.h"
 
 /* Mirror the legacy single-slot error field onto the current active_state so
- * in-replay `STATE(error)` probes still see the latest push. The queue itself
+ * in-replay `(ctx->errors.error)` probes still see the latest push. The queue itself
  * stays on live state only (T0-2). */
 static void mglMirrorLegacyError(GLMContext ctx, GLenum error)
 {
-    LIVE_STATE(error) = error;
-    if (ctx->active_state && ctx->active_state != &ctx->state)
-        ctx->active_state->error = error;
+    (ctx->errors.error) = error;
+    if (0)
+        ctx->errors.error = error;
 }
 
 GLenum  mglGetError(GLMContext ctx)
@@ -55,26 +55,26 @@ GLenum  mglGetError(GLMContext ctx)
         return GL_NO_ERROR;
 
     /* Drain the live error queue only — never the replay workspace. */
-    if (LIVE_STATE(error_count) == 0)
+    if ((ctx->errors.error_count) == 0)
     {
         /* Backwards compatibility: mglClearCurrentError is the only remaining
          * writer of the legacy single-slot error outside this file.  Surface
          * that single error so it is not silently lost. */
-        GLenum legacy = LIVE_STATE(error);
+        GLenum legacy = (ctx->errors.error);
         mglMirrorLegacyError(ctx, GL_NO_ERROR);
         return legacy;
     }
 
-    GLenum err = LIVE_STATE(error_queue)[LIVE_STATE(error_head)];
-    LIVE_STATE(error_head) =
-        (LIVE_STATE(error_head) + 1u) % MGL_ERROR_QUEUE_SIZE;
-    LIVE_STATE(error_count)--;
+    GLenum err = (ctx->errors.error_queue)[(ctx->errors.error_head)];
+    (ctx->errors.error_head) =
+        ((ctx->errors.error_head) + 1u) % MGL_ERROR_QUEUE_SIZE;
+    (ctx->errors.error_count)--;
 
     /* Mirror the new head (or GL_NO_ERROR when empty) for legacy code that
-     * reads STATE(error) directly. */
+     * reads (ctx->errors.error) directly. */
     mglMirrorLegacyError(ctx,
-                         (LIVE_STATE(error_count) > 0)
-                             ? LIVE_STATE(error_queue)[LIVE_STATE(error_head)]
+                         ((ctx->errors.error_count) > 0)
+                             ? (ctx->errors.error_queue)[(ctx->errors.error_head)]
                              : GL_NO_ERROR);
 
     return err;
@@ -118,32 +118,32 @@ void error_func(GLMContext ctx, const char *func, GLenum error)
     if (mglCtxActiveIsReplayWorkspace(ctx))
         MGL_FRAME_INC(g_mglReplayErrorRedirectsSinceSwap);
 
-    LIVE_STATE(error_raises)++;
+    (ctx->errors.error_raises)++;
 
     /* One flag per code: a code already recorded is not recorded again until
      * GetError returns it (GL 4.6 §2.3.1). */
-    for (GLuint i = 0u; i < LIVE_STATE(error_count); i++) {
-        if (LIVE_STATE(error_queue)[(LIVE_STATE(error_head) + i) % MGL_ERROR_QUEUE_SIZE] == error)
+    for (GLuint i = 0u; i < (ctx->errors.error_count); i++) {
+        if ((ctx->errors.error_queue)[((ctx->errors.error_head) + i) % MGL_ERROR_QUEUE_SIZE] == error)
             return;
     }
 
     /* Push into the live queue only (T0-2); when full, the new error is
      * dropped. */
-    if (LIVE_STATE(error_count) < MGL_ERROR_QUEUE_SIZE)
+    if ((ctx->errors.error_count) < MGL_ERROR_QUEUE_SIZE)
     {
         GLuint tail =
-            (LIVE_STATE(error_head) + LIVE_STATE(error_count)) %
+            ((ctx->errors.error_head) + (ctx->errors.error_count)) %
             MGL_ERROR_QUEUE_SIZE;
-        LIVE_STATE(error_queue)[tail] = error;
-        LIVE_STATE(error_count)++;
+        (ctx->errors.error_queue)[tail] = error;
+        (ctx->errors.error_count)++;
         mglMirrorLegacyError(ctx,
-                             LIVE_STATE(error_queue)[LIVE_STATE(error_head)]);
+                             (ctx->errors.error_queue)[(ctx->errors.error_head)]);
     }
     else
     {
         /* Queue full — drop the new error per spec; keep legacy head. */
         mglMirrorLegacyError(ctx,
-                             LIVE_STATE(error_queue)[LIVE_STATE(error_head)]);
+                             (ctx->errors.error_queue)[(ctx->errors.error_head)]);
     }
 
     /* Temporarily disabled to allow QEMU to continue despite errors */

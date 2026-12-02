@@ -65,8 +65,8 @@ static void mglRenderFeErrorSink(void *user, uint32_t gl_error, const char *func
 /* AUDIT-040/049: scissor origin+size is GLint and can wrap on addition. */
 static GLint mglScissorRight(GLMContext ctx)
 {
-    int64_t edge = (int64_t)STATE(var).scissor_box[0] +
-                   (int64_t)STATE(var).scissor_box[2];
+    int64_t edge = (int64_t)(ctx->state.var).scissor_box[0] +
+                   (int64_t)(ctx->state.var).scissor_box[2];
     if (edge > INT_MAX) return INT_MAX;
     if (edge < INT_MIN) return INT_MIN;
     return (GLint)edge;
@@ -74,8 +74,8 @@ static GLint mglScissorRight(GLMContext ctx)
 
 static GLint mglScissorTop(GLMContext ctx)
 {
-    int64_t edge = (int64_t)STATE(var).scissor_box[1] +
-                   (int64_t)STATE(var).scissor_box[3];
+    int64_t edge = (int64_t)(ctx->state.var).scissor_box[1] +
+                   (int64_t)(ctx->state.var).scissor_box[3];
     if (edge > INT_MAX) return INT_MAX;
     if (edge < INT_MIN) return INT_MIN;
     return (GLint)edge;
@@ -156,7 +156,7 @@ static GLboolean mglEnsureRGB10A2Shadow(Texture *texture)
 
 static void mglUpdateDepthShadowForClear(GLMContext ctx)
 {
-    Framebuffer *fbo = ctx ? STATE(framebuffer) : NULL;
+    Framebuffer *fbo = ctx ? (ctx->state.framebuffer) : NULL;
     Texture *texture = fbo ? mglStencilAttachmentTexture(&fbo->depth) : NULL;
     /* Readers only consult depth_shadow for non-render-target textures
      * (see the glReadPixels depth path); render-target attachments read
@@ -164,9 +164,9 @@ static void mglUpdateDepthShadowForClear(GLMContext ctx)
      * work. */
     if (!texture || texture->is_render_target || !mglEnsureDepthShadow(texture)) return;
     GLint x0 = 0, y0 = 0, x1 = (GLint)texture->width, y1 = (GLint)texture->height;
-    if (STATE(caps).scissor_test) {
-        if (x0 < STATE(var).scissor_box[0]) x0 = STATE(var).scissor_box[0];
-        if (y0 < STATE(var).scissor_box[1]) y0 = STATE(var).scissor_box[1];
+    if ((ctx->caps).scissor_test) {
+        if (x0 < (ctx->state.var).scissor_box[0]) x0 = (ctx->state.var).scissor_box[0];
+        if (y0 < (ctx->state.var).scissor_box[1]) y0 = (ctx->state.var).scissor_box[1];
         if (x1 > mglScissorRight(ctx))
             x1 = mglScissorRight(ctx);
         if (y1 > mglScissorTop(ctx))
@@ -175,15 +175,15 @@ static void mglUpdateDepthShadowForClear(GLMContext ctx)
     for (GLint y = y0; y < y1; y++)
         for (GLint x = x0; x < x1; x++)
             texture->depth_shadow[(size_t)y * texture->width + x] =
-                (GLfloat)STATE(var).depth_clear_value;
+                (GLfloat)(ctx->state.var).depth_clear_value;
 }
 
 void mglBlitDepthShadow(GLMContext ctx,
                         GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1,
                         GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1)
 {
-    Framebuffer *readFBO = ctx ? STATE(readbuffer) : NULL;
-    Framebuffer *drawFBO = ctx ? STATE(framebuffer) : NULL;
+    Framebuffer *readFBO = ctx ? (ctx->state.readbuffer) : NULL;
+    Framebuffer *drawFBO = ctx ? (ctx->state.framebuffer) : NULL;
     Texture *source = readFBO ? mglStencilAttachmentTexture(&readFBO->depth) : NULL;
     Texture *destination = drawFBO ? mglStencilAttachmentTexture(&drawFBO->depth) : NULL;
     if (!source || !destination ||
@@ -203,9 +203,9 @@ void mglBlitDepthShadow(GLMContext ctx,
     GLint dstW = dstX1 - dstX0, dstH = dstY1 - dstY0;
     for (GLint y = dstY0; y < dstY1; y++) {
         for (GLint x = dstX0; x < dstX1; x++) {
-            if (STATE(caps).scissor_test &&
-                (x < STATE(var).scissor_box[0] ||
-                 y < STATE(var).scissor_box[1] ||
+            if ((ctx->caps).scissor_test &&
+                (x < (ctx->state.var).scissor_box[0] ||
+                 y < (ctx->state.var).scissor_box[1] ||
                  x >= mglScissorRight(ctx) ||
                  y >= mglScissorTop(ctx))) {
                 continue;
@@ -223,7 +223,7 @@ void mglBlitDepthShadow(GLMContext ctx,
 
 static void mglUpdateStencilShadowForClear(GLMContext ctx)
 {
-    Framebuffer *fbo = ctx ? STATE(framebuffer) : NULL;
+    Framebuffer *fbo = ctx ? (ctx->state.framebuffer) : NULL;
     Texture *texture = fbo ? mglStencilAttachmentTexture(&fbo->stencil) : NULL;
     if (!texture || !mglEnsureStencilShadow(texture)) {
         return;
@@ -233,16 +233,16 @@ static void mglUpdateStencilShadowForClear(GLMContext ctx)
     GLint y0 = 0;
     GLint x1 = (GLint)texture->width;
     GLint y1 = (GLint)texture->height;
-    if (STATE(caps).scissor_test) {
-        if (x0 < STATE(var).scissor_box[0]) x0 = STATE(var).scissor_box[0];
-        if (y0 < STATE(var).scissor_box[1]) y0 = STATE(var).scissor_box[1];
+    if ((ctx->caps).scissor_test) {
+        if (x0 < (ctx->state.var).scissor_box[0]) x0 = (ctx->state.var).scissor_box[0];
+        if (y0 < (ctx->state.var).scissor_box[1]) y0 = (ctx->state.var).scissor_box[1];
         if (x1 > mglScissorRight(ctx))
             x1 = mglScissorRight(ctx);
         if (y1 > mglScissorTop(ctx))
             y1 = mglScissorTop(ctx);
     }
-    GLubyte value = (GLubyte)STATE(var).stencil_clear_value;
-    GLubyte writeMask = (GLubyte)STATE(var).stencil_writemask;
+    GLubyte value = (GLubyte)(ctx->state.var).stencil_clear_value;
+    GLubyte writeMask = (GLubyte)(ctx->state.var).stencil_writemask;
     for (GLint row = y0; row < y1; row++) {
         GLubyte *dst = texture->stencil_shadow + (size_t)row * texture->width;
         for (GLint x = x0; x < x1; x++) {
@@ -255,8 +255,8 @@ void mglBlitStencilShadow(GLMContext ctx,
                           GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1,
                           GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1)
 {
-    Framebuffer *readFBO = ctx ? STATE(readbuffer) : NULL;
-    Framebuffer *drawFBO = ctx ? STATE(framebuffer) : NULL;
+    Framebuffer *readFBO = ctx ? (ctx->state.readbuffer) : NULL;
+    Framebuffer *drawFBO = ctx ? (ctx->state.framebuffer) : NULL;
     Texture *source = readFBO ? mglStencilAttachmentTexture(&readFBO->stencil) : NULL;
     Texture *destination = drawFBO ? mglStencilAttachmentTexture(&drawFBO->stencil) : NULL;
     if (!source || !destination || !source->stencil_shadow ||
@@ -270,9 +270,9 @@ void mglBlitStencilShadow(GLMContext ctx,
     GLint dstH = dstY1 - dstY0;
     for (GLint y = dstY0; y < dstY1; y++) {
         for (GLint x = dstX0; x < dstX1; x++) {
-            if (STATE(caps).scissor_test &&
-                (x < STATE(var).scissor_box[0] ||
-                 y < STATE(var).scissor_box[1] ||
+            if ((ctx->caps).scissor_test &&
+                (x < (ctx->state.var).scissor_box[0] ||
+                 y < (ctx->state.var).scissor_box[1] ||
                  x >= mglScissorRight(ctx) ||
                  y >= mglScissorTop(ctx))) {
                 continue;
@@ -294,21 +294,21 @@ void mglBlitRGB10A2Shadow(GLMContext ctx,
                           GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1,
                           GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1)
 {
-    Framebuffer *readFBO = ctx ? STATE(readbuffer) : NULL;
-    Framebuffer *drawFBO = ctx ? STATE(framebuffer) : NULL;
+    Framebuffer *readFBO = ctx ? (ctx->state.readbuffer) : NULL;
+    Framebuffer *drawFBO = ctx ? (ctx->state.framebuffer) : NULL;
     if (!readFBO || !drawFBO ||
-        STATE(read_buffer) < GL_COLOR_ATTACHMENT0 ||
-        STATE(read_buffer) >= GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS ||
+        (ctx->state.read_buffer) < GL_COLOR_ATTACHMENT0 ||
+        (ctx->state.read_buffer) >= GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS ||
         srcX1 <= srcX0 || srcY1 <= srcY0 || dstX1 <= dstX0 || dstY1 <= dstY0) return;
 
-    GLuint sourceIndex = STATE(read_buffer) - GL_COLOR_ATTACHMENT0;
+    GLuint sourceIndex = (ctx->state.read_buffer) - GL_COLOR_ATTACHMENT0;
     Texture *source = mglStencilAttachmentTexture(&readFBO->color_attachments[sourceIndex]);
     GLboolean sourceUsable = (source && source->rgb10a2_shadow) ? GL_TRUE : GL_FALSE;
 
-    GLsizei drawBufferCount = STATE(draw_buffer_count);
+    GLsizei drawBufferCount = (ctx->state.draw_buffer_count);
     if (drawBufferCount > MAX_COLOR_ATTACHMENTS) drawBufferCount = MAX_COLOR_ATTACHMENTS;
     for (GLsizei slot = 0; slot < drawBufferCount; slot++) {
-        GLenum drawBuffer = STATE(draw_buffers)[slot];
+        GLenum drawBuffer = (ctx->state.draw_buffers)[slot];
         if (drawBuffer < GL_COLOR_ATTACHMENT0 ||
             drawBuffer >= GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS) continue;
         Texture *destination =
@@ -330,9 +330,9 @@ void mglBlitRGB10A2Shadow(GLMContext ctx,
         GLint dstW = dstX1 - dstX0, dstH = dstY1 - dstY0;
         for (GLint y = dstY0; y < dstY1; y++) {
             for (GLint x = dstX0; x < dstX1; x++) {
-                if (STATE(caps).scissor_test &&
-                    (x < STATE(var).scissor_box[0] ||
-                     y < STATE(var).scissor_box[1] ||
+                if ((ctx->caps).scissor_test &&
+                    (x < (ctx->state.var).scissor_box[0] ||
+                     y < (ctx->state.var).scissor_box[1] ||
                      x >= mglScissorRight(ctx) ||
                      y >= mglScissorTop(ctx))) continue;
                 GLint sx = srcX0 + ((x - dstX0) * srcW) / dstW;
@@ -350,7 +350,7 @@ void mglBlitRGB10A2Shadow(GLMContext ctx,
 
 void mglInvalidateColorShadowsForDraw(GLMContext ctx)
 {
-    Framebuffer *fbo = ctx ? STATE(framebuffer) : NULL;
+    Framebuffer *fbo = ctx ? (ctx->state.framebuffer) : NULL;
     if (!fbo) return;
     for (GLuint attachmentIndex = 0; attachmentIndex < MAX_COLOR_ATTACHMENTS; attachmentIndex++) {
         Texture *texture = mglStencilAttachmentTexture(&fbo->color_attachments[attachmentIndex]);
@@ -374,7 +374,7 @@ static GLuint mglSafeDrawFramebufferName(GLMContext ctx)
     if (!ctx)
         return 0u;
 
-    fbo = STATE(framebuffer);
+    fbo = (ctx->state.framebuffer);
     if (!fbo)
         return 0u;
 
@@ -441,7 +441,7 @@ static void mglMarkPackBufferReadPixelsWrite(GLMContext ctx,
 
 static GLuint mglMaxDrawBuffers(GLMContext ctx)
 {
-    GLuint maxDrawBuffers = ctx ? STATE(var).max_draw_buffers : 0u;
+    GLuint maxDrawBuffers = ctx ? (ctx->state.var).max_draw_buffers : 0u;
     if (maxDrawBuffers == 0u || maxDrawBuffers > MAX_COLOR_ATTACHMENTS)
         maxDrawBuffers = MAX_COLOR_ATTACHMENTS;
     return maxDrawBuffers;
@@ -449,11 +449,11 @@ static GLuint mglMaxDrawBuffers(GLMContext ctx)
 
 static GLsizei mglDrawBufferCount(GLMContext ctx)
 {
-    if (!ctx || STATE(draw_buffer_count) <= 0)
+    if (!ctx || (ctx->state.draw_buffer_count) <= 0)
         return 0;
-    if (STATE(draw_buffer_count) > (GLsizei)MAX_COLOR_ATTACHMENTS)
+    if ((ctx->state.draw_buffer_count) > (GLsizei)MAX_COLOR_ATTACHMENTS)
         return MAX_COLOR_ATTACHMENTS;
-    return STATE(draw_buffer_count);
+    return (ctx->state.draw_buffer_count);
 }
 
 static GLenum mglDrawBufferAt(GLMContext ctx, GLuint slot)
@@ -463,7 +463,7 @@ static GLenum mglDrawBufferAt(GLMContext ctx, GLuint slot)
 
     GLsizei count = mglDrawBufferCount(ctx);
     if (slot < (GLuint)count)
-        return STATE(draw_buffers)[slot];
+        return (ctx->state.draw_buffers)[slot];
 
     return GL_NONE;
 }
@@ -474,7 +474,7 @@ static GLboolean mglResolveDrawBufferToColorAttachment(GLMContext ctx, GLenum dr
         return GL_FALSE;
 
     if (drawBuffer >= GL_COLOR_ATTACHMENT0 &&
-        drawBuffer < (GL_COLOR_ATTACHMENT0 + STATE(max_color_attachments)) &&
+        drawBuffer < (GL_COLOR_ATTACHMENT0 + (ctx->state.max_color_attachments)) &&
         drawBuffer < (GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS))
     {
         if (attachmentIndex)
@@ -517,19 +517,19 @@ static GLboolean mglColorMaskAllowsAnyWrite(GLMContext ctx, GLuint drawBufferInd
     if (!ctx || drawBufferIndex >= MAX_COLOR_ATTACHMENTS)
         return GL_FALSE;
 
-    return STATE(var).color_writemask[drawBufferIndex][0] ||
-           STATE(var).color_writemask[drawBufferIndex][1] ||
-           STATE(var).color_writemask[drawBufferIndex][2] ||
-           STATE(var).color_writemask[drawBufferIndex][3];
+    return (ctx->state.var).color_writemask[drawBufferIndex][0] ||
+           (ctx->state.var).color_writemask[drawBufferIndex][1] ||
+           (ctx->state.var).color_writemask[drawBufferIndex][2] ||
+           (ctx->state.var).color_writemask[drawBufferIndex][3];
 }
 
 static GLboolean mglColorMaskIsPartial(GLMContext ctx, GLuint slot)
 {
-    if (!STATE(caps).use_color_mask[slot])
+    if (!(ctx->caps).use_color_mask[slot])
         return GL_FALSE;
     int channels = 0;
     for (int i = 0; i < 4; i++)
-        channels += STATE(var).color_writemask[slot][i] ? 1 : 0;
+        channels += (ctx->state.var).color_writemask[slot][i] ? 1 : 0;
     return (channels != 0 && channels != 4) ? GL_TRUE : GL_FALSE;
 }
 
@@ -538,7 +538,7 @@ static GLboolean mglColorMaskIsPartial(GLMContext ctx, GLuint slot)
 static GLboolean mglClearNeedsMaskedDraw(GLMContext ctx, GLbitfield mask)
 {
     if (mask & GL_STENCIL_BUFFER_BIT) {
-        GLuint stencilMask = STATE(var).stencil_writemask & 0xffu;
+        GLuint stencilMask = (ctx->state.var).stencil_writemask & 0xffu;
         if (stencilMask != 0u && stencilMask != 0xffu)
             return GL_TRUE;
     }
@@ -565,7 +565,7 @@ static GLubyte mglClearComponentToByte(GLfloat value)
 static void mglUpdateRGB10A2ShadowForClear(GLMContext ctx, GLint only_slot,
                                            const GLfloat color[4])
 {
-    Framebuffer *fbo = ctx ? STATE(framebuffer) : NULL;
+    Framebuffer *fbo = ctx ? (ctx->state.framebuffer) : NULL;
     if (!fbo) return;
     GLsizei drawBufferCount = mglDrawBufferCount(ctx);
     for (GLsizei slot = 0; slot < drawBufferCount; slot++) {
@@ -578,9 +578,9 @@ static void mglUpdateRGB10A2ShadowForClear(GLMContext ctx, GLint only_slot,
         if (!mglEnsureRGB10A2Shadow(texture)) continue;
 
         GLint x0 = 0, y0 = 0, x1 = (GLint)texture->width, y1 = (GLint)texture->height;
-        if (STATE(caps).scissor_test) {
-            if (x0 < STATE(var).scissor_box[0]) x0 = STATE(var).scissor_box[0];
-            if (y0 < STATE(var).scissor_box[1]) y0 = STATE(var).scissor_box[1];
+        if ((ctx->caps).scissor_test) {
+            if (x0 < (ctx->state.var).scissor_box[0]) x0 = (ctx->state.var).scissor_box[0];
+            if (y0 < (ctx->state.var).scissor_box[1]) y0 = (ctx->state.var).scissor_box[1];
             if (x1 > mglScissorRight(ctx))
                 x1 = mglScissorRight(ctx);
             if (y1 > mglScissorTop(ctx))
@@ -595,10 +595,10 @@ static void mglUpdateRGB10A2ShadowForClear(GLMContext ctx, GLint only_slot,
         for (GLint y = y0; y < y1; y++) {
             for (GLint x = x0; x < x1; x++) {
                 GLubyte *pixel = texture->rgb10a2_shadow + ((size_t)y * texture->width + x) * 4u;
-                if (STATE(var).color_writemask[slot][2]) pixel[0] = clear[0];
-                if (STATE(var).color_writemask[slot][1]) pixel[1] = clear[1];
-                if (STATE(var).color_writemask[slot][0]) pixel[2] = clear[2];
-                if (STATE(var).color_writemask[slot][3]) pixel[3] = clear[3];
+                if ((ctx->state.var).color_writemask[slot][2]) pixel[0] = clear[0];
+                if ((ctx->state.var).color_writemask[slot][1]) pixel[1] = clear[1];
+                if ((ctx->state.var).color_writemask[slot][0]) pixel[2] = clear[2];
+                if ((ctx->state.var).color_writemask[slot][3]) pixel[3] = clear[3];
             }
         }
     }
@@ -638,9 +638,6 @@ void mglFlushPendingFBOClearsOnly(GLMContext ctx, Framebuffer *except_fbo)
         return;
     }
     ctx->clearing_fbo_in_progress = 1u;
-    if (ctx->draw_command_buffer.batch_count > 0) {
-        mglFlushCommandBuffer(ctx);
-    }
     uint32_t i = 0u;
     while (i < ctx->pending_clear_fbo_count) {
         Framebuffer *fbo = ctx->pending_clear_fbos[i];
@@ -670,26 +667,26 @@ void mglFlushPendingFBOClearsOnly(GLMContext ctx, Framebuffer *except_fbo)
             continue;
         }
 
-        Framebuffer *savedFbo = STATE(framebuffer);
-        GLuint savedDrawBuf = STATE(draw_buffer);
-        GLsizei savedDrawBufCount = STATE(draw_buffer_count);
+        Framebuffer *savedFbo = (ctx->state.framebuffer);
+        GLuint savedDrawBuf = (ctx->state.draw_buffer);
+        GLsizei savedDrawBufCount = (ctx->state.draw_buffer_count);
         GLenum savedDrawBufs[MAX_COLOR_ATTACHMENTS];
-        memcpy(savedDrawBufs, STATE(draw_buffers), sizeof(savedDrawBufs));
-        GLboolean savedScissor = STATE(caps).scissor_test;
+        memcpy(savedDrawBufs, (ctx->state.draw_buffers), sizeof(savedDrawBufs));
+        GLboolean savedScissor = (ctx->caps).scissor_test;
 
-        STATE(framebuffer) = fbo;
-        STATE(draw_buffer) = fbo->draw_buffer;
-        STATE(draw_buffer_count) = fbo->draw_buffer_count;
-        memcpy(STATE(draw_buffers), fbo->draw_buffers, sizeof(savedDrawBufs));
-        STATE(caps).scissor_test = GL_FALSE;
+        (ctx->state.framebuffer) = fbo;
+        (ctx->state.draw_buffer) = fbo->draw_buffer;
+        (ctx->state.draw_buffer_count) = fbo->draw_buffer_count;
+        memcpy((ctx->state.draw_buffers), fbo->draw_buffers, sizeof(savedDrawBufs));
+        (ctx->caps).scissor_test = GL_FALSE;
 
         mglRendererClearBuffer(ctx, 0, mask);
 
-        STATE(caps).scissor_test = savedScissor;
-        STATE(framebuffer) = savedFbo;
-        STATE(draw_buffer) = savedDrawBuf;
-        STATE(draw_buffer_count) = savedDrawBufCount;
-        memcpy(STATE(draw_buffers), savedDrawBufs, sizeof(savedDrawBufs));
+        (ctx->caps).scissor_test = savedScissor;
+        (ctx->state.framebuffer) = savedFbo;
+        (ctx->state.draw_buffer) = savedDrawBuf;
+        (ctx->state.draw_buffer_count) = savedDrawBufCount;
+        memcpy((ctx->state.draw_buffers), savedDrawBufs, sizeof(savedDrawBufs));
         mglMarkRendererDirtyBits(&ctx->state, DIRTY_FBO | DIRTY_STATE);
     }
     ctx->clearing_fbo_in_progress = 0u;
@@ -733,15 +730,15 @@ static void mglMaterializeImmediateClear(GLMContext ctx, GLbitfield mask, const 
     static uint64_t s_immediateClearCount = 0;
 
     if (!ctx ||
-        STATE(caps).scissor_test ||
+        (ctx->caps).scissor_test ||
         (mask & (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)) == 0)
     {
         return;
     }
 
-    if (STATE(framebuffer) != NULL && !ctx->sync_strict) {
-        mglRegisterPendingClearFBO(ctx, STATE(framebuffer));
-        STATE(clear_bitmask) &= ~mask;
+    if ((ctx->state.framebuffer) != NULL && !ctx->sync_strict) {
+        mglRegisterPendingClearFBO(ctx, (ctx->state.framebuffer));
+        (ctx->state.clear_bitmask) &= ~mask;
         return;
     }
 
@@ -752,19 +749,19 @@ static void mglMaterializeImmediateClear(GLMContext ctx, GLbitfield mask, const 
                             (unsigned long long)callCount,
                             (unsigned)mask,
                             (unsigned)mglSafeDrawFramebufferName(ctx),
-                            STATE(caps).scissor_test ? 1 : 0,
-                            (int)STATE(var).scissor_box[0],
-                            (int)STATE(var).scissor_box[1],
-                            (int)STATE(var).scissor_box[2],
-                            (int)STATE(var).scissor_box[3],
-                            STATE(var).depth_writemask ? 1 : 0,
-                            (double)STATE(var).depth_clear_value,
-                            (unsigned)STATE(dirty_bits),
+                            (ctx->caps).scissor_test ? 1 : 0,
+                            (int)(ctx->state.var).scissor_box[0],
+                            (int)(ctx->state.var).scissor_box[1],
+                            (int)(ctx->state.var).scissor_box[2],
+                            (int)(ctx->state.var).scissor_box[3],
+                            (ctx->state.var).depth_writemask ? 1 : 0,
+                            (double)(ctx->state.var).depth_clear_value,
+                            (unsigned)(ctx->state.dirty_bits),
                             (unsigned long long)hit);
     }
 
     mglRendererClearBuffer(ctx, 0, mask);
-    STATE(clear_bitmask) &= ~mask;
+    (ctx->state.clear_bitmask) &= ~mask;
 }
 
 static void mglStoreCurrentDrawBufferSelection(GLMContext ctx)
@@ -773,15 +770,15 @@ static void mglStoreCurrentDrawBufferSelection(GLMContext ctx)
         return;
     }
 
-    Framebuffer *fbo = STATE(framebuffer);
-    GLenum *drawBuffers = fbo ? fbo->draw_buffers : STATE(default_draw_buffers);
-    GLsizei *drawBufferCount = fbo ? &fbo->draw_buffer_count : &STATE(default_draw_buffer_count);
-    GLuint *drawBuffer = fbo ? &fbo->draw_buffer : &STATE(default_draw_buffer);
+    Framebuffer *fbo = (ctx->state.framebuffer);
+    GLenum *drawBuffers = fbo ? fbo->draw_buffers : (ctx->state.default_draw_buffers);
+    GLsizei *drawBufferCount = fbo ? &fbo->draw_buffer_count : &(ctx->state.default_draw_buffer_count);
+    GLuint *drawBuffer = fbo ? &fbo->draw_buffer : &(ctx->state.default_draw_buffer);
 
-    *drawBuffer = STATE(draw_buffer);
-    *drawBufferCount = STATE(draw_buffer_count);
+    *drawBuffer = (ctx->state.draw_buffer);
+    *drawBufferCount = (ctx->state.draw_buffer_count);
     for (GLuint i = 0; i < MAX_COLOR_ATTACHMENTS; ++i) {
-        drawBuffers[i] = STATE(draw_buffers)[i];
+        drawBuffers[i] = (ctx->state.draw_buffers)[i];
     }
 }
 
@@ -791,10 +788,10 @@ static void mglStoreCurrentReadBufferSelection(GLMContext ctx)
         return;
     }
 
-    if (STATE(readbuffer)) {
-        STATE(readbuffer)->read_buffer = STATE(read_buffer);
+    if ((ctx->state.readbuffer)) {
+        (ctx->state.readbuffer)->read_buffer = (ctx->state.read_buffer);
     } else {
-        STATE(default_read_buffer) = STATE(read_buffer);
+        (ctx->state.default_read_buffer) = (ctx->state.read_buffer);
     }
 }
 
@@ -812,33 +809,33 @@ void mglClear(GLMContext ctx, GLbitfield mask)
         return;
 
     if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state &&
-        !STATE(caps).rasterizer_discard) {
+        !(ctx->caps).rasterizer_discard) {
         mglContextSyncFeBlocks(ctx, (1u << MGL_BLK_FRAMEBUFFER));
         MGLPayloadClear clr;
         memset(&clr, 0, sizeof(clr));
         uint32_t v2_mask = 0u;
         bool handled_all = true;
-        const bool scissor_on = STATE(caps).scissor_test != GL_FALSE;
+        const bool scissor_on = (ctx->caps).scissor_test != GL_FALSE;
         if (mask & GL_COLOR_BUFFER_BIT) {
             uint32_t cbuf_mask = 0u;
-            const Framebuffer *fbo = STATE(framebuffer);
+            const Framebuffer *fbo = (ctx->state.framebuffer);
             for (int i = 0; i < 8; i++) {
-                GLenum db = fbo ? fbo->draw_buffers[i] : STATE(draw_buffers)[i];
+                GLenum db = fbo ? fbo->draw_buffers[i] : (ctx->state.draw_buffers)[i];
                 if (db == GL_NONE) continue;
-                bool r = STATE(var).color_writemask[i][0] != GL_FALSE;
-                bool g = STATE(var).color_writemask[i][1] != GL_FALSE;
-                bool b = STATE(var).color_writemask[i][2] != GL_FALSE;
-                bool a = STATE(var).color_writemask[i][3] != GL_FALSE;
+                bool r = (ctx->state.var).color_writemask[i][0] != GL_FALSE;
+                bool g = (ctx->state.var).color_writemask[i][1] != GL_FALSE;
+                bool b = (ctx->state.var).color_writemask[i][2] != GL_FALSE;
+                bool a = (ctx->state.var).color_writemask[i][3] != GL_FALSE;
                 if (!r && !g && !b && !a) continue;
                 if (scissor_on || !(r && g && b && a)) {
                     handled_all = false;
                     continue;
                 }
                 cbuf_mask |= (1u << i);
-                clr.color[i][0] = STATE(color_clear_value)[0];
-                clr.color[i][1] = STATE(color_clear_value)[1];
-                clr.color[i][2] = STATE(color_clear_value)[2];
-                clr.color[i][3] = STATE(color_clear_value)[3];
+                clr.color[i][0] = (ctx->state.color_clear_value)[0];
+                clr.color[i][1] = (ctx->state.color_clear_value)[1];
+                clr.color[i][2] = (ctx->state.color_clear_value)[2];
+                clr.color[i][3] = (ctx->state.color_clear_value)[3];
             }
             if (cbuf_mask != 0u) {
                 v2_mask |= GL_COLOR_BUFFER_BIT;
@@ -846,24 +843,24 @@ void mglClear(GLMContext ctx, GLbitfield mask)
             }
         }
         if (mask & GL_DEPTH_BUFFER_BIT) {
-            if (!STATE(var).depth_writemask) {
+            if (!(ctx->state.var).depth_writemask) {
                 /* Masked depth clear is a no-op. */
             } else if (scissor_on) {
                 handled_all = false;
             } else {
                 v2_mask |= GL_DEPTH_BUFFER_BIT;
-                clr.depth = (double)STATE(var).depth_clear_value;
+                clr.depth = (double)(ctx->state.var).depth_clear_value;
             }
         }
         if (mask & GL_STENCIL_BUFFER_BIT) {
-            uint32_t smask = STATE(var).stencil_writemask & 0xFFu;
+            uint32_t smask = (ctx->state.var).stencil_writemask & 0xFFu;
             if (smask == 0u) {
                 /* Masked stencil clear is a no-op. */
             } else if (scissor_on || smask != 0xFFu) {
                 handled_all = false;
             } else {
                 v2_mask |= GL_STENCIL_BUFFER_BIT;
-                clr.stencil = (int32_t)STATE(var).stencil_clear_value;
+                clr.stencil = (int32_t)(ctx->state.var).stencil_clear_value;
             }
         }
         if (v2_mask != 0u) {
@@ -876,7 +873,7 @@ void mglClear(GLMContext ctx, GLbitfield mask)
                 renderer ? mglRendererCommandStateFor(renderer) : NULL;
             if (cs)
                 mglBatchRtMarkCurrentFramebufferDrawAttachments(renderer, ctx);
-            Framebuffer *fbo = STATE(framebuffer);
+            Framebuffer *fbo = (ctx->state.framebuffer);
             if (fbo && (v2_mask & GL_DEPTH_BUFFER_BIT) && fbo->depth.texture) {
                 Texture *depth = mglRendererAttachmentTextureFor(ctx, &fbo->depth);
                 mglMarkTextureLevelRenderTargetWrittenImpl(
@@ -896,20 +893,20 @@ void mglClear(GLMContext ctx, GLbitfield mask)
 
     /* Clears use the front stencil write mask (§17.4.2). */
     if ((mask & GL_STENCIL_BUFFER_BIT) &&
-        (STATE(var).stencil_writemask & 0xffu) != 0u) {
+        ((ctx->state.var).stencil_writemask & 0xffu) != 0u) {
         mglUpdateStencilShadowForClear(ctx);
     }
-    if ((mask & GL_DEPTH_BUFFER_BIT) && STATE(var).depth_writemask) {
+    if ((mask & GL_DEPTH_BUFFER_BIT) && (ctx->state.var).depth_writemask) {
         mglUpdateDepthShadowForClear(ctx);
-        STATE(query_depth_value) = (GLfloat)STATE(var).depth_clear_value;
-        STATE(query_depth_known) = GL_TRUE;
+        (ctx->misc.query_depth_value) = (GLfloat)(ctx->state.var).depth_clear_value;
+        (ctx->misc.query_depth_known) = GL_TRUE;
     }
     if (mask & GL_COLOR_BUFFER_BIT) {
-        mglUpdateRGB10A2ShadowForClear(ctx, -1, STATE(color_clear_value));
+        mglUpdateRGB10A2ShadowForClear(ctx, -1, (ctx->state.color_clear_value));
     }
 
     const GLboolean maskedDraw = mglClearNeedsMaskedDraw(ctx, mask);
-    if (STATE(caps).scissor_test || maskedDraw) {
+    if ((ctx->caps).scissor_test || maskedDraw) {
         uint64_t hit = ++s_scissoredClearCount;
         if (hit <= 32ull || (hit % 512ull) == 0ull) {
             mglTraceLogExternal("CLEAR_SCISSORED_GL call=%llu hit=%llu mask=0x%x fbo=%u drawBuf=0x%x readBuf=0x%x box=%d,%d,%d,%d colorMask=%d%d%d%d depth(write=%d clear=%.6f) stencilWrite(front=0x%x back=0x%x)",
@@ -917,37 +914,50 @@ void mglClear(GLMContext ctx, GLbitfield mask)
                                 (unsigned long long)hit,
                                 (unsigned)mask,
                                 (unsigned)mglSafeDrawFramebufferName(ctx),
-                                (unsigned)STATE(draw_buffer),
-                                (unsigned)STATE(read_buffer),
-                                (int)STATE(var).scissor_box[0],
-                                (int)STATE(var).scissor_box[1],
-                                (int)STATE(var).scissor_box[2],
-                                (int)STATE(var).scissor_box[3],
-                                STATE(var).color_writemask[0][0] ? 1 : 0,
-                                STATE(var).color_writemask[0][1] ? 1 : 0,
-                                STATE(var).color_writemask[0][2] ? 1 : 0,
-                                STATE(var).color_writemask[0][3] ? 1 : 0,
-                                STATE(var).depth_writemask ? 1 : 0,
-                                (double)STATE(var).depth_clear_value,
-                                (unsigned)STATE(var).stencil_writemask,
-                                (unsigned)STATE(var).stencil_back_writemask);
+                                (unsigned)(ctx->state.draw_buffer),
+                                (unsigned)(ctx->state.read_buffer),
+                                (int)(ctx->state.var).scissor_box[0],
+                                (int)(ctx->state.var).scissor_box[1],
+                                (int)(ctx->state.var).scissor_box[2],
+                                (int)(ctx->state.var).scissor_box[3],
+                                (ctx->state.var).color_writemask[0][0] ? 1 : 0,
+                                (ctx->state.var).color_writemask[0][1] ? 1 : 0,
+                                (ctx->state.var).color_writemask[0][2] ? 1 : 0,
+                                (ctx->state.var).color_writemask[0][3] ? 1 : 0,
+                                (ctx->state.var).depth_writemask ? 1 : 0,
+                                (double)(ctx->state.var).depth_clear_value,
+                                (unsigned)(ctx->state.var).stencil_writemask,
+                                (unsigned)(ctx->state.var).stencil_back_writemask);
         }
         mglFlushPendingFBOClears(ctx, NULL);
+        if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+            mglRecorderFlush(ctx->fe_recorder);
+            const uint64_t v2_tl = mglRenderV2FlushCpuAndGetTimeline();
+            if (v2_tl > 0u) {
+                mglRendererEncodeWaitTimeline(ctx, v2_tl);
+            }
+        }
         mglRendererClearBuffer(ctx, maskedDraw ? MGL_RENDERER_CLEAR_MASKED : 0u,
                                mask);
-        if ((mask & GL_STENCIL_BUFFER_BIT) &&
-            STATE(framebuffer) &&
-            (STATE(var).stencil_writemask & 0xffu) != 0u) {
-            STATE(framebuffer)->stencil.clear_color[0] =
-                (GLfloat)STATE(var).stencil_clear_value;
+        if (mglRenderV2PacketPathEnabled()) {
+            const uint64_t clr_tl = mglRendererFlushAndGetTimeline(ctx);
+            if (clr_tl > 0u) {
+                mglRenderV2WaitAfterTimeline(clr_tl);
+            }
         }
-        STATE(clear_bitmask) = 0;
+        if ((mask & GL_STENCIL_BUFFER_BIT) &&
+            (ctx->state.framebuffer) &&
+            ((ctx->state.var).stencil_writemask & 0xffu) != 0u) {
+            (ctx->state.framebuffer)->stencil.clear_color[0] =
+                (GLfloat)(ctx->state.var).stencil_clear_value;
+        }
+        (ctx->state.clear_bitmask) = 0;
         mglMarkRendererDirtyBits(&ctx->state,
                                  DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE);
         return;
     }
 
-    Framebuffer *fbo = STATE(framebuffer);
+    Framebuffer *fbo = (ctx->state.framebuffer);
     /* Preserve GL clear ordering across distinct FBOs (e.g. Minecraft's mainFbo
      * and GlCommandEncoder scratch drawFbo sharing the same color texture) and
      * any pending glClearTexSubImage slice clears.  Clearing multiple buffers on
@@ -955,8 +965,8 @@ void mglClear(GLMContext ctx, GLbitfield mask)
     if (ctx->pending_clear_fbo_count > 0u || ctx->pending_tex_clear.active) {
         mglFlushPendingFBOClears(ctx, fbo);
     }
-    GLbitfield previousMask = STATE(clear_bitmask);
-    STATE(clear_bitmask) = mask;
+    GLbitfield previousMask = (ctx->state.clear_bitmask);
+    (ctx->state.clear_bitmask) = mask;
 
     if (mask & GL_COLOR_BUFFER_BIT)
     {
@@ -969,16 +979,16 @@ void mglClear(GLMContext ctx, GLbitfield mask)
                 if (mglResolveDrawBufferToColorAttachment(ctx,
                                                           mglDrawBufferAt(ctx, (GLuint)slot),
                                                           &attachmentIndex) &&
-                    attachmentIndex < STATE(max_color_attachments) &&
+                    attachmentIndex < (ctx->state.max_color_attachments) &&
                     (fbo->color_attachment_bitfield & (1u << attachmentIndex)) &&
                     mglColorMaskAllowsAnyWrite(ctx, (GLuint)slot))
                 {
                     FBOAttachment *att = &fbo->color_attachments[attachmentIndex];
                     att->clear_bitmask |= GL_COLOR_BUFFER_BIT;
-                    att->clear_color[0] = STATE(color_clear_value)[0];
-                    att->clear_color[1] = STATE(color_clear_value)[1];
-                    att->clear_color[2] = STATE(color_clear_value)[2];
-                    att->clear_color[3] = STATE(color_clear_value)[3];
+                    att->clear_color[0] = (ctx->state.color_clear_value)[0];
+                    att->clear_color[1] = (ctx->state.color_clear_value)[1];
+                    att->clear_color[2] = (ctx->state.color_clear_value)[2];
+                    att->clear_color[3] = (ctx->state.color_clear_value)[3];
                     Texture *clearTex = mglStencilAttachmentTexture(att);
                     if (clearTex && clearTex->name == 8u) {
                         mglTraceLogExternal("PENDING_COLOR_CLEAR_SET tex=%u call=%llu fbo=%u attachment=%u slot=%d drawBuf=0x%x readBuf=0x%x mask=0x%x clearMask=0x%x rgba=(%.3f,%.3f,%.3f,%.3f) scissor(test=%d box=%d,%d,%d,%d) colorMask=%d%d%d%d",
@@ -988,22 +998,22 @@ void mglClear(GLMContext ctx, GLbitfield mask)
                                             (unsigned)attachmentIndex,
                                             (int)slot,
                                             (unsigned)mglDrawBufferAt(ctx, (GLuint)slot),
-                                            (unsigned)STATE(read_buffer),
+                                            (unsigned)(ctx->state.read_buffer),
                                             (unsigned)mask,
                                             (unsigned)att->clear_bitmask,
                                             att->clear_color[0],
                                             att->clear_color[1],
                                             att->clear_color[2],
                                             att->clear_color[3],
-                                            STATE(caps).scissor_test ? 1 : 0,
-                                            (int)STATE(var).scissor_box[0],
-                                            (int)STATE(var).scissor_box[1],
-                                            (int)STATE(var).scissor_box[2],
-                                            (int)STATE(var).scissor_box[3],
-                                            STATE(var).color_writemask[slot][0] ? 1 : 0,
-                                            STATE(var).color_writemask[slot][1] ? 1 : 0,
-                                            STATE(var).color_writemask[slot][2] ? 1 : 0,
-                                            STATE(var).color_writemask[slot][3] ? 1 : 0);
+                                            (ctx->caps).scissor_test ? 1 : 0,
+                                            (int)(ctx->state.var).scissor_box[0],
+                                            (int)(ctx->state.var).scissor_box[1],
+                                            (int)(ctx->state.var).scissor_box[2],
+                                            (int)(ctx->state.var).scissor_box[3],
+                                            (ctx->state.var).color_writemask[slot][0] ? 1 : 0,
+                                            (ctx->state.var).color_writemask[slot][1] ? 1 : 0,
+                                            (ctx->state.var).color_writemask[slot][2] ? 1 : 0,
+                                            (ctx->state.var).color_writemask[slot][3] ? 1 : 0);
                     }
                 }
             }
@@ -1013,49 +1023,49 @@ void mglClear(GLMContext ctx, GLbitfield mask)
             GLenum drawBuffer = mglDrawBufferAt(ctx, 0u);
             if (drawBuffer != GL_NONE && mglColorMaskAllowsAnyWrite(ctx, 0u))
             {
-                STATE(default_fbo_clear_bitmask) |= GL_COLOR_BUFFER_BIT;
-                STATE(default_clear_color)[0] = STATE(color_clear_value)[0];
-                STATE(default_clear_color)[1] = STATE(color_clear_value)[1];
-                STATE(default_clear_color)[2] = STATE(color_clear_value)[2];
-                STATE(default_clear_color)[3] = STATE(color_clear_value)[3];
+                (ctx->state.default_fbo_clear_bitmask) |= GL_COLOR_BUFFER_BIT;
+                (ctx->state.default_clear_color)[0] = (ctx->state.color_clear_value)[0];
+                (ctx->state.default_clear_color)[1] = (ctx->state.color_clear_value)[1];
+                (ctx->state.default_clear_color)[2] = (ctx->state.color_clear_value)[2];
+                (ctx->state.default_clear_color)[3] = (ctx->state.color_clear_value)[3];
             }
         }
     }
 
     if (mask & GL_DEPTH_BUFFER_BIT)
     {
-        if (!STATE(var).depth_writemask)
+        if (!(ctx->state.var).depth_writemask)
             goto clear_stencil;
 
         if (fbo)
         {
             if (fbo->depth.texture) {
                 fbo->depth.clear_bitmask |= GL_DEPTH_BUFFER_BIT;
-                fbo->depth.clear_color[0] = (GLfloat)STATE(var).depth_clear_value;
+                fbo->depth.clear_color[0] = (GLfloat)(ctx->state.var).depth_clear_value;
             }
         }
         else
         {
-            STATE(default_fbo_clear_bitmask) |= GL_DEPTH_BUFFER_BIT;
+            (ctx->state.default_fbo_clear_bitmask) |= GL_DEPTH_BUFFER_BIT;
         }
     }
 
 clear_stencil:
     if (mask & GL_STENCIL_BUFFER_BIT)
     {
-        if ((STATE(var).stencil_writemask & 0xffu) == 0u)
+        if (((ctx->state.var).stencil_writemask & 0xffu) == 0u)
             goto clear_done;
 
         if (fbo)
         {
             if (fbo->stencil.texture) {
                 fbo->stencil.clear_bitmask |= GL_STENCIL_BUFFER_BIT;
-                fbo->stencil.clear_color[0] = (GLfloat)STATE(var).stencil_clear_value;
+                fbo->stencil.clear_color[0] = (GLfloat)(ctx->state.var).stencil_clear_value;
             }
         }
         else
         {
-            STATE(default_fbo_clear_bitmask) |= GL_STENCIL_BUFFER_BIT;
+            (ctx->state.default_fbo_clear_bitmask) |= GL_STENCIL_BUFFER_BIT;
         }
     }
 
@@ -1068,19 +1078,19 @@ clear_done:
                             (unsigned)mask,
                             (unsigned)previousMask,
                             (unsigned)mglSafeDrawFramebufferName(ctx),
-                            (unsigned)STATE(draw_buffer),
-                            (unsigned)STATE(read_buffer),
-                            STATE(caps).scissor_test ? 1 : 0,
-                            (int)STATE(var).scissor_box[0],
-                            (int)STATE(var).scissor_box[1],
-                            (int)STATE(var).scissor_box[2],
-                            (int)STATE(var).scissor_box[3],
-                            (unsigned)STATE(clear_bitmask),
-                            (unsigned)STATE(default_fbo_clear_bitmask),
-                            (unsigned)(STATE(framebuffer) ? STATE(framebuffer)->depth.clear_bitmask : 0u),
-                            STATE(var).depth_writemask ? 1 : 0,
-                            (double)STATE(var).depth_clear_value,
-                            (unsigned)STATE(dirty_bits));
+                            (unsigned)(ctx->state.draw_buffer),
+                            (unsigned)(ctx->state.read_buffer),
+                            (ctx->caps).scissor_test ? 1 : 0,
+                            (int)(ctx->state.var).scissor_box[0],
+                            (int)(ctx->state.var).scissor_box[1],
+                            (int)(ctx->state.var).scissor_box[2],
+                            (int)(ctx->state.var).scissor_box[3],
+                            (unsigned)(ctx->state.clear_bitmask),
+                            (unsigned)(ctx->state.default_fbo_clear_bitmask),
+                            (unsigned)((ctx->state.framebuffer) ? (ctx->state.framebuffer)->depth.clear_bitmask : 0u),
+                            (ctx->state.var).depth_writemask ? 1 : 0,
+                            (double)(ctx->state.var).depth_clear_value,
+                            (unsigned)(ctx->state.dirty_bits));
     }
 
     mglMaterializeImmediateClear(ctx, mask, "glClear", callCount);
@@ -1091,10 +1101,10 @@ void mglClearColor(GLMContext ctx, GLfloat red, GLfloat green, GLfloat blue, GLf
     static uint64_t s_mglClearColorCallCount = 0;
     uint64_t callCount = ++s_mglClearColorCallCount;
 
-    STATE(color_clear_value)[0] = red;
-    STATE(color_clear_value)[1] = green;
-    STATE(color_clear_value)[2] = blue;
-    STATE(color_clear_value)[3] = alpha;
+    (ctx->state.color_clear_value)[0] = red;
+    (ctx->state.color_clear_value)[1] = green;
+    (ctx->state.color_clear_value)[2] = blue;
+    (ctx->state.color_clear_value)[3] = alpha;
 
     mglMarkRendererDirtyBits(&ctx->state, DIRTY_STATE);
 
@@ -1105,23 +1115,23 @@ void mglClearColor(GLMContext ctx, GLfloat red, GLfloat green, GLfloat blue, GLf
                             green,
                             blue,
                             alpha,
-                            (void *)STATE(framebuffer),
+                            (void *)(ctx->state.framebuffer),
                             (unsigned)mglSafeDrawFramebufferName(ctx),
-                            (unsigned)STATE(draw_buffer),
-                            (unsigned)STATE(dirty_bits));
+                            (unsigned)(ctx->state.draw_buffer),
+                            (unsigned)(ctx->state.dirty_bits));
     }
 }
 
 void mglClearStencil(GLMContext ctx, GLint s)
 {
-    STATE(var).stencil_clear_value = s;
+    (ctx->state.var).stencil_clear_value = s;
 
     mglMarkRendererDirtyBits(&ctx->state, DIRTY_STATE);
 }
 
 void mglClearDepth(GLMContext ctx, GLdouble depth)
 {
-    STATE(var).depth_clear_value = mglClampDepthClearValue(depth);
+    (ctx->state.var).depth_clear_value = mglClampDepthClearValue(depth);
 
     mglMarkRendererDirtyBits(&ctx->state, DIRTY_STATE);
 
@@ -1137,20 +1147,20 @@ void mglClearBufferColor(GLMContext ctx, const MGLRendererClearValues *values)
     const GLint slot = values->draw_buffer;
     if (!mglColorMaskAllowsAnyWrite(ctx, (GLuint)slot))
         return;
-    if (STATE(caps).scissor_test || mglColorMaskIsPartial(ctx, (GLuint)slot)) {
+    if ((ctx->caps).scissor_test || mglColorMaskIsPartial(ctx, (GLuint)slot)) {
         mglFlushPendingFBOClears(ctx, NULL);
         mglRendererClearBufferValues(ctx, GL_COLOR_BUFFER_BIT, values);
         return;
     }
 
-    Framebuffer *fbo = STATE(framebuffer);
+    Framebuffer *fbo = (ctx->state.framebuffer);
     if (ctx->pending_clear_fbo_count > 0u || ctx->pending_tex_clear.active) {
         mglFlushPendingFBOClears(ctx, fbo);
     }
     if (fbo) {
         GLuint attachmentIndex = 0u;
         if (!mglResolveDrawBufferSlotToColorAttachment(ctx, slot, &attachmentIndex) ||
-            attachmentIndex >= STATE(max_color_attachments) ||
+            attachmentIndex >= (ctx->state.max_color_attachments) ||
             !(fbo->color_attachment_bitfield & (1u << attachmentIndex)))
             return;
         FBOAttachment *att = &fbo->color_attachments[attachmentIndex];
@@ -1167,9 +1177,9 @@ void mglClearBufferColor(GLMContext ctx, const MGLRendererClearValues *values)
         if (slot != 0)
             return;
         /* The default framebuffer has no integer color buffer. */
-        STATE(default_fbo_clear_bitmask) |= GL_COLOR_BUFFER_BIT;
+        (ctx->state.default_fbo_clear_bitmask) |= GL_COLOR_BUFFER_BIT;
         for (int i = 0; i < 4; i++)
-            STATE(default_clear_color)[i] = (GLfloat)values->color[i];
+            (ctx->state.default_clear_color)[i] = (GLfloat)values->color[i];
         mglMarkRendererDirtyBits(&ctx->state, DIRTY_FBO | DIRTY_STATE);
     }
     mglRendererClearBuffer(ctx, 0, GL_COLOR_BUFFER_BIT);
@@ -1181,20 +1191,20 @@ void mglClearBufferColor(GLMContext ctx, const MGLRendererClearValues *values)
 void mglClearBufferDepthStencilValues(GLMContext ctx, GLbitfield mask,
                                       GLfloat depth, GLint stencil)
 {
-    const GLdouble savedDepth = STATE(var).depth_clear_value;
-    const GLuint savedStencil = STATE(var).stencil_clear_value;
-    STATE(var).depth_clear_value = mglClampDepthClearValue(depth);
-    STATE(var).stencil_clear_value = (GLuint)stencil;
+    const GLdouble savedDepth = (ctx->state.var).depth_clear_value;
+    const GLuint savedStencil = (ctx->state.var).stencil_clear_value;
+    (ctx->state.var).depth_clear_value = mglClampDepthClearValue(depth);
+    (ctx->state.var).stencil_clear_value = (GLuint)stencil;
     mglClear(ctx, mask);
-    STATE(var).depth_clear_value = savedDepth;
-    STATE(var).stencil_clear_value = savedStencil;
+    (ctx->state.var).depth_clear_value = savedDepth;
+    (ctx->state.var).stencil_clear_value = savedStencil;
 }
 
 void mglClearBufferfv(GLMContext ctx, GLenum buffer, GLint drawbuffer, const GLfloat *value)
 {
     static uint64_t s_mglClearBufferfvCallCount = 0;
     uint64_t callCount = ++s_mglClearBufferfvCallCount;
-    Framebuffer * fbo = STATE(framebuffer);
+    Framebuffer * fbo = (ctx->state.framebuffer);
 
     if (!value)
     {
@@ -1251,17 +1261,17 @@ void mglClearBufferfv(GLMContext ctx, GLenum buffer, GLint drawbuffer, const GLf
                             (unsigned)buffer,
                             (int)drawbuffer,
                             (unsigned)(fbo ? fbo->name : 0),
-                            STATE(caps).scissor_test ? 1 : 0,
-                            (int)STATE(var).scissor_box[0],
-                            (int)STATE(var).scissor_box[1],
-                            (int)STATE(var).scissor_box[2],
-                            (int)STATE(var).scissor_box[3],
+                            (ctx->caps).scissor_test ? 1 : 0,
+                            (int)(ctx->state.var).scissor_box[0],
+                            (int)(ctx->state.var).scissor_box[1],
+                            (int)(ctx->state.var).scissor_box[2],
+                            (int)(ctx->state.var).scissor_box[3],
                             value0,
                             value1,
                             value2,
                             value3,
-                            STATE(var).depth_writemask ? 1 : 0,
-                            (unsigned)STATE(dirty_bits));
+                            (ctx->state.var).depth_writemask ? 1 : 0,
+                            (unsigned)(ctx->state.dirty_bits));
     }
 }
 
@@ -1269,7 +1279,7 @@ void mglClearBufferfi(GLMContext ctx, GLenum buffer, GLint drawbuffer, GLfloat d
 {
     static uint64_t s_mglClearBufferfiCallCount = 0;
     uint64_t callCount = ++s_mglClearBufferfiCallCount;
-    Framebuffer * fbo = STATE(framebuffer);
+    Framebuffer * fbo = (ctx->state.framebuffer);
 
     switch (buffer) {
         case GL_DEPTH_STENCIL:
@@ -1294,15 +1304,15 @@ void mglClearBufferfi(GLMContext ctx, GLenum buffer, GLint drawbuffer, GLfloat d
                             (unsigned)buffer,
                             (int)drawbuffer,
                             (unsigned)(fbo ? fbo->name : 0),
-                            STATE(caps).scissor_test ? 1 : 0,
-                            (int)STATE(var).scissor_box[0],
-                            (int)STATE(var).scissor_box[1],
-                            (int)STATE(var).scissor_box[2],
-                            (int)STATE(var).scissor_box[3],
+                            (ctx->caps).scissor_test ? 1 : 0,
+                            (int)(ctx->state.var).scissor_box[0],
+                            (int)(ctx->state.var).scissor_box[1],
+                            (int)(ctx->state.var).scissor_box[2],
+                            (int)(ctx->state.var).scissor_box[3],
                             (double)depth,
                             (int)stencil,
-                            STATE(var).depth_writemask ? 1 : 0,
-                            (unsigned)STATE(dirty_bits));
+                            (ctx->state.var).depth_writemask ? 1 : 0,
+                            (unsigned)(ctx->state.dirty_bits));
     }
 }
 
@@ -1364,7 +1374,7 @@ void mglDrawBuffers(GLMContext ctx, GLsizei n, const GLenum *bufs)
     }
 
     GLbitfield seenColorAttachments = 0u;
-    Framebuffer *fbo = STATE(framebuffer);
+    Framebuffer *fbo = (ctx->state.framebuffer);
     for (GLsizei i = 0; i < n; ++i)
     {
         GLenum buf = bufs[i];
@@ -1374,7 +1384,7 @@ void mglDrawBuffers(GLMContext ctx, GLsizei n, const GLenum *bufs)
         if (fbo)
         {
             if (buf < GL_COLOR_ATTACHMENT0 ||
-                buf >= (GL_COLOR_ATTACHMENT0 + STATE(max_color_attachments)) ||
+                buf >= (GL_COLOR_ATTACHMENT0 + (ctx->state.max_color_attachments)) ||
                 buf >= (GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS))
             {
                 ERROR_RETURN(GL_INVALID_ENUM);
@@ -1422,26 +1432,26 @@ void mglDrawBuffers(GLMContext ctx, GLsizei n, const GLenum *bufs)
         }
     }
 
-    if (STATE(draw_buffer_count) != n)
+    if ((ctx->state.draw_buffer_count) != n)
         changed = GL_TRUE;
     for (GLsizei i = 0; !changed && i < n; ++i) {
-        if (STATE(draw_buffers[i]) != bufs[i])
+        if ((ctx->state.draw_buffers[i]) != bufs[i])
             changed = GL_TRUE;
     }
     for (GLsizei i = n; !changed && i < (GLsizei)MAX_COLOR_ATTACHMENTS; ++i) {
-        if (STATE(draw_buffers[i]) != GL_NONE)
+        if ((ctx->state.draw_buffers[i]) != GL_NONE)
             changed = GL_TRUE;
     }
 
     for (GLsizei i = 0; i < n; ++i)
-        STATE(draw_buffers[i]) = bufs[i];
+        (ctx->state.draw_buffers[i]) = bufs[i];
     for (GLsizei i = n; i < (GLsizei)MAX_COLOR_ATTACHMENTS; ++i)
-        STATE(draw_buffers[i]) = GL_NONE;
+        (ctx->state.draw_buffers[i]) = GL_NONE;
 
-    STATE(draw_buffer_count) = n;
-    STATE(draw_buffer) = (n > 0) ? bufs[0] : GL_NONE;
+    (ctx->state.draw_buffer_count) = n;
+    (ctx->state.draw_buffer) = (n > 0) ? bufs[0] : GL_NONE;
     mglStoreCurrentDrawBufferSelection(ctx);
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE);
 }
 
 void mglDrawBuffer(GLMContext ctx, GLenum buf)
@@ -1449,12 +1459,12 @@ void mglDrawBuffer(GLMContext ctx, GLenum buf)
     if (buf == GL_NONE)
     {
         GLboolean changed =
-            STATE(draw_buffer) != GL_NONE ||
-            STATE(draw_buffer_count) != 1 ||
-            STATE(draw_buffers[0]) != GL_NONE;
+            (ctx->state.draw_buffer) != GL_NONE ||
+            (ctx->state.draw_buffer_count) != 1 ||
+            (ctx->state.draw_buffers[0]) != GL_NONE;
 
         for (GLuint i = 1; !changed && i < MAX_COLOR_ATTACHMENTS; ++i) {
-            if (STATE(draw_buffers[i]) != GL_NONE)
+            if ((ctx->state.draw_buffers[i]) != GL_NONE)
                 changed = GL_TRUE;
         }
 
@@ -1462,19 +1472,19 @@ void mglDrawBuffer(GLMContext ctx, GLenum buf)
             mglFlushPendingFBOClears(ctx, NULL);
         }
 
-        STATE(draw_buffer) = GL_NONE;
-        STATE(draw_buffer_count) = 1;
-        STATE(draw_buffers[0]) = GL_NONE;
+        (ctx->state.draw_buffer) = GL_NONE;
+        (ctx->state.draw_buffer_count) = 1;
+        (ctx->state.draw_buffers[0]) = GL_NONE;
         for (GLuint i = 1; i < MAX_COLOR_ATTACHMENTS; ++i)
-            STATE(draw_buffers[i]) = GL_NONE;
+            (ctx->state.draw_buffers[i]) = GL_NONE;
         mglStoreCurrentDrawBufferSelection(ctx);
-        mglMarkStateDirtyBits(ctx->active_state,
+        mglMarkStateDirtyBits(&ctx->state,
                               DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE);
         return;
     }
 
     if ((buf >= GL_COLOR_ATTACHMENT0) &&
-        (buf < (GL_COLOR_ATTACHMENT0 + STATE(max_color_attachments))))
+        (buf < (GL_COLOR_ATTACHMENT0 + (ctx->state.max_color_attachments))))
     {
         // ok
     }
@@ -1501,10 +1511,10 @@ void mglDrawBuffer(GLMContext ctx, GLenum buf)
             return;
     }
 
-    if (STATE(framebuffer) &&
+    if ((ctx->state.framebuffer) &&
         buf != GL_NONE &&
         (buf < GL_COLOR_ATTACHMENT0 ||
-         buf >= (GL_COLOR_ATTACHMENT0 + STATE(max_color_attachments)) ||
+         buf >= (GL_COLOR_ATTACHMENT0 + (ctx->state.max_color_attachments)) ||
          buf >= (GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS)))
     {
         fprintf(stderr, "MGL Error: mglDrawBuffer: non-attachment buffer 0x%x is invalid for user FBO\n", buf);
@@ -1513,11 +1523,11 @@ void mglDrawBuffer(GLMContext ctx, GLenum buf)
     }
 
     GLboolean changed =
-        STATE(draw_buffer) != buf ||
-        STATE(draw_buffer_count) != 1 ||
-        STATE(draw_buffers[0]) != buf;
+        (ctx->state.draw_buffer) != buf ||
+        (ctx->state.draw_buffer_count) != 1 ||
+        (ctx->state.draw_buffers[0]) != buf;
     for (GLuint i = 1; !changed && i < MAX_COLOR_ATTACHMENTS; ++i) {
-        if (STATE(draw_buffers[i]) != GL_NONE)
+        if ((ctx->state.draw_buffers[i]) != GL_NONE)
             changed = GL_TRUE;
     }
 
@@ -1526,11 +1536,11 @@ void mglDrawBuffer(GLMContext ctx, GLenum buf)
     }
 
     if ((buf >= GL_COLOR_ATTACHMENT0) &&
-        (buf < (GL_COLOR_ATTACHMENT0 + STATE(max_color_attachments))))
+        (buf < (GL_COLOR_ATTACHMENT0 + (ctx->state.max_color_attachments))))
     {
         // GL_COLOR_ATTACHMENTi selection on user FBO should be sticky even before
         // attachment validation completes. Resolve readiness later during draw/clear/blit.
-        Framebuffer *fbo = STATE(framebuffer);
+        Framebuffer *fbo = (ctx->state.framebuffer);
         if (fbo)
         {
             GLuint draw_index = (GLuint)(buf - GL_COLOR_ATTACHMENT0);
@@ -1543,22 +1553,22 @@ void mglDrawBuffer(GLMContext ctx, GLenum buf)
         }
     }
 
-    STATE(draw_buffer) = buf;
-    STATE(draw_buffer_count) = 1;
-    STATE(draw_buffers[0]) = buf;
+    (ctx->state.draw_buffer) = buf;
+    (ctx->state.draw_buffer_count) = 1;
+    (ctx->state.draw_buffers[0]) = buf;
     for (GLuint i = 1; i < MAX_COLOR_ATTACHMENTS; ++i)
-        STATE(draw_buffers[i]) = GL_NONE;
+        (ctx->state.draw_buffers[i]) = GL_NONE;
     mglStoreCurrentDrawBufferSelection(ctx);
-    mglMarkStateDirtyBits(ctx->active_state,
+    mglMarkStateDirtyBits(&ctx->state,
                           DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE);
 }
 
 void mglReadBuffer(GLMContext ctx, GLenum buf)
 {
-    Framebuffer *readFbo = STATE(readbuffer);
+    Framebuffer *readFbo = (ctx->state.readbuffer);
 
     if ((buf >= GL_COLOR_ATTACHMENT0) &&
-        (buf < (GL_COLOR_ATTACHMENT0 + STATE(max_color_attachments))))
+        (buf < (GL_COLOR_ATTACHMENT0 + (ctx->state.max_color_attachments))))
     {
         // ok
     }
@@ -1594,7 +1604,7 @@ void mglReadBuffer(GLMContext ctx, GLenum buf)
     if (readFbo &&
         buf != GL_NONE &&
         (buf < GL_COLOR_ATTACHMENT0 ||
-         buf >= (GL_COLOR_ATTACHMENT0 + STATE(max_color_attachments)) ||
+         buf >= (GL_COLOR_ATTACHMENT0 + (ctx->state.max_color_attachments)) ||
          buf >= (GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS)))
     {
         /* GL 4.6 §18.2: if a framebuffer object is affected, src must be
@@ -1606,17 +1616,17 @@ void mglReadBuffer(GLMContext ctx, GLenum buf)
     }
 
     if ((buf >= GL_COLOR_ATTACHMENT0) &&
-        (buf < (GL_COLOR_ATTACHMENT0 + STATE(max_color_attachments))))
+        (buf < (GL_COLOR_ATTACHMENT0 + (ctx->state.max_color_attachments))))
     {
         // probably should validate current fbo..
     }
 
-    if (STATE(read_buffer) != buf) {
+    if ((ctx->state.read_buffer) != buf) {
         /*
          * GL_READ_BUFFER only selects the source for explicit read/blit/copy
          * operations. It is not part of draw framebuffer render-pass identity.
          */
-        STATE(read_buffer) = buf;
+        (ctx->state.read_buffer) = buf;
         mglStoreCurrentReadBufferSelection(ctx);
     }
 }
@@ -1626,11 +1636,11 @@ void mglPixelStorei(GLMContext ctx, GLenum pname, GLint param)
     switch(pname)
     {
         case GL_PACK_SWAP_BYTES:
-            STATE(pack).swap_bytes = (param != 0 ? true : false);
+            (ctx->pixel.pack).swap_bytes = (param != 0 ? true : false);
             break;
 
         case GL_PACK_LSB_FIRST:
-            STATE(pack).lsb_first = (param != 0 ? true : false);
+            (ctx->pixel.pack).lsb_first = (param != 0 ? true : false);
             break;
 
         case GL_PACK_ROW_LENGTH:
@@ -1639,7 +1649,7 @@ void mglPixelStorei(GLMContext ctx, GLenum pname, GLint param)
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            STATE(pack).row_length = param;
+            (ctx->pixel.pack).row_length = param;
             break;
 
         case GL_PACK_IMAGE_HEIGHT:
@@ -1648,7 +1658,7 @@ void mglPixelStorei(GLMContext ctx, GLenum pname, GLint param)
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            STATE(pack).image_height = param;
+            (ctx->pixel.pack).image_height = param;
             break;
 
         case GL_PACK_SKIP_ROWS:
@@ -1657,7 +1667,7 @@ void mglPixelStorei(GLMContext ctx, GLenum pname, GLint param)
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            STATE(pack).skip_rows = param;
+            (ctx->pixel.pack).skip_rows = param;
             break;
 
         case GL_PACK_SKIP_PIXELS:
@@ -1666,7 +1676,7 @@ void mglPixelStorei(GLMContext ctx, GLenum pname, GLint param)
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            STATE(pack).skip_pixels = param;
+            (ctx->pixel.pack).skip_pixels = param;
             break;
 
         case GL_PACK_SKIP_IMAGES:
@@ -1675,7 +1685,7 @@ void mglPixelStorei(GLMContext ctx, GLenum pname, GLint param)
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            STATE(pack).skip_images = param;
+            (ctx->pixel.pack).skip_images = param;
             break;
 
         case GL_PACK_ALIGNMENT:
@@ -1685,7 +1695,7 @@ void mglPixelStorei(GLMContext ctx, GLenum pname, GLint param)
                 case 2:
                 case 4:
                 case 8:
-                    STATE(pack).alignment = param;
+                    (ctx->pixel.pack).alignment = param;
                     break;
 
                 default:
@@ -1696,27 +1706,27 @@ void mglPixelStorei(GLMContext ctx, GLenum pname, GLint param)
             break;
         case GL_PACK_COMPRESSED_BLOCK_WIDTH:
             if (param < 0) { ERROR_RETURN(GL_INVALID_VALUE); return; }
-            STATE(pack).compressed_block_width = param;
+            (ctx->pixel.pack).compressed_block_width = param;
             break;
         case GL_PACK_COMPRESSED_BLOCK_HEIGHT:
             if (param < 0) { ERROR_RETURN(GL_INVALID_VALUE); return; }
-            STATE(pack).compressed_block_height = param;
+            (ctx->pixel.pack).compressed_block_height = param;
             break;
         case GL_PACK_COMPRESSED_BLOCK_DEPTH:
             if (param < 0) { ERROR_RETURN(GL_INVALID_VALUE); return; }
-            STATE(pack).compressed_block_depth = param;
+            (ctx->pixel.pack).compressed_block_depth = param;
             break;
         case GL_PACK_COMPRESSED_BLOCK_SIZE:
             if (param < 0) { ERROR_RETURN(GL_INVALID_VALUE); return; }
-            STATE(pack).compressed_block_size = param;
+            (ctx->pixel.pack).compressed_block_size = param;
             break;
 
         case GL_UNPACK_SWAP_BYTES:
-            STATE(unpack).swap_bytes = (param != 0 ? true : false);
+            (ctx->pixel.unpack).swap_bytes = (param != 0 ? true : false);
             break;
 
         case GL_UNPACK_LSB_FIRST:
-            STATE(unpack).lsb_first = (param != 0 ? true : false);
+            (ctx->pixel.unpack).lsb_first = (param != 0 ? true : false);
             break;
 
         case GL_UNPACK_ROW_LENGTH:
@@ -1725,7 +1735,7 @@ void mglPixelStorei(GLMContext ctx, GLenum pname, GLint param)
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            STATE(unpack).row_length = param;
+            (ctx->pixel.unpack).row_length = param;
             break;
         case GL_UNPACK_IMAGE_HEIGHT:
             if (param < 0) {
@@ -1733,7 +1743,7 @@ void mglPixelStorei(GLMContext ctx, GLenum pname, GLint param)
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            STATE(unpack).image_height = param;
+            (ctx->pixel.unpack).image_height = param;
             break;
 
         case GL_UNPACK_SKIP_ROWS:
@@ -1742,7 +1752,7 @@ void mglPixelStorei(GLMContext ctx, GLenum pname, GLint param)
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            STATE(unpack).skip_rows = param;
+            (ctx->pixel.unpack).skip_rows = param;
             break;
 
         case GL_UNPACK_SKIP_PIXELS:
@@ -1751,7 +1761,7 @@ void mglPixelStorei(GLMContext ctx, GLenum pname, GLint param)
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            STATE(unpack).skip_pixels = param;
+            (ctx->pixel.unpack).skip_pixels = param;
             break;
 
         case GL_UNPACK_SKIP_IMAGES:
@@ -1760,7 +1770,7 @@ void mglPixelStorei(GLMContext ctx, GLenum pname, GLint param)
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            STATE(unpack).skip_images = param;
+            (ctx->pixel.unpack).skip_images = param;
             break;
 
         case GL_UNPACK_ALIGNMENT:
@@ -1770,7 +1780,7 @@ void mglPixelStorei(GLMContext ctx, GLenum pname, GLint param)
                 case 2:
                 case 4:
                 case 8:
-                    STATE(unpack).alignment = param;
+                    (ctx->pixel.unpack).alignment = param;
                     break;
 
                 default:
@@ -1781,19 +1791,19 @@ void mglPixelStorei(GLMContext ctx, GLenum pname, GLint param)
             break;
         case GL_UNPACK_COMPRESSED_BLOCK_WIDTH:
             if (param < 0) { ERROR_RETURN(GL_INVALID_VALUE); return; }
-            STATE(unpack).compressed_block_width = param;
+            (ctx->pixel.unpack).compressed_block_width = param;
             break;
         case GL_UNPACK_COMPRESSED_BLOCK_HEIGHT:
             if (param < 0) { ERROR_RETURN(GL_INVALID_VALUE); return; }
-            STATE(unpack).compressed_block_height = param;
+            (ctx->pixel.unpack).compressed_block_height = param;
             break;
         case GL_UNPACK_COMPRESSED_BLOCK_DEPTH:
             if (param < 0) { ERROR_RETURN(GL_INVALID_VALUE); return; }
-            STATE(unpack).compressed_block_depth = param;
+            (ctx->pixel.unpack).compressed_block_depth = param;
             break;
         case GL_UNPACK_COMPRESSED_BLOCK_SIZE:
             if (param < 0) { ERROR_RETURN(GL_INVALID_VALUE); return; }
-            STATE(unpack).compressed_block_size = param;
+            (ctx->pixel.unpack).compressed_block_size = param;
             break;
 
         default:
@@ -1849,24 +1859,24 @@ static bool mglComputeReadPixelsPackLayout(GLMContext ctx,
     memset(layout, 0, sizeof(*layout));
     layout->pixel_size = pixel_size;
 
-    if (STATE(pack.row_length) < 0 ||
-        STATE(pack.skip_rows) < 0 ||
-        STATE(pack.skip_pixels) < 0 ||
-        STATE(pack.image_height) < 0 ||
-        STATE(pack.skip_images) < 0)
+    if ((ctx->pixel.pack.row_length) < 0 ||
+        (ctx->pixel.pack.skip_rows) < 0 ||
+        (ctx->pixel.pack.skip_pixels) < 0 ||
+        (ctx->pixel.pack.image_height) < 0 ||
+        (ctx->pixel.pack.skip_images) < 0)
     {
         fprintf(stderr,
                 "MGL Error: mglReadPixels: invalid negative pack state rowLength=%d imageHeight=%d skipRows=%d skipPixels=%d skipImages=%d\n",
-                STATE(pack.row_length),
-                STATE(pack.image_height),
-                STATE(pack.skip_rows),
-                STATE(pack.skip_pixels),
-                STATE(pack.skip_images));
+                (ctx->pixel.pack.row_length),
+                (ctx->pixel.pack.image_height),
+                (ctx->pixel.pack.skip_rows),
+                (ctx->pixel.pack.skip_pixels),
+                (ctx->pixel.pack.skip_images));
         ERROR_RETURN_VALUE(GL_INVALID_VALUE, false);
     }
 
-    layout->row_length_pixels = STATE(pack.row_length) > 0 ?
-                                (size_t)STATE(pack.row_length) :
+    layout->row_length_pixels = (ctx->pixel.pack.row_length) > 0 ?
+                                (size_t)(ctx->pixel.pack.row_length) :
                                 (size_t)width;
 
     size_t unaligned_pitch = 0u;
@@ -1881,7 +1891,7 @@ static bool mglComputeReadPixelsPackLayout(GLMContext ctx,
         ERROR_RETURN_VALUE(GL_OUT_OF_MEMORY, false);
     }
 
-    size_t alignment = (size_t)(STATE(pack.alignment) > 0 ? STATE(pack.alignment) : 1);
+    size_t alignment = (size_t)((ctx->pixel.pack.alignment) > 0 ? (ctx->pixel.pack.alignment) : 1);
     if (!mglAlignSizeT(unaligned_pitch, alignment, &layout->dst_pitch))
     {
         fprintf(stderr,
@@ -1893,14 +1903,14 @@ static bool mglComputeReadPixelsPackLayout(GLMContext ctx,
 
     size_t skip_rows_bytes = 0u;
     size_t skip_pixels_bytes = 0u;
-    if (!mglMulSizeT((size_t)STATE(pack.skip_rows), layout->dst_pitch, &skip_rows_bytes) ||
-        !mglMulSizeT((size_t)STATE(pack.skip_pixels), pixel_size, &skip_pixels_bytes) ||
+    if (!mglMulSizeT((size_t)(ctx->pixel.pack.skip_rows), layout->dst_pitch, &skip_rows_bytes) ||
+        !mglMulSizeT((size_t)(ctx->pixel.pack.skip_pixels), pixel_size, &skip_pixels_bytes) ||
         !mglAddSizeT(skip_rows_bytes, skip_pixels_bytes, &layout->skip_offset_bytes))
     {
         fprintf(stderr,
                 "MGL Error: mglReadPixels: pack skip computation overflow skipRows=%d skipPixels=%d dstPitch=%zu pixelSize=%zu\n",
-                STATE(pack.skip_rows),
-                STATE(pack.skip_pixels),
+                (ctx->pixel.pack.skip_rows),
+                (ctx->pixel.pack.skip_pixels),
                 layout->dst_pitch,
                 pixel_size);
         ERROR_RETURN_VALUE(GL_OUT_OF_MEMORY, false);
@@ -2603,8 +2613,8 @@ static bool mglReadPixelsDepthComponent(GLMContext ctx,
                                         GLsizei width, GLsizei height,
                                         GLenum format, GLenum type)
 {
-    Texture *depthTexture = STATE(readbuffer)
-        ? mglStencilAttachmentTexture(&STATE(readbuffer)->depth)
+    Texture *depthTexture = (ctx->state.readbuffer)
+        ? mglStencilAttachmentTexture(&(ctx->state.readbuffer)->depth)
         : NULL;
 
     GLfloat *floatDepth = NULL;
@@ -2701,7 +2711,7 @@ static bool mglReadPixelsDepthComponent(GLMContext ctx,
 
     free(floatDepth);
 
-    if (STATE(pack.swap_bytes) == GL_TRUE) {
+    if ((ctx->pixel.pack.swap_bytes) == GL_TRUE) {
         size_t elem_size = mglPixelTypeDatumBytes(type);
         if (elem_size > 1u) {
             mglSwapReadPixelsOutput((uint8_t *)pixels, pack_layout->write_span_bytes, elem_size);
@@ -2719,7 +2729,7 @@ static GLubyte *mglReadPixelsGpuStencil(GLMContext ctx, Texture *stencilTexture,
                                         GLint x, GLint y,
                                         GLsizei width, GLsizei height)
 {
-    if (!stencilTexture || !STATE(readbuffer) || !mglTextureMtl(stencilTexture)) {
+    if (!stencilTexture || !(ctx->state.readbuffer) || !mglTextureMtl(stencilTexture)) {
         return NULL;
     }
     GLubyte *stencil = (GLubyte *)calloc((size_t)width * height, 1u);
@@ -2753,14 +2763,14 @@ static bool mglReadPixelsStencilIndex(GLMContext ctx,
         ERROR_RETURN_VALUE(GL_INVALID_OPERATION, false);
     }
 
-    GLubyte value = (GLubyte)STATE(var).stencil_clear_value;
-    Texture *stencilTexture = STATE(readbuffer)
-        ? mglStencilAttachmentTexture(&STATE(readbuffer)->stencil)
+    GLubyte value = (GLubyte)(ctx->state.var).stencil_clear_value;
+    Texture *stencilTexture = (ctx->state.readbuffer)
+        ? mglStencilAttachmentTexture(&(ctx->state.readbuffer)->stencil)
         : NULL;
-    if (STATE(readbuffer) &&
-        STATE(readbuffer)->stencil.texture != 0u)
+    if ((ctx->state.readbuffer) &&
+        (ctx->state.readbuffer)->stencil.texture != 0u)
     {
-        value = (GLubyte)STATE(readbuffer)->stencil.clear_color[0];
+        value = (GLubyte)(ctx->state.readbuffer)->stencil.clear_color[0];
     }
     /* A pending draw may write the stencil attachment. */
     mglFlushCommandBuffer(ctx);
@@ -2830,11 +2840,11 @@ static bool mglReadPixelsDepthStencil(GLMContext ctx,
                                       GLsizei width, GLsizei height,
                                       GLenum type)
 {
-    Texture *depthTex = STATE(readbuffer)
-        ? mglStencilAttachmentTexture(&STATE(readbuffer)->depth)
+    Texture *depthTex = (ctx->state.readbuffer)
+        ? mglStencilAttachmentTexture(&(ctx->state.readbuffer)->depth)
         : NULL;
-    Texture *stencilTex = STATE(readbuffer)
-        ? mglStencilAttachmentTexture(&STATE(readbuffer)->stencil)
+    Texture *stencilTex = (ctx->state.readbuffer)
+        ? mglStencilAttachmentTexture(&(ctx->state.readbuffer)->stencil)
         : NULL;
 
     GLfloat *gpuDepth = NULL;
@@ -2921,7 +2931,7 @@ static bool mglReadPixelsDepthStencil(GLMContext ctx,
     if (gpuDepth)
         free(gpuDepth);
 
-    if (STATE(pack.swap_bytes) == GL_TRUE) {
+    if ((ctx->pixel.pack.swap_bytes) == GL_TRUE) {
         size_t elem_size = mglPixelTypeDatumBytes(type);
         if (elem_size > 1u) {
             mglSwapReadPixelsOutput((uint8_t *)pixels, pack_layout->write_span_bytes, elem_size);
@@ -2980,28 +2990,28 @@ void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei heig
     switch(format)
     {
         case GL_STENCIL_INDEX:
-            if (!STATE(readbuffer)) {
+            if (!(ctx->state.readbuffer)) {
                 ERROR_CHECK_RETURN(glmDefaultFramebufferHasStencil(ctx), GL_INVALID_OPERATION);
             } else {
-                ERROR_CHECK_RETURN(STATE(readbuffer)->stencil.texture != 0, GL_INVALID_OPERATION);
+                ERROR_CHECK_RETURN((ctx->state.readbuffer)->stencil.texture != 0, GL_INVALID_OPERATION);
             }
             break;
 
         case GL_DEPTH_COMPONENT:
-            if (!STATE(readbuffer)) {
+            if (!(ctx->state.readbuffer)) {
                 ERROR_CHECK_RETURN(glmDefaultFramebufferHasDepth(ctx), GL_INVALID_OPERATION);
             } else {
-                ERROR_CHECK_RETURN(STATE(readbuffer)->depth.texture != 0, GL_INVALID_OPERATION);
+                ERROR_CHECK_RETURN((ctx->state.readbuffer)->depth.texture != 0, GL_INVALID_OPERATION);
             }
             break;
 
         case GL_DEPTH_STENCIL:
-            if (!STATE(readbuffer)) {
+            if (!(ctx->state.readbuffer)) {
                 ERROR_CHECK_RETURN(glmDefaultFramebufferHasDepth(ctx) &&
                                    glmDefaultFramebufferHasStencil(ctx), GL_INVALID_OPERATION);
             } else {
-                ERROR_CHECK_RETURN(STATE(readbuffer)->depth.texture != 0 &&
-                                   STATE(readbuffer)->stencil.texture != 0, GL_INVALID_OPERATION);
+                ERROR_CHECK_RETURN((ctx->state.readbuffer)->depth.texture != 0 &&
+                                   (ctx->state.readbuffer)->stencil.texture != 0, GL_INVALID_OPERATION);
             }
             switch(type)
             {
@@ -3107,11 +3117,11 @@ void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei heig
                            format == 0x8d97 /*GL_ALPHA_INTEGER*/);
         /* Determine if the current read framebuffer color attachment is integer */
         bool fb_is_int = false;
-        Framebuffer *readFb = STATE(readbuffer);
+        Framebuffer *readFb = (ctx->state.readbuffer);
         if (readFb &&
-            STATE(read_buffer) >= GL_COLOR_ATTACHMENT0 &&
-            STATE(read_buffer) < GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS) {
-            GLuint idx = STATE(read_buffer) - GL_COLOR_ATTACHMENT0;
+            (ctx->state.read_buffer) >= GL_COLOR_ATTACHMENT0 &&
+            (ctx->state.read_buffer) < GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS) {
+            GLuint idx = (ctx->state.read_buffer) - GL_COLOR_ATTACHMENT0;
             if (readFb->color_attachments[idx].texture) {
                     FBOAttachment *att = &readFb->color_attachments[idx];
                     GLint ifmt = 0;
@@ -3155,13 +3165,13 @@ void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei heig
         return;
     }
 
-    if (STATE(buffers[_PIXEL_PACK_BUFFER]))
+    if ((ctx->state.buffers[_PIXEL_PACK_BUFFER]))
     {
         Buffer *ptr;
         uintptr_t offset;
         uint8_t *base;
 
-        ptr = STATE(buffers[_PIXEL_PACK_BUFFER]);
+        ptr = (ctx->state.buffers[_PIXEL_PACK_BUFFER]);
 
         if (ptr->mapped) {
             GLboolean persistent_map =
@@ -3253,14 +3263,14 @@ void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei heig
         pixels = (void *)(base + offset + pack_layout.skip_offset_bytes);
     }
 
-    if (!STATE(buffers[_PIXEL_PACK_BUFFER]) && pixels == NULL)
+    if (!(ctx->state.buffers[_PIXEL_PACK_BUFFER]) && pixels == NULL)
     {
         fprintf(stderr, "MGL Error: mglReadPixels: pixels is NULL with no pixel pack buffer bound\n");
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
     }
 
-    if (!STATE(buffers[_PIXEL_PACK_BUFFER])) {
+    if (!(ctx->state.buffers[_PIXEL_PACK_BUFFER])) {
         pixels = (void *)((uint8_t *)pixels + pack_layout.skip_offset_bytes);
     }
 
@@ -3307,7 +3317,7 @@ void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei heig
                                             height,
                                             format,
                                             type);
-        if (STATE(pack.swap_bytes) == GL_TRUE) {
+        if ((ctx->pixel.pack.swap_bytes) == GL_TRUE) {
             size_t elem_size = mglPixelTypeDatumBytes(type);
             if (elem_size > 1u) {
                 mglSwapReadPixelsOutput((uint8_t *)pixels, pack_layout.write_span_bytes, elem_size);
@@ -3336,7 +3346,7 @@ void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei heig
         return;
     }
 
-    if (STATE(read_buffer) == GL_NONE)
+    if ((ctx->state.read_buffer) == GL_NONE)
     {
         fprintf(stderr, "MGL Error: mglReadPixels: read buffer is GL_NONE\n");
         ERROR_RETURN(GL_INVALID_OPERATION);
@@ -3345,11 +3355,11 @@ void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei heig
 
     FBOAttachment *readColorAttachment = NULL;
     Texture *readColorTexture = NULL;
-    if (STATE(readbuffer) &&
-        STATE(read_buffer) >= GL_COLOR_ATTACHMENT0 &&
-        STATE(read_buffer) < GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS) {
+    if ((ctx->state.readbuffer) &&
+        (ctx->state.read_buffer) >= GL_COLOR_ATTACHMENT0 &&
+        (ctx->state.read_buffer) < GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS) {
         readColorAttachment =
-            &STATE(readbuffer)->color_attachments[STATE(read_buffer) - GL_COLOR_ATTACHMENT0];
+            &(ctx->state.readbuffer)->color_attachments[(ctx->state.read_buffer) - GL_COLOR_ATTACHMENT0];
         readColorTexture = mglStencilAttachmentTexture(readColorAttachment);
     }
     if (readColorTexture &&
@@ -3382,7 +3392,7 @@ void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei heig
             ERROR_RETURN(GL_INVALID_OPERATION);
             return;
         }
-        if (STATE(pack.swap_bytes) == GL_TRUE) {
+        if ((ctx->pixel.pack.swap_bytes) == GL_TRUE) {
             size_t elem_size = mglPixelTypeDatumBytes(type);
             if (elem_size > 1u) {
                 mglSwapReadPixelsOutput((uint8_t *)pixels, pack_layout.write_span_bytes, elem_size);
@@ -3424,7 +3434,7 @@ void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei heig
                                       type,
                                       level,
                                       slice);
-        if (STATE(pack.swap_bytes) == GL_TRUE) {
+        if ((ctx->pixel.pack.swap_bytes) == GL_TRUE) {
             size_t elem_size = mglPixelTypeDatumBytes(type);
             if (elem_size > 1u) {
                 mglSwapReadPixelsOutput((uint8_t *)pixels, pack_layout.write_span_bytes, elem_size);
@@ -3477,7 +3487,7 @@ void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei heig
          * buffers — including SNORM — when packing float types. TRUE clamps
          * float buffers as well. Integer attachments use the path above. */
         {
-            const GLenum clamp_mode = STATE(var.clamp_read_color);
+            const GLenum clamp_mode = (ctx->state.var.clamp_read_color);
             const GLboolean is_float_buf =
                 mglInternalFormatIsFloat(readColorTexture->internalformat);
             const GLboolean should_clamp =
@@ -3488,7 +3498,7 @@ void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei heig
                                        width, height, pixel_size, type);
             }
         }
-        if (STATE(pack.swap_bytes) == GL_TRUE) {
+        if ((ctx->pixel.pack.swap_bytes) == GL_TRUE) {
             size_t elem_size = mglPixelTypeDatumBytes(type);
             if (elem_size > 1u) {
                 mglSwapReadPixelsOutput((uint8_t *)pixels, pack_layout.write_span_bytes, elem_size);
@@ -3554,7 +3564,7 @@ void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei heig
         return;
     }
 
-    if (STATE(pack.swap_bytes) == GL_TRUE) {
+    if ((ctx->pixel.pack.swap_bytes) == GL_TRUE) {
         size_t elem_size = mglPixelTypeDatumBytes(type);
         if (elem_size > 1u) {
             mglSwapReadPixelsOutput((uint8_t *)pixels, pack_layout.write_span_bytes, elem_size);

@@ -62,6 +62,20 @@ void mglRenderV2WaitAfterTimeline(uint64_t timeline_value);
  * encode thread when MGL_PKT_SIGNAL executes. */
 uint64_t mglRenderV2AllocFenceTicket(void);
 uint64_t mglRenderV2LookupFenceTicket(uint64_t ticket);
+bool mglRenderV2FenceTicketIsCommitted(uint64_t ticket);
+
+typedef struct MGLRenderV2PerfSnapshot {
+    uint64_t passes_opened;
+    uint64_t draws_issued;
+    uint64_t multi_draw_batches;
+    uint64_t blit_copies;
+    uint64_t barriers_emitted;
+    uint64_t timeline_signals;
+    uint64_t pso_skips;
+    uint64_t commits;
+} MGLRenderV2PerfSnapshot;
+
+void mglRenderV2GetPerfSnapshot(MGLRenderV2PerfSnapshot *out);
 
 /* Reclaim completed UMA upload ring slices & retired Metal objects. */
 void mglRenderV2Reclaim(uint64_t completed_timeline_value);
@@ -96,12 +110,25 @@ uint32_t mglRenderV2PublishDistinctResource(uint32_t current_id,
                                             uint32_t kind,
                                             void *mtl_object);
 void mglRenderV2UnregisterResource(uint32_t resource_id);
+/* Non-blocking deferred retirement of a v2 resource ID after the next
+ * submitted packet chunk completes on the encode thread. */
+void mglRenderV2RetireResource(uint32_t resource_id);
 
 /* Register/unregister compiled Metal shader functions for v2 PSO resolution. */
 void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
                                          void *vs_function,
                                          void *fs_function,
                                          void *cs_function);
+void mglRenderV2RegisterProgramTessFunctions(uint64_t program_key,
+                                             void *tes_function,
+                                             void *tcs_function,
+                                             uint8_t domain,
+                                             uint8_t spacing,
+                                             uint8_t winding,
+                                             uint8_t point_mode,
+                                             uint8_t has_tcs,
+                                             uint8_t tcs_out_vertices,
+                                             uint32_t per_vertex_stride);
 void mglRenderV2SetProgramComputeLocalSize(uint64_t program_key,
                                            uint32_t lx,
                                            uint32_t ly,
@@ -221,6 +248,31 @@ void mglRenderV2GetSkipStats(uint64_t *exec_missing_ibo,
                              uint64_t *exec_missing_indirect,
                              uint64_t *shadow_missing_ibo,
                              uint64_t *shadow_missing_indirect);
+
+/* Native tessellation helpers for the v2 encode path. */
+typedef struct MGLV2TessProgramInfo {
+    void *tes_function; /* MTL::Function* post-tessellation vertex */
+    void *tcs_function; /* MTL::Function* TCS compute, or NULL */
+    void *fs_function;  /* MTL::Function* fragment, or NULL */
+    uint8_t domain;
+    uint8_t spacing;
+    uint8_t winding;
+    uint8_t point_mode;
+    uint8_t has_tcs;
+    uint8_t tcs_out_vertices;
+    uint32_t per_vertex_stride;
+} MGLV2TessProgramInfo;
+
+int mglRenderV2LookupTessProgram(uint64_t program_key, MGLV2TessProgramInfo *out);
+/* hooks.user from the v2 executor is &mgl::Renderer — return its MTL device. */
+void *mglRenderV2MtlDevice(void *renderer_user);
+const void *mglRenderV2ResolveTessPSO(void *mtl_device, uint64_t program_key,
+                                      uint32_t color_format, uint32_t sample_count,
+                                      uint8_t domain, uint8_t spacing,
+                                      uint8_t winding, uint32_t max_factor,
+                                      uint32_t control_point_count);
+const void *mglRenderV2ResolveTessComputePSO(void *mtl_device,
+                                             uint64_t program_key);
 
 #ifdef __cplusplus
 }

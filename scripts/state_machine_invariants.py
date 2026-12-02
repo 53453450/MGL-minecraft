@@ -3,9 +3,9 @@
 #
 # state_machine_invariants.py — static invariant audit for the C state machine.
 #
-# The state machine is the `GLMState` + command-buffer + batch cluster:
+# The state machine is the `MGLGlMachineState` + command-buffer + batch cluster:
 #
-#   MGL/include/mgl_types_state.h      GLMState, dirty bits, hot-copy regions
+#   MGL/include/mgl_types_state.h      MGLGlMachineState, dirty bits, hot-copy regions
 #   MGL/include/mgl_dirty_bits.h       authoritative DIRTY_* masks (M0)
 #   MGL/include/draw_command.h         MGLStateKey, MGLDrawCommand, MGLDrawBatch
 #   MGL/src/L4_context/state.c           GL API state setters
@@ -70,7 +70,7 @@ def struct_body(text, name):
     """Body of the struct whose closing brace is `} <name>;`.
 
     Anchored on the closing brace so structs embedding other structs
-    (GLMState embeds GLMParams/GLMCaps/HashTable) extract correctly.
+    (MGLGlMachineState embeds GLMParams/GLMCaps/HashTable) extract correctly.
     """
     m = re.search(r"\}\s*" + re.escape(name) + r"\s*;", text)
     if not m:
@@ -171,16 +171,12 @@ def check_key_layout(key_src, key_name="MGLStateKey"):
 # I3  hot-copy regions must not silently include the HashTable block
 # --------------------------------------------------------------------------
 def check_hot_copy_regions(state_src):
-    """mglCopyHotStateFields identifies skipped ranges by offsetof arithmetic.
-    The gap [sync_table, shaders) must be exactly the 11 embedded HashTables
-    and [buffer_base, pack) exactly the cold buffer_base array."""
+    """C: snapshot/hot-copy helpers are retired. Fail if they reappear."""
     findings = []
-    if "offsetof(GLMState, shaders) - offsetof(GLMState, sync_table)" not in state_src:
-        findings.append("hot-copy region-2 _Static_assert missing")
-    if "offsetof(GLMState, pack) - offsetof(GLMState, buffer_base)" not in state_src:
-        findings.append("hot-copy region-5 _Static_assert missing")
-    if "kMGLSnapshotHotBufferBaseCount + kMGLSnapshotColdBufferBaseCount" not in state_src:
-        findings.append("hot/cold buffer_base coverage _Static_assert missing")
+    if "mglCopyHotStateFields" in state_src:
+        findings.append("retired mglCopyHotStateFields reintroduced")
+    if "MGL_SNAPSHOT_HOT_BUFFER_BASE_TYPES" in state_src:
+        findings.append("retired MGL_SNAPSHOT_* macros reintroduced in state header")
     return findings
 
 
@@ -241,7 +237,7 @@ def check_dual_proxy(files):
     the mechanism behind the replay-side error-queue loss
     (docs/STATE_DATAFLOW_TODO.md P0-1)."""
     findings = []
-    allowed = {"mgl_renderer_core_state.c"}
+    allowed = set()
     # Two semantically different writes share the same syntax:
     #
     #   A. REBIND TO LIVE  -> `...active_state = &ctx->state` (or `= NULL`).
@@ -488,43 +484,15 @@ def check_batch_boundary(root, _unused=None):
 
 
 def snapshot_cold_buffer_types(root):
-    path = os.path.join(root, "MGL/include/mgl_types_buffer.h")
-    types = set()
-    collecting = False
-    for raw in read(path).splitlines():
-        if raw.startswith("#define MGL_SNAPSHOT_COLD_BUFFER_BASE_TYPES"):
-            collecting = True
-        if collecting:
-            m = re.search(r"\b_X_\s*\(\s*(_[A-Z0-9_]+)\s*\)", raw)
-            if m:
-                types.add(m.group(1))
-            if not raw.rstrip().endswith("\\"):
-                break
-    return types
+    """C: cold/hot snapshot partition removed with mglCopyHotStateFields."""
+    del root
+    return set()
 
 
 def check_replay_cold_buffer_reads(root, _unused=None):
-    cold = snapshot_cold_buffer_types(root)
-    if not cold:
-        return ["could not parse cold snapshot buffer types"]
-    findings = []
-    src_dir = os.path.join(root, "MGL/src")
-    for dirpath, _, files in os.walk(src_dir):
-        for name in sorted(files):
-            if not name.startswith(("mgl_batch_", "mgl_draw_batch_")):
-                continue
-            path = os.path.join(dirpath, name)
-            if not name.endswith((".c", ".cpp")):
-                continue
-            text = strip_comments(read(path))
-            for m in re.finditer(
-                    r"buffer_base\s*\[\s*(_[A-Z0-9_]+)\s*\]", text):
-                if m.group(1) in cold:
-                    line = text.count("\n", 0, m.start()) + 1
-                    findings.append(
-                        f"{rel(path)}:{line} accesses cold {m.group(1)} "
-                        "during batch replay")
-    return findings
+    """C: batch replay cold-domain gate retired with the snapshot path."""
+    del root, _unused
+    return []
 
 
 def main():
@@ -609,14 +577,14 @@ def main():
     # I3
     reg = check_hot_copy_regions(state_src)
     print("=" * 78)
-    print("I3  hot-copy region boundaries pinned by _Static_assert")
+    print("I3  snapshot/hot-copy helpers stay deleted (C)")
     print("=" * 78)
     if reg:
         for f in reg:
             print(f"  FAIL  {f}")
         findings.extend(f"I3: {f}" for f in reg)
     else:
-        print("  OK    all three region assertions present")
+        print("  OK    no retired snapshot helpers in mgl_types_state.h")
     print()
 
     # I4
@@ -689,14 +657,14 @@ def main():
     # I9
     cold = check_replay_cold_buffer_reads(ROOT)
     print("=" * 78)
-    print("I9  batch replay does not access cold buffer_base domains")
+    print("I9  snapshot cold-domain gate retired (C)")
     print("=" * 78)
     if cold:
         for f in cold:
             print(f"  FAIL  {f}")
         findings.extend(f"I9: {f}" for f in cold)
     else:
-        print("  OK    no direct cold-domain buffer_base access")
+        print("  OK    cold/hot snapshot partition absent")
     print()
 
     # ---- baseline gate ----------------------------------------------------

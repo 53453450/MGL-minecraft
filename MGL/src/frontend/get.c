@@ -91,13 +91,13 @@ GLsizei mglSafeMaxTextureSize(GLMContext ctx)
         return kFallback;
     }
 
-    maxTex = STATE(var).max_texture_size;
+    maxTex = (ctx->state.var).max_texture_size;
     if (maxTex == 0x01010101 || maxTex <= 1024 || maxTex > 32768) {
         fprintf(stderr,
                 "MGL WARNING: GL_MAX_TEXTURE_SIZE state value suspicious (%u), using safe fallback %d\n",
                 (unsigned)maxTex, (int)kFallback);
         // Self-heal corrupted/uninitialized state so repeated queries stay stable.
-        STATE(var).max_texture_size = kFallback;
+        (ctx->state.var).max_texture_size = kFallback;
         return kFallback;
     }
 
@@ -107,7 +107,7 @@ GLsizei mglSafeMaxTextureSize(GLMContext ctx)
 static GLsizei mglSafeMaxTextureBufferSize(GLMContext ctx)
 {
     const GLsizei kFallback = 1 << 20; // texels, conservative but useful for Minecraft cloud buffers
-    GLuint value = ctx ? STATE(var).max_texture_buffer_size : 0u;
+    GLuint value = ctx ? (ctx->state.var).max_texture_buffer_size : 0u;
 
     if (value == 0u || value == 0x01010101u || value > (1u << 28)) {
         if (ctx) {
@@ -115,7 +115,7 @@ static GLsizei mglSafeMaxTextureBufferSize(GLMContext ctx)
                     "MGL WARNING: GL_MAX_TEXTURE_BUFFER_SIZE state value suspicious (%u), using safe fallback %d\n",
                     value,
                     (int)kFallback);
-            STATE(var).max_texture_buffer_size = (GLuint)kFallback;
+            (ctx->state.var).max_texture_buffer_size = (GLuint)kFallback;
         }
         return kFallback;
     }
@@ -126,7 +126,7 @@ static GLsizei mglSafeMaxTextureBufferSize(GLMContext ctx)
 static GLsizei mglSafeTextureBufferOffsetAlignment(GLMContext ctx)
 {
     const GLsizei kFallback = 16;
-    GLuint value = ctx ? STATE(var).texture_buffer_offset_alignment : 0u;
+    GLuint value = ctx ? (ctx->state.var).texture_buffer_offset_alignment : 0u;
 
     if (value == 0u || value == 0x01010101u || value > 4096u) {
         if (ctx) {
@@ -134,7 +134,7 @@ static GLsizei mglSafeTextureBufferOffsetAlignment(GLMContext ctx)
                     "MGL WARNING: GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT state value suspicious (%u), using safe fallback %d\n",
                     value,
                     (int)kFallback);
-            STATE(var).texture_buffer_offset_alignment = (GLuint)kFallback;
+            (ctx->state.var).texture_buffer_offset_alignment = (GLuint)kFallback;
         }
         return kFallback;
     }
@@ -144,7 +144,7 @@ static GLsizei mglSafeTextureBufferOffsetAlignment(GLMContext ctx)
 
 static GLuint mglSafeMaxViewports(GLMContext ctx)
 {
-    GLuint value = ctx ? STATE(var).max_viewports : 1u;
+    GLuint value = ctx ? (ctx->state.var).max_viewports : 1u;
     if (value == 0u || value > MGL_MAX_VIEWPORTS) {
         value = MGL_MAX_VIEWPORTS;
     }
@@ -153,7 +153,7 @@ static GLuint mglSafeMaxViewports(GLMContext ctx)
 
 static GLuint mglSafeMaxVertexAttribBindings(GLMContext ctx)
 {
-    GLuint value = ctx ? STATE(var).max_vertex_attrib_bindings : 0u;
+    GLuint value = ctx ? (ctx->state.var).max_vertex_attrib_bindings : 0u;
     GLuint cap = MAX_ATTRIBS;
     if (cap > MGL_MAX_VERTEX_ATTRIB_BINDINGS) {
         cap = MGL_MAX_VERTEX_ATTRIB_BINDINGS;
@@ -161,7 +161,7 @@ static GLuint mglSafeMaxVertexAttribBindings(GLMContext ctx)
     if (value == 0u || value == 0x01010101u || value > cap) {
         value = cap;
         if (ctx) {
-            STATE(var).max_vertex_attrib_bindings = value;
+            (ctx->state.var).max_vertex_attrib_bindings = value;
         }
     }
     return value;
@@ -170,11 +170,11 @@ static GLuint mglSafeMaxVertexAttribBindings(GLMContext ctx)
 static GLuint mglSafeMaxVertexAttribRelativeOffset(GLMContext ctx)
 {
     const GLuint kFallback = 2047u;
-    GLuint value = ctx ? STATE(var).max_vertex_attrib_relative_offset : 0u;
+    GLuint value = ctx ? (ctx->state.var).max_vertex_attrib_relative_offset : 0u;
     if (value < kFallback || value == 0x01010101u) {
         value = kFallback;
         if (ctx) {
-            STATE(var).max_vertex_attrib_relative_offset = value;
+            (ctx->state.var).max_vertex_attrib_relative_offset = value;
         }
     }
     return value;
@@ -188,25 +188,25 @@ static GLuint mglSafeMaxVertexAttribStride(GLMContext ctx)
 
 static GLuint mglCurrentDrawFramebufferBinding(GLMContext ctx)
 {
-    GLuint name = (ctx && STATE(framebuffer)) ? STATE(framebuffer)->name : 0u;
+    GLuint name = (ctx && (ctx->state.framebuffer)) ? (ctx->state.framebuffer)->name : 0u;
     if (ctx) {
-        STATE(var).draw_framebuffer_binding = name;
+        (ctx->state.var).draw_framebuffer_binding = name;
     }
     return name;
 }
 
 static GLuint mglCurrentReadFramebufferBinding(GLMContext ctx)
 {
-    GLuint name = (ctx && STATE(readbuffer)) ? STATE(readbuffer)->name : 0u;
+    GLuint name = (ctx && (ctx->state.readbuffer)) ? (ctx->state.readbuffer)->name : 0u;
     if (ctx) {
-        STATE(var).read_framebuffer_binding = name;
+        (ctx->state.var).read_framebuffer_binding = name;
     }
     return name;
 }
 
 static GLuint mglCurrentRenderbufferBinding(GLMContext ctx)
 {
-    return (ctx && STATE(renderbuffer)) ? STATE(renderbuffer)->name : 0u;
+    return (ctx && (ctx->state.renderbuffer)) ? (ctx->state.renderbuffer)->name : 0u;
 }
 
 extern Texture *findTexture(GLMContext ctx, GLuint texture);
@@ -230,7 +230,7 @@ static GLuint mglDrawFramebufferComponentBits(GLMContext ctx, GLenum component)
     if (!ctx) {
         return 0u;
     }
-    fbo = STATE(framebuffer);
+    fbo = (ctx->state.framebuffer);
     if (!fbo || fbo->name == 0u) {
         /* The default drawable carries no FBOAttachment: it is the 8-bit BGRA
          * drawable with a packed Depth24Unorm_Stencil8 buffer that MGL always
@@ -287,10 +287,10 @@ static GLuint mglDrawFramebufferComponentBits(GLMContext ctx, GLenum component)
 
 static GLuint mglCurrentVertexArrayBinding(GLMContext ctx)
 {
-    VertexArray *vao = ctx ? STATE(vao) : NULL;
+    VertexArray *vao = ctx ? (ctx->state.vao) : NULL;
     if (vao &&
         mglObjectPointerLooksPlausible(vao) &&
-        mglHashTableContainsData(&STATE(vao_table), vao)) {
+        mglHashTableContainsData(&(ctx->objects.vao_table), vao)) {
         /* Hash membership proves liveness; read the name directly. */
         /* Context-private attrib default reports as unbound (VAO 0). */
         if (ctx->core_attrib_default_vao != 0u &&
@@ -308,7 +308,7 @@ static GLuint mglCurrentVertexArrayBinding(GLMContext ctx)
  * attachments, falls back to default_samples. */
 static GLuint mglCurrentDrawFramebufferSamples(GLMContext ctx)
 {
-    Framebuffer *fbo = ctx ? STATE(framebuffer) : NULL;
+    Framebuffer *fbo = ctx ? (ctx->state.framebuffer) : NULL;
     if (!fbo)
         return 0u;
 
@@ -347,7 +347,7 @@ enum {
 
 static void mglReturnPolygonMode(GLMContext ctx, GLuint type, void *data)
 {
-    GLuint mode = ctx ? STATE(var).polygon_mode : GL_FILL;
+    GLuint mode = ctx ? (ctx->state.var).polygon_mode : GL_FILL;
 
     switch(type) {
         case kBool:
@@ -399,23 +399,23 @@ static void mglReturnCompressedTextureFormats(GLuint type, void *data)
     }
 }
 
-// set value based on type from STATE(var)
+// set value based on type from (ctx->state.var)
 #define RET_TYPE_VAR(__TYPE__, __VALUE__) \
 switch(type) {  \
-case kBool: RET_BOOL(STATE(var).__VALUE__);   \
-    case kInt: RET_INT(STATE(var).__VALUE__)    \
-    case kFloat: RET_FLOAT(STATE(var).__VALUE__)    \
-    case kDouble: RET_DOUBLE(STATE(var).__VALUE__)    \
+case kBool: RET_BOOL((ctx->state.var).__VALUE__);   \
+    case kInt: RET_INT((ctx->state.var).__VALUE__)    \
+    case kFloat: RET_FLOAT((ctx->state.var).__VALUE__)    \
+    case kDouble: RET_DOUBLE((ctx->state.var).__VALUE__)    \
 }
 
 // set count values based on type
 #define RET_TYPE_VAR_COUNT(__TYPE__, __VALUE__, __COUNT__) \
 for(int i=0, counts[]={1,4,4,8};i<__COUNT__; data+=counts[__TYPE__], i++) \
     switch(type) {  \
-        case kBool: RET_BOOL(STATE(var).__VALUE__[i])    \
-        case kInt: RET_INT(STATE(var).__VALUE__[i])    \
-        case kFloat: RET_FLOAT(STATE(var).__VALUE__[i])    \
-        case kDouble: RET_DOUBLE(STATE(var).__VALUE__[i])    \
+        case kBool: RET_BOOL((ctx->state.var).__VALUE__[i])    \
+        case kInt: RET_INT((ctx->state.var).__VALUE__[i])    \
+        case kFloat: RET_FLOAT((ctx->state.var).__VALUE__[i])    \
+        case kDouble: RET_DOUBLE((ctx->state.var).__VALUE__[i])    \
 }
 
 // set value based on type from a derived GLuint expression
@@ -430,23 +430,43 @@ do { \
     } \
 } while(0)
 
-// set value based on type from ctx->state not STATE(var)
+
+// set value based on type from ctx->pixel (pack/unpack)
+
+// set value based on type from ctx->misc (hints / ...)
+#define RET_TYPE_MISC(__TYPE__, __VALUE__) \
+switch(type) {  \
+    case kBool: RET_BOOL((ctx->misc.__VALUE__))    \
+    case kInt: RET_INT((ctx->misc.__VALUE__))    \
+    case kFloat: RET_FLOAT((ctx->misc.__VALUE__))    \
+    case kDouble: RET_DOUBLE((ctx->misc.__VALUE__))    \
+}
+
+#define RET_TYPE_PIXEL(__TYPE__, __VALUE__) \
+switch(type) {  \
+    case kBool: RET_BOOL((ctx->pixel.__VALUE__))    \
+    case kInt: RET_INT((ctx->pixel.__VALUE__))    \
+    case kFloat: RET_FLOAT((ctx->pixel.__VALUE__))    \
+    case kDouble: RET_DOUBLE((ctx->pixel.__VALUE__))    \
+}
+
+// set value based on type from ctx->state not (ctx->state.var)
 #define RET_TYPE(__TYPE__, __VALUE__) \
 switch(type) {  \
-    case kBool: RET_BOOL(STATE(__VALUE__))    \
-    case kInt: RET_INT(STATE(__VALUE__))    \
-    case kFloat: RET_FLOAT(STATE(__VALUE__))    \
-    case kDouble: RET_DOUBLE(STATE(__VALUE__))    \
+    case kBool: RET_BOOL((ctx->state.__VALUE__))    \
+    case kInt: RET_INT((ctx->state.__VALUE__))    \
+    case kFloat: RET_FLOAT((ctx->state.__VALUE__))    \
+    case kDouble: RET_DOUBLE((ctx->state.__VALUE__))    \
 }
 
 // set count values based on type
 #define RET_TYPE_COUNT(__TYPE__, __VALUE__, __COUNT__) \
 for(int i=0, counts[]={1,4,4,8};i<__COUNT__; data+=counts[__TYPE__], i++) \
     switch(type) {  \
-        case kBool: RET_BOOL(STATE(__VALUE__)[i])    \
-        case kInt: RET_INT(STATE(__VALUE__)[i])    \
-        case kFloat: RET_FLOAT(STATE(__VALUE__)[i])    \
-        case kDouble: RET_DOUBLE(STATE(__VALUE__)[i])    \
+        case kBool: RET_BOOL((ctx->state.__VALUE__)[i])    \
+        case kInt: RET_INT((ctx->state.__VALUE__)[i])    \
+        case kFloat: RET_FLOAT((ctx->state.__VALUE__)[i])    \
+        case kDouble: RET_DOUBLE((ctx->state.__VALUE__)[i])    \
 }
 
 /* GL 4.6 §22.5: GetIntegerv with TEXTURE_BINDING_* returns the texture bound
@@ -473,16 +493,16 @@ static GLuint mglActiveUnitTextureBinding(GLMContext ctx, GLenum pname)
         default: return 0;
     }
 
-    if (!ctx || STATE(active_texture) >= TEXTURE_UNITS)
+    if (!ctx || (ctx->state.active_texture) >= TEXTURE_UNITS)
         return 0;
 
-    Texture *tex = STATE(texture_units)[STATE(active_texture)].textures[texIndex];
+    Texture *tex = (ctx->state.texture_units)[(ctx->state.active_texture)].textures[texIndex];
     return tex ? tex->name : 0;
 }
 
 static GLuint mglGetGenericBufferBinding(GLMContext ctx, int index)
 {
-    Buffer *buf = STATE(buffers[index]);
+    Buffer *buf = (ctx->state.buffers[index]);
     return buf ? buf->name : 0;
 }
 
@@ -493,7 +513,7 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
         pname < (GL_DRAW_BUFFER0 + MAX_COLOR_ATTACHMENTS))
     {
         GLuint index = pname - GL_DRAW_BUFFER0;
-        GLuint maxDrawBuffers = STATE(var).max_draw_buffers;
+        GLuint maxDrawBuffers = (ctx->state.var).max_draw_buffers;
         if (maxDrawBuffers == 0 || maxDrawBuffers > MAX_COLOR_ATTACHMENTS) {
             maxDrawBuffers = MAX_COLOR_ATTACHMENTS;
         }
@@ -502,8 +522,8 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
             return false;
         }
 
-        GLenum value = (index < (GLuint)STATE(draw_buffer_count))
-            ? STATE(draw_buffers)[index]
+        GLenum value = (index < (GLuint)(ctx->state.draw_buffer_count))
+            ? (ctx->state.draw_buffers)[index]
             : GL_NONE;
         switch(type) {
             case kBool: RET_BOOL(value);
@@ -516,10 +536,10 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
 
     switch(pname)
     {
-        case 0x0B11: { const MGLFrontendState *fe = mglGetFe(ctx); float v = fe ? fe->misc.point_size : STATE(var).point_size; switch(type) { case kBool: RET_BOOL(v); case kInt: RET_INT(v); case kFloat: RET_FLOAT(v); case kDouble: RET_DOUBLE(v); } break; } // GL_POINT_SIZE
+        case 0x0B11: { const MGLFrontendState *fe = mglGetFe(ctx); float v = fe ? fe->misc.point_size : (ctx->state.var).point_size; switch(type) { case kBool: RET_BOOL(v); case kInt: RET_INT(v); case kFloat: RET_FLOAT(v); case kDouble: RET_DOUBLE(v); } break; } // GL_POINT_SIZE
         case 0x0B12: RET_TYPE_VAR_COUNT(type, point_size_range, 2); break; // GL_POINT_SIZE_RANGE / GL_SMOOTH_POINT_SIZE_RANGE
         case 0x0B13: RET_TYPE_VAR(type, point_size_granularity); break; // GL_POINT_SIZE_GRANULARITY
-        case 0x0B21: { const MGLFrontendState *fe = mglGetFe(ctx); float v = fe ? fe->misc.line_width : STATE(var).line_width; switch(type) { case kBool: RET_BOOL(v); case kInt: RET_INT(v); case kFloat: RET_FLOAT(v); case kDouble: RET_DOUBLE(v); } break; } // GL_LINE_WIDTH
+        case 0x0B21: { const MGLFrontendState *fe = mglGetFe(ctx); float v = fe ? fe->misc.line_width : (ctx->state.var).line_width; switch(type) { case kBool: RET_BOOL(v); case kInt: RET_INT(v); case kFloat: RET_FLOAT(v); case kDouble: RET_DOUBLE(v); } break; } // GL_LINE_WIDTH
         case 0x0B22: RET_TYPE_VAR_COUNT(type, line_width_range, 2); break; // GL_LINE_WIDTH_RANGE / GL_SMOOTH_LINE_WIDTH_RANGE
         case 0x0B23: RET_TYPE_VAR(type, line_width_granularity); break; // GL_LINE_WIDTH_GRANULARITY
         case 0x0B40: mglReturnPolygonMode(ctx, type, data); break; // GL_POLYGON_MODE
@@ -528,32 +548,32 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
 
         case 0x0B70: RET_TYPE_VAR_COUNT(type, depth_range, 2); break; // GL_DEPTH_RANGE
 
-        case 0x0B72: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.depth_write_enable : (GLuint)STATE(var).depth_writemask); break; } // GL_DEPTH_WRITEMASK
+        case 0x0B72: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.depth_write_enable : (GLuint)(ctx->state.var).depth_writemask); break; } // GL_DEPTH_WRITEMASK
         case 0x0B73: RET_TYPE_VAR(type, depth_clear_value); break; // GL_DEPTH_CLEAR_VALUE
-        case 0x0B74: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.depth_func : (GLuint)STATE(var).depth_func); break; } // GL_DEPTH_FUNC
+        case 0x0B74: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.depth_func : (GLuint)(ctx->state.var).depth_func); break; } // GL_DEPTH_FUNC
         case 0x0B91: RET_TYPE_VAR(type, stencil_clear_value); break; // GL_STENCIL_CLEAR_VALUE
-        case 0x0B92: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.front.compare_func : (GLuint)STATE(var).stencil_func); break; } // GL_STENCIL_FUNC
-        case 0x0B93: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.front.read_mask : (GLuint)STATE(var).stencil_value_mask); break; } // GL_STENCIL_VALUE_MASK
-        case 0x0B94: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.front.fail_op : (GLuint)STATE(var).stencil_fail); break; } // GL_STENCIL_FAIL
-        case 0x0B95: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.front.depth_fail_op : (GLuint)STATE(var).stencil_pass_depth_fail); break; } // GL_STENCIL_PASS_DEPTH_FAIL
-        case 0x0B96: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.front.pass_op : (GLuint)STATE(var).stencil_pass_depth_pass); break; } // GL_STENCIL_PASS_DEPTH_PASS
-        case 0x0B97: { const MGLFrontendState *fe = mglGetFe(ctx); GLint v = fe ? (GLint)fe->depth_stencil.front.ref_value : STATE(var).stencil_ref; switch(type) { case kBool: RET_BOOL(v); case kInt: RET_INT(v); case kFloat: RET_FLOAT(v); case kDouble: RET_DOUBLE(v); } break; } // GL_STENCIL_REF
-        case 0x0B98: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.front.write_mask : (GLuint)STATE(var).stencil_writemask); break; } // GL_STENCIL_WRITEMASK
+        case 0x0B92: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.front.compare_func : (GLuint)(ctx->state.var).stencil_func); break; } // GL_STENCIL_FUNC
+        case 0x0B93: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.front.read_mask : (GLuint)(ctx->state.var).stencil_value_mask); break; } // GL_STENCIL_VALUE_MASK
+        case 0x0B94: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.front.fail_op : (GLuint)(ctx->state.var).stencil_fail); break; } // GL_STENCIL_FAIL
+        case 0x0B95: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.front.depth_fail_op : (GLuint)(ctx->state.var).stencil_pass_depth_fail); break; } // GL_STENCIL_PASS_DEPTH_FAIL
+        case 0x0B96: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.front.pass_op : (GLuint)(ctx->state.var).stencil_pass_depth_pass); break; } // GL_STENCIL_PASS_DEPTH_PASS
+        case 0x0B97: { const MGLFrontendState *fe = mglGetFe(ctx); GLint v = fe ? (GLint)fe->depth_stencil.front.ref_value : (ctx->state.var).stencil_ref; switch(type) { case kBool: RET_BOOL(v); case kInt: RET_INT(v); case kFloat: RET_FLOAT(v); case kDouble: RET_DOUBLE(v); } break; } // GL_STENCIL_REF
+        case 0x0B98: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.front.write_mask : (GLuint)(ctx->state.var).stencil_writemask); break; } // GL_STENCIL_WRITEMASK
 
         case 0x0BA2: RET_TYPE_COUNT(type, viewport, 4); break; // GL_VIEWPORT
 
-        case 0x0BE0: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].dst_rgb : (GLuint)STATE(var).blend_dst_rgb[0]); break; } // GL_BLEND_DST
-        case 0x0BE1: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].src_rgb : (GLuint)STATE(var).blend_src_rgb[0]); break; } // GL_BLEND_SRC
+        case 0x0BE0: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].dst_rgb : (GLuint)(ctx->state.var).blend_dst_rgb[0]); break; } // GL_BLEND_DST
+        case 0x0BE1: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].src_rgb : (GLuint)(ctx->state.var).blend_src_rgb[0]); break; } // GL_BLEND_SRC
         case 0x0BE2: // GL_BLEND
             switch(type) {
-                case kBool: RET_BOOL(STATE(caps).blend);
-                case kInt: RET_INT(STATE(caps).blend);
-                case kFloat: RET_FLOAT(STATE(caps).blend);
-                case kDouble: RET_DOUBLE(STATE(caps).blend);
+                case kBool: RET_BOOL((ctx->caps).blend);
+                case kInt: RET_INT((ctx->caps).blend);
+                case kFloat: RET_FLOAT((ctx->caps).blend);
+                case kDouble: RET_DOUBLE((ctx->caps).blend);
             }
             break;
 
-        case 0x0BF0: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.logic_op_mode : (GLuint)STATE(var).logic_op_mode); break; } // GL_LOGIC_OP_MODE
+        case 0x0BF0: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.logic_op_mode : (GLuint)(ctx->state.var).logic_op_mode); break; } // GL_LOGIC_OP_MODE
         case 0x8C37: RET_TYPE_VAR(type, min_sample_shading); break; // GL_MIN_SAMPLE_SHADING_VALUE
         case 0x0C01: RET_TYPE(type, draw_buffer); break; // GL_DRAW_BUFFER
         case 0x0C02: RET_TYPE(type, read_buffer); break; // GL_READ_BUFFER
@@ -665,26 +685,26 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
         case 0x0CB7: RET_TYPE_VAR(type, pixel_map_g_to_g_size); break; // GL_PIXEL_MAP_G_TO_G_SIZE
         case 0x0CB8: RET_TYPE_VAR(type, pixel_map_b_to_b_size); break; // GL_PIXEL_MAP_B_TO_B_SIZE
         case 0x0CB9: RET_TYPE_VAR(type, pixel_map_a_to_a_size); break; // GL_PIXEL_MAP_A_TO_A_SIZE
-        case GL_UNPACK_SWAP_BYTES: RET_TYPE(type, unpack.swap_bytes); break;
-        case GL_UNPACK_LSB_FIRST: RET_TYPE(type, unpack.lsb_first); break;
-        case GL_UNPACK_ROW_LENGTH: RET_TYPE(type, unpack.row_length); break;
-        case GL_UNPACK_SKIP_ROWS: RET_TYPE(type, unpack.skip_rows); break;
-        case GL_UNPACK_SKIP_PIXELS: RET_TYPE(type, unpack.skip_pixels); break;
-        case GL_UNPACK_ALIGNMENT: RET_TYPE(type, unpack.alignment); break;
-        case GL_UNPACK_COMPRESSED_BLOCK_WIDTH: RET_TYPE(type, unpack.compressed_block_width); break;
-        case GL_UNPACK_COMPRESSED_BLOCK_HEIGHT: RET_TYPE(type, unpack.compressed_block_height); break;
-        case GL_UNPACK_COMPRESSED_BLOCK_DEPTH: RET_TYPE(type, unpack.compressed_block_depth); break;
-        case GL_UNPACK_COMPRESSED_BLOCK_SIZE: RET_TYPE(type, unpack.compressed_block_size); break;
-        case GL_PACK_SWAP_BYTES: RET_TYPE(type, pack.swap_bytes); break;
-        case GL_PACK_LSB_FIRST: RET_TYPE(type, pack.lsb_first); break;
-        case GL_PACK_ROW_LENGTH: RET_TYPE(type, pack.row_length); break;
-        case GL_PACK_SKIP_ROWS: RET_TYPE(type, pack.skip_rows); break;
-        case GL_PACK_SKIP_PIXELS: RET_TYPE(type, pack.skip_pixels); break;
-        case GL_PACK_ALIGNMENT: RET_TYPE(type, pack.alignment); break;
-        case GL_PACK_COMPRESSED_BLOCK_WIDTH: RET_TYPE(type, pack.compressed_block_width); break;
-        case GL_PACK_COMPRESSED_BLOCK_HEIGHT: RET_TYPE(type, pack.compressed_block_height); break;
-        case GL_PACK_COMPRESSED_BLOCK_DEPTH: RET_TYPE(type, pack.compressed_block_depth); break;
-        case GL_PACK_COMPRESSED_BLOCK_SIZE: RET_TYPE(type, pack.compressed_block_size); break;
+        case GL_UNPACK_SWAP_BYTES: RET_TYPE_PIXEL(type, unpack.swap_bytes); break;
+        case GL_UNPACK_LSB_FIRST: RET_TYPE_PIXEL(type, unpack.lsb_first); break;
+        case GL_UNPACK_ROW_LENGTH: RET_TYPE_PIXEL(type, unpack.row_length); break;
+        case GL_UNPACK_SKIP_ROWS: RET_TYPE_PIXEL(type, unpack.skip_rows); break;
+        case GL_UNPACK_SKIP_PIXELS: RET_TYPE_PIXEL(type, unpack.skip_pixels); break;
+        case GL_UNPACK_ALIGNMENT: RET_TYPE_PIXEL(type, unpack.alignment); break;
+        case GL_UNPACK_COMPRESSED_BLOCK_WIDTH: RET_TYPE_PIXEL(type, unpack.compressed_block_width); break;
+        case GL_UNPACK_COMPRESSED_BLOCK_HEIGHT: RET_TYPE_PIXEL(type, unpack.compressed_block_height); break;
+        case GL_UNPACK_COMPRESSED_BLOCK_DEPTH: RET_TYPE_PIXEL(type, unpack.compressed_block_depth); break;
+        case GL_UNPACK_COMPRESSED_BLOCK_SIZE: RET_TYPE_PIXEL(type, unpack.compressed_block_size); break;
+        case GL_PACK_SWAP_BYTES: RET_TYPE_PIXEL(type, pack.swap_bytes); break;
+        case GL_PACK_LSB_FIRST: RET_TYPE_PIXEL(type, pack.lsb_first); break;
+        case GL_PACK_ROW_LENGTH: RET_TYPE_PIXEL(type, pack.row_length); break;
+        case GL_PACK_SKIP_ROWS: RET_TYPE_PIXEL(type, pack.skip_rows); break;
+        case GL_PACK_SKIP_PIXELS: RET_TYPE_PIXEL(type, pack.skip_pixels); break;
+        case GL_PACK_ALIGNMENT: RET_TYPE_PIXEL(type, pack.alignment); break;
+        case GL_PACK_COMPRESSED_BLOCK_WIDTH: RET_TYPE_PIXEL(type, pack.compressed_block_width); break;
+        case GL_PACK_COMPRESSED_BLOCK_HEIGHT: RET_TYPE_PIXEL(type, pack.compressed_block_height); break;
+        case GL_PACK_COMPRESSED_BLOCK_DEPTH: RET_TYPE_PIXEL(type, pack.compressed_block_depth); break;
+        case GL_PACK_COMPRESSED_BLOCK_SIZE: RET_TYPE_PIXEL(type, pack.compressed_block_size); break;
         case 0x0D16: RET_TYPE_VAR(type, zoom_x); break; // GL_ZOOM_X
         case 0x0D17: RET_TYPE_VAR(type, zoom_y); break; // GL_ZOOM_Y
         case 0x0D30: RET_TYPE_VAR(type, max_eval_order); break; // GL_MAX_EVAL_ORDER
@@ -742,7 +762,7 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
         case 0x846E: RET_TYPE_VAR_COUNT(type, aliased_line_width_range, 2); break; // GL_ALIASED_LINE_WIDTH_RANGE
         case 0x846D: RET_TYPE_VAR_COUNT(type, aliased_point_size_range, 2); break; // GL_ALIASED_POINT_SIZE_RANGE
         case 0x84E0: { // GL_ACTIVE_TEXTURE
-            GLenum activeTexture = GL_TEXTURE0 + (ctx ? STATE(active_texture) : 0u);
+            GLenum activeTexture = GL_TEXTURE0 + (ctx ? (ctx->state.active_texture) : 0u);
             switch(type) {
                 case kBool: RET_BOOL(activeTexture)
                 case kInt: RET_INT(activeTexture)
@@ -758,10 +778,10 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
         case 0x86A2: RET_TYPE_VAR_DERIVED((GLuint)MGL_NUM_COMPRESSED_TEXTURE_FORMATS); break; // GL_NUM_COMPRESSED_TEXTURE_FORMATS
         case 0x86A3: mglReturnCompressedTextureFormats(type, data); break; // GL_COMPRESSED_TEXTURE_FORMATS
 
-        case 0x80C8: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].dst_rgb : (GLuint)STATE(var).blend_dst_rgb[0]); break; } // GL_BLEND_DST_RGB
-        case 0x80C9: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].src_rgb : (GLuint)STATE(var).blend_src_rgb[0]); break; } // GL_BLEND_SRC_RGB
-        case 0x80CA: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].dst_alpha : (GLuint)STATE(var).blend_dst_alpha[0]); break; } // GL_BLEND_DST_ALPHA
-        case 0x80CB: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].src_alpha : (GLuint)STATE(var).blend_src_alpha[0]); break; } // GL_BLEND_SRC_ALPHA
+        case 0x80C8: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].dst_rgb : (GLuint)(ctx->state.var).blend_dst_rgb[0]); break; } // GL_BLEND_DST_RGB
+        case 0x80C9: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].src_rgb : (GLuint)(ctx->state.var).blend_src_rgb[0]); break; } // GL_BLEND_SRC_RGB
+        case 0x80CA: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].dst_alpha : (GLuint)(ctx->state.var).blend_dst_alpha[0]); break; } // GL_BLEND_DST_ALPHA
+        case 0x80CB: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].src_alpha : (GLuint)(ctx->state.var).blend_src_alpha[0]); break; } // GL_BLEND_SRC_ALPHA
 
         case 0x84FD: RET_TYPE_VAR(type, max_texture_lod_bias); break; // GL_MAX_TEXTURE_LOD_BIAS
         case 0x84FF: { // GL_MAX_TEXTURE_MAX_ANISOTROPY
@@ -778,7 +798,7 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
 
         case 0x8005: { // GL_BLEND_COLOR
             const MGLFrontendState *fe = mglGetFe(ctx);
-            const float *bc = fe ? fe->blend.blend_color : STATE(var).blend_color;
+            const float *bc = fe ? fe->blend.blend_color : (ctx->state.var).blend_color;
             for (int i = 0; i < 4; i++) {
                 switch(type) {
                     case kBool: ((GLboolean *)data)[i] = (bc[i] != 0.0f) ? GL_TRUE : GL_FALSE; break;
@@ -793,15 +813,15 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
         case 0x8894: RET_TYPE_VAR(type, array_buffer_binding); break; // GL_ARRAY_BUFFER_BINDING
         case 0x8895: { // GL_ELEMENT_ARRAY_BUFFER_BINDING
             GLuint ebo = 0;
-            VertexArray *vao = STATE(vao);
+            VertexArray *vao = (ctx->state.vao);
             if (vao &&
                 mglObjectPointerLooksPlausible(vao) &&
-                mglHashTableContainsData(&STATE(vao_table), vao) &&
+                mglHashTableContainsData(&(ctx->objects.vao_table), vao) &&
                 vao->element_array.buffer) {
                 /* Hash membership proves liveness; read the name directly. */
                 ebo = vao->element_array.buffer->name;
-            } else if (STATE(default_vao_element_array_buffer)) {
-                ebo = STATE(default_vao_element_array_buffer)->name;
+            } else if ((ctx->state.default_vao_element_array_buffer)) {
+                ebo = (ctx->state.default_vao_element_array_buffer)->name;
             }
             switch(type) {
                 case kBool: RET_BOOL(ebo);
@@ -811,15 +831,15 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
             }
             break;
         }
-        case 0x8009: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].op_rgb : (GLuint)STATE(var).blend_equation_rgb[0]); break; } // GL_BLEND_EQUATION_RGB
-        case 0x8800: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.back.compare_func : (GLuint)STATE(var).stencil_back_func); break; } // GL_STENCIL_BACK_FUNC
-        case 0x8801: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.back.fail_op : (GLuint)STATE(var).stencil_back_fail); break; } // GL_STENCIL_BACK_FAIL
-        case 0x8802: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.back.depth_fail_op : (GLuint)STATE(var).stencil_back_pass_depth_fail); break; } // GL_STENCIL_BACK_PASS_DEPTH_FAIL
-        case 0x8803: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.back.pass_op : (GLuint)STATE(var).stencil_back_pass_depth_pass); break; } // GL_STENCIL_BACK_PASS_DEPTH_PASS
+        case 0x8009: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].op_rgb : (GLuint)(ctx->state.var).blend_equation_rgb[0]); break; } // GL_BLEND_EQUATION_RGB
+        case 0x8800: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.back.compare_func : (GLuint)(ctx->state.var).stencil_back_func); break; } // GL_STENCIL_BACK_FUNC
+        case 0x8801: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.back.fail_op : (GLuint)(ctx->state.var).stencil_back_fail); break; } // GL_STENCIL_BACK_FAIL
+        case 0x8802: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.back.depth_fail_op : (GLuint)(ctx->state.var).stencil_back_pass_depth_fail); break; } // GL_STENCIL_BACK_PASS_DEPTH_FAIL
+        case 0x8803: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.back.pass_op : (GLuint)(ctx->state.var).stencil_back_pass_depth_pass); break; } // GL_STENCIL_BACK_PASS_DEPTH_PASS
         case 0x8824: RET_TYPE_VAR(type, max_draw_buffers); break; // GL_MAX_DRAW_BUFFERS
         case 0x8CDF: RET_TYPE_VAR(type, max_draw_buffers); break; // GL_MAX_COLOR_ATTACHMENTS
 
-        case 0x883D: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].op_alpha : (GLuint)STATE(var).blend_equation_alpha[0]); break; } // GL_BLEND_EQUATION_ALPHA
+        case 0x883D: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->blend.attachments[0].op_alpha : (GLuint)(ctx->state.var).blend_equation_alpha[0]); break; } // GL_BLEND_EQUATION_ALPHA
 
         case 0x8869: RET_TYPE(type, max_vertex_attribs); break; // GL_MAX_VERTEX_ATTRIBS
         case 0x8872: RET_TYPE_VAR(type, max_texture_image_units); break; // GL_MAX_TEXTURE_IMAGE_UNITS
@@ -828,16 +848,16 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
         case 0x8B4B: RET_TYPE_VAR(type, max_varying_floats); break; // GL_MAX_VARYING_FLOATS
         case 0x8B4C: RET_TYPE_VAR(type, max_vertex_texture_image_units); break; // GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS
         case 0x8B4D: RET_TYPE_VAR(type, max_combined_texture_image_units); break; // GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS
-        case 0x8B8D: RET_TYPE_VAR_DERIVED(STATE(program_name)); break; // GL_CURRENT_PROGRAM
-        case 0x8CA3: { const MGLFrontendState *fe = mglGetFe(ctx); GLint v = fe ? (GLint)fe->depth_stencil.back.ref_value : STATE(var).stencil_back_ref; switch(type) { case kBool: RET_BOOL(v); case kInt: RET_INT(v); case kFloat: RET_FLOAT(v); case kDouble: RET_DOUBLE(v); } break; } // GL_STENCIL_BACK_REF
-        case 0x8CA4: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.back.read_mask : (GLuint)STATE(var).stencil_back_value_mask); break; } // GL_STENCIL_BACK_VALUE_MASK
-        case 0x8CA5: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.back.write_mask : (GLuint)STATE(var).stencil_back_writemask); break; } // GL_STENCIL_BACK_WRITEMASK
+        case 0x8B8D: RET_TYPE_VAR_DERIVED((ctx->state.program_name)); break; // GL_CURRENT_PROGRAM
+        case 0x8CA3: { const MGLFrontendState *fe = mglGetFe(ctx); GLint v = fe ? (GLint)fe->depth_stencil.back.ref_value : (ctx->state.var).stencil_back_ref; switch(type) { case kBool: RET_BOOL(v); case kInt: RET_INT(v); case kFloat: RET_FLOAT(v); case kDouble: RET_DOUBLE(v); } break; } // GL_STENCIL_BACK_REF
+        case 0x8CA4: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.back.read_mask : (GLuint)(ctx->state.var).stencil_back_value_mask); break; } // GL_STENCIL_BACK_VALUE_MASK
+        case 0x8CA5: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->depth_stencil.back.write_mask : (GLuint)(ctx->state.var).stencil_back_writemask); break; } // GL_STENCIL_BACK_WRITEMASK
         case 0x88ED: RET_TYPE_VAR(type, pixel_pack_buffer_binding); break; // GL_PIXEL_PACK_BUFFER_BINDING
         case 0x88EF: RET_TYPE_VAR(type, pixel_unpack_buffer_binding); break; // GL_PIXEL_UNPACK_BUFFER_BINDING
-        case GL_PACK_SKIP_IMAGES: RET_TYPE(type, pack.skip_images); break;
-        case GL_PACK_IMAGE_HEIGHT: RET_TYPE(type, pack.image_height); break;
-        case GL_UNPACK_SKIP_IMAGES: RET_TYPE(type, unpack.skip_images); break;
-        case GL_UNPACK_IMAGE_HEIGHT: RET_TYPE(type, unpack.image_height); break;
+        case GL_PACK_SKIP_IMAGES: RET_TYPE_PIXEL(type, pack.skip_images); break;
+        case GL_PACK_IMAGE_HEIGHT: RET_TYPE_PIXEL(type, pack.image_height); break;
+        case GL_UNPACK_SKIP_IMAGES: RET_TYPE_PIXEL(type, unpack.skip_images); break;
+        case GL_UNPACK_IMAGE_HEIGHT: RET_TYPE_PIXEL(type, unpack.image_height); break;
         case 0x821B: RET_TYPE_VAR(type, major_version); break; // GL_MAJOR_VERSION
         case 0x821C: RET_TYPE_VAR(type, minor_version); break; // GL_MINOR_VERSION
         case 0x821D: // GL_NUM_EXTENSIONS
@@ -924,9 +944,9 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
         case 0x8C2C: RET_TYPE_VAR_DERIVED(mglActiveUnitTextureBinding(ctx, pname)); break; // GL_TEXTURE_BINDING_BUFFER
         case 0x84F6: RET_TYPE_VAR_DERIVED(mglActiveUnitTextureBinding(ctx, pname)); break; // GL_TEXTURE_BINDING_RECTANGLE
         case 0x84F8: RET_TYPE_VAR(type, max_rectangle_texture_size); break; // GL_MAX_RECTANGLE_TEXTURE_SIZE
-        case 0x8F9E: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->misc.primitive_restart_index : (GLuint)STATE(var).primitive_restart_index); break; } // GL_PRIMITIVE_RESTART_INDEX
+        case 0x8F9E: { const MGLFrontendState *fe = mglGetFe(ctx); RET_TYPE_VAR_DERIVED(fe ? fe->misc.primitive_restart_index : (GLuint)(ctx->state.var).primitive_restart_index); break; } // GL_PRIMITIVE_RESTART_INDEX
         case 0x8A28: { // GL_UNIFORM_BUFFER_BINDING
-            GLuint binding = STATE(var).uniform_buffer_binding;
+            GLuint binding = (ctx->state.var).uniform_buffer_binding;
             switch(type) {
                 case kBool: RET_BOOL(binding);
                 case kInt: RET_INT(binding);
@@ -1012,11 +1032,11 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
         case 0x9110: RET_TYPE_VAR(type, max_integer_samples); break; // GL_MAX_INTEGER_SAMPLES
         case 0x88FC: RET_TYPE_VAR(type, max_dual_source_draw_buffers); break; // GL_MAX_DUAL_SOURCE_DRAW_BUFFERS
         case 0x8919: { // GL_SAMPLER_BINDING
-            GLuint unit = ctx ? STATE(active_texture) : 0u;
-            GLuint binding = (ctx && unit < TEXTURE_UNITS && STATE(texture_samplers)[unit])
-                ? STATE(texture_samplers)[unit]->name
+            GLuint unit = ctx ? (ctx->state.active_texture) : 0u;
+            GLuint binding = (ctx && unit < TEXTURE_UNITS && (ctx->state.texture_samplers)[unit])
+                ? (ctx->state.texture_samplers)[unit]->name
                 : 0u;
-            STATE(var).sampler_binding = binding;
+            (ctx->state.var).sampler_binding = binding;
             switch(type) {
                 case kBool: RET_BOOL(binding);
                 case kInt: RET_INT(binding);
@@ -1038,7 +1058,7 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
         case 0x87FF: RET_TYPE_VAR(type, program_binary_formats); break; // GL_PROGRAM_BINARY_FORMATS
         case 0x825A: RET_TYPE_VAR(type, program_pipeline_binding); break; // GL_PROGRAM_PIPELINE_BINDING
         case GL_TRANSFORM_FEEDBACK_BINDING: {
-            GLuint binding = (ctx && STATE(transform_feedback)) ? STATE(transform_feedback)->name : 0u;
+            GLuint binding = (ctx && (ctx->state.transform_feedback)) ? (ctx->state.transform_feedback)->name : 0u;
             switch(type) {
                 case kBool: RET_BOOL(binding);
                 case kInt: RET_INT(binding);
@@ -1096,7 +1116,7 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
         case 0x9317: RET_TYPE_VAR(type, max_framebuffer_layers); break; // GL_MAX_FRAMEBUFFER_LAYERS
         case 0x9318: RET_TYPE_VAR(type, max_framebuffer_samples); break; // GL_MAX_FRAMEBUFFER_SAMPLES
         case 0x90D3: { // GL_SHADER_STORAGE_BUFFER_BINDING
-            GLuint binding = STATE(var).shader_storage_buffer_binding;
+            GLuint binding = (ctx->state.var).shader_storage_buffer_binding;
             switch(type) {
                 case kBool: RET_BOOL(binding);
                 case kInt: RET_INT(binding);
@@ -1106,7 +1126,7 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
             break;
         }
         case 0x8C8F: { // GL_TRANSFORM_FEEDBACK_BUFFER_BINDING
-            Buffer *buf = STATE(buffers[_TRANSFORM_FEEDBACK_BUFFER]);
+            Buffer *buf = (ctx->state.buffers[_TRANSFORM_FEEDBACK_BUFFER]);
             GLuint binding = buf ? buf->name : 0;
             switch(type) {
                 case kBool: RET_BOOL(binding);
@@ -1196,11 +1216,11 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
         case 0x8E5B: RET_TYPE_VAR(type, min_fragment_interpolation_offset); break; // GL_MIN_FRAGMENT_INTERPOLATION_OFFSET
         case 0x8E5C: RET_TYPE_VAR(type, max_fragment_interpolation_offset); break; // GL_MAX_FRAGMENT_INTERPOLATION_OFFSET
         case 0x8E5D: RET_TYPE_VAR(type, fragment_interpolation_offset_bits); break; // GL_FRAGMENT_INTERPOLATION_OFFSET_BITS
-        case GL_LINE_SMOOTH_HINT: RET_TYPE(type, hints.line_smooth_hint); break;
-        case GL_POLYGON_SMOOTH_HINT: RET_TYPE(type, hints.polygon_smooth_hint); break;
-        case GL_TEXTURE_COMPRESSION_HINT: RET_TYPE(type, hints.texture_compression_hint); break;
-        case GL_FRAGMENT_SHADER_DERIVATIVE_HINT: RET_TYPE(type, hints.fragment_shader_derivative_hint); break;
-        case GL_DOUBLEBUFFER: RET_TYPE_VAR_DERIVED(STATE(framebuffer) ? GL_FALSE : GL_TRUE); break;
+        case GL_LINE_SMOOTH_HINT: RET_TYPE_MISC(type, hints.line_smooth_hint); break;
+        case GL_POLYGON_SMOOTH_HINT: RET_TYPE_MISC(type, hints.polygon_smooth_hint); break;
+        case GL_TEXTURE_COMPRESSION_HINT: RET_TYPE_MISC(type, hints.texture_compression_hint); break;
+        case GL_FRAGMENT_SHADER_DERIVATIVE_HINT: RET_TYPE_MISC(type, hints.fragment_shader_derivative_hint); break;
+        case GL_DOUBLEBUFFER: RET_TYPE_VAR_DERIVED((ctx->state.framebuffer) ? GL_FALSE : GL_TRUE); break;
         case GL_STEREO: RET_TYPE_VAR_DERIVED(GL_FALSE); break;
         case GL_POINT_FADE_THRESHOLD_SIZE: RET_TYPE_VAR(type, point_fade_threshold_size); break;
         case GL_POLYGON_OFFSET_CLAMP: RET_TYPE_VAR(type, polygon_offset_clamp); break;
@@ -1208,10 +1228,10 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
         case GL_PRIMITIVE_RESTART_FOR_PATCHES_SUPPORTED: RET_TYPE_VAR_DERIVED(GL_FALSE); break;
         case GL_RESET_NOTIFICATION_STRATEGY: RET_TYPE_VAR_DERIVED(GL_NO_RESET_NOTIFICATION); break;
         case GL_TRANSFORM_FEEDBACK_PAUSED:
-            RET_TYPE_VAR_DERIVED(STATE(transform_feedback) && STATE(transform_feedback)->paused);
+            RET_TYPE_VAR_DERIVED((ctx->state.transform_feedback) && (ctx->state.transform_feedback)->paused);
             break;
         case GL_TRANSFORM_FEEDBACK_ACTIVE:
-            RET_TYPE_VAR_DERIVED(STATE(transform_feedback) && STATE(transform_feedback)->active);
+            RET_TYPE_VAR_DERIVED((ctx->state.transform_feedback) && (ctx->state.transform_feedback)->active);
             break;
         case GL_IMPLEMENTATION_COLOR_READ_FORMAT:
         case GL_IMPLEMENTATION_COLOR_READ_TYPE:
@@ -1356,7 +1376,7 @@ void mglGetInteger64v(GLMContext ctx, GLenum pname, GLint64 *data)
      * the 32-bit signed range.  Return it directly to avoid sign
      * extension when going through the GLint path. */
     if (pname == GL_MAX_ELEMENT_INDEX) {
-        *data = (GLint64)(GLuint64)STATE(var).max_element_index;
+        *data = (GLint64)(GLuint64)(ctx->state.var).max_element_index;
         return;
     }
     if (pname == GL_TIMESTAMP) {
@@ -1394,7 +1414,7 @@ void mglGetInteger64i_v(GLMContext ctx, GLenum target, GLuint index, GLint64 *da
                 return;
             }
             for (int i = 0; i < 4; i++) {
-                data[i] = (GLint64)STATE(viewport_array)[index][i];
+                data[i] = (GLint64)(ctx->state.viewport_array)[index][i];
             }
             return;
 
@@ -1404,7 +1424,7 @@ void mglGetInteger64i_v(GLMContext ctx, GLenum target, GLuint index, GLint64 *da
                 return;
             }
             for (int i = 0; i < 4; i++) {
-                data[i] = (GLint64)STATE(scissor_box_array)[index][i];
+                data[i] = (GLint64)(ctx->state.scissor_box_array)[index][i];
             }
             return;
 
@@ -1413,8 +1433,8 @@ void mglGetInteger64i_v(GLMContext ctx, GLenum target, GLuint index, GLint64 *da
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            data[0] = (GLint64)STATE(depth_range_array)[index][0];
-            data[1] = (GLint64)STATE(depth_range_array)[index][1];
+            data[0] = (GLint64)(ctx->state.depth_range_array)[index][0];
+            data[1] = (GLint64)(ctx->state.depth_range_array)[index][1];
             return;
 
         case GL_SCISSOR_TEST:
@@ -1425,18 +1445,18 @@ void mglGetInteger64i_v(GLMContext ctx, GLenum target, GLuint index, GLint64 *da
             {
                 const MGLFrontendState *fe = mglGetFe(ctx);
                 *data = (fe ? ((fe->viewport.scissor_enable_mask & (1u << index)) != 0u)
-                            : (STATE(caps).scissor_testi[index] != 0)) ? GL_TRUE : GL_FALSE;
+                            : ((ctx->caps).scissor_testi[index] != 0)) ? GL_TRUE : GL_FALSE;
             }
             return;
 
         case GL_SAMPLER_BINDING:
             if (index >= TEXTURE_UNITS ||
-                index >= STATE(var).max_combined_texture_image_units) {
+                index >= (ctx->state.var).max_combined_texture_image_units) {
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            *data = STATE(texture_samplers)[index]
-                ? (GLint64)STATE(texture_samplers)[index]->name
+            *data = (ctx->state.texture_samplers)[index]
+                ? (GLint64)(ctx->state.texture_samplers)[index]->name
                 : 0;
             return;
 
@@ -1482,7 +1502,7 @@ void mglGetInteger64i_v(GLMContext ctx, GLenum target, GLuint index, GLint64 *da
                     break;
             }
 
-            BufferBaseTarget *binding = &STATE(buffer_base)[bufferIndex].buffers[index];
+            BufferBaseTarget *binding = &(ctx->state.buffer_base)[bufferIndex].buffers[index];
             switch (target) {
                 case GL_UNIFORM_BUFFER_BINDING:
                 case GL_TRANSFORM_FEEDBACK_BUFFER_BINDING:
@@ -1513,7 +1533,7 @@ void mglGetInteger64i_v(GLMContext ctx, GLenum target, GLuint index, GLint64 *da
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            VertexArray *vao = STATE(vao);
+            VertexArray *vao = (ctx->state.vao);
             if (!vao) {
                 ERROR_RETURN(GL_INVALID_OPERATION);
                 return;
@@ -1602,7 +1622,7 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
                 return;
             }
             for (int i = 0; i < 4; i++) {
-                data[i] = (GLint)STATE(viewport_array)[index][i];
+                data[i] = (GLint)(ctx->state.viewport_array)[index][i];
             }
             break;
 
@@ -1612,7 +1632,7 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
                 return;
             }
             for (int i = 0; i < 4; i++) {
-                data[i] = STATE(scissor_box_array)[index][i];
+                data[i] = (ctx->state.scissor_box_array)[index][i];
             }
             break;
 
@@ -1621,8 +1641,8 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            data[0] = (GLint)STATE(depth_range_array)[index][0];
-            data[1] = (GLint)STATE(depth_range_array)[index][1];
+            data[0] = (GLint)(ctx->state.depth_range_array)[index][0];
+            data[1] = (GLint)(ctx->state.depth_range_array)[index][1];
             break;
 
         case GL_SCISSOR_TEST:
@@ -1633,18 +1653,18 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
             {
                 const MGLFrontendState *fe = mglGetFe(ctx);
                 *data = (fe ? ((fe->viewport.scissor_enable_mask & (1u << index)) != 0u)
-                            : (STATE(caps).scissor_testi[index] != 0)) ? GL_TRUE : GL_FALSE;
+                            : ((ctx->caps).scissor_testi[index] != 0)) ? GL_TRUE : GL_FALSE;
             }
             break;
 
         case GL_SAMPLER_BINDING:
             if (index >= TEXTURE_UNITS ||
-                index >= STATE(var).max_combined_texture_image_units) {
+                index >= (ctx->state.var).max_combined_texture_image_units) {
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            *data = STATE(texture_samplers)[index]
-                ? (GLint)STATE(texture_samplers)[index]->name
+            *data = (ctx->state.texture_samplers)[index]
+                ? (GLint)(ctx->state.texture_samplers)[index]->name
                 : 0;
             break;
 
@@ -1664,7 +1684,7 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
             Texture *tex = NULL;
 
             if (index >= TEXTURE_UNITS ||
-                index >= STATE(var).max_combined_texture_image_units) {
+                index >= (ctx->state.var).max_combined_texture_image_units) {
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
@@ -1683,7 +1703,7 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
                 case GL_TEXTURE_BINDING_2D_MULTISAMPLE_ARRAY: texIndex = _TEXTURE_2D_MULTISAMPLE_ARRAY; break;
             }
 
-            tex = STATE(texture_units)[index].textures[texIndex];
+            tex = (ctx->state.texture_units)[index].textures[texIndex];
             *data = tex ? (GLint)tex->name : 0;
             break;
         }
@@ -1730,7 +1750,7 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
                     break;
             }
 
-            BufferBaseTarget *binding = &STATE(buffer_base)[bufferIndex].buffers[index];
+            BufferBaseTarget *binding = &(ctx->state.buffer_base)[bufferIndex].buffers[index];
             switch (target) {
                 case GL_UNIFORM_BUFFER_BINDING:
                 case GL_TRANSFORM_FEEDBACK_BUFFER_BINDING:
@@ -1761,7 +1781,7 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            VertexArray *vao = STATE(vao);
+            VertexArray *vao = (ctx->state.vao);
             if (!vao) {
                 ERROR_RETURN(GL_INVALID_OPERATION);
                 return;
@@ -1788,8 +1808,8 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
         case GL_DRAW_BUFFER:
             if (index < MAX_COLOR_ATTACHMENTS)
             {
-                *data = (index < (GLuint)STATE(draw_buffer_count))
-                    ? STATE(draw_buffers)[index]
+                *data = (index < (GLuint)(ctx->state.draw_buffer_count))
+                    ? (ctx->state.draw_buffers)[index]
                     : GL_NONE;
             }
             else
@@ -1802,7 +1822,7 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
             if (index < MAX_COLOR_ATTACHMENTS)
             {
                 const MGLFrontendState *fe = mglGetFe(ctx);
-                *data = (fe ? fe->blend.attachments[index].enable : STATE(caps).blendi[index]) ? GL_TRUE : GL_FALSE;
+                *data = (fe ? fe->blend.attachments[index].enable : (ctx->caps).blendi[index]) ? GL_TRUE : GL_FALSE;
             }
             else
             {
@@ -1821,10 +1841,10 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
                     data[2] = (wm & MGLColorWriteMaskBlue) ? GL_TRUE : GL_FALSE;
                     data[3] = (wm & MGLColorWriteMaskAlpha) ? GL_TRUE : GL_FALSE;
                 } else {
-                    data[0] = STATE(var).color_writemask[index][0] ? GL_TRUE : GL_FALSE;
-                    data[1] = STATE(var).color_writemask[index][1] ? GL_TRUE : GL_FALSE;
-                    data[2] = STATE(var).color_writemask[index][2] ? GL_TRUE : GL_FALSE;
-                    data[3] = STATE(var).color_writemask[index][3] ? GL_TRUE : GL_FALSE;
+                    data[0] = (ctx->state.var).color_writemask[index][0] ? GL_TRUE : GL_FALSE;
+                    data[1] = (ctx->state.var).color_writemask[index][1] ? GL_TRUE : GL_FALSE;
+                    data[2] = (ctx->state.var).color_writemask[index][2] ? GL_TRUE : GL_FALSE;
+                    data[3] = (ctx->state.var).color_writemask[index][3] ? GL_TRUE : GL_FALSE;
                 }
             }
             else
@@ -1836,7 +1856,7 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
         case GL_BLEND_SRC_RGB:
             if (index < MAX_COLOR_ATTACHMENTS) {
                 const MGLFrontendState *fe = mglGetFe(ctx);
-                *data = fe ? (GLint)fe->blend.attachments[index].src_rgb : STATE(var).blend_src_rgb[index];
+                *data = fe ? (GLint)fe->blend.attachments[index].src_rgb : (ctx->state.var).blend_src_rgb[index];
             } else
                 ERROR_RETURN(GL_INVALID_VALUE);
             break;
@@ -1844,7 +1864,7 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
         case GL_BLEND_SRC_ALPHA:
             if (index < MAX_COLOR_ATTACHMENTS) {
                 const MGLFrontendState *fe = mglGetFe(ctx);
-                *data = fe ? (GLint)fe->blend.attachments[index].src_alpha : STATE(var).blend_src_alpha[index];
+                *data = fe ? (GLint)fe->blend.attachments[index].src_alpha : (ctx->state.var).blend_src_alpha[index];
             } else
                 ERROR_RETURN(GL_INVALID_VALUE);
             break;
@@ -1852,7 +1872,7 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
         case GL_BLEND_DST_RGB:
             if (index < MAX_COLOR_ATTACHMENTS) {
                 const MGLFrontendState *fe = mglGetFe(ctx);
-                *data = fe ? (GLint)fe->blend.attachments[index].dst_rgb : STATE(var).blend_dst_rgb[index];
+                *data = fe ? (GLint)fe->blend.attachments[index].dst_rgb : (ctx->state.var).blend_dst_rgb[index];
             } else
                 ERROR_RETURN(GL_INVALID_VALUE);
             break;
@@ -1860,7 +1880,7 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
         case GL_BLEND_DST_ALPHA:
             if (index < MAX_COLOR_ATTACHMENTS) {
                 const MGLFrontendState *fe = mglGetFe(ctx);
-                *data = fe ? (GLint)fe->blend.attachments[index].dst_alpha : STATE(var).blend_dst_alpha[index];
+                *data = fe ? (GLint)fe->blend.attachments[index].dst_alpha : (ctx->state.var).blend_dst_alpha[index];
             } else
                 ERROR_RETURN(GL_INVALID_VALUE);
             break;
@@ -1868,7 +1888,7 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
         case GL_BLEND_EQUATION_RGB:
             if (index < MAX_COLOR_ATTACHMENTS) {
                 const MGLFrontendState *fe = mglGetFe(ctx);
-                *data = fe ? (GLint)fe->blend.attachments[index].op_rgb : STATE(var).blend_equation_rgb[index];
+                *data = fe ? (GLint)fe->blend.attachments[index].op_rgb : (ctx->state.var).blend_equation_rgb[index];
             } else
                 ERROR_RETURN(GL_INVALID_VALUE);
             break;
@@ -1876,7 +1896,7 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
         case GL_BLEND_EQUATION_ALPHA:
             if (index < MAX_COLOR_ATTACHMENTS) {
                 const MGLFrontendState *fe = mglGetFe(ctx);
-                *data = fe ? (GLint)fe->blend.attachments[index].op_alpha : STATE(var).blend_equation_alpha[index];
+                *data = fe ? (GLint)fe->blend.attachments[index].op_alpha : (ctx->state.var).blend_equation_alpha[index];
             } else
                 ERROR_RETURN(GL_INVALID_VALUE);
             break;
@@ -1884,7 +1904,7 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
         case GL_MAX_COMPUTE_WORK_GROUP_COUNT:
             if (index < 3)
             {
-                *data = STATE(var).max_compute_work_group_count[index];
+                *data = (ctx->state.var).max_compute_work_group_count[index];
             }
             else
             {
@@ -1895,7 +1915,7 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
         case GL_MAX_COMPUTE_WORK_GROUP_SIZE:
             if (index < 3)
             {
-                *data = STATE(var).max_compute_work_group_size[index];
+                *data = (ctx->state.var).max_compute_work_group_size[index];
             }
             else
             {
@@ -1910,11 +1930,11 @@ void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data)
         case GL_IMAGE_BINDING_ACCESS:      // 0x8F3E
         case GL_IMAGE_BINDING_FORMAT:      // 0x906E
         {
-            if (index >= STATE(var).max_image_units) {
+            if (index >= (ctx->state.var).max_image_units) {
                 ERROR_RETURN(GL_INVALID_VALUE);
                 return;
             }
-            ImageUnit *iu = &STATE(image_units)[index];
+            ImageUnit *iu = &(ctx->state.image_units)[index];
             switch (target) {
                 case GL_IMAGE_BINDING_NAME:    *data = (GLint)iu->texture; break;
                 case GL_IMAGE_BINDING_LEVEL:   *data = (GLint)iu->level; break;
@@ -2615,16 +2635,16 @@ static GLint64 mglInternalFormatMaxWidth(GLMContext ctx, GLenum target)
 {
     switch (target) {
         case GL_RENDERBUFFER:
-            return mglPositiveStateOrFallback(ctx ? STATE(var).max_renderbuffer_size : 0u, 16384);
+            return mglPositiveStateOrFallback(ctx ? (ctx->state.var).max_renderbuffer_size : 0u, 16384);
         case GL_TEXTURE_BUFFER:
             return mglSafeMaxTextureBufferSize(ctx);
         case GL_TEXTURE_RECTANGLE:
-            return mglPositiveStateOrFallback(ctx ? STATE(var).max_rectangle_texture_size : 0u, 16384);
+            return mglPositiveStateOrFallback(ctx ? (ctx->state.var).max_rectangle_texture_size : 0u, 16384);
         case GL_TEXTURE_CUBE_MAP:
         case GL_TEXTURE_CUBE_MAP_ARRAY:
-            return mglPositiveStateOrFallback(ctx ? STATE(var).max_cube_map_texture_size : 0u, 16384);
+            return mglPositiveStateOrFallback(ctx ? (ctx->state.var).max_cube_map_texture_size : 0u, 16384);
         case GL_TEXTURE_3D:
-            return mglPositiveStateOrFallback(ctx ? STATE(var).max_3d_texture_size : 0u, 2048);
+            return mglPositiveStateOrFallback(ctx ? (ctx->state.var).max_3d_texture_size : 0u, 2048);
         default:
             return mglSafeMaxTextureSize(ctx);
     }
@@ -2637,7 +2657,7 @@ static GLint64 mglInternalFormatMaxHeight(GLMContext ctx, GLenum target)
         case GL_TEXTURE_BUFFER:
             return 1;
         case GL_TEXTURE_3D:
-            return mglPositiveStateOrFallback(ctx ? STATE(var).max_3d_texture_size : 0u, 2048);
+            return mglPositiveStateOrFallback(ctx ? (ctx->state.var).max_3d_texture_size : 0u, 2048);
         default:
             return mglInternalFormatMaxWidth(ctx, target);
     }
@@ -2646,7 +2666,7 @@ static GLint64 mglInternalFormatMaxHeight(GLMContext ctx, GLenum target)
 static GLint64 mglInternalFormatMaxDepth(GLMContext ctx, GLenum target)
 {
     return target == GL_TEXTURE_3D
-        ? mglPositiveStateOrFallback(ctx ? STATE(var).max_3d_texture_size : 0u, 2048)
+        ? mglPositiveStateOrFallback(ctx ? (ctx->state.var).max_3d_texture_size : 0u, 2048)
         : 1;
 }
 
@@ -2657,7 +2677,7 @@ static GLint64 mglInternalFormatMaxLayers(GLMContext ctx, GLenum target)
         case GL_TEXTURE_2D_ARRAY:
         case GL_TEXTURE_CUBE_MAP_ARRAY:
         case GL_TEXTURE_2D_MULTISAMPLE_ARRAY:
-            return mglPositiveStateOrFallback(ctx ? STATE(var).max_array_texture_layers : 0u, 2048);
+            return mglPositiveStateOrFallback(ctx ? (ctx->state.var).max_array_texture_layers : 0u, 2048);
         case GL_TEXTURE_CUBE_MAP:
             return 6;
         default:
@@ -2687,25 +2707,25 @@ static GLuint mglInternalFormatMaxSamples(GLMContext ctx, GLenum target, GLenum 
         return 4u;
     }
 
-    GLuint limit = STATE(var).max_samples ? STATE(var).max_samples : 4u;
+    GLuint limit = (ctx->state.var).max_samples ? (ctx->state.var).max_samples : 4u;
     if (target == GL_RENDERBUFFER) {
-        GLuint framebuffer_limit = STATE(var).max_framebuffer_samples ? STATE(var).max_framebuffer_samples : limit;
+        GLuint framebuffer_limit = (ctx->state.var).max_framebuffer_samples ? (ctx->state.var).max_framebuffer_samples : limit;
         if (framebuffer_limit < limit) {
             limit = framebuffer_limit;
         }
     }
     if (mglInternalFormatIsInteger(storage)) {
-        GLuint integer_limit = STATE(var).max_integer_samples ? STATE(var).max_integer_samples : limit;
+        GLuint integer_limit = (ctx->state.var).max_integer_samples ? (ctx->state.var).max_integer_samples : limit;
         if (integer_limit < limit) {
             limit = integer_limit;
         }
     } else if (mglInternalFormatHasDepth(storage) || mglInternalFormatHasStencil(storage)) {
-        GLuint depth_limit = STATE(var).max_depth_texture_samples ? STATE(var).max_depth_texture_samples : limit;
+        GLuint depth_limit = (ctx->state.var).max_depth_texture_samples ? (ctx->state.var).max_depth_texture_samples : limit;
         if (depth_limit < limit) {
             limit = depth_limit;
         }
     } else {
-        GLuint color_limit = STATE(var).max_color_texture_samples ? STATE(var).max_color_texture_samples : limit;
+        GLuint color_limit = (ctx->state.var).max_color_texture_samples ? (ctx->state.var).max_color_texture_samples : limit;
         if (color_limit < limit) {
             limit = color_limit;
         }

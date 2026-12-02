@@ -5,9 +5,8 @@
  * side supplies the store; the shape of a GL Buffer lives here.
  */
 
-#include "glm_context.h"
-
 #include <stdlib.h>
+#include "mgl_types_buffer.h"
 #include "mgl_buffer_backend.h"
 
 Buffer *mglBufferTransientCreate(GLuint name)

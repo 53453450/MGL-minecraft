@@ -185,8 +185,7 @@ int mglRenderPassEnsureCurrentRenderPassMatchesFramebufferForDraw(void *renderer
     }
 
     mglRendererEndRenderEncodingLocked(renderer);
-    mglMarkRendererDirtyBits(ctx->active_state,
-                             DIRTY_FBO | DIRTY_PROGRAM | DIRTY_RENDER_STATE |
+    mglContextMarkRendererDirtyBits(ctx, DIRTY_FBO | DIRTY_PROGRAM | DIRTY_RENDER_STATE |
                                  DIRTY_VAO);
     return mglRenderPassNewRenderEncoderLockedWithReason(
         renderer, MGL_ENC_REASON_FBO);
@@ -349,8 +348,7 @@ int mglRenderPassValidateAttachmentsAndPipelineFormats(void *renderer,
         }
         mglRenderPassInvalidateCurrentPipelineState(
             renderer, "pipeline/pass color format mismatch");
-        mglMarkRendererDirtyBits(ctx->active_state,
-                                 DIRTY_PROGRAM | DIRTY_VAO | DIRTY_FBO |
+        mglContextMarkRendererDirtyBits(ctx, DIRTY_PROGRAM | DIRTY_VAO | DIRTY_FBO |
                                      DIRTY_RENDER_STATE);
         return 0;
     }
@@ -367,8 +365,7 @@ int mglRenderPassValidateAttachmentsAndPipelineFormats(void *renderer,
         }
         mglRenderPassInvalidateCurrentPipelineState(
             renderer, "pipeline/pass depth format mismatch");
-        mglMarkRendererDirtyBits(ctx->active_state,
-                                 DIRTY_PROGRAM | DIRTY_VAO | DIRTY_FBO |
+        mglContextMarkRendererDirtyBits(ctx, DIRTY_PROGRAM | DIRTY_VAO | DIRTY_FBO |
                                      DIRTY_RENDER_STATE);
         return 0;
     }
@@ -385,8 +382,7 @@ int mglRenderPassValidateAttachmentsAndPipelineFormats(void *renderer,
         }
         mglRenderPassInvalidateCurrentPipelineState(
             renderer, "pipeline/pass stencil format mismatch");
-        mglMarkRendererDirtyBits(ctx->active_state,
-                                 DIRTY_PROGRAM | DIRTY_VAO | DIRTY_FBO |
+        mglContextMarkRendererDirtyBits(ctx, DIRTY_PROGRAM | DIRTY_VAO | DIRTY_FBO |
                                      DIRTY_RENDER_STATE);
         return 0;
     }
@@ -593,7 +589,7 @@ static int mglRenderBindFragmentSparseResidency(void *renderer,
  * so paths that skip processGLState (op-stream batch issue) must
  * rebind them per batch.  The WithView entry reads only the explicit
  * view (recorded batch fields + op-stream texture/sampler tables), so
- * op-stream batches do not construct a merged GLMState copy. */
+ * op-stream batches do not construct a merged live-state copy. */
 int mglRenderPassBindDrawBuiltinSlotsWithView(void *renderer, GLMContext ctx, /* C5-EXEMPT: binds encoder slots through renderer areas */
                                               const MGLDrawBuiltinSlotsView *view,
                                               int draw_command)
@@ -786,29 +782,7 @@ int mglRenderPassBindDrawBuiltinSlotsWithView(void *renderer, GLMContext ctx, /*
     return 1;
 }
 
-int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx,
-                                      Program *fragmentProgram,
-                                      int draw_command)
-{
-    if (!ctx || !ctx->active_state) {
-        return 0;
-    }
-    const GLMState *glState = ctx->active_state;
-    MGLDrawBuiltinSlotsView view;
-    memset(&view, 0, sizeof(view));
-    view.vertex_program = mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
-    view.fragment_program = fragmentProgram;
-    view.framebuffer = glState->framebuffer;
-    view.viewport = glState->viewport;
-    view.max_texture_lod_bias = glState->var.max_texture_lod_bias;
-    view.clip_origin = (uint32_t)glState->var.clip_origin;
-    view.point_sprite_coord_origin =
-        (uint32_t)glState->var.point_sprite_coord_origin;
-    view.target_gl_order = mglRasterTargetStoresGLOrder(glState) ? 1 : 0;
-    view.use_unit_tables = 0;
-    return mglRenderPassBindDrawBuiltinSlotsWithView(renderer, ctx, &view,
-                                                     draw_command);
-}
+/* mglRenderPassBindDrawBuiltinSlots: frontend (ops_shared.c). */
 
 /* -processGLStateLocked:. */
 int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command)
@@ -818,7 +792,7 @@ int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command)
     mglRendererFillStateAreas(renderer, &areas);
     GLMContext ctx = areas.ctx;
     MGLCommandState *commandState = areas.command;
-    GLMState *glState = mglPdState(&areas);
+    /* live state accessed via mglContext* helpers */
 
     const uint64_t processCall = ++s_pdProcessGLStateCallCount;
     const bool traceProcess = mglPdShouldTraceCall(processCall);
@@ -853,10 +827,6 @@ int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command)
         }
         return 0;
     }
-    /* T0-1: processGLState reads via mglPdState (ctx->active_state);
-     * dual-proxy must already agree with ctx->active_state. */
-    mglCoreAssertDualProxy(areas.core, ctx);
-
     const uintptr_t earlyCtxAddr = (uintptr_t)ctx;
     const int ctxPtrSane = earlyCtxAddr >= 0x1000 ? 1 : 0;
     if (!ctxPtrSane) {
@@ -932,8 +902,8 @@ int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command)
         }
     }
 
-    if (draw_command && !quarantineBlocks && glState->vao != NULL &&
-        glState->dirty_bits == 0 &&
+    if (draw_command && !quarantineBlocks && mglContextVAO(ctx) != NULL &&
+        mglContextDirtyBits(ctx) == 0 &&
         mglRenderEncoderOwnerHasCurrent(
             commandState->currentRenderEncoderOwner) == 1) {
         MGL_FRAME_INC(g_mglProcessDrawCallsSinceSwap);
@@ -954,8 +924,8 @@ int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command)
     MGLProcessGLStateInputs planIn = {0};
     planIn.has_ctx = 1u;
     planIn.draw_command = draw_command ? 1u : 0u;
-    planIn.has_vao = glState->vao != NULL ? 1u : 0u;
-    planIn.dirty_state = (glState->dirty_bits & DIRTY_STATE) ? 1u : 0u;
+    planIn.has_vao = mglContextVAO(ctx) != NULL ? 1u : 0u;
+    planIn.dirty_state = (mglContextDirtyBits(ctx) & DIRTY_STATE) ? 1u : 0u;
     planIn.ctx_ptr_sane = 1u;
     planIn.device_ok = deviceOk ? 1u : 0u;
     planIn.queue_ok = queueOk ? 1u : 0u;
@@ -991,12 +961,12 @@ int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command)
         if (!mglRendererValidateMetalObjects(renderer)) {
             fprintf(stderr,
                     "MGL WARNING: GPU throttling active - deferring render encoder creation\n");
-            glState->dirty_bits &= ~DIRTY_STATE;
+            mglContextAndNotDirtyBits(ctx, DIRTY_STATE);
             return 1;
         }
         (void)mglPlatformShellGuardedCall(renderer, "clear-path render encoder",
                                           mglPdNoVaoEncoderTryBody);
-        glState->dirty_bits &= ~DIRTY_STATE;
+        mglContextAndNotDirtyBits(ctx, DIRTY_STATE);
         return 1;
     }
     if (plan.result == MGL_PGL_RESULT_EARLY_OK) {
@@ -1045,11 +1015,11 @@ int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command)
     /* PERF-038: after unlocked swap (swapInterval==0) the drawable is cleared at
      * post_commit; acquire once here before default-FBO encoding instead of at swap. */
     if (areas.layer != NULL && areas.drawable == NULL &&
-        glState->framebuffer == NULL) {
+        mglContextFramebuffer(ctx) == NULL) {
         const GLuint mgl_drawbuffer =
-            mglDefaultDrawBufferIndexForGL(glState->draw_buffer);
+            mglDefaultDrawBufferIndexForGL(mglContextDrawBuffer(ctx));
         if (mglRenderDefaultDrawBufferIsFront(mgl_drawbuffer) &&
-            mglRenderShouldPresentDrawBuffer((uint32_t)glState->draw_buffer) !=
+            mglRenderShouldPresentDrawBuffer((uint32_t)mglContextDrawBuffer(ctx)) !=
                 0) {
             (void)mglPlatformShellApplyPendingDrawableSize(renderer);
             (void)mglRendererNextDrawable(renderer);
@@ -1159,7 +1129,7 @@ int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command)
             Program *lookupFragmentProgram =
                 mglResolveProgramForStageFromState(ctx, _FRAGMENT_SHADER);
             const GLuint lookupProgramName = mglCurrentRenderProgramKey(ctx);
-            Framebuffer *lookupFBO = glState->framebuffer;
+            Framebuffer *lookupFBO = mglContextFramebuffer(ctx);
             const GLuint lookupFBOName = lookupFBO ? lookupFBO->name : 0;
             fprintf(stderr, "MGL Draw current program key=%u mono=%p vs=%u fs=%u\n",
                     (unsigned)lookupProgramName, (void *)lookupProgram,
@@ -1178,7 +1148,7 @@ int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command)
                     lookupFragmentProgram
                         ? (unsigned)lookupFragmentProgram->name
                         : 0u,
-                    glState->vao, (unsigned)lookupFBOName);
+                    mglContextVAO(ctx), (unsigned)lookupFBOName);
         }
     }
 
@@ -1189,8 +1159,7 @@ int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command)
                 "MGL DRAW SKIP: pipelineState is nil, forcing rebuild (occurrence=%llu)",
                 (unsigned long long)s_pdNilPipelineCount);
         }
-        mglMarkRendererDirtyBits(ctx->active_state,
-                                 DIRTY_PROGRAM | DIRTY_VAO | DIRTY_FBO |
+        mglContextMarkRendererDirtyBits(ctx, DIRTY_PROGRAM | DIRTY_VAO | DIRTY_FBO |
                                      DIRTY_RENDER_STATE);
         if (traceProcess) {
             mglLogStateSnapshot("processGLState.fail.nil_pipeline", ctx,
@@ -1239,8 +1208,7 @@ int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command)
             /* @catch (NSException *exception) */
             fprintf(stderr,
                     "MGL ERROR: processGLState - setRenderPipelineState failed\n");
-            mglMarkRendererDirtyBits(ctx->active_state,
-                                     DIRTY_PROGRAM | DIRTY_VAO | DIRTY_FBO |
+            mglContextMarkRendererDirtyBits(ctx, DIRTY_PROGRAM | DIRTY_VAO | DIRTY_FBO |
                                          DIRTY_RENDER_STATE);
             if (traceProcess) {
                 mglLogStateSnapshot("processGLState.fail.set_pipeline", ctx,
@@ -1842,8 +1810,7 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
             return;
         }
         mglRendererSetDefaultDrawableWritten(renderer, 0);
-        mglMarkRendererDirtyBits(areas.ctx->active_state,
-                                 DIRTY_FBO | DIRTY_RENDER_STATE);
+        mglContextMarkRendererDirtyBits(areas.ctx, DIRTY_FBO | DIRTY_RENDER_STATE);
         if (timeSwap) {
             const double swapElapsedUs =
                 (mglTraceClockNS() - swapStartNS) / 1000.0;

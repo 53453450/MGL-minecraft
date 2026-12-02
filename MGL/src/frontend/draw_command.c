@@ -59,12 +59,6 @@ void mglFlushCommitEncodedWork(GLMContext ctx)
     mglRendererBackendEnd(&backend_lease);
 }
 
-void mglFlushPendingDrawsForBuffer(GLMContext ctx, void *buffer)
-{
-    (void)ctx;
-    (void)buffer;
-}
-
 void mglFlushPendingDrawsForBufferRange(GLMContext ctx, void *buffer,
                                         int64_t offset, int64_t size)
 {
@@ -74,67 +68,10 @@ void mglFlushPendingDrawsForBufferRange(GLMContext ctx, void *buffer,
     mglDrainV2PacketStream(ctx);
 }
 
-void mglFlushPendingDrawsForTexture(GLMContext ctx, void *texture)
-{
-    (void)ctx;
-    (void)texture;
-}
-
 void mglFlushPendingDrawsBeforeTextureWrite(GLMContext ctx, void *texture)
 {
     (void)texture;
     mglDrainV2PacketStream(ctx);
-}
-
-void mglFlushPendingDrawsForVertexArray(GLMContext ctx, void *vao)
-{
-    (void)ctx;
-    (void)vao;
-}
-
-bool mglPendingDrawsReadBufferRange(GLMContext ctx, void *buffer,
-                                    int64_t offset, int64_t size)
-{
-    (void)ctx;
-    (void)buffer;
-    (void)offset;
-    (void)size;
-    return false;
-}
-
-bool mglPendingDrawsWriteTexture(GLMContext ctx, void *texture)
-{
-    (void)ctx;
-    (void)texture;
-    return false;
-}
-
-bool mglBindNoFlushEnabled(void)
-{
-    return true;
-}
-
-bool mglSamplerSnapshotCanDeferParameter(GLMContext ctx, GLenum pname)
-{
-    if (!ctx) {
-        return false;
-    }
-    switch (pname) {
-        case GL_TEXTURE_MIN_FILTER:
-        case GL_TEXTURE_MAG_FILTER:
-        case GL_TEXTURE_WRAP_S:
-        case GL_TEXTURE_WRAP_T:
-        case GL_TEXTURE_WRAP_R:
-        case GL_TEXTURE_MIN_LOD:
-        case GL_TEXTURE_MAX_LOD:
-        case GL_TEXTURE_COMPARE_MODE:
-        case GL_TEXTURE_COMPARE_FUNC:
-        case GL_TEXTURE_BORDER_COLOR:
-        case GL_TEXTURE_MAX_ANISOTROPY:
-            return true;
-        default:
-            return false;
-    }
 }
 
 const char *mglDrawCommandTypeName(MGLDrawCommandType type)

@@ -38,7 +38,7 @@
  *   - struct member metadata (for the struct packing path)
  *
  * NOT cached (dynamic per-draw):
- *   - Buffer * looked up from ctx->active_state->buffer_base[...].buffers
+ *   - Buffer * looked up from ctx->state.buffer_base[...].buffers
  *   - offset / size from BufferBaseTarget
  *   - packed struct contents (memcpy'd from plain_uniform_buffers per draw)
  *   - ubo_array_bindings[element] when the table is present (read live so

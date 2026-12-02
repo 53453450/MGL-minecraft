@@ -3433,7 +3433,7 @@ static int test_agx_3d_texture_workarounds(unsigned char *pixels,
 
     GLMContext glm_ctx = MGLgetCurrentContext();
     Texture *internal_source = glm_ctx
-        ? (Texture *)searchHashTable(&glm_ctx->active_state->texture_table,
+        ? (Texture *)searchHashTable(&glm_ctx->objects.texture_table,
                                      textures[0])
         : NULL;
     if (!internal_source || !internal_source->faces[0].levels) {
@@ -4121,8 +4121,8 @@ static int test_sampler_same_value_no_flush(unsigned char *pixels,
         }
 
         Texture *bound_texture =
-            ctx->active_state->texture_units[0].textures[_TEXTURE_2D];
-        Sampler *bound_sampler = ctx->active_state->texture_samplers[0];
+            ctx->state.texture_units[0].textures[_TEXTURE_2D];
+        Sampler *bound_sampler = ctx->state.texture_samplers[0];
         GLint texture_wrap = bound_texture ? bound_texture->params.wrap_s : 0;
         GLint sampler_wrap = bound_sampler ? bound_sampler->params.wrap_s : 0;
         GLenum error = glGetError();
@@ -4207,8 +4207,8 @@ static int test_sampler_invalid_no_flush(unsigned char *pixels,
         GLenum query_error = glGetError();
 
         Texture *bound_texture =
-            ctx->active_state->texture_units[0].textures[_TEXTURE_2D];
-        Sampler *bound_sampler = ctx->active_state->texture_samplers[0];
+            ctx->state.texture_units[0].textures[_TEXTURE_2D];
+        Sampler *bound_sampler = ctx->state.texture_samplers[0];
         GLint texture_wrap = bound_texture ? bound_texture->params.wrap_s : 0;
         GLint sampler_wrap = bound_sampler ? bound_sampler->params.wrap_s : 0;
 
@@ -6746,7 +6746,7 @@ static int test_persistent_map_rss_soak(unsigned char *pixels,
     glFinish();
 
     GLMContext ctx = MGLgetCurrentContext();
-    internal = ctx ? ctx->active_state->buffers[_ARRAY_BUFFER] : NULL;
+    internal = ctx ? ctx->state.buffers[_ARRAY_BUFFER] : NULL;
     if (!internal || !mglBufferMtl(internal) ||
         !mglBufferBackendOwnsCPUStorage(internal) ||
         internal->mapped_ptr != mapped) {
@@ -31903,7 +31903,7 @@ static int test_draw_buffer_texture_attachment(unsigned char *pixels,
     (void)pixels;
     (void)out_path;
     GLMContext ctx = MGLgetCurrentContext();
-    if (!ctx || !ctx->active_state) {
+    if (!ctx) {
         fprintf(stderr, "draw_buffer_texture_attachment: no current GLM context\n");
         return 1;
     }
@@ -31918,7 +31918,7 @@ static int test_draw_buffer_texture_attachment(unsigned char *pixels,
                            tex, 0);
 
     Texture *internal = (Texture *)searchHashTable(
-        &ctx->active_state->texture_table, tex);
+        &ctx->objects.texture_table, tex);
     if (!internal) {
         fprintf(stderr, "draw_buffer_texture_attachment: texture lookup failed\n");
         return 1;
@@ -32568,44 +32568,44 @@ static int test_sample_mask_state_key(unsigned char *pixels, const char *out_pat
     (void)pixels;
     (void)out_path;
     GLMContext ctx = MGLgetCurrentContext();
-    if (!ctx || !ctx->active_state) {
+    if (!ctx) {
         fprintf(stderr, "sample_mask_state_key: no current GLM context\n");
         return 1;
     }
-    if (ctx->active_state->var.max_sample_mask_words < 1u) {
+    if (ctx->state.var.max_sample_mask_words < 1u) {
         fprintf(stderr, "sample_mask_state_key: GL_MAX_SAMPLE_MASK_WORDS is 0\n");
         return 1;
     }
 
-    const GLuint prev_mask = ctx->active_state->var.sample_mask_value;
-    const GLfloat prev_min = ctx->active_state->var.min_sample_shading;
+    const GLuint prev_mask = ctx->state.var.sample_mask_value;
+    const GLfloat prev_min = ctx->state.var.min_sample_shading;
     int failures = 0;
 
     /* glSampleMaski: mutating the mask must update GL state and dirty render state. */
     glSampleMaski(0u, 0x1u);
-    ctx->active_state->dirty_bits &= ~DIRTY_RENDER_STATE;
+    ctx->state.dirty_bits &= ~DIRTY_RENDER_STATE;
     glSampleMaski(0u, 0x2u);
-    if (ctx->active_state->var.sample_mask_value != 0x2u ||
-        !(ctx->active_state->dirty_bits & DIRTY_RENDER_STATE)) {
+    if (ctx->state.var.sample_mask_value != 0x2u ||
+        !(ctx->state.dirty_bits & DIRTY_RENDER_STATE)) {
         fprintf(stderr,
                 "sample_mask_state_key: glSampleMaski did not update/dirty state "
                 "(got=0x%x dirty=0x%x)\n",
-                (unsigned)ctx->active_state->var.sample_mask_value,
-                (unsigned)ctx->active_state->dirty_bits);
+                (unsigned)ctx->state.var.sample_mask_value,
+                (unsigned)ctx->state.dirty_bits);
         failures++;
     }
 
     /* glMinSampleShading: mutating the threshold must update GL state and dirty render state. */
     glMinSampleShading(0.0f);
-    ctx->active_state->dirty_bits &= ~DIRTY_RENDER_STATE;
+    ctx->state.dirty_bits &= ~DIRTY_RENDER_STATE;
     glMinSampleShading(0.5f);
-    if (ctx->active_state->var.min_sample_shading != 0.5f ||
-        !(ctx->active_state->dirty_bits & DIRTY_RENDER_STATE)) {
+    if (ctx->state.var.min_sample_shading != 0.5f ||
+        !(ctx->state.dirty_bits & DIRTY_RENDER_STATE)) {
         fprintf(stderr,
                 "sample_mask_state_key: glMinSampleShading did not update/dirty state "
                 "(got=%.3f dirty=0x%x)\n",
-                ctx->active_state->var.min_sample_shading,
-                (unsigned)ctx->active_state->dirty_bits);
+                ctx->state.var.min_sample_shading,
+                (unsigned)ctx->state.dirty_bits);
         failures++;
     }
 

@@ -5,6 +5,7 @@
 #include <new>
 
 #include "lower_mesh_gs.h"
+#include "v2_tess.h"
 
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_v2.h"
@@ -123,9 +124,10 @@ struct MGLExecutor {
                          MGLBlockLookupFn lookup,
                          const void* block_store,
                          bool is_mesh_gs,
-                         const MGLBlockFramebuffer* fb_for_scissor) {
+                         const MGLBlockFramebuffer* fb_for_scissor,
+                         bool skip_pso = false) {
         const void* pso = nullptr;
-        if (hooks.resolve_pso_blocks) {
+        if (!skip_pso && hooks.resolve_pso_blocks) {
             const auto* prog =
                 (lookup && op.sv.blk[MGL_BLK_PROGRAM] != MGL_BLOCK_ID_INVALID)
                     ? static_cast<const MGLBlockProgram*>(
@@ -154,11 +156,11 @@ struct MGLExecutor {
                 hooks.user, &op.pso_key, prog, vtx, fb, bl, is_mesh_gs);
             if (!pso) return false;
             mglEncoderShadowSetPSO(&shadow, pso);
-        } else if (hooks.resolve_pso) {
+        } else if (!skip_pso && hooks.resolve_pso) {
             pso = hooks.resolve_pso(hooks.user, &op.pso_key, is_mesh_gs);
             if (!pso) return false;
             mglEncoderShadowSetPSO(&shadow, pso);
-        } else if (active_encoder != nullptr) {
+        } else if (!skip_pso && active_encoder != nullptr) {
             return false;
         }
         if (hooks.resolve_ds_block) {
@@ -682,6 +684,61 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         }
                     }
                     exec->stats.multi_draw_batches++;
+                    break;
+                }
+
+                case MGL_OP_RENDER_TESS: {
+                    const MGLBlockFramebuffer* fb_data =
+                        (lookup && op.sv.blk[MGL_BLK_FRAMEBUFFER] != MGL_BLOCK_ID_INVALID)
+                            ? static_cast<const MGLBlockFramebuffer*>(
+                                  lookup(block_store, MGL_BLK_FRAMEBUFFER,
+                                         op.sv.blk[MGL_BLK_FRAMEBUFFER]))
+                            : nullptr;
+                    void* device = mglRenderV2MtlDevice(exec->hooks.user);
+                    MGLV2TessScratch scratch{};
+                    const int needs_tcs =
+                        mglV2NativeTessNeedsTcs(&op, lookup, block_store);
+                    if (needs_tcs) {
+                        MGLHazardAction cact =
+                            MGLHazardAction{false, false, false, MGL_PASS_COMPUTE, 1};
+                        cact.need_end_pass = (exec->active_pass_kind != MGL_PASS_NONE);
+                        exec->ensurePass(cact, MGL_BLOCK_ID_INVALID, nullptr,
+                                         false, nullptr);
+                        if (!exec->active_encoder ||
+                            mglV2DispatchNativeTCS(exec->active_encoder,
+                                                   exec->resources, &op, lookup,
+                                                   block_store, device,
+                                                   &scratch) != 0) {
+                            mglV2TessScratchRelease(&scratch);
+                            exec->stats.draw_skipped_missing_pso++;
+                            break;
+                        }
+                    }
+                    MGLHazardAction act = exec->hazard
+                        ? mglHazardTrackerPrepareOp(exec->hazard, &op)
+                        : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
+                    if (needs_tcs) {
+                        act.need_end_pass = true;
+                        act.need_memory_barrier_buffers = true;
+                        act.target_pass_kind = MGL_PASS_RENDER;
+                    }
+                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data,
+                                     false, nullptr);
+                    if (!exec->bindRenderState(op, lookup, block_store, false,
+                                               fb_data, true)) {
+                        mglV2TessScratchRelease(&scratch);
+                        exec->stats.draw_skipped_missing_pso++;
+                        break;
+                    }
+                    const int rc = mglV2EncodeNativeTessDraw(
+                        &exec->shadow, exec->resources, exec->memory_pool, &op,
+                        lookup, block_store, device,
+                        needs_tcs ? &scratch : nullptr);
+                    mglV2TessScratchRelease(&scratch);
+                    if (rc == 0)
+                        exec->stats.draws_issued++;
+                    else
+                        exec->stats.draw_skipped_missing_pso++;
                     break;
                 }
 
@@ -1300,6 +1357,31 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1};
+                    if (exec->hooks.blit_framebuffer_cb) {
+                        (void)act;
+                        exec->closeActivePass();
+                        if (exec->current_cb && payload_base &&
+                            op.payload_offset + sizeof(MGLPayloadBlit) <= payload_size) {
+                            const auto* bl = reinterpret_cast<const MGLPayloadBlit*>(
+                                payload_base + op.payload_offset);
+                            const void* src_mtl = nullptr;
+                            const void* dst_mtl = nullptr;
+                            if (exec->resources && op.arg0 != MGL_RESOURCE_ID_INVALID) {
+                                const MGLBackendResource* sr =
+                                    mglResourceTableGetConst(exec->resources, op.arg0);
+                                if (sr) src_mtl = sr->mtl_object;
+                            }
+                            if (exec->resources && op.arg1 != MGL_RESOURCE_ID_INVALID) {
+                                const MGLBackendResource* dr =
+                                    mglResourceTableGetConst(exec->resources, op.arg1);
+                                if (dr) dst_mtl = dr->mtl_object;
+                            }
+                            exec->hooks.blit_framebuffer_cb(exec->hooks.user, exec->current_cb,
+                                                            src_mtl, dst_mtl, bl);
+                        }
+                        exec->stats.blit_copies++;
+                        break;
+                    }
                     exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
                     if (exec->hooks.blit_framebuffer && exec->active_encoder &&
                         payload_base &&

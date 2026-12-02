@@ -11,10 +11,9 @@
  * mgl_vertex_layout.c — bodies of -[MGLRenderer generateVertexDescriptorState:]
  * and -updateBlendStateCache, moved out of MGLRenderer+VertexLayout.m.
  *
- * The GL state comes from the state areas (areas.ctx->active_state), the
- * tessellation inputs and the pipeline-cache object from the extra areas fields
- * the shell fills, and the blend upload goes through the cache's own setter
- * behind the function pointer in the areas - so no new port is involved.
+ * Blend slots come from mglContextLoad/StoreBlendLiveSlots; tessellation
+ * inputs and the pipeline-cache object come from the state areas the shell
+ * fills; blend upload goes through the cache setter.
  */
 
 #include "mgl_vertex_layout.h"
@@ -54,64 +53,79 @@ void mglRendererUpdateBlendStateCache(void *renderer)
     MGLRendererStateAreas areas;
     mglRendererFillStateAreas(renderer, &areas);
     const MGLPipelineCachePort cache = mglRendererPipelineCachePort(renderer);
-    GLMState *st = areas.ctx ? areas.ctx->active_state : NULL;
-    if (!st) {
+    MGLBlendLiveSlot slots[MAX_COLOR_ATTACHMENTS];
+    const int slot_count =
+        mglContextLoadBlendLiveSlots(areas.ctx, slots, MAX_COLOR_ATTACHMENTS);
+    if (slot_count <= 0) {
         return;
     }
 
-    bool repairedState = false;
-    for (int i = 0; i < MAX_COLOR_ATTACHMENTS; i++) {
-        uint32_t srcRgb = (uint32_t)st->var.blend_src_rgb[i];
+    int repairedState = 0;
+    for (int i = 0; i < slot_count; i++) {
+        uint32_t srcRgb = (uint32_t)slots[i].blend_src_rgb;
         if (mglRenderRepairBlendSrcFactor(&srcRgb)) {
-            mglLogRenderStateRepair("blend_src_rgb", st->var.blend_src_rgb[i], (GLenum)srcRgb);
-            st->var.blend_src_rgb[i] = (GLenum)srcRgb;
-            repairedState = true;
+            mglLogRenderStateRepair("blend_src_rgb", slots[i].blend_src_rgb,
+                                    (GLenum)srcRgb);
+            slots[i].blend_src_rgb = (GLenum)srcRgb;
+            repairedState = 1;
         }
-        uint32_t srcAlpha = (uint32_t)st->var.blend_src_alpha[i];
+        uint32_t srcAlpha = (uint32_t)slots[i].blend_src_alpha;
         if (mglRenderRepairBlendSrcFactor(&srcAlpha)) {
-            mglLogRenderStateRepair("blend_src_alpha", st->var.blend_src_alpha[i], (GLenum)srcAlpha);
-            st->var.blend_src_alpha[i] = (GLenum)srcAlpha;
-            repairedState = true;
+            mglLogRenderStateRepair("blend_src_alpha", slots[i].blend_src_alpha,
+                                    (GLenum)srcAlpha);
+            slots[i].blend_src_alpha = (GLenum)srcAlpha;
+            repairedState = 1;
         }
-        uint32_t dstRgb = (uint32_t)st->var.blend_dst_rgb[i];
+        uint32_t dstRgb = (uint32_t)slots[i].blend_dst_rgb;
         if (mglRenderRepairBlendDstFactor(&dstRgb)) {
-            mglLogRenderStateRepair("blend_dst_rgb", st->var.blend_dst_rgb[i], (GLenum)dstRgb);
-            st->var.blend_dst_rgb[i] = (GLenum)dstRgb;
-            repairedState = true;
+            mglLogRenderStateRepair("blend_dst_rgb", slots[i].blend_dst_rgb,
+                                    (GLenum)dstRgb);
+            slots[i].blend_dst_rgb = (GLenum)dstRgb;
+            repairedState = 1;
         }
-        uint32_t dstAlpha = (uint32_t)st->var.blend_dst_alpha[i];
+        uint32_t dstAlpha = (uint32_t)slots[i].blend_dst_alpha;
         if (mglRenderRepairBlendDstFactor(&dstAlpha)) {
-            mglLogRenderStateRepair("blend_dst_alpha", st->var.blend_dst_alpha[i], (GLenum)dstAlpha);
-            st->var.blend_dst_alpha[i] = (GLenum)dstAlpha;
-            repairedState = true;
+            mglLogRenderStateRepair("blend_dst_alpha", slots[i].blend_dst_alpha,
+                                    (GLenum)dstAlpha);
+            slots[i].blend_dst_alpha = (GLenum)dstAlpha;
+            repairedState = 1;
         }
-        uint32_t eqRgb = (uint32_t)st->var.blend_equation_rgb[i];
+        uint32_t eqRgb = (uint32_t)slots[i].blend_equation_rgb;
         if (mglRenderRepairBlendEquation(&eqRgb)) {
-            mglLogRenderStateRepair("blend_equation_rgb", st->var.blend_equation_rgb[i], (GLenum)eqRgb);
-            st->var.blend_equation_rgb[i] = (GLenum)eqRgb;
-            repairedState = true;
+            mglLogRenderStateRepair("blend_equation_rgb",
+                                    slots[i].blend_equation_rgb, (GLenum)eqRgb);
+            slots[i].blend_equation_rgb = (GLenum)eqRgb;
+            repairedState = 1;
         }
-        uint32_t eqAlpha = (uint32_t)st->var.blend_equation_alpha[i];
+        uint32_t eqAlpha = (uint32_t)slots[i].blend_equation_alpha;
         if (mglRenderRepairBlendEquation(&eqAlpha)) {
-            mglLogRenderStateRepair("blend_equation_alpha", st->var.blend_equation_alpha[i], (GLenum)eqAlpha);
-            st->var.blend_equation_alpha[i] = (GLenum)eqAlpha;
-            repairedState = true;
+            mglLogRenderStateRepair("blend_equation_alpha",
+                                    slots[i].blend_equation_alpha,
+                                    (GLenum)eqAlpha);
+            slots[i].blend_equation_alpha = (GLenum)eqAlpha;
+            repairedState = 1;
         }
 
         uint32_t colorMask_i = mglRenderColorWriteMaskFromChannels(
-            st->caps.use_color_mask[i] ? 1 : 0,
-            st->var.color_writemask[i][0] ? 1 : 0,
-            st->var.color_writemask[i][1] ? 1 : 0,
-            st->var.color_writemask[i][2] ? 1 : 0,
-            st->var.color_writemask[i][3] ? 1 : 0);
+            slots[i].use_color_mask ? 1 : 0,
+            slots[i].color_writemask[0] ? 1 : 0,
+            slots[i].color_writemask[1] ? 1 : 0,
+            slots[i].color_writemask[2] ? 1 : 0,
+            slots[i].color_writemask[3] ? 1 : 0);
         uint32_t srcRgbF = 0u, srcAlphaF = 0u, dstRgbF = 0u, dstAlphaF = 0u;
         uint32_t rgbOp = 0u, alphaOp = 0u;
-        (void)mglRenderBlendFactorFromGL((uint32_t)st->var.blend_src_rgb[i], &srcRgbF);
-        (void)mglRenderBlendFactorFromGL((uint32_t)st->var.blend_src_alpha[i], &srcAlphaF);
-        (void)mglRenderBlendFactorFromGL((uint32_t)st->var.blend_dst_rgb[i], &dstRgbF);
-        (void)mglRenderBlendFactorFromGL((uint32_t)st->var.blend_dst_alpha[i], &dstAlphaF);
-        (void)mglRenderBlendOperationFromGL((uint32_t)st->var.blend_equation_rgb[i], &rgbOp);
-        (void)mglRenderBlendOperationFromGL((uint32_t)st->var.blend_equation_alpha[i], &alphaOp);
+        (void)mglRenderBlendFactorFromGL((uint32_t)slots[i].blend_src_rgb,
+                                         &srcRgbF);
+        (void)mglRenderBlendFactorFromGL((uint32_t)slots[i].blend_src_alpha,
+                                         &srcAlphaF);
+        (void)mglRenderBlendFactorFromGL((uint32_t)slots[i].blend_dst_rgb,
+                                         &dstRgbF);
+        (void)mglRenderBlendFactorFromGL((uint32_t)slots[i].blend_dst_alpha,
+                                         &dstAlphaF);
+        (void)mglRenderBlendOperationFromGL(
+            (uint32_t)slots[i].blend_equation_rgb, &rgbOp);
+        (void)mglRenderBlendOperationFromGL(
+            (uint32_t)slots[i].blend_equation_alpha, &alphaOp);
 
         MGLRenderPipelineBlendState blend = {
             .source_rgb_factor = srcRgbF,
@@ -126,8 +140,5 @@ void mglRendererUpdateBlendStateCache(void *renderer)
             (void)cache.set_blend(cache.object, (uint32_t)i, &blend);
         }
     }
-    if (repairedState) {
-        mglMarkStateDirtyBits(areas.ctx->active_state,
-                              DIRTY_RENDER_STATE | DIRTY_ALPHA_STATE);
-    }
+    mglContextStoreBlendLiveSlots(areas.ctx, slots, slot_count, repairedState);
 }

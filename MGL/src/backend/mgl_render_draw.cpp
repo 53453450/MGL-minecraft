@@ -23,11 +23,11 @@ extern "C" {
 #include "mgl_types_buffer.h"
 #include "mgl_types_texture.h"
 #include "mgl_types_program.h"
-#include "mgl_types_state.h"
 #include "mgl_types_sync.h"
 #include "mgl_render_internal.h"
 #include "mgl_capability.h"
 #include "mgl_sync.h"
+#include "encoder_shadow.h"
 #include "glm_limits.h"
 #include "mgl_shader_abi.h"
 #include "mgl_buffer_slots.h"
@@ -419,17 +419,12 @@ int mglRenderDrawPatches(void* render_encoder,
                             uint64_t patch_index_buffer_offset,
                             uint64_t instance_count,
                             uint64_t base_instance) {
-    MTL::RenderCommandEncoder* encoder =
-        static_cast<MTL::RenderCommandEncoder*>(render_encoder);
-    if (!encoder || control_point_count == 0 || instance_count == 0) return -1;
-    encoder->drawPatches(
-        static_cast<NS::UInteger>(control_point_count),
-        static_cast<NS::UInteger>(patch_start),
-        static_cast<NS::UInteger>(patch_count),
-        static_cast<MTL::Buffer*>(patch_index_buffer),
-        static_cast<NS::UInteger>(patch_index_buffer_offset),
-        static_cast<NS::UInteger>(instance_count),
-        static_cast<NS::UInteger>(base_instance));
+    if (!render_encoder || control_point_count == 0 || instance_count == 0)
+        return -1;
+    mglEncoderShadowRawDrawPatches(render_encoder, control_point_count,
+                                   patch_start, patch_count, patch_index_buffer,
+                                   patch_index_buffer_offset, instance_count,
+                                   base_instance);
     return 0;
 }
 
@@ -443,20 +438,14 @@ int mglRenderDrawIndexedPatches(void* render_encoder,
                                    uint64_t control_point_index_buffer_offset,
                                    uint64_t instance_count,
                                    uint64_t base_instance) {
-    MTL::RenderCommandEncoder* encoder =
-        static_cast<MTL::RenderCommandEncoder*>(render_encoder);
-    if (!encoder || patch_count == 0 || instance_count == 0 ||
-        !control_point_index_buffer) return -1;
-    encoder->drawIndexedPatches(
-        static_cast<NS::UInteger>(control_point_count),
-        static_cast<NS::UInteger>(patch_start),
-        static_cast<NS::UInteger>(patch_count),
-        static_cast<MTL::Buffer*>(patch_index_buffer),
-        static_cast<NS::UInteger>(patch_index_buffer_offset),
-        static_cast<MTL::Buffer*>(control_point_index_buffer),
-        static_cast<NS::UInteger>(control_point_index_buffer_offset),
-        static_cast<NS::UInteger>(instance_count),
-        static_cast<NS::UInteger>(base_instance));
+    if (!render_encoder || patch_count == 0 || instance_count == 0 ||
+        !control_point_index_buffer)
+        return -1;
+    mglEncoderShadowRawDrawIndexedPatches(
+        render_encoder, control_point_count, patch_start, patch_count,
+        patch_index_buffer, patch_index_buffer_offset,
+        control_point_index_buffer, control_point_index_buffer_offset,
+        instance_count, base_instance);
     return 0;
 }
 

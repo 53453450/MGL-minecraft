@@ -29,7 +29,6 @@ mglPdSetPersistentAttachment
 mglPdSetPersistentDimensions
 mglPdSetPersistentStoreAction
 mglPdShouldTraceCall
-mglPdState
 mglPdStencilTextureFor
 mglPdStoreActionFor
 mglPdStubFSValueClass

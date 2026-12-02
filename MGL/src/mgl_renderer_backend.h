@@ -289,6 +289,7 @@ void mglRendererDeleteMetalObject(GLMContext context, void *object);
 void mglRendererReleaseBufferMetalData(GLMContext context, Buffer *buffer);
 void mglRendererGetSync(GLMContext context, Sync *sync);
 void mglRendererAttachSyncTimeline(GLMContext context, Sync *sync, uint64_t timeline_value);
+uint64_t mglRendererGetSyncTimelineValue(const Sync *sync);
 void mglRendererEncodeWaitTimeline(GLMContext context, uint64_t timeline_value);
 uint64_t mglRendererFlushAndGetTimeline(GLMContext context);
 void mglRendererWaitForSync(GLMContext context, Sync *sync);

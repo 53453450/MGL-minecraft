@@ -151,7 +151,7 @@ bool mglTextureViewUnlink(GLMContext ctx, Texture *tex)
 void mglTextureView(GLMContext ctx, GLuint texture, GLenum target, GLuint origtexture, GLenum internalformat, GLuint minlevel, GLuint numlevels, GLuint minlayer, GLuint numlayers)
 {
     ERROR_CHECK_RETURN(texture != 0u, GL_INVALID_VALUE);
-    ERROR_CHECK_RETURN(texture <= STATE(texture_table).current_name &&
+    ERROR_CHECK_RETURN(texture <= (ctx->objects.texture_table).current_name &&
                        !findTexture(ctx, texture), GL_INVALID_OPERATION);
     Texture *orig = findTexture(ctx, origtexture);
     ERROR_CHECK_RETURN(orig != NULL, GL_INVALID_VALUE);
@@ -195,7 +195,7 @@ void mglTextureView(GLMContext ctx, GLuint texture, GLenum target, GLuint origte
                      orig->target == GL_TEXTURE_1D_ARRAY) ? 1u : base->height;
     if (target == GL_TEXTURE_CUBE_MAP || target == GL_TEXTURE_CUBE_MAP_ARRAY) {
         ERROR_CHECK_RETURN(width == height, GL_INVALID_OPERATION);
-        ERROR_CHECK_RETURN(width <= STATE(var).max_cube_map_texture_size,
+        ERROR_CHECK_RETURN(width <= (ctx->state.var).max_cube_map_texture_size,
                            GL_INVALID_OPERATION);
     }
     ERROR_CHECK_RETURN(levels > 0u && layers > 0u, GL_INVALID_OPERATION);
@@ -383,7 +383,7 @@ void mglTextureBufferRangeImpl(GLMContext ctx, GLuint texture, GLenum internalfo
      * glTexBuffer always passes offset 0, so only the Range entry point can
      * violate this; gate on whole_buffer to keep the two paths distinct. */
     if (!whole_buffer && offset > 0) {
-        GLuint tb_align = STATE(var).texture_buffer_offset_alignment;
+        GLuint tb_align = (ctx->state.var).texture_buffer_offset_alignment;
         if (tb_align == 0u || tb_align > 4096u) {
             tb_align = 16u;   /* same fallback as the alignment query */
         }
@@ -410,7 +410,7 @@ void mglTextureBufferRangeImpl(GLMContext ctx, GLuint texture, GLenum internalfo
         tex->complete = GL_FALSE;
         mglRenderTextureForgetHandle(tex);
         tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX | DIRTY_TEX_BINDING);
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
         return;
     }
 
@@ -451,7 +451,7 @@ void mglTextureBufferRangeImpl(GLMContext ctx, GLuint texture, GLenum internalfo
         tex->complete == GL_TRUE)
     {
         tex->dirty_bits &= ~DIRTY_TEXTURE_LEVEL;
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX | DIRTY_TEX_BINDING);
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
 
         static uint64_t s_texBufferUnchangedLogs = 0;
         uint64_t hit = ++s_texBufferUnchangedLogs;
@@ -485,9 +485,9 @@ void mglTextureBufferRangeImpl(GLMContext ctx, GLuint texture, GLenum internalfo
     tex->internalformat = internalformat;
     /* GL 4.6 §8.9: the texel count is clamped to MAX_TEXTURE_BUFFER_SIZE. */
     size_t texel_count = (size_t)attach_size / bytes_per_texel;
-    if (STATE(var).max_texture_buffer_size &&
-        texel_count > STATE(var).max_texture_buffer_size)
-        texel_count = STATE(var).max_texture_buffer_size;
+    if ((ctx->state.var).max_texture_buffer_size &&
+        texel_count > (ctx->state.var).max_texture_buffer_size)
+        texel_count = (ctx->state.var).max_texture_buffer_size;
     tex->width = (GLuint)texel_count;
     tex->height = 1;
     tex->depth = 1;
@@ -496,7 +496,7 @@ void mglTextureBufferRangeImpl(GLMContext ctx, GLuint texture, GLenum internalfo
     tex->num_levels = 1;
     tex->mipmap_levels = 1;
     tex->dirty_bits |= DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX | DIRTY_TEX_BINDING);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
 
     {
         static uint64_t s_texBufferCreateLogs = 0;
@@ -596,7 +596,7 @@ void mglGetTextureLevelParameteriv(GLMContext ctx, GLuint texture, GLint level, 
     /* GL 4.6 §8.11: level > log2(MAX_TEXTURE_SIZE) is INVALID_VALUE.
      * TEXTURE_COMPRESSED_IMAGE_SIZE on uncompressed storage is
      * INVALID_OPERATION (CTS textures_level_parameter_errors). */
-    if (level > (GLint)ilog2(STATE(var).max_texture_size)) {
+    if (level > (GLint)ilog2((ctx->state.var).max_texture_size)) {
         ERROR_RETURN(GL_INVALID_VALUE);
         return;
     }
@@ -1063,7 +1063,7 @@ void mglSampleCoverage(GLMContext ctx, GLfloat value, GLboolean invert)
     if (!ctx)
         return;
 
-    STATE(var.sample_coverage_value) = clamp(value, 0.0f, 1.0f);
-    STATE(var.sample_coverage_invert) = invert ? GL_TRUE : GL_FALSE;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_RENDER_STATE);
+    (ctx->state.var.sample_coverage_value) = clamp(value, 0.0f, 1.0f);
+    (ctx->state.var.sample_coverage_invert) = invert ? GL_TRUE : GL_FALSE;
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
 }

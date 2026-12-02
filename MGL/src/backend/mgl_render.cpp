@@ -37,7 +37,6 @@ extern "C" {
 #include "mgl_types_buffer.h"
 #include "mgl_types_texture.h"
 #include "mgl_types_program.h"
-#include "mgl_types_state.h"
 #include "mgl_types_sync.h"
 #include "glm_context_fwd.h"
 #include "mgl_capability.h"
@@ -3871,95 +3870,6 @@ int mglRenderBlitCopyBufferToStencil(
 
 
 
-namespace {
-enum {
-    kCmdDrawArrays = 0,
-    kCmdDrawElements = 1,
-    kCmdDrawArraysInstanced = 2,
-    kCmdDrawElementsInstanced = 3,
-    kCmdDrawElementsBaseVertex = 4,
-    kCmdDrawElementsInstancedBaseVertex = 5,
-    kCmdDrawArraysInstancedBaseInstance = 6,
-    kCmdDrawElementsInstancedBaseInstance = 7,
-    kCmdDrawElementsInstancedBaseVertexBaseInstance = 8,
-};
-}
-
-int mglRenderReplayBatchDraws(void* render_encoder,
-                                 const MGLRenderReplayBatch* batch,
-                                 char* err,
-                                 size_t errcap) {
-    if (err && errcap) err[0] = '\0';
-    if (!render_encoder || !batch || !batch->commands ||
-        batch->command_count == 0) {
-        if (err && errcap) snprintf(err, errcap, "bad args");
-        return MGL_RENDER_REPLAY_BATCH_ERROR;
-    }
-    if (batch->command_count > MGL_RENDER_REPLAY_BATCH_MAX_COMMANDS) {
-        return MGL_RENDER_REPLAY_BATCH_NEEDS_OBJC;
-    }
-    mgl::bumpGpuEncodeEpoch();
-    for (uint32_t i = 0; i < batch->command_count; i++) {
-        const MGLRenderReplayBatchCommand* cmd = &batch->commands[i];
-        if (cmd->count == 0) {
-            continue;
-        }
-        MGLRenderDrawPlan plan = {};
-        plan.primitive_type = batch->primitive_type;
-        switch (cmd->cmd_type) {
-
-            case kCmdDrawArrays:
-            case kCmdDrawArraysInstanced:
-            case kCmdDrawArraysInstancedBaseInstance:
-                plan.kind = MGL_RENDER_DRAW_ARRAY;
-                plan.vertex_start = static_cast<uint64_t>(cmd->first);
-                plan.vertex_count = cmd->count;
-                plan.instance_count = cmd->instance_count;
-                plan.base_instance = cmd->base_instance;
-                break;
-
-            case kCmdDrawElements:
-            case kCmdDrawElementsInstanced:
-            case kCmdDrawElementsBaseVertex:
-            case kCmdDrawElementsInstancedBaseVertex:
-            case kCmdDrawElementsInstancedBaseInstance:
-            case kCmdDrawElementsInstancedBaseVertexBaseInstance:
-                if (!cmd->index_buffer ||
-                    cmd->index_type == 0xFFFFFFFFu) {
-                    if (err && errcap) {
-                        snprintf(err, errcap,
-                                 "replay command %u: unready index buffer",
-                                 i);
-                    }
-                    return MGL_RENDER_REPLAY_BATCH_NEEDS_OBJC;
-                }
-                plan.kind = MGL_RENDER_DRAW_INDEXED;
-                plan.index_count = cmd->count;
-                plan.index_type = cmd->index_type;
-                plan.index_buffer = cmd->index_buffer;
-                plan.index_buffer_offset = cmd->index_buffer_offset;
-                plan.base_vertex = cmd->base_vertex;
-                plan.instance_count = cmd->instance_count;
-                plan.base_instance = cmd->base_instance;
-                break;
-            default:
-                if (err && errcap) {
-                    snprintf(err, errcap,
-                             "replay command %u: unknown cmd_type %u",
-                             i, cmd->cmd_type);
-                }
-                return MGL_RENDER_REPLAY_BATCH_NEEDS_OBJC;
-        }
-        if (mglRenderEncodeDraw(render_encoder, &plan, err, errcap) != 0) {
-            if (err && errcap && !err[0]) {
-                snprintf(err, errcap, "replay command %u encode failed", i);
-            }
-            return MGL_RENDER_REPLAY_BATCH_NEEDS_OBJC;
-        }
-    }
-    return MGL_RENDER_REPLAY_BATCH_OK;
-}
-
 int mglRenderSetRenderBytes(void* render_encoder,
                                const void* bytes,
                                size_t length,
@@ -4146,12 +4056,6 @@ int mglRenderExecuteIndirectCommands(void* render_encoder,
     }
     encoder->executeCommandsInBuffer(buffer, NS::Range(location, length));
     return 0;
-}
-
-int mglRenderReplayBatchDrawsForRenderEncoderOwner(MGLRenderEncoderOwner * render_encoder_owner, const MGLRenderReplayBatch* batch, char* err, size_t errcap) {
-    return mglRenderReplayBatchDraws(
-        mglRenderActiveRenderEncoder(render_encoder_owner),
-        batch, err, errcap);
 }
 
 int mglRenderUseRenderResourceForOwner(MGLRenderEncoderOwner * render_encoder_owner, void* resource, uint32_t usage, uint32_t stages) {

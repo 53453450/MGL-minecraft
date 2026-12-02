@@ -10,9 +10,8 @@
 /*
  * mgl_renderer_core_state.h — renderer core record + active-state helpers.
  *
- * ARCH-003 / Phase 2: the active GLMState pointer lives only on
- * `ctx->active_state`. Activate/Restore are thin wrappers around
- * `mglContextSetActiveState`.
+ * C/D: workspace switching is retired. Activate/Restore are no-ops that
+ * keep callers compiling; live GL state is always `ctx->state`.
  */
 
 #ifndef MGL_RENDERER_CORE_STATE_H
@@ -59,23 +58,6 @@ typedef struct MGLRendererCoreState_t {
     _Atomic uint32_t pendingDrawableH;
     _Atomic bool drawableSizeDirty;
 } MGLRendererCoreState;
-
-/* Point ctx->active_state at a caller-owned temporary GLMState (e.g. per-batch
- * host fallback or PSO-build merged view).  NULL workspace is a no-op. */
-void mglCoreActivateReplayState(MGLRendererCoreState *core, GLMContext ctx,
-                                GLMState *workspace);
-
-/* Point ctx->active_state back at the live state (batch replay teardown). */
-void mglCoreRestoreLiveActiveState(MGLRendererCoreState *core, GLMContext ctx);
-
-/* Sync the 11 embedded object hash tables and 4 dirty-hash latches from a
- * temporary per-batch host GLMState back onto &ctx->state, then point
- * ctx->active_state back at &ctx->state.  Safe when tmp == NULL or when
- * ctx->active_state is already live. */
-void mglCoreSyncTempTablesAndRestoreLive(GLMContext ctx, const GLMState *tmp);
-
-/* Debug checkpoint: ctx->active_state non-NULL (ARCH-003). */
-void mglCoreAssertDualProxy(const MGLRendererCoreState *core, GLMContext ctx);
 
 #ifdef __cplusplus
 }

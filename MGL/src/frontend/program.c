@@ -151,7 +151,7 @@ ProgramPipeline *newProgramPipeline(GLMContext ctx, GLuint pipeline)
 ProgramPipeline *findProgramPipeline(GLMContext ctx, GLuint pipeline)
 {
     ProgramPipeline *ptr =
-        (ProgramPipeline *)searchHashTable(&STATE(program_pipeline_table), pipeline);
+        (ProgramPipeline *)searchHashTable(&(ctx->objects.program_pipeline_table), pipeline);
     if (!ptr || !ptr->created)
         return NULL;
     return ptr;
@@ -159,14 +159,14 @@ ProgramPipeline *findProgramPipeline(GLMContext ctx, GLuint pipeline)
 
 ProgramPipeline *getProgramPipeline(GLMContext ctx, GLuint pipeline)
 {
-    ProgramPipeline *ptr = (ProgramPipeline *)searchHashTable(&STATE(program_pipeline_table), pipeline);
+    ProgramPipeline *ptr = (ProgramPipeline *)searchHashTable(&(ctx->objects.program_pipeline_table), pipeline);
 
     if (!ptr)
     {
         ptr = newProgramPipeline(ctx, pipeline);
         if (!ptr)
             return NULL;
-        insertHashElement(&STATE(program_pipeline_table), pipeline, ptr);
+        insertHashElement(&(ctx->objects.program_pipeline_table), pipeline, ptr);
     }
 
     return ptr;
@@ -175,7 +175,7 @@ ProgramPipeline *getProgramPipeline(GLMContext ctx, GLuint pipeline)
 static ProgramPipeline *ensureProgramPipeline(GLMContext ctx, GLuint pipeline)
 {
     ProgramPipeline *ptr =
-        (ProgramPipeline *)searchHashTable(&STATE(program_pipeline_table), pipeline);
+        (ProgramPipeline *)searchHashTable(&(ctx->objects.program_pipeline_table), pipeline);
     if (!ptr)
         return NULL;
     ptr->created = GL_TRUE;
@@ -208,7 +208,7 @@ TransformFeedback *newTransformFeedback(GLMContext ctx, GLuint name)
 
 TransformFeedback *findTransformFeedback(GLMContext ctx, GLuint name)
 {
-    return (TransformFeedback *)searchHashTable(&STATE(transform_feedback_table), name);
+    return (TransformFeedback *)searchHashTable(&(ctx->objects.transform_feedback_table), name);
 }
 
 TransformFeedback *getTransformFeedback(GLMContext ctx, GLuint name)
@@ -220,7 +220,7 @@ TransformFeedback *getTransformFeedback(GLMContext ctx, GLuint name)
         ptr = newTransformFeedback(ctx, name);
         if (!ptr)
             return NULL;
-        insertHashElement(&STATE(transform_feedback_table), name, ptr);
+        insertHashElement(&(ctx->objects.transform_feedback_table), name, ptr);
     }
 
     return ptr;
@@ -269,7 +269,7 @@ Program *getProgram(GLMContext ctx, GLuint program)
         return NULL;
     }
 
-    ptr = (Program *)searchHashTable(&STATE(program_table), program);
+    ptr = (Program *)searchHashTable(&(ctx->objects.program_table), program);
 
     if (!ptr)
     {
@@ -277,7 +277,7 @@ Program *getProgram(GLMContext ctx, GLuint program)
         if (!ptr)
             return NULL;
 
-        insertHashElement(&STATE(program_table), program, ptr);
+        insertHashElement(&(ctx->objects.program_table), program, ptr);
     }
 
     return ptr;
@@ -292,7 +292,7 @@ int isProgram(GLMContext ctx, GLuint program)
         return 0;
     }
 
-    ptr = (Program *)searchHashTable(&STATE(program_table), program);
+    ptr = (Program *)searchHashTable(&(ctx->objects.program_table), program);
 
     if (ptr)
         return 1;
@@ -309,7 +309,7 @@ Program *findProgram(GLMContext ctx, GLuint program)
         return NULL;
     }
 
-    ptr = (Program *)searchHashTable(&STATE(program_table), program);
+    ptr = (Program *)searchHashTable(&(ctx->objects.program_table), program);
 
     return ptr;
 }
@@ -318,11 +318,11 @@ GLuint mglCreateProgram(GLMContext ctx)
 {
     GLuint program;
 
-    program = getNewName(&STATE(program_table));
+    program = getNewName(&(ctx->objects.program_table));
     /* GL §7.1: shader and program objects share one name space. */
     while (program != 0 &&
-           searchHashTable(&STATE(shader_table), program) != NULL) {
-        program = getNewName(&STATE(program_table));
+           searchHashTable(&(ctx->objects.shader_table), program) != NULL) {
+        program = getNewName(&(ctx->objects.program_table));
     }
 
     if (!getProgram(ctx, program))
@@ -337,7 +337,7 @@ void mglFreeProgram(GLMContext ctx, Program *ptr)
      * is still in the hash table when we free it, a later findProgram()
      * will return a dangling pointer.  This should never happen; all
      * callers must deleteHashElement() before mglFreeProgram(). */
-    if (ctx && ptr && mglHashTableContainsData(&STATE(program_table), ptr)) {
+    if (ctx && ptr && mglHashTableContainsData(&(ctx->objects.program_table), ptr)) {
         fprintf(stderr,
                 "MGL BUG: mglFreeProgram name=%u ptr=%p is STILL in hash table — "
                 "will cause dangling pointer (refcount=%d delete_status=%d)\n",
@@ -345,7 +345,7 @@ void mglFreeProgram(GLMContext ctx, Program *ptr)
         /* Context teardown frees programs that were never deleted through
          * glDeleteProgram; drop the table entry so the table's own teardown
          * does not chase the dangling pointer. */
-        deleteHashElement(&STATE(program_table), ptr->name);
+        deleteHashElement(&(ctx->objects.program_table), ptr->name);
     }
 
     ptr->link_success = GL_FALSE;
@@ -397,7 +397,7 @@ void mglFreeProgram(GLMContext ctx, Program *ptr)
                 sptr->refcount--;
                 if (sptr->refcount == 0 && sptr->delete_status)
                 {
-                    deleteHashElement(&STATE(shader_table), sptr->name);
+                    deleteHashElement(&(ctx->objects.shader_table), sptr->name);
                     mglFreeShader(ctx, sptr);
                 }
                 ptr->attached_shader_slots[i][attached] = NULL;
@@ -411,7 +411,7 @@ void mglFreeProgram(GLMContext ctx, Program *ptr)
                 sptr->refcount--;
                 if (sptr->refcount == 0 && sptr->delete_status)
                 {
-                    deleteHashElement(&STATE(shader_table), sptr->name);
+                    deleteHashElement(&(ctx->objects.shader_table), sptr->name);
                     mglFreeShader(ctx, sptr);
                 }
         }
@@ -462,7 +462,7 @@ GLboolean mglProgramPointerUsableForName(GLMContext ctx, Program *program, GLuin
     /* Fast path: hashtable membership implies the object is live (programs
      * are removed from the table before free), so the name can be compared
      * directly. */
-    if (mglHashTableContainsData(&STATE(program_table), program)) {
+    if (mglHashTableContainsData(&(ctx->objects.program_table), program)) {
         return program->name == expectedName;
     }
 
@@ -537,7 +537,7 @@ void mglDeleteProgram(GLMContext ctx, GLuint program)
 
     mglFlushPendingDraws(ctx);
 
-    deleteHashElement(&STATE(program_table), program);
+    deleteHashElement(&(ctx->objects.program_table), program);
     
     ptr->delete_status = GL_TRUE;
     
@@ -615,8 +615,6 @@ void mglAttachShader(GLMContext ctx, GLuint program, GLuint shader)
     }
 
     index = sptr->glm_type;
-
-    mglFlushPendingDraws(ctx);
 
     if (mglProgramHasAttachedShader(pptr, index, sptr)) {
         mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
@@ -707,8 +705,6 @@ void mglDetachShader(GLMContext ctx, GLuint program, GLuint shader)
         return;
     }
 
-    mglFlushPendingDraws(ctx);
-
     for (GLuint attached = detach_index + 1u;
          attached < pptr->attached_shader_counts[index] &&
          attached < MAX_ATTACHED_SHADERS_PER_STAGE;
@@ -740,7 +736,7 @@ void mglDetachShader(GLMContext ctx, GLuint program, GLuint shader)
 
         if (sptr->refcount == 0 && sptr->delete_status)
         {
-            deleteHashElement(&STATE(shader_table), sptr->name);
+            deleteHashElement(&(ctx->objects.shader_table), sptr->name);
             mglFreeShader(ctx, sptr);
         }
 
@@ -1046,15 +1042,15 @@ void mglUseProgram(GLMContext ctx, GLuint program)
 
     /* GL 4.6 §7.3: UseProgram while transform feedback is active and not
      * paused.  PauseTransformFeedback allows program switches. */
-    if (STATE(transform_feedback) && STATE(transform_feedback)->active &&
-        !STATE(transform_feedback)->paused) {
+    if ((ctx->state.transform_feedback) && (ctx->state.transform_feedback)->active &&
+        !(ctx->state.transform_feedback)->paused) {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
     }
 
-    if (STATE(program_name) == program &&
-        ((program == 0u && STATE(program) == NULL) ||
-         (program != 0u && STATE(program) != NULL))) {
+    if ((ctx->state.program_name) == program &&
+        ((program == 0u && (ctx->state.program) == NULL) ||
+         (program != 0u && (ctx->state.program) != NULL))) {
         /* ARB_shader_subroutine: the selection reset happens on every
          * UseProgram call, including a same-program rebind (the selections
          * are context state, not program state).  No-op for programs
@@ -1071,18 +1067,18 @@ void mglUseProgram(GLMContext ctx, GLuint program)
 
         if (!pptr) {
             fprintf(stderr, "MGL DIAG mglUseProgram program=%u FAIL findProgram=NULL table_count=%zu table_size=%zu\n",
-                    program, STATE(program_table).count, STATE(program_table).size);
+                    program, (ctx->objects.program_table).count, (ctx->objects.program_table).size);
         } else if (!mglObjectPointerLooksPlausible(pptr)) {
             fprintf(stderr, "MGL DIAG mglUseProgram program=%u FAIL looksPlausible pptr=%p\n",
                     program, (void*)pptr);
-        } else if (!mglHashTableContainsData(&STATE(program_table), pptr)) {
+        } else if (!mglHashTableContainsData(&(ctx->objects.program_table), pptr)) {
             fprintf(stderr, "MGL DIAG mglUseProgram program=%u FAIL containsData pptr=%p table_count=%zu\n",
-                    program, (void*)pptr, STATE(program_table).count);
+                    program, (void*)pptr, (ctx->objects.program_table).count);
         }
 
         if (!pptr ||
             !mglObjectPointerLooksPlausible(pptr) ||
-            !mglHashTableContainsData(&STATE(program_table), pptr))
+            !mglHashTableContainsData(&(ctx->objects.program_table), pptr))
         {
             fprintf(stderr, "MGL Error: mglUseProgram program %u not found or invalid\n", program);
             // CRITICAL FIX: Handle error gracefully instead of crashing
@@ -1105,23 +1101,23 @@ void mglUseProgram(GLMContext ctx, GLuint program)
     }
 
     bool bindingChanged =
-        STATE(program) != pptr ||
-        STATE(program_name) != program;
+        (ctx->state.program) != pptr ||
+        (ctx->state.program_name) != program;
 
     if (bindingChanged)
     {
-        Program *oldProgram = STATE(program);
+        Program *oldProgram = (ctx->state.program);
         if (oldProgram &&
             !mglProgramPointerUsableForName(ctx,
                                             oldProgram,
                                             /* The state's own name is the known name for the
                                              * program we are unbinding (decision D6). */
-                                            STATE(program_name)))
+                                            (ctx->state.program_name)))
         {
             fprintf(stderr, "MGL WARNING: mglUseProgram dropping invalid cached program pointer %p\n",
                     (void *)oldProgram);
             oldProgram = NULL;
-            STATE(program) = NULL;
+            (ctx->state.program) = NULL;
         }
 
         if (oldProgram)
@@ -1133,13 +1129,13 @@ void mglUseProgram(GLMContext ctx, GLuint program)
             }
         }
 
-        STATE(program) = pptr;
+        (ctx->state.program) = pptr;
 
         if (pptr)
         {
             pptr->refcount++;
         }
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_PROGRAM);
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_PROGRAM);
         mglContextSyncFeBlocks(ctx, 1u << 5 /* MGL_BLK_PROGRAM */);
     }
 
@@ -1147,7 +1143,7 @@ void mglUseProgram(GLMContext ctx, GLuint program)
      * Keep program name and pointer state in sync so renderer-side recovery can
      * re-resolve by name if the cached pointer is lost.
      */
-    STATE(program_name) = program;
+    (ctx->state.program_name) = program;
 
     /* ARB_shader_subroutine: subroutine selections are context state reset
      * to default functions whenever UseProgram runs, so they never survive
@@ -1594,7 +1590,7 @@ void mglGenProgramPipelines(GLMContext ctx, GLsizei n, GLuint *pipelines)
     /* Reserve names only. IsProgramPipeline stays FALSE until Bind. */
     for (GLsizei i = 0; i < n; i++)
     {
-        pipelines[i] = getNewName(&STATE(program_pipeline_table));
+        pipelines[i] = getNewName(&(ctx->objects.program_pipeline_table));
         getProgramPipeline(ctx, pipelines[i]);
     }
 }
@@ -1615,17 +1611,17 @@ void mglDeleteProgramPipelines(GLMContext ctx, GLsizei n, const GLuint *pipeline
             continue;
             
         ProgramPipeline *ptr =
-            (ProgramPipeline *)searchHashTable(&STATE(program_pipeline_table),
+            (ProgramPipeline *)searchHashTable(&(ctx->objects.program_pipeline_table),
                                                pipelines[i]);
         if (!ptr)
             continue;
             
         // If deleting currently bound pipeline, unbind it
-        if (STATE(program_pipeline) && STATE(program_pipeline)->name == pipelines[i])
+        if ((ctx->state.program_pipeline) && (ctx->state.program_pipeline)->name == pipelines[i])
         {
-            STATE(program_pipeline) = NULL;
-            STATE(var.program_pipeline_binding) = 0;
-            mglMarkStateDirtyBits(ctx->active_state, DIRTY_PROGRAM);
+            (ctx->state.program_pipeline) = NULL;
+            (ctx->state.var.program_pipeline_binding) = 0;
+            mglMarkStateDirtyBits(&ctx->state, DIRTY_PROGRAM);
             mglContextSyncFeBlocks(ctx, 1u << 5 /* MGL_BLK_PROGRAM */);
         }
         
@@ -1647,7 +1643,7 @@ void mglDeleteProgramPipelines(GLMContext ctx, GLsizei n, const GLuint *pipeline
         }
 
         // Remove from hash table and free
-        deleteHashElement(&STATE(program_pipeline_table), pipelines[i]);
+        deleteHashElement(&(ctx->objects.program_pipeline_table), pipelines[i]);
         free(ptr->debug_label);
         free(ptr);
     }
@@ -1657,9 +1653,9 @@ void mglBindProgramPipeline(GLMContext ctx, GLuint pipeline)
 {
     if (pipeline == 0)
     {
-        STATE(program_pipeline) = NULL;
-        STATE(var.program_pipeline_binding) = 0;
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_PROGRAM);
+        (ctx->state.program_pipeline) = NULL;
+        (ctx->state.var.program_pipeline_binding) = 0;
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_PROGRAM);
         mglContextSyncFeBlocks(ctx, 1u << 5 /* MGL_BLK_PROGRAM */);
         return;
     }
@@ -1671,9 +1667,9 @@ void mglBindProgramPipeline(GLMContext ctx, GLuint pipeline)
         return;
     }
 
-    STATE(program_pipeline) = ptr;
-    STATE(var.program_pipeline_binding) = pipeline;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_PROGRAM);
+    (ctx->state.program_pipeline) = ptr;
+    (ctx->state.var.program_pipeline_binding) = pipeline;
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_PROGRAM);
     mglContextSyncFeBlocks(ctx, 1u << 5 /* MGL_BLK_PROGRAM */);
     /* ARB_shader_subroutine + SSO: binding a pipeline re-currentizes its
      * stage programs, so their subroutine uniforms reset to defaults
@@ -1728,8 +1724,6 @@ void mglUseProgramStages(GLMContext ctx, GLuint pipeline, GLbitfield stages, GLu
         mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
         return;
     }
-
-    mglFlushPendingDraws(ctx);
 
     Program *prog_ptr = NULL;
     if (program != 0)
@@ -1795,7 +1789,7 @@ void mglUseProgramStages(GLMContext ctx, GLuint pipeline, GLbitfield stages, GLu
 #undef MGL_REPLACE_STAGE_SLOT
 
     pipe_ptr->validated = GL_FALSE;
-    mglMarkStateDirtyBits(ctx->active_state, DIRTY_PROGRAM);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_PROGRAM);
     mglContextSyncFeBlocks(ctx, 1u << 5 /* MGL_BLK_PROGRAM */);
     /* GL 4.6 §7.10 / ARB_shader_subroutine: UseProgramStages resets the
      * subroutine uniforms of every stage it touches. */

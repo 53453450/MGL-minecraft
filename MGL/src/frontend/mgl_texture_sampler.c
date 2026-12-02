@@ -48,8 +48,8 @@ static void mglTextureAdjustCubeSamplerForSeamless(
         return;
     }
     GLMContext ctx = MGLgetCurrentContext();
-    if (ctx && ctx->active_state &&
-        ctx->active_state->caps.texture_cube_map_seamless) {
+    if (ctx &&
+        ctx->caps.texture_cube_map_seamless) {
         return;
     }
     params->mag_filter = GL_NEAREST;

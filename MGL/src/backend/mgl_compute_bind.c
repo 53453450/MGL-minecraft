@@ -57,12 +57,6 @@
 #include "mgl_buffer_backend.h"
 #include "mgl_sparse_residency.h"
 
-/* MGL_STATE() from MGLRenderer_Private.h, in C. */
-static GLMState *mglComputeBindState(const MGLRendererStateView *areas)
-{
-    return areas->ctx ? areas->ctx->active_state : NULL;
-}
-
 /* +1 buffer, or NULL. */
 static void *mglComputeBindCreateBufferWithBytes(const void *bytes,
                                                  size_t length,
@@ -155,7 +149,7 @@ bool mglComputeBindBuffersToEncoder(void *renderer, int stage, void *encoder,
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
-    GLMState *state = mglComputeBindState(&areas);
+    __typeof__(mglPdStateView(&areas)) state = mglPdStateView(&areas);
 
     MGLComputeBindCtx bind = {
         .encoder = encoder,
@@ -482,7 +476,7 @@ bool mglComputeBindTexturesToEncoder(void *renderer, int stage, void *encoder,
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
-    GLMState *state = mglComputeBindState(&areas);
+    __typeof__(mglPdStateView(&areas)) state = mglPdStateView(&areas);
 
     MGLComputeBindCtx bind = {
         .encoder = encoder,

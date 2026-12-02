@@ -78,12 +78,6 @@ static bool mglPdShouldTraceCall(uint64_t count)
     return (count <= 80ull) || ((count % 500ull) == 0ull);
 }
 
-/* MGL_STATE(ctx) twin. */
-static GLMState *mglPdStateOf(const MGLRendererStateView *areas)
-{
-    return areas->ctx ? areas->ctx->active_state : NULL;
-}
-
 /* === render-pass state twins ========================================== */
 
 static const MGLRenderPassAttachmentState *mglPdAttachmentStateFromSnapshot(
@@ -414,7 +408,7 @@ int mglRenderPassConfigureDefaultFramebufferAttachments(void *renderer)
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
-    GLMState *glState = mglPdStateOf(&areas);
+    __typeof__(mglPdStateView(&areas)) glState = mglPdStateView(&areas);
     MGLCommandState *commandState = areas.command;
 
     void *texture = NULL;
@@ -489,7 +483,7 @@ int mglRenderPassConfigureDefaultFramebufferAttachments(void *renderer)
         areas.backend, mgl_drawbuffer,
         MGL_RENDERER_BACKEND_DEFAULT_DRAW_BUFFER_DEPTH);
     const int defaultPassNeedsDepth =
-        glState->caps.depth_test || cachedDepth != NULL;
+        ctx->caps.depth_test || cachedDepth != NULL;
     if (defaultPassNeedsDepth) {
         const uint32_t depthFormat =
             mglRenderDepthFormatOrFallback(ctx->depth_format.mtl_pixel_format);
@@ -523,7 +517,7 @@ int mglRenderPassConfigureDefaultFramebufferAttachments(void *renderer)
         areas.backend, mgl_drawbuffer,
         MGL_RENDERER_BACKEND_DEFAULT_DRAW_BUFFER_STENCIL);
     const int defaultPassNeedsStencil =
-        glState->caps.stencil_test || ctx->stencil_format.format ||
+        ctx->caps.stencil_test || ctx->stencil_format.format ||
         cachedStencil != NULL;
     if (defaultPassNeedsStencil) {
         const uint32_t stencilFormat = mglRenderRepairedDefaultStencilFormat(
@@ -566,10 +560,10 @@ void mglRenderPassEnsureTransientDepthForDefaultFramebuffer(void *renderer)
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
-    GLMState *glState = mglPdStateOf(&areas);
+    __typeof__(mglPdStateView(&areas)) glState = mglPdStateView(&areas);
     MGLCommandState *commandState = areas.command;
 
-    if (!glState->framebuffer && glState->caps.depth_test &&
+    if (!glState->framebuffer && ctx->caps.depth_test &&
         !mglPdDepthTextureFor(commandState)) {
         uint64_t depthWidth = mglPdRenderTargetWidthFor(commandState);
         uint64_t depthHeight = mglPdRenderTargetHeightFor(commandState);
@@ -714,7 +708,7 @@ void mglRenderPassConfigureUserFBOLoadStoreActions(
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
-    GLMState *glState = mglPdStateOf(&areas);
+    __typeof__(mglPdStateView(&areas)) glState = mglPdStateView(&areas);
     MGLCommandState *commandState = areas.command;
 
     Framebuffer *fbo = glState->framebuffer;
@@ -765,7 +759,7 @@ void mglRenderPassConfigureUserFBOLoadStoreActions(
         loadStore.contents_undefined =
             (((undefinedColorSlots >> colorSlot) & 1u) || attInvalidated) ? 1u : 0u;
         loadStore.blend_enabled =
-            (ctx && glState->caps.blend) ? 1 : 0;
+            (ctx && ctx->caps.blend) ? 1 : 0;
         MGLRenderPassLoadStorePlan loadStorePlan = {0};
         if (mglRenderPassPlanLoadStore(&loadStore, &loadStorePlan) != 0) {
             mglPdSetPersistentLoadAction(
@@ -788,7 +782,7 @@ void mglRenderPassConfigureUserFBOLoadStoreActions(
                     att->clear_color[3],
                     (unsigned)(ctx ? glState->draw_buffer : 0u),
                     (unsigned)(ctx ? glState->read_buffer : 0u),
-                    (ctx && glState->caps.scissor_test) ? 1 : 0,
+                    (ctx && ctx->caps.scissor_test) ? 1 : 0,
                     (int)(ctx ? glState->var.scissor_box[0] : 0),
                     (int)(ctx ? glState->var.scissor_box[1] : 0),
                     (int)(ctx ? glState->var.scissor_box[2] : 0),
@@ -797,7 +791,7 @@ void mglRenderPassConfigureUserFBOLoadStoreActions(
                     (ctx && glState->var.color_writemask[0][1]) ? 1 : 0,
                     (ctx && glState->var.color_writemask[0][2]) ? 1 : 0,
                     (ctx && glState->var.color_writemask[0][3]) ? 1 : 0,
-                    (ctx && glState->caps.depth_test) ? 1 : 0,
+                    (ctx && ctx->caps.depth_test) ? 1 : 0,
                     (ctx && glState->var.depth_writemask) ? 1 : 0);
             }
             (void)mglRenderSetRenderPassStateColorClear(
@@ -983,7 +977,7 @@ void mglRenderPassConfigureDefaultFramebufferLoadStoreActions(void *renderer)
 {
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
-    GLMState *glState = mglPdStateOf(&areas);
+    __typeof__(mglPdStateView(&areas)) glState = mglPdStateView(&areas);
     MGLCommandState *commandState = areas.command;
 
     Framebuffer *fbo = glState->framebuffer;
@@ -1067,7 +1061,7 @@ void mglRenderPassLogClearResolve(
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
-    GLMState *glState = mglPdStateOf(&areas);
+    __typeof__(mglPdStateView(&areas)) glState = mglPdStateView(&areas);
     MGLCommandState *commandState = areas.command;
     Framebuffer *fbo = (Framebuffer *)fboRaw;
 
@@ -1125,7 +1119,7 @@ void mglRenderPassLogClearResolve(
                 (unsigned)glState->draw_buffer, (unsigned)glState->read_buffer,
                 (int)glState->viewport[0], (int)glState->viewport[1],
                 (int)glState->viewport[2], (int)glState->viewport[3],
-                glState->caps.scissor_test ? 1 : 0,
+                ctx->caps.scissor_test ? 1 : 0,
                 (int)glState->var.scissor_box[0],
                 (int)glState->var.scissor_box[1],
                 (int)glState->var.scissor_box[2],
@@ -1166,7 +1160,7 @@ void mglRenderPassLogClearResolve(
                 (unsigned long)(dTex ? mglPdTextureInfo(dTex).height : 0), sTex,
                 c0[0], c0[1], c0[2], c0[3], mglPdClearDepthFor(commandState, 0.0),
                 (unsigned)mglPdClearStencilFor(commandState, 0),
-                glState->caps.depth_test ? 1 : 0,
+                ctx->caps.depth_test ? 1 : 0,
                 glState->var.depth_writemask ? 1 : 0,
                 (unsigned)glState->var.depth_func);
         }
@@ -1179,7 +1173,7 @@ static int mglPdNewRenderEncoderBodyCore(void *renderer,
 {
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
-    GLMState *glState = mglPdStateOf(&areas);
+    __typeof__(mglPdStateView(&areas)) glState = mglPdStateView(&areas);
     MGLCommandState *commandState = areas.command;
 
     mglRendererBindingInvalidateLastBoundState(renderer);

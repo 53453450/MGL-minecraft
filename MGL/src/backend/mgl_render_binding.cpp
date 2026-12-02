@@ -20,7 +20,6 @@ extern "C" {
 #include "mgl_types_buffer.h"
 #include "mgl_types_texture.h"
 #include "mgl_types_program.h"
-#include "mgl_types_state.h"
 #include "mgl_types_sync.h"
 #include "glm_context_fwd.h"
 #include "mgl_render_internal.h"
@@ -1019,6 +1018,46 @@ int mglRenderBindAIRProgram(Program* program,
                 program->local_workgroup_size.y ? program->local_workgroup_size.y : 1u,
                 program->local_workgroup_size.z ? program->local_workgroup_size.z : 1u,
                 program->shared_memory_bytes);
+        }
+        if (v2_tess) {
+            void* v2_tes = nullptr;
+            void* v2_tcs = nullptr;
+            if (program->shader_slots[_TESS_EVALUATION_SHADER]) {
+                v2_tes = mglRenderEnsureStageVariantFunction(
+                    program, _TESS_EVALUATION_SHADER, mainKey, err, errcap);
+            }
+            if (program->shader_slots[_TESS_CONTROL_SHADER]) {
+                v2_tcs = mglRenderEnsureStageVariantFunction(
+                    program, _TESS_CONTROL_SHADER, mainKey, err, errcap);
+            }
+            uint8_t domain = 0u; /* triangles */
+            if (program->tess_gen_mode == 0x0007u /* GL_QUADS */)
+                domain = 1u;
+            else if (program->tess_gen_mode == 0x8E7Au /* GL_ISOLINES */)
+                domain = 2u;
+            /* Match lower_tess Metal mapping: 0=Integer, 1=FractionalOdd,
+             * 2=FractionalEven. */
+            uint8_t spacing = 0u;
+            if (program->tess_gen_spacing == 0x8E7Bu /* GL_FRACTIONAL_ODD */)
+                spacing = 1u;
+            else if (program->tess_gen_spacing == 0x8E7Cu /* GL_FRACTIONAL_EVEN */)
+                spacing = 2u;
+            const uint8_t winding =
+                (program->tess_gen_vertex_order == 0x0900u /* GL_CW */) ? 1u : 0u;
+            const uint8_t has_tcs =
+                program->shader_slots[_TESS_CONTROL_SHADER] ? 1u : 0u;
+            const uint8_t tcs_out =
+                program->tess_control_output_vertices
+                    ? (uint8_t)program->tess_control_output_vertices
+                    : 0u;
+            /* Per-vertex control-point stride. gl_Position alone is 16 bytes;
+             * allow headroom for additional TES inputs until reflection drives
+             * an exact layout. */
+            const uint32_t pv_stride = 64u;
+            mglRenderV2RegisterProgramTessFunctions(
+                pkey, v2_tes, v2_tcs, domain, spacing, winding,
+                program->tess_gen_point_mode ? 1u : 0u, has_tcs, tcs_out,
+                pv_stride);
         }
 #ifndef MGL_PLATFORM_SHELL_SMOKE
         Shader* gs_shader = program->shader_slots[_GEOMETRY_SHADER];

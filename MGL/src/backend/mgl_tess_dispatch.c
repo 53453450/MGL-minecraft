@@ -81,12 +81,6 @@ extern void mglRecordActivePrimitiveQueryDraw(GLMContext ctx,
                                               GLuint64 generated,
                                               GLuint64 written);
 
-/* MGL_STATE() from MGLRenderer_Private.h, in C (the same twin as
- * mgl_compute_bind.c). */
-static GLMState *mglTessDispatchState(const MGLRendererStateAreas *areas) /* C5-EXEMPT: read helper for the write side */
-{
-    return areas->ctx ? areas->ctx->active_state : NULL;
-}
 
 static void *mglTessDispatchCommandBufferOwner(
     const MGLRendererStateAreas *areas) /* C5-EXEMPT: read helper for the write side */
@@ -657,8 +651,8 @@ bool mglTessDispatchControlShader(void *renderer, GLMContext glm_ctx,
     /* GL 4.6 §11.2.2: TCS-unwritten tess levels take PATCH_DEFAULT_*. */
     if (mglRenderFillDefaultTessFactorBuffer(
             tess_factor_contents, tcs_layout.factor_bytes,
-            mglTessDispatchState(&areas)->var.patch_default_outer_level,
-            mglTessDispatchState(&areas)->var.patch_default_inner_level,
+            mglPdState(&areas)->var.patch_default_outer_level,
+            mglPdState(&areas)->var.patch_default_inner_level,
             tcs_layout.patch_count * tcs_layout.instance_count) != 0) {
         goto done;
     }
@@ -895,7 +889,7 @@ bool mglTessDispatchAIRTessEvalVertexRender(
     MGLTessRasterQueryPlan query = {0};
     mglTessPlanRasterQuery(tes_program, 1u,
                            eval_plan.total_items, 0, 0u, 0u, &query);
-    if (mglTessDispatchState(&areas)->caps.rasterizer_discard) {
+    if (areas.ctx->caps.rasterizer_discard) {
         mglRendererSetCommandBufferHasWork(renderer, 1);
         mglRecordActivePrimitiveQueryDraw(glm_ctx, query.prims, query.written);
         ok = true;
@@ -946,10 +940,10 @@ bool mglTessDispatchAIRTessEvalVertexRender(
     if (tes_program->uses_point_size_params) {
         float point_size_params[2] = {0.f, 0.f};
         mglTessFillPointSizeParams(
-            mglTessDispatchState(&areas)->var.point_size > 0.0f
-                ? mglTessDispatchState(&areas)->var.point_size
+            mglPdState(&areas)->var.point_size > 0.0f
+                ? mglPdState(&areas)->var.point_size
                 : 0.0f,
-            mglTessDispatchState(&areas)->caps.program_point_size ? 1 : 0,
+            areas.ctx->caps.program_point_size ? 1 : 0,
             point_size_params);
         mglTessDispatchSetRenderVertexBytes(owner, point_size_params,
                                             sizeof(point_size_params),
@@ -960,15 +954,15 @@ bool mglTessDispatchAIRTessEvalVertexRender(
         void *texture = NULL;
         Texture *ptr = NULL;
         if (mglTessTextureBindIsStorage(bind->kind)) {
-            ptr = mglTessDispatchState(&areas)->image_units[bind->gl_unit].tex;
+            ptr = mglPdState(&areas)->image_units[bind->gl_unit].tex;
             if (ptr) {
                 texture = mglTextureMtl(ptr);
                 texture = mglRendererStorageImageTexture(
                     texture,
-                    &mglTessDispatchState(&areas)->image_units[bind->gl_unit]);
+                    &mglPdState(&areas)->image_units[bind->gl_unit]);
             }
         } else {
-            ptr = mglTessDispatchState(&areas)->active_textures[bind->gl_unit];
+            ptr = mglPdState(&areas)->active_textures[bind->gl_unit];
             texture = ptr ? mglTextureMtl(ptr) : NULL;
             /* Match VS/FS: stencil-aspect / base-level view for sampling. */
             if (ptr && texture)
@@ -982,9 +976,9 @@ bool mglTessDispatchAIRTessEvalVertexRender(
         }
         void *sampler = NULL;
         int created_sampler = 0;
-        if (mglTessDispatchState(&areas)->texture_samplers[bind->gl_unit]) {
+        if (mglPdState(&areas)->texture_samplers[bind->gl_unit]) {
             Sampler *gl_sampler =
-                mglTessDispatchState(&areas)->texture_samplers[bind->gl_unit];
+                mglPdState(&areas)->texture_samplers[bind->gl_unit];
             if (gl_sampler->dirty_bits) {
                 mglSamplerBackendResetState(gl_sampler);
             }
@@ -1315,7 +1309,7 @@ bool mglTessDispatchAIRTessEvalCompute(
      * records. The renderer gathers selected varyings into the compact GL XFB
      * layout and copies only the prefix containing complete primitives. */
     TransformFeedback *xfb_state =
-        mglTessDispatchState(&areas)->transform_feedback;
+        mglPdState(&areas)->transform_feedback;
     Program *gs_program =
         mglResolveProgramForStageFromState(glm_ctx, _GEOMETRY_SHADER);
     /* A monolithic VS+TCS+TES program resolves to itself for the GS stage
@@ -1336,7 +1330,7 @@ bool mglTessDispatchAIRTessEvalCompute(
     int xfb_size_ok = 0;
     if (xfb_active) {
         BufferBaseTarget *xfb_slot =
-            &mglTessDispatchState(&areas)
+            &mglPdState(&areas)
                  ->buffer_base[_TRANSFORM_FEEDBACK_BUFFER]
                  .buffers[0];
         size_t capture_vertices = 0u;
@@ -1551,7 +1545,7 @@ bool mglTessDispatchAIRTessEvalCompute(
                 (void)record_offset;
                 (void)field_type;
                 BufferBaseTarget *slot =
-                    &mglTessDispatchState(&areas)
+                    &mglPdState(&areas)
                          ->buffer_base[_TRANSFORM_FEEDBACK_BUFFER]
                          .buffers[varying];
                 Buffer *dest_buf = slot->buf;
@@ -1678,7 +1672,7 @@ bool mglTessDispatchAIRTessEvalCompute(
     MGLTessEvalAfterComputePlan after = {0};
     if (!mglTessPlanEvalAfterCompute(
             gs_program ? 1 : 0,
-            mglTessDispatchState(&areas)->caps.rasterizer_discard ? 1 : 0,
+            areas.ctx->caps.rasterizer_discard ? 1 : 0,
             items_per_instance, eval_instance_count, &after)) {
         goto done;
     }
@@ -1755,7 +1749,7 @@ bool mglTessDispatchAIRTessEvalCompute(
                 mglRenderEncoderOwnerHasCurrent(
                     mglTessDispatchRenderEncoderOwner(&areas)),
                 (int)mglDrawRasterizationIsEmpty(renderer),
-                areas.ctx && mglTessDispatchState(&areas)->caps.clip_distances[0]
+                areas.ctx && areas.ctx->caps.clip_distances[0]
                     ? 1
                     : 0);
         areas.tessellation->tessComputeActive = 0;

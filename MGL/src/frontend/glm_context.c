@@ -350,11 +350,6 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
     }
     ctx->sync_cond_initialized = GL_TRUE;
 
-    /* active_state defaults to the embedded live state; batch flush
-     * redirects to replay_state so deferred encoding does not overwrite
-     * live API state (ARCHITECTURE_AUDIT R3). */
-    ctx->active_state = &ctx->state;
-
     _ctx = ctx;
 
     if ((format == 0) && (type == 0))
@@ -388,56 +383,56 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
     // use a CGL context to read guestimates of gl params for installed GPU
     getMacOSDefaults(ctx);
 
-    if (STATE(max_color_attachments) == 0 ||
-        STATE(max_color_attachments) > MAX_COLOR_ATTACHMENTS ||
-        STATE(max_color_attachments) == 0x01010101u)
+    if ((ctx->state.max_color_attachments) == 0 ||
+        (ctx->state.max_color_attachments) > MAX_COLOR_ATTACHMENTS ||
+        (ctx->state.max_color_attachments) == 0x01010101u)
     {
         fprintf(stderr,
                 "MGL WARNING: GL_MAX_COLOR_ATTACHMENTS state value suspicious (%u), using fallback %u\n",
-                STATE(max_color_attachments),
+                (ctx->state.max_color_attachments),
                 MAX_COLOR_ATTACHMENTS);
-        STATE(max_color_attachments) = MAX_COLOR_ATTACHMENTS;
+        (ctx->state.max_color_attachments) = MAX_COLOR_ATTACHMENTS;
     }
-    STATE(var.max_color_attachments) = STATE(max_color_attachments);
+    (ctx->state.var.max_color_attachments) = (ctx->state.max_color_attachments);
 
-    if (STATE(var.max_draw_buffers) == 0 ||
-        STATE(var.max_draw_buffers) > MAX_COLOR_ATTACHMENTS ||
-        STATE(var.max_draw_buffers) == 0x01010101u)
+    if ((ctx->state.var.max_draw_buffers) == 0 ||
+        (ctx->state.var.max_draw_buffers) > MAX_COLOR_ATTACHMENTS ||
+        (ctx->state.var.max_draw_buffers) == 0x01010101u)
     {
         fprintf(stderr,
                 "MGL WARNING: GL_MAX_DRAW_BUFFERS state value suspicious (%u), using fallback %u\n",
-                STATE(var.max_draw_buffers),
+                (ctx->state.var.max_draw_buffers),
                 MAX_COLOR_ATTACHMENTS);
-        STATE(var.max_draw_buffers) = MAX_COLOR_ATTACHMENTS;
+        (ctx->state.var.max_draw_buffers) = MAX_COLOR_ATTACHMENTS;
     }
 
-    if (STATE(var.max_clip_distances) == 0 ||
-        STATE(var.max_clip_distances) > MAX_CLIP_DISTANCES ||
-        STATE(var.max_clip_distances) == 0x01010101u)
+    if ((ctx->state.var.max_clip_distances) == 0 ||
+        (ctx->state.var.max_clip_distances) > MAX_CLIP_DISTANCES ||
+        (ctx->state.var.max_clip_distances) == 0x01010101u)
     {
         fprintf(stderr,
                 "MGL WARNING: GL_MAX_CLIP_DISTANCES state value suspicious (%u), using fallback %u\n",
-                STATE(var.max_clip_distances),
+                (ctx->state.var.max_clip_distances),
                 MAX_CLIP_DISTANCES);
-        STATE(var.max_clip_distances) = MAX_CLIP_DISTANCES;
+        (ctx->state.var.max_clip_distances) = MAX_CLIP_DISTANCES;
     }
-    STATE(var.max_clip_planes) = STATE(var.max_clip_distances);
+    (ctx->state.var.max_clip_planes) = (ctx->state.var.max_clip_distances);
 
-    if (STATE(max_color_attachments) > MAX_COLOR_ATTACHMENTS) {
+    if ((ctx->state.max_color_attachments) > MAX_COLOR_ATTACHMENTS) {
         fprintf(stderr,
                 "MGL WARNING: max_color_attachments %u exceeds backend cap %u; clamping\n",
-                STATE(max_color_attachments),
+                (ctx->state.max_color_attachments),
                 MAX_COLOR_ATTACHMENTS);
-        STATE(max_color_attachments) = MAX_COLOR_ATTACHMENTS;
-        STATE(var.max_color_attachments) = MAX_COLOR_ATTACHMENTS;
+        (ctx->state.max_color_attachments) = MAX_COLOR_ATTACHMENTS;
+        (ctx->state.var.max_color_attachments) = MAX_COLOR_ATTACHMENTS;
     }
-    if (STATE(max_vertex_attribs) > MAX_ATTRIBS) {
+    if ((ctx->state.max_vertex_attribs) > MAX_ATTRIBS) {
         fprintf(stderr,
                 "MGL WARNING: max_vertex_attribs %u exceeds backend cap %u; clamping\n",
-                STATE(max_vertex_attribs),
+                (ctx->state.max_vertex_attribs),
                 MAX_ATTRIBS);
-        STATE(max_vertex_attribs) = MAX_ATTRIBS;
-        STATE(var.max_vertex_attribs) = MAX_ATTRIBS;
+        (ctx->state.max_vertex_attribs) = MAX_ATTRIBS;
+        (ctx->state.var.max_vertex_attribs) = MAX_ATTRIBS;
     }
 
     /*
@@ -446,360 +441,351 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
      * tests pass; actual multisample rendering may be silently downgraded to
      * single-sample by the backend.
      */
-    if (STATE(var.max_compute_texture_image_units) == 0 ||
-        STATE(var.max_compute_texture_image_units) == 0x01010101u ||
-        STATE(var.max_compute_texture_image_units) > 16u) {
-        STATE(var.max_compute_texture_image_units) = 16u;
+    if ((ctx->state.var.max_compute_texture_image_units) == 0 ||
+        (ctx->state.var.max_compute_texture_image_units) == 0x01010101u ||
+        (ctx->state.var.max_compute_texture_image_units) > 16u) {
+        (ctx->state.var.max_compute_texture_image_units) = 16u;
     }
-    if (STATE(var.max_sample_mask_words) < 1) {
-        STATE(var.max_sample_mask_words) = 1;
+    if ((ctx->state.var.max_sample_mask_words) < 1) {
+        (ctx->state.var.max_sample_mask_words) = 1;
     }
-    if (STATE(var.max_color_texture_samples) < 1) {
-        STATE(var.max_color_texture_samples) = 4;
+    if ((ctx->state.var.max_color_texture_samples) < 1) {
+        (ctx->state.var.max_color_texture_samples) = 4;
     }
-    if (STATE(var.max_depth_texture_samples) < 1) {
-        STATE(var.max_depth_texture_samples) = 4;
+    if ((ctx->state.var.max_depth_texture_samples) < 1) {
+        (ctx->state.var.max_depth_texture_samples) = 4;
     }
-    if (STATE(var.max_integer_samples) < 1) {
-        STATE(var.max_integer_samples) = 4;
+    if ((ctx->state.var.max_integer_samples) < 1) {
+        (ctx->state.var.max_integer_samples) = 4;
     }
-    if (STATE(var.max_framebuffer_samples) < 4) {
-        STATE(var.max_framebuffer_samples) = 4;
+    if ((ctx->state.var.max_framebuffer_samples) < 4) {
+        (ctx->state.var.max_framebuffer_samples) = 4;
     }
-    if (STATE(var.max_samples) < 4) {
-        STATE(var.max_samples) = 4;
+    if ((ctx->state.var.max_samples) < 4) {
+        (ctx->state.var.max_samples) = 4;
     }
 
     /* Ensure compute limits meet OpenGL 4.6 minimums */
-    if (STATE(var.max_compute_uniform_components) < 1024) {
-        STATE(var.max_compute_uniform_components) = 1024;
+    if ((ctx->state.var.max_compute_uniform_components) < 1024) {
+        (ctx->state.var.max_compute_uniform_components) = 1024;
     }
-    if (STATE(var.max_compute_atomic_counters) < 8) {
-        STATE(var.max_compute_atomic_counters) = 8;
+    if ((ctx->state.var.max_compute_atomic_counters) < 8) {
+        (ctx->state.var.max_compute_atomic_counters) = 8;
     }
-    if (STATE(var.max_compute_atomic_counter_buffers) < 8) {
-        STATE(var.max_compute_atomic_counter_buffers) = 8;
+    if ((ctx->state.var.max_compute_atomic_counter_buffers) < 8) {
+        (ctx->state.var.max_compute_atomic_counter_buffers) = 8;
     }
-    if (STATE(var.max_fragment_atomic_counters) < 8) {
-        STATE(var.max_fragment_atomic_counters) = 8;
+    if ((ctx->state.var.max_fragment_atomic_counters) < 8) {
+        (ctx->state.var.max_fragment_atomic_counters) = 8;
     }
-    if (STATE(var.max_combined_atomic_counters) < 8) {
-        STATE(var.max_combined_atomic_counters) = 8;
+    if ((ctx->state.var.max_combined_atomic_counters) < 8) {
+        (ctx->state.var.max_combined_atomic_counters) = 8;
     }
-    if (STATE(var.max_geometry_atomic_counters) < 8) {
-        STATE(var.max_geometry_atomic_counters) = 8;
+    if ((ctx->state.var.max_geometry_atomic_counters) < 8) {
+        (ctx->state.var.max_geometry_atomic_counters) = 8;
     }
-    if (STATE(var.max_geometry_atomic_counter_buffers) < 8) {
-        STATE(var.max_geometry_atomic_counter_buffers) = 8;
+    if ((ctx->state.var.max_geometry_atomic_counter_buffers) < 8) {
+        (ctx->state.var.max_geometry_atomic_counter_buffers) = 8;
     }
 
     /* Ensure max_element_index meets minimum */
-    if (STATE(var.max_element_index) == 0 ||
-        STATE(var.max_element_index) < 0xFFFFFFFFu) {
-        STATE(var.max_element_index) = 0xFFFFFFFFu;
+    if ((ctx->state.var.max_element_index) == 0 ||
+        (ctx->state.var.max_element_index) < 0xFFFFFFFFu) {
+        (ctx->state.var.max_element_index) = 0xFFFFFFFFu;
     }
 
     /* Ensure max_label_length meets minimum */
-    if (STATE(var.max_label_length) < 256) {
-        STATE(var.max_label_length) = 256;
+    if ((ctx->state.var.max_label_length) < 256) {
+        (ctx->state.var.max_label_length) = 256;
     }
 
     /* Only the default debug group is on the stack initially (GL 4.6 §20.6). */
-    STATE(var.debug_group_stack_depth) = 1;
-    if (STATE(var.max_debug_group_stack_depth) > MGL_DEBUG_GROUP_MAX) {
-        STATE(var.max_debug_group_stack_depth) = MGL_DEBUG_GROUP_MAX;
+    (ctx->state.var.debug_group_stack_depth) = 1;
+    if ((ctx->state.var.max_debug_group_stack_depth) > MGL_DEBUG_GROUP_MAX) {
+        (ctx->state.var.max_debug_group_stack_depth) = MGL_DEBUG_GROUP_MAX;
     }
 
     // For this Metal backend, default framebuffer rendering targets the current drawable.
     // Keep legacy default as FRONT to avoid routing GL_BACK to an internal offscreen buffer.
-    STATE(draw_buffer) = GL_FRONT;
-    STATE(draw_buffer_count) = 1;
-    STATE(draw_buffers[0]) = GL_FRONT;
-    STATE(default_draw_buffer) = GL_FRONT;
-    STATE(default_draw_buffer_count) = 1;
-    STATE(default_draw_buffers[0]) = GL_FRONT;
+    (ctx->state.draw_buffer) = GL_FRONT;
+    (ctx->state.draw_buffer_count) = 1;
+    (ctx->state.draw_buffers[0]) = GL_FRONT;
+    (ctx->state.default_draw_buffer) = GL_FRONT;
+    (ctx->state.default_draw_buffer_count) = 1;
+    (ctx->state.default_draw_buffers[0]) = GL_FRONT;
     for (int i = 1; i < MAX_COLOR_ATTACHMENTS; i++)
     {
-        STATE(draw_buffers[i]) = GL_NONE;
-        STATE(default_draw_buffers[i]) = GL_NONE;
+        (ctx->state.draw_buffers[i]) = GL_NONE;
+        (ctx->state.default_draw_buffers[i]) = GL_NONE;
     }
-    STATE(read_buffer) = GL_FRONT;
-    STATE(default_read_buffer) = GL_FRONT;
-    STATE(active_texture) = 0;
+    (ctx->state.read_buffer) = GL_FRONT;
+    (ctx->state.default_read_buffer) = GL_FRONT;
+    (ctx->state.active_texture) = 0;
 
-    STATE(pack.swap_bytes) = false;
-    STATE(pack.lsb_first) = false;
-    STATE(pack.row_length) = 0;
-    STATE(pack.image_height) = 0;
-    STATE(pack.skip_rows) = 0;
-    STATE(pack.skip_pixels) = 0;
-    STATE(pack.skip_images) = 0;
-    STATE(pack.alignment) = 4;
+    (ctx->pixel.pack.swap_bytes) = false;
+    (ctx->pixel.pack.lsb_first) = false;
+    (ctx->pixel.pack.row_length) = 0;
+    (ctx->pixel.pack.image_height) = 0;
+    (ctx->pixel.pack.skip_rows) = 0;
+    (ctx->pixel.pack.skip_pixels) = 0;
+    (ctx->pixel.pack.skip_images) = 0;
+    (ctx->pixel.pack.alignment) = 4;
 
-    STATE(unpack.swap_bytes) = false;
-    STATE(unpack.lsb_first) = false;
-    STATE(unpack.row_length) = 0;
-    STATE(unpack.image_height) = 0;
-    STATE(unpack.skip_rows) = 0;
-    STATE(unpack.skip_pixels) = 0;
-    STATE(unpack.skip_images) = 0;
-    STATE(unpack.alignment) = 4;
+    (ctx->pixel.unpack.swap_bytes) = false;
+    (ctx->pixel.unpack.lsb_first) = false;
+    (ctx->pixel.unpack.row_length) = 0;
+    (ctx->pixel.unpack.image_height) = 0;
+    (ctx->pixel.unpack.skip_rows) = 0;
+    (ctx->pixel.unpack.skip_pixels) = 0;
+    (ctx->pixel.unpack.skip_images) = 0;
+    (ctx->pixel.unpack.alignment) = 4;
 
-    STATE(caps.blend) = false;
-    STATE(caps.line_smooth) = false;
-    STATE(caps.polygon_smooth) = false;
-    STATE(caps.cull_face) = false;
-    STATE(caps.depth_test) = false;
-    STATE(caps.stencil_test) = false;
-    STATE(caps.dither) = true;
-    STATE(caps.blend_advanced_coherent) = true;
-    STATE(caps.scissor_test) = false;
-    STATE(caps.color_logic_op) = false;
-    STATE(caps.polygon_offset_point) = false;
-    STATE(caps.polygon_offset_line) = false;
-    STATE(caps.polygon_offset_fill) = false;
-    STATE(caps.index_logic_op) = false;
-    STATE(caps.multisample) = true;
-    STATE(caps.sample_alpha_to_coverage) = false;
-    STATE(caps.sample_alpha_to_one) = false;
-    STATE(caps.sample_coverage) = false;
-    STATE(caps.rasterizer_discard) = false;
-    STATE(caps.framebuffer_srgb) = false;
-    STATE(caps.primitive_restart) = false;
-    STATE(caps.depth_clamp) = false;
-    STATE(caps.texture_cube_map_seamless) = false;
-    STATE(caps.sample_mask) = false;
-    STATE(caps.sample_shading) = false;
-    STATE(var.sample_coverage_value) = 1.0f;
-    STATE(var.sample_coverage_invert) = GL_FALSE;
-    STATE(caps.primitive_restart_fixed_index) = false;
-    STATE(caps.debug_output_synchronous) = false;
-    STATE(caps.debug_output) = false;
+    (ctx->caps.blend) = false;
+    (ctx->caps.line_smooth) = false;
+    (ctx->caps.polygon_smooth) = false;
+    (ctx->caps.cull_face) = false;
+    (ctx->caps.depth_test) = false;
+    (ctx->caps.stencil_test) = false;
+    (ctx->caps.dither) = true;
+    (ctx->caps.blend_advanced_coherent) = true;
+    (ctx->caps.scissor_test) = false;
+    (ctx->caps.color_logic_op) = false;
+    (ctx->caps.polygon_offset_point) = false;
+    (ctx->caps.polygon_offset_line) = false;
+    (ctx->caps.polygon_offset_fill) = false;
+    (ctx->caps.index_logic_op) = false;
+    (ctx->caps.multisample) = true;
+    (ctx->caps.sample_alpha_to_coverage) = false;
+    (ctx->caps.sample_alpha_to_one) = false;
+    (ctx->caps.sample_coverage) = false;
+    (ctx->caps.rasterizer_discard) = false;
+    (ctx->caps.framebuffer_srgb) = false;
+    (ctx->caps.primitive_restart) = false;
+    (ctx->caps.depth_clamp) = false;
+    (ctx->caps.texture_cube_map_seamless) = false;
+    (ctx->caps.sample_mask) = false;
+    (ctx->caps.sample_shading) = false;
+    (ctx->state.var.sample_coverage_value) = 1.0f;
+    (ctx->state.var.sample_coverage_invert) = GL_FALSE;
+    (ctx->caps.primitive_restart_fixed_index) = false;
+    (ctx->caps.debug_output_synchronous) = false;
+    (ctx->caps.debug_output) = false;
     /* GL 2.x / legacy enable bits (dormant face). Defaults are GL_FALSE;
      * listed explicitly so render_state_hash never depends on heap residue
      * if calloc is ever bypassed (STATE_DATAFLOW T6-1). */
-    STATE(caps.alpha_test) = false;
-    STATE(caps.auto_normal) = false;
-    STATE(caps.color_array) = false;
-    STATE(caps.color_material) = false;
-    STATE(caps.edge_flag_array) = false;
-    STATE(caps.fog) = false;
-    STATE(caps.index_array) = false;
-    STATE(caps.lighting) = false;
-    STATE(caps.line_stipple) = false;
-    STATE(caps.normal_array) = false;
-    STATE(caps.normalize) = false;
-    STATE(caps.point_smooth) = false;
-    STATE(caps.polygon_stipple) = false;
-    STATE(caps.texture_coord_array) = false;
-    STATE(caps.texture_gen_s) = false;
-    STATE(caps.texture_gen_t) = false;
-    STATE(caps.texture_gen_r) = false;
-    STATE(caps.texture_gen_q) = false;
+    (ctx->caps.alpha_test) = false;
+    (ctx->caps.auto_normal) = false;
+    (ctx->caps.color_array) = false;
+    (ctx->caps.color_material) = false;
+    (ctx->caps.edge_flag_array) = false;
+    (ctx->caps.fog) = false;
+    (ctx->caps.index_array) = false;
+    (ctx->caps.lighting) = false;
+    (ctx->caps.line_stipple) = false;
+    (ctx->caps.normal_array) = false;
+    (ctx->caps.normalize) = false;
+    (ctx->caps.point_smooth) = false;
+    (ctx->caps.polygon_stipple) = false;
+    (ctx->caps.texture_coord_array) = false;
+    (ctx->caps.texture_gen_s) = false;
+    (ctx->caps.texture_gen_t) = false;
+    (ctx->caps.texture_gen_r) = false;
+    (ctx->caps.texture_gen_q) = false;
     for(int i=0; i<MAX_COLOR_ATTACHMENTS; i++)
     {
-        STATE(caps.blendi[i]) = false;
+        (ctx->caps.blendi[i]) = false;
     }
     for (int i = 0; i < MGL_MAX_VIEWPORTS; i++)
     {
-        STATE(caps.scissor_testi[i]) = false;
+        (ctx->caps.scissor_testi[i]) = false;
     }
 
-    STATE(var.cull_face_mode) = GL_BACK;
-    STATE(var.front_face) = GL_CCW;
+    (ctx->state.var.cull_face_mode) = GL_BACK;
+    (ctx->state.var.front_face) = GL_CCW;
 
-    STATE(hints.line_smooth_hint) = GL_DONT_CARE;
-    STATE(hints.polygon_smooth_hint) = GL_DONT_CARE;
-    STATE(hints.texture_compression_hint) = GL_DONT_CARE;
-    STATE(hints.fragment_shader_derivative_hint) = GL_DONT_CARE;
+    (ctx->misc.hints.line_smooth_hint) = GL_DONT_CARE;
+    (ctx->misc.hints.polygon_smooth_hint) = GL_DONT_CARE;
+    (ctx->misc.hints.texture_compression_hint) = GL_DONT_CARE;
+    (ctx->misc.hints.fragment_shader_derivative_hint) = GL_DONT_CARE;
 
-    STATE(var.line_width) = 1.0f;
-    STATE(var.point_size) = 1.0f;
-    STATE(var.point_fade_threshold_size) = 1.0f;
-    STATE(var.point_sprite_coord_origin) = GL_UPPER_LEFT;
-    STATE(var.polygon_mode) = GL_FILL;
-    STATE(var.primitive_restart_index) = 0u;
-    STATE(var.provoking_vertex) = GL_LAST_VERTEX_CONVENTION;
-    STATE(var.clamp_read_color) = GL_FIXED_ONLY;
-    STATE(var.polygon_offset_factor) = 0.0f;
-    STATE(var.polygon_offset_units) = 0.0f;
-    STATE(var.polygon_offset_clamp) = 0.0f;
+    (ctx->state.var.line_width) = 1.0f;
+    (ctx->state.var.point_size) = 1.0f;
+    (ctx->state.var.point_fade_threshold_size) = 1.0f;
+    (ctx->state.var.point_sprite_coord_origin) = GL_UPPER_LEFT;
+    (ctx->state.var.polygon_mode) = GL_FILL;
+    (ctx->state.var.primitive_restart_index) = 0u;
+    (ctx->state.var.provoking_vertex) = GL_LAST_VERTEX_CONVENTION;
+    (ctx->state.var.clamp_read_color) = GL_FIXED_ONLY;
+    (ctx->state.var.polygon_offset_factor) = 0.0f;
+    (ctx->state.var.polygon_offset_units) = 0.0f;
+    (ctx->state.var.polygon_offset_clamp) = 0.0f;
 
     /* Image units default to access=GL_READ_ONLY, format=GL_R8 (GL 4.6). */
     for (int i = 0; i < TEXTURE_UNITS; i++) {
-        STATE(image_units[i].access) = GL_READ_ONLY;
-        STATE(image_units[i].internalformat) = GL_R8;
+        (ctx->state.image_units[i].access) = GL_READ_ONLY;
+        (ctx->state.image_units[i].internalformat) = GL_R8;
     }
 
     // Viewport and scissor should match the drawable dimensions.
     // getMacOSDefaults() already queried GL_VIEWPORT/GL_SCISSOR_BOX from the
     // system GL; validate and use those values instead of hardcoding 1024x768.
     {
-        GLint vpW = STATE(viewport[2]);
-        GLint vpH = STATE(viewport[3]);
+        GLint vpW = (ctx->state.viewport[2]);
+        GLint vpH = (ctx->state.viewport[3]);
         if (vpW <= 0 || vpH <= 0 || vpW > 32768 || vpH > 32768)
         {
             vpW = 1024;
             vpH = 768;
-            STATE(viewport[0]) = 0;
-            STATE(viewport[1]) = 0;
-            STATE(viewport[2]) = vpW;
-            STATE(viewport[3]) = vpH;
+            (ctx->state.viewport[0]) = 0;
+            (ctx->state.viewport[1]) = 0;
+            (ctx->state.viewport[2]) = vpW;
+            (ctx->state.viewport[3]) = vpH;
         }
-        STATE(var.scissor_box[0]) = 0;
-        STATE(var.scissor_box[1]) = 0;
-        STATE(var.scissor_box[2]) = vpW;
-        STATE(var.scissor_box[3]) = vpH;
+        (ctx->state.var.scissor_box[0]) = 0;
+        (ctx->state.var.scissor_box[1]) = 0;
+        (ctx->state.var.scissor_box[2]) = vpW;
+        (ctx->state.var.scissor_box[3]) = vpH;
         for (int i = 0; i < MGL_MAX_VIEWPORTS; i++)
         {
-            STATE(viewport_array[i][0]) = 0.0f;
-            STATE(viewport_array[i][1]) = 0.0f;
-            STATE(viewport_array[i][2]) = (GLfloat)vpW;
-            STATE(viewport_array[i][3]) = (GLfloat)vpH;
-            STATE(scissor_box_array[i][0]) = 0;
-            STATE(scissor_box_array[i][1]) = 0;
-            STATE(scissor_box_array[i][2]) = vpW;
-            STATE(scissor_box_array[i][3]) = vpH;
+            (ctx->state.viewport_array[i][0]) = 0.0f;
+            (ctx->state.viewport_array[i][1]) = 0.0f;
+            (ctx->state.viewport_array[i][2]) = (GLfloat)vpW;
+            (ctx->state.viewport_array[i][3]) = (GLfloat)vpH;
+            (ctx->state.scissor_box_array[i][0]) = 0;
+            (ctx->state.scissor_box_array[i][1]) = 0;
+            (ctx->state.scissor_box_array[i][2]) = vpW;
+            (ctx->state.scissor_box_array[i][3]) = vpH;
         }
-        STATE(viewport_array_set) = GL_FALSE;
+        (ctx->state.viewport_array_set) = GL_FALSE;
         for (int i = 0; i < MGL_MAX_VIEWPORTS; i++)
         {
-            STATE(depth_range_array[i][0]) = 0.0;
-            STATE(depth_range_array[i][1]) = 1.0;
+            (ctx->state.depth_range_array[i][0]) = 0.0;
+            (ctx->state.depth_range_array[i][1]) = 1.0;
         }
     }
 
     for(int i=0; i<MAX_COLOR_ATTACHMENTS; i++)
     {
-        STATE(var.blend_src_rgb[i]) = GL_ONE;
-        STATE(var.blend_src_alpha[i]) = GL_ONE;
-        STATE(var.blend_dst_rgb[i]) = GL_ZERO;
-        STATE(var.blend_dst_alpha[i]) = GL_ZERO;
-        STATE(var.blend_equation_rgb[i]) = GL_FUNC_ADD;
-        STATE(var.blend_equation_alpha[i]) = GL_FUNC_ADD;
+        (ctx->state.var.blend_src_rgb[i]) = GL_ONE;
+        (ctx->state.var.blend_src_alpha[i]) = GL_ONE;
+        (ctx->state.var.blend_dst_rgb[i]) = GL_ZERO;
+        (ctx->state.var.blend_dst_alpha[i]) = GL_ZERO;
+        (ctx->state.var.blend_equation_rgb[i]) = GL_FUNC_ADD;
+        (ctx->state.var.blend_equation_alpha[i]) = GL_FUNC_ADD;
     }
 
-    STATE(var.depth_func) = GL_LESS;
-    STATE(var.depth_writemask) = GL_TRUE;
-    STATE(var.depth_clear_value) = 1.0;
-    STATE(var.clip_origin) = GL_LOWER_LEFT;
-    STATE(var.clip_depth_mode) = GL_NEGATIVE_ONE_TO_ONE;
+    (ctx->state.var.depth_func) = GL_LESS;
+    (ctx->state.var.depth_writemask) = GL_TRUE;
+    (ctx->state.var.depth_clear_value) = 1.0;
+    (ctx->state.var.clip_origin) = GL_LOWER_LEFT;
+    (ctx->state.var.clip_depth_mode) = GL_NEGATIVE_ONE_TO_ONE;
 
     // GL_COLOR_CLEAR_VALUE defaults to (0, 0, 0, 0) per GL 4.6 spec
-    STATE(color_clear_value[0]) = 0.0f;
-    STATE(color_clear_value[1]) = 0.0f;
-    STATE(color_clear_value[2]) = 0.0f;
-    STATE(color_clear_value[3]) = 0.0f;
+    (ctx->state.color_clear_value[0]) = 0.0f;
+    (ctx->state.color_clear_value[1]) = 0.0f;
+    (ctx->state.color_clear_value[2]) = 0.0f;
+    (ctx->state.color_clear_value[3]) = 0.0f;
 
     // Initialize default FBO clear state
-    STATE(default_fbo_clear_bitmask) = 0;
-    STATE(default_clear_color[0]) = 0.0f;
-    STATE(default_clear_color[1]) = 0.0f;
-    STATE(default_clear_color[2]) = 0.0f;
-    STATE(default_clear_color[3]) = 1.0f;
+    (ctx->state.default_fbo_clear_bitmask) = 0;
+    (ctx->state.default_clear_color[0]) = 0.0f;
+    (ctx->state.default_clear_color[1]) = 0.0f;
+    (ctx->state.default_clear_color[2]) = 0.0f;
+    (ctx->state.default_clear_color[3]) = 1.0f;
 
     for (int i = 0; i < MAX_ATTRIBS; i++)
     {
-        STATE(current_vertex_attrib[i].f[0]) = 0.0f;
-        STATE(current_vertex_attrib[i].f[1]) = 0.0f;
-        STATE(current_vertex_attrib[i].f[2]) = 0.0f;
-        STATE(current_vertex_attrib[i].f[3]) = 1.0f;
-        STATE(current_vertex_attrib[i].i[0]) = 0;
-        STATE(current_vertex_attrib[i].i[1]) = 0;
-        STATE(current_vertex_attrib[i].i[2]) = 0;
-        STATE(current_vertex_attrib[i].i[3]) = 1;
-        STATE(current_vertex_attrib[i].u[0]) = 0u;
-        STATE(current_vertex_attrib[i].u[1]) = 0u;
-        STATE(current_vertex_attrib[i].u[2]) = 0u;
-        STATE(current_vertex_attrib[i].u[3]) = 1u;
-        STATE(current_vertex_attrib[i].d[0]) = 0.0;
-        STATE(current_vertex_attrib[i].d[1]) = 0.0;
-        STATE(current_vertex_attrib[i].d[2]) = 0.0;
-        STATE(current_vertex_attrib[i].d[3]) = 1.0;
-        STATE(current_vertex_attrib[i].type) = GL_FLOAT;
-        STATE(current_vertex_attrib[i].integer) = GL_FALSE;
-        STATE(current_vertex_attrib[i].long_attribute) = GL_FALSE;
+        (ctx->state.current_vertex_attrib[i].f[0]) = 0.0f;
+        (ctx->state.current_vertex_attrib[i].f[1]) = 0.0f;
+        (ctx->state.current_vertex_attrib[i].f[2]) = 0.0f;
+        (ctx->state.current_vertex_attrib[i].f[3]) = 1.0f;
+        (ctx->state.current_vertex_attrib[i].i[0]) = 0;
+        (ctx->state.current_vertex_attrib[i].i[1]) = 0;
+        (ctx->state.current_vertex_attrib[i].i[2]) = 0;
+        (ctx->state.current_vertex_attrib[i].i[3]) = 1;
+        (ctx->state.current_vertex_attrib[i].u[0]) = 0u;
+        (ctx->state.current_vertex_attrib[i].u[1]) = 0u;
+        (ctx->state.current_vertex_attrib[i].u[2]) = 0u;
+        (ctx->state.current_vertex_attrib[i].u[3]) = 1u;
+        (ctx->state.current_vertex_attrib[i].d[0]) = 0.0;
+        (ctx->state.current_vertex_attrib[i].d[1]) = 0.0;
+        (ctx->state.current_vertex_attrib[i].d[2]) = 0.0;
+        (ctx->state.current_vertex_attrib[i].d[3]) = 1.0;
+        (ctx->state.current_vertex_attrib[i].type) = GL_FLOAT;
+        (ctx->state.current_vertex_attrib[i].integer) = GL_FALSE;
+        (ctx->state.current_vertex_attrib[i].long_attribute) = GL_FALSE;
     }
 
-    STATE(var.logic_op) = GL_COPY;
-    STATE(var.logic_op_mode) = GL_COPY;
-    STATE(var.stencil_func) = GL_ALWAYS;
+    (ctx->state.var.logic_op) = GL_COPY;
+    (ctx->state.var.logic_op_mode) = GL_COPY;
+    (ctx->state.var.stencil_func) = GL_ALWAYS;
 
-    STATE(var.stencil_fail) = GL_KEEP;
-    STATE(var.stencil_pass_depth_fail) = GL_KEEP;
-    STATE(var.stencil_pass_depth_pass) = GL_KEEP;
+    (ctx->state.var.stencil_fail) = GL_KEEP;
+    (ctx->state.var.stencil_pass_depth_fail) = GL_KEEP;
+    (ctx->state.var.stencil_pass_depth_pass) = GL_KEEP;
 
     for(int i=0; i<MAX_CLIP_DISTANCES; i++)
     {
-        STATE(caps.clip_distances[i]) = false;
+        (ctx->caps.clip_distances[i]) = false;
     }
 
-    STATE(var.stencil_fail) = GL_KEEP;
-    STATE(var.stencil_pass_depth_fail) = GL_KEEP;
-    STATE(var.stencil_pass_depth_pass) = GL_KEEP;
-    STATE(var.stencil_back_fail) = GL_KEEP;
-    STATE(var.stencil_fail) = GL_KEEP;
-    STATE(var.stencil_back_pass_depth_fail) = GL_KEEP;
-    STATE(var.stencil_back_pass_depth_pass) = GL_KEEP;
+    (ctx->state.var.stencil_fail) = GL_KEEP;
+    (ctx->state.var.stencil_pass_depth_fail) = GL_KEEP;
+    (ctx->state.var.stencil_pass_depth_pass) = GL_KEEP;
+    (ctx->state.var.stencil_back_fail) = GL_KEEP;
+    (ctx->state.var.stencil_fail) = GL_KEEP;
+    (ctx->state.var.stencil_back_pass_depth_fail) = GL_KEEP;
+    (ctx->state.var.stencil_back_pass_depth_pass) = GL_KEEP;
 
-    STATE(var.stencil_func) = GL_ALWAYS;
-    STATE(var.stencil_ref) = 0;
-    STATE(var.stencil_value_mask) = 0xFFFFFFFF;
-    STATE(var.stencil_writemask) = 0xFFFFFFFF;
+    (ctx->state.var.stencil_func) = GL_ALWAYS;
+    (ctx->state.var.stencil_ref) = 0;
+    (ctx->state.var.stencil_value_mask) = 0xFFFFFFFF;
+    (ctx->state.var.stencil_writemask) = 0xFFFFFFFF;
 
-    STATE(var.stencil_back_func) = GL_ALWAYS;
-    STATE(var.stencil_back_ref) = 0;
-    STATE(var.stencil_back_value_mask) = 0xFFFFFFFF;
-    STATE(var.stencil_back_writemask) = 0xFFFFFFFF;
+    (ctx->state.var.stencil_back_func) = GL_ALWAYS;
+    (ctx->state.var.stencil_back_ref) = 0;
+    (ctx->state.var.stencil_back_value_mask) = 0xFFFFFFFF;
+    (ctx->state.var.stencil_back_writemask) = 0xFFFFFFFF;
 
-    STATE(var.max_compute_work_group_invocations) = 1024;
+    (ctx->state.var.max_compute_work_group_invocations) = 1024;
 
-    STATE(var.max_compute_work_group_count[0]) = 65535;
-    STATE(var.max_compute_work_group_count[1]) = 65535;
-    STATE(var.max_compute_work_group_count[2]) = 65535;
+    (ctx->state.var.max_compute_work_group_count[0]) = 65535;
+    (ctx->state.var.max_compute_work_group_count[1]) = 65535;
+    (ctx->state.var.max_compute_work_group_count[2]) = 65535;
 
-    STATE(var.max_compute_work_group_size[0]) = 1024;
-    STATE(var.max_compute_work_group_size[1]) = 1024;
-    STATE(var.max_compute_work_group_size[2]) = 256;
+    (ctx->state.var.max_compute_work_group_size[0]) = 1024;
+    (ctx->state.var.max_compute_work_group_size[1]) = 1024;
+    (ctx->state.var.max_compute_work_group_size[2]) = 256;
 
     for(int attachment=0; attachment<MAX_COLOR_ATTACHMENTS; attachment++)
     {
-        STATE(caps.use_color_mask[attachment]) = false;
+        (ctx->caps.use_color_mask[attachment]) = false;
 
         for(int i=0; i<4; i++)
-            STATE(var.color_writemask[attachment][i]) = GL_TRUE;
+            (ctx->state.var.color_writemask[attachment][i]) = GL_TRUE;
     }
 
 
-    STATE(var.cull_face_mode) = GL_BACK;
+    (ctx->state.var.cull_face_mode) = GL_BACK;
 
-    STATE(sync_name) = 1;
-    STATE(program_name) = 0;
+    (ctx->misc.sync_name) = 1;
+    (ctx->state.program_name) = 0;
 
-    STATE(dirty_bits) = DIRTY_ALL;
+    (ctx->state.dirty_bits) = DIRTY_ALL;
 
-    /* Initialize hash cache dirty flags to 1 (needs initial computation) */
-    STATE(texture_dirty) = 1;
-    STATE(vertex_layout_dirty) = 1;
-    STATE(render_state_dirty) = 1;
-    STATE(uniform_buffer_dirty) = 1;
-    STATE(cached_texture_hash) = 0;
-    STATE(cached_vertex_layout_hash) = 0;
-    STATE(cached_vertex_layout_nodatamove_hash) = 0;
-    STATE(cached_render_state_hash) = 0;
-    STATE(cached_uniform_buffer_hash) = 0;
+    (ctx->state.vertex_layout_dirty) = 1;
 
-    initHashTable(&STATE(vao_table), 32);
-    initHashTable(&STATE(buffer_table), 32);
-    initHashTable(&STATE(texture_table), 32);
-    initHashTable(&STATE(shader_table), 32);
-    initHashTable(&STATE(program_table), 32);
-    initHashTable(&STATE(program_pipeline_table), 32);
-    initHashTable(&STATE(transform_feedback_table), 32);
-    initHashTable(&STATE(renderbuffer_table), 32);
-    initHashTable(&STATE(framebuffer_table), 32);
-    initHashTable(&STATE(sampler_table), 32);
-    initHashTable(&STATE(sync_table), 32);
+    initHashTable(&(ctx->objects.vao_table), 32);
+    initHashTable(&(ctx->objects.buffer_table), 32);
+    initHashTable(&(ctx->objects.texture_table), 32);
+    initHashTable(&(ctx->objects.shader_table), 32);
+    initHashTable(&(ctx->objects.program_table), 32);
+    initHashTable(&(ctx->objects.program_pipeline_table), 32);
+    initHashTable(&(ctx->objects.transform_feedback_table), 32);
+    initHashTable(&(ctx->objects.renderbuffer_table), 32);
+    initHashTable(&(ctx->objects.framebuffer_table), 32);
+    initHashTable(&(ctx->objects.sampler_table), 32);
+    initHashTable(&(ctx->objects.sync_table), 32);
     initHashTable(&ctx->query_table, 64);
     memset(ctx->active_query_by_target, 0, sizeof(ctx->active_query_by_target));
     ctx->query_timestamp_counter = 1;
@@ -840,8 +826,6 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
     
     _ctx = save;
 
-    memset(&ctx->draw_command_buffer, 0, sizeof(ctx->draw_command_buffer));
-    ctx->draw_defer_enabled = false;
     /* MGL_SYNC_STRICT: when enabled, every sync boundary takes the most
      * conservative path (full flush + commit + waitUntilCompleted) for
      * regression triage and correctness-baseline comparison.
@@ -996,7 +980,7 @@ static void mglDestroyContextProgram(GLuint name, void *data, void *user)
     /* mglFreeProgram requires the name to be detached first.  foreach does
      * not rehash on deletion, so removing the current slot is safe and keeps
      * teardown on the same lifecycle path as glDeleteProgram. */
-    deleteHashElement(&ctx->state.program_table, name);
+    deleteHashElement(&ctx->objects.program_table, name);
     mglFreeProgram(ctx, program);
 }
 
@@ -1124,7 +1108,6 @@ void destroyGLMContext(GLMContext ctx)
     if (mglContextHasReadyRendererBackend(ctx)) {
         mglRendererFlush(ctx, true);
     }
-    memset(&ctx->draw_command_buffer, 0, sizeof(ctx->draw_command_buffer));
 
     /* Block new sync operations and wait for all operations which already
      * acquired a Sync reference to leave.  Without this barrier a waiter can
@@ -1138,30 +1121,30 @@ void destroyGLMContext(GLMContext ctx)
         }
     }
 
-    mglHashTableForEach(&ctx->state.program_table, mglDestroyContextProgram, ctx);
-    mglHashTableForEach(&ctx->state.shader_table, mglDestroyContextShader, ctx);
-    mglHashTableForEach(&ctx->state.texture_table, mglDestroyContextTexture, ctx);
-    mglHashTableForEach(&ctx->state.buffer_table, mglDestroyContextBuffer, ctx);
-    mglHashTableForEach(&ctx->state.sampler_table, mglDestroyContextSampler, ctx);
-    mglHashTableForEach(&ctx->state.renderbuffer_table, mglDestroyContextRenderbuffer, ctx);
-    mglHashTableForEach(&ctx->state.framebuffer_table, mglDestroyContextFramebuffer, ctx);
-    mglHashTableForEach(&ctx->state.vao_table, mglDestroyContextVertexArray, ctx);
-    mglHashTableForEach(&ctx->state.program_pipeline_table, mglDestroyContextProgramPipeline, ctx);
-    mglHashTableForEach(&ctx->state.transform_feedback_table, mglDestroyContextTransformFeedback, ctx);
-    mglHashTableForEach(&ctx->state.sync_table, mglDestroyContextSync, ctx);
+    mglHashTableForEach(&ctx->objects.program_table, mglDestroyContextProgram, ctx);
+    mglHashTableForEach(&ctx->objects.shader_table, mglDestroyContextShader, ctx);
+    mglHashTableForEach(&ctx->objects.texture_table, mglDestroyContextTexture, ctx);
+    mglHashTableForEach(&ctx->objects.buffer_table, mglDestroyContextBuffer, ctx);
+    mglHashTableForEach(&ctx->objects.sampler_table, mglDestroyContextSampler, ctx);
+    mglHashTableForEach(&ctx->objects.renderbuffer_table, mglDestroyContextRenderbuffer, ctx);
+    mglHashTableForEach(&ctx->objects.framebuffer_table, mglDestroyContextFramebuffer, ctx);
+    mglHashTableForEach(&ctx->objects.vao_table, mglDestroyContextVertexArray, ctx);
+    mglHashTableForEach(&ctx->objects.program_pipeline_table, mglDestroyContextProgramPipeline, ctx);
+    mglHashTableForEach(&ctx->objects.transform_feedback_table, mglDestroyContextTransformFeedback, ctx);
+    mglHashTableForEach(&ctx->objects.sync_table, mglDestroyContextSync, ctx);
     mglDestroyContextQueries(ctx);
 
-    mglHashTableClearEntries(&ctx->state.program_table);
-    mglHashTableClearEntries(&ctx->state.shader_table);
-    mglHashTableClearEntries(&ctx->state.texture_table);
-    mglHashTableClearEntries(&ctx->state.buffer_table);
-    mglHashTableClearEntries(&ctx->state.sampler_table);
-    mglHashTableClearEntries(&ctx->state.renderbuffer_table);
-    mglHashTableClearEntries(&ctx->state.framebuffer_table);
-    mglHashTableClearEntries(&ctx->state.vao_table);
-    mglHashTableClearEntries(&ctx->state.program_pipeline_table);
-    mglHashTableClearEntries(&ctx->state.transform_feedback_table);
-    mglHashTableClearEntries(&ctx->state.sync_table);
+    mglHashTableClearEntries(&ctx->objects.program_table);
+    mglHashTableClearEntries(&ctx->objects.shader_table);
+    mglHashTableClearEntries(&ctx->objects.texture_table);
+    mglHashTableClearEntries(&ctx->objects.buffer_table);
+    mglHashTableClearEntries(&ctx->objects.sampler_table);
+    mglHashTableClearEntries(&ctx->objects.renderbuffer_table);
+    mglHashTableClearEntries(&ctx->objects.framebuffer_table);
+    mglHashTableClearEntries(&ctx->objects.vao_table);
+    mglHashTableClearEntries(&ctx->objects.program_pipeline_table);
+    mglHashTableClearEntries(&ctx->objects.transform_feedback_table);
+    mglHashTableClearEntries(&ctx->objects.sync_table);
 
     if (ctx->sync_lock_initialized) {
         (void)pthread_mutex_unlock(&ctx->sync_lock);
@@ -1171,23 +1154,23 @@ void destroyGLMContext(GLMContext ctx)
     #define MGL_FREE_HASH_TABLE(_tbl_) destroyHashTable(&(_tbl_))
 
     // 1. Basic cleanup of programs and shaders (major memory leaks)
-    MGL_FREE_HASH_TABLE(ctx->state.program_table);
-    MGL_FREE_HASH_TABLE(ctx->state.shader_table);
+    MGL_FREE_HASH_TABLE(ctx->objects.program_table);
+    MGL_FREE_HASH_TABLE(ctx->objects.shader_table);
 
     // 2. Basic cleanup of textures (major memory leaks)
-    MGL_FREE_HASH_TABLE(ctx->state.texture_table);
+    MGL_FREE_HASH_TABLE(ctx->objects.texture_table);
 
     // 3. Basic cleanup of buffers (major memory leaks)
-    MGL_FREE_HASH_TABLE(ctx->state.buffer_table);
+    MGL_FREE_HASH_TABLE(ctx->objects.buffer_table);
 
     // CRITICAL FIX: Basic cleanup for remaining hash tables to prevent major memory leaks
-    MGL_FREE_HASH_TABLE(ctx->state.renderbuffer_table);
-    MGL_FREE_HASH_TABLE(ctx->state.framebuffer_table);
-    MGL_FREE_HASH_TABLE(ctx->state.vao_table);
-    MGL_FREE_HASH_TABLE(ctx->state.sampler_table);
-    MGL_FREE_HASH_TABLE(ctx->state.program_pipeline_table);
-    MGL_FREE_HASH_TABLE(ctx->state.transform_feedback_table);
-    MGL_FREE_HASH_TABLE(ctx->state.sync_table);
+    MGL_FREE_HASH_TABLE(ctx->objects.renderbuffer_table);
+    MGL_FREE_HASH_TABLE(ctx->objects.framebuffer_table);
+    MGL_FREE_HASH_TABLE(ctx->objects.vao_table);
+    MGL_FREE_HASH_TABLE(ctx->objects.sampler_table);
+    MGL_FREE_HASH_TABLE(ctx->objects.program_pipeline_table);
+    MGL_FREE_HASH_TABLE(ctx->objects.transform_feedback_table);
+    MGL_FREE_HASH_TABLE(ctx->objects.sync_table);
 
     #undef MGL_FREE_HASH_TABLE
 

@@ -144,7 +144,7 @@ static inline bool mglPolygonModeLineForMode(GLenum polygonMode, GLenum mode)
 static inline bool mglPolygonModePointForDrawMode(GLMContext ctx, GLenum mode)
 {
     return ctx &&
-           mglPolygonModePointForMode(ctx->active_state->var.polygon_mode, mode);
+           mglPolygonModePointForMode(ctx->state.var.polygon_mode, mode);
 }
 
 /* Returns true if the context's polygon_mode is GL_LINE and `mode` produces
@@ -152,7 +152,7 @@ static inline bool mglPolygonModePointForDrawMode(GLMContext ctx, GLenum mode)
 static inline bool mglPolygonModeLineForDrawMode(GLMContext ctx, GLenum mode)
 {
     return ctx &&
-           mglPolygonModeLineForMode(ctx->active_state->var.polygon_mode, mode);
+           mglPolygonModeLineForMode(ctx->state.var.polygon_mode, mode);
 }
 
 #ifdef __cplusplus

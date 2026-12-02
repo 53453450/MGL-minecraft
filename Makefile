@@ -1093,20 +1093,6 @@ test-architecture-gates:
 test-state-invariants:
 	python3 scripts/state_machine_invariants.py
 
-$(build_dir)/test_active_state_restore: test_legacy_compat/test_active_state_restore.c \
-		MGL/src/frontend/mgl_renderer_core_state.c \
-		MGL/include/mgl_renderer_core_state.h \
-		MGL/include/glm_context.h \
-		MGL/include/mgl_types_state.h
-	@mkdir -p $(dir $@)
-	$(CC) -Wall -Wextra -Werror -g -O0 -std=c11 -isysroot $(SDK_ROOT) \
-		-IMGL/include -IMGL/include/GL -IMGL/src \
-		test_legacy_compat/test_active_state_restore.c \
-		MGL/src/frontend/mgl_renderer_core_state.c -o $@
-
-test-active-state-restore: $(build_dir)/test_active_state_restore
-	$(build_dir)/test_active_state_restore
-
 # Behavioural flag registry: table completeness, parse semantics (truthy /
 # presence / value) and cache invalidation.
 $(build_dir)/test_env_flags: test_legacy_compat/test_env_flags.c \
@@ -1191,10 +1177,11 @@ $(build_dir)/test_lowering: test_legacy_compat/test_lowering.c \
 	MGL/src/frontend/recorder.c MGL/src/frontend/recorder.h \
 	MGL/src/lowering/lower_pso_key.c MGL/src/lowering/lower_pso_key.h \
 	MGL/src/lowering/lower_packet.c MGL/src/lowering/lower_packet.h \
+	MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
 	MGL/src/abi/mgl_handles.h MGL/src/abi/mgl_state_blocks.h MGL/src/abi/mgl_packet.h
 	@mkdir -p $(build_dir)
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
-		-IMGL/src/frontend -IMGL/src/lowering -IMGL/src/abi \
+		-IMGL/include -IMGL/src/frontend -IMGL/src/lowering -IMGL/src/abi \
 		test_legacy_compat/test_lowering.c \
 		MGL/src/frontend/block_pool.c \
 		MGL/src/frontend/fe_state.c \
@@ -1202,6 +1189,8 @@ $(build_dir)/test_lowering: test_legacy_compat/test_lowering.c \
 		MGL/src/frontend/recorder.c \
 		MGL/src/lowering/lower_pso_key.c \
 		MGL/src/lowering/lower_packet.c \
+		MGL/src/platform/mgl_env_flags.c \
+		MGL/src/platform/mgl_env_flag.c \
 		-o $@
 
 test-lowering: $(build_dir)/test_lowering
@@ -1259,6 +1248,7 @@ $(build_dir)/test_v2_pipeline: test_legacy_compat/test_v2_pipeline.c \
 	MGL/src/frontend/fe_resources.c MGL/src/frontend/recorder.c \
 	MGL/src/lowering/lower_pso_key.c MGL/src/lowering/lower_packet.c \
 	MGL/src/lowering/lower_mesh_gs.c \
+	MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
 	$(build_dir)/test_hazard_res_table.o \
 	$(build_dir)/test_hazard_tracker.o \
 	$(build_dir)/test_hazard_shadow.o \
@@ -1267,7 +1257,7 @@ $(build_dir)/test_v2_pipeline: test_legacy_compat/test_v2_pipeline.c \
 	$(build_dir)/test_v2_executor.o
 	@mkdir -p $(build_dir)
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
-		-IMGL/src/frontend -IMGL/src/lowering -IMGL/src/backend -IMGL/src/abi \
+		-IMGL/include -IMGL/src/frontend -IMGL/src/lowering -IMGL/src/backend -IMGL/src/abi \
 		test_legacy_compat/test_v2_pipeline.c \
 		test_legacy_compat/test_v2_executor_stubs.c \
 		MGL/src/frontend/block_pool.c \
@@ -1277,6 +1267,8 @@ $(build_dir)/test_v2_pipeline: test_legacy_compat/test_v2_pipeline.c \
 		MGL/src/lowering/lower_pso_key.c \
 		MGL/src/lowering/lower_packet.c \
 		MGL/src/lowering/lower_mesh_gs.c \
+		MGL/src/platform/mgl_env_flags.c \
+		MGL/src/platform/mgl_env_flag.c \
 		$(build_dir)/test_hazard_res_table.o \
 		$(build_dir)/test_hazard_tracker.o \
 		$(build_dir)/test_hazard_shadow.o \
@@ -1298,6 +1290,7 @@ $(build_dir)/test_encode_thread: test_legacy_compat/test_encode_thread.c \
 	MGL/src/frontend/block_pool.c MGL/src/frontend/fe_state.c \
 	MGL/src/lowering/lower_pso_key.c MGL/src/lowering/lower_packet.c \
 	MGL/src/lowering/lower_mesh_gs.c \
+	MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
 	$(build_dir)/test_hazard_res_table.o \
 	$(build_dir)/test_hazard_tracker.o \
 	$(build_dir)/test_hazard_shadow.o \
@@ -1307,7 +1300,7 @@ $(build_dir)/test_encode_thread: test_legacy_compat/test_encode_thread.c \
 	$(build_dir)/test_v2_encode_thread.o
 	@mkdir -p $(build_dir)
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
-		-IMGL/src/frontend -IMGL/src/lowering -IMGL/src/backend -IMGL/src/abi \
+		-IMGL/include -IMGL/src/frontend -IMGL/src/lowering -IMGL/src/backend -IMGL/src/abi \
 		test_legacy_compat/test_encode_thread.c \
 		test_legacy_compat/test_v2_executor_stubs.c \
 		MGL/src/frontend/block_pool.c \
@@ -1315,6 +1308,8 @@ $(build_dir)/test_encode_thread: test_legacy_compat/test_encode_thread.c \
 		MGL/src/lowering/lower_pso_key.c \
 		MGL/src/lowering/lower_packet.c \
 		MGL/src/lowering/lower_mesh_gs.c \
+		MGL/src/platform/mgl_env_flags.c \
+		MGL/src/platform/mgl_env_flag.c \
 		$(build_dir)/test_hazard_res_table.o \
 		$(build_dir)/test_hazard_tracker.o \
 		$(build_dir)/test_hazard_shadow.o \
@@ -1356,6 +1351,7 @@ $(build_dir)/test_v2_runtime: test_legacy_compat/test_v2_runtime.c \
 	test_legacy_compat/test_v2_executor_stubs.c \
 	MGL/src/frontend/block_pool.c MGL/src/frontend/fe_state.c \
 	MGL/src/lowering/lower_pso_key.c MGL/src/lowering/lower_packet.c \
+	MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
 	$(build_dir)/test_hazard_res_table.o \
 	$(build_dir)/test_hazard_tracker.o \
 	$(build_dir)/test_hazard_shadow.o \
@@ -1367,7 +1363,7 @@ $(build_dir)/test_v2_runtime: test_legacy_compat/test_v2_runtime.c \
 	$(build_dir)/test_v2_runtime.o
 	@mkdir -p $(build_dir)
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
-		-IMGL/src/frontend -IMGL/src/lowering -IMGL/src/backend -IMGL/src/compiler -IMGL/src/abi \
+		-IMGL/include -IMGL/src/frontend -IMGL/src/lowering -IMGL/src/backend -IMGL/src/compiler -IMGL/src/abi \
 		test_legacy_compat/test_v2_runtime.c \
 		test_legacy_compat/test_v2_executor_stubs.c \
 		MGL/src/frontend/block_pool.c \
@@ -1375,6 +1371,8 @@ $(build_dir)/test_v2_runtime: test_legacy_compat/test_v2_runtime.c \
 		MGL/src/lowering/lower_pso_key.c \
 		MGL/src/lowering/lower_packet.c \
 		MGL/src/lowering/lower_mesh_gs.c \
+		MGL/src/platform/mgl_env_flags.c \
+		MGL/src/platform/mgl_env_flag.c \
 		$(build_dir)/test_hazard_res_table.o \
 		$(build_dir)/test_hazard_tracker.o \
 		$(build_dir)/test_hazard_shadow.o \
@@ -1776,7 +1774,6 @@ test-all:
 	$(MAKE) build_dir=$(build_dir) test-sampler-plan
 	$(MAKE) build_dir=$(build_dir) test-sampler-backend
 	$(MAKE) build_dir=$(build_dir) test-state-invariants
-	$(MAKE) build_dir=$(build_dir) test-active-state-restore
 	$(MAKE) build_dir=$(build_dir) test-env-flags
 	$(MAKE) build_dir=$(build_dir) test-arch-layer-gates
 	$(MAKE) build_dir=$(build_dir) test-frontends
@@ -1827,7 +1824,7 @@ test-all:
 	test-legacy-compat test-mglir test-mgl-air-type test-mgllex test-mglparse test-mglsema \
 	test-mglair test-mglair-gtest test-mcrepro test-metalcpp test-air-loader-cache test-frontends \
 	test-air test-all gtest test-regression-update verify-gl-api test-es-smoke \
-	test-architecture-gates test-sampler-backend test-active-state-restore test-compile-plan \
+	test-architecture-gates test-sampler-backend test-compile-plan \
 	test-state-invariants test-arch-layer-gates \
 	verify-toolchain check-glfw-selectors check-c-duplicates check-layering
 

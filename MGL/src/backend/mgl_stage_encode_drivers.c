@@ -64,7 +64,7 @@
 #include "glm_limits.h"              /* MAX_ATTRIBS, MAX_MAPPED_BUFFERS */
 #include "mgl_size_constants.h"      /* kMGLMaxBufferSlots */
 #include "mgl_buffer_slots.h"        /* kMGLPointSizeBufferIndex */
-#include "mgl_types_state.h"         /* mglMarkRendererDirtyBits (tbind gate) */
+#include "mgl_dirty_bits.h"
 #include "mgl_buffer_backend.h"
 
 /* Declared next to their definitions in Objective-C headers a .c file cannot
@@ -95,11 +95,6 @@ static bool mglSeShouldTraceCall(uint64_t count)
 }
 
 /* MGL_STATE() from MGLRenderer_Private.h, in C. */
-static GLMState *mglSeState(const MGLRendererStateView *areas)
-{
-    return areas->ctx ? areas->ctx->active_state : NULL;
-}
-
 /* kMGLVerboseBindLogs: getenv("MGL_VERBOSE_BIND") != NULL.  Cached once —
  * this sits on the per-draw vertex-bind encode path and getenv takes the
  * environment lock every call. */
@@ -379,10 +374,10 @@ static void mglSeBindPointSizeParams(void *renderer, bool *any_binding_present,
     }
     if (needs_point_size_params) {
         float point_size_params[2] = {
-            areas.ctx && mglSeState(&areas)->var.point_size > 0.0f
-                ? mglSeState(&areas)->var.point_size
+            mglContextPointSize(areas.ctx) > 0.0f
+                ? mglContextPointSize(areas.ctx)
                 : 1.0f,
-            areas.ctx && mglSeState(&areas)->caps.program_point_size ? 1.0f
+            mglContextProgramPointSizeEnabled(areas.ctx) ? 1.0f
                                                                     : 0.0f};
         mglSeEmitVertexBytes(enc_ctx, snap, use_snap, scratch, scratch_used,
                              byte_scratch_capacity,
@@ -621,6 +616,8 @@ static bool mglStageEncodeBindVertexAttributes(
                 MGLShaderResource *resource =
                     mglRendererProgramVertexAttribResource(active_program,
                                                            attrib);
+                float cur_attrib[4];
+                mglContextCurrentVertexAttrib(areas.ctx, attrib, cur_attrib);
                 mglTraceLog(
                     "VATTR_BIND_CURRENT_PACKED program=%u attrib=%u resource=%s "
                     "loc=%u metalSlot=%lu poolOffset=%lu "
@@ -632,10 +629,8 @@ static bool mglStageEncodeBindVertexAttributes(
                     (unsigned long)binding_index,
                     (unsigned long)((size_t)attrib *
                                     kMGLSeCurrentAttribPoolStride),
-                    mglSeState(&areas)->current_vertex_attrib[attrib].f[0],
-                    mglSeState(&areas)->current_vertex_attrib[attrib].f[1],
-                    mglSeState(&areas)->current_vertex_attrib[attrib].f[2],
-                    mglSeState(&areas)->current_vertex_attrib[attrib].f[3]);
+                    cur_attrib[0], cur_attrib[1], cur_attrib[2],
+                    cur_attrib[3]);
             }
             continue;
         }
@@ -831,7 +826,7 @@ bool mglStageEncodeBindVertexBuffers(void *renderer,
     if (mglSeVerboseBindLogs()) {
         fprintf(stderr, "MGL VBIND begin ctx=%p vao=%p owner=%p\n",
                 (void *)areas.ctx,
-                areas.ctx ? (void *)mglSeState(&areas)->vao : NULL,
+                (void *)mglContextVAO(areas.ctx),
                 enc_ctx ? enc_ctx->render_encoder_owner : NULL);
     }
 
@@ -865,7 +860,7 @@ bool mglStageEncodeBindVertexBuffers(void *renderer,
     {
         int overflow = 0;
         map_count = (GLuint)mglBindingStageClampMapCount(
-            (uint32_t)mglSeState(&areas)->vertex_buffer_map_list.count,
+            (uint32_t)(mglContextVertexBufferMapList(areas.ctx) ? mglContextVertexBufferMapList(areas.ctx)->count : 0u),
             (uint32_t)MAX_MAPPED_BUFFERS, &overflow);
         if (overflow) {
             static uint64_t s_vbind_map_count_overflow = 0;
@@ -943,7 +938,7 @@ bool mglStageEncodeBindVertexBuffers(void *renderer,
     /* The stage-buffer binding drivers are C now (log 129). */
     if (!mglBindingStateBindStageBufferMapEntries(
             renderer, vertex_stage, 0,
-            &mglSeState(&areas)->vertex_buffer_map_list, any_binding_present,
+            mglContextVertexBufferMapList(areas.ctx), any_binding_present,
             base_binding_present, attrib_binding_reserved, enc_ctx,
             &vbind_snapshot, vbind_byte_scratch, &vbind_byte_scratch_used,
             sizeof(vbind_byte_scratch), use_vertex_binding_snapshot,
@@ -1033,7 +1028,7 @@ bool mglStageEncodeBindFragmentBuffers(void *renderer,
     {
         int overflow = 0;
         map_count = (GLuint)mglBindingStageClampMapCount(
-            (uint32_t)mglSeState(&areas)->fragment_buffer_map_list.count,
+            (uint32_t)(mglContextFragmentBufferMapList(areas.ctx) ? mglContextFragmentBufferMapList(areas.ctx)->count : 0u),
             (uint32_t)MAX_MAPPED_BUFFERS, &overflow);
         if (overflow) {
             static uint64_t s_fbind_map_count_overflow = 0;
@@ -1049,7 +1044,7 @@ bool mglStageEncodeBindFragmentBuffers(void *renderer,
 
     if (!mglBindingStateBindStageBufferMapEntries(
             renderer, _FRAGMENT_SHADER, 1,
-            &mglSeState(&areas)->fragment_buffer_map_list, any_binding_present,
+            mglContextFragmentBufferMapList(areas.ctx), any_binding_present,
             base_binding_present, NULL, enc_ctx, &snapshot, fbind_byte_scratch,
             &fbind_byte_scratch_used, sizeof(fbind_byte_scratch),
             use_binding_snapshot, (uint32_t)MAX_BINDABLE_BUFFERS, 0, 0)) {

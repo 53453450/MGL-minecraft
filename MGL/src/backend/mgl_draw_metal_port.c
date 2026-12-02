@@ -11,6 +11,7 @@
 /* O1.6: true id/MTL materialization ports shared by draw host runners. */
 
 #include <CoreFoundation/CoreFoundation.h>  /* CFRetain / CFRelease */
+#include "glm_context.h"
 
 #include "mgl_encode_context.h"          /* MGLEncodeContext */
 #include "mgl_vertex_attrib_query.h"     /* mglRendererGetValidatedVAO */
@@ -388,21 +389,24 @@ void mglRecordGeometryPrimitiveQueries(
 }
 
 void * mglDefaultTessFactorBuffer(void * device,
-                                                GLMState *state,
+                                                GLMContext ctx,
                                                 GLuint patchCount)
 {
-    if (!device || !state || patchCount == 0u) return NULL;
+    if (!device || !ctx || patchCount == 0u) return NULL;
     uint64_t factorBytes = 0u;
     if (!mglTessPlanDefaultFactorBytes(patchCount, &factorBytes)) return NULL;
     void * buffer = mglDrawSupportCreateBuffer(
         device, (size_t)factorBytes, 0u);
     if (!buffer || !mglDrawSupportBufferContents(buffer)) return NULL;
 
+    float outer[4];
+    float inner[2];
+    mglContextPatchDefaultLevels(ctx, outer, inner);
     if (mglRenderFillDefaultTessFactorBuffer(
             (void *)mglDrawSupportBufferContents(buffer),
             factorBytes,
-            state->var.patch_default_outer_level,
-            state->var.patch_default_inner_level,
+            outer,
+            inner,
             patchCount) != 0) {
         return NULL;
     }
@@ -413,20 +417,21 @@ void * mglDefaultTessFactorBuffer(void * device,
  * consecutive tess draws reuse one stable allocation unless the default
  * patch levels or patch count actually changed. */
 void * mglCachedDefaultTessFactorBuffer(
-    void * device, MGLRendererBackendHandle *backend, GLMState *state,
+    void * device, MGLRendererBackendHandle *backend, GLMContext ctx,
     GLuint patchCount)
 {
-    if (!device || !backend || !state || patchCount == 0u) return NULL;
+    if (!device || !backend || !ctx || patchCount == 0u) return NULL;
+    float outer[4];
+    float inner[2];
+    mglContextPatchDefaultLevels(ctx, outer, inner);
     float levels[6];
-    mglTessFillDefaultFactorLevels(state->var.patch_default_outer_level,
-                                   state->var.patch_default_inner_level,
-                                   levels);
+    mglTessFillDefaultFactorLevels(outer, inner, levels);
     void *cached = NULL;
     if (mglRendererBackendGetTessFactorBuffer(
             backend, patchCount, levels, &cached) == 1 && cached) {
         return cached;
     }
-    void * fresh = mglDefaultTessFactorBuffer(device, state, patchCount);
+    void * fresh = mglDefaultTessFactorBuffer(device, ctx, patchCount);
     if (!fresh) return NULL;
     if (mglRendererBackendPutTessFactorBuffer(
             backend, patchCount, levels, fresh) != 0) {
@@ -489,9 +494,7 @@ GLuint64 mglNativeTessPrimitiveCount(void * canonical,
 void mglDrawSupportCaptureMarkDirtyAll(void *ctx_ptr)
 {
     GLMContext drawCtx = (GLMContext)ctx_ptr;
-    if (drawCtx && drawCtx->active_state) {
-        drawCtx->active_state->dirty_bits = DIRTY_ALL;
-    }
+    mglContextSetDirtyBitsAll(drawCtx);
 }
 
 
@@ -620,7 +623,7 @@ static void *mglStageCachedFactors(void *renderer, GLMContext ctx,
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     void *buf = mglCachedDefaultTessFactorBuffer(mglRendererBackendGetDevice(areas.backend), areas.backend,
-                                              ctx->active_state, patch_count);
+                                              ctx, patch_count);
     /* Cached on backend — borrow only. */
     return buf;
 }
@@ -981,8 +984,9 @@ static int mglGsMetalBindDrawTextures(void *renderer, GLMContext ctx)
 {
     if (!renderer || !ctx) return 0;
     for (size_t unit = 0; unit < TEXTURE_UNITS; unit++) {
-        Texture *image = ctx->active_state->image_units[unit].tex;
-        Texture *sampled = ctx->active_state->active_textures[unit];
+        ImageUnit *iu = mglContextImageUnit(ctx, (unsigned)unit);
+        Texture *image = iu ? iu->tex : NULL;
+        Texture *sampled = mglContextActiveTexture(ctx, (unsigned)unit);
         if (image && !mglRendererBindMTLTexture(renderer, image)) return 0;
         if (sampled && !mglRendererBindMTLTexture(renderer, sampled)) return 0;
     }
@@ -1131,8 +1135,8 @@ static int mglGsMetalRebindFragment(void *renderer, GLMContext ctx)
     (void)mglRendererBindBufferSizeConstantsForRenderEncoder(renderer);
     /* Layered emulated-MS PTVS: gl_Layer * stride + plane.  Bind after the
      * fragment rebind so fallback slot-fill cannot overwrite it. */
-    if (ctx->active_state &&
-        mglFramebufferMultisampleLayerStride(ctx->active_state->framebuffer) >
+    if (mglContextFramebuffer(ctx) &&
+        mglFramebufferMultisampleLayerStride(mglContextFramebuffer(ctx)) >
             1u &&
         gsEncCtx.render_encoder_owner) {
         int32_t pack[4] = {mglPlatformShellMSSamplePlaneOffset(renderer), 0, 0,

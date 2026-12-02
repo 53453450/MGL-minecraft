@@ -17,6 +17,7 @@
 #include "mgl_ports_batch_flush.h"
 #include "mgl_renderer_state_areas.h"   /* command state */
 #include "mgl_render_api_readback.h"
+#include "mgl_render_api_binding.h" /* mglContext* clear accessors */
 #include "mgl_texture_compat.h"  /* mglMarkTextureLevelRenderTargetWrittenImpl */
 #include "mgl_sync.h"          /* mglMetalAttachmentSubresourceForAttachment */
 
@@ -88,17 +89,18 @@ void mglTextureApplyPendingDefaultDepthClear(void *renderer, void *mtl_texture)
     MGLRendererStateView areas; mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
     if (!ctx || !mtl_texture ||
-        !mglRenderClearMaskHasDepth((uint32_t)ctx->active_state->default_fbo_clear_bitmask)) {
+        !mglRenderClearMaskHasDepth((uint32_t)mglContextDefaultFboClearBitmask(ctx))) {
         return;
     }
 
     if (mglRenderEncodeDepthClearForCommandBufferOwner(
             mglRendererCommandStateFor(renderer)->currentCommandBufferOwner,
             mtl_texture, 0, 0, 0,
-            ctx->active_state->var.depth_clear_value) == 0) {
-        ctx->active_state->default_fbo_clear_bitmask =
+            mglContextDepthClearValue(ctx)) == 0) {
+        mglContextSetDefaultFboClearBitmask(
+            ctx,
             (GLbitfield)mglRenderClearMaskClearDepth(
-                (uint32_t)ctx->active_state->default_fbo_clear_bitmask);
+                (uint32_t)mglContextDefaultFboClearBitmask(ctx)));
     } else {
         fprintf(stderr, "MGL WARNING: C++ default depth clear failed\n");
     }
@@ -109,21 +111,23 @@ void mglTextureApplyPendingDefaultColorClear(void *renderer, void *mtl_texture)
     MGLRendererStateView areas; mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
     if (!ctx || !mtl_texture ||
-        !mglRenderClearMaskHasColor((uint32_t)ctx->active_state->default_fbo_clear_bitmask)) {
+        !mglRenderClearMaskHasColor((uint32_t)mglContextDefaultFboClearBitmask(ctx))) {
         return;
     }
 
-    if (mglRenderEncodeColorClearForCommandBufferOwner(
-            mglRendererCommandStateFor(renderer)->currentCommandBufferOwner,
-            mtl_texture, 0, 0, 0,
-            ctx->active_state->default_clear_color[0],
-            ctx->active_state->default_clear_color[1],
-            ctx->active_state->default_clear_color[2],
-            ctx->active_state->default_clear_color[3]) == 0) {
-        ctx->active_state->default_fbo_clear_bitmask =
-            (GLbitfield)mglRenderClearMaskClearColor(
-                (uint32_t)ctx->active_state->default_fbo_clear_bitmask);
-        return;
+    {
+        float clear_rgba[4];
+        mglContextDefaultClearColor(ctx, clear_rgba);
+        if (mglRenderEncodeColorClearForCommandBufferOwner(
+                mglRendererCommandStateFor(renderer)->currentCommandBufferOwner,
+                mtl_texture, 0, 0, 0, clear_rgba[0], clear_rgba[1],
+                clear_rgba[2], clear_rgba[3]) == 0) {
+            mglContextSetDefaultFboClearBitmask(
+                ctx,
+                (GLbitfield)mglRenderClearMaskClearColor(
+                    (uint32_t)mglContextDefaultFboClearBitmask(ctx)));
+            return;
+        }
     }
     fprintf(stderr, "MGL WARNING: C++ default framebuffer color clear failed\n");
 }

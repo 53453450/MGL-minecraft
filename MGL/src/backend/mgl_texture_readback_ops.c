@@ -858,8 +858,8 @@ void mglTextureReadDepthPixels(void *renderer, GLMContext glm_ctx,
         return;
     }
 
-    if (glm_ctx->active_state->readbuffer) {
-        Framebuffer *fbo = glm_ctx->active_state->readbuffer;
+    if (mglContextReadFramebuffer(glm_ctx)) {
+        Framebuffer *fbo = mglContextReadFramebuffer(glm_ctx);
         FBOAttachment *attachment = fbo ? &fbo->depth : NULL;
         Texture *readTextureObject =
             mglRendererAttachmentTextureFor(glm_ctx, attachment);
@@ -906,7 +906,7 @@ void mglTextureReadDepthPixels(void *renderer, GLMContext glm_ctx,
     }
 
     const GLuint drawBufferIndex =
-        mglDefaultDrawBufferIndexForGL(glm_ctx->active_state->read_buffer);
+        mglDefaultDrawBufferIndexForGL(mglContextReadBuffer(glm_ctx));
     void *texture = NULL;
     if (drawBufferIndex < _MAX_DRAW_BUFFERS) {
         texture = mglRendererBackendGetDefaultDrawBufferAttachment(
@@ -944,8 +944,8 @@ void mglTextureReadIntegerPixels(void *renderer, GLMContext glm_ctx,
                                  GLenum format, GLenum type)
 {
     mglPlatformShellSetContext(renderer, glm_ctx);
-    Framebuffer *fbo = glm_ctx ? glm_ctx->active_state->readbuffer : NULL;
-    const GLenum readBuffer = glm_ctx ? glm_ctx->active_state->read_buffer
+    Framebuffer *fbo = glm_ctx ? mglContextReadFramebuffer(glm_ctx) : NULL;
+    const GLenum readBuffer = glm_ctx ? mglContextReadBuffer(glm_ctx)
                                       : (GLenum)mglRenderEmptyDrawBuffer();
     uint32_t att = 0u;
     if (!fbo ||
@@ -1012,13 +1012,13 @@ void mglTextureReadDrawable(void *renderer, GLMContext glm_ctx,
         return;
     }
 
-    if (glm_ctx->active_state->readbuffer) {
-        Framebuffer *fbo = glm_ctx->active_state->readbuffer;
-        const GLenum readBuffer = glm_ctx->active_state->read_buffer;
+    if (mglContextReadFramebuffer(glm_ctx)) {
+        Framebuffer *fbo = mglContextReadFramebuffer(glm_ctx);
+        const GLenum readBuffer = mglContextReadBuffer(glm_ctx);
         if (!fbo ||
             !mglRenderFBOReadBufferValid(
                 (uint32_t)readBuffer,
-                (uint32_t)glm_ctx->active_state->max_color_attachments,
+                (uint32_t)mglContextMaxColorAttachments(glm_ctx),
                 (uint32_t)MAX_COLOR_ATTACHMENTS)) {
             static uint64_t s_invalidReadFBOCount = 0;
             const uint64_t hit = ++s_invalidReadFBOCount;
@@ -1026,7 +1026,7 @@ void mglTextureReadDrawable(void *renderer, GLMContext glm_ctx,
                 fprintf(stderr,
                         "MGL WARNING: readPixels invalid FBO read buffer=0x%x maxColor=%u hit=%llu; returning zero data\n",
                         (unsigned)readBuffer,
-                        (unsigned)glm_ctx->active_state->max_color_attachments,
+                        (unsigned)mglContextMaxColorAttachments(glm_ctx),
                         (unsigned long long)hit);
             }
             mglDrawHostReportError(glm_ctx, __func__,
@@ -1100,10 +1100,10 @@ void mglTextureReadDrawable(void *renderer, GLMContext glm_ctx,
 
     uint32_t mappedDraw = 0u;
     if (!mglRenderDefaultReadBufferIndex(
-            (uint32_t)glm_ctx->active_state->read_buffer, &mappedDraw)) {
+            (uint32_t)mglContextReadBuffer(glm_ctx), &mappedDraw)) {
         fprintf(stderr,
                 "MGL WARNING: readPixels unsupported default read buffer=0x%x; returning zero data\n",
-                (unsigned)glm_ctx->active_state->read_buffer);
+                (unsigned)mglContextReadBuffer(glm_ctx));
         mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
         return;
@@ -1343,7 +1343,7 @@ int mglTextureReadStencilPixels(void *renderer, GLMContext glm_ctx,
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
 
-    Framebuffer *fbo = glm_ctx->active_state->readbuffer;
+    Framebuffer *fbo = mglContextReadFramebuffer(glm_ctx);
     FBOAttachment *attachment = fbo ? &fbo->stencil : NULL;
     Texture *tex = mglRendererAttachmentTextureFor(glm_ctx, attachment);
     if (!tex || tex->samples > 1u || !mglRendererBindMTLTexture(renderer, tex) ||

@@ -200,6 +200,9 @@ struct MGLBufferBackend {
     uint32_t v2_synced_epoch;
     void *v2_synced_mtl;
     uint64_t v2_synced_size;
+    /* 1 when v2_resource_id is owned by a BufferCowPool slot (released when
+     * the pool is destroyed, never individually unregistered). */
+    uint8_t v2_resource_id_is_pooled;
 };
 
 #ifdef __cplusplus

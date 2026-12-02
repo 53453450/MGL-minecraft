@@ -94,9 +94,6 @@ void mglRendererRequestDeviceReset(void *renderer);
 int mglRendererConsumeDeviceReset(void *renderer);
 void mglRendererSetDefaultDrawableWritten(void *renderer, int written);
 void mglRendererSetLastDrawPrimitiveMode(void *renderer, uint32_t mode);
-void mglRendererSetActiveState(void *renderer, GLMState *state);
-void mglRendererSetTraceReplayIdentity(void *renderer, uint64_t flush_id,
-                                       uint32_t batch_index);
 void mglRendererSetDefaultDrawBufferSize(void *renderer, uint32_t draw_buffer,
                                          uint32_t width, uint32_t height);
 /* The per-texture-unit fragment trace buffer (trace logging and teardown).

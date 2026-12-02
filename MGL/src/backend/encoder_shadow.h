@@ -185,6 +185,51 @@ void mglEncoderShadowDrawIndexedPrimitivesIndirect(MGLEncoderShadow *shadow,
                                                    const void *mtl_indirect_buffer,
                                                    uint64_t indirect_buffer_offset);
 
+void mglEncoderShadowSetTessellationFactorBuffer(MGLEncoderShadow *shadow,
+                                                 const void *mtl_factor_buffer,
+                                                 uint64_t offset,
+                                                 uint64_t instance_stride);
+
+void mglEncoderShadowDrawPatches(MGLEncoderShadow *shadow,
+                                 uint32_t control_point_count,
+                                 uint32_t patch_start,
+                                 uint32_t patch_count,
+                                 const void *mtl_patch_index_buffer,
+                                 uint64_t patch_index_buffer_offset,
+                                 uint32_t instance_count,
+                                 uint32_t base_instance);
+
+void mglEncoderShadowDrawIndexedPatches(MGLEncoderShadow *shadow,
+                                        uint32_t control_point_count,
+                                        uint32_t patch_start,
+                                        uint32_t patch_count,
+                                        const void *mtl_patch_index_buffer,
+                                        uint64_t patch_index_buffer_offset,
+                                        const void *mtl_control_point_index_buffer,
+                                        uint64_t control_point_index_buffer_offset,
+                                        uint32_t instance_count,
+                                        uint32_t base_instance);
+
+void mglEncoderShadowRawDrawPatches(void *mtl_render_encoder,
+                                    uint64_t control_point_count,
+                                    uint64_t patch_start,
+                                    uint64_t patch_count,
+                                    void *mtl_patch_index_buffer,
+                                    uint64_t patch_index_buffer_offset,
+                                    uint64_t instance_count,
+                                    uint64_t base_instance);
+
+void mglEncoderShadowRawDrawIndexedPatches(void *mtl_render_encoder,
+                                           uint64_t control_point_count,
+                                           uint64_t patch_start,
+                                           uint64_t patch_count,
+                                           void *mtl_patch_index_buffer,
+                                           uint64_t patch_index_buffer_offset,
+                                           void *mtl_control_point_index_buffer,
+                                           uint64_t control_point_index_buffer_offset,
+                                           uint64_t instance_count,
+                                           uint64_t base_instance);
+
 void mglEncoderShadowRawDrawPrimitives(void *mtl_render_encoder,
                                        uint32_t mtl_primitive_type,
                                        uint64_t vertex_start,

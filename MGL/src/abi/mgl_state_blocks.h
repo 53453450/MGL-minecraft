@@ -224,6 +224,10 @@ typedef struct MGLBlockMisc {
     float    line_width;
     uint32_t sample_mask;
     uint32_t flags; /* framebuffer_srgb, program_point_size, sample_shading */
+    /* GL_PATCH_DEFAULT_OUTER_LEVEL / INNER_LEVEL (GL 4.6 §11.2.2). Used when
+     * TCS is absent or leaves a tess level undefined. */
+    float    patch_default_outer_level[4];
+    float    patch_default_inner_level[2];
 } MGLBlockMisc;
 
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockRaster) == 40, "MGLBlockRaster layout check");
@@ -235,7 +239,7 @@ MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockProgram) == 64, "MGLBlockProgram layout che
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockResources) == 2832, "MGLBlockResources layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockUniforms) == 40, "MGLBlockUniforms layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockFramebuffer) == 240, "MGLBlockFramebuffer layout check");
-MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockMisc) == 40, "MGLBlockMisc layout check");
+MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockMisc) == 64, "MGLBlockMisc layout check");
 
 #ifdef __cplusplus
 }

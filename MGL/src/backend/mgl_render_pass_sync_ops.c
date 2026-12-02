@@ -105,17 +105,6 @@ extern void mglLogRenderPassLifecycle(const char *tag, uint64_t call,
                                       uint32_t renderPassDrawBuffer,
                                       uint32_t renderPassDrawBufferCount);
 
-/* MGL_STATE() from MGLRenderer_Private.h, in C. */
-static GLMState *mglRsStateView(const MGLRendererStateView *view)
-{
-    return view->ctx ? view->ctx->active_state : NULL;
-}
-
-static GLMState *mglRsState(const MGLRendererStateAreas *areas) /* C5-EXEMPT: read helper for the write side */
-{
-    return areas->ctx ? areas->ctx->active_state : NULL;
-}
-
 /* The .m's mglRenderPassGetPersistentAttachmentState, in C. */
 static int mglRsPersistentAttachment(const MGLCommandState *commandState,
                                      uint32_t attachmentKind,
@@ -213,7 +202,7 @@ int mglRenderPassMatchesCurrentFramebuffer(void *renderer)
         return 1;
     }
 
-    Framebuffer *fbo = mglRsStateView(&areas)->framebuffer;
+    Framebuffer *fbo = mglPdStateView(&areas)->framebuffer;
     GLuint fboName = fbo ? fbo->name : 0u;
 
     if (fbo != NULL && fboName != 0u) {
@@ -264,13 +253,13 @@ void mglRenderPassEndIfFramebufferChangedForNonDraw(void *renderer,
     static uint64_t s_nonDrawFboMismatchCount = 0;
     uint64_t hit = ++s_nonDrawFboMismatchCount;
     if (mglTraceLogIsEnabled() && (hit <= 32ull || (hit % 256ull) == 0ull)) {
-        Framebuffer *fbo = mglRsStateView(&areas)->framebuffer;
+        Framebuffer *fbo = mglPdStateView(&areas)->framebuffer;
         GLuint fboName = fbo ? fbo->name : 0u;
         mglTraceLog("RENDERPASS_NON_DRAW_MISMATCH processCall=%llu hit=%llu "
                     "ctxFbo=%u(%p) ctxDrawBuf=0x%x rpFbo=%u(%p) rpDrawBuf=0x%x",
                     (unsigned long long)processCall, (unsigned long long)hit,
                     (unsigned)fboName, (void *)fbo,
-                    (unsigned)mglRsStateView(&areas)->draw_buffer,
+                    (unsigned)mglPdStateView(&areas)->draw_buffer,
                     (unsigned)commandState->renderPassFramebufferName,
                     commandState->renderPassFramebuffer,
                     (unsigned)commandState->renderPassDrawBuffer);
@@ -286,8 +275,7 @@ void mglRenderPassEndIfFramebufferChangedForNonDraw(void *renderer,
     }
 
     mglRendererEndRenderEncodingLocked(renderer);
-    mglMarkRendererDirtyBits(ctx->active_state,
-                             DIRTY_FBO | DIRTY_PROGRAM | DIRTY_RENDER_STATE);
+    mglContextMarkRendererDirtyBits(ctx, DIRTY_FBO | DIRTY_PROGRAM | DIRTY_RENDER_STATE);
 }
 
 /* The @try of the readback sync: commit the detached command buffer and wait
@@ -377,8 +365,6 @@ int mglRenderPassSyncRenderPassStateForContext(void *renderer,
     }
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
-    GLMState *state =
-        glm_ctx ? glm_ctx->active_state : mglRsStateView(&areas);
     Framebuffer *framebuffer = mglRendererGetValidatedFramebuffer(
         glm_ctx, "processGLState.dirtyFBO");
 
@@ -388,7 +374,7 @@ int mglRenderPassSyncRenderPassStateForContext(void *renderer,
      * without changing the Metal attachment set (MC named-FBO traffic). */
     if (framebuffer && (framebuffer->dirty_bits & DIRTY_FBO_BINDING)) {
         RETURN_FALSE_ON_FAILURE(
-            mglRendererBindFramebufferAttachmentTextures(renderer));
+            mglRendererBindFramebufferAttachmentTextures(renderer, framebuffer));
         framebuffer = mglRendererGetValidatedFramebuffer(
             glm_ctx, "processGLState.dirtyFBO.afterBind");
         if (framebuffer) {
@@ -400,7 +386,7 @@ int mglRenderPassSyncRenderPassStateForContext(void *renderer,
         mglRenderEncoderOwnerHasCurrent(
             areas.command->currentRenderEncoderOwner) == 1 &&
         mglRenderPassMatchesCurrentFramebuffer(renderer)) {
-        state->dirty_bits &= ~DIRTY_FBO;
+        mglContextAndNotDirtyBits(glm_ctx, DIRTY_FBO);
         return 1;
     }
 
@@ -422,45 +408,19 @@ int mglRenderPassSyncRenderPassForBatchView(
     void *renderer, GLMContext glm_ctx,
     const MGLRenderPassBatchSyncView *view)
 {
-    if (!renderer || !glm_ctx || !glm_ctx->active_state || !view) {
+    if (!renderer || !mglContextHasLiveState(glm_ctx) || !view) {
         return 0;
     }
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
-    GLMState *st = glm_ctx->active_state;
-
-    /* Save only the 8 pass-setup fields on active_state (~64 B) instead
-     * of copying 92 KB GLMState + 61 KB hot fields from state_snapshot.
-     * Pending default-FBO clears stay live on st so consuming them
-     * clears default_fbo_clear_bitmask directly. */
-    Framebuffer *saved_fbo = st->framebuffer;
-    GLenum saved_draw_buffer = st->draw_buffer;
-    GLsizei saved_draw_buffer_count = st->draw_buffer_count;
-    GLenum saved_draw_buffers[MAX_COLOR_ATTACHMENTS];
-    memcpy(saved_draw_buffers, st->draw_buffers, sizeof(saved_draw_buffers));
-    bool saved_depth_test = st->caps.depth_test;
-    bool saved_stencil_test = st->caps.stencil_test;
-    bool saved_blend = st->caps.blend;
-    bool saved_srgb = st->caps.framebuffer_srgb;
-
-    st->framebuffer = (Framebuffer *)view->framebuffer;
-    st->draw_buffer = (GLenum)view->draw_buffer;
-    st->draw_buffer_count = (GLsizei)view->draw_buffer_count;
-    if (view->draw_buffers) {
-        for (int i = 0; i < MAX_COLOR_ATTACHMENTS; i++) {
-            st->draw_buffers[i] = (GLenum)view->draw_buffers[i];
-        }
-    }
-    st->caps.depth_test = view->depth_test ? true : false;
-    st->caps.stencil_test = view->stencil_test ? true : false;
-    st->caps.blend = view->blend ? true : false;
-    st->caps.framebuffer_srgb = view->framebuffer_srgb ? true : false;
+    MGLPassSetupSaved saved;
+    mglContextApplyPassSetupView(glm_ctx, view, &saved);
 
     int ok = 1;
     Framebuffer *framebuffer = mglRendererGetValidatedFramebuffer(
         glm_ctx, "opStreamPassSync.dirtyFBO");
     if (framebuffer && (framebuffer->dirty_bits & DIRTY_FBO_BINDING)) {
-        if (!mglRendererBindFramebufferAttachmentTextures(renderer)) {
+        if (!mglRendererBindFramebufferAttachmentTextures(renderer, framebuffer)) {
             ok = 0;
         } else {
             framebuffer = mglRendererGetValidatedFramebuffer(
@@ -490,14 +450,7 @@ int mglRenderPassSyncRenderPassForBatchView(
         }
     }
 
-    st->framebuffer = saved_fbo;
-    st->draw_buffer = saved_draw_buffer;
-    st->draw_buffer_count = saved_draw_buffer_count;
-    memcpy(st->draw_buffers, saved_draw_buffers, sizeof(saved_draw_buffers));
-    st->caps.depth_test = saved_depth_test;
-    st->caps.stencil_test = saved_stencil_test;
-    st->caps.blend = saved_blend;
-    st->caps.framebuffer_srgb = saved_srgb;
+    mglContextRestorePassSetup(glm_ctx, &saved);
     return ok;
 }
 
@@ -512,8 +465,9 @@ int mglRenderPassRotateRenderEncoderForCurrentFramebufferLocked(void *renderer)
     mglRendererFillStateView(renderer, &areas);
     GLMContext glm_ctx = areas.ctx;
     GLuint fbo_name = 0u;
-    if (glm_ctx && glm_ctx->active_state && glm_ctx->active_state->framebuffer) {
-        fbo_name = glm_ctx->active_state->framebuffer->name;
+    Framebuffer *live_fbo = mglContextFramebuffer(glm_ctx);
+    if (live_fbo) {
+        fbo_name = live_fbo->name;
     }
     if (fbo_name == 0u) {
         MGL_PERF_INC(g_mglEncoderFboRotDefaultSinceSwap);
@@ -652,7 +606,7 @@ void mglRenderPassApplyDepthStencilValues( /* C5-EXEMPT: applies DS state throug
     uint32_t draw_buffer,
     uint32_t fbo_name,
     int stencil_layered,
-    GLMState *repair_state)
+    void *repair_state)
 {
     if (!renderer || !vals) {
         return;
@@ -718,8 +672,7 @@ void mglRenderPassApplyDepthStencilValues( /* C5-EXEMPT: applies DS state throug
                 mglLogRenderStateRepair("depth_func", vals->depth_func,
                                         (GLenum)depthFunc);
                 if (repair_state) {
-                    repair_state->var.depth_func = (GLenum)depthFunc;
-                    mglMarkStateDirtyBits(repair_state, DIRTY_RENDER_STATE);
+                    mglContextSetDepthFunc(areas.ctx, (GLenum)depthFunc);
                 }
             }
 
@@ -766,8 +719,7 @@ void mglRenderPassApplyDepthStencilValues( /* C5-EXEMPT: applies DS state throug
                     mglLogRenderStateRepair("stencil_func", vals->stencil_func,
                                             (GLenum)stencilFunc);
                     if (repair_state) {
-                        repair_state->var.stencil_func = (GLenum)stencilFunc;
-                        mglMarkStateDirtyBits(repair_state, DIRTY_RENDER_STATE);
+                        mglContextSetStencilFunc(areas.ctx, (GLenum)stencilFunc);
                     }
                 }
 
@@ -803,8 +755,7 @@ void mglRenderPassApplyDepthStencilValues( /* C5-EXEMPT: applies DS state throug
                                             vals->stencil_back_func,
                                             (GLenum)stencilBack);
                     if (repair_state) {
-                        repair_state->var.stencil_back_func = (GLenum)stencilBack;
-                        mglMarkStateDirtyBits(repair_state, DIRTY_RENDER_STATE);
+                        mglContextSetStencilBackFunc(areas.ctx, (GLenum)stencilBack);
                     }
                 }
 
@@ -898,7 +849,7 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
     MGLRendererStateAreas areas;
     mglRendererFillStateAreas(renderer, &areas);
     GLMContext ctx = areas.ctx;
-    GLMState *state = mglRsState(&areas);
+    __typeof__(mglPdState(&areas)) state = mglPdState(&areas);
     MGLCommandState *commandState = areas.command;
     /* areas.binding_state_owner is the ADDRESS of the owner slot (rule 59). */
     void *bindingOwner =
@@ -907,7 +858,7 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
      * op-stream batch flush can feed per-batch captured GL values
      * (repair_state == state keeps the legacy write-back behavior). */
     {
-        GLMState *dsSt = state;
+        __typeof__(state) dsSt = state;
         MGLRenderDepthStencilValues dsVals;
         memset(&dsVals, 0, sizeof(dsVals));
         dsVals.depth_func = (uint32_t)dsSt->var.depth_func;
@@ -933,11 +884,11 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
         dsVals.stencil_back_ref = (uint32_t)dsSt->var.stencil_back_ref;
         memcpy(dsVals.blend_color, dsSt->var.blend_color,
                sizeof(dsVals.blend_color));
-        dsVals.depth_test = state->caps.depth_test ? 1u : 0u;
-        dsVals.stencil_test = state->caps.stencil_test ? 1u : 0u;
+        dsVals.depth_test = ctx->caps.depth_test ? 1u : 0u;
+        dsVals.stencil_test = ctx->caps.stencil_test ? 1u : 0u;
         dsVals.depth_writemask = state->var.depth_writemask ? 1u : 0u;
         dsVals.rasterizer_discard =
-            state->caps.rasterizer_discard ? 1u : 0u;
+            ctx->caps.rasterizer_discard ? 1u : 0u;
         mglRenderPassApplyDepthStencilValues(
             renderer, &dsVals, state->draw_buffer,
             mglRendererSafeFramebufferName(ctx),
@@ -957,13 +908,12 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
             (uint32_t)state->var.front_face);
         mglLogRenderStateRepair("front_face", state->var.front_face,
                                 (GLenum)repaired);
-        state->var.front_face = (GLenum)repaired;
-        mglMarkStateDirtyBits(state, DIRTY_RENDER_STATE);
+        mglContextSetFrontFace(ctx, (GLenum)repaired);
     }
 
     int defaultFramebufferSampledPass =
         mglRenderSkipCullForSampledPass(
-            state->framebuffer ? 1 : 0, state->caps.depth_test ? 1 : 0,
+            state->framebuffer ? 1 : 0, ctx->caps.depth_test ? 1 : 0,
             mglRendererGetProgramBindingCount(ctx, _FRAGMENT_SHADER,
                                               _SAMPLED_IMAGE_RES) > 0
                 ? 1
@@ -971,14 +921,15 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
             0) != 0;
 
     uint32_t cull_mode = mglRenderCullModeFromGL(
-        (state->caps.cull_face && !defaultFramebufferSampledPass)
+        (ctx->caps.cull_face && !defaultFramebufferSampledPass)
             ? 1
             : 0,
         (uint32_t)state->var.cull_face_mode);
     mglRenderBindingSetCullIfNeededForOwner(
         bindingOwner,
         commandState->currentRenderEncoderOwner, cull_mode);
-    const MGLRasterOrientationPlan orientation = mglRasterOrientationForState(state);
+    MGLRasterOrientationPlan orientation;
+    mglContextFillRasterOrientation(ctx, &orientation);
     uint32_t _winding =
         mglMaybeInvertMTLWinding(mglMTLWindingForGL(state->var.front_face),
                                  orientation.invert_winding != 0);
@@ -987,7 +938,7 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
         commandState->currentRenderEncoderOwner,
         (uint32_t)_winding);
 
-    if (state->caps.cull_face && defaultFramebufferSampledPass) {
+    if (ctx->caps.cull_face && defaultFramebufferSampledPass) {
         static uint64_t s_defaultSampledCullBypassCount = 0;
         uint64_t hit = ++s_defaultSampledCullBypassCount;
         if (hit <= 32ull || (hit % 256ull) == 0ull) {
@@ -997,17 +948,17 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
                   (unsigned)(ctx ? state->draw_buffer : 0u));
         }
     }
-    if (state->caps.depth_clamp)
+    if (ctx->caps.depth_clamp)
     {
         mglRenderSetDepthClipModeForOwner(
             commandState->currentRenderEncoderOwner,
-            mglRenderDepthClipMode(state->caps.depth_clamp ? 1 : 0));
+            mglRenderDepthClipMode(ctx->caps.depth_clamp ? 1 : 0));
     }
 
     if (mglRenderPolygonOffsetEnabled(
-            state->caps.polygon_offset_fill ? 1 : 0,
-            state->caps.polygon_offset_line ? 1 : 0,
-            state->caps.polygon_offset_point ? 1 : 0))
+            ctx->caps.polygon_offset_fill ? 1 : 0,
+            ctx->caps.polygon_offset_line ? 1 : 0,
+            ctx->caps.polygon_offset_point ? 1 : 0))
     {
         float _bias = state->var.polygon_offset_units;
         float _slope = state->var.polygon_offset_factor;
@@ -1032,8 +983,7 @@ void mglRenderPassUpdateCurrentRenderEncoder(void *renderer)
             (uint32_t)state->var.polygon_mode);
         mglLogRenderStateRepair("polygon_mode", state->var.polygon_mode,
                                 (GLenum)repaired);
-        state->var.polygon_mode = (GLenum)repaired;
-        mglMarkStateDirtyBits(state, DIRTY_RENDER_STATE);
+        mglContextSetPolygonMode(ctx, (GLenum)repaired);
     }
     mglRenderBindingSetTriangleFillForOwner(
         bindingOwner, commandState->currentRenderEncoderOwner,
@@ -1047,8 +997,9 @@ static void mglRsUpdateViewportAndScissor(void *renderer)
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
-    GLMState *state = mglRsStateView(&areas);
-    const MGLRasterOrientationPlan orientation = mglRasterOrientationForState(state);
+    __typeof__(mglPdStateView(&areas)) state = mglPdStateView(&areas);
+    MGLRasterOrientationPlan orientation;
+    mglContextFillRasterOrientation(ctx, &orientation);
     MGLCommandState *commandState = areas.command;
     void *bindingOwner =
         areas.binding_state_owner ? *areas.binding_state_owner : NULL;
@@ -1147,7 +1098,7 @@ static void mglRsUpdateViewportAndScissor(void *renderer)
                 GLint sw = (GLint)passWidth;
                 GLint sh = (GLint)passHeight;
                 emptyScissor[si] = 0;
-                if (state->caps.scissor_testi[si]) {
+                if (ctx->caps.scissor_testi[si]) {
                     sx = state->scissor_box_array[si][0];
                     sy = state->scissor_box_array[si][1];
                     sw = state->scissor_box_array[si][2];
@@ -1187,7 +1138,7 @@ static void mglRsUpdateViewportAndScissor(void *renderer)
             if (traceEncoderState) {
                 mglTraceLog("MGL SCISSOR apply pass=%lux%lu scissorEnabled=%d origin=0x%x raw=(%d,%d,%d,%d) glResolved=(%d,%d,%d,%d) metal=(%d,%d,%d,%d)",
                       (unsigned long)passWidth, (unsigned long)passHeight,
-                      state->caps.scissor_test ? 1 : 0,
+                      ctx->caps.scissor_test ? 1 : 0,
                       state->var.clip_origin,
                       rawSx, rawSy, rawSw, rawSh,
                       sx0, sy0, sw0, sh0,
@@ -1618,11 +1569,10 @@ int mglRenderPassRestoreRenderEncoderAfterTextureUpload(void *renderer,
     if (bindingOwner) {
         mglRenderBindingInvalidate((MGLBindingState *)bindingOwner);
     }
-    mglMarkRendererDirtyBits(ctx->active_state, DIRTY_RENDER_STATE);
+    mglContextMarkRendererDirtyBits(ctx, DIRTY_RENDER_STATE);
 
     if (!cacheState->pipelineState) {
-        mglMarkRendererDirtyBits(ctx->active_state,
-                                 DIRTY_PROGRAM | DIRTY_VAO |
+        mglContextMarkRendererDirtyBits(ctx, DIRTY_PROGRAM | DIRTY_VAO |
                                  DIRTY_FBO | DIRTY_RENDER_STATE);
         return 0;
     }
@@ -1637,8 +1587,7 @@ int mglRenderPassRestoreRenderEncoderAfterTextureUpload(void *renderer,
         fprintf(stderr,
                 "MGL ERROR: restoring render encoder after texture upload failed to bind pipeline: %s\n",
                 exceptionReason[0] ? exceptionReason : "(null)");
-        mglMarkRendererDirtyBits(ctx->active_state,
-                                 DIRTY_PROGRAM | DIRTY_VAO |
+        mglContextMarkRendererDirtyBits(ctx, DIRTY_PROGRAM | DIRTY_VAO |
                                  DIRTY_FBO | DIRTY_RENDER_STATE);
         return 0;
     }

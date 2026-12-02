@@ -452,7 +452,7 @@ Buffer *getBuffer(GLMContext ctx, GLenum target, GLuint buffer)
         return NULL;
     }
 
-    ptr = (Buffer *)searchHashTable(&STATE(buffer_table), buffer);
+    ptr = (Buffer *)searchHashTable(&(ctx->objects.buffer_table), buffer);
 
     if (!ptr)
     {
@@ -462,7 +462,7 @@ Buffer *getBuffer(GLMContext ctx, GLenum target, GLuint buffer)
             return NULL;
         }
 
-        insertHashElement(&STATE(buffer_table), buffer, ptr);
+        insertHashElement(&(ctx->objects.buffer_table), buffer, ptr);
     }
 
     return ptr;
@@ -475,7 +475,7 @@ bool isBuffer(GLMContext ctx, GLuint buffer)
         return false;
     }
 
-    return ((Buffer *)searchHashTable(&STATE(buffer_table), buffer)) != NULL;
+    return ((Buffer *)searchHashTable(&(ctx->objects.buffer_table), buffer)) != NULL;
 }
 
 bool mglBufferNameWasGenerated(GLMContext ctx, GLuint buffer)   /* F23: shared with vertex_buffers.c */
@@ -485,7 +485,7 @@ bool mglBufferNameWasGenerated(GLMContext ctx, GLuint buffer)   /* F23: shared w
     /* GLES accepts any non-zero name here without a "was it generated" check. */
     if (ctx->is_es)
         return buffer != 0u;
-    return buffer != 0u && buffer <= STATE(buffer_table).current_name;
+    return buffer != 0u && buffer <= (ctx->objects.buffer_table).current_name;
 }
 
 Buffer *findBuffer(GLMContext ctx, GLuint buffer)
@@ -495,7 +495,7 @@ Buffer *findBuffer(GLMContext ctx, GLuint buffer)
         return NULL;
     }
 
-    return (Buffer *)searchHashTable(&STATE(buffer_table), buffer);
+    return (Buffer *)searchHashTable(&(ctx->objects.buffer_table), buffer);
 }
 
 bool checkTarget(GLMContext ctx, GLenum target)
@@ -550,28 +550,28 @@ static void mglSetGenericBufferBinding(GLMContext ctx, GLenum target, GLuint nam
     switch(target)
     {
         case GL_ARRAY_BUFFER:
-            STATE_VAR(array_buffer_binding) = name;
+            (ctx->state.var.array_buffer_binding) = name;
             break;
         case GL_PIXEL_PACK_BUFFER:
-            STATE_VAR(pixel_pack_buffer_binding) = name;
+            (ctx->state.var.pixel_pack_buffer_binding) = name;
             break;
         case GL_PIXEL_UNPACK_BUFFER:
-            STATE_VAR(pixel_unpack_buffer_binding) = name;
+            (ctx->state.var.pixel_unpack_buffer_binding) = name;
             break;
         case GL_UNIFORM_BUFFER:
-            STATE_VAR(uniform_buffer_binding) = name;
+            (ctx->state.var.uniform_buffer_binding) = name;
             break;
         case GL_TRANSFORM_FEEDBACK_BUFFER:
-            STATE(buffers[_TRANSFORM_FEEDBACK_BUFFER]) = name ? findBuffer(ctx, name) : NULL;
+            (ctx->state.buffers[_TRANSFORM_FEEDBACK_BUFFER]) = name ? findBuffer(ctx, name) : NULL;
             break;
         case GL_DISPATCH_INDIRECT_BUFFER:
-            STATE_VAR(dispatch_indirect_buffer_binding) = name;
+            (ctx->state.var.dispatch_indirect_buffer_binding) = name;
             break;
         case GL_DRAW_INDIRECT_BUFFER:
-            STATE_VAR(draw_indirect_buffer_binding) = name;
+            (ctx->state.var.draw_indirect_buffer_binding) = name;
             break;
         case GL_SHADER_STORAGE_BUFFER:
-            STATE_VAR(shader_storage_buffer_binding) = name;
+            (ctx->state.var.shader_storage_buffer_binding) = name;
             break;
         default:
             break;
@@ -583,69 +583,64 @@ static void mglClearGenericBufferBindingName(GLMContext ctx, GLuint name)
     if (!ctx || name == 0u)
         return;
 
-    if (STATE_VAR(array_buffer_binding) == name)
-        STATE_VAR(array_buffer_binding) = 0u;
-    if (STATE_VAR(element_array_buffer_binding) == name)
-        STATE_VAR(element_array_buffer_binding) = 0u;
-    if (STATE_VAR(pixel_pack_buffer_binding) == name)
-        STATE_VAR(pixel_pack_buffer_binding) = 0u;
-    if (STATE_VAR(pixel_unpack_buffer_binding) == name)
-        STATE_VAR(pixel_unpack_buffer_binding) = 0u;
-    if (STATE_VAR(uniform_buffer_binding) == name)
-        STATE_VAR(uniform_buffer_binding) = 0u;
-    if (STATE_VAR(dispatch_indirect_buffer_binding) == name)
-        STATE_VAR(dispatch_indirect_buffer_binding) = 0u;
-    if (STATE_VAR(draw_indirect_buffer_binding) == name)
-        STATE_VAR(draw_indirect_buffer_binding) = 0u;
-    if (STATE_VAR(shader_storage_buffer_binding) == name)
-        STATE_VAR(shader_storage_buffer_binding) = 0u;
+    if ((ctx->state.var.array_buffer_binding) == name)
+        (ctx->state.var.array_buffer_binding) = 0u;
+    if ((ctx->state.var.element_array_buffer_binding) == name)
+        (ctx->state.var.element_array_buffer_binding) = 0u;
+    if ((ctx->state.var.pixel_pack_buffer_binding) == name)
+        (ctx->state.var.pixel_pack_buffer_binding) = 0u;
+    if ((ctx->state.var.pixel_unpack_buffer_binding) == name)
+        (ctx->state.var.pixel_unpack_buffer_binding) = 0u;
+    if ((ctx->state.var.uniform_buffer_binding) == name)
+        (ctx->state.var.uniform_buffer_binding) = 0u;
+    if ((ctx->state.var.dispatch_indirect_buffer_binding) == name)
+        (ctx->state.var.dispatch_indirect_buffer_binding) = 0u;
+    if ((ctx->state.var.draw_indirect_buffer_binding) == name)
+        (ctx->state.var.draw_indirect_buffer_binding) = 0u;
+    if ((ctx->state.var.shader_storage_buffer_binding) == name)
+        (ctx->state.var.shader_storage_buffer_binding) = 0u;
 }
 
 static void mglBindNullBufferForTarget(GLMContext ctx, GLenum target, GLint index)
 {
     if (target == GL_ELEMENT_ARRAY_BUFFER)
     {
-        VertexArray *bound_vao = STATE(vao);
+        VertexArray *bound_vao = (ctx->state.vao);
         int vao_is_valid =
             bound_vao &&
             mglObjectPointerLooksPlausible(bound_vao) &&
-            mglHashTableContainsData(&STATE(vao_table), bound_vao) &&
+            mglHashTableContainsData(&(ctx->objects.vao_table), bound_vao) &&
             bound_vao->magic == MGL_VAO_MAGIC;
 
         if (bound_vao && !vao_is_valid)
         {
             fprintf(stderr, "MGL WARNING: dropping invalid current VAO pointer %p during EBO unbind\n",
                     (void *)bound_vao);
-            STATE(vao) = NULL;
+            (ctx->state.vao) = NULL;
             bound_vao = NULL;
         }
 
         if (bound_vao)
         {
-            /* Indexed draw commands retain their element-buffer pointer, so
-             * a pure EBO unbind cannot change already deferred draws. */
-            if (!mglBindNoFlushEnabled()) {
-                mglFlushPendingDrawsForVertexArray(ctx, bound_vao);
-            }
             bound_vao->element_array.buffer = NULL;
             bound_vao->dirty_bits |= DIRTY_VAO_BUFFER_BASE;
-            mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+            mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
         }
         else
         {
             // Compatibility path: emulate VAO 0 element binding behavior.
-            STATE(default_vao_element_array_buffer) = NULL;
+            (ctx->state.default_vao_element_array_buffer) = NULL;
         }
 
-        STATE(buffers[index]) = NULL;
-        STATE_VAR(element_array_buffer_binding) = 0;
+        (ctx->state.buffers[index]) = NULL;
+        (ctx->state.var.element_array_buffer_binding) = 0;
         return;
     }
 
-    if (STATE(buffers[index]) != NULL)
+    if ((ctx->state.buffers[index]) != NULL)
     {
-        STATE(buffers[index]) = NULL;
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_BUFFER);
+        (ctx->state.buffers[index]) = NULL;
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
     }
     mglSetGenericBufferBinding(ctx, target, 0u);
 }
@@ -774,7 +769,7 @@ static inline void mglClearVAOBufferReferences(GLMContext ctx, Buffer *ptr, GLui
     if (!ctx)
         return;
 
-    table = &STATE(vao_table);
+    table = &(ctx->objects.vao_table);
     if (!mglHashTableValidateStorage(table, "clearVAOBufferReferences") ||
         !table->keys || !table->states || table->size == 0)
         return;
@@ -821,13 +816,13 @@ static Buffer *mglGetBoundBufferForTarget(GLMContext ctx, GLenum target)
         VertexArray *vao = mglGetSafeCurrentVAO(ctx, __FUNCTION__);
         if (vao)
             return vao->element_array.buffer;
-        return STATE(default_vao_element_array_buffer);
+        return (ctx->state.default_vao_element_array_buffer);
     }
 
     if (index >= _MAX_BUFFER_TYPES)
         return NULL;
 
-    return STATE(buffers[index]);
+    return (ctx->state.buffers[index]);
 }
 
 size_t page_size_align(size_t size)
@@ -939,8 +934,6 @@ void bufferStorage(GLMContext ctx, Buffer *ptr, GLenum target, GLuint index, GLs
     kern_return_t err;
     vm_address_t buffer_data;
     size_t buffer_size;
-
-    mglFlushPendingDrawsForBuffer(ctx, ptr);
 
     /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */
     if (ctx->sync_strict) {
@@ -1224,7 +1217,7 @@ void mglGenBuffers(GLMContext ctx, GLsizei n, GLuint *buffers)
 
     while(n--)
     {
-        GLuint name = getNewName(&STATE(buffer_table));
+        GLuint name = getNewName(&(ctx->objects.buffer_table));
         *buffers++ = name;
         if (call_id <= 64u || (call_id % 512u) == 0u)
         {
@@ -1233,16 +1226,16 @@ void mglGenBuffers(GLMContext ctx, GLsizei n, GLuint *buffers)
                     "MGL TRACE GenBuffers call=%llu generated=%u currentName=%u tableCount=%zu tableCap=%zu\n",
                     (unsigned long long)call_id,
                     name,
-                    STATE(buffer_table).current_name,
-                    STATE(buffer_table).count,
-                    STATE(buffer_table).size);
+                    (ctx->objects.buffer_table).current_name,
+                    (ctx->objects.buffer_table).count,
+                    (ctx->objects.buffer_table).size);
         } else if (call_id <= 32ull || (call_id % 4096ull) == 0ull) {
             mglTraceLogExternal("GEN_BUFFERS call=%llu generated=%u currentName=%u tableCount=%zu tableCap=%zu",
                                 (unsigned long long)call_id,
                                 name,
-                                STATE(buffer_table).current_name,
-                                STATE(buffer_table).count,
-                                STATE(buffer_table).size);
+                                (ctx->objects.buffer_table).current_name,
+                                (ctx->objects.buffer_table).count,
+                                (ctx->objects.buffer_table).size);
         }
         }
     }
@@ -1270,7 +1263,7 @@ void mglCreateBuffers(GLMContext ctx, GLsizei n, GLuint *buffers)
 
     while(n--)
     {
-        name = getNewName(&STATE(buffer_table));
+        name = getNewName(&(ctx->objects.buffer_table));
 
         // create an unbound buffer
         if (!getBuffer(ctx, 0, name))
@@ -1315,16 +1308,6 @@ void mglDeleteBuffers(GLMContext ctx, GLsizei n, const GLuint *buffers)
         return;
     }
 
-    for (GLsizei i = 0; i < n; i++)
-    {
-        Buffer *pending_ptr = findBuffer(ctx, buffers[i]);
-        if (pending_ptr && mglPendingDrawsReadBufferRange(ctx, pending_ptr, 0, -1))
-        {
-            mglFlushCommandBuffer(ctx);
-            break;
-        }
-    }
-
     while(n--)
     {
         buffer = *buffers++;
@@ -1344,8 +1327,8 @@ void mglDeleteBuffers(GLMContext ctx, GLsizei n, const GLuint *buffers)
                                 (unsigned long long)call_id,
                                 buffer,
                                 (void *)ptr,
-                                STATE(buffer_table).count,
-                                STATE(buffer_table).size);
+                                (ctx->objects.buffer_table).count,
+                                (ctx->objects.buffer_table).size);
         }
 
         if ((uintptr_t)ptr < 0x10000u || ptr->name != buffer)
@@ -1359,28 +1342,28 @@ void mglDeleteBuffers(GLMContext ctx, GLsizei n, const GLuint *buffers)
             // ptr->data.mtl_data.  Just remove the hash entry and move on.
             // The Metal object (if any) will leak, but this path only fires
             // on hash-table corruption where the buffer is already suspect.
-            deleteHashElement(&STATE(buffer_table), buffer);
+            deleteHashElement(&(ctx->objects.buffer_table), buffer);
             continue;
         }
 
             // remove any dangling references from generic buffer bindings
             for (GLuint i = 0; i < _MAX_BUFFER_TYPES; i++)
             {
-                if (STATE(buffers[i]) == ptr ||
-                    (STATE(buffers[i]) && (uintptr_t)STATE(buffers[i]) < 0x10000u))
+                if ((ctx->state.buffers[i]) == ptr ||
+                    ((ctx->state.buffers[i]) && (uintptr_t)(ctx->state.buffers[i]) < 0x10000u))
                 {
-                    STATE(buffers[i]) = NULL;
+                    (ctx->state.buffers[i]) = NULL;
                 }
             }
             mglClearGenericBufferBindingName(ctx, buffer);
 
             // remove dangling VAO references (attribute buffers + element buffer)
             mglClearVAOBufferReferences(ctx, ptr, buffer);
-            if (STATE(default_vao_element_array_buffer) == ptr ||
-                (STATE(default_vao_element_array_buffer) &&
-                 (uintptr_t)STATE(default_vao_element_array_buffer) < 0x10000u))
+            if ((ctx->state.default_vao_element_array_buffer) == ptr ||
+                ((ctx->state.default_vao_element_array_buffer) &&
+                 (uintptr_t)(ctx->state.default_vao_element_array_buffer) < 0x10000u))
             {
-                STATE(default_vao_element_array_buffer) = NULL;
+                (ctx->state.default_vao_element_array_buffer) = NULL;
             }
 
             // remove any dangling references in indexed buffer-base bindings
@@ -1389,25 +1372,25 @@ void mglDeleteBuffers(GLMContext ctx, GLsizei n, const GLuint *buffers)
                 GLboolean cleared = GL_FALSE;
                 for (GLuint i = 0; i < MAX_BINDABLE_BUFFERS; i++)
                 {
-                    if (STATE(buffer_base)[idx].buffers[i].buf == ptr ||
-                        STATE(buffer_base)[idx].buffers[i].buffer == buffer)
+                    if ((ctx->state.buffer_base)[idx].buffers[i].buf == ptr ||
+                        (ctx->state.buffer_base)[idx].buffers[i].buffer == buffer)
                     {
-                        bzero(&STATE(buffer_base)[idx].buffers[i], sizeof(BufferBaseTarget));
+                        bzero(&(ctx->state.buffer_base)[idx].buffers[i], sizeof(BufferBaseTarget));
                         cleared = GL_TRUE;
                     }
                 }
                 if (cleared) {
-                    mglBufferBaseRebuildActiveMask(&STATE(buffer_base)[idx]);
+                    mglBufferBaseRebuildActiveMask(&(ctx->state.buffer_base)[idx]);
                 }
             }
             /* Unbound transform feedback objects keep their own copies of
              * the indexed bindings; drop pointers to the freed buffer. */
-            mglHashTableForEach(&STATE(transform_feedback_table),
+            mglHashTableForEach(&(ctx->objects.transform_feedback_table),
                                 mglDetachBufferFromTransformFeedback, ptr);
 
-            mglClearBufferMapReferences(&STATE(vertex_buffer_map_list), ptr, buffer);
-            mglClearBufferMapReferences(&STATE(fragment_buffer_map_list), ptr, buffer);
-            mglClearBufferMapReferences(&STATE(compute_buffer_map_list), ptr, buffer);
+            mglClearBufferMapReferences(&(ctx->state.vertex_buffer_map_list), ptr, buffer);
+            mglClearBufferMapReferences(&(ctx->state.fragment_buffer_map_list), ptr, buffer);
+            mglClearBufferMapReferences(&(ctx->state.compute_buffer_map_list), ptr, buffer);
 
             /* Name deletion, not immediate destruction: mark delete_status
              * and release the caller's reference.  mtl_data is released only
@@ -1415,7 +1398,7 @@ void mglDeleteBuffers(GLMContext ctx, GLsizei n, const GLuint *buffers)
              * context destroy).  If refcount>0, the shell survives as a
              * tombstone until the last release frees it. */
             ptr->delete_status = GL_TRUE;
-            deleteHashElement(&STATE(buffer_table), buffer);
+            deleteHashElement(&(ctx->objects.buffer_table), buffer);
 
             // Clear GL-facing identity fields so stale references become
             // inert tombstones regardless of whether release frees the shell.
@@ -1435,7 +1418,7 @@ void mglDeleteBuffers(GLMContext ctx, GLsizei n, const GLuint *buffers)
              * is freed. */
             mglReleaseBufferReference(ctx, ptr);
 
-            mglMarkStateDirtyBits(ctx->active_state, (DIRTY_BUFFER | DIRTY_BUFFER_BASE_STATE | DIRTY_VAO));
+            mglMarkStateDirtyBits(&ctx->state, (DIRTY_BUFFER | DIRTY_BUFFER_BASE_STATE | DIRTY_VAO));
     } // while(--n)
 }
 
@@ -1459,7 +1442,7 @@ void mglBindBuffer(GLMContext ctx, GLenum target, GLuint buffer)
 
     if (MGL_VERBOSE_BIND_BUFFER_LOGS) {
         fprintf(stderr, "MGL TRACE BindBuffer target=0x%x buffer=%u ctx=%p vao=%p\n",
-                target, buffer, (void *)ctx, ctx ? (void *)STATE(vao) : NULL);
+                target, buffer, (void *)ctx, ctx ? (void *)(ctx->state.vao) : NULL);
     }
 
     // GL_INVALID_ENUM is generated if target is not supported.
@@ -1517,32 +1500,26 @@ void mglBindBuffer(GLMContext ctx, GLenum target, GLuint buffer)
         {
             if (vao->element_array.buffer != ptr)
             {
-                /* The draw command snapshots the EBO and index offset. Keep
-                 * Minecraft's per-draw EBO switches in the deferred command
-                 * buffer; storage mutation/deletion still flushes by buffer. */
-                if (!mglBindNoFlushEnabled()) {
-                    mglFlushPendingDrawsForVertexArray(ctx, vao);
-                }
                 vao->element_array.buffer = ptr;
                 vao->dirty_bits |= DIRTY_VAO_BUFFER_BASE;
-                mglMarkStateDirtyBits(ctx->active_state, DIRTY_VAO);
+                mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
             }
         }
         else
         {
             // Compatibility path: treat VAO 0 as a default VAO bucket.
-            STATE(default_vao_element_array_buffer) = ptr;
+            (ctx->state.default_vao_element_array_buffer) = ptr;
         }
 
-        STATE(buffers[index]) = ptr;
-        STATE_VAR(element_array_buffer_binding) = ptr ? ptr->name : 0;
+        (ctx->state.buffers[index]) = ptr;
+        (ctx->state.var.element_array_buffer_binding) = ptr ? ptr->name : 0;
         return;
     }
 
-    if (STATE(buffers[index]) != ptr)
+    if ((ctx->state.buffers[index]) != ptr)
     {
-        STATE(buffers[index]) = ptr;
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_BUFFER);
+        (ctx->state.buffers[index]) = ptr;
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
     }
     mglSetGenericBufferBinding(ctx, target, ptr ? ptr->name : 0u);
 }
@@ -1574,20 +1551,20 @@ static GLuint mglMaxIndexedBindings(GLMContext ctx, GLenum target)
     GLuint max_bind = MAX_BINDABLE_BUFFERS;
     switch (target) {
     case GL_UNIFORM_BUFFER:
-        if (STATE_VAR(max_uniform_buffer_bindings))
-            max_bind = STATE_VAR(max_uniform_buffer_bindings);
+        if ((ctx->state.var.max_uniform_buffer_bindings))
+            max_bind = (ctx->state.var.max_uniform_buffer_bindings);
         break;
     case GL_SHADER_STORAGE_BUFFER:
-        if (STATE_VAR(max_shader_storage_buffer_bindings))
-            max_bind = STATE_VAR(max_shader_storage_buffer_bindings);
+        if ((ctx->state.var.max_shader_storage_buffer_bindings))
+            max_bind = (ctx->state.var.max_shader_storage_buffer_bindings);
         break;
     case GL_ATOMIC_COUNTER_BUFFER:
-        if (STATE_VAR(max_atomic_counter_buffer_bindings))
-            max_bind = STATE_VAR(max_atomic_counter_buffer_bindings);
+        if ((ctx->state.var.max_atomic_counter_buffer_bindings))
+            max_bind = (ctx->state.var.max_atomic_counter_buffer_bindings);
         break;
     case GL_TRANSFORM_FEEDBACK_BUFFER:
-        if (STATE_VAR(max_transform_feedback_buffers))
-            max_bind = STATE_VAR(max_transform_feedback_buffers);
+        if ((ctx->state.var.max_transform_feedback_buffers))
+            max_bind = (ctx->state.var.max_transform_feedback_buffers);
         break;
     default:
         break;
@@ -1617,7 +1594,7 @@ void mglBindBufferBase(GLMContext ctx, GLenum target, GLuint index, GLuint buffe
     /* GL 4.6 §6.7.1 / ARB_transform_feedback2: cannot rebind XFB buffers
      * while transform feedback is active (paused still counts). */
     if (target == GL_TRANSFORM_FEEDBACK_BUFFER &&
-        STATE(transform_feedback) && STATE(transform_feedback)->active) {
+        (ctx->state.transform_feedback) && (ctx->state.transform_feedback)->active) {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
     }
@@ -1627,7 +1604,7 @@ void mglBindBufferBase(GLMContext ctx, GLenum target, GLuint index, GLuint buffe
 
     buffer_index = bufferIndexFromTarget(ctx, target);
 
-    BufferBaseTarget *base_slot = &STATE(buffer_base)[buffer_index].buffers[index];
+    BufferBaseTarget *base_slot = &(ctx->state.buffer_base)[buffer_index].buffers[index];
 
     if (buffer)
     {
@@ -1646,44 +1623,18 @@ void mglBindBufferBase(GLMContext ctx, GLenum target, GLuint index, GLuint buffe
         // Bind-by-name semantics: bind succeeds even when storage is not yet initialized.
         ERROR_CHECK_RETURN(ptr->size >= 0, GL_INVALID_VALUE);
 
-        if (base_slot->buffer != buffer ||
-            base_slot->offset != 0 ||
-            base_slot->size != 0 ||
-            base_slot->buf != ptr) {
-            if (mglBindNoFlushEnabled()) {
-                /* Uniform buffers are strictly read-only in GL, and every
-                 * deferred batch snapshots + retains its bound UBO Buffer*
-                 * (any later CPU write flushes via mglFlushPendingDrawsForBuffer
-                 * on the Buffer* itself). Writable targets (SSBO/atomic/XFB)
-                 * still flush on rebind. */
-                if (target != GL_UNIFORM_BUFFER) {
-                    if (base_slot->buf) {
-                        MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
-                        mglFlushPendingDrawsForBuffer(ctx, base_slot->buf);
-                    }
-                    if (ptr != base_slot->buf) {
-                        MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
-                        mglFlushPendingDrawsForBuffer(ctx, ptr);
-                    }
-                }
-            } else {
-                MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
-                mglFlushPendingDraws(ctx);
-            }
-        }
-
         base_slot->buffer = buffer;
         base_slot->offset = 0;
         /* BindBufferBase follows later data-store resizes.  Zero is the GL
          * query/state sentinel meaning "the whole buffer at time of use". */
         base_slot->size = 0;
         base_slot->buf = ptr;
-        mglBufferBaseSetActive(&STATE(buffer_base)[buffer_index], index);
+        mglBufferBaseSetActive(&(ctx->state.buffer_base)[buffer_index], index);
         /* Indexed buffer binds also update the generic binding for target.
          * CTS allocates SSBO storage through glBindBufferBase followed by
          * glBufferData(GL_SHADER_STORAGE_BUFFER, ...), so keep both views in
          * sync. */
-        STATE(buffers[buffer_index]) = ptr;
+        (ctx->state.buffers[buffer_index]) = ptr;
         mglSetGenericBufferBinding(ctx, target, buffer);
 
         ptr->target = target;
@@ -1691,21 +1642,9 @@ void mglBindBufferBase(GLMContext ctx, GLenum target, GLuint index, GLuint buffe
     }
     else
     {
-        if (base_slot->buffer != 0 || base_slot->buf != NULL ||
-            base_slot->offset != 0 || base_slot->size != 0) {
-            if (mglBindNoFlushEnabled()) {
-                if (target != GL_UNIFORM_BUFFER && base_slot->buf) {
-                    MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
-                    mglFlushPendingDrawsForBuffer(ctx, base_slot->buf);
-                }
-            } else {
-                MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
-                mglFlushPendingDraws(ctx);
-            }
-        }
         bzero(base_slot, sizeof(BufferBaseTarget));
-        mglBufferBaseClearActive(&STATE(buffer_base)[buffer_index], index);
-        STATE(buffers[buffer_index]) = NULL;
+        mglBufferBaseClearActive(&(ctx->state.buffer_base)[buffer_index], index);
+        (ctx->state.buffers[buffer_index]) = NULL;
         mglSetGenericBufferBinding(ctx, target, 0u);
     }
 
@@ -1774,7 +1713,7 @@ void mglBindBufferRange(GLMContext ctx, GLenum target, GLuint index, GLuint buff
     /* GL 4.6 §6.7.1: BindBufferRange on TRANSFORM_FEEDBACK_BUFFER while
      * transform feedback is active → INVALID_OPERATION. */
     if (target == GL_TRANSFORM_FEEDBACK_BUFFER &&
-        STATE(transform_feedback) && STATE(transform_feedback)->active) {
+        (ctx->state.transform_feedback) && (ctx->state.transform_feedback)->active) {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
     }
@@ -1784,7 +1723,7 @@ void mglBindBufferRange(GLMContext ctx, GLenum target, GLuint index, GLuint buff
 
     buffer_index = bufferIndexFromTarget(ctx, target);
 
-    BufferBaseTarget *base_slot = &STATE(buffer_base)[buffer_index].buffers[index];
+    BufferBaseTarget *base_slot = &(ctx->state.buffer_base)[buffer_index].buffers[index];
 
     /* Offset alignment is validated even for buffer=0 (unbind): CTS
      * negative-api-bind uses BindBufferRange(buf=0, offset=align-1, size=0).
@@ -1799,12 +1738,12 @@ void mglBindBufferRange(GLMContext ctx, GLenum target, GLuint index, GLuint buff
     GLuint offset_alignment = 1u;
     switch (target) {
         case GL_UNIFORM_BUFFER:
-            offset_alignment = STATE_VAR(uniform_buffer_offset_alignment)
-                ? STATE_VAR(uniform_buffer_offset_alignment) : 1u;
+            offset_alignment = (ctx->state.var.uniform_buffer_offset_alignment)
+                ? (ctx->state.var.uniform_buffer_offset_alignment) : 1u;
             break;
         case GL_SHADER_STORAGE_BUFFER:
-            offset_alignment = STATE_VAR(shader_storage_buffer_offset_alignment)
-                ? STATE_VAR(shader_storage_buffer_offset_alignment) : 1u;
+            offset_alignment = (ctx->state.var.shader_storage_buffer_offset_alignment)
+                ? (ctx->state.var.shader_storage_buffer_offset_alignment) : 1u;
             break;
         case GL_ATOMIC_COUNTER_BUFFER:
         case GL_TRANSFORM_FEEDBACK_BUFFER:
@@ -1820,23 +1759,11 @@ void mglBindBufferRange(GLMContext ctx, GLenum target, GLuint index, GLuint buff
 
     if (!buffer)
     {
-        if (base_slot->buffer != 0 || base_slot->buf != NULL ||
-            base_slot->offset != 0 || base_slot->size != 0) {
-            if (mglBindNoFlushEnabled()) {
-                if (target != GL_UNIFORM_BUFFER && base_slot->buf) {
-                    MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
-                    mglFlushPendingDrawsForBuffer(ctx, base_slot->buf);
-                }
-            } else {
-                MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
-                mglFlushPendingDraws(ctx);
-            }
-        }
         bzero(base_slot, sizeof(BufferBaseTarget));
-        mglBufferBaseClearActive(&STATE(buffer_base)[buffer_index], index);
+        mglBufferBaseClearActive(&(ctx->state.buffer_base)[buffer_index], index);
         /* Keep indexed and generic target bindings in sync.  CTS exercises
          * glBindBufferRange/Base followed by target-based buffer operations. */
-        STATE(buffers[buffer_index]) = NULL;
+        (ctx->state.buffers[buffer_index]) = NULL;
         mglSetGenericBufferBinding(ctx, target, 0);
         mglMarkStateDirtyBits(&ctx->state, (DIRTY_BUFFER | DIRTY_BUFFER_BASE_STATE));
         return;
@@ -1869,44 +1796,14 @@ void mglBindBufferRange(GLMContext ctx, GLenum target, GLuint index, GLuint buff
         /* OpenGL 4.2+ permits a range beyond the current data store.  Keep the
          * requested range; consumers clamp it against the store at time of use. */
 
-        if (base_slot->buffer != buffer ||
-            base_slot->offset != offset ||
-            base_slot->size != size ||
-            base_slot->buf != ptr) {
-            if (mglBindNoFlushEnabled()) {
-                /* Deferred batches snapshot + retain UBO BufferBaseTarget or
-                 * store per-command range overrides; UBOs are read-only so
-                 * rebinding a UBO slot is never a data mutation hazard. */
-                if (target == GL_UNIFORM_BUFFER) {
-                    if (base_slot->buf == ptr &&
-                        (base_slot->offset != offset ||
-                         base_slot->size != size)) {
-                        ctx->draw_command_buffer.has_deferred_uniform_range_rebind = true;
-                    }
-                } else {
-                    if (base_slot->buf && ptr != base_slot->buf) {
-                        MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
-                        mglFlushPendingDrawsForBuffer(ctx, base_slot->buf);
-                    }
-                    if (ptr != base_slot->buf) {
-                        MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
-                        mglFlushPendingDrawsForBuffer(ctx, ptr);
-                    }
-                }
-            } else {
-                MGL_PERF_INC(g_mglFlushReasonBindBufferSinceSwap);
-                mglFlushPendingDraws(ctx);
-            }
-        }
-
         base_slot->buffer = buffer;
         base_slot->offset = offset;
         base_slot->size = size;
         base_slot->buf = ptr;
-        mglBufferBaseSetActive(&STATE(buffer_base)[buffer_index], index);
+        mglBufferBaseSetActive(&(ctx->state.buffer_base)[buffer_index], index);
         /* Keep indexed and generic target bindings in sync.  CTS exercises
          * glBindBufferRange/Base followed by target-based buffer operations. */
-        STATE(buffers[buffer_index]) = ptr;
+        (ctx->state.buffers[buffer_index]) = ptr;
 
         ptr->target = target;
         mglBufferNoteIndexedBindTarget(ptr, target);
@@ -1939,7 +1836,6 @@ kern_return_t initBufferData(GLMContext ctx, Buffer *ptr, GLsizeiptr size, const
             (void)mglRenderV2FlushCpuAndGetTimeline();
             ptr->v2_pending_blit_write = 0u;
         }
-        mglFlushPendingDrawsForBuffer(ctx, ptr);
 
         /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */
         if (ctx->sync_strict) {
@@ -2245,9 +2141,43 @@ void mglNamedBufferData(GLMContext ctx, GLuint buffer, GLsizeiptr size, const vo
     ptr->storage_flags = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_DYNAMIC_STORAGE_BIT;
 }
 
+/* Zero-pass-split BufferSubData for small/medium UBO/VBO buffers (<= 64 KB)
+ * via BufferCowPool: each pooled slot carries an immutable v2_resource_id, so
+ * updating in-flight small buffers never splits the active RenderEncoder into
+ * Render -> Blit -> Render and never stalls the GPU. */
+static bool mglBufferSubDataViaV2CoW(GLMContext ctx,
+                                     Buffer *ptr,
+                                     GLintptr offset,
+                                     GLsizeiptr size,
+                                     const void *data,
+                                     uint64_t src_hash_for_meta)
+{
+    if (!ctx || !ptr || !data || size <= 0 ||
+        !mglRenderV2PacketPathEnabled() || !ctx->fe_recorder || ctx->sync_strict) {
+        return false;
+    }
+    if (ptr->size <= 0 || ptr->size > 65536 ||
+        ptr->gpu_write_target ||
+        ptr->v2_pending_blit_write ||
+        ptr->mapped ||
+        ptr->cpu_shadow_pending ||
+        (ptr->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) ||
+        (ptr->data.dirty_bits & (DIRTY_BUFFER_DATA | DIRTY_BUFFER_ADDR)) != 0u ||
+        mglRenderBufferOwnsCPUStorage(ptr) != 0 ||
+        ptr->data.buffer_data == 0 ||
+        !mglRenderBufferHandle(ptr) ||
+        !mgl_range_ok_size_t(offset, size, ptr->data.buffer_size)) {
+        return false;
+    }
+    mglRendererBufferSubData(ctx, ptr, (size_t)offset, (size_t)size, data);
+    ptr->cpu_shadow_pending = GL_FALSE;
+    mglBufferMarkWrite(ptr, kInitBufferSubData, offset, size, data, src_hash_for_meta);
+    return true;
+}
+
 /* GPU-ordered BufferSubData via v2 UMA upload ring + MGL_PKT_COPY_BUFFER.
- * Avoids stalling the GPU (mglTimelineWait) and avoids whole-buffer CoW copies
- * of multi-megabyte dynamic vertex/section stores. */
+ * Used for large (> 64 KB) or GPU-written dynamic stores to avoid whole-buffer
+ * CoW copies and GPU stalls. */
 static bool mglBufferSubDataViaV2Blit(GLMContext ctx,
                                       Buffer *ptr,
                                       GLintptr offset,
@@ -2398,7 +2328,8 @@ void mglBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr
         return;
     }
 
-    if (mglBufferSubDataViaV2Blit(ctx, ptr, offset, size, data, src_hash_for_meta)) {
+    if (mglBufferSubDataViaV2CoW(ctx, ptr, offset, size, data, src_hash_for_meta) ||
+        mglBufferSubDataViaV2Blit(ctx, ptr, offset, size, data, src_hash_for_meta)) {
         return;
     }
 
@@ -2521,7 +2452,7 @@ void mglBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr
                                 dst_after_hash,
                                 dst_after_preview,
                                 ptr->data.dirty_bits,
-                                STATE(dirty_bits));
+                                (ctx->state.dirty_bits));
         }
     }
     else
@@ -2609,7 +2540,8 @@ void mglNamedBufferSubData(GLMContext ctx, GLuint buffer, GLintptr offset, GLsiz
         ? mglTraceHashBytes(data, (size_t)size)
         : 0ull;
 
-    if (mglBufferSubDataViaV2Blit(ctx, ptr, offset, size, data, src_hash_for_meta)) {
+    if (mglBufferSubDataViaV2CoW(ctx, ptr, offset, size, data, src_hash_for_meta) ||
+        mglBufferSubDataViaV2Blit(ctx, ptr, offset, size, data, src_hash_for_meta)) {
         return;
     }
 
@@ -2801,10 +2733,68 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
             cp.size = (uint64_t)size;
             if (mglRecPushCopyBuffer(ctx->fe_recorder, &cp) == 0) {
                 dst_buf->v2_pending_blit_write = 1u;
-                dst_buf->gpu_write_target = GL_TRUE;
+                if (!src_buf->gpu_write_target &&
+                    src_buf->data.buffer_data != 0 &&
+                    dst_buf->data.buffer_data != 0 &&
+                    mgl_range_ok_size_t(readOffset, size, src_buf->data.buffer_size) &&
+                    mgl_range_ok_size_t(writeOffset, size, dst_buf->data.buffer_size)) {
+                    memmove((uint8_t *)(uintptr_t)dst_buf->data.buffer_data + (size_t)writeOffset,
+                            (const uint8_t *)(uintptr_t)src_buf->data.buffer_data + (size_t)readOffset,
+                            (size_t)size);
+                } else {
+                    dst_buf->gpu_write_target = GL_TRUE;
+                }
                 dst_buf->cpu_shadow_pending = GL_FALSE;
                 mglBufferMarkWrite(dst_buf, kInitCopyBufferSubData, writeOffset, size, NULL, 0ull);
                 return;
+            }
+        }
+    }
+
+    /* Fast path for CPU-dirty staging buffer -> clean GPU arena (Sodium chunk
+     * upload): stream [readOffset, readOffset+size) through the v2 UMA upload
+     * ring directly into dst_buf via MGL_PKT_COPY_BUFFER with zero GPU stall
+     * and zero multi-MB CoW copy. */
+    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && !ctx->sync_strict &&
+        size > 0 && size <= (GLsizeiptr)(4u * 1024u * 1024u) &&
+        !(dst_buf->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
+        !(src_buf->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
+        !src_buf->gpu_write_target &&
+        src_buf->data.buffer_data != 0 &&
+        mgl_range_ok_size_t(readOffset, size, src_buf->data.buffer_size) &&
+        !dst_buf->cpu_shadow_pending &&
+        (dst_buf->data.dirty_bits & (DIRTY_BUFFER_DATA | DIRTY_BUFFER_ADDR)) == 0u &&
+        mglRenderBufferHandle(dst_buf)) {
+        const MGLResourceId dst_rid =
+            (MGLResourceId)mglRenderBufferEnsureV2ResourceId(dst_buf);
+        if (dst_rid != MGL_RESOURCE_ID_INVALID) {
+            uint32_t ring_rid = MGL_RESOURCE_ID_INVALID;
+            uint32_t ring_off = 0u;
+            void *ring_cpu = NULL;
+            if (mglRenderV2AllocUniformSlice((uint32_t)size, 16u,
+                                              &ring_rid, &ring_off, &ring_cpu) &&
+                ring_cpu && ring_rid != MGL_RESOURCE_ID_INVALID) {
+                const uint8_t *src_bytes =
+                    (const uint8_t *)(uintptr_t)src_buf->data.buffer_data + (size_t)readOffset;
+                memcpy(ring_cpu, src_bytes, (size_t)size);
+                MGLPayloadCopyBuf64 cp;
+                cp.src = (MGLResourceId)ring_rid;
+                cp.dst = dst_rid;
+                cp.src_offset = (uint64_t)ring_off;
+                cp.dst_offset = (uint64_t)writeOffset;
+                cp.size = (uint64_t)size;
+                if (mglRecPushCopyBuffer(ctx->fe_recorder, &cp) == 0) {
+                    dst_buf->v2_pending_blit_write = 1u;
+                    if (!mglRenderBufferOwnsCPUStorage(dst_buf) &&
+                        dst_buf->data.buffer_data != 0 &&
+                        mgl_range_ok_size_t(writeOffset, size, dst_buf->data.buffer_size)) {
+                        memmove((uint8_t *)(uintptr_t)dst_buf->data.buffer_data + (size_t)writeOffset,
+                                src_bytes, (size_t)size);
+                    }
+                    dst_buf->cpu_shadow_pending = GL_FALSE;
+                    mglBufferMarkWrite(dst_buf, kInitCopyBufferSubData, writeOffset, size, NULL, 0ull);
+                    return;
+                }
             }
         }
     }
@@ -2913,7 +2903,7 @@ void mglCopyBufferSubData(GLMContext ctx, GLenum readTarget, GLenum writeTarget,
     ERROR_CHECK_RETURN(checkTarget(ctx, writeTarget), GL_INVALID_ENUM);
 
     index = bufferIndexFromTarget(ctx, readTarget);
-    src_buf = STATE(buffers[index]);
+    src_buf = (ctx->state.buffers[index]);
 
     if (src_buf == NULL)
     {
@@ -2922,7 +2912,7 @@ void mglCopyBufferSubData(GLMContext ctx, GLenum readTarget, GLenum writeTarget,
     }
 
     index = bufferIndexFromTarget(ctx, writeTarget);
-    dst_buf = STATE(buffers[index]);
+    dst_buf = (ctx->state.buffers[index]);
 
     if (dst_buf == NULL)
     {
@@ -2978,7 +2968,7 @@ void mglClearBufferData(GLMContext ctx, GLenum target, GLenum internalformat, GL
     ERROR_CHECK_RETURN(checkTarget(ctx, target), GL_INVALID_ENUM);
 
     index = bufferIndexFromTarget(ctx, target);
-    ptr = STATE(buffers[index]);
+    ptr = (ctx->state.buffers[index]);
 
     if (ptr == NULL)
     {
@@ -3001,7 +2991,7 @@ void mglClearBufferSubData(GLMContext ctx, GLenum target, GLenum internalformat,
     ERROR_CHECK_RETURN(checkTarget(ctx, target), GL_INVALID_ENUM);
 
     index = bufferIndexFromTarget(ctx, target);
-    ptr = STATE(buffers[index]);
+    ptr = (ctx->state.buffers[index]);
 
     if (ptr == NULL)
     {
@@ -3069,7 +3059,7 @@ void *mglMapBuffer(GLMContext ctx, GLenum target, GLenum access)
     }
 
     index = bufferIndexFromTarget(ctx, target);
-    ptr = STATE(buffers[index]);
+    ptr = (ctx->state.buffers[index]);
 
     ERROR_CHECK_RETURN_VALUE((ptr != NULL), GL_INVALID_OPERATION, NULL);
 
@@ -3167,7 +3157,7 @@ GLboolean mglUnmapBuffer(GLMContext ctx, GLenum target)
     ERROR_CHECK_RETURN_VALUE(checkTarget(ctx, target), GL_INVALID_ENUM, GL_FALSE);
 
     index = bufferIndexFromTarget(ctx, target);
-    ptr = STATE(buffers[index]);
+    ptr = (ctx->state.buffers[index]);
 
     ERROR_CHECK_RETURN_VALUE((ptr != NULL), GL_INVALID_OPERATION, GL_FALSE);
 
@@ -3415,12 +3405,9 @@ void *mglMapBufferRange(GLMContext ctx, GLenum target, GLintptr offset, GLsizeip
         ERROR_RETURN_VALUE(GL_INVALID_OPERATION, NULL);
     }
 
-    if (access_flags & (GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT)) {
-        if (access_flags & GL_MAP_INVALIDATE_BUFFER_BIT) {
-            mglFlushPendingDrawsForBuffer(ctx, ptr);
-        } else if (!(access_flags & GL_MAP_UNSYNCHRONIZED_BIT)) {
-            mglFlushPendingDrawsForBufferRange(ctx, ptr, offset, length);
-        }
+    if ((access_flags & (GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT)) &&
+        !(access_flags & (GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_UNSYNCHRONIZED_BIT))) {
+        mglFlushPendingDrawsForBufferRange(ctx, ptr, offset, length);
     }
 
     /* PERF-001: read maps wait only when Metal may be ahead of the shadow
@@ -3564,12 +3551,9 @@ void *mglMapNamedBufferRange(GLMContext ctx, GLuint buffer, GLintptr offset, GLs
         ERROR_RETURN_VALUE(GL_INVALID_OPERATION, NULL);
     }
 
-    if (access & (GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT)) {
-        if (access & GL_MAP_INVALIDATE_BUFFER_BIT) {
-            mglFlushPendingDrawsForBuffer(ctx, ptr);
-        } else if (!(access & GL_MAP_UNSYNCHRONIZED_BIT)) {
-            mglFlushPendingDrawsForBufferRange(ctx, ptr, offset, length);
-        }
+    if ((access & (GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT)) &&
+        !(access & (GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_UNSYNCHRONIZED_BIT))) {
+        mglFlushPendingDrawsForBufferRange(ctx, ptr, offset, length);
     }
 
     /* PERF-001 / AUDIT-055: same wait policy as MapBufferRange. */
@@ -3652,7 +3636,7 @@ void mglFlushMappedBufferRange(GLMContext ctx, GLenum target, GLintptr offset, G
     }
 
     index = bufferIndexFromTarget(ctx, target);
-    ptr = STATE(buffers[index]);
+    ptr = (ctx->state.buffers[index]);
 
     ERROR_CHECK_RETURN((ptr != NULL), GL_INVALID_OPERATION);
 
@@ -3679,9 +3663,14 @@ void mglFlushMappedBufferRange(GLMContext ctx, GLenum target, GLintptr offset, G
     {
         GLintptr absolute_offset = ptr->mapped_offset + offset;
         mglRendererFlushBufferRange(ctx, ptr, absolute_offset, length);
+        const uint8_t *flush_bytes =
+            (const uint8_t *)(uintptr_t)ptr->data.buffer_data + absolute_offset;
+        const uint64_t flush_hash =
+            (ptr->target == GL_ELEMENT_ARRAY_BUFFER || mglTraceLogIsEnabled())
+                ? mglTraceHashBytes(flush_bytes, (size_t)length)
+                : 0ull;
         mglBufferMarkWrite(ptr, kInitMapWrite, absolute_offset, length,
-                           (const uint8_t *)(uintptr_t)ptr->data.buffer_data + absolute_offset,
-                           mglTraceHashBytes((const uint8_t *)(uintptr_t)ptr->data.buffer_data + absolute_offset, (size_t)length));
+                           flush_bytes, flush_hash);
     }
     else
     {
@@ -3733,9 +3722,14 @@ void mglFlushMappedNamedBufferRange(GLMContext ctx, GLuint buffer, GLintptr offs
 
     GLintptr absolute_offset = ptr->mapped_offset + offset;
     mglRendererFlushBufferRange(ctx, ptr, absolute_offset, length);
+    const uint8_t *flush_bytes =
+        (const uint8_t *)(uintptr_t)ptr->data.buffer_data + absolute_offset;
+    const uint64_t flush_hash =
+        (ptr->target == GL_ELEMENT_ARRAY_BUFFER || mglTraceLogIsEnabled())
+            ? mglTraceHashBytes(flush_bytes, (size_t)length)
+            : 0ull;
     mglBufferMarkWrite(ptr, kInitMapWrite, absolute_offset, length,
-                       (const uint8_t *)(uintptr_t)ptr->data.buffer_data + absolute_offset,
-                       mglTraceHashBytes((const uint8_t *)(uintptr_t)ptr->data.buffer_data + absolute_offset, (size_t)length));
+                       flush_bytes, flush_hash);
 }
 
 void mglBindBuffersRange(GLMContext ctx, GLenum target, GLuint first, GLsizei count, const GLuint *buffers, const GLintptr *offsets, const GLsizeiptr *sizes)
@@ -3792,14 +3786,10 @@ void mglBindBuffersRange(GLMContext ctx, GLenum target, GLuint first, GLsizei co
 
         if (name == 0u)
         {
-            BufferBaseTarget *base_slot = &STATE(buffer_base)[buffer_index].buffers[index];
-            if (base_slot->buffer != 0 || base_slot->buf != NULL ||
-                base_slot->offset != 0 || base_slot->size != 0) {
-                mglFlushPendingDraws(ctx);
-            }
+            BufferBaseTarget *base_slot = &(ctx->state.buffer_base)[buffer_index].buffers[index];
             bzero(base_slot, sizeof(BufferBaseTarget));
-            mglBufferBaseClearActive(&STATE(buffer_base)[buffer_index], index);
-            STATE(buffers[buffer_index]) = NULL;
+            mglBufferBaseClearActive(&(ctx->state.buffer_base)[buffer_index], index);
+            (ctx->state.buffers[buffer_index]) = NULL;
             mglSetGenericBufferBinding(ctx, target, 0u);
             mglMarkStateDirtyBits(&ctx->state, (DIRTY_BUFFER | DIRTY_BUFFER_BASE_STATE));
             continue;
@@ -3824,7 +3814,7 @@ void mglBufferStorage(GLMContext ctx, GLenum target, GLsizeiptr size, const void
     ERROR_CHECK_RETURN(checkTarget(ctx, target), GL_INVALID_ENUM);
 
     index = bufferIndexFromTarget(ctx, target);
-    ptr = STATE(buffers[index]);
+    ptr = (ctx->state.buffers[index]);
 
     ERROR_CHECK_RETURN((ptr != NULL), GL_INVALID_OPERATION);
     ERROR_CHECK_RETURN(!ptr->immutable_storage, GL_INVALID_OPERATION);
@@ -3907,7 +3897,7 @@ void mglGetBufferParameteriv(GLMContext ctx, GLenum target, GLenum pname, GLint 
     ERROR_CHECK_RETURN((params != NULL), GL_INVALID_OPERATION);
 
     index = bufferIndexFromTarget(ctx, target);
-    ptr = STATE(buffers[index]);
+    ptr = (ctx->state.buffers[index]);
 
     ERROR_CHECK_RETURN((ptr != NULL), GL_INVALID_OPERATION);
 
@@ -3997,7 +3987,7 @@ void mglGetBufferPointerv(GLMContext ctx, GLenum target, GLenum pname, void **pa
     ERROR_CHECK_RETURN((params != NULL), GL_INVALID_OPERATION);
 
     index = bufferIndexFromTarget(ctx, target);
-    ptr = STATE(buffers[index]);
+    ptr = (ctx->state.buffers[index]);
 
     ERROR_CHECK_RETURN((ptr != NULL), GL_INVALID_OPERATION);
 
@@ -4031,7 +4021,7 @@ void mglGetBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizei
     }
 
     index = bufferIndexFromTarget(ctx, target);
-    ptr = STATE(buffers[index]);
+    ptr = (ctx->state.buffers[index]);
 
     if (ptr == NULL)
     {
@@ -4072,9 +4062,9 @@ void mglGetBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizei
      * explicit BUFFER_UPDATE barrier still observe shader stores
      * (CTS advanced-sso-atomicCounters). */
     {
-        GLuint max_units = STATE(var).max_image_units;
+        GLuint max_units = (ctx->state.var).max_image_units;
         for (GLuint i = 0; i < max_units && i < TEXTURE_UNITS; i++) {
-            Texture *tex = STATE(image_units)[i].tex;
+            Texture *tex = (ctx->state.image_units)[i].tex;
             if (tex &&
                 tex->target == GL_TEXTURE_BUFFER &&
                 tex->texture_buffer == ptr) {
@@ -4311,7 +4301,7 @@ void mglBufferPageCommitmentARB(GLMContext ctx, GLenum target, GLintptr offset,
 
     ERROR_CHECK_RETURN(checkTarget(ctx, target), GL_INVALID_ENUM);
     index = bufferIndexFromTarget(ctx, target);
-    ptr = STATE(buffers[index]);
+    ptr = (ctx->state.buffers[index]);
     ERROR_CHECK_RETURN(ptr != NULL, GL_INVALID_OPERATION);
     ERROR_CHECK_RETURN(ptr->immutable_storage &&
                        (ptr->storage_flags & GL_SPARSE_STORAGE_BIT_ARB),

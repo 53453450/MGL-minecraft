@@ -32,9 +32,10 @@ extern "C" {
 int mglRendererBindFramebufferTexture(void *renderer, FBOAttachment *attachment,
                                       int is_draw_buffer);
 
-/* Bind every attachment of the currently bound framebuffer.  Returns 0 on a
- * NULL/invalid context or framebuffer, or when one attachment fails to bind. */
-int mglRendererBindFramebufferAttachmentTextures(void *renderer);
+/* Bind every attachment of `fbo`.  Returns 0 on a NULL/invalid framebuffer, or
+ * when one attachment fails to bind. */
+int mglRendererBindFramebufferAttachmentTextures(void *renderer,
+                                                 Framebuffer *fbo);
 
 #ifdef __cplusplus
 }

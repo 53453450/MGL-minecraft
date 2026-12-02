@@ -71,12 +71,13 @@ void mglTessBindPointSizeParamsToComputeEncoder(
     }
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
-    GLMState *state = areas.ctx ? areas.ctx->active_state : NULL;
+    GLMContext ctx = areas.ctx;
+    const float point_size = mglContextPointSize(ctx);
 
     float pointSizeParams[2] = {0.f, 0.f};
     mglTessFillPointSizeParams(
-        state && state->var.point_size > 0.0f ? state->var.point_size : 0.0f,
-        state && state->caps.program_point_size ? 1 : 0,
+        point_size > 0.0f ? point_size : 0.0f,
+        mglContextProgramPointSizeEnabled(ctx),
         pointSizeParams);
     (void)mglTessAppendComputeBytesOp(plan, temporaries, pointSizeParams,
                                       sizeof(pointSizeParams),

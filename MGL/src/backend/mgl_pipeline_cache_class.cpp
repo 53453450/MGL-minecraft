@@ -45,7 +45,6 @@
 #include "mgl_render_api_query.h"
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_shader_abi.h" /* MGL_AIR_CODEGEN_EPOCH (archive invalidation) */
-#include "mgl_types_state.h"
 
 #ifndef MGL_PLATFORM_SHELL_SMOKE
 

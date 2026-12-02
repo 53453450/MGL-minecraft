@@ -348,11 +348,17 @@ struct PipelineCacheOwner {
 struct BufferCowSlot {
     MTL::Buffer* buffer = nullptr;
     uint64_t lastUseGeneration = 0;
+    uint32_t v2_resource_id = 0u;
+    uint32_t v2_epoch = 0u;
 };
 
 struct BufferCowPool {
     ~BufferCowPool() {
         for (BufferCowSlot& slot : slots) {
+            if (slot.v2_resource_id != 0u) {
+                mglRenderV2RetireResource(slot.v2_resource_id);
+                slot.v2_resource_id = 0u;
+            }
             if (slot.buffer) slot.buffer->release();
         }
     }
@@ -675,12 +681,44 @@ inline void installBufferCowSnapshot(Buffer* owner,
     backend->mtl_data = snapshot.buffer;
     const uint64_t snapLen =
         snapshot.buffer ? static_cast<uint64_t>(snapshot.buffer->length()) : 0u;
-    backend->v2_resource_id = mglRenderV2SyncResource(
-        backend->v2_resource_id, MGL_RENDER_V2_RES_BUFFER, snapshot.buffer,
-        snapLen, false);
-    backend->v2_synced_epoch = backend->v2_resource_id ? mglRenderV2RuntimeEpoch() : 0u;
+    const uint32_t curEpoch = mglRenderV2RuntimeEpoch();
+    uint32_t nextResId = 0u;
+    uint8_t nextIsPooled = 0u;
+    if (snapshot.poolOwnsReference && snapshot.buffer && backend->cow_pool) {
+        BufferCowPool* pool = static_cast<BufferCowPool*>(backend->cow_pool);
+        for (BufferCowSlot& slot : pool->slots) {
+            if (slot.buffer == snapshot.buffer) {
+                if (slot.v2_resource_id == 0u || slot.v2_epoch != curEpoch) {
+                    if (slot.v2_resource_id != 0u) {
+                        mglRenderV2RetireResource(slot.v2_resource_id);
+                    }
+                    slot.v2_resource_id = mglRenderV2PublishDistinctResource(
+                        0u, MGL_RENDER_V2_RES_BUFFER, snapshot.buffer);
+                    slot.v2_epoch = slot.v2_resource_id ? curEpoch : 0u;
+                }
+                nextResId = slot.v2_resource_id;
+                nextIsPooled = nextResId ? 1u : 0u;
+                break;
+            }
+        }
+    }
+    if (nextResId == 0u && snapshot.buffer) {
+        nextResId = mglRenderV2PublishDistinctResource(
+            0u, MGL_RENDER_V2_RES_BUFFER, snapshot.buffer);
+        nextIsPooled = 0u;
+    }
+    if (backend->v2_resource_id != 0u &&
+        backend->v2_resource_id != nextResId &&
+        !backend->v2_resource_id_is_pooled) {
+        mglRenderV2RetireResource(backend->v2_resource_id);
+    }
+    backend->v2_resource_id = nextResId;
+    backend->v2_resource_id_is_pooled = nextIsPooled;
+    backend->v2_synced_epoch = backend->v2_resource_id ? curEpoch : 0u;
     backend->v2_synced_mtl = backend->v2_resource_id ? snapshot.buffer : nullptr;
-    backend->v2_synced_size = backend->v2_resource_id ? snapLen : 0u;
+    backend->v2_synced_size = backend->v2_resource_id
+        ? (owner ? static_cast<uint64_t>(owner->size) : snapLen)
+        : 0u;
 }
 
 struct SampledSamplerCacheEntry {

@@ -77,9 +77,9 @@ void mglDispatchCompute(GLMContext ctx, GLuint num_groups_x, GLuint num_groups_y
     if (!mglFeValidateDispatchSize(
             ctx->fe_state,
             num_groups_x, num_groups_y, num_groups_z,
-            (uint32_t)STATE(var).max_compute_work_group_count[0],
-            (uint32_t)STATE(var).max_compute_work_group_count[1],
-            (uint32_t)STATE(var).max_compute_work_group_count[2],
+            (uint32_t)(ctx->state.var).max_compute_work_group_count[0],
+            (uint32_t)(ctx->state.var).max_compute_work_group_count[1],
+            (uint32_t)(ctx->state.var).max_compute_work_group_count[2],
             mglComputeFeErrorSink, ctx)) {
         return;
     }
@@ -121,9 +121,9 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
     if (mglShouldSkipConditionalRender(ctx))
         return;
 
-    buf = STATE(buffers)[_DISPATCH_INDIRECT_BUFFER];
+    buf = (ctx->state.buffers)[_DISPATCH_INDIRECT_BUFFER];
     {
-        int has_buf = (STATE(var).dispatch_indirect_buffer_binding != 0 && buf != NULL) ? 1 : 0;
+        int has_buf = ((ctx->state.var).dispatch_indirect_buffer_binding != 0 && buf != NULL) ? 1 : 0;
         int non_persistent_mapped =
             (buf && buf->mapped && !(buf->access_flags & GL_MAP_PERSISTENT_BIT)) ? 1 : 0;
         if (!mglFeValidateIndirectBufferRange(ctx->fe_state,
@@ -148,12 +148,12 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
     if (!mglFeValidateDispatchSize(
             ctx->fe_state,
             groups[0], groups[1], groups[2],
-            STATE(var).max_compute_work_group_count[0] > 0
-                ? (uint32_t)STATE(var).max_compute_work_group_count[0] : UINT32_MAX,
-            STATE(var).max_compute_work_group_count[1] > 0
-                ? (uint32_t)STATE(var).max_compute_work_group_count[1] : UINT32_MAX,
-            STATE(var).max_compute_work_group_count[2] > 0
-                ? (uint32_t)STATE(var).max_compute_work_group_count[2] : UINT32_MAX,
+            (ctx->state.var).max_compute_work_group_count[0] > 0
+                ? (uint32_t)(ctx->state.var).max_compute_work_group_count[0] : UINT32_MAX,
+            (ctx->state.var).max_compute_work_group_count[1] > 0
+                ? (uint32_t)(ctx->state.var).max_compute_work_group_count[1] : UINT32_MAX,
+            (ctx->state.var).max_compute_work_group_count[2] > 0
+                ? (uint32_t)(ctx->state.var).max_compute_work_group_count[2] : UINT32_MAX,
             mglComputeFeErrorSink, ctx))
     {
         return;

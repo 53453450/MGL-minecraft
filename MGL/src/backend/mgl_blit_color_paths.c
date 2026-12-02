@@ -698,10 +698,10 @@ GLbitfield mglBlitDepthStencil(void *renderer, GLMContext glm_ctx, GLint src_x0,
 
     GLbitfield depth_stencil_mask =
         (GLbitfield)mglRenderClearMaskDepthStencilBits((uint32_t)mask);
-    if (depth_stencil_mask != 0u && glm_ctx->active_state->readbuffer &&
-        glm_ctx->active_state->framebuffer) {
-        Framebuffer *depth_read_fbo = glm_ctx->active_state->readbuffer;
-        Framebuffer *depth_draw_fbo = glm_ctx->active_state->framebuffer;
+    if (depth_stencil_mask != 0u && mglContextReadFramebuffer(glm_ctx) &&
+        mglContextFramebuffer(glm_ctx)) {
+        Framebuffer *depth_read_fbo = mglContextReadFramebuffer(glm_ctx);
+        Framebuffer *depth_draw_fbo = mglContextFramebuffer(glm_ctx);
         FBOAttachment *depth_read_attachment =
             mglRenderClearMaskHasDepth((uint32_t)depth_stencil_mask)
                 ? &depth_read_fbo->depth
@@ -758,13 +758,16 @@ GLbitfield mglBlitDepthStencil(void *renderer, GLMContext glm_ctx, GLint src_x0,
                 (uint32_t)depth_draw_subresource.level,
                 (uint32_t)depth_draw_subresource.slice,
                 (uint32_t)depth_draw_subresource.depthPlane);
-            mglBlitFillDSRectInput(
-                &ds_in, src_x0, src_y0, src_x1, src_y1, dst_x0, dst_y0, dst_x1,
-                dst_y1, glm_ctx->active_state->caps.scissor_test ? 1 : 0,
-                glm_ctx->active_state->var.scissor_box[0],
-                glm_ctx->active_state->var.scissor_box[1],
-                glm_ctx->active_state->var.scissor_box[2],
-                glm_ctx->active_state->var.scissor_box[3]);
+            {
+                int32_t scissor_box[4] = {0, 0, 0, 0};
+                mglContextScissorBox(glm_ctx, scissor_box);
+                mglBlitFillDSRectInput(
+                    &ds_in, src_x0, src_y0, src_x1, src_y1, dst_x0, dst_y0,
+                    dst_x1, dst_y1,
+                    mglContextScissorTestEnabled(glm_ctx) ? 1 : 0,
+                    scissor_box[0], scissor_box[1], scissor_box[2],
+                    scissor_box[3]);
+            }
             mglBlitFillDSMaskInput(
                 &ds_in, mglRenderClearMaskHasDepth((uint32_t)depth_stencil_mask),
                 mglRenderClearMaskHasStencil((uint32_t)depth_stencil_mask),
@@ -1046,11 +1049,13 @@ GLbitfield mglBlitDepthStencil(void *renderer, GLMContext glm_ctx, GLint src_x0,
                                     scissor_x1 = MAX((int64_t)0, MIN(scissor_x1, (int64_t)dst_tex_w));
                                     scissor_y0 = MAX((int64_t)0, MIN(scissor_y0, (int64_t)dst_tex_h));
                                     scissor_y1 = MAX((int64_t)0, MIN(scissor_y1, (int64_t)dst_tex_h));
-                                    if (glm_ctx && glm_ctx->active_state->caps.scissor_test) {
-                                        int64_t gl_scissor_x0 = glm_ctx->active_state->var.scissor_box[0];
-                                        int64_t gl_scissor_y0 = glm_ctx->active_state->var.scissor_box[1];
-                                        int64_t gl_scissor_x1 = gl_scissor_x0 + glm_ctx->active_state->var.scissor_box[2];
-                                        int64_t gl_scissor_y1 = gl_scissor_y0 + glm_ctx->active_state->var.scissor_box[3];
+                                    if (glm_ctx && mglContextScissorTestEnabled(glm_ctx)) {
+                                        int32_t scissor_box[4] = {0, 0, 0, 0};
+                                        mglContextScissorBox(glm_ctx, scissor_box);
+                                        int64_t gl_scissor_x0 = scissor_box[0];
+                                        int64_t gl_scissor_y0 = scissor_box[1];
+                                        int64_t gl_scissor_x1 = gl_scissor_x0 + scissor_box[2];
+                                        int64_t gl_scissor_y1 = gl_scissor_y0 + scissor_box[3];
                                         int64_t metal_scissor_y0 = gl_scissor_y0;
                                         int64_t metal_scissor_y1 = gl_scissor_y1;
                                         scissor_x0 = MAX(scissor_x0, gl_scissor_x0);
@@ -1115,13 +1120,18 @@ GLbitfield mglBlitDepthStencil(void *renderer, GLMContext glm_ctx, GLint src_x0,
                               mglRendererAttachmentTextureFor(
                                   glm_ctx, &depth_draw_fbo->stencil) ==
                                   depth_draw_object))) {
-                            mglBlitScaledStencil(
-                                renderer, &areas, depth_read_texture,
-                                depth_draw_texture, &ds_read_info,
-                                &ds_draw_info, src_x0, src_y0, src_x1, src_y1,
-                                dst_x0, dst_y0, dst_x1, dst_y1,
-                                glm_ctx->active_state->caps.scissor_test ? 1 : 0,
-                                glm_ctx->active_state->var.scissor_box);
+                            {
+                                int32_t scissor_box[4] = {0, 0, 0, 0};
+                                mglContextScissorBox(glm_ctx, scissor_box);
+                                mglBlitScaledStencil(
+                                    renderer, &areas, depth_read_texture,
+                                    depth_draw_texture, &ds_read_info,
+                                    &ds_draw_info, src_x0, src_y0, src_x1,
+                                    src_y1, dst_x0, dst_y0, dst_x1, dst_y1,
+                                    mglContextScissorTestEnabled(glm_ctx) ? 1
+                                                                         : 0,
+                                    (const GLint *)scissor_box);
+                            }
                             mglMarkTextureLevelRenderTargetWrittenImpl(
                                 depth_draw_object, depth_draw_attachment->level,
                                 "mgl_blit_color_paths.c", __LINE__);

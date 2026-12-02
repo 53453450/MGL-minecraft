@@ -48,7 +48,7 @@ int mglRenderPassSyncPipelineState(void *renderer,
 
 /* Flush-time PSO key resolution for the batch op stream: computes the
  * same 7-word pipeline-cache key the sync path would compute for the
- * current ctx->active_state, without encoder side effects.  MUST be
+ * current &ctx->state, without encoder side effects.  MUST be
  * called while the target batch's state is active (inside the per-batch
  * workspace restore) — record-time calls are unsafe because descriptor
  * generation materializes textures mid-frame.  Returns 1 and fills

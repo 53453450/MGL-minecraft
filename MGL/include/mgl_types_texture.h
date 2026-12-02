@@ -107,8 +107,7 @@ typedef struct TextureParameter_t {
  *   2. get.c         GL_MAX_TEXTURE_MAX_ANISOTROPY query response
  *   3. MGLRenderer+Texture.m  MTLSamplerDescriptor.maxAnisotropy cap
  * Drift between these causes either spec violation (query says 16, set
- * accepts 32) or Metal assertion (descriptor > device limit). Mirrors the
- * kMGLSnapshotBufferBaseTypes three-way sync discipline. */
+ * accepts 32) or Metal assertion (descriptor > device limit). */
 static const GLfloat kMGLMaxAnisotropyLimit = 16.0f;
 
 /* GL 4.6 §8.14.1 eq 8.8: biasmax is the implementation-defined constant

@@ -1173,7 +1173,7 @@ extern "C" int mglDrawGsRunDraw(GLMContext ctx, GLenum mode, GLint first,
     if (!input) {
         mglGsReport(ops, ctx, label ? label : "geometryDraw",
                          (GLenum)mglRenderErrorInvalidOperation());
-        ctx->active_state->dirty_bits = DIRTY_ALL;
+        mglContextMarkDirtyAll(ctx);
         return 1;
     }
     gparams.stage_in_stride = mglDrawGsResolveStageInStride(

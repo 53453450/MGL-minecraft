@@ -84,7 +84,7 @@ typedef enum MGLPrimitiveRestartEncodeResult {
     MGLPrimitiveRestartEncodeFailed = 2,
 } MGLPrimitiveRestartEncodeResult;
 
-/* The complete set of GLMState fields the draw-encode expansion tree reads:
+/* The complete set of MGLGlMachineState fields the draw-encode expansion tree reads:
  * polygon_mode (point/line emulation) and the primitive-restart triple.
  * Op-stream replay supplies these from recorded batch inputs instead of a
  * replay workspace; mglDrawEncodeStateFromCtx extracts them for the legacy
@@ -100,12 +100,12 @@ static inline MGLDrawEncodeState mglDrawEncodeStateFromCtx(GLMContext ctx)
 {
     MGLDrawEncodeState st;
     memset(&st, 0, sizeof(st));
-    if (ctx && ctx->active_state) {
-        st.polygon_mode = ctx->active_state->var.polygon_mode;
-        st.primitive_restart = ctx->active_state->caps.primitive_restart ? 1 : 0;
+    if (ctx) {
+        st.polygon_mode = ctx->state.var.polygon_mode;
+        st.primitive_restart = ctx->caps.primitive_restart ? 1 : 0;
         st.primitive_restart_fixed =
-            ctx->active_state->caps.primitive_restart_fixed_index ? 1 : 0;
-        st.primitive_restart_index = ctx->active_state->var.primitive_restart_index;
+            ctx->caps.primitive_restart_fixed_index ? 1 : 0;
+        st.primitive_restart_index = ctx->state.var.primitive_restart_index;
     }
     return st;
 }

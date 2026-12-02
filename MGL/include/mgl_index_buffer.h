@@ -170,9 +170,9 @@ static inline bool mglPrimitiveRestartIndexForType(GLMContext ctx,
         return false;
     }
     return mglPrimitiveRestartIndexForStateValues(
-        ctx->active_state->caps.primitive_restart ? 1 : 0,
-        ctx->active_state->caps.primitive_restart_fixed_index ? 1 : 0,
-        ctx->active_state->var.primitive_restart_index,
+        ctx->caps.primitive_restart ? 1 : 0,
+        ctx->caps.primitive_restart_fixed_index ? 1 : 0,
+        ctx->state.var.primitive_restart_index,
         indexType, outRestartIndex);
 }
 

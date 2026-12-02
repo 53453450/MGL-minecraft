@@ -30,6 +30,25 @@ extern "C" {
  * otherwise the separable pipeline's stage program. */
 Program *mglResolveProgramForStageFromState(GLMContext ctx, int stage);
 
+/* Live-state accessors (defs in frontend/state.c). Lowering/backends use these
+ * instead of naming active_state / including glm_context.h. */
+int mglContextHasLiveState(GLMContext ctx);
+Texture *mglContextActiveTexture(GLMContext ctx, unsigned unit);
+Texture *mglContextTextureUnitTexture(GLMContext ctx, unsigned unit,
+                                      unsigned type_index);
+Sampler *mglContextTextureSampler(GLMContext ctx, unsigned unit);
+unsigned mglContextActiveTextureMaskWord(GLMContext ctx, unsigned word);
+void mglContextClearActiveTextureMaskBit(GLMContext ctx, unsigned unit);
+GLbitfield mglContextDefaultFboClearBitmask(GLMContext ctx);
+void mglContextSetDefaultFboClearBitmask(GLMContext ctx, GLbitfield mask);
+void mglContextDefaultClearColor(GLMContext ctx, float out_rgba[4]);
+double mglContextDepthClearValue(GLMContext ctx);
+GLuint mglContextPatchVertices(GLMContext ctx);
+TransformFeedback *mglContextTransformFeedback(GLMContext ctx);
+int mglContextRasterizerDiscardEnabled(GLMContext ctx);
+void mglContextSetDirtyBitsAll(GLMContext ctx);
+ImageUnit *mglContextImageUnit(GLMContext ctx, unsigned unit);
+
 /* Identity of the program the current draw would use (restored/scheduled), as
  * the trace log and pipeline-cache keys see it. */
 GLuint mglCurrentRenderProgramKey(GLMContext ctx);
@@ -342,8 +361,6 @@ int mglRenderExecuteIndirectCommands(void *render_encoder,
                                         void *indirect_buffer,
                                         uint64_t location,
                                         uint64_t length);
-
-int mglRenderReplayBatchDrawsForRenderEncoderOwner(MGLRenderEncoderOwner *render_encoder_owner, const MGLRenderReplayBatch *batch, char *err, size_t errcap);
 
 int mglRenderUseRenderResourceForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *resource, uint32_t usage, uint32_t stages);
 

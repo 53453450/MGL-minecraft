@@ -62,10 +62,6 @@
 
 /* MGL_STATE() from MGLRenderer_Private.h, in C (the same twin as
  * mgl_compute_bind.c). */
-static GLMState *mglTessStageBindState(const MGLRendererStateView *areas)
-{
-    return areas->ctx ? areas->ctx->active_state : NULL;
-}
 
 /* The command record the render pass manager publishes. */
 static void *mglTessStageBindCommandBufferOwner(
@@ -521,14 +517,14 @@ bool mglTessPlanTextureBinds(void *renderer, const MGLTessTextureBind *binds,
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
 
-    if (!binds || !plan || !ctx || !ctx->active_state) {
+    if (!binds || !plan || !ctx || !mglContextHasLiveState(ctx)) {
         return binds == NULL || count == 0u;
     }
     for (uint32_t i = 0; i < count; i++) {
         const MGLTessTextureBind *bind = &binds[i];
         void *texture = NULL;
         Texture *ptr = NULL;
-        GLMState *state = mglTessStageBindState(&areas);
+        __typeof__(mglPdStateView(&areas)) state = mglPdStateView(&areas);
         if (mglTessTextureBindIsStorage(bind->kind)) {
             ptr = state->image_units[bind->gl_unit].tex;
             if (ptr) {

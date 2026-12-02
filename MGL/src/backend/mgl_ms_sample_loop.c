@@ -58,7 +58,7 @@ static _Thread_local MGLPostDepthSnapshot s_postDepthSnapshot;
 static Texture *mglDrawEmulatedMSTargetTexture(GLMContext ctx)
 {
     Texture *tex = mglDrawEmulatedMSColor0Texture(ctx);
-    Framebuffer *fbo = ctx->active_state->framebuffer;
+    Framebuffer *fbo = mglContextFramebuffer(ctx);
     if (!tex && fbo) {
         tex = mglDrawEmulatedMSAttachmentTexture(ctx, &fbo->depth);
     }
@@ -151,7 +151,7 @@ static void mglPostDepthSnapshotRelease(void)
 static void mglSnapshotMSDepthStencilPlanes(void *renderer, GLMContext ctx,
                                             GLint samples)
 {
-    Framebuffer *fbo = ctx->active_state->framebuffer;
+    Framebuffer *fbo = mglContextFramebuffer(ctx);
     if (!fbo || !mglPostDepthCoverageProgram(ctx)) {
         return;
     }
@@ -267,24 +267,14 @@ int mglRendererBindPostDepthCoverageInputs(void *renderer, GLMContext ctx,
                                     MGL_AIR_BUILTIN_POST_DEPTH_COVERAGE)) {
         return 1;
     }
-    const GLMState *state = ctx ? ctx->active_state : NULL;
-    if (!state) {
+    if (!mglContextHasLiveState(ctx)) {
         return 0;
     }
     MGLRenderDepthStencilValues ds;
-    memset(&ds, 0, sizeof(ds));
-    ds.depth_test = state->caps.depth_test ? 1u : 0u;
-    ds.stencil_test = state->caps.stencil_test ? 1u : 0u;
-    ds.depth_func = (uint32_t)state->var.depth_func;
-    ds.stencil_func = (uint32_t)state->var.stencil_func;
-    ds.stencil_ref = (uint32_t)state->var.stencil_ref;
-    ds.stencil_value_mask = (uint32_t)state->var.stencil_value_mask;
-    ds.stencil_back_func = (uint32_t)state->var.stencil_back_func;
-    ds.stencil_back_ref = (uint32_t)state->var.stencil_back_ref;
-    ds.stencil_back_value_mask = (uint32_t)state->var.stencil_back_value_mask;
+    mglContextFillDepthStencilValues(ctx, &ds);
     return mglRendererBindPostDepthCoverageInputsValues(
         renderer, fragment_program, &ds,
-        mglRasterTargetStoresGLOrder(state) ? 1 : 0);
+        mglContextTargetStoresGLOrder(ctx));
 }
 
 int mglRendererRunEmulatedMSSampleDrawLoopIfNeeded(
@@ -308,13 +298,13 @@ int mglRendererRunEmulatedMSSampleDrawLoopIfNeeded(
     mglPlatformShellSetMSSampleState(renderer, 1, 0, 0);
     for (GLint s = 0; s < samples; s++) {
         if (masked &&
-            !(ctx->active_state->var.sample_mask_value & (1u << s))) {
+            !(mglContextSampleMaskValue(ctx) & (1u << s))) {
             continue;
         }
         mglPlatformShellSetMSSampleState(renderer, 1, s, s);
         mglRendererEndRenderEncodingLocked(renderer);
-        mglMarkStateDirtyBits(ctx->active_state, DIRTY_FBO);
-        Framebuffer *fbo = ctx->active_state->framebuffer;
+        mglContextMarkStateDirtyBits(ctx, DIRTY_FBO);
+        Framebuffer *fbo = mglContextFramebuffer(ctx);
         if (fbo) {
             fbo->dirty_bits |= DIRTY_FBO_BINDING;
         }
@@ -352,7 +342,7 @@ void mglRendererBroadcastEmulatedMSSamplePlanesAfterDrawIfNeeded(void *renderer,
     if (mglPlatformShellMSSampleInLoop(renderer)) {
         return;
     }
-    Framebuffer *fbo = ctx->active_state->framebuffer;
+    Framebuffer *fbo = mglContextFramebuffer(ctx);
     if (!fbo) {
         return;
     }

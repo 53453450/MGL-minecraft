@@ -283,9 +283,9 @@ Texture *currentTexture(GLMContext ctx, GLuint index)
 {
     GLuint active_texture;
 
-    active_texture = STATE(active_texture);
+    active_texture = (ctx->state.active_texture);
 
-    return STATE(texture_units[active_texture].textures[index]);
+    return (ctx->state.texture_units[active_texture].textures[index]);
 }
 
 Texture *newTexObj(GLMContext ctx, GLenum target)
@@ -321,7 +321,7 @@ Texture *newTexObj(GLMContext ctx, GLenum target)
 
     ptr->name = TEX_OBJ_RES_NAME;
     if (ctx)
-        ptr->identity_generation = ctx->state.texture_table.deletion_generation;
+        ptr->identity_generation = ctx->objects.texture_table.deletion_generation;
     ptr->target = object_target;
     ptr->index = index;
 
@@ -395,7 +395,7 @@ Texture *getTexture(GLMContext ctx, GLenum target, GLuint texture)
     if (!ctx || texture == 0)
         return NULL;
 
-    ptr = (Texture *)searchHashTable(&STATE(texture_table), texture);
+    ptr = (Texture *)searchHashTable(&(ctx->objects.texture_table), texture);
 
     if (!ptr)
     {
@@ -403,7 +403,7 @@ Texture *getTexture(GLMContext ctx, GLenum target, GLuint texture)
         if (!ptr)
             return NULL;
 
-        insertHashElement(&STATE(texture_table), texture, ptr);
+        insertHashElement(&(ctx->objects.texture_table), texture, ptr);
     }
     else if (ptr->target != target)
     {
@@ -426,7 +426,7 @@ int isTexture(GLMContext ctx, GLuint texture)
     if (!ctx || texture == 0)
         return 0;
 
-    ptr = (Texture *)searchHashTable(&STATE(texture_table), texture);
+    ptr = (Texture *)searchHashTable(&(ctx->objects.texture_table), texture);
 
     if (ptr)
         return 1;
@@ -441,7 +441,7 @@ Texture *findTexture(GLMContext ctx, GLuint texture)
     if (!ctx || texture == 0)
         return NULL;
 
-    ptr = (Texture *)searchHashTable(&STATE(texture_table), texture);
+    ptr = (Texture *)searchHashTable(&(ctx->objects.texture_table), texture);
 
     return ptr;
 }
@@ -453,7 +453,7 @@ GLboolean mglTextureUnitHasAnyBinding(GLMContext ctx, GLuint unit)
     }
 
     for (GLuint i = 0; i < _MAX_TEXTURE_TYPES; i++) {
-        if (STATE(texture_units[unit].textures[i])) {
+        if ((ctx->state.texture_units[unit].textures[i])) {
             return GL_TRUE;
         }
     }
@@ -467,10 +467,10 @@ Texture *mglChooseTextureUnitActiveBinding(GLMContext ctx, GLuint unit)
         return NULL;
     }
 
-    Texture *active = STATE(active_textures[unit]);
+    Texture *active = (ctx->state.active_textures[unit]);
     if (active) {
         for (GLuint i = 0; i < _MAX_TEXTURE_TYPES; i++) {
-            if (STATE(texture_units[unit].textures[i]) == active) {
+            if ((ctx->state.texture_units[unit].textures[i]) == active) {
                 return active;
             }
         }
@@ -492,7 +492,7 @@ Texture *mglChooseTextureUnitActiveBinding(GLMContext ctx, GLuint unit)
     };
 
     for (size_t i = 0; i < sizeof(fallback_order) / sizeof(fallback_order[0]); i++) {
-        Texture *tex = STATE(texture_units[unit].textures[fallback_order[i]]);
+        Texture *tex = (ctx->state.texture_units[unit].textures[fallback_order[i]]);
         if (tex) {
             return tex;
         }
@@ -511,11 +511,11 @@ void mglUpdateTextureUnitActiveMask(GLMContext ctx, GLuint unit)
     GLuint mask_index = unit / 32u;
     GLuint mask = 1u << (unit % 32u);
 
-    STATE(active_textures[unit]) = active;
+    (ctx->state.active_textures[unit]) = active;
     if (mglTextureUnitHasAnyBinding(ctx, unit)) {
-        STATE(active_texture_mask[mask_index]) |= mask;
+        (ctx->state.active_texture_mask[mask_index]) |= mask;
     } else {
-        STATE(active_texture_mask[mask_index]) &= ~mask;
+        (ctx->state.active_texture_mask[mask_index]) &= ~mask;
     }
 }
 
@@ -541,7 +541,7 @@ Texture *getTex(GLMContext ctx, GLuint name, GLenum target)
         
         // Create default texture if none exists for this target
         if (!ptr) {
-            GLuint active_texture = STATE(active_texture);
+            GLuint active_texture = (ctx->state.active_texture);
             ptr = newTexObj(ctx, target);
             if (!ptr) {
                 fprintf(stderr,
@@ -550,9 +550,9 @@ Texture *getTex(GLMContext ctx, GLuint name, GLenum target)
                         active_texture);
                 return NULL;
             }
-            STATE(texture_units[active_texture].textures[index]) = ptr;
+            (ctx->state.texture_units[active_texture].textures[index]) = ptr;
             mglUpdateTextureUnitActiveMask(ctx, active_texture);
-            mglMarkStateDirtyBits(ctx->active_state, DIRTY_TEX_BINDING);
+            mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX_BINDING);
             fprintf(stderr, "MGL: Created default texture for target 0x%x\n", target);
         }
     }
@@ -644,29 +644,29 @@ void mglGenTextures(GLMContext ctx, GLsizei n, GLuint *textures)
 
     while(n--)
     {
-        GLuint name = getNewName(&STATE(texture_table));
+        GLuint name = getNewName(&(ctx->objects.texture_table));
         *textures++ = name;
         if (MGL_VERBOSE_TEXTURE_BIND_LOGS) {
             fprintf(stderr,
                     "MGL TRACE GenTextures call=%llu generated=%u currentName=%u tableCount=%zu tableCap=%zu\n",
                     (unsigned long long)call_id,
                     name,
-                    STATE(texture_table).current_name,
-                    STATE(texture_table).count,
-                    STATE(texture_table).size);
+                    (ctx->objects.texture_table).current_name,
+                    (ctx->objects.texture_table).count,
+                    (ctx->objects.texture_table).size);
         } else if (mglTraceLogIsEnabled() &&
                    (call_id <= 32ull || (call_id % 4096ull) == 0ull)) {
             mglTraceLogExternal("MGL TRACE GenTextures call=%llu generated=%u currentName=%u tableCount=%zu tableCap=%zu",
                                 (unsigned long long)call_id,
                                 name,
-                                STATE(texture_table).current_name,
-                                STATE(texture_table).count,
-                                STATE(texture_table).size);
+                                (ctx->objects.texture_table).current_name,
+                                (ctx->objects.texture_table).count,
+                                (ctx->objects.texture_table).size);
         }
 
         // TEX_OBJ_RES_NAME has special name.. skip it
-        if (STATE(texture_table.current_name) == TEX_OBJ_RES_NAME)
-            getNewName(&STATE(texture_table));
+        if ((ctx->objects.texture_table.current_name) == TEX_OBJ_RES_NAME)
+            getNewName(&(ctx->objects.texture_table));
     }
 }
 

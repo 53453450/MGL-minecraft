@@ -16,6 +16,21 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Live GL inputs for generatePipelineDescriptorState (backend never names MGLGlMachineState). */
+typedef struct MGLPipelineDescLiveView_t {
+    Framebuffer *framebuffer;
+    uint32_t max_color_attachments;
+    GLuint program_name;
+    GLuint program_pipeline_binding;
+    GLenum logic_op_mode;
+    uint8_t rasterizer_discard;
+    uint8_t sample_alpha_to_coverage;
+    uint8_t sample_alpha_to_one;
+    uint8_t color_logic_op;
+    uint8_t framebuffer_srgb;
+    uint8_t blendi[MAX_COLOR_ATTACHMENTS];
+} MGLPipelineDescLiveView;
+
 void mglFillLodBiasPack(GLMContext ctx, Program *prog, int stage,                               float *pack /* [4 + TEXTURE_UNITS] */);
 void mglFillLodBiasPackFromUnits(GLMContext ctx, Program *prog, int stage,
                                  Framebuffer *fbo,
@@ -32,8 +47,8 @@ void mglFillSamplerWrapTableFromUnits(Program *prog, int stage,
 /* 1 if any sampler slot used by prog/stage has GL_MIN/GL_MAX reduction. */
 int mglProgramBoundSamplersNeedReduction(GLMContext ctx, Program *prog,
                                         int stage);
-GLMState *mglPdState(const MGLRendererStateAreas *areas) /* C5-EXEMPT: read helper for the write side */;
-GLMState *mglPdStateView(const MGLRendererStateView *view);
+MGLGlMachineState *mglPdState(const MGLRendererStateAreas *areas) /* C5-EXEMPT: read helper for the write side */;
+MGLGlMachineState *mglPdStateView(const MGLRendererStateView *view);
 void *mglRenderPassDefaultDrawBufferAttachment(    MGLRendererBackendHandle *backend, GLuint drawBufferIndex,    MGLRendererBackendDefaultDrawBufferAttachmentKind kind);
 bool mglRenderPassGetPersistentState(    const MGLCommandState *commandState,    MGLRenderPassState *stateOut);
 void *mglRenderPassTextureFromSnapshot(    const MGLRenderPassState *state,    uint32_t attachmentKind,    size_t colorIndex);
@@ -69,7 +84,7 @@ uint64_t mglPdRenderTargetHeightFor(const MGLCommandState *commandState);
 /* Explicit view for mglRenderPassBindDrawBuiltinSlotsWithView: lets the
  * op-stream batch path bind built-in shader slots from recorded batch
  * fields + op-stream texture/sampler tables without constructing a merged
- * GLMState copy. */
+ * MGLGlMachineState copy. */
 typedef struct MGLDrawBuiltinSlotsView {
     Program *vertex_program;
     Program *fragment_program;
@@ -92,7 +107,7 @@ int mglRenderPassBindDrawBuiltinSlotsWithView(
     void *renderer, GLMContext ctx, const MGLDrawBuiltinSlotsView *view,
     int draw_command);
 
-/* Legacy wrapper deriving the view from ctx->active_state. */
+/* Legacy wrapper deriving the view from &ctx->state. */
 int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx,
                                       Program *fragmentProgram,
                                       int draw_command);

@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include "mgl_env_flags.h"
 #include "mgl_metal_ref.h"
+#include "mgl_render_api_v2.h"
 
 #include <stdatomic.h>
 #include <os/log.h>
@@ -469,6 +470,25 @@ void mglPrintPerfSummary(double frame_interval_ms)
           c.flush_op_stream_only, c.batch_op_stream_issue,
           c.batch_ops_recorded, c.batch_ops_mismatch,
           c.batch_ops_replay, c.batch_ops_replay_fallback);
+    {
+        static MGLRenderV2PerfSnapshot s_prev_v2 = {0};
+        MGLRenderV2PerfSnapshot cur_v2 = {0};
+        mglRenderV2GetPerfSnapshot(&cur_v2);
+        const uint64_t div = interval > 1 ? interval : 1;
+        fprintf(mglPerfOutputStream(),
+                "\nMGL PERF_V2(avg/%llu): passes=%.1f draws=%.1f mdi=%.1f blits=%.1f "
+                "barriers=%.1f signals=%.1f commits=%.1f psoSkip=%llu\n",
+                (unsigned long long)div,
+                (double)(cur_v2.passes_opened - s_prev_v2.passes_opened) / (double)div,
+                (double)(cur_v2.draws_issued - s_prev_v2.draws_issued) / (double)div,
+                (double)(cur_v2.multi_draw_batches - s_prev_v2.multi_draw_batches) / (double)div,
+                (double)(cur_v2.blit_copies - s_prev_v2.blit_copies) / (double)div,
+                (double)(cur_v2.barriers_emitted - s_prev_v2.barriers_emitted) / (double)div,
+                (double)(cur_v2.timeline_signals - s_prev_v2.timeline_signals) / (double)div,
+                (double)(cur_v2.commits - s_prev_v2.commits) / (double)div,
+                (unsigned long long)(cur_v2.pso_skips - s_prev_v2.pso_skips));
+        s_prev_v2 = cur_v2;
+    }
     mglPrintPerfTallies(mglPerfOutputStream(), interval > 1 ? interval : 1);
 
     if (frame_interval_ms > 33.0) {

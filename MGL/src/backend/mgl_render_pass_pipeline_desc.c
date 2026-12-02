@@ -83,7 +83,8 @@ int mglRenderPassGeneratePipelineDescriptorState(
     MGLTessellationState *tess = areas.tessellation;
     MGLGeometryState *geom = areas.geometry;
     MGLCommandState *commandState = areas.command;
-    GLMState *glState = mglPdState(&areas);
+    MGLPipelineDescLiveView live;
+    mglContextFillPipelineDescLiveView(ctx, &live);
     MGLRenderPipelineDescriptorState *desc =
         (MGLRenderPipelineDescriptorState *)state;
 
@@ -134,7 +135,7 @@ int mglRenderPassGeneratePipelineDescriptorState(
         fragmentProgram ? fragmentProgram->name : 0u;
     const int rasterizerDiscard =
         (tessVertexCapture || cullDistanceCapture ||
-         glState->caps.rasterizer_discard) ? 1 : 0;
+         live.rasterizer_discard) ? 1 : 0;
 
     /* A missing fragment stage is legal; only the vertex stage is mandatory.
      * AGX still needs a stub FS so Metal rasterization stays on — otherwise
@@ -143,8 +144,8 @@ int mglRenderPassGeneratePipelineDescriptorState(
         fprintf(stderr,
                 "MGL PIPELINE DESC fail: missing stage program key=%u vs=%p fs=%p current=%u pipeline=%u\n",
                 (unsigned)renderProgramKey, (void *)vertexProgram,
-                (void *)fragmentProgram, (unsigned)glState->program_name,
-                (unsigned)glState->var.program_pipeline_binding);
+                (void *)fragmentProgram, (unsigned)live.program_name,
+                (unsigned)live.program_pipeline_binding);
         return 0;
     }
 
@@ -304,9 +305,9 @@ int mglRenderPassGeneratePipelineDescriptorState(
          * Resolve the format early (read-only; the FBO walk below re-binds
          * the same textures) and pick the matching zero-return variant. */
         uint32_t stubColor0 = mglRenderInvalidPixelFormat();
-        if (glState->framebuffer) {
-            Framebuffer *stubFbo = glState->framebuffer;
-            for (int i = 0; i < glState->max_color_attachments; i++) {
+        if (live.framebuffer) {
+            Framebuffer *stubFbo = live.framebuffer;
+            for (int i = 0; i < live.max_color_attachments; i++) {
                 if (!stubFbo->color_attachments[i].texture) {
                     if ((stubFbo->color_attachment_bitfield >> (i + 1)) == 0) {
                         break;
@@ -458,10 +459,10 @@ int mglRenderPassGeneratePipelineDescriptorState(
         rasterizerDiscard, fragmentFunction ? 1 : 0);
 
     /* Attachment formats: FBO attachment -> pass/drawable/context fallback. */
-    if (glState->framebuffer) {
-        Framebuffer *fbo = glState->framebuffer;
+    if (live.framebuffer) {
+        Framebuffer *fbo = live.framebuffer;
 
-        for (int i = 0; i < glState->max_color_attachments; i++) {
+        for (int i = 0; i < live.max_color_attachments; i++) {
             if (fbo->color_attachments[i].texture) {
                 Texture *tex = mglRendererAttachmentTextureFor(
                     ctx, &fbo->color_attachments[i]);
@@ -585,7 +586,7 @@ int mglRenderPassGeneratePipelineDescriptorState(
 
     const int color0IsIntentionallyDisabled =
         mglRenderColor0IntentionallyDisabled(
-            glState->framebuffer ? 1 : 0,
+            live.framebuffer ? 1 : 0,
             (uint32_t)mglMetalDrawBufferAt(ctx, 0u)) != 0;
 
     if (!color0IsIntentionallyDisabled &&
@@ -637,9 +638,9 @@ int mglRenderPassGeneratePipelineDescriptorState(
     }
 
     desc->alpha_to_coverage_enabled =
-        glState->caps.sample_alpha_to_coverage ? 1 : 0;
+        live.sample_alpha_to_coverage ? 1 : 0;
     desc->alpha_to_one_enabled =
-        glState->caps.sample_alpha_to_one ? 1 : 0;
+        live.sample_alpha_to_one ? 1 : 0;
 
     for (int i = 0; i < MAX_COLOR_ATTACHMENTS; i++) {
         if (mglRenderSkipInvalidColorAttachment(desc->color_format[i])) {
@@ -662,11 +663,11 @@ int mglRenderPassGeneratePipelineDescriptorState(
         /* The advanced-blend FS variant writes the blended color itself;
          * with a logical operation enabled blending is off (§17.3.9). */
         const int shaderBlended =
-            glState->caps.color_logic_op ||
+            live.color_logic_op ||
             (i == 0 && fragmentProgram &&
              fragmentProgram->active_advanced_blend >= 0);
         desc->blending_enabled_mask |= mglRenderBlendingEnabledMaskBit(
-            (glState->caps.blendi[i] && !shaderBlended) ? 1 : 0, i);
+            (live.blendi[i] && !shaderBlended) ? 1 : 0, i);
         desc->source_rgb_blend_factor[i] = blend.source_rgb_factor;
         desc->destination_rgb_blend_factor[i] = blend.destination_rgb_factor;
         desc->source_alpha_blend_factor[i] = blend.source_alpha_factor;
@@ -676,7 +677,7 @@ int mglRenderPassGeneratePipelineDescriptorState(
     }
 
     if (mglRenderClearColorWriteMasks(
-            (glState->caps.rasterizer_discard || used_fs_stub) ? 1 : 0,
+            (live.rasterizer_discard || used_fs_stub) ? 1 : 0,
             tessVertexCapture ? 1 : 0, cullDistanceCapture ? 1 : 0)) {
         for (int i = 0; i < MAX_COLOR_ATTACHMENTS; i++) {
             desc->color_write_mask[i] = 0u;
@@ -710,11 +711,11 @@ int mglRenderPassGeneratePipelineDescriptorState(
     /* GL 4.6 §17.3.9: a fragment variant applies the logical operation
      * against every render target whose format it affects; COPY writes the
      * fragment color unchanged. */
-    if (glState->caps.color_logic_op && fragmentProgram && fragmentFunction &&
-        !fragmentCarrierAbi && glState->var.logic_op_mode != GL_COPY) {
+    if (live.color_logic_op && fragmentProgram && fragmentFunction &&
+        !fragmentCarrierAbi && live.logic_op_mode != GL_COPY) {
         MGLLogicOpVariant variant;
         memset(&variant, 0, sizeof variant);
-        variant.op = mglRenderLogicOpIndex((uint32_t)glState->var.logic_op_mode);
+        variant.op = mglRenderLogicOpIndex((uint32_t)live.logic_op_mode);
         int affected = 0;
         for (int i = 0; i < MGL_LOGIC_OP_MAX_TARGETS && i < MAX_COLOR_ATTACHMENTS;
              i++) {
@@ -723,7 +724,7 @@ int mglRenderPassGeneratePipelineDescriptorState(
             }
             variant.target_class[i] = mglRenderLogicOpTargetClass(
                 desc->color_format[i],
-                glState->caps.framebuffer_srgb ? 1 : 0);
+                live.framebuffer_srgb ? 1 : 0);
             affected |= variant.target_class[i] != MGL_LOGIC_OP_RT_PASSTHROUGH;
         }
         if (affected) {
@@ -747,7 +748,7 @@ int mglRenderPassGeneratePipelineDescriptorState(
         !used_fs_stub && !fragmentCarrierAbi && !rasterizerDiscard &&
         !tessVertexCapture && !cullDistanceCapture && !geometryExpansion &&
         !tessCompute && !desc->alpha_to_coverage_enabled &&
-        !desc->alpha_to_one_enabled && !glState->caps.color_logic_op &&
+        !desc->alpha_to_one_enabled && !live.color_logic_op &&
         (desc->depth_format != 0u || desc->stencil_format != 0u)) {
         int hasColor = 0;
         for (int i = 0; i < MAX_COLOR_ATTACHMENTS; i++) {

@@ -225,7 +225,7 @@ int mglRenderPassBuildPipelineStateOnCacheMiss(
     mglRendererFillStateView(renderer, &areas);
     const MGLPipelineCachePort cache = mglRendererPipelineCachePort(renderer);
     GLMContext ctx = areas.ctx;
-    GLMState *state = areas.ctx ? areas.ctx->active_state : NULL;
+    __typeof__(mglPdStateView(&areas)) state = mglPdStateView(&areas);
     MGLGPURecoveryState *recovery = areas.gpu_recovery;
     Program *currentProgram = mglResolveProgramFromState(ctx);
     Program *currentVertexProgram =
@@ -836,11 +836,11 @@ int mglRenderPassBuildPipelineStateOnCacheMiss(
  * laid out as [gl_layer][sample] with a fixed eight-slice stride. */
 static uint32_t mglPdGeometryMeshLayerStride(GLMContext context)
 {
-    if (!context || !context->active_state) {
+    Framebuffer *fbo = mglContextFramebuffer(context);
+    if (!fbo) {
         return 1u;
     }
-    return mglFramebufferMultisampleLayerStride(
-        context->active_state->framebuffer);
+    return mglFramebufferMultisampleLayerStride(fbo);
 }
 
 /* mglGeometryPipelineFunctionKey() from MGLRenderer+RenderPass.m: the backend
@@ -895,7 +895,7 @@ void *mglRenderPassResolvedPipelineState(void *renderer)
  * mglRenderPassPipelineKeyWordsForContext (record-time, batch op stream)
  * so both produce bit-identical keys for the same GL state. */
 static void mglPdFillPipelineCacheKeyWords(
-    void *renderer, GLMContext ctx, const GLMState *state,
+    void *renderer, GLMContext ctx,
     const MGLRenderPipelineDescriptorState *psoState,
     Program *currentVertexProgram, Program *currentFragmentProgram,
     const MGLTessellationState *tessellation,
@@ -903,6 +903,7 @@ static void mglPdFillPipelineCacheKeyWords(
     uint64_t *pipelineSigOut, uint64_t *vertexSigOut,
     uint64_t keyWords[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS])
 {
+    const __typeof__(ctx->state) *state = &ctx->state;
     const uint64_t pipelineSig =
         mglPipelineDescriptorSignatureFromState(psoState);
     const uint64_t vertexSig =
@@ -948,7 +949,7 @@ static void mglPdFillPipelineCacheKeyWords(
                          /* Logical-operation FS variant: op + 1 (the
                           * render target classes follow from the
                           * color formats in the descriptor). */
-                         | ((uint64_t)(state->caps.color_logic_op
+                         | ((uint64_t)(ctx->caps.color_logic_op
                                            ? mglRenderLogicOpIndex((uint32_t)state->var.logic_op_mode) + 1u
                                            : 0u)
                             << 6));
@@ -982,7 +983,7 @@ static void mglPdFillPipelineCacheKeyWords(
 
 /* Flush-time PSO key resolution for the batch op stream: runs the same
  * descriptor generation + key computation the sync path runs, against
- * the CURRENT ctx->active_state.  Callers must invoke it while the
+ * the CURRENT live GL state.  Callers must invoke it while the
  * target batch's state is actually active — i.e. inside the per-batch
  * workspace restore, never at record time: generatePipelineDescriptor-
  * State materializes attachment textures (render-target recreate + GPU
@@ -1003,8 +1004,7 @@ int mglRenderPassPipelineKeyWordsForContext(
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
     GLMContext ctx = areas.ctx;
-    GLMState *state = ctx ? ctx->active_state : NULL;
-    if (!ctx || !state) {
+    if (!ctx || !mglContextHasLiveState(ctx)) {
         return 0;
     }
     const MGLTessellationState *tessellation = areas.tessellation;
@@ -1037,7 +1037,7 @@ int mglRenderPassPipelineKeyWordsForContext(
 
     uint64_t pipelineSig = 0, vertexSig = 0;
     mglPdFillPipelineCacheKeyWords(
-        renderer, ctx, state, &psoState, currentVertexProgram,
+        renderer, ctx, &psoState, currentVertexProgram,
         currentFragmentProgram, tessellation, geometry, currentProgramName,
         &pipelineSig, &vertexSig, key_words);
     return 1;
@@ -1071,7 +1071,7 @@ int mglRenderPassSyncPipelineState(void *renderer,
     mglRendererFillStateView(renderer, &areas);
     const MGLPipelineCachePort cache = mglRendererPipelineCachePort(renderer);
     GLMContext ctx = areas.ctx;
-    GLMState *state = areas.ctx ? areas.ctx->active_state : NULL;
+    __typeof__(mglPdStateView(&areas)) state = mglPdStateView(&areas);
     MGLGPURecoveryState *recovery = areas.gpu_recovery;
     const MGLPipelineCacheState *cacheState = cache.state;
     /* areas.binding_state_owner is the ADDRESS of the owner slot (rule 59). */
@@ -1237,7 +1237,7 @@ int mglRenderPassSyncPipelineState(void *renderer,
 
         if (!pipelineResolvedFromCache && currentProgramName != 0) {
             mglPdFillPipelineCacheKeyWords(
-                renderer, ctx, state, &psoState, currentVertexProgram,
+            renderer, ctx, &psoState, currentVertexProgram,
                 currentFragmentProgram, tessellation, geometry,
                 currentProgramName, &pipelineSig, &vertexSig, keyWords);
             hasPipelineCacheKey = 1;

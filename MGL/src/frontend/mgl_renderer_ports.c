@@ -300,25 +300,6 @@ void mglRendererSetLastDrawPrimitiveMode(void *renderer, uint32_t mode)
     }
 }
 
-void mglRendererSetActiveState(void *renderer, GLMState *state)
-{
-    MGLRendererStateAreas areas; /* C5-EXEMPT: writes through the areas */
-    mglRendererFillStateAreas(renderer, &areas);
-    /* ARCH-003: single pointer — ctx->active_state only. */
-    mglContextSetActiveState(areas.ctx, state);
-}
-
-void mglRendererSetTraceReplayIdentity(void *renderer, uint64_t flush_id,
-                                       uint32_t batch_index)
-{
-    MGLRendererStateAreas areas; /* C5-EXEMPT: writes through the areas */
-    mglRendererFillStateAreas(renderer, &areas);
-    if (areas.command) {
-        areas.command->traceReplayFlushId = flush_id;
-        areas.command->traceReplayBatchIndex = batch_index;
-    }
-}
-
 void mglRendererSetDefaultDrawBufferSize(void *renderer, uint32_t draw_buffer,
                                          uint32_t width, uint32_t height)
 {

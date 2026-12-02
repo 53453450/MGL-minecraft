@@ -1771,6 +1771,11 @@ extern "C" void mglRendererAttachSyncTimeline(GLMContext context, Sync *sync, ui
     mglRenderAttachSyncTimeline(context, sync, timeline_value);
 }
 
+extern "C" uint64_t mglRendererGetSyncTimelineValue(const Sync *sync)
+{
+    return mglRenderGetSyncTimelineValue(sync);
+}
+
 extern "C" void mglRendererEncodeWaitTimeline(GLMContext context, uint64_t timeline_value)
 {
     MGLBackendLeaseScope lease(context);
