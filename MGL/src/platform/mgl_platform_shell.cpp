@@ -966,10 +966,18 @@ int mglRendererLayerMetrics(void *renderer,
     return hasLayer ? 1 : 0;
 }
 
+void mglRendererApplyPendingDrawableSize(void *renderer)
+{
+    if (renderer) {
+        (void)mglPlatformShellApplyPendingDrawableSizeCGSize(renderer);
+    }
+}
+
 void mglRendererNextDrawable(void *renderer)
 {
     MGLObjectId r = (MGLObjectId)renderer;
     if (r) {
+        (void)mglPlatformShellApplyPendingDrawableSizeCGSize(renderer);
         /* -mglNextDrawable assigns self.drawable itself (which is what
          * `_drawable = [self mglNextDrawable]` did). */
         (void)mglSend<MGLObjectId>(r, MGL_SEL(s_selNextDrawable, "mglNextDrawable"));

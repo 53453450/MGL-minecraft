@@ -26,6 +26,7 @@ int mglRendererLayerMetrics(void *renderer,
                             MGLRendererLayerMetricsValue *metrics_out);
 void mglPlatformShellSetContext(void *renderer, GLMContext glm_ctx);
 int mglPlatformShellNewCommandBuffer(void *renderer);
+void mglRendererApplyPendingDrawableSize(void *renderer);
 void mglRendererNextDrawable(void *renderer);
 void mglRendererPrefetchNextDrawable(void *renderer);
 void *mglRendererDrawableTexture(void *renderer);

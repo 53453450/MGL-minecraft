@@ -995,18 +995,14 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
              * texture, so publish it before the clear or draw is recorded. */
             if (mglRenderV2OnlyEnabled() && ctx && ctx->platform_renderer_shell) {
                 void *renderer = ctx->platform_renderer_shell;
+                mglRendererApplyPendingDrawableSize(renderer);
                 void *tex = mglRendererDrawableTexture(renderer);
                 if (!tex) {
                     mglRendererNextDrawable(renderer);
                     tex = mglRendererDrawableTexture(renderer);
-                    if (tex)
-                        mglRenderV2SetDefaultFramebufferTextures(tex, NULL, NULL);
-                } else {
-                    uint32_t have_w = 0u, have_h = 0u;
-                    mglRenderV2GetDefaultFramebufferSize(&have_w, &have_h);
-                    if (have_w == 0u)
-                        mglRenderV2SetDefaultFramebufferTextures(tex, NULL, NULL);
                 }
+                if (tex)
+                    mglRenderV2SetDefaultFramebufferColorTexture(tex);
             }
             uint32_t def_w = 0u, def_h = 0u;
             mglRenderV2GetDefaultFramebufferSize(&def_w, &def_h);

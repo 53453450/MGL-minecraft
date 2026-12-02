@@ -304,6 +304,18 @@ struct V2DefaultFBState {
         if (old_s) old_s->release();
     }
 
+    void setColor(MTL::Texture* c) {
+        MTL::Texture* old_c = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (color == c) return;
+            if (c) c->retain();
+            old_c = color;
+            color = c;
+        }
+        if (old_c) old_c->release();
+    }
+
     void snapshot(MTL::Texture*& c, MTL::Texture*& d, MTL::Texture*& s) {
         std::lock_guard<std::mutex> lock(mutex);
         c = color; if (c) c->retain();
@@ -3055,6 +3067,14 @@ void mglRenderV2SetDefaultFramebufferTextures(void* color_tex,
     (void)color_tex;
     (void)depth_tex;
     (void)stencil_tex;
+#endif
+}
+
+void mglRenderV2SetDefaultFramebufferColorTexture(void* color_tex) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    v2DefaultFBState().setColor(static_cast<MTL::Texture*>(color_tex));
+#else
+    (void)color_tex;
 #endif
 }
 

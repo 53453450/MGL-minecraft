@@ -3359,17 +3359,27 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
                 can_v2_blit = false;
             } else if (ctx->platform_renderer_shell) {
                 void *renderer = ctx->platform_renderer_shell;
+                const int max_dst_x = dstX0 > dstX1 ? dstX0 : dstX1;
+                const int max_dst_y = dstY0 > dstY1 ? dstY0 : dstY1;
+                const size_t req_w = (size_t)(max_dst_x > 0 ? max_dst_x : 0);
+                const size_t req_h = (size_t)(max_dst_y > 0 ? max_dst_y : 0);
+                const int resized = mglRendererEnsureLayerDrawableSizeAtLeastWidth(
+                    renderer, req_w, req_h, "blitFramebuffer.defaultDraw");
+                if (resized) {
+                    mglRecorderFlush(ctx->fe_recorder);
+                    (void)mglRenderV2FlushCpuAndGetTimeline();
+                    mglRendererNextDrawable(renderer);
+                }
                 void *tex = mglRendererDrawableTexture(renderer);
                 if (!tex) {
                     mglRendererNextDrawable(renderer);
                     tex = mglRendererDrawableTexture(renderer);
-                    if (tex) mglRenderV2SetDefaultFramebufferTextures(tex, NULL, NULL);
-                } else {
-                    uint32_t have_w = 0u, have_h = 0u;
-                    mglRenderV2GetDefaultFramebufferSize(&have_w, &have_h);
-                    if (have_w == 0u) mglRenderV2SetDefaultFramebufferTextures(tex, NULL, NULL);
                 }
-                if (!tex) can_v2_blit = false;
+                if (tex) {
+                    mglRenderV2SetDefaultFramebufferColorTexture(tex);
+                } else {
+                    can_v2_blit = false;
+                }
             } else {
                 can_v2_blit = false;
             }
