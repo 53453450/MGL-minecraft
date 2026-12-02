@@ -4,11 +4,11 @@ Language: [中文](README.md) | English
 # MGL - Metal-GL
 
 [![License](https://img.shields.io/badge/License-LGPL--3.0--only-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)]()
+[![Platform](https://img.shields.io/badge/platform-macOS%20Apple%20Silicon-lightgrey.svg)]()
 [![OpenGL](https://img.shields.io/badge/OpenGL-4.6-green.svg)]()
 [![Metal](https://img.shields.io/badge/Metal-4.0-orange.svg)]()
 
-**MGL (Metal-GL)** is a graphics translation layer that converts OpenGL 4.6 and OpenGL ES 3.x calls into Apple Metal. It allows existing OpenGL applications to run on macOS using a Metal backend without modification.
+**MGL (Metal-GL)** is an Apple Silicon (UMA) graphics translation layer that converts OpenGL 4.6 and OpenGL ES 3.2 calls into Apple Metal. It allows existing OpenGL applications to run on macOS using a Metal backend without modification.
 
 ## Introduction
 
@@ -35,6 +35,7 @@ components remain under their own licenses.
 
 **Prerequisites:**
 
+- Apple Silicon Mac (`arm64`, Apple7+ / M1+ Unified Memory Architecture; Intel Macs are no longer supported)
 - macOS 26 or newer (Metal 4 SDK; `make verify-toolchain` checks this)
 - Xcode Command Line Tools
 - Homebrew
@@ -89,8 +90,10 @@ Minecraft / desktop GL keep using the default Core context.
 Local non-interactive gates:
 
 ```bash
-make test-all          # architecture gates + AIR/Metal smoke + headless regression
+make test-v2-all       # v2 architecture gates + packet/lowering/hazard/encode/mesh-GS unit tests
+make test-all          # full non-interactive gate (v2 + arch gates + AIR/Metal smoke + headless regression)
 make test-regression   # headless image/semantics suite (goldens in MGL_Golden_Images/)
+make test-es-smoke     # OpenGL ES 3.2 dylib smoke (run `make es` first)
 make test              # interactive GLFW smoke (test_mgl); not the CI gate
 ```
 
@@ -132,49 +135,70 @@ MGL-minecraft/
 │   ├── generated/               # registry.lock, generated gl46 ABI
 │   ├── aux_shaders/             # build-time embedded helper Metal shaders
 │   ├── extensions/              # optional extension stubs (e.g. xfb_stub)
-│   └── src/                     # production: C state machine + C++ (no engine .m)
-│       ├── L5_api/              # GL entry / dispatch (gl_core.c, gl_es.c, …)
-│       ├── L4_context/          # GL objects, state, program/link, renderer entries
-│       ├── L3_validate/         # validation, binding resolve, pure-data plans
-│       ├── L2_encode/           # batch / pass / draw issue-encode
-│       ├── L1_backend/          # Metal objects, PSO, cache, mgl_render*.cpp
-│       ├── L0_platform/         # AppKit / CAMetalLayer / trace / shell
-│       └── compiler/            # GLSL → MGLIR → AIR → metallib
+│   └── src/                     # production: 6-layer v2 packet engine + compiler (no engine .m)
+│       ├── api/                 # GL 4.6 Core / ES 3.2 entry points & generated dispatch tables
+│       ├── frontend/            # GL objects & state machine, fe_validate, interned block_pool, packet recorder
+│       ├── abi/                 # zero-dep shared C ABI (mgl_packet, state_blocks, shader & mesh-GS ABI)
+│       ├── lowering/            # pure-C Metal-free lowering (packet/PSO key/mesh-GS/tess/quads/MSAA/query/XFB)
+│       ├── backend/             # v2 runtime (v2_runtime/encode_thread/executor/encoder_shadow/hazard_tracker/memory_pool/timeline) + Metal-cpp backend
+│       ├── platform/            # AppKit / CAMetalLayer / drawable / env flags / trace diagnostics
+│       └── compiler/            # GLSL → MGLIR → AIR 2.9 → metallib (native Metal Mesh Shader GS + async compile pool)
 ├── external/
 │   ├── metal-cpp/               # Apple's official header-only Metal C++ bindings
-│   ├── SPIRV-Cross/             # Core link dependency
+│   ├── SPIRV-Cross/             # Core SPIR-V link dependency (ARB_gl_spirv)
 │   ├── glfw/                    # local GLFW fork (still has Cocoa .m)
 │   ├── OpenGL-Registry/         # Khronos OpenGL registry
 │   └── ezxml/                   # XML parsing dependency
-├── test_legacy_compat/          # architecture gates, AIR/Metal/gtest (make-driven)
-├── test_regression/             # headless OpenGL/Metal regression
-├── test_dirty_hash/             # dirty-state batch regression
+├── test_legacy_compat/          # v2 arch gates, lowering/hazard/runtime, AIR/Metal/gtest unit tests
+├── test_regression/             # headless OpenGL/Metal image & semantic regression (245+ cases)
 ├── test_mgl/                    # interactive GLFW smoke (make test)
 ├── tools/                       # local probes / CTS helpers
 ├── benchmark/                   # performance tools
-├── scripts/                     # asset, regression, trace, benchmark scripts
-├── docs/                        # ARCHITECTURE.md only (layering contract)
-├── MGL_Golden_Images/           # image regression baselines
+├── scripts/                     # v2 arch gates, API generator, regression, trace, benchmark scripts
+├── docs/                        # ARCHITECTURE.md (layering contract), design docs & CTS reports
+├── MGL_Golden_Images/           # image regression baselines (SHA-256 pinned)
 ├── TestImages/                  # test textures
 ├── config.mk.example            # local SDK/toolchain template
 ├── build/                       # Makefile output (core object tree + dylibs)
 └── Makefile                     # sole build entry point
 ```
 
-Layer duties and forbidden shortcuts: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
-Implementation TUs must live under L0–L5 or `compiler/`; the `MGL/src` root keeps
-cross-layer internal headers only. AppKit / CAMetalLayer access is concentrated in
-`L0_platform/mgl_platform_shell.cpp` (ObjC runtime + `objc_msgSend`).
+Layer duties, architecture gates (`G-uma`, `G-dep`, `G-err`, `G-sync`, `G-abi`, `G-pure`, `G-compat`, `G-no-compute-gs`, `G-no-legacy-batch`, `G-path == 0`), and forbidden shortcuts: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Implementation TUs must live under the six layer directories or `compiler/`; the `MGL/src` root keeps cross-layer internal headers only. AppKit / `CAMetalLayer` access is concentrated in `platform/mgl_platform_shell.cpp` (ObjC runtime + `objc_msgSend`).
 
 ## Core Modules
 
-### Shader and AIR Path
+### Single-Path v2 Packet Engine & Async Encode
+
+MGL executes through a single **v2 Packet Engine** (the legacy deferred batcher, state-key cache, op-stream, stream-merge, ICB, and replay paths have been removed), tailored for Apple Silicon UMA (`StorageModeShared` / `StorageModePrivate` only, no `StorageModeManaged`):
+
+```text
+api/       gen_gl_exports.c / mgl_api_lookup.c     # GL entry → ctx->dispatch.*
+              │
+              ▼
+frontend/  fe_validate.c · block_pool.c · recorder.c
+              │  immutable state blocks + compact 64B MGLPacket stream (with UMA upload-ring slices)
+              ▼
+lowering/  lower_packet.c · lower_pso_key.c · lower_mesh_gs.c · lower_tess.c · …
+              │  pure C, zero Metal dependency (G-pure)
+              ▼
+backend/   encode_thread.cpp → executor.cpp → hazard_tracker.cpp → encoder_shadow.cpp → Metal
+              ▲                                                    (sole draw owner, G-path=0)
+              │ device / layer / drawable
+platform/  mgl_platform_shell.cpp
+```
+
+- **Immutable state-block interning**: `frontend/block_pool.c` interns raster, depth-stencil, blend, viewport, and binding state into immutable block IDs; the hot path writes compact 64-byte `MGLPacket` entries by ID without duplicating full state snapshots.
+- **Asynchronous encode thread**: `backend/encode_thread.cpp` consumes packet chunks off the app thread by default, tracks read/write hazards (`hazard_tracker.cpp`), splits passes or emits barriers as needed, deduplicates bindings in `encoder_shadow.cpp`, and commits Metal command buffers. Set `MGL_ENCODE_THREAD=0` to run synchronous inline encoding for debugging.
+- **Single draw owner**: `backend/encoder_shadow.cpp` is the sole file in the repository permitted to invoke Metal `drawPrimitives` / `drawIndexedPrimitives` / `drawMeshThreadgroups` APIs (`G-path == 0`).
+- **UMA memory & deferred retirement**: `memory_pool.cpp`, `timeline.cpp`, and `retire_queue.cpp` drive upload-ring reclamation and deferred Metal object release from a single `MTLSharedEvent` timeline.
+
+### Shader & AIR 2.9 Path (Native Mesh Shader GS)
 
 ```text
 glCompileShader / glLinkProgram
         │
         ▼
-L4  mgl_legacy_compat.c          # legacy GLSL compatibility
+frontend/ mgl_legacy_compat.c          # legacy GLSL compatibility
         │
         ▼
 compiler/ mgl_glsl_{lexer,parser,sema}.c
@@ -183,58 +207,36 @@ compiler/ mgl_glsl_{lexer,parser,sema}.c
 compiler/ mgl_ir.c · mgl_air_reflect.c
         │
         ▼
-compiler/ mgl_air_backend.cpp    # → AIR bitcode → metallib
+compiler/ mgl_air_backend.cpp          # → AIR 2.9 bitcode → metallib
+          ├── air_mesh_gs.cpp          # fused VS+GS → native Metal Object/Mesh Shader
+          └── air_tess.cpp             # TCS/TES and 4-stage TES→MeshGS
         │
         ▼
-compiler/ mgl_air_loader.cpp
-L1     mgl_render*.cpp           # Metal-cpp PSO / encoder
+compiler/ compile_service.cpp · mgl_air_loader.cpp
+backend/  mgl_render*.cpp              # Metal-cpp PSO / BinaryArchive / disk cache
 ```
 
-- Legacy GLSL compatibility runs before the frontend
-- AIR reflection produces resource, varying, tessellation, and geometry ABI
-- Helper shaders are embedded as metallib bytes (`L1_backend/mgl_aux_assets.*`);
-  runtime does not read Metal sources
-- VS/FS stages with samplers may emit a soft minmax metallib at link; it is bound
-  only when an active sampler uses `GL_MIN` / `GL_MAX`
+- **Native Metal Mesh Shader GS**: Geometry shaders compile directly to AIR 2.9 Metal Mesh Shaders (object-less mesh pipelines for single-invocation GS; fused `object + mesh` pipelines when `invocations > 1`). The legacy Compute GS and GS passthrough VS paths have been completely removed and locked out by the `G-no-compute-gs` gate.
+- **Async compilation & caching**: `compiler/compile_service.cpp` and `mgl_air_loader.cpp` provide a worker thread pool, in-memory cache, and disk / `MTLBinaryArchive` caching keyed by `MGL_AIR_CODEGEN_EPOCH`.
+- **Precompiled helper shaders**: Helper shaders are embedded as metallib byte tables (`backend/mgl_aux_assets.c`); the runtime never compiles `.metal` source.
+- **Soft MinMax samplers**: VS/FS stages with samplers emit a soft minmax variant on demand, bound only when an active sampler uses `GL_MIN` / `GL_MAX`.
 
-### State Management
+### Metal Backend & Platform Shell
 
-Dirty bits live on `ctx->active_state` and are flushed to Metal on the L2 encode path:
-
-```c
-mglMarkRendererDirtyBits(ctx->active_state, DIRTY_RENDER_STATE);
-/* Draw paths run processGLState / pass sync internally; not a public C API */
-```
-
-### Metal Backend and Platform Shell
-
-- `L1_backend/mgl_render.cpp` is the **only** TU that defines Metal-cpp private
-  implementation macros; draw/texture/binding work is split across `mgl_render_*.cpp`
-  in the same directory.
-- `L1_backend/mgl_renderer_backend.cpp` owns handles, caches, completion, and
-  temporary-resource lifetime.
-- `L0_platform/mgl_platform_shell.cpp` owns `NSView` / `CAMetalLayer` / drawable /
-  device.
-- L4 (`mgl_renderer_entries.c`, `mgl_draw_entry.c`, …) owns GL semantic orchestration
-  and enters the backend through value-state / opaque handles.
-
-```text
-L5  gl_core.c / glm_dispatch.c          # ABI shim → ctx->dispatch.*
-        │
-        ▼
-L4  state / buffers / textures / program / renderer entries
-        │
-        ▼
-L2  mgl_draw_issue.cpp / mgl_draw_encode.cpp / pass sync
-        │ value-state / opaque handle
-        ▼
-L1  mgl_renderer_backend.cpp → mgl_render*.cpp → Metal
-        ▲
-        │ device / layer / drawable
-L0  mgl_platform_shell.cpp
-```
+- `backend/mgl_render.cpp` is the **only** TU that defines Metal-cpp private implementation macros; buffer, texture, binding, draw, query, readback, and v2 runtime bridging live in sibling `mgl_render_*.cpp` files.
+- `backend/mgl_renderer_backend.cpp` owns backend handles, caches, completions, and temporary-resource lifetimes.
+- `platform/mgl_platform_shell.cpp` owns `NSView` / `CAMetalLayer` / drawable / `MTLDevice`.
 
 ## Debugging
+
+### Runtime Execution Switches
+
+| Variable | Description |
+|------|------|
+| `MGL_ENCODE_THREAD=0` | Disables the async encode thread and encodes synchronously on the calling thread (async ON by default) |
+| `MGL_IMMEDIATE_FLUSH=1` | Flushes and drains every packet immediately; useful for isolating individual draws |
+| `MGL_HAZARD_STRICT_PARANOID=1` | Enables strict paranoid hazard barriers for diagnosing cross-pass/resource sync issues |
+| `MGL_V2_SHADER_CACHE=0` | Disables the on-disk shader cache at `~/Library/Caches/MGL/shaders_v2` |
 
 ### MGL_TRACE_LOG
 
@@ -256,7 +258,7 @@ MGL_TRACE_LOG_PROGRAMS=91,92,93
 |------|------|
 | `MGL_TRACE_LOG` | Enables trace file output |
 | `MGL_TRACE_LOG_STDERR` | Mirrors trace output to `stderr`; disabled by default |
-| `MGL_TRACE_LOG_DRAW` | Logs draw-call and draw-replay diagnostics |
+| `MGL_TRACE_LOG_DRAW` | Logs draw-call and packet execution diagnostics |
 | `MGL_TRACE_LOG_RESOURCES` | Logs more detailed buffer/texture/sampler binding diagnostics |
 | `MGL_TRACE_LOG_PROGRAMS` | Focuses tracing on selected programs; accepts comma/space/semicolon/colon-separated values |
 
@@ -280,13 +282,10 @@ frame rate drops too far to see view-dependent defects. Output uses the normal l
 path with the `MGL MIP_DIAG` prefix, and it only prints when state changes — silent
 while the picture is stable, a burst of logs when something flips.
 
-Three records:
-
 | Record | Trigger | Purpose |
 |------|--------|------|
 | `MIP_DIAG texture` | Texture bind | Whether GL and Metal mip counts match, `mipmapped`/`genmipmaps` flags, `mtlTex` pointer changes (a new pointer means the texture was rebuilt) |
-| `MIP_DIAG frag` | Fragment sampler resolve | Immediate-mode filter, LOD clamp, `BASE_LEVEL`/`MAX_LEVEL`; whether the render target is sampled through a Y-flip copy (`viaCopy`), copy mip count, dirty mip mask, and version |
-| `MIP_DIAG snapshot` | Deferred batch replay | The per-draw sampler actually submitted to Metal when deferred batching is on; this overrides the `frag` record above |
+| `MIP_DIAG frag` | Fragment sampler resolve | Active filter, LOD clamp, `BASE_LEVEL`/`MAX_LEVEL`; whether the render target is sampled through a Y-flip copy (`viaCopy`), copy mip count, dirty mip mask, and version |
 
 ```bash
 MGL_MIP_DIAG=1

@@ -4,11 +4,11 @@ Language: 中文 | [English](README_EN.md)
 # MGL - Metal-GL
 
 [![License](https://img.shields.io/badge/License-LGPL--3.0--only-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)]()
+[![Platform](https://img.shields.io/badge/platform-macOS%20Apple%20Silicon-lightgrey.svg)]()
 [![OpenGL](https://img.shields.io/badge/OpenGL-4.6-green.svg)]()
 [![Metal](https://img.shields.io/badge/Metal-4.0-orange.svg)]()
 
-**MGL (Metal-GL)** 是一个将 OpenGL 4.6 和 OpenGL ES 3.x 转译到 Apple Metal 的图形驱动层。它允许现有的 OpenGL 应用无需修改即可在 macOS 上使用 Metal 后端运行。
+**MGL (Metal-GL)** 是一个面向 Apple Silicon (UMA) 的图形驱动层，将 OpenGL 4.6 和 OpenGL ES 3.2 转译到 Apple Metal。它允许现有的 OpenGL 应用无需修改即可在 macOS 上使用 Metal 后端运行。
 
 ## 前言
 
@@ -31,8 +31,9 @@ Language: 中文 | [English](README_EN.md)
 
 ## 要求
 
-**前置**: 
+**前置**:
 
+- Apple Silicon Mac（`arm64`，Apple7+ / M1 及以上统一内存 UMA；不再支持 Intel Mac）
 - macOS 26 或更新版本（Metal 4 SDK；`make verify-toolchain` 会检查）
 - Xcode Command Line Tools
 - Homebrew
@@ -82,8 +83,10 @@ OpenGL ES 3.2 已合入 `libmgl.dylib`：同一库内用 `createGLMContextProfil
 本地非交互门禁：
 
 ```bash
-make test-all          # 架构门禁 + AIR/Metal smoke + headless 回归等
+make test-v2-all       # v2 架构门禁 + packet/lowering/hazard/encode/mesh-GS 单测
+make test-all          # 完整非交互门禁（v2 + 架构门禁 + AIR/Metal smoke + headless 回归）
 make test-regression   # 仅跑 headless 图像/语义回归（golden 在 MGL_Golden_Images/）
+make test-es-smoke     # OpenGL ES 3.2 dylib 冒烟（需先 make es）
 make test              # 交互式 GLFW 冒烟（test_mgl），不是 CI 门禁
 ```
 
@@ -122,45 +125,70 @@ MGL-minecraft/
 │   ├── generated/               # registry.lock、gl46 ABI 生成物
 │   ├── aux_shaders/             # 构建期编入的辅助 Metal shader
 │   ├── extensions/              # 可选扩展桩（如 xfb_stub）
-│   └── src/                     # 生产实现：C 状态机 + C++（无引擎 .m）
-│       ├── L5_api/              # GL 入口 / dispatch（gl_core.c、gl_es.c…）
-│       ├── L4_context/          # GL 对象、状态、program/link、renderer 入口
-│       ├── L3_validate/         # 校验、binding resolve、纯数据 plan
-│       ├── L2_encode/           # batch / pass / draw issue-encode
-│       ├── L1_backend/          # Metal 对象、PSO、cache、mgl_render*.cpp
-│       ├── L0_platform/         # AppKit / CAMetalLayer / trace / shell
-│       └── compiler/            # GLSL → MGLIR → AIR → metallib
+│   └── src/                     # 生产实现：6 层 v2 packet 引擎 + 编译器（无引擎 .m）
+│       ├── api/                 # GL 4.6 Core / ES 3.2 入口与生成 dispatch 表
+│       ├── frontend/            # GL 对象与状态机、fe_validate、不可变 block_pool、packet recorder
+│       ├── abi/                 # 跨层共享零依赖 C ABI（mgl_packet / state_blocks / shader & mesh-GS ABI）
+│       ├── lowering/            # 纯 C 无 Metal lowering（packet/PSO key/mesh-GS/tess/quads/MSAA/query/XFB）
+│       ├── backend/             # v2 运行时（v2_runtime/encode_thread/executor/encoder_shadow/hazard_tracker/memory_pool/timeline）+ Metal-cpp 后端
+│       ├── platform/            # AppKit / CAMetalLayer / drawable / env flags / trace 诊断
+│       └── compiler/            # GLSL → MGLIR → AIR 2.9 → metallib（含原生 Metal Mesh Shader GS 与异步编译池）
 ├── external/
 │   ├── metal-cpp/               # Apple 官方 header-only Metal C++ bindings
-│   ├── SPIRV-Cross/             # Core 链接依赖
+│   ├── SPIRV-Cross/             # Core SPIR-V 链接依赖（ARB_gl_spirv）
 │   ├── glfw/                    # 本仓库维护的本地 GLFW（仍含 Cocoa .m）
 │   ├── OpenGL-Registry/         # Khronos OpenGL registry
 │   └── ezxml/                   # XML 解析依赖
-├── test_legacy_compat/          # 架构门禁、AIR/Metal/gtest 等单测（make 目标驱动）
-├── test_regression/             # headless OpenGL/Metal 回归
-├── test_dirty_hash/             # dirty-state 批处理回归
+├── test_legacy_compat/          # v2 架构门禁、lowering/hazard/runtime、AIR/Metal/gtest 单测
+├── test_regression/             # headless OpenGL/Metal 图像与语义回归（245+ 用例）
 ├── test_mgl/                    # 交互式 GLFW 冒烟（make test）
 ├── tools/                       # 本地探测 / CTS 辅助工具
 ├── benchmark/                   # 性能测试
-├── scripts/                     # 资产生成、回归、trace、benchmark
-├── docs/                        # 仅 ARCHITECTURE.md（分层契约）
-├── MGL_Golden_Images/           # 图像回归基准
+├── scripts/                     # v2 架构门禁、API 生成、回归、trace、benchmark
+├── docs/                        # ARCHITECTURE.md（分层契约）、设计文档与 CTS 报告
+├── MGL_Golden_Images/           # 图像回归基准（SHA-256 锁定）
 ├── TestImages/                  # 测试纹理
 ├── config.mk.example            # 本地 SDK/toolchain 模板
 ├── build/                       # Makefile 输出（core 对象树 + dylib）
 └── Makefile                     # 唯一构建入口
 ```
 
-分层职责与禁止捷径见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。`MGL/src` 根目录只保留跨层内部头，实现 TU 必须落在 L0–L5 或 `compiler/`。AppKit / CAMetalLayer 交互集中在 `L0_platform/mgl_platform_shell.cpp`（ObjC runtime + `objc_msgSend`）。
+分层职责、架构门禁（`G-uma` / `G-dep` / `G-err` / `G-sync` / `G-abi` / `G-pure` / `G-compat` / `G-no-compute-gs` / `G-no-legacy-batch` / `G-path == 0`）与禁止捷径见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。`MGL/src` 根目录只保留跨层内部头，实现 TU 必须落在六层目录或 `compiler/`。AppKit / `CAMetalLayer` 交互集中在 `platform/mgl_platform_shell.cpp`（ObjC runtime + `objc_msgSend`）。
+
 ## 核心模块说明
 
-### 着色器与 AIR 路径
+### 单路径 v2 Packet 引擎与异步编码
+
+MGL 采用单一执行路径的 **v2 Packet 引擎**（已移除旧版延迟批处理 / state-key / op-stream / ICB / replay 路径），针对 Apple Silicon UMA（纯 `StorageModeShared` / `StorageModePrivate`，无 `StorageModeManaged`）设计：
+
+```text
+api/       gen_gl_exports.c / mgl_api_lookup.c     # GL 入口 → ctx->dispatch.*
+              │
+              ▼
+frontend/  fe_validate.c · block_pool.c · recorder.c
+              │  不可变状态块 + 紧凑 64B MGLPacket 流（含 UMA 上传环切片）
+              ▼
+lowering/  lower_packet.c · lower_pso_key.c · lower_mesh_gs.c · lower_tess.c · …
+              │  纯 C、零 Metal 依赖（G-pure）
+              ▼
+backend/   encode_thread.cpp → executor.cpp → hazard_tracker.cpp → encoder_shadow.cpp → Metal
+              ▲                                                    (唯一 draw 入口, G-path=0)
+              │ device / layer / drawable
+platform/  mgl_platform_shell.cpp
+```
+
+- **不可变状态块去重**：`frontend/block_pool.c` 将 raster / depth-stencil / blend / viewport / binding 状态 intern 为不可变 block ID，热路径通过 O(1) ID 引用写入 `MGLPacket`，避免重复状态快照拷贝。
+- **异步编码线程**：`backend/encode_thread.cpp` 默认在独立线程消费 packet chunk、自动跟踪读写 hazard（`hazard_tracker.cpp`）并按需切分 pass / 发射 barrier，经 `encoder_shadow.cpp` 冗余绑定过滤后提交 Metal 命令缓冲区；设置 `MGL_ENCODE_THREAD=0` 可切回同步内联编码便于调试。
+- **唯一绘制所有权**：`backend/encoder_shadow.cpp` 是全仓唯一允许调用 Metal `drawPrimitives` / `drawIndexedPrimitives` / `drawMeshThreadgroups` 等接口的文件（`G-path == 0`）。
+- **UMA 内存与延迟回收**：`memory_pool.cpp` + `timeline.cpp` + `retire_queue.cpp` 以 `MTLSharedEvent` 时间线驱动环形上传缓冲与 Metal 对象延迟回收。
+
+### 着色器与 AIR 2.9 路径（原生 Mesh Shader GS）
 
 ```text
 glCompileShader / glLinkProgram
         │
         ▼
-L4  mgl_legacy_compat.c          # 旧 GLSL 语法兼容
+frontend/ mgl_legacy_compat.c          # 旧 GLSL 语法兼容
         │
         ▼
 compiler/ mgl_glsl_{lexer,parser,sema}.c
@@ -169,57 +197,42 @@ compiler/ mgl_glsl_{lexer,parser,sema}.c
 compiler/ mgl_ir.c · mgl_air_reflect.c
         │
         ▼
-compiler/ mgl_air_backend.cpp    # → AIR bitcode → metallib
+compiler/ mgl_air_backend.cpp          # → AIR 2.9 bitcode → metallib
+          ├── air_mesh_gs.cpp          # VS+GS 融合为原生 Metal Object/Mesh Shader
+          └── air_tess.cpp             # TCS/TES 与 4-stage TES→MeshGS
         │
         ▼
-compiler/ mgl_air_loader.cpp
-L1     mgl_render*.cpp           # Metal-cpp PSO / encoder
+compiler/ compile_service.cpp · mgl_air_loader.cpp
+backend/  mgl_render*.cpp              # Metal-cpp PSO / BinaryArchive / 磁盘缓存
 ```
 
-- 旧版 GLSL 兼容在进入 frontend 前完成
-- AIR reflection 产出资源、varying、tessellation、geometry ABI
-- 辅助 shader 以 metallib 字节表嵌入（`L1_backend/mgl_aux_assets.*`），运行时不读 Metal 源码
-- 带 sampler 的 VS/FS 在 link 时可多编一份 soft minmax 变体；仅当绑定采样器为 `GL_MIN`/`GL_MAX` 时启用
+- **原生 Metal Mesh Shader GS**：Geometry Shader 统一编译为 AIR 2.9 Metal Mesh Shader（单 invocation 直接发射无 object stage 的 mesh pipeline；多 `invocations` 自动生成 `object + mesh` pipeline），彻底移除旧版 Compute GS 与 GS passthrough VS（`G-no-compute-gs` 门禁强制保障）。
+- **异步编译与磁盘缓存**：`compiler/compile_service.cpp` 与 `mgl_air_loader.cpp` 提供多线程编译池、内存缓存及基于 `MGL_AIR_CODEGEN_EPOCH` 校验的磁盘 / `MTLBinaryArchive` 缓存。
+- **预编译辅助 Shader**：辅助 shader 以 metallib 字节表嵌入（`backend/mgl_aux_assets.c`），运行时不编译 `.metal` 源码。
+- **Soft MinMax 采样器**：带 sampler 的 VS/FS 在 link 时按需生成 soft minmax 变体，仅当绑定采样器使用 `GL_MIN` / `GL_MAX` 时启用。
 
-### 状态管理
+### Metal Backend 与平台壳
 
-脏状态写在 `ctx->active_state` 上，draw 前由 L2 encode 路径刷到 Metal：
-
-```c
-mglMarkRendererDirtyBits(ctx->active_state, DIRTY_RENDER_STATE);
-/* draw 路径内部会跑 processGLState / pass sync；不是对外公开的 C API */
-```
-
-### Metal backend 与平台壳
-
-- `L1_backend/mgl_render.cpp` 是**唯一定义** Metal-cpp private implementation 宏的 TU；具体 draw/texture/binding 等拆在同目录 `mgl_render_*.cpp`。
-- `L1_backend/mgl_renderer_backend.cpp` 持有 owner、cache、completion 与临时资源生命周期。
-- `L0_platform/mgl_platform_shell.cpp` 持有 `NSView` / `CAMetalLayer` / drawable / device。
-- L4（`mgl_renderer_entries.c`、`mgl_draw_entry.c` 等）做 GL 语义编排，经 value-state / opaque handle 进入 backend。
-
-```text
-L5  gl_core.c / glm_dispatch.c          # ABI shim → ctx->dispatch.*
-        │
-        ▼
-L4  state / buffers / textures / program / renderer entries
-        │
-        ▼
-L2  mgl_draw_issue.cpp / mgl_draw_encode.cpp / pass sync
-        │ value-state / opaque handle
-        ▼
-L1  mgl_renderer_backend.cpp → mgl_render*.cpp → Metal
-        ▲
-        │ device / layer / drawable
-L0  mgl_platform_shell.cpp
-```
+- `backend/mgl_render.cpp` 是**唯一定义** Metal-cpp private implementation 宏的 TU；buffer / texture / binding / draw / query / readback / v2 桥接拆分在同目录 `mgl_render_*.cpp`。
+- `backend/mgl_renderer_backend.cpp` 持有 handle、cache、completion 与临时资源生命周期。
+- `platform/mgl_platform_shell.cpp` 持有 `NSView` / `CAMetalLayer` / drawable / `MTLDevice`。
 
 ## 调试
+
+### 运行时执行开关
+
+| 变量 | 说明 |
+|------|------|
+| `MGL_ENCODE_THREAD=0` | 关闭异步编码线程，改为在调用线程同步内联编码（默认开启异步编码） |
+| `MGL_IMMEDIATE_FLUSH=1` | 每个 packet 立即 flush 并排空，便于定位单个 draw 问题 |
+| `MGL_HAZARD_STRICT_PARANOID=1` | 启用严格 hazard 屏障模式，用于排查跨 pass/资源同步问题 |
+| `MGL_V2_SHADER_CACHE=0` | 禁用 `~/Library/Caches/MGL/shaders_v2` 磁盘着色器缓存 |
 
 ### MGL_TRACE_LOG
 
 设置 `MGL_TRACE_LOG=1` 可以启用 MGL 内部 trace 日志。日志默认写到 `libmgl.dylib` 所在目录，文件名格式为 `mgl-trace-<pid>.log`。
 
-默认情况下，trace 不会再直接输出到终端或系统 Console，避免 Minecraft/启动器日志被大量诊断信息刷屏。需要同时镜像到 `stderr` 时，额外设置 `MGL_TRACE_LOG_STDERR=1`。
+默认情况下，trace 不会直接输出到终端或系统 Console，避免 Minecraft/启动器日志被大量诊断信息刷屏。需要同时镜像到 `stderr` 时，额外设置 `MGL_TRACE_LOG_STDERR=1`。
 
 常用开关：
 
@@ -235,7 +248,7 @@ MGL_TRACE_LOG_PROGRAMS=91,92,93
 |------|------|
 | `MGL_TRACE_LOG` | 启用 trace 文件输出 |
 | `MGL_TRACE_LOG_STDERR` | 将 trace 同步镜像到 `stderr`，默认关闭 |
-| `MGL_TRACE_LOG_DRAW` | 记录绘制调用与 draw replay 相关诊断 |
+| `MGL_TRACE_LOG_DRAW` | 记录绘制调用与 packet 执行诊断 |
 | `MGL_TRACE_LOG_RESOURCES` | 记录更详细的 buffer/texture/sampler 绑定诊断 |
 | `MGL_TRACE_LOG_PROGRAMS` | 只重点追踪指定 program，支持逗号/空格/分号/冒号分隔 |
 
@@ -255,13 +268,10 @@ MGL_TRACE_LOG=1 MGL_TRACE_LOG_DRAW=1 MGL_TRACE_LOG_PROGRAMS=91,92
 
 它独立于 `MGL_TRACE_LOG`：逐绑定的 trace 行密度太高，帧率会掉到看不出随视角变化的瑕疵。输出走普通日志路径，前缀 `MGL MIP_DIAG`，并且只在状态发生变化时打印——画面稳定时完全静默，突然出现一批日志就说明某个状态翻转了。
 
-三种记录：
-
 | 记录 | 触发点 | 用途 |
 |------|--------|------|
 | `MIP_DIAG texture` | 纹理绑定 | GL 与 Metal 两侧的级数是否一致、`mipmapped`/`genmipmaps` 标志、`mtlTex` 指针变化（指针变了说明纹理被重建） |
-| `MIP_DIAG frag` | 片元采样器解析 | 立即模式下生效的 filter、LOD 夹取、`BASE_LEVEL`/`MAX_LEVEL`；以及渲染目标是否经 Y-flip 副本采样（`viaCopy`）、副本级数、脏 mip 掩码和版本号 |
-| `MIP_DIAG snapshot` | 延迟批次回放 | 开启延迟批处理时真正交给 Metal 的逐 draw 采样器，会覆盖上面 `frag` 记录的值 |
+| `MIP_DIAG frag` | 片元采样器解析 | 生效的 filter、LOD 夹取、`BASE_LEVEL`/`MAX_LEVEL`；以及渲染目标是否经 Y-flip 副本采样（`viaCopy`）、副本级数、脏 mip 掩码和版本号 |
 
 ```bash
 MGL_MIP_DIAG=1
