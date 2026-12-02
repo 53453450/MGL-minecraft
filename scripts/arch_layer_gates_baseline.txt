@@ -2,5 +2,5 @@
 # Format: rule path count. Counts may only go down; --update after paying debt.
 # See docs/MGL-architecture-design.md §9.
 
-Lyr-Ctx-FanIn MGL/src 48
+Lyr-Ctx-FanIn MGL/src 46
 Lyr-Ports-FanIn MGL/src 14

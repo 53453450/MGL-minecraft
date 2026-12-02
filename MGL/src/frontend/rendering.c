@@ -50,7 +50,7 @@
 #include "mgl_texture_backend.h"
 #include "mgl_render_api_draw.h" /* mglRenderCheckedProduct */
 #include "mgl_render_api_v2.h"
-#include "mgl_batch_rt_mark.h"
+#include "mgl_rt_write_mark.h"
 #include "mgl_ports_batch_flush.h"
 #include "mgl_texture_compat.h"
 #include "mgl_renderer_attachment.h"

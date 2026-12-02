@@ -35,19 +35,12 @@ bool mglRenderUpdateDirtyBaseBufferList(GLMContext ctx,
 int mglRendererResolveElementBufferForDraw(void *renderer, const char *label,
                                            GLMContext ctx, Buffer **gl_out,
                                            void **mtl_out);
-int mglRendererResolveElementBufferForCommand(void *renderer,
-                                              const void *command,
-                                              const char *label, GLMContext ctx,
-                                              Buffer **gl_out, void **mtl_out);
 int mglRendererResolveElementBuffer(void *renderer, Buffer *gl_element_buffer,
                                     const char *label, GLMContext ctx,
                                     Buffer **gl_out, void **mtl_out);
 int mglRendererProcessBuffer(void *renderer, Buffer *buffer);
-void *mglRendererCreateIndirectCommandBuffer(void *renderer, int indexed,
-                                             uint64_t count, int *failed_out);
 void mglRendererFlushDrawBufferLocked(void *renderer, GLMContext ctx);
 void mglRendererBindMTLBuffer(void *renderer, Buffer *buffer);
-void *mglRendererSamplerStateForSnapshotKey(void *renderer, const void *key);
 
 #ifdef __cplusplus
 }

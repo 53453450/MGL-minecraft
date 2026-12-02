@@ -89,8 +89,6 @@ void mglRenderPassFlushCommandBuffer(void *renderer, int finish);
 /* Commit and wait the current command buffer. Does not run processGLState,
  * so it is safe from inside a texture upload or render-target blit. */
 void mglRenderPassCommitEncodedCommandBuffer(void *renderer);
-int mglRenderPassPrepareIfFBOChanged(void *renderer, MGLDrawBatch *batch,
-                                     GLMContext glm_ctx, GLenum *replay_error);
 int mglRenderPassPrepareEmulatedIndirectCPURead(void *renderer,
                                                 GLMContext draw_ctx,
                                                 const char *label);

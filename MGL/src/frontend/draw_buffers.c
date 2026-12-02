@@ -57,7 +57,7 @@
 #include "mgl_draw_issue.h"
 #include "mgl_render_pass_sync_ops.h"
 #include "mgl_renderer_backend.h"
-#include "mgl_batch_rt_mark.h"
+#include "mgl_rt_write_mark.h"
 #include "mgl_ports_batch_flush.h"
 #include "fe_validate.h"
 #include "recorder.h"
@@ -1610,34 +1610,6 @@ static Program *mglCurrentGeometryDrawProgram(GLMContext ctx)
     return pipeline ? pipeline->stage_programs[_GEOMETRY_SHADER] : NULL;
 }
 
-/* CPU-bracketed query check for expansion draws (GS / tessellation).
- * Pipeline-statistic, primitive, shader-invocation, clipping and
- * transform-feedback query results are recorded while the draw issues;
- * an expansion's counts only exist after its GPU passes run, and
- * mglEndQuery does not flush the deferred buffer for these targets —
- * so an active one forces the draw onto the immediate path (ordinary
- * draws survive deferral because S8 records their counters synchronously
- * at record time; expansion counts cannot be known until the GPU work
- * finishes).  Sample queries (slots 0-2) are GPU-side visibility counts
- * and stay deferrable; GL_TIME_ELAPSED (slot 5) flushes at both ends. */
-static int mglDrawDispatchBracketedQueryActive(GLMContext ctx)
-{
-    if (!ctx) {
-        return 0;
-    }
-    for (uint32_t slot = 3; slot < MGL_QUERY_TARGET_SLOT_COUNT; slot++) {
-        if (slot == 5u) {
-            continue;
-        }
-        for (uint32_t i = 0; i < MGL_QUERY_MAX_INDEX; i++) {
-            if (ctx->active_query_by_target[slot][i] != 0u) {
-                return 1;
-            }
-        }
-    }
-    return 0;
-}
-
 static Program *mglCurrentExpandedGeometryDrawProgram(GLMContext ctx)
 {
     return mglCurrentGeometryDrawProgram(ctx);
@@ -2558,114 +2530,11 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         }
     }
 
-    /* S11 (former): GL_PATCHES used to bypass deferred unconditionally —
-     * the tessellation compute/native path had no batch representation.
-     * Patch draws now record into batches like GS draws (see the unified
-     * expansion gate below); CPU-bracketed side effects still take the
-     * immediate path, which lands in the S15 dispatch switch that covers
-     * every command type.  Tessellation shape errors surface at issue
-     * time rather than at the glDraw call — same deferred-error timing
-     * class as every other batched draw. */
-
-    /* Expansion draws — a GS program, or GL_PATCHES tessellation (which
-     * may itself feed a GS stage) — are recorded into batches like any
-     * other command: batch keying isolates them (program + primitive
-     * type are key inputs), the planner routes them DIRECT, and the
-     * issue stage dispatches each command through mglIssueDraw* — the
-     * same entry immediate draws use — so tess/GS/XFB ordering,
-     * encoder rotation and element-buffer resolution are preserved.
-     * They defer only when they carry no CPU-bracketed side effects
-     * (transform feedback or pipeline queries); see the gate below.
-     * MultiDraw* expansion variants still forward to the renderer. */
-
-    /* S14: deferred path — record command for batch replay.  Transform
-     * feedback capture is stateful and ordered: the renderer's per-vertex
-     * capture handler only runs on the immediate path, so a capturable
-     * draw (vertex-stage-only program with an XFB layout) must not be
-     * parked in a replay batch whose handlers skip the capture. */
-    bool xfbImmediate = false;
-    if (STATE(transform_feedback) &&
-        STATE(transform_feedback)->active &&
-        !STATE(transform_feedback)->paused &&
-        mglXfbPrimitiveModeAccepts(STATE(transform_feedback)->primitive_mode,
-                                   cmd->mode) &&
-        (cmd->type == MGL_CMD_DRAW_ARRAYS ||
-         cmd->type == MGL_CMD_DRAW_ARRAYS_INSTANCED ||
-         cmd->type == MGL_CMD_DRAW_ARRAYS_INSTANCED_BASE_INSTANCE ||
-         cmd->type == MGL_CMD_DRAW_ELEMENTS ||
-         cmd->type == MGL_CMD_DRAW_ELEMENTS_INSTANCED ||
-         cmd->type == MGL_CMD_DRAW_ELEMENTS_BASE_VERTEX ||
-         cmd->type == MGL_CMD_DRAW_ELEMENTS_INSTANCED_BASE_VERTEX ||
-         cmd->type == MGL_CMD_DRAW_ELEMENTS_INSTANCED_BASE_INSTANCE ||
-         cmd->type ==
-             MGL_CMD_DRAW_ELEMENTS_INSTANCED_BASE_VERTEX_BASE_INSTANCE)) {
-        /* VS-only XFB capture runs on the immediate issue path
-         * (mglDrawHostHandleXFB / HandleXFBElements). Batch replay skips it. */
-        Program *vs_prog = STATE(program_pipeline)
-            ? STATE(program_pipeline)->stage_programs[_VERTEX_SHADER]
-            : (STATE(program_name) != 0u ? STATE(program) : NULL);
-        xfbImmediate = vs_prog &&
-                       !vs_prog->shader_slots[_GEOMETRY_SHADER] &&
-                       !vs_prog->shader_slots[_TESS_CONTROL_SHADER] &&
-                       !vs_prog->shader_slots[_TESS_EVALUATION_SHADER] &&
-                       vs_prog->transform_feedback_layout_valid &&
-                       vs_prog->transform_feedback_varying_count > 0;
-    }
-    /* Emulated MS color targets (texture2d_array sample planes) need the
-     * immediate draw path so the renderer can broadcast planes or redraw
-     * per-sample. Batch replay encodes draws without those hooks. */
-    bool msImmediate = false;
-    {
-        Framebuffer *fbo = STATE(framebuffer);
-        FBOAttachment *atts[3] = {
-            fbo && (fbo->color_attachment_bitfield & 1u)
-                ? &fbo->color_attachments[0] : NULL,
-            fbo ? &fbo->depth : NULL,
-            fbo ? &fbo->stencil : NULL};
-        for (int ai = 0; ai < 3 && !msImmediate; ai++) {
-            FBOAttachment *att = atts[ai];
-            Texture *tex = NULL;
-            if (!att)
-                continue;
-            if (att->textarget == GL_RENDERBUFFER && att->buf.rbo)
-                tex = att->buf.rbo->tex;
-            else
-                tex = att->buf.tex;
-            if (tex &&
-                mglRenderIsEmulatedMSPlaneTarget((uint32_t)tex->target,
-                                                 (int32_t)tex->samples)) {
-                msImmediate = true;
-                if (ctx->draw_command_buffer.batch_count > 0u)
-                    mglFlushCommandBuffer(ctx);
-            }
-        }
-    }
-    /* Expansion draws — a GS program or GL_PATCHES tessellation — join
-     * batches only when they carry no CPU-bracketed side effects.
-     * Transform-feedback capture and the pipeline/shader/primitive/
-     * clipping/XFB queries are bracketed by Begin/End calls on the CPU,
-     * but an expansion's emitted/invocation/generated counts only exist
-     * after its GPU passes run — a deferred draw would execute after
-     * EndQuery / EndTransformFeedback already closed the bracket
-     * (ordinary draws survive because S8 records their counters
-     * synchronously at record time; expansion counts cannot be known
-     * until the expansion finishes, and mglEndQuery does not flush for
-     * these targets).  Unsupported GS input topology must also raise
-     * GL_INVALID_OPERATION while the app can still observe it via
-     * glGetError, so it reports synchronously here instead of deferring
-     * the failure to flush time.  Bracket-free, supported expansion
-     * draws record normally and issue through mglIssueDraw* (tess/GS/XFB
-     * ordering, encoder rotation and element-buffer resolution are
-     * preserved by that shared entry). */
-    int expansionDeferredOk = 1;
+    /* Immediate host dispatch for non-v2 draws (tessellation / XFB /
+     * emulated MS planes / non-v2 special paths). Validate GS/patch
+     * preconditions synchronously, then drain pending v2 packets so
+     * draw ordering is strictly preserved. */
     if (has_gs || cmd->mode == GL_PATCHES) {
-        /* A bound program/pipeline with no vertex stage makes the draw
-         * invalid — the renderer raises GL_INVALID_OPERATION, but only
-         * deep in the issue path.  Deferred expansion draws would surface
-         * that error at flush time instead of inside the glDraw call, so
-         * detect it synchronously here (same class as the topology check
-         * below; covers KHR-GL46.geometry_shader.api.fs_gs_draw_call and
-         * pipeline_program_without_active_vs). */
         const int hasProgram = (mono != NULL || pp != NULL) ? 1 : 0;
         const int hasVs = (mono && mono->shader_slots[_VERTEX_SHADER]) ||
                           (pp && pp->stage_programs[_VERTEX_SHADER]) ? 1 : 0;
@@ -2674,13 +2543,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                                              mglDrawFeErrorSink, ctx)) {
             return;
         }
-        if (xfb_capturing ||
-            mglDrawDispatchBracketedQueryActive(ctx)) {
-            if (ctx->draw_command_buffer.batch_count > 0u) {
-                mglFlushCommandBuffer(ctx);
-            }
-            expansionDeferredOk = 0;
-        } else if (has_gs && cmd->mode != GL_PATCHES) {
+        if (has_gs && cmd->mode != GL_PATCHES) {
             Program *gsProg = mono ? mono
                                    : (pp ? pp->stage_programs[_GEOMETRY_SHADER]
                                          : NULL);
@@ -2697,19 +2560,8 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
             }
         }
     }
-    if (ctx->draw_defer_enabled && !xfbImmediate && !msImmediate &&
-        expansionDeferredOk) {
-        mglTraceLogExternal("DRAW_DISPATCH_FRONTEND type=%u mode=0x%x first=%d count=%d "
-                            "inst=%d bv=%d bi=%u program=%u defer=1",
-                            (unsigned)cmd->type, (unsigned)cmd->mode, (int)cmd->first,
-                            (int)cmd->count, (int)cmd->instanceCount, (int)cmd->baseVertex,
-                            (unsigned)cmd->baseInstance,
-                            (unsigned)mglTraceDrawProgram(ctx));
-        mglRecordDrawCommand(ctx, cmd);
-        return;
-    }
-
-    /* S15: immediate path — dispatch to Metal bridge */
+    mglFlushCommandBuffer(ctx);
+    /* Immediate host dispatch for non-v2 special draws (GS/Tess/XFB/patches). */
     mglTraceLogExternal("DRAW_DISPATCH_FRONTEND type=%u mode=0x%x first=%d count=%d "
                         "inst=%d bv=%d bi=%u program=%u defer=0",
                         (unsigned)cmd->type, (unsigned)cmd->mode, (int)cmd->first,
@@ -3454,6 +3306,24 @@ static int mglV2OnlyExpandMeshDynElements(GLMContext ctx, GLenum mode,
     return 1;
 }
 
+static bool mglMultiDrawNeedsImmediateHost(GLMContext ctx, GLenum mode)
+{
+    if (!ctx) return true;
+    if (mode == GL_PATCHES || mglCurrentExpandedGeometryDrawProgram(ctx) ||
+        mglMultiDrawNeedsXfbImmediate(ctx)) {
+        return true;
+    }
+    Program *vs = mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
+    Program *tcs = mglResolveProgramForStageFromState(ctx, _TESS_CONTROL_SHADER);
+    Program *tes = mglResolveProgramForStageFromState(ctx, _TESS_EVALUATION_SHADER);
+    if ((vs && vs->uses_shader_draw_params) ||
+        (tcs && tcs->shader_slots[_TESS_CONTROL_SHADER]) ||
+        (tes && tes->shader_slots[_TESS_EVALUATION_SHADER])) {
+        return true;
+    }
+    return false;
+}
+
 void mglMultiDrawArrays(GLMContext ctx, GLenum mode, const GLint *first, const GLsizei *count, GLsizei drawcount)
 {
     ERROR_CHECK_RETURN(check_draw_modes(mode), GL_INVALID_ENUM);
@@ -3483,7 +3353,8 @@ void mglMultiDrawArrays(GLMContext ctx, GLenum mode, const GLint *first, const G
     if (mglV2OnlyExpandMeshDynArrays(ctx, mode, first, count, drawcount))
         return;
 
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+    if (!mglMultiDrawNeedsImmediateHost(ctx, mode) &&
+        ctx->fe_recorder && ctx->fe_state) {
         mglContextSyncFeBlocks(ctx,
                                (1u << MGL_BLK_VERTEX_INPUT) |
                                (1u << MGL_BLK_PROGRAM) |
@@ -3508,35 +3379,17 @@ void mglMultiDrawArrays(GLMContext ctx, GLenum mode, const GLint *first, const G
                 free(items);
             }
         }
-    }
-
-    if (mglCurrentExpandedGeometryDrawProgram(ctx)) {
-        /* GS expansion cannot be replayed as a deferred batch; forward
-         * to the renderer which decodes each sub-draw through the GS path. */
-        mglRendererMultiDrawArrays(ctx, mode, first, count, drawcount);
-        return;
-    }
-
-    if (ctx->draw_defer_enabled && mode != GL_PATCHES &&
-        !mglMultiDrawNeedsXfbImmediate(ctx)) {
-        for (GLsizei i = 0; i < drawcount; i++) {
-            if (count[i] == 0) {
-                continue;
-            }
-
-            MGLDrawCommand cmd;
-            memset(&cmd, 0, sizeof(cmd));
-            cmd.type = MGL_CMD_DRAW_ARRAYS;
-            cmd.mode = mode;
-            cmd.first = first[i];
-            cmd.count = count[i];
-            cmd.instanceCount = 1;
-            cmd.draw_id = (GLint)i;
-            mglRecordDrawCommand(ctx, &cmd);
+        if (ctx->platform_renderer_shell) {
+            mglBatchRtMarkCurrentFramebufferDrawAttachments(
+                ctx->platform_renderer_shell, ctx);
         }
         return;
     }
 
+    if (ctx->fe_recorder) {
+        mglRecorderFlush(ctx->fe_recorder);
+        mglRenderV2Drain();
+    }
     mglRendererMultiDrawArrays(ctx, mode, first, count, drawcount);
 }
 
@@ -3574,7 +3427,9 @@ void mglMultiDrawElements(GLMContext ctx, GLenum mode, const GLsizei *count, GLe
                                        drawcount, NULL))
         return;
 
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+    if (!mglMultiDrawNeedsImmediateHost(ctx, mode) &&
+        type != GL_UNSIGNED_BYTE &&
+        ctx->fe_recorder && ctx->fe_state) {
         mglContextSyncFeBlocks(ctx,
                                (1u << MGL_BLK_VERTEX_INPUT) |
                                (1u << MGL_BLK_PROGRAM) |
@@ -3605,46 +3460,17 @@ void mglMultiDrawElements(GLMContext ctx, GLenum mode, const GLsizei *count, GLe
                 free(items);
             }
         }
-    }
-
-    /* ONLY glClear is a packet. Indexed tess commits its command buffer
-     * inside this call, so that clear has to land before the legacy draw.
-     * The packet draw itself has no tessellation pipeline and is skipped. */
-    if (mode == GL_PATCHES && mglRenderV2OnlyEnabled() && ctx->fe_recorder) {
-        mglRecorderFlush(ctx->fe_recorder);
-        mglRenderV2Drain();
-    }
-
-    if (mglCurrentExpandedGeometryDrawProgram(ctx)) {
-        /* GS expansion cannot be replayed as a deferred batch. */
-        mglRendererMultiDrawElements(ctx, mode, count, type, indices,
-                                            drawcount);
-        return;
-    }
-
-    if (ctx->draw_defer_enabled && mode != GL_PATCHES &&
-        !mglMultiDrawNeedsXfbImmediate(ctx)) {
-        Buffer *elementBuffer = mglCurrentElementBuffer(ctx, __func__);
-        for (GLsizei i = 0; i < drawcount; i++) {
-            if (count[i] == 0) {
-                continue;
-            }
-
-            MGLDrawCommand cmd;
-            memset(&cmd, 0, sizeof(cmd));
-            cmd.type = MGL_CMD_DRAW_ELEMENTS;
-            cmd.mode = mode;
-            cmd.count = count[i];
-            cmd.indexType = type;
-            cmd.indexBufferOffset = (GLuint)(uintptr_t)indices[i];
-            cmd.element_buffer_name = elementBuffer ? elementBuffer->name : 0u;
-            cmd.instanceCount = 1;
-            cmd.draw_id = (GLint)i;
-            mglRecordDrawCommand(ctx, &cmd);
+        if (ctx->platform_renderer_shell) {
+            mglBatchRtMarkCurrentFramebufferDrawAttachments(
+                ctx->platform_renderer_shell, ctx);
         }
         return;
     }
 
+    if (ctx->fe_recorder) {
+        mglRecorderFlush(ctx->fe_recorder);
+        mglRenderV2Drain();
+    }
     mglRendererMultiDrawElements(ctx, mode, count, type, indices, drawcount);
 }
 
@@ -3683,7 +3509,9 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
                                        drawcount, basevertex))
         return;
 
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
+    if (!mglMultiDrawNeedsImmediateHost(ctx, mode) &&
+        type != GL_UNSIGNED_BYTE &&
+        ctx->fe_recorder && ctx->fe_state) {
         mglContextSyncFeBlocks(ctx,
                                (1u << MGL_BLK_VERTEX_INPUT) |
                                (1u << MGL_BLK_PROGRAM) |
@@ -3714,25 +3542,17 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
                 free(items);
             }
         }
-    }
-
-    if (mglCurrentExpandedGeometryDrawProgram(ctx)) {
-        /* GS expansion cannot be replayed as a deferred batch. */
-        mglRendererMultiDrawElementsBaseVertex(ctx, mode, count, type,
-                                                      indices, drawcount,
-                                                      basevertex);
+        if (ctx->platform_renderer_shell) {
+            mglBatchRtMarkCurrentFramebufferDrawAttachments(
+                ctx->platform_renderer_shell, ctx);
+        }
         return;
     }
 
-    if (ctx->draw_defer_enabled && mode != GL_PATCHES &&
-        !mglMultiDrawNeedsXfbImmediate(ctx)) {
-        Buffer *elementBuffer = mglCurrentElementBuffer(ctx, __func__);
-        mglRecordMultiDrawElementsBaseVertex(
-            ctx, mode, count, type, indices, drawcount, basevertex,
-            elementBuffer ? elementBuffer->name : 0u);
-        return;
+    if (ctx->fe_recorder) {
+        mglRecorderFlush(ctx->fe_recorder);
+        mglRenderV2Drain();
     }
-
     mglRendererMultiDrawElementsBaseVertex(ctx, mode, count, type, indices, drawcount, basevertex);
 }
 

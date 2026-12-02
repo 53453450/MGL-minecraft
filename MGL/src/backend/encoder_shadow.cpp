@@ -539,3 +539,95 @@ void mglEncoderShadowDrawIndexedPrimitivesIndirect(MGLEncoderShadow* shadow,
     (void)indirect_buffer_offset;
 #endif
 }
+
+void mglEncoderShadowRawDrawPrimitives(void* mtl_render_encoder,
+                                       uint32_t mtl_primitive_type,
+                                       uint64_t vertex_start,
+                                       uint64_t vertex_count,
+                                       uint64_t instance_count,
+                                       uint64_t base_instance) {
+#ifndef MGL_ENCODER_SHADOW_DRY_RUN
+    if (auto* enc = asEncoder(mtl_render_encoder)) {
+        enc->drawPrimitives(
+            static_cast<MTL::PrimitiveType>(mtl_primitive_type),
+            static_cast<NS::UInteger>(vertex_start),
+            static_cast<NS::UInteger>(vertex_count),
+            static_cast<NS::UInteger>(instance_count),
+            static_cast<NS::UInteger>(base_instance));
+    }
+#else
+    (void)mtl_render_encoder; (void)mtl_primitive_type;
+    (void)vertex_start; (void)vertex_count;
+    (void)instance_count; (void)base_instance;
+#endif
+}
+
+void mglEncoderShadowRawDrawIndexedPrimitives(void* mtl_render_encoder,
+                                              uint32_t mtl_primitive_type,
+                                              uint64_t index_count,
+                                              uint32_t mtl_index_type,
+                                              void* mtl_index_buffer,
+                                              uint64_t index_buffer_offset,
+                                              uint64_t instance_count,
+                                              int64_t base_vertex,
+                                              uint64_t base_instance) {
+#ifndef MGL_ENCODER_SHADOW_DRY_RUN
+    if (auto* enc = asEncoder(mtl_render_encoder)) {
+        enc->drawIndexedPrimitives(
+            static_cast<MTL::PrimitiveType>(mtl_primitive_type),
+            static_cast<NS::UInteger>(index_count),
+            static_cast<MTL::IndexType>(mtl_index_type),
+            static_cast<MTL::Buffer*>(mtl_index_buffer),
+            static_cast<NS::UInteger>(index_buffer_offset),
+            static_cast<NS::UInteger>(instance_count),
+            static_cast<NS::Integer>(base_vertex),
+            static_cast<NS::UInteger>(base_instance));
+    }
+#else
+    (void)mtl_render_encoder; (void)mtl_primitive_type; (void)index_count;
+    (void)mtl_index_type; (void)mtl_index_buffer; (void)index_buffer_offset;
+    (void)instance_count; (void)base_vertex; (void)base_instance;
+#endif
+}
+
+void mglEncoderShadowRawDrawPrimitivesIndirect(void* mtl_render_encoder,
+                                               uint32_t mtl_primitive_type,
+                                               void* mtl_indirect_buffer,
+                                               uint64_t indirect_buffer_offset) {
+#ifndef MGL_ENCODER_SHADOW_DRY_RUN
+    if (auto* enc = asEncoder(mtl_render_encoder)) {
+        enc->drawPrimitives(
+            static_cast<MTL::PrimitiveType>(mtl_primitive_type),
+            static_cast<MTL::Buffer*>(mtl_indirect_buffer),
+            static_cast<NS::UInteger>(indirect_buffer_offset));
+    }
+#else
+    (void)mtl_render_encoder; (void)mtl_primitive_type;
+    (void)mtl_indirect_buffer; (void)indirect_buffer_offset;
+#endif
+}
+
+void mglEncoderShadowRawDrawIndexedPrimitivesIndirect(
+    void* mtl_render_encoder,
+    uint32_t mtl_primitive_type,
+    uint32_t mtl_index_type,
+    void* mtl_index_buffer,
+    uint64_t index_buffer_offset,
+    void* mtl_indirect_buffer,
+    uint64_t indirect_buffer_offset) {
+#ifndef MGL_ENCODER_SHADOW_DRY_RUN
+    if (auto* enc = asEncoder(mtl_render_encoder)) {
+        enc->drawIndexedPrimitives(
+            static_cast<MTL::PrimitiveType>(mtl_primitive_type),
+            static_cast<MTL::IndexType>(mtl_index_type),
+            static_cast<MTL::Buffer*>(mtl_index_buffer),
+            static_cast<NS::UInteger>(index_buffer_offset),
+            static_cast<MTL::Buffer*>(mtl_indirect_buffer),
+            static_cast<NS::UInteger>(indirect_buffer_offset));
+    }
+#else
+    (void)mtl_render_encoder; (void)mtl_primitive_type; (void)mtl_index_type;
+    (void)mtl_index_buffer; (void)index_buffer_offset;
+    (void)mtl_indirect_buffer; (void)indirect_buffer_offset;
+#endif
+}

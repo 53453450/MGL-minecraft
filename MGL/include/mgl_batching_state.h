@@ -20,8 +20,6 @@
 #ifndef MGL_BATCHING_STATE_H
 #define MGL_BATCHING_STATE_H
 
-#include "mgl_batch_arena.h"   /* MGLBatchArena */
-
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -29,14 +27,8 @@ extern "C" {
 #endif
 
 typedef struct MGLBatchingState_t {
-    MGLBatchArena batchArena;
-    uint8_t arenaSnapshotEnabled;
-    /* Replay of a BindNoFlush batch that captured per-draw BindVertexBuffer
-     * overrides.  Descriptor bakes only relativeoffset; setVertexBuffer uses
-     * the absolute VERTEX_BINDING_OFFSET so overrides are not double-counted. */
     uint8_t absoluteVertexBindingOffsets;
-    /* Former renderer ivar _currentCBHasWork: set when a flush puts work on the
-     * current command buffer, read by the flush path. */
+    /* Set when a flush puts work on the current command buffer. */
     uint8_t currentCommandBufferHasWork;
 } MGLBatchingState;
 

@@ -14,8 +14,7 @@ typedef const void *(*MGLRenderV2BlockLookupFn)(const void *block_store,
                                                 uint32_t block_id);
 typedef void (*MGLRenderV2ChunkReleaseFn)(void *chunk_handle, void *user);
 
-/* Returns true when the v2 packet engine is active (default ON; set
- * MGL_V2_PACKET_PATH=0 to disable). */
+/* Returns true (v2 packet engine is the sole draw/clear/compute execution path). */
 bool mglRenderV2PacketPathEnabled(void);
 
 /* Returns true when MGL_IMMEDIATE_FLUSH=1 is set (MooGL-style per-packet inline drain). */
@@ -25,12 +24,10 @@ bool mglRenderV2ImmediateFlushEnabled(void);
  * In default mode the platform swap path owns CAMetalDrawable. */
 bool mglRenderV2OwnsPresent(void);
 
-/* Returns true when v2 owns GPU command buffer submission
- * (default ON with MGL_V2_ONLY, or via MGL_V2_COMMIT=1 / MGL_V2_PRESENT=1). */
+/* Returns true (v2 runtime owns GPU command buffer submission). */
 bool mglRenderV2OwnsCommit(void);
 
-/* Returns true when v2 is the sole draw/clear execution path (default ON when
- * MGL_V2_PACKET_PATH is enabled; set MGL_V2_ONLY=0 for legacy fallback). */
+/* Returns true (v2 packet engine is the sole execution path; legacy batch path removed). */
 bool mglRenderV2OnlyEnabled(void);
 
 /* Submit an immutable packet slice to the renderer's MGLV2Runtime.

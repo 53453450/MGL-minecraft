@@ -24,7 +24,6 @@
 
 #include "mgl_objc_bridge.h"
 #include "mgl_env_flags.h"
-#include "mgl_batch_public.h"
 #include "mgl_platform_shell_result.h"   /* MGLPlatformRendererShellResult */
 #include "mgl_platform_shell_ivars.h"
 
@@ -40,7 +39,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "mgl_batch_arena.h"         /* renderer-owned batch arena lifecycle */
 #include "glm_limits.h"               /* MAX_COLOR_ATTACHMENTS */
 #include "mgl_renderer_binding_ops.h"    /* mglRendererBindingInvalidateLastBoundState */
 #include "mgl.h"                      /* mglDrawBuffer */
@@ -879,35 +877,6 @@ static SEL s_selSetBlendFactorsForAttachment = NULL;
  * was an Objective-C method or an Objective-C function in
  * MGLPlatformRendererShell.m; its body is unchanged except for the translation
  * described in mgl_objc_bridge.h. */
-
-void *mglRendererCreateIndirectCommandBuffer(void *renderer, int indexed,
-                                                 uint64_t count,
-                                                 int *failed_out)
-{
-    (void)renderer;
-    if (failed_out) {
-        *failed_out = 0;
-    }
-    /* The @try/@catch is the reason this one was still ObjC: Metal raises when
-     * an indirect command buffer cannot be allocated, and that has to become a
-     * NULL result the replay path can fall back from.  A C++ catch(...) catches
-     * the NSException just the same (rule 67); the object comes back from the
-     * exception bridge so the log line keeps its `%@`. */
-    try {
-        return mgl_batch_mtl_create_icb(indexed, count);
-    } catch (...) {
-        static uint64_t s_hit = 0;
-        uint64_t hit = ++s_hit;
-        if (hit <= 8ull || (hit % 256ull) == 0ull) {
-            fprintf(stderr, "MGL WARNING: ICB creation failed, falling back: %s\n",
-                    mglCaughtExceptionDescription(mglTakeCaughtException()));
-        }
-        if (failed_out) {
-            *failed_out = 1;
-        }
-        return NULL;
-    }
-}
 
 /* === draw / tessellation host entries (phase 2) ========================= */
 /* The rasterizer-discard stub fragment function (moved out of
@@ -2022,27 +1991,10 @@ void mglRendererFillStateAreas(void *renderer, MGLRendererStateAreas *areas_out)
  * exception must then keep going.  An RAII guard gives both halves. */
 void mglRendererFlushDrawBufferLocked(void *renderer, GLMContext glm_ctx)
 {
-    if (!renderer || !glm_ctx) {
-        return;
+    (void)renderer;
+    if (glm_ctx) {
+        mglFlushPendingDraws(glm_ctx);
     }
-    MGLCommandBuffer *cb = &glm_ctx->draw_command_buffer;
-    if (cb->flush_active) {
-        /* Nested flush during batch issue (expansion host paths call back
-         * into GL entries that flush): batches are still resident, so a
-         * re-entrant flush would re-issue the batch being consumed.
-         * The outer flush drains everything in order — no-op here. */
-        return;
-    }
-    cb->flush_active = true;
-    MGLBatchFlushPass pass;
-    if (mglBatchFlushBegin(renderer, glm_ctx, &pass)) {
-        auto teardown = mglScopeExit([&] {
-            mglRendererSetTraceReplayIdentity(renderer, 0u, 0u);
-            mglBatchTeardownReplay(renderer, glm_ctx, &pass);
-        });
-        mglBatchFlushRunBatches(renderer, glm_ctx, &pass);
-    }
-    cb->flush_active = false;
 }
 
 /* === compute dispatch entries (T5 merge from MGLRenderer+Compute.m) ======
@@ -2288,20 +2240,6 @@ static void mglShellCreateAndBind(MGLObjectId self, SEL cmd, GLMContext glm_ctx,
          * class symbol itself is never referenced, which is the point. */
         ivars->_pipelineCache = (void *)cache;
     }
-    /* Snapshot arena: batch snapshot/commands from bump allocator. */
-    ivars->_batching.arenaSnapshotEnabled =
-        mglEnvFlagEnabledDefaultOn("MGL_ARENA_SNAPSHOT") ? 1 : 0;
-    if (ivars->_batching.arenaSnapshotEnabled) {
-        if (mglInitBatchArena(&ivars->_batching.batchArena, 4u * 1024u * 1024u)) {
-            ivars->ctx->batch_arena = &ivars->_batching.batchArena;
-            fprintf(stderr,
-                    "MGL INFO: Snapshot arena enabled (initial chunk capacity %zu bytes)\n",
-                    ivars->_batching.batchArena.initial_capacity);
-        } else {
-            ivars->_batching.arenaSnapshotEnabled = 0;
-            fprintf(stderr, "MGL WARNING: Snapshot arena malloc failed; falling back to per-batch malloc\n");
-        }
-    }
     /* Initialize last-bound render encoder dedup state to a clean slate.
      * The C++ binding state's valid bit starts false so the first bind on the first encoder is
      * never incorrectly skipped. */
@@ -2310,11 +2248,10 @@ static void mglShellCreateAndBind(MGLObjectId self, SEL cmd, GLMContext glm_ctx,
     {
         const MGLPipelineCacheState *cacheState = mglRendererCacheState(ivars);
         fprintf(stderr,
-                "MGL INFO: perf gates pso_dedup=%d ds_cache=%d arena=%d "
+                "MGL INFO: perf gates pso_dedup=%d ds_cache=%d "
                 "(set VAR=0 to disable)\n",
                 (cacheState && cacheState->psoDedupEnabled) ? 1 : 0,
-                (cacheState && cacheState->dsCacheEnabled) ? 1 : 0,
-                ivars->_batching.arenaSnapshotEnabled ? 1 : 0);
+                (cacheState && cacheState->dsCacheEnabled) ? 1 : 0);
     }
 
     if (glm_ctx->renderer_backend) {
@@ -2971,10 +2908,6 @@ static void mglShellDealloc(MGLObjectId self, SEL cmd)
                                               "mglDetachMetalLayer"));
         }
 
-        /* Task 4: Release all address-stable snapshot arena chunks. */
-        if (ivars) {
-            mglDestroyBatchArena(&ivars->_batching.batchArena);
-        }
         (void)mglSend<void>(self, MGL_SEL(s_selSetView, "setView:"),
                             (MGLObjectId)NULL);
 

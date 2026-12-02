@@ -132,11 +132,6 @@ static void mglFlushPendingDrawsForAttachmentTextures(GLMContext ctx,
     if (!ctx) {
         return;
     }
-    MGLCommandBuffer *cb = &ctx->draw_command_buffer;
-    if (cb->texture_read_overflow || cb->texture_write_overflow) {
-        mglFlushPendingDraws(ctx);
-        return;
-    }
     if (old_tex) {
         mglFlushPendingDrawsForTexture(ctx, old_tex);
     }

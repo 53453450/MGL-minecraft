@@ -1793,7 +1793,7 @@ void* mglRenderV2ActiveContext(void) {
 }
 
 bool mglRenderV2PacketPathEnabled(void) {
-    return envFlagTrueDefault("MGL_V2_PACKET_PATH", true);
+    return true;
 }
 
 bool mglRenderV2ImmediateFlushEnabled(void) {
@@ -1801,20 +1801,15 @@ bool mglRenderV2ImmediateFlushEnabled(void) {
 }
 
 bool mglRenderV2OwnsPresent(void) {
-    return mglRenderV2PacketPathEnabled() &&
-           (mgl_env_flag_enabled("MGL_V2_PRESENT") != 0);
+    return mgl_env_flag_enabled("MGL_V2_PRESENT") != 0;
 }
 
 bool mglRenderV2OwnsCommit(void) {
-    return mglRenderV2PacketPathEnabled() &&
-           ((mgl_env_flag_enabled("MGL_V2_COMMIT") != 0) ||
-            (mgl_env_flag_enabled("MGL_V2_PRESENT") != 0) ||
-            mglRenderV2OnlyEnabled());
+    return true;
 }
 
 bool mglRenderV2OnlyEnabled(void) {
-    return mglRenderV2PacketPathEnabled() &&
-           envFlagTrueDefault("MGL_V2_ONLY", true);
+    return true;
 }
 
 uint64_t mglRenderV2SubmitPackets(const void* packets,

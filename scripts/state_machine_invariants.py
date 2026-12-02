@@ -447,6 +447,9 @@ def check_batch_boundary(root, _unused=None):
                 r"(?m)^[A-Za-z_][\w \*]*?\b(mgl[A-Za-z_0-9]+)\s*\(", src):
             declared.setdefault(m.group(1), set()).add(name)
 
+    if not declared:
+        return [], "legacy mgl_batch_*.h removed"
+
     public_paths = [
         os.path.join(root, "MGL/include/mgl_batch_public.h"),
         os.path.join(root, "MGL/include/mgl_batch_arena.h"),
@@ -538,20 +541,19 @@ def main():
             key_c = os.path.join(dirpath, "mgl_draw_state_key.c")
     if not draw_c:
         raise SystemExit("draw_command.c not found under MGL/src")
-    if not key_c:
-        raise SystemExit("mgl_draw_state_key.c not found under MGL/src")
 
     state_src = read(state_h)
     key_src = read(key_h)
-    key_lines = read(key_c).split("\n")
+    key_fields = field_names(struct_body(key_src, "MGLStateKey") or "")
+    if key_fields and not key_c:
+        raise SystemExit("mgl_draw_state_key.c not found under MGL/src")
+    key_lines = read(key_c).split("\n") if key_c else []
 
     cluster = [draw_c, state_h, dirty_h, key_h]
     for dirpath, _, files in os.walk(src_root):
         for name in sorted(files):
             if is_batch_cluster_file(name):
                 cluster.append(os.path.join(dirpath, name))
-
-    key_fields = field_names(struct_body(key_src, "MGLStateKey") or "")
 
     print("=" * 78)
     print("C state machine invariant audit")
@@ -564,38 +566,44 @@ def main():
     findings = []
 
     # I1
-    missing, note = check_key_populated(key_lines, key_fields)
     print("=" * 78)
     print("I1  every MGLStateKey field written by mglComputeStateKey")
     print("=" * 78)
-    if missing is None:
-        print(f"  SKIP  {note}")
-    elif missing:
-        for f in missing:
-            print(f"  FAIL  {f} is never written -> always zero, cannot discriminate")
-        findings.extend(f"I1: unwritten key field {f}" for f in missing)
+    if not key_fields and not key_c:
+        print("  OK    legacy MGLStateKey removed (v2 packet engine single path)")
     else:
-        print(f"  OK    all {len(key_fields)} fields written  ({note})")
+        missing, note = check_key_populated(key_lines, key_fields)
+        if missing is None:
+            print(f"  SKIP  {note}")
+        elif missing:
+            for f in missing:
+                print(f"  FAIL  {f} is never written -> always zero, cannot discriminate")
+            findings.extend(f"I1: unwritten key field {f}" for f in missing)
+        else:
+            print(f"  OK    all {len(key_fields)} fields written  ({note})")
     print()
 
     # I2
-    res, note = check_key_layout(key_src)
     print("=" * 78)
     print("I2  MGLStateKey has no implicit padding inside memcmp")
     print("=" * 78)
-    if res is None:
-        print(f"  SKIP  {note}")
+    if not key_fields and not key_c:
+        print("  OK    legacy MGLStateKey removed (v2 packet engine single path)")
     else:
-        holes, total, tail, sized = res
-        if holes:
-            for name, off, pad in holes:
-                print(f"  FAIL  {pad} padding byte(s) before '{name}' at offset {off}")
-            findings.extend(f"I2: padding before {n} at {o}" for n, o, _ in holes)
+        res, note = check_key_layout(key_src)
+        if res is None:
+            print(f"  SKIP  {note}")
         else:
-            print("  OK    no interior padding hole")
-        if tail:
-            print(f"  WARN  {tail} tail padding byte(s) inside sizeof()")
-        print(f"        ({note}; fields sum to {sized})")
+            holes, total, tail, sized = res
+            if holes:
+                for name, off, pad in holes:
+                    print(f"  FAIL  {pad} padding byte(s) before '{name}' at offset {off}")
+                findings.extend(f"I2: padding before {n} at {o}" for n, o, _ in holes)
+            else:
+                print("  OK    no interior padding hole")
+            if tail:
+                print(f"  WARN  {tail} tail padding byte(s) inside sizeof()")
+            print(f"        ({note}; fields sum to {sized})")
     print()
 
     # I3

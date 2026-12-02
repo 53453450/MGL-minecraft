@@ -137,7 +137,6 @@ CTX_FWD_HEADERS = (
     "mgl_buffer_plan.h",
     "mgl_render_pass_public.h",
     "mgl_extension_hooks.h",
-    "mgl_batch_public.h",
     "glm_state.h",
 )
 

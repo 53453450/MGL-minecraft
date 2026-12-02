@@ -1725,28 +1725,6 @@ void mglRenderPassFlushCommandBuffer(void *renderer, int finish)
     }
 }
 
-/* -prepareRenderPassIfFBOChanged:context:replayError: */
-int mglRenderPassPrepareIfFBOChanged(void *renderer, MGLDrawBatch *batch,
-                                     GLMContext glm_ctx, GLenum *replayError)
-{
-    (void)batch;
-    if (!renderer || !glm_ctx) {
-        return 1;
-    }
-    if (!(glm_ctx->active_state->dirty_bits & DIRTY_FBO))
-        return 1;
-
-    /* Orchestrator-driven FBO rotation (Orchestrator-driven FBO rotation) delegates to the shared
-     * RenderPass Sync unit (RenderPass Sync domain), surfacing any GL error as replayError
-     * so the batch is skipped rather than drawn against a stale pass. */
-    if (!mglRenderPassSyncRenderPassStateForContext(renderer, glm_ctx)) {
-        if (!mglRenderErrorIsNone((uint32_t)glm_ctx->state.error))
-            *replayError = glm_ctx->state.error;
-        return 0;
-    }
-    return 1;
-}
-
 /* -prepareEmulatedIndirectCPURead:label: */
 int mglRenderPassPrepareEmulatedIndirectCPURead(void *renderer,
                                                 GLMContext drawCtx,

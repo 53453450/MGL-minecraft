@@ -313,6 +313,24 @@ def check_g_no_compute_gs():
     return violations
 
 
+def check_g_no_legacy_batch():
+    """Legacy deferred batch / replay / ICB / state-key files must stay deleted."""
+    violations = []
+    banned_exact = {
+        "mgl_draw_state_key.c",
+        "mgl_draw_stream_merge.c",
+        "mgl_draw_batch_hazard_track.c",
+        "mgl_draw_command_shared.h",
+    }
+    mgl_root = os.path.join(ROOT, "MGL")
+    for base, _, files in os.walk(mgl_root):
+        for fn in sorted(files):
+            if fn.startswith("mgl_batch_") or fn in banned_exact:
+                rel = os.path.relpath(os.path.join(base, fn), ROOT)
+                violations.append(f"G-no-legacy-batch forbidden legacy file: {rel}")
+    return violations
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--update", action="store_true",
@@ -351,6 +369,7 @@ def main():
         ("G-pure", check_g_pure),
         ("G-compat", check_g_compat),
         ("G-no-compute-gs", check_g_no_compute_gs),
+        ("G-no-legacy-batch", check_g_no_legacy_batch),
     ):
         errs = fn()
         if errs:
@@ -378,7 +397,7 @@ def main():
         return 1
     pinned = sum(base.values())
     print("v2 architecture gates ok: G-uma, G-dep, G-err, G-sync, G-abi, G-pure, "
-          "G-compat, G-no-compute-gs passed; G-path %d baselined in %d file(s)"
+          "G-compat, G-no-compute-gs, G-no-legacy-batch passed; G-path %d baselined in %d file(s)"
           % (pinned, len(base)))
     return 0
 

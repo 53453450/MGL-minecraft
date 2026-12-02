@@ -134,7 +134,11 @@ class ArchitectureGateTests(unittest.TestCase):
     def test_missing_split_key_builder_fails(self):
         invariants = load_script("state_machine_invariants.py")
         invariants.ROOT = self.root
-        self.write("MGL/src/L2_encode/draw_command.c")
+        self.write("MGL/include/mgl_types_state.h")
+        self.write("MGL/include/mgl_dirty_bits.h")
+        self.write("MGL/include/draw_command.h",
+                   "typedef struct { uint32_t program_name; } MGLStateKey;\n")
+        self.write("MGL/src/frontend/draw_command.c")
         with self.assertRaisesRegex(SystemExit, "mgl_draw_state_key.c"):
             with contextlib.redirect_stdout(io.StringIO()):
                 invariants.main()

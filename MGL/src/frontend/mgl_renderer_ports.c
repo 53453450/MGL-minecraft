@@ -23,8 +23,7 @@
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_renderer_backend.h" /* mglRendererBackendGetDevice, sampler cache */
 #include "mgl_texture_sampler.h"  /* mglTextureCreateSamplerForTexParam */
-#include "mgl_batch_public.h"     /* mgl_batch_replay_fill_sampler_params */
-#include "mgl_draw_encode.h"      /* mglDrawCommandElementBuffer */
+#include "mgl_draw_encode.h"
 #include "draw_command.h"         /* MGLDrawCommand */
 #include "error.h"                /* mglDispatchError */
 
@@ -200,27 +199,6 @@ int mglRendererResolveElementBufferForDraw(void *renderer, const char *label,
                                            ctx, gl_out, mtl_out);
 }
 
-int mglRendererResolveElementBufferForCommand(void *renderer, const void *command,
-                                              const char *label, GLMContext ctx,
-                                              Buffer **gl_out, void **mtl_out)
-{
-    const MGLDrawCommand *cmd = (const MGLDrawCommand *)command;
-    Buffer *gl_element_buffer = NULL;
-    if (cmd && cmd->element_buffer_name) {
-        gl_element_buffer = mglRendererGetValidatedBuffer(
-            ctx, mglDrawCommandElementBuffer(ctx, cmd),
-            label ? label : "deferred indexed draw", 0);
-        if (!gl_element_buffer) {
-            return 0;
-        }
-    } else {
-        gl_element_buffer = getElementBuffer(ctx);
-    }
-
-    return mglRendererResolveElementBuffer(renderer, gl_element_buffer, label,
-                                           ctx, gl_out, mtl_out);
-}
-
 int mglRendererResolveElementBuffer(void *renderer, Buffer *gl_element_buffer,
                                     const char *label, GLMContext ctx,
                                     Buffer **gl_out, void **mtl_out)
@@ -257,47 +235,6 @@ int mglRendererResolveElementBuffer(void *renderer, Buffer *gl_element_buffer,
         *mtl_out = indexBuffer;
     }
     return 1;
-}
-
-/* Body of the former -[MGLRenderer samplerStateForSnapshotKey:], moved from the
- * shim: the backend handle comes from the state areas and every other step was
- * already C.  The return stays unretained -- the backend snapshot cache owns the
- * state it hands back. */
-void *mglRendererSamplerStateForSnapshotKey(void *renderer, const void *key)
-{
-    if (!renderer || !key) {
-        return NULL;
-    }
-    MGLRendererStateView areas;
-    mglRendererFillStateView(renderer, &areas);
-
-    void *cachedState = NULL;
-    int cacheResult = mglRendererBackendGetSamplerSnapshotState(
-        areas.backend, (const MGLSamplerSnapshotKey *)key, &cachedState);
-    if (cacheResult == 1) {
-        return cachedState;
-    }
-    if (cacheResult < 0) {
-        return NULL;
-    }
-
-    TextureParameter params;
-    mgl_batch_replay_fill_sampler_params((const MGLSamplerSnapshotKey *)key,
-                                         &params);
-    /* +1 from the C sampler creation; the backend cache below takes ownership
-     * through the Put call, so release our reference again. */
-    void *state = mglTextureCreateSamplerForTexParam(
-        &params, mglSamplerSnapshotTarget((const MGLSamplerSnapshotKey *)key));
-    if (!state) {
-        return NULL;
-    }
-    if (mglRendererBackendPutSamplerSnapshotState(
-            areas.backend, (const MGLSamplerSnapshotKey *)key, state) != 0) {
-        mglRenderReleaseMetalObject(state);
-        return NULL;
-    }
-    mglRenderReleaseMetalObject(state);   /* the backend snapshot cache retains it */
-    return state;
 }
 
 /* Body of the former -[MGLRenderer bindMTLBuffer:] (+ its Locked half).

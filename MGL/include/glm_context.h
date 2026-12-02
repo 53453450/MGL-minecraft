@@ -224,11 +224,6 @@ typedef struct GLMContextRec_t {
     GLuint          sync_active_ops;
     GLboolean       sync_destroying;
 
-    /* Bump-allocator arena for batch snapshot allocations (Task 4).
-     * NULL when MGL_ARENA_SNAPSHOT is not enabled; otherwise points to the
-     * MGLRenderer-owned MGLBatchArena ivar.  Accessed from draw_command.c. */
-    MGLBatchArena  *batch_arena;
-
     /* Context-owned query registry (ARCHITECTURE_AUDIT A02). */
     HashTable   query_table;
     GLuint      active_query_by_target[MGL_QUERY_TARGET_SLOT_COUNT][MGL_QUERY_MAX_INDEX];
@@ -282,11 +277,6 @@ typedef struct GLMContextRec_t {
     GLint shader_base_vertex;
     /* ARB_bindless_texture: handle → BindlessHeap slot table. */
     MGLBindlessState bindless;
-    /* Temporary inline uniform snapshot overrides active only during
-     * mglBatchFlushHostIssueBatch when a batch with record-time inline
-     * uniform snapshots falls back to host issue. */
-    const MGLBatchOp *inline_uniform_override_ops;
-    uint32_t inline_uniform_override_count;
     /* v2 immutable state block intern pool, mutable working copy, and recorder. */
     struct MGLBlockPool *fe_pool;
     struct MGLFrontendState *fe_state;

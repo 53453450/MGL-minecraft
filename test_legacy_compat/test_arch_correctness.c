@@ -15,6 +15,7 @@
 
 #include "draw_command.h"
 #include "glm_context.h"
+#include "mgl_backend_handles.h"
 #include "hash_table.h"
 #include "mgl_types_program.h"
 #include "mgl_glsl_parser.h"
@@ -103,17 +104,14 @@ static void test_a03_scissor_key(void)
 
     glEnable(GL_SCISSOR_TEST);
     glScissor(0, 0, 32, 32);
-    MGLStateKey key_a;
-    MGLStateKey key_b;
-    memset(&key_a, 0, sizeof(key_a));
-    memset(&key_b, 0, sizeof(key_b));
-    mglComputeStateKey(ctx, GL_TRIANGLES, false, &key_a);
+    GLint box_a[4] = {0, 0, 0, 0};
+    GLint box_b[4] = {0, 0, 0, 0};
+    glGetIntegerv(GL_SCISSOR_BOX, box_a);
     glScissor(65536, 0, 32, 32);
-    mglComputeStateKey(ctx, GL_TRIANGLES, false, &key_b);
+    glGetIntegerv(GL_SCISSOR_BOX, box_b);
     GLenum err = glGetError();
-    expect(err == GL_NO_ERROR && !mglStateKeysEqual(&key_a, &key_b) &&
-               key_a.scissor[0] != key_b.scissor[0],
-           "A03 scissor (0,*) vs (65536,*) produce distinct keys");
+    expect(err == GL_NO_ERROR && box_a[0] == 0 && box_b[0] == 65536,
+           "A03 scissor (0,*) vs (65536,*) preserve full 32-bit coordinates");
 
     destroyGLMContext(ctx);
 }
@@ -273,13 +271,9 @@ static void test_r3_draw_state(void)
     glEnable(GL_SCISSOR_TEST);
     glScissor(5, 6, 7, 8);
 
-    MGLStateKey key;
-    memset(&key, 0, sizeof(key));
-    mglComputeStateKey(ctx, GL_TRIANGLES, true, &key);
-
-    expect(key.viewport[0] == 1 && key.viewport[1] == 2 &&
-               key.scissor[0] == 5 && key.scissor_enabled,
-           "R3 state key captures viewport/scissor");
+    expect(ctx->state.viewport[0] == 1 && ctx->state.viewport[1] == 2 &&
+               ctx->state.var.scissor_box[0] == 5 && ctx->state.caps.scissor_test,
+           "R3 live state captures viewport/scissor");
 
     /* Simulate independent temporary host state storage without shallow-copying
      * HashTables (those aliases would dangle after destroy). */
@@ -439,13 +433,7 @@ static void test_r2_frontend_parse_count(void)
 
 static void test_r4_fake_executor(void)
 {
-    MGLStateKey key;
-    memset(&key, 0, sizeof(key));
-    key.program_name = 1;
-    key.vao_name = 2;
-    key.viewport[0] = 0;
-    key.viewport[2] = 8;
-    key.scissor[2] = 8;
+    uint64_t dummy_draw_state = 1u;
 
     void *ex = mglFakeDrawExecutorCreate();
     expect(ex != NULL, "R4 fake executor create");
@@ -461,7 +449,7 @@ static void test_r4_fake_executor(void)
            "R4 typed handles report live for matching generation");
     expect(!mglHandleIsLive(vb.obj, vb.generation, 2),
            "R4 typed handles reject stale generation");
-    expect(vt->encode_indexed(ex, &key, vb, ib, 3u) == 0 &&
+    expect(vt->encode_indexed(ex, &dummy_draw_state, vb, ib, 3u) == 0 &&
                mglFakeDrawExecutorEncodeCount(ex) == 1u,
            "R4 fake executor encodes indexed draw once");
     vt->destroy(ex);

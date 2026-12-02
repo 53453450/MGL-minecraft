@@ -62,8 +62,7 @@ void mglRegisterGeometryStage(GLMContext ctx,
 
 void *mglFrameArenaAlloc(GLMContext ctx, size_t n)
 {
-    if (!ctx || !ctx->batch_arena || !ctx->batch_arena->enabled || n == 0) {
-        return NULL;
-    }
-    return mglBatchArenaAlloc(ctx->batch_arena, n);
+    (void)ctx;
+    (void)n;
+    return NULL;
 }

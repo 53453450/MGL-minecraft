@@ -9216,27 +9216,12 @@ static int verifyRawRenderAndBlitFacade(id<MTLDevice> device) {
         mglRenderDrawPrimitives(
             renderEncoder, (uint32_t)MTLPrimitiveTypeTriangleStrip,
             0, 4, 1, 0) != 0 ||
-        mglRenderCreateIndirectCommandBuffer(
-            (uint32_t)MTLIndirectCommandTypeDraw, 1, 1, 0, 0, 1,
-            MTLResourceStorageModePrivate, &indirectBufferPtr) != 0 ||
-        !indirectBufferPtr) {
+        mglRenderEndRenderEncoder(renderEncoder) != 0) {
         fprintf(stderr, "FAIL: raw render facade\n");
         return 1;
     }
-    id<MTLIndirectCommandBuffer> indirectBuffer =
-        (__bridge_transfer id<MTLIndirectCommandBuffer>)indirectBufferPtr;
-    if (mglRenderResetIndirectCommandBuffer(
-            (__bridge void *)indirectBuffer, 0, 1) != 0 ||
-        mglRenderGetIndirectRenderCommand(
-            (__bridge void *)indirectBuffer, 0, &indirectCommand) != 0 ||
-        !indirectCommand ||
-        mglRenderSetIndirectDraw(
-            indirectCommand, (uint32_t)MTLPrimitiveTypeTriangleStrip,
-            0, 4, 1, 0) != 0 ||
-        mglRenderEndRenderEncoder(renderEncoder) != 0) {
-        fprintf(stderr, "FAIL: indirect command buffer facade\n");
-        return 1;
-    }
+    (void)indirectBufferPtr;
+    (void)indirectCommand;
 
     void *blitEncoder = NULL;
     if (mglRenderCreateBlitEncoder((__bridge void *)commandBuffer,

@@ -33,6 +33,7 @@ extern "C" {
 #include "mgl_buffer_slots.h"
 #include "mgl_buffer_plan.h"
 #include "mgl_tess_domain.h"
+#include "encoder_shadow.h"
 
 #include <algorithm>
 #include <array>
@@ -264,15 +265,10 @@ int mglRenderDrawPrimitives(void* render_encoder,
                                uint64_t vertex_count,
                                uint64_t instance_count,
                                uint64_t base_instance) {
-    MTL::RenderCommandEncoder* encoder =
-        static_cast<MTL::RenderCommandEncoder*>(render_encoder);
-    if (!encoder || instance_count == 0) return -1;
-    encoder->drawPrimitives(
-        static_cast<MTL::PrimitiveType>(primitive_type),
-        static_cast<NS::UInteger>(vertex_start),
-        static_cast<NS::UInteger>(vertex_count),
-        static_cast<NS::UInteger>(instance_count),
-        static_cast<NS::UInteger>(base_instance));
+    if (!render_encoder || instance_count == 0) return -1;
+    mglEncoderShadowRawDrawPrimitives(render_encoder, primitive_type,
+                                      vertex_start, vertex_count,
+                                      instance_count, base_instance);
     return 0;
 }
 
@@ -285,18 +281,11 @@ int mglRenderDrawIndexedPrimitives(void* render_encoder,
                                       uint64_t instance_count,
                                       int64_t base_vertex,
                                       uint64_t base_instance) {
-    MTL::RenderCommandEncoder* encoder =
-        static_cast<MTL::RenderCommandEncoder*>(render_encoder);
-    MTL::Buffer* indices = static_cast<MTL::Buffer*>(index_buffer);
-    if (!encoder || !indices || instance_count == 0) return -1;
-    encoder->drawIndexedPrimitives(
-        static_cast<MTL::PrimitiveType>(primitive_type),
-        static_cast<NS::UInteger>(index_count),
-        static_cast<MTL::IndexType>(index_type), indices,
-        static_cast<NS::UInteger>(index_buffer_offset),
-        static_cast<NS::UInteger>(instance_count),
-        static_cast<NS::Integer>(base_vertex),
-        static_cast<NS::UInteger>(base_instance));
+    if (!render_encoder || !index_buffer || instance_count == 0) return -1;
+    mglEncoderShadowRawDrawIndexedPrimitives(
+        render_encoder, primitive_type, index_count, index_type,
+        index_buffer, index_buffer_offset, instance_count,
+        base_vertex, base_instance);
     return 0;
 }
 
@@ -304,19 +293,17 @@ int mglRenderDrawPrimitivesIndirect(void* render_encoder,
                                        uint32_t primitive_type,
                                        void* indirect_buffer,
                                        uint64_t indirect_buffer_offset) {
-    MTL::RenderCommandEncoder* encoder =
-        static_cast<MTL::RenderCommandEncoder*>(render_encoder);
     MTL::Buffer* indirect = static_cast<MTL::Buffer*>(indirect_buffer);
-    if (!encoder || !indirect) return -1;
+    if (!render_encoder || !indirect) return -1;
     /* AUDIT-033: drawPrimitives indirect args are 4×uint32. */
     constexpr uint64_t kArgsBytes = 16u;
     if (indirect_buffer_offset > indirect->length() ||
         kArgsBytes > indirect->length() - indirect_buffer_offset) {
         return -1;
     }
-    encoder->drawPrimitives(
-        static_cast<MTL::PrimitiveType>(primitive_type), indirect,
-        static_cast<NS::UInteger>(indirect_buffer_offset));
+    mglEncoderShadowRawDrawPrimitivesIndirect(
+        render_encoder, primitive_type, indirect_buffer,
+        indirect_buffer_offset);
     return 0;
 }
 
@@ -328,22 +315,17 @@ int mglRenderDrawIndexedPrimitivesIndirect(
     uint64_t index_buffer_offset,
     void* indirect_buffer,
     uint64_t indirect_buffer_offset) {
-    MTL::RenderCommandEncoder* encoder =
-        static_cast<MTL::RenderCommandEncoder*>(render_encoder);
-    MTL::Buffer* indices = static_cast<MTL::Buffer*>(index_buffer);
     MTL::Buffer* indirect = static_cast<MTL::Buffer*>(indirect_buffer);
-    if (!encoder || !indices || !indirect) return -1;
+    if (!render_encoder || !index_buffer || !indirect) return -1;
     /* AUDIT-033: drawIndexedPrimitives indirect args are 5×uint32. */
     constexpr uint64_t kArgsBytes = 20u;
     if (indirect_buffer_offset > indirect->length() ||
         kArgsBytes > indirect->length() - indirect_buffer_offset) {
         return -1;
     }
-    encoder->drawIndexedPrimitives(
-        static_cast<MTL::PrimitiveType>(primitive_type),
-        static_cast<MTL::IndexType>(index_type), indices,
-        static_cast<NS::UInteger>(index_buffer_offset), indirect,
-        static_cast<NS::UInteger>(indirect_buffer_offset));
+    mglEncoderShadowRawDrawIndexedPrimitivesIndirect(
+        render_encoder, primitive_type, index_type, index_buffer,
+        index_buffer_offset, indirect_buffer, indirect_buffer_offset);
     return 0;
 }
 
@@ -475,42 +457,6 @@ int mglRenderDrawIndexedPatches(void* render_encoder,
         static_cast<NS::UInteger>(control_point_index_buffer_offset),
         static_cast<NS::UInteger>(instance_count),
         static_cast<NS::UInteger>(base_instance));
-    return 0;
-}
-
-int mglRenderSetIndirectDrawIndexed(void* indirect_command,
-                                       uint32_t primitive_type,
-                                       uint64_t index_count,
-                                       uint32_t index_type,
-                                       void* index_buffer,
-                                       uint64_t index_buffer_offset,
-                                       uint64_t instance_count,
-                                       int64_t base_vertex,
-                                       uint64_t base_instance) {
-    MTL::IndirectRenderCommand* command =
-        static_cast<MTL::IndirectRenderCommand*>(indirect_command);
-    MTL::Buffer* indices = static_cast<MTL::Buffer*>(index_buffer);
-    if (!command || !indices || instance_count == 0) return -1;
-    command->drawIndexedPrimitives(
-        static_cast<MTL::PrimitiveType>(primitive_type), index_count,
-        static_cast<MTL::IndexType>(index_type), indices,
-        index_buffer_offset, instance_count,
-        static_cast<NS::Integer>(base_vertex), base_instance);
-    return 0;
-}
-
-int mglRenderSetIndirectDraw(void* indirect_command,
-                                uint32_t primitive_type,
-                                uint64_t vertex_start,
-                                uint64_t vertex_count,
-                                uint64_t instance_count,
-                                uint64_t base_instance) {
-    MTL::IndirectRenderCommand* command =
-        static_cast<MTL::IndirectRenderCommand*>(indirect_command);
-    if (!command || instance_count == 0) return -1;
-    command->drawPrimitives(static_cast<MTL::PrimitiveType>(primitive_type),
-                            vertex_start, vertex_count, instance_count,
-                            base_instance);
     return 0;
 }
 

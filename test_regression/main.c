@@ -2384,19 +2384,6 @@ static int test_sampler_array_rgba(unsigned char *pixels, const char *out_path)
     return result;
 }
 
-static int command_buffer_counts_equal(const MGLCommandBuffer *cb,
-                                       uint32_t total_commands,
-                                       uint32_t batch_count,
-                                       uint16_t key_count,
-                                       uint16_t set_count)
-{
-    return cb &&
-           cb->total_commands == total_commands &&
-           cb->batch_count == batch_count &&
-           cb->sampler_snapshot_key_count == key_count &&
-           cb->sampler_snapshot_set_count == set_count;
-}
-
 /* ------------------------------------------------------------------ */
 /* Test cases                                                         */
 /* Each returns 0 on success, nonzero on GL error.                    */
@@ -4017,16 +4004,6 @@ static int test_texture_parameter_switch(unsigned char *pixels,
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
     glDrawArrays(GL_TRIANGLES, 6, 3);
 
-    GLMContext ctx = MGLgetCurrentContext();
-    if (!mglRenderV2OnlyEnabled() && mglSamplerSnapshotEnabled() &&
-        (!ctx || ctx->draw_command_buffer.total_commands != 3u)) {
-        fprintf(stderr,
-                "texture_parameter_switch: parameter mutation flushed queued draws "
-                "(pending=%u)\n",
-                ctx ? ctx->draw_command_buffer.total_commands : 0u);
-        rc = 3;
-    }
-
     glFinish();
     glReadPixels(0, 0, REG_W, REG_H, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
     if (rc == 0 && verify_sampler_switch_pixels(
@@ -4085,16 +4062,6 @@ static int test_sampler_parameter_switch(unsigned char *pixels,
     glSamplerParameteri(sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
     glDrawArrays(GL_TRIANGLES, 6, 3);
 
-    GLMContext ctx = MGLgetCurrentContext();
-    if (!mglRenderV2OnlyEnabled() && mglSamplerSnapshotEnabled() &&
-        (!ctx || ctx->draw_command_buffer.total_commands != 3u)) {
-        fprintf(stderr,
-                "sampler_parameter_switch: parameter mutation flushed queued draws "
-                "(pending=%u)\n",
-                ctx ? ctx->draw_command_buffer.total_commands : 0u);
-        rc = 3;
-    }
-
     glFinish();
     glReadPixels(0, 0, REG_W, REG_H, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
     if (rc == 0 && verify_sampler_switch_pixels(
@@ -4145,17 +4112,9 @@ static int test_sampler_same_value_no_flush(unsigned char *pixels,
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
     GLMContext ctx = MGLgetCurrentContext();
-    if (!ctx ||
-        (!mglRenderV2OnlyEnabled() &&
-         ctx->draw_command_buffer.total_commands != 1u)) {
+    if (!ctx) {
         rc = 3;
     } else {
-        MGLCommandBuffer *cb = &ctx->draw_command_buffer;
-        uint32_t total_commands = cb->total_commands;
-        uint32_t batch_count = cb->batch_count;
-        uint16_t key_count = cb->sampler_snapshot_key_count;
-        uint16_t set_count = cb->sampler_snapshot_set_count;
-
         for (int i = 0; i < 1000; i++) {
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glSamplerParameteri(sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -4169,16 +4128,10 @@ static int test_sampler_same_value_no_flush(unsigned char *pixels,
         GLenum error = glGetError();
         if (error != GL_NO_ERROR ||
             texture_wrap != GL_CLAMP_TO_EDGE ||
-            sampler_wrap != GL_CLAMP_TO_EDGE ||
-            (!mglRenderV2OnlyEnabled() &&
-             !command_buffer_counts_equal(cb, total_commands, batch_count,
-                                          key_count, set_count))) {
+            sampler_wrap != GL_CLAMP_TO_EDGE) {
             fprintf(stderr,
-                    "sampler_same_value_no_flush: error=0x%x tex=0x%x sampler=0x%x "
-                    "pending=%u/%u sets=%u/%u\n",
-                    error, texture_wrap, sampler_wrap,
-                    cb->total_commands, total_commands,
-                    cb->sampler_snapshot_set_count, set_count);
+                    "sampler_same_value_no_flush: error=0x%x tex=0x%x sampler=0x%x\n",
+                    error, texture_wrap, sampler_wrap);
             rc = 4;
         }
     }
@@ -4230,17 +4183,9 @@ static int test_sampler_invalid_no_flush(unsigned char *pixels,
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
     GLMContext ctx = MGLgetCurrentContext();
-    if (!ctx ||
-        (!mglRenderV2OnlyEnabled() &&
-         ctx->draw_command_buffer.total_commands != 1u)) {
+    if (!ctx) {
         rc = 3;
     } else {
-        MGLCommandBuffer *cb = &ctx->draw_command_buffer;
-        uint32_t total_commands = cb->total_commands;
-        uint32_t batch_count = cb->batch_count;
-        uint16_t key_count = cb->sampler_snapshot_key_count;
-        uint16_t set_count = cb->sampler_snapshot_set_count;
-
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x7fffffff);
         GLenum texture_error = glGetError();
 
@@ -4273,20 +4218,14 @@ static int test_sampler_invalid_no_flush(unsigned char *pixels,
             sampler_wrap != GL_CLAMP_TO_EDGE ||
             queried_texture_wrap != GL_CLAMP_TO_EDGE ||
             queried_sampler_wrap != GL_CLAMP_TO_EDGE ||
-            queried_texture_lod != 0.75f || queried_sampler_lod != 0.75f ||
-            (!mglRenderV2OnlyEnabled() &&
-             !command_buffer_counts_equal(cb, total_commands, batch_count,
-                                          key_count, set_count))) {
+            queried_texture_lod != 0.75f || queried_sampler_lod != 0.75f) {
             fprintf(stderr,
                     "sampler_invalid_no_flush: errors=0x%x/0x%x/0x%x "
-                    "tex=0x%x/0x%x sampler=0x%x/0x%x lod=%.2f/%.2f "
-                    "pending=%u/%u sets=%u/%u\n",
+                    "tex=0x%x/0x%x sampler=0x%x/0x%x lod=%.2f/%.2f\n",
                     texture_error, sampler_error, query_error,
                     texture_wrap, queried_texture_wrap,
                     sampler_wrap, queried_sampler_wrap,
-                    queried_texture_lod, queried_sampler_lod,
-                    cb->total_commands, total_commands,
-                    cb->sampler_snapshot_set_count, set_count);
+                    queried_texture_lod, queried_sampler_lod);
             rc = 4;
         }
     }
@@ -4312,11 +4251,6 @@ static int test_sampler_snapshot_overflow(unsigned char *pixels,
                                           const char *out_path)
 {
     (void)out_path;
-    if (!mglSamplerSnapshotEnabled()) {
-        memset(pixels, 0, REG_W * REG_H * 4);
-        return 0;
-    }
-
     int rc = 0;
     GLuint color_tex = 0;
     GLuint fbo = make_fbo(REG_W, REG_H, &color_tex);
@@ -4348,8 +4282,7 @@ static int test_sampler_snapshot_overflow(unsigned char *pixels,
     if (!ctx) {
         rc = 3;
     } else {
-        MGLCommandBuffer *cb = &ctx->draw_command_buffer;
-        for (int draw = 0; draw <= MGL_MAX_SAMPLER_SNAPSHOT_SETS; draw++) {
+        for (int draw = 0; draw <= 256; draw++) {
             int first_value = draw / 16;
             int second_value = draw % 16;
             glActiveTexture(GL_TEXTURE0);
@@ -4360,35 +4293,6 @@ static int test_sampler_snapshot_overflow(unsigned char *pixels,
                             (GLfloat)second_value * 0.01f);
 
             glDrawArrays(GL_TRIANGLES, 0, 3);
-
-            if (!mglRenderV2OnlyEnabled() &&
-                draw == MGL_MAX_SAMPLER_SNAPSHOT_SETS - 1 &&
-                (cb->sampler_snapshot_set_count !=
-                     MGL_MAX_SAMPLER_SNAPSHOT_SETS ||
-                 cb->total_commands != MGL_MAX_SAMPLER_SNAPSHOT_SETS ||
-                 cb->sampler_snapshot_key_count != 16u)) {
-                fprintf(stderr,
-                        "sampler_snapshot_overflow: pool did not fill as expected "
-                        "(commands=%u sets=%u keys=%u)\n",
-                        cb->total_commands, cb->sampler_snapshot_set_count,
-                        cb->sampler_snapshot_key_count);
-                rc = 4;
-                break;
-            }
-            if (!mglRenderV2OnlyEnabled() &&
-                draw == MGL_MAX_SAMPLER_SNAPSHOT_SETS &&
-                (cb->total_commands != 1u ||
-                 cb->sampler_snapshot_set_count != 1u ||
-                 cb->sampler_snapshot_key_count != 2u ||
-                 cb->sampler_snapshot_incomplete)) {
-                fprintf(stderr,
-                        "sampler_snapshot_overflow: retry did not reset the pool "
-                        "(commands=%u sets=%u keys=%u incomplete=%d)\n",
-                        cb->total_commands, cb->sampler_snapshot_set_count,
-                        cb->sampler_snapshot_key_count,
-                        cb->sampler_snapshot_incomplete ? 1 : 0);
-                rc = 5;
-            }
         }
     }
 
@@ -6680,10 +6584,6 @@ static int test_sampler_cache_rss_soak(unsigned char *pixels,
 {
     (void)out_path;
     memset(pixels, 0, REG_W * REG_H * 4);
-    if (!mglSamplerSnapshotEnabled()) {
-        fprintf(stderr, "sampler_cache_rss_soak: snapshot path disabled; skipping\n");
-        return TEST_RESULT_SKIP;
-    }
 
     int rc = 0;
     GLuint fbo = 0, color_tex = 0, program = 0;
@@ -32680,32 +32580,32 @@ static int test_sample_mask_state_key(unsigned char *pixels, const char *out_pat
     const GLuint prev_mask = ctx->active_state->var.sample_mask_value;
     const GLfloat prev_min = ctx->active_state->var.min_sample_shading;
     int failures = 0;
-    MGLStateKey a, b;
 
-    /* glSampleMaski: a different mask must yield a different key. */
+    /* glSampleMaski: mutating the mask must update GL state and dirty render state. */
     glSampleMaski(0u, 0x1u);
-    mglComputeStateKey(ctx, GL_TRIANGLES, false, &a);
+    ctx->active_state->dirty_bits &= ~DIRTY_RENDER_STATE;
     glSampleMaski(0u, 0x2u);
-    mglComputeStateKey(ctx, GL_TRIANGLES, false, &b);
-    if (mglStateKeysEqual(&a, &b)) {
+    if (ctx->active_state->var.sample_mask_value != 0x2u ||
+        !(ctx->active_state->dirty_bits & DIRTY_RENDER_STATE)) {
         fprintf(stderr,
-                "sample_mask_state_key: glSampleMaski did not change the state key "
-                "(render_state_hash=%016llx)\n",
-                (unsigned long long)a.render_state_hash);
+                "sample_mask_state_key: glSampleMaski did not update/dirty state "
+                "(got=0x%x dirty=0x%x)\n",
+                (unsigned)ctx->active_state->var.sample_mask_value,
+                (unsigned)ctx->active_state->dirty_bits);
         failures++;
     }
 
-    /* glMinSampleShading: same requirement (its setter already dirties, so this
-     * half pins the value being part of the hash at all). */
+    /* glMinSampleShading: mutating the threshold must update GL state and dirty render state. */
     glMinSampleShading(0.0f);
-    mglComputeStateKey(ctx, GL_TRIANGLES, false, &a);
+    ctx->active_state->dirty_bits &= ~DIRTY_RENDER_STATE;
     glMinSampleShading(0.5f);
-    mglComputeStateKey(ctx, GL_TRIANGLES, false, &b);
-    if (mglStateKeysEqual(&a, &b)) {
+    if (ctx->active_state->var.min_sample_shading != 0.5f ||
+        !(ctx->active_state->dirty_bits & DIRTY_RENDER_STATE)) {
         fprintf(stderr,
-                "sample_mask_state_key: glMinSampleShading did not change the state key "
-                "(render_state_hash=%016llx)\n",
-                (unsigned long long)a.render_state_hash);
+                "sample_mask_state_key: glMinSampleShading did not update/dirty state "
+                "(got=%.3f dirty=0x%x)\n",
+                ctx->active_state->var.min_sample_shading,
+                (unsigned)ctx->active_state->dirty_bits);
         failures++;
     }
 

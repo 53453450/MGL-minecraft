@@ -433,23 +433,6 @@ int mglRenderDrawIndexedPatches(void *render_encoder,
                                    uint64_t instance_count,
                                    uint64_t base_instance);
 
-int mglRenderSetIndirectDrawIndexed(void *indirect_command,
-                                       uint32_t primitive_type,
-                                       uint64_t index_count,
-                                       uint32_t index_type,
-                                       void *index_buffer,
-                                       uint64_t index_buffer_offset,
-                                       uint64_t instance_count,
-                                       int64_t base_vertex,
-                                       uint64_t base_instance);
-
-int mglRenderSetIndirectDraw(void *indirect_command,
-                                uint32_t primitive_type,
-                                uint64_t vertex_start,
-                                uint64_t vertex_count,
-                                uint64_t instance_count,
-                                uint64_t base_instance);
-
 #ifdef __cplusplus
 }
 #endif

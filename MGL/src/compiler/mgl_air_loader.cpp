@@ -17,7 +17,6 @@
 // cache, and handles optional binary-archive lookups.
 //------------------------------------------------------------------------------------------------
 #include "mgl_metal.h"
-#include "mgl_batch_public.h"
 #include "mgl_air_loader.h"
 #include "mgl_buffer_slots.h"
 #include "mgl_env_flag.h"
@@ -90,12 +89,7 @@ std::string pipelineKey(const void* device, const void* vs, const void* fs,
     appendKeyValue(key, d->depth_format);
     appendKeyValue(key, d->stencil_format);
     appendKeyValue(key, d->rasterization_enabled);
-    /* AUDIT-018: key must match PSO creation predicate. */
-    appendKeyValue(key,
-                   (d->icb_enabled &&
-                    mgl_batch_icb_support_indirect_command_buffers())
-                       ? 1
-                       : 0);
+    appendKeyValue(key, 0);
     appendKeyValue(key, d->alpha_to_coverage_enabled);
     appendKeyValue(key, d->alpha_to_one_enabled);
     appendKeyValue(key, d->input_primitive_topology);
@@ -204,11 +198,6 @@ MTL::RenderPipelineDescriptor* buildRenderPipelineDescriptor(
         NS::String::string("GLSL Pipeline", NS::UTF8StringEncoding));
 
     rpd->setRasterizationEnabled(desc->rasterization_enabled ? true : false);
-    /* AUDIT-018: key uses desc->icb_enabled; PSO must use the same predicate
-     * (descriptor request AND the runtime batch gate), not the gate alone. */
-    if (desc->icb_enabled && mgl_batch_icb_support_indirect_command_buffers()) {
-        rpd->setSupportIndirectCommandBuffers(true);
-    }
     rpd->setAlphaToCoverageEnabled(desc->alpha_to_coverage_enabled ? true : false);
     rpd->setAlphaToOneEnabled(desc->alpha_to_one_enabled ? true : false);
     rpd->setInputPrimitiveTopology(

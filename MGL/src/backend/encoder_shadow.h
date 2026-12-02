@@ -177,6 +177,34 @@ void mglEncoderShadowDrawIndexedPrimitivesIndirect(MGLEncoderShadow *shadow,
                                                    const void *mtl_indirect_buffer,
                                                    uint64_t indirect_buffer_offset);
 
+void mglEncoderShadowRawDrawPrimitives(void *mtl_render_encoder,
+                                       uint32_t mtl_primitive_type,
+                                       uint64_t vertex_start,
+                                       uint64_t vertex_count,
+                                       uint64_t instance_count,
+                                       uint64_t base_instance);
+void mglEncoderShadowRawDrawIndexedPrimitives(void *mtl_render_encoder,
+                                              uint32_t mtl_primitive_type,
+                                              uint64_t index_count,
+                                              uint32_t mtl_index_type,
+                                              void *mtl_index_buffer,
+                                              uint64_t index_buffer_offset,
+                                              uint64_t instance_count,
+                                              int64_t base_vertex,
+                                              uint64_t base_instance);
+void mglEncoderShadowRawDrawPrimitivesIndirect(void *mtl_render_encoder,
+                                               uint32_t mtl_primitive_type,
+                                               void *mtl_indirect_buffer,
+                                               uint64_t indirect_buffer_offset);
+void mglEncoderShadowRawDrawIndexedPrimitivesIndirect(
+    void *mtl_render_encoder,
+    uint32_t mtl_primitive_type,
+    uint32_t mtl_index_type,
+    void *mtl_index_buffer,
+    uint64_t index_buffer_offset,
+    void *mtl_indirect_buffer,
+    uint64_t indirect_buffer_offset);
+
 #ifdef __cplusplus
 }
 #endif

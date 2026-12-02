@@ -176,7 +176,6 @@ help:
 		'  make test-regression  Build and run the headless regression suite.' \
 		'  make test-regression-update  Rebuild missing/changed golden TGA images.' \
 		'  make gtest            Clone and build the pinned GoogleTest used by AIR unit tests.' \
-		'  make test-dirty-hash  Run the minimal dirty-hash batch regression.' \
 		'  make test             Run the interactive GLFW test application.' \
 		'  make clean            Remove local build outputs.'
 
@@ -687,46 +686,6 @@ $(build_dir)/test_air_loader_cache: test_legacy_compat/test_air_loader_cache.mm 
 test-air-loader-cache: $(build_dir)/test_air_loader_cache
 	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_air_loader_cache
 
-$(build_dir)/test_dirty_hash: test_dirty_hash/main.c $(build_dir)/libmgl.dylib
-	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O2 -arch $(HOST_ARCH) \
-		$(CFLAGS) \
-		-IMGL/include -IMGL/include/GL \
-		-DMGL_GL_CORE \
-		-isysroot $(SDK_ROOT) \
-		test_dirty_hash/main.c \
-		-L$(build_dir) -lmgl \
-		-framework Cocoa -framework CoreFoundation -framework CoreGraphics \
-		-framework IOKit -framework Foundation -framework QuartzCore \
-		-framework Metal -framework OpenGL \
-		-o $@
-
-test-dirty-hash: $(build_dir)/test_dirty_hash
-	MGL_V2_ONLY=0 DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_dirty_hash
-
-# M2 snapshot dedup contract: a revisited key must share an earlier equal-key
-# batch's snapshot instead of capturing its own, the replay must still be
-# correct, and the release path must not double-free.  Run in both memory modes
-# (the target runs the default arena path; the non-arena path is where the
-# release-side leak lived, so it is exercised separately below).
-$(build_dir)/test_state_snapshot_share: test_legacy_compat/test_state_snapshot_share.c $(build_dir)/libmgl.dylib
-	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
-		$(CFLAGS) \
-		-IMGL/include -IMGL/include/GL -IMGL/src \
-		-DMGL_GL_CORE \
-		-isysroot $(SDK_ROOT) \
-		test_legacy_compat/test_state_snapshot_share.c \
-		-L$(build_dir) -lmgl \
-		-framework Cocoa -framework CoreFoundation -framework CoreGraphics \
-		-framework IOKit -framework Foundation -framework QuartzCore \
-		-framework Metal -framework OpenGL \
-		-o $@
-
-test-state-snapshot-share: $(build_dir)/test_state_snapshot_share
-	@echo "--- arena path (MGL_ARENA_SNAPSHOT default ON) ---"
-	MGL_V2_ONLY=0 DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_state_snapshot_share
-	@echo "--- non-arena path (MGL_ARENA_SNAPSHOT=0) ---"
-	MGL_V2_ONLY=0 MGL_ARENA_SNAPSHOT=0 DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_state_snapshot_share
-
 $(build_dir)/test_image_units_16: test_legacy_compat/test_image_units_16.c $(build_dir)/libmgl.dylib
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
@@ -784,143 +743,6 @@ $(build_dir)/test_xfb_plan: test_legacy_compat/test_xfb_plan.c
 
 test-xfb-plan: $(build_dir)/test_xfb_plan
 	$(build_dir)/test_xfb_plan
-
-$(build_dir)/test_batch_path: test_legacy_compat/test_batch_path.c \
-	MGL/src/lowering/mgl_batch_path.c MGL/include/mgl_batch_path.h \
-	MGL/src/platform/mgl_env_flag.c MGL/include/mgl_env_flag.h \
-	MGL/src/platform/mgl_env_flags.c MGL/include/mgl_env_flags.h
-	@mkdir -p $(dir $@)
-	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
-		$(CFLAGS) \
-		-IMGL/include -IMGL/include/GL -IMGL/src \
-		-isysroot $(SDK_ROOT) \
-		test_legacy_compat/test_batch_path.c \
-		MGL/src/lowering/mgl_batch_path.c \
-		MGL/src/platform/mgl_env_flag.c \
-		MGL/src/platform/mgl_env_flags.c \
-		-o $@
-
-test-batch-path: $(build_dir)/test_batch_path
-	$(build_dir)/test_batch_path
-
-# P0 design freeze: encode-op stream contract and the simple-batch predicate.
-$(build_dir)/test_batch_op: test_legacy_compat/test_batch_op.c \
-		MGL/include/mgl_batch_op.h
-	@mkdir -p $(dir $@)
-	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
-		$(CFLAGS) \
-		-IMGL/include -IMGL/include/GL -IMGL/src \
-		-isysroot $(SDK_ROOT) \
-		test_legacy_compat/test_batch_op.c \
-		-o $@
-
-test-batch-op: $(build_dir)/test_batch_op
-	$(build_dir)/test_batch_op
-
-$(build_dir)/test_batch_simple: test_legacy_compat/test_batch_simple.c \
-		MGL/src/lowering/mgl_batch_simple.c \
-		MGL/src/lowering/mgl_draw_mode.c \
-		MGL/include/mgl_batch_simple.h MGL/include/mgl_draw_mode.h
-	@mkdir -p $(dir $@)
-	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
-		$(CFLAGS) \
-		-IMGL/include -IMGL/include/GL -IMGL/src \
-		-isysroot $(SDK_ROOT) \
-		test_legacy_compat/test_batch_simple.c \
-		MGL/src/lowering/mgl_batch_simple.c \
-		MGL/src/lowering/mgl_draw_mode.c \
-		-o $@
-
-test-batch-simple: $(build_dir)/test_batch_simple
-	$(build_dir)/test_batch_simple
-
-# P2 staging: op-stream container + recorders (no encoder required).
-$(build_dir)/test_batch_op_record: test_legacy_compat/test_batch_op_record.c \
-		MGL/src/lowering/mgl_batch_op_record.c \
-		MGL/include/mgl_batch_op_record.h MGL/include/mgl_batch_op.h
-	@mkdir -p $(dir $@)
-	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
-		$(CFLAGS) \
-		-IMGL/include -IMGL/include/GL -IMGL/src \
-		-isysroot $(SDK_ROOT) \
-		test_legacy_compat/test_batch_op_record.c \
-		MGL/src/lowering/mgl_batch_op_record.c \
-		-o $@
-
-test-batch-op-record: $(build_dir)/test_batch_op_record
-	$(build_dir)/test_batch_op_record
-
-$(build_dir)/test_batch_hazard: test_legacy_compat/test_batch_hazard.c \
-	MGL/src/lowering/mgl_batch_hazard.c MGL/include/mgl_batch_hazard.h \
-	MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
-	MGL/include/mgl_env_flags.h MGL/include/mgl_env_flag.h
-	@mkdir -p $(dir $@)
-	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
-		$(CFLAGS) \
-		-IMGL/include -IMGL/include/GL -IMGL/src \
-		-isysroot $(SDK_ROOT) \
-		test_legacy_compat/test_batch_hazard.c \
-		MGL/src/lowering/mgl_batch_hazard.c \
-		MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
-		-o $@
-
-test-batch-hazard: $(build_dir)/test_batch_hazard
-	$(build_dir)/test_batch_hazard
-
-$(build_dir)/test_batch_icb: test_legacy_compat/test_batch_icb.c \
-	MGL/src/lowering/mgl_batch_path.c MGL/include/mgl_batch_path.h \
-	MGL/src/platform/mgl_env_flag.c MGL/include/mgl_env_flag.h \
-	MGL/src/platform/mgl_env_flags.c MGL/include/mgl_env_flags.h
-	@mkdir -p $(dir $@)
-	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
-		$(CFLAGS) \
-		-IMGL/include -IMGL/include/GL -IMGL/src \
-		-isysroot $(SDK_ROOT) \
-		test_legacy_compat/test_batch_icb.c \
-		MGL/src/lowering/mgl_batch_path.c \
-		MGL/src/platform/mgl_env_flag.c \
-		MGL/src/platform/mgl_env_flags.c \
-		-o $@
-
-test-batch-icb: $(build_dir)/test_batch_icb
-	$(build_dir)/test_batch_icb
-
-$(build_dir)/test_batch_restore: test_legacy_compat/test_batch_restore.c \
-	MGL/src/lowering/mgl_batch_restore.c MGL/include/mgl_batch_restore.h
-	@mkdir -p $(dir $@)
-	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
-		$(CFLAGS) \
-		-IMGL/include -IMGL/include/GL -IMGL/src \
-		-isysroot $(SDK_ROOT) \
-		test_legacy_compat/test_batch_restore.c \
-		MGL/src/lowering/mgl_batch_restore.c \
-		-o $@
-
-test-batch-restore: $(build_dir)/test_batch_restore
-	$(build_dir)/test_batch_restore
-
-$(build_dir)/test_batch_issue: test_legacy_compat/test_batch_issue.c \
-	MGL/src/backend/mgl_batch_issue.c MGL/include/mgl_batch_issue.h \
-	MGL/src/backend/mgl_batch_rt_mark.c MGL/include/mgl_batch_rt_mark.h \
-	MGL/src/lowering/mgl_batch_restore.c MGL/src/lowering/mgl_batch_path.c \
-	MGL/src/platform/mgl_env_flag.c MGL/include/mgl_env_flag.h \
-	MGL/src/platform/mgl_env_flags.c MGL/include/mgl_env_flags.h
-	@mkdir -p $(dir $@)
-	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
-		$(CFLAGS) \
-		-IMGL/include -IMGL/include/GL -IMGL/src \
-		-isysroot $(SDK_ROOT) \
-		test_legacy_compat/test_batch_issue.c \
-		MGL/src/backend/mgl_batch_issue.c MGL/src/backend/mgl_batch_rt_mark.c \
-		MGL/src/lowering/mgl_batch_restore.c MGL/src/lowering/mgl_batch_path.c \
-		MGL/src/platform/mgl_env_flag.c \
-		MGL/src/platform/mgl_env_flags.c \
-		-o $@
-
-test-batch-issue: $(build_dir)/test_batch_issue
-	$(build_dir)/test_batch_issue
-
-
 
 $(build_dir)/test_process_gl_state_plan: test_legacy_compat/test_process_gl_state_plan.c \
 	MGL/src/lowering/mgl_render_pass_plan.c MGL/include/mgl_render_pass_plan.h
@@ -1285,23 +1107,6 @@ $(build_dir)/test_active_state_restore: test_legacy_compat/test_active_state_res
 test-active-state-restore: $(build_dir)/test_active_state_restore
 	$(build_dir)/test_active_state_restore
 
-# P1 guard: a per-batch snapshot apply must not roll the replay workspace
-# hash tables back to the pre-flush struct (replay-time inserts rehash and
-# free that storage).  Also runs a real deferred flush end to end.
-$(build_dir)/test_replay_flush_hash: test_legacy_compat/test_replay_flush_hash.c \
-		$(build_dir)/libmgl.dylib \
-		MGL/include/mgl_batch_public.h MGL/include/hash_table.h
-	@mkdir -p $(dir $@)
-	$(CC) -Wall -Wextra -Werror -g -O0 -std=c11 -isysroot $(SDK_ROOT) \
-		-IMGL/include -IMGL/include/GL -IMGL/src \
-		test_legacy_compat/test_replay_flush_hash.c \
-		-L$(build_dir) -lmgl \
-		-framework Metal -framework Foundation -framework Cocoa \
-		-framework QuartzCore -framework OpenGL -o $@
-
-test-replay-flush-hash: $(build_dir)/test_replay_flush_hash
-	MGL_V2_ONLY=0 DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_replay_flush_hash
-
 # Behavioural flag registry: table completeness, parse semantics (truthy /
 # presence / value) and cache invalidation.
 $(build_dir)/test_env_flags: test_legacy_compat/test_env_flags.c \
@@ -1321,11 +1126,6 @@ test-env-flags: $(build_dir)/test_env_flags
 # freeze NEW FE↔Metal / Pass↔Batch / Compiler / Private / DualProxy violations.
 test-arch-layer-gates:
 	python3 scripts/arch_layer_gates.py
-
-# G4 dataflow coverage gate (STATE_DATAFLOW_TODO §7.2): key field writes,
-# memcmp padding, and GLMState uncovered-field baseline.
-test-state-dataflow:
-	python3 scripts/state_dataflow_coverage.py
 
 test-arch-correctness: $(build_dir)/test_arch_correctness
 	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_arch_correctness
@@ -1812,7 +1612,7 @@ METALCPP_PLATFORM_SHELL_OBJ := \
 	$(build_dir)/metalcpp_objc_exception_bridge.o
 METALCPP_C_OBJ := $(patsubst MGL/src/%.c,$(build_dir)/metalcpp_%.o,$(METALCPP_C_SRC))
 
-$(build_dir)/metalcpp_%.o: MGL/src/%.c
+$(build_dir)/metalcpp_%.o: MGL/src/%.c $(wildcard MGL/include/*.h)
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -MMD $(CFLAGS_GL_CORE) -c $< -o $@
 
@@ -1934,7 +1734,6 @@ test-mglair-gtest: $(build_dir)/test_mglair_gtest
 # keep their output directory an explicit prerequisite instead of relying on a
 # prior library build to create it.
 $(build_dir)/test_regression \
-$(build_dir)/test_dirty_hash \
 $(build_dir)/test_legacy_compat \
 $(build_dir)/test_mglir \
 $(build_dir)/test_mgl_air_type \
@@ -1978,26 +1777,14 @@ test-all:
 	$(MAKE) build_dir=$(build_dir) test-sampler-backend
 	$(MAKE) build_dir=$(build_dir) test-state-invariants
 	$(MAKE) build_dir=$(build_dir) test-active-state-restore
-	$(MAKE) build_dir=$(build_dir) test-replay-flush-hash
 	$(MAKE) build_dir=$(build_dir) test-env-flags
 	$(MAKE) build_dir=$(build_dir) test-arch-layer-gates
-	$(MAKE) build_dir=$(build_dir) test-state-dataflow
-	$(MAKE) build_dir=$(build_dir) test-state-snapshot-share
 	$(MAKE) build_dir=$(build_dir) test-frontends
 	$(MAKE) build_dir=$(build_dir) test-air
-	$(MAKE) build_dir=$(build_dir) test-dirty-hash
 	$(MAKE) build_dir=$(build_dir) test-arch-correctness
 	$(MAKE) build_dir=$(build_dir) test-tess-domain
 	$(MAKE) build_dir=$(build_dir) test-air-target
 	$(MAKE) build_dir=$(build_dir) test-xfb-plan
-	$(MAKE) build_dir=$(build_dir) test-batch-path
-	$(MAKE) build_dir=$(build_dir) test-batch-op
-	$(MAKE) build_dir=$(build_dir) test-batch-simple
-	$(MAKE) build_dir=$(build_dir) test-batch-op-record
-	$(MAKE) build_dir=$(build_dir) test-batch-hazard
-	$(MAKE) build_dir=$(build_dir) test-batch-icb
-	$(MAKE) build_dir=$(build_dir) test-batch-restore
-	$(MAKE) build_dir=$(build_dir) test-batch-issue
 	# The 231-case suite links the dylib and inlines state helpers, so it must
 	# be rebuilt whenever a struct layout changes; running it here keeps a
 	# stale binary from masking (or faking) a regression.
@@ -2034,14 +1821,14 @@ test-all:
 	$(MAKE) build_dir=$(build_dir) test-regression
 
 .PHONY: default help test dbg core es lib clean install-pkgdeps test-make bench bench-system \
-	build-test-regression test-regression test-dirty-hash test-arch-correctness test-tess-domain test-xfb-plan test-batch-path test-batch-hazard test-batch-icb test-batch-restore test-batch-issue test-process-gl-state-plan test-binding-stage test-geometry-gather test-validate-arrays-early test-tess-air test-benchmark \
+	build-test-regression test-regression test-arch-correctness test-tess-domain test-xfb-plan test-process-gl-state-plan test-binding-stage test-geometry-gather test-validate-arrays-early test-tess-air test-benchmark \
 	test-buffer-plan test-reference-query test-per-vertex-signature test-render-pass-clear-plan \
 	test-render-pass-load-store test-blit-plan test-render-pass-attachment-plan test-texture-plan test-raster-orientation-plan test-buffer-layout test-buffer-slots test-clear-stage-compile-state \
 	test-legacy-compat test-mglir test-mgl-air-type test-mgllex test-mglparse test-mglsema \
 	test-mglair test-mglair-gtest test-mcrepro test-metalcpp test-air-loader-cache test-frontends \
 	test-air test-all gtest test-regression-update verify-gl-api test-es-smoke \
 	test-architecture-gates test-sampler-backend test-active-state-restore test-compile-plan \
-	test-state-invariants test-arch-layer-gates test-state-dataflow test-state-snapshot-share \
+	test-state-invariants test-arch-layer-gates \
 	verify-toolchain check-glfw-selectors check-c-duplicates check-layering
 
 -include $(deps)

@@ -44,10 +44,8 @@
 #include "hash_table.h"
 #include "draw_command.h"
 
-/* Authoritative dirty-bit masks (single source: mgl_dirty_bits.h, shared
- * with the pure-C batch restore plan so the two can never drift again). */
+/* Authoritative dirty-bit masks (single source: mgl_dirty_bits.h). */
 #include "mgl_dirty_bits.h"
-#include "mgl_state_identity_table.h"
 
 /* State-key hash domains. Keep invalidation and recomputation on the same
  * masks so renderer-side dirty-bit consumption cannot silently stale a cache. */
@@ -335,11 +333,8 @@ static inline void mglCopyHotStateFields(GLMState *dst, const GLMState *src)
 {
     if (!dst || !src || dst == src) return;
 
-    /* T9-1: hot snapshot is an explicit region table plus the hot
-     * buffer_base X-macro.  Which GLMState members belong in key / hash /
-     * hot is named by MGL_STATE_IDENTITY_ROWS (mgl_state_identity_table.h);
-     * G4 CHECK 1b enforces key↔table bijection.  Hot *copy* stays region
-     * memcpy (not per-field) for speed. */
+    /* Hot snapshot is an explicit region table plus the hot buffer_base
+     * X-macro.  Hot *copy* stays region memcpy (not per-field) for speed. */
     static const struct {
         size_t start;
         size_t end; /* exclusive; sizeof(GLMState) for the trailing region */
