@@ -244,15 +244,6 @@ int mglPassManagerCommitCommandBufferTransaction(
     return transactionResult;
 }
 
-int mglPassManagerHasLastSubmittedCommandBuffer(MGLRenderPassManager *manager)
-{
-    if (!manager) {
-        return 0;
-    }
-    return mglRenderCommandBufferOwnerHasLastSubmitted(
-               manager->state->currentCommandBufferOwner) == 1;
-}
-
 int mglPassManagerWaitForLastSubmittedCommandBuffer(
     MGLRenderPassManager *manager, MGLRenderCommandBufferState *state)
 {

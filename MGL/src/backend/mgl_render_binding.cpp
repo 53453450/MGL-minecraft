@@ -1873,35 +1873,6 @@ int mglRenderCreateRenderPipelineStateWithArchiveOwner(MGLPipelineCacheOwner * o
     return result;
 }
 
-int mglRenderCreateComputePipelineState(void* function,
-                                           void** pipeline_out,
-                                           char* err,
-                                           size_t errcap) {
-    if (pipeline_out) *pipeline_out = nullptr;
-    if (err && errcap) err[0] = '\0';
-    MTL::Function* computeFunction =
-        static_cast<MTL::Function*>(function);
-    if (!computeFunction || !pipeline_out) return -1;
-
-    mgl::Renderer& renderer = mgl::renderer();
-    MTL::Device* device = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(renderer.mutex);
-        if (!renderer.device) return -1;
-        device = renderer.device;
-    }
-
-    NS::Error* nsError = nullptr;
-    MTL::ComputePipelineState* pipeline =
-        device->newComputePipelineState(computeFunction, &nsError);
-    if (!pipeline) {
-        mgl::copyError(nsError, err, errcap);
-        return -1;
-    }
-    *pipeline_out = pipeline;
-    return 0;
-}
-
 int mglRenderGetOrCreateComputePipeline(
     void* function,
     uint64_t program_instance,
@@ -2523,42 +2494,6 @@ int mglGetOrCreateProgramComputePipeline(Program* program,
         mglProgramBackendView(program)->pipeline_cache_instance_id,
         mglProgramBackendView(program)->pipeline_cache_generation,
         static_cast<uint32_t>(stage), 1, pipeline_out, err, errcap);
-}
-
-uint64_t mglRenderPipelineDescriptorSignature(const void *descriptor) {
-    const MTL::RenderPipelineDescriptor *pipeline =
-        static_cast<const MTL::RenderPipelineDescriptor *>(descriptor);
-    uint64_t hash = 1469598103934665603ull;
-    if (!pipeline) return hash;
-    hash = mglRenderHashStepU64(hash, pipeline->rasterSampleCount());
-    hash = mglRenderHashStepU64(hash, pipeline->isRasterizationEnabled());
-    hash = mglRenderHashStepU64(hash, pipeline->isAlphaToCoverageEnabled());
-    hash = mglRenderHashStepU64(hash, pipeline->isAlphaToOneEnabled());
-    hash = mglRenderHashStepU64(hash, pipeline->depthAttachmentPixelFormat());
-    hash = mglRenderHashStepU64(hash, pipeline->stencilAttachmentPixelFormat());
-    hash = mglRenderHashStepU64(hash, pipeline->tessellationPartitionMode());
-    hash = mglRenderHashStepU64(hash, pipeline->maxTessellationFactor());
-    hash = mglRenderHashStepU64(hash, pipeline->isTessellationFactorScaleEnabled());
-    hash = mglRenderHashStepU64(hash, pipeline->tessellationFactorFormat());
-    hash = mglRenderHashStepU64(hash, pipeline->tessellationControlPointIndexType());
-    hash = mglRenderHashStepU64(hash, pipeline->tessellationFactorStepFunction());
-    hash = mglRenderHashStepU64(hash, pipeline->tessellationOutputWindingOrder());
-    MTL::RenderPipelineColorAttachmentDescriptorArray *attachments = pipeline->colorAttachments();
-    for (uint32_t i = 0; i < 8u; ++i) {
-        MTL::RenderPipelineColorAttachmentDescriptor *attachment =
-            attachments ? attachments->object(i) : nullptr;
-        if (!attachment) continue;
-        hash = mglRenderHashStepU64(hash, attachment->pixelFormat());
-        hash = mglRenderHashStepU64(hash, attachment->isBlendingEnabled());
-        hash = mglRenderHashStepU64(hash, attachment->sourceRGBBlendFactor());
-        hash = mglRenderHashStepU64(hash, attachment->destinationRGBBlendFactor());
-        hash = mglRenderHashStepU64(hash, attachment->rgbBlendOperation());
-        hash = mglRenderHashStepU64(hash, attachment->sourceAlphaBlendFactor());
-        hash = mglRenderHashStepU64(hash, attachment->destinationAlphaBlendFactor());
-        hash = mglRenderHashStepU64(hash, attachment->alphaBlendOperation());
-        hash = mglRenderHashStepU64(hash, attachment->writeMask());
-    }
-    return hash;
 }
 
 int mglRenderPlanVertexAttribSpan(int64_t binding_offset, int64_t relativeoffset,

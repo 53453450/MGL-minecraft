@@ -55,14 +55,6 @@ extern VertexArray *mglRendererGetValidatedVAO(GLMContext ctx, const char *where
  * Objective-C MGLRenderer+Draw_Private.h, which C cannot include. */
 extern Buffer *getIndirectBuffer(GLMContext ctx);
 
-int mglDrawResolveIndirectBuffer(void *renderer, const char *label,
-                                 GLMContext ctx, Buffer **gl_out,
-                                 void **mtl_out)
-{
-    return mglDrawResolveIndirectBufferSpan(renderer, label, ctx, 0u, 0u,
-                                            gl_out, mtl_out);
-}
-
 int mglDrawResolveIndirectBufferSpan(void *renderer, const char *label,
                                      GLMContext ctx, uint64_t offset,
                                      uint64_t need_bytes, Buffer **gl_out,

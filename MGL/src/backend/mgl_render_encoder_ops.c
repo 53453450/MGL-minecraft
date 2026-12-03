@@ -372,15 +372,6 @@ static void *mglPdTransientDepthTexture(GLMContext ctx, uint64_t *widthOut,
                                                       widthOut, heightOut);
 }
 
-static void *mglPdCreateTexture(const MGLRenderTextureDescriptorState *desc)
-{
-    void *texture = NULL;
-    if (mglRenderCreateTextureFromState(desc, NULL, &texture) == 0 && texture) {
-        return texture;
-    }
-    return NULL;
-}
-
 /* -checkDrawBufferSize: */
 int mglRenderPassCheckDrawBufferSize(void *renderer, unsigned int index)
 {
@@ -595,7 +586,7 @@ void mglRenderPassEnsureTransientDepthForDefaultFramebuffer(void *renderer)
                 depthDesc.array_length = 1;
                 depthDesc.usage = MGL_PD_TEXTURE_USAGE_RENDER_TARGET;
                 depthDesc.storage_mode = MGLStorageModePrivate;
-                transientDepth = mglPdCreateTexture(&depthDesc);
+                transientDepth = mglRenderCreateTextureSimple(&depthDesc);
                 if (mglRendererBackendSetTransientDepthTexture(
                         mglPdBackend(ctx), transientDepth, depthWidth,
                         depthHeight) != 0) {

@@ -199,16 +199,6 @@ void mglEncoderShadowDrawPatches(MGLEncoderShadow *shadow,
                                  uint32_t instance_count,
                                  uint32_t base_instance);
 
-void mglEncoderShadowDrawIndexedPatches(MGLEncoderShadow *shadow,
-                                        uint32_t control_point_count,
-                                        uint32_t patch_start,
-                                        uint32_t patch_count,
-                                        const void *mtl_patch_index_buffer,
-                                        uint64_t patch_index_buffer_offset,
-                                        const void *mtl_control_point_index_buffer,
-                                        uint64_t control_point_index_buffer_offset,
-                                        uint32_t instance_count,
-                                        uint32_t base_instance);
 
 void mglEncoderShadowRawDrawPatches(void *mtl_render_encoder,
                                     uint64_t control_point_count,

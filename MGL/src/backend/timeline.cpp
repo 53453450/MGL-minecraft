@@ -76,14 +76,6 @@ void mglTimelineDestroy(MGLTimeline* tl) {
     delete tl;
 }
 
-void mglTimelineSetKick(MGLTimeline* tl,
-                        MGLTimelineKickFn kick_fn,
-                        void* kick_user) {
-    if (!tl) return;
-    tl->kick_fn = kick_fn;
-    tl->kick_user = kick_user;
-}
-
 MGLTimelineValue mglTimelineAllocValue(MGLTimeline* tl) {
     if (!tl) return 0u;
     return tl->next_signal_value.fetch_add(1u, std::memory_order_relaxed);

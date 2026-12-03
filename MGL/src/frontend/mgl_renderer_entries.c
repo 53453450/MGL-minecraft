@@ -139,16 +139,6 @@ static void *mglMexBufferContents(void *buffer)
         ? contents : NULL;
 }
 
-static uint64_t mglMexBufferLength(void *buffer)
-{
-    void *contents = NULL;
-    uint64_t length = 0u;
-    if (!buffer || mglRenderGetBufferContents(buffer, &contents, &length) != 0) {
-        return 0u;
-    }
-    return length;
-}
-
 enum {
     MGL_RENDERER_RESOURCE_STORAGE_SHARED = 0u,
     MGL_RENDERER_STORAGE_PRIVATE = 2u,
@@ -197,23 +187,8 @@ static MGLRendererClearColorValue mglRendererMakeClearColor(double red,
     return (MGLRendererClearColorValue){red, green, blue, alpha};
 }
 
-static MGLRenderTextureInfo mglRendererTextureInfo(void *texture)
-{
-    MGLRenderTextureInfo info = {0};
-    if (texture) {
-        (void)mglRenderGetTextureInfo((void *)texture, &info);
-    }
-    return info;
-}
-
-static uint64_t mglRendererTextureFieldWidth(void *texture)
-{ return mglRendererTextureInfo(texture).width; }
-static uint64_t mglRendererTextureFieldHeight(void *texture)
-{ return mglRendererTextureInfo(texture).height; }
-static uint32_t mglRendererTextureFieldFormat(void *texture)
-{ return mglRendererTextureInfo(texture).pixel_format; }
 static uint64_t mglRendererTextureFieldUsage(void *texture)
-{ return mglRendererTextureInfo(texture).usage; }
+{ return mglRenderTextureInfoValue(texture).usage; }
 // Applies GL_FRAMEBUFFER_SRGB state to a render-target texture by creating
 // a Metal texture view with the appropriate pixel format. The view shares
 // the same underlying storage so no memory copy occurs.
@@ -222,7 +197,7 @@ void *mglApplySRGBStateToRenderTarget(void *texture, GLMContext ctx)
 {
     if (!texture || !ctx) return texture;
 
-    uint32_t currentFmt = mglRendererTextureInfo(texture).pixel_format;
+    uint32_t currentFmt = mglRenderTextureInfoValue(texture).pixel_format;
     uint32_t desiredFmt;
 
     if (ctx->caps.framebuffer_srgb) {
@@ -282,14 +257,6 @@ void mglMetalCopyRows(const uint8_t *src,
  * declared in mgl_trace_log.h. */
 
 __attribute__((constructor))
-static void mglRendererDiagnosticBuildMarker(void)
-{
-    mglInitTraceLogIfNeeded();
-    mglTraceLog("MGL DIAG BUILD marker=gui-rt-cull-v8-20260608 built=%s %s renderer-loaded",
-                __DATE__,
-                __TIME__);
-}
-
 __attribute__((constructor))
 
 // Debug switch: temporarily disable shared-event synchronization path to isolate GPU timeout sources.
@@ -539,69 +506,6 @@ static ProgramPipeline *mglResolveProgramPipelineFromState(GLMContext ctx)
     return resolved;
 }
 
-static Program *mglRestoreMonolithicProgramBinding(GLMContext ctx, GLuint programName)
-{
-    if (!mglRendererContextLikelyValid(ctx)) {
-        return NULL;
-    }
-
-    if (programName == 0u) {
-        ctx->state.program = NULL;
-        ctx->state.program_name = 0u;
-        return NULL;
-    }
-
-    Program *program = ctx->state.program;
-    if (!mglProgramPointerUsableForName(ctx, program, programName)) {
-        program = (Program *)searchHashTable(&ctx->objects.program_table, programName);
-    }
-    if (!program ||
-        !mglProgramPointerUsableForName(ctx, program, programName)) {
-        fprintf(stderr, "MGL PROGRAM RESTORE missing/invalid program=%u\n", (unsigned)programName);
-        program = NULL;
-    }
-
-    ctx->state.program = program;
-    ctx->state.program_name = programName;
-    return program;
-}
-
-static ProgramPipeline *mglRestoreProgramPipelineBinding(GLMContext ctx, GLuint pipelineName)
-{
-    if (!mglRendererContextLikelyValid(ctx)) {
-        return NULL;
-    }
-
-    if (pipelineName == 0u) {
-        ctx->state.program_pipeline = NULL;
-        ctx->state.var.program_pipeline_binding = 0u;
-        return NULL;
-    }
-
-    ProgramPipeline *pipeline =
-        (ProgramPipeline *)searchHashTable(&ctx->objects.program_pipeline_table, pipelineName);
-    if (!pipeline ||
-        !mglObjectPointerLooksPlausible(pipeline)) {
-        fprintf(stderr, "MGL PROGRAM PIPELINE RESTORE missing/invalid pipeline=%u\n",
-              (unsigned)pipelineName);
-        pipeline = NULL;
-    }
-
-    ctx->state.program_pipeline = pipeline;
-    ctx->state.var.program_pipeline_binding = pipelineName;
-    return pipeline;
-}
-
-void mglRestoreProgramPipelinePair(GLMContext ctx, GLuint programName, GLuint pipelineName)
-{
-    if (!mglRendererContextLikelyValid(ctx)) {
-        return;
-    }
-
-    (void)mglRestoreMonolithicProgramBinding(ctx, programName);
-    (void)mglRestoreProgramPipelineBinding(ctx, pipelineName);
-}
-
 Program *mglResolveProgramForStageFromState(GLMContext ctx, int stage)
 {
     if (!mglRendererContextLikelyValid(ctx) || stage < 0 || stage >= _MAX_SHADER_TYPES) {
@@ -814,60 +718,9 @@ void mglWriteProgramMSLDump(Program *program, const char *reason)
 /* Draw command classification helpers (mglDrawCommandTypeName,
  * mglDrawCommandUsesElements) moved to draw_command.h/.c. */
 
-Program *mglTraceResolveDrawProgram(GLMContext traceCtx)
-{
-    if (!mglRendererContextLikelyValid(traceCtx)) {
-        return NULL;
-    }
-
-    Program *program = mglResolveProgramFromState(traceCtx);
-    if (program) {
-        return program;
-    }
-
-    Program *fragmentProgram = mglResolveProgramForStageFromState(traceCtx, _FRAGMENT_SHADER);
-    if (fragmentProgram) {
-        return fragmentProgram;
-    }
-
-    return mglResolveProgramForStageFromState(traceCtx, _VERTEX_SHADER);
-}
-
-bool mglTraceShouldLogReplay(GLMContext traceCtx, Program *program)
-{
-    if (!mglTraceLogIsEnabled()) {
-        return false;
-    }
-    if (mglTraceLogDrawAll()) {
-        return true;
-    }
-    if (mglProgramNeedsTraceLog(program)) {
-        return true;
-    }
-    GLuint programKey = mglCurrentRenderProgramKey(traceCtx);
-    return mglIsFocusedLoadingProgram(programKey);
-}
-
 
 
 /* findTexture, isColorAttachment, getFBOAttachment declared in MGLRenderer_Private.h */
-
-Texture *mglTraceFramebufferAttachmentTexture(GLMContext glctx, FBOAttachment *attachment)
-{
-    if (!glctx || !attachment) {
-        return NULL;
-    }
-    if (mglRenderTargetIsRenderbuffer((uint32_t)attachment->textarget)) {
-        return attachment->buf.rbo ? attachment->buf.rbo->tex : NULL;
-    }
-    if (attachment->buf.tex) {
-        return attachment->buf.tex;
-    }
-    if (attachment->texture != 0u) {
-        return findTexture(glctx, attachment->texture);
-    }
-    return NULL;
-}
 
 
 /* mglMarkTextureLevelRenderTargetWritten macro moved to MGLRenderer_Private.h */
@@ -1044,7 +897,7 @@ void mglLogStateSnapshot(const char *tag,
           (unsigned long)(hasRenderPassState ? renderPassState.render_target_width : 0),
           (unsigned long)(hasRenderPassState ? renderPassState.render_target_height : 0),
           rpColor0,
-          (unsigned long)(rpColor0 ? mglRendererTextureFieldFormat(rpColor0) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
+          (unsigned long)(rpColor0 ? mglRenderTexturePixelFormat(rpColor0) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
           (unsigned long)(rpColor0 ? mglRendererTextureFieldUsage(rpColor0) : 0),
           mglLoadActionName(colorLoadAction),
           mglStoreActionName(colorStoreAction),
@@ -1053,17 +906,17 @@ void mglLogStateSnapshot(const char *tag,
           rpClearColor.blue,
           rpClearColor.alpha,
           rpDepth,
-          (unsigned long)(rpDepth ? mglRendererTextureFieldFormat(rpDepth) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
+          (unsigned long)(rpDepth ? mglRenderTexturePixelFormat(rpDepth) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
           mglLoadActionName(depthLoadAction),
           mglStoreActionName(depthStoreAction),
           rpStencil,
-          (unsigned long)(rpStencil ? mglRendererTextureFieldFormat(rpStencil) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
+          (unsigned long)(rpStencil ? mglRenderTexturePixelFormat(rpStencil) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
           mglLoadActionName(stencilLoadAction),
           mglStoreActionName(stencilStoreAction),
           drawable,
           drawableTexture,
-          (unsigned long)(drawableTexture ? mglRendererTextureFieldWidth(drawableTexture) : 0),
-          (unsigned long)(drawableTexture ? mglRendererTextureFieldHeight(drawableTexture) : 0));
+          (unsigned long)(drawableTexture ? mglRenderTextureWidth(drawableTexture) : 0),
+          (unsigned long)(drawableTexture ? mglRenderTextureHeight(drawableTexture) : 0));
 
     mglTraceLog("MGL TRACE %s masks color0(use=%d rgba=%d%d%d%d) depthWrite=%d stencilWrite=0x%x",
           tag ? tag : "snapshot",
@@ -1169,10 +1022,10 @@ void mglLogRenderPassLifecycle(const char *tag,
                 (unsigned long)(hasRenderPassState ? renderPassState.render_target_height : 0),
                 (unsigned)color0Name,
                 c0,
-                (unsigned long)(c0 ? mglRendererTextureFieldFormat(c0) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
+                (unsigned long)(c0 ? mglRenderTexturePixelFormat(c0) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
                 (unsigned long)(c0 ? mglRendererTextureFieldUsage(c0) : 0),
-                (unsigned long)(c0 ? mglRendererTextureFieldWidth(c0) : 0),
-                (unsigned long)(c0 ? mglRendererTextureFieldHeight(c0) : 0),
+                (unsigned long)(c0 ? mglRenderTextureWidth(c0) : 0),
+                (unsigned long)(c0 ? mglRenderTextureHeight(c0) : 0),
                 mglLoadActionName(hasRenderPassState ? (uint32_t)renderPassState.color[0].attachment.load_action : MGL_RENDERER_LOAD_DONT_CARE),
                 mglStoreActionName(hasRenderPassState ? (uint32_t)renderPassState.color[0].attachment.store_action : MGL_RENDERER_STORE_DONT_CARE),
                 clear.red,
@@ -1181,31 +1034,31 @@ void mglLogRenderPassLifecycle(const char *tag,
                 clear.alpha,
                 (unsigned)color1Name,
                 c1,
-                (unsigned long)(c1 ? mglRendererTextureFieldFormat(c1) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
+                (unsigned long)(c1 ? mglRenderTexturePixelFormat(c1) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
                 (unsigned long)(c1 ? mglRendererTextureFieldUsage(c1) : 0),
-                (unsigned long)(c1 ? mglRendererTextureFieldWidth(c1) : 0),
-                (unsigned long)(c1 ? mglRendererTextureFieldHeight(c1) : 0),
+                (unsigned long)(c1 ? mglRenderTextureWidth(c1) : 0),
+                (unsigned long)(c1 ? mglRenderTextureHeight(c1) : 0),
                 mglLoadActionName(hasRenderPassState ? (uint32_t)renderPassState.color[1].attachment.load_action : MGL_RENDERER_LOAD_DONT_CARE),
                 mglStoreActionName(hasRenderPassState ? (uint32_t)renderPassState.color[1].attachment.store_action : MGL_RENDERER_STORE_DONT_CARE),
                 (unsigned)depthName,
                 depth,
-                (unsigned long)(depth ? mglRendererTextureFieldFormat(depth) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
+                (unsigned long)(depth ? mglRenderTexturePixelFormat(depth) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
                 (unsigned long)(depth ? mglRendererTextureFieldUsage(depth) : 0),
-                (unsigned long)(depth ? mglRendererTextureFieldWidth(depth) : 0),
-                (unsigned long)(depth ? mglRendererTextureFieldHeight(depth) : 0),
+                (unsigned long)(depth ? mglRenderTextureWidth(depth) : 0),
+                (unsigned long)(depth ? mglRenderTextureHeight(depth) : 0),
                 mglLoadActionName(hasRenderPassState ? (uint32_t)renderPassState.depth.attachment.load_action : MGL_RENDERER_LOAD_DONT_CARE),
                 mglStoreActionName(hasRenderPassState ? (uint32_t)renderPassState.depth.attachment.store_action : MGL_RENDERER_STORE_DONT_CARE),
                 stencil,
-                (unsigned long)(stencil ? mglRendererTextureFieldFormat(stencil) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
+                (unsigned long)(stencil ? mglRenderTexturePixelFormat(stencil) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
                 (unsigned long)(stencil ? mglRendererTextureFieldUsage(stencil) : 0),
-                (unsigned long)(stencil ? mglRendererTextureFieldWidth(stencil) : 0),
-                (unsigned long)(stencil ? mglRendererTextureFieldHeight(stencil) : 0),
+                (unsigned long)(stencil ? mglRenderTextureWidth(stencil) : 0),
+                (unsigned long)(stencil ? mglRenderTextureHeight(stencil) : 0),
                 mglLoadActionName(hasRenderPassState ? (uint32_t)renderPassState.stencil.attachment.load_action : MGL_RENDERER_LOAD_DONT_CARE),
                 mglStoreActionName(hasRenderPassState ? (uint32_t)renderPassState.stencil.attachment.store_action : MGL_RENDERER_STORE_DONT_CARE),
                 drawable,
                 drawableTexture,
-                (unsigned long)(drawableTexture ? mglRendererTextureFieldWidth(drawableTexture) : 0),
-                (unsigned long)(drawableTexture ? mglRendererTextureFieldHeight(drawableTexture) : 0));
+                (unsigned long)(drawableTexture ? mglRenderTextureWidth(drawableTexture) : 0),
+                (unsigned long)(drawableTexture ? mglRenderTextureHeight(drawableTexture) : 0));
 }
 
 int mglRendererPointerInHashTable(HashTable *table, const void *ptr)
@@ -2247,12 +2100,6 @@ void mglTraceDrawElementsAttrib(GLMContext ctx,
 
 
 #pragma mark debug code
-void printDirtyBit(unsigned dirty_bits, unsigned dirty_flag, const char *name)
-{
-    if (dirty_bits & dirty_flag)
-        DEBUG_PRINT("%s", name);
-}
-
 
 
 #pragma mark textures
@@ -2478,140 +2325,6 @@ void printDirtyBit(unsigned dirty_bits, unsigned dirty_flag, const char *name)
 #pragma mark C interface to mtlFlush
 
 #pragma mark C interface to mtlSwapBuffers
-void mglTraceReplayCommandVertexAttribSamples(GLMContext traceCtx,
-                                                     Program *program,
-                                                     const MGLDrawCommand *cmd,
-                                                     Buffer *ebo,
-                                                     uint64_t flushId,
-                                                     uint32_t batchIndex,
-                                                     uint32_t commandIndex,
-                                                     bool forceTrace)
-{
-    if (!mglTraceLogIsEnabled() ||
-        !traceCtx ||
-        !program ||
-        !cmd ||
-        !ebo ||
-        !mglDrawCommandUsesElements(cmd) ||
-        cmd->count <= 0) {
-        return;
-    }
-
-    if (!forceTrace && !mglProgramNeedsTraceLog(program)) {
-        return;
-    }
-
-    static uint64_t s_replayAttribSampleLogs = 0;
-    if (!forceTrace && !mglShouldLogFocusedBinding(&s_replayAttribSampleLogs)) {
-        return;
-    }
-
-    const uint8_t *indexBytes = NULL;
-    unsigned long indexBytesAvailable = 0u;
-    if (ebo->data.buffer_data && ((uintptr_t)ebo->data.buffer_data >= 0x1000ull)) {
-        indexBytes = (const uint8_t *)ebo->data.buffer_data;
-        indexBytesAvailable = (ebo->size > 0) ? (unsigned long)ebo->size : 0u;
-    } else if (mglBufferMtl(ebo)) {
-        void *indexBuffer = (void *)(mglBufferMtl(ebo));
-        if (indexBuffer && mglMexBufferContents(indexBuffer)) {
-            indexBytes = (const uint8_t *)mglMexBufferContents(indexBuffer);
-            indexBytesAvailable = mglMexBufferLength(indexBuffer);
-        }
-    }
-
-    if (!indexBytes) {
-        mglTraceLog("VATTR_REPLAY_BEGIN flush=%llu batch=%u cmd=%u program=%u type=%s count=%d indexType=0x%x indexOffset=%u baseVertex=%d ebo=%u reason=no_index_bytes",
-                    (unsigned long long)flushId,
-                    (unsigned)batchIndex,
-                    (unsigned)commandIndex,
-                    (unsigned)program->name,
-                    mglDrawCommandTypeName(cmd->type),
-                    (int)cmd->count,
-                    (unsigned)cmd->indexType,
-                    (unsigned)cmd->indexBufferOffset,
-                    (int)cmd->baseVertex,
-                    (unsigned)ebo->name);
-        return;
-    }
-
-    unsigned long indexOffset = (unsigned long)cmd->indexBufferOffset;
-    unsigned long indexStride = mglGLIndexElementSize(cmd->indexType);
-    if (indexStride == 0u ||
-        indexOffset > indexBytesAvailable ||
-        indexBytesAvailable - indexOffset < indexStride) {
-        mglTraceLog("VATTR_REPLAY_BEGIN flush=%llu batch=%u cmd=%u program=%u type=%s count=%d indexType=0x%x indexOffset=%u baseVertex=%d ebo=%u available=%lu reason=index_oob",
-                    (unsigned long long)flushId,
-                    (unsigned)batchIndex,
-                    (unsigned)commandIndex,
-                    (unsigned)program->name,
-                    mglDrawCommandTypeName(cmd->type),
-                    (int)cmd->count,
-                    (unsigned)cmd->indexType,
-                    (unsigned)cmd->indexBufferOffset,
-                    (int)cmd->baseVertex,
-                    (unsigned)ebo->name,
-                    (unsigned long)indexBytesAvailable);
-        return;
-    }
-
-    VertexArray *vao = mglRendererGetValidatedVAO(traceCtx, "replay.attrib.trace");
-    if (!vao) {
-        mglTraceLog("VATTR_REPLAY_BEGIN flush=%llu batch=%u cmd=%u program=%u type=%s count=%d indexType=0x%x indexOffset=%u baseVertex=%d ebo=%u reason=no_vao",
-                    (unsigned long long)flushId,
-                    (unsigned)batchIndex,
-                    (unsigned)commandIndex,
-                    (unsigned)program->name,
-                    mglDrawCommandTypeName(cmd->type),
-                    (int)cmd->count,
-                    (unsigned)cmd->indexType,
-                    (unsigned)cmd->indexBufferOffset,
-                    (int)cmd->baseVertex,
-                    (unsigned)ebo->name);
-        return;
-    }
-
-    const uint8_t *start = indexBytes + indexOffset;
-    uint32_t firstIndex = mglReadGLIndexValue(start, cmd->indexType, 0u);
-    mglTraceLog("VATTR_REPLAY_BEGIN flush=%llu batch=%u cmd=%u program=%u type=%s count=%d indexType=0x%x indexOffset=%u baseVertex=%d firstIndex=%u ebo=%u vao=%p enabled=0x%x forceRTCopy=%d",
-                (unsigned long long)flushId,
-                (unsigned)batchIndex,
-                (unsigned)commandIndex,
-                (unsigned)program->name,
-                mglDrawCommandTypeName(cmd->type),
-                (int)cmd->count,
-                (unsigned)cmd->indexType,
-                (unsigned)cmd->indexBufferOffset,
-                (int)cmd->baseVertex,
-                (unsigned)firstIndex,
-                (unsigned)ebo->name,
-                vao,
-                (unsigned)vao->enabled_attribs,
-                forceTrace ? 1 : 0);
-
-    unsigned long sampleCount = forceTrace ? mglMexMin((unsigned long)cmd->count, (unsigned long)6u) : (unsigned long)1u;
-    GLuint traceAttribLimit = mglMexMin((GLuint)6u, traceCtx->state.max_vertex_attribs);
-    for (unsigned long sample = 0; sample < sampleCount; sample++) {
-        if (indexBytesAvailable - indexOffset < ((sample + 1u) * indexStride)) {
-            break;
-        }
-        for (GLuint attrib = 0; attrib < traceAttribLimit; attrib++) {
-            if (!mglRendererProgramUsesVertexAttrib(program, attrib)) {
-                continue;
-            }
-            mglTraceDrawElementsAttrib(traceCtx,
-                                       vao,
-                                       flushId,
-                                       program->name,
-                                       start,
-                                       cmd->indexType,
-                                       sample,
-                                       cmd->baseVertex,
-                                       attrib,
-                                       true);
-        }
-    }
-}
-
 
 static GLMContext mglMexSwapContext;
 

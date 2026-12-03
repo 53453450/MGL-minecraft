@@ -85,30 +85,7 @@ static void *mglTessStageBindRenderEncoderOwner(
 #define MGL_TESS_STAGE_BIND_STORAGE_SHARED 0u
 
 /* +1 buffer, or NULL. */
-static void *mglTessStageBindCreateBuffer(size_t length, uint64_t options)
-{
-    void *buffer = NULL;
-    if (mglRenderCreateBuffer((uint64_t)length, options, NULL, &buffer) == 0 &&
-        buffer) {
-        return buffer;
-    }
-    return NULL;
-}
-
 /* +1 buffer, or NULL. */
-static void *mglTessStageBindCreateBufferWithBytes(const void *bytes,
-                                                   size_t length,
-                                                   uint64_t options)
-{
-    void *buffer = NULL;
-    if (mglRenderCreateBufferWithBytes(bytes, length, options, NULL, &buffer) ==
-            0 &&
-        buffer) {
-        return buffer;
-    }
-    return NULL;
-}
-
 /* +1 default sampler, or NULL. */
 static void *mglTessStageBindCreateSampler(void)
 {
@@ -124,15 +101,6 @@ static uint64_t mglTessStageBindBufferLength(void *buffer)
     MGLRenderBufferInfo info = {0};
     return buffer && mglRenderGetBufferInfo(buffer, &info) == 0 ? info.length
                                                                 : 0u;
-}
-
-static void *mglTessStageBindBufferContents(void *buffer)
-{
-    void *contents = NULL;
-    uint64_t length = 0u;
-    return buffer && mglRenderGetBufferContents(buffer, &contents, &length) == 0
-               ? contents
-               : NULL;
 }
 
 static void mglTessStageBindSetRenderVertexBuffer(void *render_encoder_owner,
@@ -308,9 +276,9 @@ bool mglTessPrepareStageBufferBindings(void *renderer,
         }
 
         size_t fallback_length = bind_plan.fallback_length;
-        void *isolated = mglTessStageBindCreateBuffer(
+        void *isolated = mglRenderCreateBufferSimple(
             fallback_length, MGL_TESS_STAGE_BIND_STORAGE_SHARED);
-        void *isolated_contents = mglTessStageBindBufferContents(isolated);
+        void *isolated_contents = mglRenderBufferContentsPtr(isolated);
         if (!isolated_contents) {
             return false;
         }
@@ -343,7 +311,7 @@ bool mglTessPrepareStageBufferBindings(void *renderer,
         mglTessFillRuntimeArraySizeConstants(
             stage_buffer_map.buffers, stage_buffer_map.count,
             bindings->size_buffer_index, size_constants, kMGLMaxBufferSlots);
-        bindings->size_buffer = mglTessStageBindCreateBufferWithBytes(
+        bindings->size_buffer = mglRenderCreateBufferWithBytesSimple(
             size_constants, sizeof(size_constants),
             MGL_TESS_STAGE_BIND_STORAGE_SHARED);
         if (!bindings->size_buffer) {

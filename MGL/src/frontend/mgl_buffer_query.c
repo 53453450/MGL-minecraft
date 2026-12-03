@@ -15,31 +15,6 @@
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_buffer.h"
 
-bool mglRendererSameVertexStream(Buffer *lhsBuffer,
-                                        GLintptr lhsOffset,
-                                        GLuint lhsStride,
-                                        GLuint lhsDivisor,
-                                        Buffer *rhsBuffer,
-                                        GLintptr rhsOffset,
-                                        GLuint rhsStride,
-                                        GLuint rhsDivisor)
-{
-    /* Offset-strict: used for CPU-converted attribs (GL_DOUBLE, GL_INT→float,
-     * FIXED/packed, integer signedness mismatch). Each converted Metal buffer
-     * starts at that attrib's binding_offset; sharing a slot would overwrite
-     * the prior bind. Plain shared-VBO streams coalesce in
-     * mglRendererResolveVertexAttributeBufferIndex instead. */
-    if (!lhsBuffer || !rhsBuffer ||
-        lhsOffset != rhsOffset ||
-        lhsStride != rhsStride ||
-        lhsDivisor != rhsDivisor) {
-        return false;
-    }
-
-    return lhsBuffer == rhsBuffer ||
-           (lhsBuffer->name == rhsBuffer->name && lhsBuffer->target == rhsBuffer->target);
-}
-
 bool mglRendererBufferMayHaveMappedWrites(Buffer *buffer)
 {
     if (!buffer || !buffer->mapped) {

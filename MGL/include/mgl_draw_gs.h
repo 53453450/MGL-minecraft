@@ -150,7 +150,6 @@ uint32_t mglDrawGsClampStreamCount(uint32_t stream_count);
 uint64_t mglDrawGsIndexedStreamWritten(int xfb_active, uint64_t buffer_written,
                                        uint64_t stride);
 uint64_t mglDrawGsStream0QueryWritten(int xfb_active, uint64_t written_stream0);
-int mglDrawGsSkipRaster(int xfb_active, int rasterizer_discard);
 uint64_t mglDrawGsClampXFBCopy(uint64_t written, uint64_t remaining);
 int mglDrawGsXFBCopyReady(int has_dst, uint32_t stride, uint64_t written);
 void mglDrawGsInitDefaultTopology(GLenum *in_mode, GLenum *out_mode,

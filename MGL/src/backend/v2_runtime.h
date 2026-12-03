@@ -52,7 +52,6 @@ void mglV2RuntimeReclaim(MGLV2Runtime *rt, MGLTimelineValue completed);
 
 MGLResourceTable  *mglV2RuntimeResources(MGLV2Runtime *rt);
 MGLHazardTracker  *mglV2RuntimeHazard(MGLV2Runtime *rt);
-MGLRetireQueue    *mglV2RuntimeRetireQueue(MGLV2Runtime *rt);
 MGLTimeline       *mglV2RuntimeTimeline(MGLV2Runtime *rt);
 MGLMemoryPool     *mglV2RuntimeMemoryPool(MGLV2Runtime *rt);
 MGLExecutor       *mglV2RuntimeExecutor(MGLV2Runtime *rt);

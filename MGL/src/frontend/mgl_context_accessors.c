@@ -29,13 +29,6 @@ void mglContextSetDirtyBits(GLMContext ctx, unsigned bits)
     }
 }
 
-void mglContextOrDirtyBits(GLMContext ctx, unsigned bits)
-{
-    if (ctx) {
-        ctx->state.dirty_bits |= bits;
-    }
-}
-
 void mglContextAndNotDirtyBits(GLMContext ctx, unsigned clear_mask)
 {
     if (ctx) {
@@ -65,13 +58,6 @@ void mglContextMarkStateDirtyBits(GLMContext ctx, unsigned bits)
 void mglContextSetDirtyBitsAll(GLMContext ctx)
 {
     mglContextSetDirtyBits(ctx, DIRTY_ALL);
-}
-
-void mglContextInvalidateHashCachesForDirtyBits(GLMContext ctx, unsigned bits)
-{
-    if (ctx) {
-        mglInvalidateStateHashCachesForDirtyBits(&ctx->state, (GLuint)bits);
-    }
 }
 
 int mglContextHasLiveState(GLMContext ctx)
@@ -167,11 +153,6 @@ void mglContextDefaultClearColor(GLMContext ctx, float out_rgba[4])
 double mglContextDepthClearValue(GLMContext ctx)
 {
     return ctx ? ctx->state.var.depth_clear_value : 0.0;
-}
-
-GLint mglContextStencilClearValue(GLMContext ctx)
-{
-    return ctx ? ctx->state.var.stencil_clear_value : 0;
 }
 
 void mglContextSetDepthFunc(GLMContext ctx, GLenum func)
@@ -313,11 +294,6 @@ BufferMapList *mglContextVertexBufferMapList(GLMContext ctx)
 BufferMapList *mglContextFragmentBufferMapList(GLMContext ctx)
 {
     return ctx ? &ctx->state.fragment_buffer_map_list : NULL;
-}
-
-BufferMapList *mglContextComputeBufferMapList(GLMContext ctx)
-{
-    return ctx ? &ctx->state.compute_buffer_map_list : NULL;
 }
 
 VertexArray *mglContextVAO(GLMContext ctx)

@@ -59,8 +59,6 @@ void mglRendererSyncFramebufferBindingNames(GLMContext ctx);
 /* Restore the program/pipeline pair a state key names. */
 /* single source: mglRestoreProgramPipelinePair (C TUs and the ObjC private headers both
  * resolve it from here; the private copies were duplicates) */
-void mglRestoreProgramPipelinePair(GLMContext ctx, GLuint programName,
-                                   GLuint pipelineName);
 
 enum {
     MGL_RENDER_AIR_PROGRAM_BOUND = 0,
@@ -362,11 +360,9 @@ int mglRenderExecuteIndirectCommands(void *render_encoder,
                                         uint64_t location,
                                         uint64_t length);
 
-int mglRenderUseRenderResourceForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *resource, uint32_t usage, uint32_t stages);
 
 int mglRenderUseRenderResourcesForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *const *resources, uint32_t count, uint32_t usage, uint32_t stages);
 
-int mglRenderExecuteIndirectCommandsForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *indirect_buffer, uint64_t location, uint64_t length);
 
 
 void mglRenderBindBuffer(GLMContext glm_ctx, Buffer *buffer);
@@ -581,10 +577,6 @@ int mglRenderCreateRenderPipelineFromState(
 
 int mglRenderCreateRenderPipelineFromStateWithArchiveOwner(MGLPipelineCacheOwner *owner, void *vs_function, void *fs_function, const MGLRenderPipelineDescriptorState *state, void **pipeline_out, char *err, size_t errcap);
 
-int mglRenderCreateComputePipelineState(void *function,
-                                           void **pipeline_out,
-                                           char *err,
-                                           size_t errcap);
 
 uint32_t mglRenderComputePipelineMaxTotalThreads(void *pipeline);
 

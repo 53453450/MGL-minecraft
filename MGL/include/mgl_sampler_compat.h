@@ -59,10 +59,6 @@ bool mglProgramHasAnyResourceName(Program *program, const char *name);
  * name matches.  Similar to mglProgramHasResourceName but without the
  * resources->list NULL guard — kept for callers that rely on the original
  * behavior. */
-bool mglProgramHasResourceNamed(Program *program,
-                                int stage,
-                                int type,
-                                const char *name);
 
 /* === Binding-trace gating ===
  *

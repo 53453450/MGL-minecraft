@@ -38,7 +38,6 @@
 
 GLuint numComponentsForFormat(GLenum format);
 
-GLboolean validFormat(GLuint format);
 GLboolean validInternalFormat(GLint internalformat);
 
 GLuint sizeForType(GLenum type);

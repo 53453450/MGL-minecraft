@@ -79,27 +79,6 @@ bool mglProgramHasAnyResourceName(Program *program, const char *name)
     return false;
 }
 
-bool mglProgramHasResourceNamed(Program *program,
-                                int stage,
-                                int type,
-                                const char *name)
-{
-    if (!program || !name || stage < 0 || stage >= _MAX_SHADER_TYPES ||
-        type < 0 || type >= MGL_MAX_SHADER_RESOURCES) {
-        return false;
-    }
-
-    MGLShaderResourceList *resources = &program->shader_resources_list[stage][type];
-    for (GLuint i = 0; i < resources->count; i++) {
-        MGLShaderResource *res = &resources->list[i];
-        if (res->name && strcmp(res->name, name) == 0) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
 /* === Binding-trace gating === */
 
 bool mglProgramNeedsBindingTrace(Program *program)

@@ -1051,17 +1051,6 @@ int mglRenderPassPipelineKeyWordsForContext(
 static uint64_t g_mglLastPipelineKeyWords[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS];
 static int g_mglLastPipelineKeyWordsValid = 0;
 
-int mglRenderPassLastPipelineKeyWords(
-    uint64_t key_words[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS])
-{
-    if (!key_words || !g_mglLastPipelineKeyWordsValid) {
-        return 0;
-    }
-    memcpy(key_words, g_mglLastPipelineKeyWords,
-           sizeof(g_mglLastPipelineKeyWords));
-    return 1;
-}
-
 int mglRenderPassSyncPipelineState(void *renderer,
                                    int deferredBufferMapForPipelineBuild)
 {

@@ -76,24 +76,6 @@ MGLMetalAttachmentSubresource mglMetalAttachmentSubresourceForAttachment(const F
     return subresource;
 }
 
-bool mglMetalRenderPassColorAttachmentMatchesSubresource(const void *descriptor,
-                                                         MGLMetalAttachmentSubresource subresource)
-{
-    return mglRenderPassAttachmentMatchesSubresource(descriptor, &subresource);
-}
-
-bool mglMetalRenderPassDepthAttachmentMatchesSubresource(const void *descriptor,
-                                                         MGLMetalAttachmentSubresource subresource)
-{
-    return mglRenderPassAttachmentMatchesSubresource(descriptor, &subresource);
-}
-
-bool mglMetalRenderPassStencilAttachmentMatchesSubresource(const void *descriptor,
-                                                           MGLMetalAttachmentSubresource subresource)
-{
-    return mglRenderPassAttachmentMatchesSubresource(descriptor, &subresource);
-}
-
 /* === Metal enum naming (for trace logging) === */
 
 const char *mglCommandBufferStatusName(uint32_t status)

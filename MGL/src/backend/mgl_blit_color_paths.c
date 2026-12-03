@@ -265,15 +265,6 @@ static void mglBcEncodeDrawPrimitives(void *encoder, uint32_t primitive_type,
                               NULL, 0);
 }
 
-static void *mglBcCreateTexture(const MGLRenderTextureDescriptorState *desc)
-{
-    void *texture = NULL;
-    if (mglRenderCreateTextureFromState(desc, NULL, &texture) == 0 && texture) {
-        return texture;
-    }
-    return NULL;
-}
-
 /* --- -resolveIntegerMultisampleTexture:… --------------------------------- */
 
 bool mglBlitResolveIntegerMultisampleTexture(void *renderer, void *source_texture,
@@ -1195,7 +1186,7 @@ void *mglBlitResolvedReadbackTexture(void *renderer, void *source_texture,
     desc.usage = MGLTextureUsageRenderTarget | MGLTextureUsageShaderRead;
     desc.storage_mode = MGLStorageModePrivate;
 
-    void *resolved_texture = mglBcCreateTexture(&desc);
+    void *resolved_texture = mglRenderCreateTextureSimple(&desc);
     if (!resolved_texture) {
         fprintf(stderr,
                 "MGL WARNING: readPixels failed to allocate MSAA resolve texture "
@@ -1275,7 +1266,7 @@ void *mglBlitDepthFloatTextureForReadback(void *renderer, void *source_texture,
     desc.array_length = 1;
     desc.usage = MGLTextureUsageRenderTarget | MGLTextureUsageShaderRead;
     desc.storage_mode = MGLStorageModePrivate;
-    void *depth_texture = mglBcCreateTexture(&desc);
+    void *depth_texture = mglRenderCreateTextureSimple(&desc);
     if (!depth_texture) {
         mglDrawHostReportError(areas.ctx,
                          "-[MGLRenderer(Blit) depthFloatTextureForDepthStencil"

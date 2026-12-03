@@ -384,12 +384,6 @@ Buffer *newBuffer(GLMContext ctx, GLenum target, GLuint name)
  * Batch snapshots retain hot buffer_base types so glDeleteBuffers during
  * deferred replay cannot free backing storage.  If refcount>0 after delete,
  * the shell survives as a tombstone until the last release frees it. */
-void mglRetainBufferReference(Buffer *buf)
-{
-    if (!buf) return;
-    buf->refcount++;
-}
-
 void mglReleaseBufferStorage(Buffer *buf)
 {
     if (!buf) return;

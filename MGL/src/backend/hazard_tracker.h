@@ -41,8 +41,6 @@ void mglHazardTrackerBeginCommandBuffer(MGLHazardTracker *ht);
 MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker *ht,
                                           const MGLLoweredOp *op);
 
-MGLPassKind mglHazardTrackerCurrentPassKind(const MGLHazardTracker *ht);
-uint32_t mglHazardTrackerCurrentPassId(const MGLHazardTracker *ht);
 
 #ifdef __cplusplus
 }

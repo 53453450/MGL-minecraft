@@ -52,18 +52,6 @@ void mglDrawSupportBlitCopyBuffer(void * encoder,
 
 void mglDrawSupportEndBlitEncoder(void * encoder);
 
-void mglDrawSupportSetVertexBuffer(
-    void *renderEncoderOwner,
-    void * buffer,
-    size_t offset,
-    size_t index);
-
-void mglDrawSupportSetVertexBytes(
-    void *renderEncoderOwner,
-    const void *bytes,
-    size_t length,
-    size_t index);
-
 void mglDrawSupportDrawIndexedPrimitives(
     void *renderEncoderOwner,
     uint32_t primitiveType,
@@ -74,48 +62,6 @@ void mglDrawSupportDrawIndexedPrimitives(
     size_t instanceCount,
     int64_t baseVertex,
     size_t baseInstance);
-
-void mglDrawSupportDrawPrimitives(
-    void *renderEncoderOwner,
-    uint32_t primitiveType,
-    size_t vertexStart,
-    size_t vertexCount,
-    size_t instanceCount,
-    size_t baseInstance);
-
-void mglDrawSupportDrawPrimitivesIndirect(
-    void *renderEncoderOwner,
-    uint32_t primitiveType,
-    void * indirectBuffer,
-    size_t indirectBufferOffset);
-
-void * mglDrawSupportCreateComputeEncoder(
-    void *commandBufferOwner);
-
-void mglDrawSupportSetComputePipeline(
-    void * encoder,
-    void * pipeline);
-
-void mglDrawSupportSetComputeBuffer(
-    void * encoder,
-    void * buffer,
-    size_t offset,
-    size_t index);
-
-void mglDrawSupportSetComputeBytes(
-    void * encoder,
-    const void *bytes,
-    size_t length,
-    size_t index);
-
-void mglDrawSupportDispatchCompute(
-    void * encoder,
-    uint32_t groupsX,
-    uint32_t groupsY,
-    uint32_t groupsZ,
-    uint32_t threadsX,
-    uint32_t threadsY,
-    uint32_t threadsZ);
 
 void mglDrawSupportEndComputeEncoder(
     void * encoder);

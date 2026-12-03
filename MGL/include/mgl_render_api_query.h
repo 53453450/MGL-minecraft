@@ -123,9 +123,7 @@ typedef struct MGLRenderCapabilityState_t {
     uint32_t conservative_cpu_cache_mode;
 } MGLRenderCapabilityState;
 
-int mglRenderErrorIsNone(uint32_t error);
 
-uint32_t mglRenderErrorNone(void);
 
 uint32_t mglRenderErrorInvalidOperation(void);
 
@@ -203,7 +201,6 @@ void mglRenderBeginSampleQueryCallback(GLMContext glm_ctx,
 
 uint64_t mglRenderEndSampleQueryCallback(GLMContext glm_ctx);
 
-int mglRenderIsSmallRGBA8(uint32_t width, uint32_t height, uint32_t internalformat);
 
 int mglRenderIsValidGLCompareFunction(uint32_t func);
 

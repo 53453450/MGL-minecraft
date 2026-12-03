@@ -405,15 +405,6 @@ int mglRenderStructPackUseBulk(int32_t ai, int64_t buf_size, uint32_t member_siz
                : 0;
 }
 
-int mglRenderShouldPackPlainUniformStruct(int spvc_type, int has_members,
-                                          uint32_t member_count,
-                                          uint64_t required, int sampler_like) {
-    return spvc_type == _UNIFORM_CONSTANT_RES && has_members &&
-                   member_count > 0u && required > 0u && !sampler_like
-               ? 1
-               : 0;
-}
-
 void mglRenderPackCurrentAttribPool(const uint8_t *values, uint32_t attrib_count,
                                     uint8_t *dst, uint64_t dst_bytes,
                                     uint32_t repeat_count, uint32_t value_bytes) {

@@ -436,34 +436,6 @@ size_t mglPixelTypeDatumBytes(GLenum type)
 }
 
 
-GLboolean validFormat(GLuint format)
-{
-    switch(format)
-    {
-        case GL_RED:
-        case GL_RG:
-        case GL_RGB:
-        case GL_BGR:
-        case GL_RGBA:
-        case GL_BGRA:
-        case GL_RED_INTEGER:
-        case GL_RG_INTEGER:
-        case GL_RGB_INTEGER:
-        case GL_BGR_INTEGER:
-        case GL_RGBA_INTEGER:
-        case GL_BGRA_INTEGER:
-        case GL_STENCIL_INDEX:
-        case GL_DEPTH_COMPONENT:
-        case GL_DEPTH_STENCIL:
-            return true;
-
-        default:
-            return false;
-    }
-
-    return false;
-}
-
 
 GLboolean validInternalFormat(GLint internalformat)
 {

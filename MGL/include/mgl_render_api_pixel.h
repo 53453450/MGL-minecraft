@@ -173,9 +173,6 @@ uint32_t mglRenderStructPackSrcStride(uint32_t src_stride, uint32_t elem_stride)
 int mglRenderStructPackUseBulk(int32_t ai, int64_t buf_size, uint32_t member_size,
                                uint32_t src_stride);
 
-int mglRenderShouldPackPlainUniformStruct(int spvc_type, int has_members,
-                                          uint32_t member_count,
-                                          uint64_t required, int sampler_like);
 
 void mglRenderPackCurrentAttribPool(const uint8_t *values, uint32_t attrib_count,
                                     uint8_t *dst, uint64_t dst_bytes,

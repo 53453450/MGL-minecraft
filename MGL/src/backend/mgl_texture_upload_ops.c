@@ -266,16 +266,6 @@ static void mglUpCopyTextureToBuffer(
 
 /* Twins of the .m's mglTextureCreateBuffer / mglTextureCreateCommandBuffer /
  * mglTextureCreateBlitEncoder (the +1 handles the .m returned as id). */
-static void *mglUpCreateBuffer(uint64_t length, uint64_t options)
-{
-    void *buffer = NULL;
-    if (mglRenderCreateBuffer((size_t)length, options, NULL, &buffer) == 0 &&
-        buffer) {
-        return buffer;
-    }
-    return NULL;
-}
-
 static void *mglUpCreateCommandBuffer(void *queue)
 {
     if (!queue) return NULL;
@@ -298,15 +288,6 @@ static void *mglUpCreateBlitEncoder(void *commandBuffer)
 }
 
 /* Twin of the .m's mglTextureBufferContents. */
-static void *mglUpTextureBufferContents(void *buffer)
-{
-    void *contents = NULL;
-    uint64_t length = 0u;
-    return buffer && mglRenderGetBufferContents(buffer, &contents, &length) == 0
-               ? contents
-               : NULL;
-}
-
 
 
 
@@ -3482,7 +3463,7 @@ int mglTextureSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
                 }
                 size_t packedBytes = dstImageBytes * copyDepth;
                 if (packedBytes != 0u && packedBytes <= (512u * 1024u * 1024u)) {
-                    const uint8_t *sourceBase = (const uint8_t *)mglUpTextureBufferContents(buffer);
+                    const uint8_t *sourceBase = (const uint8_t *)mglRenderBufferContentsPtr(buffer);
                     /* NSMutableData -> calloc/free (the tree's twin); the buffer
                      * travels as one pointer instead of a wrapper object. */
                     void *packedUpload = calloc(1u, (size_t)packedBytes);
@@ -3873,7 +3854,7 @@ void mglTextureTraceSampledReadback(void *renderer, void *texture, Texture *glTe
         return;
     }
 
-    void *readback = mglUpCreateBuffer(byteCount, MGL_PD_TEXTURE_RESOURCE_STORAGE_SHARED);
+    void *readback = mglRenderCreateBufferSimple(byteCount, MGL_PD_TEXTURE_RESOURCE_STORAGE_SHARED);
     void *cb = mglUpCreateCommandBuffer(commandQueue);
     void *blit = mglUpCreateBlitEncoder(cb);
     if (!readback || !cb || !blit) {
@@ -3897,7 +3878,7 @@ void mglTextureTraceSampledReadback(void *renderer, void *texture, Texture *glTe
     mglUpCommitCommandBuffer(cb);
     mglUpWaitCommandBuffer(cb);
 
-    const uint8_t *p = (const uint8_t *)mglUpTextureBufferContents(readback);
+    const uint8_t *p = (const uint8_t *)mglRenderBufferContentsPtr(readback);
     uint64_t byteSum = 0;
     uint64_t nonZeroBytes = 0;
     uint32_t firstPixel = 0;

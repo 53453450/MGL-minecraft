@@ -191,27 +191,6 @@ static int mglBdWaitLastSubmittedCommandBuffer(const MGLRendererStateView *areas
 }
 
 /* The .m's file statics used by these two paths. */
-static void *mglBdCreateBufferWithBytes(const void *bytes, size_t length,
-                                        uint64_t options)
-{
-    void *buffer = NULL;
-    if (mglRenderCreateBufferWithBytes(bytes, length, options, NULL, &buffer) ==
-            0 &&
-        buffer) {
-        return buffer;
-    }
-    return NULL;
-}
-
-static void *mglBdCreateTexture(const MGLRenderTextureDescriptorState *desc)
-{
-    void *texture = NULL;
-    if (mglRenderCreateTextureFromState(desc, NULL, &texture) == 0 && texture) {
-        return texture;
-    }
-    return NULL;
-}
-
 /* -blitFramebufferResolveMsaaSource:drawtexid:readSubresource:srcTexW:srcTexH:
  *  readTextureObject:outDidMsaaResolve: */
 bool mglBlitResolveMsaaSource(void *renderer, void **read_texid_ptr,
@@ -250,7 +229,7 @@ bool mglBlitResolveMsaaSource(void *renderer, void **read_texid_ptr,
         resolve_desc.usage =
             MGLTextureUsageRenderTarget | MGLTextureUsageShaderRead;
         resolve_desc.storage_mode = MGLStorageModePrivate;
-        void *resolve_tex = mglBdCreateTexture(&resolve_desc);
+        void *resolve_tex = mglRenderCreateTextureSimple(&resolve_desc);
         if (!resolve_tex) {
             fprintf(stderr,
                     "MGL WARN: mtlBlitFramebuffer failed to create MSAA resolve "
@@ -414,16 +393,6 @@ static int mglBdReadBlitCleanupGuarded(void *renderer, void *ctx_raw)
     return 1;
 }
 
-static void *mglBdCreateBuffer(size_t length, uint64_t options)
-{
-    void *buffer = NULL;
-    if (mglRenderCreateBuffer((uint64_t)length, options, NULL, &buffer) == 0 &&
-        buffer) {
-        return buffer;
-    }
-    return NULL;
-}
-
 static void mglBdCopyTextureToBuffer(void *encoder, void *source, size_t source_slice,
                                     size_t source_level, MGLOriginValue source_origin,
                                     MGLSizeValue source_size, void *destination,
@@ -454,7 +423,7 @@ bool mglBlitReadTextureRegion(void *renderer, void *texture,
     }
 
     size_t total_bytes = bytes_per_image * depth;
-    void *staging_buffer = mglBdCreateBuffer(
+    void *staging_buffer = mglRenderCreateBufferSimple(
         total_bytes, MGLResourceStorageModeShared);
     if (!staging_buffer) {
         return false;
@@ -809,7 +778,7 @@ bool mglBlitCopyImageSubDataCpuToCpu(
                             }
                         }
 
-                        void *staging_buf = mglBdCreateBufferWithBytes(
+                        void *staging_buf = mglRenderCreateBufferWithBytesSimple(
                             src_ptr, src_image_bytes,
                             MGLResourceStorageModeShared);
                         if (staging_buf) {
@@ -2057,7 +2026,7 @@ static void mglBdPushCpuShadowRegionToMetalSource(
                 renderer, "cpu-shadow source metal sync",
                 mglBdReplaceTextureRegionGuarded, &replace_ctx, NULL);
         } else {
-            void *staging_buf = mglBdCreateBufferWithBytes(
+            void *staging_buf = mglRenderCreateBufferWithBytesSimple(
                 up_ptr, up_bpi, MGLResourceStorageModeShared);
             if (staging_buf) {
                 void *upload_encoder = mglRenderCreateBlitEncoderBorrowed(
@@ -3576,7 +3545,7 @@ void mglBlitCopyTexSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
     }
 
     void *upload_buffer =
-        mglBdCreateBufferWithBytes(upload_data, bgra_size,
+        mglRenderCreateBufferWithBytesSimple(upload_data, bgra_size,
                                    MGLResourceStorageModeShared);
     if (!upload_buffer) {
         free(bgra_readback);

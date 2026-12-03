@@ -154,9 +154,6 @@ MGLResourceTable* mglV2RuntimeResources(MGLV2Runtime* rt) {
 MGLHazardTracker* mglV2RuntimeHazard(MGLV2Runtime* rt) {
     return rt ? rt->hazard : nullptr;
 }
-MGLRetireQueue* mglV2RuntimeRetireQueue(MGLV2Runtime* rt) {
-    return rt ? rt->retire_queue : nullptr;
-}
 MGLTimeline* mglV2RuntimeTimeline(MGLV2Runtime* rt) {
     return rt ? rt->timeline : nullptr;
 }

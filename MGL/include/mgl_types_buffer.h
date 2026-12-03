@@ -241,7 +241,6 @@ static inline void mglBufferResetDirtyBitsOf(Buffer *buf)
 /* Buffer reference counting (mirrors Program refcount pattern).
  * Declared here alongside the Buffer type, matching how Program refcount
  * helpers are declared in mgl_types_program.h. */
-void mglRetainBufferReference(Buffer *buf);
 void mglReleaseBufferReference(GLMContext ctx, Buffer *buf);
 void mglReleaseBufferStorage(Buffer *buf);
 

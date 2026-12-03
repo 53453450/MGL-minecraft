@@ -47,8 +47,6 @@ int mglAirCreateRenderPipelineWithArchive(
 
 /* Creates the "main" compute pipeline from a borrowed MTL::Library*. The
  * returned pipeline is owned and is not cached by this loader. */
-int mglAirCreateComputePipeline(const void* device, void* library,
-                                void** pso_out, char* err, size_t errcap);
 
 /* Releases an owned object returned by this loader. */
 void mglAirRelease(void* obj);

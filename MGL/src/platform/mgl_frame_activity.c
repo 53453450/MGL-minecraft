@@ -253,26 +253,6 @@ static MGLCowTally s_cow_tally[MGL_TALLY_COW_SLOTS];
 static uint32_t s_cow_tally_count;
 static uint64_t s_cow_tally_other_n, s_cow_tally_other_bytes;
 
-void mglPerfTallyOpStreamReject(const char *why)
-{
-    if (!why || !mglPerfSummaryEnabled()) return;
-    os_unfair_lock_lock(&s_tally_lock);
-    uint32_t i = 0;
-    for (; i < s_reject_tally_count; i++) {
-        if (s_reject_tally[i].why == why ||
-            strcmp(s_reject_tally[i].why, why) == 0) {
-            s_reject_tally[i].n++;
-            break;
-        }
-    }
-    if (i == s_reject_tally_count && i < MGL_TALLY_REJECT_SLOTS) {
-        s_reject_tally[i].why = why;
-        s_reject_tally[i].n = 1;
-        s_reject_tally_count++;
-    }
-    os_unfair_lock_unlock(&s_tally_lock);
-}
-
 void mglPerfTallyBufferCow(unsigned name, const char *site, uint64_t bytes,
                            int64_t size, unsigned target, unsigned usage,
                            unsigned storage_flags, unsigned access_flags,

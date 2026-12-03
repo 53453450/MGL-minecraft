@@ -174,28 +174,6 @@ void mglDrawSupportEndBlitEncoder(void * encoder)
     (void)mglRenderEndBlitEncoder(encoder);
 }
 
-void mglDrawSupportSetVertexBuffer(
-    void *renderEncoderOwner,
-    void * buffer,
-    size_t offset,
-    size_t index)
-{
-    (void)mglRenderSetRenderBufferForOwner(
-        renderEncoderOwner, buffer, offset,
-        MGL_RENDER_BINDING_STAGE_VERTEX, (uint32_t)index);
-}
-
-void mglDrawSupportSetVertexBytes(
-    void *renderEncoderOwner,
-    const void *bytes,
-    size_t length,
-    size_t index)
-{
-    (void)mglRenderSetRenderBytesForOwner(
-        renderEncoderOwner, bytes, length,
-        MGL_RENDER_BINDING_STAGE_VERTEX, (uint32_t)index);
-}
-
 void mglDrawSupportDrawIndexedPrimitives(
     void *renderEncoderOwner,
     uint32_t primitiveType,
@@ -222,42 +200,6 @@ void mglDrawSupportDrawIndexedPrimitives(
         }, NULL, 0);
 }
 
-void mglDrawSupportDrawPrimitives(
-    void *renderEncoderOwner,
-    uint32_t primitiveType,
-    size_t vertexStart,
-    size_t vertexCount,
-    size_t instanceCount,
-    size_t baseInstance)
-{
-    MGLRenderDrawPlan plan = {
-            .kind = MGL_RENDER_DRAW_ARRAY,
-            .primitive_type = (uint32_t)primitiveType,
-            .vertex_start = vertexStart,
-            .vertex_count = vertexCount,
-            .instance_count = instanceCount,
-            .base_instance = baseInstance,
-        };
-    (void)mglRenderEncodeDrawForRenderEncoderOwner(
-        renderEncoderOwner, &plan, NULL, 0);
-}
-
-void mglDrawSupportDrawPrimitivesIndirect(
-    void *renderEncoderOwner,
-    uint32_t primitiveType,
-    void * indirectBuffer,
-    size_t indirectBufferOffset)
-{
-    MGLRenderDrawPlan plan = {
-            .kind = MGL_RENDER_DRAW_ARRAY_INDIRECT,
-            .primitive_type = (uint32_t)primitiveType,
-            .indirect_buffer = indirectBuffer,
-            .indirect_buffer_offset = indirectBufferOffset,
-        };
-    (void)mglRenderEncodeDrawForRenderEncoderOwner(
-        renderEncoderOwner, &plan, NULL, 0);
-}
-
 void mglRendererBindCullDistanceEmu(void *renderer, const void *encode_context,
                                     GLenum mode, GLuint first_vertex,
                                     const uint32_t *explicit_vertices,
@@ -269,56 +211,6 @@ void mglRendererBindCullDistanceEmu(void *renderer, const void *encode_context,
     mglDrawBindCullDistanceEmulationBuffers(renderer, mode, first_vertex,
                                             explicit_vertices,
                                             explicit_vertex_count, encode_context);
-}
-
-void * mglDrawSupportCreateComputeEncoder(
-    void *commandBufferOwner)
-{
-    return mglRenderCreateComputeEncoderBorrowed(
-        commandBufferOwner);
-}
-
-void mglDrawSupportSetComputePipeline(
-    void * encoder,
-    void * pipeline)
-{
-    (void)mglRenderSetComputePipelineState(encoder,
-                                              pipeline);
-}
-
-void mglDrawSupportSetComputeBuffer(
-    void * encoder,
-    void * buffer,
-    size_t offset,
-    size_t index)
-{
-    (void)mglRenderSetComputeBuffer(encoder,
-                                       buffer, offset,
-                                       (uint32_t)index);
-}
-
-void mglDrawSupportSetComputeBytes(
-    void * encoder,
-    const void *bytes,
-    size_t length,
-    size_t index)
-{
-    (void)mglRenderSetComputeBytes(encoder, bytes,
-                                      length, (uint32_t)index);
-}
-
-void mglDrawSupportDispatchCompute(
-    void * encoder,
-    uint32_t groupsX,
-    uint32_t groupsY,
-    uint32_t groupsZ,
-    uint32_t threadsX,
-    uint32_t threadsY,
-    uint32_t threadsZ)
-{
-    (void)mglRenderDispatchCompute(
-        encoder, groupsX, groupsY, groupsZ,
-        threadsX, threadsY, threadsZ);
 }
 
 void mglDrawSupportEndComputeEncoder(
@@ -2021,36 +1913,6 @@ void mglDrawHostWatchdogArrays(void *renderer, GLMContext ctx)
 }
 
 
-bool mglDrawHostEncodeCullDistanceElementBytes(
-    void *renderer, GLenum mode, const uint8_t *indexBytes, GLenum type,
-    GLsizei count, GLint baseVertex, GLsizei instanceCount, GLuint baseInstance,
-    int polygon_line_mode, const void *enc_ctx)
-{
-    if (!renderer) return false;
-    MGLRendererStateView areas;
-    mglRendererFillStateView(renderer, &areas);
-    MGLCullDistanceHostOps ops = mglStageMakeCullOps(renderer);
-    GLMContext ctx = areas.ctx;
-    return mglDrawEncodeCullDistanceElement(
-               ctx, mode, indexBytes, type, count, baseVertex, instanceCount,
-               baseInstance, polygon_line_mode, enc_ctx, &ops) != 0;
-}
-
-bool mglDrawHostPrepareEncodeCullDistanceElement(
-    void *renderer, GLenum mode, const uint8_t *indexBytes, GLenum type,
-    GLsizei count, GLint baseVertex, GLsizei instanceCount, GLuint baseInstance,
-    int polygon_line_mode)
-{
-    if (!renderer) return false;
-    MGLRendererStateView areas;
-    mglRendererFillStateView(renderer, &areas);
-    if (!areas.ctx) return false;
-    MGLCullDistanceHostOps ops = mglStageMakeCullOps(renderer);
-    return mglDrawPrepareAndEncodeCullDistanceElement(
-               areas.ctx, mode, indexBytes, type, count, baseVertex,
-               instanceCount, baseInstance, polygon_line_mode, &ops) != 0;
-}
-
 bool mglDrawHostEncodeCullDistanceElements(void *renderer, GLenum mode,
                                            GLenum type, const void *indices,
                                            GLsizei count, GLint baseVertex,
@@ -2124,14 +1986,6 @@ void mglDrawHostWatchdogElements(void *renderer, GLMContext ctx)
         areas.command ? areas.command->currentCommandBufferOwner : NULL,
         areas.command ? areas.command->currentRenderEncoderOwner : NULL,
         areas.command ? areas.command->renderPassStateOwner : NULL);
-}
-
-bool mglDrawHostResolveIndirectBuffer(void *renderer, GLMContext ctx,
-                                      const char *label, Buffer **glBufferOut,
-                                      void **metalBufferOut)
-{
-    return mglDrawHostResolveIndirectBufferSpan(renderer, ctx, label, 0u, 0u,
-                                                glBufferOut, metalBufferOut);
 }
 
 bool mglDrawHostResolveIndirectBufferSpan(void *renderer, GLMContext ctx,

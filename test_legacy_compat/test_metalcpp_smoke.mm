@@ -1654,7 +1654,6 @@ static int verifyAuxShaderAssets(void) {
         size_t expectedEntries;
     } kAssets[] = {
         {"scaled_blit", "mgl_scaled_blit_vs", 4},
-        {"scaled_blit_cs", "mgl_scaled_blit_cs", 3},
         {"scaled_depth_blit", "mgl_scaled_depth_blit_vs", 2},
         {"msaa_integer_resolve", "mgl_msaa_resolve_uint", 2},
         {"emulated_ms_resolve", "mgl_emulated_ms_resolve_float", 1},
@@ -1730,19 +1729,19 @@ static int verifyAuxShaderAssets(void) {
     CFRelease(p3);
 
     /* Compute PSO create + cache hit, plus variant split for msaa. */
-    const MGLAuxShaderAsset *cs = mglAuxShaderAssetFind("scaled_blit_cs");
+    const MGLAuxShaderAsset *cs = mglAuxShaderAssetFind("gs_xfb_scatter");
     void *cp1 = NULL, *cp2 = NULL, *mp0 = NULL, *mp1 = NULL;
     if (mglRenderGetOrCreateAuxComputePipelineFromMetallib(
-            cs->data, cs->size, cs->hash, "mgl_scaled_blit_cs",
-            MGL_RENDER_AUX_COMPUTE_SCALED_BLIT, 1u,
+            cs->data, cs->size, cs->hash, "mgl_gs_xfb_scatter",
+            MGL_RENDER_AUX_COMPUTE_GS_XFB_SCATTER, 1u,
             &cp1, message, sizeof(message)) != 0 || !cp1) {
         fprintf(stderr, "FAIL: aux compute PSO create: %s\n",
                 message[0] ? message : "?");
         return 1;
     }
     if (mglRenderGetOrCreateAuxComputePipelineFromMetallib(
-            cs->data, cs->size, cs->hash, "mgl_scaled_blit_cs",
-            MGL_RENDER_AUX_COMPUTE_SCALED_BLIT, 1u,
+            cs->data, cs->size, cs->hash, "mgl_gs_xfb_scatter",
+            MGL_RENDER_AUX_COMPUTE_GS_XFB_SCATTER, 1u,
             &cp2, message, sizeof(message)) != 0 || !cp2 || cp1 != cp2) {
         fprintf(stderr, "FAIL: aux compute PSO cache miss (same key)\n");
         return 1;
@@ -1817,8 +1816,8 @@ static int verifyAuxShaderAssets(void) {
     /* Error paths: bad hash, unknown entry, empty row. */
     void *bad = NULL;
     if (mglRenderGetOrCreateAuxComputePipelineFromMetallib(
-            cs->data, cs->size, cs->hash + 1, "mgl_scaled_blit_cs",
-            MGL_RENDER_AUX_COMPUTE_SCALED_BLIT, 0u, &bad,
+            cs->data, cs->size, cs->hash + 1, "mgl_gs_xfb_scatter",
+            MGL_RENDER_AUX_COMPUTE_GS_XFB_SCATTER, 0u, &bad,
             message, sizeof(message)) == 0 || bad != NULL ||
         !strstr(message, "hash")) {
         fprintf(stderr, "FAIL: bad aux hash accepted\n");
@@ -1828,7 +1827,7 @@ static int verifyAuxShaderAssets(void) {
     message[0] = 0;
     if (mglRenderGetOrCreateAuxComputePipelineFromMetallib(
             cs->data, cs->size, cs->hash, "mgl_no_such_kernel",
-            MGL_RENDER_AUX_COMPUTE_SCALED_BLIT, 0u, &bad,
+            MGL_RENDER_AUX_COMPUTE_GS_XFB_SCATTER, 0u, &bad,
             message, sizeof(message)) == 0 || bad != NULL) {
         fprintf(stderr, "FAIL: unknown aux entry accepted\n");
         return 1;
@@ -1836,8 +1835,8 @@ static int verifyAuxShaderAssets(void) {
     bad = NULL;
     message[0] = 0;
     if (mglRenderGetOrCreateAuxComputePipelineFromMetallib(
-            NULL, 0, 0, "mgl_scaled_blit_cs",
-            MGL_RENDER_AUX_COMPUTE_SCALED_BLIT, 0u, &bad,
+            NULL, 0, 0, "mgl_gs_xfb_scatter",
+            MGL_RENDER_AUX_COMPUTE_GS_XFB_SCATTER, 0u, &bad,
             message, sizeof(message)) == 0 || bad != NULL) {
         fprintf(stderr, "FAIL: empty aux row accepted\n");
         return 1;
@@ -8547,13 +8546,13 @@ static int verifyRenderEncoderOwner(id<MTLDevice> device) {
     /* P4.3e: compute dispatch setup (begin/end).  Uses a private command
      * buffer so the still-active render encoder above is not disturbed. */
     {
-        const MGLAuxShaderAsset *cs = mglAuxShaderAssetFind("scaled_blit_cs");
+        const MGLAuxShaderAsset *cs = mglAuxShaderAssetFind("gs_xfb_scatter");
         void *csPipeline = NULL;
         char csMessage[512] = {0};
         if (!cs ||
             mglRenderGetOrCreateAuxComputePipelineFromMetallib(
-                cs->data, cs->size, cs->hash, "mgl_scaled_blit_cs",
-                MGL_RENDER_AUX_COMPUTE_SCALED_BLIT, 1u,
+                cs->data, cs->size, cs->hash, "mgl_gs_xfb_scatter",
+                MGL_RENDER_AUX_COMPUTE_GS_XFB_SCATTER, 1u,
                 &csPipeline, csMessage, sizeof(csMessage)) != 0 ||
             !csPipeline) {
             fprintf(stderr, "FAIL: compute dispatch PSO: %s\n",

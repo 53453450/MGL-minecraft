@@ -60,18 +60,12 @@ MGLMetalAttachmentSubresource mglMetalAttachmentSubresourceForAttachment(const F
 
 /* Returns YES if the Metal color attachment descriptor addresses the same
  * subresource as `subresource`. */
-bool mglMetalRenderPassColorAttachmentMatchesSubresource(const void *descriptor,
-                                                         MGLMetalAttachmentSubresource subresource);
 
 /* Returns YES if the Metal depth attachment descriptor addresses the same
  * subresource as `subresource`. */
-bool mglMetalRenderPassDepthAttachmentMatchesSubresource(const void *descriptor,
-                                                         MGLMetalAttachmentSubresource subresource);
 
 /* Returns YES if the Metal stencil attachment descriptor addresses the same
  * subresource as `subresource`. */
-bool mglMetalRenderPassStencilAttachmentMatchesSubresource(const void *descriptor,
-                                                           MGLMetalAttachmentSubresource subresource);
 
 /* === Metal enum naming (for trace logging) === */
 

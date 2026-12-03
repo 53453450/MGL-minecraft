@@ -123,11 +123,7 @@ int mglRecPushClear(MGLRecorder *rec,
 int mglRecPushCopyBuffer(MGLRecorder *rec,
                          const MGLPayloadCopyBuf64 *copy_payload);
 
-int mglRecPushUpdateBuffer(MGLRecorder *rec,
-                           const MGLPayloadCopyBuf64 *copy_payload);
 
-int mglRecPushUpdateTexture(MGLRecorder *rec,
-                            const MGLPayloadUpdateTex *update_payload);
 
 int mglRecPushGenerateMipmap(MGLRecorder *rec, MGLResourceId tex_id);
 

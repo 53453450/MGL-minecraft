@@ -211,10 +211,3 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
     return action;
 }
 
-MGLPassKind mglHazardTrackerCurrentPassKind(const MGLHazardTracker* ht) {
-    return ht ? ht->current_pass_kind : MGL_PASS_NONE;
-}
-
-uint32_t mglHazardTrackerCurrentPassId(const MGLHazardTracker* ht) {
-    return ht ? ht->current_pass_id : 0u;
-}

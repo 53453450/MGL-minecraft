@@ -3572,7 +3572,53 @@ uint32_t g_v2_xfb_r = 0;
 std::mutex g_v2_xfb_mu;
 }
 
-std::atomic<uint32_t *> g_v2_xfb_written{nullptr};
+}  // extern "C"
+
+namespace {
+
+template <typename T, uint32_t N = 64u>
+struct V2LockedRing {
+    T slots[N];
+    uint32_t w = 0u;
+    uint32_t r = 0u;
+    std::mutex mu;
+
+    void push(const T& item) {
+        std::lock_guard<std::mutex> lock(mu);
+        if (w - r >= N) r++;
+        slots[w % N] = item;
+        w++;
+    }
+
+    bool pop(T& out) {
+        std::lock_guard<std::mutex> lock(mu);
+        if (r == w) return false;
+        out = slots[r % N];
+        r++;
+        return true;
+    }
+};
+
+struct V2PlainNote {
+    int32_t words[4];
+};
+struct V2U32PairNote {
+    uint32_t first;
+    uint32_t second;
+};
+
+std::atomic<uint32_t*> g_v2_xfb_written{nullptr};
+V2LockedRing<V2PlainNote> g_v2_plain_ring;
+V2LockedRing<uint32_t> g_v2_base_ring;
+V2LockedRing<uint32_t> g_v2_atomic_ring;
+V2LockedRing<V2U32PairNote> g_v2_ssbo_ring;
+V2LockedRing<uint32_t> g_v2_ubo_ring;
+V2LockedRing<uint32_t> g_v2_image_ring;
+V2LockedRing<V2U32PairNote> g_v2_tex_ring;
+
+}  // namespace
+
+extern "C" {
 
 void mglRenderV2ArmMeshXfbWritten(void) {
     g_v2_xfb_written.store(nullptr, std::memory_order_release);
@@ -3587,163 +3633,74 @@ uint32_t mglRenderV2ReadMeshXfbWritten(void) {
     return word ? *word : 0u;
 }
 
-struct V2PlainNote {
-    int32_t words[4];
-};
-constexpr uint32_t kV2PlainNotes = 64u;
-V2PlainNote g_v2_plain_notes[kV2PlainNotes];
-uint32_t g_v2_plain_w = 0;
-uint32_t g_v2_plain_r = 0;
-std::mutex g_v2_plain_mu;
-
 void mglRenderV2NoteMeshPlain(const int32_t words[4]) {
     if (!words) return;
-    std::lock_guard<std::mutex> lock(g_v2_plain_mu);
-    if (g_v2_plain_w - g_v2_plain_r >= kV2PlainNotes) g_v2_plain_r++;
-    V2PlainNote& n = g_v2_plain_notes[g_v2_plain_w % kV2PlainNotes];
+    V2PlainNote n;
     std::memcpy(n.words, words, sizeof(n.words));
-    g_v2_plain_w++;
+    g_v2_plain_ring.push(n);
 }
 
 int mglRenderV2TakeMeshPlain(int32_t words[4]) {
     if (!words) return 0;
-    std::lock_guard<std::mutex> lock(g_v2_plain_mu);
-    if (g_v2_plain_r == g_v2_plain_w) return 0;
-    const V2PlainNote& n = g_v2_plain_notes[g_v2_plain_r % kV2PlainNotes];
+    V2PlainNote n;
+    if (!g_v2_plain_ring.pop(n)) return 0;
     std::memcpy(words, n.words, sizeof(n.words));
-    g_v2_plain_r++;
     return 1;
 }
 
-constexpr uint32_t kV2BaseNotes = 64u;
-uint32_t g_v2_base_notes[kV2BaseNotes];
-uint32_t g_v2_base_w = 0;
-uint32_t g_v2_base_r = 0;
-std::mutex g_v2_base_mu;
-
 void mglRenderV2NoteMeshBase(uint32_t base_instance) {
-    std::lock_guard<std::mutex> lock(g_v2_base_mu);
-    if (g_v2_base_w - g_v2_base_r >= kV2BaseNotes) g_v2_base_r++;
-    g_v2_base_notes[g_v2_base_w % kV2BaseNotes] = base_instance;
-    g_v2_base_w++;
+    g_v2_base_ring.push(base_instance);
 }
 
 int mglRenderV2TakeMeshBase(uint32_t *base_instance) {
-    if (!base_instance) return 0;
-    std::lock_guard<std::mutex> lock(g_v2_base_mu);
-    if (g_v2_base_r == g_v2_base_w) return 0;
-    *base_instance = g_v2_base_notes[g_v2_base_r % kV2BaseNotes];
-    g_v2_base_r++;
-    return 1;
+    return (base_instance && g_v2_base_ring.pop(*base_instance)) ? 1 : 0;
 }
 
-constexpr uint32_t kV2AtomicNotes = 64u;
-uint32_t g_v2_atomic_notes[kV2AtomicNotes];
-uint32_t g_v2_atomic_w = 0;
-uint32_t g_v2_atomic_r = 0;
-std::mutex g_v2_atomic_mu;
-
 void mglRenderV2NoteMeshAtomic(uint32_t resource_id) {
-    std::lock_guard<std::mutex> lock(g_v2_atomic_mu);
-    if (g_v2_atomic_w - g_v2_atomic_r >= kV2AtomicNotes) g_v2_atomic_r++;
-    g_v2_atomic_notes[g_v2_atomic_w % kV2AtomicNotes] = resource_id;
-    g_v2_atomic_w++;
+    g_v2_atomic_ring.push(resource_id);
 }
 
 int mglRenderV2TakeMeshAtomic(uint32_t *resource_id) {
-    if (!resource_id) return 0;
-    std::lock_guard<std::mutex> lock(g_v2_atomic_mu);
-    if (g_v2_atomic_r == g_v2_atomic_w) return 0;
-    *resource_id = g_v2_atomic_notes[g_v2_atomic_r % kV2AtomicNotes];
-    g_v2_atomic_r++;
-    return 1;
+    return (resource_id && g_v2_atomic_ring.pop(*resource_id)) ? 1 : 0;
 }
 
-constexpr uint32_t kV2ResNotes = 64u;
-uint32_t g_v2_ssbo_notes[kV2ResNotes];
-uint32_t g_v2_ssbo_sizes[kV2ResNotes];
-uint32_t g_v2_ssbo_w = 0;
-uint32_t g_v2_ssbo_r = 0;
-std::mutex g_v2_ssbo_mu;
-uint32_t g_v2_ubo_notes[kV2ResNotes];
-uint32_t g_v2_ubo_w = 0;
-uint32_t g_v2_ubo_r = 0;
-std::mutex g_v2_ubo_mu;
-uint32_t g_v2_image_notes[kV2ResNotes];
-uint32_t g_v2_image_w = 0;
-uint32_t g_v2_image_r = 0;
-std::mutex g_v2_image_mu;
-uint32_t g_v2_tex_notes[kV2ResNotes];
-uint32_t g_v2_smp_notes[kV2ResNotes];
-uint32_t g_v2_tex_w = 0;
-uint32_t g_v2_tex_r = 0;
-std::mutex g_v2_tex_mu;
-
 void mglRenderV2NoteMeshSsbo(uint32_t resource_id, uint32_t byte_size) {
-    std::lock_guard<std::mutex> lock(g_v2_ssbo_mu);
-    if (g_v2_ssbo_w - g_v2_ssbo_r >= kV2ResNotes) g_v2_ssbo_r++;
-    g_v2_ssbo_notes[g_v2_ssbo_w % kV2ResNotes] = resource_id;
-    g_v2_ssbo_sizes[g_v2_ssbo_w % kV2ResNotes] = byte_size;
-    g_v2_ssbo_w++;
+    g_v2_ssbo_ring.push(V2U32PairNote{resource_id, byte_size});
 }
 
 int mglRenderV2TakeMeshSsbo(uint32_t *resource_id, uint32_t *byte_size) {
-    if (!resource_id || !byte_size) return 0;
-    std::lock_guard<std::mutex> lock(g_v2_ssbo_mu);
-    if (g_v2_ssbo_r == g_v2_ssbo_w) return 0;
-    *resource_id = g_v2_ssbo_notes[g_v2_ssbo_r % kV2ResNotes];
-    *byte_size = g_v2_ssbo_sizes[g_v2_ssbo_r % kV2ResNotes];
-    g_v2_ssbo_r++;
+    V2U32PairNote n;
+    if (!resource_id || !byte_size || !g_v2_ssbo_ring.pop(n)) return 0;
+    *resource_id = n.first;
+    *byte_size = n.second;
     return 1;
 }
 
 void mglRenderV2NoteMeshUbo(uint32_t resource_id) {
-    std::lock_guard<std::mutex> lock(g_v2_ubo_mu);
-    if (g_v2_ubo_w - g_v2_ubo_r >= kV2ResNotes) g_v2_ubo_r++;
-    g_v2_ubo_notes[g_v2_ubo_w % kV2ResNotes] = resource_id;
-    g_v2_ubo_w++;
+    g_v2_ubo_ring.push(resource_id);
 }
 
 int mglRenderV2TakeMeshUbo(uint32_t *resource_id) {
-    if (!resource_id) return 0;
-    std::lock_guard<std::mutex> lock(g_v2_ubo_mu);
-    if (g_v2_ubo_r == g_v2_ubo_w) return 0;
-    *resource_id = g_v2_ubo_notes[g_v2_ubo_r % kV2ResNotes];
-    g_v2_ubo_r++;
-    return 1;
+    return (resource_id && g_v2_ubo_ring.pop(*resource_id)) ? 1 : 0;
 }
 
 void mglRenderV2NoteMeshImage(uint32_t resource_id) {
-    std::lock_guard<std::mutex> lock(g_v2_image_mu);
-    if (g_v2_image_w - g_v2_image_r >= kV2ResNotes) g_v2_image_r++;
-    g_v2_image_notes[g_v2_image_w % kV2ResNotes] = resource_id;
-    g_v2_image_w++;
+    g_v2_image_ring.push(resource_id);
 }
 
 int mglRenderV2TakeMeshImage(uint32_t *resource_id) {
-    if (!resource_id) return 0;
-    std::lock_guard<std::mutex> lock(g_v2_image_mu);
-    if (g_v2_image_r == g_v2_image_w) return 0;
-    *resource_id = g_v2_image_notes[g_v2_image_r % kV2ResNotes];
-    g_v2_image_r++;
-    return 1;
+    return (resource_id && g_v2_image_ring.pop(*resource_id)) ? 1 : 0;
 }
 
 void mglRenderV2NoteMeshTex(uint32_t texture_id, uint32_t sampler_id) {
-    std::lock_guard<std::mutex> lock(g_v2_tex_mu);
-    if (g_v2_tex_w - g_v2_tex_r >= kV2ResNotes) g_v2_tex_r++;
-    g_v2_tex_notes[g_v2_tex_w % kV2ResNotes] = texture_id;
-    g_v2_smp_notes[g_v2_tex_w % kV2ResNotes] = sampler_id;
-    g_v2_tex_w++;
+    g_v2_tex_ring.push(V2U32PairNote{texture_id, sampler_id});
 }
 
 int mglRenderV2TakeMeshTex(uint32_t *texture_id, uint32_t *sampler_id) {
-    if (!texture_id || !sampler_id) return 0;
-    std::lock_guard<std::mutex> lock(g_v2_tex_mu);
-    if (g_v2_tex_r == g_v2_tex_w) return 0;
-    *texture_id = g_v2_tex_notes[g_v2_tex_r % kV2ResNotes];
-    *sampler_id = g_v2_smp_notes[g_v2_tex_r % kV2ResNotes];
-    g_v2_tex_r++;
+    V2U32PairNote n;
+    if (!texture_id || !sampler_id || !g_v2_tex_ring.pop(n)) return 0;
+    *texture_id = n.first;
+    *sampler_id = n.second;
     return 1;
 }
 
@@ -3789,16 +3746,6 @@ int mglRenderV2TakeMeshXfb2(uint32_t *id0, uint32_t *off0,
     if (id1) *id1 = n.resource_id_1;
     if (off1) *off1 = n.byte_offset_1;
     if (prim_limit) *prim_limit = n.prim_limit;
-    g_v2_xfb_r++;
-    return 1;
-}
-
-int mglRenderV2TakeMeshXfb(uint32_t* resource_id, uint32_t* byte_offset) {
-    std::lock_guard<std::mutex> lock(g_v2_xfb_mu);
-    if (g_v2_xfb_r == g_v2_xfb_w) return 0;
-    const V2XfbNote& n = g_v2_xfb_notes[g_v2_xfb_r % kV2XfbNotes];
-    if (resource_id) *resource_id = n.resource_id;
-    if (byte_offset) *byte_offset = n.byte_offset;
     g_v2_xfb_r++;
     return 1;
 }
@@ -4391,35 +4338,6 @@ uint64_t mglRenderV2CommitEpoch(void) {
     return g_v2_commit_epoch.load(std::memory_order_acquire);
 #else
     return 1u;
-#endif
-}
-
-void mglRenderV2GetSkipStats(uint64_t* exec_missing_ibo,
-                             uint64_t* exec_missing_indirect,
-                             uint64_t* shadow_missing_ibo,
-                             uint64_t* shadow_missing_indirect) {
-    if (exec_missing_ibo) *exec_missing_ibo = 0u;
-    if (exec_missing_indirect) *exec_missing_indirect = 0u;
-    if (shadow_missing_ibo) *shadow_missing_ibo = 0u;
-    if (shadow_missing_indirect) *shadow_missing_indirect = 0u;
-#ifndef MGL_PLATFORM_SHELL_SMOKE
-    mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
-    }
-    if (!rt) return;
-    MGLExecutor* exec = mglV2RuntimeExecutor(rt);
-    if (!exec) return;
-    MGLExecutorStats st = mglExecutorGetStats(exec);
-    if (exec_missing_ibo) *exec_missing_ibo = st.draw_skipped_missing_ibo;
-    if (exec_missing_indirect) *exec_missing_indirect = st.draw_skipped_missing_indirect;
-    const MGLEncoderShadow* sh = mglExecutorGetShadow(exec);
-    if (sh) {
-        if (shadow_missing_ibo) *shadow_missing_ibo = sh->stats.draw_skipped_missing_ibo;
-        if (shadow_missing_indirect) *shadow_missing_indirect = sh->stats.draw_skipped_missing_indirect;
-    }
 #endif
 }
 

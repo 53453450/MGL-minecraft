@@ -676,40 +676,6 @@ void mglEncoderShadowDrawPatches(MGLEncoderShadow* shadow,
 #endif
 }
 
-void mglEncoderShadowDrawIndexedPatches(
-    MGLEncoderShadow* shadow, uint32_t control_point_count, uint32_t patch_start,
-    uint32_t patch_count, const void* mtl_patch_index_buffer,
-    uint64_t patch_index_buffer_offset,
-    const void* mtl_control_point_index_buffer,
-    uint64_t control_point_index_buffer_offset, uint32_t instance_count,
-    uint32_t base_instance) {
-    if (!shadow || control_point_count == 0u || patch_count == 0u ||
-        instance_count == 0u || !mtl_control_point_index_buffer) {
-        return;
-    }
-    if (shadow->encoder && !shadow->pso) {
-        shadow->stats.draw_skipped_missing_pso++;
-        return;
-    }
-    shadow->stats.draw_calls++;
-#ifndef MGL_ENCODER_SHADOW_DRY_RUN
-    if (auto* enc = asEncoder(shadow->encoder)) {
-        enc->drawIndexedPatches(
-            control_point_count, patch_start, patch_count,
-            static_cast<const MTL::Buffer*>(mtl_patch_index_buffer),
-            patch_index_buffer_offset,
-            static_cast<const MTL::Buffer*>(mtl_control_point_index_buffer),
-            control_point_index_buffer_offset, instance_count, base_instance);
-    }
-#else
-    (void)patch_start;
-    (void)base_instance;
-    (void)mtl_patch_index_buffer;
-    (void)patch_index_buffer_offset;
-    (void)control_point_index_buffer_offset;
-#endif
-}
-
 void mglEncoderShadowRawDrawPatches(void* mtl_render_encoder,
                                     uint64_t control_point_count,
                                     uint64_t patch_start, uint64_t patch_count,

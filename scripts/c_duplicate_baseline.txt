@@ -16,7 +16,6 @@ mglPdBackend
 mglPdClearDepthFor
 mglPdClearValuesFor
 mglPdColorTextureFor
-mglPdCreateTexture
 mglPdDepthTextureFor
 mglPdGetPersistentAttachmentState
 mglPdLoadActionFor
@@ -32,11 +31,6 @@ mglPdShouldTraceCall
 mglPdStencilTextureFor
 mglPdStoreActionFor
 mglPdStubFSValueClass
-mglPdTextureBufferContents
 
 # mgl_renderer_entries.c / mgl_renderer_host.c
 mglRendererMakeClearColor
-mglRendererTextureFieldFormat
-mglRendererTextureFieldHeight
-mglRendererTextureFieldWidth
-mglRendererTextureInfo

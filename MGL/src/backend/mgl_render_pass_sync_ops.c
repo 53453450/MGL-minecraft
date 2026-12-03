@@ -403,56 +403,6 @@ int mglRenderPassSyncRenderPassStateForContext(void *renderer,
     return 1;
 }
 
-int mglRenderPassSyncRenderPassForBatchView(
-    void *renderer, GLMContext glm_ctx,
-    const MGLRenderPassBatchSyncView *view)
-{
-    if (!renderer || !mglContextHasLiveState(glm_ctx) || !view) {
-        return 0;
-    }
-    MGLRendererStateView areas;
-    mglRendererFillStateView(renderer, &areas);
-    MGLPassSetupSaved saved;
-    mglContextApplyPassSetupView(glm_ctx, view, &saved);
-
-    int ok = 1;
-    Framebuffer *framebuffer = mglRendererGetValidatedFramebuffer(
-        glm_ctx, "opStreamPassSync.dirtyFBO");
-    if (framebuffer && (framebuffer->dirty_bits & DIRTY_FBO_BINDING)) {
-        if (!mglRendererBindFramebufferAttachmentTextures(renderer, framebuffer)) {
-            ok = 0;
-        } else {
-            framebuffer = mglRendererGetValidatedFramebuffer(
-                glm_ctx, "opStreamPassSync.afterBind");
-            if (framebuffer) {
-                framebuffer->dirty_bits &= ~DIRTY_FBO_BINDING;
-            }
-        }
-    }
-
-    if (ok &&
-        !(areas.command &&
-          mglRenderEncoderOwnerHasCurrent(
-              areas.command->currentRenderEncoderOwner) == 1 &&
-          mglRenderPassMatchesCurrentFramebuffer(renderer))) {
-        MGL_PERF_INC(g_mglEncoderFBORotationsSinceSwap);
-        const GLuint fbo_name = framebuffer ? framebuffer->name : 0u;
-        if (fbo_name == 0u) {
-            MGL_PERF_INC(g_mglEncoderFboRotDefaultSinceSwap);
-        } else {
-            MGL_PERF_INC(g_mglEncoderFboRotNamedSinceSwap);
-        }
-        mglRendererEndRenderEncodingLocked(renderer);
-        if (!mglRenderPassNewRenderEncoderForBatchLocked(
-                renderer, MGL_ENC_REASON_FBO)) {
-            ok = 0;
-        }
-    }
-
-    mglContextRestorePassSetup(glm_ctx, &saved);
-    return ok;
-}
-
 /* -rotateRenderEncoderForCurrentFramebufferLocked */
 int mglRenderPassRotateRenderEncoderForCurrentFramebufferLocked(void *renderer)
 {

@@ -330,18 +330,6 @@ MGLCompileTicket mglCompileServiceSubmit(MGLCompileService* svc,
     return ticket;
 }
 
-bool mglCompileServicePoll(MGLCompileService* svc, MGLCompileTicket ticket) {
-    if (!svc || ticket == 0u) return false;
-    std::shared_ptr<JobState> job;
-    {
-        std::lock_guard<std::mutex> lk(svc->mutex);
-        auto it = svc->tickets.find(ticket);
-        if (it == svc->tickets.end()) return false;
-        job = it->second;
-    }
-    return job->done.load(std::memory_order_acquire);
-}
-
 bool mglCompileServiceWait(MGLCompileService* svc,
                            MGLCompileTicket ticket,
                            MGLCompileResult* out) {

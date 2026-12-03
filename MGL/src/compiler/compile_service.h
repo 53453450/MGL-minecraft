@@ -65,7 +65,6 @@ MGLCompileTicket mglCompileServiceSubmit(MGLCompileService *svc,
                                          const MGLCompileJobDesc *desc);
 
 /* Non-blocking completion poll (for GL_COMPLETION_STATUS_KHR). */
-bool mglCompileServicePoll(MGLCompileService *svc, MGLCompileTicket ticket);
 
 /* Wait for completion and retrieve a copy of the compile result.
  * Consumes the ticket; caller must call mglCompileResultFree(&out). */

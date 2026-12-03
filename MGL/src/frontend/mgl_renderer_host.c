@@ -44,30 +44,6 @@ enum {
 };
 
 /* The .m's texture-info statics this TU needs. */
-static MGLRenderTextureInfo mglRendererTextureInfo(void *texture)
-{
-    MGLRenderTextureInfo info = {0};
-    if (texture) {
-        (void)mglRenderGetTextureInfo(texture, &info);
-    }
-    return info;
-}
-
-static uint32_t mglRendererTextureFieldFormat(void *texture)
-{
-    return mglRendererTextureInfo(texture).pixel_format;
-}
-
-static uint64_t mglRendererTextureFieldWidth(void *texture)
-{
-    return mglRendererTextureInfo(texture).width;
-}
-
-static uint64_t mglRendererTextureFieldHeight(void *texture)
-{
-    return mglRendererTextureInfo(texture).height;
-}
-
 
 void mglMarkTextureLevelRenderTargetWrittenImpl(Texture *tex,
                                                  GLuint level,
@@ -101,9 +77,9 @@ void mglMarkTextureLevelRenderTargetWrittenImpl(Texture *tex,
                     caller ? caller : "(unknown)",
                     line,
                     mtlTexture,
-                    (unsigned long)(mtlTexture ? mglRendererTextureFieldFormat(mtlTexture) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
-                    (unsigned long)(mtlTexture ? mglRendererTextureFieldWidth(mtlTexture) : 0),
-                    (unsigned long)(mtlTexture ? mglRendererTextureFieldHeight(mtlTexture) : 0),
+                    (unsigned long)(mtlTexture ? mglRenderTexturePixelFormat(mtlTexture) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
+                    (unsigned long)(mtlTexture ? mglRenderTextureWidth(mtlTexture) : 0),
+                    (unsigned long)(mtlTexture ? mglRenderTextureHeight(mtlTexture) : 0),
                     (unsigned)tex->dirty_bits);
     }
 
@@ -199,7 +175,7 @@ void mglLogDrawWithoutSwapWatchdog(const char *kind,
           hasRenderEncoder ? renderEncoderOwner : NULL,
           renderPassStateOwner,
           rpColor0,
-          (unsigned long)(rpColor0 ? mglRendererTextureFieldFormat(rpColor0) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
+          (unsigned long)(rpColor0 ? mglRenderTexturePixelFormat(rpColor0) : MGL_RENDERER_PIXEL_FORMAT_INVALID),
           mglLoadActionName(colorLoadAction),
           mglStoreActionName(colorStoreAction),
           clear.red,

@@ -195,7 +195,6 @@ bool mglTextureUploadNeedsIntegerMultiChannelSwizzleBake(Texture *tex);
 bool mglTextureUploadNeedsStencilSwizzleBake(Texture *tex);
 bool mglTextureUploadNeedsDepthStencilDepthSwizzleBake(Texture *tex);
 bool mglTextureUploadNeedsSwizzleBake(Texture *tex);
-uint8_t mglResolveR8SwizzledComponent(Texture *tex, GLenum swizzle, uint8_t red);
 uint8_t *mglCreateSingleChannelSwizzledUpload(Texture *tex,
                                               const uint8_t *srcData,
                                               size_t width,

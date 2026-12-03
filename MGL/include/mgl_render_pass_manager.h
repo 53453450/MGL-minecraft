@@ -56,7 +56,6 @@ void *mglPassManagerDetachCurrentCommandBufferForSubmission(
     MGLRenderPassManager *manager);
 void mglPassManagerDiscardCurrentCommandBuffer(MGLRenderPassManager *manager);
 int mglPassManagerCommitCommandBufferTransaction(MGLRenderPassManager *manager, void *command_buffer, MGLCommandBufferRecoveryOwner *recovery_owner, int wait_for_completion, MGLRenderCommandBufferTransaction *result);
-int mglPassManagerHasLastSubmittedCommandBuffer(MGLRenderPassManager *manager);
 int mglPassManagerWaitForLastSubmittedCommandBuffer(
     MGLRenderPassManager *manager, MGLRenderCommandBufferState *state);
 void *mglPassManagerConsumeTransactionCreatedCurrentCommandBuffer(

@@ -279,7 +279,6 @@ void mglRecordBufferCowSnapshot(uint64_t bytes);
 /* Keyed diagnostic tallies (MGL_PERF_SUMMARY only), accumulated over one
  * summary interval and printed as PERF7.  `why` / `site` must be string
  * literals (keyed by pointer, then by content). */
-void mglPerfTallyOpStreamReject(const char *why);
 /* attr_bits: bit0 mapped, bit1 persistent-map, bit2 coherent-map,
  * bit3 plain_uniform_slot, bit4 gpu_write_target, bit5 transient. */
 void mglPerfTallyBufferCow(unsigned name, const char *site, uint64_t bytes,

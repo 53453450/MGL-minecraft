@@ -607,12 +607,6 @@ int mglRenderDispatchCompute(void *compute_encoder,
                                 uint32_t threads_y,
                                 uint32_t threads_z);
 
-int mglRenderDispatchComputeIndirect(void *compute_encoder,
-                                        void *indirect_buffer,
-                                        uint64_t indirect_offset,
-                                        uint32_t threads_x,
-                                        uint32_t threads_y,
-                                        uint32_t threads_z);
 
 int mglRenderDispatchComputePlan(
     void *compute_encoder,
@@ -916,13 +910,7 @@ int mglRenderGetRenderPassAttachmentSubresourceOwner(MGLRenderPassStateOwner *ow
 
 int mglRenderGetRenderPassAttachmentActionsOwner(MGLRenderPassStateOwner *owner, uint32_t attachment_kind, uint32_t color_index, uint32_t *load_action_out, uint32_t *store_action_out, uint64_t *store_action_options_out);
 
-uint32_t mglRenderPassLoadActionForTrace(
-    MGLRenderPassStateOwner *owner, uint32_t attachment_kind, uint32_t color_index,
-    uint32_t default_load_action);
 
-uint32_t mglRenderPassStoreActionForTrace(
-    MGLRenderPassStateOwner *owner, uint32_t attachment_kind, uint32_t color_index,
-    uint32_t default_store_action);
 
 int mglRenderEncodeMultisampleResolve(
     void *command_buffer,
@@ -1013,13 +1001,7 @@ int mglRenderCreateIndirectCommandBuffer(
     uint64_t resource_options,
     void **indirect_buffer_out);
 
-int mglRenderResetIndirectCommandBuffer(void *indirect_buffer,
-                                           uint64_t location,
-                                           uint64_t length);
 
-int mglRenderGetIndirectRenderCommand(void *indirect_buffer,
-                                         uint64_t command_index,
-                                         void **command_out);
 
 #ifdef __cplusplus
 }

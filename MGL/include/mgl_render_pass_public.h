@@ -56,9 +56,6 @@ typedef struct MGLRenderPassBatchSyncView_t {
 /* Sync / rotate the Metal render encoder to match `view` without copying
  * MGLGlMachineState or requiring a batch state_snapshot.  Skips post-encoder state
  * and buffer binds because op-stream batch issue applies them directly. */
-int mglRenderPassSyncRenderPassForBatchView(
-    void *renderer, GLMContext glm_ctx,
-    const MGLRenderPassBatchSyncView *view);
 
 /* Dirty-domain apply inside processGLState (Flush 驱动). */
 bool mglRenderPassProcessDirtyStateDomains(void *renderer, int draw_command,

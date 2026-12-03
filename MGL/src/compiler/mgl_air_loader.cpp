@@ -563,31 +563,6 @@ int mglAirCreateRenderPipelineWithArchive(
         pso_out, err, errcap);
 }
 
-int mglAirCreateComputePipeline(const void* device, void* library,
-                                void** pso_out, char* err, size_t errcap) {
-    if (!device || !library || !pso_out) {
-        if (err && errcap) snprintf(err, errcap, "bad args");
-        return -1;
-    }
-    *pso_out = nullptr;
-    MTL::Device* dev = static_cast<MTL::Device*>(const_cast<void*>(device));
-    MTL::Library* lib = static_cast<MTL::Library*>(library);
-    MTL::Function* fn = lib->newFunction(NS::String::string("main", NS::UTF8StringEncoding));
-    if (!fn) {
-        if (err && errcap) snprintf(err, errcap, "compute function 'main' not found");
-        return -1;
-    }
-    NS::Error* nsErr = nullptr;
-    MTL::ComputePipelineState* pso = dev->newComputePipelineState(fn, &nsErr);
-    fn->release();
-    if (!pso) {
-        copyError(nsErr, err, errcap);
-        return -1;
-    }
-    *pso_out = pso; // Owned by the caller; compute PSOs are not cached here.
-    return 0;
-}
-
 int mglAirCreateRenderPipelineStateAsyncWait(void* device, void* descriptor,
                                              void** pso_out, char* err,
                                              size_t errcap) {

@@ -159,10 +159,6 @@ uint64_t mglRenderGetGPUTimestamp(GLMContext glm_ctx) {
 
 
 
-int mglRenderIsSmallRGBA8(uint32_t width, uint32_t height, uint32_t internalformat) {
-    return width <= 512u && height <= 512u && mglInternalFormatIsRGBA8(internalformat) ? 1 : 0;
-}
-
 int mglRenderIsValidGLCompareFunction(uint32_t func) {
     return mglCompareFunctionOf(func) != MGL_COMPARE_INVALID ? 1 : 0;
 }

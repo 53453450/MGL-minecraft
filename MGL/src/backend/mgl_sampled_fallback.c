@@ -50,35 +50,7 @@ enum {
 /* === C twins of the +Texture.m file statics ============================== */
 
 /* +1 texture, or NULL. */
-static void *mglSfCreateTexture(const MGLRenderTextureDescriptorState *desc)
-{
-    void *texture = NULL;
-    if (mglRenderCreateTextureFromState(desc, NULL, &texture) == 0 && texture) {
-        return texture;
-    }
-    return NULL;
-}
-
 /* +1 buffer, or NULL. */
-static void *mglSfCreateBuffer(size_t length, uint64_t options)
-{
-    void *buffer = NULL;
-    if (mglRenderCreateBuffer((uint64_t)length, options, NULL, &buffer) == 0 &&
-        buffer) {
-        return buffer;
-    }
-    return NULL;
-}
-
-static void *mglSfBufferContents(void *buffer)
-{
-    void *contents = NULL;
-    uint64_t length = 0u;
-    return buffer && mglRenderGetBufferContents(buffer, &contents, &length) == 0
-               ? contents
-               : NULL;
-}
-
 /* +1 texture, or NULL. */
 static void *mglSfCreateBufferTexture(void *buffer,
                                       const MGLRenderTextureDescriptorState *desc,
@@ -150,7 +122,7 @@ void *mglSampledFallbackTexture(void *renderer)
         .usage = MGL_TEXTURE_USAGE_SHADER_READ,
     };
 
-    void *texture = mglSfCreateTexture(&desc);
+    void *texture = mglRenderCreateTextureSimple(&desc);
     if (texture) {
         uint32_t pixel = 0xff000000u;
         mglSfReplaceRegion(texture, mglTextureRegion2D(0, 0, 1, 1), 0, 0, &pixel,
@@ -199,7 +171,7 @@ void *mglSampledFallbackCubeTexture(void *renderer)
         .usage = MGL_TEXTURE_USAGE_SHADER_READ,
     };
 
-    void *texture = mglSfCreateTexture(&desc);
+    void *texture = mglRenderCreateTextureSimple(&desc);
     if (texture) {
         uint32_t pixel = 0xff000000u;
         for (size_t face = 0; face < 6; face++) {
@@ -243,10 +215,10 @@ void *mglSampledFallbackTextureBuffer(void *renderer)
     void *storage = mglRendererBackendGetFallbackResource(
         areas.backend, MGL_RENDERER_BACKEND_FALLBACK_TEXTURE_BUFFER_STORAGE);
     if (!storage) {
-        storage = mglSfCreateBuffer(k_texel_count * k_bytes_per_texel,
+        storage = mglRenderCreateBufferSimple(k_texel_count * k_bytes_per_texel,
                                     MGL_TEXTURE_RESOURCE_STORAGE_SHARED);
-        if (storage && mglSfBufferContents(storage)) {
-            memset(mglSfBufferContents(storage), 0,
+        if (storage && mglRenderBufferContentsPtr(storage)) {
+            memset(mglRenderBufferContentsPtr(storage), 0,
                    k_texel_count * k_bytes_per_texel);
         }
         if (storage &&
@@ -363,7 +335,7 @@ void *mglSampledFallbackTextureForExpectedType(void *renderer,
         desc.sample_count = 2u;
     }
 
-    void *texture = mglSfCreateTexture(&desc);
+    void *texture = mglRenderCreateTextureSimple(&desc);
     if (!texture) {
         fprintf(stderr,
                 "MGL ERROR: Failed to create %s fallback sampled texture "

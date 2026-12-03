@@ -354,29 +354,6 @@ int mglRecPushCopyBuffer(MGLRecorder *rec,
     return mglRecorderPush(rec, &pkt, copy_payload, (uint32_t)sizeof(*copy_payload));
 }
 
-int mglRecPushUpdateBuffer(MGLRecorder *rec,
-                           const MGLPayloadCopyBuf64 *copy_payload)
-{
-    if (!rec || !copy_payload) return -1;
-    MGLPacket pkt;
-    memset(&pkt, 0, sizeof(pkt));
-    pkt.kind = MGL_PKT_UPDATE_BUFFER;
-    pkt.u.copy_buf.src = copy_payload->src;
-    pkt.u.copy_buf.dst = copy_payload->dst;
-    return mglRecorderPush(rec, &pkt, copy_payload, (uint32_t)sizeof(*copy_payload));
-}
-
-int mglRecPushUpdateTexture(MGLRecorder *rec,
-                            const MGLPayloadUpdateTex *update_payload)
-{
-    if (!rec || !update_payload) return -1;
-    MGLPacket pkt;
-    memset(&pkt, 0, sizeof(pkt));
-    pkt.kind = MGL_PKT_UPDATE_TEXTURE;
-    pkt.u.resource.res_id = update_payload->dst_tex;
-    return mglRecorderPush(rec, &pkt, update_payload, (uint32_t)sizeof(*update_payload));
-}
-
 int mglRecPushGenerateMipmap(MGLRecorder *rec, MGLResourceId tex_id)
 {
     if (!rec || tex_id == MGL_RESOURCE_ID_INVALID) return -1;

@@ -99,44 +99,6 @@ MGLGPURecoveryState *mglRendererMutableGPURecoveryFor(void *renderer)
  * length:offset:].  The arena itself is C++ (mglRenderAllocateMDIScratch) and
  * the owner pointer is a field of the command state, so no Objective-C message
  * is involved: the returned buffer is borrowed, exactly as before. */
-void *mglRendererMdiScratchBuffer(void *renderer, uint64_t length,
-                                  uint64_t *offset_out)
-{
-    if (offset_out) {
-        *offset_out = 0;
-    }
-    MGLRendererStateView areas;
-    mglRendererFillStateView(renderer, &areas);
-    MGLCommandState *cs = areas.command;
-    if (!cs || length == 0 ||
-        !mglRendererBackendGetDevice(areas.backend)) {
-        return NULL;
-    }
-
-    MGLRenderCommandBufferState commandBufferState = {0};
-    if (!mglRenderCommandBufferOwnerHasState(cs->currentCommandBufferOwner,
-                                             &commandBufferState)) {
-        return NULL;
-    }
-
-    if (!cs->mdiArgsScratchOwner &&
-        mglRenderCreateMDIScratchOwner(&cs->mdiArgsScratchOwner) != 0) {
-        return NULL;
-    }
-    void *buffer = NULL;
-    uint64_t offset = 0;
-    uint64_t capacity = 0;
-    if (mglRenderAllocateMDIScratch(cs->mdiArgsScratchOwner, length, 256u,
-                                    &buffer, &offset, &capacity) != 0 ||
-        !buffer) {
-        return NULL;
-    }
-    if (offset_out) {
-        *offset_out = offset;
-    }
-    return buffer;
-}
-
 /* === element-buffer resolve / processBuffer / sampler-snapshot ============
  *
  * Bodies of the former -[MGLRenderer resolveElementBuffer*:], -processBuffer:

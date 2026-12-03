@@ -1622,14 +1622,6 @@ int mglRenderMSSamplePlaneAdjust(int in_ms_loop, uint32_t target,
 
 
 
-int mglRenderErrorIsNone(uint32_t error) {
-    return error == GL_NO_ERROR ? 1 : 0;
-}
-
-uint32_t mglRenderErrorNone(void) {
-    return GL_NO_ERROR;
-}
-
 uint32_t mglRenderErrorInvalidOperation(void) {
     return GL_INVALID_OPERATION;
 }
@@ -2020,11 +2012,6 @@ int64_t mglRenderMappedUniformSize(int spvc_type, int64_t bound, int64_t buf_siz
 
 
 
-int32_t mglRenderPlainUniformBaseLoc(int32_t uniform_location,
-                                     uint32_t location) {
-    return uniform_location >= 0 ? uniform_location : (int32_t)location;
-}
-
 uint32_t mglRenderMemberOffsetInElement(uint32_t offset,
                                         uint32_t elem_byte_start) {
     return offset >= elem_byte_start ? offset - elem_byte_start : offset;
@@ -2032,29 +2019,6 @@ uint32_t mglRenderMemberOffsetInElement(uint32_t offset,
 
 int mglRenderMemberOffsetInStruct(uint32_t offset, uint32_t struct_size) {
     return offset < struct_size ? 1 : 0;
-}
-
-void mglRenderPlainUniformArrayStrides(const char *name, uint32_t type_bytes,
-                                       int32_t array_stride, uint32_t *src_out,
-                                       uint32_t *elem_out) {
-    uint32_t src = type_bytes;
-    uint32_t elem = type_bytes;
-    if (name && strchr(name, '.') && array_stride > (int32_t)src &&
-        array_stride > 0) {
-        elem = (uint32_t)array_stride;
-    } else if (elem == 0u) {
-        elem = array_stride > 0 ? (uint32_t)array_stride : 0u;
-        src = elem ? elem : 4u;
-    }
-    if (src == 0u) {
-        src = 4u;
-    }
-    if (src_out) {
-        *src_out = src;
-    }
-    if (elem_out) {
-        *elem_out = elem;
-    }
 }
 
 int mglRenderMetalBackingTooSmall(int64_t gl_size, uint64_t metal_length) {
@@ -2686,24 +2650,6 @@ uint8_t mglRenderResolveR8SwizzledComponent(uint32_t swizzle, uint8_t red) {
 
 
 
-
-int mglRenderDescribeDepthStencilDescriptor(
-    const void *depth_stencil_descriptor,
-    MGLRenderDepthStencilDescriptorState *state_out) {
-    if (!state_out) return -1;
-    *state_out = {};
-    const MTL::DepthStencilDescriptor *descriptor =
-        static_cast<const MTL::DepthStencilDescriptor *>(depth_stencil_descriptor);
-    if (!descriptor) return -1;
-    state_out->depth_compare_function =
-        static_cast<uint32_t>(descriptor->depthCompareFunction());
-    state_out->depth_write_enabled = descriptor->isDepthWriteEnabled() ? 1u : 0u;
-    state_out->front = mglRenderDescribeStencilDescriptor(
-        descriptor->frontFaceStencil());
-    state_out->back = mglRenderDescribeStencilDescriptor(
-        descriptor->backFaceStencil());
-    return 0;
-}
 
 
 
@@ -4057,22 +4003,10 @@ int mglRenderExecuteIndirectCommands(void* render_encoder,
     return 0;
 }
 
-int mglRenderUseRenderResourceForOwner(MGLRenderEncoderOwner * render_encoder_owner, void* resource, uint32_t usage, uint32_t stages) {
-    return mglRenderUseRenderResource(
-        mglRenderActiveRenderEncoder(render_encoder_owner),
-        resource, usage, stages);
-}
-
 int mglRenderUseRenderResourcesForOwner(MGLRenderEncoderOwner * render_encoder_owner, void* const* resources, uint32_t count, uint32_t usage, uint32_t stages) {
     return mglRenderUseRenderResources(
         mglRenderActiveRenderEncoder(render_encoder_owner),
         resources, count, usage, stages);
-}
-
-int mglRenderExecuteIndirectCommandsForOwner(MGLRenderEncoderOwner * render_encoder_owner, void* indirect_buffer, uint64_t location, uint64_t length) {
-    return mglRenderExecuteIndirectCommands(
-        mglRenderActiveRenderEncoder(render_encoder_owner),
-        indirect_buffer, location, length);
 }
 
 const char *mglRenderVertexFormatName(uint32_t format) {
@@ -4143,30 +4077,6 @@ const char *mglRenderVertexFormatName(uint32_t format) {
         case MTL::VertexFormatInt1010102Normalized: return "Int1010102Normalized";
         default: return "Unknown";
     }
-}
-
-uint64_t mglRenderVertexDescriptorSignature(const void *descriptor) {
-    const MTL::VertexDescriptor *vertex =
-        static_cast<const MTL::VertexDescriptor *>(descriptor);
-    uint64_t hash = 1469598103934665603ull;
-    if (!vertex) return hash;
-    MTL::VertexAttributeDescriptorArray *attributes = vertex->attributes();
-    MTL::VertexBufferLayoutDescriptorArray *layouts = vertex->layouts();
-    for (uint32_t i = 0; i < 32u; ++i) {
-        MTL::VertexAttributeDescriptor *attrib = attributes ? attributes->object(i) : nullptr;
-        if (!attrib) continue;
-        hash = mglRenderHashStepU64(hash, static_cast<uint64_t>(attrib->format()));
-        hash = mglRenderHashStepU64(hash, static_cast<uint64_t>(attrib->offset()));
-        hash = mglRenderHashStepU64(hash, static_cast<uint64_t>(attrib->bufferIndex()));
-    }
-    for (uint32_t i = 0; i < 31u; ++i) {
-        MTL::VertexBufferLayoutDescriptor *layout = layouts ? layouts->object(i) : nullptr;
-        if (!layout) continue;
-        hash = mglRenderHashStepU64(hash, static_cast<uint64_t>(layout->stride()));
-        hash = mglRenderHashStepU64(hash, static_cast<uint64_t>(layout->stepFunction()));
-        hash = mglRenderHashStepU64(hash, static_cast<uint64_t>(layout->stepRate()));
-    }
-    return hash;
 }
 
 

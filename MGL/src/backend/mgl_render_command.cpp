@@ -222,26 +222,6 @@ int mglRenderDispatchCompute(void* compute_encoder,
     return 0;
 }
 
-int mglRenderDispatchComputeIndirect(void* compute_encoder,
-                                        void* indirect_buffer,
-                                        uint64_t indirect_offset,
-                                        uint32_t threads_x,
-                                        uint32_t threads_y,
-                                        uint32_t threads_z) {
-    MTL::ComputeCommandEncoder* encoder =
-        static_cast<MTL::ComputeCommandEncoder*>(compute_encoder);
-    MTL::Buffer* buffer = static_cast<MTL::Buffer*>(indirect_buffer);
-    if (!encoder || !buffer || threads_x == 0 || threads_y == 0 ||
-        threads_z == 0) {
-        return -1;
-    }
-    MTL::Size threads = MTL::Size(threads_x, threads_y, threads_z);
-    encoder->dispatchThreadgroups(buffer,
-                                  static_cast<NS::UInteger>(indirect_offset),
-                                  threads);
-    return 0;
-}
-
 int mglRenderDispatchComputePlan(
     void* compute_encoder,
     const MGLRenderComputePlan* plan,
@@ -636,26 +616,6 @@ void* mglRenderCreateComputeEncoderBorrowed(MGLCommandBufferOwner * command_buff
         ? encoder : nullptr;
 }
 
-uint32_t mglRenderPassLoadActionForTrace(
-    MGLRenderPassStateOwner* owner_handle, uint32_t attachment_kind, uint32_t color_index,
-    uint32_t default_load_action) {
-    uint32_t load_action = 0;
-    return mglRenderGetRenderPassAttachmentActionsOwner(
-               owner_handle, attachment_kind, color_index,
-               &load_action, nullptr, nullptr) == 0
-        ? load_action : default_load_action;
-}
-
-uint32_t mglRenderPassStoreActionForTrace(
-    MGLRenderPassStateOwner* owner_handle, uint32_t attachment_kind, uint32_t color_index,
-    uint32_t default_store_action) {
-    uint32_t store_action = 0;
-    return mglRenderGetRenderPassAttachmentActionsOwner(
-               owner_handle, attachment_kind, color_index,
-               nullptr, &store_action, nullptr) == 0
-        ? store_action : default_store_action;
-}
-
 int mglRenderEndRenderEncoder(void* render_encoder) {
     MTL::RenderCommandEncoder* encoder =
         static_cast<MTL::RenderCommandEncoder*>(render_encoder);
@@ -771,30 +731,6 @@ int mglRenderEncodeDraw(void* render_encoder,
             }
             return -1;
     }
-}
-
-int mglRenderResetIndirectCommandBuffer(void* indirect_buffer,
-                                           uint64_t location,
-                                           uint64_t length) {
-    MTL::IndirectCommandBuffer* buffer =
-        static_cast<MTL::IndirectCommandBuffer*>(indirect_buffer);
-    if (!buffer || length == 0) return -1;
-    buffer->reset(NS::Range(location, length));
-    return 0;
-}
-
-int mglRenderGetIndirectRenderCommand(void* indirect_buffer,
-                                         uint64_t command_index,
-                                         void** command_out) {
-    if (command_out) *command_out = nullptr;
-    MTL::IndirectCommandBuffer* buffer =
-        static_cast<MTL::IndirectCommandBuffer*>(indirect_buffer);
-    if (!buffer || !command_out) return -1;
-    MTL::IndirectRenderCommand* command =
-        buffer->indirectRenderCommand(command_index);
-    if (!command) return -1;
-    *command_out = command;
-    return 0;
 }
 
 bool mglRenderPassAttachmentMatchesSubresource(

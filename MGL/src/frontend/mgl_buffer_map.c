@@ -868,25 +868,6 @@ int mglRendererGetVertexBufferIndexWithAttributeSet(void *renderer,
 enum { MGL_PD_RESOURCE_STORAGE_SHARED = 0 };
 
 /* Twins of MGLRenderer.m's static buffer helpers. */
-static void *mglBmCreateBuffer(uint64_t length, uint64_t options)
-{
-    void *buffer = NULL;
-    if (mglRenderCreateBuffer((size_t)length, options, NULL, &buffer) == 0 &&
-        buffer) {
-        return buffer;
-    }
-    return NULL;
-}
-
-static void *mglBmBufferContents(void *buffer)
-{
-    void *contents = NULL;
-    uint64_t length = 0u;
-    return buffer && mglRenderGetBufferContents(buffer, &contents, &length) == 0
-               ? contents
-               : NULL;
-}
-
 static uint64_t mglBmBufferLength(void *buffer)
 {
     void *contents = NULL;
@@ -988,7 +969,7 @@ static void mglIsolateRingInstall(void *buffer, uint64_t capacity)
 
 /* -isolatedStageBindingBufferForMap:source:requiredLength: (log 201).
  * The port handed back a +1 handle (the method returned +0 and the caller took
- * its own reference), which mglBmCreateBuffer preserves. */
+ * its own reference), which mglRenderCreateBufferSimple preserves. */
 void *mglBufferIsolatedStageBinding(void *renderer, const BufferMap *map,
                                     void *source, uint64_t requiredLength)
 {
@@ -1001,13 +982,13 @@ void *mglBufferIsolatedStageBinding(void *renderer, const BufferMap *map,
 
     void *isolated = mglIsolateRingAcquire(requiredLength);
     if (!isolated) {
-        isolated = mglBmCreateBuffer(requiredLength,
+        isolated = mglRenderCreateBufferSimple(requiredLength,
                                      MGL_PD_RESOURCE_STORAGE_SHARED);
         if (isolated) {
             mglIsolateRingInstall(isolated, mglBmBufferLength(isolated));
         }
     }
-    if (!isolated || !mglBmBufferContents(isolated)) {
+    if (!isolated || !mglRenderBufferContentsPtr(isolated)) {
         return NULL;
     }
     for (size_t i = 0; i < MGL_ISOLATE_RING_SLOTS; ++i) {
@@ -1018,7 +999,7 @@ void *mglBufferIsolatedStageBinding(void *renderer, const BufferMap *map,
         }
     }
 
-    uint8_t *dstBytes = (uint8_t *)mglBmBufferContents(isolated);
+    uint8_t *dstBytes = (uint8_t *)mglRenderBufferContentsPtr(isolated);
     /* For UBOs, prefer the CPU shadow when present: the Metal backing may
      * not yet reflect a recent glBufferData before the first draw bind. */
     if (mglRenderIsolateUBOPrefersCPUShadow(
@@ -1040,7 +1021,7 @@ void *mglBufferIsolatedStageBinding(void *renderer, const BufferMap *map,
         }
     }
 
-    if (!source || map->offset < 0 || !mglBmBufferContents(source)) {
+    if (!source || map->offset < 0 || !mglRenderBufferContentsPtr(source)) {
         memset(dstBytes, 0, requiredLength);
         return isolated;
     }
@@ -1054,7 +1035,7 @@ void *mglBufferIsolatedStageBinding(void *renderer, const BufferMap *map,
     copyLength = (size_t)mglRenderIsolateCopyLength(copyLength, requiredLength);
     if (copyLength > 0) {
         memcpy(dstBytes,
-               ((const uint8_t *)mglBmBufferContents(source)) + (size_t)map->offset,
+               ((const uint8_t *)mglRenderBufferContentsPtr(source)) + (size_t)map->offset,
                copyLength);
     }
     if (copyLength < requiredLength) {

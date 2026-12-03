@@ -855,11 +855,6 @@ extern "C" uint64_t mglDrawGsStream0QueryWritten(int xfb_active,
     return xfb_active ? written_stream0 : 0u;
 }
 
-extern "C" int mglDrawGsSkipRaster(int xfb_active, int rasterizer_discard)
-{
-    return xfb_active && rasterizer_discard ? 1 : 0;
-}
-
 extern "C" uint64_t mglDrawGsClampXFBCopy(uint64_t written, uint64_t remaining)
 {
     return written < remaining ? written : remaining;

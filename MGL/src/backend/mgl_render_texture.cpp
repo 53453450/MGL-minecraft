@@ -762,30 +762,6 @@ int mglRenderExpectedTypeIsTextureBuffer(uint32_t expected_type) {
     return expected_type == MGLTextureTypeTextureBuffer ? 1 : 0;
 }
 
-int mglRenderPlanTexelBuffer2DSize(uint64_t texel_count, uint32_t max_texture_size,
-                                   uint32_t *width_out, uint32_t *height_out) {
-    const uint32_t kWidth = 4096u;
-    uint32_t max2d = max_texture_size;
-    if (max2d == 0u || max2d > kWidth) {
-        max2d = kWidth;
-    }
-    if (texel_count == 0u) {
-        return 0;
-    }
-    uint32_t w = texel_count < max2d ? (uint32_t)texel_count : max2d;
-    uint32_t h = (uint32_t)((texel_count + w - 1u) / w);
-    if (h == 0u || h > max2d) {
-        return 0;
-    }
-    if (width_out) {
-        *width_out = w;
-    }
-    if (height_out) {
-        *height_out = h;
-    }
-    return 1;
-}
-
 uint32_t mglRenderFallbackSampledTextureType(uint32_t expected_type) {
     return expected_type ? expected_type : MGLTextureType2D;
 }
@@ -1057,20 +1033,6 @@ int mglRenderSetComputeSampler(void* compute_encoder,
         static_cast<MTL::ComputeCommandEncoder*>(compute_encoder);
     if (!encoder) return -1;
     encoder->setSamplerState(static_cast<MTL::SamplerState*>(sampler), index);
-    return 0;
-}
-
-int mglRenderBlitSynchronizeTexture(void* blit_encoder,
-                                       void* texture,
-                                       uint64_t slice,
-                                       uint64_t level) {
-    (void)slice;
-    (void)level;
-    MTL::BlitCommandEncoder* encoder =
-        static_cast<MTL::BlitCommandEncoder*>(blit_encoder);
-    MTL::Texture* source = static_cast<MTL::Texture*>(texture);
-    if (!encoder || !source) return -1;
-    /* Apple Silicon UMA has no Managed storage mode; nothing to synchronize. */
     return 0;
 }
 
@@ -3019,63 +2981,6 @@ int mglRenderSetRenderSamplerForOwner(MGLRenderEncoderOwner * render_encoder_own
     return mglRenderSetRenderSampler(
         mglRenderActiveRenderEncoder(render_encoder_owner),
         sampler, stage, index);
-}
-
-static MGLRenderTextureDescriptorState
-mglRenderReadTextureDescriptor(MTL::TextureDescriptor* descriptor) {
-    MGLRenderTextureDescriptorState state = {};
-    if (!descriptor) return state;
-    state.texture_type = static_cast<uint32_t>(descriptor->textureType());
-    state.pixel_format = static_cast<uint32_t>(descriptor->pixelFormat());
-    state.width = descriptor->width();
-    state.height = descriptor->height();
-    state.depth = descriptor->depth();
-    state.mipmap_level_count = descriptor->mipmapLevelCount();
-    state.sample_count = descriptor->sampleCount();
-    state.array_length = descriptor->arrayLength();
-    state.resource_options = descriptor->resourceOptions();
-    state.usage = descriptor->usage();
-    state.cpu_cache_mode = static_cast<uint32_t>(descriptor->cpuCacheMode());
-    state.storage_mode = static_cast<uint32_t>(descriptor->storageMode());
-    state.hazard_tracking_mode =
-        static_cast<uint32_t>(descriptor->hazardTrackingMode());
-    state.compression_type =
-        static_cast<uint32_t>(descriptor->compressionType());
-    state.placement_sparse_page_size =
-        static_cast<uint32_t>(descriptor->placementSparsePageSize());
-    state.allow_gpu_optimized_contents =
-        descriptor->allowGPUOptimizedContents() ? 1u : 0u;
-    MTL::TextureSwizzleChannels swizzle = descriptor->swizzle();
-    state.swizzle_red = static_cast<uint32_t>(swizzle.red);
-    state.swizzle_green = static_cast<uint32_t>(swizzle.green);
-    state.swizzle_blue = static_cast<uint32_t>(swizzle.blue);
-    state.swizzle_alpha = static_cast<uint32_t>(swizzle.alpha);
-    state.has_swizzle = 1u;
-    return state;
-}
-
-int mglRenderCreateTextureFromDescriptor(
-    void* descriptor_handle,
-    const char* label,
-    void** texture_out) {
-    auto* descriptor =
-        reinterpret_cast<MTL::TextureDescriptor*>(descriptor_handle);
-    MGLRenderTextureDescriptorState state =
-        mglRenderReadTextureDescriptor(descriptor);
-    return mglRenderCreateTextureFromState(&state, label, texture_out);
-}
-
-int mglRenderCreateBufferTextureFromDescriptor(
-    void* buffer,
-    void* descriptor_handle,
-    uint64_t offset,
-    uint64_t bytes_per_row,
-    void** texture_out) {
-    MGLRenderTextureDescriptorState state =
-        mglRenderReadTextureDescriptor(
-            reinterpret_cast<MTL::TextureDescriptor*>(descriptor_handle));
-    return mglRenderCreateBufferTextureFromState(
-        buffer, &state, offset, bytes_per_row, texture_out);
 }
 
 void* mglRenderGetRenderPassAttachmentTextureOwner(MGLRenderPassStateOwner * owner_handle, uint32_t attachment_kind, uint32_t color_index) {

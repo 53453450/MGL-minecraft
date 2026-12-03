@@ -85,9 +85,6 @@ typedef struct MGLRenderDepthStencilValues_t {
 
 /* Read an opaque ObjC depth/stencil descriptor into value-state. The descriptor
  * object is borrowed and inspected only inside the Metal-cpp implementation TU. */
-int mglRenderDescribeDepthStencilDescriptor(
-    const void *depth_stencil_descriptor,
-    MGLRenderDepthStencilDescriptorState *state_out);
 
 enum {
     MGL_RENDER_AUX_COMPUTE_SCALED_BLIT = 1,
@@ -212,12 +209,6 @@ int mglRenderCreateDepthStencilStateFromState(
 
 int mglRenderCreateEvent(void **event_out);
 
-int mglRenderCreateFunction(void *library,
-                               const char *name,
-                               void *function_constant_values,
-                               void **function_out,
-                               char *err,
-                               size_t errcap);
 
 int mglRenderCreateBinaryArchive(void *binary_archive_descriptor,
                                     const char *label,
@@ -249,9 +240,6 @@ int mglRenderCreateMDIScratchOwner(MGLMDIScratchOwner **owner_out);
  * command range inside the current CB's indirect command buffer and
  * reports its base index through base_out (may be NULL).  Returns NULL on
  * allocation failure — callers fall back to per-batch creation. */
-int mglRenderCreateICBOwner(MGLICBOwner **owner_out);
-void *mglRenderAcquireICBRange(MGLICBOwner *owner, int indexed,
-                               uint64_t command_count, uint64_t *base_out);
 void mglRenderResetICBOwner(MGLICBOwner *owner);
 void mglRenderDestroyICBOwner(MGLICBOwner **owner);
 

@@ -30,7 +30,6 @@ void mglUniformArenaInit(MGLUniformArena *arena,
                          uint32_t capacity,
                          uint32_t alignment);
 
-void mglUniformArenaReset(MGLUniformArena *arena);
 
 /* Bump-allocate and copy `size` bytes into the per-frame Shared uniform arena.
  * Returns 0 on success, -1 if arena lacks space (caller rotates/grows arena). */

@@ -86,17 +86,6 @@ static void mglTxEndBlitEncoder(void *encoder)
     (void)mglRenderEndBlitEncoder(encoder);
 }
 
-static void *mglTxCreateTexture(
-    const MGLRenderTextureDescriptorState *descriptor)
-{
-    void *texture = NULL;
-    if (mglRenderCreateTextureFromState(descriptor, NULL, &texture) == 0 &&
-        texture) {
-        return texture;
-    }
-    return NULL;
-}
-
 static void mglTxGetBytes(void *texture, void *bytes, uint64_t bytesPerRow,
                           uint64_t bytesPerImage, MGLRegionValue region,
                           uint64_t level, uint64_t slice, int useSlice)
@@ -432,7 +421,7 @@ void mglTexturePrepareImageUnitSlice(void *renderer, GLMContext glm_ctx,
                  kMglTxUsagePixelFormatView,
         .storage_mode = info.storage_mode,
     };
-    void *staging = mglTxCreateTexture(&desc);
+    void *staging = mglRenderCreateTextureSimple(&desc);
     if (!staging) {
         return;
     }

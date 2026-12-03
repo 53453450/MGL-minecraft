@@ -225,9 +225,3 @@ Texture *mglTextureForSampledResourceForStage(GLMContext ctx, MGLShaderResource 
     return mglTextureForSampledResource(ctx, sampledResource, metalBinding, stage, expectedType, textureUnit);
 }
 
-void *mglSamplerCleanMtl(const Sampler *sampler)
-{
-    return sampler && !sampler->dirty_bits ? mglSamplerBackendState(sampler)
-                                           : NULL;
-}
-

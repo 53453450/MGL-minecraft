@@ -104,8 +104,6 @@ int mglRendererBackendThreadHoldsLease(
 /* Lease-scoped getters: validate lease generation, then return borrowed
  * pointers owned by the backend for the lease duration. */
 void *mglRendererBackendLeaseGetDevice(const MGLRendererBackendLease *lease);
-void *mglRendererBackendLeaseGetCommandQueue(
-    const MGLRendererBackendLease *lease);
 void *mglRendererBackendLeaseGetOwner(const MGLRendererBackendLease *lease,
                                       MGLRendererBackendOwnerKind kind);
 /* Borrowed getters require an active lease on the calling thread. */
@@ -286,7 +284,6 @@ void mglContextDestroyRendererBackend(GLMContext context);
 void mglRendererBindTexture(GLMContext context, Texture *texture);
 void mglRendererBindProgram(GLMContext context, Program *program);
 void mglRendererDeleteMetalObject(GLMContext context, void *object);
-void mglRendererReleaseBufferMetalData(GLMContext context, Buffer *buffer);
 void mglRendererGetSync(GLMContext context, Sync *sync);
 void mglRendererAttachSyncTimeline(GLMContext context, Sync *sync, uint64_t timeline_value);
 uint64_t mglRendererGetSyncTimelineValue(const Sync *sync);

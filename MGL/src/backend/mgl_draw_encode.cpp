@@ -1264,23 +1264,6 @@ mglEncodePrimitiveRestartedElementDrawForRenderEncoderOwnerWithState(
         indexOffset, count, instanceCount, baseVertex, baseInstance, label);
 }
 
-MGLPrimitiveRestartEncodeResult
-mglEncodePrimitiveRestartedElementDrawForRenderEncoderOwner(
-    void *renderEncoderOwner,
-    MGLDrawMetalHandle device, GLMContext ctx, Buffer *glElementBuffer,
-    MGLDrawMetalHandle metalElementBuffer, GLenum mode,
-    uint32_t primitiveType, GLenum glIndexType,
-    uint32_t metalIndexType, size_t indexOffset, GLsizei count,
-    size_t instanceCount, int64_t baseVertex,
-    size_t baseInstance, const char *label)
-{
-    const MGLDrawEncodeState st = mglDrawEncodeStateFromCtx(ctx);
-    return mglEncodePrimitiveRestartedElementDrawForRenderEncoderOwnerWithState(
-        renderEncoderOwner, device, &st, glElementBuffer, metalElementBuffer, mode,
-        primitiveType, glIndexType, metalIndexType, indexOffset, count,
-        instanceCount, baseVertex, baseInstance, label);
-}
-
 bool mglEncodeDrawArraysIndirectForRenderEncoderOwnerWithState(
     void *renderEncoderOwner,
     const MGLDrawEncodeState *st,

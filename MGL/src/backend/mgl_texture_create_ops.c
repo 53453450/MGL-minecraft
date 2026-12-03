@@ -68,15 +68,6 @@ int mglTextureReplaceRegionValue(void *texture, MGLRegionValue region,
                : 0;
 }
 
-static void *mglPdTextureBufferContents(void *buffer)
-{
-    void *contents = NULL;
-    uint64_t length = 0u;
-    return buffer && mglRenderGetBufferContents(buffer, &contents, &length) == 0
-               ? contents
-               : NULL;
-}
-
 /* -checkTextureCompleteness:texType:numFaces:effectiveMipmapLevels:
  *  storageMipmapped: */
 int mglTextureCheckCompleteness(void *tex, uint32_t tex_type,
@@ -330,7 +321,7 @@ void *mglTextureCreateMTLTexelBufferTexture(void *renderer, void *tex)
                 (size_t)texture->texture_buffer_offset;
         } else {
             void *contents =
-                mglPdTextureBufferContents(mglBufferMtl(sourceBuffer));
+                mglRenderBufferContentsPtr(mglBufferMtl(sourceBuffer));
             if (contents) {
                 sourceBytes = ((const uint8_t *)contents) +
                               (size_t)texture->texture_buffer_offset;
@@ -379,7 +370,7 @@ void *mglTextureCreateMTLTexelBufferTexture(void *renderer, void *tex)
             mglUploadExpandScratchRelease(expandedData);
             return NULL;
         }
-        void *dstContents = mglPdTextureBufferContents(expandedMetalBuffer);
+        void *dstContents = mglRenderBufferContentsPtr(expandedMetalBuffer);
         if (!dstContents) {
             fprintf(stderr,
                     "MGL TEXBUFFER ERROR: expand buffer not CPU-mappable "

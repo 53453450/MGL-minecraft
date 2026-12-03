@@ -98,25 +98,6 @@ static void *mglTessDispatchRenderEncoderOwner(
 #define MGL_TESS_DISPATCH_STORAGE_SHARED 0u
 
 /* +1 buffer, or NULL. */
-static void *mglTessDispatchCreateBuffer(size_t length, uint64_t options)
-{
-    void *buffer = NULL;
-    if (mglRenderCreateBuffer((uint64_t)length, options, NULL, &buffer) == 0 &&
-        buffer) {
-        return buffer;
-    }
-    return NULL;
-}
-
-static void *mglTessDispatchBufferContents(void *buffer)
-{
-    void *contents = NULL;
-    uint64_t length = 0u;
-    return buffer && mglRenderGetBufferContents(buffer, &contents, &length) == 0
-               ? contents
-               : NULL;
-}
-
 /* PERF-006: grow-only tess temp reuse with 2-deep ping-pong so multidraw can
  * keep the previous CB's buffer alive while the next draw fills a sibling. */
 typedef struct MGLTessReuseSlot {
@@ -147,7 +128,7 @@ static void *mglTessDispatchReuseSlotBuffer(MGLTessReuseSlot *slot,
     slot->next = (slot->next + 1u) & 1u;
     if (slot->buffer[idx] && slot->capacity[idx] >= length) {
         if (contents_out) {
-            *contents_out = mglTessDispatchBufferContents(slot->buffer[idx]);
+            *contents_out = mglRenderBufferContentsPtr(slot->buffer[idx]);
         }
         CFRetain((CFTypeRef)slot->buffer[idx]);
         return slot->buffer[idx];
@@ -157,7 +138,7 @@ static void *mglTessDispatchReuseSlotBuffer(MGLTessReuseSlot *slot,
         slot->buffer[idx] = NULL;
         slot->capacity[idx] = 0;
     }
-    void *buffer = mglTessDispatchCreateBuffer(
+    void *buffer = mglRenderCreateBufferSimple(
         length, MGL_TESS_DISPATCH_STORAGE_SHARED);
     if (!buffer) {
         return NULL;
@@ -166,7 +147,7 @@ static void *mglTessDispatchReuseSlotBuffer(MGLTessReuseSlot *slot,
     slot->capacity[idx] = length;
     CFRetain((CFTypeRef)slot->buffer[idx]);
     if (contents_out) {
-        *contents_out = mglTessDispatchBufferContents(buffer);
+        *contents_out = mglRenderBufferContentsPtr(buffer);
     }
     return buffer;
 }
@@ -308,7 +289,7 @@ static const uint8_t *mglTessDispatchReadableBufferBytes(Buffer *buffer)
         return (const uint8_t *)(uintptr_t)buffer->data.buffer_data;
     }
     if (mglBufferMtl(buffer)) {
-        return (const uint8_t *)mglTessDispatchBufferContents(
+        return (const uint8_t *)mglRenderBufferContentsPtr(
             mglBufferMtl(buffer));
     }
     return NULL;
@@ -812,7 +793,7 @@ bool mglTessDispatchAIRTessEvalVertexRender(
         goto done;
     }
     const uint16_t *factor_bytes =
-        (const uint16_t *)mglTessDispatchBufferContents(tess_factor_buffer);
+        (const uint16_t *)mglRenderBufferContentsPtr(tess_factor_buffer);
     MGLTessEvalComputePlan eval_plan = {0};
     if (!mglTessPlanEvalCompute(tes_program, factor_bytes,
                                 mglTessDispatchBufferLength(tess_factor_buffer),
@@ -1192,7 +1173,7 @@ bool mglTessDispatchAIRTessEvalCompute(
 
     /* Compute per-patch item counts and the per-instance total. */
     const uint16_t *factor_bytes =
-        (const uint16_t *)mglTessDispatchBufferContents(tess_factor_buffer);
+        (const uint16_t *)mglRenderBufferContentsPtr(tess_factor_buffer);
     MGLTessEvalComputePlan eval_plan = {0};
     if (!mglTessPlanEvalCompute(tes_program, factor_bytes,
                                 mglTessDispatchBufferLength(tess_factor_buffer),
@@ -1426,7 +1407,7 @@ bool mglTessDispatchAIRTessEvalCompute(
             mglTessDispatchKeepAlive(temporaries, xfb_dummy);
         }
         if (!xfb_dummy) {
-            xfb_dummy = mglTessDispatchCreateBuffer(
+            xfb_dummy = mglRenderCreateBufferSimple(
                 (size_t)dummy_bytes, MGL_TESS_DISPATCH_STORAGE_SHARED);
             mglTessDispatchAdopt(temporaries, xfb_dummy);
             if (xfb_dummy) {
@@ -1512,7 +1493,7 @@ bool mglTessDispatchAIRTessEvalCompute(
                                 xfb_temporary ? 1 : 0,
                                 xfb_destination ? 1 : 0)) {
         const uint8_t *src_base =
-            (const uint8_t *)mglTessDispatchBufferContents(xfb_temporary);
+            (const uint8_t *)mglRenderBufferContentsPtr(xfb_temporary);
         if (!src_base) {
             fprintf(stderr, "MGL TESS XFB: missing temporary contents\n");
             goto done;
@@ -1597,7 +1578,7 @@ bool mglTessDispatchAIRTessEvalCompute(
                                          (GLsizeiptr)written, packed);
                 if (dest_mtl) {
                     uint8_t *live =
-                        (uint8_t *)mglTessDispatchBufferContents(dest_mtl);
+                        (uint8_t *)mglRenderBufferContentsPtr(dest_mtl);
                     if (live) {
                         memcpy(live + dest_offset, packed, written);
                     }
@@ -1629,7 +1610,7 @@ bool mglTessDispatchAIRTessEvalCompute(
             /* Mirror into the live Metal allocation: SubData may land in a
              * snapshot while glMapBufferRange serves the CPU shadow. */
             if (xfb_copy_destination) {
-                uint8_t *live = (uint8_t *)mglTessDispatchBufferContents(
+                uint8_t *live = (uint8_t *)mglRenderBufferContentsPtr(
                     xfb_copy_destination);
                 if (live) {
                     memcpy(live + xfb_copy_destination_offset, packed,

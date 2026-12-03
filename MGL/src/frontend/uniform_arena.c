@@ -19,13 +19,6 @@ void mglUniformArenaInit(MGLUniformArena *arena,
     arena->alignment = alignment ? alignment : 16u;
 }
 
-void mglUniformArenaReset(MGLUniformArena *arena)
-{
-    if (arena) {
-        arena->cursor = 0u;
-    }
-}
-
 int mglUniformArenaPush(MGLUniformArena *arena,
                         const void *data,
                         uint32_t size,

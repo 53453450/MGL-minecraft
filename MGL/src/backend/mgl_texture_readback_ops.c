@@ -111,15 +111,6 @@ static int mglPdTextureGetBytes(void *texture, void *bytes,
                : 0;
 }
 
-static void *mglPdTextureBufferContents(void *buffer)
-{
-    void *contents = NULL;
-    uint64_t length = 0u;
-    return buffer && mglRenderGetBufferContents(buffer, &contents, &length) == 0
-               ? contents
-               : NULL;
-}
-
 static void mglPdTextureCopyTextureToBuffer(
     void *encoder, void *source, uint64_t sourceSlice, uint64_t sourceLevel,
     MGLOriginValue sourceOrigin, MGLSizeValue sourceSize, void *destination,
@@ -431,7 +422,7 @@ int mglTextureReadColorAsBGRA8(void *renderer, void *sourceTexture,
     if (readbackSuccess) {
         uint8_t *dst = ((uint8_t *)pixelBytes) + dstOffset;
         mglMetalCopyTextureBytesToBGRA8(
-            (const uint8_t *)mglPdTextureBufferContents(readBuffer),
+            (const uint8_t *)mglRenderBufferContentsPtr(readBuffer),
             stagingBytesPerRow, dst, bytesPerRow, (uint64_t)copyW,
             (uint64_t)copyH, mglPdTextureInfo(sourceTexture).pixel_format,
             flipY);
@@ -623,12 +614,12 @@ int mglTextureReadDepthAsFloat(void *renderer, void *sourceTexture,
         if (sourceIsDepthStencil || sourceIsDepth16) {
             /* Depth16 / unpacked depth-float -> GL float. */
             mglRenderCopyDepthTextureBytesToFloat(
-                mglPdTextureBufferContents(readBuffer), stagingBytesPerRow, dst,
+                mglRenderBufferContentsPtr(readBuffer), stagingBytesPerRow, dst,
                 bytesPerRow, (uint64_t)copyW, (uint64_t)copyH,
                 sourceDepthBytes, sourceIsDepth16 ? 1 : 0, storageGLRows ? 0 : 1);
         } else {
             mglMetalCopyRows(
-                (const uint8_t *)mglPdTextureBufferContents(readBuffer),
+                (const uint8_t *)mglRenderBufferContentsPtr(readBuffer),
                 stagingBytesPerRow, dst, bytesPerRow, stagingBytesPerRow,
                 (uint64_t)copyH, storageGLRows ? 0 : 1);
         }
@@ -798,7 +789,7 @@ int mglTextureReadIntegerAsRGBA32(void *renderer, void *sourceTexture,
     const uint64_t dstY = (uint64_t)(minY - (int64_t)region.origin.y);
 
     MGLRenderIntegerReadbackConvertParams convert = {
-        .src = (const uint8_t *)mglPdTextureBufferContents(readBuffer),
+        .src = (const uint8_t *)mglRenderBufferContentsPtr(readBuffer),
         .src_bytes_per_row = srcBytesPerRow,
         .source_component_count = (uint32_t)componentCount,
         .source_component_bytes = (uint32_t)sourceComponentBytes,
@@ -1285,7 +1276,7 @@ static void mglPdGetDepthStencilImage(
     }
 
     const uint8_t *base =
-        (const uint8_t *)mglPdTextureBufferContents(staging);
+        (const uint8_t *)mglRenderBufferContentsPtr(staging);
     const int depthIsUnorm24 = pixelFormat == 255u /* Depth24Unorm_Stencil8 */;
     for (uint64_t y = 0; y < h; y++) {
         const uint64_t srcRow = (flipRows ? h - 1u - y : y) * w;
@@ -1591,7 +1582,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
 
         if (useBGRA8Conversion) {
             if (!mglMetalCopyBGRA8CompatibleTextureBytesToGL(
-                    (const uint8_t *)mglPdTextureBufferContents(stagingBuffer),
+                    (const uint8_t *)mglRenderBufferContentsPtr(stagingBuffer),
                     rowBytes, (uint8_t *)pixelBytes, bytesPerRow,
                     readRegion.size.width, readRegion.size.height,
                     mglPdTextureInfo(texture).pixel_format, format, type,
@@ -1603,7 +1594,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
                                  (GLenum)mglRenderErrorInvalidOperation());
             }
         } else {
-            memcpy(pixelBytes, mglPdTextureBufferContents(stagingBuffer),
+            memcpy(pixelBytes, mglRenderBufferContentsPtr(stagingBuffer),
                    totalBytes);
         }
         if (mglTraceLogIsEnabled() &&

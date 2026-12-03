@@ -18,9 +18,6 @@ MGLTimeline *mglTimelineCreate(void *mtl_device,
                                void *kick_user);
 void mglTimelineDestroy(MGLTimeline *tl);
 
-void mglTimelineSetKick(MGLTimeline *tl,
-                        MGLTimelineKickFn kick_fn,
-                        void *kick_user);
 
 /* Allocate the next monotonically increasing timeline value (App/Encode thread). */
 MGLTimelineValue mglTimelineAllocValue(MGLTimeline *tl);

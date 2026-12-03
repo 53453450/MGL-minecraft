@@ -706,13 +706,6 @@ extern "C" void *mglRendererBackendLeaseGetDevice(
     return mglRendererBackendGetDevice(lease->backend);
 }
 
-extern "C" void *mglRendererBackendLeaseGetCommandQueue(
-    const MGLRendererBackendLease *lease)
-{
-    if (!mglRendererBackendLeaseMatches(lease)) return nullptr;
-    return mglRendererBackendGetCommandQueue(lease->backend);
-}
-
 extern "C" void *mglRendererBackendLeaseGetOwner(
     const MGLRendererBackendLease *lease,
     MGLRendererBackendOwnerKind kind)
@@ -1746,14 +1739,6 @@ extern "C" void mglRendererDeleteMetalObject(GLMContext context, void *object)
     MGLBackendLeaseScope lease(context);
     if (!lease.ok()) return;
     mglRenderDeleteMTLObj(context, object);
-}
-
-extern "C" void mglRendererReleaseBufferMetalData(
-    GLMContext context, Buffer *buffer)
-{
-    MGLBackendLeaseScope lease(context);
-    if (!lease.ok()) return;
-    mglRenderReleaseBufferMetalData(context, buffer);
 }
 
 extern "C" void mglRendererGetSync(GLMContext context, Sync *sync)
