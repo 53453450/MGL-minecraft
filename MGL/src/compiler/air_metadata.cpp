@@ -37,10 +37,18 @@
 #include "llvm/Transforms/Scalar/ADCE.h"
 #include "llvm/Transforms/Scalar/BDCE.h"
 #include "llvm/Transforms/Scalar/DCE.h"
+#include "llvm/Transforms/Scalar/DeadStoreElimination.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
+#include "llvm/Transforms/Scalar/GVN.h"
+#include "llvm/Transforms/Scalar/LICM.h"
+#include "llvm/Transforms/Scalar/LoopPassManager.h"
+#include "llvm/Transforms/Scalar/LoopUnrollPass.h"
 #include "llvm/Transforms/Scalar/Reassociate.h"
+#include "llvm/Transforms/Scalar/SCCP.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
+#include "llvm/Transforms/Utils/LCSSA.h"
+#include "llvm/Transforms/Utils/LoopSimplify.h"
 
 #include "mgl_glsl_ast.h"
 #include "mgl_ir.h"
@@ -2396,7 +2404,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
     }
 
     {
-        auto runCleanupPasses = [&]() {
+        auto runCleanupPasses = [&](bool fullMidEnd) {
             llvm::LoopAnalysisManager LAM;
             llvm::FunctionAnalysisManager FAM;
             llvm::CGSCCAnalysisManager CGAM;
@@ -2415,8 +2423,31 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             FPM.addPass(llvm::SimplifyCFGPass());
             FPM.addPass(llvm::SROAPass());
             FPM.addPass(llvm::EarlyCSEPass());
-            FPM.addPass(llvm::ReassociatePass());
-            FPM.addPass(llvm::InstCombinePass());
+            if (fullMidEnd) {
+                FPM.addPass(llvm::SCCPPass());
+                FPM.addPass(llvm::InstCombinePass());
+                FPM.addPass(llvm::LoopSimplifyPass());
+                FPM.addPass(llvm::LCSSAPass());
+                FPM.addPass(llvm::createFunctionToLoopPassAdaptor(
+                    llvm::LICMPass(llvm::LICMOptions()),
+                    /*UseMemorySSA=*/true));
+                FPM.addPass(llvm::LoopUnrollPass(
+                    llvm::LoopUnrollOptions(2, /*OnlyWhenForced=*/false,
+                                            /*ForgetSCEV=*/true)
+                        .setPartial(false)
+                        .setRuntime(false)
+                        .setPeeling(false)
+                        .setUpperBound(false)
+                        .setFullUnrollMaxCount(8)));
+                FPM.addPass(llvm::SROAPass());
+                FPM.addPass(llvm::GVNPass());
+                FPM.addPass(llvm::DSEPass());
+                FPM.addPass(llvm::ReassociatePass());
+                FPM.addPass(llvm::InstCombinePass());
+            } else {
+                FPM.addPass(llvm::ReassociatePass());
+                FPM.addPass(llvm::InstCombinePass());
+            }
             FPM.addPass(llvm::BDCEPass());
             FPM.addPass(llvm::ADCEPass());
             FPM.addPass(llvm::DCEPass());
@@ -2428,7 +2459,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
 
         /* Pass 1: clean up every helper function (SROA/CSE/InstCombine) so
          * tiny GLSL helpers shrink to their true IR size before inline scoring. */
-        runCleanupPasses();
+        runCleanupPasses(false);
 
         /* Bounded cost-based helper inlining (up to 2 rounds so A -> B -> leaf
          * collapses cleanly): inline all single-caller internal helpers (zero
@@ -2475,8 +2506,12 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             if (!markedAny) {
                 break;
             }
-            runCleanupPasses();
+            runCleanupPasses(false);
         }
+
+        /* Final pass: run full O2-style scalar/loop optimization (SCCP, LICM,
+         * bounded full unroll, GVN, DSE) on the fully inlined module. */
+        runCleanupPasses(true);
     }
 
     if (opt.out_noop_fragment) {
