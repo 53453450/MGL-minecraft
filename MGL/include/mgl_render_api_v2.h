@@ -248,6 +248,37 @@ int mglRenderV2IssueCullIndexedDraw(void *shadow,
                                     uint32_t instances,
                                     uint32_t base_instance);
 
+/* Emulate non-native GL primitive topologies (GL_TRIANGLE_FAN, GL_LINE_LOOP,
+ * adjacency modes) and GL_UNSIGNED_BYTE index streams directly inside the v2
+ * render encoder without draining to the legacy host path.
+ * Returns 1 when handled (including valid degenerate no-ops), 0 if the caller
+ * should issue the native draw. */
+int mglRenderV2IssueEmulatedArrayDraw(void *renderer_user,
+                                      void *shadow,
+                                      void *memory_pool,
+                                      void *timeline,
+                                      uint32_t gl_mode,
+                                      uint32_t first,
+                                      uint32_t count,
+                                      uint32_t instances,
+                                      uint32_t base_instance);
+
+int mglRenderV2IssueEmulatedIndexedDraw(void *renderer_user,
+                                        void *shadow,
+                                        void *memory_pool,
+                                        void *timeline,
+                                        uint32_t gl_mode,
+                                        uint16_t pkt_flags,
+                                        const void *ibo_mtl,
+                                        uint32_t index_offset,
+                                        uint32_t count,
+                                        uint32_t instances,
+                                        int32_t base_vertex,
+                                        uint32_t base_instance,
+                                        uint32_t restart_enable,
+                                        uint32_t restart_fixed,
+                                        uint32_t restart_index);
+
 /* Query live v2 skipped-draw miss counters (missing IBO / indirect buffer). */
 void mglRenderV2GetSkipStats(uint64_t *exec_missing_ibo,
                              uint64_t *exec_missing_indirect,

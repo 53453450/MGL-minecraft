@@ -2368,38 +2368,43 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
          * Mode 0 is points: one input per vertex, used for a 1-vertex patch. */
         const uint8_t tess_pkt = mesh_in == 4u ? 8u : mesh_in == 1u ? 0u
                                                                     : (uint8_t)GL_TRIANGLES;
-        if (!indexed) {
-            const uint8_t pkt_mode = mesh_tess ? tess_pkt : (uint8_t)cmd->mode;
-            (void)mglRecPushDrawFlags(ctx->fe_recorder, ctx->fe_state,
-                                      pkt_mode, cull_flags,
-                                      (uint32_t)cmd->first,
-                                      (uint32_t)cmd->count, inst,
-                                      cmd->baseInstance);
-        } else {
-            uint16_t pkt_flags = cull_flags;
-            if (cmd->indexType == GL_UNSIGNED_INT)
-                pkt_flags |= (uint16_t)MGL_PKT_FLAG_INDEX_U32;
-            else if ((mesh_dyn || mesh_tess || native_tess) &&
-                     cmd->indexType == GL_UNSIGNED_SHORT)
-                pkt_flags |= (uint16_t)MGL_PKT_FLAG_INDEX_U16;
-            else if ((mesh_dyn || mesh_tess || native_tess) &&
-                     cmd->indexType == GL_UNSIGNED_BYTE)
-                pkt_flags |= (uint16_t)MGL_PKT_FLAG_INDEX_U8;
-            if ((mesh_dyn || mesh_tess) && cmd->baseInstance != 0u) {
-                mglRenderV2NoteMeshBase(cmd->baseInstance);
-                pkt_flags |= (uint16_t)MGL_PKT_FLAG_MESH_BASE;
-            }
-            const uint8_t pkt_mode = mesh_tess ? tess_pkt : (uint8_t)cmd->mode;
-            (void)mglRecPushDrawIndexed(ctx->fe_recorder, ctx->fe_state,
-                                        pkt_mode, pkt_flags,
-                                        (uint32_t)cmd->count, inst,
-                                        (int32_t)cmd->baseVertex,
-                                        (uint32_t)cmd->indexBufferOffset);
-        }
-        if ((mglRenderV2OnlyEnabled() &&
+        const int v2_owns_draw =
+            (mglRenderV2OnlyEnabled() &&
              !has_gs && !has_tcs && !has_tes && !xfb_capturing &&
              cmd->mode != GL_PATCHES) || mesh_point || mesh_dyn || mesh_xfb ||
-            mesh_tess || native_tess) {
+            mesh_tess || native_tess;
+        if (v2_owns_draw) {
+            if (!indexed) {
+                const uint8_t pkt_mode = mesh_tess ? tess_pkt : (uint8_t)cmd->mode;
+                (void)mglRecPushDrawFlags(ctx->fe_recorder, ctx->fe_state,
+                                          pkt_mode, cull_flags,
+                                          (uint32_t)cmd->first,
+                                          (uint32_t)cmd->count, inst,
+                                          cmd->baseInstance);
+            } else {
+                uint16_t pkt_flags = cull_flags;
+                if (cmd->indexType == GL_UNSIGNED_INT)
+                    pkt_flags |= (uint16_t)MGL_PKT_FLAG_INDEX_U32;
+                else if (cmd->indexType == GL_UNSIGNED_SHORT)
+                    pkt_flags |= (uint16_t)MGL_PKT_FLAG_INDEX_U16;
+                else if (cmd->indexType == GL_UNSIGNED_BYTE)
+                    pkt_flags |= (uint16_t)MGL_PKT_FLAG_INDEX_U8;
+                if ((ctx->caps).primitive_restart ||
+                    (ctx->caps).primitive_restart_fixed_index)
+                    pkt_flags |= (uint16_t)MGL_PKT_FLAG_PRIMITIVE_RESTART;
+                if ((mesh_dyn || mesh_tess) && cmd->baseInstance != 0u) {
+                    mglRenderV2NoteMeshBase(cmd->baseInstance);
+                    pkt_flags |= (uint16_t)MGL_PKT_FLAG_MESH_BASE;
+                }
+                const uint8_t pkt_mode = mesh_tess ? tess_pkt : (uint8_t)cmd->mode;
+                (void)mglRecPushDrawIndexed(ctx->fe_recorder, ctx->fe_state,
+                                            pkt_mode, pkt_flags,
+                                            (uint32_t)cmd->count, inst,
+                                            (int32_t)cmd->baseVertex,
+                                            (uint32_t)cmd->indexBufferOffset);
+            }
+        }
+        if (v2_owns_draw) {
             if ((mesh_dyn || mesh_xfb) && mesh_prog &&
                 mesh_prog->mesh_gs_out_prims != 0u) {
                 uint32_t ip = (uint32_t)cmd->count;
@@ -3429,7 +3434,6 @@ void mglMultiDrawElements(GLMContext ctx, GLenum mode, const GLsizei *count, GLe
         return;
 
     if (!mglMultiDrawNeedsImmediateHost(ctx, mode) &&
-        type != GL_UNSIGNED_BYTE &&
         ctx->fe_recorder && ctx->fe_state) {
         mglContextSyncFeBlocks(ctx,
                                (1u << MGL_BLK_VERTEX_INPUT) |
@@ -3449,9 +3453,15 @@ void mglMultiDrawElements(GLMContext ctx, GLenum mode, const GLsizei *count, GLe
                 items[i].base_vertex = 0;
                 items[i].index_offset = (uint32_t)(uintptr_t)indices[i];
             }
-            uint16_t pkt_flags = (type == GL_UNSIGNED_INT)
-                                     ? (uint16_t)MGL_PKT_FLAG_INDEX_U32
-                                     : 0u;
+            uint16_t pkt_flags =
+                (type == GL_UNSIGNED_INT)
+                    ? (uint16_t)MGL_PKT_FLAG_INDEX_U32
+                    : (type == GL_UNSIGNED_BYTE
+                           ? (uint16_t)MGL_PKT_FLAG_INDEX_U8
+                           : (uint16_t)MGL_PKT_FLAG_INDEX_U16);
+            if ((ctx->caps).primitive_restart ||
+                (ctx->caps).primitive_restart_fixed_index)
+                pkt_flags |= (uint16_t)MGL_PKT_FLAG_PRIMITIVE_RESTART;
             (void)mglRecPushMultiDrawIndexed(ctx->fe_recorder, ctx->fe_state,
                                              (uint8_t)mode, pkt_flags,
                                              items, (uint32_t)drawcount, 0u);
@@ -3509,7 +3519,6 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
         return;
 
     if (!mglMultiDrawNeedsImmediateHost(ctx, mode) &&
-        type != GL_UNSIGNED_BYTE &&
         ctx->fe_recorder && ctx->fe_state) {
         mglContextSyncFeBlocks(ctx,
                                (1u << MGL_BLK_VERTEX_INPUT) |
@@ -3529,9 +3538,15 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
                 items[i].base_vertex = (int32_t)basevertex[i];
                 items[i].index_offset = (uint32_t)(uintptr_t)indices[i];
             }
-            uint16_t pkt_flags = (type == GL_UNSIGNED_INT)
-                                     ? (uint16_t)MGL_PKT_FLAG_INDEX_U32
-                                     : 0u;
+            uint16_t pkt_flags =
+                (type == GL_UNSIGNED_INT)
+                    ? (uint16_t)MGL_PKT_FLAG_INDEX_U32
+                    : (type == GL_UNSIGNED_BYTE
+                           ? (uint16_t)MGL_PKT_FLAG_INDEX_U8
+                           : (uint16_t)MGL_PKT_FLAG_INDEX_U16);
+            if ((ctx->caps).primitive_restart ||
+                (ctx->caps).primitive_restart_fixed_index)
+                pkt_flags |= (uint16_t)MGL_PKT_FLAG_PRIMITIVE_RESTART;
             (void)mglRecPushMultiDrawIndexed(ctx->fe_recorder, ctx->fe_state,
                                              (uint8_t)mode, pkt_flags,
                                              items, (uint32_t)drawcount, 0u);

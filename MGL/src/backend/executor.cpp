@@ -32,6 +32,12 @@ uint32_t glPrimToMtl(uint8_t gl_prim) {
     }
 }
 
+bool glPrimNeedsEmulation(uint8_t gl_prim) {
+    return gl_prim == 0x0002u /* GL_LINE_LOOP */ ||
+           gl_prim == 0x0006u /* GL_TRIANGLE_FAN */ ||
+           (gl_prim >= 0x000Au && gl_prim <= 0x000Du); /* GL_*_ADJACENCY */
+}
+
 uint32_t flagsToMtlIndexType(uint16_t flags) {
     return (flags & MGL_PKT_FLAG_INDEX_U32) ? 1u : 0u;
 }
@@ -603,6 +609,14 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         exec->stats.draws_issued++;
                         break;
                     }
+                    if (glPrimNeedsEmulation(op.prim_mode) &&
+                        mglRenderV2IssueEmulatedArrayDraw(
+                            exec->hooks.user, &exec->shadow, exec->memory_pool,
+                            exec->timeline, op.prim_mode, op.arg0, op.arg1,
+                            instances, op.arg3)) {
+                        exec->stats.draws_issued++;
+                        break;
+                    }
                     mglEncoderShadowDrawPrimitives(&exec->shadow,
                                                    glPrimToMtl(op.prim_mode),
                                                    op.arg0, op.arg1,
@@ -651,6 +665,26 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                             0u)) {
                         exec->stats.draws_issued++;
                         break;
+                    }
+                    if ((glPrimNeedsEmulation(op.prim_mode) ||
+                         ((op.flags & MGL_PKT_FLAG_INDEX_U8) != 0u &&
+                          (op.flags & MGL_PKT_FLAG_INDEX_U32) == 0u))) {
+                        const MGLBlockMisc* misc =
+                            (lookup && op.sv.blk[MGL_BLK_MISC] != MGL_BLOCK_ID_INVALID)
+                                ? static_cast<const MGLBlockMisc*>(
+                                      lookup(block_store, MGL_BLK_MISC,
+                                             op.sv.blk[MGL_BLK_MISC]))
+                                : nullptr;
+                        if (mglRenderV2IssueEmulatedIndexedDraw(
+                                exec->hooks.user, &exec->shadow, exec->memory_pool,
+                                exec->timeline, op.prim_mode, op.flags, ibo_mtl,
+                                op.arg3, op.arg0, indexed_instances, op.arg2, 0u,
+                                misc ? misc->primitive_restart_enable : 0u,
+                                misc ? ((misc->flags >> 4) & 1u) : 0u,
+                                misc ? misc->primitive_restart_index : 0u)) {
+                            exec->stats.draws_issued++;
+                            break;
+                        }
                     }
                     mglEncoderShadowDrawIndexedPrimitives(&exec->shadow,
                                                           glPrimToMtl(op.prim_mode),
@@ -701,12 +735,35 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     const uint32_t base_instance = op.arg1;
                     const uint32_t prim = glPrimToMtl(op.prim_mode);
                     const uint32_t idx_type = flagsToMtlIndexType(op.flags);
+                    const bool needs_emul =
+                        glPrimNeedsEmulation(op.prim_mode) ||
+                        ((op.flags & MGL_PKT_FLAG_INDEX_U8) != 0u &&
+                         (op.flags & MGL_PKT_FLAG_INDEX_U32) == 0u);
+                    const MGLBlockMisc* misc =
+                        (needs_emul && lookup &&
+                         op.sv.blk[MGL_BLK_MISC] != MGL_BLOCK_ID_INVALID)
+                            ? static_cast<const MGLBlockMisc*>(
+                                  lookup(block_store, MGL_BLK_MISC,
+                                         op.sv.blk[MGL_BLK_MISC]))
+                            : nullptr;
                     if (payload_base &&
                         op.payload_offset + draw_count * sizeof(MGLPayloadMultiDrawIndexed) <= payload_size) {
                         const auto* items = reinterpret_cast<const MGLPayloadMultiDrawIndexed*>(
                             payload_base + op.payload_offset);
                         for (uint32_t d = 0; d < draw_count; ++d) {
                             if (items[d].count == 0) continue;
+                            if (needs_emul &&
+                                mglRenderV2IssueEmulatedIndexedDraw(
+                                    exec->hooks.user, &exec->shadow, exec->memory_pool,
+                                    exec->timeline, op.prim_mode, op.flags, ibo_mtl,
+                                    items[d].index_offset, items[d].count, 1u,
+                                    items[d].base_vertex, base_instance,
+                                    misc ? misc->primitive_restart_enable : 0u,
+                                    misc ? ((misc->flags >> 4) & 1u) : 0u,
+                                    misc ? misc->primitive_restart_index : 0u)) {
+                                exec->stats.draws_issued++;
+                                continue;
+                            }
                             mglEncoderShadowDrawIndexedPrimitives(&exec->shadow,
                                                                   prim,
                                                                   items[d].count,
@@ -1221,12 +1278,21 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     const uint32_t draw_count = op.arg0;
                     const uint32_t base_instance = op.arg1;
                     const uint32_t prim = glPrimToMtl(op.prim_mode);
+                    const bool needs_emul = glPrimNeedsEmulation(op.prim_mode);
                     if (payload_base &&
                         op.payload_offset + draw_count * sizeof(MGLPayloadMultiDraw) <= payload_size) {
                         const auto* items = reinterpret_cast<const MGLPayloadMultiDraw*>(
                             payload_base + op.payload_offset);
                         for (uint32_t d = 0; d < draw_count; ++d) {
                             if (items[d].count == 0) continue;
+                            if (needs_emul &&
+                                mglRenderV2IssueEmulatedArrayDraw(
+                                    exec->hooks.user, &exec->shadow, exec->memory_pool,
+                                    exec->timeline, op.prim_mode, items[d].first,
+                                    items[d].count, 1u, base_instance)) {
+                                exec->stats.draws_issued++;
+                                continue;
+                            }
                             mglEncoderShadowDrawPrimitives(&exec->shadow,
                                                            prim,
                                                            items[d].first,

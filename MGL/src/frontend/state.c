@@ -186,6 +186,7 @@ static uint32_t mglCapFeBlockMask(GLenum cap)
             return 1u << MGL_BLK_VIEWPORT;
         case GL_FRAMEBUFFER_SRGB:
         case GL_PRIMITIVE_RESTART:
+        case GL_PRIMITIVE_RESTART_FIXED_INDEX:
         case GL_PROGRAM_POINT_SIZE:
         case GL_SAMPLE_SHADING:
             return 1u << MGL_BLK_MISC;
@@ -335,6 +336,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         if ((ctx->caps).program_point_size) mflags |= 1u << 1;
         if ((ctx->caps).sample_shading) mflags |= 1u << 2;
         if ((ctx->state.var).point_sprite_coord_origin == GL_LOWER_LEFT) mflags |= 1u << 3;
+        if ((ctx->caps).primitive_restart_fixed_index) mflags |= 1u << 4;
         fe->misc.flags = mflags;
         mglFeStateMarkDirty(fe, MGL_BLK_MISC);
     }

@@ -66,6 +66,29 @@ int mglRenderV2IssueCullIndexedDraw(void *shadow, uint32_t gl_mode,
     (void)shadow; (void)gl_mode; (void)instances; (void)base_instance;
     return 0;
 }
+int mglRenderV2IssueEmulatedArrayDraw(void *renderer_user, void *shadow,
+                                      void *memory_pool, void *timeline,
+                                      uint32_t gl_mode, uint32_t first,
+                                      uint32_t count, uint32_t instances,
+                                      uint32_t base_instance) {
+    (void)renderer_user; (void)shadow; (void)memory_pool; (void)timeline;
+    (void)gl_mode; (void)first; (void)count; (void)instances; (void)base_instance;
+    return 0;
+}
+int mglRenderV2IssueEmulatedIndexedDraw(void *renderer_user, void *shadow,
+                                        void *memory_pool, void *timeline,
+                                        uint32_t gl_mode, uint16_t pkt_flags,
+                                        const void *ibo_mtl, uint32_t index_offset,
+                                        uint32_t count, uint32_t instances,
+                                        int32_t base_vertex, uint32_t base_instance,
+                                        uint32_t restart_enable, uint32_t restart_fixed,
+                                        uint32_t restart_index) {
+    (void)renderer_user; (void)shadow; (void)memory_pool; (void)timeline;
+    (void)gl_mode; (void)pkt_flags; (void)ibo_mtl; (void)index_offset;
+    (void)count; (void)instances; (void)base_vertex; (void)base_instance;
+    (void)restart_enable; (void)restart_fixed; (void)restart_index;
+    return 0;
+}
 void mglRenderFillFragCoordSlot(int use_fragcoord, int use_sample,
                                 uint32_t pass_height, int lower_left,
                                 uint32_t num_samples, uint32_t sample_buffers,

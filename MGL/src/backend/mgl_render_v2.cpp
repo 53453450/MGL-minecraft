@@ -6,6 +6,7 @@
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_draw.h"
 #include "mgl_render_api_lifecycle.h"
+#include "mgl_render_api_pixel.h"
 #include "mgl_aux_assets.h"
 #include "mgl_blit_clip.h"
 #include "mgl_pso_build_ops.h"
@@ -1815,7 +1816,19 @@ const void* v2ResolvePSOBlocks(void* user,
         mesh_fn->release();
         if (fs) fs->release();
         if (archive) archive->release();
-        if (!pso) return nullptr;
+        if (!pso) {
+            static std::atomic<uint64_t> s_mesh_pso_fail{0u};
+            const uint64_t hit = s_mesh_pso_fail.fetch_add(1u, std::memory_order_relaxed) + 1u;
+            if (hit <= 8u) {
+                const char* msg = (err && err->localizedDescription())
+                    ? err->localizedDescription()->utf8String()
+                    : "unknown";
+                fprintf(stderr, "MGL WARN: v2ResolvePSOBlocks(mesh) failed prog=0x%llx hit=%llu err=%s\n",
+                        static_cast<unsigned long long>(prog_key),
+                        static_cast<unsigned long long>(hit), msg);
+            }
+            return nullptr;
+        }
     } else {
         MTL::Function* vs = nullptr;
         MTL::Function* fs = nullptr;
@@ -2048,7 +2061,22 @@ const void* v2ResolvePSOBlocks(void* user,
         vs->release();
         if (fs) fs->release();
         if (archive) archive->release();
-        if (!pso) return nullptr;
+        if (!pso) {
+            static std::atomic<uint64_t> s_std_pso_fail{0u};
+            const uint64_t hit = s_std_pso_fail.fetch_add(1u, std::memory_order_relaxed) + 1u;
+            if (hit <= 8u) {
+                const char* msg = (err && err->localizedDescription())
+                    ? err->localizedDescription()->utf8String()
+                    : "unknown";
+                fprintf(stderr, "MGL WARN: v2ResolvePSOBlocks(std) failed prog=0x%llx depthOnly=%u colorMask=0x%x samples=%u hit=%llu err=%s\n",
+                        static_cast<unsigned long long>(prog_key),
+                        static_cast<unsigned>(key->is_depth_only),
+                        fb ? static_cast<unsigned>(fb->color_attachment_mask) : 0u,
+                        static_cast<unsigned>(raster_samples),
+                        static_cast<unsigned long long>(hit), msg);
+            }
+            return nullptr;
+        }
     }
 
     if (use_safe_vs) {
@@ -3743,6 +3771,352 @@ int mglRenderV2IssueCullIndexedDraw(void* shadow_ptr, uint32_t gl_mode,
     (void)base_instance;
     v2CullRelease(note.buffer);
     v2CullReleasePlan(note.index_plan);
+    return 0;
+#endif
+}
+
+extern "C" {
+void* mglNewTriangleFanArrayIndexBuffer(void* device,
+                                        size_t vertex_count,
+                                        size_t* out_count);
+void* mglNewAdjacencyArrayIndexBuffer(void* device,
+                                      uint32_t mode,
+                                      size_t vertex_count,
+                                      size_t* out_count);
+}
+
+int mglRenderV2IssueEmulatedArrayDraw(void* renderer_user,
+                                      void* shadow_ptr,
+                                      void* memory_pool_ptr,
+                                      void* timeline_ptr,
+                                      uint32_t gl_mode,
+                                      uint32_t first,
+                                      uint32_t count,
+                                      uint32_t instances,
+                                      uint32_t base_instance) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* shadow = static_cast<MGLEncoderShadow*>(shadow_ptr);
+    if (!shadow || !shadow->encoder) return 0;
+    void* device = mglRenderV2MtlDevice(renderer_user);
+    if (!device) return 0;
+    auto* pool = static_cast<MGLMemoryPool*>(memory_pool_ptr);
+    auto* tl = static_cast<MGLTimeline*>(timeline_ptr);
+
+    if (gl_mode == 0x0006u /* GL_TRIANGLE_FAN */) {
+        if (count < 3u || instances == 0u) return 1;
+        const uint32_t tri_count = count - 2u;
+        const uint64_t out_indices = static_cast<uint64_t>(tri_count) * 3u;
+        if (out_indices > UINT32_MAX) return 1;
+        size_t cached_count = 0u;
+        void* fan_buf = mglNewTriangleFanArrayIndexBuffer(device, count, &cached_count);
+        if (fan_buf && cached_count == static_cast<size_t>(out_indices)) {
+            mglEncoderShadowDrawIndexedPrimitives(
+                shadow, 3u /* MTLPrimitiveTypeTriangle */,
+                static_cast<uint32_t>(out_indices), 1u /* UInt32 */,
+                fan_buf, 0u, instances, static_cast<int32_t>(first), base_instance);
+            return 1;
+        }
+        if (pool) {
+            const MGLTimelineValue cur_tl = tl ? (mglTimelineCurrentValue(tl) + 1u) : 1u;
+            MGLUploadSlice slice{};
+            if (mglMemoryPoolAllocUpload(pool, out_indices * sizeof(uint32_t), 4u, cur_tl, &slice) &&
+                slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
+                auto* dst = reinterpret_cast<uint32_t*>(slice.cpu_ptr);
+                for (uint32_t t = 0u; t < tri_count; ++t) {
+                    dst[t * 3u + 0u] = 0u;
+                    dst[t * 3u + 1u] = t + 1u;
+                    dst[t * 3u + 2u] = t + 2u;
+                }
+                mglEncoderShadowDrawIndexedPrimitives(
+                    shadow, 3u /* MTLPrimitiveTypeTriangle */,
+                    static_cast<uint32_t>(out_indices), 1u /* UInt32 */,
+                    slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
+                    instances, static_cast<int32_t>(first), base_instance);
+                return 1;
+            }
+        }
+        return 1;
+    }
+
+    if (gl_mode == 0x0002u /* GL_LINE_LOOP */) {
+        if (count < 2u || instances == 0u) return 1;
+        const uint64_t out_indices = static_cast<uint64_t>(count) + 1u;
+        if (out_indices > UINT32_MAX || !pool) return 1;
+        const MGLTimelineValue cur_tl = tl ? (mglTimelineCurrentValue(tl) + 1u) : 1u;
+        MGLUploadSlice slice{};
+        if (mglMemoryPoolAllocUpload(pool, out_indices * sizeof(uint32_t), 4u, cur_tl, &slice) &&
+            slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
+            auto* dst = reinterpret_cast<uint32_t*>(slice.cpu_ptr);
+            for (uint32_t i = 0u; i < count; ++i) dst[i] = i;
+            dst[count] = 0u;
+            mglEncoderShadowDrawIndexedPrimitives(
+                shadow, 2u /* MTLPrimitiveTypeLineStrip */,
+                static_cast<uint32_t>(out_indices), 1u /* UInt32 */,
+                slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
+                instances, static_cast<int32_t>(first), base_instance);
+        }
+        return 1;
+    }
+
+    if (gl_mode >= 0x000Au && gl_mode <= 0x000Du) {
+        if (count == 0u || instances == 0u) return 1;
+        const uint32_t mtl_prim = mglRenderAdjacencyMetalPrimitiveType(gl_mode);
+        if (mtl_prim == 0xFFFFFFFFu) return 1;
+        size_t adj_count = 0u;
+        void* adj_buf = mglNewAdjacencyArrayIndexBuffer(device, gl_mode, count, &adj_count);
+        if (!adj_buf || adj_count == 0u || adj_count > UINT32_MAX) return 1;
+        mglEncoderShadowDrawIndexedPrimitives(
+            shadow, mtl_prim, static_cast<uint32_t>(adj_count), 1u /* UInt32 */,
+            adj_buf, 0u, instances, static_cast<int32_t>(first), base_instance);
+        return 1;
+    }
+    return 0;
+#else
+    (void)renderer_user; (void)shadow_ptr; (void)memory_pool_ptr; (void)timeline_ptr;
+    (void)gl_mode; (void)first; (void)count; (void)instances; (void)base_instance;
+    return 0;
+#endif
+}
+
+int mglRenderV2IssueEmulatedIndexedDraw(void* renderer_user,
+                                        void* shadow_ptr,
+                                        void* memory_pool_ptr,
+                                        void* timeline_ptr,
+                                        uint32_t gl_mode,
+                                        uint16_t pkt_flags,
+                                        const void* ibo_mtl,
+                                        uint32_t index_offset,
+                                        uint32_t count,
+                                        uint32_t instances,
+                                        int32_t base_vertex,
+                                        uint32_t base_instance,
+                                        uint32_t restart_enable,
+                                        uint32_t restart_fixed,
+                                        uint32_t restart_index) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* shadow = static_cast<MGLEncoderShadow*>(shadow_ptr);
+    if (!shadow || !shadow->encoder || !ibo_mtl) return 0;
+    auto* pool = static_cast<MGLMemoryPool*>(memory_pool_ptr);
+    if (!pool) return 0;
+    (void)renderer_user;
+
+    const bool is_u32 = (pkt_flags & MGL_PKT_FLAG_INDEX_U32) != 0u;
+    const bool is_u8 = !is_u32 && (pkt_flags & MGL_PKT_FLAG_INDEX_U8) != 0u;
+    const uint32_t elem_width = is_u32 ? 4u : (is_u8 ? 1u : 2u);
+    const bool is_emulated_mode =
+        (gl_mode == 0x0002u /* GL_LINE_LOOP */ ||
+         gl_mode == 0x0006u /* GL_TRIANGLE_FAN */ ||
+         (gl_mode >= 0x000Au && gl_mode <= 0x000Du));
+    if (!is_emulated_mode && !is_u8) return 0;
+    if (count == 0u || instances == 0u) return 1;
+
+    auto* ibo = const_cast<MTL::Buffer*>(static_cast<const MTL::Buffer*>(ibo_mtl));
+    const uint8_t* ibo_bytes = static_cast<const uint8_t*>(ibo->contents());
+    const uint64_t ibo_len = static_cast<uint64_t>(ibo->length());
+    const uint64_t needed = static_cast<uint64_t>(count) * elem_width;
+    if (!ibo_bytes || index_offset > ibo_len || needed > ibo_len - index_offset) {
+        return 1;
+    }
+    const uint8_t* src = ibo_bytes + index_offset;
+    auto read_idx = [&](uint32_t i) -> uint32_t {
+        if (elem_width == 1u) return static_cast<uint32_t>(src[i]);
+        if (elem_width == 2u) {
+            uint16_t v = 0u;
+            std::memcpy(&v, src + static_cast<size_t>(i) * 2u, sizeof(v));
+            return static_cast<uint32_t>(v);
+        }
+        uint32_t v = 0u;
+        std::memcpy(&v, src + static_cast<size_t>(i) * 4u, sizeof(v));
+        return v;
+    };
+
+    const bool has_restart =
+        ((pkt_flags & MGL_PKT_FLAG_PRIMITIVE_RESTART) != 0u) ||
+        restart_enable != 0u || restart_fixed != 0u;
+    const uint32_t fixed_val =
+        (elem_width == 1u) ? 0xFFu : ((elem_width == 2u) ? 0xFFFFu : 0xFFFFFFFFu);
+    const uint32_t ridx = restart_fixed
+        ? fixed_val
+        : (elem_width == 1u ? (restart_index & 0xFFu)
+                            : (elem_width == 2u ? (restart_index & 0xFFFFu) : restart_index));
+    auto* tl = static_cast<MGLTimeline*>(timeline_ptr);
+    const MGLTimelineValue cur_tl = tl ? (mglTimelineCurrentValue(tl) + 1u) : 1u;
+
+    if (gl_mode == 0x0006u /* GL_TRIANGLE_FAN */) {
+        if (count < 3u) return 1;
+        const uint64_t max_out = static_cast<uint64_t>(count - 2u) * 3u;
+        if (max_out > UINT32_MAX) return 1;
+        MGLUploadSlice slice{};
+        if (!mglMemoryPoolAllocUpload(pool, max_out * sizeof(uint32_t), 4u, cur_tl, &slice) ||
+            !slice.mtl_buffer || !slice.cpu_ptr || slice.offset > UINT32_MAX) {
+            return 1;
+        }
+        auto* dst = reinterpret_cast<uint32_t*>(slice.cpu_ptr);
+        uint32_t out_count = 0u;
+        if (!has_restart) {
+            const uint32_t c = read_idx(0u);
+            const uint32_t tri_count = count - 2u;
+            for (uint32_t t = 0u; t < tri_count; ++t) {
+                dst[out_count++] = c;
+                dst[out_count++] = read_idx(t + 1u);
+                dst[out_count++] = read_idx(t + 2u);
+            }
+        } else {
+            uint32_t fan_len = 0u;
+            uint32_t fan_center = 0u;
+            uint32_t fan_prev = 0u;
+            for (uint32_t i = 0u; i < count; ++i) {
+                const uint32_t v = read_idx(i);
+                if (v == ridx) {
+                    fan_len = 0u;
+                    continue;
+                }
+                if (fan_len == 0u) {
+                    fan_center = v;
+                    fan_len = 1u;
+                } else if (fan_len == 1u) {
+                    fan_prev = v;
+                    fan_len = 2u;
+                } else {
+                    dst[out_count++] = fan_center;
+                    dst[out_count++] = fan_prev;
+                    dst[out_count++] = v;
+                    fan_prev = v;
+                    fan_len++;
+                }
+            }
+        }
+        if (out_count > 0u) {
+            mglEncoderShadowDrawIndexedPrimitives(
+                shadow, 3u /* MTLPrimitiveTypeTriangle */, out_count, 1u /* UInt32 */,
+                slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
+                instances, base_vertex, base_instance);
+        }
+        return 1;
+    }
+
+    if (gl_mode == 0x0002u /* GL_LINE_LOOP */) {
+        if (count < 2u) return 1;
+        if (!has_restart) {
+            const uint64_t out_count = static_cast<uint64_t>(count) + 1u;
+            if (out_count > UINT32_MAX) return 1;
+            MGLUploadSlice slice{};
+            if (!mglMemoryPoolAllocUpload(pool, out_count * sizeof(uint32_t), 4u, cur_tl, &slice) ||
+                !slice.mtl_buffer || !slice.cpu_ptr || slice.offset > UINT32_MAX) {
+                return 1;
+            }
+            auto* dst = reinterpret_cast<uint32_t*>(slice.cpu_ptr);
+            for (uint32_t i = 0u; i < count; ++i) dst[i] = read_idx(i);
+            dst[count] = dst[0];
+            mglEncoderShadowDrawIndexedPrimitives(
+                shadow, 2u /* MTLPrimitiveTypeLineStrip */,
+                static_cast<uint32_t>(out_count), 1u /* UInt32 */,
+                slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
+                instances, base_vertex, base_instance);
+            return 1;
+        }
+        const uint64_t max_out = static_cast<uint64_t>(count) * 2u;
+        if (max_out > UINT32_MAX) return 1;
+        MGLUploadSlice slice{};
+        if (!mglMemoryPoolAllocUpload(pool, max_out * sizeof(uint32_t), 4u, cur_tl, &slice) ||
+            !slice.mtl_buffer || !slice.cpu_ptr || slice.offset > UINT32_MAX) {
+            return 1;
+        }
+        auto* dst = reinterpret_cast<uint32_t*>(slice.cpu_ptr);
+        uint32_t out_count = 0u;
+        uint32_t loop_len = 0u;
+        uint32_t loop_first = 0u;
+        uint32_t loop_prev = 0u;
+        auto close_loop = [&]() {
+            if (loop_len >= 2u) {
+                dst[out_count++] = loop_prev;
+                dst[out_count++] = loop_first;
+            }
+            loop_len = 0u;
+        };
+        for (uint32_t i = 0u; i < count; ++i) {
+            const uint32_t v = read_idx(i);
+            if (v == ridx) {
+                close_loop();
+                continue;
+            }
+            if (loop_len == 0u) {
+                loop_first = v;
+                loop_prev = v;
+                loop_len = 1u;
+            } else {
+                dst[out_count++] = loop_prev;
+                dst[out_count++] = v;
+                loop_prev = v;
+                loop_len++;
+            }
+        }
+        close_loop();
+        if (out_count > 0u) {
+            mglEncoderShadowDrawIndexedPrimitives(
+                shadow, 1u /* MTLPrimitiveTypeLine */, out_count, 1u /* UInt32 */,
+                slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
+                instances, base_vertex, base_instance);
+        }
+        return 1;
+    }
+
+    if (gl_mode >= 0x000Au && gl_mode <= 0x000Du) {
+        const uint32_t mtl_prim = mglRenderAdjacencyMetalPrimitiveType(gl_mode);
+        if (mtl_prim == 0xFFFFFFFFu) return 1;
+        uint32_t* expanded = nullptr;
+        uint64_t expanded_count = 0u;
+        if (mglRenderExpandAdjacencyElementIndices(
+                gl_mode, src, elem_width, count, &expanded, &expanded_count) != 0 ||
+            !expanded || expanded_count == 0u || expanded_count > UINT32_MAX) {
+            std::free(expanded);
+            return 1;
+        }
+        MGLUploadSlice slice{};
+        if (mglMemoryPoolAllocUpload(pool, expanded_count * sizeof(uint32_t), 4u, cur_tl, &slice) &&
+            slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
+            std::memcpy(slice.cpu_ptr, expanded,
+                        static_cast<size_t>(expanded_count) * sizeof(uint32_t));
+            mglEncoderShadowDrawIndexedPrimitives(
+                shadow, mtl_prim, static_cast<uint32_t>(expanded_count), 1u /* UInt32 */,
+                slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
+                instances, base_vertex, base_instance);
+        }
+        std::free(expanded);
+        return 1;
+    }
+
+    /* Native primitive mode with GL_UNSIGNED_BYTE indices: widen u8 -> u16. */
+    MGLUploadSlice slice{};
+    if (mglMemoryPoolAllocUpload(pool, static_cast<uint64_t>(count) * sizeof(uint16_t),
+                                 4u, cur_tl, &slice) &&
+        slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
+        auto* dst16 = reinterpret_cast<uint16_t*>(slice.cpu_ptr);
+        for (uint32_t i = 0u; i < count; ++i) {
+            const uint8_t b = src[i];
+            dst16[i] = (has_restart && static_cast<uint32_t>(b) == ridx)
+                ? static_cast<uint16_t>(0xFFFFu)
+                : static_cast<uint16_t>(b);
+        }
+        uint32_t mtl_prim = 3u;
+        switch (gl_mode) {
+            case 0x0000u: mtl_prim = 0u; break;
+            case 0x0001u: mtl_prim = 1u; break;
+            case 0x0003u: mtl_prim = 2u; break;
+            case 0x0005u: mtl_prim = 4u; break;
+            default:      mtl_prim = 3u; break;
+        }
+        mglEncoderShadowDrawIndexedPrimitives(
+            shadow, mtl_prim, count, 0u /* UInt16 */,
+            slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
+            instances, base_vertex, base_instance);
+    }
+    return 1;
+#else
+    (void)renderer_user; (void)shadow_ptr; (void)memory_pool_ptr; (void)timeline_ptr;
+    (void)gl_mode; (void)pkt_flags; (void)ibo_mtl; (void)index_offset;
+    (void)count; (void)instances; (void)base_vertex; (void)base_instance;
+    (void)restart_enable; (void)restart_fixed; (void)restart_index;
     return 0;
 #endif
 }

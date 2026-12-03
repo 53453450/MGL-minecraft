@@ -65,7 +65,7 @@ GLAPI void APIENTRY glGetClipPlane(GLenum plane, GLdouble *equation);
 
 #define REG_W 128
 #define REG_H 128
-#define MAX_TESTS 247
+#define MAX_TESTS 248
 #define SOAK_ITERATIONS 100000u
 #define SOAK_SAMPLE_INTERVAL 4096u
 #define SOAK_DEFAULT_GROWTH_LIMIT_MB 64u
@@ -33255,6 +33255,201 @@ cleanup:
     return fail;
 }
 
+static int test_v2_emulated_primitives_and_u8_indices(unsigned char *pixels,
+                                                      const char *out_path)
+{
+    (void)pixels;
+    (void)out_path;
+    static const char *vs =
+        "#version 330 core\n"
+        "layout(location=0) in vec2 pos;\n"
+        "void main() { gl_Position = vec4(pos, 0.0, 1.0); }\n";
+    static const char *fs =
+        "#version 330 core\n"
+        "out vec4 o;\n"
+        "void main() { o = vec4(0.0, 1.0, 0.0, 1.0); }\n";
+
+    GLuint prog = link_program(vs, fs);
+    if (!prog) return 2;
+    GLuint fbo_tex = 0;
+    GLuint fbo = make_fbo(REG_W, REG_H, &fbo_tex);
+    if (!fbo) {
+        glDeleteProgram(prog);
+        return 2;
+    }
+
+    GLuint vao = 0, vbo = 0, ebo = 0;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glGenBuffers(1, &vbo);
+    glGenBuffers(1, &ebo);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glViewport(0, 0, REG_W, REG_H);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glUseProgram(prog);
+
+    int fail = 0;
+    unsigned char px[4] = {0};
+
+    /* 1. glDrawArrays(GL_TRIANGLE_FAN, 0, 10): full octagon disc covering all 4
+     *    quadrants. Probes all 4 quadrants to catch fallback to GL_TRIANGLES
+     *    (which only draws wedge (v0,v1,v2)). */
+    static const float fan_verts[20] = {
+         0.00f,  0.00f,
+         0.85f,  0.00f,
+         0.60f,  0.60f,
+         0.00f,  0.85f,
+        -0.60f,  0.60f,
+        -0.85f,  0.00f,
+        -0.60f, -0.60f,
+         0.00f, -0.85f,
+         0.60f, -0.60f,
+         0.85f,  0.00f,
+    };
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(fan_verts), fan_verts, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (void *)0);
+
+    clear_color(0.0f, 0.0f, 0.0f);
+    glDrawArrays(GL_TRIANGLE_FAN, 0, 10);
+    glFinish();
+    const int probes[4][2] = {
+        { (int)(REG_W * 0.70f), (int)(REG_H * 0.70f) },
+        { (int)(REG_W * 0.30f), (int)(REG_H * 0.70f) },
+        { (int)(REG_W * 0.30f), (int)(REG_H * 0.30f) },
+        { (int)(REG_W * 0.70f), (int)(REG_H * 0.30f) },
+    };
+    for (int q = 0; q < 4; q++) {
+        glReadPixels(probes[q][0], probes[q][1], 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (px[1] < 200 || px[0] > 20) {
+            fprintf(stderr, "v2_emulated_primitives: DrawArrays TRIANGLE_FAN quadrant %d "
+                    "got (%u,%u,%u,%u) want green\n", q, px[0], px[1], px[2], px[3]);
+            fail = 1;
+        }
+    }
+
+    /* 2. glDrawArrays(GL_TRIANGLE_FAN, first=2, count=6): non-zero first offset. */
+    static const float offset_fan[] = {
+        -9.0f, -9.0f,  -9.0f, -9.0f, /* skipped dummy verts 0, 1 */
+         0.0f,  0.0f,                /* center (index 2) */
+         0.8f,  0.0f,
+         0.0f,  0.8f,
+        -0.8f,  0.0f,
+         0.0f, -0.8f,
+         0.8f,  0.0f,
+    };
+    glBufferData(GL_ARRAY_BUFFER, sizeof(offset_fan), offset_fan, GL_STATIC_DRAW);
+    clear_color(0.0f, 0.0f, 0.0f);
+    glDrawArrays(GL_TRIANGLE_FAN, 2, 6);
+    glFinish();
+    for (int q = 0; q < 4; q++) {
+        int x = (q == 0 || q == 3) ? (int)(REG_W * 0.60f) : (int)(REG_W * 0.40f);
+        int y = (q == 0 || q == 1) ? (int)(REG_H * 0.60f) : (int)(REG_H * 0.40f);
+        glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (px[1] < 200 || px[0] > 20) {
+            fprintf(stderr, "v2_emulated_primitives: DrawArrays TRIANGLE_FAN(first=2) "
+                    "quadrant %d got (%u,%u,%u,%u)\n", q, px[0], px[1], px[2], px[3]);
+            fail = 1;
+        }
+    }
+
+    /* 3. glDrawElements(GL_TRIANGLE_FAN, ..., GL_UNSIGNED_SHORT) with fixed restart
+     *    drawing two separate quads (left half and right half) separated by 0xFFFF. */
+    static const float two_fans[] = {
+        /* Left quad: x in [-0.9, -0.2], y in [-0.6, 0.6] */
+        -0.9f, -0.6f,  -0.2f, -0.6f,  -0.2f,  0.6f,  -0.9f,  0.6f,
+        /* Right quad: x in [0.2, 0.9], y in [-0.6, 0.6] */
+         0.2f, -0.6f,   0.9f, -0.6f,   0.9f,  0.6f,   0.2f,  0.6f,
+    };
+    static const uint16_t two_fan_idx[] = { 0, 1, 2, 3, 0xFFFFu, 4, 5, 6, 7 };
+    glBufferData(GL_ARRAY_BUFFER, sizeof(two_fans), two_fans, GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(two_fan_idx), two_fan_idx, GL_STATIC_DRAW);
+    glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+    clear_color(0.0f, 0.0f, 0.0f);
+    glDrawElements(GL_TRIANGLE_FAN, 9, GL_UNSIGNED_SHORT, (void *)0);
+    glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+    glFinish();
+    /* Left and right quads should be green; center gap should stay black. */
+    glReadPixels((int)(REG_W * 0.22f), REG_H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (px[1] < 200) {
+        fprintf(stderr, "v2_emulated_primitives: indexed TRIANGLE_FAN+restart left failed (%u,%u,%u)\n",
+                px[0], px[1], px[2]);
+        fail = 1;
+    }
+    glReadPixels((int)(REG_W * 0.78f), REG_H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (px[1] < 200) {
+        fprintf(stderr, "v2_emulated_primitives: indexed TRIANGLE_FAN+restart right failed (%u,%u,%u)\n",
+                px[0], px[1], px[2]);
+        fail = 1;
+    }
+    glReadPixels(REG_W / 2, REG_H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (px[1] > 20) {
+        fprintf(stderr, "v2_emulated_primitives: indexed TRIANGLE_FAN+restart center leaked (%u,%u,%u)\n",
+                px[0], px[1], px[2]);
+        fail = 1;
+    }
+
+    /* 4. glDrawArrays(GL_LINE_LOOP, 0, 4): verify the closing edge v3->v0 (left edge). */
+    static const float loop_verts[] = {
+        -0.5f, -0.5f,
+         0.5f, -0.5f,
+         0.5f,  0.5f,
+        -0.5f,  0.5f,
+    };
+    glBufferData(GL_ARRAY_BUFFER, sizeof(loop_verts), loop_verts, GL_STATIC_DRAW);
+    clear_color(0.0f, 0.0f, 0.0f);
+    glDrawArrays(GL_LINE_LOOP, 0, 4);
+    glFinish();
+    /* Scan a small horizontal window across x = -0.5 (REG_W/4) at y = 0 (REG_H/2)
+     * to account for line rasterization rounding; interior center must stay black. */
+    int found_closing = 0;
+    for (int dx = -2; dx <= 2; dx++) {
+        glReadPixels(REG_W / 4 + dx, REG_H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (px[1] > 200) found_closing = 1;
+    }
+    glReadPixels(REG_W / 2, REG_H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (!found_closing || px[1] > 20) {
+        fprintf(stderr, "v2_emulated_primitives: DrawArrays LINE_LOOP closing=%d center=(%u,%u,%u)\n",
+                found_closing, px[0], px[1], px[2]);
+        fail = 1;
+    }
+
+    /* 5. glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_BYTE, 0): u8 index widening. */
+    static const float quad_verts[] = {
+        -0.8f, -0.8f,
+         0.8f, -0.8f,
+         0.8f,  0.8f,
+        -0.8f,  0.8f,
+    };
+    static const uint8_t quad_u8[] = { 0, 1, 2, 0, 2, 3 };
+    glBufferData(GL_ARRAY_BUFFER, sizeof(quad_verts), quad_verts, GL_STATIC_DRAW);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(quad_u8), quad_u8, GL_STATIC_DRAW);
+    clear_color(0.0f, 0.0f, 0.0f);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_BYTE, (void *)0);
+    glFinish();
+    glReadPixels((int)(REG_W * 0.25f), (int)(REG_H * 0.75f), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (px[1] < 200) {
+        fprintf(stderr, "v2_emulated_primitives: DrawElements GL_UNSIGNED_BYTE failed (%u,%u,%u)\n",
+                px[0], px[1], px[2]);
+        fail = 1;
+    }
+
+    glUseProgram(0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteBuffers(1, &ebo);
+    glDeleteBuffers(1, &vbo);
+    glDeleteVertexArrays(1, &vao);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &fbo_tex);
+    glDeleteProgram(prog);
+    return fail;
+}
+
 static const TestCase TESTS[] = {
     SELF_CHECK_TEST("bindless_texture_handles", test_bindless_texture_handles),
     SELF_CHECK_TEST("bindless_ssbo_sample", test_bindless_ssbo_sample),
@@ -33592,6 +33787,8 @@ static const TestCase TESTS[] = {
                     test_blit_offscreen_to_default_orientation),
     SELF_CHECK_TEST("cross_fbo_shared_texture_clear_order",
                     test_cross_fbo_shared_texture_clear_order),
+    SELF_CHECK_TEST("v2_emulated_primitives_and_u8_indices",
+                    test_v2_emulated_primitives_and_u8_indices),
     /* depth_test/stencil use probe-style fns (test_depth_probe /
      * test_stencil_probe): hardcoded per-program values.
      * uniform_alias gates the cross-stage uniform-location fix (program.c
