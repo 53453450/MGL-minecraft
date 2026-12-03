@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
 
-#include "mgl_compile_plan.h"
+#include "mgl_compile_artifact.h"
 
 #include "mgl_buffer_slots.h"
 

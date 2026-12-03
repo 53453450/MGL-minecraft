@@ -14,7 +14,6 @@
 
 #include "mgl_render_pass_sync_ops.h"
 #include "mgl_renderer_binding_ops.h"
-#include "mgl_sampled_sampler.h"
 #include "mgl_renderer_state_areas.h"
 #include "mgl_stage_encode_drivers.h" /* stage binding drivers (log 131) */
 #include "mgl_buffer_map.h"        /* map/update-dirty entries */

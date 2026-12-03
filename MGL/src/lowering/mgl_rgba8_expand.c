@@ -7,7 +7,7 @@
 #include "glcorearb.h"
 #include "mgl_pixel_format.h"
 #include "mgl_texture_compat.h"
-#include "mgl_rgba8_expand.h"
+#include "mgl_pixel_format.h"
 
 /* Local copy: this file must link into the metalcpp smoke target, which does
  * not carry mgl_render_pixel.cpp. */

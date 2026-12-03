@@ -5,7 +5,7 @@
  * #if/#elif integer expressions, and diagnostics for ill-formed directives.
  */
 
-#include "mgl_glsl_cpp.h"
+#include "mgl_glsl_parser.h"
 
 #include <ctype.h>
 #include <stdio.h>

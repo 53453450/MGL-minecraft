@@ -25,7 +25,6 @@
  */
 
 #include <math.h>
-#include "mgl_texture_readback_ops.h" /* mglTextureReadDrawable */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,23 +41,18 @@
 #include "mgl_texture_compat.h"   /* expansion helpers */
 #include "mgl_readback.h"         /* pixel-format predicates */
 #include "mgl_readback_policy.h"  /* mglRenderTargetHasGPUContent */
-#include "mgl_raster_orientation_plan.h"  /* raster orientation plan */
 #include "pixel_utils.h"          /* sizeForInternalFormat */
 #include "mgl_render_values.h"    /* storage/usage enums */
 #include "mgl_region_value.h"     /* MGLOriginValue / MGLSizeValue / regions */
 #include "mgl_gpu_recovery.h"      /* guarded call (@try/@catch) */
 #include "mgl_capability.h"        /* MGLCapabilityHasBug + MGL_BUG_* (log 144) */
 #include "mgl_renderer_core_state.h" /* core area (capability snapshot) */
-#include "mgl_blit_color_state.h"   /* MGLBlitColorState (log 146) */
-#include "mgl_blit_pipelines.h"    /* scaled blit pipeline/sampler + params (log 147) */
-#include "mgl_blit_clip.h"         /* MGLBlitAxis / mglClipBlitAxis (log 148) */
 #include "mgl_rt_sync.h"           /* sampled-copy eligibility + FBO attachment (log 150) */
 #include "mgl_render_pass_manager_ops.h" /* mglRendererEndRenderEncodingLocked (log 150) */
-#include "mgl_env_flag.h"         /* mglEnvFlagEnabled (log 148) */
+#include "mgl_env_flags.h"
 #include "mgl_thread_affinity.h"    /* MGL_ASSERT_GL_THREAD */
 #include "mgl_metal_ref.h"        /* mglSafeReleaseMetalObj */
 #include "mgl_texture_bind.h"     /* mglRendererBindMTLTexture */
-#include "mgl_texture_readback_clear.h" /* pending FBO clear application */
 #include "mgl_trace_log.h"         /* mglTraceLog */
 #include "mgl_dirty_bits.h"
 #include "mgl_pso_format_class.h"

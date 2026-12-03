@@ -124,6 +124,21 @@ bool mglTraceEnvFlagEnabled(const char *name);
  * MGLRenderer.m. */
 void mglInitTraceLogIfNeeded(void);
 
+
+/* --- Merged from mgl_swap_diagnostics.h --- */
+/* Copy rp_color0 into drawable_texture when the default framebuffer's render
+ * pass still targets an offscreen texture at swap time.  `trace_swap` mirrors
+ * the caller's own trace decision for this swap call. */
+void mglSwapCopyRenderPassColorToDrawableIfNeeded(void *renderer, void *rp_color0,
+                                                  void *drawable_texture,
+                                                  uint64_t swap_call,
+                                                  bool trace_swap);
+
+/* Low-frequency dual texture sampling for black-screen diagnostics. */
+void mglSwapScheduleTextureSampleDiagnostics(void *renderer, void *rp_color0,
+                                             void *drawable_texture,
+                                             uint64_t swap_call);
+
 #ifdef __cplusplus
 }
 #endif

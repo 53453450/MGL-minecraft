@@ -8,13 +8,13 @@
 #include "mgl_render_pass_ops_shared.h"
 
 #include "mgl_buffer_slots.h"
-#include "mgl_program_resource.h"
+#include "mgl_program_reflection.h"
 #include "mgl_pso_format_class.h"
 #include "mgl_renderer_state_areas.h"
 #include "mgl_sampler_compat.h"
 #include "mgl_shader_abi.h"
 #include "mgl_texture_compat.h"
-#include "mgl_raster_orientation_state.h"
+#include "mgl_pso_build_ops.h"
 #include "mgl_render_api_binding.h"
 
 #include <math.h>

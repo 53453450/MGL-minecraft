@@ -14,7 +14,6 @@
 
 #include "mgl_metal_ref.h"       /* MGLMetalKindTexture, mglMetalCountCreate */
 #include "mgl_pixel_format.h"       /* mglTextureBytesPerPixelForFormat */
-#include "mgl_texture_mip_ops.h"     /* mglTextureLogMipDiagnostics */
 #include "mgl_texture_compat.h"
 #include "mgl_texture_upload_ops.h"
 #include "mgl_texture_plan.h"
@@ -26,7 +25,6 @@
 #include "mgl_renderer_backend.h"
 #include "mgl_ports_batch_flush.h"
 #include "mgl_renderer_state_areas.h"
-#include "mgl_texture_create_ops.h" /* mglTextureReplaceRegionValue */
 #include "mgl_render_pass_manager_ops.h" /* ensure-writable-command-buffer */
 #include "pixel_utils.h"               /* MGLPixelFormatR8Unorm */
 #include "mgl_thread_affinity.h"        /* MGL_ASSERT_GL_THREAD */

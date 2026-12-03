@@ -13,8 +13,7 @@
  * (banner ~152–306).  Backend keeps thin using-declarations into mgl::air.
  */
 
-#include "mgl_air_resource.h"
-#include "mgl_air_type.h"
+#include "mgl_air_codegen.h"
 
 #include <cstdio>
 #include <cstring>

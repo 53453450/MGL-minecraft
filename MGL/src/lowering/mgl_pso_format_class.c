@@ -18,7 +18,7 @@
 
 #include "mgl_pso_format_class.h"
 
-#include "mgl_program_resource.h"  /* mglProgramStageUsesBuiltin */
+#include "mgl_program_reflection.h"
 #include "mgl_render_api_texture.h" /* mglRenderPixelFormatIsDepthOrStencil */
 #include "mgl_shader_abi.h"        /* MGL_AIR_BUILTIN_* */
 

@@ -29,7 +29,7 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 
-#include "mgl_sampled_fallback.h"
+#include "mgl_binding_policy.h"
 #include "mgl_renderer_state_areas.h"    /* state areas */
 #include "mgl_renderer_backend.h"  /* fallback resource / sampled-texture caches */
 #include "mgl_frame_activity.h"  /* MGL_PERF_INC */

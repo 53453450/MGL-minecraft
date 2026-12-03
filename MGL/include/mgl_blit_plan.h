@@ -13,6 +13,7 @@
 #ifndef MGL_BLIT_PLAN_H
 #define MGL_BLIT_PLAN_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "mgl_render_values.h" /* MGLTextureType* */
@@ -112,6 +113,32 @@ void mglBlitFillDSMaskInput(MGLBlitDSInput *in, int has_depth, int has_stencil,
 
 /* Fills every gate; returns 0 on success, -1 on bad arguments. */
 int mglBlitPlanDepthStencil(const MGLBlitDSInput *in, MGLBlitDSPlan *out);
+
+
+/* --- Merged from mgl_blit_clip.h --- */
+/* One axis (X or Y) of a blit operation.  src0/src1 and dst0/dst1 may be
+ * in either order (flipped blits are valid in GL). */
+typedef struct MGLBlitAxis_t {
+    double src0;
+    double src1;
+    double dst0;
+    double dst1;
+} MGLBlitAxis;
+
+/* Clips the blit axis against the destination bounds [0, dstLimit].
+ * Adjusts src0/src1 proportionally to match the clipped dst0/dst1.
+ * Returns false if the axis is degenerate or the clipped region is empty. */
+bool mglClipBlitAxisToDestination(MGLBlitAxis *axis, double dstLimit);
+
+/* Clips the blit axis against the source bounds [0, srcLimit].
+ * Adjusts dst0/dst1 proportionally to match the clipped src0/src1.
+ * Returns false if the axis is degenerate or the clipped region is empty. */
+bool mglClipBlitAxisToSource(MGLBlitAxis *axis, double srcLimit);
+
+/* Clips the blit axis against both source and destination bounds.
+ * Equivalent to calling mglClipBlitAxisToDestination then
+ * mglClipBlitAxisToSource.  Returns false if either step rejects. */
+bool mglClipBlitAxis(MGLBlitAxis *axis, double srcLimit, double dstLimit);
 
 #ifdef __cplusplus
 }

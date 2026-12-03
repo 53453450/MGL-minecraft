@@ -24,7 +24,7 @@
 #include "glm_context.h"
 #include "mgl_types_texture.h"
 #include "mgl_sampler_backend.h"
-#include "mgl_shader_resource.h"   /* MGLShaderResource */
+#include "mgl_program_reflection.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,10 +55,8 @@ typedef struct MGLTextureSampledFacts {
     void *param_sampler_mtl;    /* the texture's own sampler state (borrowed) */
 } MGLTextureSampledFacts;
 
-void mglTextureSampledFacts(const Texture *tex, MGLTextureSampledFacts *out);
 
 /* The sampler object's Metal state when it is up to date, else NULL. */
-void *mglSamplerCleanMtl(const Sampler *sampler);
 
 #ifdef __cplusplus
 }

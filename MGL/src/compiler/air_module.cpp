@@ -34,12 +34,8 @@
 #include "mgl_buffer_layout.h"
 #include "mgl_legacy_compat.h"
 #include "mgl_frontend_session.h"
-#include "mgl_env_flag.h"
-#include "mgl_air_type.h"
-#include "mgl_air_sparse_residency.h"
-#include "mgl_air_resource.h"
-#include "mgl_air_varsym.h"
-#include "mgl_air_stmt.h"
+#include "mgl_env_flags.h"
+#include "mgl_air_codegen.h"
 #include "mgl_air_backend_internal.h"
 
 namespace mgl::air {

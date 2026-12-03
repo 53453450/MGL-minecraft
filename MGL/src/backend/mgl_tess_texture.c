@@ -13,7 +13,7 @@
  * (bindMTLTexture:) became the C entry, and MGL_STATE(drawCtx) its twin.
  */
 
-#include "mgl_tess_texture.h"
+#include "mgl_tess_dispatch.h"
 #include "mgl_texture_bind.h"   /* mglRendererBindMTLTexture */
 #include "mgl_texture_backend.h"
 #include "mgl_render_api_binding.h"

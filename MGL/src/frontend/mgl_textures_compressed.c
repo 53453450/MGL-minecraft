@@ -56,8 +56,6 @@
 #include "mgl_pixel_format.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_lifecycle.h"
-#include "mgl_texture_debug.h"
-#include "mgl_texture_transfer.h"
 #include "mgl_texture_compat.h"
 #include "mgl_readback_policy.h"
 #include "mgl_rt_sync.h"

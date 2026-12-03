@@ -19,10 +19,8 @@
 #include "mgl_state_apply.h"
 #include "mgl_rt_sync.h"   /* mglRenderTargetMarkGPUAuthoritative */
 #include "mgl_render_encoder_ops.h"
-#include "mgl_attachment_binding.h"   /* mglRendererBindFramebufferAttachmentTextures */
 #include "mgl_buffer_map.h"           /* map / dirty base buffers */
 #include "mgl_texture_bind.h"          /* mglRendererBindMTLTexture */
-#include "mgl_draw_buffer.h"          /* Metal draw-buffer mapping */
 #include "mgl_sync.h"                 /* MGLMetalAttachmentSubresource */
 #include "mgl_renderer_backend.h"     /* default draw buffer attachments */
 #include "mgl_renderer_binding_ops.h"  /* mglRendererBindActiveTexturesToMTL */
@@ -32,10 +30,10 @@
 #include "mgl_render_api_lifecycle.h" /* mglRenderLoadAIRMainFunction */
 #include "mgl_byte_hash.h"         /* mglHashStepU64 */
 #include "mgl_draw_tess.h"         /* mglTessRasterGLMode */
-#include "mgl_vertex_layout.h"     /* mglRendererGenerateVertexDescriptorState */
+#include "mgl_vertex_format.h"
 #include "mgl_render_pass_manager.h" /* pass-manager transaction entries */
 #include "mgl_render_pass_clear.h"   /* mglRenderPassPlanClearValues */
-#include "mgl_program_resource.h"   /* mglProgramStageBuiltinMask */
+#include "mgl_program_reflection.h"
 #include "mgl_shader_abi.h"         /* mglAIRPerVertexStrideForResources, mglShaderCompileGLSL */
 #include "mgl_buffer_slots.h"       /* mglProgramStageHasSamplers (shared with the link gate) */
 #include "mgl_metal_ref.h"         /* mglReleaseMetalObjNoNull */
@@ -43,7 +41,6 @@
 #include "mgl_render_pass_plan.h"    /* mglRenderProcessGLState*, plans */
 #include "mgl_buffer_slots.h"        /* kMGL*BufferIndex */
 #include "mgl_renderer_binding_ops.h"  /* mglRendererSyncResourceBindingsForContext */
-#include "mgl_swap_diagnostics.h"     /* swap colour copy + diagnostics */
 #include <dispatch/dispatch.h>       /* dispatch_async_f */
 #include "mgl_trace_log.h"         /* mglTraceLog, kMGLDiagnosticStateLogs */
 #include "mgl_gpu_recovery.h"      /* mglRendererRecordGPUError */
@@ -65,14 +62,12 @@
 #include "mgl_readback_policy.h"
 #include "mgl_program_backend.h"
 #include "mgl_texture_backend.h"
-#include "mgl_raster_orientation_state.h"
 #include "mgl_sparse_residency.h"
 #include "mgl_texture_binding_resolve.h"
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_command.h"
 #include "mgl_ports_present.h"
-#include "mgl_draw_support.h"            /* mglDrawAdvancedBlendEquation */
-#include "mgl_ms_sample_loop.h"            /* post-depth coverage inputs */
+#include "mgl_draw_issue.h"
 #include "mgl_render_api_v2.h"
 
 extern void mglLogRenderPassLifecycle(const char *tag, uint64_t call,

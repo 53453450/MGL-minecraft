@@ -8,7 +8,7 @@
  * See LICENSE-APACHE-2.0, LICENSE, and LICENSING.md.
  */
 
-#include "mgl_uniform_reflection.h"
+#include "mgl_program_reflection.h"
 #include "mgl_binding_policy.h"  /* mglRenderResourceLooksSamplerLike */
 
 #include <ctype.h>

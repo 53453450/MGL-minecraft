@@ -6,7 +6,6 @@
 
 #include "mgl_state_apply.h"
 
-#include "mgl_attachment_binding.h"
 #include "mgl_buffer_map.h"
 #include "mgl_dirty_bits.h"
 #include "mgl_encode_context.h"

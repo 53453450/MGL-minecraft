@@ -18,10 +18,44 @@
 #define MGL_ENV_FLAGS_H
 
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* --- Merged from mgl_env_flag.h --- */
+/* Drop process-lifetime getenv memo entries (STATE_DATAFLOW T13-3).
+ * Tests that setenv/unsetenv mid-process must call this after mutating env. */
+void mgl_env_flag_cache_invalidate(void);
+
+/* Uncached parse of an already-fetched getenv string. */
+static inline int mgl_env_flag_value_enabled(const char *value)
+{
+    if (!value || value[0] == '\0') {
+        return 0;
+    }
+    if (strcmp(value, "0") == 0 ||
+        strcasecmp(value, "false") == 0 ||
+        strcasecmp(value, "no") == 0 ||
+        strcasecmp(value, "off") == 0) {
+        return 0;
+    }
+    return 1;
+}
+
+/* Memoized getenv + parse. Defined in mgl_env_flag.c. */
+int mgl_env_flag_enabled(const char *name);
+int mgl_env_flag_enabled_default_on(const char *name);
+
+/* Monotonic cache generation, bumped on every memo insert and on
+ * mgl_env_flag_cache_invalidate().  Registries that keep their own memo
+ * tables (mgl_env_flags.c) compare against this instead of hooking the
+ * invalidation path. */
+uint64_t mgl_env_flag_generation(void);
+
 
 typedef enum {
     MGL_ENV_DISABLE_ZERO_UPLOAD_JAVA_STACK = 0,

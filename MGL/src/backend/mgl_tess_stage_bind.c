@@ -34,8 +34,8 @@
 #include <CoreFoundation/CoreFoundation.h>
 
 #include "mgl_render_pass_manager_ops.h"  /* mglRendererEndRenderEncodingLocked */
-#include "mgl_tess_stage_bind.h"
-#include "mgl_stage_copy_back.h"
+#include "mgl_tess_dispatch.h"
+#include "mgl_stage_encode_drivers.h"
 #include "mgl_renderer_ports.h"     /* state areas + stage-binding host entries */
 #include "mgl_renderer_backend.h"   /* program binding sizes, storage-image texture */
 #include "mgl_render_api_command.h"

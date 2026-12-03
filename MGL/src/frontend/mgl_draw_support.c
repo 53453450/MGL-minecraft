@@ -19,10 +19,9 @@
  * fprintf on the same stderr sink with the same fields.
  */
 
-#include "mgl_draw_support.h"
 #include "mgl_frame_activity.h"
 #include "mgl_renderer_backend.h"
-#include "mgl_vertex_attrib_binding.h"
+#include "mgl_vertex_attrib_plan.h"
 #include "mgl_encode_context.h"
 #include "mgl_renderer_binding_ops.h"
 #include "mgl_draw_issue.h"
@@ -40,9 +39,8 @@
 #include "mgl_pso_format_class.h"
 #include "mgl_state_compat.h"     /* mglLogRenderStateRepair */
 #include "error.h"                /* mglDispatchError */
-#include "mgl_program_resource.h"  /* mglProgramStageUsesBuiltin */
+#include "mgl_program_reflection.h"
 #include "mgl_shader_abi.h"
-#include "mgl_draw_buffer.h"        /* mglMetalDrawBufferAt */
 
 #include <math.h>
 #include <stdio.h>

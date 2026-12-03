@@ -31,7 +31,7 @@
 #include "mgl_texture_sampler.h"
 #include "mgl_texture_compat.h"
 #include "mgl_texture_plan.h"
-#include "mgl_sampled_fallback.h"
+#include "mgl_binding_policy.h"
 #include "mgl_pixel_format.h"
 #include "mgl_render_values.h"
 #include "mgl_ports_present.h"

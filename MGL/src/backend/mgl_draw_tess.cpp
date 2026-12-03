@@ -13,7 +13,7 @@
 #include "glcorearb.h"
 #include "glm_limits.h"
 #include "mgl_draw_encode.h"
-#include "mgl_program_resource.h"
+#include "mgl_program_reflection.h"
 #include "mgl_render_api_command.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_buffer.h"
@@ -22,9 +22,7 @@
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_renderer_backend.h"
 #include "mgl_shader_abi.h"
-#include "mgl_shader_resource.h"
 #include "mgl_buffer_slots.h"
-#include "mgl_env_flag.h"
 #include "mgl_env_flags.h"
 
 #include <cstdint>

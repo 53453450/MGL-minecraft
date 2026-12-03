@@ -25,6 +25,8 @@
 typedef double CFTimeInterval;
 #endif
 #include <stdint.h>
+#include "mgl_pso_format_class.h"
+
 
 #ifdef __cplusplus
 extern "C" {
@@ -64,8 +66,6 @@ int mglRenderPassPipelineKeyWordsForContext(
  * reach the key block — no program bound or an early-out fired).  The
  * batch flush reads this right after processGLState to capture the
  * batch's PSO key at zero extra cost. */
-int mglRenderPassLastPipelineKeyWords(
-    uint64_t key_words[MGL_RENDER_PIPELINE_CACHE_KEY_WORDS]);
 
 struct MGLRenderPipelineDescriptorState;
 
@@ -97,6 +97,26 @@ void mglRenderPassInsertPipelineStateIntoCache(
  * which links this library directly. */
 void mglRenderPassForceSafeFallbackForTest(int enabled);
 int mglRenderPassSafeFallbackForcedForTest(void);
+
+
+/* --- Merged from mgl_raster_orientation_state.h --- */
+static inline int mglRasterTargetStoresGLOrder(const MGLGlMachineState *state)
+{
+    /* A user framebuffer's attachments; the default framebuffer is the
+     * window-system target. */
+    return state && state->framebuffer != NULL;
+}
+
+static inline MGLRasterOrientationPlan
+mglRasterOrientationForState(const MGLGlMachineState *state)
+{
+    MGLRasterOrientationInput in;
+    in.clip_origin = (uint32_t)state->var.clip_origin;
+    in.target_gl_order = mglRasterTargetStoresGLOrder(state);
+    MGLRasterOrientationPlan plan;
+    (void)mglRasterOrientationPlanBuild(&in, &plan);
+    return plan;
+}
 
 #ifdef __cplusplus
 }

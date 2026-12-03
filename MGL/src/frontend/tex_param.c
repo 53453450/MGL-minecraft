@@ -22,7 +22,6 @@
 #include "utils.h"
 #include "mgl_render_api_pixel.h"
 #include "mgl_trace_log.h"
-#include "mgl_env_flag.h"
 #include "mgl_env_flags.h"
 #include "pixel_utils.h"
 #include "mgl_pixel_format.h"

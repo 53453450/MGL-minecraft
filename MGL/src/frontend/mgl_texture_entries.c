@@ -21,9 +21,8 @@
  */
 
 #include "glm_context.h"
-#include "mgl_blit_color_state.h"
 #include "mgl_blit_drivers.h"
-#include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "mgl_gpu_recovery.h"
 #include "mgl_pixel_format.h"
 #include "mgl_region_value.h"
@@ -32,10 +31,6 @@
 #include "mgl_renderer_backend.h"
 #include "mgl_renderer_state_areas.h"
 #include "mgl_texture_binding_resolve.h"
-#include "mgl_texture_create_ops.h"
-#include "mgl_texture_mip_ops.h"
-#include "mgl_texture_readback_clear.h"
-#include "mgl_texture_readback_ops.h"
 #include "mgl_texture_upload_ops.h"
 #include "mgl_texture_plan.h"
 

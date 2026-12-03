@@ -8,7 +8,6 @@
  * See LICENSE-APACHE-2.0, LICENSE, and LICENSING.md.
  */
 
-#include "mgl_draw_cull.h"
 
 #include "mgl_draw_encode.h" /* MGL_DRAW_INDEX_UINT32 */
 #include "mgl_draw_tess.h"

@@ -16,7 +16,7 @@
 
 #include "mgl_trace_log.h"
 #include <dispatch/dispatch.h>  /* dispatch_once: libdispatch is a C API */
-#include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 
 #include <stdio.h>
 #include <string.h>

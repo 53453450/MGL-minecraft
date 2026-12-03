@@ -49,7 +49,6 @@
 #include "mgl_draw_gs.h" /* GS topology predicates for the defer gate */
 #include "mgl_render_api_draw.h"  /* mglRenderCheckedProduct (AUDIT-059) */
 #include "mgl_render_api_binding.h" /* mglResolveProgramForStageFromState */
-#include "mgl_draw_buffer.h"        /* mglMetalDrawBufferCount / At */
 #include "mgl_shader_abi.h"         /* mglAdvancedBlendEquationIndex */
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_texture.h"
@@ -57,7 +56,7 @@
 #include "mgl_draw_issue.h"
 #include "mgl_render_pass_sync_ops.h"
 #include "mgl_renderer_backend.h"
-#include "mgl_rt_write_mark.h"
+#include "mgl_renderer_attachment.h"
 #include "mgl_ports_batch_flush.h"
 #include "fe_validate.h"
 #include "recorder.h"

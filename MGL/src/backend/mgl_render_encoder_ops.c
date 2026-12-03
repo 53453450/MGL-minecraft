@@ -18,7 +18,7 @@
 
 #include "mgl_renderer_binding_ops.h"   /* mglRendererBindingInvalidateLastBoundState */
 #include "mgl_buffer_slots.h"
-#include "mgl_draw_buffer.h"         /* mglMetal* draw-buffer mapping */
+#include "mgl_draw_issue.h"
 #include "mgl_frame_activity.h"      /* MGL_PERF_INC / MGL_ENC_REASON_* */
 #include "mgl_gpu_recovery.h"        /* record GPU error / success */
 #include "mgl_metal_ref.h"

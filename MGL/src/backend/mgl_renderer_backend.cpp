@@ -20,7 +20,7 @@
 
 #include "glm_context_fwd.h"
 #include "mgl_metal.h"
-#include "mgl_program_resource.h"
+#include "mgl_program_reflection.h"
 #include "mgl_render_api_command.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_texture.h"
@@ -29,7 +29,6 @@
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_render_api_v2.h"
 #include "mgl_backend_handles.h"
-#include "mgl_shader_resource.h"
 
 /* The single MGLBackendLeaseScope definition, shared with the render
  * translation units through the opaque-context lease API. */

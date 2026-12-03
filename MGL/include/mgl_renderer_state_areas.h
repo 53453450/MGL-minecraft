@@ -11,12 +11,20 @@
 
 #include "glm_context.h"
 #include "mgl_trace_strategy.h"
-#include "mgl_batching_state.h"
 #include "mgl_renderer_core_state.h"
 #include "mgl_command_state.h"
 #include "mgl_pipeline_cache_state.h"
-#include "mgl_gpu_recovery_state.h"
-#include "mgl_tessellation_state.h"
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#if defined(__APPLE__)
+#include <CoreFoundation/CFBase.h>
+#endif
+#ifndef CFTimeInterval
+typedef double CFTimeInterval;
+#endif
+#include "mgl_binding_stage.h"   /* MGLStageBindingCopyBackList */
+#include "mgl_types_program.h"   /* Program */
 
 struct MGLRenderPipelineBlendState_t;
 struct MGLRenderPipelineDescriptorState;
@@ -25,6 +33,58 @@ struct MGLRenderDepthStencilDescriptorState_t;
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+typedef struct MGLBatchingState_t {
+    uint8_t absoluteVertexBindingOffsets;
+    /* Set when a flush puts work on the current command buffer. */
+    uint8_t currentCommandBufferHasWork;
+} MGLBatchingState;
+
+typedef struct MGLGPURecoveryState_t {
+    void *commandRecoveryOwner;
+    GLuint interfaceMismatchBlockedProgram;
+    CFTimeInterval interfaceMismatchBlockedUntil;
+    uint32_t interfaceMismatchBlockedStreak;
+    CFTimeInterval pipelineRetryAfter;
+    CFTimeInterval interfaceMismatchRetryAfter;
+    GLuint interfaceMismatchProgramName;
+    uint32_t interfaceMismatchColor0Format;
+    uint32_t interfaceMismatchDepthFormat;
+    uint32_t interfaceMismatchStencilFormat;
+    uint32_t interfaceMismatchStreak;
+    GLuint programMismatchProgramName;
+    CFTimeInterval programMismatchRetryAfter;
+    uint32_t programMismatchStreak;
+} MGLGPURecoveryState;
+
+typedef struct MGLTessellationState_t {
+    size_t tessVertexCaptureOffset;
+    bool tessVertexCaptureActive;
+    bool cullDistanceCaptureActive;
+    uint32_t cullDistanceCaptureFirstInstance;
+    uint32_t cullDistanceCaptureInstanceStride;
+    size_t tcsOutputOffset;
+    size_t tcsOutputStride;
+    GLuint tcsOutVertices;
+    bool nativeTESActive;
+    Program *nativeTESProgram;
+    MGLStageBindingCopyBackList nativeTESCopyBacks;
+    bool tessIndexedDraw;
+    size_t tessInstanceRecords;
+    bool tessComputeActive;
+    Program *tessComputeProgram;
+    bool tessVertexRenderActive;
+    bool pendingGSInputActive;
+    void *pendingGSInput;
+    size_t pendingGSInputOffset;
+    size_t pendingGSInputStride;
+    GLsizei pendingGSVertexCount;
+} MGLTessellationState;
+
+typedef struct MGLGeometryState_t {
+    bool expansionActive;
+    Program *program;
+} MGLGeometryState;
 
 /* === Renderer state areas (the "one struct, one port" pattern) ===
  * States whose records are plain C structs are handed out as pointers, so C

@@ -19,7 +19,7 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 
-#include "mgl_tess_compute_ops.h"
+#include "mgl_tess_dispatch.h"
 #include "mgl_ports_present.h"
 #include "mgl_renderer_state_areas.h"   /* state areas + keep-alive set */
 #include "mgl_buffer_slots.h"     /* kMGLPointSizeBufferIndex */

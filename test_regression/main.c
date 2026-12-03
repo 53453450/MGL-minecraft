@@ -37,7 +37,7 @@
 #include "glm_context.h"
 #include "MGLContext.h"         /* MGLswapBuffers */
 #include "mgl_platform_shell_result.h"
-#include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "mgl_pso_build_ops.h"   /* mglRenderPassForceSafeFallbackForTest */
 #include "mgl_render_api_v2.h"   /* mglRenderV2OnlyEnabled */
 #include "mgl_render_api_texture.h"

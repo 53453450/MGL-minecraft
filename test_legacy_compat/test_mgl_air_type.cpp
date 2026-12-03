@@ -24,7 +24,7 @@
  *     -L/usr/lib/llvm-19/lib -lLLVM-19 -o build/test_mgl_air_type
  */
 
-#include "mgl_air_type.h"
+#include "mgl_air_codegen.h"
 
 #include <cstdio>
 #include <cstring>

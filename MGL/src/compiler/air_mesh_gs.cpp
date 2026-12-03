@@ -43,8 +43,7 @@
 
 #include "abi/mgl_air_mesh_gs_abi.h"
 #include "mgl_air_target.h"
-#include "mgl_air_type.h"
-#include "mgl_air_varsym.h"
+#include "mgl_air_codegen.h"
 #include "mgl_frontend_session.h"
 #include "mgl_glsl_ast.h"
 #include "mgl_ir.h"

@@ -15,10 +15,9 @@
  */
 
 #include "mgl_render_pass_sync_ops.h"
-#include "mgl_texture_readback_ops.h"
 
 #include "mgl_draw_issue.h"
-#include "mgl_blit_color_state.h"  /* mglBlitResolvedReadbackTexture */
+#include "mgl_blit_drivers.h"
 #include "mgl_metal_ref.h"         /* mglReleaseMetalObjNoNull */
 #include "mgl_pixel_format.h"      /* mglWriteExternalComponent */
 #include "pixel_utils.h"           /* mglPixelTypeDatumBytes */
@@ -47,8 +46,7 @@
 #include "mgl_render_encoder_ops.h" /* mglRenderPass* C entries */
 #include "mgl_thread_affinity.h"        /* MGL_ASSERT_GL_THREAD */
 #include "mgl_texture_bind.h"           /* mglRendererBindMTLTexture */
-#include "mgl_draw_buffer.h"            /* mglDefaultDrawBufferIndexForGL */
-#include "mgl_texture_readback_clear.h" /* pending-clear helpers */
+#include "mgl_texture_upload_ops.h"
 #include "mgl_pso_format_class.h"       /* mglRenderColorAttachmentBitSet */
 #include "mgl_frame_activity.h"
 #include "mgl_gpu_recovery.h"

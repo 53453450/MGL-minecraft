@@ -14,7 +14,7 @@
  * thin AirMatrixDeps facade; emitExpr stays in the monolith.
  */
 
-#include "mgl_air_matrix.h"
+#include "mgl_air_codegen.h"
 
 #include <cstring>
 

@@ -11,7 +11,7 @@
  * whose output is already empty.
  */
 
-#include "mgl_debug_fbo_stats.h"
+#include "mgl_trace_strategy.h"
 
 #include <stdio.h>
 #include <stdlib.h>

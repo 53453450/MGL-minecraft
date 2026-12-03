@@ -6,9 +6,9 @@
  * See mgl_state_log.h for the API contract.
  */
 
-#include "mgl_state_log.h"
+#include "mgl_trace_strategy.h"
 
-#include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 
 #include <dispatch/dispatch.h>
 #include <stdio.h>

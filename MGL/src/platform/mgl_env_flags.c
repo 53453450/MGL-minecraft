@@ -8,7 +8,6 @@
 
 #include "mgl_env_flags.h"
 
-#include "mgl_env_flag.h" /* truthy parser + cache generation */
 
 #include <stdatomic.h>
 #include <stdlib.h>

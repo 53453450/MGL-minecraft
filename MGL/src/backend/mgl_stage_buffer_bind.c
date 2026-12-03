@@ -34,8 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "mgl_stage_buffer_bind.h"
-#include "mgl_stage_copy_back.h"
+#include "mgl_stage_encode_drivers.h"
 #include "mgl_ports_batch_flush.h"
 #include "mgl_renderer_state_areas.h"     /* state areas, isolated buffer, copy-back */
 #include "mgl_renderer_backend.h"   /* program binding sizes/counts, fallback buffer */
@@ -44,7 +43,7 @@
 #include "mgl_render_api_readback.h"
 #include "mgl_binding_stage.h"      /* the stage-bind plan API */
 #include "mgl_renderer_binding_ops.h"  /* invalidate-last-bound helpers */
-#include "mgl_shader_resource.h"    /* client binding / metal slot per element */
+#include "mgl_program_reflection.h"
 #include "mgl_buffer_slots.h"       /* kMGLMaxMetalVertexBufferCount, … */
 #include "mgl_buffer_map.h"         /* mglNoteBufferEncoded */
 #include "mgl_texture_bind.h"       /* mglRendererBindMTLBuffer */

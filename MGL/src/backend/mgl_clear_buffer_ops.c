@@ -16,12 +16,12 @@
 #include "mgl_render_pass_sync_ops.h"
 #include "mgl_clear_buffer_ops.h"
 
-#include "mgl_attachment_binding.h" /* mglRendererBindFramebufferAttachmentTextures */
+#include "mgl_stage_encode_drivers.h"
 #include "mgl_renderer_binding_ops.h"  /* binding set / invalidate entries */
-#include "mgl_blit_pipelines.h"     /* mglBlitClearRectPipeline / DepthState */
+#include "mgl_blit_drivers.h"
 #include "mgl_rt_sync.h"  /* mglRenderTargetMarkGPUAuthoritative */
 #include "mgl_metal_ref.h"          /* mglReleaseMetalObjNoNull */
-#include "mgl_draw_buffer.h"        /* mglMetal* draw-buffer mapping */
+#include "mgl_draw_issue.h"
 #include "mgl_renderer_backend.h"
 #include "mgl_renderer_ports.h"
 #include "mgl_sync.h"               /* MGLMetalAttachmentSubresource */
@@ -35,14 +35,13 @@
 #include "mgl_renderer_host.h"          /* mglMarkTextureLevelRenderTargetWritten */
 #include "mgl_render_pass_manager_ops.h"
 #include "mgl_render_encoder_ops.h" /* mglRenderPassNewCommandBufferLocked */
-#include "mgl_ms_sample_loop.h" /* broadcast after scissored MS clear */
 
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include "mgl_pso_format_class.h"
 #include "mgl_texture_backend.h"
-#include "mgl_raster_orientation_state.h"
+#include "mgl_pso_build_ops.h"
 
 /* The .m's file-local constants this TU needs (values copied verbatim from
  * MGLRenderer.m's enum). */

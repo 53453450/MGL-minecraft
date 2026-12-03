@@ -13,7 +13,6 @@
  *     MGL/src/mgl_glsl_lexer.c MGL/src/mgl_ir.c \
  *     -o build/test_mglsema
  */
-#include "mgl_glsl_cpp.h"
 #include "mgl_glsl_parser.h"
 #include "mgl_glsl_sema.h"
 #include "mgl_ir.h"

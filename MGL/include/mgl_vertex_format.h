@@ -305,8 +305,6 @@ uint32_t mglRenderDoubleVertexAttribFloatFormat(uint32_t size);
 uint32_t mglRenderIntegerAttribConversionFormat(
     uint64_t src_type, uint64_t shader_gl_type, uint32_t size);
 const char *mglRenderVertexFormatName(uint32_t format);
-uint64_t mglRenderVertexDescriptorSignature(const void *descriptor);
-uint64_t mglRenderPipelineDescriptorSignature(const void *descriptor);
 
 /* === Vertex format mapping (static inline, hot-path) === */
 
@@ -388,6 +386,17 @@ uint64_t mglPipelineDescriptorSignatureFromState(
 /* Inverts MTLWinding (CW↔CCW) when `invert` is true; otherwise returns
  * winding unchanged. */
 uint32_t mglMaybeInvertMTLWinding(uint32_t winding, bool invert);
+
+
+/* --- Merged from mgl_vertex_layout.h --- */
+/* Build the vertex descriptor for the current program/VAO/tessellation state.
+ * Returns 1 on success. */
+int mglRendererGenerateVertexDescriptorState(
+    void *renderer, MGLRenderPipelineDescriptorState *state);
+
+/* Repair out-of-range blend factors/equations, then upload every attachment's
+ * blend state to the pipeline cache. */
+void mglRendererUpdateBlendStateCache(void *renderer);
 
 #ifdef __cplusplus
 }

@@ -21,6 +21,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "glcorearb.h"
 #include <stdbool.h>
 
 #include "glm_params.h"
@@ -58,6 +59,14 @@ int mglReadbackRG11B10TypeAccepted(uint32_t type);
 int mglReadback16or32TypeAccepted(uint32_t type);
 int mglReadbackUnorm8ScalarTypeAccepted(uint32_t type);
 int mglReadbackUnorm8PackedTypeAccepted(uint32_t type);
+
+/* Expands one source pixel of `internal_format` into RGBA8 (alpha defaulting
+ * per format).  Callers own both buffers. */
+void mglExpandInternalFormatToRGBA8(uint32_t internal_format,
+                                    const uint8_t *src_pixel,
+                                    uint32_t src_pixel_bytes,
+                                    uint8_t out[4]);
+
 #ifdef __cplusplus
 }
 #endif
@@ -480,5 +489,30 @@ bool mglCopyTex2DFaceForTarget(GLenum target, GLuint *face_out);
 /* Bytes per pixel for a GL internal format, defaulting to 4 with a diagnostic
  * for unknown formats (former -[MGLRenderer bytesPerPixelForFormat:]). */
 uint32_t mglTextureBytesPerPixelForFormat(GLenum internalformat);
+
+
+typedef enum MGLTextureSwizzleChannel {
+    MGL_SWIZZLE_CHANNEL_INVALID = 0,
+    MGL_SWIZZLE_CHANNEL_RED,
+    MGL_SWIZZLE_CHANNEL_GREEN,
+    MGL_SWIZZLE_CHANNEL_BLUE,
+    MGL_SWIZZLE_CHANNEL_ALPHA,
+    MGL_SWIZZLE_CHANNEL_ZERO,
+    MGL_SWIZZLE_CHANNEL_ONE
+} MGLTextureSwizzleChannel;
+
+static inline MGLTextureSwizzleChannel
+mglTextureSwizzleChannel(uint32_t gl_swizzle)
+{
+    switch (gl_swizzle) {
+        case GL_RED: return MGL_SWIZZLE_CHANNEL_RED;
+        case GL_GREEN: return MGL_SWIZZLE_CHANNEL_GREEN;
+        case GL_BLUE: return MGL_SWIZZLE_CHANNEL_BLUE;
+        case GL_ALPHA: return MGL_SWIZZLE_CHANNEL_ALPHA;
+        case GL_ZERO: return MGL_SWIZZLE_CHANNEL_ZERO;
+        case GL_ONE: return MGL_SWIZZLE_CHANNEL_ONE;
+        default: return MGL_SWIZZLE_CHANNEL_INVALID;
+    }
+}
 
 #endif /* mgl_pixel_format_h */

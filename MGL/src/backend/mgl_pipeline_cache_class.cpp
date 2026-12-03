@@ -39,7 +39,7 @@
 
 #include "glm_limits.h"              /* MAX_COLOR_ATTACHMENTS */
 #include "mgl_frame_activity.h"      /* MGL_PERF_INC / MGL_PERF_ADD */
-#include "mgl_pipeline_cache_path.h" /* archive path (log 203) */
+#include "mgl_pipeline_cache_state.h" /* archive path (log 203) */
 #include "mgl_pipeline_cache_state.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_query.h"

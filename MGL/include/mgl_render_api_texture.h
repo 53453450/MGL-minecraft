@@ -411,10 +411,6 @@ int mglRenderCreateTextureFromState(
 
 /* The descriptor is an opaque borrowed Objective-C object. C++ reads its
  * value fields and owns the temporary Metal-cpp descriptor it creates. */
-int mglRenderCreateTextureFromDescriptor(
-    void *descriptor,
-    const char *label,
-    void **texture_out);
 
 /* Sparse (ARB_sparse_texture) textures.  Creation hands back both the
  * placement heap and the placement-sparse texture: the page commitment path
@@ -461,12 +457,6 @@ int mglRenderCreateBufferTextureFromState(
     uint64_t bytes_per_row,
     void **texture_out);
 
-int mglRenderCreateBufferTextureFromDescriptor(
-    void *buffer,
-    void *descriptor,
-    uint64_t offset,
-    uint64_t bytes_per_row,
-    void **texture_out);
 
 int mglRenderCreateTextureView(void *texture,
                                   uint32_t pixel_format,
@@ -618,8 +608,6 @@ int mglRenderImageDimIsBuffer(uint32_t image_dim);
 
 int mglRenderExpectedTypeIsTextureBuffer(uint32_t expected_type);
 
-int mglRenderPlanTexelBuffer2DSize(uint64_t texel_count, uint32_t max_texture_size,
-                                   uint32_t *width_out, uint32_t *height_out);
 
 uint32_t mglRenderFallbackSampledTextureType(uint32_t expected_type);
 
@@ -790,10 +778,6 @@ void *mglRenderGetRenderPassAttachmentTextureOwner(MGLRenderPassStateOwner *owne
  * encoder creation and endEncoding remain entirely in C++. */
 int mglRenderCopyMatchingTextureSubresourcesForCommandBufferOwner(MGLCommandBufferOwner *command_buffer_owner, void *source_texture, void *destination_texture);
 
-int mglRenderBlitSynchronizeTexture(void *blit_encoder,
-                                       void *texture,
-                                       uint64_t slice,
-                                       uint64_t level);
 
 int mglRenderSetRenderTexture(void *render_encoder,
                                  void *texture,
@@ -808,6 +792,41 @@ int mglRenderSetRenderSampler(void *render_encoder,
 int mglRenderSetRenderTextureForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *texture, uint32_t stage, uint32_t index);
 
 int mglRenderSetRenderSamplerForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *sampler, uint32_t stage, uint32_t index);
+
+
+static inline void *mglRenderCreateTextureSimple(
+    const MGLRenderTextureDescriptorState *desc)
+{
+    void *texture = NULL;
+    if (mglRenderCreateTextureFromState(desc, NULL, &texture) == 0 && texture) {
+        return texture;
+    }
+    return NULL;
+}
+
+static inline MGLRenderTextureInfo mglRenderTextureInfoValue(const void *texture)
+{
+    MGLRenderTextureInfo info = {0};
+    if (texture) {
+        (void)mglRenderGetTextureInfo(texture, &info);
+    }
+    return info;
+}
+
+static inline uint32_t mglRenderTexturePixelFormat(const void *texture)
+{
+    return mglRenderTextureInfoValue(texture).pixel_format;
+}
+
+static inline uint64_t mglRenderTextureWidth(const void *texture)
+{
+    return mglRenderTextureInfoValue(texture).width;
+}
+
+static inline uint64_t mglRenderTextureHeight(const void *texture)
+{
+    return mglRenderTextureInfoValue(texture).height;
+}
 
 #ifdef __cplusplus
 }

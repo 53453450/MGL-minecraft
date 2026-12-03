@@ -15,7 +15,7 @@
 
 #include "mgl_texture_binding_resolve.h"
 #include "mgl_texture_compat.h"    /* mglTextureUnitForSampledResource */
-#include "mgl_program_resource.h"  /* mglShaderStageName */
+#include "mgl_program_reflection.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_render_values.h"

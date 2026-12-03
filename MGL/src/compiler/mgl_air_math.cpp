@@ -14,8 +14,7 @@
  * AirMathDeps facade; emitExpr stays in the monolith (matrix → C1f).
  */
 
-#include "mgl_air_math.h"
-#include "mgl_air_type.h"
+#include "mgl_air_codegen.h"
 
 #include <cmath>
 #include <cstring>

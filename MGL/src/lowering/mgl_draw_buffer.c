@@ -10,7 +10,7 @@
  * externally visible.
  */
 
-#include "mgl_draw_buffer.h"
+#include "mgl_draw_issue.h"
 #include <stdbool.h>
 #include "mgl_render_api_buffer.h"
 #include "mgl_pso_format_class.h"

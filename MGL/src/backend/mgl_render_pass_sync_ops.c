@@ -30,7 +30,6 @@
 
 #include "mgl_render_pass_sync_ops.h"
 
-#include "mgl_attachment_binding.h"   /* mglRendererBindFramebufferAttachmentTextures */
 #include "mgl_frame_activity.h"       /* MGL_PERF_INC, MGL_ENC_REASON_* */
 #include "mgl_gpu_recovery.h"         /* mglPlatformShellGuardedCallCtxReason */
 #include "mgl_render_pass_manager.h"  /* mglPassManagerSetFboMatchCacheResult */
@@ -38,8 +37,8 @@
 #include "mgl_render_api_lifecycle.h" /* MGLRenderDepthStencilDescriptorState,
                                        * mglRenderLoadAIRMainFunction */
 #include "mgl_trace_log.h"           /* kMGLDiagnosticStateLogs */
-#include "mgl_vertex_layout.h"       /* mglBindingSet*IfNeeded */
-#include "mgl_state_log.h"           /* mglLogRenderStateRepair */
+#include "mgl_vertex_format.h"
+#include "mgl_trace_strategy.h"
 #include "mgl_texture_compat.h"    /* mglTraceTextureName / …Label */
 #include "pixel_utils.h"           /* MGLPixelFormatInvalid */
 #include "mgl_sync.h"              /* mglLoadActionName / mglStoreActionName */
@@ -73,11 +72,11 @@
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_binding_policy.h"
 #include "mgl_pso_format_class.h"
-#include "mgl_draw_support.h"
+#include "mgl_draw_issue.h"
 
 #include <stdio.h>
 #include "mgl_program_backend.h"
-#include "mgl_raster_orientation_state.h"
+#include "mgl_pso_build_ops.h"
 #include "mgl_texture_backend.h"
 
 /* Declared in Objective-C headers a .c file cannot include. */

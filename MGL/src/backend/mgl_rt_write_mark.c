@@ -4,9 +4,8 @@
  * mgl_rt_write_mark.c — render-target write marking for draws and clears.
  */
 
-#include "mgl_rt_write_mark.h"
 #include "glm_context.h"
-#include "mgl_draw_buffer.h"
+#include "mgl_draw_issue.h"
 #include "mgl_frame_activity.h"
 #include "mgl_ports_batch_flush.h"
 #include "mgl_render_api_binding.h"

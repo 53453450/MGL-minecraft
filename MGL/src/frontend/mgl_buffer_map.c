@@ -45,14 +45,12 @@
 #include "mgl_render_api_query.h"
 #include "mgl_renderer_backend.h"      /* mglRendererGetProgramBindingCount */
 #include "mgl_vertex_attrib_plan.h"    /* mglRenderPlanVertexAttribBuffers */
-#include "mgl_vertex_attrib_query.h"   /* mglRendererGetValidatedVAO */
 #include "mgl_vertex_format.h"         /* MAX_ATTRIBS */
 #include "mgl_binding_policy.h"        /* mglRenderStageMapsVertexAttribs */
 #include "mgl_sampler_compat.h"        /* mglRendererResourceLooksSamplerLike */
 #include "mgl_trace_strategy.h"        /* trace-log gates */
 #include "mgl_state_compat.h"          /* mglShouldLogSmallBaseBinding */
-#include "mgl_program_resource.h"      /* mglShaderStageName */
-#include "mgl_shader_resource.h"       /* mglMGLShaderResourceTypeName */
+#include "mgl_program_reflection.h"
 #include "hash_table.h"                /* searchHashTable */
 #include "mgl_trace_log.h"             /* mglTraceLog / kMGLDiagnosticStateLogs */
 #include "mgl_buffer_backend.h"

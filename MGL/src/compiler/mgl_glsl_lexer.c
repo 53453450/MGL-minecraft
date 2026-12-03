@@ -26,7 +26,7 @@
  * MGL - self-written GLSL frontend tokenizer.
  */
 
-#include "mgl_glsl_lexer.h"
+#include "mgl_glsl_parser.h"
 
 #include <ctype.h>
 #include <stdlib.h>

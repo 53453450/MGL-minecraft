@@ -11,7 +11,7 @@
  *     test_legacy_compat/test_mgllex.c MGL/src/mgl_glsl_lexer.c \
  *     -o build/test_mgllex
  */
-#include "mgl_glsl_lexer.h"
+#include "mgl_glsl_parser.h"
 
 #include <stdio.h>
 #include <stdlib.h>

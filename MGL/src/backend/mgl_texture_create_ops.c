@@ -13,7 +13,6 @@
  * depth/stencil stencil-plane upload and the texel-buffer texture builder.
  */
 
-#include "mgl_texture_create_ops.h"
 
 #include "mgl_byte_hash.h"        /* mglTraceHashBytes / mglTraceFormatBytes */
 #include "mgl_gpu_recovery.h"     /* mglRendererRecordGPUSuccess */

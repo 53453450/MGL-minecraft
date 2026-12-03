@@ -37,7 +37,7 @@
 #include "glm_context.h"
 #include "mgl_compile_artifact.h"
 #include "mgl_shader_abi.h"
-#include "mgl_spirv_glsl.h"
+#include "mgl_frontend_session.h"
 
 GLboolean mglIsProgram(GLMContext ctx, GLuint program);
 

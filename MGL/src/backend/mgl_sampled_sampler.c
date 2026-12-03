@@ -22,7 +22,6 @@
 #include <string.h>
 
 #include "mgl_texture_upload_ops.h"
-#include "mgl_sampled_sampler.h"
 #include "mgl_binding_texture.h" /* sampler materialize plan + logging */
 #include "mgl_texture_sampler.h" /* mglTextureCreateSamplerForTexParam */
 #include "mgl_renderer_state_areas.h"  /* state areas */
@@ -31,7 +30,6 @@
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_metal_ref.h"       /* mglSafeReleaseMetalObj */
-#include "mgl_sampled_fallback.h" /* mglSampledFallbackTextureForExpectedType */
 #include "mgl_texture_compat.h"  /* pixel-format/kind compatibility */
 #include "mgl_rt_sync.h"         /* mglTextureHasGPUContent */
 #include "mgl_trace_strategy.h"
@@ -39,20 +37,19 @@
 #include "mgl_blit_drivers.h"    /* mglBlitReadTextureRegion */
 #include "mgl_types_program.h"   /* Program */
 #include "mgl_renderer_backend.h" /* mglRendererGetProgramBinding* */
-#include "mgl_shader_resource.h" /* mglMetalCombinedSamplerSlotForElement */
+#include "mgl_program_reflection.h"
 #include "mgl_binding_policy.h"  /* mglRenderTextureBindingStageForShader */
 #include "mgl_texture_bind.h"    /* mglRendererBindMTLTexture */
 #include "mgl_bindless.h"        /* mglRenderBindBindlessHeap */
 #include "mgl_texture_binding_resolve.h" /* mglTextureForSampledResourceForStage */
 #include "mgl_safety.h"          /* mglObjectPointerLooksPlausible / range check */
 #include "mgl_trace_strategy.h"  /* focused/trace-file binding log gates */
-#include "mgl_texture_debug.h"   /* mglTraceTextureName */
+#include "mgl_textures_internal.h"
 #include "mgl_byte_hash.h"       /* mglTraceHashBytes */
 #include "mgl_focus_program.h"   /* mglIsFocusedLoadingProgram */
-#include "mgl_state_log.h"       /* mglMipDiagEnabled */
 #include "pixel_utils.h"          /* mtlFormatForGLInternalFormat */
 #include "mgl_encode_context.h"   /* MGLEncodeContext */
-#include "mgl_storage_image_bind.h" /* mglBindingStateBindStorageImagesForVertexProgram */
+#include "mgl_stage_encode_drivers.h"
 #include "mgl_trace_strategy.h" /* mglWriteProgramMSLDump */
 #include "mgl_backend_objects.h"
 #include "mgl_texture_backend.h"

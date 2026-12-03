@@ -76,12 +76,8 @@ uint32_t mglRenderResourceMetalSlot(int has_resource, uint32_t binding,
 int mglRenderSamplerUnitValid(int32_t unit, uint32_t max_units);
 int mglRenderShaderStageValid(int stage);
 int mglRenderStageMapsVertexAttribs(int stage);
-int mglRenderVertexCaptureNeedsLoad(int stage, const void *bytes,
-                                    const void *library, const void *function);
 int mglRenderStageUsesComputeBufferMap(int stage);
 uint32_t mglRenderTextureBindingStageForShader(int shader_stage);
-int mglRenderSamplerBindingStageForShader(int shader_stage,
-                                          uint32_t *out_stage);
 uint32_t mglRenderSampledResourceUnit(int sampler_unit_explicit,
                                       int32_t sampler_unit,
                                       uint32_t metal_binding,
@@ -90,6 +86,19 @@ uint32_t mglRenderSampledResourceUnit(int sampler_unit_explicit,
 uint32_t mglRenderDefaultSamplerUnit(int32_t default_unit, uint32_t max_units);
 int mglRenderMetalBindingPastUnits(uint32_t metal_binding, uint32_t max_units);
 int mglRenderExpectedTypeUnset(uint32_t expected_type);
+
+
+/* --- Merged from mgl_sampled_fallback.h --- */
+/* Borrowed 1x1 (or 1-texel) fallback texture for the expected GL texture type
+ * and data kind, or NULL. */
+void *mglSampledFallbackTextureForExpectedType(void *renderer,
+                                               uint32_t expected_type,
+                                               uint32_t data_kind);
+
+/* Borrowed 2D / cube / texture-buffer fallbacks. */
+void *mglSampledFallbackTexture(void *renderer);
+void *mglSampledFallbackCubeTexture(void *renderer);
+void *mglSampledFallbackTextureBuffer(void *renderer);
 
 #ifdef __cplusplus
 }

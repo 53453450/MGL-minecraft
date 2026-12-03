@@ -16,7 +16,7 @@
  * fills; blend upload goes through the cache setter.
  */
 
-#include "mgl_vertex_layout.h"
+#include "mgl_vertex_format.h"
 #include "mgl_renderer_state_areas.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_query.h"

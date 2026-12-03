@@ -14,10 +14,9 @@
 #include "glm_context.h"
 
 #include "mgl_encode_context.h"          /* MGLEncodeContext */
-#include "mgl_vertex_attrib_query.h"     /* mglRendererGetValidatedVAO */
-#include "mgl_vertex_attrib_binding.h"   /* mglRendererResolveVertexAttribBinding */
+#include "mgl_vertex_attrib_plan.h"
 #include "mgl_draw_validate.h"           /* mglShouldInspectDrawCall */
-#include "mgl_env_flag.h"               /* mgl_env_flag_enabled_default_on */
+#include "mgl_env_flags.h"
 #include "mgl_thread_affinity.h"         /* MGL_ASSERT_GL_THREAD (METAL_LOCK) */
 #include "mgl_render_pass_sync_ops.h"
 #include "MGLRenderer+DrawSupportUtil.h"
@@ -45,23 +44,17 @@ static inline bool mglVboRangeValidationEnabled(void)
 #define METAL_UNLOCK() do { } while (0)
 #include "mgl_draw_tess.h"
 
-#include "mgl_draw_cull.h"
-#include "mgl_stage_copy_back.h"
 #include "mgl_render_pass_manager_ops.h"
 #include "mgl_renderer_ports.h"
 #include "mgl_stage_encode_drivers.h" /* stage binding drivers (log 131) */
-#include "mgl_compute_bind.h"    /* compute buffer binding (was a method pair) */
 #include "mgl_tess_dispatch.h"   /* TCS dispatch entry (was a shell port) */
-#include "mgl_storage_image_bind.h" /* storage-image driver (was a shell port) */
 #include "mgl_texture_bind.h"     /* mglRendererBindMTLTexture */
 #include "mgl_size_constants.h"  /* runtime-array size constants (was a method) */
-#include "mgl_draw_support.h"
-#include "mgl_ms_sample_loop.h"
 #include "mgl_draw_issue.h"
-#include "mgl_rt_write_mark.h"
+#include "mgl_renderer_attachment.h"
 #include "mgl_index_buffer.h"
 #include "mgl_ports_batch_flush.h"
-#include "mgl_buffer_query.h"
+#include "mgl_buffer_map.h"
 #include "glm_limits.h"
 #include "mgl_frame_activity.h"
 #include "mgl_draw_gs.h"

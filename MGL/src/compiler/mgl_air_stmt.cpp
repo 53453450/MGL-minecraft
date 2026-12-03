@@ -14,8 +14,7 @@
  * a thin AirStmtDeps facade; emitExpr stays in the monolith.
  */
 
-#include "mgl_air_stmt.h"
-#include "mgl_air_type.h"
+#include "mgl_air_codegen.h"
 
 #include <algorithm>
 #include <cstring>

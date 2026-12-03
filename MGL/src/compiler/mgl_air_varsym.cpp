@@ -13,10 +13,8 @@
  * mgl_air_backend.cpp.  Backend keeps thin using-declarations + call site.
  */
 
-#include "mgl_air_varsym.h"
 #include "mgl_ir.h"
-#include "mgl_air_resource.h"
-#include "mgl_air_type.h"
+#include "mgl_air_codegen.h"
 
 #include <algorithm>
 #include <cstring>

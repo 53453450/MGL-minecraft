@@ -10,7 +10,6 @@
  *      setenv/unsetenv, for both the generic cache and the registry memo.
  */
 
-#include "mgl_env_flag.h"
 #include "mgl_env_flags.h"
 
 #include <stdio.h>

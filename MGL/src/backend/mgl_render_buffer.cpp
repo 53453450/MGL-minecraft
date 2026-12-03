@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
 #include "mgl_metal.h"
 #include "mgl_vertex_format.h"
-#include "mgl_draw_buffer.h"
+#include "mgl_draw_issue.h"
 #include "mgl_metal_ref.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_buffer.h"
@@ -10,13 +10,12 @@
 extern "C" {
 #include "pixel_utils.h"
 }
-#include "mgl_program_resource.h"
 #include "mgl_renderer_backend.h"
 #include "mgl_air_loader.h"
 #include "mgl_air_tess_abi.h"
 #include "mgl_aux_assets.h"
-#include "mgl_compute_pipeline_cache.h"
-#include "mgl_env_flag.h"
+#include "mgl_pipeline_cache_state.h"
+#include "mgl_env_flags.h"
 #include "mgl_program_reflection.h"
 #include "mgl_types_buffer.h"
 #include "mgl_types_texture.h"

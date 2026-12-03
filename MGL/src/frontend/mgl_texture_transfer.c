@@ -17,7 +17,6 @@
  * mgl_texture_transfer.h for the public interface.
  */
 
-#include "mgl_texture_transfer.h"
 
 #include <mach/mach_vm.h>
 #include <mach/mach_init.h>
@@ -33,7 +32,7 @@
 #include <string.h>
 
 #include "mgl_pixel_format.h"
-#include "mgl_texture_debug.h"
+#include "mgl_textures_internal.h"
 #include "pixel_utils.h"
 #include "utils.h"
 #include "error.h"

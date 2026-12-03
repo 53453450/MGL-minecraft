@@ -23,8 +23,8 @@
 #include "mgl_capability.h"        /* MGLCapabilityHasBug */
 #include "mgl_frame_activity.h"
 #include "mgl_gpu_recovery.h"      /* mglPlatformShellGuardedCallCtx */
-#include "mgl_gpu_recovery_state.h" /* MGLGPURecoveryState retry gates */
-#include "mgl_env_flag.h"        /* mgl_env_flag_enabled (uncached) */
+#include "mgl_renderer_state_areas.h"
+#include "mgl_env_flags.h"
 #include "mgl_metal_ref.h"
 #include "mgl_pso_format_class.h"
 #include "mgl_readback_policy.h"  /* mglRenderMSAAArrayLayerStride */
@@ -35,7 +35,6 @@
 #include "mgl_renderer_state_areas.h"
 #include "mgl_trace_log.h"
 #include "mgl_vertex_format.h"    /* mgl*DescriptorSignatureFromState */
-#include "mgl_vertex_layout.h"    /* mglRendererUpdateBlendStateCache */
 
 #include "mgl_render_api_command.h"
 

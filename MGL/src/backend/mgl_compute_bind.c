@@ -28,11 +28,9 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 
-#include "mgl_compute_bind.h"
 #include "mgl_frame_activity.h"  /* MGL_PERF_INC */
 #include "mgl_texture_bind.h"        /* mglRendererBindMTLTexture */
-#include "mgl_sampled_sampler.h" /* sampler materialize (log 151) */
-#include "mgl_stage_copy_back.h"
+#include "mgl_stage_encode_drivers.h"
 #include "mgl_ports_batch_flush.h"
 #include "mgl_ports_present.h"
 #include "mgl_renderer_state_areas.h"     /* state areas + the host entries */
@@ -44,10 +42,9 @@
 #include "mgl_draw_tess.h"          /* mglTessRequiredBindingBytes */
 #include "mgl_texture_binding_resolve.h" /* sampled-resource lookups */
 #include "mgl_texture_compat.h"    /* mglTextureUnitForSampledResource */
-#include "mgl_sampled_fallback.h"  /* mglSampledFallbackTextureForExpectedType */
 #include "mgl_texture_sampler.h"   /* mglTextureFallbackSamplerState */
-#include "mgl_shader_resource.h"   /* mglMetalResourceSlot */
-#include "mgl_env_flag.h"
+#include "mgl_program_reflection.h"
+#include "mgl_env_flags.h"
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_readback.h"

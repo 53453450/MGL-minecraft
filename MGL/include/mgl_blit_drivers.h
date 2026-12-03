@@ -27,14 +27,81 @@
 #include <stdint.h>
 
 #include "glm_context.h"        /* GLMContext, GLint/GLsizei */
-#include "mgl_blit_color_state.h" /* MGLBlitColorState (log 146) */
 #include "mgl_region_value.h"    /* MGLRegionValue */
 #include "mgl_sync.h"           /* MGLMetalAttachmentSubresource */
 #include "mgl_types_texture.h"  /* Texture */
+#include <simd/simd.h>
+#include "mgl_types_framebuffer.h" /* Framebuffer, FBOAttachment */
+
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* --- Merged from mgl_blit_color_state.h --- */
+/* Shared state for mtlBlitFramebuffer color blit helpers.
+ * Filled after attachment resolution and clip computation, then passed to the
+ * integer / scaled / direct-copy helpers. */
+typedef struct MGLBlitColorState {
+    GLMContext glm_ctx;
+    Framebuffer *readfbo;
+    Framebuffer *drawfbo;
+    GLenum filter;
+    FBOAttachment *readFBOAttachment;
+    FBOAttachment *drawFBOAttachment;
+    Texture *readTextureObject;
+    Texture *drawTextureObject;
+    MGLMetalAttachmentSubresource readSubresource;
+    MGLMetalAttachmentSubresource drawSubresource;
+    void *readtexid;
+    void *drawtexid;
+    size_t srcTexW, srcTexH, dstTexW, dstTexH;
+    int needsFormatConversionBlit;
+    int needsRenderTargetSyncBlit;
+    int didMsaaResolve;
+    int blitNeedsFlip;
+    int needsScaledBlit;
+    int srcXForward, srcYForward, dstXForward, dstYForward;
+    double srcMinX, srcMaxX, srcMinY, srcMaxY;
+    double dstMinX, dstMaxX, dstMinY, dstMaxY;
+    double srcW, srcH, dstW, dstH;
+    int64_t copySrcX, copySrcY, copyDstX, copyDstY, copyW, copyH;
+    int64_t srcMetalY, dstMetalY;
+    double scaledDstMetalY;
+    int srcGLOrder, dstGLOrder;
+} MGLBlitColorState;
+
+/* -resolveIntegerMultisampleTexture:toTexture:srcOrigin:dstOrigin:size:reason: */
+bool mglBlitResolveIntegerMultisampleTexture(void *renderer, void *source_texture,
+                                             void *dest_texture,
+                                             MGLOriginValue src_origin,
+                                             MGLOriginValue dst_origin,
+                                             MGLSizeValue size,
+                                             const char *reason);
+
+/* Readback helpers: both return a uniform +1 handle (created or retained), so
+ * the Objective-C callers adopt the result with __bridge_transfer. */
+void *mglBlitResolvedReadbackTexture(void *renderer, void *source_texture,
+                                     size_t source_level, size_t source_slice,
+                                     size_t source_depth_plane,
+                                     const char *reason);
+void *mglBlitDepthFloatTextureForReadback(void *renderer, void *source_texture,
+                                          const char *reason);
+
+/* -blitFramebufferDepthStencil:srcX0:… (returns the remaining clear mask). */
+GLbitfield mglBlitDepthStencil(void *renderer, GLMContext glm_ctx, GLint src_x0,
+                               GLint src_y0, GLint src_x1, GLint src_y1,
+                               GLint dst_x0, GLint dst_y0, GLint dst_x1,
+                               GLint dst_y1, GLbitfield mask, GLenum filter);
+
+/* -blitFramebufferIntegerColorWithState: */
+bool mglBlitIntegerColorWithState(void *renderer,
+                                  const MGLBlitColorState *state);
+
+/* -blitFramebufferDirectColorCopyWithState: */
+void mglBlitDirectColorWithState(void *renderer,
+                                 const MGLBlitColorState *state);
+
 
 /* Resolve a multisample (native or emulated) source into a fresh single-sample
  * texture and rewrite *read_texid_ptr / *read_subresource_ptr.  Returns false
@@ -132,6 +199,61 @@ void mglBlitFramebufferDispatch(void *renderer, GLMContext glm_ctx, GLint src_x0
  * blit was performed (the caller then returns) — the method's YES/NO. */
 bool mglBlitFramebufferScaledColorWithState(void *renderer,
                                             MGLBlitColorState *st);
+
+
+/* --- Merged from mgl_blit_pipelines.h --- */
+/* glm_context.h must precede the mgl_types_* headers: they expect the GL base
+ * types and size_t to be declared already. */
+
+
+
+/* Scaled-blit uniform block.  Lived in the Objective-C
+ * MGLRenderer+Blit_Private.h until the C swap-diagnostics copy path needed the
+ * same layout; the Metal shader mirrors it (MGL/aux_shaders/scaled_blit.metal),
+ * so keep the field order in sync. */
+typedef struct MGLScaledBlitParams_t {
+    vector_float4 uvRect; /* xy=min, zw=max in normalized Metal texture coordinates. */
+    float forceOpaqueAlpha;
+    vector_float3 _padding;
+} MGLScaledBlitParams;
+
+/* Diagnostic switch for the swap/present trace-and-copy paths (formerly
+ * kMGLSwapPresentDiagnostics in MGLRenderer+Blit_Private.h, which the C swap
+ * diagnostics cannot include).  An enum, so includers that never read it do not
+ * warn; 0 keeps the diagnostics off, which is how MGL has always been built.
+ * The ObjC branches that test it fold away exactly as they did before. */
+enum { kMglSwapPresentDiagnostics = 0 };
+
+/* Scaled-blit pipeline for a colour pixel format (BGRA-substituted). */
+void *mglBlitScaledPipelineForPixelFormat(void *renderer, uint32_t pixel_format);
+
+/* Scaled depth(-stencil) blit pipeline for a depth pixel format. */
+void *mglBlitScaledDepthPipelineForPixelFormat(void *renderer, uint32_t pixel_format);
+
+
+/* MSAA integer resolve compute pipeline. */
+void *mglBlitMsaaIntegerResolvePipeline(void *renderer, int signed_integer);
+
+/* Emulated MS (texture2d_array planes) float average-resolve pipeline. */
+void *mglBlitEmulatedMsResolvePipeline(void *renderer);
+
+/* Clear-rect pipeline for the given colour/depth/stencil formats and write
+ * masks (color_write_mask in MGLColorWriteMask bits, None = no colour); a
+ * valid stencil format means the clear writes stencil. */
+void *mglBlitClearRectPipeline(void *renderer, uint32_t color_format,
+                               uint32_t depth_format, uint32_t stencil_format,
+                               uint32_t color_write_mask, int writes_depth);
+
+/* Integer-format clear: the scaled-blit integer fragment entry reading a 1x1
+ * texture that holds the clear value, with the given write mask. */
+void *mglBlitClearIntegerPipeline(void *renderer, uint32_t color_format,
+                                  uint32_t color_write_mask);
+
+/* Nearest/linear scaled-blit sampler (cached in the backend blit cache). */
+void *mglBlitScaledSamplerForFilter(void *renderer, uint32_t filter);
+
+/* Depth-stencil state used by the scissored clear (always-compare, write on). */
+void *mglBlitClearRectDepthState(void *renderer);
 
 #ifdef __cplusplus
 }

@@ -15,7 +15,7 @@
  * See mgl_shader_resource.h for the API contract.
  */
 
-#include "mgl_shader_resource.h"
+#include "mgl_program_reflection.h"
 
 #include <string.h>
 #include "mgl_binding_policy.h"

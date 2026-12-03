@@ -13,7 +13,6 @@
  *     -o build/test_mglparse
  */
 #include "mgl_glsl_parser.h"
-#include "mgl_glsl_cpp.h"
 
 #include <stdio.h>
 #include <stdlib.h>

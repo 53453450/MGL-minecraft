@@ -38,7 +38,6 @@
 #include "mgl_render_api_v2.h"
 #include "recorder.h"
 #include "mgl_gpu_recovery.h"
-#include "mgl_attachment_binding.h"  /* FBO attachment bind */
 #include <string.h>
 #include <strings.h>
 #include <stdlib.h>
@@ -53,46 +52,41 @@
 #include <ctype.h>
 #include <dispatch/dispatch.h>
 
-#include "mgl_blit_pipelines.h"
-#include "mgl_swap_diagnostics.h"  /* swap-time diagnostics (was the SwapDiagnostics category) */
+#include "mgl_blit_drivers.h"
 #include "mgl_buffer_map.h"  /* buffer mapping + frame-generation gates */
 #include "mgl_renderer_host.h"
 #include "mgl_clear_buffer_ops.h" /* mtlClearBuffer + draw-buffer creators (log 184) */  /* shared buffer helpers (log 161) */
-#include "mgl_stage_copy_back.h"  /* copy-back list helpers (log 158) */
+#include "mgl_stage_encode_drivers.h"
 #include "mgl_renderer_ports.h"
 #include "mgl_draw_tess.h"
 #include "mgl_air_loader.h"
 #include "mgl.h"
 #include "mgl_buffer_slots.h"
 #include "mgl_sampler_compat.h"
-#include "mgl_state_log.h"
 #include "mgl_trace_log.h"
 #include "mgl_byte_hash.h"
-#include "mgl_compute_pipeline_cache.h"
+#include "mgl_pipeline_cache_state.h"
 
 #include "mgl_focus_program.h"
-#include "mgl_program_resource.h"
+#include "mgl_program_reflection.h"
 #include "mgl_safety.h"
 #include "mgl_thread_affinity.h"   /* mglClaimGLThread / MGL_ASSERT_GL_THREAD */
-#include "mgl_shader_resource.h"
 #include "mgl_texture_compat.h"
 #include "mgl_trace_strategy.h"
-#include "mgl_blit_pipelines.h"
-#include "mgl_swap_diagnostics.h"  /* swap-time diagnostics (was the SwapDiagnostics category) */
+#include "mgl_blit_drivers.h"
 #include "mgl_buffer_map.h"  /* buffer mapping + frame-generation gates */
 #include "mgl_renderer_host.h"
 #include "mgl_clear_buffer_ops.h" /* mtlClearBuffer + draw-buffer creators (log 184) */  /* shared buffer helpers (log 161) */
-#include "mgl_stage_copy_back.h"  /* copy-back list helpers (log 158) */
+#include "mgl_stage_encode_drivers.h"
 #include "mgl_renderer_ports.h"
 #include "mgl_draw_tess.h"
 #include "mgl_air_loader.h"
 #include "mgl.h"
 #include "mgl_buffer_slots.h"
 #include "mgl_sampler_compat.h"
-#include "mgl_state_log.h"
 #include "mgl_trace_log.h"
 #include "mgl_byte_hash.h"
-#include "mgl_compute_pipeline_cache.h"
+#include "mgl_pipeline_cache_state.h"
 #include "mgl_program_backend.h"
 #include "mgl_buffer_backend.h"
 
@@ -113,18 +107,16 @@ static const int kMGLVerbosePipelineLogs = 0;
 #define kMGLCurrentAttribPoolStride ((uint32_t)4096u * 16u)
 
 /* C-safe headers the moved code needs. */
-#include "mgl_buffer_query.h"
-#include "mgl_draw_buffer.h"
+#include "mgl_draw_issue.h"
 #include "mgl_focus_program.h"
-#include "mgl_program_resource.h"
+#include "mgl_program_reflection.h"
 #include "mgl_rt_sync.h"
 #include "mgl_safety.h"
 #include "mgl_thread_affinity.h"   /* mglClaimGLThread / MGL_ASSERT_GL_THREAD */
-#include "mgl_shader_resource.h"
 #include "mgl_sync.h"
 #include "mgl_texture_compat.h"
 #include "mgl_trace_strategy.h"
-#include "mgl_vertex_attrib_query.h"
+#include "mgl_vertex_attrib_plan.h"
 #include "mgl_vertex_format.h"
 #include "mgl_size_constants.h"
 
@@ -355,7 +347,7 @@ static struct {
     int valid;
 } s_mglEnvCache[MGL_ENV_CACHE_CAPACITY];
 
-#include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_query.h"
 #include "mgl_render_api_pixel.h"

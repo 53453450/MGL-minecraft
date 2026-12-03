@@ -20,7 +20,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "mgl_stage_copy_back.h"
+#include "mgl_stage_encode_drivers.h"
 #include "mgl_buffer_slots.h"   /* kMGLMaxBufferSlots */
 #include "mgl_render_pass_manager.h" /* pass-manager transaction entries */
 #include "mgl_gpu_recovery.h"       /* guarded call */
@@ -31,7 +31,6 @@ enum { MGL_RENDERER_CB_NOT_ENQUEUED = 0u };
 #include "mgl_renderer_backend.h" /* backend copy-back clear entries */
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_binding.h"
-#include "mgl_env_flag.h"
 #include "mgl_env_flags.h"
 
 void mglClearStageBindingCopyBacks(void *renderer,

@@ -16,7 +16,6 @@
 #include "mgl.h"
 #include "mgl_glsl_ast.h" /* MGLTranslationUnit / MGLDecl: gl_PerVertex redeclarations */
 #include "mgl_render_api_lifecycle.h" /* mglRenderReleaseMetalObject */
-#include "mgl_uniform_reflection.h"
 #include "mgl_program_backend.h"
 #include "mgl_render_api_program.h"
 #include "mgl_render_api_v2.h"

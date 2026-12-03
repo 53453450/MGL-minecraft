@@ -40,7 +40,6 @@
 #include <string.h>
 
 #include "mgl_stage_encode_drivers.h"
-#include "mgl_stage_buffer_bind.h"   /* the drivers converted in log 129 */
 #include "mgl_ports_batch_flush.h"
 #include "mgl_renderer_state_areas.h"      /* state areas */
 #include "mgl_renderer_backend.h"    /* packed current-attrib cache, device */
@@ -52,13 +51,12 @@
 #include "mgl_binding_policy.h"      /* kMGLMaxMetalVertexBufferCount helpers */
 #include "mgl_binding_texture.h"     /* mglBindingTextureRateLogHit */
 #include "mgl_buffer_map.h"          /* converted-vertex-buffer facade */
-#include "mgl_vertex_attrib_query.h" /* program/attrib predicates */
-#include "mgl_vertex_attrib_binding.h" /* mglRendererResolveVertexAttribBinding */
+#include "mgl_vertex_attrib_plan.h"
 #include "mgl_vertex_format.h"       /* mglVertexFormatName */
 #include "mgl_trace_strategy.h"      /* mglProgramNeedsTraceLog */
 #include "mgl_trace_log.h"           /* mglTraceLog, mglTraceClockNS, kMGLDiagnosticStateLogs */
 #include "mgl_texture_bind.h"        /* mglRendererBindMTLBuffer */
-#include "mgl_env_flag.h"            /* mgl_env_flag_enabled */
+#include "mgl_env_flags.h"
 #include "mgl_renderer_binding_ops.h"   /* invalidate-last-bound helpers */
 #include "mgl_frame_activity.h"      /* MGL_PERF_INC + the bind counters */
 #include "glm_limits.h"              /* MAX_ATTRIBS, MAX_MAPPED_BUFFERS */

@@ -6,7 +6,7 @@
  * See mgl_blit_clip.h for the API contract.
  */
 
-#include "mgl_blit_clip.h"
+#include "mgl_blit_plan.h"
 #include <stdbool.h>
 
 #include <math.h>

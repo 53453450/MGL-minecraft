@@ -10,9 +10,7 @@
 #include "mgl_air_backend_internal.h"
 #include "mgl_glsl_ast.h"
 #include "mgl_ir.h"
-#include "mgl_air_resource.h"
-#include "mgl_air_varsym.h"
-#include "mgl_air_sparse_residency.h"
+#include "mgl_air_codegen.h"
 #include "mgl_frontend_session.h"
 
 #include <algorithm>

@@ -32,12 +32,11 @@
 #include "mgl_render_pass_sync_ops.h"
 #include "mgl_compute_dispatch.h"
 #include "mgl_bindless.h"
-#include "mgl_compute_bind.h"
-#include "mgl_stage_copy_back.h"
+#include "mgl_stage_encode_drivers.h"
 #include "mgl_renderer_ports.h"     /* state areas + host entries */
 #include "mgl_renderer_backend.h"   /* mglRendererProcessBuffer, context lookup */
 #include "mgl_texture_bind.h"       /* mglRendererBindMTLTexture */
-#include "mgl_compute_pipeline_cache.h" /* mglGetOrCreateProgramComputePipeline */
+#include "mgl_pipeline_cache_state.h"
 #include "mgl_binding_stage.h"      /* MGLStageBindingCopyBackList */
 #include "mgl_buffer_slots.h"       /* kMGLMaxBufferSlots */
 #include "mgl_types_texture.h"      /* ImageUnit */

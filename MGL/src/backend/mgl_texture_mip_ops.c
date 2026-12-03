@@ -20,7 +20,7 @@
  *     MglPdSource).
  */
 
-#include "mgl_texture_mip_ops.h"
+#include "mgl_texture_upload_ops.h"
 
 #include "mgl_frame_activity.h"
 #include "mgl_gpu_recovery.h"          /* mglPlatformShellGuardedCallCtxReason */

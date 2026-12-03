@@ -4,7 +4,7 @@
  * SPIR-V → GLSL via SPIRV-Cross (C API). Used by SpecializeShader.
  */
 
-#include "mgl_spirv_glsl.h"
+#include "mgl_frontend_session.h"
 
 #include <stdio.h>
 #include <stdlib.h>

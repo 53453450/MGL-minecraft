@@ -32,10 +32,6 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Value.h"
-
-#include "mgl_air_control_flow.h"
-#include "mgl_air_resource_binding.h"
-#include "mgl_air_type.h"
 #include "mgl_glsl_ast.h"
 #include "mgl_ir.h"
 
@@ -44,6 +40,188 @@
 #ifndef MGL_AIR_CODEGEN_PER_VERTEX_STRIDE
 #define MGL_AIR_CODEGEN_PER_VERTEX_STRIDE 112u
 #endif
+
+#include <utility>
+#include "llvm/IR/Type.h"
+#include "llvm/Support/Alignment.h"
+#include <cstddef>
+#include "mgl_glsl_sema.h"
+#include "llvm/ADT/ArrayRef.h"
+
+
+/* --- Merged from mgl_air_control_flow.h --- */
+namespace llvm {
+class BasicBlock;
+class PHINode;
+class Value;
+}
+
+namespace mgl {
+namespace air {
+
+struct LoopCtx {
+    llvm::BasicBlock *condBB = nullptr;  /* do-while continue target */
+    llvm::BasicBlock *endBB = nullptr;   /* break target */
+    llvm::BasicBlock *incrBB = nullptr;  /* merge block; while/for continue target */
+    llvm::BasicBlock *condExitBB = nullptr; /* false-condition exit (after side effects) */
+    std::map<std::string, llvm::Value *> condExitSnap;
+    std::map<std::string, llvm::PHINode *> phis;
+    std::vector<std::pair<llvm::BasicBlock *,
+                          std::map<std::string, llvm::Value *>>> contSnaps;
+};
+
+/* Shared by loops and switch: break jumps to endBB carrying a snapshot
+ * of the live values; the owner merges them into phis at endBB. */
+struct BreakCtx {
+    llvm::BasicBlock *endBB;
+    std::vector<std::pair<llvm::BasicBlock *,
+                          std::map<std::string, llvm::Value *>>> snaps;
+};
+
+struct ControlFlowState {
+public:
+    void pushLoop(LoopCtx *loop, BreakCtx *breaks) {
+        loopStack.push_back(loop);
+        breakStack.push_back(breaks);
+    }
+    void popLoop() {
+        loopStack.pop_back();
+        breakStack.pop_back();
+    }
+    void pushBreak(BreakCtx *breaks) { breakStack.push_back(breaks); }
+    void popBreak() { breakStack.pop_back(); }
+
+    LoopCtx *currentLoop() {
+        return loopStack.empty() ? nullptr : loopStack.back();
+    }
+    BreakCtx *currentBreak() {
+        return breakStack.empty() ? nullptr : breakStack.back();
+    }
+
+private:
+    std::vector<LoopCtx *> loopStack;
+    std::vector<BreakCtx *> breakStack;
+};
+
+} // namespace air
+} // namespace mgl
+
+/* --- Merged from mgl_air_resource_binding.h --- */
+namespace llvm {
+class Type;
+class Value;
+}
+
+struct MGLIRType;
+
+namespace mgl {
+namespace air {
+
+/* Function-entry resource values and their Metal binding slots. */
+struct ResourceBindingState {
+    std::map<std::string, llvm::Value *> ssboPtrs;  /* SSBO instance -> buffer */
+    std::map<std::string, llvm::Value *> acPtrs;  /* atomic_uint -> ACBO */
+    /* UBO/SSBO instance arrays: element pointers stashed in an entry-block
+     * alloca so member reads can index by runtime value. */
+    std::map<std::string, llvm::Value *> uboElemSlot;
+    std::map<std::string, llvm::Type *> uboElemArrTy;
+    std::map<std::string, llvm::Value *> ssboElemSlot;
+    std::map<std::string, llvm::Type *> ssboElemArrTy;
+    std::map<std::string, uint32_t> ssboSlots;      /* SSBO instance -> Metal slot */
+    std::map<std::string, uint32_t> acSlots;        /* atomic_uint -> Metal slot */
+    std::map<std::string, llvm::Value *> uboPtrs;   /* uniform block -> buffer */
+    std::map<std::string, llvm::Value *> texValues;  /* sampler name -> texture */
+    std::map<std::string, llvm::Value *> smpValues;  /* sampler name -> sampler */
+    std::map<std::string, uint32_t> texMetalIndex; /* sampler -> Metal tex slot */
+    llvm::Value *samplerWrapPtr = nullptr; /* integer gather wrap/border table */
+    /* GL 4.6 §8.14.1 packed table at kMGLLodBiasMaxBufferIndex:
+     *   float biasmax;
+     *   float deriv_scale_x;  // fb_w / viewport_w (Metal→GL dFdx)
+     *   float deriv_scale_y;
+     *   float _pad;
+     *   float bias[TEXTURE_UNITS];  // TEXTURE_LOD_BIAS per Metal tex slot */
+    llvm::Value *lodBiasPtr = nullptr;
+    llvm::Value *sparseResidencyPtr = nullptr; /* dynamic commit rect table */
+    std::map<std::string, std::vector<llvm::Value *>> texArrayValues;
+    std::map<std::string, std::vector<llvm::Value *>> smpArrayValues;
+    std::map<std::string, const MGLIRType *> samplerIRTypes;
+    /* ARB_bindless_texture BindlessHeap argument buffer (air.indirect_buffer).
+     * Layout: { texture2d_ptr tex[N]; sampler_ptr smp[N]; } with N =
+     * kMGLBindlessHeapCapacity.  Null when the TU did not enable bindless. */
+    llvm::Value *bindlessHeapPtr = nullptr;
+    llvm::Type *bindlessHeapTy = nullptr; /* struct { tex[N]; smp[N]; } */
+    uint32_t bindlessHeapCapacity = 0;
+    uint32_t bindlessTexLoc0 = 0; /* first air.texture location_index */
+    uint32_t bindlessSmpLoc0 = 0; /* first air.sampler location_index */
+};
+
+} // namespace air
+} // namespace mgl
+
+/* --- Merged from mgl_air_type.h --- */
+namespace mgl {
+namespace air {
+
+/* Lightweight type model for codegen.  Mirrors the MGLIR scalar/vector/
+ * matrix shapes; the LLVM types are derived on demand. */
+struct MType {
+    MGLIRScalar scalar = MGLIR_SCALAR_FLOAT;
+    uint32_t vec = 0;        /* vector width, 0 = scalar */
+    uint32_t cols = 0;       /* matrix columns, 0 = not a matrix */
+    uint32_t rows = 0;       /* matrix rows */
+    uint32_t arr = 0;        /* array element count, 0 = not an array */
+
+    bool isMatrix() const { return cols != 0; }
+    bool isArray() const { return arr != 0; }
+    uint32_t matrixCols() const { return isMatrix() ? cols : 1; }
+    uint32_t lanes() const { return isMatrix() ? rows : (vec ? vec : 1); }
+};
+
+struct Codegen;
+struct VarSym;
+
+bool scalarIsFloat(MGLIRScalar s);
+bool varyingUsesFloatCarrier(const MType &t, bool has_gs);
+bool uintUsesSplitFloatCarrier(const MType &t, bool has_gs);
+void encodeUintSplitFloatCarrier(Codegen &cg, llvm::Value *value,
+                                 llvm::Value **loOut, llvm::Value **hiOut);
+llvm::Value *decodeUintSplitFloatCarrier(Codegen &cg, llvm::Value *loF,
+                                         llvm::Value *hiF, llvm::Type *destTy);
+llvm::Value *encodeFloatCarrier(Codegen &cg, llvm::Value *value,
+                                MGLIRScalar scalar);
+llvm::Value *decodeFloatCarrier(Codegen &cg, llvm::Value *arg,
+                                MGLIRScalar scalar, llvm::Type *destTy);
+MType floatCarrierType(const MType &t);
+MType matrixColumnType(const MType &t);
+bool varyingNeedsFloatRecordCarrier(const MType &t);
+MType attrMetalIfaceType(const MType &t);
+llvm::Type *llvmScalar(MGLIRScalar s, llvm::LLVMContext &ctx);
+bool irTypeIsVoid(const MGLIRType *t);
+llvm::Align bufferLeafAlign(llvm::Type *t);
+llvm::Type *llvmType(const MType &t, llvm::LLVMContext &ctx);
+bool needsArrayMem(Codegen &cg, const std::string &name, const MType &t);
+llvm::Value *ensureArrayMem(Codegen &cg, const std::string &name,
+                            const MType &t);
+llvm::Value *arrayMemGEP(Codegen &cg, const std::string &name,
+                         llvm::Value *slot, llvm::Value *idx);
+llvm::Type *llvmTypeFromIR(const MGLIRType *t, llvm::LLVMContext &ctx);
+/* Implicit GLSL numeric conversion.  `from` optionally carries the SOURCE
+ * scalar kind: LLVM's i32 does not encode signedness, so int->float cannot
+ * tell `uint` from `int` without it.  Pass MGLIR_SCALAR_UINT where the source
+ * is known to be unsigned so the conversion emits UIToFP instead of SIToFP —
+ * otherwise every value >= 2^31 converts to a NEGATIVE float
+ * (0xFFFFFFFFu -> -1.0).  Default MGLIR_SCALAR_VOID keeps the old behaviour. */
+llvm::Value *coerceScalar(Codegen &cg, llvm::Value *v, MGLIRScalar want,
+                          MGLIRScalar from = MGLIR_SCALAR_VOID);
+std::string airTypeMangle(const MType &t);
+std::string airGenerated(const std::string &name, const MType &t);
+std::string varyingIfaceTag(const VarSym &v, uint32_t elem = 0,
+                            bool forceLocationTag = false);
+std::string mslTypeName(const MType &t);
+MType typeFromIR(const MGLIRType *t);
+
+} /* namespace air */
+} /* namespace mgl */
 
 namespace mgl {
 namespace air {
@@ -313,6 +491,232 @@ struct Codegen {
     std::string errmsg;                  /* specific diagnostic when set */
     ControlFlowState controlFlow;
 };
+
+} /* namespace air */
+} /* namespace mgl */
+
+
+namespace mgl {
+namespace air {
+
+struct AirStmtDeps {
+    llvm::Value *(*emitExpr)(Codegen &cg, const MGLExpr *e,
+                             const MGLIRModule *mod,
+                             const std::map<std::string, MType> &locals);
+    MType (*exprType)(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
+                      const std::map<std::string, MType> &locals);
+    llvm::Value *(*assembleReturn)(Codegen &cg);
+    MGLIRType *(*cloneIRType)(const MGLIRType *src);
+};
+
+void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
+              std::map<std::string, MType> *locals, const AirStmtDeps &deps);
+
+} /* namespace air */
+} /* namespace mgl */
+
+
+/* --- Merged from mgl_air_expr_support.h --- */
+namespace mgl {
+namespace air {
+
+const MGLIRSymbol *findSymbol(const MGLIRModule *mod, const char *name);
+
+bool swizzleIndices(const char *field, std::vector<uint32_t> *out);
+MType swizzleType(const MType &base, size_t lanes);
+llvm::Value *emitSwizzleValue(Codegen &cg, llvm::Value *obj,
+                              const std::vector<uint32_t> &idx);
+
+llvm::Value *scalarizeBoolCompare(Codegen &cg, uint32_t op, llvm::Value *cmp);
+llvm::Value *tryFoldConst(Codegen &cg, uint32_t op, llvm::Value *l,
+                          llvm::Value *r, bool uns);
+llvm::Value *emitNumericBinOp(Codegen &cg, uint32_t op, llvm::Value *l,
+                              llvm::Value *r, const MType &lt,
+                              const MType &rt);
+llvm::Value *emitAggregateCompare(Codegen &cg, uint32_t op,
+                                  llvm::Value *l, llvm::Value *r);
+llvm::Value *broadcastTo(Codegen &cg, llvm::Value *v, llvm::Type *vecTy);
+llvm::Value *dotProduct(Codegen &cg, llvm::Value *a, llvm::Value *b);
+
+} /* namespace air */
+} /* namespace mgl */
+
+/* --- Merged from mgl_air_math.h --- */
+namespace mgl {
+namespace air {
+
+/* Backend-provided hooks (anonymous-ns symbols from mgl_air_backend.cpp).
+ * The monolith fills this at the thin facade call site. */
+struct AirMathDeps {
+    llvm::Value *(*emitExpr)(Codegen &cg, const MGLExpr *e,
+                             const MGLIRModule *mod,
+                             const std::map<std::string, MType> &locals);
+    llvm::Value *(*callAirFn)(Codegen &cg, const char *fn, llvm::Type *retTy,
+                              llvm::ArrayRef<llvm::Value *> args);
+    llvm::Value *(*dotProduct)(Codegen &cg, llvm::Value *a, llvm::Value *b);
+    llvm::Value *(*broadcastTo)(Codegen &cg, llvm::Value *v, llvm::Type *vecTy);
+    MType (*exprType)(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
+                      const std::map<std::string, MType> &locals);
+    const MGLIRSymbol *(*findSymbol)(const MGLIRModule *mod, const char *name);
+    const MGLIRSymbol *(*ssboRootSym)(const MGLExpr *e, const MGLIRModule *mod);
+    void (*emitSSBOWrite)(Codegen &cg, const MGLExpr *e, const MGLIRSymbol *sb,
+                          const MGLIRModule *mod,
+                          const std::map<std::string, MType> &locals,
+                          llvm::Value *v);
+    llvm::Value *(*updateIndexPath)(
+        Codegen &cg, const MGLExpr *lhs, llvm::Value *rootVal, llvm::Value *val,
+        const MGLIRModule *mod, const std::map<std::string, MType> &locals);
+};
+
+/* Math builtins: trigonometry, exponentials, rounding, geometric,
+ * pack/unpack, integer/bitfield.  Returns nullptr when `name` is not a
+ * math builtin handled here. */
+llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e, const char *name,
+                             const MGLIRModule *mod,
+                             const std::map<std::string, MType> &locals,
+                             const AirMathDeps &deps);
+
+} /* namespace air */
+} /* namespace mgl */
+
+/* --- Merged from mgl_air_matrix.h --- */
+namespace mgl {
+namespace air {
+
+/* Backend-provided hooks (anonymous-ns symbols from mgl_air_backend.cpp).
+ * The monolith fills this at the thin facade call site. */
+struct AirMatrixDeps {
+    llvm::Value *(*emitExpr)(Codegen &cg, const MGLExpr *e,
+                             const MGLIRModule *mod,
+                             const std::map<std::string, MType> &locals);
+    llvm::Value *(*dotProduct)(Codegen &cg, llvm::Value *a, llvm::Value *b);
+    llvm::Value *(*scalarizeBoolCompare)(Codegen &cg, uint32_t op,
+                                         llvm::Value *cmp);
+};
+
+/* Matrix builtins: transpose, matrixCompMult, outerProduct, determinant
+ * and inverse (square float matrices, sema-typed subset).  Returns nullptr
+ * when `name` is not a matrix builtin handled here. */
+llvm::Value *emitMatrixBuiltin(Codegen &cg, const MGLExpr *e, const char *name,
+                               const MGLIRModule *mod,
+                               const std::map<std::string, MType> &locals,
+                               const AirMatrixDeps &deps);
+
+/* Matrix binary ops: M*vec, vec*M, M*M, M*scalar, scalar*M, M±M and
+ * M±scalar (element-wise).  Column-major storage: the LLVM value is
+ * [cols x <rows x float>].  Returns nullptr when neither operand is a
+ * matrix, so the caller falls back to the scalar/vector path. */
+llvm::Value *emitMatrixBinOp(Codegen &cg, uint32_t op, llvm::Value *l,
+                             llvm::Value *r, const AirMatrixDeps &deps);
+
+/* Call a named AIR function (e.g. air.pack.unorm2x16.v2f32); the module
+ * declaration is created on first use.  Definition in mgl_air_matrix.cpp
+ * (relocated here from mgl_air_backend.cpp by C1f). */
+llvm::Value *callAirFn(Codegen &cg, const char *fn, llvm::Type *retTy,
+                       llvm::ArrayRef<llvm::Value *> args);
+
+} /* namespace air */
+} /* namespace mgl */
+
+/* --- Merged from mgl_air_resource.h --- */
+namespace mgl {
+namespace air {
+
+const MGLIRType *uniformBlockType(const MGLIRType *type);
+uint32_t uniformBlockElementCount(const MGLIRType *type);
+bool uniformBlockIsInstanceArray(const MGLIRType *type);
+
+/* One implicit buffer holds every plain uniform, packed with std140
+ * alignment in declaration order.  Returns 0 on success. */
+int collectUniforms(const MGLIRModule *mod, std::vector<Uniform> *out,
+                    uint32_t *bufferSize, char *err, size_t errCap);
+
+/* Flatten sampler/image leaves inside named struct uniforms into TEXTURE /
+ * IMAGE VarSyms (`s.c`, `s[0].c`, `s.b.a`) so Metal args and texture()
+ * lookups match GL reflection names. */
+void appendOpaqueUniformLeaves(std::vector<VarSym> &syms,
+                               const MGLIRType *t,
+                               const std::string &prefix);
+
+/* Resolve texture()/texelFetch sampler argument to a flattened uniform name
+ * (`tex`, `s.c`, `s[1].c`).  Only constant indices are supported. */
+bool resolveSamplerAccessName(const MGLExpr *e, std::string *out);
+
+} /* namespace air */
+} /* namespace mgl */
+
+/* --- Merged from mgl_air_sparse_residency.h --- */
+namespace mgl {
+namespace air {
+
+/* Return an i32 GL-style boolean. Nullptr means that this compile variant has
+ * no commit table and the caller must not treat that as a resident result. */
+llvm::Value *sparseCommitResidency(Codegen &cg, llvm::Value *metal_slot,
+                                   llvm::Value *relative_level,
+                                   llvm::Value *x, llvm::Value *y,
+                                   llvm::Value *z);
+llvm::Value *sparseCommitResidency(Codegen &cg, uint32_t metal_slot,
+                                   llvm::Value *relative_level,
+                                   llvm::Value *x, llvm::Value *y,
+                                   llvm::Value *z);
+
+llvm::Value *sparseSampleCount(Codegen &cg, uint32_t metal_slot);
+
+} // namespace air
+} // namespace mgl
+
+/* --- Merged from mgl_air_varsym.h --- */
+namespace mgl {
+namespace air {
+
+/* Match MGL_STAGE_* (mgl_shader_abi.h) without pulling Mach/GL headers. */
+enum AirStageId : int {
+    AIR_STAGE_VERTEX = 0,
+    AIR_STAGE_FRAGMENT = 1,
+    AIR_STAGE_COMPUTE = 2,
+    AIR_STAGE_TESS_CONTROL = 3,
+    AIR_STAGE_TESS_EVALUATION = 4,
+    AIR_STAGE_GEOMETRY = 5,
+};
+
+/* Thin peer view for FS←GS / TES←TCS location remapping (avoids GLboolean). */
+struct AirIfaceLocationPeer {
+    const char *name;
+    uint32_t location;
+    bool isPerPatch;
+};
+
+/* GLSL matrix varyings consume one location per column (GL 4.6 §4.4.1). */
+uint32_t varyingLocationSpan(const MType &t);
+
+/* glBindAttribLocation binding for `name`; UINT32_MAX = none. */
+uint32_t airAttribLocation(const char *name, const char *const *attrib_names,
+                           int maxAttribs);
+
+/* Locations of a vertex stage's inputs, parallel to `syms` (UINT32_MAX for
+ * symbols that are not vertex attributes).  Priority: layout(location), then
+ * glBindAttribLocation, then the first free run at or after the running
+ * declaration-order counter that no fixed input occupies. */
+std::vector<uint32_t> vsAttribLocations(const std::vector<VarSym> &syms,
+                                        const char *const *attrib_names,
+                                        int maxAttribs);
+
+/* Classify IR symbols into stage VarSyms (kind/type/qualifiers). Clears *out
+ * then fills; flattens opaque leaves inside struct uniforms. */
+void collectStageVarSyms(const MGLIRModule *mod, const MGLTranslationUnit *tu,
+                         int stage, std::vector<VarSym> *out);
+
+/* Assign input/output (and patch) locations; optional attrib binds + peers. */
+void assignStageVarSymLocations(std::vector<VarSym> &syms, int stage,
+                                bool isKernel, bool has_gs,
+                                const char *const *attrib_names,
+                                int maxAttribs,
+                                const AirIfaceLocationPeer *peers,
+                                uint32_t peerCount);
+
+/* Max end-of-record byte offset for symbols of `kind` (patch or plain). */
+uint32_t stageRecordStride(const std::vector<VarSym> &syms, VarSym::Kind kind,
+                           bool patch, uint32_t baseStride);
 
 } /* namespace air */
 } /* namespace mgl */

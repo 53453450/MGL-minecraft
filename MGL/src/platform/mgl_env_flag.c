@@ -8,7 +8,7 @@
  * See LICENSE-APACHE-2.0, LICENSE, and LICENSING.md.
  */
 
-#include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 
 #include <pthread.h>
 #include <stdatomic.h>

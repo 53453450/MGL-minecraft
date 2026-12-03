@@ -135,17 +135,12 @@ uint64_t mglRenderClampCopyToStruct(uint64_t dest_off, uint64_t copy_size,
 int64_t mglRenderMappedUniformSize(int spvc_type, int64_t bound, int64_t buf_size,
                                    int64_t offset, uint64_t reflected);
 
-int32_t mglRenderPlainUniformBaseLoc(int32_t uniform_location,
-                                     uint32_t location);
 
 uint32_t mglRenderMemberOffsetInElement(uint32_t offset,
                                         uint32_t elem_byte_start);
 
 int mglRenderMemberOffsetInStruct(uint32_t offset, uint32_t struct_size);
 
-void mglRenderPlainUniformArrayStrides(const char *name, uint32_t type_bytes,
-                                       int32_t array_stride, uint32_t *src_out,
-                                       uint32_t *elem_out);
 
 int mglRenderMetalBackingTooSmall(int64_t gl_size, uint64_t metal_length);
 
@@ -405,6 +400,38 @@ int mglRenderEncodeBufferBlitSubDataForCommandBufferOwner(
     const void *bytes);
 
 int mglRenderSetTessellationFactorBufferForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *buffer, uint64_t offset, uint64_t instance_stride);
+
+
+static inline void *mglRenderCreateBufferSimple(uint64_t length,
+                                                uint64_t options)
+{
+    void *buffer = NULL;
+    if (mglRenderCreateBuffer(length, options, NULL, &buffer) == 0 && buffer) {
+        return buffer;
+    }
+    return NULL;
+}
+
+static inline void *mglRenderCreateBufferWithBytesSimple(const void *bytes,
+                                                         uint64_t length,
+                                                         uint64_t options)
+{
+    void *buffer = NULL;
+    if (mglRenderCreateBufferWithBytes(bytes, length, options, NULL,
+                                       &buffer) == 0 && buffer) {
+        return buffer;
+    }
+    return NULL;
+}
+
+static inline void *mglRenderBufferContentsPtr(void *buffer)
+{
+    void *contents = NULL;
+    uint64_t length = 0u;
+    return buffer && mglRenderGetBufferContents(buffer, &contents, &length) == 0
+               ? contents
+               : NULL;
+}
 
 #ifdef __cplusplus
 }

@@ -12,13 +12,12 @@
 extern "C" {
 #include "pixel_utils.h"
 }
-#include "mgl_program_resource.h"
 #include "mgl_renderer_backend.h"
 #include "mgl_air_loader.h"
 #include "mgl_air_tess_abi.h"
 #include "mgl_aux_assets.h"
-#include "mgl_compute_pipeline_cache.h"
-#include "mgl_env_flag.h"
+#include "mgl_pipeline_cache_state.h"
+#include "mgl_env_flags.h"
 #include "mgl_program_reflection.h"
 #include "mgl_types_buffer.h"
 #include "mgl_types_texture.h"

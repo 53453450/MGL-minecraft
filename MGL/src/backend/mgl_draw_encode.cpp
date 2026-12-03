@@ -20,7 +20,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
-#include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "mgl_render_api_command.h"
 #include "mgl_render_api_pixel.h"
 #include "mgl_render_api_draw.h"

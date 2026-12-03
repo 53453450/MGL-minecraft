@@ -39,26 +39,21 @@
 #include <CoreFoundation/CoreFoundation.h>
 
 #include "mgl_tess_dispatch.h"
-#include "mgl_tess_stage_bind.h"         /* stage-binding + texture plan (log 125) */
-#include "mgl_tess_texture.h"            /* mglTessEnsureTextureMetalData */
-#include "mgl_tess_compute_ops.h"        /* mglTessBindPointSizeParamsToComputeEncoder */
-#include "mgl_stage_copy_back.h"
+#include "mgl_stage_encode_drivers.h"
 #include "mgl_renderer_ports.h"          /* state areas, command buffer, processBuffer */
 #include "mgl_renderer_backend.h"        /* tcs output / patch-out / capture slots */
 #include "mgl_render.h"                  /* buffer creation, copy encodings, execute */
-#include "mgl_compute_pipeline_cache.h"  /* mglGetOrCreateProgramComputePipeline */
+#include "mgl_pipeline_cache_state.h"
 #include "mgl_draw_tess.h"               /* the tess plan predicates */
 #include "mgl_air_tess_abi.h"            /* mglRenderFillDefaultTessFactorBuffer */
-#include "mgl_vertex_attrib_query.h"     /* mglRendererGetValidatedVAO */
-#include "mgl_vertex_attrib_binding.h"   /* mglRendererResolveVertexAttribBinding */
+#include "mgl_vertex_attrib_plan.h"
 #include "mgl_buffer_slots.h"            /* kMGLPointSizeBufferIndex */
-#include "mgl_draw_support.h"            /* rasterization predicates, polygon offset */
 #include "mgl_draw_issue.h"              /* mglDrawHostHandleGeometry */
 #include "mgl_buffer_map.h"              /* mglRendererUpdateDirtyBuffer, map entries */
 #include "mgl_texture_sampler.h"         /* mglTextureCreateSamplerForTexParam */
 #include "mgl_texture_compat.h"          /* mglSampledTextureViewForBaseLevel */
 #include "mgl_metal_ref.h"               /* mglSafeReleaseMetalObj */
-#include "mgl_env_flag.h"                /* MGL_TES_VERTEX_TRACE */
+#include "mgl_env_flags.h"
 #include "mgl_size_constants.h"          /* kMGLMaxBufferSlots */
 #include "mgl_thread_affinity.h"         /* MGL_ASSERT_GL_THREAD */
 #include "glm_limits.h"                  /* MAX_ATTRIBS, TEXTURE_UNITS */

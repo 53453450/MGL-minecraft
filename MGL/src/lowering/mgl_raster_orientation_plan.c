@@ -4,7 +4,7 @@
  * mgl_raster_orientation_plan.c -- see mgl_raster_orientation_plan.h.
  */
 
-#include "mgl_raster_orientation_plan.h"
+#include "mgl_pso_format_class.h"
 
 #include <stddef.h>
 

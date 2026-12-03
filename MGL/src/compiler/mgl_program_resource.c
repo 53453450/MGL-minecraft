@@ -7,7 +7,7 @@
  * See LICENSE and LICENSING.md.
  */
 
-#include "mgl_program_resource.h"
+#include "mgl_program_reflection.h"
 
 #include "mgl_sampler_compat.h"
 

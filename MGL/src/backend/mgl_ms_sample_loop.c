@@ -12,11 +12,10 @@
  * function pointer plus a context, and the three _mgl* ivars travel through the
  * shell forwarders. */
 
-#include "mgl_ms_sample_loop.h"
 #include "mgl_ports_present.h"
 #include "mgl_renderer_state_areas.h"
 #include "mgl_render_pass_manager_ops.h"  /* mglRendererEndRenderEncodingLocked */
-#include "mgl_draw_support.h"          /* mglDrawEmulatedMSColor0Texture, … */
+#include "mgl_draw_issue.h"
 #include "mgl_render_api_command.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_metal_ref.h"
@@ -30,10 +29,10 @@
 #include "mgl_renderer_binding_ops.h"  /* fragment buffer cache invalidation */
 #include "mgl_render_values.h"
 #include "mgl_buffer_slots.h"          /* post-depth slots */
-#include "mgl_program_resource.h"      /* fragment builtin mask */
+#include "mgl_program_reflection.h"
 #include "mgl_shader_abi.h"
-#include "mgl_sampled_fallback.h"
-#include "mgl_raster_orientation_state.h"
+#include "mgl_binding_policy.h"
+#include "mgl_pso_build_ops.h"
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdint.h>

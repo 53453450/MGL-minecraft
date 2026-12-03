@@ -775,7 +775,7 @@ test-render-pass-clear-plan: $(build_dir)/test_render_pass_clear_plan
 
 $(build_dir)/test_buffer_plan: test_legacy_compat/test_buffer_plan.c \
 	MGL/src/lowering/mgl_vertex_attrib_plan.c MGL/include/mgl_vertex_attrib_plan.h \
-	MGL/include/mgl_vertex_attrib_binding.h
+	MGL/include/mgl_vertex_attrib_plan.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
@@ -909,7 +909,7 @@ test-texture-plan: $(build_dir)/test_texture_plan
 	$(build_dir)/test_texture_plan
 
 $(build_dir)/test_raster_orientation_plan: test_legacy_compat/test_raster_orientation_plan.c \
-	MGL/src/lowering/mgl_raster_orientation_plan.c MGL/include/mgl_raster_orientation_plan.h \
+	MGL/src/lowering/mgl_raster_orientation_plan.c MGL/include/mgl_pso_format_class.h \
 	MGL/src/lowering/mgl_pso_format_class.c MGL/include/mgl_pso_format_class.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
@@ -1097,7 +1097,7 @@ test-state-invariants:
 # presence / value) and cache invalidation.
 $(build_dir)/test_env_flags: test_legacy_compat/test_env_flags.c \
 		MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
-		MGL/include/mgl_env_flags.h MGL/include/mgl_env_flag.h
+		MGL/include/mgl_env_flags.h MGL/include/mgl_env_flags.h
 	@mkdir -p $(dir $@)
 	$(CC) -Wall -Wextra -Werror -g -O0 -std=gnu11 -isysroot $(SDK_ROOT) \
 		-IMGL/include -IMGL/include/GL \
@@ -1139,7 +1139,7 @@ test-mglir: $(build_dir)/test_mglir
 	$(build_dir)/test_mglir
 
 $(build_dir)/test_compile_plan: test_legacy_compat/test_compile_plan.c \
-		MGL/src/compiler/mgl_compile_plan.c MGL/include/mgl_compile_plan.h
+		MGL/src/compiler/mgl_compile_plan.c MGL/include/mgl_compile_artifact.h
 	@mkdir -p $(dir $@)
 	$(CC) -Wall -Wextra -Werror -g -O0 -std=c11 -isysroot $(SDK_ROOT) \
 		-IMGL/include -IMGL/include/GL \
@@ -1449,9 +1449,9 @@ test-v2-all:
 
 # Non-Metal C1b type golden: carrier / mangle / typeFromIR (LLVM only).
 $(build_dir)/test_mgl_air_type: test_legacy_compat/test_mgl_air_type.cpp \
-	MGL/src/compiler/mgl_air_type.cpp MGL/include/mgl_air_type.h \
-	MGL/include/mgl_air_codegen.h MGL/include/mgl_air_control_flow.h \
-	MGL/include/mgl_air_resource_binding.h MGL/src/compiler/mgl_ir.c
+	MGL/src/compiler/mgl_air_type.cpp MGL/include/mgl_air_codegen.h \
+	MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h \
+	MGL/include/mgl_air_codegen.h MGL/src/compiler/mgl_ir.c
 	@mkdir -p $(build_dir)
 	# clang rejects -std=c++* for C inputs, so compile mgl_ir.c separately.
 	$(CC) -isysroot $(SDK_ROOT) -IMGL/include -IMGL/src -c MGL/src/compiler/mgl_ir.c \
@@ -1466,10 +1466,10 @@ test-mgl-air-type: $(build_dir)/test_mgl_air_type
 	$(build_dir)/test_mgl_air_type
 
 $(build_dir)/test_mgl_air_expr_support: test_legacy_compat/test_mgl_air_expr_support.cpp \
-	MGL/src/compiler/mgl_air_expr_support.cpp MGL/include/mgl_air_expr_support.h \
-	MGL/src/compiler/mgl_air_type.cpp MGL/include/mgl_air_type.h \
-	MGL/include/mgl_air_codegen.h MGL/include/mgl_air_control_flow.h \
-	MGL/include/mgl_air_resource_binding.h MGL/src/compiler/mgl_ir.c
+	MGL/src/compiler/mgl_air_expr_support.cpp MGL/include/mgl_air_codegen.h \
+	MGL/src/compiler/mgl_air_type.cpp MGL/include/mgl_air_codegen.h \
+	MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h \
+	MGL/include/mgl_air_codegen.h MGL/src/compiler/mgl_ir.c
 	@mkdir -p $(build_dir)
 	$(CC) -isysroot $(SDK_ROOT) -IMGL/include -IMGL/src -c MGL/src/compiler/mgl_ir.c \
 		-o $(build_dir)/test_mgl_air_expr_support_ir.o
@@ -1524,7 +1524,7 @@ test-mglsema: $(build_dir)/test_mglsema
 	$(build_dir)/test_mglsema
 
 $(build_dir)/test_mglair: test_legacy_compat/test_mglair.mm \
-	MGL/include/mgl_air_codegen.h MGL/include/mgl_air_control_flow.h MGL/include/mgl_air_resource_binding.h MGL/include/mgl_air_expr_support.h \
+	MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h \
 	MGL/src/compiler/mgl_air_backend.cpp MGL/src/compiler/air_fragment.cpp MGL/src/compiler/air_tess.cpp MGL/src/compiler/air_intrinsics.cpp MGL/src/compiler/air_resources.cpp MGL/src/compiler/air_calls.cpp MGL/src/compiler/air_expr.cpp MGL/src/compiler/air_module.cpp MGL/src/compiler/air_metadata.cpp MGL/src/compiler/air_mesh_gs.cpp MGL/src/compiler/mgl_air_sparse_residency.cpp MGL/src/compiler/mgl_air_expr_support.cpp MGL/src/compiler/mgl_air_type.cpp MGL/src/compiler/mgl_air_resource.cpp MGL/src/compiler/mgl_air_math.cpp MGL/src/compiler/mgl_air_varsym.cpp MGL/src/lowering/mgl_raster_orientation_plan.c MGL/src/compiler/mgl_air_matrix.cpp MGL/src/compiler/mgl_air_stmt.cpp MGL/src/compiler/mgl_metallib_writer.cpp MGL/src/compiler/mgl_air_target.cpp \
 	MGL/src/frontend/mgl_legacy_compat.c MGL/include/mgl_legacy_compat.h \
 	MGL/src/compiler/mgl_frontend_session.c MGL/include/mgl_frontend_session.h \
@@ -1562,7 +1562,7 @@ $(build_dir)/mcrepro_%.o: MGL/src/%.c
 		-IMGL/include/GL -IMGL/src -c $< -o $@
 
 $(build_dir)/test_mcrepro: test_legacy_compat/test_mcrepro.mm \
-	MGL/include/mgl_air_codegen.h MGL/include/mgl_air_control_flow.h MGL/include/mgl_air_resource_binding.h MGL/include/mgl_air_expr_support.h \
+	MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h \
 	MGL/src/compiler/mgl_air_backend.cpp MGL/src/compiler/air_fragment.cpp MGL/src/compiler/air_tess.cpp MGL/src/compiler/air_intrinsics.cpp MGL/src/compiler/air_resources.cpp MGL/src/compiler/air_calls.cpp MGL/src/compiler/air_expr.cpp MGL/src/compiler/air_module.cpp MGL/src/compiler/air_metadata.cpp MGL/src/compiler/air_mesh_gs.cpp MGL/src/compiler/mgl_air_sparse_residency.cpp MGL/src/compiler/mgl_air_expr_support.cpp MGL/src/compiler/mgl_air_type.cpp MGL/src/compiler/mgl_air_resource.cpp MGL/src/compiler/mgl_air_math.cpp MGL/src/compiler/mgl_air_varsym.cpp MGL/src/lowering/mgl_raster_orientation_plan.c MGL/src/compiler/mgl_air_matrix.cpp MGL/src/compiler/mgl_air_stmt.cpp MGL/src/compiler/mgl_metallib_writer.cpp MGL/src/compiler/mgl_air_target.cpp \
 	$(MCREPRO_COBJ)
 	$(LLVM_CXX) -x objective-c++ -fobjc-arc -g -O0 $(LLVM_CXXFLAGS) $(LLVM_LDFLAGS) \
@@ -1633,12 +1633,12 @@ METALCPP_RENDER_SRC := MGL/src/backend/mgl_render.cpp $(wildcard MGL/src/backend
 $(build_dir)/test_metalcpp_smoke: test_legacy_compat/test_metalcpp_smoke.mm \
 	$(METALCPP_RENDER_SRC) MGL/include/mgl_render.h \
 	$(wildcard MGL/include/*.h) \
-	MGL/src/lowering/mgl_rgba8_expand.c MGL/include/mgl_rgba8_expand.h \
+	MGL/src/lowering/mgl_rgba8_expand.c MGL/include/mgl_pixel_format.h \
 	MGL/src/lowering/mgl_readback_policy.c MGL/include/mgl_readback_policy.h MGL/src/lowering/mgl_raster_orientation_plan.c \
 	MGL/src/lowering/mgl_binding_policy.c MGL/include/mgl_binding_policy.h \
 	MGL/src/lowering/mgl_binding_stage.c MGL/include/mgl_binding_stage.h \
 	MGL/src/lowering/mgl_binding_texture.c MGL/include/mgl_binding_texture.h \
-	MGL/src/compiler/mgl_program_resource.c MGL/include/mgl_program_resource.h \
+	MGL/src/compiler/mgl_program_resource.c MGL/include/mgl_program_reflection.h \
 	MGL/include/mgl_trace_log.h \
 	MGL/src/lowering/mgl_pso_format_class.c MGL/include/mgl_pso_format_class.h \
 	MGL/src/lowering/mgl_tess_factor_normalize.c MGL/src/lowering/mgl_tess_domain_gen.c \
@@ -1707,7 +1707,7 @@ $(GTEST_STAMP):
 	@touch $@
 
 $(build_dir)/test_mglair_gtest: test_legacy_compat/test_mglair_gtest.cpp \
-	MGL/include/mgl_air_codegen.h MGL/include/mgl_air_control_flow.h MGL/include/mgl_air_resource_binding.h MGL/include/mgl_air_expr_support.h \
+	MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h \
 	MGL/src/compiler/mgl_air_backend.cpp MGL/src/compiler/air_fragment.cpp MGL/src/compiler/air_tess.cpp MGL/src/compiler/air_intrinsics.cpp MGL/src/compiler/air_resources.cpp MGL/src/compiler/air_calls.cpp MGL/src/compiler/air_expr.cpp MGL/src/compiler/air_module.cpp MGL/src/compiler/air_metadata.cpp MGL/src/compiler/air_mesh_gs.cpp MGL/src/compiler/mgl_air_sparse_residency.cpp MGL/src/compiler/mgl_air_expr_support.cpp MGL/src/compiler/mgl_air_type.cpp MGL/src/compiler/mgl_air_resource.cpp MGL/src/compiler/mgl_air_math.cpp MGL/src/compiler/mgl_air_varsym.cpp MGL/src/lowering/mgl_raster_orientation_plan.c MGL/src/compiler/mgl_air_matrix.cpp MGL/src/compiler/mgl_air_stmt.cpp MGL/src/compiler/mgl_metallib_writer.cpp MGL/src/compiler/mgl_air_target.cpp \
 	MGL/src/frontend/mgl_legacy_compat.c MGL/include/mgl_legacy_compat.h \
 	MGL/src/compiler/mgl_frontend_session.c MGL/include/mgl_frontend_session.h \

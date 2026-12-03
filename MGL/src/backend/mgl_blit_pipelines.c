@@ -18,7 +18,7 @@
  * to the cache (which retains) and the borrow is what callers receive.
  */
 
-#include "mgl_blit_pipelines.h"
+#include "mgl_blit_drivers.h"
 #include "mgl_renderer_state_areas.h"
 #include "mgl_draw_issue.h"          /* mglDrawHostDevice */
 #include "mgl_render_api_command.h"

@@ -33,8 +33,8 @@
 #include <string.h>
 #include <stdint.h>
 #include <math.h>
-#include "mgl_env_flag.h"
-#include "mgl_debug_fbo_stats.h"
+#include "mgl_env_flags.h"
+#include "mgl_trace_strategy.h"
 
 #include "glm_context.h"
 #include "mgl_ports_present.h"

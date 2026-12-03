@@ -21,6 +21,7 @@
 
 #include "glcorearb.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -43,6 +44,26 @@ typedef struct MGLPipelineCacheState_t {
     uint8_t dsCacheEnabled;
     uint8_t psoDedupEnabled;
 } MGLPipelineCacheState;
+
+
+/* Fills `out` with the archive path for `device`. Returns 0 on success. */
+int mglPipelineCacheArchiveKey(const void *device, const char *schema,
+                               char *out, size_t cap);
+int mglPipelineCacheArchiveExists(const char *path);
+int mglPipelineCacheArchiveRemove(const char *path);
+
+
+/* --- Merged from mgl_compute_pipeline_cache.h --- */
+typedef struct Program_t Program;
+
+
+/* Returns an independent +1 Metal compute-pipeline reference. The renderer's
+ * C++ cache retains its own reference and owns cache synchronization. */
+int mglGetOrCreateProgramComputePipeline(Program *program,
+                                         int stage,
+                                         void **pipeline_out,
+                                         char *err,
+                                         size_t errcap);
 
 #ifdef __cplusplus
 }

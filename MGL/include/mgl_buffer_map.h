@@ -30,11 +30,13 @@
 #include "mgl_types_buffer.h"          /* Buffer, BufferMapList */
 #include "mgl_types_program.h"         /* Program */
 #include "mgl_buffer_plan.h"           /* MGLStageBufferPlan */
-#include "mgl_vertex_attrib_binding.h" /* MGLResolvedVertexAttribBinding */
+#include "mgl_vertex_attrib_plan.h"
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "glcorearb.h"
+
 
 #ifdef __cplusplus
 extern "C" {
@@ -105,6 +107,16 @@ struct BufferMap_t;
 void *mglBufferIsolatedStageBinding(void *renderer,
                                     const struct BufferMap_t *map, void *source,
                                     uint64_t required_length);
+
+
+/* --- Merged from mgl_buffer_query.h --- */
+#ifdef __OBJC__
+#endif
+
+
+
+bool mglRendererBufferMayHaveMappedWrites(Buffer *buffer);
+bool mglRendererBufferHasDrawableContents(Buffer *buffer);
 
 #ifdef __cplusplus
 }

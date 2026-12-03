@@ -19,7 +19,7 @@
 #include "mgl_metal.h"
 #include "mgl_air_loader.h"
 #include "mgl_buffer_slots.h"
-#include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "mgl_trace_log.h"
 
 #include <atomic>

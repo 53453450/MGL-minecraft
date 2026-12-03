@@ -39,7 +39,7 @@
 #include <assert.h>
 #include <CoreFoundation/CoreFoundation.h>
 
-#include "mgl_debug_fbo_stats.h"
+#include "mgl_trace_strategy.h"
 #include "mgl_env_flags.h"
 
 #include "glm_context.h"

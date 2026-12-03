@@ -18,9 +18,8 @@
 
 #include "mgl_buffer_plan.h"
 
-#include "mgl_shader_resource.h"
 #include "mgl_sampler_compat.h"
-#include "mgl_program_resource.h"
+#include "mgl_program_reflection.h"
 
 #include <stdlib.h>
 #include <string.h>

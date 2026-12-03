@@ -31,8 +31,6 @@
  */
 
 #include "mgl_glsl_parser.h"
-#include "mgl_glsl_lexer.h"
-#include "mgl_glsl_cpp.h"
 #include "mgl_ir.h"
 
 #include <ctype.h>

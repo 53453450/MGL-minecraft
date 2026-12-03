@@ -17,12 +17,12 @@
 #include "mgl_objc_bridge.h"
 
 #include "glm_context.h"
-#include "mgl_batching_state.h"
-#include "mgl_gpu_recovery_state.h"
+#include "mgl_renderer_state_areas.h"
 #include "mgl_renderer_backend.h"
 #include "mgl_renderer_core_state.h"
-#include "mgl_resource_fallback_state.h"
-#include "mgl_tessellation_state.h"
+typedef struct MGLResourceFallbackState_t {
+    MGLFragmentTextureTraceBinding fragmentTextureTraceBindings[TEXTURE_UNITS];
+} MGLResourceFallbackState;
 
 struct MGLRendererIvars {
     GLMContext ctx;

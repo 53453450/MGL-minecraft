@@ -13,13 +13,12 @@
  * Build: see `make test-raster-orientation-plan`.
  */
 
-#include "mgl_raster_orientation_plan.h"
 
 #include <stdio.h>
 #include <string.h>
 
 #include "mgl_pso_format_class.h"
-#include "mgl_program_resource.h"
+#include "mgl_program_reflection.h"
 
 /* The format-class file reads program builtins and depth/stencil properties in
  * code this harness does not reach. */

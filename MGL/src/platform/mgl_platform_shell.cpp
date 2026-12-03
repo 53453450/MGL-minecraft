@@ -62,7 +62,7 @@
 #include "mgl_platform_shell_internal.h"
 #include "mgl_renderer_host.h"        /* mglRendererEnsureNewCommandBuffer */
 #include "mgl_renderer_ports.h"
-#include "mgl_shader_resource.h"
+#include "mgl_program_reflection.h"
 #include "mgl_thread_affinity.h"
 #include "mgl_context_host_ops.h"      /* GLFW-facing C ABI (H2 ops table) */
 

@@ -19,7 +19,7 @@
 #include <string.h>
 
 #include "mgl_render_pass_manager.h"
-#include "mgl_draw_buffer.h"   /* mglMetalDrawBufferCount / At, mglRenderEmptyDrawBuffer */
+#include "mgl_draw_issue.h"
 #include "mgl_render_api_command.h"
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_readback.h"

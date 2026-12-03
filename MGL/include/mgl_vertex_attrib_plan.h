@@ -37,11 +37,39 @@
 #define MGL_VERTEX_ATTRIB_PLAN_H
 
 #include "glm_context.h"
-#include "mgl_vertex_attrib_binding.h"
+#include "glcorearb.h"
+#include <stdbool.h>
+#include <stddef.h>
+
+
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* --- Merged from mgl_vertex_attrib_binding.h --- */
+/* === Resolved vertex-attrib binding === */
+typedef struct MGLResolvedVertexAttribBinding_t {
+    const VertexAttrib *attrib;
+    Buffer *buffer;
+    GLintptr binding_offset;
+    GLuint stride;
+    GLuint divisor;
+    GLintptr relativeoffset;
+    GLuint binding_index;
+    bool uses_binding_table;
+} MGLResolvedVertexAttribBinding;
+
+/* Resolve attribute `attribute` of `vao` against the current GL state
+ * (buffer bindings table, validated buffer object) and fill `out`.
+ * Returns false when the attribute has no usable buffer (the caller skips it).
+ * Defined in MGLRenderer.m (C linkage); `ctx` may be required for validation. */
+bool mglRendererResolveVertexAttribBinding(GLMContext ctx,
+                                           VertexArray *vao,
+                                           GLuint attribute,
+                                           const char *where,
+                                           MGLResolvedVertexAttribBinding *out);
+
 
 /* Resolve attribute `attribute` into `out`; return 0 on success and non-zero
  * when the attribute has no usable buffer (the plan then skips it). */
@@ -80,6 +108,46 @@ int mglRenderPlanVertexAttribBuffers(BufferMapList *buffer_map,
  * harness stay free of heavy includes; mgl_render.h keeps the declaration for
  * the remaining callers. */
 int mglRenderMappedBufferCountOK(uint32_t count, uint32_t max);
+
+
+/* --- Merged from mgl_vertex_attrib_query.h --- */
+#ifdef __OBJC__
+#endif
+
+
+
+/* Returns true if `program`'s vertex stage has a stage-input resource
+ * matching `attribIndex`. */
+bool mglRendererProgramUsesVertexAttrib(Program *program, GLuint attribute);
+
+/* Returns the MGLShaderResource for `attribIndex` in `program`'s vertex stage,
+ * or NULL if not found. */
+MGLShaderResource *mglRendererProgramVertexAttribResource(Program *program,
+                                                       GLuint attribute);
+
+/* Returns true if the vertex attrib at `attribIndex` is a color input
+ * (name starts with "gl_Color" or matches a color-input heuristic). */
+bool mglRendererVertexAttribIsColorInput(Program *program, GLuint attribute);
+
+/* Returns true if the vertex attrib at `attribIndex` uses the current-value
+ * fallback (no bound vertex buffer, relies on ctx current attrib state). */
+bool mglRendererVertexAttribUsesCurrentValue(VertexArray *vao, GLuint attribute);
+
+/* The VAO bound to the context, after the pointer-plausibility / hashtable
+ * checks; drops the binding and returns NULL when it looks invalid.  Defined in
+ * MGLRenderer.m (it owns the drop path) and declared here so C translation
+ * units can use it; `where` is a label for the drop diagnostic. */
+/* single source: mglRendererGetValidatedVAO (C TUs and the ObjC private headers both
+ * resolve it from here; the private copies were duplicates) */
+VertexArray *mglRendererGetValidatedVAO(GLMContext ctx, const char *where);
+
+/* Metal vertex buffer slot a shader attribute resolves to, or -1 when the
+ * attribute has no buffer.  Defined in MGLRenderer.m. */
+/* single source: mglRendererResolveVertexAttributeBufferIndex (C TUs and the ObjC private headers both
+ * resolve it from here; the private copies were duplicates) */
+int mglRendererResolveVertexAttributeBufferIndex(GLMContext ctx, VertexArray *vao,
+                                                 GLuint attribute,
+                                                 const char *where);
 
 #ifdef __cplusplus
 }

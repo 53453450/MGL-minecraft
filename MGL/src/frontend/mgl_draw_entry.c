@@ -14,7 +14,7 @@
 #include "glm_context.h"
 #include "mgl_renderer_backend.h"  /* MGLRendererBackendLease, lease begin/end */
 #include "mgl_frame_activity.h"
-#include "mgl_env_flag.h"
+#include "mgl_env_flags.h"
 #include "mgl_draw_issue.h"
 #include "mgl_sampler_compat.h"    /* mglRendererResourceLooksSamplerLike */
 #include "error.h"

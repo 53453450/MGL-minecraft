@@ -25,13 +25,8 @@
 #include "mgl_glsl_ast.h"
 
 #include "mgl_air_codegen.h"
-#include "mgl_air_expr_support.h"
 #include "mgl_air_gs_abi.h"
-#include "mgl_air_matrix.h"
 #include "mgl_air_tess_abi.h"
-#include "mgl_air_type.h"
-#include "mgl_air_varsym.h"
-#include "mgl_air_sparse_residency.h"
 #include "mgl_shader_abi.h"
 #include "mgl_buffer_slots.h"
 #include "mgl_buffer_layout.h"
@@ -542,6 +537,7 @@ struct CompileOptions {
     bool clip_depth_zero_to_one = false;
     bool fs_clip_emulate = false;
     bool software_sampler_reduction = false;
+    bool lod_bias = false;
     int advanced_blend_equation = -1;
     bool *out_noop_fragment = nullptr;
     const MGLLogicOpVariant *logic_op = nullptr;

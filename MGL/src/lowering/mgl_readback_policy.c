@@ -17,7 +17,7 @@
  */
 
 #include "mgl_readback_policy.h"
-#include "mgl_raster_orientation_plan.h"
+#include "mgl_pso_format_class.h"
 #include "mgl_texture_plan.h" /* MGL_TEXTURE_MS_PLANE_STRIDE */
 
 #include "glcorearb.h"

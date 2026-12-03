@@ -20,7 +20,7 @@
  * externally visible.
  */
 
-#include "mgl_vertex_attrib_query.h"
+#include "mgl_vertex_attrib_plan.h"
 #include <stdbool.h>
 
 #include "mgl_shader_abi.h"

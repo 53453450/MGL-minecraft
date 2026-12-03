@@ -28,7 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "mgl_uniform_reflection.h"
+#include "mgl_program_reflection.h"
 #include "glm_limits.h" /* MAX_ATTRIBS: attrib_names contract size */
 #include "mgl_types_buffer.h" /* MAX_BINDABLE_BUFFERS */
 

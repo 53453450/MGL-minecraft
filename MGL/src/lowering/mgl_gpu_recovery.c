@@ -13,7 +13,6 @@
 #include "mgl_gpu_recovery.h"
 #include "mgl_render_pass_manager_ops.h"
 #include "mgl_trace_log.h"   /* mglTraceLog / call-trace policy */
-#include "mgl_state_log.h"
 #include "mgl_trace_strategy.h"
 
 /* kMGLDiagnosticStateLogs is a static const BOOL in the Objective-C

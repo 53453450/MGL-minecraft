@@ -26,7 +26,7 @@
  * pulling Objective-C into this translation unit.
  */
 
-#include "mgl_pipeline_cache_path.h"
+#include "mgl_pipeline_cache_state.h"
 
 #include <CoreFoundation/CoreFoundation.h>
 

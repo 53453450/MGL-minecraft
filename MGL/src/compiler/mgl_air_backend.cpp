@@ -90,17 +90,9 @@
 #include "mgl_air_tess_abi.h"
 #include "mgl_legacy_compat.h"
 #include "mgl_frontend_session.h"
-#include "mgl_env_flag.h"
 #include "mgl_env_flags.h"
-#include "mgl_air_type.h"
 #include "mgl_air_codegen.h"
-#include "mgl_air_sparse_residency.h"
-#include "mgl_air_expr_support.h"
-#include "mgl_air_resource.h"
-#include "mgl_air_math.h"
-#include "mgl_air_matrix.h"
 
-#include "mgl_air_varsym.h"
 #include "mgl_air_backend_internal.h"
 
 namespace mgl::air {

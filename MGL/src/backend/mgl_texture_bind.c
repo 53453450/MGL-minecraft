@@ -48,8 +48,8 @@
 #include "mgl_texture_compat.h"  /* sampled-copy release, swizzle predicate */
 #include "mgl_texture_sampler.h" /* mglTextureCreateSamplerForTexParam */
 #include "mgl_metal_ref.h"       /* mglSafeReleaseMetalObj */
-#include "mgl_env_flag.h"        /* mgl_env_flag_enabled */
-#include "mgl_state_log.h"       /* mglMipDiag* */
+#include "mgl_env_flags.h"
+#include "mgl_trace_strategy.h"
 #include "mgl_trace_log.h"       /* mglTraceLog / kMGLDiagnosticStateLogs */
 
 #include <CoreFoundation/CoreFoundation.h>  /* CFRetain / CFRelease for the aliases */

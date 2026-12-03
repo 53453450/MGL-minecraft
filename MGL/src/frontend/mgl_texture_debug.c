@@ -7,7 +7,7 @@
  * public interface.
  */
 
-#include "mgl_texture_debug.h"
+#include "mgl_textures_internal.h"
 #include "mgl_env_flags.h"
 
 #include <execinfo.h>
