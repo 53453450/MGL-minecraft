@@ -80,6 +80,12 @@ static const MGLEnvFlagDesc s_flags[MGL_ENV_FLAG_COUNT] = {
         "route non-mesh GL_PATCHES draws through the v2 native Metal tess path "
         "(default on; =0 forces the legacy immediate tess stack)",
         1, MGL_ENV_PARSE_TRUTHY, MGL_ENV_KIND_EXPERIMENTAL, 0},
+    [MGL_ENV_MAILBOX_PRESENT] = {
+        "MGL_MAILBOX_PRESENT",
+        "opt-in async mailbox present on CAMetalLayer when swapInterval==0: "
+        "decouples nextDrawable onto a dedicated present thread and drops "
+        "superseded frames (default off)",
+        0, MGL_ENV_PARSE_TRUTHY, MGL_ENV_KIND_BEHAVIOUR, 1},
 };
 
 _Static_assert(sizeof(s_flags) / sizeof(s_flags[0]) == MGL_ENV_FLAG_COUNT,

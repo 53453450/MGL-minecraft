@@ -48,6 +48,12 @@ typedef enum {
     /* Native Metal tessellation on the v2 packet path (default on; =0 forces
      * the legacy immediate tess stack). */
     MGL_ENV_V2_NATIVE_TESS,
+    /* Opt-in MooGL-style async mailbox present on CAMetalLayer when
+     * swapInterval==0: GL thread renders into a private backbuffer ring and
+     * hands the latest completed frame to a dedicated present thread that calls
+     * nextDrawable + blit + presentDrawable, dropping superseded frames so
+     * nextDrawable never stalls rendering (default off). */
+    MGL_ENV_MAILBOX_PRESENT,
     MGL_ENV_FLAG_COUNT
 } MGLEnvFlagId;
 

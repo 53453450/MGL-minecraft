@@ -1169,6 +1169,9 @@ int mglRenderWaitCommandBufferOwnerLastSubmitted(MGLCommandBufferOwner * owner_h
     return mglRenderWaitCommandBufferState(commandBuffer, state_out);
 }
 
+extern "C" int mglPlatformShellPresentMailboxDrawable(void *drawable,
+                                                      void *mtl_command_buffer);
+
 int mglRenderPresentDrawableForCommandBufferOwner(MGLCommandBufferOwner * owner_handle, void* drawable, MGLRenderCommandBufferState* state_out) {
     if (state_out) memset(state_out, 0, sizeof(*state_out));
     mgl::CommandBufferOwner* owner =
@@ -1185,7 +1188,9 @@ int mglRenderPresentDrawableForCommandBufferOwner(MGLCommandBufferOwner * owner_
         static_cast<uint32_t>(MTL::CommandBufferStatusNotEnqueued)) {
         return 1;
     }
-    owner->current->presentDrawable(surface);
+    if (mglPlatformShellPresentMailboxDrawable(drawable, owner->current) == 0) {
+        owner->current->presentDrawable(surface);
+    }
     owner->has_encoded_work = true;
     return 0;
 }

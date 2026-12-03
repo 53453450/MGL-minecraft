@@ -45,6 +45,7 @@ static const char *const k_expected_names[] = {
     "MGL_PERF_FILE",
     "MGL_EAGER_COMMIT",
     "MGL_V2_NATIVE_TESS",
+    "MGL_MAILBOX_PRESENT",
 };
 
 static void test_table(void)

@@ -310,6 +310,13 @@ const void *mglRenderV2ResolveTessPSO(void *mtl_device, uint64_t program_key,
 const void *mglRenderV2ResolveTessComputePSO(void *mtl_device,
                                              uint64_t program_key);
 
+/* Present hook for optional MGL_MAILBOX_PRESENT=1 offscreen swapchain
+ * drawables. Returns 1 if `drawable` is a mailbox drawable (completion handler
+ * attached to `mtl_command_buffer` to publish to the async present thread);
+ * returns 0 for normal CAMetalDrawable handles. */
+int mglPlatformShellPresentMailboxDrawable(void *drawable,
+                                           void *mtl_command_buffer);
+
 #ifdef __cplusplus
 }
 #endif

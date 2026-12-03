@@ -2440,7 +2440,9 @@ void v2PresentDrawable(void* /*user*/, void* mtl_cb) {
     MTL::Drawable* drawable = v2PresentState().take();
     if (!drawable) return;
     if (mtl_cb && mglRenderV2OwnsPresent()) {
-        static_cast<MTL::CommandBuffer*>(mtl_cb)->presentDrawable(drawable);
+        if (mglPlatformShellPresentMailboxDrawable(drawable, mtl_cb) == 0) {
+            static_cast<MTL::CommandBuffer*>(mtl_cb)->presentDrawable(drawable);
+        }
     }
     drawable->release();
 }

@@ -32,6 +32,10 @@
 
 #include <new>
 #include <atomic>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 
 #include <stdatomic.h>
@@ -91,6 +95,7 @@ enum { kMGLNSWindowOcclusionStateVisible = 2u };
  * self-call in dealloc before these were kept (log 210). */
 static Class s_mglShellClass = Nil;
 static Class s_mglRendererClass = Nil;
+static Class s_mglMailboxDrawableClass = Nil;
 
 
 static SEL s_shellSelInit = NULL;
@@ -225,6 +230,514 @@ static MGLObjectId mglShellDrawableOf(MGLObjectId self)
 {
     MGLPlatformShellIvars *ivars = mglPlatformShellIvars(self);
     return ivars ? (MGLObjectId)ivars->_drawable : NULL;
+}
+
+/* ==========================================================================
+ * Opt-in MooGL-style async mailbox present on CAMetalLayer (default OFF).
+ *
+ * When MGL_MAILBOX_PRESENT=1 and swapInterval==0:
+ *   - The GL/encode thread renders into a 5-slot MTLStorageModePrivate
+ *     backbuffer ring without ever calling [CAMetalLayer nextDrawable].
+ *   - When each render command buffer completes on the GPU, its completion
+ *     handler publishes the slot into a 1-slot latest-frame mailbox (dropping
+ *     any older unpresented frame back to FREE immediately).
+ *   - A dedicated present thread blocks on [CAMetalLayer nextDrawable], re-checks
+ *     the mailbox for an even fresher completed frame, GPU-blits it into
+ *     drawable.texture on its own MTLCommandQueue, and calls presentDrawable:.
+ * Keeps CAMetalLayer Direct scanout and Metal Performance HUD intact, and
+ * falls back cleanly to normal CAMetalLayer VSync whenever swapInterval > 0.
+ * ========================================================================== */
+
+struct MGLMailboxRing {
+    static constexpr uint32_t kSlots = 5u;
+    uint32_t width = 0u;
+    uint32_t height = 0u;
+    uint32_t pixelFormat = 0u;
+    MGLObjectId textures[kSlots] = {};
+    bool slotBusy[kSlots] = {};
+    uint32_t nextHint = 0u;
+    std::atomic<bool> alive{true};
+    std::mutex slotMu;
+    std::condition_variable slotCv;
+
+    ~MGLMailboxRing() {
+        for (uint32_t i = 0u; i < kSlots; ++i) {
+            if (textures[i]) {
+                mglReleaseObject(textures[i]);
+                textures[i] = NULL;
+            }
+        }
+    }
+
+    int acquireSlot() {
+        std::unique_lock<std::mutex> lk(slotMu);
+        int chosen = -1;
+        slotCv.wait(lk, [&]() {
+            if (!alive.load(std::memory_order_acquire)) {
+                return true;
+            }
+            for (uint32_t step = 0u; step < kSlots; ++step) {
+                uint32_t idx = (nextHint + step) % kSlots;
+                if (!slotBusy[idx]) {
+                    chosen = static_cast<int>(idx);
+                    slotBusy[idx] = true;
+                    nextHint = (idx + 1u) % kSlots;
+                    return true;
+                }
+            }
+            return false;
+        });
+        return chosen;
+    }
+
+    void releaseSlot(int slot) {
+        if (slot < 0 || slot >= static_cast<int>(kSlots)) return;
+        {
+            std::lock_guard<std::mutex> lk(slotMu);
+            slotBusy[slot] = false;
+        }
+        slotCv.notify_one();
+    }
+};
+
+struct MGLMailboxEntry {
+    std::shared_ptr<MGLMailboxRing> ring;
+    int slot = -1;
+    uint64_t gen = 0u;
+};
+
+struct MGLMailboxSlotRelease {
+    std::shared_ptr<MGLMailboxRing> ring;
+    int slot = -1;
+};
+
+struct MGLMailboxPresenter : std::enable_shared_from_this<MGLMailboxPresenter> {
+    MGLObjectId metalLayer = NULL;   /* retained CAMetalLayer* */
+    MGLObjectId presentQueue = NULL; /* retained id<MTLCommandQueue> */
+
+    std::mutex ringMu;
+    std::shared_ptr<MGLMailboxRing> activeRing;
+
+    std::mutex mailboxMu;
+    std::condition_variable mailboxCv;
+    MGLMailboxEntry pending;
+    uint64_t latestPublishedGen = 0u;
+
+    std::atomic<uint64_t> nextGen{1u};
+    std::atomic<bool> stop{false};
+    std::thread worker;
+
+    ~MGLMailboxPresenter() {
+        if (presentQueue) {
+            mglReleaseObject(presentQueue);
+            presentQueue = NULL;
+        }
+        if (metalLayer) {
+            mglReleaseObject(metalLayer);
+            metalLayer = NULL;
+        }
+    }
+
+    void publish(std::shared_ptr<MGLMailboxRing> ring, int slot, uint64_t gen) {
+        if (!ring || slot < 0) return;
+        MGLMailboxEntry evicted;
+        {
+            std::lock_guard<std::mutex> lk(mailboxMu);
+            if (stop.load(std::memory_order_acquire) || gen <= latestPublishedGen) {
+                ring->releaseSlot(slot);
+                return;
+            }
+            latestPublishedGen = gen;
+            if (pending.ring) {
+                evicted = std::move(pending);
+                pending = {};
+            }
+            pending.ring = std::move(ring);
+            pending.slot = slot;
+            pending.gen = gen;
+        }
+        if (evicted.ring) {
+            evicted.ring->releaseSlot(evicted.slot);
+        }
+        mailboxCv.notify_one();
+    }
+
+    static void workerMain(std::shared_ptr<MGLMailboxPresenter> self) {
+        struct MGLBlitOrigin { unsigned long x, y, z; };
+        struct MGLBlitSize { unsigned long w, h, d; };
+        static SEL s_nextDrawable = sel_registerName("nextDrawable");
+        static SEL s_texture = sel_registerName("texture");
+        static SEL s_width = sel_registerName("width");
+        static SEL s_height = sel_registerName("height");
+        static SEL s_pixelFormat = sel_registerName("pixelFormat");
+        static SEL s_commandBuffer = sel_registerName("commandBuffer");
+        static SEL s_blitEncoder = sel_registerName("blitCommandEncoder");
+        static SEL s_copyTex = sel_registerName(
+            "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:"
+            "toTexture:destinationSlice:destinationLevel:destinationOrigin:");
+        static SEL s_endEncoding = sel_registerName("endEncoding");
+        static SEL s_addCompleted = sel_registerName("addCompletedHandler:");
+        static SEL s_presentDrawable = sel_registerName("presentDrawable:");
+        static SEL s_commit = sel_registerName("commit");
+
+        while (true) {
+            MGLMailboxEntry entry;
+            {
+                std::unique_lock<std::mutex> lk(self->mailboxMu);
+                self->mailboxCv.wait(lk, [&]() {
+                    return self->stop.load(std::memory_order_acquire) ||
+                           self->pending.ring != nullptr;
+                });
+                if (self->stop.load(std::memory_order_acquire)) {
+                    if (self->pending.ring) {
+                        self->pending.ring->releaseSlot(self->pending.slot);
+                        self->pending = {};
+                    }
+                    break;
+                }
+                entry = std::move(self->pending);
+                self->pending = {};
+            }
+
+            MGLScopedAutoreleasePool pool;
+            MGLObjectId camDrawable = mglSend<MGLObjectId>(self->metalLayer, s_nextDrawable);
+            if (!camDrawable || self->stop.load(std::memory_order_acquire)) {
+                entry.ring->releaseSlot(entry.slot);
+                continue;
+            }
+
+            /* Re-check mailbox after nextDrawable returned so we always present
+             * the freshest completed frame and drop any intermediate frames. */
+            {
+                std::lock_guard<std::mutex> lk(self->mailboxMu);
+                if (self->pending.ring && self->pending.gen > entry.gen) {
+                    entry.ring->releaseSlot(entry.slot);
+                    entry = std::move(self->pending);
+                    self->pending = {};
+                }
+            }
+
+            MGLObjectId dstTex = mglSend<MGLObjectId>(camDrawable, s_texture);
+            MGLObjectId srcTex = entry.ring->textures[entry.slot];
+            if (!dstTex || !srcTex) {
+                entry.ring->releaseSlot(entry.slot);
+                continue;
+            }
+            const unsigned long srcW = mglSend<unsigned long>(srcTex, s_width);
+            const unsigned long srcH = mglSend<unsigned long>(srcTex, s_height);
+            const unsigned long dstW = mglSend<unsigned long>(dstTex, s_width);
+            const unsigned long dstH = mglSend<unsigned long>(dstTex, s_height);
+            const unsigned long srcPf = mglSend<unsigned long>(srcTex, s_pixelFormat);
+            const unsigned long dstPf = mglSend<unsigned long>(dstTex, s_pixelFormat);
+            const unsigned long copyW = srcW < dstW ? srcW : dstW;
+            const unsigned long copyH = srcH < dstH ? srcH : dstH;
+            if (srcPf != dstPf || copyW == 0ul || copyH == 0ul) {
+                entry.ring->releaseSlot(entry.slot);
+                continue;
+            }
+
+            MGLObjectId cb = mglSend<MGLObjectId>(self->presentQueue, s_commandBuffer);
+            if (!cb) {
+                entry.ring->releaseSlot(entry.slot);
+                continue;
+            }
+            MGLObjectId blit = mglSend<MGLObjectId>(cb, s_blitEncoder);
+            if (!blit) {
+                entry.ring->releaseSlot(entry.slot);
+                continue;
+            }
+
+            const MGLBlitOrigin zeroOrigin = {0ul, 0ul, 0ul};
+            const MGLBlitSize copySize = {copyW, copyH, 1ul};
+            mglSend<void>(blit, s_copyTex,
+                          srcTex, 0ul, 0ul, zeroOrigin, copySize,
+                          dstTex, 0ul, 0ul, zeroOrigin);
+            mglSend<void>(blit, s_endEncoding);
+
+            auto *rel = new MGLMailboxSlotRelease{entry.ring, entry.slot};
+            void (^doneHandler)(MGLObjectId) = ^(MGLObjectId) {
+                if (rel->ring) {
+                    rel->ring->releaseSlot(rel->slot);
+                }
+                delete rel;
+            };
+            mglSend<void>(cb, s_addCompleted, doneHandler);
+            mglSend<void>(cb, s_presentDrawable, camDrawable);
+            mglSend<void>(cb, s_commit);
+        }
+    }
+};
+
+struct MGLMailboxDrawableState {
+    MGLObjectId texture = NULL; /* retained id<MTLTexture> */
+    std::shared_ptr<MGLMailboxPresenter> presenter;
+    std::shared_ptr<MGLMailboxRing> ring;
+    int slot = -1;
+    uint64_t gen = 0u;
+    std::atomic<bool> handedToPresent{false};
+};
+
+static std::mutex &mglMailboxMapMutex(void)
+{
+    static auto *mu = new std::mutex();
+    return *mu;
+}
+
+static std::unordered_map<void *, std::shared_ptr<MGLMailboxPresenter>> &
+mglMailboxPresenterMap(void)
+{
+    static auto *map =
+        new std::unordered_map<void *, std::shared_ptr<MGLMailboxPresenter>>();
+    return *map;
+}
+
+static MGLMailboxDrawableState *
+mglMailboxDrawableStateOf(MGLObjectId drawable)
+{
+    if (!drawable || !s_mglMailboxDrawableClass) return NULL;
+    static ptrdiff_t s_stateOffset = -1;
+    if (s_stateOffset < 0) {
+        Ivar iv = class_getInstanceVariable(s_mglMailboxDrawableClass, "_state");
+        if (!iv) return NULL;
+        s_stateOffset = ivar_getOffset(iv);
+    }
+    MGLMailboxDrawableState *st = NULL;
+    memcpy(&st, reinterpret_cast<const char *>(drawable) + s_stateOffset, sizeof(st));
+    return st;
+}
+
+static void mglMailboxDrawableSetState(MGLObjectId drawable,
+                                       MGLMailboxDrawableState *st)
+{
+    if (!drawable || !s_mglMailboxDrawableClass) return;
+    static ptrdiff_t s_stateOffset = -1;
+    if (s_stateOffset < 0) {
+        Ivar iv = class_getInstanceVariable(s_mglMailboxDrawableClass, "_state");
+        if (!iv) return;
+        s_stateOffset = ivar_getOffset(iv);
+    }
+    memcpy(reinterpret_cast<char *>(drawable) + s_stateOffset, &st, sizeof(st));
+}
+
+static MGLObjectId mglMailboxDrawableTexture(MGLObjectId self, SEL cmd)
+{
+    (void)cmd;
+    MGLMailboxDrawableState *st = mglMailboxDrawableStateOf(self);
+    return st ? st->texture : NULL;
+}
+
+static void mglMailboxDrawableDealloc(MGLObjectId self, SEL cmd)
+{
+    (void)cmd;
+    MGLMailboxDrawableState *st = mglMailboxDrawableStateOf(self);
+    mglMailboxDrawableSetState(self, NULL);
+    if (st) {
+        if (st->ring && !st->handedToPresent.exchange(true, std::memory_order_acq_rel)) {
+            st->ring->releaseSlot(st->slot);
+        }
+        if (st->texture) mglReleaseObject(st->texture);
+        delete st;
+    }
+    struct objc_super sup = {
+        self, s_mglMailboxDrawableClass
+                  ? class_getSuperclass(s_mglMailboxDrawableClass)
+                  : class_getSuperclass(object_getClass(self))
+    };
+    ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(
+        &sup, sel_registerName("dealloc"));
+}
+
+static std::shared_ptr<MGLMailboxPresenter>
+mglMailboxEnsurePresenter(MGLObjectId self, MGLObjectId metalLayer)
+{
+    std::lock_guard<std::mutex> lk(mglMailboxMapMutex());
+    auto &map = mglMailboxPresenterMap();
+    auto it = map.find((void *)self);
+    if (it != map.end() && it->second &&
+        it->second->metalLayer == metalLayer &&
+        !it->second->stop.load(std::memory_order_acquire)) {
+        return it->second;
+    }
+    MGLObjectId device = mglSend<MGLObjectId>(metalLayer, sel_registerName("device"));
+    if (!device) return nullptr;
+    MGLObjectId pq = mglSend<MGLObjectId>(device, sel_registerName("newCommandQueue"));
+    if (!pq) return nullptr;
+
+    auto p = std::make_shared<MGLMailboxPresenter>();
+    p->metalLayer = metalLayer;
+    objc_retain(p->metalLayer);
+    p->presentQueue = pq; /* +1 retained from newCommandQueue */
+    p->worker = std::thread(&MGLMailboxPresenter::workerMain, p);
+    map[(void *)self] = p;
+    static std::atomic<bool> s_logged{false};
+    if (!s_logged.exchange(true, std::memory_order_relaxed)) {
+        fprintf(stderr,
+                "MGL INFO: MGL_MAILBOX_PRESENT=1 active (5-slot offscreen ring + async CAMetalLayer present thread)\n");
+    }
+    return p;
+}
+
+static std::shared_ptr<MGLMailboxRing>
+mglMailboxEnsureRing(const std::shared_ptr<MGLMailboxPresenter> &presenter,
+                     MGLObjectId metalLayer,
+                     uint32_t width,
+                     uint32_t height,
+                     uint32_t pixelFormat)
+{
+    {
+        std::lock_guard<std::mutex> lk(presenter->ringMu);
+        if (presenter->activeRing &&
+            presenter->activeRing->width == width &&
+            presenter->activeRing->height == height &&
+            presenter->activeRing->pixelFormat == pixelFormat &&
+            presenter->activeRing->alive.load(std::memory_order_acquire)) {
+            return presenter->activeRing;
+        }
+    }
+    MGLObjectId device = mglSend<MGLObjectId>(metalLayer, sel_registerName("device"));
+    MGLObjectId tdClass = (MGLObjectId)objc_getClass("MTLTextureDescriptor");
+    if (!device || !tdClass) return nullptr;
+    MGLObjectId td = mglSend<MGLObjectId>(
+        tdClass,
+        sel_registerName("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"),
+        (unsigned long)pixelFormat, (unsigned long)width, (unsigned long)height,
+        (signed char)0);
+    if (!td) return nullptr;
+    /* MTLTextureUsageShaderRead (1) | MTLTextureUsageRenderTarget (4) = 5 */
+    mglSend<void>(td, sel_registerName("setUsage:"), (unsigned long)5u);
+    /* MTLStorageModePrivate = 2 (enables Apple Silicon lossless FB compression) */
+    mglSend<void>(td, sel_registerName("setStorageMode:"), (unsigned long)2u);
+
+    auto ring = std::make_shared<MGLMailboxRing>();
+    ring->width = width;
+    ring->height = height;
+    ring->pixelFormat = pixelFormat;
+    for (uint32_t i = 0u; i < MGLMailboxRing::kSlots; ++i) {
+        ring->textures[i] = mglSend<MGLObjectId>(
+            device, sel_registerName("newTextureWithDescriptor:"), td);
+        if (!ring->textures[i]) {
+            return nullptr;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(presenter->ringMu);
+        if (presenter->activeRing) {
+            presenter->activeRing->alive.store(false, std::memory_order_release);
+            presenter->activeRing->slotCv.notify_all();
+        }
+        presenter->activeRing = ring;
+    }
+    return ring;
+}
+
+static MGLObjectId mglMailboxAcquireDrawable(MGLObjectId self)
+{
+    if (!self || !s_mglMailboxDrawableClass) return NULL;
+    MGLObjectId layer = mglShellLayerOf(self);
+    if (!layer) return NULL;
+
+    CGSize ds = mglSend<CGSize>(layer, MGL_SEL(s_shellSelDrawableSize, "drawableSize"));
+    CGRect bounds = mglSend<CGRect>(layer, sel_registerName("bounds"));
+    double scale = mglSend<double>(layer, sel_registerName("contentsScale"));
+    unsigned long pf = mglSend<unsigned long>(layer, sel_registerName("pixelFormat"));
+    uint32_t w = ds.width >= 1.0 ? (uint32_t)ds.width : 0u;
+    uint32_t h = ds.height >= 1.0 ? (uint32_t)ds.height : 0u;
+    if (w == 0u || h == 0u) {
+        w = bounds.size.width >= 1.0 ? (uint32_t)(bounds.size.width * (scale > 0.0 ? scale : 1.0)) : 1u;
+        h = bounds.size.height >= 1.0 ? (uint32_t)(bounds.size.height * (scale > 0.0 ? scale : 1.0)) : 1u;
+    }
+
+    auto presenter = mglMailboxEnsurePresenter(self, layer);
+    if (!presenter) return NULL;
+    auto ring = mglMailboxEnsureRing(presenter, layer, w, h, (uint32_t)pf);
+    if (!ring) return NULL;
+
+    const int slot = ring->acquireSlot();
+    if (slot < 0) return NULL;
+
+    MGLObjectId drawable = mglSend<MGLObjectId>(
+        mglSend<MGLObjectId>((MGLObjectId)s_mglMailboxDrawableClass,
+                             sel_registerName("alloc")),
+        sel_registerName("init"));
+    if (!drawable) {
+        ring->releaseSlot(slot);
+        return NULL;
+    }
+    auto *st = new MGLMailboxDrawableState();
+    st->texture = ring->textures[slot];
+    objc_retain(st->texture);
+    st->presenter = presenter;
+    st->ring = ring;
+    st->slot = slot;
+    st->gen = presenter->nextGen.fetch_add(1u, std::memory_order_relaxed);
+    mglMailboxDrawableSetState(drawable, st);
+    return drawable; /* +1 retained */
+}
+
+static void mglMailboxTeardown(MGLObjectId self)
+{
+    if (!self) return;
+    std::shared_ptr<MGLMailboxPresenter> presenter;
+    {
+        std::lock_guard<std::mutex> lk(mglMailboxMapMutex());
+        auto &map = mglMailboxPresenterMap();
+        auto it = map.find((void *)self);
+        if (it != map.end()) {
+            presenter = it->second;
+            map.erase(it);
+        }
+    }
+    if (!presenter) return;
+    presenter->stop.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(presenter->ringMu);
+        if (presenter->activeRing) {
+            presenter->activeRing->alive.store(false, std::memory_order_release);
+            presenter->activeRing->slotCv.notify_all();
+        }
+    }
+    presenter->mailboxCv.notify_all();
+    if (presenter->worker.joinable()) {
+        presenter->worker.join();
+    }
+}
+
+extern "C" int mglPlatformShellPresentMailboxDrawable(void *drawable,
+                                                      void *mtl_command_buffer)
+{
+    if (!drawable || !s_mglMailboxDrawableClass) {
+        return 0;
+    }
+    if (object_getClass((MGLObjectId)drawable) != s_mglMailboxDrawableClass) {
+        return 0;
+    }
+    MGLMailboxDrawableState *st = mglMailboxDrawableStateOf((MGLObjectId)drawable);
+    if (!st) {
+        return 1;
+    }
+    if (st->handedToPresent.exchange(true, std::memory_order_acq_rel)) {
+        return 1;
+    }
+    if (mtl_command_buffer && st->presenter && st->ring) {
+        MGLObjectId retained = (MGLObjectId)drawable;
+        objc_retain(retained);
+        void (^handler)(MGLObjectId) = ^(MGLObjectId) {
+            MGLMailboxDrawableState *cbSt = mglMailboxDrawableStateOf(retained);
+            if (cbSt && cbSt->presenter && cbSt->ring) {
+                cbSt->presenter->publish(cbSt->ring, cbSt->slot, cbSt->gen);
+            } else if (cbSt && cbSt->ring) {
+                cbSt->ring->releaseSlot(cbSt->slot);
+            }
+            mglReleaseObject(retained);
+        };
+        static SEL s_addCompletedHandler = NULL;
+        mglSend<void>((MGLObjectId)mtl_command_buffer,
+                      MGL_SEL(s_addCompletedHandler, "addCompletedHandler:"),
+                      handler);
+    } else if (st->ring) {
+        st->ring->releaseSlot(st->slot);
+    }
+    return 1;
 }
 
 /* - (instancetype)initWithView:(NSView *)view */
@@ -434,6 +947,7 @@ static signed char mglShellConfigureMetalLayer(MGLObjectId self, SEL cmd,
 static void mglShellDetachMetalLayer(MGLObjectId self, SEL cmd)
 {
     (void)cmd;
+    mglMailboxTeardown(self);
     mglMetalLayerInvalidatePrefetch(self);
     mglShellSetDrawable(self, MGL_SEL(s_shellSelSetDrawable, "setDrawable:"),
                         (MGLObjectId)NULL);
@@ -517,10 +1031,19 @@ static void mglShellStopCapture(MGLObjectId self, SEL cmd)
 static MGLObjectId mglShellNextDrawable(MGLObjectId self, SEL cmd)
 {
     (void)cmd;
-    __block MGLObjectId drawable = NULL;
-    dispatch_sync(mglMetalLayerQueue(), ^{
-        drawable = mglMetalLayerAcquireDrawableLocked(self);
-    });
+    MGLPlatformShellIvars *ivars = mglPlatformShellIvars(self);
+    MGLObjectId drawable = NULL;
+    if (ivars && ivars->_swapInterval == 0 &&
+        mglEnvFlagIsEnabled(MGL_ENV_MAILBOX_PRESENT)) {
+        drawable = mglMailboxAcquireDrawable(self);
+    }
+    if (!drawable) {
+        __block MGLObjectId camDrawable = NULL;
+        dispatch_sync(mglMetalLayerQueue(), ^{
+            camDrawable = mglMetalLayerAcquireDrawableLocked(self);
+        });
+        drawable = camDrawable;
+    }
     mglShellSetDrawable(self, MGL_SEL(s_shellSelSetDrawable, "setDrawable:"),
                         drawable);
     if (drawable) {
@@ -700,6 +1223,7 @@ static const MGLIvarSpec kMGLRendererIvars[] = {
 static void mglPlatformShellDealloc(MGLObjectId self, SEL cmd)
 {
     (void)cmd;
+    mglMailboxTeardown(self);
     mglMetalLayerInvalidatePrefetch(self);
     MGLPlatformShellIvars *ivars = mglPlatformShellIvars(self);
     if (ivars) {
@@ -803,6 +1327,26 @@ static void mglInstallPlatformShellClasses(void)
                     (IMP)mglPlatformShellDealloc, "v@:");
     objc_registerClassPair(shellClass);
     s_mglShellClass = shellClass;
+
+    if (!s_mglMailboxDrawableClass) {
+        Class existingMailbox = objc_getClass("MGLMailboxDrawable");
+        if (existingMailbox) {
+            s_mglMailboxDrawableClass = existingMailbox;
+        } else {
+            Class nsObjectClass = objc_getClass("NSObject");
+            Class mbClass = objc_allocateClassPair(nsObjectClass, "MGLMailboxDrawable", 0);
+            if (mbClass) {
+                class_addIvar(mbClass, "_state", sizeof(void *),
+                              mglIvarAlignLog2(alignof(void *)), "^v");
+                class_addMethod(mbClass, sel_registerName("texture"),
+                                (IMP)mglMailboxDrawableTexture, "@@:");
+                class_addMethod(mbClass, sel_registerName("dealloc"),
+                                (IMP)mglMailboxDrawableDealloc, "v@:");
+                objc_registerClassPair(mbClass);
+                s_mglMailboxDrawableClass = mbClass;
+            }
+        }
+    }
 
     Class rendererClass =
         objc_allocateClassPair(shellClass, "MGLRenderer", 0);
@@ -3170,6 +3714,9 @@ static void mglContextHostSetSwapInterval(void *owner, int interval)
         interval = 0;
     }
     ivars->_swapInterval = interval;
+    if (interval > 0) {
+        mglMailboxTeardown((MGLObjectId)owner);
+    }
     mglRendererStateViewInvalidateCache();
     MGLObjectId layer = (MGLObjectId)ivars->_layer;
     if (layer) {
