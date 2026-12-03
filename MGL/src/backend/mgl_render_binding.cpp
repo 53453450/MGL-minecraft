@@ -652,16 +652,12 @@ int mglRenderBindBufferStorage(Buffer* buffer,
     }
 
     const bool sparseStorage = mglBufferStorageIsSparse(buffer->storage_flags);
-    uint64_t options = static_cast<uint64_t>(MTL::ResourceStorageModeShared);
-    /* WriteCombined forbids coherent CPU reads of GPU stores.  Sparse BOs are
-     * the CTS atomic-counter / SSBO readback path (case_e), and any buffer
-     * already flagged as a GPU-write target needs the same default cache
-     * mode so Metal atomics stay visible to the CPU shadow. */
-    if (!mglBufferStorageIsMapped(buffer->storage_flags) &&
-        !sparseStorage && !buffer->gpu_write_target) {
-        options |= static_cast<uint64_t>(
-            MTL::ResourceCPUCacheModeWriteCombined);
-    }
+    (void)sparseStorage;
+    /* Apple Silicon UMA: always use cached Shared memory (DefaultCache), not
+     * WriteCombined. Buffer CoW snapshots and CPU copies read back from the
+     * shared buffer, and reads from uncached WriteCombined memory stall badly. */
+    uint64_t options = static_cast<uint64_t>(
+        MTL::ResourceStorageModeShared | MTL::ResourceCPUCacheModeDefaultCache);
 
     size_t allocationSize = static_cast<size_t>(buffer->size);
     const void* bytes = nullptr;

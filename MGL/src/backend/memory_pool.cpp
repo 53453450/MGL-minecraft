@@ -88,7 +88,7 @@ struct MGLMemoryPool {
         if (mtl_device) {
             auto* dev = static_cast<MTL::Device*>(mtl_device);
             const MTL::ResourceOptions opts =
-                shared ? (MTL::ResourceStorageModeShared | MTL::ResourceCPUCacheModeWriteCombined)
+                shared ? (MTL::ResourceStorageModeShared | MTL::ResourceCPUCacheModeDefaultCache)
                        : MTL::ResourceStorageModePrivate;
             MTL::Buffer* b = dev->newBuffer(static_cast<NS::UInteger>(bytes), opts);
             if (!b) return nullptr;
