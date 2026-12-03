@@ -221,10 +221,12 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
     }
     MGLFrontendState *fe = ctx->fe_state;
     if (blk_mask & (1u << MGL_BLK_RASTER)) {
-        fe->raster.cull_mode = ((ctx->state.var).cull_face_mode == GL_FRONT) ? 1u
+        MGLBlockRaster tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        tmp.cull_mode = ((ctx->state.var).cull_face_mode == GL_FRONT) ? 1u
             : ((ctx->state.var).cull_face_mode == GL_FRONT_AND_BACK ? 3u : 2u);
-        fe->raster.front_face = ((ctx->state.var).front_face == GL_CW) ? 1u : 0u;
-        fe->raster.polygon_mode = ((ctx->state.var).polygon_mode == GL_LINE) ? 1u
+        tmp.front_face = ((ctx->state.var).front_face == GL_CW) ? 1u : 0u;
+        tmp.polygon_mode = ((ctx->state.var).polygon_mode == GL_LINE) ? 1u
             : ((ctx->state.var).polygon_mode == GL_POINT ? 2u : 0u);
         uint32_t rflags = 0u;
         if ((ctx->caps).cull_face) rflags |= 1u << 0;
@@ -235,43 +237,47 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         if ((ctx->caps).rasterizer_discard) rflags |= 1u << 5;
         if ((ctx->state.var).clip_depth_mode == GL_ZERO_TO_ONE) rflags |= 1u << 6;
         if ((ctx->state.var).clip_origin == GL_UPPER_LEFT) rflags |= 1u << 7;
-        fe->raster.flags = rflags;
-        fe->raster.depth_bias_factor = (ctx->state.var).polygon_offset_factor;
-        fe->raster.depth_bias_units = (ctx->state.var).polygon_offset_units;
-        fe->raster.depth_bias_clamp = (ctx->state.var).polygon_offset_clamp;
-        mglFeStateMarkDirty(fe, MGL_BLK_RASTER);
+        tmp.flags = rflags;
+        tmp.depth_bias_factor = (ctx->state.var).polygon_offset_factor;
+        tmp.depth_bias_units = (ctx->state.var).polygon_offset_units;
+        tmp.depth_bias_clamp = (ctx->state.var).polygon_offset_clamp;
+        mglFeCommitBlockIfChanged(fe, MGL_BLK_RASTER, &fe->raster, &tmp, sizeof(tmp));
     }
     if (blk_mask & (1u << MGL_BLK_DEPTH_STENCIL)) {
-        fe->depth_stencil.depth_test_enable = (ctx->caps).depth_test ? 1u : 0u;
-        fe->depth_stencil.depth_write_enable = (ctx->state.var).depth_writemask ? 1u : 0u;
-        fe->depth_stencil.depth_func = (uint32_t)(ctx->state.var).depth_func;
-        fe->depth_stencil.stencil_test_enable = (ctx->caps).stencil_test ? 1u : 0u;
-        fe->depth_stencil.front.compare_func = (uint32_t)(ctx->state.var).stencil_func;
-        fe->depth_stencil.front.fail_op = (uint32_t)(ctx->state.var).stencil_fail;
-        fe->depth_stencil.front.depth_fail_op = (uint32_t)(ctx->state.var).stencil_pass_depth_fail;
-        fe->depth_stencil.front.pass_op = (uint32_t)(ctx->state.var).stencil_pass_depth_pass;
-        fe->depth_stencil.front.read_mask = (uint32_t)(ctx->state.var).stencil_value_mask;
-        fe->depth_stencil.front.write_mask = (uint32_t)(ctx->state.var).stencil_writemask;
-        fe->depth_stencil.front.ref_value = (uint32_t)(ctx->state.var).stencil_ref;
-        fe->depth_stencil.back.compare_func = (uint32_t)(ctx->state.var).stencil_back_func;
-        fe->depth_stencil.back.fail_op = (uint32_t)(ctx->state.var).stencil_back_fail;
-        fe->depth_stencil.back.depth_fail_op = (uint32_t)(ctx->state.var).stencil_back_pass_depth_fail;
-        fe->depth_stencil.back.pass_op = (uint32_t)(ctx->state.var).stencil_back_pass_depth_pass;
-        fe->depth_stencil.back.read_mask = (uint32_t)(ctx->state.var).stencil_back_value_mask;
-        fe->depth_stencil.back.write_mask = (uint32_t)(ctx->state.var).stencil_back_writemask;
-        fe->depth_stencil.back.ref_value = (uint32_t)(ctx->state.var).stencil_back_ref;
-        mglFeStateMarkDirty(fe, MGL_BLK_DEPTH_STENCIL);
+        MGLBlockDepthStencil tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        tmp.depth_test_enable = (ctx->caps).depth_test ? 1u : 0u;
+        tmp.depth_write_enable = (ctx->state.var).depth_writemask ? 1u : 0u;
+        tmp.depth_func = (uint32_t)(ctx->state.var).depth_func;
+        tmp.stencil_test_enable = (ctx->caps).stencil_test ? 1u : 0u;
+        tmp.front.compare_func = (uint32_t)(ctx->state.var).stencil_func;
+        tmp.front.fail_op = (uint32_t)(ctx->state.var).stencil_fail;
+        tmp.front.depth_fail_op = (uint32_t)(ctx->state.var).stencil_pass_depth_fail;
+        tmp.front.pass_op = (uint32_t)(ctx->state.var).stencil_pass_depth_pass;
+        tmp.front.read_mask = (uint32_t)(ctx->state.var).stencil_value_mask;
+        tmp.front.write_mask = (uint32_t)(ctx->state.var).stencil_writemask;
+        tmp.front.ref_value = (uint32_t)(ctx->state.var).stencil_ref;
+        tmp.back.compare_func = (uint32_t)(ctx->state.var).stencil_back_func;
+        tmp.back.fail_op = (uint32_t)(ctx->state.var).stencil_back_fail;
+        tmp.back.depth_fail_op = (uint32_t)(ctx->state.var).stencil_back_pass_depth_fail;
+        tmp.back.pass_op = (uint32_t)(ctx->state.var).stencil_back_pass_depth_pass;
+        tmp.back.read_mask = (uint32_t)(ctx->state.var).stencil_back_value_mask;
+        tmp.back.write_mask = (uint32_t)(ctx->state.var).stencil_back_writemask;
+        tmp.back.ref_value = (uint32_t)(ctx->state.var).stencil_back_ref;
+        mglFeCommitBlockIfChanged(fe, MGL_BLK_DEPTH_STENCIL, &fe->depth_stencil, &tmp, sizeof(tmp));
     }
     if (blk_mask & (1u << MGL_BLK_BLEND)) {
+        MGLBlockBlend tmp;
+        memset(&tmp, 0, sizeof(tmp));
         for (uint32_t i = 0u; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; i++) {
-            fe->blend.attachments[i].enable = (ctx->caps).blendi[i] ? 1u : 0u;
-            fe->blend.attachments[i].src_rgb = (uint32_t)(ctx->state.var).blend_src_rgb[i];
-            fe->blend.attachments[i].dst_rgb = (uint32_t)(ctx->state.var).blend_dst_rgb[i];
-            fe->blend.attachments[i].op_rgb = (uint32_t)(ctx->state.var).blend_equation_rgb[i];
-            fe->blend.attachments[i].src_alpha = (uint32_t)(ctx->state.var).blend_src_alpha[i];
-            fe->blend.attachments[i].dst_alpha = (uint32_t)(ctx->state.var).blend_dst_alpha[i];
-            fe->blend.attachments[i].op_alpha = (uint32_t)(ctx->state.var).blend_equation_alpha[i];
-            fe->blend.attachments[i].write_mask = (uint8_t)mglRenderColorWriteMaskFromChannels(
+            tmp.attachments[i].enable = (ctx->caps).blendi[i] ? 1u : 0u;
+            tmp.attachments[i].src_rgb = (uint32_t)(ctx->state.var).blend_src_rgb[i];
+            tmp.attachments[i].dst_rgb = (uint32_t)(ctx->state.var).blend_dst_rgb[i];
+            tmp.attachments[i].op_rgb = (uint32_t)(ctx->state.var).blend_equation_rgb[i];
+            tmp.attachments[i].src_alpha = (uint32_t)(ctx->state.var).blend_src_alpha[i];
+            tmp.attachments[i].dst_alpha = (uint32_t)(ctx->state.var).blend_dst_alpha[i];
+            tmp.attachments[i].op_alpha = (uint32_t)(ctx->state.var).blend_equation_alpha[i];
+            tmp.attachments[i].write_mask = (uint8_t)mglRenderColorWriteMaskFromChannels(
                 1,
                 (ctx->state.var).color_writemask[i][0] != 0,
                 (ctx->state.var).color_writemask[i][1] != 0,
@@ -279,35 +285,37 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 (ctx->state.var).color_writemask[i][3] != 0);
         }
         for (int c = 0; c < 4; c++) {
-            fe->blend.blend_color[c] = (ctx->state.var).blend_color[c];
+            tmp.blend_color[c] = (ctx->state.var).blend_color[c];
         }
-        fe->blend.logic_op_enable = (ctx->caps).color_logic_op ? 1u : 0u;
-        fe->blend.logic_op_mode = (uint32_t)(ctx->state.var).logic_op_mode;
+        tmp.logic_op_enable = (ctx->caps).color_logic_op ? 1u : 0u;
+        tmp.logic_op_mode = (uint32_t)(ctx->state.var).logic_op_mode;
         uint32_t aflags = 0u;
         if ((ctx->caps).sample_alpha_to_coverage) aflags |= 1u << 0;
         if ((ctx->caps).sample_alpha_to_one) aflags |= 1u << 1;
-        fe->blend.alpha_to_coverage_and_one = aflags;
-        mglFeStateMarkDirty(fe, MGL_BLK_BLEND);
+        tmp.alpha_to_coverage_and_one = aflags;
+        mglFeCommitBlockIfChanged(fe, MGL_BLK_BLEND, &fe->blend, &tmp, sizeof(tmp));
     }
     if (blk_mask & (1u << MGL_BLK_VIEWPORT)) {
+        MGLBlockViewport tmp;
+        memset(&tmp, 0, sizeof(tmp));
         const uint32_t vp_count = (ctx->state.viewport_array_set) ? MGL_ABI_MAX_VIEWPORTS : 1u;
-        fe->viewport.viewport_count = vp_count;
+        tmp.viewport_count = vp_count;
         uint32_t smask = 0u;
         for (uint32_t i = 0u; i < vp_count; i++) {
             if ((ctx->caps).scissor_testi[i]) smask |= 1u << i;
             if ((ctx->state.viewport_array_set)) {
-                fe->viewport.viewports[i].x = (ctx->state.viewport_array)[i][0];
-                fe->viewport.viewports[i].y = (ctx->state.viewport_array)[i][1];
-                fe->viewport.viewports[i].width = (ctx->state.viewport_array)[i][2];
-                fe->viewport.viewports[i].height = (ctx->state.viewport_array)[i][3];
+                tmp.viewports[i].x = (ctx->state.viewport_array)[i][0];
+                tmp.viewports[i].y = (ctx->state.viewport_array)[i][1];
+                tmp.viewports[i].width = (ctx->state.viewport_array)[i][2];
+                tmp.viewports[i].height = (ctx->state.viewport_array)[i][3];
             } else {
-                fe->viewport.viewports[0].x = (double)(ctx->state.viewport)[0];
-                fe->viewport.viewports[0].y = (double)(ctx->state.viewport)[1];
-                fe->viewport.viewports[0].width = (double)(ctx->state.viewport)[2];
-                fe->viewport.viewports[0].height = (double)(ctx->state.viewport)[3];
+                tmp.viewports[0].x = (double)(ctx->state.viewport)[0];
+                tmp.viewports[0].y = (double)(ctx->state.viewport)[1];
+                tmp.viewports[0].width = (double)(ctx->state.viewport)[2];
+                tmp.viewports[0].height = (double)(ctx->state.viewport)[3];
             }
-            fe->viewport.viewports[i].znear = (ctx->state.depth_range_array)[i][0];
-            fe->viewport.viewports[i].zfar = (ctx->state.depth_range_array)[i][1];
+            tmp.viewports[i].znear = (ctx->state.depth_range_array)[i][0];
+            tmp.viewports[i].zfar = (ctx->state.depth_range_array)[i][1];
             int32_t sc_x = (ctx->state.scissor_box_array)[i][0];
             int32_t sc_y = (ctx->state.scissor_box_array)[i][1];
             int32_t sc_w = (ctx->state.scissor_box_array)[i][2];
@@ -316,31 +324,33 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             if (sc_y < 0) { sc_h = (sc_h > -sc_y) ? (sc_h + sc_y) : 0; sc_y = 0; }
             if (sc_w < 0) sc_w = 0;
             if (sc_h < 0) sc_h = 0;
-            fe->viewport.scissors[i].x = (uint32_t)sc_x;
-            fe->viewport.scissors[i].y = (uint32_t)sc_y;
-            fe->viewport.scissors[i].width = (uint32_t)sc_w;
-            fe->viewport.scissors[i].height = (uint32_t)sc_h;
+            tmp.scissors[i].x = (uint32_t)sc_x;
+            tmp.scissors[i].y = (uint32_t)sc_y;
+            tmp.scissors[i].width = (uint32_t)sc_w;
+            tmp.scissors[i].height = (uint32_t)sc_h;
         }
-        fe->viewport.scissor_enable_mask = smask;
-        mglFeStateMarkDirty(fe, MGL_BLK_VIEWPORT);
+        tmp.scissor_enable_mask = smask;
+        mglFeCommitBlockIfChanged(fe, MGL_BLK_VIEWPORT, &fe->viewport, &tmp, sizeof(tmp));
     }
     if (blk_mask & (1u << MGL_BLK_MISC)) {
-        fe->misc.primitive_restart_enable = (ctx->caps).primitive_restart ? 1u : 0u;
-        fe->misc.primitive_restart_index = (ctx->state.var).primitive_restart_index;
-        fe->misc.provoking_vertex_first =
+        MGLBlockMisc tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        tmp.primitive_restart_enable = (ctx->caps).primitive_restart ? 1u : 0u;
+        tmp.primitive_restart_index = (ctx->state.var).primitive_restart_index;
+        tmp.provoking_vertex_first =
             ((ctx->state.var).provoking_vertex == GL_FIRST_VERTEX_CONVENTION) ? 1u : 0u;
-        fe->misc.patch_vertices = (ctx->state.var).patch_vertices;
-        fe->misc.point_size = (ctx->state.var).point_size;
-        fe->misc.line_width = (ctx->state.var).line_width;
-        fe->misc.sample_mask = (ctx->state.var).sample_mask_value;
+        tmp.patch_vertices = (ctx->state.var).patch_vertices;
+        tmp.point_size = (ctx->state.var).point_size;
+        tmp.line_width = (ctx->state.var).line_width;
+        tmp.sample_mask = (ctx->state.var).sample_mask_value;
         uint32_t mflags = 0u;
         if ((ctx->caps).framebuffer_srgb) mflags |= 1u << 0;
         if ((ctx->caps).program_point_size) mflags |= 1u << 1;
         if ((ctx->caps).sample_shading) mflags |= 1u << 2;
         if ((ctx->state.var).point_sprite_coord_origin == GL_LOWER_LEFT) mflags |= 1u << 3;
         if ((ctx->caps).primitive_restart_fixed_index) mflags |= 1u << 4;
-        fe->misc.flags = mflags;
-        mglFeStateMarkDirty(fe, MGL_BLK_MISC);
+        tmp.flags = mflags;
+        mglFeCommitBlockIfChanged(fe, MGL_BLK_MISC, &fe->misc, &tmp, sizeof(tmp));
     }
     if (blk_mask & (1u << MGL_BLK_VERTEX_INPUT)) {
         VertexArray *vao = (ctx->state.vao);
@@ -633,6 +643,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         mglFeCommitBlockIfChanged(fe, MGL_BLK_PROGRAM, &fe->program, &tmp, sizeof(tmp));
     }
     if (blk_mask & (1u << MGL_BLK_RESOURCES)) {
+        MGLBlockResources tmp;
         const uint32_t prev_tcount = fe->resources.texture_slot_count;
         const uint32_t prev_bcount = fe->resources.buffer_slot_count;
         Program *mono_prog = (ctx->state.program);
@@ -721,11 +732,11 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                             sid = smp ? mglRenderSamplerV2ResourceId(smp)
                                       : mglRenderTextureV2SamplerId(tex);
                         }
-                        fe->resources.texture_slots[tcount].texture_id = (MGLResourceId)rid;
-                        fe->resources.texture_slots[tcount].sampler_id = (MGLResourceId)sid;
-                        fe->resources.texture_slots[tcount].metal_slot = (uint16_t)(res->binding + (uint32_t)el);
-                        fe->resources.texture_slots[tcount].stage = v2_stages[si];
-                        fe->resources.texture_slots[tcount].flags = 0u;
+                        tmp.texture_slots[tcount].texture_id = (MGLResourceId)rid;
+                        tmp.texture_slots[tcount].sampler_id = (MGLResourceId)sid;
+                        tmp.texture_slots[tcount].metal_slot = (uint16_t)(res->binding + (uint32_t)el);
+                        tmp.texture_slots[tcount].stage = v2_stages[si];
+                        tmp.texture_slots[tcount].flags = 0u;
                         tcount++;
                     }
                 }
@@ -828,12 +839,12 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                 ctx->fe_struct_packed_cache[cache_idx].slice_off = slice_off;
                             }
                             const GLuint mslot = mglBufferPlanMetalBindingForElement(ent, el);
-                            fe->resources.buffer_slots[bcount].buffer_id = (MGLResourceId)res_id;
-                            fe->resources.buffer_slots[bcount].metal_slot = (uint16_t)mslot;
-                            fe->resources.buffer_slots[bcount].stage = v2_stages[si];
-                            fe->resources.buffer_slots[bcount].access_kind = 0u;
-                            fe->resources.buffer_slots[bcount].offset = (uint64_t)slice_off;
-                            fe->resources.buffer_slots[bcount].size = (uint64_t)struct_size;
+                            tmp.buffer_slots[bcount].buffer_id = (MGLResourceId)res_id;
+                            tmp.buffer_slots[bcount].metal_slot = (uint16_t)mslot;
+                            tmp.buffer_slots[bcount].stage = v2_stages[si];
+                            tmp.buffer_slots[bcount].access_kind = 0u;
+                            tmp.buffer_slots[bcount].offset = (uint64_t)slice_off;
+                            tmp.buffer_slots[bcount].size = (uint64_t)struct_size;
                             bcount++;
                         }
                         continue;
@@ -873,12 +884,12 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         if (!tgt->buf) continue;
                         uint32_t rid = mglRenderBufferEnsureV2ResourceId(tgt->buf);
                         if (rid == 0u) continue;
-                        fe->resources.buffer_slots[bcount].buffer_id = (MGLResourceId)rid;
-                        fe->resources.buffer_slots[bcount].metal_slot = (uint16_t)mslot;
-                        fe->resources.buffer_slots[bcount].stage = v2_stages[si];
-                        fe->resources.buffer_slots[bcount].access_kind = akind;
-                        fe->resources.buffer_slots[bcount].offset = (uint64_t)(tgt->offset > 0 ? tgt->offset : 0);
-                        fe->resources.buffer_slots[bcount].size = (uint64_t)(tgt->size > 0 ? tgt->size : (tgt->buf->size > 0 ? tgt->buf->size : 0));
+                        tmp.buffer_slots[bcount].buffer_id = (MGLResourceId)rid;
+                        tmp.buffer_slots[bcount].metal_slot = (uint16_t)mslot;
+                        tmp.buffer_slots[bcount].stage = v2_stages[si];
+                        tmp.buffer_slots[bcount].access_kind = akind;
+                        tmp.buffer_slots[bcount].offset = (uint64_t)(tgt->offset > 0 ? tgt->offset : 0);
+                        tmp.buffer_slots[bcount].size = (uint64_t)(tgt->size > 0 ? tgt->size : (tgt->buf->size > 0 ? tgt->buf->size : 0));
                         bcount++;
                     }
                 }
@@ -918,11 +929,11 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     }
                     uint32_t sid = smp ? mglRenderSamplerV2ResourceId(smp)
                                        : mglRenderTextureV2SamplerId(tex);
-                    fe->resources.texture_slots[tcount].texture_id = (MGLResourceId)rid;
-                    fe->resources.texture_slots[tcount].sampler_id = (MGLResourceId)sid;
-                    fe->resources.texture_slots[tcount].metal_slot = (uint16_t)u;
-                    fe->resources.texture_slots[tcount].stage = 1u;
-                    fe->resources.texture_slots[tcount].flags = 0u;
+                    tmp.texture_slots[tcount].texture_id = (MGLResourceId)rid;
+                    tmp.texture_slots[tcount].sampler_id = (MGLResourceId)sid;
+                    tmp.texture_slots[tcount].metal_slot = (uint16_t)u;
+                    tmp.texture_slots[tcount].stage = 1u;
+                    tmp.texture_slots[tcount].flags = 0u;
                     tcount++;
                 }
             }
@@ -943,46 +954,74 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         if (!tgt->buf) continue;
                         uint32_t rid = mglRenderBufferEnsureV2ResourceId(tgt->buf);
                         if (rid == 0u) continue;
-                        fe->resources.buffer_slots[bcount].buffer_id = (MGLResourceId)rid;
-                        fe->resources.buffer_slots[bcount].metal_slot = (uint16_t)slot;
-                        fe->resources.buffer_slots[bcount].stage = 0u;
-                        fe->resources.buffer_slots[bcount].access_kind = bkinds[bt];
-                        fe->resources.buffer_slots[bcount].offset = (uint64_t)(tgt->offset > 0 ? tgt->offset : 0);
-                        fe->resources.buffer_slots[bcount].size = (uint64_t)(tgt->size > 0 ? tgt->size : (tgt->buf->size > 0 ? tgt->buf->size : 0));
+                        tmp.buffer_slots[bcount].buffer_id = (MGLResourceId)rid;
+                        tmp.buffer_slots[bcount].metal_slot = (uint16_t)slot;
+                        tmp.buffer_slots[bcount].stage = 0u;
+                        tmp.buffer_slots[bcount].access_kind = bkinds[bt];
+                        tmp.buffer_slots[bcount].offset = (uint64_t)(tgt->offset > 0 ? tgt->offset : 0);
+                        tmp.buffer_slots[bcount].size = (uint64_t)(tgt->size > 0 ? tgt->size : (tgt->buf->size > 0 ? tgt->buf->size : 0));
                         bcount++;
                     }
                 }
             }
         }
-        if (tcount < prev_tcount && prev_tcount <= MGL_ABI_MAX_STAGE_TEXTURES) {
-            memset(&fe->resources.texture_slots[tcount], 0,
-                   (size_t)(prev_tcount - tcount) * sizeof(MGLTextureBindingSlot));
-        }
-        if (bcount < prev_bcount && prev_bcount <= MGL_ABI_MAX_STAGE_BUFFERS) {
-            memset(&fe->resources.buffer_slots[bcount], 0,
-                   (size_t)(prev_bcount - bcount) * sizeof(MGLBufferBindingSlot));
-        }
         uint32_t stage_wrap_mask = 0u;
         for (uint32_t ti = 0u; ti < tcount; ti++) {
-            const uint8_t stg = fe->resources.texture_slots[ti].stage;
+            const uint8_t stg = tmp.texture_slots[ti].stage;
             const uint32_t sidx = (stg == 1u) ? 1u : (stg == 0u ? 0u : 2u);
             if (sidx < 2u && stage_needs_wrap[sidx]) {
-                fe->resources.texture_slots[ti].flags = 1u;
+                tmp.texture_slots[ti].flags = 1u;
                 stage_wrap_mask |= (1u << sidx);
             } else {
-                fe->resources.texture_slots[ti].flags = 0u;
+                tmp.texture_slots[ti].flags = 0u;
             }
         }
-        fe->resources.texture_slot_count = tcount;
-        fe->resources.buffer_slot_count = bcount;
-        {
+        if (stage_wrap_mask & 1u) {
             Program *vs_prog = mono_prog ? mono_prog
                 : (res_pipe ? res_pipe->stage_programs[_VERTEX_SHADER] : NULL);
+            mglFillSamplerWrapTable(ctx, vs_prog, _VERTEX_SHADER, tmp.sampler_wrap_vs);
+        }
+        if (stage_wrap_mask & 2u) {
             Program *fs_prog = mono_prog ? mono_prog
                 : (res_pipe ? res_pipe->stage_programs[_FRAGMENT_SHADER] : NULL);
+            mglFillSamplerWrapTable(ctx, fs_prog, _FRAGMENT_SHADER, tmp.sampler_wrap_fs);
+        }
+        const bool res_unchanged =
+            (fe->current_sv.blk[MGL_BLK_RESOURCES] != MGL_BLOCK_ID_INVALID &&
+             fe->resources.texture_slot_count == tcount &&
+             fe->resources.buffer_slot_count == bcount &&
+             (tcount == 0u || memcmp(fe->resources.texture_slots, tmp.texture_slots,
+                                     (size_t)tcount * sizeof(MGLTextureBindingSlot)) == 0) &&
+             (bcount == 0u || memcmp(fe->resources.buffer_slots, tmp.buffer_slots,
+                                     (size_t)bcount * sizeof(MGLBufferBindingSlot)) == 0) &&
+             (!(stage_wrap_mask & 1u) ||
+              memcmp(fe->resources.sampler_wrap_vs, tmp.sampler_wrap_vs,
+                     sizeof(tmp.sampler_wrap_vs)) == 0) &&
+             (!(stage_wrap_mask & 2u) ||
+              memcmp(fe->resources.sampler_wrap_fs, tmp.sampler_wrap_fs,
+                     sizeof(tmp.sampler_wrap_fs)) == 0));
+        if (!res_unchanged) {
+            if (tcount > 0u) {
+                memcpy(fe->resources.texture_slots, tmp.texture_slots,
+                       (size_t)tcount * sizeof(MGLTextureBindingSlot));
+            }
+            if (tcount < prev_tcount && prev_tcount <= MGL_ABI_MAX_STAGE_TEXTURES) {
+                memset(&fe->resources.texture_slots[tcount], 0,
+                       (size_t)(prev_tcount - tcount) * sizeof(MGLTextureBindingSlot));
+            }
+            if (bcount > 0u) {
+                memcpy(fe->resources.buffer_slots, tmp.buffer_slots,
+                       (size_t)bcount * sizeof(MGLBufferBindingSlot));
+            }
+            if (bcount < prev_bcount && prev_bcount <= MGL_ABI_MAX_STAGE_BUFFERS) {
+                memset(&fe->resources.buffer_slots[bcount], 0,
+                       (size_t)(prev_bcount - bcount) * sizeof(MGLBufferBindingSlot));
+            }
+            fe->resources.texture_slot_count = tcount;
+            fe->resources.buffer_slot_count = bcount;
             if (stage_wrap_mask & 1u) {
-                mglFillSamplerWrapTable(ctx, vs_prog, _VERTEX_SHADER,
-                                        fe->resources.sampler_wrap_vs);
+                memcpy(fe->resources.sampler_wrap_vs, tmp.sampler_wrap_vs,
+                       sizeof(fe->resources.sampler_wrap_vs));
                 ctx->fe_res_had_wrap_vs = true;
             } else if (ctx->fe_res_had_wrap_vs) {
                 memset(fe->resources.sampler_wrap_vs, 0,
@@ -990,16 +1029,16 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 ctx->fe_res_had_wrap_vs = false;
             }
             if (stage_wrap_mask & 2u) {
-                mglFillSamplerWrapTable(ctx, fs_prog, _FRAGMENT_SHADER,
-                                        fe->resources.sampler_wrap_fs);
+                memcpy(fe->resources.sampler_wrap_fs, tmp.sampler_wrap_fs,
+                       sizeof(fe->resources.sampler_wrap_fs));
                 ctx->fe_res_had_wrap_fs = true;
             } else if (ctx->fe_res_had_wrap_fs) {
                 memset(fe->resources.sampler_wrap_fs, 0,
                        sizeof(fe->resources.sampler_wrap_fs));
                 ctx->fe_res_had_wrap_fs = false;
             }
+            mglFeStateMarkDirty(fe, MGL_BLK_RESOURCES);
         }
-        mglFeStateMarkDirty(fe, MGL_BLK_RESOURCES);
     }
     if (blk_mask & (1u << MGL_BLK_UNIFORMS)) {
         Program *prog = (ctx->state.program);
