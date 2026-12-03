@@ -58,6 +58,8 @@ struct MGLExecutor {
     MGLExecutorStats stats{};
     bool             wrap_bound_zero[2] = {false, false};
     MGLBlockId       last_wrap_res_blk[2] = {MGL_BLOCK_ID_INVALID, MGL_BLOCK_ID_INVALID};
+    bool             active_omit_depth = false;
+    bool             active_omit_stencil = false;
     std::vector<uint64_t> pending_fence_tickets;
 
     void flushPendingFenceTickets() {
@@ -84,6 +86,8 @@ struct MGLExecutor {
         }
         active_encoder = nullptr;
         active_pass_kind = MGL_PASS_NONE;
+        active_omit_depth = false;
+        active_omit_stencil = false;
         wrap_bound_zero[0] = false;
         wrap_bound_zero[1] = false;
         last_wrap_res_blk[0] = MGL_BLOCK_ID_INVALID;
@@ -92,6 +96,335 @@ struct MGLExecutor {
         if (was_render)
             mglRenderV2FlushEmulatedMSColor(current_cb);
         flushPendingFenceTickets();
+    }
+
+    static bool isAttachmentClearedLaterBeforeUse(
+        const MGLPacket* packets,
+        uint32_t packet_count,
+        uint32_t scan_start,
+        const uint8_t* payload_base,
+        uint32_t payload_size,
+        MGLBlockLookupFn lookup,
+        const void* block_store,
+        MGLResourceId res_id,
+        uint32_t level,
+        uint32_t layer,
+        int aspect /* 0=color, 1=depth, 2=stencil */) {
+        if (!packets || !lookup || res_id == MGL_RESOURCE_ID_INVALID ||
+            scan_start >= packet_count) {
+            return false;
+        }
+        for (uint32_t q = scan_start; q < packet_count; ++q) {
+            const MGLPacket& qp = packets[q];
+            switch (qp.kind) {
+                case MGL_PKT_NOP:
+                case MGL_PKT_MEMORY_BARRIER:
+                case MGL_PKT_TEXTURE_BARRIER:
+                case MGL_PKT_QUERY_BEGIN:
+                case MGL_PKT_QUERY_END:
+                case MGL_PKT_QUERY_COUNTER:
+                case MGL_PKT_XFB_BEGIN:
+                case MGL_PKT_XFB_PAUSE:
+                case MGL_PKT_XFB_RESUME:
+                case MGL_PKT_XFB_END:
+                case MGL_PKT_RESOURCE_CREATE:
+                case MGL_PKT_RESOURCE_DESTROY:
+                case MGL_PKT_COPY_BUFFER:
+                case MGL_PKT_UPDATE_BUFFER:
+                    continue;
+                case MGL_PKT_SIGNAL:
+                    if ((qp.u.signal.timeline_value & (1ull << 63)) != 0u)
+                        continue;
+                    return false;
+                case MGL_PKT_CLEAR: {
+                    if (qp.sv.blk[MGL_BLK_FRAMEBUFFER] == MGL_BLOCK_ID_INVALID)
+                        return false;
+                    const auto* qfb = static_cast<const MGLBlockFramebuffer*>(
+                        lookup(block_store, MGL_BLK_FRAMEBUFFER,
+                               qp.sv.blk[MGL_BLK_FRAMEBUFFER]));
+                    if (!qfb || qfb->is_default_fbo) continue;
+                    const MGLPayloadClear* qclr = nullptr;
+                    if (payload_base &&
+                        qp.payload_offset + sizeof(MGLPayloadClear) <= payload_size) {
+                        qclr = reinterpret_cast<const MGLPayloadClear*>(
+                            payload_base + qp.payload_offset);
+                    }
+                    if (!qclr) return false;
+                    if (aspect == 1) {
+                        if (qfb->depth.texture_id == res_id) {
+                            if ((qclr->clear_mask & 0x0100u) != 0u &&
+                                !qfb->depth.layered &&
+                                qfb->depth.level == level &&
+                                qfb->depth.layer == layer) {
+                                return true;
+                            }
+                            return false;
+                        }
+                    } else if (aspect == 2) {
+                        if (qfb->stencil.texture_id == res_id) {
+                            if ((qclr->clear_mask & 0x0400u) != 0u &&
+                                !qfb->stencil.layered &&
+                                qfb->stencil.level == level &&
+                                qfb->stencil.layer == layer) {
+                                return true;
+                            }
+                            return false;
+                        }
+                    } else {
+                        for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
+                            if ((qfb->color_attachment_mask & (1u << ci)) == 0u) continue;
+                            if (qfb->color[ci].texture_id == res_id) {
+                                if ((qclr->clear_mask & 0x4000u) != 0u &&
+                                    (qclr->color_buf_mask & (1u << ci)) != 0u &&
+                                    !qfb->color[ci].layered &&
+                                    qfb->color[ci].level == level &&
+                                    qfb->color[ci].layer == layer) {
+                                    return true;
+                                }
+                                return false;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                case MGL_PKT_DRAW:
+                case MGL_PKT_DRAW_INDEXED:
+                case MGL_PKT_MULTI_DRAW:
+                case MGL_PKT_MULTI_DRAW_INDEXED:
+                case MGL_PKT_DRAW_INDIRECT:
+                case MGL_PKT_MULTI_DRAW_INDIRECT:
+                case MGL_PKT_DISPATCH:
+                case MGL_PKT_DISPATCH_INDIRECT: {
+                    if (qp.sv.blk[MGL_BLK_RESOURCES] != MGL_BLOCK_ID_INVALID) {
+                        const auto* qr = static_cast<const MGLBlockResources*>(
+                            lookup(block_store, MGL_BLK_RESOURCES,
+                                   qp.sv.blk[MGL_BLK_RESOURCES]));
+                        if (qr) {
+                            const uint32_t n = qr->texture_slot_count <= MGL_ABI_MAX_STAGE_TEXTURES
+                                ? qr->texture_slot_count
+                                : MGL_ABI_MAX_STAGE_TEXTURES;
+                            for (uint32_t ti = 0u; ti < n; ++ti) {
+                                if (qr->texture_slots[ti].texture_id == res_id)
+                                    return false;
+                            }
+                        }
+                    }
+                    if (qp.kind != MGL_PKT_DISPATCH &&
+                        qp.kind != MGL_PKT_DISPATCH_INDIRECT &&
+                        qp.sv.blk[MGL_BLK_FRAMEBUFFER] != MGL_BLOCK_ID_INVALID) {
+                        const auto* qfb = static_cast<const MGLBlockFramebuffer*>(
+                            lookup(block_store, MGL_BLK_FRAMEBUFFER,
+                                   qp.sv.blk[MGL_BLK_FRAMEBUFFER]));
+                        if (qfb && !qfb->is_default_fbo) {
+                            if (qfb->depth.texture_id == res_id ||
+                                qfb->stencil.texture_id == res_id)
+                                return false;
+                            for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
+                                if ((qfb->color_attachment_mask & (1u << ci)) != 0u &&
+                                    qfb->color[ci].texture_id == res_id)
+                                    return false;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                default:
+                    /* Blit/copy/mipmap/update-texture/present/invalidate: stop conservatively. */
+                    return false;
+            }
+        }
+        return false;
+    }
+
+    static void scanRenderPassLookahead(
+        const MGLPacket* packets,
+        uint32_t packet_count,
+        uint32_t start_p,
+        MGLBlockLookupFn lookup,
+        const void* block_store,
+        MGLBlockId fb_blk,
+        const MGLBlockFramebuffer* fb_data,
+        bool has_clear,
+        const MGLPayloadClear* clear_data,
+        bool force_keep_ds,
+        bool& out_omit_depth,
+        bool& out_omit_stencil,
+        uint32_t& out_pass_end) {
+        out_omit_depth = false;
+        out_omit_stencil = false;
+        out_pass_end = start_p + 1u;
+        if (!packets || !lookup || !fb_data) return;
+
+        const bool has_depth = fb_data->is_default_fbo ||
+                               (fb_data->depth.texture_id != MGL_RESOURCE_ID_INVALID);
+        const bool has_stencil = fb_data->is_default_fbo ||
+                                 (fb_data->stencil.texture_id != MGL_RESOURCE_ID_INVALID);
+        const bool depth_only_fbo =
+            !fb_data->is_default_fbo && fb_data->color_attachment_mask == 0u;
+        bool uses_depth = force_keep_ds || depth_only_fbo || !has_depth ||
+                          (has_clear && clear_data && ((clear_data->clear_mask & 0x0100u) != 0u));
+        bool uses_stencil = force_keep_ds || depth_only_fbo || !has_stencil ||
+                            (has_clear && clear_data && ((clear_data->clear_mask & 0x0400u) != 0u));
+
+        uint32_t q = start_p;
+        for (; q < packet_count; ++q) {
+            const MGLPacket& qp = packets[q];
+            switch (qp.kind) {
+                case MGL_PKT_NOP:
+                case MGL_PKT_MEMORY_BARRIER:
+                case MGL_PKT_TEXTURE_BARRIER:
+                case MGL_PKT_QUERY_BEGIN:
+                case MGL_PKT_QUERY_END:
+                case MGL_PKT_QUERY_COUNTER:
+                case MGL_PKT_XFB_BEGIN:
+                case MGL_PKT_XFB_PAUSE:
+                case MGL_PKT_XFB_RESUME:
+                case MGL_PKT_XFB_END:
+                case MGL_PKT_RESOURCE_CREATE:
+                case MGL_PKT_RESOURCE_DESTROY:
+                    continue;
+                case MGL_PKT_SIGNAL:
+                    if ((qp.u.signal.timeline_value & (1ull << 63)) != 0u)
+                        continue;
+                    goto done_scan;
+                case MGL_PKT_CLEAR:
+                    if (q > start_p) goto done_scan;
+                    continue;
+                case MGL_PKT_DRAW:
+                case MGL_PKT_DRAW_INDEXED:
+                case MGL_PKT_MULTI_DRAW:
+                case MGL_PKT_MULTI_DRAW_INDEXED:
+                case MGL_PKT_DRAW_INDIRECT:
+                case MGL_PKT_MULTI_DRAW_INDIRECT: {
+                    if (qp.sv.blk[MGL_BLK_FRAMEBUFFER] != fb_blk)
+                        goto done_scan;
+                    if (!uses_depth || !uses_stencil) {
+                        if (qp.sv.blk[MGL_BLK_PROGRAM] != MGL_BLOCK_ID_INVALID) {
+                            const auto* prog = static_cast<const MGLBlockProgram*>(
+                                lookup(block_store, MGL_BLK_PROGRAM,
+                                       qp.sv.blk[MGL_BLK_PROGRAM]));
+                            if (prog && (((prog->flags & ((1u << 2) | (1u << 3) | (1u << 11))) != 0u) ||
+                                         ((prog->active_stage_mask & (1u << 3)) != 0u))) {
+                                uses_depth = true;
+                                uses_stencil = true;
+                            }
+                        }
+                        if (!uses_depth || !uses_stencil) {
+                            const auto* ds =
+                                (qp.sv.blk[MGL_BLK_DEPTH_STENCIL] != MGL_BLOCK_ID_INVALID)
+                                    ? static_cast<const MGLBlockDepthStencil*>(
+                                          lookup(block_store, MGL_BLK_DEPTH_STENCIL,
+                                                 qp.sv.blk[MGL_BLK_DEPTH_STENCIL]))
+                                    : nullptr;
+                            if (!ds) {
+                                uses_depth = true;
+                                uses_stencil = true;
+                            } else {
+                                if (ds->depth_test_enable != 0u &&
+                                    (ds->depth_write_enable != 0u ||
+                                     ds->depth_func != 0x0207u /* GL_ALWAYS */)) {
+                                    uses_depth = true;
+                                }
+                                if (ds->stencil_test_enable != 0u) uses_stencil = true;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                default:
+                    goto done_scan;
+            }
+        }
+    done_scan:
+        out_pass_end = (q > start_p) ? q : (start_p + 1u);
+        out_omit_depth = has_depth && !uses_depth;
+        out_omit_stencil = has_stencil && !uses_stencil;
+    }
+
+    void ensureRenderPass(MGLHazardAction act,
+                          const MGLLoweredOp& op,
+                          const MGLPacket* packets,
+                          uint32_t packet_count,
+                          uint32_t pkt_index,
+                          const uint8_t* payload_base,
+                          uint32_t payload_size,
+                          MGLBlockLookupFn lookup,
+                          const void* block_store,
+                          const MGLBlockFramebuffer* fb_data,
+                          bool has_clear,
+                          const MGLPayloadClear* clear_data,
+                          bool force_keep_ds = false) {
+        if (active_pass_kind == MGL_PASS_RENDER && !act.need_end_pass) {
+            const bool op_needs_depth =
+                force_keep_ds ||
+                (has_clear && clear_data && ((clear_data->clear_mask & 0x0100u) != 0u)) ||
+                (op.ds_key.depth_test_enable != 0u &&
+                 (op.ds_key.depth_write_enable != 0u ||
+                  op.ds_key.depth_func != 0x0207u /* GL_ALWAYS */));
+            const bool op_needs_stencil =
+                force_keep_ds ||
+                (has_clear && clear_data && ((clear_data->clear_mask & 0x0400u) != 0u)) ||
+                (op.ds_key.stencil_test_enable != 0u);
+            if ((active_omit_depth && op_needs_depth) ||
+                (active_omit_stencil && op_needs_stencil)) {
+                act.need_end_pass = true;
+            }
+        }
+
+        const bool opening_new = act.need_end_pass || (active_pass_kind != MGL_PASS_RENDER);
+        if (!opening_new || !fb_data) {
+            ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data, has_clear, clear_data);
+            return;
+        }
+
+        bool omit_depth = false;
+        bool omit_stencil = false;
+        uint32_t pass_end = pkt_index + 1u;
+        scanRenderPassLookahead(packets, packet_count, pkt_index, lookup, block_store,
+                                op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data,
+                                has_clear, clear_data, force_keep_ds,
+                                omit_depth, omit_stencil, pass_end);
+
+        MGLBlockFramebuffer eff_fb = *fb_data;
+        if (eff_fb.is_default_fbo) {
+            eff_fb.is_default_fbo = 1u | (omit_depth ? 2u : 0u) | (omit_stencil ? 4u : 0u);
+        } else {
+            if (omit_depth) eff_fb.depth.texture_id = MGL_RESOURCE_ID_INVALID;
+            if (omit_stencil) eff_fb.stencil.texture_id = MGL_RESOURCE_ID_INVALID;
+            if (eff_fb.samples <= 1u && pass_end < packet_count) {
+                for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
+                    if ((eff_fb.color_attachment_mask & (1u << ci)) == 0u) continue;
+                    if (eff_fb.color[ci].texture_id == MGL_RESOURCE_ID_INVALID ||
+                        eff_fb.color[ci].layered) continue;
+                    if (isAttachmentClearedLaterBeforeUse(
+                            packets, packet_count, pass_end, payload_base, payload_size,
+                            lookup, block_store, eff_fb.color[ci].texture_id,
+                            eff_fb.color[ci].level, eff_fb.color[ci].layer, 0)) {
+                        eff_fb.color[ci].pad[0] |= 1u;
+                    }
+                }
+                if (eff_fb.depth.texture_id != MGL_RESOURCE_ID_INVALID &&
+                    !eff_fb.depth.layered &&
+                    isAttachmentClearedLaterBeforeUse(
+                        packets, packet_count, pass_end, payload_base, payload_size,
+                        lookup, block_store, eff_fb.depth.texture_id,
+                        eff_fb.depth.level, eff_fb.depth.layer, 1)) {
+                    eff_fb.depth.pad[0] |= 1u;
+                }
+                if (eff_fb.stencil.texture_id != MGL_RESOURCE_ID_INVALID &&
+                    !eff_fb.stencil.layered &&
+                    isAttachmentClearedLaterBeforeUse(
+                        packets, packet_count, pass_end, payload_base, payload_size,
+                        lookup, block_store, eff_fb.stencil.texture_id,
+                        eff_fb.stencil.level, eff_fb.stencil.layer, 2)) {
+                    eff_fb.stencil.pad[0] |= 1u;
+                }
+            }
+        }
+
+        ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], &eff_fb, has_clear, clear_data);
+        active_omit_depth = omit_depth;
+        active_omit_stencil = omit_stencil;
     }
 
     void ensurePass(const MGLHazardAction& act,
@@ -180,8 +513,35 @@ struct MGLExecutor {
                           lookup(block_store, MGL_BLK_BLEND,
                                  op.sv.blk[MGL_BLK_BLEND]))
                     : nullptr;
-            pso = hooks.resolve_pso_blocks(
-                hooks.user, &op.pso_key, prog, vtx, fb, bl, is_mesh_gs);
+            if (active_omit_depth || active_omit_stencil) {
+                MGLPsoKey eff_key = op.pso_key;
+                const uint8_t omit_mask =
+                    static_cast<uint8_t>((active_omit_depth ? 1u : 0u) |
+                                         (active_omit_stencil ? 2u : 0u));
+                eff_key.ds_omit_mask = omit_mask;
+                eff_key.hash ^= static_cast<uint64_t>(omit_mask) * 0x9e3779b97f4a7c15ull;
+                MGLBlockFramebuffer eff_fb{};
+                const MGLBlockFramebuffer* pso_fb = fb;
+                if (fb) {
+                    eff_fb = *fb;
+                    if (eff_fb.is_default_fbo) {
+                        eff_fb.is_default_fbo = 1u |
+                            (active_omit_depth ? 2u : 0u) |
+                            (active_omit_stencil ? 4u : 0u);
+                    } else {
+                        if (active_omit_depth)
+                            eff_fb.depth.texture_id = MGL_RESOURCE_ID_INVALID;
+                        if (active_omit_stencil)
+                            eff_fb.stencil.texture_id = MGL_RESOURCE_ID_INVALID;
+                    }
+                    pso_fb = &eff_fb;
+                }
+                pso = hooks.resolve_pso_blocks(
+                    hooks.user, &eff_key, prog, vtx, pso_fb, bl, is_mesh_gs);
+            } else {
+                pso = hooks.resolve_pso_blocks(
+                    hooks.user, &op.pso_key, prog, vtx, fb, bl, is_mesh_gs);
+            }
             if (!pso) return false;
             mglEncoderShadowSetPSO(&shadow, pso);
         } else if (!skip_pso && hooks.resolve_pso) {
@@ -580,8 +940,9 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
-                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data,
-                                     clr != nullptr, clr);
+                    exec->ensureRenderPass(act, op, packets, packet_count, p,
+                                           payload_base, payload_size, lookup, block_store,
+                                           fb_data, clr != nullptr, clr);
                     break;
                 }
 
@@ -595,7 +956,9 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
-                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data, false, nullptr);
+                    exec->ensureRenderPass(act, op, packets, packet_count, p,
+                                           payload_base, payload_size, lookup, block_store,
+                                           fb_data, false, nullptr);
                     if (!exec->bindRenderState(op, lookup, block_store, false, fb_data)) {
                         exec->stats.draw_skipped_missing_pso++;
                         break;
@@ -636,7 +999,9 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
-                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data, false, nullptr);
+                    exec->ensureRenderPass(act, op, packets, packet_count, p,
+                                           payload_base, payload_size, lookup, block_store,
+                                           fb_data, false, nullptr);
                     if (!exec->bindRenderState(op, lookup, block_store, false, fb_data)) {
                         exec->stats.draw_skipped_missing_pso++;
                         break;
@@ -710,7 +1075,9 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
-                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data, false, nullptr);
+                    exec->ensureRenderPass(act, op, packets, packet_count, p,
+                                           payload_base, payload_size, lookup, block_store,
+                                           fb_data, false, nullptr);
                     if (!exec->bindRenderState(op, lookup, block_store, false, fb_data)) {
                         exec->stats.draw_skipped_missing_pso++;
                         break;
@@ -815,8 +1182,9 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         act.need_memory_barrier_buffers = true;
                         act.target_pass_kind = MGL_PASS_RENDER;
                     }
-                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data,
-                                     false, nullptr);
+                    exec->ensureRenderPass(act, op, packets, packet_count, p,
+                                           payload_base, payload_size, lookup, block_store,
+                                           fb_data, false, nullptr, true);
                     if (!exec->bindRenderState(op, lookup, block_store, false,
                                                fb_data, true)) {
                         mglV2TessScratchRelease(&scratch);
@@ -850,7 +1218,9 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
-                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data, false, nullptr);
+                    exec->ensureRenderPass(act, op, packets, packet_count, p,
+                                           payload_base, payload_size, lookup, block_store,
+                                           fb_data, false, nullptr, true);
                     if (!exec->bindRenderState(op, lookup, block_store, true, fb_data)) {
                         exec->stats.draw_skipped_missing_pso++;
                         break;
@@ -1270,7 +1640,9 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
-                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data, false, nullptr);
+                    exec->ensureRenderPass(act, op, packets, packet_count, p,
+                                           payload_base, payload_size, lookup, block_store,
+                                           fb_data, false, nullptr);
                     if (!exec->bindRenderState(op, lookup, block_store, false, fb_data)) {
                         exec->stats.draw_skipped_missing_pso++;
                         break;
@@ -1379,7 +1751,9 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
-                    exec->ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data, false, nullptr);
+                    exec->ensureRenderPass(act, op, packets, packet_count, p,
+                                           payload_base, payload_size, lookup, block_store,
+                                           fb_data, false, nullptr);
                     if (!exec->bindRenderState(op, lookup, block_store, false, fb_data)) {
                         exec->stats.draw_skipped_missing_pso++;
                         break;

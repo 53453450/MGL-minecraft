@@ -1127,6 +1127,8 @@ void* v2BeginRenderPassFB(void* user,
     const uint32_t clr_mask = (has_clear && clear_data) ? clear_data->clear_mask : 0u;
 
     if (fb->is_default_fbo) {
+        const bool omit_def_d = (fb->is_default_fbo & 2u) != 0u;
+        const bool omit_def_s = (fb->is_default_fbo & 4u) != 0u;
         MTL::Texture* def_c = nullptr;
         MTL::Texture* def_d = nullptr;
         MTL::Texture* def_s = nullptr;
@@ -1155,7 +1157,7 @@ void* v2BeginRenderPassFB(void* user,
             att->setStoreAction(MTL::StoreActionStore);
             has_any_attachment = true;
         }
-        if (def_d) {
+        if (def_d && !omit_def_d) {
             auto* datt = rp->depthAttachment();
             datt->setTexture(def_d);
             if (clr_mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) {
@@ -1167,7 +1169,7 @@ void* v2BeginRenderPassFB(void* user,
             datt->setStoreAction(MTL::StoreActionStore);
             has_any_attachment = true;
         }
-        if (def_s) {
+        if (def_s && !omit_def_s) {
             auto* satt = rp->stencilAttachment();
             satt->setTexture(def_s);
             if (clr_mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) {
@@ -1218,7 +1220,9 @@ void* v2BeginRenderPassFB(void* user,
         } else {
             att->setLoadAction(MTL::LoadActionLoad);
         }
-        att->setStoreAction(MTL::StoreActionStore);
+        att->setStoreAction((fb->color[i].pad[0] & 1u)
+                                ? MTL::StoreActionDontCare
+                                : MTL::StoreActionStore);
         has_any_attachment = true;
     }
 
@@ -1234,7 +1238,9 @@ void* v2BeginRenderPassFB(void* user,
             } else {
                 datt->setLoadAction(MTL::LoadActionLoad);
             }
-            datt->setStoreAction(MTL::StoreActionStore);
+            datt->setStoreAction((fb->depth.pad[0] & 1u)
+                                     ? MTL::StoreActionDontCare
+                                     : MTL::StoreActionStore);
             has_any_attachment = true;
         }
     }
@@ -1251,7 +1257,9 @@ void* v2BeginRenderPassFB(void* user,
             } else {
                 satt->setLoadAction(MTL::LoadActionLoad);
             }
-            satt->setStoreAction(MTL::StoreActionStore);
+            satt->setStoreAction((fb->stencil.pad[0] & 1u)
+                                     ? MTL::StoreActionDontCare
+                                     : MTL::StoreActionStore);
             has_any_attachment = true;
         }
     }
@@ -1940,6 +1948,8 @@ const void* v2ResolvePSOBlocks(void* user,
                     MTL::PixelFormatBGRA8Unorm);
             }
         } else {
+            const bool omit_def_d = fb && ((fb->is_default_fbo & 2u) != 0u);
+            const bool omit_def_s = fb && ((fb->is_default_fbo & 4u) != 0u);
             MTL::Texture* def_c = nullptr;
             MTL::Texture* def_d = nullptr;
             MTL::Texture* def_s = nullptr;
@@ -1950,11 +1960,11 @@ const void* v2ResolvePSOBlocks(void* user,
                 if (blend) applyBlendAttachment(ca, blend->attachments[0]);
                 if (def_c && def_c->sampleCount() > raster_samples) raster_samples = def_c->sampleCount();
             }
-            if (def_d) {
+            if (def_d && !omit_def_d) {
                 mdesc->setDepthAttachmentPixelFormat(def_d->pixelFormat());
                 if (def_d->sampleCount() > raster_samples) raster_samples = def_d->sampleCount();
             }
-            if (def_s) {
+            if (def_s && !omit_def_s) {
                 mdesc->setStencilAttachmentPixelFormat(def_s->pixelFormat());
                 if (def_s->sampleCount() > raster_samples) raster_samples = def_s->sampleCount();
             }
@@ -2184,6 +2194,8 @@ const void* v2ResolvePSOBlocks(void* user,
                     MTL::PixelFormatBGRA8Unorm);
             }
         } else {
+            const bool omit_def_d = fb && ((fb->is_default_fbo & 2u) != 0u);
+            const bool omit_def_s = fb && ((fb->is_default_fbo & 4u) != 0u);
             MTL::Texture* def_c = nullptr;
             MTL::Texture* def_d = nullptr;
             MTL::Texture* def_s = nullptr;
@@ -2194,11 +2206,11 @@ const void* v2ResolvePSOBlocks(void* user,
                 if (blend) applyBlendAttachment(ca, blend->attachments[0]);
                 if (def_c && def_c->sampleCount() > raster_samples) raster_samples = def_c->sampleCount();
             }
-            if (def_d) {
+            if (def_d && !omit_def_d) {
                 desc->setDepthAttachmentPixelFormat(def_d->pixelFormat());
                 if (def_d->sampleCount() > raster_samples) raster_samples = def_d->sampleCount();
             }
-            if (def_s) {
+            if (def_s && !omit_def_s) {
                 desc->setStencilAttachmentPixelFormat(def_s->pixelFormat());
                 if (def_s->sampleCount() > raster_samples) raster_samples = def_s->sampleCount();
             }

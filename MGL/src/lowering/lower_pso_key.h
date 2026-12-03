@@ -24,7 +24,8 @@ typedef struct MGLPsoKey {
      * Triangle draws stay unspecified: a vertex function that writes
      * gl_PointSize is rejected against a triangle class. */
     uint8_t  input_topology;
-    uint8_t  pad[5];
+    uint8_t  ds_omit_mask; /* bit 0 = omit depth, bit 1 = omit stencil */
+    uint8_t  pad[4];
 } MGLPsoKey;
 
 typedef struct MGLDepthStencilKey {
