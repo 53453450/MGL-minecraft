@@ -827,7 +827,8 @@ static void* compileAndLoadVariantFromRecipe(Program* program,
         key.kind == MGL_VARIANT_SAMPLER_REDUCTION ||
         key.kind == MGL_VARIANT_TESS_CAPTURE ||
         key.kind == MGL_VARIANT_CULL_CAPTURE ||
-        key.kind == MGL_VARIANT_ADVANCED_BLEND;
+        key.kind == MGL_VARIANT_ADVANCED_BLEND ||
+        key.kind == MGL_VARIANT_LOD_BIAS;
     if (!isOnDemandKind) {
         return nullptr;
     }
@@ -1374,6 +1375,34 @@ extern "C" uint64_t mglRenderProgramEnsureV2Key(Program* program) {
     char err[128] = {};
     (void)mglRenderBindAIRProgram(program, &failedStage, err, sizeof(err));
     return mglProgramBackendView(program)->v2_program_key;
+}
+
+extern "C" void mglRenderV2EnsureProgramLodBiasFunctions(void *program_ptr,
+                                                         int vs_lod_bias,
+                                                         int fs_lod_bias) {
+    Program *program = static_cast<Program *>(program_ptr);
+    if (!program || !mglRenderV2PacketPathEnabled() ||
+        (!vs_lod_bias && !fs_lod_bias)) {
+        return;
+    }
+    const uint64_t pk = mglRenderProgramEnsureV2Key(program);
+    if (pk == 0u) return;
+    const MGLShaderVariantKey lodKey =
+        mglShaderVariantKeyMake(MGL_VARIANT_LOD_BIAS, 0u);
+    char err[256] = {};
+    void *vs_fn = nullptr;
+    void *fs_fn = nullptr;
+    if (vs_lod_bias && program->shader_slots[_VERTEX_SHADER]) {
+        vs_fn = mglRenderEnsureStageVariantFunction(
+            program, _VERTEX_SHADER, lodKey, err, sizeof(err));
+    }
+    if (fs_lod_bias && program->shader_slots[_FRAGMENT_SHADER]) {
+        fs_fn = mglRenderEnsureStageVariantFunction(
+            program, _FRAGMENT_SHADER, lodKey, err, sizeof(err));
+    }
+    if (vs_fn || fs_fn) {
+        mglRenderV2RegisterProgramLodBiasFunctions(pk, vs_fn, fs_fn);
+    }
 }
 
 int mglRenderCreatePipelineCacheOwner(int pso_dedup_enabled, int depth_stencil_cache_enabled, int binary_archive_enabled, MGLPipelineCacheOwner ** owner_out) {

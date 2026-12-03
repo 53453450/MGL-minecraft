@@ -1153,6 +1153,7 @@ static int compileGLSLEntry(
     opt.fs_clip_emulate = (flags & MGL_AIR_COMPILE_FS_CLIP_INTERP) != 0;
     opt.software_sampler_reduction =
         (flags & MGL_AIR_COMPILE_SOFTWARE_SAMPLER_REDUCTION) != 0;
+    opt.lod_bias = (flags & MGL_AIR_COMPILE_LOD_BIAS) != 0;
     opt.advanced_blend_equation =
         (flags & MGL_AIR_COMPILE_ADVANCED_BLEND)
             ? (int)((flags & MGL_AIR_COMPILE_ADVANCED_BLEND_MASK) >>

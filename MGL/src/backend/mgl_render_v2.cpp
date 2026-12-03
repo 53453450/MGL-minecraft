@@ -63,6 +63,8 @@ V2DepthStencilCache& v2DepthStencilCache() {
 struct V2ProgramFunctions {
     MTL::Function* vs = nullptr;
     MTL::Function* fs = nullptr;
+    MTL::Function* vs_lod_bias = nullptr;
+    MTL::Function* fs_lod_bias = nullptr;
     MTL::Function* cs = nullptr;
     MTL::Function* tes = nullptr; /* post-tessellation vertex (TES) */
     MTL::Function* tcs = nullptr; /* TCS compute kernel */
@@ -93,6 +95,8 @@ struct V2ProgramRegistry {
         for (auto& kv : entries) {
             if (kv.second.vs) kv.second.vs->release();
             if (kv.second.fs) kv.second.fs->release();
+            if (kv.second.vs_lod_bias) kv.second.vs_lod_bias->release();
+            if (kv.second.fs_lod_bias) kv.second.fs_lod_bias->release();
             if (kv.second.cs) kv.second.cs->release();
             if (kv.second.tes) kv.second.tes->release();
             if (kv.second.tcs) kv.second.tcs->release();
@@ -2025,18 +2029,28 @@ const void* v2ResolvePSOBlocks(void* user,
                 if (archive) archive->release();
                 return nullptr;
             }
-            vs = it->second.vs;
+            const bool use_vs_lod_bias = (prog->flags & (1u << 14)) != 0u;
+            const bool use_fs_lod_bias = (prog->flags & (1u << 15)) != 0u;
+            vs = (use_vs_lod_bias && it->second.vs_lod_bias)
+                ? it->second.vs_lod_bias
+                : it->second.vs;
             vs->retain();
             /* A program pipeline stores each stage under its own key.
              * executable_id follows the GL stage enum, so the fragment
              * program is slot 4, not the second entry. */
-            MTL::Function* stage_fs = it->second.fs;
+            MTL::Function* stage_fs = (use_fs_lod_bias && it->second.fs_lod_bias)
+                ? it->second.fs_lod_bias
+                : it->second.fs;
             const uint64_t fs_key = prog->executable_id[4];
             if ((prog->flags & 1u) != 0u &&
                 fs_key != 0u && fs_key != prog_key) {
                 auto fit = reg.entries.find(fs_key);
-                if (fit != reg.entries.end() && fit->second.fs)
-                    stage_fs = fit->second.fs;
+                if (fit != reg.entries.end()) {
+                    MTL::Function* cand = (use_fs_lod_bias && fit->second.fs_lod_bias)
+                        ? fit->second.fs_lod_bias
+                        : fit->second.fs;
+                    if (cand) stage_fs = cand;
+                }
             }
             if (stage_fs) {
                 fs = stage_fs;
@@ -3008,6 +3022,44 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
 #endif
 }
 
+void mglRenderV2RegisterProgramLodBiasFunctions(uint64_t program_key,
+                                                void* vs_function,
+                                                void* fs_function) {
+    if (program_key == 0u || !mglRenderV2PacketPathEnabled()) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* vs = static_cast<MTL::Function*>(vs_function);
+    auto* fs = static_cast<MTL::Function*>(fs_function);
+    if (vs) vs->retain();
+    if (fs) fs->retain();
+    V2ProgramFunctions old{};
+    {
+        V2ProgramRegistry& reg = v2ProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto it = reg.entries.find(program_key);
+        if (it != reg.entries.end()) {
+            if (vs) {
+                old.vs_lod_bias = it->second.vs_lod_bias;
+                it->second.vs_lod_bias = vs;
+            }
+            if (fs) {
+                old.fs_lod_bias = it->second.fs_lod_bias;
+                it->second.fs_lod_bias = fs;
+            }
+        } else {
+            V2ProgramFunctions entry{};
+            entry.vs_lod_bias = vs;
+            entry.fs_lod_bias = fs;
+            reg.entries.emplace(program_key, entry);
+        }
+    }
+    if (old.vs_lod_bias) old.vs_lod_bias->release();
+    if (old.fs_lod_bias) old.fs_lod_bias->release();
+#else
+    (void)vs_function;
+    (void)fs_function;
+#endif
+}
+
 void mglRenderV2RegisterProgramTessFunctions(uint64_t program_key,
                                              void* tes_function,
                                              void* tcs_function,
@@ -3370,6 +3422,8 @@ void mglRenderV2UnregisterProgramFunctions(uint64_t program_key) {
     }
     if (old.vs) old.vs->release();
     if (old.fs) old.fs->release();
+    if (old.vs_lod_bias) old.vs_lod_bias->release();
+    if (old.fs_lod_bias) old.fs_lod_bias->release();
     if (old.cs) old.cs->release();
     if (old.tes) old.tes->release();
     if (old.tcs) old.tcs->release();

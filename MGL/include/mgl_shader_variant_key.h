@@ -23,6 +23,7 @@ typedef enum MGLShaderVariantKind {
     MGL_VARIANT_SAMPLER_REDUCTION    = 5, /* VS/FS ARB_texture_filter_minmax software reduction */
     MGL_VARIANT_ADVANCED_BLEND       = 6, /* FS KHR_blend_equation_advanced (param = eq 0..14) */
     MGL_VARIANT_LOGIC_OP             = 7, /* FS GL_COLOR_LOGIC_OP (param = op + target classes) */
+    MGL_VARIANT_LOD_BIAS             = 8, /* VS/FS non-zero GL_TEXTURE_LOD_BIAS pack at slot 14 */
 } MGLShaderVariantKind;
 
 typedef enum MGLShaderVariantState {

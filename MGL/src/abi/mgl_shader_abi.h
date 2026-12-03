@@ -460,6 +460,10 @@ enum {
     MGL_AIR_COMPILE_ADVANCED_BLEND = 1u << 11,
     MGL_AIR_COMPILE_ADVANCED_BLEND_SHIFT = 12,
     MGL_AIR_COMPILE_ADVANCED_BLEND_MASK = 0xfu << 12,
+    /* Emit packed TEXTURE_LOD_BIAS table at slot 14 and use scaled dFdx/dFdy
+     * for implicit LOD bias. Disabled on MGL_VARIANT_MAIN so ordinary shaders
+     * emit 1-instruction hardware air.sample_texture_2d. */
+    MGL_AIR_COMPILE_LOD_BIAS = 1u << 16,
 };
 
 enum { MGL_ADVANCED_BLEND_EQUATION_COUNT = 15 };

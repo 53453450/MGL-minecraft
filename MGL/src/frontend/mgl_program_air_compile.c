@@ -711,7 +711,8 @@ static int mglAirCompileStageVariantFromRecipe(
         mglCompileArtifactDestroy(&art);
         return -1;
     }
-    if (key.kind == MGL_VARIANT_SAMPLER_REDUCTION) {
+    if (key.kind == MGL_VARIANT_SAMPLER_REDUCTION ||
+        key.kind == MGL_VARIANT_LOD_BIAS) {
         if ((stage != _VERTEX_SHADER && stage != _FRAGMENT_SHADER) ||
             !mglProgramStageHasSamplers(program, stage)) {
             return 1;
@@ -737,6 +738,8 @@ static int mglAirCompileStageVariantFromRecipe(
     plan.tess_patch_vertices = recipe->tess_patch_vertices;
     if (key.kind == MGL_VARIANT_SAMPLER_REDUCTION) {
         plan.air_flags |= MGL_AIR_COMPILE_SOFTWARE_SAMPLER_REDUCTION;
+    } else if (key.kind == MGL_VARIANT_LOD_BIAS) {
+        plan.air_flags |= MGL_AIR_COMPILE_LOD_BIAS;
     } else if (key.kind == MGL_VARIANT_ADVANCED_BLEND) {
         plan.air_flags |= mglAdvancedBlendCompileFlags((int)key.param);
     }

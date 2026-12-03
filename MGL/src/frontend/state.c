@@ -566,6 +566,9 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         uint32_t tcount = 0u;
         uint32_t bcount = 0u;
         bool stage_needs_wrap[3] = { false, false, false };
+        bool stage_needs_lod_bias[2] = { false, false };
+        float stage_lod_bias[2][16];
+        memset(stage_lod_bias, 0, sizeof(stage_lod_bias));
         bool used_reflected_tex = false;
         bool used_reflected_buf = false;
         for (uint32_t si = 0u; si < 3u; si++) {
@@ -640,6 +643,12 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                 if (red == GL_MIN || red == GL_MAX) {
                                     stage_needs_wrap[si] = true;
                                 }
+                            }
+                            const uint32_t mslot = (uint32_t)res->binding + (uint32_t)el;
+                            const float lb = smp ? smp->params.lod_bias : tex->params.lod_bias;
+                            if (si < 2u && mslot < 16u && lb != 0.0f) {
+                                stage_lod_bias[si][mslot] = lb;
+                                stage_needs_lod_bias[si] = true;
                             }
                             sid = smp ? mglRenderSamplerV2ResourceId(smp)
                                       : mglRenderTextureV2SamplerId(tex);
@@ -839,6 +848,11 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                             stage_needs_wrap[1] = true;
                         }
                     }
+                    const float lb = smp ? smp->params.lod_bias : tex->params.lod_bias;
+                    if (u < 16u && lb != 0.0f) {
+                        stage_lod_bias[1][u] = lb;
+                        stage_needs_lod_bias[1] = true;
+                    }
                     uint32_t sid = smp ? mglRenderSamplerV2ResourceId(smp)
                                        : mglRenderTextureV2SamplerId(tex);
                     tmp.texture_slots[tcount].texture_id = (MGLResourceId)rid;
@@ -876,6 +890,66 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     }
                 }
             }
+        }
+        const uint8_t new_lod_bias_mask =
+            (uint8_t)((stage_needs_lod_bias[0] ? 1u : 0u) |
+                      (stage_needs_lod_bias[1] ? 2u : 0u));
+        if (new_lod_bias_mask != 0u) {
+            const float max_bias = ((ctx->state.var).max_texture_lod_bias > 0.0f)
+                ? (float)(ctx->state.var).max_texture_lod_bias : 14.0f;
+            const uint64_t cur_commit_epoch = mglRenderV2CommitEpoch();
+            const uint32_t cur_rt_epoch = mglRenderV2RuntimeEpoch();
+            for (uint32_t si = 0u; si < 2u; si++) {
+                if (!stage_needs_lod_bias[si] || bcount >= MGL_ABI_MAX_STAGE_BUFFERS) continue;
+                Program *sp_prog = mono_prog ? mono_prog
+                    : (res_pipe ? res_pipe->stage_programs[gl_stages[si]] : NULL);
+                if (sp_prog) {
+                    (void)mglRenderV2EnsureProgramLodBiasFunctions(
+                        sp_prog, si == 0u, si == 1u);
+                }
+                uint32_t res_id = 0u;
+                uint32_t slice_off = 0u;
+                if (ctx->fe_lod_bias_cache[si].commit_epoch == cur_commit_epoch &&
+                    ctx->fe_lod_bias_cache[si].runtime_epoch == cur_rt_epoch &&
+                    ctx->fe_lod_bias_cache[si].res_id != MGL_RESOURCE_ID_INVALID &&
+                    ctx->fe_lod_bias_cache[si].max_bias == max_bias &&
+                    memcmp(ctx->fe_lod_bias_cache[si].biases, stage_lod_bias[si],
+                           sizeof(stage_lod_bias[si])) == 0) {
+                    res_id = ctx->fe_lod_bias_cache[si].res_id;
+                    slice_off = ctx->fe_lod_bias_cache[si].slice_off;
+                } else {
+                    void *cpu_ptr = NULL;
+                    if (!mglRenderV2AllocUniformSlice(80u, 16u, &res_id, &slice_off, &cpu_ptr) ||
+                        !cpu_ptr || res_id == MGL_RESOURCE_ID_INVALID) {
+                        continue;
+                    }
+                    float pack[20];
+                    pack[0] = max_bias;
+                    pack[1] = 1.0f;
+                    pack[2] = 1.0f;
+                    pack[3] = 0.0f;
+                    memcpy(&pack[4], stage_lod_bias[si], sizeof(stage_lod_bias[si]));
+                    memcpy(cpu_ptr, pack, sizeof(pack));
+                    ctx->fe_lod_bias_cache[si].commit_epoch = cur_commit_epoch;
+                    ctx->fe_lod_bias_cache[si].runtime_epoch = cur_rt_epoch;
+                    ctx->fe_lod_bias_cache[si].res_id = res_id;
+                    ctx->fe_lod_bias_cache[si].slice_off = slice_off;
+                    ctx->fe_lod_bias_cache[si].max_bias = max_bias;
+                    memcpy(ctx->fe_lod_bias_cache[si].biases, stage_lod_bias[si],
+                           sizeof(stage_lod_bias[si]));
+                }
+                tmp.buffer_slots[bcount].buffer_id = (MGLResourceId)res_id;
+                tmp.buffer_slots[bcount].metal_slot = 14u;
+                tmp.buffer_slots[bcount].stage = v2_stages[si];
+                tmp.buffer_slots[bcount].access_kind = 0u;
+                tmp.buffer_slots[bcount].offset = (uint64_t)slice_off;
+                tmp.buffer_slots[bcount].size = 80u;
+                bcount++;
+            }
+        }
+        if (new_lod_bias_mask != ctx->fe_lod_bias_mask) {
+            ctx->fe_lod_bias_mask = new_lod_bias_mask;
+            blk_mask |= (1u << MGL_BLK_PROGRAM);
         }
         uint32_t stage_wrap_mask = 0u;
         for (uint32_t ti = 0u; ti < tcount; ti++) {
@@ -951,6 +1025,98 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             }
             mglFeStateMarkDirty(fe, MGL_BLK_RESOURCES);
         }
+    }
+    if (blk_mask & (1u << MGL_BLK_PROGRAM)) {
+        MGLBlockProgram tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        Program *prog = (ctx->state.program);
+        ProgramPipeline *pipe = (ctx->state.program_pipeline);
+        if (prog) {
+            const uint64_t pk = mglRenderProgramEnsureV2Key(prog);
+            tmp.active_stage_mask = (uint32_t)prog->attached_shader_mask;
+            for (uint32_t s = 0u; s < MGL_ABI_MAX_STAGES && s < _MAX_SHADER_TYPES; s++) {
+                if (prog->shader_slots[s]) {
+                    tmp.executable_id[s] =
+                        ((uint64_t)prog->name << 8) | (uint64_t)(s + 1u);
+                }
+            }
+            if (pk != 0u) {
+                tmp.executable_id[0] = pk;
+            }
+            uint32_t pflags = 0u;
+            if (prog->linked_program_separable) pflags |= 1u << 0;
+            if (prog->shader_slots[_GEOMETRY_SHADER]) pflags |= 1u << 1;
+            if (prog->shader_slots[_TESS_CONTROL_SHADER] ||
+                prog->shader_slots[_TESS_EVALUATION_SHADER]) pflags |= 1u << 2;
+            if (prog->mesh_gs_xfb_stride != 0u) pflags |= 1u << 3;
+            if (prog->mesh_gs_xfb_separate) pflags |= 1u << 4;
+            if (prog->mesh_gs_atomic) pflags |= 1u << 5;
+            if (prog->mesh_gs_ssbo) pflags |= 1u << 6;
+            if (prog->mesh_gs_image) pflags |= 1u << 7;
+            if (prog->mesh_gs_tex) pflags |= 1u << 8;
+            if (prog->mesh_gs_ubo) pflags |= 1u << 9;
+            if (prog->mesh_gs_usum) pflags |= 1u << 10;
+            if (prog->mesh_gs_tess) pflags |= 1u << 11;
+            if (prog->mesh_gs_level_gate == 11u) pflags |= 1u << 12;
+            if (ctx->fe_lod_bias_mask & 1u) pflags |= 1u << 14;
+            if (ctx->fe_lod_bias_mask & 2u) pflags |= 1u << 15;
+            tmp.flags = pflags;
+        } else if (pipe) {
+            uint32_t smask = 0u;
+            uint32_t pflags = 1u << 0; /* separable */
+            for (uint32_t s = 0u; s < MGL_ABI_MAX_STAGES && s < _MAX_SHADER_TYPES; s++) {
+                Program *sp = pipe->stage_programs[s];
+                if (sp && sp->shader_slots[s]) {
+                    smask |= (1u << s);
+                    const uint64_t spk = mglRenderProgramEnsureV2Key(sp);
+                    tmp.executable_id[s] = spk != 0u
+                        ? spk
+                        : (((uint64_t)sp->name << 8) | (uint64_t)(s + 1u));
+                }
+            }
+            if (smask & (1u << _GEOMETRY_SHADER)) pflags |= 1u << 1;
+            if (smask & ((1u << _TESS_CONTROL_SHADER) | (1u << _TESS_EVALUATION_SHADER))) {
+                pflags |= 1u << 2;
+            }
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_xfb_stride != 0u)
+                pflags |= 1u << 3;
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_xfb_separate)
+                pflags |= 1u << 4;
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_atomic)
+                pflags |= 1u << 5;
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_ssbo)
+                pflags |= 1u << 6;
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_image)
+                pflags |= 1u << 7;
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_tex)
+                pflags |= 1u << 8;
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_ubo)
+                pflags |= 1u << 9;
+            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_usum)
+                pflags |= 1u << 10;
+            if (pipe->stage_programs[_TESS_EVALUATION_SHADER] &&
+                pipe->stage_programs[_TESS_EVALUATION_SHADER]->mesh_gs_tess)
+                pflags |= 1u << 11;
+            if (pipe->stage_programs[_TESS_CONTROL_SHADER] &&
+                pipe->stage_programs[_TESS_CONTROL_SHADER]->mesh_gs_tess)
+                pflags |= 1u << 11;
+            if (pipe->stage_programs[_TESS_CONTROL_SHADER] &&
+                pipe->stage_programs[_TESS_CONTROL_SHADER]->mesh_gs_level_gate == 12u)
+                pflags |= 1u << 13;
+            if (ctx->fe_lod_bias_mask & 1u) pflags |= 1u << 14;
+            if (ctx->fe_lod_bias_mask & 2u) pflags |= 1u << 15;
+            tmp.active_stage_mask = smask;
+            tmp.flags = pflags;
+        }
+        mglFeCommitBlockIfChanged(fe, MGL_BLK_PROGRAM, &fe->program, &tmp, sizeof(tmp));
     }
     if (blk_mask & (1u << MGL_BLK_UNIFORMS)) {
         Program *prog = (ctx->state.program);

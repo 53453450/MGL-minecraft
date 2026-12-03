@@ -283,6 +283,15 @@ typedef struct GLMContextRec_t {
     bool     fe_vi_has_generic_attribs;
     bool     fe_res_had_wrap_vs;
     bool     fe_res_had_wrap_fs;
+    uint8_t  fe_lod_bias_mask;
+    struct {
+        uint64_t commit_epoch;
+        uint32_t runtime_epoch;
+        uint32_t res_id;
+        uint32_t slice_off;
+        float    max_bias;
+        float    biases[16];
+    } fe_lod_bias_cache[2];
     struct {
         uint64_t commit_epoch;
         uint64_t uniform_epoch;
@@ -338,13 +347,11 @@ GLbitfield mglContextDefaultFboClearBitmask(GLMContext ctx);
 void mglContextSetDefaultFboClearBitmask(GLMContext ctx, GLbitfield mask);
 void mglContextDefaultClearColor(GLMContext ctx, float out_rgba[4]);
 double mglContextDepthClearValue(GLMContext ctx);
-GLint mglContextStencilClearValue(GLMContext ctx);
 void mglContextSetDepthFunc(GLMContext ctx, GLenum func);
 void mglContextSetStencilFunc(GLMContext ctx, GLenum func);
 void mglContextSetStencilBackFunc(GLMContext ctx, GLenum func);
 void mglContextSetFrontFace(GLMContext ctx, GLenum face);
 void mglContextSetPolygonMode(GLMContext ctx, GLenum mode);
-void mglContextInvalidateHashCachesForDirtyBits(GLMContext ctx, unsigned bits);
 unsigned mglContextActiveTextureMaskWord(GLMContext ctx, unsigned word);
 void mglContextClearActiveTextureMaskBit(GLMContext ctx, unsigned unit);
 void mglContextPatchDefaultLevels(GLMContext ctx, float outer[4], float inner[2]);
@@ -356,14 +363,12 @@ Framebuffer *mglContextFramebuffer(GLMContext ctx);
 Framebuffer *mglContextReadFramebuffer(GLMContext ctx);
 GLenum mglContextDrawBuffer(GLMContext ctx);
 GLenum mglContextReadBuffer(GLMContext ctx);
-void mglContextOrDirtyBits(GLMContext ctx, unsigned bits);
 int mglContextScissorTestEnabled(GLMContext ctx);
 void mglContextScissorBox(GLMContext ctx, int32_t out_box[4]);
 ImageUnit *mglContextImageUnit(GLMContext ctx, unsigned unit);
 GLuint mglContextMaxImageUnits(GLMContext ctx);
 BufferMapList *mglContextVertexBufferMapList(GLMContext ctx);
 BufferMapList *mglContextFragmentBufferMapList(GLMContext ctx);
-BufferMapList *mglContextComputeBufferMapList(GLMContext ctx);
 VertexArray *mglContextVAO(GLMContext ctx);
 int mglContextCurrentVertexAttrib(GLMContext ctx, unsigned attrib,
                                   float out_xyzw[4]);

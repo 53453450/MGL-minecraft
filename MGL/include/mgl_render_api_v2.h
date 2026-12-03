@@ -122,6 +122,12 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
                                          void *vs_function,
                                          void *fs_function,
                                          void *cs_function);
+void mglRenderV2RegisterProgramLodBiasFunctions(uint64_t program_key,
+                                                void *vs_lod_bias_fn,
+                                                void *fs_lod_bias_fn);
+void mglRenderV2EnsureProgramLodBiasFunctions(void *program,
+                                              int vs_lod_bias,
+                                              int fs_lod_bias);
 void mglRenderV2RegisterProgramTessFunctions(uint64_t program_key,
                                              void *tes_function,
                                              void *tcs_function,
@@ -182,7 +188,6 @@ void mglRenderV2GetStats(uint64_t *packets_executed,
 void mglRenderV2NoteMeshXfb(uint32_t resource_id, uint32_t byte_offset);
 
 /* Pop one note. Returns 1 when a note was waiting. */
-int mglRenderV2TakeMeshXfb(uint32_t *resource_id, uint32_t *byte_offset);
 
 /* Clear the pending written-primitive counter, then point it at a GPU word. */
 void mglRenderV2ArmMeshXfbWritten(void);
@@ -280,10 +285,6 @@ int mglRenderV2IssueEmulatedIndexedDraw(void *renderer_user,
                                         uint32_t restart_index);
 
 /* Query live v2 skipped-draw miss counters (missing IBO / indirect buffer). */
-void mglRenderV2GetSkipStats(uint64_t *exec_missing_ibo,
-                             uint64_t *exec_missing_indirect,
-                             uint64_t *shadow_missing_ibo,
-                             uint64_t *shadow_missing_indirect);
 
 /* Native tessellation helpers for the v2 encode path. */
 typedef struct MGLV2TessProgramInfo {
