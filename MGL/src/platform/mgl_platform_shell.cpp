@@ -32,6 +32,7 @@
 
 #include <new>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -255,6 +256,8 @@ struct MGLMailboxRing {
     uint32_t pixelFormat = 0u;
     MGLObjectId textures[kSlots] = {};
     bool slotBusy[kSlots] = {};
+    uint64_t slotSignalValue[kSlots] = {};
+    MGLObjectId sharedEvent = NULL; /* retained id<MTLSharedEvent> */
     uint32_t nextHint = 0u;
     std::atomic<bool> alive{true};
     std::mutex slotMu;
@@ -267,27 +270,41 @@ struct MGLMailboxRing {
                 textures[i] = NULL;
             }
         }
+        if (sharedEvent) {
+            mglReleaseObject(sharedEvent);
+            sharedEvent = NULL;
+        }
     }
 
     int acquireSlot() {
+        static SEL s_signaledValue = sel_registerName("signaledValue");
         std::unique_lock<std::mutex> lk(slotMu);
-        int chosen = -1;
-        slotCv.wait(lk, [&]() {
+        while (true) {
             if (!alive.load(std::memory_order_acquire)) {
-                return true;
+                return -1;
             }
+            const uint64_t signaled = sharedEvent
+                ? mglSend<uint64_t>(sharedEvent, s_signaledValue)
+                : UINT64_MAX;
+            bool hasNotBusyInFlight = false;
             for (uint32_t step = 0u; step < kSlots; ++step) {
                 uint32_t idx = (nextHint + step) % kSlots;
                 if (!slotBusy[idx]) {
-                    chosen = static_cast<int>(idx);
-                    slotBusy[idx] = true;
-                    nextHint = (idx + 1u) % kSlots;
-                    return true;
+                    if (slotSignalValue[idx] == 0u || signaled >= slotSignalValue[idx]) {
+                        slotBusy[idx] = true;
+                        slotSignalValue[idx] = 0u;
+                        nextHint = (idx + 1u) % kSlots;
+                        return static_cast<int>(idx);
+                    }
+                    hasNotBusyInFlight = true;
                 }
             }
-            return false;
-        });
-        return chosen;
+            if (hasNotBusyInFlight) {
+                slotCv.wait_for(lk, std::chrono::microseconds(100));
+            } else {
+                slotCv.wait(lk);
+            }
+        }
     }
 
     void releaseSlot(int slot) {
@@ -304,6 +321,7 @@ struct MGLMailboxEntry {
     std::shared_ptr<MGLMailboxRing> ring;
     int slot = -1;
     uint64_t gen = 0u;
+    uint64_t eventValue = 0u;
 };
 
 struct MGLMailboxSlotRelease {
@@ -313,7 +331,8 @@ struct MGLMailboxSlotRelease {
 
 struct MGLMailboxPresenter : std::enable_shared_from_this<MGLMailboxPresenter> {
     MGLObjectId metalLayer = NULL;   /* retained CAMetalLayer* */
-    MGLObjectId presentQueue = NULL; /* retained id<MTLCommandQueue> */
+    MGLObjectId presentQueue = NULL; /* retained id<MTLCommandQueue> (same queue as render CB) */
+    MGLObjectId sharedEvent = NULL;  /* retained id<MTLSharedEvent> */
 
     std::mutex ringMu;
     std::shared_ptr<MGLMailboxRing> activeRing;
@@ -324,10 +343,15 @@ struct MGLMailboxPresenter : std::enable_shared_from_this<MGLMailboxPresenter> {
     uint64_t latestPublishedGen = 0u;
 
     std::atomic<uint64_t> nextGen{1u};
+    std::atomic<uint64_t> nextEventValue{1u};
     std::atomic<bool> stop{false};
     std::thread worker;
 
     ~MGLMailboxPresenter() {
+        if (sharedEvent) {
+            mglReleaseObject(sharedEvent);
+            sharedEvent = NULL;
+        }
         if (presentQueue) {
             mglReleaseObject(presentQueue);
             presentQueue = NULL;
@@ -338,14 +362,21 @@ struct MGLMailboxPresenter : std::enable_shared_from_this<MGLMailboxPresenter> {
         }
     }
 
-    void publish(std::shared_ptr<MGLMailboxRing> ring, int slot, uint64_t gen) {
+    void publish(std::shared_ptr<MGLMailboxRing> ring, int slot, uint64_t gen,
+                 uint64_t eventValue, MGLObjectId commandQueue) {
         if (!ring || slot < 0) return;
         MGLMailboxEntry evicted;
+        MGLObjectId oldQueue = NULL;
         {
             std::lock_guard<std::mutex> lk(mailboxMu);
             if (stop.load(std::memory_order_acquire) || gen <= latestPublishedGen) {
                 ring->releaseSlot(slot);
                 return;
+            }
+            if (commandQueue && commandQueue != presentQueue) {
+                objc_retain(commandQueue);
+                oldQueue = presentQueue;
+                presentQueue = commandQueue;
             }
             latestPublishedGen = gen;
             if (pending.ring) {
@@ -355,6 +386,10 @@ struct MGLMailboxPresenter : std::enable_shared_from_this<MGLMailboxPresenter> {
             pending.ring = std::move(ring);
             pending.slot = slot;
             pending.gen = gen;
+            pending.eventValue = eventValue;
+        }
+        if (oldQueue) {
+            mglReleaseObject(oldQueue);
         }
         if (evicted.ring) {
             evicted.ring->releaseSlot(evicted.slot);
@@ -371,6 +406,7 @@ struct MGLMailboxPresenter : std::enable_shared_from_this<MGLMailboxPresenter> {
         static SEL s_height = sel_registerName("height");
         static SEL s_pixelFormat = sel_registerName("pixelFormat");
         static SEL s_commandBuffer = sel_registerName("commandBuffer");
+        static SEL s_encodeWaitEvent = sel_registerName("encodeWaitForEvent:value:");
         static SEL s_blitEncoder = sel_registerName("blitCommandEncoder");
         static SEL s_copyTex = sel_registerName(
             "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:"
@@ -407,7 +443,8 @@ struct MGLMailboxPresenter : std::enable_shared_from_this<MGLMailboxPresenter> {
             }
 
             /* Re-check mailbox after nextDrawable returned so we always present
-             * the freshest completed frame and drop any intermediate frames. */
+             * the freshest frame and drop any intermediate frames. */
+            MGLObjectId queue = NULL;
             {
                 std::lock_guard<std::mutex> lk(self->mailboxMu);
                 if (self->pending.ring && self->pending.gen > entry.gen) {
@@ -415,11 +452,16 @@ struct MGLMailboxPresenter : std::enable_shared_from_this<MGLMailboxPresenter> {
                     entry = std::move(self->pending);
                     self->pending = {};
                 }
+                if (self->presentQueue) {
+                    queue = self->presentQueue;
+                    objc_retain(queue);
+                }
             }
 
             MGLObjectId dstTex = mglSend<MGLObjectId>(camDrawable, s_texture);
             MGLObjectId srcTex = entry.ring->textures[entry.slot];
-            if (!dstTex || !srcTex) {
+            if (!queue || !dstTex || !srcTex) {
+                if (queue) mglReleaseObject(queue);
                 entry.ring->releaseSlot(entry.slot);
                 continue;
             }
@@ -432,14 +474,19 @@ struct MGLMailboxPresenter : std::enable_shared_from_this<MGLMailboxPresenter> {
             const unsigned long copyW = srcW < dstW ? srcW : dstW;
             const unsigned long copyH = srcH < dstH ? srcH : dstH;
             if (srcPf != dstPf || copyW == 0ul || copyH == 0ul) {
+                mglReleaseObject(queue);
                 entry.ring->releaseSlot(entry.slot);
                 continue;
             }
 
-            MGLObjectId cb = mglSend<MGLObjectId>(self->presentQueue, s_commandBuffer);
+            MGLObjectId cb = mglSend<MGLObjectId>(queue, s_commandBuffer);
+            mglReleaseObject(queue);
             if (!cb) {
                 entry.ring->releaseSlot(entry.slot);
                 continue;
+            }
+            if (entry.eventValue > 0u && self->sharedEvent) {
+                mglSend<void>(cb, s_encodeWaitEvent, self->sharedEvent, entry.eventValue);
             }
             MGLObjectId blit = mglSend<MGLObjectId>(cb, s_blitEncoder);
             if (!blit) {
@@ -560,19 +607,19 @@ mglMailboxEnsurePresenter(MGLObjectId self, MGLObjectId metalLayer)
     }
     MGLObjectId device = mglSend<MGLObjectId>(metalLayer, sel_registerName("device"));
     if (!device) return nullptr;
-    MGLObjectId pq = mglSend<MGLObjectId>(device, sel_registerName("newCommandQueue"));
-    if (!pq) return nullptr;
+    MGLObjectId ev = mglSend<MGLObjectId>(device, sel_registerName("newSharedEvent"));
+    if (!ev) return nullptr;
 
     auto p = std::make_shared<MGLMailboxPresenter>();
     p->metalLayer = metalLayer;
     objc_retain(p->metalLayer);
-    p->presentQueue = pq; /* +1 retained from newCommandQueue */
+    p->sharedEvent = ev; /* +1 retained from newSharedEvent */
     p->worker = std::thread(&MGLMailboxPresenter::workerMain, p);
     map[(void *)self] = p;
     static std::atomic<bool> s_logged{false};
     if (!s_logged.exchange(true, std::memory_order_relaxed)) {
         fprintf(stderr,
-                "MGL INFO: MGL_MAILBOX_PRESENT=1 active (5-slot offscreen ring + async CAMetalLayer present thread)\n");
+                "MGL INFO: MGL_MAILBOX_PRESENT=1 active (5-slot offscreen ring + same-queue MTLSharedEvent + async present thread)\n");
     }
     return p;
 }
@@ -610,6 +657,10 @@ mglMailboxEnsureRing(const std::shared_ptr<MGLMailboxPresenter> &presenter,
 
     auto ring = std::make_shared<MGLMailboxRing>();
     ring->width = width;
+    if (presenter->sharedEvent) {
+        ring->sharedEvent = presenter->sharedEvent;
+        objc_retain(ring->sharedEvent);
+    }
     ring->height = height;
     ring->pixelFormat = pixelFormat;
     for (uint32_t i = 0u; i < MGLMailboxRing::kSlots; ++i) {
@@ -719,21 +770,19 @@ extern "C" int mglPlatformShellPresentMailboxDrawable(void *drawable,
         return 1;
     }
     if (mtl_command_buffer && st->presenter && st->ring) {
-        MGLObjectId retained = (MGLObjectId)drawable;
-        objc_retain(retained);
-        void (^handler)(MGLObjectId) = ^(MGLObjectId) {
-            MGLMailboxDrawableState *cbSt = mglMailboxDrawableStateOf(retained);
-            if (cbSt && cbSt->presenter && cbSt->ring) {
-                cbSt->presenter->publish(cbSt->ring, cbSt->slot, cbSt->gen);
-            } else if (cbSt && cbSt->ring) {
-                cbSt->ring->releaseSlot(cbSt->slot);
-            }
-            mglReleaseObject(retained);
-        };
-        static SEL s_addCompletedHandler = NULL;
-        mglSend<void>((MGLObjectId)mtl_command_buffer,
-                      MGL_SEL(s_addCompletedHandler, "addCompletedHandler:"),
-                      handler);
+        MGLObjectId cb = (MGLObjectId)mtl_command_buffer;
+        uint64_t ev = 0u;
+        if (st->presenter->sharedEvent) {
+            ev = st->presenter->nextEventValue.fetch_add(1u, std::memory_order_relaxed);
+            static SEL s_encodeSignalEvent = NULL;
+            mglSend<void>(cb,
+                          MGL_SEL(s_encodeSignalEvent, "encodeSignalEvent:value:"),
+                          st->presenter->sharedEvent, ev);
+        }
+        st->ring->slotSignalValue[st->slot] = ev;
+        static SEL s_commandQueue = NULL;
+        MGLObjectId q = mglSend<MGLObjectId>(cb, MGL_SEL(s_commandQueue, "commandQueue"));
+        st->presenter->publish(st->ring, st->slot, st->gen, ev, q);
     } else if (st->ring) {
         st->ring->releaseSlot(st->slot);
     }
