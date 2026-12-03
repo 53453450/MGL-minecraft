@@ -24,6 +24,7 @@
 #include "mgl_safety.h"
 #include "glm_limits.h"
 #include "mgl_render_api_buffer.h"
+#include "mgl_render_api_binding.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_program.h"
 #include "mgl_render_api_v2.h"
@@ -35,6 +36,7 @@
 #include "mgl_render_values.h"
 #include "mgl_ports_present.h"
 #include "mgl_pso_format_class.h"
+#include "mgl_vertex_format.h"
 #include "mgl_renderer_backend.h"
 #include "mgl_buffer_plan.h"
 #include "mgl_buffer_slots.h"
@@ -455,7 +457,34 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                             const MGLShaderResource *res = &ins->list[ri];
                             const uint32_t loc = res->location;
                             if (loc >= MGL_ABI_MAX_VERTEX_ATTRIBS) continue;
-                            if ((vao->enabled_attribs & (1u << loc)) != 0u) continue;
+                            if ((vao->enabled_attribs & (1u << loc)) != 0u) {
+                                /* Metal strictly requires vertex-descriptor format
+                                 * signedness and integer class to match the shader's
+                                 * input type, whereas GL 4.6 allows reading e.g.
+                                 * GL_UNSIGNED_SHORT into ivec3 (Iris mc_Entity/UV). */
+                                const uint32_t shader_kind = mglVertexFormatClassKind(
+                                    mglRenderVertexFormatClass(res->gl_type));
+                                if (shader_kind == 2u /* signed integer */) {
+                                    uint32_t gt = fe->vertex_input.attribs[loc].gl_type;
+                                    if (gt == GL_UNSIGNED_BYTE) gt = GL_BYTE;
+                                    else if (gt == GL_UNSIGNED_SHORT || gt == GL_HALF_FLOAT) gt = GL_SHORT;
+                                    else if (gt == GL_UNSIGNED_INT || gt == GL_FLOAT) gt = GL_INT;
+                                    fe->vertex_input.attribs[loc].gl_type = gt;
+                                    fe->vertex_input.attribs[loc].flags = (uint8_t)(
+                                        (fe->vertex_input.attribs[loc].flags & ~(1u << 1)) |
+                                        (1u << 2));
+                                } else if (shader_kind == 3u /* unsigned integer */) {
+                                    uint32_t gt = fe->vertex_input.attribs[loc].gl_type;
+                                    if (gt == GL_BYTE) gt = GL_UNSIGNED_BYTE;
+                                    else if (gt == GL_SHORT || gt == GL_HALF_FLOAT) gt = GL_UNSIGNED_SHORT;
+                                    else if (gt == GL_INT || gt == GL_FLOAT) gt = GL_UNSIGNED_INT;
+                                    fe->vertex_input.attribs[loc].gl_type = gt;
+                                    fe->vertex_input.attribs[loc].flags = (uint8_t)(
+                                        (fe->vertex_input.attribs[loc].flags & ~(1u << 1)) |
+                                        (1u << 2));
+                                }
+                                continue;
+                            }
                             has_generic = true;
                             uint32_t bidx = loc;
                             if (fe->vertex_input.bindings[bidx].buffer_id != 0u) {
@@ -468,12 +497,19 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                 }
                                 if (bidx >= MGL_ABI_MAX_VERTEX_BINDINGS) continue;
                             }
-                            float packed[4] = {
-                                (ctx->state.current_vertex_attrib)[loc].f[0],
-                                (ctx->state.current_vertex_attrib)[loc].f[1],
-                                (ctx->state.current_vertex_attrib)[loc].f[2],
-                                (ctx->state.current_vertex_attrib)[loc].f[3],
-                            };
+                            const CurrentVertexAttrib *cur =
+                                &(ctx->state.current_vertex_attrib)[loc];
+                            uint32_t pack_type = (uint32_t)GL_FLOAT;
+                            uint32_t pack_size = 4u;
+                            int pack_integer = 0;
+                            mglRenderPlanCurrentAttribFromShader(
+                                (uint32_t)res->gl_type, &pack_type, &pack_size,
+                                &pack_integer);
+                            uint8_t packed[16];
+                            memset(packed, 0, sizeof(packed));
+                            (void)mglRenderBuildCurrentVertexAttribBytes(
+                                pack_type, pack_size, cur->i, cur->u, cur->f,
+                                packed);
                             uint32_t res_id = 0u, slice_off = 0u;
                             void *cpu = NULL;
                             if (!mglRenderV2AllocUniformSlice(sizeof(packed), 16u,
@@ -487,10 +523,11 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                             fe->vertex_input.bindings[bidx].offset = slice_off;
                             fe->vertex_input.bindings[bidx].reserved = 1u;
                             fe->vertex_input.attribs[loc].binding_index = (uint8_t)bidx;
-                            fe->vertex_input.attribs[loc].gl_type = (uint32_t)GL_FLOAT;
-                            fe->vertex_input.attribs[loc].size = 4u;
+                            fe->vertex_input.attribs[loc].gl_type = pack_type;
+                            fe->vertex_input.attribs[loc].size = (uint8_t)pack_size;
                             fe->vertex_input.attribs[loc].relative_offset = 0u;
-                            fe->vertex_input.attribs[loc].flags = 1u;
+                            fe->vertex_input.attribs[loc].flags =
+                                (uint8_t)(1u | (pack_integer ? (1u << 2) : 0u));
                             fe->vertex_input.enabled_attrib_mask =
                                 (uint16_t)(fe->vertex_input.enabled_attrib_mask | (1u << loc));
                             used_mask = (uint16_t)(used_mask | (1u << bidx));

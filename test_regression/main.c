@@ -65,7 +65,7 @@ GLAPI void APIENTRY glGetClipPlane(GLenum plane, GLdouble *equation);
 
 #define REG_W 128
 #define REG_H 128
-#define MAX_TESTS 248
+#define MAX_TESTS 249
 #define SOAK_ITERATIONS 100000u
 #define SOAK_SAMPLE_INTERVAL 4096u
 #define SOAK_DEFAULT_GROWTH_LIMIT_MB 64u
@@ -33450,6 +33450,98 @@ static int test_v2_emulated_primitives_and_u8_indices(unsigned char *pixels,
     return fail;
 }
 
+static int test_v2_integer_attrib_pso_coercion(unsigned char *pixels,
+                                               const char *out_path)
+{
+    (void)pixels;
+    (void)out_path;
+    static const char *vs =
+        "#version 330 core\n"
+        "layout(location=0) in vec2 pos;\n"
+        "layout(location=1) in ivec3 a_ushort_as_ivec3;\n"
+        "layout(location=2) in ivec3 a_generic_i;\n"
+        "layout(location=3) in uvec3 a_generic_u;\n"
+        "flat out int v_ok;\n"
+        "void main() {\n"
+        "  bool ok1 = (a_ushort_as_ivec3 == ivec3(10, 200, 1000));\n"
+        "  bool ok2 = (a_generic_i == ivec3(7, 13, 29));\n"
+        "  bool ok3 = (a_generic_u == uvec3(5u, 11u, 17u));\n"
+        "  v_ok = (ok1 && ok2 && ok3) ? 1 : 0;\n"
+        "  gl_Position = vec4(pos, 0.0, 1.0);\n"
+        "}\n";
+    static const char *fs =
+        "#version 330 core\n"
+        "flat in int v_ok;\n"
+        "out vec4 o;\n"
+        "void main() { o = (v_ok != 0) ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0); }\n";
+
+    GLuint prog = link_program(vs, fs);
+    if (!prog) return 2;
+    GLuint fbo_tex = 0;
+    GLuint fbo = make_fbo(REG_W, REG_H, &fbo_tex);
+    if (!fbo) {
+        glDeleteProgram(prog);
+        return 2;
+    }
+
+    static const float pos_verts[6] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
+    static const uint16_t ushort_attr[9] = {
+        10u, 200u, 1000u,
+        10u, 200u, 1000u,
+        10u, 200u, 1000u,
+    };
+
+    GLuint vao = 0, vbos[2] = {0, 0};
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glGenBuffers(2, vbos);
+
+    glBindBuffer(GL_ARRAY_BUFFER, vbos[0]);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(pos_verts), pos_verts, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (void *)0);
+
+    glBindBuffer(GL_ARRAY_BUFFER, vbos[1]);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(ushort_attr), ushort_attr, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(1);
+    glVertexAttribIPointer(1, 3, GL_UNSIGNED_SHORT, 0, (void *)0);
+
+    /* Locations 2 and 3 intentionally disabled to exercise generic current
+     * integer attributes (previously packed as GL_FLOAT -> Float4 PSO fail). */
+    glDisableVertexAttribArray(2);
+    glDisableVertexAttribArray(3);
+    glVertexAttribI4i(2, 7, 13, 29, 1);
+    glVertexAttribI4ui(3, 5u, 11u, 17u, 1u);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glViewport(0, 0, REG_W, REG_H);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    clear_color(0.0f, 0.0f, 0.0f);
+    glUseProgram(prog);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+
+    unsigned char px[4] = {0};
+    glReadPixels(REG_W / 2, REG_H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    int fail = 0;
+    if (px[0] > 20 || px[1] < 200 || px[2] > 20) {
+        fprintf(stderr, "v2_integer_attrib_pso_coercion: got (%u,%u,%u,%u) want green\n",
+                px[0], px[1], px[2], px[3]);
+        fail = 1;
+    }
+
+    glUseProgram(0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteBuffers(2, vbos);
+    glDeleteVertexArrays(1, &vao);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &fbo_tex);
+    glDeleteProgram(prog);
+    return fail;
+}
+
 static const TestCase TESTS[] = {
     SELF_CHECK_TEST("bindless_texture_handles", test_bindless_texture_handles),
     SELF_CHECK_TEST("bindless_ssbo_sample", test_bindless_ssbo_sample),
@@ -33789,6 +33881,8 @@ static const TestCase TESTS[] = {
                     test_cross_fbo_shared_texture_clear_order),
     SELF_CHECK_TEST("v2_emulated_primitives_and_u8_indices",
                     test_v2_emulated_primitives_and_u8_indices),
+    SELF_CHECK_TEST("v2_integer_attrib_pso_coercion",
+                    test_v2_integer_attrib_pso_coercion),
     /* depth_test/stencil use probe-style fns (test_depth_probe /
      * test_stencil_probe): hardcoded per-program values.
      * uniform_alias gates the cross-stage uniform-location fix (program.c

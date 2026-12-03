@@ -730,9 +730,184 @@ MTL::VertexFormat glVertexFormatToMtl(uint32_t gl_type, uint8_t size, uint8_t fl
         case 3: return MTL::VertexFormatUInt3;
         default: return MTL::VertexFormatUInt4;
         }
+    case 0x8368: /* GL_UNSIGNED_INT_2_10_10_10_REV */
+        return MTL::VertexFormatUInt1010102Normalized;
+    case 0x8D9F: /* GL_INT_2_10_10_10_REV */
+        return MTL::VertexFormatInt1010102Normalized;
+    case 0x8C3B: /* GL_UNSIGNED_INT_10F_11F_11F_REV */
+        return MTL::VertexFormatFloatRG11B10;
     default:
         return MTL::VertexFormatFloat4;
     }
+}
+
+enum class V2ShaderAttribKind : uint8_t {
+    Unknown = 0,
+    Float = 1,
+    SInt = 2,
+    UInt = 3,
+};
+
+V2ShaderAttribKind v2ClassifyShaderAttribType(MTL::DataType dt) {
+    switch (dt) {
+    case MTL::DataTypeInt:
+    case MTL::DataTypeInt2:
+    case MTL::DataTypeInt3:
+    case MTL::DataTypeInt4:
+    case MTL::DataTypeShort:
+    case MTL::DataTypeShort2:
+    case MTL::DataTypeShort3:
+    case MTL::DataTypeShort4:
+    case MTL::DataTypeChar:
+    case MTL::DataTypeChar2:
+    case MTL::DataTypeChar3:
+    case MTL::DataTypeChar4:
+        return V2ShaderAttribKind::SInt;
+    case MTL::DataTypeUInt:
+    case MTL::DataTypeUInt2:
+    case MTL::DataTypeUInt3:
+    case MTL::DataTypeUInt4:
+    case MTL::DataTypeUShort:
+    case MTL::DataTypeUShort2:
+    case MTL::DataTypeUShort3:
+    case MTL::DataTypeUShort4:
+    case MTL::DataTypeUChar:
+    case MTL::DataTypeUChar2:
+    case MTL::DataTypeUChar3:
+    case MTL::DataTypeUChar4:
+        return V2ShaderAttribKind::UInt;
+    case MTL::DataTypeFloat:
+    case MTL::DataTypeFloat2:
+    case MTL::DataTypeFloat3:
+    case MTL::DataTypeFloat4:
+    case MTL::DataTypeHalf:
+    case MTL::DataTypeHalf2:
+    case MTL::DataTypeHalf3:
+    case MTL::DataTypeHalf4:
+        return V2ShaderAttribKind::Float;
+    default:
+        return V2ShaderAttribKind::Unknown;
+    }
+}
+
+/* OpenGL 4.6 §10.2.1 permits reading unsigned integer vertex buffers into
+ * signed integer shader inputs (e.g. GL_UNSIGNED_SHORT -> ivec3 in Iris) and
+ * vice versa, as well as stale float formats on integer attribute slots.
+ * Metal strictly requires vertex-descriptor format signedness and integer
+ * class to match the vertex function's [[attribute(i)]] DataType. */
+MTL::VertexFormat v2CoerceVertexFormatForShader(MTL::VertexFormat fmt,
+                                                V2ShaderAttribKind kind) {
+    if (kind == V2ShaderAttribKind::SInt) {
+        switch (fmt) {
+        case MTL::VertexFormatUChar:
+        case MTL::VertexFormatUCharNormalized:
+        case MTL::VertexFormatCharNormalized:
+            return MTL::VertexFormatChar;
+        case MTL::VertexFormatUChar2:
+        case MTL::VertexFormatUChar2Normalized:
+        case MTL::VertexFormatChar2Normalized:
+            return MTL::VertexFormatChar2;
+        case MTL::VertexFormatUChar3:
+        case MTL::VertexFormatUChar3Normalized:
+        case MTL::VertexFormatChar3Normalized:
+            return MTL::VertexFormatChar3;
+        case MTL::VertexFormatUChar4:
+        case MTL::VertexFormatUChar4Normalized:
+        case MTL::VertexFormatChar4Normalized:
+        case MTL::VertexFormatUChar4Normalized_BGRA:
+            return MTL::VertexFormatChar4;
+        case MTL::VertexFormatUShort:
+        case MTL::VertexFormatUShortNormalized:
+        case MTL::VertexFormatShortNormalized:
+        case MTL::VertexFormatHalf:
+            return MTL::VertexFormatShort;
+        case MTL::VertexFormatUShort2:
+        case MTL::VertexFormatUShort2Normalized:
+        case MTL::VertexFormatShort2Normalized:
+        case MTL::VertexFormatHalf2:
+            return MTL::VertexFormatShort2;
+        case MTL::VertexFormatUShort3:
+        case MTL::VertexFormatUShort3Normalized:
+        case MTL::VertexFormatShort3Normalized:
+        case MTL::VertexFormatHalf3:
+            return MTL::VertexFormatShort3;
+        case MTL::VertexFormatUShort4:
+        case MTL::VertexFormatUShort4Normalized:
+        case MTL::VertexFormatShort4Normalized:
+        case MTL::VertexFormatHalf4:
+            return MTL::VertexFormatShort4;
+        case MTL::VertexFormatUInt:
+        case MTL::VertexFormatFloat:
+            return MTL::VertexFormatInt;
+        case MTL::VertexFormatUInt2:
+        case MTL::VertexFormatFloat2:
+            return MTL::VertexFormatInt2;
+        case MTL::VertexFormatUInt3:
+        case MTL::VertexFormatFloat3:
+            return MTL::VertexFormatInt3;
+        case MTL::VertexFormatUInt4:
+        case MTL::VertexFormatFloat4:
+            return MTL::VertexFormatInt4;
+        default:
+            return fmt;
+        }
+    }
+    if (kind == V2ShaderAttribKind::UInt) {
+        switch (fmt) {
+        case MTL::VertexFormatChar:
+        case MTL::VertexFormatCharNormalized:
+        case MTL::VertexFormatUCharNormalized:
+            return MTL::VertexFormatUChar;
+        case MTL::VertexFormatChar2:
+        case MTL::VertexFormatChar2Normalized:
+        case MTL::VertexFormatUChar2Normalized:
+            return MTL::VertexFormatUChar2;
+        case MTL::VertexFormatChar3:
+        case MTL::VertexFormatChar3Normalized:
+        case MTL::VertexFormatUChar3Normalized:
+            return MTL::VertexFormatUChar3;
+        case MTL::VertexFormatChar4:
+        case MTL::VertexFormatChar4Normalized:
+        case MTL::VertexFormatUChar4Normalized:
+        case MTL::VertexFormatUChar4Normalized_BGRA:
+            return MTL::VertexFormatUChar4;
+        case MTL::VertexFormatShort:
+        case MTL::VertexFormatShortNormalized:
+        case MTL::VertexFormatUShortNormalized:
+        case MTL::VertexFormatHalf:
+            return MTL::VertexFormatUShort;
+        case MTL::VertexFormatShort2:
+        case MTL::VertexFormatShort2Normalized:
+        case MTL::VertexFormatUShort2Normalized:
+        case MTL::VertexFormatHalf2:
+            return MTL::VertexFormatUShort2;
+        case MTL::VertexFormatShort3:
+        case MTL::VertexFormatShort3Normalized:
+        case MTL::VertexFormatUShort3Normalized:
+        case MTL::VertexFormatHalf3:
+            return MTL::VertexFormatUShort3;
+        case MTL::VertexFormatShort4:
+        case MTL::VertexFormatShort4Normalized:
+        case MTL::VertexFormatUShort4Normalized:
+        case MTL::VertexFormatHalf4:
+            return MTL::VertexFormatUShort4;
+        case MTL::VertexFormatInt:
+        case MTL::VertexFormatFloat:
+            return MTL::VertexFormatUInt;
+        case MTL::VertexFormatInt2:
+        case MTL::VertexFormatFloat2:
+            return MTL::VertexFormatUInt2;
+        case MTL::VertexFormatInt3:
+        case MTL::VertexFormatFloat3:
+            return MTL::VertexFormatUInt3;
+        case MTL::VertexFormatInt4:
+        case MTL::VertexFormatFloat4:
+            return MTL::VertexFormatUInt4;
+        default:
+            return fmt;
+        }
+    }
+    return fmt;
 }
 
 struct V2AutoreleaseScope {
@@ -1895,6 +2070,21 @@ const void* v2ResolvePSOBlocks(void* user,
         NS::UInteger raster_samples = 1u;
 
         if (!use_safe_vs && vtx && vtx->enabled_attrib_mask != 0u) {
+            V2ShaderAttribKind expected_kind[MGL_ABI_MAX_VERTEX_ATTRIBS] = {};
+            if (vs) {
+                NS::Array* vs_attrs = vs->vertexAttributes();
+                if (vs_attrs) {
+                    const NS::UInteger n = vs_attrs->count();
+                    for (NS::UInteger ai = 0u; ai < n; ++ai) {
+                        auto* va = static_cast<MTL::VertexAttribute*>(vs_attrs->object(ai));
+                        if (!va || !va->isActive()) continue;
+                        const NS::UInteger idx = va->attributeIndex();
+                        if (idx < MGL_ABI_MAX_VERTEX_ATTRIBS) {
+                            expected_kind[idx] = v2ClassifyShaderAttribType(va->attributeType());
+                        }
+                    }
+                }
+            }
             MTL::VertexDescriptor* vd = MTL::VertexDescriptor::alloc()->init();
             if (vd) {
                 constexpr uint32_t kV2VertexAttribBufferBase = 16u;
@@ -1909,7 +2099,10 @@ const void* v2ResolvePSOBlocks(void* user,
                         continue;
                     }
                     auto* attr = vd->attributes()->object(i);
-                    attr->setFormat(glVertexFormatToMtl(a.gl_type, a.size, a.flags));
+                    const MTL::VertexFormat raw_fmt =
+                        glVertexFormatToMtl(a.gl_type, a.size, a.flags);
+                    attr->setFormat(
+                        v2CoerceVertexFormatForShader(raw_fmt, expected_kind[i]));
                     attr->setOffset(a.relative_offset);
                     attr->setBufferIndex(kV2VertexAttribBufferBase + bidx);
                     layout_mask |= static_cast<uint16_t>(1u << bidx);
