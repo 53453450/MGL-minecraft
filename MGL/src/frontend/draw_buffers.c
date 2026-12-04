@@ -1779,6 +1779,21 @@ static int mglMeshCopyPlainUniform(GLMContext ctx, Program *prog, int32_t out[4]
     return 1;
 }
 
+/* The v2 native tess packet binds no TCS/TES buffers, images or samplers
+ * (the resource block only carries VS/FS/CS), so such programs must take the
+ * legacy tess stack. */
+static int mglTessStageUsesBoundResources(const Program *prog, int stage)
+{
+    static const int kinds[] = { _UNIFORM_BUFFER_RES, _STORAGE_BUFFER_RES,
+                                 _STORAGE_IMAGE_RES, _SAMPLED_IMAGE_RES,
+                                 _ATOMIC_COUNTER_RES };
+    if (!prog) return 0;
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        if (prog->shader_resources_list[stage][kinds[i]].count != 0u) return 1;
+    }
+    return 0;
+}
+
 static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
 {
     const bool indexed   = mglCmdIsIndexed(cmd->type);
@@ -2216,11 +2231,15 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
             cmd->count > 0 && (cmd->count % (GLsizei)mesh_in) == 0;
         /* Env-gated native Metal tess: record packet and skip the legacy
          * immediate stack. TES+GS / XFB stay on legacy / mesh for now. */
+        const Program *tcs_prog = mono ? mono : (pp ? pp->stage_programs[_TESS_CONTROL_SHADER] : NULL);
+        const Program *tes_prog = mono ? mono : (pp ? pp->stage_programs[_TESS_EVALUATION_SHADER] : NULL);
         const int native_tess =
             mglEnvFlagIsEnabled(MGL_ENV_V2_NATIVE_TESS) &&
             mglRenderV2OnlyEnabled() && !mesh_tess &&
             has_tes && !has_gs && !xfb_capturing &&
-            cmd->mode == GL_PATCHES && cmd->count > 0;
+            cmd->mode == GL_PATCHES && cmd->count > 0 &&
+            !(has_tcs && mglTessStageUsesBoundResources(tcs_prog, _TESS_CONTROL_SHADER)) &&
+            !mglTessStageUsesBoundResources(tes_prog, _TESS_EVALUATION_SHADER);
         if ((mglRenderV2OnlyEnabled() &&
              !has_gs && !has_tcs && !has_tes && !xfb_capturing &&
              cmd->mode != GL_PATCHES) || mesh_point || mesh_dyn || mesh_tess ||
