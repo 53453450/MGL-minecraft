@@ -74,6 +74,7 @@ typedef struct MGLLoweredOp {
     MGLPsoKey        pso_key;
     MGLDepthStencilKey ds_key;
     MGLStateVector   sv;
+    const void      *blocks[MGL_BLK_COUNT];
     uint32_t         payload_offset;
     uint32_t         arg0;
     uint32_t         arg1;

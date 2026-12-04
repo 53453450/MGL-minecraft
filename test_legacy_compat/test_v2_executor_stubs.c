@@ -17,6 +17,10 @@ void mglRenderV2FlushEmulatedMSColor(void *command_buffer) {
     (void)command_buffer;
 }
 
+uint64_t mglRenderV2BindlessEpoch(void) {
+    return 0u;
+}
+
 void mglRenderV2BindBindlessHeap(void *renderer, void *encoder) {
     (void)renderer; (void)encoder;
 }

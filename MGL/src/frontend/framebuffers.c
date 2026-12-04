@@ -1902,6 +1902,7 @@ void mglRenderbufferStorage(GLMContext ctx, GLenum target, GLenum internalformat
     tex->mipmap_levels = 1u;
 
     (ctx->state.renderbuffer)->tex = tex;
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
 }
 
 void mglGetRenderbufferParameteriv(GLMContext ctx, GLenum target, GLenum pname, GLint *params)
@@ -3532,7 +3533,9 @@ void mglFramebufferParameteri(GLMContext ctx, GLenum target, GLenum pname, GLint
             break;
         default:
             ERROR_RETURN(GL_INVALID_ENUM);
+            return;
     }
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
 }
 
 /* Resolve the Texture backing an FBO attachment.  Returns NULL if the

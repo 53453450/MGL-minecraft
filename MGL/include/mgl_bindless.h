@@ -38,6 +38,7 @@ typedef struct MGLBindlessState {
     GLuint next_generation; /* non-zero; bumped per allocation */
     GLuint resident_count;
     GLuint max_slot_used;   /* high-water mark + 1 of allocated slots */
+    uint64_t resident_epoch;
 } MGLBindlessState;
 
 /* Handle layout: low bits = slot, high 32 bits = generation. */
@@ -67,6 +68,7 @@ void mglBindlessGatherResidentHandles(GLMContext ctx, void *renderer,
                                       uint8_t *flags_out,
                                       unsigned capacity);
 uint32_t mglBindlessResidentCount(GLMContext ctx);
+uint64_t mglBindlessResidentEpoch(GLMContext ctx);
 
 GLuint64 mglGetTextureHandleARB(GLMContext ctx, GLuint texture);
 GLuint64 mglGetTextureSamplerHandleARB(GLMContext ctx, GLuint texture,

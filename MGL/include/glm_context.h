@@ -283,7 +283,25 @@ typedef struct GLMContextRec_t {
     bool     fe_vi_has_generic_attribs;
     bool     fe_res_had_wrap_vs;
     bool     fe_res_had_wrap_fs;
+    bool     fe_res_uses_arena;
+    bool     fe_res_has_sparse;
     uint8_t  fe_lod_bias_mask;
+    void    *fe_synced_res_prog;
+    void    *fe_synced_res_pipe;
+    uint64_t fe_synced_res_gen;
+    uint64_t fe_synced_res_uni_epoch;
+    uint64_t fe_synced_res_commit_epoch;
+    uint32_t fe_synced_res_rt_epoch;
+    void    *fe_synced_prog;
+    void    *fe_synced_pipe;
+    uint64_t fe_synced_prog_gen;
+    uint32_t fe_synced_prog_rt_epoch;
+    uint8_t  fe_synced_prog_lod_bias_mask;
+    void    *fe_synced_fbo;
+    uint64_t fe_synced_fbo_gen;
+    uint64_t fe_synced_def_fb_epoch;
+    uint32_t fe_synced_fbo_rt_epoch;
+    bool     fe_synced_fbo_has_drawable;
     struct {
         uint64_t commit_epoch;
         uint32_t runtime_epoch;

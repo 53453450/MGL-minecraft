@@ -268,6 +268,15 @@ extern "C" int mglRenderBindBindlessHeap(void *renderer, GLMContext ctx,
     return rc;
 }
 
+extern "C" uint64_t mglRenderV2BindlessEpoch(void)
+{
+    GLMContext ctx = static_cast<GLMContext>(mglRenderV2ActiveContext());
+    if (!ctx || mglBindlessResidentCount(ctx) == 0u) {
+        return 0ull;
+    }
+    return (mglBindlessResidentEpoch(ctx) << 1) | 1ull;
+}
+
 extern "C" void mglRenderV2BindBindlessHeap(void *renderer, void *encoder)
 {
     (void)renderer;
@@ -289,21 +298,22 @@ extern "C" void mglRenderV2BindBindlessHeap(void *renderer, void *encoder)
     auto *enc = static_cast<MTL::RenderCommandEncoder *>(encoder);
     auto *buf = static_cast<MTL::Buffer *>(buffer);
     enc->setFragmentBuffer(buf, 0u, kMGLBindlessHeapBufferIndex);
+    enc->setVertexBuffer(buf, 0u, kMGLBindlessHeapBufferIndex);
     const MTL::ResourceUsage read_usage = static_cast<MTL::ResourceUsage>(
         kMGLBindlessUsageSampleRead);
     const MTL::ResourceUsage rw_usage = static_cast<MTL::ResourceUsage>(
         kMGLBindlessUsageSampleReadWrite);
-    for (unsigned i = 0; i < read_count; i++) {
-        if (read_resources[i]) {
-            enc->useResource(static_cast<MTL::Resource *>(read_resources[i]),
-                             read_usage, MTL::RenderStageFragment);
-        }
+    const MTL::RenderStages stages =
+        static_cast<MTL::RenderStages>(kMGLBindlessStagesVF);
+    if (read_count > 0u) {
+        enc->useResources(
+            reinterpret_cast<const MTL::Resource *const *>(read_resources),
+            static_cast<NS::UInteger>(read_count), read_usage, stages);
     }
-    for (unsigned i = 0; i < rw_count; i++) {
-        if (rw_resources[i]) {
-            enc->useResource(static_cast<MTL::Resource *>(rw_resources[i]),
-                             rw_usage, MTL::RenderStageFragment);
-        }
+    if (rw_count > 0u) {
+        enc->useResources(
+            reinterpret_cast<const MTL::Resource *const *>(rw_resources),
+            static_cast<NS::UInteger>(rw_count), rw_usage, stages);
     }
 }
 

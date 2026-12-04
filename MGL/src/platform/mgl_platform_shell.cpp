@@ -1566,6 +1566,19 @@ void mglRendererApplyPendingDrawableSize(void *renderer)
     }
 }
 
+int mglRendererHasPendingDrawableSize(void *renderer)
+{
+    if (!renderer) {
+        return 0;
+    }
+    MGLRendererIvars *ivars = mglRendererIvars((MGLObjectId)renderer);
+    if (!ivars) {
+        return 0;
+    }
+    return atomic_load_explicit(&ivars->_core.drawableSizeDirty,
+                                memory_order_acquire) ? 1 : 0;
+}
+
 void mglRendererNextDrawable(void *renderer)
 {
     MGLObjectId r = (MGLObjectId)renderer;

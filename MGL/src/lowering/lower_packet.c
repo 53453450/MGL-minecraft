@@ -42,9 +42,12 @@ static void mglLowerCollectDrawUsages(MGLLoweredOp *op,
         if (indexed && vtx->element_buffer_id != MGL_RESOURCE_ID_INVALID) {
             mglLowerPushUsage(op, vtx->element_buffer_id, 0u, 0u, MGL_ACCESS_READ_VS);
         }
-        for (uint32_t i = 0u; i < MGL_ABI_MAX_VERTEX_BINDINGS; i++) {
-            if ((vtx->used_binding_mask & (1u << i)) != 0u &&
-                vtx->bindings[i].buffer_id != MGL_RESOURCE_ID_INVALID) {
+        uint32_t mask = vtx->used_binding_mask;
+        while (mask != 0u) {
+            uint32_t i = (uint32_t)__builtin_ctz(mask);
+            mask &= mask - 1u;
+            if (i >= MGL_ABI_MAX_VERTEX_BINDINGS) break;
+            if (vtx->bindings[i].buffer_id != MGL_RESOURCE_ID_INVALID) {
                 mglLowerPushUsage(op, vtx->bindings[i].buffer_id, 0u, 0u, MGL_ACCESS_READ_VS);
             }
         }
@@ -90,6 +93,19 @@ static void mglLowerCollectDrawUsages(MGLLoweredOp *op,
     }
 }
 
+static inline const void *mglLowerLookupBlock(MGLLoweredOp *op,
+                                              MGLBlockLookupFn lookup,
+                                              const void *block_store,
+                                              MGLBlockKind kind)
+{
+    if (!lookup || op->sv.blk[kind] == MGL_BLOCK_ID_INVALID) {
+        return NULL;
+    }
+    const void *ptr = lookup(block_store, kind, op->sv.blk[kind]);
+    op->blocks[kind] = ptr;
+    return ptr;
+}
+
 int mglLowerPacket(const MGLPacket *pkt,
                    const uint8_t *payload_base,
                    uint32_t payload_size,
@@ -104,31 +120,6 @@ int mglLowerPacket(const MGLPacket *pkt,
     MGLLoweredOp *op = &out_ops->ops[0];
     memset(op, 0, offsetof(MGLLoweredOp, usages));
 
-    const MGLBlockRaster *raster = lookup
-        ? (const MGLBlockRaster *)lookup(block_store, MGL_BLK_RASTER, pkt->sv.blk[MGL_BLK_RASTER])
-        : NULL;
-    const MGLBlockDepthStencil *ds = lookup
-        ? (const MGLBlockDepthStencil *)lookup(block_store, MGL_BLK_DEPTH_STENCIL, pkt->sv.blk[MGL_BLK_DEPTH_STENCIL])
-        : NULL;
-    const MGLBlockBlend *blend = lookup
-        ? (const MGLBlockBlend *)lookup(block_store, MGL_BLK_BLEND, pkt->sv.blk[MGL_BLK_BLEND])
-        : NULL;
-    const MGLBlockVertexInput *vtx = lookup
-        ? (const MGLBlockVertexInput *)lookup(block_store, MGL_BLK_VERTEX_INPUT, pkt->sv.blk[MGL_BLK_VERTEX_INPUT])
-        : NULL;
-    const MGLBlockProgram *prog = lookup
-        ? (const MGLBlockProgram *)lookup(block_store, MGL_BLK_PROGRAM, pkt->sv.blk[MGL_BLK_PROGRAM])
-        : NULL;
-    const MGLBlockResources *res = lookup
-        ? (const MGLBlockResources *)lookup(block_store, MGL_BLK_RESOURCES, pkt->sv.blk[MGL_BLK_RESOURCES])
-        : NULL;
-    const MGLBlockUniforms *uni = lookup
-        ? (const MGLBlockUniforms *)lookup(block_store, MGL_BLK_UNIFORMS, pkt->sv.blk[MGL_BLK_UNIFORMS])
-        : NULL;
-    const MGLBlockFramebuffer *fb = lookup
-        ? (const MGLBlockFramebuffer *)lookup(block_store, MGL_BLK_FRAMEBUFFER, pkt->sv.blk[MGL_BLK_FRAMEBUFFER])
-        : NULL;
-
     op->sv = pkt->sv;
     op->prim_mode = pkt->prim_mode;
     op->flags = pkt->flags;
@@ -139,6 +130,22 @@ int mglLowerPacket(const MGLPacket *pkt,
     case MGL_PKT_DRAW_INDEXED:
     case MGL_PKT_MULTI_DRAW:
     case MGL_PKT_MULTI_DRAW_INDEXED: {
+        const MGLBlockRaster *raster = (const MGLBlockRaster *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_RASTER);
+        const MGLBlockDepthStencil *ds = (const MGLBlockDepthStencil *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_DEPTH_STENCIL);
+        const MGLBlockBlend *blend = (const MGLBlockBlend *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_BLEND);
+        const MGLBlockVertexInput *vtx = (const MGLBlockVertexInput *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_VERTEX_INPUT);
+        const MGLBlockProgram *prog = (const MGLBlockProgram *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_PROGRAM);
+        const MGLBlockResources *res = (const MGLBlockResources *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_RESOURCES);
+        const MGLBlockUniforms *uni = (const MGLBlockUniforms *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_UNIFORMS);
+        const MGLBlockFramebuffer *fb = (const MGLBlockFramebuffer *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_FRAMEBUFFER);
         mglLowerComputePsoKey(prog, vtx, fb, blend, raster, pkt->prim_mode, &op->pso_key);
         mglLowerComputeDepthStencilKey(ds, &op->ds_key);
         int indexed = (pkt->kind == MGL_PKT_DRAW_INDEXED ||
@@ -149,11 +156,11 @@ int mglLowerPacket(const MGLPacket *pkt,
          * MGL_PRIM_PATCHES. Default off keeps orphan PATCHES packets on
          * the regular draw lower so the legacy immediate path owns them. */
         const int is_native_tess =
-            mglEnvFlagIsEnabled(MGL_ENV_V2_NATIVE_TESS) &&
             prog && (prog->flags & (1u << 2)) != 0u &&
             (prog->flags & (1u << 11)) == 0u &&
             (pkt->prim_mode == (uint8_t)0x000Eu ||
-             pkt->prim_mode == (uint8_t)MGL_PRIM_PATCHES);
+             pkt->prim_mode == (uint8_t)MGL_PRIM_PATCHES) &&
+            mglEnvFlagIsEnabled(MGL_ENV_V2_NATIVE_TESS);
         if (op->pso_key.is_mesh_gs) {
             op->kind = MGL_OP_RENDER_MESH_GS;
             if (prog && (prog->flags & (1u << 3)) != 0u)
@@ -216,6 +223,22 @@ int mglLowerPacket(const MGLPacket *pkt,
         return 0;
     }
     case MGL_PKT_DRAW_INDIRECT: {
+        const MGLBlockRaster *raster = (const MGLBlockRaster *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_RASTER);
+        const MGLBlockDepthStencil *ds = (const MGLBlockDepthStencil *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_DEPTH_STENCIL);
+        const MGLBlockBlend *blend = (const MGLBlockBlend *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_BLEND);
+        const MGLBlockVertexInput *vtx = (const MGLBlockVertexInput *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_VERTEX_INPUT);
+        const MGLBlockProgram *prog = (const MGLBlockProgram *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_PROGRAM);
+        const MGLBlockResources *res = (const MGLBlockResources *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_RESOURCES);
+        const MGLBlockUniforms *uni = (const MGLBlockUniforms *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_UNIFORMS);
+        const MGLBlockFramebuffer *fb = (const MGLBlockFramebuffer *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_FRAMEBUFFER);
         int indexed = (pkt->u.indirect.max_draws & 1u) != 0u;
         mglLowerComputePsoKey(prog, vtx, fb, blend, raster, pkt->prim_mode, &op->pso_key);
         mglLowerComputeDepthStencilKey(ds, &op->ds_key);
@@ -228,7 +251,11 @@ int mglLowerPacket(const MGLPacket *pkt,
         out_ops->count = 1u;
         return 0;
     }
-    case MGL_PKT_DISPATCH:
+    case MGL_PKT_DISPATCH: {
+        const MGLBlockResources *res = (const MGLBlockResources *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_RESOURCES);
+        const MGLBlockUniforms *uni = (const MGLBlockUniforms *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_UNIFORMS);
         op->kind = MGL_OP_COMPUTE_DISPATCH;
         op->arg0 = pkt->u.dispatch.groups_x;
         op->arg1 = pkt->u.dispatch.groups_y;
@@ -236,7 +263,12 @@ int mglLowerPacket(const MGLPacket *pkt,
         mglLowerCollectDrawUsages(op, NULL, res, uni, NULL, 0);
         out_ops->count = 1u;
         return 0;
-    case MGL_PKT_DISPATCH_INDIRECT:
+    }
+    case MGL_PKT_DISPATCH_INDIRECT: {
+        const MGLBlockResources *res = (const MGLBlockResources *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_RESOURCES);
+        const MGLBlockUniforms *uni = (const MGLBlockUniforms *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_UNIFORMS);
         op->kind = MGL_OP_COMPUTE_DISPATCH_INDIRECT;
         op->arg0 = pkt->u.indirect.buf;
         op->arg1 = pkt->u.indirect.offset;
@@ -244,11 +276,15 @@ int mglLowerPacket(const MGLPacket *pkt,
         mglLowerPushUsage(op, pkt->u.indirect.buf, 0u, 0u, MGL_ACCESS_INDIRECT_READ);
         out_ops->count = 1u;
         return 0;
-    case MGL_PKT_CLEAR:
+    }
+    case MGL_PKT_CLEAR: {
+        const MGLBlockFramebuffer *fb = (const MGLBlockFramebuffer *)
+            mglLowerLookupBlock(op, lookup, block_store, MGL_BLK_FRAMEBUFFER);
         op->kind = MGL_OP_RENDER_CLEAR;
         mglLowerCollectDrawUsages(op, NULL, NULL, NULL, fb, 0);
         out_ops->count = 1u;
         return 0;
+    }
     case MGL_PKT_COPY_BUFFER:
     case MGL_PKT_UPDATE_BUFFER:
         op->kind = MGL_OP_BLIT_COPY_BUFFER;

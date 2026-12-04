@@ -167,6 +167,9 @@ typedef struct {
     uint8_t  vertex_layout_dirty;
     uint32_t active_sampled_texture_unit_mask[4];  /* 128 bits */
     uint8_t  active_sampled_texture_unit_mask_valid;
+    uint64_t fe_prog_gen;
+    uint64_t fe_res_gen;
+    uint64_t fe_fbo_gen;
 
     // put at end, big chunk of yuck
     GLMParams   var;
@@ -188,6 +191,17 @@ static inline void mglMarkRendererDirtyBits(MGLGlMachineState *state, GLuint dir
 {
     if (!state || dirty_bits == 0u) return;
     state->dirty_bits |= dirty_bits;
+    if ((dirty_bits & DIRTY_PROGRAM) != 0u) {
+        state->fe_prog_gen++;
+    }
+    if ((dirty_bits & (DIRTY_PROGRAM | DIRTY_TEX | DIRTY_TEX_PARAM |
+                       DIRTY_TEX_BINDING | DIRTY_SAMPLER | DIRTY_BUFFER |
+                       DIRTY_BUFFER_BASE_STATE | DIRTY_IMAGE_UNIT_STATE)) != 0u) {
+        state->fe_res_gen++;
+    }
+    if ((dirty_bits & (DIRTY_FBO | DIRTY_DRAWABLE | DIRTY_TEX)) != 0u) {
+        state->fe_fbo_gen++;
+    }
 }
 
 /* The renderer has consumed `dirty_bits`; drop them. */

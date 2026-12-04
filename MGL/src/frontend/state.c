@@ -557,14 +557,38 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         }
     }
     if (blk_mask & (1u << MGL_BLK_RESOURCES)) {
-        MGLBlockResources tmp;
-        const uint32_t prev_tcount = fe->resources.texture_slot_count;
-        const uint32_t prev_bcount = fe->resources.buffer_slot_count;
         Program *mono_prog = (ctx->state.program);
         ProgramPipeline *res_pipe = (!mono_prog && (ctx->state.program_name) == 0u)
             ? (ctx->state.program_pipeline) : NULL;
         const int gl_stages[3] = { _VERTEX_SHADER, _FRAGMENT_SHADER, _COMPUTE_SHADER };
         const uint8_t v2_stages[3] = { 0u, 1u, 2u };
+        const uint64_t cur_res_gen = ctx->state.fe_res_gen;
+        const uint32_t cur_rt_epoch = mglRenderV2RuntimeEpoch();
+        uint64_t cur_uni_epoch = 0ull;
+        if (mono_prog) {
+            cur_uni_epoch = mono_prog->plain_uniform_mutation_epoch;
+        } else if (res_pipe) {
+            for (uint32_t si = 0u; si < 3u; si++) {
+                Program *sp = res_pipe->stage_programs[gl_stages[si]];
+                if (sp) cur_uni_epoch += sp->plain_uniform_mutation_epoch * (uint64_t)(si + 1u);
+            }
+        }
+        const uint64_t cur_commit_epoch =
+            ctx->fe_res_uses_arena ? mglRenderV2CommitEpoch() : 0ull;
+        const bool resources_unchanged =
+            (fe->current_sv.blk[MGL_BLK_RESOURCES] != MGL_BLOCK_ID_INVALID &&
+             !ctx->fe_res_has_sparse &&
+             ctx->fe_synced_res_prog == (void *)mono_prog &&
+             ctx->fe_synced_res_pipe == (void *)res_pipe &&
+             ctx->fe_synced_res_gen == cur_res_gen &&
+             ctx->fe_synced_res_uni_epoch == cur_uni_epoch &&
+             ctx->fe_synced_res_rt_epoch == cur_rt_epoch &&
+             (!ctx->fe_res_uses_arena ||
+              ctx->fe_synced_res_commit_epoch == cur_commit_epoch));
+        if (!resources_unchanged) {
+        MGLBlockResources tmp;
+        const uint32_t prev_tcount = fe->resources.texture_slot_count;
+        const uint32_t prev_bcount = fe->resources.buffer_slot_count;
         uint32_t tcount = 0u;
         uint32_t bcount = 0u;
         bool stage_needs_wrap[3] = { false, false, false };
@@ -573,6 +597,8 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         memset(stage_lod_bias, 0, sizeof(stage_lod_bias));
         bool used_reflected_tex = false;
         bool used_reflected_buf = false;
+        bool res_uses_arena = false;
+        bool res_has_sparse = false;
         for (uint32_t si = 0u; si < 3u; si++) {
             Program *sp_prog = mono_prog ? mono_prog
                 : (res_pipe ? res_pipe->stage_programs[gl_stages[si]] : NULL);
@@ -677,6 +703,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 for (uint32_t pi = 0u; pi < splan->entry_count && bcount < MGL_ABI_MAX_STAGE_BUFFERS; pi++) {
                     const MGLBufferPlanEntry *ent = &splan->entries[pi];
                     if (ent->flags & MGL_BP_FLAG_STRUCT_PACKED) {
+                        res_uses_arena = true;
                         const uint32_t struct_size = ent->struct_size;
                         if (struct_size == 0u || !ent->struct_members) continue;
                         const uint64_t cur_commit_epoch = mglRenderV2CommitEpoch();
@@ -824,6 +851,8 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             }
             if (mglProgramModuleView(sp_prog, gl_stages[si])->needs_sparse_residency &&
                 bcount < MGL_ABI_MAX_STAGE_BUFFERS) {
+                res_uses_arena = true;
+                res_has_sparse = true;
                 MGLSparseResidencySlot slots[TEXTURE_UNITS];
                 MGLSparseResidencyRect *rects = NULL;
                 size_t rectCount = 0u, rectCap = 0u;
@@ -977,6 +1006,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             (uint8_t)((stage_needs_lod_bias[0] ? 1u : 0u) |
                       (stage_needs_lod_bias[1] ? 2u : 0u));
         if (new_lod_bias_mask != 0u) {
+            res_uses_arena = true;
             const float max_bias = ((ctx->state.var).max_texture_lod_bias > 0.0f)
                 ? (float)(ctx->state.var).max_texture_lod_bias : 14.0f;
             const uint64_t cur_commit_epoch = mglRenderV2CommitEpoch();
@@ -1107,12 +1137,32 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             }
             mglFeStateMarkDirty(fe, MGL_BLK_RESOURCES);
         }
+        ctx->fe_synced_res_prog = (void *)mono_prog;
+        ctx->fe_synced_res_pipe = (void *)res_pipe;
+        ctx->fe_synced_res_gen = cur_res_gen;
+        ctx->fe_synced_res_uni_epoch = cur_uni_epoch;
+        ctx->fe_synced_res_rt_epoch = cur_rt_epoch;
+        ctx->fe_res_uses_arena = res_uses_arena;
+        ctx->fe_res_has_sparse = res_has_sparse;
+        ctx->fe_synced_res_commit_epoch =
+            res_uses_arena ? mglRenderV2CommitEpoch() : 0ull;
+        }
     }
     if (blk_mask & (1u << MGL_BLK_PROGRAM)) {
-        MGLBlockProgram tmp;
-        memset(&tmp, 0, sizeof(tmp));
         Program *prog = (ctx->state.program);
         ProgramPipeline *pipe = (ctx->state.program_pipeline);
+        const uint64_t cur_prog_gen = ctx->state.fe_prog_gen;
+        const uint32_t cur_rt_epoch = mglRenderV2RuntimeEpoch();
+        const bool prog_unchanged =
+            (fe->current_sv.blk[MGL_BLK_PROGRAM] != MGL_BLOCK_ID_INVALID &&
+             ctx->fe_synced_prog == (void *)prog &&
+             ctx->fe_synced_pipe == (void *)pipe &&
+             ctx->fe_synced_prog_gen == cur_prog_gen &&
+             ctx->fe_synced_prog_rt_epoch == cur_rt_epoch &&
+             ctx->fe_synced_prog_lod_bias_mask == ctx->fe_lod_bias_mask);
+        if (!prog_unchanged) {
+        MGLBlockProgram tmp;
+        memset(&tmp, 0, sizeof(tmp));
         if (prog) {
             const uint64_t pk = mglRenderProgramEnsureV2Key(prog);
             tmp.active_stage_mask = (uint32_t)prog->attached_shader_mask;
@@ -1142,6 +1192,12 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             if (prog->mesh_gs_level_gate == 11u) pflags |= 1u << 12;
             if (ctx->fe_lod_bias_mask & 1u) pflags |= 1u << 14;
             if (ctx->fe_lod_bias_mask & 2u) pflags |= 1u << 15;
+            if ((prog->shader_slots[_VERTEX_SHADER] &&
+                 mglProgramModuleView(prog, _VERTEX_SHADER)->needs_bindless_heap) ||
+                (prog->shader_slots[_FRAGMENT_SHADER] &&
+                 mglProgramModuleView(prog, _FRAGMENT_SHADER)->needs_bindless_heap)) {
+                pflags |= 1u << 16;
+            }
             tmp.flags = pflags;
         } else if (pipe) {
             uint32_t smask = 0u;
@@ -1195,10 +1251,24 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 pflags |= 1u << 13;
             if (ctx->fe_lod_bias_mask & 1u) pflags |= 1u << 14;
             if (ctx->fe_lod_bias_mask & 2u) pflags |= 1u << 15;
+            if ((pipe->stage_programs[_VERTEX_SHADER] &&
+                 mglProgramModuleView(pipe->stage_programs[_VERTEX_SHADER],
+                                      _VERTEX_SHADER)->needs_bindless_heap) ||
+                (pipe->stage_programs[_FRAGMENT_SHADER] &&
+                 mglProgramModuleView(pipe->stage_programs[_FRAGMENT_SHADER],
+                                      _FRAGMENT_SHADER)->needs_bindless_heap)) {
+                pflags |= 1u << 16;
+            }
             tmp.active_stage_mask = smask;
             tmp.flags = pflags;
         }
         mglFeCommitBlockIfChanged(fe, MGL_BLK_PROGRAM, &fe->program, &tmp, sizeof(tmp));
+        ctx->fe_synced_prog = (void *)prog;
+        ctx->fe_synced_pipe = (void *)pipe;
+        ctx->fe_synced_prog_gen = cur_prog_gen;
+        ctx->fe_synced_prog_rt_epoch = cur_rt_epoch;
+        ctx->fe_synced_prog_lod_bias_mask = ctx->fe_lod_bias_mask;
+        }
     }
     if (blk_mask & (1u << MGL_BLK_UNIFORMS)) {
         Program *prog = (ctx->state.program);
@@ -1283,9 +1353,27 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         }
     }
     if (blk_mask & (1u << MGL_BLK_FRAMEBUFFER)) {
+        Framebuffer *fbo = (ctx->state.framebuffer);
+        const uint64_t cur_fbo_gen = ctx->state.fe_fbo_gen;
+        const uint32_t cur_rt_epoch = mglRenderV2RuntimeEpoch();
+        const uint64_t cur_def_fb_epoch =
+            !fbo ? mglRenderV2DefaultFramebufferEpoch() : 0ull;
+        const bool need_drawable_check =
+            (!fbo && mglRenderV2OnlyEnabled() && ctx->platform_renderer_shell != NULL);
+        const bool fbo_unchanged =
+            (fe->current_sv.blk[MGL_BLK_FRAMEBUFFER] != MGL_BLOCK_ID_INVALID &&
+             ctx->fe_synced_fbo == (void *)fbo &&
+             ctx->fe_synced_fbo_gen == cur_fbo_gen &&
+             ctx->fe_synced_fbo_rt_epoch == cur_rt_epoch &&
+             (fbo != NULL ||
+              (ctx->fe_synced_def_fb_epoch == cur_def_fb_epoch &&
+               (!need_drawable_check ||
+                (ctx->fe_synced_fbo_has_drawable &&
+                 !mglRendererHasPendingDrawableSize(ctx->platform_renderer_shell))))));
+        if (!fbo_unchanged) {
         MGLBlockFramebuffer tmp;
         memset(&tmp, 0, sizeof(tmp));
-        Framebuffer *fbo = (ctx->state.framebuffer);
+        bool synced_has_drawable = false;
         if (!fbo) {
             /* v2-only skips processGLState, which is what acquires the
              * window drawable and publishes it. ReadPixels reads that same
@@ -1302,6 +1390,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     mglRenderV2SetDefaultFramebufferColorTexture(tex);
                     tmp.color[0].texture_id =
                         (MGLResourceId)mglRenderV2GetDrawableResourceId(tex);
+                    synced_has_drawable = (tmp.color[0].texture_id != 0u);
                 }
             }
             uint32_t def_w = 0u, def_h = 0u;
@@ -1382,6 +1471,13 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             }
         }
         mglFeCommitBlockIfChanged(fe, MGL_BLK_FRAMEBUFFER, &fe->framebuffer, &tmp, sizeof(tmp));
+        ctx->fe_synced_fbo = (void *)fbo;
+        ctx->fe_synced_fbo_gen = cur_fbo_gen;
+        ctx->fe_synced_fbo_rt_epoch = cur_rt_epoch;
+        ctx->fe_synced_def_fb_epoch =
+            !fbo ? mglRenderV2DefaultFramebufferEpoch() : 0ull;
+        ctx->fe_synced_fbo_has_drawable = synced_has_drawable;
+        }
     }
 }
 

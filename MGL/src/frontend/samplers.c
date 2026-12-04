@@ -64,6 +64,9 @@ static void mglCommitSamplerParameter(GLMContext ctx,
 
     sampler->params = *candidate;
     mglMarkSamplerParameterDirty(sampler);
+    if (ctx) {
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_SAMPLER);
+    }
 }
 
 static void mglSamplerParameterUnhandled(GLMContext ctx)

@@ -556,6 +556,7 @@ void mglDeleteTextures(GLMContext ctx, GLsizei n, const GLuint *textures)
              * crashes in later draw calls that scan FBO attachments. */
             mglHashTableForEach(&(ctx->objects.framebuffer_table),
                                 mglDetachTextureFromFramebuffers, tex);
+            mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO | DIRTY_TEX);
 
             deleteHashElement(&(ctx->objects.texture_table), name);
             if (mglTextureViewUnlink(ctx, tex)) {

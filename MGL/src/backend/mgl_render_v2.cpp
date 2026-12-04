@@ -306,6 +306,7 @@ struct V2DefaultFBState {
     uint32_t cached_width = 0u;
     uint32_t cached_height = 0u;
     MTL::PixelFormat cached_color_format = MTL::PixelFormatBGRA8Unorm;
+    std::atomic<uint64_t> epoch{1u};
 
     void set(MTL::Texture* c, MTL::Texture* d, MTL::Texture* s) {
         if (c) c->retain();
@@ -327,6 +328,7 @@ struct V2DefaultFBState {
                 cached_width = 0u;
                 cached_height = 0u;
             }
+            epoch.fetch_add(1u, std::memory_order_release);
         }
         if (old_c) old_c->release();
         if (old_d) old_d->release();
@@ -346,6 +348,7 @@ struct V2DefaultFBState {
             }
             old_c = color;
             color = c;
+            epoch.fetch_add(1u, std::memory_order_release);
         }
         if (old_c) old_c->release();
     }
@@ -3477,6 +3480,14 @@ void mglRenderV2SetDefaultFramebufferColorTexture(void* color_tex) {
     v2DefaultFBState().setColor(static_cast<MTL::Texture*>(color_tex));
 #else
     (void)color_tex;
+#endif
+}
+
+uint64_t mglRenderV2DefaultFramebufferEpoch(void) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    return v2DefaultFBState().epoch.load(std::memory_order_acquire);
+#else
+    return 0u;
 #endif
 }
 

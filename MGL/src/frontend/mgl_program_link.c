@@ -1639,6 +1639,9 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
     pptr->link_state = MGL_PROGRAM_LINK_OK;
     pptr->linked_program_separable = pptr->program_separable;
     pptr->dirty_bits |= DIRTY_PROGRAM;
+    if (ctx) {
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_PROGRAM);
+    }
     /* Cache the legacy clip-plane uniform locations (the translator injects
      * them only for VS stages that use gl_ClipVertex). */
     pptr->legacy_clip_plane_loc =
