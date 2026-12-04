@@ -29,8 +29,6 @@
 #include <list>
 #include <unordered_map>
 #include <mutex>
-#include <string>
-#include <type_traits>
 
 namespace {
 
@@ -41,15 +39,121 @@ namespace {
 // evictions still hit here.
 constexpr size_t kPSOCacheLimit = 1024;
 
+struct PipelineKeyColor {
+    uint32_t format;
+    uint32_t write_mask;
+    uint32_t src_rgb;
+    uint32_t dst_rgb;
+    uint32_t src_alpha;
+    uint32_t dst_alpha;
+    uint32_t rgb_op;
+    uint32_t alpha_op;
+};
+
+struct PipelineKeyAttrib {
+    uint32_t format;
+    uint32_t offset;
+    uint32_t stride;
+    uint32_t buffer_index;
+    uint32_t step_function;
+    uint32_t step_rate;
+};
+
+struct PipelineKey {
+    uintptr_t device;
+    uintptr_t vs;
+    uintptr_t fs;
+    uint64_t vertex_program_instance;
+    uint64_t vertex_program_generation;
+    uint64_t fragment_program_instance;
+    uint64_t fragment_program_generation;
+    uint32_t depth_format;
+    uint32_t stencil_format;
+    uint32_t rasterization_enabled;
+    uint32_t alpha_to_coverage_enabled;
+    uint32_t alpha_to_one_enabled;
+    uint32_t input_primitive_topology;
+    uint32_t blending_enabled_mask;
+    uint32_t raster_sample_count;
+    uint32_t tessellation_partition_mode;
+    uint32_t max_tessellation_factor;
+    uint32_t tessellation_factor_scale_enabled;
+    uint32_t tessellation_factor_format;
+    uint32_t tessellation_control_point_index_type;
+    uint32_t tessellation_factor_step_function;
+    uint32_t tessellation_output_winding_order;
+    uint8_t  color_count;
+    uint8_t  attrib_count;
+    size_t   hash;
+    PipelineKeyColor  colors[8];
+    PipelineKeyAttrib attribs[32];
+
+    bool operator==(const PipelineKey& o) const {
+        if (hash != o.hash ||
+            device != o.device || vs != o.vs || fs != o.fs ||
+            vertex_program_instance != o.vertex_program_instance ||
+            vertex_program_generation != o.vertex_program_generation ||
+            fragment_program_instance != o.fragment_program_instance ||
+            fragment_program_generation != o.fragment_program_generation ||
+            depth_format != o.depth_format ||
+            stencil_format != o.stencil_format ||
+            rasterization_enabled != o.rasterization_enabled ||
+            alpha_to_coverage_enabled != o.alpha_to_coverage_enabled ||
+            alpha_to_one_enabled != o.alpha_to_one_enabled ||
+            input_primitive_topology != o.input_primitive_topology ||
+            blending_enabled_mask != o.blending_enabled_mask ||
+            raster_sample_count != o.raster_sample_count ||
+            tessellation_partition_mode != o.tessellation_partition_mode ||
+            max_tessellation_factor != o.max_tessellation_factor ||
+            tessellation_factor_scale_enabled != o.tessellation_factor_scale_enabled ||
+            tessellation_factor_format != o.tessellation_factor_format ||
+            tessellation_control_point_index_type != o.tessellation_control_point_index_type ||
+            tessellation_factor_step_function != o.tessellation_factor_step_function ||
+            tessellation_output_winding_order != o.tessellation_output_winding_order ||
+            color_count != o.color_count ||
+            attrib_count != o.attrib_count) {
+            return false;
+        }
+        if (color_count > 0 &&
+            std::memcmp(colors, o.colors,
+                        static_cast<size_t>(color_count) * sizeof(PipelineKeyColor)) != 0) {
+            return false;
+        }
+        if (attrib_count > 0 &&
+            std::memcmp(attribs, o.attribs,
+                        static_cast<size_t>(attrib_count) * sizeof(PipelineKeyAttrib)) != 0) {
+            return false;
+        }
+        return true;
+    }
+};
+
+struct PipelineKeyHash {
+    size_t operator()(const PipelineKey& k) const noexcept { return k.hash; }
+};
+
+static inline uint64_t fnv1aMixBytes(uint64_t h, const void* data, size_t len) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < len; ++i) {
+        h ^= static_cast<uint64_t>(p[i]);
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+template <typename T>
+static inline uint64_t fnv1aMixValue(uint64_t h, T v) {
+    return fnv1aMixBytes(h, &v, sizeof(v));
+}
+
 struct PSOCacheEntry {
     void* pso;
-    std::list<std::string>::iterator lru;
+    std::list<const PipelineKey*>::iterator lru;
 };
 
 struct PSOCache {
-    /* PERF-010: unordered_map avoids O(log n) strcmp on hot cache hits. */
-    std::unordered_map<std::string, PSOCacheEntry> entries;
-    std::list<std::string> lru; // front = least recently used
+    std::unordered_map<PipelineKey, PSOCacheEntry, PipelineKeyHash> entries;
+    std::list<const PipelineKey*> lru; // front = least recently used
 };
 
 static std::mutex &psoCacheMutex()
@@ -63,63 +167,91 @@ PSOCache& psoCache() {
     return *cache;
 }
 
-template <typename T>
-static void appendKeyValue(std::string& key, T value)
-{
-    static_assert(std::is_trivially_copyable<T>::value,
-                  "pipeline key values must be trivially copyable");
-    char bytes[sizeof(T)];
-    std::memcpy(bytes, &value, sizeof(value));
-    key.append(bytes, sizeof(bytes));
-}
+PipelineKey makePipelineKey(const void* device, const void* vs, const void* fs,
+                            const MGLRenderPipelineDescriptorState* d) {
+    PipelineKey key{};
+    key.device = reinterpret_cast<uintptr_t>(device);
+    key.vs = reinterpret_cast<uintptr_t>(vs);
+    key.fs = reinterpret_cast<uintptr_t>(fs);
+    key.vertex_program_instance = d->vertex_program_instance;
+    key.vertex_program_generation = d->vertex_program_generation;
+    key.fragment_program_instance = d->fragment_program_instance;
+    key.fragment_program_generation = d->fragment_program_generation;
+    key.depth_format = d->depth_format;
+    key.stencil_format = d->stencil_format;
+    key.rasterization_enabled = d->rasterization_enabled;
+    key.alpha_to_coverage_enabled = d->alpha_to_coverage_enabled;
+    key.alpha_to_one_enabled = d->alpha_to_one_enabled;
+    key.input_primitive_topology = d->input_primitive_topology;
+    key.blending_enabled_mask = d->blending_enabled_mask;
+    key.raster_sample_count = d->raster_sample_count;
+    key.tessellation_partition_mode = d->tessellation_partition_mode;
+    key.max_tessellation_factor = d->max_tessellation_factor;
+    key.tessellation_factor_scale_enabled = d->tessellation_factor_scale_enabled;
+    key.tessellation_factor_format = d->tessellation_factor_format;
+    key.tessellation_control_point_index_type = d->tessellation_control_point_index_type;
+    key.tessellation_factor_step_function = d->tessellation_factor_step_function;
+    key.tessellation_output_winding_order = d->tessellation_output_winding_order;
+    const uint32_t cc = d->color_count < 8u ? d->color_count : 8u;
+    const uint32_t ac = d->attrib_count < 32u ? d->attrib_count : 32u;
+    key.color_count = static_cast<uint8_t>(cc);
+    key.attrib_count = static_cast<uint8_t>(ac);
 
-std::string pipelineKey(const void* device, const void* vs, const void* fs,
-                        const MGLRenderPipelineDescriptorState* d) {
-    std::string key;
-    key.reserve(1024);
-    appendKeyValue(key, reinterpret_cast<uintptr_t>(device));
-    appendKeyValue(key, reinterpret_cast<uintptr_t>(vs));
-    appendKeyValue(key, reinterpret_cast<uintptr_t>(fs));
-    appendKeyValue(key, d->vertex_program_instance);
-    appendKeyValue(key, d->vertex_program_generation);
-    appendKeyValue(key, d->fragment_program_instance);
-    appendKeyValue(key, d->fragment_program_generation);
-    appendKeyValue(key, d->color_count);
-    for (uint32_t i = 0; i < 8; ++i) appendKeyValue(key, d->color_format[i]);
-    appendKeyValue(key, d->depth_format);
-    appendKeyValue(key, d->stencil_format);
-    appendKeyValue(key, d->rasterization_enabled);
-    appendKeyValue(key, 0);
-    appendKeyValue(key, d->alpha_to_coverage_enabled);
-    appendKeyValue(key, d->alpha_to_one_enabled);
-    appendKeyValue(key, d->input_primitive_topology);
-    appendKeyValue(key, d->attrib_count);
-    for (uint32_t i = 0; i < 32; ++i) {
-        appendKeyValue(key, d->attrib_format[i]);
-        appendKeyValue(key, d->attrib_offset[i]);
-        appendKeyValue(key, d->attrib_stride[i]);
-        appendKeyValue(key, d->attrib_buffer_index[i]);
-        appendKeyValue(key, d->attrib_step_function[i]);
-        appendKeyValue(key, d->attrib_step_rate[i]);
+    uint64_t h = 14695981039346656037ull;
+    h = fnv1aMixValue(h, key.device);
+    h = fnv1aMixValue(h, key.vs);
+    h = fnv1aMixValue(h, key.fs);
+    h = fnv1aMixValue(h, key.vertex_program_instance);
+    h = fnv1aMixValue(h, key.vertex_program_generation);
+    h = fnv1aMixValue(h, key.fragment_program_instance);
+    h = fnv1aMixValue(h, key.fragment_program_generation);
+    h = fnv1aMixValue(h, key.depth_format);
+    h = fnv1aMixValue(h, key.stencil_format);
+    h = fnv1aMixValue(h, key.rasterization_enabled);
+    h = fnv1aMixValue(h, key.alpha_to_coverage_enabled);
+    h = fnv1aMixValue(h, key.alpha_to_one_enabled);
+    h = fnv1aMixValue(h, key.input_primitive_topology);
+    h = fnv1aMixValue(h, key.blending_enabled_mask);
+    h = fnv1aMixValue(h, key.raster_sample_count);
+    h = fnv1aMixValue(h, key.tessellation_partition_mode);
+    h = fnv1aMixValue(h, key.max_tessellation_factor);
+    h = fnv1aMixValue(h, key.tessellation_factor_scale_enabled);
+    h = fnv1aMixValue(h, key.tessellation_factor_format);
+    h = fnv1aMixValue(h, key.tessellation_control_point_index_type);
+    h = fnv1aMixValue(h, key.tessellation_factor_step_function);
+    h = fnv1aMixValue(h, key.tessellation_output_winding_order);
+    h = fnv1aMixValue(h, key.color_count);
+    h = fnv1aMixValue(h, key.attrib_count);
+
+    for (uint32_t i = 0; i < cc; ++i) {
+        key.colors[i].format = d->color_format[i];
+        key.colors[i].write_mask = d->color_write_mask[i];
+        if (d->blending_enabled_mask & (1u << i)) {
+            key.colors[i].src_rgb = d->source_rgb_blend_factor[i];
+            key.colors[i].dst_rgb = d->destination_rgb_blend_factor[i];
+            key.colors[i].src_alpha = d->source_alpha_blend_factor[i];
+            key.colors[i].dst_alpha = d->destination_alpha_blend_factor[i];
+            key.colors[i].rgb_op = d->rgb_blend_operation[i];
+            key.colors[i].alpha_op = d->alpha_blend_operation[i];
+        }
     }
-    for (uint32_t i = 0; i < 8; ++i) {
-        appendKeyValue(key, d->color_write_mask[i]);
-        appendKeyValue(key, d->source_rgb_blend_factor[i]);
-        appendKeyValue(key, d->destination_rgb_blend_factor[i]);
-        appendKeyValue(key, d->source_alpha_blend_factor[i]);
-        appendKeyValue(key, d->destination_alpha_blend_factor[i]);
-        appendKeyValue(key, d->rgb_blend_operation[i]);
-        appendKeyValue(key, d->alpha_blend_operation[i]);
+    if (cc > 0u) {
+        h = fnv1aMixBytes(h, key.colors, static_cast<size_t>(cc) * sizeof(PipelineKeyColor));
     }
-    appendKeyValue(key, d->blending_enabled_mask);
-    appendKeyValue(key, d->raster_sample_count);
-    appendKeyValue(key, d->tessellation_partition_mode);
-    appendKeyValue(key, d->max_tessellation_factor);
-    appendKeyValue(key, d->tessellation_factor_scale_enabled);
-    appendKeyValue(key, d->tessellation_factor_format);
-    appendKeyValue(key, d->tessellation_control_point_index_type);
-    appendKeyValue(key, d->tessellation_factor_step_function);
-    appendKeyValue(key, d->tessellation_output_winding_order);
+
+    for (uint32_t i = 0; i < ac; ++i) {
+        key.attribs[i].format = d->attrib_format[i];
+        key.attribs[i].offset = d->attrib_offset[i];
+        key.attribs[i].stride = d->attrib_stride[i];
+        key.attribs[i].buffer_index = d->attrib_buffer_index[i];
+        key.attribs[i].step_function = d->attrib_step_function[i];
+        key.attribs[i].step_rate = d->attrib_step_rate[i];
+    }
+    if (ac > 0u) {
+        h = fnv1aMixBytes(h, key.attribs, static_cast<size_t>(ac) * sizeof(PipelineKeyAttrib));
+    }
+
+    key.hash = static_cast<size_t>(h);
     return key;
 }
 
@@ -378,7 +510,7 @@ int createRenderPipelineInternal(
     MGLRenderPipelineDescriptorState state = *desc;
     normalizeDepthStencilFormats(&state);
 
-    std::string key = pipelineKey(dev, vsFn, fsFn, &state);
+    PipelineKey key = makePipelineKey(dev, vsFn, fsFn, &state);
     const bool archiveEligible = archive && vsFn && fsFn;
     {
         std::lock_guard<std::mutex> lock(psoCacheMutex());
@@ -489,17 +621,21 @@ int createRenderPipelineInternal(
         }
         if (cache.entries.size() >= kPSOCacheLimit) {
             for (size_t n = cache.entries.size() / 4; n > 0; --n) {
-                auto oldest = cache.entries.find(cache.lru.front());
-                static_cast<MTL::RenderPipelineState*>(oldest->second.pso)
-                    ->release();
-                cache.entries.erase(oldest);
+                const PipelineKey* oldestKey = cache.lru.front();
                 cache.lru.pop_front();
+                auto oldest = cache.entries.find(*oldestKey);
+                if (oldest != cache.entries.end()) {
+                    static_cast<MTL::RenderPipelineState*>(oldest->second.pso)
+                        ->release();
+                    cache.entries.erase(oldest);
+                }
             }
         }
         pso->retain(); // The cache holds a long-lived reference.
-        cache.lru.push_back(key);
-        cache.entries.emplace(std::move(key),
-                              PSOCacheEntry{pso, std::prev(cache.lru.end())});
+        auto inserted = cache.entries.emplace(
+            key, PSOCacheEntry{pso, cache.lru.end()});
+        cache.lru.push_back(&inserted.first->first);
+        inserted.first->second.lru = std::prev(cache.lru.end());
     }
     *pso_out = pso; // The caller owns a reference released with mglAirRelease.
     return 0;
