@@ -69,12 +69,10 @@ int mglFrontendRewriteLegacy(const char *src, int air_stage,
     const size_t len = strlen(src);
     size_t cap = len + 4096u;
     const size_t cap_max = (size_t)16u * 1024u * 1024u;
-    char *stable = NULL;
 
     for (;;) {
         char *buf = (char *)malloc(cap);
         if (!buf) {
-            free(stable);
             if (err && err_cap)
                 snprintf(err, err_cap, "legacy GLSL translation: out of memory");
             return -1;
@@ -82,36 +80,32 @@ int mglFrontendRewriteLegacy(const char *src, int air_stage,
         memcpy(buf, src, len + 1u);
         int ret = mgl_translate_legacy_glsl(buf, cap, shader_type, version,
                                             &features);
+        if (ret == -2) {
+            free(buf);
+            if (cap >= cap_max) {
+                if (err && err_cap)
+                    snprintf(err, err_cap,
+                             "legacy GLSL translation overflow (source %zu bytes)",
+                             len);
+                return -1;
+            }
+            cap *= 2u;
+            if (cap > cap_max)
+                cap = cap_max;
+            continue;
+        }
         if (ret < 0) {
             free(buf);
-            free(stable);
             if (err && err_cap)
                 snprintf(err, err_cap, "legacy GLSL translation failed");
             return -1;
         }
         if (ret == 0) {
             free(buf);
-            free(stable);
             return 0;
         }
-        if (stable && strcmp(stable, buf) == 0) {
-            free(buf);
-            *out = stable;
-            return 1;
-        }
-        free(stable);
-        stable = buf;
-        if (cap >= cap_max) {
-            free(stable);
-            if (err && err_cap)
-                snprintf(err, err_cap,
-                         "legacy GLSL translation overflow (source %zu bytes)",
-                         len);
-            return -1;
-        }
-        cap *= 2u;
-        if (cap > cap_max)
-            cap = cap_max;
+        *out = buf;
+        return 1;
     }
 }
 
@@ -162,6 +156,364 @@ uint32_t mglFrontendIRBuiltinArrayCount(const MGLIRModule *mod,
         return 8u;
     }
     return 0u;
+}
+
+enum {
+    MGL_BI_GL_POINT_SIZE = 0,
+    MGL_BI_GL_PRIMITIVE_ID,
+    MGL_BI_GL_CLIP_DISTANCE,
+    MGL_BI_GL_CULL_DISTANCE,
+    MGL_BI_GL_LAYER,
+    MGL_BI_GL_VIEWPORT_INDEX,
+    MGL_BI_GL_VERTEX_ID,
+    MGL_BI_GL_VERTEX_INDEX,
+    MGL_BI_GL_BASE_VERTEX,
+    MGL_BI_GL_BASE_VERTEX_ARB,
+    MGL_BI_GL_BASE_INSTANCE,
+    MGL_BI_GL_BASE_INSTANCE_ARB,
+    MGL_BI_GL_DRAW_ID,
+    MGL_BI_GL_DRAW_ID_ARB,
+    MGL_BI_GL_FRAG_COORD,
+    MGL_BI_GL_FRONT_FACING,
+    MGL_BI_GL_POINT_COORD,
+    MGL_BI_GL_FRAG_DEPTH,
+    MGL_BI_GL_NUM_SAMPLES,
+    MGL_BI_GL_SAMPLE_ID,
+    MGL_BI_GL_SAMPLE_POSITION,
+    MGL_BI_GL_SAMPLE_MASK,
+    MGL_BI_GL_SAMPLE_MASK_IN,
+    MGL_BI_GL_WORK_GROUP_ID,
+    MGL_BI_GL_NUM_WORK_GROUPS,
+    MGL_BI_GL_LOCAL_INVOCATION_ID,
+    MGL_BI_GL_LOCAL_INVOCATION_INDEX,
+    MGL_BI_GL_TESS_LEVEL_OUTER,
+    MGL_BI_GL_TESS_LEVEL_INNER,
+    MGL_BI_INTERPOLATE_AT_SAMPLE,
+    MGL_BI_INTERPOLATE_AT_OFFSET,
+    MGL_BI_DFDY,
+    MGL_BI_DFDY_FINE,
+    MGL_BI_DFDY_COARSE,
+    MGL_BI_SPARSE_TEXTURE_ARB,
+    MGL_BI_SPARSE_TEXTURE_LOD_ARB,
+    MGL_BI_SPARSE_TEXTURE_OFFSET_ARB,
+    MGL_BI_SPARSE_TEXTURE_LOD_OFFSET_ARB,
+    MGL_BI_SPARSE_TEXTURE_GRAD_ARB,
+    MGL_BI_SPARSE_TEXTURE_GRAD_OFFSET_ARB,
+    MGL_BI_SPARSE_TEXTURE_GATHER_ARB,
+    MGL_BI_SPARSE_TEXTURE_GATHER_OFFSET_ARB,
+    MGL_BI_SPARSE_TEXTURE_GATHER_OFFSETS_ARB,
+    MGL_BI_SPARSE_TEXEL_FETCH_ARB,
+    MGL_BI_SPARSE_TEXEL_FETCH_OFFSET_ARB,
+    MGL_BI_SPARSE_IMAGE_LOAD_ARB,
+    MGL_BI_SPARSE_TEXTURE_CLAMP_ARB,
+    MGL_BI_SPARSE_TEXTURE_OFFSET_CLAMP_ARB,
+    MGL_BI_SPARSE_TEXTURE_GRAD_CLAMP_ARB,
+    MGL_BI_SPARSE_TEXTURE_GRAD_OFFSET_CLAMP_ARB,
+    MGL_BI_TEXTURE_CLAMP_ARB,
+    MGL_BI_TEXTURE_OFFSET_CLAMP_ARB,
+    MGL_BI_TEXTURE_GRAD_CLAMP_ARB,
+    MGL_BI_TEXTURE_GRAD_OFFSET_CLAMP_ARB,
+    MGL_BI_IMAGE_LOAD,
+    MGL_BI_IMAGE_STORE,
+    MGL_BI_IMAGE_ATOMIC_ADD,
+    MGL_BI_IMAGE_ATOMIC_MIN,
+    MGL_BI_IMAGE_ATOMIC_MAX,
+    MGL_BI_IMAGE_ATOMIC_AND,
+    MGL_BI_IMAGE_ATOMIC_OR,
+    MGL_BI_IMAGE_ATOMIC_XOR,
+    MGL_BI_IMAGE_ATOMIC_EXCHANGE,
+    MGL_BI_IMAGE_ATOMIC_COMP_SWAP,
+    MGL_BI_IMAGE_ATOMIC_INC_WRAP,
+    MGL_BI_IMAGE_ATOMIC_DEC_WRAP,
+    MGL_BI_TEXTURE_SAMPLES,
+    MGL_BI_IMAGE_SAMPLES,
+    MGL_BI_COUNT
+};
+
+static int mglFrontendTrackedBuiltinIndex(const char *name)
+{
+    if (!name)
+        return -1;
+    switch (name[0]) {
+    case 'g':
+        if (name[1] != 'l' || name[2] != '_')
+            return -1;
+        {
+            const char *s = name + 3;
+            if (strcmp(s, "PointSize") == 0) return MGL_BI_GL_POINT_SIZE;
+            if (strcmp(s, "PrimitiveID") == 0) return MGL_BI_GL_PRIMITIVE_ID;
+            if (strcmp(s, "ClipDistance") == 0) return MGL_BI_GL_CLIP_DISTANCE;
+            if (strcmp(s, "CullDistance") == 0) return MGL_BI_GL_CULL_DISTANCE;
+            if (strcmp(s, "Layer") == 0) return MGL_BI_GL_LAYER;
+            if (strcmp(s, "ViewportIndex") == 0) return MGL_BI_GL_VIEWPORT_INDEX;
+            if (strcmp(s, "VertexID") == 0) return MGL_BI_GL_VERTEX_ID;
+            if (strcmp(s, "VertexIndex") == 0) return MGL_BI_GL_VERTEX_INDEX;
+            if (strcmp(s, "BaseVertex") == 0) return MGL_BI_GL_BASE_VERTEX;
+            if (strcmp(s, "BaseVertexARB") == 0) return MGL_BI_GL_BASE_VERTEX_ARB;
+            if (strcmp(s, "BaseInstance") == 0) return MGL_BI_GL_BASE_INSTANCE;
+            if (strcmp(s, "BaseInstanceARB") == 0) return MGL_BI_GL_BASE_INSTANCE_ARB;
+            if (strcmp(s, "DrawID") == 0) return MGL_BI_GL_DRAW_ID;
+            if (strcmp(s, "DrawIDARB") == 0) return MGL_BI_GL_DRAW_ID_ARB;
+            if (strcmp(s, "FragCoord") == 0) return MGL_BI_GL_FRAG_COORD;
+            if (strcmp(s, "FrontFacing") == 0) return MGL_BI_GL_FRONT_FACING;
+            if (strcmp(s, "PointCoord") == 0) return MGL_BI_GL_POINT_COORD;
+            if (strcmp(s, "FragDepth") == 0) return MGL_BI_GL_FRAG_DEPTH;
+            if (strcmp(s, "NumSamples") == 0) return MGL_BI_GL_NUM_SAMPLES;
+            if (strcmp(s, "SampleID") == 0) return MGL_BI_GL_SAMPLE_ID;
+            if (strcmp(s, "SamplePosition") == 0) return MGL_BI_GL_SAMPLE_POSITION;
+            if (strcmp(s, "SampleMask") == 0) return MGL_BI_GL_SAMPLE_MASK;
+            if (strcmp(s, "SampleMaskIn") == 0) return MGL_BI_GL_SAMPLE_MASK_IN;
+            if (strcmp(s, "WorkGroupID") == 0) return MGL_BI_GL_WORK_GROUP_ID;
+            if (strcmp(s, "NumWorkGroups") == 0) return MGL_BI_GL_NUM_WORK_GROUPS;
+            if (strcmp(s, "LocalInvocationID") == 0) return MGL_BI_GL_LOCAL_INVOCATION_ID;
+            if (strcmp(s, "LocalInvocationIndex") == 0) return MGL_BI_GL_LOCAL_INVOCATION_INDEX;
+            if (strcmp(s, "TessLevelOuter") == 0) return MGL_BI_GL_TESS_LEVEL_OUTER;
+            if (strcmp(s, "TessLevelInner") == 0) return MGL_BI_GL_TESS_LEVEL_INNER;
+        }
+        return -1;
+    case 'd':
+        if (name[1] != 'F' || name[2] != 'd' || name[3] != 'y')
+            return -1;
+        if (name[4] == '\0') return MGL_BI_DFDY;
+        if (strcmp(name + 4, "Fine") == 0) return MGL_BI_DFDY_FINE;
+        if (strcmp(name + 4, "Coarse") == 0) return MGL_BI_DFDY_COARSE;
+        return -1;
+    case 'i':
+        if (strncmp(name, "image", 5) == 0) {
+            const char *s = name + 5;
+            if (strcmp(s, "Load") == 0) return MGL_BI_IMAGE_LOAD;
+            if (strcmp(s, "Store") == 0) return MGL_BI_IMAGE_STORE;
+            if (strcmp(s, "Samples") == 0) return MGL_BI_IMAGE_SAMPLES;
+            if (strncmp(s, "Atomic", 6) == 0) {
+                const char *a = s + 6;
+                if (strcmp(a, "Add") == 0) return MGL_BI_IMAGE_ATOMIC_ADD;
+                if (strcmp(a, "Min") == 0) return MGL_BI_IMAGE_ATOMIC_MIN;
+                if (strcmp(a, "Max") == 0) return MGL_BI_IMAGE_ATOMIC_MAX;
+                if (strcmp(a, "And") == 0) return MGL_BI_IMAGE_ATOMIC_AND;
+                if (strcmp(a, "Or") == 0) return MGL_BI_IMAGE_ATOMIC_OR;
+                if (strcmp(a, "Xor") == 0) return MGL_BI_IMAGE_ATOMIC_XOR;
+                if (strcmp(a, "Exchange") == 0) return MGL_BI_IMAGE_ATOMIC_EXCHANGE;
+                if (strcmp(a, "CompSwap") == 0) return MGL_BI_IMAGE_ATOMIC_COMP_SWAP;
+                if (strcmp(a, "IncWrap") == 0) return MGL_BI_IMAGE_ATOMIC_INC_WRAP;
+                if (strcmp(a, "DecWrap") == 0) return MGL_BI_IMAGE_ATOMIC_DEC_WRAP;
+            }
+            return -1;
+        }
+        if (strcmp(name, "interpolateAtSample") == 0) return MGL_BI_INTERPOLATE_AT_SAMPLE;
+        if (strcmp(name, "interpolateAtOffset") == 0) return MGL_BI_INTERPOLATE_AT_OFFSET;
+        return -1;
+    case 's':
+        if (strncmp(name, "sparse", 6) != 0)
+            return -1;
+        {
+            const char *s = name + 6;
+            if (strcmp(s, "TextureARB") == 0) return MGL_BI_SPARSE_TEXTURE_ARB;
+            if (strcmp(s, "TextureLodARB") == 0) return MGL_BI_SPARSE_TEXTURE_LOD_ARB;
+            if (strcmp(s, "TextureOffsetARB") == 0) return MGL_BI_SPARSE_TEXTURE_OFFSET_ARB;
+            if (strcmp(s, "TextureLodOffsetARB") == 0) return MGL_BI_SPARSE_TEXTURE_LOD_OFFSET_ARB;
+            if (strcmp(s, "TextureGradARB") == 0) return MGL_BI_SPARSE_TEXTURE_GRAD_ARB;
+            if (strcmp(s, "TextureGradOffsetARB") == 0) return MGL_BI_SPARSE_TEXTURE_GRAD_OFFSET_ARB;
+            if (strcmp(s, "TextureGatherARB") == 0) return MGL_BI_SPARSE_TEXTURE_GATHER_ARB;
+            if (strcmp(s, "TextureGatherOffsetARB") == 0) return MGL_BI_SPARSE_TEXTURE_GATHER_OFFSET_ARB;
+            if (strcmp(s, "TextureGatherOffsetsARB") == 0) return MGL_BI_SPARSE_TEXTURE_GATHER_OFFSETS_ARB;
+            if (strcmp(s, "TexelFetchARB") == 0) return MGL_BI_SPARSE_TEXEL_FETCH_ARB;
+            if (strcmp(s, "TexelFetchOffsetARB") == 0) return MGL_BI_SPARSE_TEXEL_FETCH_OFFSET_ARB;
+            if (strcmp(s, "ImageLoadARB") == 0) return MGL_BI_SPARSE_IMAGE_LOAD_ARB;
+            if (strcmp(s, "TextureClampARB") == 0) return MGL_BI_SPARSE_TEXTURE_CLAMP_ARB;
+            if (strcmp(s, "TextureOffsetClampARB") == 0) return MGL_BI_SPARSE_TEXTURE_OFFSET_CLAMP_ARB;
+            if (strcmp(s, "TextureGradClampARB") == 0) return MGL_BI_SPARSE_TEXTURE_GRAD_CLAMP_ARB;
+            if (strcmp(s, "TextureGradOffsetClampARB") == 0) return MGL_BI_SPARSE_TEXTURE_GRAD_OFFSET_CLAMP_ARB;
+        }
+        return -1;
+    case 't':
+        if (strncmp(name, "texture", 7) != 0)
+            return -1;
+        {
+            const char *s = name + 7;
+            if (strcmp(s, "Samples") == 0) return MGL_BI_TEXTURE_SAMPLES;
+            if (strcmp(s, "ClampARB") == 0) return MGL_BI_TEXTURE_CLAMP_ARB;
+            if (strcmp(s, "OffsetClampARB") == 0) return MGL_BI_TEXTURE_OFFSET_CLAMP_ARB;
+            if (strcmp(s, "GradClampARB") == 0) return MGL_BI_TEXTURE_GRAD_CLAMP_ARB;
+            if (strcmp(s, "GradOffsetClampARB") == 0) return MGL_BI_TEXTURE_GRAD_OFFSET_CLAMP_ARB;
+        }
+        return -1;
+    default:
+        return -1;
+    }
+}
+
+static void mglFrontendRecordTrackedBuiltin(MGLTranslationUnit *tu,
+                                            const char *name,
+                                            uint32_t array_need)
+{
+    int idx = mglFrontendTrackedBuiltinIndex(name);
+    if (idx < 0)
+        return;
+    tu->builtin_scan_mask[idx >> 6] |= (1ull << (idx & 63));
+    if (array_need > 0u) {
+        if (idx == MGL_BI_GL_CLIP_DISTANCE && array_need > tu->builtin_clip_dist_max)
+            tu->builtin_clip_dist_max = array_need;
+        else if (idx == MGL_BI_GL_CULL_DISTANCE && array_need > tu->builtin_cull_dist_max)
+            tu->builtin_cull_dist_max = array_need;
+        else if (idx == MGL_BI_GL_TESS_LEVEL_OUTER && array_need > tu->builtin_tess_outer_max)
+            tu->builtin_tess_outer_max = array_need;
+        else if (idx == MGL_BI_GL_TESS_LEVEL_INNER && array_need > tu->builtin_tess_inner_max)
+            tu->builtin_tess_inner_max = array_need;
+    }
+}
+
+static void mglFrontendScanExpr(MGLTranslationUnit *tu, const MGLExpr *e);
+static void mglFrontendScanStmt(MGLTranslationUnit *tu, const MGLStmt *st);
+
+static void mglFrontendScanDecl(MGLTranslationUnit *tu, const MGLDecl *d,
+                                int top_level)
+{
+    for (; d; d = d->next_declarator) {
+        if (top_level && (d->qualifiers & MGL_AST_Q_SAMPLE))
+            tu->builtin_has_sample_qual = 1u;
+        if (d->name) {
+            uint32_t dim = (d->array_count > 0u && d->array_dims)
+                ? d->array_dims[0] : 0u;
+            mglFrontendRecordTrackedBuiltin(tu, d->name, dim);
+        }
+        if (d->init)
+            mglFrontendScanExpr(tu, d->init);
+        if (d->body)
+            mglFrontendScanStmt(tu, d->body);
+        for (uint32_t i = 0; i < d->struct_member_count; i++)
+            mglFrontendScanDecl(tu, d->struct_members[i], top_level);
+        for (uint32_t i = 0; i < d->param_count; i++)
+            mglFrontendScanDecl(tu, d->params[i], top_level);
+    }
+}
+
+static void mglFrontendScanExpr(MGLTranslationUnit *tu, const MGLExpr *e)
+{
+    if (!e)
+        return;
+    switch (e->kind) {
+    case MGL_EXPR_VAR_REF:
+        if (e->u.var_ref.name)
+            mglFrontendRecordTrackedBuiltin(tu, e->u.var_ref.name, 0u);
+        break;
+    case MGL_EXPR_MEMBER:
+        mglFrontendScanExpr(tu, e->u.member.object);
+        if (e->u.member.field)
+            mglFrontendRecordTrackedBuiltin(tu, e->u.member.field, 0u);
+        break;
+    case MGL_EXPR_INDEX:
+        if (e->u.index.object &&
+            e->u.index.index &&
+            e->u.index.index->kind == MGL_EXPR_LITERAL) {
+            const uint32_t need =
+                (uint32_t)e->u.index.index->u.literal.value + 1u;
+            if (e->u.index.object->kind == MGL_EXPR_VAR_REF &&
+                e->u.index.object->u.var_ref.name) {
+                mglFrontendRecordTrackedBuiltin(
+                    tu, e->u.index.object->u.var_ref.name, need);
+            } else if (e->u.index.object->kind == MGL_EXPR_MEMBER &&
+                       e->u.index.object->u.member.field) {
+                mglFrontendRecordTrackedBuiltin(
+                    tu, e->u.index.object->u.member.field, need);
+            }
+        }
+        mglFrontendScanExpr(tu, e->u.index.object);
+        mglFrontendScanExpr(tu, e->u.index.index);
+        break;
+    case MGL_EXPR_CALL:
+        if (e->u.call.name)
+            mglFrontendRecordTrackedBuiltin(tu, e->u.call.name, 0u);
+        for (uint32_t i = 0; i < e->u.call.arg_count; i++)
+            mglFrontendScanExpr(tu, e->u.call.args[i]);
+        mglFrontendScanExpr(tu, e->u.call.subroutine_index_expr);
+        for (uint32_t i = 0; i < 8u; ++i)
+            mglFrontendScanExpr(tu, e->u.call.subroutine_index_exprs[i]);
+        break;
+    case MGL_EXPR_UNARY:
+        mglFrontendScanExpr(tu, e->u.unary.operand);
+        break;
+    case MGL_EXPR_BINARY:
+        mglFrontendScanExpr(tu, e->u.binary.lhs);
+        mglFrontendScanExpr(tu, e->u.binary.rhs);
+        break;
+    case MGL_EXPR_ASSIGN:
+        mglFrontendScanExpr(tu, e->u.assign.lhs);
+        mglFrontendScanExpr(tu, e->u.assign.rhs);
+        break;
+    case MGL_EXPR_TERNARY:
+        mglFrontendScanExpr(tu, e->u.ternary.cond);
+        mglFrontendScanExpr(tu, e->u.ternary.then);
+        mglFrontendScanExpr(tu, e->u.ternary.else_);
+        break;
+    case MGL_EXPR_INIT_LIST:
+        for (uint32_t i = 0; i < e->u.init_list.arg_count; i++)
+            mglFrontendScanExpr(tu, e->u.init_list.args[i]);
+        break;
+    default:
+        break;
+    }
+}
+
+static void mglFrontendScanStmt(MGLTranslationUnit *tu, const MGLStmt *st)
+{
+    if (!st)
+        return;
+    switch (st->kind) {
+    case MGL_STMT_COMPOUND:
+        for (uint32_t i = 0; i < st->u.compound.count; i++)
+            mglFrontendScanStmt(tu, st->u.compound.stmts[i]);
+        break;
+    case MGL_STMT_EXPR:
+        mglFrontendScanExpr(tu, st->u.expr.expr);
+        break;
+    case MGL_STMT_DECL:
+        mglFrontendScanDecl(tu, st->u.decl.decl, 0);
+        break;
+    case MGL_STMT_IF:
+        mglFrontendScanExpr(tu, st->u.ifs.cond);
+        mglFrontendScanStmt(tu, st->u.ifs.then);
+        mglFrontendScanStmt(tu, st->u.ifs.else_);
+        break;
+    case MGL_STMT_FOR:
+        mglFrontendScanStmt(tu, st->u.loop.init);
+        mglFrontendScanExpr(tu, st->u.loop.cond);
+        mglFrontendScanExpr(tu, st->u.loop.incr);
+        mglFrontendScanStmt(tu, st->u.loop.body);
+        break;
+    case MGL_STMT_WHILE:
+    case MGL_STMT_DO_WHILE:
+        mglFrontendScanExpr(tu, st->u.whilex.cond);
+        mglFrontendScanStmt(tu, st->u.whilex.body);
+        break;
+    case MGL_STMT_SWITCH:
+        mglFrontendScanExpr(tu, st->u.switchx.cond);
+        mglFrontendScanStmt(tu, st->u.switchx.body);
+        break;
+    case MGL_STMT_CASE:
+        mglFrontendScanExpr(tu, st->u.casex.value);
+        break;
+    case MGL_STMT_RETURN:
+        mglFrontendScanExpr(tu, st->u.ret.value);
+        break;
+    default:
+        break;
+    }
+}
+
+static void mglFrontendEnsureBuiltinScan(MGLTranslationUnit *tu)
+{
+    if (!tu || tu->builtin_scan_valid)
+        return;
+    tu->builtin_scan_mask[0] = 0ull;
+    tu->builtin_scan_mask[1] = 0ull;
+    tu->builtin_clip_dist_max = 0u;
+    tu->builtin_cull_dist_max = 0u;
+    tu->builtin_tess_outer_max = 0u;
+    tu->builtin_tess_inner_max = 0u;
+    tu->builtin_has_sample_qual = 0u;
+    for (uint32_t i = 0; i < tu->decl_count; i++)
+        mglFrontendScanDecl(tu, tu->decls[i], 1);
+    tu->builtin_scan_valid = 1u;
 }
 
 static void mglFrontendNoteBuiltinUse(const MGLExpr *e, const char *name,
@@ -337,6 +689,25 @@ uint32_t mglFrontendBuiltinArrayCount(const MGLIRModule *mod,
         return ir;
     if (!tu || !name)
         return 0u;
+    int idx = mglFrontendTrackedBuiltinIndex(name);
+    if (idx >= 0) {
+        if (!tu->builtin_scan_valid)
+            mglFrontendEnsureBuiltinScan((MGLTranslationUnit *)tu);
+        if ((tu->builtin_scan_mask[idx >> 6] & (1ull << (idx & 63))) == 0ull)
+            return 0u;
+        uint32_t need = 0u;
+        if (idx == MGL_BI_GL_CLIP_DISTANCE)
+            need = tu->builtin_clip_dist_max;
+        else if (idx == MGL_BI_GL_CULL_DISTANCE)
+            need = tu->builtin_cull_dist_max;
+        else if (idx == MGL_BI_GL_TESS_LEVEL_OUTER)
+            need = tu->builtin_tess_outer_max;
+        else if (idx == MGL_BI_GL_TESS_LEVEL_INNER)
+            need = tu->builtin_tess_inner_max;
+        else
+            return 1u;
+        return need > 0u ? need : 8u;
+    }
     int used = 0;
     uint32_t need = 0u;
     for (uint32_t i = 0; i < tu->decl_count; i++)
@@ -344,25 +715,6 @@ uint32_t mglFrontendBuiltinArrayCount(const MGLIRModule *mod,
     if (!used)
         return 0u;
     return need > 0u ? need : 8u;
-}
-
-/* Recursive `sample`-qualifier search over the AST declarations. */
-static int mglFrontendDeclSampleQualified(const MGLDecl *d)
-{
-    for (; d; d = d->next_declarator) {
-        /* `sample` is only legal on interface (in/out) declarations, so the
-         * declaration-level qualifier is the whole answer -- no statement
-         * walk needed. */
-        if (d->qualifiers & MGL_AST_Q_SAMPLE)
-            return 1;
-        for (uint32_t i = 0; i < d->struct_member_count; i++)
-            if (mglFrontendDeclSampleQualified(d->struct_members[i]))
-                return 1;
-        for (uint32_t i = 0; i < d->param_count; i++)
-            if (mglFrontendDeclSampleQualified(d->params[i]))
-                return 1;
-    }
-    return 0;
 }
 
 int mglFrontendStageUsesSampleInterpolation(const MGLIRModule *mod,
@@ -378,10 +730,9 @@ int mglFrontendStageUsesSampleInterpolation(const MGLIRModule *mod,
     }
     if (!tu)
         return 0;
-    for (uint32_t i = 0; i < tu->decl_count; i++)
-        if (mglFrontendDeclSampleQualified(tu->decls[i]))
-            return 1;
-    return 0;
+    if (!tu->builtin_scan_valid)
+        mglFrontendEnsureBuiltinScan((MGLTranslationUnit *)tu);
+    return tu->builtin_has_sample_qual ? 1 : 0;
 }
 
 /* ---- Reference query over a stage's declaration bodies ---- */
@@ -825,6 +1176,7 @@ int mglFrontendSessionBuild(MGLFrontendSession *s, const char *src, int stage,
         return -1;
     }
     mglGLSLSemanticCheckDestroy(errors, error_count);
+    mglFrontendEnsureBuiltinScan(s->tu);
     s->ready = 1;
     return 0;
 }

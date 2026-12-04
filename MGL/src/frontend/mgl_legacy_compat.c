@@ -184,7 +184,7 @@ static bool code_uses_identifier(const char *src, const char *name)
  * `(void)` parameter spelling.  Returns 1 on success, 0 when no main is
  * found or the buffer would overflow. */
 static int rename_first_main(char *src, size_t src_capacity,
-                             const char *replacement)
+                             const char *replacement, bool *overflowed)
 {
     if (!src) return 0;
     const char *needle = "void";
@@ -213,6 +213,7 @@ static int rename_first_main(char *src, size_t src_capacity,
                             if ((size_t)((p - src) + used +
                                          (repl_len - name_len)) + 1 >
                                 src_capacity) {
+                                if (overflowed) *overflowed = true;
                                 return 0;
                             }
                             memmove(p + repl_len, p + name_len,
@@ -254,7 +255,8 @@ static bool code_contains(const char *src, const char *needle)
 /* ---- Identifier-aware replacement ---- */
 
 static void replace_literal(char *src, size_t src_capacity,
-                            const char *needle, const char *replacement)
+                            const char *needle, const char *replacement,
+                            bool *overflowed)
 {
     /* Literal substring replacement (no identifier-boundary check) — for
      * rewriting bracketed forms such as "_mglFragData[0]". */
@@ -272,6 +274,7 @@ static void replace_literal(char *src, size_t src_capacity,
             size_t tail_len = strlen(cursor + needle_len);
             size_t used = (size_t)(cursor - src) + needle_len + tail_len + 1;
             if (used + (size_t)diff > src_capacity) {
+                if (overflowed) *overflowed = true;
                 cursor += needle_len;
                 continue;
             }
@@ -289,7 +292,8 @@ static void replace_literal(char *src, size_t src_capacity,
 }
 
 static void replace_identifier(char *src, size_t src_capacity,
-                               const char *needle, const char *replacement)
+                               const char *needle, const char *replacement,
+                               bool *overflowed)
 {
     if (!src || !needle || !replacement || src_capacity == 0) return;
 
@@ -312,6 +316,7 @@ static void replace_identifier(char *src, size_t src_capacity,
             size_t tail_len = strlen(cursor + needle_len);
             size_t used = (size_t)(cursor - src) + needle_len + tail_len + 1;
             if (used + (size_t)diff > src_capacity) {
+                if (overflowed) *overflowed = true;
                 cursor += needle_len;
                 continue;
             }
@@ -333,7 +338,7 @@ static void replace_identifier(char *src, size_t src_capacity,
 /* ---- Declaration injection ---- */
 
 static void inject_after_version(char *src, size_t src_capacity,
-                                 const char *text)
+                                 const char *text, bool *overflowed)
 {
     if (!src || !text || src_capacity == 0) return;
 
@@ -342,9 +347,7 @@ static void inject_after_version(char *src, size_t src_capacity,
 
     size_t src_len = strlen(src);
     if (src_len + text_len + 1 > src_capacity) {
-        fprintf(stderr,
-                "[MGL] legacy_compat: injection skipped (buffer full, need %zu)\n",
-                src_len + text_len + 1);
+        if (overflowed) *overflowed = true;
         return;
     }
 
@@ -641,6 +644,7 @@ int mgl_translate_legacy_glsl(char *src,
     if (!features->needs_translation) return 0;
 
     int modified = 0;
+    bool overflowed = false;
     /* gl_FragData[0]-only rewrite state (see Step 3); consumed by the
      * fragment-output declaration injection in Step 4. */
     bool fragdataOnlyIndex0 = false;
@@ -650,13 +654,14 @@ int mgl_translate_legacy_glsl(char *src,
     /* --- Step 1: Keyword rewrites (attribute / varying) --- */
 
     if (features->has_attribute) {
-        replace_identifier(src, src_capacity, "attribute", "in");
+        replace_identifier(src, src_capacity, "attribute", "in", &overflowed);
         modified = 1;
     }
 
     if (features->has_varying) {
         const char *replacement = is_vertex ? "out" : "in";
-        replace_identifier(src, src_capacity, "varying", replacement);
+        replace_identifier(src, src_capacity, "varying", replacement,
+                           &overflowed);
         modified = 1;
     }
 
@@ -666,7 +671,7 @@ int mgl_translate_legacy_glsl(char *src,
         if (code_uses_identifier(src, s_texture_fn_map[i].legacy)) {
             replace_identifier(src, src_capacity,
                                s_texture_fn_map[i].legacy,
-                               s_texture_fn_map[i].modern);
+                               s_texture_fn_map[i].modern, &overflowed);
             modified = 1;
         }
     }
@@ -691,6 +696,7 @@ int mgl_translate_legacy_glsl(char *src,
                 long diff = (long)exp_len - (long)call_len;
                 size_t used = strlen(p);
                 if ((size_t)((p - src) + used + diff) + 1 > src_capacity) {
+                    overflowed = true;
                     break;
                 }
                 memmove(p + exp_len, p + call_len, used - call_len + 1);
@@ -708,19 +714,19 @@ int mgl_translate_legacy_glsl(char *src,
     /* gl_FragColor / gl_TexCoord / gl_FragData (fragment-specific) */
     if (features->has_gl_FragColor && is_fragment) {
         replace_identifier(src, src_capacity,
-                           "gl_FragColor", "_mglFragColor");
+                           "gl_FragColor", "_mglFragColor", &overflowed);
         modified = 1;
     }
 
     if (features->has_gl_TexCoord) {
         replace_identifier(src, src_capacity,
-                           "gl_TexCoord", "_mglTexCoord");
+                           "gl_TexCoord", "_mglTexCoord", &overflowed);
         modified = 1;
     }
 
     if (features->has_gl_FragData && is_fragment) {
         replace_identifier(src, src_capacity,
-                           "gl_FragData", "_mglFragData");
+                           "gl_FragData", "_mglFragData", &overflowed);
         modified = 1;
 
         /* gl_FragData[0]-only shaders (the common legacy pattern, incl.
@@ -743,7 +749,7 @@ int mgl_translate_legacy_glsl(char *src,
         }
         if (fragdataOnlyIndex0) {
             replace_literal(src, src_capacity,
-                            "_mglFragData[0]", "_mglFragColor");
+                            "_mglFragData[0]", "_mglFragColor", &overflowed);
             modified = 1;
         }
     }
@@ -771,7 +777,7 @@ int mgl_translate_legacy_glsl(char *src,
                 if (!new_name) continue;
             }
             replace_identifier(src, src_capacity,
-                               b->legacy_name, new_name);
+                               b->legacy_name, new_name, &overflowed);
             modified = 1;
         }
 
@@ -781,7 +787,8 @@ int mgl_translate_legacy_glsl(char *src,
             snprintf(legacy, sizeof(legacy), "gl_MultiTexCoord%d", i);
             snprintf(modern, sizeof(modern), "_mglMultiTexCoord%d", i);
             if (code_uses_identifier(src, legacy)) {
-                replace_identifier(src, src_capacity, legacy, modern);
+                replace_identifier(src, src_capacity, legacy, modern,
+                                   &overflowed);
                 modified = 1;
             }
         }
@@ -967,7 +974,7 @@ int mgl_translate_legacy_glsl(char *src,
     }
 
     if (off > 0 && off < sizeof(preamble)) {
-        inject_after_version(src, src_capacity, preamble);
+        inject_after_version(src, src_capacity, preamble, &overflowed);
         modified = 1;
     }
 
@@ -980,7 +987,8 @@ int mgl_translate_legacy_glsl(char *src,
      * after it, so disabled planes (or zero planes) never clip. */
     if (is_vertex && features->has_gl_ClipVertex &&
         !strstr(src, "_mglLegacyUserMain")) {
-        if (rename_first_main(src, src_capacity, "void _mglLegacyUserMain")) {
+        if (rename_first_main(src, src_capacity, "void _mglLegacyUserMain",
+                              &overflowed)) {
             static const char s_clip_wrapper[] =
                 "\n"
                 "uniform vec4 _mglClipPlane[8];\n"
@@ -1001,8 +1009,14 @@ int mgl_translate_legacy_glsl(char *src,
                 memcpy(src + used, s_clip_wrapper,
                        sizeof(s_clip_wrapper));
                 modified = 1;
+            } else {
+                overflowed = true;
             }
         }
+    }
+
+    if (overflowed) {
+        return -2;
     }
 
     if (modified) {

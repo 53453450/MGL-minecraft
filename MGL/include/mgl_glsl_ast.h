@@ -493,6 +493,14 @@ typedef struct MGLTranslationUnit {
      * objects at link (GLSL 4.60 §4.3: matching block redecls are legal
      * across compilation units). */
     int allow_matching_redecl;
+    /* Single-pass AST builtin cache populated by mglFrontendSessionBuild. */
+    uint64_t builtin_scan_mask[2];
+    uint32_t builtin_clip_dist_max;
+    uint32_t builtin_cull_dist_max;
+    uint32_t builtin_tess_outer_max;
+    uint32_t builtin_tess_inner_max;
+    uint8_t  builtin_has_sample_qual;
+    uint8_t  builtin_scan_valid;
 } MGLTranslationUnit;
 
 #ifdef __cplusplus
