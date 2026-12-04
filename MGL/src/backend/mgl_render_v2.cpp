@@ -10,9 +10,11 @@
 #include "mgl_aux_assets.h"
 #include "mgl_blit_plan.h"
 #include "mgl_pso_build_ops.h"
+#include "mgl_pipeline_cache_state.h"
 #include "mgl_buffer_slots.h"
 #include "encoder_shadow.h"
 
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -158,6 +160,10 @@ V2PipelineCache& v2PipelineCache() {
 }
 
 struct V2BinaryArchiveCache {
+    /* The archive is reserialized in full on exit, so its size is the exit
+     * latency. An oversized file is discarded at load and rebuilt. */
+    static constexpr uint64_t kMaxArchiveBytes = 16ull * 1024 * 1024;
+
     std::mutex mutex;
     MTL::BinaryArchive* archive = nullptr;
     std::string path;
@@ -167,18 +173,21 @@ struct V2BinaryArchiveCache {
         if (!device || !envFlagTrueDefault("MGL_V2_PSO_CACHE", true)) return;
         std::lock_guard<std::mutex> lock(mutex);
         if (archive) return;
-        const char* home = std::getenv("HOME");
-        if (!home || !home[0]) return;
-        std::string lib_dir = std::string(home) + "/Library/Caches";
-        std::string mgl_dir = lib_dir + "/MGL";
-        (void)::mkdir(lib_dir.c_str(), 0755);
-        (void)::mkdir(mgl_dir.c_str(), 0755);
-        path = mgl_dir + "/pso_v2.metallib";
+        char archive_path[PATH_MAX];
+        if (mglPipelineCacheArchiveKey(device, "v2pso", archive_path, sizeof(archive_path)) != 0 ||
+            archive_path[0] == '\0') {
+            return;
+        }
+        path = archive_path;
 
         MTL::BinaryArchiveDescriptor* desc = MTL::BinaryArchiveDescriptor::alloc()->init();
         if (!desc) return;
         struct stat st {};
-        const bool exists = (::stat(path.c_str(), &st) == 0 && st.st_size > 0);
+        bool exists = (::stat(path.c_str(), &st) == 0 && st.st_size > 0);
+        if (exists && static_cast<uint64_t>(st.st_size) > kMaxArchiveBytes) {
+            (void)mglPipelineCacheArchiveRemove(path.c_str());
+            exists = false;
+        }
         NS::Error* err = nullptr;
         if (exists) {
             NS::URL* url = NS::URL::fileURLWithPath(
@@ -2379,12 +2388,21 @@ void v2BindComputeResources(mgl::Renderer* r,
     const uint32_t tcount = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
         ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
     for (uint32_t i = 0; i < tcount; ++i) {
-        if (rb->texture_slots[i].texture_id == MGL_RESOURCE_ID_INVALID) continue;
-        const MGLBackendResource* tr =
-            mglResourceTableGetConst(res_tbl, rb->texture_slots[i].texture_id);
-        if (tr && tr->mtl_object) {
-            enc->setTexture(static_cast<MTL::Texture*>(tr->mtl_object),
-                            rb->texture_slots[i].metal_slot);
+        if (rb->texture_slots[i].texture_id != MGL_RESOURCE_ID_INVALID) {
+            const MGLBackendResource* tr =
+                mglResourceTableGetConst(res_tbl, rb->texture_slots[i].texture_id);
+            if (tr && tr->mtl_object) {
+                enc->setTexture(static_cast<MTL::Texture*>(tr->mtl_object),
+                                rb->texture_slots[i].metal_slot);
+            }
+        }
+        if (rb->texture_slots[i].sampler_id != MGL_RESOURCE_ID_INVALID) {
+            const MGLBackendResource* sr =
+                mglResourceTableGetConst(res_tbl, rb->texture_slots[i].sampler_id);
+            if (sr && sr->mtl_object) {
+                enc->setSamplerState(static_cast<MTL::SamplerState*>(sr->mtl_object),
+                                     rb->texture_slots[i].metal_slot);
+            }
         }
     }
     const uint32_t bcount = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
