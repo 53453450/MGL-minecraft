@@ -1,38 +1,80 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
 #include "resource_table.h"
 
-#include <deque>
+#include <atomic>
 #include <mutex>
 #include <new>
 #include <vector>
 
 namespace {
 
+constexpr uint32_t kPageShift = 10u;
+constexpr uint32_t kPageSize = 1u << kPageShift;
+constexpr uint32_t kPageMask = kPageSize - 1u;
+constexpr uint32_t kMaxSlots = 1u << MGL_RESOURCE_INDEX_BITS;
+constexpr uint32_t kMaxPages = kMaxSlots >> kPageShift;
+
 struct Slot {
-    uint32_t gen = 1u;
-    bool in_use = false;
+    /* (gen << 1) | in_use; published with release on alloc/free so readers
+     * observe consistent metadata and reject stale generations lock-free. */
+    std::atomic<uint32_t> gen_live{1u << 1};
+    std::atomic<void*> mtl_object{nullptr};
     MGLBackendResource res = {};
+};
+
+struct Page {
+    Slot slots[kPageSize];
 };
 
 }  // namespace
 
 struct MGLResourceTable {
-    mutable std::mutex mutex;
-    std::deque<Slot> slots; /* slot 0 reserved as invalid; deque preserves pointers on growth */
+    mutable std::mutex mutex; /* guards mutations (alloc/replace/free/drain) */
+    std::atomic<Page*> pages[kMaxPages];
+    uint32_t next_index = 1u; /* slot 0 reserved as invalid */
     std::vector<uint32_t> free_list;
-    uint32_t live_count = 0u;
+    std::atomic<uint32_t> live_count{0u};
+    std::atomic<uint64_t> replace_epoch{0u};
     MGLResourceRetainFn retain_fn = nullptr;
     MGLResourceReleaseFn release_fn = nullptr;
     /* Objects replaced/freed while packets may still be queued.  Released by
      * mglResourceTableDrainDeferred() once the encoder has caught up. */
     std::vector<void*> deferred;
+
+    MGLResourceTable() {
+        for (uint32_t i = 0u; i < kMaxPages; ++i) {
+            pages[i].store(nullptr, std::memory_order_relaxed);
+        }
+    }
+
+    Slot* ensureSlotLocked(uint32_t idx) {
+        const uint32_t page_idx = idx >> kPageShift;
+        if (page_idx >= kMaxPages) return nullptr;
+        Page* page = pages[page_idx].load(std::memory_order_relaxed);
+        if (!page) {
+            page = new (std::nothrow) Page();
+            if (!page) return nullptr;
+            pages[page_idx].store(page, std::memory_order_release);
+        }
+        return &page->slots[idx & kPageMask];
+    }
+
+    Slot* findSlotAcquire(uint32_t idx) const {
+        if (idx == 0u || idx >= kMaxSlots) return nullptr;
+        Page* page = pages[idx >> kPageShift].load(std::memory_order_acquire);
+        if (!page) return nullptr;
+        return &page->slots[idx & kPageMask];
+    }
 };
 
 MGLResourceTable* mglResourceTableCreate(uint32_t initial_capacity) {
     (void)initial_capacity;
     auto* table = new (std::nothrow) MGLResourceTable();
     if (!table) return nullptr;
-    table->slots.emplace_back(); /* slot 0 = invalid */
+    if (!table->ensureSlotLocked(0u)) {
+        delete table;
+        return nullptr;
+    }
     return table;
 }
 
@@ -48,32 +90,46 @@ void mglResourceTableSetOwnership(MGLResourceTable* table,
 void mglResourceTableDrainDeferred(MGLResourceTable* table) {
     if (!table) return;
     std::vector<void*> pending;
+    MGLResourceReleaseFn release_fn = nullptr;
     {
         std::lock_guard<std::mutex> lock(table->mutex);
         pending.swap(table->deferred);
+        release_fn = table->release_fn;
     }
-    if (table->release_fn) {
-        for (void* object : pending) table->release_fn(object);
+    if (release_fn) {
+        for (void* object : pending) release_fn(object);
     }
 }
 
 void mglResourceTableDestroy(MGLResourceTable* table) {
     if (!table) return;
     std::vector<void*> owned;
+    MGLResourceReleaseFn release_fn = nullptr;
     {
         std::lock_guard<std::mutex> lock(table->mutex);
-        for (size_t i = 1u; i < table->slots.size(); ++i) {
-            Slot& s = table->slots[i];
-            if (s.in_use && s.res.mtl_object) owned.push_back(s.res.mtl_object);
+        release_fn = table->release_fn;
+        for (uint32_t p = 0u; p < kMaxPages; ++p) {
+            Page* page = table->pages[p].load(std::memory_order_relaxed);
+            if (!page) continue;
+            const uint32_t start = (p == 0u) ? 1u : 0u;
+            for (uint32_t i = start; i < kPageSize; ++i) {
+                Slot& s = page->slots[i];
+                const uint32_t gl = s.gen_live.load(std::memory_order_relaxed);
+                if ((gl & 1u) != 0u && s.res.mtl_object) {
+                    owned.push_back(s.res.mtl_object);
+                }
+            }
+            delete page;
+            table->pages[p].store(nullptr, std::memory_order_relaxed);
         }
         owned.insert(owned.end(), table->deferred.begin(), table->deferred.end());
         table->deferred.clear();
-        table->slots.clear();
         table->free_list.clear();
+        table->live_count.store(0u, std::memory_order_relaxed);
     }
     /* Release outside the lock: ObjC dealloc can re-enter other subsystems. */
-    if (table->release_fn) {
-        for (void* object : owned) table->release_fn(object);
+    if (release_fn) {
+        for (void* object : owned) release_fn(object);
     }
     delete table;
 }
@@ -92,40 +148,74 @@ MGLResourceId mglResourceTableAlloc(MGLResourceTable* table,
         idx = table->free_list.back();
         table->free_list.pop_back();
     } else {
-        if (table->slots.size() >= (1u << MGL_RESOURCE_INDEX_BITS)) {
+        if (table->next_index >= kMaxSlots) {
             return MGL_RESOURCE_ID_INVALID;
         }
-        idx = static_cast<uint32_t>(table->slots.size());
-        table->slots.emplace_back();
+        idx = table->next_index++;
     }
-    Slot& s = table->slots[idx];
-    s.in_use = true;
-    s.res.kind = kind;
-    s.res.mtl_object = (mtl_object && table->retain_fn)
-                           ? table->retain_fn(mtl_object)
-                           : mtl_object;
-    s.res.size_bytes = size_bytes;
-    s.res.last_used_timeline = 0u;
-    s.res.pin_shared = pin_shared;
-    table->live_count++;
-    return mglResourceIdMake(idx, s.gen);
+    Slot* s = table->ensureSlotLocked(idx);
+    if (!s) {
+        if (idx + 1u == table->next_index) {
+            table->next_index--;
+        } else {
+            table->free_list.push_back(idx);
+        }
+        return MGL_RESOURCE_ID_INVALID;
+    }
+    void* retained = (mtl_object && table->retain_fn)
+                         ? table->retain_fn(mtl_object)
+                         : mtl_object;
+    const uint32_t gen = s->gen_live.load(std::memory_order_relaxed) >> 1;
+    s->res.kind = kind;
+    s->res.mtl_object = retained;
+    s->res.size_bytes = size_bytes;
+    s->res.last_used_timeline = 0u;
+    s->res.pin_shared = pin_shared;
+    s->mtl_object.store(retained, std::memory_order_relaxed);
+    s->gen_live.store((gen << 1) | 1u, std::memory_order_release);
+    table->live_count.fetch_add(1u, std::memory_order_relaxed);
+    return mglResourceIdMake(idx, gen);
 }
 
 MGLBackendResource* mglResourceTableGet(MGLResourceTable* table,
                                         MGLResourceId id) {
     if (!table || id == MGL_RESOURCE_ID_INVALID) return nullptr;
-    std::lock_guard<std::mutex> lock(table->mutex);
     const uint32_t idx = mglResourceIdIndex(id);
     const uint32_t gen = mglResourceIdGen(id);
-    if (idx == 0u || idx >= table->slots.size()) return nullptr;
-    Slot& s = table->slots[idx];
-    if (!s.in_use || s.gen != gen) return nullptr;
-    return &s.res;
+    Slot* s = table->findSlotAcquire(idx);
+    if (!s) return nullptr;
+    if (s->gen_live.load(std::memory_order_acquire) != ((gen << 1) | 1u)) {
+        return nullptr;
+    }
+    return &s->res;
 }
 
 const MGLBackendResource* mglResourceTableGetConst(const MGLResourceTable* table,
                                                    MGLResourceId id) {
     return mglResourceTableGet(const_cast<MGLResourceTable*>(table), id);
+}
+
+void* mglResourceTableGetObject(const MGLResourceTable* table,
+                                MGLResourceId id) {
+    if (!table || id == MGL_RESOURCE_ID_INVALID) return nullptr;
+    const uint32_t idx = mglResourceIdIndex(id);
+    const uint32_t gen = mglResourceIdGen(id);
+    const Slot* s = table->findSlotAcquire(idx);
+    if (!s) return nullptr;
+    const uint32_t expected = (gen << 1) | 1u;
+    if (s->gen_live.load(std::memory_order_acquire) != expected) {
+        return nullptr;
+    }
+    void* obj = s->mtl_object.load(std::memory_order_acquire);
+    if (s->gen_live.load(std::memory_order_acquire) != expected) {
+        return nullptr;
+    }
+    return obj;
+}
+
+uint64_t mglResourceTableReplaceEpoch(const MGLResourceTable* table) {
+    if (!table) return 0u;
+    return table->replace_epoch.load(std::memory_order_acquire);
 }
 
 bool mglResourceTableReplaceObject(MGLResourceTable* table,
@@ -134,80 +224,77 @@ bool mglResourceTableReplaceObject(MGLResourceTable* table,
                                    uint64_t new_size_bytes,
                                    void** old_mtl_object_out,
                                    MGLTimelineValue* old_timeline_out) {
-    /* Owning mode: the outgoing object is parked in the deferred list because
-     * packets queued before this swap may still dereference it while encoding;
-     * it is released by the next mglResourceTableDrainDeferred(). */
     if (old_mtl_object_out) *old_mtl_object_out = nullptr;
     if (old_timeline_out) *old_timeline_out = 0u;
     if (!table || id == MGL_RESOURCE_ID_INVALID) return false;
-    void* replaced_object = nullptr;
-    bool replaced = false;
-    {
-        std::lock_guard<std::mutex> lock(table->mutex);
-        const uint32_t idx = mglResourceIdIndex(id);
-        const uint32_t gen = mglResourceIdGen(id);
-        if (idx == 0u || idx >= table->slots.size()) return false;
-        Slot& s = table->slots[idx];
-        if (!s.in_use || s.gen != gen) return false;
-        if (old_timeline_out) *old_timeline_out = s.res.last_used_timeline;
-        if (s.res.mtl_object == new_mtl_object && s.res.size_bytes == new_size_bytes) {
-            return true;
-        }
-        replaced_object = s.res.mtl_object;
-        if (!table->release_fn && old_mtl_object_out) {
-            /* Borrowed mode: report the object so the owner can retire it. */
-            *old_mtl_object_out = replaced_object;
-        }
-        s.res.mtl_object = (new_mtl_object && table->retain_fn)
-                               ? table->retain_fn(new_mtl_object)
-                               : new_mtl_object;
-        s.res.size_bytes = new_size_bytes;
-        s.res.last_used_timeline = 0u;
-        if (replaced_object && table->release_fn) {
-            /* Keep the outgoing object alive: packets queued before this swap
-             * may still dereference it while encoding.  Released by the next
-             * drain, after the encoder has caught up. */
-            table->deferred.push_back(replaced_object);
-        }
-        replaced = true;
+    std::lock_guard<std::mutex> lock(table->mutex);
+    const uint32_t idx = mglResourceIdIndex(id);
+    const uint32_t gen = mglResourceIdGen(id);
+    if (idx == 0u || idx >= table->next_index) return false;
+    Slot* s = table->findSlotAcquire(idx);
+    if (!s) return false;
+    if (s->gen_live.load(std::memory_order_relaxed) != ((gen << 1) | 1u)) {
+        return false;
     }
-    return replaced;
+    if (old_timeline_out) *old_timeline_out = s->res.last_used_timeline;
+    if (s->res.mtl_object == new_mtl_object && s->res.size_bytes == new_size_bytes) {
+        return true;
+    }
+    void* replaced_object = s->res.mtl_object;
+    if (!table->release_fn && old_mtl_object_out) {
+        *old_mtl_object_out = replaced_object;
+    }
+    void* retained = (new_mtl_object && table->retain_fn)
+                         ? table->retain_fn(new_mtl_object)
+                         : new_mtl_object;
+    s->res.mtl_object = retained;
+    s->res.size_bytes = new_size_bytes;
+    s->res.last_used_timeline = 0u;
+    s->mtl_object.store(retained, std::memory_order_release);
+    table->replace_epoch.fetch_add(1u, std::memory_order_release);
+    if (replaced_object && table->release_fn) {
+        /* Keep the outgoing object alive: packets queued before this swap
+         * may still dereference it while encoding.  Released by the next
+         * drain, after the encoder has caught up. */
+        table->deferred.push_back(replaced_object);
+    }
+    return true;
 }
 
 bool mglResourceTableFree(MGLResourceTable* table,
                           MGLResourceId id,
                           void** old_mtl_object_out,
                           MGLTimelineValue* old_timeline_out) {
-    /* Same ownership rule as ReplaceObject: the table drops its reference. */
     if (old_mtl_object_out) *old_mtl_object_out = nullptr;
     if (old_timeline_out) *old_timeline_out = 0u;
     if (!table || id == MGL_RESOURCE_ID_INVALID) return false;
-    void* freed_object = nullptr;
-    bool freed = false;
-    {
-        std::lock_guard<std::mutex> lock(table->mutex);
-        const uint32_t idx = mglResourceIdIndex(id);
-        const uint32_t gen = mglResourceIdGen(id);
-        if (idx == 0u || idx >= table->slots.size()) return false;
-        Slot& s = table->slots[idx];
-        if (!s.in_use || s.gen != gen) return false;
-        if (old_timeline_out) *old_timeline_out = s.res.last_used_timeline;
-        freed_object = s.res.mtl_object;
-        if (!table->release_fn && old_mtl_object_out) {
-            *old_mtl_object_out = freed_object;
-        }
-        s.in_use = false;
-        s.res = {};
-        s.gen = (s.gen + 1u) & MGL_RESOURCE_GEN_MASK;
-        if (s.gen == 0u) s.gen = 1u;
-        table->free_list.push_back(idx);
-        table->live_count--;
-        if (freed_object && table->release_fn) {
-            table->deferred.push_back(freed_object);
-        }
-        freed = true;
+    std::lock_guard<std::mutex> lock(table->mutex);
+    const uint32_t idx = mglResourceIdIndex(id);
+    const uint32_t gen = mglResourceIdGen(id);
+    if (idx == 0u || idx >= table->next_index) return false;
+    Slot* s = table->findSlotAcquire(idx);
+    if (!s) return false;
+    if (s->gen_live.load(std::memory_order_relaxed) != ((gen << 1) | 1u)) {
+        return false;
     }
-    return freed;
+    if (old_timeline_out) *old_timeline_out = s->res.last_used_timeline;
+    void* freed_object = s->res.mtl_object;
+    if (!table->release_fn && old_mtl_object_out) {
+        *old_mtl_object_out = freed_object;
+    }
+    uint32_t next_gen = (gen + 1u) & MGL_RESOURCE_GEN_MASK;
+    if (next_gen == 0u) next_gen = 1u;
+    /* Invalidate generation before clearing mtl_object so lock-free readers
+     * reject this handle before/during slot retirement. */
+    s->gen_live.store(next_gen << 1, std::memory_order_release);
+    s->mtl_object.store(nullptr, std::memory_order_release);
+    s->res = {};
+    table->free_list.push_back(idx);
+    table->live_count.fetch_sub(1u, std::memory_order_relaxed);
+    if (freed_object && table->release_fn) {
+        table->deferred.push_back(freed_object);
+    }
+    return true;
 }
 
 bool mglResourceTableFreeImmediate(MGLResourceTable* table,
@@ -219,17 +306,21 @@ bool mglResourceTableFreeImmediate(MGLResourceTable* table,
         std::lock_guard<std::mutex> lock(table->mutex);
         const uint32_t idx = mglResourceIdIndex(id);
         const uint32_t gen = mglResourceIdGen(id);
-        if (idx == 0u || idx >= table->slots.size()) return false;
-        Slot& s = table->slots[idx];
-        if (!s.in_use || s.gen != gen) return false;
-        freed_object = s.res.mtl_object;
+        if (idx == 0u || idx >= table->next_index) return false;
+        Slot* s = table->findSlotAcquire(idx);
+        if (!s) return false;
+        if (s->gen_live.load(std::memory_order_relaxed) != ((gen << 1) | 1u)) {
+            return false;
+        }
+        freed_object = s->res.mtl_object;
         release_fn = table->release_fn;
-        s.in_use = false;
-        s.res = {};
-        s.gen = (s.gen + 1u) & MGL_RESOURCE_GEN_MASK;
-        if (s.gen == 0u) s.gen = 1u;
+        uint32_t next_gen = (gen + 1u) & MGL_RESOURCE_GEN_MASK;
+        if (next_gen == 0u) next_gen = 1u;
+        s->gen_live.store(next_gen << 1, std::memory_order_release);
+        s->mtl_object.store(nullptr, std::memory_order_release);
+        s->res = {};
         table->free_list.push_back(idx);
-        table->live_count--;
+        table->live_count.fetch_sub(1u, std::memory_order_relaxed);
     }
     if (freed_object && release_fn) {
         release_fn(freed_object);
@@ -239,6 +330,5 @@ bool mglResourceTableFreeImmediate(MGLResourceTable* table,
 
 uint32_t mglResourceTableLiveCount(const MGLResourceTable* table) {
     if (!table) return 0u;
-    std::lock_guard<std::mutex> lock(table->mutex);
-    return table->live_count;
+    return table->live_count.load(std::memory_order_acquire);
 }

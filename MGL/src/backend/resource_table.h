@@ -51,6 +51,14 @@ MGLBackendResource *mglResourceTableGet(MGLResourceTable *table,
 const MGLBackendResource *mglResourceTableGetConst(const MGLResourceTable *table,
                                                    MGLResourceId id);
 
+/* Lock-free O(1) lookup returning the slot's Metal object pointer by value. */
+void *mglResourceTableGetObject(const MGLResourceTable *table,
+                                MGLResourceId id);
+
+/* Monotonic counter incremented whenever ReplaceObject swaps an existing id's
+ * underlying Metal object, allowing encoder caches to detect in-place swaps. */
+uint64_t mglResourceTableReplaceEpoch(const MGLResourceTable *table);
+
 /* Buffer renaming: swap the underlying Metal object on an existing ResourceId.
  * Owning mode (release hook installed): the table retains the incoming object
  * and parks the previous one until the next drain, so `old_mtl_object_out`

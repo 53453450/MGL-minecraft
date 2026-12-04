@@ -1,29 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
 #include "hazard_tracker.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <new>
-#include <unordered_map>
 
 namespace {
-
-struct SubresourceKey {
-    MGLResourceId res_id;
-    uint32_t mip;
-    uint32_t layer;
-
-    bool operator==(const SubresourceKey& o) const {
-        return res_id == o.res_id && mip == o.mip && layer == o.layer;
-    }
-};
-
-struct SubresourceKeyHash {
-    size_t operator()(const SubresourceKey& k) const {
-        uint64_t h = static_cast<uint64_t>(k.res_id) * 1099511628211ull;
-        h ^= (static_cast<uint64_t>(k.mip) << 32) | k.layer;
-        h ^= h >> 33;
-        return static_cast<size_t>(h);
-    }
-};
 
 struct SubresourceState {
     uint32_t last_write_pass_id = 0u;
@@ -31,6 +13,23 @@ struct SubresourceState {
     uint32_t last_read_pass_id = 0u;
     uint32_t last_read_access = 0u;
 };
+
+struct FlatEntry {
+    uint32_t gen; /* matches cb_gen when occupied */
+    MGLResourceId res_id;
+    uint32_t mip;
+    uint32_t layer;
+    SubresourceState state;
+};
+
+inline uint64_t hashSubresource(MGLResourceId res_id, uint32_t mip, uint32_t layer) {
+    uint64_t h = static_cast<uint64_t>(res_id) * 1099511628211ull;
+    h ^= (static_cast<uint64_t>(mip) << 32) | layer;
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdull;
+    h ^= h >> 33;
+    return h;
+}
 
 constexpr uint32_t kWriteMask =
     MGL_ACCESS_WRITE_RT | MGL_ACCESS_WRITE_DS |
@@ -48,6 +47,7 @@ MGLPassKind passKindForOp(MGLLoweredOpKind kind) {
     case MGL_OP_RENDER_MULTI_DRAW_INDEXED:
     case MGL_OP_RENDER_DRAW_INDIRECT:
     case MGL_OP_RENDER_MESH_GS:
+    case MGL_OP_RENDER_TESS:
     case MGL_OP_RENDER_CLEAR:
         return MGL_PASS_RENDER;
     case MGL_OP_COMPUTE_DISPATCH:
@@ -63,6 +63,8 @@ MGLPassKind passKindForOp(MGLLoweredOpKind kind) {
     }
 }
 
+constexpr uint32_t kInitialTableCapacity = 256u;
+
 }  // namespace
 
 struct MGLHazardTracker {
@@ -70,13 +72,74 @@ struct MGLHazardTracker {
     MGLPassKind current_pass_kind = MGL_PASS_NONE;
     uint32_t current_pass_id = 0u;
     MGLBlockId current_fb_block = MGL_BLOCK_ID_INVALID;
-    std::unordered_map<SubresourceKey, SubresourceState, SubresourceKeyHash> states;
+
+    FlatEntry* entries = nullptr;
+    uint32_t capacity = 0u; /* always power of 2 */
+    uint32_t count = 0u;
+    uint32_t cb_gen = 1u;
+
+    ~MGLHazardTracker() {
+        std::free(entries);
+    }
+
+    bool ensureCapacity(uint32_t needed) {
+        if (capacity > 0u && (static_cast<uint64_t>(needed) * 10u) < (static_cast<uint64_t>(capacity) * 7u)) {
+            return true;
+        }
+        uint32_t new_cap = capacity ? capacity * 2u : kInitialTableCapacity;
+        while ((static_cast<uint64_t>(needed) * 10u) >= (static_cast<uint64_t>(new_cap) * 7u)) {
+            if (new_cap >= (1u << 28)) return false;
+            new_cap *= 2u;
+        }
+        auto* next = static_cast<FlatEntry*>(std::calloc(new_cap, sizeof(FlatEntry)));
+        if (!next) return false;
+        const uint32_t mask = new_cap - 1u;
+        for (uint32_t i = 0u; i < capacity; ++i) {
+            if (entries[i].gen != cb_gen) continue;
+            uint32_t slot = static_cast<uint32_t>(
+                hashSubresource(entries[i].res_id, entries[i].mip, entries[i].layer)) & mask;
+            while (next[slot].gen == cb_gen) {
+                slot = (slot + 1u) & mask;
+            }
+            next[slot] = entries[i];
+        }
+        std::free(entries);
+        entries = next;
+        capacity = new_cap;
+        return true;
+    }
+
+    uint32_t findOrInsertSlot(MGLResourceId res_id, uint32_t mip, uint32_t layer, bool* existed) {
+        const uint32_t mask = capacity - 1u;
+        uint32_t slot = static_cast<uint32_t>(hashSubresource(res_id, mip, layer)) & mask;
+        while (entries[slot].gen == cb_gen) {
+            if (entries[slot].res_id == res_id &&
+                entries[slot].mip == mip &&
+                entries[slot].layer == layer) {
+                *existed = true;
+                return slot;
+            }
+            slot = (slot + 1u) & mask;
+        }
+        entries[slot].gen = cb_gen;
+        entries[slot].res_id = res_id;
+        entries[slot].mip = mip;
+        entries[slot].layer = layer;
+        entries[slot].state = {};
+        ++count;
+        *existed = false;
+        return slot;
+    }
 };
 
 MGLHazardTracker* mglHazardTrackerCreate(bool paranoid_mode) {
     auto* ht = new (std::nothrow) MGLHazardTracker();
     if (!ht) return nullptr;
     ht->paranoid = paranoid_mode;
+    if (!ht->ensureCapacity(1u)) {
+        delete ht;
+        return nullptr;
+    }
     return ht;
 }
 
@@ -93,7 +156,14 @@ void mglHazardTrackerBeginCommandBuffer(MGLHazardTracker* ht) {
     ht->current_pass_kind = MGL_PASS_NONE;
     ht->current_pass_id = 0u;
     ht->current_fb_block = MGL_BLOCK_ID_INVALID;
-    ht->states.clear();
+    ht->count = 0u;
+    ht->cb_gen++;
+    if (ht->cb_gen == 0u) {
+        if (ht->entries && ht->capacity > 0u) {
+            std::memset(ht->entries, 0, ht->capacity * sizeof(FlatEntry));
+        }
+        ht->cb_gen = 1u;
+    }
 }
 
 MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
@@ -155,32 +225,40 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
         action.need_memory_barrier_textures = true;
     }
 
-    for (uint32_t i = 0u; i < op->usage_count; ++i) {
-        const MGLResourceUsage& u = op->usages[i];
-        SubresourceKey key{u.res_id, u.mip, u.layer};
-        auto it = ht->states.find(key);
-        if (it == ht->states.end()) continue;
-        const SubresourceState& st = it->second;
+    const uint32_t usage_count =
+        op->usage_count <= MGL_LOWERED_MAX_USAGES ? op->usage_count : MGL_LOWERED_MAX_USAGES;
+    uint32_t slots[MGL_LOWERED_MAX_USAGES];
+    const bool table_ready = (usage_count > 0u) && ht->ensureCapacity(ht->count + usage_count);
 
-        const bool op_reads = (u.access_mask & kReadMask) != 0u;
-        const bool op_writes = (u.access_mask & kWriteMask) != 0u;
+    if (table_ready) {
+        for (uint32_t i = 0u; i < usage_count; ++i) {
+            const MGLResourceUsage& u = op->usages[i];
+            bool existed = false;
+            const uint32_t slot = ht->findOrInsertSlot(u.res_id, u.mip, u.layer, &existed);
+            slots[i] = slot;
+            if (!existed) continue;
+            const SubresourceState& st = ht->entries[slot].state;
 
-        /* RAW hazard within the same pass */
-        if (op_reads && st.last_write_pass_id == ht->current_pass_id &&
-            ht->current_pass_id != 0u) {
-            if ((st.last_write_access & (MGL_ACCESS_WRITE_RT | MGL_ACCESS_WRITE_DS)) != 0u) {
-                /* Render target write -> texture read requires a RenderPass split */
-                need_split = true;
-            } else if ((st.last_write_access & MGL_ACCESS_WRITE_STORAGE) != 0u) {
-                action.need_memory_barrier_buffers = true;
-                action.need_memory_barrier_textures = true;
+            const bool op_reads = (u.access_mask & kReadMask) != 0u;
+            const bool op_writes = (u.access_mask & kWriteMask) != 0u;
+
+            /* RAW hazard within the same pass */
+            if (op_reads && st.last_write_pass_id == ht->current_pass_id &&
+                ht->current_pass_id != 0u) {
+                if ((st.last_write_access & (MGL_ACCESS_WRITE_RT | MGL_ACCESS_WRITE_DS)) != 0u) {
+                    /* Render target write -> texture read requires a RenderPass split */
+                    need_split = true;
+                } else if ((st.last_write_access & MGL_ACCESS_WRITE_STORAGE) != 0u) {
+                    action.need_memory_barrier_buffers = true;
+                    action.need_memory_barrier_textures = true;
+                }
             }
-        }
-        /* WAR / WAW hazard: reading a texture then rendering into it requires split */
-        if (op_writes && (u.access_mask & (MGL_ACCESS_WRITE_RT | MGL_ACCESS_WRITE_DS)) != 0u &&
-            st.last_read_pass_id == ht->current_pass_id &&
-            ht->current_pass_id != 0u) {
-            need_split = true;
+            /* WAR / WAW hazard: reading a texture then rendering into it requires split */
+            if (op_writes && (u.access_mask & (MGL_ACCESS_WRITE_RT | MGL_ACCESS_WRITE_DS)) != 0u &&
+                st.last_read_pass_id == ht->current_pass_id &&
+                ht->current_pass_id != 0u) {
+                need_split = true;
+            }
         }
     }
 
@@ -194,20 +272,20 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
     }
     action.new_pass_id = ht->current_pass_id;
 
-    /* Record this op's usages against current_pass_id */
-    for (uint32_t i = 0u; i < op->usage_count; ++i) {
-        const MGLResourceUsage& u = op->usages[i];
-        SubresourceKey key{u.res_id, u.mip, u.layer};
-        SubresourceState& st = ht->states[key];
-        if ((u.access_mask & kWriteMask) != 0u) {
-            st.last_write_pass_id = ht->current_pass_id;
-            st.last_write_access = u.access_mask & kWriteMask;
-        }
-        if ((u.access_mask & kReadMask) != 0u) {
-            st.last_read_pass_id = ht->current_pass_id;
-            st.last_read_access = u.access_mask & kReadMask;
+    /* Record this op's usages against current_pass_id using cached slots. */
+    if (table_ready) {
+        for (uint32_t i = 0u; i < usage_count; ++i) {
+            const MGLResourceUsage& u = op->usages[i];
+            SubresourceState& st = ht->entries[slots[i]].state;
+            if ((u.access_mask & kWriteMask) != 0u) {
+                st.last_write_pass_id = ht->current_pass_id;
+                st.last_write_access = u.access_mask & kWriteMask;
+            }
+            if ((u.access_mask & kReadMask) != 0u) {
+                st.last_read_pass_id = ht->current_pass_id;
+                st.last_read_access = u.access_mask & kReadMask;
+            }
         }
     }
     return action;
 }
-

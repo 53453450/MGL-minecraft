@@ -26,6 +26,7 @@ static void test_resource_table(void) {
     assert(ra != NULL);
     assert(ra->kind == MGL_RES_BUFFER);
     assert(ra->mtl_object == &dummy_a);
+    assert(mglResourceTableGetObject(tbl, id_a) == &dummy_a);
     assert(ra->size_bytes == 1024);
     assert(ra->pin_shared == true);
     ra->last_used_timeline = 42;
@@ -33,10 +34,13 @@ static void test_resource_table(void) {
     /* Buffer renaming: swap underlying object on same ResourceId. */
     void *old_obj = NULL;
     MGLTimelineValue old_tl = 0;
+    const uint64_t epoch0 = mglResourceTableReplaceEpoch(tbl);
     assert(mglResourceTableReplaceObject(tbl, id_a, &dummy_c, 2048, &old_obj, &old_tl));
+    assert(mglResourceTableReplaceEpoch(tbl) == epoch0 + 1u);
     assert(old_obj == &dummy_a);
     assert(old_tl == 42);
     assert(mglResourceTableGet(tbl, id_a)->mtl_object == &dummy_c);
+    assert(mglResourceTableGetObject(tbl, id_a) == &dummy_c);
     assert(mglResourceTableGet(tbl, id_a)->size_bytes == 2048);
 
     /* Free and verify stale generation is rejected. */
@@ -46,6 +50,7 @@ static void test_resource_table(void) {
     assert(old_obj == &dummy_c);
     assert(mglResourceTableLiveCount(tbl) == 1);
     assert(mglResourceTableGet(tbl, id_a) == NULL);
+    assert(mglResourceTableGetObject(tbl, id_a) == NULL);
 
     /* Re-alloc reuses slot with bumped generation. */
     MGLResourceId id_a2 = mglResourceTableAlloc(tbl, MGL_RES_BUFFER, &dummy_a, 512, false);
@@ -54,6 +59,15 @@ static void test_resource_table(void) {
     assert(mglResourceIdGen(id_a2) != mglResourceIdGen(id_a));
     assert(mglResourceTableGet(tbl, id_a) == NULL);
     assert(mglResourceTableGet(tbl, id_a2) != NULL);
+    assert(mglResourceTableGetObject(tbl, id_a2) == &dummy_a);
+
+    /* Cross-page allocation (>1024 slots) works lock-free. */
+    MGLResourceId last_id = MGL_RESOURCE_ID_INVALID;
+    for (int i = 0; i < 1200; ++i) {
+        last_id = mglResourceTableAlloc(tbl, MGL_RES_BUFFER, &dummy_b, 64, false);
+        assert(last_id != MGL_RESOURCE_ID_INVALID);
+    }
+    assert(mglResourceTableGetObject(tbl, last_id) == &dummy_b);
 
     mglResourceTableDestroy(tbl);
     printf("  [PASS] resource_table (alloc/rename/stale-gen/reuse)\n");
@@ -164,6 +178,29 @@ static void test_hazard_tracker(void) {
     MGLHazardAction a9 = mglHazardTrackerPrepareOp(ht, &op8);
     assert(a9.need_end_pass);
     assert(a9.new_pass_id == a8.new_pass_id + 1);
+
+    /* 9. New CB resets flat table via cb_gen; MGL_OP_RENDER_TESS is tracked as MGL_PASS_RENDER. */
+    mglHazardTrackerSetParanoid(ht, false);
+    mglHazardTrackerBeginCommandBuffer(ht);
+    MGLLoweredOp tess1 = make_render_op(10, MGL_RESOURCE_ID_INVALID, rt_tex,
+                                        MGL_RESOURCE_ID_INVALID, MGL_RESOURCE_ID_INVALID);
+    tess1.kind = MGL_OP_RENDER_TESS;
+    MGLHazardAction at1 = mglHazardTrackerPrepareOp(ht, &tess1);
+    assert(!at1.need_end_pass);
+    assert(at1.target_pass_kind == MGL_PASS_RENDER);
+    assert(at1.new_pass_id == 1);
+    MGLLoweredOp tess2 = make_render_op(10, MGL_RESOURCE_ID_INVALID, rt_tex,
+                                        MGL_RESOURCE_ID_INVALID, MGL_RESOURCE_ID_INVALID);
+    tess2.kind = MGL_OP_RENDER_TESS;
+    MGLHazardAction at2 = mglHazardTrackerPrepareOp(ht, &tess2);
+    assert(!at2.need_end_pass);
+    assert(at2.target_pass_kind == MGL_PASS_RENDER);
+    assert(at2.new_pass_id == 1);
+    MGLLoweredOp tess_read = make_render_op(10, rt_tex, MGL_RESOURCE_ID_INVALID,
+                                            MGL_RESOURCE_ID_INVALID, MGL_RESOURCE_ID_INVALID);
+    MGLHazardAction at3 = mglHazardTrackerPrepareOp(ht, &tess_read);
+    assert(at3.need_end_pass);
+    assert(at3.new_pass_id == 2);
 
     mglHazardTrackerDestroy(ht);
     printf("  [PASS] hazard_tracker (RT->Sample split, SSBO barrier, FBO/Compute/Blit/paranoid)\n");
