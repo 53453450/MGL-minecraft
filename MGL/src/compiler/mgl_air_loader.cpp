@@ -436,6 +436,7 @@ int createRenderPipelineInternal(
             rpd->setBinaryArchives(NS::Array::array(archive));
         }
 
+        bool nsErrRetained = false;
         if (archiveEligible) {
             pso = dev->newRenderPipelineState(
                 rpd, MTL::PipelineOptionFailOnBinaryArchiveMiss,
@@ -446,6 +447,7 @@ int createRenderPipelineInternal(
             nsErr = nullptr;
             /* PERF-029: async compile via completionHandler; GL waits on semaphore. */
             pso = mglMetalRPSAsyncWait(dev, rpd, &nsErr);
+            nsErrRetained = (nsErr != nullptr);
         }
         if (archiveMiss && mglTraceLogIsEnabled()) {
             static std::atomic<int> s_loggedArchiveMiss{0};
@@ -455,9 +457,11 @@ int createRenderPipelineInternal(
         }
         if (!pso) {
             copyError(nsErr, err, errcap);
+            if (nsErrRetained) nsErr->release();
             rpd->release();
             return -1;
         }
+        if (nsErrRetained) nsErr->release();
         if (archiveMiss) {
             NS::Error* addErr = nullptr;
             if (!archive->addRenderPipelineFunctions(rpd, &addErr)) {
