@@ -2453,56 +2453,66 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             MPM.run(module, MAM);
         };
 
-        /* Pass 1: clean up every helper function (SROA/CSE/InstCombine) so
-         * tiny GLSL helpers shrink to their true IR size before inline scoring. */
-        runCleanupPasses(false);
-
-        /* Bounded cost-based helper inlining (up to 2 rounds so A -> B -> leaf
-         * collapses cleanly): inline all single-caller internal helpers (zero
-         * code growth) and small hot helpers (<= 80 insts, capped per-function
-         * and per-module growth so exponential blowup is impossible). */
-        uint64_t moduleInlineBudget = 32000u;
-        for (int inlineRound = 0; inlineRound < 2; ++inlineRound) {
-            bool markedAny = false;
-            for (llvm::Function &f : module) {
-                if (&f == fn || f.isDeclaration() ||
-                    !f.hasInternalLinkage() ||
-                    f.hasFnAttribute(llvm::Attribute::AlwaysInline) ||
-                    f.hasFnAttribute(llvm::Attribute::NoInline)) {
-                    continue;
-                }
-                uint64_t nUses = 0u;
-                bool directCallsOnly = true;
-                for (const llvm::Use &u : f.uses()) {
-                    const auto *cb = llvm::dyn_cast<llvm::CallBase>(u.getUser());
-                    if (!cb || cb->getCalledFunction() != &f ||
-                        cb->getFunction() == &f) {
-                        directCallsOnly = false;
-                        break;
-                    }
-                    nUses++;
-                }
-                if (!directCallsOnly || nUses == 0u) {
-                    continue;
-                }
-                uint64_t nInsts = 0u;
-                for (const llvm::BasicBlock &bb : f) {
-                    nInsts += bb.size();
-                }
-                const bool singleCaller = (nUses == 1u);
-                const bool smallHot =
-                    (nInsts <= 80u) && (nInsts * nUses <= 2400u);
-                const uint64_t growth = singleCaller ? 0u : nInsts * (nUses - 1u);
-                if ((singleCaller || smallHot) && growth <= moduleInlineBudget) {
-                    f.addFnAttr(llvm::Attribute::AlwaysInline);
-                    moduleInlineBudget -= growth;
-                    markedAny = true;
-                }
-            }
-            if (!markedAny) {
+        bool hasInternalHelper = false;
+        for (const llvm::Function &f : module) {
+            if (&f != fn && !f.isDeclaration() && f.hasInternalLinkage()) {
+                hasInternalHelper = true;
                 break;
             }
+        }
+
+        if (hasInternalHelper) {
+            /* Pass 1: clean up every helper function (SROA/CSE/InstCombine) so
+             * tiny GLSL helpers shrink to their true IR size before inline scoring. */
             runCleanupPasses(false);
+
+            /* Bounded cost-based helper inlining (up to 2 rounds so A -> B -> leaf
+             * collapses cleanly): inline all single-caller internal helpers (zero
+             * code growth) and small hot helpers (<= 80 insts, capped per-function
+             * and per-module growth so exponential blowup is impossible). */
+            uint64_t moduleInlineBudget = 32000u;
+            for (int inlineRound = 0; inlineRound < 2; ++inlineRound) {
+                bool markedAny = false;
+                for (llvm::Function &f : module) {
+                    if (&f == fn || f.isDeclaration() ||
+                        !f.hasInternalLinkage() ||
+                        f.hasFnAttribute(llvm::Attribute::AlwaysInline) ||
+                        f.hasFnAttribute(llvm::Attribute::NoInline)) {
+                        continue;
+                    }
+                    uint64_t nUses = 0u;
+                    bool directCallsOnly = true;
+                    for (const llvm::Use &u : f.uses()) {
+                        const auto *cb = llvm::dyn_cast<llvm::CallBase>(u.getUser());
+                        if (!cb || cb->getCalledFunction() != &f ||
+                            cb->getFunction() == &f) {
+                            directCallsOnly = false;
+                            break;
+                        }
+                        nUses++;
+                    }
+                    if (!directCallsOnly || nUses == 0u) {
+                        continue;
+                    }
+                    uint64_t nInsts = 0u;
+                    for (const llvm::BasicBlock &bb : f) {
+                        nInsts += bb.size();
+                    }
+                    const bool singleCaller = (nUses == 1u);
+                    const bool smallHot =
+                        (nInsts <= 80u) && (nInsts * nUses <= 2400u);
+                    const uint64_t growth = singleCaller ? 0u : nInsts * (nUses - 1u);
+                    if ((singleCaller || smallHot) && growth <= moduleInlineBudget) {
+                        f.addFnAttr(llvm::Attribute::AlwaysInline);
+                        moduleInlineBudget -= growth;
+                        markedAny = true;
+                    }
+                }
+                if (!markedAny) {
+                    break;
+                }
+                runCleanupPasses(false);
+            }
         }
 
         /* Final pass: run full O2-style scalar/loop optimization (SCCP, LICM,
