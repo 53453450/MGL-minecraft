@@ -165,6 +165,32 @@ int main(void)
     assert(rb->texture_slots[1].metal_slot == 3u);
     assert(rb->buffer_slots[0].offset == 64u && rb->buffer_slots[0].size == 256u);
     mglFeStateDestroy(&rfe, rpool);
+    {
+        uint64_t rh = 0, rm = 0;
+        uint32_t rl = 0;
+        mglBlockPoolKindStats(rpool, MGL_BLK_RESOURCES, &rh, &rm, &rl);
+        assert(rm == 1u && rl == 0u);
+        assert(strcmp(mglBlockKindName(MGL_BLK_RESOURCES), "RESOURCES") == 0);
+        assert(strcmp(mglBlockKindName(MGL_BLK_UNIFORMS), "UNIFORMS") == 0);
+        MGLBlockUniforms ublk;
+        memset(&ublk, 0, sizeof(ublk));
+        ublk.arena_buffer_id = 1u;
+        ublk.vs_offset = 64u;
+        ublk.vs_size = 16u;
+        MGLBlockId uid1 = mglBlockPoolIntern(rpool, MGL_BLK_UNIFORMS, &ublk, sizeof(ublk));
+        MGLBlockId uid2 = mglBlockPoolIntern(rpool, MGL_BLK_UNIFORMS, &ublk, sizeof(ublk));
+        assert(uid1 != MGL_BLOCK_ID_INVALID && uid2 != MGL_BLOCK_ID_INVALID);
+        assert(uid1 != uid2); /* MGL_BLK_UNIFORMS bypasses global hash intern */
+        const MGLBlockUniforms *up = (const MGLBlockUniforms *)mglBlockPoolGet(
+            rpool, MGL_BLK_UNIFORMS, uid1);
+        assert(up != NULL && up->vs_offset == 64u && up->vs_size == 16u);
+        mglBlockPoolRelease(rpool, MGL_BLK_UNIFORMS, uid1);
+        mglBlockPoolRelease(rpool, MGL_BLK_UNIFORMS, uid2);
+        uint64_t uh = 0, um = 0;
+        uint32_t ul = 0;
+        mglBlockPoolKindStats(rpool, MGL_BLK_UNIFORMS, &uh, &um, &ul);
+        assert(uh == 0u && um == 2u && ul == 0u);
+    }
     mglBlockPoolDestroy(rpool);
 
     printf("test-frontend-blocks: PASS (hit_rate=%.3f, hits=%llu, misses=%llu)\n",

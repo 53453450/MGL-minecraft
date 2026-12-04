@@ -39,6 +39,14 @@ void mglBlockPoolStats(const MGLBlockPool *pool,
                        uint64_t *misses_out,
                        uint32_t *live_blocks_out);
 
+void mglBlockPoolKindStats(const MGLBlockPool *pool,
+                           MGLBlockKind kind,
+                           uint64_t *hits_out,
+                           uint64_t *misses_out,
+                           uint32_t *live_blocks_out);
+
+const char *mglBlockKindName(MGLBlockKind kind);
+
 double mglBlockPoolHitRate(const MGLBlockPool *pool);
 
 #ifdef __cplusplus

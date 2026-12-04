@@ -1201,6 +1201,19 @@ void destroyGLMContext(GLMContext ctx)
                     (unsigned long long)hits,
                     (unsigned long long)misses,
                     live);
+            for (int k = 0; k < MGL_BLK_COUNT; k++) {
+                uint64_t kh = 0u, km = 0u;
+                uint32_t kl = 0u;
+                mglBlockPoolKindStats(ctx->fe_pool, (MGLBlockKind)k, &kh, &km, &kl);
+                if (kh + km > 0u) {
+                    fprintf(stderr,
+                            "  BlockPool[%s]: hits=%llu misses=%llu live=%u\n",
+                            mglBlockKindName((MGLBlockKind)k),
+                            (unsigned long long)kh,
+                            (unsigned long long)km,
+                            kl);
+                }
+            }
         }
         mglBlockPoolDestroy(ctx->fe_pool);
         ctx->fe_pool = NULL;
