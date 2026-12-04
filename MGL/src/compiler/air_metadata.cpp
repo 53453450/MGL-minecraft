@@ -655,7 +655,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             llvm::MDString::get(ctx, "air.read"),
             llvm::MDString::get(ctx, "air.address_space"),
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                llvm::Type::getInt32Ty(ctx), 1)),
+                llvm::Type::getInt32Ty(ctx), 2)),
             llvm::MDString::get(ctx, "air.struct_type_info"), sti,
             llvm::MDString::get(ctx, "air.arg_type_size"),
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, bufferSize)),
@@ -750,7 +750,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                     llvm::MDString::get(ctx, "air.read"),
                     llvm::MDString::get(ctx, "air.address_space"),
                     llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                        llvm::Type::getInt32Ty(ctx), 1)),
+                        llvm::Type::getInt32Ty(ctx), 2)),
                     llvm::MDString::get(ctx, "air.arg_type_size"),
                     llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                         llvm::Type::getInt32Ty(ctx), bsize)),
@@ -1510,9 +1510,9 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 llvm::MDString::get(ctx, "air.read"),
                 llvm::MDString::get(ctx, "air.address_space"),
                 llvm::ConstantAsMetadata::get(
-                    llvm::ConstantInt::get(i32, 1)),
+                    llvm::ConstantInt::get(i32, 2)),
                 llvm::MDString::get(ctx, "air.arg_type_name"),
-                llvm::MDString::get(ctx, "device uchar*"),
+                llvm::MDString::get(ctx, "constant uchar*"),
                 llvm::MDString::get(ctx, "air.arg_name"),
                 llvm::MDString::get(ctx, needFragCoordParams
                                             ? "mgl_fragcoord_params"
@@ -2032,7 +2032,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
             llvm::MDString::get(ctx, "air.read"),
             llvm::MDString::get(ctx, "air.address_space"),
-            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 2)),
             llvm::MDString::get(ctx, "air.arg_type_size"),
             llvm::ConstantAsMetadata::get(
                 llvm::ConstantInt::get(i32, packBytes)),

@@ -3268,8 +3268,21 @@ void *mglTextureCreateFromGLTexture(void *renderer, Texture *tex,
     /* The heap outlives this call: page commitment needs it and the texture's
      * destroy path releases it. */
     if (texture && createCtx.out_heap) {
+        void *old_heap = tex->sparse_heap;
+        const uint64_t old_next_tile = tex->sparse_heap_next_tile;
+        MGLSparseHeapRange *old_ranges = tex->sparse_heap_ranges;
+        const GLuint old_range_count = tex->sparse_heap_range_count;
+        const GLuint old_range_cap = tex->sparse_heap_range_cap;
+        uint8_t *old_used = tex->sparse_heap_used;
+        const uint64_t old_used_cap = tex->sparse_heap_used_cap;
+
         tex->sparse_heap = createCtx.out_heap;
         tex->sparse_heap_next_tile = 0;
+        tex->sparse_heap_ranges = NULL;
+        tex->sparse_heap_range_count = 0;
+        tex->sparse_heap_range_cap = 0;
+        tex->sparse_heap_used = NULL;
+        tex->sparse_heap_used_cap = 0;
         if (tex->sparse_commit_count > 0u &&
             mglSparseReplayCommitments(tex, texture) != 0) {
             fprintf(stderr,
@@ -3277,8 +3290,22 @@ void *mglTextureCreateFromGLTexture(void *renderer, Texture *tex,
                     (unsigned)tex->name);
             mglSafeReleaseMetalObj(&texture);
             mglSafeReleaseMetalObj(&tex->sparse_heap);
+            free(tex->sparse_heap_ranges);
+            free(tex->sparse_heap_used);
+            tex->sparse_heap = old_heap;
+            tex->sparse_heap_next_tile = old_next_tile;
+            tex->sparse_heap_ranges = old_ranges;
+            tex->sparse_heap_range_count = old_range_count;
+            tex->sparse_heap_range_cap = old_range_cap;
+            tex->sparse_heap_used = old_used;
+            tex->sparse_heap_used_cap = old_used_cap;
             return NULL;
         }
+        if (old_heap) {
+            mglSafeReleaseMetalObj(&old_heap);
+        }
+        free(old_ranges);
+        free(old_used);
     }
 
     // CRITICAL FIX: Validate texture creation result instead of asserting
@@ -3362,7 +3389,11 @@ void *mglTextureCreateFromGLTexture(void *renderer, Texture *tex,
         tex->dirty_bits &= ~(DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_ACCESS);
         tex->dirty_bits |= DIRTY_TEXTURE_DATA;
     } else {
-        tex->dirty_bits = 0;
+        /* Storage is current.  Sampler parameters (compare func, wrap,
+         * filter) are a separate Metal object and may have changed since
+         * that object was built; keep PARAM so the next bind rebuilds it. */
+        tex->dirty_bits &= ~(DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA |
+                             DIRTY_TEXTURE_ACCESS);
     }
 
     mglTextureLogMipDiagnostics(renderer, tex,

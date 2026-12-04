@@ -150,6 +150,8 @@ struct MGLTextureBackend {
  * finish with the previous one. */
 struct MGLImageUnitBackend {
     void *view; /* retained MTL::Texture, or NULL */
+    /* Registered v2 MGLResourceId for `view` in MGLV2Runtime (0 = unregistered). */
+    uint32_t v2_view_resource_id;
 };
 
 /* Buffer: cold state that is not the buffer's own MTLBuffer. */

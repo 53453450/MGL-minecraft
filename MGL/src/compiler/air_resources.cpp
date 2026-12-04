@@ -324,7 +324,7 @@ llvm::Value *bufferLoad(Codegen &cg, uint32_t offset, llvm::Type *loadTy) {
     }
     llvm::Value *p = cg.b->CreateGEP(cg.b->getInt8Ty(), cg.bufferPtr,
                                      cg.b->getInt64(offset));
-    p = cg.b->CreateBitCast(p, loadTy->getPointerTo(1));
+    p = cg.b->CreateBitCast(p, loadTy->getPointerTo(p->getType()->getPointerAddressSpace()));
     return cg.b->CreateAlignedLoad(loadTy, p, align);
 }
 
@@ -342,7 +342,7 @@ void bufferStore(Codegen &cg, uint32_t offset, llvm::Type *storeTy,
     }
     llvm::Value *p = cg.b->CreateGEP(cg.b->getInt8Ty(), cg.bufferPtr,
                                      cg.b->getInt64(offset));
-    p = cg.b->CreateBitCast(p, storeTy->getPointerTo(1));
+    p = cg.b->CreateBitCast(p, storeTy->getPointerTo(p->getType()->getPointerAddressSpace()));
     cg.b->CreateAlignedStore(val, p, align);
 }
 
@@ -922,7 +922,7 @@ llvm::Value *emitUBOMatrixLoad(Codegen &cg, llvm::Value *base,
                 cg.b->CreateAdd(off, cg.b->getInt64((uint64_t)r * stride));
             llvm::Value *rp =
                 cg.b->CreateGEP(cg.b->getInt8Ty(), base, rowOff);
-            rp = cg.b->CreateBitCast(rp, rowTy->getPointerTo(1));
+            rp = cg.b->CreateBitCast(rp, rowTy->getPointerTo(rp->getType()->getPointerAddressSpace()));
             rows.push_back(cg.b->CreateAlignedLoad(rowTy, rp, align));
         }
         for (uint32_t c = 0; c < vt.cols; c++) {
@@ -942,7 +942,7 @@ llvm::Value *emitUBOMatrixLoad(Codegen &cg, llvm::Value *base,
             cg.b->CreateAdd(off, cg.b->getInt64((uint64_t)c * stride));
         llvm::Value *cp =
             cg.b->CreateGEP(cg.b->getInt8Ty(), base, colOff);
-        cp = cg.b->CreateBitCast(cp, colTy->getPointerTo(1));
+        cp = cg.b->CreateBitCast(cp, colTy->getPointerTo(cp->getType()->getPointerAddressSpace()));
         llvm::Value *col = cg.b->CreateAlignedLoad(colTy, cp, align);
         v = cg.b->CreateInsertValue(v, col, c);
     }
@@ -978,7 +978,7 @@ static void emitUBOMatrixStore(Codegen &cg, llvm::Value *base,
                 cg.b->CreateAdd(off, cg.b->getInt64((uint64_t)r * stride));
             llvm::Value *rp =
                 cg.b->CreateGEP(cg.b->getInt8Ty(), base, rowOff);
-            rp = cg.b->CreateBitCast(rp, rowTy->getPointerTo(1));
+            rp = cg.b->CreateBitCast(rp, rowTy->getPointerTo(rp->getType()->getPointerAddressSpace()));
             cg.b->CreateAlignedStore(row, rp, align);
         }
         return;
@@ -992,7 +992,7 @@ static void emitUBOMatrixStore(Codegen &cg, llvm::Value *base,
             cg.b->CreateAdd(off, cg.b->getInt64((uint64_t)c * stride));
         llvm::Value *cp =
             cg.b->CreateGEP(cg.b->getInt8Ty(), base, colOff);
-        cp = cg.b->CreateBitCast(cp, colTy->getPointerTo(1));
+        cp = cg.b->CreateBitCast(cp, colTy->getPointerTo(cp->getType()->getPointerAddressSpace()));
         cg.b->CreateAlignedStore(col, cp, align);
     }
 }
@@ -1014,7 +1014,7 @@ llvm::Value *emitUBOLeafLoad(Codegen &cg, llvm::Value *base,
     if (ct && (ct->kind == MGLIR_TYPE_SAMPLER || ct->kind == MGLIR_TYPE_IMAGE)) {
         llvm::Type *i64 = llvm::Type::getInt64Ty(*cg.ctx);
         llvm::Value *p = cg.b->CreateGEP(cg.b->getInt8Ty(), base, off);
-        p = cg.b->CreateBitCast(p, i64->getPointerTo(1));
+        p = cg.b->CreateBitCast(p, i64->getPointerTo(p->getType()->getPointerAddressSpace()));
         return cg.b->CreateAlignedLoad(i64, p, llvm::Align(8));
     }
     llvm::Type *t = llvmType(vt, *cg.ctx);
@@ -1024,7 +1024,7 @@ llvm::Value *emitUBOLeafLoad(Codegen &cg, llvm::Value *base,
     if (vt.vec && vt.scalar == MGLIR_SCALAR_BOOL) {
         llvm::Type *wordsTy = llvm::FixedVectorType::get(
             llvm::Type::getInt32Ty(*cg.ctx), vt.vec);
-        p = cg.b->CreateBitCast(p, wordsTy->getPointerTo(1));
+        p = cg.b->CreateBitCast(p, wordsTy->getPointerTo(p->getType()->getPointerAddressSpace()));
         llvm::Value *words = cg.b->CreateAlignedLoad(wordsTy, p, align);
         return cg.b->CreateICmpNE(
             words, llvm::ConstantAggregateZero::get(wordsTy));
@@ -1033,7 +1033,7 @@ llvm::Value *emitUBOLeafLoad(Codegen &cg, llvm::Value *base,
         /* std140 bool is a 32-bit word; an i1 load is not defined for
          * buffer address space on Metal. */
         llvm::Type *i32 = llvm::Type::getInt32Ty(*cg.ctx);
-        p = cg.b->CreateBitCast(p, i32->getPointerTo(1));
+        p = cg.b->CreateBitCast(p, i32->getPointerTo(p->getType()->getPointerAddressSpace()));
         llvm::Value *word =
             cg.b->CreateAlignedLoad(i32, p, llvm::Align(4));
         return cg.b->CreateICmpNE(word, cg.b->getInt32(0));
@@ -1047,7 +1047,7 @@ llvm::Value *emitUBOLeafLoad(Codegen &cg, llvm::Value *base,
         for (uint32_t i = 0; i < vt.vec; i++) {
             llvm::Value *ep = cg.b->CreateGEP(
                 cg.b->getInt8Ty(), p, cg.b->getInt64((uint64_t)i * 8u));
-            ep = cg.b->CreateBitCast(ep, i64->getPointerTo(1));
+            ep = cg.b->CreateBitCast(ep, i64->getPointerTo(ep->getType()->getPointerAddressSpace()));
             llvm::Value *bits =
                 cg.b->CreateAlignedLoad(i64, ep, llvm::Align(8));
             res = cg.b->CreateInsertElement(
@@ -1057,10 +1057,10 @@ llvm::Value *emitUBOLeafLoad(Codegen &cg, llvm::Value *base,
     }
     if (vt.scalar == MGLIR_SCALAR_DOUBLE && !vt.vec && !vt.isMatrix()) {
         llvm::Type *i64 = llvm::Type::getInt64Ty(*cg.ctx);
-        p = cg.b->CreateBitCast(p, i64->getPointerTo(1));
+        p = cg.b->CreateBitCast(p, i64->getPointerTo(p->getType()->getPointerAddressSpace()));
         return cg.b->CreateAlignedLoad(i64, p, llvm::Align(8));
     }
-    p = cg.b->CreateBitCast(p, t->getPointerTo(1));
+    p = cg.b->CreateBitCast(p, t->getPointerTo(p->getType()->getPointerAddressSpace()));
     return cg.b->CreateAlignedLoad(t, p, align);
 }
 
@@ -1084,14 +1084,14 @@ static void emitUBOLeafStore(Codegen &cg, llvm::Value *base,
         llvm::Type *wordsTy = llvm::FixedVectorType::get(
             llvm::Type::getInt32Ty(*cg.ctx), vt.vec);
         llvm::Value *words = cg.b->CreateZExt(v, wordsTy);
-        llvm::Value *p = cg.b->CreateBitCast(base, wordsTy->getPointerTo(1));
+        llvm::Value *p = cg.b->CreateBitCast(base, wordsTy->getPointerTo(base->getType()->getPointerAddressSpace()));
         cg.b->CreateAlignedStore(words, p, align);
         return;
     }
     if (vt.scalar == MGLIR_SCALAR_BOOL && !vt.vec && !vt.isMatrix()) {
         llvm::Type *i32 = llvm::Type::getInt32Ty(*cg.ctx);
         llvm::Value *word = cg.b->CreateZExt(v, i32);
-        llvm::Value *p = cg.b->CreateBitCast(base, i32->getPointerTo(1));
+        llvm::Value *p = cg.b->CreateBitCast(base, i32->getPointerTo(base->getType()->getPointerAddressSpace()));
         cg.b->CreateAlignedStore(word, p, llvm::Align(4));
         return;
     }
@@ -1105,7 +1105,7 @@ static void emitUBOLeafStore(Codegen &cg, llvm::Value *base,
             component = coerceScalar(cg, component, MGLIR_SCALAR_DOUBLE);
             llvm::Value *p = cg.b->CreateGEP(
                 cg.b->getInt8Ty(), base, cg.b->getInt64((uint64_t)i * 8u));
-            p = cg.b->CreateBitCast(p, i64->getPointerTo(1));
+            p = cg.b->CreateBitCast(p, i64->getPointerTo(p->getType()->getPointerAddressSpace()));
             cg.b->CreateAlignedStore(component, p, llvm::Align(8));
         }
         return;
@@ -1113,7 +1113,7 @@ static void emitUBOLeafStore(Codegen &cg, llvm::Value *base,
     v = coerceScalar(cg, v, vt.scalar);
     if (v->getType() != t)
         v = cg.b->CreateBitCast(v, t);
-    llvm::Value *p = cg.b->CreateBitCast(base, t->getPointerTo(1));
+    llvm::Value *p = cg.b->CreateBitCast(base, t->getPointerTo(base->getType()->getPointerAddressSpace()));
     cg.b->CreateAlignedStore(v, p, align);
 }
 
@@ -1373,7 +1373,7 @@ llvm::Value *emitBlockMemberChain(Codegen &cg, const MGLExpr *e,
                 llvm::Type *i64 = cg.b->getInt64Ty();
                 llvm::Value *p =
                     cg.b->CreateGEP(cg.b->getInt8Ty(), base, off);
-                p = cg.b->CreateBitCast(p, i64->getPointerTo(1));
+                p = cg.b->CreateBitCast(p, i64->getPointerTo(p->getType()->getPointerAddressSpace()));
                 v = cg.b->CreateAlignedLoad(i64, p, llvm::Align(8));
             } else if (ct->kind == MGLIR_TYPE_MATRIX) {
                 v = emitUBOMatrixLoad(cg, base, off, ct, vt);
@@ -1383,7 +1383,7 @@ llvm::Value *emitBlockMemberChain(Codegen &cg, const MGLExpr *e,
                 llvm::Value *p =
                     cg.b->CreateGEP(cg.b->getInt8Ty(), base, off);
                 llvm::Align align(vt.vec <= 2 ? 8 : 16);
-                p = cg.b->CreateBitCast(p, wordsTy->getPointerTo(1));
+                p = cg.b->CreateBitCast(p, wordsTy->getPointerTo(p->getType()->getPointerAddressSpace()));
                 llvm::Value *words =
                     cg.b->CreateAlignedLoad(wordsTy, p, align);
                 v = cg.b->CreateICmpNE(
@@ -1400,7 +1400,7 @@ llvm::Value *emitBlockMemberChain(Codegen &cg, const MGLExpr *e,
                 } else if (t->isFloatTy() || t->isIntegerTy(32)) {
                     align = llvm::Align(4);
                 }
-                p = cg.b->CreateBitCast(p, t->getPointerTo(1));
+                p = cg.b->CreateBitCast(p, t->getPointerTo(p->getType()->getPointerAddressSpace()));
                 v = cg.b->CreateAlignedLoad(t, p, align);
             }
         }
@@ -1462,7 +1462,7 @@ llvm::Value *emitBlockMemberChain(Codegen &cg, const MGLExpr *e,
         if (ct->kind == MGLIR_TYPE_SAMPLER || ct->kind == MGLIR_TYPE_IMAGE) {
             llvm::Type *i64 = cg.b->getInt64Ty();
             llvm::Value *p = cg.b->CreateGEP(cg.b->getInt8Ty(), base, off);
-            p = cg.b->CreateBitCast(p, i64->getPointerTo(1));
+            p = cg.b->CreateBitCast(p, i64->getPointerTo(p->getType()->getPointerAddressSpace()));
             return cg.b->CreateAlignedLoad(i64, p, llvm::Align(8));
         }
         if (ct->kind == MGLIR_TYPE_STRUCT || ct->kind == MGLIR_TYPE_ARRAY) {
@@ -1480,7 +1480,7 @@ llvm::Value *emitBlockMemberChain(Codegen &cg, const MGLExpr *e,
         } else if (t->isFloatTy() || t->isIntegerTy(32)) {
             align = llvm::Align(4);
         }
-        p = cg.b->CreateBitCast(p, t->getPointerTo(1));
+        p = cg.b->CreateBitCast(p, t->getPointerTo(p->getType()->getPointerAddressSpace()));
         if (ct->kind == MGLIR_TYPE_MATRIX)
             return emitUBOMatrixLoad(cg, base, off, ct, vt);
         if (vt.vec && vt.scalar == MGLIR_SCALAR_BOOL) {
@@ -1490,7 +1490,7 @@ llvm::Value *emitBlockMemberChain(Codegen &cg, const MGLExpr *e,
              * i1 lanes (any nonzero word is true). */
             llvm::Type *wordsTy = llvm::FixedVectorType::get(
                 llvm::Type::getInt32Ty(*cg.ctx), vt.vec);
-            p = cg.b->CreateBitCast(p, wordsTy->getPointerTo(1));
+            p = cg.b->CreateBitCast(p, wordsTy->getPointerTo(p->getType()->getPointerAddressSpace()));
             llvm::Value *words = cg.b->CreateAlignedLoad(wordsTy, p, align);
             v = cg.b->CreateICmpNE(
                 words, llvm::ConstantAggregateZero::get(wordsTy));
@@ -1498,7 +1498,7 @@ llvm::Value *emitBlockMemberChain(Codegen &cg, const MGLExpr *e,
         }
         if (vt.scalar == MGLIR_SCALAR_BOOL && !vt.vec) {
             llvm::Type *i32 = llvm::Type::getInt32Ty(*cg.ctx);
-            p = cg.b->CreateBitCast(p, i32->getPointerTo(1));
+            p = cg.b->CreateBitCast(p, i32->getPointerTo(p->getType()->getPointerAddressSpace()));
             llvm::Value *word =
                 cg.b->CreateAlignedLoad(i32, p, llvm::Align(4));
             return cg.b->CreateICmpNE(word, cg.b->getInt32(0));
@@ -2122,6 +2122,7 @@ bool emitCallImageLoadStore(
             return expandImageLoadFromStore(
                 cg, cg.b->CreateExtractValue(r, 0), imgFmt, isInt);
             };
+            llvm::Value *loaded = nullptr;
             const MGLExpr *idxE = nullptr;
             if (ia && ia->kind == MGL_EXPR_INDEX)
                 idxE = ia->u.index.index;
@@ -2139,12 +2140,13 @@ bool emitCallImageLoadStore(
                                         : cg.resources.texArrayValues.end();
                     if (ti != cg.resources.texArrayValues.end() &&
                         !ti->second.empty()) {
-                        return (*out = sampleArrayElementBySwitch(
-                            cg, index, ti->second, {}, vecTy, emitLoad), true);
+                        loaded = sampleArrayElementBySwitch(
+                            cg, index, ti->second, {}, vecTy, emitLoad);
                     }
                 }
             }
-            llvm::Value *loaded = emitLoad(tex, nullptr);
+            if (!loaded)
+                loaded = emitLoad(tex, nullptr);
             llvm::Value *resident = sparseResidencyCode(
                 cg, nullptr, e, name, mod, locals);
             if (resident) {
@@ -2265,6 +2267,9 @@ bool emitCallImageLoadStore(
             cg.imageStoreFwd.push_back({cg.b->GetInsertBlock(), t,
                                         fwdCoordStore, value});
         };
+        bool dynamicStoreArray = false;
+        llvm::Value *storeIndex = nullptr;
+        const std::vector<llvm::Value *> *storeTexArray = nullptr;
         const MGLExpr *storeIdxE = nullptr;
         if (ia && ia->kind == MGL_EXPR_INDEX)
             storeIdxE = ia->u.index.index;
@@ -2282,12 +2287,20 @@ bool emitCallImageLoadStore(
                 auto ti = imageName ? cg.resources.texArrayValues.find(imageName)
                                     : cg.resources.texArrayValues.end();
                 if (ti != cg.resources.texArrayValues.end() && !ti->second.empty()) {
-                    storeArrayElementBySwitch(cg, index, ti->second,
-                                              emitWrite);
-                    return (*out = cg.b->getInt32(0), true);
+                    dynamicStoreArray = true;
+                    storeIndex = index;
+                    storeTexArray = &ti->second;
                 }
             }
         }
+        auto emitWriteDispatch = [&]() {
+            if (dynamicStoreArray) {
+                storeArrayElementBySwitch(cg, storeIndex, *storeTexArray,
+                                          emitWrite);
+            } else {
+                emitWrite(tex);
+            }
+        };
         llvm::Value *resident = sparseResidencyCode(
             cg, nullptr, e, name, mod, locals);
         if (resident) {
@@ -2300,11 +2313,11 @@ bool emitCallImageLoadStore(
                 cg.b->CreateICmpNE(resident, cg.b->getInt32(0)),
                 writeBB, skipBB);
             cg.b->SetInsertPoint(writeBB);
-            emitWrite(tex);
+            emitWriteDispatch();
             cg.b->CreateBr(skipBB);
             cg.b->SetInsertPoint(skipBB);
         } else {
-            emitWrite(tex);
+            emitWriteDispatch();
         }
         return (*out = cg.b->getInt32(0), true);
     }

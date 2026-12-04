@@ -578,6 +578,7 @@ uint32_t mglRenderBytesPerPixelForInternalFormat(uint32_t internalformat,
     case GL_R8_SNORM:
     case GL_R8I:
     case GL_R8UI:
+    case GL_STENCIL_INDEX8:
         bpp = 1u;
         break;
     case GL_RG:
@@ -590,6 +591,7 @@ uint32_t mglRenderBytesPerPixelForInternalFormat(uint32_t internalformat,
     case GL_R16F:
     case GL_R16I:
     case GL_R16UI:
+    case GL_DEPTH_COMPONENT16:
         bpp = 2u;
         break;
     case GL_RGB:
@@ -619,6 +621,10 @@ uint32_t mglRenderBytesPerPixelForInternalFormat(uint32_t internalformat,
     case GL_R32I:
     case GL_R32UI:
     case GL_R32F:
+    case GL_DEPTH_COMPONENT:
+    case GL_DEPTH_COMPONENT24:
+    case GL_DEPTH_COMPONENT32:
+    case GL_DEPTH_COMPONENT32F:
     case GL_DEPTH24_STENCIL8:
         bpp = 4u;
         break;

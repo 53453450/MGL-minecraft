@@ -133,6 +133,18 @@ bool mglTextureViewUnlink(GLMContext ctx, Texture *tex)
             mglRenderTextureClearViewParentHandle(tex);
         }
         if (root->view_root_deleted && root->view_count == 0u) {
+            if (root->sparse_heap) {
+                mglRenderReleaseMetalObject(root->sparse_heap);
+                root->sparse_heap = NULL;
+                root->sparse_heap_next_tile = 0;
+            }
+            free(root->sparse_heap_ranges);
+            root->sparse_heap_ranges = NULL;
+            free(root->sparse_heap_used);
+            root->sparse_heap_used = NULL;
+            free(root->sparse_commits);
+            root->sparse_commits = NULL;
+            mglRenderTextureReleaseBackend(ctx, root);
             free(root->views);
             free(root);
         }
@@ -285,6 +297,25 @@ void mglTextureView(GLMContext ctx, GLuint texture, GLenum target, GLuint origte
         texStorage(ctx, view, target == GL_TEXTURE_CUBE_MAP ? 6u : 1u,
                    (GLsizei)levels, is_array, internalformat, (GLsizei)width,
                    (GLsizei)height, (GLsizei)depth, GL_FALSE);
+    }
+    /* ARB_sparse_texture: a view of a sparse texture inherits its sparse
+     * state and virtual page size, with NUM_SPARSE_LEVELS_ARB adjusted for
+     * the view's mip slice. */
+    if (root->params.sparse) {
+        view->params.sparse = GL_TRUE;
+        view->params.virtual_page_size_index =
+            root->params.virtual_page_size_index;
+        view->sparse_page_x = root->sparse_page_x;
+        view->sparse_page_y = root->sparse_page_y;
+        view->sparse_page_z = root->sparse_page_z;
+        if (root->params.num_sparse_levels > 0 &&
+            (GLuint)root->params.num_sparse_levels > view->view_min_level) {
+            GLuint rem = (GLuint)root->params.num_sparse_levels -
+                         view->view_min_level;
+            view->params.num_sparse_levels = (GLint)(rem < levels ? rem : levels);
+        } else {
+            view->params.num_sparse_levels = 0;
+        }
     }
     /* Set after storage: level creation resets it.  The view's CPU levels
      * are never filled from the shared store. */

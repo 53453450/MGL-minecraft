@@ -38,6 +38,8 @@
 #include "mgl_pso_format_class.h"
 #include "mgl_vertex_format.h"
 #include "mgl_renderer_backend.h"
+#include "mgl_program_backend.h"
+#include "mgl_sparse_residency.h"
 #include "mgl_buffer_plan.h"
 #include "mgl_buffer_slots.h"
 
@@ -612,6 +614,11 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         if (!tex) continue;
                         uint32_t rid = mglStateEnsureTextureV2Id(ctx, tex);
                         if (rid == 0u) continue;
+                        if (tex_res_types[tr] == _STORAGE_IMAGE_RES) {
+                            rid = mglRenderImageUnitV2ResourceId(
+                                &(ctx->state.image_units)[u], rid);
+                            if (rid == 0u) continue;
+                        }
                         uint32_t sid = 0u;
                         if (tex_res_types[tr] == _SAMPLED_IMAGE_RES) {
                             Sampler *smp = (ctx->state.texture_samplers)[u];
@@ -814,6 +821,81 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         bcount++;
                     }
                 }
+            }
+            if (mglProgramModuleView(sp_prog, gl_stages[si])->needs_sparse_residency &&
+                bcount < MGL_ABI_MAX_STAGE_BUFFERS) {
+                MGLSparseResidencySlot slots[TEXTURE_UNITS];
+                MGLSparseResidencyRect *rects = NULL;
+                size_t rectCount = 0u, rectCap = 0u;
+                int build_ok = 1;
+                mglSparseResidencyResetSlots(slots, TEXTURE_UNITS);
+                for (uint32_t tr = 0u; tr < 2u && build_ok; tr++) {
+                    const MGLShaderResourceList *rlist =
+                        &sp_prog->shader_resources_list[gl_stages[si]][tex_res_types[tr]];
+                    if (!rlist->list || rlist->count == 0u) continue;
+                    for (GLuint ri = 0u; ri < rlist->count && build_ok; ri++) {
+                        const MGLShaderResource *res = &rlist->list[ri];
+                        const GLint elems = (res->gl_array_size > 1) ? res->gl_array_size : 1;
+                        const uint32_t base_unit = (res->sampler_unit >= 0)
+                            ? (uint32_t)res->sampler_unit : (uint32_t)res->gl_binding;
+                        for (GLint el = 0; el < elems; el++) {
+                            const uint32_t metalSlot = (uint32_t)res->binding + (uint32_t)el;
+                            const uint32_t u = base_unit + (uint32_t)el;
+                            if (metalSlot >= TEXTURE_UNITS || u >= TEXTURE_UNITS) break;
+                            if (tex_res_types[tr] == _STORAGE_IMAGE_RES) {
+                                const ImageUnit *iu = &(ctx->state.image_units)[u];
+                                if (!iu->tex) continue;
+                                if (mglSparseResidencyBuildSlot(
+                                        iu->tex, iu, &slots[metalSlot],
+                                        &rects, &rectCount, &rectCap) != 0) {
+                                    build_ok = 0;
+                                    break;
+                                }
+                            } else {
+                                Texture *tex = NULL;
+                                const int tindex = mglStateSamplerTargetIndex(res);
+                                if (tindex >= 0)
+                                    tex = (ctx->state.texture_units)[u].textures[tindex];
+                                if (!tex)
+                                    tex = (ctx->state.active_textures)[u];
+                                if (!tex) continue;
+                                if (mglSparseResidencyBuildSlot(
+                                        tex, NULL, &slots[metalSlot],
+                                        &rects, &rectCount, &rectCap) != 0) {
+                                    build_ok = 0;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                const size_t headerBytes = sizeof(slots);
+                if (build_ok && rectCount <= (SIZE_MAX - headerBytes) / sizeof(*rects)) {
+                    const size_t packBytes = headerBytes + rectCount * sizeof(*rects);
+                    if (packBytes <= UINT32_MAX) {
+                        uint32_t res_id = 0u, slice_off = 0u;
+                        void *cpu_ptr = NULL;
+                        if (mglRenderV2AllocUniformSlice((uint32_t)packBytes, 16u,
+                                                         &res_id, &slice_off, &cpu_ptr) &&
+                            cpu_ptr && res_id != MGL_RESOURCE_ID_INVALID) {
+                            memcpy(cpu_ptr, slots, headerBytes);
+                            if (rectCount > 0u) {
+                                memcpy((uint8_t *)cpu_ptr + headerBytes,
+                                       rects, rectCount * sizeof(*rects));
+                            }
+                            tmp.buffer_slots[bcount].buffer_id = (MGLResourceId)res_id;
+                            tmp.buffer_slots[bcount].metal_slot =
+                                (uint16_t)mglProgramModuleView(sp_prog, gl_stages[si])
+                                    ->sparse_residency_buffer_index;
+                            tmp.buffer_slots[bcount].stage = v2_stages[si];
+                            tmp.buffer_slots[bcount].access_kind = 0u;
+                            tmp.buffer_slots[bcount].offset = (uint64_t)slice_off;
+                            tmp.buffer_slots[bcount].size = (uint64_t)packBytes;
+                            bcount++;
+                        }
+                    }
+                }
+                free(rects);
             }
         }
         if (!used_reflected_tex && tcount == 0u) {

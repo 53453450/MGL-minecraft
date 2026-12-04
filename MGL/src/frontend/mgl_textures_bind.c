@@ -568,6 +568,13 @@ void mglDeleteTextures(GLMContext ctx, GLsizei n, const GLuint *textures)
                 tex->sparse_heap = NULL;
                 tex->sparse_heap_next_tile = 0;
             }
+            free(tex->sparse_heap_ranges);
+            tex->sparse_heap_ranges = NULL;
+            tex->sparse_heap_range_count = 0;
+            tex->sparse_heap_range_cap = 0;
+            free(tex->sparse_heap_used);
+            tex->sparse_heap_used = NULL;
+            tex->sparse_heap_used_cap = 0;
             free(tex->sparse_commits);
             tex->sparse_commits = NULL;
             mglRenderTextureReleaseBackend(ctx, tex);

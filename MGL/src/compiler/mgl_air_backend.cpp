@@ -954,22 +954,30 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
      * pointer-only attributes, to a scalar varying.  That is invalid AIR and
      * crashes Apple's metallib compiler (XPC_ERROR_CONNECTION_INTERRUPTED). */
     uint32_t hasBufferArgIdx = UINT32_MAX;
+    uint32_t paramsBufArgIdx = UINT32_MAX;
+    uint32_t lodBiasArgIdx = UINT32_MAX;
     if ((isVS || isTES || isKernel) && hasBuffer) {
         hasBufferArgIdx = (uint32_t)paramTys.size();
+        paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(2));
+    }
+    for (VarSym &v : syms) {
+        if (v.kind != VarSym::SSBO) continue;
+        const MGLIRSymbol *us = findSymbol(&mod, v.name.c_str());
+        uint32_t nelems = uniformBlockElementCount(us ? us->type : nullptr);
+        for (uint32_t k = 0; k < nelems; k++)
+            paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
+    }
+    for (VarSym &v : syms) {
+        if (v.kind != VarSym::UBO) continue;
+        const MGLIRSymbol *us = findSymbol(&mod, v.name.c_str());
+        uint32_t uelems = uniformBlockElementCount(us ? us->type : nullptr);
+        for (uint32_t k = 0; k < uelems; k++)
+            paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(2));
+    }
+    for (VarSym &v : syms) {
+        if (v.kind != VarSym::ATOMIC_COUNTER) continue;
         paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
     }
-    for (VarSym &v : syms)
-        if (v.kind == VarSym::SSBO || v.kind == VarSym::UBO ||
-            v.kind == VarSym::ATOMIC_COUNTER) {
-            const MGLIRSymbol *us = findSymbol(&mod, v.name.c_str());
-            uint32_t uelems =
-                (v.kind == VarSym::UBO || v.kind == VarSym::SSBO)
-                    ? uniformBlockElementCount(us ? us->type : nullptr)
-                    : 1u;
-            for (uint32_t k = 0; k < uelems; k++)
-                paramTys.push_back(
-                    llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
-        }
     if (needsBufferSizeBuffer)
         paramTys.push_back(llvm::Type::getInt32Ty(ctx)->getPointerTo(2));
     for (VarSym &v : syms) {
@@ -1152,7 +1160,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
     } else {
         if (hasBuffer) {
             hasBufferArgIdx = (uint32_t)paramTys.size();
-            paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
+            paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(2));
         }
         if (usesFragCoord || postDepthMaskIn)
             paramTys.push_back(llvm::FixedVectorType::get(
@@ -1175,8 +1183,10 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         if (usesSampleMaskIn)
             paramTys.push_back(llvm::Type::getInt32Ty(ctx));
         /* Slot 30: FragCoord Y-fixup and/or sample params. */
-        if (needParamsBuffer)
-            paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
+        if (needParamsBuffer) {
+            paramsBufArgIdx = (uint32_t)paramTys.size();
+            paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(2));
+        }
         if (postDepthMaskIn) {
             paramTys.push_back(postDepthTextureType(ctx, false));
             paramTys.push_back(postDepthTextureType(ctx, true));
@@ -1196,8 +1206,10 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
             llvm::Type::getInt32Ty(ctx), 3));
     if (needsSamplerWrapBuf)
         paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
-    if (needsLodBias)
-        paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
+    if (needsLodBias) {
+        lodBiasArgIdx = (uint32_t)paramTys.size();
+        paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(2));
+    }
     if (needsSparseResidency)
         paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
     if (needsBindlessHeap)
@@ -1271,8 +1283,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
          * scalar argument is invalid AIR and crashes the GPU compiler. */
         if (bufIdx < paramTys.size() && paramTys[bufIdx]->isPointerTy()) {
             fn->addParamAttr(bufIdx, llvm::Attribute::AttrKind::NoAlias);
-            if (!isKernel)
-                fn->addParamAttr(bufIdx, llvm::Attribute::AttrKind::ReadOnly);
+            fn->addParamAttr(bufIdx, llvm::Attribute::AttrKind::ReadOnly);
         }
     }
     if (isCapture)
@@ -1315,6 +1326,14 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                            ssboCount + uboCount + acCount;
         fn->addParamAttr(sizeIdx, llvm::Attribute::AttrKind::NoAlias);
         fn->addParamAttr(sizeIdx, llvm::Attribute::AttrKind::ReadOnly);
+    }
+    if (paramsBufArgIdx != UINT32_MAX) {
+        fn->addParamAttr(paramsBufArgIdx, llvm::Attribute::AttrKind::NoAlias);
+        fn->addParamAttr(paramsBufArgIdx, llvm::Attribute::AttrKind::ReadOnly);
+    }
+    if (lodBiasArgIdx != UINT32_MAX) {
+        fn->addParamAttr(lodBiasArgIdx, llvm::Attribute::AttrKind::NoAlias);
+        fn->addParamAttr(lodBiasArgIdx, llvm::Attribute::AttrKind::ReadOnly);
     }
 
     llvm::BasicBlock *entry = llvm::BasicBlock::Create(ctx, "entry", fn);
@@ -1477,7 +1496,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
             cg.resources.uboPtrs[v.name] = fn->getArg(argSlot++);
             continue;
         }
-        llvm::Type *ptrTy = llvm::Type::getInt8Ty(ctx)->getPointerTo(1);
+        llvm::Type *ptrTy = llvm::Type::getInt8Ty(ctx)->getPointerTo(2);
         llvm::ArrayType *arrTy = llvm::ArrayType::get(ptrTy, uelems);
         llvm::Value *agg = llvm::UndefValue::get(arrTy);
         for (uint32_t k = 0; k < uelems; k++, argSlot++) {
@@ -1947,7 +1966,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
              * track the attached array slice. */
             llvm::Type *f32 = llvm::Type::getFloatTy(*cg.ctx);
             llvm::Value *fptr = cg.b->CreateBitCast(
-                buf, f32->getPointerTo(1));
+                buf, f32->getPointerTo(buf->getType()->getPointerAddressSpace()));
             if (needFragCoordParams && cg.fragPos) {
                 llvm::Value *height = cg.b->CreateAlignedLoad(
                     f32, fptr, llvm::Align(4));

@@ -119,8 +119,13 @@ static void test_compare(void)
     TextureParameter p = default_params();
     MGLSamplerPlan plan;
     expect(mglSamplerPlanBuild(&p, GL_TEXTURE_2D, &plan) == 0, "no compare builds");
-    expect(plan.compare == MGL_SAMPLER_COMPARE_NONE, "no compare");
+    expect(plan.compare == MGL_SAMPLER_COMPARE_LEQUAL, "compare func mapped when mode is NONE");
 
+    p.compare_func = 0;
+    expect(mglSamplerPlanBuild(&p, GL_TEXTURE_2D, &plan) == 0, "unset compare func with NONE builds");
+    expect(plan.compare == MGL_SAMPLER_COMPARE_NONE, "unset compare func falls back to NONE");
+
+    p = default_params();
     p.compare_mode = GL_COMPARE_REF_TO_TEXTURE;
     expect(mglSamplerPlanBuild(&p, GL_TEXTURE_2D, &plan) == 0, "compare builds");
     expect(plan.compare == MGL_SAMPLER_COMPARE_LEQUAL, "compare func mapped");

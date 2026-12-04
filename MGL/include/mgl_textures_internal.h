@@ -151,6 +151,11 @@ void mglSparseZeroUncommitted(Texture *tex, GLuint face, GLint level,
 int mglSparseCommitSubtract(Texture *tex, GLint level,
                                    GLint x, GLint y, GLint z,
                                    GLint w, GLint h, GLint d);
+int mglSparseCommitCollectUncovered(const Texture *tex, GLint level,
+                                    GLint x, GLint y, GLint z,
+                                    GLint w, GLint h, GLint d,
+                                    MGLSparseCommit **out_boxes,
+                                    GLuint *out_count);
 bool mglSparseTexStorageAllowed(GLMContext ctx, Texture *tex,
                                       GLenum internalformat,
                                       GLsizei levels, GLsizei width,

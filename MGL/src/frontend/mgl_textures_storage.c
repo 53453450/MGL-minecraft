@@ -214,6 +214,508 @@ void mglTexStorage2D(GLMContext ctx, GLenum target, GLsizei levels, GLenum inter
 }
 
 
+static void mglSparseHeapResetTracking(Texture *tex)
+{
+    if (!tex) return;
+    tex->sparse_heap_next_tile = 0u;
+    tex->sparse_heap_range_count = 0u;
+    if (tex->sparse_heap_used && tex->sparse_heap_used_cap > 0u) {
+        memset(tex->sparse_heap_used, 0, (size_t)tex->sparse_heap_used_cap);
+    }
+}
+
+static int mglSparseHeapEnsureUsedBitmap(Texture *tex, uint64_t tile_cap)
+{
+    if (!tex || tile_cap == 0u) return 0;
+    if (tex->sparse_heap_used && tex->sparse_heap_used_cap >= tile_cap)
+        return 1;
+    uint8_t *grown = (uint8_t *)realloc(tex->sparse_heap_used, (size_t)tile_cap);
+    if (!grown) return 0;
+    if (tile_cap > tex->sparse_heap_used_cap) {
+        memset(grown + tex->sparse_heap_used_cap, 0,
+               (size_t)(tile_cap - tex->sparse_heap_used_cap));
+    }
+    tex->sparse_heap_used = grown;
+    tex->sparse_heap_used_cap = tile_cap;
+    return 1;
+}
+
+static int mglSparseHeapAllocOneTile(Texture *tex, uint64_t tile_cap,
+                                     uint64_t *cursor, uint64_t *slot_out)
+{
+    if (!tex || !tex->sparse_heap_used || tile_cap == 0u || !slot_out)
+        return 0;
+    if (tex->sparse_heap_next_tile < tile_cap &&
+        !tex->sparse_heap_used[tex->sparse_heap_next_tile]) {
+        const uint64_t s = tex->sparse_heap_next_tile++;
+        tex->sparse_heap_used[s] = 1;
+        *slot_out = s;
+        return 1;
+    }
+    uint64_t start = cursor ? *cursor : 0u;
+    if (start >= tile_cap) start = 0u;
+    for (uint64_t i = start; i < tile_cap; i++) {
+        if (!tex->sparse_heap_used[i]) {
+            tex->sparse_heap_used[i] = 1;
+            if (i + 1u > tex->sparse_heap_next_tile)
+                tex->sparse_heap_next_tile = i + 1u;
+            if (cursor) *cursor = i + 1u;
+            *slot_out = i;
+            return 1;
+        }
+    }
+    for (uint64_t i = 0u; i < start; i++) {
+        if (!tex->sparse_heap_used[i]) {
+            tex->sparse_heap_used[i] = 1;
+            if (i + 1u > tex->sparse_heap_next_tile)
+                tex->sparse_heap_next_tile = i + 1u;
+            if (cursor) *cursor = i + 1u;
+            *slot_out = i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int mglSparseHeapAppendRange(Texture *tex, GLint level,
+                                    GLint x, GLint y, GLint z,
+                                    GLint w, GLint h, GLint d,
+                                    uint64_t heap_offset,
+                                    uint64_t tile_count)
+{
+    if (tex->sparse_heap_range_count == tex->sparse_heap_range_cap) {
+        const GLuint cap =
+            tex->sparse_heap_range_cap ? tex->sparse_heap_range_cap * 2u : 16u;
+        MGLSparseHeapRange *grown = (MGLSparseHeapRange *)realloc(
+            tex->sparse_heap_ranges, (size_t)cap * sizeof(*grown));
+        if (!grown) return 0;
+        tex->sparse_heap_ranges = grown;
+        tex->sparse_heap_range_cap = cap;
+    }
+    tex->sparse_heap_ranges[tex->sparse_heap_range_count++] =
+        (MGLSparseHeapRange){level, x, y, z, w, h, d, heap_offset, tile_count};
+    return 1;
+}
+
+static void mglSparseHeapTrimNextTile(Texture *tex)
+{
+    if (!tex || !tex->sparse_heap_used) return;
+    while (tex->sparse_heap_next_tile > 0u &&
+           tex->sparse_heap_next_tile <= tex->sparse_heap_used_cap &&
+           !tex->sparse_heap_used[tex->sparse_heap_next_tile - 1u]) {
+        tex->sparse_heap_next_tile--;
+    }
+}
+
+/* Open-addressed hash set of Metal tile coordinates (level, tx, ty, tz_or_s)
+ * used during commit/replay so an already-mapped Metal tile is never mapped
+ * twice or charged a second heap slot (e.g. 3D slice-by-slice commits or
+ * sub-tile splits). */
+typedef struct MGLSparseTileKey_t {
+    uint32_t level;
+    uint32_t tx;
+    uint32_t ty;
+    uint32_t tz_or_s;
+} MGLSparseTileKey;
+
+typedef struct MGLSparseTileSet_t {
+    MGLSparseTileKey *keys;
+    uint8_t *used;
+    size_t cap; /* power of 2 */
+    size_t count;
+} MGLSparseTileSet;
+
+static uint64_t mglSparseTileHash(MGLSparseTileKey k)
+{
+    uint64_t h = ((uint64_t)k.level << 48) ^ ((uint64_t)k.tz_or_s << 32) ^
+                 ((uint64_t)k.ty << 16) ^ (uint64_t)k.tx;
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdULL;
+    h ^= h >> 33;
+    h *= 0xc4ceb9fe1a85ec53ULL;
+    h ^= h >> 33;
+    return h;
+}
+
+static int mglSparseTileSetInit(MGLSparseTileSet *set, size_t initial_cap)
+{
+    size_t cap = 64u;
+    while (cap < initial_cap * 2u && cap < (1u << 26)) cap <<= 1;
+    set->keys = (MGLSparseTileKey *)malloc(cap * sizeof(*set->keys));
+    set->used = (uint8_t *)calloc(cap, 1u);
+    if (!set->keys || !set->used) {
+        free(set->keys);
+        free(set->used);
+        set->keys = NULL;
+        set->used = NULL;
+        set->cap = 0u;
+        set->count = 0u;
+        return 0;
+    }
+    set->cap = cap;
+    set->count = 0u;
+    return 1;
+}
+
+static void mglSparseTileSetDestroy(MGLSparseTileSet *set)
+{
+    free(set->keys);
+    free(set->used);
+    set->keys = NULL;
+    set->used = NULL;
+    set->cap = 0u;
+    set->count = 0u;
+}
+
+static int mglSparseTileSetGrow(MGLSparseTileSet *set)
+{
+    const size_t new_cap = set->cap ? set->cap * 2u : 64u;
+    MGLSparseTileKey *nk = (MGLSparseTileKey *)malloc(new_cap * sizeof(*nk));
+    uint8_t *nu = (uint8_t *)calloc(new_cap, 1u);
+    if (!nk || !nu) {
+        free(nk);
+        free(nu);
+        return 0;
+    }
+    const size_t mask = new_cap - 1u;
+    for (size_t i = 0u; i < set->cap; i++) {
+        if (!set->used[i]) continue;
+        size_t idx = (size_t)(mglSparseTileHash(set->keys[i]) & mask);
+        while (nu[idx]) idx = (idx + 1u) & mask;
+        nu[idx] = 1;
+        nk[idx] = set->keys[i];
+    }
+    free(set->keys);
+    free(set->used);
+    set->keys = nk;
+    set->used = nu;
+    set->cap = new_cap;
+    return 1;
+}
+
+/* Returns 1 if inserted (was not present), 0 if already present, -1 on OOM. */
+static int mglSparseTileSetInsert(MGLSparseTileSet *set, MGLSparseTileKey k)
+{
+    if ((set->count + 1u) * 2u >= set->cap) {
+        if (!mglSparseTileSetGrow(set)) return -1;
+    }
+    const size_t mask = set->cap - 1u;
+    size_t idx = (size_t)(mglSparseTileHash(k) & mask);
+    while (set->used[idx]) {
+        const MGLSparseTileKey cur = set->keys[idx];
+        if (cur.level == k.level && cur.tx == k.tx &&
+            cur.ty == k.ty && cur.tz_or_s == k.tz_or_s) {
+            return 0;
+        }
+        idx = (idx + 1u) & mask;
+    }
+    set->used[idx] = 1;
+    set->keys[idx] = k;
+    set->count++;
+    return 1;
+}
+
+/* Drop stray mappings on pages that are not in the CPU commit list.  Metal
+ * may keep tiles mapped after a write to an uncommitted region; Unmap makes
+ * subsequent reads return zero and matches ARB_sparse_texture2. */
+int mglSparsePageIntersectsCommit(const Texture *tex, GLint level,
+                                         GLint x, GLint y, GLint z,
+                                         GLint w, GLint h, GLint d)
+{
+    GLuint i;
+    const int ms = tex->target == GL_TEXTURE_2D_MULTISAMPLE ||
+                   tex->target == GL_TEXTURE_2D_MULTISAMPLE_ARRAY;
+    for (i = 0; i < tex->sparse_commit_count; i++) {
+        const MGLSparseCommit *c = &tex->sparse_commits[i];
+        GLint cz = c->z, cd = c->d;
+        if (c->level != level)
+            continue;
+        /* MS commitment is recorded in GL layer space; scrub/ranges walk Metal
+         * sample-plane slices.  Map plane -> layer for the Z test. */
+        if (ms) {
+            const GLint stride = 8;
+            if (tex->target == GL_TEXTURE_2D_MULTISAMPLE) {
+                cz = 0;
+                cd = stride;
+            } else {
+                cz = c->z * stride;
+                cd = c->d * stride;
+            }
+        }
+        if (x < c->x + c->w && x + w > c->x &&
+            y < c->y + c->h && y + h > c->y &&
+            z < cz + cd && z + d > cz)
+            return 1;
+    }
+    return 0;
+}
+
+/* Map all not-yet-mapped Metal tiles covered by `boxes[0..box_count-1]` in a
+ * single batched MTL4 updateTextureMappings call, deduplicating against
+ * owner->sparse_heap_ranges so live heap usage can never exceed metal_tiles.
+ * Returns GL_NO_ERROR on success, or GL_OUT_OF_MEMORY / GL_INVALID_OPERATION. */
+static GLenum mglSparseMapBoxesDeduplicated(Texture *owner, void *mtl_tex,
+                                            const MGLSparseCommit *boxes,
+                                            GLuint box_count,
+                                            uint32_t tile_x, uint32_t tile_y,
+                                            uint32_t tile_z)
+{
+    if (!owner || !owner->sparse_heap || !mtl_tex || box_count == 0u)
+        return GL_NO_ERROR;
+    if (tile_x == 0u || tile_y == 0u) return GL_INVALID_OPERATION;
+    if (tile_z == 0u) tile_z = 1u;
+
+    const uint64_t tile_cap =
+        mglRenderSparseTextureGetHeapTileCapacity(owner->sparse_heap);
+    if (tile_cap == 0u || !mglSparseHeapEnsureUsedBitmap(owner, tile_cap)) {
+        fprintf(stderr,
+                "MGL ERROR: sparse heap capacity unavailable tex=%u cap=%llu\n",
+                (unsigned)owner->name, (unsigned long long)tile_cap);
+        return GL_OUT_OF_MEMORY;
+    }
+
+    const int is_3d = (owner->target == GL_TEXTURE_3D);
+    const uint32_t ms_stride = 8u; /* MGL_TEXTURE_MS_PLANE_STRIDE */
+
+    MGLSparseTileSet mapped;
+    if (!mglSparseTileSetInit(&mapped, (size_t)owner->sparse_heap_range_count + 64u)) {
+        return GL_OUT_OF_MEMORY;
+    }
+    for (GLuint i = 0u; i < owner->sparse_heap_range_count; i++) {
+        const MGLSparseHeapRange r = owner->sparse_heap_ranges[i];
+        MGLSparseTileKey k = {
+            (uint32_t)r.level,
+            (uint32_t)r.x / tile_x,
+            (uint32_t)r.y / tile_y,
+            is_3d ? ((uint32_t)r.z / tile_z) : (uint32_t)r.z
+        };
+        if (mglSparseTileSetInsert(&mapped, k) < 0) {
+            mglSparseTileSetDestroy(&mapped);
+            return GL_OUT_OF_MEMORY;
+        }
+    }
+
+    MGLSparseMapTileOp *ops = NULL;
+    uint32_t op_count = 0u, op_cap = 0u;
+    uint64_t alloc_cursor = 0u;
+    GLenum err = GL_NO_ERROR;
+
+    for (GLuint b = 0u; b < box_count && err == GL_NO_ERROR; b++) {
+        const MGLSparseCommit u = boxes[b];
+        if (u.w <= 0 || u.h <= 0 || u.d <= 0) continue;
+        const uint32_t tx0 = (uint32_t)u.x / tile_x;
+        const uint32_t tx1 = (uint32_t)(u.x + u.w - 1) / tile_x;
+        const uint32_t ty0 = (uint32_t)u.y / tile_y;
+        const uint32_t ty1 = (uint32_t)(u.y + u.h - 1) / tile_y;
+        uint32_t tz0 = 0u, tz1 = 0u;
+        uint32_t s0 = 0u, s1 = 0u;
+        if (is_3d) {
+            tz0 = (uint32_t)u.z / tile_z;
+            tz1 = (uint32_t)(u.z + u.d - 1) / tile_z;
+        } else if (owner->target == GL_TEXTURE_2D_MULTISAMPLE) {
+            s0 = 0u;
+            s1 = ms_stride - 1u;
+        } else if (owner->target == GL_TEXTURE_2D_MULTISAMPLE_ARRAY) {
+            s0 = (uint32_t)u.z * ms_stride;
+            s1 = (uint32_t)(u.z + u.d) * ms_stride - 1u;
+        } else {
+            s0 = (uint32_t)u.z;
+            s1 = (uint32_t)(u.z + u.d - 1);
+        }
+
+        for (uint32_t s = s0; s <= s1 && err == GL_NO_ERROR; s++) {
+            for (uint32_t tz = tz0; tz <= tz1 && err == GL_NO_ERROR; tz++) {
+                for (uint32_t ty = ty0; ty <= ty1 && err == GL_NO_ERROR; ty++) {
+                    for (uint32_t tx = tx0; tx <= tx1; tx++) {
+                        MGLSparseTileKey k = {
+                            (uint32_t)u.level, tx, ty, is_3d ? tz : s
+                        };
+                        const int ins = mglSparseTileSetInsert(&mapped, k);
+                        if (ins < 0) {
+                            err = GL_OUT_OF_MEMORY;
+                            break;
+                        }
+                        if (ins == 0) {
+                            /* Metal tile is already mapped in sparse_heap_ranges. */
+                            continue;
+                        }
+                        uint64_t slot = 0u;
+                        if (!mglSparseHeapAllocOneTile(owner, tile_cap,
+                                                       &alloc_cursor, &slot)) {
+                            fprintf(stderr,
+                                    "MGL ERROR: sparse heap exhausted tex=%u target=0x%x ifmt=0x%x level=%d live=%u pending=%u cap=%llu\n",
+                                    (unsigned)owner->name,
+                                    (unsigned)owner->target,
+                                    (unsigned)owner->internalformat,
+                                    (int)u.level,
+                                    (unsigned)owner->sparse_heap_range_count,
+                                    (unsigned)op_count,
+                                    (unsigned long long)tile_cap);
+                            err = GL_OUT_OF_MEMORY;
+                            break;
+                        }
+                        if (op_count == op_cap) {
+                            const uint32_t ncap = op_cap ? op_cap * 2u : 64u;
+                            MGLSparseMapTileOp *grown =
+                                (MGLSparseMapTileOp *)realloc(
+                                    ops, (size_t)ncap * sizeof(*grown));
+                            if (!grown) {
+                                owner->sparse_heap_used[slot] = 0;
+                                err = GL_OUT_OF_MEMORY;
+                                break;
+                            }
+                            ops = grown;
+                            op_cap = ncap;
+                        }
+                        ops[op_count++] = (MGLSparseMapTileOp){
+                            tx, ty, is_3d ? tz : 0u, is_3d ? 0u : s,
+                            (uint32_t)u.level, slot
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    mglSparseTileSetDestroy(&mapped);
+
+    if (err != GL_NO_ERROR) {
+        for (uint32_t i = 0u; i < op_count; i++) {
+            if (ops[i].heap_offset < owner->sparse_heap_used_cap) {
+                owner->sparse_heap_used[ops[i].heap_offset] = 0;
+            }
+        }
+        mglSparseHeapTrimNextTile(owner);
+        free(ops);
+        return err;
+    }
+
+    if (op_count == 0u) {
+        free(ops);
+        return GL_NO_ERROR;
+    }
+
+    if (mglRenderSparseTextureMapTiles(owner->sparse_heap, mtl_tex,
+                                       ops, op_count) != 0) {
+        fprintf(stderr,
+                "MGL ERROR: sparse tile map failed tex=%u ops=%u heap=%p\n",
+                (unsigned)owner->name, (unsigned)op_count, owner->sparse_heap);
+        for (uint32_t i = 0u; i < op_count; i++) {
+            if (ops[i].heap_offset < owner->sparse_heap_used_cap) {
+                owner->sparse_heap_used[ops[i].heap_offset] = 0;
+            }
+        }
+        mglSparseHeapTrimNextTile(owner);
+        free(ops);
+        return GL_INVALID_OPERATION;
+    }
+
+    const GLuint prev_range_count = owner->sparse_heap_range_count;
+    for (uint32_t i = 0u; i < op_count; i++) {
+        const MGLSparseMapTileOp op = ops[i];
+        const GLint rx = (GLint)(op.tile_x * tile_x);
+        const GLint ry = (GLint)(op.tile_y * tile_y);
+        const GLint rz = is_3d ? (GLint)(op.tile_z * tile_z) : (GLint)op.slice;
+        const GLint rd = is_3d ? (GLint)tile_z : 1;
+        if (!mglSparseHeapAppendRange(owner, (GLint)op.level, rx, ry, rz,
+                                      (GLint)tile_x, (GLint)tile_y, rd,
+                                      op.heap_offset, 1u)) {
+            owner->sparse_heap_range_count = prev_range_count;
+            MGLSparseUnmapRegion *unmaps =
+                (MGLSparseUnmapRegion *)malloc((size_t)op_count * sizeof(*unmaps));
+            if (unmaps) {
+                for (uint32_t j = 0u; j < op_count; j++) {
+                    const MGLSparseMapTileOp uop = ops[j];
+                    unmaps[j] = (MGLSparseUnmapRegion){
+                        uop.tile_x * tile_x,
+                        uop.tile_y * tile_y,
+                        is_3d ? (uop.tile_z * tile_z) : uop.slice,
+                        tile_x, tile_y, is_3d ? tile_z : 1u,
+                        uop.level
+                    };
+                }
+                (void)mglRenderSparseTextureUnmapRegions(
+                    owner->sparse_heap, mtl_tex, unmaps, op_count);
+                free(unmaps);
+            }
+            for (uint32_t j = 0u; j < op_count; j++) {
+                if (ops[j].heap_offset < owner->sparse_heap_used_cap) {
+                    owner->sparse_heap_used[ops[j].heap_offset] = 0;
+                }
+            }
+            mglSparseHeapTrimNextTile(owner);
+            free(ops);
+            return GL_OUT_OF_MEMORY;
+        }
+    }
+
+    free(ops);
+    return GL_NO_ERROR;
+}
+
+/* Reclaim and GPU-unmap every tracked Metal tile that no longer intersects any
+ * committed box in tex->sparse_commits.  Tiles that still share committed
+ * texels (e.g. another Z slice inside a 3D tile) stay mapped. */
+static int mglSparseReclaimAndUnmapUnusedTiles(Texture *tex, void *mtl_tex)
+{
+    if (!tex) return 0;
+    if (tex->sparse_heap_range_count == 0u) {
+        if (tex->sparse_commit_count == 0u)
+            mglSparseHeapResetTracking(tex);
+        return 0;
+    }
+
+    MGLSparseUnmapRegion *unmaps = NULL;
+    uint32_t unmap_count = 0u, unmap_cap = 0u;
+    GLuint write_idx = 0u;
+    for (GLuint i = 0u; i < tex->sparse_heap_range_count; i++) {
+        const MGLSparseHeapRange r = tex->sparse_heap_ranges[i];
+        if (mglSparsePageIntersectsCommit(tex, r.level, r.x, r.y, r.z,
+                                          r.w, r.h, r.d)) {
+            tex->sparse_heap_ranges[write_idx++] = r;
+            continue;
+        }
+        if (tex->sparse_heap_used &&
+            r.heap_offset <= tex->sparse_heap_used_cap &&
+            r.tile_count <= tex->sparse_heap_used_cap - r.heap_offset) {
+            memset(tex->sparse_heap_used + r.heap_offset, 0,
+                   (size_t)r.tile_count);
+        }
+        if (mtl_tex && tex->sparse_heap) {
+            if (unmap_count == unmap_cap) {
+                const uint32_t ncap = unmap_cap ? unmap_cap * 2u : 64u;
+                MGLSparseUnmapRegion *grown = (MGLSparseUnmapRegion *)realloc(
+                    unmaps, (size_t)ncap * sizeof(*grown));
+                if (grown) {
+                    unmaps = grown;
+                    unmap_cap = ncap;
+                }
+            }
+            if (unmap_count < unmap_cap) {
+                unmaps[unmap_count++] = (MGLSparseUnmapRegion){
+                    (uint32_t)r.x, (uint32_t)r.y, (uint32_t)r.z,
+                    (uint32_t)r.w, (uint32_t)r.h, (uint32_t)r.d,
+                    (uint32_t)r.level
+                };
+            }
+        }
+    }
+    tex->sparse_heap_range_count = write_idx;
+    if (tex->sparse_commit_count == 0u) {
+        mglSparseHeapResetTracking(tex);
+    } else {
+        mglSparseHeapTrimNextTile(tex);
+    }
+
+    int rc = 0;
+    if (unmap_count > 0u && mtl_tex && tex->sparse_heap) {
+        rc = mglRenderSparseTextureUnmapRegions(tex->sparse_heap, mtl_tex,
+                                                unmaps, unmap_count);
+    }
+    free(unmaps);
+    return rc;
+}
+
 /* ARB_sparse_texture: commit or decommit pages of a sparse texture.  GL states
  * the region in texels and requires page alignment; the renderer converts to the
  * tile-space region Metal takes. */
@@ -223,19 +725,32 @@ void mglCommitSparsePages(GLMContext ctx, Texture *tex, GLint level,
                                  GLboolean commit)
 {
     ERROR_CHECK_RETURN(tex != NULL, GL_INVALID_OPERATION);
-    ERROR_CHECK_RETURN(tex->params.sparse, GL_INVALID_OPERATION);
-    ERROR_CHECK_RETURN(tex->immutable_storage, GL_INVALID_OPERATION);
-    ERROR_CHECK_RETURN(tex->sparse_heap != NULL, GL_INVALID_OPERATION);
+    Texture *owner = tex->view_root ? tex->view_root : tex;
+    ERROR_CHECK_RETURN(tex->params.sparse || owner->params.sparse, GL_INVALID_OPERATION);
+    ERROR_CHECK_RETURN(tex->immutable_storage && owner->immutable_storage, GL_INVALID_OPERATION);
+    ERROR_CHECK_RETURN(owner->sparse_heap != NULL, GL_INVALID_OPERATION);
     ERROR_CHECK_RETURN((GLuint)level < tex->num_levels, GL_INVALID_OPERATION);
+    if (tex->view_root) {
+        ERROR_CHECK_RETURN((GLuint)level < tex->view_num_levels, GL_INVALID_OPERATION);
+    }
 
-    /* Page granularity is GL_VIRTUAL_PAGE_SIZE_{X,Y} = 64, Z = 1.
+    const GLint page_x = tex->sparse_page_x > 0 ? tex->sparse_page_x : owner->sparse_page_x;
+    const GLint page_y = tex->sparse_page_y > 0 ? tex->sparse_page_y : owner->sparse_page_y;
+
+    /* Page granularity is GL_VIRTUAL_PAGE_SIZE_{X,Y}, Z = 1.
      * Offsets must be page-aligned (INVALID_VALUE).  Sizes must be page
      * multiples unless they end exactly on the level edge, and the region
      * must lie inside the level (INVALID_OPERATION).  A cube map is a
      * six-layer array for commitment. */
-    ERROR_CHECK_RETURN(tex->sparse_page_x > 0 && tex->sparse_page_y > 0, GL_INVALID_OPERATION);
-    ERROR_CHECK_RETURN((xoffset % tex->sparse_page_x) == 0 &&
-                       (yoffset % tex->sparse_page_y) == 0, GL_INVALID_VALUE);
+    ERROR_CHECK_RETURN(page_x > 0 && page_y > 0, GL_INVALID_OPERATION);
+    ERROR_CHECK_RETURN((xoffset % page_x) == 0 &&
+                       (yoffset % page_y) == 0, GL_INVALID_VALUE);
+
+    /* Normalize depth == 0 so CPU commit tracking and GPU mapping never desync:
+     * 2D multisample allows depth == 0 as its single layer; other targets treat
+     * a zero-depth region as a valid no-op after bounds validation. */
+    const GLsizei effective_depth =
+        (depth == 0 && tex->target == GL_TEXTURE_2D_MULTISAMPLE) ? 1 : depth;
 
     {
         GLuint level_w = tex->width;
@@ -263,196 +778,159 @@ void mglCommitSparsePages(GLMContext ctx, Texture *tex, GLint level,
         else
             z_extent = 1u;
 
-        if (((GLuint)width % (GLuint)tex->sparse_page_x) != 0u &&
+        if (((GLuint)width % (GLuint)page_x) != 0u &&
             (GLuint)xoffset + (GLuint)width != level_w) {
             ERROR_RETURN(GL_INVALID_OPERATION);
+            return;
         }
-        if (((GLuint)height % (GLuint)tex->sparse_page_y) != 0u &&
+        if (((GLuint)height % (GLuint)page_y) != 0u &&
             (GLuint)yoffset + (GLuint)height != level_h) {
             ERROR_RETURN(GL_INVALID_OPERATION);
+            return;
         }
         /* Page Z is 1, so depth is always a multiple. */
         if ((uint64_t)xoffset + (uint64_t)width > (uint64_t)level_w ||
             (uint64_t)yoffset + (uint64_t)height > (uint64_t)level_h ||
-            (uint64_t)zoffset + (uint64_t)depth > (uint64_t)z_extent) {
+            (uint64_t)zoffset + (uint64_t)effective_depth > (uint64_t)z_extent) {
             ERROR_RETURN(GL_INVALID_OPERATION);
+            return;
         }
     }
 
-    uint32_t sparse_tile_x = 0u, sparse_tile_y = 0u;
-    if (mglRenderSparseTextureGetTileSize(mglRenderTextureHandle(tex),
+    if (effective_depth <= 0) {
+        return;
+    }
+
+    const GLint owner_level = level + (GLint)tex->view_min_level;
+    const GLint owner_zoffset = zoffset + (GLint)tex->view_min_layer;
+    ERROR_CHECK_RETURN(owner_level >= 0 && (GLuint)owner_level < owner->num_levels,
+                       GL_INVALID_OPERATION);
+
+    uint32_t sparse_tile_x = 0u, sparse_tile_y = 0u, sparse_tile_z = 1u;
+    if (mglRenderSparseTextureGetTileSize(mglRenderTextureHandle(owner),
                                           &sparse_tile_x,
-                                          &sparse_tile_y) != 0) {
+                                          &sparse_tile_y,
+                                          &sparse_tile_z) != 0) {
         ERROR_RETURN(GL_INVALID_OPERATION);
+        return;
+    }
+    if (sparse_tile_z == 0u) sparse_tile_z = 1u;
+
+    void *mtl_tex = mglRenderTextureHandle(owner);
+
+    if (commit) {
+        /* ARB_sparse_texture: committing already-committed pages is a no-op
+         * and must not overwrite existing GPU data or consume extra heap tiles.
+         * Decompose against existing commits so only uncovered sub-boxes are
+         * recorded, and deduplicate by Metal tile so shared tiles are mapped once. */
+        MGLSparseCommit *uncovered = NULL;
+        GLuint uncovered_count = 0u;
+        if (!mglSparseCommitCollectUncovered(owner, owner_level,
+                                             xoffset, yoffset, owner_zoffset,
+                                             width, height, effective_depth,
+                                             &uncovered, &uncovered_count)) {
+            ERROR_RETURN(GL_OUT_OF_MEMORY);
+            return;
+        }
+        if (uncovered_count == 0u) {
+            free(uncovered);
+            return;
+        }
+
+        const GLenum map_err = mglSparseMapBoxesDeduplicated(
+            owner, mtl_tex, uncovered, uncovered_count,
+            sparse_tile_x, sparse_tile_y, sparse_tile_z);
+        if (map_err != GL_NO_ERROR) {
+            free(uncovered);
+            ERROR_RETURN(map_err);
+            return;
+        }
+
+        const GLuint saved_commit_count = owner->sparse_commit_count;
+        for (GLuint idx = 0u; idx < uncovered_count; idx++) {
+            const MGLSparseCommit u = uncovered[idx];
+            if (!mglSparseCommitAppend(owner, owner_level,
+                                       u.x, u.y, u.z, u.w, u.h, u.d)) {
+                owner->sparse_commit_count = saved_commit_count;
+                (void)mglSparseReclaimAndUnmapUnusedTiles(owner, mtl_tex);
+                free(uncovered);
+                ERROR_RETURN(GL_OUT_OF_MEMORY);
+                return;
+            }
+        }
+
+        free(uncovered);
+        mglFlushCommandBuffer(ctx);
+        mglRendererFlush(ctx, true);
+        mglSparseScrubTextureLevel(owner, owner_level, 0);
+        return;
     }
 
     MGLSparseCommit *saved_commits = NULL;
-    const GLuint saved_commit_count = tex->sparse_commit_count;
-    const GLuint saved_commit_cap = tex->sparse_commit_cap;
+    const GLuint saved_commit_count = owner->sparse_commit_count;
+    const GLuint saved_commit_cap = owner->sparse_commit_cap;
     if (saved_commit_count > 0u) {
         const size_t bytes = (size_t)saved_commit_count * sizeof(*saved_commits);
         saved_commits = malloc(bytes);
         if (!saved_commits) {
             ERROR_RETURN(GL_OUT_OF_MEMORY);
+            return;
         }
-        memcpy(saved_commits, tex->sparse_commits, bytes);
+        memcpy(saved_commits, owner->sparse_commits, bytes);
     }
 
-    {
-        int host_ok;
-        if (commit) {
-            host_ok = mglSparseCommitAppend(tex, level, xoffset, yoffset, zoffset,
-                                            width, height, depth);
-        } else {
-            host_ok = mglSparseCommitSubtract(tex, level, xoffset, yoffset, zoffset,
-                                              width, height, depth);
-        }
-        if (!host_ok) {
-            free(tex->sparse_commits);
-            tex->sparse_commits = saved_commits;
-            tex->sparse_commit_count = saved_commit_count;
-            tex->sparse_commit_cap = saved_commit_cap;
-            ERROR_RETURN(GL_OUT_OF_MEMORY);
-        }
+    if (!mglSparseCommitSubtract(owner, owner_level, xoffset, yoffset, owner_zoffset,
+                                 width, height, effective_depth)) {
+        free(owner->sparse_commits);
+        owner->sparse_commits = saved_commits;
+        owner->sparse_commit_count = saved_commit_count;
+        owner->sparse_commit_cap = saved_commit_cap;
+        ERROR_RETURN(GL_OUT_OF_MEMORY);
+        return;
     }
 
-    {
-        /* Match the backend tile walk with the device's actual tile size:
-         * ceil(w/tile_x)*ceil(h/tile_y) per slice (2D/array/cube) or *depth
-         * (3D).  MS is emulated as a 2D array of sample planes (stride 8);
-         * GL commitment applies to every sample, so expand depth to cover
-         * those Metal slices. */
-        const uint32_t ms_stride = 8u; /* MGL_TEXTURE_MS_PLANE_STRIDE */
-        uint64_t tiles_x = ((uint64_t)width + sparse_tile_x - 1u) / sparse_tile_x;
-        uint64_t tiles_y = ((uint64_t)height + sparse_tile_y - 1u) / sparse_tile_y;
-        uint64_t slices;
-        uint64_t heap_off = 0;
-        uint32_t commit_z = (uint32_t)zoffset;
-        uint32_t commit_d = (uint32_t)(depth > 0 ? depth : 1);
-        if (tex->target == GL_TEXTURE_3D)
-            slices = commit_d;
-        else if (tex->target == GL_TEXTURE_2D_MULTISAMPLE) {
-            commit_z = 0u;
-            commit_d = ms_stride;
-            slices = commit_d;
-        } else if (tex->target == GL_TEXTURE_2D_MULTISAMPLE_ARRAY) {
-            commit_z = (uint32_t)zoffset * ms_stride;
-            commit_d = (uint32_t)(depth > 0 ? depth : 1) * ms_stride;
-            slices = commit_d;
-        } else
-            slices = commit_d;
-        if (commit) {
-            heap_off = tex->sparse_heap_next_tile;
-        }
-        const int map_result = mglRenderSparseTextureCommit(
-            tex->sparse_heap, mglRenderTextureHandle(tex),
-            (uint32_t)xoffset, (uint32_t)yoffset, commit_z,
-            (uint32_t)width, (uint32_t)height, commit_d,
-            (uint32_t)level, commit ? 1 : 0, heap_off);
-        if (map_result != 0) {
-            fprintf(stderr,
-                    "MGL ERROR: sparse texture mapping failed tex=%u level=%d commit=%d result=%d heap=%p\n",
-                    (unsigned)tex->name, (int)level, commit ? 1 : 0,
-                    map_result, tex->sparse_heap);
-            free(tex->sparse_commits);
-            tex->sparse_commits = saved_commits;
-            tex->sparse_commit_count = saved_commit_count;
-            tex->sparse_commit_cap = saved_commit_cap;
-            ERROR_RETURN(GL_INVALID_OPERATION);
-        }
-        free(saved_commits);
-        if (commit) {
-            tex->sparse_heap_next_tile += tiles_x * tiles_y * slices;
-        }
-        /* Drain the renderer's CB so later compute imageStore / sample on
-         * this texture cannot race the mapping update. */
-        mglFlushCommandBuffer(ctx);
-        mglRendererFlush(ctx, true);
-        /* Unmap only — nothing written yet.  Clear+Unmap after stores. */
-        mglSparseScrubTextureLevel(tex, level, 0);
+    if (mglSparseReclaimAndUnmapUnusedTiles(owner, mtl_tex) != 0) {
+        fprintf(stderr,
+                "MGL ERROR: sparse texture unmap failed tex=%u level=%d heap=%p\n",
+                (unsigned)owner->name, (int)owner_level, owner->sparse_heap);
+        free(owner->sparse_commits);
+        owner->sparse_commits = saved_commits;
+        owner->sparse_commit_count = saved_commit_count;
+        owner->sparse_commit_cap = saved_commit_cap;
+        ERROR_RETURN(GL_INVALID_OPERATION);
+        return;
     }
+    free(saved_commits);
+    /* Drain the renderer's CB so later compute imageStore / sample on
+     * this texture cannot race the mapping update. */
+    mglFlushCommandBuffer(ctx);
+    mglRendererFlush(ctx, true);
+    /* Unmap only — nothing written yet.  Clear+Unmap after stores. */
+    mglSparseScrubTextureLevel(owner, owner_level, 0);
 }
 
 int mglSparseReplayCommitments(Texture *tex, void *texture)
 {
     if (!tex || !tex->params.sparse) return 0;
     if (!tex->sparse_heap || !texture) return -1;
-    uint32_t tile_x = 0u, tile_y = 0u;
-    if (mglRenderSparseTextureGetTileSize(texture, &tile_x, &tile_y) != 0 ||
+    uint32_t tile_x = 0u, tile_y = 0u, tile_z = 1u;
+    if (mglRenderSparseTextureGetTileSize(texture, &tile_x, &tile_y,
+                                          &tile_z) != 0 ||
         tile_x == 0u || tile_y == 0u) {
         return -1;
     }
+    if (tile_z == 0u) tile_z = 1u;
 
-    tex->sparse_heap_next_tile = 0u;
-    for (GLuint i = 0u; i < tex->sparse_commit_count; i++) {
-        const MGLSparseCommit *commit = &tex->sparse_commits[i];
-        const uint32_t width = (uint32_t)commit->w;
-        const uint32_t height = (uint32_t)commit->h;
-        const uint32_t depth = (uint32_t)(commit->d > 0 ? commit->d : 1);
-        const uint64_t tiles_x =
-            ((uint64_t)width + tile_x - 1u) / tile_x;
-        const uint64_t tiles_y =
-            ((uint64_t)height + tile_y - 1u) / tile_y;
-        const uint32_t ms_stride = 8u;
-        uint64_t slices = depth;
-        uint32_t commit_z = (uint32_t)commit->z;
-        uint32_t commit_d = depth;
-        if (tex->target == GL_TEXTURE_2D_MULTISAMPLE) {
-            commit_z = 0u;
-            commit_d = ms_stride;
-            slices = commit_d;
-        } else if (tex->target == GL_TEXTURE_2D_MULTISAMPLE_ARRAY) {
-            commit_z *= ms_stride;
-            commit_d *= ms_stride;
-            slices = commit_d;
-        }
-        const uint64_t heap_offset = tex->sparse_heap_next_tile;
-        if (mglRenderSparseTextureCommit(
-                tex->sparse_heap, texture,
-                (uint32_t)commit->x, (uint32_t)commit->y, commit_z,
-                width, height, commit_d, (uint32_t)commit->level, 1,
-                heap_offset) != 0) {
-            fprintf(stderr,
-                    "MGL ERROR: sparse commitment replay failed tex=%u level=%d index=%u\n",
-                    (unsigned)tex->name, commit->level, (unsigned)i);
-            return -1;
-        }
-        tex->sparse_heap_next_tile += tiles_x * tiles_y * slices;
-    }
-    return 0;
-}
-
-/* Drop stray mappings on pages that are not in the CPU commit list.  Metal
- * may keep tiles mapped after a write to an uncommitted region; Unmap makes
- * subsequent reads return zero and matches ARB_sparse_texture2. */
-int mglSparsePageIntersectsCommit(const Texture *tex, GLint level,
-                                         GLint x, GLint y, GLint z,
-                                         GLint w, GLint h, GLint d)
-{
-    GLuint i;
-    const int ms = tex->target == GL_TEXTURE_2D_MULTISAMPLE ||
-                   tex->target == GL_TEXTURE_2D_MULTISAMPLE_ARRAY;
-    for (i = 0; i < tex->sparse_commit_count; i++) {
-        const MGLSparseCommit *c = &tex->sparse_commits[i];
-        GLint cz = c->z, cd = c->d;
-        if (c->level != level)
-            continue;
-        /* MS commitment is recorded in GL layer space; scrub walks Metal
-         * sample-plane slices.  Map plane → layer for the Z test. */
-        if (ms) {
-            const GLint stride = 8;
-            if (tex->target == GL_TEXTURE_2D_MULTISAMPLE) {
-                cz = 0;
-                cd = stride;
-            } else {
-                cz = c->z * stride;
-                cd = c->d * stride;
-            }
-        }
-        if (x < c->x + c->w && x + w > c->x &&
-            y < c->y + c->h && y + h > c->y &&
-            z < cz + cd && z + d > cz)
-            return 1;
+    mglSparseHeapResetTracking(tex);
+    if (tex->sparse_commit_count == 0u) return 0;
+    const GLenum err = mglSparseMapBoxesDeduplicated(
+        tex, texture, tex->sparse_commits, tex->sparse_commit_count,
+        tile_x, tile_y, tile_z);
+    if (err != GL_NO_ERROR) {
+        fprintf(stderr,
+                "MGL ERROR: sparse commitment replay failed tex=%u err=0x%x\n",
+                (unsigned)tex->name, (unsigned)err);
+        return -1;
     }
     return 0;
 }
@@ -481,6 +959,16 @@ void mglSparseScrubTextureLevel(Texture *tex, GLint level, int clear)
     page_x = tex->sparse_page_x > 0 ? tex->sparse_page_x : 64;
     page_y = tex->sparse_page_y > 0 ? tex->sparse_page_y : 64;
     page_z = tex->sparse_page_z > 0 ? tex->sparse_page_z : 1;
+    uint32_t tile_x = (uint32_t)page_x, tile_y = (uint32_t)page_y, tile_z = 1u;
+    if (mglRenderSparseTextureGetTileSize(mtl, &tile_x, &tile_y, &tile_z) != 0 ||
+        tile_x == 0u || tile_y == 0u) {
+        tile_x = (uint32_t)page_x;
+        tile_y = (uint32_t)page_y;
+        tile_z = 1u;
+    }
+    if (tile_z == 0u) tile_z = 1u;
+    const int is_3d = (tex->target == GL_TEXTURE_3D);
+
     width = (GLint)lvl->width;
     height = (GLint)MAX(lvl->height, 1u);
     if (tex->target == GL_TEXTURE_CUBE_MAP)
@@ -492,28 +980,43 @@ void mglSparseScrubTextureLevel(Texture *tex, GLint level, int clear)
     else
         depth = (GLint)MAX(lvl->depth, 1u);
 
-    for (z = 0; z < depth; z += page_z) {
-        GLint pd = page_z;
-        if (z + pd > depth)
-            pd = depth - z;
-        for (y = 0; y < height; y += page_y) {
-            GLint ph = page_y;
-            if (y + ph > height)
-                ph = height - y;
-            for (x = 0; x < width; x += page_x) {
-                GLint pw = page_x;
-                if (x + pw > width)
-                    pw = width - x;
-                if (mglSparsePageIntersectsCommit(tex, level, x, y, z, pw, ph, pd))
-                    continue;
-                /* clear≠0 after imageStore/SubImage remaps; GPU-zero while
-                 * mapped then Unmap.  Skip clear on commit-only scrub
-                 * (unmapped pages — blit would fault). */
-                if (clear)
+    if (clear) {
+        for (z = 0; z < depth; z += page_z) {
+            GLint pd = page_z;
+            if (z + pd > depth) pd = depth - z;
+            for (y = 0; y < height; y += page_y) {
+                GLint ph = page_y;
+                if (y + ph > height) ph = height - y;
+                for (x = 0; x < width; x += page_x) {
+                    GLint pw = page_x;
+                    if (x + pw > width) pw = width - x;
+                    if (mglSparsePageIntersectsCommit(tex, level, x, y, z, pw, ph, pd))
+                        continue;
                     (void)mglRenderSparseTextureClearRegion(
                         mtl, (uint32_t)x, (uint32_t)y, (uint32_t)z,
                         (uint32_t)pw, (uint32_t)ph, (uint32_t)pd,
                         (uint32_t)level);
+                }
+            }
+        }
+    }
+
+    /* Only unmap whole Metal tiles that contain zero committed texels, so a
+     * partially-committed 3D or sub-tile Metal tile is never stripped. */
+    const GLint step_x = (GLint)tile_x;
+    const GLint step_y = (GLint)tile_y;
+    const GLint step_z = is_3d ? (GLint)tile_z : 1;
+    for (z = 0; z < depth; z += step_z) {
+        GLint td = step_z;
+        if (z + td > depth) td = depth - z;
+        for (y = 0; y < height; y += step_y) {
+            GLint th = step_y;
+            if (y + th > height) th = height - y;
+            for (x = 0; x < width; x += step_x) {
+                GLint tw = step_x;
+                if (x + tw > width) tw = width - x;
+                if (mglSparsePageIntersectsCommit(tex, level, x, y, z, tw, th, td))
+                    continue;
                 if (region_count == region_cap) {
                     uint32_t ncap = region_cap ? region_cap * 2u : 64u;
                     MGLSparseUnmapRegion *nregs = (MGLSparseUnmapRegion *)realloc(
@@ -528,9 +1031,9 @@ void mglSparseScrubTextureLevel(Texture *tex, GLint level, int clear)
                 regions[region_count].x = (uint32_t)x;
                 regions[region_count].y = (uint32_t)y;
                 regions[region_count].z = (uint32_t)z;
-                regions[region_count].width = (uint32_t)pw;
-                regions[region_count].height = (uint32_t)ph;
-                regions[region_count].depth = (uint32_t)pd;
+                regions[region_count].width = (uint32_t)tw;
+                regions[region_count].height = (uint32_t)th;
+                regions[region_count].depth = (uint32_t)td;
                 regions[region_count].level = (uint32_t)level;
                 region_count++;
             }
@@ -868,6 +1371,7 @@ static bool mglTryClearTexSubImageGPU(GLMContext ctx, Texture *tex,
 {
     if (out_error_emitted) *out_error_emitted = false;
     if (ctx->sync_strict ||
+        tex->params.sparse ||
         (tex->dirty_bits & DIRTY_TEXTURE_DATA) ||
         tex->params.swizzled ||
         xoffset != 0 || yoffset != 0 ||
@@ -1246,6 +1750,9 @@ void mglClearTexImage(GLMContext ctx, GLuint texture, GLint level, GLenum format
     }
     depth = (GLsizei)MAX(lvl->depth, 1u);
     if (mglClearTextureLevelCPU(lvl, tex->internalformat, 0, 0, 0, width, height, depth, format, type, data)) {
+        if (tex->params.sparse) {
+            mglSparseZeroUncommitted(tex, 0, level, 0, 0, 0, width, height, depth);
+        }
         tex->dirty_bits |= DIRTY_TEXTURE_DATA;
         return;
     }
@@ -1380,10 +1887,21 @@ void mglClearTexSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xoff
             }
         }
         if (all_cpu) {
+            if (tex->params.sparse) {
+                for (GLint f = zoffset; f < zoffset + depth; f++) {
+                    mglSparseZeroUncommitted(tex, (GLuint)f, level,
+                                             xoffset, yoffset, 0,
+                                             width, height, 1);
+                }
+            }
             tex->dirty_bits |= DIRTY_TEXTURE_DATA;
             return;
         }
     } else if (mglClearTextureLevelCPU(lvl, tex->internalformat, xoffset, yoffset, zoffset, width, height, depth, format, type, data)) {
+        if (tex->params.sparse) {
+            mglSparseZeroUncommitted(tex, 0, level, xoffset, yoffset, zoffset,
+                                     width, height, depth);
+        }
         tex->dirty_bits |= DIRTY_TEXTURE_DATA;
         return;
     }

@@ -1253,7 +1253,8 @@ bool emitCallUserFunction(
                                         cg.b->getInt32((int)dynStride)),
                         cg.b->getInt64Ty()));
                 addr = cg.b->CreateBitCast(addr,
-                                           cg.b->getInt32Ty()->getPointerTo(1));
+                                           cg.b->getInt32Ty()->getPointerTo(
+                                               cg.bufferPtr->getType()->getPointerAddressSpace()));
                 idx = cg.b->CreateAlignedLoad(cg.b->getInt32Ty(), addr,
                                               llvm::Align(4));
             } else {
@@ -1273,7 +1274,8 @@ bool emitCallUserFunction(
                         baseOffset +
                         (uint32_t)e->u.call.subroutine_element * stride));
                 addr = cg.b->CreateBitCast(addr,
-                                           cg.b->getInt32Ty()->getPointerTo(1));
+                                           cg.b->getInt32Ty()->getPointerTo(
+                                               cg.bufferPtr->getType()->getPointerAddressSpace()));
                 idx = cg.b->CreateAlignedLoad(cg.b->getInt32Ty(), addr,
                                               llvm::Align(4));
             }

@@ -492,7 +492,10 @@ static llvm::Value *emitCombinedLodBias(Codegen &cg, const char *samplerName,
             slot = it->second;
     }
     llvm::Value *base =
-        cg.b->CreateBitCast(cg.resources.lodBiasPtr, f32->getPointerTo(1));
+        cg.b->CreateBitCast(
+            cg.resources.lodBiasPtr,
+            f32->getPointerTo(
+                cg.resources.lodBiasPtr->getType()->getPointerAddressSpace()));
     llvm::Value *maxV =
         cg.b->CreateAlignedLoad(f32, base, llvm::Align(4), "lod_bias_max");
     llvm::Value *texBias = cg.b->CreateAlignedLoad(
@@ -519,7 +522,10 @@ static void loadLodDerivScales(Codegen &cg, llvm::Value **outSx,
         return;
     }
     llvm::Value *base =
-        cg.b->CreateBitCast(cg.resources.lodBiasPtr, f32->getPointerTo(1));
+        cg.b->CreateBitCast(
+            cg.resources.lodBiasPtr,
+            f32->getPointerTo(
+                cg.resources.lodBiasPtr->getType()->getPointerAddressSpace()));
     *outSx = cg.b->CreateAlignedLoad(
         f32, cg.b->CreateGEP(f32, base, cg.b->getInt32(1)), llvm::Align(4));
     *outSy = cg.b->CreateAlignedLoad(
@@ -630,6 +636,27 @@ static llvm::Value *emitGlArrayLayerIndex(Codegen &cg, llvm::Value *tex,
         idx = cg.b->CreateSelect(cg.b->CreateICmpSLT(idx, zero), zero, idx);
     }
     return idx;
+}
+
+static const char *airTexDimSuffix(MGLIRTexKind kind, bool isDepth)
+{
+    if (isDepth) {
+        switch (kind) {
+        case MGLIR_TEX_CUBE: return "depth_cube";
+        case MGLIR_TEX_CUBE_ARRAY: return "depth_cube_array";
+        case MGLIR_TEX_1D_ARRAY:
+        case MGLIR_TEX_2D_ARRAY: return "depth_2d_array";
+        default: return "depth_2d";
+        }
+    }
+    switch (kind) {
+    case MGLIR_TEX_3D: return "texture_3d";
+    case MGLIR_TEX_CUBE: return "texture_cube";
+    case MGLIR_TEX_CUBE_ARRAY: return "texture_cube_array";
+    case MGLIR_TEX_1D_ARRAY:
+    case MGLIR_TEX_2D_ARRAY: return "texture_2d_array";
+    default: return "texture_2d";
+    }
 }
 
 /* ARB_sparse_texture2 / ARB_sparse_texture_clamp: map sparse* / *ClampARB
@@ -757,6 +784,11 @@ int translationUnitNeedsFragmentSparseResidency(
         "sparseImageLoadARB", "sparseTextureClampARB",
         "sparseTextureOffsetClampARB", "sparseTextureGradClampARB",
         "sparseTextureGradOffsetClampARB",
+        "imageLoad", "imageStore",
+        "imageAtomicAdd", "imageAtomicMin", "imageAtomicMax",
+        "imageAtomicAnd", "imageAtomicOr", "imageAtomicXor",
+        "imageAtomicExchange", "imageAtomicCompSwap",
+        "imageAtomicIncWrap", "imageAtomicDecWrap",
         "textureSamples", "imageSamples",
     };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
@@ -875,17 +907,31 @@ static llvm::Value *sparseSampledResidency(
     llvm::Value *tex = samplerTexValue(cg, samplerName);
     if (!tex) return nullptr;
     const bool is3d = kind == MGLIR_TEX_3D;
-    const bool arrayBacked = kind == MGLIR_TEX_2D_ARRAY ||
-        kind == MGLIR_TEX_1D_ARRAY || kind == MGLIR_TEX_CUBE ||
-        kind == MGLIR_TEX_CUBE_ARRAY;
-    const char *dimSuffix = is3d ? "texture_3d" :
-        arrayBacked ? "texture_2d_array" : "texture_2d";
+    const bool isDepth = sampleType->tex_depth != 0;
+    const char *dimSuffix = airTexDimSuffix(kind, isDepth);
+    llvm::Value *zero = cg.b->getInt32(0);
+    level = cg.b->CreateSelect(cg.b->CreateICmpSLT(level, zero), zero, level);
+    if (kind != MGLIR_TEX_2D_RECT) {
+        llvm::Value *numMips = callAirFn(
+            cg, (std::string("air.get_num_mip_levels_") + dimSuffix).c_str(),
+            i32, {tex});
+        if (numMips) {
+            llvm::Value *maxLvl = cg.b->CreateSelect(
+                cg.b->CreateICmpSGT(numMips, zero),
+                cg.b->CreateSub(numMips, cg.b->getInt32(1)), zero);
+            level = cg.b->CreateSelect(
+                cg.b->CreateICmpSGT(level, maxLvl), maxLvl, level);
+        }
+    }
     llvm::Value *width = callAirFn(
         cg, (std::string("air.get_width_") + dimSuffix).c_str(), i32,
         {tex, level});
-    llvm::Value *height = callAirFn(
-        cg, (std::string("air.get_height_") + dimSuffix).c_str(), i32,
-        {tex, level});
+    llvm::Value *height =
+        (kind == MGLIR_TEX_CUBE || kind == MGLIR_TEX_CUBE_ARRAY)
+            ? width
+            : callAirFn(
+                  cg, (std::string("air.get_height_") + dimSuffix).c_str(),
+                  i32, {tex, level});
     llvm::Value *depth = is3d
         ? callAirFn(cg, "air.get_depth_texture_3d", i32, {tex, level})
         : cg.b->getInt32(1);
@@ -909,7 +955,13 @@ static llvm::Value *sparseSampledResidency(
         if (normalize) {
             v = cg.b->CreateFMul(v, cg.b->CreateSIToFP(extent, f32));
         }
-        return cg.b->CreateFPToSI(v, i32);
+        llvm::Value *idx = cg.b->CreateFPToSI(
+            cg.b->CreateUnaryIntrinsic(llvm::Intrinsic::floor, v), i32);
+        llvm::Value *maxIdx = cg.b->CreateSelect(
+            cg.b->CreateICmpSGT(extent, zero),
+            cg.b->CreateSub(extent, cg.b->getInt32(1)), zero);
+        idx = cg.b->CreateSelect(cg.b->CreateICmpSLT(idx, zero), zero, idx);
+        return cg.b->CreateSelect(cg.b->CreateICmpSGT(idx, maxIdx), maxIdx, idx);
     };
     const bool rectangular = kind == MGLIR_TEX_2D_RECT;
     llvm::Value *x = texel(coordComponent(0), width, !rectangular);
@@ -1103,6 +1155,13 @@ llvm::Value *sparseResidencyCode(Codegen &cg, llvm::Value *sampled,
         llvm::Value *index = emitExpr(cg, arrayIndexExpr, mod, locals);
         if (!index) return nullptr;
         index = coerceScalar(cg, index, MGLIR_SCALAR_INT);
+        auto arrIt = cg.resources.texArrayValues.find(samplerName);
+        if (arrIt != cg.resources.texArrayValues.end() && !arrIt->second.empty()) {
+            llvm::Value *zero = cg.b->getInt32(0);
+            llvm::Value *hi = cg.b->getInt32((uint32_t)arrIt->second.size() - 1u);
+            index = cg.b->CreateSelect(cg.b->CreateICmpSLT(index, zero), zero, index);
+            index = cg.b->CreateSelect(cg.b->CreateICmpSGT(index, hi), hi, index);
+        }
         dynamicSlot = cg.b->CreateAdd(
             cg.b->getInt32(slotIt->second), index);
     }
@@ -1235,15 +1294,72 @@ bool emitCallSparseTexture(
             args_buf[i] = e->u.call.args[i];
     }
 
-    if ((flags & MGL_SPARSE_F_GRAD_USE_CLAMP_LOD) && argc >= 5) {
-        /* Drop dPdx/dPdy; keep optional offset before lodClamp. */
+    const bool clampLod = strstr(name, "ClampARB") != nullptr;
+    std::string clampSamplerPath;
+    const char *clampSamplerName = nullptr;
+    const MGLIRType *clampSamplerType = nullptr;
+    if (clampLod && argc >= 1 && args_buf[0]) {
+        if (resolveSamplerAccessName(args_buf[0], &clampSamplerPath))
+            clampSamplerName = clampSamplerPath.c_str();
+        else if (args_buf[0]->kind == MGL_EXPR_VAR_REF)
+            clampSamplerName = args_buf[0]->u.var_ref.name;
+        if (clampSamplerName) {
+            auto sti = cg.resources.samplerIRTypes.find(clampSamplerName);
+            if (sti != cg.resources.samplerIRTypes.end())
+                clampSamplerType = sti->second;
+            else {
+                const MGLIRSymbol *sy = findSymbol(mod, clampSamplerName);
+                clampSamplerType = sy ? sy->type : nullptr;
+            }
+        }
+        if (clampSamplerType && clampSamplerType->kind == MGLIR_TYPE_ARRAY &&
+            clampSamplerType->elem_type)
+            clampSamplerType = clampSamplerType->elem_type;
+    }
+    const bool clampCubeArrayShadow = clampLod && clampSamplerType &&
+        clampSamplerType->kind == MGLIR_TYPE_SAMPLER &&
+        clampSamplerType->tex_depth &&
+        clampSamplerType->tex_kind == MGLIR_TEX_CUBE_ARRAY;
+    const MGLExpr *clampLodExpr = nullptr;
+    const MGLExpr *clampBiasExpr = nullptr;
+
+    if (clampLod) {
+        if ((flags & MGL_SPARSE_F_GRAD_USE_CLAMP_LOD) && argc >= 5) {
+            if (argc >= 6) {
+                /* (s, P, dPdx, dPdy, offset, lodClamp) -> (s, P, offset, lodClamp) */
+                clampLodExpr = args_buf[5];
+                args_buf[2] = args_buf[4];
+                args_buf[3] = args_buf[5];
+                argc = 4;
+            } else {
+                /* (s, P, dPdx, dPdy, lodClamp) -> (s, P, lodClamp) */
+                clampLodExpr = args_buf[4];
+                args_buf[2] = args_buf[4];
+                argc = 3;
+            }
+        } else if ((flags & MGL_SPARSE_F_SWAP_LOD_OFFSET) && argc >= 4) {
+            /* (s, P, offset, lodClamp [, bias]) -> textureLodOffset(s, P, lodClamp, offset) */
+            clampLodExpr = args_buf[3];
+            if (argc >= 5)
+                clampBiasExpr = args_buf[4];
+            argc = 4;
+        } else if (clampCubeArrayShadow && argc >= 4) {
+            /* (s, P, compare, lodClamp) */
+            clampLodExpr = args_buf[3];
+            argc = 4;
+        } else if (argc >= 3) {
+            /* (s, P, lodClamp [, bias]) */
+            clampLodExpr = args_buf[2];
+            if (argc >= 4)
+                clampBiasExpr = args_buf[3];
+            argc = 3;
+        }
+    } else if ((flags & MGL_SPARSE_F_GRAD_USE_CLAMP_LOD) && argc >= 5) {
         if (argc >= 6) {
-            /* (s, P, dPdx, dPdy, offset, lodClamp) → (s, P, offset, lodClamp) */
             args_buf[2] = args_buf[argc - 2];
             args_buf[3] = args_buf[argc - 1];
             argc = 4;
         } else {
-            /* (s, P, dPdx, dPdy, lodClamp) → (s, P, lodClamp) */
             args_buf[2] = args_buf[argc - 1];
             argc = 3;
         }
@@ -1253,10 +1369,10 @@ bool emitCallSparseTexture(
     }
     if ((flags & MGL_SPARSE_F_SWAP_LOD_OFFSET) && argc >= 4) {
         /* OffsetClamp: (s, P, offset, lod) → textureLodOffset(s, P, lod, offset). */
-        MGLExpr *off = args_buf[argc - 2];
-        MGLExpr *lod = args_buf[argc - 1];
-        args_buf[argc - 2] = lod;
-        args_buf[argc - 1] = off;
+        MGLExpr *off = args_buf[2];
+        MGLExpr *lod = args_buf[3];
+        args_buf[2] = lod;
+        args_buf[3] = off;
     }
 
     /* Grad* maps to texture/textureOffset above; strip dPdx/dPdy so bias
@@ -1339,7 +1455,6 @@ bool emitCallSparseTexture(
     tmp.u.call.arg_count = argc;
 
     llvm::Value *sampled = nullptr;
-    const bool clampLod = strstr(name, "ClampARB") != nullptr;
     const MGLExpr *savedDerivX = cg.derivXExpr;
     const MGLExpr *savedDerivY = cg.derivYExpr;
     llvm::Value *savedLodOverride = cg.explicitLodOverride;
@@ -1357,10 +1472,22 @@ bool emitCallSparseTexture(
                                   &queryOut) && queryOut) {
             llvm::Value *automaticLod = cg.b->CreateExtractElement(
                 queryOut, cg.b->getInt32(1));
-            const uint32_t clampIndex = e->u.call.arg_count -
-                ((flags & MGL_SPARSE_F_OUT) ? 2u : 1u);
-            llvm::Value *clamp = emitExpr(cg, e->u.call.args[clampIndex],
-                                          mod, locals);
+            if (!hasGrad) {
+                llvm::Value *shaderBiasVal = nullptr;
+                if (clampBiasExpr) {
+                    shaderBiasVal = emitExpr(cg, clampBiasExpr, mod, locals);
+                    if (shaderBiasVal) {
+                        shaderBiasVal = coerceScalar(
+                            cg, shaderBiasVal, MGLIR_SCALAR_FLOAT);
+                    }
+                }
+                automaticLod = cg.b->CreateFAdd(
+                    automaticLod,
+                    emitCombinedLodBias(cg, clampSamplerName, shaderBiasVal));
+            }
+            llvm::Value *clamp = clampLodExpr
+                ? emitExpr(cg, clampLodExpr, mod, locals)
+                : nullptr;
             if (clamp) {
                 clamp = coerceScalar(cg, clamp, MGLIR_SCALAR_FLOAT);
                 cg.explicitLodOverride = cg.b->CreateIntrinsic(
@@ -1692,16 +1819,10 @@ bool emitCallTextureSample(
                 *out = cg.b->getInt32(1);
                 return true;
             }
-            const char *mipSuffix = "texture_2d";
-            switch (sampleKind) {
-            case MGLIR_TEX_1D: mipSuffix = "texture_1d"; break;
-            case MGLIR_TEX_3D: mipSuffix = "texture_3d"; break;
-            case MGLIR_TEX_CUBE: mipSuffix = "texture_cube"; break;
-            case MGLIR_TEX_CUBE_ARRAY: mipSuffix = "texture_cube_array"; break;
-            case MGLIR_TEX_1D_ARRAY:
-            case MGLIR_TEX_2D_ARRAY: mipSuffix = "texture_2d_array"; break;
-            default: break;
-            }
+            const bool isDepth = sampleTypeForDim &&
+                sampleTypeForDim->kind == MGLIR_TYPE_SAMPLER &&
+                sampleTypeForDim->tex_depth != 0;
+            const char *mipSuffix = airTexDimSuffix(sampleKind, isDepth);
             const std::string mipFn =
                 std::string("air.get_num_mip_levels_") + mipSuffix;
             *out = callAirFn(cg, mipFn.c_str(), i32, {tex});
@@ -1723,15 +1844,22 @@ bool emitCallTextureSample(
                 return v ? cg.b->CreateSIToFP(v, f32) : nullptr;
             };
             auto zeroF = [&]() { return llvm::ConstantFP::get(f32, 0.0); };
+            const bool isDepth = sampleTypeForDim &&
+                sampleTypeForDim->kind == MGLIR_TYPE_SAMPLER &&
+                sampleTypeForDim->tex_depth != 0;
+            const char *dimSuffix = airTexDimSuffix(sampleKind, isDepth);
+            const std::string wFn = std::string("air.get_width_") + dimSuffix;
+            const std::string hFn = std::string("air.get_height_") + dimSuffix;
             const bool cubeLike = sampleKind == MGLIR_TEX_CUBE ||
                                   sampleKind == MGLIR_TEX_CUBE_ARRAY;
             std::vector<llvm::Value *> sizeComps;
             if (sampleKind == MGLIR_TEX_1D) {
-                llvm::Value *w = sizeF("air.get_width_texture_1d");
+                llvm::Value *w = sizeF(wFn.c_str());
                 if (!w) return true;
                 sizeComps.push_back(w);
-            } else if (cubeLike) {
-                llvm::Value *w = sizeF("air.get_width_texture_cube");
+            } else if (sampleKind == MGLIR_TEX_CUBE ||
+                       sampleKind == MGLIR_TEX_CUBE_ARRAY) {
+                llvm::Value *w = sizeF(wFn.c_str());
                 if (!w) return true;
                 sizeComps.assign(3, w);
             } else if (sampleKind == MGLIR_TEX_3D) {
@@ -1741,17 +1869,17 @@ bool emitCallTextureSample(
                 if (!w || !h || !d) return true;
                 sizeComps = {w, h, d};
             } else if (sampleKind == MGLIR_TEX_1D_ARRAY) {
-                llvm::Value *w = sizeF("air.get_width_texture_2d_array");
+                llvm::Value *w = sizeF(wFn.c_str());
                 if (!w) return true;
                 sizeComps = {w, zeroF()};
             } else if (sampleKind == MGLIR_TEX_2D_ARRAY) {
-                llvm::Value *w = sizeF("air.get_width_texture_2d_array");
-                llvm::Value *h = sizeF("air.get_height_texture_2d_array");
+                llvm::Value *w = sizeF(wFn.c_str());
+                llvm::Value *h = sizeF(hFn.c_str());
                 if (!w || !h) return true;
                 sizeComps = {w, h, zeroF()};
             } else {
-                llvm::Value *w = sizeF("air.get_width_texture_2d");
-                llvm::Value *h = sizeF("air.get_height_texture_2d");
+                llvm::Value *w = sizeF(wFn.c_str());
+                llvm::Value *h = sizeF(hFn.c_str());
                 if (!w || !h) return true;
                 sizeComps = {w, h};
             }
@@ -1918,18 +2046,8 @@ bool emitCallTextureSample(
             llvm::Value *lodVal = cg.b->CreateIntrinsic(
                 llvm::Intrinsic::log2, {f32}, {rho});
 
-            const char *lodMipSuffix = "texture_2d";
-            switch (sampleKind) {
-            case MGLIR_TEX_1D: lodMipSuffix = "texture_1d"; break;
-            case MGLIR_TEX_3D: lodMipSuffix = "texture_3d"; break;
-            case MGLIR_TEX_CUBE: lodMipSuffix = "texture_cube"; break;
-            case MGLIR_TEX_CUBE_ARRAY: lodMipSuffix = "texture_cube_array"; break;
-            case MGLIR_TEX_1D_ARRAY:
-            case MGLIR_TEX_2D_ARRAY: lodMipSuffix = "texture_2d_array"; break;
-            default: break;
-            }
             const std::string levelsFn =
-                std::string("air.get_num_mip_levels_") + lodMipSuffix;
+                std::string("air.get_num_mip_levels_") + dimSuffix;
             llvm::Value *levelsI = callAirFn(cg, levelsFn.c_str(), i32, {tex});
             if (!levelsI) return true;
             llvm::Value *levels = cg.b->CreateSIToFP(levelsI, f32);
@@ -1988,6 +2106,9 @@ bool emitCallTextureSample(
                 s = cg.b->CreateInsertElement(s, y, cg.b->getInt32(1));
                 return cg.b->CreateInsertElement(s, z, cg.b->getInt32(2));
             };
+            const bool isDepth = sampleTypeForDim &&
+                sampleTypeForDim->kind == MGLIR_TYPE_SAMPLER &&
+                sampleTypeForDim->tex_depth != 0;
             if (is3d) {
                 llvm::Value *w = callAirFn(
                     cg, "air.get_width_texture_3d", i32, {tex, lod});
@@ -2000,11 +2121,15 @@ bool emitCallTextureSample(
             if (sampleKind == MGLIR_TEX_1D_ARRAY) {
                 /* Backed as texture2d_array; GLSL returns ivec2(w, layers). */
                 llvm::Value *w = callAirFn(
-                    cg, "air.get_width_texture_2d_array", i32,
-                    {tex, lod});
+                    cg,
+                    isDepth ? "air.get_width_depth_2d_array"
+                            : "air.get_width_texture_2d_array",
+                    i32, {tex, lod});
                 llvm::Value *n = callAirFn(
-                    cg, "air.get_array_size_texture_2d_array", i32,
-                    {tex});
+                    cg,
+                    isDepth ? "air.get_array_size_depth_2d_array"
+                            : "air.get_array_size_texture_2d_array",
+                    i32, {tex});
                 return (*out = pack2(w, n), true);
             }
             if (sampleKind == MGLIR_TEX_2D_ARRAY ||
@@ -2012,40 +2137,60 @@ bool emitCallTextureSample(
                 sampleKind == MGLIR_TEX_2D_MS_ARRAY) {
                 /* MS* also backed as texture2d_array sample planes. */
                 llvm::Value *w = callAirFn(
-                    cg, "air.get_width_texture_2d_array", i32,
-                    {tex, lod});
+                    cg,
+                    isDepth ? "air.get_width_depth_2d_array"
+                            : "air.get_width_texture_2d_array",
+                    i32, {tex, lod});
                 llvm::Value *h = callAirFn(
-                    cg, "air.get_height_texture_2d_array", i32,
-                    {tex, lod});
+                    cg,
+                    isDepth ? "air.get_height_depth_2d_array"
+                            : "air.get_height_texture_2d_array",
+                    i32, {tex, lod});
                 if (sampleKind == MGLIR_TEX_2D_MS)
                     return (*out = pack2(w, h), true);
                 llvm::Value *n = callAirFn(
-                    cg, "air.get_array_size_texture_2d_array", i32,
-                    {tex});
+                    cg,
+                    isDepth ? "air.get_array_size_depth_2d_array"
+                            : "air.get_array_size_texture_2d_array",
+                    i32, {tex});
                 if (sampleKind == MGLIR_TEX_2D_MS_ARRAY)
                     n = cg.b->CreateUDiv(n, cg.b->getInt32(8));
                 return (*out = pack3(w, h, n), true);
             }
             if (sampleKind == MGLIR_TEX_CUBE_ARRAY) {
                 llvm::Value *w = callAirFn(
-                    cg, "air.get_width_texture_cube_array", i32,
-                    {tex, lod});
+                    cg,
+                    isDepth ? "air.get_width_depth_cube_array"
+                            : "air.get_width_texture_cube_array",
+                    i32, {tex, lod});
                 llvm::Value *n = callAirFn(
-                    cg, "air.get_array_size_texture_cube_array", i32,
-                    {tex});
+                    cg,
+                    isDepth ? "air.get_array_size_depth_cube_array"
+                            : "air.get_array_size_texture_cube_array",
+                    i32, {tex});
                 return (*out = pack3(w, w, n), true);
             }
             if (sampleKind == MGLIR_TEX_CUBE) {
                 llvm::Value *w = callAirFn(
-                    cg, "air.get_width_texture_cube", i32, {tex, lod});
-                llvm::Value *h = callAirFn(
-                    cg, "air.get_height_texture_cube", i32, {tex, lod});
+                    cg,
+                    isDepth ? "air.get_width_depth_cube"
+                            : "air.get_width_texture_cube",
+                    i32, {tex, lod});
+                llvm::Value *h = isDepth
+                    ? w
+                    : callAirFn(cg, "air.get_height_texture_cube", i32,
+                                {tex, lod});
                 return (*out = pack2(w, h), true);
             }
             llvm::Value *w = callAirFn(
-                cg, "air.get_width_texture_2d", i32, {tex, lod});
+                cg,
+                isDepth ? "air.get_width_depth_2d" : "air.get_width_texture_2d",
+                i32, {tex, lod});
             llvm::Value *h = callAirFn(
-                cg, "air.get_height_texture_2d", i32, {tex, lod});
+                cg,
+                isDepth ? "air.get_height_depth_2d"
+                        : "air.get_height_texture_2d",
+                i32, {tex, lod});
             return (*out = pack2(w, h), true);
         }
         if (isGather) {
@@ -2602,10 +2747,10 @@ bool emitCallTextureSample(
              * normalized UVs — divide by texture size before compare. */
             if (sampleKind == MGLIR_TEX_2D_RECT) {
                 llvm::Value *texW = callAirFn(
-                    cg, "air.get_width_texture_2d",
+                    cg, "air.get_width_depth_2d",
                     llvm::Type::getInt32Ty(*cg.ctx), {tex, cg.b->getInt32(0)});
                 llvm::Value *texH = callAirFn(
-                    cg, "air.get_height_texture_2d",
+                    cg, "air.get_height_depth_2d",
                     llvm::Type::getInt32Ty(*cg.ctx), {tex, cg.b->getInt32(0)});
                 llvm::Value *sx =
                     cg.b->CreateExtractElement(xy, cg.b->getInt32(0));
@@ -2760,14 +2905,19 @@ bool emitCallTextureSample(
             llvm::FixedVectorType::get(i32, 2));
         uint32_t argIdx = 2;
         if (isLod) {
-            lod = cg.explicitLodOverride
-                ? cg.explicitLodOverride
-                : emitExpr(cg, e->u.call.args[argIdx++], mod, locals);
+            if (cg.explicitLodOverride) {
+                lod = cg.explicitLodOverride;
+                argIdx++;
+            } else {
+                lod = emitExpr(cg, e->u.call.args[argIdx++], mod, locals);
+            }
             if (!lod) return true;
             lod = coerceScalar(cg, lod, MGLIR_SCALAR_FLOAT);
-            /* textureLod: λ = lod + clamp(TEXTURE_LOD_BIAS, ±max). */
-            lod = cg.b->CreateFAdd(
-                lod, emitCombinedLodBias(cg, samplerName, nullptr));
+            if (!cg.explicitLodOverride) {
+                /* textureLod: λ = lod + clamp(TEXTURE_LOD_BIAS, ±max). */
+                lod = cg.b->CreateFAdd(
+                    lod, emitCombinedLodBias(cg, samplerName, nullptr));
+            }
             explicitLod = true;
             if (hasOffset) {
                 llvm::Value *off =

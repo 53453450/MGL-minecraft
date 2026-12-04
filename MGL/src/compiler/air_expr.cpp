@@ -1427,7 +1427,7 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                          cg.b->CreateZExt(elemIndex,
                                           cg.b->getInt64Ty())});
                     base = cg.b->CreateLoad(
-                        llvm::Type::getInt8Ty(*cg.ctx)->getPointerTo(1),
+                        llvm::Type::getInt8Ty(*cg.ctx)->getPointerTo(2),
                         gep);
                 } else {
                     base = bufName && cg.resources.uboPtrs.count(bufName)
@@ -1673,7 +1673,7 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                          cg.b->CreateZExt(elemIndex,
                                           cg.b->getInt64Ty())});
                     base = cg.b->CreateLoad(
-                        llvm::Type::getInt8Ty(*cg.ctx)->getPointerTo(1),
+                        llvm::Type::getInt8Ty(*cg.ctx)->getPointerTo(2),
                         gep);
                 } else {
                     base = bufName && cg.resources.uboPtrs.count(bufName)

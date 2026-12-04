@@ -8,6 +8,7 @@
 #include "mgl_render_api_lifecycle.h" /* mglRenderReleaseMetalObject */
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_v2.h"
+#include "mgl_renderer_backend.h"
 #include "mgl_texture_binding_resolve.h"
 
 void *mglRenderTextureHandle(const Texture *texture)
@@ -170,6 +171,10 @@ void mglImageUnitSetView(ImageUnit *unit, void *view)
     if (!unit) {
         return;
     }
+    if (unit->backend && unit->backend->v2_view_resource_id != 0u) {
+        mglRenderV2UnregisterResource(unit->backend->v2_view_resource_id);
+        unit->backend->v2_view_resource_id = 0u;
+    }
     if (unit->backend && unit->backend->view) {
         mglRenderReleaseMetalObject(unit->backend->view);
         unit->backend->view = NULL;
@@ -186,6 +191,45 @@ void mglImageUnitSetView(ImageUnit *unit, void *view)
         }
     }
     unit->backend->view = view;
+}
+
+uint32_t mglRenderImageUnitV2ResourceId(ImageUnit *unit, uint32_t base_v2_id)
+{
+    if (!unit || !unit->tex || !mglRenderV2PacketPathEnabled()) {
+        return base_v2_id;
+    }
+    void *base = mglTextureMtl(unit->tex);
+    if (!base) {
+        return base_v2_id;
+    }
+    void *img = mglRendererStorageImageTexture(base, unit);
+    if (!img) {
+        if (unit->backend && unit->backend->v2_view_resource_id != 0u) {
+            mglRenderV2UnregisterResource(unit->backend->v2_view_resource_id);
+            unit->backend->v2_view_resource_id = 0u;
+        }
+        return 0u;
+    }
+    if (img == base) {
+        if (unit->backend && unit->backend->v2_view_resource_id != 0u) {
+            mglRenderV2UnregisterResource(unit->backend->v2_view_resource_id);
+            unit->backend->v2_view_resource_id = 0u;
+        }
+        return base_v2_id;
+    }
+    if (!unit->backend) {
+        unit->backend = (struct MGLImageUnitBackend *)calloc(
+            1, sizeof(*unit->backend));
+        if (!unit->backend) {
+            return base_v2_id;
+        }
+    }
+    unit->backend->v2_view_resource_id = mglRenderV2SyncResource(
+        unit->backend->v2_view_resource_id, MGL_RENDER_V2_RES_TEXTURE,
+        img, 0u, false);
+    return unit->backend->v2_view_resource_id != 0u
+        ? unit->backend->v2_view_resource_id
+        : base_v2_id;
 }
 
 void mglImageUnitBackendRelease(ImageUnit *unit)

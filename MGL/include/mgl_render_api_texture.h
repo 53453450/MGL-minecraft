@@ -426,7 +426,9 @@ int mglRenderCreateSparseTextureFromState(
  * heap_offset is the starting placement-heap tile index for Map (ignored on
  * Unmap).  Callers must give each Map a non-overlapping range. */
 int mglRenderSparseTextureGetTileSize(void *texture,
-                                      uint32_t *width, uint32_t *height);
+                                      uint32_t *width, uint32_t *height,
+                                      uint32_t *depth);
+uint64_t mglRenderSparseTextureGetHeapTileCapacity(void *heap);
 int mglRenderSparseTextureCommit(void *heap, void *texture,
                                  uint32_t x, uint32_t y, uint32_t z,
                                  uint32_t width, uint32_t height, uint32_t depth,
@@ -445,6 +447,19 @@ typedef struct MGLSparseUnmapRegion_t {
     uint32_t width, height, depth;
     uint32_t level;
 } MGLSparseUnmapRegion;
+
+typedef struct MGLSparseMapTileOp_t {
+    uint32_t tile_x;
+    uint32_t tile_y;
+    uint32_t tile_z;
+    uint32_t slice;
+    uint32_t level;
+    uint64_t heap_offset;
+} MGLSparseMapTileOp;
+
+int mglRenderSparseTextureMapTiles(void *heap, void *texture,
+                                   const MGLSparseMapTileOp *ops,
+                                   uint32_t count);
 
 int mglRenderSparseTextureUnmapRegions(void *heap, void *texture,
                                        const MGLSparseUnmapRegion *regions,
@@ -728,6 +743,7 @@ void *mglRenderTextureHandle(const Texture *texture);
 uint32_t mglRenderTextureV2ResourceId(const Texture *texture);
 uint32_t mglRenderTextureV2SampleId(const Texture *texture);
 uint32_t mglRenderTextureV2SamplerId(const Texture *texture);
+uint32_t mglRenderImageUnitV2ResourceId(ImageUnit *unit, uint32_t base_v2_id);
 uint32_t mglRenderSamplerV2ResourceId(const Sampler *sampler);
 void *mglRenderTextureSamplerHandle(const Texture *texture);
 void *mglRenderTextureViewParentHandle(const Texture *texture);

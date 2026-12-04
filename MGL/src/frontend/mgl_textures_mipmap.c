@@ -287,6 +287,20 @@ void invalidateTexture(GLMContext ctx, Texture *tex)
         mglRenderTextureClearSamplerHandle(tex);
     }
 
+    if (tex->sparse_heap) {
+        mglRenderReleaseMetalObject(tex->sparse_heap);
+        tex->sparse_heap = NULL;
+        tex->sparse_heap_next_tile = 0;
+    }
+    free(tex->sparse_heap_ranges);
+    tex->sparse_heap_ranges = NULL;
+    tex->sparse_heap_range_count = 0;
+    tex->sparse_heap_range_cap = 0;
+    free(tex->sparse_heap_used);
+    tex->sparse_heap_used = NULL;
+    tex->sparse_heap_used_cap = 0;
+    mglSparseCommitReset(tex);
+
     /* release the cached base-level view */
     mglRenderTextureDropBaseLevelView(ctx, tex);
 
@@ -677,8 +691,12 @@ bool mglTextureStorageMultisampleMetadata(GLMContext ctx,
 
     /* Commitment looks up the placement heap, so a sparse multisample
      * texture has to exist before TexPageCommitment. */
-    if (tex->params.sparse)
+    if (tex->params.sparse && !tex->view_root) {
         mglRendererBindTexture(ctx, tex);
+        ERROR_CHECK_RETURN_VALUE(mglRenderTextureHandle(tex) &&
+                                     !mglRenderTextureStorageIsFallback(tex),
+                                 GL_OUT_OF_MEMORY, false);
+    }
 
     return true;
 }

@@ -63,6 +63,7 @@
 #include "mgl_program_backend.h"
 #include "mgl_texture_backend.h"
 #include "mgl_sparse_residency.h"
+#include "mgl_binding_policy.h"
 #include "mgl_texture_binding_resolve.h"
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_command.h"
@@ -524,6 +525,36 @@ static int mglRenderBindFragmentSparseResidency(void *renderer,
             }
             if (!texture) continue;
             if (mglSparseResidencyBuildSlot(texture, NULL, &slots[metalSlot],
+                                            &rects, &rectCount, &rectCap) != 0) {
+                free(rects);
+                return 0;
+            }
+        }
+    }
+    MGLShaderResourceList *storageResources =
+        &program->shader_resources_list[_FRAGMENT_SHADER][_STORAGE_IMAGE_RES];
+    for (GLuint ri = 0u; storageResources->list && ri < storageResources->count; ri++) {
+        MGLShaderResource *resource = &storageResources->list[ri];
+        const GLint elements = resource->gl_array_size > 0
+            ? resource->gl_array_size : 1;
+        for (GLint element = 0; element < elements; element++) {
+            const GLuint metalSlot = resource->binding + (GLuint)element;
+            if (metalSlot >= TEXTURE_UNITS) break;
+            const int explicitUnit =
+                program->sampler_units_explicit_by_stage[_FRAGMENT_SHADER][metalSlot];
+            const GLuint glUnit = mglRenderImageUnitFromResource(
+                explicitUnit,
+                explicitUnit
+                    ? (uint32_t)program->sampler_units_by_stage[_FRAGMENT_SHADER][metalSlot]
+                    : 0u,
+                resource->sampler_unit,
+                resource->gl_binding,
+                (GLuint)element);
+            if (glUnit >= TEXTURE_UNITS) continue;
+            const ImageUnit *image = &ctx->state.image_units[glUnit];
+            Texture *texture = image->tex;
+            if (!texture) continue;
+            if (mglSparseResidencyBuildSlot(texture, image, &slots[metalSlot],
                                             &rects, &rectCount, &rectCap) != 0) {
                 free(rects);
                 return 0;

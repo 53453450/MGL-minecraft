@@ -299,7 +299,17 @@ void mglTexImage2DMultisample(GLMContext ctx, GLenum target, GLsizei samples, GL
         }
         return;
     }
-    if (!mglTextureStorageMultisampleMetadata(ctx, tex, target, samples, internalformat, width, height, 1, fixedsamplelocations, GL_FALSE)) {
+    /* ARB_sparse_texture: TEXTURE_SPARSE_ARB only takes effect for immutable
+     * TexStorage* allocations; mutable TexImage2DMultisample stays non-sparse. */
+    GLboolean saved_sparse = tex ? tex->params.sparse : GL_FALSE;
+    if (tex) {
+        tex->params.sparse = GL_FALSE;
+    }
+    bool ok = mglTextureStorageMultisampleMetadata(ctx, tex, target, samples, internalformat, width, height, 1, fixedsamplelocations, GL_FALSE);
+    if (tex) {
+        tex->params.sparse = saved_sparse;
+    }
+    if (!ok) {
         return;
     }
     tex->immutable_storage = GL_FALSE;
@@ -446,7 +456,15 @@ void mglTexImage3DMultisample(GLMContext ctx, GLenum target, GLsizei samples, GL
         }
         return;
     }
-    if (!mglTextureStorageMultisampleMetadata(ctx, tex, target, samples, internalformat, width, height, depth, fixedsamplelocations, GL_FALSE)) {
+    GLboolean saved_sparse = tex ? tex->params.sparse : GL_FALSE;
+    if (tex) {
+        tex->params.sparse = GL_FALSE;
+    }
+    bool ok = mglTextureStorageMultisampleMetadata(ctx, tex, target, samples, internalformat, width, height, depth, fixedsamplelocations, GL_FALSE);
+    if (tex) {
+        tex->params.sparse = saved_sparse;
+    }
+    if (!ok) {
         return;
     }
     tex->immutable_storage = GL_FALSE;
@@ -927,7 +945,8 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
 
         buf = resolved_unpack_buf;
 
-        if (buf == NULL)
+        /* Sparse textures must mask uncommitted texels to zero before GPU upload. */
+        if (buf == NULL || tex->params.sparse)
             continue;
 
         if (mglRenderTextureHandle(tex) == NULL)
@@ -1015,7 +1034,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
     }
     bool uploaded_direct = false;
     bool had_pending_texture_data_before_direct = (tex->dirty_bits & DIRTY_TEXTURE_DATA) != 0;
-    if (!resolved_unpack_buf &&
+    if ((!resolved_unpack_buf || tex->params.sparse) &&
         mglRenderTextureHandle(tex) &&
         (tex->dirty_bits & DIRTY_TEXTURE_LEVEL) == 0 &&
         upload_rect_valid) {
@@ -1519,15 +1538,28 @@ void mglSparseZeroUncommitted(Texture *tex, GLuint face, GLint level,
 
     if (!tex || !tex->params.sparse || face >= 6u)
         return;
+    if (mglTextureHasCompressedInternalFormat(tex) ||
+        mglTexLevelInternalFormatCompressed((GLint)tex->internalformat))
+        return;
+    if (xoffset < 0 || yoffset < 0 || zoffset < 0 ||
+        width <= 0 || height <= 0 || depth <= 0)
+        return;
     if (!tex->faces[face].levels || level < 0 || (GLuint)level >= tex->num_levels)
         return;
     lvl = &tex->faces[face].levels[level];
     if (!lvl->data || lvl->width == 0 || lvl->pitch == 0)
         return;
+    if ((uint64_t)xoffset + (uint64_t)width > (uint64_t)lvl->width ||
+        (uint64_t)yoffset + (uint64_t)height > (uint64_t)MAX(lvl->height, 1u) ||
+        (uint64_t)zoffset + (uint64_t)depth > (uint64_t)MAX(lvl->depth, 1u))
+        return;
     bpp = lvl->pitch / (size_t)lvl->width;
     if (bpp == 0)
         return;
-    zbase = (tex->target == GL_TEXTURE_CUBE_MAP) ? (int)face : zoffset;
+    const Texture *owner = tex->view_root ? tex->view_root : tex;
+    const GLint owner_level = level + (GLint)tex->view_min_level;
+    zbase = ((tex->target == GL_TEXTURE_CUBE_MAP) ? (int)face : zoffset) +
+            (int)tex->view_min_layer;
     for (z = 0; z < depth; z++) {
         for (y = 0; y < height; y++) {
             uint8_t *row = (uint8_t *)lvl->data +
@@ -1535,12 +1567,112 @@ void mglSparseZeroUncommitted(Texture *tex, GLuint face, GLint level,
                            (size_t)(yoffset + y) * lvl->pitch +
                            (size_t)xoffset * bpp;
             for (x = 0; x < width; x++) {
-                if (!mglSparseTexelCommitted(tex, level,
+                if (!mglSparseTexelCommitted(owner, owner_level,
                                              xoffset + x, yoffset + y, zbase + z))
                     memset(row + (size_t)x * bpp, 0, bpp);
             }
         }
     }
+}
+
+static int mglSparseBoxListAppend(MGLSparseCommit **boxes, GLuint *count,
+                                  GLuint *cap, GLint level,
+                                  GLint x, GLint y, GLint z,
+                                  GLint w, GLint h, GLint d)
+{
+    if (w <= 0 || h <= 0 || d <= 0)
+        return 1;
+    if (*count == *cap) {
+        GLuint ncap = *cap ? (*cap * 2u) : 8u;
+        MGLSparseCommit *grown = (MGLSparseCommit *)realloc(
+            *boxes, (size_t)ncap * sizeof(*grown));
+        if (!grown)
+            return 0;
+        *boxes = grown;
+        *cap = ncap;
+    }
+    (*boxes)[(*count)++] = (MGLSparseCommit){ level, x, y, z, w, h, d };
+    return 1;
+}
+
+/* Subtract every existing committed box on `level` from (x,y,z,w,h,d) so the
+ * returned list contains only the disjoint uncovered sub-boxes that still need
+ * heap tiles and GPU mapping.  Returns 1 on success (with *out_count == 0 when
+ * the entire region is already committed), 0 on allocation failure. */
+int mglSparseCommitCollectUncovered(const Texture *tex, GLint level,
+                                    GLint x, GLint y, GLint z,
+                                    GLint w, GLint h, GLint d,
+                                    MGLSparseCommit **out_boxes,
+                                    GLuint *out_count)
+{
+    MGLSparseCommit *cur = NULL;
+    GLuint cur_count = 0u, cur_cap = 0u;
+    GLuint i, j;
+
+    if (!out_boxes || !out_count)
+        return 0;
+    *out_boxes = NULL;
+    *out_count = 0u;
+    if (w <= 0 || h <= 0 || d <= 0)
+        return 1;
+
+    if (!mglSparseBoxListAppend(&cur, &cur_count, &cur_cap,
+                                level, x, y, z, w, h, d))
+        return 0;
+
+    if (tex) {
+        for (i = 0u; i < tex->sparse_commit_count && cur_count > 0u; i++) {
+            const MGLSparseCommit b = tex->sparse_commits[i];
+            MGLSparseCommit *next = NULL;
+            GLuint next_count = 0u, next_cap = 0u;
+
+            if (b.level != level)
+                continue;
+            for (j = 0u; j < cur_count; j++) {
+                const MGLSparseCommit a = cur[j];
+                const GLint ix0 = a.x > b.x ? a.x : b.x;
+                const GLint iy0 = a.y > b.y ? a.y : b.y;
+                const GLint iz0 = a.z > b.z ? a.z : b.z;
+                const GLint ix1 = (a.x + a.w) < (b.x + b.w) ? (a.x + a.w) : (b.x + b.w);
+                const GLint iy1 = (a.y + a.h) < (b.y + b.h) ? (a.y + a.h) : (b.y + b.h);
+                const GLint iz1 = (a.z + a.d) < (b.z + b.d) ? (a.z + a.d) : (b.z + b.d);
+
+                if (ix0 >= ix1 || iy0 >= iy1 || iz0 >= iz1) {
+                    if (!mglSparseBoxListAppend(&next, &next_count, &next_cap,
+                                                a.level, a.x, a.y, a.z, a.w, a.h, a.d)) {
+                        free(next);
+                        free(cur);
+                        return 0;
+                    }
+                    continue;
+                }
+                if (!mglSparseBoxListAppend(&next, &next_count, &next_cap,
+                                            level, a.x, a.y, a.z, ix0 - a.x, a.h, a.d) ||
+                    !mglSparseBoxListAppend(&next, &next_count, &next_cap,
+                                            level, ix1, a.y, a.z, a.x + a.w - ix1, a.h, a.d) ||
+                    !mglSparseBoxListAppend(&next, &next_count, &next_cap,
+                                            level, ix0, a.y, a.z, ix1 - ix0, iy0 - a.y, a.d) ||
+                    !mglSparseBoxListAppend(&next, &next_count, &next_cap,
+                                            level, ix0, iy1, a.z, ix1 - ix0, a.y + a.h - iy1, a.d) ||
+                    !mglSparseBoxListAppend(&next, &next_count, &next_cap,
+                                            level, ix0, iy0, a.z, ix1 - ix0, iy1 - iy0, iz0 - a.z) ||
+                    !mglSparseBoxListAppend(&next, &next_count, &next_cap,
+                                            level, ix0, iy0, iz1, ix1 - ix0, iy1 - iy0, a.z + a.d - iz1)) {
+                    free(next);
+                    free(cur);
+                    return 0;
+                }
+            }
+            free(cur);
+            cur = next;
+            cur_count = next_count;
+            cur_cap = next_cap;
+        }
+    }
+
+    *out_boxes = cur;
+    *out_count = cur_count;
+    return 1;
 }
 
 /* Drop the decommitted box out of every committed box. */

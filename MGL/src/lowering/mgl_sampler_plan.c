@@ -98,12 +98,19 @@ int mglSamplerPlanBuild(const TextureParameter *params, uint32_t target,
         return -1;
     }
 
+    /* Shadow samplers compare with TEXTURE_COMPARE_FUNC even when
+     * TEXTURE_COMPARE_MODE is NONE (GL 4.6 §8.23).  sample_compare is the
+     * only consumer; a non-shadow sample ignores the Metal compare function.
+     * The default func is LEQUAL, so leaving it Never makes every shadow
+     * lookup return 0. */
     if (params->compare_mode == GL_COMPARE_REF_TO_TEXTURE) {
         if (mglSamplerCompareFromGL(params->compare_func, &out->compare) < 0) {
             return -1;
         }
     } else if (params->compare_mode != GL_NONE) {
         return -1;
+    } else if (mglSamplerCompareFromGL(params->compare_func, &out->compare) < 0) {
+        out->compare = MGL_SAMPLER_COMPARE_NONE;
     }
 
     out->normalized_coordinates = target != GL_TEXTURE_RECTANGLE ? 1u : 0u;

@@ -190,6 +190,16 @@ typedef struct MGLSparseCommit_t {
     GLint w, h, d;
 } MGLSparseCommit;
 
+/* One placement-heap tile range allocated by a sparse Map call, tracked so
+ * unmapped tiles can be reclaimed and reused across commit/uncommit cycles. */
+typedef struct MGLSparseHeapRange_t {
+    GLint level;
+    GLint x, y, z;
+    GLint w, h, d;
+    uint64_t heap_offset;
+    uint64_t tile_count;
+} MGLSparseHeapRange;
+
 typedef struct Texture_t {
     GLuint dirty_bits;
     GLboolean is_render_target;
@@ -202,6 +212,11 @@ typedef struct Texture_t {
      * unique offset — reusing 0 aliases every mip/region onto the same
      * physical tiles (Clamp LookupColor rgba8 L0 flake). */
     uint64_t sparse_heap_next_tile;
+    MGLSparseHeapRange *sparse_heap_ranges;
+    GLuint sparse_heap_range_count;
+    GLuint sparse_heap_range_cap;
+    uint8_t *sparse_heap_used;
+    uint64_t sparse_heap_used_cap;
     /* Page size selected at TexStorage (standard table, index 0). */
     GLint sparse_page_x, sparse_page_y, sparse_page_z;
     MGLSparseCommit *sparse_commits;

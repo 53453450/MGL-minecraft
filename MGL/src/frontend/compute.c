@@ -69,6 +69,27 @@ static GLboolean mglReadDispatchIndirectGroups(Buffer *buf,
     return GL_TRUE;
 }
 
+static void mglComputeMarkWritableImagesAuthoritative(GLMContext ctx)
+{
+    if (!ctx)
+        return;
+    for (GLuint u = 0u; u < TEXTURE_UNITS; u++) {
+        const ImageUnit *iu = &(ctx->state.image_units)[u];
+        if (!iu->tex)
+            continue;
+        if (iu->access != GL_WRITE_ONLY && iu->access != GL_READ_WRITE)
+            continue;
+        Texture *tex = iu->tex;
+        tex->metal_data_authoritative = GL_TRUE;
+        const GLuint lvl = (GLuint)(iu->level >= 0 ? iu->level : 0);
+        for (GLuint f = 0u; f < 6u; f++) {
+            if (tex->faces[f].levels && lvl < tex->num_levels) {
+                tex->faces[f].levels[lvl].metal_data_authoritative = GL_TRUE;
+            }
+        }
+    }
+}
+
 void mglDispatchCompute(GLMContext ctx, GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z)
 {
     if (!ctx)
@@ -96,6 +117,7 @@ void mglDispatchCompute(GLMContext ctx, GLuint num_groups_x, GLuint num_groups_y
         (void)mglRecPushDispatch(ctx->fe_recorder, ctx->fe_state,
                                  num_groups_x, num_groups_y, num_groups_z);
         if (mglRenderV2OnlyEnabled()) {
+            mglComputeMarkWritableImagesAuthoritative(ctx);
             ctx->tex_write_epoch++;
             return;
         }
@@ -170,6 +192,7 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
             (void)mglRecPushDispatchIndirect(ctx->fe_recorder, ctx->fe_state,
                                              (MGLResourceId)rid, (uint32_t)indirect);
             if (mglRenderV2OnlyEnabled()) {
+                mglComputeMarkWritableImagesAuthoritative(ctx);
                 ctx->tex_write_epoch++;
                 return;
             }

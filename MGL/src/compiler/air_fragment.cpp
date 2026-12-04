@@ -758,7 +758,8 @@ static llvm::Value *resolveSampleMaskOut(Codegen &cg) {
     llvm::Type *i32 = cg.b->getInt32Ty();
     llvm::Type *f32 = llvm::Type::getFloatTy(*cg.ctx);
     llvm::Value *fptr = cg.b->CreateBitCast(
-        cg.fragSampleParams, f32->getPointerTo(1));
+        cg.fragSampleParams,
+        f32->getPointerTo(cg.fragSampleParams->getType()->getPointerAddressSpace()));
     llvm::Value *sbBits = cg.b->CreateAlignedLoad(
         f32, cg.b->CreateGEP(f32, fptr, cg.b->getInt32(3)), llvm::Align(4));
     llvm::Value *sb = cg.b->CreateBitCast(sbBits, i32);

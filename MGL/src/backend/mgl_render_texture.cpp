@@ -1331,6 +1331,27 @@ int mglRenderCreateTextureFromState(
     return 0;
 }
 
+static constexpr uint64_t kMGLSparsePlacementTileBytes = 65536ull;
+
+/* Placement-sparse textures use MTL::SparsePageSize64 (64 KiB tiles).
+ * The 3-arg sparseTileSize() returns 16 KiB tile dimensions (4x too many
+ * tiles); always query the 64 KiB page size first. */
+static MTL::Size mglSparseTileSize64(MTL::Device* device,
+                                     MTL::TextureType type,
+                                     MTL::PixelFormat pf,
+                                     NS::UInteger sample_count) {
+    if (!device) return MTL::Size::Make(64, 64, 1);
+    MTL::Size sz = device->sparseTileSize(type, pf, sample_count,
+                                          MTL::SparsePageSize64);
+    if (sz.width == 0 || sz.height == 0) {
+        sz = device->sparseTileSize(type, pf, sample_count);
+    }
+    if (sz.width == 0) sz.width = 64;
+    if (sz.height == 0) sz.height = 64;
+    if (sz.depth == 0) sz.depth = 1;
+    return sz;
+}
+
 /* Sparse textures: a placement heap plus a placement-sparse texture.
  * GL_VIRTUAL_PAGE_SIZE_* = 64 texels → MTLSparsePageSize64.  Each Map must
  * use a unique heap_offset (caller tracks sparse_heap_next_tile); reusing 0
@@ -1357,46 +1378,69 @@ extern "C" int mglRenderCreateSparseTextureFromState(
     /* Force the Metal enum; callers may pass the texel count (64) by mistake. */
     descriptor->setPlacementSparsePageSize(MTL::SparsePageSize64);
 
-    const uint64_t tex_type = texture_descriptor->texture_type;
+    MTL::Size tileSz = mglSparseTileSize64(
+        device, descriptor->textureType(), descriptor->pixelFormat(),
+        descriptor->sampleCount());
+    const uint64_t tile_x = static_cast<uint64_t>(tileSz.width);
+    const uint64_t tile_y = static_cast<uint64_t>(tileSz.height);
+    const uint64_t tile_z = static_cast<uint64_t>(tileSz.depth);
+    const bool is_3d = descriptor->textureType() == MTL::TextureType3D;
     const uint64_t faces =
-        (tex_type == MGLTextureTypeCube || tex_type == MGLTextureTypeCubeArray)
+        (descriptor->textureType() == MTL::TextureTypeCube ||
+         descriptor->textureType() == MTL::TextureTypeCubeArray)
             ? 6u
             : 1u;
     const uint64_t layers =
-        texture_descriptor->array_length ? texture_descriptor->array_length : 1u;
-    uint64_t mip_w = texture_descriptor->width;
+        descriptor->arrayLength()
+            ? static_cast<uint64_t>(descriptor->arrayLength())
+            : 1u;
+    uint64_t mip_w = texture_descriptor->width ? texture_descriptor->width : 1u;
     uint64_t mip_h = texture_descriptor->height ? texture_descriptor->height : 1u;
     uint64_t mip_d = texture_descriptor->depth ? texture_descriptor->depth : 1u;
     const uint32_t mip_count = texture_descriptor->mipmap_level_count
                                    ? (uint32_t)texture_descriptor->mipmap_level_count
                                    : 1u;
-    uint32_t bpp = mglRenderMetalPixelFormatBytesPerPixel(
-        texture_descriptor->pixel_format);
-    if (bpp == 0)
-        bpp = 16;
-    const uint64_t samples = texture_descriptor->sample_count
-                                 ? texture_descriptor->sample_count
-                                 : 1u;
-    uint64_t heap_bytes = 0;
+
+    /* Count exact 64 KiB placement tiles across all mips/slices/faces.
+     * Frontend commits deduplicate by Metal tile (level, slice, tx, ty, tz),
+     * so live heap usage can never exceed metal_tiles. */
+    uint64_t metal_tiles = 0u;
     for (uint32_t mip = 0; mip < mip_count; mip++) {
-        uint64_t row = (mip_w * bpp + 255ull) & ~255ull;
-        heap_bytes += row * mip_h * mip_d * layers * faces * samples;
+        const uint64_t tx = (mip_w + tile_x - 1u) / tile_x;
+        const uint64_t ty = (mip_h + tile_y - 1u) / tile_y;
+        const uint64_t tz =
+            is_3d ? ((mip_d + tile_z - 1u) / tile_z) : (layers * faces);
+        metal_tiles += tx * ty * tz;
+
         mip_w = mip_w > 1u ? mip_w / 2u : 1u;
         mip_h = mip_h > 1u ? mip_h / 2u : 1u;
-        if (tex_type == MGLTextureType3D)
+        if (is_3d)
             mip_d = mip_d > 1u ? mip_d / 2u : 1u;
     }
-    heap_bytes *= 2ull;
-    heap_bytes = (heap_bytes + 16383ull) & ~16383ull;
-    if (heap_bytes < 16384ull)
-        heap_bytes = 16384ull;
-    const NS::UInteger heap_size = static_cast<NS::UInteger>(heap_bytes);
+    if (metal_tiles == 0u)
+        metal_tiles = 1u;
+
+    /* heapTextureSizeAndAlign is the placement size Metal accepts for this
+     * descriptor.  A mip chain can need more bytes than the sum of 64 KiB
+     * tiles (a 2-mip 2D array counted 80 tiles and was rejected until the
+     * heap grew to the 86 tiles the query reports).  Mapping can also need
+     * more tiles than that query, so keep the larger of the two. */
+    MTL::SizeAndAlign placement = device->heapTextureSizeAndAlign(descriptor);
+    uint64_t heap_bytes = metal_tiles * kMGLSparsePlacementTileBytes;
+    if (placement.size > heap_bytes)
+        heap_bytes = placement.size;
+    NS::UInteger heap_align = placement.align ? (NS::UInteger)placement.align
+                                              : (NS::UInteger)kMGLSparsePlacementTileBytes;
+    NS::UInteger page256 = device->sparseTileSizeInBytes(MTL::SparsePageSize256);
+    if (page256 > heap_align)
+        heap_align = page256;
+    heap_bytes = (heap_bytes + heap_align - 1u) / heap_align * heap_align;
 
     MTL::HeapDescriptor* heap_descriptor = MTL::HeapDescriptor::alloc()->init();
     heap_descriptor->setType(MTL::HeapTypePlacement);
     heap_descriptor->setMaxCompatiblePlacementSparsePageSize(
         MTL::SparsePageSize64);
-    heap_descriptor->setSize(heap_size);
+    heap_descriptor->setSize(static_cast<NS::UInteger>(heap_bytes));
     heap_descriptor->setStorageMode(descriptor->storageMode());
     heap_descriptor->setCpuCacheMode(descriptor->cpuCacheMode());
     MTL::Heap* heap = device->newHeap(heap_descriptor);
@@ -1449,19 +1493,31 @@ static int mglSparseWaitCommandBuffer(MTL::CommandBuffer* cb) {
 
 extern "C" int mglRenderSparseTextureGetTileSize(void* texture,
                                                   uint32_t* width,
-                                                  uint32_t* height) {
+                                                  uint32_t* height,
+                                                  uint32_t* depth) {
     MTL::Texture* target = static_cast<MTL::Texture*>(texture);
     if (!target || !width || !height) return -1;
     mgl::Renderer& renderer = mgl::renderer();
     std::lock_guard<std::mutex> lock(renderer.mutex);
     if (!renderer.device) return -1;
-    MTL::Size size = renderer.device->sparseTileSize(
-        target->textureType(), target->pixelFormat(), target->sampleCount());
+    MTL::Size size = mglSparseTileSize64(
+        renderer.device, target->textureType(), target->pixelFormat(),
+        target->sampleCount());
     if (size.width == 0 || size.height == 0 ||
-        size.width > UINT32_MAX || size.height > UINT32_MAX) return -1;
+        size.width > UINT32_MAX || size.height > UINT32_MAX ||
+        size.depth > UINT32_MAX) return -1;
     *width = static_cast<uint32_t>(size.width);
     *height = static_cast<uint32_t>(size.height);
+    if (depth)
+        *depth = size.depth > 0 ? static_cast<uint32_t>(size.depth) : 1u;
     return 0;
+}
+
+extern "C" uint64_t mglRenderSparseTextureGetHeapTileCapacity(void* heap) {
+    MTL::Heap* source_heap = static_cast<MTL::Heap*>(heap);
+    if (!source_heap) return 0u;
+    return static_cast<uint64_t>(source_heap->size()) /
+           kMGLSparsePlacementTileBytes;
 }
 
 /* Commit or decommit a texel-space region.  heap_offset is the starting
@@ -1478,20 +1534,22 @@ extern "C" int mglRenderSparseTextureCommit(void* heap, void* texture,
     std::lock_guard<std::mutex> lock(renderer.mutex);
     if (!renderer.device) return -1;
 
-    /* Use the device tile size for this texture type/format/sampleCount.
-     * Hardcoding 64 mis-maps formats whose Metal tile differs (e.g.
-     * RGBA32Float 32×32, real-MS 64×32) and then scrub cannot Unmap. */
-    MTL::Size tileSz = renderer.device->sparseTileSize(
-        target->textureType(), target->pixelFormat(), target->sampleCount());
-    const uint32_t tile_x =
-        tileSz.width > 0 ? static_cast<uint32_t>(tileSz.width) : 64u;
-    const uint32_t tile_y =
-        tileSz.height > 0 ? static_cast<uint32_t>(tileSz.height) : 64u;
+    /* Use the 64 KiB placement tile size for this texture type/format/sampleCount. */
+    MTL::Size tileSz = mglSparseTileSize64(
+        renderer.device, target->textureType(), target->pixelFormat(),
+        target->sampleCount());
+    const uint32_t tile_x = static_cast<uint32_t>(tileSz.width);
+    const uint32_t tile_y = static_cast<uint32_t>(tileSz.height);
+    const uint32_t tile_z = static_cast<uint32_t>(tileSz.depth);
     const bool is_3d = target->textureType() == MTL::TextureType3D;
+    const uint32_t depth_ext = depth > 0u ? depth : 1u;
     const NS::UInteger tiles_x =
-        static_cast<NS::UInteger>((width + tile_x - 1) / tile_x);
+        static_cast<NS::UInteger>((width + tile_x - 1u) / tile_x);
     const NS::UInteger tiles_y =
-        static_cast<NS::UInteger>((height + tile_y - 1) / tile_y);
+        static_cast<NS::UInteger>((height + tile_y - 1u) / tile_y);
+    const NS::UInteger tiles_z =
+        is_3d ? static_cast<NS::UInteger>((depth_ext + tile_z - 1u) / tile_z)
+              : static_cast<NS::UInteger>(1u);
 
     /* Prefer ResourceStateCommandEncoder on the shared sparse queue: MTL4
      * updateTextureMappings Unmap has been observed to leave prior
@@ -1504,39 +1562,72 @@ extern "C" int mglRenderSparseTextureCommit(void* heap, void* texture,
                : MTL::SparseTextureMappingModeUnmap;
 
     if (commit) {
-        /* Map needs the placement heap offset — MTL4 updateTextureMappings. */
+        const uint64_t tiles_per_slice =
+            static_cast<uint64_t>(tiles_x) * static_cast<uint64_t>(tiles_y);
+        const uint64_t depth_tiles =
+            is_3d ? static_cast<uint64_t>(tiles_z)
+                  : static_cast<uint64_t>(depth_ext);
+        const uint64_t heap_tile_cap =
+            static_cast<uint64_t>(source_heap->size()) /
+            kMGLSparsePlacementTileBytes;
+        if (tiles_per_slice == 0u || depth_tiles == 0u ||
+            tiles_per_slice > UINT64_MAX / depth_tiles) {
+            return -1;
+        }
+        const uint64_t total_tiles = tiles_per_slice * depth_tiles;
+        if (heap_offset > heap_tile_cap ||
+            total_tiles > heap_tile_cap - heap_offset) {
+            fprintf(stderr,
+                    "MGL ERROR: sparse texture heap tile overflow (offset=%llu need=%llu cap=%llu)\n",
+                    (unsigned long long)heap_offset,
+                    (unsigned long long)total_tiles,
+                    (unsigned long long)heap_tile_cap);
+            return -1;
+        }
+        /* Map needs the placement heap offset — MTL4 updateTextureMappings.
+         * Emit deterministic 1x1x1 tile ops in (z/slice, ty, tx) order so
+         * partial decommits can safely reclaim individual heap slots. */
         MTL4::CommandQueue* q4 = mglSparseMtl4QueueLocked(renderer);
         if (!q4) return -1;
-        MTL4::UpdateSparseTextureMappingOperation op = {};
-        op.mode = MTL::SparseTextureMappingModeMap;
+        std::vector<MTL4::UpdateSparseTextureMappingOperation> ops;
+        ops.reserve(static_cast<size_t>(total_tiles));
+        uint64_t slot = heap_offset;
+        const NS::UInteger base_tx = static_cast<NS::UInteger>(x / tile_x);
+        const NS::UInteger base_ty = static_cast<NS::UInteger>(y / tile_y);
         if (is_3d) {
-            op.textureRegion = MTL::Region::Make3D(
-                static_cast<NS::UInteger>(x / tile_x),
-                static_cast<NS::UInteger>(y / tile_y),
-                static_cast<NS::UInteger>(z), tiles_x, tiles_y,
-                static_cast<NS::UInteger>(depth ? depth : 1));
-            op.textureSlice = 0;
-            op.textureLevel = level;
-            op.heapOffset = static_cast<NS::UInteger>(heap_offset);
-            q4->updateTextureMappings(target, source_heap, &op, 1);
+            const NS::UInteger base_tz = static_cast<NS::UInteger>(z / tile_z);
+            for (NS::UInteger iz = 0; iz < tiles_z; iz++) {
+                for (NS::UInteger iy = 0; iy < tiles_y; iy++) {
+                    for (NS::UInteger ix = 0; ix < tiles_x; ix++) {
+                        MTL4::UpdateSparseTextureMappingOperation op = {};
+                        op.mode = MTL::SparseTextureMappingModeMap;
+                        op.textureRegion = MTL::Region::Make3D(
+                            base_tx + ix, base_ty + iy, base_tz + iz, 1, 1, 1);
+                        op.textureSlice = 0;
+                        op.textureLevel = level;
+                        op.heapOffset = static_cast<NS::UInteger>(slot++);
+                        ops.push_back(op);
+                    }
+                }
+            }
         } else {
-            const uint32_t slices = depth > 0u ? depth : 1u;
-            uint64_t slice_off = heap_offset;
-            const uint64_t tiles_per_slice =
-                (uint64_t)tiles_x * (uint64_t)tiles_y;
-            for (uint32_t s = 0; s < slices; s++) {
-                op.textureRegion = MTL::Region::Make3D(
-                    static_cast<NS::UInteger>(x / tile_x),
-                    static_cast<NS::UInteger>(y / tile_y),
-                    static_cast<NS::UInteger>(0), tiles_x, tiles_y,
-                    static_cast<NS::UInteger>(1));
-                op.textureSlice = z + s;
-                op.textureLevel = level;
-                op.heapOffset = static_cast<NS::UInteger>(slice_off);
-                q4->updateTextureMappings(target, source_heap, &op, 1);
-                slice_off += tiles_per_slice;
+            for (uint32_t s = 0; s < depth_ext; s++) {
+                for (NS::UInteger iy = 0; iy < tiles_y; iy++) {
+                    for (NS::UInteger ix = 0; ix < tiles_x; ix++) {
+                        MTL4::UpdateSparseTextureMappingOperation op = {};
+                        op.mode = MTL::SparseTextureMappingModeMap;
+                        op.textureRegion = MTL::Region::Make3D(
+                            base_tx + ix, base_ty + iy, 0, 1, 1, 1);
+                        op.textureSlice = z + s;
+                        op.textureLevel = level;
+                        op.heapOffset = static_cast<NS::UInteger>(slot++);
+                        ops.push_back(op);
+                    }
+                }
             }
         }
+        q4->updateTextureMappings(target, source_heap, ops.data(),
+                                  static_cast<NS::UInteger>(ops.size()));
         MTL::SharedEvent* ev = renderer.device->newSharedEvent();
         if (!ev) return -1;
         q4->signalEvent(ev, 1);
@@ -1561,12 +1652,11 @@ extern "C" int mglRenderSparseTextureCommit(void* heap, void* texture,
             MTL::Region::Make3D(
                 static_cast<NS::UInteger>(x / tile_x),
                 static_cast<NS::UInteger>(y / tile_y),
-                static_cast<NS::UInteger>(z), tiles_x, tiles_y,
-                static_cast<NS::UInteger>(depth ? depth : 1)),
+                static_cast<NS::UInteger>(z / tile_z), tiles_x, tiles_y,
+                tiles_z),
             level, 0);
     } else {
-        const uint32_t slices = depth > 0u ? depth : 1u;
-        for (uint32_t s = 0; s < slices; s++) {
+        for (uint32_t s = 0; s < depth_ext; s++) {
             enc->updateTextureMapping(
                 target, mode,
                 MTL::Region::Make3D(
@@ -1645,6 +1735,54 @@ extern "C" int mglRenderSparseTextureClearRegion(
     return mglSparseWaitCommandBuffer(cb);
 }
 
+extern "C" int mglRenderSparseTextureMapTiles(
+    void* heap, void* texture, const MGLSparseMapTileOp* ops, uint32_t count) {
+    MTL::Heap* source_heap = static_cast<MTL::Heap*>(heap);
+    MTL::Texture* target = static_cast<MTL::Texture*>(texture);
+    if (!source_heap || !target || !ops || count == 0u)
+        return -1;
+    mgl::Renderer& renderer = mgl::renderer();
+    std::lock_guard<std::mutex> lock(renderer.mutex);
+    if (!renderer.device)
+        return -1;
+    const uint64_t heap_tile_cap =
+        static_cast<uint64_t>(source_heap->size()) /
+        kMGLSparsePlacementTileBytes;
+    MTL4::CommandQueue* q4 = mglSparseMtl4QueueLocked(renderer);
+    if (!q4)
+        return -1;
+    std::vector<MTL4::UpdateSparseTextureMappingOperation> mtl_ops;
+    mtl_ops.reserve(count);
+    for (uint32_t i = 0; i < count; i++) {
+        if (ops[i].heap_offset >= heap_tile_cap) {
+            fprintf(stderr,
+                    "MGL ERROR: sparse tile map offset overflow (offset=%llu cap=%llu)\n",
+                    (unsigned long long)ops[i].heap_offset,
+                    (unsigned long long)heap_tile_cap);
+            return -1;
+        }
+        MTL4::UpdateSparseTextureMappingOperation op = {};
+        op.mode = MTL::SparseTextureMappingModeMap;
+        op.textureRegion = MTL::Region::Make3D(
+            ops[i].tile_x, ops[i].tile_y, ops[i].tile_z, 1, 1, 1);
+        op.textureSlice = ops[i].slice;
+        op.textureLevel = ops[i].level;
+        /* heapOffset is bytes, and must be a multiple of the 64 KiB page. */
+        op.heapOffset = static_cast<NS::UInteger>(ops[i].heap_offset) *
+                        kMGLSparsePlacementTileBytes;
+        mtl_ops.push_back(op);
+    }
+    q4->updateTextureMappings(target, source_heap, mtl_ops.data(),
+                              static_cast<NS::UInteger>(mtl_ops.size()));
+    MTL::SharedEvent* ev = renderer.device->newSharedEvent();
+    if (!ev)
+        return -1;
+    q4->signalEvent(ev, 1);
+    const bool signaled = ev->waitUntilSignaledValue(1, 5000ull);
+    ev->release();
+    return signaled ? 0 : -1;
+}
+
 extern "C" int mglRenderSparseTextureUnmapRegions(
     void* heap, void* texture, const MGLSparseUnmapRegion* regions,
     uint32_t count) {
@@ -1658,12 +1796,12 @@ extern "C" int mglRenderSparseTextureUnmapRegions(
     if (!renderer.device)
         return -1;
 
-    MTL::Size tileSz = renderer.device->sparseTileSize(
-        target->textureType(), target->pixelFormat(), target->sampleCount());
-    const uint32_t tile_x =
-        tileSz.width > 0 ? static_cast<uint32_t>(tileSz.width) : 64u;
-    const uint32_t tile_y =
-        tileSz.height > 0 ? static_cast<uint32_t>(tileSz.height) : 64u;
+    MTL::Size tileSz = mglSparseTileSize64(
+        renderer.device, target->textureType(), target->pixelFormat(),
+        target->sampleCount());
+    const uint32_t tile_x = static_cast<uint32_t>(tileSz.width);
+    const uint32_t tile_y = static_cast<uint32_t>(tileSz.height);
+    const uint32_t tile_z = static_cast<uint32_t>(tileSz.depth);
     const bool is_3d = target->textureType() == MTL::TextureType3D;
 
     MTL::CommandQueue* queue = mglSparseQueueLocked(renderer);
@@ -1689,13 +1827,16 @@ extern "C" int mglRenderSparseTextureUnmapRegions(
         const NS::UInteger tiles_y = static_cast<NS::UInteger>(
             (r->height + tile_y - 1u) / tile_y);
         if (is_3d) {
+            const uint32_t depth_ext = r->depth > 0u ? r->depth : 1u;
+            const NS::UInteger tiles_z = static_cast<NS::UInteger>(
+                (depth_ext + tile_z - 1u) / tile_z);
             enc->updateTextureMapping(
                 target, MTL::SparseTextureMappingModeUnmap,
                 MTL::Region::Make3D(
                     static_cast<NS::UInteger>(r->x / tile_x),
                     static_cast<NS::UInteger>(r->y / tile_y),
-                    static_cast<NS::UInteger>(r->z), tiles_x, tiles_y,
-                    static_cast<NS::UInteger>(r->depth ? r->depth : 1u)),
+                    static_cast<NS::UInteger>(r->z / tile_z), tiles_x, tiles_y,
+                    tiles_z),
                 r->level, 0);
         } else {
             const uint32_t slices = r->depth > 0u ? r->depth : 1u;

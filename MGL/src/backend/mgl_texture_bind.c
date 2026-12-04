@@ -529,7 +529,8 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
                     }
                     /* CPU levels respecified since the old texture was built
                      * still need their upload. */
-                    mglTextureMaskDirtyBits(tex, DIRTY_TEXTURE_DATA);
+                    mglTextureMaskDirtyBits(tex, DIRTY_TEXTURE_DATA |
+                                            DIRTY_TEXTURE_PARAM);
                 }
             } else {
                 /* Fallback: use the old CPU-data-upload path */
