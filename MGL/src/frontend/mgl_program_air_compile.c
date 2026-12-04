@@ -119,54 +119,9 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
             attrib_snapshot[ai] = strdup(pptr->attrib_location_names[ai]);
         }
     }
-    /* GLSL 4.0 subroutines: capture the frontend's tables for this stage so
-     * glGetSubroutine* answers from the program instead of re-parsing.  The
-     * substring test keeps the extra parse off the common path. */
     memset(&pptr->subroutine_tables[stage], 0,
            sizeof(pptr->subroutine_tables[stage]));
-    if (compile_src && strstr(compile_src, "subroutine") != NULL) {
-        MGLAIRStageInfo sub_info = {0};
-        char sub_err[256] = {0};
-        if (mglAirReflectGLSLStageInfo(compile_src, air_stage, &sub_info,
-                                       sub_err, sizeof sub_err) == 0) {
-            pptr->subroutine_tables[stage] = sub_info.subroutines;
-            /* GL 4.6 §7.10: subroutine-uniform locations are unique within a
-             * stage and must be below GL_MAX_SUBROUTINE_UNIFORM_LOCATIONS.
-             * Both are link errors; without these checks the program linked
-             * and the second selection silently aliased the first. */
-            if (!mglSubroutineValidateTable(
-                    &pptr->subroutine_tables[stage],
-                    1024u,      /* GL_MAX_SUBROUTINE_UNIFORM_LOCATIONS */
-                    sub_err, sizeof sub_err)) {
-                fprintf(stderr, "MGL DIAG subroutine table validate failed "
-                        "program=%u stage=%d err=[%s]\n",
-                        (unsigned)pptr->name, stage, sub_err);
-                free(merged_src);
-                return 0;
-            }
-        } else {
-            fprintf(stderr, "MGL DIAG subroutine reflect failed program=%u "
-                    "stage=%d err=[%s]\n", (unsigned)pptr->name, stage, sub_err);
-        }
-    }
     MGLAIRStageInfo stage_info = {0};
-    if (stage == _GEOMETRY_SHADER &&
-        mglAirReflectGLSLStageInfo(shader->src, air_stage, &stage_info,
-                                   err, sizeof err) == 0) {
-        pptr->geometry_input_type = stage_info.geometry_input_type;
-        pptr->geometry_output_type = stage_info.geometry_output_type;
-        pptr->geometry_vertices_out = stage_info.geometry_vertices_out;
-        pptr->geometry_max_vertices_specified =
-            stage_info.geometry_max_vertices_specified ? GL_TRUE : GL_FALSE;
-        pptr->geometry_invocations = stage_info.geometry_invocations;
-        pptr->geometry_stream_count = stage_info.gs_stream_count;
-        for (uint32_t si = 0; si < 4u; si++) {
-            pptr->geometry_stream_varying_count[si] =
-                stage_info.gs_stream_varying_count[si];
-            pptr->geometry_stream_xfb_stride[si] =
-                stage_info.gs_stream_xfb_stride[si];
-        }
-    }
     if (stage == _TESS_EVALUATION_SHADER) {
         /* The TES metallib TESS tag must carry the control points per
          * patch (4*cpc + patchKind); Metal uses that compile-time value to
@@ -386,6 +341,42 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
     }
     /* Publish this stage's exact builtin usage (the reflected resource lists
      * filter every gl_ builtin out, so callers used to scan the source). */
+    pptr->subroutine_tables[stage] = stage_info.subroutines;
+    if (pptr->subroutine_tables[stage].uniform_count > 0u ||
+        pptr->subroutine_tables[stage].type_count > 0u) {
+        char sub_err[256] = {0};
+        /* GL 4.6 §7.10: subroutine-uniform locations are unique within a
+         * stage and must be below GL_MAX_SUBROUTINE_UNIFORM_LOCATIONS. */
+        if (!mglSubroutineValidateTable(
+                &pptr->subroutine_tables[stage],
+                1024u, /* GL_MAX_SUBROUTINE_UNIFORM_LOCATIONS */
+                sub_err, sizeof sub_err)) {
+            fprintf(stderr, "MGL DIAG subroutine table validate failed "
+                    "program=%u stage=%d err=[%s]\n",
+                    (unsigned)pptr->name, stage, sub_err);
+            mglShaderFree(bytes);
+            for (int ai = 0; ai < MAX_ATTRIBS; ai++) {
+                free((void *)attrib_snapshot[ai]);
+            }
+            free(merged_src);
+            return 0;
+        }
+    }
+    if (stage == _GEOMETRY_SHADER) {
+        pptr->geometry_input_type = stage_info.geometry_input_type;
+        pptr->geometry_output_type = stage_info.geometry_output_type;
+        pptr->geometry_vertices_out = stage_info.geometry_vertices_out;
+        pptr->geometry_max_vertices_specified =
+            stage_info.geometry_max_vertices_specified ? GL_TRUE : GL_FALSE;
+        pptr->geometry_invocations = stage_info.geometry_invocations;
+        pptr->geometry_stream_count = stage_info.gs_stream_count;
+        for (uint32_t si = 0; si < 4u; si++) {
+            pptr->geometry_stream_varying_count[si] =
+                stage_info.gs_stream_varying_count[si];
+            pptr->geometry_stream_xfb_stride[si] =
+                stage_info.gs_stream_xfb_stride[si];
+        }
+    }
     pptr->air_builtin_mask[stage] = stage_info.builtin_mask;
     if (stage == _FRAGMENT_SHADER)
         pptr->fragment_blend_support = stage_info.blend_support;
@@ -407,6 +398,8 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
      * metallib_bytes_tes_compute.  attrib_snapshot is still valid here
      * (freed just below). */
     if (stage == _TESS_EVALUATION_SHADER &&
+        (stage_info.tess_gen_mode == GL_ISOLINES ||
+         stage_info.tess_gen_point_mode) &&
         pptr->transform_feedback_varying_count == 0 &&
         !pptr->shader_slots[_GEOMETRY_SHADER] &&
         mgl_env_flag_enabled_default_on("MGL_TES_VERTEX_RENDER")) {
