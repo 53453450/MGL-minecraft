@@ -2151,6 +2151,7 @@ static bool mglBufferSubDataViaV2CoW(GLMContext ctx,
         return false;
     }
     if (ptr->size <= 0 || ptr->size > (GLsizeiptr)(512u * 1024u) ||
+        (ptr->size > (GLsizeiptr)(64u * 1024u) && size <= ptr->size / 2) ||
         ptr->gpu_write_target ||
         ptr->mapped ||
         ptr->cpu_shadow_pending ||
@@ -2757,8 +2758,8 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
         src_buf->data.buffer_data != 0 &&
         mgl_range_ok_size_t(readOffset, size, src_buf->data.buffer_size) &&
         !dst_buf->cpu_shadow_pending &&
-        (dst_buf->data.dirty_bits & (DIRTY_BUFFER_DATA | DIRTY_BUFFER_ADDR)) == 0u &&
-        mglRenderBufferHandle(dst_buf)) {
+        (dst_buf->data.dirty_bits & DIRTY_BUFFER_DATA) == 0u &&
+        ((dst_buf->data.dirty_bits & DIRTY_BUFFER_ADDR) == 0u || !dst_buf->has_initialized_data)) {
         const MGLResourceId dst_rid =
             (MGLResourceId)mglRenderBufferEnsureV2ResourceId(dst_buf);
         if (dst_rid != MGL_RESOURCE_ID_INVALID) {
