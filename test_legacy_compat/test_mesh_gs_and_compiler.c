@@ -142,6 +142,23 @@ static void test_compile_service(void) {
 
     MGLCompileServiceStats st2 = mglCompileServiceGetStats(svc2);
     assert(st2.jobs_compiled == 0 && st2.disk_cache_hits == 1);
+
+    /* 3. Concurrent duplicate submits for a cold shader coalesce to 1 compile. */
+    const char *src_dup = "#version 460\nvoid main() { gl_Position = vec4(1.0); }\n";
+    MGLCompileJobDesc j_dup = { src_dup, strlen(src_dup), 0u, 1u, 1u };
+    MGLCompileTicket dup_tickets[8];
+    for (int i = 0; i < 8; i++) {
+        dup_tickets[i] = mglCompileServiceSubmit(svc2, &j_dup);
+        assert(dup_tickets[i] != 0u);
+    }
+    for (int i = 0; i < 8; i++) {
+        MGLCompileResult rd;
+        assert(mglCompileServiceWait(svc2, dup_tickets[i], &rd));
+        assert(rd.success && rd.metallib_size == 16);
+        mglCompileResultFree(&rd);
+    }
+    MGLCompileServiceStats st3 = mglCompileServiceGetStats(svc2);
+    assert(st3.jobs_compiled == 1);
     mglCompileServiceDestroy(svc2);
 
     /* Clean up temporary cache directory */

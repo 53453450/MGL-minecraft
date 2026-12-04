@@ -76,8 +76,8 @@ bool writeDiskCacheAtomic(const std::string& dir, uint64_t key,
     return true;
 }
 
-void evictDiskCacheIfNeeded(const std::string& dir, uint64_t max_bytes) {
-    if (dir.empty() || max_bytes == 0u) return;
+uint64_t evictDiskCacheIfNeeded(const std::string& dir, uint64_t max_bytes) {
+    if (dir.empty()) return 0u;
     std::error_code ec;
     struct Entry {
         std::filesystem::path path;
@@ -97,7 +97,7 @@ void evictDiskCacheIfNeeded(const std::string& dir, uint64_t max_bytes) {
         entries.push_back({de.path(), sz, mt});
         total += sz;
     }
-    if (total <= max_bytes) return;
+    if (max_bytes == 0u || total <= max_bytes) return total;
     std::sort(entries.begin(), entries.end(),
               [](const Entry& a, const Entry& b) { return a.mtime < b.mtime; });
     for (const auto& e : entries) {
@@ -107,7 +107,10 @@ void evictDiskCacheIfNeeded(const std::string& dir, uint64_t max_bytes) {
             total = (total >= e.size) ? (total - e.size) : 0u;
         }
     }
+    return total;
 }
+
+using SharedBytes = std::shared_ptr<const std::vector<uint8_t>>;
 
 struct JobState {
     MGLCompileTicket     ticket = 0;
@@ -121,7 +124,7 @@ struct JobState {
     bool                 success = false;
     bool                 from_mem_cache = false;
     bool                 from_disk_cache = false;
-    std::vector<uint8_t> bytes;
+    SharedBytes          bytes;
     std::string          error_log;
 };
 
@@ -139,11 +142,15 @@ struct MGLCompileService {
     uint32_t max_active_workers = 4u;
     uint32_t active_workers = 0u;
     uint64_t max_disk_cache_bytes = 256ull * 1024ull * 1024ull;
+    uint64_t disk_cache_bytes = 0u;
+    bool     disk_cache_bytes_known = false;
+    bool     disk_eviction_active = false;
 
     MGLCompileTicket next_ticket = 1;
     std::deque<std::shared_ptr<JobState>> queue;
     std::unordered_map<MGLCompileTicket, std::shared_ptr<JobState>> tickets;
-    std::unordered_map<uint64_t, std::vector<uint8_t>> mem_cache;
+    std::unordered_map<uint64_t, std::shared_ptr<JobState>> in_flight;
+    std::unordered_map<uint64_t, SharedBytes> mem_cache;
 
     std::vector<std::thread> workers;
 
@@ -153,6 +160,16 @@ struct MGLCompileService {
     std::atomic<uint64_t> disk_cache_hits{0};
     std::atomic<uint64_t> disk_cache_writes{0};
     std::atomic<uint64_t> compile_failures{0};
+
+    void finishJob(const std::shared_ptr<JobState>& job) {
+        std::lock_guard<std::mutex> lk(mutex);
+        auto it = in_flight.find(job->key);
+        if (it != in_flight.end() && it->second == job) {
+            in_flight.erase(it);
+        }
+        job->done.store(true, std::memory_order_release);
+        done_cv.notify_all();
+    }
 
     void executeJob(const std::shared_ptr<JobState>& job) {
         /* 1. Check in-memory cache first */
@@ -164,6 +181,10 @@ struct MGLCompileService {
                 job->success = true;
                 job->from_mem_cache = true;
                 mem_cache_hits.fetch_add(1u, std::memory_order_relaxed);
+                auto inf = in_flight.find(job->key);
+                if (inf != in_flight.end() && inf->second == job) {
+                    in_flight.erase(inf);
+                }
                 job->done.store(true, std::memory_order_release);
                 done_cv.notify_all();
                 return;
@@ -173,16 +194,21 @@ struct MGLCompileService {
         /* 2. Check content-addressed disk cache */
         std::vector<uint8_t> disk_bytes;
         if (readDiskCache(cache_dir, job->key, disk_bytes)) {
-            job->bytes = disk_bytes;
+            SharedBytes shared = std::make_shared<std::vector<uint8_t>>(std::move(disk_bytes));
+            job->bytes = shared;
             job->success = true;
             job->from_disk_cache = true;
             disk_cache_hits.fetch_add(1u, std::memory_order_relaxed);
             {
                 std::lock_guard<std::mutex> lk(mutex);
-                mem_cache[job->key] = disk_bytes;
+                mem_cache[job->key] = shared;
+                auto inf = in_flight.find(job->key);
+                if (inf != in_flight.end() && inf->second == job) {
+                    in_flight.erase(inf);
+                }
+                job->done.store(true, std::memory_order_release);
+                done_cv.notify_all();
             }
-            job->done.store(true, std::memory_order_release);
-            done_cv.notify_all();
             return;
         }
 
@@ -200,22 +226,39 @@ struct MGLCompileService {
             char* out_err = nullptr;
             int rc = backend_fn(backend_user, &desc, &out_bytes, &out_size, &out_err);
             if (rc == 0 && out_bytes && out_size > 0) {
-                job->bytes.assign(out_bytes, out_bytes + out_size);
+                SharedBytes shared =
+                    std::make_shared<std::vector<uint8_t>>(out_bytes, out_bytes + out_size);
+                job->bytes = shared;
                 job->success = true;
                 jobs_compiled.fetch_add(1u, std::memory_order_relaxed);
                 {
                     std::lock_guard<std::mutex> lk(mutex);
-                    mem_cache[job->key] = job->bytes;
+                    mem_cache[job->key] = shared;
                 }
                 if (writeDiskCacheAtomic(cache_dir, job->key,
                                          out_bytes, out_size, job->ticket)) {
                     disk_cache_writes.fetch_add(1u, std::memory_order_relaxed);
+                    bool should_evict = false;
                     uint64_t limit = 0u;
                     {
                         std::lock_guard<std::mutex> lk(mutex);
                         limit = max_disk_cache_bytes;
+                        if (disk_cache_bytes_known) {
+                            disk_cache_bytes += static_cast<uint64_t>(out_size);
+                        }
+                        if (limit > 0u && !disk_eviction_active &&
+                            (!disk_cache_bytes_known || disk_cache_bytes > limit)) {
+                            disk_eviction_active = true;
+                            should_evict = true;
+                        }
                     }
-                    evictDiskCacheIfNeeded(cache_dir, limit);
+                    if (should_evict) {
+                        const uint64_t remaining = evictDiskCacheIfNeeded(cache_dir, limit);
+                        std::lock_guard<std::mutex> lk(mutex);
+                        disk_cache_bytes = remaining;
+                        disk_cache_bytes_known = true;
+                        disk_eviction_active = false;
+                    }
                 }
             } else {
                 job->success = false;
@@ -230,9 +273,7 @@ struct MGLCompileService {
             compile_failures.fetch_add(1u, std::memory_order_relaxed);
         }
 
-        job->done.store(true, std::memory_order_release);
-        std::lock_guard<std::mutex> lk(mutex);
-        done_cv.notify_all();
+        finishJob(job);
     }
 
     void workerLoop() {
@@ -308,25 +349,50 @@ void mglCompileServiceDestroy(MGLCompileService* svc) {
 MGLCompileTicket mglCompileServiceSubmit(MGLCompileService* svc,
                                          const MGLCompileJobDesc* desc) {
     if (!svc || !desc) return 0u;
-    auto job = std::make_shared<JobState>();
-    job->key = mglCompileServiceComputeKey(desc);
-    if (desc->source && desc->source_len > 0) {
-        job->source.assign(desc->source, desc->source_len);
-    }
-    job->stage = desc->stage;
-    job->flags = desc->flags;
-    job->abi_version = desc->abi_version;
+    const uint64_t key = mglCompileServiceComputeKey(desc);
 
     MGLCompileTicket ticket = 0;
+    bool enqueue = false;
     {
         std::lock_guard<std::mutex> lk(svc->mutex);
         ticket = svc->next_ticket++;
-        job->ticket = ticket;
-        svc->tickets[ticket] = job;
-        svc->queue.push_back(job);
+
+        auto mc = svc->mem_cache.find(key);
+        if (mc != svc->mem_cache.end()) {
+            auto hit = std::make_shared<JobState>();
+            hit->ticket = ticket;
+            hit->key = key;
+            hit->bytes = mc->second;
+            hit->success = true;
+            hit->from_mem_cache = true;
+            hit->done.store(true, std::memory_order_release);
+            svc->tickets[ticket] = std::move(hit);
+            svc->mem_cache_hits.fetch_add(1u, std::memory_order_relaxed);
+        } else {
+            auto inf = svc->in_flight.find(key);
+            if (inf != svc->in_flight.end()) {
+                svc->tickets[ticket] = inf->second;
+            } else {
+                auto job = std::make_shared<JobState>();
+                job->ticket = ticket;
+                job->key = key;
+                if (desc->source && desc->source_len > 0) {
+                    job->source.assign(desc->source, desc->source_len);
+                }
+                job->stage = desc->stage;
+                job->flags = desc->flags;
+                job->abi_version = desc->abi_version;
+                svc->tickets[ticket] = job;
+                svc->in_flight[key] = job;
+                svc->queue.push_back(std::move(job));
+                enqueue = true;
+            }
+        }
     }
     svc->jobs_submitted.fetch_add(1u, std::memory_order_relaxed);
-    svc->queue_cv.notify_one();
+    if (enqueue) {
+        svc->queue_cv.notify_one();
+    }
     return ticket;
 }
 
@@ -351,11 +417,11 @@ bool mglCompileServiceWait(MGLCompileService* svc,
     out->success = job->success;
     out->from_mem_cache = job->from_mem_cache;
     out->from_disk_cache = job->from_disk_cache;
-    if (!job->bytes.empty()) {
-        out->metallib_bytes = static_cast<uint8_t*>(std::malloc(job->bytes.size()));
+    if (job->bytes && !job->bytes->empty()) {
+        out->metallib_bytes = static_cast<uint8_t*>(std::malloc(job->bytes->size()));
         if (out->metallib_bytes) {
-            std::memcpy(out->metallib_bytes, job->bytes.data(), job->bytes.size());
-            out->metallib_size = job->bytes.size();
+            std::memcpy(out->metallib_bytes, job->bytes->data(), job->bytes->size());
+            out->metallib_size = job->bytes->size();
         }
     }
     if (!job->error_log.empty()) {
@@ -403,7 +469,10 @@ void mglCompileServiceSetDiskCacheLimit(MGLCompileService* svc, uint64_t max_byt
         dir = svc->cache_dir;
     }
     if (max_bytes > 0u) {
-        evictDiskCacheIfNeeded(dir, max_bytes);
+        const uint64_t remaining = evictDiskCacheIfNeeded(dir, max_bytes);
+        std::lock_guard<std::mutex> lk(svc->mutex);
+        svc->disk_cache_bytes = remaining;
+        svc->disk_cache_bytes_known = true;
     }
 }
 
