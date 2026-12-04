@@ -155,10 +155,97 @@ static void run_encode_mode(bool async_mode) {
            (unsigned long long)ets.backpressure_waits);
 }
 
+typedef struct OwnedDrainBridge {
+    MGLEncodeThread *et;
+    MGLRecorder     *rec;
+} OwnedDrainBridge;
+
+static void recycle_chunk_cb(void *chunk_handle, void *user) {
+    mglRecorderRecycleChunk((MGLRecorder *)user, (MGLPacketChunk *)chunk_handle);
+    atomic_fetch_add(&g_released_chunks, 1u);
+}
+
+static bool owned_drain_cb(void *user, MGLPacketChunk *chunk, MGLBlockPool *pool) {
+    OwnedDrainBridge *br = (OwnedDrainBridge *)user;
+    MGLEncodeWorkItem item;
+    memset(&item, 0, sizeof(item));
+    item.packets = chunk->packets;
+    item.packet_count = chunk->packet_count;
+    item.payload_base = chunk->payload_used > 0u ? chunk->payload : NULL;
+    item.payload_size = chunk->payload_used;
+    item.lookup_fn = pool_lookup_cb;
+    item.block_store = pool;
+    item.chunk_handle = chunk;
+    item.release_fn = recycle_chunk_cb;
+    item.release_user = br->rec;
+    mglEncodeThreadSubmit(br->et, &item);
+    return true;
+}
+
+static void run_owned_chunk_stress(void) {
+    atomic_store(&g_released_chunks, 0u);
+    atomic_store(&g_cb_begins, 0u);
+    atomic_store(&g_cb_commits, 0u);
+
+    MGLBlockPool *bp = mglBlockPoolCreate();
+    MGLFrontendState fe;
+    mglFeStateInit(&fe, false);
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    MGLRetireQueue *rq = mglRetireQueueCreate();
+    MGLMemoryPool *mp = mglMemoryPoolCreate(NULL, 16384, rq);
+    MGLExecutor *exec = mglExecutorCreate(rt, ht, mp, NULL, NULL);
+    MGLEncodeThreadHooks eth = {NULL, begin_cb_hook, commit_cb_hook};
+    MGLEncodeThread *et = mglEncodeThreadCreate(exec, true, &eth);
+    MGLRecorder *rec = mglRecorderCreate(bp, NULL, NULL, false);
+    OwnedDrainBridge br = {et, rec};
+    mglRecorderSetOwnedDrain(rec, owned_drain_cb, &br);
+
+    fe.program.executable_id[0] = 1;
+    fe.program.active_stage_mask = (1u << 0) | (1u << 4);
+    fe.dirty_block_mask |= (1u << MGL_BLK_PROGRAM);
+
+    /* 2000 rapid flushes + periodic drains to stress wake/done synchronization
+     * and zero-copy chunk recycling without lost wakeups or refcount leaks. */
+    const uint32_t kBatches = 2000u;
+    for (uint32_t b = 0; b < kBatches; ++b) {
+        for (uint32_t d = 0; d < 4u; ++d) {
+            assert(mglRecPushDraw(rec, &fe, MGL_PRIM_TRIANGLES, 0, 3, 1, 0) == 0);
+        }
+        mglRecorderFlush(rec);
+        if ((b % 37u) == 0u) {
+            mglEncodeThreadDrain(et);
+        }
+    }
+    mglEncodeThreadDrain(et);
+
+    assert(atomic_load(&g_released_chunks) == kBatches);
+    MGLExecutorStats exs = mglExecutorGetStats(exec);
+    assert(exs.draws_issued == (uint64_t)kBatches * 4u);
+
+    mglRecorderDestroy(rec);
+    mglEncodeThreadDestroy(et);
+    mglFeStateDestroy(&fe, bp);
+    uint32_t live = 999u;
+    mglBlockPoolStats(bp, NULL, NULL, &live);
+    assert(live == 0u);
+
+    mglExecutorDestroy(exec);
+    mglMemoryPoolDestroy(mp);
+    mglRetireQueueDestroy(rq);
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    mglBlockPoolDestroy(bp);
+
+    printf("  [PASS] owned_chunk_stress (batches=%u, draws=%llu, live=0)\n",
+           kBatches, (unsigned long long)exs.draws_issued);
+}
+
 int main(void) {
     printf("=== test_encode_thread ===\n");
     run_encode_mode(false);
     run_encode_mode(true);
+    run_owned_chunk_stress();
     printf("ALL ENCODE THREAD TESTS PASSED.\n");
     return 0;
 }

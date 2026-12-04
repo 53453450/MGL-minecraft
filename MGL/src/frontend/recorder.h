@@ -6,6 +6,7 @@
 #include "../abi/mgl_packet.h"
 #include "block_pool.h"
 #include "fe_state.h"
+#include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -17,6 +18,7 @@ extern "C" {
 enum {
     MGL_REC_CHUNK_MAX_PACKETS = 1024u, /* 1024 * 64B = 64 KB */
     MGL_REC_CHUNK_PAYLOAD_BYTES = 256u * 1024u, /* 256 KB */
+    MGL_REC_CHUNK_POOL_MAX_FREE = 16u,
 };
 
 typedef struct MGLPacketChunk {
@@ -24,27 +26,45 @@ typedef struct MGLPacketChunk {
     uint8_t   payload[MGL_REC_CHUNK_PAYLOAD_BYTES];
     uint32_t  packet_count;
     uint32_t  payload_used;
+    struct MGLPacketChunk *next_free;
+    MGLBlockPool *pool;
 } MGLPacketChunk;
 
 typedef void (*MGLChunkDrainFn)(void *user,
                                 const MGLPacketChunk *chunk,
                                 const MGLBlockPool *pool);
 
+/* Ownership-transfer drain callback: returns true if the consumer took
+ * ownership of `chunk` (and its retained BlockPool refs) and will return it
+ * later via mglRecorderRecycleChunk(). */
+typedef bool (*MGLChunkOwnedDrainFn)(void *user,
+                                     MGLPacketChunk *chunk,
+                                     MGLBlockPool *pool);
+
 typedef struct MGLRecorder {
     MGLPacketChunk *active;
     MGLChunkDrainFn drain_fn;
     void           *drain_user;
+    MGLChunkOwnedDrainFn owned_drain_fn;
+    void           *owned_drain_user;
     MGLBlockPool   *pool;
     uint32_t        kick_threshold;
     bool            immediate_flush;
     uint64_t        total_packets;
     uint64_t        total_flushes;
+    pthread_mutex_t free_mutex;
+    MGLPacketChunk *free_head;
+    uint32_t        free_count;
 } MGLRecorder;
 
 MGLRecorder *mglRecorderCreate(MGLBlockPool *pool,
                                MGLChunkDrainFn drain_fn,
                                void *drain_user,
                                bool immediate_flush);
+void mglRecorderSetOwnedDrain(MGLRecorder *rec,
+                              MGLChunkOwnedDrainFn owned_drain_fn,
+                              void *owned_drain_user);
+void mglRecorderRecycleChunk(MGLRecorder *rec, MGLPacketChunk *chunk);
 void mglRecorderDestroy(MGLRecorder *rec);
 
 void mglRecorderFlush(MGLRecorder *rec);

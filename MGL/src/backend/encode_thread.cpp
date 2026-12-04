@@ -24,11 +24,29 @@ struct MGLEncodeThread {
     std::atomic<uint64_t> kicks{0};
     std::atomic<uint64_t> commits{0};
     std::atomic<uint64_t> backpressure_waits{0};
+    std::atomic<bool>     worker_sleeping{false};
+    std::atomic<uint32_t> drain_waiters{0};
 
     std::mutex              wake_mutex;
     std::condition_variable wake_cv;
     std::mutex              done_mutex;
     std::condition_variable done_cv;
+
+    void notifyWorkerIfSleeping() {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (worker_sleeping.load(std::memory_order_seq_cst)) {
+            std::lock_guard<std::mutex> lk(wake_mutex);
+            wake_cv.notify_one();
+        }
+    }
+
+    void notifyDrainWaiters() {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (drain_waiters.load(std::memory_order_seq_cst) > 0u) {
+            std::lock_guard<std::mutex> lk(done_mutex);
+            done_cv.notify_all();
+        }
+    }
 
     std::thread worker;
     void       *active_cb = nullptr;
@@ -90,15 +108,21 @@ struct MGLEncodeThread {
                 did_work = true;
             }
             if (did_work) {
-                std::lock_guard<std::mutex> lk(done_mutex);
-                done_cv.notify_all();
+                notifyDrainWaiters();
                 continue;
             }
             if (stop_flag.load(std::memory_order_acquire) && ring.empty()) {
                 commitCbIfOpen();
-                std::lock_guard<std::mutex> lk(done_mutex);
-                done_cv.notify_all();
+                notifyDrainWaiters();
                 break;
+            }
+            worker_sleeping.store(true, std::memory_order_seq_cst);
+            if (!ring.empty() ||
+                kick_req.load(std::memory_order_seq_cst) >
+                    kick_done.load(std::memory_order_relaxed) ||
+                stop_flag.load(std::memory_order_seq_cst)) {
+                worker_sleeping.store(false, std::memory_order_relaxed);
+                continue;
             }
             std::unique_lock<std::mutex> lk(wake_mutex);
             wake_cv.wait(lk, [this]() {
@@ -107,6 +131,7 @@ struct MGLEncodeThread {
                            kick_done.load(std::memory_order_relaxed) ||
                        stop_flag.load(std::memory_order_acquire);
             });
+            worker_sleeping.store(false, std::memory_order_relaxed);
         }
     }
 };
@@ -158,16 +183,10 @@ uint64_t mglEncodeThreadSubmit(MGLEncodeThread* et,
 
     while (!et->ring.tryPush(copy)) {
         et->backpressure_waits.fetch_add(1u, std::memory_order_relaxed);
-        {
-            std::lock_guard<std::mutex> lk(et->wake_mutex);
-            et->wake_cv.notify_one();
-        }
+        et->notifyWorkerIfSleeping();
         std::this_thread::yield();
     }
-    {
-        std::lock_guard<std::mutex> lk(et->wake_mutex);
-        et->wake_cv.notify_one();
-    }
+    et->notifyWorkerIfSleeping();
     return seq;
 }
 
@@ -178,9 +197,8 @@ void mglEncodeThreadKick(MGLEncodeThread* et) {
         et->commitCbIfOpen();
         return;
     }
-    et->kick_req.fetch_add(1u, std::memory_order_release);
-    std::lock_guard<std::mutex> lk(et->wake_mutex);
-    et->wake_cv.notify_one();
+    et->kick_req.fetch_add(1u, std::memory_order_seq_cst);
+    et->notifyWorkerIfSleeping();
 }
 
 void mglEncodeThreadDrain(MGLEncodeThread* et) {
@@ -190,16 +208,18 @@ void mglEncodeThreadDrain(MGLEncodeThread* et) {
         return;
     }
     const uint64_t target = et->submitted_seq.load(std::memory_order_acquire);
-    const uint64_t target_kick = et->kick_req.fetch_add(1u, std::memory_order_release) + 1u;
-    {
-        std::lock_guard<std::mutex> lk(et->wake_mutex);
-        et->wake_cv.notify_one();
+    const uint64_t target_kick = et->kick_req.fetch_add(1u, std::memory_order_seq_cst) + 1u;
+    et->notifyWorkerIfSleeping();
+    et->drain_waiters.fetch_add(1u, std::memory_order_seq_cst);
+    if (et->completed_seq.load(std::memory_order_seq_cst) < target ||
+        et->kick_done.load(std::memory_order_seq_cst) < target_kick) {
+        std::unique_lock<std::mutex> lk(et->done_mutex);
+        et->done_cv.wait(lk, [et, target, target_kick]() {
+            return et->completed_seq.load(std::memory_order_acquire) >= target &&
+                   et->kick_done.load(std::memory_order_acquire) >= target_kick;
+        });
     }
-    std::unique_lock<std::mutex> lk(et->done_mutex);
-    et->done_cv.wait(lk, [et, target, target_kick]() {
-        return et->completed_seq.load(std::memory_order_acquire) >= target &&
-               et->kick_done.load(std::memory_order_acquire) >= target_kick;
-    });
+    et->drain_waiters.fetch_sub(1u, std::memory_order_relaxed);
 }
 
 MGLEncodeThreadStats mglEncodeThreadGetStats(const MGLEncodeThread* et) {

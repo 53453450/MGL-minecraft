@@ -15,27 +15,73 @@ enum {
         (1u << MGL_BLK_RASTER),
 };
 
-static void mglRecorderRetainSV(MGLBlockPool *pool, const MGLStateVector *sv)
+/* Retain only BlockIds that changed relative to the immediately preceding
+ * packet in the same chunk; mglRecorderReleaseChunkSVs mirrors the exact same
+ * predicate so every unique BlockId stays retained for the chunk's lifetime. */
+static void mglRecorderRetainSVDelta(MGLBlockPool *pool,
+                                     const MGLStateVector *sv,
+                                     const MGLStateVector *prev_sv)
 {
     if (!pool || !sv) return;
+    if (!prev_sv) {
+        for (int k = 0; k < MGL_BLK_COUNT; k++) {
+            if (sv->blk[k] != MGL_BLOCK_ID_INVALID) {
+                mglBlockPoolRetain(pool, (MGLBlockKind)k, sv->blk[k]);
+            }
+        }
+        return;
+    }
     for (int k = 0; k < MGL_BLK_COUNT; k++) {
-        if (sv->blk[k] != MGL_BLOCK_ID_INVALID) {
-            mglBlockPoolRetain(pool, (MGLBlockKind)k, sv->blk[k]);
+        const MGLBlockId id = sv->blk[k];
+        if (id != MGL_BLOCK_ID_INVALID && id != prev_sv->blk[k]) {
+            mglBlockPoolRetain(pool, (MGLBlockKind)k, id);
         }
     }
 }
 
 static void mglRecorderReleaseChunkSVs(MGLBlockPool *pool, const MGLPacketChunk *chunk)
 {
-    if (!pool || !chunk) return;
+    if (!pool || !chunk || chunk->packet_count == 0u) return;
+    const MGLStateVector *prev_sv = NULL;
     for (uint32_t i = 0u; i < chunk->packet_count; i++) {
         const MGLStateVector *sv = &chunk->packets[i].sv;
-        for (int k = 0; k < MGL_BLK_COUNT; k++) {
-            if (sv->blk[k] != MGL_BLOCK_ID_INVALID) {
-                mglBlockPoolRelease(pool, (MGLBlockKind)k, sv->blk[k]);
+        if (!prev_sv) {
+            for (int k = 0; k < MGL_BLK_COUNT; k++) {
+                if (sv->blk[k] != MGL_BLOCK_ID_INVALID) {
+                    mglBlockPoolRelease(pool, (MGLBlockKind)k, sv->blk[k]);
+                }
+            }
+        } else {
+            for (int k = 0; k < MGL_BLK_COUNT; k++) {
+                const MGLBlockId id = sv->blk[k];
+                if (id != MGL_BLOCK_ID_INVALID && id != prev_sv->blk[k]) {
+                    mglBlockPoolRelease(pool, (MGLBlockKind)k, id);
+                }
             }
         }
+        prev_sv = sv;
     }
+}
+
+static MGLPacketChunk *mglRecorderAcquireChunk(MGLRecorder *rec)
+{
+    MGLPacketChunk *chunk = NULL;
+    pthread_mutex_lock(&rec->free_mutex);
+    if (rec->free_head) {
+        chunk = rec->free_head;
+        rec->free_head = chunk->next_free;
+        rec->free_count--;
+    }
+    pthread_mutex_unlock(&rec->free_mutex);
+    if (!chunk) {
+        chunk = (MGLPacketChunk *)malloc(sizeof(MGLPacketChunk));
+        if (!chunk) return NULL;
+    }
+    chunk->packet_count = 0u;
+    chunk->payload_used = 0u;
+    chunk->next_free = NULL;
+    chunk->pool = rec->pool;
+    return chunk;
 }
 
 MGLRecorder *mglRecorderCreate(MGLBlockPool *pool,
@@ -45,8 +91,7 @@ MGLRecorder *mglRecorderCreate(MGLBlockPool *pool,
 {
     MGLRecorder *rec = (MGLRecorder *)calloc(1, sizeof(*rec));
     if (!rec) return NULL;
-    rec->active = (MGLPacketChunk *)calloc(1, sizeof(MGLPacketChunk));
-    if (!rec->active) {
+    if (pthread_mutex_init(&rec->free_mutex, NULL) != 0) {
         free(rec);
         return NULL;
     }
@@ -55,7 +100,47 @@ MGLRecorder *mglRecorderCreate(MGLBlockPool *pool,
     rec->drain_user = drain_user;
     rec->kick_threshold = MGL_REC_DEFAULT_KICK_THRESHOLD;
     rec->immediate_flush = immediate_flush;
+    rec->active = mglRecorderAcquireChunk(rec);
+    if (!rec->active) {
+        pthread_mutex_destroy(&rec->free_mutex);
+        free(rec);
+        return NULL;
+    }
     return rec;
+}
+
+void mglRecorderSetOwnedDrain(MGLRecorder *rec,
+                              MGLChunkOwnedDrainFn owned_drain_fn,
+                              void *owned_drain_user)
+{
+    if (!rec) return;
+    rec->owned_drain_fn = owned_drain_fn;
+    rec->owned_drain_user = owned_drain_user;
+}
+
+void mglRecorderRecycleChunk(MGLRecorder *rec, MGLPacketChunk *chunk)
+{
+    if (!chunk) return;
+    mglRecorderReleaseChunkSVs(chunk->pool ? chunk->pool : (rec ? rec->pool : NULL), chunk);
+    chunk->packet_count = 0u;
+    chunk->payload_used = 0u;
+    chunk->next_free = NULL;
+    if (!rec) {
+        free(chunk);
+        return;
+    }
+    bool kept = false;
+    pthread_mutex_lock(&rec->free_mutex);
+    if (rec->free_count < MGL_REC_CHUNK_POOL_MAX_FREE) {
+        chunk->next_free = rec->free_head;
+        rec->free_head = chunk;
+        rec->free_count++;
+        kept = true;
+    }
+    pthread_mutex_unlock(&rec->free_mutex);
+    if (!kept) {
+        free(chunk);
+    }
 }
 
 void mglRecorderDestroy(MGLRecorder *rec)
@@ -63,6 +148,17 @@ void mglRecorderDestroy(MGLRecorder *rec)
     if (!rec) return;
     mglRecorderFlush(rec);
     free(rec->active);
+    pthread_mutex_lock(&rec->free_mutex);
+    MGLPacketChunk *cur = rec->free_head;
+    rec->free_head = NULL;
+    rec->free_count = 0u;
+    pthread_mutex_unlock(&rec->free_mutex);
+    while (cur) {
+        MGLPacketChunk *next = cur->next_free;
+        free(cur);
+        cur = next;
+    }
+    pthread_mutex_destroy(&rec->free_mutex);
     free(rec);
 }
 
@@ -71,7 +167,15 @@ void mglRecorderFlush(MGLRecorder *rec)
     if (!rec || !rec->active || rec->active->packet_count == 0u) {
         return;
     }
-    if (rec->drain_fn) {
+    if (rec->owned_drain_fn) {
+        MGLPacketChunk *handed = rec->active;
+        handed->pool = rec->pool;
+        if (rec->owned_drain_fn(rec->owned_drain_user, handed, rec->pool)) {
+            rec->active = mglRecorderAcquireChunk(rec);
+            rec->total_flushes++;
+            return;
+        }
+    } else if (rec->drain_fn) {
         rec->drain_fn(rec->drain_user, rec->active, rec->pool);
     }
     mglRecorderReleaseChunkSVs(rec->pool, rec->active);
@@ -97,6 +201,7 @@ int mglRecorderPush(MGLRecorder *rec,
          (aligned_off > MGL_REC_CHUNK_PAYLOAD_BYTES ||
           payload_bytes > MGL_REC_CHUNK_PAYLOAD_BYTES - aligned_off))) {
         mglRecorderFlush(rec);
+        if (!rec->active) return -1;
         aligned_off = 0u;
     }
 
@@ -106,7 +211,10 @@ int mglRecorderPush(MGLRecorder *rec,
         copy.payload_offset = aligned_off;
         rec->active->payload_used = aligned_off + payload_bytes;
     }
-    mglRecorderRetainSV(rec->pool, &copy.sv);
+    const MGLStateVector *prev_sv = rec->active->packet_count > 0u
+        ? &rec->active->packets[rec->active->packet_count - 1u].sv
+        : NULL;
+    mglRecorderRetainSVDelta(rec->pool, &copy.sv, prev_sv);
     rec->active->packets[rec->active->packet_count++] = copy;
     rec->total_packets++;
 

@@ -1288,6 +1288,7 @@ $(build_dir)/test_v2_encode_thread.o: MGL/src/backend/encode_thread.cpp MGL/src/
 $(build_dir)/test_encode_thread: test_legacy_compat/test_encode_thread.c \
 	test_legacy_compat/test_v2_executor_stubs.c \
 	MGL/src/frontend/block_pool.c MGL/src/frontend/fe_state.c \
+	MGL/src/frontend/recorder.c \
 	MGL/src/lowering/lower_pso_key.c MGL/src/lowering/lower_packet.c \
 	MGL/src/lowering/lower_mesh_gs.c \
 	MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
@@ -1305,6 +1306,7 @@ $(build_dir)/test_encode_thread: test_legacy_compat/test_encode_thread.c \
 		test_legacy_compat/test_v2_executor_stubs.c \
 		MGL/src/frontend/block_pool.c \
 		MGL/src/frontend/fe_state.c \
+		MGL/src/frontend/recorder.c \
 		MGL/src/lowering/lower_pso_key.c \
 		MGL/src/lowering/lower_packet.c \
 		MGL/src/lowering/lower_mesh_gs.c \
