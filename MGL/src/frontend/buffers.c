@@ -978,6 +978,7 @@ void bufferStorage(GLMContext ctx, Buffer *ptr, GLenum target, GLuint index, GLs
     ptr->sparse_page_count = 0u;
 
     ptr->data.dirty_bits = DIRTY_BUFFER_ADDR;
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
 
     if (storage_flags & GL_SPARSE_STORAGE_BIT_ARB) {
         /* Spec: the entire store starts uncommitted.  Track pages so
@@ -1814,6 +1815,8 @@ kern_return_t initBufferData(GLMContext ctx, Buffer *ptr, GLsizeiptr size, const
     vm_address_t buffer_data;
     size_t buffer_size;
     bool uniform_data_unchanged = false;
+
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
 
     if (isUniformConstant && ptr && ptr->size == size) {
         if (size <= 0) {
@@ -3181,6 +3184,7 @@ GLboolean mglUnmapBuffer(GLMContext ctx, GLenum target)
 
         // this will cause the buffer to be flushed on next draw command
         ptr->data.dirty_bits |= DIRTY_BUFFER_DATA;
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
 
         ptr->mapped = GL_FALSE;
         ptr->access = GL_READ_WRITE;
@@ -3428,6 +3432,7 @@ void *mglMapBufferRange(GLMContext ctx, GLenum target, GLintptr offset, GLsizeip
             ptr->mapped = GL_TRUE;
 
             ptr->data.dirty_bits |= DIRTY_BUFFER_DATA;
+            mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
 
             // return a pointer to the backing data and keep mapped state for flush/unmap semantics
             mapped_ptr = (void *)((uint8_t *)(uintptr_t)ptr->data.buffer_data + (size_t)offset);
@@ -3576,6 +3581,7 @@ void *mglMapNamedBufferRange(GLMContext ctx, GLuint buffer, GLintptr offset, GLs
             ptr->access_flags = access;
             ptr->mapped = GL_TRUE;
             ptr->data.dirty_bits |= DIRTY_BUFFER_DATA;
+            mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
             mapped_ptr = (void *)((uint8_t *)(uintptr_t)ptr->data.buffer_data + (size_t)offset);
             if (trace_map) {
                 fprintf(stderr,
@@ -4337,6 +4343,7 @@ void mglBufferPageCommitmentARB(GLMContext ctx, GLenum target, GLintptr offset,
         memset((uint8_t *)(uintptr_t)ptr->data.buffer_data + (size_t)offset, 0,
                (size_t)size);
         ptr->data.dirty_bits |= DIRTY_BUFFER_DATA;
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
         if (mglRenderBufferHandle(ptr))
             mglRendererBufferSubData(ctx, ptr, offset, size,
                                      (const void *)((uintptr_t)ptr->data.buffer_data +
