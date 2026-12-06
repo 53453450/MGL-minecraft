@@ -61,14 +61,37 @@ static void mglLowerCollectDrawUsages(MGLLoweredOp *op,
     }
     if (res) {
         for (uint32_t i = 0u; i < res->texture_slot_count && i < MGL_ABI_MAX_STAGE_TEXTURES; i++) {
-            uint32_t access = (res->texture_slots[i].stage == 0u) ? MGL_ACCESS_READ_VS
-                            : (res->texture_slots[i].stage == 4u ? MGL_ACCESS_READ_FS : MGL_ACCESS_READ_CS);
+            const uint8_t st = res->texture_slots[i].stage;
+            uint32_t access = MGL_ACCESS_READ_FS;
+            if (st == MGL_V2_STAGE_VS || st == MGL_V2_STAGE_GS) {
+                access = MGL_ACCESS_READ_VS;
+            } else if (st == MGL_V2_STAGE_FS) {
+                access = MGL_ACCESS_READ_FS;
+            } else if (st == MGL_V2_STAGE_CS || st == MGL_V2_STAGE_TCS) {
+                access = MGL_ACCESS_READ_CS;
+            } else if (st == MGL_V2_STAGE_TES) {
+                access = MGL_ACCESS_READ_VS | MGL_ACCESS_READ_CS;
+            }
+            if ((res->texture_slots[i].flags & MGL_V2_TEX_FLAG_STORAGE_IMAGE) != 0u) {
+                access |= MGL_ACCESS_WRITE_STORAGE;
+            }
             mglLowerPushUsage(op, res->texture_slots[i].texture_id, 0u, 0u, access);
         }
         for (uint32_t i = 0u; i < res->buffer_slot_count && i < MGL_ABI_MAX_STAGE_BUFFERS; i++) {
+            const uint8_t st = res->buffer_slots[i].stage;
+            uint32_t read_access = MGL_ACCESS_READ_FS;
+            if (st == MGL_V2_STAGE_VS || st == MGL_V2_STAGE_GS) {
+                read_access = MGL_ACCESS_READ_VS;
+            } else if (st == MGL_V2_STAGE_FS) {
+                read_access = MGL_ACCESS_READ_FS;
+            } else if (st == MGL_V2_STAGE_CS || st == MGL_V2_STAGE_TCS) {
+                read_access = MGL_ACCESS_READ_CS;
+            } else if (st == MGL_V2_STAGE_TES) {
+                read_access = MGL_ACCESS_READ_VS | MGL_ACCESS_READ_CS;
+            }
             uint32_t access = (res->buffer_slots[i].access_kind >= 2u)
-                ? (MGL_ACCESS_READ_FS | MGL_ACCESS_WRITE_STORAGE)
-                : ((res->buffer_slots[i].stage == 0u) ? MGL_ACCESS_READ_VS : MGL_ACCESS_READ_FS);
+                ? (read_access | MGL_ACCESS_WRITE_STORAGE)
+                : read_access;
             mglLowerPushUsage(op, res->buffer_slots[i].buffer_id, 0u, 0u, access);
         }
     }
@@ -151,16 +174,13 @@ int mglLowerPacket(const MGLPacket *pkt,
         int indexed = (pkt->kind == MGL_PKT_DRAW_INDEXED ||
                        pkt->kind == MGL_PKT_MULTI_DRAW_INDEXED);
         mglLowerCollectDrawUsages(op, vtx, res, uni, fb, indexed);
-        /* Native tess: env-gated, TCS/TES present (flags bit 2) and not
-         * mesh_gs_tess (bit 11). Packet prim is GL_PATCHES (0x000E) or
-         * MGL_PRIM_PATCHES. Default off keeps orphan PATCHES packets on
-         * the regular draw lower so the legacy immediate path owns them. */
+        /* Native tess: TCS/TES present (flags bit 2) and not mesh_gs_tess
+         * (bit 11). Packet prim is GL_PATCHES (0x000E) or MGL_PRIM_PATCHES. */
         const int is_native_tess =
             prog && (prog->flags & (1u << 2)) != 0u &&
             (prog->flags & (1u << 11)) == 0u &&
             (pkt->prim_mode == (uint8_t)0x000Eu ||
-             pkt->prim_mode == (uint8_t)MGL_PRIM_PATCHES) &&
-            mglEnvFlagIsEnabled(MGL_ENV_V2_NATIVE_TESS);
+             pkt->prim_mode == (uint8_t)MGL_PRIM_PATCHES);
         if (op->pso_key.is_mesh_gs) {
             op->kind = MGL_OP_RENDER_MESH_GS;
             if (prog && (prog->flags & (1u << 3)) != 0u)
@@ -248,6 +268,7 @@ int mglLowerPacket(const MGLPacket *pkt,
         op->arg0 = pkt->u.indirect.buf;
         op->arg1 = pkt->u.indirect.offset;
         op->arg2 = indexed ? 1 : 0;
+        op->arg3 = pkt->u.indirect.max_draws >> 1;
         out_ops->count = 1u;
         return 0;
     }

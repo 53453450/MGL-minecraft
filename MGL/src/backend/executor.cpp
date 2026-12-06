@@ -115,6 +115,25 @@ struct MGLExecutor {
         pending_fence_tickets.clear();
     }
 
+    /* Stamp {gl_DrawID, gl_BaseVertex} at vertex buffer slot 13
+     * (kMGLShaderDrawParamsBufferIndex) when the bound VS uses them. */
+    void stampShaderDrawParams(const MGLLoweredOp& op,
+                               MGLBlockLookupFn lookup,
+                               const void* block_store,
+                               uint32_t draw_id,
+                               int32_t base_vertex) {
+        const auto* prog = opBlock<MGLBlockProgram>(op, MGL_BLK_PROGRAM, lookup, block_store);
+        if (!prog || (prog->flags & (1u << 17)) == 0u) return;
+        const int32_t draw_params[2] = {
+            static_cast<int32_t>(draw_id),
+            base_vertex,
+        };
+        constexpr uint32_t kV2ShaderDrawParamsSlot = 13u;
+        mglEncoderShadowSetBytes(&shadow, MGL_SHADOW_STAGE_VERTEX,
+                                 kV2ShaderDrawParamsSlot,
+                                 draw_params, sizeof(draw_params));
+    }
+
     void closeActivePass() {
         if (active_pass_kind == MGL_PASS_NONE) {
             flushPendingFenceTickets();
@@ -794,11 +813,11 @@ struct MGLExecutor {
                     if (res_changed) {
                         for (uint32_t i = 0; i < tcount; ++i) {
                             const MGLTextureBindingSlot& ts = rb->texture_slots[i];
-                            if (ts.stage == 2u) continue;
-                            const MGLShadowStage stg = (ts.stage == 0u)
+                            if (ts.stage != MGL_V2_STAGE_VS && ts.stage != MGL_V2_STAGE_FS) continue;
+                            const MGLShadowStage stg = (ts.stage == MGL_V2_STAGE_VS)
                                 ? MGL_SHADOW_STAGE_VERTEX : MGL_SHADOW_STAGE_FRAGMENT;
-                            if (ts.flags & 1u) {
-                                stage_wrap_mask |= (ts.stage == 0u) ? 1u : 2u;
+                            if (ts.flags & MGL_V2_TEX_FLAG_WRAP_TABLE) {
+                                stage_wrap_mask |= (ts.stage == MGL_V2_STAGE_VS) ? 1u : 2u;
                             }
                             if (ts.texture_id != MGL_RESOURCE_ID_INVALID) {
                                 void* mtl_tex = mglResourceTableGetObject(resources, ts.texture_id);
@@ -818,8 +837,8 @@ struct MGLExecutor {
                         uint32_t bound_res = 0u;
                         for (uint32_t i = 0; i < bcount; ++i) {
                             const MGLBufferBindingSlot& bs = rb->buffer_slots[i];
-                            if (bs.stage == 2u) continue;
-                            const MGLShadowStage stg = (bs.stage == 1u)
+                            if (bs.stage != MGL_V2_STAGE_VS && bs.stage != MGL_V2_STAGE_FS) continue;
+                            const MGLShadowStage stg = (bs.stage == MGL_V2_STAGE_FS)
                                 ? MGL_SHADOW_STAGE_FRAGMENT : MGL_SHADOW_STAGE_VERTEX;
                             if (bs.buffer_id != MGL_RESOURCE_ID_INVALID) {
                                 void* mtl_buf = mglResourceTableGetObject(resources, bs.buffer_id);
@@ -834,8 +853,9 @@ struct MGLExecutor {
                     } else {
                         for (uint32_t i = 0; i < tcount; ++i) {
                             const MGLTextureBindingSlot& ts = rb->texture_slots[i];
-                            if (ts.flags & 1u) {
-                                stage_wrap_mask |= (ts.stage == 0u) ? 1u : 2u;
+                            if (ts.stage != MGL_V2_STAGE_VS && ts.stage != MGL_V2_STAGE_FS) continue;
+                            if (ts.flags & MGL_V2_TEX_FLAG_WRAP_TABLE) {
+                                stage_wrap_mask |= (ts.stage == MGL_V2_STAGE_VS) ? 1u : 2u;
                             }
                         }
                         shadow.stats.buffer_skipped += last_bound_res_buffers;
@@ -1067,6 +1087,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         exec->stats.draw_skipped_missing_pso++;
                         break;
                     }
+                    exec->stampShaderDrawParams(op, lookup, block_store, 0u, 0);
                     const uint32_t instances =
                         static_cast<uint32_t>(op.arg2 > 0 ? op.arg2 : 1);
                     if ((op.flags & MGL_PKT_FLAG_CULL_DISTANCE) &&
@@ -1108,6 +1129,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         exec->stats.draw_skipped_missing_pso++;
                         break;
                     }
+                    exec->stampShaderDrawParams(op, lookup, block_store, 0u, op.arg2);
                     const void* ibo_mtl = nullptr;
                     if (exec->resources) {
                         const auto* vi = MGLExecutor::opBlock<MGLBlockVertexInput>(
@@ -1203,6 +1225,8 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                             payload_base + op.payload_offset);
                         for (uint32_t d = 0; d < draw_count; ++d) {
                             if (items[d].count == 0) continue;
+                            exec->stampShaderDrawParams(op, lookup, block_store,
+                                                        d, items[d].base_vertex);
                             if (needs_emul &&
                                 mglRenderV2IssueEmulatedIndexedDraw(
                                     exec->hooks.user, &exec->shadow, exec->memory_pool,
@@ -1304,6 +1328,45 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         break;
                     }
                     exec->invalidateBoundState();
+                    /* Bind general GS stage resources (stage 5) from MGLBlockResources
+                     * onto MGL_SHADOW_STAGE_MESH (avoiding fixed mesh ABI slots >= 20
+                     * when the dynamic mesh body uses them). */
+                    if (exec->resources && lookup &&
+                        op.sv.blk[MGL_BLK_RESOURCES] != MGL_BLOCK_ID_INVALID) {
+                        const auto* rb = static_cast<const MGLBlockResources*>(
+                            lookup(block_store, MGL_BLK_RESOURCES,
+                                   op.sv.blk[MGL_BLK_RESOURCES]));
+                        const bool is_dyn_mesh =
+                            (op.flags & MGL_PKT_FLAG_MESH_DYNAMIC) != 0u;
+                        if (rb) {
+                            const uint32_t tc = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
+                                ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+                            for (uint32_t i = 0u; i < tc; ++i) {
+                                const MGLTextureBindingSlot& ts = rb->texture_slots[i];
+                                if (ts.stage != MGL_V2_STAGE_GS) continue;
+                                if (is_dyn_mesh && ts.metal_slot >= 20u) continue;
+                                if (ts.texture_id != MGL_RESOURCE_ID_INVALID) {
+                                    void* tm = mglResourceTableGetObject(exec->resources, ts.texture_id);
+                                    if (tm) mglEncoderShadowSetTexture(&exec->shadow, MGL_SHADOW_STAGE_MESH, ts.metal_slot, tm);
+                                }
+                                if (ts.sampler_id != MGL_RESOURCE_ID_INVALID) {
+                                    void* sm = mglResourceTableGetObject(exec->resources, ts.sampler_id);
+                                    if (sm) mglEncoderShadowSetSampler(&exec->shadow, MGL_SHADOW_STAGE_MESH, ts.metal_slot, sm);
+                                }
+                            }
+                            const uint32_t bc = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
+                                ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
+                            for (uint32_t i = 0u; i < bc; ++i) {
+                                const MGLBufferBindingSlot& bs = rb->buffer_slots[i];
+                                if (bs.stage != MGL_V2_STAGE_GS) continue;
+                                if (is_dyn_mesh && bs.metal_slot >= 20u) continue;
+                                if (bs.buffer_id != MGL_RESOURCE_ID_INVALID) {
+                                    void* bm = mglResourceTableGetObject(exec->resources, bs.buffer_id);
+                                    if (bm) mglEncoderShadowSetBuffer(&exec->shadow, MGL_SHADOW_STAGE_MESH, bs.metal_slot, bm, bs.offset);
+                                }
+                            }
+                        }
+                    }
                     uint32_t grid_x = 1u;
                     uint32_t grid_z = 1u;
                     if ((op.flags & MGL_PKT_FLAG_MESH_DYNAMIC) != 0u && exec->resources) {
@@ -1710,6 +1773,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                             payload_base + op.payload_offset);
                         for (uint32_t d = 0; d < draw_count; ++d) {
                             if (items[d].count == 0) continue;
+                            exec->stampShaderDrawParams(op, lookup, block_store, d, 0);
                             if (needs_emul &&
                                 mglRenderV2IssueEmulatedArrayDraw(
                                     exec->hooks.user, &exec->shadow, exec->memory_pool,
@@ -1805,6 +1869,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         exec->stats.draw_skipped_missing_pso++;
                         break;
                     }
+                    exec->stampShaderDrawParams(op, lookup, block_store, op.arg3, 0);
                     const void* indirect_mtl = nullptr;
                     if (exec->resources && op.arg0 != MGL_RESOURCE_ID_INVALID) {
                         indirect_mtl = mglResourceTableGetObject(exec->resources, op.arg0);

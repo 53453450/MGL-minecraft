@@ -38,7 +38,6 @@
 #include "mgl_shader_abi.h"         /* mglAIRPerVertexStrideForResources, mglShaderCompileGLSL */
 #include "mgl_buffer_slots.h"       /* mglProgramStageHasSamplers (shared with the link gate) */
 #include "mgl_metal_ref.h"         /* mglReleaseMetalObjNoNull */
-#include "mgl_draw_gs.h"           /* mglDrawGsPassthroughDeclType */
 #include "mgl_render_pass_plan.h"    /* mglRenderProcessGLState*, plans */
 #include "mgl_buffer_slots.h"        /* kMGL*BufferIndex */
 #include "mgl_renderer_binding_ops.h"  /* mglRendererSyncResourceBindingsForContext */

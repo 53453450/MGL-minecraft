@@ -37,7 +37,7 @@ BASELINE = ROOT / 'scripts' / 'layering_baseline.txt'
 
 # L0: GL entry points and their object tables.
 L0_FILES = [
-    'gen_gl_exports.c', 'mgl_draw_entry.c', 'mgl_texture_entries.c',
+    'gen_gl_exports.c', 'mgl_texture_entries.c',
     'draw_buffers.c', 'rendering.c', 'buffers.c', 'samplers.c',
     'framebuffers.c', 'program.c', 'uniforms.c', 'tex_param.c',
     'vertex_arrays.c', 'vertex_buffers.c', 'shaders.c', 'state.c', 'get.c',

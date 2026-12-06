@@ -353,6 +353,14 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         if ((ctx->state.var).point_sprite_coord_origin == GL_LOWER_LEFT) mflags |= 1u << 3;
         if ((ctx->caps).primitive_restart_fixed_index) mflags |= 1u << 4;
         tmp.flags = mflags;
+        for (uint32_t pi = 0u; pi < 4u; pi++) {
+            tmp.patch_default_outer_level[pi] =
+                (ctx->state.var).patch_default_outer_level[pi];
+        }
+        for (uint32_t pi = 0u; pi < 2u; pi++) {
+            tmp.patch_default_inner_level[pi] =
+                (ctx->state.var).patch_default_inner_level[pi];
+        }
         mglFeCommitBlockIfChanged(fe, MGL_BLK_MISC, &fe->misc, &tmp, sizeof(tmp));
     }
     if (blk_mask & (1u << MGL_BLK_VERTEX_INPUT)) {
@@ -561,15 +569,29 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         Program *mono_prog = (ctx->state.program);
         ProgramPipeline *res_pipe = (!mono_prog && (ctx->state.program_name) == 0u)
             ? (ctx->state.program_pipeline) : NULL;
-        const int gl_stages[3] = { _VERTEX_SHADER, _FRAGMENT_SHADER, _COMPUTE_SHADER };
-        const uint8_t v2_stages[3] = { 0u, 1u, 2u };
+        const int gl_stages[6] = {
+            _VERTEX_SHADER,
+            _FRAGMENT_SHADER,
+            _COMPUTE_SHADER,
+            _TESS_CONTROL_SHADER,
+            _TESS_EVALUATION_SHADER,
+            _GEOMETRY_SHADER
+        };
+        const uint8_t v2_stages[6] = {
+            MGL_V2_STAGE_VS,
+            MGL_V2_STAGE_FS,
+            MGL_V2_STAGE_CS,
+            MGL_V2_STAGE_TCS,
+            MGL_V2_STAGE_TES,
+            MGL_V2_STAGE_GS
+        };
         const uint64_t cur_res_gen = ctx->state.fe_res_gen;
         const uint32_t cur_rt_epoch = mglRenderV2RuntimeEpoch();
         uint64_t cur_uni_epoch = 0ull;
         if (mono_prog) {
             cur_uni_epoch = mono_prog->plain_uniform_mutation_epoch;
         } else if (res_pipe) {
-            for (uint32_t si = 0u; si < 3u; si++) {
+            for (uint32_t si = 0u; si < 6u; si++) {
                 Program *sp = res_pipe->stage_programs[gl_stages[si]];
                 if (sp) cur_uni_epoch += sp->plain_uniform_mutation_epoch * (uint64_t)(si + 1u);
             }
@@ -602,7 +624,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         const uint32_t prev_bcount = fe->resources.buffer_slot_count;
         uint32_t tcount = 0u;
         uint32_t bcount = 0u;
-        bool stage_needs_wrap[3] = { false, false, false };
+        bool stage_needs_wrap[6] = { false, false, false, false, false, false };
         bool stage_needs_lod_bias[2] = { false, false };
         float stage_lod_bias[2][TEXTURE_UNITS];
         memset(stage_lod_bias, 0, sizeof(stage_lod_bias));
@@ -611,13 +633,15 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         bool res_uses_arena = false;
         bool res_has_sparse = false;
         bool res_has_coherent_mapped = false;
-        for (uint32_t si = 0u; si < 3u; si++) {
+        for (uint32_t si = 0u; si < 6u; si++) {
             Program *sp_prog = mono_prog ? mono_prog
                 : (res_pipe ? res_pipe->stage_programs[gl_stages[si]] : NULL);
             if (!sp_prog || !sp_prog->shader_slots[gl_stages[si]]) continue;
             /* Reflected textures & images -> exact Metal texture/sampler slots. */
-            const int tex_res_types[2] = { _SAMPLED_IMAGE_RES, _STORAGE_IMAGE_RES };
-            for (uint32_t tr = 0u; tr < 2u && tcount < MGL_ABI_MAX_STAGE_TEXTURES; tr++) {
+            const int tex_res_types[3] = {
+                _SAMPLED_IMAGE_RES, _STORAGE_IMAGE_RES, _SEPARATE_IMAGE_RES
+            };
+            for (uint32_t tr = 0u; tr < 3u && tcount < MGL_ABI_MAX_STAGE_TEXTURES; tr++) {
                 const MGLShaderResourceList *rlist =
                     &sp_prog->shader_resources_list[gl_stages[si]][tex_res_types[tr]];
                 if (!rlist->list || rlist->count == 0u) continue;
@@ -701,17 +725,61 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                             }
                             sid = smp ? mglRenderSamplerV2ResourceId(smp)
                                       : mglRenderTextureV2SamplerId(tex);
+                        } else if (tex_res_types[tr] == _SEPARATE_IMAGE_RES) {
+                            uint32_t sample = mglRenderTextureV2SampleId(tex);
+                            if (sample != 0u) rid = sample;
                         }
                         tmp.texture_slots[tcount].texture_id = (MGLResourceId)rid;
                         tmp.texture_slots[tcount].sampler_id = (MGLResourceId)sid;
                         tmp.texture_slots[tcount].metal_slot = (uint16_t)(res->binding + (uint32_t)el);
                         tmp.texture_slots[tcount].stage = v2_stages[si];
-                        tmp.texture_slots[tcount].flags = 0u;
+                        tmp.texture_slots[tcount].flags =
+                            (tex_res_types[tr] == _STORAGE_IMAGE_RES)
+                                ? (uint8_t)MGL_V2_TEX_FLAG_STORAGE_IMAGE : 0u;
                         tcount++;
                     }
                 }
             }
+            /* Reflected separate samplers -> sampler-only binding slots. */
+            {
+                const MGLShaderResourceList *slist =
+                    &sp_prog->shader_resources_list[gl_stages[si]][_SEPARATE_SAMPLERS_RES];
+                if (slist->list && slist->count > 0u) {
+                    used_reflected_tex = true;
+                    for (GLuint ri = 0u; ri < slist->count && tcount < MGL_ABI_MAX_STAGE_TEXTURES; ri++) {
+                        const MGLShaderResource *res = &slist->list[ri];
+                        const GLint elems = (res->gl_array_size > 1) ? res->gl_array_size : 1;
+                        const uint32_t base_unit = (res->sampler_unit >= 0)
+                            ? (uint32_t)res->sampler_unit : (uint32_t)res->gl_binding;
+                        for (GLint el = 0; el < elems && tcount < MGL_ABI_MAX_STAGE_TEXTURES; el++) {
+                            const uint32_t u = base_unit + (uint32_t)el;
+                            if (u >= TEXTURE_UNITS) continue;
+                            Sampler *smp = (ctx->state.texture_samplers)[u];
+                            Texture *tex = (ctx->state.active_textures)[u];
+                            if (smp && tex) mglSamplerEnsureCurrentState(smp, tex->target);
+                            uint32_t sid = smp ? mglRenderSamplerV2ResourceId(smp)
+                                               : (tex ? mglRenderTextureV2SamplerId(tex) : 0u);
+                            if (sid == 0u) continue;
+                            tmp.texture_slots[tcount].texture_id = MGL_RESOURCE_ID_INVALID;
+                            tmp.texture_slots[tcount].sampler_id = (MGLResourceId)sid;
+                            tmp.texture_slots[tcount].metal_slot = (uint16_t)(res->binding + (uint32_t)el);
+                            tmp.texture_slots[tcount].stage = v2_stages[si];
+                            tmp.texture_slots[tcount].flags = 0u;
+                            tcount++;
+                        }
+                    }
+                }
+            }
             /* Reflected UBOs, SSBOs, atomic counters & plain uniforms via MGLBufferBindingPlan. */
+            uint32_t stage_size_constants[31];
+            const bool stage_needs_sizes =
+                mglRenderProgramModuleNeedsRuntimeArraySizeBuffer(sp_prog, gl_stages[si]) != 0;
+            const uint32_t stage_size_slot = stage_needs_sizes
+                ? (uint32_t)mglRuntimeArraySizeBufferIndexForProgram(sp_prog, gl_stages[si])
+                : 0u;
+            if (stage_needs_sizes) {
+                memset(stage_size_constants, 0, sizeof(stage_size_constants));
+            }
             const MGLBufferBindingPlan *bplan = mglBufferBindingPlanEnsureBuilt(sp_prog);
             const MGLStageBufferPlan *splan = mglStageBufferPlan(bplan, gl_stages[si]);
             if (splan && splan->valid && splan->entry_count > 0u) {
@@ -866,8 +934,33 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         tmp.buffer_slots[bcount].access_kind = akind;
                         tmp.buffer_slots[bcount].offset = (uint64_t)(tgt->offset > 0 ? tgt->offset : 0);
                         tmp.buffer_slots[bcount].size = (uint64_t)(tgt->size > 0 ? tgt->size : (tgt->buf->size > 0 ? tgt->buf->size : 0));
+                        if (stage_needs_sizes && mslot < 31u && mslot != stage_size_slot) {
+                            uint64_t vis = tmp.buffer_slots[bcount].size;
+                            if (tgt->buf->size > 0 && tmp.buffer_slots[bcount].offset < (uint64_t)tgt->buf->size) {
+                                uint64_t rem = (uint64_t)tgt->buf->size - tmp.buffer_slots[bcount].offset;
+                                if (vis == 0u || vis > rem) vis = rem;
+                            }
+                            stage_size_constants[mslot] = (uint32_t)vis;
+                        }
                         bcount++;
                     }
+                }
+            }
+            if (stage_needs_sizes && bcount < MGL_ABI_MAX_STAGE_BUFFERS) {
+                res_uses_arena = true;
+                uint32_t s_res_id = 0u, s_slice_off = 0u;
+                void *s_cpu = NULL;
+                if (mglRenderV2AllocUniformSlice((uint32_t)sizeof(stage_size_constants), 16u,
+                                                 &s_res_id, &s_slice_off, &s_cpu) &&
+                    s_cpu && s_res_id != MGL_RESOURCE_ID_INVALID) {
+                    memcpy(s_cpu, stage_size_constants, sizeof(stage_size_constants));
+                    tmp.buffer_slots[bcount].buffer_id = (MGLResourceId)s_res_id;
+                    tmp.buffer_slots[bcount].metal_slot = (uint16_t)stage_size_slot;
+                    tmp.buffer_slots[bcount].stage = v2_stages[si];
+                    tmp.buffer_slots[bcount].access_kind = 0u;
+                    tmp.buffer_slots[bcount].offset = (uint64_t)s_slice_off;
+                    tmp.buffer_slots[bcount].size = (uint64_t)sizeof(stage_size_constants);
+                    bcount++;
                 }
             }
             if (mglRenderProgramModuleNeedsSparseResidency(sp_prog, gl_stages[si]) &&
@@ -1117,12 +1210,9 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         uint32_t stage_wrap_mask = 0u;
         for (uint32_t ti = 0u; ti < tcount; ti++) {
             const uint8_t stg = tmp.texture_slots[ti].stage;
-            const uint32_t sidx = (stg == 1u) ? 1u : (stg == 0u ? 0u : 2u);
-            if (sidx < 2u && stage_needs_wrap[sidx]) {
-                tmp.texture_slots[ti].flags = 1u;
-                stage_wrap_mask |= (1u << sidx);
-            } else {
-                tmp.texture_slots[ti].flags = 0u;
+            if (stg < 2u && stage_needs_wrap[stg]) {
+                tmp.texture_slots[ti].flags |= (uint8_t)MGL_V2_TEX_FLAG_WRAP_TABLE;
+                stage_wrap_mask |= (1u << stg);
             }
         }
         if (stage_wrap_mask & 1u) {
@@ -1250,8 +1340,17 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             if ((prog->shader_slots[_VERTEX_SHADER] &&
                  mglRenderProgramModuleNeedsBindlessHeap(prog, _VERTEX_SHADER)) ||
                 (prog->shader_slots[_FRAGMENT_SHADER] &&
-                 mglRenderProgramModuleNeedsBindlessHeap(prog, _FRAGMENT_SHADER))) {
+                 mglRenderProgramModuleNeedsBindlessHeap(prog, _FRAGMENT_SHADER)) ||
+                (prog->shader_slots[_TESS_CONTROL_SHADER] &&
+                 mglRenderProgramModuleNeedsBindlessHeap(prog, _TESS_CONTROL_SHADER)) ||
+                (prog->shader_slots[_TESS_EVALUATION_SHADER] &&
+                 mglRenderProgramModuleNeedsBindlessHeap(prog, _TESS_EVALUATION_SHADER)) ||
+                (prog->shader_slots[_GEOMETRY_SHADER] &&
+                 mglRenderProgramModuleNeedsBindlessHeap(prog, _GEOMETRY_SHADER))) {
                 pflags |= 1u << 16;
+            }
+            if (prog->uses_shader_draw_params) {
+                pflags |= 1u << 17;
             }
             tmp.flags = pflags;
         } else if (pipe) {
@@ -1311,8 +1410,21 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                      pipe->stage_programs[_VERTEX_SHADER], _VERTEX_SHADER)) ||
                 (pipe->stage_programs[_FRAGMENT_SHADER] &&
                  mglRenderProgramModuleNeedsBindlessHeap(
-                     pipe->stage_programs[_FRAGMENT_SHADER], _FRAGMENT_SHADER))) {
+                     pipe->stage_programs[_FRAGMENT_SHADER], _FRAGMENT_SHADER)) ||
+                (pipe->stage_programs[_TESS_CONTROL_SHADER] &&
+                 mglRenderProgramModuleNeedsBindlessHeap(
+                     pipe->stage_programs[_TESS_CONTROL_SHADER], _TESS_CONTROL_SHADER)) ||
+                (pipe->stage_programs[_TESS_EVALUATION_SHADER] &&
+                 mglRenderProgramModuleNeedsBindlessHeap(
+                     pipe->stage_programs[_TESS_EVALUATION_SHADER], _TESS_EVALUATION_SHADER)) ||
+                (pipe->stage_programs[_GEOMETRY_SHADER] &&
+                 mglRenderProgramModuleNeedsBindlessHeap(
+                     pipe->stage_programs[_GEOMETRY_SHADER], _GEOMETRY_SHADER))) {
                 pflags |= 1u << 16;
+            }
+            if (pipe->stage_programs[_VERTEX_SHADER] &&
+                pipe->stage_programs[_VERTEX_SHADER]->uses_shader_draw_params) {
+                pflags |= 1u << 17;
             }
             tmp.active_stage_mask = smask;
             tmp.flags = pflags;

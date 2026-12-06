@@ -125,6 +125,15 @@ int mglRecPushDrawIndirect(MGLRecorder *rec,
                            uint32_t offset,
                            bool indexed);
 
+int mglRecPushDrawIndirectWithId(MGLRecorder *rec,
+                                 MGLFrontendState *fe,
+                                 uint8_t prim_mode,
+                                 uint16_t flags,
+                                 MGLResourceId indirect_buf,
+                                 uint32_t offset,
+                                 bool indexed,
+                                 uint32_t draw_id);
+
 int mglRecPushDispatch(MGLRecorder *rec,
                        MGLFrontendState *fe,
                        uint32_t gx,

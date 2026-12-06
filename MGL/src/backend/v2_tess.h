@@ -29,6 +29,7 @@ typedef struct MGLV2TessScratch {
     uint8_t pad;
     uint32_t max_factor;
     uint64_t prog_key;
+    uint64_t fs_key;
 } MGLV2TessScratch;
 
 void mglV2TessScratchRelease(MGLV2TessScratch *scratch);

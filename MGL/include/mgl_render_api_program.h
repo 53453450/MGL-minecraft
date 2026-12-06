@@ -66,6 +66,8 @@ int mglRenderProgramModuleNeedsSparseResidency(const Program *program,
 uint32_t mglRenderProgramModuleSparseResidencyBufferIndex(const Program *program,
                                                           int stage);
 int mglRenderProgramModuleNeedsBindlessHeap(const Program *program, int stage);
+int mglRenderProgramModuleNeedsRuntimeArraySizeBuffer(const Program *program,
+                                                      int stage);
 
 #ifdef __cplusplus
 }

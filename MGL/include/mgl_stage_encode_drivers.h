@@ -97,22 +97,6 @@ void mglClearStageBindingCopyBackAtIndex(void *renderer,
                                          MGLStageBindingCopyBackList *copy_backs,
                                          size_t index);
 
-/* --- Merged from mgl_compute_bind.h --- */
-/* Bind the stage's buffer maps either straight to `encoder` or into `plan`
- * (exactly one of the two is used; `encoder` may be NULL when a plan is given).
- * `temporaries` is the keep-alive set from mglRendererTemporariesCreate. */
-bool mglComputeBindBuffersToEncoder(void *renderer, int stage, void *encoder,
-                                    MGLStageBindingCopyBackList *copy_backs,
-                                    MGLRenderComputeExecutionPlan *plan,
-                                    void *temporaries);
-
-/* Bind the stage's sampled/storage textures and their samplers, with the same
- * encoder/plan rule and the same keep-alive set.  This also clears
- * DIRTY_TEX_BINDING | DIRTY_SAMPLER | DIRTY_IMAGE_UNIT_STATE. */
-bool mglComputeBindTexturesToEncoder(void *renderer, int stage, void *encoder,
-                                     MGLRenderComputeExecutionPlan *plan,
-                                     void *temporaries);
-
 /* --- Merged from mgl_storage_image_bind.h --- */
 /* Bind (or ensure) one stage's storage images.  Returns false on the same
  * failures the method reported. */

@@ -12,7 +12,12 @@
 #include "mgl_pso_build_ops.h"
 #include "mgl_pipeline_cache_state.h"
 #include "mgl_buffer_slots.h"
+#include "mgl_index_buffer.h"
+#include "mgl_render_api_binding.h"
+#include "mgl_vertex_format.h"
 #include "encoder_shadow.h"
+
+extern "C" void* mglRenderV2BindBindlessHeap(void* renderer, void* encoder);
 
 #include <climits>
 #include <cstdlib>
@@ -86,6 +91,11 @@ struct V2ProgramFunctions {
     uint8_t tcs_out_vertices = 0u;
     uint16_t tess_pad = 0u;
     uint32_t per_vertex_stride = 0u;
+    uint32_t patch_stride = 0u;
+    uint32_t tess_attrib_count = 0u;
+    uint32_t tess_attrib_index[32] = {};
+    uint32_t tess_attrib_format[32] = {};
+    uint32_t tess_attrib_offset[32] = {};
 };
 
 struct V2ProgramRegistry {
@@ -3539,6 +3549,173 @@ static void v2ForceNoColorWrite(MTL::RenderPipelineColorAttachmentDescriptorArra
         colors->object(i)->setWriteMask(MTL::ColorWriteMaskNone);
 }
 
+static MTL::VertexDescriptor* v2BuildVertexDescriptorForVS(
+    MTL::Function* vs,
+    const MGLBlockVertexInput* vtx) {
+    if (!vtx || vtx->enabled_attrib_mask == 0u) return nullptr;
+    V2ShaderAttribKind expected_kind[MGL_ABI_MAX_VERTEX_ATTRIBS] = {};
+    if (vs) {
+        NS::Array* vs_attrs = vs->vertexAttributes();
+        if (vs_attrs) {
+            const NS::UInteger n = vs_attrs->count();
+            for (NS::UInteger ai = 0u; ai < n; ++ai) {
+                auto* va = static_cast<MTL::VertexAttribute*>(vs_attrs->object(ai));
+                if (!va || !va->isActive()) continue;
+                const NS::UInteger idx = va->attributeIndex();
+                if (idx < MGL_ABI_MAX_VERTEX_ATTRIBS) {
+                    expected_kind[idx] = v2ClassifyShaderAttribType(va->attributeType());
+                }
+            }
+        }
+    }
+    MTL::VertexDescriptor* vd = MTL::VertexDescriptor::alloc()->init();
+    if (!vd) return nullptr;
+    constexpr uint32_t kV2VertexAttribBufferBase = 16u;
+    constexpr uint32_t kV2MaxMetalVertexBuffers = 31u;
+    uint16_t layout_mask = 0u;
+    for (uint32_t i = 0; i < MGL_ABI_MAX_VERTEX_ATTRIBS; ++i) {
+        if ((vtx->enabled_attrib_mask & (1u << i)) == 0u) continue;
+        const MGLVertexAttribDesc& a = vtx->attribs[i];
+        const uint32_t bidx = a.binding_index;
+        if (bidx >= MGL_ABI_MAX_VERTEX_BINDINGS ||
+            kV2VertexAttribBufferBase + bidx >= kV2MaxMetalVertexBuffers) {
+            continue;
+        }
+        auto* attr = vd->attributes()->object(i);
+        const MTL::VertexFormat raw_fmt =
+            glVertexFormatToMtl(a.gl_type, a.size, a.flags);
+        attr->setFormat(
+            v2CoerceVertexFormatForShader(raw_fmt, expected_kind[i]));
+        attr->setOffset(a.relative_offset);
+        attr->setBufferIndex(kV2VertexAttribBufferBase + bidx);
+        layout_mask |= static_cast<uint16_t>(1u << bidx);
+    }
+    for (uint32_t b = 0; b < MGL_ABI_MAX_VERTEX_BINDINGS; ++b) {
+        if ((layout_mask & (1u << b)) == 0u) continue;
+        if (kV2VertexAttribBufferBase + b >= kV2MaxMetalVertexBuffers) break;
+        const MGLVertexBindingDesc& bd = vtx->bindings[b];
+        uint32_t stride = bd.stride;
+        if (stride == 0u) {
+            for (uint32_t ai = 0; ai < MGL_ABI_MAX_VERTEX_ATTRIBS; ++ai) {
+                if ((vtx->enabled_attrib_mask & (1u << ai)) == 0u) continue;
+                if (vtx->attribs[ai].binding_index != b) continue;
+                const uint32_t end_off =
+                    vtx->attribs[ai].relative_offset +
+                    glVertexAttribTightStride(vtx->attribs[ai].gl_type, vtx->attribs[ai].size);
+                if (end_off > stride) stride = end_off;
+            }
+            if (stride == 0u) stride = 16u;
+        }
+        auto* lay = vd->layouts()->object(kV2VertexAttribBufferBase + b);
+        lay->setStride(stride);
+        if (bd.reserved == 1u) {
+            lay->setStepFunction(MTL::VertexStepFunctionConstant);
+            lay->setStepRate(0u);
+        } else if (bd.divisor != 0u) {
+            lay->setStepFunction(MTL::VertexStepFunctionPerInstance);
+            lay->setStepRate(bd.divisor);
+        } else {
+            lay->setStepFunction(MTL::VertexStepFunctionPerVertex);
+            lay->setStepRate(1u);
+        }
+    }
+    return vd;
+}
+
+static MTL::Texture* v2GetCaptureDummyRT(MTL::Device* device) {
+    static std::mutex s_mu;
+    static MTL::Device* s_dev = nullptr;
+    static MTL::Texture* s_tex = nullptr;
+    std::lock_guard<std::mutex> lk(s_mu);
+    if (s_dev == device && s_tex) return s_tex;
+    if (!device) return nullptr;
+    MTL::TextureDescriptor* td = MTL::TextureDescriptor::texture2DDescriptor(
+        MTL::PixelFormatBGRA8Unorm, 1u, 1u, false);
+    if (!td) return nullptr;
+    td->setUsage(MTL::TextureUsageRenderTarget);
+    td->setStorageMode(MTL::StorageModePrivate);
+    MTL::Texture* tex = device->newTexture(td);
+    if (!tex) return nullptr;
+    if (s_tex) s_tex->release();
+    s_dev = device;
+    s_tex = tex;
+    return s_tex;
+}
+
+static uint64_t v2HashVertexLayout(const MGLBlockVertexInput* vtx) {
+    if (!vtx) return 0ull;
+    uint64_t h = 14695981039346656037ull;
+    auto mix = [&](uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ull;
+    };
+    mix(vtx->enabled_attrib_mask);
+    for (uint32_t i = 0u; i < MGL_ABI_MAX_VERTEX_ATTRIBS; ++i) {
+        if ((vtx->enabled_attrib_mask & (1u << i)) == 0u) continue;
+        const MGLVertexAttribDesc& a = vtx->attribs[i];
+        mix((static_cast<uint64_t>(a.gl_type) << 32) |
+            (static_cast<uint64_t>(a.size) << 24) |
+            (static_cast<uint64_t>(a.flags) << 16) |
+            (static_cast<uint64_t>(a.binding_index) << 8) | i);
+        mix(a.relative_offset);
+        if (a.binding_index < MGL_ABI_MAX_VERTEX_BINDINGS) {
+            const MGLVertexBindingDesc& bd = vtx->bindings[a.binding_index];
+            mix((static_cast<uint64_t>(bd.stride) << 32) |
+                (static_cast<uint64_t>(bd.divisor) << 8) |
+                (bd.reserved & 0xFFu));
+        }
+    }
+    return h;
+}
+
+static MTL::RenderPipelineState* v2ResolveCapturePSO(
+    MTL::Device* device,
+    MTL::Function* vs_fn,
+    uint64_t prog_key,
+    const MGLBlockVertexInput* vtx,
+    uint32_t variant_kind) {
+    if (!device || !vs_fn) return nullptr;
+    const uint64_t vtx_hash = v2HashVertexLayout(vtx);
+    const uint64_t key =
+        (prog_key * 0x9E3779B97F4A7C15ull) ^
+        (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(vs_fn)) * 0xD6E8FEB86659FD93ull) ^
+        (vtx_hash * 0xBF58476D1CE4E5B9ull) ^
+        (static_cast<uint64_t>(variant_kind) << 52) ^
+        0xCA97000000000000ull;
+    V2PipelineCache& cache = v2PipelineCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.render_psos.find(key);
+        if (it != cache.render_psos.end()) return it->second;
+    }
+    MTL::RenderPipelineDescriptor* desc = MTL::RenderPipelineDescriptor::alloc()->init();
+    if (!desc) return nullptr;
+    desc->setVertexFunction(vs_fn);
+    MTL::Function* stub = v2DiscardStubForFormat(MTL::PixelFormatBGRA8Unorm);
+    if (stub) desc->setFragmentFunction(stub);
+    desc->colorAttachments()->object(0)->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
+    desc->colorAttachments()->object(0)->setWriteMask(MTL::ColorWriteMaskNone);
+    desc->setRasterSampleCount(1u);
+    if (MTL::VertexDescriptor* vd = v2BuildVertexDescriptorForVS(vs_fn, vtx)) {
+        desc->setVertexDescriptor(vd);
+        vd->release();
+    }
+    NS::Error* err = nullptr;
+    MTL::RenderPipelineState* pso = device->newRenderPipelineState(desc, &err);
+    desc->release();
+    if (!pso) return nullptr;
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto& slot = cache.render_psos[key];
+        if (slot) {
+            pso->release();
+            return slot;
+        }
+        slot = pso;
+    }
+    return pso;
+}
+
 void applyBlendAttachment(MTL::RenderPipelineColorAttachmentDescriptor* ca,
                           const MGLAttachmentBlendDesc& ab) {
     ca->setBlendingEnabled(ab.enable != 0u);
@@ -3835,75 +4012,7 @@ const void* v2ResolvePSOBlocks(void* user,
         NS::UInteger raster_samples = 1u;
 
         if (!use_safe_vs && vtx && vtx->enabled_attrib_mask != 0u) {
-            V2ShaderAttribKind expected_kind[MGL_ABI_MAX_VERTEX_ATTRIBS] = {};
-            if (vs) {
-                NS::Array* vs_attrs = vs->vertexAttributes();
-                if (vs_attrs) {
-                    const NS::UInteger n = vs_attrs->count();
-                    for (NS::UInteger ai = 0u; ai < n; ++ai) {
-                        auto* va = static_cast<MTL::VertexAttribute*>(vs_attrs->object(ai));
-                        if (!va || !va->isActive()) continue;
-                        const NS::UInteger idx = va->attributeIndex();
-                        if (idx < MGL_ABI_MAX_VERTEX_ATTRIBS) {
-                            expected_kind[idx] = v2ClassifyShaderAttribType(va->attributeType());
-                        }
-                    }
-                }
-            }
-            MTL::VertexDescriptor* vd = MTL::VertexDescriptor::alloc()->init();
-            if (vd) {
-                constexpr uint32_t kV2VertexAttribBufferBase = 16u;
-                constexpr uint32_t kV2MaxMetalVertexBuffers = 31u;
-                uint16_t layout_mask = 0u;
-                for (uint32_t i = 0; i < MGL_ABI_MAX_VERTEX_ATTRIBS; ++i) {
-                    if ((vtx->enabled_attrib_mask & (1u << i)) == 0u) continue;
-                    const MGLVertexAttribDesc& a = vtx->attribs[i];
-                    const uint32_t bidx = a.binding_index;
-                    if (bidx >= MGL_ABI_MAX_VERTEX_BINDINGS ||
-                        kV2VertexAttribBufferBase + bidx >= kV2MaxMetalVertexBuffers) {
-                        continue;
-                    }
-                    auto* attr = vd->attributes()->object(i);
-                    const MTL::VertexFormat raw_fmt =
-                        glVertexFormatToMtl(a.gl_type, a.size, a.flags);
-                    attr->setFormat(
-                        v2CoerceVertexFormatForShader(raw_fmt, expected_kind[i]));
-                    attr->setOffset(a.relative_offset);
-                    attr->setBufferIndex(kV2VertexAttribBufferBase + bidx);
-                    layout_mask |= static_cast<uint16_t>(1u << bidx);
-                }
-                for (uint32_t b = 0; b < MGL_ABI_MAX_VERTEX_BINDINGS; ++b) {
-                    if ((layout_mask & (1u << b)) == 0u) continue;
-                    if (kV2VertexAttribBufferBase + b >= kV2MaxMetalVertexBuffers) break;
-                    const MGLVertexBindingDesc& bd = vtx->bindings[b];
-                    uint32_t stride = bd.stride;
-                    if (stride == 0u) {
-                        for (uint32_t ai = 0; ai < MGL_ABI_MAX_VERTEX_ATTRIBS; ++ai) {
-                            if ((vtx->enabled_attrib_mask & (1u << ai)) == 0u) continue;
-                            if (vtx->attribs[ai].binding_index != b) continue;
-                            const uint32_t end_off =
-                                vtx->attribs[ai].relative_offset +
-                                glVertexAttribTightStride(vtx->attribs[ai].gl_type, vtx->attribs[ai].size);
-                            if (end_off > stride) stride = end_off;
-                        }
-                        if (stride == 0u) stride = 16u;
-                    }
-                    auto* lay = vd->layouts()->object(kV2VertexAttribBufferBase + b);
-                    lay->setStride(stride);
-                    if (bd.reserved == 1u) {
-                        /* Current generic attribute: one value for every vertex.
-                         * Metal rejects a zero stride, so the layout stride stays
-                         * the element size while the step function ignores it. */
-                        lay->setStepFunction(MTL::VertexStepFunctionConstant);
-                        lay->setStepRate(0u);
-                    } else if (bd.divisor != 0u) {
-                        lay->setStepFunction(MTL::VertexStepFunctionPerInstance);
-                        lay->setStepRate(bd.divisor);
-                    } else {
-                        lay->setStepFunction(MTL::VertexStepFunctionPerVertex);
-                        lay->setStepRate(1u);
-                    }
-                }
+            if (MTL::VertexDescriptor* vd = v2BuildVertexDescriptorForVS(vs, vtx)) {
                 desc->setVertexDescriptor(vd);
                 vd->release();
             }
@@ -4887,6 +4996,34 @@ void mglRenderV2RegisterProgramTessFunctions(uint64_t program_key,
 #endif
 }
 
+void mglRenderV2SetProgramTessLayout(uint64_t program_key,
+                                     uint32_t per_vertex_stride,
+                                     uint32_t patch_stride,
+                                     uint32_t attrib_count,
+                                     const uint32_t* attrib_indices,
+                                     const uint32_t* attrib_formats,
+                                     const uint32_t* attrib_offsets) {
+    if (program_key == 0u || !mglRenderV2PacketPathEnabled()) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    V2ProgramRegistry& reg = v2ProgramRegistry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    auto it = reg.entries.find(program_key);
+    if (it == reg.entries.end()) return;
+    if (per_vertex_stride != 0u) it->second.per_vertex_stride = per_vertex_stride;
+    it->second.patch_stride = patch_stride;
+    const uint32_t n = attrib_count <= 32u ? attrib_count : 32u;
+    it->second.tess_attrib_count = n;
+    for (uint32_t i = 0u; i < n; ++i) {
+        it->second.tess_attrib_index[i] = attrib_indices ? attrib_indices[i] : 0u;
+        it->second.tess_attrib_format[i] = attrib_formats ? attrib_formats[i] : 0u;
+        it->second.tess_attrib_offset[i] = attrib_offsets ? attrib_offsets[i] : 0u;
+    }
+#else
+    (void)per_vertex_stride; (void)patch_stride; (void)attrib_count;
+    (void)attrib_indices; (void)attrib_formats; (void)attrib_offsets;
+#endif
+}
+
 void mglRenderV2SetProgramComputeLocalSize(uint64_t program_key,
                                            uint32_t lx,
                                            uint32_t ly,
@@ -5004,6 +5141,7 @@ int mglRenderV2LookupTessProgram(uint64_t program_key, MGLV2TessProgramInfo* out
     out->per_vertex_stride = it->second.per_vertex_stride
                                  ? it->second.per_vertex_stride
                                  : 64u;
+    out->patch_stride = it->second.patch_stride;
     return 1;
 #else
     return 0;
@@ -5067,22 +5205,35 @@ const void* mglRenderV2ResolveTessComputePSO(void* mtl_device,
 #endif
 }
 
-const void* mglRenderV2ResolveTessPSO(void* mtl_device, uint64_t program_key,
-                                      uint32_t color_format, uint32_t sample_count,
+const void* mglRenderV2ResolveTessPSO(void* mtl_device,
+                                      void* resources_tbl,
+                                      uint64_t tes_key,
+                                      uint64_t fs_key,
+                                      const void* fb_block,
+                                      const void* blend_block,
+                                      const void* raster_block,
                                       uint8_t domain, uint8_t spacing,
                                       uint8_t winding, uint32_t max_factor,
-                                      uint32_t control_point_count) {
+                                      uint32_t control_point_count,
+                                      uint32_t per_instance_factors) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     auto* device = static_cast<MTL::Device*>(mtl_device);
-    if (!device || program_key == 0u) return nullptr;
+    if (!device || tes_key == 0u) return nullptr;
+    auto* res_tbl = static_cast<MGLResourceTable*>(resources_tbl);
+    const auto* fb = static_cast<const MGLBlockFramebuffer*>(fb_block);
+    const auto* blend = static_cast<const MGLBlockBlend*>(blend_block);
+    const auto* raster = static_cast<const MGLBlockRaster*>(raster_block);
+    const bool raster_discard = raster && ((raster->flags & (1u << 5)) != 0u);
 
-    uint64_t cache_key = program_key;
-    cache_key ^= (uint64_t)color_format << 1;
-    cache_key ^= (uint64_t)sample_count << 33;
+    uint64_t cache_key = tes_key ^ (fs_key * 0x9E3779B97F4A7C15ull);
+    cache_key ^= (fb ? fb->content_hash : 0ull) * 0xBF58476D1CE4E5B9ull;
+    cache_key ^= (blend ? blend->content_hash : 0ull) * 0x94D049BB133111EBull;
     cache_key ^= (uint64_t)domain << 41;
     cache_key ^= (uint64_t)spacing << 43;
     cache_key ^= (uint64_t)winding << 45;
+    cache_key ^= (uint64_t)(per_instance_factors ? 1u : 0u) << 47;
     cache_key ^= (uint64_t)control_point_count << 48;
+    cache_key ^= (uint64_t)(raster_discard ? 1u : 0u) << 54;
     cache_key ^= 0x7E55000000000000ull; /* tag tess PSOs away from VS+FS keys */
 
     V2PipelineCache& cache = v2PipelineCache();
@@ -5094,15 +5245,29 @@ const void* mglRenderV2ResolveTessPSO(void* mtl_device, uint64_t program_key,
 
     MTL::Function* tes = nullptr;
     MTL::Function* fs = nullptr;
+    uint32_t pv_stride = 64u;
+    uint32_t attr_count = 0u;
+    uint32_t attr_idx[32] = {};
+    uint32_t attr_fmt[32] = {};
+    uint32_t attr_off[32] = {};
     {
         V2ProgramRegistry& reg = v2ProgramRegistry();
         std::lock_guard<std::mutex> lock(reg.mutex);
-        auto it = reg.entries.find(program_key);
+        auto it = reg.entries.find(tes_key);
         if (it == reg.entries.end() || !it->second.tes) return nullptr;
         tes = it->second.tes;
         tes->retain();
-        if (it->second.fs) {
-            fs = it->second.fs;
+        pv_stride = it->second.per_vertex_stride ? it->second.per_vertex_stride : 64u;
+        attr_count = it->second.tess_attrib_count;
+        for (uint32_t i = 0u; i < attr_count && i < 32u; ++i) {
+            attr_idx[i] = it->second.tess_attrib_index[i];
+            attr_fmt[i] = it->second.tess_attrib_format[i];
+            attr_off[i] = it->second.tess_attrib_offset[i];
+        }
+        const uint64_t fkey = fs_key ? fs_key : tes_key;
+        auto fit = reg.entries.find(fkey);
+        if (fit != reg.entries.end() && fit->second.fs) {
+            fs = fit->second.fs;
             fs->retain();
         }
     }
@@ -5115,14 +5280,88 @@ const void* mglRenderV2ResolveTessPSO(void* mtl_device, uint64_t program_key,
         return nullptr;
     }
     desc->setVertexFunction(tes);
-    if (fs) desc->setFragmentFunction(fs);
-    desc->setRasterSampleCount(sample_count ? sample_count : 1u);
-    if (auto* ca = desc->colorAttachments()->object(0)) {
-        ca->setPixelFormat(static_cast<MTL::PixelFormat>(
-            color_format ? color_format
-                         : (uint32_t)MTL::PixelFormatBGRA8Unorm));
-        ca->setBlendingEnabled(false);
+    if (!raster_discard && fs) desc->setFragmentFunction(fs);
+
+    /* Attach post-tessellation control-point vertex descriptor (buffer slot 0). */
+    if (attr_count > 0u) {
+        MTL::VertexDescriptor* vdesc = MTL::VertexDescriptor::vertexDescriptor();
+        for (uint32_t i = 0u; i < attr_count && i < 32u; ++i) {
+            auto* a = vdesc->attributes()->object(attr_idx[i]);
+            a->setFormat(static_cast<MTL::VertexFormat>(attr_fmt[i]));
+            a->setOffset(attr_off[i]);
+            a->setBufferIndex(0u);
+        }
+        auto* lay = vdesc->layouts()->object(0u);
+        lay->setStride(pv_stride);
+        lay->setStepFunction(MTL::VertexStepFunctionPerPatchControlPoint);
+        lay->setStepRate(1u);
+        desc->setVertexDescriptor(vdesc);
     }
+
+    NS::UInteger raster_samples = (fb && (*fb).samples > 1u) ? (*fb).samples : 1u;
+    if (fb && !fb->is_default_fbo) {
+        for (uint32_t i = 0u; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
+            if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
+            MTL::PixelFormat pf = MTL::PixelFormatBGRA8Unorm;
+            if (res_tbl && fb->color[i].texture_id != MGL_RESOURCE_ID_INVALID) {
+                void* obj = mglResourceTableGetObject(res_tbl, fb->color[i].texture_id);
+                if (obj) {
+                    auto* tex = static_cast<MTL::Texture*>(obj);
+                    pf = tex->pixelFormat();
+                    if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
+                }
+            }
+            auto* ca = desc->colorAttachments()->object(i);
+            ca->setPixelFormat(pf);
+            if (blend) applyBlendAttachment(ca, blend->attachments[i]);
+        }
+        if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
+            void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id);
+            if (obj) {
+                auto* tex = static_cast<MTL::Texture*>(obj);
+                desc->setDepthAttachmentPixelFormat(tex->pixelFormat());
+                if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
+            }
+        }
+        if (res_tbl && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
+            void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id);
+            if (obj) {
+                auto* tex = static_cast<MTL::Texture*>(obj);
+                desc->setStencilAttachmentPixelFormat(tex->pixelFormat());
+                if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
+            }
+        }
+    } else {
+        const bool omit_def_d = fb && ((fb->is_default_fbo & 2u) != 0u);
+        const bool omit_def_s = fb && ((fb->is_default_fbo & 4u) != 0u);
+        MTL::Texture* def_c = nullptr;
+        MTL::Texture* def_d = nullptr;
+        MTL::Texture* def_s = nullptr;
+        v2DefaultFBState().snapshot(def_c, def_d, def_s);
+        auto* ca = desc->colorAttachments()->object(0);
+        ca->setPixelFormat(def_c ? def_c->pixelFormat() : v2DefaultFBState().colorPixelFormat());
+        if (blend) applyBlendAttachment(ca, blend->attachments[0]);
+        if (def_c && def_c->sampleCount() > raster_samples) raster_samples = def_c->sampleCount();
+        if (def_d && !omit_def_d) {
+            desc->setDepthAttachmentPixelFormat(def_d->pixelFormat());
+            if (def_d->sampleCount() > raster_samples) raster_samples = def_d->sampleCount();
+        }
+        if (def_s && !omit_def_s) {
+            desc->setStencilAttachmentPixelFormat(def_s->pixelFormat());
+            if (def_s->sampleCount() > raster_samples) raster_samples = def_s->sampleCount();
+        }
+        if (def_c) def_c->release();
+        if (def_d) def_d->release();
+        if (def_s) def_s->release();
+    }
+    desc->setRasterSampleCount(raster_samples);
+    if (raster_discard || !fs) {
+        MTL::Function* stub = v2DiscardStubForFormat(
+            desc->colorAttachments()->object(0)->pixelFormat());
+        if (stub) desc->setFragmentFunction(stub);
+        v2ForceNoColorWrite(desc->colorAttachments());
+    }
+
     /* spacing matches lower_tess: 0=Integer, 1=FractionalOdd, 2=FractionalEven. */
     MTL::TessellationPartitionMode part = MTL::TessellationPartitionModeInteger;
     if (spacing == 1u)
@@ -5136,7 +5375,9 @@ const void* mglRenderV2ResolveTessPSO(void* mtl_device, uint64_t program_key,
     desc->setTessellationControlPointIndexType(
         MTL::TessellationControlPointIndexTypeNone);
     desc->setTessellationFactorStepFunction(
-        MTL::TessellationFactorStepFunctionPerPatch);
+        per_instance_factors
+            ? MTL::TessellationFactorStepFunctionPerPatchAndPerInstance
+            : MTL::TessellationFactorStepFunctionPerPatch);
     desc->setTessellationOutputWindingOrder(
         winding == 1u ? MTL::WindingClockwise : MTL::WindingCounterClockwise);
 
@@ -5159,15 +5400,10 @@ const void* mglRenderV2ResolveTessPSO(void* mtl_device, uint64_t program_key,
     }
     return pso;
 #else
-    (void)mtl_device;
-    (void)program_key;
-    (void)color_format;
-    (void)sample_count;
-    (void)domain;
-    (void)spacing;
-    (void)winding;
-    (void)max_factor;
-    (void)control_point_count;
+    (void)mtl_device; (void)resources_tbl; (void)tes_key; (void)fs_key;
+    (void)fb_block; (void)blend_block; (void)raster_block;
+    (void)domain; (void)spacing; (void)winding; (void)max_factor;
+    (void)control_point_count; (void)per_instance_factors;
     return nullptr;
 #endif
 }
@@ -5703,6 +5939,361 @@ void mglRenderV2NoteCullCapture(void* buffer, uint32_t first_instance,
     g_v2_cull_w++;
 }
 
+void* mglRenderV2GetResourceHandle(uint32_t resource_id) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (resource_id == MGL_RESOURCE_ID_INVALID) return nullptr;
+    mgl::Renderer& r = mgl::renderer();
+    MGLV2Runtime* rt = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        rt = r.v2Runtime;
+    }
+    MGLResourceTable* tbl = rt ? mglV2RuntimeResources(rt) : nullptr;
+    return tbl ? mglResourceTableGetObject(tbl, resource_id) : nullptr;
+#else
+    (void)resource_id;
+    return nullptr;
+#endif
+}
+
+void* mglRenderV2RunVsCapture(void* vs_program,
+                              uint32_t variant_kind,
+                              const void* vtx_block,
+                              const void* res_block,
+                              const void* uni_block,
+                              const void* prog_block,
+                              uint64_t capture_size,
+                              const void* slot29_params,
+                              uint32_t slot29_bytes,
+                              uint32_t indexed,
+                              uint32_t first,
+                              uint32_t count,
+                              uint32_t index_type,
+                              uint64_t index_offset,
+                              int32_t base_vertex,
+                              uint32_t instances,
+                              uint32_t base_instance,
+                              uint32_t wait_for_cpu) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (!vs_program || !vtx_block || capture_size == 0u || count == 0u ||
+        instances == 0u || !slot29_params || slot29_bytes == 0u) {
+        return nullptr;
+    }
+    mgl::Renderer& r = mgl::renderer();
+    MGLV2Runtime* rt = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        rt = r.v2Runtime;
+    }
+    if (!rt || !r.device || !r.v2Queue) return nullptr;
+    MGLResourceTable* res_tbl = mglV2RuntimeResources(rt);
+    MGLTimeline* tl = mglV2RuntimeTimeline(rt);
+    if (!res_tbl || !tl) return nullptr;
+
+    /* Submit any previously recorded v2 packets before opening the capture CB so
+     * FIFO ordering on r.v2Queue guarantees visibility of prior GPU/upload work. */
+    mglV2RuntimeDrain(rt);
+
+    V2AutoreleaseScope arp;
+    auto* prog_obj = static_cast<Program*>(vs_program);
+    void* fn_raw = mglRenderEnsureStageVariantFunction(
+        prog_obj, _VERTEX_SHADER,
+        mglShaderVariantKeyMake(static_cast<MGLShaderVariantKind>(variant_kind), 0u),
+        nullptr, 0u);
+    auto* vs_fn = static_cast<MTL::Function*>(fn_raw);
+    if (!vs_fn) return nullptr;
+
+    const auto* vtx = static_cast<const MGLBlockVertexInput*>(vtx_block);
+    const auto* rb = static_cast<const MGLBlockResources*>(res_block);
+    const auto* uni = static_cast<const MGLBlockUniforms*>(uni_block);
+    const auto* pblk = static_cast<const MGLBlockProgram*>(prog_block);
+
+    const uint64_t pkey = pblk ? (pblk->executable_id[0] ? pblk->executable_id[0] : pblk->content_hash) : 0ull;
+    MTL::RenderPipelineState* pso =
+        v2ResolveCapturePSO(r.device, vs_fn, pkey, vtx, variant_kind);
+    MTL::Texture* dummy_rt = v2GetCaptureDummyRT(r.device);
+    if (!pso || !dummy_rt) return nullptr;
+
+    MTL::Buffer* capture =
+        r.device->newBuffer(static_cast<NS::UInteger>(capture_size),
+                            MTL::ResourceStorageModeShared);
+    if (!capture) return nullptr;
+    if (capture->contents()) {
+        std::memset(capture->contents(), 0, static_cast<size_t>(capture_size));
+    }
+
+    MTL::Buffer* ibo_mtl = nullptr;
+    MTL::Buffer* widened_ibo = nullptr;
+    uint32_t mtl_idx_type = 0u; /* UInt16 */
+    uint64_t draw_idx_off = index_offset;
+    if (indexed) {
+        if (vtx->element_buffer_id == MGL_RESOURCE_ID_INVALID) {
+            capture->release();
+            return nullptr;
+        }
+        ibo_mtl = static_cast<MTL::Buffer*>(
+            mglResourceTableGetObject(res_tbl, vtx->element_buffer_id));
+        if (!ibo_mtl) {
+            capture->release();
+            return nullptr;
+        }
+        if (index_type == 0x1401u /* GL_UNSIGNED_BYTE */) {
+            const uint8_t* src_b = static_cast<const uint8_t*>(ibo_mtl->contents());
+            if (!src_b || index_offset + count > ibo_mtl->length()) {
+                capture->release();
+                return nullptr;
+            }
+            widened_ibo = r.device->newBuffer(static_cast<NS::UInteger>(count) * 2u,
+                                              MTL::ResourceStorageModeShared);
+            if (!widened_ibo || !widened_ibo->contents()) {
+                if (widened_ibo) widened_ibo->release();
+                capture->release();
+                return nullptr;
+            }
+            auto* dst16 = static_cast<uint16_t*>(widened_ibo->contents());
+            for (uint32_t i = 0u; i < count; ++i) dst16[i] = src_b[index_offset + i];
+            ibo_mtl = widened_ibo;
+            draw_idx_off = 0u;
+            mtl_idx_type = 0u;
+        } else if (index_type == 0x1405u /* GL_UNSIGNED_INT */) {
+            mtl_idx_type = 1u;
+        } else {
+            mtl_idx_type = 0u;
+        }
+    }
+
+    MTL::RenderPassDescriptor* rp = MTL::RenderPassDescriptor::alloc()->init();
+    if (!rp) {
+        if (widened_ibo) widened_ibo->release();
+        capture->release();
+        return nullptr;
+    }
+    auto* ca = rp->colorAttachments()->object(0);
+    ca->setTexture(dummy_rt);
+    ca->setLoadAction(MTL::LoadActionDontCare);
+    ca->setStoreAction(MTL::StoreActionDontCare);
+
+    MTL::CommandBuffer* cb = r.v2Queue->commandBuffer();
+    if (!cb) {
+        rp->release();
+        if (widened_ibo) widened_ibo->release();
+        capture->release();
+        return nullptr;
+    }
+    MTL::RenderCommandEncoder* renc = cb->renderCommandEncoder(rp);
+    rp->release();
+    if (!renc) {
+        if (widened_ibo) widened_ibo->release();
+        capture->release();
+        return nullptr;
+    }
+
+    MGLEncoderShadow cshadow{};
+    mglEncoderShadowReset(&cshadow, renc);
+    mglEncoderShadowSetPSO(&cshadow, pso);
+    renc->setViewport(MTL::Viewport{0.0, 0.0, 1.0, 1.0, 0.0, 1.0});
+
+    constexpr uint32_t kV2VertexAttribBufferBase = 16u;
+    for (uint32_t i = 0u; i < MGL_ABI_MAX_VERTEX_BINDINGS; ++i) {
+        if (kV2VertexAttribBufferBase + i >= MGL_SHADOW_MAX_BUFFERS) break;
+        if (vtx->bindings[i].buffer_id != MGL_RESOURCE_ID_INVALID) {
+            void* mb = mglResourceTableGetObject(res_tbl, vtx->bindings[i].buffer_id);
+            if (mb) {
+                mglEncoderShadowSetBuffer(&cshadow, MGL_SHADOW_STAGE_VERTEX,
+                                          kV2VertexAttribBufferBase + i,
+                                          mb, vtx->bindings[i].offset);
+            }
+        }
+    }
+    if (rb) {
+        bool need_wrap = false;
+        const uint32_t tc = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
+            ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+        for (uint32_t i = 0u; i < tc; ++i) {
+            const MGLTextureBindingSlot& ts = rb->texture_slots[i];
+            if (ts.stage != MGL_V2_STAGE_VS) continue;
+            if (ts.flags & MGL_V2_TEX_FLAG_WRAP_TABLE) need_wrap = true;
+            if (ts.texture_id != MGL_RESOURCE_ID_INVALID) {
+                void* mt = mglResourceTableGetObject(res_tbl, ts.texture_id);
+                if (mt) mglEncoderShadowSetTexture(&cshadow, MGL_SHADOW_STAGE_VERTEX, ts.metal_slot, mt);
+            }
+            if (ts.sampler_id != MGL_RESOURCE_ID_INVALID) {
+                void* ms = mglResourceTableGetObject(res_tbl, ts.sampler_id);
+                if (ms) mglEncoderShadowSetSampler(&cshadow, MGL_SHADOW_STAGE_VERTEX, ts.metal_slot, ms);
+            }
+        }
+        const uint32_t bc = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
+            ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
+        for (uint32_t i = 0u; i < bc; ++i) {
+            const MGLBufferBindingSlot& bs = rb->buffer_slots[i];
+            if (bs.stage != MGL_V2_STAGE_VS) continue;
+            if (bs.metal_slot == kMGLCullDistanceVertexBufferIndex ||
+                bs.metal_slot == kMGLCullDistanceParamsBufferIndex) continue;
+            if (bs.buffer_id != MGL_RESOURCE_ID_INVALID) {
+                void* mb = mglResourceTableGetObject(res_tbl, bs.buffer_id);
+                if (mb) mglEncoderShadowSetBuffer(&cshadow, MGL_SHADOW_STAGE_VERTEX, bs.metal_slot, mb, bs.offset);
+            }
+        }
+        if (need_wrap) {
+            mglEncoderShadowSetBytes(&cshadow, MGL_SHADOW_STAGE_VERTEX,
+                                     MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX,
+                                     rb->sampler_wrap_vs,
+                                     sizeof(MGLSamplerWrapSlot) * MGL_SAMPLER_WRAP_SLOT_COUNT);
+        }
+    }
+    if (uni && uni->arena_buffer_id != MGL_RESOURCE_ID_INVALID && uni->vs_size > 0u) {
+        void* mu = mglResourceTableGetObject(res_tbl, uni->arena_buffer_id);
+        if (mu) {
+            mglEncoderShadowSetBuffer(&cshadow, MGL_SHADOW_STAGE_VERTEX,
+                                      MGL_SHADOW_MAX_BUFFERS - 1u, mu, uni->vs_offset);
+        }
+    }
+    if (pblk && (pblk->flags & (1u << 16)) != 0u) {
+        void* bh = mglRenderV2BindBindlessHeap(&r, renc);
+        if (bh) {
+            mglEncoderShadowSetBuffer(&cshadow, MGL_SHADOW_STAGE_VERTEX,
+                                      kMGLBindlessHeapBufferIndex, bh, 0u);
+        }
+    }
+    if (pblk && (pblk->flags & (1u << 17)) != 0u) {
+        const int32_t dp[2] = { 0, indexed ? base_vertex : 0 };
+        mglEncoderShadowSetBytes(&cshadow, MGL_SHADOW_STAGE_VERTEX,
+                                 kMGLShaderDrawParamsBufferIndex, dp, sizeof(dp));
+    }
+
+    mglEncoderShadowSetBuffer(&cshadow, MGL_SHADOW_STAGE_VERTEX,
+                              kMGLCullDistanceVertexBufferIndex, capture, 0u);
+    mglEncoderShadowSetBytes(&cshadow, MGL_SHADOW_STAGE_VERTEX,
+                             kMGLCullDistanceParamsBufferIndex,
+                             slot29_params, slot29_bytes);
+
+    if (!indexed) {
+        mglEncoderShadowDrawPrimitives(&cshadow, 0u /* Point */, first, count,
+                                       instances, base_instance);
+    } else {
+        mglEncoderShadowDrawIndexedPrimitives(&cshadow, 0u /* Point */, count,
+                                              mtl_idx_type, ibo_mtl,
+                                              draw_idx_off, instances,
+                                              base_vertex, base_instance);
+    }
+
+    renc->endEncoding();
+    if (widened_ibo) widened_ibo->release();
+
+    const MGLTimelineValue sig = mglTimelineAllocValue(tl);
+    const bool signaled = (sig > 0u) && mglTimelineEncodeSignal(tl, cb, sig);
+    if (signaled) {
+        mglTimelineMarkSubmitted(tl, sig);
+        g_v2_last_committed_tl.store(sig, std::memory_order_release);
+    }
+    cb->commit();
+    if (wait_for_cpu && signaled) {
+        mglRenderWaitTimeline(tl, sig);
+    }
+    return capture;
+#else
+    (void)vs_program; (void)variant_kind; (void)vtx_block; (void)res_block;
+    (void)uni_block; (void)prog_block; (void)capture_size; (void)slot29_params;
+    (void)slot29_bytes; (void)indexed; (void)first; (void)count;
+    (void)index_type; (void)index_offset; (void)base_vertex;
+    (void)instances; (void)base_instance; (void)wait_for_cpu;
+    return nullptr;
+#endif
+}
+
+int mglRenderV2PrepareCullCapture(void* vs_program,
+                                  uint32_t cull_distance_count,
+                                  const void* vtx_block,
+                                  const void* res_block,
+                                  const void* uni_block,
+                                  const void* prog_block,
+                                  uint32_t gl_mode,
+                                  uint32_t indexed,
+                                  uint32_t first,
+                                  uint32_t count,
+                                  uint32_t index_type,
+                                  uint64_t index_offset,
+                                  int32_t base_vertex,
+                                  uint32_t instances,
+                                  uint32_t base_instance,
+                                  uint32_t restart_enable,
+                                  uint32_t restart_index) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (!vs_program || !vtx_block || count == 0u || instances == 0u) return 0;
+    const auto* vtx = static_cast<const MGLBlockVertexInput*>(vtx_block);
+    uint32_t cap_first = first;
+    uint32_t cap_count = count;
+    void* plan = nullptr;
+    void* plan_index = nullptr;
+    if (indexed) {
+        void* ibo_raw = mglRenderV2GetResourceHandle(vtx->element_buffer_id);
+        auto* ibo = static_cast<MTL::Buffer*>(ibo_raw);
+        if (!ibo || !ibo->contents()) return 0;
+        const uint32_t elem_w = mglRenderGLIndexElementSize(index_type);
+        if (elem_w == 0u || index_offset + (uint64_t)count * elem_w > ibo->length())
+            return 0;
+        const uint8_t* src = static_cast<const uint8_t*>(ibo->contents()) + index_offset;
+        int32_t rfirst = 0;
+        uint32_t rcount = 0u;
+        if (mglRenderPlanCullDistanceElementRange(
+                src, elem_w, count, restart_enable ? 1 : 0, restart_index,
+                base_vertex, &rfirst, &rcount) != 0 ||
+            rfirst < 0 || rcount == 0u) {
+            return 0;
+        }
+        cap_first = static_cast<uint32_t>(rfirst);
+        cap_count = rcount;
+        uint64_t prim_count = 0u;
+        mgl::Renderer& r = mgl::renderer();
+        if (mglRenderCreateCullDistanceIndexPlan(
+                r.device, src, index_type, count, gl_mode, 0, 0u,
+                static_cast<int64_t>(base_vertex), 0,
+                reinterpret_cast<MGLCullDistanceIndexPlan**>(&plan),
+                &plan_index, &prim_count) != 0 || !plan) {
+            if (plan)
+                mglRenderDestroyCullDistanceIndexPlan(
+                    reinterpret_cast<MGLCullDistanceIndexPlan**>(&plan));
+            return 0;
+        }
+    }
+    uint64_t capture_bytes = 0u;
+    if (mglRenderCullDistanceCaptureBytes(cap_first, cap_count, instances,
+                                          &capture_bytes) != 0 ||
+        capture_bytes == 0u) {
+        if (plan)
+            mglRenderDestroyCullDistanceIndexPlan(
+                reinterpret_cast<MGLCullDistanceIndexPlan**>(&plan));
+        return 0;
+    }
+    MGLCullDistanceEmuParams params{};
+    const uint32_t dc = cull_distance_count > 8u ? 8u : cull_distance_count;
+    mglRenderFillCullDistanceEmuParams(1u, cap_first, nullptr, 0u, 0u, 32u,
+                                       dc, base_instance, cap_count, &params);
+    void* cap = mglRenderV2RunVsCapture(
+        vs_program, static_cast<uint32_t>(MGL_VARIANT_CULL_CAPTURE),
+        vtx_block, res_block, uni_block, prog_block,
+        capture_bytes, &params, sizeof(params),
+        0u, cap_first, cap_count, 0u, 0u, 0, instances, base_instance, 0u);
+    if (!cap) {
+        if (plan)
+            mglRenderDestroyCullDistanceIndexPlan(
+                reinterpret_cast<MGLCullDistanceIndexPlan**>(&plan));
+        return 0;
+    }
+    mglRenderV2NoteCullCapture(cap, base_instance, cap_count,
+                               cull_distance_count, plan, plan_index);
+    static_cast<MTL::Buffer*>(cap)->release(); /* NoteCullCapture retained it */
+    return 1;
+#else
+    (void)vs_program; (void)cull_distance_count; (void)vtx_block;
+    (void)res_block; (void)uni_block; (void)prog_block; (void)gl_mode;
+    (void)indexed; (void)first; (void)count; (void)index_type;
+    (void)index_offset; (void)base_vertex; (void)instances;
+    (void)base_instance; (void)restart_enable; (void)restart_index;
+    return 0;
+#endif
+}
+
 int mglRenderV2IssueCullArrayDraw(void* shadow_ptr, uint32_t gl_mode,
                                   uint32_t first, uint32_t count,
                                   uint32_t instances, uint32_t base_instance) {
@@ -5856,16 +6447,6 @@ int mglRenderV2IssueCullIndexedDraw(void* shadow_ptr, uint32_t gl_mode,
     v2CullReleasePlan(note.index_plan);
     return 0;
 #endif
-}
-
-extern "C" {
-void* mglNewTriangleFanArrayIndexBuffer(void* device,
-                                        size_t vertex_count,
-                                        size_t* out_count);
-void* mglNewAdjacencyArrayIndexBuffer(void* device,
-                                      uint32_t mode,
-                                      size_t vertex_count,
-                                      size_t* out_count);
 }
 
 int mglRenderV2IssueEmulatedArrayDraw(void* renderer_user,

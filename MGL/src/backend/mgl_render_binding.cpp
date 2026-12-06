@@ -1046,14 +1046,61 @@ int mglRenderBindAIRProgram(Program* program,
                 program->tess_control_output_vertices
                     ? (uint8_t)program->tess_control_output_vertices
                     : 0u;
-            /* Per-vertex control-point stride. gl_Position alone is 16 bytes;
-             * allow headroom for additional TES inputs until reflection drives
-             * an exact layout. */
-            const uint32_t pv_stride = 64u;
+            /* Compute exact reflected per-vertex & patch strides and native
+             * [[patch]] control-point vertex descriptor attributes. */
+            const MGLShaderResourceList* tcs_outs =
+                has_tcs ? &program->shader_resources_list[_TESS_CONTROL_SHADER][_STAGE_OUTPUT_RES]
+                        : nullptr;
+            const MGLShaderResourceList* tes_ins =
+                &program->shader_resources_list[_TESS_EVALUATION_SHADER][_STAGE_INPUT_RES];
+            uint32_t pv_stride = MGL_AIR_PER_VERTEX_STRIDE;
+            if (tcs_outs && tcs_outs->count > 0u) {
+                pv_stride = mglAIRPerVertexStrideForResources(tcs_outs);
+            } else if (tes_ins && tes_ins->count > 0u) {
+                pv_stride = mglAIRPerVertexStrideForResources(tes_ins);
+            }
+            if (pv_stride < MGL_AIR_PER_VERTEX_STRIDE) pv_stride = MGL_AIR_PER_VERTEX_STRIDE;
+            uint32_t patch_stride = 0u;
+            if (tcs_outs && tcs_outs->count > 0u) {
+                patch_stride = mglAIRPatchVaryingStride(tcs_outs);
+            } else if (tes_ins && tes_ins->count > 0u) {
+                patch_stride = mglAIRPatchVaryingStride(tes_ins);
+            }
             mglRenderV2RegisterProgramTessFunctions(
                 pkey, v2_tes, v2_tcs, domain, spacing, winding,
                 program->tess_gen_point_mode ? 1u : 0u, has_tcs, tcs_out,
                 pv_stride);
+            uint32_t attr_indices[32] = {};
+            uint32_t attr_formats[32] = {};
+            uint32_t attr_offsets[32] = {};
+            uint32_t attr_count = 0u;
+            attr_indices[0] = 0u;
+            attr_formats[0] = mglRenderDoubleVertexAttribFloatFormat(4u);
+            attr_offsets[0] = 0u;
+            attr_count = 1u;
+            if (tes_ins && tes_ins->list) {
+                for (GLuint ri = 0u; ri < tes_ins->count; ++ri) {
+                    const MGLShaderResource* inp = &tes_ins->list[ri];
+                    if (inp->is_per_patch || inp->location >= 30u) continue;
+                    const uint32_t fmt =
+                        mglRenderTessControlPointLocationFormat((uint64_t)inp->gl_type);
+                    if (fmt == 0u) break;
+                    const uint32_t span = mglAIRResourceLocationSpan(inp);
+                    for (uint32_t el = 0u; el < span && attr_count < 32u; ++el) {
+                        const uint32_t aidx = (uint32_t)inp->location + 1u + el;
+                        if (aidx >= 32u) break;
+                        attr_indices[attr_count] = aidx;
+                        attr_formats[attr_count] = fmt;
+                        attr_offsets[attr_count] =
+                            MGL_AIR_PER_VERTEX_STRIDE +
+                            ((uint32_t)inp->location + el) * 16u;
+                        attr_count++;
+                    }
+                }
+            }
+            mglRenderV2SetProgramTessLayout(pkey, pv_stride, patch_stride,
+                                            attr_count, attr_indices,
+                                            attr_formats, attr_offsets);
         }
 #ifndef MGL_PLATFORM_SHELL_SMOKE
         Shader* gs_shader = program->shader_slots[_GEOMETRY_SHADER];

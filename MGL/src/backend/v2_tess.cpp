@@ -71,7 +71,7 @@ static MTL::ComputePipelineState* getTessFactorRepackPipeline(MTL::Device* devic
         "    constant RepackParams& p [[buffer(2)]],\n"
         "    uint gid [[thread_position_in_grid]]) {\n"
         "  if (gid >= p.patch_count) return;\n"
-        "  device const ushort* in = src + gid * 24u;\n"
+        "  device const ushort* in = src + gid * 18u;\n"
         "  if (p.is_triangle != 0u) {\n"
         "    device ushort* out = dst + gid * 4u;\n"
         "    out[0] = in[0]; out[1] = in[1]; out[2] = in[2]; out[3] = in[4];\n"
@@ -224,19 +224,66 @@ bool packNativeFactors(const uint8_t* canonical, uint64_t canon_bytes,
     return true;
 }
 
+uint64_t stageProgKey(const MGLBlockProgram* prog, uint32_t gl_stage)
+{
+    if (!prog) return 0u;
+    if ((prog->flags & 1u) != 0u && gl_stage < MGL_ABI_MAX_STAGES &&
+        prog->executable_id[gl_stage] != 0u) {
+        return prog->executable_id[gl_stage];
+    }
+    return prog->executable_id[0] ? prog->executable_id[0] : prog->content_hash;
+}
+
 bool lookupProg(const MGLLoweredOp* op, MGLBlockLookupFn lookup,
                 const void* block_store, const MGLBlockProgram** out_prog,
-                uint64_t* out_key, MGLV2TessProgramInfo* out_info)
+                uint64_t* out_tcs_key, uint64_t* out_tes_key, uint64_t* out_fs_key,
+                MGLV2TessProgramInfo* out_info)
 {
-    if (!op || !lookup || !out_prog || !out_key || !out_info) return false;
+    if (!op || !lookup || !out_prog || !out_tcs_key || !out_tes_key ||
+        !out_fs_key || !out_info) return false;
     *out_prog = static_cast<const MGLBlockProgram*>(
         lookup(block_store, MGL_BLK_PROGRAM, op->sv.blk[MGL_BLK_PROGRAM]));
     if (!*out_prog) return false;
-    *out_key = (*out_prog)->executable_id[0]
-                   ? (*out_prog)->executable_id[0]
-                   : (*out_prog)->content_hash;
-    return mglRenderV2LookupTessProgram(*out_key, out_info) != 0 &&
-           out_info->tes_function != nullptr;
+    /* GL stage indices in MGLBlockProgram.executable_id: 1=TCS, 2=TES, 4=FS. */
+    *out_tcs_key = stageProgKey(*out_prog, 1u);
+    *out_tes_key = stageProgKey(*out_prog, 2u);
+    *out_fs_key  = stageProgKey(*out_prog, 4u);
+    MGLV2TessProgramInfo tes_info{};
+    if (mglRenderV2LookupTessProgram(*out_tes_key, &tes_info) == 0 ||
+        tes_info.tes_function == nullptr) {
+        return false;
+    }
+    if (*out_tcs_key != *out_tes_key && *out_tcs_key != 0u) {
+        MGLV2TessProgramInfo tcs_info{};
+        if (mglRenderV2LookupTessProgram(*out_tcs_key, &tcs_info) != 0 &&
+            tcs_info.tcs_function != nullptr) {
+            tes_info.tcs_function = tcs_info.tcs_function;
+            tes_info.has_tcs = 1u;
+            if (tcs_info.tcs_out_vertices)
+                tes_info.tcs_out_vertices = tcs_info.tcs_out_vertices;
+            if (tcs_info.patch_stride > tes_info.patch_stride)
+                tes_info.patch_stride = tcs_info.patch_stride;
+        }
+    }
+    *out_info = tes_info;
+    return true;
+}
+
+static bool isTcsCoreSlot(uint32_t slot)
+{
+    return slot == MGL_AIR_TESS_SLOT_TCS_OUTPUT ||
+           slot == MGL_AIR_TESS_SLOT_PATCH_OUT ||
+           slot == MGL_AIR_TESS_SLOT_INDIRECT ||
+           slot == MGL_AIR_TESS_SLOT_TESS_FACTOR ||
+           slot == MGL_AIR_TESS_SLOT_TCS_STAGE_IN;
+}
+
+static bool isTesCoreSlot(uint32_t slot)
+{
+    return slot == 0u ||
+           slot == MGL_AIR_TESS_SLOT_GL_IN ||
+           slot == MGL_AIR_TESS_SLOT_PATCH_OUT ||
+           slot == MGL_AIR_TESS_SLOT_PATCH_INFO;
 }
 
 const void* resolveIbo(const MGLBlockVertexInput* vtx, MGLResourceTable* resources)
@@ -267,9 +314,10 @@ int mglV2NativeTessNeedsTcs(const MGLLoweredOp* op, MGLBlockLookupFn lookup,
                             const void* block_store)
 {
     const MGLBlockProgram* prog = nullptr;
-    uint64_t key = 0u;
+    uint64_t tcs_key = 0u, tes_key = 0u, fs_key = 0u;
     MGLV2TessProgramInfo info{};
-    if (!lookupProg(op, lookup, block_store, &prog, &key, &info)) return 0;
+    if (!lookupProg(op, lookup, block_store, &prog, &tcs_key, &tes_key, &fs_key, &info))
+        return 0;
     return info.has_tcs ? 1 : 0;
 }
 
@@ -287,9 +335,9 @@ int mglV2DispatchNativeTCS(void* mtl_compute_encoder,
     memset(out_scratch, 0, sizeof(*out_scratch));
 
     const MGLBlockProgram* prog = nullptr;
-    uint64_t prog_key = 0u;
+    uint64_t tcs_key = 0u, tes_key = 0u, fs_key = 0u;
     MGLV2TessProgramInfo info{};
-    if (!lookupProg(op, lookup, block_store, &prog, &prog_key, &info) ||
+    if (!lookupProg(op, lookup, block_store, &prog, &tcs_key, &tes_key, &fs_key, &info) ||
         !info.has_tcs || !info.tcs_function)
         return -1;
 
@@ -297,6 +345,10 @@ int mglV2DispatchNativeTCS(void* mtl_compute_encoder,
         lookup(block_store, MGL_BLK_MISC, op->sv.blk[MGL_BLK_MISC]));
     const auto* vtx = static_cast<const MGLBlockVertexInput*>(
         lookup(block_store, MGL_BLK_VERTEX_INPUT, op->sv.blk[MGL_BLK_VERTEX_INPUT]));
+    const auto* rb = (op->sv.blk[MGL_BLK_RESOURCES] != MGL_BLOCK_ID_INVALID)
+        ? static_cast<const MGLBlockResources*>(
+              lookup(block_store, MGL_BLK_RESOURCES, op->sv.blk[MGL_BLK_RESOURCES]))
+        : nullptr;
     if (!misc || !vtx) return -1;
 
     DrawArgs args{};
@@ -308,7 +360,8 @@ int mglV2DispatchNativeTCS(void* mtl_compute_encoder,
         info.tcs_out_vertices ? info.tcs_out_vertices : patch_vertices;
     const uint32_t pv_stride =
         info.per_vertex_stride ? info.per_vertex_stride : 64u;
-    const uint32_t patch_stride = 16u; /* minimal patch-out until reflection */
+    const uint32_t patch_stride =
+        info.patch_stride ? info.patch_stride : 16u;
 
     MGLTessDrawInput draw{};
     draw.vertex_count = args.count;
@@ -353,7 +406,7 @@ int mglV2DispatchNativeTCS(void* mtl_compute_encoder,
 
     auto* device = static_cast<MTL::Device*>(mtl_device);
     const void* cpso =
-        mglRenderV2ResolveTessComputePSO(mtl_device, prog_key);
+        mglRenderV2ResolveTessComputePSO(mtl_device, tcs_key);
     if (!cpso) return -1;
 
     MTL::Buffer* stage_buf = device->newBuffer(
@@ -380,16 +433,45 @@ int mglV2DispatchNativeTCS(void* mtl_compute_encoder,
     auto* enc = static_cast<MTL::ComputeCommandEncoder*>(mtl_compute_encoder);
     enc->setComputePipelineState(
         static_cast<const MTL::ComputePipelineState*>(cpso));
+    /* Bind TCS stage resources (UBOs, SSBOs, atomics, uniforms, textures, images, samplers). */
+    if (rb) {
+        const uint32_t tc = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
+            ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+        for (uint32_t i = 0u; i < tc; ++i) {
+            const MGLTextureBindingSlot& ts = rb->texture_slots[i];
+            if (ts.stage != MGL_V2_STAGE_TCS) continue;
+            if (ts.texture_id != MGL_RESOURCE_ID_INVALID) {
+                void* mtl_tex = mglResourceTableGetObject(resources, ts.texture_id);
+                if (mtl_tex) enc->setTexture(static_cast<MTL::Texture*>(mtl_tex), ts.metal_slot);
+            }
+            if (ts.sampler_id != MGL_RESOURCE_ID_INVALID) {
+                void* mtl_smp = mglResourceTableGetObject(resources, ts.sampler_id);
+                if (mtl_smp) enc->setSamplerState(static_cast<MTL::SamplerState*>(mtl_smp), ts.metal_slot);
+            }
+        }
+        const uint32_t bc = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
+            ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
+        for (uint32_t i = 0u; i < bc; ++i) {
+            const MGLBufferBindingSlot& bs = rb->buffer_slots[i];
+            if (bs.stage != MGL_V2_STAGE_TCS || isTcsCoreSlot(bs.metal_slot)) continue;
+            if (bs.buffer_id != MGL_RESOURCE_ID_INVALID) {
+                void* mtl_buf = mglResourceTableGetObject(resources, bs.buffer_id);
+                if (mtl_buf) enc->setBuffer(static_cast<MTL::Buffer*>(mtl_buf), bs.offset, bs.metal_slot);
+            }
+        }
+    }
     enc->setBuffer(out_buf, 0u, MGL_AIR_TESS_SLOT_TCS_OUTPUT);
     enc->setBuffer(patch_buf, 0u, MGL_AIR_TESS_SLOT_PATCH_OUT);
     enc->setBuffer(ind_buf, 0u, MGL_AIR_TESS_SLOT_INDIRECT);
     enc->setBuffer(fac_buf, 0u, MGL_AIR_TESS_SLOT_TESS_FACTOR);
     enc->setBuffer(stage_buf, 0u, MGL_AIR_TESS_SLOT_TCS_STAGE_IN);
+    const uint32_t tg_x = plan.tcs_threads_per_group ? plan.tcs_threads_per_group
+                                                     : std::max(patch_vertices, tcs_out);
     enc->dispatchThreadgroups(
         MTL::Size(plan.patch_count, args.instances, 1u),
-        MTL::Size(tcs_out, 1u, 1u));
+        MTL::Size(tg_x ? tg_x : 1u, 1u, 1u));
 
-    /* Repack TCS-written canonical 48-byte factor records into Metal's tightly
+    /* Repack TCS-written canonical 36-byte factor records into Metal's tightly
      * packed half-float hardware tessellation factor buffer on the GPU in the
      * same compute encoder (zero CPU wait, honors dynamic TCS gl_TessLevel*). */
     const uint64_t native_fac_bytes =
@@ -443,7 +525,8 @@ int mglV2DispatchNativeTCS(void* mtl_compute_encoder,
     out_scratch->spacing = info.spacing;
     out_scratch->winding = info.winding;
     out_scratch->max_factor = plan.clamped_max_factor;
-    out_scratch->prog_key = prog_key;
+    out_scratch->prog_key = tes_key;
+    out_scratch->fs_key = fs_key;
     return 0;
 }
 
@@ -464,9 +547,22 @@ int mglV2EncodeNativeTessDraw(MGLEncoderShadow* shadow,
         lookup(block_store, MGL_BLK_VERTEX_INPUT, op->sv.blk[MGL_BLK_VERTEX_INPUT]));
     const auto* fb = static_cast<const MGLBlockFramebuffer*>(
         lookup(block_store, MGL_BLK_FRAMEBUFFER, op->sv.blk[MGL_BLK_FRAMEBUFFER]));
+    const auto* blend = (op->sv.blk[MGL_BLK_BLEND] != MGL_BLOCK_ID_INVALID)
+        ? static_cast<const MGLBlockBlend*>(
+              lookup(block_store, MGL_BLK_BLEND, op->sv.blk[MGL_BLK_BLEND]))
+        : nullptr;
+    const auto* raster = (op->sv.blk[MGL_BLK_RASTER] != MGL_BLOCK_ID_INVALID)
+        ? static_cast<const MGLBlockRaster*>(
+              lookup(block_store, MGL_BLK_RASTER, op->sv.blk[MGL_BLK_RASTER]))
+        : nullptr;
+    const auto* rb = (op->sv.blk[MGL_BLK_RESOURCES] != MGL_BLOCK_ID_INVALID)
+        ? static_cast<const MGLBlockResources*>(
+              lookup(block_store, MGL_BLK_RESOURCES, op->sv.blk[MGL_BLK_RESOURCES]))
+        : nullptr;
     if (!misc || !vtx) return -1;
 
     uint64_t prog_key = 0u;
+    uint64_t fs_key = 0u;
     uint8_t domain = 0u, spacing = 0u, winding = 0u;
     uint32_t max_factor = 64u;
     uint32_t cpc = misc->patch_vertices ? misc->patch_vertices : 3u;
@@ -480,6 +576,7 @@ int mglV2EncodeNativeTessDraw(MGLEncoderShadow* shadow,
 
     if (scratch && scratch->cp_mtl && scratch->factor_mtl) {
         prog_key = scratch->prog_key;
+        fs_key = scratch->fs_key;
         domain = scratch->domain;
         spacing = scratch->spacing;
         winding = scratch->winding;
@@ -491,15 +588,11 @@ int mglV2EncodeNativeTessDraw(MGLEncoderShadow* shadow,
         factor_instance_stride = scratch->factor_instance_stride;
         cp_buf = static_cast<MTL::Buffer*>(scratch->cp_mtl);
         fac_buf = static_cast<MTL::Buffer*>(scratch->factor_mtl);
-        if (scratch->patch_mtl) {
-            mglEncoderShadowSetBuffer(shadow, MGL_SHADOW_STAGE_VERTEX,
-                                      MGL_AIR_TESS_SLOT_PATCH_OUT,
-                                      scratch->patch_mtl, 0u);
-        }
     } else {
         const MGLBlockProgram* prog = nullptr;
+        uint64_t tcs_key = 0u;
         MGLV2TessProgramInfo info{};
-        if (!lookupProg(op, lookup, block_store, &prog, &prog_key, &info))
+        if (!lookupProg(op, lookup, block_store, &prog, &tcs_key, &prog_key, &fs_key, &info))
             return -1;
         if (info.has_tcs) return -1; /* caller must run TCS first */
 
@@ -575,11 +668,10 @@ int mglV2EncodeNativeTessDraw(MGLEncoderShadow* shadow,
             (uint64_t)plan.patch_count * (uint64_t)plan.factor_stride_bytes;
     }
 
-    uint32_t color_fmt = 0u;
-    uint32_t samples = fb && fb->samples ? fb->samples : 1u;
+    const uint32_t per_inst_factors = (instances > 1u) ? 1u : 0u;
     const void* pso = mglRenderV2ResolveTessPSO(
-        mtl_device, prog_key, color_fmt, samples, domain, spacing, winding,
-        max_factor, cpc);
+        mtl_device, resources, prog_key, fs_key, fb, blend, raster,
+        domain, spacing, winding, max_factor, cpc, per_inst_factors);
     if (!pso) {
         if (release_local) {
             cp_buf->release();
@@ -589,12 +681,54 @@ int mglV2EncodeNativeTessDraw(MGLEncoderShadow* shadow,
     }
 
     mglEncoderShadowSetPSO(shadow, pso);
-    mglEncoderShadowSetTessellationFactorBuffer(shadow, fac_buf, 0u,
-                                                factor_instance_stride);
+    /* Bind TES stage resources (UBOs, SSBOs, atomics, uniforms, textures, images, samplers). */
+    if (rb) {
+        const uint32_t tc = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
+            ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+        for (uint32_t i = 0u; i < tc; ++i) {
+            const MGLTextureBindingSlot& ts = rb->texture_slots[i];
+            if (ts.stage != MGL_V2_STAGE_TES) continue;
+            if (ts.texture_id != MGL_RESOURCE_ID_INVALID) {
+                void* mtl_tex = mglResourceTableGetObject(resources, ts.texture_id);
+                if (mtl_tex) {
+                    mglEncoderShadowSetTexture(shadow, MGL_SHADOW_STAGE_VERTEX,
+                                               ts.metal_slot, mtl_tex);
+                }
+            }
+            if (ts.sampler_id != MGL_RESOURCE_ID_INVALID) {
+                void* mtl_smp = mglResourceTableGetObject(resources, ts.sampler_id);
+                if (mtl_smp) {
+                    mglEncoderShadowSetSampler(shadow, MGL_SHADOW_STAGE_VERTEX,
+                                               ts.metal_slot, mtl_smp);
+                }
+            }
+        }
+        const uint32_t bc = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
+            ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
+        for (uint32_t i = 0u; i < bc; ++i) {
+            const MGLBufferBindingSlot& bs = rb->buffer_slots[i];
+            if (bs.stage != MGL_V2_STAGE_TES || isTesCoreSlot(bs.metal_slot)) continue;
+            if (bs.buffer_id != MGL_RESOURCE_ID_INVALID) {
+                void* mtl_buf = mglResourceTableGetObject(resources, bs.buffer_id);
+                if (mtl_buf) {
+                    mglEncoderShadowSetBuffer(shadow, MGL_SHADOW_STAGE_VERTEX,
+                                              bs.metal_slot, mtl_buf, bs.offset);
+                }
+            }
+        }
+    }
+    if (scratch && scratch->patch_mtl) {
+        mglEncoderShadowSetBuffer(shadow, MGL_SHADOW_STAGE_VERTEX,
+                                  MGL_AIR_TESS_SLOT_PATCH_OUT,
+                                  scratch->patch_mtl, 0u);
+    }
+    mglEncoderShadowSetTessellationFactorBuffer(
+        shadow, fac_buf, 0u, per_inst_factors ? factor_instance_stride : 0u);
     mglEncoderShadowSetBuffer(shadow, MGL_SHADOW_STAGE_VERTEX, 0u, cp_buf, 0u);
     mglEncoderShadowSetBuffer(shadow, MGL_SHADOW_STAGE_VERTEX,
                               MGL_AIR_TESS_SLOT_GL_IN, cp_buf, 0u);
-    uint32_t patch_info[2] = {cpc, cpc};
+    const uint32_t patch_verts_in = misc->patch_vertices ? misc->patch_vertices : cpc;
+    uint32_t patch_info[3] = {patch_verts_in, cpc, 0u};
     mglEncoderShadowSetBytes(shadow, MGL_SHADOW_STAGE_VERTEX,
                              MGL_AIR_TESS_SLOT_PATCH_INFO, patch_info,
                              sizeof(patch_info));

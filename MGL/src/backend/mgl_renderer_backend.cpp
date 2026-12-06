@@ -38,52 +38,6 @@ extern "C" Program *mglResolveProgramForStageFromState(
     GLMContext context, int stage);
 extern "C" void mglRendererPlatformBackendWillDestroy(
     void *platform_shell, MGLRendererBackendHandle *backend);
-extern "C" void mglRendererDrawArrays(GLMContext context, uint32_t mode,
-                                      int32_t first, int32_t count);
-extern "C" void mglRendererDrawElements(GLMContext context, uint32_t mode,
-                                        int32_t count, uint32_t type,
-                                        const void *indices);
-extern "C" void mglRendererDrawRangeElements(GLMContext context, uint32_t mode,
-    uint32_t start, uint32_t end, int32_t count, uint32_t type,
-    const void *indices);
-extern "C" void mglRendererDrawArraysInstanced(GLMContext context, uint32_t mode,
-    int32_t first, int32_t count, int32_t instance_count);
-extern "C" void mglRendererDrawElementsInstanced(GLMContext context, uint32_t mode,
-    int32_t count, uint32_t type, const void *indices,
-    int32_t instance_count);
-extern "C" void mglRendererDrawElementsBaseVertex(GLMContext context, uint32_t mode,
-    int32_t count, uint32_t type, const void *indices, int32_t base_vertex);
-extern "C" void mglRendererDrawRangeElementsBaseVertex(GLMContext context, uint32_t mode,
-    uint32_t start, uint32_t end, int32_t count, uint32_t type,
-    const void *indices, int32_t base_vertex);
-extern "C" void mglRendererDrawElementsInstancedBaseVertex(GLMContext context, uint32_t mode,
-    int32_t count, uint32_t type, const void *indices,
-    int32_t instance_count, int32_t base_vertex);
-extern "C" void mglRendererDrawArraysIndirect(GLMContext context,
-    uint32_t mode, const void *indirect);
-extern "C" void mglRendererDrawElementsIndirect(GLMContext context,
-    uint32_t mode, uint32_t type, const void *indirect);
-extern "C" void mglRendererDrawArraysInstancedBaseInstance(GLMContext context, uint32_t mode,
-    int32_t first, int32_t count, int32_t instance_count,
-    uint32_t base_instance);
-extern "C" void mglRendererDrawElementsInstancedBaseInstance(GLMContext context, uint32_t mode,
-    int32_t count, uint32_t type, const void *indices,
-    int32_t instance_count, uint32_t base_instance);
-extern "C" void mglRendererDrawElementsInstancedBaseVertexBaseInstance(GLMContext context, uint32_t mode,
-    int32_t count, uint32_t type, const void *indices,
-    int32_t instance_count, int32_t base_vertex, uint32_t base_instance);
-extern "C" void mglRendererMultiDrawArrays(GLMContext context, uint32_t mode,
-    const int32_t *firsts, const int32_t *counts, int32_t draw_count);
-extern "C" void mglRendererMultiDrawElements(GLMContext context, uint32_t mode,
-    const int32_t *counts, uint32_t type, const void *const *indices,
-    int32_t draw_count);
-extern "C" void mglRendererMultiDrawElementsBaseVertex(GLMContext context, uint32_t mode,
-    const int32_t *counts, uint32_t type, const void *const *indices,
-    int32_t draw_count, const int32_t *base_vertices);
-extern "C" void mglRendererMultiDrawArraysIndirect(GLMContext context, uint32_t mode,
-    const void *indirect, int32_t draw_count, int32_t stride);
-extern "C" void mglRendererMultiDrawElementsIndirect(GLMContext context, uint32_t mode, uint32_t type,
-    const void *indirect, int32_t draw_count, int32_t stride);
 
 struct MGLRendererBackendPassthroughCache {
     MTL::Library *library = nullptr;

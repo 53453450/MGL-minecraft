@@ -138,6 +138,13 @@ void mglRenderV2RegisterProgramTessFunctions(uint64_t program_key,
                                              uint8_t has_tcs,
                                              uint8_t tcs_out_vertices,
                                              uint32_t per_vertex_stride);
+void mglRenderV2SetProgramTessLayout(uint64_t program_key,
+                                     uint32_t per_vertex_stride,
+                                     uint32_t patch_stride,
+                                     uint32_t attrib_count,
+                                     const uint32_t *attrib_indices,
+                                     const uint32_t *attrib_formats,
+                                     const uint32_t *attrib_offsets);
 void mglRenderV2SetProgramComputeLocalSize(uint64_t program_key,
                                            uint32_t lx,
                                            uint32_t ly,
@@ -245,6 +252,52 @@ void mglRenderV2NoteCullCapture(void *buffer,
                                 void *index_plan,
                                 void *index_buf);
 
+/* Resolve a registered v2 MGLResourceId to its opaque backend object handle. */
+void *mglRenderV2GetResourceHandle(uint32_t resource_id);
+
+/* Run a VS vertex-capture pass (MGL_VARIANT_TESS_CAPTURE or MGL_VARIANT_CULL_CAPTURE)
+ * directly on the v2 command queue using the synced v2 frontend state blocks.
+ * Returns a retained Shared Metal buffer on success (NULL on failure). */
+void *mglRenderV2RunVsCapture(void *vs_program,
+                              uint32_t variant_kind,
+                              const void *vtx_block,
+                              const void *res_block,
+                              const void *uni_block,
+                              const void *prog_block,
+                              uint64_t capture_size,
+                              const void *slot29_params,
+                              uint32_t slot29_bytes,
+                              uint32_t indexed,
+                              uint32_t first,
+                              uint32_t count,
+                              uint32_t index_type,
+                              uint64_t index_offset,
+                              int32_t base_vertex,
+                              uint32_t instances,
+                              uint32_t base_instance,
+                              uint32_t wait_for_cpu);
+
+/* Run gl_CullDistance vertex capture directly on the v2 queue (zero legacy CB
+ * commit) and enqueue the capture note for the immediately following v2 draw.
+ * Returns 1 if captured and noted, 0 otherwise. */
+int mglRenderV2PrepareCullCapture(void *vs_program,
+                                  uint32_t cull_distance_count,
+                                  const void *vtx_block,
+                                  const void *res_block,
+                                  const void *uni_block,
+                                  const void *prog_block,
+                                  uint32_t gl_mode,
+                                  uint32_t indexed,
+                                  uint32_t first,
+                                  uint32_t count,
+                                  uint32_t index_type,
+                                  uint64_t index_offset,
+                                  int32_t base_vertex,
+                                  uint32_t instances,
+                                  uint32_t base_instance,
+                                  uint32_t restart_enable,
+                                  uint32_t restart_index);
+
 /* Bind the noted capture and, for strips/fans, issue the split draws.
  * `shadow` is the MGLEncoderShadow for the open render encoder.
  * Returns 1 when this call issued the draw. Returns 0 when the caller
@@ -307,16 +360,23 @@ typedef struct MGLV2TessProgramInfo {
     uint8_t has_tcs;
     uint8_t tcs_out_vertices;
     uint32_t per_vertex_stride;
+    uint32_t patch_stride;
 } MGLV2TessProgramInfo;
 
 int mglRenderV2LookupTessProgram(uint64_t program_key, MGLV2TessProgramInfo *out);
 /* hooks.user from the v2 executor is &mgl::Renderer — return its MTL device. */
 void *mglRenderV2MtlDevice(void *renderer_user);
-const void *mglRenderV2ResolveTessPSO(void *mtl_device, uint64_t program_key,
-                                      uint32_t color_format, uint32_t sample_count,
+const void *mglRenderV2ResolveTessPSO(void *mtl_device,
+                                      void *resources_tbl,
+                                      uint64_t tes_key,
+                                      uint64_t fs_key,
+                                      const void *fb_block,
+                                      const void *blend_block,
+                                      const void *raster_block,
                                       uint8_t domain, uint8_t spacing,
                                       uint8_t winding, uint32_t max_factor,
-                                      uint32_t control_point_count);
+                                      uint32_t control_point_count,
+                                      uint32_t per_instance_factors);
 const void *mglRenderV2ResolveTessComputePSO(void *mtl_device,
                                              uint64_t program_key);
 

@@ -356,13 +356,14 @@ int mglRecPushMultiDrawIndexed(MGLRecorder *rec,
     return 0;
 }
 
-int mglRecPushDrawIndirect(MGLRecorder *rec,
-                           MGLFrontendState *fe,
-                           uint8_t prim_mode,
-                           uint16_t flags,
-                           MGLResourceId indirect_buf,
-                           uint32_t offset,
-                           bool indexed)
+int mglRecPushDrawIndirectWithId(MGLRecorder *rec,
+                                 MGLFrontendState *fe,
+                                 uint8_t prim_mode,
+                                 uint16_t flags,
+                                 MGLResourceId indirect_buf,
+                                 uint32_t offset,
+                                 bool indexed,
+                                 uint32_t draw_id)
 {
     if (!rec || !fe || indirect_buf == MGL_RESOURCE_ID_INVALID) return -1;
     MGLPacket pkt;
@@ -373,8 +374,20 @@ int mglRecPushDrawIndirect(MGLRecorder *rec,
     pkt.sv = mglFePublishStateVector(fe, rec->pool, MGL_REC_DRAW_BLOCKS_MASK);
     pkt.u.indirect.buf = indirect_buf;
     pkt.u.indirect.offset = offset;
-    pkt.u.indirect.max_draws = indexed ? 1u : 0u; /* bit0 = indexed */
+    pkt.u.indirect.max_draws = (draw_id << 1) | (indexed ? 1u : 0u); /* bit0 = indexed, bits 1..31 = draw_id */
     return mglRecorderPush(rec, &pkt, NULL, 0u);
+}
+
+int mglRecPushDrawIndirect(MGLRecorder *rec,
+                           MGLFrontendState *fe,
+                           uint8_t prim_mode,
+                           uint16_t flags,
+                           MGLResourceId indirect_buf,
+                           uint32_t offset,
+                           bool indexed)
+{
+    return mglRecPushDrawIndirectWithId(rec, fe, prim_mode, flags,
+                                        indirect_buf, offset, indexed, 0u);
 }
 
 int mglRecPushDispatch(MGLRecorder *rec,

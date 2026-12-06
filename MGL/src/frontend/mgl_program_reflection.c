@@ -576,6 +576,12 @@ int mglRenderProgramModuleNeedsBindlessHeap(const Program *program, int stage)
     return mglProgramModuleView(program, stage)->needs_bindless_heap != 0u;
 }
 
+int mglRenderProgramModuleNeedsRuntimeArraySizeBuffer(const Program *program,
+                                                      int stage)
+{
+    return mglProgramModuleView(program, stage)->needs_runtime_array_size_buffer != 0u;
+}
+
 /* Evaluate a GLSL constant initializer into up to 16 x 32-bit words.
  * Covers scalar / small-vector literals and constructors used as uniform
  * defaults (CTS `uniform uint id = 2;`). Returns word count, or 0. */

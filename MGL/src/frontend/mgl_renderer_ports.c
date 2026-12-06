@@ -23,7 +23,6 @@
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_renderer_backend.h" /* mglRendererBackendGetDevice, sampler cache */
 #include "mgl_texture_sampler.h"  /* mglTextureCreateSamplerForTexParam */
-#include "mgl_draw_encode.h"
 #include "draw_command.h"         /* MGLDrawCommand */
 #include "error.h"                /* mglDispatchError */
 

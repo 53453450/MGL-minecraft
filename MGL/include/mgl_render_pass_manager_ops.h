@@ -84,8 +84,6 @@ int mglRenderPassEnsureCurrentRenderPassMatchesFramebufferForDraw(
 void mglRenderPassEmergencyResetMetalState(void *renderer);
 int mglRenderPassValidateAttachmentsAndPipelineFormats(void *renderer,
                                                        int traceProcess);
-int mglRenderPassEnsureAIRTessEvalPassthroughFunctionForProgram(
-    void *renderer, Program *program);
 int mglRenderPassEnsureWritableCommandBufferLocked(void *renderer,
                                                   const char *reason);
 void mglRenderPassFlushCommandBufferLocked(void *renderer, int finish);
