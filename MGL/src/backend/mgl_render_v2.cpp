@@ -1519,6 +1519,54 @@ static MTL::ClearColor v2ClearColorFromPayload(const MGLPayloadClear* clr, uint3
                                  clr->color[idx][2], clr->color[idx][3]);
 }
 
+static int v2ColorAttForDrawSlot(const MGLBlockFramebuffer* fb, uint32_t slot) {
+    if (!fb) return -1;
+    if (fb->is_default_fbo) return (slot == 0u) ? 0 : -1;
+    if (fb->draw_buffer_count > 0u) {
+        if (slot >= fb->draw_buffer_count || slot >= MGL_ABI_MAX_COLOR_ATTACHMENTS)
+            return -1;
+        const uint8_t att = fb->draw_buffers[slot];
+        if (att >= MGL_ABI_MAX_COLOR_ATTACHMENTS) return -1;
+        if ((fb->color_attachment_mask & (1u << att)) == 0u) return -1;
+        return static_cast<int>(att);
+    }
+    if (slot >= MGL_ABI_MAX_COLOR_ATTACHMENTS) return -1;
+    return ((fb->color_attachment_mask & (1u << slot)) != 0u)
+        ? static_cast<int>(slot) : -1;
+}
+
+static MTL::PixelFormat v2LinearPixelFormat(MTL::PixelFormat pf) {
+    switch (pf) {
+        case MTL::PixelFormatRGBA8Unorm_sRGB: return MTL::PixelFormatRGBA8Unorm;
+        case MTL::PixelFormatBGRA8Unorm_sRGB: return MTL::PixelFormatBGRA8Unorm;
+        case MTL::PixelFormatR8Unorm_sRGB:    return MTL::PixelFormatR8Unorm;
+        case MTL::PixelFormatRG8Unorm_sRGB:   return MTL::PixelFormatRG8Unorm;
+        default:                              return pf;
+    }
+}
+
+static MTL::Texture* v2RetainedColorAttachmentView(MTL::Texture* tex, bool force_linear) {
+    if (!tex) return nullptr;
+    if (force_linear) {
+        const MTL::PixelFormat pf = tex->pixelFormat();
+        const MTL::PixelFormat lin = v2LinearPixelFormat(pf);
+        if (lin != pf) {
+            if (MTL::Texture* view = tex->newTextureView(lin)) {
+                return view;
+            }
+        }
+    }
+    tex->retain();
+    return tex;
+}
+
+static uint32_t v2MetalSlotForVertexBinding(uint32_t bidx, bool is_capture) {
+    if (bidx < 12u) return 16u + bidx;
+    if (is_capture) return 10u + (bidx - 12u); /* 10, 11, 12, 13 */
+    if (bidx < 14u) return 16u + bidx;         /* 28, 29 */
+    return (bidx == 14u) ? 13u : 12u;          /* 14->13, 15->12 */
+}
+
 static uint32_t v2LayeredLengthForTexture(MTL::Texture* tex, uint32_t level = 0u) {
     if (!tex) return 1u;
     if (tex->textureType() == MTL::TextureType3D) {
@@ -1621,33 +1669,39 @@ void* v2BeginRenderPassFB(void* user,
         return enc;
     }
 
-    for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
-        if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
-        MGLResourceId tex_id = fb->color[i].texture_id;
+    bool has_any_color_slot = false;
+    for (uint32_t slot = 0; slot < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++slot) {
+        const int att_idx = v2ColorAttForDrawSlot(fb, slot);
+        if (att_idx < 0) continue;
+        MGLResourceId tex_id = fb->color[att_idx].texture_id;
         if (tex_id == MGL_RESOURCE_ID_INVALID) continue;
         void* obj = mglResourceTableGetObject(res_tbl, tex_id);
         if (!obj) continue;
-        auto* att = rp->colorAttachments()->object(i);
-        auto* tex = static_cast<MTL::Texture*>(obj);
-        v2SetAttachmentTexture(att, tex, fb->color[i].level,
-                               fb->color[i].layered ? 0u : fb->color[i].layer);
+        auto* att = rp->colorAttachments()->object(slot);
+        auto* raw_tex = static_cast<MTL::Texture*>(obj);
+        const bool force_linear = (fb->color[att_idx].pad[1] & (1u << 1)) != 0u;
+        MTL::Texture* tex = v2RetainedColorAttachmentView(raw_tex, force_linear);
+        v2SetAttachmentTexture(att, tex, fb->color[att_idx].level,
+                               fb->color[att_idx].layered ? 0u : fb->color[att_idx].layer);
         if (tex->sampleCount() > pass_samples) pass_samples = static_cast<uint32_t>(tex->sampleCount());
-        if (fb->color[i].layered) {
-            const uint32_t n = v2LayeredLengthForTexture(tex, fb->color[i].level);
+        if (fb->color[att_idx].layered) {
+            const uint32_t n = v2LayeredLengthForTexture(tex, fb->color[att_idx].level);
             if (n < layered_len) layered_len = n;
             any_layered = true;
         }
         if ((clr_mask & 0x4000u /* GL_COLOR_BUFFER_BIT */) &&
-            (clear_data->color_buf_mask & (1u << i))) {
+            (clear_data->color_buf_mask & (1u << att_idx))) {
             att->setLoadAction(MTL::LoadActionClear);
-            att->setClearColor(v2ClearColorFromPayload(clear_data, i));
+            att->setClearColor(v2ClearColorFromPayload(clear_data, static_cast<uint32_t>(att_idx)));
         } else {
             att->setLoadAction(MTL::LoadActionLoad);
         }
-        att->setStoreAction((fb->color[i].pad[0] & 1u)
+        att->setStoreAction((fb->color[att_idx].pad[0] & 1u)
                                 ? MTL::StoreActionDontCare
                                 : MTL::StoreActionStore);
+        tex->release();
         has_any_attachment = true;
+        has_any_color_slot = true;
     }
 
     if (fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
@@ -1710,7 +1764,7 @@ void* v2BeginRenderPassFB(void* user,
     }
 
     if ((has_any_attachment || (fb->width > 0u && fb->height > 0u)) &&
-        fb->color_attachment_mask == 0u && r->device) {
+        !has_any_color_slot && r->device) {
         if (!has_any_attachment && (*fb).samples > 1u) {
             uint32_t s = (*fb).samples;
             while (s > 1u && !r->device->supportsTextureSampleCount(s)) s >>= 1u;
@@ -2025,23 +2079,28 @@ void v2ClearRectCB(void* user,
                 layered = fb->color[ci].layered != 0u;
             }
             if (!ctex) continue;
-            const uint32_t tw = static_cast<uint32_t>(ctex->width() >> level)
-                                    ? static_cast<uint32_t>(ctex->width() >> level)
+            const bool force_linear = !fb->is_default_fbo
+                ? ((fb->color[ci].pad[1] & (1u << 1)) != 0u)
+                : ((fb->color[0].pad[1] & (1u << 1)) != 0u);
+            MTL::Texture* cview = v2RetainedColorAttachmentView(ctex, force_linear);
+            if (!cview) continue;
+            const uint32_t tw = static_cast<uint32_t>(cview->width() >> level)
+                                    ? static_cast<uint32_t>(cview->width() >> level)
                                     : 1u;
-            const uint32_t th = static_cast<uint32_t>(ctex->height() >> level)
-                                    ? static_cast<uint32_t>(ctex->height() >> level)
+            const uint32_t th = static_cast<uint32_t>(cview->height() >> level)
+                                    ? static_cast<uint32_t>(cview->height() >> level)
                                     : 1u;
             MTL::ScissorRect sc{};
-            if (!computeScissor(tw, th, sc)) continue;
+            if (!computeScissor(tw, th, sc)) { cview->release(); continue; }
 
             MTL::RenderPipelineState* pso = v2GetClearPSO(
-                r->device, ctex->pixelFormat(),
+                r->device, cview->pixelFormat(),
                 MTL::PixelFormatInvalid, MTL::PixelFormatInvalid,
-                static_cast<uint32_t>(ctex->sampleCount()), wmask);
-            if (!pso) continue;
+                static_cast<uint32_t>(cview->sampleCount()), wmask);
+            if (!pso) { cview->release(); continue; }
 
             alignas(16) uint8_t cbytes[16];
-            const uint8_t fmt_kind = v2PixelFormatColorKind(ctex->pixelFormat());
+            const uint8_t fmt_kind = v2PixelFormatColorKind(cview->pixelFormat());
             if (fmt_kind == 1u) {
                 int32_t iv[4];
                 if (clr->color_value_kind[ci] == 1u) {
@@ -2068,7 +2127,7 @@ void v2ClearRectCB(void* user,
 
             uint32_t slice_start = 0u, slice_count = 1u;
             const uint32_t sample_cnt = (*fb).samples;
-            v2ClearSliceRange(ctex, level, layer, layered, sample_cnt,
+            v2ClearSliceRange(cview, level, layer, layered, sample_cnt,
                               slice_start, slice_count);
             const float clear_z = 0.0f;
             for (uint32_t s = 0u; s < slice_count; ++s) {
@@ -2076,7 +2135,7 @@ void v2ClearRectCB(void* user,
                     MTL::RenderPassDescriptor::alloc()->init();
                 if (!rp) break;
                 auto* ca = rp->colorAttachments()->object(0);
-                v2SetAttachmentTexture(ca, ctex, level, slice_start + s);
+                v2SetAttachmentTexture(ca, cview, level, slice_start + s);
                 ca->setLoadAction(MTL::LoadActionLoad);
                 ca->setStoreAction(MTL::StoreActionStore);
                 MTL::RenderCommandEncoder* enc = cb->renderCommandEncoder(rp);
@@ -2094,6 +2153,7 @@ void v2ClearRectCB(void* user,
                                                0u, 3u, 1u, 0u);
                 enc->endEncoding();
             }
+            cview->release();
         }
     }
 
@@ -3949,7 +4009,8 @@ static void v2ForceNoColorWrite(MTL::RenderPipelineColorAttachmentDescriptorArra
 
 static MTL::VertexDescriptor* v2BuildVertexDescriptorForVS(
     MTL::Function* vs,
-    const MGLBlockVertexInput* vtx) {
+    const MGLBlockVertexInput* vtx,
+    bool is_capture = false) {
     if (!vtx || vtx->enabled_attrib_mask == 0u) return nullptr;
     V2ShaderAttribKind expected_kind[MGL_ABI_MAX_VERTEX_ATTRIBS] = {};
     if (vs) {
@@ -3968,29 +4029,28 @@ static MTL::VertexDescriptor* v2BuildVertexDescriptorForVS(
     }
     MTL::VertexDescriptor* vd = MTL::VertexDescriptor::alloc()->init();
     if (!vd) return nullptr;
-    constexpr uint32_t kV2VertexAttribBufferBase = 16u;
     constexpr uint32_t kV2MaxMetalVertexBuffers = 31u;
     uint16_t layout_mask = 0u;
     for (uint32_t i = 0; i < MGL_ABI_MAX_VERTEX_ATTRIBS; ++i) {
         if ((vtx->enabled_attrib_mask & (1u << i)) == 0u) continue;
         const MGLVertexAttribDesc& a = vtx->attribs[i];
         const uint32_t bidx = a.binding_index;
-        if (bidx >= MGL_ABI_MAX_VERTEX_BINDINGS ||
-            kV2VertexAttribBufferBase + bidx >= kV2MaxMetalVertexBuffers) {
-            continue;
-        }
+        if (bidx >= MGL_ABI_MAX_VERTEX_BINDINGS) continue;
+        const uint32_t mslot = v2MetalSlotForVertexBinding(bidx, is_capture);
+        if (mslot >= kV2MaxMetalVertexBuffers) continue;
         auto* attr = vd->attributes()->object(i);
         const MTL::VertexFormat raw_fmt =
             glVertexFormatToMtl(a.gl_type, a.size, a.flags);
         attr->setFormat(
             v2CoerceVertexFormatForShader(raw_fmt, expected_kind[i]));
         attr->setOffset(a.relative_offset);
-        attr->setBufferIndex(kV2VertexAttribBufferBase + bidx);
+        attr->setBufferIndex(mslot);
         layout_mask |= static_cast<uint16_t>(1u << bidx);
     }
     for (uint32_t b = 0; b < MGL_ABI_MAX_VERTEX_BINDINGS; ++b) {
         if ((layout_mask & (1u << b)) == 0u) continue;
-        if (kV2VertexAttribBufferBase + b >= kV2MaxMetalVertexBuffers) break;
+        const uint32_t mslot = v2MetalSlotForVertexBinding(b, is_capture);
+        if (mslot >= kV2MaxMetalVertexBuffers) continue;
         const MGLVertexBindingDesc& bd = vtx->bindings[b];
         uint32_t stride = bd.stride;
         if (stride == 0u) {
@@ -4004,7 +4064,7 @@ static MTL::VertexDescriptor* v2BuildVertexDescriptorForVS(
             }
             if (stride == 0u) stride = 16u;
         }
-        auto* lay = vd->layouts()->object(kV2VertexAttribBufferBase + b);
+        auto* lay = vd->layouts()->object(mslot);
         lay->setStride(stride);
         if (bd.reserved == 1u) {
             lay->setStepFunction(MTL::VertexStepFunctionConstant);
@@ -4094,7 +4154,7 @@ static MTL::RenderPipelineState* v2ResolveCapturePSO(
     desc->colorAttachments()->object(0)->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
     desc->colorAttachments()->object(0)->setWriteMask(MTL::ColorWriteMaskNone);
     desc->setRasterSampleCount(1u);
-    if (MTL::VertexDescriptor* vd = v2BuildVertexDescriptorForVS(vs_fn, vtx)) {
+    if (MTL::VertexDescriptor* vd = v2BuildVertexDescriptorForVS(vs_fn, vtx, true)) {
         desc->setVertexDescriptor(vd);
         vd->release();
     }
@@ -4255,21 +4315,23 @@ const void* v2ResolvePSOBlocks(void* user,
         bool has_real_att = false;
 
         if (fb && !fb->is_default_fbo) {
-            for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
-                if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
+            for (uint32_t slot = 0; slot < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++slot) {
+                const int att_idx = v2ColorAttForDrawSlot(fb, slot);
+                if (att_idx < 0) continue;
                 MTL::PixelFormat pf = MTL::PixelFormatBGRA8Unorm;
-                if (res_tbl && fb->color[i].texture_id != MGL_RESOURCE_ID_INVALID) {
-                    void* obj = mglResourceTableGetObject(res_tbl, fb->color[i].texture_id);
+                if (res_tbl && fb->color[att_idx].texture_id != MGL_RESOURCE_ID_INVALID) {
+                    void* obj = mglResourceTableGetObject(res_tbl, fb->color[att_idx].texture_id);
                     if (obj) {
                         auto* tex = static_cast<MTL::Texture*>(obj);
                         pf = tex->pixelFormat();
+                        if (fb->color[att_idx].pad[1] & (1u << 1)) pf = v2LinearPixelFormat(pf);
                         if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                         has_real_att = true;
                     }
                 }
-                auto* ca = mdesc->colorAttachments()->object(i);
+                auto* ca = mdesc->colorAttachments()->object(slot);
                 ca->setPixelFormat(pf);
-                if (blend) applyBlendAttachment(ca, blend->attachments[i]);
+                if (blend) applyBlendAttachment(ca, blend->attachments[slot]);
             }
             if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
                 void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id);
@@ -4459,21 +4521,23 @@ const void* v2ResolvePSOBlocks(void* user,
 
         if (fb && !fb->is_default_fbo) {
             bool has_real_att = false;
-            for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
-                if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
+            for (uint32_t slot = 0; slot < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++slot) {
+                const int att_idx = v2ColorAttForDrawSlot(fb, slot);
+                if (att_idx < 0) continue;
                 MTL::PixelFormat pf = MTL::PixelFormatBGRA8Unorm;
-                if (res_tbl && fb->color[i].texture_id != MGL_RESOURCE_ID_INVALID) {
-                    void* obj = mglResourceTableGetObject(res_tbl, fb->color[i].texture_id);
+                if (res_tbl && fb->color[att_idx].texture_id != MGL_RESOURCE_ID_INVALID) {
+                    void* obj = mglResourceTableGetObject(res_tbl, fb->color[att_idx].texture_id);
                     if (obj) {
                         auto* tex = static_cast<MTL::Texture*>(obj);
                         pf = tex->pixelFormat();
+                        if (fb->color[att_idx].pad[1] & (1u << 1)) pf = v2LinearPixelFormat(pf);
                         if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                         has_real_att = true;
                     }
                 }
-                auto* ca = desc->colorAttachments()->object(i);
+                auto* ca = desc->colorAttachments()->object(slot);
                 ca->setPixelFormat(pf);
-                if (blend) applyBlendAttachment(ca, blend->attachments[i]);
+                if (blend) applyBlendAttachment(ca, blend->attachments[slot]);
             }
             if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
                 void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id);
@@ -5925,14 +5989,21 @@ const void* mglRenderV2ResolveTessPSO(void* mtl_device,
 
     NS::UInteger raster_samples = (fb && (*fb).samples > 1u) ? (*fb).samples : 1u;
     if (fb && !fb->is_default_fbo) {
-        for (uint32_t i = 0u; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
-            if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
+        const uint32_t db_count = fb->draw_buffer_count > 0u
+            ? (fb->draw_buffer_count < MGL_ABI_MAX_COLOR_ATTACHMENTS
+               ? fb->draw_buffer_count : MGL_ABI_MAX_COLOR_ATTACHMENTS)
+            : MGL_ABI_MAX_COLOR_ATTACHMENTS;
+        for (uint32_t i = 0u; i < db_count; ++i) {
+            const uint32_t att_idx = v2ColorAttForDrawSlot(fb, i);
+            if (att_idx >= MGL_ABI_MAX_COLOR_ATTACHMENTS) continue;
+            if ((fb->color_attachment_mask & (1u << att_idx)) == 0u) continue;
             MTL::PixelFormat pf = MTL::PixelFormatBGRA8Unorm;
-            if (res_tbl && fb->color[i].texture_id != MGL_RESOURCE_ID_INVALID) {
-                void* obj = mglResourceTableGetObject(res_tbl, fb->color[i].texture_id);
+            if (res_tbl && fb->color[att_idx].texture_id != MGL_RESOURCE_ID_INVALID) {
+                void* obj = mglResourceTableGetObject(res_tbl, fb->color[att_idx].texture_id);
                 if (obj) {
                     auto* tex = static_cast<MTL::Texture*>(obj);
                     pf = tex->pixelFormat();
+                    if (fb->color[att_idx].pad[1] & (1u << 1)) pf = v2LinearPixelFormat(pf);
                     if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                 }
             }
@@ -6864,15 +6935,14 @@ void* mglRenderV2RunVsCapture(void* vs_program,
     mglEncoderShadowSetPSO(&cshadow, pso);
     renc->setViewport(MTL::Viewport{0.0, 0.0, 1.0, 1.0, 0.0, 1.0});
 
-    constexpr uint32_t kV2VertexAttribBufferBase = 16u;
     for (uint32_t i = 0u; i < MGL_ABI_MAX_VERTEX_BINDINGS; ++i) {
-        if (kV2VertexAttribBufferBase + i >= MGL_SHADOW_MAX_BUFFERS) break;
+        const uint32_t mslot = v2MetalSlotForVertexBinding(i, true);
+        if (mslot >= MGL_SHADOW_MAX_BUFFERS) continue;
         if (vtx->bindings[i].buffer_id != MGL_RESOURCE_ID_INVALID) {
             void* mb = mglResourceTableGetObject(res_tbl, vtx->bindings[i].buffer_id);
             if (mb) {
                 mglEncoderShadowSetBuffer(&cshadow, MGL_SHADOW_STAGE_VERTEX,
-                                          kV2VertexAttribBufferBase + i,
-                                          mb, vtx->bindings[i].offset);
+                                          mslot, mb, vtx->bindings[i].offset);
             }
         }
     }
@@ -7777,7 +7847,13 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
     }
 
     const bool raster_discard = (raster && (raster->flags & (1u << 5)) != 0u);
-    const bool depth_only = (fb->color_attachment_mask == 0u && !fb->is_default_fbo);
+    bool has_color_slot = fb->is_default_fbo != 0u;
+    if (!fb->is_default_fbo) {
+        for (uint32_t s = 0u; s < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++s) {
+            if (v2ColorAttForDrawSlot(fb, s) >= 0) { has_color_slot = true; break; }
+        }
+    }
+    const bool depth_only = (!has_color_slot && !fb->is_default_fbo);
     const uint32_t topo_class =
         (output_primitive == 0u /* Point */) ? 1u
         : (output_primitive == 1u /* Line */) ? 2u : 3u;
@@ -7792,15 +7868,18 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
         if (depth_only) {
             color_pfs[0] = MTL::PixelFormatBGRA8Unorm;
         } else {
-            for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
-                if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
-                color_pfs[i] = MTL::PixelFormatBGRA8Unorm;
-                if (fb->color[i].texture_id != MGL_RESOURCE_ID_INVALID) {
-                    if (void* obj = mglResourceTableGetObject(res_tbl, fb->color[i].texture_id)) {
+            for (uint32_t slot = 0; slot < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++slot) {
+                const int att_idx = v2ColorAttForDrawSlot(fb, slot);
+                if (att_idx < 0) continue;
+                color_pfs[slot] = MTL::PixelFormatBGRA8Unorm;
+                if (fb->color[att_idx].texture_id != MGL_RESOURCE_ID_INVALID) {
+                    if (void* obj = mglResourceTableGetObject(res_tbl, fb->color[att_idx].texture_id)) {
                         auto* tex = static_cast<MTL::Texture*>(obj);
-                        color_pfs[i] = tex->pixelFormat();
+                        MTL::PixelFormat pf = tex->pixelFormat();
+                        if (fb->color[att_idx].pad[1] & (1u << 1)) pf = v2LinearPixelFormat(pf);
+                        color_pfs[slot] = pf;
                         if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
-                        if (fb->color[i].layered) layered_target = true;
+                        if (fb->color[att_idx].layered) layered_target = true;
                         has_real_att = true;
                     }
                 }

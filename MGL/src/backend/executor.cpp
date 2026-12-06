@@ -837,19 +837,23 @@ struct MGLExecutor {
                 uint32_t bound_vtx = 0u;
                 if (vtx) {
                     /* MGL's AIR vertex shaders place VAO attribute buffers at
-                     * kMGLVertexAttribBufferBase (16..30) so slots 0..15 stay
-                     * available for UBOs, SSBOs, plain uniforms and tables. */
-                    constexpr uint32_t kV2VertexAttribBufferBase = 16u;
+                     * kMGLVertexAttribBufferBase (16..29); bindings 14..15
+                     * remap to 13..12 so they don't collide with slot 30
+                     * (uniform arena) or overflow Metal's 31-slot limit. */
+                    auto vtxSlot = [](uint32_t bi) -> uint32_t {
+                        if (bi < 14u) return 16u + bi;
+                        return (bi == 14u) ? 13u : 12u;
+                    };
                     for (uint32_t i = 0; i < MGL_ABI_MAX_VERTEX_BINDINGS; ++i) {
-                        if (kV2VertexAttribBufferBase + i >= MGL_SHADOW_MAX_BUFFERS) break;
+                        const uint32_t mslot = vtxSlot(i);
+                        if (mslot >= MGL_SHADOW_MAX_BUFFERS) continue;
                         if (vtx->bindings[i].buffer_id != MGL_RESOURCE_ID_INVALID) {
                             void* mtl_buf =
                                 mglResourceTableGetObject(resources, vtx->bindings[i].buffer_id);
                             if (mtl_buf) {
                                 mglEncoderShadowSetBuffer(&shadow, MGL_SHADOW_STAGE_VERTEX,
-                                                          kV2VertexAttribBufferBase + i,
-                                                          mtl_buf, vtx->bindings[i].offset);
-                                if (kV2VertexAttribBufferBase + i == 22u /* kMGLBindlessHeapBufferIndex */) {
+                                                          mslot, mtl_buf, vtx->bindings[i].offset);
+                                if (mslot == 22u /* kMGLBindlessHeapBufferIndex */) {
                                     last_bound_bindless_epoch = 0ull;
                                 }
                                 bound_vtx++;

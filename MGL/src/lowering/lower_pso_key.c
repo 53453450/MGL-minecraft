@@ -32,8 +32,25 @@ void mglLowerComputePsoKey(const MGLBlockProgram *prog,
     /* Stage bit 3 = _GEOMETRY_SHADER -> single-path Mesh Shader GS pipeline */
     out_key->is_mesh_gs = (prog && ((prog->active_stage_mask & (1u << 3)) != 0u ||
                                      (prog->flags & (1u << 11)) != 0u)) ? 1u : 0u;
-    out_key->is_depth_only =
-        (fb && !fb->is_default_fbo && fb->color_attachment_mask == 0u) ? 1u : 0u;
+    out_key->is_depth_only = 0u;
+    if (fb && !fb->is_default_fbo) {
+        if (fb->color_attachment_mask == 0u) {
+            out_key->is_depth_only = 1u;
+        } else if (fb->draw_buffer_count > 0u) {
+            uint32_t active_color = 0u;
+            const uint32_t n = fb->draw_buffer_count < MGL_ABI_MAX_COLOR_ATTACHMENTS
+                ? fb->draw_buffer_count : MGL_ABI_MAX_COLOR_ATTACHMENTS;
+            for (uint32_t i = 0u; i < n; ++i) {
+                const uint8_t att = fb->draw_buffers[i];
+                if (att < MGL_ABI_MAX_COLOR_ATTACHMENTS &&
+                    (fb->color_attachment_mask & (1u << att)) != 0u) {
+                    active_color = 1u;
+                    break;
+                }
+            }
+            if (!active_color) out_key->is_depth_only = 1u;
+        }
+    }
     /* GL_POINTS and MGL_PRIM_POINTS are both 0. */
     out_key->input_topology = (prim_mode == 0u) ? 1u : 0u;
 

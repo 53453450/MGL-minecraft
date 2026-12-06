@@ -3225,6 +3225,11 @@ void *mglTextureCreateFromGLTexture(void *renderer, Texture *tex,
                   tex->name);
             return NULL;
     }
+    if (tex_desc.array_length > 2048u) {
+            fprintf(stderr, "MGL TEXTURE ERROR: arrayLength=%lu exceeds Metal limit 2048 for tex=%u target=0x%x\n",
+                  (unsigned long)tex_desc.array_length, tex->name, tex->target);
+            return NULL;
+    }
 
     if (tex_desc.texture_type == MGLTextureTypeCube || tex_desc.texture_type == MGLTextureTypeCubeArray) {
         fprintf(stderr, "MGL CUBE DESC tex=%u glTarget=0x%x type=%lu width=%lu height=%lu depth=%lu arrayLength=%lu pixelFormat=%lu usage=%lu storage=%lu mipmapped=%d\n",

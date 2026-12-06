@@ -2424,7 +2424,6 @@ void framebufferTexture(GLMContext ctx, GLenum target, GLenum attachment_type, G
     fbo->dirty_bits |= DIRTY_FBO_BINDING;
     fbo->fbo_attachment_generation++;
     mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER);
-    mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
 }
 
 /*
@@ -2633,7 +2632,6 @@ void mglFramebufferRenderbuffer(GLMContext ctx, GLenum target, GLenum attachment
     fbo->dirty_bits |= DIRTY_FBO_BINDING;
     fbo->fbo_attachment_generation++;
     mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER);
-    mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
 }
 
 #pragma mark =====

@@ -193,6 +193,7 @@ static uint32_t mglCapFeBlockMask(GLenum cap)
         case GL_SCISSOR_TEST:
             return 1u << MGL_BLK_VIEWPORT;
         case GL_FRAMEBUFFER_SRGB:
+            return (1u << MGL_BLK_MISC) | (1u << MGL_BLK_FRAMEBUFFER);
         case GL_PRIMITIVE_RESTART:
         case GL_PRIMITIVE_RESTART_FIXED_INDEX:
         case GL_PROGRAM_POINT_SIZE:
@@ -405,10 +406,10 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 fe->vertex_input.element_buffer_id = new_ebo;
                 mglFeStateMarkDirty(fe, MGL_BLK_VERTEX_INPUT);
             }
-            uint16_t um = fe->vertex_input.used_binding_mask;
+            uint32_t um = fe->vertex_input.used_binding_mask;
             while (um) {
                 const uint32_t bi = (uint32_t)__builtin_ctz(um);
-                um &= (uint16_t)(um - 1u);
+                um &= um - 1u;
                 Buffer *vbuf = vao->bindings[bi].buffer;
                 if (!vbuf) {
                     uint32_t em = (uint32_t)(vao->enabled_attribs & ((1u << MGL_ABI_MAX_VERTEX_ATTRIBS) - 1u));
@@ -438,8 +439,9 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     fe->vertex_input.element_buffer_id =
                         (MGLResourceId)mglRenderBufferEnsureV2ResourceId(vao->element_array.buffer);
                 }
-                fe->vertex_input.enabled_attrib_mask = (uint16_t)(vao->enabled_attribs & 0xFFFFu);
-                uint16_t used_mask = 0u;
+                const uint32_t attrib_mask_limit = (1u << MGL_ABI_MAX_VERTEX_ATTRIBS) - 1u;
+                fe->vertex_input.enabled_attrib_mask = (uint32_t)(vao->enabled_attribs & attrib_mask_limit);
+                uint32_t used_mask = 0u;
                 for (uint32_t i = 0u; i < MGL_ABI_MAX_VERTEX_ATTRIBS; i++) {
                     const VertexAttrib *a = &vao->attrib[i];
                     fe->vertex_input.attribs[i].binding_index = (uint8_t)a->buffer_bindingindex;
@@ -454,16 +456,16 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     fe->vertex_input.attribs[i].size =
                         (a->size == GL_BGRA) ? 4u : (uint8_t)a->size;
                 }
-                const VertexAttrib *fallback_attrib[MGL_ABI_MAX_VERTEX_BINDINGS];
+                const VertexAttrib *fallback_attrib[MGL_MAX_VERTEX_ATTRIB_BINDINGS];
                 memset(fallback_attrib, 0, sizeof(fallback_attrib));
                 {
-                    uint32_t em = (uint32_t)(vao->enabled_attribs & ((1u << MGL_ABI_MAX_VERTEX_ATTRIBS) - 1u));
+                    uint32_t em = (uint32_t)(vao->enabled_attribs & attrib_mask_limit);
                     while (em) {
                         uint32_t ai = (uint32_t)__builtin_ctz(em);
                         em &= em - 1u;
                         const VertexAttrib *a = &vao->attrib[ai];
                         uint32_t bi = (uint32_t)a->buffer_bindingindex;
-                        if (bi < MGL_ABI_MAX_VERTEX_BINDINGS && a->buffer && !fallback_attrib[bi]) {
+                        if (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS && a->buffer && !fallback_attrib[bi]) {
                             fallback_attrib[bi] = a;
                         }
                     }
@@ -484,7 +486,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     if (vbuf) {
                         fe->vertex_input.bindings[i].buffer_id =
                             (MGLResourceId)mglRenderBufferEnsureV2ResourceId(vbuf);
-                        used_mask |= (uint16_t)(1u << i);
+                        used_mask |= (1u << i);
                     }
                     fe->vertex_input.bindings[i].stride = vstride;
                     fe->vertex_input.bindings[i].divisor = vdivisor;
@@ -497,17 +499,18 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     }
                 }
                 /* Disabled shader inputs take the current generic attribute.
-                 * Pack ALL disabled inputs into ONE shared 256-byte constant
-                 * binding (stride=256, reserved=1, per-attrib relative_offset =
-                 * loc*16) so 16-attrib shaders never exhaust Metal vertex
-                 * buffer slots 16..27 or collide with capture slots 28..30.
-                 * Enabled attributes needing CPU format conversion (GL_DOUBLE,
-                 * GL_FIXED, int->float, packed 10_10_10_2 / 10F_11F_11F, BGRA,
-                 * integer sign) are converted into per-attrib v2 slices and
-                 * compacted cleanly with active bindings. */
+                 * Pack ALL disabled inputs into ONE shared constant binding
+                 * (stride=sizeof(gen_packed), reserved=1, per-attrib
+                 * relative_offset = loc*16) so 30-attrib shaders never exhaust
+                 * Metal vertex buffer slots 16..27 or collide with capture
+                 * slots 28..30. Enabled attributes needing CPU format
+                 * conversion (GL_DOUBLE, GL_FIXED, int->float, packed
+                 * 10_10_10_2 / 10F_11F_11F, BGRA, integer sign) are converted
+                 * into per-attrib v2 slices and compacted cleanly with active
+                 * bindings. */
                 MGLVertexBindingDesc conv_bindings[MGL_ABI_MAX_VERTEX_ATTRIBS];
                 memset(conv_bindings, 0, sizeof(conv_bindings));
-                uint16_t conv_attrib_mask = 0u;
+                uint32_t conv_attrib_mask = 0u;
                 if (vprog && vprog->shader_slots[_VERTEX_SHADER]) {
                     const MGLShaderResourceList *ins =
                         &vprog->shader_resources_list[_VERTEX_SHADER][_STAGE_INPUT_RES];
@@ -516,7 +519,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         uint32_t gen_type[MGL_ABI_MAX_VERTEX_ATTRIBS] = {0};
                         uint32_t gen_size[MGL_ABI_MAX_VERTEX_ATTRIBS] = {0};
                         int gen_int[MGL_ABI_MAX_VERTEX_ATTRIBS] = {0};
-                        uint16_t gen_mask = 0u;
+                        uint32_t gen_mask = 0u;
                         for (GLuint ri = 0u; ri < ins->count; ri++) {
                             const MGLShaderResource *res = &ins->list[ri];
                             uint32_t arr_elems = (res->is_array && res->gl_array_size > 0)
@@ -562,13 +565,13 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                     &planned_fmt, &needs_conv, &planned_norm, &conv_kind);
                                 if (needs_conv && conv_kind != MGL_ATTRIB_CONV_NONE) {
                                     const uint32_t bi = (uint32_t)a->buffer_bindingindex;
-                                    Buffer *vbuf = (bi < MGL_ABI_MAX_VERTEX_BINDINGS)
+                                    Buffer *vbuf = (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS)
                                         ? vao->bindings[bi].buffer : NULL;
-                                    uint32_t vstride = (bi < MGL_ABI_MAX_VERTEX_BINDINGS)
+                                    uint32_t vstride = (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS)
                                         ? (uint32_t)vao->bindings[bi].stride : 0u;
-                                    uint32_t vdivisor = (bi < MGL_ABI_MAX_VERTEX_BINDINGS)
+                                    uint32_t vdivisor = (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS)
                                         ? vao->bindings[bi].divisor : 0u;
-                                    uint64_t voffset = (bi < MGL_ABI_MAX_VERTEX_BINDINGS)
+                                    uint64_t voffset = (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS)
                                         ? (uint64_t)vao->bindings[bi].offset : 0u;
                                     if (!vbuf && a->buffer) {
                                         vbuf = a->buffer;
@@ -595,10 +598,10 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                             conv_bindings[loc].divisor = vdivisor;
                                             conv_bindings[loc].offset = coff;
                                             conv_bindings[loc].reserved =
-                                                (bi < MGL_ABI_MAX_VERTEX_BINDINGS &&
+                                                (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS &&
                                                  vao->bindings[bi].buffer != NULL &&
                                                  vstride == 0u) ? 1u : 0u;
-                                            conv_attrib_mask |= (uint16_t)(1u << loc);
+                                            conv_attrib_mask |= (1u << loc);
                                             if (conv_kind == MGL_ATTRIB_CONV_INTEGER_SIGN) {
                                                 fe->vertex_input.attribs[loc].gl_type =
                                                     dst_signed ? (uint32_t)GL_INT : (uint32_t)GL_UNSIGNED_INT;
@@ -626,13 +629,13 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                  * unaligned GL bindings (e.g. stride=62) into an aligned v2 slice. */
                                 {
                                     const uint32_t bi = (uint32_t)a->buffer_bindingindex;
-                                    Buffer *vbuf = (bi < MGL_ABI_MAX_VERTEX_BINDINGS)
+                                    Buffer *vbuf = (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS)
                                         ? vao->bindings[bi].buffer : NULL;
-                                    uint32_t vstride = (bi < MGL_ABI_MAX_VERTEX_BINDINGS)
+                                    uint32_t vstride = (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS)
                                         ? (uint32_t)vao->bindings[bi].stride : 0u;
-                                    uint32_t vdivisor = (bi < MGL_ABI_MAX_VERTEX_BINDINGS)
+                                    uint32_t vdivisor = (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS)
                                         ? vao->bindings[bi].divisor : 0u;
-                                    uint64_t voffset = (bi < MGL_ABI_MAX_VERTEX_BINDINGS)
+                                    uint64_t voffset = (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS)
                                         ? (uint64_t)vao->bindings[bi].offset : 0u;
                                     if (!vbuf && a->buffer) {
                                         vbuf = a->buffer;
@@ -662,7 +665,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                             conv_bindings[loc].divisor = vdivisor;
                                             conv_bindings[loc].offset = roff;
                                             conv_bindings[loc].reserved = 0u;
-                                            conv_attrib_mask |= (uint16_t)(1u << loc);
+                                            conv_attrib_mask |= (1u << loc);
                                             fe->vertex_input.attribs[loc].relative_offset = 0u;
                                             has_generic = true;
                                         }
@@ -711,19 +714,20 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                 gen_type[loc] = pack_type;
                                 gen_size[loc] = pack_size;
                                 gen_int[loc] = pack_integer;
-                                gen_mask |= (uint16_t)(1u << loc);
+                                gen_mask |= (1u << loc);
                             }
                             }
                         }
                         if (gen_mask != 0u) {
                             has_generic = true;
-                            /* Pick a binding slot not referenced by any enabled attrib. */
-                            uint16_t ref_mask = 0u;
+                            /* Pick a binding slot not referenced by any enabled attrib,
+                             * or store in conv_bindings for compaction if all 16 are busy. */
+                            uint32_t ref_mask = 0u;
                             for (uint32_t ai = 0u; ai < MGL_ABI_MAX_VERTEX_ATTRIBS; ai++) {
                                 if ((fe->vertex_input.enabled_attrib_mask & (1u << ai)) != 0u) {
                                     uint32_t bi = fe->vertex_input.attribs[ai].binding_index;
                                     if (bi < MGL_ABI_MAX_VERTEX_BINDINGS)
-                                        ref_mask |= (uint16_t)(1u << bi);
+                                        ref_mask |= (1u << bi);
                                 }
                             }
                             uint32_t gen_bidx = MGL_ABI_MAX_VERTEX_BINDINGS;
@@ -733,30 +737,37 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                     break;
                                 }
                             }
-                            if (gen_bidx < MGL_ABI_MAX_VERTEX_BINDINGS) {
-                                uint32_t res_id = 0u, slice_off = 0u;
-                                void *cpu = NULL;
-                                if (mglRenderV2AllocUniformSlice(sizeof(gen_packed), 16u,
-                                                                 &res_id, &slice_off, &cpu) &&
-                                    cpu && res_id != 0u) {
-                                    memcpy(cpu, gen_packed, sizeof(gen_packed));
-                                    fe->vertex_input.bindings[gen_bidx].buffer_id = (MGLResourceId)res_id;
-                                    fe->vertex_input.bindings[gen_bidx].stride = sizeof(gen_packed);
-                                    fe->vertex_input.bindings[gen_bidx].offset = slice_off;
-                                    fe->vertex_input.bindings[gen_bidx].divisor = 0u;
-                                    fe->vertex_input.bindings[gen_bidx].reserved = 1u;
-                                    used_mask = (uint16_t)(used_mask | (1u << gen_bidx));
-                                    for (uint32_t loc = 0u; loc < MGL_ABI_MAX_VERTEX_ATTRIBS; loc++) {
-                                        if ((gen_mask & (1u << loc)) == 0u) continue;
+                            uint32_t res_id = 0u, slice_off = 0u;
+                            void *cpu = NULL;
+                            if (mglRenderV2AllocUniformSlice(sizeof(gen_packed), 16u,
+                                                             &res_id, &slice_off, &cpu) &&
+                                cpu && res_id != 0u) {
+                                memcpy(cpu, gen_packed, sizeof(gen_packed));
+                                MGLVertexBindingDesc gbd;
+                                memset(&gbd, 0, sizeof(gbd));
+                                gbd.buffer_id = (MGLResourceId)res_id;
+                                gbd.stride = sizeof(gen_packed);
+                                gbd.offset = slice_off;
+                                gbd.divisor = 0u;
+                                gbd.reserved = 1u;
+                                if (gen_bidx < MGL_ABI_MAX_VERTEX_BINDINGS) {
+                                    fe->vertex_input.bindings[gen_bidx] = gbd;
+                                    used_mask |= (1u << gen_bidx);
+                                }
+                                for (uint32_t loc = 0u; loc < MGL_ABI_MAX_VERTEX_ATTRIBS; loc++) {
+                                    if ((gen_mask & (1u << loc)) == 0u) continue;
+                                    if (gen_bidx < MGL_ABI_MAX_VERTEX_BINDINGS) {
                                         fe->vertex_input.attribs[loc].binding_index = (uint8_t)gen_bidx;
-                                        fe->vertex_input.attribs[loc].gl_type = gen_type[loc];
-                                        fe->vertex_input.attribs[loc].size = (uint8_t)gen_size[loc];
-                                        fe->vertex_input.attribs[loc].relative_offset = loc * 16u;
-                                        fe->vertex_input.attribs[loc].flags =
-                                            (uint8_t)(1u | (gen_int[loc] ? (1u << 2) : 0u));
-                                        fe->vertex_input.enabled_attrib_mask =
-                                            (uint16_t)(fe->vertex_input.enabled_attrib_mask | (1u << loc));
+                                    } else {
+                                        conv_bindings[loc] = gbd;
+                                        conv_attrib_mask |= (1u << loc);
                                     }
+                                    fe->vertex_input.attribs[loc].gl_type = gen_type[loc];
+                                    fe->vertex_input.attribs[loc].size = (uint8_t)gen_size[loc];
+                                    fe->vertex_input.attribs[loc].relative_offset = loc * 16u;
+                                    fe->vertex_input.attribs[loc].flags =
+                                        (uint8_t)(1u | (gen_int[loc] ? (1u << 2) : 0u));
+                                    fe->vertex_input.enabled_attrib_mask |= (1u << loc);
                                 }
                             }
                         }
@@ -765,8 +776,10 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 /* If any converted attribute exists OR any active attribute
                  * references a GL binding index >= 12 (which maps to Metal slot
                  * 16+bidx >= 28 and collides with capture/uniform slots 28..30
-                 * or overflows >= 31), compact active bindings into consecutive
-                 * low indices 0..N-1. */
+                 * or overflows >= 16), compact active bindings into consecutive
+                 * low indices 0..N-1 and coalesce bindings sharing the same
+                 * (buffer_id, stride, divisor, reserved) by folding offset
+                 * deltas into attrib.relative_offset. */
                 bool need_compact = (conv_attrib_mask != 0u);
                 for (uint32_t ai = 0u; !need_compact && ai < MGL_ABI_MAX_VERTEX_ATTRIBS; ai++) {
                     if ((fe->vertex_input.enabled_attrib_mask & (1u << ai)) != 0u &&
@@ -778,26 +791,90 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     MGLVertexBindingDesc compact_b[MGL_ABI_MAX_VERTEX_BINDINGS];
                     memset(compact_b, 0, sizeof(compact_b));
                     uint32_t compact_n = 0u;
-                    uint16_t new_used = 0u;
+                    uint32_t new_used = 0u;
                     for (uint32_t ai = 0u; ai < MGL_ABI_MAX_VERTEX_ATTRIBS; ai++) {
                         if ((fe->vertex_input.enabled_attrib_mask & (1u << ai)) == 0u) continue;
+                        MGLVertexBindingDesc src_val;
                         const MGLVertexBindingDesc *src = NULL;
                         if ((conv_attrib_mask & (1u << ai)) != 0u) {
                             src = &conv_bindings[ai];
                         } else {
                             const uint32_t old_bi = fe->vertex_input.attribs[ai].binding_index;
-                            if (old_bi >= MGL_ABI_MAX_VERTEX_BINDINGS) continue;
-                            src = &fe->vertex_input.bindings[old_bi];
+                            if (old_bi < MGL_ABI_MAX_VERTEX_BINDINGS) {
+                                src = &fe->vertex_input.bindings[old_bi];
+                            } else if (old_bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS) {
+                                memset(&src_val, 0, sizeof(src_val));
+                                const BufferBinding *b = &vao->bindings[old_bi];
+                                Buffer *vbuf = b->buffer;
+                                uint32_t vstride = (uint32_t)b->stride;
+                                uint32_t vdivisor = b->divisor;
+                                uint64_t voffset = (uint64_t)b->offset;
+                                if (!vbuf && fallback_attrib[old_bi]) {
+                                    const VertexAttrib *fa = fallback_attrib[old_bi];
+                                    vbuf = fa->buffer;
+                                    if (vstride == 0u) vstride = (uint32_t)fa->stride;
+                                    if (vdivisor == 0u) vdivisor = fa->divisor;
+                                    if (voffset == 0u) voffset = (uint64_t)fa->binding_offset;
+                                }
+                                if (vbuf) {
+                                    src_val.buffer_id =
+                                        (MGLResourceId)mglRenderBufferEnsureV2ResourceId(vbuf);
+                                }
+                                src_val.stride = vstride;
+                                src_val.divisor = vdivisor;
+                                src_val.offset = voffset;
+                                if (vbuf && b->buffer != NULL && vstride == 0u) {
+                                    src_val.reserved = 1u;
+                                }
+                                src = &src_val;
+                            } else {
+                                continue;
+                            }
                         }
                         uint32_t mapped = MGL_ABI_MAX_VERTEX_BINDINGS;
+                        uint32_t cur_rel = fe->vertex_input.attribs[ai].relative_offset;
                         for (uint32_t ci = 0u; ci < compact_n; ci++) {
                             if (compact_b[ci].buffer_id == src->buffer_id &&
                                 compact_b[ci].stride == src->stride &&
                                 compact_b[ci].divisor == src->divisor &&
-                                compact_b[ci].offset == src->offset &&
                                 compact_b[ci].reserved == src->reserved) {
-                                mapped = ci;
-                                break;
+                                if (compact_b[ci].offset == src->offset) {
+                                    mapped = ci;
+                                    break;
+                                }
+                                /* Coalesce bindings into one Metal buffer slot when
+                                 * offset delta fits safely in attribute relative_offset. */
+                                if (src->offset >= compact_b[ci].offset) {
+                                    const uint64_t delta = src->offset - compact_b[ci].offset;
+                                    if (delta + cur_rel <= 65535ull) {
+                                        fe->vertex_input.attribs[ai].relative_offset =
+                                            (uint32_t)(cur_rel + delta);
+                                        mapped = ci;
+                                        break;
+                                    }
+                                } else {
+                                    const uint64_t delta = compact_b[ci].offset - src->offset;
+                                    bool can_shift = true;
+                                    for (uint32_t prev = 0u; prev < ai; prev++) {
+                                        if ((fe->vertex_input.enabled_attrib_mask & (1u << prev)) == 0u) continue;
+                                        if (fe->vertex_input.attribs[prev].binding_index != ci) continue;
+                                        if (delta + fe->vertex_input.attribs[prev].relative_offset > 65535ull) {
+                                            can_shift = false;
+                                            break;
+                                        }
+                                    }
+                                    if (can_shift) {
+                                        for (uint32_t prev = 0u; prev < ai; prev++) {
+                                            if ((fe->vertex_input.enabled_attrib_mask & (1u << prev)) == 0u) continue;
+                                            if (fe->vertex_input.attribs[prev].binding_index == ci) {
+                                                fe->vertex_input.attribs[prev].relative_offset += (uint32_t)delta;
+                                            }
+                                        }
+                                        compact_b[ci].offset = src->offset;
+                                        mapped = ci;
+                                        break;
+                                    }
+                                }
                             }
                         }
                         if (mapped == MGL_ABI_MAX_VERTEX_BINDINGS &&
@@ -808,7 +885,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         if (mapped < MGL_ABI_MAX_VERTEX_BINDINGS) {
                             fe->vertex_input.attribs[ai].binding_index = (uint8_t)mapped;
                             if (compact_b[mapped].buffer_id != 0u)
-                                new_used |= (uint16_t)(1u << mapped);
+                                new_used |= (1u << mapped);
                         }
                     }
                     memcpy(fe->vertex_input.bindings, compact_b, sizeof(compact_b));
@@ -1882,6 +1959,9 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 tmp.draw_buffers[i] =
                     ((ctx->state.draw_buffers)[i] != GL_NONE) ? (uint8_t)i : 0xFFu;
             }
+            if (!(ctx->caps).framebuffer_srgb) {
+                tmp.color[0].pad[1] |= (1u << 1);
+            }
         } else {
             tmp.is_default_fbo = 0u;
             tmp.width = (uint32_t)(fbo->default_width > 0 ? fbo->default_width : 0);
@@ -1914,6 +1994,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                             (uint32_t)t->target, t->samples, &ns, &sb);
                         tmp.color[i].gl_format = (uint32_t)t->internalformat;
                         if (sb) tmp.color[i].pad[1] |= 1u;
+                        if (!(ctx->caps).framebuffer_srgb) tmp.color[i].pad[1] |= (1u << 1);
                         if (tmp.width == 0u) tmp.width = t->width;
                         if (tmp.height == 0u) tmp.height = t->height;
                         if (ns > tmp.samples) tmp.samples = (uint16_t)ns;

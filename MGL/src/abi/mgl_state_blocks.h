@@ -30,7 +30,7 @@ MGL_ABI_STATIC_ASSERT(sizeof(MGLSamplerWrapSlot) == 52, "MGLSamplerWrapSlot layo
 
 #define MGL_ABI_MAX_COLOR_ATTACHMENTS 8u
 #define MGL_ABI_MAX_VIEWPORTS 16u
-#define MGL_ABI_MAX_VERTEX_ATTRIBS 16u
+#define MGL_ABI_MAX_VERTEX_ATTRIBS 30u
 #define MGL_ABI_MAX_VERTEX_BINDINGS 16u
 #define MGL_ABI_MAX_STAGES 6u
 #define MGL_ABI_MAX_STAGE_TEXTURES 64u
@@ -152,8 +152,9 @@ typedef struct MGLVertexBindingDesc {
 typedef struct MGLBlockVertexInput {
     uint64_t             content_hash;
     MGLResourceId        element_buffer_id;
-    uint16_t             enabled_attrib_mask;
-    uint16_t             used_binding_mask;
+    uint32_t             reserved_pad;
+    uint32_t             enabled_attrib_mask;
+    uint32_t             used_binding_mask;
     MGLVertexAttribDesc  attribs[MGL_ABI_MAX_VERTEX_ATTRIBS];
     MGLVertexBindingDesc bindings[MGL_ABI_MAX_VERTEX_BINDINGS];
 } MGLBlockVertexInput;
@@ -253,7 +254,7 @@ MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockRaster) == 40, "MGLBlockRaster layout check
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockDepthStencil) == 88, "MGLBlockDepthStencil layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockBlend) == 296, "MGLBlockBlend layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockViewport) == 1040, "MGLBlockViewport layout check");
-MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockVertexInput) == 656, "MGLBlockVertexInput layout check");
+MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockVertexInput) == 888, "MGLBlockVertexInput layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockProgram) == 64, "MGLBlockProgram layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockResources) == 5520, "MGLBlockResources layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockUniforms) == 40, "MGLBlockUniforms layout check");
