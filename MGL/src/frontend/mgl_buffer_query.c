@@ -10,8 +10,9 @@
  * externally visible.
  */
 
-#include "mgl_buffer_map.h"
 #include <stdbool.h>
+#include <stddef.h>
+#include "mgl_types_buffer.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_buffer.h"
 

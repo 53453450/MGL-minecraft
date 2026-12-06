@@ -148,7 +148,7 @@ void mglBindTexture(GLMContext ctx, GLenum target, GLuint texture)
         (ctx->state.active_textures[active_texture]) = ptr;
     }
     mglUpdateTextureUnitActiveMask(ctx, active_texture);
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
 
     mglTraceTextureUnitState(ctx, ptr ? "BindTexture" : "BindTexture.unbindTarget", active_texture, target, texture, (ctx->state.active_textures[active_texture]));
 }
@@ -248,7 +248,7 @@ void mglBindImageTexture(GLMContext ctx, GLuint unit, GLuint texture, GLint leve
             mglRendererFlushImageUnitSlice(ctx, unit);
         }
         mglResetImageUnit(iu);
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_IMAGE_UNIT_STATE);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
         return;
     }
 
@@ -447,7 +447,7 @@ void mglBindImageTexture(GLMContext ctx, GLuint unit, GLuint texture, GLint leve
     mglImageUnitBackendRelease(&(ctx->state.image_units)[unit]);
     (ctx->state.image_units)[unit] = unit_params;
 
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_IMAGE_UNIT_STATE);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     mglRendererPrepareImageUnitSlice(ctx, unit);
 }
 
@@ -532,7 +532,7 @@ void mglDeleteTextures(GLMContext ctx, GLsizei n, const GLuint *textures)
 
                 if (cleared_unit) {
                     mglUpdateTextureUnitActiveMask(ctx, (GLuint)i);
-                    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX_BINDING);
+                    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
                 }
             }
 
@@ -542,7 +542,7 @@ void mglDeleteTextures(GLMContext ctx, GLsizei n, const GLuint *textures)
                 {
                     mglResetImageUnit(&(ctx->state.image_units)[i]);
 
-                    mglMarkStateDirtyBits(&ctx->state, DIRTY_IMAGE_UNIT_STATE);
+                    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
                 }
             }
 
@@ -556,7 +556,7 @@ void mglDeleteTextures(GLMContext ctx, GLsizei n, const GLuint *textures)
              * crashes in later draw calls that scan FBO attachments. */
             mglHashTableForEach(&(ctx->objects.framebuffer_table),
                                 mglDetachTextureFromFramebuffers, tex);
-            mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO | DIRTY_TEX);
+            mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RESOURCES);
 
             deleteHashElement(&(ctx->objects.texture_table), name);
             if (mglTextureViewUnlink(ctx, tex)) {
@@ -708,7 +708,7 @@ void mglBindImageTextures(GLMContext ctx, GLuint first, GLsizei count, const GLu
                             format);
     }
 
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_IMAGE_UNIT_STATE);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 }
 
 void mglClientActiveTexture(GLMContext ctx, GLenum texture)
@@ -744,7 +744,7 @@ void mglActiveTexture(GLMContext ctx, GLenum texture)
     }
 
     (ctx->state.active_texture) = unit;
-    mglMarkRendererDirtyBits(&ctx->state, DIRTY_TEX_BINDING);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     mglTraceTextureUnitState(ctx, "ActiveTexture", unit, 0, 0, (ctx->state.active_textures[unit]));
 }
 
@@ -854,7 +854,7 @@ void mglBindTextures(GLMContext ctx, GLuint first, GLsizei count, const GLuint *
 
     (ctx->state.active_texture) = old_active_texture;
     if (any_changed) {
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
     }
 }
 
@@ -878,7 +878,7 @@ void mglBindTextureUnit(GLMContext ctx, GLuint unit, GLuint texture)
         }
         (ctx->state.active_textures[unit]) = NULL;
         mglUpdateTextureUnitActiveMask(ctx, unit);
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
         mglTraceTextureUnitState(ctx, "BindTextureUnit.unbind", unit, 0, 0, NULL);
         return;
     }
@@ -909,7 +909,7 @@ void mglBindTextureUnit(GLMContext ctx, GLuint unit, GLuint texture)
     (ctx->state.texture_units[unit].textures[index]) = ptr;
     (ctx->state.active_textures[unit]) = ptr;
     mglUpdateTextureUnitActiveMask(ctx, unit);
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
     mglTraceTextureUnitState(ctx, "BindTextureUnit", unit, ptr->target, texture, ptr);
 }
 

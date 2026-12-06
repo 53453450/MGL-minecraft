@@ -16,7 +16,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Live GL inputs for generatePipelineDescriptorState (backend never names MGLGlMachineState). */
+/* Live GL inputs for generatePipelineDescriptorState (backend never names MGLFrontendGlState). */
 typedef struct MGLPipelineDescLiveView_t {
     Framebuffer *framebuffer;
     uint32_t max_color_attachments;
@@ -47,8 +47,8 @@ void mglFillSamplerWrapTableFromUnits(Program *prog, int stage,
 /* 1 if any sampler slot used by prog/stage has GL_MIN/GL_MAX reduction. */
 int mglProgramBoundSamplersNeedReduction(GLMContext ctx, Program *prog,
                                         int stage);
-MGLGlMachineState *mglPdState(const MGLRendererStateAreas *areas) /* C5-EXEMPT: read helper for the write side */;
-MGLGlMachineState *mglPdStateView(const MGLRendererStateView *view);
+MGLFrontendGlState *mglPdState(const MGLRendererStateAreas *areas) /* C5-EXEMPT: read helper for the write side */;
+MGLFrontendGlState *mglPdStateView(const MGLRendererStateView *view);
 void *mglRenderPassDefaultDrawBufferAttachment(    MGLRendererBackendHandle *backend, GLuint drawBufferIndex,    MGLRendererBackendDefaultDrawBufferAttachmentKind kind);
 bool mglRenderPassGetPersistentState(    const MGLCommandState *commandState,    MGLRenderPassState *stateOut);
 void *mglRenderPassTextureFromSnapshot(    const MGLRenderPassState *state,    uint32_t attachmentKind,    size_t colorIndex);
@@ -84,7 +84,7 @@ uint64_t mglPdRenderTargetHeightFor(const MGLCommandState *commandState);
 /* Explicit view for mglRenderPassBindDrawBuiltinSlotsWithView: lets the
  * op-stream batch path bind built-in shader slots from recorded batch
  * fields + op-stream texture/sampler tables without constructing a merged
- * MGLGlMachineState copy. */
+ * MGLFrontendGlState copy. */
 typedef struct MGLDrawBuiltinSlotsView {
     Program *vertex_program;
     Program *fragment_program;

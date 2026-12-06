@@ -45,36 +45,11 @@ void mglFormatDirtyBits(uint32_t bits, char *dst, size_t dstSize)
     if (!dst || dstSize == 0) {
         return;
     }
-
-    dst[0] = '\0';
     if (bits == 0) {
         snprintf(dst, dstSize, "none");
         return;
     }
-
-    bool first = true;
-    size_t used = 1;  /* track length to avoid O(n^2) strlen */
-    if (bits & DIRTY_VAO) mglAppendFlagName(dst, dstSize, &used, "VAO", &first);
-    if (bits & DIRTY_STATE) mglAppendFlagName(dst, dstSize, &used, "STATE", &first);
-    if (bits & DIRTY_BUFFER) mglAppendFlagName(dst, dstSize, &used, "BUFFER", &first);
-    if (bits & DIRTY_TEX) mglAppendFlagName(dst, dstSize, &used, "TEX", &first);
-    if (bits & DIRTY_TEX_PARAM) mglAppendFlagName(dst, dstSize, &used, "TEX_PARAM", &first);
-    if (bits & DIRTY_TEX_BINDING) mglAppendFlagName(dst, dstSize, &used, "TEX_BINDING", &first);
-    if (bits & DIRTY_SAMPLER) mglAppendFlagName(dst, dstSize, &used, "SAMPLER", &first);
-    if (bits & DIRTY_SHADER) mglAppendFlagName(dst, dstSize, &used, "SHADER", &first);
-    if (bits & DIRTY_PROGRAM) mglAppendFlagName(dst, dstSize, &used, "PROGRAM", &first);
-    if (bits & DIRTY_FBO) mglAppendFlagName(dst, dstSize, &used, "FBO", &first);
-    if (bits & DIRTY_DRAWABLE) mglAppendFlagName(dst, dstSize, &used, "DRAWABLE", &first);
-    if (bits & DIRTY_RENDER_STATE) mglAppendFlagName(dst, dstSize, &used, "RENDER_STATE", &first);
-    if (bits & DIRTY_ALPHA_STATE) mglAppendFlagName(dst, dstSize, &used, "ALPHA_STATE", &first);
-    if (bits & DIRTY_IMAGE_UNIT_STATE) mglAppendFlagName(dst, dstSize, &used, "IMAGE_UNIT", &first);
-    if (bits & DIRTY_BUFFER_BASE_STATE) mglAppendFlagName(dst, dstSize, &used, "BUFFER_BASE", &first);
-    if (bits & DIRTY_ALL_BIT) mglAppendFlagName(dst, dstSize, &used, "ALL_BIT", &first);
-    if (bits == DIRTY_ALL) mglAppendFlagName(dst, dstSize, &used, "ALL", &first);
-
-    if (first) {
-        snprintf(dst, dstSize, "0x%x", bits);
-    }
+    snprintf(dst, dstSize, "0x%x", bits);
 }
 
 /* === MIP diagnostic gate / transition latch ===

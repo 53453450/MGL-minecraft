@@ -277,7 +277,7 @@ static void test_r3_draw_state(void)
     /* Simulate independent temporary host state storage without shallow-copying
      * HashTables (those aliases would dangle after destroy). */
     GLint live_vp0 = ctx->state.viewport[0];
-    MGLGlMachineState scratch;
+    MGLFrontendGlState scratch;
     memset(&scratch, 0, sizeof(scratch));
     scratch.viewport[0] = 99;
     scratch.viewport[1] = ctx->state.viewport[1];

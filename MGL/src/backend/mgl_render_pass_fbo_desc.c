@@ -17,7 +17,6 @@
 #include "mgl_render_pass_manager_ops.h"
 #include "mgl_render_pass_ops_shared.h"
 #include "mgl_rt_sync.h"   /* mglRenderTargetMarkGPUAuthoritative */
-#include "mgl_buffer_map.h"           /* map / dirty base buffers */
 #include "mgl_texture_bind.h"          /* mglRendererBindMTLTexture */
 #include "mgl_draw_issue.h"
 #include "mgl_sync.h"                 /* MGLMetalAttachmentSubresource */

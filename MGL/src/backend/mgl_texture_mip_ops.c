@@ -33,7 +33,6 @@
 #include "mgl_texture_bind.h"          /* mglRendererBindMTLTexture */
 #include "mgl_texture_compat.h"     /* mglTextureLevelHasUploadableCPUData */
 #include "mgl_trace_log.h"
-#include "mgl_dirty_bits.h"
 
 #include "mgl_render_api_command.h"
 

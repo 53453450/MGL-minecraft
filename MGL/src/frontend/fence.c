@@ -649,9 +649,6 @@ void mglMemoryBarrier(GLMContext ctx, GLbitfield barriers)
         (barriers & cpu_visible_bits)) {
         mglFlushCommandBuffer(ctx);
         mglRendererFlush(ctx, true);
-    } else if (!ctx->fe_recorder || !mglRenderV2PacketPathEnabled()) {
-        mglFlushCommandBuffer(ctx);
-        mglRendererInvalidateRenderPass(ctx);
     }
     /* MGL_SYNC_STRICT: mglFlushCommandBuffer + mtlFlush(ctx, true)
      * (commit + waitUntilCompleted) already ran here, a conservative path

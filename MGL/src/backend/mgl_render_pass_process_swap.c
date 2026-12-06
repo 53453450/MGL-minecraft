@@ -17,7 +17,6 @@
 #include "mgl_render_pass_manager_ops.h"
 #include "mgl_render_pass_ops_shared.h"
 #include "mgl_rt_sync.h"   /* mglRenderTargetMarkGPUAuthoritative */
-#include "mgl_buffer_map.h"           /* map / dirty base buffers */
 #include "mgl_texture_bind.h"          /* mglRendererBindMTLTexture */
 #include "mgl_sync.h"                 /* MGLMetalAttachmentSubresource */
 #include "mgl_renderer_backend.h"     /* default draw buffer attachments */
@@ -564,19 +563,6 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
 
         void *commandBufferToCommit =
             mglPassManagerDetachCurrentCommandBufferForSubmission(manager);
-        /* Sweep the bound buffer maps so base/attrib/uniform/SSBO buffers that
-         * were encoded this frame keep their pool slots pinned for the committed
-         * command buffer (copy-on-write snapshot reuse). */
-        BufferMapList *boundLists[3] = {
-            &mglPdStateView(&areas)->vertex_buffer_map_list,
-            &mglPdStateView(&areas)->fragment_buffer_map_list,
-            &mglPdStateView(&areas)->compute_buffer_map_list,
-        };
-        for (int li = 0; li < 3; ++li) {
-            for (GLuint mi = 0; mi < boundLists[li]->count; ++mi) {
-                mglNoteBufferEncoded(boundLists[li]->buffers[mi].buf);
-            }
-        }
         MglPdCommitSwapCtx commitCtx = {commandBufferToCommit, swapCall,
                                         traceSwap ? 1 : 0};
         if (!mglPlatformShellGuardedCallCtx(renderer, "command buffer commit",
@@ -640,7 +626,8 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
             return;
         }
         mglRendererSetDefaultDrawableWritten(renderer, 0);
-        mglContextMarkRendererDirtyBits(areas.ctx, DIRTY_FBO | DIRTY_RENDER_STATE);
+        mglContextMarkFeDirty(areas.ctx,
+                              MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE);
         if (timeSwap) {
             const double swapElapsedUs =
                 (mglTraceClockNS() - swapStartNS) / 1000.0;

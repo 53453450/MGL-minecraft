@@ -535,6 +535,10 @@ typedef struct Program_t {
     uint32_t plain_uniform_mutation_epoch;
     char *debug_label;
 } Program;
+/* Per-object dirty flags for Program and Shader records. */
+#define MGL_PROGRAM_DIRTY_BIT 1u
+#define MGL_SHADER_DIRTY_BIT  1u
+
 /* Dirty-bit bookkeeping for the program record. */
 static inline void mglProgramClearDirtyFlags(Program *program, uint32_t bits)
 {

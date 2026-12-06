@@ -95,7 +95,139 @@ struct MGLBlockPool;
 struct MGLFrontendState;
 struct MGLRecorder;
 #include "mgl_types_sync.h"
-#include "mgl_types_state.h"
+
+/* Frontend GL object name tables (GLMContextRec.objects). */
+typedef struct MGLGlObjectTables {
+    HashTable sync_table;
+    HashTable vao_table;
+    HashTable buffer_table;
+    HashTable texture_table;
+    HashTable shader_table;
+    HashTable program_table;
+    HashTable program_pipeline_table;
+    HashTable transform_feedback_table;
+    HashTable renderbuffer_table;
+    HashTable framebuffer_table;
+    HashTable sampler_table;
+} MGLGlObjectTables;
+
+/* GL error queue (GL 4.6 §2.5, GLMContextRec.errors). */
+#ifndef MGL_ERROR_QUEUE_SIZE
+#define MGL_ERROR_QUEUE_SIZE 16
+#endif
+typedef struct MGLGlErrorQueue {
+    GLenum error;
+    GLenum error_queue[MGL_ERROR_QUEUE_SIZE];
+    GLuint error_head;
+    GLuint error_count;
+    GLuint error_raises;
+} MGLGlErrorQueue;
+
+/* Pixel pack/unpack store (GLMContextRec.pixel). */
+typedef struct MGLGlPixelStore {
+    PixelStore pack;
+    PixelStore unpack;
+} MGLGlPixelStore;
+
+/* Hints / conditional-render / sync naming (GLMContextRec.misc). */
+typedef struct MGLGlMisc {
+    GLMHints hints;
+    GLboolean conditional_render_active;
+    GLboolean conditional_render_skip;
+    GLuint conditional_render_query;
+    GLenum conditional_render_mode;
+    GLboolean query_depth_known;
+    GLfloat query_depth_value;
+    GLsizei sync_name;
+} MGLGlMisc;
+
+/* V2 frontend state-block invalidation masks (aligned 1-to-1 with MGLBlockKind). */
+#define MGL_FE_DIRTY_RASTER        (1u << 0)
+#define MGL_FE_DIRTY_DEPTH_STENCIL (1u << 1)
+#define MGL_FE_DIRTY_BLEND         (1u << 2)
+#define MGL_FE_DIRTY_VIEWPORT      (1u << 3)
+#define MGL_FE_DIRTY_VERTEX_INPUT  (1u << 4)
+#define MGL_FE_DIRTY_PROGRAM       (1u << 5)
+#define MGL_FE_DIRTY_RESOURCES     (1u << 6)
+#define MGL_FE_DIRTY_UNIFORMS      (1u << 7)
+#define MGL_FE_DIRTY_FRAMEBUFFER   (1u << 8)
+#define MGL_FE_DIRTY_MISC          (1u << 9)
+#define MGL_FE_DIRTY_RENDER_STATE  (MGL_FE_DIRTY_RASTER | MGL_FE_DIRTY_DEPTH_STENCIL | \
+                                    MGL_FE_DIRTY_BLEND | MGL_FE_DIRTY_VIEWPORT | MGL_FE_DIRTY_MISC)
+#define MGL_FE_DIRTY_ALL           ((1u << 10) - 1u)
+
+/* Frontend-owned GL bindings & glGet* parameter store feeding MGLFrontendState. */
+typedef struct MGLFrontendGlState {
+    GLuint draw_buffer;
+    GLsizei draw_buffer_count;
+    GLenum draw_buffers[MAX_COLOR_ATTACHMENTS];
+    GLuint read_buffer;
+    GLuint default_draw_buffer;
+    GLsizei default_draw_buffer_count;
+    GLenum default_draw_buffers[MAX_COLOR_ATTACHMENTS];
+    GLuint default_read_buffer;
+    GLuint max_color_attachments;
+    GLuint max_vertex_attribs;
+    GLint viewport[4];
+    GLfloat viewport_array[MGL_MAX_VIEWPORTS][4];
+    GLboolean viewport_array_set;
+    GLint scissor_box_array[MGL_MAX_VIEWPORTS][4];
+    GLboolean scissor_box_defined;
+    GLdouble depth_range_array[MGL_MAX_VIEWPORTS][2];
+    GLfloat color_clear_value[4];
+
+    Buffer *buffers[MAX_BINDABLE_BUFFERS];
+    Buffer *default_vao_element_array_buffer;
+    ProxyTextureQueryState proxy_texture_query[_MAX_TEXTURE_TYPES];
+
+    VertexArray *vao;
+    Texture     *tex;
+    Renderbuffer *renderbuffer;
+    Framebuffer *framebuffer;
+    Framebuffer *readbuffer;
+
+    GLuint      active_texture;
+    unsigned    active_texture_mask[4];
+    Texture     *active_textures[TEXTURE_UNITS];
+    TextureUnit texture_units[TEXTURE_UNITS];
+    Sampler     *texture_samplers[TEXTURE_UNITS];
+    ImageUnit   image_units[TEXTURE_UNITS];
+
+    Shader      *shaders[_MAX_SHADER_TYPES];
+    Program     *program;
+    GLuint      program_name;
+    ProgramPipeline *program_pipeline;
+    TransformFeedback *transform_feedback;
+
+    BufferBase  buffer_base[_MAX_BUFFER_TYPES];
+    CurrentVertexAttrib current_vertex_attrib[MAX_ATTRIBS];
+
+    /* V2 frontend state-block sync latches read by mglContextSyncFeBlocks. */
+    uint8_t  vertex_layout_dirty;
+    uint32_t active_sampled_texture_unit_mask[4];
+    uint8_t  active_sampled_texture_unit_mask_valid;
+    uint64_t fe_prog_gen;
+    uint64_t fe_res_gen;
+    uint64_t fe_fbo_gen;
+
+    GLMParams   var;
+} MGLFrontendGlState;
+
+static inline void mglFeMarkDirty(MGLFrontendGlState *state, uint32_t mask)
+{
+    if (!state || mask == 0u) return;
+    if ((mask & MGL_FE_DIRTY_VERTEX_INPUT) != 0u)
+        state->vertex_layout_dirty = 1u;
+    if ((mask & MGL_FE_DIRTY_PROGRAM) != 0u) {
+        state->active_sampled_texture_unit_mask_valid = 0u;
+        state->fe_prog_gen++;
+    }
+    if ((mask & (MGL_FE_DIRTY_PROGRAM | MGL_FE_DIRTY_RESOURCES)) != 0u)
+        state->fe_res_gen++;
+    if ((mask & MGL_FE_DIRTY_FRAMEBUFFER) != 0u)
+        state->fe_fbo_gen++;
+}
+
 #include "mgl_renderer_backend.h"
 #include "mgl_bindless.h"
 
@@ -104,7 +236,7 @@ static_assert(_TEXTURE_BUFFER == _TEXTURE_BUFFER_TARGET, "_TEXTURE_BUFFER != _TE
 static_assert(TEXTURE_UNITS == 128, "active_texture_mask relies on this");
 
 /* Query objects and active slots are context-local (GL 4.6 §2.1 / §4.2).
- * Do not place them in shareable MGLGlMachineState / ShareGroup tables (A02). */
+ * Do not place them in ShareGroup tables (A02). */
 #define MGL_QUERY_TARGET_SLOT_COUNT 20u
 #define MGL_QUERY_MAX_INDEX 4u
 
@@ -134,7 +266,7 @@ typedef struct GLMContextRec_t {
      * context), so a single image can carry either kind of context. */
     struct GLMDispatchTable dispatch;
 
-    MGLGlMachineState    state;
+    MGLFrontendGlState   state;
     /* D: GL object name tables (moved out of the machine-state blob). */
     MGLGlObjectTables    objects;
     /* D: GL error queue (was inside the machine-state blob). */
@@ -344,12 +476,8 @@ extern "C" {
 /* Synchronize modified GL state into ctx->fe_state working copy blocks. */
 void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask);
 
-/* Mark the live GL state fully dirty. Backend code uses this instead of
- * writing ctx->state.dirty_bits = DIRTY_ALL. */
-void mglContextMarkDirtyAll(GLMContext ctx);
-
-/* Assign dirty_bits without backend TUs touching MGLGlMachineState directly. */
-void mglContextSetDirtyBits(GLMContext ctx, unsigned bits);
+/* Mark v2 frontend state domains dirty from backend/platform call sites. */
+void mglContextMarkFeDirty(GLMContext ctx, uint32_t fe_dirty_mask);
 
 /* Fill a pass-match draw-state view from the context's live GL state. */
 void mglContextFillRenderPassDrawStateView(GLMContext ctx,
@@ -366,9 +494,6 @@ GLuint mglContextProgramName(GLMContext ctx);
 Texture *mglContextActiveTexture(GLMContext ctx, unsigned unit);
 Texture *mglContextTextureUnitTexture(GLMContext ctx, unsigned unit, unsigned type_index);
 Sampler *mglContextTextureSampler(GLMContext ctx, unsigned unit);
-GLbitfield mglContextDefaultFboClearBitmask(GLMContext ctx);
-void mglContextSetDefaultFboClearBitmask(GLMContext ctx, GLbitfield mask);
-void mglContextDefaultClearColor(GLMContext ctx, float out_rgba[4]);
 double mglContextDepthClearValue(GLMContext ctx);
 void mglContextSetDepthFunc(GLMContext ctx, GLenum func);
 void mglContextSetStencilFunc(GLMContext ctx, GLenum func);
@@ -379,7 +504,6 @@ unsigned mglContextActiveTextureMaskWord(GLMContext ctx, unsigned word);
 void mglContextClearActiveTextureMaskBit(GLMContext ctx, unsigned unit);
 void mglContextPatchDefaultLevels(GLMContext ctx, float outer[4], float inner[2]);
 GLuint mglContextPatchVertices(GLMContext ctx);
-void mglContextSetDirtyBitsAll(GLMContext ctx);
 BufferBaseTarget *mglContextXFBBufferBinding(GLMContext ctx, unsigned index);
 
 Framebuffer *mglContextFramebuffer(GLMContext ctx);
@@ -390,20 +514,16 @@ int mglContextScissorTestEnabled(GLMContext ctx);
 void mglContextScissorBox(GLMContext ctx, int32_t out_box[4]);
 ImageUnit *mglContextImageUnit(GLMContext ctx, unsigned unit);
 GLuint mglContextMaxImageUnits(GLMContext ctx);
-BufferMapList *mglContextVertexBufferMapList(GLMContext ctx);
-BufferMapList *mglContextFragmentBufferMapList(GLMContext ctx);
 VertexArray *mglContextVAO(GLMContext ctx);
 int mglContextCurrentVertexAttrib(GLMContext ctx, unsigned attrib,
                                   float out_xyzw[4]);
 int mglContextHasLiveState(GLMContext ctx);
 
-/* Live-state pointers for backend TUs that must not spell MGLGlMachineState.
- * Call sites should bind with __typeof__(mglPdState(...)) to keep the
- * G-no-glmstate-backend gate clean. */
+/* Live frontend state pointer accessors. */
 struct MGLRendererStateAreas;
 struct MGLRendererStateView;
-MGLGlMachineState *mglPdState(const struct MGLRendererStateAreas *areas);
-MGLGlMachineState *mglPdStateView(const struct MGLRendererStateView *view);
+MGLFrontendGlState *mglPdState(const struct MGLRendererStateAreas *areas);
+MGLFrontendGlState *mglPdStateView(const struct MGLRendererStateView *view);
 
 typedef struct MGLPassSetupSaved_t {
     Framebuffer *framebuffer;
@@ -451,10 +571,6 @@ int mglContextLoadBlendLiveSlots(GLMContext ctx, MGLBlendLiveSlot *slots,
 void mglContextStoreBlendLiveSlots(GLMContext ctx, const MGLBlendLiveSlot *slots,
                                    int slot_count, int repaired);
 
-void mglContextMarkRendererDirtyBits(GLMContext ctx, unsigned bits);
-void mglContextMarkStateDirtyBits(GLMContext ctx, unsigned bits);
-void mglContextAndNotDirtyBits(GLMContext ctx, unsigned clear_mask);
-unsigned mglContextDirtyBits(GLMContext ctx);
 GLuint mglContextSampleMaskValue(GLMContext ctx);
 GLuint mglContextMaxColorAttachments(GLMContext ctx);
 GLsizei mglContextDrawBufferCount(GLMContext ctx);

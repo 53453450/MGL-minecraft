@@ -320,8 +320,6 @@ int mglRenderBufferShadowUploadRange(
     uint64_t *out_offset,
     uint64_t *out_length);
 
-int mglRenderHasDirtyBufferBit(uint32_t dirty_bits);
-
 int mglRenderDefaultReadBufferIndex(uint32_t read_buffer, uint32_t *out);
 
 int mglRenderFBOReadBufferValid(uint32_t read_buffer, uint32_t max_color,

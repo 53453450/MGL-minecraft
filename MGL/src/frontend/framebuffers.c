@@ -394,7 +394,7 @@ static GLboolean mglFlushPendingColorClearToTexture(GLMContext ctx, FBOAttachmen
     }
 
     tex->dirty_bits |= DIRTY_TEXTURE_DATA;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_FBO);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
     att->clear_bitmask &= ~GL_COLOR_BUFFER_BIT;
 
     return GL_TRUE;
@@ -799,7 +799,7 @@ static void mglFramebufferRestoreBindingSnapshot(GLMContext ctx, const MGLFrameb
     if ((ctx->state.readbuffer)) {
         (ctx->state.readbuffer)->dirty_bits |= DIRTY_FBO_BINDING;
     }
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE);
 }
 
 static void mglNormalizeDrawBufferForFramebufferBinding(GLMContext ctx, Framebuffer *fbo)
@@ -902,7 +902,7 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
         (ctx->state.buffers)[_ELEMENT_ARRAY_BUFFER] = (ctx->state.default_vao_element_array_buffer);
         (ctx->state.var).element_array_buffer_binding =
             (ctx->state.default_vao_element_array_buffer) ? (ctx->state.default_vao_element_array_buffer)->name : 0;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
         currentVAO = NULL;
     }
     else if (currentVAO && currentVAO->magic != MGL_VAO_MAGIC)
@@ -914,7 +914,7 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
         (ctx->state.buffers)[_ELEMENT_ARRAY_BUFFER] = (ctx->state.default_vao_element_array_buffer);
         (ctx->state.var).element_array_buffer_binding =
             (ctx->state.default_vao_element_array_buffer) ? (ctx->state.default_vao_element_array_buffer)->name : 0;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     }
 
     if(framebuffer)
@@ -1033,7 +1033,7 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
                                 (int)(ctx->state.draw_buffer_count),
                                 0u,
                                 0u,
-                                (unsigned)(ctx->state.dirty_bits),
+                                0u,
                                 color0 ? (unsigned)color0->texture : 0u,
                                 color0 ? (unsigned)color0->textarget : 0u,
                                 color0 ? (unsigned)color0->level : 0u,
@@ -1078,7 +1078,7 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
         {
             ptr->dirty_bits |= DIRTY_FBO_BINDING;
         }
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE | DIRTY_PROGRAM);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE | MGL_FE_DIRTY_PROGRAM | MGL_FE_DIRTY_RESOURCES);
         mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
     }
     /* T3-1: read-only target changes intentionally omit dirty bits.
@@ -1125,7 +1125,7 @@ void mglDeleteFramebuffers(GLMContext ctx, GLsizei n, const GLuint *framebuffers
         free(fbo);
     }
     
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER);
     mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
 }
 
@@ -1844,7 +1844,7 @@ void mglDeleteRenderbuffers(GLMContext ctx, GLsizei n, const GLuint *renderbuffe
         free(rbo);
     }
 
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER);
 }
 
 void mglRenderbufferStorage(GLMContext ctx, GLenum target, GLenum internalformat, GLsizei width, GLsizei height)
@@ -1887,7 +1887,7 @@ void mglRenderbufferStorage(GLMContext ctx, GLenum target, GLenum internalformat
     tex->mipmap_levels = 1u;
 
     (ctx->state.renderbuffer)->tex = tex;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER);
 }
 
 void mglGetRenderbufferParameteriv(GLMContext ctx, GLenum target, GLenum pname, GLint *params)
@@ -2423,7 +2423,7 @@ void framebufferTexture(GLMContext ctx, GLenum target, GLenum attachment_type, G
 
     fbo->dirty_bits |= DIRTY_FBO_BINDING;
     fbo->fbo_attachment_generation++;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER);
     mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
 }
 
@@ -2632,7 +2632,7 @@ void mglFramebufferRenderbuffer(GLMContext ctx, GLenum target, GLenum attachment
 
     fbo->dirty_bits |= DIRTY_FBO_BINDING;
     fbo->fbo_attachment_generation++;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER);
     mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
 }
 
@@ -3596,7 +3596,7 @@ void mglFramebufferParameteri(GLMContext ctx, GLenum target, GLenum pname, GLint
             ERROR_RETURN(GL_INVALID_ENUM);
             return;
     }
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER);
 }
 
 /* Resolve the Texture backing an FBO attachment.  Returns NULL if the
@@ -3978,7 +3978,7 @@ void mglNamedFramebufferParameteri(GLMContext ctx, GLuint framebuffer, GLenum pn
     }
 
     fbo->dirty_bits |= DIRTY_FBO_BINDING;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER);
 }
 
 void mglNamedFramebufferTexture(GLMContext ctx, GLuint framebuffer, GLenum attachment, GLuint texture, GLint level)
@@ -4140,7 +4140,7 @@ void mglNamedFramebufferDrawBuffers(GLMContext ctx, GLuint framebuffer, GLsizei 
         fbo->dirty_bits |= DIRTY_FBO_BINDING;
         fbo->fbo_attachment_generation++;
     }
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
 }
 
@@ -4492,7 +4492,7 @@ void mglNamedRenderbufferStorage(GLMContext ctx, GLuint renderbuffer, GLenum int
     tex->mipmap_levels = 1u;
     rbo->tex = tex;
     rbo->dirty_bits |= DIRTY_RENDBUF_TEX;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER);
 }
 
 void mglNamedRenderbufferStorageMultisample(GLMContext ctx, GLuint renderbuffer, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height)

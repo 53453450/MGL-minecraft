@@ -77,7 +77,7 @@ static void mglSetCurrentVertexAttribFloat(GLMContext ctx,
 	attrib->type = GL_FLOAT;
 	attrib->integer = GL_FALSE;
 	attrib->long_attribute = GL_FALSE;
-	mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
 }
 
 static void mglSetCurrentVertexAttribInt(GLMContext ctx,
@@ -103,7 +103,7 @@ static void mglSetCurrentVertexAttribInt(GLMContext ctx,
 	attrib->type = GL_INT;
 	attrib->integer = GL_TRUE;
 	attrib->long_attribute = GL_FALSE;
-	mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
 }
 
 static void mglSetCurrentVertexAttribUInt(GLMContext ctx,
@@ -129,7 +129,7 @@ static void mglSetCurrentVertexAttribUInt(GLMContext ctx,
 	attrib->type = GL_UNSIGNED_INT;
 	attrib->integer = GL_TRUE;
 	attrib->long_attribute = GL_FALSE;
-	mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
 }
 
 static void mglSetCurrentVertexAttribDouble(GLMContext ctx,
@@ -155,7 +155,7 @@ static void mglSetCurrentVertexAttribDouble(GLMContext ctx,
 	attrib->type = GL_DOUBLE;
 	attrib->integer = GL_FALSE;
 	attrib->long_attribute = GL_TRUE;
-	mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
 }
 
 /* GL 4.6 §2.3.5 equations 2.1 (unsigned) and 2.2 (signed). */
@@ -2148,23 +2148,10 @@ static void mglBeginQueryAtIndex(GLMContext ctx, GLenum target,
 	}
 	ctx->active_query_by_target[slot][index] = id;
 
-	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+	if (ctx->fe_recorder) {
 		q->v2_ticket = mgl_next_v2_query_ticket();
 		(void)mglRecPushQueryBegin(ctx->fe_recorder, q->v2_ticket,
 		                           (uint32_t)target, index);
-		return;
-	}
-
-	/* Legacy non-v2 fallback for sample and timer queries. */
-	if (mgl_query_target_is_sample(target))
-	{
-		mglFlushCommandBuffer(ctx);
-		mglRendererBeginSampleQuery(ctx, target);
-	}
-	if (target == GL_TIME_ELAPSED)
-	{
-		mglFlushCommandBuffer(ctx);
-		mglRendererBeginTimerQuery(ctx);
 	}
 }
 
@@ -2308,13 +2295,13 @@ void mglBindFragDataLocationIndexed(GLMContext ctx, GLuint program, GLuint color
 	if (slot == ptr->frag_data_location_count)
 		ptr->frag_data_location_count++;
 
-	ptr->dirty_bits |= DIRTY_PROGRAM;
+	ptr->dirty_bits |= MGL_PROGRAM_DIRTY_BIT;
 }
 
 static void mglTransformFeedbackBindingsChanged(GLMContext ctx)
 {
 	mglBufferBaseRebuildActiveMask(&(ctx->state.buffer_base)[_TRANSFORM_FEEDBACK_BUFFER]);
-	mglMarkStateDirtyBits(&ctx->state, (DIRTY_BUFFER | DIRTY_BUFFER_BASE_STATE));
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 }
 
 /* Indexed TRANSFORM_FEEDBACK_BUFFER bindings are transform feedback object
@@ -2485,7 +2472,7 @@ void mglClipControl(GLMContext ctx, GLenum origin, GLenum depth)
 
 	(ctx->state.var.clip_origin) = origin;
 	(ctx->state.var.clip_depth_mode) = depth;
-	mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE | DIRTY_PROGRAM);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE | MGL_FE_DIRTY_PROGRAM | MGL_FE_DIRTY_RESOURCES);
 	mglContextSyncFeBlocks(ctx, 1u << 0 /* MGL_BLK_RASTER */);
 }
 
@@ -2515,7 +2502,7 @@ void mglColorMaski(GLMContext ctx, GLuint index, GLboolean r, GLboolean g, GLboo
 	(ctx->state.var.color_writemask[index][3]) = a ? GL_TRUE : GL_FALSE;
 
 	// Color write masks are part of the Metal pipeline descriptor.
-	mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE | DIRTY_ALPHA_STATE);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 2 /* MGL_BLK_BLEND */);
 }
 
@@ -3461,7 +3448,7 @@ void mglDepthRangeArrayv(GLMContext ctx, GLuint first, GLsizei count, const GLdo
 			(ctx->state.var).depth_range[0] = n;
 			(ctx->state.var).depth_range[1] = f;
 		}
-		mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+		mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 	}
 	mglContextSyncFeBlocks(ctx, 1u << 3 /* MGL_BLK_VIEWPORT */);
 }
@@ -3478,7 +3465,7 @@ void mglDepthRangeIndexed(GLMContext ctx, GLuint index, GLdouble n, GLdouble f)
 		(ctx->state.var).depth_range[0] = n;
 		(ctx->state.var).depth_range[1] = f;
 	}
-	mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 3 /* MGL_BLK_VIEWPORT */);
 }
 
@@ -3617,22 +3604,6 @@ static void mglEndQueryAtIndex(GLMContext ctx, GLenum target, GLuint index)
 		}
 		ctx->active_query_by_target[slot][index] = 0;
 		return;
-	}
-
-	/* Legacy non-v2 fallback for sample and timer queries. */
-	if (mgl_query_target_is_sample(target))
-	{
-		mglFlushCommandBuffer(ctx);
-		GLuint64 gpuResult = mglRendererEndSampleQuery(ctx);
-		q->result = (target == GL_SAMPLES_PASSED) ? gpuResult
-		                                          : (gpuResult ? 1u : 0u);
-		q->sample_result_known = GL_TRUE;
-	}
-	if (target == GL_TIME_ELAPSED)
-	{
-		mglFlushCommandBuffer(ctx);
-		q->result = mglRendererEndTimerQuery(ctx);
-		q->timer_result_known = GL_TRUE;
 	}
 
 	mgl_finish_query_result(ctx, q);
@@ -6651,7 +6622,7 @@ void mglGetQueryBufferObjecti64v(GLMContext ctx, GLuint id, GLuint buffer, GLenu
 	buf->data.dirty_bits |= DIRTY_BUFFER_DATA;
 	buf->has_initialized_data = GL_TRUE;
 	buf->ever_written = GL_TRUE;
-	mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 }
 
 void mglGetQueryBufferObjectiv(GLMContext ctx, GLuint id, GLuint buffer, GLenum pname, GLintptr offset)
@@ -6697,7 +6668,7 @@ void mglGetQueryBufferObjectiv(GLMContext ctx, GLuint id, GLuint buffer, GLenum 
 	buf->data.dirty_bits |= DIRTY_BUFFER_DATA;
 	buf->has_initialized_data = GL_TRUE;
 	buf->ever_written = GL_TRUE;
-	mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 }
 
 void mglGetQueryBufferObjectui64v(GLMContext ctx, GLuint id, GLuint buffer, GLenum pname, GLintptr offset)
@@ -6741,7 +6712,7 @@ void mglGetQueryBufferObjectui64v(GLMContext ctx, GLuint id, GLuint buffer, GLen
 	buf->data.dirty_bits |= DIRTY_BUFFER_DATA;
 	buf->has_initialized_data = GL_TRUE;
 	buf->ever_written = GL_TRUE;
-	mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 }
 
 void mglGetQueryBufferObjectuiv(GLMContext ctx, GLuint id, GLuint buffer, GLenum pname, GLintptr offset)
@@ -6787,7 +6758,7 @@ void mglGetQueryBufferObjectuiv(GLMContext ctx, GLuint id, GLuint buffer, GLenum
 	buf->data.dirty_bits |= DIRTY_BUFFER_DATA;
 	buf->has_initialized_data = GL_TRUE;
 	buf->ever_written = GL_TRUE;
-	mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 }
 
 void mglGetQueryIndexediv(GLMContext ctx, GLenum target, GLuint index, GLenum pname, GLint *params)
@@ -7546,7 +7517,8 @@ void mglMinSampleShading(GLMContext ctx, GLfloat value)
 	if (value < 0.0f) value = 0.0f;
 	if (value > 1.0f) value = 1.0f;
 	(ctx->state.var.min_sample_shading) = value;
-	mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
+	mglContextSyncFeBlocks(ctx, 1u << 9 /* MGL_BLK_MISC */);
 }
 
 void mglMultiDrawArraysIndirectCount(GLMContext ctx, GLenum mode, const void *indirect, GLintptr drawcount, GLsizei maxdrawcount, GLsizei stride)
@@ -7815,7 +7787,7 @@ void mglPopDebugGroup(GLMContext ctx)
 void mglPrimitiveRestartIndex(GLMContext ctx, GLuint index)
 {
 	(ctx->state.var.primitive_restart_index) = index;
-	mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 9 /* MGL_BLK_MISC */);
 }
 
@@ -7975,7 +7947,7 @@ void mglProvokingVertex(GLMContext ctx, GLenum mode)
 		return;
 	}
 	(ctx->state.var.provoking_vertex) = mode;
-	mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 9 /* MGL_BLK_MISC */);
 }
 
@@ -8111,7 +8083,7 @@ void mglSampleMaski(GLMContext ctx, GLuint maskNumber, GLbitfield mask)
 	 * the field without dirtying DIRTY_RENDER_STATE left the cached key stale
 	 * and let a following draw with a different mask merge into the previous
 	 * batch entry. */
-	mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 9 /* MGL_BLK_MISC */);
 }
 
@@ -8141,7 +8113,7 @@ void mglScissorArrayv(GLMContext ctx, GLuint first, GLsizei count, const GLint *
 			(ctx->state.var).scissor_box[3] = box[3];
 			(ctx->state.scissor_box_defined) = GL_TRUE;
 		}
-		mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+		mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 	}
 	mglContextSyncFeBlocks(ctx, 1u << 3 /* MGL_BLK_VIEWPORT */);
 }
@@ -8163,7 +8135,7 @@ void mglScissorIndexed(GLMContext ctx, GLuint index, GLint left, GLint bottom, G
 		(ctx->state.var).scissor_box[3] = height;
 		(ctx->state.scissor_box_defined) = GL_TRUE;
 	}
-	mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 3 /* MGL_BLK_VIEWPORT */);
 }
 
@@ -8247,7 +8219,7 @@ void mglShaderStorageBlockBinding(GLMContext ctx, GLuint program, GLuint storage
 		}
 	}
 
-	mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER_BASE_STATE | DIRTY_PROGRAM);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_PROGRAM);
 
 	/* Invalidate the buffer binding plan: glShaderStorageBlockBinding
 	 * mutates res->gl_binding, which the cached client_binding_base
@@ -8507,7 +8479,7 @@ void mglTransformFeedbackVaryings(GLMContext ctx, GLuint program, GLsizei count,
 	for (GLsizei i = count; i < (GLsizei)MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS; i++) {
 		pptr->transform_feedback_varying_names[i][0] = '\0';
 	}
-	pptr->dirty_bits |= DIRTY_PROGRAM;
+	pptr->dirty_bits |= MGL_PROGRAM_DIRTY_BIT;
 }
 
 void mglValidateProgram(GLMContext ctx, GLuint program)
@@ -9054,7 +9026,7 @@ void mglViewportIndexedf(GLMContext ctx, GLuint index, GLfloat x, GLfloat y, GLf
 	} else {
 		(ctx->state.viewport_array_set) = GL_TRUE;
 	}
-	mglMarkRendererDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 3 /* MGL_BLK_VIEWPORT */);
 }
 

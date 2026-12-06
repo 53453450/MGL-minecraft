@@ -630,7 +630,7 @@ void mglAttachShader(GLMContext ctx, GLuint program, GLuint shader)
     pptr->attached_shader_slots[index][pptr->attached_shader_counts[index]++] = sptr;
     pptr->attached_shader_mask |= (1u << index);
     sptr->refcount++;
-    pptr->dirty_bits |= DIRTY_PROGRAM;
+    pptr->dirty_bits |= MGL_PROGRAM_DIRTY_BIT;
 }
 
 void mglDetachShader(GLMContext ctx, GLuint program, GLuint shader)
@@ -737,7 +737,7 @@ void mglDetachShader(GLMContext ctx, GLuint program, GLuint shader)
             mglFreeShader(ctx, sptr);
         }
 
-        pptr->dirty_bits |= DIRTY_PROGRAM;
+        pptr->dirty_bits |= MGL_PROGRAM_DIRTY_BIT;
     }
 }
 
@@ -1132,7 +1132,7 @@ void mglUseProgram(GLMContext ctx, GLuint program)
         {
             pptr->refcount++;
         }
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_PROGRAM);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_PROGRAM | MGL_FE_DIRTY_RESOURCES);
         mglContextSyncFeBlocks(ctx, 1u << 5 /* MGL_BLK_PROGRAM */);
     }
 
@@ -1169,7 +1169,7 @@ void mglBindAttribLocation(GLMContext ctx, GLuint program, GLuint index, const G
         return;
     }
 
-    ptr->dirty_bits |= DIRTY_PROGRAM;
+    ptr->dirty_bits |= MGL_PROGRAM_DIRTY_BIT;
 }
 
 void mglGetActiveAttrib(GLMContext ctx, GLuint program, GLuint index, GLsizei bufSize, GLsizei *length, GLint *size, GLenum *type, GLchar *name)
@@ -1618,7 +1618,7 @@ void mglDeleteProgramPipelines(GLMContext ctx, GLsizei n, const GLuint *pipeline
         {
             (ctx->state.program_pipeline) = NULL;
             (ctx->state.var.program_pipeline_binding) = 0;
-            mglMarkStateDirtyBits(&ctx->state, DIRTY_PROGRAM);
+            mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_PROGRAM | MGL_FE_DIRTY_RESOURCES);
             mglContextSyncFeBlocks(ctx, 1u << 5 /* MGL_BLK_PROGRAM */);
         }
         
@@ -1652,7 +1652,7 @@ void mglBindProgramPipeline(GLMContext ctx, GLuint pipeline)
     {
         (ctx->state.program_pipeline) = NULL;
         (ctx->state.var.program_pipeline_binding) = 0;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_PROGRAM);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_PROGRAM | MGL_FE_DIRTY_RESOURCES);
         mglContextSyncFeBlocks(ctx, 1u << 5 /* MGL_BLK_PROGRAM */);
         return;
     }
@@ -1666,7 +1666,7 @@ void mglBindProgramPipeline(GLMContext ctx, GLuint pipeline)
 
     (ctx->state.program_pipeline) = ptr;
     (ctx->state.var.program_pipeline_binding) = pipeline;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_PROGRAM);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_PROGRAM | MGL_FE_DIRTY_RESOURCES);
     mglContextSyncFeBlocks(ctx, 1u << 5 /* MGL_BLK_PROGRAM */);
     /* ARB_shader_subroutine + SSO: binding a pipeline re-currentizes its
      * stage programs, so their subroutine uniforms reset to defaults
@@ -1786,7 +1786,7 @@ void mglUseProgramStages(GLMContext ctx, GLuint pipeline, GLbitfield stages, GLu
 #undef MGL_REPLACE_STAGE_SLOT
 
     pipe_ptr->validated = GL_FALSE;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_PROGRAM);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_PROGRAM | MGL_FE_DIRTY_RESOURCES);
     mglContextSyncFeBlocks(ctx, 1u << 5 /* MGL_BLK_PROGRAM */);
     /* GL 4.6 §7.10 / ARB_shader_subroutine: UseProgramStages resets the
      * subroutine uniforms of every stage it touches. */

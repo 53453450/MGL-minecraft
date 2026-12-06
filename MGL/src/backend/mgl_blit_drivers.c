@@ -54,7 +54,6 @@
 #include "mgl_metal_ref.h"        /* mglSafeReleaseMetalObj */
 #include "mgl_texture_bind.h"     /* mglRendererBindMTLTexture */
 #include "mgl_trace_log.h"         /* mglTraceLog */
-#include "mgl_dirty_bits.h"
 #include "mgl_pso_format_class.h"
 #include "mgl_texture_backend.h"
 
@@ -932,7 +931,7 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
         mglBdSyncCopyTexSubImageCPU(renderer, tex, dest_texture, slice, level,
                                     xoffset, yoffset, width, height);
         tex->dirty_bits &= ~(DIRTY_TEXTURE_DATA | DIRTY_TEXTURE_LEVEL);
-        mglContextMarkRendererDirtyBits(glm_ctx, DIRTY_TEX | DIRTY_TEX_BINDING);
+        mglContextMarkFeDirty(glm_ctx, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
         return true;
     }
 
@@ -981,7 +980,7 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
     mglBdSyncCopyTexSubImageCPU(renderer, tex, dest_texture, slice, level,
                                 xoffset, yoffset, width, height);
     tex->dirty_bits &= ~(DIRTY_TEXTURE_DATA | DIRTY_TEXTURE_LEVEL);
-    mglContextMarkRendererDirtyBits(glm_ctx, DIRTY_TEX | DIRTY_TEX_BINDING);
+    mglContextMarkFeDirty(glm_ctx, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
     return true;
 }
 
@@ -2570,7 +2569,7 @@ void mglBlitCopyTexSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
                                 yoffset, width, height);
     tex->dirty_bits &= ~(DIRTY_TEXTURE_DATA | DIRTY_TEXTURE_LEVEL);
     if (glm_ctx) {
-        mglContextMarkRendererDirtyBits(glm_ctx, DIRTY_TEX | DIRTY_TEX_BINDING);
+        mglContextMarkFeDirty(glm_ctx, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
     }
 }
 

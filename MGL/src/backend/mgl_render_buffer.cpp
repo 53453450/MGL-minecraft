@@ -448,10 +448,6 @@ int mglRenderFillDefaultTessFactorBuffer(
     return 0;
 }
 
-int mglRenderHasDirtyBufferBit(uint32_t dirty_mask) {
-    return (dirty_mask & DIRTY_BUFFER) ? 1 : 0;
-}
-
 int mglRenderDefaultReadBufferIndex(uint32_t read_buffer, uint32_t *out) {
     uint32_t idx = 0u;
     const int known = mglDrawBufferDefaultSlot(read_buffer, &idx) ? 1 : 0;

@@ -548,7 +548,7 @@ Texture *getTex(GLMContext ctx, GLuint name, GLenum target)
             }
             (ctx->state.texture_units[active_texture].textures[index]) = ptr;
             mglUpdateTextureUnitActiveMask(ctx, active_texture);
-            mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX_BINDING);
+            mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
             fprintf(stderr, "MGL: Created default texture for target 0x%x\n", target);
         }
     }

@@ -2905,7 +2905,7 @@ bool mglStoreCompressedTextureImageForTex(GLMContext ctx,
     tex->num_levels = MAX(tex->num_levels, (GLuint)level + 1u);
     tex->complete = GL_TRUE;
     tex->dirty_bits |= DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
     return true;
 }
 bool mglCompressedSubImageUpdate(GLMContext ctx,
@@ -3052,7 +3052,7 @@ bool mglCompressedSubImageUpdate(GLMContext ctx,
     lvl->last_src_ptr = resolved_src;
     lvl->last_src_hash = resolved_src ? mglHashBytesSampled(resolved_src, (size_t)imageSize) : 0ull;
     tex->dirty_bits |= DIRTY_TEXTURE_DATA;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
     return true;
 }
 bool mglCopyTextureSubImageValidate(GLMContext ctx,

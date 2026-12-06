@@ -1773,7 +1773,7 @@ void mglClearTexImage(GLMContext ctx, GLuint texture, GLint level, GLenum format
             mglSparseZeroUncommitted(tex, 0, level, 0, 0, 0, width, height, depth);
         }
         tex->dirty_bits |= DIRTY_TEXTURE_DATA;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
         return;
     }
     
@@ -1915,7 +1915,7 @@ void mglClearTexSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xoff
                 }
             }
             tex->dirty_bits |= DIRTY_TEXTURE_DATA;
-            mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+            mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
             return;
         }
     } else if (mglClearTextureLevelCPU(lvl, tex->internalformat, xoffset, yoffset, zoffset, width, height, depth, format, type, data)) {
@@ -1924,7 +1924,7 @@ void mglClearTexSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xoff
                                      width, height, depth);
         }
         tex->dirty_bits |= DIRTY_TEXTURE_DATA;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
         return;
     }
 

@@ -200,7 +200,7 @@ void generateMipmaps(GLMContext ctx, GLuint texture, GLenum target)
             ptr->dirty_bits |= DIRTY_TEXTURE_DATA;
         }
     }
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
 
     /* Single-path v2 mipmap generation when Metal storage already holds the
      * full mip chain and needs no CPU upload; otherwise drain v2 first so
@@ -712,7 +712,7 @@ bool mglTextureStorageMultisampleMetadata(GLMContext ctx,
         tex->view_num_layers = is_array ? (GLuint)depth : 1u;
     }
     tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
 
     /* Commitment looks up the placement heap, so a sparse multisample
      * texture has to exist before TexPageCommitment. */
@@ -1553,7 +1553,7 @@ bool createTextureLevel(GLMContext ctx, Texture *tex, GLuint face, GLint level, 
                 tex->depth = (GLuint)depth;
                 tex->complete = false;
                 tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
-                mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+                mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
 
                 /* The chain is now rooted at the real base, so the capacity
                  * must cover the full base-derived chain. */
@@ -1704,7 +1704,7 @@ bool createTextureLevel(GLMContext ctx, Texture *tex, GLuint face, GLint level, 
         tex->faces[face].levels[level].complete = false;
         tex->complete = false;
         tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
         return true;
     }
 
@@ -1725,7 +1725,7 @@ bool createTextureLevel(GLMContext ctx, Texture *tex, GLuint face, GLint level, 
         tex->faces[face].levels[level].last_src_hash = 0ull;
         tex->faces[face].levels[level].complete = true;
         tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
         return true;
     }
 
@@ -1932,7 +1932,7 @@ bool createTextureLevel(GLMContext ctx, Texture *tex, GLuint face, GLint level, 
     }
 
     tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
 
     /* Populate depth_shadow for depth internal formats so that
      * glReadPixels(GL_DEPTH_COMPONENT) can read back uploaded data. */

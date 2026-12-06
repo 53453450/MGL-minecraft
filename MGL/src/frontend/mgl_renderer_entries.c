@@ -53,9 +53,7 @@
 #include <dispatch/dispatch.h>
 
 #include "mgl_blit_drivers.h"
-#include "mgl_buffer_map.h"  /* buffer mapping + frame-generation gates */
 #include "mgl_renderer_host.h"
-#include "mgl_stage_encode_drivers.h"
 #include "mgl_renderer_ports.h"
 #include "mgl_draw_tess.h"
 #include "mgl_air_loader.h"
@@ -73,9 +71,7 @@
 #include "mgl_texture_compat.h"
 #include "mgl_trace_strategy.h"
 #include "mgl_blit_drivers.h"
-#include "mgl_buffer_map.h"  /* buffer mapping + frame-generation gates */
 #include "mgl_renderer_host.h"
-#include "mgl_stage_encode_drivers.h"
 #include "mgl_renderer_ports.h"
 #include "mgl_draw_tess.h"
 #include "mgl_air_loader.h"
@@ -116,7 +112,6 @@ static const int kMGLVerbosePipelineLogs = 0;
 #include "mgl_trace_strategy.h"
 #include "mgl_vertex_attrib_plan.h"
 #include "mgl_vertex_format.h"
-#include "mgl_size_constants.h"
 
 /* Restated from the Objective-C headers a .c file cannot include, verbatim
  * except for the BOOL -> int spelling (the other C hosts in this tree do the
@@ -453,7 +448,7 @@ Program *mglResolveProgramFromState(GLMContext ctx)
 
     ctx->state.program = resolved;
     resolved->refcount++;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_PROGRAM);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_PROGRAM | MGL_FE_DIRTY_RESOURCES);
 
     fprintf(stderr, "MGL PROGRAM RESOLVE recovered name=%u ptr=%p\n",
           (unsigned)ctx->state.program_name, resolved);
@@ -821,7 +816,7 @@ void mglLogStateSnapshot(const char *tag,
     int hasRenderEncoder =
         mglRenderEncoderOwnerHasCurrent(renderEncoderOwner) == 1;
     char dirtyNames[256];
-    mglFormatDirtyBits((uint32_t)ctx->state.dirty_bits, dirtyNames, sizeof(dirtyNames));
+    mglFormatDirtyBits(0u, dirtyNames, sizeof(dirtyNames));
 
     MGLRenderPassState renderPassState = {0};
     int hasRenderPassState = renderPassStateOwner &&
@@ -863,9 +858,9 @@ void mglLogStateSnapshot(const char *tag,
           "depth=%p(%lu %s/%s) stencil=%p(%lu %s/%s) drawable=%p tex=%p d=%lux%lu",
           tag ? tag : "snapshot",
           (unsigned)programName,
-          (unsigned)ctx->state.dirty_bits,
+          0u,
           dirtyNames,
-          (unsigned)ctx->state.clear_bitmask,
+          0u,
           (unsigned)ctx->state.draw_buffer,
           (unsigned)ctx->state.read_buffer,
           ctx->state.vao,
@@ -1001,7 +996,7 @@ void mglLogRenderPassLifecycle(const char *tag,
                 tag ? tag : "unknown",
                 (unsigned long long)call,
                 (unsigned)(ctx ? ctx->state.program_name : 0u),
-                (unsigned)(ctx ? ctx->state.dirty_bits : 0u),
+                0u,
                 (unsigned)(ctx ? ctx->state.draw_buffer : 0u),
                 (unsigned)(ctx ? ctx->state.read_buffer : 0u),
                 (unsigned)fboName,
@@ -1078,7 +1073,7 @@ static void mglRendererDropCurrentVAO(GLMContext ctx)
     ctx->state.buffers[_ELEMENT_ARRAY_BUFFER] = ctx->state.default_vao_element_array_buffer;
     ctx->state.var.element_array_buffer_binding =
         ctx->state.default_vao_element_array_buffer ? ctx->state.default_vao_element_array_buffer->name : 0;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
 }
 
 VertexArray *mglRendererGetValidatedVAO(GLMContext ctx, const char *where)
@@ -1249,7 +1244,7 @@ Framebuffer *mglRendererGetValidatedFramebuffer(GLMContext ctx, const char *wher
         }
         ctx->state.framebuffer = NULL;
         mglRendererSyncFramebufferBindingNames(ctx);
-        mglMarkStateDirtyBits(&ctx->state, (DIRTY_FBO | DIRTY_STATE));
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE);
         return NULL;
     }
 
@@ -1268,7 +1263,7 @@ Framebuffer *mglRendererGetValidatedFramebuffer(GLMContext ctx, const char *wher
     }
     ctx->state.framebuffer = NULL;
     mglRendererSyncFramebufferBindingNames(ctx);
-    mglMarkStateDirtyBits(&ctx->state, (DIRTY_FBO | DIRTY_STATE));
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE);
     return NULL;
 }
 
@@ -1337,44 +1332,6 @@ static int mglVertexAttribNeedsConvertedMetalStream(Program *program,
         }
     }
     return 0;
-}
-
-int mglRenderVertexBufferIndexForAttribute(GLMContext ctx, MGLGlMachineState *state, int attribute, const char *where)
-{
-    if (attribute < 0 || attribute >= MAX_ATTRIBS) {
-        fprintf(stderr, "MGL ERROR: getVertexBufferIndexWithAttributeSet invalid attribute=%d\n", attribute);
-        return -1;
-    }
-
-    VertexArray *vao = mglRendererGetValidatedVAO(ctx, where);
-    if (vao) {
-        int resolved = mglRendererResolveVertexAttributeBufferIndex(ctx, vao, (GLuint)attribute, where);
-        if (resolved >= 0) {
-            return resolved;
-        }
-    }
-
-    /* Legacy fallback: use cached map list if available. */
-    GLuint mapCount = state->vertex_buffer_map_list.count;
-    if (mapCount > MAX_MAPPED_BUFFERS) {
-        mapCount = MAX_MAPPED_BUFFERS;
-    }
-
-    for (GLuint i = 0; i < mapCount; i++)
-    {
-        if (state->vertex_buffer_map_list.buffers[i].attribute_mask & (0x1u << attribute)) {
-            GLuint baseIndex = state->vertex_buffer_map_list.buffers[i].buffer_base_index;
-            if (baseIndex >= kMGLMaxMetalVertexBufferCount) {
-                fprintf(stderr, "MGL ERROR: getVertexBufferIndexWithAttributeSet mapped base index out of Metal range=%u (max valid=%lu)\n",
-                      baseIndex, (unsigned long)kMGLMaxMetalVertexBufferIndex);
-                return -1;
-            }
-            return (int)baseIndex;
-        }
-    }
-
-    fprintf(stderr, "MGL ERROR: No vertex buffer mapping found for attribute %d\n", attribute);
-    return -1;
 }
 
 bool mglRenderCheckForDirtyBufferData(GLMContext ctx, BufferMapList *buffer_map_list, const char *where)

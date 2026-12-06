@@ -618,7 +618,7 @@ static void mglBindNullBufferForTarget(GLMContext ctx, GLenum target, GLint inde
         {
             bound_vao->element_array.buffer = NULL;
             bound_vao->dirty_bits |= DIRTY_VAO_BUFFER_BASE;
-            mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+            mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
         }
         else
         {
@@ -634,7 +634,7 @@ static void mglBindNullBufferForTarget(GLMContext ctx, GLenum target, GLint inde
     if ((ctx->state.buffers[index]) != NULL)
     {
         (ctx->state.buffers[index]) = NULL;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     }
     mglSetGenericBufferBinding(ctx, target, 0u);
 }
@@ -720,38 +720,6 @@ static inline GLMContext mgl_sanitize_ctx(GLMContext ctx, const char *func)
 
     fprintf(stderr, "MGL ERROR: %s recovery failed; dropping call\n", func);
     return NULL;
-}
-
-static inline void mglClearBufferMapReferences(BufferMapList *list, Buffer *ptr, GLuint name)
-{
-    (void)name;
-
-    if (!list)
-        return;
-
-    GLuint count = list->count;
-    if (count > MAX_MAPPED_BUFFERS)
-        count = MAX_MAPPED_BUFFERS;
-
-    for (GLuint i = 0; i < count; i++)
-    {
-        Buffer *candidate = list->buffers[i].buf;
-        if (candidate == ptr)
-        {
-            bzero(&list->buffers[i], sizeof(BufferMap));
-            continue;
-        }
-
-        /*
-         * Buffer deletion can encounter stale VAO/map pointers left over from
-         * earlier incorrect eager frees. Do not dereference an arbitrary
-         * candidate here; pointer equality is the only safe test.
-         */
-        if (candidate && (uintptr_t)candidate < 0x10000u)
-        {
-            bzero(&list->buffers[i], sizeof(BufferMap));
-        }
-    }
 }
 
 static inline void mglClearVAOBufferReferences(GLMContext ctx, Buffer *ptr, GLuint name)
@@ -978,7 +946,7 @@ void bufferStorage(GLMContext ctx, Buffer *ptr, GLenum target, GLuint index, GLs
     ptr->sparse_page_count = 0u;
 
     ptr->data.dirty_bits = DIRTY_BUFFER_ADDR;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 
     if (storage_flags & GL_SPARSE_STORAGE_BIT_ARB) {
         /* Spec: the entire store starts uncommitted.  Track pages so
@@ -1161,7 +1129,7 @@ bool clearBufferData(GLMContext ctx, Buffer *ptr, GLenum internalformat, GLintpt
     }
 
     ptr->data.dirty_bits |= DIRTY_BUFFER_DATA;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     mglBufferMarkWrite(ptr,
                        kInitBufferSubData,
                        offset,
@@ -1383,9 +1351,7 @@ void mglDeleteBuffers(GLMContext ctx, GLsizei n, const GLuint *buffers)
             mglHashTableForEach(&(ctx->objects.transform_feedback_table),
                                 mglDetachBufferFromTransformFeedback, ptr);
 
-            mglClearBufferMapReferences(&(ctx->state.vertex_buffer_map_list), ptr, buffer);
-            mglClearBufferMapReferences(&(ctx->state.fragment_buffer_map_list), ptr, buffer);
-            mglClearBufferMapReferences(&(ctx->state.compute_buffer_map_list), ptr, buffer);
+            (void)buffer;
 
             /* Name deletion, not immediate destruction: mark delete_status
              * and release the caller's reference.  mtl_data is released only
@@ -1413,7 +1379,7 @@ void mglDeleteBuffers(GLMContext ctx, GLsizei n, const GLuint *buffers)
              * is freed. */
             mglReleaseBufferReference(ctx, ptr);
 
-            mglMarkStateDirtyBits(&ctx->state, (DIRTY_BUFFER | DIRTY_BUFFER_BASE_STATE | DIRTY_VAO));
+            mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_VERTEX_INPUT);
     } // while(--n)
 }
 
@@ -1497,7 +1463,7 @@ void mglBindBuffer(GLMContext ctx, GLenum target, GLuint buffer)
             {
                 vao->element_array.buffer = ptr;
                 vao->dirty_bits |= DIRTY_VAO_BUFFER_BASE;
-                mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+                mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
             }
         }
         else
@@ -1514,7 +1480,7 @@ void mglBindBuffer(GLMContext ctx, GLenum target, GLuint buffer)
     if ((ctx->state.buffers[index]) != ptr)
     {
         (ctx->state.buffers[index]) = ptr;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     }
     mglSetGenericBufferBinding(ctx, target, ptr ? ptr->name : 0u);
 }
@@ -1643,7 +1609,7 @@ void mglBindBufferBase(GLMContext ctx, GLenum target, GLuint index, GLuint buffe
         mglSetGenericBufferBinding(ctx, target, 0u);
     }
 
-    mglMarkStateDirtyBits(&ctx->state, (DIRTY_BUFFER | DIRTY_BUFFER_BASE_STATE));
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 }
 
 
@@ -1760,7 +1726,7 @@ void mglBindBufferRange(GLMContext ctx, GLenum target, GLuint index, GLuint buff
          * glBindBufferRange/Base followed by target-based buffer operations. */
         (ctx->state.buffers[buffer_index]) = NULL;
         mglSetGenericBufferBinding(ctx, target, 0);
-        mglMarkStateDirtyBits(&ctx->state, (DIRTY_BUFFER | DIRTY_BUFFER_BASE_STATE));
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
         return;
     }
 
@@ -1805,7 +1771,7 @@ void mglBindBufferRange(GLMContext ctx, GLenum target, GLuint index, GLuint buff
     }
 
     mglSetGenericBufferBinding(ctx, target, buffer);
-    mglMarkStateDirtyBits(&ctx->state, (DIRTY_BUFFER | DIRTY_BUFFER_BASE_STATE));
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 }
 
 #pragma mark GL Buffer Data Functions
@@ -1816,7 +1782,7 @@ kern_return_t initBufferData(GLMContext ctx, Buffer *ptr, GLsizeiptr size, const
     size_t buffer_size;
     bool uniform_data_unchanged = false;
 
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 
     if (isUniformConstant && ptr && ptr->size == size) {
         if (size <= 0) {
@@ -2170,7 +2136,7 @@ static bool mglBufferSubDataViaV2CoW(GLMContext ctx,
     ptr->v2_pending_blit_write = 0u;
     ptr->cpu_shadow_pending = GL_FALSE;
     mglBufferMarkWrite(ptr, kInitBufferSubData, offset, size, data, src_hash_for_meta);
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     return true;
 }
 
@@ -2427,7 +2393,7 @@ void mglBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr
         }
         ptr->cpu_shadow_pending = GL_TRUE;
         ptr->data.dirty_bits |= DIRTY_BUFFER_DATA;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
         mglBufferMarkWrite(ptr,
                            kInitBufferSubData,
                            offset,
@@ -2451,7 +2417,7 @@ void mglBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr
                                 dst_after_hash,
                                 dst_after_preview,
                                 ptr->data.dirty_bits,
-                                (ctx->state.dirty_bits));
+                                0u);
         }
     }
     else
@@ -2481,7 +2447,7 @@ void mglBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr
                            data,
                            src_hash_for_meta);
         mglRendererBufferSubData(ctx, ptr, offset, size, data);
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     }
 }
 
@@ -2614,14 +2580,14 @@ void mglNamedBufferSubData(GLMContext ctx, GLuint buffer, GLintptr offset, GLsiz
             // use use metal to do the subdata call
             mglRendererBufferSubData(ctx, ptr, offset, size, data);
             ptr->cpu_shadow_pending = GL_FALSE;
-            mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+            mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
         }
         else
         {
             ptr->data.dirty_bits |= DIRTY_BUFFER_DATA;
 
             // probably shouldn't have to do this... if its not bound its an excess
-            mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+            mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
         }
     }
     else
@@ -2633,7 +2599,7 @@ void mglNamedBufferSubData(GLMContext ctx, GLuint buffer, GLintptr offset, GLsiz
                            data,
                            src_hash_for_meta);
         mglRendererBufferSubData(ctx, ptr, offset, size, data);
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     }
 }
 
@@ -2880,7 +2846,7 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
         }
     }
     dst_buf->data.dirty_bits |= DIRTY_BUFFER_DATA;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     mglBufferMarkWrite(dst_buf,
                        kInitCopyBufferSubData,
                        writeOffset,
@@ -3189,7 +3155,7 @@ GLboolean mglUnmapBuffer(GLMContext ctx, GLenum target)
 
         // this will cause the buffer to be flushed on next draw command
         ptr->data.dirty_bits |= DIRTY_BUFFER_DATA;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 
         ptr->mapped = GL_FALSE;
         ptr->access = GL_READ_WRITE;
@@ -3223,7 +3189,7 @@ GLboolean mglUnmapBuffer(GLMContext ctx, GLenum target)
         if (ptr->access_flags & GL_MAP_FLUSH_EXPLICIT_BIT) {
             ptr->cpu_shadow_pending = GL_TRUE;
         }
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     }
 
     ptr->mapped = GL_FALSE;
@@ -3289,7 +3255,7 @@ GLboolean mglUnmapNamedBuffer(GLMContext ctx, GLuint buffer)
         if (ptr->access_flags & GL_MAP_FLUSH_EXPLICIT_BIT) {
             ptr->cpu_shadow_pending = GL_TRUE;
         }
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     }
 
     ptr->mapped = GL_FALSE;
@@ -3437,7 +3403,7 @@ void *mglMapBufferRange(GLMContext ctx, GLenum target, GLintptr offset, GLsizeip
             ptr->mapped = GL_TRUE;
 
             ptr->data.dirty_bits |= DIRTY_BUFFER_DATA;
-            mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+            mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 
             // return a pointer to the backing data and keep mapped state for flush/unmap semantics
             mapped_ptr = (void *)((uint8_t *)(uintptr_t)ptr->data.buffer_data + (size_t)offset);
@@ -3586,7 +3552,7 @@ void *mglMapNamedBufferRange(GLMContext ctx, GLuint buffer, GLintptr offset, GLs
             ptr->access_flags = access;
             ptr->mapped = GL_TRUE;
             ptr->data.dirty_bits |= DIRTY_BUFFER_DATA;
-            mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+            mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
             mapped_ptr = (void *)((uint8_t *)(uintptr_t)ptr->data.buffer_data + (size_t)offset);
             if (trace_map) {
                 fprintf(stderr,
@@ -3669,7 +3635,7 @@ void mglFlushMappedBufferRange(GLMContext ctx, GLenum target, GLintptr offset, G
     {
         GLintptr absolute_offset = ptr->mapped_offset + offset;
         mglRendererFlushBufferRange(ctx, ptr, absolute_offset, length);
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
         const uint8_t *flush_bytes =
             (const uint8_t *)(uintptr_t)ptr->data.buffer_data + absolute_offset;
         const uint64_t flush_hash =
@@ -3729,7 +3695,7 @@ void mglFlushMappedNamedBufferRange(GLMContext ctx, GLuint buffer, GLintptr offs
 
     GLintptr absolute_offset = ptr->mapped_offset + offset;
     mglRendererFlushBufferRange(ctx, ptr, absolute_offset, length);
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     const uint8_t *flush_bytes =
         (const uint8_t *)(uintptr_t)ptr->data.buffer_data + absolute_offset;
     const uint64_t flush_hash =
@@ -3799,7 +3765,7 @@ void mglBindBuffersRange(GLMContext ctx, GLenum target, GLuint first, GLsizei co
             mglBufferBaseClearActive(&(ctx->state.buffer_base)[buffer_index], index);
             (ctx->state.buffers[buffer_index]) = NULL;
             mglSetGenericBufferBinding(ctx, target, 0u);
-            mglMarkStateDirtyBits(&ctx->state, (DIRTY_BUFFER | DIRTY_BUFFER_BASE_STATE));
+            mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
             continue;
         }
 
@@ -4350,7 +4316,7 @@ void mglBufferPageCommitmentARB(GLMContext ctx, GLenum target, GLintptr offset,
         memset((uint8_t *)(uintptr_t)ptr->data.buffer_data + (size_t)offset, 0,
                (size_t)size);
         ptr->data.dirty_bits |= DIRTY_BUFFER_DATA;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
         if (mglRenderBufferHandle(ptr))
             mglRendererBufferSubData(ctx, ptr, offset, size,
                                      (const void *)((uintptr_t)ptr->data.buffer_data +

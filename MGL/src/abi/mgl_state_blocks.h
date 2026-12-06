@@ -244,6 +244,8 @@ typedef struct MGLBlockMisc {
      * TCS is absent or leaves a tess level undefined. */
     float    patch_default_outer_level[4];
     float    patch_default_inner_level[2];
+    float    min_sample_shading;
+    uint32_t _pad_misc;
 } MGLBlockMisc;
 
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockRaster) == 40, "MGLBlockRaster layout check");
@@ -255,7 +257,7 @@ MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockProgram) == 64, "MGLBlockProgram layout che
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockResources) == 3984, "MGLBlockResources layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockUniforms) == 40, "MGLBlockUniforms layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockFramebuffer) == 240, "MGLBlockFramebuffer layout check");
-MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockMisc) == 64, "MGLBlockMisc layout check");
+MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockMisc) == 72, "MGLBlockMisc layout check");
 
 #ifdef __cplusplus
 }

@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: LGPL-3.0-only
  *
- * Live MGLGlMachineState accessors for backend/lowering TUs that must not name
+ * Live MGLFrontendGlState accessors for backend/lowering TUs that must not name
  * active_state. C/D: always read/write the embedded ctx->state.
  */
 
@@ -10,54 +10,14 @@
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_render_pass_public.h"
 #include "mgl_pso_build_ops.h"
-#include "mgl_dirty_bits.h"
-#include "mgl_types_state.h"
 
 #include <string.h>
 
-void mglContextMarkDirtyAll(GLMContext ctx)
+void mglContextMarkFeDirty(GLMContext ctx, uint32_t fe_dirty_mask)
 {
     if (ctx) {
-        ctx->state.dirty_bits = DIRTY_ALL;
+        mglFeMarkDirty(&ctx->state, fe_dirty_mask);
     }
-}
-
-void mglContextSetDirtyBits(GLMContext ctx, unsigned bits)
-{
-    if (ctx) {
-        ctx->state.dirty_bits = bits;
-    }
-}
-
-void mglContextAndNotDirtyBits(GLMContext ctx, unsigned clear_mask)
-{
-    if (ctx) {
-        ctx->state.dirty_bits &= ~clear_mask;
-    }
-}
-
-unsigned mglContextDirtyBits(GLMContext ctx)
-{
-    return ctx ? ctx->state.dirty_bits : 0u;
-}
-
-void mglContextMarkRendererDirtyBits(GLMContext ctx, unsigned bits)
-{
-    if (ctx) {
-        mglMarkRendererDirtyBits(&ctx->state, (GLuint)bits);
-    }
-}
-
-void mglContextMarkStateDirtyBits(GLMContext ctx, unsigned bits)
-{
-    if (ctx) {
-        mglMarkStateDirtyBits(&ctx->state, (GLuint)bits);
-    }
-}
-
-void mglContextSetDirtyBitsAll(GLMContext ctx)
-{
-    mglContextSetDirtyBits(ctx, DIRTY_ALL);
 }
 
 int mglContextHasLiveState(GLMContext ctx)
@@ -121,33 +81,7 @@ void mglContextClearActiveTextureMaskBit(GLMContext ctx, unsigned unit)
     const unsigned w = unit / 32u;
     const unsigned bit = unit % 32u;
     ctx->state.active_texture_mask[w] &= ~(1u << bit);
-    mglInvalidateStateHashCachesForDirtyBits(&ctx->state, DIRTY_TEX_BINDING);
-}
-
-GLbitfield mglContextDefaultFboClearBitmask(GLMContext ctx)
-{
-    return ctx ? ctx->state.default_fbo_clear_bitmask : 0u;
-}
-
-void mglContextSetDefaultFboClearBitmask(GLMContext ctx, GLbitfield mask)
-{
-    if (ctx) {
-        ctx->state.default_fbo_clear_bitmask = mask;
-    }
-}
-
-void mglContextDefaultClearColor(GLMContext ctx, float out_rgba[4])
-{
-    if (!out_rgba) {
-        return;
-    }
-    if (!ctx) {
-        out_rgba[0] = out_rgba[1] = out_rgba[2] = out_rgba[3] = 0.0f;
-        return;
-    }
-    for (int i = 0; i < 4; i++) {
-        out_rgba[i] = (float)ctx->state.default_clear_color[i];
-    }
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 }
 
 double mglContextDepthClearValue(GLMContext ctx)
@@ -159,7 +93,7 @@ void mglContextSetDepthFunc(GLMContext ctx, GLenum func)
 {
     if (ctx) {
         ctx->state.var.depth_func = func;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
     }
 }
 
@@ -167,7 +101,7 @@ void mglContextSetStencilFunc(GLMContext ctx, GLenum func)
 {
     if (ctx) {
         ctx->state.var.stencil_func = func;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
     }
 }
 
@@ -175,7 +109,7 @@ void mglContextSetStencilBackFunc(GLMContext ctx, GLenum func)
 {
     if (ctx) {
         ctx->state.var.stencil_back_func = func;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
     }
 }
 
@@ -183,7 +117,7 @@ void mglContextSetFrontFace(GLMContext ctx, GLenum face)
 {
     if (ctx) {
         ctx->state.var.front_face = face;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
     }
 }
 
@@ -191,7 +125,7 @@ void mglContextSetPolygonMode(GLMContext ctx, GLenum mode)
 {
     if (ctx) {
         ctx->state.var.polygon_mode = mode;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
     }
 }
 
@@ -286,16 +220,6 @@ GLuint mglContextMaxImageUnits(GLMContext ctx)
     return ctx ? ctx->state.var.max_image_units : 0u;
 }
 
-BufferMapList *mglContextVertexBufferMapList(GLMContext ctx)
-{
-    return ctx ? &ctx->state.vertex_buffer_map_list : NULL;
-}
-
-BufferMapList *mglContextFragmentBufferMapList(GLMContext ctx)
-{
-    return ctx ? &ctx->state.fragment_buffer_map_list : NULL;
-}
-
 VertexArray *mglContextVAO(GLMContext ctx)
 {
     return ctx ? ctx->state.vao : NULL;
@@ -369,7 +293,7 @@ void mglContextFillDepthStencilValues(GLMContext ctx,
     if (!ctx) {
         return;
     }
-    const MGLGlMachineState *st = &ctx->state;
+    const MGLFrontendGlState *st = &ctx->state;
     out->depth_func = (uint32_t)st->var.depth_func;
     out->stencil_func = (uint32_t)st->var.stencil_func;
     out->stencil_fail = (uint32_t)st->var.stencil_fail;
@@ -417,7 +341,7 @@ void mglContextFillRenderPassDrawStateView(GLMContext ctx,
     if (!ctx) {
         return;
     }
-    const MGLGlMachineState *st = &ctx->state;
+    const MGLFrontendGlState *st = &ctx->state;
     out->draw_buffer = (uint32_t)st->draw_buffer;
     out->draw_buffer_count = (int32_t)st->draw_buffer_count;
     out->draw_buffers = (const uint32_t *)st->draw_buffers;
@@ -437,7 +361,7 @@ void mglContextFillPipelineDescLiveView(GLMContext ctx,
     if (!ctx) {
         return;
     }
-    const MGLGlMachineState *st = &ctx->state;
+    const MGLFrontendGlState *st = &ctx->state;
     out->framebuffer = st->framebuffer;
     out->max_color_attachments = st->max_color_attachments;
     out->program_name = st->program_name;
@@ -468,7 +392,7 @@ void mglContextFillRtWriteMarkView(GLMContext ctx, MGLRtWriteMarkView *out)
     if (!ctx) {
         return;
     }
-    const MGLGlMachineState *st = &ctx->state;
+    const MGLFrontendGlState *st = &ctx->state;
     out->framebuffer = st->framebuffer;
     out->depth_test = ctx->caps.depth_test ? 1u : 0u;
     out->depth_writemask = st->var.depth_writemask ? 1u : 0u;
@@ -484,7 +408,7 @@ void mglContextApplyPassSetupView(GLMContext ctx,
     if (!ctx || !view || !saved) {
         return;
     }
-    MGLGlMachineState *st = &ctx->state;
+    MGLFrontendGlState *st = &ctx->state;
     saved->framebuffer = st->framebuffer;
     saved->draw_buffer = st->draw_buffer;
     saved->draw_buffer_count = st->draw_buffer_count;
@@ -513,7 +437,7 @@ void mglContextRestorePassSetup(GLMContext ctx, const MGLPassSetupSaved *saved)
     if (!ctx || !saved) {
         return;
     }
-    MGLGlMachineState *st = &ctx->state;
+    MGLFrontendGlState *st = &ctx->state;
     st->framebuffer = saved->framebuffer;
     st->draw_buffer = saved->draw_buffer;
     st->draw_buffer_count = saved->draw_buffer_count;
@@ -532,7 +456,7 @@ int mglContextLoadBlendLiveSlots(GLMContext ctx, MGLBlendLiveSlot *slots,
     }
     const int n =
         max_slots < MAX_COLOR_ATTACHMENTS ? max_slots : MAX_COLOR_ATTACHMENTS;
-    const MGLGlMachineState *st = &ctx->state;
+    const MGLFrontendGlState *st = &ctx->state;
     for (int i = 0; i < n; i++) {
         slots[i].blend_src_rgb = st->var.blend_src_rgb[i];
         slots[i].blend_src_alpha = st->var.blend_src_alpha[i];
@@ -555,7 +479,7 @@ void mglContextStoreBlendLiveSlots(GLMContext ctx, const MGLBlendLiveSlot *slots
     if (!ctx || !slots || slot_count <= 0) {
         return;
     }
-    MGLGlMachineState *st = &ctx->state;
+    MGLFrontendGlState *st = &ctx->state;
     const int n =
         slot_count < MAX_COLOR_ATTACHMENTS ? slot_count : MAX_COLOR_ATTACHMENTS;
     for (int i = 0; i < n; i++) {
@@ -572,6 +496,6 @@ void mglContextStoreBlendLiveSlots(GLMContext ctx, const MGLBlendLiveSlot *slots
         }
     }
     if (repaired) {
-        mglMarkStateDirtyBits(st, DIRTY_RENDER_STATE);
+        mglFeMarkDirty(st, MGL_FE_DIRTY_RENDER_STATE);
     }
 }

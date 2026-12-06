@@ -949,7 +949,7 @@ int mglRenderBindAIRProgram(Program* program,
         if (err && errcap) snprintf(err, errcap, "renderer is not initialized");
         return MGL_RENDER_AIR_PROGRAM_ERROR;
     }
-    mglProgramClearDirtyFlags(program, DIRTY_PROGRAM);
+    mglProgramClearDirtyFlags(program, MGL_PROGRAM_DIRTY_BIT);
 
     const MGLShaderVariantKey mainKey =
         mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u);

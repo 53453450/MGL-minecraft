@@ -9,8 +9,6 @@
 
 #include "mgl_air_tess_abi.h"
 #include "mgl_buffer_backend.h"
-#include "mgl_buffer_map.h"
-#include "mgl_dirty_bits.h"
 #include "mgl_program_reflection.h"
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_draw.h"
@@ -721,7 +719,7 @@ static int mglXfbFinishVsOnlyCapture(GLMContext ctx, GLenum mode, GLsizei count,
     xfb->primitives_generated += (GLuint64)primsTotal;
     xfb->primitives_written += (GLuint64)primsWritten;
     mglRecordActivePrimitiveQueryDraw(ctx, (GLuint64)primsTotal, (GLuint64)primsWritten);
-    mglContextSetDirtyBitsAll(ctx);
+    mglContextMarkFeDirty(ctx, MGL_FE_DIRTY_ALL);
     CFRelease(capture);
     if (mglContextRasterizerDiscardEnabled(ctx)) return 1;
     xfb->vs_capture_replay = GL_TRUE;

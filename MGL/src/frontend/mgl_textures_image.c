@@ -241,7 +241,7 @@ void mglTexImage2D(GLMContext ctx, GLenum target, GLint level, GLint internalfor
         {
             tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
             tex->dirty_bits &= ~DIRTY_TEXTURE_DATA;
-            mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+            mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
         }
 
         if (MGL_VERBOSE_TEXTURE_UPLOAD_LOGS) {
@@ -909,7 +909,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
         lvl->metal_data_authoritative = GL_FALSE;
         lvl->last_init_source = resolved_unpack_buf ? kTexSubImagePBO : kTexSubImageCPU;
         tex->dirty_bits |= DIRTY_TEXTURE_DATA;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
         mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
         return true;
     }
@@ -928,7 +928,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
         lvl->metal_data_authoritative = GL_FALSE;
         lvl->last_init_source = resolved_unpack_buf ? kTexSubImagePBO : kTexSubImageCPU;
         tex->dirty_bits |= DIRTY_TEXTURE_DATA;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
         mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
         return true;
     }
@@ -1283,7 +1283,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
         tex->dirty_bits &= ~DIRTY_TEXTURE_DATA;
     } else {
         tex->dirty_bits |= DIRTY_TEXTURE_DATA;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
     }
     mglTextureViewFamilyWritten(tex);
 

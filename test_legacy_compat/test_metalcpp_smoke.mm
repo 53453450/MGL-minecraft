@@ -28,7 +28,6 @@
 #include "mgl_types_texture.h"
 #include "mgl_types_buffer.h"
 #include "mgl_types_program.h"
-#include "mgl_types_state.h"
 #include "mgl_types_sync.h"
 #include "mgl_sync.h"
 #include "mgl_readback_policy.h"
@@ -1272,9 +1271,9 @@ static int verifyAIRProgramClassification(void) {
         fprintf(stderr, "FAIL: legacy program was claimed by AIR binder\n");
         return 1;
     }
-    program.dirty_bits = DIRTY_PROGRAM;
+    program.dirty_bits = MGL_PROGRAM_DIRTY_BIT;
     mglRenderBindProgram(NULL, &program);
-    if ((program.dirty_bits & DIRTY_PROGRAM) != 0u) {
+    if ((program.dirty_bits & MGL_PROGRAM_DIRTY_BIT) != 0u) {
         fprintf(stderr, "FAIL: non-AIR program reached legacy callback\n");
         return 1;
     }

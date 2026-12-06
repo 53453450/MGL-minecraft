@@ -264,7 +264,7 @@ static void mglRestoreSavedLinkExecutable(Program *pptr, MGLSavedLinkExecutable 
      * (GL 4.6 glLinkProgram), but LINK_STATUS must stay FALSE. */
     pptr->link_success = GL_FALSE;
     pptr->link_state = MGL_PROGRAM_LINK_FAILED;
-    pptr->dirty_bits |= DIRTY_PROGRAM;
+    pptr->dirty_bits |= MGL_PROGRAM_DIRTY_BIT;
     mglBuildActiveUniformCache(pptr);
 }
 
@@ -1638,9 +1638,9 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
     pptr->link_success = GL_TRUE;
     pptr->link_state = MGL_PROGRAM_LINK_OK;
     pptr->linked_program_separable = pptr->program_separable;
-    pptr->dirty_bits |= DIRTY_PROGRAM;
+    pptr->dirty_bits |= MGL_PROGRAM_DIRTY_BIT;
     if (ctx) {
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_PROGRAM);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_PROGRAM | MGL_FE_DIRTY_RESOURCES);
     }
     /* Cache the legacy clip-plane uniform locations (the translator injects
      * them only for VS stages that use gl_ClipVertex). */

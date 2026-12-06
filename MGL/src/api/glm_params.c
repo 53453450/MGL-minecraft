@@ -999,7 +999,7 @@ void mglApplyBackendSampleLimits(GLMContext glm_ctx, uint64_t max_sample_count)
                        : (GLuint)max_sample_count;
     if (limit < MGL_GL_MIN_SAMPLES) limit = MGL_GL_MIN_SAMPLES;
 
-    MGLGlMachineState *state = &glm_ctx->state;
+    MGLFrontendGlState *state = &glm_ctx->state;
     state->var.max_samples = limit;
     state->var.max_image_samples = limit;
     state->var.max_color_texture_samples = limit;

@@ -1690,8 +1690,7 @@ static GLboolean mglSetSamplerUniformUnit(GLMContext ctx, GLint location, GLint 
          * would keep using the stale unit set. */
         program->sampled_texture_unit_mask_valid = 0u;
         (ctx->state.active_sampled_texture_unit_mask_valid) = 0u;
-        mglMarkRendererDirtyBits(&ctx->state,
-                                 DIRTY_TEX_BINDING | DIRTY_SAMPLER);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     }
     return GL_TRUE;
 }
@@ -2991,7 +2990,7 @@ void mglUniformBlockBinding(GLMContext ctx, GLuint program, GLuint uniformBlockI
         }
     }
 
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER_BASE_STATE | DIRTY_PROGRAM);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_PROGRAM);
 
     /* Invalidate the buffer binding plan: the cached client_binding_base
      * reflects the pre-call gl_binding, which glUniformBlockBinding just
@@ -3566,9 +3565,9 @@ static void mglUniformStore(GLMContext ctx, Program *program, GLint location,
      * still triggers the buffer remap. */
     if (!mglUniformIdentityGateEnabled() ||
         uniformSlot->buf != prevUniformBuf || uniformSlot->size != prevUniformSize) {
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER_BASE_STATE);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     } else {
-        mglMarkRendererDirtyBits(&ctx->state, DIRTY_BUFFER_BASE_STATE);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     }
 }
 

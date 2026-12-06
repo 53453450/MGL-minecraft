@@ -60,7 +60,7 @@ C3_RE = re.compile(r'#\s*include\s*[<"]mgl_render_internal\.h[>"]|\bSTATE\s*\(')
 # GL object type headers.
 TYPE_HEADERS = [
     'mgl_types_buffer.h', 'mgl_types_framebuffer.h', 'mgl_types_program.h',
-    'mgl_types_state.h', 'mgl_types_sync.h', 'mgl_types_texture.h',
+    'mgl_types_sync.h', 'mgl_types_texture.h',
     'mgl_types_vertex.h',
 ]
 C4_RE = re.compile(r'\bvoid\s*\*\s*mtl_\w+\s*;')

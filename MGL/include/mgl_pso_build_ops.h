@@ -100,7 +100,7 @@ int mglRenderPassSafeFallbackForcedForTest(void);
 
 
 /* --- Merged from mgl_raster_orientation_state.h --- */
-static inline int mglRasterTargetStoresGLOrder(const MGLGlMachineState *state)
+static inline int mglRasterTargetStoresGLOrder(const MGLFrontendGlState *state)
 {
     /* A user framebuffer's attachments; the default framebuffer is the
      * window-system target. */
@@ -108,7 +108,7 @@ static inline int mglRasterTargetStoresGLOrder(const MGLGlMachineState *state)
 }
 
 static inline MGLRasterOrientationPlan
-mglRasterOrientationForState(const MGLGlMachineState *state)
+mglRasterOrientationForState(const MGLFrontendGlState *state)
 {
     MGLRasterOrientationInput in;
     in.clip_origin = (uint32_t)state->var.clip_origin;

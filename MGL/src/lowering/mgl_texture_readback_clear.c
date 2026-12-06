@@ -86,48 +86,14 @@ void mglTextureApplyPendingFBOColorClearForReadback(void *renderer,
 
 void mglTextureApplyPendingDefaultDepthClear(void *renderer, void *mtl_texture)
 {
-    MGLRendererStateView areas; mglRendererFillStateView(renderer, &areas);
-    GLMContext ctx = areas.ctx;
-    if (!ctx || !mtl_texture ||
-        !mglRenderClearMaskHasDepth((uint32_t)mglContextDefaultFboClearBitmask(ctx))) {
-        return;
-    }
-
-    if (mglRenderEncodeDepthClearForCommandBufferOwner(
-            mglRendererCommandStateFor(renderer)->currentCommandBufferOwner,
-            mtl_texture, 0, 0, 0,
-            mglContextDepthClearValue(ctx)) == 0) {
-        mglContextSetDefaultFboClearBitmask(
-            ctx,
-            (GLbitfield)mglRenderClearMaskClearDepth(
-                (uint32_t)mglContextDefaultFboClearBitmask(ctx)));
-    } else {
-        fprintf(stderr, "MGL WARNING: C++ default depth clear failed\n");
-    }
+    /* Default-framebuffer clears execute via v2 packets; nothing pending here. */
+    (void)renderer;
+    (void)mtl_texture;
 }
 
 void mglTextureApplyPendingDefaultColorClear(void *renderer, void *mtl_texture)
 {
-    MGLRendererStateView areas; mglRendererFillStateView(renderer, &areas);
-    GLMContext ctx = areas.ctx;
-    if (!ctx || !mtl_texture ||
-        !mglRenderClearMaskHasColor((uint32_t)mglContextDefaultFboClearBitmask(ctx))) {
-        return;
-    }
-
-    {
-        float clear_rgba[4];
-        mglContextDefaultClearColor(ctx, clear_rgba);
-        if (mglRenderEncodeColorClearForCommandBufferOwner(
-                mglRendererCommandStateFor(renderer)->currentCommandBufferOwner,
-                mtl_texture, 0, 0, 0, clear_rgba[0], clear_rgba[1],
-                clear_rgba[2], clear_rgba[3]) == 0) {
-            mglContextSetDefaultFboClearBitmask(
-                ctx,
-                (GLbitfield)mglRenderClearMaskClearColor(
-                    (uint32_t)mglContextDefaultFboClearBitmask(ctx)));
-            return;
-        }
-    }
-    fprintf(stderr, "MGL WARNING: C++ default framebuffer color clear failed\n");
+    /* Default-framebuffer clears execute via v2 packets; nothing pending here. */
+    (void)renderer;
+    (void)mtl_texture;
 }

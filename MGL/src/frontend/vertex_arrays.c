@@ -73,7 +73,7 @@ static void mglDropCurrentVAO(GLMContext ctx)
     (ctx->state.buffers[_ELEMENT_ARRAY_BUFFER]) = (ctx->state.default_vao_element_array_buffer);
     (ctx->state.var.element_array_buffer_binding) =
         (ctx->state.default_vao_element_array_buffer) ? (ctx->state.default_vao_element_array_buffer)->name : 0;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
 }
 
@@ -268,7 +268,7 @@ void mglBindVertexArray(GLMContext ctx, GLuint array)
             (ctx->state.buffers[_ELEMENT_ARRAY_BUFFER]) = (ctx->state.default_vao_element_array_buffer);
             (ctx->state.var.element_array_buffer_binding) = (ctx->state.default_vao_element_array_buffer) ? (ctx->state.default_vao_element_array_buffer)->name : 0;
         }
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -616,7 +616,7 @@ void setVertexAttrib(GLMContext ctx,
     }
 
     vao->dirty_bits |= DIRTY_VAO_ATTRIB;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
 }
 
@@ -822,7 +822,7 @@ void mglEnableVertexArrayAttrib(GLMContext ctx, GLuint vaobj, GLuint index)
 
     ptr->dirty_bits |= DIRTY_VAO_ATTRIB;
     if ((ctx->state.vao) == ptr) {
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -843,9 +843,9 @@ void mglDisableVertexArrayAttrib(GLMContext ctx, GLuint vaobj, GLuint index)
 
     ptr->enabled_attribs &= ~(0x1 << index);
 
-    ptr->dirty_bits |= DIRTY_VAO;
+    ptr->dirty_bits |= (DIRTY_VAO_ATTRIB | DIRTY_VAO_BUFFER_BASE);
     if ((ctx->state.vao) == ptr) {
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -870,8 +870,8 @@ void mglEnableVertexAttribArray(GLMContext ctx, GLuint index)
 
     vao->enabled_attribs |= (0x1 << index);
 
-    vao->dirty_bits |= DIRTY_VAO;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+    vao->dirty_bits |= (DIRTY_VAO_ATTRIB | DIRTY_VAO_BUFFER_BASE);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
 }
 
@@ -894,8 +894,8 @@ void mglDisableVertexAttribArray(GLMContext ctx, GLuint index)
 
 
     vao->enabled_attribs &= ~(0x1 << index);
-    vao->dirty_bits |= DIRTY_VAO;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+    vao->dirty_bits |= (DIRTY_VAO_ATTRIB | DIRTY_VAO_BUFFER_BASE);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
 }
 
@@ -943,7 +943,7 @@ void mglVertexArrayElementBuffer(GLMContext ctx, GLuint vaobj, GLuint buffer)
         {
             (ctx->state.buffers[_ELEMENT_ARRAY_BUFFER]) = NULL;
             (ctx->state.var.element_array_buffer_binding) = 0;
-            mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+            mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
         }
         return;
@@ -963,7 +963,7 @@ void mglVertexArrayElementBuffer(GLMContext ctx, GLuint vaobj, GLuint buffer)
     {
         (ctx->state.buffers[_ELEMENT_ARRAY_BUFFER]) = buf_ptr;
         (ctx->state.var.element_array_buffer_binding) = buf_ptr->name;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -995,7 +995,7 @@ void setVertexBindingIndex(GLMContext ctx, VertexArray *vao, GLuint attribindex,
 
     vao->dirty_bits |= DIRTY_VAO_ATTRIB | DIRTY_VAO_BUFFER_BASE;
     if ((ctx->state.vao) == vao) {
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -1089,7 +1089,7 @@ void setAttribFormat(GLMContext ctx, VertexArray *vao, GLuint attribindex, GLint
 
     vao->dirty_bits |= DIRTY_VAO_ATTRIB;
     if ((ctx->state.vao) == vao) {
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -1165,7 +1165,7 @@ void setAttribIFormat(GLMContext ctx, VertexArray *vao, GLuint attribindex, GLin
 
     vao->dirty_bits |= DIRTY_VAO_ATTRIB;
     if ((ctx->state.vao) == vao) {
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -1231,7 +1231,7 @@ void setAttribLFormat(GLMContext ctx, VertexArray *vao, GLuint attribindex, GLin
 
     vao->dirty_bits |= DIRTY_VAO_ATTRIB;
     if ((ctx->state.vao) == vao) {
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }
@@ -1291,7 +1291,7 @@ void mglVertexAttribDivisor(GLMContext ctx, GLuint index, GLuint divisor)
     ptr->attrib[index].divisor = divisor;
     ptr->bindings[index].divisor = divisor;
     ptr->dirty_bits |= DIRTY_VAO_ATTRIB | DIRTY_VAO_BUFFER_BASE;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
 }
 
@@ -1313,7 +1313,7 @@ void setBindingDivisor(GLMContext ctx, VertexArray *vao, GLuint bindingindex, GL
 
     vao->dirty_bits |= DIRTY_VAO_ATTRIB | DIRTY_VAO_BUFFER_BASE;
     if ((ctx->state.vao) == vao) {
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_VAO);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
     }
 }

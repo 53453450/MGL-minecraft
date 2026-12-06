@@ -242,7 +242,7 @@ void MGLsetDefaultFramebufferSRGBCapable(GLMContext ctx, GLboolean capable)
     ctx->pixel_format.mtl_pixel_format = ctx->default_framebuffer_srgb_capable
         ? ctx->default_framebuffer_srgb_mtl_pixel_format
         : ctx->default_framebuffer_linear_mtl_pixel_format;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO | DIRTY_RENDER_STATE | DIRTY_DRAWABLE);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE);
 }
 
 GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
@@ -638,13 +638,6 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
     (ctx->state.color_clear_value[2]) = 0.0f;
     (ctx->state.color_clear_value[3]) = 0.0f;
 
-    // Initialize default FBO clear state
-    (ctx->state.default_fbo_clear_bitmask) = 0;
-    (ctx->state.default_clear_color[0]) = 0.0f;
-    (ctx->state.default_clear_color[1]) = 0.0f;
-    (ctx->state.default_clear_color[2]) = 0.0f;
-    (ctx->state.default_clear_color[3]) = 1.0f;
-
     for (int i = 0; i < MAX_ATTRIBS; i++)
     {
         (ctx->state.current_vertex_attrib[i].f[0]) = 0.0f;
@@ -723,9 +716,7 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
     (ctx->misc.sync_name) = 1;
     (ctx->state.program_name) = 0;
 
-    (ctx->state.dirty_bits) = DIRTY_ALL;
-
-    (ctx->state.vertex_layout_dirty) = 1;
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_ALL);
 
     initHashTable(&(ctx->objects.vao_table), 32);
     initHashTable(&(ctx->objects.buffer_table), 32);
@@ -877,7 +868,7 @@ void MGLswapBuffers(GLMContext ctx)
         mglRenderV2Kick();
     }
     mglRendererSwapBuffers(ctx);
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_DRAWABLE);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER);
 }
 
 static void mglDestroyContextBuffer(GLuint name, void *data, void *user)

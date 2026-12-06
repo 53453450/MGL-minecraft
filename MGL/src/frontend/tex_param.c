@@ -225,9 +225,9 @@ static void mglMarkTextureParameterDirty(GLMContext ctx, Texture *tex, GLenum pn
         }
     }
     if (ctx) {
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX_PARAM);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
         if (mglTextureParameterAffectsTextureDescriptor(pname)) {
-            mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+            mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
         }
     }
 }

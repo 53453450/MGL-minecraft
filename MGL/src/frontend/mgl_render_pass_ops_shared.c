@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: LGPL-3.0-only
  *
  * Frontend-owned pass helpers formerly in mgl_render_pass_manager_ops.c.
- * Backend TUs must not name MGLGlMachineState / active_state; these helpers may.
+ * Backend TUs must not name MGLFrontendGlState / active_state; these helpers may.
  */
 
 #include "mgl_render_pass_ops_shared.h"
@@ -411,12 +411,12 @@ void mglFillSamplerWrapTable(GLMContext ctx, Program *prog, int stage,
     }
 }
 
-MGLGlMachineState *mglPdState(const MGLRendererStateAreas *areas) /* C5-EXEMPT */
+MGLFrontendGlState *mglPdState(const MGLRendererStateAreas *areas) /* C5-EXEMPT */
 {
     return (areas && areas->ctx) ? &areas->ctx->state : NULL;
 }
 
-MGLGlMachineState *mglPdStateView(const MGLRendererStateView *view)
+MGLFrontendGlState *mglPdStateView(const MGLRendererStateView *view)
 {
     return (view && view->ctx) ? &view->ctx->state : NULL;
 }

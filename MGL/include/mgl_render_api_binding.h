@@ -46,7 +46,6 @@ double mglContextDepthClearValue(GLMContext ctx);
 GLuint mglContextPatchVertices(GLMContext ctx);
 TransformFeedback *mglContextTransformFeedback(GLMContext ctx);
 int mglContextRasterizerDiscardEnabled(GLMContext ctx);
-void mglContextSetDirtyBitsAll(GLMContext ctx);
 ImageUnit *mglContextImageUnit(GLMContext ctx, unsigned unit);
 
 /* Identity of the program the current draw would use (restored/scheduled), as

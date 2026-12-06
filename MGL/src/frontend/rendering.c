@@ -435,7 +435,7 @@ static void mglMarkPackBufferReadPixelsWrite(GLMContext ctx,
     ptr->last_write_src_hash = 0ull;
     ptr->data.dirty_bits |= DIRTY_BUFFER_DATA;
     if (ctx)
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 }
 
 static GLuint mglMaxDrawBuffers(GLMContext ctx)
@@ -855,8 +855,7 @@ void mglClear(GLMContext ctx, GLbitfield mask)
             fbo->stencil.clear_color[0] = (GLfloat)(ctx->state.var).stencil_clear_value;
         }
     }
-    (ctx->state.clear_bitmask) = 0;
-}
+    }
 
 void mglClearColor(GLMContext ctx, GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
 {
@@ -868,7 +867,7 @@ void mglClearColor(GLMContext ctx, GLfloat red, GLfloat green, GLfloat blue, GLf
     (ctx->state.color_clear_value)[2] = blue;
     (ctx->state.color_clear_value)[3] = alpha;
 
-    mglMarkRendererDirtyBits(&ctx->state, DIRTY_STATE);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 
     if (mglShouldTraceClearCall(callCount)) {
         mglTraceLogExternal("CLEAR_COLOR call=%llu value=(%.3f,%.3f,%.3f,%.3f) fbo=%p(%u) drawBuf=0x%x dirty=0x%x",
@@ -880,7 +879,7 @@ void mglClearColor(GLMContext ctx, GLfloat red, GLfloat green, GLfloat blue, GLf
                             (void *)(ctx->state.framebuffer),
                             (unsigned)mglSafeDrawFramebufferName(ctx),
                             (unsigned)(ctx->state.draw_buffer),
-                            (unsigned)(ctx->state.dirty_bits));
+                            0u);
     }
 }
 
@@ -888,14 +887,14 @@ void mglClearStencil(GLMContext ctx, GLint s)
 {
     (ctx->state.var).stencil_clear_value = s;
 
-    mglMarkRendererDirtyBits(&ctx->state, DIRTY_STATE);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 }
 
 void mglClearDepth(GLMContext ctx, GLdouble depth)
 {
     (ctx->state.var).depth_clear_value = mglClampDepthClearValue(depth);
 
-    mglMarkRendererDirtyBits(&ctx->state, DIRTY_STATE);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 
 }
 
@@ -1065,7 +1064,7 @@ void mglClearBufferfv(GLMContext ctx, GLenum buffer, GLint drawbuffer, const GLf
                             value2,
                             value3,
                             (ctx->state.var).depth_writemask ? 1 : 0,
-                            (unsigned)(ctx->state.dirty_bits));
+                            0u);
     }
 }
 
@@ -1106,7 +1105,7 @@ void mglClearBufferfi(GLMContext ctx, GLenum buffer, GLint drawbuffer, GLfloat d
                             (double)depth,
                             (int)stencil,
                             (ctx->state.var).depth_writemask ? 1 : 0,
-                            (unsigned)(ctx->state.dirty_bits));
+                            0u);
     }
 }
 
@@ -1123,11 +1122,7 @@ void mglFinish(GLMContext ctx)
     if (ctx && ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
     }
-    if (mglRenderV2PacketPathEnabled()) {
-        mglRenderV2Drain();
-    } else {
-        mglFlushCommandBuffer(ctx);
-    }
+    mglRenderV2Drain();
     mglFlushPendingFBOClears(ctx, NULL);
     mglRendererFlush(ctx, true);
 }
@@ -1244,7 +1239,7 @@ void mglDrawBuffers(GLMContext ctx, GLsizei n, const GLenum *bufs)
     (ctx->state.draw_buffer_count) = n;
     (ctx->state.draw_buffer) = (n > 0) ? bufs[0] : GL_NONE;
     mglStoreCurrentDrawBufferSelection(ctx);
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE);
 }
 
 void mglDrawBuffer(GLMContext ctx, GLenum buf)
@@ -1271,8 +1266,7 @@ void mglDrawBuffer(GLMContext ctx, GLenum buf)
         for (GLuint i = 1; i < MAX_COLOR_ATTACHMENTS; ++i)
             (ctx->state.draw_buffers[i]) = GL_NONE;
         mglStoreCurrentDrawBufferSelection(ctx);
-        mglMarkStateDirtyBits(&ctx->state,
-                              DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE);
         return;
     }
 
@@ -1352,8 +1346,7 @@ void mglDrawBuffer(GLMContext ctx, GLenum buf)
     for (GLuint i = 1; i < MAX_COLOR_ATTACHMENTS; ++i)
         (ctx->state.draw_buffers[i]) = GL_NONE;
     mglStoreCurrentDrawBufferSelection(ctx);
-    mglMarkStateDirtyBits(&ctx->state,
-                          DIRTY_FBO | DIRTY_STATE | DIRTY_RENDER_STATE);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE);
 }
 
 void mglReadBuffer(GLMContext ctx, GLenum buf)

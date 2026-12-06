@@ -248,10 +248,6 @@ int mglRenderIsEmulatedMSColorTexture(uint32_t target, int32_t samples);
  * but its GL target stays GL_RENDERBUFFER. */
 int mglRenderIsEmulatedMSPlaneTarget(uint32_t target, int32_t samples);
 
-int mglRenderPlanDirtyDomains(uint32_t dirty_bits, int draw_command,
-                              int has_pipeline, int fbo_binding_dirty,
-                              MGLDirtyDomainPlan *out);
-
 int mglRenderGetFboMatchCache(MGLRenderPassIdentityOwner *owner, MGLRenderFboMatchCacheState *cache_out);
 
 int mglRenderGetRenderTargetSizeOwner(MGLRenderPassStateOwner *owner, uint64_t *width_out, uint64_t *height_out);

@@ -353,7 +353,7 @@ void mglShaderSource(GLMContext ctx, GLuint shader, GLsizei count, const GLchar 
     free((void *)ptr->src);
     ptr->src_len = len;
     ptr->src = src;
-    ptr->dirty_bits |= DIRTY_SHADER;
+    ptr->dirty_bits |= MGL_SHADER_DIRTY_BIT;
     ptr->compile_success = GL_FALSE;
     ptr->frontend_valid = GL_FALSE;
     mglCompileArtifactFree(ptr->cached_artifact);
@@ -419,7 +419,7 @@ static void mglCompileShaderObject(GLMContext ctx, Shader *ptr)
             ptr->frontend_parse_generation = mglCompileFrontendParseCount();
             ptr->frontend_valid = GL_TRUE;
             mglShaderReplaceFrontendTU(ptr, tu);
-            ptr->dirty_bits |= DIRTY_SHADER;
+            ptr->dirty_bits |= MGL_SHADER_DIRTY_BIT;
             return;
         }
         ptr->log = strdup(error_text[0]
@@ -437,7 +437,7 @@ static void mglCompileShaderObject(GLMContext ctx, Shader *ptr)
     ptr->cached_artifact = art;
     mglShaderReplaceFrontendTU(ptr, art->tu);
     art->tu = NULL;
-    ptr->dirty_bits |= DIRTY_SHADER;
+    ptr->dirty_bits |= MGL_SHADER_DIRTY_BIT;
 }
 
 void mglCompileShader(GLMContext ctx, GLuint shader)
@@ -535,7 +535,7 @@ void mglShaderBinary(GLMContext ctx, GLsizei count, const GLuint *shaders,
         ptr->spir_v_nameless = nameless;
         ptr->compile_success = GL_FALSE;
         ptr->frontend_valid = GL_FALSE;
-        ptr->dirty_bits |= DIRTY_SHADER;
+        ptr->dirty_bits |= MGL_SHADER_DIRTY_BIT;
     }
 }
 

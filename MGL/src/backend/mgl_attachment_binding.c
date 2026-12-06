@@ -18,7 +18,6 @@
  * stderr sink with the same fields.
  */
 
-#include "mgl_stage_encode_drivers.h"
 #include "mgl_renderer_attachment.h"
 #include "mgl_renderer_state_areas.h"   /* state areas, attachment texture */
 #include "mgl_texture_bind.h"   /* mglRendererBindMTLTexture */

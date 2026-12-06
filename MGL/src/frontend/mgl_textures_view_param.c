@@ -439,7 +439,7 @@ void mglTextureBufferRangeImpl(GLMContext ctx, GLuint texture, GLenum internalfo
         tex->complete = GL_FALSE;
         mglRenderTextureForgetHandle(tex);
         tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
         return;
     }
 
@@ -480,7 +480,7 @@ void mglTextureBufferRangeImpl(GLMContext ctx, GLuint texture, GLenum internalfo
         tex->complete == GL_TRUE)
     {
         tex->dirty_bits &= ~DIRTY_TEXTURE_LEVEL;
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
 
         static uint64_t s_texBufferUnchangedLogs = 0;
         uint64_t hit = ++s_texBufferUnchangedLogs;
@@ -525,7 +525,7 @@ void mglTextureBufferRangeImpl(GLMContext ctx, GLuint texture, GLenum internalfo
     tex->num_levels = 1;
     tex->mipmap_levels = 1;
     tex->dirty_bits |= DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX | DIRTY_TEX_BINDING);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
 
     {
         static uint64_t s_texBufferCreateLogs = 0;
@@ -1094,5 +1094,5 @@ void mglSampleCoverage(GLMContext ctx, GLfloat value, GLboolean invert)
 
     (ctx->state.var.sample_coverage_value) = clamp(value, 0.0f, 1.0f);
     (ctx->state.var.sample_coverage_invert) = invert ? GL_TRUE : GL_FALSE;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_RENDER_STATE);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 }

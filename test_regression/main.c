@@ -35,6 +35,7 @@
 
 #include "draw_command.h"
 #include "glm_context.h"
+#include "fe_state.h"
 #include "MGLContext.h"         /* MGLswapBuffers */
 #include "mgl_platform_shell_result.h"
 #include "mgl_env_flags.h"
@@ -32581,31 +32582,33 @@ static int test_sample_mask_state_key(unsigned char *pixels, const char *out_pat
     const GLfloat prev_min = ctx->state.var.min_sample_shading;
     int failures = 0;
 
-    /* glSampleMaski: mutating the mask must update GL state and dirty render state. */
+    /* glSampleMaski: mutating the mask must update GL state and dirty MGL_BLK_MISC. */
     glSampleMaski(0u, 0x1u);
-    ctx->state.dirty_bits &= ~DIRTY_RENDER_STATE;
+    if (ctx->fe_state) ctx->fe_state->dirty_block_mask &= ~(1u << MGL_BLK_MISC);
     glSampleMaski(0u, 0x2u);
     if (ctx->state.var.sample_mask_value != 0x2u ||
-        !(ctx->state.dirty_bits & DIRTY_RENDER_STATE)) {
+        !ctx->fe_state ||
+        !(ctx->fe_state->dirty_block_mask & (1u << MGL_BLK_MISC))) {
         fprintf(stderr,
                 "sample_mask_state_key: glSampleMaski did not update/dirty state "
                 "(got=0x%x dirty=0x%x)\n",
                 (unsigned)ctx->state.var.sample_mask_value,
-                (unsigned)ctx->state.dirty_bits);
+                ctx->fe_state ? (unsigned)ctx->fe_state->dirty_block_mask : 0u);
         failures++;
     }
 
-    /* glMinSampleShading: mutating the threshold must update GL state and dirty render state. */
+    /* glMinSampleShading: mutating the threshold must update GL state and dirty MGL_BLK_MISC. */
     glMinSampleShading(0.0f);
-    ctx->state.dirty_bits &= ~DIRTY_RENDER_STATE;
+    if (ctx->fe_state) ctx->fe_state->dirty_block_mask &= ~(1u << MGL_BLK_MISC);
     glMinSampleShading(0.5f);
     if (ctx->state.var.min_sample_shading != 0.5f ||
-        !(ctx->state.dirty_bits & DIRTY_RENDER_STATE)) {
+        !ctx->fe_state ||
+        !(ctx->fe_state->dirty_block_mask & (1u << MGL_BLK_MISC))) {
         fprintf(stderr,
                 "sample_mask_state_key: glMinSampleShading did not update/dirty state "
                 "(got=%.3f dirty=0x%x)\n",
                 ctx->state.var.min_sample_shading,
-                (unsigned)ctx->state.dirty_bits);
+                ctx->fe_state ? (unsigned)ctx->fe_state->dirty_block_mask : 0u);
         failures++;
     }
 

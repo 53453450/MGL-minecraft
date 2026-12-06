@@ -510,14 +510,14 @@ def main():
     if not draw_c:
         raise SystemExit("draw_command.c not found under MGL/src")
 
-    state_src = read(state_h)
+    state_src = read(state_h) if os.path.exists(state_h) else ""
     key_src = read(key_h)
     key_fields = field_names(struct_body(key_src, "MGLStateKey") or "")
     if key_fields and not key_c:
         raise SystemExit("mgl_draw_state_key.c not found under MGL/src")
     key_lines = read(key_c).split("\n") if key_c else []
 
-    cluster = [draw_c, state_h, dirty_h, key_h]
+    cluster = [p for p in (draw_c, state_h, dirty_h, key_h) if os.path.exists(p)]
     for dirpath, _, files in os.walk(src_root):
         for name in sorted(files):
             if is_batch_cluster_file(name):
@@ -575,16 +575,19 @@ def main():
     print()
 
     # I3
-    reg = check_hot_copy_regions(state_src)
     print("=" * 78)
     print("I3  snapshot/hot-copy helpers stay deleted (C)")
     print("=" * 78)
-    if reg:
-        for f in reg:
-            print(f"  FAIL  {f}")
-        findings.extend(f"I3: {f}" for f in reg)
+    if not os.path.exists(state_h):
+        print("  OK    mgl_types_state.h retired (MGLGlMachineState replaced by MGLFrontendGlState)")
     else:
-        print("  OK    no retired snapshot helpers in mgl_types_state.h")
+        reg = check_hot_copy_regions(state_src)
+        if reg:
+            for f in reg:
+                print(f"  FAIL  {f}")
+            findings.extend(f"I3: {f}" for f in reg)
+        else:
+            print("  OK    no retired snapshot helpers in mgl_types_state.h")
     print()
 
     # I4
@@ -596,6 +599,8 @@ def main():
         for f in dirty:
             print(f"  FAIL  {f}")
         findings.extend(f"I4: {f}" for f in dirty)
+    elif not os.path.exists(dirty_h):
+        print("  OK    mgl_dirty_bits.h retired (v2 MGL_FE_DIRTY_* block masks)")
     else:
         print("  OK    no hand-coded dirty-bit enum outside the authoritative header")
     print()

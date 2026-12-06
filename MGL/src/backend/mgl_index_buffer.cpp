@@ -16,7 +16,7 @@
 #include "mgl_backend_objects.h"
 #include "mgl_metal.h"
 #include "mgl_index_buffer.h"
-#include "mgl_buffer_map.h"   /* mglNoteBufferEncoded */
+#include "mgl_render_api_buffer.h" /* mglRenderNoteBufferEncoded */
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_pixel.h"
 #include "mgl_render_api_draw.h"
@@ -707,7 +707,7 @@ MGLIndexMetalHandle mglPreparedElementIndexBuffer(
             type == GL_UNSIGNED_INT ? 1u : UINT32_MAX;
     }
     if (type != GL_UNSIGNED_BYTE) {
-        if (gl_buffer) mglNoteBufferEncoded(gl_buffer);
+        if (gl_buffer) mglRenderNoteBufferEncoded(gl_buffer);
         return metal_buffer;
     }
     const size_t source_offset = io_offset ? *io_offset : 0u;

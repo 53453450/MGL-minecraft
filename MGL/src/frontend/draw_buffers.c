@@ -486,7 +486,7 @@ bool validate_vao(GLMContext ctx, bool uses_elements)
  * xfb_captures_data_from_correct_stage, negative {VS,TCS,FS} pipeline case). */
 static bool program_missing_tes_for_patches(GLMContext ctx, GLenum mode)
 {
-    MGLGlMachineState *st = ctx ? &ctx->state : NULL;
+    MGLFrontendGlState *st = ctx ? &ctx->state : NULL;
     if (!st || mode != GL_PATCHES) return false;
 
     Program *program = st->program;
@@ -507,7 +507,7 @@ static bool program_missing_tes_for_patches(GLMContext ctx, GLenum mode)
  * shader lacks the matching blend_support_* qualifier. */
 static bool mglAdvancedBlendDrawAllowed(GLMContext ctx)
 {
-    MGLGlMachineState *st = ctx ? &ctx->state : NULL;
+    MGLFrontendGlState *st = ctx ? &ctx->state : NULL;
     if (!st || !ctx->caps.blend)
         return true;
     const GLsizei count = mglMetalDrawBufferCount(ctx);
@@ -532,7 +532,7 @@ static bool mglAdvancedBlendDrawAllowed(GLMContext ctx)
 
 bool validate_program(GLMContext ctx, GLenum mode)
 {
-    MGLGlMachineState *st = ctx ? &ctx->state : NULL;
+    MGLFrontendGlState *st = ctx ? &ctx->state : NULL;
     Program *program = st ? st->program : NULL;
 
     if (program) {

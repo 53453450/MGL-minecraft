@@ -65,7 +65,7 @@ static void mglCommitSamplerParameter(GLMContext ctx,
     sampler->params = *candidate;
     mglMarkSamplerParameterDirty(sampler);
     if (ctx) {
-        mglMarkStateDirtyBits(&ctx->state, DIRTY_SAMPLER);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     }
 }
 
@@ -267,7 +267,7 @@ void mglBindSampler(GLMContext ctx, GLuint unit, GLuint sampler)
                         ptr ? (unsigned)ptr->params.compare_func : 0u);
 
     (ctx->state.texture_samplers)[unit] = ptr;
-    mglMarkStateDirtyBits(&ctx->state, DIRTY_SAMPLER);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     mglContextSyncFeBlocks(ctx, 1u << 6 /* MGL_BLK_RESOURCES */);
 }
 
@@ -310,7 +310,7 @@ void mglDeleteSamplers(GLMContext ctx, GLsizei count, const GLuint *samplers)
                 }
             }
             if (cleared_binding) {
-                mglMarkStateDirtyBits(&ctx->state, DIRTY_SAMPLER);
+                mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
                 mglContextSyncFeBlocks(ctx, 1u << 6 /* MGL_BLK_RESOURCES */);
             }
 
