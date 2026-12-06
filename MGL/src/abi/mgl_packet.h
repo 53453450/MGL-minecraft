@@ -156,6 +156,10 @@ typedef struct MGLPayloadMultiDraw {
     uint32_t count;
 } MGLPayloadMultiDraw;
 
+#define MGL_CLEAR_FLAG_QUAD_DRAW       (1u << 0) /* Scissored, masked, or layered 3D clear */
+#define MGL_CLEAR_FLAG_SCISSORED       (1u << 1) /* Apply scissor[0..3] (GL bottom-left coords) */
+#define MGL_CLEAR_FLAG_SCISSOR_FROM_TOP (1u << 2) /* Flip scissor Y for default FBO lower-left */
+
 typedef struct MGLPayloadClear {
     uint32_t clear_mask;     /* color | depth | stencil */
     uint32_t color_buf_mask;
@@ -164,14 +168,42 @@ typedef struct MGLPayloadClear {
     uint32_t ucolor[8][4];
     double   depth;
     int32_t  stencil;
-    uint32_t reserved;
+    uint32_t flags;          /* MGL_CLEAR_FLAG_* */
+    uint8_t  color_write_mask[8]; /* 4-bit RGBA mask per color attachment */
+    uint8_t  color_value_kind[8]; /* 0=float, 1=sint (icolor), 2=uint (ucolor) */
+    uint32_t stencil_write_mask;  /* front stencil write mask (GL 4.6 §17.4.2) */
+    int32_t  scissor[4];          /* {x, y, w, h} in GL window coordinates */
 } MGLPayloadClear;
 
+#define MGL_BLIT_FLAG_SRC_DEFAULT      (1u << 0)
+#define MGL_BLIT_FLAG_DST_DEFAULT      (1u << 1)
+#define MGL_BLIT_FLAG_SCISSORED        (1u << 2)
+#define MGL_BLIT_FLAG_SCISSOR_FROM_TOP (1u << 3)
+#define MGL_BLIT_FLAG_SRC_EMUL_MS      (1u << 4)
+#define MGL_BLIT_FLAG_DST_EMUL_MS      (1u << 5)
+
+typedef struct MGLBlitSubres {
+    MGLResourceId tex_id;
+    uint16_t      level;
+    uint16_t      slice;
+    uint16_t      depth_plane;
+    uint16_t      samples; /* GL sample count (for emulated MSAA 2DArray planes) */
+} MGLBlitSubres;
+
 typedef struct MGLPayloadBlit {
-    int32_t src_x0, src_y0, src_x1, src_y1;
-    int32_t dst_x0, dst_y0, dst_x1, dst_y1;
+    int32_t  src_x0, src_y0, src_x1, src_y1;
+    int32_t  dst_x0, dst_y0, dst_x1, dst_y1;
     uint32_t mask;
     uint32_t filter;
+    uint32_t flags;        /* MGL_BLIT_FLAG_* */
+    int32_t  scissor[4];   /* {x, y, w, h} in GL window coordinates */
+    MGLBlitSubres color_src;
+    uint32_t      color_dst_count; /* up to 8 broadcast draw buffers */
+    MGLBlitSubres color_dst[8];
+    MGLBlitSubres depth_src;
+    MGLBlitSubres depth_dst;
+    MGLBlitSubres stencil_src;
+    MGLBlitSubres stencil_dst;
 } MGLPayloadBlit;
 
 typedef struct MGLPayloadCopyBuf64 {

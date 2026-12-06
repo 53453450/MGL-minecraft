@@ -185,6 +185,14 @@ void mglRenderV2GetStats(uint64_t *packets_executed,
                          uint64_t *compute_dispatches,
                          uint64_t *blit_copies);
 
+/* Poll or wait for a v2 query result (sample / timer / timestamp) by ticket.
+ * Returns true if the ticket is tracked by v2; sets *out_ready and *out_value. */
+bool mglRenderV2QueryPoll(uint32_t ticket,
+                          bool wait,
+                          bool *out_ready,
+                          uint64_t *out_value);
+void mglRenderV2QueryRelease(uint32_t ticket);
+
 /* The next mesh XFB draw binds this buffer at `byte_offset`. */
 void mglRenderV2NoteMeshXfb(uint32_t resource_id, uint32_t byte_offset);
 

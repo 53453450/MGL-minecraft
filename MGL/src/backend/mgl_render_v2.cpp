@@ -122,6 +122,11 @@ struct V2PipelineCache {
     MTL::Library* scaled_blit_lib = nullptr;
     std::unordered_map<uint32_t, MTL::RenderPipelineState*> scaled_blit_psos;
     MTL::SamplerState* scaled_blit_samplers[2] = {nullptr, nullptr};
+    MTL::Library* clear_lib = nullptr;
+    std::unordered_map<uint64_t, MTL::RenderPipelineState*> clear_psos;
+    std::unordered_map<uint32_t, MTL::DepthStencilState*> clear_ds_states;
+    MTL::Library* blit_lib = nullptr;
+    std::unordered_map<uint64_t, MTL::RenderPipelineState*> blit_psos;
 
     void clear() {
         std::lock_guard<std::mutex> lock(mutex);
@@ -150,6 +155,26 @@ struct V2PipelineCache {
         if (scaled_blit_lib) {
             scaled_blit_lib->release();
             scaled_blit_lib = nullptr;
+        }
+        for (auto& kv : clear_psos) {
+            if (kv.second) kv.second->release();
+        }
+        clear_psos.clear();
+        for (auto& kv : clear_ds_states) {
+            if (kv.second) kv.second->release();
+        }
+        clear_ds_states.clear();
+        if (clear_lib) {
+            clear_lib->release();
+            clear_lib = nullptr;
+        }
+        for (auto& kv : blit_psos) {
+            if (kv.second) kv.second->release();
+        }
+        blit_psos.clear();
+        if (blit_lib) {
+            blit_lib->release();
+            blit_lib = nullptr;
         }
     }
 };
@@ -960,6 +985,7 @@ MTL::Texture* v2DepthOnlyColor(MTL::Device* device, uint32_t width, uint32_t hei
 }
 
 static std::atomic<uint64_t> g_v2_pending_wait_tl{0u};
+static void v2QueryPoolOnCommandBufferCommitted(uint64_t sig_val);
 
 void* v2BeginCommandBuffer(void* user) {
     if (!mglRenderV2OwnsCommit()) return nullptr;
@@ -1005,6 +1031,7 @@ void v2CommitCommandBuffer(void* user, void* mtl_cb) {
             cb, v2BufferGenCompletedHandler,
             reinterpret_cast<void*>(static_cast<uintptr_t>(ready_gen)),
             nullptr);
+        v2QueryPoolOnCommandBufferCommitted(sig_val);
         cb->commit();
         const MGLTimelineValue completed_tl = tl ? mglTimelineCompletedValue(tl) : 0u;
         if (tl && sig_val > 0u) {
@@ -1100,8 +1127,274 @@ struct V2VisibilityBind {
     bool active = false;
 };
 
-static V2VisibilityBind v2TakeVisibility() {
-    V2VisibilityBind v;
+struct V2QueryRecord {
+    uint32_t target = 0u;
+    bool is_sample = false;
+    bool ended = false;
+    bool committed = false;
+    bool value_ready = false;
+    uint64_t cached_result = 0u;
+    uint64_t done_tl = 0u;
+    std::vector<uint32_t> slots;
+};
+
+struct V2QueryPool {
+    static constexpr uint32_t kMaxVisSlots = 4096u;
+    std::mutex mutex;
+    MTL::Buffer* vis_buf = nullptr;
+    uint32_t next_slot = 0u;
+
+    /* Encode-thread active sample query state. */
+    bool active_sample = false;
+    bool pass_armed_visibility = false;
+    uint32_t active_sample_ticket = 0u;
+    uint32_t active_sample_target = 0u;
+    uint32_t active_sample_mode = 0u;
+    std::vector<uint32_t> active_sample_slots;
+
+    /* Encode-thread active timer query state. */
+    bool active_timer = false;
+    uint32_t active_timer_ticket = 0u;
+    uint64_t active_timer_start_ns = 0u;
+
+    /* Tickets ended in the current open CB awaiting commit sig_val. */
+    std::vector<uint32_t> pending_commit_tickets;
+    std::unordered_map<uint32_t, V2QueryRecord> records;
+
+    static bool isSampleTarget(uint32_t target) {
+        return target == 0x8914u /* GL_SAMPLES_PASSED */ ||
+               target == 0x8C2Fu /* GL_ANY_SAMPLES_PASSED */ ||
+               target == 0x8D6Au /* GL_ANY_SAMPLES_PASSED_CONSERVATIVE */;
+    }
+
+    V2VisibilityBind takeForRenderPass(MTL::Device* device) {
+        V2VisibilityBind v;
+        std::lock_guard<std::mutex> lock(mutex);
+        pass_armed_visibility = false;
+        if (!active_sample || !device) return v;
+        if (!vis_buf) {
+            vis_buf = device->newBuffer(static_cast<NS::UInteger>(kMaxVisSlots) * sizeof(uint64_t),
+                                        MTL::ResourceStorageModeShared);
+            if (!vis_buf) return v;
+            std::memset(vis_buf->contents(), 0,
+                        static_cast<size_t>(kMaxVisSlots) * sizeof(uint64_t));
+        }
+        const uint32_t slot = next_slot % kMaxVisSlots;
+        next_slot = (next_slot + 1u) % kMaxVisSlots;
+        auto* words = static_cast<uint64_t*>(vis_buf->contents());
+        if (words) {
+            words[slot] = 0u;
+        }
+        active_sample_slots.push_back(slot);
+        pass_armed_visibility = true;
+        v.buf = vis_buf;
+        v.mode = active_sample_mode;
+        v.offset = static_cast<uint64_t>(slot) * sizeof(uint64_t);
+        v.active = true;
+        return v;
+    }
+
+    void onRenderPassEnded() {
+        std::lock_guard<std::mutex> lock(mutex);
+        pass_armed_visibility = false;
+    }
+
+    void onCommandBufferCommitted(uint64_t sig_val) {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (uint32_t ticket : pending_commit_tickets) {
+            auto it = records.find(ticket);
+            if (it != records.end()) {
+                it->second.committed = true;
+                it->second.done_tl = sig_val;
+            }
+        }
+        pending_commit_tickets.clear();
+    }
+
+    void releaseTicket(uint32_t ticket) {
+        if (ticket == 0u) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        records.erase(ticket);
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (vis_buf) {
+            vis_buf->release();
+            vis_buf = nullptr;
+        }
+        next_slot = 0u;
+        active_sample = false;
+        pass_armed_visibility = false;
+        active_sample_ticket = 0u;
+        active_sample_target = 0u;
+        active_sample_mode = 0u;
+        active_sample_slots.clear();
+        active_timer = false;
+        active_timer_ticket = 0u;
+        active_timer_start_ns = 0u;
+        pending_commit_tickets.clear();
+        records.clear();
+    }
+};
+
+V2QueryPool& v2QueryPool() {
+    static V2QueryPool* instance = new V2QueryPool();
+    return *instance;
+}
+
+static void v2QueryPoolOnCommandBufferCommitted(uint64_t sig_val) {
+    v2QueryPool().onCommandBufferCommitted(sig_val);
+}
+
+struct V2XfbControlState {
+    std::mutex mutex;
+    bool active = false;
+    bool paused = false;
+    uint32_t prim_mode = 0u;
+};
+
+V2XfbControlState& v2XfbControlState() {
+    static V2XfbControlState* instance = new V2XfbControlState();
+    return *instance;
+}
+
+void v2QueryControl(void* user,
+                    MGLLoweredOpKind kind,
+                    void* mtl_cb,
+                    void* mtl_encoder,
+                    uint32_t query_id,
+                    uint32_t target,
+                    uint32_t /*index*/) {
+    auto* r = static_cast<mgl::Renderer*>(user);
+    V2QueryPool& pool = v2QueryPool();
+
+    if (V2QueryPool::isSampleTarget(target)) {
+        if (kind == MGL_OP_QUERY_BEGIN) {
+            std::lock_guard<std::mutex> lock(pool.mutex);
+            pool.active_sample = true;
+            pool.active_sample_ticket = query_id;
+            pool.active_sample_target = target;
+            pool.active_sample_mode =
+                (target == 0x8914u /* GL_SAMPLES_PASSED */)
+                    ? static_cast<uint32_t>(MTL::VisibilityResultModeCounting)
+                    : static_cast<uint32_t>(MTL::VisibilityResultModeBoolean);
+            pool.active_sample_slots.clear();
+            V2QueryRecord& rec = pool.records[query_id];
+            rec = V2QueryRecord{};
+            rec.target = target;
+            rec.is_sample = true;
+        } else if (kind == MGL_OP_QUERY_END) {
+            bool disable_enc = false;
+            {
+                std::lock_guard<std::mutex> lock(pool.mutex);
+                disable_enc = pool.pass_armed_visibility && (mtl_encoder != nullptr);
+                pool.pass_armed_visibility = false;
+                V2QueryRecord& rec = pool.records[query_id];
+                rec.target = target;
+                rec.is_sample = true;
+                rec.ended = true;
+                if (pool.active_sample && pool.active_sample_ticket == query_id) {
+                    rec.slots = std::move(pool.active_sample_slots);
+                    pool.active_sample_slots.clear();
+                    pool.active_sample = false;
+                    pool.active_sample_ticket = 0u;
+                }
+                if (rec.slots.empty()) {
+                    rec.value_ready = true;
+                    rec.cached_result = 0u;
+                    rec.committed = true;
+                    rec.done_tl = 0u;
+                } else if (!mtl_cb) {
+                    rec.committed = true;
+                    rec.done_tl = 0u;
+                } else {
+                    pool.pending_commit_tickets.push_back(query_id);
+                }
+            }
+            if (disable_enc) {
+                static_cast<MTL::RenderCommandEncoder*>(mtl_encoder)
+                    ->setVisibilityResultMode(MTL::VisibilityResultModeDisabled, 0u);
+            }
+        }
+        return;
+    }
+
+    if (target == 0x88BFu /* GL_TIME_ELAPSED */) {
+        uint64_t cpu_ts = 0u, gpu_ts = 0u;
+        if (r && r->device) {
+            r->device->sampleTimestamps(&cpu_ts, &gpu_ts);
+        }
+        std::lock_guard<std::mutex> lock(pool.mutex);
+        if (kind == MGL_OP_QUERY_BEGIN) {
+            pool.active_timer = true;
+            pool.active_timer_ticket = query_id;
+            pool.active_timer_start_ns = gpu_ts;
+            V2QueryRecord& rec = pool.records[query_id];
+            rec = V2QueryRecord{};
+            rec.target = target;
+        } else if (kind == MGL_OP_QUERY_END) {
+            V2QueryRecord& rec = pool.records[query_id];
+            rec.target = target;
+            rec.ended = true;
+            rec.committed = true;
+            rec.value_ready = true;
+            if (pool.active_timer && pool.active_timer_ticket == query_id &&
+                gpu_ts >= pool.active_timer_start_ns) {
+                rec.cached_result = gpu_ts - pool.active_timer_start_ns;
+            } else {
+                rec.cached_result = 0u;
+            }
+            pool.active_timer = false;
+            pool.active_timer_ticket = 0u;
+        }
+        return;
+    }
+
+    if (kind == MGL_OP_QUERY_COUNTER && target == 0x8E28u /* GL_TIMESTAMP */) {
+        uint64_t cpu_ts = 0u, gpu_ts = 0u;
+        if (r && r->device) {
+            r->device->sampleTimestamps(&cpu_ts, &gpu_ts);
+        }
+        std::lock_guard<std::mutex> lock(pool.mutex);
+        V2QueryRecord& rec = pool.records[query_id];
+        rec = V2QueryRecord{};
+        rec.target = target;
+        rec.ended = true;
+        rec.committed = true;
+        rec.value_ready = true;
+        rec.cached_result = gpu_ts;
+    }
+}
+
+void v2XfbControl(void* /*user*/, uint32_t pkt_kind, uint32_t prim_mode) {
+    V2XfbControlState& st = v2XfbControlState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    switch (static_cast<MGLPacketKind>(pkt_kind)) {
+    case MGL_PKT_XFB_BEGIN:
+        st.active = true;
+        st.paused = false;
+        st.prim_mode = prim_mode;
+        break;
+    case MGL_PKT_XFB_PAUSE:
+        if (st.active) st.paused = true;
+        break;
+    case MGL_PKT_XFB_RESUME:
+        if (st.active) st.paused = false;
+        break;
+    case MGL_PKT_XFB_END:
+        st.active = false;
+        st.paused = false;
+        st.prim_mode = 0u;
+        break;
+    default:
+        break;
+    }
+}
+
+static V2VisibilityBind v2TakeVisibility(MTL::Device* device) {
+    V2VisibilityBind v = v2QueryPool().takeForRenderPass(device);
+    if (v.active) return v;
     void *buf = nullptr;
     if (mglRenderV2QueryVisibility(&buf, &v.mode, &v.offset) == 0 && buf) {
         v.buf = static_cast<MTL::Buffer *>(buf);
@@ -1122,6 +1415,60 @@ static void v2ArmVisibility(MTL::RenderCommandEncoder *enc,
         enc->setVisibilityResultMode(
             static_cast<MTL::VisibilityResultMode>(v.mode), v.offset);
     }
+}
+
+static uint8_t v2PixelFormatColorKind(MTL::PixelFormat fmt) {
+    switch (fmt) {
+    case MTL::PixelFormatR8Sint:
+    case MTL::PixelFormatRG8Sint:
+    case MTL::PixelFormatRGBA8Sint:
+    case MTL::PixelFormatR16Sint:
+    case MTL::PixelFormatRG16Sint:
+    case MTL::PixelFormatRGBA16Sint:
+    case MTL::PixelFormatR32Sint:
+    case MTL::PixelFormatRG32Sint:
+    case MTL::PixelFormatRGBA32Sint:
+        return 1u;
+    case MTL::PixelFormatR8Uint:
+    case MTL::PixelFormatRG8Uint:
+    case MTL::PixelFormatRGBA8Uint:
+    case MTL::PixelFormatR16Uint:
+    case MTL::PixelFormatRG16Uint:
+    case MTL::PixelFormatRGBA16Uint:
+    case MTL::PixelFormatR32Uint:
+    case MTL::PixelFormatRG32Uint:
+    case MTL::PixelFormatRGBA32Uint:
+    case MTL::PixelFormatRGB10A2Uint:
+        return 2u;
+    default:
+        return 0u;
+    }
+}
+
+static MTL::ClearColor v2ClearColorFromPayload(const MGLPayloadClear* clr, uint32_t idx) {
+    if (!clr || idx >= 8u) return MTL::ClearColor::Make(0.0, 0.0, 0.0, 0.0);
+    if (clr->color_value_kind[idx] == 1u) {
+        return MTL::ClearColor::Make(static_cast<double>(clr->icolor[idx][0]),
+                                     static_cast<double>(clr->icolor[idx][1]),
+                                     static_cast<double>(clr->icolor[idx][2]),
+                                     static_cast<double>(clr->icolor[idx][3]));
+    }
+    if (clr->color_value_kind[idx] == 2u) {
+        return MTL::ClearColor::Make(static_cast<double>(clr->ucolor[idx][0]),
+                                     static_cast<double>(clr->ucolor[idx][1]),
+                                     static_cast<double>(clr->ucolor[idx][2]),
+                                     static_cast<double>(clr->ucolor[idx][3]));
+    }
+    return MTL::ClearColor::Make(clr->color[idx][0], clr->color[idx][1],
+                                 clr->color[idx][2], clr->color[idx][3]);
+}
+
+static uint32_t v2LayeredLengthForTexture(MTL::Texture* tex) {
+    if (!tex || tex->textureType() == MTL::TextureType3D) return 1u;
+    uint32_t n = static_cast<uint32_t>(tex->arrayLength());
+    if (tex->textureType() == MTL::TextureTypeCube) n = 6u;
+    else if (tex->textureType() == MTL::TextureTypeCubeArray) n *= 6u;
+    return n > 0u ? n : 1u;
 }
 
 void* v2BeginRenderPassFB(void* user,
@@ -1198,7 +1545,7 @@ void* v2BeginRenderPassFB(void* user,
             has_any_attachment = true;
         }
         V2VisibilityBind vis;
-        if (has_any_attachment) vis = v2TakeVisibility();
+        if (has_any_attachment) vis = v2TakeVisibility(r->device);
         v2AttachVisibility(rp, vis);
         MTL::RenderCommandEncoder* enc = has_any_attachment ? cb->renderCommandEncoder(rp) : nullptr;
         if (enc) {
@@ -1222,17 +1569,13 @@ void* v2BeginRenderPassFB(void* user,
         auto* tex = static_cast<MTL::Texture*>(obj);
         v2SetAttachmentTexture(att, tex, fb->color[i].level, fb->color[i].layer);
         if (fb->color[i].layered && tex->textureType() != MTL::TextureType3D) {
-            uint32_t n = static_cast<uint32_t>(tex->arrayLength());
-            if (tex->textureType() == MTL::TextureTypeCube) n = 6u;
-            else if (tex->textureType() == MTL::TextureTypeCubeArray) n *= 6u;
+            const uint32_t n = v2LayeredLengthForTexture(tex);
             if (n > layered_len) layered_len = n;
         }
         if ((clr_mask & 0x4000u /* GL_COLOR_BUFFER_BIT */) &&
             (clear_data->color_buf_mask & (1u << i))) {
             att->setLoadAction(MTL::LoadActionClear);
-            att->setClearColor(MTL::ClearColor::Make(
-                clear_data->color[i][0], clear_data->color[i][1],
-                clear_data->color[i][2], clear_data->color[i][3]));
+            att->setClearColor(v2ClearColorFromPayload(clear_data, i));
         } else {
             att->setLoadAction(MTL::LoadActionLoad);
         }
@@ -1248,6 +1591,10 @@ void* v2BeginRenderPassFB(void* user,
             auto* datt = rp->depthAttachment();
             auto* tex = static_cast<MTL::Texture*>(obj);
             v2SetAttachmentTexture(datt, tex, fb->depth.level, fb->depth.layer);
+            if (fb->depth.layered && tex->textureType() != MTL::TextureType3D) {
+                const uint32_t n = v2LayeredLengthForTexture(tex);
+                if (n > layered_len) layered_len = n;
+            }
             if (clr_mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) {
                 datt->setLoadAction(MTL::LoadActionClear);
                 datt->setClearDepth(clear_data->depth);
@@ -1267,6 +1614,10 @@ void* v2BeginRenderPassFB(void* user,
             auto* satt = rp->stencilAttachment();
             auto* tex = static_cast<MTL::Texture*>(obj);
             v2SetAttachmentTexture(satt, tex, fb->stencil.level, fb->stencil.layer);
+            if (fb->stencil.layered && tex->textureType() != MTL::TextureType3D) {
+                const uint32_t n = v2LayeredLengthForTexture(tex);
+                if (n > layered_len) layered_len = n;
+            }
             if (clr_mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) {
                 satt->setLoadAction(MTL::LoadActionClear);
                 satt->setClearStencil(clear_data->stencil);
@@ -1294,7 +1645,7 @@ void* v2BeginRenderPassFB(void* user,
         rp->setRenderTargetArrayLength(layered_len);
 
     V2VisibilityBind vis;
-    if (has_any_attachment) vis = v2TakeVisibility();
+    if (has_any_attachment) vis = v2TakeVisibility(r->device);
     v2AttachVisibility(rp, vis);
 
     MTL::RenderCommandEncoder* enc = nullptr;
@@ -1307,6 +1658,468 @@ void* v2BeginRenderPassFB(void* user,
     }
     rp->release();
     return enc;
+}
+
+static MTL::Library* v2GetClearLibrary(MTL::Device* device) {
+    if (!device) return nullptr;
+    V2PipelineCache& cache = v2PipelineCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (cache.clear_lib) return cache.clear_lib;
+    }
+    static constexpr const char kClearMSL[] = R"(
+#include <metal_stdlib>
+using namespace metal;
+struct ClearVertOut {
+    float4 pos [[position]];
+};
+vertex ClearVertOut mgl_v2_clear_vs(uint vid [[vertex_id]],
+                                    constant float& clear_depth [[buffer(0)]]) {
+    constexpr float2 pts[3] = {
+        float2(-1.0, -1.0),
+        float2( 3.0, -1.0),
+        float2(-1.0,  3.0)
+    };
+    ClearVertOut o;
+    o.pos = float4(pts[vid], clear_depth, 1.0);
+    return o;
+}
+fragment float4 mgl_v2_clear_fs_float(constant float4& c [[buffer(0)]]) {
+    return c;
+}
+fragment int4 mgl_v2_clear_fs_sint(constant int4& c [[buffer(0)]]) {
+    return c;
+}
+fragment uint4 mgl_v2_clear_fs_uint(constant uint4& c [[buffer(0)]]) {
+    return c;
+}
+)";
+    NS::Error* err = nullptr;
+    MTL::Library* lib = device->newLibrary(
+        NS::String::string(kClearMSL, NS::UTF8StringEncoding), nullptr, &err);
+    if (!lib) return nullptr;
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (cache.clear_lib) {
+        lib->release();
+        return cache.clear_lib;
+    }
+    cache.clear_lib = lib;
+    return lib;
+}
+
+static MTL::RenderPipelineState* v2GetClearPSO(MTL::Device* device,
+                                               MTL::PixelFormat color_fmt,
+                                               MTL::PixelFormat depth_fmt,
+                                               MTL::PixelFormat stencil_fmt,
+                                               uint32_t sample_count,
+                                               uint8_t color_wmask) {
+    if (!device) return nullptr;
+    const uint32_t sc = sample_count ? sample_count : 1u;
+    const uint64_t key =
+        (static_cast<uint64_t>(color_fmt) & 0xFFFFull) |
+        ((static_cast<uint64_t>(depth_fmt) & 0xFFFFull) << 16) |
+        ((static_cast<uint64_t>(stencil_fmt) & 0xFFFFull) << 32) |
+        ((static_cast<uint64_t>(sc) & 0xFFull) << 48) |
+        ((static_cast<uint64_t>(color_wmask) & 0xFull) << 56);
+    V2PipelineCache& cache = v2PipelineCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.clear_psos.find(key);
+        if (it != cache.clear_psos.end()) return it->second;
+    }
+    MTL::Library* lib = v2GetClearLibrary(device);
+    if (!lib) return nullptr;
+    MTL::Function* vs = lib->newFunction(
+        NS::String::string("mgl_v2_clear_vs", NS::UTF8StringEncoding));
+    if (!vs) return nullptr;
+    MTL::Function* fs = nullptr;
+    if (color_fmt != MTL::PixelFormatInvalid) {
+        const uint8_t kind = v2PixelFormatColorKind(color_fmt);
+        const char* fn_name = (kind == 1u) ? "mgl_v2_clear_fs_sint"
+                            : (kind == 2u) ? "mgl_v2_clear_fs_uint"
+                                           : "mgl_v2_clear_fs_float";
+        fs = lib->newFunction(NS::String::string(fn_name, NS::UTF8StringEncoding));
+        if (!fs) {
+            vs->release();
+            return nullptr;
+        }
+    }
+    MTL::RenderPipelineDescriptor* desc =
+        MTL::RenderPipelineDescriptor::alloc()->init();
+    if (!desc) {
+        vs->release();
+        if (fs) fs->release();
+        return nullptr;
+    }
+    desc->setVertexFunction(vs);
+    desc->setFragmentFunction(fs);
+    desc->setRasterSampleCount(sc);
+    if (color_fmt != MTL::PixelFormatInvalid) {
+        auto* ca = desc->colorAttachments()->object(0);
+        ca->setPixelFormat(color_fmt);
+        ca->setBlendingEnabled(false);
+        MTL::ColorWriteMask wm = MTL::ColorWriteMaskNone;
+        if (color_wmask & 1u) wm |= MTL::ColorWriteMaskRed;
+        if (color_wmask & 2u) wm |= MTL::ColorWriteMaskGreen;
+        if (color_wmask & 4u) wm |= MTL::ColorWriteMaskBlue;
+        if (color_wmask & 8u) wm |= MTL::ColorWriteMaskAlpha;
+        ca->setWriteMask(wm);
+    }
+    if (depth_fmt != MTL::PixelFormatInvalid) {
+        desc->setDepthAttachmentPixelFormat(depth_fmt);
+    }
+    if (stencil_fmt != MTL::PixelFormatInvalid) {
+        desc->setStencilAttachmentPixelFormat(stencil_fmt);
+    }
+    NS::Error* err = nullptr;
+    MTL::RenderPipelineState* pso = device->newRenderPipelineState(desc, &err);
+    desc->release();
+    vs->release();
+    if (fs) fs->release();
+    if (!pso) return nullptr;
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    auto [it, inserted] = cache.clear_psos.emplace(key, pso);
+    if (!inserted) {
+        pso->release();
+        return it->second;
+    }
+    return pso;
+}
+
+static MTL::DepthStencilState* v2GetClearDSS(MTL::Device* device,
+                                             bool write_depth,
+                                             bool write_stencil,
+                                             uint8_t stencil_wmask) {
+    if (!device) return nullptr;
+    const uint32_t key =
+        (write_depth ? 1u : 0u) |
+        (write_stencil ? 2u : 0u) |
+        (static_cast<uint32_t>(stencil_wmask) << 8);
+    V2PipelineCache& cache = v2PipelineCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.clear_ds_states.find(key);
+        if (it != cache.clear_ds_states.end()) return it->second;
+    }
+    MTL::DepthStencilDescriptor* desc =
+        MTL::DepthStencilDescriptor::alloc()->init();
+    if (!desc) return nullptr;
+    desc->setDepthCompareFunction(MTL::CompareFunctionAlways);
+    desc->setDepthWriteEnabled(write_depth);
+    if (write_stencil) {
+        MTL::StencilDescriptor* sd = MTL::StencilDescriptor::alloc()->init();
+        if (sd) {
+            sd->setStencilCompareFunction(MTL::CompareFunctionAlways);
+            sd->setStencilFailureOperation(MTL::StencilOperationReplace);
+            sd->setDepthFailureOperation(MTL::StencilOperationReplace);
+            sd->setDepthStencilPassOperation(MTL::StencilOperationReplace);
+            sd->setReadMask(0xFFu);
+            sd->setWriteMask(stencil_wmask);
+            desc->setFrontFaceStencil(sd);
+            desc->setBackFaceStencil(sd);
+            sd->release();
+        }
+    }
+    MTL::DepthStencilState* ds = device->newDepthStencilState(desc);
+    desc->release();
+    if (!ds) return nullptr;
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    auto [it, inserted] = cache.clear_ds_states.emplace(key, ds);
+    if (!inserted) {
+        ds->release();
+        return it->second;
+    }
+    return ds;
+}
+
+static void v2ClearSliceRange(MTL::Texture* tex,
+                              uint32_t level,
+                              uint32_t base_layer,
+                              bool layered,
+                              uint32_t fb_samples,
+                              uint32_t& out_start,
+                              uint32_t& out_count) {
+    out_start = base_layer;
+    out_count = 1u;
+    if (!tex) return;
+    const MTL::TextureType tt = tex->textureType();
+    if (layered) {
+        out_start = 0u;
+        if (tt == MTL::TextureType3D) {
+            const uint32_t d = static_cast<uint32_t>(tex->depth() >> level);
+            out_count = d ? d : 1u;
+        } else {
+            out_count = v2LayeredLengthForTexture(tex);
+        }
+    } else if (fb_samples > 1u && tt == MTL::TextureType2DArray &&
+               tex->sampleCount() == 1u) {
+        const uint32_t arr_len = static_cast<uint32_t>(tex->arrayLength());
+        if (base_layer < arr_len) {
+            uint32_t n = fb_samples;
+            if (base_layer + n > arr_len) n = arr_len - base_layer;
+            out_count = n ? n : 1u;
+        }
+    }
+}
+
+void v2ClearRectCB(void* user,
+                   void* mtl_cb,
+                   const MGLBlockFramebuffer* fb,
+                   const MGLPayloadClear* clr) {
+    auto* r = static_cast<mgl::Renderer*>(user);
+    auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
+    if (!r || !r->device || !r->v2Runtime || !cb || !fb || !clr) return;
+    V2AutoreleaseScope arp;
+    MGLResourceTable* res_tbl = mglV2RuntimeResources(r->v2Runtime);
+    if (!res_tbl) return;
+
+    MTL::Texture* def_c = nullptr;
+    MTL::Texture* def_d = nullptr;
+    MTL::Texture* def_s = nullptr;
+    if (fb->is_default_fbo) {
+        v2DefaultFBState().snapshot(def_c, def_d, def_s);
+    }
+
+    auto computeScissor = [&](uint32_t tw, uint32_t th, MTL::ScissorRect& out_sc) -> bool {
+        if (tw == 0u || th == 0u) return false;
+        if ((clr->flags & MGL_CLEAR_FLAG_SCISSORED) == 0u) {
+            out_sc = MTL::ScissorRect{0u, 0u, tw, th};
+            return true;
+        }
+        int64_t x0 = clr->scissor[0];
+        int64_t y0 = clr->scissor[1];
+        int64_t x1 = x0 + static_cast<int64_t>(clr->scissor[2]);
+        int64_t y1 = y0 + static_cast<int64_t>(clr->scissor[3]);
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > static_cast<int64_t>(tw)) x1 = static_cast<int64_t>(tw);
+        if (y1 > static_cast<int64_t>(th)) y1 = static_cast<int64_t>(th);
+        if (x1 <= x0 || y1 <= y0) return false;
+        int64_t my = y0;
+        if ((clr->flags & MGL_CLEAR_FLAG_SCISSOR_FROM_TOP) != 0u) {
+            my = static_cast<int64_t>(th) - y1;
+            if (my < 0) my = 0;
+        }
+        out_sc = MTL::ScissorRect{
+            static_cast<NS::UInteger>(x0),
+            static_cast<NS::UInteger>(my),
+            static_cast<NS::UInteger>(x1 - x0),
+            static_cast<NS::UInteger>(y1 - y0)
+        };
+        return true;
+    };
+
+    /* 1. Color attachments */
+    if ((clr->clear_mask & 0x4000u /* GL_COLOR_BUFFER_BIT */) != 0u) {
+        const uint32_t max_c = fb->is_default_fbo ? 1u : MGL_ABI_MAX_COLOR_ATTACHMENTS;
+        for (uint32_t ci = 0u; ci < max_c; ++ci) {
+            if ((clr->color_buf_mask & (1u << ci)) == 0u) continue;
+            const uint8_t wmask = clr->color_write_mask[ci] & 0xFu;
+            if (wmask == 0u) continue;
+            MTL::Texture* ctex = nullptr;
+            uint32_t level = 0u;
+            uint32_t layer = 0u;
+            bool layered = false;
+            if (fb->is_default_fbo) {
+                ctex = def_c;
+                if (fb->color[0].texture_id != MGL_RESOURCE_ID_INVALID) {
+                    void* obj = mglResourceTableGetObject(res_tbl, fb->color[0].texture_id);
+                    if (obj) ctex = static_cast<MTL::Texture*>(obj);
+                }
+            } else {
+                if ((fb->color_attachment_mask & (1u << ci)) == 0u ||
+                    fb->color[ci].texture_id == MGL_RESOURCE_ID_INVALID) {
+                    continue;
+                }
+                void* obj = mglResourceTableGetObject(res_tbl, fb->color[ci].texture_id);
+                if (!obj) continue;
+                ctex = static_cast<MTL::Texture*>(obj);
+                level = fb->color[ci].level;
+                layer = fb->color[ci].layer;
+                layered = fb->color[ci].layered != 0u;
+            }
+            if (!ctex) continue;
+            const uint32_t tw = static_cast<uint32_t>(ctex->width() >> level)
+                                    ? static_cast<uint32_t>(ctex->width() >> level)
+                                    : 1u;
+            const uint32_t th = static_cast<uint32_t>(ctex->height() >> level)
+                                    ? static_cast<uint32_t>(ctex->height() >> level)
+                                    : 1u;
+            MTL::ScissorRect sc{};
+            if (!computeScissor(tw, th, sc)) continue;
+
+            MTL::RenderPipelineState* pso = v2GetClearPSO(
+                r->device, ctex->pixelFormat(),
+                MTL::PixelFormatInvalid, MTL::PixelFormatInvalid,
+                static_cast<uint32_t>(ctex->sampleCount()), wmask);
+            if (!pso) continue;
+
+            alignas(16) uint8_t cbytes[16];
+            const uint8_t fmt_kind = v2PixelFormatColorKind(ctex->pixelFormat());
+            if (fmt_kind == 1u) {
+                int32_t iv[4];
+                if (clr->color_value_kind[ci] == 1u) {
+                    std::memcpy(iv, clr->icolor[ci], sizeof(iv));
+                } else if (clr->color_value_kind[ci] == 2u) {
+                    for (int k = 0; k < 4; ++k) iv[k] = static_cast<int32_t>(clr->ucolor[ci][k]);
+                } else {
+                    for (int k = 0; k < 4; ++k) iv[k] = static_cast<int32_t>(clr->color[ci][k]);
+                }
+                std::memcpy(cbytes, iv, sizeof(cbytes));
+            } else if (fmt_kind == 2u) {
+                uint32_t uv[4];
+                if (clr->color_value_kind[ci] == 2u) {
+                    std::memcpy(uv, clr->ucolor[ci], sizeof(uv));
+                } else if (clr->color_value_kind[ci] == 1u) {
+                    for (int k = 0; k < 4; ++k) uv[k] = static_cast<uint32_t>(clr->icolor[ci][k]);
+                } else {
+                    for (int k = 0; k < 4; ++k) uv[k] = static_cast<uint32_t>(clr->color[ci][k]);
+                }
+                std::memcpy(cbytes, uv, sizeof(cbytes));
+            } else {
+                std::memcpy(cbytes, clr->color[ci], sizeof(cbytes));
+            }
+
+            uint32_t slice_start = 0u, slice_count = 1u;
+            const uint32_t sample_cnt = (*fb).samples;
+            v2ClearSliceRange(ctex, level, layer, layered, sample_cnt,
+                              slice_start, slice_count);
+            const float clear_z = 0.0f;
+            for (uint32_t s = 0u; s < slice_count; ++s) {
+                MTL::RenderPassDescriptor* rp =
+                    MTL::RenderPassDescriptor::alloc()->init();
+                if (!rp) break;
+                auto* ca = rp->colorAttachments()->object(0);
+                v2SetAttachmentTexture(ca, ctex, level, slice_start + s);
+                ca->setLoadAction(MTL::LoadActionLoad);
+                ca->setStoreAction(MTL::StoreActionStore);
+                MTL::RenderCommandEncoder* enc = cb->renderCommandEncoder(rp);
+                rp->release();
+                if (!enc) continue;
+                MGLEncoderShadow cshadow{};
+                mglEncoderShadowReset(&cshadow, enc);
+                mglEncoderShadowSetPSO(&cshadow, pso);
+                enc->setViewport(MTL::Viewport{
+                    0.0, 0.0, static_cast<double>(tw), static_cast<double>(th), 0.0, 1.0});
+                enc->setScissorRect(sc);
+                enc->setVertexBytes(&clear_z, sizeof(clear_z), 0u);
+                enc->setFragmentBytes(cbytes, sizeof(cbytes), 0u);
+                mglEncoderShadowDrawPrimitives(&cshadow, MTL::PrimitiveTypeTriangle,
+                                               0u, 3u, 1u, 0u);
+                enc->endEncoding();
+            }
+        }
+    }
+
+    /* 2. Depth and/or Stencil attachments */
+    const bool want_d = (clr->clear_mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) != 0u;
+    const bool want_s = (clr->clear_mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) != 0u &&
+                        (clr->stencil_write_mask & 0xFFu) != 0u;
+    if (want_d || want_s) {
+        MTL::Texture* dtex = nullptr;
+        MTL::Texture* stex = nullptr;
+        uint32_t d_level = 0u, d_layer = 0u;
+        uint32_t s_level = 0u, s_layer = 0u;
+        bool d_layered = false, s_layered = false;
+
+        if (fb->is_default_fbo) {
+            const bool omit_def_d = (fb->is_default_fbo & 2u) != 0u;
+            const bool omit_def_s = (fb->is_default_fbo & 4u) != 0u;
+            if (want_d && !omit_def_d) dtex = def_d;
+            if (want_s && !omit_def_s) stex = def_s;
+        } else {
+            if (want_d && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
+                void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id);
+                if (obj) {
+                    dtex = static_cast<MTL::Texture*>(obj);
+                    d_level = fb->depth.level;
+                    d_layer = fb->depth.layer;
+                    d_layered = fb->depth.layered != 0u;
+                }
+            }
+            if (want_s && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
+                void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id);
+                if (obj) {
+                    stex = static_cast<MTL::Texture*>(obj);
+                    s_level = fb->stencil.level;
+                    s_layer = fb->stencil.layer;
+                    s_layered = fb->stencil.layered != 0u;
+                }
+            }
+        }
+
+        MTL::Texture* ref_tex = dtex ? dtex : stex;
+        if (ref_tex) {
+            const uint32_t ref_level = dtex ? d_level : s_level;
+            const uint32_t ref_layer = dtex ? d_layer : s_layer;
+            const bool ref_layered = dtex ? d_layered : s_layered;
+            const uint32_t tw = static_cast<uint32_t>(ref_tex->width() >> ref_level)
+                                    ? static_cast<uint32_t>(ref_tex->width() >> ref_level)
+                                    : 1u;
+            const uint32_t th = static_cast<uint32_t>(ref_tex->height() >> ref_level)
+                                    ? static_cast<uint32_t>(ref_tex->height() >> ref_level)
+                                    : 1u;
+            MTL::ScissorRect sc{};
+            if (computeScissor(tw, th, sc)) {
+                const MTL::PixelFormat dfmt = dtex ? dtex->pixelFormat() : MTL::PixelFormatInvalid;
+                const MTL::PixelFormat sfmt = stex ? stex->pixelFormat() : MTL::PixelFormatInvalid;
+                MTL::RenderPipelineState* pso = v2GetClearPSO(
+                    r->device, MTL::PixelFormatInvalid, dfmt, sfmt,
+                    static_cast<uint32_t>(ref_tex->sampleCount()), 0u);
+                MTL::DepthStencilState* dss = v2GetClearDSS(
+                    r->device, dtex != nullptr, stex != nullptr,
+                    static_cast<uint8_t>(clr->stencil_write_mask & 0xFFu));
+                if (pso && dss) {
+                    uint32_t slice_start = 0u, slice_count = 1u;
+                    const uint32_t sample_cnt = (*fb).samples;
+                    v2ClearSliceRange(ref_tex, ref_level, ref_layer, ref_layered, sample_cnt,
+                                      slice_start, slice_count);
+                    const float clear_z = static_cast<float>(clr->depth);
+                    for (uint32_t s = 0u; s < slice_count; ++s) {
+                        MTL::RenderPassDescriptor* rp =
+                            MTL::RenderPassDescriptor::alloc()->init();
+                        if (!rp) break;
+                        if (dtex) {
+                            auto* da = rp->depthAttachment();
+                            v2SetAttachmentTexture(da, dtex, d_level,
+                                                   d_layered ? (slice_start + s) : (d_layer + s));
+                            da->setLoadAction(MTL::LoadActionLoad);
+                            da->setStoreAction(MTL::StoreActionStore);
+                        }
+                        if (stex) {
+                            auto* sa = rp->stencilAttachment();
+                            v2SetAttachmentTexture(sa, stex, s_level,
+                                                   s_layered ? (slice_start + s) : (s_layer + s));
+                            sa->setLoadAction(MTL::LoadActionLoad);
+                            sa->setStoreAction(MTL::StoreActionStore);
+                        }
+                        MTL::RenderCommandEncoder* enc = cb->renderCommandEncoder(rp);
+                        rp->release();
+                        if (!enc) continue;
+                        MGLEncoderShadow cshadow{};
+                        mglEncoderShadowReset(&cshadow, enc);
+                        mglEncoderShadowSetPSO(&cshadow, pso);
+                        enc->setDepthStencilState(dss);
+                        if (stex) {
+                            enc->setStencilReferenceValue(
+                                static_cast<uint32_t>(clr->stencil) & 0xFFu);
+                        }
+                        enc->setViewport(MTL::Viewport{
+                            0.0, 0.0, static_cast<double>(tw), static_cast<double>(th), 0.0, 1.0});
+                        enc->setScissorRect(sc);
+                        enc->setVertexBytes(&clear_z, sizeof(clear_z), 0u);
+                        mglEncoderShadowDrawPrimitives(&cshadow, MTL::PrimitiveTypeTriangle,
+                                                       0u, 3u, 1u, 0u);
+                        enc->endEncoding();
+                    }
+                }
+            }
+        }
+    }
+
+    if (def_c) def_c->release();
+    if (def_d) def_d->release();
+    if (def_s) def_s->release();
 }
 
 void* v2BeginComputePass(void* /*user*/, void* mtl_cb) {
@@ -1385,6 +2198,7 @@ void v2EndPass(void* /*user*/, MGLPassKind kind, void* mtl_encoder) {
         auto* enc = static_cast<MTL::RenderCommandEncoder*>(mtl_encoder);
         enc->endEncoding();
         enc->release();
+        v2QueryPool().onRenderPassEnded();
         break;
     }
     case MGL_PASS_COMPUTE: {
@@ -1458,12 +2272,18 @@ void v2BlitUpdateTexture(void* /*user*/,
                          uint32_t d) {
     if (!mtl_blit_encoder || !src_buf_mtl || !dst_tex_mtl || w == 0u || h == 0u || d == 0u) return;
     auto* enc = static_cast<MTL::BlitCommandEncoder*>(mtl_blit_encoder);
+    auto* dst = const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(dst_tex_mtl));
+    const MTL::TextureType tt = dst->textureType();
+    if (tt == MTL::TextureType1D || tt == MTL::TextureType1DArray) {
+        bytes_per_row = 0u;
+        bytes_per_image = 0u;
+    }
     enc->copyFromBuffer(static_cast<const MTL::Buffer*>(src_buf_mtl),
                         static_cast<NS::UInteger>(src_off),
                         static_cast<NS::UInteger>(bytes_per_row),
                         static_cast<NS::UInteger>(bytes_per_image),
                         MTL::Size::Make(w, h, d),
-                        const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(dst_tex_mtl)),
+                        dst,
                         static_cast<NS::UInteger>(slice),
                         static_cast<NS::UInteger>(level),
                         MTL::Origin::Make(x, y, z));
@@ -1593,6 +2413,442 @@ MTL::SamplerState* v2GetScaledBlitSampler(MTL::Device* device, bool nearest) {
     return smp;
 }
 
+static bool v2IsPackedDepthStencilFormat(MTL::PixelFormat fmt) {
+    return fmt == MTL::PixelFormatDepth32Float_Stencil8 ||
+           fmt == MTL::PixelFormatDepth24Unorm_Stencil8;
+}
+
+static MTL::Library* v2GetBlitLibrary(MTL::Device* device) {
+    if (!device) return nullptr;
+    V2PipelineCache& cache = v2PipelineCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (cache.blit_lib) return cache.blit_lib;
+    }
+    static constexpr const char kBlitMSL[] = R"(
+#include <metal_stdlib>
+using namespace metal;
+struct V2BlitParams {
+    float4 uvRect;
+    float forceOpaqueAlpha;
+    float _a0, _a1, _a2;
+    float4 _pad;
+};
+struct V2BlitVertOut {
+    float4 pos [[position]];
+    float2 uv;
+};
+vertex V2BlitVertOut mgl_v2_blit_vs(uint vid [[vertex_id]],
+                                    constant V2BlitParams& p [[buffer(0)]]) {
+    constexpr float2 pts[4] = {
+        float2(-1.0,  1.0),
+        float2( 1.0,  1.0),
+        float2(-1.0, -1.0),
+        float2( 1.0, -1.0)
+    };
+    constexpr float2 tcs[4] = {
+        float2(0.0, 0.0),
+        float2(1.0, 0.0),
+        float2(0.0, 1.0),
+        float2(1.0, 1.0)
+    };
+    V2BlitVertOut o;
+    o.pos = float4(pts[vid], 0.0, 1.0);
+    o.uv = mix(p.uvRect.xy, p.uvRect.zw, tcs[vid]);
+    return o;
+}
+fragment float4 mgl_v2_blit_fs_float(V2BlitVertOut in [[stage_in]],
+                                     texture2d<float> tex [[texture(0)]],
+                                     sampler smp [[sampler(0)]],
+                                     constant V2BlitParams& p [[buffer(0)]]) {
+    float4 c = tex.sample(smp, in.uv);
+    if (p.forceOpaqueAlpha > 0.5) c.a = 1.0;
+    return c;
+}
+fragment int4 mgl_v2_blit_fs_sint(V2BlitVertOut in [[stage_in]],
+                                  texture2d<int> tex [[texture(0)]]) {
+    uint w = tex.get_width();
+    uint h = tex.get_height();
+    int2 coord = clamp(int2(floor(in.uv * float2(w, h))),
+                       int2(0, 0), int2(int(w) - 1, int(h) - 1));
+    return tex.read(uint2(coord));
+}
+fragment uint4 mgl_v2_blit_fs_uint(V2BlitVertOut in [[stage_in]],
+                                   texture2d<uint> tex [[texture(0)]]) {
+    uint w = tex.get_width();
+    uint h = tex.get_height();
+    int2 coord = clamp(int2(floor(in.uv * float2(w, h))),
+                       int2(0, 0), int2(int(w) - 1, int(h) - 1));
+    return tex.read(uint2(coord));
+}
+fragment int4 mgl_v2_blit_fs_ms_sint(V2BlitVertOut in [[stage_in]],
+                                     texture2d_ms<int> tex [[texture(0)]]) {
+    uint w = tex.get_width();
+    uint h = tex.get_height();
+    int2 coord = clamp(int2(floor(in.uv * float2(w, h))),
+                       int2(0, 0), int2(int(w) - 1, int(h) - 1));
+    return tex.read(uint2(coord), 0u);
+}
+fragment uint4 mgl_v2_blit_fs_ms_uint(V2BlitVertOut in [[stage_in]],
+                                      texture2d_ms<uint> tex [[texture(0)]]) {
+    uint w = tex.get_width();
+    uint h = tex.get_height();
+    int2 coord = clamp(int2(floor(in.uv * float2(w, h))),
+                       int2(0, 0), int2(int(w) - 1, int(h) - 1));
+    return tex.read(uint2(coord), 0u);
+}
+struct V2BlitDepthOut {
+    float depth [[depth(any)]];
+};
+fragment V2BlitDepthOut mgl_v2_blit_fs_depth(V2BlitVertOut in [[stage_in]],
+                                             depth2d<float> tex [[texture(0)]],
+                                             sampler smp [[sampler(0)]]) {
+    V2BlitDepthOut o;
+    o.depth = tex.sample(smp, in.uv);
+    return o;
+}
+struct V2BlitStencilOut {
+    uint stencil [[stencil]];
+};
+fragment V2BlitStencilOut mgl_v2_blit_fs_stencil(V2BlitVertOut in [[stage_in]],
+                                                 texture2d<uint> tex [[texture(0)]]) {
+    uint w = tex.get_width();
+    uint h = tex.get_height();
+    int2 coord = clamp(int2(floor(in.uv * float2(w, h))),
+                       int2(0, 0), int2(int(w) - 1, int(h) - 1));
+    V2BlitStencilOut o;
+    o.stencil = tex.read(uint2(coord)).r;
+    return o;
+}
+struct V2EmulMSParams {
+    uint sampleCount;
+    uint baseSlice;
+    uint _p0, _p1;
+};
+fragment float4 mgl_v2_emul_ms_resolve_fs(V2BlitVertOut in [[stage_in]],
+                                          texture2d_array<float> tex [[texture(0)]],
+                                          constant V2EmulMSParams& p [[buffer(0)]]) {
+    uint w = tex.get_width();
+    uint h = tex.get_height();
+    uint2 coord = uint2(clamp(int2(floor(in.uv * float2(w, h))),
+                              int2(0, 0), int2(int(w) - 1, int(h) - 1)));
+    uint n = max(p.sampleCount, 1u);
+    float4 acc = float4(0.0);
+    for (uint s = 0u; s < n; ++s) {
+        acc += tex.read(coord, p.baseSlice + s);
+    }
+    return acc / float(n);
+}
+)";
+    NS::Error* err = nullptr;
+    MTL::Library* lib = device->newLibrary(
+        NS::String::string(kBlitMSL, NS::UTF8StringEncoding), nullptr, &err);
+    if (!lib) return nullptr;
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (cache.blit_lib) {
+        lib->release();
+        return cache.blit_lib;
+    }
+    cache.blit_lib = lib;
+    return lib;
+}
+
+/* mode: 0=float, 1=sint, 2=uint, 3=ms_sint, 4=ms_uint, 5=depth, 6=emul_ms_resolve */
+static MTL::RenderPipelineState* v2GetBlitPSO(MTL::Device* device,
+                                              uint8_t mode,
+                                              MTL::PixelFormat color_fmt,
+                                              MTL::PixelFormat depth_fmt,
+                                              MTL::PixelFormat stencil_fmt) {
+    if (!device) return nullptr;
+    const uint64_t key =
+        (static_cast<uint64_t>(color_fmt) & 0xFFFFull) |
+        ((static_cast<uint64_t>(depth_fmt) & 0xFFFFull) << 16) |
+        ((static_cast<uint64_t>(stencil_fmt) & 0xFFFFull) << 32) |
+        ((static_cast<uint64_t>(mode) & 0xFFull) << 48);
+    V2PipelineCache& cache = v2PipelineCache();
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        auto it = cache.blit_psos.find(key);
+        if (it != cache.blit_psos.end()) return it->second;
+    }
+    MTL::Library* lib = v2GetBlitLibrary(device);
+    if (!lib) return nullptr;
+    static const char* kFsNames[] = {
+        "mgl_v2_blit_fs_float",
+        "mgl_v2_blit_fs_sint",
+        "mgl_v2_blit_fs_uint",
+        "mgl_v2_blit_fs_ms_sint",
+        "mgl_v2_blit_fs_ms_uint",
+        "mgl_v2_blit_fs_depth",
+        "mgl_v2_emul_ms_resolve_fs",
+        "mgl_v2_blit_fs_stencil",
+    };
+    if (mode >= 8u) return nullptr;
+    MTL::Function* vs = lib->newFunction(
+        NS::String::string("mgl_v2_blit_vs", NS::UTF8StringEncoding));
+    MTL::Function* fs = lib->newFunction(
+        NS::String::string(kFsNames[mode], NS::UTF8StringEncoding));
+    if (!vs || !fs) {
+        if (vs) vs->release();
+        if (fs) fs->release();
+        return nullptr;
+    }
+    MTL::RenderPipelineDescriptor* desc =
+        MTL::RenderPipelineDescriptor::alloc()->init();
+    if (!desc) {
+        vs->release();
+        fs->release();
+        return nullptr;
+    }
+    desc->setVertexFunction(vs);
+    desc->setFragmentFunction(fs);
+    desc->setRasterSampleCount(1u);
+    if (color_fmt != MTL::PixelFormatInvalid) {
+        auto* ca = desc->colorAttachments()->object(0);
+        ca->setPixelFormat(color_fmt);
+        ca->setBlendingEnabled(false);
+        ca->setWriteMask(MTL::ColorWriteMaskAll);
+    }
+    if (depth_fmt != MTL::PixelFormatInvalid) {
+        desc->setDepthAttachmentPixelFormat(depth_fmt);
+    }
+    if (stencil_fmt != MTL::PixelFormatInvalid) {
+        desc->setStencilAttachmentPixelFormat(stencil_fmt);
+    }
+    NS::Error* err = nullptr;
+    MTL::RenderPipelineState* pso = device->newRenderPipelineState(desc, &err);
+    desc->release();
+    vs->release();
+    fs->release();
+    if (!pso) return nullptr;
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    auto [it, inserted] = cache.blit_psos.emplace(key, pso);
+    if (!inserted) {
+        pso->release();
+        return it->second;
+    }
+    return pso;
+}
+
+static MTL::Texture* v2Make2DReadView(MTL::Device* device,
+                                      MTL::CommandBuffer* cb,
+                                      MTL::Texture* src,
+                                      uint32_t level,
+                                      uint32_t slice,
+                                      uint32_t depth_plane,
+                                      bool force_temp_copy) {
+    if (!device || !src) return nullptr;
+    const uint32_t mw = static_cast<uint32_t>(src->width() >> level)
+                            ? static_cast<uint32_t>(src->width() >> level)
+                            : 1u;
+    const uint32_t mh = static_cast<uint32_t>(src->height() >> level)
+                            ? static_cast<uint32_t>(src->height() >> level)
+                            : 1u;
+    const MTL::TextureType tt = src->textureType();
+    if (!force_temp_copy &&
+        tt == MTL::TextureType2D &&
+        level == 0u && slice == 0u &&
+        src->mipmapLevelCount() == 1u) {
+        src->retain();
+        return src;
+    }
+    if (!force_temp_copy &&
+        (tt == MTL::TextureType2D || tt == MTL::TextureType2DArray ||
+         tt == MTL::TextureTypeCube || tt == MTL::TextureTypeCubeArray)) {
+        MTL::Texture* view = src->newTextureView(
+            src->pixelFormat(), MTL::TextureType2D,
+            NS::Range::Make(level, 1u), NS::Range::Make(slice, 1u));
+        if (view) return view;
+    }
+    /* 3D texture plane or self-blit: copy subresource into a temporary 2D Private texture. */
+    MTL::TextureDescriptor* td = MTL::TextureDescriptor::alloc()->init();
+    if (!td) return nullptr;
+    const uint32_t sc = static_cast<uint32_t>(src->sampleCount());
+    td->setTextureType(sc > 1u ? MTL::TextureType2DMultisample : MTL::TextureType2D);
+    td->setPixelFormat(src->pixelFormat());
+    td->setWidth(mw);
+    td->setHeight(mh);
+    td->setDepth(1u);
+    td->setMipmapLevelCount(1u);
+    td->setArrayLength(1u);
+    td->setSampleCount(sc ? sc : 1u);
+    td->setStorageMode(MTL::StorageModePrivate);
+    td->setUsage(MTL::TextureUsageShaderRead | MTL::TextureUsageRenderTarget);
+    MTL::Texture* tmp = device->newTexture(td);
+    td->release();
+    if (!tmp) return nullptr;
+    MTL::BlitCommandEncoder* benc = cb->blitCommandEncoder();
+    if (!benc) {
+        tmp->release();
+        return nullptr;
+    }
+    benc->copyFromTexture(src, slice, level,
+                          MTL::Origin::Make(0u, 0u, depth_plane),
+                          MTL::Size::Make(mw, mh, 1u),
+                          tmp, 0u, 0u, MTL::Origin::Make(0u, 0u, 0u));
+    benc->endEncoding();
+    return tmp;
+}
+
+static bool v2IntersectBlitScissor(int64_t& x0, int64_t& y0,
+                                   int64_t& x1, int64_t& y1,
+                                   uint32_t dst_w, uint32_t dst_h,
+                                   const MGLPayloadBlit* bl) {
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > static_cast<int64_t>(dst_w)) x1 = static_cast<int64_t>(dst_w);
+    if (y1 > static_cast<int64_t>(dst_h)) y1 = static_cast<int64_t>(dst_h);
+    if (bl && (bl->flags & MGL_BLIT_FLAG_SCISSORED) != 0u) {
+        int64_t sx0 = bl->scissor[0];
+        int64_t sy0 = bl->scissor[1];
+        int64_t sx1 = sx0 + static_cast<int64_t>(bl->scissor[2]);
+        int64_t sy1 = sy0 + static_cast<int64_t>(bl->scissor[3]);
+        if (sx0 < 0) sx0 = 0;
+        if (sy0 < 0) sy0 = 0;
+        if (sx1 > static_cast<int64_t>(dst_w)) sx1 = static_cast<int64_t>(dst_w);
+        if (sy1 > static_cast<int64_t>(dst_h)) sy1 = static_cast<int64_t>(dst_h);
+        if (sx1 <= sx0 || sy1 <= sy0) return false;
+        int64_t msy0 = sy0;
+        int64_t msy1 = sy1;
+        if ((bl->flags & MGL_BLIT_FLAG_SCISSOR_FROM_TOP) != 0u) {
+            msy0 = static_cast<int64_t>(dst_h) - sy1;
+            msy1 = static_cast<int64_t>(dst_h) - sy0;
+        }
+        if (msy0 > y0) y0 = msy0;
+        if (msy1 < y1) y1 = msy1;
+        if (sx0 > x0) x0 = sx0;
+        if (sx1 < x1) x1 = sx1;
+    }
+    return x1 > x0 && y1 > y0;
+}
+
+static MTL::Texture* v2ResolveColorMSATo2D(MTL::Device* device,
+                                           MTL::CommandBuffer* cb,
+                                           MTL::Texture* src,
+                                           uint32_t level,
+                                           uint32_t slice,
+                                           uint32_t emul_samples,
+                                           bool is_emul_ms) {
+    if (!device || !cb || !src) return nullptr;
+    const uint32_t mw = static_cast<uint32_t>(src->width() >> level)
+                            ? static_cast<uint32_t>(src->width() >> level)
+                            : 1u;
+    const uint32_t mh = static_cast<uint32_t>(src->height() >> level)
+                            ? static_cast<uint32_t>(src->height() >> level)
+                            : 1u;
+    const MTL::PixelFormat fmt = src->pixelFormat();
+    const uint8_t kind = v2PixelFormatColorKind(fmt);
+
+    MTL::TextureDescriptor* td = MTL::TextureDescriptor::alloc()->init();
+    if (!td) return nullptr;
+    td->setTextureType(MTL::TextureType2D);
+    td->setPixelFormat(fmt);
+    td->setWidth(mw);
+    td->setHeight(mh);
+    td->setDepth(1u);
+    td->setMipmapLevelCount(1u);
+    td->setArrayLength(1u);
+    td->setSampleCount(1u);
+    td->setStorageMode(MTL::StorageModePrivate);
+    td->setUsage(MTL::TextureUsageRenderTarget | MTL::TextureUsageShaderRead);
+    MTL::Texture* resolved = device->newTexture(td);
+    td->release();
+    if (!resolved) return nullptr;
+
+    if (!is_emul_ms && src->sampleCount() > 1u) {
+        if (kind == 0u) {
+            MTL::RenderPassDescriptor* rp = MTL::RenderPassDescriptor::alloc()->init();
+            if (!rp) { resolved->release(); return nullptr; }
+            auto* ca = rp->colorAttachments()->object(0);
+            ca->setTexture(src);
+            ca->setLevel(level);
+            ca->setSlice(slice);
+            ca->setLoadAction(MTL::LoadActionLoad);
+            ca->setStoreAction(MTL::StoreActionMultisampleResolve);
+            ca->setResolveTexture(resolved);
+            ca->setResolveLevel(0u);
+            ca->setResolveSlice(0u);
+            MTL::RenderCommandEncoder* enc = cb->renderCommandEncoder(rp);
+            rp->release();
+            if (enc) enc->endEncoding();
+            return resolved;
+        }
+        MTL::RenderPipelineState* pso = v2GetBlitPSO(
+            device, kind == 1u ? 3u : 4u, fmt,
+            MTL::PixelFormatInvalid, MTL::PixelFormatInvalid);
+        if (!pso) { resolved->release(); return nullptr; }
+        MTL::RenderPassDescriptor* rp = MTL::RenderPassDescriptor::alloc()->init();
+        if (!rp) { resolved->release(); return nullptr; }
+        auto* ca = rp->colorAttachments()->object(0);
+        ca->setTexture(resolved);
+        ca->setLoadAction(MTL::LoadActionDontCare);
+        ca->setStoreAction(MTL::StoreActionStore);
+        MTL::RenderCommandEncoder* enc = cb->renderCommandEncoder(rp);
+        rp->release();
+        if (enc) {
+            V2ScaledBlitParams params{};
+            params.uvRect[0] = 0.0f; params.uvRect[1] = 0.0f;
+            params.uvRect[2] = 1.0f; params.uvRect[3] = 1.0f;
+            MGLEncoderShadow bshadow{};
+            mglEncoderShadowReset(&bshadow, enc);
+            mglEncoderShadowSetPSO(&bshadow, pso);
+            enc->setVertexBytes(&params, sizeof(params), 0u);
+            enc->setFragmentTexture(src, 0u);
+            enc->setViewport(MTL::Viewport{0.0, 0.0, static_cast<double>(mw), static_cast<double>(mh), 0.0, 1.0});
+            mglEncoderShadowDrawPrimitives(&bshadow, 4u /* TriangleStrip */, 0u, 4u, 1u, 0u);
+            enc->endEncoding();
+        }
+        return resolved;
+    }
+
+    if (is_emul_ms && src->textureType() == MTL::TextureType2DArray) {
+        if (kind != 0u) {
+            MTL::BlitCommandEncoder* benc = cb->blitCommandEncoder();
+            if (benc) {
+                benc->copyFromTexture(src, slice, level,
+                                      MTL::Origin::Make(0u, 0u, 0u),
+                                      MTL::Size::Make(mw, mh, 1u),
+                                      resolved, 0u, 0u, MTL::Origin::Make(0u, 0u, 0u));
+                benc->endEncoding();
+            }
+            return resolved;
+        }
+        MTL::RenderPipelineState* pso = v2GetBlitPSO(
+            device, 6u /* emul_ms_resolve */, fmt,
+            MTL::PixelFormatInvalid, MTL::PixelFormatInvalid);
+        if (!pso) { resolved->release(); return nullptr; }
+        MTL::RenderPassDescriptor* rp = MTL::RenderPassDescriptor::alloc()->init();
+        if (!rp) { resolved->release(); return nullptr; }
+        auto* ca = rp->colorAttachments()->object(0);
+        ca->setTexture(resolved);
+        ca->setLoadAction(MTL::LoadActionDontCare);
+        ca->setStoreAction(MTL::StoreActionStore);
+        MTL::RenderCommandEncoder* enc = cb->renderCommandEncoder(rp);
+        rp->release();
+        if (enc) {
+            V2ScaledBlitParams vparams{};
+            vparams.uvRect[0] = 0.0f; vparams.uvRect[1] = 0.0f;
+            vparams.uvRect[2] = 1.0f; vparams.uvRect[3] = 1.0f;
+            struct { uint32_t sampleCount, baseSlice, p0, p1; } fparams = {
+                emul_samples > 1u ? emul_samples : 1u, slice, 0u, 0u
+            };
+            MGLEncoderShadow bshadow{};
+            mglEncoderShadowReset(&bshadow, enc);
+            mglEncoderShadowSetPSO(&bshadow, pso);
+            enc->setVertexBytes(&vparams, sizeof(vparams), 0u);
+            enc->setFragmentBytes(&fparams, sizeof(fparams), 0u);
+            enc->setFragmentTexture(src, 0u);
+            enc->setViewport(MTL::Viewport{0.0, 0.0, static_cast<double>(mw), static_cast<double>(mh), 0.0, 1.0});
+            mglEncoderShadowDrawPrimitives(&bshadow, 4u /* TriangleStrip */, 0u, 4u, 1u, 0u);
+            enc->endEncoding();
+        }
+        return resolved;
+    }
+
+    resolved->release();
+    return nullptr;
+}
+
 void v2BlitFramebufferCB(void* user,
                          void* mtl_cb,
                          const void* src_tex_mtl,
@@ -1603,10 +2859,19 @@ void v2BlitFramebufferCB(void* user,
     if (!r || !r->device || !cb || !blit) return;
     V2AutoreleaseScope arp;
 
+    MGLResourceTable* res_tbl = r->v2Runtime ? mglV2RuntimeResources(r->v2Runtime) : nullptr;
+    auto lookupTex = [&](MGLResourceId id) -> MTL::Texture* {
+        if (!res_tbl || id == MGL_RESOURCE_ID_INVALID) return nullptr;
+        void* obj = mglResourceTableGetObject(res_tbl, id);
+        return obj ? static_cast<MTL::Texture*>(obj) : nullptr;
+    };
+
     const bool src_is_default =
-        ((blit->mask & (1u << 24)) != 0u) || (src_tex_mtl == nullptr);
+        ((blit->flags & MGL_BLIT_FLAG_SRC_DEFAULT) != 0u) ||
+        ((blit->mask & (1u << 24)) != 0u);
     const bool dst_is_default =
-        ((blit->mask & (1u << 25)) != 0u) || (dst_tex_mtl == nullptr);
+        ((blit->flags & MGL_BLIT_FLAG_DST_DEFAULT) != 0u) ||
+        ((blit->mask & (1u << 25)) != 0u);
 
     MTL::Texture* def_c = nullptr;
     MTL::Texture* def_d = nullptr;
@@ -1614,188 +2879,641 @@ void v2BlitFramebufferCB(void* user,
     if (src_is_default || dst_is_default) {
         v2DefaultFBState().snapshot(def_c, def_d, def_s);
     }
-    const MTL::Texture* src = src_tex_mtl
-        ? static_cast<const MTL::Texture*>(src_tex_mtl)
-        : def_c;
-    MTL::Texture* dst = dst_tex_mtl
-        ? const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(dst_tex_mtl))
-        : def_c;
 
-    if (src && dst) {
-        const uint32_t src_tex_w = static_cast<uint32_t>(src->width());
-        const uint32_t src_tex_h = static_cast<uint32_t>(src->height());
-        const uint32_t dst_tex_w = static_cast<uint32_t>(dst->width());
-        const uint32_t dst_tex_h = static_cast<uint32_t>(dst->height());
-        MGLBlitAxis axis_x = {
-            static_cast<double>(blit->src_x0), static_cast<double>(blit->src_x1),
-            static_cast<double>(blit->dst_x0), static_cast<double>(blit->dst_x1)
-        };
-        MGLBlitAxis axis_y = {
-            static_cast<double>(blit->src_y0), static_cast<double>(blit->src_y1),
-            static_cast<double>(blit->dst_y0), static_cast<double>(blit->dst_y1)
-        };
-        if (src_tex_w > 0u && src_tex_h > 0u && dst_tex_w > 0u && dst_tex_h > 0u &&
-            mglClipBlitAxis(&axis_x, static_cast<double>(src_tex_w), static_cast<double>(dst_tex_w)) &&
-            mglClipBlitAxis(&axis_y, static_cast<double>(src_tex_h), static_cast<double>(dst_tex_h))) {
-            const int needs_fmt_or_opaque =
-                (src->pixelFormat() != dst->pixelFormat() ||
-                 src->sampleCount() != dst->sampleCount() ||
-                 dst_is_default) ? 1 : 0;
-            MGLRenderBlitFramebufferPlan plan{};
-            if (mglRenderBlitFramebufferPlan(
-                    axis_x.src0, axis_x.src1, axis_y.src0, axis_y.src1,
-                    axis_x.dst0, axis_x.dst1, axis_y.dst0, axis_y.dst1,
-                    src_tex_w, src_tex_h, dst_tex_w, dst_tex_h,
-                    needs_fmt_or_opaque, 0, 0, &plan) == 0) {
+    /* ---- 1. Color Blit (with broadcast to up to 8 draw buffers) ---- */
+    if ((blit->mask & 0x4000u /* GL_COLOR_BUFFER_BIT */) != 0u) {
+        MTL::Texture* c_src = lookupTex(blit->color_src.tex_id);
+        if (!c_src && src_tex_mtl) {
+            c_src = const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(src_tex_mtl));
+        }
+        if (!c_src && src_is_default) c_src = def_c;
+
+        uint32_t dst_count = blit->color_dst_count;
+        MGLBlitSubres fallback_dst{};
+        const MGLBlitSubres* dst_list = blit->color_dst;
+        if (dst_count == 0u && (dst_tex_mtl || dst_is_default)) {
+            fallback_dst.tex_id = MGL_RESOURCE_ID_INVALID;
+            dst_list = &fallback_dst;
+            dst_count = 1u;
+        }
+        if (dst_count > 8u) dst_count = 8u;
+
+        if (c_src && dst_count > 0u) {
+            const uint32_t src_level = blit->color_src.level;
+            const uint32_t src_slice = blit->color_src.slice;
+            const uint32_t src_dp = blit->color_src.depth_plane;
+            const bool src_emul_ms =
+                ((blit->flags & MGL_BLIT_FLAG_SRC_EMUL_MS) != 0u) &&
+                (c_src->textureType() == MTL::TextureType2DArray) &&
+                (blit->color_src.samples > 1u);
+            const bool src_native_ms = c_src->sampleCount() > 1u;
+            const bool src_is_ms = src_native_ms || src_emul_ms;
+
+            MTL::Texture* cached_resolved = nullptr;
+
+            for (uint32_t di = 0u; di < dst_count; ++di) {
+                const MGLBlitSubres dsub = dst_list[di];
+                MTL::Texture* c_dst = lookupTex(dsub.tex_id);
+                if (!c_dst && di == 0u && dst_tex_mtl) {
+                    c_dst = const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(dst_tex_mtl));
+                }
+                if (!c_dst && dst_is_default) c_dst = def_c;
+                if (!c_dst) continue;
+
+                const bool dst_emul_ms =
+                    ((blit->flags & MGL_BLIT_FLAG_DST_EMUL_MS) != 0u) &&
+                    (c_dst->textureType() == MTL::TextureType2DArray) &&
+                    (dsub.samples > 1u);
+                const bool dst_native_ms = c_dst->sampleCount() > 1u;
+                const bool dst_is_ms = dst_native_ms || dst_emul_ms;
+
+                const uint32_t src_w = static_cast<uint32_t>(c_src->width() >> src_level)
+                                           ? static_cast<uint32_t>(c_src->width() >> src_level)
+                                           : 1u;
+                const uint32_t src_h = static_cast<uint32_t>(c_src->height() >> src_level)
+                                           ? static_cast<uint32_t>(c_src->height() >> src_level)
+                                           : 1u;
+                const uint32_t dst_w = static_cast<uint32_t>(c_dst->width() >> dsub.level)
+                                           ? static_cast<uint32_t>(c_dst->width() >> dsub.level)
+                                           : 1u;
+                const uint32_t dst_h = static_cast<uint32_t>(c_dst->height() >> dsub.level)
+                                           ? static_cast<uint32_t>(c_dst->height() >> dsub.level)
+                                           : 1u;
+
+                MGLBlitAxis axis_x = {
+                    static_cast<double>(blit->src_x0), static_cast<double>(blit->src_x1),
+                    static_cast<double>(blit->dst_x0), static_cast<double>(blit->dst_x1)
+                };
+                MGLBlitAxis axis_y = {
+                    static_cast<double>(blit->src_y0), static_cast<double>(blit->src_y1),
+                    static_cast<double>(blit->dst_y0), static_cast<double>(blit->dst_y1)
+                };
+                if (!mglClipBlitAxis(&axis_x, static_cast<double>(src_w), static_cast<double>(dst_w)) ||
+                    !mglClipBlitAxis(&axis_y, static_cast<double>(src_h), static_cast<double>(dst_h))) {
+                    continue;
+                }
+
+                if (src_is_ms && dst_is_ms) {
+                    MGLRenderBlitFramebufferPlan plan{};
+                    if (mglRenderBlitFramebufferPlan(
+                            axis_x.src0, axis_x.src1, axis_y.src0, axis_y.src1,
+                            axis_x.dst0, axis_x.dst1, axis_y.dst0, axis_y.dst1,
+                            src_w, src_h, dst_w, dst_h, 0, 0, 0, &plan) == 0) {
+                        mglRenderBlitPlanApplyStorageOrder(
+                            &plan, src_is_default ? 0 : 1, dst_is_default ? 0 : 1);
+                        if (!plan.needs_scaled_blit &&
+                            c_src->pixelFormat() == c_dst->pixelFormat() &&
+                            plan.copy_w > 0 && plan.copy_h > 0) {
+                            int64_t dx0 = plan.copy_dst_x;
+                            int64_t dy0 = plan.dst_metal_y;
+                            int64_t dx1 = dx0 + plan.copy_w;
+                            int64_t dy1 = dy0 + plan.copy_h;
+                            if (v2IntersectBlitScissor(dx0, dy0, dx1, dy1, dst_w, dst_h, blit)) {
+                                const int64_t sx0 = plan.copy_src_x + (dx0 - plan.copy_dst_x);
+                                const int64_t sy0 = plan.src_metal_y + (dy0 - plan.dst_metal_y);
+                                const uint32_t planes = (src_emul_ms && dst_emul_ms)
+                                                            ? blit->color_src.samples
+                                                            : 1u;
+                                MTL::BlitCommandEncoder* benc = cb->blitCommandEncoder();
+                                if (benc) {
+                                    for (uint32_t p = 0u; p < planes; ++p) {
+                                        benc->copyFromTexture(
+                                            c_src, src_slice + p, src_level,
+                                            MTL::Origin::Make(sx0, sy0, src_dp),
+                                            MTL::Size::Make(dx1 - dx0, dy1 - dy0, 1u),
+                                            c_dst, dsub.slice + p, dsub.level,
+                                            MTL::Origin::Make(dx0, dy0, dsub.depth_plane));
+                                    }
+                                    benc->endEncoding();
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                MTL::Texture* eff_src = c_src;
+                uint32_t eff_level = src_level;
+                uint32_t eff_slice = src_slice;
+                uint32_t eff_dp = src_dp;
+                if (src_is_ms && !dst_is_ms) {
+                    if (!cached_resolved) {
+                        cached_resolved = v2ResolveColorMSATo2D(
+                            r->device, cb, c_src, src_level, src_slice,
+                            blit->color_src.samples, src_emul_ms);
+                    }
+                    if (!cached_resolved) continue;
+                    eff_src = cached_resolved;
+                    eff_level = 0u;
+                    eff_slice = 0u;
+                    eff_dp = 0u;
+                }
+
+                const bool same_subres =
+                    (eff_src == c_dst && eff_level == dsub.level &&
+                     eff_slice == dsub.slice && eff_dp == dsub.depth_plane);
+                const int needs_fmt_or_opaque =
+                    (eff_src->pixelFormat() != c_dst->pixelFormat() ||
+                     eff_src->sampleCount() != c_dst->sampleCount() ||
+                     dst_is_default || same_subres) ? 1 : 0;
+
+                MGLRenderBlitFramebufferPlan plan{};
+                if (mglRenderBlitFramebufferPlan(
+                        axis_x.src0, axis_x.src1, axis_y.src0, axis_y.src1,
+                        axis_x.dst0, axis_x.dst1, axis_y.dst0, axis_y.dst1,
+                        src_w, src_h, dst_w, dst_h,
+                        needs_fmt_or_opaque, 0, 0, &plan) != 0) {
+                    continue;
+                }
                 const int src_gl_order = src_is_default ? 0 : 1;
                 const int dst_gl_order = dst_is_default ? 0 : 1;
                 mglRenderBlitPlanApplyStorageOrder(&plan, src_gl_order, dst_gl_order);
 
-                if (!plan.needs_scaled_blit && !dst_is_default &&
-                    src->pixelFormat() == dst->pixelFormat() &&
-                    src->sampleCount() == dst->sampleCount() &&
+                if (!plan.needs_scaled_blit && !dst_is_default && !same_subres &&
+                    eff_src->pixelFormat() == c_dst->pixelFormat() &&
+                    eff_src->sampleCount() == c_dst->sampleCount() &&
                     plan.copy_w > 0 && plan.copy_h > 0) {
-                    MTL::BlitCommandEncoder* benc = cb->blitCommandEncoder();
-                    if (benc) {
-                        benc->copyFromTexture(
-                            src, 0u, 0u,
-                            MTL::Origin::Make(plan.copy_src_x, plan.src_metal_y, 0u),
-                            MTL::Size::Make(plan.copy_w, plan.copy_h, 1u),
-                            dst, 0u, 0u,
-                            MTL::Origin::Make(plan.copy_dst_x, plan.dst_metal_y, 0u));
-                        benc->endEncoding();
+                    int64_t dx0 = plan.copy_dst_x;
+                    int64_t dy0 = plan.dst_metal_y;
+                    int64_t dx1 = dx0 + plan.copy_w;
+                    int64_t dy1 = dy0 + plan.copy_h;
+                    if (v2IntersectBlitScissor(dx0, dy0, dx1, dy1, dst_w, dst_h, blit)) {
+                        const int64_t sx0 = plan.copy_src_x + (dx0 - plan.copy_dst_x);
+                        const int64_t sy0 = plan.src_metal_y + (dy0 - plan.dst_metal_y);
+                        MTL::BlitCommandEncoder* benc = cb->blitCommandEncoder();
+                        if (benc) {
+                            benc->copyFromTexture(
+                                eff_src, eff_slice, eff_level,
+                                MTL::Origin::Make(sx0, sy0, eff_dp),
+                                MTL::Size::Make(dx1 - dx0, dy1 - dy0, 1u),
+                                c_dst, dsub.slice, dsub.level,
+                                MTL::Origin::Make(dx0, dy0, dsub.depth_plane));
+                            benc->endEncoding();
+                        }
                     }
-                } else {
-                    MTL::RenderPipelineState* pso =
-                        v2GetScaledBlitPSO(r->device, dst->pixelFormat());
-                    const bool nearest = (blit->filter != 0x2601u /* GL_LINEAR */);
-                    MTL::SamplerState* smp =
-                        v2GetScaledBlitSampler(r->device, nearest);
-                    if (pso && smp) {
-                        double uv_src_min_y = plan.src_min_y;
-                        double uv_src_max_y = plan.src_max_y;
-                        int uv_src_y_forward = plan.src_y_forward ? 1 : 0;
-                        int uv_dst_y_forward = plan.dst_y_forward ? 1 : 0;
-                        if (src_gl_order) {
-                            uv_src_min_y = static_cast<double>(src_tex_h) - plan.src_max_y;
-                            uv_src_max_y = static_cast<double>(src_tex_h) - plan.src_min_y;
-                            uv_src_y_forward = !uv_src_y_forward;
-                        }
-                        if (dst_gl_order) {
-                            uv_dst_y_forward = !uv_dst_y_forward;
-                        }
-                        MGLRenderScaledBlitUVs uvs{};
-                        mglRenderScaledBlitUVs(
-                            src_tex_w, src_tex_h,
-                            plan.src_min_x, plan.src_max_x,
-                            uv_src_min_y, uv_src_max_y,
-                            plan.src_x_forward ? 1 : 0, uv_src_y_forward,
-                            plan.dst_x_forward ? 1 : 0, uv_dst_y_forward, &uvs);
-                        V2ScaledBlitParams params{};
-                        params.uvRect[0] = uvs.uv_left;
-                        params.uvRect[1] = uvs.uv_top;
-                        params.uvRect[2] = uvs.uv_right;
-                        params.uvRect[3] = uvs.uv_bottom;
-                        params.forceOpaqueAlpha = dst_is_default ? 1.0f : 0.0f;
+                    continue;
+                }
 
-                        MGLRenderBlitScissorRect srect{};
-                        mglRenderBlitScissorRect(
-                            plan.dst_min_x, plan.dst_max_x,
-                            plan.scaled_dst_metal_y, plan.dst_h,
-                            dst_tex_w, dst_tex_h, &srect);
-                        if (srect.x1 > srect.x0 && srect.y1 > srect.y0) {
-                            const bool full_dst =
-                                (srect.x0 == 0 && srect.y0 == 0 &&
-                                 static_cast<uint32_t>(srect.x1) == dst_tex_w &&
-                                 static_cast<uint32_t>(srect.y1) == dst_tex_h);
-                            MTL::RenderPassDescriptor* rp =
-                                MTL::RenderPassDescriptor::alloc()->init();
-                            if (rp) {
-                                auto* ca = rp->colorAttachments()->object(0);
-                                ca->setTexture(dst);
-                                ca->setLevel(0u);
-                                ca->setSlice(0u);
-                                ca->setLoadAction(full_dst ? MTL::LoadActionDontCare
-                                                           : MTL::LoadActionLoad);
-                                ca->setStoreAction(MTL::StoreActionStore);
-                                MTL::RenderCommandEncoder* renc = cb->renderCommandEncoder(rp);
-                                if (renc) {
-                                    MGLEncoderShadow bshadow{};
-                                    mglEncoderShadowReset(&bshadow, renc);
-                                    mglEncoderShadowSetPSO(&bshadow, pso);
-                                    renc->setVertexBytes(&params, sizeof(params), 0u);
+                MTL::Texture* src_2d = v2Make2DReadView(
+                    r->device, cb, eff_src, eff_level, eff_slice, eff_dp, same_subres);
+                if (!src_2d) continue;
+
+                const uint8_t dst_kind = v2PixelFormatColorKind(c_dst->pixelFormat());
+                const uint8_t src_kind = v2PixelFormatColorKind(src_2d->pixelFormat());
+                const uint8_t blit_mode = (dst_kind == 1u && src_kind == 1u) ? 1u
+                                        : (dst_kind == 2u && src_kind == 2u) ? 2u
+                                                                             : 0u;
+                MTL::RenderPipelineState* pso = v2GetBlitPSO(
+                    r->device, blit_mode, c_dst->pixelFormat(),
+                    MTL::PixelFormatInvalid, MTL::PixelFormatInvalid);
+                const bool nearest = (blit->filter != 0x2601u /* GL_LINEAR */) || (blit_mode != 0u);
+                MTL::SamplerState* smp = v2GetScaledBlitSampler(r->device, nearest);
+                if (pso && smp) {
+                    double uv_src_min_y = plan.src_min_y;
+                    double uv_src_max_y = plan.src_max_y;
+                    int uv_src_y_forward = plan.src_y_forward ? 1 : 0;
+                    int uv_dst_y_forward = plan.dst_y_forward ? 1 : 0;
+                    if (src_gl_order) {
+                        uv_src_min_y = static_cast<double>(src_h) - plan.src_max_y;
+                        uv_src_max_y = static_cast<double>(src_h) - plan.src_min_y;
+                        uv_src_y_forward = !uv_src_y_forward;
+                    }
+                    if (dst_gl_order) {
+                        uv_dst_y_forward = !uv_dst_y_forward;
+                    }
+                    MGLRenderScaledBlitUVs uvs{};
+                    mglRenderScaledBlitUVs(
+                        src_w, src_h,
+                        plan.src_min_x, plan.src_max_x,
+                        uv_src_min_y, uv_src_max_y,
+                        plan.src_x_forward ? 1 : 0, uv_src_y_forward,
+                        plan.dst_x_forward ? 1 : 0, uv_dst_y_forward, &uvs);
+                    V2ScaledBlitParams params{};
+                    params.uvRect[0] = uvs.uv_left;
+                    params.uvRect[1] = uvs.uv_top;
+                    params.uvRect[2] = uvs.uv_right;
+                    params.uvRect[3] = uvs.uv_bottom;
+                    params.forceOpaqueAlpha = dst_is_default ? 1.0f : 0.0f;
+
+                    MGLRenderBlitScissorRect srect{};
+                    mglRenderBlitScissorRect(
+                        plan.dst_min_x, plan.dst_max_x,
+                        plan.scaled_dst_metal_y, plan.dst_h,
+                        dst_w, dst_h, &srect);
+                    int64_t sx0 = srect.x0, sy0 = srect.y0;
+                    int64_t sx1 = srect.x1, sy1 = srect.y1;
+                    if (v2IntersectBlitScissor(sx0, sy0, sx1, sy1, dst_w, dst_h, blit)) {
+                        const bool full_dst =
+                            (sx0 == 0 && sy0 == 0 &&
+                             static_cast<uint32_t>(sx1) == dst_w &&
+                             static_cast<uint32_t>(sy1) == dst_h);
+                        MTL::RenderPassDescriptor* rp =
+                            MTL::RenderPassDescriptor::alloc()->init();
+                        if (rp) {
+                            auto* ca = rp->colorAttachments()->object(0);
+                            v2SetAttachmentTexture(ca, c_dst, dsub.level,
+                                                   c_dst->textureType() == MTL::TextureType3D
+                                                       ? dsub.depth_plane
+                                                       : dsub.slice);
+                            ca->setLoadAction(full_dst ? MTL::LoadActionDontCare
+                                                       : MTL::LoadActionLoad);
+                            ca->setStoreAction(MTL::StoreActionStore);
+                            MTL::RenderCommandEncoder* renc = cb->renderCommandEncoder(rp);
+                            rp->release();
+                            if (renc) {
+                                MGLEncoderShadow bshadow{};
+                                mglEncoderShadowReset(&bshadow, renc);
+                                mglEncoderShadowSetPSO(&bshadow, pso);
+                                renc->setVertexBytes(&params, sizeof(params), 0u);
+                                if (blit_mode == 0u) {
                                     renc->setFragmentBytes(&params, sizeof(params), 0u);
-                                    renc->setFragmentTexture(src, 0u);
                                     renc->setFragmentSamplerState(smp, 0u);
-                                    MTL::Viewport vp{
-                                        plan.dst_min_x, plan.scaled_dst_metal_y,
-                                        plan.dst_w, plan.dst_h, 0.0, 1.0
-                                    };
-                                    renc->setViewport(vp);
-                                    MTL::ScissorRect sc{
-                                        static_cast<NS::UInteger>(srect.x0),
-                                        static_cast<NS::UInteger>(srect.y0),
-                                        static_cast<NS::UInteger>(srect.x1 - srect.x0),
-                                        static_cast<NS::UInteger>(srect.y1 - srect.y0)
-                                    };
-                                    renc->setScissorRect(sc);
-                                    mglEncoderShadowDrawPrimitives(
-                                        &bshadow, 4u /* MTLPrimitiveTypeTriangleStrip */,
-                                        0u, 4u, 1u, 0u);
-                                    renc->endEncoding();
                                 }
-                                rp->release();
+                                renc->setFragmentTexture(src_2d, 0u);
+                                renc->setViewport(MTL::Viewport{
+                                    plan.dst_min_x,
+                                    plan.scaled_dst_metal_y,
+                                    plan.dst_w,
+                                    plan.dst_h,
+                                    0.0, 1.0
+                                });
+                                renc->setScissorRect(MTL::ScissorRect{
+                                    static_cast<NS::UInteger>(sx0),
+                                    static_cast<NS::UInteger>(sy0),
+                                    static_cast<NS::UInteger>(sx1 - sx0),
+                                    static_cast<NS::UInteger>(sy1 - sy0)
+                                });
+                                mglEncoderShadowDrawPrimitives(
+                                    &bshadow, 4u /* MTLPrimitiveTypeTriangleStrip */,
+                                    0u, 4u, 1u, 0u);
+                                renc->endEncoding();
                             }
                         }
                     }
                 }
+                src_2d->release();
             }
+
+            if (cached_resolved) cached_resolved->release();
         }
     }
 
-    if (def_c) def_c->release();
-    if (def_d) def_d->release();
-    if (def_s) def_s->release();
-}
+    /* ---- 2. Depth & Stencil Blit ---- */
+    const bool want_d = (blit->mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) != 0u;
+    const bool want_s = (blit->mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) != 0u;
+    if (want_d || want_s) {
+        MTL::Texture* d_src = want_d ? (lookupTex(blit->depth_src.tex_id)
+                                            ? lookupTex(blit->depth_src.tex_id)
+                                            : (src_is_default ? def_d : nullptr))
+                                     : nullptr;
+        MTL::Texture* d_dst = want_d ? (lookupTex(blit->depth_dst.tex_id)
+                                            ? lookupTex(blit->depth_dst.tex_id)
+                                            : (dst_is_default ? def_d : nullptr))
+                                     : nullptr;
+        MTL::Texture* s_src = want_s ? (lookupTex(blit->stencil_src.tex_id)
+                                            ? lookupTex(blit->stencil_src.tex_id)
+                                            : (src_is_default ? def_s : nullptr))
+                                     : nullptr;
+        MTL::Texture* s_dst = want_s ? (lookupTex(blit->stencil_dst.tex_id)
+                                            ? lookupTex(blit->stencil_dst.tex_id)
+                                            : (dst_is_default ? def_s : nullptr))
+                                     : nullptr;
 
-void v2BlitFramebuffer(void* /*user*/,
-                       void* mtl_blit_encoder,
-                       const void* src_tex_mtl,
-                       const void* dst_tex_mtl,
-                       const MGLPayloadBlit* blit) {
-    if (!mtl_blit_encoder || !blit) return;
-    MTL::Texture* def_c = nullptr;
-    MTL::Texture* def_d = nullptr;
-    MTL::Texture* def_s = nullptr;
-    const MTL::Texture* src = static_cast<const MTL::Texture*>(src_tex_mtl);
-    MTL::Texture* dst = const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(dst_tex_mtl));
-    if (!src || !dst) {
-        v2DefaultFBState().snapshot(def_c, def_d, def_s);
-        if (!src) src = def_c;
-        if (!dst) dst = def_c;
-    }
-    if (src && dst &&
-        src->pixelFormat() == dst->pixelFormat() &&
-        src->sampleCount() == dst->sampleCount()) {
-        const int32_t sw = blit->src_x1 - blit->src_x0;
-        const int32_t sh = blit->src_y1 - blit->src_y0;
-        const int32_t dw = blit->dst_x1 - blit->dst_x0;
-        const int32_t dh = blit->dst_y1 - blit->dst_y0;
-        if (sw > 0 && sh > 0 && sw == dw && sh == dh &&
-            blit->src_x0 >= 0 && blit->src_y0 >= 0 &&
-            blit->dst_x0 >= 0 && blit->dst_y0 >= 0 &&
-            static_cast<NS::UInteger>(blit->src_x0 + sw) <= src->width() &&
-            static_cast<NS::UInteger>(blit->src_y0 + sh) <= src->height() &&
-            static_cast<NS::UInteger>(blit->dst_x0 + dw) <= dst->width() &&
-            static_cast<NS::UInteger>(blit->dst_y0 + dh) <= dst->height()) {
-            auto* enc = static_cast<MTL::BlitCommandEncoder*>(mtl_blit_encoder);
-            enc->copyFromTexture(src, 0u, 0u,
-                                 MTL::Origin::Make(blit->src_x0, blit->src_y0, 0u),
-                                 MTL::Size::Make(sw, sh, 1u),
-                                 dst, 0u, 0u,
-                                 MTL::Origin::Make(blit->dst_x0, blit->dst_y0, 0u));
+        bool d_done = !(d_src && d_dst);
+        bool s_done = !(s_src && s_dst);
+
+        auto blitDSPair = [&](MTL::Texture* src, const MGLBlitSubres& ssub,
+                              MTL::Texture* dst, const MGLBlitSubres& dsub,
+                              bool do_depth, bool do_stencil) {
+            if (!src || !dst) return;
+            const uint32_t src_w = static_cast<uint32_t>(src->width() >> ssub.level)
+                                       ? static_cast<uint32_t>(src->width() >> ssub.level)
+                                       : 1u;
+            const uint32_t src_h = static_cast<uint32_t>(src->height() >> ssub.level)
+                                       ? static_cast<uint32_t>(src->height() >> ssub.level)
+                                       : 1u;
+            const uint32_t dst_w = static_cast<uint32_t>(dst->width() >> dsub.level)
+                                       ? static_cast<uint32_t>(dst->width() >> dsub.level)
+                                       : 1u;
+            const uint32_t dst_h = static_cast<uint32_t>(dst->height() >> dsub.level)
+                                       ? static_cast<uint32_t>(dst->height() >> dsub.level)
+                                       : 1u;
+
+            MTL::Texture* eff_src = src;
+            uint32_t eff_level = ssub.level;
+            uint32_t eff_slice = ssub.slice;
+            uint32_t eff_dp = ssub.depth_plane;
+            MTL::Texture* tmp_resolved = nullptr;
+
+            if (src->sampleCount() > 1u && dst->sampleCount() <= 1u) {
+                const bool full_same =
+                    !src_is_default && !dst_is_default &&
+                    (blit->flags & MGL_BLIT_FLAG_SCISSORED) == 0u &&
+                    src->pixelFormat() == dst->pixelFormat() &&
+                    blit->src_x0 == 0 && blit->src_y0 == 0 &&
+                    blit->src_x1 == static_cast<int32_t>(src_w) &&
+                    blit->src_y1 == static_cast<int32_t>(src_h) &&
+                    blit->dst_x0 == 0 && blit->dst_y0 == 0 &&
+                    blit->dst_x1 == static_cast<int32_t>(dst_w) &&
+                    blit->dst_y1 == static_cast<int32_t>(dst_h) &&
+                    src_w == dst_w && src_h == dst_h;
+                MTL::Texture* target_res = dst;
+                uint32_t res_level = dsub.level;
+                uint32_t res_slice = dsub.slice;
+                if (!full_same) {
+                    MTL::TextureDescriptor* td = MTL::TextureDescriptor::alloc()->init();
+                    if (!td) return;
+                    td->setTextureType(MTL::TextureType2D);
+                    td->setPixelFormat(src->pixelFormat());
+                    td->setWidth(src_w);
+                    td->setHeight(src_h);
+                    td->setDepth(1u);
+                    td->setMipmapLevelCount(1u);
+                    td->setArrayLength(1u);
+                    td->setSampleCount(1u);
+                    td->setStorageMode(MTL::StorageModePrivate);
+                    td->setUsage(MTL::TextureUsageRenderTarget | MTL::TextureUsageShaderRead);
+                    tmp_resolved = r->device->newTexture(td);
+                    td->release();
+                    if (!tmp_resolved) return;
+                    target_res = tmp_resolved;
+                    res_level = 0u;
+                    res_slice = 0u;
+                }
+                MTL::RenderPassDescriptor* rp = MTL::RenderPassDescriptor::alloc()->init();
+                if (rp) {
+                    if (do_depth) {
+                        auto* da = rp->depthAttachment();
+                        da->setTexture(src);
+                        da->setLevel(ssub.level);
+                        da->setSlice(ssub.slice);
+                        da->setLoadAction(MTL::LoadActionLoad);
+                        da->setStoreAction(MTL::StoreActionMultisampleResolve);
+                        da->setResolveTexture(target_res);
+                        da->setResolveLevel(res_level);
+                        da->setResolveSlice(res_slice);
+                        da->setDepthResolveFilter(MTL::MultisampleDepthResolveFilterSample0);
+                    }
+                    if (do_stencil) {
+                        auto* sa = rp->stencilAttachment();
+                        sa->setTexture(src);
+                        sa->setLevel(ssub.level);
+                        sa->setSlice(ssub.slice);
+                        sa->setLoadAction(MTL::LoadActionLoad);
+                        sa->setStoreAction(MTL::StoreActionMultisampleResolve);
+                        sa->setResolveTexture(target_res);
+                        sa->setResolveLevel(res_level);
+                        sa->setResolveSlice(res_slice);
+                        sa->setStencilResolveFilter(MTL::MultisampleStencilResolveFilterSample0);
+                    }
+                    MTL::RenderCommandEncoder* enc = cb->renderCommandEncoder(rp);
+                    rp->release();
+                    if (enc) enc->endEncoding();
+                }
+                if (full_same) return;
+                eff_src = tmp_resolved;
+                eff_level = 0u;
+                eff_slice = 0u;
+                eff_dp = 0u;
+            }
+
+            MGLBlitAxis axis_x = {
+                static_cast<double>(blit->src_x0), static_cast<double>(blit->src_x1),
+                static_cast<double>(blit->dst_x0), static_cast<double>(blit->dst_x1)
+            };
+            MGLBlitAxis axis_y = {
+                static_cast<double>(blit->src_y0), static_cast<double>(blit->src_y1),
+                static_cast<double>(blit->dst_y0), static_cast<double>(blit->dst_y1)
+            };
+            if (!mglClipBlitAxis(&axis_x, static_cast<double>(src_w), static_cast<double>(dst_w)) ||
+                !mglClipBlitAxis(&axis_y, static_cast<double>(src_h), static_cast<double>(dst_h))) {
+                if (tmp_resolved) tmp_resolved->release();
+                return;
+            }
+
+            const bool same_subres =
+                (eff_src == dst && eff_level == dsub.level &&
+                 eff_slice == dsub.slice && eff_dp == dsub.depth_plane);
+            const bool partial_aspect_on_packed =
+                (do_depth != do_stencil) &&
+                v2IsPackedDepthStencilFormat(dst->pixelFormat()) &&
+                eff_src->sampleCount() <= 1u && dst->sampleCount() <= 1u;
+            const int force_scaled =
+                (eff_src->pixelFormat() != dst->pixelFormat() ||
+                 partial_aspect_on_packed || same_subres) ? 1 : 0;
+
+            MGLRenderBlitFramebufferPlan plan{};
+            if (mglRenderBlitFramebufferPlan(
+                    axis_x.src0, axis_x.src1, axis_y.src0, axis_y.src1,
+                    axis_x.dst0, axis_x.dst1, axis_y.dst0, axis_y.dst1,
+                    src_w, src_h, dst_w, dst_h,
+                    force_scaled, 0, 0, &plan) != 0) {
+                if (tmp_resolved) tmp_resolved->release();
+                return;
+            }
+            const int src_gl_order = src_is_default ? 0 : 1;
+            const int dst_gl_order = dst_is_default ? 0 : 1;
+            mglRenderBlitPlanApplyStorageOrder(&plan, src_gl_order, dst_gl_order);
+
+            if (!plan.needs_scaled_blit &&
+                eff_src->pixelFormat() == dst->pixelFormat() &&
+                eff_src->sampleCount() == dst->sampleCount() &&
+                plan.copy_w > 0 && plan.copy_h > 0) {
+                int64_t dx0 = plan.copy_dst_x;
+                int64_t dy0 = plan.dst_metal_y;
+                int64_t dx1 = dx0 + plan.copy_w;
+                int64_t dy1 = dy0 + plan.copy_h;
+                if (v2IntersectBlitScissor(dx0, dy0, dx1, dy1, dst_w, dst_h, blit)) {
+                    const int64_t sx0 = plan.copy_src_x + (dx0 - plan.copy_dst_x);
+                    const int64_t sy0 = plan.src_metal_y + (dy0 - plan.dst_metal_y);
+                    const bool emul_ms_both =
+                        ((blit->flags & MGL_BLIT_FLAG_SRC_EMUL_MS) != 0u) &&
+                        ((blit->flags & MGL_BLIT_FLAG_DST_EMUL_MS) != 0u) &&
+                        eff_src->textureType() == MTL::TextureType2DArray &&
+                        dst->textureType() == MTL::TextureType2DArray &&
+                        ssub.samples > 1u && ssub.samples == dsub.samples;
+                    const uint32_t planes = emul_ms_both ? ssub.samples : 1u;
+                    MTL::BlitCommandEncoder* benc = cb->blitCommandEncoder();
+                    if (benc) {
+                        for (uint32_t p = 0u; p < planes; ++p) {
+                            benc->copyFromTexture(
+                                eff_src, eff_slice + p, eff_level,
+                                MTL::Origin::Make(sx0, sy0, eff_dp),
+                                MTL::Size::Make(dx1 - dx0, dy1 - dy0, 1u),
+                                dst, dsub.slice + p, dsub.level,
+                                MTL::Origin::Make(dx0, dy0, dsub.depth_plane));
+                        }
+                        benc->endEncoding();
+                    }
+                }
+                if (tmp_resolved) tmp_resolved->release();
+                return;
+            }
+
+            if ((do_depth || do_stencil) && eff_src->sampleCount() <= 1u && dst->sampleCount() <= 1u) {
+                MTL::Texture* src_2d = v2Make2DReadView(
+                    r->device, cb, eff_src, eff_level, eff_slice, eff_dp, same_subres);
+                if (src_2d) {
+                    const bool packed_dst = v2IsPackedDepthStencilFormat(dst->pixelFormat());
+                    double uv_src_min_y = plan.src_min_y;
+                    double uv_src_max_y = plan.src_max_y;
+                    int uv_src_y_forward = plan.src_y_forward ? 1 : 0;
+                    int uv_dst_y_forward = plan.dst_y_forward ? 1 : 0;
+                    if (src_gl_order) {
+                        uv_src_min_y = static_cast<double>(src_h) - plan.src_max_y;
+                        uv_src_max_y = static_cast<double>(src_h) - plan.src_min_y;
+                        uv_src_y_forward = !uv_src_y_forward;
+                    }
+                    if (dst_gl_order) {
+                        uv_dst_y_forward = !uv_dst_y_forward;
+                    }
+                    MGLRenderScaledBlitUVs uvs{};
+                    mglRenderScaledBlitUVs(
+                        src_w, src_h,
+                        plan.src_min_x, plan.src_max_x,
+                        uv_src_min_y, uv_src_max_y,
+                        plan.src_x_forward ? 1 : 0, uv_src_y_forward,
+                        plan.dst_x_forward ? 1 : 0, uv_dst_y_forward, &uvs);
+                    V2ScaledBlitParams params{};
+                    params.uvRect[0] = uvs.uv_left;
+                    params.uvRect[1] = uvs.uv_top;
+                    params.uvRect[2] = uvs.uv_right;
+                    params.uvRect[3] = uvs.uv_bottom;
+                    MGLRenderBlitScissorRect srect{};
+                    mglRenderBlitScissorRect(
+                        plan.dst_min_x, plan.dst_max_x,
+                        plan.scaled_dst_metal_y, plan.dst_h,
+                        dst_w, dst_h, &srect);
+                    int64_t sx0 = srect.x0, sy0 = srect.y0;
+                    int64_t sx1 = srect.x1, sy1 = srect.y1;
+                    if (v2IntersectBlitScissor(sx0, sy0, sx1, sy1, dst_w, dst_h, blit)) {
+                        if (do_depth) {
+                            MTL::RenderPipelineState* pso = v2GetBlitPSO(
+                                r->device, 5u /* depth */, MTL::PixelFormatInvalid,
+                                dst->pixelFormat(),
+                                packed_dst ? dst->pixelFormat() : MTL::PixelFormatInvalid);
+                            MTL::DepthStencilState* dss = v2GetClearDSS(r->device, true, false, 0u);
+                            MTL::SamplerState* smp = v2GetScaledBlitSampler(r->device, true);
+                            if (pso && dss && smp) {
+                                MTL::RenderPassDescriptor* rp =
+                                    MTL::RenderPassDescriptor::alloc()->init();
+                                if (rp) {
+                                    auto* da = rp->depthAttachment();
+                                    v2SetAttachmentTexture(da, dst, dsub.level, dsub.slice);
+                                    da->setLoadAction(MTL::LoadActionLoad);
+                                    da->setStoreAction(MTL::StoreActionStore);
+                                    if (packed_dst) {
+                                        auto* sa = rp->stencilAttachment();
+                                        v2SetAttachmentTexture(sa, dst, dsub.level, dsub.slice);
+                                        sa->setLoadAction(MTL::LoadActionLoad);
+                                        sa->setStoreAction(MTL::StoreActionStore);
+                                    }
+                                    MTL::RenderCommandEncoder* renc = cb->renderCommandEncoder(rp);
+                                    rp->release();
+                                    if (renc) {
+                                        MGLEncoderShadow bshadow{};
+                                        mglEncoderShadowReset(&bshadow, renc);
+                                        mglEncoderShadowSetPSO(&bshadow, pso);
+                                        renc->setDepthStencilState(dss);
+                                        renc->setVertexBytes(&params, sizeof(params), 0u);
+                                        renc->setFragmentTexture(src_2d, 0u);
+                                        renc->setFragmentSamplerState(smp, 0u);
+                                        renc->setViewport(MTL::Viewport{
+                                            plan.dst_min_x, plan.scaled_dst_metal_y,
+                                            plan.dst_w, plan.dst_h, 0.0, 1.0});
+                                        renc->setScissorRect(MTL::ScissorRect{
+                                            static_cast<NS::UInteger>(sx0),
+                                            static_cast<NS::UInteger>(sy0),
+                                            static_cast<NS::UInteger>(sx1 - sx0),
+                                            static_cast<NS::UInteger>(sy1 - sy0)});
+                                        mglEncoderShadowDrawPrimitives(
+                                            &bshadow, 4u /* TriangleStrip */, 0u, 4u, 1u, 0u);
+                                        renc->endEncoding();
+                                    }
+                                }
+                            }
+                        }
+                        if (do_stencil) {
+                            MTL::Texture* stencil_view = nullptr;
+                            const MTL::PixelFormat sfmt = src_2d->pixelFormat();
+                            if (sfmt == MTL::PixelFormatDepth32Float_Stencil8) {
+                                stencil_view = src_2d->newTextureView(MTL::PixelFormatX32_Stencil8);
+                            } else if (sfmt == MTL::PixelFormatDepth24Unorm_Stencil8) {
+                                stencil_view = src_2d->newTextureView(MTL::PixelFormatX24_Stencil8);
+                            } else if (sfmt == MTL::PixelFormatStencil8) {
+                                src_2d->retain();
+                                stencil_view = src_2d;
+                            }
+                            if (stencil_view) {
+                                MTL::RenderPipelineState* pso = v2GetBlitPSO(
+                                    r->device, 7u /* stencil */, MTL::PixelFormatInvalid,
+                                    packed_dst ? dst->pixelFormat() : MTL::PixelFormatInvalid,
+                                    dst->pixelFormat());
+                                MTL::DepthStencilState* dss = v2GetClearDSS(r->device, false, true, 0xFFu);
+                                if (pso && dss) {
+                                    MTL::RenderPassDescriptor* rp =
+                                        MTL::RenderPassDescriptor::alloc()->init();
+                                    if (rp) {
+                                        if (packed_dst) {
+                                            auto* da = rp->depthAttachment();
+                                            v2SetAttachmentTexture(da, dst, dsub.level, dsub.slice);
+                                            da->setLoadAction(MTL::LoadActionLoad);
+                                            da->setStoreAction(MTL::StoreActionStore);
+                                        }
+                                        auto* sa = rp->stencilAttachment();
+                                        v2SetAttachmentTexture(sa, dst, dsub.level, dsub.slice);
+                                        sa->setLoadAction(MTL::LoadActionLoad);
+                                        sa->setStoreAction(MTL::StoreActionStore);
+                                        MTL::RenderCommandEncoder* renc = cb->renderCommandEncoder(rp);
+                                        rp->release();
+                                        if (renc) {
+                                            MGLEncoderShadow bshadow{};
+                                            mglEncoderShadowReset(&bshadow, renc);
+                                            mglEncoderShadowSetPSO(&bshadow, pso);
+                                            renc->setDepthStencilState(dss);
+                                            renc->setVertexBytes(&params, sizeof(params), 0u);
+                                            renc->setFragmentTexture(stencil_view, 0u);
+                                            renc->setViewport(MTL::Viewport{
+                                                plan.dst_min_x, plan.scaled_dst_metal_y,
+                                                plan.dst_w, plan.dst_h, 0.0, 1.0});
+                                            renc->setScissorRect(MTL::ScissorRect{
+                                                static_cast<NS::UInteger>(sx0),
+                                                static_cast<NS::UInteger>(sy0),
+                                                static_cast<NS::UInteger>(sx1 - sx0),
+                                                static_cast<NS::UInteger>(sy1 - sy0)});
+                                            mglEncoderShadowDrawPrimitives(
+                                                &bshadow, 4u /* TriangleStrip */, 0u, 4u, 1u, 0u);
+                                            renc->endEncoding();
+                                        }
+                                    }
+                                }
+                                stencil_view->release();
+                            }
+                        }
+                    }
+                    src_2d->release();
+                }
+            }
+            if (tmp_resolved) tmp_resolved->release();
+        };
+
+        if (!d_done && !s_done && d_src == s_src && d_dst == s_dst &&
+            blit->depth_src.level == blit->stencil_src.level &&
+            blit->depth_src.slice == blit->stencil_src.slice &&
+            blit->depth_dst.level == blit->stencil_dst.level &&
+            blit->depth_dst.slice == blit->stencil_dst.slice) {
+            blitDSPair(d_src, blit->depth_src, d_dst, blit->depth_dst, true, true);
+            d_done = true;
+            s_done = true;
+        }
+        if (!d_done) {
+            blitDSPair(d_src, blit->depth_src, d_dst, blit->depth_dst, true, false);
+        }
+        if (!s_done) {
+            blitDSPair(s_src, blit->stencil_src, s_dst, blit->stencil_dst, false, true);
         }
     }
+
     if (def_c) def_c->release();
     if (def_d) def_d->release();
     if (def_s) def_s->release();
@@ -2664,6 +4382,7 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     cfg.executor_hooks.resolve_pso_blocks = &v2ResolvePSOBlocks;
     cfg.executor_hooks.resolve_ds_block = &v2ResolveDSBlock;
     cfg.executor_hooks.begin_render_pass_fb = &v2BeginRenderPassFB;
+    cfg.executor_hooks.clear_rect_cb = &v2ClearRectCB;
     cfg.executor_hooks.begin_compute_pass = &v2BeginComputePass;
     cfg.executor_hooks.begin_blit_pass = &v2BeginBlitPass;
     cfg.executor_hooks.end_pass = &v2EndPass;
@@ -2673,8 +4392,9 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     cfg.executor_hooks.blit_copy_buffer = &v2BlitCopyBuffer;
     cfg.executor_hooks.blit_update_texture = &v2BlitUpdateTexture;
     cfg.executor_hooks.blit_generate_mipmaps = &v2BlitGenerateMipmaps;
-    cfg.executor_hooks.blit_framebuffer = &v2BlitFramebuffer;
     cfg.executor_hooks.blit_framebuffer_cb = &v2BlitFramebufferCB;
+    cfg.executor_hooks.query_control = &v2QueryControl;
+    cfg.executor_hooks.xfb_control = &v2XfbControl;
     cfg.executor_hooks.resolve_fence_ticket = &v2ResolveFenceTicket;
     cfg.executor_hooks.present_drawable = &v2PresentDrawable;
     renderer.v2Runtime = mglV2RuntimeCreate(&cfg);
@@ -2694,6 +4414,7 @@ void mglRenderV2ShutdownLocked(mgl::Renderer& renderer) {
     g_v2_last_submitted_seq.store(0u, std::memory_order_release);
     g_v2_pending_wait_tl.store(0u, std::memory_order_release);
     v2DeferredRetireQueue().clear();
+    v2QueryPool().clear();
     v2GenFenceQueue().clear();
     v2DrawableRidCache().clear();
     v2BinaryArchiveCache().flushAndClear();
@@ -3601,6 +5322,13 @@ bool mglRenderV2AllocUniformSlice(uint32_t size,
         if (!slice.is_overflow) {
             std::lock_guard<std::mutex> rlock(reg.mutex);
             reg.buf_to_id.emplace(slice.mtl_buffer, res_id);
+        } else {
+            /* Overflow buffers are one-shot allocations owned by MGLMemoryPool;
+             * retire their ResourceTable slot after the next submitted chunk is
+             * encoded so repeated large uploads cannot exhaust table capacity. */
+            const uint64_t retire_seq =
+                g_v2_last_submitted_seq.load(std::memory_order_acquire) + 1u;
+            v2DeferredRetireQueue().push(retire_seq, res_id);
         }
     }
     if (out_res_id) *out_res_id = res_id;
@@ -3627,6 +5355,101 @@ void mglRenderV2SetMaxShaderCompilerThreads(uint32_t count) {
     }
 #else
     (void)count;
+#endif
+}
+
+bool mglRenderV2QueryPoll(uint32_t ticket,
+                          bool wait,
+                          bool* out_ready,
+                          uint64_t* out_value) {
+    if (out_ready) *out_ready = false;
+    if (out_value) *out_value = 0u;
+    if (ticket == 0u) return false;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    V2QueryPool& pool = v2QueryPool();
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        uint64_t wait_tl = 0u;
+        bool need_drain = false;
+        {
+            std::lock_guard<std::mutex> lock(pool.mutex);
+            auto it = pool.records.find(ticket);
+            if (it == pool.records.end()) {
+                return false;
+            }
+            V2QueryRecord& rec = it->second;
+            if (!rec.ended) {
+                return true;
+            }
+            if (rec.value_ready) {
+                if (out_ready) *out_ready = true;
+                if (out_value) *out_value = rec.cached_result;
+                pool.records.erase(it);
+                return true;
+            }
+            if (!rec.committed) {
+                if (!wait || attempt > 0) {
+                    return true;
+                }
+                need_drain = true;
+            } else {
+                wait_tl = rec.done_tl;
+                MGLTimeline* tl = nullptr;
+                {
+                    mgl::Renderer& r = mgl::renderer();
+                    std::lock_guard<std::mutex> rlock(r.mutex);
+                    tl = r.v2Runtime ? mglV2RuntimeTimeline(r.v2Runtime) : nullptr;
+                }
+                const uint64_t completed = tl ? mglTimelineCompletedValue(tl) : wait_tl;
+                if (wait_tl > 0u && tl && completed < wait_tl) {
+                    if (!wait || attempt > 0) {
+                        return true;
+                    }
+                } else {
+                    uint64_t sum = 0u;
+                    if (pool.vis_buf) {
+                        const auto* words =
+                            static_cast<const uint64_t*>(pool.vis_buf->contents());
+                        if (words) {
+                            for (uint32_t slot : rec.slots) {
+                                if (slot < V2QueryPool::kMaxVisSlots) {
+                                    sum += words[slot];
+                                }
+                            }
+                        }
+                    }
+                    if (out_ready) *out_ready = true;
+                    if (out_value) *out_value = sum;
+                    pool.records.erase(it);
+                    return true;
+                }
+            }
+        }
+        if (need_drain) {
+            mglRenderV2Drain();
+        } else if (wait_tl > 0u) {
+            MGLTimeline* tl = nullptr;
+            {
+                mgl::Renderer& r = mgl::renderer();
+                std::lock_guard<std::mutex> rlock(r.mutex);
+                tl = r.v2Runtime ? mglV2RuntimeTimeline(r.v2Runtime) : nullptr;
+            }
+            if (tl) {
+                mglRenderWaitTimeline(tl, wait_tl);
+            }
+        }
+    }
+    return true;
+#else
+    (void)wait;
+    return false;
+#endif
+}
+
+void mglRenderV2QueryRelease(uint32_t ticket) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    v2QueryPool().releaseTicket(ticket);
+#else
+    (void)ticket;
 #endif
 }
 

@@ -262,9 +262,6 @@ extern "C" void mglRendererMultiDrawElementsIndirect(GLMContext, uint32_t, uint3
 extern "C" void mglRendererBindTexture(GLMContext, Texture *) {}
 extern "C" void mglRendererFlushDrawBuffer(GLMContext) {}
 extern "C" void mglRendererSwapBuffers(GLMContext) {}
-extern "C" void mglRendererClearBuffer(GLMContext, unsigned int, unsigned int) {}
-extern "C" void mglRendererBlitFramebuffer(GLMContext, int, int, int, int, int, int, int, int,
-    unsigned int, unsigned int) {}
 extern "C" void mglRendererReadDrawable(GLMContext, void *, uint32_t, uint32_t,
     int32_t, int32_t, int32_t, int32_t) {}
 extern "C" void mglRendererReadIntegerPixels(GLMContext, void *, uint32_t, uint32_t,

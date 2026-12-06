@@ -38,6 +38,9 @@ typedef struct MGLExecutorHooks {
     void *(*begin_render_pass_fb)(void *user, void *mtl_cb,
                                   const MGLBlockFramebuffer *fb,
                                   bool has_clear, const MGLPayloadClear *clear_data);
+    void (*clear_rect_cb)(void *user, void *mtl_cb,
+                          const MGLBlockFramebuffer *fb,
+                          const MGLPayloadClear *clear_data);
     void *(*begin_compute_pass)(void *user, void *mtl_cb);
     void *(*begin_blit_pass)(void *user, void *mtl_cb);
     void (*end_pass)(void *user, MGLPassKind kind, void *mtl_encoder);

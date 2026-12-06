@@ -59,6 +59,9 @@
 #include "mgl_texture_compat.h"
 #include "mgl_readback_policy.h"
 #include "mgl_rt_sync.h"
+#include "mgl_render_values.h"
+#include "mgl_render_api_v2.h"
+#include "recorder.h"
 
 extern void *getBufferData(GLMContext ctx, Buffer *ptr);
 extern Buffer *findBuffer(GLMContext ctx, GLuint buffer);
@@ -470,6 +473,164 @@ void mglTexImage3DMultisample(GLMContext ctx, GLenum target, GLsizei samples, GL
     tex->immutable_storage = GL_FALSE;
 }
 
+static bool mglTexSubImageViaV2Blit(GLMContext ctx,
+                                    Texture *tex,
+                                    GLuint face,
+                                    GLint level,
+                                    GLint xoffset,
+                                    GLint yoffset,
+                                    GLint zoffset,
+                                    GLsizei width,
+                                    GLsizei height,
+                                    GLsizei depth,
+                                    size_t storage_pixel_size,
+                                    const uint8_t *upload_dst,
+                                    size_t dst_pitch,
+                                    size_t dst_image_pitch)
+{
+    if (!ctx || !ctx->fe_recorder || !mglRenderV2PacketPathEnabled() ||
+        !tex || !upload_dst || width <= 0 || height <= 0 || depth <= 0 ||
+        level < 0 || xoffset < 0 || yoffset < 0 || zoffset < 0) {
+        return false;
+    }
+    if (tex->compressed_internalformat != 0u) {
+        return false;
+    }
+    if ((tex->dirty_bits & (DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA)) != 0u) {
+        return false;
+    }
+    void *tex_handle = mglRenderTextureHandle(tex);
+    if (!tex_handle) {
+        return false;
+    }
+    MGLRenderTextureInfo info;
+    memset(&info, 0, sizeof(info));
+    if (mglRenderGetTextureInfo(tex_handle, &info) != 0) {
+        return false;
+    }
+    if (mglRenderPixelFormatIsDepthOrStencil(info.pixel_format)) {
+        return false;
+    }
+    const uint32_t tex_bpp = mglRenderMetalPixelFormatBytesPerPixel(info.pixel_format);
+    if (tex_bpp == 0u || tex_bpp != (uint32_t)storage_pixel_size) {
+        return false;
+    }
+    const uint32_t dst_rid = mglRenderTextureV2ResourceId(tex);
+    if (dst_rid == MGL_RESOURCE_ID_INVALID) {
+        return false;
+    }
+    if ((uint64_t)level >= info.mipmap_level_count) {
+        return false;
+    }
+    const uint64_t row_bytes = (uint64_t)width * (uint64_t)tex_bpp;
+    const uint64_t copy_h_in = (uint64_t)MAX(height, 1);
+    const uint64_t copy_d_in = (uint64_t)MAX(depth, 1);
+    if (row_bytes == 0u || row_bytes > dst_pitch) {
+        return false;
+    }
+    const uint64_t img_bytes = row_bytes * copy_h_in;
+    MGLRenderTextureSubUploadPlan plan;
+    memset(&plan, 0, sizeof(plan));
+    if (mglRenderTextureSubUploadPlan((uint32_t)tex->target,
+                                      info.texture_type,
+                                      (uint64_t)face,
+                                      (uint64_t)xoffset,
+                                      (uint64_t)yoffset,
+                                      (uint64_t)zoffset,
+                                      (uint64_t)width,
+                                      copy_h_in,
+                                      copy_d_in,
+                                      row_bytes,
+                                      img_bytes,
+                                      &plan) != 0) {
+        return false;
+    }
+    if (plan.layer_count == 0u || plan.copy_width == 0u ||
+        plan.copy_height == 0u || plan.copy_depth == 0u) {
+        return false;
+    }
+    const uint64_t mip_w = (info.width >> (uint32_t)level) ? (info.width >> (uint32_t)level) : 1u;
+    const uint64_t mip_h = (info.height >> (uint32_t)level) ? (info.height >> (uint32_t)level) : 1u;
+    const uint64_t mip_d = (info.depth >> (uint32_t)level) ? (info.depth >> (uint32_t)level) : 1u;
+    uint64_t max_slices = info.array_length ? info.array_length : 1u;
+    if (info.texture_type == MGLTextureTypeCube) {
+        max_slices = 6u;
+    } else if (info.texture_type == MGLTextureTypeCubeArray) {
+        max_slices = info.array_length * 6u;
+    }
+    if (plan.destination_base_slice >= max_slices ||
+        plan.layer_count > max_slices - plan.destination_base_slice ||
+        plan.destination_x > mip_w || plan.copy_width > mip_w - plan.destination_x ||
+        plan.destination_y > mip_h || plan.copy_height > mip_h - plan.destination_y ||
+        plan.destination_z > mip_d || plan.copy_depth > mip_d - plan.destination_z) {
+        return false;
+    }
+
+    const uint64_t slice_plane_bytes = row_bytes * plan.copy_height;
+    const uint64_t packed_layer_bytes = slice_plane_bytes * plan.copy_depth;
+    const uint64_t aligned_layer_stride = (packed_layer_bytes + 15u) & ~(uint64_t)15u;
+    if (aligned_layer_stride == 0u || plan.layer_count > (64u * 1024u * 1024u) / aligned_layer_stride) {
+        return false;
+    }
+    const uint64_t total_bytes = aligned_layer_stride * plan.layer_count;
+    uint32_t ring_rid = MGL_RESOURCE_ID_INVALID;
+    uint32_t ring_off = 0u;
+    void *ring_ptr = NULL;
+    if (!mglRenderV2AllocUniformSlice((uint32_t)total_bytes, 16u,
+                                      &ring_rid, &ring_off, &ring_ptr) ||
+        ring_rid == MGL_RESOURCE_ID_INVALID || !ring_ptr) {
+        return false;
+    }
+
+    uint8_t *dst_base = (uint8_t *)ring_ptr;
+    if (tex->target == GL_TEXTURE_1D_ARRAY) {
+        for (uint64_t layer = 0u; layer < plan.layer_count; ++layer) {
+            memcpy(dst_base + layer * aligned_layer_stride,
+                   upload_dst + layer * dst_pitch,
+                   (size_t)row_bytes);
+        }
+    } else {
+        for (uint64_t layer = 0u; layer < plan.layer_count; ++layer) {
+            uint8_t *dst_layer = dst_base + layer * aligned_layer_stride;
+            for (uint64_t z = 0u; z < plan.copy_depth; ++z) {
+                const uint8_t *src_slice = upload_dst + (layer + z) * dst_image_pitch;
+                uint8_t *dst_slice = dst_layer + z * slice_plane_bytes;
+                if (dst_pitch == row_bytes) {
+                    memcpy(dst_slice, src_slice, (size_t)slice_plane_bytes);
+                } else {
+                    for (uint64_t y = 0u; y < plan.copy_height; ++y) {
+                        memcpy(dst_slice + y * row_bytes,
+                               src_slice + y * dst_pitch,
+                               (size_t)row_bytes);
+                    }
+                }
+            }
+        }
+    }
+
+    for (uint64_t layer = 0u; layer < plan.layer_count; ++layer) {
+        MGLPayloadUpdateTex up;
+        memset(&up, 0, sizeof(up));
+        up.dst_tex = (MGLResourceId)dst_rid;
+        up.src_ring_buf = (MGLResourceId)ring_rid;
+        up.src_offset = (uint64_t)ring_off + layer * aligned_layer_stride;
+        up.level = (uint32_t)level;
+        up.slice = (uint32_t)(plan.destination_base_slice + layer);
+        up.x = (uint32_t)plan.destination_x;
+        up.y = (uint32_t)plan.destination_y;
+        up.z = (uint32_t)plan.destination_z;
+        up.width = (uint32_t)plan.copy_width;
+        up.height = (uint32_t)plan.copy_height;
+        up.depth = (uint32_t)plan.copy_depth;
+        up.bytes_per_row = (uint32_t)row_bytes;
+        up.bytes_per_image = (uint32_t)slice_plane_bytes;
+        if (mglRecPushUpdateTexture(ctx->fe_recorder, &up) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 #pragma mark texSubImage
 bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type, void *pixels)
 {
@@ -490,10 +651,10 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
                                                     0u);
     mglFlushPendingFBOClears(ctx, NULL);
     ctx->tex_write_epoch++;
-    mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
 
     /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */
     if (ctx->sync_strict) {
+        mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
         mglFlushCommandBuffer(ctx);
         mglRendererFlush(ctx, true);
     }
@@ -749,6 +910,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
         lvl->last_init_source = resolved_unpack_buf ? kTexSubImagePBO : kTexSubImageCPU;
         tex->dirty_bits |= DIRTY_TEXTURE_DATA;
         mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+        mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
         return true;
     }
     if (is_bptc_float && lvl->pitch != 0u &&
@@ -767,6 +929,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
         lvl->last_init_source = resolved_unpack_buf ? kTexSubImagePBO : kTexSubImageCPU;
         tex->dirty_bits |= DIRTY_TEXTURE_DATA;
         mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
+        mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
         return true;
     }
     
@@ -937,6 +1100,41 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
                 dst_hash,
                 mglTextureNowMs() - start_ms);
     }
+
+    /* Single-path v2 texture upload: stream unpacked pixels through the UMA
+     * upload ring as MGL_PKT_UPDATE_TEXTURE (ordered in-stream by the v2
+     * hazard tracker with zero CPU drain and zero dedicated command buffer). */
+    if (!tex->params.sparse && upload_rect_valid &&
+        mglTexSubImageViaV2Blit(ctx, tex, face, level,
+                                xoffset, yoffset, zoffset,
+                                width, height, depth,
+                                storage_pixel_size,
+                                upload_dst, dst_pitch, dst_image_pitch)) {
+        lvl->ever_written = GL_TRUE;
+        lvl->suspicious_zero_upload = GL_FALSE;
+        lvl->metal_data_authoritative = GL_FALSE;
+        lvl->has_initialized_data = GL_TRUE;
+        lvl->last_init_source = resolved_unpack_buf ? kTexSubImagePBO : kTexSubImageCPU;
+        lvl->last_upload_size = required_bytes;
+        lvl->last_src_ptr = resolved_src;
+        lvl->last_src_hash = dst_hash;
+        mglTextureViewFamilyWritten(tex);
+        if (trace_upload) {
+            fprintf(stderr,
+                    "MGL TRACE texSubImage.end call=%" PRIu64 " tex=%u face=%u level=%d upload=V2-BLIT ok=1 elapsed=%.3fms\n",
+                    call_id,
+                    tex->name,
+                    face,
+                    level,
+                    mglTextureNowMs() - start_ms);
+        }
+        return true;
+    }
+
+    /* Fallback paths (deferred creation, RGB->RGBA expansion, depth/stencil,
+     * sparse masking) mutate Metal textures outside the v2 packet stream, so
+     * drain any pending v2 draws referencing this texture first. */
+    mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
 
     // use a blit command to update data
     do

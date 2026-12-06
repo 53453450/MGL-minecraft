@@ -191,6 +191,7 @@ struct MGLExecutor {
                             payload_base + qp.payload_offset);
                     }
                     if (!qclr) return false;
+                    if ((qclr->flags & MGL_CLEAR_FLAG_QUAD_DRAW) != 0u) return false;
                     if (aspect == 1) {
                         if (qfb->depth.texture_id == res_id) {
                             if ((qclr->clear_mask & 0x0100u) != 0u &&
@@ -1038,6 +1039,15 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
+                    if (clr && ((clr->flags & MGL_CLEAR_FLAG_QUAD_DRAW) != 0u) &&
+                        exec->hooks.clear_rect_cb) {
+                        exec->closeActivePass();
+                        if (exec->current_cb && fb_data) {
+                            exec->hooks.clear_rect_cb(exec->hooks.user, exec->current_cb,
+                                                      fb_data, clr);
+                        }
+                        break;
+                    }
                     exec->ensureRenderPass(act, op, packets, packet_count, p,
                                            payload_base, payload_size, lookup, block_store,
                                            fb_data, clr != nullptr, clr);
@@ -1908,9 +1918,24 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 case MGL_OP_QUERY_BEGIN:
                 case MGL_OP_QUERY_END:
                 case MGL_OP_QUERY_COUNTER: {
+                    /* Sample queries require Metal's visibilityResultBuffer to
+                     * be attached on MTLRenderPassDescriptor before opening the
+                     * render encoder. Close any open pass on QUERY_BEGIN for
+                     * sample targets so subsequent draws open a visibility-
+                     * enabled pass. */
+                    if (op.kind == MGL_OP_QUERY_BEGIN &&
+                        (op.arg1 == 0x8914u /* GL_SAMPLES_PASSED */ ||
+                         op.arg1 == 0x8C2Fu /* GL_ANY_SAMPLES_PASSED */ ||
+                         op.arg1 == 0x8D6Au /* GL_ANY_SAMPLES_PASSED_CONSERVATIVE */)) {
+                        exec->closeActivePass();
+                    }
                     if (exec->hooks.query_control) {
+                        void* render_enc =
+                            (exec->active_pass_kind == MGL_PASS_RENDER)
+                                ? exec->active_encoder
+                                : nullptr;
                         exec->hooks.query_control(exec->hooks.user, op.kind,
-                                                  exec->current_cb, exec->active_encoder,
+                                                  exec->current_cb, render_enc,
                                                   op.arg0, op.arg1, op.arg3);
                     }
                     exec->stats.queries_executed++;

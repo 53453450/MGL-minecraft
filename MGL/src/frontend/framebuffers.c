@@ -42,6 +42,8 @@
 #include "mgl_rt_sync.h"
 #include "mgl_texture_compat.h"
 #include "mgl_render_api_texture.h"  /* mglRenderTextureDropBacking */
+#include "mgl_render_api_query.h"    /* mglRenderIsEmulatedMSColorTexture */
+#include "mgl_texture_plan.h"        /* MGL_TEXTURE_MS_PLANE_STRIDE */
 #include "mgl_render_api_v2.h"
 #include "frontend/fe_validate.h"
 #include "frontend/recorder.h"
@@ -274,23 +276,6 @@ static GLboolean mglFlushPendingColorClearToTexture(GLMContext ctx, FBOAttachmen
     Texture *attachedTexture = mglPendingClearAttachmentTexture(att);
     if (!ctx || !att || pendingMask == 0u || !attachedTexture) {
         return GL_FALSE;
-    }
-
-    if (!(ctx->caps).scissor_test) {
-        static unsigned s_immediate_flush_logs = 0u;
-        if (s_immediate_flush_logs < 64u) {
-            fprintf(stderr,
-                    "MGL TRACE fbo.clear.flush.immediate tex=%u mask=0x%x attachment-change reason=%s\n",
-                    attachedTexture ? attachedTexture->name : 0u,
-                    pendingMask,
-                    reason ? reason : "unknown");
-            s_immediate_flush_logs++;
-        }
-
-        mglRendererClearBuffer(ctx, 0, pendingMask);
-        if (!(att->clear_bitmask & pendingMask)) {
-            return GL_TRUE;
-        }
     }
 
     if (!(att->clear_bitmask & GL_COLOR_BUFFER_BIT)) {
@@ -3287,78 +3272,150 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
     if (mask & GL_COLOR_BUFFER_BIT) {
         mglBlitRGB10A2Shadow(ctx, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1);
     }
-    /* Fast single-path v2 BlitFramebuffer: clean single-sample non-integer
-     * 2D/default color-only blit without scissor or self-blit goes straight
-     * into the v2 packet stream on v2Queue (zero encode-thread drain, zero
-     * legacy command buffer, zero cross-queue SharedEvent hop). */
-    if (ctx->fe_recorder && ctx->fe_state && mglRenderV2PacketPathEnabled() &&
-        mask == GL_COLOR_BUFFER_BIT &&
-        !ctx->caps.scissor_test &&
-        srcX1 != srcX0 && srcY1 != srcY0 && dstX1 != dstX0 && dstY1 != dstY0) {
-        Framebuffer *readFbo = ctx->state.readbuffer;
-        Framebuffer *drawFbo = ctx->state.framebuffer;
-        const GLuint read_samples = mglFramebufferSamples(readFbo);
-        const GLuint draw_samples = mglFramebufferSamples(drawFbo);
-        bool can_v2_blit = (read_samples <= 1u && draw_samples <= 1u);
-        Texture *srcTex = NULL;
-        Texture *dstTex = NULL;
-        MGLResourceId src_rid = MGL_RESOURCE_ID_INVALID;
-        MGLResourceId dst_rid = MGL_RESOURCE_ID_INVALID;
+    /* Unified single-path v2 BlitFramebuffer: all color (including MRT broadcast,
+     * integer, MSAA native/emulated resolve, mip/slice/cube/3D, self-blit),
+     * depth, stencil, and scissored blits execute strictly in-order on v2Queue. */
+    if (!ctx->fe_recorder || !ctx->fe_state ||
+        srcX1 == srcX0 || srcY1 == srcY0 || dstX1 == dstX0 || dstY1 == dstY0 ||
+        mask == 0u) {
+        return;
+    }
 
-        if (can_v2_blit && readFbo != NULL) {
+    Framebuffer *readFbo = ctx->state.readbuffer;
+    Framebuffer *drawFbo = ctx->state.framebuffer;
+
+    MGLPayloadBlit bl;
+    memset(&bl, 0, sizeof(bl));
+    bl.src_x0 = srcX0;
+    bl.src_y0 = srcY0;
+    bl.src_x1 = srcX1;
+    bl.src_y1 = srcY1;
+    bl.dst_x0 = dstX0;
+    bl.dst_y0 = dstY0;
+    bl.dst_x1 = dstX1;
+    bl.dst_y1 = dstY1;
+    bl.mask = (uint32_t)mask;
+    bl.filter = (uint32_t)filter;
+    bl.color_src.tex_id = MGL_RESOURCE_ID_INVALID;
+    for (int i = 0; i < 8; ++i) bl.color_dst[i].tex_id = MGL_RESOURCE_ID_INVALID;
+    bl.depth_src.tex_id = MGL_RESOURCE_ID_INVALID;
+    bl.depth_dst.tex_id = MGL_RESOURCE_ID_INVALID;
+    bl.stencil_src.tex_id = MGL_RESOURCE_ID_INVALID;
+    bl.stencil_dst.tex_id = MGL_RESOURCE_ID_INVALID;
+
+    if (readFbo == NULL) {
+        bl.flags |= MGL_BLIT_FLAG_SRC_DEFAULT;
+        bl.mask |= (1u << 24);
+    }
+    if (drawFbo == NULL) {
+        bl.flags |= MGL_BLIT_FLAG_DST_DEFAULT;
+        bl.mask |= (1u << 25);
+    }
+    if (ctx->caps.scissor_test) {
+        bl.flags |= MGL_BLIT_FLAG_SCISSORED;
+        bl.scissor[0] = ctx->state.var.scissor_box[0];
+        bl.scissor[1] = ctx->state.var.scissor_box[1];
+        bl.scissor[2] = ctx->state.var.scissor_box[2];
+        bl.scissor[3] = ctx->state.var.scissor_box[3];
+        if (drawFbo == NULL && ctx->state.var.clip_origin != GL_UPPER_LEFT) {
+            bl.flags |= MGL_BLIT_FLAG_SCISSOR_FROM_TOP;
+        }
+    }
+
+    /* Helper macro to materialize an FBO attachment texture and fill MGLBlitSubres. */
+    #define MGL_FILL_BLIT_SUBRES(att_ptr, out_sub, out_tex_var, is_dst_flag, emul_flag_bit) \
+        do { \
+            Texture *_t = mglAttachmentBackingTexture(att_ptr); \
+            if (_t) { \
+                if (is_dst_flag) _t->is_render_target = GL_TRUE; \
+                if (!mglRenderTextureHandle(_t) || \
+                    (_t->dirty_bits & (DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA)) != 0u) { \
+                    mglRendererBindTexture(ctx, _t); \
+                } \
+                uint32_t _rid = mglRenderTextureV2ResourceId(_t); \
+                if (_rid != MGL_RESOURCE_ID_INVALID) { \
+                    (out_sub).tex_id = (MGLResourceId)_rid; \
+                    (out_sub).level = (uint16_t)(att_ptr)->level; \
+                    uint32_t _layer = (att_ptr)->layer; \
+                    if ((att_ptr)->textarget >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && \
+                        (att_ptr)->textarget <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z) { \
+                        _layer = (uint32_t)((att_ptr)->textarget - GL_TEXTURE_CUBE_MAP_POSITIVE_X); \
+                    } \
+                    if (_t->target == GL_TEXTURE_3D) { \
+                        (out_sub).slice = 0u; \
+                        (out_sub).depth_plane = (uint16_t)_layer; \
+                    } else if (mglTextureTargetIsMultisample(_t->target) && _t->samples > 1u) { \
+                        (out_sub).slice = (uint16_t)(_layer * MGL_TEXTURE_MS_PLANE_STRIDE); \
+                        (out_sub).depth_plane = 0u; \
+                    } else { \
+                        (out_sub).slice = (uint16_t)_layer; \
+                        (out_sub).depth_plane = 0u; \
+                    } \
+                    (out_sub).samples = (uint16_t)(_t->samples > 1u ? _t->samples : 1u); \
+                    if (_t->samples > 1u && \
+                        mglRenderIsEmulatedMSColorTexture((uint32_t)_t->target, (int32_t)_t->samples)) { \
+                        bl.flags |= (emul_flag_bit); \
+                    } \
+                    (out_tex_var) = _t; \
+                } \
+            } \
+        } while (0)
+
+    Texture *dstColorTexes[8] = {NULL};
+    uint16_t dstColorLevels[8] = {0};
+    Texture *dstDepthTex = NULL;
+    uint16_t dstDepthLevel = 0u;
+    Texture *dstStencilTex = NULL;
+    uint16_t dstStencilLevel = 0u;
+    MGLResourceId pkt_src_rid = MGL_RESOURCE_ID_INVALID;
+    MGLResourceId pkt_dst_rid = MGL_RESOURCE_ID_INVALID;
+    bool wrote_default_color = false;
+
+    if (mask & GL_COLOR_BUFFER_BIT) {
+        if (readFbo != NULL) {
             const GLenum rbuf = ctx->state.read_buffer;
-            if (!mglFramebufferBufferIsColorAttachment(ctx, rbuf)) {
-                can_v2_blit = false;
-            } else {
+            if (mglFramebufferBufferIsColorAttachment(ctx, rbuf)) {
+                Texture *srcTex = NULL;
                 const FBOAttachment *ra = &readFbo->color_attachments[rbuf - GL_COLOR_ATTACHMENT0];
-                srcTex = mglAttachmentBackingTexture(ra);
-                if (!srcTex || ra->level != 0 || ra->layer != 0 ||
-                    srcTex->view_root != NULL || srcTex->dirty_bits != 0u ||
-                    (srcTex->target != GL_TEXTURE_2D && srcTex->target != GL_TEXTURE_RECTANGLE) ||
-                    mglInternalFormatIsInteger(srcTex->internalformat) ||
-                    srcTex->internalformat == GL_RGB10_A2 ||
-                    srcTex->internalformat == GL_RGB10_A2UI) {
-                    can_v2_blit = false;
-                } else {
-                    src_rid = (MGLResourceId)mglRenderTextureV2ResourceId(srcTex);
-                    if (src_rid == MGL_RESOURCE_ID_INVALID) can_v2_blit = false;
-                }
+                MGL_FILL_BLIT_SUBRES(ra, bl.color_src, srcTex, 0, MGL_BLIT_FLAG_SRC_EMUL_MS);
+                pkt_src_rid = bl.color_src.tex_id;
+                (void)srcTex;
+            }
+        } else if (ctx->platform_renderer_shell) {
+            void *tex = mglRendererDrawableTexture(ctx->platform_renderer_shell);
+            if (tex) {
+                mglRenderV2SetDefaultFramebufferColorTexture(tex);
+                bl.color_src.tex_id = (MGLResourceId)mglRenderV2GetDrawableResourceId(tex);
+                pkt_src_rid = bl.color_src.tex_id;
             }
         }
-        if (can_v2_blit && drawFbo != NULL) {
-            GLenum dbuf = GL_NONE;
-            int active_draw_bufs = 0;
-            for (GLsizei i = 0; i < ctx->state.draw_buffer_count; ++i) {
-                if (ctx->state.draw_buffers[i] != GL_NONE) {
-                    dbuf = ctx->state.draw_buffers[i];
-                    active_draw_bufs++;
-                }
-            }
-            if (active_draw_bufs != 1 || !mglFramebufferBufferIsColorAttachment(ctx, dbuf)) {
-                can_v2_blit = false;
-            } else {
+
+        if (drawFbo != NULL) {
+            for (GLsizei i = 0; i < ctx->state.draw_buffer_count && bl.color_dst_count < 8u; ++i) {
+                const GLenum dbuf = ctx->state.draw_buffers[i];
+                if (!mglFramebufferBufferIsColorAttachment(ctx, dbuf)) continue;
                 const FBOAttachment *da = &drawFbo->color_attachments[dbuf - GL_COLOR_ATTACHMENT0];
-                dstTex = mglAttachmentBackingTexture(da);
-                if (!dstTex || da->level != 0 || da->layer != 0 ||
-                    dstTex->view_root != NULL || dstTex->dirty_bits != 0u ||
-                    (dstTex->target != GL_TEXTURE_2D && dstTex->target != GL_TEXTURE_RECTANGLE) ||
-                    mglInternalFormatIsInteger(dstTex->internalformat) ||
-                    dstTex->internalformat == GL_RGB10_A2 ||
-                    dstTex->internalformat == GL_RGB10_A2UI) {
-                    can_v2_blit = false;
-                } else {
-                    dst_rid = (MGLResourceId)mglRenderTextureV2ResourceId(dstTex);
-                    if (dst_rid == MGL_RESOURCE_ID_INVALID) can_v2_blit = false;
+                Texture *dtex = NULL;
+                MGLBlitSubres sub;
+                memset(&sub, 0, sizeof(sub));
+                sub.tex_id = MGL_RESOURCE_ID_INVALID;
+                MGL_FILL_BLIT_SUBRES(da, sub, dtex, 1, MGL_BLIT_FLAG_DST_EMUL_MS);
+                if (sub.tex_id != MGL_RESOURCE_ID_INVALID) {
+                    const uint32_t idx = bl.color_dst_count++;
+                    bl.color_dst[idx] = sub;
+                    dstColorTexes[idx] = dtex;
+                    dstColorLevels[idx] = sub.level;
+                    if (pkt_dst_rid == MGL_RESOURCE_ID_INVALID) {
+                        pkt_dst_rid = sub.tex_id;
+                    }
                 }
             }
-        } else if (can_v2_blit && drawFbo == NULL) {
+        } else {
             int active_draw_bufs = 0;
             for (GLsizei i = 0; i < ctx->state.draw_buffer_count; ++i) {
                 if (ctx->state.draw_buffers[i] != GL_NONE) active_draw_bufs++;
             }
-            if (active_draw_bufs == 0) {
-                can_v2_blit = false;
-            } else if (ctx->platform_renderer_shell) {
+            if (active_draw_bufs > 0 && ctx->platform_renderer_shell) {
                 void *renderer = ctx->platform_renderer_shell;
                 const int max_dst_x = dstX0 > dstX1 ? dstX0 : dstX1;
                 const int max_dst_y = dstY0 > dstY1 ? dstY0 : dstY1;
@@ -3378,64 +3435,68 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
                 }
                 if (tex) {
                     mglRenderV2SetDefaultFramebufferColorTexture(tex);
-                    dst_rid = (MGLResourceId)mglRenderV2GetDrawableResourceId(tex);
-                } else {
-                    can_v2_blit = false;
+                    MGLResourceId drid = (MGLResourceId)mglRenderV2GetDrawableResourceId(tex);
+                    bl.color_dst_count = 1u;
+                    bl.color_dst[0].tex_id = drid;
+                    bl.color_dst[0].samples = 1u;
+                    pkt_dst_rid = drid;
+                    wrote_default_color = true;
                 }
-            } else {
-                can_v2_blit = false;
-            }
-        }
-        /* Avoid self-blit hazards (same texture or default->default). */
-        if (can_v2_blit &&
-            ((readFbo == NULL && drawFbo == NULL) ||
-             (srcTex != NULL && srcTex == dstTex))) {
-            can_v2_blit = false;
-        }
-        if (can_v2_blit) {
-            MGLPayloadBlit bl;
-            bl.src_x0 = srcX0;
-            bl.src_y0 = srcY0;
-            bl.src_x1 = srcX1;
-            bl.src_y1 = srcY1;
-            bl.dst_x0 = dstX0;
-            bl.dst_y0 = dstY0;
-            bl.dst_x1 = dstX1;
-            bl.dst_y1 = dstY1;
-            bl.mask = (uint32_t)mask |
-                      (readFbo == NULL ? (1u << 24) : 0u) |
-                      (drawFbo == NULL ? (1u << 25) : 0u);
-            bl.filter = (uint32_t)filter;
-            if (mglRecPushBlitFramebuffer(ctx->fe_recorder, ctx->fe_state,
-                                          src_rid, dst_rid, &bl) == 0) {
-                if (drawFbo == NULL && ctx->platform_renderer_shell) {
-                    mglRendererSetDefaultDrawableWritten(ctx->platform_renderer_shell, 1);
-                }
-                if (dstTex) {
-                    mglRenderTargetMarkGPUAuthoritative(dstTex);
-                    mglMarkTextureLevelRenderTargetWrittenImpl(dstTex, 0u, __func__, __LINE__);
-                }
-                return;
             }
         }
     }
-    /* Order v2 CB -> blit CB -> next v2 CB purely on the GPU via MTLSharedEvent
-     * encodeWaitForEvent / encodeSignalEvent (zero CPU GPU-wait). */
-    if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
-        mglRecorderFlush(ctx->fe_recorder);
-        const uint64_t v2_tl = mglRenderV2FlushCpuAndGetTimeline();
-        if (v2_tl > 0u) {
-            mglRendererEncodeWaitTimeline(ctx, v2_tl);
+
+    if (mask & GL_DEPTH_BUFFER_BIT) {
+        if (readFbo != NULL && readFbo->depth.texture != 0u) {
+            Texture *tmp = NULL;
+            MGL_FILL_BLIT_SUBRES(&readFbo->depth, bl.depth_src, tmp, 0, MGL_BLIT_FLAG_SRC_EMUL_MS);
+            if (pkt_src_rid == MGL_RESOURCE_ID_INVALID) pkt_src_rid = bl.depth_src.tex_id;
+            (void)tmp;
+        }
+        if (drawFbo != NULL && drawFbo->depth.texture != 0u) {
+            MGL_FILL_BLIT_SUBRES(&drawFbo->depth, bl.depth_dst, dstDepthTex, 1, MGL_BLIT_FLAG_DST_EMUL_MS);
+            dstDepthLevel = bl.depth_dst.level;
+            if (pkt_dst_rid == MGL_RESOURCE_ID_INVALID) pkt_dst_rid = bl.depth_dst.tex_id;
         }
     }
-    GLbitfield backendMask = mask;
-    if (backendMask != 0u) {
-        mglRendererBlitFramebuffer(ctx, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, backendMask, filter);
-        if (mglRenderV2PacketPathEnabled()) {
-            const uint64_t blit_tl = mglRendererFlushAndGetTimeline(ctx);
-            if (blit_tl > 0u) {
-                mglRenderV2WaitAfterTimeline(blit_tl);
+
+    if (mask & GL_STENCIL_BUFFER_BIT) {
+        if (readFbo != NULL && readFbo->stencil.texture != 0u) {
+            Texture *tmp = NULL;
+            MGL_FILL_BLIT_SUBRES(&readFbo->stencil, bl.stencil_src, tmp, 0, MGL_BLIT_FLAG_SRC_EMUL_MS);
+            if (pkt_src_rid == MGL_RESOURCE_ID_INVALID) pkt_src_rid = bl.stencil_src.tex_id;
+            (void)tmp;
+        }
+        if (drawFbo != NULL && drawFbo->stencil.texture != 0u) {
+            MGL_FILL_BLIT_SUBRES(&drawFbo->stencil, bl.stencil_dst, dstStencilTex, 1, MGL_BLIT_FLAG_DST_EMUL_MS);
+            dstStencilLevel = bl.stencil_dst.level;
+            if (pkt_dst_rid == MGL_RESOURCE_ID_INVALID) pkt_dst_rid = bl.stencil_dst.tex_id;
+        }
+    }
+
+    #undef MGL_FILL_BLIT_SUBRES
+
+    if (mglRecPushBlitFramebuffer(ctx->fe_recorder, ctx->fe_state,
+                                  pkt_src_rid, pkt_dst_rid, &bl) == 0) {
+        if (wrote_default_color && ctx->platform_renderer_shell) {
+            mglRendererSetDefaultDrawableWritten(ctx->platform_renderer_shell, 1);
+        }
+        for (uint32_t i = 0u; i < bl.color_dst_count; ++i) {
+            if (dstColorTexes[i]) {
+                mglRenderTargetMarkGPUAuthoritative(dstColorTexes[i]);
+                mglMarkTextureLevelRenderTargetWrittenImpl(
+                    dstColorTexes[i], dstColorLevels[i], __func__, __LINE__);
             }
+        }
+        if (dstDepthTex) {
+            mglRenderTargetMarkGPUAuthoritative(dstDepthTex);
+            mglMarkTextureLevelRenderTargetWrittenImpl(
+                dstDepthTex, dstDepthLevel, __func__, __LINE__);
+        }
+        if (dstStencilTex) {
+            mglRenderTargetMarkGPUAuthoritative(dstStencilTex);
+            mglMarkTextureLevelRenderTargetWrittenImpl(
+                dstStencilTex, dstStencilLevel, __func__, __LINE__);
         }
     }
 }
@@ -4224,7 +4285,6 @@ void mglClearNamedFramebufferiv(GLMContext ctx, GLuint framebuffer, GLenum buffe
 
     MGLFramebufferBindingSnapshot snapshot;
     mglFramebufferCaptureBindingSnapshot(ctx, &snapshot);
-    mglFlushCommandBuffer(ctx);
     mglFramebufferUseTemporaryDrawBinding(ctx, fbo);
     mglClearBufferiv(ctx, buffer, drawbuffer, value);
     mglFramebufferRestoreBindingSnapshot(ctx, &snapshot);
@@ -4240,7 +4300,6 @@ void mglClearNamedFramebufferuiv(GLMContext ctx, GLuint framebuffer, GLenum buff
 
     MGLFramebufferBindingSnapshot snapshot;
     mglFramebufferCaptureBindingSnapshot(ctx, &snapshot);
-    mglFlushCommandBuffer(ctx);
     mglFramebufferUseTemporaryDrawBinding(ctx, fbo);
     mglClearBufferuiv(ctx, buffer, drawbuffer, value);
     mglFramebufferRestoreBindingSnapshot(ctx, &snapshot);
@@ -4256,7 +4315,6 @@ void mglClearNamedFramebufferfv(GLMContext ctx, GLuint framebuffer, GLenum buffe
 
     MGLFramebufferBindingSnapshot snapshot;
     mglFramebufferCaptureBindingSnapshot(ctx, &snapshot);
-    mglFlushCommandBuffer(ctx);
     mglFramebufferUseTemporaryDrawBinding(ctx, fbo);
     mglClearBufferfv(ctx, buffer, drawbuffer, value);
     mglFramebufferRestoreBindingSnapshot(ctx, &snapshot);
@@ -4272,7 +4330,6 @@ void mglClearNamedFramebufferfi(GLMContext ctx, GLuint framebuffer, GLenum buffe
 
     MGLFramebufferBindingSnapshot snapshot;
     mglFramebufferCaptureBindingSnapshot(ctx, &snapshot);
-    mglFlushCommandBuffer(ctx);
     mglFramebufferUseTemporaryDrawBinding(ctx, fbo);
     mglClearBufferfi(ctx, buffer, drawbuffer, depth, stencil);
     mglFramebufferRestoreBindingSnapshot(ctx, &snapshot);

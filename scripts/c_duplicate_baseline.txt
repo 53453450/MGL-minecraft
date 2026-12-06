@@ -19,7 +19,6 @@ mglPdColorTextureFor
 mglPdDepthTextureFor
 mglPdGetPersistentAttachmentState
 mglPdLoadActionFor
-mglPdMaxU64
 mglPdRenderTargetHeightFor
 mglPdRenderTargetSizeFor
 mglPdRenderTargetWidthFor

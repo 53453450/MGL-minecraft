@@ -256,9 +256,18 @@ typedef struct QueryObject_t {
 	GLboolean primitive_result_known;
 	GLboolean pipeline_result_known;
 	GLboolean timer_result_known;  /* GL_TIME_ELAPSED: backend produced a real GPU result */
+	uint32_t v2_ticket;
 	GLuint64 result;
 	char *debug_label;
 } QueryObject;
+
+static uint32_t mgl_next_v2_query_ticket(void)
+{
+	static uint32_t s_v2_query_ticket = 0u;
+	uint32_t t = ++s_v2_query_ticket;
+	if (t == 0u) t = ++s_v2_query_ticket;
+	return t;
+}
 
 /* Primitive queries are indexed by output stream (GL 4.6 §13.2.4).
  * Registry/active slots live on GLMContext (ARCHITECTURE_AUDIT A02).
@@ -691,8 +700,14 @@ static void mgl_destroy_query_entry(GLuint name, void *data, void *user)
 {
 	(void)name;
 	(void)user;
-	if (data)
-		free(((QueryObject *)data)->debug_label);
+	if (data) {
+		QueryObject *q = (QueryObject *)data;
+		if (q->v2_ticket != 0u) {
+			mglRenderV2QueryRelease(q->v2_ticket);
+			q->v2_ticket = 0u;
+		}
+		free(q->debug_label);
+	}
 	free(data);
 }
 
@@ -704,6 +719,62 @@ void mglDestroyContextQueries(GLMContext ctx)
 	mglHashTableForEach(&ctx->query_table, mgl_destroy_query_entry, NULL);
 	mglHashTableClearEntries(&ctx->query_table);
 	destroyHashTable(&ctx->query_table);
+}
+
+static void mgl_resolve_v2_query_if_needed(GLMContext ctx, QueryObject *q, bool wait)
+{
+	if (!ctx || !q || q->available || q->v2_ticket == 0u ||
+	    !mglRenderV2PacketPathEnabled()) {
+		return;
+	}
+	const bool is_sample = mgl_query_target_is_sample(q->target) != 0;
+	const bool is_timer = (q->target == GL_TIME_ELAPSED || q->target == GL_TIMESTAMP);
+	if (!is_sample && !is_timer) {
+		return;
+	}
+	bool ready = false;
+	uint64_t val = 0u;
+	if (mglRenderV2QueryPoll(q->v2_ticket, false, &ready, &val) && ready) {
+		q->result = (q->target == GL_ANY_SAMPLES_PASSED ||
+		             q->target == GL_ANY_SAMPLES_PASSED_CONSERVATIVE)
+		                ? (val ? 1u : 0u)
+		                : val;
+		if (is_sample) q->sample_result_known = GL_TRUE;
+		else q->timer_result_known = GL_TRUE;
+		q->available = GL_TRUE;
+		q->v2_ticket = 0u;
+		return;
+	}
+	/* Ensure the packet chunk containing QUERY_END/COUNTER is submitted so
+	 * polling loops (while (!avail) glGetQueryObjectiv(...)) make progress. */
+	if (ctx->fe_recorder) {
+		mglRecorderFlush(ctx->fe_recorder);
+	}
+	if (wait) {
+		mglRenderV2Drain();
+		if (mglRenderV2QueryPoll(q->v2_ticket, true, &ready, &val) && ready) {
+			q->result = (q->target == GL_ANY_SAMPLES_PASSED ||
+			             q->target == GL_ANY_SAMPLES_PASSED_CONSERVATIVE)
+			                ? (val ? 1u : 0u)
+			                : val;
+			if (is_sample) q->sample_result_known = GL_TRUE;
+			else q->timer_result_known = GL_TRUE;
+			q->available = GL_TRUE;
+			q->v2_ticket = 0u;
+		}
+	} else {
+		mglRenderV2Kick();
+		if (mglRenderV2QueryPoll(q->v2_ticket, false, &ready, &val) && ready) {
+			q->result = (q->target == GL_ANY_SAMPLES_PASSED ||
+			             q->target == GL_ANY_SAMPLES_PASSED_CONSERVATIVE)
+			                ? (val ? 1u : 0u)
+			                : val;
+			if (is_sample) q->sample_result_known = GL_TRUE;
+			else q->timer_result_known = GL_TRUE;
+			q->available = GL_TRUE;
+			q->v2_ticket = 0u;
+		}
+	}
 }
 
 /* Returns GL_FALSE and sets *err when the call is illegal; GL_TRUE on
@@ -726,12 +797,15 @@ static GLboolean mgl_query_value(GLMContext ctx, QueryObject *q, GLenum pname,
 	switch (pname)
 	{
 		case GL_QUERY_RESULT_AVAILABLE:
+			mgl_resolve_v2_query_if_needed(ctx, q, false);
 			*value = q->available ? 1u : 0u;
 			return GL_TRUE;
 		case GL_QUERY_RESULT:
+			mgl_resolve_v2_query_if_needed(ctx, q, true);
 			if (!q->available && ctx) {
 				mglFlush(ctx);
 				mglRendererFlush(ctx, true);
+				mgl_resolve_v2_query_if_needed(ctx, q, true);
 				/* EndQuery paths mark available; if still pending, treat as
 				 * finished with the last known result (often 0). */
 				if (!q->available) {
@@ -741,6 +815,7 @@ static GLboolean mgl_query_value(GLMContext ctx, QueryObject *q, GLenum pname,
 			*value = q->result;
 			return GL_TRUE;
 		case GL_QUERY_RESULT_NO_WAIT:
+			mgl_resolve_v2_query_if_needed(ctx, q, false);
 			*value = q->available ? q->result : 0u;
 			return GL_TRUE;
 		case GL_QUERY_TARGET:
@@ -1983,9 +2058,19 @@ void mglBeginConditionalRender(GLMContext ctx, GLuint id, GLenum mode)
 			 mode == GL_QUERY_BY_REGION_WAIT_INVERTED)
 				? GL_TRUE
 				: GL_FALSE;
+		mgl_resolve_v2_query_if_needed(ctx, q, wait_mode == GL_TRUE);
+	}
+	if (!q->available) {
+		const GLboolean wait_mode =
+			(mode == GL_QUERY_WAIT || mode == GL_QUERY_BY_REGION_WAIT ||
+			 mode == GL_QUERY_WAIT_INVERTED ||
+			 mode == GL_QUERY_BY_REGION_WAIT_INVERTED)
+				? GL_TRUE
+				: GL_FALSE;
 		if (wait_mode) {
 			mglFlush(ctx);
 			mglRendererFlush(ctx, true);
+			mgl_resolve_v2_query_if_needed(ctx, q, true);
 			/* Result should now be populated by query end/flush paths. */
 			if (!q->available) {
 				/* Still unavailable after drain: treat as pass so we do
@@ -2057,29 +2142,29 @@ static void mglBeginQueryAtIndex(GLMContext ctx, GLenum target,
 	q->pipeline_result_known = GL_FALSE;
 	q->timer_result_known = GL_FALSE;
 	q->result = 0;
+	if (q->v2_ticket != 0u) {
+		mglRenderV2QueryRelease(q->v2_ticket);
+		q->v2_ticket = 0u;
+	}
 	ctx->active_query_by_target[slot][index] = id;
 
-	/* For sample queries, activate the Metal visibility result buffer so
-	 * the GPU accurately reports whether any fragments passed per-fragment
-	 * tests (depth, stencil, scissor, etc.). */
+	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+		q->v2_ticket = mgl_next_v2_query_ticket();
+		(void)mglRecPushQueryBegin(ctx->fe_recorder, q->v2_ticket,
+		                           (uint32_t)target, index);
+		return;
+	}
+
+	/* Legacy non-v2 fallback for sample and timer queries. */
 	if (mgl_query_target_is_sample(target))
 	{
-		/* Deferred draws issued before glBeginQuery must be encoded before the
-		 * visibility query starts or they would be counted by this query. */
 		mglFlushCommandBuffer(ctx);
 		mglRendererBeginSampleQuery(ctx, target);
 	}
-
-	/* For GL_TIME_ELAPSED, flush pending GPU work and sample the GPU
-	 * timestamp so mglEndQuery can compute accurate GPU elapsed time. */
 	if (target == GL_TIME_ELAPSED)
 	{
-		/* Establish the GL ordering boundary before the Metal timestamp. */
 		mglFlushCommandBuffer(ctx);
 		mglRendererBeginTimerQuery(ctx);
-	}
-	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
-		(void)mglRecPushQueryBegin(ctx->fe_recorder, id, (uint32_t)target, index);
 	}
 }
 
@@ -2325,10 +2410,10 @@ void mglClearBufferiv(GLMContext ctx, GLenum buffer, GLint drawbuffer, const GLi
 				return;
 			}
 		{
-			mglFlushCommandBuffer(ctx);
 			MGLRendererClearValues values;
 			memset(&values, 0, sizeof(values));
 			values.draw_buffer = drawbuffer;
+			values.value_kind = 1u;
 			for (int i = 0; i < 4; i++)
 			{
 				values.color[i] = (double)value[i];
@@ -2369,10 +2454,10 @@ void mglClearBufferuiv(GLMContext ctx, GLenum buffer, GLint drawbuffer, const GL
 			ERROR_RETURN(GL_INVALID_VALUE);
 			return;
 		}
-		mglFlushCommandBuffer(ctx);
 		MGLRendererClearValues values;
 		memset(&values, 0, sizeof(values));
 		values.draw_buffer = drawbuffer;
+		values.value_kind = 2u;
 		for (int i = 0; i < 4; i++)
 		{
 			values.color[i] = (double)value[i];
@@ -3305,6 +3390,10 @@ void mglDeleteQueries(GLMContext ctx, GLsizei n, const GLuint *ids)
 			}
 		}
 		deleteHashElement(&ctx->query_table, q->name);
+		if (q->v2_ticket != 0u) {
+			mglRenderV2QueryRelease(q->v2_ticket);
+			q->v2_ticket = 0u;
+		}
 		free(q->debug_label);
 		free(q);
 	}
@@ -3517,32 +3606,28 @@ static void mglEndQueryAtIndex(GLMContext ctx, GLenum target, GLuint index)
 		return;
 	}
 
-	/* For sample queries, read back the Metal visibility result buffer to
-	 * get the real GPU count of samples that passed per-fragment tests.
-	 * This replaces the previous heuristic that unconditionally set the
-	 * result to 1 for any draw, which incorrectly reported non-zero for
-	 * draws where all fragments failed the depth/stencil test. */
+	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+		(void)mglRecPushQueryEnd(ctx->fe_recorder, q->v2_ticket,
+		                         (uint32_t)target, index);
+		if (mgl_query_target_is_sample(target) || target == GL_TIME_ELAPSED) {
+			q->active = GL_FALSE;
+			q->available = GL_FALSE;
+		} else {
+			mgl_finish_query_result(ctx, q);
+		}
+		ctx->active_query_by_target[slot][index] = 0;
+		return;
+	}
+
+	/* Legacy non-v2 fallback for sample and timer queries. */
 	if (mgl_query_target_is_sample(target))
 	{
-		/* Draws inside the query are normally still in MGL's deferred command
-		 * buffer. Replay them while the Metal visibility query is active.
-		 * ONLY draws live in the packet stream; the visibility buffer stays
-		 * zero until that command buffer has completed. */
-		if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
-			mglRecorderFlush(ctx->fe_recorder);
-			mglRenderV2Drain();
-		}
 		mglFlushCommandBuffer(ctx);
 		GLuint64 gpuResult = mglRendererEndSampleQuery(ctx);
-		/* §17.3.5: ANY_SAMPLES_PASSED* results are booleans; the Metal
-		 * Boolean visibility mode only guarantees "nonzero". */
 		q->result = (target == GL_SAMPLES_PASSED) ? gpuResult
 		                                          : (gpuResult ? 1u : 0u);
 		q->sample_result_known = GL_TRUE;
 	}
-
-	/* For GL_TIME_ELAPSED, flush pending GPU work and compute the GPU
-	 * elapsed time via Metal's sampleTimestamps API. */
 	if (target == GL_TIME_ELAPSED)
 	{
 		mglFlushCommandBuffer(ctx);
@@ -3550,9 +3635,6 @@ static void mglEndQueryAtIndex(GLMContext ctx, GLenum target, GLuint index)
 		q->timer_result_known = GL_TRUE;
 	}
 
-	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
-		(void)mglRecPushQueryEnd(ctx->fe_recorder, id, (uint32_t)target, index);
-	}
 	mgl_finish_query_result(ctx, q);
 	ctx->active_query_by_target[slot][index] = 0;
 }
@@ -7958,13 +8040,21 @@ void mglQueryCounter(GLMContext ctx, GLuint id, GLenum target)
 		return;
 	}
 	q->target = GL_TIMESTAMP;
+	if (q->v2_ticket != 0u) {
+		mglRenderV2QueryRelease(q->v2_ticket);
+		q->v2_ticket = 0u;
+	}
+	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+		q->available = GL_FALSE;
+		q->timer_result_known = GL_FALSE;
+		q->v2_ticket = mgl_next_v2_query_ticket();
+		(void)mglRecPushQueryCounter(ctx->fe_recorder, q->v2_ticket, (uint32_t)target);
+		return;
+	}
 	q->available = GL_TRUE;
 	/* Keep the GL ordering boundary at the semantic call site. */
 	mglFlushCommandBuffer(ctx);
 	q->result = mglRendererGetGPUTimestamp(ctx);
-	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
-		(void)mglRecPushQueryCounter(ctx->fe_recorder, id, (uint32_t)target);
-	}
 }
 
 void mglReadnPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, GLsizei bufSize, void *data)

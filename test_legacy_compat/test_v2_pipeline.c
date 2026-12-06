@@ -356,7 +356,7 @@ static void test_extended_packets(void) {
     MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
     assert(exec != NULL);
 
-    uint8_t payload[256];
+    uint8_t payload[1024];
     memset(payload, 0, sizeof(payload));
     MGLPayloadMultiDraw md[2] = {{0, 3}, {3, 6}};
     memcpy(payload, md, sizeof(md));
@@ -368,7 +368,11 @@ static void test_extended_packets(void) {
     ut.bytes_per_row = 64; ut.bytes_per_image = 1024;
     uint32_t ut_off = 64;
     memcpy(payload + ut_off, &ut, sizeof(ut));
-    MGLPayloadBlit bl = {0, 0, 16, 16, 0, 0, 16, 16, 0x4000u, 0x2600u};
+    MGLPayloadBlit bl = {
+        .src_x0 = 0, .src_y0 = 0, .src_x1 = 16, .src_y1 = 16,
+        .dst_x0 = 0, .dst_y0 = 0, .dst_x1 = 16, .dst_y1 = 16,
+        .mask = 0x4000u, .filter = 0x2600u,
+    };
     uint32_t bl_off = 160;
     memcpy(payload + bl_off, &bl, sizeof(bl));
 

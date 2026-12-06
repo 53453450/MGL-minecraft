@@ -55,7 +55,6 @@
 #include "mgl_blit_drivers.h"
 #include "mgl_buffer_map.h"  /* buffer mapping + frame-generation gates */
 #include "mgl_renderer_host.h"
-#include "mgl_clear_buffer_ops.h" /* mtlClearBuffer + draw-buffer creators (log 184) */  /* shared buffer helpers (log 161) */
 #include "mgl_stage_encode_drivers.h"
 #include "mgl_renderer_ports.h"
 #include "mgl_draw_tess.h"
@@ -76,7 +75,6 @@
 #include "mgl_blit_drivers.h"
 #include "mgl_buffer_map.h"  /* buffer mapping + frame-generation gates */
 #include "mgl_renderer_host.h"
-#include "mgl_clear_buffer_ops.h" /* mtlClearBuffer + draw-buffer creators (log 184) */  /* shared buffer helpers (log 161) */
 #include "mgl_stage_encode_drivers.h"
 #include "mgl_renderer_ports.h"
 #include "mgl_draw_tess.h"
@@ -2401,22 +2399,6 @@ void mglRendererSwapBuffers(GLMContext glm_ctx)
 
 
 
-void mglRendererClearBuffer(GLMContext glm_ctx,
-                                  unsigned int flags,
-                                  unsigned int mask)
-{
-    MGLRendererBackendLease backend_lease = {};
-    if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) return;
-    void *renderer = glm_ctx ? glm_ctx->platform_renderer_shell : NULL;
-    if (renderer && glm_ctx) {
-        uint32_t err = mglRendererMTLClearBuffer((void *)renderer, glm_ctx, flags, mask);
-        if (err != 0u) {
-            mglDispatchError(glm_ctx, __func__, (GLenum)err);
-        }
-    }
-    mglRendererBackendEnd(&backend_lease);
-}
-
 void mglRendererTextureBarrier(GLMContext glm_ctx)
 {
     MGLRendererBackendLease backend_lease = {};
@@ -2425,21 +2407,6 @@ void mglRendererTextureBarrier(GLMContext glm_ctx)
     if (renderer && glm_ctx) {
         mglRendererFlushDrawBufferLocked(renderer, glm_ctx);
         mglRendererEndRenderEncodingLocked(renderer);
-    }
-    mglRendererBackendEnd(&backend_lease);
-}
-
-void mglRendererClearBufferValues(GLMContext glm_ctx, uint32_t mask,
-                                  const MGLRendererClearValues *values)
-{
-    MGLRendererBackendLease backend_lease = {};
-    if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) return;
-    void *renderer = glm_ctx ? glm_ctx->platform_renderer_shell : NULL;
-    if (renderer && glm_ctx && values) {
-        uint32_t err = mglRendererMTLClearBufferValues((void *)renderer, glm_ctx, mask, values);
-        if (err != 0u) {
-            mglDispatchError(glm_ctx, __func__, (GLenum)err);
-        }
     }
     mglRendererBackendEnd(&backend_lease);
 }

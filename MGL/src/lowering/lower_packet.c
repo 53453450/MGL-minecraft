@@ -330,8 +330,58 @@ int mglLowerPacket(const MGLPacket *pkt,
         op->kind = MGL_OP_BLIT_FRAMEBUFFER;
         op->arg0 = pkt->u.copy_buf.src;
         op->arg1 = pkt->u.copy_buf.dst;
-        mglLowerPushUsage(op, pkt->u.copy_buf.src, 0u, 0u, MGL_ACCESS_BLIT_READ);
-        mglLowerPushUsage(op, pkt->u.copy_buf.dst, 0u, 0u, MGL_ACCESS_BLIT_WRITE);
+        if (payload_base &&
+            pkt->payload_offset + sizeof(MGLPayloadBlit) <= payload_size) {
+            MGLPayloadBlit bl;
+            memcpy(&bl, payload_base + pkt->payload_offset, sizeof(bl));
+            int pushed_any = 0;
+            if (bl.mask & 0x4000u /* GL_COLOR_BUFFER_BIT */) {
+                if (bl.color_src.tex_id != MGL_RESOURCE_ID_INVALID) {
+                    mglLowerPushUsage(op, bl.color_src.tex_id, bl.color_src.level,
+                                      bl.color_src.slice, MGL_ACCESS_BLIT_READ);
+                    pushed_any = 1;
+                }
+                const uint32_t n = bl.color_dst_count <= 8u ? bl.color_dst_count : 8u;
+                for (uint32_t i = 0u; i < n; ++i) {
+                    if (bl.color_dst[i].tex_id != MGL_RESOURCE_ID_INVALID) {
+                        mglLowerPushUsage(op, bl.color_dst[i].tex_id, bl.color_dst[i].level,
+                                          bl.color_dst[i].slice, MGL_ACCESS_BLIT_WRITE);
+                        pushed_any = 1;
+                    }
+                }
+            }
+            if (bl.mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) {
+                if (bl.depth_src.tex_id != MGL_RESOURCE_ID_INVALID) {
+                    mglLowerPushUsage(op, bl.depth_src.tex_id, bl.depth_src.level,
+                                      bl.depth_src.slice, MGL_ACCESS_BLIT_READ);
+                    pushed_any = 1;
+                }
+                if (bl.depth_dst.tex_id != MGL_RESOURCE_ID_INVALID) {
+                    mglLowerPushUsage(op, bl.depth_dst.tex_id, bl.depth_dst.level,
+                                      bl.depth_dst.slice, MGL_ACCESS_BLIT_WRITE);
+                    pushed_any = 1;
+                }
+            }
+            if (bl.mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) {
+                if (bl.stencil_src.tex_id != MGL_RESOURCE_ID_INVALID) {
+                    mglLowerPushUsage(op, bl.stencil_src.tex_id, bl.stencil_src.level,
+                                      bl.stencil_src.slice, MGL_ACCESS_BLIT_READ);
+                    pushed_any = 1;
+                }
+                if (bl.stencil_dst.tex_id != MGL_RESOURCE_ID_INVALID) {
+                    mglLowerPushUsage(op, bl.stencil_dst.tex_id, bl.stencil_dst.level,
+                                      bl.stencil_dst.slice, MGL_ACCESS_BLIT_WRITE);
+                    pushed_any = 1;
+                }
+            }
+            if (!pushed_any) {
+                mglLowerPushUsage(op, pkt->u.copy_buf.src, 0u, 0u, MGL_ACCESS_BLIT_READ);
+                mglLowerPushUsage(op, pkt->u.copy_buf.dst, 0u, 0u, MGL_ACCESS_BLIT_WRITE);
+            }
+        } else {
+            mglLowerPushUsage(op, pkt->u.copy_buf.src, 0u, 0u, MGL_ACCESS_BLIT_READ);
+            mglLowerPushUsage(op, pkt->u.copy_buf.dst, 0u, 0u, MGL_ACCESS_BLIT_WRITE);
+        }
         out_ops->count = 1u;
         return 0;
     case MGL_PKT_QUERY_BEGIN:

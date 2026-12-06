@@ -637,43 +637,20 @@ void mglMemoryBarrier(GLMContext ctx, GLbitfield barriers)
         }
     }
 
-    /*
-     * Metal command buffers provide the actual visibility boundary for compute
-     * writes consumed by later GL reads or draws. This conservative barrier
-     * gives SSBO/image/texture updates GL ordering semantics until finer-grain
-     * encoder hazards are implemented.
-     *
-     * Compute encoder coverage: MGL does NOT keep a long-lived compute encoder
-     * across GL calls — every glDispatchCompute / tessellation dispatch creates
-     * a local MTLComputeCommandEncoder via [_currentCommandBuffer
-     * computeCommandEncoder] and calls endEncoding() before returning (see
-     * mtlDispatchCompute and the TCS/TES dispatch paths in MGLRenderer.m). Thus
-     * no open compute encoder exists when mglMemoryBarrier is reached, and the
-     * flush path below (mglFlushCommandBuffer -> mtlFlush -> flushCommandBuffer:
-     * -> endRenderEncoding + commit + waitUntilCompleted) is sufficient: it
-     * commits the current CB (which already contains all encoded compute
-     * dispatches) and waits for completion, making compute writes visible to
-     * subsequent GL draws/reads. No explicit endComputeEncoding is needed here.
-     */
-    mglFlushCommandBuffer(ctx);
     /* GL 4.6 §7.13.2: Only CLIENT_MAPPED_BUFFER_BARRIER_BIT (or GL_ALL_BARRIER_BITS
      * / MGL_SYNC_STRICT) makes GPU writes visible to a persistently mapped CPU
-     * pointer without another GL API call; every other GL readback / CPU update
-     * path (GetBufferSubData, MapBuffer, CopyBufferSubData, GetTexImage,
-     * BufferSubData, ClearTexSubImage) either synchronizes on demand or encodes
-     * a GPU-ordered blit/pass in the same Metal command buffer.
-     *
-     * On Metal with default MTLHazardTrackingModeTracked, consecutive encoders
-     * within the SAME MTLCommandBuffer are already hardware-synchronized.
-     * Ending the active render encoder (without splitting the CB) establishes
-     * full GPU visibility across compute/render/blit passes with zero stalls. */
+     * pointer without another GL API call; every other GPU-to-GPU barrier is
+     * already ordered in-stream via MGL_PKT_MEMORY_BARRIER and Metal's tracked
+     * encoder boundaries with zero CPU stalls. */
     const GLbitfield cpu_visible_bits =
         GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT;
     if (ctx->sync_strict ||
         barriers == GL_ALL_BARRIER_BITS ||
         (barriers & cpu_visible_bits)) {
+        mglFlushCommandBuffer(ctx);
         mglRendererFlush(ctx, true);
-    } else {
+    } else if (!ctx->fe_recorder || !mglRenderV2PacketPathEnabled()) {
+        mglFlushCommandBuffer(ctx);
         mglRendererInvalidateRenderPass(ctx);
     }
     /* MGL_SYNC_STRICT: mglFlushCommandBuffer + mtlFlush(ctx, true)

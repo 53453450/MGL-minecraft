@@ -299,28 +299,18 @@ void mglRendererInvalidateRenderPass(GLMContext context);
 /* Replays pending draws and ends the render pass, which refreshes the sampled
  * copies of its render targets (glTextureBarrier). */
 void mglRendererTextureBarrier(GLMContext context);
-/* Clear through a draw so the write masks apply; scissored clears always do. */
-#define MGL_RENDERER_CLEAR_MASKED 1u
-void mglRendererClearBuffer(GLMContext context, uint32_t flags, uint32_t mask);
 /* glClearBuffer*: clears one draw buffer (or depth / stencil) with the given
- * values through a draw, honouring scissor and write masks. color holds the
- * passed values exactly (float, int32 and uint32 all fit a double); color_bits
- * holds the raw values for integer color buffers. */
+ * values, honouring scissor and write masks. color holds float values;
+ * color_bits holds the raw 32-bit int/uint words; value_kind is 0=float,
+ * 1=sint, 2=uint. */
 typedef struct MGLRendererClearValues {
     int draw_buffer;
+    uint8_t value_kind;
     double color[4];
     uint32_t color_bits[4];
     float depth;
     uint32_t stencil;
 } MGLRendererClearValues;
-void mglRendererClearBufferValues(GLMContext context, uint32_t mask,
-                                  const MGLRendererClearValues *values);
-void mglRendererBlitFramebuffer(GLMContext context,
-                                int32_t src_x0, int32_t src_y0,
-                                int32_t src_x1, int32_t src_y1,
-                                int32_t dst_x0, int32_t dst_y0,
-                                int32_t dst_x1, int32_t dst_y1,
-                                uint32_t mask, uint32_t filter);
 void mglRendererBufferSubData(GLMContext context, Buffer *buffer,
                               size_t offset, size_t size, const void *bytes);
 bool mglRendererBufferSubDataGPUOrdered(GLMContext context, Buffer *buffer,

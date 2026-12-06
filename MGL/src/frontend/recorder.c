@@ -418,29 +418,36 @@ int mglRecPushClear(MGLRecorder *rec,
     /* Coalesce consecutive full-RT clears targeting the exact same framebuffer
      * block (e.g. glClear(COLOR) followed immediately by glClear(DEPTH)) into a
      * single TBDR RenderPass instead of splitting into two passes. */
-    if (!rec->immediate_flush && rec->active && rec->active->packet_count > 0u) {
+    if (!rec->immediate_flush && rec->active && rec->active->packet_count > 0u &&
+        (clear_payload->flags & MGL_CLEAR_FLAG_QUAD_DRAW) == 0u) {
         MGLPacket *prev = &rec->active->packets[rec->active->packet_count - 1u];
         if (prev->kind == MGL_PKT_CLEAR &&
             prev->sv.blk[MGL_BLK_FRAMEBUFFER] == sv.blk[MGL_BLK_FRAMEBUFFER] &&
             prev->payload_offset + sizeof(MGLPayloadClear) <= rec->active->payload_used) {
             MGLPayloadClear *dst =
                 (MGLPayloadClear *)(rec->active->payload + prev->payload_offset);
-            dst->clear_mask |= clear_payload->clear_mask;
-            if (clear_payload->clear_mask & 0x4000u /* GL_COLOR_BUFFER_BIT */) {
-                for (uint32_t i = 0u; i < 8u; i++) {
-                    if (clear_payload->color_buf_mask & (1u << i)) {
-                        memcpy(dst->color[i], clear_payload->color[i], sizeof(dst->color[i]));
+            if ((dst->flags & MGL_CLEAR_FLAG_QUAD_DRAW) == 0u) {
+                dst->clear_mask |= clear_payload->clear_mask;
+                if (clear_payload->clear_mask & 0x4000u /* GL_COLOR_BUFFER_BIT */) {
+                    for (uint32_t i = 0u; i < 8u; i++) {
+                        if (clear_payload->color_buf_mask & (1u << i)) {
+                            memcpy(dst->color[i], clear_payload->color[i], sizeof(dst->color[i]));
+                            memcpy(dst->icolor[i], clear_payload->icolor[i], sizeof(dst->icolor[i]));
+                            memcpy(dst->ucolor[i], clear_payload->ucolor[i], sizeof(dst->ucolor[i]));
+                            dst->color_write_mask[i] = clear_payload->color_write_mask[i];
+                            dst->color_value_kind[i] = clear_payload->color_value_kind[i];
+                        }
                     }
+                    dst->color_buf_mask |= clear_payload->color_buf_mask;
                 }
-                dst->color_buf_mask |= clear_payload->color_buf_mask;
+                if (clear_payload->clear_mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) {
+                    dst->depth = clear_payload->depth;
+                }
+                if (clear_payload->clear_mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) {
+                    dst->stencil = clear_payload->stencil;
+                }
+                return 0;
             }
-            if (clear_payload->clear_mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) {
-                dst->depth = clear_payload->depth;
-            }
-            if (clear_payload->clear_mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) {
-                dst->stencil = clear_payload->stencil;
-            }
-            return 0;
         }
     }
     MGLPacket pkt;
@@ -460,6 +467,22 @@ int mglRecPushCopyBuffer(MGLRecorder *rec,
     pkt.u.copy_buf.src = copy_payload->src;
     pkt.u.copy_buf.dst = copy_payload->dst;
     return mglRecorderPush(rec, &pkt, copy_payload, (uint32_t)sizeof(*copy_payload));
+}
+
+int mglRecPushUpdateTexture(MGLRecorder *rec,
+                            const MGLPayloadUpdateTex *update_payload)
+{
+    if (!rec || !update_payload) return -1;
+    if (update_payload->dst_tex == MGL_RESOURCE_ID_INVALID ||
+        update_payload->src_ring_buf == MGL_RESOURCE_ID_INVALID) {
+        return -1;
+    }
+    MGLPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.kind = MGL_PKT_UPDATE_TEXTURE;
+    pkt.u.copy_buf.src = update_payload->src_ring_buf;
+    pkt.u.copy_buf.dst = update_payload->dst_tex;
+    return mglRecorderPush(rec, &pkt, update_payload, (uint32_t)sizeof(*update_payload));
 }
 
 int mglRecPushGenerateMipmap(MGLRecorder *rec, MGLResourceId tex_id)

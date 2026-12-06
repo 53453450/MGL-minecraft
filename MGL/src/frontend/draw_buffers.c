@@ -2994,10 +2994,6 @@ void mglDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirect)
     if (mglTryV2IndirectDraw(ctx, mode, 0, indirect, 1, 0, false)) {
         return;
     }
-    if (ctx->fe_recorder) {
-        mglRecorderFlush(ctx->fe_recorder);
-        mglRenderV2Drain();
-    }
     mglFlushCommandBuffer(ctx);
     if (ctx->pending_clear_fbo_count > 0u) {
         mglFlushPendingFBOClears(ctx, (ctx->state.framebuffer));
@@ -3074,10 +3070,6 @@ void mglDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, const voi
 
     if (mglTryV2IndirectDraw(ctx, mode, type, indirect, 1, 0, true)) {
         return;
-    }
-    if (ctx->fe_recorder) {
-        mglRecorderFlush(ctx->fe_recorder);
-        mglRenderV2Drain();
     }
     mglFlushCommandBuffer(ctx);
     if (ctx->pending_clear_fbo_count > 0u) {
@@ -3740,13 +3732,6 @@ void mglMultiDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirec
     if (mglTryV2IndirectDraw(ctx, mode, 0, indirect, drawcount, stride, false)) {
         return;
     }
-
-    /* ONLY glClear lives in the packet stream. This draw stays on the
-     * legacy tess/GS path, so the clear has to land before that draw. */
-    if (mglRenderV2OnlyEnabled() && ctx->fe_recorder) {
-        mglRecorderFlush(ctx->fe_recorder);
-        mglRenderV2Drain();
-    }
     mglFlushCommandBuffer(ctx);
     if (ctx->pending_clear_fbo_count > 0u) {
         mglFlushPendingFBOClears(ctx, (ctx->state.framebuffer));
@@ -3840,11 +3825,6 @@ void mglMultiDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, cons
         return;
     if (mglTryV2IndirectDraw(ctx, mode, type, indirect, drawcount, stride, true)) {
         return;
-    }
-
-    if (mglRenderV2OnlyEnabled() && ctx->fe_recorder) {
-        mglRecorderFlush(ctx->fe_recorder);
-        mglRenderV2Drain();
     }
     mglFlushCommandBuffer(ctx);
     if (ctx->pending_clear_fbo_count > 0u) {

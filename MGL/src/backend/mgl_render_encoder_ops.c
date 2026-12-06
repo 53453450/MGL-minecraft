@@ -25,7 +25,6 @@
 #include "mgl_pso_format_class.h"
 #include "mgl_render_pass_manager.h"
 #include "mgl_render_pass_manager_ops.h"
-#include "mgl_clear_buffer_ops.h"     /* draw-buffer creators + encoder-free clear */
 #include "mgl_render_pass_plan.h"    /* load/store planning */
 #include "mgl_render_pass_clear.h"   /* mglRenderPassPlanClearValues */
 #include "mgl_renderer_backend.h"
@@ -56,6 +55,63 @@ enum {
     MGL_PD_TEXTURE_USAGE_RENDER_TARGET = 4u,
     MGL_PD_STORAGE_MODE_PRIVATE = 2u,
 };
+
+extern MGLSizeValue mglPlatformShellApplyPendingDrawableSize(void *renderer);
+
+static void *mglRendererNewDrawBuffer(void *renderer, uint32_t pixelFormat,
+                                      int depthStencil)
+{
+    const MGLSizeValue drawableSize =
+        mglPlatformShellApplyPendingDrawableSize(renderer);
+
+    MGLRenderTextureDescriptorState state = {0};
+    state.texture_type = 2u;
+    state.pixel_format = pixelFormat;
+    state.width = drawableSize.width > 0u ? drawableSize.width : 1u;
+    state.height = drawableSize.height > 0u ? drawableSize.height : 1u;
+    state.depth = 1u;
+    state.mipmap_level_count = 1u;
+    state.sample_count = 1u;
+    state.array_length = 1u;
+    state.usage = MGL_PD_TEXTURE_USAGE_RENDER_TARGET;
+    state.storage_mode = depthStencil ? MGL_PD_STORAGE_MODE_PRIVATE : 0u;
+    void *texture = mglRenderCreateTextureSimple(&state);
+    if (!texture) {
+        fprintf(stderr,
+                "MGL DRAWBUFFER ERROR: failed to create draw buffer texture format=%lu size=%lux%lu\n",
+                (unsigned long)pixelFormat, (unsigned long)state.width,
+                (unsigned long)state.height);
+        return NULL;
+    }
+    return texture;
+}
+
+static void *mglRendererNewDrawBufferWithCustomSize(uint32_t pixelFormat,
+                                                    int depthStencil,
+                                                    uint64_t width,
+                                                    uint64_t height)
+{
+    MGLRenderTextureDescriptorState state = {0};
+    state.texture_type = 2u;
+    state.pixel_format = pixelFormat;
+    state.width = width > 0u ? width : 1u;
+    state.height = height > 0u ? height : 1u;
+    state.depth = 1u;
+    state.mipmap_level_count = 1u;
+    state.sample_count = 1u;
+    state.array_length = 1u;
+    state.usage = MGL_PD_TEXTURE_USAGE_RENDER_TARGET;
+    state.storage_mode = depthStencil ? MGL_PD_STORAGE_MODE_PRIVATE : 0u;
+    void *texture = mglRenderCreateTextureSimple(&state);
+    if (!texture) {
+        fprintf(stderr,
+                "MGL DRAWBUFFER ERROR: failed to create custom draw buffer texture format=%lu size=%lux%lu\n",
+                (unsigned long)pixelFormat, (unsigned long)state.width,
+                (unsigned long)state.height);
+        return NULL;
+    }
+    return texture;
+}
 
 /* Objective-C private header declarations restated for C. */
 extern GLuint mglRendererSafeFramebufferName(GLMContext ctx);

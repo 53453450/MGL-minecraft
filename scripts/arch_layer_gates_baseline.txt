@@ -3,4 +3,4 @@
 # See docs/MGL-architecture-design.md §9.
 
 Lyr-Ctx-FanIn MGL/src 45
-Lyr-Ports-FanIn MGL/src 13
+Lyr-Ports-FanIn MGL/src 12

@@ -18,6 +18,7 @@
 
 #include "mgl_draw_issue.h"
 #include "mgl_blit_drivers.h"
+#include "mgl_render.h"
 #include "mgl_metal_ref.h"         /* mglReleaseMetalObjNoNull */
 #include "mgl_pixel_format.h"      /* mglWriteExternalComponent */
 #include "pixel_utils.h"           /* mglPixelTypeDatumBytes */
@@ -76,6 +77,211 @@ static uint64_t mglPdMinU64(uint64_t a, uint64_t b) { return a < b ? a : b; }
 static uint64_t mglPdMaxU64(uint64_t a, uint64_t b) { return a > b ? a : b; }
 static int64_t mglPdMaxI64(int64_t a, int64_t b) { return a > b ? a : b; }
 static int64_t mglPdMinI64(int64_t a, int64_t b) { return a < b ? a : b; }
+
+static MGLRenderTextureInfo mglRbTextureInfo(void *texture)
+{
+    MGLRenderTextureInfo info = {0};
+    if (texture) {
+        (void)mglRenderGetTextureInfo(texture, &info);
+    }
+    return info;
+}
+
+static void *mglRbCommandBufferOwner(const MGLRendererStateView *areas)
+{
+    return (areas && areas->command) ? areas->command->currentCommandBufferOwner : NULL;
+}
+
+void *mglBlitResolvedReadbackTexture(void *renderer, void *source_texture,
+                                     size_t source_level, size_t source_slice,
+                                     size_t source_depth_plane,
+                                     const char *reason)
+{
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+
+    if (!source_texture || mglRbTextureInfo(source_texture).sample_count <= 1u) {
+        if (source_texture) {
+            CFRetain((CFTypeRef)source_texture);
+        }
+        return source_texture;
+    }
+
+    if (source_level != 0u || source_depth_plane != 0u ||
+        (mglRbTextureInfo(source_texture).texture_type !=
+             MGLTextureType2DMultisample &&
+         mglRbTextureInfo(source_texture).texture_type !=
+             MGLTextureType2DMultisampleArray)) {
+        fprintf(stderr,
+                "MGL WARNING: readPixels cannot resolve MSAA texture for %s "
+                "level=%lu slice=%lu depth=%lu type=%lu\n",
+                reason ? reason : "unknown", (unsigned long)source_level,
+                (unsigned long)source_slice, (unsigned long)source_depth_plane,
+                (unsigned long)mglRbTextureInfo(source_texture).texture_type);
+        mglDrawHostReportError(
+            areas.ctx,
+            "mglBlitResolvedReadbackTexture",
+            (GLenum)mglRenderErrorInvalidOperation());
+        return NULL;
+    }
+
+    MGLRenderTextureDescriptorState desc = {0};
+    desc.texture_type = MGLTextureType2D;
+    desc.pixel_format = mglRbTextureInfo(source_texture).pixel_format;
+    desc.width = mglRbTextureInfo(source_texture).width;
+    desc.height = mglRbTextureInfo(source_texture).height;
+    desc.depth = 1;
+    desc.mipmap_level_count = 1;
+    desc.sample_count = 1;
+    desc.array_length = 1;
+    desc.usage = MGLTextureUsageRenderTarget | MGLTextureUsageShaderRead;
+    desc.storage_mode = MGLStorageModePrivate;
+
+    void *resolved_texture = mglRenderCreateTextureSimple(&desc);
+    if (!resolved_texture) {
+        mglDrawHostReportError(
+            areas.ctx,
+            "mglBlitResolvedReadbackTexture",
+            (GLenum)mglRenderErrorOutOfMemory());
+        return NULL;
+    }
+
+    if (!mglRenderPassEnsureWritableCommandBufferLocked(renderer,
+                                                        "readPixels.msaaResolve")) {
+        mglDrawHostReportError(
+            areas.ctx,
+            "mglBlitResolvedReadbackTexture",
+            (GLenum)mglRenderErrorInvalidOperation());
+        mglSafeReleaseMetalObj(&resolved_texture);
+        return NULL;
+    }
+
+    int resolves_depth = mglMetalPixelFormatIsDepthOrStencil(
+        mglRbTextureInfo(source_texture).pixel_format);
+    if (mglRenderEncodeMultisampleResolveForCommandBufferOwner(
+            mglRbCommandBufferOwner(&areas),
+            resolves_depth ? MGL_RENDER_RENDER_PASS_ATTACHMENT_DEPTH
+                           : MGL_RENDER_RENDER_PASS_ATTACHMENT_COLOR,
+            source_texture, source_level, source_slice, source_depth_plane,
+            resolved_texture, 0, 0, 0,
+            resolves_depth
+                ? (uint32_t)MGLMultisampleDepthResolveFilterSample0
+                : 0u) == 0) {
+        return resolved_texture;
+    }
+    mglDrawHostReportError(
+        areas.ctx,
+        "mglBlitResolvedReadbackTexture",
+        (GLenum)mglRenderErrorInvalidOperation());
+    mglSafeReleaseMetalObj(&resolved_texture);
+    return NULL;
+}
+
+void *mglBlitDepthFloatTextureForReadback(void *renderer, void *source_texture,
+                                          const char *reason)
+{
+    MGLRendererStateView areas;
+    mglRendererFillStateView(renderer, &areas);
+
+    if (!source_texture || mglRbTextureInfo(source_texture).sample_count > 1u ||
+        !mglRenderPixelFormatIsPackedDepthStencil(
+            (uint32_t)mglRbTextureInfo(source_texture).pixel_format)) {
+        if (source_texture) {
+            CFRetain((CFTypeRef)source_texture);
+        }
+        return source_texture;
+    }
+
+    MGLRenderTextureDescriptorState desc = {0};
+    desc.texture_type = MGLTextureType2D;
+    desc.pixel_format = mglRenderDefaultDepthPixelFormat();
+    desc.width = mglRbTextureInfo(source_texture).width;
+    desc.height = mglRbTextureInfo(source_texture).height;
+    desc.depth = 1;
+    desc.mipmap_level_count = 1;
+    desc.sample_count = 1;
+    desc.array_length = 1;
+    desc.usage = MGLTextureUsageRenderTarget | MGLTextureUsageShaderRead;
+    desc.storage_mode = MGLStorageModePrivate;
+    void *depth_texture = mglRenderCreateTextureSimple(&desc);
+    if (!depth_texture) {
+        mglDrawHostReportError(areas.ctx, "mglBlitDepthFloatTextureForReadback",
+                               (GLenum)mglRenderErrorOutOfMemory());
+        return NULL;
+    }
+
+    void *pipeline = mglBlitScaledDepthPipelineForPixelFormat(
+        renderer, mglRenderDefaultDepthPixelFormat());
+    void *sampler = mglBlitScaledSamplerForFilter(
+        renderer, (GLuint)mglRenderNearestFilter());
+    if (!pipeline || !sampler) {
+        fprintf(stderr,
+                "MGL WARNING: readPixels DS depth extract unavailable for %s "
+                "pipeline=%p sampler=%p\n",
+                reason ? reason : "unknown", pipeline, sampler);
+        mglDrawHostReportError(areas.ctx, "mglBlitDepthFloatTextureForReadback",
+                               (GLenum)mglRenderErrorInvalidOperation());
+        mglSafeReleaseMetalObj(&depth_texture);
+        return NULL;
+    }
+
+    if (!mglRenderPassEnsureWritableCommandBufferLocked(
+            renderer, "readPixels.depthStencilExtract")) {
+        mglDrawHostReportError(areas.ctx, "mglBlitDepthFloatTextureForReadback",
+                               (GLenum)mglRenderErrorInvalidOperation());
+        mglSafeReleaseMetalObj(&depth_texture);
+        return NULL;
+    }
+
+    MGLScaledBlitParams params;
+    params.uvRect = (vector_float4){0.0f, 0.0f, 1.0f, 1.0f};
+    params.forceOpaqueAlpha = 0.0f;
+    params._padding = (vector_float3){0.0f, 0.0f, 0.0f};
+
+    MGLRenderPassState pass_state;
+    mglRenderInitDefaultRenderPassState(&pass_state);
+    pass_state.depth.attachment.texture = depth_texture;
+    pass_state.depth.attachment.load_action = MGLLoadActionDontCare;
+    pass_state.depth.attachment.store_action = MGLStoreActionStore;
+
+    void *encoder = NULL;
+    if (mglRenderCreateRenderEncoderFromCommandBufferOwnerState(
+            mglRbCommandBufferOwner(&areas), &pass_state, &encoder) != 0 ||
+        !encoder) {
+        mglDrawHostReportError(areas.ctx, "mglBlitDepthFloatTextureForReadback",
+                               (GLenum)mglRenderErrorInvalidOperation());
+        mglSafeReleaseMetalObj(&depth_texture);
+        return NULL;
+    }
+
+    (void)mglRenderSetRenderPipelineState(encoder, pipeline);
+    (void)mglRenderSetRenderDepthStencilState(encoder, mglBlitClearRectDepthState(renderer));
+    (void)mglRenderSetRenderBytes(encoder, &params, sizeof(params),
+                                  MGL_RENDER_BINDING_STAGE_VERTEX, 0u);
+    (void)mglRenderSetRenderBytes(encoder, &params, sizeof(params),
+                                  MGL_RENDER_BINDING_STAGE_FRAGMENT, 0u);
+    (void)mglRenderSetRenderTexture(encoder, source_texture,
+                                    MGL_RENDER_BINDING_STAGE_FRAGMENT, 0u);
+    (void)mglRenderSetRenderSampler(encoder, sampler,
+                                    MGL_RENDER_BINDING_STAGE_FRAGMENT, 0u);
+    (void)mglRenderSetRenderViewport(encoder, 0.0, 0.0,
+                                     (double)mglRbTextureInfo(source_texture).width,
+                                     (double)mglRbTextureInfo(source_texture).height,
+                                     0.0, 1.0);
+    (void)mglRenderEncodeDraw(encoder,
+                              &(MGLRenderDrawPlan){
+                                  .kind = MGL_RENDER_DRAW_ARRAY,
+                                  .primitive_type = (uint32_t)MGLPrimitiveTypeTriangleStrip,
+                                  .vertex_start = 0u,
+                                  .vertex_count = 4u,
+                                  .instance_count = 1u,
+                                  .base_instance = 0u,
+                              },
+                              NULL, 0);
+    (void)mglRenderEndRenderEncoder(encoder);
+
+    return depth_texture;
+}
 
 /* The .m used these statics; they never took ownership of the source, only of
  * what the resolve helpers handed back. */
