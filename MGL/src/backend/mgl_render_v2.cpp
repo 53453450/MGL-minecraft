@@ -15,6 +15,7 @@
 #include "mgl_index_buffer.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_vertex_format.h"
+#include "mgl_draw_tess.h"
 #include "encoder_shadow.h"
 
 extern "C" void* mglRenderV2BindBindlessHeap(void* renderer, void* encoder);
@@ -7133,20 +7134,23 @@ static MTL::Function* v2GetNoopFragmentFunction(MTL::Device* device) {
     return s_fn;
 }
 
-int mglRenderV2ExpansionBeginRaster(void* mtl_cb,
-                                    void* ptvs_fn,
-                                    uint64_t ptvs_key,
-                                    const void* prog_block,
-                                    const void* fb_block,
-                                    const void* blend_block,
-                                    const void* raster_block,
-                                    const void* ds_block,
-                                    const void* vp_block,
-                                    const void* res_block,
-                                    const void* uni_block,
-                                    const void* misc_block,
-                                    uint32_t output_primitive,
-                                    void** out_renc) {
+static int v2ExpansionBeginRasterCommon(void* mtl_cb,
+                                        void* ptvs_fn,
+                                        uint64_t ptvs_key,
+                                        const MGLTessNativeVertexPlan* native_vplan,
+                                        uint32_t tess_gen_spacing,
+                                        uint32_t tess_gen_vertex_order,
+                                        const void* prog_block,
+                                        const void* fb_block,
+                                        const void* blend_block,
+                                        const void* raster_block,
+                                        const void* ds_block,
+                                        const void* vp_block,
+                                        const void* res_block,
+                                        const void* uni_block,
+                                        const void* misc_block,
+                                        uint32_t output_primitive,
+                                        void** out_renc) {
     if (out_renc) *out_renc = nullptr;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
@@ -7174,6 +7178,14 @@ int mglRenderV2ExpansionBeginRaster(void* mtl_cb,
 
     V2AutoreleaseScope arp;
 
+    const bool is_native_tess = (native_vplan != nullptr);
+    const bool is_mesh_fn = !is_native_tess && (vs->functionType() == MTL::FunctionTypeMesh);
+    if (is_native_tess &&
+        (vs->functionType() != MTL::FunctionTypeVertex ||
+         vs->patchType() == MTL::PatchTypeNone)) {
+        return 0;
+    }
+
     /* Resolve Fragment function (handling separable pipelines and LOD bias). */
     MTL::Function* fs = nullptr;
     uint64_t fs_key = 0ull;
@@ -7197,10 +7209,7 @@ int mglRenderV2ExpansionBeginRaster(void* mtl_cb,
         }
     }
 
-    /* Cache key for expansion VS/Mesh + FS + resolved FB pixel formats + Blend + topology.
-     * Note: ctx->fe_state->{framebuffer,blend}.content_hash is only filled on block-pool
-     * intern, so hash the live attachment formats & blend descriptors directly! */
-    const bool is_mesh_fn = (vs->functionType() == MTL::FunctionTypeMesh);
+    const bool raster_discard = (raster && (raster->flags & (1u << 5)) != 0u);
     const bool depth_only = (fb->color_attachment_mask == 0u && !fb->is_default_fbo);
     const uint32_t topo_class =
         (output_primitive == 0u /* Point */) ? 1u
@@ -7274,7 +7283,8 @@ int mglRenderV2ExpansionBeginRaster(void* mtl_cb,
         }
         return h;
     };
-    uint64_t pso_key = is_mesh_fn ? 0xE59B123456789ABFull : 0xE59A123456789ABFull;
+    uint64_t pso_key = is_native_tess ? 0xE59C123456789ABFull
+                     : (is_mesh_fn ? 0xE59B123456789ABFull : 0xE59A123456789ABFull);
     pso_key = fnvMix(pso_key, &ptvs_key, sizeof(ptvs_key));
     pso_key = fnvMix(pso_key, &fs_key, sizeof(fs_key));
     const uintptr_t fs_ptr = reinterpret_cast<uintptr_t>(fs);
@@ -7289,10 +7299,21 @@ int mglRenderV2ExpansionBeginRaster(void* mtl_cb,
         static_cast<uint8_t>((depth_only ? 1u : 0u) |
                              (layered_target ? 2u : 0u) |
                              ((prog && (prog->flags & (1u << 15))) ? 4u : 0u) |
-                             ((raster && (raster->flags & (1u << 3))) ? 8u : 0u));
+                             ((raster && (raster->flags & (1u << 3))) ? 8u : 0u) |
+                             (raster_discard ? 16u : 0u));
     pso_key = fnvMix(pso_key, &flags_byte, sizeof(flags_byte));
     if (blend) {
         pso_key = fnvMix(pso_key, blend->attachments, sizeof(blend->attachments));
+    }
+    if (is_native_tess) {
+        pso_key = fnvMix(pso_key, &tess_gen_spacing, sizeof(tess_gen_spacing));
+        pso_key = fnvMix(pso_key, &tess_gen_vertex_order, sizeof(tess_gen_vertex_order));
+        pso_key = fnvMix(pso_key, &native_vplan->stride, sizeof(native_vplan->stride));
+        pso_key = fnvMix(pso_key, &native_vplan->n_attribs, sizeof(native_vplan->n_attribs));
+        const uint32_t na = native_vplan->n_attribs < 32u ? native_vplan->n_attribs : 32u;
+        if (na > 0u) {
+            pso_key = fnvMix(pso_key, native_vplan->attribs, na * sizeof(MGLTessNativeAttribPlan));
+        }
     }
 
     MTL::RenderPipelineState* pso = nullptr;
@@ -7362,8 +7383,10 @@ int mglRenderV2ExpansionBeginRaster(void* mtl_cb,
             return 0;
         }
         desc->setVertexFunction(vs);
-        if (fs) {
+        if (!raster_discard && fs) {
             desc->setFragmentFunction(fs);
+        } else if (MTL::Function* noop_fs = v2GetNoopFragmentFunction(r.device)) {
+            desc->setFragmentFunction(noop_fs);
         }
         if (depth_only) {
             desc->colorAttachments()->object(0)->setPixelFormat(color_pfs[0]);
@@ -7375,6 +7398,7 @@ int mglRenderV2ExpansionBeginRaster(void* mtl_cb,
                 auto* ca = desc->colorAttachments()->object(i);
                 ca->setPixelFormat(color_pfs[i]);
                 if (blend) applyBlendAttachment(ca, blend->attachments[i]);
+                if (raster_discard) ca->setWriteMask(MTL::ColorWriteMaskNone);
             }
         }
         if (depth_pf != MTL::PixelFormatInvalid) desc->setDepthAttachmentPixelFormat(depth_pf);
@@ -7383,22 +7407,61 @@ int mglRenderV2ExpansionBeginRaster(void* mtl_cb,
         if (raster) {
             desc->setAlphaToCoverageEnabled((raster->flags & (1u << 3)) != 0u);
         }
-        if (topo_class == 1u) {
-            desc->setInputPrimitiveTopology(MTL::PrimitiveTopologyClassPoint);
-        } else if (layered_target) {
-            desc->setInputPrimitiveTopology(
-                topo_class == 2u ? MTL::PrimitiveTopologyClassLine
-                                 : MTL::PrimitiveTopologyClassTriangle);
+        if (is_native_tess) {
+            if (native_vplan->n_attribs > 0u) {
+                MTL::VertexDescriptor* vdesc = MTL::VertexDescriptor::vertexDescriptor();
+                for (uint32_t i = 0u; i < native_vplan->n_attribs && i < 32u; ++i) {
+                    auto* a = vdesc->attributes()->object(native_vplan->attribs[i].index);
+                    a->setFormat(static_cast<MTL::VertexFormat>(native_vplan->attribs[i].format));
+                    a->setOffset(native_vplan->attribs[i].offset);
+                    a->setBufferIndex(0u);
+                }
+                auto* lay = vdesc->layouts()->object(0u);
+                lay->setStride(native_vplan->stride);
+                lay->setStepFunction(MTL::VertexStepFunctionPerPatchControlPoint);
+                lay->setStepRate(1u);
+                desc->setVertexDescriptor(vdesc);
+            }
+            MTL::TessellationPartitionMode part = MTL::TessellationPartitionModeInteger;
+            if (tess_gen_spacing == 0x8E7Bu /* GL_FRACTIONAL_ODD */) {
+                part = MTL::TessellationPartitionModeFractionalOdd;
+            } else if (tess_gen_spacing == 0x8E7Cu /* GL_FRACTIONAL_EVEN */) {
+                part = MTL::TessellationPartitionModeFractionalEven;
+            }
+            desc->setTessellationPartitionMode(part);
+            desc->setMaxTessellationFactor(64u);
+            desc->setTessellationFactorFormat(MTL::TessellationFactorFormatHalf);
+            desc->setTessellationControlPointIndexType(
+                MTL::TessellationControlPointIndexTypeNone);
+            desc->setTessellationFactorStepFunction(
+                MTL::TessellationFactorStepFunctionPerPatch);
+            desc->setTessellationOutputWindingOrder(
+                tess_gen_vertex_order == 0x0900u /* GL_CW */
+                    ? MTL::WindingClockwise
+                    : MTL::WindingCounterClockwise);
+        } else {
+            if (topo_class == 1u) {
+                desc->setInputPrimitiveTopology(MTL::PrimitiveTopologyClassPoint);
+            } else if (layered_target) {
+                desc->setInputPrimitiveTopology(
+                    topo_class == 2u ? MTL::PrimitiveTopologyClassLine
+                                     : MTL::PrimitiveTopologyClassTriangle);
+            }
         }
         NS::Error* err = nullptr;
         pso = r.device->newRenderPipelineState(desc, &err);
-        if (!pso && topo_class != 1u) {
+        if (!pso && !is_native_tess && topo_class != 1u) {
             desc->setInputPrimitiveTopology(
                 layered_target ? MTL::PrimitiveTopologyClassUnspecified
                                : (topo_class == 2u ? MTL::PrimitiveTopologyClassLine
                                                    : MTL::PrimitiveTopologyClassTriangle));
             NS::Error* err2 = nullptr;
             pso = r.device->newRenderPipelineState(desc, &err2);
+        }
+        if (!pso && err && std::getenv("MGL_V2_TESS_TRACE")) {
+            std::fprintf(stderr, "[V2_TESS] PSO error (native=%d): %s\n",
+                         is_native_tess ? 1 : 0,
+                         err->localizedDescription() ? err->localizedDescription()->utf8String() : "?");
         }
         desc->release();
         if (!pso) {
@@ -7422,9 +7485,21 @@ int mglRenderV2ExpansionBeginRaster(void* mtl_cb,
     auto* renc = static_cast<MTL::RenderCommandEncoder*>(renc_raw);
     renc->setRenderPipelineState(pso);
 
-    if (ds) {
+    if (ds && !raster_discard) {
         MGLDepthStencilKey dsk{};
         mglLowerComputeDepthStencilKey(ds, &dsk);
+        /* ds->content_hash is 0 on ctx->fe_state (only set on block-pool intern);
+         * hash the live depth/stencil fields directly so V2DepthStencilCache never collides. */
+        uint64_t dh = 0xD57E123456789ABFull;
+        dh = fnvMix(dh, &ds->depth_test_enable, sizeof(ds->depth_test_enable));
+        dh = fnvMix(dh, &ds->depth_write_enable, sizeof(ds->depth_write_enable));
+        dh = fnvMix(dh, &ds->depth_func, sizeof(ds->depth_func));
+        dh = fnvMix(dh, &ds->stencil_test_enable, sizeof(ds->stencil_test_enable));
+        if (ds->stencil_test_enable) {
+            dh = fnvMix(dh, &ds->front, sizeof(ds->front));
+            dh = fnvMix(dh, &ds->back, sizeof(ds->back));
+        }
+        dsk.hash = dh ? dh : 1ull;
         if (const void* dss = v2ResolveDSBlock(&r, &dsk, ds)) {
             renc->setDepthStencilState(static_cast<const MTL::DepthStencilState*>(dss));
         }
@@ -7584,12 +7659,57 @@ int mglRenderV2ExpansionBeginRaster(void* mtl_cb,
     *out_renc = renc;
     return 1;
 #else
-    (void)mtl_cb; (void)ptvs_fn; (void)ptvs_key; (void)prog_block;
+    (void)mtl_cb; (void)ptvs_fn; (void)ptvs_key; (void)native_vplan;
+    (void)tess_gen_spacing; (void)tess_gen_vertex_order; (void)prog_block;
     (void)fb_block; (void)blend_block; (void)raster_block; (void)ds_block;
     (void)vp_block; (void)res_block; (void)uni_block; (void)misc_block;
     (void)output_primitive;
     return 0;
 #endif
+}
+
+int mglRenderV2ExpansionBeginRaster(void* mtl_cb,
+                                    void* ptvs_fn,
+                                    uint64_t ptvs_key,
+                                    const void* prog_block,
+                                    const void* fb_block,
+                                    const void* blend_block,
+                                    const void* raster_block,
+                                    const void* ds_block,
+                                    const void* vp_block,
+                                    const void* res_block,
+                                    const void* uni_block,
+                                    const void* misc_block,
+                                    uint32_t output_primitive,
+                                    void** out_renc) {
+    return v2ExpansionBeginRasterCommon(
+        mtl_cb, ptvs_fn, ptvs_key, nullptr, 0u, 0u,
+        prog_block, fb_block, blend_block, raster_block, ds_block, vp_block,
+        res_block, uni_block, misc_block, output_primitive, out_renc);
+}
+
+int mglRenderV2ExpansionBeginNativeTess(void* mtl_cb,
+                                        void* tes_fn,
+                                        uint64_t tes_key,
+                                        const void* vertex_plan,
+                                        uint32_t tess_gen_spacing,
+                                        uint32_t tess_gen_vertex_order,
+                                        const void* prog_block,
+                                        const void* fb_block,
+                                        const void* blend_block,
+                                        const void* raster_block,
+                                        const void* ds_block,
+                                        const void* vp_block,
+                                        const void* res_block,
+                                        const void* uni_block,
+                                        const void* misc_block,
+                                        void** out_renc) {
+    return v2ExpansionBeginRasterCommon(
+        mtl_cb, tes_fn, tes_key,
+        static_cast<const MGLTessNativeVertexPlan*>(vertex_plan),
+        tess_gen_spacing, tess_gen_vertex_order,
+        prog_block, fb_block, blend_block, raster_block, ds_block, vp_block,
+        res_block, uni_block, misc_block, 3u /* Triangles */, out_renc);
 }
 
 void mglRenderV2ExpansionEndRaster(void* mtl_cb, void* mtl_renc, int wait_for_cpu) {

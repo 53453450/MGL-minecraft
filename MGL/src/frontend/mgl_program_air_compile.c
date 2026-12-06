@@ -458,9 +458,11 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
     }
 
     /* Save on-demand compile recipe for VS (tess/cull capture, sampler
-     * reduction) and FS (logic op, sampler reduction, advanced blend) before
-     * freeing attrib_snapshot. */
-    if (stage == _VERTEX_SHADER || stage == _FRAGMENT_SHADER) {
+     * reduction), TES (on-demand TES compute for separable TES+GS/XFB), and
+     * FS (logic op, sampler reduction, advanced blend) before freeing
+     * attrib_snapshot. */
+    if (stage == _VERTEX_SHADER || stage == _FRAGMENT_SHADER ||
+        stage == _TESS_EVALUATION_SHADER) {
         mglRenderSetStageVariantCompiler(mglAirCompileStageVariantFromRecipe);
         (void)mglRenderProgramSetStageRecipe(
             pptr, stage, compile_src, plan.air_flags,
@@ -716,12 +718,18 @@ static int mglAirCompileStageVariantFromRecipe(
             (program->fragment_blend_support & (1u << key.param)) == 0u) {
             return 1;
         }
+    } else if (key.kind == MGL_VARIANT_TES_COMPUTE) {
+        if (stage != _TESS_EVALUATION_SHADER) {
+            return 1;
+        }
     } else {
         return 1;
     }
 
     const int air_stage =
-        (stage == _VERTEX_SHADER) ? MGL_STAGE_VERTEX : MGL_STAGE_FRAGMENT;
+        (stage == _VERTEX_SHADER) ? MGL_STAGE_VERTEX
+        : (stage == _TESS_EVALUATION_SHADER ? MGL_STAGE_TESS_EVALUATION
+                                            : MGL_STAGE_FRAGMENT);
     MGLCompilePlan plan;
     mglCompilePlanInit(&plan, recipe->source, air_stage,
                        (const char *const *)recipe->attrib_names);
@@ -735,6 +743,9 @@ static int mglAirCompileStageVariantFromRecipe(
         plan.air_flags |= MGL_AIR_COMPILE_LOD_BIAS;
     } else if (key.kind == MGL_VARIANT_ADVANCED_BLEND) {
         plan.air_flags |= mglAdvancedBlendCompileFlags((int)key.param);
+    } else if (key.kind == MGL_VARIANT_TES_COMPUTE) {
+        plan.air_flags |= MGL_AIR_COMPILE_FORCE_TES_COMPUTE;
+        plan.air_flags &= (uint32_t)(~MGL_AIR_COMPILE_TES_VERTEX);
     }
     MGLCompileArtifact art;
     mglCompileArtifactInit(&art);

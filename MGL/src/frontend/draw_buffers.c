@@ -2373,18 +2373,19 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                 tess_iso_segs = ns;
             }
         }
-        const int mesh_tess =
-            mglRenderV2OnlyEnabled() && mesh_prog && mesh_prog->mesh_gs_tess &&
-            has_tes && !has_gs && mesh_res_ok &&
-            (!xfb_capturing || tess_xfb_id != 0u) &&
-            cmd->mode == GL_PATCHES && patch_verts == mesh_in && levels_ok &&
-            cmd->count > 0 && (cmd->count % (GLsizei)mesh_in) == 0;
-        /* Native Metal tess on v2: always enabled for non-mesh_tess patches
-         * (TCS/TES stage resources now flow through MGLBlockResources). */
-        const int native_tess =
-            mglRenderV2OnlyEnabled() && !mesh_tess &&
-            has_tes && !has_gs && !xfb_capturing &&
-            cmd->mode == GL_PATCHES && cmd->count > 0;
+        /* Unified pure-v2 general tessellation (mglRenderV2ExecuteGeneralTess)
+         * runs VS capture, TCS compute, native post-tessellation, TES render-vertex,
+         * TES compute, XFB, and Tess->GS handoff for all GL_PATCHES draws. */
+        const int mesh_tess = 0;
+        const int native_tess = 0;
+        (void)mesh_res_ok;
+        (void)levels_ok;
+        (void)tess_xfb_id;
+        (void)tess_xfb_off;
+        (void)tess_fan_emit;
+        (void)tess_inner_n;
+        (void)tess_iso_lines;
+        (void)tess_iso_segs;
         if ((mglRenderV2OnlyEnabled() &&
              !has_gs && !has_tcs && !has_tes && (!xfb_capturing || vs_xfb_done) &&
              cmd->mode != GL_PATCHES) || mesh_point || mesh_dyn || mesh_tess ||
@@ -2713,6 +2714,64 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                     (uint64_t)cmd->indexBufferOffset, (int32_t)cmd->baseVertex,
                     gs_inst, cmd->baseInstance,
                     NULL, 0u, 0u, 0u)) {
+                void *renderer = ctx->platform_renderer_shell;
+                const MGLCommandState *cs =
+                    renderer ? mglRendererCommandStateFor(renderer) : NULL;
+                if (cs && !ctx->caps.rasterizer_discard)
+                    mglBatchRtMarkCurrentFramebufferDrawAttachments(renderer, ctx);
+                return;
+            }
+        }
+    }
+
+    /* Pure-v2 general Tessellation path (VS capture -> optional TCS compute ->
+     * native post-tessellation / TES render-vertex / TES compute + optional
+     * XFB or direct Tess -> AIR Mesh GS handoff). */
+    if (has_tes && cmd->mode == GL_PATCHES && mglRenderV2PacketPathEnabled() &&
+        ctx->fe_state) {
+        Program *tcs_prog = mono ? mono : (pp ? pp->stage_programs[_TESS_CONTROL_SHADER] : NULL);
+        Program *tes_prog = mono ? mono : (pp ? pp->stage_programs[_TESS_EVALUATION_SHADER] : NULL);
+        Program *gs_prog = mono ? mono : (pp ? pp->stage_programs[_GEOMETRY_SHADER] : NULL);
+        Program *fs_prog = mono ? mono : (pp ? pp->stage_programs[_FRAGMENT_SHADER] : NULL);
+        if (tes_prog && vs) {
+            if (!ctx->caps.rasterizer_discard) {
+                mglV2TakePendingClear(ctx);
+            }
+            mglContextSyncFeBlocks(
+                ctx,
+                (1u << MGL_BLK_RASTER) | (1u << MGL_BLK_DEPTH_STENCIL) |
+                (1u << MGL_BLK_BLEND) | (1u << MGL_BLK_VIEWPORT) |
+                (1u << MGL_BLK_VERTEX_INPUT) | (1u << MGL_BLK_PROGRAM) |
+                (1u << MGL_BLK_RESOURCES) | (1u << MGL_BLK_UNIFORMS) |
+                (1u << MGL_BLK_FRAMEBUFFER) | (1u << MGL_BLK_MISC));
+            if (ctx->fe_recorder) mglRecorderFlush(ctx->fe_recorder);
+            const MGLV2ExpansionBlocks tess_blocks = {
+                .vertex_input = &ctx->fe_state->vertex_input,
+                .resources = &ctx->fe_state->resources,
+                .uniforms = &ctx->fe_state->uniforms,
+                .program = &ctx->fe_state->program,
+                .framebuffer = &ctx->fe_state->framebuffer,
+                .blend = &ctx->fe_state->blend,
+                .raster = &ctx->fe_state->raster,
+                .depth_stencil = &ctx->fe_state->depth_stencil,
+                .viewport = &ctx->fe_state->viewport,
+                .misc = &ctx->fe_state->misc,
+            };
+            const uint32_t tess_inst = instanced ? (uint32_t)cmd->instanceCount : 1u;
+            const uint32_t pv = (ctx->state.var).patch_vertices > 0
+                ? (uint32_t)(ctx->state.var).patch_vertices : 3u;
+            if (mglRenderV2ExecuteGeneralTess(
+                    ctx, &tess_blocks, vs,
+                    has_tcs ? tcs_prog : NULL,
+                    tes_prog,
+                    has_gs ? gs_prog : NULL,
+                    fs_prog,
+                    (int32_t)cmd->first, (int32_t)cmd->count,
+                    indexed ? 1u : 0u, (uint32_t)cmd->indexType,
+                    (uint64_t)cmd->indexBufferOffset, (int32_t)cmd->baseVertex,
+                    tess_inst, cmd->baseInstance, pv,
+                    (ctx->state.var).patch_default_outer_level,
+                    (ctx->state.var).patch_default_inner_level)) {
                 void *renderer = ctx->platform_renderer_shell;
                 const MGLCommandState *cs =
                     renderer ? mglRendererCommandStateFor(renderer) : NULL;

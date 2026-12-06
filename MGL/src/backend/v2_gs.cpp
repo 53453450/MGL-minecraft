@@ -1014,12 +1014,20 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
             }
         }
         if (trace) {
+            const float *tf = (xfbTempBuf && xfbTempBuf->contents())
+                ? static_cast<const float *>(xfbTempBuf->contents()) : nullptr;
             std::fprintf(stderr, "[V2_GS] query: metaGen0=%u maxGen=%llu qGen0=%llu qWr0=%llu "
-                         "bufCap0=%llu bufRem0=%llu bufWr0=%llu xfbActive=%d\n",
+                         "bufCap0=%llu bufRem0=%llu bufWr0=%llu xfbActive=%d fcnt=%u "
+                         "f0=(src=%u dst=%u bytes=%u) vals=(%.1f,%.1f,%.1f,%.1f)\n",
                          meta->stream[0].generated, (unsigned long long)maxGen,
                          (unsigned long long)queryGen0, (unsigned long long)queryWritten0,
                          (unsigned long long)bufCap[0], (unsigned long long)bufRem[0],
-                         (unsigned long long)bufWritten[0], xfbActive ? 1 : 0);
+                         (unsigned long long)bufWritten[0], xfbActive ? 1 : 0,
+                         scatterParams.field_count,
+                         scatterParams.field_count ? scatterParams.fields[0].src_offset : 0u,
+                         scatterParams.field_count ? scatterParams.fields[0].dst_offset : 0u,
+                         scatterParams.field_count ? scatterParams.fields[0].byte_count : 0u,
+                         tf ? tf[0] : -1.f, tf ? tf[1] : -1.f, tf ? tf[2] : -1.f, tf ? tf[3] : -1.f);
         }
         mglRecordActiveGeometryShaderQueryDraw(ctx, workItems, queryGen0);
         const uint32_t streamCount = gs->geometry_stream_count > 0u

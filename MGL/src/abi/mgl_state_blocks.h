@@ -34,7 +34,7 @@ MGL_ABI_STATIC_ASSERT(sizeof(MGLSamplerWrapSlot) == 52, "MGLSamplerWrapSlot layo
 #define MGL_ABI_MAX_VERTEX_BINDINGS 16u
 #define MGL_ABI_MAX_STAGES 6u
 #define MGL_ABI_MAX_STAGE_TEXTURES 64u
-#define MGL_ABI_MAX_STAGE_BUFFERS 64u
+#define MGL_ABI_MAX_STAGE_BUFFERS 128u
 
 /* Stage tag carried in MGLTextureBindingSlot.stage and MGLBufferBindingSlot.stage. */
 enum {
@@ -255,7 +255,7 @@ MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockBlend) == 296, "MGLBlockBlend layout check"
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockViewport) == 1040, "MGLBlockViewport layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockVertexInput) == 656, "MGLBlockVertexInput layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockProgram) == 64, "MGLBlockProgram layout check");
-MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockResources) == 3984, "MGLBlockResources layout check");
+MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockResources) == 5520, "MGLBlockResources layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockUniforms) == 40, "MGLBlockUniforms layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockFramebuffer) == 240, "MGLBlockFramebuffer layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockMisc) == 72, "MGLBlockMisc layout check");

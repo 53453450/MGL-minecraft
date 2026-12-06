@@ -425,6 +425,22 @@ int mglRenderV2ExpansionBeginRaster(void *mtl_cb,
                                     const void *misc_block,
                                     uint32_t output_primitive,
                                     void **out_renc);
+int mglRenderV2ExpansionBeginNativeTess(void *mtl_cb,
+                                        void *tes_fn,
+                                        uint64_t tes_key,
+                                        const void *vertex_plan,
+                                        uint32_t tess_gen_spacing,
+                                        uint32_t tess_gen_vertex_order,
+                                        const void *prog_block,
+                                        const void *fb_block,
+                                        const void *blend_block,
+                                        const void *raster_block,
+                                        const void *ds_block,
+                                        const void *vp_block,
+                                        const void *res_block,
+                                        const void *uni_block,
+                                        const void *misc_block,
+                                        void **out_renc);
 void mglRenderV2ExpansionEndRaster(void *mtl_cb, void *mtl_renc, int wait_for_cpu);
 
 typedef struct MGLV2ExpansionBlocks {
@@ -440,10 +456,10 @@ typedef struct MGLV2ExpansionBlocks {
     const void *misc;
 } MGLV2ExpansionBlocks;
 
-/* Execute a general Geometry Shader draw (compute expansion + optional XFB
- * scatter + passthrough indirect rasterization) directly on the v2 queue using
- * the synced v2 frontend state blocks. Optional pending_tes_input allows
- * Tessellation -> GS handoff without a second VS capture.
+/* Execute a general Geometry Shader draw (AIR 2.9 Metal Mesh Shader + optional
+ * XFB scatter) directly on the v2 queue using the synced v2 frontend state
+ * blocks. Optional pending_tes_input allows Tessellation -> GS handoff without
+ * a second VS capture.
  * Returns 1 if handled, 0 if not eligible. */
 int mglRenderV2ExecuteGeneralGs(void *glm_ctx,
                                 const MGLV2ExpansionBlocks *blocks,
@@ -462,8 +478,31 @@ int mglRenderV2ExecuteGeneralGs(void *glm_ctx,
                                 uint32_t base_instance,
                                 void *pending_tes_input,
                                 uint64_t pending_tes_offset,
-                                uint32_t pending_tes_stride,
-                                uint32_t pending_tes_prims);
+                                uint32_t pending_tes_prims,
+                                uint32_t pending_tes_stride);
+
+/* Execute a general Tessellation draw (VS capture + optional TCS compute +
+ * native post-tessellation / TES render-vertex / TES compute + optional XFB
+ * or direct Tess -> GS handoff) directly on the v2 queue using synced v2 state
+ * blocks. Returns 1 if handled, 0 if not eligible. */
+int mglRenderV2ExecuteGeneralTess(void *glm_ctx,
+                                  const MGLV2ExpansionBlocks *blocks,
+                                  void *vs_program,
+                                  void *tcs_program,
+                                  void *tes_program,
+                                  void *gs_program,
+                                  void *fs_program,
+                                  int32_t first,
+                                  int32_t count,
+                                  uint32_t indexed,
+                                  uint32_t index_type,
+                                  uint64_t index_offset,
+                                  int32_t base_vertex,
+                                  uint32_t instances,
+                                  uint32_t base_instance,
+                                  uint32_t patch_vertices,
+                                  const float default_outer[4],
+                                  const float default_inner[2]);
 
 #ifdef __cplusplus
 }

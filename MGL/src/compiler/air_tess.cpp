@@ -1853,8 +1853,11 @@ static void storeGeometryVaryings(Codegen &cg, llvm::Value *record)
          * share the same layout(location=N) value. */
         if (varying.stream != 0) continue;
         llvm::Type *ty = llvmType(varying.type, *cg.ctx);
-        llvm::Value *value = cg.lvalues.count(varying.name)
-            ? cg.lvalues[varying.name] : llvm::UndefValue::get(ty);
+        const std::string vkey = mgl::air::lvalueStorageKey(varying);
+        llvm::Value *value = cg.lvalues.count(vkey)
+            ? cg.lvalues[vkey]
+            : (cg.lvalues.count(varying.name) ? cg.lvalues[varying.name]
+                                              : llvm::UndefValue::get(ty));
         storeVaryingValueAtLocation(cg, record, varying, value);
     }
 }
