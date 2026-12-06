@@ -16,32 +16,23 @@
 #include "mgl_render_pass_sync_ops.h"
 #include "mgl_render_pass_manager_ops.h"
 #include "mgl_render_pass_ops_shared.h"
-#include "mgl_state_apply.h"
 #include "mgl_rt_sync.h"   /* mglRenderTargetMarkGPUAuthoritative */
-#include "mgl_render_encoder_ops.h"
 #include "mgl_buffer_map.h"           /* map / dirty base buffers */
 #include "mgl_texture_bind.h"          /* mglRendererBindMTLTexture */
 #include "mgl_draw_issue.h"
 #include "mgl_sync.h"                 /* MGLMetalAttachmentSubresource */
 #include "mgl_renderer_backend.h"     /* default draw buffer attachments */
-#include "mgl_renderer_binding_ops.h"  /* mglRendererBindActiveTexturesToMTL */
-#include "mgl_stage_encode_drivers.h" /* stage encode bind drivers */
+#include "mgl_renderer_binding_ops.h"  /* mglRendererBindingInvalidateLastBoundState */
 #include "mgl_frame_activity.h"     /* MGL_ENC_REASON_* */
 #include "mgl_render_api_query.h"  /* MGLRenderPipelineDescriptorState */
-#include "mgl_render_api_lifecycle.h" /* mglRenderLoadAIRMainFunction */
+#include "mgl_render_api_lifecycle.h"
 #include "mgl_byte_hash.h"         /* mglHashStepU64 */
-#include "mgl_draw_tess.h"         /* mglTessRasterGLMode */
 #include "mgl_vertex_format.h"
 #include "mgl_render_pass_manager.h" /* pass-manager transaction entries */
 #include "mgl_render_pass_clear.h"   /* mglRenderPassPlanClearValues */
 #include "mgl_program_reflection.h"
-#include "mgl_shader_abi.h"         /* mglAIRPerVertexStrideForResources, mglShaderCompileGLSL */
-#include "mgl_buffer_slots.h"       /* mglProgramStageHasSamplers (shared with the link gate) */
 #include "mgl_metal_ref.h"         /* mglReleaseMetalObjNoNull */
-#include "mgl_render_pass_plan.h"    /* mglRenderProcessGLState*, plans */
-#include "mgl_buffer_slots.h"        /* kMGL*BufferIndex */
-#include "mgl_sampler_compat.h"      /* mglFindSamplerResourceForMetalBinding */
-#include "mgl_renderer_binding_ops.h"  /* mglRendererSyncResourceBindingsForContext */
+#include "mgl_render_pass_plan.h"
 #include <dispatch/dispatch.h>       /* dispatch_async_f */
 #include "mgl_trace_log.h"         /* mglTraceLog, kMGLDiagnosticStateLogs */
 #include "mgl_gpu_recovery.h"      /* mglRendererRecordGPUError */
@@ -49,9 +40,7 @@
 #include "mgl_render.h"           /* attachment kinds, MS plane adjust */
 #include "mgl_texture_compat.h"   /* mglMetalTextureLevelDimension */
 
-#include "mgl_pso_build_ops.h"    /* mglRenderPassSyncPipelineState */
 #include "mgl_renderer_ports.h"
-#include "mgl_renderer_binding_ops.h"      /* mglRendererBindingInvalidateLastBoundState */
 #include "mgl_trace_strategy.h"         /* mglClearFragmentTraceBindingsForRenderer */
 
 #include <stdio.h>
@@ -274,90 +263,6 @@ void mglRendererEndRenderEncodingLocked(void *renderer)
 /* Declared in MGLRenderer+Draw_Private.h; a real C function in the .m. */
 extern Framebuffer *mglRendererGetValidatedFramebuffer(GLMContext ctx,
                                                       const char *where);
-
-/* === dirty state domain processing (P0-1, log 167) ====================== */
-
-/* MGL_STATE() from MGLRenderer_Private.h, in C (same twin as mgl_tess_dispatch.c). */
-
-/* Compatibility wrapper: apply lives in mgl_state_apply.c (ARCH-016). */
-bool mglRenderPassProcessDirtyStateDomains(void *renderer, int draw_command,
-                                           MGLResourceSyncWork *work)
-{
-    return mglStateApplyDirtyDomains(renderer, draw_command, work);
-}
-
-/* -ensureRasterEncoderForDraw (P0-1, log 168).  Replaces
- * mglRendererEnsureRasterEncoderForDrawPort. */
-int mglRenderPassEnsureRasterEncoderForDraw(void *renderer)
-{
-    MGLRendererStateView areas;
-    mglRendererFillStateView(renderer, &areas);
-    if (mglRenderEncoderOwnerHasCurrent(
-            areas.command->currentRenderEncoderOwner) == 1) {
-        return 1;
-    }
-    (void)mglRenderPassNewRenderEncoderLockedWithReason(renderer, MGL_ENC_REASON_DRAW);
-    if (mglRenderEncoderOwnerHasCurrent(
-            areas.command->currentRenderEncoderOwner) != 1) {
-        return 0;
-    }
-    if (!areas.pipeline_cache->pipelineState) {
-        return 0;
-    }
-
-    uint32_t rpColor0Format = 0u;
-    uint32_t rpDepthFormat = 0u;
-    uint32_t rpStencilFormat = 0u;
-    MGLRenderPassAttachmentState colorAttachment = {0};
-    MGLRenderPassAttachmentState depthAttachment = {0};
-    MGLRenderPassAttachmentState stencilAttachment = {0};
-    (void)mglRenderGetRenderPassAttachmentStateOwner(
-        areas.command->renderPassStateOwner,
-        MGL_RENDER_RENDER_PASS_ATTACHMENT_COLOR, 0, &colorAttachment);
-    (void)mglRenderGetRenderPassAttachmentStateOwner(
-        areas.command->renderPassStateOwner,
-        MGL_RENDER_RENDER_PASS_ATTACHMENT_DEPTH, 0, &depthAttachment);
-    (void)mglRenderGetRenderPassAttachmentStateOwner(
-        areas.command->renderPassStateOwner,
-        MGL_RENDER_RENDER_PASS_ATTACHMENT_STENCIL, 0, &stencilAttachment);
-    void *rpColor0 = colorAttachment.texture;
-    void *rpDepth = depthAttachment.texture;
-    void *rpStencil = stencilAttachment.texture;
-    MGLRenderTextureInfo textureInfo = {0};
-    if (rpColor0 && mglRenderGetTextureInfo(
-            rpColor0, &textureInfo) == 0) {
-        rpColor0Format = textureInfo.pixel_format;
-    }
-    if (rpDepth && mglRenderGetTextureInfo(
-            rpDepth, &textureInfo) == 0) {
-        rpDepthFormat = textureInfo.pixel_format;
-    }
-    if (rpStencil && mglRenderGetTextureInfo(
-            rpStencil, &textureInfo) == 0) {
-        rpStencilFormat = textureInfo.pixel_format;
-    }
-
-    const MGLRenderPassFormatCompatInput formatInput = {
-        (uint32_t)areas.pipeline_cache->pipelineColor0Format,
-        (uint32_t)areas.pipeline_cache->pipelineDepthFormat,
-        (uint32_t)areas.pipeline_cache->pipelineStencilFormat,
-        rpColor0Format, rpDepthFormat, rpStencilFormat};
-    MGLRenderPassFormatCompat formatCompat;
-    if (mglRenderPassPlanFormatCompat(&formatInput, &formatCompat) != 0 ||
-        formatCompat.color_mismatch || formatCompat.depth_mismatch ||
-        formatCompat.stencil_mismatch) {
-        return 0;
-    }
-    if (mglRenderSetRenderPipelineStateForOwner(
-            areas.command->currentRenderEncoderOwner,
-            areas.pipeline_cache->pipelineState) != 0) {
-        return 0;
-    }
-    mglRenderBindingSetPipelineState((areas.binding_state_owner ? *areas.binding_state_owner : NULL),
-                                     areas.pipeline_cache->pipelineState);
-    MGL_PERF_INC(g_mglSetRenderPipelineStateCallsSinceSwap);
-    return 1;
-}
 
 /* ---- render-pass attachment snapshots (C twins of the .m file statics) ----
  * -mglRenderPassMatchesFramebufferImpl:name: moved here whole (log 169);
@@ -785,317 +690,6 @@ uint32_t mglPdVisibilityResultTypeFor(
     return 0u;
 }
 
-/* The @try/@catch of -createRenderEncoderLocked keeps the three-state result
- * convention of log 174: 1 = body fell through, -1 = in-body failure (its
- * side effects already applied), 0 = exception (the original @catch). */
-typedef struct MglPdCreateEncoderCtx_t {
-    void *renderer;
-    MGLRendererStateAreas *areas;
-    int result;
-} MglPdCreateEncoderCtx;
-
-int mglPdCreateRenderEncoderTryBody(void *renderer, void *rawCtx)
-{
-    MglPdCreateEncoderCtx *ctx = (MglPdCreateEncoderCtx *)rawCtx;
-    MGLRendererStateAreas *areas = ctx->areas;
-    MGLRenderPassManager *manager = areas->render_pass_manager;
-    MGLCommandState *commandState = areas->command;
-
-    void *renderEncoder = mglPassManagerCreateRenderEncoder(manager);
-    mglPassManagerInstallRenderEncoder(manager, renderEncoder);
-    if (mglRenderEncoderOwnerHasCurrent(
-            commandState->currentRenderEncoderOwner) != 1) {
-        fprintf(stderr,
-                "MGL ERROR: Failed to create render encoder - invalid render pass state or command buffer\n");
-        fprintf(stderr,
-                "MGL DEBUG: Command buffer owner: %p, Render pass state owner: %p\n",
-                commandState->currentCommandBufferOwner,
-                commandState->renderPassStateOwner);
-        mglRendererRecordGPUError(renderer);
-        ctx->result = -1;
-        return 0;
-    }
-    /* Enable visibility result mode on the encoder for all draws in this pass
-     * when a sample query is active. MTLVisibilityResultModeBoolean writes 1 to
-     * the buffer if any samples pass per-fragment tests. */
-    if (areas->query_state_owner &&
-        mglRenderEncoderOwnerHasCurrent(
-            commandState->currentRenderEncoderOwner) == 1) {
-        uint32_t visibilityMode = 0;
-        uint64_t visibilityOffset = 0;
-        if (mglRenderAcquireSampleQuerySlot(areas->query_state_owner,
-                                            &visibilityMode,
-                                            &visibilityOffset) == 0) {
-            mglRenderSetVisibilityResultModeForRenderEncoderOwner(
-                commandState->currentRenderEncoderOwner, visibilityMode,
-                visibilityOffset);
-        }
-    }
-    mglPassManagerUpdateRenderPassIdentityForContext(manager, areas->ctx);
-    /* When trace is disabled, skip the full-struct memset and trace call and
-     * clear only the functional flag fields. */
-    if (mglTraceLogIsEnabled()) {
-        mglTraceFragmentTextureTraceBindings(
-            "CLEAR", "new_render_encoder", areas->fragment_trace_bindings,
-            TEXTURE_UNITS, areas->ctx ? mglCurrentRenderProgramKey(areas->ctx) : 0u,
-            areas->pipeline_cache->pipelineProgramName);
-        memset(areas->fragment_trace_bindings, 0,
-               sizeof(*areas->fragment_trace_bindings) * TEXTURE_UNITS);
-    } else {
-        mglClearFragmentTextureTraceFunctionalFlags(
-            areas->fragment_trace_bindings, TEXTURE_UNITS);
-    }
-    if (kMglPdVerboseFrameLoopLogs) {
-        fprintf(stderr,
-                "MGL INFO: Successfully created Metal render encoder\n");
-    }
-    mglRendererRecordGPUSuccess(renderer);
-    ctx->result = 1;
-    return 1;
-}
-
-/* -createRenderEncoderLocked:. */
-int mglRenderPassCreateRenderEncoderLocked(void *renderer,
-                                           uint64_t renderEncoderCall)
-{
-    MGLRendererStateAreas areas;
-    mglRendererFillStateAreas(renderer, &areas);
-    GLMContext ctx = areas.ctx;
-    MGLRenderPassManager *manager = areas.render_pass_manager;
-    MGLCommandState *commandState = areas.command;
-
-    /* CRITICAL FIX: Validate command buffer state before creating render
-     * encoder */
-    MGLRenderCommandBufferState commandStateInfo = {0};
-    if (!mglRenderCommandBufferOwnerHasState(
-            commandState->currentCommandBufferOwner, &commandStateInfo)) {
-        fprintf(stderr,
-                "MGL ERROR: Cannot create render encoder - command buffer is NULL\n");
-        mglRendererRecordGPUError(renderer);
-        return 0;
-    }
-
-    /* Check if command buffer already has an active encoder (Metal API
-     * violation) */
-    if (mglRenderEncoderOwnerHasCurrent(
-            commandState->currentRenderEncoderOwner) == 1) {
-        fprintf(stderr,
-                "MGL WARNING: Active render encoder detected - ending it before creating new one\n");
-        mglRendererEndRenderEncodingLocked(renderer);
-    }
-
-    /* Validate command buffer status. If already committed/completed, rotate to
-     * a new buffer. */
-    uint32_t bufferStatus = (uint32_t)commandStateInfo.status;
-    if (bufferStatus >= MGLCommandBufferStatusCommitted) {
-        fprintf(stderr,
-                "MGL WARNING: Render encoder requested on finalized command buffer (status: %ld) - creating a fresh command buffer\n",
-                (long)bufferStatus);
-        if (!mglRenderPassNewCommandBufferLocked(renderer)) {
-            fprintf(stderr,
-                    "MGL ERROR: Failed to rotate command buffer before creating render encoder\n");
-            mglRendererRecordGPUError(renderer);
-            return 0;
-        }
-
-        if (!mglRenderCommandBufferOwnerHasState(
-                commandState->currentCommandBufferOwner, &commandStateInfo)) {
-            fprintf(stderr,
-                    "MGL ERROR: newCommandBuffer returned without a current command buffer\n");
-            mglRendererRecordGPUError(renderer);
-            return 0;
-        }
-
-        bufferStatus = (uint32_t)commandStateInfo.status;
-        if (bufferStatus >= MGLCommandBufferStatusCommitted) {
-            fprintf(stderr,
-                    "MGL ERROR: Fresh command buffer is still finalized (status: %ld)\n",
-                    (long)bufferStatus);
-            mglRendererRecordGPUError(renderer);
-            return 0;
-        }
-    }
-
-    if (kMglPdVerboseFrameLoopLogs) {
-        fprintf(stderr,
-                "MGL DEBUG: About to create render encoder with descriptor and command buffer\n");
-    }
-    {
-        static uint64_t s_renderPassPreCreateLogCount = 0;
-        const uint64_t hit = ++s_renderPassPreCreateLogCount;
-        if (mglTraceLogIsEnabled() &&
-            (hit <= 128ull || (hit % 512ull) == 0ull)) {
-            mglLogRenderPassLifecycle(
-                "pre-create", hit, ctx,
-                commandState->currentCommandBufferOwner,
-                commandState->currentRenderEncoderOwner,
-                commandState->renderPassStateOwner, areas.drawable,
-                commandState->renderPassFramebuffer,
-                commandState->renderPassFramebufferName,
-                commandState->renderPassDrawBuffer,
-                commandState->renderPassDrawBufferCount);
-            if (mglTraceLogIsEnabled()) {
-                void *c0 = mglPdColorTextureFor(commandState, 0);
-                void *depth = mglPdDepthTextureFor(commandState);
-                MGLRenderPassState rpSnapshot = {0};
-                (void)mglRenderPassGetPersistentState(commandState, &rpSnapshot);
-                mglTraceLog(
-                    "RENDERPASS_PRE_CREATE hit=%llu call=%llu program=%u fbo=%u drawBuf=0x%x readBuf=0x%x arrayLen=%lu colorLayered=%d depthLayered=%d stencilLayered=%d "
-                    "viewport=%d,%d,%d,%d scissor(test=%d box=%d,%d,%d,%d) "
-                    "c0=%p fmt=%lu size=%lux%lu la/sa=%s/%s depth=%p fmt=%lu size=%lux%lu la/sa=%s/%s clearDepth=%.6f "
-                    "depthState(test=%d write=%d func=0x%x) pending(default=0x%x depth=0x%x)",
-                    (unsigned long long)hit,
-                    (unsigned long long)renderEncoderCall,
-                    (unsigned)(ctx ? mglCurrentRenderProgramKey(ctx) : 0u),
-                    (unsigned)(ctx ? mglRendererSafeFramebufferName(ctx) : 0u),
-                    (unsigned)(ctx ? mglPdState(&areas)->draw_buffer : 0u),
-                    (unsigned)(ctx ? mglPdState(&areas)->read_buffer : 0u),
-                    (unsigned long)rpSnapshot.render_target_array_length,
-                    (int)rpSnapshot.color[0].attachment.layered,
-                    (int)rpSnapshot.depth.attachment.layered,
-                    (int)rpSnapshot.stencil.attachment.layered,
-                    (int)(ctx ? mglPdState(&areas)->viewport[0] : 0),
-                    (int)(ctx ? mglPdState(&areas)->viewport[1] : 0),
-                    (int)(ctx ? mglPdState(&areas)->viewport[2] : 0),
-                    (int)(ctx ? mglPdState(&areas)->viewport[3] : 0),
-                    (ctx && areas.ctx->caps.scissor_test) ? 1 : 0,
-                    (int)(ctx ? mglPdState(&areas)->var.scissor_box[0] : 0),
-                    (int)(ctx ? mglPdState(&areas)->var.scissor_box[1] : 0),
-                    (int)(ctx ? mglPdState(&areas)->var.scissor_box[2] : 0),
-                    (int)(ctx ? mglPdState(&areas)->var.scissor_box[3] : 0),
-                    c0,
-                    (unsigned long)(c0 ? mglPdTextureInfo(c0).pixel_format
-                                       : mglRenderInvalidPixelFormat()),
-                    (unsigned long)(c0 ? mglPdTextureInfo(c0).width : 0),
-                    (unsigned long)(c0 ? mglPdTextureInfo(c0).height : 0),
-                    mglLoadActionName(mglPdLoadActionFor(
-                        commandState, MGL_RENDER_RENDER_PASS_ATTACHMENT_COLOR,
-                        0, MGLLoadActionDontCare)),
-                    mglStoreActionName(mglPdStoreActionFor(
-                        commandState, MGL_RENDER_RENDER_PASS_ATTACHMENT_COLOR,
-                        0, MGLStoreActionDontCare)),
-                    depth,
-                    (unsigned long)(depth ? mglPdTextureInfo(depth).pixel_format
-                                          : mglRenderInvalidPixelFormat()),
-                    (unsigned long)(depth ? mglPdTextureInfo(depth).width : 0),
-                    (unsigned long)(depth ? mglPdTextureInfo(depth).height : 0),
-                    mglLoadActionName(mglPdLoadActionFor(
-                        commandState, MGL_RENDER_RENDER_PASS_ATTACHMENT_DEPTH,
-                        0, MGLLoadActionDontCare)),
-                    mglStoreActionName(mglPdStoreActionFor(
-                        commandState, MGL_RENDER_RENDER_PASS_ATTACHMENT_DEPTH,
-                        0, MGLStoreActionDontCare)),
-                    mglPdClearDepthFor(commandState, 0.0),
-                    (ctx && areas.ctx->caps.depth_test) ? 1 : 0,
-                    (ctx && mglPdState(&areas)->var.depth_writemask) ? 1 : 0,
-                    (unsigned)(ctx ? mglPdState(&areas)->var.depth_func : 0u),
-                    (unsigned)(ctx ? mglPdState(&areas)->default_fbo_clear_bitmask
-                                   : 0u),
-                    (unsigned)(ctx && mglPdState(&areas)->framebuffer
-                                   ? mglPdState(&areas)
-                                         ->framebuffer->depth.clear_bitmask
-                                   : 0u));
-            }
-        }
-    }
-    /* When a GL sample query (GL_SAMPLES_PASSED / GL_ANY_SAMPLES_PASSED) is
-     * active, attach the visibility result buffer to the render-pass owner
-     * state so the GPU accumulates a fresh count. */
-    void *queryVisibilityBuffer = NULL;
-    if (areas.query_state_owner &&
-        mglRenderGetQueryVisibilityBuffer(areas.query_state_owner,
-                                          &queryVisibilityBuffer) == 0 &&
-        queryVisibilityBuffer) {
-        const uint32_t visibilityResultType =
-            mglPdVisibilityResultTypeFor(commandState);
-        mglRenderSetRenderPassStateVisibility(commandState->renderPassStateOwner,
-                                             queryVisibilityBuffer,
-                                             visibilityResultType);
-    }
-    MglPdCreateEncoderCtx encCtx = {renderer, &areas, 0};
-    if (!mglPlatformShellGuardedCallCtx(renderer, "render encoder creation",
-                                        mglPdCreateRenderEncoderTryBody, &encCtx,
-                                        NULL)) {
-        if (encCtx.result != -1) {
-            /* @catch (NSException *exception) */
-            fprintf(stderr,
-                    "MGL ERROR: Exception creating render encoder - continuing with degraded functionality\n");
-            mglRendererRecordGPUError(renderer);
-            mglPassManagerClearCurrentRenderEncoder(manager);
-        }
-        return 0;
-    }
-    mglRenderSetRenderEncoderOwnerLabel(
-        commandState->currentRenderEncoderOwner, "GL Render Encoder");
-    {
-        static uint64_t s_renderPassCreatedLogCount = 0;
-        const uint64_t hit = ++s_renderPassCreatedLogCount;
-        if (mglTraceLogIsEnabled() &&
-            (hit <= 128ull || (hit % 512ull) == 0ull)) {
-            mglLogRenderPassLifecycle(
-                "created", hit, ctx, commandState->currentCommandBufferOwner,
-                commandState->currentRenderEncoderOwner,
-                commandState->renderPassStateOwner, areas.drawable,
-                commandState->renderPassFramebuffer,
-                commandState->renderPassFramebufferName,
-                commandState->renderPassDrawBuffer,
-                commandState->renderPassDrawBufferCount);
-            if (mglTraceLogIsEnabled()) {
-                void *c0 = mglPdColorTextureFor(commandState, 0);
-                void *depth = mglPdDepthTextureFor(commandState);
-                mglTraceLog(
-                    "RENDERPASS_CREATED hit=%llu call=%llu program=%u fbo=%u rpFbo=%u drawBuf=0x%x readBuf=0x%x "
-                    "viewport=%d,%d,%d,%d scissor(test=%d box=%d,%d,%d,%d) "
-                    "c0=%p fmt=%lu size=%lux%lu la/sa=%s/%s depth=%p fmt=%lu size=%lux%lu la/sa=%s/%s clearDepth=%.6f "
-                    "depthState(test=%d write=%d func=0x%x)",
-                    (unsigned long long)hit,
-                    (unsigned long long)renderEncoderCall,
-                    (unsigned)(ctx ? mglCurrentRenderProgramKey(ctx) : 0u),
-                    (unsigned)(ctx ? mglRendererSafeFramebufferName(ctx) : 0u),
-                    (unsigned)commandState->renderPassFramebufferName,
-                    (unsigned)(ctx ? mglPdState(&areas)->draw_buffer : 0u),
-                    (unsigned)(ctx ? mglPdState(&areas)->read_buffer : 0u),
-                    (int)(ctx ? mglPdState(&areas)->viewport[0] : 0),
-                    (int)(ctx ? mglPdState(&areas)->viewport[1] : 0),
-                    (int)(ctx ? mglPdState(&areas)->viewport[2] : 0),
-                    (int)(ctx ? mglPdState(&areas)->viewport[3] : 0),
-                    (ctx && areas.ctx->caps.scissor_test) ? 1 : 0,
-                    (int)(ctx ? mglPdState(&areas)->var.scissor_box[0] : 0),
-                    (int)(ctx ? mglPdState(&areas)->var.scissor_box[1] : 0),
-                    (int)(ctx ? mglPdState(&areas)->var.scissor_box[2] : 0),
-                    (int)(ctx ? mglPdState(&areas)->var.scissor_box[3] : 0),
-                    c0,
-                    (unsigned long)(c0 ? mglPdTextureInfo(c0).pixel_format
-                                       : mglRenderInvalidPixelFormat()),
-                    (unsigned long)(c0 ? mglPdTextureInfo(c0).width : 0),
-                    (unsigned long)(c0 ? mglPdTextureInfo(c0).height : 0),
-                    mglLoadActionName(mglPdLoadActionFor(
-                        commandState, MGL_RENDER_RENDER_PASS_ATTACHMENT_COLOR,
-                        0, MGLLoadActionDontCare)),
-                    mglStoreActionName(mglPdStoreActionFor(
-                        commandState, MGL_RENDER_RENDER_PASS_ATTACHMENT_COLOR,
-                        0, MGLStoreActionDontCare)),
-                    depth,
-                    (unsigned long)(depth ? mglPdTextureInfo(depth).pixel_format
-                                          : mglRenderInvalidPixelFormat()),
-                    (unsigned long)(depth ? mglPdTextureInfo(depth).width : 0),
-                    (unsigned long)(depth ? mglPdTextureInfo(depth).height : 0),
-                    mglLoadActionName(mglPdLoadActionFor(
-                        commandState, MGL_RENDER_RENDER_PASS_ATTACHMENT_DEPTH,
-                        0, MGLLoadActionDontCare)),
-                    mglStoreActionName(mglPdStoreActionFor(
-                        commandState, MGL_RENDER_RENDER_PASS_ATTACHMENT_DEPTH,
-                        0, MGLStoreActionDontCare)),
-                    mglPdClearDepthFor(commandState, 0.0),
-                    (ctx && areas.ctx->caps.depth_test) ? 1 : 0,
-                    (ctx && mglPdState(&areas)->var.depth_writemask) ? 1 : 0,
-                    (unsigned)(ctx ? mglPdState(&areas)->var.depth_func : 0u));
-            }
-        }
-    }
-    return 1;
-}
-
 /* === flush / writable command buffer (log 176) ========================= */
 
 /* -ensureWritableCommandBufferLocked:. */
@@ -1191,13 +785,6 @@ void mglRenderPassFlushCommandBufferLocked(void *renderer, int finish)
 
     mglRendererFlushDrawBufferLocked(renderer, ctx);
 
-    if (!mglRenderPassProcessGLStateLocked(renderer, 0)) {
-        fprintf(stderr,
-                "MGL WARNING: processGLState failed in flushCommandBuffer, continuing with cleanup\n");
-    }
-
-    /* If processGLStateLocked: left a render encoder active, mark the CB as
-     * having work so the commit below is not skipped. */
     if (mglRenderEncoderOwnerHasCurrent(
             commandState->currentRenderEncoderOwner) == 1) {
         mglRendererSetCommandBufferHasWork(renderer, 1);

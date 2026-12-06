@@ -19,6 +19,16 @@
 
 extern "C" void* mglRenderV2BindBindlessHeap(void* renderer, void* encoder);
 
+static int s_v2ForceSafeFallbackForTest = 0;
+
+extern "C" void mglRenderPassForceSafeFallbackForTest(int enabled) {
+    s_v2ForceSafeFallbackForTest = enabled ? 1 : 0;
+}
+
+extern "C" int mglRenderPassSafeFallbackForcedForTest(void) {
+    return s_v2ForceSafeFallbackForTest;
+}
+
 #include <climits>
 #include <cstdlib>
 #include <cstring>

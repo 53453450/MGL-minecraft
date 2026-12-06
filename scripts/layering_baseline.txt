@@ -1,8 +1,5 @@
 # Layering violations present when scripts/check_layering.py was added.
 # Format: rule path count.  Counts may only go down; see the script.
 
-C5 MGL/src/backend/mgl_render_pass_manager_ops.c 7
-C5 MGL/src/backend/mgl_render_pass_pipeline_desc.c 2
-C5 MGL/src/backend/mgl_render_pass_process_swap.c 5
-C5 MGL/src/backend/mgl_render_pass_sync_ops.c 6
+C5 MGL/src/backend/mgl_render_pass_manager_ops.c 3
 C5 MGL/src/lowering/mgl_vertex_layout.c 2

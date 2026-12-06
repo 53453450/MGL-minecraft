@@ -16,16 +16,13 @@
 #include "mgl_render_pass_sync_ops.h"
 #include "mgl_render_pass_manager_ops.h"
 #include "mgl_render_pass_ops_shared.h"
-#include "mgl_state_apply.h"
 #include "mgl_rt_sync.h"   /* mglRenderTargetMarkGPUAuthoritative */
-#include "mgl_render_encoder_ops.h"
 #include "mgl_buffer_map.h"           /* map / dirty base buffers */
 #include "mgl_texture_bind.h"          /* mglRendererBindMTLTexture */
 #include "mgl_draw_issue.h"
 #include "mgl_sync.h"                 /* MGLMetalAttachmentSubresource */
 #include "mgl_renderer_backend.h"     /* default draw buffer attachments */
-#include "mgl_renderer_binding_ops.h"  /* mglRendererBindActiveTexturesToMTL */
-#include "mgl_stage_encode_drivers.h" /* stage encode bind drivers */
+#include "mgl_renderer_binding_ops.h"
 #include "mgl_frame_activity.h"     /* MGL_ENC_REASON_* */
 #include "mgl_render_api_query.h"  /* MGLRenderPipelineDescriptorState */
 #include "mgl_render_api_lifecycle.h" /* mglRenderLoadAIRMainFunction */
@@ -48,7 +45,6 @@
 #include "mgl_render.h"           /* attachment kinds, MS plane adjust */
 #include "mgl_texture_compat.h"   /* mglMetalTextureLevelDimension */
 
-#include "mgl_pso_build_ops.h"    /* mglRenderPassSyncPipelineState */
 #include "mgl_renderer_state_areas.h"
 #include "mgl_renderer_binding_ops.h"      /* mglRendererBindingInvalidateLastBoundState */
 #include "mgl_trace_strategy.h"         /* mglClearFragmentTraceBindingsForRenderer */

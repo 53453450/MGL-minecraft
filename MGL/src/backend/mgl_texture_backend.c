@@ -8,8 +8,12 @@
 #include "mgl_render_api_lifecycle.h" /* mglRenderReleaseMetalObject */
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_v2.h"
+#include "mgl_render_values.h"
 #include "mgl_renderer_backend.h"
 #include "mgl_texture_binding_resolve.h"
+#include "mgl_binding_texture.h"
+#include "mgl_texture_compat.h"
+#include "pixel_utils.h"
 
 void *mglRenderTextureHandle(const Texture *texture)
 {
@@ -191,6 +195,104 @@ void mglImageUnitSetView(ImageUnit *unit, void *view)
         }
     }
     unit->backend->view = view;
+}
+
+static MGLRenderTextureInfo mglTbTextureInfo(void *texture)
+{
+    MGLRenderTextureInfo info = {0};
+    if (texture) {
+        (void)mglRenderGetTextureInfo(texture, &info);
+    }
+    return info;
+}
+
+static void *mglTbCacheImageUnitView(ImageUnit *iu, void *fallback, void *view)
+{
+    if (!view) {
+        return fallback;
+    }
+    mglImageUnitSetView(iu, view); /* +1 from newTextureView */
+    return view;
+}
+
+static uint32_t mglTbImageBindPixelFormat(const ImageUnit *iu,
+                                          uint32_t native_format)
+{
+    if (!iu) {
+        return native_format;
+    }
+    const uint32_t bind_format = mtlFormatForGLInternalFormat(iu->internalformat);
+    const uint32_t mapped = mglRenderImageBindPixelFormat(
+        iu->internalformat, native_format, bind_format);
+    if (mapped != native_format &&
+        mglMetalPixelFormatIsDepthOrStencil(native_format) !=
+            mglMetalPixelFormatIsDepthOrStencil(mapped)) {
+        return native_format;
+    }
+    return mapped;
+}
+
+void *mglRendererStorageImageTexture(void *base_texture, ImageUnit *iu)
+{
+    void *texture = base_texture;
+    if (!texture || !iu) {
+        return base_texture;
+    }
+    if (mglImageUnitView(iu)) {
+        return mglImageUnitView(iu);
+    }
+    const MGLRenderTextureInfo info = mglTbTextureInfo(texture);
+    if (info.width == 0u) {
+        return base_texture;
+    }
+    const size_t level = (size_t)iu->level;
+    if (!mglRenderImageLevelInRange((uint32_t)level,
+                                    (uint32_t)info.mipmap_level_count)) {
+        return NULL;
+    }
+    const uint32_t srcType = info.texture_type;
+    const uint32_t bindFormat =
+        mglTbImageBindPixelFormat(iu, info.pixel_format);
+    const GLenum glTarget = iu->tex ? iu->tex->target : (GLenum)0;
+    const int isMsTarget = mglRenderImageTargetIsMultisample((uint32_t)glTarget);
+    if (iu->layered &&
+        (srcType == (uint32_t)MGLTextureTypeCube ||
+         srcType == (uint32_t)MGLTextureTypeCubeArray)) {
+        const uint64_t slice_count = mglRenderImageViewSliceCount(
+            srcType, info.array_length);
+        void *view = NULL;
+        if (mglRenderCreateTextureViewRange(
+                base_texture, bindFormat, (uint32_t)MGLTextureType2DArray,
+                level, 1u, 0u, slice_count, 0, 0, 0, 0, 0, &view) == 0 &&
+            view) {
+            return mglTbCacheImageUnitView(iu, texture, view);
+        }
+    }
+    uint32_t dstType = 0u;
+    if (mglRenderImageNeedsNonLayeredSlice(iu->layered ? 1 : 0, isMsTarget,
+                                           srcType, &dstType)) {
+        void *view = NULL;
+        int rc = mglRenderCreateTextureViewRange(
+            base_texture, bindFormat, dstType,
+            level, 1u, (uint64_t)iu->layer, 1u,
+            0, 0, 0, 0, 0, &view);
+        if (rc == 0 && view) {
+            return mglTbCacheImageUnitView(iu, texture, view);
+        }
+    }
+    if (mglRenderImageNeedsFormatOrMipView(level, bindFormat,
+                                           info.pixel_format)) {
+        size_t slice_count = (size_t)mglRenderImageViewSliceCount(
+            srcType, info.array_length);
+        void *view = NULL;
+        if (mglRenderCreateTextureViewRange(
+                base_texture, bindFormat,
+                info.texture_type, level, 1u, 0u, slice_count,
+                0, 0, 0, 0, 0, &view) == 0 && view) {
+            return mglTbCacheImageUnitView(iu, texture, view);
+        }
+    }
+    return base_texture;
 }
 
 uint32_t mglRenderImageUnitV2ResourceId(ImageUnit *unit, uint32_t base_v2_id)

@@ -48,6 +48,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "mgl_texture_backend.h"
+#include "mgl_render_api_v2.h"
 
 /* Declared in Objective-C headers a .c file cannot include. */
 extern GLuint mglRendererSafeFramebufferName(GLMContext ctx);
@@ -56,7 +57,7 @@ extern uint32_t sizeForInternalFormat(GLenum internalformat, GLsizei width,
 extern uint64_t mglTextureBytesPerPixelForFormat(GLenum internalformat);
 extern int mglCheckErrorsC(GLMContext ctx, const char *function, int line);
 extern void mglPlatformShellSetContext(void *renderer, GLMContext glm_ctx);
-extern int mglRenderPassProcessGLState(void *renderer, int draw_command);
+extern void mglFlushPendingFBOClears(GLMContext ctx, Framebuffer *fbo);
 extern void mglRenderPassFlushCommandBuffer(void *renderer, int finish);
 extern int mglRenderPassNewCommandBufferLocked(void *renderer);
 
@@ -246,10 +247,8 @@ uint32_t mglTextureGenerateMipmaps(void *renderer, GLMContext glm_ctx,
             has_pending_clear = 1;
         }
         if (has_pending_clear) {
-            if (!mglRenderPassProcessGLState(renderer, 0)) {
-                fprintf(stderr, "failure %s:%d\n", __FUNCTION__, __LINE__);
-                return 0u;
-            }
+            mglFlushPendingFBOClears(glm_ctx, fbo);
+            mglRenderV2Drain();
         }
     }
 

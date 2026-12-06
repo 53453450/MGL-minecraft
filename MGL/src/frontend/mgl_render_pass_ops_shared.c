@@ -420,28 +420,3 @@ MGLGlMachineState *mglPdStateView(const MGLRendererStateView *view)
 {
     return (view && view->ctx) ? &view->ctx->state : NULL;
 }
-
-int mglRenderPassBindDrawBuiltinSlots(void *renderer, GLMContext ctx,
-                                      Program *fragmentProgram,
-                                      int draw_command)
-{
-    if (!mglContextHasLiveState(ctx)) {
-        return 0;
-    }
-    MGLDrawBuiltinSlotsView view;
-    memset(&view, 0, sizeof(view));
-    view.vertex_program = mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
-    view.fragment_program = fragmentProgram;
-    view.framebuffer = mglContextFramebuffer(ctx);
-    /* viewport pointer must remain valid for the call; borrow live state. */
-    view.viewport = ctx->state.viewport;
-    view.max_texture_lod_bias = ctx->state.var.max_texture_lod_bias;
-    view.clip_origin = (uint32_t)ctx->state.var.clip_origin;
-    view.point_sprite_coord_origin =
-        (uint32_t)ctx->state.var.point_sprite_coord_origin;
-    view.target_gl_order =
-        mglRasterTargetStoresGLOrder(&ctx->state) ? 1 : 0;
-    view.use_unit_tables = 0;
-    return mglRenderPassBindDrawBuiltinSlotsWithView(renderer, ctx, &view,
-                                                     draw_command);
-}

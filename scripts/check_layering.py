@@ -47,7 +47,7 @@ C1_RE = re.compile(r'\bmtl_\w+|MTL::|\bmglSafeReleaseMetalObj\b')
 
 # L3: Metal encoding.
 L3_GLOBS = ['mgl_render_*.cpp', 'mgl_batch_*_encode.c']
-L3_FILES = ['mgl_pso_build_ops.c', 'mgl_renderer_backend.cpp',
+L3_FILES = ['mgl_renderer_backend.cpp',
             'mgl_renderer_ports.c', 'mgl_texture_bind.c']
 C2_RE = re.compile(
     r'->samples\b|->target\b|\bis_render_target\b|\bdirty_bits\b'

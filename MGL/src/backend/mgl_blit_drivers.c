@@ -1954,11 +1954,7 @@ void mglBlitCopyImageSubData(void *renderer, GLMContext glm_ctx, Texture *src_te
         return;
     }
 
-    /* End a stale render pass (if the render encoder's FBO no longer matches
-     * the current context FBO) so the blit encoder is not interleaved with a
-     * live render encoder.  This is the only GL state the blit path depends
-     * on; the full processGLState:false sync is unnecessary here. */
-    mglRenderPassEndIfFramebufferChangedForNonDraw(renderer, 0);
+    /* End any live render encoder before opening a blit encoder. */
     mglRendererEndRenderEncodingLocked(renderer);
     RETURN_ON_FAILURE(
         mglRenderPassEnsureWritableCommandBufferLocked(renderer, "mtlCopyImageSubData"));

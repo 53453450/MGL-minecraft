@@ -10,26 +10,5 @@ is_ident_char
 # Unrelated buffer constructors (Buffer object vs Metal index buffer)
 newBuffer
 
-# Static port helpers copied across the render-pass / texture ops files
-mglPdAttachmentTextureFor
-mglPdBackend
-mglPdClearDepthFor
-mglPdClearValuesFor
-mglPdColorTextureFor
-mglPdDepthTextureFor
-mglPdGetPersistentAttachmentState
-mglPdLoadActionFor
-mglPdRenderTargetHeightFor
-mglPdRenderTargetSizeFor
-mglPdRenderTargetWidthFor
-mglPdSetPersistentActions
-mglPdSetPersistentAttachment
-mglPdSetPersistentDimensions
-mglPdSetPersistentStoreAction
-mglPdShouldTraceCall
-mglPdStencilTextureFor
-mglPdStoreActionFor
-mglPdStubFSValueClass
-
 # mgl_renderer_entries.c / mgl_renderer_host.c
 mglRendererMakeClearColor

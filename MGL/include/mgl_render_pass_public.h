@@ -11,7 +11,6 @@
 #define MGL_RENDER_PASS_PUBLIC_H
 
 #include "glm_context_fwd.h" /* G5: Batch/Flush only needs opaque GLMContext */
-#include "mgl_state_apply.h" /* mglStateApplyDirtyDomains / MGLResourceSyncWork */
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -56,17 +55,6 @@ typedef struct MGLRenderPassBatchSyncView_t {
 /* Sync / rotate the Metal render encoder to match `view` without copying
  * MGLGlMachineState or requiring a batch state_snapshot.  Skips post-encoder state
  * and buffer binds because op-stream batch issue applies them directly. */
-
-/* Dirty-domain apply inside processGLState (Flush 驱动). */
-bool mglRenderPassProcessDirtyStateDomains(void *renderer, int draw_command,
-                                           MGLResourceSyncWork *work);
-
-/* Full GL→Metal state sync before encode. */
-int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command);
-
-/* After texture upload closed the encoder. */
-int mglRenderPassRestoreRenderEncoderAfterTextureUpload(void *renderer,
-                                                        const char *reason);
 
 /* End the current encoder before a platform or resource operation. */
 void mglRendererEndRenderEncodingLocked(void *renderer);

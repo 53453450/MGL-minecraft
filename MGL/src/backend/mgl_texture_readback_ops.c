@@ -44,7 +44,7 @@
 
 #include "mgl_render_api_query.h"
 #include "mgl_render_pass_manager_ops.h"
-#include "mgl_render_encoder_ops.h" /* mglRenderPass* C entries */
+#include "mgl_render_pass_manager_ops.h" /* mglRenderPass* C entries */
 #include "mgl_thread_affinity.h"        /* MGL_ASSERT_GL_THREAD */
 #include "mgl_texture_bind.h"           /* mglRendererBindMTLTexture */
 #include "mgl_texture_upload_ops.h"

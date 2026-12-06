@@ -29,11 +29,6 @@ void mglRenderPassManagerClearRenderPassIdentity(void *renderer);
 /* End the current render encoding: encoder teardown, trace-bindings cleanup and
  * render-pass identity reset, guarded like the Objective-C method was. */
 void mglRendererEndRenderEncodingLocked(void *renderer);
-/* -processDirtyStateDomainsLocked:work: is C now (log 167). */
-bool mglRenderPassProcessDirtyStateDomains(void *renderer, int draw_command,
-                                           MGLResourceSyncWork *work);
-/* -ensureRasterEncoderForDraw is C now (log 168). */
-int mglRenderPassEnsureRasterEncoderForDraw(void *renderer);
 #include "mgl_render_pass_public.h" /* MGLRenderPassDrawStateView, mglRenderPassMatchesFramebufferState */
 
 /* -mglRenderPassMatchesFramebufferImpl:name: is C now (log 169): the render
