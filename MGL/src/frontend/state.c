@@ -29,6 +29,7 @@
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_program.h"
+#include "mgl_program_reflection.h"
 #include "mgl_render_api_v2.h"
 #include "mgl_texture_sampler.h"
 #include "mgl_texture_compat.h"
@@ -194,6 +195,7 @@ static uint32_t mglCapFeBlockMask(GLenum cap)
         case GL_PRIMITIVE_RESTART_FIXED_INDEX:
         case GL_PROGRAM_POINT_SIZE:
         case GL_SAMPLE_SHADING:
+        case GL_SAMPLE_MASK:
             return 1u << MGL_BLK_MISC;
         default:
             return 0u;
@@ -352,6 +354,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         if ((ctx->caps).sample_shading) mflags |= 1u << 2;
         if ((ctx->state.var).point_sprite_coord_origin == GL_LOWER_LEFT) mflags |= 1u << 3;
         if ((ctx->caps).primitive_restart_fixed_index) mflags |= 1u << 4;
+        if ((ctx->caps).sample_mask) mflags |= 1u << 5;
         tmp.flags = mflags;
         for (uint32_t pi = 0u; pi < 4u; pi++) {
             tmp.patch_default_outer_level[pi] =
@@ -1593,6 +1596,15 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             if (prog->uses_shader_draw_params) {
                 pflags |= 1u << 17;
             }
+            if (prog->shader_slots[_FRAGMENT_SHADER]) {
+                if (mglRenderFragmentNeedsPerSampleMSValues(prog)) {
+                    pflags |= 1u << 18;
+                }
+                if (mglProgramStageUsesBuiltin(prog, _FRAGMENT_SHADER,
+                                               MGL_AIR_BUILTIN_POST_DEPTH_COVERAGE)) {
+                    pflags |= 1u << 19;
+                }
+            }
             tmp.flags = pflags;
         } else if (pipe) {
             uint32_t smask = 0u;
@@ -1666,6 +1678,17 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             if (pipe->stage_programs[_VERTEX_SHADER] &&
                 pipe->stage_programs[_VERTEX_SHADER]->uses_shader_draw_params) {
                 pflags |= 1u << 17;
+            }
+            if (pipe->stage_programs[_FRAGMENT_SHADER] &&
+                pipe->stage_programs[_FRAGMENT_SHADER]->shader_slots[_FRAGMENT_SHADER]) {
+                Program *fsp = pipe->stage_programs[_FRAGMENT_SHADER];
+                if (mglRenderFragmentNeedsPerSampleMSValues(fsp)) {
+                    pflags |= 1u << 18;
+                }
+                if (mglProgramStageUsesBuiltin(fsp, _FRAGMENT_SHADER,
+                                               MGL_AIR_BUILTIN_POST_DEPTH_COVERAGE)) {
+                    pflags |= 1u << 19;
+                }
             }
             tmp.active_stage_mask = smask;
             tmp.flags = pflags;
@@ -1816,7 +1839,11 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             tmp.is_default_fbo = 0u;
             tmp.width = (uint32_t)(fbo->default_width > 0 ? fbo->default_width : 0);
             tmp.height = (uint32_t)(fbo->default_height > 0 ? fbo->default_height : 0);
-            tmp.samples = (uint16_t)(fbo->default_samples > 0 ? fbo->default_samples : 0);
+            const bool fbo_has_att = (fbo->color_attachment_bitfield != 0u ||
+                                      fbo->depth.texture != 0u ||
+                                      fbo->stencil.texture != 0u);
+            tmp.samples = (!fbo_has_att && fbo->default_samples > 0)
+                ? (uint16_t)fbo->default_samples : 0u;
             tmp.default_layers = (uint16_t)(fbo->default_layers > 0 ? fbo->default_layers : 0);
             tmp.color_attachment_mask = (uint32_t)fbo->color_attachment_bitfield;
             tmp.draw_buffer_count = (uint32_t)(fbo->draw_buffer_count > 0
@@ -1835,10 +1862,15 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         mglStateAttachmentSlice(t, att->textarget, att->layer);
                     tmp.color[i].layered = att->layered ? 1u : 0u;
                     if (t) {
+                        uint32_t ns = 1u, sb = 0u;
+                        (void)mglRenderTextureSampleParams(
+                            (uint32_t)t->target, t->samples, &ns, &sb);
                         tmp.color[i].gl_format = (uint32_t)t->internalformat;
+                        if (sb) tmp.color[i].pad[1] |= 1u;
                         if (tmp.width == 0u) tmp.width = t->width;
                         if (tmp.height == 0u) tmp.height = t->height;
-                        if (t->samples > tmp.samples) tmp.samples = t->samples;
+                        if (ns > tmp.samples) tmp.samples = (uint16_t)ns;
+                        if (t->samples > tmp.samples) tmp.samples = (uint16_t)t->samples;
                     }
                 }
                 GLenum db = fbo->draw_buffers[i];
@@ -1859,8 +1891,14 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     dt, fbo->depth.textarget, fbo->depth.layer);
                 tmp.depth.layered = fbo->depth.layered ? 1u : 0u;
                 if (dt) {
+                    uint32_t ns = 1u, sb = 0u;
+                    (void)mglRenderTextureSampleParams(
+                        (uint32_t)dt->target, dt->samples, &ns, &sb);
+                    if (sb) tmp.depth.pad[1] |= 1u;
                     if (tmp.width == 0u) tmp.width = dt->width;
                     if (tmp.height == 0u) tmp.height = dt->height;
+                    if (ns > tmp.samples) tmp.samples = (uint16_t)ns;
+                    if (dt->samples > tmp.samples) tmp.samples = (uint16_t)dt->samples;
                 }
             }
             if (fbo->stencil.texture != 0u) {
@@ -1874,8 +1912,14 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     st, fbo->stencil.textarget, fbo->stencil.layer);
                 tmp.stencil.layered = fbo->stencil.layered ? 1u : 0u;
                 if (st) {
+                    uint32_t ns = 1u, sb = 0u;
+                    (void)mglRenderTextureSampleParams(
+                        (uint32_t)st->target, st->samples, &ns, &sb);
+                    if (sb) tmp.stencil.pad[1] |= 1u;
                     if (tmp.width == 0u) tmp.width = st->width;
                     if (tmp.height == 0u) tmp.height = st->height;
+                    if (ns > tmp.samples) tmp.samples = (uint16_t)ns;
+                    if (st->samples > tmp.samples) tmp.samples = (uint16_t)st->samples;
                 }
             }
         }

@@ -14,6 +14,7 @@
 #include "mgl_buffer_slots.h"
 #include "mgl_index_buffer.h"
 #include "mgl_render_api_binding.h"
+#include "mgl_render_api_texture.h"
 #include "mgl_vertex_format.h"
 #include "mgl_draw_tess.h"
 #include "encoder_shadow.h"
@@ -1540,7 +1541,7 @@ void* v2BeginRenderPassFB(void* user,
     bool has_any_attachment = false;
     bool any_layered = false;
     uint32_t layered_len = UINT32_MAX;
-    uint32_t pass_samples = (*fb).samples > 1u ? (*fb).samples : 1u;
+    uint32_t pass_samples = 1u;
     const uint32_t clr_mask = (has_clear && clear_data) ? clear_data->clear_mask : 0u;
 
     if (fb->is_default_fbo) {
@@ -1702,6 +1703,11 @@ void* v2BeginRenderPassFB(void* user,
 
     if ((has_any_attachment || (fb->width > 0u && fb->height > 0u)) &&
         fb->color_attachment_mask == 0u && r->device) {
+        if (!has_any_attachment && (*fb).samples > 1u) {
+            uint32_t s = (*fb).samples;
+            while (s > 1u && !r->device->supportsTextureSampleCount(s)) s >>= 1u;
+            pass_samples = s > 0u ? s : 1u;
+        }
         MTL::Texture* dummy = v2DepthOnlyColor(
             r->device, fb->width, fb->height, layered_len, pass_samples);
         if (dummy) {
@@ -2214,52 +2220,374 @@ void* v2BeginBlitPass(void* /*user*/, void* mtl_cb) {
 
 /* Emulated multisample storage is a texture2d_array: slice = sample.
  * A render pass attaches only the base slice, so the other samples stay
- * empty and texelFetch(sampler, P, sample) reads zeros. */
+ * empty unless we either run a per-sample loop or broadcast slice 0. */
+static bool v2IsEmulatedMSTexture(MTL::Texture* tex,
+                                  uint32_t samples,
+                                  uint32_t base_slice) {
+    return tex && samples > 1u &&
+           tex->textureType() == MTL::TextureType2DArray &&
+           tex->sampleCount() == 1u &&
+           base_slice + samples <= static_cast<uint32_t>(tex->arrayLength());
+}
+
+static uint32_t v2ClampSupportedSampleCount(MTL::Device* device, uint32_t samples) {
+    if (samples <= 1u) return 1u;
+    if (!device) return samples;
+    uint32_t s = samples;
+    while (s > 1u && !device->supportsTextureSampleCount(s)) s >>= 1u;
+    return s > 0u ? s : 1u;
+}
+
+struct V2PendingMSEntry {
+    MTL::Texture* tex = nullptr;
+    uint32_t base_slice = 0u;
+    uint32_t level = 0u;
+    uint32_t samples = 1u;
+};
+
 struct V2PendingMSPlanes {
     MTL::CommandBuffer* cb = nullptr;
-    MTL::Texture* tex = nullptr;
-    uint32_t base_slice = 0;
-    uint32_t samples = 1;
+    V2PendingMSEntry entries[MGL_ABI_MAX_COLOR_ATTACHMENTS + 2u];
+    uint32_t count = 0u;
 };
 static V2PendingMSPlanes g_v2_pending_ms;
+
+static void v2ClearPendingMSPlanes() {
+    for (uint32_t i = 0u; i < g_v2_pending_ms.count; ++i) {
+        if (g_v2_pending_ms.entries[i].tex) {
+            g_v2_pending_ms.entries[i].tex->release();
+            g_v2_pending_ms.entries[i].tex = nullptr;
+        }
+    }
+    g_v2_pending_ms.cb = nullptr;
+    g_v2_pending_ms.count = 0u;
+}
+
+static void v2AddPendingMSEntry(MTL::CommandBuffer* cb,
+                                MTL::Texture* tex,
+                                uint32_t base_slice,
+                                uint32_t level,
+                                uint32_t samples) {
+    if (!cb || !v2IsEmulatedMSTexture(tex, samples, base_slice)) return;
+    if (g_v2_pending_ms.cb != cb) {
+        v2ClearPendingMSPlanes();
+        g_v2_pending_ms.cb = cb;
+    }
+    for (uint32_t i = 0u; i < g_v2_pending_ms.count; ++i) {
+        const auto& e = g_v2_pending_ms.entries[i];
+        if (e.tex == tex && e.base_slice == base_slice && e.level == level) {
+            if (samples > g_v2_pending_ms.entries[i].samples)
+                g_v2_pending_ms.entries[i].samples = samples;
+            return;
+        }
+    }
+    if (g_v2_pending_ms.count >= MGL_ABI_MAX_COLOR_ATTACHMENTS + 2u) return;
+    tex->retain();
+    g_v2_pending_ms.entries[g_v2_pending_ms.count++] =
+        V2PendingMSEntry{tex, base_slice, level, samples};
+}
 
 void v2NoteEmulatedMSColor(void* command_buffer,
                          const void* texture,
                          uint32_t base_slice,
                          uint32_t samples) {
-    g_v2_pending_ms = {};
+    v2ClearPendingMSPlanes();
     auto* tex = const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(texture));
-    if (!command_buffer || !tex || samples <= 1u) return;
-    if (tex->textureType() != MTL::TextureType2DArray) return;
-    if (base_slice >= tex->arrayLength()) return;
-    g_v2_pending_ms.cb = static_cast<MTL::CommandBuffer*>(command_buffer);
-    g_v2_pending_ms.tex = tex;
-    g_v2_pending_ms.base_slice = base_slice;
-    g_v2_pending_ms.samples = samples;
+    v2AddPendingMSEntry(static_cast<MTL::CommandBuffer*>(command_buffer),
+                        tex, base_slice, 0u, samples);
+}
+
+void v2NoteEmulatedMSFramebuffer(void* command_buffer,
+                                 void* resources_tbl,
+                                 const void* fb_block,
+                                 uint32_t color_mask,
+                                 int note_depth,
+                                 int note_stencil) {
+    if (!command_buffer || !resources_tbl || !fb_block) return;
+    auto* cb = static_cast<MTL::CommandBuffer*>(command_buffer);
+    auto* res_tbl = static_cast<MGLResourceTable*>(resources_tbl);
+    const auto* fb = static_cast<const MGLBlockFramebuffer*>(fb_block);
+    const uint32_t samples = (*fb).samples;
+    if (fb->is_default_fbo || samples <= 1u) return;
+    const uint32_t eff_cmask = fb->color_attachment_mask & color_mask;
+    for (uint32_t i = 0u; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
+        if ((eff_cmask & (1u << i)) == 0u) continue;
+        if (fb->color[i].layered || fb->color[i].texture_id == MGL_RESOURCE_ID_INVALID) continue;
+        if (void* obj = mglResourceTableGetObject(res_tbl, fb->color[i].texture_id)) {
+            v2AddPendingMSEntry(cb, static_cast<MTL::Texture*>(obj),
+                                fb->color[i].layer, fb->color[i].level, samples);
+        }
+    }
+    if (note_depth && !fb->depth.layered && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
+        if (void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id)) {
+            v2AddPendingMSEntry(cb, static_cast<MTL::Texture*>(obj),
+                                fb->depth.layer, fb->depth.level, samples);
+        }
+    }
+    if (note_stencil && !fb->stencil.layered && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
+        if (void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id)) {
+            v2AddPendingMSEntry(cb, static_cast<MTL::Texture*>(obj),
+                                fb->stencil.layer, fb->stencil.level, samples);
+        }
+    }
 }
 
 void v2FlushEmulatedMSColor(void* command_buffer) {
     V2PendingMSPlanes pending = g_v2_pending_ms;
-    g_v2_pending_ms = {};
-    if (!pending.tex || !pending.cb || pending.cb != command_buffer) return;
-    uint32_t count = pending.samples;
-    if (pending.base_slice >= pending.tex->arrayLength()) return;
-    if (pending.base_slice + count > pending.tex->arrayLength())
-        count = (uint32_t)pending.tex->arrayLength() - pending.base_slice;
-    if (count <= 1u) return;
+    g_v2_pending_ms.cb = nullptr;
+    g_v2_pending_ms.count = 0u;
+    auto release_all = [&]() {
+        for (uint32_t i = 0u; i < pending.count; ++i) {
+            if (pending.entries[i].tex) pending.entries[i].tex->release();
+        }
+    };
+    if (pending.count == 0u || !pending.cb || pending.cb != command_buffer) {
+        release_all();
+        return;
+    }
     V2AutoreleaseScope arp;
     MTL::BlitCommandEncoder* enc = pending.cb->blitCommandEncoder();
-    if (!enc) return;
-    const NS::UInteger w = pending.tex->width();
-    const NS::UInteger h = pending.tex->height();
-    for (uint32_t s = 1; s < count; ++s) {
-        enc->copyFromTexture(pending.tex, pending.base_slice, 0u,
-                             MTL::Origin::Make(0, 0, 0),
-                             MTL::Size::Make(w, h, 1),
-                             pending.tex, pending.base_slice + s, 0u,
-                             MTL::Origin::Make(0, 0, 0));
+    if (!enc) {
+        release_all();
+        return;
+    }
+    for (uint32_t i = 0u; i < pending.count; ++i) {
+        const auto& e = pending.entries[i];
+        if (!e.tex || e.base_slice >= e.tex->arrayLength()) continue;
+        uint32_t count = e.samples;
+        if (e.base_slice + count > e.tex->arrayLength())
+            count = static_cast<uint32_t>(e.tex->arrayLength()) - e.base_slice;
+        if (count <= 1u) continue;
+        NS::UInteger w = e.tex->width() >> e.level;
+        NS::UInteger h = e.tex->height() >> e.level;
+        if (w == 0u) w = 1u;
+        if (h == 0u) h = 1u;
+        for (uint32_t s = 1u; s < count; ++s) {
+            enc->copyFromTexture(e.tex, e.base_slice, e.level,
+                                 MTL::Origin::Make(0, 0, 0),
+                                 MTL::Size::Make(w, h, 1),
+                                 e.tex, e.base_slice + s, e.level,
+                                 MTL::Origin::Make(0, 0, 0));
+        }
     }
     enc->endEncoding();
+    release_all();
+}
+
+int v2FramebufferIsEmulatedMS(void* resources_tbl, const void* fb_block) {
+    if (!resources_tbl || !fb_block) return 0;
+    auto* res_tbl = static_cast<MGLResourceTable*>(resources_tbl);
+    const auto* fb = static_cast<const MGLBlockFramebuffer*>(fb_block);
+    const uint32_t samples = (*fb).samples;
+    if (fb->is_default_fbo || samples <= 1u) return 0;
+    for (uint32_t i = 0u; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
+        if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
+        if (fb->color[i].texture_id == MGL_RESOURCE_ID_INVALID) continue;
+        if (void* obj = mglResourceTableGetObject(res_tbl, fb->color[i].texture_id)) {
+            if (v2IsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->color[i].layer))
+                return 1;
+        }
+    }
+    if (fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
+        if (void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id)) {
+            if (v2IsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->depth.layer))
+                return 1;
+        }
+    }
+    if (fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
+        if (void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id)) {
+            if (v2IsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->stencil.layer))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+void v2FramebufferShiftSampleSlice(void* resources_tbl,
+                                   void* fb_block_inout,
+                                   uint32_t sample_slice) {
+    if (!resources_tbl || !fb_block_inout || sample_slice == 0u) return;
+    auto* res_tbl = static_cast<MGLResourceTable*>(resources_tbl);
+    auto* fb = static_cast<MGLBlockFramebuffer*>(fb_block_inout);
+    const uint32_t samples = (*fb).samples;
+    if (fb->is_default_fbo || samples <= 1u) return;
+    for (uint32_t i = 0u; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
+        if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
+        if (fb->color[i].layered || fb->color[i].texture_id == MGL_RESOURCE_ID_INVALID) continue;
+        if (void* obj = mglResourceTableGetObject(res_tbl, fb->color[i].texture_id)) {
+            if (v2IsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->color[i].layer))
+                fb->color[i].layer += sample_slice;
+        }
+    }
+    if (!fb->depth.layered && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
+        if (void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id)) {
+            if (v2IsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->depth.layer))
+                fb->depth.layer += sample_slice;
+        }
+    }
+    if (!fb->stencil.layered && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
+        if (void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id)) {
+            if (v2IsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->stencil.layer))
+                fb->stencil.layer += sample_slice;
+        }
+    }
+}
+
+static MTL::Texture* v2CopyMSPlanesForPostDepth(MTL::BlitCommandEncoder* blit,
+                                                MTL::Texture* src,
+                                                uint32_t base_slice,
+                                                uint32_t level,
+                                                uint32_t samples,
+                                                bool stencil_view) {
+    if (!blit || !v2IsEmulatedMSTexture(src, samples, base_slice)) return nullptr;
+    NS::UInteger w = src->width() >> level;
+    NS::UInteger h = src->height() >> level;
+    if (w == 0u) w = 1u;
+    if (h == 0u) h = 1u;
+    MTL::TextureDescriptor* desc = MTL::TextureDescriptor::alloc()->init();
+    if (!desc) return nullptr;
+    desc->setTextureType(MTL::TextureType2DArray);
+    desc->setPixelFormat(src->pixelFormat());
+    desc->setWidth(w);
+    desc->setHeight(h);
+    desc->setDepth(1u);
+    desc->setMipmapLevelCount(1u);
+    desc->setSampleCount(1u);
+    desc->setArrayLength(samples);
+    desc->setUsage(MTL::TextureUsageShaderRead | MTL::TextureUsagePixelFormatView);
+    desc->setStorageMode(MTL::StorageModePrivate);
+    MTL::Texture* copy = src->device()->newTexture(desc);
+    desc->release();
+    if (!copy) return nullptr;
+    for (uint32_t s = 0u; s < samples; ++s) {
+        blit->copyFromTexture(src, base_slice + s, level,
+                              MTL::Origin::Make(0, 0, 0),
+                              MTL::Size::Make(w, h, 1),
+                              copy, s, 0u,
+                              MTL::Origin::Make(0, 0, 0));
+    }
+    if (stencil_view) {
+        const uint32_t view_pf = mglRenderSampledViewPixelFormat(
+            0x1901u /* GL_STENCIL_INDEX */,
+            static_cast<uint32_t>(src->pixelFormat()));
+        if (view_pf != 0u) {
+            MTL::Texture* view = copy->newTextureView(static_cast<MTL::PixelFormat>(view_pf));
+            copy->release();
+            return view;
+        }
+    }
+    return copy;
+}
+
+void v2PostDepthSnapshotBegin(void* command_buffer,
+                              void* resources_tbl,
+                              const void* fb_block,
+                              void** out_depth_snap,
+                              void** out_stencil_snap) {
+    if (out_depth_snap) *out_depth_snap = nullptr;
+    if (out_stencil_snap) *out_stencil_snap = nullptr;
+    if (!command_buffer || !resources_tbl || !fb_block) return;
+    auto* cb = static_cast<MTL::CommandBuffer*>(command_buffer);
+    auto* res_tbl = static_cast<MGLResourceTable*>(resources_tbl);
+    const auto* fb = static_cast<const MGLBlockFramebuffer*>(fb_block);
+    const uint32_t samples = (*fb).samples;
+    if (fb->is_default_fbo || samples <= 1u) return;
+
+    MTL::Texture* dtex = nullptr;
+    MTL::Texture* stex = nullptr;
+    if (!fb->depth.layered && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
+        if (void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id)) {
+            auto* t = static_cast<MTL::Texture*>(obj);
+            if (v2IsEmulatedMSTexture(t, samples, fb->depth.layer)) dtex = t;
+        }
+    }
+    if (!fb->stencil.layered && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
+        if (void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id)) {
+            auto* t = static_cast<MTL::Texture*>(obj);
+            if (v2IsEmulatedMSTexture(t, samples, fb->stencil.layer)) stex = t;
+        }
+    }
+    if (!dtex && !stex) return;
+
+    V2AutoreleaseScope arp;
+    MTL::BlitCommandEncoder* blit = cb->blitCommandEncoder();
+    if (!blit) return;
+    if (dtex && out_depth_snap) {
+        *out_depth_snap = v2CopyMSPlanesForPostDepth(
+            blit, dtex, fb->depth.layer, fb->depth.level, samples, false);
+    }
+    if (stex && out_stencil_snap) {
+        *out_stencil_snap = v2CopyMSPlanesForPostDepth(
+            blit, stex, fb->stencil.layer, fb->stencil.level, samples, true);
+    }
+    blit->endEncoding();
+}
+
+static MTL::Texture* v2GetPostDepthFallbackTexture(MTL::Device* device, bool is_stencil) {
+    static std::mutex s_mu;
+    static MTL::Texture* s_depth_fb = nullptr;
+    static MTL::Texture* s_stencil_fb = nullptr;
+    if (!device) return nullptr;
+    std::lock_guard<std::mutex> lk(s_mu);
+    MTL::Texture*& slot = is_stencil ? s_stencil_fb : s_depth_fb;
+    if (slot) return slot;
+    MTL::TextureDescriptor* desc = MTL::TextureDescriptor::alloc()->init();
+    if (!desc) return nullptr;
+    desc->setTextureType(MTL::TextureType2DArray);
+    desc->setPixelFormat(is_stencil ? MTL::PixelFormatR8Uint : MTL::PixelFormatDepth32Float);
+    desc->setWidth(1u);
+    desc->setHeight(1u);
+    desc->setDepth(1u);
+    desc->setMipmapLevelCount(1u);
+    desc->setSampleCount(1u);
+    desc->setArrayLength(1u);
+    desc->setUsage(MTL::TextureUsageShaderRead);
+    desc->setStorageMode(MTL::StorageModePrivate);
+    slot = device->newTexture(desc);
+    desc->release();
+    return slot;
+}
+
+void v2PostDepthBind(void* mtl_renc,
+                     void* depth_snap,
+                     void* stencil_snap,
+                     const void* ds_block,
+                     const void* fb_block,
+                     int in_sample_loop) {
+    auto* renc = static_cast<MTL::RenderCommandEncoder*>(mtl_renc);
+    if (!renc) return;
+    const auto* ds = static_cast<const MGLBlockDepthStencil*>(ds_block);
+    const auto* fb = static_cast<const MGLBlockFramebuffer*>(fb_block);
+    MTL::Texture* dtex = in_sample_loop ? static_cast<MTL::Texture*>(depth_snap) : nullptr;
+    MTL::Texture* stex = in_sample_loop ? static_cast<MTL::Texture*>(stencil_snap) : nullptr;
+    const uint32_t samples = (fb && (*fb).samples > 1u) ? (*fb).samples : 1u;
+    const uint32_t depthOn = (dtex && ds && ds->depth_test_enable) ? 1u : 0u;
+    const uint32_t stencilOn = (stex && ds && ds->stencil_test_enable) ? 1u : 0u;
+    const uint32_t gl_order = (fb && !fb->is_default_fbo) ? 1u : 0u;
+    const uint32_t params[11] = {
+        (depthOn || stencilOn) ? samples : 0u,
+        depthOn,
+        stencilOn,
+        ds ? (ds->depth_func - 0x0200u /* GL_NEVER */) : 1u,
+        ds ? (ds->front.compare_func - 0x0200u) : 7u,
+        ds ? ds->front.ref_value : 0u,
+        ds ? ds->front.read_mask : 0xFFFFFFFFu,
+        ds ? (ds->back.compare_func - 0x0200u) : 7u,
+        ds ? ds->back.ref_value : 0u,
+        ds ? ds->back.read_mask : 0xFFFFFFFFu,
+        gl_order,
+    };
+    MTL::Device* dev = renc->device();
+    if (!dtex) dtex = v2GetPostDepthFallbackTexture(dev, false);
+    if (!stex) stex = v2GetPostDepthFallbackTexture(dev, true);
+    if (dtex) renc->setFragmentTexture(dtex, kMGLPostDepthTextureIndex);
+    if (stex) renc->setFragmentTexture(stex, kMGLPostStencilTextureIndex);
+    renc->setFragmentBytes(params, sizeof(params), kMGLPostDepthParamsBufferIndex);
+}
+
+void v2PostDepthSnapshotEnd(void* depth_snap, void* stencil_snap) {
+    if (depth_snap) static_cast<MTL::Texture*>(depth_snap)->release();
+    if (stencil_snap) static_cast<MTL::Texture*>(stencil_snap)->release();
 }
 
 void v2EndPass(void* /*user*/, MGLPassKind kind, void* mtl_encoder) {
@@ -3894,6 +4222,7 @@ const void* v2ResolvePSOBlocks(void* user,
         if (!mesh_use_stub && fs)
             mdesc->setFragmentFunction(fs);
         NS::UInteger raster_samples = 1u;
+        bool has_real_att = false;
 
         if (fb && !fb->is_default_fbo) {
             for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
@@ -3905,6 +4234,7 @@ const void* v2ResolvePSOBlocks(void* user,
                         auto* tex = static_cast<MTL::Texture*>(obj);
                         pf = tex->pixelFormat();
                         if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
+                        has_real_att = true;
                     }
                 }
                 auto* ca = mdesc->colorAttachments()->object(i);
@@ -3917,6 +4247,7 @@ const void* v2ResolvePSOBlocks(void* user,
                     auto* tex = static_cast<MTL::Texture*>(obj);
                     mdesc->setDepthAttachmentPixelFormat(tex->pixelFormat());
                     if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
+                    has_real_att = true;
                 }
             }
             if (res_tbl && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
@@ -3925,7 +4256,11 @@ const void* v2ResolvePSOBlocks(void* user,
                     auto* tex = static_cast<MTL::Texture*>(obj);
                     mdesc->setStencilAttachmentPixelFormat(tex->pixelFormat());
                     if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
+                    has_real_att = true;
                 }
+            }
+            if (!has_real_att && (*fb).samples > 1u) {
+                raster_samples = v2ClampSupportedSampleCount(r->device, (*fb).samples);
             }
             if (key->is_depth_only) {
                 mdesc->colorAttachments()->object(0)->setPixelFormat(
@@ -4081,6 +4416,7 @@ const void* v2ResolvePSOBlocks(void* user,
         }
 
         if (fb && !fb->is_default_fbo) {
+            bool has_real_att = false;
             for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
                 if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
                 MTL::PixelFormat pf = MTL::PixelFormatBGRA8Unorm;
@@ -4090,6 +4426,7 @@ const void* v2ResolvePSOBlocks(void* user,
                         auto* tex = static_cast<MTL::Texture*>(obj);
                         pf = tex->pixelFormat();
                         if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
+                        has_real_att = true;
                     }
                 }
                 auto* ca = desc->colorAttachments()->object(i);
@@ -4102,6 +4439,7 @@ const void* v2ResolvePSOBlocks(void* user,
                     auto* tex = static_cast<MTL::Texture*>(obj);
                     desc->setDepthAttachmentPixelFormat(tex->pixelFormat());
                     if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
+                    has_real_att = true;
                 }
             }
             if (res_tbl && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
@@ -4110,7 +4448,11 @@ const void* v2ResolvePSOBlocks(void* user,
                     auto* tex = static_cast<MTL::Texture*>(obj);
                     desc->setStencilAttachmentPixelFormat(tex->pixelFormat());
                     if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
+                    has_real_att = true;
                 }
+            }
+            if (!has_real_att && (*fb).samples > 1u) {
+                raster_samples = v2ClampSupportedSampleCount(r->device, (*fb).samples);
             }
             /* A depth-only target still runs the fragment shader so
              * gl_FragDepth and discard apply. The pass carries a memoryless
@@ -4433,6 +4775,48 @@ extern "C" void mglRenderV2NoteEmulatedMSColor(void* command_buffer,
 extern "C" void mglRenderV2FlushEmulatedMSColor(void* command_buffer) {
     v2FlushEmulatedMSColor(command_buffer);
 }
+
+extern "C" int mglRenderV2FramebufferIsEmulatedMS(void* resources_tbl, const void* fb_block) {
+    return v2FramebufferIsEmulatedMS(resources_tbl, fb_block);
+}
+
+extern "C" void mglRenderV2FramebufferShiftSampleSlice(void* resources_tbl,
+                                                       void* fb_block_inout,
+                                                       uint32_t sample_slice) {
+    v2FramebufferShiftSampleSlice(resources_tbl, fb_block_inout, sample_slice);
+}
+
+extern "C" void mglRenderV2NoteEmulatedMSFramebuffer(void* command_buffer,
+                                                     void* resources_tbl,
+                                                     const void* fb_block,
+                                                     uint32_t color_mask,
+                                                     int note_depth,
+                                                     int note_stencil) {
+    v2NoteEmulatedMSFramebuffer(command_buffer, resources_tbl, fb_block,
+                                color_mask, note_depth, note_stencil);
+}
+
+extern "C" void mglRenderV2PostDepthSnapshotBegin(void* command_buffer,
+                                                  void* resources_tbl,
+                                                  const void* fb_block,
+                                                  void** out_depth_snap,
+                                                  void** out_stencil_snap) {
+    v2PostDepthSnapshotBegin(command_buffer, resources_tbl, fb_block,
+                             out_depth_snap, out_stencil_snap);
+}
+
+extern "C" void mglRenderV2PostDepthBind(void* mtl_renc,
+                                         void* depth_snap,
+                                         void* stencil_snap,
+                                         const void* ds_block,
+                                         const void* fb_block,
+                                         int in_sample_loop) {
+    v2PostDepthBind(mtl_renc, depth_snap, stencil_snap, ds_block, fb_block, in_sample_loop);
+}
+
+extern "C" void mglRenderV2PostDepthSnapshotEnd(void* depth_snap, void* stencil_snap) {
+    v2PostDepthSnapshotEnd(depth_snap, stencil_snap);
+}
 #else
 extern "C" void mglRenderV2NoteEmulatedMSColor(void* command_buffer,
                                               const void* texture,
@@ -4446,6 +4830,65 @@ extern "C" void mglRenderV2NoteEmulatedMSColor(void* command_buffer,
 
 extern "C" void mglRenderV2FlushEmulatedMSColor(void* command_buffer) {
     (void)command_buffer;
+}
+
+extern "C" int mglRenderV2FramebufferIsEmulatedMS(void* resources_tbl, const void* fb_block) {
+    (void)resources_tbl;
+    (void)fb_block;
+    return 0;
+}
+
+extern "C" void mglRenderV2FramebufferShiftSampleSlice(void* resources_tbl,
+                                                       void* fb_block_inout,
+                                                       uint32_t sample_slice) {
+    (void)resources_tbl;
+    (void)fb_block_inout;
+    (void)sample_slice;
+}
+
+extern "C" void mglRenderV2NoteEmulatedMSFramebuffer(void* command_buffer,
+                                                     void* resources_tbl,
+                                                     const void* fb_block,
+                                                     uint32_t color_mask,
+                                                     int note_depth,
+                                                     int note_stencil) {
+    (void)command_buffer;
+    (void)resources_tbl;
+    (void)fb_block;
+    (void)color_mask;
+    (void)note_depth;
+    (void)note_stencil;
+}
+
+extern "C" void mglRenderV2PostDepthSnapshotBegin(void* command_buffer,
+                                                  void* resources_tbl,
+                                                  const void* fb_block,
+                                                  void** out_depth_snap,
+                                                  void** out_stencil_snap) {
+    (void)command_buffer;
+    (void)resources_tbl;
+    (void)fb_block;
+    if (out_depth_snap) *out_depth_snap = nullptr;
+    if (out_stencil_snap) *out_stencil_snap = nullptr;
+}
+
+extern "C" void mglRenderV2PostDepthBind(void* mtl_renc,
+                                         void* depth_snap,
+                                         void* stencil_snap,
+                                         const void* ds_block,
+                                         const void* fb_block,
+                                         int in_sample_loop) {
+    (void)mtl_renc;
+    (void)depth_snap;
+    (void)stencil_snap;
+    (void)ds_block;
+    (void)fb_block;
+    (void)in_sample_loop;
+}
+
+extern "C" void mglRenderV2PostDepthSnapshotEnd(void* depth_snap, void* stencil_snap) {
+    (void)depth_snap;
+    (void)stencil_snap;
 }
 #endif
 
@@ -7218,7 +7661,8 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
     MTL::PixelFormat color_pfs[MGL_ABI_MAX_COLOR_ATTACHMENTS] = {};
     MTL::PixelFormat depth_pf = MTL::PixelFormatInvalid;
     MTL::PixelFormat stencil_pf = MTL::PixelFormatInvalid;
-    NS::UInteger raster_samples = ((*fb).samples > 1u) ? (*fb).samples : 1u;
+    NS::UInteger raster_samples = 1u;
+    bool has_real_att = false;
     bool layered_target = false;
     if (!fb->is_default_fbo) {
         if (depth_only) {
@@ -7233,6 +7677,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
                         color_pfs[i] = tex->pixelFormat();
                         if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                         if (fb->color[i].layered) layered_target = true;
+                        has_real_att = true;
                     }
                 }
             }
@@ -7243,6 +7688,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
                 depth_pf = tex->pixelFormat();
                 if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                 if (fb->depth.layered) layered_target = true;
+                has_real_att = true;
             }
         }
         if (fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
@@ -7251,7 +7697,11 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
                 stencil_pf = tex->pixelFormat();
                 if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                 if (fb->stencil.layered) layered_target = true;
+                has_real_att = true;
             }
+        }
+        if (!has_real_att && (*fb).samples > 1u) {
+            raster_samples = v2ClampSupportedSampleCount(r.device, (*fb).samples);
         }
     } else {
         const bool omit_def_d = (fb->is_default_fbo & 2u) != 0u;
@@ -7643,9 +8093,25 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
     {
         const bool origin_lower = misc && ((misc->flags & (1u << 3)) != 0u);
         const int point_lower_left = (origin_lower != gl_order) ? 1 : 0;
+        uint32_t num_samples = ((*fb).samples > 1u) ? (*fb).samples : 1u;
+        uint32_t sample_buffers = (num_samples > 1u) ? 1u : 0u;
+        if (!sample_buffers && !fb->is_default_fbo) {
+            for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
+                if ((fb->color_attachment_mask & (1u << ci)) != 0u &&
+                    (fb->color[ci].pad[1] & 1u) != 0u) {
+                    sample_buffers = 1u;
+                    break;
+                }
+            }
+            if (!sample_buffers &&
+                ((fb->depth.texture_id != MGL_RESOURCE_ID_INVALID && (fb->depth.pad[1] & 1u) != 0u) ||
+                 (fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID && (fb->stencil.pad[1] & 1u) != 0u))) {
+                sample_buffers = 1u;
+            }
+        }
         float frag_params[5];
-        mglRenderFillFragCoordSlot(1, 0, fb->height, 0, 1u, 0u, 0, 0u,
-                                   point_lower_left, frag_params);
+        mglRenderFillFragCoordSlot(1, 1, fb->height, 0, num_samples, sample_buffers,
+                                   0, 0u, point_lower_left, frag_params);
         renc->setFragmentBytes(frag_params, sizeof(frag_params),
                                MGL_ABI_FRAG_COORD_PARAMS_BUFFER_INDEX);
     }

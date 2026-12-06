@@ -504,6 +504,31 @@ int mglRenderV2ExecuteGeneralTess(void *glm_ctx,
                                   const float default_outer[4],
                                   const float default_inner[2]);
 
+/* Emulated MSAA (TextureType2DArray slice = sample) and ARB_post_depth_coverage
+ * helpers used by the v2 packet executor. */
+int mglRenderV2FramebufferIsEmulatedMS(void *resources_tbl, const void *fb_block);
+void mglRenderV2FramebufferShiftSampleSlice(void *resources_tbl,
+                                            void *fb_block_inout,
+                                            uint32_t sample_slice);
+void mglRenderV2NoteEmulatedMSFramebuffer(void *command_buffer,
+                                          void *resources_tbl,
+                                          const void *fb_block,
+                                          uint32_t color_mask,
+                                          int note_depth,
+                                          int note_stencil);
+void mglRenderV2PostDepthSnapshotBegin(void *command_buffer,
+                                       void *resources_tbl,
+                                       const void *fb_block,
+                                       void **out_depth_snap,
+                                       void **out_stencil_snap);
+void mglRenderV2PostDepthBind(void *mtl_renc,
+                              void *depth_snap,
+                              void *stencil_snap,
+                              const void *ds_block,
+                              const void *fb_block,
+                              int in_sample_loop);
+void mglRenderV2PostDepthSnapshotEnd(void *depth_snap, void *stencil_snap);
+
 #ifdef __cplusplus
 }
 #endif
