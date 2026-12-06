@@ -84,6 +84,9 @@ struct V2ProgramFunctions {
     MTL::Function* fs = nullptr;
     MTL::Function* vs_lod_bias = nullptr;
     MTL::Function* fs_lod_bias = nullptr;
+    MTL::Function* vs_reduction = nullptr;
+    MTL::Function* fs_reduction = nullptr;
+    MTL::Function* fs_adv_blend[15] = {};
     MTL::Function* cs = nullptr;
     MTL::Function* tes = nullptr; /* post-tessellation vertex (TES) */
     MTL::Function* tcs = nullptr; /* TCS compute kernel */
@@ -121,6 +124,11 @@ struct V2ProgramRegistry {
             if (kv.second.fs) kv.second.fs->release();
             if (kv.second.vs_lod_bias) kv.second.vs_lod_bias->release();
             if (kv.second.fs_lod_bias) kv.second.fs_lod_bias->release();
+            if (kv.second.vs_reduction) kv.second.vs_reduction->release();
+            if (kv.second.fs_reduction) kv.second.fs_reduction->release();
+            for (uint32_t ab = 0u; ab < 15u; ++ab) {
+                if (kv.second.fs_adv_blend[ab]) kv.second.fs_adv_blend[ab]->release();
+            }
             if (kv.second.cs) kv.second.cs->release();
             if (kv.second.tes) kv.second.tes->release();
             if (kv.second.tcs) kv.second.tcs->release();
@@ -4108,9 +4116,13 @@ static MTL::RenderPipelineState* v2ResolveCapturePSO(
 
 void applyBlendAttachment(MTL::RenderPipelineColorAttachmentDescriptor* ca,
                           const MGLAttachmentBlendDesc& ab) {
-    ca->setBlendingEnabled(ab.enable != 0u);
+    /* KHR_blend_equation_advanced (0x9294..0x92B0) composites in the fragment
+     * shader via framebuffer fetch, so fixed-function blending stays off. */
+    const bool is_adv = (ab.op_rgb >= 0x9294u && ab.op_rgb <= 0x92B0u);
+    const bool en = (ab.enable != 0u) && !is_adv;
+    ca->setBlendingEnabled(en);
     ca->setWriteMask(static_cast<MTL::ColorWriteMask>(ab.write_mask));
-    if (ab.enable != 0u) {
+    if (en) {
         ca->setRgbBlendOperation(glBlendOpToMtl(ab.op_rgb));
         ca->setAlphaBlendOperation(glBlendOpToMtl(ab.op_alpha));
         ca->setSourceRGBBlendFactor(glBlendFactorToMtl(ab.src_rgb));
@@ -4171,9 +4183,18 @@ const void* v2ResolvePSOBlocks(void* user,
                 mesh_fn = it->second.mesh_fn;
                 mesh_fn->retain();
                 const bool use_fs_lod_bias = (prog->flags & (1u << 15)) != 0u;
-                MTL::Function* cand_fs = (use_fs_lod_bias && it->second.fs_lod_bias)
-                    ? it->second.fs_lod_bias
-                    : it->second.fs;
+                const bool use_fs_red = (prog->flags & (1u << 21)) != 0u;
+                const uint32_t adv_eq = (blend && blend->advanced_blend_eq > 0u &&
+                                         blend->advanced_blend_eq <= 15u)
+                    ? (blend->advanced_blend_eq - 1u) : 15u;
+                MTL::Function* cand_fs =
+                    (adv_eq < 15u && it->second.fs_adv_blend[adv_eq])
+                        ? it->second.fs_adv_blend[adv_eq]
+                        : ((use_fs_red && it->second.fs_reduction)
+                               ? it->second.fs_reduction
+                               : ((use_fs_lod_bias && it->second.fs_lod_bias)
+                                      ? it->second.fs_lod_bias
+                                      : it->second.fs));
                 if (cand_fs) {
                     fs = cand_fs;
                     fs->retain();
@@ -4197,9 +4218,18 @@ const void* v2ResolvePSOBlocks(void* user,
                     auto fit = reg.entries.find(fs_key);
                     if (fit != reg.entries.end()) {
                         const bool use_fs_lod_bias = (prog->flags & (1u << 15)) != 0u;
-                        MTL::Function* cand_fs = (use_fs_lod_bias && fit->second.fs_lod_bias)
-                            ? fit->second.fs_lod_bias
-                            : fit->second.fs;
+                        const bool use_fs_red = (prog->flags & (1u << 21)) != 0u;
+                        const uint32_t adv_eq = (blend && blend->advanced_blend_eq > 0u &&
+                                                 blend->advanced_blend_eq <= 15u)
+                            ? (blend->advanced_blend_eq - 1u) : 15u;
+                        MTL::Function* cand_fs =
+                            (adv_eq < 15u && fit->second.fs_adv_blend[adv_eq])
+                                ? fit->second.fs_adv_blend[adv_eq]
+                                : ((use_fs_red && fit->second.fs_reduction)
+                                       ? fit->second.fs_reduction
+                                       : ((use_fs_lod_bias && fit->second.fs_lod_bias)
+                                              ? fit->second.fs_lod_bias
+                                              : fit->second.fs));
                         if (cand_fs) {
                             fs = cand_fs;
                             fs->retain();
@@ -4346,24 +4376,36 @@ const void* v2ResolvePSOBlocks(void* user,
             }
             const bool use_vs_lod_bias = (prog->flags & (1u << 14)) != 0u;
             const bool use_fs_lod_bias = (prog->flags & (1u << 15)) != 0u;
-            vs = (use_vs_lod_bias && it->second.vs_lod_bias)
-                ? it->second.vs_lod_bias
-                : it->second.vs;
+            const bool use_vs_red = (prog->flags & (1u << 20)) != 0u;
+            const bool use_fs_red = (prog->flags & (1u << 21)) != 0u;
+            const uint32_t adv_eq = (blend && blend->advanced_blend_eq > 0u &&
+                                     blend->advanced_blend_eq <= 15u)
+                ? (blend->advanced_blend_eq - 1u) : 15u;
+            vs = (use_vs_red && it->second.vs_reduction)
+                ? it->second.vs_reduction
+                : ((use_vs_lod_bias && it->second.vs_lod_bias)
+                       ? it->second.vs_lod_bias
+                       : it->second.vs);
             vs->retain();
             /* A program pipeline stores each stage under its own key.
              * executable_id follows the GL stage enum, so the fragment
              * program is slot 4, not the second entry. */
-            MTL::Function* stage_fs = (use_fs_lod_bias && it->second.fs_lod_bias)
-                ? it->second.fs_lod_bias
-                : it->second.fs;
+            auto pick_fs = [&](const V2ProgramFunctions& e) -> MTL::Function* {
+                if (adv_eq < 15u && e.fs_adv_blend[adv_eq])
+                    return e.fs_adv_blend[adv_eq];
+                if (use_fs_red && e.fs_reduction)
+                    return e.fs_reduction;
+                if (use_fs_lod_bias && e.fs_lod_bias)
+                    return e.fs_lod_bias;
+                return e.fs;
+            };
+            MTL::Function* stage_fs = pick_fs(it->second);
             const uint64_t fs_key = prog->executable_id[4];
             if ((prog->flags & 1u) != 0u &&
                 fs_key != 0u && fs_key != prog_key) {
                 auto fit = reg.entries.find(fs_key);
                 if (fit != reg.entries.end()) {
-                    MTL::Function* cand = (use_fs_lod_bias && fit->second.fs_lod_bias)
-                        ? fit->second.fs_lod_bias
-                        : fit->second.fs;
+                    MTL::Function* cand = pick_fs(fit->second);
                     if (cand) stage_fs = cand;
                 }
             }
@@ -5442,6 +5484,73 @@ void mglRenderV2RegisterProgramLodBiasFunctions(uint64_t program_key,
 #endif
 }
 
+void mglRenderV2RegisterProgramReductionFunctions(uint64_t program_key,
+                                                  void* vs_function,
+                                                  void* fs_function) {
+    if (program_key == 0u || !mglRenderV2PacketPathEnabled()) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* vs = static_cast<MTL::Function*>(vs_function);
+    auto* fs = static_cast<MTL::Function*>(fs_function);
+    if (vs) vs->retain();
+    if (fs) fs->retain();
+    V2ProgramFunctions old{};
+    {
+        V2ProgramRegistry& reg = v2ProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto it = reg.entries.find(program_key);
+        if (it != reg.entries.end()) {
+            if (vs) {
+                old.vs_reduction = it->second.vs_reduction;
+                it->second.vs_reduction = vs;
+            }
+            if (fs) {
+                old.fs_reduction = it->second.fs_reduction;
+                it->second.fs_reduction = fs;
+            }
+        } else {
+            V2ProgramFunctions entry{};
+            entry.vs_reduction = vs;
+            entry.fs_reduction = fs;
+            reg.entries.emplace(program_key, entry);
+        }
+    }
+    if (old.vs_reduction) old.vs_reduction->release();
+    if (old.fs_reduction) old.fs_reduction->release();
+#else
+    (void)vs_function;
+    (void)fs_function;
+#endif
+}
+
+void mglRenderV2RegisterProgramAdvancedBlendFunction(uint64_t program_key,
+                                                     uint32_t eq_index,
+                                                     void* fs_blend_fn) {
+    if (program_key == 0u || eq_index >= 15u || !fs_blend_fn ||
+        !mglRenderV2PacketPathEnabled()) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* fs = static_cast<MTL::Function*>(fs_blend_fn);
+    fs->retain();
+    MTL::Function* old_fn = nullptr;
+    {
+        V2ProgramRegistry& reg = v2ProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto it = reg.entries.find(program_key);
+        if (it != reg.entries.end()) {
+            old_fn = it->second.fs_adv_blend[eq_index];
+            it->second.fs_adv_blend[eq_index] = fs;
+        } else {
+            V2ProgramFunctions entry{};
+            entry.fs_adv_blend[eq_index] = fs;
+            reg.entries.emplace(program_key, entry);
+        }
+    }
+    if (old_fn) old_fn->release();
+#else
+    (void)eq_index;
+    (void)fs_blend_fn;
+#endif
+}
+
 void mglRenderV2RegisterProgramTessFunctions(uint64_t program_key,
                                              void* tes_function,
                                              void* tcs_function,
@@ -5941,6 +6050,11 @@ void mglRenderV2UnregisterProgramFunctions(uint64_t program_key) {
     if (old.fs) old.fs->release();
     if (old.vs_lod_bias) old.vs_lod_bias->release();
     if (old.fs_lod_bias) old.fs_lod_bias->release();
+    if (old.vs_reduction) old.vs_reduction->release();
+    if (old.fs_reduction) old.fs_reduction->release();
+    for (uint32_t ab = 0u; ab < 15u; ++ab) {
+        if (old.fs_adv_blend[ab]) old.fs_adv_blend[ab]->release();
+    }
     if (old.cs) old.cs->release();
     if (old.tes) old.tes->release();
     if (old.tcs) old.tcs->release();
@@ -7636,14 +7750,24 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
         const uint64_t pk0 = prog->executable_id[0] ? prog->executable_id[0] : prog->content_hash;
         const bool is_sep = (prog->flags & 1u) != 0u;
         const bool use_fs_lod = (prog->flags & (1u << 15)) != 0u;
+        const bool use_fs_red = (prog->flags & (1u << 21)) != 0u;
+        const uint32_t adv_eq = (blend && blend->advanced_blend_eq > 0u &&
+                                 blend->advanced_blend_eq <= 15u)
+            ? (blend->advanced_blend_eq - 1u) : 15u;
         fs_key = (is_sep && prog->executable_id[4]) ? prog->executable_id[4] : pk0;
         if (fs_key != 0ull) {
             V2ProgramRegistry& reg = v2ProgramRegistry();
             std::lock_guard<std::mutex> lock(reg.mutex);
             auto it = reg.entries.find(fs_key);
             if (it != reg.entries.end()) {
-                MTL::Function* cand = (use_fs_lod && it->second.fs_lod_bias)
-                    ? it->second.fs_lod_bias : it->second.fs;
+                MTL::Function* cand =
+                    (adv_eq < 15u && it->second.fs_adv_blend[adv_eq])
+                        ? it->second.fs_adv_blend[adv_eq]
+                        : ((use_fs_red && it->second.fs_reduction)
+                               ? it->second.fs_reduction
+                               : ((use_fs_lod && it->second.fs_lod_bias)
+                                      ? it->second.fs_lod_bias
+                                      : it->second.fs));
                 if (cand) {
                     fs = cand;
                     fs->retain();

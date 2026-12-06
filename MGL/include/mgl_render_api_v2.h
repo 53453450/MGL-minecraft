@@ -128,6 +128,17 @@ void mglRenderV2RegisterProgramLodBiasFunctions(uint64_t program_key,
 void mglRenderV2EnsureProgramLodBiasFunctions(void *program,
                                               int vs_lod_bias,
                                               int fs_lod_bias);
+void mglRenderV2RegisterProgramReductionFunctions(uint64_t program_key,
+                                                  void *vs_reduction_fn,
+                                                  void *fs_reduction_fn);
+void mglRenderV2EnsureProgramReductionFunctions(void *program,
+                                                int vs_reduction,
+                                                int fs_reduction);
+void mglRenderV2RegisterProgramAdvancedBlendFunction(uint64_t program_key,
+                                                     uint32_t eq_index,
+                                                     void *fs_blend_fn);
+void mglRenderV2EnsureProgramAdvancedBlendFunction(void *program,
+                                                   uint32_t eq_index);
 void mglRenderV2RegisterProgramTessFunctions(uint64_t program_key,
                                              void *tes_function,
                                              void *tcs_function,

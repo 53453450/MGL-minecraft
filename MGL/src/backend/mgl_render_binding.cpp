@@ -1452,6 +1452,53 @@ extern "C" void mglRenderV2EnsureProgramLodBiasFunctions(void *program_ptr,
     }
 }
 
+extern "C" void mglRenderV2EnsureProgramReductionFunctions(void *program_ptr,
+                                                           int vs_reduction,
+                                                           int fs_reduction) {
+    Program *program = static_cast<Program *>(program_ptr);
+    if (!program || !mglRenderV2PacketPathEnabled() ||
+        (!vs_reduction && !fs_reduction)) {
+        return;
+    }
+    const uint64_t pk = mglRenderProgramEnsureV2Key(program);
+    if (pk == 0u) return;
+    const MGLShaderVariantKey redKey =
+        mglShaderVariantKeyMake(MGL_VARIANT_SAMPLER_REDUCTION, 0u);
+    char err[256] = {};
+    void *vs_fn = nullptr;
+    void *fs_fn = nullptr;
+    if (vs_reduction && program->shader_slots[_VERTEX_SHADER]) {
+        vs_fn = mglRenderEnsureStageVariantFunction(
+            program, _VERTEX_SHADER, redKey, err, sizeof(err));
+    }
+    if (fs_reduction && program->shader_slots[_FRAGMENT_SHADER]) {
+        fs_fn = mglRenderEnsureStageVariantFunction(
+            program, _FRAGMENT_SHADER, redKey, err, sizeof(err));
+    }
+    if (vs_fn || fs_fn) {
+        mglRenderV2RegisterProgramReductionFunctions(pk, vs_fn, fs_fn);
+    }
+}
+
+extern "C" void mglRenderV2EnsureProgramAdvancedBlendFunction(void *program_ptr,
+                                                              uint32_t eq_index) {
+    Program *program = static_cast<Program *>(program_ptr);
+    if (!program || !mglRenderV2PacketPathEnabled() || eq_index >= 15u ||
+        !program->shader_slots[_FRAGMENT_SHADER]) {
+        return;
+    }
+    const uint64_t pk = mglRenderProgramEnsureV2Key(program);
+    if (pk == 0u) return;
+    const MGLShaderVariantKey blendKey =
+        mglShaderVariantKeyMake(MGL_VARIANT_ADVANCED_BLEND, eq_index);
+    char err[256] = {};
+    void *fs_fn = mglRenderEnsureStageVariantFunction(
+        program, _FRAGMENT_SHADER, blendKey, err, sizeof(err));
+    if (fs_fn) {
+        mglRenderV2RegisterProgramAdvancedBlendFunction(pk, eq_index, fs_fn);
+    }
+}
+
 int mglRenderCreatePipelineCacheOwner(int pso_dedup_enabled, int depth_stencil_cache_enabled, int binary_archive_enabled, MGLPipelineCacheOwner ** owner_out) {
     if (owner_out) *owner_out = nullptr;
     if (!owner_out) return -1;
