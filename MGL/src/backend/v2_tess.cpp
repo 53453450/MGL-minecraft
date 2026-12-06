@@ -8,7 +8,9 @@
 #include "mgl_render_api_v2.h"
 #include "../lowering/lower_tess.h"
 
+#include <algorithm>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 #ifndef MGL_PLATFORM_SHELL_SMOKE
@@ -46,6 +48,66 @@ bool parseDrawArgs(const MGLLoweredOp* op, DrawArgs* out)
     return out->count != 0u && out->instances != 0u;
 }
 
+struct V2TessRepackParams {
+    uint32_t patch_count;
+    uint32_t is_triangle;
+};
+
+static MTL::ComputePipelineState* getTessFactorRepackPipeline(MTL::Device* device)
+{
+    static std::mutex s_mu;
+    static MTL::Device* s_device = nullptr;
+    static MTL::ComputePipelineState* s_pso = nullptr;
+    std::lock_guard<std::mutex> lk(s_mu);
+    if (s_device == device && s_pso) return s_pso;
+    if (!device) return nullptr;
+    static const char* kRepackMSL =
+        "#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "struct RepackParams { uint patch_count; uint is_triangle; };\n"
+        "kernel void mgl_v2_repack_tess_factors(\n"
+        "    device const ushort* src [[buffer(0)]],\n"
+        "    device ushort* dst [[buffer(1)]],\n"
+        "    constant RepackParams& p [[buffer(2)]],\n"
+        "    uint gid [[thread_position_in_grid]]) {\n"
+        "  if (gid >= p.patch_count) return;\n"
+        "  device const ushort* in = src + gid * 24u;\n"
+        "  if (p.is_triangle != 0u) {\n"
+        "    device ushort* out = dst + gid * 4u;\n"
+        "    out[0] = in[0]; out[1] = in[1]; out[2] = in[2]; out[3] = in[4];\n"
+        "  } else {\n"
+        "    device ushort* out = dst + gid * 6u;\n"
+        "    out[0] = in[0]; out[1] = in[1]; out[2] = in[2];\n"
+        "    out[3] = in[3]; out[4] = in[4]; out[5] = in[5];\n"
+        "  }\n"
+        "}\n";
+    NS::AutoreleasePool* arp = NS::AutoreleasePool::alloc()->init();
+    NS::Error* err = nullptr;
+    NS::String* src = NS::String::string(kRepackMSL, NS::UTF8StringEncoding);
+    MTL::Library* lib = device->newLibrary(src, nullptr, &err);
+    if (!lib) {
+        if (arp) arp->release();
+        return nullptr;
+    }
+    NS::String* fn_name =
+        NS::String::string("mgl_v2_repack_tess_factors", NS::UTF8StringEncoding);
+    MTL::Function* fn = lib->newFunction(fn_name);
+    lib->release();
+    if (!fn) {
+        if (arp) arp->release();
+        return nullptr;
+    }
+    err = nullptr;
+    MTL::ComputePipelineState* pso = device->newComputePipelineState(fn, &err);
+    fn->release();
+    if (arp) arp->release();
+    if (!pso) return nullptr;
+    if (s_pso) s_pso->release();
+    s_device = device;
+    s_pso = pso;
+    return s_pso;
+}
+
 bool packControlPoints(const MGLBlockVertexInput* vtx,
                        MGLResourceTable* resources,
                        uint32_t first, uint32_t count, int indexed,
@@ -56,22 +118,42 @@ bool packControlPoints(const MGLBlockVertexInput* vtx,
     if (!vtx || !resources || !out || count == 0u || stride_out < 16u)
         return false;
     if ((vtx->enabled_attrib_mask & 1u) == 0u) return false;
-    const MGLVertexAttribDesc& a = vtx->attribs[0];
-    const uint32_t bi = a.binding_index;
-    if (bi >= MGL_ABI_MAX_VERTEX_BINDINGS) return false;
-    if ((vtx->used_binding_mask & (1u << bi)) == 0u) return false;
-    const MGLVertexBindingDesc& b = vtx->bindings[bi];
-    if (b.buffer_id == MGL_RESOURCE_ID_INVALID) return false;
-    const MGLBackendResource* br = mglResourceTableGetConst(resources, b.buffer_id);
-    if (!br || !br->mtl_object) return false;
 
-    auto* buf = static_cast<MTL::Buffer*>(const_cast<void*>(br->mtl_object));
-    if (buf->storageMode() != MTL::StorageModeShared) return false;
-    const uint8_t* base = static_cast<const uint8_t*>(buf->contents());
-    if (!base) return false;
-    const uint64_t buf_len = buf->length();
-    const uint32_t vstride = b.stride ? b.stride : 16u;
-    const uint32_t comps = (a.size >= 1u && a.size <= 4u) ? a.size : 4u;
+    const uint32_t max_attrs =
+        std::min<uint32_t>(MGL_ABI_MAX_VERTEX_ATTRIBS, stride_out / 16u);
+    struct AttrSrc {
+        const uint8_t* base = nullptr;
+        uint64_t buf_len = 0u;
+        uint64_t binding_offset = 0u;
+        uint32_t stride = 16u;
+        uint32_t rel_offset = 0u;
+        uint32_t comps = 4u;
+        bool active = false;
+    };
+    AttrSrc srcs[MGL_ABI_MAX_VERTEX_ATTRIBS];
+    for (uint32_t ai = 0u; ai < max_attrs; ++ai) {
+        if ((vtx->enabled_attrib_mask & (1u << ai)) == 0u) continue;
+        const MGLVertexAttribDesc& a = vtx->attribs[ai];
+        const uint32_t bi = a.binding_index;
+        if (bi >= MGL_ABI_MAX_VERTEX_BINDINGS) continue;
+        if ((vtx->used_binding_mask & (1u << bi)) == 0u) continue;
+        const MGLVertexBindingDesc& b = vtx->bindings[bi];
+        if (b.buffer_id == MGL_RESOURCE_ID_INVALID) continue;
+        void* bobj = mglResourceTableGetObject(resources, b.buffer_id);
+        if (!bobj) continue;
+        auto* buf = static_cast<MTL::Buffer*>(bobj);
+        if (buf->storageMode() != MTL::StorageModeShared) continue;
+        const uint8_t* base = static_cast<const uint8_t*>(buf->contents());
+        if (!base) continue;
+        srcs[ai].base = base;
+        srcs[ai].buf_len = buf->length();
+        srcs[ai].binding_offset = b.offset;
+        srcs[ai].stride = b.stride ? b.stride : 16u;
+        srcs[ai].rel_offset = a.relative_offset;
+        srcs[ai].comps = (a.size >= 1u && a.size <= 4u) ? a.size : 4u;
+        srcs[ai].active = true;
+    }
+    if (!srcs[0].active) return false;
 
     out->assign((size_t)count * stride_out, 0);
     uint8_t* dst = out->data();
@@ -97,14 +179,19 @@ bool packControlPoints(const MGLBlockVertexInput* vtx,
 
     for (uint32_t i = 0u; i < count; i++) {
         const uint32_t vi = readIndex(i);
-        const uint64_t off =
-            b.offset + (uint64_t)vi * vstride + a.relative_offset;
-        float pos[4] = {0.f, 0.f, 0.f, 1.f};
-        if (off + comps * sizeof(float) <= buf_len) {
-            memcpy(pos, base + off, comps * sizeof(float));
-            if (comps < 4u) pos[3] = 1.f;
+        uint8_t* row = dst + (size_t)i * stride_out;
+        for (uint32_t ai = 0u; ai < max_attrs; ++ai) {
+            if (!srcs[ai].active) continue;
+            const uint64_t off =
+                srcs[ai].binding_offset + (uint64_t)vi * srcs[ai].stride +
+                srcs[ai].rel_offset;
+            float val[4] = {0.f, 0.f, 0.f, 1.f};
+            if (off + srcs[ai].comps * sizeof(float) <= srcs[ai].buf_len) {
+                memcpy(val, srcs[ai].base + off, srcs[ai].comps * sizeof(float));
+                if (srcs[ai].comps < 4u) val[3] = 1.f;
+            }
+            memcpy(row + (size_t)ai * 16u, val, 16u);
         }
-        memcpy(dst + (size_t)i * stride_out, pos, 16u);
     }
     return true;
 }
@@ -155,12 +242,11 @@ bool lookupProg(const MGLLoweredOp* op, MGLBlockLookupFn lookup,
 const void* resolveIbo(const MGLBlockVertexInput* vtx, MGLResourceTable* resources)
 {
     if (!vtx || vtx->element_buffer_id == MGL_RESOURCE_ID_INVALID) return nullptr;
-    const MGLBackendResource* ir =
-        mglResourceTableGetConst(resources, vtx->element_buffer_id);
-    if (!ir || !ir->mtl_object) return nullptr;
-    auto* ib = static_cast<MTL::Buffer*>(const_cast<void*>(ir->mtl_object));
+    void* iobj = mglResourceTableGetObject(resources, vtx->element_buffer_id);
+    if (!iobj) return nullptr;
+    auto* ib = static_cast<MTL::Buffer*>(iobj);
     if (ib->storageMode() != MTL::StorageModeShared) return nullptr;
-    return ir->mtl_object;
+    return iobj;
 }
 
 }  // namespace
@@ -303,29 +389,41 @@ int mglV2DispatchNativeTCS(void* mtl_compute_encoder,
         MTL::Size(plan.patch_count, args.instances, 1u),
         MTL::Size(tcs_out, 1u, 1u));
 
-    /* Metal's factor buffer needs tightly-packed halves. We cannot CPU-read
-     * the TCS-updated Shared buffer mid-encode without a wait, so seed the
-     * native factors from the same PATCH_DEFAULT_* values used to initialise
-     * the canonical buffer. TCS still writes exact levels into fac_buf for
-     * shader-visible gl_TessLevel*; a GPU repack pass is the follow-up when
-     * TCS overrides topology levels. */
-    std::vector<uint8_t> native_factors;
-    if (!packNativeFactors(factors.data(), factor_canon_bytes, plan.total_patches,
-                           plan.factor_stride_bytes, &native_factors)) {
-        stage_buf->release();
-        out_buf->release();
-        patch_buf->release();
-        fac_buf->release();
-        ind_buf->release();
-        return -1;
-    }
+    /* Repack TCS-written canonical 48-byte factor records into Metal's tightly
+     * packed half-float hardware tessellation factor buffer on the GPU in the
+     * same compute encoder (zero CPU wait, honors dynamic TCS gl_TessLevel*). */
+    const uint64_t native_fac_bytes =
+        (uint64_t)plan.total_patches * (uint64_t)plan.factor_stride_bytes;
     MTL::Buffer* native_fac = device->newBuffer(
-        native_factors.data(), native_factors.size(),
+        native_fac_bytes ? native_fac_bytes : 16u,
         MTL::ResourceStorageModeShared);
+    MTL::ComputePipelineState* repack_pso =
+        native_fac ? getTessFactorRepackPipeline(device) : nullptr;
+    if (native_fac && repack_pso) {
+        V2TessRepackParams rp{};
+        rp.patch_count = plan.total_patches;
+        rp.is_triangle =
+            (plan.factor_stride_bytes == MGL_AIR_TESS_FACTOR_TRI_HALF_BYTES) ? 1u : 0u;
+        enc->memoryBarrier(MTL::BarrierScopeBuffers);
+        enc->setComputePipelineState(repack_pso);
+        enc->setBuffer(fac_buf, 0u, 0u);
+        enc->setBuffer(native_fac, 0u, 1u);
+        enc->setBytes(&rp, sizeof(rp), 2u);
+        const NS::UInteger tg = plan.total_patches < 64u ? plan.total_patches : 64u;
+        enc->dispatchThreads(MTL::Size(plan.total_patches, 1u, 1u),
+                             MTL::Size(tg ? tg : 1u, 1u, 1u));
+    } else if (native_fac) {
+        std::vector<uint8_t> native_factors;
+        if (packNativeFactors(factors.data(), factor_canon_bytes, plan.total_patches,
+                              plan.factor_stride_bytes, &native_factors)) {
+            memcpy(native_fac->contents(), native_factors.data(),
+                   native_factors.size());
+        }
+    }
 
     stage_buf->release();
     ind_buf->release();
-    fac_buf->release(); /* canonical; native_fac drives Metal topology for now */
+    fac_buf->release(); /* retained by the active compute command buffer */
     if (!native_fac) {
         out_buf->release();
         patch_buf->release();

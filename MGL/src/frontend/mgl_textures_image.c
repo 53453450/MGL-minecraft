@@ -1085,6 +1085,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
         tex->dirty_bits &= ~DIRTY_TEXTURE_DATA;
     } else {
         tex->dirty_bits |= DIRTY_TEXTURE_DATA;
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
     }
     mglTextureViewFamilyWritten(tex);
 

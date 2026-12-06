@@ -104,7 +104,7 @@ int main(void)
     glBindBuffer(GL_COPY_READ_BUFFER, bufs[0]);
     glBufferData(GL_COPY_READ_BUFFER, sizeof(src_data), src_data, GL_STATIC_DRAW);
     glBindBuffer(GL_COPY_WRITE_BUFFER, bufs[1]);
-    glBufferData(GL_COPY_WRITE_BUFFER, sizeof(dst_data), dst_data, GL_STATIC_DRAW);
+    glBufferData(GL_COPY_WRITE_BUFFER, sizeof(dst_data), NULL, GL_STATIC_DRAW);
     glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, sizeof(src_data));
     glFinish();
 

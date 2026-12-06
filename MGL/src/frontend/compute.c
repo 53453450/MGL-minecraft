@@ -108,27 +108,16 @@ void mglDispatchCompute(GLMContext ctx, GLuint num_groups_x, GLuint num_groups_y
     if (mglShouldSkipConditionalRender(ctx))
         return;
 
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state &&
-        (!mglRenderV2OwnsCommit() || mglRenderV2OnlyEnabled())) {
+    if (ctx->fe_recorder && ctx->fe_state) {
         mglContextSyncFeBlocks(ctx,
                                (1u << MGL_BLK_PROGRAM) |
                                (1u << MGL_BLK_RESOURCES) |
                                (1u << MGL_BLK_UNIFORMS));
         (void)mglRecPushDispatch(ctx->fe_recorder, ctx->fe_state,
                                  num_groups_x, num_groups_y, num_groups_z);
-        if (mglRenderV2OnlyEnabled()) {
-            mglComputeMarkWritableImagesAuthoritative(ctx);
-            ctx->tex_write_epoch++;
-            return;
-        }
-    }
-    mglFlushCommandBuffer(ctx);
-    mglFlushPendingFBOClears(ctx, NULL);
-    ctx->tex_write_epoch++;
-    mglRendererDispatchCompute(ctx, num_groups_x, num_groups_y, num_groups_z);
-    if (ctx->sync_strict) {
-        mglFlushCommandBuffer(ctx);
-        mglRendererFlush(ctx, true);
+        mglComputeMarkWritableImagesAuthoritative(ctx);
+        ctx->tex_write_epoch++;
+        return;
     }
 }
 
@@ -181,8 +170,7 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
         return;
     }
 
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state &&
-        (!mglRenderV2OwnsCommit() || mglRenderV2OnlyEnabled())) {
+    if (ctx->fe_recorder && ctx->fe_state) {
         uint32_t rid = mglRenderBufferEnsureV2ResourceId(buf);
         if (rid != MGL_RESOURCE_ID_INVALID) {
             mglContextSyncFeBlocks(ctx,
@@ -191,19 +179,9 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
                                    (1u << MGL_BLK_UNIFORMS));
             (void)mglRecPushDispatchIndirect(ctx->fe_recorder, ctx->fe_state,
                                              (MGLResourceId)rid, (uint32_t)indirect);
-            if (mglRenderV2OnlyEnabled()) {
-                mglComputeMarkWritableImagesAuthoritative(ctx);
-                ctx->tex_write_epoch++;
-                return;
-            }
+            mglComputeMarkWritableImagesAuthoritative(ctx);
+            ctx->tex_write_epoch++;
+            return;
         }
-    }
-    mglFlushCommandBuffer(ctx);
-    mglFlushPendingFBOClears(ctx, NULL);
-    ctx->tex_write_epoch++;
-    mglRendererDispatchComputeIndirect(ctx, indirect);
-    if (ctx->sync_strict) {
-        mglFlushCommandBuffer(ctx);
-        mglRendererFlush(ctx, true);
     }
 }

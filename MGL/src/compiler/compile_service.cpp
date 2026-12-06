@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -76,9 +77,9 @@ bool writeDiskCacheAtomic(const std::string& dir, uint64_t key,
     return true;
 }
 
-uint64_t evictDiskCacheIfNeeded(const std::string& dir, uint64_t max_bytes) {
-    if (dir.empty()) return 0u;
-    std::error_code ec;
+std::optional<uint64_t> evictDiskCacheIfNeeded(const std::string& dir, uint64_t max_bytes) {
+    if (dir.empty()) return std::nullopt;
+    std::error_code dir_ec;
     struct Entry {
         std::filesystem::path path;
         uint64_t size;
@@ -86,14 +87,16 @@ uint64_t evictDiskCacheIfNeeded(const std::string& dir, uint64_t max_bytes) {
     };
     std::vector<Entry> entries;
     uint64_t total = 0u;
-    for (const auto& de : std::filesystem::directory_iterator(dir, ec)) {
-        if (ec) break;
-        if (!de.is_regular_file(ec)) continue;
+    std::filesystem::directory_iterator it(dir, dir_ec);
+    if (dir_ec) return std::nullopt;
+    for (const auto& de : it) {
+        std::error_code entry_ec;
+        if (!de.is_regular_file(entry_ec) || entry_ec) continue;
         if (de.path().extension() != ".mglair") continue;
-        const uint64_t sz = de.file_size(ec);
-        if (ec) continue;
-        const auto mt = de.last_write_time(ec);
-        if (ec) continue;
+        const uint64_t sz = de.file_size(entry_ec);
+        if (entry_ec) continue;
+        const auto mt = de.last_write_time(entry_ec);
+        if (entry_ec) continue;
         entries.push_back({de.path(), sz, mt});
         total += sz;
     }
@@ -138,13 +141,52 @@ struct MGLCompileService {
     std::mutex mutex;
     std::condition_variable queue_cv;
     std::condition_variable done_cv;
+    std::condition_variable disk_evict_cv;
     bool stop = false;
     uint32_t max_active_workers = 4u;
     uint32_t active_workers = 0u;
     uint64_t max_disk_cache_bytes = 256ull * 1024ull * 1024ull;
     uint64_t disk_cache_bytes = 0u;
+    uint64_t disk_bytes_written_during_eviction = 0u;
     bool     disk_cache_bytes_known = false;
     bool     disk_eviction_active = false;
+
+    void driveDiskEviction(bool wait_if_active) {
+        std::unique_lock<std::mutex> lk(mutex);
+        if (wait_if_active) {
+            disk_evict_cv.wait(lk, [this]() { return !disk_eviction_active; });
+        } else if (disk_eviction_active) {
+            return;
+        }
+        if (cache_dir.empty() || max_disk_cache_bytes == 0u ||
+            (disk_cache_bytes_known && disk_cache_bytes <= max_disk_cache_bytes)) {
+            return;
+        }
+        disk_eviction_active = true;
+        while (true) {
+            const uint64_t limit = max_disk_cache_bytes;
+            const std::string dir = cache_dir;
+            disk_bytes_written_during_eviction = 0u;
+            lk.unlock();
+            const auto remaining = evictDiskCacheIfNeeded(dir, limit);
+            lk.lock();
+            if (remaining.has_value()) {
+                disk_cache_bytes = *remaining + disk_bytes_written_during_eviction;
+                disk_cache_bytes_known = true;
+            } else {
+                disk_cache_bytes_known = false;
+                disk_bytes_written_during_eviction = 0u;
+                break;
+            }
+            disk_bytes_written_during_eviction = 0u;
+            if (max_disk_cache_bytes == 0u || disk_cache_bytes <= max_disk_cache_bytes) {
+                break;
+            }
+        }
+        disk_eviction_active = false;
+        lk.unlock();
+        disk_evict_cv.notify_all();
+    }
 
     MGLCompileTicket next_ticket = 1;
     std::deque<std::shared_ptr<JobState>> queue;
@@ -238,27 +280,15 @@ struct MGLCompileService {
                 if (writeDiskCacheAtomic(cache_dir, job->key,
                                          out_bytes, out_size, job->ticket)) {
                     disk_cache_writes.fetch_add(1u, std::memory_order_relaxed);
-                    bool should_evict = false;
-                    uint64_t limit = 0u;
                     {
                         std::lock_guard<std::mutex> lk(mutex);
-                        limit = max_disk_cache_bytes;
-                        if (disk_cache_bytes_known) {
+                        if (disk_eviction_active) {
+                            disk_bytes_written_during_eviction += static_cast<uint64_t>(out_size);
+                        } else if (disk_cache_bytes_known) {
                             disk_cache_bytes += static_cast<uint64_t>(out_size);
                         }
-                        if (limit > 0u && !disk_eviction_active &&
-                            (!disk_cache_bytes_known || disk_cache_bytes > limit)) {
-                            disk_eviction_active = true;
-                            should_evict = true;
-                        }
                     }
-                    if (should_evict) {
-                        const uint64_t remaining = evictDiskCacheIfNeeded(cache_dir, limit);
-                        std::lock_guard<std::mutex> lk(mutex);
-                        disk_cache_bytes = remaining;
-                        disk_cache_bytes_known = true;
-                        disk_eviction_active = false;
-                    }
+                    driveDiskEviction(false);
                 }
             } else {
                 job->success = false;
@@ -411,7 +441,7 @@ bool mglCompileServiceWait(MGLCompileService* svc,
         svc->done_cv.wait(lk, [&job]() {
             return job->done.load(std::memory_order_acquire);
         });
-        svc->tickets.erase(it);
+        svc->tickets.erase(ticket);
     }
 
     out->success = job->success;
@@ -462,17 +492,12 @@ uint32_t mglCompileServiceGetMaxThreads(const MGLCompileService* svc) {
 
 void mglCompileServiceSetDiskCacheLimit(MGLCompileService* svc, uint64_t max_bytes) {
     if (!svc) return;
-    std::string dir;
     {
         std::lock_guard<std::mutex> lk(svc->mutex);
         svc->max_disk_cache_bytes = max_bytes;
-        dir = svc->cache_dir;
     }
     if (max_bytes > 0u) {
-        const uint64_t remaining = evictDiskCacheIfNeeded(dir, max_bytes);
-        std::lock_guard<std::mutex> lk(svc->mutex);
-        svc->disk_cache_bytes = remaining;
-        svc->disk_cache_bytes_known = true;
+        svc->driveDiskEviction(true);
     }
 }
 

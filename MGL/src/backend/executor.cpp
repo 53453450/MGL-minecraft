@@ -16,7 +16,7 @@ extern "C" void mglRenderV2NoteEmulatedMSColor(void* command_buffer,
                                               uint32_t base_slice,
                                               uint32_t samples);
 extern "C" void mglRenderV2FlushEmulatedMSColor(void* command_buffer);
-extern "C" void mglRenderV2BindBindlessHeap(void* renderer, void* encoder);
+extern "C" void* mglRenderV2BindBindlessHeap(void* renderer, void* encoder);
 extern "C" uint64_t mglRenderV2BindlessEpoch(void);
 
 namespace {
@@ -494,11 +494,11 @@ struct MGLExecutor {
                 if (fb_data && fb_data->samples > 1u && resources &&
                     (fb_data->color_attachment_mask & 1u) != 0u &&
                     fb_data->color[0].texture_id != MGL_RESOURCE_ID_INVALID) {
-                    const MGLBackendResource* cres = mglResourceTableGetConst(
+                    void* cm = mglResourceTableGetObject(
                         resources, fb_data->color[0].texture_id);
-                    if (cres && cres->mtl_object) {
+                    if (cm) {
                         mglRenderV2NoteEmulatedMSColor(
-                            current_cb, cres->mtl_object,
+                            current_cb, cm,
                             fb_data->color[0].layer, fb_data->samples);
                     }
                 }
@@ -769,6 +769,9 @@ struct MGLExecutor {
                                 mglEncoderShadowSetBuffer(&shadow, MGL_SHADOW_STAGE_VERTEX,
                                                           kV2VertexAttribBufferBase + i,
                                                           mtl_buf, vtx->bindings[i].offset);
+                                if (kV2VertexAttribBufferBase + i == 22u /* kMGLBindlessHeapBufferIndex */) {
+                                    last_bound_bindless_epoch = 0ull;
+                                }
                                 bound_vtx++;
                             }
                         }
@@ -790,6 +793,7 @@ struct MGLExecutor {
                     if (res_changed) {
                         for (uint32_t i = 0; i < tcount; ++i) {
                             const MGLTextureBindingSlot& ts = rb->texture_slots[i];
+                            if (ts.stage == 2u) continue;
                             const MGLShadowStage stg = (ts.stage == 0u)
                                 ? MGL_SHADOW_STAGE_VERTEX : MGL_SHADOW_STAGE_FRAGMENT;
                             if (ts.flags & 1u) {
@@ -813,6 +817,7 @@ struct MGLExecutor {
                         uint32_t bound_res = 0u;
                         for (uint32_t i = 0; i < bcount; ++i) {
                             const MGLBufferBindingSlot& bs = rb->buffer_slots[i];
+                            if (bs.stage == 2u) continue;
                             const MGLShadowStage stg = (bs.stage == 1u)
                                 ? MGL_SHADOW_STAGE_FRAGMENT : MGL_SHADOW_STAGE_VERTEX;
                             if (bs.buffer_id != MGL_RESOURCE_ID_INVALID) {
@@ -942,8 +947,15 @@ struct MGLExecutor {
         if (shadow.encoder && prog && (prog->flags & (1u << 16)) != 0u) {
             const uint64_t b_epoch = mglRenderV2BindlessEpoch();
             if (b_epoch != 0ull && b_epoch != last_bound_bindless_epoch) {
-                mglRenderV2BindBindlessHeap(hooks.user, shadow.encoder);
-                last_bound_bindless_epoch = b_epoch;
+                void* bh_buf = mglRenderV2BindBindlessHeap(hooks.user, shadow.encoder);
+                if (bh_buf) {
+                    constexpr uint32_t kBindlessHeapSlot = 22u;
+                    mglEncoderShadowSetBuffer(&shadow, MGL_SHADOW_STAGE_FRAGMENT,
+                                              kBindlessHeapSlot, bh_buf, 0u);
+                    mglEncoderShadowSetBuffer(&shadow, MGL_SHADOW_STAGE_VERTEX,
+                                              kBindlessHeapSlot, bh_buf, 0u);
+                    last_bound_bindless_epoch = b_epoch;
+                }
             }
         }
 
@@ -1378,49 +1390,45 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                         static_cast<char *>(cpu) +
                                         offsetof(MGLMeshGSParams, reserved));
                                 }
-                                const MGLBackendResource* pr =
-                                    mglResourceTableGetConst(exec->resources, res);
-                                if (pr && pr->mtl_object) {
+                                void* pm = mglResourceTableGetObject(exec->resources, res);
+                                if (pm) {
                                     mglEncoderShadowSetBuffer(
                                         &exec->shadow, MGL_SHADOW_STAGE_MESH,
                                         MGL_MESH_GS_PARAMS_BUFFER_SLOT,
-                                        pr->mtl_object, off);
+                                        pm, off);
                                 }
                             }
                             if (vi) {
                                 for (uint32_t b = 0; b < 2u && b < MGL_ABI_MAX_VERTEX_BINDINGS; ++b) {
                                     if (vi->bindings[b].buffer_id == MGL_RESOURCE_ID_INVALID)
                                         continue;
-                                    const MGLBackendResource* br =
-                                        mglResourceTableGetConst(exec->resources,
-                                                                 vi->bindings[b].buffer_id);
-                                    if (br && br->mtl_object) {
+                                    void* bm = mglResourceTableGetObject(exec->resources,
+                                                                         vi->bindings[b].buffer_id);
+                                    if (bm) {
                                         mglEncoderShadowSetBuffer(
                                             &exec->shadow, MGL_SHADOW_STAGE_MESH, b,
-                                            br->mtl_object, 0u);
+                                            bm, 0u);
                                     }
                                 }
                                 if (vi->bindings[1].buffer_id == MGL_RESOURCE_ID_INVALID &&
                                     vi->bindings[0].buffer_id != MGL_RESOURCE_ID_INVALID) {
-                                    const MGLBackendResource* br =
-                                        mglResourceTableGetConst(exec->resources,
-                                                                 vi->bindings[0].buffer_id);
-                                    if (br && br->mtl_object) {
+                                    void* bm = mglResourceTableGetObject(exec->resources,
+                                                                         vi->bindings[0].buffer_id);
+                                    if (bm) {
                                         mglEncoderShadowSetBuffer(
                                             &exec->shadow, MGL_SHADOW_STAGE_MESH, 1u,
-                                            br->mtl_object, 0u);
+                                            bm, 0u);
                                     }
                                 }
                                 if (indexed &&
                                     vi->element_buffer_id != MGL_RESOURCE_ID_INVALID) {
-                                    const MGLBackendResource* ib =
-                                        mglResourceTableGetConst(exec->resources,
-                                                                 vi->element_buffer_id);
-                                    if (ib && ib->mtl_object) {
+                                    void* ibm = mglResourceTableGetObject(exec->resources,
+                                                                          vi->element_buffer_id);
+                                    if (ibm) {
                                         mglEncoderShadowSetBuffer(
                                             &exec->shadow, MGL_SHADOW_STAGE_MESH,
                                             MGL_MESH_GS_INDEX_BUFFER_SLOT,
-                                            ib->mtl_object, 0u);
+                                            ibm, 0u);
                                     }
                                 }
                             }
@@ -1439,13 +1447,12 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                                 offsetof(MGLMeshGSParams, reserved) +
                                                 8u) = sbytes;
                                         }
-                                        const MGLBackendResource* br =
-                                            mglResourceTableGetConst(exec->resources, sid);
-                                        if (br && br->mtl_object) {
+                                        void* bm = mglResourceTableGetObject(exec->resources, sid);
+                                        if (bm) {
                                             mglEncoderShadowSetBuffer(
                                                 &exec->shadow, MGL_SHADOW_STAGE_MESH,
                                                 MGL_MESH_GS_SSBO_SLOT,
-                                                br->mtl_object, 0u);
+                                                bm, 0u);
                                         }
                                     }
                                 }
@@ -1457,27 +1464,25 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                     if (uni &&
                                         uni->arena_buffer_id != MGL_RESOURCE_ID_INVALID &&
                                         uni->vs_size > 0u) {
-                                        const MGLBackendResource* ur =
-                                            mglResourceTableGetConst(
-                                                exec->resources, uni->arena_buffer_id);
-                                        if (ur && ur->mtl_object) {
+                                        void* um = mglResourceTableGetObject(
+                                            exec->resources, uni->arena_buffer_id);
+                                        if (um) {
                                             mglEncoderShadowSetBuffer(
                                                 &exec->shadow, MGL_SHADOW_STAGE_MESH,
                                                 MGL_MESH_GS_USUM_SLOT,
-                                                ur->mtl_object, uni->vs_offset);
+                                                um, uni->vs_offset);
                                         }
                                     }
                                 }
                                 if ((meshFlags & (1u << 9)) != 0u) {
                                     uint32_t uid = 0u;
                                     if (mglRenderV2TakeMeshUbo(&uid)) {
-                                        const MGLBackendResource* br =
-                                            mglResourceTableGetConst(exec->resources, uid);
-                                        if (br && br->mtl_object) {
+                                        void* bm = mglResourceTableGetObject(exec->resources, uid);
+                                        if (bm) {
                                             mglEncoderShadowSetBuffer(
                                                 &exec->shadow, MGL_SHADOW_STAGE_MESH,
                                                 MGL_MESH_GS_UBO_SLOT,
-                                                br->mtl_object, 0u);
+                                                bm, 0u);
                                         }
                                     }
                                 }
@@ -1496,43 +1501,39 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                         uint32_t iid = 0u;
                                         if (!mglRenderV2TakeMeshImage(&iid))
                                             break;
-                                        const MGLBackendResource* tr =
-                                            mglResourceTableGetConst(exec->resources, iid);
-                                        if (tr && tr->mtl_object) {
+                                        void* tm = mglResourceTableGetObject(exec->resources, iid);
+                                        if (tm) {
                                             mglEncoderShadowSetTexture(
                                                 &exec->shadow, MGL_SHADOW_STAGE_MESH,
-                                                slots[si], tr->mtl_object);
+                                                slots[si], tm);
                                         }
                                     }
                                 }
                                 if ((meshFlags & (1u << 7)) != 0u) {
                                     uint32_t iid = 0u;
                                     if (mglRenderV2TakeMeshImage(&iid)) {
-                                        const MGLBackendResource* tr =
-                                            mglResourceTableGetConst(exec->resources, iid);
-                                        if (tr && tr->mtl_object) {
+                                        void* tm = mglResourceTableGetObject(exec->resources, iid);
+                                        if (tm) {
                                             mglEncoderShadowSetTexture(
                                                 &exec->shadow, MGL_SHADOW_STAGE_MESH,
-                                                MGL_MESH_GS_IMAGE_SLOT, tr->mtl_object);
+                                                MGL_MESH_GS_IMAGE_SLOT, tm);
                                         }
                                     }
                                 }
                                 if ((meshFlags & (1u << 8)) != 0u) {
                                     uint32_t tid = 0u, sid = 0u;
                                     if (mglRenderV2TakeMeshTex(&tid, &sid)) {
-                                        const MGLBackendResource* tr =
-                                            mglResourceTableGetConst(exec->resources, tid);
-                                        const MGLBackendResource* sr =
-                                            mglResourceTableGetConst(exec->resources, sid);
-                                        if (tr && tr->mtl_object) {
+                                        void* tm = mglResourceTableGetObject(exec->resources, tid);
+                                        void* sm = mglResourceTableGetObject(exec->resources, sid);
+                                        if (tm) {
                                             mglEncoderShadowSetTexture(
                                                 &exec->shadow, MGL_SHADOW_STAGE_MESH,
-                                                MGL_MESH_GS_TEX_SLOT, tr->mtl_object);
+                                                MGL_MESH_GS_TEX_SLOT, tm);
                                         }
-                                        if (sr && sr->mtl_object) {
+                                        if (sm) {
                                             mglEncoderShadowSetSampler(
                                                 &exec->shadow, MGL_SHADOW_STAGE_MESH,
-                                                MGL_MESH_GS_SAMPLER_SLOT, sr->mtl_object);
+                                                MGL_MESH_GS_SAMPLER_SLOT, sm);
                                         }
                                     }
                                 }
@@ -1540,13 +1541,12 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                             if ((op.flags & MGL_PKT_FLAG_MESH_ATOMIC) != 0u && exec->resources) {
                                 uint32_t aid = 0u;
                                 if (mglRenderV2TakeMeshAtomic(&aid)) {
-                                    const MGLBackendResource* ar =
-                                        mglResourceTableGetConst(exec->resources, aid);
-                                    if (ar && ar->mtl_object) {
+                                    void* am = mglResourceTableGetObject(exec->resources, aid);
+                                    if (am) {
                                         mglEncoderShadowSetBuffer(
                                             &exec->shadow, MGL_SHADOW_STAGE_MESH,
                                             MGL_MESH_GS_ATOMIC_BUFFER_SLOT,
-                                            ar->mtl_object, 0u);
+                                            am, 0u);
                                     }
                                 }
                             }
@@ -1564,26 +1564,19 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                             offsetof(MGLMeshGSParams, reserved) + 4u) =
                                             xlimit;
                                     }
-                                    const MGLBackendResource* xr =
-                                        mglResourceTableGetConst(exec->resources, xid);
-                                    if (xr && xr->mtl_object)
-                                        xbuf = xr->mtl_object;
+                                    xbuf = mglResourceTableGetObject(exec->resources, xid);
                                     if (xid1 != 0u) {
-                                        const MGLBackendResource* xr1 =
-                                            mglResourceTableGetConst(exec->resources, xid1);
-                                        if (xr1 && xr1->mtl_object)
-                                            xbuf1 = xr1->mtl_object;
+                                        xbuf1 = mglResourceTableGetObject(exec->resources, xid1);
                                     }
                                 } else if (vi &&
                                            vi->bindings[0].buffer_id != MGL_RESOURCE_ID_INVALID) {
-                                    const MGLBackendResource* br =
-                                        mglResourceTableGetConst(
-                                            exec->resources, vi->bindings[0].buffer_id);
-                                    if (br && br->mtl_object) {
-                                        xbuf = br->mtl_object;
+                                    void* bm = mglResourceTableGetObject(
+                                        exec->resources, vi->bindings[0].buffer_id);
+                                    if (bm) {
+                                        xbuf = bm;
                                         xoff = 0u;
                                         if ((op.flags & MGL_PKT_FLAG_MESH_XFB2) != 0u) {
-                                            xbuf1 = br->mtl_object;
+                                            xbuf1 = bm;
                                             xoff1 = 0u;
                                         }
                                     }
@@ -1612,13 +1605,12 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                 static_cast<uint32_t>(sizeof(MGLMeshGSParams)), 256u,
                                 &res, &off, &cpu) && cpu) {
                             std::memset(cpu, 0, sizeof(MGLMeshGSParams));
-                            const MGLBackendResource* pr =
-                                mglResourceTableGetConst(exec->resources, res);
-                            if (pr && pr->mtl_object) {
+                            void* pm = mglResourceTableGetObject(exec->resources, res);
+                            if (pm) {
                                 mglEncoderShadowSetBuffer(
                                     &exec->shadow, MGL_SHADOW_STAGE_MESH,
                                     MGL_MESH_GS_PARAMS_BUFFER_SLOT,
-                                    pr->mtl_object, off);
+                                    pm, off);
                             }
                         }
                     }
@@ -1672,14 +1664,12 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         op.payload_offset + sizeof(MGLPayloadCopyBuf64) <= payload_size) {
                         const auto* cp = reinterpret_cast<const MGLPayloadCopyBuf64*>(
                             payload_base + op.payload_offset);
-                        const MGLBackendResource* src_r =
-                            mglResourceTableGetConst(exec->resources, cp->src);
-                        const MGLBackendResource* dst_r =
-                            mglResourceTableGetConst(exec->resources, cp->dst);
-                        if (src_r && dst_r && src_r->mtl_object && dst_r->mtl_object && cp->size > 0u) {
+                        void* src_obj = mglResourceTableGetObject(exec->resources, cp->src);
+                        void* dst_obj = mglResourceTableGetObject(exec->resources, cp->dst);
+                        if (src_obj && dst_obj && cp->size > 0u) {
                             exec->hooks.blit_copy_buffer(exec->hooks.user, exec->active_encoder,
-                                                         src_r->mtl_object, cp->src_offset,
-                                                         dst_r->mtl_object, cp->dst_offset,
+                                                         src_obj, cp->src_offset,
+                                                         dst_obj, cp->dst_offset,
                                                          cp->size);
                         }
                     }
@@ -1742,17 +1732,15 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         op.payload_offset + sizeof(MGLPayloadUpdateTex) <= payload_size) {
                         const auto* ut = reinterpret_cast<const MGLPayloadUpdateTex*>(
                             payload_base + op.payload_offset);
-                        const MGLBackendResource* src_r =
-                            mglResourceTableGetConst(exec->resources, ut->src_ring_buf);
-                        const MGLBackendResource* dst_r =
-                            mglResourceTableGetConst(exec->resources, ut->dst_tex);
-                        if (src_r && dst_r && src_r->mtl_object && dst_r->mtl_object &&
+                        void* src_obj = mglResourceTableGetObject(exec->resources, ut->src_ring_buf);
+                        void* dst_obj = mglResourceTableGetObject(exec->resources, ut->dst_tex);
+                        if (src_obj && dst_obj &&
                             ut->width > 0u && ut->height > 0u && ut->depth > 0u) {
                             exec->hooks.blit_update_texture(
                                 exec->hooks.user, exec->active_encoder,
-                                src_r->mtl_object, ut->src_offset,
+                                src_obj, ut->src_offset,
                                 ut->bytes_per_row, ut->bytes_per_image,
-                                dst_r->mtl_object, ut->level, ut->slice,
+                                dst_obj, ut->level, ut->slice,
                                 ut->x, ut->y, ut->z,
                                 ut->width, ut->height, ut->depth);
                         }
@@ -1768,11 +1756,10 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
                     if (exec->hooks.blit_generate_mipmaps && exec->active_encoder &&
                         exec->resources && op.arg0 != MGL_RESOURCE_ID_INVALID) {
-                        const MGLBackendResource* tr =
-                            mglResourceTableGetConst(exec->resources, op.arg0);
-                        if (tr && tr->mtl_object) {
+                        void* tm = mglResourceTableGetObject(exec->resources, op.arg0);
+                        if (tm) {
                             exec->hooks.blit_generate_mipmaps(
-                                exec->hooks.user, exec->active_encoder, tr->mtl_object);
+                                exec->hooks.user, exec->active_encoder, tm);
                         }
                     }
                     exec->stats.blit_copies++;
@@ -1849,9 +1836,8 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
                     if (exec->active_encoder && exec->hooks.dispatch_compute_indirect &&
                         exec->resources && op.arg0 != MGL_RESOURCE_ID_INVALID) {
-                        const MGLBackendResource* ir =
-                            mglResourceTableGetConst(exec->resources, op.arg0);
-                        if (ir && ir->mtl_object) {
+                        void* im = mglResourceTableGetObject(exec->resources, op.arg0);
+                        if (im) {
                             const auto* prog =
                                 (lookup && op.sv.blk[MGL_BLK_PROGRAM] != MGL_BLOCK_ID_INVALID)
                                     ? static_cast<const MGLBlockProgram*>(
@@ -1866,7 +1852,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                     : nullptr;
                             exec->hooks.dispatch_compute_indirect(
                                 exec->hooks.user, exec->active_encoder,
-                                prog, rb, ir->mtl_object, op.arg1);
+                                prog, rb, im, op.arg1);
                         }
                     }
                     exec->stats.compute_dispatches++;
@@ -1887,14 +1873,10 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                             const void* src_mtl = nullptr;
                             const void* dst_mtl = nullptr;
                             if (exec->resources && op.arg0 != MGL_RESOURCE_ID_INVALID) {
-                                const MGLBackendResource* sr =
-                                    mglResourceTableGetConst(exec->resources, op.arg0);
-                                if (sr) src_mtl = sr->mtl_object;
+                                src_mtl = mglResourceTableGetObject(exec->resources, op.arg0);
                             }
                             if (exec->resources && op.arg1 != MGL_RESOURCE_ID_INVALID) {
-                                const MGLBackendResource* dr =
-                                    mglResourceTableGetConst(exec->resources, op.arg1);
-                                if (dr) dst_mtl = dr->mtl_object;
+                                dst_mtl = mglResourceTableGetObject(exec->resources, op.arg1);
                             }
                             exec->hooks.blit_framebuffer_cb(exec->hooks.user, exec->current_cb,
                                                             src_mtl, dst_mtl, bl);
@@ -1911,14 +1893,10 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         const void* src_mtl = nullptr;
                         const void* dst_mtl = nullptr;
                         if (exec->resources && op.arg0 != MGL_RESOURCE_ID_INVALID) {
-                            const MGLBackendResource* sr =
-                                mglResourceTableGetConst(exec->resources, op.arg0);
-                            if (sr) src_mtl = sr->mtl_object;
+                            src_mtl = mglResourceTableGetObject(exec->resources, op.arg0);
                         }
                         if (exec->resources && op.arg1 != MGL_RESOURCE_ID_INVALID) {
-                            const MGLBackendResource* dr =
-                                mglResourceTableGetConst(exec->resources, op.arg1);
-                            if (dr) dst_mtl = dr->mtl_object;
+                            dst_mtl = mglResourceTableGetObject(exec->resources, op.arg1);
                         }
                         exec->hooks.blit_framebuffer(exec->hooks.user, exec->active_encoder,
                                                      src_mtl, dst_mtl, bl);

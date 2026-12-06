@@ -1605,7 +1605,7 @@ extern "C" int mglRenderSparseTextureCommit(void* heap, void* texture,
                             base_tx + ix, base_ty + iy, base_tz + iz, 1, 1, 1);
                         op.textureSlice = 0;
                         op.textureLevel = level;
-                        op.heapOffset = static_cast<NS::UInteger>(slot++);
+                        op.heapOffset = static_cast<NS::UInteger>(slot++ * kMGLSparsePlacementTileBytes);
                         ops.push_back(op);
                     }
                 }
@@ -1620,7 +1620,7 @@ extern "C" int mglRenderSparseTextureCommit(void* heap, void* texture,
                             base_tx + ix, base_ty + iy, 0, 1, 1, 1);
                         op.textureSlice = z + s;
                         op.textureLevel = level;
-                        op.heapOffset = static_cast<NS::UInteger>(slot++);
+                        op.heapOffset = static_cast<NS::UInteger>(slot++ * kMGLSparsePlacementTileBytes);
                         ops.push_back(op);
                     }
                 }

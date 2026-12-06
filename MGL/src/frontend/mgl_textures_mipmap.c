@@ -200,14 +200,34 @@ void generateMipmaps(GLMContext ctx, GLuint texture, GLenum target)
             ptr->dirty_bits |= DIRTY_TEXTURE_DATA;
         }
     }
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_TEX);
 
-    mglRendererGenerateMipmaps(ctx, ptr);
-    if (ctx && ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
-        uint32_t rid = mglRenderTextureV2ResourceId(ptr);
-        if (rid != MGL_RESOURCE_ID_INVALID) {
-            (void)mglRecPushGenerateMipmap(ctx->fe_recorder, (MGLResourceId)rid);
+    /* Single-path v2 mipmap generation when Metal storage already holds the
+     * full mip chain and needs no CPU upload; otherwise drain v2 first so
+     * prior v2 render-to-texture writes land before legacy rebuild/mipgen. */
+    if (!needs_storage_update &&
+        (ptr->dirty_bits & (DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA)) == 0u &&
+        ctx && ctx->fe_recorder && mglRenderTextureHandle(ptr)) {
+        MGLRenderTextureInfo mtlInfo = {0};
+        if (mglRenderGetTextureInfo(mglRenderTextureHandle(ptr), &mtlInfo) == 0) {
+            if (mtlInfo.mipmap_level_count <= 1u) {
+                return;
+            }
+            const uint32_t rid = mglRenderTextureV2ResourceId(ptr);
+            if (rid != MGL_RESOURCE_ID_INVALID) {
+                mglFlushPendingFBOClears(ctx, NULL);
+                if (mglRecPushGenerateMipmap(ctx->fe_recorder,
+                                             (MGLResourceId)rid) == 0) {
+                    return;
+                }
+            }
         }
     }
+    if (ctx && ctx->fe_recorder) {
+        mglRecorderFlush(ctx->fe_recorder);
+        mglRenderV2Drain();
+    }
+    mglRendererGenerateMipmaps(ctx, ptr);
 }
 
 void mglGenerateMipmap(GLMContext ctx, GLenum target)
@@ -287,19 +307,24 @@ void invalidateTexture(GLMContext ctx, Texture *tex)
         mglRenderTextureClearSamplerHandle(tex);
     }
 
-    if (tex->sparse_heap) {
-        mglRenderReleaseMetalObject(tex->sparse_heap);
-        tex->sparse_heap = NULL;
-        tex->sparse_heap_next_tile = 0;
+    /* Keep root sparse storage alive while glTextureView children still
+     * reference it; mglTextureViewUnlink / mglDeleteTextures free it once the
+     * last live view is deleted. */
+    if (tex->view_count == 0u) {
+        if (tex->sparse_heap) {
+            mglRenderReleaseMetalObject(tex->sparse_heap);
+            tex->sparse_heap = NULL;
+            tex->sparse_heap_next_tile = 0;
+        }
+        free(tex->sparse_heap_ranges);
+        tex->sparse_heap_ranges = NULL;
+        tex->sparse_heap_range_count = 0;
+        tex->sparse_heap_range_cap = 0;
+        free(tex->sparse_heap_used);
+        tex->sparse_heap_used = NULL;
+        tex->sparse_heap_used_cap = 0;
+        mglSparseCommitReset(tex);
     }
-    free(tex->sparse_heap_ranges);
-    tex->sparse_heap_ranges = NULL;
-    tex->sparse_heap_range_count = 0;
-    tex->sparse_heap_range_cap = 0;
-    free(tex->sparse_heap_used);
-    tex->sparse_heap_used = NULL;
-    tex->sparse_heap_used_cap = 0;
-    mglSparseCommitReset(tex);
 
     /* release the cached base-level view */
     mglRenderTextureDropBaseLevelView(ctx, tex);

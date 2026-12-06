@@ -733,9 +733,9 @@ void mglBindlessForgetTexture(GLMContext ctx, GLuint texture)
         if (slot->texture != texture) {
             continue;
         }
-        if (slot->resident && ctx->bindless.resident_count > 0u) {
-            ctx->bindless.resident_count--;
-            ctx->bindless.resident_epoch++;
+        if (slot->resident && __atomic_load_n(&ctx->bindless.resident_count, __ATOMIC_RELAXED) > 0u) {
+            __atomic_fetch_sub(&ctx->bindless.resident_count, 1u, __ATOMIC_RELEASE);
+            __atomic_fetch_add(&ctx->bindless.resident_epoch, 1ull, __ATOMIC_RELEASE);
         }
         memset(slot, 0, sizeof(*slot));
     }
@@ -772,12 +772,12 @@ static uint8_t mglBindlessFlagsForTexture(const Texture *tex, GLboolean is_image
 
 uint32_t mglBindlessResidentCount(GLMContext ctx)
 {
-    return ctx ? (uint32_t)ctx->bindless.resident_count : 0u;
+    return ctx ? (uint32_t)__atomic_load_n(&ctx->bindless.resident_count, __ATOMIC_ACQUIRE) : 0u;
 }
 
 uint64_t mglBindlessResidentEpoch(GLMContext ctx)
 {
-    return ctx ? ctx->bindless.resident_epoch : 0ull;
+    return ctx ? __atomic_load_n(&ctx->bindless.resident_epoch, __ATOMIC_ACQUIRE) : 0ull;
 }
 
 void mglBindlessGatherResidentHandles(GLMContext ctx, void *renderer,
@@ -966,8 +966,8 @@ void mglMakeTextureHandleResidentARB(GLMContext ctx, GLuint64 handle)
     }
 
     slot->resident = GL_TRUE;
-    ctx->bindless.resident_count++;
-    ctx->bindless.resident_epoch++;
+    __atomic_fetch_add(&ctx->bindless.resident_count, 1u, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&ctx->bindless.resident_epoch, 1ull, __ATOMIC_RELEASE);
 }
 
 void mglMakeTextureHandleNonResidentARB(GLMContext ctx, GLuint64 handle)
@@ -983,10 +983,10 @@ void mglMakeTextureHandleNonResidentARB(GLMContext ctx, GLuint64 handle)
         return;
     }
     slot->resident = GL_FALSE;
-    if (ctx->bindless.resident_count > 0u) {
-        ctx->bindless.resident_count--;
+    if (__atomic_load_n(&ctx->bindless.resident_count, __ATOMIC_RELAXED) > 0u) {
+        __atomic_fetch_sub(&ctx->bindless.resident_count, 1u, __ATOMIC_RELEASE);
     }
-    ctx->bindless.resident_epoch++;
+    __atomic_fetch_add(&ctx->bindless.resident_epoch, 1ull, __ATOMIC_RELEASE);
 }
 
 GLboolean mglIsTextureHandleResidentARB(GLMContext ctx, GLuint64 handle)

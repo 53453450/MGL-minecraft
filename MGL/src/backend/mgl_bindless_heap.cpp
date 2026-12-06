@@ -277,12 +277,12 @@ extern "C" uint64_t mglRenderV2BindlessEpoch(void)
     return (mglBindlessResidentEpoch(ctx) << 1) | 1ull;
 }
 
-extern "C" void mglRenderV2BindBindlessHeap(void *renderer, void *encoder)
+extern "C" void *mglRenderV2BindBindlessHeap(void *renderer, void *encoder)
 {
     (void)renderer;
     GLMContext ctx = static_cast<GLMContext>(mglRenderV2ActiveContext());
     if (!ctx || !encoder || mglBindlessResidentCount(ctx) == 0u) {
-        return;
+        return nullptr;
     }
     uint64_t heap[kMGLBindlessHeapWordCount];
     void *read_resources[kMGLBindlessHeapCapacity];
@@ -293,12 +293,9 @@ extern "C" void mglRenderV2BindBindlessHeap(void *renderer, void *encoder)
                                  &read_count, rw_resources, &rw_count);
     void *buffer = mglBindlessAcquireHeapBuffer(heap, nullptr);
     if (!buffer) {
-        return;
+        return nullptr;
     }
     auto *enc = static_cast<MTL::RenderCommandEncoder *>(encoder);
-    auto *buf = static_cast<MTL::Buffer *>(buffer);
-    enc->setFragmentBuffer(buf, 0u, kMGLBindlessHeapBufferIndex);
-    enc->setVertexBuffer(buf, 0u, kMGLBindlessHeapBufferIndex);
     const MTL::ResourceUsage read_usage = static_cast<MTL::ResourceUsage>(
         kMGLBindlessUsageSampleRead);
     const MTL::ResourceUsage rw_usage = static_cast<MTL::ResourceUsage>(
@@ -315,6 +312,7 @@ extern "C" void mglRenderV2BindBindlessHeap(void *renderer, void *encoder)
             reinterpret_cast<const MTL::Resource *const *>(rw_resources),
             static_cast<NS::UInteger>(rw_count), rw_usage, stages);
     }
+    return buffer;
 }
 
 extern "C" int mglRenderBindComputeBindlessHeap(void *renderer, GLMContext ctx,

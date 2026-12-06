@@ -1025,6 +1025,7 @@ const void* v2ResolveDSBlock(void* user,
                              const MGLBlockDepthStencil* ds_blk) {
     auto* r = static_cast<mgl::Renderer*>(user);
     if (!r || !r->device || !key) return nullptr;
+    V2AutoreleaseScope arp;
     V2DepthStencilCache& cache = v2DepthStencilCache();
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
@@ -1150,11 +1151,10 @@ void* v2BeginRenderPassFB(void* user,
         MTL::Texture* def_s = nullptr;
         v2DefaultFBState().snapshot(def_c, def_d, def_s);
         if (fb->color[0].texture_id != MGL_RESOURCE_ID_INVALID) {
-            const MGLBackendResource* res =
-                mglResourceTableGetConst(res_tbl, fb->color[0].texture_id);
-            if (res && res->mtl_object) {
+            void* obj = mglResourceTableGetObject(res_tbl, fb->color[0].texture_id);
+            if (obj) {
                 if (def_c) def_c->release();
-                def_c = static_cast<MTL::Texture*>(res->mtl_object);
+                def_c = static_cast<MTL::Texture*>(obj);
                 def_c->retain();
             }
         }
@@ -1216,10 +1216,10 @@ void* v2BeginRenderPassFB(void* user,
         if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
         MGLResourceId tex_id = fb->color[i].texture_id;
         if (tex_id == MGL_RESOURCE_ID_INVALID) continue;
-        const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, tex_id);
-        if (!res || !res->mtl_object) continue;
+        void* obj = mglResourceTableGetObject(res_tbl, tex_id);
+        if (!obj) continue;
         auto* att = rp->colorAttachments()->object(i);
-        auto* tex = static_cast<MTL::Texture*>(res->mtl_object);
+        auto* tex = static_cast<MTL::Texture*>(obj);
         v2SetAttachmentTexture(att, tex, fb->color[i].level, fb->color[i].layer);
         if (fb->color[i].layered && tex->textureType() != MTL::TextureType3D) {
             uint32_t n = static_cast<uint32_t>(tex->arrayLength());
@@ -1243,10 +1243,10 @@ void* v2BeginRenderPassFB(void* user,
     }
 
     if (fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
-        const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->depth.texture_id);
-        if (res && res->mtl_object) {
+        void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id);
+        if (obj) {
             auto* datt = rp->depthAttachment();
-            auto* tex = static_cast<MTL::Texture*>(res->mtl_object);
+            auto* tex = static_cast<MTL::Texture*>(obj);
             v2SetAttachmentTexture(datt, tex, fb->depth.level, fb->depth.layer);
             if (clr_mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) {
                 datt->setLoadAction(MTL::LoadActionClear);
@@ -1262,10 +1262,10 @@ void* v2BeginRenderPassFB(void* user,
     }
 
     if (fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
-        const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->stencil.texture_id);
-        if (res && res->mtl_object) {
+        void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id);
+        if (obj) {
             auto* satt = rp->stencilAttachment();
-            auto* tex = static_cast<MTL::Texture*>(res->mtl_object);
+            auto* tex = static_cast<MTL::Texture*>(obj);
             v2SetAttachmentTexture(satt, tex, fb->stencil.level, fb->stencil.layer);
             if (clr_mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) {
                 satt->setLoadAction(MTL::LoadActionClear);
@@ -1362,6 +1362,7 @@ void v2FlushEmulatedMSColor(void* command_buffer) {
     if (pending.base_slice + count > pending.tex->arrayLength())
         count = (uint32_t)pending.tex->arrayLength() - pending.base_slice;
     if (count <= 1u) return;
+    V2AutoreleaseScope arp;
     MTL::BlitCommandEncoder* enc = pending.cb->blitCommandEncoder();
     if (!enc) return;
     const NS::UInteger w = pending.tex->width();
@@ -1374,7 +1375,6 @@ void v2FlushEmulatedMSColor(void* command_buffer) {
                              MTL::Origin::Make(0, 0, 0));
     }
     enc->endEncoding();
-    enc->release();
 }
 
 void v2EndPass(void* /*user*/, MGLPassKind kind, void* mtl_encoder) {
@@ -1844,6 +1844,7 @@ const void* v2ResolvePSOBlocks(void* user,
                                bool is_mesh_gs) {
     auto* r = static_cast<mgl::Renderer*>(user);
     if (!r || !r->device || !key || !prog) return nullptr;
+    V2AutoreleaseScope arp;
 
     V2PipelineCache& cache = v2PipelineCache();
     {
@@ -1884,8 +1885,12 @@ const void* v2ResolvePSOBlocks(void* user,
                 if (obj_fn) obj_fn->retain();
                 mesh_fn = it->second.mesh_fn;
                 mesh_fn->retain();
-                if (it->second.fs) {
-                    fs = it->second.fs;
+                const bool use_fs_lod_bias = (prog->flags & (1u << 15)) != 0u;
+                MTL::Function* cand_fs = (use_fs_lod_bias && it->second.fs_lod_bias)
+                    ? it->second.fs_lod_bias
+                    : it->second.fs;
+                if (cand_fs) {
+                    fs = cand_fs;
                     fs->retain();
                 }
                 return true;
@@ -1905,9 +1910,15 @@ const void* v2ResolvePSOBlocks(void* user,
                 const uint64_t fs_key = prog->executable_id[4];
                 if (fs_key != 0u && fs_key != prog_key) {
                     auto fit = reg.entries.find(fs_key);
-                    if (fit != reg.entries.end() && fit->second.fs) {
-                        fs = fit->second.fs;
-                        fs->retain();
+                    if (fit != reg.entries.end()) {
+                        const bool use_fs_lod_bias = (prog->flags & (1u << 15)) != 0u;
+                        MTL::Function* cand_fs = (use_fs_lod_bias && fit->second.fs_lod_bias)
+                            ? fit->second.fs_lod_bias
+                            : fit->second.fs;
+                        if (cand_fs) {
+                            fs = cand_fs;
+                            fs->retain();
+                        }
                     }
                 }
             }
@@ -1932,9 +1943,9 @@ const void* v2ResolvePSOBlocks(void* user,
                 if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
                 MTL::PixelFormat pf = MTL::PixelFormatBGRA8Unorm;
                 if (res_tbl && fb->color[i].texture_id != MGL_RESOURCE_ID_INVALID) {
-                    const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->color[i].texture_id);
-                    if (res && res->mtl_object) {
-                        auto* tex = static_cast<MTL::Texture*>(res->mtl_object);
+                    void* obj = mglResourceTableGetObject(res_tbl, fb->color[i].texture_id);
+                    if (obj) {
+                        auto* tex = static_cast<MTL::Texture*>(obj);
                         pf = tex->pixelFormat();
                         if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                     }
@@ -1944,17 +1955,17 @@ const void* v2ResolvePSOBlocks(void* user,
                 if (blend) applyBlendAttachment(ca, blend->attachments[i]);
             }
             if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
-                const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->depth.texture_id);
-                if (res && res->mtl_object) {
-                    auto* tex = static_cast<MTL::Texture*>(res->mtl_object);
+                void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id);
+                if (obj) {
+                    auto* tex = static_cast<MTL::Texture*>(obj);
                     mdesc->setDepthAttachmentPixelFormat(tex->pixelFormat());
                     if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                 }
             }
             if (res_tbl && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
-                const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->stencil.texture_id);
-                if (res && res->mtl_object) {
-                    auto* tex = static_cast<MTL::Texture*>(res->mtl_object);
+                void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id);
+                if (obj) {
+                    auto* tex = static_cast<MTL::Texture*>(obj);
                     mdesc->setStencilAttachmentPixelFormat(tex->pixelFormat());
                     if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                 }
@@ -2185,9 +2196,9 @@ const void* v2ResolvePSOBlocks(void* user,
                 if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
                 MTL::PixelFormat pf = MTL::PixelFormatBGRA8Unorm;
                 if (res_tbl && fb->color[i].texture_id != MGL_RESOURCE_ID_INVALID) {
-                    const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->color[i].texture_id);
-                    if (res && res->mtl_object) {
-                        auto* tex = static_cast<MTL::Texture*>(res->mtl_object);
+                    void* obj = mglResourceTableGetObject(res_tbl, fb->color[i].texture_id);
+                    if (obj) {
+                        auto* tex = static_cast<MTL::Texture*>(obj);
                         pf = tex->pixelFormat();
                         if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                     }
@@ -2197,17 +2208,17 @@ const void* v2ResolvePSOBlocks(void* user,
                 if (blend) applyBlendAttachment(ca, blend->attachments[i]);
             }
             if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
-                const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->depth.texture_id);
-                if (res && res->mtl_object) {
-                    auto* tex = static_cast<MTL::Texture*>(res->mtl_object);
+                void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id);
+                if (obj) {
+                    auto* tex = static_cast<MTL::Texture*>(obj);
                     desc->setDepthAttachmentPixelFormat(tex->pixelFormat());
                     if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                 }
             }
             if (res_tbl && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
-                const MGLBackendResource* res = mglResourceTableGetConst(res_tbl, fb->stencil.texture_id);
-                if (res && res->mtl_object) {
-                    auto* tex = static_cast<MTL::Texture*>(res->mtl_object);
+                void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id);
+                if (obj) {
+                    auto* tex = static_cast<MTL::Texture*>(obj);
                     desc->setStencilAttachmentPixelFormat(tex->pixelFormat());
                     if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                 }
@@ -2252,6 +2263,10 @@ const void* v2ResolvePSOBlocks(void* user,
                     fb->color[i].layered)
                     layered_target = true;
             }
+            if ((fb->depth.texture_id != MGL_RESOURCE_ID_INVALID && fb->depth.layered) ||
+                (fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID && fb->stencil.layered)) {
+                layered_target = true;
+            }
         }
         /* Unspecified topology silently drops point draws. A triangle class
          * rejects a vertex function that writes gl_PointSize, so only points
@@ -2283,8 +2298,10 @@ const void* v2ResolvePSOBlocks(void* user,
                 v2BinaryArchiveCache().addRender(desc);
             }
         }
-        if (!pso && layered_target && key->input_topology != 1u) {
-            desc->setInputPrimitiveTopology(MTL::PrimitiveTopologyClassUnspecified);
+        if (!pso && key->input_topology != 1u) {
+            desc->setInputPrimitiveTopology(
+                layered_target ? MTL::PrimitiveTopologyClassUnspecified
+                               : MTL::PrimitiveTopologyClassTriangle);
             err = nullptr;
             pso = r->device->newRenderPipelineState(desc, &err);
         }
@@ -2329,6 +2346,7 @@ const void* v2ResolvePSOBlocks(void* user,
 
 MTL::ComputePipelineState* v2ResolveComputePSO(mgl::Renderer* r, uint64_t prog_key) {
     if (!r || !r->device || prog_key == 0u) return nullptr;
+    V2AutoreleaseScope arp;
     V2PipelineCache& cache = v2PipelineCache();
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
@@ -2391,19 +2409,18 @@ void v2BindComputeResources(mgl::Renderer* r,
     const uint32_t tcount = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
         ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
     for (uint32_t i = 0; i < tcount; ++i) {
+        if (rb->texture_slots[i].stage != 2u) continue;
         if (rb->texture_slots[i].texture_id != MGL_RESOURCE_ID_INVALID) {
-            const MGLBackendResource* tr =
-                mglResourceTableGetConst(res_tbl, rb->texture_slots[i].texture_id);
-            if (tr && tr->mtl_object) {
-                enc->setTexture(static_cast<MTL::Texture*>(tr->mtl_object),
+            void* tobj = mglResourceTableGetObject(res_tbl, rb->texture_slots[i].texture_id);
+            if (tobj) {
+                enc->setTexture(static_cast<MTL::Texture*>(tobj),
                                 rb->texture_slots[i].metal_slot);
             }
         }
         if (rb->texture_slots[i].sampler_id != MGL_RESOURCE_ID_INVALID) {
-            const MGLBackendResource* sr =
-                mglResourceTableGetConst(res_tbl, rb->texture_slots[i].sampler_id);
-            if (sr && sr->mtl_object) {
-                enc->setSamplerState(static_cast<MTL::SamplerState*>(sr->mtl_object),
+            void* sobj = mglResourceTableGetObject(res_tbl, rb->texture_slots[i].sampler_id);
+            if (sobj) {
+                enc->setSamplerState(static_cast<MTL::SamplerState*>(sobj),
                                      rb->texture_slots[i].metal_slot);
             }
         }
@@ -2411,11 +2428,11 @@ void v2BindComputeResources(mgl::Renderer* r,
     const uint32_t bcount = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
         ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
     for (uint32_t i = 0; i < bcount; ++i) {
+        if (rb->buffer_slots[i].stage != 2u) continue;
         if (rb->buffer_slots[i].buffer_id == MGL_RESOURCE_ID_INVALID) continue;
-        const MGLBackendResource* br =
-            mglResourceTableGetConst(res_tbl, rb->buffer_slots[i].buffer_id);
-        if (br && br->mtl_object) {
-            enc->setBuffer(static_cast<MTL::Buffer*>(br->mtl_object),
+        void* bobj = mglResourceTableGetObject(res_tbl, rb->buffer_slots[i].buffer_id);
+        if (bobj) {
+            enc->setBuffer(static_cast<MTL::Buffer*>(bobj),
                            static_cast<NS::UInteger>(rb->buffer_slots[i].offset),
                            rb->buffer_slots[i].metal_slot);
         }
@@ -2484,6 +2501,7 @@ void v2DispatchComputeIndirect(void* user,
 }
 
 void v2PresentDrawable(void* /*user*/, void* mtl_cb) {
+    V2AutoreleaseScope arp;
     MTL::Drawable* drawable = v2PresentState().take();
     if (!drawable) return;
     if (mtl_cb && mglRenderV2OwnsPresent()) {
@@ -2955,8 +2973,7 @@ uint32_t mglRenderV2PublishDistinctResource(uint32_t current_id,
     MGLResourceTable* tbl = mglV2RuntimeResources(r.v2Runtime);
     if (!tbl) return MGL_RESOURCE_ID_INVALID;
     if (current_id != MGL_RESOURCE_ID_INVALID) {
-        const MGLBackendResource* cur = mglResourceTableGetConst(tbl, current_id);
-        if (cur && cur->mtl_object == mtl_object)
+        if (mglResourceTableGetObject(tbl, current_id) == mtl_object)
             return current_id;
     }
     return mglResourceTableAlloc(tbl, static_cast<MGLResourceKind>(kind),
@@ -3022,9 +3039,13 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
             old.vs = it->second.vs;
             old.fs = it->second.fs;
             old.cs = it->second.cs;
+            old.vs_lod_bias = it->second.vs_lod_bias;
+            old.fs_lod_bias = it->second.fs_lod_bias;
             it->second.vs = vs;
             it->second.fs = fs;
             it->second.cs = cs;
+            it->second.vs_lod_bias = nullptr;
+            it->second.fs_lod_bias = nullptr;
         } else {
             V2ProgramFunctions entry{};
             entry.vs = vs;
@@ -3036,6 +3057,8 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
     if (old.vs) old.vs->release();
     if (old.fs) old.fs->release();
     if (old.cs) old.cs->release();
+    if (old.vs_lod_bias) old.vs_lod_bias->release();
+    if (old.fs_lod_bias) old.fs_lod_bias->release();
 #else
     (void)vs_function;
     (void)fs_function;

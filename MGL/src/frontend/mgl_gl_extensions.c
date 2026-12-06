@@ -6569,6 +6569,7 @@ void mglGetQueryBufferObjecti64v(GLMContext ctx, GLuint id, GLuint buffer, GLenu
 	buf->data.dirty_bits |= DIRTY_BUFFER_DATA;
 	buf->has_initialized_data = GL_TRUE;
 	buf->ever_written = GL_TRUE;
+	mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
 }
 
 void mglGetQueryBufferObjectiv(GLMContext ctx, GLuint id, GLuint buffer, GLenum pname, GLintptr offset)
@@ -6614,6 +6615,7 @@ void mglGetQueryBufferObjectiv(GLMContext ctx, GLuint id, GLuint buffer, GLenum 
 	buf->data.dirty_bits |= DIRTY_BUFFER_DATA;
 	buf->has_initialized_data = GL_TRUE;
 	buf->ever_written = GL_TRUE;
+	mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
 }
 
 void mglGetQueryBufferObjectui64v(GLMContext ctx, GLuint id, GLuint buffer, GLenum pname, GLintptr offset)
@@ -6657,6 +6659,7 @@ void mglGetQueryBufferObjectui64v(GLMContext ctx, GLuint id, GLuint buffer, GLen
 	buf->data.dirty_bits |= DIRTY_BUFFER_DATA;
 	buf->has_initialized_data = GL_TRUE;
 	buf->ever_written = GL_TRUE;
+	mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
 }
 
 void mglGetQueryBufferObjectuiv(GLMContext ctx, GLuint id, GLuint buffer, GLenum pname, GLintptr offset)
@@ -6702,6 +6705,7 @@ void mglGetQueryBufferObjectuiv(GLMContext ctx, GLuint id, GLuint buffer, GLenum
 	buf->data.dirty_bits |= DIRTY_BUFFER_DATA;
 	buf->has_initialized_data = GL_TRUE;
 	buf->ever_written = GL_TRUE;
+	mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
 }
 
 void mglGetQueryIndexediv(GLMContext ctx, GLenum target, GLuint index, GLenum pname, GLint *params)

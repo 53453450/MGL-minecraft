@@ -2170,6 +2170,7 @@ static bool mglBufferSubDataViaV2CoW(GLMContext ctx,
     ptr->v2_pending_blit_write = 0u;
     ptr->cpu_shadow_pending = GL_FALSE;
     mglBufferMarkWrite(ptr, kInitBufferSubData, offset, size, data, src_hash_for_meta);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
     return true;
 }
 
@@ -2480,6 +2481,7 @@ void mglBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr
                            data,
                            src_hash_for_meta);
         mglRendererBufferSubData(ctx, ptr, offset, size, data);
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
     }
 }
 
@@ -2612,6 +2614,7 @@ void mglNamedBufferSubData(GLMContext ctx, GLuint buffer, GLintptr offset, GLsiz
             // use use metal to do the subdata call
             mglRendererBufferSubData(ctx, ptr, offset, size, data);
             ptr->cpu_shadow_pending = GL_FALSE;
+            mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
         }
         else
         {
@@ -2630,6 +2633,7 @@ void mglNamedBufferSubData(GLMContext ctx, GLuint buffer, GLintptr offset, GLsiz
                            data,
                            src_hash_for_meta);
         mglRendererBufferSubData(ctx, ptr, offset, size, data);
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
     }
 }
 
@@ -2758,6 +2762,7 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
         !(dst_buf->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
         !(src_buf->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
         !src_buf->gpu_write_target &&
+        !src_buf->v2_pending_blit_write &&
         src_buf->data.buffer_data != 0 &&
         mgl_range_ok_size_t(readOffset, size, src_buf->data.buffer_size) &&
         !dst_buf->cpu_shadow_pending &&
@@ -3664,6 +3669,7 @@ void mglFlushMappedBufferRange(GLMContext ctx, GLenum target, GLintptr offset, G
     {
         GLintptr absolute_offset = ptr->mapped_offset + offset;
         mglRendererFlushBufferRange(ctx, ptr, absolute_offset, length);
+        mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
         const uint8_t *flush_bytes =
             (const uint8_t *)(uintptr_t)ptr->data.buffer_data + absolute_offset;
         const uint64_t flush_hash =
@@ -3723,6 +3729,7 @@ void mglFlushMappedNamedBufferRange(GLMContext ctx, GLuint buffer, GLintptr offs
 
     GLintptr absolute_offset = ptr->mapped_offset + offset;
     mglRendererFlushBufferRange(ctx, ptr, absolute_offset, length);
+    mglMarkStateDirtyBits(&ctx->state, DIRTY_BUFFER);
     const uint8_t *flush_bytes =
         (const uint8_t *)(uintptr_t)ptr->data.buffer_data + absolute_offset;
     const uint64_t flush_hash =

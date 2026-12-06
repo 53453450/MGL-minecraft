@@ -51,6 +51,7 @@
 #include "mgl_render_api_binding.h" /* mglResolveProgramForStageFromState */
 #include "mgl_shader_abi.h"         /* mglAdvancedBlendEquationIndex */
 #include "mgl_render_api_buffer.h"
+#include "mgl_render_api_program.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_v2.h"
 #include "mgl_draw_issue.h"
@@ -1779,17 +1780,23 @@ static int mglMeshCopyPlainUniform(GLMContext ctx, Program *prog, int32_t out[4]
     return 1;
 }
 
-/* The v2 native tess packet binds no TCS/TES buffers, images or samplers
- * (the resource block only carries VS/FS/CS), so such programs must take the
- * legacy tess stack. */
+/* The v2 native tess packet binds no TCS/TES buffers, uniforms, subroutines,
+ * images, samplers, bindless heaps, or sparse tables (the resource block only
+ * carries VS/FS/CS), so such programs must take the legacy tess stack. */
 static int mglTessStageUsesBoundResources(const Program *prog, int stage)
 {
-    static const int kinds[] = { _UNIFORM_BUFFER_RES, _STORAGE_BUFFER_RES,
-                                 _STORAGE_IMAGE_RES, _SAMPLED_IMAGE_RES,
-                                 _ATOMIC_COUNTER_RES };
+    static const int kinds[] = { _UNIFORM_CONSTANT_RES, _UNIFORM_BUFFER_RES,
+                                 _STORAGE_BUFFER_RES, _STORAGE_IMAGE_RES,
+                                 _SAMPLED_IMAGE_RES, _SEPARATE_IMAGE_RES,
+                                 _SEPARATE_SAMPLERS_RES, _ATOMIC_COUNTER_RES };
     if (!prog) return 0;
     for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
         if (prog->shader_resources_list[stage][kinds[i]].count != 0u) return 1;
+    }
+    if (prog->subroutine_tables[stage].uniform_count != 0u) return 1;
+    if (mglRenderProgramModuleNeedsBindlessHeap(prog, stage) ||
+        mglRenderProgramModuleNeedsSparseResidency(prog, stage)) {
+        return 1;
     }
     return 0;
 }
@@ -2836,6 +2843,102 @@ static int mglV2OnlyExpandMeshDynIndirect(GLMContext ctx, GLenum mode, GLenum ty
                                           const void *indirect, GLsizei drawcount,
                                           GLsizei stride, int arrays);
 
+static bool mglCanUseV2IndirectDraw(GLMContext ctx, GLenum mode, GLenum type,
+                                    bool indexed, bool is_multi)
+{
+    if (!ctx || !ctx->fe_recorder || !ctx->fe_state) return false;
+    switch (mode) {
+        case GL_POINTS:
+        case GL_LINES:
+        case GL_LINE_STRIP:
+        case GL_TRIANGLES:
+        case GL_TRIANGLE_STRIP:
+            break;
+        default:
+            return false;
+    }
+    if (indexed && type != GL_UNSIGNED_SHORT && type != GL_UNSIGNED_INT) {
+        return false;
+    }
+    Program *mono = ctx->state.program;
+    ProgramPipeline *pp = (!mono && ctx->state.program_name == 0u)
+                              ? ctx->state.program_pipeline
+                              : NULL;
+    const bool has_gs = (mono && mono->shader_slots[_GEOMETRY_SHADER]) ||
+                        (pp && pp->stage_programs[_GEOMETRY_SHADER]);
+    const bool has_tcs = (mono && mono->shader_slots[_TESS_CONTROL_SHADER]) ||
+                         (pp && pp->stage_programs[_TESS_CONTROL_SHADER]);
+    const bool has_tes = (mono && mono->shader_slots[_TESS_EVALUATION_SHADER]) ||
+                         (pp && pp->stage_programs[_TESS_EVALUATION_SHADER]);
+    const bool xfb_capturing = (ctx->state.transform_feedback != NULL &&
+                                ctx->state.transform_feedback->active &&
+                                !ctx->state.transform_feedback->paused);
+    if (has_gs || has_tcs || has_tes || xfb_capturing) return false;
+    if (mglDrawHostUsesCullDistance(ctx)) return false;
+    Program *vs = mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
+    if (vs && vs->uses_shader_draw_params) return false;
+    (void)is_multi;
+    return true;
+}
+
+static void mglMarkV2FramebufferDrawWritten(GLMContext ctx)
+{
+    void *renderer = ctx ? ctx->platform_renderer_shell : NULL;
+    const MGLCommandState *cs =
+        renderer ? mglRendererCommandStateFor(renderer) : NULL;
+    if (cs) {
+        mglBatchRtMarkCurrentFramebufferDrawAttachments(renderer, ctx);
+    }
+}
+
+static const uint32_t kMglV2AllRenderBlocksMask =
+    (1u << MGL_BLK_RASTER) | (1u << MGL_BLK_DEPTH_STENCIL) |
+    (1u << MGL_BLK_BLEND) | (1u << MGL_BLK_VIEWPORT) |
+    (1u << MGL_BLK_VERTEX_INPUT) | (1u << MGL_BLK_PROGRAM) |
+    (1u << MGL_BLK_RESOURCES) | (1u << MGL_BLK_UNIFORMS) |
+    (1u << MGL_BLK_FRAMEBUFFER) | (1u << MGL_BLK_MISC);
+
+static bool mglTryV2IndirectDraw(GLMContext ctx, GLenum mode, GLenum type,
+                                 const void *indirect, GLsizei drawcount,
+                                 GLsizei stride, bool indexed)
+{
+    if (drawcount <= 0) return true;
+    if (!mglCanUseV2IndirectDraw(ctx, mode, type, indexed, drawcount > 1)) {
+        return false;
+    }
+    Buffer *ibuf = ctx->state.buffers[_DRAW_INDIRECT_BUFFER];
+    const uint32_t rid = ibuf ? mglRenderBufferEnsureV2ResourceId(ibuf)
+                              : MGL_RESOURCE_ID_INVALID;
+    if (rid == MGL_RESOURCE_ID_INVALID) return false;
+
+    mglContextSyncFeBlocks(ctx, kMglV2AllRenderBlocksMask);
+    mglV2TakePendingClear(ctx);
+
+    uint16_t pkt_flags = 0u;
+    if (indexed) {
+        pkt_flags |= (type == GL_UNSIGNED_INT) ? (uint16_t)MGL_PKT_FLAG_INDEX_U32
+                                               : (uint16_t)MGL_PKT_FLAG_INDEX_U16;
+        if (ctx->caps.primitive_restart || ctx->caps.primitive_restart_fixed_index) {
+            pkt_flags |= (uint16_t)MGL_PKT_FLAG_PRIMITIVE_RESTART;
+        }
+    }
+    const uintptr_t base_off = (uintptr_t)indirect;
+    const uint32_t elem_stride =
+        (stride > 0)
+            ? (uint32_t)stride
+            : (uint32_t)(indexed ? sizeof(DrawElementsIndirectCommand)
+                                 : sizeof(DrawArraysIndirectCommand));
+    for (GLsizei d = 0; d < drawcount; d++) {
+        (void)mglRecPushDrawIndirect(ctx->fe_recorder, ctx->fe_state,
+                                     (uint8_t)mode, pkt_flags,
+                                     (MGLResourceId)rid,
+                                     (uint32_t)(base_off + (uintptr_t)d * elem_stride),
+                                     indexed);
+    }
+    mglMarkV2FramebufferDrawWritten(ctx);
+    return true;
+}
+
 void mglDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirect)
 {
     mglTraceLogExternal("DRAW_ARRAYS_INDIRECT_FRONTEND_ENTRY mode=0x%x indirect=%p program=%u",
@@ -2888,28 +2991,19 @@ void mglDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirect)
     }
     mglRecordPipelineStatsFromIndirect(ctx, mode, indirect, 1, 0, true);
 
+    if (mglTryV2IndirectDraw(ctx, mode, 0, indirect, 1, 0, false)) {
+        return;
+    }
+    if (ctx->fe_recorder) {
+        mglRecorderFlush(ctx->fe_recorder);
+        mglRenderV2Drain();
+    }
     mglFlushCommandBuffer(ctx);
     if (ctx->pending_clear_fbo_count > 0u) {
         mglFlushPendingFBOClears(ctx, (ctx->state.framebuffer));
     }
     mglTraceLogExternal("DRAW_ARRAYS_INDIRECT_FRONTEND_DISPATCH mode=0x%x indirect=%p program=%u",
                         (unsigned)mode, indirect, (unsigned)mglTraceDrawProgram(ctx));
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
-        Buffer *ibuf = (ctx->state.buffers[_DRAW_INDIRECT_BUFFER]);
-        uint32_t rid = mglRenderBufferEnsureV2ResourceId(ibuf);
-        if (rid != MGL_RESOURCE_ID_INVALID) {
-            mglContextSyncFeBlocks(ctx,
-                                   (1u << MGL_BLK_VERTEX_INPUT) |
-                                   (1u << MGL_BLK_PROGRAM) |
-                                   (1u << MGL_BLK_FRAMEBUFFER) |
-                                   (1u << MGL_BLK_RESOURCES) |
-                                   (1u << MGL_BLK_UNIFORMS));
-            (void)mglRecPushDrawIndirect(ctx->fe_recorder, ctx->fe_state,
-                                         (uint8_t)mode, 0u,
-                                         (MGLResourceId)rid,
-                                         (uint32_t)(uintptr_t)indirect, false);
-        }
-    }
     mglRendererDrawArraysIndirect(ctx, mode, indirect);
 }
 
@@ -2978,31 +3072,19 @@ void mglDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, const voi
     }
     mglRecordPipelineStatsFromIndirect(ctx, mode, indirect, 1, 0, false);
 
+    if (mglTryV2IndirectDraw(ctx, mode, type, indirect, 1, 0, true)) {
+        return;
+    }
+    if (ctx->fe_recorder) {
+        mglRecorderFlush(ctx->fe_recorder);
+        mglRenderV2Drain();
+    }
     mglFlushCommandBuffer(ctx);
     if (ctx->pending_clear_fbo_count > 0u) {
         mglFlushPendingFBOClears(ctx, (ctx->state.framebuffer));
     }
     mglTraceLogExternal("DRAW_ELEMENTS_INDIRECT_FRONTEND_DISPATCH mode=0x%x type=0x%x indirect=%p program=%u",
                         (unsigned)mode, (unsigned)type, indirect, (unsigned)mglTraceDrawProgram(ctx));
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state) {
-        Buffer *ibuf = (ctx->state.buffers[_DRAW_INDIRECT_BUFFER]);
-        uint32_t rid = mglRenderBufferEnsureV2ResourceId(ibuf);
-        if (rid != MGL_RESOURCE_ID_INVALID) {
-            mglContextSyncFeBlocks(ctx,
-                                   (1u << MGL_BLK_VERTEX_INPUT) |
-                                   (1u << MGL_BLK_PROGRAM) |
-                                   (1u << MGL_BLK_FRAMEBUFFER) |
-                                   (1u << MGL_BLK_RESOURCES) |
-                                   (1u << MGL_BLK_UNIFORMS));
-            uint16_t pkt_flags = (type == GL_UNSIGNED_INT)
-                                     ? (uint16_t)MGL_PKT_FLAG_INDEX_U32
-                                     : 0u;
-            (void)mglRecPushDrawIndirect(ctx->fe_recorder, ctx->fe_state,
-                                         (uint8_t)mode, pkt_flags,
-                                         (MGLResourceId)rid,
-                                         (uint32_t)(uintptr_t)indirect, true);
-        }
-    }
     mglRendererDrawElementsIndirect(ctx, mode, type, indirect);
 }
 
@@ -3655,6 +3737,9 @@ void mglMultiDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirec
     if (mglV2OnlyExpandMeshDynIndirect(ctx, mode, 0, indirect, drawcount,
                                        stride, 1))
         return;
+    if (mglTryV2IndirectDraw(ctx, mode, 0, indirect, drawcount, stride, false)) {
+        return;
+    }
 
     /* ONLY glClear lives in the packet stream. This draw stays on the
      * legacy tess/GS path, so the clear has to land before that draw. */
@@ -3753,6 +3838,9 @@ void mglMultiDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, cons
     if (mglV2OnlyExpandMeshDynIndirect(ctx, mode, type, indirect, drawcount,
                                        stride, 0))
         return;
+    if (mglTryV2IndirectDraw(ctx, mode, type, indirect, drawcount, stride, true)) {
+        return;
+    }
 
     if (mglRenderV2OnlyEnabled() && ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);

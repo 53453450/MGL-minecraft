@@ -97,11 +97,14 @@ struct MGLEncodeThread {
         while (true) {
             MGLEncodeWorkItem item{};
             bool did_work = false;
+            /* Sample kick_req before draining the ring: any work item pushed
+             * before mglEncodeThreadDrain() bumped kick_req is guaranteed to
+             * be popped and encoded before commitCbIfOpen() publishes kick_done. */
+            const uint64_t cur_kick = kick_req.load(std::memory_order_acquire);
             while (ring.tryPop(item)) {
                 did_work = true;
                 processOne(item);
             }
-            const uint64_t cur_kick = kick_req.load(std::memory_order_acquire);
             if (cur_kick > kick_done.load(std::memory_order_relaxed)) {
                 commitCbIfOpen();
                 kick_done.store(cur_kick, std::memory_order_release);
@@ -117,6 +120,9 @@ struct MGLEncodeThread {
                 break;
             }
             worker_sleeping.store(true, std::memory_order_seq_cst);
+            /* Full fence prevents ARMv8.3 STLR -> LDAPR Store-Load reordering
+             * against ring.empty()'s acquire loads, closing the lost-wakeup window. */
+            std::atomic_thread_fence(std::memory_order_seq_cst);
             if (!ring.empty() ||
                 kick_req.load(std::memory_order_seq_cst) >
                     kick_done.load(std::memory_order_relaxed) ||

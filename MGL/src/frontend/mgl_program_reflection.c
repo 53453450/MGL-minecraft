@@ -558,6 +558,24 @@ void mglRenderProgramSetModuleIsNoopFragment(Program *program, int stage,
         is_noop ? 1u : 0u;
 }
 
+int mglRenderProgramModuleNeedsSparseResidency(const Program *program,
+                                               int stage)
+{
+    return mglProgramModuleView(program, stage)->needs_sparse_residency != 0u;
+}
+
+uint32_t mglRenderProgramModuleSparseResidencyBufferIndex(const Program *program,
+                                                          int stage)
+{
+    return (uint32_t)mglProgramModuleView(program, stage)
+        ->sparse_residency_buffer_index;
+}
+
+int mglRenderProgramModuleNeedsBindlessHeap(const Program *program, int stage)
+{
+    return mglProgramModuleView(program, stage)->needs_bindless_heap != 0u;
+}
+
 /* Evaluate a GLSL constant initializer into up to 16 x 32-bit words.
  * Covers scalar / small-vector literals and constructors used as uniform
  * defaults (CTS `uniform uint id = 2;`). Returns word count, or 0. */

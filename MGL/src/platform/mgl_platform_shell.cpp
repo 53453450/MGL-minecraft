@@ -307,6 +307,12 @@ struct MGLMailboxRing {
         }
     }
 
+    void setSlotSignalValue(int slot, uint64_t ev) {
+        if (slot < 0 || slot >= static_cast<int>(kSlots)) return;
+        std::lock_guard<std::mutex> lk(slotMu);
+        slotSignalValue[slot] = ev;
+    }
+
     void releaseSlot(int slot) {
         if (slot < 0 || slot >= static_cast<int>(kSlots)) return;
         {
@@ -331,7 +337,7 @@ struct MGLMailboxSlotRelease {
 
 struct MGLMailboxPresenter : std::enable_shared_from_this<MGLMailboxPresenter> {
     MGLObjectId metalLayer = NULL;   /* retained CAMetalLayer* */
-    MGLObjectId presentQueue = NULL; /* retained id<MTLCommandQueue> (same queue as render CB) */
+    MGLObjectId presentQueue = NULL; /* retained dedicated present id<MTLCommandQueue> */
     MGLObjectId sharedEvent = NULL;  /* retained id<MTLSharedEvent> */
 
     std::mutex ringMu;
@@ -363,20 +369,14 @@ struct MGLMailboxPresenter : std::enable_shared_from_this<MGLMailboxPresenter> {
     }
 
     void publish(std::shared_ptr<MGLMailboxRing> ring, int slot, uint64_t gen,
-                 uint64_t eventValue, MGLObjectId commandQueue) {
+                 uint64_t eventValue) {
         if (!ring || slot < 0) return;
         MGLMailboxEntry evicted;
-        MGLObjectId oldQueue = NULL;
         {
             std::lock_guard<std::mutex> lk(mailboxMu);
             if (stop.load(std::memory_order_acquire) || gen <= latestPublishedGen) {
                 ring->releaseSlot(slot);
                 return;
-            }
-            if (commandQueue && commandQueue != presentQueue) {
-                objc_retain(commandQueue);
-                oldQueue = presentQueue;
-                presentQueue = commandQueue;
             }
             latestPublishedGen = gen;
             if (pending.ring) {
@@ -387,9 +387,6 @@ struct MGLMailboxPresenter : std::enable_shared_from_this<MGLMailboxPresenter> {
             pending.slot = slot;
             pending.gen = gen;
             pending.eventValue = eventValue;
-        }
-        if (oldQueue) {
-            mglReleaseObject(oldQueue);
         }
         if (evicted.ring) {
             evicted.ring->releaseSlot(evicted.slot);
@@ -607,19 +604,28 @@ mglMailboxEnsurePresenter(MGLObjectId self, MGLObjectId metalLayer)
     }
     MGLObjectId device = mglSend<MGLObjectId>(metalLayer, sel_registerName("device"));
     if (!device) return nullptr;
+    /* Keep a dedicated present command queue separate from the render queue:
+     * present CBs encodeWaitForEvent on sharedEvent before the render CB may
+     * be committed, which would FIFO-deadlock if committed on the same queue. */
+    MGLObjectId pq = mglSend<MGLObjectId>(device, sel_registerName("newCommandQueue"));
+    if (!pq) return nullptr;
     MGLObjectId ev = mglSend<MGLObjectId>(device, sel_registerName("newSharedEvent"));
-    if (!ev) return nullptr;
+    if (!ev) {
+        mglReleaseObject(pq);
+        return nullptr;
+    }
 
     auto p = std::make_shared<MGLMailboxPresenter>();
     p->metalLayer = metalLayer;
     objc_retain(p->metalLayer);
-    p->sharedEvent = ev; /* +1 retained from newSharedEvent */
+    p->presentQueue = pq; /* +1 retained from newCommandQueue */
+    p->sharedEvent = ev;  /* +1 retained from newSharedEvent */
     p->worker = std::thread(&MGLMailboxPresenter::workerMain, p);
     map[(void *)self] = p;
     static std::atomic<bool> s_logged{false};
     if (!s_logged.exchange(true, std::memory_order_relaxed)) {
         fprintf(stderr,
-                "MGL INFO: MGL_MAILBOX_PRESENT=1 active (5-slot offscreen ring + same-queue MTLSharedEvent + async present thread)\n");
+                "MGL INFO: MGL_MAILBOX_PRESENT=1 active (5-slot offscreen ring + cross-queue MTLSharedEvent + async present thread)\n");
     }
     return p;
 }
@@ -779,10 +785,8 @@ extern "C" int mglPlatformShellPresentMailboxDrawable(void *drawable,
                           MGL_SEL(s_encodeSignalEvent, "encodeSignalEvent:value:"),
                           st->presenter->sharedEvent, ev);
         }
-        st->ring->slotSignalValue[st->slot] = ev;
-        static SEL s_commandQueue = NULL;
-        MGLObjectId q = mglSend<MGLObjectId>(cb, MGL_SEL(s_commandQueue, "commandQueue"));
-        st->presenter->publish(st->ring, st->slot, st->gen, ev, q);
+        st->ring->setSlotSignalValue(st->slot, ev);
+        st->presenter->publish(st->ring, st->slot, st->gen, ev);
     } else if (st->ring) {
         st->ring->releaseSlot(st->slot);
     }
@@ -2609,42 +2613,6 @@ void mglRendererFlushDrawBufferLocked(void *renderer, GLMContext glm_ctx)
     if (glm_ctx) {
         mglFlushPendingDraws(glm_ctx);
     }
-}
-
-/* === compute dispatch entries (T5 merge from MGLRenderer+Compute.m) ======
- * The orchestration is the C functions of mgl_compute_dispatch.h; what stays
- * here is the lease/lock frame and the renderer lookup. */
-void mglRendererDispatchCompute(GLMContext glm_ctx,
-                                unsigned int groups_x,
-                                unsigned int groups_y,
-                                unsigned int groups_z)
-{
-    MGLRendererBackendLease backend_lease = {};
-    if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) return;
-    MGLObjectId renderer =
-        (MGLObjectId)(glm_ctx ? glm_ctx->platform_renderer_shell : NULL);
-    if (renderer && glm_ctx) {
-        METAL_LOCK();
-        mglComputeMtlDispatchLocked((void *)renderer, glm_ctx,
-                                    groups_x, groups_y, groups_z);
-        METAL_UNLOCK();
-    }
-    mglRendererBackendEnd(&backend_lease);
-}
-
-void mglRendererDispatchComputeIndirect(GLMContext glm_ctx,
-                                        intptr_t indirect)
-{
-    MGLRendererBackendLease backend_lease = {};
-    if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) return;
-    MGLObjectId renderer =
-        (MGLObjectId)(glm_ctx ? glm_ctx->platform_renderer_shell : NULL);
-    if (renderer && glm_ctx) {
-        METAL_LOCK();
-        mglComputeMtlDispatchIndirectLocked((void *)renderer, glm_ctx, indirect);
-        METAL_UNLOCK();
-    }
-    mglRendererBackendEnd(&backend_lease);
 }
 
 /* === texture binding (T5 merge from MGLRenderer+Binding.m) ==============

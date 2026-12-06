@@ -470,12 +470,6 @@ void mglRendererMultiDrawElementsIndirect(GLMContext context, uint32_t mode,
                                           const void *indirect,
                                           int32_t draw_count,
                                           int32_t stride);
-void mglRendererDispatchCompute(GLMContext context,
-                                uint32_t groups_x,
-                                uint32_t groups_y,
-                                uint32_t groups_z);
-void mglRendererDispatchComputeIndirect(GLMContext context,
-                                        intptr_t indirect);
 void mglRendererBeginSampleQuery(GLMContext context, uint32_t target);
 uint64_t mglRendererEndSampleQuery(GLMContext context);
 void mglRendererBeginTimerQuery(GLMContext context);
