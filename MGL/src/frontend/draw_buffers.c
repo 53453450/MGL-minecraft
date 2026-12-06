@@ -2534,7 +2534,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                 if ((ctx->caps).primitive_restart ||
                     (ctx->caps).primitive_restart_fixed_index)
                     pkt_flags |= (uint16_t)MGL_PKT_FLAG_PRIMITIVE_RESTART;
-                if ((mesh_dyn || mesh_tess) && cmd->baseInstance != 0u) {
+                if (cmd->baseInstance != 0u) {
                     mglRenderV2NoteMeshBase(cmd->baseInstance);
                     pkt_flags |= (uint16_t)MGL_PKT_FLAG_MESH_BASE;
                 }

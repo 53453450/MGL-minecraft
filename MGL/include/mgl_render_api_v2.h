@@ -182,6 +182,26 @@ bool mglRenderV2AllocUniformSlice(uint32_t size,
                                   uint32_t *out_offset,
                                   void **out_cpu_ptr);
 
+/* Convert a GL vertex buffer attribute (GL_DOUBLE, GL_FIXED, int->float,
+ * packed 10_10_10_2 / 10F_11F_11F, BGRA, integer sign) into a v2 UMA upload
+ * slice using mglRenderConvertVertexBuffer. Returns true on success. */
+bool mglRenderV2ConvertVertexBufferSlice(void *source_buffer,
+                                         const void *conversion,
+                                         uint32_t *out_res_id,
+                                         uint32_t *out_offset,
+                                         uint32_t *out_stride);
+
+/* Repack an unaligned-stride/offset GL vertex attribute into a 4-byte-aligned
+ * v2 UMA upload slice so Metal vertex descriptors accept arbitrary GL strides. */
+bool mglRenderV2RepackAlignedVertexSlice(void *source_buffer,
+                                         uint64_t binding_offset,
+                                         uint32_t relative_offset,
+                                         uint32_t src_stride,
+                                         uint32_t elem_bytes,
+                                         uint32_t *out_res_id,
+                                         uint32_t *out_offset,
+                                         uint32_t *out_stride);
+
 /* Control v2 async shader compiler concurrency (glMaxShaderCompilerThreadsKHR). */
 void mglRenderV2SetMaxShaderCompilerThreads(uint32_t count);
 

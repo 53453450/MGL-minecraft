@@ -78,6 +78,7 @@ static void mglSetCurrentVertexAttribFloat(GLMContext ctx,
 	attrib->integer = GL_FALSE;
 	attrib->long_attribute = GL_FALSE;
 	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
+	ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
 }
 
 static void mglSetCurrentVertexAttribInt(GLMContext ctx,
@@ -104,6 +105,7 @@ static void mglSetCurrentVertexAttribInt(GLMContext ctx,
 	attrib->integer = GL_TRUE;
 	attrib->long_attribute = GL_FALSE;
 	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
+	ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
 }
 
 static void mglSetCurrentVertexAttribUInt(GLMContext ctx,
@@ -130,6 +132,7 @@ static void mglSetCurrentVertexAttribUInt(GLMContext ctx,
 	attrib->integer = GL_TRUE;
 	attrib->long_attribute = GL_FALSE;
 	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
+	ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
 }
 
 static void mglSetCurrentVertexAttribDouble(GLMContext ctx,
@@ -156,6 +159,7 @@ static void mglSetCurrentVertexAttribDouble(GLMContext ctx,
 	attrib->integer = GL_FALSE;
 	attrib->long_attribute = GL_TRUE;
 	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
+	ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
 }
 
 /* GL 4.6 §2.3.5 equations 2.1 (unsigned) and 2.2 (signed). */

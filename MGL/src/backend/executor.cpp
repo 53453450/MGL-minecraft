@@ -1144,10 +1144,14 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     }
                     const uint32_t indexed_instances =
                         op.arg1 > 0 ? static_cast<uint32_t>(op.arg1) : 1u;
+                    uint32_t indexed_base_inst = 0u;
+                    if ((op.flags & MGL_PKT_FLAG_MESH_BASE) != 0u) {
+                        (void)mglRenderV2TakeMeshBase(&indexed_base_inst);
+                    }
                     if ((op.flags & MGL_PKT_FLAG_CULL_DISTANCE) &&
                         mglRenderV2IssueCullIndexedDraw(
                             &exec->shadow, op.prim_mode, indexed_instances,
-                            0u)) {
+                            indexed_base_inst)) {
                         exec->invalidateBoundState();
                         exec->stats.draws_issued++;
                         break;
@@ -1160,7 +1164,8 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         if (mglRenderV2IssueEmulatedIndexedDraw(
                                 exec->hooks.user, &exec->shadow, exec->memory_pool,
                                 exec->timeline, op.prim_mode, op.flags, ibo_mtl,
-                                op.arg3, op.arg0, indexed_instances, op.arg2, 0u,
+                                op.arg3, op.arg0, indexed_instances, op.arg2,
+                                indexed_base_inst,
                                 misc ? misc->primitive_restart_enable : 0u,
                                 misc ? ((misc->flags >> 4) & 1u) : 0u,
                                 misc ? misc->primitive_restart_index : 0u)) {
@@ -1177,7 +1182,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                                           op.arg3,
                                                           op.arg1 > 0 ? op.arg1 : 1u,
                                                           op.arg2,
-                                                          0u);
+                                                          indexed_base_inst);
                     exec->stats.draws_issued++;
                     break;
                 }
