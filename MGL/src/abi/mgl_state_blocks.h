@@ -221,7 +221,8 @@ typedef struct MGLBlockFramebuffer {
     uint32_t               is_default_fbo;
     uint32_t               width;
     uint32_t               height;
-    uint32_t               samples;
+    uint16_t               samples;
+    uint16_t               default_layers;
     uint32_t               color_attachment_mask;
     uint32_t               draw_buffer_count;
     MGLColorAttachmentDesc color[MGL_ABI_MAX_COLOR_ATTACHMENTS];

@@ -499,10 +499,13 @@ typedef struct MGLAIRGSGatherParams {
     uint32_t loc_map[32];
     /* Runtime flags for AIR 2.9 Mesh Shader GS (MGL_AIR_GS_FLAG_*). */
     uint32_t mesh_flags;
+    /* Viewport dimensions for point-as-quad fallback at 124-scalar mesh limit. */
+    float    vp_width;
+    float    vp_height;
 } MGLAIRGSGatherParams;
 
-MGL_AIR_STATIC_ASSERT(sizeof(MGLAIRGSGatherParams) == 152u,
-                      "GS gather params is stride + 32-entry map + mesh_flags");
+MGL_AIR_STATIC_ASSERT(sizeof(MGLAIRGSGatherParams) == 160u,
+                      "GS gather params is stride + 32-entry map + mesh_flags + vp");
 MGL_AIR_STATIC_ASSERT(offsetof(MGLAIRGSGatherParams, vertices_per_instance) == 0u,
                       "vertices_per_instance must lead the params");
 MGL_AIR_STATIC_ASSERT(MGL_AIR_GS_SLOT_GATHER == 30u,

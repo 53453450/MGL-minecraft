@@ -1816,7 +1816,8 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             tmp.is_default_fbo = 0u;
             tmp.width = (uint32_t)(fbo->default_width > 0 ? fbo->default_width : 0);
             tmp.height = (uint32_t)(fbo->default_height > 0 ? fbo->default_height : 0);
-            tmp.samples = (uint32_t)(fbo->default_samples > 0 ? fbo->default_samples : 0);
+            tmp.samples = (uint16_t)(fbo->default_samples > 0 ? fbo->default_samples : 0);
+            tmp.default_layers = (uint16_t)(fbo->default_layers > 0 ? fbo->default_layers : 0);
             tmp.color_attachment_mask = (uint32_t)fbo->color_attachment_bitfield;
             tmp.draw_buffer_count = (uint32_t)(fbo->draw_buffer_count > 0
                 ? fbo->draw_buffer_count : 0);

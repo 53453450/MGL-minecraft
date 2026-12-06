@@ -691,7 +691,7 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
         if (strcmp(e->u.var_ref.name, "gl_MaxGeometryTextureImageUnits") == 0)
             return cg.b->getInt32(16);
         if (strcmp(e->u.var_ref.name, "gl_MaxGeometryOutputVertices") == 0)
-            return cg.b->getInt32(1024);
+            return cg.b->getInt32(256);
         if (strcmp(e->u.var_ref.name, "gl_MaxGeometryTotalOutputComponents") == 0)
             return cg.b->getInt32(1024);
         if (strcmp(e->u.var_ref.name, "gl_MaxGeometryUniformComponents") == 0)

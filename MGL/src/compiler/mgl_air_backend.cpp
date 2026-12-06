@@ -2265,7 +2265,6 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         if (mMaxP > 512u) mMaxP = 512u;
         cg.meshMaxVertices = mMaxV;
         cg.meshMaxPrimitives = mMaxP;
-        cg.meshEmitPointSize = (cg.geometryOutputType == MGL_AST_GS_OUT_POINTS);
         cg.meshClipCount =
             (irClipCount > 0u ||
              mglFrontendBuiltinUsed(&mod, tu, "gl_ClipDistance") != 0)
@@ -2273,7 +2272,42 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                 : 0u;
         cg.meshUsesLayer = mglFrontendBuiltinUsed(&mod, tu, "gl_Layer") != 0;
         cg.meshUsesViewport = mglFrontendBuiltinUsed(&mod, tu, "gl_ViewportIndex") != 0;
-        cg.meshUsesPrimId = true; /* always emit air.primitive_id for FS */
+
+        /* Count user varying scalars so we stay within Metal's 124-scalar
+         * mesh vertex+primitive output limit (e.g. max_output_components = 128
+         * emits 30 ivec4s + gl_Position = 124 scalars).  Only emit implicit
+         * point_size / primitive_id outputs when either used by the GS or
+         * budget allows. */
+        uint32_t meshScalars = 4u; /* air.position (float4) */
+        for (VarSym &v : syms) {
+            if (v.kind != VarSym::OUTPUT || v.location == UINT32_MAX ||
+                v.stream != 0)
+                continue;
+            const VaryingExpansion ve = varyingExpansion(v.type);
+            const MType outTy = varyingFieldType(ve.fieldType, /*has_gs=*/true);
+            const uint32_t w = outTy.lanes() * outTy.matrixCols();
+            meshScalars += ve.count * w;
+        }
+        meshScalars += cg.meshClipCount * 2u; /* air.clip_distance + vertex_data copy */
+        if (cg.meshUsesLayer) meshScalars += 1u;
+        if (cg.meshUsesViewport) meshScalars += 1u;
+
+        const bool gsUsesPrimId = mglFrontendBuiltinUsed(&mod, tu, "gl_PrimitiveID") != 0;
+        cg.meshEmitPointSize =
+            (cg.geometryOutputType == MGL_AST_GS_OUT_POINTS) &&
+            (meshScalars + 1u <= 124u);
+        if (cg.meshEmitPointSize) {
+            meshScalars += 1u;
+        } else if (cg.geometryOutputType == MGL_AST_GS_OUT_POINTS) {
+            /* Point GS at the 124-scalar Metal mesh limit cannot add air.point_size;
+             * emit each point as a 2-triangle quad (4 vertices, 2 tris per point). */
+            uint32_t quadV = mMaxV * 4u;
+            if (quadV > 256u) quadV = 256u;
+            cg.meshMaxVertices = quadV;
+            cg.meshMaxPrimitives = (quadV / 4u) * 2u;
+            if (cg.meshMaxPrimitives < 2u) cg.meshMaxPrimitives = 2u;
+        }
+        cg.meshUsesPrimId = gsUsesPrimId || (meshScalars + 2u <= 124u);
 
         /* Assign deterministic 0-based air.mesh_vertex_data indices matching
          * air_metadata.cpp one-for-one. */
@@ -2289,7 +2323,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
             cg.meshClipDataIdx0 = nextDataIdx;
             nextDataIdx += cg.meshClipCount;
         }
-        cg.meshPrimIdDataIdx = nextDataIdx++;
+        cg.meshPrimIdDataIdx = cg.meshUsesPrimId ? nextDataIdx++ : UINT32_MAX;
     } else if (isTESCompute) {
         /* Each work item expands exactly one vertex record. */
         cg.geometryRecordCount = 1u;

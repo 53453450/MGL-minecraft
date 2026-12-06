@@ -362,7 +362,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
         };
         auto mdStr = [&](const char *s) { return llvm::MDString::get(ctx, s); };
         const char *topo =
-            (cg.geometryOutputType == MGL_AST_GS_OUT_POINTS) ? "point"
+            (cg.geometryOutputType == MGL_AST_GS_OUT_POINTS && cg.meshEmitPointSize) ? "point"
           : (cg.geometryOutputType == MGL_AST_GS_OUT_LINE_STRIP) ? "line"
                                                                  : "triangle";
         char airTopo[32];

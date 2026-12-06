@@ -1784,7 +1784,7 @@ static void mglV2TakePendingClear(GLMContext ctx)
         (void)mglRecPushClear(ctx->fe_recorder, ctx->fe_state, &clr);
 }
 
-static int mglMeshCopyPlainUniform(GLMContext ctx, Program *prog, int32_t out[4])
+static int __attribute__((unused)) mglMeshCopyPlainUniform(GLMContext ctx, Program *prog, int32_t out[4])
 {
     unsigned n;
     GLint loc;
@@ -2104,6 +2104,9 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
     Program *mesh_prog_early = mono;
     if (!mesh_prog_early && pp)
         mesh_prog_early = pp->stage_programs[_GEOMETRY_SHADER];
+    /* Unified general AIR 2.9 Metal Mesh Shader GS (mglRenderV2ExecuteGeneralGs)
+     * handles all non-tessellation GS draws (including XFB, queries, layered
+     * depth/stencil, adjacency, strips/loops/fans, and arbitrary resources). */
     int mesh_xfb = 0;
     uint32_t mesh_xfb_rid = 0u;
     uint32_t mesh_xfb_off = 0u;
@@ -2112,7 +2115,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
     uint64_t mesh_xfb_prims = 0u;
     uint32_t mesh_xfb_limit = 0u;
     uint32_t mesh_xfb_verts = 3u;
-    if (xfb_capturing && mglRenderV2OnlyEnabled() && mesh_prog_early &&
+    if (0 && xfb_capturing && mglRenderV2OnlyEnabled() && mesh_prog_early &&
         mesh_prog_early->mesh_gs_xfb_stride != 0u &&
         mesh_prog_early->mesh_gs_out_prims != 0u &&
         has_gs && !has_tcs && !has_tes && !indexed &&
@@ -2287,28 +2290,14 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
              (!mesh_prog->mesh_gs_image || mesh_image_id != 0u) &&
              (!mesh_prog->mesh_gs_tex ||
               (mesh_tex_id != 0u && mesh_smp_id != 0u)));
-        const int mesh_point =
-            mglRenderV2OnlyEnabled() && mesh_prog && mesh_prog->mesh_gs_body &&
-            has_gs && !has_tcs && !has_tes && !xfb_capturing &&
-            (!mesh_prog->mesh_gs_atomic || mesh_atomic_id != 0u) &&
-            mesh_res_ok &&
-            cmd->mode == GL_POINTS && cmd->count == 1 &&
-            (instanced ? cmd->instanceCount : 1) == 1;
-        /* One threadgroup per input primitive. Instances run along Z.
-         * A non-zero indexed base instance is noted beside the packet.
-         * The accepted modes are the ones GL 4.6 §10.4 allows for the
-         * geometry shader's input primitive, including adjacency. */
-        const int mesh_mode_ok = mesh_prog &&
-            mglDrawGsInputModeAccepts(mesh_prog->geometry_input_type, cmd->mode);
+        const int mesh_point = 0;
+        const int mesh_mode_ok = 0;
         int32_t mesh_plain_words[4] = {0};
-        const int mesh_plain_ok =
-            !mesh_prog || mesh_prog->mesh_gs_plain_comps == 0 ||
-            mglMeshCopyPlainUniform(ctx, mesh_prog, mesh_plain_words);
-        const int mesh_dyn =
-            mglRenderV2OnlyEnabled() && mesh_prog && mesh_prog->mesh_gs_dynamic &&
-            has_gs && !has_tcs && !has_tes && !xfb_capturing &&
-            mesh_mode_ok && mesh_plain_ok && mesh_res_ok &&
-            (!mesh_prog->mesh_gs_atomic || mesh_atomic_id != 0u);
+        const int mesh_plain_ok = 0;
+        const int mesh_dyn = 0;
+        (void)mesh_mode_ok;
+        (void)mesh_plain_ok;
+        (void)mesh_plain_words;
         const GLuint patch_verts = (ctx->state.var).patch_vertices
                                        ? (ctx->state.var).patch_vertices
                                        : 3u;
@@ -2684,9 +2673,59 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         }
     }
 
+    /* Pure-v2 general Geometry Shader compute-expansion path (handles all GS
+     * shaders not matched by the narrow mesh_point / mesh_dyn / mesh_xfb fast
+     * paths, including XFB, adjacency, strips/loops/fans, viewport array, and
+     * arbitrary GS resources). */
+    if (has_gs && !has_tcs && !has_tes && mglRenderV2PacketPathEnabled() &&
+        ctx->fe_state) {
+        Program *gs_prog = mono ? mono : (pp ? pp->stage_programs[_GEOMETRY_SHADER] : NULL);
+        Program *fs_prog = mono ? mono : (pp ? pp->stage_programs[_FRAGMENT_SHADER] : NULL);
+        if (gs_prog && vs) {
+            if (!ctx->caps.rasterizer_discard) {
+                mglV2TakePendingClear(ctx);
+            }
+            mglContextSyncFeBlocks(
+                ctx,
+                (1u << MGL_BLK_RASTER) | (1u << MGL_BLK_DEPTH_STENCIL) |
+                (1u << MGL_BLK_BLEND) | (1u << MGL_BLK_VIEWPORT) |
+                (1u << MGL_BLK_VERTEX_INPUT) | (1u << MGL_BLK_PROGRAM) |
+                (1u << MGL_BLK_RESOURCES) | (1u << MGL_BLK_UNIFORMS) |
+                (1u << MGL_BLK_FRAMEBUFFER) | (1u << MGL_BLK_MISC));
+            if (ctx->fe_recorder) mglRecorderFlush(ctx->fe_recorder);
+            const MGLV2ExpansionBlocks gs_blocks = {
+                .vertex_input = &ctx->fe_state->vertex_input,
+                .resources = &ctx->fe_state->resources,
+                .uniforms = &ctx->fe_state->uniforms,
+                .program = &ctx->fe_state->program,
+                .framebuffer = &ctx->fe_state->framebuffer,
+                .blend = &ctx->fe_state->blend,
+                .raster = &ctx->fe_state->raster,
+                .depth_stencil = &ctx->fe_state->depth_stencil,
+                .viewport = &ctx->fe_state->viewport,
+                .misc = &ctx->fe_state->misc,
+            };
+            const uint32_t gs_inst = instanced ? (uint32_t)cmd->instanceCount : 1u;
+            if (mglRenderV2ExecuteGeneralGs(
+                    ctx, &gs_blocks, vs, gs_prog, fs_prog, NULL,
+                    (uint32_t)cmd->mode, (int32_t)cmd->first, (int32_t)cmd->count,
+                    indexed ? 1u : 0u, (uint32_t)cmd->indexType,
+                    (uint64_t)cmd->indexBufferOffset, (int32_t)cmd->baseVertex,
+                    gs_inst, cmd->baseInstance,
+                    NULL, 0u, 0u, 0u)) {
+                void *renderer = ctx->platform_renderer_shell;
+                const MGLCommandState *cs =
+                    renderer ? mglRendererCommandStateFor(renderer) : NULL;
+                if (cs && !ctx->caps.rasterizer_discard)
+                    mglBatchRtMarkCurrentFramebufferDrawAttachments(renderer, ctx);
+                return;
+            }
+        }
+    }
+
     /* All live draw paths (standard, instanced, multi-draw, indirect,
-     * cull-distance, VS-only XFB, Mesh GS, Mesh/Native Tessellation) execute
-     * on the v2 packet engine above. If an unsupported combination reaches
+     * cull-distance, VS-only XFB, Mesh GS, General GS, Mesh/Native Tessellation)
+     * execute on the v2 packet engine above. If an unsupported combination reaches
      * here, validate vertex stage presence and drop cleanly. */
     if (has_gs || cmd->mode == GL_PATCHES) {
         const int hasProgram = (mono != NULL || pp != NULL) ? 1 : 0;

@@ -2236,12 +2236,18 @@ llvm::Value *emitGeometryVertex(Codegen &cg)
         ? cg.lvalues["gl_PrimitiveID"] : cg.geometryPrimitiveId;
 
     /* ---- Direct AIR 2.9 Mesh Shader output (zero intermediate buffer) ---- */
+    const bool pointAsTri =
+        (cg.geometryOutputType == MGL_AST_GS_OUT_POINTS && !cg.meshEmitPointSize);
     llvm::Value *mEmit = cg.b->CreateLoad(i32, cg.meshEmitCountPtr);
     llvm::Value *mVtx = cg.b->CreateLoad(i32, cg.meshVtxCountPtr);
-    const uint32_t maxEmit = std::min(cg.geometryMaxVertices, cg.meshMaxVertices);
+    const uint32_t maxEmit = std::min(cg.geometryMaxVertices,
+                                      pointAsTri ? (cg.meshMaxVertices / 4u) : cg.meshMaxVertices);
+    llvm::Value *vtxNeeded = pointAsTri
+        ? cg.b->CreateAdd(mVtx, cg.b->getInt32(3))
+        : mVtx;
     llvm::Value *canMeshEmit = cg.b->CreateAnd(
         cg.b->CreateICmpULT(mEmit, cg.b->getInt32(maxEmit)),
-        cg.b->CreateICmpULT(mVtx, cg.b->getInt32(cg.meshMaxVertices)));
+        cg.b->CreateICmpULT(vtxNeeded, cg.b->getInt32(cg.meshMaxVertices)));
     llvm::BasicBlock *meshEmitBB =
         llvm::BasicBlock::Create(*cg.ctx, "gs_mesh_emit", cg.fn);
     llvm::BasicBlock *afterMeshBB =
@@ -2249,7 +2255,9 @@ llvm::Value *emitGeometryVertex(Codegen &cg)
     cg.b->CreateCondBr(canMeshEmit, meshEmitBB, afterMeshBB);
 
     cg.b->SetInsertPoint(meshEmitBB);
-    emitMeshGSVertexData(cg, mVtx, pos, pointSize, clipDistances, primIdVal);
+    if (!pointAsTri) {
+        emitMeshGSVertexData(cg, mVtx, pos, pointSize, clipDistances, primIdVal);
+    }
     llvm::FunctionCallee setIndexFn = cg.mod->getOrInsertFunction(
         "air.set_index_mesh",
         llvm::FunctionType::get(voidTy, {cg.meshOut->getType(), i32, i8},
@@ -2289,11 +2297,67 @@ llvm::Value *emitGeometryVertex(Codegen &cg)
         cg.b->CreateCondBr(cg.b->CreateAnd(notCulled, room), ptEmitBB,
                            ptDoneBB);
         cg.b->SetInsertPoint(ptEmitBB);
-        cg.b->CreateCall(setIndexFn,
-                         {cg.meshOut, mPrim, cg.b->CreateTrunc(mVtx, i8)});
-        emitMeshPrimitiveAttrs(cg, mPrim, layer, viewportIndex, primIdVal);
-        cg.b->CreateStore(cg.b->CreateAdd(mPrim, cg.b->getInt32(1)),
-                          cg.meshPrimCountPtr);
+        if (pointAsTri) {
+            /* Expand point into exact gl_PointSize x gl_PointSize screen quad
+             * (2 triangles, 4 vertices) using vp_width/vp_height from gather params. */
+            llvm::Value *px = cg.b->CreateExtractElement(pos, cg.b->getInt32(0));
+            llvm::Value *py = cg.b->CreateExtractElement(pos, cg.b->getInt32(1));
+            llvm::Value *pw = cg.b->CreateExtractElement(pos, cg.b->getInt32(3));
+            llvm::Value *vpW = llvm::ConstantFP::get(f32, 1.0);
+            llvm::Value *vpH = llvm::ConstantFP::get(f32, 1.0);
+            if (cg.geometryGatherParamsPtr) {
+                llvm::Value *wPtr = cg.b->CreateInBoundsGEP(
+                    cg.b->getInt8Ty(), cg.geometryGatherParamsPtr,
+                    cg.b->getInt64(offsetof(MGLAIRGSGatherParams, vp_width)));
+                llvm::Value *hPtr = cg.b->CreateInBoundsGEP(
+                    cg.b->getInt8Ty(), cg.geometryGatherParamsPtr,
+                    cg.b->getInt64(offsetof(MGLAIRGSGatherParams, vp_height)));
+                vpW = cg.b->CreateLoad(f32, cg.b->CreateBitCast(wPtr, f32->getPointerTo(1)));
+                vpH = cg.b->CreateLoad(f32, cg.b->CreateBitCast(hPtr, f32->getPointerTo(1)));
+                vpW = cg.b->CreateSelect(
+                    cg.b->CreateFCmpOGT(vpW, llvm::ConstantFP::get(f32, 0.5)),
+                    vpW, llvm::ConstantFP::get(f32, 1.0));
+                vpH = cg.b->CreateSelect(
+                    cg.b->CreateFCmpOGT(vpH, llvm::ConstantFP::get(f32, 0.5)),
+                    vpH, llvm::ConstantFP::get(f32, 1.0));
+            }
+            llvm::Value *ps = pointSize ? pointSize : llvm::ConstantFP::get(f32, 1.0);
+            llvm::Value *hx = cg.b->CreateFMul(cg.b->CreateFDiv(ps, vpW), pw);
+            llvm::Value *hy = cg.b->CreateFMul(cg.b->CreateFDiv(ps, vpH), pw);
+            llvm::Value *negHx = cg.b->CreateFNeg(hx);
+            llvm::Value *negHy = cg.b->CreateFNeg(hy);
+            auto makeOffPos = [&](llvm::Value *dx, llvm::Value *dy) {
+                llvm::Value *p = cg.b->CreateInsertElement(pos, cg.b->CreateFAdd(px, dx), cg.b->getInt32(0));
+                return cg.b->CreateInsertElement(p, cg.b->CreateFAdd(py, dy), cg.b->getInt32(1));
+            };
+            llvm::Value *v0 = mVtx;
+            llvm::Value *v1 = cg.b->CreateAdd(mVtx, cg.b->getInt32(1));
+            llvm::Value *v2 = cg.b->CreateAdd(mVtx, cg.b->getInt32(2));
+            llvm::Value *v3 = cg.b->CreateAdd(mVtx, cg.b->getInt32(3));
+            emitMeshGSVertexData(cg, v0, makeOffPos(negHx, negHy), pointSize, clipDistances, primIdVal);
+            emitMeshGSVertexData(cg, v1, makeOffPos(hx, negHy), pointSize, clipDistances, primIdVal);
+            emitMeshGSVertexData(cg, v2, makeOffPos(negHx, hy), pointSize, clipDistances, primIdVal);
+            emitMeshGSVertexData(cg, v3, makeOffPos(hx, hy), pointSize, clipDistances, primIdVal);
+            llvm::Value *baseIdx0 = cg.b->CreateMul(mPrim, cg.b->getInt32(3));
+            llvm::Value *p1 = cg.b->CreateAdd(mPrim, cg.b->getInt32(1));
+            llvm::Value *baseIdx1 = cg.b->CreateMul(p1, cg.b->getInt32(3));
+            cg.b->CreateCall(setIndexFn, {cg.meshOut, baseIdx0, cg.b->CreateTrunc(v0, i8)});
+            cg.b->CreateCall(setIndexFn, {cg.meshOut, cg.b->CreateAdd(baseIdx0, cg.b->getInt32(1)), cg.b->CreateTrunc(v1, i8)});
+            cg.b->CreateCall(setIndexFn, {cg.meshOut, cg.b->CreateAdd(baseIdx0, cg.b->getInt32(2)), cg.b->CreateTrunc(v2, i8)});
+            cg.b->CreateCall(setIndexFn, {cg.meshOut, baseIdx1, cg.b->CreateTrunc(v1, i8)});
+            cg.b->CreateCall(setIndexFn, {cg.meshOut, cg.b->CreateAdd(baseIdx1, cg.b->getInt32(1)), cg.b->CreateTrunc(v3, i8)});
+            cg.b->CreateCall(setIndexFn, {cg.meshOut, cg.b->CreateAdd(baseIdx1, cg.b->getInt32(2)), cg.b->CreateTrunc(v2, i8)});
+            emitMeshPrimitiveAttrs(cg, mPrim, layer, viewportIndex, primIdVal);
+            emitMeshPrimitiveAttrs(cg, p1, layer, viewportIndex, primIdVal);
+            cg.b->CreateStore(cg.b->CreateAdd(mPrim, cg.b->getInt32(2)),
+                              cg.meshPrimCountPtr);
+        } else {
+            cg.b->CreateCall(setIndexFn,
+                             {cg.meshOut, mPrim, cg.b->CreateTrunc(mVtx, i8)});
+            emitMeshPrimitiveAttrs(cg, mPrim, layer, viewportIndex, primIdVal);
+            cg.b->CreateStore(cg.b->CreateAdd(mPrim, cg.b->getInt32(1)),
+                              cg.meshPrimCountPtr);
+        }
         cg.b->CreateBr(ptDoneBB);
         cg.b->SetInsertPoint(ptDoneBB);
     } else if (cg.geometryOutputType == MGL_AST_GS_OUT_LINE_STRIP) {
@@ -2381,7 +2445,7 @@ llvm::Value *emitGeometryVertex(Codegen &cg)
         cg.b->CreateStore(curPrevCull1, cg.meshPrevCull0Ptr);
         cg.b->CreateStore(cullDistances, cg.meshPrevCull1Ptr);
     }
-    cg.b->CreateStore(cg.b->CreateAdd(mVtx, cg.b->getInt32(1)),
+    cg.b->CreateStore(cg.b->CreateAdd(mVtx, cg.b->getInt32(pointAsTri ? 4 : 1)),
                       cg.meshVtxCountPtr);
     cg.b->CreateStore(cg.b->CreateAdd(mStrip, cg.b->getInt32(1)),
                       cg.meshStripCountPtr);
