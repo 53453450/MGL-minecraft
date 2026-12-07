@@ -1936,7 +1936,7 @@ static int mglTryV2VsOnlyTransformFeedback(GLMContext ctx,
         return 1;
     }
     if (xfb && xfb->vs_capture_replay) {
-        xfb->vs_capture_replay = GL_FALSE;
+        ctx->state.fe_res_gen++;
         if (out_skip_raster) *out_skip_raster = 0;
         return 1;
     }
@@ -2534,6 +2534,11 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                                             (uint32_t)cmd->count, inst,
                                             (int32_t)cmd->baseVertex,
                                             (uint32_t)cmd->indexBufferOffset);
+            }
+            if (vs_xfb_done && ctx->state.transform_feedback &&
+                ctx->state.transform_feedback->vs_capture_replay) {
+                ctx->state.transform_feedback->vs_capture_replay = GL_FALSE;
+                ctx->state.fe_res_gen++;
             }
         }
         if (v2_owns_draw) {

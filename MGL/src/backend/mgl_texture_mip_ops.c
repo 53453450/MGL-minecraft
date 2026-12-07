@@ -349,9 +349,12 @@ void mglTextureFlushImageUnitSlice(void *renderer, GLMContext glm_ctx,
     }
     const uint64_t level = (uint64_t)iu->level;
     const uint64_t layer = (uint64_t)iu->layer;
-    if (level >= info.mipmap_level_count || layer >= info.depth) {
+    const uint64_t mip_d = (info.depth >> level) > 0u ? (info.depth >> level) : 1u;
+    if (level >= info.mipmap_level_count || layer >= mip_d) {
         return;
     }
+    const uint64_t mip_w = (info.width >> level) > 0u ? (info.width >> level) : 1u;
+    const uint64_t mip_h = (info.height >> level) > 0u ? (info.height >> level) : 1u;
 
     mglRendererEndRenderEncodingLocked(renderer);
     if (!commandState->currentCommandBufferOwner &&
@@ -365,10 +368,10 @@ void mglTextureFlushImageUnitSlice(void *renderer, GLMContext glm_ctx,
     }
     (void)mglRenderBlitCopyTexture(
         blit, staging, 0u, 0u, 0u, 0u, 0u,
-        info.width, info.height, 1u,
+        mip_w, mip_h, 1u,
         dst3d, 0u, level, 0u, 0u, layer);
     (void)mglRenderEndBlitEncoder(blit);
-    mglRenderPassFlushCommandBuffer(renderer, 0);
+    mglRenderPassFlushCommandBuffer(renderer, 1);
 }
 
 /* -prepareImageUnitSlice:unit: */
@@ -397,9 +400,12 @@ void mglTexturePrepareImageUnitSlice(void *renderer, GLMContext glm_ctx,
     }
     const uint64_t level = (uint64_t)iu->level;
     const uint64_t layer = (uint64_t)iu->layer;
-    if (level >= info.mipmap_level_count || layer >= info.depth) {
+    const uint64_t mip_d = (info.depth >> level) > 0u ? (info.depth >> level) : 1u;
+    if (level >= info.mipmap_level_count || layer >= mip_d) {
         return;
     }
+    const uint64_t mip_w = (info.width >> level) > 0u ? (info.width >> level) : 1u;
+    const uint64_t mip_h = (info.height >> level) > 0u ? (info.height >> level) : 1u;
 
     if (mglImageUnitView(iu)) {
         mglTextureFlushImageUnitSlice(renderer, glm_ctx, unit);
@@ -409,8 +415,8 @@ void mglTexturePrepareImageUnitSlice(void *renderer, GLMContext glm_ctx,
     MGLRenderTextureDescriptorState desc = {
         .texture_type = MGLTextureType2D,
         .pixel_format = info.pixel_format,
-        .width = info.width,
-        .height = info.height,
+        .width = mip_w,
+        .height = mip_h,
         .depth = 1u,
         .mipmap_level_count = 1u,
         .sample_count = 1u,
@@ -436,10 +442,10 @@ void mglTexturePrepareImageUnitSlice(void *renderer, GLMContext glm_ctx,
     }
     (void)mglRenderBlitCopyTexture(
         blit, src3d, 0u, level, 0u, 0u, layer,
-        info.width, info.height, 1u,
+        mip_w, mip_h, 1u,
         staging, 0u, 0u, 0u, 0u, 0u);
     (void)mglRenderEndBlitEncoder(blit);
-    mglRenderPassFlushCommandBuffer(renderer, 0);
+    mglRenderPassFlushCommandBuffer(renderer, 1);
 
     mglImageUnitSetView(iu, staging);
 }

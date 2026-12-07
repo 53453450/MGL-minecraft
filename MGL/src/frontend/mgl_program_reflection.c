@@ -906,10 +906,22 @@ void mglSeedUniformInitializers(GLMContext ctx, Program *pptr)
                     (d->init && d->init->kind == MGL_EXPR_INIT_LIST) ||
                     (d->init && d->init->kind == MGL_EXPR_CALL &&
                      d->init->u.call.is_array_ctor);
+                const uint32_t vsz = (d->type && d->type->vec_size >= 2 &&
+                                      d->type->vec_size <= 4)
+                    ? (uint32_t)d->type->vec_size : 1u;
                 switch (base) {
                 case MGL_AST_TYPE_BOOL:
                 case MGL_AST_TYPE_INT:
-                    if (is_array || n > 4u) {
+                    if (is_array) {
+                        if (vsz == 4u && (n % 4u) == 0u)
+                            mglUniform4iv(ctx, loc, (GLsizei)(n / 4u), (const GLint *)words);
+                        else if (vsz == 3u && (n % 3u) == 0u)
+                            mglUniform3iv(ctx, loc, (GLsizei)(n / 3u), (const GLint *)words);
+                        else if (vsz == 2u && (n % 2u) == 0u)
+                            mglUniform2iv(ctx, loc, (GLsizei)(n / 2u), (const GLint *)words);
+                        else
+                            mglUniform1iv(ctx, loc, (GLsizei)n, (const GLint *)words);
+                    } else if (n > 4u) {
                         mglUniform1iv(ctx, loc, (GLsizei)n, (const GLint *)words);
                     } else if (n == 1u) {
                         GLint v;
@@ -924,7 +936,16 @@ void mglSeedUniformInitializers(GLMContext ctx, Program *pptr)
                     }
                     break;
                 case MGL_AST_TYPE_UINT:
-                    if (is_array || n > 4u) {
+                    if (is_array) {
+                        if (vsz == 4u && (n % 4u) == 0u)
+                            mglUniform4uiv(ctx, loc, (GLsizei)(n / 4u), (const GLuint *)words);
+                        else if (vsz == 3u && (n % 3u) == 0u)
+                            mglUniform3uiv(ctx, loc, (GLsizei)(n / 3u), (const GLuint *)words);
+                        else if (vsz == 2u && (n % 2u) == 0u)
+                            mglUniform2uiv(ctx, loc, (GLsizei)(n / 2u), (const GLuint *)words);
+                        else
+                            mglUniform1uiv(ctx, loc, (GLsizei)n, (const GLuint *)words);
+                    } else if (n > 4u) {
                         mglUniform1uiv(ctx, loc, (GLsizei)n,
                                        (const GLuint *)words);
                     } else if (n == 1u) {
@@ -940,7 +961,16 @@ void mglSeedUniformInitializers(GLMContext ctx, Program *pptr)
                     }
                     break;
                 case MGL_AST_TYPE_FLOAT:
-                    if (is_array || n > 4u) {
+                    if (is_array) {
+                        if (vsz == 4u && (n % 4u) == 0u)
+                            mglUniform4fv(ctx, loc, (GLsizei)(n / 4u), (const GLfloat *)words);
+                        else if (vsz == 3u && (n % 3u) == 0u)
+                            mglUniform3fv(ctx, loc, (GLsizei)(n / 3u), (const GLfloat *)words);
+                        else if (vsz == 2u && (n % 2u) == 0u)
+                            mglUniform2fv(ctx, loc, (GLsizei)(n / 2u), (const GLfloat *)words);
+                        else
+                            mglUniform1fv(ctx, loc, (GLsizei)n, (const GLfloat *)words);
+                    } else if (n > 4u) {
                         mglUniform1fv(ctx, loc, (GLsizei)n,
                                       (const GLfloat *)words);
                     } else if (n == 1u) {

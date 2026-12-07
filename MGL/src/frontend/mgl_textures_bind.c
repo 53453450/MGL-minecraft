@@ -32,6 +32,7 @@
 #include <mach/mach_init.h>
 #include <mach/vm_map.h>
 #include <mach/mach_time.h>
+#include "mgl_render_api_v2.h"
 
 #include <errno.h>
 #include <execinfo.h>
@@ -340,7 +341,12 @@ void mglBindImageTexture(GLMContext ctx, GLuint unit, GLuint texture, GLint leve
         ptr->needs_pixel_format_view = GL_TRUE;
         ptr->dirty_bits |= DIRTY_TEXTURE_PARAM;
         if (mglRenderTextureHandle(ptr)) {
-            mglFlushPendingFBOClears(ctx, NULL);
+            if (mglRenderV2PacketPathEnabled()) {
+                mglFlushCommandBuffer(ctx);
+                mglRendererFlush(ctx, true);
+            } else {
+                mglFlushPendingFBOClears(ctx, NULL);
+            }
             mglRendererBindTexture(ctx, ptr);
         }
     }

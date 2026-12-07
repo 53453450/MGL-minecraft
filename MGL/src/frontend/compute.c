@@ -90,10 +90,33 @@ static void mglComputeMarkWritableImagesAuthoritative(GLMContext ctx)
     }
 }
 
+static Program *mglActiveComputeProgram(GLMContext ctx)
+{
+    if (!ctx) {
+        return NULL;
+    }
+    if (ctx->state.program) {
+        Program *p = ctx->state.program;
+        return (p->link_state == MGL_PROGRAM_LINK_OK &&
+                p->shader_slots[_COMPUTE_SHADER]) ? p : NULL;
+    }
+    if (ctx->state.program_pipeline) {
+        Program *p = ctx->state.program_pipeline->stage_programs[_COMPUTE_SHADER];
+        return (p && p->link_state == MGL_PROGRAM_LINK_OK &&
+                p->shader_slots[_COMPUTE_SHADER]) ? p : NULL;
+    }
+    return NULL;
+}
+
 void mglDispatchCompute(GLMContext ctx, GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z)
 {
     if (!ctx)
         return;
+
+    if (!mglActiveComputeProgram(ctx)) {
+        ERROR_RETURN(GL_INVALID_OPERATION);
+        return;
+    }
 
     if (!mglFeValidateDispatchSize(
             ctx->fe_state,
@@ -128,6 +151,11 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
 
     if (!ctx)
         return;
+
+    if (!mglActiveComputeProgram(ctx)) {
+        ERROR_RETURN(GL_INVALID_OPERATION);
+        return;
+    }
 
     if (mglShouldSkipConditionalRender(ctx))
         return;

@@ -1259,23 +1259,130 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         const GLuint cbind = mglBufferPlanClientBindingForElement(ent, res, el);
                         if (cbind >= cap) continue;
                         const BufferBaseTarget *tgt = &btgt_arr[cbind];
-                        if (!tgt->buf) continue;
-                        uint32_t rid = mglRenderBufferEnsureV2ResourceId(tgt->buf);
-                        if (rid == 0u) continue;
-                        if ((tgt->buf->mapped &&
-                             (tgt->buf->access_flags & GL_MAP_COHERENT_BIT) != 0u) ||
-                            (tgt->buf->data.dirty_bits & DIRTY_BUFFER_DATA) != 0u) {
-                            res_has_coherent_mapped = true;
+                        uint32_t rid = 0u;
+                        uint64_t bind_off = 0u;
+                        uint64_t bind_sz = 0u;
+                        if (rtype == _UNIFORM_CONSTANT_RES &&
+                            res->gl_array_size > 1 && ent->element_count == 1u) {
+                            /* Plain uniform arrays store each element in its own
+                             * plain_uniform_buffers[cbind + ai] slot (or bulk at
+                             * cbind when cbind + arraySize exceeds cap). Pack
+                             * into one contiguous Metal-strided slice. */
+                            const uint32_t arr_n = (uint32_t)res->gl_array_size;
+                            uint32_t pack_sz = (res->required_size > 0u)
+                                ? (uint32_t)res->required_size
+                                : (arr_n * 16u);
+                            uint32_t elem_stride = pack_sz / arr_n;
+                            if (elem_stride == 0u) {
+                                elem_stride = 16u;
+                                pack_sz = arr_n * elem_stride;
+                            }
+                            bool any_set = false;
+                            for (uint32_t ai = 0u; ai < arr_n && (cbind + ai) < cap; ai++) {
+                                if (btgt_arr[cbind + ai].buf &&
+                                    btgt_arr[cbind + ai].buf->data.buffer_data &&
+                                    btgt_arr[cbind + ai].buf->size > 0) {
+                                    any_set = true;
+                                    break;
+                                }
+                            }
+                            if (!any_set) continue;
+                            uint32_t s_rid = 0u, s_off = 0u;
+                            void *s_cpu = NULL;
+                            if (!mglRenderV2AllocUniformSlice(pack_sz, 16u, &s_rid, &s_off, &s_cpu) ||
+                                !s_cpu || s_rid == MGL_RESOURCE_ID_INVALID) {
+                                continue;
+                            }
+                            memset(s_cpu, 0, pack_sz);
+                            uint8_t *dst = (uint8_t *)s_cpu;
+                            const BufferBaseTarget *b0 = &btgt_arr[cbind];
+                            if (cbind + arr_n > cap && b0->buf && b0->buf->data.buffer_data &&
+                                b0->buf->size > 0) {
+                                const uint8_t *src =
+                                    (const uint8_t *)(uintptr_t)b0->buf->data.buffer_data;
+                                const uint64_t src_stride = (uint64_t)b0->buf->size / arr_n;
+                                for (uint32_t ai = 0u; ai < arr_n; ai++) {
+                                    const uint64_t soff = (uint64_t)ai * src_stride;
+                                    if (soff >= (uint64_t)b0->buf->size) break;
+                                    uint64_t cpy = src_stride;
+                                    if (cpy > elem_stride) cpy = elem_stride;
+                                    if (soff + cpy > (uint64_t)b0->buf->size)
+                                        cpy = (uint64_t)b0->buf->size - soff;
+                                    memcpy(dst + (size_t)ai * elem_stride, src + soff, (size_t)cpy);
+                                }
+                            } else {
+                                for (uint32_t ai = 0u; ai < arr_n && (cbind + ai) < cap; ai++) {
+                                    const BufferBaseTarget *mb = &btgt_arr[cbind + ai];
+                                    if (!mb->buf || !mb->buf->data.buffer_data || mb->buf->size <= 0)
+                                        continue;
+                                    const uint8_t *src =
+                                        (const uint8_t *)(uintptr_t)mb->buf->data.buffer_data;
+                                    if (ai == 0u && (uint64_t)mb->buf->size >= (uint64_t)pack_sz) {
+                                        memcpy(dst, src, pack_sz);
+                                        break;
+                                    }
+                                    size_t cpy = (size_t)mb->buf->size;
+                                    if (cpy > elem_stride) cpy = elem_stride;
+                                    memcpy(dst + (size_t)ai * elem_stride, src, cpy);
+                                }
+                            }
+                            rid = s_rid;
+                            bind_off = s_off;
+                            bind_sz = pack_sz;
+                            res_uses_arena = true;
+                        } else {
+                            if (!tgt->buf) continue;
+                            bind_off = (uint64_t)(tgt->offset > 0 ? tgt->offset : 0);
+                            bind_sz = (uint64_t)(tgt->size > 0 ? tgt->size : (tgt->buf->size > 0 ? tgt->buf->size : 0));
+                        }
+                        if (rtype == _ATOMIC_COUNTER_RES &&
+                            gl_stages[si] == _VERTEX_SHADER &&
+                            ctx->state.transform_feedback &&
+                            ctx->state.transform_feedback->vs_capture_replay) {
+                            /* VS-only XFB capture already executed this VS
+                             * (including atomicCounter RMW). Bind a throwaway
+                             * slice for the raster replay so counters are not
+                             * incremented twice. */
+                            uint32_t iso_sz = (bind_sz > 0u && bind_sz <= 65536u)
+                                ? (uint32_t)bind_sz : 256u;
+                            if (iso_sz < 64u) iso_sz = 64u;
+                            uint32_t s_rid = 0u, s_off = 0u;
+                            void *s_cpu = NULL;
+                            if (mglRenderV2AllocUniformSlice(iso_sz, 16u, &s_rid, &s_off, &s_cpu) &&
+                                s_cpu && s_rid != MGL_RESOURCE_ID_INVALID) {
+                                memset(s_cpu, 0, iso_sz);
+                                if (tgt->buf->data.buffer_data &&
+                                    tgt->buf->data.buffer_size > bind_off) {
+                                    uint64_t avail = tgt->buf->data.buffer_size - bind_off;
+                                    size_t cpy = (avail < iso_sz) ? (size_t)avail : (size_t)iso_sz;
+                                    memcpy(s_cpu,
+                                           (const uint8_t *)(uintptr_t)tgt->buf->data.buffer_data + bind_off,
+                                           cpy);
+                                }
+                                rid = s_rid;
+                                bind_off = s_off;
+                                bind_sz = iso_sz;
+                                res_uses_arena = true;
+                            }
+                        }
+                        if (rid == 0u) {
+                            rid = mglRenderBufferEnsureV2ResourceId(tgt->buf);
+                            if (rid == 0u) continue;
+                            if ((tgt->buf->mapped &&
+                                 (tgt->buf->access_flags & GL_MAP_COHERENT_BIT) != 0u) ||
+                                (tgt->buf->data.dirty_bits & DIRTY_BUFFER_DATA) != 0u) {
+                                res_has_coherent_mapped = true;
+                            }
                         }
                         tmp.buffer_slots[bcount].buffer_id = (MGLResourceId)rid;
                         tmp.buffer_slots[bcount].metal_slot = (uint16_t)mslot;
                         tmp.buffer_slots[bcount].stage = v2_stages[si];
                         tmp.buffer_slots[bcount].access_kind = akind;
-                        tmp.buffer_slots[bcount].offset = (uint64_t)(tgt->offset > 0 ? tgt->offset : 0);
-                        tmp.buffer_slots[bcount].size = (uint64_t)(tgt->size > 0 ? tgt->size : (tgt->buf->size > 0 ? tgt->buf->size : 0));
+                        tmp.buffer_slots[bcount].offset = bind_off;
+                        tmp.buffer_slots[bcount].size = bind_sz;
                         if (stage_needs_sizes && mslot < 31u && mslot != stage_size_slot) {
                             uint64_t vis = tmp.buffer_slots[bcount].size;
-                            if (tgt->buf->size > 0 && tmp.buffer_slots[bcount].offset < (uint64_t)tgt->buf->size) {
+                            if (tgt->buf && tgt->buf->size > 0 && tmp.buffer_slots[bcount].offset < (uint64_t)tgt->buf->size) {
                                 uint64_t rem = (uint64_t)tgt->buf->size - tmp.buffer_slots[bcount].offset;
                                 if (vis == 0u || vis > rem) vis = rem;
                             }
@@ -1675,6 +1782,9 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             }
             if (pk != 0u) {
                 tmp.executable_id[0] = pk;
+                if (prog->shader_slots[_COMPUTE_SHADER]) {
+                    tmp.executable_id[_COMPUTE_SHADER] = pk;
+                }
             }
             uint32_t pflags = 0u;
             if (prog->linked_program_separable) pflags |= 1u << 0;
@@ -1828,7 +1938,10 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
     if (blk_mask & (1u << MGL_BLK_UNIFORMS)) {
         Program *prog = (ctx->state.program);
         if (!prog && (ctx->state.program_pipeline)) {
-            prog = (ctx->state.program_pipeline)->active_program;
+            ProgramPipeline *upipe = (ctx->state.program_pipeline);
+            prog = upipe->stage_programs[_COMPUTE_SHADER]
+                ? upipe->stage_programs[_COMPUTE_SHADER]
+                : upipe->active_program;
         }
         const GLuint cur_prog_name = prog ? prog->name : 0u;
         const uint64_t cur_epoch = prog ? prog->plain_uniform_mutation_epoch : 0ull;

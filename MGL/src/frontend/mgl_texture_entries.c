@@ -28,6 +28,7 @@
 #include "mgl_region_value.h"
 #include "mgl_render_pass_manager_ops.h"
 #include "mgl_render_pass_sync_ops.h"
+#include "mgl_render_api_v2.h"
 #include "mgl_renderer_backend.h"
 #include "mgl_renderer_state_areas.h"
 #include "mgl_texture_binding_resolve.h"
@@ -153,6 +154,10 @@ void mglRendererSyncTextureBufferFromImage(GLMContext glm_ctx, Texture *texture)
 
 void mglRendererPrepareImageUnitSlice(GLMContext glm_ctx, uint32_t unit)
 {
+    if (glm_ctx && mglRenderV2PacketPathEnabled()) {
+        mglFlushCommandBuffer(glm_ctx);
+        mglRendererFlush(glm_ctx, true);
+    }
     MGLRendererBackendLease backend_lease = {};
     if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) return;
     void *renderer = glm_ctx ? glm_ctx->platform_renderer_shell : NULL;
@@ -164,6 +169,10 @@ void mglRendererPrepareImageUnitSlice(GLMContext glm_ctx, uint32_t unit)
 
 void mglRendererFlushImageUnitSlice(GLMContext glm_ctx, uint32_t unit)
 {
+    if (glm_ctx && mglRenderV2PacketPathEnabled()) {
+        mglFlushCommandBuffer(glm_ctx);
+        mglRendererFlush(glm_ctx, true);
+    }
     MGLRendererBackendLease backend_lease = {};
     if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) return;
     void *renderer = glm_ctx ? glm_ctx->platform_renderer_shell : NULL;

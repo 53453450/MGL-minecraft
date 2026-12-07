@@ -738,6 +738,7 @@ struct MGLExecutor {
                 const bool scissor_from_top = !gl_order && !upper_left;
                 const bool negative_viewport_height =
                     (upper_left != gl_order) || default_lower_left;
+                const uint32_t pass_w = fb_for_scissor ? fb_for_scissor->width : 0u;
                 const uint32_t pass_h = fb_for_scissor ? fb_for_scissor->height : 0u;
                 double vp_dx = 0.0;
                 double vp_dy = 0.0;
@@ -769,6 +770,9 @@ struct MGLExecutor {
                     double vy = src.y;
                     double vw = src.width;
                     double vh = src.height;
+                    if (pass_w > 0u && pass_h > 0u) {
+                        mglRenderClampViewport(&vx, &vy, &vw, &vh, pass_w, pass_h);
+                    }
                     if (viewport_from_top && pass_h > 0u && vh > 0.0) {
                         double my = static_cast<double>(pass_h) - (vy + vh);
                         vy = my < 0.0 ? 0.0 : my;
@@ -794,6 +798,9 @@ struct MGLExecutor {
                     double vy = vp->viewports[0].y;
                     double vw = vp->viewports[0].width;
                     double vh = vp->viewports[0].height;
+                    if (pass_w > 0u && pass_h > 0u) {
+                        mglRenderClampViewport(&vx, &vy, &vw, &vh, pass_w, pass_h);
+                    }
                     if (viewport_from_top && pass_h > 0u) {
                         double my = static_cast<double>(pass_h) - (vy + vh);
                         vy = my < 0.0 ? 0.0 : my;
@@ -1014,19 +1021,21 @@ struct MGLExecutor {
         }
 
         if (fb_for_scissor && resources &&
-            (fb_changed || misc_changed || prog_changed || forced_sample_id >= 0)) {
+            (fb_changed || misc_changed || prog_changed || raster_changed ||
+             uni_changed || forced_sample_id >= 0)) {
             bool origin_lower = false;
             const auto* misc = opBlock<MGLBlockMisc>(op, MGL_BLK_MISC, lookup, block_store);
             if (misc) origin_lower = (misc->flags & (1u << 3)) != 0u;
             /* Same choice as the legacy pass: flip Metal's point coord when
              * the sprite origin and the framebuffer's GL order disagree. */
             const int point_lower_left = (origin_lower != gl_order) ? 1 : 0;
+            const int fragcoord_from_top = (!upper_left && !gl_order) ? 1 : 0;
             uint32_t num_samples = 1u;
             uint32_t sample_buffers = 0u;
             fbSampleParams(fb_for_scissor, num_samples, sample_buffers);
             float frag_params[5];
             mglRenderFillFragCoordSlot(
-                1, 1, fb_for_scissor->height, 0,
+                1, 1, fb_for_scissor->height, fragcoord_from_top,
                 num_samples, sample_buffers,
                 forced_sample_id >= 0 ? 1 : 0,
                 forced_sample_id >= 0 ? static_cast<uint32_t>(forced_sample_id) : 0u,
@@ -1877,8 +1886,14 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                           lookup(block_store, MGL_BLK_RESOURCES,
                                                  op.sv.blk[MGL_BLK_RESOURCES]))
                                     : nullptr;
+                            const auto* uni =
+                                (lookup && op.sv.blk[MGL_BLK_UNIFORMS] != MGL_BLOCK_ID_INVALID)
+                                    ? static_cast<const MGLBlockUniforms*>(
+                                          lookup(block_store, MGL_BLK_UNIFORMS,
+                                                 op.sv.blk[MGL_BLK_UNIFORMS]))
+                                    : nullptr;
                             exec->hooks.dispatch_compute_blocks(
-                                exec->hooks.user, exec->active_encoder, prog, rb,
+                                exec->hooks.user, exec->active_encoder, prog, rb, uni,
                                 op.arg0, op.arg1, op.arg3);
                         } else if (exec->hooks.dispatch_compute) {
                             exec->hooks.dispatch_compute(
@@ -2007,7 +2022,14 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         : MGLHazardAction{false, true, true, exec->active_pass_kind, 0};
                     if (act.need_memory_barrier_buffers || act.need_memory_barrier_textures) {
                         exec->stats.barriers_emitted++;
-                        if (exec->hooks.emit_barrier && exec->active_encoder) {
+                        if (exec->active_pass_kind == MGL_PASS_RENDER) {
+                            /* On Apple TBDR GPUs, renderCommandEncoder->memoryBarrier
+                             * does not flush fragment imageStore/SSBO/atomic writes to
+                             * subsequent vertex/fragment draws across tiles. Ending the
+                             * active render encoder within the same command buffer gives
+                             * full hardware hazard synchronization with zero CPU stall. */
+                            exec->closeActivePass();
+                        } else if (exec->hooks.emit_barrier && exec->active_encoder) {
                             exec->hooks.emit_barrier(exec->hooks.user, exec->active_pass_kind,
                                                      exec->active_encoder,
                                                      act.need_memory_barrier_buffers,
@@ -2086,9 +2108,15 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                           lookup(block_store, MGL_BLK_RESOURCES,
                                                  op.sv.blk[MGL_BLK_RESOURCES]))
                                     : nullptr;
+                            const auto* uni =
+                                (lookup && op.sv.blk[MGL_BLK_UNIFORMS] != MGL_BLOCK_ID_INVALID)
+                                    ? static_cast<const MGLBlockUniforms*>(
+                                          lookup(block_store, MGL_BLK_UNIFORMS,
+                                                 op.sv.blk[MGL_BLK_UNIFORMS]))
+                                    : nullptr;
                             exec->hooks.dispatch_compute_indirect(
                                 exec->hooks.user, exec->active_encoder,
-                                prog, rb, im, op.arg1);
+                                prog, rb, uni, im, op.arg1);
                         }
                     }
                     exec->stats.compute_dispatches++;
@@ -2146,10 +2174,12 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 case MGL_OP_QUERY_COUNTER: {
                     /* Sample queries require Metal's visibilityResultBuffer to
                      * be attached on MTLRenderPassDescriptor before opening the
-                     * render encoder. Close any open pass on QUERY_BEGIN for
-                     * sample targets so subsequent draws open a visibility-
-                     * enabled pass. */
-                    if (op.kind == MGL_OP_QUERY_BEGIN &&
+                     * render encoder. Close any open pass on QUERY_BEGIN so
+                     * subsequent draws open a visibility-enabled pass, and also
+                     * close on QUERY_END so we do not call
+                     * setVisibilityResultMode(Disabled, 0) mid-encoder (which
+                     * zeroes slot 0 on Apple Silicon GPUs). */
+                    if ((op.kind == MGL_OP_QUERY_BEGIN || op.kind == MGL_OP_QUERY_END) &&
                         (op.arg1 == 0x8914u /* GL_SAMPLES_PASSED */ ||
                          op.arg1 == 0x8C2Fu /* GL_ANY_SAMPLES_PASSED */ ||
                          op.arg1 == 0x8D6Au /* GL_ANY_SAMPLES_PASSED_CONSERVATIVE */)) {

@@ -522,10 +522,10 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
                             return false;
                         }
                         /* v2-only clears and draws are a different command
-                         * buffer. Finish the blit before those packets, or
-                         * the later flush copies the pre-clear image back. */
+                         * buffer. Wait for the preservation blit before those
+                         * packets run, or v2 reads an uncopied texture. */
                         if (mglRenderV2OnlyEnabled())
-                            mglRenderPassCommitEncodedCommandBuffer(renderer);
+                            mglRenderPassFlushCommandBuffer(renderer, 1);
                     }
                     /* CPU levels respecified since the old texture was built
                      * still need their upload. */
