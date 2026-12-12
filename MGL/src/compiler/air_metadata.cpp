@@ -18,9 +18,12 @@
 #include <vector>
 
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/DIBuilder.h"
+#include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
@@ -90,6 +93,16 @@ void addModuleFlags(llvm::Module *m) {
     flags->addOperand(flag("air.max_textures", 7, 128));
     flags->addOperand(flag("air.max_read_write_textures", 7, 8));
     flags->addOperand(flag("air.max_samplers", 7, 16));
+
+    /* Source attribution: metalfe names the .metal file here even without -g,
+     * and the debugger shows it as the shader's origin. */
+    {
+        std::string srcName = m->getSourceFileName();
+        if (srcName.empty()) srcName = "mgl_shader";
+        m->getOrInsertNamedMetadata("air.source_file_name")
+            ->addOperand(
+                llvm::MDNode::get(ctx, {llvm::MDString::get(ctx, srcName)}));
+    }
 
     /* Match Apple metalfe's default !air.compile_options shape: each named
      * operand is a one-string MDNode.  The flag alone does not rewrite
@@ -506,6 +519,68 @@ static llvm::MDNode *airStructTypeInfo(llvm::LLVMContext &ctx,
         fields.push_back(llvm::MDString::get(ctx, st->member_names[i]));
     }
     return llvm::MDNode::get(ctx, fields);
+}
+
+/* ---- shader-source attribution (MGL_AIR_DEBUG_LINES) -------------------- */
+
+namespace {
+
+/* One entry per active compile on this thread: the DIBuilder has to stay
+ * alive from the first statement (where DILocations are minted) until the
+ * body is complete, and GLSL helpers compile nested inside the stage. */
+struct AirDebugState {
+    std::unique_ptr<llvm::DIBuilder> dib;
+    llvm::DISubprogram *sp = nullptr;
+};
+
+thread_local std::vector<AirDebugState> gAirDebugStack;
+
+} /* namespace */
+
+void mglAirDebugBegin(Codegen &cg) {
+    if (!cg.mod || !cg.fn) return;
+    if (!mgl_env_flag_enabled("MGL_AIR_DEBUG_LINES")) return;
+    llvm::Module &m = *cg.mod;
+    AirDebugState state;
+    state.dib = std::make_unique<llvm::DIBuilder>(m);
+    std::string fileName = m.getSourceFileName();
+    if (fileName.empty()) fileName = "mgl_shader";
+    llvm::DIFile *file = state.dib->createFile(fileName, "");
+    /* No member types: the profiler only needs file/line/scope, and an empty
+     * subroutine type keeps the helper signature out of the CU. */
+    llvm::DISubroutineType *subTy =
+        state.dib->createSubroutineType(state.dib->getOrCreateTypeArray({}));
+    state.dib->createCompileUnit(llvm::dwarf::DW_LANG_C_plus_plus, file, "MGL",
+                                 false, "", 0, "", llvm::DICompileUnit::FullDebug,
+                                 0, false);
+    state.sp = state.dib->createFunction(
+        file, cg.fn->getName(), cg.fn->getName(), file, 1u, subTy, 1u,
+        llvm::DINode::FlagPrototyped, llvm::DISubprogram::SPFlagDefinition);
+    cg.fn->setSubprogram(state.sp);
+    gAirDebugStack.push_back(std::move(state));
+}
+
+void mglAirDebugLine(Codegen &cg, uint32_t line) {
+    if (gAirDebugStack.empty() || !cg.b || !cg.fn || line == 0u) return;
+    /* Only the stage entry has a DISubprogram; helper bodies keep no location
+     * rather than borrowing the entry's line numbers. */
+    llvm::DISubprogram *sp = cg.fn->getSubprogram();
+    if (!sp) return;
+    cg.b->SetCurrentDebugLocation(
+        llvm::DILocation::get(sp->getContext(), line, 1u, sp));
+}
+
+void mglAirDebugEnd(Codegen &cg) {
+    if (gAirDebugStack.empty()) return;
+    AirDebugState state = std::move(gAirDebugStack.back());
+    gAirDebugStack.pop_back();
+    if (!state.dib) return;
+    if (state.sp) state.dib->finalizeSubprogram(state.sp);
+    state.dib->finalize();
+    /* Without this flag a consumer refuses the CU ("unsupported debug info
+     * version") instead of reading it. */
+    cg.mod->addModuleFlag(llvm::Module::Warning, "Debug Info Version",
+                         llvm::DEBUG_METADATA_VERSION);
 }
 
 int emitAirMetadataAndSerialize(AirMetadataContext &mc) {

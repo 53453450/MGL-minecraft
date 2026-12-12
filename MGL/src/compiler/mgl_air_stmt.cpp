@@ -133,6 +133,9 @@ static bool switchExitUnreachable(llvm::BasicBlock *bbEnd)
 void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
               std::map<std::string, MType> *locals, const AirStmtDeps &deps) {
     if (cg.err) return;
+    /* Every instruction emitted below inherits this line, which is what the
+     * Metal Shader Profiler maps an AGX hotspot back to (MGL_AIR_DEBUG_LINES). */
+    mglAirDebugLine(cg, st->line);
     switch (st->kind) {
     case MGL_STMT_COMPOUND:
         emitCompound(cg, st, mod, locals, deps);

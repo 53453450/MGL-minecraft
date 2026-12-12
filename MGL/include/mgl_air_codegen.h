@@ -512,6 +512,18 @@ struct AirStmtDeps {
 void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
               std::map<std::string, MType> *locals, const AirStmtDeps &deps);
 
+/* Shader-source attribution for the Metal Shader Profiler.  Enabled with
+ * MGL_AIR_DEBUG_LINES=1: the AIR then carries a DICompileUnit, a DISubprogram
+ * for the stage entry and a !dbg line on every statement, so the profiler's
+ * heat map can name the GLSL line a hot AGX instruction came from.  Off by
+ * default (metalfe does not emit it either, and it is only useful while
+ * profiling).  Locations are only attached in functions that own a
+ * DISubprogram -- GLSL helpers have none, so their instructions stay
+ * unattributed rather than claiming the entry's line numbers. */
+void mglAirDebugBegin(Codegen &cg);
+void mglAirDebugLine(Codegen &cg, uint32_t line);
+void mglAirDebugEnd(Codegen &cg);
+
 } /* namespace air */
 } /* namespace mgl */
 

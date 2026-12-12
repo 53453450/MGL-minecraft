@@ -1353,6 +1353,10 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
     cg.mod = &module;
     cg.stage = stage;
     cg.isVS = isVS || isTES;
+    /* Debug locations are minted while the body is emitted, so the compile
+     * unit and the entry subprogram have to exist before the first statement
+     * (no-op unless MGL_AIR_DEBUG_LINES is set). */
+    mglAirDebugBegin(cg);
     cg.pointSize = usesPointSize;
     cg.has_gs = ifaceGs;
     cg.clipDepthZeroToOne = clip_depth_zero_to_one;
@@ -3546,6 +3550,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         fn, controlPointGetter, cg,
         metallib_out, size_out, err_buf, err_cap,
     };
+    mglAirDebugEnd(cg);
     int rc = emitAirMetadataAndSerialize(mc);
     if (own_session)
         mglFrontendSessionDestroy(sess);
