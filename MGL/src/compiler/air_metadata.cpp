@@ -82,6 +82,14 @@ void addModuleFlags(llvm::Module *m) {
     };
     flags->addOperand(flag("wchar_size", 1, 4));
     flags->addOperand(flag("air.max_device_buffers", 7, 31));
+    /* metalfe's full limit block; the driver reads these before accepting an
+     * argument list, and a missing flag is reported as a nameless pipeline
+     * creation failure rather than "too many buffers". */
+    flags->addOperand(flag("air.max_constant_buffers", 7, 31));
+    flags->addOperand(flag("air.max_threadgroup_buffers", 7, 31));
+    flags->addOperand(flag("air.max_textures", 7, 128));
+    flags->addOperand(flag("air.max_read_write_textures", 7, 8));
+    flags->addOperand(flag("air.max_samplers", 7, 16));
 
     /* Match Apple metalfe's default !air.compile_options shape: each named
      * operand is a one-string MDNode.  The flag alone does not rewrite
@@ -215,6 +223,290 @@ using mgl::air::CaptureKind;
 using mgl::air::CompileOptions;
 
 
+
+/* ---- AIR memory metadata (alias scopes / TBAA / parameter attributes) --- */
+
+/* metalfe annotates every buffer access with an alias scope drawn from a
+ * per-function domain (!"air-alias-scopes(<fn>)"), gives each read-only
+ * `constant` buffer its own scope (!"air-alias-scope-arg(<n>)"), groups the
+ * textures/samplers into two more scopes, and cross-links the two sides with
+ * !noalias.  Without that metadata LLVM's AA treats every texture call as a
+ * full memory barrier and cannot move buffer loads across it.
+ *
+ * Deliberately more conservative than metalfe in two places:
+ *   - only `constant` (addrspace(2)) buffers get one scope per argument and
+ *     the "air-buffer-no-alias" parameter attribute.  Writable `device`
+ *     buffers share a single scope, because GL lets one buffer be bound to
+ *     two SSBO blocks; claiming those never alias would be a miscompile.
+ *   - !tbaa is attached to read-only accesses only.  A writable buffer can
+ *     be re-read through a different scalar type (bit casting the stored
+ *     value is fine, re-loading it as another type is not), and a wrong
+ *     TBAA type there turns into a miscompile instead of a missed opt. */
+enum AirPtrKind {
+    AirPtr_None,
+    AirPtr_Const,  /* i8 addrspace(2)*  read-only buffer (uniform block/pack) */
+    AirPtr_Device, /* i8 addrspace(1)*  writable buffer                      */
+    AirPtr_Tex,    /* %struct._texture_* / %struct._image_*                   */
+    AirPtr_Smp,    /* %struct._sampler_t                                      */
+};
+
+static AirPtrKind classifyAirPtr(llvm::Type *ty) {
+    auto *pt = llvm::dyn_cast_or_null<llvm::PointerType>(ty);
+    if (!pt) return AirPtr_None;
+    llvm::Type *pointee = pt->getPointerElementType();
+    if (pointee->isIntegerTy(8))
+        return pt->getAddressSpace() == 2u ? AirPtr_Const : AirPtr_Device;
+    if (auto *st = llvm::dyn_cast<llvm::StructType>(pointee)) {
+        llvm::StringRef n = st->hasName() ? st->getName() : llvm::StringRef();
+        if (n.contains("sampler")) return AirPtr_Smp;
+        if (n.contains("texture") || n.contains("image")) return AirPtr_Tex;
+    }
+    return AirPtr_None;
+}
+
+/* distinct !{!self, !domain?, !"name"} -- the shape alias scopes are built
+ * from.  The temporary is how the self reference is spelled in LLVM: the
+ * node cannot name itself while it is being created. */
+static llvm::MDNode *airSelfDistinct(llvm::LLVMContext &ctx,
+                                     llvm::MDNode *domain,
+                                     const std::string &name) {
+    llvm::TempMDTuple tmp = llvm::MDNode::getTemporary(ctx, {});
+    llvm::SmallVector<llvm::Metadata *, 3> ops;
+    ops.push_back(tmp.get());
+    if (domain) ops.push_back(domain);
+    ops.push_back(llvm::MDString::get(ctx, name));
+    llvm::MDNode *node = llvm::MDNode::getDistinct(ctx, ops);
+    tmp->replaceAllUsesWith(node);
+    return node;
+}
+
+/* Walk a buffer pointer back to the argument it was derived from, through
+ * the byte GEP + bitcast chains bufferLoad()/bufferStore() emit. */
+static llvm::Value *airRootPointer(llvm::Value *v, AirPtrKind *kindOut) {
+    unsigned guard = 0;
+    while (v && guard++ < 64u) {
+        if (auto *bc = llvm::dyn_cast<llvm::BitCastInst>(v)) {
+            v = bc->getOperand(0);
+            continue;
+        }
+        if (auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(v)) {
+            v = gep->getPointerOperand();
+            continue;
+        }
+        if (auto *ac = llvm::dyn_cast<llvm::AddrSpaceCastInst>(v)) {
+            v = ac->getOperand(0);
+            continue;
+        }
+        if (auto *ce = llvm::dyn_cast<llvm::ConstantExpr>(v)) {
+            if (ce->isCast() ||
+                ce->getOpcode() == llvm::Instruction::GetElementPtr) {
+                v = ce->getOperand(0);
+                continue;
+            }
+        }
+        break;
+    }
+    if (auto *arg = llvm::dyn_cast<llvm::Argument>(v)) {
+        if (kindOut) *kindOut = classifyAirPtr(arg->getType());
+        return arg;
+    }
+    if (kindOut) *kindOut = AirPtr_None;
+    return v;
+}
+
+static bool airIsFloatAccess(llvm::Type *ty) {
+    if (!ty) return false;
+    if (ty->isFloatTy()) return true;
+    if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(ty))
+        return vt->getElementType()->isFloatTy();
+    return false;
+}
+
+static bool airIsImageOrSampleCall(const llvm::Function *callee) {
+    if (!callee) return false;
+    llvm::StringRef n = callee->getName();
+    return n.startswith("air.sample_") || n.startswith("air.gather_") ||
+           n.startswith("air.read_texture") || n.startswith("air.write_texture") ||
+           n.startswith("air.read_image") || n.startswith("air.write_image");
+}
+
+static void airAnnotateAliasScopes(llvm::Function &fn, llvm::MDNode *tbaaAccess) {
+    llvm::LLVMContext &ctx = fn.getContext();
+
+    std::map<unsigned, llvm::MDNode *> constScope; /* arg index -> scope */
+    std::vector<AirPtrKind> argKinds(fn.arg_size(), AirPtr_None);
+    bool anyConst = false, anyDevice = false, anyTex = false;
+    for (unsigned i = 0; i < fn.arg_size(); i++) {
+        argKinds[i] = classifyAirPtr(fn.getArg(i)->getType());
+        switch (argKinds[i]) {
+        case AirPtr_Const:
+            anyConst = true;
+            break;
+        case AirPtr_Device:
+            anyDevice = true;
+            break;
+        case AirPtr_Tex:
+        case AirPtr_Smp:
+            anyTex = true;
+            break;
+        default:
+            break;
+        }
+    }
+    /* Nothing to separate: a shader with no buffer at all gains nothing. */
+    if (!anyConst && !anyDevice) return;
+
+    llvm::MDNode *domain = airSelfDistinct(
+        ctx, nullptr, "air-alias-scopes(" + fn.getName().str() + ")");
+
+    for (unsigned i = 0; i < argKinds.size(); i++) {
+        if (argKinds[i] != AirPtr_Const) continue;
+        constScope[i] = airSelfDistinct(
+            ctx, domain, "air-alias-scope-arg(" + std::to_string(i) + ")");
+    }
+    llvm::MDNode *devScope =
+        anyDevice ? airSelfDistinct(ctx, domain, "air-alias-scope-device") : nullptr;
+    llvm::MDNode *devList =
+        devScope ? llvm::MDNode::get(ctx, {devScope}) : nullptr;
+
+    /* Textures and samplers share one scope list on the resource side. */
+    llvm::MDNode *resList = nullptr;
+    if (anyTex) {
+        llvm::MDNode *texScope =
+            airSelfDistinct(ctx, domain, "air-alias-scope-textures");
+        llvm::MDNode *smpScope =
+            airSelfDistinct(ctx, domain, "air-alias-scope-samplers");
+        resList = llvm::MDNode::get(ctx, {texScope, smpScope});
+    }
+    std::vector<llvm::Metadata *> constScopes;
+    for (const auto &kv : constScope) constScopes.push_back(kv.second);
+    llvm::MDNode *constAll =
+        constScopes.empty() ? nullptr : llvm::MDNode::get(ctx, constScopes);
+
+    auto annotateAccess = [&](llvm::Instruction *inst, llvm::Value *ptr,
+                              llvm::Type *accessTy) {
+        AirPtrKind kind = AirPtr_None;
+        llvm::Value *root = airRootPointer(ptr, &kind);
+        if (!llvm::isa<llvm::Argument>(root)) return;
+        auto *arg = llvm::cast<llvm::Argument>(root);
+        llvm::MDNode *scopeList = nullptr;
+        if (kind == AirPtr_Const) {
+            auto it = constScope.find(arg->getArgNo());
+            if (it == constScope.end()) return;
+            scopeList = llvm::MDNode::get(ctx, {it->second});
+        } else if (kind == AirPtr_Device) {
+            if (!devList) return;
+            scopeList = devList;
+        } else {
+            return;
+        }
+        inst->setMetadata(llvm::LLVMContext::MD_alias_scope, scopeList);
+        /* A read-only buffer can never be touched by a texture access. */
+        if (kind == AirPtr_Const && resList)
+            inst->setMetadata(llvm::LLVMContext::MD_noalias, resList);
+        if (kind == AirPtr_Const && tbaaAccess && airIsFloatAccess(accessTy))
+            inst->setMetadata(llvm::LLVMContext::MD_tbaa, tbaaAccess);
+    };
+
+    for (llvm::BasicBlock &bb : fn) {
+        for (llvm::Instruction &inst : bb) {
+            if (auto *li = llvm::dyn_cast<llvm::LoadInst>(&inst)) {
+                annotateAccess(li, li->getPointerOperand(), li->getType());
+            } else if (auto *si = llvm::dyn_cast<llvm::StoreInst>(&inst)) {
+                annotateAccess(si, si->getPointerOperand(),
+                               si->getValueOperand()->getType());
+            } else if (auto *ci = llvm::dyn_cast<llvm::CallInst>(&inst)) {
+                if (!airIsImageOrSampleCall(ci->getCalledFunction())) continue;
+                if (resList)
+                    ci->setMetadata(llvm::LLVMContext::MD_alias_scope, resList);
+                /* The resource call reads no buffer, so it cannot be ordered
+                 * against the read-only buffer loads. */
+                if (constAll)
+                    ci->setMetadata(llvm::LLVMContext::MD_noalias, constAll);
+            }
+        }
+    }
+}
+
+static void attachAirMemoryMetadata(llvm::Module &module) {
+    llvm::LLVMContext &ctx = module.getContext();
+    llvm::Type *i64 = llvm::Type::getInt64Ty(ctx);
+    auto i64md = [&](uint64_t v) {
+        return llvm::ConstantAsMetadata::get(
+            llvm::ConstantInt::get(i64, v));
+    };
+    /* Same TBAA tree metalfe emits: char at the root so an access typed
+     * `float` still aliases any integer access (those carry no !tbaa and
+     * therefore do not take part in TBAA at all). */
+    llvm::MDNode *simple =
+        llvm::MDNode::get(ctx, {llvm::MDString::get(ctx, "Simple C++ TBAA")});
+    llvm::MDNode *charTy = llvm::MDNode::get(
+        ctx, {llvm::MDString::get(ctx, "omnipotent char"), simple, i64md(0)});
+    llvm::MDNode *floatTy = llvm::MDNode::get(
+        ctx, {llvm::MDString::get(ctx, "float"), charTy, i64md(0)});
+    llvm::MDNode *tbaaAccess =
+        llvm::MDNode::get(ctx, {floatTy, floatTy, i64md(0)});
+
+    for (llvm::Function &fn : module) {
+        if (fn.isDeclaration()) continue;
+        airAnnotateAliasScopes(fn, tbaaAccess);
+    }
+}
+
+/* Parameter attributes metalfe puts on a buffer argument.  `constantAS`
+ * gates "air-buffer-no-alias": only read-only buffers may claim they do not
+ * overlap another binding (see the note above). */
+static void airAddBufferParamAttrs(llvm::Function *fn, unsigned idx,
+                                   uint64_t size, bool constantAS) {
+    if (!fn || idx >= fn->arg_size()) return;
+    if (!fn->getArg(idx)->getType()->isPointerTy()) return;
+    llvm::LLVMContext &ctx = fn->getContext();
+    if (size > 0u) {
+        fn->addParamAttr(
+            idx, llvm::Attribute::getWithDereferenceableBytes(ctx, size));
+    }
+    fn->addParamAttr(idx, llvm::Attribute::getWithAlignment(ctx, llvm::Align(16)));
+    if (constantAS) {
+        fn->addParamAttr(idx, llvm::Attribute::get(ctx, "air-buffer-no-alias"));
+    }
+}
+
+/* air.struct_type_info for a uniform block: {offset, size, 0, type, name} per
+ * member, the layout metalfe publishes so the driver can bounds-check member
+ * accesses.  Offsets come from the same layout engine codegen used; anything
+ * inconsistent with the block size is dropped rather than published, because
+ * inconsistent AIR makes Apple's compiler abort (XPC connection interrupted)
+ * instead of failing the pipeline with a message. */
+static llvm::MDNode *airStructTypeInfo(llvm::LLVMContext &ctx,
+                                       const MGLIRType *st,
+                                       uint32_t blockSize) {
+    if (!st || st->member_count == 0u || !st->members || !st->member_names)
+        return nullptr;
+    std::vector<llvm::Metadata *> fields;
+    llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
+    int64_t prevOff = -1;
+    for (uint32_t i = 0; i < st->member_count; i++) {
+        const MGLIRType *mt = st->members[i];
+        if (!mt) return nullptr;
+        const uint32_t off =
+            st->member_offsets ? st->member_offsets[i] : mt->layout.offset;
+        const uint32_t sz = mt->layout.size;
+        if (sz == 0u || off >= blockSize || (int64_t)off <= prevOff ||
+            off + sz > blockSize)
+            return nullptr;
+        prevOff = off;
+        const std::string tyName = mslTypeName(typeFromIR(mt));
+        fields.push_back(llvm::ConstantAsMetadata::get(
+            llvm::ConstantInt::get(i32, off)));
+        fields.push_back(llvm::ConstantAsMetadata::get(
+            llvm::ConstantInt::get(i32, sz)));
+        fields.push_back(llvm::ConstantAsMetadata::get(
+            llvm::ConstantInt::get(i32, 0)));
+        fields.push_back(llvm::MDString::get(ctx, tyName));
+        fields.push_back(llvm::MDString::get(ctx, st->member_names[i]));
+    }
+    return llvm::MDNode::get(ctx, fields);
+}
 
 int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
     const CompileOptions &opt = mc.opt;
@@ -643,6 +935,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             structFields.push_back(llvm::MDString::get(ctx, u.name));
         }
         llvm::MDNode *sti = llvm::MDNode::get(ctx, structFields);
+        airAddBufferParamAttrs(fn, idx, bufferSize, true);
         argNodes.push_back(llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, idx)),
             llvm::MDString::get(ctx, "air.buffer"),
@@ -689,29 +982,50 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 std::string argName = v.name;
                 if (nelems > 1u)
                     argName += "[" + std::to_string(k) + "]";
-                argNodes.push_back(llvm::MDNode::get(ctx, {
+                const unsigned ssboArgIdx = ssboArg++;
+                /* Writable buffer: no "air-buffer-no-alias" (two SSBO blocks
+                 * may share one GL buffer object). */
+                airAddBufferParamAttrs(fn, ssboArgIdx, bsize, false);
+                std::vector<llvm::Metadata *> ssboFields = {
                     llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                        llvm::Type::getInt32Ty(ctx), ssboArg++)),
-                    llvm::MDString::get(ctx, "air.buffer"),
-                    llvm::MDString::get(ctx, "air.location_index"),
-                    llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                        llvm::Type::getInt32Ty(ctx), loc++)),
-                    llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                        llvm::Type::getInt32Ty(ctx), 1)),
-                    llvm::MDString::get(ctx, "air.read_write"),
-                    llvm::MDString::get(ctx, "air.address_space"),
-                    llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                        llvm::Type::getInt32Ty(ctx), 1)),
-                    llvm::MDString::get(ctx, "air.arg_type_size"),
-                    llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                        llvm::Type::getInt32Ty(ctx), bsize)),
-                    llvm::MDString::get(ctx, "air.arg_type_align_size"),
-                    llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                        llvm::Type::getInt32Ty(ctx), 16)),
-                    llvm::MDString::get(ctx, "air.arg_type_name"),
-                    llvm::MDString::get(ctx, argName),
-                    llvm::MDString::get(ctx, "air.arg_name"),
-                    llvm::MDString::get(ctx, argName)}));
+                        llvm::Type::getInt32Ty(ctx), ssboArgIdx)),
+                    llvm::MDString::get(ctx, "air.buffer")};
+                /* A runtime-length array has no declared size; publishing
+                 * air.buffer_size 0 would tell the driver the binding is
+                 * empty, so the key is omitted instead. */
+                if (bsize > 0u) {
+                    ssboFields.push_back(
+                        llvm::MDString::get(ctx, "air.buffer_size"));
+                    ssboFields.push_back(llvm::ConstantAsMetadata::get(
+                        llvm::ConstantInt::get(
+                            llvm::Type::getInt32Ty(ctx), bsize)));
+                }
+                ssboFields.push_back(
+                    llvm::MDString::get(ctx, "air.location_index"));
+                ssboFields.push_back(llvm::ConstantAsMetadata::get(
+                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), loc++)));
+                ssboFields.push_back(llvm::ConstantAsMetadata::get(
+                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), 1)));
+                ssboFields.push_back(
+                    llvm::MDString::get(ctx, "air.read_write"));
+                ssboFields.push_back(
+                    llvm::MDString::get(ctx, "air.address_space"));
+                ssboFields.push_back(llvm::ConstantAsMetadata::get(
+                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), 1)));
+                ssboFields.push_back(
+                    llvm::MDString::get(ctx, "air.arg_type_size"));
+                ssboFields.push_back(llvm::ConstantAsMetadata::get(
+                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), bsize)));
+                ssboFields.push_back(
+                    llvm::MDString::get(ctx, "air.arg_type_align_size"));
+                ssboFields.push_back(llvm::ConstantAsMetadata::get(
+                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), 16)));
+                ssboFields.push_back(
+                    llvm::MDString::get(ctx, "air.arg_type_name"));
+                ssboFields.push_back(llvm::MDString::get(ctx, argName));
+                ssboFields.push_back(llvm::MDString::get(ctx, "air.arg_name"));
+                ssboFields.push_back(llvm::MDString::get(ctx, argName));
+                argNodes.push_back(llvm::MDNode::get(ctx, ssboFields));
             }
         }
     }
@@ -738,29 +1052,50 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                     uelems > 1u
                         ? v.name + "[" + std::to_string(k) + "]"
                         : v.name;
-                argNodes.push_back(llvm::MDNode::get(ctx, {
+                const unsigned uboArgIdx = uboArg++;
+                airAddBufferParamAttrs(fn, uboArgIdx, bsize, true);
+                llvm::MDNode *sti = airStructTypeInfo(ctx, blockTy, bsize);
+                std::vector<llvm::Metadata *> argFields = {
                     llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                        llvm::Type::getInt32Ty(ctx), uboArg++)),
-                    llvm::MDString::get(ctx, "air.buffer"),
-                    llvm::MDString::get(ctx, "air.location_index"),
-                    llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                        llvm::Type::getInt32Ty(ctx), loc++)),
-                    llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                        llvm::Type::getInt32Ty(ctx), 1)),
-                    llvm::MDString::get(ctx, "air.read"),
-                    llvm::MDString::get(ctx, "air.address_space"),
-                    llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                        llvm::Type::getInt32Ty(ctx), 2)),
-                    llvm::MDString::get(ctx, "air.arg_type_size"),
-                    llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                        llvm::Type::getInt32Ty(ctx), bsize)),
-                    llvm::MDString::get(ctx, "air.arg_type_align_size"),
-                    llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                        llvm::Type::getInt32Ty(ctx), 16)),
-                    llvm::MDString::get(ctx, "air.arg_type_name"),
-                    llvm::MDString::get(ctx, v.name),
-                    llvm::MDString::get(ctx, "air.arg_name"),
-                    llvm::MDString::get(ctx, aname)}));
+                        llvm::Type::getInt32Ty(ctx), uboArgIdx)),
+                    llvm::MDString::get(ctx, "air.buffer")};
+                if (bsize > 0u) {
+                    argFields.push_back(
+                        llvm::MDString::get(ctx, "air.buffer_size"));
+                    argFields.push_back(llvm::ConstantAsMetadata::get(
+                        llvm::ConstantInt::get(
+                            llvm::Type::getInt32Ty(ctx), bsize)));
+                }
+                argFields.push_back(
+                    llvm::MDString::get(ctx, "air.location_index"));
+                argFields.push_back(llvm::ConstantAsMetadata::get(
+                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), loc++)));
+                argFields.push_back(llvm::ConstantAsMetadata::get(
+                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), 1)));
+                argFields.push_back(llvm::MDString::get(ctx, "air.read"));
+                argFields.push_back(
+                    llvm::MDString::get(ctx, "air.address_space"));
+                argFields.push_back(llvm::ConstantAsMetadata::get(
+                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), 2)));
+                if (sti) {
+                    argFields.push_back(
+                        llvm::MDString::get(ctx, "air.struct_type_info"));
+                    argFields.push_back(sti);
+                }
+                argFields.push_back(
+                    llvm::MDString::get(ctx, "air.arg_type_size"));
+                argFields.push_back(llvm::ConstantAsMetadata::get(
+                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), bsize)));
+                argFields.push_back(
+                    llvm::MDString::get(ctx, "air.arg_type_align_size"));
+                argFields.push_back(llvm::ConstantAsMetadata::get(
+                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), 16)));
+                argFields.push_back(
+                    llvm::MDString::get(ctx, "air.arg_type_name"));
+                argFields.push_back(llvm::MDString::get(ctx, v.name));
+                argFields.push_back(llvm::MDString::get(ctx, "air.arg_name"));
+                argFields.push_back(llvm::MDString::get(ctx, aname));
+                argNodes.push_back(llvm::MDNode::get(ctx, argFields));
             }
         }
     }
@@ -2387,6 +2722,11 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
         mgl::mglAirTargetApplyModuleMetadata(module, mgl::mglAirTarget());
     }
     addModuleFlags(&module);
+    /* Alias scopes, !tbaa and the buffer parameter attributes have to be in
+     * place before the cleanup pipeline: they are what lets LICM/GVN move a
+     * uniform load across a texture call instead of treating it as a
+     * barrier. */
+    attachAirMemoryMetadata(module);
 
     /* AIR kernels using cross-lane operations must be convergent at the entry
      * as well as at each intrinsic call.  Without the entry attribute AGX can
