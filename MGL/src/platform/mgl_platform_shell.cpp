@@ -3696,6 +3696,33 @@ static const MGLContextHostOps g_mglContextHostOps = {
     mglContextHostNotifyFramebufferSize,
 };
 
+int mglPlatformShellStartGpuCapture(void *renderer, void *device, const char *out_path)
+{
+    if (!device || !out_path || out_path[0] == '\0') return 0;
+    MGLScopedAutoreleasePool pool;
+    MGLObjectId nsPath = mglAutoreleasedUTF8String(out_path);
+    if (!nsPath) return 0;
+    MGLObjectId fmClass = (MGLObjectId)objc_getClass("NSFileManager");
+    if (fmClass) {
+        MGLObjectId fm = mglSend<MGLObjectId>(fmClass, sel_registerName("defaultManager"));
+        if (fm) {
+            MGLObjectId rmErr = NULL;
+            (void)mglSend<signed char>(fm, sel_registerName("removeItemAtPath:error:"),
+                                       nsPath, &rmErr);
+        }
+    }
+    MGLObjectId desc = mglShellCaptureDescriptor(
+        (MGLObjectId)renderer, NULL, (MGLObjectId)device, nsPath);
+    MGLObjectId err = NULL;
+    return (desc && mglShellStartCapture((MGLObjectId)renderer, NULL, desc, &err)) ? 1 : 0;
+}
+
+void mglPlatformShellStopGpuCapture(void *renderer)
+{
+    MGLScopedAutoreleasePool pool;
+    mglShellStopCapture((MGLObjectId)renderer, NULL);
+}
+
 const MGLContextHostOps *mglContextHostOps(void)
 {
     return &g_mglContextHostOps;

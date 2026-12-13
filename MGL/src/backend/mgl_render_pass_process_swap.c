@@ -53,6 +53,7 @@
 #include <stdlib.h>   /* malloc / realloc / free */
 #include <string.h>   /* memcpy / strlen */
 #include <math.h>     /* lrintf */
+#include <unistd.h>   /* access, unlink */
 #include "mgl_readback_policy.h"
 #include "mgl_program_backend.h"
 #include "mgl_texture_backend.h"
@@ -83,6 +84,69 @@ extern void mglPlatformShellSetDrawable(void *renderer, void *drawable);
 extern MGLSizeValue mglPlatformShellApplyPendingDrawableSize(void *renderer);
 extern void mglRendererNextDrawable(void *renderer);
 extern void mglRendererPrefetchNextDrawable(void *renderer);
+extern void *mglRenderV2DeviceHandle(void);
+extern int mglPlatformShellStartGpuCapture(void *renderer, void *device, const char *out_path);
+extern void mglPlatformShellStopGpuCapture(void *renderer);
+
+static void mglPlatformShellOnSwapCaptureTick(void *renderer)
+{
+    static int s_init = 0;
+    static const char *s_trigger_path = NULL;
+    static const char *s_out_path = NULL;
+    static uint64_t s_target_frame = 0ull;
+    static uint64_t s_swap_count = 0ull;
+    static int s_capturing = 0;
+
+    if (!s_init) {
+        s_init = 1;
+        s_trigger_path = getenv("MGL_CAPTURE_TRIGGER");
+        if (s_trigger_path && s_trigger_path[0] == '\0') s_trigger_path = NULL;
+        s_out_path = getenv("MGL_CAPTURE_OUT");
+        if (!s_out_path || s_out_path[0] == '\0') s_out_path = "/private/tmp/mgl_frame.gputrace";
+        const char *fenv = getenv("MGL_CAPTURE_FRAME");
+        if (fenv && fenv[0] != '\0') {
+            long long v = strtoll(fenv, NULL, 10);
+            if (v > 0) s_target_frame = (uint64_t)v;
+        }
+    }
+    if (!s_capturing && !s_trigger_path && s_target_frame == 0ull) {
+        return;
+    }
+
+    ++s_swap_count;
+
+    if (s_capturing) {
+        mglRenderV2Drain();
+        mglPlatformShellStopGpuCapture(renderer);
+        s_capturing = 0;
+        fprintf(stderr, "MGL CAPTURE: saved 1-frame gputrace to %s (swap=%llu)\n",
+                s_out_path, (unsigned long long)s_swap_count);
+        return;
+    }
+
+    int should_start = 0;
+    if (s_target_frame > 0ull && s_swap_count == s_target_frame) {
+        should_start = 1;
+        s_target_frame = 0ull;
+    } else if (s_trigger_path && access(s_trigger_path, F_OK) == 0) {
+        unlink(s_trigger_path);
+        should_start = 1;
+    }
+    if (!should_start) return;
+
+    void *device = mglRenderV2DeviceHandle();
+    if (!device) return;
+
+    mglRenderV2Drain();
+    if (mglPlatformShellStartGpuCapture(renderer, device, s_out_path)) {
+        s_capturing = 1;
+        fprintf(stderr, "MGL CAPTURE: started 1-frame gputrace -> %s (swap=%llu)\n",
+                s_out_path, (unsigned long long)s_swap_count);
+    } else {
+        fprintf(stderr, "MGL CAPTURE: failed to start gputrace -> %s (ensure MTL_CAPTURE_ENABLED=1)\n",
+                s_out_path);
+    }
+}
 extern int mglPlatformShellGuardedCall(void *renderer, const char *what,
                                        int (*body)(void *));
 extern int mglPlatformShellMSSampleInLoop(void *renderer);
@@ -591,6 +655,7 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
         }
         mglRendererSetDefaultDrawableWritten(renderer, 0);
     mglRenderV2ThrottleFramePacing();
+    mglPlatformShellOnSwapCaptureTick(renderer);
         mglContextMarkFeDirty(areas.ctx,
                               MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE);
         if (timeSwap) {
@@ -709,6 +774,7 @@ void mglRenderPassTryV2SwapFinish(void *renderer, GLMContext glm_ctx, int skip_p
     (void)swapInterval;
     mglRendererSetDefaultDrawableWritten(renderer, 0);
     mglRenderV2ThrottleFramePacing();
+    mglPlatformShellOnSwapCaptureTick(renderer);
     if (mglPerfSummaryEnabled()) {
         const double now = mglTraceNowSeconds();
         static _Atomic double s_last_v2_swap_time = 0.0;
