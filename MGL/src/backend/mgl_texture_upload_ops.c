@@ -4133,6 +4133,9 @@ int mglBufferSubDataGPUOrdered(void *renderer, GLMContext glm_ctx,
     if (areas.batching) {
         mglRendererSetCommandBufferHasWork(renderer, 1);
     }
+    if (mglRenderV2OnlyEnabled()) {
+        mglRenderPassCommitEncodedCommandBuffer(renderer);
+    }
     return 1;
 }
 

@@ -811,79 +811,121 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
     }
     MTL::Buffer *xfbMetaBuf = device->newBuffer(&xfbMeta, sizeof(xfbMeta), MTL::ResourceStorageModeShared);
 
-    /* Phase 3: Single-pass AIR 2.9 Metal Mesh Render Pipeline dispatch. */
+    /* Phase 3: Single-pass AIR 2.9 Metal Mesh Render Pipeline dispatch.
+     * Emulated-MS FBOs store each sample in its own 2DArray slice (stride 8):
+     * iterate samples 0..msSamples-1, shifting non-layered attachment slices
+     * or scaling gl_Layer via MGL_AIR_GS_FLAG_MS_LAYERED for layered MS arrays. */
     const MGLProgramBackend *gsPbe = mglProgramBackendView(gs);
     const uint64_t gsUnique = gsPbe
         ? ((gsPbe->pipeline_cache_instance_id << 16) ^ (gsPbe->pipeline_cache_generation + 1u))
         : 0ull;
     const uint64_t meshKey = gsUnique ^ (reinterpret_cast<uintptr_t>(gsFn) * 0x9E3779B97F4A7C15ull);
     const bool needCpuWait = xfbActive || hasQueries;
-    void *cb_r_raw = mglRenderV2ExpansionBeginCb(nullptr, nullptr);
-    void *renc_raw = nullptr;
-    if (cb_r_raw && xfbMetaBuf && mglRenderV2ExpansionBeginRaster(
-            cb_r_raw, gsFn, meshKey, pblk, fb, blend, raster, ds, vp,
-            rb, uni, misc, outPrim, &renc_raw) && renc_raw) {
-        auto *renc = static_cast<MTL::RenderCommandEncoder *>(renc_raw);
+    const bool isEmulMS = fb && mglRenderV2FramebufferIsEmulatedMS(res_tbl, fb) != 0;
+    const uint32_t msSamples = (isEmulMS && (*fb).samples > 1u) ? (*fb).samples : 1u;
+    bool anyLayered = false;
+    if (isEmulMS) {
+        for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
+            if ((fb->color_attachment_mask & (1u << ci)) != 0u && fb->color[ci].layered) {
+                anyLayered = true;
+                break;
+            }
+        }
+        if (!anyLayered &&
+            ((fb->depth.texture_id != MGL_RESOURCE_ID_INVALID && fb->depth.layered) ||
+             (fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID && fb->stencil.layered))) {
+            anyLayered = true;
+        }
+    }
 
-        /* Core Mesh GS ABI slots (matches air_metadata.cpp / mgl_air_gs_abi.h). */
-        renc->setMeshBuffer(inputBuf, static_cast<NS::UInteger>(inputOffset), MGL_AIR_GS_SLOT_INPUT);
-        renc->setMeshBuffer(outputBuf ? outputBuf : dummyBuf, 0u, MGL_AIR_GS_SLOT_OUTPUT);
-        renc->setMeshBuffer(countsBuf ? countsBuf : dummyBuf, 0u, MGL_AIR_GS_SLOT_COUNTS);
-        renc->setMeshBuffer(gatherBuf ? gatherBuf : dummyBuf, 0u, MGL_AIR_GS_SLOT_GATHER);
-        renc->setMeshBuffer(xfbTempBuf ? xfbTempBuf : dummyBuf, 0u, MGL_AIR_GS_SLOT_XFB);
-        renc->setMeshBuffer(xfbMetaBuf, 0u, MGL_AIR_GS_SLOT_XFB_META);
-        renc->setMeshBuffer(xfbVisBuf ? xfbVisBuf : dummyBuf, 0u, MGL_AIR_GS_SLOT_XFB_VIS);
-        renc->setMeshBytes(&gparams, sizeof(gparams), MGL_AIR_GS_SLOT_GATHER_PARAMS);
+    for (uint32_t sampleIdx = 0u; sampleIdx < msSamples; ++sampleIdx) {
+        MGLBlockFramebuffer fbSample{};
+        const MGLBlockFramebuffer *fbUse = fb;
+        MGLAIRGSGatherParams gparamsUse = gparams;
+        if (isEmulMS) {
+            if (anyLayered) {
+                gparamsUse.mesh_flags |=
+                    MGL_AIR_GS_FLAG_MS_LAYERED | ((sampleIdx & 0xFu) << 8u);
+            } else {
+                fbSample = *fb;
+                mglRenderV2FramebufferShiftSampleSlice(res_tbl, &fbSample, sampleIdx);
+                fbUse = &fbSample;
+            }
+            if (sampleIdx > 0u) {
+                gparamsUse.mesh_flags &=
+                    ~(MGL_AIR_GS_FLAG_XFB_ACTIVE | MGL_AIR_GS_FLAG_QUERY_ACTIVE);
+            }
+        }
+        void *cb_r_raw = mglRenderV2ExpansionBeginCb(nullptr, nullptr);
+        void *renc_raw = nullptr;
+        if (cb_r_raw && xfbMetaBuf && mglRenderV2ExpansionBeginRasterSample(
+                cb_r_raw, gsFn, meshKey, pblk, fbUse, blend, raster, ds, vp,
+                rb, uni, misc, outPrim, isEmulMS ? static_cast<int>(sampleIdx) : -1,
+                &renc_raw) && renc_raw) {
+            auto *renc = static_cast<MTL::RenderCommandEncoder *>(renc_raw);
 
-        /* User GS stage resources from MGLBlockResources (stage MGL_V2_STAGE_GS). */
-        if (rb) {
-            const uint32_t tc = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
-                ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
-            for (uint32_t i = 0u; i < tc; ++i) {
-                const MGLTextureBindingSlot &ts = rb->texture_slots[i];
-                if (ts.stage != MGL_V2_STAGE_GS) continue;
-                if (ts.texture_id != MGL_RESOURCE_ID_INVALID) {
-                    if (void *mt = mglResourceTableGetObject(res_tbl, ts.texture_id)) {
-                        renc->setMeshTexture(static_cast<MTL::Texture *>(mt), ts.metal_slot);
+            /* Core Mesh GS ABI slots (matches air_metadata.cpp / mgl_air_gs_abi.h). */
+            renc->setMeshBuffer(inputBuf, static_cast<NS::UInteger>(inputOffset), MGL_AIR_GS_SLOT_INPUT);
+            renc->setMeshBuffer(outputBuf ? outputBuf : dummyBuf, 0u, MGL_AIR_GS_SLOT_OUTPUT);
+            renc->setMeshBuffer(countsBuf ? countsBuf : dummyBuf, 0u, MGL_AIR_GS_SLOT_COUNTS);
+            renc->setMeshBuffer(gatherBuf ? gatherBuf : dummyBuf, 0u, MGL_AIR_GS_SLOT_GATHER);
+            renc->setMeshBuffer(xfbTempBuf ? xfbTempBuf : dummyBuf, 0u, MGL_AIR_GS_SLOT_XFB);
+            renc->setMeshBuffer(xfbMetaBuf, 0u, MGL_AIR_GS_SLOT_XFB_META);
+            renc->setMeshBuffer(xfbVisBuf ? xfbVisBuf : dummyBuf, 0u, MGL_AIR_GS_SLOT_XFB_VIS);
+            renc->setMeshBytes(&gparamsUse, sizeof(gparamsUse), MGL_AIR_GS_SLOT_GATHER_PARAMS);
+
+            /* User GS stage resources from MGLBlockResources (stage MGL_V2_STAGE_GS). */
+            if (rb) {
+                const uint32_t tc = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
+                    ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+                for (uint32_t i = 0u; i < tc; ++i) {
+                    const MGLTextureBindingSlot &ts = rb->texture_slots[i];
+                    if (ts.stage != MGL_V2_STAGE_GS) continue;
+                    if (ts.texture_id != MGL_RESOURCE_ID_INVALID) {
+                        if (void *mt = mglResourceTableGetObject(res_tbl, ts.texture_id)) {
+                            renc->setMeshTexture(static_cast<MTL::Texture *>(mt), ts.metal_slot);
+                        }
+                    }
+                    if (ts.sampler_id != MGL_RESOURCE_ID_INVALID) {
+                        if (void *ms = mglResourceTableGetObject(res_tbl, ts.sampler_id)) {
+                            renc->setMeshSamplerState(static_cast<MTL::SamplerState *>(ms), ts.metal_slot);
+                        }
                     }
                 }
-                if (ts.sampler_id != MGL_RESOURCE_ID_INVALID) {
-                    if (void *ms = mglResourceTableGetObject(res_tbl, ts.sampler_id)) {
-                        renc->setMeshSamplerState(static_cast<MTL::SamplerState *>(ms), ts.metal_slot);
+                const uint32_t bc = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
+                    ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
+                for (uint32_t i = 0u; i < bc; ++i) {
+                    const MGLBufferBindingSlot &bs = rb->buffer_slots[i];
+                    if (bs.stage != MGL_V2_STAGE_GS) continue;
+                    if (isCoreGsSlot(bs.metal_slot)) continue;
+                    if (bs.buffer_id != MGL_RESOURCE_ID_INVALID) {
+                        if (void *mb = mglResourceTableGetObject(res_tbl, bs.buffer_id)) {
+                            renc->setMeshBuffer(static_cast<MTL::Buffer *>(mb), bs.offset, bs.metal_slot);
+                        }
                     }
                 }
             }
-            const uint32_t bc = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
-                ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
-            for (uint32_t i = 0u; i < bc; ++i) {
-                const MGLBufferBindingSlot &bs = rb->buffer_slots[i];
-                if (bs.stage != MGL_V2_STAGE_GS) continue;
-                if (isCoreGsSlot(bs.metal_slot)) continue;
-                if (bs.buffer_id != MGL_RESOURCE_ID_INVALID) {
-                    if (void *mb = mglResourceTableGetObject(res_tbl, bs.buffer_id)) {
-                        renc->setMeshBuffer(static_cast<MTL::Buffer *>(mb), bs.offset, bs.metal_slot);
-                    }
-                }
+
+            const uint32_t primsPerInst = gparamsUse.primitives_per_instance ? gparamsUse.primitives_per_instance : 1u;
+            mglEncoderShadowRawDrawMeshThreadgroups(renc, primsPerInst, invocations, instances, 1u, 32u);
+
+            const bool waitNow = needCpuWait && (sampleIdx + 1u == msSamples);
+            mglRenderV2ExpansionEndRaster(cb_r_raw, renc_raw, waitNow ? 1 : 0);
+            if (trace) {
+                std::fprintf(stderr, "[V2_GS] mesh draw OK grid=(%u,%u,%u) outPrim=%u xfb=%d sample=%u/%u "
+                             "fb(cmask=0x%x d=%u/%u s=%u/%u) ds(dt=%u dw=%u df=%u st=%u)\n",
+                             primsPerInst, invocations, instances, outPrim, xfbActive ? 1 : 0,
+                             sampleIdx, msSamples,
+                             fbUse ? fbUse->color_attachment_mask : 0u,
+                             fbUse ? fbUse->depth.texture_id : 0u, fbUse ? fbUse->depth.layered : 0u,
+                             fbUse ? fbUse->stencil.texture_id : 0u, fbUse ? fbUse->stencil.layered : 0u,
+                             ds ? ds->depth_test_enable : 0u, ds ? ds->depth_write_enable : 0u,
+                             ds ? ds->depth_func : 0u, ds ? ds->stencil_test_enable : 0u);
             }
+        } else {
+            if (trace) std::fprintf(stderr, "[V2_GS] fail: beginRaster failed\n");
+            if (cb_r_raw) static_cast<MTL::CommandBuffer *>(cb_r_raw)->release();
         }
-
-        const uint32_t primsPerInst = gparams.primitives_per_instance ? gparams.primitives_per_instance : 1u;
-        mglEncoderShadowRawDrawMeshThreadgroups(renc, primsPerInst, invocations, instances, 1u, 32u);
-
-        mglRenderV2ExpansionEndRaster(cb_r_raw, renc_raw, needCpuWait ? 1 : 0);
-        if (trace) {
-            std::fprintf(stderr, "[V2_GS] mesh draw OK grid=(%u,%u,%u) outPrim=%u xfb=%d "
-                         "fb(cmask=0x%x d=%u/%u s=%u/%u) ds(dt=%u dw=%u df=%u st=%u)\n",
-                         primsPerInst, invocations, instances, outPrim, xfbActive ? 1 : 0,
-                         fb ? fb->color_attachment_mask : 0u,
-                         fb ? fb->depth.texture_id : 0u, fb ? fb->depth.layered : 0u,
-                         fb ? fb->stencil.texture_id : 0u, fb ? fb->stencil.layered : 0u,
-                         ds ? ds->depth_test_enable : 0u, ds ? ds->depth_write_enable : 0u,
-                         ds ? ds->depth_func : 0u, ds ? ds->stencil_test_enable : 0u);
-        }
-    } else {
-        if (trace) std::fprintf(stderr, "[V2_GS] fail: beginRaster failed\n");
-        if (cb_r_raw) static_cast<MTL::CommandBuffer *>(cb_r_raw)->release();
     }
 
     /* Phase 4: Ordered XFB scatter & destination copy-back. */

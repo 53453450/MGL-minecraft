@@ -672,19 +672,44 @@ struct MGLExecutor {
             }
         }
 
-        if (ds_changed || !last_bound_ds_valid || last_bound_ds_hash != op.ds_key.hash) {
-            if (hooks.resolve_ds_block) {
-                const void* ds = hooks.resolve_ds_block(hooks.user, &op.ds_key, ds_blk);
-                if (ds) mglEncoderShadowSetDepthStencil(&shadow, ds);
-            } else if (hooks.resolve_ds) {
-                const void* ds = hooks.resolve_ds(hooks.user, &op.ds_key);
-                if (ds) mglEncoderShadowSetDepthStencil(&shadow, ds);
+        {
+            const bool has_depth =
+                (!fb || fb->is_default_fbo ||
+                 fb->depth.texture_id != MGL_RESOURCE_ID_INVALID);
+            const bool has_stencil =
+                (!fb || fb->is_default_fbo ||
+                 fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID);
+            MGLDepthStencilKey eff_ds_key = op.ds_key;
+            uint32_t ds_mask_bits = 0u;
+            if (!has_depth && (eff_ds_key.depth_test_enable || eff_ds_key.depth_write_enable)) {
+                eff_ds_key.depth_test_enable = 0u;
+                eff_ds_key.depth_write_enable = 0u;
+                eff_ds_key.depth_func = 0x0207u; /* GL_ALWAYS */
+                ds_mask_bits |= 1u;
             }
-            if (ds_blk) {
-                mglEncoderShadowSetStencilRef(&shadow, ds_blk->front.ref_value, ds_blk->back.ref_value);
+            if (!has_stencil && eff_ds_key.stencil_test_enable) {
+                eff_ds_key.stencil_test_enable = 0u;
+                ds_mask_bits |= 2u;
             }
-            last_bound_ds_hash = op.ds_key.hash;
-            last_bound_ds_valid = true;
+            if (ds_mask_bits != 0u) {
+                eff_ds_key.hash ^= 0x9e3779b97f4a7c15ULL * (uint64_t)(ds_mask_bits + 4u);
+                if (eff_ds_key.hash == 0u) eff_ds_key.hash = 1u;
+            }
+            if (ds_changed || fb_changed || !last_bound_ds_valid ||
+                last_bound_ds_hash != eff_ds_key.hash) {
+                if (hooks.resolve_ds_block) {
+                    const void* ds = hooks.resolve_ds_block(hooks.user, &eff_ds_key, ds_blk);
+                    if (ds) mglEncoderShadowSetDepthStencil(&shadow, ds);
+                } else if (hooks.resolve_ds) {
+                    const void* ds = hooks.resolve_ds(hooks.user, &eff_ds_key);
+                    if (ds) mglEncoderShadowSetDepthStencil(&shadow, ds);
+                }
+                if (ds_blk) {
+                    mglEncoderShadowSetStencilRef(&shadow, ds_blk->front.ref_value, ds_blk->back.ref_value);
+                }
+                last_bound_ds_hash = eff_ds_key.hash;
+                last_bound_ds_valid = true;
+            }
         }
 
         bool upper_left = last_bound_upper_left;

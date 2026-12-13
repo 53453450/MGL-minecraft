@@ -926,6 +926,10 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
         mglBdCopyTexSubImageViaScaledBlit(
             renderer, src_texture, src_subresource, dest_texture, dest_slice,
             level, dest_depth_plane, x, y, xoffset, yoffset, width, height)) {
+        mglRendererSetCommandBufferHasWork(renderer, 1);
+        if (mglRenderV2OnlyEnabled()) {
+            mglRenderPassCommitEncodedCommandBuffer(renderer);
+        }
         mglMarkTextureLevelRenderTargetWrittenImpl(tex, (GLuint)level, __func__,
                                                    __LINE__);
         mglBdSyncCopyTexSubImageCPU(renderer, tex, dest_texture, slice, level,
@@ -976,6 +980,10 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
         return true;
     }
 
+    mglRendererSetCommandBufferHasWork(renderer, 1);
+    if (mglRenderV2OnlyEnabled()) {
+        mglRenderPassCommitEncodedCommandBuffer(renderer);
+    }
     mglBdMarkTextureLevelMetalFilled(tex, (GLuint)level, 0);
     mglBdSyncCopyTexSubImageCPU(renderer, tex, dest_texture, slice, level,
                                 xoffset, yoffset, width, height);

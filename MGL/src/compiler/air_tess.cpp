@@ -1973,6 +1973,18 @@ static void emitMeshPrimitiveAttrs(Codegen &cg, llvm::Value *primIdx,
     llvm::Type *i32 = cg.b->getInt32Ty();
     if (cg.meshUsesLayer) {
         llvm::Value *lv = coerceScalar(cg, layer, MGLIR_SCALAR_INT);
+        if (cg.meshFlagsVal) {
+            llvm::Value *isMs = cg.b->CreateICmpNE(
+                cg.b->CreateAnd(cg.meshFlagsVal,
+                                cg.b->getInt32(MGL_AIR_GS_FLAG_MS_LAYERED)),
+                cg.b->getInt32(0));
+            llvm::Value *plane = cg.b->CreateAnd(
+                cg.b->CreateLShr(cg.meshFlagsVal, cg.b->getInt32(8)),
+                cg.b->getInt32(0xF));
+            llvm::Value *msLv = cg.b->CreateAdd(
+                cg.b->CreateShl(lv, cg.b->getInt32(3)), plane);
+            lv = cg.b->CreateSelect(isMs, msLv, lv);
+        }
         llvm::FunctionCallee fn = cg.mod->getOrInsertFunction(
             "air.set_render_target_array_index_mesh.i32",
             llvm::FunctionType::get(voidTy, {meshPtrTy, i32, i32}, false));

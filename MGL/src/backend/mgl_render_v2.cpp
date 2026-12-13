@@ -7895,6 +7895,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
                                         const void* uni_block,
                                         const void* misc_block,
                                         uint32_t output_primitive,
+                                        int forced_sample_id,
                                         void** out_renc) {
     if (out_renc) *out_renc = nullptr;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
@@ -8259,14 +8260,28 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
     if (ds && !raster_discard) {
         MGLDepthStencilKey dsk{};
         mglLowerComputeDepthStencilKey(ds, &dsk);
+        const bool has_depth =
+            (!fb || fb->is_default_fbo ||
+             fb->depth.texture_id != MGL_RESOURCE_ID_INVALID);
+        const bool has_stencil =
+            (!fb || fb->is_default_fbo ||
+             fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID);
+        if (!has_depth) {
+            dsk.depth_test_enable = 0u;
+            dsk.depth_write_enable = 0u;
+            dsk.depth_func = 0x0207u; /* GL_ALWAYS */
+        }
+        if (!has_stencil) {
+            dsk.stencil_test_enable = 0u;
+        }
         /* ds->content_hash is 0 on ctx->fe_state (only set on block-pool intern);
          * hash the live depth/stencil fields directly so V2DepthStencilCache never collides. */
         uint64_t dh = 0xD57E123456789ABFull;
-        dh = fnvMix(dh, &ds->depth_test_enable, sizeof(ds->depth_test_enable));
-        dh = fnvMix(dh, &ds->depth_write_enable, sizeof(ds->depth_write_enable));
-        dh = fnvMix(dh, &ds->depth_func, sizeof(ds->depth_func));
-        dh = fnvMix(dh, &ds->stencil_test_enable, sizeof(ds->stencil_test_enable));
-        if (ds->stencil_test_enable) {
+        dh = fnvMix(dh, &dsk.depth_test_enable, sizeof(dsk.depth_test_enable));
+        dh = fnvMix(dh, &dsk.depth_write_enable, sizeof(dsk.depth_write_enable));
+        dh = fnvMix(dh, &dsk.depth_func, sizeof(dsk.depth_func));
+        dh = fnvMix(dh, &dsk.stencil_test_enable, sizeof(dsk.stencil_test_enable));
+        if (dsk.stencil_test_enable) {
             dh = fnvMix(dh, &ds->front, sizeof(ds->front));
             dh = fnvMix(dh, &ds->back, sizeof(ds->back));
         }
@@ -8434,7 +8449,9 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
         float frag_params[5];
         mglRenderFillFragCoordSlot(1, 1, fb->height, fragcoord_from_top,
                                    num_samples, sample_buffers,
-                                   0, 0u, point_lower_left, frag_params);
+                                   forced_sample_id >= 0 ? 1 : 0,
+                                   forced_sample_id >= 0 ? static_cast<uint32_t>(forced_sample_id) : 0u,
+                                   point_lower_left, frag_params);
         renc->setFragmentBytes(frag_params, sizeof(frag_params),
                                MGL_ABI_FRAG_COORD_PARAMS_BUFFER_INDEX);
     }
@@ -8452,7 +8469,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
     (void)tess_gen_spacing; (void)tess_gen_vertex_order; (void)prog_block;
     (void)fb_block; (void)blend_block; (void)raster_block; (void)ds_block;
     (void)vp_block; (void)res_block; (void)uni_block; (void)misc_block;
-    (void)output_primitive;
+    (void)output_primitive; (void)forced_sample_id;
     return 0;
 #endif
 }
@@ -8474,7 +8491,28 @@ int mglRenderV2ExpansionBeginRaster(void* mtl_cb,
     return v2ExpansionBeginRasterCommon(
         mtl_cb, ptvs_fn, ptvs_key, nullptr, 0u, 0u,
         prog_block, fb_block, blend_block, raster_block, ds_block, vp_block,
-        res_block, uni_block, misc_block, output_primitive, out_renc);
+        res_block, uni_block, misc_block, output_primitive, -1, out_renc);
+}
+
+int mglRenderV2ExpansionBeginRasterSample(void* mtl_cb,
+                                          void* ptvs_fn,
+                                          uint64_t ptvs_key,
+                                          const void* prog_block,
+                                          const void* fb_block,
+                                          const void* blend_block,
+                                          const void* raster_block,
+                                          const void* ds_block,
+                                          const void* vp_block,
+                                          const void* res_block,
+                                          const void* uni_block,
+                                          const void* misc_block,
+                                          uint32_t output_primitive,
+                                          int forced_sample_id,
+                                          void** out_renc) {
+    return v2ExpansionBeginRasterCommon(
+        mtl_cb, ptvs_fn, ptvs_key, nullptr, 0u, 0u,
+        prog_block, fb_block, blend_block, raster_block, ds_block, vp_block,
+        res_block, uni_block, misc_block, output_primitive, forced_sample_id, out_renc);
 }
 
 int mglRenderV2ExpansionBeginNativeTess(void* mtl_cb,
@@ -8498,7 +8536,7 @@ int mglRenderV2ExpansionBeginNativeTess(void* mtl_cb,
         static_cast<const MGLTessNativeVertexPlan*>(vertex_plan),
         tess_gen_spacing, tess_gen_vertex_order,
         prog_block, fb_block, blend_block, raster_block, ds_block, vp_block,
-        res_block, uni_block, misc_block, 3u /* Triangles */, out_renc);
+        res_block, uni_block, misc_block, 3u /* Triangles */, -1, out_renc);
 }
 
 void mglRenderV2ExpansionEndRaster(void* mtl_cb, void* mtl_renc, int wait_for_cpu) {

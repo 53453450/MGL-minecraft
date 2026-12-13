@@ -354,6 +354,7 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
         if (mglTextureSamplerState(tex)) {
             mglTextureClearDirtyBits(tex, DIRTY_TEXTURE_PARAM);
         }
+        mglTextureBackendSyncV2Resource(tex);
         return true;
     }
 
@@ -454,6 +455,8 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
                     mglTextureBindReleaseAlias(mglTextureViewParent(v));
                     mglTextureBackendEnsure(v)->view_parent = NULL;
                 }
+                mglTextureBackendSyncV2Resource(v);
+                mglTextureSetDirtyBits(v, DIRTY_TEXTURE_LEVEL);
             }
 
             /* Keep the old texture alive so its GPU data can be blitted to the

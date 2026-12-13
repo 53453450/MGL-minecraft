@@ -267,6 +267,8 @@ uint32_t mglRenderTextureTypeForShaderResource(
             return static_cast<uint32_t>(
                 image_arrayed ? MTL::TextureTypeCubeArray
                               : MTL::TextureTypeCube);
+        case MGL_IMAGE_DIM_RECT:
+            return static_cast<uint32_t>(MTL::TextureType2D);
         case MGL_IMAGE_DIM_BUFFER:
             return static_cast<uint32_t>(MTL::TextureTypeTextureBuffer);
         default:

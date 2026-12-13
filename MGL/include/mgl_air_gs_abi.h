@@ -477,6 +477,7 @@ enum {
     MGL_AIR_GS_FLAG_RASTER_DISCARD = 1u << 0, /* force set_primitive_count_mesh(0) */
     MGL_AIR_GS_FLAG_XFB_ACTIVE     = 1u << 1, /* write XFB stage-out + counts + vis */
     MGL_AIR_GS_FLAG_QUERY_ACTIVE   = 1u << 2, /* accumulate generated count in meta */
+    MGL_AIR_GS_FLAG_MS_LAYERED     = 1u << 3, /* gl_Layer = layer*8 + ((flags>>8)&0xF) */
 };
 
 typedef struct MGLAIRGSGatherParams {

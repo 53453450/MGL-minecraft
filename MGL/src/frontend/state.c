@@ -61,6 +61,10 @@ int mglProgramBoundSamplersNeedReduction(GLMContext ctx, Program *prog,
 static uint32_t mglStateAttachmentSlice(const Texture *tex, GLenum textarget,
                                         uint32_t layer)
 {
+    if (textarget >= GL_TEXTURE_CUBE_MAP_POSITIVE_X &&
+        textarget <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z) {
+        return (uint32_t)(textarget - GL_TEXTURE_CUBE_MAP_POSITIVE_X);
+    }
     const uint32_t target = (textarget == GL_RENDERBUFFER || textarget == 0u)
         ? (tex ? tex->target : textarget)
         : textarget;
@@ -99,36 +103,53 @@ static int mglStateSamplerTargetIndex(const MGLShaderResource *resource)
     }
 }
 
-static uint32_t mglStateIncompleteSampleResource(GLMContext ctx, GLenum target,
-                                                uint32_t data_kind)
+static uint32_t mglStateIncompleteSampleResource(GLMContext ctx,
+                                                 uint32_t expected_type,
+                                                 uint32_t data_kind)
 {
-    static uint32_t ids[2][5];
+    static uint32_t ids[10][5];
+    static uint32_t cached_epoch = 0u;
     if (!ctx || !ctx->platform_renderer_shell) return 0u;
+    const uint32_t epoch = mglRenderV2RuntimeEpoch();
+    if (epoch != cached_epoch) {
+        memset(ids, 0, sizeof(ids));
+        cached_epoch = epoch;
+    }
+    if (expected_type >= 10u) expected_type = MGLTextureType2D;
     if (data_kind >= 5u) data_kind = MGLTextureDataKindFloat;
-    const int is_cube = (target == GL_TEXTURE_CUBE_MAP ||
-                         target == GL_TEXTURE_CUBE_MAP_ARRAY);
-    uint32_t *slot = &ids[is_cube][data_kind];
+    uint32_t *slot = &ids[expected_type][data_kind];
     if (*slot != 0u) return *slot;
-    /* Integer samplers need a uint/sint (0,0,0,1). The unorm texel stores
-     * alpha as 255, which an integer sampler reads back as 255. The fallback
-     * cache only answers while this thread holds the renderer lease, and
-     * resource publish runs after texture bind has dropped it. */
+    /* §11.1.3.5: an incomplete texture samples as (0,0,0,1) matching the
+     * shader's expected Metal texture type and component data kind. The
+     * fallback cache requires the renderer lease. */
     MGLRendererBackendLease lease = {NULL, 0};
     const int began = mglRendererBackendBeginContext(ctx, &lease);
-    void *mtl = NULL;
-    if (data_kind == MGLTextureDataKindFloat) {
-        mtl = is_cube
-            ? mglSampledFallbackCubeTexture(ctx->platform_renderer_shell)
-            : mglSampledFallbackTexture(ctx->platform_renderer_shell);
-    } else {
-        const uint32_t tex_type = is_cube ? MGLTextureTypeCube : MGLTextureType2D;
-        mtl = mglSampledFallbackTextureForExpectedType(
-            ctx->platform_renderer_shell, tex_type, data_kind);
-    }
+    void *mtl = mglSampledFallbackTextureForExpectedType(
+        ctx->platform_renderer_shell, expected_type, data_kind);
     if (began == 0) mglRendererBackendEnd(&lease);
     if (!mtl) return 0u;
     *slot = mglRenderV2RegisterResource(MGL_RENDER_V2_RES_TEXTURE, mtl, 0u, false);
     return *slot;
+}
+
+static uint32_t mglStateFallbackSamplerResource(GLMContext ctx)
+{
+    static uint32_t sampler_id = 0u;
+    static uint32_t cached_epoch = 0u;
+    if (!ctx || !ctx->platform_renderer_shell) return 0u;
+    const uint32_t epoch = mglRenderV2RuntimeEpoch();
+    if (epoch != cached_epoch) {
+        sampler_id = 0u;
+        cached_epoch = epoch;
+    }
+    if (sampler_id != 0u) return sampler_id;
+    MGLRendererBackendLease lease = {NULL, 0};
+    const int began = mglRendererBackendBeginContext(ctx, &lease);
+    void *smp = mglTextureFallbackSamplerState(ctx->platform_renderer_shell);
+    if (began == 0) mglRendererBackendEnd(&lease);
+    if (!smp) return 0u;
+    sampler_id = mglRenderV2RegisterResource(MGL_RENDER_V2_RES_SAMPLER, smp, 0u, false);
+    return sampler_id;
 }
 
 static void mglStateDrainV2BeforeTextureUpload(GLMContext ctx)
@@ -144,10 +165,14 @@ static void mglStateDrainV2BeforeTextureUpload(GLMContext ctx)
 static uint32_t mglStateEnsureTextureV2Id(GLMContext ctx, Texture *tex)
 {
     if (!tex) return 0u;
+    const uint32_t dirty_mask = DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA |
+                                DIRTY_TEXTURE_ACCESS | DIRTY_TEXTURE_PARAM;
     uint32_t rid = mglRenderTextureV2ResourceId(tex);
-    if (rid == 0u ||
-        (tex->dirty_bits & (DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA |
-                            DIRTY_TEXTURE_ACCESS | DIRTY_TEXTURE_PARAM)) != 0u) {
+    const bool root_dirty =
+        (tex->view_root && !tex->view_root->view_root_deleted &&
+         ((tex->view_root->dirty_bits & dirty_mask) != 0u ||
+          mglRenderTextureV2ResourceId(tex->view_root) == 0u));
+    if (rid == 0u || (tex->dirty_bits & dirty_mask) != 0u || root_dirty) {
         mglStateDrainV2BeforeTextureUpload(ctx);
         mglRendererBindTexture(ctx, tex);
         rid = mglRenderTextureV2ResourceId(tex);
@@ -1009,16 +1034,18 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         Texture *tex = NULL;
                         if (tex_res_types[tr] == _STORAGE_IMAGE_RES) {
                             tex = (ctx->state.image_units)[u].tex;
+                            if (!tex) continue;
                         } else {
                             const int tindex = mglStateSamplerTargetIndex(res);
                             if (tindex >= 0)
                                 tex = (ctx->state.texture_units)[u].textures[tindex];
                             if (!tex)
                                 tex = (ctx->state.active_textures)[u];
+                            if (!tex && tex_res_types[tr] != _SAMPLED_IMAGE_RES)
+                                continue;
                         }
-                        if (!tex) continue;
-                        uint32_t rid = mglStateEnsureTextureV2Id(ctx, tex);
-                        if (rid == 0u) continue;
+                        uint32_t rid = tex ? mglStateEnsureTextureV2Id(ctx, tex) : 0u;
+                        if (tex_res_types[tr] != _SAMPLED_IMAGE_RES && rid == 0u) continue;
                         if (tex_res_types[tr] == _STORAGE_IMAGE_RES) {
                             rid = mglRenderImageUnitV2ResourceId(
                                 &(ctx->state.image_units)[u], rid);
@@ -1028,42 +1055,59 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         if (tex_res_types[tr] == _SAMPLED_IMAGE_RES) {
                             Sampler *smp = (ctx->state.texture_samplers)[u];
                             const GLenum min_filter = smp ? smp->params.min_filter
-                                                          : tex->params.min_filter;
+                                                          : (tex ? tex->params.min_filter
+                                                                 : GL_NEAREST_MIPMAP_LINEAR);
                             const GLenum mag_filter = smp ? smp->params.mag_filter
-                                                          : tex->params.mag_filter;
-                            /* §8.17: an incomplete texture samples as (0,0,0,1). */
-                            if (!mglTextureSamplingComplete(tex, min_filter, mag_filter)) {
-                                uint32_t kind = MGLTextureDataKindFloat;
-                                if (mglInternalFormatIsInteger(tex->internalformat)) {
+                                                          : (tex ? tex->params.mag_filter
+                                                                 : GL_LINEAR);
+                            /* §8.17 / §11.1.3.5: an incomplete or unbound texture
+                             * samples as (0,0,0,1). */
+                            if (!tex || rid == 0u ||
+                                !mglTextureSamplingComplete(tex, min_filter, mag_filter)) {
+                                uint32_t kind = res->texture_data_kind;
+                                if (kind >= 5u) kind = MGLTextureDataKindFloat;
+                                if (kind == MGLTextureDataKindFloat && tex &&
+                                    tex->internalformat != 0 &&
+                                    mglInternalFormatIsInteger(tex->internalformat)) {
                                     kind = mglInternalFormatIsUnsignedInteger(
                                                tex->internalformat)
                                                ? MGLTextureDataKindUint
                                                : MGLTextureDataKindSint;
                                 }
+                                const uint32_t expected_type =
+                                    mglRenderTextureTypeForShaderResource(
+                                        1u, res->image_dim, res->image_arrayed,
+                                        res->image_multisampled);
                                 uint32_t fallback =
-                                    mglStateIncompleteSampleResource(ctx, tex->target, kind);
+                                    mglStateIncompleteSampleResource(
+                                        ctx, expected_type, kind);
                                 if (fallback != 0u) rid = fallback;
                             } else {
                                 uint32_t sample = mglRenderTextureV2SampleId(tex);
                                 if (sample != 0u) rid = sample;
                             }
+                            if (rid == 0u) continue;
                             if (smp)
-                                mglSamplerEnsureCurrentState(smp, tex->target);
+                                mglSamplerEnsureCurrentState(smp, tex ? tex->target : 0u);
                             {
                                 const GLenum red = smp ? smp->params.reduction_mode
-                                                       : tex->params.reduction_mode;
+                                                       : (tex ? tex->params.reduction_mode
+                                                              : GL_WEIGHTED_AVERAGE_EXT);
                                 if (red == GL_MIN || red == GL_MAX) {
                                     stage_needs_wrap[si] = true;
                                     if (si < 2u) stage_needs_reduction[si] = true;
                                 }
                             }
-                            const float lb = smp ? smp->params.lod_bias : tex->params.lod_bias;
+                            const float lb = smp ? smp->params.lod_bias
+                                                 : (tex ? tex->params.lod_bias : 0.0f);
                             if (si < 2u && mslot < TEXTURE_UNITS && lb != 0.0f) {
                                 stage_lod_bias[si][mslot] = lb;
                                 stage_needs_lod_bias[si] = true;
                             }
                             sid = smp ? mglRenderSamplerV2ResourceId(smp)
-                                      : mglRenderTextureV2SamplerId(tex);
+                                      : (tex ? mglRenderTextureV2SamplerId(tex) : 0u);
+                            if (sid == 0u)
+                                sid = mglStateFallbackSamplerResource(ctx);
                         } else if (tex_res_types[tr] == _SEPARATE_IMAGE_RES) {
                             uint32_t sample = mglRenderTextureV2SampleId(tex);
                             if (sample != 0u) rid = sample;

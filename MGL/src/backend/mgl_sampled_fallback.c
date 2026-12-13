@@ -362,7 +362,8 @@ void *mglSampledFallbackTextureForExpectedType(void *renderer,
                                &pixel, sizeof(pixel), sizeof(pixel), 1);
         }
     } else if (texture_type == MGLTextureType1DArray ||
-               texture_type == MGLTextureType2DArray) {
+               texture_type == MGLTextureType2DArray ||
+               texture_type == MGLTextureType3D) {
         mglSfReplaceRegion(texture, region, 0, 0, &pixel, sizeof(pixel),
                            sizeof(pixel), 1);
     } else {
