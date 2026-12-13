@@ -603,28 +603,6 @@ static void mglUpdateRGB10A2ShadowForClear(GLMContext ctx, GLint only_slot,
     }
 }
 
-void mglUnregisterPendingClearFBO(GLMContext ctx, Framebuffer *fbo)
-{
-    if (!ctx || !fbo || ctx->pending_clear_fbo_count == 0u) {
-        return;
-    }
-    for (uint32_t i = 0u; i < ctx->pending_clear_fbo_count; ++i) {
-        if (ctx->pending_clear_fbos[i] == fbo) {
-            ctx->pending_clear_fbos[i] =
-                ctx->pending_clear_fbos[ctx->pending_clear_fbo_count - 1u];
-            ctx->pending_clear_fbos[ctx->pending_clear_fbo_count - 1u] = NULL;
-            ctx->pending_clear_fbo_count--;
-            return;
-        }
-    }
-}
-
-void mglFlushPendingFBOClearsOnly(GLMContext ctx, Framebuffer *except_fbo)
-{
-    (void)ctx;
-    (void)except_fbo;
-}
-
 void mglFlushPendingFBOClears(GLMContext ctx, Framebuffer *except_fbo)
 {
     (void)except_fbo;
@@ -634,12 +612,6 @@ void mglFlushPendingFBOClears(GLMContext ctx, Framebuffer *except_fbo)
     if (ctx->pending_tex_clear.active) {
         mglFlushPendingTexSliceClear(ctx);
     }
-}
-
-void mglRegisterPendingClearFBO(GLMContext ctx, Framebuffer *fbo)
-{
-    (void)ctx;
-    (void)fbo;
 }
 
 static void mglStoreCurrentDrawBufferSelection(GLMContext ctx)
@@ -1135,19 +1107,12 @@ void mglFlush(GLMContext ctx)
     if (mglRenderV2PacketPathEnabled()) {
         mglRenderV2Kick();
     }
-    if (ctx && ctx->pending_clear_fbo_count > 0u) {
-        mglFlushPendingFBOClears(ctx, NULL);
-    }
     mglRendererFlush(ctx, false);
 }
 
 void mglDrawBuffers(GLMContext ctx, GLsizei n, const GLenum *bufs)
 {
     GLboolean changed = GL_FALSE;
-
-    if (ctx && ctx->pending_clear_fbo_count > 0u) {
-        mglFlushPendingFBOClears(ctx, NULL);
-    }
 
     if (n < 0 || n > (GLsizei)mglMaxDrawBuffers(ctx))
     {
@@ -1255,10 +1220,7 @@ void mglDrawBuffer(GLMContext ctx, GLenum buf)
             if ((ctx->state.draw_buffers[i]) != GL_NONE)
                 changed = GL_TRUE;
         }
-
-        if (changed && ctx->pending_clear_fbo_count > 0u) {
-            mglFlushPendingFBOClears(ctx, NULL);
-        }
+        (void)changed;
 
         (ctx->state.draw_buffer) = GL_NONE;
         (ctx->state.draw_buffer_count) = 1;
@@ -1317,10 +1279,7 @@ void mglDrawBuffer(GLMContext ctx, GLenum buf)
         if ((ctx->state.draw_buffers[i]) != GL_NONE)
             changed = GL_TRUE;
     }
-
-    if (changed && ctx->pending_clear_fbo_count > 0u) {
-        mglFlushPendingFBOClears(ctx, NULL);
-    }
+    (void)changed;
 
     if ((buf >= GL_COLOR_ATTACHMENT0) &&
         (buf < (GL_COLOR_ATTACHMENT0 + (ctx->state.max_color_attachments))))

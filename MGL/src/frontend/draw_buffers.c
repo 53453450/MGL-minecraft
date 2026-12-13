@@ -1734,56 +1734,6 @@ static int mglExpandQuadsCommand(GLMContext ctx, const MGLDrawCommand *src,
     return 1;
 }
 
-/* A deferred glClearBuffer* stays on the FBO until the next legacy pass
- * uses it as a load action. v2-only draws never open that pass, so the
- * clear was replayed on the legacy queue at ReadPixels and could land
- * after the v2 draw. Fold it into the packet and drop the pending entry. */
-static void mglV2TakePendingClear(GLMContext ctx)
-{
-    Framebuffer *fbo = (ctx->state.framebuffer);
-    if (!ctx || !fbo || !ctx->fe_recorder || !ctx->fe_state ||
-        ctx->pending_clear_fbo_count == 0u)
-        return;
-    uint32_t slot = ctx->pending_clear_fbo_count;
-    for (uint32_t i = 0; i < ctx->pending_clear_fbo_count; ++i) {
-        if (ctx->pending_clear_fbos[i] == fbo) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot == ctx->pending_clear_fbo_count)
-        return;
-
-    MGLPayloadClear clr;
-    memset(&clr, 0, sizeof(clr));
-    for (GLuint ai = 0; ai < MAX_COLOR_ATTACHMENTS; ++ai) {
-        FBOAttachment *att = &fbo->color_attachments[ai];
-        if ((att->clear_bitmask & GL_COLOR_BUFFER_BIT) == 0)
-            continue;
-        clr.clear_mask |= GL_COLOR_BUFFER_BIT;
-        clr.color_buf_mask |= (1u << ai);
-        for (int c = 0; c < 4; ++c)
-            clr.color[ai][c] = (float)att->clear_color[c];
-        att->clear_bitmask &= ~(GLbitfield)GL_COLOR_BUFFER_BIT;
-    }
-    if (fbo->depth.clear_bitmask & GL_DEPTH_BUFFER_BIT) {
-        clr.clear_mask |= GL_DEPTH_BUFFER_BIT;
-        clr.depth = fbo->depth.clear_color[0];
-        fbo->depth.clear_bitmask &= ~(GLbitfield)GL_DEPTH_BUFFER_BIT;
-    }
-    if (fbo->stencil.clear_bitmask & GL_STENCIL_BUFFER_BIT) {
-        clr.clear_mask |= GL_STENCIL_BUFFER_BIT;
-        clr.stencil = (int32_t)fbo->stencil.clear_color[0];
-        fbo->stencil.clear_bitmask &= ~(GLbitfield)GL_STENCIL_BUFFER_BIT;
-    }
-    ctx->pending_clear_fbos[slot] =
-        ctx->pending_clear_fbos[ctx->pending_clear_fbo_count - 1u];
-    ctx->pending_clear_fbos[ctx->pending_clear_fbo_count - 1u] = NULL;
-    ctx->pending_clear_fbo_count--;
-    if (clr.clear_mask != 0u)
-        (void)mglRecPushClear(ctx->fe_recorder, ctx->fe_state, &clr);
-}
-
 static int __attribute__((unused)) mglMeshCopyPlainUniform(GLMContext ctx, Program *prog, int32_t out[4])
 {
     unsigned n;
@@ -2002,10 +1952,6 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
     if (!validate_program(ctx, cmd->mode)) {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
-    }
-
-    if (ctx->pending_clear_fbo_count > 0u) {
-        mglFlushPendingFBOClears(ctx, (ctx->state.framebuffer));
     }
 
     /* S7.25: XFB active without GS/tess — draw mode must match
@@ -2387,11 +2333,6 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         (void)tess_inner_n;
         (void)tess_iso_lines;
         (void)tess_iso_segs;
-        if ((mglRenderV2OnlyEnabled() &&
-             !has_gs && !has_tcs && !has_tes && (!xfb_capturing || vs_xfb_done) &&
-             cmd->mode != GL_PATCHES) || mesh_point || mesh_dyn || mesh_tess ||
-            native_tess)
-            mglV2TakePendingClear(ctx);
         uint32_t inst = instanced ? (uint32_t)cmd->instanceCount : 1u;
         uint16_t cull_flags = 0u;
         if (mglRenderV2OnlyEnabled() &&
@@ -2689,9 +2630,6 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         Program *gs_prog = mono ? mono : (pp ? pp->stage_programs[_GEOMETRY_SHADER] : NULL);
         Program *fs_prog = mono ? mono : (pp ? pp->stage_programs[_FRAGMENT_SHADER] : NULL);
         if (gs_prog && vs) {
-            if (!ctx->caps.rasterizer_discard) {
-                mglV2TakePendingClear(ctx);
-            }
             mglContextSyncFeBlocks(
                 ctx,
                 (1u << MGL_BLK_RASTER) | (1u << MGL_BLK_DEPTH_STENCIL) |
@@ -2740,9 +2678,6 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         Program *gs_prog = mono ? mono : (pp ? pp->stage_programs[_GEOMETRY_SHADER] : NULL);
         Program *fs_prog = mono ? mono : (pp ? pp->stage_programs[_FRAGMENT_SHADER] : NULL);
         if (tes_prog && vs) {
-            if (!ctx->caps.rasterizer_discard) {
-                mglV2TakePendingClear(ctx);
-            }
             mglContextSyncFeBlocks(
                 ctx,
                 (1u << MGL_BLK_RASTER) | (1u << MGL_BLK_DEPTH_STENCIL) |
@@ -3106,7 +3041,6 @@ static bool mglTryV2IndirectDraw(GLMContext ctx, GLenum mode, GLenum type,
     if (rid == MGL_RESOURCE_ID_INVALID) return false;
 
     mglContextSyncFeBlocks(ctx, kMglV2AllRenderBlocksMask);
-    mglV2TakePendingClear(ctx);
 
     uint16_t pkt_flags = 0u;
     if (indexed) {

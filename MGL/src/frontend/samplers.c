@@ -26,7 +26,7 @@
 #include "glm_context.h"
 
 #include "mgl_trace_log.h"
-#include "mgl_texture_binding_resolve.h" /* mglSamplerBackend* */
+#include "mgl_sampler_backend.h" /* mglSamplerBackend* */
 
 bool setTexParmi(GLMContext ctx, TextureParameter *tex_params, GLenum pname, const GLint *param);
 bool setTexParamsi(GLMContext ctx, TextureParameter *tex_params, GLenum pname, const GLint *params);

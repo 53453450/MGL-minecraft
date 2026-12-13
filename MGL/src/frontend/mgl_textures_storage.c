@@ -1742,7 +1742,6 @@ void mglClearTexImage(GLMContext ctx, GLuint texture, GLint level, GLenum format
         ERROR_RETURN(compatibility_error);
         return;
     }
-    mglFlushPendingFBOClearsOnly(ctx, NULL);
     ctx->tex_write_epoch++;
 
     mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
@@ -1863,7 +1862,6 @@ void mglClearTexSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xoff
         ERROR_RETURN(compatibility_error);
         return;
     }
-    mglFlushPendingFBOClearsOnly(ctx, NULL);
     ctx->tex_write_epoch++;
 
     if (width == 0 || height == 0 || depth == 0) {

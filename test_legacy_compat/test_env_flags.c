@@ -30,20 +30,15 @@ static int failures;
 /* Enumeration order is part of the contract: the table is read by id. */
 static const char *const k_expected_names[] = {
     "MGL_DISABLE_ZERO_UPLOAD_JAVA_STACK",
-    "MGL_GS_DIAG",
     "MGL_NO_STAGING_POOL",
-    "MGL_STAGE_COPY_BACK_CPU",
     "MGL_SYNC_STRICT",
     "MGL_UNLOCKED_SKIP_PRESENT",
     "MGL_COMPAT_QUADS",
     "MGL_VAR_DBG",
-    "MGL_ABLATE_GS_REBIND",
     "MGL_AIR_VERIFY",
     "MGL_AIR_VERIFY_FAIL",
-    "MGL_CULL_DBG",
     "MGL_PERF_FILE",
     "MGL_EAGER_COMMIT",
-    "MGL_V2_NATIVE_TESS",
     "MGL_MAILBOX_PRESENT",
 };
 

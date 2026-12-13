@@ -302,8 +302,8 @@ typedef struct GLMContextRec_t {
     /* Deferred full-surface clears on user FBOs awaiting next draw on that FBO
      * (merged into MTLLoadActionClear) or a consumer barrier (materialized
      * once as a single combined clear pass). */
-    Framebuffer    *pending_clear_fbos[8];
-    uint32_t        pending_clear_fbo_count;
+    /* Flush pending deferred texture clears before readback / texture ops. */
+    void *pending_clear_reserved_;
     uint8_t         clearing_fbo_in_progress;
     /* Coalesced contiguous full-slice glClearTexSubImage clears (e.g., 6
      * per-face cubemap clears -> 1 layered Metal render pass). */
@@ -672,9 +672,6 @@ bool mglValidateReadFramebuffer(GLMContext ctx);
 bool mglValidateDrawFramebuffer(GLMContext ctx);
 bool mglImplementationColorRead(GLMContext ctx, GLenum pname, GLint *value);
 GLboolean mglGetCapState(GLMContext ctx, GLenum cap, GLboolean *enabled);
-void mglRegisterPendingClearFBO(GLMContext ctx, Framebuffer *fbo);
-void mglUnregisterPendingClearFBO(GLMContext ctx, Framebuffer *fbo);
-void mglFlushPendingFBOClearsOnly(GLMContext ctx, Framebuffer *except_fbo);
 void mglFlushPendingFBOClears(GLMContext ctx, Framebuffer *except_fbo);
 void mglFlushPendingTexSliceClear(GLMContext ctx);
 

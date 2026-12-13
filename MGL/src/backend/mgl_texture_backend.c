@@ -10,7 +10,7 @@
 #include "mgl_render_api_v2.h"
 #include "mgl_render_values.h"
 #include "mgl_renderer_backend.h"
-#include "mgl_texture_binding_resolve.h"
+#include "mgl_sampler_backend.h"
 #include "mgl_binding_texture.h"
 #include "mgl_texture_compat.h"
 #include "pixel_utils.h"

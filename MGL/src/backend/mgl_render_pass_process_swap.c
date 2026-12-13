@@ -58,7 +58,7 @@
 #include "mgl_texture_backend.h"
 #include "mgl_sparse_residency.h"
 #include "mgl_binding_policy.h"
-#include "mgl_texture_binding_resolve.h"
+#include "mgl_sampler_backend.h"
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_command.h"
 #include "mgl_ports_present.h"
@@ -398,9 +398,6 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
     }
 
     if (shouldPresent) {
-        if (activeCtx && activeCtx->pending_clear_fbo_count > 0u) {
-            mglFlushPendingFBOClears(activeCtx, NULL);
-        }
         uint64_t v2SwapWaitTl = 0u;
         if (mglRenderV2PacketPathEnabled()) {
             v2SwapWaitTl = mglRenderV2FlushCpuAndGetTimeline();
@@ -681,9 +678,6 @@ int mglRenderPassTryV2SwapBegin(void *renderer, GLMContext glm_ctx)
     MGLCommandState *commandState = areas.command;
     if (!commandState || !areas.layer) {
         return 0;
-    }
-    if (glm_ctx->pending_clear_fbo_count > 0u) {
-        mglFlushPendingFBOClears(glm_ctx, NULL);
     }
     if (areas.gpu_recovery_command_owner &&
         mglRenderCommandRecoveryTakeResetRequest(

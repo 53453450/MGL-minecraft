@@ -9,6 +9,3 @@ is_ident_char
 
 # Unrelated buffer constructors (Buffer object vs Metal index buffer)
 newBuffer
-
-# mgl_renderer_entries.c / mgl_renderer_host.c
-mglRendererMakeClearColor

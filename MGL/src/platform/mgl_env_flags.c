@@ -20,18 +20,10 @@ static const MGLEnvFlagDesc s_flags[MGL_ENV_FLAG_COUNT] = {
         "MGL_DISABLE_ZERO_UPLOAD_JAVA_STACK",
         "skip the Java thread dump on zero-size texture uploads",
         0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_DIAGNOSTIC, 0},
-    [MGL_ENV_GS_DIAG] = {
-        "MGL_GS_DIAG",
-        "GS diagnostic logging and per-primitive encode path",
-        0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_DIAGNOSTIC, 0},
     [MGL_ENV_NO_STAGING_POOL] = {
         "MGL_NO_STAGING_POOL",
         "disable the staging-buffer pool (presence check)",
         0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_BEHAVIOUR, 1},
-    [MGL_ENV_STAGE_COPY_BACK_CPU] = {
-        "MGL_STAGE_COPY_BACK_CPU",
-        "force the CPU stage copy-back path",
-        0, MGL_ENV_PARSE_TRUTHY, MGL_ENV_KIND_EXPERIMENTAL, 0},
     [MGL_ENV_SYNC_STRICT] = {
         "MGL_SYNC_STRICT",
         "force flush + commit + waitUntilCompleted after every upload",
@@ -50,10 +42,6 @@ static const MGLEnvFlagDesc s_flags[MGL_ENV_FLAG_COUNT] = {
         "MGL_VAR_DBG",
         "AIR variable-debug logging",
         0, MGL_ENV_PARSE_TRUTHY, MGL_ENV_KIND_DIAGNOSTIC, 0},
-    [MGL_ENV_ABLATE_GS_REBIND] = {
-        "MGL_ABLATE_GS_REBIND",
-        "GS ablation: skip the per-primitive rebind",
-        0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_EXPERIMENTAL, 0},
     [MGL_ENV_AIR_VERIFY] = {
         "MGL_AIR_VERIFY",
         "run AIR verification when compiling shaders",
@@ -62,10 +50,6 @@ static const MGLEnvFlagDesc s_flags[MGL_ENV_FLAG_COUNT] = {
         "MGL_AIR_VERIFY_FAIL",
         "fail closed on AIR verification errors (default on; CI pins =1)",
         1, MGL_ENV_PARSE_TRUTHY, MGL_ENV_KIND_BEHAVIOUR, 1},
-    [MGL_ENV_CULL_DBG] = {
-        "MGL_CULL_DBG",
-        "log fully-culled draws and take the immediate dispatch path",
-        0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_DIAGNOSTIC, 0},
     [MGL_ENV_PERF_FILE] = {
         "MGL_PERF_FILE",
         "append the MGL PERF summary to this file instead of stderr",
@@ -74,11 +58,6 @@ static const MGLEnvFlagDesc s_flags[MGL_ENV_FLAG_COUNT] = {
         "MGL_EAGER_COMMIT",
         "commit the command buffer at glFenceSync / non-deferred FBO leave",
         0, MGL_ENV_PARSE_PRESENCE, MGL_ENV_KIND_EXPERIMENTAL, 0},
-    [MGL_ENV_V2_NATIVE_TESS] = {
-        "MGL_V2_NATIVE_TESS",
-        "route non-mesh GL_PATCHES draws through the v2 native Metal tess path "
-        "(default on; =0 forces the legacy immediate tess stack)",
-        1, MGL_ENV_PARSE_TRUTHY, MGL_ENV_KIND_EXPERIMENTAL, 0},
     [MGL_ENV_MAILBOX_PRESENT] = {
         "MGL_MAILBOX_PRESENT",
         "opt-in async mailbox present on CAMetalLayer when swapInterval==0: "

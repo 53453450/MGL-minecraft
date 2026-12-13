@@ -65,7 +65,7 @@ extern void init_dispatch(GLMContext ctx);
 extern void invalidateTexture(GLMContext ctx, Texture *tex);
 extern void mglFreeProgram(GLMContext ctx, Program *ptr);
 #include "mgl_trace_log.h"
-#include "mgl_texture_binding_resolve.h" /* mglSamplerBackend* */
+#include "mgl_sampler_backend.h" /* mglSamplerBackend* */
 #include "mgl_texture_backend.h"
 
 static const void *mglContextV2BlockLookup(const void *block_store,

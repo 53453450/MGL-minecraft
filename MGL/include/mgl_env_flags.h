@@ -59,9 +59,7 @@ uint64_t mgl_env_flag_generation(void);
 
 typedef enum {
     MGL_ENV_DISABLE_ZERO_UPLOAD_JAVA_STACK = 0,
-    MGL_ENV_GS_DIAG,
     MGL_ENV_NO_STAGING_POOL,
-    MGL_ENV_STAGE_COPY_BACK_CPU,
     MGL_ENV_SYNC_STRICT,
     MGL_ENV_UNLOCKED_SKIP_PRESENT,
     /* Compatibility-profile primitive emulation: accept GL_QUADS and expand
@@ -69,19 +67,14 @@ typedef enum {
      * keeps rejecting the mode with GL_INVALID_ENUM as GL 3.2+ requires. */
     MGL_ENV_COMPAT_QUADS,
     MGL_ENV_VAR_DBG,
-    MGL_ENV_ABLATE_GS_REBIND,
     MGL_ENV_AIR_VERIFY,
     MGL_ENV_AIR_VERIFY_FAIL,
-    MGL_ENV_CULL_DBG,
     /* File the PERF summary is appended to (value: path). */
     MGL_ENV_PERF_FILE,
     /* MooGL-style eager submit: commit the command buffer as soon as
      * work is encoded at explicit sync points (glFenceSync, non-deferred
      * FBO leave) instead of waiting for the next pass boundary. */
     MGL_ENV_EAGER_COMMIT,
-    /* Native Metal tessellation on the v2 packet path (default on; =0 forces
-     * the legacy immediate tess stack). */
-    MGL_ENV_V2_NATIVE_TESS,
     /* Opt-in MooGL-style async mailbox present on CAMetalLayer when
      * swapInterval==0: GL thread renders into a private backbuffer ring and
      * hands the latest completed frame to a dedicated present thread that calls

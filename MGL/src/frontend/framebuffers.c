@@ -1102,8 +1102,6 @@ void mglDeleteFramebuffers(GLMContext ctx, GLsizei n, const GLuint *framebuffers
         if (!fbo)
             continue;
 
-        mglUnregisterPendingClearFBO(ctx, fbo);
-            
         // Unbind if currently bound; restore default draw/read buffer state.
         // Without Load*Buffer, read_buffer stays GL_COLOR_ATTACHMENT0 and
         // subsequent default-framebuffer ReadPixels returns zeros (CTS load-ms).
@@ -2357,9 +2355,8 @@ void framebufferTexture(GLMContext ctx, GLenum target, GLenum attachment_type, G
                    attachment_type == GL_NONE &&
                    mglFramebufferWholeTextureAttachmentIsLayered(effective_textarget));
 
-    /* Flush any deferred clears (on this FBO or another FBO sharing old/new
-     * backing textures) before detaching or replacing the attachment. */
-    if ((ctx->pending_clear_fbo_count > 0u || ctx->pending_tex_clear.active) &&
+    /* Flush any deferred texture clears before detaching or replacing the attachment. */
+    if (ctx->pending_tex_clear.active &&
         (fbo_attachment_ptr->texture != texture ||
          fbo_attachment_ptr->textarget != effective_textarget ||
          fbo_attachment_ptr->level != (GLuint)level ||
@@ -2584,7 +2581,7 @@ void mglFramebufferRenderbuffer(GLMContext ctx, GLenum target, GLenum attachment
 
     fbo_attachment_ptr = getFBOAttachment(ctx, fbo, attachment);
 
-    if (ctx->pending_clear_fbo_count > 0u || ctx->pending_tex_clear.active) {
+    if (ctx->pending_tex_clear.active) {
         mglFlushPendingFBOClears(ctx, NULL);
     }
 
@@ -3802,7 +3799,7 @@ static void mglRecordFramebufferInvalidateHints(GLMContext ctx,
     if (!ctx || !fbo || numAttachments <= 0 || !attachments) {
         return;
     }
-    if (ctx->pending_clear_fbo_count > 0u || ctx->pending_tex_clear.active) {
+    if (ctx->pending_tex_clear.active) {
         mglFlushPendingFBOClears(ctx, fbo);
     }
     if (fbo->invalidated_epoch != ctx->tex_write_epoch) {
@@ -4113,10 +4110,7 @@ void mglNamedFramebufferDrawBuffers(GLMContext ctx, GLuint framebuffer, GLsizei 
         }
     }
 
-    if (changed && ctx->pending_clear_fbo_count > 0u) {
-        mglFlushPendingFBOClears(ctx, NULL);
-    }
-
+    (void)changed;
     for (GLsizei i = 0; i < n; ++i) {
         drawBuffers[i] = bufs[i];
     }

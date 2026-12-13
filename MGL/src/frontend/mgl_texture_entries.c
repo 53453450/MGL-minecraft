@@ -31,7 +31,7 @@
 #include "mgl_render_api_v2.h"
 #include "mgl_renderer_backend.h"
 #include "mgl_renderer_state_areas.h"
-#include "mgl_texture_binding_resolve.h"
+#include "mgl_sampler_backend.h"
 #include "mgl_texture_upload_ops.h"
 #include "mgl_texture_plan.h"
 
