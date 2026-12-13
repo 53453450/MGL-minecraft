@@ -83,6 +83,7 @@ typedef struct MGLExecutorHooks {
                           uint32_t query_id, uint32_t target, uint32_t index);
     void (*xfb_control)(void *user, uint32_t pkt_kind, uint32_t prim_mode);
     uint64_t (*resolve_fence_ticket)(void *user, uint64_t ticket, void *mtl_cb);
+    void (*bind_fence_ticket)(void *user, uint64_t ticket, uint64_t sig_val);
     void (*present_drawable)(void *user, void *mtl_cb);
 } MGLExecutorHooks;
 
@@ -117,6 +118,8 @@ void mglExecutorDestroy(MGLExecutor *exec);
 /* Begin/End a Metal command buffer scope on the executor. */
 void mglExecutorBeginCommandBuffer(MGLExecutor *exec, void *mtl_command_buffer);
 void mglExecutorEndCommandBuffer(MGLExecutor *exec);
+bool mglExecutorHasPendingClears(const MGLExecutor *exec);
+void mglExecutorFlushPendingClears(MGLExecutor *exec);
 
 /* Execute a contiguous slice of v2 MGLPackets through:
  *   mglLowerPacket -> mglHazardTrackerPrepareOp -> MGLEncoderShadow -> Metal. */

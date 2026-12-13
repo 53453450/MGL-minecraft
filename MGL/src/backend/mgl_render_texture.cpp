@@ -1312,6 +1312,11 @@ int mglRenderCreateTextureFromState(
     MTL::TextureDescriptor* descriptor =
         mgl::newTextureDescriptor(texture_descriptor);
     if (!descriptor) return -1;
+    /* Regular Private/Shared Metal textures default to GPU-optimized contents
+     * (enabling Apple Silicon lossless framebuffer compression and optimal
+     * tiled storage). MGLRenderTextureDescriptorState is zero-initialized by C
+     * callers, so only linear buffer-backed textures keep this false. */
+    descriptor->setAllowGPUOptimizedContents(true);
     mgl::Renderer& renderer = mgl::renderer();
     MTL::Device* device = nullptr;
     {
@@ -1377,6 +1382,7 @@ extern "C" int mglRenderCreateSparseTextureFromState(
     MTL::TextureDescriptor* descriptor =
         mgl::newTextureDescriptor(texture_descriptor);
     if (!descriptor) return -1;
+    descriptor->setAllowGPUOptimizedContents(true);
     /* Force the Metal enum; callers may pass the texel count (64) by mistake. */
     descriptor->setPlacementSparsePageSize(MTL::SparsePageSize64);
 

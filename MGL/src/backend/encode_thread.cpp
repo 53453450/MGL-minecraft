@@ -18,6 +18,8 @@ struct MGLEncodeThread {
     std::atomic<bool>     stop_flag{false};
     std::atomic<uint64_t> kick_req{0};
     std::atomic<uint64_t> kick_done{0};
+    std::atomic<uint64_t> drain_flush_req{0};
+    std::atomic<uint64_t> drain_flush_done{0};
     std::atomic<uint64_t> submitted_seq{0};
     std::atomic<uint64_t> encoded_seq{0};
     std::atomic<uint64_t> completed_seq{0};
@@ -61,6 +63,13 @@ struct MGLEncodeThread {
         cb_open = true;
     }
 
+    void flushPendingClearsForDrain() {
+        if (mglExecutorHasPendingClears(exec)) {
+            openCbIfNeeded();
+            mglExecutorFlushPendingClears(exec);
+        }
+    }
+
     void commitCbIfOpen() {
         if (!cb_open) return;
         mglExecutorEndCommandBuffer(exec);
@@ -97,13 +106,20 @@ struct MGLEncodeThread {
         while (true) {
             MGLEncodeWorkItem item{};
             bool did_work = false;
-            /* Sample kick_req before draining the ring: any work item pushed
-             * before mglEncodeThreadDrain() bumped kick_req is guaranteed to
-             * be popped and encoded before commitCbIfOpen() publishes kick_done. */
+            /* Sample drain_flush_req and kick_req before draining the ring: any
+             * work item pushed before mglEncodeThreadDrain() bumped them is
+             * guaranteed to be popped and encoded before pending clears flush
+             * and commitCbIfOpen() publishes kick_done. */
+            const uint64_t cur_drain_flush = drain_flush_req.load(std::memory_order_acquire);
             const uint64_t cur_kick = kick_req.load(std::memory_order_acquire);
             while (ring.tryPop(item)) {
                 did_work = true;
                 processOne(item);
+            }
+            if (cur_drain_flush > drain_flush_done.load(std::memory_order_relaxed)) {
+                flushPendingClearsForDrain();
+                drain_flush_done.store(cur_drain_flush, std::memory_order_release);
+                did_work = true;
             }
             if (cur_kick > kick_done.load(std::memory_order_relaxed)) {
                 commitCbIfOpen();
@@ -210,10 +226,12 @@ void mglEncodeThreadKick(MGLEncodeThread* et) {
 void mglEncodeThreadDrain(MGLEncodeThread* et) {
     if (!et) return;
     if (!et->async_enabled) {
+        et->flushPendingClearsForDrain();
         et->commitCbIfOpen();
         return;
     }
     const uint64_t target = et->submitted_seq.load(std::memory_order_acquire);
+    et->drain_flush_req.fetch_add(1u, std::memory_order_seq_cst);
     const uint64_t target_kick = et->kick_req.fetch_add(1u, std::memory_order_seq_cst) + 1u;
     et->notifyWorkerIfSleeping();
     et->drain_waiters.fetch_add(1u, std::memory_order_seq_cst);

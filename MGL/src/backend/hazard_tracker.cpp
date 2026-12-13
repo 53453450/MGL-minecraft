@@ -168,6 +168,13 @@ void mglHazardTrackerBeginCommandBuffer(MGLHazardTracker* ht) {
     }
 }
 
+void mglHazardTrackerEndPass(MGLHazardTracker* ht) {
+    if (!ht) return;
+    ht->current_pass_kind = MGL_PASS_NONE;
+    ht->current_fb_block = MGL_BLOCK_ID_INVALID;
+    ht->current_pass_has_storage_write = false;
+}
+
 MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
                                           const MGLLoweredOp* op) {
     MGLHazardAction action = {};

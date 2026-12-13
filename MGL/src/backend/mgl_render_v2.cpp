@@ -3713,7 +3713,7 @@ fragment float4 mgl_v2_blit_fs_float(V2BlitVertOut in [[stage_in]],
                                      texture2d<float> tex [[texture(0)]],
                                      sampler smp [[sampler(0)]],
                                      constant V2BlitParams& p [[buffer(0)]]) {
-    float4 c = tex.sample(smp, in.uv);
+    float4 c = tex.sample(smp, in.uv, level(0.0f));
     if (p.forceOpaqueAlpha > 0.5) c.a = 1.0;
     return c;
 }
@@ -3756,7 +3756,7 @@ fragment V2BlitDepthOut mgl_v2_blit_fs_depth(V2BlitVertOut in [[stage_in]],
                                              depth2d<float> tex [[texture(0)]],
                                              sampler smp [[sampler(0)]]) {
     V2BlitDepthOut o;
-    o.depth = tex.sample(smp, in.uv);
+    o.depth = tex.sample(smp, in.uv, level(0.0f));
     return o;
 }
 struct V2BlitStencilOut {
@@ -3914,10 +3914,12 @@ static MTL::Texture* v2Make2DReadView(MTL::Device* device,
                             ? static_cast<uint32_t>(src->height() >> level)
                             : 1u;
     const MTL::TextureType tt = src->textureType();
+    /* Blit fragment shaders sample/read mip 0 explicitly, so a 2D base level 0
+     * slice 0 texture can be sampled directly without allocating a per-frame
+     * MTLTextureView even when the texture has a full mip chain. */
     if (!force_temp_copy &&
         tt == MTL::TextureType2D &&
-        level == 0u && slice == 0u &&
-        src->mipmapLevelCount() == 1u) {
+        level == 0u && slice == 0u) {
         src->retain();
         return src;
     }
@@ -5719,6 +5721,14 @@ static uint64_t v2ResolveFenceTicket(void* user, uint64_t ticket, void* mtl_cb) 
     return sig_val;
 }
 
+static void v2BindFenceTicket(void* user, uint64_t ticket, uint64_t sig_val) {
+    (void)user;
+    V2FenceTicketSlot& slot = g_v2_fence_slots[ticket & (kV2FenceTableSize - 1u)];
+    if (slot.ticket.load(std::memory_order_acquire) == ticket) {
+        slot.tl_val.store(sig_val ? sig_val : 1u, std::memory_order_release);
+    }
+}
+
 uint64_t mglRenderV2AllocFenceTicket(void) {
     const uint64_t seq = g_v2_next_fence_ticket.fetch_add(1u, std::memory_order_relaxed);
     const uint64_t ticket = seq | kV2FenceTicketBit;
@@ -5836,6 +5846,7 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     cfg.executor_hooks.query_control = &v2QueryControl;
     cfg.executor_hooks.xfb_control = &v2XfbControl;
     cfg.executor_hooks.resolve_fence_ticket = &v2ResolveFenceTicket;
+    cfg.executor_hooks.bind_fence_ticket = &v2BindFenceTicket;
     cfg.executor_hooks.present_drawable = &v2PresentDrawable;
     renderer.v2Runtime = mglV2RuntimeCreate(&cfg);
 #else

@@ -398,8 +398,13 @@ MGLBlockPool *mglBlockPoolCreate(void)
         }
         kp->block_size = mglBlockKindSize((MGLBlockKind)k);
         kp->use_hash = (k != MGL_BLK_UNIFORMS);
+        /* Per-chunk scenes (e.g. Minecraft 1.21.11) bind ~1,600+ distinct VBO
+         * and UBO-offset states per frame. A 16/64-entry grace cache thrashes
+         * 100% every frame; 4096 slots cover a full frame working set cleanly. */
         kp->max_cached = (k == MGL_BLK_UNIFORMS) ? 0u
-                       : ((k == MGL_BLK_RESOURCES) ? 16u : 64u);
+                       : ((k == MGL_BLK_VERTEX_INPUT || k == MGL_BLK_RESOURCES)
+                              ? 4096u
+                              : 256u);
         atomic_init(&kp->hits, 0ull);
         atomic_init(&kp->misses, 0ull);
         atomic_init(&kp->slot_used, 1u); /* slot 0 reserved as invalid */

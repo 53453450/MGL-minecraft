@@ -36,6 +36,10 @@ void mglHazardTrackerSetParanoid(MGLHazardTracker *ht, bool paranoid_mode);
 /* Reset all per-CB tracking when a CommandBuffer is committed/rotated. */
 void mglHazardTrackerBeginCommandBuffer(MGLHazardTracker *ht);
 
+/* Notify tracker that the currently open pass was ended out-of-band (e.g.
+ * before materializing/deferring a clear on an attached target). */
+void mglHazardTrackerEndPass(MGLHazardTracker *ht);
+
 /* Evaluate hazards for `op` against active subresource states in the current CB,
  * update tracking state, and return the required pass split / barrier action. */
 MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker *ht,

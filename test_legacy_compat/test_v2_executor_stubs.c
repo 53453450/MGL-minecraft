@@ -25,6 +25,10 @@ void mglRenderV2BindBindlessHeap(void *renderer, void *encoder) {
     (void)renderer; (void)encoder;
 }
 
+int mglRenderV2ActivePassHasVisibility(void) {
+    return 0;
+}
+
 
 bool mglRenderV2AllocUniformSlice(uint32_t size,
                                   uint32_t align,

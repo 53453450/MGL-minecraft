@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 enum {
-    MGL_REC_CHUNK_MAX_PACKETS = 1024u, /* 1024 * 64B = 64 KB */
+    MGL_REC_CHUNK_MAX_PACKETS = 2048u, /* 2048 * 64B = 128 KB */
     MGL_REC_CHUNK_PAYLOAD_BYTES = 256u * 1024u, /* 256 KB */
     MGL_REC_CHUNK_POOL_MAX_FREE = 16u,
 };

@@ -84,6 +84,7 @@ struct MGLMemoryPool {
 
     void* allocBacking(uint64_t bytes, bool shared, uint8_t** cpu_out, bool untracked = true) {
         if (cpu_out) *cpu_out = nullptr;
+        (void)untracked;
 #ifndef MGL_MEMORY_POOL_DRY_RUN
         if (mtl_device) {
             auto* dev = static_cast<MTL::Device*>(mtl_device);
