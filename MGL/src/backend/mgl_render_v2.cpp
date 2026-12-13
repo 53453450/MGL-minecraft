@@ -7548,8 +7548,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
     bool upper_left = false;
     if (raster) {
         upper_left = (raster->flags & (1u << 7)) != 0u;
-        const bool default_lower_left = !gl_order && !upper_left;
-        const bool invert_winding = (upper_left != gl_order) || default_lower_left;
+        const bool invert_winding = (upper_left != gl_order);
         const uint32_t mtl_cull = (raster->flags & 1u)
             ? (raster->cull_mode == 1u ? 1u : (raster->cull_mode == 2u ? 2u : 0u)) : 0u;
         uint32_t mtl_winding = (raster->front_face == 0u) ? 1u : 0u;
@@ -7572,10 +7571,9 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
     }
 
     if (vp) {
-        const bool default_lower_left = !gl_order && !upper_left;
         const bool viewport_from_top = !gl_order;
         const bool scissor_from_top = !gl_order && !upper_left;
-        const bool negative_viewport_height = (upper_left != gl_order) || default_lower_left;
+        const bool negative_viewport_height = (upper_left != gl_order);
         const uint32_t pass_h = fb->height;
         const uint32_t pass_w = fb->width;
         auto make_vp = [&](const MGLViewportRect& src) -> MTL::Viewport {

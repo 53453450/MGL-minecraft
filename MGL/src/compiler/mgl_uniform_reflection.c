@@ -563,8 +563,8 @@ static GLint mglPlainUniformLocationCount(const MGLShaderResource *resource)
     if (resource->ubo_members && resource->ubo_member_count > 0u) {
         return 1;
     }
-    /* A matrix claims one location per column, so a mat4 behind another mat4
-     * starts at 4 rather than 1 (GL 4.6 §7.6). */
+    /* GL 4.6 §7.6: each scalar/vector/matrix uniform consumes one location,
+     * and an array consumes one location per element. */
     return mglUniformTypeLocationSpan(resource->gl_type,
                                       resource->gl_array_size);
 }

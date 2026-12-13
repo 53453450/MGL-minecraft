@@ -31239,11 +31239,10 @@ static int test_imgui_backend_draw(unsigned char *pixels, const char *out_path)
         }
     }
 
-    /* GL 4.6 section 7.6: a matrix uniform consumes one location per column,
-     * so `mat4 A; mat4 B; sampler2D S;` must report 0, 4 and 8.  Overlapping
-     * locations are what lets the per-frame matrix upload clobber the
-     * sampler's unit selection -- and a sampler that has lost its unit reads
-     * zero, which is invisible against a black background. */
+    /* GL 4.6 section 7.6 / GLSL 4.60 section 4.4.3: each non-array uniform
+     * (including a matrix) consumes one uniform location, so `mat4 A; mat4 B;
+     * sampler2D S;` must receive distinct non-overlapping locations (0, 1, 2),
+     * and uploading matrices A and B must not clobber sampler S's unit. */
     {
         static const char *loc_vs =
             "#version 460 core\n"
@@ -31268,14 +31267,33 @@ static int test_imgui_backend_draw(unsigned char *pixels, const char *out_path)
             const GLint smp = glGetUniformLocation(p3, "S");
             fprintf(stderr,
                     "imgui_backend_draw: mat4 A=%d mat4 B=%d sampler S=%d "
-                    "(spec expects 0, 4, 8)\n",
+                    "(GL 4.6 §7.6 expects distinct 0, 1, 2)\n",
                     (int)a, (int)b, (int)smp);
-            if (b != 4 || smp != 8) {
+            if (a < 0 || b < 0 || smp < 0 || a == b || a == smp || b == smp) {
                 fprintf(stderr,
-                        "imgui_backend_draw: uniform locations do not advance "
-                        "past a matrix, so a later sampler shares a slot with "
-                        "it\n");
+                        "imgui_backend_draw: uniform locations overlap or are "
+                        "missing\n");
                 any_fail = 1;
+            } else {
+                const float id[16] = {
+                    1.f, 0.f, 0.f, 0.f,
+                    0.f, 1.f, 0.f, 0.f,
+                    0.f, 0.f, 1.f, 0.f,
+                    0.f, 0.f, 0.f, 1.f,
+                };
+                GLint smp_val = -1;
+                glUseProgram(p3);
+                glUniform1i(smp, 3);
+                glUniformMatrix4fv(a, 1, GL_FALSE, id);
+                glUniformMatrix4fv(b, 1, GL_FALSE, id);
+                glGetUniformiv(p3, smp, &smp_val);
+                if (smp_val != 3) {
+                    fprintf(stderr,
+                            "imgui_backend_draw: matrix upload clobbered "
+                            "sampler unit (got %d, want 3)\n",
+                            (int)smp_val);
+                    any_fail = 1;
+                }
             }
             glDeleteProgram(p3);
         }

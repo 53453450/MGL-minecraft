@@ -718,13 +718,10 @@ struct MGLExecutor {
             const auto* r = opBlock<MGLBlockRaster>(op, MGL_BLK_RASTER, lookup, block_store);
             if (r) {
                 upper_left = (r->flags & (1u << 7)) != 0u;
-                /* Default framebuffer is shifted to the bottom of the Metal
-                 * texture so readback's Y flip lands on GL window origin.
-                 * Negative height on that same rectangle keeps dFdy along
-                 * GL window +y. The shift alone leaves varyings inverted. */
-                const bool default_lower_left = !gl_order && !upper_left;
-                const bool invert_winding =
-                    (upper_left != gl_order) || default_lower_left;
+                /* Match mglRasterOrientationPlanBuild: invert winding only
+                 * when clip origin and framebuffer row order disagree (i.e.
+                 * when negative viewport height flips handedness). */
+                const bool invert_winding = (upper_left != gl_order);
                 const uint32_t depth_clip_mode = (r->flags & (1u << 4)) ? 1u : 0u;
                 /* GL_CULL_FACE is enabled only when bit 0 of r->flags is set.
                  * MTL::CullMode: 0=None, 1=Front, 2=Back.
@@ -759,11 +756,9 @@ struct MGLExecutor {
         if (vp_changed || fb_changed || raster_changed || forced_sample_id >= 0) {
             const auto* vp = opBlock<MGLBlockViewport>(op, MGL_BLK_VIEWPORT, lookup, block_store);
             if (vp) {
-                const bool default_lower_left = !gl_order && !upper_left;
                 const bool viewport_from_top = !gl_order;
                 const bool scissor_from_top = !gl_order && !upper_left;
-                const bool negative_viewport_height =
-                    (upper_left != gl_order) || default_lower_left;
+                const bool negative_viewport_height = (upper_left != gl_order);
                 const uint32_t pass_w = fb_for_scissor ? fb_for_scissor->width : 0u;
                 const uint32_t pass_h = fb_for_scissor ? fb_for_scissor->height : 0u;
                 double vp_dx = 0.0;

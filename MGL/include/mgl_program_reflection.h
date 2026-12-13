@@ -137,13 +137,6 @@ void mglAssignSamplerUniformLocations(Program *program);
 void mglAssignPlainUniformLocations(Program *program);
 int mglAssignAggregateMemberLocations(Program *program);
 
-/* Locations occupied by one uniform.  GL 4.6 §7.6 gives a matrix one location
- * per column (mat2/3/4 -> 2/3/4, matCxR -> C) and every array one location per
- * element, so `mat4 m[2]` takes eight.  Reporting one location per uniform
- * made the next uniform share slots with the matrix: uploading the matrix then
- * overwrote that neighbour, which is how a default-block sampler lost its
- * texture unit.  The rule itself lives in mglAIRVaryingLocationSpan so
- * varyings, attributes and uniforms cannot drift apart. */
 /* GL 4.6 §7.6: arrays occupy one location per element; a matrix occupies one location. */
 static inline GLint mglUniformTypeLocationSpan(GLuint gl_type, GLint array_size)
 {
