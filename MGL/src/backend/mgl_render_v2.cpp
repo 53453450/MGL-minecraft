@@ -6270,11 +6270,15 @@ void* mglRenderV2RunVsCapture(void* vs_program,
 
     const MGLTimelineValue sig = mglTimelineAllocValue(tl);
     const bool signaled = (sig > 0u) && mglTimelineEncodeSignal(tl, cb, sig);
+    MGLMemoryPool* pool = rt ? mglV2RuntimeMemoryPool(rt) : nullptr;
+    if (pool && signaled) {
+        mglMemoryPoolMarkRingFence(pool, sig);
+    }
+    cb->commit();
     if (signaled) {
         mglTimelineMarkSubmitted(tl, sig);
         g_v2_last_committed_tl.store(sig, std::memory_order_release);
     }
-    cb->commit();
     if (wait_for_cpu && signaled) {
         mglRenderWaitTimeline(tl, sig);
     }
@@ -7083,11 +7087,15 @@ void mglRenderV2ExpansionCommitCb(void* mtl_cb, int wait_for_cpu) {
     MGLTimeline* tl = rt ? mglV2RuntimeTimeline(rt) : nullptr;
     const MGLTimelineValue sig = tl ? mglTimelineAllocValue(tl) : 0u;
     const bool signaled = (sig > 0u) && mglTimelineEncodeSignal(tl, cb, sig);
+    MGLMemoryPool* pool = rt ? mglV2RuntimeMemoryPool(rt) : nullptr;
+    if (pool && signaled) {
+        mglMemoryPoolMarkRingFence(pool, sig);
+    }
+    cb->commit();
     if (signaled) {
         mglTimelineMarkSubmitted(tl, sig);
         g_v2_last_committed_tl.store(sig, std::memory_order_release);
     }
-    cb->commit();
     if (wait_for_cpu && signaled && tl) {
         mglRenderWaitTimeline(tl, sig);
     }

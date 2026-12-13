@@ -345,10 +345,9 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
     if (blk_mask & (1u << MGL_BLK_VIEWPORT)) {
         MGLBlockViewport tmp;
         memset(&tmp, 0, sizeof(tmp));
-        const uint32_t vp_count = (ctx->state.viewport_array_set) ? MGL_ABI_MAX_VIEWPORTS : 1u;
-        tmp.viewport_count = vp_count;
         uint32_t smask = 0u;
-        for (uint32_t i = 0u; i < vp_count; i++) {
+        bool multi_vp = (ctx->state.viewport_array_set) != GL_FALSE;
+        for (uint32_t i = 0u; i < MGL_ABI_MAX_VIEWPORTS; i++) {
             if ((ctx->caps).scissor_testi[i]) smask |= 1u << i;
             if ((ctx->state.viewport_array_set)) {
                 tmp.viewports[i].x = (ctx->state.viewport_array)[i][0];
@@ -356,10 +355,10 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 tmp.viewports[i].width = (ctx->state.viewport_array)[i][2];
                 tmp.viewports[i].height = (ctx->state.viewport_array)[i][3];
             } else {
-                tmp.viewports[0].x = (double)(ctx->state.viewport)[0];
-                tmp.viewports[0].y = (double)(ctx->state.viewport)[1];
-                tmp.viewports[0].width = (double)(ctx->state.viewport)[2];
-                tmp.viewports[0].height = (double)(ctx->state.viewport)[3];
+                tmp.viewports[i].x = (double)(ctx->state.viewport)[0];
+                tmp.viewports[i].y = (double)(ctx->state.viewport)[1];
+                tmp.viewports[i].width = (double)(ctx->state.viewport)[2];
+                tmp.viewports[i].height = (double)(ctx->state.viewport)[3];
             }
             tmp.viewports[i].znear = (ctx->state.depth_range_array)[i][0];
             tmp.viewports[i].zfar = (ctx->state.depth_range_array)[i][1];
@@ -375,7 +374,19 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             tmp.scissors[i].y = (uint32_t)sc_y;
             tmp.scissors[i].width = (uint32_t)sc_w;
             tmp.scissors[i].height = (uint32_t)sc_h;
+            if (i > 0u && !multi_vp) {
+                if (tmp.viewports[i].znear != tmp.viewports[0].znear ||
+                    tmp.viewports[i].zfar != tmp.viewports[0].zfar ||
+                    tmp.scissors[i].x != tmp.scissors[0].x ||
+                    tmp.scissors[i].y != tmp.scissors[0].y ||
+                    tmp.scissors[i].width != tmp.scissors[0].width ||
+                    tmp.scissors[i].height != tmp.scissors[0].height ||
+                    ((ctx->caps).scissor_testi[i] != (ctx->caps).scissor_testi[0])) {
+                    multi_vp = true;
+                }
+            }
         }
+        tmp.viewport_count = multi_vp ? MGL_ABI_MAX_VIEWPORTS : 1u;
         tmp.scissor_enable_mask = smask;
         mglFeCommitBlockIfChanged(fe, MGL_BLK_VIEWPORT, &fe->viewport, &tmp, sizeof(tmp));
     }

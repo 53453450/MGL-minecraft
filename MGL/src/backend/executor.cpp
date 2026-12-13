@@ -840,21 +840,43 @@ struct MGLExecutor {
                     mglEncoderShadowSetViewport(&shadow, vx, vy, vw, vh,
                                                 vp->viewports[0].znear, vp->viewports[0].zfar);
                 }
-                if (vp->scissor_enable_mask & 1u) {
-                    uint32_t sx = vp->scissors[0].x;
-                    uint32_t sy = vp->scissors[0].y;
-                    uint32_t sw = vp->scissors[0].width;
-                    uint32_t sh = vp->scissors[0].height;
-                    if (fb_for_scissor && fb_for_scissor->width > 0u && fb_for_scissor->height > 0u) {
-                        if (sx >= fb_for_scissor->width) { sx = 0u; sw = 0u; }
-                        else if (sw > fb_for_scissor->width - sx) { sw = fb_for_scissor->width - sx; }
-                        if (sy >= fb_for_scissor->height) { sy = 0u; sh = 0u; }
-                        else if (sh > fb_for_scissor->height - sy) { sh = fb_for_scissor->height - sy; }
+                if (vp->scissor_enable_mask != 0u) {
+                    auto make_sc = [&](uint32_t idx, uint32_t* out) {
+                        if ((vp->scissor_enable_mask & (1u << idx)) == 0u) {
+                            out[0] = 0u; out[1] = 0u;
+                            out[2] = fb_for_scissor ? fb_for_scissor->width : 0u;
+                            out[3] = fb_for_scissor ? fb_for_scissor->height : 0u;
+                            return;
+                        }
+                        uint32_t sx = vp->scissors[idx].x;
+                        uint32_t sy = vp->scissors[idx].y;
+                        uint32_t sw = vp->scissors[idx].width;
+                        uint32_t sh = vp->scissors[idx].height;
+                        if (fb_for_scissor && fb_for_scissor->width > 0u && fb_for_scissor->height > 0u) {
+                            if (sx >= fb_for_scissor->width) { sx = 0u; sw = 0u; }
+                            else if (sw > fb_for_scissor->width - sx) { sw = fb_for_scissor->width - sx; }
+                            if (sy >= fb_for_scissor->height) { sy = 0u; sh = 0u; }
+                            else if (sh > fb_for_scissor->height - sy) { sh = fb_for_scissor->height - sy; }
+                        }
+                        if (scissor_from_top && pass_h > 0u) {
+                            sy = (pass_h > sy + sh) ? (pass_h - (sy + sh)) : 0u;
+                        }
+                        out[0] = sx; out[1] = sy; out[2] = sw; out[3] = sh;
+                    };
+                    if (vpc > 1u) {
+                        uint32_t packed_sc[MGL_ABI_MAX_VIEWPORTS * 4u];
+                        for (uint32_t i = 0; i < vpc; ++i)
+                            make_sc(i, packed_sc + i * 4u);
+                        mglEncoderShadowSetScissors(&shadow, packed_sc, vpc);
+                    } else if (vp->scissor_enable_mask & 1u) {
+                        uint32_t sc0[4];
+                        make_sc(0u, sc0);
+                        mglEncoderShadowSetScissor(&shadow, sc0[0], sc0[1], sc0[2], sc0[3]);
+                    } else if (shadow.scissor_valid &&
+                               fb_for_scissor && fb_for_scissor->width > 0u && fb_for_scissor->height > 0u) {
+                        mglEncoderShadowSetScissor(&shadow, 0u, 0u,
+                                                   fb_for_scissor->width, fb_for_scissor->height);
                     }
-                    if (scissor_from_top && pass_h > 0u) {
-                        sy = (pass_h > sy + sh) ? (pass_h - (sy + sh)) : 0u;
-                    }
-                    mglEncoderShadowSetScissor(&shadow, sx, sy, sw, sh);
                 } else if (shadow.scissor_valid &&
                            fb_for_scissor && fb_for_scissor->width > 0u && fb_for_scissor->height > 0u) {
                     mglEncoderShadowSetScissor(&shadow, 0u, 0u,

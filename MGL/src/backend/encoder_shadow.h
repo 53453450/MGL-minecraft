@@ -123,6 +123,9 @@ bool mglEncoderShadowSetViewports(MGLEncoderShadow *shadow,
 
 bool mglEncoderShadowSetScissor(MGLEncoderShadow *shadow,
                                 uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+bool mglEncoderShadowSetScissors(MGLEncoderShadow *shadow,
+                                 const uint32_t *xywh,
+                                 uint32_t count);
 
 bool mglEncoderShadowSetBuffer(MGLEncoderShadow *shadow,
                                MGLShadowStage stage,

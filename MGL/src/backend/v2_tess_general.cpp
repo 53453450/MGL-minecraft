@@ -1168,6 +1168,10 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
      *    without tess_eval_render_vertex.
      * 2. TES Render-Vertex: isolines / point_mode without GS / XFB / cull.
      * 3. Native Post-Tessellation: triangles / quads without GS / XFB / compute. */
+    const bool tesHasSideEffects =
+        tes->shader_resources_list[_TESS_EVALUATION_SHADER][_STORAGE_IMAGE_RES].count > 0u ||
+        tes->shader_resources_list[_TESS_EVALUATION_SHADER][_STORAGE_BUFFER_RES].count > 0u ||
+        tes->shader_resources_list[_TESS_EVALUATION_SHADER][_ATOMIC_COUNTER_RES].count > 0u;
     const bool useTesCompute =
         hasGs || xfbActive ||
         (tes->tess_uses_cull_distance && tes->tess_eval_compute) ||
@@ -1303,7 +1307,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
                             renc, glInVerts, 0u, 1u, nullptr, 0u, 1u, base_instance + inst);
                     }
                 }
-                mglRenderV2ExpansionEndRaster(cbRaw, rencRaw, 0);
+                mglRenderV2ExpansionEndRaster(cbRaw, rencRaw, tesHasSideEffects ? 1 : 0);
             } else {
                 if (cbRaw) static_cast<MTL::CommandBuffer *>(cbRaw)->release();
             }
@@ -1430,7 +1434,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
                                 renc, mtlPrim, sp.base, sp.items, 1u, base_instance + inst);
                         }
                     }
-                    mglRenderV2ExpansionEndRaster(cbRaw, rencRaw, 0);
+                    mglRenderV2ExpansionEndRaster(cbRaw, rencRaw, tesHasSideEffects ? 1 : 0);
                 } else {
                     if (cbRaw) static_cast<MTL::CommandBuffer *>(cbRaw)->release();
                 }
@@ -1602,7 +1606,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
                         mglEncoderShadowRawDrawPrimitives(
                             renc, mtlPrim, 0u, instItems, 1u, base_instance + inst);
                     }
-                    mglRenderV2ExpansionEndRaster(cbR, rencR, 0);
+                    mglRenderV2ExpansionEndRaster(cbR, rencR, tesHasSideEffects ? 1 : 0);
                 } else {
                     if (cbR) static_cast<MTL::CommandBuffer *>(cbR)->release();
                 }

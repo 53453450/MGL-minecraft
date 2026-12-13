@@ -235,6 +235,31 @@ bool mglEncoderShadowSetScissor(MGLEncoderShadow* shadow,
     return true;
 }
 
+bool mglEncoderShadowSetScissors(MGLEncoderShadow* shadow,
+                                 const uint32_t* xywh,
+                                 uint32_t count) {
+    if (!shadow || !xywh || count == 0u) return false;
+    shadow->scissor_valid = true;
+    shadow->sc_x = UINT32_MAX;
+    shadow->sc_y = UINT32_MAX;
+    shadow->sc_w = 0u;
+    shadow->sc_h = 0u;
+#ifndef MGL_ENCODER_SHADOW_DRY_RUN
+    if (auto* enc = asEncoder(shadow->encoder)) {
+        MTL::ScissorRect rcs[16];
+        if (count > 16u) count = 16u;
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t* s = xywh + i * 4u;
+            rcs[i] = {s[0], s[1], s[2], s[3]};
+        }
+        enc->setScissorRects(rcs, count);
+    }
+#else
+    (void)count;
+#endif
+    return true;
+}
+
 bool mglEncoderShadowSetBuffer(MGLEncoderShadow* shadow,
                                MGLShadowStage stage,
                                uint32_t slot,
