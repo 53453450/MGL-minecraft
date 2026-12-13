@@ -745,6 +745,8 @@ struct MGLExecutor {
                 if (r->flags & (1u << 1)) {
                     mglEncoderShadowSetDepthBias(&shadow, r->depth_bias_units,
                                                  r->depth_bias_factor, r->depth_bias_clamp);
+                } else {
+                    mglEncoderShadowSetDepthBias(&shadow, 0.0f, 0.0f, 0.0f);
                 }
             }
             last_bound_upper_left = upper_left;
@@ -1280,11 +1282,15 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
                     const uint32_t instances =
                         static_cast<uint32_t>(op.arg2 > 0 ? op.arg2 : 1);
+                    const auto* misc_draw = MGLExecutor::opBlock<MGLBlockMisc>(
+                        op, MGL_BLK_MISC, lookup, block_store);
                     exec->runDrawWithEmulatedMS(
                         act, op, packets, packet_count, p,
                         payload_base, payload_size, lookup, block_store,
                         fb_data, false, false, [&]() {
-                            exec->stampShaderDrawParams(op, lookup, block_store, 0u, 0);
+                            exec->stampShaderDrawParams(
+                                op, lookup, block_store,
+                                misc_draw ? misc_draw->draw_id : 0u, 0);
                             if ((op.flags & MGL_PKT_FLAG_CULL_DISTANCE) &&
                                 mglRenderV2IssueCullArrayDraw(
                                     &exec->shadow, op.prim_mode, op.arg0, op.arg1,
@@ -1338,11 +1344,24 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     }
                     const auto* misc = MGLExecutor::opBlock<MGLBlockMisc>(
                         op, MGL_BLK_MISC, lookup, block_store);
+                    const bool restart_fixed = misc && ((misc->flags & (1u << 4)) != 0u);
+                    const bool restart_active =
+                        misc && (misc->primitive_restart_enable != 0u || restart_fixed);
+                    /* Metal native indexed draw only restarts strip primitives with the
+                     * fixed all-ones index; GL 4.6 §10.3.6 restarts every mode and
+                     * supports arbitrary GL_PRIMITIVE_RESTART_INDEX. */
+                    const bool native_strip_mode =
+                        (op.prim_mode == 3u /* GL_LINE_STRIP */ ||
+                         op.prim_mode == 5u /* GL_TRIANGLE_STRIP */);
+                    const bool restart_needs_emul =
+                        restart_active && (!native_strip_mode || !restart_fixed);
                     exec->runDrawWithEmulatedMS(
                         act, op, packets, packet_count, p,
                         payload_base, payload_size, lookup, block_store,
                         fb_data, false, false, [&]() {
-                            exec->stampShaderDrawParams(op, lookup, block_store, 0u, op.arg2);
+                            exec->stampShaderDrawParams(
+                                op, lookup, block_store,
+                                misc ? misc->draw_id : 0u, op.arg2);
                             if ((op.flags & MGL_PKT_FLAG_CULL_DISTANCE) &&
                                 mglRenderV2IssueCullIndexedDraw(
                                     &exec->shadow, op.prim_mode, indexed_instances,
@@ -1352,6 +1371,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                 return;
                             }
                             if ((glPrimNeedsEmulation(op.prim_mode) ||
+                                 restart_needs_emul ||
                                  ((op.flags & MGL_PKT_FLAG_INDEX_U8) != 0u &&
                                   (op.flags & MGL_PKT_FLAG_INDEX_U32) == 0u))) {
                                 if (mglRenderV2IssueEmulatedIndexedDraw(
@@ -1404,13 +1424,19 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     const uint32_t base_instance = op.arg1;
                     const uint32_t prim = glPrimToMtl(op.prim_mode);
                     const uint32_t idx_type = flagsToMtlIndexType(op.flags);
+                    const auto* misc = MGLExecutor::opBlock<MGLBlockMisc>(
+                        op, MGL_BLK_MISC, lookup, block_store);
+                    const bool multi_restart_fixed = misc && ((misc->flags & (1u << 4)) != 0u);
+                    const bool multi_restart_active =
+                        misc && (misc->primitive_restart_enable != 0u || multi_restart_fixed);
+                    const bool multi_native_strip =
+                        (op.prim_mode == 3u /* GL_LINE_STRIP */ ||
+                         op.prim_mode == 5u /* GL_TRIANGLE_STRIP */);
                     const bool needs_emul =
                         glPrimNeedsEmulation(op.prim_mode) ||
+                        (multi_restart_active && (!multi_native_strip || !multi_restart_fixed)) ||
                         ((op.flags & MGL_PKT_FLAG_INDEX_U8) != 0u &&
                          (op.flags & MGL_PKT_FLAG_INDEX_U32) == 0u);
-                    const auto* misc = needs_emul
-                        ? MGLExecutor::opBlock<MGLBlockMisc>(op, MGL_BLK_MISC, lookup, block_store)
-                        : nullptr;
                     exec->runDrawWithEmulatedMS(
                         act, op, packets, packet_count, p,
                         payload_base, payload_size, lookup, block_store,

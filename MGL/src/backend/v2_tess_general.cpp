@@ -366,6 +366,10 @@ static MTL::Function *tesGetOrCompilePassthroughVS(MTL::Device *device,
                                                    uint32_t tesOutStride,
                                                    uint64_t *outKey) {
     if (!device || !tes || tesOutStride == 0u) return nullptr;
+    const uint32_t tesBuiltins =
+        mglProgramStageBuiltinMask(tes, _TESS_EVALUATION_SHADER);
+    const bool writeLayerVp =
+        (tesBuiltins & (MGL_AIR_BUILTIN_LAYER | MGL_AIR_BUILTIN_VIEWPORT_INDEX)) != 0u;
     const MGLProgramBackend *pbe = mglProgramBackendView(tes);
     const uint64_t key =
         (pbe ? ((pbe->pipeline_cache_instance_id << 20) ^
@@ -374,7 +378,8 @@ static MTL::Function *tesGetOrCompilePassthroughVS(MTL::Device *device,
         (static_cast<uint64_t>(tesOutStride) << 40) ^
         (static_cast<uint64_t>(tes->tess_cull_distance_count) << 52) ^
         (static_cast<uint64_t>(tes->tess_gen_point_mode ? 1u : 0u) << 56) ^
-        (static_cast<uint64_t>(tes->tess_gen_mode == GL_ISOLINES ? 1u : 0u) << 57);
+        (static_cast<uint64_t>(tes->tess_gen_mode == GL_ISOLINES ? 1u : 0u) << 57) ^
+        (static_cast<uint64_t>(writeLayerVp ? 1u : 0u) << 58);
     if (outKey) *outKey = key;
 
     V2TessCaches &c = tessCaches();
@@ -392,8 +397,11 @@ static MTL::Function *tesGetOrCompilePassthroughVS(MTL::Device *device,
 
     std::string src;
     src.reserve(4096u);
-    src += "#version 460 core\n"
-           "layout(std430, binding = 0) buffer MGLTESOutput {\n"
+    src += "#version 460 core\n";
+    if (writeLayerVp) {
+        src += "#extension GL_ARB_shader_viewport_layer_array : enable\n";
+    }
+    src += "layout(std430, binding = 0) buffer MGLTESOutput {\n"
            "    vec4 records[];\n"
            "} mgl_tes_output;\n";
     if (hasClip) {
@@ -447,6 +455,12 @@ static MTL::Function *tesGetOrCompilePassthroughVS(MTL::Device *device,
            "    gl_Position = mgl_tes_output.records[mgl_base];\n";
     if (writePointSize) {
         src += "    gl_PointSize = mgl_tes_output.records[mgl_base + 1].x;\n";
+    }
+    if (writeLayerVp) {
+        const uint32_t ls = MGL_AIR_PER_VERTEX_LAYER_OFFSET / 16u;
+        src += "    vec4 mgl_lv = mgl_tes_output.records[mgl_base + " + std::to_string(ls) + "];\n"
+               "    gl_Layer = floatBitsToInt(mgl_lv.y);\n"
+               "    gl_ViewportIndex = floatBitsToInt(mgl_lv.z);\n";
     }
     if (hasClip) {
         const uint32_t cs = MGL_AIR_PER_VERTEX_CLIP_DISTANCE_OFFSET / 16u;

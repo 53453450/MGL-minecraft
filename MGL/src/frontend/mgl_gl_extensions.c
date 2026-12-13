@@ -7761,7 +7761,11 @@ void mglPauseTransformFeedback(GLMContext ctx)
 void mglPolygonOffsetClamp(GLMContext ctx, GLfloat factor, GLfloat units, GLfloat clamp)
 {
 	mglPolygonOffset(ctx, factor, units);
+	if (!ctx)
+		return;
 	(ctx->state.var).polygon_offset_clamp = clamp;
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
+	mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_RASTER);
 }
 
 void mglMaxShaderCompilerThreadsKHR(GLMContext ctx, GLuint count)

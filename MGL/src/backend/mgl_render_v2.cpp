@@ -4706,9 +4706,10 @@ const void* v2ResolvePSOBlocks(void* user,
          * rejects a vertex function that writes gl_PointSize, so only points
          * take an explicit class. gl_Layer still needs one; point wins when
          * the draw itself is points. */
+        const bool uses_layer_vp = prog && ((prog->flags & (1u << 22)) != 0u);
         if (key->input_topology == 1u)
             desc->setInputPrimitiveTopology(MTL::PrimitiveTopologyClassPoint);
-        else if (layered_target)
+        else if (layered_target || uses_layer_vp)
             desc->setInputPrimitiveTopology(MTL::PrimitiveTopologyClassTriangle);
         if (std_use_stub) {
             MTL::Function* stub = v2DiscardStubForFormat(
@@ -7530,7 +7531,10 @@ int mglRenderV2IssueEmulatedIndexedDraw(void* renderer_user,
         (gl_mode == 0x0002u /* GL_LINE_LOOP */ ||
          gl_mode == 0x0006u /* GL_TRIANGLE_FAN */ ||
          (gl_mode >= 0x000Au && gl_mode <= 0x000Du));
-    if (!is_emulated_mode && !is_u8) return 0;
+    const bool has_restart =
+        ((pkt_flags & MGL_PKT_FLAG_PRIMITIVE_RESTART) != 0u) ||
+        restart_enable != 0u || restart_fixed != 0u;
+    if (!is_emulated_mode && !is_u8 && !has_restart) return 0;
     if (count == 0u || instances == 0u) return 1;
 
     auto* ibo = const_cast<MTL::Buffer*>(static_cast<const MTL::Buffer*>(ibo_mtl));
@@ -7553,9 +7557,6 @@ int mglRenderV2IssueEmulatedIndexedDraw(void* renderer_user,
         return v;
     };
 
-    const bool has_restart =
-        ((pkt_flags & MGL_PKT_FLAG_PRIMITIVE_RESTART) != 0u) ||
-        restart_enable != 0u || restart_fixed != 0u;
     const uint32_t fixed_val =
         (elem_width == 1u) ? 0xFFu : ((elem_width == 2u) ? 0xFFFFu : 0xFFFFFFFFu);
     const uint32_t ridx = restart_fixed
@@ -7687,25 +7688,132 @@ int mglRenderV2IssueEmulatedIndexedDraw(void* renderer_user,
     if (gl_mode >= 0x000Au && gl_mode <= 0x000Du) {
         const uint32_t mtl_prim = mglRenderAdjacencyMetalPrimitiveType(gl_mode);
         if (mtl_prim == 0xFFFFFFFFu) return 1;
-        uint32_t* expanded = nullptr;
-        uint64_t expanded_count = 0u;
-        if (mglRenderExpandAdjacencyElementIndices(
-                gl_mode, src, elem_width, count, &expanded, &expanded_count) != 0 ||
-            !expanded || expanded_count == 0u || expanded_count > UINT32_MAX) {
+        if (!has_restart) {
+            uint32_t* expanded = nullptr;
+            uint64_t expanded_count = 0u;
+            if (mglRenderExpandAdjacencyElementIndices(
+                    gl_mode, src, elem_width, count, &expanded, &expanded_count) != 0 ||
+                !expanded || expanded_count == 0u || expanded_count > UINT32_MAX) {
+                std::free(expanded);
+                return 1;
+            }
+            MGLUploadSlice slice{};
+            if (mglMemoryPoolAllocUpload(pool, expanded_count * sizeof(uint32_t), 4u, cur_tl, &slice) &&
+                slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
+                std::memcpy(slice.cpu_ptr, expanded,
+                            static_cast<size_t>(expanded_count) * sizeof(uint32_t));
+                mglEncoderShadowDrawIndexedPrimitives(
+                    shadow, mtl_prim, static_cast<uint32_t>(expanded_count), 1u /* UInt32 */,
+                    slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
+                    instances, base_vertex, base_instance);
+            }
             std::free(expanded);
             return 1;
         }
+        std::vector<uint32_t> all_out;
+        std::vector<uint32_t> run;
+        auto flush_adj_run = [&]() {
+            if (run.empty()) return;
+            uint32_t* expanded = nullptr;
+            uint64_t expanded_count = 0u;
+            if (mglRenderExpandAdjacencyElementIndices(
+                    gl_mode, reinterpret_cast<const uint8_t*>(run.data()),
+                    sizeof(uint32_t),
+                    static_cast<uint32_t>(run.size()), &expanded, &expanded_count) == 0 &&
+                expanded && expanded_count > 0u) {
+                all_out.insert(all_out.end(), expanded, expanded + expanded_count);
+            }
+            std::free(expanded);
+            run.clear();
+        };
+        for (uint32_t i = 0u; i < count; ++i) {
+            const uint32_t v = read_idx(i);
+            if (v == ridx) {
+                flush_adj_run();
+            } else {
+                run.push_back(v);
+            }
+        }
+        flush_adj_run();
+        if (!all_out.empty() && all_out.size() <= UINT32_MAX) {
+            MGLUploadSlice slice{};
+            if (mglMemoryPoolAllocUpload(
+                    pool, static_cast<uint64_t>(all_out.size()) * sizeof(uint32_t),
+                    4u, cur_tl, &slice) &&
+                slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
+                std::memcpy(slice.cpu_ptr, all_out.data(),
+                            all_out.size() * sizeof(uint32_t));
+                mglEncoderShadowDrawIndexedPrimitives(
+                    shadow, mtl_prim, static_cast<uint32_t>(all_out.size()), 1u /* UInt32 */,
+                    slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
+                    instances, base_vertex, base_instance);
+            }
+        }
+        return 1;
+    }
+
+    if (has_restart) {
+        /* GL 4.6 §10.3.6: primitive restart terminates the current primitive
+         * for ALL modes (including POINTS, LINES, TRIANGLES) and drops any
+         * incomplete primitive before the restart index; strip modes also
+         * require remapping arbitrary restart indices (and u8) to Metal's
+         * fixed 0xFFFFFFFFu UInt32 sentinel. */
+        if (gl_mode == 0x0000u /* GL_POINTS */ ||
+            gl_mode == 0x0001u /* GL_LINES */ ||
+            gl_mode == 0x0004u /* GL_TRIANGLES */) {
+            const uint32_t prim_verts =
+                (gl_mode == 0x0000u) ? 1u : ((gl_mode == 0x0001u) ? 2u : 3u);
+            const uint32_t mtl_prim =
+                (gl_mode == 0x0000u) ? 0u : ((gl_mode == 0x0001u) ? 1u : 3u);
+            MGLUploadSlice slice{};
+            if (!mglMemoryPoolAllocUpload(pool, static_cast<uint64_t>(count) * sizeof(uint32_t),
+                                          4u, cur_tl, &slice) ||
+                !slice.mtl_buffer || !slice.cpu_ptr || slice.offset > UINT32_MAX) {
+                return 1;
+            }
+            auto* dst = reinterpret_cast<uint32_t*>(slice.cpu_ptr);
+            uint32_t out_count = 0u;
+            uint32_t pending[3] = {0u, 0u, 0u};
+            uint32_t pending_n = 0u;
+            for (uint32_t i = 0u; i < count; ++i) {
+                const uint32_t v = read_idx(i);
+                if (v == ridx) {
+                    pending_n = 0u;
+                    continue;
+                }
+                pending[pending_n++] = v;
+                if (pending_n == prim_verts) {
+                    for (uint32_t k = 0u; k < prim_verts; ++k) {
+                        dst[out_count++] = pending[k];
+                    }
+                    pending_n = 0u;
+                }
+            }
+            if (out_count > 0u) {
+                mglEncoderShadowDrawIndexedPrimitives(
+                    shadow, mtl_prim, out_count, 1u /* UInt32 */,
+                    slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
+                    instances, base_vertex, base_instance);
+            }
+            return 1;
+        }
+        /* GL_LINE_STRIP / GL_TRIANGLE_STRIP with custom or u8 restart index:
+         * remap restart index to 0xFFFFFFFFu in UInt32. */
         MGLUploadSlice slice{};
-        if (mglMemoryPoolAllocUpload(pool, expanded_count * sizeof(uint32_t), 4u, cur_tl, &slice) &&
+        if (mglMemoryPoolAllocUpload(pool, static_cast<uint64_t>(count) * sizeof(uint32_t),
+                                     4u, cur_tl, &slice) &&
             slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
-            std::memcpy(slice.cpu_ptr, expanded,
-                        static_cast<size_t>(expanded_count) * sizeof(uint32_t));
+            auto* dst = reinterpret_cast<uint32_t*>(slice.cpu_ptr);
+            for (uint32_t i = 0u; i < count; ++i) {
+                const uint32_t v = read_idx(i);
+                dst[i] = (v == ridx) ? 0xFFFFFFFFu : v;
+            }
+            const uint32_t mtl_prim = (gl_mode == 0x0003u) ? 2u : 4u;
             mglEncoderShadowDrawIndexedPrimitives(
-                shadow, mtl_prim, static_cast<uint32_t>(expanded_count), 1u /* UInt32 */,
+                shadow, mtl_prim, count, 1u /* UInt32 */,
                 slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
                 instances, base_vertex, base_instance);
         }
-        std::free(expanded);
         return 1;
     }
 
@@ -8211,10 +8319,18 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
                 tess_gen_vertex_order == 0x0900u /* GL_CW */
                     ? MTL::WindingClockwise
                     : MTL::WindingCounterClockwise);
+            const bool uses_layer_vp = prog && ((prog->flags & (1u << 22)) != 0u);
+            if (layered_target || uses_layer_vp) {
+                desc->setInputPrimitiveTopology(
+                    topo_class == 1u ? MTL::PrimitiveTopologyClassPoint
+                                     : (topo_class == 2u ? MTL::PrimitiveTopologyClassLine
+                                                         : MTL::PrimitiveTopologyClassTriangle));
+            }
         } else {
+            const bool uses_layer_vp = prog && ((prog->flags & (1u << 22)) != 0u);
             if (topo_class == 1u) {
                 desc->setInputPrimitiveTopology(MTL::PrimitiveTopologyClassPoint);
-            } else if (layered_target) {
+            } else if (layered_target || uses_layer_vp) {
                 desc->setInputPrimitiveTopology(
                     topo_class == 2u ? MTL::PrimitiveTopologyClassLine
                                      : MTL::PrimitiveTopologyClassTriangle);

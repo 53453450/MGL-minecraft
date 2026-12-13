@@ -2226,7 +2226,8 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                                (1u << MGL_BLK_PROGRAM) |
                                (1u << MGL_BLK_FRAMEBUFFER) |
                                (1u << MGL_BLK_RESOURCES) |
-                               (1u << MGL_BLK_UNIFORMS));
+                               (1u << MGL_BLK_UNIFORMS) |
+                               (1u << MGL_BLK_MISC));
         Program *mesh_prog = mono;
         if (!mesh_prog && pp)
             mesh_prog = pp->stage_programs[_GEOMETRY_SHADER];
@@ -3007,6 +3008,12 @@ static bool mglCanUseV2IndirectDraw(GLMContext ctx, GLenum mode, GLenum type,
                                 !ctx->state.transform_feedback->paused);
     if (has_gs || has_tcs || has_tes || xfb_capturing) return false;
     if (mglV2UsesCullDistance(ctx)) return false;
+    Program *vs_prog = mono ? mono : (pp ? pp->stage_programs[_VERTEX_SHADER] : NULL);
+    if (indexed && vs_prog && vs_prog->uses_base_vertex) return false;
+    if (indexed && ((ctx->caps).primitive_restart ||
+                    (ctx->caps).primitive_restart_fixed_index)) {
+        return false;
+    }
     (void)is_multi;
     return true;
 }
@@ -3031,6 +3038,7 @@ static void mglV2ExpandIndirectViaCore(GLMContext ctx, GLenum mode, GLenum type,
     Buffer *elementBuffer =
         indexed ? ((ctx->state.vao) ? (ctx->state.vao)->element_array.buffer : NULL)
                 : NULL;
+    const GLint saved_draw_id = ctx->shader_draw_id;
     for (GLsizei i = 0; i < drawcount; i++) {
         const uint8_t *raw = base + (GLsizeiptr)i * commandStride;
         MGLDrawCommand cmd;
@@ -3061,8 +3069,10 @@ static void mglV2ExpandIndirectViaCore(GLMContext ctx, GLenum mode, GLenum type,
             cmd.indexBufferOffset = c->first * (GLuint)elem;
             cmd.element_buffer_name = elementBuffer ? elementBuffer->name : 0u;
         }
+        ctx->shader_draw_id = (GLint)i;
         mglDrawDispatchCore(ctx, &cmd);
     }
+    ctx->shader_draw_id = saved_draw_id;
 }
 
 static void mglMarkV2FramebufferDrawWritten(GLMContext ctx)
@@ -3173,9 +3183,8 @@ void mglDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirect)
                             (unsigned)mglTraceDrawProgram(ctx));
         return;
     }
-    mglRecordPipelineStatsFromIndirect(ctx, mode, indirect, 1, 0, true);
-
     if (mglTryV2IndirectDraw(ctx, mode, 0, indirect, 1, 0, false)) {
+        mglRecordPipelineStatsFromIndirect(ctx, mode, indirect, 1, 0, true);
         return;
     }
     mglV2ExpandIndirectViaCore(ctx, mode, 0, indirect, 1, 0, false);
@@ -3244,9 +3253,8 @@ void mglDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, const voi
                             (unsigned)mglTraceDrawProgram(ctx));
         return;
     }
-    mglRecordPipelineStatsFromIndirect(ctx, mode, indirect, 1, 0, false);
-
     if (mglTryV2IndirectDraw(ctx, mode, type, indirect, 1, 0, true)) {
+        mglRecordPipelineStatsFromIndirect(ctx, mode, indirect, 1, 0, false);
         return;
     }
     mglV2ExpandIndirectViaCore(ctx, mode, type, indirect, 1, 0, true);
@@ -3645,7 +3653,8 @@ void mglMultiDrawArrays(GLMContext ctx, GLenum mode, const GLint *first, const G
                                (1u << MGL_BLK_PROGRAM) |
                                (1u << MGL_BLK_FRAMEBUFFER) |
                                (1u << MGL_BLK_RESOURCES) |
-                               (1u << MGL_BLK_UNIFORMS));
+                               (1u << MGL_BLK_UNIFORMS) |
+                               (1u << MGL_BLK_MISC));
         MGLPayloadMultiDraw stack_items[64];
         MGLPayloadMultiDraw *items =
             (drawcount <= 64)
@@ -3741,7 +3750,8 @@ void mglMultiDrawElements(GLMContext ctx, GLenum mode, const GLsizei *count, GLe
                                (1u << MGL_BLK_PROGRAM) |
                                (1u << MGL_BLK_FRAMEBUFFER) |
                                (1u << MGL_BLK_RESOURCES) |
-                               (1u << MGL_BLK_UNIFORMS));
+                               (1u << MGL_BLK_UNIFORMS) |
+                               (1u << MGL_BLK_MISC));
         MGLPayloadMultiDrawIndexed stack_items[512];
         MGLPayloadMultiDrawIndexed *items =
             (drawcount <= 512)
@@ -3857,7 +3867,8 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
                                (1u << MGL_BLK_PROGRAM) |
                                (1u << MGL_BLK_FRAMEBUFFER) |
                                (1u << MGL_BLK_RESOURCES) |
-                               (1u << MGL_BLK_UNIFORMS));
+                               (1u << MGL_BLK_UNIFORMS) |
+                               (1u << MGL_BLK_MISC));
         MGLPayloadMultiDrawIndexed stack_items[512];
         MGLPayloadMultiDrawIndexed *items =
             (drawcount <= 512)

@@ -38,6 +38,24 @@
 #include "../frontend/recorder.h"
 #include <string.h>
 
+extern void mglRecordActiveComputeShaderQueryDispatch(GLMContext ctx,
+                                                      GLuint64 invocations);
+
+static void mglComputeRecordQueryInvocations(GLMContext ctx, Program *prog,
+                                             GLuint gx, GLuint gy, GLuint gz)
+{
+    if (!ctx || !prog || gx == 0u || gy == 0u || gz == 0u) return;
+    const GLuint64 lx = prog->local_workgroup_size.x > 0
+        ? (GLuint64)prog->local_workgroup_size.x : 1u;
+    const GLuint64 ly = prog->local_workgroup_size.y > 0
+        ? (GLuint64)prog->local_workgroup_size.y : 1u;
+    const GLuint64 lz = prog->local_workgroup_size.z > 0
+        ? (GLuint64)prog->local_workgroup_size.z : 1u;
+    const GLuint64 total =
+        (GLuint64)gx * (GLuint64)gy * (GLuint64)gz * lx * ly * lz;
+    mglRecordActiveComputeShaderQueryDispatch(ctx, total);
+}
+
 static void mglComputeFeErrorSink(void *user, uint32_t gl_error, const char *func)
 {
     mglDispatchError((GLMContext)user, func, (GLenum)gl_error);
@@ -113,7 +131,8 @@ void mglDispatchCompute(GLMContext ctx, GLuint num_groups_x, GLuint num_groups_y
     if (!ctx)
         return;
 
-    if (!mglActiveComputeProgram(ctx)) {
+    Program *cs_prog = mglActiveComputeProgram(ctx);
+    if (!cs_prog) {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
     }
@@ -130,6 +149,9 @@ void mglDispatchCompute(GLMContext ctx, GLuint num_groups_x, GLuint num_groups_y
 
     if (mglShouldSkipConditionalRender(ctx))
         return;
+
+    mglComputeRecordQueryInvocations(ctx, cs_prog,
+                                     num_groups_x, num_groups_y, num_groups_z);
 
     if (ctx->fe_recorder && ctx->fe_state) {
         mglContextSyncFeBlocks(ctx,
@@ -152,7 +174,8 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
     if (!ctx)
         return;
 
-    if (!mglActiveComputeProgram(ctx)) {
+    Program *cs_prog = mglActiveComputeProgram(ctx);
+    if (!cs_prog) {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
     }
@@ -197,6 +220,8 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
     {
         return;
     }
+
+    mglComputeRecordQueryInvocations(ctx, cs_prog, groups[0], groups[1], groups[2]);
 
     if (ctx->fe_recorder && ctx->fe_state) {
         uint32_t rid = mglRenderBufferEnsureV2ResourceId(buf);

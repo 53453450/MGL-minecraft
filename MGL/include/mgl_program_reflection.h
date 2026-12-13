@@ -144,10 +144,11 @@ int mglAssignAggregateMemberLocations(Program *program);
  * overwrote that neighbour, which is how a default-block sampler lost its
  * texture unit.  The rule itself lives in mglAIRVaryingLocationSpan so
  * varyings, attributes and uniforms cannot drift apart. */
+/* GL 4.6 §7.6: arrays occupy one location per element; a matrix occupies one location. */
 static inline GLint mglUniformTypeLocationSpan(GLuint gl_type, GLint array_size)
 {
-    GLint elements = array_size > 0 ? array_size : 1;
-    return (GLint)mglAIRVaryingLocationSpan(gl_type, elements);
+    (void)gl_type;
+    return array_size > 1 ? array_size : 1;
 }
 void mglFreeMGLShaderResourceOwnedFields(MGLShaderResource *res);
 

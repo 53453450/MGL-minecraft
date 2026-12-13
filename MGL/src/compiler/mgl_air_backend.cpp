@@ -1338,9 +1338,12 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
 
     llvm::BasicBlock *entry = llvm::BasicBlock::Create(ctx, "entry", fn);
     llvm::IRBuilder<> b(entry);
+    const bool useFastMath = !astUsesPrecise(tu);
     /* Match Apple metalfe's default fast-math: fdiv/fmul/fadd and FP calls
-     * get the `fast` flag so AGX can contract and pick approx libcalls. */
-    {
+     * get the `fast` flag so AGX can contract and pick approx libcalls.
+     * Shaders declaring `precise` (ARB_gpu_shader5 / GLSL 4.00 §4.7.4) must
+     * stay IEEE-strict with no FMA contraction or reassociation. */
+    if (useFastMath) {
         llvm::FastMathFlags fmf;
         fmf.setFast();
         b.setFastMathFlags(fmf);
@@ -2277,12 +2280,19 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         cg.meshUsesLayer = mglFrontendBuiltinUsed(&mod, tu, "gl_Layer") != 0;
         cg.meshUsesViewport = mglFrontendBuiltinUsed(&mod, tu, "gl_ViewportIndex") != 0;
 
-        /* Count user varying scalars so we stay within Metal's 124-scalar
-         * mesh vertex+primitive output limit (e.g. max_output_components = 128
-         * emits 30 ivec4s + gl_Position = 124 scalars).  Only emit implicit
-         * point_size / primitive_id outputs when either used by the GS or
-         * budget allows. */
+        /* Count builtins first, then assign deterministic 0-based
+         * air.mesh_vertex_data indices within Metal's 124-scalar mesh
+         * vertex+primitive output limit (matching air_metadata.cpp one-for-one).
+         * XFB-only outputs beyond 124 scalars still write to stage-out via
+         * storeGeometryVaryings without overflowing the Metal raster limit. */
+        const bool gsUsesPrimId = mglFrontendBuiltinUsed(&mod, tu, "gl_PrimitiveID") != 0;
         uint32_t meshScalars = 4u; /* air.position (float4) */
+        meshScalars += cg.meshClipCount * 2u; /* air.clip_distance + vertex_data copy */
+        if (cg.meshUsesLayer) meshScalars += 1u;
+        if (cg.meshUsesViewport) meshScalars += 1u;
+        if (gsUsesPrimId) meshScalars += 2u;
+
+        uint32_t nextDataIdx = 0u;
         for (VarSym &v : syms) {
             if (v.kind != VarSym::OUTPUT || v.location == UINT32_MAX ||
                 v.stream != 0)
@@ -2290,13 +2300,14 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
             const VaryingExpansion ve = varyingExpansion(v.type);
             const MType outTy = varyingFieldType(ve.fieldType, /*has_gs=*/true);
             const uint32_t w = outTy.lanes() * outTy.matrixCols();
-            meshScalars += ve.count * w;
+            const uint32_t varScalars = ve.count * w;
+            if (meshScalars + varScalars > 124u)
+                continue;
+            meshScalars += varScalars;
+            cg.meshLocToDataIdx[v.location] = nextDataIdx;
+            nextDataIdx += ve.count;
         }
-        meshScalars += cg.meshClipCount * 2u; /* air.clip_distance + vertex_data copy */
-        if (cg.meshUsesLayer) meshScalars += 1u;
-        if (cg.meshUsesViewport) meshScalars += 1u;
 
-        const bool gsUsesPrimId = mglFrontendBuiltinUsed(&mod, tu, "gl_PrimitiveID") != 0;
         cg.meshEmitPointSize =
             (cg.geometryOutputType == MGL_AST_GS_OUT_POINTS) &&
             (meshScalars + 1u <= 124u);
@@ -2312,17 +2323,6 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
             if (cg.meshMaxPrimitives < 2u) cg.meshMaxPrimitives = 2u;
         }
         cg.meshUsesPrimId = gsUsesPrimId || (meshScalars + 2u <= 124u);
-
-        /* Assign deterministic 0-based air.mesh_vertex_data indices matching
-         * air_metadata.cpp one-for-one. */
-        uint32_t nextDataIdx = 0u;
-        for (VarSym &v : syms) {
-            if (v.kind != VarSym::OUTPUT || v.location == UINT32_MAX ||
-                v.stream != 0)
-                continue;
-            cg.meshLocToDataIdx[v.location] = nextDataIdx;
-            nextDataIdx += varyingExpansion(v.type).count;
-        }
         if (cg.meshClipCount > 0u) {
             cg.meshClipDataIdx0 = nextDataIdx;
             nextDataIdx += cg.meshClipCount;
@@ -2579,7 +2579,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         llvm::BasicBlock *entry =
             llvm::BasicBlock::Create(ctx, "entry", f);
         llvm::IRBuilder<> fb(entry);
-        {
+        if (useFastMath) {
             llvm::FastMathFlags fmf;
             fmf.setFast();
             fb.setFastMathFlags(fmf);

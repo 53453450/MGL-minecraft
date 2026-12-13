@@ -407,6 +407,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 (ctx->state.var).patch_default_inner_level[pi];
         }
         tmp.min_sample_shading = (ctx->state.var).min_sample_shading;
+        tmp.draw_id = (uint32_t)ctx->shader_draw_id;
         mglFeCommitBlockIfChanged(fe, MGL_BLK_MISC, &fe->misc, &tmp, sizeof(tmp));
     }
     if (blk_mask & (1u << MGL_BLK_VERTEX_INPUT)) {
@@ -1864,6 +1865,12 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             if (prog->uses_shader_draw_params) {
                 pflags |= 1u << 17;
             }
+            if (mglProgramStageUsesBuiltin(prog, _VERTEX_SHADER,
+                                           MGL_AIR_BUILTIN_LAYER | MGL_AIR_BUILTIN_VIEWPORT_INDEX) ||
+                mglProgramStageUsesBuiltin(prog, _TESS_EVALUATION_SHADER,
+                                           MGL_AIR_BUILTIN_LAYER | MGL_AIR_BUILTIN_VIEWPORT_INDEX)) {
+                pflags |= 1u << 22;
+            }
             if (prog->shader_slots[_FRAGMENT_SHADER]) {
                 if (mglRenderFragmentNeedsPerSampleMSValues(prog)) {
                     pflags |= 1u << 18;
@@ -1932,6 +1939,14 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             if (ctx->fe_lod_bias_mask & 2u) pflags |= 1u << 15;
             if (ctx->fe_lod_bias_mask & 4u) pflags |= 1u << 20;
             if (ctx->fe_lod_bias_mask & 8u) pflags |= 1u << 21;
+            if ((pipe->stage_programs[_VERTEX_SHADER] &&
+                 mglProgramStageUsesBuiltin(pipe->stage_programs[_VERTEX_SHADER], _VERTEX_SHADER,
+                                            MGL_AIR_BUILTIN_LAYER | MGL_AIR_BUILTIN_VIEWPORT_INDEX)) ||
+                (pipe->stage_programs[_TESS_EVALUATION_SHADER] &&
+                 mglProgramStageUsesBuiltin(pipe->stage_programs[_TESS_EVALUATION_SHADER], _TESS_EVALUATION_SHADER,
+                                            MGL_AIR_BUILTIN_LAYER | MGL_AIR_BUILTIN_VIEWPORT_INDEX))) {
+                pflags |= 1u << 22;
+            }
             if ((pipe->stage_programs[_VERTEX_SHADER] &&
                  mglRenderProgramModuleNeedsBindlessHeap(
                      pipe->stage_programs[_VERTEX_SHADER], _VERTEX_SHADER)) ||

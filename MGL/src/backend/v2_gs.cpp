@@ -410,6 +410,20 @@ static uint32_t gsFillXfbScatterParams(Program *gs, MGLAIRGSXFBScatterParams *ou
     if (!gs || gs->transform_feedback_varying_count <= 0) return 0u;
     uint32_t fieldCount = 0u;
     uint32_t xfbBufferCount = 0u;
+    /* First pass: compute each buffer's full stride including gl_SkipComponents*
+     * entries (which have stream < 0) so trailing skips advance the buffer stride. */
+    for (GLsizei vi = 0; vi < gs->transform_feedback_varying_count; ++vi) {
+        const MGLTransformFeedbackVaryingPlan *plan = &gs->transform_feedback_layout[vi];
+        if (plan->component_count == 0u) continue;
+        if (plan->buffer_index >= MGL_AIR_GS_MAX_STREAMS) continue;
+        if (plan->buffer_index + 1u > xfbBufferCount) {
+            xfbBufferCount = plan->buffer_index + 1u;
+        }
+        const uint32_t endBytes = (plan->component_offset + plan->component_count) * 4u;
+        if (endBytes > out->buffers[plan->buffer_index].stride) {
+            out->buffers[plan->buffer_index].stride = endBytes;
+        }
+    }
     for (uint32_t s = 0u; s < MGL_AIR_GS_MAX_STREAMS; ++s) {
         for (GLsizei vi = 0;
              vi < gs->transform_feedback_varying_count &&

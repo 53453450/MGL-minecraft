@@ -119,6 +119,7 @@ llvm::Value *uvec4FromU64(Codegen &cg, llvm::Value *bits64) {
 }
 
 static llvm::Value *u64FromUvec4(Codegen &cg, llvm::Value *uv4) {
+    if (uv4->getType()->isIntegerTy(64)) return uv4;
     llvm::Value *lo = cg.b->CreateZExt(
         cg.b->CreateExtractElement(uv4, (uint64_t)0), cg.b->getInt64Ty());
     llvm::Value *hi = cg.b->CreateZExt(
@@ -203,6 +204,18 @@ llvm::Value *emitSubgroupKHR(Codegen &cg, const MGLExpr *e,
                                     const char *name, const MGLIRModule *mod,
                                     const std::map<std::string, MType> &locals) {
     if (!name || strncmp(name, "subgroup", 8) != 0) return nullptr;
+    /* Do not hijack user-defined helpers named subgroup* (e.g. ARB_shader_ballot
+     * shaders defining `bool subgroupBallotBitExtract(uint64_t, uint)`). */
+    if (mod) {
+        for (uint32_t si = 0; si < mod->symbol_count; ++si) {
+            const MGLIRSymbol *fs = mod->symbols[si];
+            if (fs && fs->is_function && fs->name &&
+                strcmp(fs->name, name) == 0 &&
+                fs->param_count == e->u.call.arg_count) {
+                return nullptr;
+            }
+        }
+    }
 
     auto arg = [&](uint32_t i) -> llvm::Value * {
         return emitExpr(cg, e->u.call.args[i], mod, locals);
@@ -1397,8 +1410,10 @@ bool emitCallUserFunction(
                     if (!is_global_name && sit == snapBefore.end() &&
                         cg.auxSyms) {
                         for (const VarSym &varying : *cg.auxSyms) {
+                            const std::string vkey =
+                                mgl::air::lvalueStorageKey(varying);
                             if (varying.kind == VarSym::OUTPUT &&
-                                varying.name == n) {
+                                (varying.name == n || vkey == n)) {
                                 is_global_name = true;
                                 break;
                             }
@@ -1411,7 +1426,7 @@ bool emitCallUserFunction(
                              * same_subroutine: missing te_data). */
                             if (cg.isVS &&
                                 varying.kind == VarSym::VARYING &&
-                                varying.name == n) {
+                                (varying.name == n || vkey == n)) {
                                 is_global_name = true;
                                 break;
                             }

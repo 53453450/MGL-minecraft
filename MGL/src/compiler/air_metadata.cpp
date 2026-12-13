@@ -72,7 +72,7 @@ namespace mgl::air {
 
 /* ---- AIR metadata ------------------------------------------------------ */
 
-void addModuleFlags(llvm::Module *m) {
+void addModuleFlags(llvm::Module *m, bool fastMath = true) {
     llvm::LLVMContext &ctx = m->getContext();
     llvm::NamedMDNode *flags = m->getOrInsertNamedMetadata("llvm.module.flags");
     auto flag = [&](const char *name, uint32_t behavior, uint32_t value) {
@@ -114,7 +114,8 @@ void addModuleFlags(llvm::Module *m) {
         return llvm::MDNode::get(ctx, {llvm::MDString::get(ctx, name)});
     };
     opts->addOperand(opt("air.compile.denorms_disable"));
-    opts->addOperand(opt("air.compile.fast_math_enable"));
+    opts->addOperand(opt(fastMath ? "air.compile.fast_math_enable"
+                                  : "air.compile.fast_math_disable"));
 }
 
 /* ---- module assembly (C1e VarSym → mgl_air_varsym.*; residual) ---------- */
@@ -762,6 +763,8 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
         for (VarSym &v : syms) {
             if (v.kind != VarSym::OUTPUT || v.location == UINT32_MAX ||
                 v.stream != 0)
+                continue;
+            if (!cg.meshLocToDataIdx.count(v.location))
                 continue;
             const VaryingExpansion ve = varyingExpansion(v.type);
             const MType outTy = varyingFieldType(ve.fieldType, /*has_gs=*/true);
@@ -2796,7 +2799,8 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
     } else {
         mgl::mglAirTargetApplyModuleMetadata(module, mgl::mglAirTarget());
     }
-    addModuleFlags(&module);
+    const bool useFastMath = !astUsesPrecise(tu);
+    addModuleFlags(&module, useFastMath);
     /* Alias scopes, !tbaa and the buffer parameter attributes have to be in
      * place before the cleanup pipeline: they are what lets LICM/GVN move a
      * uniform load across a texture call instead of treating it as a
@@ -2853,10 +2857,10 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 FPM.addPass(llvm::SROAPass());
                 FPM.addPass(llvm::GVNPass());
                 FPM.addPass(llvm::DSEPass());
-                FPM.addPass(llvm::ReassociatePass());
+                if (useFastMath) FPM.addPass(llvm::ReassociatePass());
                 FPM.addPass(llvm::InstCombinePass());
             } else {
-                FPM.addPass(llvm::ReassociatePass());
+                if (useFastMath) FPM.addPass(llvm::ReassociatePass());
                 FPM.addPass(llvm::InstCombinePass());
             }
             FPM.addPass(llvm::BDCEPass());

@@ -663,6 +663,50 @@ struct AirMetadataContext {
 };
 
 int emitAirMetadataAndSerialize(AirMetadataContext &mc);
+
+inline bool astStmtUsesPrecise(const MGLStmt *s) {
+    if (!s) return false;
+    switch (s->kind) {
+    case MGL_STMT_COMPOUND:
+        for (uint32_t i = 0; i < s->u.compound.count; ++i) {
+            if (astStmtUsesPrecise(s->u.compound.stmts[i])) return true;
+        }
+        return false;
+    case MGL_STMT_DECL:
+        return s->u.decl.decl &&
+               ((s->u.decl.decl->qualifiers & MGL_AST_Q_PRECISE) != 0u);
+    case MGL_STMT_IF:
+        return astStmtUsesPrecise(s->u.ifs.then) ||
+               astStmtUsesPrecise(s->u.ifs.else_);
+    case MGL_STMT_FOR:
+        return astStmtUsesPrecise(s->u.loop.init) ||
+               astStmtUsesPrecise(s->u.loop.body);
+    case MGL_STMT_WHILE:
+    case MGL_STMT_DO_WHILE:
+        return astStmtUsesPrecise(s->u.whilex.body);
+    case MGL_STMT_SWITCH:
+        return astStmtUsesPrecise(s->u.switchx.body);
+    default:
+        return false;
+    }
+}
+
+inline bool astUsesPrecise(const MGLTranslationUnit *tu) {
+    if (!tu) return false;
+    for (uint32_t i = 0; i < tu->decl_count; ++i) {
+        const MGLDecl *d = tu->decls[i];
+        if (!d) continue;
+        if ((d->qualifiers & MGL_AST_Q_PRECISE) != 0u) return true;
+        for (uint32_t p = 0; p < d->param_count; ++p) {
+            if (d->params[p] &&
+                ((d->params[p]->qualifiers & MGL_AST_Q_PRECISE) != 0u)) {
+                return true;
+            }
+        }
+        if (d->body && astStmtUsesPrecise(d->body)) return true;
+    }
+    return false;
+}
 } /* namespace mgl::air */
 
 #endif /* MGL_AIR_BACKEND_INTERNAL_H */

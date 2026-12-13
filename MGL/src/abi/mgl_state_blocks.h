@@ -247,7 +247,7 @@ typedef struct MGLBlockMisc {
     float    patch_default_outer_level[4];
     float    patch_default_inner_level[2];
     float    min_sample_shading;
-    uint32_t _pad_misc;
+    uint32_t draw_id;
 } MGLBlockMisc;
 
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockRaster) == 40, "MGLBlockRaster layout check");
