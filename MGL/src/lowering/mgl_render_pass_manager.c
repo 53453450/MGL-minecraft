@@ -39,19 +39,6 @@ static void *mglPassManagerCreateCommandBuffer(void **owner, void *command_queue
     return result == 0 && command_buffer ? command_buffer : NULL;
 }
 
-static void *mglPassManagerMakeRenderEncoder(
-    void *command_buffer_owner, const MGLRenderPassState *state)
-{
-    if (!command_buffer_owner || !state) {
-        return NULL;
-    }
-    void *encoder = NULL;
-    return mglRenderCreateRenderEncoderFromCommandBufferOwnerState(
-               command_buffer_owner, state, &encoder) == 0 && encoder
-        ? encoder
-        : NULL;
-}
-
 static void mglPassManagerSyncRuntimeOwners(MGLCommandState *state)
 {
     GLMContext context = state ? state->runtimeContext : NULL;
@@ -128,32 +115,6 @@ void mglPassManagerSetRuntimeContext(MGLRenderPassManager *manager,
     }
     state->runtimeContext = context;
     mglPassManagerSyncRuntimeOwners(state);
-}
-
-void mglPassManagerUpdateRenderPassIdentityForContext(
-    MGLRenderPassManager *manager, GLMContext context)
-{
-    if (!manager) {
-        return;
-    }
-    /* render pass identity changed — invalidate FBO match cache. */
-    mglPassManagerClearFboMatchCache(manager);
-    MGLRenderPassIdentityState identity = {0};
-    identity.framebuffer = mglContextFramebuffer(context);
-    identity.framebuffer_name = identity.framebuffer
-        ? ((Framebuffer *)identity.framebuffer)->name
-        : 0u;
-    identity.draw_buffer = mglContextDrawBuffer(context);
-    identity.draw_buffer_count = context
-        ? (uint32_t)mglMetalDrawBufferCount(context)
-        : 0u;
-    for (uint32_t index = 0; index < MAX_COLOR_ATTACHMENTS; index++) {
-        identity.draw_buffers[index] =
-            context && index < identity.draw_buffer_count
-                ? mglMetalDrawBufferAt(context, (GLuint)index)
-                : (GLenum)mglRenderEmptyDrawBuffer();
-    }
-    mglPassManagerStoreIdentity(manager->state, &identity);
 }
 
 void mglPassManagerClearRenderPassIdentity(MGLRenderPassManager *manager)
@@ -326,50 +287,6 @@ void *mglPassManagerDetachPendingEventWithSyncName(MGLRenderPassManager *manager
     return event;
 }
 
-void mglPassManagerInstallRenderEncoder(MGLRenderPassManager *manager,
-                                        void *render_encoder)
-{
-    if (!manager) {
-        return;
-    }
-    /* the C++ RenderEncoderOwner is the single source on BOTH gates. */
-    /* new encoder — invalidate FBO match cache. */
-    mglPassManagerClearFboMatchCache(manager);
-    MGLCommandState *state = manager->state;
-    if (render_encoder) {
-        int result = state->currentRenderEncoderOwner
-            ? mglRenderResetRenderEncoderOwner(state->currentRenderEncoderOwner,
-                                               render_encoder)
-            : mglRenderCreateRenderEncoderOwner(render_encoder,
-                                                &state->currentRenderEncoderOwner);
-        if (result != 0) {
-            mglRenderDestroyRenderEncoderOwner(&state->currentRenderEncoderOwner);
-        }
-    } else {
-        mglRenderDestroyRenderEncoderOwner(&state->currentRenderEncoderOwner);
-    }
-    mglPassManagerSyncRuntimeOwners(state);
-}
-
-void *mglPassManagerCreateRenderEncoder(MGLRenderPassManager *manager)
-{
-    if (!manager) {
-        return NULL;
-    }
-    MGLCommandState *state = manager->state;
-    if (!state->currentCommandBufferOwner || !state->renderPassStateOwner) {
-        return NULL;
-    }
-    MGLRenderPassState renderPassState = {0};
-    if (mglRenderGetRenderPassStateOwner(state->renderPassStateOwner,
-                                         &renderPassState) != 0) {
-        return NULL;
-    }
-    return mglPassManagerMakeRenderEncoder(state->currentCommandBufferOwner,
-                                            &renderPassState);
-}
-
-
 void mglPassManagerClearCurrentRenderEncoder(MGLRenderPassManager *manager)
 {
     if (!manager) {
@@ -404,40 +321,6 @@ void mglPassManagerResetMDIScratch(MGLRenderPassManager *manager)
     /* ICB segments follow the same CB-boundary retirement as MDI scratch:
      * a new CB may overwrite ranges the previous CB is still reading. */
     mglRenderResetICBOwner(manager->state->icbOwner);
-}
-
-void mglPassManagerInstallNewRenderPassDescriptor(MGLRenderPassManager *manager)
-{
-    if (!manager) {
-        return;
-    }
-    /* new descriptor — invalidate FBO match cache. */
-    mglPassManagerClearFboMatchCache(manager);
-    MGLCommandState *state = manager->state;
-    mglRenderDestroyRenderPassStateOwner(&state->renderPassStateOwner);
-    if (mglRenderCreateDefaultRenderPassStateOwner(
-            &state->renderPassStateOwner) != 0) {
-        state->renderPassStateOwner = NULL;
-    }
-    mglPassManagerSyncRuntimeOwners(state);
-}
-
-void mglPassManagerSetFboMatchCacheResult(MGLRenderPassManager *manager,
-                                          int result, uint32_t fbo_name,
-                                          uint64_t generation)
-{
-    if (!manager) {
-        return;
-    }
-    MGLCommandState *state = manager->state;
-    if (state->renderPassIdentityOwner && fbo_name != 0u) {
-        MGLRenderFboMatchCacheState cache = {
-            .fbo_name = fbo_name,
-            .generation = generation,
-            .result = result,
-        };
-        mglRenderSetFboMatchCache(state->renderPassIdentityOwner, &cache);
-    }
 }
 
 void mglPassManagerClearFboMatchCache(MGLRenderPassManager *manager)

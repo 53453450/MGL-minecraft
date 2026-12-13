@@ -153,9 +153,6 @@ void mglRendererRequestDeviceReset(void *renderer);
 /* Returns 1 (and clears the request) when a device reset was requested. */
 int mglRendererConsumeDeviceReset(void *renderer);
 void mglRendererSetDefaultDrawableWritten(void *renderer, int written);
-void mglRendererSetLastDrawPrimitiveMode(void *renderer, uint32_t mode);
-void mglRendererSetDefaultDrawBufferSize(void *renderer, uint32_t draw_buffer,
-                                         uint32_t width, uint32_t height);
 /* The per-texture-unit fragment trace buffer (trace logging and teardown).
  * Returns the TEXTURE_UNITS entries the trace code fills, or NULL. */
 MGLFragmentTextureTraceBinding *mglRendererFragmentTraceBindings(void *renderer);

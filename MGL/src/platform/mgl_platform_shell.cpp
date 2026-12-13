@@ -1540,29 +1540,6 @@ void *mglRenderPassDiscardStubFragmentFunction(uint32_t valueClass)
         (MGLStubFSValueClass)valueClass);
 }
 
-int mglRendererLayerMetrics(void *renderer,
-                                MGLRendererLayerMetricsValue *metrics_out)
-{
-    MGLObjectId r = (MGLObjectId)renderer;
-    if (!r) {
-        return 0;
-    }
-    const signed char hasLayer =
-        mglSend<signed char>(r, MGL_SEL(s_selHasMetalLayer, "mglHasMetalLayer"));
-    if (metrics_out) {
-        CGSize drawableSize =
-            mglSend<CGSize>(r, MGL_SEL(s_selMetalLayerDrawableSize,
-                                       "mglMetalLayerDrawableSize"));
-        CGRect frame =
-            mglSend<CGRect>(r, MGL_SEL(s_selMetalLayerFrame, "mglMetalLayerFrame"));
-        metrics_out->drawable_width = (double)drawableSize.width;
-        metrics_out->drawable_height = (double)drawableSize.height;
-        metrics_out->frame_width = (double)frame.size.width;
-        metrics_out->frame_height = (double)frame.size.height;
-    }
-    return hasLayer ? 1 : 0;
-}
-
 void mglRendererApplyPendingDrawableSize(void *renderer)
 {
     if (renderer) {
@@ -1779,47 +1756,6 @@ int mglRendererEnsureLayerDrawableSizeAtLeastWidth(void *renderer,
     return 1;
 }
 
-/* GPU capture: the capture session lives on the shell object, which owns the
- * MTLCaptureManager descriptor/start/stop calls. */
-void mglPlatformShellGpuCaptureStart(void *renderer)
-{
-    MGLObjectId r = (MGLObjectId)renderer;
-    /* MGLRenderer carries the capture methods (they come from the platform
-     * shell class), and the renderer owns the backend ivar holding the device. */
-    if (!r || !getenv("MGL_GPU_CAPTURE")) {
-        return;
-    }
-    MGLRendererIvars *ivars = mglRendererIvars(r);
-    MGLObjectId desc =
-        mglSend<MGLObjectId>(r, MGL_SEL(s_selCaptureDescriptor,
-                                        "mglCaptureDescriptorForDevice:outputPath:"),
-                             (MGLObjectId)mglRendererBackendGetDevice(
-                                 ivars ? ivars->_backend : NULL),
-                             mglAutoreleasedUTF8String(getenv("MGL_GPU_CAPTURE")));
-    MGLObjectId capErr = NULL;
-    if (desc && mglSend<signed char>(r, MGL_SEL(s_selStartCapture,
-                                                "mglStartCaptureWithDescriptor:error:"),
-                                     desc, &capErr)) {
-        fprintf(stderr, "MGL GPU capture started -> %s\n", getenv("MGL_GPU_CAPTURE"));
-    } else {
-        fprintf(stderr, "MGL GPU capture start failed: %s\n",
-                mglObjectDescriptionUTF8(
-                    mglSend<MGLObjectId>(capErr, MGL_SEL(s_selLocalizedDescription,
-                                                         "localizedDescription"))));
-    }
-}
-
-void mglPlatformShellGpuCaptureStop(void *renderer)
-{
-    MGLObjectId r = (MGLObjectId)renderer;
-    if (r) {
-        (void)mglSend<void>(r, MGL_SEL(s_selStopCapture, "mglStopCapture"));
-    }
-}
-
-/* === compute / tessellation host entries =================================
- * Thin forwards for the stages that are still Objective-C; see the ownership
- * notes next to their declarations in mgl_renderer_ports.h. */
 void mglPlatformShellSetContext(void *renderer, GLMContext glm_ctx)
 {
     MGLRendererIvars *ivars = mglRendererIvars((MGLObjectId)renderer);
@@ -2095,22 +2031,6 @@ int mglPlatformShellMSSamplePlaneOffset(void *renderer)
 {
     MGLRendererIvars *ivars = mglRendererIvars((MGLObjectId)renderer);
     return ivars ? (int)ivars->_mglMSSamplePlaneOffset : 0;
-}
-
-void mglPlatformShellSetMSSampleState(void *renderer, int in_loop,
-                                      int32_t forced, int32_t offset)
-{
-    MGLRendererIvars *ivars = mglRendererIvars((MGLObjectId)renderer);
-    if (ivars) {
-        ivars->_mglInMSSampleDrawLoop = in_loop ? 1 : 0;
-        ivars->_mglForcedMSSampleId = forced;
-        ivars->_mglMSSamplePlaneOffset = offset;
-    }
-}
-
-int mglPlatformShellNewCommandBuffer(void *renderer)
-{
-    return renderer ? mglRendererEnsureNewCommandBuffer(renderer) : 0;
 }
 
 void *mglPlatformShellDrawable(void *renderer)

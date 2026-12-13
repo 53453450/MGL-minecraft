@@ -112,32 +112,3 @@ void mglBatchRtMarkCurrentFramebufferDrawAttachments(void *renderer,
         }
     }
 }
-
-void mglBatchRecordArrayDrawSubmitted(void *renderer, GLMContext ctx,
-                                      GLenum mode, uint64_t vertex_count)
-{
-    MGL_FRAME_STORE(g_mglLastDrawArraysSeconds, mglTraceNowSeconds());
-    MGL_FRAME_STORE(g_mglLastDrawArraysProgram, mglCurrentRenderProgramKey(ctx));
-    MGL_FRAME_STORE(g_mglLastDrawArraysMode, mode);
-    MGL_FRAME_STORE(g_mglLastDrawArraysCount,
-                    (vertex_count > (uint64_t)INT_MAX) ? INT_MAX
-                                                       : (GLsizei)vertex_count);
-    MGL_FRAME_INC(g_mglDrawArraysSinceSwap);
-    MGL_FRAME_ADD(g_mglDrawArrayVerticesSinceSwap, vertex_count);
-    mglBatchRtMarkCurrentFramebufferDrawAttachments(renderer, ctx);
-}
-
-void mglBatchRecordElementDrawSubmitted(void *renderer, GLMContext ctx,
-                                        GLenum mode, uint64_t index_count)
-{
-    MGL_FRAME_STORE(g_mglLastDrawElementsSeconds, mglTraceNowSeconds());
-    MGL_FRAME_STORE(g_mglLastDrawElementsProgram,
-                    mglCurrentRenderProgramKey(ctx));
-    MGL_FRAME_STORE(g_mglLastDrawElementsMode, mode);
-    MGL_FRAME_STORE(g_mglLastDrawElementsCount,
-                    (index_count > (uint64_t)INT_MAX) ? INT_MAX
-                                                      : (GLsizei)index_count);
-    MGL_FRAME_INC(g_mglDrawElementsSinceSwap);
-    MGL_FRAME_ADD(g_mglDrawElementIndicesSinceSwap, index_count);
-    mglBatchRtMarkCurrentFramebufferDrawAttachments(renderer, ctx);
-}

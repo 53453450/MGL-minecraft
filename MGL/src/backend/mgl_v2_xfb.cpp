@@ -35,26 +35,6 @@ extern "C" GLenum mglTessRasterGLMode(const Program *tes)
     return GL_TRIANGLES;
 }
 
-extern "C" int mglTessWritePointSize(uint32_t tess_gen_point_mode)
-{
-    return tess_gen_point_mode != 0u ? 1 : 0;
-}
-
-extern "C" int mglTessCommandBufferNeedsNew(int has_state, uint32_t status)
-{
-    return !has_state || status >= 2u ? 1 : 0;
-}
-
-extern "C" uint32_t mglTessRequiredBindingBytes(int resource_type,
-                                                uint32_t required_bytes)
-{
-    if (resource_type == _ATOMIC_COUNTER_RES &&
-        required_bytes < sizeof(uint32_t)) {
-        return sizeof(uint32_t);
-    }
-    return required_bytes;
-}
-
 extern "C" int mglTessPlanNativeVertexDescriptor(
     const Program *tes, uint32_t tcs_output_stride,
     MGLTessNativeVertexPlan *out)
@@ -234,14 +214,6 @@ extern "C" void mglXfbDecodeIntCarriersInBytes(void *bytes, uint64_t nbytes,
                                            record + field_off, field_bytes);
         }
     }
-}
-
-extern "C" int mglXfbCPUShadowFits(int has_cpu, int64_t buf_size,
-                                   uint64_t dest_offset, uint64_t written)
-{
-    if (!has_cpu || buf_size <= 0 || written == 0u) return 0;
-    if (dest_offset > (uint64_t)buf_size) return 0;
-    return dest_offset + written <= (uint64_t)buf_size ? 1 : 0;
 }
 
 extern "C" uint64_t mglXfbSessionOffsetOr(uint64_t write_offset,
@@ -458,29 +430,6 @@ extern "C" bool mglXfbPlanVsBufferDest(uint32_t record_count, uint32_t stride,
     out->written_records = (uint32_t)written;
     out->written_bytes = (uint32_t)written * stride;
     out->destination_offset = (uint32_t)dest;
-    return true;
-}
-
-extern "C" bool mglXfbPlanVsBufferDestOrUnbacked(uint32_t record_count,
-                                                 uint32_t stride, int has_metal,
-                                                 int64_t slot_offset,
-                                                 uint64_t session_offset,
-                                                 uint64_t visible_bytes,
-                                                 MGLXfbVsBufferDest *out)
-{
-    if (has_metal && slot_offset >= 0) {
-        return mglXfbPlanVsBufferDest(record_count, stride, 1, slot_offset,
-                                      session_offset, visible_bytes, out);
-    }
-    if (!out) return false;
-    memset(out, 0, sizeof(*out));
-    if (record_count == 0u || stride == 0u || record_count > UINT32_MAX / stride) {
-        out->skip = 1u;
-        return true;
-    }
-    out->written_records = record_count;
-    out->written_bytes = record_count * stride;
-    out->destination_offset = 0u;
     return true;
 }
 

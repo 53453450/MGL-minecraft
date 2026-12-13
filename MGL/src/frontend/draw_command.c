@@ -73,35 +73,3 @@ void mglFlushPendingDrawsBeforeTextureWrite(GLMContext ctx, void *texture)
     (void)texture;
     mglDrainV2PacketStream(ctx);
 }
-
-const char *mglDrawCommandTypeName(MGLDrawCommandType type)
-{
-    switch (type) {
-        case MGL_CMD_DRAW_ARRAYS: return "draw_arrays";
-        case MGL_CMD_DRAW_ELEMENTS: return "draw_elements";
-        case MGL_CMD_DRAW_ARRAYS_INSTANCED: return "draw_arrays_instanced";
-        case MGL_CMD_DRAW_ELEMENTS_INSTANCED: return "draw_elements_instanced";
-        case MGL_CMD_DRAW_ELEMENTS_BASE_VERTEX: return "draw_elements_base_vertex";
-        case MGL_CMD_DRAW_ELEMENTS_INSTANCED_BASE_VERTEX: return "draw_elements_instanced_base_vertex";
-        case MGL_CMD_DRAW_ARRAYS_INSTANCED_BASE_INSTANCE: return "draw_arrays_instanced_base_instance";
-        case MGL_CMD_DRAW_ELEMENTS_INSTANCED_BASE_INSTANCE: return "draw_elements_instanced_base_instance";
-        case MGL_CMD_DRAW_ELEMENTS_INSTANCED_BASE_VERTEX_BASE_INSTANCE: return "draw_elements_instanced_base_vertex_base_instance";
-        default: return "draw_unknown";
-    }
-}
-
-bool mglDrawCommandUsesElements(const MGLDrawCommand *cmd)
-{
-    if (!cmd) return false;
-    switch (cmd->type) {
-        case MGL_CMD_DRAW_ELEMENTS:
-        case MGL_CMD_DRAW_ELEMENTS_INSTANCED:
-        case MGL_CMD_DRAW_ELEMENTS_BASE_VERTEX:
-        case MGL_CMD_DRAW_ELEMENTS_INSTANCED_BASE_VERTEX:
-        case MGL_CMD_DRAW_ELEMENTS_INSTANCED_BASE_INSTANCE:
-        case MGL_CMD_DRAW_ELEMENTS_INSTANCED_BASE_VERTEX_BASE_INSTANCE:
-            return true;
-        default:
-            return false;
-    }
-}

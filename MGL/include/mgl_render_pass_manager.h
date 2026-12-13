@@ -47,8 +47,6 @@ void mglPassManagerDestroy(MGLRenderPassManager *manager);
 
 void mglPassManagerSetRuntimeContext(MGLRenderPassManager *manager,
                                      GLMContext context);
-void mglPassManagerUpdateRenderPassIdentityForContext(
-    MGLRenderPassManager *manager, GLMContext context);
 void mglPassManagerClearRenderPassIdentity(MGLRenderPassManager *manager);
 void *mglPassManagerInstallNewCommandBufferFromQueue(
     MGLRenderPassManager *manager, void *command_queue);
@@ -66,16 +64,9 @@ void mglPassManagerClearCurrentCommandBufferSyncListEntries(
     MGLRenderPassManager *manager);
 void *mglPassManagerDetachPendingEventWithSyncName(MGLRenderPassManager *manager,
                                                    uint32_t *sync_name_out);
-void mglPassManagerInstallRenderEncoder(MGLRenderPassManager *manager,
-                                        void *render_encoder);
-void *mglPassManagerCreateRenderEncoder(MGLRenderPassManager *manager);
 void mglPassManagerClearCurrentRenderEncoder(MGLRenderPassManager *manager);
 void mglPassManagerEndCommandBufferCommit(MGLRenderPassManager *manager);
 void mglPassManagerResetMDIScratch(MGLRenderPassManager *manager);
-void mglPassManagerInstallNewRenderPassDescriptor(MGLRenderPassManager *manager);
-void mglPassManagerSetFboMatchCacheResult(MGLRenderPassManager *manager,
-                                          int result, uint32_t fbo_name,
-                                          uint64_t generation);
 void mglPassManagerClearFboMatchCache(MGLRenderPassManager *manager);
 void mglPassManagerShutdown(MGLRenderPassManager *manager);
 

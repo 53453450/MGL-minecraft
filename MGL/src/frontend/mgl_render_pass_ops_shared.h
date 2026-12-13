@@ -31,30 +31,19 @@ typedef struct MGLPipelineDescLiveView_t {
     uint8_t blendi[MAX_COLOR_ATTACHMENTS];
 } MGLPipelineDescLiveView;
 
-void mglFillLodBiasPack(GLMContext ctx, Program *prog, int stage,                               float *pack /* [4 + TEXTURE_UNITS] */);
-void mglFillLodBiasPackFromUnits(GLMContext ctx, Program *prog, int stage,
-                                 Framebuffer *fbo,
-                                 const int32_t viewport[4],
-                                 float max_texture_lod_bias,
-                                 Texture *const *unit_textures,
-                                 Sampler *const *unit_samplers,
-                                 float *pack /* [4 + TEXTURE_UNITS] */);
-void mglFillSamplerWrapTable(GLMContext ctx, Program *prog, int stage,                                    MGLSamplerWrapSlot *slots);
-void mglFillSamplerWrapTableFromUnits(Program *prog, int stage,
-                                      Texture *const *unit_textures,
-                                      Sampler *const *unit_samplers,
-                                      MGLSamplerWrapSlot *slots);
+void mglFillSamplerWrapTable(GLMContext ctx, Program *prog, int stage, MGLSamplerWrapSlot *slots);
 /* 1 if any sampler slot used by prog/stage has GL_MIN/GL_MAX reduction. */
 int mglProgramBoundSamplersNeedReduction(GLMContext ctx, Program *prog,
                                         int stage);
-MGLFrontendGlState *mglPdState(const MGLRendererStateAreas *areas) /* C5-EXEMPT: read helper for the write side */;
-MGLFrontendGlState *mglPdStateView(const MGLRendererStateView *view);
-void *mglRenderPassDefaultDrawBufferAttachment(    MGLRendererBackendHandle *backend, GLuint drawBufferIndex,    MGLRendererBackendDefaultDrawBufferAttachmentKind kind);
-bool mglRenderPassGetPersistentState(    const MGLCommandState *commandState,    MGLRenderPassState *stateOut);
-void *mglRenderPassTextureFromSnapshot(    const MGLRenderPassState *state,    uint32_t attachmentKind,    size_t colorIndex);
-void mglRenderPassFillUserFboEntry(    MGLRenderPassAttachmentMatchEntry *entry, void *actual, void *expected,    int gate, const MGLRenderPassAttachmentState *snapshot,    const FBOAttachment *attachment);
-bool mglPdGetPersistentAttachmentState(    const MGLCommandState *commandState, uint32_t attachmentKind,    size_t colorIndex, MGLRenderPassAttachmentState *attachmentOut);
-void *mglPdAttachmentTextureFor(const MGLCommandState *commandState,                                       uint32_t attachmentKind,                                       size_t colorIndex);
+bool mglRenderPassGetPersistentState(const MGLCommandState *commandState,
+                                     MGLRenderPassState *stateOut);
+bool mglPdGetPersistentAttachmentState(const MGLCommandState *commandState,
+                                       uint32_t attachmentKind,
+                                       size_t colorIndex,
+                                       MGLRenderPassAttachmentState *attachmentOut);
+void *mglPdAttachmentTextureFor(const MGLCommandState *commandState,
+                                uint32_t attachmentKind,
+                                size_t colorIndex);
 bool mglPdRenderTargetSizeFor(const MGLCommandState *commandState,                                     uint64_t *widthOut, uint64_t *heightOut);
 void mglPdSetPersistentAttachment(const MGLCommandState *commandState,                                         uint32_t attachmentKind,                                         size_t colorIndex, void *texture,                                         uint64_t level, uint64_t slice,                                         uint64_t depthPlane, int layered);
 void mglPdSetPersistentDimensions(const MGLCommandState *commandState,                                         uint64_t width, uint64_t height);

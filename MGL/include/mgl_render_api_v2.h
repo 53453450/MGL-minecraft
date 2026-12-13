@@ -46,7 +46,6 @@ void mglRenderV2Drain(void);
  * CPU encode thread WITHOUT blocking on GPU completion. Returns the last
  * committed timeline value (0 if no v2 CB has been committed yet). */
 uint64_t mglRenderV2FlushCpuAndGetTimeline(void);
-void mglRenderV2WaitAfterTimeline(uint64_t timeline_value);
 
 /* Non-blocking v2 fence tickets (high bit set): allocated on the frontend,
  * resolved to a strictly monotonic MTLSharedEvent timeline value on the

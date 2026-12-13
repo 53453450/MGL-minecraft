@@ -40,8 +40,6 @@ struct BindlessHeapCache {
     uint64_t heap[kMGLBindlessHeapWordCount] = {};
     void *buffer = nullptr;
     bool valid = false;
-    void *computeReadResources[kMGLBindlessHeapCapacity] = {};
-    void *computeRwResources[kMGLBindlessHeapCapacity] = {};
 };
 
 BindlessHeapCache &bindlessHeapCache()
@@ -95,14 +93,6 @@ static uint64_t mglBindlessGpuIdFromSampler(MTL::SamplerState *smp)
         return 0ull;
     }
     return smp->gpuResourceID()._impl;
-}
-
-static int mglBindlessStageNeedsHeap(Program *program, int stage)
-{
-    if (!program || stage < 0 || stage >= _MAX_SHADER_TYPES) {
-        return 0;
-    }
-    return mglProgramModuleView(program, stage)->needs_bindless_heap ? 1 : 0;
 }
 
 static void mglBindlessPopulateHeapSplit(
@@ -198,76 +188,6 @@ static void *mglBindlessAcquireHeapBuffer(
     return result;
 }
 
-extern "C" int mglRenderBindBindlessHeap(void *renderer, GLMContext ctx,
-                                         Program *vertex_program,
-                                         Program *fragment_program)
-{
-    if (!ctx || !renderer) {
-        return 0;
-    }
-    const int need_vs = mglBindlessStageNeedsHeap(vertex_program, _VERTEX_SHADER);
-    const int need_fs =
-        mglBindlessStageNeedsHeap(fragment_program, _FRAGMENT_SHADER);
-    if (!need_vs && !need_fs) {
-        return 0;
-    }
-
-    MGLRendererStateView areas;
-    mglRendererFillStateView(renderer, &areas);
-    MGLRenderEncoderOwner *encoderOwner =
-        areas.command ? areas.command->currentRenderEncoderOwner : NULL;
-    if (!encoderOwner) {
-        return -1;
-    }
-
-    uint64_t heap[kMGLBindlessHeapWordCount];
-    void *read_resources[kMGLBindlessHeapCapacity];
-    void *rw_resources[kMGLBindlessHeapCapacity];
-    unsigned read_count = 0u;
-    unsigned rw_count = 0u;
-    mglBindlessPopulateHeapSplit(renderer, ctx, heap, read_resources,
-                                 &read_count, rw_resources, &rw_count);
-
-    void *commandBuffer = mglRenderCommandBufferOwnerGetCurrent(
-        areas.command ? areas.command->currentCommandBufferOwner : NULL);
-    void *buffer = mglBindlessAcquireHeapBuffer(heap, commandBuffer);
-    if (!buffer) {
-        return -1;
-    }
-
-    int rc = 0;
-    if (need_fs) {
-        if (mglRenderSetRenderBufferForOwner(
-                encoderOwner, buffer, 0u, MGL_RENDER_BINDING_STAGE_FRAGMENT,
-                kMGLBindlessHeapBufferIndex) != 0) {
-            rc = -1;
-        }
-    }
-    if (rc == 0 && need_vs) {
-        if (mglRenderSetRenderBufferForOwner(
-                encoderOwner, buffer, 0u, MGL_RENDER_BINDING_STAGE_VERTEX,
-                kMGLBindlessHeapBufferIndex) != 0) {
-            rc = -1;
-        }
-    }
-
-    if (rc == 0) {
-        if (read_count > 0u) {
-            (void)mglRenderUseRenderResourcesForOwner(
-                encoderOwner, read_resources, read_count,
-                (uint32_t)kMGLBindlessUsageSampleRead,
-                (uint32_t)kMGLBindlessStagesVF);
-        }
-        if (rw_count > 0u) {
-            (void)mglRenderUseRenderResourcesForOwner(
-                encoderOwner, rw_resources, rw_count,
-                (uint32_t)kMGLBindlessUsageSampleReadWrite,
-                (uint32_t)kMGLBindlessStagesVF);
-        }
-    }
-    return rc;
-}
-
 extern "C" uint64_t mglRenderV2BindlessEpoch(void)
 {
     GLMContext ctx = static_cast<GLMContext>(mglRenderV2ActiveContext());
@@ -313,72 +233,4 @@ extern "C" void *mglRenderV2BindBindlessHeap(void *renderer, void *encoder)
             static_cast<NS::UInteger>(rw_count), rw_usage, stages);
     }
     return buffer;
-}
-
-extern "C" int mglRenderBindComputeBindlessHeap(void *renderer, GLMContext ctx,
-                                                Program *compute_program,
-                                                void *plan_void,
-                                                void *temporaries)
-{
-    (void)temporaries;
-    if (!ctx || !renderer || !plan_void) {
-        return 0;
-    }
-    if (!mglBindlessStageNeedsHeap(compute_program, _COMPUTE_SHADER)) {
-        return 0;
-    }
-
-    MGLRenderComputeExecutionPlan *plan =
-        static_cast<MGLRenderComputeExecutionPlan *>(plan_void);
-    uint64_t heap[kMGLBindlessHeapWordCount];
-    BindlessHeapCache &cache = bindlessHeapCache();
-    unsigned read_count = 0u;
-    unsigned rw_count = 0u;
-    mglBindlessPopulateHeapSplit(renderer, ctx, heap,
-                                 cache.computeReadResources, &read_count,
-                                 cache.computeRwResources, &rw_count);
-
-    MGLRendererStateView areas;
-    mglRendererFillStateView(renderer, &areas);
-    void *commandBuffer = mglRenderCommandBufferOwnerGetCurrent(
-        areas.command ? areas.command->currentCommandBufferOwner : NULL);
-    void *buffer = mglBindlessAcquireHeapBuffer(heap, commandBuffer);
-    if (!buffer) {
-        return -1;
-    }
-
-    const uint32_t ops_needed =
-        1u + (read_count > 0u ? 1u : 0u) + (rw_count > 0u ? 1u : 0u);
-    if (plan->binding_op_count + ops_needed >
-        MGL_RENDER_COMPUTE_EXECUTION_MAX_OPS) {
-        return -1;
-    }
-
-    MGLRenderComputeBindingOp *buf_op =
-        &plan->binding_ops[plan->binding_op_count++];
-    std::memset(buf_op, 0, sizeof(*buf_op));
-    buf_op->kind = 0u;
-    buf_op->index = kMGLBindlessHeapBufferIndex;
-    buf_op->offset = 0u;
-    buf_op->buffer = buffer;
-
-    if (read_count > 0u) {
-        MGLRenderComputeBindingOp *use_op =
-            &plan->binding_ops[plan->binding_op_count++];
-        std::memset(use_op, 0, sizeof(*use_op));
-        use_op->kind = 5u;
-        use_op->index = (uint32_t)kMGLBindlessUsageSampleRead;
-        use_op->bytes = cache.computeReadResources;
-        use_op->length = read_count;
-    }
-    if (rw_count > 0u) {
-        MGLRenderComputeBindingOp *use_op =
-            &plan->binding_ops[plan->binding_op_count++];
-        std::memset(use_op, 0, sizeof(*use_op));
-        use_op->kind = 5u;
-        use_op->index = (uint32_t)kMGLBindlessUsageSampleReadWrite;
-        use_op->bytes = cache.computeRwResources;
-        use_op->length = rw_count;
-    }
-    return 0;
 }

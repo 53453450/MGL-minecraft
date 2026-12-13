@@ -20,22 +20,9 @@ extern "C" {
 #endif
 
 const MGLCommandState *mglRendererCommandStateFor(void *renderer);
-/* Mutable twin for callers that update command-state fields (ICB hints,
- * denylist, icbOwner).  Same GL-thread confinement as the const accessor. */
-MGLCommandState *mglRendererMutableCommandStateFor(void *renderer);
-/* Mutable GPU-recovery state for callers that reset retry gates. */
-struct MGLGPURecoveryState_t;
-typedef struct MGLGPURecoveryState_t MGLGPURecoveryState;
-MGLGPURecoveryState *mglRendererMutableGPURecoveryFor(void *renderer);
 bool mglRenderUpdateDirtyBaseBufferList(GLMContext ctx,
                                         BufferMapList *buffer_map_list,
                                         const char *where);
-int mglRendererResolveElementBufferForDraw(void *renderer, const char *label,
-                                           GLMContext ctx, Buffer **gl_out,
-                                           void **mtl_out);
-int mglRendererResolveElementBuffer(void *renderer, Buffer *gl_element_buffer,
-                                    const char *label, GLMContext ctx,
-                                    Buffer **gl_out, void **mtl_out);
 int mglRendererProcessBuffer(void *renderer, Buffer *buffer);
 void mglRendererFlushDrawBufferLocked(void *renderer, GLMContext ctx);
 void mglRendererBindMTLBuffer(void *renderer, Buffer *buffer);

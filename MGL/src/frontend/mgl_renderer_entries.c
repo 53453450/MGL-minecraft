@@ -95,8 +95,6 @@ static int mglMexShouldTraceCall(uint64_t count)
 
 /* The Objective-C private headers' file-local constants, copied verbatim
  * (rule 62 (b)). */
-static const int kMGLDrawSubmitDiagnostics = 0;
-static const int kMGLVerbosePipelineLogs = 0;
 #define kMGLCurrentAttribPoolStride ((uint32_t)4096u * 16u)
 
 /* C-safe headers the moved code needs. */
@@ -121,14 +119,6 @@ extern int mglPlatformShellAutoreleasePoolCall(void *renderer,
                                                int (*body)(void *));
 
 #define mglMexMin(a, b) ((a) < (b) ? (a) : (b))
-static void *mglMexBufferContents(void *buffer)
-{
-    void *contents = NULL;
-    uint64_t length = 0u;
-    return buffer && mglRenderGetBufferContents((void *)buffer,
-                                                   &contents, &length) == 0
-        ? contents : NULL;
-}
 
 enum {
     MGL_RENDERER_RESOURCE_STORAGE_SHARED = 0u,
@@ -155,17 +145,6 @@ extern void mglRecordActivePrimitiveQueryDraw(GLMContext ctx, GLuint64 generated
 /* Pixel readback helpers (7 functions) moved to mgl_readback.m */
 /* Layer pixel format / sRGB / linear helpers moved to mgl_texture_compat */
 
-static void *mglRendererCreateTextureView(void *texture, uint32_t pixelFormat)
-{
-    void *view = NULL;
-    if (mglRenderCreateTextureView(
-            (void *)texture, (uint32_t)pixelFormat,
-            &view) == 0 && view) {
-        return (void *)view;
-    }
-    return NULL;
-}
-
 typedef struct MGLRendererClearColorValue {
     double red, green, blue, alpha;
 } MGLRendererClearColorValue;
@@ -180,45 +159,6 @@ static MGLRendererClearColorValue mglRendererMakeClearColor(double red,
 
 static uint64_t mglRendererTextureFieldUsage(void *texture)
 { return mglRenderTextureInfoValue(texture).usage; }
-// Applies GL_FRAMEBUFFER_SRGB state to a render-target texture by creating
-// a Metal texture view with the appropriate pixel format. The view shares
-// the same underlying storage so no memory copy occurs.
-// Returns the (possibly wrapped) texture that should be used as the render target.
-void *mglApplySRGBStateToRenderTarget(void *texture, GLMContext ctx)
-{
-    if (!texture || !ctx) return texture;
-
-    uint32_t currentFmt = mglRenderTextureInfoValue(texture).pixel_format;
-    uint32_t desiredFmt;
-
-    if (ctx->caps.framebuffer_srgb) {
-        // GL_FRAMEBUFFER_SRGB enabled: shader writes linear, GPU should encode to sRGB
-        desiredFmt = mglSRGBPixelFormat(currentFmt);
-    } else {
-        // GL_FRAMEBUFFER_SRGB disabled: shader writes final values, no encoding
-        desiredFmt = mglLinearPixelFormat(currentFmt);
-    }
-
-    if (desiredFmt == currentFmt) {
-        return texture;  // Already the correct format
-    }
-
-    void *view =
-        mglRendererCreateTextureView(texture, desiredFmt);
-    if (view) {
-        return view;
-    }
-
-    // Texture view creation can fail if formats are incompatible;
-    // fall back to the original texture.
-    static uint64_t s_srgbViewFailCount = 0;
-    if (++s_srgbViewFailCount <= 8) {
-        fprintf(stderr, "MGL WARNING: newTextureViewWithPixelFormat failed current=%lu desired=%lu srgb=%d\n",
-              (unsigned long)currentFmt, (unsigned long)desiredFmt,
-              ctx->caps.framebuffer_srgb ? 1 : 0);
-    }
-    return texture;
-}
 
 /* mglMetalCopyTextureBytesToBGRA8 moved to mgl_readback.m */
 void mglMetalCopyRows(const uint8_t *src,

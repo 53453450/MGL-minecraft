@@ -1042,6 +1042,7 @@ MTL::Texture* v2DepthOnlyColor(MTL::Device* device,
         desc->setTextureType(layers > 1u ? MTL::TextureType2DMultisampleArray
                                          : MTL::TextureType2DMultisample);
         desc->setSampleCount(samples);
+    } else {
         desc->setTextureType(layers > 1u ? MTL::TextureType2DArray
                                          : MTL::TextureType2D);
     }
@@ -1060,7 +1061,6 @@ MTL::Texture* v2DepthOnlyColor(MTL::Device* device,
     return tex;
 }
 
-static std::atomic<uint64_t> g_v2_pending_wait_tl{0u};
 static void v2QueryPoolOnCommandBufferCommitted(uint64_t sig_val);
 
 void* v2BeginCommandBuffer(void* user) {
@@ -1070,11 +1070,6 @@ void* v2BeginCommandBuffer(void* user) {
     MTL::CommandBuffer* cb = r->v2Queue->commandBuffer();
     if (cb) {
         cb->retain();
-        const uint64_t wait_tl = g_v2_pending_wait_tl.exchange(0u, std::memory_order_acq_rel);
-        MGLTimeline* tl = (r->v2Runtime) ? mglV2RuntimeTimeline(r->v2Runtime) : r->timeline;
-        if (wait_tl > 0u && tl) {
-            (void)mglTimelineEncodeWait(tl, cb, wait_tl);
-        }
     }
     return cb;
 }
@@ -5028,7 +5023,6 @@ void mglRenderV2ShutdownLocked(mgl::Renderer& renderer) {
     g_v2_runtime_epoch.fetch_add(1u, std::memory_order_acq_rel);
     g_v2_last_committed_tl.store(0u, std::memory_order_release);
     g_v2_last_submitted_seq.store(0u, std::memory_order_release);
-    g_v2_pending_wait_tl.store(0u, std::memory_order_release);
     v2DeferredRetireQueue().clear();
     v2QueryPool().clear();
     v2GenFenceQueue().clear();
@@ -5184,19 +5178,6 @@ uint64_t mglRenderV2FlushCpuAndGetTimeline(void) {
     return g_v2_last_committed_tl.load(std::memory_order_acquire);
 #else
     return 0u;
-#endif
-}
-
-void mglRenderV2WaitAfterTimeline(uint64_t timeline_value) {
-#ifndef MGL_PLATFORM_SHELL_SMOKE
-    if (timeline_value == 0u) return;
-    uint64_t cur = g_v2_pending_wait_tl.load(std::memory_order_acquire);
-    while (cur < timeline_value &&
-           !g_v2_pending_wait_tl.compare_exchange_weak(
-               cur, timeline_value, std::memory_order_release, std::memory_order_acquire)) {
-    }
-#else
-    (void)timeline_value;
 #endif
 }
 

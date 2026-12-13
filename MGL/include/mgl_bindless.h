@@ -84,21 +84,6 @@ void mglMakeImageHandleResidentARB(GLMContext ctx, GLuint64 handle,
 void mglMakeImageHandleNonResidentARB(GLMContext ctx, GLuint64 handle);
 GLboolean mglIsImageHandleResidentARB(GLMContext ctx, GLuint64 handle);
 
-/* Encode resident GPU resource IDs into BindlessHeap and bind slot 11 for
- * every linked stage that compiled with GL_ARB_bindless_texture.  Returns 0
- * on success, -1 on failure. */
-int mglRenderBindBindlessHeap(void *renderer, GLMContext ctx,
-                              struct Program_t *vertex_program,
-                              struct Program_t *fragment_program);
-
-/* Encode resident GPU resource IDs into BindlessHeap and append slot 11 +
- * useResource ops to a compute execution plan when compute_program uses
- * GL_ARB_bindless_texture.  Returns 0 on success, -1 on failure. */
-int mglRenderBindComputeBindlessHeap(void *renderer, GLMContext ctx,
-                                     struct Program_t *compute_program,
-                                     void *plan_void,
-                                     void *temporaries);
-
 void mglBindlessHeapCacheShutdown(void);
 
 #ifdef __cplusplus

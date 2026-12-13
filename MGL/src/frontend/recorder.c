@@ -378,18 +378,6 @@ int mglRecPushDrawIndirectWithId(MGLRecorder *rec,
     return mglRecorderPush(rec, &pkt, NULL, 0u);
 }
 
-int mglRecPushDrawIndirect(MGLRecorder *rec,
-                           MGLFrontendState *fe,
-                           uint8_t prim_mode,
-                           uint16_t flags,
-                           MGLResourceId indirect_buf,
-                           uint32_t offset,
-                           bool indexed)
-{
-    return mglRecPushDrawIndirectWithId(rec, fe, prim_mode, flags,
-                                        indirect_buf, offset, indexed, 0u);
-}
-
 int mglRecPushDispatch(MGLRecorder *rec,
                        MGLFrontendState *fe,
                        uint32_t gx,

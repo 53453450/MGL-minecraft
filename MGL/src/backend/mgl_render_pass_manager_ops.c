@@ -43,6 +43,8 @@
 #include "mgl_trace_strategy.h"         /* mglClearFragmentTraceBindingsForRenderer */
 
 #include <stdio.h>
+
+const int kMglPdVerboseFrameLoopLogs = 0;
 #include <stdarg.h>   /* va_list for the GLSL source builder */
 #include <stdlib.h>   /* malloc / realloc / free */
 #include <string.h>   /* memcpy / strlen */
@@ -263,29 +265,6 @@ void mglRendererEndRenderEncodingLocked(void *renderer)
 extern Framebuffer *mglRendererGetValidatedFramebuffer(GLMContext ctx,
                                                       const char *where);
 
-/* ---- render-pass attachment snapshots (C twins of the .m file statics) ----
- * -mglRenderPassMatchesFramebufferImpl:name: moved here whole (log 169);
- * these five helpers moved with it.  The .m keeps its own copies for the
- * call sites that stay behind. */
-MGLRenderPassIdentityState mglRenderPassIdentitySnapshot(
-    const MGLCommandState *commandState)
-{
-    MGLRenderPassIdentityState identity = {0};
-    if (commandState && commandState->renderPassIdentityOwner &&
-        mglRenderGetRenderPassIdentity(
-            commandState->renderPassIdentityOwner, &identity) == 0) {
-        return identity;
-    }
-    return identity;
-}
-void *mglRenderPassDefaultDrawBufferAttachment(
-    MGLRendererBackendHandle *backend, GLuint drawBufferIndex,
-    MGLRendererBackendDefaultDrawBufferAttachmentKind kind)
-{
-    return 
-        mglRendererBackendGetDefaultDrawBufferAttachment(
-            backend, drawBufferIndex, kind);
-}
 bool mglRenderPassGetPersistentState(
     const MGLCommandState *commandState,
     MGLRenderPassState *stateOut)
@@ -314,68 +293,53 @@ mglRenderPassAttachmentStateFromSnapshot(
             return NULL;
     }
 }
-void *mglRenderPassTextureFromSnapshot(
-    const MGLRenderPassState *state,
-    uint32_t attachmentKind,
-    size_t colorIndex)
+
+bool mglPdGetPersistentAttachmentState(
+    const MGLCommandState *commandState, uint32_t attachmentKind,
+    size_t colorIndex, MGLRenderPassAttachmentState *attachmentOut)
 {
+    if (!attachmentOut) return false;
+    MGLRenderPassState state = {0};
+    if (!mglRenderPassGetPersistentState(commandState, &state)) return false;
     const MGLRenderPassAttachmentState *attachment =
-        mglRenderPassAttachmentStateFromSnapshot(
-            state, attachmentKind, colorIndex);
-    return attachment && attachment->texture
-        ? attachment->texture : NULL;
+        mglRenderPassAttachmentStateFromSnapshot(&state, attachmentKind,
+                                                 colorIndex);
+    if (!attachment) return false;
+    *attachmentOut = *attachment;
+    return true;
 }
 
-/* Match entry for a user-framebuffer attachment.  The pass-state side comes
- * from `snapshot`, the framebuffer side from the attachment's Metal
- * subresource; the comparison rule itself is the plan's. */
-void mglRenderPassFillUserFboEntry(
-    MGLRenderPassAttachmentMatchEntry *entry, void *actual, void *expected,
-    int gate, const MGLRenderPassAttachmentState *snapshot,
-    const FBOAttachment *attachment)
+void *mglPdAttachmentTextureFor(const MGLCommandState *commandState,
+                                uint32_t attachmentKind,
+                                size_t colorIndex)
 {
-    MGLRenderPassSubresource snapshotSub = {0u, 0u, 0u};
-    MGLRenderPassSubresource fboSub = {0u, 0u, 0u};
-    if (gate) {
-        MGLMetalAttachmentSubresource subresource =
-            mglMetalAttachmentSubresourceForAttachment(attachment);
-        fboSub = (MGLRenderPassSubresource){subresource.level,
-                                            subresource.slice,
-                                            subresource.depthPlane};
-        if (snapshot) {
-            snapshotSub = (MGLRenderPassSubresource){snapshot->level,
-                                                     snapshot->slice,
-                                                     snapshot->depth_plane};
-        }
+    MGLRenderPassAttachmentState attachment = {0};
+    if (mglPdGetPersistentAttachmentState(commandState, attachmentKind,
+                                          colorIndex, &attachment)) {
+        return attachment.texture;
     }
-    mglRenderPassPlanFillSubresourceEntry(entry, actual, expected, gate,
-                                          snapshot != NULL, snapshotSub,
-                                          fboSub);
+    return NULL;
 }
 
-
-/* === pipeline descriptor state (log 172) =============================== */
-
-/* pixel_utils.c defines this one; the only declaration lives in the
- * Objective-C MGLRenderer+RenderPass_Private.h. */
-extern uint32_t mtlPixelFormatForGLTex(Texture *gl_tex);
-
-/* The discard-stub factory stays in Objective-C (dispatch_once + blocks), so
- * the .m exposes this C-callable bridge. */
-extern void *mglRenderPassDiscardStubFragmentFunction(uint32_t valueClass);
-
-void *mglPdColorTextureFor(const MGLCommandState *commandState,
-                                 size_t colorIndex)
+void *mglPdDepthTextureFor(const MGLCommandState *commandState)
 {
     return mglPdAttachmentTextureFor(
-        commandState, MGL_RENDER_RENDER_PASS_ATTACHMENT_COLOR, colorIndex);
+        commandState, MGL_RENDER_RENDER_PASS_ATTACHMENT_DEPTH, 0u);
 }
 
-/* Twin of the .m static: MGLStubFSValueClass is the enum
- * mglRenderMetalPixelFormatValueClass() returns. */
-uint32_t mglPdStubFSValueClass(uint32_t fmt)
+void *mglPdStencilTextureFor(const MGLCommandState *commandState)
 {
-    return mglRenderMetalPixelFormatValueClass(fmt);
+    return mglPdAttachmentTextureFor(
+        commandState, MGL_RENDER_RENDER_PASS_ATTACHMENT_STENCIL, 0u);
+}
+
+MGLRenderTextureInfo mglPdTextureInfo(void *texture)
+{
+    MGLRenderTextureInfo info = {0};
+    if (texture) {
+        (void)mglRenderGetTextureInfo(texture, &info);
+    }
+    return info;
 }
 
 /* === new command buffer (log 174) ====================================== */
@@ -650,43 +614,6 @@ int mglRenderPassNewCommandBufferLocked(void *renderer)
     }
 
     return 1;
-}
-
-/* === render encoder creation (log 175) ================================= */
-
-/* Twins of the .m clear-value statics. */
-bool mglPdClearValuesFor(const MGLCommandState *commandState,
-                                uint32_t attachmentKind, size_t colorIndex,
-                                double *clearColorOut, double *clearDepthOut,
-                                uint32_t *clearStencilOut)
-{
-    MGLRenderPassState state = {0};
-    if (!mglRenderPassGetPersistentState(commandState, &state)) return false;
-    return mglRenderPassPlanClearValues(&state, attachmentKind,
-                                        (uint32_t)colorIndex, clearColorOut,
-                                        clearDepthOut, clearStencilOut) != 0;
-}
-
-double mglPdClearDepthFor(const MGLCommandState *commandState,
-                                 double fallback)
-{
-    double depth = 0.0;
-    if (mglPdClearValuesFor(commandState,
-                            MGL_RENDER_RENDER_PASS_ATTACHMENT_DEPTH, 0u, NULL,
-                            &depth, NULL)) {
-        return depth;
-    }
-    return fallback;
-}
-
-uint32_t mglPdVisibilityResultTypeFor(
-    const MGLCommandState *commandState)
-{
-    MGLRenderPassState state = {0};
-    if (mglRenderPassGetPersistentState(commandState, &state)) {
-        return state.visibility_result_type;
-    }
-    return 0u;
 }
 
 /* === flush / writable command buffer (log 176) ========================= */

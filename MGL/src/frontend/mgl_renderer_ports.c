@@ -80,44 +80,8 @@ const MGLCommandState *mglRendererCommandStateFor(void *renderer)
     return areas.command;
 }
 
-MGLCommandState *mglRendererMutableCommandStateFor(void *renderer)
-{
-    MGLRendererStateView areas;
-    mglRendererFillStateView(renderer, &areas);
-    return (MGLCommandState *)areas.command;
-}
+/* === processBuffer ======================================================= */
 
-MGLGPURecoveryState *mglRendererMutableGPURecoveryFor(void *renderer)
-{
-    MGLRendererStateView areas;
-    mglRendererFillStateView(renderer, &areas);
-    return (MGLGPURecoveryState *)areas.gpu_recovery;
-}
-
-/* Body of the former -[MGLRenderPassManager mdiArgumentScratchBufferWithDevice:
- * length:offset:].  The arena itself is C++ (mglRenderAllocateMDIScratch) and
- * the owner pointer is a field of the command state, so no Objective-C message
- * is involved: the returned buffer is borrowed, exactly as before. */
-/* === element-buffer resolve / processBuffer / sampler-snapshot ============
- *
- * Bodies of the former -[MGLRenderer resolveElementBuffer*:], -processBuffer:
- * and -samplerStateForSnapshotKey:.  Every dependency was already C
- * (getElementBuffer, mglRendererGetValidatedBuffer,
- * mglRenderUpdateDirtyBaseBufferList, mglRenderUpdateDirtyBuffer,
- * mglRenderBindBufferStorage, the sampler creation and the backend snapshot
- * cache); only the Objective-C `id` handles were in the way, and those are
- * `void *` here.
- *
- * Each of these functions is declared next to its definition in
- * MGLRenderer+Draw_Private.h / MGLRenderer+DrawSupportUtil.h, which are
- * Objective-C headers, so the C prototypes are repeated here the way
- * framebuffers.c already does for findTexture(). */
-
-/* NSUInteger is `unsigned long` on the 64-bit targets MGL builds for. */
-extern Buffer *getElementBuffer(GLMContext ctx);
-extern Buffer *mglRendererGetValidatedBuffer(GLMContext ctx, Buffer *candidate,
-                                             const char *where,
-                                             unsigned long slot);
 extern int mglRenderUpdateDirtyBuffer(Buffer *ptr, char *err, size_t errcap);
 extern int mglRenderBindBufferStorage(Buffer *buffer, char *err, size_t errcap);
 
@@ -148,53 +112,6 @@ int mglRendererProcessBuffer(void *renderer, Buffer *buffer)
         }
     }
 
-    return 1;
-}
-
-int mglRendererResolveElementBufferForDraw(void *renderer, const char *label,
-                                           GLMContext ctx, Buffer **gl_out,
-                                           void **mtl_out)
-{
-    Buffer *gl_element_buffer = getElementBuffer(ctx);
-    return mglRendererResolveElementBuffer(renderer, gl_element_buffer, label,
-                                           ctx, gl_out, mtl_out);
-}
-
-int mglRendererResolveElementBuffer(void *renderer, Buffer *gl_element_buffer,
-                                    const char *label, GLMContext ctx,
-                                    Buffer **gl_out, void **mtl_out)
-{
-    (void)renderer;
-    if (!gl_element_buffer) {
-        fprintf(stderr,
-                "MGL WARNING: %s skipped because no element array buffer is bound\n",
-                label ? label : "indexed draw");
-        if (ctx) {
-            mglDispatchError(ctx, label ? label : "resolveElementBuffer",
-                             (GLenum)mglRenderErrorInvalidOperation());
-        }
-        return 0;
-    }
-
-    if (!mglRendererProcessBuffer(renderer, gl_element_buffer)) {
-        return 0;
-    }
-
-    void *indexBuffer = mglBufferMetalStore(gl_element_buffer);
-    if (!indexBuffer) {
-        fprintf(stderr,
-                "MGL WARNING: %s skipped because element buffer %u has no Metal buffer\n",
-                label ? label : "indexed draw",
-                gl_element_buffer->name);
-        return 0;
-    }
-
-    if (gl_out) {
-        *gl_out = gl_element_buffer;
-    }
-    if (mtl_out) {
-        *mtl_out = indexBuffer;
-    }
     return 1;
 }
 
@@ -249,26 +166,6 @@ void mglRendererSetDefaultDrawableWritten(void *renderer, int written)
     mglRendererFillStateAreas(renderer, &areas);
     if (areas.core) {
         areas.core->defaultDrawableWrittenSinceLastSwap = written ? 1u : 0u;
-    }
-}
-
-void mglRendererSetLastDrawPrimitiveMode(void *renderer, uint32_t mode)
-{
-    MGLRendererStateAreas areas; /* C5-EXEMPT: writes through the areas */
-    mglRendererFillStateAreas(renderer, &areas);
-    if (areas.core) {
-        areas.core->lastDrawPrimitiveMode = mode;
-    }
-}
-
-void mglRendererSetDefaultDrawBufferSize(void *renderer, uint32_t draw_buffer,
-                                         uint32_t width, uint32_t height)
-{
-    MGLRendererStateAreas areas; /* C5-EXEMPT: writes through the areas */
-    mglRendererFillStateAreas(renderer, &areas);
-    if (areas.core && draw_buffer < _MAX_DRAW_BUFFERS) {
-        areas.core->drawBuffers[draw_buffer].width = width;
-        areas.core->drawBuffers[draw_buffer].height = height;
     }
 }
 
