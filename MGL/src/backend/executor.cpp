@@ -19,6 +19,7 @@ extern "C" void mglRenderNoteEmulatedMSColor(void* command_buffer,
 extern "C" void mglRenderFlushEmulatedMSColor(void* command_buffer);
 extern "C" void* mglRenderBindBindlessHeap(void* renderer, void* encoder);
 extern "C" uint64_t mglRenderBindlessEpoch(void);
+extern "C" uint64_t mglRenderSamplerGpuResourceId(const void* mtl_sampler);
 extern "C" int mglRenderActivePassHasVisibility(void);
 
 namespace {
@@ -1483,6 +1484,9 @@ struct MGLExecutor {
                         ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
                     uint32_t stage_wrap_mask = 0u;
                     if (res_changed) {
+                        uint64_t fs_smp_ids[32] = {};
+                        uint32_t fs_smp_count = 0u;
+                        uint64_t fs_first_smp_id = 0u;
                         for (uint32_t i = 0; i < tcount; ++i) {
                             const MGLTextureBindingSlot& ts = rb->texture_slots[i];
                             if (ts.stage != MGL_ABI_STAGE_VS && ts.stage != MGL_ABI_STAGE_FS) continue;
@@ -1500,9 +1504,27 @@ struct MGLExecutor {
                             if (ts.sampler_id != MGL_RESOURCE_ID_INVALID) {
                                 void* mtl_smp = mglResourceTableGetObject(resources, ts.sampler_id);
                                 if (mtl_smp) {
-                                    mglEncoderShadowSetSampler(&shadow, stg, ts.metal_slot, mtl_smp);
+                                    if (ts.sampler_slot < MGL_SHADOW_MAX_SAMPLERS) {
+                                        mglEncoderShadowSetSampler(&shadow, stg, ts.sampler_slot, mtl_smp);
+                                    }
+                                    if (ts.stage == MGL_ABI_STAGE_FS && ts.sampler_slot < 32u) {
+                                        const uint64_t sid = mglRenderSamplerGpuResourceId(mtl_smp);
+                                        fs_smp_ids[ts.sampler_slot] = sid;
+                                        if (fs_first_smp_id == 0u) fs_first_smp_id = sid;
+                                        if ((uint32_t)ts.sampler_slot + 1u > fs_smp_count)
+                                            fs_smp_count = (uint32_t)ts.sampler_slot + 1u;
+                                    }
                                 }
                             }
+                        }
+                        if (fs_smp_count > MGL_SHADOW_MAX_SAMPLERS) {
+                            for (uint32_t k = 0u; k < fs_smp_count; ++k) {
+                                if (fs_smp_ids[k] == 0u) fs_smp_ids[k] = fs_first_smp_id;
+                            }
+                            mglEncoderShadowSetBytes(&shadow, MGL_SHADOW_STAGE_FRAGMENT,
+                                                     MGL_ABI_SAMPLER_TABLE_BUFFER_INDEX,
+                                                     fs_smp_ids,
+                                                     fs_smp_count * sizeof(uint64_t));
                         }
                         const uint32_t bcount = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
                             ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;

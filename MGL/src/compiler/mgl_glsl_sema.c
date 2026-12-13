@@ -1957,7 +1957,10 @@ static const BiFn kBuiltins[] = {
     { "textureLod", 3, { BI_ARG_SRECT, BI_ARG_VEC2, BI_ARG_FLOAT }, BI_RET_SAMP },
     { "textureLod", 3, { BI_ARG_S2DMS, BI_ARG_VEC2, BI_ARG_FLOAT }, BI_RET_SAMP },
     { "textureLod", 3, { BI_ARG_S2DMSA, BI_ARG_VEC3, BI_ARG_FLOAT }, BI_RET_SAMP },
-    /* GL_EXT_texture_shadow_lod / core shadow LOD lookups. */
+    /* Core shadow LOD lookups (GLSL 4.60 §8.9.2) + GL_EXT_texture_shadow_lod. */
+    { "textureLod", 3, { BI_ARG_S1D_SHADOW, BI_ARG_VEC3, BI_ARG_FLOAT }, BI_RET_FLOAT },
+    { "textureLod", 3, { BI_ARG_S2D_SHADOW, BI_ARG_VEC3, BI_ARG_FLOAT }, BI_RET_FLOAT },
+    { "textureLod", 3, { BI_ARG_S1DA_SHADOW, BI_ARG_VEC3, BI_ARG_FLOAT }, BI_RET_FLOAT },
     { "textureLod", 3, { BI_ARG_S2DA_SHADOW, BI_ARG_VEC4, BI_ARG_FLOAT }, BI_RET_FLOAT },
     { "textureLod", 3, { BI_ARG_SCUBE_SHADOW, BI_ARG_VEC4, BI_ARG_FLOAT }, BI_RET_FLOAT },
     { "textureLod", 4, { BI_ARG_SCUBEA_SHADOW, BI_ARG_VEC4, BI_ARG_FLOAT, BI_ARG_FLOAT }, BI_RET_FLOAT },
@@ -1967,6 +1970,13 @@ static const BiFn kBuiltins[] = {
     { "textureOffset", 3, { BI_ARG_S2DA, BI_ARG_VEC3, BI_ARG_IVEC2 }, BI_RET_SAMP },
     { "textureOffset", 3, { BI_ARG_S3D, BI_ARG_VEC3, BI_ARG_IVEC3 }, BI_RET_SAMP },
     { "textureOffset", 3, { BI_ARG_SRECT, BI_ARG_VEC2, BI_ARG_IVEC2 }, BI_RET_SAMP },
+    { "textureOffset", 3, { BI_ARG_S1D_SHADOW, BI_ARG_VEC3, BI_ARG_INT }, BI_RET_FLOAT },
+    { "textureOffset", 4, { BI_ARG_S1D_SHADOW, BI_ARG_VEC3, BI_ARG_INT, BI_ARG_FLOAT }, BI_RET_FLOAT },
+    { "textureOffset", 3, { BI_ARG_S2D_SHADOW, BI_ARG_VEC3, BI_ARG_IVEC2 }, BI_RET_FLOAT },
+    { "textureOffset", 4, { BI_ARG_S2D_SHADOW, BI_ARG_VEC3, BI_ARG_IVEC2, BI_ARG_FLOAT }, BI_RET_FLOAT },
+    { "textureOffset", 3, { BI_ARG_SRECT_SHADOW, BI_ARG_VEC3, BI_ARG_IVEC2 }, BI_RET_FLOAT },
+    { "textureOffset", 3, { BI_ARG_S1DA_SHADOW, BI_ARG_VEC3, BI_ARG_INT }, BI_RET_FLOAT },
+    { "textureOffset", 4, { BI_ARG_S1DA_SHADOW, BI_ARG_VEC3, BI_ARG_INT, BI_ARG_FLOAT }, BI_RET_FLOAT },
     { "textureOffset", 3, { BI_ARG_S2DA_SHADOW, BI_ARG_VEC4, BI_ARG_IVEC2 }, BI_RET_FLOAT },
     { "textureOffset", 4, { BI_ARG_S2DA_SHADOW, BI_ARG_VEC4, BI_ARG_IVEC2, BI_ARG_FLOAT }, BI_RET_FLOAT },
     { "textureLodOffset", 4, { BI_ARG_S1D, BI_ARG_FLOAT, BI_ARG_FLOAT, BI_ARG_INT }, BI_RET_SAMP },
@@ -1975,6 +1985,9 @@ static const BiFn kBuiltins[] = {
     { "textureLodOffset", 4, { BI_ARG_S2DA, BI_ARG_VEC3, BI_ARG_FLOAT, BI_ARG_IVEC2 }, BI_RET_SAMP },
     { "textureLodOffset", 4, { BI_ARG_S3D, BI_ARG_VEC3, BI_ARG_FLOAT, BI_ARG_IVEC3 }, BI_RET_SAMP },
     { "textureLodOffset", 4, { BI_ARG_SRECT, BI_ARG_VEC2, BI_ARG_FLOAT, BI_ARG_IVEC2 }, BI_RET_SAMP },
+    { "textureLodOffset", 4, { BI_ARG_S1D_SHADOW, BI_ARG_VEC3, BI_ARG_FLOAT, BI_ARG_INT }, BI_RET_FLOAT },
+    { "textureLodOffset", 4, { BI_ARG_S2D_SHADOW, BI_ARG_VEC3, BI_ARG_FLOAT, BI_ARG_IVEC2 }, BI_RET_FLOAT },
+    { "textureLodOffset", 4, { BI_ARG_S1DA_SHADOW, BI_ARG_VEC3, BI_ARG_FLOAT, BI_ARG_INT }, BI_RET_FLOAT },
     { "textureLodOffset", 4, { BI_ARG_S2DA_SHADOW, BI_ARG_VEC4, BI_ARG_FLOAT, BI_ARG_IVEC2 }, BI_RET_FLOAT },
     /* GLSL 4.60 §8.9.2 Texture Gather Functions. */
     { "textureGather", 2, { BI_ARG_S2D, BI_ARG_VEC2 }, BI_RET_SAMP },
@@ -2017,6 +2030,13 @@ static const BiFn kBuiltins[] = {
     { "textureGrad", 4, { BI_ARG_SRECT, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_VEC2 }, BI_RET_SAMP },
     { "textureGrad", 4, { BI_ARG_S2DMS, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_VEC2 }, BI_RET_SAMP },
     { "textureGrad", 4, { BI_ARG_S2DMSA, BI_ARG_VEC3, BI_ARG_VEC2, BI_ARG_VEC2 }, BI_RET_SAMP },
+    { "textureGrad", 4, { BI_ARG_S1D_SHADOW, BI_ARG_VEC3, BI_ARG_FLOAT, BI_ARG_FLOAT }, BI_RET_FLOAT },
+    { "textureGrad", 4, { BI_ARG_S2D_SHADOW, BI_ARG_VEC3, BI_ARG_VEC2, BI_ARG_VEC2 }, BI_RET_FLOAT },
+    { "textureGrad", 4, { BI_ARG_SRECT_SHADOW, BI_ARG_VEC3, BI_ARG_VEC2, BI_ARG_VEC2 }, BI_RET_FLOAT },
+    { "textureGrad", 4, { BI_ARG_S1DA_SHADOW, BI_ARG_VEC3, BI_ARG_FLOAT, BI_ARG_FLOAT }, BI_RET_FLOAT },
+    { "textureGrad", 4, { BI_ARG_S2DA_SHADOW, BI_ARG_VEC4, BI_ARG_VEC2, BI_ARG_VEC2 }, BI_RET_FLOAT },
+    { "textureGrad", 4, { BI_ARG_SCUBE_SHADOW, BI_ARG_VEC4, BI_ARG_VEC3, BI_ARG_VEC3 }, BI_RET_FLOAT },
+    { "textureGrad", 5, { BI_ARG_SCUBEA_SHADOW, BI_ARG_VEC4, BI_ARG_FLOAT, BI_ARG_VEC3, BI_ARG_VEC3 }, BI_RET_FLOAT },
     { "textureGradOffset", 5, { BI_ARG_S1D, BI_ARG_FLOAT, BI_ARG_FLOAT, BI_ARG_FLOAT, BI_ARG_INT }, BI_RET_SAMP },
     { "textureGradOffset", 5, { BI_ARG_S1DA, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_INT }, BI_RET_SAMP },
     { "textureGradOffset", 5, { BI_ARG_S2D, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_IVEC2 }, BI_RET_SAMP },
@@ -2025,6 +2045,11 @@ static const BiFn kBuiltins[] = {
     { "textureGradOffset", 5, { BI_ARG_SRECT, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_IVEC2 }, BI_RET_SAMP },
     { "textureGradOffset", 5, { BI_ARG_S2DMS, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_IVEC2 }, BI_RET_SAMP },
     { "textureGradOffset", 5, { BI_ARG_S2DMSA, BI_ARG_VEC3, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_IVEC2 }, BI_RET_SAMP },
+    { "textureGradOffset", 5, { BI_ARG_S1D_SHADOW, BI_ARG_VEC3, BI_ARG_FLOAT, BI_ARG_FLOAT, BI_ARG_INT }, BI_RET_FLOAT },
+    { "textureGradOffset", 5, { BI_ARG_S2D_SHADOW, BI_ARG_VEC3, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_IVEC2 }, BI_RET_FLOAT },
+    { "textureGradOffset", 5, { BI_ARG_SRECT_SHADOW, BI_ARG_VEC3, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_IVEC2 }, BI_RET_FLOAT },
+    { "textureGradOffset", 5, { BI_ARG_S1DA_SHADOW, BI_ARG_VEC3, BI_ARG_FLOAT, BI_ARG_FLOAT, BI_ARG_INT }, BI_RET_FLOAT },
+    { "textureGradOffset", 5, { BI_ARG_S2DA_SHADOW, BI_ARG_VEC4, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_IVEC2 }, BI_RET_FLOAT },
     { "textureProj", 2, { BI_ARG_S1D, BI_ARG_VEC2 }, BI_RET_SAMP },
     { "textureProj", 2, { BI_ARG_S1D, BI_ARG_VEC4 }, BI_RET_SAMP },
     { "textureProj", 2, { BI_ARG_S2D, BI_ARG_VEC3 }, BI_RET_SAMP },
@@ -2629,15 +2654,16 @@ static const BiTexFn kSparseClampBuiltins[] = {
 };
 
 /* Does `t` satisfy a BI_ARG_GENF parameter?  Sets *gen_dim to the matched
- * dimensionality on success.  Numeric int/uint scalars implicitly convert
- * to float here, mirroring GLSL argument conversion. */
-static int bif_gen_matches(const MGLIRType *t, uint32_t *gen_dim)
+ * dimensionality on success.  When `allow_conv` is non-zero, GLSL 4.60 §4.1.10
+ * implicit int/uint -> float (scalar and vector) conversions are accepted. */
+static int bif_gen_matches(const MGLIRType *t, uint32_t *gen_dim,
+                           int allow_conv)
 {
     if (!t) {
         return 0;
     }
     if (t->scalar != MGLIR_SCALAR_FLOAT &&
-        !(t->kind == MGLIR_TYPE_SCALAR &&
+        !(allow_conv &&
           (t->scalar == MGLIR_SCALAR_INT || t->scalar == MGLIR_SCALAR_UINT))) {
         return 0;
     }
@@ -2677,36 +2703,44 @@ static int bif_geni_matches(const MGLIRType *t, uint32_t *gen_dim,
  * signature by the arg-matching loop in builtin_call_type). */
 static uint32_t bif_geni_unsigned;
 
-static int bif_arg_matches(const MGLIRType *t, BiArgKind k, uint32_t *gen_dim)
+static int bif_arg_matches_ex(const MGLIRType *t, BiArgKind k,
+                              uint32_t *gen_dim, int allow_conv)
 {
     if (!t) {
         return 0;
     }
     switch (k) {
     case BI_ARG_GENF:
-        return bif_gen_matches(t, gen_dim);
+        return bif_gen_matches(t, gen_dim, allow_conv);
     case BI_ARG_GENI:
         return bif_geni_matches(t, gen_dim, &bif_geni_unsigned);
     case BI_ARG_OUT_GENI:
         return bif_geni_matches(t, gen_dim, &bif_geni_unsigned);
     case BI_ARG_OUT_GENF:
-        return bif_gen_matches(t, gen_dim);
+        return bif_gen_matches(t, gen_dim, 0);
     case BI_ARG_FLOAT:
         return t->kind == MGLIR_TYPE_SCALAR &&
-               (t->scalar == MGLIR_SCALAR_FLOAT || t->scalar == MGLIR_SCALAR_INT ||
-                t->scalar == MGLIR_SCALAR_UINT);
+               (t->scalar == MGLIR_SCALAR_FLOAT ||
+                (allow_conv && (t->scalar == MGLIR_SCALAR_INT ||
+                                t->scalar == MGLIR_SCALAR_UINT)));
     case BI_ARG_INT:
         return t->kind == MGLIR_TYPE_SCALAR &&
                (t->scalar == MGLIR_SCALAR_INT || t->scalar == MGLIR_SCALAR_UINT);
     case BI_ARG_VEC2:
         return t->kind == MGLIR_TYPE_VECTOR && t->cols == 2 &&
-               t->scalar == MGLIR_SCALAR_FLOAT;
+               (t->scalar == MGLIR_SCALAR_FLOAT ||
+                (allow_conv && (t->scalar == MGLIR_SCALAR_INT ||
+                                t->scalar == MGLIR_SCALAR_UINT)));
     case BI_ARG_VEC3:
         return t->kind == MGLIR_TYPE_VECTOR && t->cols == 3 &&
-               t->scalar == MGLIR_SCALAR_FLOAT;
+               (t->scalar == MGLIR_SCALAR_FLOAT ||
+                (allow_conv && (t->scalar == MGLIR_SCALAR_INT ||
+                                t->scalar == MGLIR_SCALAR_UINT)));
     case BI_ARG_VEC4:
         return t->kind == MGLIR_TYPE_VECTOR && t->cols == 4 &&
-               t->scalar == MGLIR_SCALAR_FLOAT;
+               (t->scalar == MGLIR_SCALAR_FLOAT ||
+                (allow_conv && (t->scalar == MGLIR_SCALAR_INT ||
+                                t->scalar == MGLIR_SCALAR_UINT)));
     case BI_ARG_MAT2:
         return t->kind == MGLIR_TYPE_MATRIX && t->cols == 2 && t->rows == 2 &&
                t->scalar == MGLIR_SCALAR_FLOAT;
@@ -2858,6 +2892,11 @@ static int bif_arg_matches(const MGLIRType *t, BiArgKind k, uint32_t *gen_dim)
     default:
         return 0;
     }
+}
+
+static int bif_arg_matches(const MGLIRType *t, BiArgKind k, uint32_t *gen_dim)
+{
+    return bif_arg_matches_ex(t, k, gen_dim, 1);
 }
 
 /* GLSL 4.60 §8.9: optional bias parameters on texture / textureProj /
@@ -3109,6 +3148,10 @@ static MGLIRType *builtin_call_type(const char *name,
             return st;
         }
     }
+    /* Pass 0: exact matches (so abs(ivec3) / min(ivec3, ivec3) pick GENI).
+     * Pass 1: allow GLSL 4.60 §4.1.10 implicit int/uint -> float conversions
+     * (so length(ivec3) / mix(10, 4, float) resolve to float overloads). */
+    for (int pass = 0; pass < 2; pass++) {
     for (size_t i = 0; i < sizeof(kBuiltins) / sizeof(kBuiltins[0]); i++) {
         const BiFn *f = &kBuiltins[i];
         if (strcmp(f->name, name) != 0) {
@@ -3127,7 +3170,7 @@ static MGLIRType *builtin_call_type(const char *name,
         int ok = 1;
         for (uint32_t j = 0; j < argc; j++) {
             uint32_t d = 0;
-            if (!bif_arg_matches(arg_types[j], f->args[j], &d)) {
+            if (!bif_arg_matches_ex(arg_types[j], f->args[j], &d, pass)) {
                 ok = 0;
                 break;
             }
@@ -3255,6 +3298,7 @@ static MGLIRType *builtin_call_type(const char *name,
             }
         }
         }
+    }
     }
     return NULL;
 }
@@ -4832,12 +4876,15 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                 }
             }
             /* Integer/bool mix(a,b,bvec) is EXT_shader_integer_mix; core
-             * from GLSL 4.50 / ES 3.10. */
+             * from GLSL 4.50 / ES 3.10.  A call like mix(10, 4, floatT)
+             * resolves to float mix(float, float, float) via implicit
+             * int->float conversion (GLSL 1.20+) and is NOT integer mix. */
             if (bknown && bt && strcmp(e->u.call.name, "mix") == 0 &&
-                e->u.call.arg_count == 3 && atb[0] &&
-                (atb[0]->scalar == MGLIR_SCALAR_INT ||
-                 atb[0]->scalar == MGLIR_SCALAR_UINT ||
-                 atb[0]->scalar == MGLIR_SCALAR_BOOL)) {
+                e->u.call.arg_count == 3 && atb[2] &&
+                atb[2]->scalar == MGLIR_SCALAR_BOOL &&
+                (bt->scalar == MGLIR_SCALAR_INT ||
+                 bt->scalar == MGLIR_SCALAR_UINT ||
+                 bt->scalar == MGLIR_SCALAR_BOOL)) {
                 uint32_t ver = s->tu ? s->tu->version : 0;
                 int is_es = s->tu && s->tu->version_profile &&
                             strcmp(s->tu->version_profile, "es") == 0;
@@ -5212,6 +5259,36 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                 }
             }
         }
+        /* GLSL 4.60 §5.9: compound assignment `l op= r` is equivalent to
+         * `l = l op r`, so `vec3 *= mat3` and `mat3 op= float` are valid when
+         * the binary result is assignable to `l`. */
+        if (e->u.assign.op == MGL_OP_MUL_ASSIGN &&
+            (l->kind == MGLIR_TYPE_MATRIX || r->kind == MGLIR_TYPE_MATRIX)) {
+            if (!is_numeric(l) || !is_numeric(r)) {
+                sema_error(s, e->line, "cannot assign %s to %s",
+                           ir_type_str(r, ta, sizeof(ta)),
+                           ir_type_str(l, tb, sizeof(tb)));
+                return NULL;
+            }
+            MGLIRType *mr = matrix_mul_result(s, e, l, r);
+            if (!mr) {
+                return NULL;
+            }
+            if (!check_assign_op(l, mr)) {
+                sema_error(s, e->line, "cannot assign %s to %s",
+                           ir_type_str(mr, ta, sizeof(ta)),
+                           ir_type_str(l, tb, sizeof(tb)));
+                return NULL;
+            }
+            return l;
+        }
+        if ((e->u.assign.op == MGL_OP_ADD_ASSIGN ||
+             e->u.assign.op == MGL_OP_SUB_ASSIGN ||
+             e->u.assign.op == MGL_OP_DIV_ASSIGN) &&
+            l->kind == MGLIR_TYPE_MATRIX && r->kind == MGLIR_TYPE_SCALAR &&
+            implicit_convert(r, l)) {
+            return l;
+        }
         if (!check_assign_op(l, r)) {
             sema_error(s, e->line, "cannot assign %s to %s",
                        ir_type_str(r, ta, sizeof(ta)),
@@ -5232,6 +5309,30 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
             return NULL;
         }
         if (!ir_type_equal(a, b)) {
+            /* GLSL 4.60 §5.9 & §4.1.10: ternary branches may match via
+             * implicit conversion (scalar, same-size vector, or float->double
+             * matrix of the same dimensions). */
+            if (a->kind == b->kind &&
+                (a->kind == MGLIR_TYPE_SCALAR ||
+                 (a->kind == MGLIR_TYPE_VECTOR && a->cols == b->cols))) {
+                if (implicit_convert(a, b)) {
+                    return b;
+                }
+                if (implicit_convert(b, a)) {
+                    return a;
+                }
+            }
+            if (a->kind == MGLIR_TYPE_MATRIX && b->kind == MGLIR_TYPE_MATRIX &&
+                a->cols == b->cols && a->rows == b->rows) {
+                if (a->scalar == MGLIR_SCALAR_FLOAT &&
+                    b->scalar == MGLIR_SCALAR_DOUBLE) {
+                    return b;
+                }
+                if (b->scalar == MGLIR_SCALAR_FLOAT &&
+                    a->scalar == MGLIR_SCALAR_DOUBLE) {
+                    return a;
+                }
+            }
             sema_error(s, e->line, "ternary branches must have identical types (%s vs %s)",
                        ir_type_str(a, ta, sizeof(ta)),
                        ir_type_str(b, tb, sizeof(tb)));
@@ -6215,6 +6316,33 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
         mglIRTypeDestroy(t);
         return;
     }
+    /* GLSL 4.60 §4.2: a variable's name enters scope only after its
+     * initializer, so `vec4 texelSize = vec4(texelSize, 1.0/texelSize);`
+     * resolves `texelSize` in the initializer to the enclosing scope. */
+    if (d->init) {
+        /* GLSL 4.20 pack: desugar `{...}` into typed constructors so the
+         * existing check_expr / codegen paths apply. */
+        MGLDecl *mut = (MGLDecl *)d;
+        mut->init = rewrite_initializer(s, tab, mut->init, t);
+        MGLIRType *it = check_expr(s, tab, d->init);
+        if (it && !check_assign_op(t, it)) {
+            sema_error(s, d->line, "initializer type mismatch in declaration of '%s'",
+                       d->name);
+        }
+        /* GLSL: an unsized array declared with an initializer infers its
+         * size from the initializer (e.g. `const vec2[] p = vec2[](...)`).
+         * Without this the symbol keeps array_size == 0, so the codegen
+         * type model reports it as a non-array and dynamic indexing fails
+         * with "codegen: indexing this type is not implemented in M1". */
+        if (t->kind == MGLIR_TYPE_ARRAY && t->array_size == 0 &&
+            it && it->kind == MGLIR_TYPE_ARRAY && it->array_size > 0) {
+            t->array_size = it->array_size;
+            /* Keep AST array dims in sync for local STMT_DECL codegen. */
+            if (mut->array_count > 0 && mut->array_dims) {
+                mut->array_dims[0] = it->array_size;
+            }
+        }
+    }
     Sym *sym = sym_new(var_name);
     if (!sym) {
         mglIRTypeDestroy(t);
@@ -6448,30 +6576,6 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
             }
         }
     }
-    if (d->init) {
-        /* GLSL 4.20 pack: desugar `{...}` into typed constructors so the
-         * existing check_expr / codegen paths apply. */
-        MGLDecl *mut = (MGLDecl *)d;
-        mut->init = rewrite_initializer(s, tab, mut->init, t);
-        MGLIRType *it = check_expr(s, tab, d->init);
-        if (it && !check_assign_op(t, it)) {
-            sema_error(s, d->line, "initializer type mismatch in declaration of '%s'",
-                       d->name);
-        }
-        /* GLSL: an unsized array declared with an initializer infers its
-         * size from the initializer (e.g. `const vec2[] p = vec2[](...)`).
-         * Without this the symbol keeps array_size == 0, so the codegen
-         * type model reports it as a non-array and dynamic indexing fails
-         * with "codegen: indexing this type is not implemented in M1". */
-        if (t->kind == MGLIR_TYPE_ARRAY && t->array_size == 0 &&
-            it && it->kind == MGLIR_TYPE_ARRAY && it->array_size > 0) {
-            t->array_size = it->array_size;
-            /* Keep AST array dims in sync for local STMT_DECL codegen. */
-            if (mut->array_count > 0 && mut->array_dims) {
-                mut->array_dims[0] = it->array_size;
-            }
-        }
-    }
 }
 
 static void analyze_decl(Sema *s, SymTab *tab, const MGLDecl *d, int global)
@@ -6672,8 +6776,9 @@ static int use_set_add(UseNameSet *set, const char *name)
 
 typedef struct UseWalk {
     const MGLTranslationUnit *tu;
-    UseNameSet refs;    /* every identifier read or written */
-    UseNameSet called;  /* user-function names already queued */
+    UseNameSet refs;         /* every identifier read or written */
+    UseNameSet sampled_refs; /* identifiers used outside samplerless builtins */
+    UseNameSet called;       /* user-function names already queued */
     const MGLDecl **work;
     uint32_t work_count, work_cap;
     int oom;
@@ -6714,51 +6819,69 @@ static void use_queue_callee(UseWalk *w, const char *name)
     }
 }
 
-static void use_walk_expr(UseWalk *w, const MGLExpr *e)
+static int is_samplerless_tex_builtin(const char *name)
+{
+    if (!name) return 0;
+    return strcmp(name, "texelFetch") == 0 ||
+           strcmp(name, "texelFetchOffset") == 0 ||
+           strcmp(name, "textureSize") == 0 ||
+           strcmp(name, "textureSamples") == 0 ||
+           strcmp(name, "textureQueryLevels") == 0;
+}
+
+static void use_walk_expr_ex(UseWalk *w, const MGLExpr *e, int samplerless_arg)
 {
     if (!e || w->oom) {
         return;
     }
     switch (e->kind) {
     case MGL_EXPR_VAR_REF:
-        if (e->u.var_ref.name && use_set_add(&w->refs, e->u.var_ref.name) < 0) {
-            w->oom = 1;
+        if (e->u.var_ref.name) {
+            if (use_set_add(&w->refs, e->u.var_ref.name) < 0) {
+                w->oom = 1;
+            }
+            if (!samplerless_arg &&
+                use_set_add(&w->sampled_refs, e->u.var_ref.name) < 0) {
+                w->oom = 1;
+            }
         }
         break;
     case MGL_EXPR_MEMBER:
-        use_walk_expr(w, e->u.member.object);
+        use_walk_expr_ex(w, e->u.member.object, samplerless_arg);
         break;
     case MGL_EXPR_INDEX:
-        use_walk_expr(w, e->u.index.object);
-        use_walk_expr(w, e->u.index.index);
+        use_walk_expr_ex(w, e->u.index.object, samplerless_arg);
+        use_walk_expr_ex(w, e->u.index.index, 0);
         break;
-    case MGL_EXPR_CALL:
+    case MGL_EXPR_CALL: {
+        int sless = e->u.call.name && is_samplerless_tex_builtin(e->u.call.name);
         if (e->u.call.name) {
             use_queue_callee(w, e->u.call.name);
         }
         for (uint32_t i = 0; i < e->u.call.arg_count; i++) {
-            use_walk_expr(w, e->u.call.args[i]);
+            use_walk_expr_ex(w, e->u.call.args[i], (sless && i == 0u) ? 1 : 0);
         }
         break;
+    }
     case MGL_EXPR_UNARY:
-        use_walk_expr(w, e->u.unary.operand);
+        use_walk_expr_ex(w, e->u.unary.operand, 0);
         break;
     case MGL_EXPR_BINARY:
-        use_walk_expr(w, e->u.binary.lhs);
-        use_walk_expr(w, e->u.binary.rhs);
+        use_walk_expr_ex(w, e->u.binary.lhs, 0);
+        use_walk_expr_ex(w, e->u.binary.rhs, 0);
         break;
     case MGL_EXPR_ASSIGN:
-        use_walk_expr(w, e->u.assign.lhs);
-        use_walk_expr(w, e->u.assign.rhs);
+        use_walk_expr_ex(w, e->u.assign.lhs, 0);
+        use_walk_expr_ex(w, e->u.assign.rhs, 0);
         break;
     case MGL_EXPR_TERNARY:
-        use_walk_expr(w, e->u.ternary.cond);
-        use_walk_expr(w, e->u.ternary.then);
-        use_walk_expr(w, e->u.ternary.else_);
+        use_walk_expr_ex(w, e->u.ternary.cond, 0);
+        use_walk_expr_ex(w, e->u.ternary.then, 0);
+        use_walk_expr_ex(w, e->u.ternary.else_, 0);
         break;
     case MGL_EXPR_INIT_LIST:
         for (uint32_t i = 0; i < e->u.init_list.arg_count; i++) {
-            use_walk_expr(w, e->u.init_list.args[i]);
+            use_walk_expr_ex(w, e->u.init_list.args[i], 0);
         }
         break;
     case MGL_EXPR_LITERAL:
@@ -6769,6 +6892,11 @@ static void use_walk_expr(UseWalk *w, const MGLExpr *e)
         w->oom = 1;
         break;
     }
+}
+
+static void use_walk_expr(UseWalk *w, const MGLExpr *e)
+{
+    use_walk_expr_ex(w, e, 0);
 }
 
 static void use_walk_stmt(UseWalk *w, const MGLStmt *st)
@@ -6896,10 +7024,13 @@ static void sema_mark_unreferenced_samplers(const MGLTranslationUnit *tu,
             }
             if (!use_set_has(&w.refs, sym->name)) {
                 sym->unreferenced_sampler = 1;
+            } else if (!use_set_has(&w.sampled_refs, sym->name)) {
+                sym->no_sampler_state = 1;
             }
         }
     }
     free(w.refs.slots);
+    free(w.sampled_refs.slots);
     free(w.called.slots);
     free((void *)w.work);
 }

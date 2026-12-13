@@ -21,6 +21,11 @@ uint64_t mglRenderBindlessEpoch(void) {
     return 0u;
 }
 
+uint64_t mglRenderSamplerGpuResourceId(const void *mtl_sampler) {
+    (void)mtl_sampler;
+    return 0u;
+}
+
 void mglRenderBindBindlessHeap(void *renderer, void *encoder) {
     (void)renderer; (void)encoder;
 }

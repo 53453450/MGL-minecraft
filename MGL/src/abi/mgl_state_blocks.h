@@ -10,7 +10,7 @@ extern "C" {
 
 #ifndef MGL_SAMPLER_WRAP_SLOT_DEFINED
 #define MGL_SAMPLER_WRAP_SLOT_DEFINED
-#define MGL_SAMPLER_WRAP_SLOT_COUNT 16
+#define MGL_SAMPLER_WRAP_SLOT_COUNT 32
 typedef struct MGLSamplerWrapSlot {
     int32_t  wrap_s;
     int32_t  wrap_t;
@@ -22,6 +22,7 @@ typedef struct MGLSamplerWrapSlot {
 } MGLSamplerWrapSlot;
 #endif
 enum {
+    MGL_ABI_SAMPLER_TABLE_BUFFER_INDEX     = 21u,
     MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX      = 23u,
     MGL_ABI_FRAG_COORD_PARAMS_BUFFER_INDEX = 30u,
 };
@@ -33,7 +34,7 @@ MGL_ABI_STATIC_ASSERT(sizeof(MGLSamplerWrapSlot) == 52, "MGLSamplerWrapSlot layo
 #define MGL_ABI_MAX_VERTEX_ATTRIBS 30u
 #define MGL_ABI_MAX_VERTEX_BINDINGS 16u
 #define MGL_ABI_MAX_STAGES 6u
-#define MGL_ABI_MAX_STAGE_TEXTURES 64u
+#define MGL_ABI_MAX_STAGE_TEXTURES 96u
 #define MGL_ABI_MAX_STAGE_BUFFERS 128u
 
 /* Stage tag carried in MGLTextureBindingSlot.stage and MGLBufferBindingSlot.stage. */
@@ -169,7 +170,8 @@ typedef struct MGLBlockProgram {
 typedef struct MGLTextureBindingSlot {
     MGLResourceId texture_id;
     MGLResourceId sampler_id;
-    uint16_t      metal_slot;
+    uint8_t       metal_slot;
+    uint8_t       sampler_slot;
     uint8_t       stage;
     uint8_t       flags;
 } MGLTextureBindingSlot;
@@ -256,7 +258,7 @@ MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockBlend) == 296, "MGLBlockBlend layout check"
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockViewport) == 1040, "MGLBlockViewport layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockVertexInput) == 888, "MGLBlockVertexInput layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockProgram) == 64, "MGLBlockProgram layout check");
-MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockResources) == 5520, "MGLBlockResources layout check");
+MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockResources) == 7568, "MGLBlockResources layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockUniforms) == 40, "MGLBlockUniforms layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockFramebuffer) == 240, "MGLBlockFramebuffer layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockMisc) == 72, "MGLBlockMisc layout check");

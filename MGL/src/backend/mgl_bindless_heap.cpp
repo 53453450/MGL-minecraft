@@ -108,6 +108,14 @@ static uint64_t mglBindlessGpuIdFromSampler(MTL::SamplerState *smp)
     return smp->gpuResourceID()._impl;
 }
 
+extern "C" uint64_t mglRenderSamplerGpuResourceId(const void *mtl_sampler)
+{
+    if (!mtl_sampler) {
+        return 0ull;
+    }
+    return static_cast<const MTL::SamplerState *>(mtl_sampler)->gpuResourceID()._impl;
+}
+
 extern "C" void mglBindlessPublishSnapshot(GLMContext ctx)
 {
     if (!ctx) {

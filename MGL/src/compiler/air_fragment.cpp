@@ -1080,8 +1080,29 @@ llvm::Value *assembleReturn(Codegen &cg) {
                 }
                 llvm::Value *base = cg.lvalues.count(vkey)
                     ? cg.lvalues[vkey]
-                    : llvm::UndefValue::get(llvmType(var->type, *cg.ctx));
-                if (isMatrixArray(var->type)) {
+                    : llvm::UndefValue::get(
+                          isStructVarying(*var)
+                              ? llvmTypeFromIR(var->irType, *cg.ctx)
+                              : llvmType(var->type, *cg.ctx));
+                if (isStructVarying(*var)) {
+                    for (const VaryingStructLeaf &leaf :
+                         varyingStructLeaves(*var)) {
+                        llvm::Value *lv =
+                            cg.b->CreateExtractValue(base, leaf.indices);
+                        if (uintUsesSplitFloatCarrier(leaf.type, cg.has_gs)) {
+                            llvm::Value *lo = nullptr, *hi = nullptr;
+                            encodeUintSplitFloatCarrier(cg, lv, &lo, &hi);
+                            ret = cg.b->CreateInsertValue(ret, lo, ri++);
+                            ret = cg.b->CreateInsertValue(ret, hi, ri++);
+                        } else if (varyingUsesFloatCarrier(leaf.type,
+                                                           cg.has_gs)) {
+                            lv = encodeFloatCarrier(cg, lv, leaf.type.scalar);
+                            ret = cg.b->CreateInsertValue(ret, lv, ri++);
+                        } else {
+                            ret = cg.b->CreateInsertValue(ret, lv, ri++);
+                        }
+                    }
+                } else if (isMatrixArray(var->type)) {
                     /* Element-major columns: one return field per column,
                      * matching retElems (see varyingExpansion). */
                     MType colTy = matrixColumnType(var->type);

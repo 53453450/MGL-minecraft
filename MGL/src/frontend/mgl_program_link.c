@@ -613,6 +613,8 @@ static int mglComputeLocalSizeLinkOk(Program *pptr)
 
 /* mglAirCompileStage → mgl_program_air_compile.c */
 int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage);
+extern void mglProgramClearInfoLog(Program *pptr);
+extern void mglProgramSetInfoLog(Program *pptr, const char *msg);
 
 static GLboolean mglValidateGeometryInterface(Program *pptr)
 {
@@ -917,6 +919,8 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
 
     mglFlushPendingDraws(ctx);
 
+    mglProgramClearInfoLog(pptr);
+
     /* Validate attachments before tearing down a prior executable (A16).
      * GL keeps the last successful link when a new link fails. */
     for (int stage = 0; stage < _MAX_SHADER_TYPES; stage++) {
@@ -927,6 +931,7 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
     }
     if (!has_any_shader) {
         fprintf(stderr, "MGL WARNING: mglLinkProgram called with no attached shaders\n");
+        mglProgramSetInfoLog(pptr, "link failed: no attached shaders");
         return;
     }
     if ((pptr->attached_shader_mask & COMPUTE_SHADER_MASK_BIT) &&
@@ -934,6 +939,7 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
         fprintf(stderr,
                 "MGL WARNING: mglLinkProgram failed program %u: compute shaders cannot be linked with non-compute stages\n",
                 pptr->name);
+        mglProgramSetInfoLog(pptr, "link failed: compute shaders cannot be linked with non-compute stages");
         return;
     }
 
@@ -1065,6 +1071,11 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
                             "MGL WARNING: mglLinkProgram failed program %u: shader stage %d is not compiled\n",
                             pptr->name,
                             stage);
+                    mglProgramSetInfoLog(
+                        pptr,
+                        (shader && shader->log && shader->log[0])
+                            ? shader->log
+                            : "link failed: attached shader is not compiled");
                     goto link_fail;
                 }
                 saw_any = GL_TRUE;
@@ -1589,6 +1600,9 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
                         "MGL WARNING: mglLinkProgram failed program %u: %s\n",
                         pptr->name,
                         iface_err[0] ? iface_err : "stage interface mismatch");
+                mglProgramSetInfoLog(
+                    pptr,
+                    iface_err[0] ? iface_err : "stage interface mismatch");
                 goto link_fail;
             }
         }
@@ -1612,6 +1626,10 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
                         pptr->name,
                         iface_err[0] ? iface_err
                                      : "tessellation stage interface mismatch");
+                mglProgramSetInfoLog(
+                    pptr,
+                    iface_err[0] ? iface_err
+                                 : "tessellation stage interface mismatch");
                 goto link_fail;
             }
         }

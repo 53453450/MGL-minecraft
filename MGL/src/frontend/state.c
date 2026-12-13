@@ -1159,17 +1159,23 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                 stage_lod_bias[si][mslot] = lb;
                                 stage_needs_lod_bias[si] = true;
                             }
-                            sid = smp ? mglRenderSamplerResourceId(smp)
-                                      : (tex ? mglRenderTextureSamplerId(tex) : 0u);
-                            if (sid == 0u)
-                                sid = mglStateFallbackSamplerResource(ctx);
+                            if (res->has_combined_sampler) {
+                                sid = smp ? mglRenderSamplerResourceId(smp)
+                                          : (tex ? mglRenderTextureSamplerId(tex) : 0u);
+                                if (sid == 0u)
+                                    sid = mglStateFallbackSamplerResource(ctx);
+                            }
                         } else if (tex_res_types[tr] == _SEPARATE_IMAGE_RES) {
                             uint32_t sample = mglRenderTextureSampleId(tex);
                             if (sample != 0u) rid = sample;
                         }
                         tmp.texture_slots[tcount].texture_id = (MGLResourceId)rid;
                         tmp.texture_slots[tcount].sampler_id = (MGLResourceId)sid;
-                        tmp.texture_slots[tcount].metal_slot = (uint16_t)(res->binding + (uint32_t)el);
+                        tmp.texture_slots[tcount].metal_slot = (uint8_t)(res->binding + (uint32_t)el);
+                        tmp.texture_slots[tcount].sampler_slot =
+                            (tex_res_types[tr] == _SAMPLED_IMAGE_RES && res->has_combined_sampler)
+                                ? (uint8_t)(res->combined_sampler_binding + (uint32_t)el)
+                                : 0u;
                         tmp.texture_slots[tcount].stage = abi_stages[si];
                         tmp.texture_slots[tcount].flags =
                             (tex_res_types[tr] == _STORAGE_IMAGE_RES)
@@ -1200,7 +1206,8 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                             if (sid == 0u) continue;
                             tmp.texture_slots[tcount].texture_id = MGL_RESOURCE_ID_INVALID;
                             tmp.texture_slots[tcount].sampler_id = (MGLResourceId)sid;
-                            tmp.texture_slots[tcount].metal_slot = (uint16_t)(res->binding + (uint32_t)el);
+                            tmp.texture_slots[tcount].metal_slot = (uint8_t)(res->binding + (uint32_t)el);
+                            tmp.texture_slots[tcount].sampler_slot = (uint8_t)(res->binding + (uint32_t)el);
                             tmp.texture_slots[tcount].stage = abi_stages[si];
                             tmp.texture_slots[tcount].flags = 0u;
                             tcount++;
@@ -1634,7 +1641,8 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                        : mglRenderTextureSamplerId(tex);
                     tmp.texture_slots[tcount].texture_id = (MGLResourceId)rid;
                     tmp.texture_slots[tcount].sampler_id = (MGLResourceId)sid;
-                    tmp.texture_slots[tcount].metal_slot = (uint16_t)u;
+                    tmp.texture_slots[tcount].metal_slot = (uint8_t)u;
+                    tmp.texture_slots[tcount].sampler_slot = (uint8_t)u;
                     tmp.texture_slots[tcount].stage = 1u;
                     tmp.texture_slots[tcount].flags = 0u;
                     tcount++;

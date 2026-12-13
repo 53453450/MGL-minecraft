@@ -7622,10 +7622,11 @@ static int test_compute_max_limits(unsigned char *pixels, const char *out_path)
      * caps (glm_params.c).  They drifted apart once already, so take the
      * shader's expectations from the caps query rather than repeating the
      * numbers, and pin the caps below. */
-    GLint units = 0, samples = 0, comb = 0;
+    GLint units = 0, samples = 0, comb = 0, cs_tex_units = 0;
     glGetIntegerv(GL_MAX_IMAGE_UNITS, &units);
     glGetIntegerv(GL_MAX_IMAGE_SAMPLES, &samples);
     glGetIntegerv(GL_MAX_COMBINED_IMAGE_UNIFORMS, &comb);
+    glGetIntegerv(GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS, &cs_tex_units);
 
     char cs[2048];
     snprintf(cs, sizeof(cs),
@@ -7639,7 +7640,7 @@ static int test_compute_max_limits(unsigned char *pixels, const char *out_path)
         "  if (gl_MaxComputeWorkGroupSize != ivec3(1024, 1024, 256))\n"
         "    g_output = 0;\n"
         "  if (gl_MaxComputeUniformComponents != 1024) g_output = 0;\n"
-        "  if (gl_MaxComputeTextureImageUnits != 16) g_output = 0;\n"
+        "  if (gl_MaxComputeTextureImageUnits != %d) g_output = 0;\n"
         "  if (gl_MaxComputeImageUniforms != %d) g_output = 0;\n"
         "  if (gl_MaxComputeAtomicCounters != 8) g_output = 0;\n"
         "  if (gl_MaxComputeAtomicCounterBuffers != 8) g_output = 0;\n"
@@ -7647,7 +7648,7 @@ static int test_compute_max_limits(unsigned char *pixels, const char *out_path)
         "  if (gl_MaxImageSamples != %d) g_output = 0;\n"
         "  if (gl_MaxCombinedImageUniforms != %d) g_output = 0;\n"
         "}\n",
-        (int)units, (int)units, (int)samples, (int)comb);
+        (int)cs_tex_units, (int)units, (int)units, (int)samples, (int)comb);
     GLuint program = link_compute_program(cs);
     if (!program) {
         fprintf(stderr, "compute_max_limits: link failed\n");
@@ -7674,10 +7675,10 @@ static int test_compute_max_limits(unsigned char *pixels, const char *out_path)
      * 8 combined image uniforms; MGL reports 16/4/80.  A value below the
      * floor is a capability regression, a different value means the constant
      * table and the caps have drifted apart again. */
-    if (units != 16 || samples != 4 || comb != 80) {
+    if (units != 16 || samples != 4 || comb != 80 || cs_tex_units != 32) {
         fprintf(stderr,
-                "compute_max_limits: glGet units=%d samples=%d comb=%d\n",
-                units, samples, comb);
+                "compute_max_limits: glGet units=%d samples=%d comb=%d cs_tex=%d\n",
+                units, samples, comb, cs_tex_units);
         return 1;
     }
     return 0;

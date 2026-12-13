@@ -394,8 +394,8 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
      */
     if ((ctx->state.var.max_compute_texture_image_units) == 0 ||
         (ctx->state.var.max_compute_texture_image_units) == 0x01010101u ||
-        (ctx->state.var.max_compute_texture_image_units) > 16u) {
-        (ctx->state.var.max_compute_texture_image_units) = 16u;
+        (ctx->state.var.max_compute_texture_image_units) > 32u) {
+        (ctx->state.var.max_compute_texture_image_units) = 32u;
     }
     if ((ctx->state.var.max_sample_mask_words) < 1) {
         (ctx->state.var.max_sample_mask_words) = 1;

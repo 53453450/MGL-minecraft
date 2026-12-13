@@ -505,24 +505,31 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         a1 = arg(1);
         if (!a0 || !a1) return nullptr;
         llvm::Type *t = a0->getType();
-        if (typeIsIntLike(t)) {
-            a1 = coerceScalar(cg, a1, MGLIR_SCALAR_INT);
+        MType a0ty = deps.exprType(cg, e->u.call.args[0], mod, locals);
+        MType a1ty = deps.exprType(cg, e->u.call.args[1], mod, locals);
+        if (typeIsIntLike(t) && typeIsIntLike(a1->getType()) &&
+            a0ty.scalar != MGLIR_SCALAR_DOUBLE &&
+            a1ty.scalar != MGLIR_SCALAR_DOUBLE) {
+            bool isUnsigned = a0ty.scalar == MGLIR_SCALAR_UINT ||
+                              a1ty.scalar == MGLIR_SCALAR_UINT;
+            a1 = coerceScalar(cg, a1,
+                              isUnsigned ? MGLIR_SCALAR_UINT : MGLIR_SCALAR_INT,
+                              a1ty.scalar);
             if (t->isVectorTy()) a1 = deps.broadcastTo(cg, a1, t);
             llvm::CmpInst::Predicate p = strcmp(name, "min") == 0
-                ? llvm::CmpInst::ICMP_SLT : llvm::CmpInst::ICMP_SGT;
+                ? (isUnsigned ? llvm::CmpInst::ICMP_ULT : llvm::CmpInst::ICMP_SLT)
+                : (isUnsigned ? llvm::CmpInst::ICMP_UGT : llvm::CmpInst::ICMP_SGT);
             return cg.b->CreateSelect(cg.b->CreateICmp(p, a0, a1), a0, a1);
         }
         /* float genType and AGX double (i64 payload) both soft-float here.
          * Also widen when sema typed the call as DOUBLE but Uniform*d
          * delivered f32 carriers (CTS fp64-case1 max(g_uniform_def,...)). */
-        MType a0ty = deps.exprType(cg, e->u.call.args[0], mod, locals);
-        MType a1ty = deps.exprType(cg, e->u.call.args[1], mod, locals);
         const bool as_double =
             (t->isIntOrIntVectorTy() && t->getScalarSizeInBits() == 64) ||
             a0ty.scalar == MGLIR_SCALAR_DOUBLE ||
             a1ty.scalar == MGLIR_SCALAR_DOUBLE;
-        a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT);
-        a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT);
+        a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT, a0ty.scalar);
+        a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT, a1ty.scalar);
         t = a0->getType();
         if (t->isVectorTy()) a1 = deps.broadcastTo(cg, a1, t);
         llvm::Intrinsic::ID id = strcmp(name, "min") == 0
@@ -536,23 +543,42 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         a1 = arg(1);
         a2 = arg(2);
         if (!a0 || !a1 || !a2) return nullptr;
+        MType a0ty = deps.exprType(cg, e->u.call.args[0], mod, locals);
+        MType a1ty = deps.exprType(cg, e->u.call.args[1], mod, locals);
+        MType a2ty = deps.exprType(cg, e->u.call.args[2], mod, locals);
         llvm::Type *t = a0->getType();
         if (strcmp(name, "clamp") == 0) {
-            if (typeIsIntLike(t)) {
-                a1 = coerceScalar(cg, a1, MGLIR_SCALAR_INT);
-                a2 = coerceScalar(cg, a2, MGLIR_SCALAR_INT);
+            if (typeIsIntLike(t) && typeIsIntLike(a1->getType()) &&
+                typeIsIntLike(a2->getType()) &&
+                a0ty.scalar != MGLIR_SCALAR_DOUBLE &&
+                a1ty.scalar != MGLIR_SCALAR_DOUBLE &&
+                a2ty.scalar != MGLIR_SCALAR_DOUBLE) {
+                bool isUnsigned = a0ty.scalar == MGLIR_SCALAR_UINT ||
+                                  a1ty.scalar == MGLIR_SCALAR_UINT ||
+                                  a2ty.scalar == MGLIR_SCALAR_UINT;
+                MGLIRScalar tgt =
+                    isUnsigned ? MGLIR_SCALAR_UINT : MGLIR_SCALAR_INT;
+                a1 = coerceScalar(cg, a1, tgt, a1ty.scalar);
+                a2 = coerceScalar(cg, a2, tgt, a2ty.scalar);
                 if (t->isVectorTy()) {
                     a1 = deps.broadcastTo(cg, a1, t);
                     a2 = deps.broadcastTo(cg, a2, t);
                 }
                 llvm::Value *mx = cg.b->CreateSelect(
-                    cg.b->CreateICmp(llvm::CmpInst::ICMP_SGT, a0, a1), a0, a1);
+                    cg.b->CreateICmp(isUnsigned ? llvm::CmpInst::ICMP_UGT
+                                                : llvm::CmpInst::ICMP_SGT,
+                                     a0, a1),
+                    a0, a1);
                 return cg.b->CreateSelect(
-                    cg.b->CreateICmp(llvm::CmpInst::ICMP_SLT, mx, a2), mx,
-                    a2);
+                    cg.b->CreateICmp(isUnsigned ? llvm::CmpInst::ICMP_ULT
+                                                : llvm::CmpInst::ICMP_SLT,
+                                     mx, a2),
+                    mx, a2);
             }
-            a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT);
-            a2 = coerceScalar(cg, a2, MGLIR_SCALAR_FLOAT);
+            a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT, a0ty.scalar);
+            a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT, a1ty.scalar);
+            a2 = coerceScalar(cg, a2, MGLIR_SCALAR_FLOAT, a2ty.scalar);
+            t = a0->getType();
             if (t->isVectorTy()) {
                 a1 = deps.broadcastTo(cg, a1, t);
                 a2 = deps.broadcastTo(cg, a2, t);
@@ -566,6 +592,11 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
          * mix(genType, genType, genBType)).  Float a stays the lerp. */
         if (typeIsIntLike(a2->getType()) &&
             a2->getType()->getScalarSizeInBits() <= 8u) {
+            if (a0->getType() != a1->getType()) {
+                a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT, a0ty.scalar);
+                a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT, a1ty.scalar);
+                t = a0->getType();
+            }
             llvm::Value *cond = a2;
             if (a2->getType()->getScalarSizeInBits() != 1u) {
                 cond = cg.b->CreateICmpNE(
@@ -578,8 +609,12 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
             }
             return cg.b->CreateSelect(cond, a1, a0);
         }
-        a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT);
-        a2 = coerceScalar(cg, a2, MGLIR_SCALAR_FLOAT);
+        /* Float lerp: GLSL 4.60 §4.1.10 allows int/uint x/y (e.g.
+         * mix(10, 4, floatT)) to implicitly convert to float. */
+        a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT, a0ty.scalar);
+        a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT, a1ty.scalar);
+        a2 = coerceScalar(cg, a2, MGLIR_SCALAR_FLOAT, a2ty.scalar);
+        t = a0->getType();
         if (t->isVectorTy()) a2 = deps.broadcastTo(cg, a2, t);
         llvm::Value *one = fpConstOf(cg, t, 1.0);
         llvm::Value *s = cg.b->CreateFSub(one, a2);

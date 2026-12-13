@@ -253,7 +253,9 @@ struct VarSym {
     bool isSample = false;       /* `sample in` / `sample out` qualifier */
     bool isFlat = false;
     bool isNoPerspective = false;
+    bool noSamplerState = false;   /* texelFetch/textureSize-only sampler */
     bool written = false;
+    const MGLIRType *irType = nullptr;     /* full IR type (for struct varyings) */
     const MGLIRType *opaqueType = nullptr; /* nested sampler/image leaf */
 };
 

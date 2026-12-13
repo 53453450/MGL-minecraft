@@ -424,10 +424,19 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                 st = st->elem_type;
             const bool isBuf = st && st->kind == MGLIR_TYPE_SAMPLER &&
                                st->tex_kind == MGLIR_TEX_BUFFER;
-            texArgSlots += elements * (isBuf ? 1u : 2u);
+            const bool noSmp = isBuf || v.noSamplerState;
+            texArgSlots += elements * (noSmp ? 1u : 2u);
         } else if (v.kind == VarSym::IMAGE) {
             imageCount += v.type.arr > 0 ? (uint32_t)v.type.arr : 1u;
         }
+    }
+    /* Metal caps direct [[sampler(N)]] slots at 16 per stage.  When a stage
+     * needs > 16 active sampler states (e.g. GL_MAX_TEXTURE_IMAGE_UNITS=32),
+     * carry all sampler states in a Metal 3 air.indirect_buffer at slot 21. */
+    uint32_t totalSamplerSlots = texArgSlots - texCount;
+    const bool useSamplerArgBuf = (totalSamplerSlots > 16u);
+    if (useSamplerArgBuf) {
+        texArgSlots = texCount;
     }
     bool needsSamplerWrapBuf = false;
     {
@@ -723,7 +732,20 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                      * the metadata emit one entry per location with
                      * location-ordered interface names (name_elmN) on both
                      * stages.  A scalar uint keeps its two-lane split. */
-                    if (uintUsesSplitFloatCarrier(v.type, ifaceGs)) {
+                    if (isStructVarying(v)) {
+                        for (const VaryingStructLeaf &leaf :
+                             varyingStructLeaves(v)) {
+                            if (uintUsesSplitFloatCarrier(leaf.type, ifaceGs)) {
+                                MType lane = floatCarrierType(leaf.type);
+                                retElems.push_back(llvmType(lane, ctx));
+                                retElems.push_back(llvmType(lane, ctx));
+                            } else {
+                                const MType fieldTy =
+                                    varyingFieldType(leaf.type, ifaceGs);
+                                retElems.push_back(llvmType(fieldTy, ctx));
+                            }
+                        }
+                    } else if (uintUsesSplitFloatCarrier(v.type, ifaceGs)) {
                         MType lane = floatCarrierType(v.type);
                         retElems.push_back(llvmType(lane, ctx));
                         retElems.push_back(llvmType(lane, ctx));
@@ -1002,8 +1024,10 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         uint32_t elements = v.type.arr > 0 ? (uint32_t)v.type.arr : 1u;
         for (uint32_t k = 0; k < elements; k++) {
             paramTys.push_back(tt->getPointerTo(1));
-            /* texture_buffer has no companion sampler argument. */
-            if (tk != MGLIR_TEX_BUFFER)
+            /* texture_buffer, samplerless (texelFetch-only) samplers, and
+             * stages using the >16 overflow sampler table have no direct
+             * companion sampler argument. */
+            if (tk != MGLIR_TEX_BUFFER && !v.noSamplerState && !useSamplerArgBuf)
                 paramTys.push_back(smpTy->getPointerTo(2));
         }
     }
@@ -1025,7 +1049,18 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
     }
     for (VarSym &v : syms) {
         if (!isVS && !isTES && !isKernel && v.kind == VarSym::VARYING) {
-            if (uintUsesSplitFloatCarrier(v.type, has_gs)) {
+            if (isStructVarying(v)) {
+                for (const VaryingStructLeaf &leaf : varyingStructLeaves(v)) {
+                    if (uintUsesSplitFloatCarrier(leaf.type, has_gs)) {
+                        MType lane = floatCarrierType(leaf.type);
+                        paramTys.push_back(llvmType(lane, ctx));
+                        paramTys.push_back(llvmType(lane, ctx));
+                    } else {
+                        const MType argTy = varyingFieldType(leaf.type, has_gs);
+                        paramTys.push_back(llvmType(argTy, ctx));
+                    }
+                }
+            } else if (uintUsesSplitFloatCarrier(v.type, has_gs)) {
                 /* A scalar uint stage-in splits into two exact float lanes. */
                 MType lane = floatCarrierType(v.type);
                 paramTys.push_back(llvmType(lane, ctx));
@@ -1214,6 +1249,24 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
     if (needsBindlessHeap)
         paramTys.push_back(bindlessHeapTy->getPointerTo(2));
+    llvm::StructType *samplerTableTy = nullptr;
+    uint32_t samplerTableArgIdx = UINT32_MAX;
+    if (useSamplerArgBuf) {
+        /* Apple's MTLCompilerService requires array<sampler, N> indirect
+         * buffers to wrap elements in %"struct.metal::array" /
+         * %"struct.metal::sampler"; a bare [N x %struct._sampler_t*] triggers
+         * an infinite loop / OOM inside AGX's indirect-argument lowering. */
+        llvm::Type *smpPtr = smpTy->getPointerTo(2);
+        llvm::StructType *metalSmpTy = llvm::StructType::create(
+            ctx, {smpPtr}, "struct.metal::sampler");
+        llvm::Type *smpArr = llvm::ArrayType::get(metalSmpTy, totalSamplerSlots);
+        llvm::StructType *metalArrTy = llvm::StructType::create(
+            ctx, {smpArr}, "struct.metal::array");
+        samplerTableTy = llvm::StructType::create(
+            ctx, {metalArrTy}, "struct.MglSamplerTable");
+        samplerTableArgIdx = (uint32_t)paramTys.size();
+        paramTys.push_back(samplerTableTy->getPointerTo(2));
+    }
     if (!retTy && mgl_env_flag_enabled("MGL_GS_TRACE")) {
         fprintf(stderr, "MGLGSTRACE site1 NULL retTy isGS=%d isTCS=%d isCompute=%d isTES=%d\n",
                 (int)isGS, (int)isTCS, (int)isCompute, (int)isTES);
@@ -1271,7 +1324,9 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                 if (!isVS && !isTES && !isKernel && v.kind == VarSym::VARYING) {
                     /* Mirror the stage_in argument list above one-for-one; a
                      * scalar uint is the only two-argument shape. */
-                    if (uintUsesSplitFloatCarrier(v.type, has_gs))
+                    if (isStructVarying(v))
+                        bufIdx += varyingStructArgCount(v, has_gs);
+                    else if (uintUsesSplitFloatCarrier(v.type, has_gs))
                         bufIdx += 2;
                     else
                         bufIdx += varyingExpansion(v.type).count;
@@ -1336,6 +1391,10 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
     if (lodBiasArgIdx != UINT32_MAX) {
         fn->addParamAttr(lodBiasArgIdx, llvm::Attribute::AttrKind::NoAlias);
         fn->addParamAttr(lodBiasArgIdx, llvm::Attribute::AttrKind::ReadOnly);
+    }
+    if (samplerTableArgIdx != UINT32_MAX) {
+        fn->addParamAttr(samplerTableArgIdx, llvm::Attribute::AttrKind::NoAlias);
+        fn->addParamAttr(samplerTableArgIdx, llvm::Attribute::AttrKind::ReadOnly);
     }
 
     llvm::BasicBlock *entry = llvm::BasicBlock::Create(ctx, "entry", fn);
@@ -1525,6 +1584,17 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
     if (needsBufferSizeBuffer)
         cg.bufferSizePtr = fn->getArg(argSlot++);
     uint32_t texLocRun = 0;
+    uint32_t smpTableRun = 0;
+    llvm::Value *samplerTableArg =
+        (useSamplerArgBuf && samplerTableArgIdx != UINT32_MAX)
+            ? fn->getArg(samplerTableArgIdx) : nullptr;
+    auto loadOverflowSampler = [&](uint32_t idx) -> llvm::Value * {
+        llvm::Value *gep = cg.b->CreateInBoundsGEP(
+            samplerTableTy, samplerTableArg,
+            {cg.b->getInt64(0), cg.b->getInt32(0), cg.b->getInt32(0),
+             cg.b->getInt64(idx), cg.b->getInt32(0)});
+        return cg.b->CreateAlignedLoad(smpTy->getPointerTo(2), gep, llvm::Align(8));
+    };
     for (VarSym &v : syms) {
         if (v.kind != VarSym::TEXTURE) continue;
         uint32_t elements = v.type.arr > 0 ? (uint32_t)v.type.arr : 1u;
@@ -1544,23 +1614,30 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         const bool isBufTex =
             stBind && stBind->kind == MGLIR_TYPE_SAMPLER &&
             stBind->tex_kind == MGLIR_TEX_BUFFER;
+        const bool noSmp = isBufTex || v.noSamplerState;
         if (v.type.arr == 0) {
             cg.resources.texMetalIndex[v.name] = texLocRun;
             cg.resources.texValues[v.name] = fn->getArg(argSlot++);
-            if (!isBufTex)
-                cg.resources.smpValues[v.name] = fn->getArg(argSlot++);
+            if (!noSmp) {
+                cg.resources.smpValues[v.name] = useSamplerArgBuf
+                    ? loadOverflowSampler(smpTableRun++)
+                    : fn->getArg(argSlot++);
+            }
             texLocRun++;
         } else {
             cg.resources.texMetalIndex[v.name] = texLocRun;
             std::vector<llvm::Value *> texes, samplers;
             for (uint32_t k = 0; k < elements; k++) {
                 texes.push_back(fn->getArg(argSlot++));
-                if (!isBufTex)
-                    samplers.push_back(fn->getArg(argSlot++));
+                if (!noSmp) {
+                    samplers.push_back(useSamplerArgBuf
+                        ? loadOverflowSampler(smpTableRun++)
+                        : fn->getArg(argSlot++));
+                }
                 texLocRun++;
             }
             cg.resources.texArrayValues[v.name] = std::move(texes);
-            if (!isBufTex)
+            if (!noSmp)
                 cg.resources.smpArrayValues[v.name] = std::move(samplers);
         }
     }
@@ -1620,7 +1697,28 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         if ((isVS && isCapture && v.kind == VarSym::ATTR) ||
             (!isVS && !isTES && !isKernel && v.kind == VarSym::VARYING)) {
             const std::string vkey = mgl::air::lvalueStorageKey(v);
-            if (isMatrixArray(v.type)) {
+            if (v.kind == VarSym::VARYING && isStructVarying(v)) {
+                llvm::Type *aggTy = llvmTypeFromIR(v.irType, ctx);
+                llvm::Value *agg = llvm::UndefValue::get(aggTy);
+                for (const VaryingStructLeaf &leaf : varyingStructLeaves(v)) {
+                    llvm::Value *val = nullptr;
+                    if (uintUsesSplitFloatCarrier(leaf.type, has_gs)) {
+                        llvm::Value *lo = fn->getArg(argSlot++);
+                        llvm::Value *hi = fn->getArg(argSlot++);
+                        val = decodeUintSplitFloatCarrier(
+                            cg, lo, hi, llvmType(leaf.type, ctx));
+                    } else {
+                        val = fn->getArg(argSlot++);
+                        if (varyingUsesFloatCarrier(leaf.type, has_gs)) {
+                            val = decodeFloatCarrier(
+                                cg, val, leaf.type.scalar,
+                                llvmType(leaf.type, ctx));
+                        }
+                    }
+                    agg = cg.b->CreateInsertValue(agg, val, leaf.indices);
+                }
+                cg.lvalues[vkey] = agg;
+            } else if (isMatrixArray(v.type)) {
                 /* Array of matrices: element-major columns (see
                  * varyingExpansion).  A varying column decodes the integer
                  * float carrier its stage_in argument rode in on. */
@@ -1753,7 +1851,10 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         for (VarSym &v : syms) {
             if (v.kind != VarSym::VARYING) continue;
             const std::string vkey = mgl::air::lvalueStorageKey(v);
-            if (needsArrayMem(cg, vkey, v.type))
+            if (isStructVarying(v))
+                cg.lvalues[vkey] =
+                    llvm::UndefValue::get(llvmTypeFromIR(v.irType, ctx));
+            else if (needsArrayMem(cg, vkey, v.type))
                 ensureArrayMem(cg, vkey, v.type);
             else
                 cg.lvalues[vkey] =
@@ -1767,7 +1868,10 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         for (VarSym &v : syms) {
             if (v.kind != VarSym::VARYING) continue;
             const std::string vkey = mgl::air::lvalueStorageKey(v);
-            if (needsArrayMem(cg, vkey, v.type))
+            if (isStructVarying(v))
+                cg.lvalues[vkey] =
+                    llvm::UndefValue::get(llvmTypeFromIR(v.irType, ctx));
+            else if (needsArrayMem(cg, vkey, v.type))
                 ensureArrayMem(cg, vkey, v.type);
             else
                 cg.lvalues[vkey] =
@@ -2351,10 +2455,16 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
 
     /* Stage-output allocas in main's entry so helpers can write them. */
     {
-        auto addOut = [&](const std::string &name, const MType &ty) {
+        auto addOut = [&](const std::string &name, const MType &ty,
+                          const MGLIRType *irTy = nullptr) {
             if (name.empty() || cg.outPtrs.count(name)) return;
+            llvm::Type *lty = (irTy && (irTy->kind == MGLIR_TYPE_STRUCT ||
+                                        (irTy->kind == MGLIR_TYPE_ARRAY &&
+                                         irTy->elem_type &&
+                                         irTy->elem_type->kind == MGLIR_TYPE_STRUCT)))
+                ? llvmTypeFromIR(irTy, ctx) : llvmType(ty, ctx);
             cg.outPtrs[name] =
-                cg.b->CreateAlloca(llvmType(ty, ctx), nullptr, name + ".out");
+                cg.b->CreateAlloca(lty, nullptr, name + ".out");
         };
         for (VarSym &v : syms) {
             /* TCS per-vertex outs go through stageOutPtr.
@@ -2368,7 +2478,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                 ((isVS || isTES) && v.kind == VarSym::VARYING) ||
                 (!isVS && !isTES && !isTCS && !isGS && !isKernel &&
                  v.kind == VarSym::OUTPUT);
-            if (isStageOut) addOut(mgl::air::lvalueStorageKey(v), v.type);
+            if (isStageOut) addOut(mgl::air::lvalueStorageKey(v), v.type, v.irType);
         }
         if ((isVS || isTES || isTESCompute) && !isGS) {
             MType pos;
@@ -3302,8 +3412,18 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                         llvm::Value *base =
                             cg.lvalues.count(vkey)
                                 ? cg.lvalues[vkey]
-                                : llvm::UndefValue::get(llvmType(var->type, ctx));
-                        if (isMatrixArray(var->type)) {
+                                : llvm::UndefValue::get(
+                                      isStructVarying(*var)
+                                          ? llvmTypeFromIR(var->irType, ctx)
+                                          : llvmType(var->type, ctx));
+                        if (isStructVarying(*var)) {
+                            for (const VaryingStructLeaf &leaf :
+                                 varyingStructLeaves(*var)) {
+                                llvm::Value *lv =
+                                    b.CreateExtractValue(base, leaf.indices);
+                                rec = b.CreateInsertValue(rec, lv, ri++);
+                            }
+                        } else if (isMatrixArray(var->type)) {
                             /* Element-major columns: one record field per
                              * column, matching retElems (see
                              * varyingExpansion). */
@@ -3537,7 +3657,8 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         runtimeArraySizeBufferIndex, uniforms, bufferSize, syms,
         ssboCount, uboCount, acCount, texCount, imageCount, texArgSlots,
         needsSamplerWrapBuf, needsLodBias, needsSparseResidency,
-        needsBindlessHeap, tessCaptureStride, vsXfbCaptureStride,
+        needsBindlessHeap, useSamplerArgBuf, totalSamplerSlots,
+        tessCaptureStride, vsXfbCaptureStride,
         ctx, module, varyings, fragOutputs, logicTargets,
         usesFragCoord, usesFrontFacing, usesPointCoord, usesFragDepth,
         usesPrimitiveId, primitiveIdFromVarying, usesLayer,

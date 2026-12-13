@@ -923,6 +923,9 @@ extern "C" int mglRenderExecuteGeneralGs(
             if (rb) {
                 const uint32_t tc = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
                     ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+                uint64_t gs_smp_ids[32] = {};
+                uint32_t gs_smp_count = 0u;
+                uint64_t gs_first_smp_id = 0u;
                 for (uint32_t i = 0u; i < tc; ++i) {
                     const MGLTextureBindingSlot &ts = rb->texture_slots[i];
                     if (ts.stage != MGL_ABI_STAGE_GS) continue;
@@ -933,10 +936,31 @@ extern "C" int mglRenderExecuteGeneralGs(
                     }
                     if (ts.sampler_id != MGL_RESOURCE_ID_INVALID) {
                         if (void *ms = mglResourceTableGetObject(res_tbl, ts.sampler_id)) {
-                            renc->setMeshSamplerState(static_cast<MTL::SamplerState *>(ms), ts.metal_slot);
+                            MTL::SamplerState *smp = static_cast<MTL::SamplerState *>(ms);
+                            const uint32_t sslot = ts.sampler_slot;
+                            if (sslot < MGL_SHADOW_MAX_SAMPLERS) {
+                                renc->setMeshSamplerState(smp, sslot);
+                            }
+                            if (sslot < 32u) {
+                                const uint64_t sid = smp->gpuResourceID()._impl;
+                                gs_smp_ids[sslot] = sid;
+                                if (gs_first_smp_id == 0u) gs_first_smp_id = sid;
+                                if (sslot + 1u > gs_smp_count) gs_smp_count = sslot + 1u;
+                            }
                         }
                     }
                 }
+                if (gs_smp_count > MGL_SHADOW_MAX_SAMPLERS) {
+                    for (uint32_t k = 0u; k < gs_smp_count; ++k) {
+                        if (gs_smp_ids[k] == 0u) gs_smp_ids[k] = gs_first_smp_id;
+                    }
+                    renc->setMeshBytes(gs_smp_ids, gs_smp_count * sizeof(uint64_t),
+                                       MGL_ABI_SAMPLER_TABLE_BUFFER_INDEX);
+                }
+                static const MGLSamplerWrapSlot kZeroGsWrap[MGL_SAMPLER_WRAP_SLOT_COUNT] = {};
+                renc->setMeshBytes(kZeroGsWrap,
+                                   sizeof(MGLSamplerWrapSlot) * MGL_SAMPLER_WRAP_SLOT_COUNT,
+                                   MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX);
                 const uint32_t bc = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
                     ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
                 for (uint32_t i = 0u; i < bc; ++i) {

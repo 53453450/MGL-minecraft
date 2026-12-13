@@ -616,8 +616,14 @@ void mglGetShaderiv(GLMContext ctx, GLuint shader, GLenum pname, GLint *params)
     Shader *ptr;
 
     ptr = findShader(ctx, shader);
-
-    ERROR_CHECK_RETURN(ptr, GL_INVALID_VALUE);
+    if (!ptr) {
+        if (searchHashTable(&(ctx->objects.program_table), shader)) {
+            ERROR_RETURN(GL_INVALID_OPERATION);
+            return;
+        }
+        ERROR_RETURN(GL_INVALID_VALUE);
+        return;
+    }
 
     switch(pname)
     {
@@ -646,7 +652,9 @@ void mglGetShaderiv(GLMContext ctx, GLuint shader, GLenum pname, GLint *params)
             break;
 
         case GL_INFO_LOG_LENGTH:
-            *params = ptr->log ? (GLint)strlen(ptr->log) : 0;
+            /* GL 4.6 §7.13: length includes the null terminator when non-empty,
+             * and is 0 when the info log is empty. */
+            *params = (ptr->log && ptr->log[0]) ? (GLint)strlen(ptr->log) + 1 : 0;
             break;
 
         case GL_SHADER_SOURCE_LENGTH:
@@ -671,15 +679,28 @@ void mglGetShaderiv(GLMContext ctx, GLuint shader, GLenum pname, GLint *params)
 
 void mglGetShaderInfoLog(GLMContext ctx, GLuint shader, GLsizei bufSize, GLsizei *length, GLchar *infoLog)
 {
+    /* GL 4.6 §7.14: INVALID_VALUE if bufSize < 0 or shader is neither a
+     * shader nor a program; INVALID_OPERATION if shader is a program object. */
+    if (bufSize < 0) {
+        ERROR_RETURN(GL_INVALID_VALUE);
+        return;
+    }
     Shader *ptr = findShader(ctx, shader);
-    ERROR_CHECK_RETURN(ptr, GL_INVALID_VALUE);
+    if (!ptr) {
+        if (searchHashTable(&(ctx->objects.program_table), shader)) {
+            ERROR_RETURN(GL_INVALID_OPERATION);
+        } else {
+            ERROR_RETURN(GL_INVALID_VALUE);
+        }
+        return;
+    }
 
     const char *src = ptr->log ? ptr->log : "";
     size_t n = strlen(src);
-    if (length) {
-        *length = (GLsizei)n;
-    }
     if (!infoLog || bufSize <= 0) {
+        if (length) {
+            *length = 0;
+        }
         return;
     }
     if (n >= (size_t)bufSize) {
@@ -689,6 +710,9 @@ void mglGetShaderInfoLog(GLMContext ctx, GLuint shader, GLsizei bufSize, GLsizei
         memcpy(infoLog, src, n);
     }
     infoLog[n] = '\0';
+    if (length) {
+        *length = (GLsizei)n;
+    }
 }
 
 void mglGetShaderSource(GLMContext ctx, GLuint shader, GLsizei bufSize, GLsizei *length, GLchar *source)

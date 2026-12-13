@@ -75,6 +75,11 @@ typedef struct MGLIRSymbol {
      * §7.6: such a uniform is inactive).  Set by mglGLSLSemanticCheck; 0 for
      * every other symbol and whenever the shader has no main() to start from. */
     int unreferenced_sampler;
+    /* 1 = a uniform sampler only read via samplerless builtins (texelFetch,
+     * texelFetchOffset, textureSize, textureSamples, textureQueryLevels).
+     * Occupies a Metal [[texture(N)]] slot without burning a [[sampler(N)]]
+     * slot (Metal caps direct sampler slots at 16 per stage). */
+    int no_sampler_state;
     int32_t  stream;            /* GS output stream, -1 if unspecified (0) */
     uint32_t offset;            /* block member offset / -1 */
     char *block_name;           /* owning anonymous block, or NULL */

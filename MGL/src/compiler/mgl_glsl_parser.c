@@ -260,6 +260,12 @@ static int ops_at(MGLParser *p, const char *s)
             p->ts->src[t->start] != s[i]) {
             return 0;
         }
+        /* Multi-character operators (e.g. '--', '++', '+=') must be adjacent
+         * in source; whitespace between two '-' tokens is binary '-' followed
+         * by unary '-', never '--'. */
+        if (i > 0 && t->start != tk(p, (int)i - 1)->end) {
+            return 0;
+        }
     }
     return 1;
 }
@@ -1148,15 +1154,19 @@ static int lookup_builtin_const_int(const char *name, int64_t *value)
         { "gl_MaxFragmentImageUniforms", 16 },
         { "gl_MaxComputeImageUniforms", 16 },
         { "gl_MaxComputeUniformComponents", 1024 },
-        { "gl_MaxComputeTextureImageUnits", 16 },
+        { "gl_MaxComputeTextureImageUnits", 32 },
         { "gl_MaxComputeAtomicCounters", 8 },
         { "gl_MaxComputeAtomicCounterBuffers", 8 },
         { "gl_MaxCombinedImageUniforms", 80 },
         { "gl_MaxCombinedShaderOutputResources", 8 },
         { "gl_MaxCombinedImageUnitsAndFragmentOutputs", 8 },
-        /* GLSL 4.60 §7.3 — claimed missing from core table (SPEC audit §3).
-         * Values mirror glm_params / glGet. */
-        { "gl_MaxCombinedTextureImageUnits", 80 },
+        /* GLSL 4.60 §7.3 — values mirror glm_params / glGet. */
+        { "gl_MaxTextureImageUnits", 32 },
+        { "gl_MaxVertexTextureImageUnits", 32 },
+        { "gl_MaxTessControlTextureImageUnits", 16 },
+        { "gl_MaxTessEvaluationTextureImageUnits", 16 },
+        { "gl_MaxGeometryTextureImageUnits", 32 },
+        { "gl_MaxCombinedTextureImageUnits", 128 },
         { "gl_MaxAtomicCounterBindings", 84 },
         { "gl_MaxAtomicCounterBufferSize", 16384 },
         { "gl_MaxCombinedAtomicCounters", 8 },

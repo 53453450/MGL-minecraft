@@ -689,7 +689,7 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
         if (strcmp(e->u.var_ref.name, "gl_MaxGeometryOutputComponents") == 0)
             return cg.b->getInt32(128);
         if (strcmp(e->u.var_ref.name, "gl_MaxGeometryTextureImageUnits") == 0)
-            return cg.b->getInt32(16);
+            return cg.b->getInt32(32);
         if (strcmp(e->u.var_ref.name, "gl_MaxGeometryOutputVertices") == 0)
             return cg.b->getInt32(256);
         if (strcmp(e->u.var_ref.name, "gl_MaxGeometryTotalOutputComponents") == 0)
@@ -724,7 +724,7 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
         if (strcmp(e->u.var_ref.name, "gl_MaxComputeUniformComponents") == 0)
             return cg.b->getInt32(1024);
         if (strcmp(e->u.var_ref.name, "gl_MaxComputeTextureImageUnits") == 0)
-            return cg.b->getInt32(16);
+            return cg.b->getInt32(32);
         if (strcmp(e->u.var_ref.name, "gl_MaxComputeAtomicCounters") == 0 ||
             strcmp(e->u.var_ref.name,
                    "gl_MaxComputeAtomicCounterBuffers") == 0)
@@ -794,14 +794,15 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
         if (strcmp(e->u.var_ref.name, "gl_MaxDrawBuffers") == 0)
             return cg.b->getInt32(8);
         if (strcmp(e->u.var_ref.name, "gl_MaxTextureImageUnits") == 0 ||
-            strcmp(e->u.var_ref.name, "gl_MaxVertexTextureImageUnits") == 0 ||
-            strcmp(e->u.var_ref.name,
+            strcmp(e->u.var_ref.name, "gl_MaxVertexTextureImageUnits") == 0)
+            return cg.b->getInt32(32);
+        if (strcmp(e->u.var_ref.name,
                    "gl_MaxTessControlTextureImageUnits") == 0 ||
             strcmp(e->u.var_ref.name,
                    "gl_MaxTessEvaluationTextureImageUnits") == 0)
             return cg.b->getInt32(16);
         if (strcmp(e->u.var_ref.name, "gl_MaxCombinedTextureImageUnits") == 0)
-            return cg.b->getInt32(80);
+            return cg.b->getInt32(128);
         if (strcmp(e->u.var_ref.name, "gl_MaxVertexAttribs") == 0)
             return cg.b->getInt32(MAX_ATTRIBS);
         if (strcmp(e->u.var_ref.name, "gl_MaxVaryingComponents") == 0)
@@ -2365,6 +2366,8 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
             cg.lvalues[name] = nv;
             return e->u.unary.prefix ? nv : cur;
         }
+        case MGL_OP_ADD:
+            return v;
         case MGL_OP_SUB:
             return v->getType()->isFPOrFPVectorTy() ? cg.b->CreateFNeg(v)
                                                     : cg.b->CreateNeg(v);
@@ -3028,8 +3031,14 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                     aggTy = llvmType(lit->second, *cg.ctx);
                 else {
                     const MGLIRSymbol *sym = findSymbol(mod, name);
-                    if (sym)
-                        aggTy = llvmType(typeFromIR(sym->type), *cg.ctx);
+                    if (sym) {
+                        const MGLIRType *bt = sym->type;
+                        while (bt && bt->kind == MGLIR_TYPE_ARRAY)
+                            bt = bt->elem_type;
+                        aggTy = (bt && bt->kind == MGLIR_TYPE_STRUCT)
+                            ? llvmTypeFromIR(sym->type, *cg.ctx)
+                            : llvmType(typeFromIR(sym->type), *cg.ctx);
+                    }
                 }
                 /* Builtins may be absent from IR symbols (implicit
                  * declaration) yet still be written — mirror the read-side
@@ -3315,6 +3324,13 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
             cg.err = 1;
             cg.errmsg = "codegen: ternary condition must be a scalar bool";
             return nullptr;
+        }
+        if (tv->getType() != ev->getType()) {
+            MType tt = exprType(cg, e->u.ternary.then, mod, locals);
+            MType et = exprType(cg, e->u.ternary.else_, mod, locals);
+            MType ct = exprType(cg, e, mod, locals);
+            tv = coerceScalar(cg, tv, ct.scalar, tt.scalar);
+            ev = coerceScalar(cg, ev, ct.scalar, et.scalar);
         }
         return cg.b->CreateSelect(c, tv, ev);
     }

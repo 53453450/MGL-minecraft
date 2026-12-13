@@ -118,6 +118,76 @@ inline VaryingExpansion varyingExpansion(const MType &t)
     return e;
 }
 
+struct VaryingStructLeaf {
+    MType type;
+    std::string suffix;
+    std::vector<unsigned> indices;
+};
+
+inline bool isStructVarying(const VarSym &v)
+{
+    if (!v.irType) return false;
+    if (v.irType->kind == MGLIR_TYPE_STRUCT) return true;
+    return v.irType->kind == MGLIR_TYPE_ARRAY && v.irType->elem_type &&
+           v.irType->elem_type->kind == MGLIR_TYPE_STRUCT;
+}
+
+inline void collectVaryingStructLeaves(const MGLIRType *ir,
+                                       const std::string &prefix,
+                                       std::vector<unsigned> &path,
+                                       std::vector<VaryingStructLeaf> &out)
+{
+    if (!ir) return;
+    if (ir->kind == MGLIR_TYPE_STRUCT) {
+        for (uint32_t i = 0; i < ir->member_count; i++) {
+            path.push_back(i);
+            collectVaryingStructLeaves(ir->members[i],
+                                       prefix + "_m" + std::to_string(i),
+                                       path, out);
+            path.pop_back();
+        }
+        return;
+    }
+    if (ir->kind == MGLIR_TYPE_ARRAY && ir->elem_type) {
+        uint32_t n = ir->array_size ? ir->array_size : 1u;
+        for (uint32_t el = 0; el < n; el++) {
+            path.push_back(el);
+            collectVaryingStructLeaves(ir->elem_type,
+                                       prefix + "_" + std::to_string(el),
+                                       path, out);
+            path.pop_back();
+        }
+        return;
+    }
+    if (ir->kind == MGLIR_TYPE_MATRIX) {
+        MType mt = typeFromIR(ir);
+        MType colTy = matrixColumnType(mt);
+        for (uint32_t c = 0; c < mt.cols; c++) {
+            path.push_back(c);
+            out.push_back({colTy, prefix + "_c" + std::to_string(c), path});
+            path.pop_back();
+        }
+        return;
+    }
+    out.push_back({typeFromIR(ir), prefix, path});
+}
+
+inline std::vector<VaryingStructLeaf> varyingStructLeaves(const VarSym &v)
+{
+    std::vector<VaryingStructLeaf> out;
+    std::vector<unsigned> path;
+    collectVaryingStructLeaves(v.irType, "", path, out);
+    return out;
+}
+
+inline uint32_t varyingStructArgCount(const VarSym &v, bool has_gs)
+{
+    uint32_t count = 0;
+    for (const VaryingStructLeaf &leaf : varyingStructLeaves(v))
+        count += uintUsesSplitFloatCarrier(leaf.type, has_gs) ? 2u : 1u;
+    return count;
+}
+
 /* GL's dFdy runs toward +y in window space; scale Metal's by the sign the
  * fragment parameters publish for the target's row order. */
 inline llvm::Value *applyDerivYSign(Codegen &cg, llvm::Value *dy)
@@ -613,6 +683,8 @@ struct AirMetadataContext {
     bool needsLodBias;
     bool needsSparseResidency;
     bool needsBindlessHeap;
+    bool useSamplerArgBuf;
+    uint32_t totalSamplerSlots;
     uint32_t tessCaptureStride;
     uint32_t vsXfbCaptureStride;
     llvm::LLVMContext &ctx;

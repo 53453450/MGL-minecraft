@@ -700,6 +700,23 @@ llvm::Value *arrayMemLValuePtr(
                              ity->kind == MGLIR_TYPE_MATRIX))
                 ity = nullptr;
         } else {
+            /* Single-component vector swizzle on an arrayMem element
+             * (e.g. `shared ivec4 arr[N]; atomicMax(arr[i].w, val);`). */
+            if (auto *vty = llvm::dyn_cast<llvm::FixedVectorType>(ty)) {
+                std::vector<uint32_t> comps;
+                if (pe->u.member.field &&
+                    swizzleIndices(pe->u.member.field, &comps) &&
+                    comps.size() == 1u && comps[0] < vty->getNumElements()) {
+                    llvm::Type *et = vty->getElementType();
+                    unsigned as = ptr->getType()->getPointerAddressSpace();
+                    ptr = cg.b->CreateBitCast(ptr, et->getPointerTo(as));
+                    ptr = cg.b->CreateInBoundsGEP(
+                        et, ptr, cg.b->getInt64(comps[0]));
+                    ty = et;
+                    ity = nullptr;
+                    continue;
+                }
+            }
             uint32_t fi = UINT32_MAX;
             if (ity && ity->kind == MGLIR_TYPE_STRUCT) {
                 for (uint32_t i = 0; i < ity->member_count; i++) {

@@ -150,8 +150,8 @@ int main(void)
     MGLFrontendState rfe;
     mglFeStateInit(&rfe, true);
     MGLFeTextureRef tex_refs[2] = {
-        {mglResourceIdMake(10u, 1u), mglResourceIdMake(20u, 1u), 0u, 0u, 0u},
-        {mglResourceIdMake(11u, 1u), mglResourceIdMake(21u, 1u), 3u, 1u, 0u},
+        {mglResourceIdMake(10u, 1u), mglResourceIdMake(20u, 1u), 0u, 0u, 0u, 0u},
+        {mglResourceIdMake(11u, 1u), mglResourceIdMake(21u, 1u), 3u, 2u, 1u, 0u},
     };
     MGLFeBufferRef buf_refs[1] = {
         {mglResourceIdMake(30u, 2u), 2u, 1u, 0u, 64u, 256u},

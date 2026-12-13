@@ -5410,6 +5410,9 @@ void engBindComputeResources(mgl::Renderer* r,
     if (rb) {
         const uint32_t tcount = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
             ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+        uint64_t cs_smp_ids[32] = {};
+        uint32_t cs_smp_count = 0u;
+        uint64_t cs_first_smp_id = 0u;
         for (uint32_t i = 0; i < tcount; ++i) {
             if (rb->texture_slots[i].stage != MGL_ABI_STAGE_CS) continue;
             if (rb->texture_slots[i].texture_id != MGL_RESOURCE_ID_INVALID) {
@@ -5422,10 +5425,26 @@ void engBindComputeResources(mgl::Renderer* r,
             if (rb->texture_slots[i].sampler_id != MGL_RESOURCE_ID_INVALID) {
                 void* sobj = mglResourceTableGetObject(res_tbl, rb->texture_slots[i].sampler_id);
                 if (sobj) {
-                    enc->setSamplerState(static_cast<MTL::SamplerState*>(sobj),
-                                         rb->texture_slots[i].metal_slot);
+                    MTL::SamplerState* smp = static_cast<MTL::SamplerState*>(sobj);
+                    const uint32_t sslot = rb->texture_slots[i].sampler_slot;
+                    if (sslot < MGL_SHADOW_MAX_SAMPLERS) {
+                        enc->setSamplerState(smp, sslot);
+                    }
+                    if (sslot < 32u) {
+                        const uint64_t sid = smp->gpuResourceID()._impl;
+                        cs_smp_ids[sslot] = sid;
+                        if (cs_first_smp_id == 0u) cs_first_smp_id = sid;
+                        if (sslot + 1u > cs_smp_count) cs_smp_count = sslot + 1u;
+                    }
                 }
             }
+        }
+        if (cs_smp_count > MGL_SHADOW_MAX_SAMPLERS) {
+            for (uint32_t k = 0u; k < cs_smp_count; ++k) {
+                if (cs_smp_ids[k] == 0u) cs_smp_ids[k] = cs_first_smp_id;
+            }
+            enc->setBytes(cs_smp_ids, cs_smp_count * sizeof(uint64_t),
+                          MGL_ABI_SAMPLER_TABLE_BUFFER_INDEX);
         }
         const uint32_t bcount = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
             ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
@@ -7211,6 +7230,9 @@ void* mglRenderRunVsCapture(void* vs_program,
         bool need_wrap = false;
         const uint32_t tc = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
             ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+        uint64_t vs_smp_ids[32] = {};
+        uint32_t vs_smp_count = 0u;
+        uint64_t vs_first_smp_id = 0u;
         for (uint32_t i = 0u; i < tc; ++i) {
             const MGLTextureBindingSlot& ts = rb->texture_slots[i];
             if (ts.stage != MGL_ABI_STAGE_VS) continue;
@@ -7221,8 +7243,27 @@ void* mglRenderRunVsCapture(void* vs_program,
             }
             if (ts.sampler_id != MGL_RESOURCE_ID_INVALID) {
                 void* ms = mglResourceTableGetObject(res_tbl, ts.sampler_id);
-                if (ms) mglEncoderShadowSetSampler(&cshadow, MGL_SHADOW_STAGE_VERTEX, ts.metal_slot, ms);
+                if (ms) {
+                    const uint32_t sslot = ts.sampler_slot;
+                    if (sslot < MGL_SHADOW_MAX_SAMPLERS) {
+                        mglEncoderShadowSetSampler(&cshadow, MGL_SHADOW_STAGE_VERTEX, sslot, ms);
+                    }
+                    if (sslot < 32u) {
+                        const uint64_t sid = static_cast<MTL::SamplerState*>(ms)->gpuResourceID()._impl;
+                        vs_smp_ids[sslot] = sid;
+                        if (vs_first_smp_id == 0u) vs_first_smp_id = sid;
+                        if (sslot + 1u > vs_smp_count) vs_smp_count = sslot + 1u;
+                    }
+                }
             }
+        }
+        if (vs_smp_count > MGL_SHADOW_MAX_SAMPLERS) {
+            for (uint32_t k = 0u; k < vs_smp_count; ++k) {
+                if (vs_smp_ids[k] == 0u) vs_smp_ids[k] = vs_first_smp_id;
+            }
+            mglEncoderShadowSetBytes(&cshadow, MGL_SHADOW_STAGE_VERTEX,
+                                     MGL_ABI_SAMPLER_TABLE_BUFFER_INDEX,
+                                     vs_smp_ids, vs_smp_count * sizeof(uint64_t));
         }
         const uint32_t bc = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
             ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
@@ -8706,6 +8747,9 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
         bool fs_need_wrap = false;
         const uint32_t tcount = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
             ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+        uint64_t fs_smp_ids[32] = {};
+        uint32_t fs_smp_count = 0u;
+        uint64_t fs_first_smp_id = 0u;
         for (uint32_t i = 0u; i < tcount; ++i) {
             const MGLTextureBindingSlot& ts = rb->texture_slots[i];
             if (ts.stage != MGL_ABI_STAGE_FS) continue;
@@ -8717,9 +8761,26 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
             }
             if (ts.sampler_id != MGL_RESOURCE_ID_INVALID) {
                 if (void* ms = mglResourceTableGetObject(res_tbl, ts.sampler_id)) {
-                    renc->setFragmentSamplerState(static_cast<MTL::SamplerState*>(ms), ts.metal_slot);
+                    MTL::SamplerState* smp = static_cast<MTL::SamplerState*>(ms);
+                    const uint32_t sslot = ts.sampler_slot;
+                    if (sslot < MGL_SHADOW_MAX_SAMPLERS) {
+                        renc->setFragmentSamplerState(smp, sslot);
+                    }
+                    if (sslot < 32u) {
+                        const uint64_t sid = smp->gpuResourceID()._impl;
+                        fs_smp_ids[sslot] = sid;
+                        if (fs_first_smp_id == 0u) fs_first_smp_id = sid;
+                        if (sslot + 1u > fs_smp_count) fs_smp_count = sslot + 1u;
+                    }
                 }
             }
+        }
+        if (fs_smp_count > MGL_SHADOW_MAX_SAMPLERS) {
+            for (uint32_t k = 0u; k < fs_smp_count; ++k) {
+                if (fs_smp_ids[k] == 0u) fs_smp_ids[k] = fs_first_smp_id;
+            }
+            renc->setFragmentBytes(fs_smp_ids, fs_smp_count * sizeof(uint64_t),
+                                   MGL_ABI_SAMPLER_TABLE_BUFFER_INDEX);
         }
         const uint32_t bcount = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
             ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;

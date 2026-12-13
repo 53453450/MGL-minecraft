@@ -120,6 +120,11 @@ typedef enum {
      * location is 1 (GLSL layout(binding=N) is not the Metal slot). */
     kMGLEmulatedMSPlaneBufferIndex = 1,
 
+    /* Metal 3 overflow sampler argument buffer (air.indirect_buffer).
+     * Used only when a FS/CS stage has > 16 active sampled textures
+     * (Metal caps direct [[sampler(N)]] slots at 16 per stage). */
+    kMGLSamplerTableBufferIndex = 21,
+
     /* ARB_bindless_texture BindlessHeap argument buffer (air.indirect_buffer).
      * Holds up to kMGLBindlessHeapCapacity texture/sampler/image slots; GL
      * handles index into this table.  Slot 22 stays clear of low UBO/SSBO
@@ -190,7 +195,7 @@ enum {
 
 #ifndef MGL_SAMPLER_WRAP_SLOT_DEFINED
 #define MGL_SAMPLER_WRAP_SLOT_DEFINED
-#define MGL_SAMPLER_WRAP_SLOT_COUNT 16
+#define MGL_SAMPLER_WRAP_SLOT_COUNT 32
 typedef struct MGLSamplerWrapSlot {
     int32_t wrap_s;
     int32_t wrap_t;

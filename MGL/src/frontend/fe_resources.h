@@ -14,7 +14,8 @@ extern "C" {
 typedef struct MGLFeTextureRef {
     MGLResourceId texture_id;
     MGLResourceId sampler_id;
-    uint16_t      metal_slot;
+    uint8_t       metal_slot;
+    uint8_t       sampler_slot;
     uint8_t       stage;
     uint8_t       flags;
 } MGLFeTextureRef;

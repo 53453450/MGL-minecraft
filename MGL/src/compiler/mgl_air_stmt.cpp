@@ -174,6 +174,16 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
             t.scalar = MGLIR_SCALAR_FLOAT;
             if (d->type && d->type->vec_size) t.vec = d->type->vec_size;
         }
+        /* GLSL 4.60 §4.2: evaluate initializer in the enclosing scope before
+         * binding the new local name (supports shadowing like
+         * `vec4 texelSize = vec4(texelSize, 1.0/texelSize);`). */
+        llvm::Value *initVal = nullptr;
+        MGLIRScalar initScalar = MGLIR_SCALAR_VOID;
+        if (d->init) {
+            initVal = deps.emitExpr(cg, d->init, mod, *locals);
+            if (!initVal) return;
+            initScalar = deps.exprType(cg, d->init, mod, *locals).scalar;
+        }
         (*locals)[d->name] = t;
         /* Track IR type for local structs so member ExtractValue can
          * resolve field indices (MType cannot represent structs). */
@@ -202,11 +212,8 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                 }
             }
         }
-        if (d->init) {
-            llvm::Value *v = deps.emitExpr(cg, d->init, mod, *locals);
-            if (!v) return;
-            v = coerceScalar(cg, v, t.scalar,
-                             deps.exprType(cg, d->init, mod, *locals).scalar);
+        if (initVal) {
+            llvm::Value *v = coerceScalar(cg, initVal, t.scalar, initScalar);
             if (needsLocalArrayMem(cg, d->name ? d->name : "", t) && d->name) {
                 llvm::Value *slot = ensureArrayMem(cg, d->name, t);
                 cg.b->CreateAlignedStore(v, slot, llvm::Align(4));

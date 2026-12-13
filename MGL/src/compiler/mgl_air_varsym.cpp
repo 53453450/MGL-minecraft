@@ -37,6 +37,24 @@ uint32_t varyingLocationSpan(const MType &t)
     return mglVaryingLocationSpan(t.isMatrix(), t.cols, t.isArray(), t.arr);
 }
 
+static uint32_t varyingLocationSpanIR(const MGLIRType *ir, const MType &fallback)
+{
+    if (!ir) return varyingLocationSpan(fallback);
+    if (ir->kind == MGLIR_TYPE_STRUCT) {
+        uint32_t total = 0;
+        for (uint32_t i = 0; i < ir->member_count; i++)
+            total += varyingLocationSpanIR(ir->members[i],
+                                           typeFromIR(ir->members[i]));
+        return total ? total : 1u;
+    }
+    if (ir->kind == MGLIR_TYPE_ARRAY && ir->elem_type &&
+        ir->elem_type->kind == MGLIR_TYPE_STRUCT) {
+        uint32_t n = ir->array_size ? ir->array_size : 1u;
+        return n * varyingLocationSpanIR(ir->elem_type, MType{});
+    }
+    return varyingLocationSpan(fallback);
+}
+
 uint32_t airAttribLocation(const char *name, const char *const *attrib_names,
                            int maxAttribs)
 {
@@ -113,9 +131,11 @@ void collectStageVarSyms(const MGLIRModule *mod, const MGLTranslationUnit *tu,
             s->location == UINT32_MAX) {
             continue;
         }
-        /* GS interface-block instances flatten into per-member VARYING
-         * symbols (block_name set); the struct-typed instance symbol
-         * itself carries no interface storage. */
+        /* Interface-block and inline-struct instances flatten into per-member
+         * VARYING symbols (block_name == s->name); the struct-typed instance
+         * symbol itself carries no interface storage.  Plain named-struct
+         * varyings (`out S v;`) are not flattened by sema and stay in syms so
+         * the backend expands their leaves across the stage boundary. */
         {
             const MGLIRType *it = s->type;
             bool structShaped =
@@ -125,7 +145,20 @@ void collectStageVarSyms(const MGLIRModule *mod, const MGLTranslationUnit *tu,
             if (!s->block_name && structShaped &&
                 (s->qualifiers & (MGL_AST_Q_IN | MGL_AST_Q_OUT)) &&
                 !(s->qualifiers & (MGL_AST_Q_UNIFORM | MGL_AST_Q_BUFFER))) {
-                continue;
+                bool flattened = s->is_io_block != 0;
+                if (!flattened && s->name) {
+                    for (uint32_t k = 0; k < mod->symbol_count; k++) {
+                        const MGLIRSymbol *ms = mod->symbols[k];
+                        if (ms && ms->block_name &&
+                            strcmp(ms->block_name, s->name) == 0) {
+                            flattened = true;
+                            break;
+                        }
+                    }
+                }
+                if (flattened) {
+                    continue;
+                }
             }
         }
         /* Flattened anonymous UBO/SSBO members (block_name set) are not
@@ -144,6 +177,7 @@ void collectStageVarSyms(const MGLIRModule *mod, const MGLTranslationUnit *tu,
         VarSym v;
         v.name = s->name;
         v.type = typeFromIR(s->type);
+        v.irType = s->type;
         v.location = s->location;
         v.locationExplicit = (s->location != UINT32_MAX);
         v.component = s->component;
@@ -156,6 +190,7 @@ void collectStageVarSyms(const MGLIRModule *mod, const MGLTranslationUnit *tu,
         v.isSample = (q & MGL_AST_Q_SAMPLE) != 0;
         v.isFlat = (q & MGL_AST_Q_FLAT) != 0;
         v.isNoPerspective = (q & MGL_AST_Q_NOPERSPECTIVE) != 0;
+        v.noSamplerState = (s->no_sampler_state != 0);
         if (q & MGL_AST_Q_UNIFORM) {
             const MGLIRType *ut = s->type;
             if (ut->kind == MGLIR_TYPE_ARRAY && ut->elem_type)
@@ -291,13 +326,13 @@ void assignStageVarSymLocations(std::vector<VarSym> &syms, int stage,
                     v.location = want;
             }
             if (v.location == UINT32_MAX) v.location = next;
-            next = std::max(next, v.location + varyingLocationSpan(v.type));
+            next = std::max(next, v.location + varyingLocationSpanIR(v.irType, v.type));
         }
         if (output) {
             uint32_t &next = v.isPatch
                 ? nextPatchOutputLocation : nextOutputLocation;
             if (v.location == UINT32_MAX) v.location = next;
-            next = std::max(next, v.location + varyingLocationSpan(v.type));
+            next = std::max(next, v.location + varyingLocationSpanIR(v.irType, v.type));
         }
     }
     /* GS-expansion passthrough VS tags outputs as mgl_loc_N using the
@@ -348,9 +383,9 @@ uint32_t stageRecordStride(const std::vector<VarSym> &syms, VarSym::Kind kind,
         if (v.kind != kind || v.isPatch != patch ||
             v.location == UINT32_MAX) continue;
         uint64_t end = patch
-            ? ((uint64_t)v.location + varyingLocationSpan(v.type)) * 16u
+            ? ((uint64_t)v.location + varyingLocationSpanIR(v.irType, v.type)) * 16u
             : (uint64_t)baseStride +
-              ((uint64_t)v.location + varyingLocationSpan(v.type)) * 16u;
+              ((uint64_t)v.location + varyingLocationSpanIR(v.irType, v.type)) * 16u;
         if (end > UINT32_MAX) return 0u;
         stride = std::max(stride, (uint32_t)end);
     }

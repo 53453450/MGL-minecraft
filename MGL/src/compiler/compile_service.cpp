@@ -332,7 +332,10 @@ struct MGLCompileService {
 
 uint64_t mglCompileServiceComputeKey(const MGLCompileJobDesc* desc) {
     if (!desc) return 0u;
+    /* Bump kCompilerCacheEpoch whenever builtin limits or AIR ABI change. */
+    static const uint32_t kCompilerCacheEpoch = 4u;
     uint64_t h = 14695981039346656037ull;
+    h = fnv1a64(&kCompilerCacheEpoch, sizeof(kCompilerCacheEpoch), h);
     h = fnv1a64(&desc->stage, sizeof(desc->stage), h);
     h = fnv1a64(&desc->flags, sizeof(desc->flags), h);
     h = fnv1a64(&desc->abi_version, sizeof(desc->abi_version), h);

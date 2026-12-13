@@ -235,7 +235,7 @@ static void bindStageResourcesCompute(MTL::ComputeCommandEncoder *cenc,
         }
         if (ts.sampler_id != MGL_RESOURCE_ID_INVALID) {
             if (void *ms = mglResourceTableGetObject(res_tbl, ts.sampler_id)) {
-                cenc->setSamplerState(static_cast<MTL::SamplerState *>(ms), ts.metal_slot);
+                cenc->setSamplerState(static_cast<MTL::SamplerState *>(ms), ts.sampler_slot);
             }
         }
     }
@@ -271,7 +271,7 @@ static void bindStageResourcesVertex(MTL::RenderCommandEncoder *renc,
         }
         if (ts.sampler_id != MGL_RESOURCE_ID_INVALID) {
             if (void *ms = mglResourceTableGetObject(res_tbl, ts.sampler_id)) {
-                renc->setVertexSamplerState(static_cast<MTL::SamplerState *>(ms), ts.metal_slot);
+                renc->setVertexSamplerState(static_cast<MTL::SamplerState *>(ms), ts.sampler_slot);
             }
         }
     }

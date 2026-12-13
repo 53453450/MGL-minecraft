@@ -2507,9 +2507,24 @@ MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
     case MGL_EXPR_ASSIGN:
         t = exprType(cg, e->u.binary.lhs, mod, locals);
         break;
-    case MGL_EXPR_TERNARY:
-        t = exprType(cg, e->u.ternary.then, mod, locals);
+    case MGL_EXPR_TERNARY: {
+        MType tt = exprType(cg, e->u.ternary.then, mod, locals);
+        MType et = exprType(cg, e->u.ternary.else_, mod, locals);
+        if (tt.scalar != et.scalar) {
+            if (et.scalar == MGLIR_SCALAR_DOUBLE ||
+                (et.scalar == MGLIR_SCALAR_FLOAT &&
+                 tt.scalar != MGLIR_SCALAR_DOUBLE) ||
+                (et.scalar == MGLIR_SCALAR_UINT &&
+                 tt.scalar == MGLIR_SCALAR_INT) ||
+                (et.scalar == MGLIR_SCALAR_UINT64 &&
+                 tt.scalar == MGLIR_SCALAR_INT64)) {
+                t = et;
+                break;
+            }
+        }
+        t = tt;
         break;
+    }
     default:
         break;
     }

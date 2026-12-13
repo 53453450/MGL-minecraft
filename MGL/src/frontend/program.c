@@ -446,6 +446,7 @@ void mglFreeProgram(GLMContext ctx, Program *ptr)
         ptr->builtin_program_output_count[s] = 0;
     }
 
+    free(ptr->info_log);
     free(ptr->debug_label);
     free(ptr);
 }
@@ -1395,7 +1396,14 @@ GLint  mglGetAttribLocation(GLMContext ctx, GLuint program, const GLchar *name)
 void mglGetProgramiv(GLMContext ctx, GLuint program, GLenum pname, GLint *params)
 {
     Program *pptr = findProgram(ctx, program);
-    ERROR_CHECK_RETURN(pptr, GL_INVALID_VALUE);
+    if (!pptr) {
+        if (findShader(ctx, program)) {
+            ERROR_RETURN(GL_INVALID_OPERATION);
+            return;
+        }
+        ERROR_RETURN(GL_INVALID_VALUE);
+        return;
+    }
     
     switch (pname) {
         case GL_LINK_STATUS:
@@ -1414,7 +1422,9 @@ void mglGetProgramiv(GLMContext ctx, GLuint program, GLenum pname, GLint *params
                           ? GL_TRUE : GL_FALSE;
             break;
         case GL_INFO_LOG_LENGTH:
-            *params = 0;  /* No info log for now */
+            *params = (pptr->info_log && pptr->info_log[0])
+                          ? (GLint)strlen(pptr->info_log) + 1
+                          : 0;
             break;
         case GL_ATTACHED_SHADERS:
             {
@@ -1557,17 +1567,59 @@ void mglGetProgramiv(GLMContext ctx, GLuint program, GLenum pname, GLint *params
     }
 }
 
+void mglProgramClearInfoLog(Program *pptr)
+{
+    if (!pptr) {
+        return;
+    }
+    free(pptr->info_log);
+    pptr->info_log = NULL;
+}
+
+void mglProgramSetInfoLog(Program *pptr, const char *msg)
+{
+    if (!pptr) {
+        return;
+    }
+    free(pptr->info_log);
+    pptr->info_log = (msg && msg[0]) ? strdup(msg) : NULL;
+}
+
 void mglGetProgramInfoLog(GLMContext ctx, GLuint program, GLsizei bufSize, GLsizei *length, GLchar *infoLog)
 {
+    /* GL 4.6 §7.14: INVALID_VALUE if bufSize < 0 or program is neither a
+     * program nor a shader; INVALID_OPERATION if program is a shader object. */
+    if (bufSize < 0) {
+        ERROR_RETURN(GL_INVALID_VALUE);
+        return;
+    }
     Program *pptr = findProgram(ctx, program);
-    ERROR_CHECK_RETURN(pptr, GL_INVALID_VALUE);
-    
-    /* For now, always return an empty info log */
-    if (bufSize > 0 && infoLog) {
-        infoLog[0] = '\0';
+    if (!pptr) {
+        if (searchHashTable(&(ctx->objects.shader_table), program)) {
+            ERROR_RETURN(GL_INVALID_OPERATION);
+        } else {
+            ERROR_RETURN(GL_INVALID_VALUE);
+        }
+        return;
+    }
+
+    const char *src = pptr->info_log ? pptr->info_log : "";
+    size_t n = strlen(src);
+    if (!infoLog || bufSize <= 0) {
         if (length) {
             *length = 0;
         }
+        return;
+    }
+    if (n >= (size_t)bufSize) {
+        n = (size_t)bufSize - 1u;
+    }
+    if (n > 0u) {
+        memcpy(infoLog, src, n);
+    }
+    infoLog[n] = '\0';
+    if (length) {
+        *length = (GLsizei)n;
     }
 }
 

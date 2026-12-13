@@ -63,10 +63,9 @@ static void mglApplyES32Limits(GLMContext glm_ctx)
     v->max_varying_vectors = 16;
     v->max_vertex_output_components = 64;
     v->max_fragment_input_components = 64;
-    v->max_texture_image_units = 16;
-    v->max_vertex_texture_image_units = 16;
-    v->max_combined_texture_image_units =
-        TEXTURE_UNITS < 80 ? TEXTURE_UNITS : 80;
+    v->max_texture_image_units = 32;
+    v->max_vertex_texture_image_units = 32;
+    v->max_combined_texture_image_units = TEXTURE_UNITS;
     v->max_texture_size = 16384;
     v->max_cube_map_texture_size = 16384;
     v->max_3d_texture_size = 2048;
@@ -96,7 +95,7 @@ static void mglApplyES32Limits(GLMContext glm_ctx)
     v->max_geometry_output_vertices = 256;
     v->max_geometry_total_output_components = 1024;
     v->max_geometry_shader_invocations = 32;
-    v->max_geometry_texture_image_units = 16;
+    v->max_geometry_texture_image_units = 32;
     v->max_geometry_uniform_components = 1024;
     v->max_tess_gen_level = 64;
     v->max_patch_vertices = 32;
@@ -108,7 +107,7 @@ static void mglApplyES32Limits(GLMContext glm_ctx)
     v->max_compute_work_group_size[1] = 1024;
     v->max_compute_work_group_size[2] = 256;
     v->max_compute_uniform_blocks = 14;
-    v->max_compute_texture_image_units = 16;
+    v->max_compute_texture_image_units = 32;
     v->max_compute_uniform_components = 1024;
     v->max_dual_source_draw_buffers = 0;
 }
@@ -321,14 +320,16 @@ void getMacOSDefaults(GLMContext glm_ctx)
         glm_ctx->state.var.color_writemask[0][3] = GL_TRUE;
     }
     glm_ctx->state.max_vertex_attribs = MAX_ATTRIBS; // MGL supports up to MAX_ATTRIBS (Metal vertex attr budget)
-    glm_ctx->state.var.max_texture_image_units = 16;
+    glm_ctx->state.var.max_texture_image_units = 32;
     glm_ctx->state.var.max_fragment_uniform_components = 4096;
     glm_ctx->state.var.max_vertex_uniform_components = 4096;
     glm_ctx->state.var.max_varying_floats = 64;
-    glm_ctx->state.var.max_vertex_texture_image_units = 16;
+    glm_ctx->state.var.max_vertex_texture_image_units = 32;
     /* Keep the advertised limit aligned with the compile-time resource
-     * limit. Metal argument slots are remapped independently from GL units. */
-    glm_ctx->state.var.max_combined_texture_image_units = TEXTURE_UNITS < 80 ? TEXTURE_UNITS : 80;
+     * limit (32 per VS/GS/FS/CS stage, 16 TCS/TES; combined capped at
+     * TEXTURE_UNITS = 128). Metal argument slots are remapped independently
+     * from GL units and >16 samplers spill to the Metal 3 indirect table. */
+    glm_ctx->state.var.max_combined_texture_image_units = TEXTURE_UNITS;
     glGetIntegerv(GL_STENCIL_BACK_REF,&glm_ctx->state.var.stencil_back_ref);
     glGetIntegerv(GL_STENCIL_BACK_VALUE_MASK,&glm_ctx->state.var.stencil_back_value_mask);
     glGetIntegerv(GL_STENCIL_BACK_WRITEMASK,&glm_ctx->state.var.stencil_back_writemask);
@@ -384,7 +385,7 @@ void getMacOSDefaults(GLMContext glm_ctx)
     glGetIntegerv(GL_MAX_COMBINED_GEOMETRY_UNIFORM_COMPONENTS,&glm_ctx->state.var.max_combined_geometry_uniform_components);
     glGetIntegerv(GL_MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS,&glm_ctx->state.var.max_combined_fragment_uniform_components);
     glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT,&glm_ctx->state.var.uniform_buffer_offset_alignment);
-    glGetIntegerv(GL_MAX_GEOMETRY_TEXTURE_IMAGE_UNITS,&glm_ctx->state.var.max_geometry_texture_image_units);
+    glm_ctx->state.var.max_geometry_texture_image_units = 32;
     glGetIntegerv(GL_MAX_GEOMETRY_UNIFORM_COMPONENTS,&glm_ctx->state.var.max_geometry_uniform_components);
     glGetIntegerv(GL_MAX_VERTEX_OUTPUT_COMPONENTS,&glm_ctx->state.var.max_vertex_output_components);
     glGetIntegerv(GL_MAX_GEOMETRY_INPUT_COMPONENTS,&glm_ctx->state.var.max_geometry_input_components);
@@ -451,8 +452,8 @@ void getMacOSDefaults(GLMContext glm_ctx)
     glGetIntegerv(GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS,&glm_ctx->state.var.max_compute_texture_image_units);
     if (glm_ctx->state.var.max_compute_texture_image_units == 0 ||
         glm_ctx->state.var.max_compute_texture_image_units == 0x01010101u ||
-        glm_ctx->state.var.max_compute_texture_image_units > 16u) {
-        glm_ctx->state.var.max_compute_texture_image_units = 16u;
+        glm_ctx->state.var.max_compute_texture_image_units > 32u) {
+        glm_ctx->state.var.max_compute_texture_image_units = 32u;
     }
     glGetIntegerv(GL_MAX_COMPUTE_UNIFORM_COMPONENTS,&glm_ctx->state.var.max_compute_uniform_components);
     glGetIntegerv(GL_MAX_COMPUTE_ATOMIC_COUNTER_BUFFERS,&glm_ctx->state.var.max_compute_atomic_counter_buffers);

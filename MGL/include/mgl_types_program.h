@@ -491,6 +491,7 @@ typedef struct Program_t {
      * in this program mutates. Used by inline plain-uniform snapshotting to
      * split batches cleanly when glUniform* updates values without flushing. */
     uint32_t plain_uniform_mutation_epoch;
+    char *info_log;
     char *debug_label;
 } Program;
 /* Per-object dirty flags for Program and Shader records. */

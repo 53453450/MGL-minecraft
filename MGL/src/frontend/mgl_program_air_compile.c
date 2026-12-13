@@ -60,6 +60,8 @@
 #include <stdbool.h>
 
 
+extern void mglProgramSetInfoLog(Program *pptr, const char *msg);
+
 static int mglAirCompileStageVariantFromRecipe(
     Program *program, int stage, MGLShaderVariantKey key,
     const struct MGLStageCompileRecipe *recipe,
@@ -322,6 +324,11 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
         fprintf(stderr,
                 "MGL WARNING: AIR compile failed program %u stage %d: %s\n",
                 pptr->name, stage, err);
+        if (err[0]) {
+            mglProgramSetInfoLog(pptr, err);
+        } else {
+            mglProgramSetInfoLog(pptr, "AIR stage compilation failed");
+        }
         /* MGL_DUMP_FAILED_SRC=1 leaves the exact source that failed next to the
          * message; reproducing a codegen error offline needs the text, and the
          * CTS side only has the test's builder. */
@@ -354,6 +361,8 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
             fprintf(stderr, "MGL DIAG subroutine table validate failed "
                     "program=%u stage=%d err=[%s]\n",
                     (unsigned)pptr->name, stage, sub_err);
+            mglProgramSetInfoLog(pptr, sub_err[0] ? sub_err
+                                                  : "subroutine validation failed");
             mglShaderFree(bytes);
             for (int ai = 0; ai < MAX_ATTRIBS; ai++) {
                 free((void *)attrib_snapshot[ai]);
@@ -649,6 +658,8 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
     free(merged_src);
     return 1;
 }
+
+extern void mglProgramSetInfoLog(Program *pptr, const char *msg);
 
 static int mglAirCompileStageVariantFromRecipe(
     Program *program, int stage, MGLShaderVariantKey key,

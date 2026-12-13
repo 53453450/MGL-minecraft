@@ -25,6 +25,7 @@ void mglFeBuildResourcesBlock(MGLFrontendState *state,
             next.texture_slots[i].texture_id = textures[i].texture_id;
             next.texture_slots[i].sampler_id = textures[i].sampler_id;
             next.texture_slots[i].metal_slot = textures[i].metal_slot;
+            next.texture_slots[i].sampler_slot = textures[i].sampler_slot;
             next.texture_slots[i].stage = textures[i].stage;
             next.texture_slots[i].flags = textures[i].flags;
         }

@@ -772,8 +772,19 @@ static uint32_t air_reflect_io_span(const MGLIRType *t, int strip_invocation)
         t->elem_type) {
         t = t->elem_type;
     }
+    if (t->kind == MGLIR_TYPE_STRUCT) {
+        uint32_t total = 0u;
+        for (uint32_t i = 0u; i < t->member_count; i++) {
+            total += air_reflect_io_span(t->members[i], 0);
+        }
+        return total ? total : 1u;
+    }
     if (t->kind == MGLIR_TYPE_ARRAY) {
         const MGLIRType *e = t->elem_type;
+        if (e && e->kind == MGLIR_TYPE_STRUCT) {
+            uint32_t n = t->array_size ? t->array_size : 1u;
+            return n * air_reflect_io_span(e, 0);
+        }
         int is_matrix = e && e->kind == MGLIR_TYPE_MATRIX;
         uint32_t cols = is_matrix ? e->cols : 0u;
         return mglVaryingLocationSpan(is_matrix, cols, 1, t->array_size);
@@ -1313,20 +1324,21 @@ static int mglAirReflectModuleImpl(
                         const int is_buf =
                             leaf && leaf->kind == MGLIR_TYPE_SAMPLER &&
                             leaf->tex_kind == MGLIR_TEX_BUFFER;
+                        const int no_smp = is_buf || (s->no_sampler_state != 0);
                         last->has_combined_sampler =
-                            is_buf ? GL_FALSE : GL_TRUE;
+                            no_smp ? GL_FALSE : GL_TRUE;
                         last->combined_sampler_binding =
-                            is_buf ? 0u : sampler_binding;
+                            no_smp ? 0u : sampler_binding;
                         last->uniform_location =
                             (s->location != UINT32_MAX)
                                 ? (GLint)s->location
                                 : mglSyntheticSamplerUniformLocation(
                                       stage, _SAMPLED_IMAGE_RES,
-                                      sampler_binding);
+                                      texture_binding);
                         GLuint elements = mglAirGLArraySizeFromIR(t);
                         if (elements < 1u) elements = 1u;
                         texture_binding += elements;
-                        if (!is_buf)
+                        if (!no_smp)
                             sampler_binding += elements;
                     }
                 } else if (base_t && base_t->kind == MGLIR_TYPE_STRUCT &&
@@ -1444,15 +1456,30 @@ static int mglAirReflectModuleImpl(
         uint32_t q = s->qualifiers;
         GLuint location = s->location != UINT32_MAX ? s->location : UINT32_MAX;
 
-        /* Interface-block instances flatten into per-member varying
-         * symbols (each with block_name set); the struct-typed instance
-         * symbol itself is not an interface resource. */
-        if (!s->block_name && (q & (MGL_AST_Q_IN | MGL_AST_Q_OUT)) &&
+        /* Interface-block and inline-struct instances flatten into per-member
+         * varying symbols (each with block_name == s->name); the struct-typed
+         * instance symbol itself is not an interface resource.  Plain
+         * named-struct varyings (`out S v;`) are not flattened by sema. */
+        if (!s->block_name &&
+            (q & (MGL_AST_Q_IN | MGL_AST_Q_OUT)) &&
             !(q & (MGL_AST_Q_UNIFORM | MGL_AST_Q_BUFFER)) &&
             (t->kind == MGLIR_TYPE_STRUCT ||
              (t->kind == MGLIR_TYPE_ARRAY && t->elem_type &&
               t->elem_type->kind == MGLIR_TYPE_STRUCT))) {
-            continue;
+            int flattened = s->is_io_block != 0;
+            if (!flattened && s->name) {
+                for (uint32_t k = 0u; k < mod->symbol_count; k++) {
+                    const MGLIRSymbol *ms = mod->symbols[k];
+                    if (ms && ms->block_name &&
+                        strcmp(ms->block_name, s->name) == 0) {
+                        flattened = 1;
+                        break;
+                    }
+                }
+            }
+            if (flattened) {
+                continue;
+            }
         }
 
         if (q & MGL_AST_Q_UNIFORM) {

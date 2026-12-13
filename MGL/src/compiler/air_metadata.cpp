@@ -700,6 +700,8 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
     const bool needsLodBias = mc.needsLodBias;
     const bool needsSparseResidency = mc.needsSparseResidency;
     const bool needsBindlessHeap = mc.needsBindlessHeap;
+    const bool useSamplerArgBuf = mc.useSamplerArgBuf;
+    const uint32_t totalSamplerSlots = mc.totalSamplerSlots;
     const uint32_t tessCaptureStride = mc.tessCaptureStride;
     const uint32_t vsXfbCaptureStride = mc.vsXfbCaptureStride;
     llvm::LLVMContext &ctx = mc.ctx;
@@ -1406,7 +1408,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 llvm::MDString::get(ctx, sampledType.c_str()),
                 llvm::MDString::get(ctx, "air.arg_name"),
                 llvm::MDString::get(ctx, elementName.c_str())}));
-            if (!isBuf) {
+            if (!isBuf && !v.noSamplerState && !useSamplerArgBuf) {
                 argNodes.push_back(llvm::MDNode::get(ctx, {
                     llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                         llvm::Type::getInt32Ty(ctx), texArg++)),
@@ -1822,7 +1824,19 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             if (v.kind != VarSym::VARYING) continue;
             const bool forceFlat = v.isFlat;
             const bool noPersp = v.isNoPerspective;
-            if (uintUsesSplitFloatCarrier(v.type, has_gs)) {
+            if (isStructVarying(v)) {
+                std::string baseTag = varyingIfaceTag(v, 0, has_gs);
+                for (const VaryingStructLeaf &leaf : varyingStructLeaves(v)) {
+                    std::string tag = baseTag + leaf.suffix;
+                    if (uintUsesSplitFloatCarrier(leaf.type, has_gs)) {
+                        emitFSVarying(tag + "_lo", leaf.type, mArgSlot++, true);
+                        emitFSVarying(tag + "_hi", leaf.type, mArgSlot++, true);
+                    } else {
+                        emitFSVarying(tag, leaf.type, mArgSlot++, forceFlat,
+                                      noPersp);
+                    }
+                }
+            } else if (uintUsesSplitFloatCarrier(v.type, has_gs)) {
                 std::string tag = varyingIfaceTag(v, 0, has_gs);
                 emitFSVarying(tag + "_lo", v.type, mArgSlot++, true);
                 emitFSVarying(tag + "_hi", v.type, mArgSlot++, true);
@@ -2254,7 +2268,39 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
              * vertex_output per location, with the location-ordered interface
              * name the FS side recomputes from the same rule (varyingExpansion).
              * A scalar uint keeps its two-lane split. */
-            if (uintUsesSplitFloatCarrier(v->type, ifaceGs)) {
+            if (isStructVarying(*v)) {
+                std::string baseTag = varyingIfaceTag(*v, 0, ifaceGs);
+                for (const VaryingStructLeaf &leaf : varyingStructLeaves(*v)) {
+                    std::string tag = baseTag + leaf.suffix;
+                    if (uintUsesSplitFloatCarrier(leaf.type, ifaceGs)) {
+                        MType outTy = floatCarrierType(leaf.type);
+                        outNodes.push_back(llvm::MDNode::get(ctx, {
+                            llvm::MDString::get(ctx, "air.vertex_output"),
+                            llvm::MDString::get(ctx, airGenerated(tag + "_lo", outTy)),
+                            llvm::MDString::get(ctx, "air.arg_type_name"),
+                            llvm::MDString::get(ctx, mslTypeName(outTy)),
+                            llvm::MDString::get(ctx, "air.arg_name"),
+                            llvm::MDString::get(ctx, tag + "_lo")}));
+                        outNodes.push_back(llvm::MDNode::get(ctx, {
+                            llvm::MDString::get(ctx, "air.vertex_output"),
+                            llvm::MDString::get(ctx, airGenerated(tag + "_hi", outTy)),
+                            llvm::MDString::get(ctx, "air.arg_type_name"),
+                            llvm::MDString::get(ctx, mslTypeName(outTy)),
+                            llvm::MDString::get(ctx, "air.arg_name"),
+                            llvm::MDString::get(ctx, tag + "_hi")}));
+                    } else {
+                        const MType outTy =
+                            varyingFieldType(leaf.type, ifaceGs);
+                        outNodes.push_back(llvm::MDNode::get(ctx, {
+                            llvm::MDString::get(ctx, "air.vertex_output"),
+                            llvm::MDString::get(ctx, airGenerated(tag, outTy)),
+                            llvm::MDString::get(ctx, "air.arg_type_name"),
+                            llvm::MDString::get(ctx, mslTypeName(outTy)),
+                            llvm::MDString::get(ctx, "air.arg_name"),
+                            llvm::MDString::get(ctx, tag)}));
+                    }
+                }
+            } else if (uintUsesSplitFloatCarrier(v->type, ifaceGs)) {
                 std::string tag = varyingIfaceTag(*v, 0, ifaceGs);
                 MType outTy = floatCarrierType(v->type);
                 outNodes.push_back(llvm::MDNode::get(ctx, {
@@ -2391,7 +2437,8 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             (needsSamplerWrapBuf ? 1u : 0u) -
             (needsLodBias ? 1u : 0u) -
             (needsSparseResidency ? 1u : 0u) -
-            (needsBindlessHeap ? 1u : 0u);
+            (needsBindlessHeap ? 1u : 0u) -
+            (useSamplerArgBuf ? 1u : 0u);
         argNodes.push_back(llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(
                 llvm::ConstantInt::get(i32, cullParamsArg)),
@@ -2422,8 +2469,10 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
         const unsigned drawTail = needsDrawParams ? 1u : 0u;
         const unsigned sparseTail = needsSparseResidency ? 1u : 0u;
         const unsigned bindlessTail = needsBindlessHeap ? 1u : 0u;
+        const unsigned smpTableTail = useSamplerArgBuf ? 1u : 0u;
         const unsigned tail =
-            wrapTail + drawTail + lodBiasTail + sparseTail + bindlessTail;
+            wrapTail + drawTail + lodBiasTail + sparseTail + bindlessTail +
+            smpTableTail;
         argNodes.push_back(llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                 llvm::Type::getInt32Ty(ctx),
@@ -2457,7 +2506,8 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             argNodes.push_back(llvm::MDNode::get(ctx, {
                 llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                     i32, (unsigned)paramTys.size() - 1u - wrapTail -
-                             lodBiasTail - sparseTail - bindlessTail)),
+                             lodBiasTail - sparseTail - bindlessTail -
+                             smpTableTail)),
                 llvm::MDString::get(ctx, "air.buffer"),
                 llvm::MDString::get(ctx, "air.location_index"),
                 llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
@@ -2481,10 +2531,11 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
         const unsigned lodBiasTail = needsLodBias ? 1u : 0u;
         const unsigned sparseTail = needsSparseResidency ? 1u : 0u;
         const unsigned bindlessTail = needsBindlessHeap ? 1u : 0u;
+        const unsigned smpTableTail = useSamplerArgBuf ? 1u : 0u;
         argNodes.push_back(llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                 i32, (unsigned)paramTys.size() - 1u - lodBiasTail - sparseTail -
-                         bindlessTail)),
+                         bindlessTail - smpTableTail)),
             llvm::MDString::get(ctx, "air.buffer"),
             llvm::MDString::get(ctx, "air.location_index"),
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
@@ -2507,7 +2558,8 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                 i32, (unsigned)paramTys.size() - 1u -
                          (needsSparseResidency ? 1u : 0u) -
-                         (needsBindlessHeap ? 1u : 0u))),
+                         (needsBindlessHeap ? 1u : 0u) -
+                         (useSamplerArgBuf ? 1u : 0u))),
             llvm::MDString::get(ctx, "air.buffer"),
             llvm::MDString::get(ctx, "air.location_index"),
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
@@ -2531,7 +2583,8 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
         argNodes.push_back(llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                 i32, (unsigned)paramTys.size() - 1u -
-                         (needsBindlessHeap ? 1u : 0u))),
+                         (needsBindlessHeap ? 1u : 0u) -
+                         (useSamplerArgBuf ? 1u : 0u))),
             llvm::MDString::get(ctx, "air.buffer"),
             llvm::MDString::get(ctx, "air.location_index"),
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
@@ -2661,7 +2714,8 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             dcubeIndirect});
         argNodes.push_back(llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                i32, (unsigned)paramTys.size() - 1u)),
+                i32, (unsigned)paramTys.size() - 1u -
+                         (useSamplerArgBuf ? 1u : 0u))),
             llvm::MDString::get(ctx, "air.indirect_buffer"),
             llvm::MDString::get(ctx, "air.buffer_size"),
             llvm::ConstantAsMetadata::get(
@@ -2684,6 +2738,56 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             llvm::MDString::get(ctx, "mgl.BindlessHeap"),
             llvm::MDString::get(ctx, "air.arg_name"),
             llvm::MDString::get(ctx, "mgl_bindless_heap")}));
+    }
+    if (useSamplerArgBuf && totalSamplerSlots > 0u) {
+        llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
+        const unsigned tableBytes = totalSamplerSlots * 8u;
+        const std::string arrTypeName =
+            "array<sampler, " + std::to_string(totalSamplerSlots) + ">";
+        auto *smpIndirect = llvm::MDNode::get(ctx, {
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 0)),
+            llvm::MDString::get(ctx, "air.sampler"),
+            llvm::MDString::get(ctx, "air.location_index"),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 0)),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, totalSamplerSlots)),
+            llvm::MDString::get(ctx, "air.arg_type_name"),
+            llvm::MDString::get(ctx, arrTypeName.c_str()),
+            llvm::MDString::get(ctx, "air.arg_name"),
+            llvm::MDString::get(ctx, "s")});
+        auto *sti = llvm::MDNode::get(ctx, {
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 0)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, tableBytes)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 0)),
+            llvm::MDString::get(ctx, arrTypeName.c_str()),
+            llvm::MDString::get(ctx, "s"),
+            llvm::MDString::get(ctx, "air.indirect_argument"),
+            smpIndirect});
+        argNodes.push_back(llvm::MDNode::get(ctx, {
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+                i32, (unsigned)paramTys.size() - 1u)),
+            llvm::MDString::get(ctx, "air.indirect_buffer"),
+            llvm::MDString::get(ctx, "air.buffer_size"),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, tableBytes)),
+            llvm::MDString::get(ctx, "air.location_index"),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+                i32, kMGLSamplerTableBufferIndex)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
+            llvm::MDString::get(ctx, "air.read"),
+            llvm::MDString::get(ctx, "air.address_space"),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 2)),
+            llvm::MDString::get(ctx, "air.struct_type_info"),
+            sti,
+            llvm::MDString::get(ctx, "air.arg_type_size"),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, tableBytes)),
+            llvm::MDString::get(ctx, "air.arg_type_align_size"),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 8)),
+            llvm::MDString::get(ctx, "air.arg_type_name"),
+            llvm::MDString::get(ctx, "MglSamplerTable"),
+            llvm::MDString::get(ctx, "air.arg_name"),
+            llvm::MDString::get(ctx, "mgl_sampler_table")}));
     }
     /* Metal expects the argument list ordered by parameter index; the
      * emission order above mixes buffers and value args (e.g. a fragment
