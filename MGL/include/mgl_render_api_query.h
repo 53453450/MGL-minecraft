@@ -123,8 +123,6 @@ typedef struct MGLRenderCapabilityState_t {
     uint32_t conservative_cpu_cache_mode;
 } MGLRenderCapabilityState;
 
-
-
 uint32_t mglRenderErrorInvalidOperation(void);
 
 uint32_t mglRenderErrorInvalidValue(void);
@@ -173,7 +171,6 @@ int mglRenderPendingEventPrepare(MGLPendingEventOwner *owner_handle, int sync_na
 
 int mglRenderPendingEventDetach(MGLPendingEventOwner *owner_handle, int *sync_name_out, void **event_out);
 
-
 /* Renderer initialization state as a C ABI value, never a borrowed object. */
 int mglRenderIsInitialized(void);
 
@@ -200,7 +197,6 @@ void mglRenderBeginSampleQueryCallback(GLMContext glm_ctx,
                                           unsigned int target);
 
 uint64_t mglRenderEndSampleQueryCallback(GLMContext glm_ctx);
-
 
 int mglRenderIsValidGLCompareFunction(uint32_t func);
 
@@ -249,8 +245,6 @@ int mglRenderIsEmulatedMSColorTexture(uint32_t target, int32_t samples);
 int mglRenderIsEmulatedMSPlaneTarget(uint32_t target, int32_t samples);
 
 int mglRenderGetFboMatchCache(MGLRenderPassIdentityOwner *owner, MGLRenderFboMatchCacheState *cache_out);
-
-int mglRenderGetRenderTargetSizeOwner(MGLRenderPassStateOwner *owner, uint64_t *width_out, uint64_t *height_out);
 
 #ifdef __cplusplus
 }

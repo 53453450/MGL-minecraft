@@ -652,55 +652,6 @@ void mglEncoderShadowDrawIndexedPrimitivesIndirect(MGLEncoderShadow* shadow,
 #endif
 }
 
-void mglEncoderShadowSetTessellationFactorBuffer(MGLEncoderShadow* shadow,
-                                                 const void* mtl_factor_buffer,
-                                                 uint64_t offset,
-                                                 uint64_t instance_stride) {
-    if (!shadow || !mtl_factor_buffer) return;
-#ifndef MGL_ENCODER_SHADOW_DRY_RUN
-    if (auto* enc = asEncoder(shadow->encoder)) {
-        enc->setTessellationFactorBuffer(
-            static_cast<const MTL::Buffer*>(mtl_factor_buffer),
-            offset, instance_stride);
-    }
-#else
-    (void)offset;
-    (void)instance_stride;
-#endif
-}
-
-void mglEncoderShadowDrawPatches(MGLEncoderShadow* shadow,
-                                 uint32_t control_point_count,
-                                 uint32_t patch_start,
-                                 uint32_t patch_count,
-                                 const void* mtl_patch_index_buffer,
-                                 uint64_t patch_index_buffer_offset,
-                                 uint32_t instance_count,
-                                 uint32_t base_instance) {
-    if (!shadow || control_point_count == 0u || patch_count == 0u ||
-        instance_count == 0u) {
-        return;
-    }
-    if (shadow->encoder && !shadow->pso) {
-        shadow->stats.draw_skipped_missing_pso++;
-        return;
-    }
-    shadow->stats.draw_calls++;
-#ifndef MGL_ENCODER_SHADOW_DRY_RUN
-    if (auto* enc = asEncoder(shadow->encoder)) {
-        enc->drawPatches(
-            control_point_count, patch_start, patch_count,
-            static_cast<const MTL::Buffer*>(mtl_patch_index_buffer),
-            patch_index_buffer_offset, instance_count, base_instance);
-    }
-#else
-    (void)patch_start;
-    (void)base_instance;
-    (void)mtl_patch_index_buffer;
-    (void)patch_index_buffer_offset;
-#endif
-}
-
 void mglEncoderShadowRawDrawPatches(void* mtl_render_encoder,
                                     uint64_t control_point_count,
                                     uint64_t patch_start, uint64_t patch_count,

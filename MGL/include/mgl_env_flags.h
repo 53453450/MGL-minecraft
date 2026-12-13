@@ -125,7 +125,7 @@ const char *mglEnvFlagValue(MGLEnvFlagId id);
 /* Static description (never NULL for a valid id). */
 const MGLEnvFlagDesc *mglEnvFlagDesc(MGLEnvFlagId id);
 
-/* Convenience: the registry name, e.g. "MGL_DISABLE_MDI". */
+/* Convenience: the registry name, e.g. "MGL_PERF_SUMMARY". */
 const char *mglEnvFlagName(MGLEnvFlagId id);
 
 /* Number of registered flags (== MGL_ENV_FLAG_COUNT). */

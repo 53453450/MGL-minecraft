@@ -81,17 +81,6 @@ bool mglProgramHasAnyResourceName(Program *program, const char *name)
 
 /* === Binding-trace gating === */
 
-bool mglProgramNeedsBindingTrace(Program *program)
-{
-    if (!program || !mglTraceLogIsEnabled()) {
-        return false;
-    }
-
-    return mglProgramHasAnyResourceName(program, "ChunkSection") ||
-           mglProgramHasAnyResourceName(program, "Sampler1") ||
-           mglProgramHasAnyResourceName(program, "Sampler2");
-}
-
 /* === Sampler-like resource classification === */
 
 bool mglRendererResourceLooksSamplerLike(const MGLShaderResource *res, int resType)
@@ -227,47 +216,3 @@ GLint mglResolveSamplerResourceUnit(Program *program,
     return 0;
 }
 
-bool mglProgramSamplesTextureUnit(Program *program, GLuint unit)
-{
-    if (!program) return false;
-    if (unit >= TEXTURE_UNITS) return false;
-
-    /* Cached bitmap: built once per program and invalidated when sampler
-     * bindings change (glUniform1i, relink).  Turns the per-unit
-     * O(stages * resources) scan into an O(1) bit test.  The 3 hazard-scan
-     * call sites iterate up to 128 units each, so this avoids ~19200
-     * resource resolutions per draw in the worst case. */
-    if (!program->sampled_texture_unit_mask_valid) {
-        memset(program->sampled_texture_unit_mask, 0,
-               sizeof(program->sampled_texture_unit_mask));
-
-        static const int samplerResourceTypes[] = {
-            _UNIFORM_CONSTANT_RES,
-            _SAMPLED_IMAGE_RES,
-            _SEPARATE_IMAGE_RES,
-            _SEPARATE_SAMPLERS_RES,
-            _STORAGE_IMAGE_RES
-        };
-
-        for (int stage = 0; stage < _MAX_SHADER_TYPES; stage++) {
-            for (size_t rt = 0; rt < sizeof(samplerResourceTypes) / sizeof(samplerResourceTypes[0]); rt++) {
-                int resType = samplerResourceTypes[rt];
-                if (resType < 0 || resType >= MGL_MAX_SHADER_RESOURCES) continue;
-                MGLShaderResourceList *resources = &program->shader_resources_list[stage][resType];
-                for (GLuint i = 0; resources->list && i < resources->count; i++) {
-                    GLint resolved = mglResolveSamplerResourceUnit(program,
-                                                                   &resources->list[i],
-                                                                   stage,
-                                                                   resType);
-                    if (resolved >= 0 && (GLuint)resolved < TEXTURE_UNITS) {
-                        program->sampled_texture_unit_mask[resolved >> 5] |=
-                            (1u << (resolved & 31u));
-                    }
-                }
-            }
-        }
-        program->sampled_texture_unit_mask_valid = 1u;
-    }
-
-    return (program->sampled_texture_unit_mask[unit >> 5] & (1u << (unit & 31u))) != 0u;
-}

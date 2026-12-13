@@ -256,8 +256,8 @@ void mglBindVertexArray(GLMContext ctx, GLuint array)
     if ((ctx->state.vao) != ptr)
     {
         (ctx->state.vao) = ptr;
-        // GL_ELEMENT_ARRAY_BUFFER binding is VAO state. Keep the legacy state slot
-        // synchronized with the newly bound VAO for existing code paths.
+        // GL_ELEMENT_ARRAY_BUFFER binding is VAO state; keep the mirrored
+        // binding slot synchronized with the newly bound VAO.
         if (ptr)
         {
             (ctx->state.buffers[_ELEMENT_ARRAY_BUFFER]) = ptr->element_array.buffer;

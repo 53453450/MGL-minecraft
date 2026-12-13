@@ -60,17 +60,6 @@ typedef struct MGLResolvedVertexAttribBinding_t {
     bool uses_binding_table;
 } MGLResolvedVertexAttribBinding;
 
-/* Resolve attribute `attribute` of `vao` against the current GL state
- * (buffer bindings table, validated buffer object) and fill `out`.
- * Returns false when the attribute has no usable buffer (the caller skips it).
- * Defined in MGLRenderer.m (C linkage); `ctx` may be required for validation. */
-bool mglRendererResolveVertexAttribBinding(GLMContext ctx,
-                                           VertexArray *vao,
-                                           GLuint attribute,
-                                           const char *where,
-                                           MGLResolvedVertexAttribBinding *out);
-
-
 /* Resolve attribute `attribute` into `out`; return 0 on success and non-zero
  * when the attribute has no usable buffer (the plan then skips it). */
 typedef int (*MGLVertexAttribResolveFn)(void *user, GLuint attribute,

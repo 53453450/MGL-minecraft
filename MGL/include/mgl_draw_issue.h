@@ -18,7 +18,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "mgl_types_buffer.h"
-#include "mgl_encode_context.h"
 #include "mgl_render_api_lifecycle.h"
 
 
@@ -32,37 +31,6 @@ void *mglDrawHostDevice(void *renderer);
 typedef void (*MGLDrawErrorDispatcher)(GLMContext ctx, const char *where, GLenum err);
 void mglDrawHostSetErrorDispatcher(MGLDrawErrorDispatcher fn);
 void mglDrawHostReportError(GLMContext ctx, const char *where, GLenum err);
-
-/* --- Merged from mgl_draw_support.h --- */
-/* KHR_blend_equation_advanced equation index the current draw applies to
- * color output 0 (mglAdvancedBlendEquationIndex), or -1 when draw buffer 0
- * blends with a fixed-function equation or not at all. */
-int mglDrawAdvancedBlendEquation(GLMContext ctx);
-
-/* True when the current fragment program needs per-sample MS values. */
-int mglDrawFragmentNeedsPerSampleMSValues(GLMContext ctx);
-
-/* Shift the viewport by the current sample position so coverage, depth and
- * varyings evaluate at that location: SAMPLE_SHADING with min>0 when the FS
- * has no SampleID, and every post_depth_coverage draw. */
-int mglDrawShouldOffsetViewportForSampleShading(GLMContext ctx);
-
-/* The color attachment 0 of the bound FBO when it is an emulated-MS texture
- * (used by the per-sample draw loop), else NULL. */
-Texture *mglDrawEmulatedMSColor0Texture(GLMContext ctx);
-
-/* `att`'s texture when it is an emulated-MS texture, else NULL. */
-Texture *mglDrawEmulatedMSAttachmentTexture(GLMContext ctx, FBOAttachment *att);
-
-/* True when SAMPLE_MASK is enabled and clears any of the first `samples`
- * bits. */
-int mglDrawSampleMaskExcludesSamples(GLMContext ctx, GLint samples);
-
-/* --- Merged from mgl_draw_buffer.h --- */
-#ifdef __OBJC__
-#endif
-
-
 
 /* The GL-side vocabulary for draw/read buffers, as small inline helpers: the
  * backend asks "which attachment is this?" and "is this the default buffer?"
@@ -111,26 +79,6 @@ GLenum mglMetalDrawBufferAt(GLMContext drawCtx, GLuint slot);
 bool mglMetalResolveFboDrawAttachmentIndex(GLMContext drawCtx,
                                            GLenum drawBuffer,
                                            GLuint *attachmentIndex);
-GLuint mglMetalColorSlotForDrawBuffer(GLMContext drawCtx, GLuint drawBufferSlot);
-
-/* --- Merged from mgl_ms_sample_loop.h --- */
-/* Runs `draw_once(draw_ctx)` once per emulated sample plane.  Returns 1 when the
- * loop ran (the caller must not issue the plain draw), 0 when it did not apply. */
-int mglRendererRunEmulatedMSSampleDrawLoopIfNeeded(
-    void *renderer, GLMContext ctx, void (*draw_once)(void *), void *draw_ctx);
-
-/* Binds the depth/stencil sample-plane copies and test state a
- * post_depth_coverage fragment program reads (1 also when the program needs
- * none); 0 when the active render encoder could not take them. */
-int mglRendererBindPostDepthCoverageInputsValues(
-    void *renderer, Program *fragment_program,
-    const MGLRenderDepthStencilValues *ds, int target_gl_order);
-int mglRendererBindPostDepthCoverageInputs(void *renderer, GLMContext ctx,
-                                           Program *fragment_program);
-
-/* Copies plane 0 to every other plane when per-sample draws did not fill them. */
-void mglRendererBroadcastEmulatedMSSamplePlanesAfterDrawIfNeeded(void *renderer,
-                                                                 GLMContext ctx);
 
 #ifdef __cplusplus
 }

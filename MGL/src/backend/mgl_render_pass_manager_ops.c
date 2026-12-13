@@ -40,7 +40,6 @@
 #include "mgl_texture_compat.h"   /* mglMetalTextureLevelDimension */
 
 #include "mgl_renderer_ports.h"
-#include "mgl_trace_strategy.h"         /* mglClearFragmentTraceBindingsForRenderer */
 
 #include <stdio.h>
 
@@ -211,7 +210,6 @@ int mglRendererEndRenderEncodingGuardedBody(void *renderer)
 {
     mglRenderPassManagerEndCurrentRenderEncoder(renderer);
     mglRenderPassManagerClearCurrentRenderEncoder(renderer);
-    mglClearFragmentTraceBindingsForRenderer(renderer, "end_render_encoding");
     mglRenderPassManagerClearRenderPassIdentity(renderer);
     return 1;
 }
@@ -255,8 +253,6 @@ void mglRendererEndRenderEncodingLocked(void *renderer)
         fprintf(stderr,
                 "MGL ERROR: Exception ending render encoder - ignoring\n");
         mglRenderPassManagerClearCurrentRenderEncoder(renderer);
-        mglClearFragmentTraceBindingsForRenderer(renderer,
-                                                 "end_render_encoding_exception");
         mglRenderPassManagerClearRenderPassIdentity(renderer);
     }
 }

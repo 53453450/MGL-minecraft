@@ -86,11 +86,3 @@ bool mglMetalResolveFboDrawAttachmentIndex(GLMContext drawCtx,
     }
     return false;
 }
-
-GLuint mglMetalColorSlotForDrawBuffer(GLMContext drawCtx, GLuint drawBufferSlot)
-{
-    if (!drawCtx || mglContextDrawBufferCount(drawCtx) == 1) {
-        return 0u;
-    }
-    return drawBufferSlot;
-}

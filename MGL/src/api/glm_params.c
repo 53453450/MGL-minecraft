@@ -467,9 +467,6 @@ void getMacOSDefaults(GLMContext glm_ctx)
     }
     glGetIntegerv(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS,&glm_ctx->state.var.max_compute_work_group_invocations);
 
-    //glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT,glm_ctx->state.var.max_compute_work_group_count);
-    //glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE,glm_ctx->state.var.max_compute_work_group_size);
-
     glGetIntegerv(GL_DISPATCH_INDIRECT_BUFFER_BINDING,&glm_ctx->state.var.dispatch_indirect_buffer_binding);
     glGetIntegerv(GL_DRAW_INDIRECT_BUFFER_BINDING,&glm_ctx->state.var.draw_indirect_buffer_binding);
     glGetIntegerv(GL_MAX_DEBUG_GROUP_STACK_DEPTH,&glm_ctx->state.var.max_debug_group_stack_depth);

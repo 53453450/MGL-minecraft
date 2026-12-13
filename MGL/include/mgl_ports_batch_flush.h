@@ -20,9 +20,6 @@ extern "C" {
 #endif
 
 const MGLCommandState *mglRendererCommandStateFor(void *renderer);
-bool mglRenderUpdateDirtyBaseBufferList(GLMContext ctx,
-                                        BufferMapList *buffer_map_list,
-                                        const char *where);
 int mglRendererProcessBuffer(void *renderer, Buffer *buffer);
 void mglRendererFlushDrawBufferLocked(void *renderer, GLMContext ctx);
 void mglRendererBindMTLBuffer(void *renderer, Buffer *buffer);

@@ -171,12 +171,6 @@ int mglPipelineCacheArchiveKey(const void *device, const char *schema,
     return 0;
 }
 
-int mglPipelineCacheArchiveExists(const char *path)
-{
-    struct stat st = {0};
-    return (path && stat(path, &st) == 0) ? 1 : 0;
-}
-
 int mglPipelineCacheArchiveRemove(const char *path)
 {
     if (!path) {

@@ -18,7 +18,6 @@ int mglRenderCPUFormatTypeForInternalFormat(uint32_t internalformat,
                                             uint32_t *out_format,
                                             uint32_t *out_type);
 
-
 int mglRenderPixelFormatIsIntegerColor(uint32_t pixel_format);
 
 int mglRenderPixelFormatIsSignedIntegerColor(uint32_t pixel_format);
@@ -161,22 +160,6 @@ int mglRenderDirectR32FloatRead(uint32_t pixel_format, uint32_t format,
                                 uint32_t type);
 
 int mglRenderPixelFormatIsDepth32FloatStencil8(uint32_t pixel_format);
-
-const char *mglRenderGLSLColumnSwizzle(uint32_t rows);
-
-const char *mglRenderGLSLTypeSwizzle(uint32_t type);
-
-const char *mglRenderGLSLIntegerAsFloatType(uint32_t type);
-
-uint32_t mglRenderStructPackSrcStride(uint32_t src_stride, uint32_t elem_stride);
-
-int mglRenderStructPackUseBulk(int32_t ai, int64_t buf_size, uint32_t member_size,
-                               uint32_t src_stride);
-
-
-void mglRenderPackCurrentAttribPool(const uint8_t *values, uint32_t attrib_count,
-                                    uint8_t *dst, uint64_t dst_bytes,
-                                    uint32_t repeat_count, uint32_t value_bytes);
 
 int mglRenderRGBExpandParams(uint32_t pixel_format, uint32_t *src_comp_bytes,
                              uint32_t *dst_comp_bytes, uint64_t *alpha_default);

@@ -80,8 +80,6 @@ void mglFlushCommitEncodedWork(GLMContext ctx);
 void mglFlushPendingDrawsForBufferRange(GLMContext ctx, void *buffer,
                                         int64_t offset, int64_t size);
 void mglFlushPendingDrawsBeforeTextureWrite(GLMContext ctx, void *texture);
-const char *mglDrawCommandTypeName(MGLDrawCommandType type);
-bool mglDrawCommandUsesElements(const MGLDrawCommand *cmd);
 
 #ifdef __cplusplus
 }

@@ -243,23 +243,6 @@ MGLIndexMetalHandle mglNewTriangleFanArrayIndexBuffer(MGLIndexMetalHandle device
                                                        size_t vertexCount,
                                                        size_t *outIndexCount);
 
-MGLIndexMetalHandle mglNewLineLoopArrayIndexBuffer(MGLIndexMetalHandle device,
-                                                    size_t firstVertex,
-                                                    size_t vertexCount,
-                                                    size_t *outIndexCount);
-
-MGLIndexMetalHandle mglNewTriangleStripArrayIndexBuffer(MGLIndexMetalHandle device,
-                                                         size_t vertexCount,
-                                                         size_t *outIndexCount);
-
-MGLIndexMetalHandle mglNewQuadArrayIndexBuffer(MGLIndexMetalHandle device,
-                                                size_t vertexCount,
-                                                size_t *outIndexCount);
-
-MGLIndexMetalHandle mglNewQuadArrayLineIndexBuffer(MGLIndexMetalHandle device,
-                                                    size_t vertexCount,
-                                                    size_t *outIndexCount);
-
 MGLIndexMetalHandle mglNewAdjacencyArrayIndexBuffer(MGLIndexMetalHandle device,
                                                      GLenum mode,
                                                      size_t vertexCount,
@@ -275,104 +258,6 @@ enum {
     MGL_ELEMENT_EXPAND_QUAD_LINE = 6u,
 };
 
-/* Element (indexed) variants — read source indices and expand.
- * When glElementBuffer is non-NULL and CPU-shadow eligible, expanded MTLBuffers
- * are cached on the buffer backend (invalidated via content_version). */
-MGLIndexMetalHandle mglNewTriangleFanElementIndexBuffer(MGLIndexMetalHandle device,
-                                                         const uint8_t *sourceIndexBytes,
-                                                         GLenum sourceIndexType,
-                                                         size_t sourceIndexCount,
-                                                         size_t *outIndexCount,
-                                                         Buffer *glElementBuffer,
-                                                         size_t indexByteOffset,
-                                                         uint32_t restartIndex);
-
-MGLIndexMetalHandle mglNewTriangleStripElementIndexBuffer(MGLIndexMetalHandle device,
-                                                           const uint8_t *sourceIndexBytes,
-                                                           GLenum sourceIndexType,
-                                                           size_t sourceIndexCount,
-                                                           size_t *outIndexCount,
-                                                           Buffer *glElementBuffer,
-                                                           size_t indexByteOffset,
-                                                           uint32_t restartIndex);
-
-MGLIndexMetalHandle mglNewLineLoopElementIndexBuffer(MGLIndexMetalHandle device,
-                                                      const uint8_t *sourceIndexBytes,
-                                                      GLenum sourceIndexType,
-                                                      size_t sourceIndexCount,
-                                                      size_t *outIndexCount,
-                                                      Buffer *glElementBuffer,
-                                                      size_t indexByteOffset,
-                                                      uint32_t restartIndex);
-
-MGLIndexMetalHandle mglNewQuadElementIndexBuffer(MGLIndexMetalHandle device,
-                                                  const uint8_t *sourceIndexBytes,
-                                                  GLenum sourceIndexType,
-                                                  size_t sourceIndexCount,
-                                                  size_t *outIndexCount,
-                                                  Buffer *glElementBuffer,
-                                                  size_t indexByteOffset,
-                                                  uint32_t restartIndex);
-
-MGLIndexMetalHandle mglNewQuadElementLineIndexBuffer(MGLIndexMetalHandle device,
-                                                      const uint8_t *sourceIndexBytes,
-                                                      GLenum sourceIndexType,
-                                                      size_t sourceIndexCount,
-                                                      size_t *outIndexCount,
-                                                      Buffer *glElementBuffer,
-                                                      size_t indexByteOffset,
-                                                      uint32_t restartIndex);
-
-MGLIndexMetalHandle mglNewAdjacencyElementIndexBuffer(
-    MGLIndexMetalHandle device, GLenum mode, const uint8_t *sourceIndexBytes,
-    GLenum sourceIndexType, size_t sourceIndexCount, size_t *outIndexCount,
-    Buffer *glElementBuffer, size_t indexByteOffset, uint32_t restartIndex);
-
-/* Expands GL_UNSIGNED_BYTE indices to Metal-compatible UInt16. */
-MGLIndexMetalHandle mglNewUInt16IndexBufferFromUInt8(MGLIndexMetalHandle device,
-                                                      const uint8_t *sourceIndexBytes,
-                                                      size_t sourceIndexCount);
-
-/* === Buffer source readers ===
- *
- * Locate CPU-readable bytes for a GL element buffer, with Metal buffer
- * fallback.  Used by the draw-element path and the UInt8→UInt16 expansion. */
-
-const uint8_t *mglReadableBufferBytes(Buffer *glBuffer,
-                                      MGLIndexMetalHandle metalBuffer,
-                                      size_t *outSourceByteCount);
-
-const uint8_t *mglElementIndexSourceBytes(Buffer *glElementBuffer,
-                                          MGLIndexMetalHandle metalElementBuffer,
-                                          size_t *outSourceByteCount);
-
-const uint8_t *mglElementIndexSourceForDraw(Buffer *glElementBuffer,
-                                            MGLIndexMetalHandle metalElementBuffer,
-                                            GLenum glIndexType,
-                                            size_t indexOffset,
-                                            GLsizei indexCount);
-
-bool mglReadBufferBytes(Buffer *glBuffer,
-                        MGLIndexMetalHandle metalBuffer,
-                        size_t byteOffset,
-                        void *dst,
-                        size_t byteCount,
-                        const char *label);
-
-/* Prepares the element index buffer for a draw call: if the GL index type is
- * GL_UNSIGNED_BYTE, expands to a new UInt16 MTLBuffer and adjusts the offset
- * + MetalIndexType accordingly.  Otherwise returns the original metalElementBuffer
- * unchanged.  Returns nil on expansion failure. */
-MGLIndexMetalHandle mglPreparedElementIndexBuffer(MGLIndexMetalHandle device,
-                                                   Buffer *glElementBuffer,
-                                                   MGLIndexMetalHandle metalElementBuffer,
-                                                   GLenum glIndexType,
-                                                   size_t *ioIndexBufferOffset,
-                                                   uint64_t *outMetalIndexType);
-
-/* Mark the snapshot-pool slot holding buf's current Metal backing as
- * encoded in the current frame, so it is not recycled until that frame's GPU
- * work completes.  Defined in MGLRenderer+Buffer.m. */
 #ifdef __cplusplus
 }
 #endif

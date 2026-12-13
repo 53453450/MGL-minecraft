@@ -17,8 +17,8 @@ typedef void (*MGLRenderV2ChunkReleaseFn)(void *chunk_handle, void *user);
 /* Returns true when MGL_IMMEDIATE_FLUSH=1 is set (MooGL-style per-packet inline drain). */
 bool mglRenderV2ImmediateFlushEnabled(void);
 
-/* Returns true only when v2 owns drawable presentation (MGL_V2_PRESENT=1).
- * In default mode the platform swap path owns CAMetalDrawable. */
+/* Returns true when the packet engine owns drawable presentation (default on;
+ * set MGL_V2_PRESENT=0 to disable). */
 bool mglRenderV2OwnsPresent(void);
 
 /* Submit an immutable packet slice to the renderer's MGLV2Runtime.

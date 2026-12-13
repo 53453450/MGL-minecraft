@@ -235,7 +235,6 @@ bool mglTextureInternalFormatNeedsRGBA8Expansion(GLenum internalformat,
                                                  uint32_t pixelFormat);
 bool mglTextureNeedsChannelExpansion(GLenum internalformat,
                                      uint32_t pixelFormat);
-uint32_t mglReadPackedUploadLE(const uint8_t *src, size_t bytes);
 uint8_t *mglCreateChannelExpandedUpload(Texture *tex,
                                         uint32_t pixelFormat,
                                         const uint8_t *srcData,

@@ -34,7 +34,6 @@
 extern "C" {
 #endif
 
-uint32_t mglRenderShaderResourceElementCount(uint32_t gl_array_size);
 int mglRenderImageUnitsInRange(uint32_t metal_slot, uint32_t gl_unit,
                                uint32_t max_units);
 uint32_t mglRenderImageUnitFromResource(int explicit_by_slot,
@@ -42,9 +41,6 @@ uint32_t mglRenderImageUnitFromResource(int explicit_by_slot,
                                         int32_t sampler_unit,
                                         uint32_t gl_binding, uint32_t element);
 int mglRenderComputeTextureBindKind(uint32_t spvc_type);
-int mglRenderComputeTextureListExpandsByElement(uint32_t spvc_type);
-int mglRenderComputeTextureBindIsStorage(uint32_t kind);
-int mglRenderComputeTextureBindNeedsSampler(uint32_t kind, int has_combined);
 int mglRenderShaderResourceTypeIsSamplerImage(uint32_t res_type);
 const char *mglRenderShaderResourceTypeName(uint32_t res_type);
 int mglRenderPlainUniformBindingForName(const char *name);
@@ -75,9 +71,6 @@ uint32_t mglRenderResourceMetalSlot(int has_resource, uint32_t binding,
                                     uint32_t element, uint32_t fallback);
 int mglRenderSamplerUnitValid(int32_t unit, uint32_t max_units);
 int mglRenderShaderStageValid(int stage);
-int mglRenderStageMapsVertexAttribs(int stage);
-int mglRenderStageUsesComputeBufferMap(int stage);
-uint32_t mglRenderTextureBindingStageForShader(int shader_stage);
 uint32_t mglRenderSampledResourceUnit(int sampler_unit_explicit,
                                       int32_t sampler_unit,
                                       uint32_t metal_binding,
@@ -85,8 +78,6 @@ uint32_t mglRenderSampledResourceUnit(int sampler_unit_explicit,
                                       uint32_t max_units);
 uint32_t mglRenderDefaultSamplerUnit(int32_t default_unit, uint32_t max_units);
 int mglRenderMetalBindingPastUnits(uint32_t metal_binding, uint32_t max_units);
-int mglRenderExpectedTypeUnset(uint32_t expected_type);
-
 
 /* --- Merged from mgl_sampled_fallback.h --- */
 /* Borrowed 1x1 (or 1-texel) fallback texture for the expected GL texture type

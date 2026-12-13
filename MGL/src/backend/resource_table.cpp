@@ -190,11 +190,6 @@ MGLBackendResource* mglResourceTableGet(MGLResourceTable* table,
     return &s->res;
 }
 
-const MGLBackendResource* mglResourceTableGetConst(const MGLResourceTable* table,
-                                                   MGLResourceId id) {
-    return mglResourceTableGet(const_cast<MGLResourceTable*>(table), id);
-}
-
 void* mglResourceTableGetObject(const MGLResourceTable* table,
                                 MGLResourceId id) {
     if (!table || id == MGL_RESOURCE_ID_INVALID) return nullptr;

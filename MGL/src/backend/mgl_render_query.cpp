@@ -590,14 +590,6 @@ int mglRenderGetFboMatchCache(MGLRenderPassIdentityOwner * owner_handle, MGLRend
     return 0;
 }
 
-int mglRenderGetRenderTargetSizeOwner(MGLRenderPassStateOwner * owner_handle, uint64_t* width_out, uint64_t* height_out) {
-    auto* owner = reinterpret_cast<mgl::RenderPassStateOwner*>(static_cast<void*>(owner_handle));
-    if (!owner) return -1;
-    if (width_out) *width_out = owner->state.render_target_width;
-    if (height_out) *height_out = owner->state.render_target_height;
-    return 0;
-}
-
 extern "C"
 int mglRenderIsVirtualizedGPU(void) {
     mgl::Renderer& renderer = mgl::renderer();

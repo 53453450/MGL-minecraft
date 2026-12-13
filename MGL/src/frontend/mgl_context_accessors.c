@@ -8,7 +8,6 @@
 #include "glm_context.h"
 #include "mgl_render_pass_ops_shared.h"
 #include "mgl_render_api_lifecycle.h"
-#include "mgl_render_pass_public.h"
 #include "mgl_pso_build_ops.h"
 
 #include <string.h>

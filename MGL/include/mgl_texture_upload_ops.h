@@ -25,7 +25,6 @@
 #include "mgl_types_framebuffer.h"
 #include "mgl_types_texture.h"
 
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -51,7 +50,6 @@ int mglTextureUploadSliceViaBlit(void *renderer, void *texture,
                                  uint64_t height, uint64_t depth, uint64_t level,
                                  uint64_t slice, int flipY);
 
-
 /* The upload tree moved in log 195. */
 int mglTextureUploadFullCPUData(void *renderer, Texture *tex, void *texture,
                                 const char *reason);
@@ -76,7 +74,6 @@ void mglTextureReUploadArrayLevel(void *renderer, Texture *tex, void *texture,
 void mglTextureFillSafeInitialContents(void *renderer, void *texture,
                                        Texture *tex, uint32_t pixel_format);
 
-
 /* The dirty-CPU-data upload tree moved in log 196. */
 int mglTextureUploadDirty(void *renderer, Texture *tex, void *texture,
                           uint32_t pixel_format, uint32_t num_faces,
@@ -95,11 +92,9 @@ int mglTextureUploadDirtyNon3DLevel(void *renderer, Texture *tex, void *texture,
                                     int texture1DArrayBackedBy2DArray,
                                     uint32_t tex_type, int *out_skipped);
 
-
 /* -createMTLTextureFromGLTexture: moved in log 197. */
 void *mglTextureCreateFromGLTexture(void *renderer, Texture *tex,
                                     bool *out_contents_undefined);
-
 
 /* The texSubImage trio moved in log 198. */
 struct Buffer_t;
@@ -117,14 +112,8 @@ int mglTextureSubImageBytes(void *renderer, GLMContext glm_ctx, Texture *tex,
                             uint64_t depth, uint64_t xoffset, uint64_t yoffset,
                             uint64_t zoffset);
 
-
 /* The last two methods of MGLRenderer+Texture.m moved in log 199. */
 struct TextureLevel_t;
-void mglTextureTraceSampledReadback(void *renderer, void *texture, Texture *gl_tex,
-                                    struct TextureLevel_t *level0,
-                                    uint32_t program, uint32_t binding,
-                                    const char *stage, const char *reason,
-                                    uint64_t hit);
 void *mglTextureCreateFallback(void *renderer, Texture *tex);
 
 /* PERF-009/017: process-local upload scratch (expand + 256B align rows). */
@@ -145,7 +134,6 @@ int mglTextureClearSlicesGPU(void *renderer, GLMContext glm_ctx, Texture *tex,
                              int is_stencil, double clear_r, double clear_g,
                              double clear_b, double clear_a,
                              double clear_depth, uint32_t clear_stencil);
-
 
 /* --- Merged from mgl_texture_create_ops.h --- */
 /* Twin of the .m's mglTextureReplaceRegion (log 183); returns 1 on success

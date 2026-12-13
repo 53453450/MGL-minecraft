@@ -32,10 +32,6 @@ void mglBatchRtMarkColorAttachmentWritten(void *renderer, GLMContext ctx,
                                           uint32_t attachment_index);
 void mglBatchRtMarkCurrentFramebufferDrawAttachments(void *renderer,
                                                      GLMContext ctx);
-void mglBatchRecordArrayDrawSubmitted(void *renderer, GLMContext ctx,
-                                      GLenum mode, uint64_t vertex_count);
-void mglBatchRecordElementDrawSubmitted(void *renderer, GLMContext ctx,
-                                        GLenum mode, uint64_t index_count);
 
 #ifdef __cplusplus
 }

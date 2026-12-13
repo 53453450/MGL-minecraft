@@ -43,9 +43,7 @@
 
 static inline const MGLFrontendState *mglGetFe(GLMContext ctx)
 {
-    return (ctx && ctx->fe_state && !mglCtxActiveIsReplayWorkspace(ctx))
-        ? ctx->fe_state
-        : NULL;
+    return (ctx && ctx->fe_state) ? ctx->fe_state : NULL;
 }
 
 void mglGetIntegeri_v(GLMContext ctx, GLenum target, GLuint index, GLint *data);

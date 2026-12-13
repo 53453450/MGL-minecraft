@@ -14,11 +14,6 @@ extern "C" {
 
 /* C1: IntegerReadback + Y-flip/depth/GetTexImagePlan/MSAA stride -> mgl_readback_policy.h */
 
-
-
-
-
-
 /* TES XFB field byte size for a GL type (FLOAT/INT/
  * UINT + vec2/3/4; 0 for unsupported).  Matches mglTESXFBFieldByteSize and
  * the packed-write stride contract in mglFixMSLTesAsComputeKernel.  Shared
@@ -78,22 +73,9 @@ int mglRenderRasterizationIsEmpty(
 int mglRenderExpandQuadArrayIndices(
     uint32_t quad_count, uint32_t **out_indices, uint64_t *out_count);
 
-
-int mglRenderEmulateTriangleFan(uint32_t mode, int polygon_point);
-
-int mglRenderEmulateLineLoop(uint32_t mode);
-
-int mglRenderEmulateQuads(uint32_t mode, int polygon_point);
-
 /* GL 4.6 §10.1.11–14: adjacency modes without an active GS ignore
  * adjacent vertices and emit the core line/triangle stream. */
 int mglRenderEmulateAdjacency(uint32_t mode);
-
-int mglRenderQuadsCountTooSmall(uint32_t mode, int32_t count);
-
-int mglRenderPolygonPointEmulateMode(uint32_t mode);
-
-int mglRenderCompareFuncFromGL(uint32_t func, uint32_t *out);
 
 /* Framebuffer attachment vocabulary for the blit planners. */
 static inline bool mglAttachmentIsDepthOrStencil(uint32_t attachment)
@@ -107,9 +89,6 @@ static inline uint32_t mglAttachmentColor0Name(void)
 {
     return GL_COLOR_ATTACHMENT0;
 }
-int mglRenderFrontFaceIsClockwise(uint32_t front_face);
-
-int mglRenderFrontFaceIsCounterClockwise(uint32_t front_face);
 
 /* FNV-1a single hash step; matches mglHashStepU64. */
 /* Fixed restart-index for a type; matches the fixed branch of
@@ -239,7 +218,6 @@ typedef struct MGLRenderCullDistanceAttribPort {
     uint8_t valid;
 } MGLRenderCullDistanceAttribPort;
 
-
 int mglRenderRepackTessFactorTriangles(
     const void *src,
     uint64_t src_bytes,
@@ -275,9 +253,6 @@ uint32_t mglRenderTessEvalItemsPerPatch(
 
 /* Seed TES output-record position.xyz with domain coordinates before AIR runs.
  * factor_record is the full canonical record including exact float levels. */
-uint32_t mglRenderSeedTessDomain(const void *factor_record,
-    uint32_t gen_mode, uint32_t spacing, uint32_t point_mode, uint32_t winding,
-    void *records, uint32_t count, uint32_t stride);
 
 /* GL 4.6 §11.2.2.2 subdivision-count rounding —
  * fractional_even -> next even (min 2), fractional_odd -> next odd,
@@ -322,23 +297,12 @@ uint32_t mglRenderMTLPrimitiveTypeForGLMode(uint32_t mode);
 uint32_t mglRenderMTLIndexTypeForGLType(uint32_t gl_type);
 
 /* O3.3: IntegerAttribDstIsInt..BindingOffsetInMetal -> mgl_binding_stage.h */
-int mglRenderIndexStreamFits(uint64_t offset, uint64_t count, uint32_t elem_bytes,
-                             uint64_t metal_len);
 
 int mglRenderDrawModeNeedsEmulate(uint32_t mode);
-
-int mglRenderIndexTypeIsU8(uint32_t type);
 
 int mglRenderDrawModeIsTriangles(uint32_t mode);
 
 int mglRenderDrawModeIsTriangleStrip(uint32_t mode);
-
-int mglRenderIndexTypeIsU16(uint32_t type);
-
-int mglRenderIndexTypeIsU32(uint32_t type);
-
-int mglRenderShaderResourceIndexValid(int spvc_type, uint32_t index,
-                                      uint32_t count);
 
 /* GL draw mode -> primitive vertex count (for the
  * cull-distance emulation params; 1 for unknown modes).  Pure table shared

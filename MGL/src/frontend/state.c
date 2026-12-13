@@ -225,9 +225,8 @@ static uint32_t mglStateEnsureTextureV2Id(GLMContext ctx, Texture *tex)
 }
 
 /* FBO attachments must exist as Metal render targets before a packet is
- * recorded. The legacy draw path sets this inside processGLState, which
- * v2-only skips. A texture created by glTexImage has no render-target
- * usage, so a later pass cannot store into it. */
+ * recorded. A texture created by glTexImage has no render-target usage, so
+ * promote it here before a later pass stores into it. */
 static void mglStateMarkAttachmentRenderable(Texture *tex)
 {
     if (!tex || tex->is_render_target)
@@ -2042,9 +2041,8 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         memset(&tmp, 0, sizeof(tmp));
         bool synced_has_drawable = false;
         if (!fbo) {
-            /* v2-only skips processGLState, which is what acquires the
-             * window drawable and publishes it. ReadPixels reads that same
-             * texture, so publish it before the clear or draw is recorded. */
+            /* Acquire and publish the window drawable before a default-FBO
+             * clear or draw is recorded so ReadPixels sees the same texture. */
             if (ctx && ctx->platform_renderer_shell) {
                 void *renderer = ctx->platform_renderer_shell;
                 mglRendererApplyPendingDrawableSize(renderer);
@@ -2917,9 +2915,7 @@ void mglViewport(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei height
 
 static inline const MGLFrontendState *mglStateFeRead(GLMContext ctx)
 {
-    return (ctx && ctx->fe_state && !mglCtxActiveIsReplayWorkspace(ctx))
-        ? ctx->fe_state
-        : NULL;
+    return (ctx && ctx->fe_state) ? ctx->fe_state : NULL;
 }
 
 GLboolean mglGetCapState(GLMContext ctx, GLenum cap, GLboolean *enabled)

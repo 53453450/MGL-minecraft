@@ -162,33 +162,8 @@ struct MGLBufferBackend {
     /* Copy-on-write snapshot pool: an opaque C++ allocation (mgl::BufferCowPool),
      * not a CF object. */
     void *cow_pool;
-    /* UInt16 copy of an unsigned-byte element buffer, for APIs without
-     * 8-bit indices.  Valid while uint16_expanded_src_hash equals the buffer's
-     * last_write_src_hash and the byte count matches; the same invalidation
-     * contract as the drawElements index-range scan cache.  Never kept for
-     * persistent-mapped buffers or buffers without CPU-side data: their bytes
-     * can change without a GL call.  Retained MTL::Buffer. */
-    void *uint16_expanded_data;
-    uint64_t uint16_expanded_src_hash;
-    size_t uint16_expanded_byte_count;
-    /* Primitive-restart / draw-mode element emulation (line loop, fan, …).
-     * Keyed on content_version + byte offset + count + type + kind + mode +
-     * restart index; same eligibility as uint16_expanded_data. */
-    void *element_emulation_data;
-    uint64_t element_emulation_content_version;
-    size_t element_emulation_byte_offset;
-    size_t element_emulation_index_count;
-    uint32_t element_emulation_type;
-    uint32_t element_emulation_kind;
-    uint32_t element_emulation_mode;
-    uint32_t element_emulation_restart_index;
-    size_t element_emulation_out_index_count;
     /* The no-copy MTLBuffer's deallocator owns the CPU range in BufferData. */
     uint8_t owns_cpu_storage;
-    /* Set when a recycled transient_batch_buffer's Metal store is provably
-     * idle (node->generation <= completed), letting UpdateDirty overwrite it
-     * in place once instead of CoW-cloning.  Cleared on first write/encode. */
-    uint8_t transient_mtl_idle;
     /* Generation of the last encode that referenced mtl_data (0 = never).
      * Lets unpooled Shared stores take the same idle in-place upload path as
      * CoW pool slots once gBufferCompletedGeneration catches up. */

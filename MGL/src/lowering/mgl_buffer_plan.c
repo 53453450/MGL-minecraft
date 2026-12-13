@@ -250,8 +250,7 @@ void mglBufferBindingPlanBuild(Program *program)
         stage_plan->entry_count = idx;
 
         /* Build O(1) plain-uniform location -> Metal slot lookup table for
-         * non-struct _UNIFORM_CONSTANT_RES entries (eliminates O(U^2) scans in
-         * op-stream preflight/replay bind resolution). */
+         * non-struct _UNIFORM_CONSTANT_RES entries. */
         bool has_plain_direct = false;
         for (uint32_t e = 0; e < idx; e++) {
             const MGLBufferPlanEntry *ent = &stage_plan->entries[e];

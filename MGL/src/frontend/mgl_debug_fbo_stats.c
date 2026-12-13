@@ -11,7 +11,6 @@
  * whose output is already empty.
  */
 
-#include "mgl_trace_strategy.h"
 
 #include <stdio.h>
 #include <stdlib.h>

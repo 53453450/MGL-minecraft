@@ -19,9 +19,6 @@ bool mglRenderWaitForSyncTimeout(GLMContext glm_ctx, Sync *sync, uint64_t timeou
 
 void mglRenderFlush(GLMContext glm_ctx, bool finish);
 
-int mglRenderStopColorAttachmentScan(uint32_t next_index, uint32_t max,
-                                     int next_is_none, int has_next_color);
-
 typedef struct MGLRenderThreadgroupSize_t {
     uint32_t x;   /* local workgroup size with 0 resolved to 1 */
     uint32_t y;
@@ -82,11 +79,6 @@ typedef struct MGLRenderBlitFramebufferPlan_t {
     int src_gl_order;
     int dst_gl_order;
 } MGLRenderBlitFramebufferPlan;
-
-int mglRenderSetComputeBytes(void *compute_encoder,
-                                const void *bytes,
-                                size_t length,
-                                uint32_t index);
 
 int mglRenderSetComputeThreadgroupMemoryLength(void *compute_encoder,
                                                   uint64_t length,
@@ -488,37 +480,10 @@ int mglRenderBlitCopyDepthStencilAspectToBuffer(
 
 /* Stencil (1 byte per texel) between level 0 / slice 0 of a Stencil8 or
  * packed depth-stencil texture and a buffer. */
-int mglRenderBlitCopyStencilToBuffer(
-    void *blit_encoder,
-    void *source_texture,
-    uint64_t source_x,
-    uint64_t source_y,
-    uint64_t width,
-    uint64_t height,
-    void *destination_buffer,
-    uint64_t destination_offset,
-    uint64_t destination_bytes_per_row,
-    int packed_depth_stencil);
-
-int mglRenderBlitCopyBufferToStencil(
-    void *blit_encoder,
-    void *source_buffer,
-    uint64_t source_offset,
-    uint64_t source_bytes_per_row,
-    uint64_t width,
-    uint64_t height,
-    void *destination_texture,
-    uint64_t destination_x,
-    uint64_t destination_y,
-    int packed_depth_stencil);
-
 
 /* Pure synchronization helpers. Metal descriptor inspection is confined to
  * the Metal-cpp implementation TU; the C ABI carries only opaque handles and
  * integer enum values. */
-bool mglRenderPassAttachmentMatchesSubresource(
-    const void *descriptor,
-    const MGLMetalAttachmentSubresource *subresource);
 
 const char *mglRenderCommandBufferStatusName(uint32_t status);
 
@@ -528,8 +493,6 @@ void mglRenderInvalidateRenderPass(GLMContext glm_ctx);
 uint32_t mglRenderDepthBlitStencilFormat(uint32_t pixel_format);
 
 int mglRenderFBOBlitAttachmentKnown(uint32_t attachment, int is_color);
-
-uint32_t mglRenderFBOBlitAttachmentOrColor0(uint32_t attachment, int is_color);
 
 /* scaled-blit UV computation (normalized source
  * rect with the Metal Y-flip, clamped, direction-swapped per the forward
@@ -593,15 +556,6 @@ void mglRenderBlitPlanApplyStorageOrder(
     int src_gl_order,
     int dst_gl_order);
 
-int mglRenderDispatchCompute(void *compute_encoder,
-                                uint32_t groups_x,
-                                uint32_t groups_y,
-                                uint32_t groups_z,
-                                uint32_t threads_x,
-                                uint32_t threads_y,
-                                uint32_t threads_z);
-
-
 int mglRenderDispatchComputePlan(
     void *compute_encoder,
     const MGLRenderComputePlan *plan,
@@ -634,14 +588,6 @@ int mglRenderEndComputeDispatch(void *compute_encoder,
                                    const uint32_t threads[3],
                                    char *err,
                                    size_t errcap);
-
-int mglRenderDispatchComputeThreads(void *compute_encoder,
-                                       uint32_t threads_x,
-                                       uint32_t threads_y,
-                                       uint32_t threads_z,
-                                       uint32_t group_x,
-                                       uint32_t group_y,
-                                       uint32_t group_z);
 
 int mglRenderCreateComputeEncoder(void *command_buffer,
                                      void **compute_encoder_out);
@@ -889,8 +835,6 @@ void *mglRenderCreateRenderEncoderBorrowed(MGLCommandBufferOwner *command_buffer
 
 void *mglRenderCreateBlitEncoderBorrowed(MGLCommandBufferOwner *command_buffer_owner);
 
-void *mglRenderCreateComputeEncoderBorrowed(MGLCommandBufferOwner *command_buffer_owner);
-
 void mglRenderDestroyRenderPassStateOwner(MGLRenderPassStateOwner **owner);
 
 /* C++ owns the temporary MTL::RenderPassDescriptor used to create the
@@ -899,12 +843,6 @@ int mglRenderCreateRenderEncoderFromState(
     void *command_buffer,
     const MGLRenderPassState *render_pass,
     void **render_encoder_out);
-
-int mglRenderGetRenderPassAttachmentSubresourceOwner(MGLRenderPassStateOwner *owner, uint32_t attachment_kind, uint32_t color_index, uint64_t *level_out, uint64_t *slice_out, uint64_t *depth_plane_out);
-
-int mglRenderGetRenderPassAttachmentActionsOwner(MGLRenderPassStateOwner *owner, uint32_t attachment_kind, uint32_t color_index, uint32_t *load_action_out, uint32_t *store_action_out, uint64_t *store_action_options_out);
-
-
 
 int mglRenderEncodeMultisampleResolve(
     void *command_buffer,
@@ -925,10 +863,7 @@ int mglRenderEncodeMultisampleResolveForCommandBufferOwner(MGLCommandBufferOwner
  * idempotent per owned encoder; destroy releases the retained reference. */
 int mglRenderCreateRenderEncoderOwnerFromState(void *command_buffer, const MGLRenderPassState *render_pass, MGLRenderEncoderOwner **owner_out, void **render_encoder_out);
 
-
 int mglRenderCreateRenderEncoderOwner(void *render_encoder, MGLRenderEncoderOwner **owner_out);
-
-int mglRenderResetRenderEncoderOwner(MGLRenderEncoderOwner *owner, void *render_encoder);
 
 int mglRenderEndRenderEncoderOwner(MGLRenderEncoderOwner *owner);
 
@@ -974,28 +909,6 @@ int mglRenderEncodeDrawForRenderEncoderOwner(MGLRenderEncoderOwner *render_encod
 
 /* Encodes mesh-stage resource bindings and a drawMeshThreadgroups call on the
  * active render encoder (General AIR 2.9 Mesh Shader GS path). */
-int mglRenderEncodeMeshDrawForRenderEncoderOwner(
-    MGLRenderEncoderOwner *render_encoder_owner,
-    const MGLRenderComputeBindingOp *binding_ops,
-    uint32_t binding_op_count,
-    uint32_t grid_x,
-    uint32_t grid_y,
-    uint32_t grid_z,
-    uint32_t mesh_tg_x,
-    char *err,
-    size_t errcap);
-
-int mglRenderCreateIndirectCommandBuffer(
-    uint32_t command_types,
-    int inherit_pipeline_state,
-    int inherit_buffers,
-    uint32_t max_vertex_buffer_bind_count,
-    uint32_t max_fragment_buffer_bind_count,
-    uint64_t max_command_count,
-    uint64_t resource_options,
-    void **indirect_buffer_out);
-
-
 
 #ifdef __cplusplus
 }

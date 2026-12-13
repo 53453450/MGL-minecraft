@@ -183,9 +183,6 @@ typedef struct SpirvUBOMember_t {
 } SpirvUBOMember;
 
 typedef struct MGLShaderResource_t {
-    GLuint  _id;
-    GLuint  base_type_id;
-    GLuint  type_id;
     const char *name;
     /* Metal allocates texture and sampler indices in independent namespaces. */
     GLuint  combined_sampler_binding;

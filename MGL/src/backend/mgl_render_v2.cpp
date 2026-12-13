@@ -4776,8 +4776,8 @@ extern "C" uint32_t mglRenderMetalPixelFormatValueClass(uint32_t pixel_format);
 
 /* AGX drops vertex image stores when rasterization is off, and Metal
  * rejects that mode unless the vertex return type is void. Keep
- * rasterization on and attach the same empty fragment function the
- * legacy path uses. Color writes stay masked off. */
+ * rasterization on and attach an empty discard-stub fragment function
+ * while color writes stay masked off. */
 static MTL::Function* v2DiscardStubForFormat(MTL::PixelFormat fmt) {
     if (fmt == MTL::PixelFormatInvalid)
         fmt = MTL::PixelFormatBGRA8Unorm;
@@ -5910,7 +5910,11 @@ void* mglRenderV2ActiveContext(void) {
 }
 
 int mglRenderV2ActivePassHasVisibility(void) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
     return v2QueryPool().hasPassVisBuffer() ? 1 : 0;
+#else
+    return 0;
+#endif
 }
 
 void* mglRenderV2DeviceHandle(void) {

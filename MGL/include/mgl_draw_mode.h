@@ -90,8 +90,6 @@ int mglRenderPrimitiveModeHasDrawableSegment(uint64_t gl_mode,
                                                 uint64_t index_count);
 /* True when culling removes every polygon the mode can produce
  * (GL_FRONT_AND_BACK on a polygon-producing mode). */
-int mglRenderDrawModeFullyCulled(int cull_face, uint32_t cull_face_mode,
-                                 int produces_polygons);
 
 /* Returns true if `mode` with `indexCount` vertices produces at least one
  * drawable segment (point/line/triangle/quad).  Used to skip degenerate

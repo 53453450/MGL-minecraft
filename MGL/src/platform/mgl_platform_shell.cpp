@@ -48,7 +48,6 @@
 #include "mgl_renderer_binding_ops.h"    /* mglRendererBindingInvalidateLastBoundState */
 #include "mgl.h"                      /* mglDrawBuffer */
 #include "mgl_capability.h"           /* MGLCapabilityInit */
-#include "mgl_render_pass_public.h" /* mglRendererEndRenderEncodingLocked */
 #include "mgl_aux_assets.h"
 #include "mgl_render_api_command.h"
 #include "mgl_render_api_binding.h"
@@ -57,7 +56,6 @@
 #include "mgl_render_api_query.h"
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_render_pass_manager.h"  /* r->_renderPassManager->state */
-#include "mgl_pipeline_cache_state.h" /* MGLPipelineCacheState */
 #include "mgl_renderer_backend.h"
 #include "mgl_platform_shell_internal.h"
 #include "mgl_renderer_host.h"        /* mglRendererEnsureNewCommandBuffer */
@@ -1229,9 +1227,6 @@ static const MGLIvarSpec kMGLShellIvars[] = {
     { "_drawable", sizeof(void *), mglIvarAlignLog2(alignof(void *)) },
 };
 
-/* The sixteen @package ivars of `@interface MGLRenderer ()` in
- * MGLRenderer_Private.h, in order, with the exact sizes and alignments the
- * mirror struct MGLRendererIvars is compiled with. */
 static const MGLIvarSpec kMGLRendererIvars[] = {
     { "ctx", sizeof(((MGLRendererIvars *)0)->ctx),
       mglIvarAlignLog2(alignof(decltype(((MGLRendererIvars *)0)->ctx))) },
@@ -1243,28 +1238,12 @@ static const MGLIvarSpec kMGLRendererIvars[] = {
       mglIvarAlignLog2(alignof(decltype(((MGLRendererIvars *)0)->_core))) },
     { "_gpuRecovery", sizeof(((MGLRendererIvars *)0)->_gpuRecovery),
       mglIvarAlignLog2(alignof(decltype(((MGLRendererIvars *)0)->_gpuRecovery))) },
-    { "_pipelineCache", sizeof(((MGLRendererIvars *)0)->_pipelineCache),
-      mglIvarAlignLog2(alignof(decltype(((MGLRendererIvars *)0)->_pipelineCache))) },
     { "_queryStateOwner", sizeof(((MGLRendererIvars *)0)->_queryStateOwner),
       mglIvarAlignLog2(alignof(decltype(((MGLRendererIvars *)0)->_queryStateOwner))) },
     { "_renderPassManager", sizeof(((MGLRendererIvars *)0)->_renderPassManager),
       mglIvarAlignLog2(alignof(decltype(((MGLRendererIvars *)0)->_renderPassManager))) },
-    { "_resourceFallback", sizeof(((MGLRendererIvars *)0)->_resourceFallback),
-      mglIvarAlignLog2(alignof(decltype(((MGLRendererIvars *)0)->_resourceFallback))) },
     { "_bindingStateOwner", sizeof(((MGLRendererIvars *)0)->_bindingStateOwner),
       mglIvarAlignLog2(alignof(decltype(((MGLRendererIvars *)0)->_bindingStateOwner))) },
-    { "_tessellation", sizeof(((MGLRendererIvars *)0)->_tessellation),
-      mglIvarAlignLog2(alignof(decltype(((MGLRendererIvars *)0)->_tessellation))) },
-    { "_geometry", sizeof(((MGLRendererIvars *)0)->_geometry),
-      mglIvarAlignLog2(alignof(decltype(((MGLRendererIvars *)0)->_geometry))) },
-    { "_mglForcedMSSampleId", sizeof(((MGLRendererIvars *)0)->_mglForcedMSSampleId),
-      mglIvarAlignLog2(alignof(decltype(((MGLRendererIvars *)0)->_mglForcedMSSampleId))) },
-    { "_mglMSSamplePlaneOffset",
-      sizeof(((MGLRendererIvars *)0)->_mglMSSamplePlaneOffset),
-      mglIvarAlignLog2(alignof(decltype(((MGLRendererIvars *)0)->_mglMSSamplePlaneOffset))) },
-    { "_mglInMSSampleDrawLoop",
-      sizeof(((MGLRendererIvars *)0)->_mglInMSSampleDrawLoop),
-      mglIvarAlignLog2(alignof(decltype(((MGLRendererIvars *)0)->_mglInMSSampleDrawLoop))) },
     { "_batching", sizeof(((MGLRendererIvars *)0)->_batching),
       mglIvarAlignLog2(alignof(decltype(((MGLRendererIvars *)0)->_batching))) },
 };
@@ -2015,24 +1994,6 @@ void mglRendererFlushDrawBuffer(GLMContext glm_ctx)
     mglRendererBackendEnd(&backend_lease);
 }
 
-/* === batch flush / replay-workspace ports =============================== */
-
-int mglPlatformShellMSSampleInLoop(void *renderer)
-{
-    /* The ivar is @package, so the shell reads it directly instead of keeping a
-     * one-line Objective-C method in MGLRenderer.m alive for it (log 201). */
-    MGLRendererIvars *ivars = mglRendererIvars((MGLObjectId)renderer);
-    return ivars ? (ivars->_mglInMSSampleDrawLoop ? 1 : 0) : 0;
-}
-
-/* The plane offset is the second half of the emulated-MS-sample loop state and
- * has no Objective-C getter; C reads the ivar through this forwarder. */
-int mglPlatformShellMSSamplePlaneOffset(void *renderer)
-{
-    MGLRendererIvars *ivars = mglRendererIvars((MGLObjectId)renderer);
-    return ivars ? (int)ivars->_mglMSSamplePlaneOffset : 0;
-}
-
 void *mglPlatformShellDrawable(void *renderer)
 {
     MGLObjectId r = (MGLObjectId)renderer;
@@ -2066,38 +2027,6 @@ int mglPlatformShellRecreateCommandQueue(void *renderer)
     (void)mglRendererBackendResetCommandQueue(ivars->_backend, 0u, &commandQueue);
     return mglRendererBackendGetCommandQueue(ivars->_backend) != NULL ? 1 : 0;
 }
-
-/* C entry point for the pipeline cache's cache reset (the cache object travels
- * in the state areas; the class is runtime-created, so it is reached as an id -
- * log 205). */
-int mglPipelineCacheResetCaches(void *pipeline_cache_object)
-{
-    MGLObjectId cache = (MGLObjectId)pipeline_cache_object;
-    if (!cache) {
-        return 0;
-    }
-    (void)mglSend<void>(cache, MGL_SEL(s_selResetCaches, "resetCaches"));
-    return 1;
-}
-
-MGLFragmentTextureTraceBinding *mglRendererFragmentTraceBindings(void *renderer)
-{
-    MGLRendererIvars *ivars = mglRendererIvars((MGLObjectId)renderer);
-    return ivars ? &ivars->_resourceFallback.fragmentTextureTraceBindings[0]
-                 : NULL;
-}
-
-/* Port: drop the pipeline-cache entries.  Implemented here so callers never
- * need the state areas (and the cache object) to reach the cache. */
-void mglRendererResetPipelineCaches(void *renderer)
-{
-    MGLRendererIvars *ivars = mglRendererIvars((MGLObjectId)renderer);
-    if (!ivars || !ivars->_pipelineCache) {
-        return;
-    }
-    (void)mglPipelineCacheResetCaches(ivars->_pipelineCache);
-}
-
 
 /* === exception-guarded C bodies =========================================
  * @try/@catch has no C form, but a C++ catch(...) catches the NSException the
@@ -2177,151 +2106,7 @@ int mglPlatformShellGuardedCall(void *renderer, const char *what,
     }
 }
 
-/* === pipeline-cache bridges =============================================
- * The cache object is a runtime-created class, so C never names its class
- * symbol (log 205): every bridge takes it as void * and sends by id. */
-
-/* Clears the cache's active pipeline state (log 178). */
-void mglPlatformShellPipelineCacheInvalidate(void *pipeline_cache_object)
-{
-    MGLObjectId cache = (MGLObjectId)pipeline_cache_object;
-    if (cache) {
-        (void)mglSend<void>(cache, MGL_SEL(s_selInvalidatePipelineState,
-                                           "invalidatePipelineState"));
-    }
-}
-
-/* Pipeline-cache value-state bridges for the C PSO build path (log 187). */
-int mglPlatformShellPipelineCacheDescriptorStateForWords(
-    void *pipeline_cache_object, const uint64_t *words,
-    MGLRenderPipelineDescriptorState *state_out)
-{
-    MGLObjectId cache = (MGLObjectId)pipeline_cache_object;
-    if (!cache || !words || !state_out) {
-        return 0;
-    }
-    return mglSend<signed char>(
-               cache,
-               MGL_SEL(s_selPipelineDescriptorStateForWords,
-                       "pipelineDescriptorStateForWords:state:"),
-               words, state_out)
-               ? 1
-               : 0;
-}
-
-int mglPlatformShellPipelineCacheCreatePSO(
-    void *pipeline_cache_object, const MGLRenderPipelineDescriptorState *state,
-    void *vertex_function, void *fragment_function, void **pipeline_out,
-    char *error_message, size_t error_capacity)
-{
-    MGLObjectId cache = (MGLObjectId)pipeline_cache_object;
-    if (!cache || !state || !pipeline_out) {
-        return -1;
-    }
-    return mglSend<int>(cache,
-                        MGL_SEL(s_selCreateRenderPipelineFromState,
-                                "createRenderPipelineFromState:"
-                                "vertexFunction:fragmentFunction:"
-                                "pipelineOut:errorMessage:errorCapacity:"),
-                        state, vertex_function, fragment_function, pipeline_out,
-                        error_message, error_capacity);
-}
-
-void mglPlatformShellPipelineCacheStorePipeline(
-    void *pipeline_cache_object, void *pipeline, void *vertex_function,
-    void *fragment_function, const uint64_t *words)
-{
-    MGLObjectId cache = (MGLObjectId)pipeline_cache_object;
-    if (!cache || !words) {
-        return;
-    }
-    (void)mglSend<void>(cache,
-                        MGL_SEL(s_selStorePipeline,
-                                "storePipeline:vertexFunction:"
-                                "fragmentFunction:forWords:"),
-                        (MGLObjectId)pipeline, (MGLObjectId)vertex_function,
-                        (MGLObjectId)fragment_function, words);
-}
-
-void mglPlatformShellPipelineCacheStoreDescriptorState(
-    void *pipeline_cache_object, const MGLRenderPipelineDescriptorState *state,
-    const uint64_t *words)
-{
-    MGLObjectId cache = (MGLObjectId)pipeline_cache_object;
-    if (!cache || !state || !words) {
-        return;
-    }
-    (void)mglSend<void>(cache,
-                        MGL_SEL(s_selStorePipelineDescriptorState,
-                                "storePipelineDescriptorState:forWords:"),
-                        state, words);
-}
-
-void mglPlatformShellPipelineCacheDepthStencilStateForValueState(
-    void *pipeline_cache_object,
-    const struct MGLRenderDepthStencilDescriptorState_t *state, void **out)
-{
-    if (out) *out = NULL;
-    MGLObjectId cache = (MGLObjectId)pipeline_cache_object;
-    if (!cache || !state) {
-        return;
-    }
-    MGLObjectId dsState =
-        mglSend<MGLObjectId>(cache,
-                             MGL_SEL(s_selDepthStencilStateForValueState,
-                                     "depthStencilStateForValueState:"),
-                             state);
-    if (out) *out = (void *)dsState;
-}
-
-int mglPlatformShellPipelineCacheLookupPipeline(
-    void *pipeline_cache_object, const uint64_t *words, void **pipeline_out,
-    void **vertex_function_out, void **fragment_function_out)
-{
-    MGLObjectId cache = (MGLObjectId)pipeline_cache_object;
-    if (!cache) {
-        return 0;
-    }
-    MGLObjectId pipeline = NULL;
-    MGLObjectId vertexFunction = NULL;
-    MGLObjectId fragmentFunction = NULL;
-    const signed char found =
-        mglSend<signed char>(cache,
-                             MGL_SEL(s_selLookupPipelineForWords,
-                                     "lookupPipelineForWords:pipeline:"
-                                     "vertexFunction:fragmentFunction:"),
-                             words, &pipeline, &vertexFunction,
-                             &fragmentFunction);
-    if (pipeline_out) *pipeline_out = (void *)pipeline;
-    if (vertex_function_out) *vertex_function_out = (void *)vertexFunction;
-    if (fragment_function_out) {
-        *fragment_function_out = (void *)fragmentFunction;
-    }
-    return found ? 1 : 0;
-}
-
-void mglPlatformShellPipelineCacheActivate(
-    void *pipeline_cache_object, void *pipeline, uint32_t color0_format,
-    uint32_t depth_format, uint32_t stencil_format, uint32_t program_name,
-    void *vertex_function, void *fragment_function)
-{
-    MGLObjectId cache = (MGLObjectId)pipeline_cache_object;
-    if (!cache) {
-        return;
-    }
-    (void)mglSend<void>(cache,
-                        MGL_SEL(s_selActivatePipelineState,
-                                "activatePipelineState:color0Format:"
-                                "depthFormat:stencilFormat:programName:"
-                                "vertexFunction:fragmentFunction:"),
-                        (MGLObjectId)pipeline, color0_format, depth_format,
-                        stencil_format, program_name,
-                        (MGLObjectId)vertex_function,
-                        (MGLObjectId)fragment_function);
-}
-
-/* Runs a C body inside an autorelease pool (log 186): the render-encoder C
- * entry kept the .m's pool so autoreleased temporaries still drain there. */
+/* Runs a C body inside an autorelease pool so autoreleased temporaries drain. */
 int mglPlatformShellAutoreleasePoolCall(void *renderer,
                                         int (*body)(void *))
 {
@@ -2336,84 +2121,8 @@ int mglPlatformShellAutoreleasePoolCall(void *renderer,
     return result;
 }
 
-/* The cache's C++ owner holds the blend record; C reads it through this
- * forwarder, the counterpart of mglPlatformShellPipelineCacheSetBlend. */
-int mglPlatformShellPipelineCacheBlendState(void *pipeline_cache_object,
-                                           uint32_t index,
-                                           MGLRenderPipelineBlendState *blend)
-{
-    MGLObjectId cache = (MGLObjectId)pipeline_cache_object;
-    if (!cache || !blend || index >= MAX_COLOR_ATTACHMENTS) {
-        return 0;
-    }
-    return mglSend<signed char>(cache,
-                                MGL_SEL(s_selBlendStateForAttachment,
-                                        "blendStateForAttachment:out:"),
-                                (unsigned long)index, blend)
-               ? 1
-               : 0;
-}
-
-int mglPlatformShellPipelineCacheSetBlend(void *pipeline_cache_object,
-                                          uint32_t index,
-                                          const MGLRenderPipelineBlendState *blend)
-{
-    MGLObjectId cache = (MGLObjectId)pipeline_cache_object;
-    if (!cache || !blend || index >= MAX_COLOR_ATTACHMENTS) {
-        return 0;
-    }
-    (void)mglSend<void>(cache,
-                        MGL_SEL(s_selSetBlendFactorsForAttachment,
-                                "setBlendFactorsForAttachment:srcRgbFactor:"
-                                "srcAlphaFactor:dstRgbFactor:dstAlphaFactor:"
-                                "rgbOperation:alphaOperation:colorMask:"),
-                        (unsigned long)index, blend->source_rgb_factor,
-                        blend->source_alpha_factor,
-                        blend->destination_rgb_factor,
-                        blend->destination_alpha_factor, blend->rgb_operation,
-                        blend->alpha_operation, blend->color_write_mask);
-    return 1;
-}
-
 /* === renderer state areas =============================================== */
 
-/* The cache port is filled from the same shell state the areas come from.
- * When the areas stop carrying the cache fields, only this function changes. */
-MGLPipelineCachePort mglRendererPipelineCachePort(void *renderer)
-{
-    MGLPipelineCachePort port;
-    MGLRendererIvars *r_ivars = mglRendererIvars((MGLObjectId)renderer);
-    memset(&port, 0, sizeof(port));
-    if (!r_ivars) {
-        return port;
-    }
-    port.object = r_ivars->_pipelineCache;
-    port.state = (const MGLPipelineCacheState *)mglSend<MGLObjectId>(
-        (MGLObjectId)r_ivars->_pipelineCache, MGL_SEL(s_selState, "state"));
-    port.set_blend = mglPlatformShellPipelineCacheSetBlend;
-    port.blend_state = mglPlatformShellPipelineCacheBlendState;
-    port.invalidate = mglPlatformShellPipelineCacheInvalidate;
-    port.descriptor_state_for_words =
-        mglPlatformShellPipelineCacheDescriptorStateForWords;
-    port.create_pso = mglPlatformShellPipelineCacheCreatePSO;
-    port.store_pipeline = mglPlatformShellPipelineCacheStorePipeline;
-    port.store_descriptor_state =
-        mglPlatformShellPipelineCacheStoreDescriptorState;
-    port.lookup_pipeline = mglPlatformShellPipelineCacheLookupPipeline;
-    port.depth_stencil_state_for_value_state =
-        mglPlatformShellPipelineCacheDepthStencilStateForValueState;
-    port.activate = mglPlatformShellPipelineCacheActivate;
-    return port;
-}
-
-/* Render-thread state-view cache.  The renderer's pointer areas are stable
- * for the object's lifetime, and the three selector reads below (drawable/
- * layer/swapInterval) are ivar getters whose inputs only move through the
- * shell setters — each bump of g_mglShellStateGeneration invalidates.  The
- * hot callers run this 50-100x per frame, so the cache skips the sends and
- * the memset; fields that a frame can change without a setter (the
- * tessellation/GPU-recovery values) are re-read from the ivars on every hit,
- * so no consumer ever sees a frozen value. */
 static std::atomic<uint32_t> g_mglShellStateGeneration{0u};
 static MGLObjectId s_mglAreasCacheRenderer;
 static uint32_t s_mglAreasCacheGeneration; /* 0 = invalid */
@@ -2448,25 +2157,7 @@ void mglRendererFillStateAreas(void *renderer, MGLRendererStateAreas *areas_out)
         r_ivars = mglRendererIvars(r);
         if (!r_ivars) {
             memset(areas_out, 0, sizeof(*areas_out));
-            return;
         }
-        /* Per-draw values: never served stale from the cache. */
-        areas_out->tess_native_tes_active =
-            (int32_t)r_ivars->_tessellation.nativeTESActive;
-        areas_out->tess_native_tes_program =
-            (void *)r_ivars->_tessellation.nativeTESProgram;
-        areas_out->tess_tcs_output_stride =
-            (uint32_t)r_ivars->_tessellation.tcsOutputStride;
-        areas_out->tess_cull_capture_first_instance =
-            (uint32_t)r_ivars->_tessellation.cullDistanceCaptureFirstInstance;
-        areas_out->tess_cull_capture_instance_stride =
-            (uint32_t)r_ivars->_tessellation.cullDistanceCaptureInstanceStride;
-        areas_out->gpu_interface_mismatch_blocked_program =
-            (uint32_t)r_ivars->_gpuRecovery.interfaceMismatchBlockedProgram;
-        areas_out->gpu_interface_mismatch_blocked_until =
-            (double)r_ivars->_gpuRecovery.interfaceMismatchBlockedUntil;
-        areas_out->mssample_forced_id =
-            (int32_t)r_ivars->_mglForcedMSSampleId;
         return;
     }
 
@@ -2480,44 +2171,20 @@ void mglRendererFillStateAreas(void *renderer, MGLRendererStateAreas *areas_out)
     areas_out->render_pass_manager = r_ivars->_renderPassManager;
     areas_out->ctx = r_ivars->ctx;
     areas_out->batching = &r_ivars->_batching;
-    /* The manager exposes a const pointer; the record itself is mutable and
-     * the flush driver writes the trace-replay identity through it. */
     areas_out->command =
         ((MGLRenderPassManager *)r_ivars->_renderPassManager)->state;
-    areas_out->pipeline_cache =
-        (const MGLPipelineCacheState *)mglSend<MGLObjectId>(
-            (MGLObjectId)r_ivars->_pipelineCache, MGL_SEL(s_selState, "state"));
     areas_out->binding_state_owner = &r_ivars->_bindingStateOwner;
     areas_out->gpu_recovery_command_owner =
         &r_ivars->_gpuRecovery.commandRecoveryOwner;
     areas_out->gpu_recovery = &r_ivars->_gpuRecovery;
-    areas_out->tess_native_tes_active =
-        (int32_t)r_ivars->_tessellation.nativeTESActive;
-    areas_out->tessellation = &r_ivars->_tessellation;
-    areas_out->geometry = &r_ivars->_geometry;
-    areas_out->tess_native_tes_program =
-        (void *)r_ivars->_tessellation.nativeTESProgram;
-    areas_out->tess_tcs_output_stride =
-        (uint32_t)r_ivars->_tessellation.tcsOutputStride;
     areas_out->drawable = (void *)mglSend<MGLObjectId>(
         r, MGL_SEL(s_selDrawable, "drawable"));
     areas_out->query_state_owner = r_ivars->_queryStateOwner;
-    areas_out->gpu_interface_mismatch_blocked_program =
-        (uint32_t)r_ivars->_gpuRecovery.interfaceMismatchBlockedProgram;
-    areas_out->gpu_interface_mismatch_blocked_until =
-        (double)r_ivars->_gpuRecovery.interfaceMismatchBlockedUntil;
-    areas_out->mssample_forced_id = (int32_t)r_ivars->_mglForcedMSSampleId;
     areas_out->layer =
         (void *)mglSend<MGLObjectId>(r, MGL_SEL(s_selLayer, "layer"));
     areas_out->swap_interval =
         r ? (int32_t)mglSend<int>(r, MGL_SEL(s_selSwapInterval, "mglSwapInterval"))
           : 0;
-    areas_out->tess_cull_capture_first_instance =
-        (uint32_t)r_ivars->_tessellation.cullDistanceCaptureFirstInstance;
-    areas_out->tess_cull_capture_instance_stride =
-        (uint32_t)r_ivars->_tessellation.cullDistanceCaptureInstanceStride;
-    areas_out->fragment_trace_bindings =
-        &r_ivars->_resourceFallback.fragmentTextureTraceBindings[0];
 
     *areas_cache = *areas_out;
     s_mglAreasCacheRenderer = r;
@@ -2659,14 +2326,6 @@ static MGLObjectId mglCreateRendererObject(void)
                : NULL;
 }
 
-static const MGLPipelineCacheState *mglRendererCacheState(MGLRendererIvars *ivars)
-{
-    MGLObjectId cache = ivars ? (MGLObjectId)ivars->_pipelineCache : NULL;
-    return cache ? (const MGLPipelineCacheState *)mglSend<MGLObjectId>(
-                       cache, MGL_SEL(s_selState, "state"))
-                 : NULL;
-}
-
 static MGLObjectId mglRendererCommandQueue(MGLRendererIvars *ivars)
 {
     return (ivars && ivars->_backend)
@@ -2712,49 +2371,8 @@ static void mglShellCreateAndBind(MGLObjectId self, SEL cmd, GLMContext glm_ctx,
     ivars->_renderPassManager = mglPassManagerCreate();
     mglPassManagerSetRuntimeContext((MGLRenderPassManager *)ivars->_renderPassManager,
                                     glm_ctx);
-
-    const signed char psoDedupEnabled =
-        mglEnvFlagEnabledDefaultOn("MGL_PSO_DEDUP") ? 1 : 0;
-    const signed char depthStencilCacheEnabled =
-        mglEnvFlagEnabledDefaultOn("MGL_DS_CACHE") ? 1 : 0;
-    const signed char binaryArchiveEnabled =
-        mglEnvFlagEnabledDefaultOn("MGL_BINARY_ARCHIVE") ? 1 : 0;
-    /* The cache class is registered by the runtime (log 205), so it is created
-     * through objc_getClass + objc_msgSend rather than with a class symbol. */
-    {
-        MGLObjectId cacheClass = (MGLObjectId)objc_getClass("MGLPipelineCache");
-        MGLObjectId cache = NULL;
-        if (cacheClass) {
-            MGLObjectId allocated =
-                mglSend<MGLObjectId>(cacheClass, MGL_SEL(s_selAlloc, "alloc"));
-            if (allocated) {
-                cache = mglSend<MGLObjectId>(
-                    allocated,
-                    MGL_SEL(s_selInitCache,
-                            "initWithPSODedupEnabled:"
-                            "depthStencilCacheEnabled:"
-                            "binaryArchiveEnabled:"),
-                    psoDedupEnabled, depthStencilCacheEnabled,
-                    binaryArchiveEnabled);
-            }
-        }
-        /* Two hops: id -> void* (unretained) -> the ivar's class type.  The
-         * class symbol itself is never referenced, which is the point. */
-        ivars->_pipelineCache = (void *)cache;
-    }
-    /* Initialize last-bound render encoder dedup state to a clean slate.
-     * The C++ binding state's valid bit starts false so the first bind on the first encoder is
-     * never incorrectly skipped. */
     mglRendererBindingInvalidateLastBoundState((void *)self);
     fprintf(stderr, "MGL INFO: AGX GPU error tracking initialized\n");
-    {
-        const MGLPipelineCacheState *cacheState = mglRendererCacheState(ivars);
-        fprintf(stderr,
-                "MGL INFO: perf gates pso_dedup=%d ds_cache=%d "
-                "(set VAR=0 to disable)\n",
-                (cacheState && cacheState->psoDedupEnabled) ? 1 : 0,
-                (cacheState && cacheState->dsCacheEnabled) ? 1 : 0);
-    }
 
     if (glm_ctx->renderer_backend) {
         mglContextDestroyRendererBackend(glm_ctx);
@@ -2820,12 +2438,6 @@ static void mglShellCreateAndBind(MGLObjectId self, SEL cmd, GLMContext glm_ctx,
             passManager->state->currentCommandBufferOwner,
             passManager->state->currentRenderEncoderOwner,
             passManager->state->renderPassStateOwner);
-    }
-    {
-        MGLObjectId cache = (MGLObjectId)ivars->_pipelineCache;
-        if (cache) {
-            (void)mglSend<void>(cache, MGL_SEL(s_selSetDevice, "setDevice:"), device);
-        }
     }
 
     /* Initialize AGX Capability Layer (centralized device detection +
@@ -3349,18 +2961,6 @@ static void mglShellDealloc(MGLObjectId self, SEL cmd)
 
         if (ivars) {
             mglRenderDetachRuntimeOwners(ivars->ctx);
-        }
-
-        MGLObjectId cache = ivars ? (MGLObjectId)ivars->_pipelineCache : NULL;
-        if (cache) {
-            const MGLPipelineCacheState *cacheState = mglRendererCacheState(ivars);
-            if (cacheState && cacheState->pipelineState) {
-                fprintf(stderr, "MGL INFO: Releasing pipeline state\n");
-            }
-            (void)mglSend<void>(cache, MGL_SEL(s_selShutdown, "shutdown"));
-            /* ARC's `_pipelineCache = nil` releases the strong ivar. */
-            mglReleaseObject(cache);
-            ivars->_pipelineCache = NULL;
         }
         if (ivars && ivars->_backend &&
             mglRendererBackendIsDestroying(ivars->_backend) != 1) {

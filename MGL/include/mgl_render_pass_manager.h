@@ -69,6 +69,7 @@ void mglPassManagerEndCommandBufferCommit(MGLRenderPassManager *manager);
 void mglPassManagerResetMDIScratch(MGLRenderPassManager *manager);
 void mglPassManagerClearFboMatchCache(MGLRenderPassManager *manager);
 void mglPassManagerShutdown(MGLRenderPassManager *manager);
+void mglRendererEndRenderEncodingLocked(void *renderer);
 
 #ifdef __cplusplus
 }

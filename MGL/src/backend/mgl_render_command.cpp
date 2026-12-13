@@ -70,13 +70,6 @@ int mglRenderFBOBlitAttachmentKnown(uint32_t attachment, int is_color) {
     return mglAttachmentIsDepthOrStencil(attachment) ? 1 : 0;
 }
 
-uint32_t mglRenderFBOBlitAttachmentOrColor0(uint32_t attachment, int is_color) {
-    if (mglRenderFBOBlitAttachmentKnown(attachment, is_color)) {
-        return attachment;
-    }
-    return mglAttachmentColor0Name();
-}
-
 extern "C"
 int mglRenderScaledBlitUVs(
     uint32_t src_tex_w, uint32_t src_tex_h,
@@ -203,25 +196,6 @@ void mglRenderBlitPlanApplyStorageOrder(
     }
 }
 
-int mglRenderDispatchCompute(void* compute_encoder,
-                                uint32_t groups_x,
-                                uint32_t groups_y,
-                                uint32_t groups_z,
-                                uint32_t threads_x,
-                                uint32_t threads_y,
-                                uint32_t threads_z) {
-    MTL::ComputeCommandEncoder* encoder =
-        static_cast<MTL::ComputeCommandEncoder*>(compute_encoder);
-    if (!encoder || groups_x == 0 || groups_y == 0 || groups_z == 0 ||
-        threads_x == 0 || threads_y == 0 || threads_z == 0) {
-        return -1;
-    }
-    MTL::Size groups = MTL::Size(groups_x, groups_y, groups_z);
-    MTL::Size threads = MTL::Size(threads_x, threads_y, threads_z);
-    encoder->dispatchThreadgroups(groups, threads);
-    return 0;
-}
-
 int mglRenderDispatchComputePlan(
     void* compute_encoder,
     const MGLRenderComputePlan* plan,
@@ -294,25 +268,6 @@ int mglRenderAppendComputeDispatchToPlan(
         &plan->dispatch_ops[plan->dispatch_op_count++];
     entry->binding_op_count = plan->binding_op_count;
     entry->dispatch = *dispatch;
-    return 0;
-}
-
-int mglRenderDispatchComputeThreads(void* compute_encoder,
-                                       uint32_t threads_x,
-                                       uint32_t threads_y,
-                                       uint32_t threads_z,
-                                       uint32_t group_x,
-                                       uint32_t group_y,
-                                       uint32_t group_z) {
-    MTL::ComputeCommandEncoder* encoder =
-        static_cast<MTL::ComputeCommandEncoder*>(compute_encoder);
-    if (!encoder || threads_x == 0 || threads_y == 0 || threads_z == 0 ||
-        group_x == 0 || group_y == 0 || group_z == 0) {
-        return -1;
-    }
-    MTL::Size threads = MTL::Size(threads_x, threads_y, threads_z);
-    MTL::Size threadgroup = MTL::Size(group_x, group_y, group_z);
-    encoder->dispatchThreads(threads, threadgroup);
     return 0;
 }
 
@@ -570,13 +525,6 @@ void* mglRenderCreateBlitEncoderBorrowed(MGLCommandBufferOwner * command_buffer_
         ? encoder : nullptr;
 }
 
-void* mglRenderCreateComputeEncoderBorrowed(MGLCommandBufferOwner * command_buffer_owner) {
-    void* encoder = nullptr;
-    return mglRenderCreateComputeEncoderFromCommandBufferOwner(
-               command_buffer_owner, &encoder) == 0
-        ? encoder : nullptr;
-}
-
 int mglRenderEndRenderEncoder(void* render_encoder) {
     MTL::RenderCommandEncoder* encoder =
         static_cast<MTL::RenderCommandEncoder*>(render_encoder);
@@ -692,17 +640,6 @@ int mglRenderEncodeDraw(void* render_encoder,
             }
             return -1;
     }
-}
-
-bool mglRenderPassAttachmentMatchesSubresource(
-    const void *descriptor,
-    const MGLMetalAttachmentSubresource *subresource) {
-    const MTL::RenderPassAttachmentDescriptor *attachment =
-        static_cast<const MTL::RenderPassAttachmentDescriptor *>(descriptor);
-    if (!attachment || !subresource) return false;
-    return static_cast<uint64_t>(attachment->level()) == subresource->level &&
-           static_cast<uint64_t>(attachment->slice()) == subresource->slice &&
-           static_cast<uint64_t>(attachment->depthPlane()) == subresource->depthPlane;
 }
 
 const char *mglRenderCommandBufferStatusName(uint32_t status) {
@@ -1369,19 +1306,6 @@ int mglRenderCreateRenderEncoderOwner(void* render_encoder, MGLRenderEncoderOwne
     return 0;
 }
 
-int mglRenderResetRenderEncoderOwner(MGLRenderEncoderOwner * owner_handle, void* render_encoder) {
-    mgl::RenderEncoderOwner* owner =
-        reinterpret_cast<mgl::RenderEncoderOwner*>(static_cast<void*>(owner_handle));
-    MTL::RenderCommandEncoder* encoder =
-        static_cast<MTL::RenderCommandEncoder*>(render_encoder);
-    if (!owner || !encoder) return -1;
-    encoder->retain();
-    if (owner->encoder) owner->encoder->release();
-    owner->encoder = encoder;
-    owner->ended = false;
-    return 0;
-}
-
 int mglRenderEndRenderEncoderOwner(MGLRenderEncoderOwner * owner_handle) {
     mgl::RenderEncoderOwner* owner =
         reinterpret_cast<mgl::RenderEncoderOwner*>(static_cast<void*>(owner_handle));
@@ -1704,40 +1628,6 @@ int mglRenderCreateComputeEncoderFromCommandBufferOwner(MGLCommandBufferOwner * 
         owner->current, compute_encoder_out);
     if (rc == 0) owner->has_encoded_work = true;
     return rc;
-}
-
-int mglRenderCreateIndirectCommandBuffer(
-    uint32_t command_types,
-    int inherit_pipeline_state,
-    int inherit_buffers,
-    uint32_t max_vertex_buffer_bind_count,
-    uint32_t max_fragment_buffer_bind_count,
-    uint64_t max_command_count,
-    uint64_t resource_options,
-    void** indirect_buffer_out) {
-    if (indirect_buffer_out) *indirect_buffer_out = nullptr;
-    if (!indirect_buffer_out || max_command_count == 0) return -1;
-    mgl::Renderer& renderer = mgl::renderer();
-    std::lock_guard<std::mutex> lock(renderer.mutex);
-    if (!renderer.device) return -1;
-    MTL::IndirectCommandBufferDescriptor* allocated =
-        MTL::IndirectCommandBufferDescriptor::alloc();
-    if (!allocated) return -1;
-    MTL::IndirectCommandBufferDescriptor* descriptor = allocated->init();
-    if (!descriptor) return -1;
-    descriptor->setCommandTypes(
-        static_cast<MTL::IndirectCommandType>(command_types));
-    descriptor->setInheritPipelineState(inherit_pipeline_state != 0);
-    descriptor->setInheritBuffers(inherit_buffers != 0);
-    descriptor->setMaxVertexBufferBindCount(max_vertex_buffer_bind_count);
-    descriptor->setMaxFragmentBufferBindCount(max_fragment_buffer_bind_count);
-    MTL::IndirectCommandBuffer* buffer = renderer.device->newIndirectCommandBuffer(
-        descriptor, static_cast<NS::UInteger>(max_command_count),
-        static_cast<MTL::ResourceOptions>(resource_options));
-    descriptor->release();
-    if (!buffer) return -1;
-    *indirect_buffer_out = buffer;
-    return 0;
 }
 
 
@@ -2566,63 +2456,6 @@ int mglRenderEncodeDrawForRenderEncoderOwner(MGLRenderEncoderOwner * render_enco
         plan, err, errcap);
 }
 
-int mglRenderEncodeMeshDrawForRenderEncoderOwner(
-    MGLRenderEncoderOwner *render_encoder_owner,
-    const MGLRenderComputeBindingOp *binding_ops,
-    uint32_t binding_op_count,
-    uint32_t grid_x,
-    uint32_t grid_y,
-    uint32_t grid_z,
-    uint32_t mesh_tg_x,
-    char *err,
-    size_t errcap) {
-    if (err && errcap) err[0] = '\0';
-    void *raw_enc = mglRenderActiveRenderEncoder(render_encoder_owner);
-    if (!raw_enc) {
-        if (err && errcap) snprintf(err, errcap, "missing active render encoder");
-        return -1;
-    }
-    auto *enc = static_cast<MTL::RenderCommandEncoder *>(raw_enc);
-    for (uint32_t i = 0u; i < binding_op_count; ++i) {
-        const MGLRenderComputeBindingOp &op = binding_ops[i];
-        switch (op.kind) {
-            case 0u:
-                enc->setMeshBuffer(static_cast<MTL::Buffer *>(op.buffer),
-                                   op.offset, op.index);
-                break;
-            case 1u:
-                if (op.bytes && op.length > 0u) {
-                    enc->setMeshBytes(op.bytes, op.length, op.index);
-                }
-                break;
-            case 2u:
-                enc->setMeshTexture(static_cast<MTL::Texture *>(op.buffer),
-                                    op.index);
-                break;
-            case 3u:
-                enc->setMeshSamplerState(
-                    static_cast<MTL::SamplerState *>(op.buffer), op.index);
-                break;
-            case 4u:
-                if (op.buffer) {
-                    enc->useResource(
-                        static_cast<MTL::Resource *>(op.buffer),
-                        static_cast<MTL::ResourceUsage>(op.index),
-                        MTL::RenderStageMesh);
-                }
-                break;
-            default:
-                break;
-        }
-    }
-    const uint32_t gx = grid_x ? grid_x : 1u;
-    const uint32_t gy = grid_y ? grid_y : 1u;
-    const uint32_t gz = grid_z ? grid_z : 1u;
-    const uint32_t tx = mesh_tg_x ? mesh_tg_x : 32u;
-    mglEncoderShadowRawDrawMeshThreadgroups(raw_enc, gx, gy, gz, 1u, tx);
-    return 0;
-}
-
 
 MGLRenderPassAttachmentState*
 mglRenderAttachmentForOwner(
@@ -2641,30 +2474,6 @@ mglRenderAttachmentForOwner(
         default:
             return nullptr;
     }
-}
-
-int mglRenderGetRenderPassAttachmentSubresourceOwner(MGLRenderPassStateOwner * owner_handle, uint32_t attachment_kind, uint32_t color_index, uint64_t* level_out, uint64_t* slice_out, uint64_t* depth_plane_out) {
-    auto* owner = reinterpret_cast<mgl::RenderPassStateOwner*>(static_cast<void*>(owner_handle));
-    auto* attachment = mglRenderAttachmentForOwner(
-        owner, attachment_kind, color_index);
-    if (!attachment) return -1;
-    if (level_out) *level_out = attachment->level;
-    if (slice_out) *slice_out = attachment->slice;
-    if (depth_plane_out) *depth_plane_out = attachment->depth_plane;
-    return 0;
-}
-
-int mglRenderGetRenderPassAttachmentActionsOwner(MGLRenderPassStateOwner * owner_handle, uint32_t attachment_kind, uint32_t color_index, uint32_t* load_action_out, uint32_t* store_action_out, uint64_t* store_action_options_out) {
-    auto* owner = reinterpret_cast<mgl::RenderPassStateOwner*>(static_cast<void*>(owner_handle));
-    auto* attachment = mglRenderAttachmentForOwner(
-        owner, attachment_kind, color_index);
-    if (!attachment) return -1;
-    if (load_action_out) *load_action_out = attachment->load_action;
-    if (store_action_out) *store_action_out = attachment->store_action;
-    if (store_action_options_out) {
-        *store_action_options_out = attachment->store_action_options;
-    }
-    return 0;
 }
 
 void mglRenderWaitTimeline(MGLTimeline* tl, MGLTimelineValue target) {

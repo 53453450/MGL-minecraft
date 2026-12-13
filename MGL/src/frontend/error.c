@@ -114,10 +114,6 @@ void error_func(GLMContext ctx, const char *func, GLenum error)
 {
     fprintf(stderr, "MGL GL Error in %s: 0x%x (%d)\n", func, error, error);
 
-    /* T0-3: count pushes that would previously have landed on the workspace. */
-    if (mglCtxActiveIsReplayWorkspace(ctx))
-        MGL_FRAME_INC(g_mglReplayErrorRedirectsSinceSwap);
-
     (ctx->errors.error_raises)++;
 
     /* One flag per code: a code already recorded is not recorded again until
@@ -145,8 +141,4 @@ void error_func(GLMContext ctx, const char *func, GLenum error)
         mglMirrorLegacyError(ctx,
                              (ctx->errors.error_queue)[(ctx->errors.error_head)]);
     }
-
-    /* Temporarily disabled to allow QEMU to continue despite errors */
-    // if (ctx->assert_on_error)
-    //     assert(0);
 }

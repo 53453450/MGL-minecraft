@@ -304,7 +304,6 @@ uint64_t mglRenderAlignVertexStrideForMetal(uint64_t stride);
 uint32_t mglRenderDoubleVertexAttribFloatFormat(uint32_t size);
 uint32_t mglRenderIntegerAttribConversionFormat(
     uint64_t src_type, uint64_t shader_gl_type, uint32_t size);
-const char *mglRenderVertexFormatName(uint32_t format);
 
 /* === Vertex format mapping (static inline, hot-path) === */
 
@@ -351,52 +350,6 @@ static inline size_t mglAlignVertexStrideForMetal(size_t stride)
 {
     return (size_t)mglRenderAlignVertexStrideForMetal((uint64_t)stride);
 }
-
-/* === Vertex format mapping (extern) === */
-
-/* Human-readable name for an MTLVertexFormat enum value. */
-const char *mglVertexFormatName(uint32_t format);
-
-/* For glVertexAttribIFormat (integer) attribs, Metal only allows 32-bit
- * Int/UInt formats.  Returns true and sets *outFormat when CPU conversion
- * is required; false otherwise. */
-bool mglIntegerAttribNeedsConversion(GLenum srcType,
-                                     GLuint shaderGlType,
-                                     GLuint size,
-                                     void *outFormat);
-
-/* Decodes a single vertex attrib component to double for trace/replay.
- * Handles normalized conversion for signed/unsigned types. */
-double mglDecodeVertexAttribComponent(const uint8_t *src,
-                                      GLenum type,
-                                      GLboolean normalized,
-                                      size_t component);
-
-/* === Pipeline signature === */
-
-/* Value-state signature. Field order must remain stable because it defines the
- * pipeline-cache key. The complete state is defined in mgl_render_api_query.h. */
-typedef struct MGLRenderPipelineDescriptorState
-    MGLRenderPipelineDescriptorState;
-uint64_t mglVertexDescriptorSignatureFromState(
-    const MGLRenderPipelineDescriptorState *state);
-uint64_t mglPipelineDescriptorSignatureFromState(
-    const MGLRenderPipelineDescriptorState *state);
-
-/* Inverts MTLWinding (CW↔CCW) when `invert` is true; otherwise returns
- * winding unchanged. */
-uint32_t mglMaybeInvertMTLWinding(uint32_t winding, bool invert);
-
-
-/* --- Merged from mgl_vertex_layout.h --- */
-/* Build the vertex descriptor for the current program/VAO/tessellation state.
- * Returns 1 on success. */
-int mglRendererGenerateVertexDescriptorState(
-    void *renderer, MGLRenderPipelineDescriptorState *state);
-
-/* Repair out-of-range blend factors/equations, then upload every attachment's
- * blend state to the pipeline cache. */
-void mglRendererUpdateBlendStateCache(void *renderer);
 
 #ifdef __cplusplus
 }

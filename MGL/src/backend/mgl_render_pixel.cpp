@@ -372,64 +372,6 @@ int mglRenderPixelFormatIsDepth32FloatStencil8(uint32_t pixel_format) {
     return pixel_format == 260u /* Depth32Float_Stencil8 */ ? 1 : 0;
 }
 
-const char *mglRenderGLSLColumnSwizzle(uint32_t rows) {
-    switch (rows) {
-    case 2u:
-        return ".xy";
-    case 3u:
-        return ".xyz";
-    case 4u:
-        return "";
-    default:
-        return NULL;
-    }
-}
-
-const char *mglRenderGLSLTypeSwizzle(uint32_t type) {
-    return mglGlslTypeSwizzleSuffix(type);
-}
-
-const char *mglRenderGLSLIntegerAsFloatType(uint32_t type) {
-    return mglGlslIntegerAsFloatTypeName(type);
-}
-
-uint32_t mglRenderStructPackSrcStride(uint32_t src_stride, uint32_t elem_stride) {
-    return src_stride ? src_stride : elem_stride;
-}
-
-int mglRenderStructPackUseBulk(int32_t ai, int64_t buf_size, uint32_t member_size,
-                               uint32_t src_stride) {
-    return ai == 0 && buf_size >= 0 &&
-                   (uint64_t)buf_size >= (uint64_t)member_size * src_stride
-               ? 1
-               : 0;
-}
-
-void mglRenderPackCurrentAttribPool(const uint8_t *values, uint32_t attrib_count,
-                                    uint8_t *dst, uint64_t dst_bytes,
-                                    uint32_t repeat_count, uint32_t value_bytes) {
-    if (!values || !dst || attrib_count == 0u || repeat_count == 0u ||
-        value_bytes == 0u) {
-        return;
-    }
-    const uint64_t stride = (uint64_t)repeat_count * (uint64_t)value_bytes;
-    if (stride == 0u || attrib_count > dst_bytes / stride) {
-        return;
-    }
-    const uint32_t copy_bytes = value_bytes < 16u ? value_bytes : 16u;
-    for (uint32_t a = 0u; a < attrib_count; a++) {
-        uint8_t *seg = dst + (uint64_t)a * stride;
-        const uint8_t *src = values + (uint64_t)a * 16u;
-        for (uint32_t v = 0u; v < repeat_count; v++) {
-            memcpy(seg + (uint64_t)v * value_bytes, src, copy_bytes);
-            if (copy_bytes < value_bytes) {
-                memset(seg + (uint64_t)v * value_bytes + copy_bytes, 0,
-                       value_bytes - copy_bytes);
-            }
-        }
-    }
-}
-
 extern "C"
 int mglRenderExpandUInt8ToUInt16(
     const uint8_t* bytes, uint32_t byte_count, uint16_t** out, uint64_t* out_count) {
@@ -926,13 +868,6 @@ int mglRenderCopyUnorm8SwizzleTextureBytesToGL(
     }
     return 1;
 }
-int32_t mglRenderResolveR8IntegerSwizzledComponent(
-    uint32_t swizzle, int32_t red, int is_signed) {
-    (void)is_signed;
-    return (int32_t)mglRenderResolveIntegerSwizzledComponent(
-        swizzle, red, 0, 0, 1, 1u);
-}
-
 extern "C"
 int mglRenderTextureUploadNeedsIntegerMultiChannelSwizzleBake(
     uint32_t internal_format, int swizzled) {

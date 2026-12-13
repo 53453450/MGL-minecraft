@@ -873,10 +873,6 @@ struct Renderer {
     std::map<std::string, MTL::BinaryArchive*> binaryArchives;
     std::map<ConvertedVertexBufferKey, ConvertedVertexBufferEntry>
         convertedVertexBuffers;
-    /* Idle Shared converted VBOs recycled instead of newBufferWithBytes.
-     * Only buffers with lastUseGeneration already completed are put here —
-     * never in-flight GPU storage (black-flash race). */
-    static constexpr size_t kConvertedFreelistMax = 48u;
     std::vector<MTL::Buffer*> convertedBufferFreelist;
     std::array<Buffer*, kPackedStructBufferCapacity> packedStructBuffers{};
     /* CPU copies for packed structs small enough for set*Bytes; reused per

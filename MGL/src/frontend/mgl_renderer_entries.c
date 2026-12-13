@@ -57,6 +57,7 @@
 #include "mgl_renderer_ports.h"
 #include "mgl_draw_tess.h"
 #include "mgl_air_loader.h"
+#include "mgl_trace_log.h"
 #include "mgl.h"
 #include "mgl_buffer_slots.h"
 #include "mgl_sampler_compat.h"
@@ -68,12 +69,12 @@
 #include "mgl_safety.h"
 #include "mgl_thread_affinity.h"   /* mglClaimGLThread / MGL_ASSERT_GL_THREAD */
 #include "mgl_texture_compat.h"
-#include "mgl_trace_strategy.h"
 #include "mgl_blit_drivers.h"
 #include "mgl_renderer_host.h"
 #include "mgl_renderer_ports.h"
 #include "mgl_draw_tess.h"
 #include "mgl_air_loader.h"
+#include "mgl_trace_log.h"
 #include "mgl.h"
 #include "mgl_buffer_slots.h"
 #include "mgl_sampler_compat.h"
@@ -105,7 +106,6 @@ static int mglMexShouldTraceCall(uint64_t count)
 #include "mgl_thread_affinity.h"   /* mglClaimGLThread / MGL_ASSERT_GL_THREAD */
 #include "mgl_sync.h"
 #include "mgl_texture_compat.h"
-#include "mgl_trace_strategy.h"
 #include "mgl_vertex_attrib_plan.h"
 #include "mgl_vertex_format.h"
 
@@ -138,13 +138,6 @@ enum {
 
 extern void mglRecordActivePrimitiveQueryDraw(GLMContext ctx, GLuint64 generated, GLuint64 written);
 
-/* MGLFragmentTextureTraceBinding typedef moved to mgl_trace_strategy.h. */
-
-/* Draw buffer mapping helpers moved to mgl_draw_buffer.h/.m. */
-
-/* Pixel readback helpers (7 functions) moved to mgl_readback.m */
-/* Layer pixel format / sRGB / linear helpers moved to mgl_texture_compat */
-
 typedef struct MGLRendererClearColorValue {
     double red, green, blue, alpha;
 } MGLRendererClearColorValue;
@@ -160,7 +153,6 @@ static MGLRendererClearColorValue mglRendererMakeClearColor(double red,
 static uint64_t mglRendererTextureFieldUsage(void *texture)
 { return mglRenderTextureInfoValue(texture).usage; }
 
-/* mglMetalCopyTextureBytesToBGRA8 moved to mgl_readback.m */
 void mglMetalCopyRows(const uint8_t *src,
                       unsigned long srcBytesPerRow,
                       uint8_t *dst,
@@ -176,61 +168,6 @@ void mglMetalCopyRows(const uint8_t *src,
         (uint64_t)rowBytes, (uint64_t)height,
         flipY ? 1 : 0);
 }
-
-/* MGLScaledBlitParams / MGLMSAAIntegerResolveParams / MGLClearRectParams
- * typedefs moved to MGLRenderer_Private.h. */
-/* MGLBlitAxis struct + blit axis clipping helpers (mglClipBlitAxisToDestination,
- * mglClipBlitAxisToSource, mglClipBlitAxis) moved to mgl_blit_clip.h/.m. */
-
-
-
-/* mglInitTraceLogIfNeeded / mglTraceLog / mglTraceLogExternal are now
- * declared in mgl_trace_log.h. */
-
-__attribute__((constructor))
-__attribute__((constructor))
-
-// Debug switch: temporarily disable shared-event synchronization path to isolate GPU timeout sources.
-// kMGLDisableSharedEventSync moved to MGLRenderer_Private.h
-// Leave verbose bind tracing off by default; per-draw logging can stall the render thread.
-/* kMGLVerboseBindLogs moved to MGLRenderer_Private.h */
-// Pipeline/descriptor tracing is similarly noisy; keep it opt-in.
-/* kMGLVerbosePipelineLogs moved to MGLRenderer_Private.h */
-// Frame-loop/state tracing is extremely hot; keep broad tracing off so the log
-// reaches the actual crash site instead of Prism's 100k-line cap.
-// kMGLVerboseFrameLoopLogs moved to MGLRenderer_Private.h
-// kMGLDisableSharedEventSync moved to MGLRenderer_Private.h
-// kMGLDiagnosticStateLogs moved to MGLRenderer_Private.h
-// kMglSwapPresentDiagnostics moved to mgl_blit_pipelines.h
-// kMGLDrawSubmitDiagnostics moved to MGLRenderer_Private.h
-// kMGLSynchronizeTextureUploads moved to MGLRenderer_Private.h
-// kMGLTextureUploadWaitTimeoutSeconds moved to MGLRenderer_Private.h
-// kMGLUseDedicatedTextureUploadCommandBuffer moved to MGLRenderer_Private.h
-// Keep vertex attribute buffers in a dedicated high slot range so they do not collide
-// with UBO/SSBO bindings that are expected at low indices.
-// NOTE: This is the Metal buffer index where vertex attrib buffers start, NOT the
-// GL binding count.  MGL user/vertex tables have 31 slots (0..30), so this
-// must stay below 31 regardless of MAX_BINDABLE_BUFFERS (which tracks GL state
-// only).
-// kMGLVertexAttribBufferBase = 16, kMGLMaxMetalVertexBufferCount = 31,
-// kMGLMaxMetalVertexBufferIndex = 30 come from mgl_buffer_slots.h.
-//
-// Slot indices for point-size params and TCS stage-in have different names
-// in the renderer than in the header; #define bridges them.  Identically-named
-// constants (FragCoordParams, CullDistance*) resolve to the header's enum
-// values automatically.
-/* kMGLPointSizeParamBufferIndex, kMGLTCSStageInReplBufferIndex moved to MGLRenderer_Private.h */
-/* kMGLFragCoordParamsMSLName moved to MGLRenderer_Private.h */
-// Metal validation requires bound stage buffers to satisfy argument byte length.
-// Keep a conservative minimum for low-index base/resource slots.
-/* kMGLMinimumStageBindingSize, kMGLDefaultStageFallbackBufferSize, kMGLStageBindingStackScratchSize moved to MGLRenderer_Private.h */
-// Keep low-index vertex resource slots bound during diagnostics. Attribute VBOs
-// live at kMGLVertexAttribBufferBase+, so this does not overwrite vertex input slots.
-/* kMGLEnableVertexAllSlotFallback, kMGLEnableSampledTextureFallback moved to MGLRenderer_Private.h */
-// Mirror Metal's drawArrays vertex-buffer range validation before calling into
-// the debug layer. Metal aborts the process for these errors; we want a log and
-// a skipped draw instead.
-/* kMGLValidateDrawArraysVboRange, kMGLValidateDrawElementsVboRange moved to MGLRenderer_Private.h */
 
 /* Env var names are always string literals (stable addresses), so we cache by
  * pointer.  s_mglEnvCache is only ever read/written on the GL calling thread,
@@ -303,22 +240,6 @@ int mglEnvFlagEnabledDefaultOn(const char *name)
     return mglEnvFlagEnabledCached(name, 1);
 }
 
-
-/* Trace log core infrastructure (3 static globals, mglInitTraceLogIfNeeded,
- * mglTraceLogIsEnabled, mglTraceLogV, mglTraceLog, mglTraceLogExternal,
- * the trace log) moved to mgl_trace_log.h/.c. */
-
-/* mglTraceRTYFlipDiagnosticsEnabled moved to MGLRenderer_Private.h */
-/* mglYFlipDecisionName moved to MGLRenderer_Private.h */
-
-/* Fragment texture trace binding helpers moved to mgl_trace_strategy.h/.m. */
-
-/* Frame activity breadcrumbs (19 volatile globals + MGLSwapDrawCounters
- * struct + mglSnapshotSwapDrawCounters/mglResetSwapDrawCounters inline
- * helpers) moved to mgl_frame_activity.h/.m. */
-
-/* mglRendererPointerInHashTable, mglRendererSafeFramebufferName, and
- * mglRendererGetValidatedFramebuffer declared in MGLRenderer_Private.h */
 static inline int mglRendererContextLikelyValid(GLMContext ctx)
 {
     return (ctx != NULL) && ((uintptr_t)ctx >= 0x10000u);
@@ -545,30 +466,6 @@ GLuint mglCurrentRenderProgramKey(GLMContext ctx)
     hash |= 0x80000000u;
     return hash ? hash : 0x80000000u;
 }
-
-/* Focus program observation state machine removed (unused in v2). */
-
-/* Program trace gating helpers moved to mgl_trace_strategy.h/.m. */
-
-/* Draw command classification helpers (mglDrawCommandTypeName,
- * mglDrawCommandUsesElements) moved to draw_command.h/.c. */
-
-
-
-/* findTexture, isColorAttachment, getFBOAttachment declared in MGLRenderer_Private.h */
-
-
-/* mglMarkTextureLevelRenderTargetWritten macro moved to MGLRenderer_Private.h */
-
-/* mglMarkTextureLevelMetalFilled moved to MGLRenderer_Private.h as static inline */
-
-/* Compressed block height / upload row helpers (mglMetalCompressedBlockHeight,
- * mglMetalUploadRowsForPixelFormat) moved to mgl_texture_compat.h as
- * static inline helpers. */
-
-
-
-
 
 
 
@@ -1010,63 +907,6 @@ Buffer *mglRendererGetValidatedBuffer(GLMContext ctx, Buffer *candidate, const c
     return NULL;
 }
 
-/* MGLResolvedVertexAttribBinding typedef moved to MGLRenderer_Private.h */
-
-bool mglRendererResolveVertexAttribBinding(GLMContext ctx,
-                                                  VertexArray *vao,
-                                                  GLuint attribute,
-                                                  const char *where,
-                                                  MGLResolvedVertexAttribBinding *out)
-{
-    if (!ctx || !vao || attribute >= MAX_ATTRIBS || !out) {
-        return false;
-    }
-
-    const VertexAttrib *attrib = &vao->attrib[attribute];
-    Buffer *buffer = attrib->buffer;
-    GLuint bindingIndex = attrib->buffer_bindingindex;
-
-    const BufferBinding *tableBinding =
-        (bindingIndex < MGL_MAX_VERTEX_ATTRIB_BINDINGS)
-            ? &vao->bindings[bindingIndex] : NULL;
-    const int tableActive = (tableBinding != NULL && tableBinding->buffer);
-    if (tableActive) {
-        buffer = tableBinding->buffer;
-    }
-    MGLRenderVertexAttribResolve resolve = {0};
-    if (mglRenderResolveVertexAttribBinding(
-            bindingIndex,
-            tableActive ? 1 : 0,
-            tableActive ? (int64_t)tableBinding->offset : 0,
-            tableActive ? (uint32_t)tableBinding->stride : 0u,
-            (int64_t)attrib->binding_offset,
-            (uint32_t)attrib->stride,
-            tableActive ? (uint32_t)tableBinding->divisor : 0u,
-            (uint32_t)attrib->divisor,
-            &resolve) != 0) {
-        return false;
-    }
-    GLintptr bindingOffset = (GLintptr)resolve.binding_offset;
-    GLuint stride = (GLuint)resolve.stride;
-    GLuint divisor = (GLuint)resolve.divisor;
-    bool usesBindingTable = resolve.use_binding_table != 0;
-
-    Buffer *validated = mglRendererGetValidatedBuffer(ctx, buffer, where, attribute);
-    if (!validated) {
-        return false;
-    }
-
-    out->attrib = attrib;
-    out->buffer = validated;
-    out->binding_offset = bindingOffset;
-    out->stride = stride;
-    out->divisor = divisor;
-    out->relativeoffset = attrib->relativeoffset;
-    out->binding_index = bindingIndex;
-    out->uses_binding_table = usesBindingTable;
-    return true;
-}
-
 Framebuffer *mglRendererGetValidatedFramebuffer(GLMContext ctx, const char *where)
 {
     if (!ctx) {
@@ -1134,225 +974,6 @@ uint32_t glTypeSizeToMtlType(GLuint type, GLuint size, bool normalized)
 
 
 
-
-/*
- * GL_TEXTURE_BASE_LEVEL / MAX_LEVEL select the mip window used for sampling.
- * Metal textures always start at level 0, so when that window is narrower
- * than the full mip chain a texture view is created spanning
- * [base_level, max_level] (including base_level==0 with a restricted
- * MAX_LEVEL).  This lets Metal sampler lod clamps operate in the same
- * coordinate space as GL (relative to the view's level 0).  When the window
- * covers the whole texture the original is returned (no overhead).
- */
-
-
-/* bindTexturesToCurrentRenderEncoder moved to MGLRenderer+Draw.m */
-
-#pragma mark framebuffers
-
-/* isColorAttachment, getFBOAttachment, findTexture declared in MGLRenderer_Private.h */
-
-
-/* mtlInvalidateRenderPass: moved to MGLRenderer+RenderPass.m */
-
-/* framebufferAttachmentTexture: moved to MGLRenderer+RenderPass.m */
-
-/* static bool mglRendererProgramHasSampledResourceNamed moved to MGLRenderer+Draw.m */
-
-/* markCurrentFramebufferColorAttachmentWrittenAtIndex:(GLuint)attachmentIndex moved to MGLRenderer+Draw.m */
-
-/* markCurrentFramebufferDrawAttachmentsWritten moved to MGLRenderer+Draw.m */
-
-/* recordArrayDrawSubmittedMode:(GLenum)mode vertexCount:(uint64_t)vertexCount moved to MGLRenderer+Draw.m */
-
-/* recordElementDrawSubmittedMode:(GLenum)mode indexCount:(uint64_t)indexCount moved to MGLRenderer+Draw.m */
-
-/* currentRenderPassMatchesCurrentFramebuffer moved to MGLRenderer+RenderPass.m */
-
-/* ensureCurrentRenderPassMatchesFramebufferForDraw moved to MGLRenderer+RenderPass.m */
-
-/* endRenderPassIfFramebufferChangedForNonDraw: moved to MGLRenderer+RenderPass.m */
-
-/* bindMTLTexture: moved to MGLRenderer+RenderPass.m */
-
-/* bindMTLTextureLocked: moved to MGLRenderer+RenderPass.m */
-
-/* bindActiveTexturesToMTL moved to MGLRenderer+Draw.m */
-
-/* restoreRenderEncoderAfterTextureUploadForDraw: moved to MGLRenderer+RenderPass.m */
-
-/* bindFramebufferTexture:isDrawBuffer: moved to MGLRenderer+RenderPass.m */
-
-/* Program reflection queries are owned by the C++ renderer backend. */
-
-/* invalidateCurrentPipelineStateForReason: moved to MGLRenderer+RenderPass.m */
-
-/* bindMTLProgram: moved to MGLRenderer+RenderPass.m */
-
-/* mglGeometryShaderIsPassthrough moved to MGLRenderer+RenderPass.m (static helper) */
-
-/* bindMTLProgramLocked: moved to MGLRenderer+RenderPass.m */
-
-#pragma mark draw buffers
-/* AppKit-backed drawable-size hand-off.  The GL thread never touches
- * NSView/NSWindow/NSScreen; it only consumes the atomic snapshot published by
- * mglMainThreadSyncViewGeometry (see MGLRenderer+Lifecycle.m) and sets
- * CAMetalLayer.drawableSize, which Metal explicitly allows off the main
- * thread. */
-
-
-
-#pragma mark render encoder and command buffer init code
-
-/* updateCurrentRenderEncoder moved to MGLRenderer+RenderPass.m */
-
-/* newRenderEncoder moved to MGLRenderer+RenderPass.m */
-
-/* shouldUseDontCareLoadForColorTexture:firstUseThisFrame: moved to MGLRenderer+RenderPass.m */
-
-/* newRenderEncoderLocked moved to MGLRenderer+RenderPass.m */
-
-/* newCommandBuffer moved to MGLRenderer+RenderPass.m */
-
-/* newCommandBufferLocked moved to MGLRenderer+RenderPass.m */
-
-/* ensureWritableCommandBuffer: moved to MGLRenderer+RenderPass.m */
-
-/* ensureWritableCommandBufferLocked: moved to MGLRenderer+RenderPass.m */
-
-
-
-
-
-
-/* newCommandBufferAndRenderEncoder moved to MGLRenderer+RenderPass.m */
-
-/* generatePipelineDescriptorState moved to MGLRenderer+RenderPass.m */
-
-/* generateVertexDescriptorState moved to MGLRenderer+VertexLayout.m */
-
-#pragma mark utility funcs for processGLState
-
-
-/* updateBlendStateCache moved to MGLRenderer+RenderPass.m */
-
-/* bindBlendStateToPipelineStateDescriptor: moved to MGLRenderer+RenderPass.m */
-
-/* bindFramebufferAttachmentTextures moved to MGLRenderer+RenderPass.m */
-
-/* updateGLSampledCopiesForEndedRenderPassFramebuffer:drawCount:drawBuffers:reason: moved to MGLRenderer+RenderPass.m */
-
-/* endRenderEncoding moved to MGLRenderer+RenderPass.m */
-
-/* endRenderEncodingLocked moved to MGLRenderer+RenderPass.m */
-
-/* currentRenderPassUsesTexture: moved to MGLRenderer+RenderPass.m */
-
-/* synchronizeRenderPassForTextureReadback:reason: moved to MGLRenderer+RenderPass.m */
-
-/* emergencyResetMetalState moved to MGLRenderer+RenderPass.m */
-
-#pragma mark ------------------------------------------------------------------------------------------
-#pragma mark processGLState for resolving opengl state into metal state
-#pragma mark ------------------------------------------------------------------------------------------
-
-/* Invalidate all last-bound render encoder state. Called whenever the
- * encoder is recreated or ended so the next bind is not incorrectly skipped
- * by the dedup fast path. */
-/* invalidateLastBoundState moved to MGLRenderer+Draw.m */
-
-/* recordLastBoundVertexBuffer:(id)buffer offset:(unsigned long)offset atIndex:(unsigned long)index moved to MGLRenderer+Draw.m */
-
-/* recordLastBoundFragmentBuffer:(id)buffer offset:(unsigned long)offset atIndex:(unsigned long)index moved to MGLRenderer+Draw.m */
-
-/* invalidateLastBoundVertexBufferAtIndex:(unsigned long)index moved to MGLRenderer+Draw.m */
-
-/* invalidateLastBoundFragmentBufferAtIndex:(unsigned long)index moved to MGLRenderer+Draw.m */
-
-/* setViewportIfNeeded:(MTLViewport)viewport moved to MGLRenderer+Draw.m */
-
-/* setScissorRectIfNeeded:(MTLScissorRect)rect moved to MGLRenderer+Draw.m */
-
-/* setTriangleFillModeIfNeeded:(MTLTriangleFillMode)mode moved to MGLRenderer+Draw.m */
-
-/* processGLState: moved to MGLRenderer+RenderPass.m */
-
-/* processGLStateLocked: moved to MGLRenderer+RenderPass.m */
-
-/*
- * Resource Sync domain (Resource Sync domain). "Stability rebind" before draw: command buffer rotation /
- * encoder reconstruction discards latched bindings, so before each draw vertex/fragment
- * buffers, buffer-size constants, active textures and sampled textures are remapped and rebound.
- * Only Metal encoder bindings are touched; state is read via glm_ctx (unchanged from before extraction).
- * Returns false to indicate that this draw should be skipped (semantically equivalent to the
- * original inline return false).
- */
-/* syncResourceBindingsForContext:(GLMContext)glm_ctx is the C entry
- * mglRendererSyncResourceBindingsForContext (mgl_renderer_binding_ops.h). */
-
-/* syncPipelineStateWithDeferredBufferMap: moved to MGLRenderer+RenderPass.m */
-
-/* Assigns the context ivar for the C dispatch path (the Objective-C compute
- * entry points did `ctx = glm_ctx;` inline).  A method because the ivar is not
- * visible outside the class body; the shell exposes it to C as
- * mglPlatformShellSetContext(). */
-
-/* bindBufferSizeConstantsForRenderEncoder is the C entry
- * mglRendererBindBufferSizeConstantsForRenderEncoder (mgl_size_constants.h). */
-
-/* flushCommandBuffer: moved to MGLRenderer+RenderPass.m */
-
-/* flushCommandBufferLocked: moved to MGLRenderer+RenderPass.m */
-#pragma mark C interface to mtlDeleteMTLObj
-
-
-
-#pragma mark Draw command buffer flush
-
-/*
- * Restore GL state from a batch state key and set appropriate dirty bits
- * so that the next processGLState / draw call picks up the right state.
- */
-/* restoreStateFromKey:(const MGLStateKey *)key context:(GLMContext)glm_ctx moved to MGLRenderer+Draw.m */
-
-/* traceReplayBatch:(MGLDrawBatch *)batch moved to MGLRenderer+Draw.m */
-
-/* traceReplayCommand:(MGLDrawBatch *)batch moved to MGLRenderer+Draw.m */
-
-/* flushDrawBuffer:(GLMContext)glm_ctx moved to MGLRenderer+Draw.m */
-
-/* scheduleDrawBatch:(MGLDrawBatch *)batch context:(GLMContext)glm_ctx moved to MGLRenderer+Draw.m */
-
-/* restoreStateForBatch:(MGLDrawBatch *)batch moved to MGLRenderer+Draw.m */
-
-/* teardownBatchReplayForContext:(GLMContext)glm_ctx moved to MGLRenderer+Draw.m */
-
-
-/* syncRenderPassStateForContext: moved to MGLRenderer+RenderPass.m */
-
-/* rotateRenderEncoderForCurrentFramebufferLocked moved to MGLRenderer+RenderPass.m */
-
-/* prepareRenderPassIfFBOChanged:context:replayError: moved to MGLRenderer+RenderPass.m */
-
-/* checkBatchShouldExecute:(MGLDrawBatch *)batch moved to MGLRenderer+Draw.m */
-
-/* recordBatchCommandStats:(MGLDrawBatch *)batch context:(GLMContext)glm_ctx moved to MGLRenderer+Draw.m */
-
-/* issueStreamMergedBatch:(MGLDrawBatch *)batch context:(GLMContext)glm_ctx moved to MGLRenderer+Draw.m */
-
-/* issueStreamMergedMDIBatch:(MGLDrawBatch *)batch context:(GLMContext)glm_ctx moved to MGLRenderer+Draw.m */
-
-/* issueIndirectCommandBufferBatch:(MGLDrawBatch *)batch context:(GLMContext)glm_ctx moved to MGLRenderer+Draw.m */
-
-/* mdiArgumentScratchBufferWithLength:(unsigned long)length moved to MGLRenderer+Draw.m */
-
-/* issueMDIBatch:(MGLDrawBatch *)batch context:(GLMContext)glm_ctx moved to MGLRenderer+Draw.m */
-
-/* issueDirectBatch:(MGLDrawBatch *)batch context:(GLMContext)glm_ctx moved to MGLRenderer+Draw.m */
-
-#pragma mark C interface to mtlFlush
-
-#pragma mark C interface to mtlSwapBuffers
 
 static GLMContext mglMexSwapContext;
 
@@ -1478,146 +1099,3 @@ GLboolean mglGetCPUFormatTypeForInternalFormat(GLenum internalformat,
     return (GLboolean)mglRenderGLBoolean(1);
 }
 
-
-
-#pragma mark C interface to mtlTexSubImage
-
-
-
-
-
-#pragma mark utility functions for draw commands
-
-
-Buffer *getElementBuffer(GLMContext ctx)
-{
-    VertexArray *vao = mglRendererGetValidatedVAO(ctx, __FUNCTION__);
-    Buffer *gl_element_buffer = vao ? vao->element_array.buffer : NULL;
-
-    return gl_element_buffer;
-}
-
-/* validateDrawArraysVertexInputs:(GLMContext)drawCtx moved to MGLRenderer+Draw.m */
-
-Buffer *getIndirectBuffer(GLMContext ctx)
-{
-    Buffer *gl_indirect_buffer = ctx->state.buffers[_DRAW_INDIRECT_BUFFER];
-
-    return gl_indirect_buffer;
-}
-
-/* resolveElementBufferForDraw:(const char *)label moved to MGLRenderer+Draw.m */
-
-/* resolveElementBufferForCommand:(const MGLDrawCommand *)cmd moved to MGLRenderer+Draw.m */
-
-/* resolveElementBuffer:(Buffer *)gl_element_buffer moved to MGLRenderer+Draw.m */
-
-/* resolveIndirectBufferForDraw:(const char *)label moved to MGLRenderer+Draw.m */
-
-/* prepareEmulatedIndirectCPURead:(GLMContext)drawCtx label:(const char *)label moved to MGLRenderer+Draw.m */
-
-/* currentDrawRasterizationIsEmpty moved to MGLRenderer+Draw.m */
-
-/* applyPolygonOffsetForDrawMode:(GLenum)mode moved to MGLRenderer+Draw.m */
-
-/* currentDrawModeIsFullyCulled:(GLenum)mode moved to MGLRenderer+Draw.m */
-
-/* Cull distance emulation: bind the vertex buffer to slot 29 and a params
- * buffer to slot 28 so the injected vertex-shader code can read sibling-vertex
- * cull distance values. The params encode the primitive vertex count, the
- * byte offset of the first cull distance entry within each vertex, the byte
- * stride between vertices, and the number of cull distance entries.
- *
- * The cull distance offset and stride are discovered by scanning the VAO for
- * the first enabled attribute whose name maps to mgl_CullDistance. All cull
- * distance entries are assumed to share the same buffer and stride (which is
- * the case for the CTS test and typical GL apps). */
-/* MGLCullDistanceEmuParams typedef moved to MGLRenderer_Private.h */
-
-/* bindCullDistanceEmulationBuffers:(GLenum)mode moved to MGLRenderer+Draw.m */
-
-#pragma mark Tessellation dispatch
-
-
-
-_Static_assert(sizeof(MGLStageBindingCopyBack) == sizeof(MGLRenderCopyBackEntry),
-               "copy-back slot ABI matches C entry");
-
-
-
-
-
-/* handleTessellationPatchDrawIfNeeded:(GLMContext)drawCtx moved to MGLRenderer+Draw.m */
-
-#pragma mark C interface to mtlDrawArrays
-/* mtlDrawArrays: (GLMContext) ctx mode:(GLenum) mode first: (GLint) first count: (GLsizei) count moved to MGLRenderer+Draw.m */
-
-/* mtlDrawArraysLocked: (GLMContext) ctx mode:(GLenum) mode first: (GLint) first count: (GLsizei) count moved to MGLRenderer+Draw.m */
-
-#pragma mark C interface to mtlDrawElements
-/* mtlDrawElements: (GLMContext) glm_ctx mode:(GLenum) mode count: (GLsizei) count type: (GLenum) type indices:(const void *)indices moved to MGLRenderer+Draw.m */
-
-/* mtlDrawElementsLocked: (GLMContext) glm_ctx mode:(GLenum) mode count: (GLsizei) count type: (GLenum) type indices:(const void *)indices moved to MGLRenderer+Draw.m */
-
-
-#pragma mark C interface to mtlDrawRangeElements
-/* mtlDrawRangeElements: (GLMContext) glm_ctx mode:(GLenum) mode start:(GLuint) start end:(GLuint) end count: (GLsizei) count type: (GLenum) type indices:(const void *)indices moved to MGLRenderer+Draw.m */
-
-
-#pragma mark C interface to mtlDrawArraysInstanced
-/* mtlDrawArraysInstanced: (GLMContext) glm_ctx mode:(GLenum) mode first: (GLint) first count: (GLsizei) count instancecount:(GLsizei) instancecount moved to MGLRenderer+Draw.m */
-
-
-#pragma mark C interface to mtlDrawElementsInstanced
-/* mtlDrawElementsInstanced: (GLMContext) glm_ctx mode:(GLenum) mode count: (GLsizei) count type: (GLenum) type indices:(const void *)indices instancecount:(GLsizei) instancecount moved to MGLRenderer+Draw.m */
-
-
-#pragma mark C interface to mtlDrawElementsBaseVertex
-/* mtlDrawElementsBaseVertex: (GLMContext) glm_ctx mode:(GLenum) mode count: (GLsizei) count type: (GLenum) type indices:(const void *)indices basevertex:(GLint) basevertex moved to MGLRenderer+Draw.m */
-
-
-#pragma mark C interface to mtlDrawRangeElementsBaseVertex
-/* mtlDrawRangeElementsBaseVertex: (GLMContext) glm_ctx mode:(GLenum) mode start: (GLuint) start end: (GLuint) end count:(GLsizei) count type: (GLenum) type indices:(const void *)indices basevertex:(GLint) basevertex moved to MGLRenderer+Draw.m */
-
-
-#pragma mark C interface to mtlDrawElementsInstancedBaseVertex
-/* mtlDrawElementsInstancedBaseVertex: (GLMContext) glm_ctx mode:(GLenum) mode count:(GLsizei) count type: (GLenum) type indices:(const void *)indices instancecount:(GLsizei) instancecount basevertex:(GLint) basevertex moved to MGLRenderer+Draw.m */
-
-#pragma mark C interface to mtlDrawArraysIndirect
-/* mtlDrawArraysIndirect: (GLMContext) glm_ctx mode:(GLenum) mode indirect: (const void *) indirect moved to MGLRenderer+Draw.m */
-
-
-#pragma mark C interface to mtlDrawElementsIndirect
-/* mtlDrawElementsIndirect: (GLMContext) glm_ctx mode:(GLenum) mode type:(GLenum) type indirect: (const void *) indirect moved to MGLRenderer+Draw.m */
-
-
-#pragma mark C interface to mtlDrawArraysInstancedBaseInstance
-/* mtlDrawArraysInstancedBaseInstance: (GLMContext) glm_ctx mode:(GLenum) mode first: (GLint) first count: (GLsizei) count instancecount:(GLsizei) instancecount baseinstance:(GLuint) baseinstance moved to MGLRenderer+Draw.m */
-
-
-#pragma mark C interface to mtlDrawElementsInstancedBaseInstance
-/* mtlDrawElementsInstancedBaseInstance: (GLMContext) glm_ctx mode:(GLenum) mode  count: (GLsizei) count type:(GLenum) type indices:(const void *)indices instancecount:(GLsizei) instancecount baseinstance:(GLuint) baseinstance moved to MGLRenderer+Draw.m */
-
-
-#pragma mark C interface to mtlDrawElementsInstancedBaseVertexBaseInstance
-/* mtlDrawElementsInstancedBaseVertexBaseInstance: (GLMContext) glm_ctx mode:(GLenum) mode count: (GLsizei) count type:(GLenum) type indices:(const void *)indices moved to MGLRenderer+Draw.m */
-
-
-#pragma mark C interface to mtlMultiDrawArrays
-/* mtlMultiDrawArrays: (GLMContext)glm_ctx mode:(GLenum) mode first:(const GLint *)first count:(const GLsizei *)count drawcount:(GLsizei) drawcount moved to MGLRenderer+Draw.m */
-
-
-#pragma mark C interface to mtlMultiDrawElements
-/* mtlMultiDrawElements: (GLMContext)glm_ctx mode:(GLenum) mode count:(const GLsizei *)count type:(GLenum)type indices:(const void *const*)indices drawcount:(GLsizei) drawcount moved to MGLRenderer+Draw.m */
-
-
-
-
-#pragma mark C interface to mtlMultiDrawElementsBaseVertex
-/* mtlMultiDrawElementsBaseVertex: (GLMContext) glm_ctx mode:(GLenum) mode count: (const GLsizei *) count type: (GLenum) type indices:(const void *const *)indices drawcount:(GLsizei) drawcount basevertex:(const GLint *) basevertex moved to MGLRenderer+Draw.m */
-
-
-/* mtlMultiDrawArraysIndirect: (GLMContext)glm_ctx mode:(GLenum) mode indirect:(const void *)indirect drawcount:(GLsizei) drawcount stride:(GLsizei)stride moved to MGLRenderer+Draw.m */
-
-
-/* mtlMultiDrawElementsIndirect: (GLMContext)glm_ctx mode:(GLenum) mode type:(GLenum)type indirect:(const void *)indirect drawcount:(GLsizei) drawcount stride:(GLsizei)stride moved to MGLRenderer+Draw.m */

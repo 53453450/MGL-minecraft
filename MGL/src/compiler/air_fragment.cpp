@@ -441,9 +441,8 @@ static llvm::Value *fixClipZ(Codegen &cg, llvm::Value *pos) {
 /* Metal exposes clip distances but not GLSL's primitive-level cull
  * distances.  The draw path binds the source vertex buffer at slot 29 and
  * {primitive vertex count, byte offset, stride, active count} at slot 28.
- * Match the legacy path: for each distance, cull only when every vertex in
- * the primitive is negative.  Dynamic primitive assembly for strips/fans
- * remains a documented legacy limitation; the fixed-size modes are exact. */
+ * For each distance, cull only when every vertex in the primitive is
+ * negative. */
 static llvm::Value *applyCullDistance(Codegen &cg, llvm::Value *pos)
 {
     if (!cg.usesCullDistance || !cg.cullBuffer || !cg.cullParams ||

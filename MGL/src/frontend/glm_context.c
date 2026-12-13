@@ -39,7 +39,6 @@
 #include <assert.h>
 #include <CoreFoundation/CoreFoundation.h>
 
-#include "mgl_trace_strategy.h"
 #include "mgl_env_flags.h"
 
 #include "glm_context.h"
@@ -739,7 +738,6 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
      * VERTEX_ARRAY_BINDING reports 0 and draws reject it (negative-noVAO). */
     ctx->core_attrib_default_vao = 0u;
     ctx->shader_draw_id = 0;
-    ctx->shader_base_vertex = 0;
     mglBindlessStateInit(&ctx->bindless);
     {
         GLuint default_vao = 0u;
@@ -752,7 +750,6 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
 
     init_dispatch(ctx);
 
-    ctx->assert_on_error = GL_TRUE;
     ctx->error_func = error_func;
 
     ctx->client_element_array_buffer = 0u;

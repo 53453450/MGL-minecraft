@@ -7,88 +7,31 @@
  * See LICENSE and LICENSING.md.
  */
 
-/* mgl_render_pass_manager_ops.h — the render-pass-manager operations that only
- * needed the command state, as C entry points (P0-1). */
+/* mgl_render_pass_manager_ops.h — render-pass and command-buffer manager
+ * operations driven from the renderer's command state. */
 
 #ifndef MGL_RENDER_PASS_MANAGER_OPS_H
 #define MGL_RENDER_PASS_MANAGER_OPS_H
 
 #include "glm_context.h"
-#include "mgl_renderer_binding_ops.h" /* MGLResourceSyncWork (log 167) */
 #include "mgl_render_api_command.h"
+#include "mgl_render_pass_manager.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Same bodies as the manager methods of the same name, driven from the
- * renderer's command state (areas.command). */
 void mglRenderPassManagerDiscardCurrentCommandBuffer(void *renderer);
 void mglRenderPassManagerClearRenderPassIdentity(void *renderer);
 
-/* End the current render encoding: encoder teardown, trace-bindings cleanup and
- * render-pass identity reset, guarded like the Objective-C method was. */
-void mglRendererEndRenderEncodingLocked(void *renderer);
-#include "mgl_render_pass_public.h" /* MGLRenderPassDrawStateView, mglRenderPassMatchesFramebufferState */
-
-/* -mglRenderPassMatchesFramebufferImpl:name: is C now (log 169): the render
- * pass the context currently has must still describe `framebuffer`. */
-int mglRenderPassMatchesFramebufferImpl(void *renderer, void *framebuffer,
-                                        unsigned int framebuffer_name);
-/* -configureUserFBOAttachmentsLocked is C now (log 170): the renderer state
- * areas carry the command state and the context, and every helper it needs
- * is already C. */
-bool mglRenderPassConfigureUserFBOAttachments(
-    void *renderer, uint32_t *out_undefined_color_slots);
-/* -finalizeRenderPassDescriptorLocked:traceRenderEncoder: is C now
- * (log 171): it had no self sends at all, only render-pass-state twins. */
-/* -generatePipelineDescriptorState:vertexFunction:fragmentFunction: is C
- * now (log 172); the out-parameters are the two Metal functions. */
-/* The two Metal functions the descriptor plan resolves.  They are borrowed:
- * the program/cache still owns them, so the Objective-C caller takes them
- * with a __bridge cast instead of ARC writing into an id slot from C. */
-typedef struct MGLRenderPassPipelineFunctions_t {
-    void *vertex_function;
-    void *fragment_function;
-} MGLRenderPassPipelineFunctions;
-
-/* -newCommandBufferLocked is C now (log 174); its port wrapper is gone and
- * every caller links straight to this entry. */
 int mglRenderPassNewCommandBufferLocked(void *renderer);
-/* -createRenderEncoderLocked: is C now (log 175); areas gained the
- * drawable and query-state-owner fields it reads. */
-/* -ensureWritableCommandBufferLocked: and -flushCommandBufferLocked: are C
- * now (log 176). */
-/* The two AIR passthrough vertex builders are C now (log 177); their
- * ports retire with the move. */
-/* Draw-path guard cluster (log 178): pipeline invalidation, the
- * pre-draw FBO/render-pass match check, the emergency reset and the
- * attachment/pipeline-format validation are C now. */
-/* -processGLStateLocked: is C now (log 179); both processGLState ports
- * retired with it. */
-int mglRenderPassProcessGLStateLocked(void *renderer, int draw_command);
-/* -mtlSwapBuffersLocked: is C now (log 180). */
 void mglRenderPassMTLSwapBuffersLocked(void *renderer,
                                        GLMContext glm_ctx);
 int mglRenderPassTryV2SwapBegin(void *renderer, GLMContext glm_ctx);
 void mglRenderPassTryV2SwapFinish(void *renderer, GLMContext glm_ctx, int skip_present);
-void mglRenderPassInvalidateCurrentPipelineState(void *renderer,
-                                                 const char *reason);
-int mglRenderPassEnsureCurrentRenderPassMatchesFramebufferForDraw(
-    void *renderer);
-void mglRenderPassEmergencyResetMetalState(void *renderer);
-int mglRenderPassValidateAttachmentsAndPipelineFormats(void *renderer,
-                                                       int traceProcess);
 int mglRenderPassEnsureWritableCommandBufferLocked(void *renderer,
                                                   const char *reason);
 void mglRenderPassFlushCommandBufferLocked(void *renderer, int finish);
-int mglRenderPassCreateRenderEncoderLocked(void *renderer,
-                                           uint64_t renderEncoderCall);
-int mglRenderPassGeneratePipelineDescriptorState(
-    void *renderer, void *state, MGLRenderPassPipelineFunctions *functions_out);
-bool mglRenderPassFinalizeRenderPassDescriptor(void *renderer,
-                                               uint64_t renderEncoderCall,
-                                               int traceRenderEncoder);
 void mglRenderPassManagerClearCurrentRenderEncoder(void *renderer);
 void mglRenderPassManagerEndCurrentRenderEncoder(void *renderer);
 int mglRenderPassManagerCommitCommandBufferTransaction(

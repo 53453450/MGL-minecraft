@@ -25,16 +25,6 @@ int mglRenderAttachRuntimeOwners(GLMContext glm_ctx, MGLCommandBufferOwner *comm
 
 void mglRenderDetachRuntimeOwners(GLMContext glm_ctx);
 
-const char *mglRenderGLSLTypeName(uint32_t type);
-
-uint32_t mglRenderGLSLMatrixCols(uint32_t type);
-
-uint32_t mglRenderGLSLMatrixRows(uint32_t type);
-
-const char *mglRenderGLSLColumnType(uint32_t rows);
-
-int mglRenderGLSLNeedsFlat(uint32_t type);
-
 typedef struct MGLRenderStencilDescriptorState_t {
     uint32_t present;
     uint32_t compare_function;
@@ -144,7 +134,6 @@ uint64_t mglXfbAdvanceWriteOffset(uint64_t current, uint64_t written);
 
 int mglRenderAllocateMDIScratch(MGLMDIScratchOwner *owner, uint64_t length, uint64_t alignment, void **buffer_out, uint64_t *offset_out, uint64_t *capacity_out);
 
-
 const char *mglRenderLoadActionName(uint32_t action);
 
 /* Initializes the renderer. objc_device is an existing id<MTLDevice>; the C++
@@ -153,12 +142,6 @@ int mglRenderInit(void* objc_device);
 
 /* Load the AIR entry point named "main" with the renderer-owned device.
  * Returned library/function objects are +1 retained for the caller. */
-int mglRenderLoadAIRMainFunction(const unsigned char *bytes,
-                                    size_t size,
-                                    void **library_out,
-                                    void **function_out,
-                                    char *err,
-                                    size_t errcap);
 
 void mglRenderReleaseSync(GLMContext glm_ctx, Sync *sync);
 
@@ -208,7 +191,6 @@ int mglRenderCreateDepthStencilStateFromState(
     void **depth_stencil_state_out);
 
 int mglRenderCreateEvent(void **event_out);
-
 
 int mglRenderCreateBinaryArchive(void *binary_archive_descriptor,
                                     const char *label,

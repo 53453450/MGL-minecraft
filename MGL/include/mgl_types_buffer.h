@@ -141,43 +141,9 @@ typedef struct Buffer_t {
     GLsizeiptr last_write_size;
     const void *last_write_src_ptr;
     uint64_t last_write_src_hash;
-    /* Cached drawElements index-range scans (min/max), shared by the hazard
-     * vertex-range walk and the stream-merge candidate walk.
-     * Keyed on content_version + (offset,count,type,restart).  Multi-slot
-     * exact match only (covering/superset hits over-mark hazards on MC).
-     * Mapped / persistent / GPU-write targets still rescan every draw. */
-/* Iris hitch frames thrash small RR caches (PERF elScan miss≈1.7k @16).
- * 128 exact slots stay Spec-safe (same keying; still no covering hits). */
-#define MGL_ELEMENT_SCAN_CACHE_SLOTS 128
-    struct {
-        uint32_t min_index;       /* restart-excluding min */
-        uint32_t max_index;       /* restart-excluding max */
-        uint32_t all_min_index;   /* min over every index */
-        uint32_t all_max_index;   /* max over every index */
-        uint64_t content_version;
-        uint64_t offset;
-        uint32_t count;
-        GLenum   type;
-        uint32_t restart_index;
-        uint8_t  restart_enabled;
-        uint8_t  valid;
-        uint8_t  live_valid;      /* scan saw a non-restart index */
-    } scan_cache[MGL_ELEMENT_SCAN_CACHE_SLOTS];
-    uint8_t     scan_cache_insert; /* next round-robin store slot */
-    /* Cached structural index-buffer pattern (validated once per
-     * content_version): 0=unchecked, 1=none, 2=quad-6 (group q has
-     * min=4q, max=4q+3), 3=linear (index[i]==i). Enables O(1) exact
-     * min/max bounds without thrashing scan_cache on quad EBOs. */
-    uint64_t    index_pattern_version;
-    GLenum      index_pattern_type;
-    uint8_t     index_pattern_kind;
-    /* PERF-024: skip restart-index rescans when this draw range had no restart
-     * markers (Metal has no HW primitive restart; encode splits segments). */
-    uint64_t    restart_absent_encode_key;
-    uint8_t     restart_absent_encode_valid;
-    /* Backend state kept beside the buffer's own storage (CoW snapshot pool,
-     * expanded index copy).  Opaque here; see mgl_backend_objects.h.  Release
-     * only through mglRenderReleaseBufferBackend. */
+    /* Backend state kept beside the buffer's own storage (CoW snapshot pool).
+     * Opaque here; see mgl_backend_objects.h.  Release only through
+     * mglRenderReleaseBufferBackend. */
     struct MGLBufferBackend *backend;
     void *mapped_ptr;
     GLboolean transient_batch_buffer;

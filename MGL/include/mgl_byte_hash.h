@@ -59,15 +59,10 @@ void mglTraceFormatBytes(const void *data, size_t len, char *out, size_t outSize
 /* Dumps a byte buffer to the trace log as labeled hex+ascii rows (16 bytes/row).
  * C only: the label is a plain string. */
 #ifdef __OBJC__
-void mglDumpBytesToLog(const char *label,
-                       const uint8_t *bytes,
-                       size_t length,
-                       size_t baseOffset);
 #endif
 
 /* Full FNV-1a hash over an entire byte buffer (no head/tail sampling).
  * Used by vertex attribute byte comparison. */
-uint64_t mglHashVertexBytesFNV1a(const uint8_t *bytes, size_t length);
 
 /* Shared linear FNV-1a core.  mglHashVertexBytesFNV1a is a thin wrapper;
  * sampler/batch snapshot hashing (draw_command.c, MGLRenderer+BatchReplay.m)

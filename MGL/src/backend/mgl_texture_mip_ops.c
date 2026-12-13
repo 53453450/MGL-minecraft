@@ -223,8 +223,7 @@ uint32_t mglTextureGenerateMipmaps(void *renderer, GLMContext glm_ctx,
     }
 
     /* Flush any deferred FBO clear targeting this texture before generating
-     * mipmaps; otherwise skip processGLState to avoid opening and immediately
-     * tearing down a dummy render pass. */
+     * mipmaps without opening an unnecessary render pass. */
     Framebuffer *fbo = glm_ctx->state.framebuffer;
     if (fbo) {
         int has_pending_clear = 0;

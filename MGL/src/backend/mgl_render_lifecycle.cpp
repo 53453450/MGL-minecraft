@@ -401,28 +401,6 @@ const char *mglRenderLoadActionName(uint32_t action) {
     }
 }
 
-int mglRenderLoadAIRMainFunction(const unsigned char* bytes,
-                                    size_t size,
-                                    void** library_out,
-                                    void** function_out,
-                                    char* err,
-                                    size_t errcap) {
-    if (library_out) *library_out = nullptr;
-    if (function_out) *function_out = nullptr;
-    if (!bytes || size == 0 || !library_out || !function_out) {
-        if (err && errcap) snprintf(err, errcap, "bad args");
-        return -1;
-    }
-    mgl::Renderer& renderer = mgl::renderer();
-    std::lock_guard<std::mutex> lock(renderer.mutex);
-    if (!renderer.device) {
-        if (err && errcap) snprintf(err, errcap, "renderer not initialized");
-        return -1;
-    }
-    return mgl::loadAIRMainFunction(
-        renderer.device, bytes, size, library_out, function_out, err, errcap);
-}
-
 void mglRenderReleaseSync(GLMContext glm_ctx, Sync* sync) {
     (void)glm_ctx;
     if (!sync || !sync->backend) return;
@@ -618,16 +596,6 @@ int mglRenderInit(void* objc_device) {
     return 0;
 }
 
-uint32_t mglReadPackedUploadLE(const uint8_t* src, size_t bytes) {
-    uint32_t value = 0u;
-    if (!src) return 0u;
-    if (bytes > sizeof(value)) bytes = sizeof(value);
-    for (size_t i = 0; i < bytes; i++) {
-        value |= ((uint32_t)src[i]) << (i * 8u);
-    }
-    return value;
-}
-
 uint8_t* mglRenderCreateRGBA8ExpandedUpload(
     const void* src_data, size_t width, size_t height,
     size_t src_bytes_per_row, uint32_t internal_format,
@@ -680,23 +648,6 @@ uint8_t* mglRenderCreateRGBA8ExpandedUpload(
     *out_bytes_per_row = dst_bytes_per_row;
     *out_bytes_per_image = dst_bytes_per_image;
     return dst;
-}
-
-MGLRenderStencilDescriptorState
-mglRenderDescribeStencilDescriptor(const MTL::StencilDescriptor *descriptor) {
-    MGLRenderStencilDescriptorState state = {};
-    if (!descriptor) return state;
-    state.present = 1u;
-    state.compare_function = static_cast<uint32_t>(descriptor->stencilCompareFunction());
-    state.read_mask = descriptor->readMask();
-    state.write_mask = descriptor->writeMask();
-    state.stencil_failure_operation =
-        static_cast<uint32_t>(descriptor->stencilFailureOperation());
-    state.depth_failure_operation =
-        static_cast<uint32_t>(descriptor->depthFailureOperation());
-    state.depth_stencil_pass_operation =
-        static_cast<uint32_t>(descriptor->depthStencilPassOperation());
-    return state;
 }
 
 MTL::StencilDescriptor* mglRenderBuildStencilDescriptor(

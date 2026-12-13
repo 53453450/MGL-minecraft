@@ -220,11 +220,6 @@ int mglRenderBuildTextureUploadPlan(
 
 uint64_t mglRenderExpectedArrayLayers(uint32_t gl_target, int32_t depth);
 
-int mglRenderPrefer1DOverDefault2D(uint32_t expected_type, uint32_t active_target);
-
-int mglRenderPreferMSOr1DArrayOver2DArray(uint32_t expected_type,
-                                          uint32_t active_target);
-
 uint64_t mglRenderFallbackSampledCacheKey(uint32_t texture_type, uint32_t data_kind);
 
 uint32_t mglRenderAGXCompatiblePixelFormat(uint32_t pixel_format, int *converted);
@@ -257,12 +252,7 @@ uint32_t mglRenderCompletenessCheckFaces(uint32_t target, uint32_t num_faces);
 
 int mglRenderIs3DReupload(uint32_t target, uint32_t depth);
 
-uint32_t mglRenderRepairedDefaultStencilFormat(uint32_t stencil_format);
-
 int mglRenderTargetIsRenderbuffer(uint32_t target);
-
-int mglRenderMSSamplePlaneAdjust(int in_ms_loop, uint32_t target,
-                                 int32_t offset);
 
 int mglRenderFilterIsNearest(uint32_t filter);
 
@@ -372,7 +362,6 @@ int mglRenderEncodeTextureUploadLayersForCommandBufferOwner(MGLCommandBufferOwne
 
 int mglRenderEncodePackedDepthStencilUploadForCommandBufferOwner(MGLCommandBufferOwner *command_buffer_owner, void *source_buffer, uint64_t width, uint64_t height, void *destination_texture, uint64_t destination_slice, uint64_t destination_level, uint64_t destination_x, uint64_t destination_y, int flip_y);
 
-
 /* C++-owned transient upload buffer. The returned buffer is borrowed from
  * the opaque owner; Metal command encoders retain it when a copy command is
  * recorded, so the owner may be destroyed immediately after encoding. */
@@ -471,7 +460,6 @@ int mglRenderCreateBufferTextureFromState(
     uint64_t offset,
     uint64_t bytes_per_row,
     void **texture_out);
-
 
 int mglRenderCreateTextureView(void *texture,
                                   uint32_t pixel_format,
@@ -611,18 +599,9 @@ int mglRenderTextureDimsValid(uint32_t gl_target, int32_t width, int32_t height,
 
 int mglRenderTextureBufferNeedsDirty(int is_tbo, int has_buf, uint32_t buf_dirty);
 
-int mglRenderTextureNameIsDefault(uint32_t name);
-
-int mglRenderMSTextureUnitIndex(int image_arrayed);
-
 int mglRenderIsMultisampleTextureTarget(uint32_t gl_target);
 
-int mglRenderRejectDefaultTypedTexture(int typed_is_default, int active_is_real);
-
-int mglRenderImageDimIsBuffer(uint32_t image_dim);
-
 int mglRenderExpectedTypeIsTextureBuffer(uint32_t expected_type);
-
 
 uint32_t mglRenderFallbackSampledTextureType(uint32_t expected_type);
 
@@ -672,10 +651,6 @@ int mglRenderPixelFormatIsDepthOrStencil(uint32_t pixel_format);
 /* C1: DepthReadbackPlan -> mgl_readback_policy.h */
 /* C1: DefaultDepthPixelFormat -> mgl_pso_format_class.h */
 int mglRenderSamplerUnitExplicit(uint32_t flag);
-
-int mglRenderPrefer1DSampler(uint32_t image_dim, int arrayed);
-
-int mglRenderPrefer1DArraySampler(uint32_t image_dim, int arrayed);
 
 int mglRenderTextureTargetIs1D(uint32_t target);
 
@@ -761,15 +736,9 @@ int mglRenderCreateSamplerForGL(const TextureParameter *params,
                                    char *err,
                                    size_t errcap);
 
-int mglRenderBindingGetTextureSlotMask(MGLBindingState *binding_state, uint64_t mask_out[2]);
-
 int mglRenderBindingSetTexture(MGLBindingState *binding_state, void *render_encoder, void *texture, uint32_t stage, uint32_t index);
 
 int mglRenderBindingSetSampler(MGLBindingState *binding_state, void *render_encoder, void *sampler, uint32_t stage, uint32_t index);
-
-int mglRenderBindingSetTextureForOwner(MGLBindingState *binding_state, MGLRenderEncoderOwner *render_encoder_owner, void *texture, uint32_t stage, uint32_t index);
-
-int mglRenderBindingSetSamplerForOwner(MGLBindingState *binding_state, MGLRenderEncoderOwner *render_encoder_owner, void *sampler, uint32_t stage, uint32_t index);
 
 int mglRenderBindingGetTexture(MGLBindingState *binding_state, uint32_t stage, uint32_t index, void **texture_out);
 
@@ -794,7 +763,6 @@ void *mglRenderGetRenderPassAttachmentTextureOwner(MGLRenderPassStateOwner *owne
  * encoder creation and endEncoding remain entirely in C++. */
 int mglRenderCopyMatchingTextureSubresourcesForCommandBufferOwner(MGLCommandBufferOwner *command_buffer_owner, void *source_texture, void *destination_texture);
 
-
 int mglRenderSetRenderTexture(void *render_encoder,
                                  void *texture,
                                  uint32_t stage,
@@ -804,11 +772,6 @@ int mglRenderSetRenderSampler(void *render_encoder,
                                  void *sampler,
                                  uint32_t stage,
                                  uint32_t index);
-
-int mglRenderSetRenderTextureForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *texture, uint32_t stage, uint32_t index);
-
-int mglRenderSetRenderSamplerForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *sampler, uint32_t stage, uint32_t index);
-
 
 static inline void *mglRenderCreateTextureSimple(
     const MGLRenderTextureDescriptorState *desc)

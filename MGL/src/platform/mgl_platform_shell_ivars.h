@@ -20,9 +20,6 @@
 #include "mgl_renderer_state_areas.h"
 #include "mgl_renderer_backend.h"
 #include "mgl_renderer_core_state.h"
-typedef struct MGLResourceFallbackState_t {
-    MGLFragmentTextureTraceBinding fragmentTextureTraceBindings[TEXTURE_UNITS];
-} MGLResourceFallbackState;
 
 struct MGLRendererIvars {
     GLMContext ctx;
@@ -30,16 +27,9 @@ struct MGLRendererIvars {
     void *_observedWindow;              /* __weak NSWindow * */
     MGLRendererCoreState _core;
     MGLGPURecoveryState _gpuRecovery;
-    void *_pipelineCache;               /* MGLPipelineCache * */
     void *_queryStateOwner;
     void *_renderPassManager;           /* MGLRenderPassManager * */
-    MGLResourceFallbackState _resourceFallback;
     void *_bindingStateOwner;
-    MGLTessellationState _tessellation;
-    MGLGeometryState _geometry;
-    GLint _mglForcedMSSampleId;
-    GLint _mglMSSamplePlaneOffset;
-    signed char _mglInMSSampleDrawLoop; /* BOOL */
     MGLBatchingState _batching;
 };
 

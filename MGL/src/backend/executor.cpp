@@ -1622,8 +1622,8 @@ struct MGLExecutor {
             bool origin_lower = false;
             const auto* misc = opBlock<MGLBlockMisc>(op, MGL_BLK_MISC, lookup, block_store);
             if (misc) origin_lower = (misc->flags & (1u << 3)) != 0u;
-            /* Same choice as the legacy pass: flip Metal's point coord when
-             * the sprite origin and the framebuffer's GL order disagree. */
+            /* Flip Metal's point coord when the sprite origin and the
+             * framebuffer's GL order disagree. */
             const int point_lower_left = (origin_lower != gl_order) ? 1 : 0;
             const int fragcoord_from_top = (!upper_left && !gl_order) ? 1 : 0;
             uint32_t num_samples = 1u;

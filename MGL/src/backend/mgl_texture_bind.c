@@ -49,7 +49,6 @@
 #include "mgl_texture_sampler.h" /* mglTextureCreateSamplerForTexParam */
 #include "mgl_metal_ref.h"       /* mglSafeReleaseMetalObj */
 #include "mgl_env_flags.h"
-#include "mgl_trace_strategy.h"
 #include "mgl_trace_log.h"       /* mglTraceLog / kMGLDiagnosticStateLogs */
 
 #include <CoreFoundation/CoreFoundation.h>  /* CFRetain / CFRelease for the aliases */
@@ -775,8 +774,3 @@ bool mglRendererBindMTLTexture(void *renderer, Texture *tex)
     return mglRendererBindMTLTextureImpl(renderer, tex, NULL);
 }
 
-bool mglRendererBindMTLTextureForAttachment(void *renderer, Texture *tex,
-                                            bool *out_contents_undefined)
-{
-    return mglRendererBindMTLTextureImpl(renderer, tex, out_contents_undefined);
-}

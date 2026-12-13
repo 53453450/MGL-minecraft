@@ -46,7 +46,6 @@ typedef struct MGLRenderReadTextureRegionClip_t {
     int empty;   /* copyW <= 0 || copyH <= 0 (nothing to copy) */
 } MGLRenderReadTextureRegionClip;
 
-
 /* readback bytes-per-pixel table (MGLPixelFormat ABI value
  * -> bytes).  Pure CPU table shared by both gates — mirrors the ObjC
  * mglMetalReadbackBytesPerPixel exactly (default 4 bytes for unlisted
@@ -134,17 +133,9 @@ static inline uint32_t mglRenderClearMaskClearStencil(uint32_t mask)
     return mask & ~GL_STENCIL_BUFFER_BIT;
 }
 
-int mglRenderClearMaskHasAny(uint32_t mask);
-
-void mglRenderClearEmptyBufferDirty(Buffer *buf);
-
-void mglRenderClearCPUWriteRange(Buffer *buf);
-
 int mglRenderBindingClearVertexBuffer(MGLBindingState *binding_state, uint32_t index);
 
 int mglRenderBindingClearFragmentBuffer(MGLBindingState *binding_state, uint32_t index);
-
-int mglRenderBindingClearFragmentTexture(MGLBindingState *binding_state, uint32_t index);
 
 /* Kept separate from RecordSuccess to preserve the legacy two-lock completion
  * sequence. Returns 1 when recovery mode was cleared, 0 when already clear. */
@@ -183,10 +174,6 @@ int mglRenderEncodeDepthClearForCommandBufferOwner(MGLCommandBufferOwner *comman
 /* One pass over a depth and/or stencil attachment slice.  An aspect whose
  * clear flag is 0 is loaded and stored, so a packed depth-stencil texture
  * keeps the aspect that is not being cleared. */
-int mglRenderEncodeDepthStencilClearForCommandBufferOwner(
-    MGLCommandBufferOwner *command_buffer_owner, void *depth_texture,
-    void *stencil_texture, uint64_t level, uint64_t slice, int clear_depth,
-    double depth, int clear_stencil, uint32_t stencil);
 
 #ifdef __cplusplus
 }

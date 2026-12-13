@@ -76,53 +76,6 @@ void mglTraceFormatBytes(const void *data, size_t len, char *out, size_t outSize
     }
 }
 
-void mglDumpBytesToLog(const char *label,
-                       const uint8_t *bytes,
-                       size_t length,
-                       size_t baseOffset)
-{
-    /* Early return when trace logging is disabled — avoids expensive hex
-     * formatting (snprintf loop) that the trace log would discard. */
-    if (!mglTraceLogIsEnabled()) {
-        return;
-    }
-
-    if (!bytes || length == 0) {
-        mglTraceLog("MGL DUMP %s empty", label ? label : "(null)");
-        return;
-    }
-
-    const size_t row = 16u;
-    for (size_t off = 0; off < length; off += row) {
-        const size_t remaining = length - off;
-        size_t n = remaining < row ? remaining : row;
-        char hex[3 * row + 1];
-        char ascii[row + 1];
-        size_t hp = 0;
-
-        for (size_t i = 0; i < n; i++) {
-            uint8_t b = bytes[off + i];
-            int wrote = snprintf(hex + hp, sizeof(hex) - hp, "%02x", b);
-            if (wrote <= 0) {
-                break;
-            }
-            hp += (size_t)wrote;
-            if (i + 1 < n && hp + 1 < sizeof(hex)) {
-                hex[hp++] = ' ';
-            }
-            ascii[i] = (b >= 32u && b <= 126u) ? (char)b : '.';
-        }
-        hex[hp] = '\0';
-        ascii[n] = '\0';
-
-        mglTraceLog("MGL DUMP %s +0x%zx: %-47s |%s|",
-                      label ? label : "(null)",
-                      baseOffset + off,
-                      hex,
-                      ascii);
-    }
-}
-
 uint64_t mglHashBytesFNV1a(const void *data, size_t length)
 {
     uint64_t hash = 1469598103934665603ull;
@@ -137,7 +90,3 @@ uint64_t mglHashBytesFNV1a(const void *data, size_t length)
     return hash;
 }
 
-uint64_t mglHashVertexBytesFNV1a(const uint8_t *bytes, size_t length)
-{
-    return mglHashBytesFNV1a(bytes, length);
-}

@@ -33,9 +33,9 @@
 #include "mgl_shader_abi.h"         /* mglAIRPerVertexStrideForResources, mglShaderCompileGLSL */
 #include "mgl_buffer_slots.h"       /* mglProgramStageHasSamplers (shared with the link gate) */
 #include "mgl_metal_ref.h"         /* mglReleaseMetalObjNoNull */
-#include "mgl_render_pass_plan.h"    /* mglRenderProcessGLState*, plans */
+#include "mgl_render_pass_plan.h"
 #include "mgl_buffer_slots.h"        /* kMGL*BufferIndex */
-#include "mgl_renderer_binding_ops.h"  /* mglRendererSyncResourceBindingsForContext */
+#include "mgl_renderer_binding_ops.h"
 #include <dispatch/dispatch.h>       /* dispatch_async_f */
 #include "mgl_trace_log.h"         /* mglTraceLog, kMGLDiagnosticStateLogs */
 #include "mgl_gpu_recovery.h"      /* mglRendererRecordGPUError */
@@ -45,7 +45,6 @@
 
 #include "mgl_renderer_ports.h"
 #include "mgl_renderer_binding_ops.h"      /* mglRendererBindingInvalidateLastBoundState */
-#include "mgl_trace_strategy.h"         /* mglClearFragmentTraceBindingsForRenderer */
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
@@ -322,12 +321,7 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
     MGL_FRAME_STORE(g_mglSwapCallCount, swapCall);
     MGL_FRAME_STORE(g_mglLastSwapSeconds, swapStartSeconds);
     if (swapCall <= 20ull || (swapCall % 60ull) == 0ull) {
-        mglTraceLog(
-            "SWAP_RENDERER_ENTRY call=%llu drawArraysSinceSwap=%llu drawElementsSinceSwap=%llu processDrawCallsSinceSwap=%llu",
-            (unsigned long long)swapCall,
-            (unsigned long long)MGL_FRAME_LOAD(g_mglDrawArraysSinceSwap),
-            (unsigned long long)MGL_FRAME_LOAD(g_mglDrawElementsSinceSwap),
-            (unsigned long long)MGL_FRAME_LOAD(g_mglProcessDrawCallsSinceSwap));
+        mglTraceLog("SWAP_RENDERER_ENTRY call=%llu", (unsigned long long)swapCall);
     }
     if (timeSwap) {
         mglLogLoopHeartbeat("swap.loop", swapCall, swapStartSeconds,
@@ -394,68 +388,6 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
             mglTraceLog(
                 "MGL TRACE mainthread.heartbeat uninitialized swapCall=%llu",
                 (unsigned long long)swapCall);
-        }
-    }
-
-    if (kMGLDiagnosticStateLogs) {
-        MGLSwapDrawCounters frameCounters = mglSnapshotSwapDrawCounters();
-        mglResetSwapDrawCounters();
-
-        const uint64_t lastDrawArraysCall =
-            MGL_FRAME_LOAD(g_mglLastDrawArraysCall);
-        const uint64_t lastDrawElementsCall =
-            MGL_FRAME_LOAD(g_mglLastDrawElementsCall);
-        const double lastDrawArraysSeconds =
-            MGL_FRAME_LOAD(g_mglLastDrawArraysSeconds);
-        const double lastDrawElementsSeconds =
-            MGL_FRAME_LOAD(g_mglLastDrawElementsSeconds);
-        const GLuint lastDrawArraysProgram =
-            MGL_FRAME_LOAD(g_mglLastDrawArraysProgram);
-        const GLuint lastDrawArraysMode =
-            MGL_FRAME_LOAD(g_mglLastDrawArraysMode);
-        const GLsizei lastDrawArraysCount =
-            MGL_FRAME_LOAD(g_mglLastDrawArraysCount);
-        const GLuint lastDrawElementsProgram =
-            MGL_FRAME_LOAD(g_mglLastDrawElementsProgram);
-        const GLuint lastDrawElementsMode =
-            MGL_FRAME_LOAD(g_mglLastDrawElementsMode);
-        const GLsizei lastDrawElementsCount =
-            MGL_FRAME_LOAD(g_mglLastDrawElementsCount);
-        const double drawArraysAgeMs =
-            (lastDrawArraysSeconds > 0.0)
-                ? ((swapStartSeconds - lastDrawArraysSeconds) * 1000.0)
-                : -1.0;
-        const double drawElementsAgeMs =
-            (lastDrawElementsSeconds > 0.0)
-                ? ((swapStartSeconds - lastDrawElementsSeconds) * 1000.0)
-                : -1.0;
-        const int hasFrameWork =
-            (frameCounters.draw_arrays > 0 ||
-             frameCounters.draw_elements > 0 ||
-             frameCounters.draw_arrays_skipped > 0 ||
-             frameCounters.draw_elements_skipped > 0 ||
-             frameCounters.process_draw_calls > 0);
-        if (traceSwap || hasFrameWork || swapCall <= 20ull ||
-            (swapCall % 20ull) == 0ull) {
-            mglTraceLog(
-                "MGL TRACE swap.drawActivity call=%llu processDrawCalls=%llu drawArrays=%llu verts=%llu "
-                "drawElements=%llu indices=%llu skipArrays=%llu skipElements=%llu "
-                "lastDrawArrays=%llu prog=%u mode=0x%x count=%d age=%.2fms "
-                "lastDrawElements=%llu prog=%u mode=0x%x count=%d age=%.2fms",
-                (unsigned long long)swapCall,
-                (unsigned long long)frameCounters.process_draw_calls,
-                (unsigned long long)frameCounters.draw_arrays,
-                (unsigned long long)frameCounters.array_vertices,
-                (unsigned long long)frameCounters.draw_elements,
-                (unsigned long long)frameCounters.element_indices,
-                (unsigned long long)frameCounters.draw_arrays_skipped,
-                (unsigned long long)frameCounters.draw_elements_skipped,
-                (unsigned long long)lastDrawArraysCall,
-                (unsigned)lastDrawArraysProgram, (unsigned)lastDrawArraysMode,
-                (int)lastDrawArraysCount, drawArraysAgeMs,
-                (unsigned long long)lastDrawElementsCall,
-                (unsigned)lastDrawElementsProgram, (unsigned)lastDrawElementsMode,
-                (int)lastDrawElementsCount, drawElementsAgeMs);
         }
     }
 

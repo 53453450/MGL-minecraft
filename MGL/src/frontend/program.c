@@ -973,9 +973,8 @@ char *mglConcatSameStageSources(Program *pptr, int stage)
 
 
 /* AIR path stage compiler: self-hosted frontend + LLVM -> metallib, plus
- * resource reflection.  Returns 1 on success; a failed stage is
- * non-fatal at link time (the stage is simply not renderable), matching
- * the legacy path's behaviour. */
+ * resource reflection. Returns 1 on success; a failed stage is non-fatal
+ * at link time (the stage is simply not renderable). */
 
 /* GL 4.6 §7.4.1 / §11.3.1: the vertex-output and geometry-input
  * interfaces must agree on type, interpolation qualifier and (for

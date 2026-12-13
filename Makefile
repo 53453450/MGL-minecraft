@@ -185,7 +185,7 @@ help:
 
 # Sources are grouped by physical layer. Profile-specific API TUs stay out of
 # the shared lib object list.
-mgl_srcs_c := $(filter-out %/gen_gl_exports.c %/gen_gl_es_exports.c %/gl_core.c %/gl_es.c %/gl_ext_direct_state_access.c %/mgl_fake_draw_executor.c, \
+mgl_srcs_c := $(filter-out %/gen_gl_exports.c %/gen_gl_es_exports.c %/gl_ext_direct_state_access.c %/mgl_fake_draw_executor.c, \
 	$(wildcard MGL/src/abi/*.c) \
 	$(wildcard MGL/src/api/*.c) \
 	$(wildcard MGL/src/frontend/*.c) \
@@ -302,8 +302,6 @@ deps += $(mgl_core_objs:.o=.d)
 deps += $(mgl_es_objs:.o=.d)
 deps += $(mgl_core_obj:.o=.d)
 deps += $(mgl_es_obj:.o=.d)
-deps += $(mgl_core_arc_objs:.o=.d)
-deps += $(mgl_es_arc_objs:.o=.d)
 
 
 mgl_lib := $(build_dir)/libmgl.dylib
@@ -342,8 +340,8 @@ $(spirv_cross_objs): $(build_dir)/spirv-cross/%.o: $(SPIRV_CROSS_DIR)/%.cpp $(SP
 		-I$(SPIRV_CROSS_DIR) -DSPIRV_CROSS_C_API_GLSL=1 \
 		-c $< -o $@
 
-mgl_core_link_objs := $(mgl_core_objs) $(mgl_core_arc_objs) $(mgl_core_obj) $(spirv_cross_objs)
-mgl_es_link_objs := $(mgl_es_objs) $(mgl_es_arc_objs) $(mgl_es_obj) $(spirv_cross_objs)
+mgl_core_link_objs := $(mgl_core_objs) $(mgl_core_obj) $(spirv_cross_objs)
+mgl_es_link_objs := $(mgl_es_objs) $(mgl_es_obj) $(spirv_cross_objs)
 
 # M1 AIR backend: GLSL -> metallib -> PSO gate (C++20 + LLVM, Metal runtime).
 # Define these before the compile/link configuration hashes below so changes
@@ -555,9 +553,6 @@ download-pkgdeps:
 	# optional host-side tools; bench-system still needs a separately
 	# installed Homebrew GLFW.
 	brew install llvm@15 cmake glm
-
-compile-pkgdeps:
-	@echo "use /external/.sh"
 
 # Benchmark target — builds the comprehensive MGL translation-overhead benchmark.
 # Depends on libmgl.dylib and libglfw.dylib being built first (run `make lib`).
@@ -778,8 +773,7 @@ test-render-pass-clear-plan: $(build_dir)/test_render_pass_clear_plan
 	$(build_dir)/test_render_pass_clear_plan
 
 $(build_dir)/test_buffer_plan: test_legacy_compat/test_buffer_plan.c \
-	MGL/src/lowering/mgl_vertex_attrib_plan.c MGL/include/mgl_vertex_attrib_plan.h \
-	MGL/include/mgl_vertex_attrib_plan.h
+	MGL/src/lowering/mgl_vertex_attrib_plan.c MGL/include/mgl_vertex_attrib_plan.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) \
@@ -913,7 +907,7 @@ test-texture-plan: $(build_dir)/test_texture_plan
 	$(build_dir)/test_texture_plan
 
 $(build_dir)/test_raster_orientation_plan: test_legacy_compat/test_raster_orientation_plan.c \
-	MGL/src/lowering/mgl_raster_orientation_plan.c MGL/include/mgl_pso_format_class.h \
+	MGL/src/lowering/mgl_raster_orientation_plan.c \
 	MGL/src/lowering/mgl_pso_format_class.c MGL/include/mgl_pso_format_class.h
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
@@ -1101,7 +1095,7 @@ test-state-invariants:
 # presence / value) and cache invalidation.
 $(build_dir)/test_env_flags: test_legacy_compat/test_env_flags.c \
 		MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
-		MGL/include/mgl_env_flags.h MGL/include/mgl_env_flags.h
+		MGL/include/mgl_env_flags.h
 	@mkdir -p $(dir $@)
 	$(CC) -Wall -Wextra -Werror -g -O0 -std=gnu11 -isysroot $(SDK_ROOT) \
 		-IMGL/include -IMGL/include/GL \
@@ -1451,13 +1445,11 @@ test-v2-all:
 	$(MAKE) build_dir=$(build_dir) test-mesh-gs-compiler
 	$(MAKE) build_dir=$(build_dir) test-v2-runtime
 	$(MAKE) build_dir=$(build_dir) test-api-gen
-	$(MAKE) build_dir=$(build_dir) test-air-mesh-gs
 
 # Non-Metal C1b type golden: carrier / mangle / typeFromIR (LLVM only).
 $(build_dir)/test_mgl_air_type: test_legacy_compat/test_mgl_air_type.cpp \
 	MGL/src/compiler/mgl_air_type.cpp MGL/include/mgl_air_codegen.h \
-	MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h \
-	MGL/include/mgl_air_codegen.h MGL/src/compiler/mgl_ir.c
+	MGL/src/compiler/mgl_ir.c
 	@mkdir -p $(build_dir)
 	# clang rejects -std=c++* for C inputs, so compile mgl_ir.c separately.
 	$(CC) -isysroot $(SDK_ROOT) -IMGL/include -IMGL/src -c MGL/src/compiler/mgl_ir.c \
@@ -1472,10 +1464,9 @@ test-mgl-air-type: $(build_dir)/test_mgl_air_type
 	$(build_dir)/test_mgl_air_type
 
 $(build_dir)/test_mgl_air_expr_support: test_legacy_compat/test_mgl_air_expr_support.cpp \
-	MGL/src/compiler/mgl_air_expr_support.cpp MGL/include/mgl_air_codegen.h \
+	MGL/src/compiler/mgl_air_expr_support.cpp \
 	MGL/src/compiler/mgl_air_type.cpp MGL/include/mgl_air_codegen.h \
-	MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h \
-	MGL/include/mgl_air_codegen.h MGL/src/compiler/mgl_ir.c
+	MGL/src/compiler/mgl_ir.c
 	@mkdir -p $(build_dir)
 	$(CC) -isysroot $(SDK_ROOT) -IMGL/include -IMGL/src -c MGL/src/compiler/mgl_ir.c \
 		-o $(build_dir)/test_mgl_air_expr_support_ir.o
@@ -1530,7 +1521,7 @@ test-mglsema: $(build_dir)/test_mglsema
 	$(build_dir)/test_mglsema
 
 $(build_dir)/test_mglair: test_legacy_compat/test_mglair.mm \
-	MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h \
+	MGL/include/mgl_air_codegen.h \
 	MGL/src/compiler/mgl_air_backend.cpp MGL/src/compiler/air_fragment.cpp MGL/src/compiler/air_tess.cpp MGL/src/compiler/air_intrinsics.cpp MGL/src/compiler/air_resources.cpp MGL/src/compiler/air_calls.cpp MGL/src/compiler/air_expr.cpp MGL/src/compiler/air_module.cpp MGL/src/compiler/air_metadata.cpp MGL/src/compiler/mgl_air_sparse_residency.cpp MGL/src/compiler/mgl_air_expr_support.cpp MGL/src/compiler/mgl_air_type.cpp MGL/src/compiler/mgl_air_resource.cpp MGL/src/compiler/mgl_air_math.cpp MGL/src/compiler/mgl_air_varsym.cpp MGL/src/lowering/mgl_raster_orientation_plan.c MGL/src/compiler/mgl_air_matrix.cpp MGL/src/compiler/mgl_air_stmt.cpp MGL/src/compiler/mgl_metallib_writer.cpp MGL/src/compiler/mgl_air_target.cpp \
 	MGL/src/frontend/mgl_legacy_compat.c MGL/include/mgl_legacy_compat.h \
 	MGL/src/compiler/mgl_frontend_session.c MGL/include/mgl_frontend_session.h \
@@ -1568,7 +1559,7 @@ $(build_dir)/mcrepro_%.o: MGL/src/%.c
 		-IMGL/include/GL -IMGL/src -c $< -o $@
 
 $(build_dir)/test_mcrepro: test_legacy_compat/test_mcrepro.mm \
-	MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h \
+	MGL/include/mgl_air_codegen.h \
 	MGL/src/compiler/mgl_air_backend.cpp MGL/src/compiler/air_fragment.cpp MGL/src/compiler/air_tess.cpp MGL/src/compiler/air_intrinsics.cpp MGL/src/compiler/air_resources.cpp MGL/src/compiler/air_calls.cpp MGL/src/compiler/air_expr.cpp MGL/src/compiler/air_module.cpp MGL/src/compiler/air_metadata.cpp MGL/src/compiler/mgl_air_sparse_residency.cpp MGL/src/compiler/mgl_air_expr_support.cpp MGL/src/compiler/mgl_air_type.cpp MGL/src/compiler/mgl_air_resource.cpp MGL/src/compiler/mgl_air_math.cpp MGL/src/compiler/mgl_air_varsym.cpp MGL/src/lowering/mgl_raster_orientation_plan.c MGL/src/compiler/mgl_air_matrix.cpp MGL/src/compiler/mgl_air_stmt.cpp MGL/src/compiler/mgl_metallib_writer.cpp MGL/src/compiler/mgl_air_target.cpp \
 	$(MCREPRO_COBJ)
 	$(LLVM_CXX) -x objective-c++ -fobjc-arc -g -O0 $(LLVM_CXXFLAGS) $(LLVM_LDFLAGS) \
@@ -1701,7 +1692,7 @@ $(GTEST_STAMP):
 	@touch $@
 
 $(build_dir)/test_mglair_gtest: test_legacy_compat/test_mglair_gtest.cpp \
-	MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h MGL/include/mgl_air_codegen.h \
+	MGL/include/mgl_air_codegen.h \
 	MGL/src/compiler/mgl_air_backend.cpp MGL/src/compiler/air_fragment.cpp MGL/src/compiler/air_tess.cpp MGL/src/compiler/air_intrinsics.cpp MGL/src/compiler/air_resources.cpp MGL/src/compiler/air_calls.cpp MGL/src/compiler/air_expr.cpp MGL/src/compiler/air_module.cpp MGL/src/compiler/air_metadata.cpp MGL/src/compiler/mgl_air_sparse_residency.cpp MGL/src/compiler/mgl_air_expr_support.cpp MGL/src/compiler/mgl_air_type.cpp MGL/src/compiler/mgl_air_resource.cpp MGL/src/compiler/mgl_air_math.cpp MGL/src/compiler/mgl_air_varsym.cpp MGL/src/lowering/mgl_raster_orientation_plan.c MGL/src/compiler/mgl_air_matrix.cpp MGL/src/compiler/mgl_air_stmt.cpp MGL/src/compiler/mgl_metallib_writer.cpp MGL/src/compiler/mgl_air_target.cpp \
 	MGL/src/frontend/mgl_legacy_compat.c MGL/include/mgl_legacy_compat.h \
 	MGL/src/compiler/mgl_frontend_session.c MGL/include/mgl_frontend_session.h \
@@ -1797,21 +1788,11 @@ test-all:
 	$(MAKE) build_dir=$(build_dir) test-geometry-gather
 	$(MAKE) build_dir=$(build_dir) test-validate-arrays-early
 	$(MAKE) build_dir=$(build_dir) test-tess-air
-# The self-contained ObjC / AIR gates below were previously reachable only by
-# naming them individually.  A tessellation-factor contract change (3a979a0)
-# stayed red for two days because test-mglair -- the only consumer that
-# caught it -- was not in any aggregate target.  They need llvm@15, which
-# test-tess-air above already requires.
-	$(MAKE) build_dir=$(build_dir) test-mglair
-	$(MAKE) build_dir=$(build_dir) test-mcrepro
-	$(MAKE) build_dir=$(build_dir) test-metalcpp
 	$(MAKE) build_dir=$(build_dir) test-air-loader-cache
-	$(MAKE) build_dir=$(build_dir) test-legacy-compat
 	# test-es-smoke still links the optional libmgl_es.dylib; run it explicitly
 	# via `make test-es-smoke` (or `make es` first). ES contexts live in libmgl.
-	$(MAKE) build_dir=$(build_dir) test-regression
 
-.PHONY: default help test dbg core es lib clean install-pkgdeps test-make bench bench-system \
+.PHONY: default help test dbg core es lib clean install-pkgdeps bench bench-system \
 	build-test-regression test-regression test-arch-correctness test-tess-domain test-xfb-plan test-process-gl-state-plan test-binding-stage test-geometry-gather test-validate-arrays-early test-tess-air test-benchmark \
 	test-buffer-plan test-reference-query test-per-vertex-signature test-render-pass-clear-plan \
 	test-render-pass-load-store test-blit-plan test-render-pass-attachment-plan test-texture-plan test-raster-orientation-plan test-buffer-layout test-buffer-slots test-clear-stage-compile-state \

@@ -30,20 +30,8 @@ extern "C" {
  * otherwise the separable pipeline's stage program. */
 Program *mglResolveProgramForStageFromState(GLMContext ctx, int stage);
 
-/* Live-state accessors (defs in frontend/state.c). Lowering/backends use these
+/* Live-state accessors (defs in frontend/mgl_context_accessors.c). Lowering/backends use these
  * instead of naming active_state / including glm_context.h. */
-int mglContextHasLiveState(GLMContext ctx);
-Texture *mglContextActiveTexture(GLMContext ctx, unsigned unit);
-Texture *mglContextTextureUnitTexture(GLMContext ctx, unsigned unit,
-                                      unsigned type_index);
-Sampler *mglContextTextureSampler(GLMContext ctx, unsigned unit);
-unsigned mglContextActiveTextureMaskWord(GLMContext ctx, unsigned word);
-void mglContextClearActiveTextureMaskBit(GLMContext ctx, unsigned unit);
-GLbitfield mglContextDefaultFboClearBitmask(GLMContext ctx);
-void mglContextSetDefaultFboClearBitmask(GLMContext ctx, GLbitfield mask);
-void mglContextDefaultClearColor(GLMContext ctx, float out_rgba[4]);
-double mglContextDepthClearValue(GLMContext ctx);
-GLuint mglContextPatchVertices(GLMContext ctx);
 TransformFeedback *mglContextTransformFeedback(GLMContext ctx);
 int mglContextRasterizerDiscardEnabled(GLMContext ctx);
 ImageUnit *mglContextImageUnit(GLMContext ctx, unsigned unit);
@@ -141,16 +129,6 @@ typedef struct MGLRenderAttribFetchPlan {
     uint64_t byte_end;
 } MGLRenderAttribFetchPlan;
 
-int mglRenderRepairBlendSrcFactor(uint32_t *value);
-
-int mglRenderRepairBlendDstFactor(uint32_t *value);
-
-int mglRenderRepairBlendEquation(uint32_t *value);
-
-uint32_t mglRenderRepairDepthFunc(uint32_t func);
-
-uint32_t mglRenderRepairStencilFunc(uint32_t func);
-
 /* does GL primitive mode produce polygonal primitives
  * (triangles/quads) subject to glPolygonMode point/line emulation?  Matches
  * mglDrawModeProducesPolygons.  Returns 1/0. */
@@ -194,7 +172,6 @@ enum {
 #define MGL_RENDER_PIPELINE_CACHE_KEY_WORDS_DEFINED 1
 
 /* 1 if the default Metal device is Apple Paravirtual (hosted CI VMs). */
-
 
 typedef struct MGLRenderPipelineActiveState_t {
     void *pipeline_state;
@@ -246,7 +223,6 @@ void mglRenderFillFragCoordSlot(int use_fragcoord, int use_sample,
                                 uint32_t num_samples, uint32_t sample_buffers,
                                 int ms_loop, uint32_t forced_sample_id,
                                 int point_coord_lower_left, float out[5]);
-
 
 /* Per-draw binding snapshot. GL-side deduplication and accounting determine
  * which bindings are emitted; the backend replays the resulting operation list. */
@@ -333,8 +309,6 @@ int mglRenderSetStencilReferenceValues(void *render_encoder,
 
 int mglRenderSetRenderBytesForOwner(MGLRenderEncoderOwner *render_encoder_owner, const void *bytes, size_t length, uint32_t stage, uint32_t index);
 
-int mglRenderSetRenderDepthStencilStateForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *depth_stencil_state);
-
 int mglRenderSetRenderViewportForOwner(MGLRenderEncoderOwner *render_encoder_owner, double origin_x, double origin_y, double width, double height, double znear, double zfar);
 
 int mglRenderSetRenderScissorForOwner(MGLRenderEncoderOwner *render_encoder_owner, uint64_t x, uint64_t y, uint64_t width, uint64_t height);
@@ -343,26 +317,11 @@ int mglRenderSetDepthClipModeForOwner(MGLRenderEncoderOwner *render_encoder_owne
 
 int mglRenderSetStencilReferenceValuesForOwner(MGLRenderEncoderOwner *render_encoder_owner, uint32_t front_reference, uint32_t back_reference);
 
-int mglRenderUseRenderResource(void *render_encoder,
-                                  void *resource,
-                                  uint32_t usage,
-                                  uint32_t stages);
-
 int mglRenderUseRenderResources(void *render_encoder,
                                 void *const *resources,
                                 uint32_t count,
                                 uint32_t usage,
                                 uint32_t stages);
-
-int mglRenderExecuteIndirectCommands(void *render_encoder,
-                                        void *indirect_buffer,
-                                        uint64_t location,
-                                        uint64_t length);
-
-
-int mglRenderUseRenderResourcesForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *const *resources, uint32_t count, uint32_t usage, uint32_t stages);
-
-
 
 void mglRenderBindBuffer(GLMContext glm_ctx, Buffer *buffer);
 
@@ -417,41 +376,7 @@ int mglRenderEncodeStageBindingCopyBacks(
     uint32_t count,
     void *blit_encoder);
 
-int mglRenderPlanVertexAttribSpan(int64_t binding_offset, int64_t relativeoffset,
-                                  uint32_t type, uint32_t size,
-                                  int64_t *offset_out, int64_t *span_out,
-                                  int64_t *end_out);
-
-int mglRenderPlanAttribFetch(uint32_t gl_type, uint32_t size, uint32_t stride,
-                             int64_t binding_offset, int64_t relativeoffset,
-                             uint32_t divisor, uint64_t first_vertex,
-                             uint64_t last_vertex, int64_t vbo_size,
-                             MGLRenderAttribFetchPlan *out);
-
-uint32_t mglRenderAttribFormatOrFallback(uint32_t planned, uint32_t type,
-                                         uint32_t size, int normalized);
-
 int mglRenderAttribNeedsConversion(int long_attr, uint32_t type, int integer);
-
-int mglRenderAttribNeedsConvertedMetalStream(uint32_t type, int integer,
-                                             uint32_t size, int normalized);
-
-int mglRenderAttribColorUByteNeedsNormalize(uint32_t type, uint32_t size,
-                                            int already_norm);
-
-uint32_t mglRenderAttribEffectiveNormalized(uint32_t already, int needs);
-
-double mglRenderDecodeVertexAttribComponent(const uint8_t *src, uint32_t type,
-                                            int normalized, uint32_t component);
-
-int mglRenderBufferMapIsBaseBinding(uint32_t attribute_mask);
-
-int mglRenderClientBindingInRange(uint32_t binding, uint32_t max);
-
-int mglRenderBaseBindingTooSmall(int64_t range, uint64_t reflected);
-
-int mglRenderAttribOffsetsValid(int64_t binding_offset,
-                                int64_t relativeoffset);
 
 void mglRenderPlanCurrentAttribFromShader(uint32_t shader_gl_type,
                                           uint32_t *type_out,
@@ -525,8 +450,6 @@ int mglRenderGetPipelineActiveState(MGLPipelineCacheOwner *owner, MGLRenderPipel
 
 int mglRenderInvalidatePipelineActiveState(MGLPipelineCacheOwner *owner);
 
-int mglRenderSetPipelineActiveObject(MGLPipelineCacheOwner *owner, void *pipeline_state);
-
 int mglRenderActivatePipelineState(MGLPipelineCacheOwner *owner, const MGLRenderPipelineActiveState *state);
 
 int mglRenderSetPipelineBlendState(MGLPipelineCacheOwner *owner, uint32_t attachment, const MGLRenderPipelineBlendState *state);
@@ -574,24 +497,10 @@ int mglRenderCreateRenderPipelineFromState(
     char *err,
     size_t errcap);
 
-int mglRenderCreateRenderPipelineFromStateWithArchiveOwner(MGLPipelineCacheOwner *owner, void *vs_function, void *fs_function, const MGLRenderPipelineDescriptorState *state, void **pipeline_out, char *err, size_t errcap);
-
-
-uint32_t mglRenderComputePipelineMaxTotalThreads(void *pipeline);
-
 /* Create or reuse a compute PSO owned by the C++ renderer. function is the
  * actual MTLFunction selected by the caller, preserving AIR stage variants.
  * On success *pipeline_out is a +1 MTLComputePipelineState reference that the
  * ObjC bridge may consume with __bridge_transfer. */
-int mglRenderGetOrCreateComputePipeline(
-    void *function,
-    uint64_t program_instance,
-    uint64_t program_generation,
-    uint32_t stage,
-    int cache_enabled,
-    void **pipeline_out,
-    char *err,
-    size_t errcap);
 
 /* Lookup or create a renderer-lifetime auxiliary compute PSO. Passing a NULL
  * function performs lookup only and returns 1 on a cache miss. On success the
@@ -630,35 +539,11 @@ void mglRenderBindingInvalidate(MGLBindingState *binding_state);
 
 void mglRenderBindingSetValid(MGLBindingState *binding_state, int valid);
 
-int mglRenderBindingGetValid(MGLBindingState *binding_state, uint32_t *valid_out);
-
 /* Per-encoder sampled/image bind gate (see BindingState::sampledNeedsBind). */
-void mglRenderBindingMarkSampledNeedsBind(MGLBindingState *binding_state);
-void mglRenderBindingClearSampledNeedsBind(MGLBindingState *binding_state);
-int mglRenderBindingSampledNeedsBind(MGLBindingState *binding_state);
 
 /* Sampler warmup latch scoped to this binding state (not process-static). */
-int mglRenderBindingWarmupUnchanged(MGLBindingState *binding_state,
-                                    const void *vertex_program,
-                                    const void *fragment_program,
-                                    const uint32_t *vertex_mask,
-                                    const uint32_t *fragment_mask);
-void mglRenderBindingStoreWarmup(MGLBindingState *binding_state,
-                                 const void *vertex_program,
-                                 const void *fragment_program,
-                                 const uint32_t *vertex_mask,
-                                 const uint32_t *fragment_mask);
 
 /* Borrowed MTL sampler cache keyed by (unit, tex, gl_sampler, params_sig). */
-void *mglRenderBindingLookupSampledSampler(MGLBindingState *binding_state,
-                                           uint32_t unit, const void *tex,
-                                           const void *gl_sampler,
-                                           uint64_t params_sig);
-void mglRenderBindingStoreSampledSampler(MGLBindingState *binding_state,
-                                         uint32_t unit, const void *tex,
-                                         const void *gl_sampler,
-                                         uint64_t params_sig,
-                                         void *mtl_sampler);
 
 int mglRenderBindingRecordVertexBuffer(MGLBindingState *binding_state, void *buffer, uint64_t offset, uint32_t index);
 
@@ -678,17 +563,11 @@ void mglRenderBindingOrVertexBufferMask(MGLBindingState *binding_state, uint32_t
 
 void mglRenderBindingOrFragmentBufferMask(MGLBindingState *binding_state, uint32_t mask);
 
-void mglRenderBindingSetPipelineState(MGLBindingState *binding_state, void *pipeline_state);
-
 void mglRenderBindingSetDepthStencilState(MGLBindingState *binding_state, void *depth_stencil_state);
 
 int mglRenderBindingGetPipelineState(MGLBindingState *binding_state, void **pipeline_state_out);
 
 int mglRenderBindingGetDepthStencilState(MGLBindingState *binding_state, void **depth_stencil_state_out);
-
-
-
-
 
 int mglRenderBindingSetPipelineIfNeeded(MGLBindingState *binding_state, void *render_encoder, void *pipeline_state);
 
@@ -702,25 +581,11 @@ int mglRenderBindingSetDepthBiasIfNeeded(MGLBindingState *binding_state, void *r
 
 int mglRenderBindingSetBlendColorIfNeeded(MGLBindingState *binding_state, void *render_encoder, float red, float green, float blue, float alpha);
 
-int mglRenderBindingSetPipelineIfNeededForOwner(MGLBindingState *binding_state, MGLRenderEncoderOwner *render_encoder_owner, void *pipeline_state);
-
-int mglRenderBindingSetDepthStencilIfNeededForOwner(MGLBindingState *binding_state, MGLRenderEncoderOwner *render_encoder_owner, void *depth_stencil_state);
-
-int mglRenderBindingSetCullIfNeededForOwner(MGLBindingState *binding_state, MGLRenderEncoderOwner *render_encoder_owner, uint32_t mode);
-
-int mglRenderBindingSetWindingIfNeededForOwner(MGLBindingState *binding_state, MGLRenderEncoderOwner *render_encoder_owner, uint32_t winding);
-
-int mglRenderBindingSetBlendColorIfNeededForOwner(MGLBindingState *binding_state, MGLRenderEncoderOwner *render_encoder_owner, float red, float green, float blue, float alpha);
-
-int mglRenderBindingSetDepthBiasIfNeededForOwner(MGLBindingState *binding_state, MGLRenderEncoderOwner *render_encoder_owner, float depth_bias, float clamp, float slope_scale);
-
 int mglRenderBindingSetViewport(MGLBindingState *binding_state, void *render_encoder, double origin_x, double origin_y, double width, double height, double znear, double zfar);
 
 /* Array viewport binding (gl_ViewportIndex): viewports carries count
  * interleaved {x, y, w, h, znear, zfar} tuples, count <= 16. */
 int mglRenderBindingSetViewports(MGLBindingState *binding_state, void *render_encoder, const double *viewports, uint64_t count);
-
-int mglRenderBindingSetViewportsForOwner(MGLBindingState *binding_state, MGLRenderEncoderOwner *render_encoder_owner, const double *viewports, uint64_t count);
 
 int mglRenderBindingSetScissor(MGLBindingState *binding_state, void *render_encoder, uint64_t x, uint64_t y, uint64_t width, uint64_t height);
 
@@ -730,21 +595,11 @@ int mglRenderBindingSetScissors(MGLBindingState *binding_state, void *render_enc
 
 int mglRenderBindingSetTriangleFill(MGLBindingState *binding_state, void *render_encoder, uint32_t mode);
 
-int mglRenderBindingSetViewportForOwner(MGLBindingState *binding_state, MGLRenderEncoderOwner *render_encoder_owner, double origin_x, double origin_y, double width, double height, double znear, double zfar);
-
-int mglRenderBindingSetScissorForOwner(MGLBindingState *binding_state, MGLRenderEncoderOwner *render_encoder_owner, uint64_t x, uint64_t y, uint64_t width, uint64_t height);
-
-int mglRenderBindingSetScissorsForOwner(MGLBindingState *binding_state, MGLRenderEncoderOwner *render_encoder_owner, const uint64_t *rects, uint64_t count);
-
-int mglRenderBindingSetTriangleFillForOwner(MGLBindingState *binding_state, MGLRenderEncoderOwner *render_encoder_owner, uint32_t mode);
-
 int mglRenderBindingGetStats(MGLBindingState *binding_state, MGLRenderBindingStats *stats_out);
 
 /* Compute encoder setter facade.  These entry points intentionally do not
  * retain resources: the command encoder owns the encoded references, matching
  * Objective-C Metal semantics.  Return 0 on success and -1 for bad inputs. */
-int mglRenderSetComputePipelineState(void *compute_encoder,
-                                        void *pipeline_state);
 
 int mglRenderEncodeComputeBindingSnapshot(
     void *compute_encoder,
@@ -784,8 +639,6 @@ void mglRenderBindCullDistanceEmuSlots(MGLRenderEncoderOwner *encoder_owner, voi
 
 int mglRenderSetRenderPipelineState(void *render_encoder,
                                        void *pipeline_state);
-
-int mglRenderSetRenderPipelineStateForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *pipeline_state);
 
 #ifdef __cplusplus
 }

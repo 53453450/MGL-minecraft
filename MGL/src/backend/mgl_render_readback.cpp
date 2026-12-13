@@ -145,27 +145,6 @@ uint32_t mglRenderReadbackBGRA8CarrierFormat(void) {
     return 80u; /* BGRA8Unorm */
 }
 
-int mglRenderClearMaskHasAny(uint32_t mask) {
-    return mglRenderClearMaskHasColor(mask) ||
-                   mglRenderClearMaskHasDepthStencil(mask)
-               ? 1
-               : 0;
-}
-
-void mglRenderClearEmptyBufferDirty(Buffer *buf) {
-    if (buf && buf->size == 0) {
-        mglBufferClearDirtyBitsOf(buf, DIRTY_BUFFER_DATA | DIRTY_BUFFER_ADDR);
-    }
-}
-
-void mglRenderClearCPUWriteRange(Buffer *buf) {
-    if (!buf) {
-        return;
-    }
-    buf->written_min = -1;
-    buf->written_max = -1;
-}
-
 void mglRenderPendingEventClear(MGLPendingEventOwner * owner_handle) {
     mgl::PendingEventOwner* owner =
         reinterpret_cast<mgl::PendingEventOwner*>(static_cast<void*>(owner_handle));
@@ -176,14 +155,6 @@ void mglRenderPendingEventClear(MGLPendingEventOwner * owner_handle) {
         owner->event = nullptr;
     }
     owner->sync_name = 0;
-}
-
-int mglRenderBindingClearFragmentTexture(MGLBindingState * binding_state, uint32_t index) {
-    mgl::BindingState* state = reinterpret_cast<mgl::BindingState*>(static_cast<void*>(binding_state));
-    if (!state || index >= state->fragmentTextures.size()) return -1;
-    mgl::BindingState::replaceObject(
-        state->fragmentTextures[index], static_cast<MTL::Texture*>(nullptr));
-    return 0;
 }
 
 int mglRenderCommandRecoveryClearMode(MGLCommandBufferRecoveryOwner * owner_handle) {
@@ -278,45 +249,6 @@ int mglRenderEncodeDepthClearForCommandBufferOwner(MGLCommandBufferOwner * comma
         owner->current, texture, level, slice, depth_plane, clear_depth);
     if (rc == 0) owner->has_encoded_work = true;
     return rc;
-}
-
-int mglRenderEncodeDepthStencilClearForCommandBufferOwner(
-    MGLCommandBufferOwner* command_buffer_owner, void* depth_texture,
-    void* stencil_texture, uint64_t level, uint64_t slice, int clear_depth,
-    double depth, int clear_stencil, uint32_t stencil) {
-    mgl::CommandBufferOwner* owner =
-        reinterpret_cast<mgl::CommandBufferOwner*>(static_cast<void*>(command_buffer_owner));
-    if (!owner || !owner->current || (!depth_texture && !stencil_texture)) {
-        return -1;
-    }
-    MGLRenderPassState state = mgl::defaultRenderPassState();
-    const auto load = [](int clear) {
-        return static_cast<uint32_t>(clear ? MTL::LoadActionClear
-                                           : MTL::LoadActionLoad);
-    };
-    if (depth_texture) {
-        state.depth.attachment.texture = depth_texture;
-        state.depth.attachment.level = level;
-        state.depth.attachment.slice = slice;
-        state.depth.attachment.load_action = load(clear_depth);
-        state.depth.clear_depth = depth;
-    }
-    if (stencil_texture) {
-        state.stencil.attachment.texture = stencil_texture;
-        state.stencil.attachment.level = level;
-        state.stencil.attachment.slice = slice;
-        state.stencil.attachment.load_action = load(clear_stencil);
-        state.stencil.clear_stencil = stencil;
-    }
-    void* encoder_handle = nullptr;
-    if (mglRenderCreateRenderEncoderFromState(
-            owner->current, &state, &encoder_handle) != 0 ||
-        !encoder_handle) {
-        return -1;
-    }
-    static_cast<MTL::RenderCommandEncoder*>(encoder_handle)->endEncoding();
-    owner->has_encoded_work = true;
-    return 0;
 }
 
 void mglRenderClearFboMatchCache(MGLRenderPassIdentityOwner * owner_handle) {

@@ -743,23 +743,6 @@ int mglRenderTextureBufferNeedsDirty(int is_tbo, int has_buf, uint32_t buf_dirty
     return is_tbo && has_buf && buf_dirty != 0u ? 1 : 0;
 }
 
-int mglRenderTextureNameIsDefault(uint32_t name) {
-    return name == TEX_OBJ_RES_NAME ? 1 : 0;
-}
-
-int mglRenderMSTextureUnitIndex(int image_arrayed) {
-    return image_arrayed ? _TEXTURE_2D_MULTISAMPLE_ARRAY
-                         : _TEXTURE_2D_MULTISAMPLE;
-}
-
-int mglRenderRejectDefaultTypedTexture(int typed_is_default, int active_is_real) {
-    return typed_is_default && active_is_real ? 1 : 0;
-}
-
-int mglRenderImageDimIsBuffer(uint32_t image_dim) {
-    return image_dim == MGL_IMAGE_DIM_BUFFER ? 1 : 0;
-}
-
 int mglRenderExpectedTypeIsTextureBuffer(uint32_t expected_type) {
     return expected_type == MGLTextureTypeTextureBuffer ? 1 : 0;
 }
@@ -930,14 +913,6 @@ int mglRenderPixelFormatIsDepthOrStencil(uint32_t pixel_format) {
     default:
         return 0;
     }
-}
-
-int mglRenderPrefer1DSampler(uint32_t image_dim, int arrayed) {
-    return image_dim == MGL_IMAGE_DIM_1D && !arrayed ? 1 : 0;
-}
-
-int mglRenderPrefer1DArraySampler(uint32_t image_dim, int arrayed) {
-    return image_dim == MGL_IMAGE_DIM_1D && arrayed ? 1 : 0;
 }
 
 int mglRenderPixelFormatIsUnorm8Color(uint32_t pixel_format) {
@@ -2147,18 +2122,6 @@ int mglRenderCreateSamplerForGL(const TextureParameter* params,
     return 0;
 }
 
-int mglRenderBindingGetTextureSlotMask(MGLBindingState * binding_state, uint64_t mask_out[2]) {
-    if (mask_out) {
-        mask_out[0] = 0;
-        mask_out[1] = 0;
-    }
-    mgl::BindingState* state = reinterpret_cast<mgl::BindingState*>(static_cast<void*>(binding_state));
-    if (!state || !mask_out) return -1;
-    mask_out[0] = state->textureSlotMask[0];
-    mask_out[1] = state->textureSlotMask[1];
-    return 0;
-}
-
 int mglRenderBindingSetTexture(MGLBindingState * binding_state, void* render_encoder, void* texture, uint32_t stage, uint32_t index) {
     mgl::BindingState* state = reinterpret_cast<mgl::BindingState*>(static_cast<void*>(binding_state));
     MTL::RenderCommandEncoder* encoder =
@@ -3198,30 +3161,6 @@ int mglRenderCopyUnorm8PackedTextureBytesToGL(
         }
     }
     return 1;
-}
-
-int mglRenderBindingSetTextureForOwner(MGLBindingState * binding_state, MGLRenderEncoderOwner * render_encoder_owner, void* texture, uint32_t stage, uint32_t index) {
-    return mglRenderBindingSetTexture(
-        binding_state, mglRenderActiveRenderEncoder(render_encoder_owner),
-        texture, stage, index);
-}
-
-int mglRenderBindingSetSamplerForOwner(MGLBindingState * binding_state, MGLRenderEncoderOwner * render_encoder_owner, void* sampler, uint32_t stage, uint32_t index) {
-    return mglRenderBindingSetSampler(
-        binding_state, mglRenderActiveRenderEncoder(render_encoder_owner),
-        sampler, stage, index);
-}
-
-int mglRenderSetRenderTextureForOwner(MGLRenderEncoderOwner * render_encoder_owner, void* texture, uint32_t stage, uint32_t index) {
-    return mglRenderSetRenderTexture(
-        mglRenderActiveRenderEncoder(render_encoder_owner),
-        texture, stage, index);
-}
-
-int mglRenderSetRenderSamplerForOwner(MGLRenderEncoderOwner * render_encoder_owner, void* sampler, uint32_t stage, uint32_t index) {
-    return mglRenderSetRenderSampler(
-        mglRenderActiveRenderEncoder(render_encoder_owner),
-        sampler, stage, index);
 }
 
 void* mglRenderGetRenderPassAttachmentTextureOwner(MGLRenderPassStateOwner * owner_handle, uint32_t attachment_kind, uint32_t color_index) {

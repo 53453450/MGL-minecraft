@@ -13,7 +13,6 @@
 #include "mgl_renderer_attachment.h"
 #include "mgl_texture_backend.h"
 #include "mgl_trace_log.h"
-#include "mgl_trace_strategy.h"
 
 #include <limits.h>
 #include <string.h>

@@ -65,7 +65,6 @@ bool mglProgramHasAnyResourceName(Program *program, const char *name);
  * Identifies programs whose bind-time state changes are worth tracing for
  * debugging Minecraft rendering issues (ChunkSection terrain, Sampler1/2
  * entity textures). */
-bool mglProgramNeedsBindingTrace(Program *program);
 
 /* === Sampler-like resource classification === */
 
@@ -104,7 +103,6 @@ GLint mglResolveSamplerResourceUnit(Program *program,
  * attachment texture left bound after glTexImage2D).
  *
  * Returns false if `program` is NULL or has no sampler-like resources. */
-bool mglProgramSamplesTextureUnit(Program *program, GLuint unit);
 
 #ifdef __cplusplus
 }

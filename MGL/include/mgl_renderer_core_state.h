@@ -27,30 +27,17 @@
 extern "C" {
 #endif
 
-/* Drawable indices of the core state's per-drawable size table (moved here from
- * the Objective-C MGLRenderer_State.h). */
 enum {
-    _FRONT,
+    _FRONT = 0,
     _BACK,
-    _FRONT_LEFT,
-    _FRONT_RIGHT,
-    _BACK_LEFT,
-    _BACK_RIGHT,
-    _MAX_DRAW_BUFFERS
+    _LEFT,
+    _RIGHT,
+    _MAX_DRAW_BUFFERS,
 };
-
-typedef struct MGLDrawable_t {
-    GLuint width;
-    GLuint height;
-} MGLDrawable;
 
 typedef struct MGLRendererCoreState_t {
     MGLCapability capability;
-    MGLDrawable drawBuffers[_MAX_DRAW_BUFFERS];
     uint8_t defaultDrawableWrittenSinceLastSwap;
-    /* Last primitive mode the draw path recorded (was the MGLRenderer
-     * _lastDrawPrimitiveMode ivar; the C draw host port writes it). */
-    uint32_t lastDrawPrimitiveMode;
     /* Lock-free hand-off channels.  Written by the completion-handler thread
      * / main queue, drained (and resynchronized) on the GL thread. */
     _Atomic bool deviceResetRequested;

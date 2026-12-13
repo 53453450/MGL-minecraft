@@ -1,44 +1,17 @@
 /*
- * mgl_state_log.m
+ * mgl_state_log.c
  * MGL
  *
  * Implementation of the GL State Logging Subsystem.
- * See mgl_state_log.h for the API contract.
  */
 
-#include "mgl_trace_strategy.h"
 
 #include "mgl_env_flags.h"
+#include "mgl_trace_log.h"
 
 #include <dispatch/dispatch.h>
 #include <stdio.h>
 #include <string.h>
-
-void mglAppendFlagName(char *dst, size_t dstSize, size_t *used,
-                       const char *name, bool *first)
-{
-    if (!dst || !name || !used || dstSize == 0) {
-        return;
-    }
-
-    /* Use caller-tracked *used instead of strlen(dst) to avoid O(n^2)
-     * accumulation across repeated appends.  *used includes the NUL
-     * terminator (1 for an empty string). */
-    size_t pos = (*used > 0) ? *used - 1 : 0;
-    if (pos >= dstSize - 1) {
-        return;
-    }
-
-    int written = snprintf(dst + pos,
-                           dstSize - pos,
-                           "%s%s",
-                           (*first ? "" : "|"),
-                           name);
-    if (written > 0) {
-        *first = false;
-        *used = pos + (size_t)written + 1;
-    }
-}
 
 void mglFormatDirtyBits(uint32_t bits, char *dst, size_t dstSize)
 {

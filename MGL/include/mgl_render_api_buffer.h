@@ -116,35 +116,6 @@ int mglRenderBuildRuntimeArraySizes(
     uint32_t *out_sizes,
     uint32_t out_capacity);
 
-int mglRenderCPUPointerUsable(const void *p);
-
-int mglRenderShaderResourceToGLBufferType(int spvc_type);
-
-int mglRenderUsePlainUniformBuffers(int spvc_type);
-
-int mglRenderStructMemberInElementRange(uint32_t member_loc_off,
-                                        uint32_t loc_start, uint32_t loc_end);
-
-int mglRenderBindableLocValid(int32_t loc, uint32_t max);
-
-int mglRenderCPUShadowReadable(const void *cpu, int64_t size);
-
-uint64_t mglRenderClampCopyToStruct(uint64_t dest_off, uint64_t copy_size,
-                                    uint64_t struct_size);
-
-int64_t mglRenderMappedUniformSize(int spvc_type, int64_t bound, int64_t buf_size,
-                                   int64_t offset, uint64_t reflected);
-
-
-uint32_t mglRenderMemberOffsetInElement(uint32_t offset,
-                                        uint32_t elem_byte_start);
-
-int mglRenderMemberOffsetInStruct(uint32_t offset, uint32_t struct_size);
-
-
-int mglRenderMetalBackingTooSmall(int64_t gl_size, uint64_t metal_length);
-
-
 void mglRenderReleaseBufferMetalData(GLMContext glm_ctx, Buffer *buffer);
 
 /* Release the backend state kept for `buffer` (CoW snapshot pool, expanded
@@ -352,25 +323,9 @@ int mglRenderDefaultDrawBufferIsFront(uint32_t mgl_drawbuffer);
 int mglRenderDefaultDrawBufferIsOffscreen(uint32_t mgl_drawbuffer,
                                           uint32_t max_draw_buffers);
 
-int mglRenderBufferHasMapWriteBit(uint32_t access_flags);
-
-int mglRenderBufferNeedsCPUUpload(int64_t size, uint32_t dirty_bits);
-
 int mglRenderBufferHasCPUDirty(uint32_t dirty_bits);
 
 int mglRenderBufferSlotInRange(int32_t slot, uint32_t max_slots);
-
-int mglRenderResolveMappedBufferSlot(int has_metal_binding,
-                                     int32_t metal_binding_index,
-                                     int32_t buffer_base_index,
-                                     uint32_t max_slots, uint32_t *out_slot);
-
-
-
-uint64_t mglRenderBufferSizeOrZero(int64_t size);
-
-int mglRenderBufferPlanIsStructPacked(uint32_t flags);
-
 
 int mglRenderGetQueryVisibilityBuffer(MGLQueryStateOwner *owner, void **visibility_buffer_out);
 
@@ -394,19 +349,12 @@ int mglRenderSetTessellationFactorBuffer(void *render_encoder,
 
 int mglRenderSetRenderBufferForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *buffer, uint64_t offset, uint32_t stage, uint32_t index);
 
-int mglRenderSetRenderBufferOffsetForOwner(MGLRenderEncoderOwner *render_encoder_owner, uint64_t offset, uint32_t stage, uint32_t index);
-
-void *mglRenderGetStaticDrawIdBuffer(uint32_t *entry_count_out, uint32_t *entry_stride_out);
-
 int mglRenderEncodeBufferBlitSubDataForCommandBufferOwner(
     MGLCommandBufferOwner *command_buffer_owner,
     void *dst_metal_buffer,
     uint64_t dst_offset,
     uint64_t length,
     const void *bytes);
-
-int mglRenderSetTessellationFactorBufferForOwner(MGLRenderEncoderOwner *render_encoder_owner, void *buffer, uint64_t offset, uint64_t instance_stride);
-
 
 static inline void *mglRenderCreateBufferSimple(uint64_t length,
                                                 uint64_t options)

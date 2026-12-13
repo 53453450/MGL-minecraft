@@ -130,25 +130,6 @@ uint64_t mglRenderTessPrimitiveCount(
     return prims * (uint64_t)instance_count;
 }
 
-int mglRenderIndexStreamFits(uint64_t offset, uint64_t count, uint32_t elem_bytes,
-                             uint64_t metal_len) {
-    if (elem_bytes == 0u) {
-        return 0;
-    }
-    if (count > UINT64_MAX / elem_bytes) {
-        return 0;
-    }
-    const uint64_t stream = count * elem_bytes;
-    if (offset > UINT64_MAX - stream) {
-        return 0;
-    }
-    return offset + stream <= metal_len ? 1 : 0;
-}
-
-
-int mglRenderIndexTypeIsU8(uint32_t type) {
-    return mglVertexFetchKindForGLType(type) == MGL_VFETCH_KIND_U8 ? 1 : 0;
-}
 
 int mglRenderDrawModeIsTriangles(uint32_t mode) {
     return mglPrimitiveModeOf(mode) == MGL_PRIMITIVE_TRIANGLES ? 1 : 0;
@@ -156,22 +137,6 @@ int mglRenderDrawModeIsTriangles(uint32_t mode) {
 
 int mglRenderDrawModeIsTriangleStrip(uint32_t mode) {
     return mglPrimitiveModeOf(mode) == MGL_PRIMITIVE_TRIANGLE_STRIP ? 1 : 0;
-}
-
-int mglRenderIndexTypeIsU16(uint32_t type) {
-    return mglVertexFetchKindForGLType(type) == MGL_VFETCH_KIND_U16 ? 1 : 0;
-}
-
-int mglRenderIndexTypeIsU32(uint32_t type) {
-    return mglVertexFetchKindForGLType(type) == MGL_VFETCH_KIND_U32 ? 1 : 0;
-}
-
-int mglRenderShaderResourceIndexValid(int spvc_type, uint32_t index,
-                                      uint32_t count) {
-    return spvc_type >= 0 && spvc_type < MGL_MAX_SHADER_RESOURCES &&
-                   index < count
-               ? 1
-               : 0;
 }
 
 extern "C"
@@ -971,17 +936,6 @@ uint32_t mglRenderTessEvalItemsPerPatch(
     const MGLTessFactorInput in = tessDomainInput(
         factor_record, gen_mode, spacing, point_mode, mglRenderFrontFaceOrCCW(mglFrontFaceCCWValue()));
     return mglTessDomainVertexCount(&in);
-}
-
-extern "C"
-uint32_t mglRenderSeedTessDomain(const void *factor_record,
-    uint32_t gen_mode, uint32_t spacing, uint32_t point_mode, uint32_t winding,
-    void *records, uint32_t count, uint32_t stride)
-{
-    if (!factor_record) return 0;
-    const MGLTessFactorInput in = tessDomainInput(
-        factor_record, gen_mode, spacing, point_mode, winding);
-    return mglTessGenerateDomainStrided(&in, records, count, stride);
 }
 
 extern "C"

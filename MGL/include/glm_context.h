@@ -273,11 +273,8 @@ typedef struct GLMContextRec_t {
     MGLGlErrorQueue      errors;
     /* D: pixel pack/unpack store. */
     MGLGlPixelStore      pixel;
-    /* D: hints / conditional-render / sync naming. */
     MGLGlMisc            misc;
-    /* D: enable/disable caps (was inside machine-state blob). */
     GLMCaps              caps;
-    GLboolean   assert_on_error;
 
     PixelFormat pixel_format;
     PixelFormat depth_format;
@@ -299,12 +296,6 @@ typedef struct GLMContextRec_t {
 
     bool            sync_strict;
 
-    /* Deferred full-surface clears on user FBOs awaiting next draw on that FBO
-     * (merged into MTLLoadActionClear) or a consumer barrier (materialized
-     * once as a single combined clear pass). */
-    /* Flush pending deferred texture clears before readback / texture ops. */
-    void *pending_clear_reserved_;
-    uint8_t         clearing_fbo_in_progress;
     /* Coalesced contiguous full-slice glClearTexSubImage clears (e.g., 6
      * per-face cubemap clears -> 1 layered Metal render pass). */
     struct {
@@ -326,15 +317,6 @@ typedef struct GLMContextRec_t {
     /* Monotonic epoch bumped on non-draw texture/FBO mutations so
      * glInvalidateFramebuffer DontCare hints expire safely if redefined. */
     uint64_t        tex_write_epoch;
-
-    /* Recycled transient batch scratch (stream-merge vertex/index), owned by
-     * the context so it survives the per-flush command-buffer reset (see
-     * draw_command.c mglRecycleTransientBatchBuffer).  A per-draw batch
-     * stream would otherwise calloc and Metal-allocate one pair per draw;
-     * a pooled buffer only leaves the pool once the commit that last read
-     * it has completed (generation fence).  [0]=ARRAY [1]=ELEMENT_ARRAY. */
-    void           *transient_pool[2];
-    uint32_t        transient_pool_count[2];
 
     /* Sync handles may be queried/deleted from different client threads.
      * Protect the context-local sync table and lookup-to-retain/delete
@@ -398,18 +380,14 @@ typedef struct GLMContextRec_t {
     /* Current gl_DrawID for MultiDraw* (and single draws = 0).  Stamped into
      * kMGLShaderDrawParamsBufferIndex before each draw when the VS uses it. */
     GLint shader_draw_id;
-    /* Current GL baseVertex for DrawElements*BaseVertex (0 otherwise). */
-    GLint shader_base_vertex;
     /* ARB_bindless_texture: handle → BindlessHeap slot table. */
     MGLBindlessState bindless;
-    /* v2 immutable state block intern pool, mutable working copy, and recorder. */
+    /* Immutable state block intern pool, mutable working copy, and recorder. */
     struct MGLBlockPool *fe_pool;
     struct MGLFrontendState *fe_state;
     struct MGLRecorder *fe_recorder;
     /* Lightweight frontend sync cache to skip redundant block rebuilds/interns. */
     uint32_t fe_sync_dirty_mask;
-    GLuint   fe_synced_uniform_prog_name;
-    uint64_t fe_synced_uniform_epoch;
     void    *fe_synced_vao;
     void    *fe_synced_vi_prog;
     bool     fe_vi_has_generic_attribs;
@@ -459,51 +437,22 @@ typedef struct GLMContextRec_t {
     } fe_struct_packed_cache[16];
 } GLMContextRec;
 
-/* C/D: workspace switching deleted — always live ctx->state. */
-static inline int mglCtxActiveIsReplayWorkspace(GLMContext ctx)
-{
-    (void)ctx;
-    return 0;
-}
-
-/* Forward decls for backend-facing fill helpers (defs in public/ops headers). */
-typedef struct MGLRenderPassDrawStateView_t MGLRenderPassDrawStateView;
-typedef struct MGLPipelineDescLiveView_t MGLPipelineDescLiveView;
-
 #ifdef __cplusplus
 extern "C" {
 #endif
 /* Synchronize modified GL state into ctx->fe_state working copy blocks. */
 void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask);
 
-/* Mark v2 frontend state domains dirty from backend/platform call sites. */
+/* Mark frontend state domains dirty from backend/platform call sites. */
 void mglContextMarkFeDirty(GLMContext ctx, uint32_t fe_dirty_mask);
 
-/* Fill a pass-match draw-state view from the context's live GL state. */
-void mglContextFillRenderPassDrawStateView(GLMContext ctx,
-                                           MGLRenderPassDrawStateView *out);
-
-/* Fill pipeline-desc live inputs from the context's live GL state. */
-void mglContextFillPipelineDescLiveView(GLMContext ctx,
-                                        MGLPipelineDescLiveView *out);
-
-/* Narrow live-state accessors for Mesh GS (live ctx->state accessors). */
+/* Narrow live-state accessors for Mesh GS / Tess / Backend. */
 TransformFeedback *mglContextTransformFeedback(GLMContext ctx);
 int mglContextRasterizerDiscardEnabled(GLMContext ctx);
-GLuint mglContextProgramName(GLMContext ctx);
-Texture *mglContextActiveTexture(GLMContext ctx, unsigned unit);
 Texture *mglContextTextureUnitTexture(GLMContext ctx, unsigned unit, unsigned type_index);
 Sampler *mglContextTextureSampler(GLMContext ctx, unsigned unit);
 double mglContextDepthClearValue(GLMContext ctx);
-void mglContextSetDepthFunc(GLMContext ctx, GLenum func);
-void mglContextSetStencilFunc(GLMContext ctx, GLenum func);
-void mglContextSetStencilBackFunc(GLMContext ctx, GLenum func);
-void mglContextSetFrontFace(GLMContext ctx, GLenum face);
-void mglContextSetPolygonMode(GLMContext ctx, GLenum mode);
-unsigned mglContextActiveTextureMaskWord(GLMContext ctx, unsigned word);
-void mglContextClearActiveTextureMaskBit(GLMContext ctx, unsigned unit);
 void mglContextPatchDefaultLevels(GLMContext ctx, float outer[4], float inner[2]);
-GLuint mglContextPatchVertices(GLMContext ctx);
 BufferBaseTarget *mglContextXFBBufferBinding(GLMContext ctx, unsigned index);
 
 Framebuffer *mglContextFramebuffer(GLMContext ctx);
@@ -517,31 +466,6 @@ GLuint mglContextMaxImageUnits(GLMContext ctx);
 VertexArray *mglContextVAO(GLMContext ctx);
 int mglContextCurrentVertexAttrib(GLMContext ctx, unsigned attrib,
                                   float out_xyzw[4]);
-int mglContextHasLiveState(GLMContext ctx);
-
-/* Live frontend state pointer accessors. */
-struct MGLRendererStateAreas;
-struct MGLRendererStateView;
-MGLFrontendGlState *mglPdState(const struct MGLRendererStateAreas *areas);
-MGLFrontendGlState *mglPdStateView(const struct MGLRendererStateView *view);
-
-typedef struct MGLPassSetupSaved_t {
-    Framebuffer *framebuffer;
-    GLenum draw_buffer;
-    GLsizei draw_buffer_count;
-    GLenum draw_buffers[MAX_COLOR_ATTACHMENTS];
-    uint8_t depth_test;
-    uint8_t stencil_test;
-    uint8_t blend;
-    uint8_t framebuffer_srgb;
-} MGLPassSetupSaved;
-
-typedef struct MGLRenderPassBatchSyncView_t MGLRenderPassBatchSyncView;
-void mglContextApplyPassSetupView(GLMContext ctx,
-                                  const MGLRenderPassBatchSyncView *view,
-                                  MGLPassSetupSaved *saved);
-void mglContextRestorePassSetup(GLMContext ctx,
-                                const MGLPassSetupSaved *saved);
 
 float mglContextPointSize(GLMContext ctx);
 int mglContextProgramPointSizeEnabled(GLMContext ctx);
@@ -556,29 +480,15 @@ typedef struct MGLRtWriteMarkView_t {
 } MGLRtWriteMarkView;
 void mglContextFillRtWriteMarkView(GLMContext ctx, MGLRtWriteMarkView *out);
 
-typedef struct MGLBlendLiveSlot_t {
-    GLenum blend_src_rgb;
-    GLenum blend_src_alpha;
-    GLenum blend_dst_rgb;
-    GLenum blend_dst_alpha;
-    GLenum blend_equation_rgb;
-    GLenum blend_equation_alpha;
-    uint8_t use_color_mask;
-    uint8_t color_writemask[4];
-} MGLBlendLiveSlot;
-int mglContextLoadBlendLiveSlots(GLMContext ctx, MGLBlendLiveSlot *slots,
-                                 int max_slots);
-void mglContextStoreBlendLiveSlots(GLMContext ctx, const MGLBlendLiveSlot *slots,
-                                   int slot_count, int repaired);
-
 GLuint mglContextSampleMaskValue(GLMContext ctx);
+
+void mglDebugFboStatsSetFrame(uint64_t swap_call);
+void mglDebugFboStatsOnDrawFramebufferChange(GLMContext ctx, Framebuffer *old_fbo);
+void mglDebugFboStatsAtSwap(GLMContext ctx, GLuint width, GLuint height);
 GLuint mglContextMaxColorAttachments(GLMContext ctx);
 GLsizei mglContextDrawBufferCount(GLMContext ctx);
 GLenum mglContextDrawBufferAt(GLMContext ctx, unsigned slot);
 
-typedef struct MGLRenderDepthStencilValues_t MGLRenderDepthStencilValues;
-void mglContextFillDepthStencilValues(GLMContext ctx,
-                                      MGLRenderDepthStencilValues *out);
 int mglContextTargetStoresGLOrder(GLMContext ctx);
 
 typedef struct MGLRasterOrientationPlan MGLRasterOrientationPlan;

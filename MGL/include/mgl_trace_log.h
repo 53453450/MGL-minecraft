@@ -42,6 +42,7 @@
 #define MGL_TRACE_LOG_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <mach/mach_time.h>
@@ -138,6 +139,15 @@ void mglSwapCopyRenderPassColorToDrawableIfNeeded(void *renderer, void *rp_color
 void mglSwapScheduleTextureSampleDiagnostics(void *renderer, void *rp_color0,
                                              void *drawable_texture,
                                              uint64_t swap_call);
+
+void mglFormatDirtyBits(uint32_t bits, char *dst, size_t dstSize);
+int mglMipDiagEnabled(void);
+int mglMipDiagStateChanged(uint64_t *cache, uint64_t signature);
+
+static inline uint64_t mglMipDiagMixState(uint64_t signature, uint64_t value)
+{
+    return (signature ^ value) * 1099511628211ULL;
+}
 
 #ifdef __cplusplus
 }

@@ -1396,22 +1396,6 @@ int mglRenderRasterizationIsEmpty(
 
 
 
-int mglRenderPrefer1DOverDefault2D(uint32_t expected_type, uint32_t active_target) {
-    return expected_type == MGLTextureType2D && active_target == GL_TEXTURE_1D
-               ? 1
-               : 0;
-}
-
-int mglRenderPreferMSOr1DArrayOver2DArray(uint32_t expected_type,
-                                          uint32_t active_target) {
-    return expected_type == MGLTextureType2DArray &&
-                   (active_target == GL_TEXTURE_1D_ARRAY ||
-                    active_target == GL_TEXTURE_2D_MULTISAMPLE ||
-                    active_target == GL_TEXTURE_2D_MULTISAMPLE_ARRAY)
-               ? 1
-               : 0;
-}
-
 
 
 uint64_t mglRenderFallbackSampledCacheKey(uint32_t texture_type, uint32_t data_kind) {
@@ -1480,13 +1464,6 @@ int mglRenderIs3DReupload(uint32_t target, uint32_t depth) {
 /* C1: PixelFormatIsPackedDepthStencil -> mgl_pso_format_class.c */
 
 
-uint32_t mglRenderRepairedDefaultStencilFormat(uint32_t stencil_format) {
-    return stencil_format == 0u /* Invalid */ ||
-                   stencil_format == 260u /* Depth32Float_Stencil8 */
-               ? 253u /* Stencil8 */
-               : stencil_format;
-}
-
 
 /* C1: DepthReadbackPlan -> mgl_readback_policy.c */
 
@@ -1495,146 +1472,14 @@ uint32_t mglRenderRepairedDefaultStencilFormat(uint32_t stencil_format) {
 
 
 
-const char *mglRenderGLSLTypeName(uint32_t type) {
-    switch (type) {
-    case GL_FLOAT:
-        return "float";
-    case GL_FLOAT_VEC2:
-        return "vec2";
-    case GL_FLOAT_VEC3:
-        return "vec3";
-    case GL_FLOAT_VEC4:
-        return "vec4";
-    case GL_FLOAT_MAT2:
-        return "mat2";
-    case GL_FLOAT_MAT3:
-        return "mat3";
-    case GL_FLOAT_MAT4:
-        return "mat4";
-    case GL_FLOAT_MAT2x3:
-        return "mat2x3";
-    case GL_FLOAT_MAT2x4:
-        return "mat2x4";
-    case GL_FLOAT_MAT3x2:
-        return "mat3x2";
-    case GL_FLOAT_MAT3x4:
-        return "mat3x4";
-    case GL_FLOAT_MAT4x2:
-        return "mat4x2";
-    case GL_FLOAT_MAT4x3:
-        return "mat4x3";
-    case GL_INT:
-        return "int";
-    case GL_INT_VEC2:
-        return "ivec2";
-    case GL_INT_VEC3:
-        return "ivec3";
-    case GL_INT_VEC4:
-        return "ivec4";
-    case GL_UNSIGNED_INT:
-        return "uint";
-    case GL_UNSIGNED_INT_VEC2:
-        return "uvec2";
-    case GL_UNSIGNED_INT_VEC3:
-        return "uvec3";
-    case GL_UNSIGNED_INT_VEC4:
-        return "uvec4";
-    default:
-        return NULL;
-    }
-}
-
-uint32_t mglRenderGLSLMatrixCols(uint32_t type) {
-    switch (type) {
-    case GL_FLOAT_MAT2:
-    case GL_FLOAT_MAT2x3:
-    case GL_FLOAT_MAT2x4:
-        return 2u;
-    case GL_FLOAT_MAT3:
-    case GL_FLOAT_MAT3x2:
-    case GL_FLOAT_MAT3x4:
-        return 3u;
-    case GL_FLOAT_MAT4:
-    case GL_FLOAT_MAT4x2:
-    case GL_FLOAT_MAT4x3:
-        return 4u;
-    default:
-        return 0u;
-    }
-}
-
-uint32_t mglRenderGLSLMatrixRows(uint32_t type) {
-    switch (type) {
-    case GL_FLOAT_MAT2:
-    case GL_FLOAT_MAT3x2:
-    case GL_FLOAT_MAT4x2:
-        return 2u;
-    case GL_FLOAT_MAT3:
-    case GL_FLOAT_MAT2x3:
-    case GL_FLOAT_MAT4x3:
-        return 3u;
-    case GL_FLOAT_MAT4:
-    case GL_FLOAT_MAT2x4:
-    case GL_FLOAT_MAT3x4:
-        return 4u;
-    default:
-        return 0u;
-    }
-}
 
 
-const char *mglRenderGLSLColumnType(uint32_t rows) {
-    switch (rows) {
-    case 1u:
-        return "float";
-    case 2u:
-        return "vec2";
-    case 3u:
-        return "vec3";
-    case 4u:
-        return "vec4";
-    default:
-        return NULL;
-    }
-}
-
-
-
-int mglRenderGLSLNeedsFlat(uint32_t type) {
-    switch (type) {
-    case GL_INT:
-    case GL_INT_VEC2:
-    case GL_INT_VEC3:
-    case GL_INT_VEC4:
-    case GL_UNSIGNED_INT:
-    case GL_UNSIGNED_INT_VEC2:
-    case GL_UNSIGNED_INT_VEC3:
-    case GL_UNSIGNED_INT_VEC4:
-        return 1;
-    default:
-        return 0;
-    }
-}
 
 /* C1: MSAAArrayLayerStride -> mgl_readback_policy.c (Metal EncodeMultisampleResolve residual here) */
 
 
 int mglRenderTargetIsRenderbuffer(uint32_t target) {
     return target == GL_RENDERBUFFER ? 1 : 0;
-}
-
-int mglRenderMSSamplePlaneAdjust(int in_ms_loop, uint32_t target,
-                                 int32_t offset) {
-    if (!in_ms_loop || offset <= 0) {
-        return 0;
-    }
-    /* Reaching a positive offset means the emulated per-sample loop is running
-     * (mglPlatformShellSetMSSampleState stores s as both the forced sample id
-     * and the plane offset), and that loop only runs for multisample targets,
-     * so a sample count > 1 is already implied.  A multisample renderbuffer's
-     * backing carries the same plane layout as an MS texture, hence the plane
-     * target predicate rather than the texture-target one. */
-    return mglRenderIsEmulatedMSPlaneTarget(target, 2) ? 1 : 0;
 }
 
 
@@ -1656,23 +1501,6 @@ uint32_t mglRenderGLBoolean(int value) {
 }
 
 
-int mglRenderStopColorAttachmentScan(uint32_t next_index, uint32_t max,
-                                     int next_is_none, int has_next_color) {
-    return next_index >= max || (next_is_none && !has_next_color) ? 1 : 0;
-}
-
-
-int mglRenderEmulateTriangleFan(uint32_t mode, int polygon_point) {
-    return mode == GL_TRIANGLE_FAN && !polygon_point ? 1 : 0;
-}
-
-int mglRenderEmulateLineLoop(uint32_t mode) {
-    return mode == GL_LINE_LOOP ? 1 : 0;
-}
-
-int mglRenderEmulateQuads(uint32_t mode, int polygon_point) {
-    return mode == GL_QUADS && !polygon_point ? 1 : 0;
-}
 
 int mglRenderEmulateAdjacency(uint32_t mode) {
     switch (mode) {
@@ -1754,17 +1582,6 @@ int mglRenderCPUFormatTypeForInternalFormat(uint32_t internalformat,
 
 
 
-int mglRenderQuadsCountTooSmall(uint32_t mode, int32_t count) {
-    return mode == GL_QUADS && count < 4 ? 1 : 0;
-}
-
-int mglRenderPolygonPointEmulateMode(uint32_t mode) {
-    return mglRenderDrawModeIsTriangles(mode) ||
-                   mglRenderDrawModeIsTriangleStrip(mode) ||
-                   mglRenderDrawModeNeedsEmulate(mode)
-               ? 1
-               : 0;
-}
 
 
 
@@ -1783,53 +1600,6 @@ int mglRenderPolygonPointEmulateMode(uint32_t mode) {
 
 
 
-
-
-int mglRenderCompareFuncFromGL(uint32_t func, uint32_t *out) {
-    uint32_t mapped = MGLCompareFunctionAlways;
-    int known = 1;
-    switch (func) {
-    case GL_NEVER:
-        mapped = MGLCompareFunctionNever;
-        break;
-    case GL_LESS:
-        mapped = MGLCompareFunctionLess;
-        break;
-    case GL_EQUAL:
-        mapped = MGLCompareFunctionEqual;
-        break;
-    case GL_LEQUAL:
-        mapped = MGLCompareFunctionLessEqual;
-        break;
-    case GL_GREATER:
-        mapped = MGLCompareFunctionGreater;
-        break;
-    case GL_NOTEQUAL:
-        mapped = MGLCompareFunctionNotEqual;
-        break;
-    case GL_GEQUAL:
-        mapped = MGLCompareFunctionGreaterEqual;
-        break;
-    case GL_ALWAYS:
-        mapped = MGLCompareFunctionAlways;
-        break;
-    default:
-        known = 0;
-        break;
-    }
-    if (out) {
-        *out = mapped;
-    }
-    return known;
-}
-
-int mglRenderFrontFaceIsClockwise(uint32_t front_face) {
-    return front_face == GL_CW ? 1 : 0;
-}
-
-int mglRenderFrontFaceIsCounterClockwise(uint32_t front_face) {
-    return front_face == GL_CCW ? 1 : 0;
-}
 
 int mglRenderCubeMapFaceSlice(uint32_t textarget, uint32_t *out) {
     uint32_t slice = 0u;
@@ -1896,52 +1666,6 @@ int mglRenderPackedDepthStencilFormat(uint32_t internalformat) {
 
 
 
-int mglRenderRepairBlendSrcFactor(uint32_t *value) {
-    if (!value) {
-        return 0;
-    }
-    return mglRenderApplyBlendRepair(mglRenderIsValidGLBlendFactor(*value),
-                                     value, GL_ONE);
-}
-
-int mglRenderRepairBlendDstFactor(uint32_t *value) {
-    if (!value) {
-        return 0;
-    }
-    return mglRenderApplyBlendRepair(mglRenderIsValidGLBlendFactor(*value),
-                                     value, GL_ZERO);
-}
-
-int mglRenderRepairBlendEquation(uint32_t *value) {
-    if (!value) {
-        return 0;
-    }
-    /* KHR_blend_equation_advanced equations are valid GL state; the
-     * fragment shader variant applies them, not a Metal blend operation. */
-    return mglRenderApplyBlendRepair(
-        mglRenderIsValidGLBlendEquation(*value) ||
-            mglAdvancedBlendEquationIndex(*value) >= 0,
-        value, GL_FUNC_ADD);
-}
-
-uint32_t mglRenderRepairDepthFunc(uint32_t func) {
-    return mglRenderCompareFuncOrFallback(
-        func, mglRenderIsValidGLCompareFunction(func), GL_LESS);
-}
-
-uint32_t mglRenderRepairStencilFunc(uint32_t func) {
-    return mglRenderCompareFuncOrFallback(
-        func, mglRenderIsValidGLCompareFunction(func), GL_ALWAYS);
-}
-
-
-
-
-
-
-int mglRenderCPUPointerUsable(const void *p) {
-    return p && (uintptr_t)p >= 0x1000ull ? 1 : 0;
-}
 
 
 
@@ -1949,24 +1673,9 @@ int mglRenderCPUPointerUsable(const void *p) {
 
 
 
-int mglRenderShaderResourceToGLBufferType(int spvc_type) {
-    switch (spvc_type) {
-    case _UNIFORM_BUFFER_RES:
-        return _UNIFORM_BUFFER;
-    case _UNIFORM_CONSTANT_RES:
-        return _UNIFORM_CONSTANT;
-    case _STORAGE_BUFFER_RES:
-        return _SHADER_STORAGE_BUFFER;
-    case _ATOMIC_COUNTER_RES:
-        return _ATOMIC_COUNTER_BUFFER;
-    default:
-        return -1;
-    }
-}
 
-int mglRenderUsePlainUniformBuffers(int spvc_type) {
-    return spvc_type == _UNIFORM_CONSTANT_RES ? 1 : 0;
-}
+
+
 
 
 /* mglRenderBufferPlanEntrySkip removed with MGL_BP_FLAG_SKIP: the
@@ -1974,33 +1683,7 @@ int mglRenderUsePlainUniformBuffers(int spvc_type) {
 
 
 
-int mglRenderStructMemberInElementRange(uint32_t member_loc_off,
-                                        uint32_t loc_start, uint32_t loc_end) {
-    return member_loc_off >= loc_start && member_loc_off < loc_end ? 1 : 0;
-}
 
-int mglRenderBindableLocValid(int32_t loc, uint32_t max) {
-    return loc >= 0 && (uint32_t)loc < max ? 1 : 0;
-}
-
-int mglRenderCPUShadowReadable(const void *cpu, int64_t size) {
-    return cpu && size > 0 ? 1 : 0;
-}
-
-
-
-uint64_t mglRenderClampCopyToStruct(uint64_t dest_off, uint64_t copy_size,
-                                    uint64_t struct_size) {
-    if (copy_size == 0u || dest_off >= struct_size) {
-        return 0u;
-    }
-    /* Prefer subtraction over dest_off+copy_size so a huge copy_size
-     * cannot wrap the add and defeat the clamp (AUDIT-002). */
-    if (copy_size > struct_size - dest_off) {
-        return struct_size - dest_off;
-    }
-    return copy_size;
-}
 
 /* mglRenderMappedBufferCountOK moved to mgl_vertex_attrib_plan.c: pure value
  * predicate owned by the vertex-attribute buffer map plan, kept there so that
@@ -2010,37 +1693,7 @@ uint64_t mglRenderClampCopyToStruct(uint64_t dest_off, uint64_t copy_size,
 
 
 
-int64_t mglRenderMappedUniformSize(int spvc_type, int64_t bound, int64_t buf_size,
-                                   int64_t offset, uint64_t reflected) {
-    if (spvc_type != _UNIFORM_BUFFER_RES) {
-        return bound;
-    }
-    if (bound <= 0 || reflected == 0u || (uint64_t)bound >= reflected ||
-        buf_size <= offset) {
-        return bound;
-    }
-    int64_t remaining = buf_size - offset;
-    int64_t want = (int64_t)reflected;
-    if (remaining < want) {
-        want = remaining;
-    }
-    return want > bound ? want : bound;
-}
 
-
-
-uint32_t mglRenderMemberOffsetInElement(uint32_t offset,
-                                        uint32_t elem_byte_start) {
-    return offset >= elem_byte_start ? offset - elem_byte_start : offset;
-}
-
-int mglRenderMemberOffsetInStruct(uint32_t offset, uint32_t struct_size) {
-    return offset < struct_size ? 1 : 0;
-}
-
-int mglRenderMetalBackingTooSmall(int64_t gl_size, uint64_t metal_length) {
-    return gl_size > 0 && metal_length < (uint64_t)gl_size ? 1 : 0;
-}
 
 /* O3.3: WritableStorageNeedsGPUAuthoritative -> mgl_binding_stage.c */
 
@@ -3062,18 +2715,6 @@ namespace {
 
 
 
-int mglRenderSetComputeBytes(void* compute_encoder,
-                                const void* bytes,
-                                size_t length,
-                                uint32_t index) {
-    MTL::ComputeCommandEncoder* encoder =
-        static_cast<MTL::ComputeCommandEncoder*>(compute_encoder);
-    /* Metal setBytes hard limit is 4 KiB (AUDIT-007). */
-    if (!encoder || (!bytes && length != 0) || length > 4096u) return -1;
-    encoder->setBytes(bytes, static_cast<NS::UInteger>(length), index);
-    return 0;
-}
-
 int mglRenderSetComputeThreadgroupMemoryLength(void* compute_encoder,
                                                   uint64_t length,
                                                   uint32_t index) {
@@ -3729,78 +3370,6 @@ int mglRenderBlitCopyDepthStencilAspectToBuffer(
     return 0;
 }
 
-int mglRenderBlitCopyStencilToBuffer(
-    void* blit_encoder,
-    void* source_texture,
-    uint64_t source_x,
-    uint64_t source_y,
-    uint64_t width,
-    uint64_t height,
-    void* destination_buffer,
-    uint64_t destination_offset,
-    uint64_t destination_bytes_per_row,
-    int packed_depth_stencil) {
-    MTL::BlitCommandEncoder* encoder =
-        static_cast<MTL::BlitCommandEncoder*>(blit_encoder);
-    MTL::Texture* source = static_cast<MTL::Texture*>(source_texture);
-    MTL::Buffer* destination =
-        static_cast<MTL::Buffer*>(destination_buffer);
-    if (!encoder || !source || !destination || width == 0 || height == 0 ||
-        destination_bytes_per_row == 0) {
-        return -1;
-    }
-    uint64_t dst_image = 0;
-    if (mglRenderCheckedProduct(destination_bytes_per_row, height,
-                                &dst_image) != 0) {
-        return -1;
-    }
-    encoder->copyFromTexture(
-        source, 0, 0, MTL::Origin(source_x, source_y, 0),
-        MTL::Size(width, height, 1), destination,
-        static_cast<NS::UInteger>(destination_offset),
-        static_cast<NS::UInteger>(destination_bytes_per_row),
-        static_cast<NS::UInteger>(dst_image),
-        packed_depth_stencil ? MTL::BlitOptionStencilFromDepthStencil
-                             : MTL::BlitOptionNone);
-    return 0;
-}
-
-int mglRenderBlitCopyBufferToStencil(
-    void* blit_encoder,
-    void* source_buffer,
-    uint64_t source_offset,
-    uint64_t source_bytes_per_row,
-    uint64_t width,
-    uint64_t height,
-    void* destination_texture,
-    uint64_t destination_x,
-    uint64_t destination_y,
-    int packed_depth_stencil) {
-    MTL::BlitCommandEncoder* encoder =
-        static_cast<MTL::BlitCommandEncoder*>(blit_encoder);
-    MTL::Buffer* source = static_cast<MTL::Buffer*>(source_buffer);
-    MTL::Texture* destination =
-        static_cast<MTL::Texture*>(destination_texture);
-    if (!encoder || !source || !destination || width == 0 || height == 0 ||
-        source_bytes_per_row == 0) {
-        return -1;
-    }
-    uint64_t src_image = 0;
-    if (mglRenderCheckedProduct(source_bytes_per_row, height,
-                                &src_image) != 0) {
-        return -1;
-    }
-    encoder->copyFromBuffer(
-        source, static_cast<NS::UInteger>(source_offset),
-        static_cast<NS::UInteger>(source_bytes_per_row),
-        static_cast<NS::UInteger>(src_image),
-        MTL::Size(width, height, 1), destination, 0, 0,
-        MTL::Origin(destination_x, destination_y, 0),
-        packed_depth_stencil ? MTL::BlitOptionStencilFromDepthStencil
-                             : MTL::BlitOptionNone);
-    return 0;
-}
-
 
 
 
@@ -3933,12 +3502,6 @@ int mglRenderSetRenderBytesForOwner(MGLRenderEncoderOwner * render_encoder_owner
 }
 
 
-int mglRenderSetRenderDepthStencilStateForOwner(MGLRenderEncoderOwner * render_encoder_owner, void* depth_stencil_state) {
-    return mglRenderSetRenderDepthStencilState(
-        mglRenderActiveRenderEncoder(render_encoder_owner),
-        depth_stencil_state);
-}
-
 
 
 int mglRenderSetRenderViewportForOwner(MGLRenderEncoderOwner * render_encoder_owner, double origin_x, double origin_y, double width, double height, double znear, double zfar) {
@@ -3972,19 +3535,6 @@ int mglRenderSetStencilReferenceValuesForOwner(MGLRenderEncoderOwner * render_en
 
 
 
-int mglRenderUseRenderResource(void* render_encoder,
-                                  void* resource,
-                                  uint32_t usage,
-                                  uint32_t stages) {
-    MTL::RenderCommandEncoder* encoder =
-        static_cast<MTL::RenderCommandEncoder*>(render_encoder);
-    MTL::Resource* object = static_cast<MTL::Resource*>(resource);
-    if (!encoder || !object) return -1;
-    encoder->useResource(object, static_cast<MTL::ResourceUsage>(usage),
-                         static_cast<MTL::RenderStages>(stages));
-    return 0;
-}
-
 int mglRenderUseRenderResources(void* render_encoder,
                                 void* const* resources,
                                 uint32_t count,
@@ -4000,100 +3550,6 @@ int mglRenderUseRenderResources(void* render_encoder,
         static_cast<MTL::ResourceUsage>(usage),
         static_cast<MTL::RenderStages>(stages));
     return 0;
-}
-
-int mglRenderExecuteIndirectCommands(void* render_encoder,
-                                        void* indirect_buffer,
-                                        uint64_t location,
-                                        uint64_t length) {
-    MTL::RenderCommandEncoder* encoder =
-        static_cast<MTL::RenderCommandEncoder*>(render_encoder);
-    MTL::IndirectCommandBuffer* buffer =
-        static_cast<MTL::IndirectCommandBuffer*>(indirect_buffer);
-    if (!encoder || !buffer || length == 0) return -1;
-    /* AUDIT-015: reject ranges that extend past the ICB size. */
-    const uint64_t icb_size = static_cast<uint64_t>(buffer->size());
-    if (location > icb_size || length > icb_size - location) {
-        return -1;
-    }
-    encoder->executeCommandsInBuffer(buffer, NS::Range(location, length));
-    return 0;
-}
-
-int mglRenderUseRenderResourcesForOwner(MGLRenderEncoderOwner * render_encoder_owner, void* const* resources, uint32_t count, uint32_t usage, uint32_t stages) {
-    return mglRenderUseRenderResources(
-        mglRenderActiveRenderEncoder(render_encoder_owner),
-        resources, count, usage, stages);
-}
-
-const char *mglRenderVertexFormatName(uint32_t format) {
-    switch (static_cast<MTL::VertexFormat>(format)) {
-        case MTL::VertexFormatFloat: return "Float";
-        case MTL::VertexFormatFloat2: return "Float2";
-        case MTL::VertexFormatFloat3: return "Float3";
-        case MTL::VertexFormatFloat4: return "Float4";
-        /* Packed float formats.  The GL type mapper never produces these (its
-         * RG11B10/RGB9E5 handling is pixel-only), but they are part of the
-         * VertexFormat enum -- name them for completeness. */
-        case MTL::VertexFormatFloatRG11B10: return "FloatRG11B10";
-        case MTL::VertexFormatFloatRGB9E5: return "FloatRGB9E5";
-        case MTL::VertexFormatUChar4: return "UChar4";
-        case MTL::VertexFormatUChar4Normalized: return "UChar4Normalized";
-        case MTL::VertexFormatUChar3: return "UChar3";
-        case MTL::VertexFormatUChar3Normalized: return "UChar3Normalized";
-        case MTL::VertexFormatUChar2: return "UChar2";
-        case MTL::VertexFormatUChar2Normalized: return "UChar2Normalized";
-        case MTL::VertexFormatUChar: return "UChar";
-        case MTL::VertexFormatUCharNormalized: return "UCharNormalized";
-        case MTL::VertexFormatUChar4Normalized_BGRA: return "UChar4Normalized_BGRA";
-        case MTL::VertexFormatChar: return "Char";
-        case MTL::VertexFormatCharNormalized: return "CharNormalized";
-        case MTL::VertexFormatChar2Normalized: return "Char2Normalized";
-        case MTL::VertexFormatChar3Normalized: return "Char3Normalized";
-        case MTL::VertexFormatChar4Normalized: return "Char4Normalized";
-        /* Non-normalized Char2/3/4 -- the siblings the previous slice missed
-         * (the GL mapper returns them for GL_BYTE with size 2/3/4). */
-        case MTL::VertexFormatChar2: return "Char2";
-        case MTL::VertexFormatChar3: return "Char3";
-        case MTL::VertexFormatChar4: return "Char4";
-        case MTL::VertexFormatShort: return "Short";
-        case MTL::VertexFormatShort2: return "Short2";
-        case MTL::VertexFormatShort3: return "Short3";
-        case MTL::VertexFormatShort4: return "Short4";
-        case MTL::VertexFormatShortNormalized: return "ShortNormalized";
-        case MTL::VertexFormatShort2Normalized: return "Short2Normalized";
-        case MTL::VertexFormatShort3Normalized: return "Short3Normalized";
-        case MTL::VertexFormatShort4Normalized: return "Short4Normalized";
-        case MTL::VertexFormatUShort: return "UShort";
-        case MTL::VertexFormatUShort2: return "UShort2";
-        case MTL::VertexFormatUShort3: return "UShort3";
-        case MTL::VertexFormatUShort4: return "UShort4";
-        case MTL::VertexFormatUShortNormalized: return "UShortNormalized";
-        case MTL::VertexFormatUShort2Normalized: return "UShort2Normalized";
-        case MTL::VertexFormatUShort3Normalized: return "UShort3Normalized";
-        case MTL::VertexFormatUShort4Normalized: return "UShort4Normalized";
-        /* Half-precision family (the GL mapper returns these for
-         * GL_HALF_FLOAT with size 1..4). */
-        case MTL::VertexFormatHalf: return "Half";
-        case MTL::VertexFormatHalf2: return "Half2";
-        case MTL::VertexFormatHalf3: return "Half3";
-        case MTL::VertexFormatHalf4: return "Half4";
-        /* Integral formats.  These were absent, so every integer attribute
-         * -- e.g. Sodium's packed chunk format, whose POSITION is
-         * UNSIGNED_INT x2 and LIGHT_MATERIAL_INDEX UNSIGNED_BYTE x4 --
-         * printed as "Unknown" in the vertex-format diagnostics. */
-        case MTL::VertexFormatInt: return "Int";
-        case MTL::VertexFormatInt2: return "Int2";
-        case MTL::VertexFormatInt3: return "Int3";
-        case MTL::VertexFormatInt4: return "Int4";
-        case MTL::VertexFormatUInt: return "UInt";
-        case MTL::VertexFormatUInt2: return "UInt2";
-        case MTL::VertexFormatUInt3: return "UInt3";
-        case MTL::VertexFormatUInt4: return "UInt4";
-        case MTL::VertexFormatUInt1010102Normalized: return "UInt1010102Normalized";
-        case MTL::VertexFormatInt1010102Normalized: return "Int1010102Normalized";
-        default: return "Unknown";
-    }
 }
 
 

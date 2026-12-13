@@ -116,13 +116,6 @@ int mglRenderEncodeStageBindingCopyBacks(
 }
 
 
-uint32_t mglRenderAttribFormatOrFallback(uint32_t planned, uint32_t type,
-                                         uint32_t size, int normalized) {
-    return planned != 0u
-               ? planned
-               : mglRenderGLTypeSizeToVertexFormat(type, size, normalized);
-}
-
 int mglRenderAttribNeedsConversion(int long_attr, uint32_t type, int integer) {
     const MGLVertexFetchKind kind = mglVertexFetchKindForGLType(type);
     if (long_attr || kind == MGL_VFETCH_KIND_F64) {
@@ -132,111 +125,6 @@ int mglRenderAttribNeedsConversion(int long_attr, uint32_t type, int integer) {
         return 1;
     }
     return 0;
-}
-
-int mglRenderAttribNeedsConvertedMetalStream(uint32_t type, int integer,
-                                             uint32_t size, int normalized) {
-    if (mglRenderAttribNeedsConversion(0, type, integer)) {
-        return 1;
-    }
-    const MGLVertexFetchKind kind = mglVertexFetchKindForGLType(type);
-    if (kind == MGL_VFETCH_KIND_FIXED ||
-        kind == MGL_VFETCH_KIND_PACKED_10_10_10_2 ||
-        kind == MGL_VFETCH_KIND_PACKED_10F_11F_11F) {
-        return 1;
-    }
-    if (kind == MGL_VFETCH_KIND_PACKED_2_10_10_10_REV ||
-        kind == MGL_VFETCH_KIND_PACKED_2_10_10_10_REV_INT) {
-        return (!normalized || mglVertexAttribSizeIsBGRA(size)) ? 1 : 0;
-    }
-    return 0;
-}
-
-int mglRenderAttribColorUByteNeedsNormalize(uint32_t type, uint32_t size,
-                                            int already_norm) {
-    return !already_norm && mglVertexFetchKindForGLType(type) == MGL_VFETCH_KIND_U8 &&
-                   size == 4u
-               ? 1
-               : 0;
-}
-
-uint32_t mglRenderAttribEffectiveNormalized(uint32_t already, int needs) {
-    return needs ? 1u : already;   /* GL_TRUE */
-}
-
-double mglRenderDecodeVertexAttribComponent(const uint8_t *src, uint32_t type,
-                                            int normalized, uint32_t component) {
-    if (!src) {
-        return 0.0;
-    }
-    switch (mglVertexFetchKindForGLType(type)) {
-    case MGL_VFETCH_KIND_F32: {
-        float v = 0.0f;
-        memcpy(&v, src + component * sizeof(float), sizeof(v));
-        return (double)v;
-    }
-    case MGL_VFETCH_KIND_U8: {
-        uint8_t v = 0;
-        memcpy(&v, src + component, sizeof(v));
-        return normalized ? ((double)v / 255.0) : (double)v;
-    }
-    case MGL_VFETCH_KIND_S8: {
-        int8_t v = 0;
-        memcpy(&v, src + component, sizeof(v));
-        if (normalized) {
-            double d = (double)v / 127.0;
-            return d < -1.0 ? -1.0 : d;
-        }
-        return (double)v;
-    }
-    case MGL_VFETCH_KIND_U16: {
-        uint16_t v = 0;
-        memcpy(&v, src + component * sizeof(uint16_t), sizeof(v));
-        return normalized ? ((double)v / 65535.0) : (double)v;
-    }
-    case MGL_VFETCH_KIND_S16: {
-        int16_t v = 0;
-        memcpy(&v, src + component * sizeof(int16_t), sizeof(v));
-        if (normalized) {
-            double d = (double)v / 32767.0;
-            return d < -1.0 ? -1.0 : d;
-        }
-        return (double)v;
-    }
-    case MGL_VFETCH_KIND_U32: {
-        uint32_t v = 0;
-        memcpy(&v, src + component * sizeof(uint32_t), sizeof(v));
-        return normalized ? ((double)v / 4294967295.0) : (double)v;
-    }
-    case MGL_VFETCH_KIND_S32: {
-        int32_t v = 0;
-        memcpy(&v, src + component * sizeof(int32_t), sizeof(v));
-        if (normalized) {
-            double d = (double)v / 2147483647.0;
-            return d < -1.0 ? -1.0 : d;
-        }
-        return (double)v;
-    }
-    default:
-        return 0.0;
-    }
-}
-
-int mglRenderBufferMapIsBaseBinding(uint32_t attribute_mask) {
-    return attribute_mask == 0u ? 1 : 0;
-}
-
-int mglRenderClientBindingInRange(uint32_t binding, uint32_t max) {
-    return binding < max ? 1 : 0;
-}
-
-int mglRenderBaseBindingTooSmall(int64_t range, uint64_t reflected) {
-    return reflected > 0u && range > 0 && (uint64_t)range < reflected ? 1 : 0;
-}
-
-int mglRenderAttribOffsetsValid(int64_t binding_offset,
-                                int64_t relativeoffset) {
-    return binding_offset >= 0 && relativeoffset >= 0 ? 1 : 0;
 }
 
 void mglRenderPlanCurrentAttribFromShader(uint32_t shader_gl_type,
@@ -337,24 +225,6 @@ int mglRenderResolveVertexAttribBinding(
         out->stride = attrib_stride;
         out->divisor = attrib_divisor;
     }
-    return 0;
-}
-
-uint32_t mglRenderComputePipelineMaxTotalThreads(void *pipeline) {
-    if (!pipeline) return 0;
-    return static_cast<uint32_t>(
-        static_cast<MTL::ComputePipelineState *>(pipeline)
-            ->maxTotalThreadsPerThreadgroup());
-}
-
-int mglRenderSetComputePipelineState(void* compute_encoder,
-                                        void* pipeline_state) {
-    MTL::ComputeCommandEncoder* encoder =
-        static_cast<MTL::ComputeCommandEncoder*>(compute_encoder);
-    MTL::ComputePipelineState* pipeline =
-        static_cast<MTL::ComputePipelineState*>(pipeline_state);
-    if (!encoder || !pipeline) return -1;
-    encoder->setComputePipelineState(pipeline);
     return 0;
 }
 
@@ -1274,16 +1144,6 @@ int mglRenderInvalidatePipelineActiveState(MGLPipelineCacheOwner * owner_handle)
     return 0;
 }
 
-int mglRenderSetPipelineActiveObject(MGLPipelineCacheOwner * owner_handle, void* pipeline_state) {
-    auto* owner = reinterpret_cast<mgl::PipelineCacheOwner*>(static_cast<void*>(owner_handle));
-    if (!owner) return -1;
-    std::lock_guard<std::mutex> lock(owner->mutex);
-    mgl::PipelineCacheOwner::retainObject(pipeline_state);
-    mgl::PipelineCacheOwner::releaseObject(owner->active.pipeline_state);
-    owner->active.pipeline_state = pipeline_state;
-    return 0;
-}
-
 int mglRenderActivatePipelineState(MGLPipelineCacheOwner * owner_handle, const MGLRenderPipelineActiveState* state) {
     auto* owner = reinterpret_cast<mgl::PipelineCacheOwner*>(static_cast<void*>(owner_handle));
     if (!owner || !state) return -1;
@@ -1467,22 +1327,6 @@ int mglRenderCreateRenderPipelineFromState(
         err, errcap);
 }
 
-int mglRenderCreateRenderPipelineFromStateWithArchiveOwner(MGLPipelineCacheOwner * owner_handle, void* vs_function, void* fs_function, const MGLRenderPipelineDescriptorState* state, void** pipeline_out, char* err, size_t errcap) {
-    auto* owner = reinterpret_cast<mgl::PipelineCacheOwner*>(static_cast<void*>(owner_handle));
-    MTL::BinaryArchive* archive = nullptr;
-    if (owner) {
-        std::lock_guard<std::mutex> lock(owner->mutex);
-        if (owner->binaryArchiveEnabled && owner->binaryArchive) {
-            archive = owner->binaryArchive;
-            archive->retain();
-        }
-    }
-    int result = mglRenderCreateRenderPipelineFromState(
-        vs_function, fs_function, state, archive, pipeline_out, err, errcap);
-    if (archive) archive->release();
-    return result;
-}
-
 int mglRenderCreateRenderPipelineState(
     void* render_pipeline_descriptor,
     void** pipeline_out,
@@ -1598,85 +1442,6 @@ int mglRenderCreateRenderPipelineStateWithArchiveOwner(MGLPipelineCacheOwner * o
     return result;
 }
 
-int mglRenderGetOrCreateComputePipeline(
-    void* function,
-    uint64_t program_instance,
-    uint64_t program_generation,
-    uint32_t stage,
-    int cache_enabled,
-    void** pipeline_out,
-    char* err,
-    size_t errcap) {
-    if (pipeline_out) *pipeline_out = nullptr;
-    if (!function || !pipeline_out || program_instance == 0) {
-        if (err && errcap) snprintf(err, errcap, "bad args");
-        return -1;
-    }
-
-    mgl::Renderer& renderer = mgl::renderer();
-    MTL::Device* device = nullptr;
-    const mgl::ComputePipelineKey key = {
-        reinterpret_cast<uintptr_t>(function), program_instance,
-        program_generation, stage};
-    {
-        std::lock_guard<std::mutex> lock(renderer.mutex);
-        if (!renderer.device) {
-            if (err && errcap) {
-                snprintf(err, errcap, "Metal-cpp renderer is not initialized");
-            }
-            return -1;
-        }
-        device = renderer.device;
-        if (cache_enabled) {
-            auto found = renderer.computePipelines.find(key);
-            if (found != renderer.computePipelines.end()) {
-                if (mgl_env_flag_enabled("MGL_METALCPP_DIAG")) {
-                    fprintf(stderr,
-                            "MGL METALCPP: compute PSO cache hit "
-                            "program=%llu generation=%llu stage=%u function=%p\n",
-                            static_cast<unsigned long long>(program_instance),
-                            static_cast<unsigned long long>(program_generation),
-                            stage, function);
-                }
-                found->second->retain();
-                *pipeline_out = found->second;
-                return 0;
-            }
-        }
-    }
-
-    NS::Error* nsError = nullptr;
-    MTL::ComputePipelineState* pipeline =
-        device->newComputePipelineState(static_cast<MTL::Function*>(function),
-                                        &nsError);
-    if (!pipeline) {
-        mgl::copyError(nsError, err, errcap);
-        return -1;
-    }
-    if (cache_enabled) {
-        std::lock_guard<std::mutex> lock(renderer.mutex);
-        auto found = renderer.computePipelines.find(key);
-        if (found != renderer.computePipelines.end()) {
-            pipeline->release();
-            found->second->retain();
-            *pipeline_out = found->second;
-            return 0;
-        }
-        pipeline->retain();
-        renderer.computePipelines.emplace(key, pipeline);
-    }
-    if (mgl_env_flag_enabled("MGL_METALCPP_DIAG")) {
-        fprintf(stderr,
-                "MGL METALCPP: compute PSO create "
-                "program=%llu generation=%llu stage=%u function=%p cache=%d\n",
-                static_cast<unsigned long long>(program_instance),
-                static_cast<unsigned long long>(program_generation),
-                stage, function, cache_enabled != 0);
-    }
-    *pipeline_out = pipeline;
-    return 0;
-}
-
 void* mglRenderBindingCreate(uint32_t max_texture_slots) {
     if (max_texture_slots == 0 || max_texture_slots > 128) return nullptr;
     mgl::BindingState* state =
@@ -1745,123 +1510,6 @@ void mglRenderBindingSetValid(MGLBindingState * binding_state, int valid) {
     }
 }
 
-int mglRenderBindingGetValid(MGLBindingState * binding_state, uint32_t* valid_out) {
-    if (valid_out) *valid_out = 0;
-    mgl::BindingState* state = reinterpret_cast<mgl::BindingState*>(static_cast<void*>(binding_state));
-    if (!state || !valid_out) return -1;
-    *valid_out = state->valid ? 1u : 0u;
-    return 0;
-}
-
-void mglRenderBindingMarkSampledNeedsBind(MGLBindingState *binding_state) {
-    mgl::BindingState *state =
-        reinterpret_cast<mgl::BindingState *>(static_cast<void *>(binding_state));
-    if (state) {
-        state->sampledNeedsBind = true;
-    }
-}
-
-void mglRenderBindingClearSampledNeedsBind(MGLBindingState *binding_state) {
-    mgl::BindingState *state =
-        reinterpret_cast<mgl::BindingState *>(static_cast<void *>(binding_state));
-    if (state) {
-        state->sampledNeedsBind = false;
-    }
-}
-
-int mglRenderBindingSampledNeedsBind(MGLBindingState *binding_state) {
-    mgl::BindingState *state =
-        reinterpret_cast<mgl::BindingState *>(static_cast<void *>(binding_state));
-    return (state && state->sampledNeedsBind) ? 1 : 0;
-}
-
-int mglRenderBindingWarmupUnchanged(MGLBindingState *binding_state,
-                                    const void *vertex_program,
-                                    const void *fragment_program,
-                                    const uint32_t *vertex_mask,
-                                    const uint32_t *fragment_mask) {
-    mgl::BindingState *state =
-        reinterpret_cast<mgl::BindingState *>(static_cast<void *>(binding_state));
-    if (!state) {
-        return 0;
-    }
-    if (state->warmupVertex != vertex_program ||
-        state->warmupFragment != fragment_program) {
-        return 0;
-    }
-    if (vertex_program && vertex_mask &&
-        memcmp(state->warmupVertexMask, vertex_mask,
-               sizeof(state->warmupVertexMask)) != 0) {
-        return 0;
-    }
-    if (fragment_program && fragment_program != vertex_program && fragment_mask &&
-        memcmp(state->warmupFragmentMask, fragment_mask,
-               sizeof(state->warmupFragmentMask)) != 0) {
-        return 0;
-    }
-    return 1;
-}
-
-void mglRenderBindingStoreWarmup(MGLBindingState *binding_state,
-                                 const void *vertex_program,
-                                 const void *fragment_program,
-                                 const uint32_t *vertex_mask,
-                                 const uint32_t *fragment_mask) {
-    mgl::BindingState *state =
-        reinterpret_cast<mgl::BindingState *>(static_cast<void *>(binding_state));
-    if (!state) {
-        return;
-    }
-    state->warmupVertex = vertex_program;
-    state->warmupFragment = fragment_program;
-    if (vertex_program && vertex_mask) {
-        memcpy(state->warmupVertexMask, vertex_mask,
-               sizeof(state->warmupVertexMask));
-    } else {
-        memset(state->warmupVertexMask, 0, sizeof(state->warmupVertexMask));
-    }
-    if (fragment_program && fragment_program != vertex_program && fragment_mask) {
-        memcpy(state->warmupFragmentMask, fragment_mask,
-               sizeof(state->warmupFragmentMask));
-    } else {
-        memset(state->warmupFragmentMask, 0, sizeof(state->warmupFragmentMask));
-    }
-}
-
-void *mglRenderBindingLookupSampledSampler(MGLBindingState *binding_state,
-                                           uint32_t unit, const void *tex,
-                                           const void *gl_sampler,
-                                           uint64_t params_sig) {
-    mgl::BindingState *state =
-        reinterpret_cast<mgl::BindingState *>(static_cast<void *>(binding_state));
-    if (!state || unit >= state->sampledSamplerCache.size()) {
-        return nullptr;
-    }
-    const mgl::SampledSamplerCacheEntry &entry = state->sampledSamplerCache[unit];
-    if (entry.tex == tex && entry.gl_sampler == gl_sampler &&
-        entry.params_sig == params_sig && entry.mtl_sampler) {
-        return entry.mtl_sampler;
-    }
-    return nullptr;
-}
-
-void mglRenderBindingStoreSampledSampler(MGLBindingState *binding_state,
-                                         uint32_t unit, const void *tex,
-                                         const void *gl_sampler,
-                                         uint64_t params_sig,
-                                         void *mtl_sampler) {
-    mgl::BindingState *state =
-        reinterpret_cast<mgl::BindingState *>(static_cast<void *>(binding_state));
-    if (!state || unit >= state->sampledSamplerCache.size() || !mtl_sampler) {
-        return;
-    }
-    mgl::SampledSamplerCacheEntry &entry = state->sampledSamplerCache[unit];
-    entry.tex = tex;
-    entry.gl_sampler = gl_sampler;
-    entry.params_sig = params_sig;
-    entry.mtl_sampler = mtl_sampler;
-}
-
 int mglRenderBindingInvalidateVertexBuffer(MGLBindingState * binding_state, uint32_t index) {
     mgl::BindingState* state = reinterpret_cast<mgl::BindingState*>(static_cast<void*>(binding_state));
     if (!state || index >= state->vertexBuffers.size()) return -1;
@@ -1910,15 +1558,6 @@ void mglRenderBindingOrVertexBufferMask(MGLBindingState * binding_state, uint32_
 void mglRenderBindingOrFragmentBufferMask(MGLBindingState * binding_state, uint32_t mask) {
     mgl::BindingState* state = reinterpret_cast<mgl::BindingState*>(static_cast<void*>(binding_state));
     if (state) state->fragmentBufferMask |= mask;
-}
-
-void mglRenderBindingSetPipelineState(MGLBindingState * binding_state, void* pipeline_state) {
-    mgl::BindingState* state = reinterpret_cast<mgl::BindingState*>(static_cast<void*>(binding_state));
-    if (state) {
-        mgl::BindingState::replaceObject(
-            state->pipelineState,
-            static_cast<MTL::RenderPipelineState*>(pipeline_state));
-    }
 }
 
 void mglRenderBindingSetDepthStencilState(MGLBindingState * binding_state, void* depth_stencil_state) {
@@ -2181,128 +1820,6 @@ uint64_t mglRenderVertexAttribElementBytes(uint64_t gl_type, uint32_t size) {
         return 0u;
     }
     return (uint64_t)comp * (uint64_t)size;
-}
-
-int mglGetOrCreateProgramComputePipeline(Program* program,
-                                         int stage,
-                                         void** pipeline_out,
-                                         char* err,
-                                         size_t errcap) {
-    if (pipeline_out) *pipeline_out = nullptr;
-    const bool validStage = stage == _COMPUTE_SHADER ||
-                            stage == _TESS_CONTROL_SHADER ||
-                            stage == _TESS_EVALUATION_SHADER ||
-                            stage == _GEOMETRY_SHADER;
-    if (!program || !validStage || !pipeline_out) {
-        if (err && errcap) snprintf(err, errcap, "invalid Program or shader stage");
-        return -1;
-    }
-    const MGLShaderVariantKey tesComputeKey =
-        mglShaderVariantKeyMake(MGL_VARIANT_TES_COMPUTE, 0u);
-    const bool hasComputeVariant =
-        stage == _TESS_EVALUATION_SHADER &&
-        mglShaderModuleHasVariant(mglProgramModuleView(program, stage),
-                                  tesComputeKey) != 0;
-    void *kernelFunction = mglRenderEnsureStageVariantFunction(
-        program, stage,
-        hasComputeVariant ? tesComputeKey
-                          : mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u),
-        err, errcap);
-    if (!kernelFunction) {
-        if (err && errcap && !err[0]) {
-            snprintf(err, errcap, "compiled compute function is unavailable");
-        }
-        return -1;
-    }
-    return mglRenderGetOrCreateComputePipeline(
-        kernelFunction,
-        mglProgramBackendView(program)->pipeline_cache_instance_id,
-        mglProgramBackendView(program)->pipeline_cache_generation,
-        static_cast<uint32_t>(stage), 1, pipeline_out, err, errcap);
-}
-
-int mglRenderPlanVertexAttribSpan(int64_t binding_offset, int64_t relativeoffset,
-                                  uint32_t type, uint32_t size,
-                                  int64_t *offset_out, int64_t *span_out,
-                                  int64_t *end_out) {
-    if (relativeoffset < 0) {
-        return MGL_ATTRIB_SPAN_NEGATIVE_RELATIVE;
-    }
-    const int64_t offset = binding_offset + relativeoffset;
-    const uint64_t elem = mglRenderVertexAttribElementBytes(type, size);
-    int64_t span = 0;
-    if (elem > 0u) {
-        if (elem > (uint64_t)INT64_MAX) {
-            return MGL_ATTRIB_SPAN_OVERFLOW;
-        }
-        span = (int64_t)elem;
-    }
-    const int64_t end = offset + (span > 0 ? span : 1);
-    if (offset_out) {
-        *offset_out = offset;
-    }
-    if (span_out) {
-        *span_out = span;
-    }
-    if (end_out) {
-        *end_out = end;
-    }
-    return MGL_ATTRIB_SPAN_OK;
-}
-
-int mglRenderPlanAttribFetch(uint32_t gl_type, uint32_t size, uint32_t stride,
-                             int64_t binding_offset, int64_t relativeoffset,
-                             uint32_t divisor, uint64_t first_vertex,
-                             uint64_t last_vertex, int64_t vbo_size,
-                             MGLRenderAttribFetchPlan *out) {
-    if (!out) {
-        return 0;
-    }
-    memset(out, 0, sizeof(*out));
-    const uint64_t elem = mglRenderVertexAttribElementBytes(gl_type, size);
-    if (elem == 0u) {
-        out->status = MGL_ATTRIB_FETCH_BAD_FORMAT;
-        return 1;
-    }
-    const uint64_t use_stride = stride > 0u ? (uint64_t)stride : elem;
-    if (binding_offset < 0 || relativeoffset < 0) {
-        out->status = MGL_ATTRIB_FETCH_OVERFLOW;
-        return 1;
-    }
-    if ((uint64_t)binding_offset > UINT64_MAX - (uint64_t)relativeoffset) {
-        out->status = MGL_ATTRIB_FETCH_OVERFLOW;
-        return 1;
-    }
-    const uint64_t rel = (uint64_t)binding_offset + (uint64_t)relativeoffset;
-    if (use_stride == 0u) {
-        out->status = MGL_ATTRIB_FETCH_BAD_FORMAT;
-        return 1;
-    }
-    const uint64_t range_first = divisor != 0u ? 0u : first_vertex;
-    const uint64_t range_last = divisor != 0u ? 0u : last_vertex;
-    if (rel > UINT64_MAX - elem) {
-        out->status = MGL_ATTRIB_FETCH_OVERFLOW;
-        return 1;
-    }
-    if (range_last > (UINT64_MAX - rel - elem) / use_stride ||
-        range_first > (UINT64_MAX - rel) / use_stride) {
-        out->status = MGL_ATTRIB_FETCH_OVERFLOW;
-        return 1;
-    }
-    const uint64_t byte_start = rel + range_first * use_stride;
-    const uint64_t byte_end = rel + range_last * use_stride + elem;
-    const uint64_t vbo = vbo_size > 0 ? (uint64_t)vbo_size : 0u;
-    out->elem_bytes = elem;
-    out->stride = use_stride;
-    out->rel_offset = rel;
-    out->byte_start = byte_start;
-    out->byte_end = byte_end;
-    if (byte_end > vbo) {
-        out->status = MGL_ATTRIB_FETCH_OOB;
-        return 1;
-    }
-    out->status = MGL_ATTRIB_FETCH_OK;
-    return 1;
 }
 
 extern "C" void mglRenderPlanVertexAttribFormat(
@@ -2719,74 +2236,3 @@ int mglRenderEncodeResourceBindingSnapshotForRenderEncoderOwner(MGLBindingState 
         snapshot, err, errcap);
 }
 
-int mglRenderBindingSetPipelineIfNeededForOwner(MGLBindingState * binding_state, MGLRenderEncoderOwner * render_encoder_owner, void* pipeline_state) {
-    return mglRenderBindingSetPipelineIfNeeded(
-        binding_state, mglRenderActiveRenderEncoder(render_encoder_owner),
-        pipeline_state);
-}
-
-int mglRenderBindingSetDepthStencilIfNeededForOwner(MGLBindingState * binding_state, MGLRenderEncoderOwner * render_encoder_owner, void* depth_stencil_state) {
-    return mglRenderBindingSetDepthStencilIfNeeded(
-        binding_state, mglRenderActiveRenderEncoder(render_encoder_owner),
-        depth_stencil_state);
-}
-
-int mglRenderBindingSetCullIfNeededForOwner(MGLBindingState * binding_state, MGLRenderEncoderOwner * render_encoder_owner, uint32_t mode) {
-    return mglRenderBindingSetCullIfNeeded(
-        binding_state, mglRenderActiveRenderEncoder(render_encoder_owner),
-        mode);
-}
-
-int mglRenderBindingSetWindingIfNeededForOwner(MGLBindingState * binding_state, MGLRenderEncoderOwner * render_encoder_owner, uint32_t winding) {
-    return mglRenderBindingSetWindingIfNeeded(
-        binding_state, mglRenderActiveRenderEncoder(render_encoder_owner),
-        winding);
-}
-
-int mglRenderBindingSetBlendColorIfNeededForOwner(MGLBindingState * binding_state, MGLRenderEncoderOwner * render_encoder_owner, float red, float green, float blue, float alpha) {
-    return mglRenderBindingSetBlendColorIfNeeded(
-        binding_state, mglRenderActiveRenderEncoder(render_encoder_owner),
-        red, green, blue, alpha);
-}
-
-int mglRenderBindingSetDepthBiasIfNeededForOwner(MGLBindingState * binding_state, MGLRenderEncoderOwner * render_encoder_owner, float depth_bias, float clamp, float slope_scale) {
-    return mglRenderBindingSetDepthBiasIfNeeded(
-        binding_state, mglRenderActiveRenderEncoder(render_encoder_owner),
-        depth_bias, clamp, slope_scale);
-}
-
-int mglRenderBindingSetViewportForOwner(MGLBindingState * binding_state, MGLRenderEncoderOwner * render_encoder_owner, double origin_x, double origin_y, double width, double height, double znear, double zfar) {
-    return mglRenderBindingSetViewport(
-        binding_state, mglRenderActiveRenderEncoder(render_encoder_owner),
-        origin_x, origin_y, width, height, znear, zfar);
-}
-
-int mglRenderBindingSetViewportsForOwner(MGLBindingState * binding_state, MGLRenderEncoderOwner * render_encoder_owner, const double* viewports, uint64_t count) {
-    return mglRenderBindingSetViewports(
-        binding_state, mglRenderActiveRenderEncoder(render_encoder_owner),
-        viewports, count);
-}
-
-int mglRenderBindingSetScissorForOwner(MGLBindingState * binding_state, MGLRenderEncoderOwner * render_encoder_owner, uint64_t x, uint64_t y, uint64_t width, uint64_t height) {
-    return mglRenderBindingSetScissor(
-        binding_state, mglRenderActiveRenderEncoder(render_encoder_owner),
-        x, y, width, height);
-}
-
-int mglRenderBindingSetScissorsForOwner(MGLBindingState * binding_state, MGLRenderEncoderOwner * render_encoder_owner, const uint64_t *rects, uint64_t count) {
-    return mglRenderBindingSetScissors(
-        binding_state, mglRenderActiveRenderEncoder(render_encoder_owner),
-        rects, count);
-}
-
-int mglRenderBindingSetTriangleFillForOwner(MGLBindingState * binding_state, MGLRenderEncoderOwner * render_encoder_owner, uint32_t mode) {
-    return mglRenderBindingSetTriangleFill(
-        binding_state, mglRenderActiveRenderEncoder(render_encoder_owner),
-        mode);
-}
-
-int mglRenderSetRenderPipelineStateForOwner(MGLRenderEncoderOwner * render_encoder_owner, void* pipeline_state) {
-    return mglRenderSetRenderPipelineState(
-        mglRenderActiveRenderEncoder(render_encoder_owner),
-        pipeline_state);
-}

@@ -691,6 +691,5 @@ bool mglCopyTextureSubImageValidate(GLMContext ctx,
  * mgl_texture_transfer.c.  Declared here so both translation units share
  * a single declaration. */
 bool ensureTextureLevelCapacity(GLMContext ctx, Texture *tex, GLuint required_levels);
-void mglReleaseGLSampledTextureCopy(GLMContext ctx, Texture *tex, const char *reason);
 
 #endif

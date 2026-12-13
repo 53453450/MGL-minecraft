@@ -34,7 +34,6 @@
 #include <stdint.h>
 #include <math.h>
 #include "mgl_env_flags.h"
-#include "mgl_trace_strategy.h"
 
 #include "glm_context.h"
 #include "mgl_ports_present.h"
@@ -1720,12 +1719,6 @@ void mglBindRenderbuffer(GLMContext ctx, GLenum target, GLuint renderbuffer)
 {
     Renderbuffer    *ptr;
     GLuint index;
-
-    // if ((ctx->state.framebuffer) == NULL)
-    // {
-    //     // no fbo bound..
-    //     assert(0);
-    // }
 
     if (target != GL_RENDERBUFFER) {
         ERROR_RETURN(GL_INVALID_ENUM);

@@ -400,12 +400,13 @@ static void test_extended_packets(void) {
     pkts[5].kind = MGL_PKT_QUERY_END;
     pkts[5].u.resource.res_id = 1u;
 
-    pkts[6].kind = MGL_PKT_MEMORY_BARRIER;
-    pkts[6].u.resource.arg0 = 3u;
+    pkts[6].kind = MGL_PKT_DISPATCH_INDIRECT;
+    pkts[6].u.indirect.buf = ind_id;
+    pkts[6].u.indirect.offset = 16;
 
-    pkts[7].kind = MGL_PKT_DISPATCH_INDIRECT;
-    pkts[7].u.indirect.buf = ind_id;
-    pkts[7].u.indirect.offset = 16;
+    /* Emit memory barrier inside the compute pass so hooks.emit_barrier is exercised. */
+    pkts[7].kind = MGL_PKT_MEMORY_BARRIER;
+    pkts[7].u.resource.arg0 = 3u;
 
     pkts[8].kind = MGL_PKT_UPDATE_TEXTURE;
     pkts[8].payload_offset = ut_off;

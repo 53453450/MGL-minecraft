@@ -20,10 +20,6 @@
 #include <stdint.h>
 #include <string.h>
 
-uint32_t mglRenderShaderResourceElementCount(uint32_t gl_array_size) {
-    return gl_array_size > 1u ? gl_array_size : 1u;
-}
-
 int mglRenderImageUnitsInRange(uint32_t metal_slot, uint32_t gl_unit,
                                uint32_t max_units) {
     return metal_slot < max_units && gl_unit < max_units ? 1 : 0;
@@ -49,18 +45,6 @@ int mglRenderComputeTextureBindKind(uint32_t spvc_type) {
         return 1; /* storage */
     }
     return -1;
-}
-
-int mglRenderComputeTextureListExpandsByElement(uint32_t spvc_type) {
-    return mglRenderComputeTextureBindKind(spvc_type) >= 0 ? 1 : 0;
-}
-
-int mglRenderComputeTextureBindIsStorage(uint32_t kind) {
-    return kind == 1u ? 1 : 0;
-}
-
-int mglRenderComputeTextureBindNeedsSampler(uint32_t kind, int has_combined) {
-    return kind == 0u && has_combined ? 1 : 0;
 }
 
 int mglRenderShaderResourceTypeIsSamplerImage(uint32_t res_type) {
@@ -234,20 +218,6 @@ int mglRenderShaderStageValid(int stage) {
     return stage >= 0 && stage < 6 /* _MAX_SHADER_TYPES */ ? 1 : 0;
 }
 
-int mglRenderStageMapsVertexAttribs(int stage) {
-    return stage == 0 /* _VERTEX_SHADER */ ? 1 : 0;
-}
-
-int mglRenderStageUsesComputeBufferMap(int stage) {
-    return stage == 5 /* _COMPUTE_SHADER */ ? 1 : 0;
-}
-
-uint32_t mglRenderTextureBindingStageForShader(int shader_stage) {
-    return shader_stage == 0 /* _VERTEX_SHADER */
-               ? 0u /* MGL_RENDER_BINDING_STAGE_VERTEX */
-               : 1u /* MGL_RENDER_BINDING_STAGE_FRAGMENT */;
-}
-
 uint32_t mglRenderSampledResourceUnit(int sampler_unit_explicit,
                                       int32_t sampler_unit,
                                       uint32_t metal_binding,
@@ -273,6 +243,3 @@ int mglRenderMetalBindingPastUnits(uint32_t metal_binding, uint32_t max_units) {
     return metal_binding >= max_units ? 1 : 0;
 }
 
-int mglRenderExpectedTypeUnset(uint32_t expected_type) {
-    return expected_type == 0u ? 1 : 0;
-}
