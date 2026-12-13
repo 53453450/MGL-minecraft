@@ -2938,8 +2938,58 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                 }
             }
             /* Memory-backed arrays: store through GEP, including nested
-             * struct members (`shared Data a[N]; a[i].f = v`). */
+             * struct members (`shared Data a[N]; a[i].f = v`) and vector
+             * element swizzles (`vec4 a[N]; a[i].xy += v`). */
             if (name && cg.arrayMem.count(name)) {
+                auto arrayMemCompoundBinOp = [&](uint32_t op) -> uint32_t {
+                    switch (op) {
+                    case MGL_OP_ADD_ASSIGN: return MGL_OP_ADD;
+                    case MGL_OP_SUB_ASSIGN: return MGL_OP_SUB;
+                    case MGL_OP_MUL_ASSIGN: return MGL_OP_MUL;
+                    case MGL_OP_DIV_ASSIGN: return MGL_OP_DIV;
+                    case MGL_OP_MOD_ASSIGN: return MGL_OP_MOD;
+                    case MGL_OP_SHL_ASSIGN: return MGL_OP_SHL;
+                    case MGL_OP_SHR_ASSIGN: return MGL_OP_SHR;
+                    case MGL_OP_AND_ASSIGN: return MGL_OP_AND;
+                    case MGL_OP_OR_ASSIGN:  return MGL_OP_OR;
+                    case MGL_OP_XOR_ASSIGN: return MGL_OP_XOR;
+                    default: return 0u;
+                    }
+                };
+                if (lhs->kind == MGL_EXPR_MEMBER && lhs->u.member.field) {
+                    MType objMt = exprType(cg, lhs->u.member.object, mod, locals);
+                    std::vector<uint32_t> swzIdx;
+                    if (!objMt.isArray() && !objMt.isMatrix() && objMt.vec >= 2u &&
+                        swizzleIndices(lhs->u.member.field, &swzIdx)) {
+                        llvm::Type *vecTy = nullptr;
+                        llvm::Value *vecPtr = arrayMemLValuePtr(
+                            cg, lhs->u.member.object, mod, locals, &vecTy);
+                        if (!vecPtr || !vecTy || !vecTy->isVectorTy())
+                            return nullptr;
+                        if (e->u.assign.op != MGL_OP_ASSIGN) {
+                            llvm::Value *old = emitExpr(cg, lhs, mod, locals);
+                            if (!old) return nullptr;
+                            uint32_t binop = arrayMemCompoundBinOp(e->u.assign.op);
+                            if (!binop) {
+                                cg.err = 1;
+                                cg.errmsg = "codegen: compound arrayMem assign not "
+                                            "implemented";
+                                return nullptr;
+                            }
+                            v = emitNumericBinOp(cg, binop, old, rhsV,
+                                exprType(cg, lhs, mod, locals),
+                                exprType(cg, e->u.assign.rhs, mod, locals));
+                            if (!v) return nullptr;
+                        }
+                        v = coerceScalar(cg, v, objMt.scalar);
+                        llvm::Value *curVec = cg.b->CreateAlignedLoad(
+                            vecTy, vecPtr, llvm::Align(4));
+                        llvm::Value *newVec = insertSwizzleValue(cg, curVec, swzIdx, v);
+                        if (!newVec) return nullptr;
+                        cg.b->CreateAlignedStore(newVec, vecPtr, llvm::Align(4));
+                        return v;
+                    }
+                }
                 llvm::Type *elemTy = nullptr;
                 llvm::Value *ep =
                     arrayMemLValuePtr(cg, lhs, mod, locals, &elemTy);
@@ -2948,14 +2998,7 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                 if (e->u.assign.op != MGL_OP_ASSIGN) {
                     llvm::Value *old = emitExpr(cg, lhs, mod, locals);
                     if (!old) return nullptr;
-                    uint32_t binop = 0;
-                    switch (e->u.assign.op) {
-                    case MGL_OP_ADD_ASSIGN: binop = MGL_OP_ADD; break;
-                    case MGL_OP_SUB_ASSIGN: binop = MGL_OP_SUB; break;
-                    case MGL_OP_MUL_ASSIGN: binop = MGL_OP_MUL; break;
-                    case MGL_OP_DIV_ASSIGN: binop = MGL_OP_DIV; break;
-                    default: break;
-                    }
+                    uint32_t binop = arrayMemCompoundBinOp(e->u.assign.op);
                     if (!binop) {
                         cg.err = 1;
                         cg.errmsg = "codegen: compound arrayMem assign not "

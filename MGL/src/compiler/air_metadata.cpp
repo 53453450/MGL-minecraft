@@ -442,7 +442,77 @@ static void airAnnotateAliasScopes(llvm::Function &fn, llvm::MDNode *tbaaAccess)
     }
 }
 
+/* Annotate AIR intrinsic declarations with sound metalfe-matching attributes
+ * before the cleanup pipeline:
+ *  - convergent on implicit-LOD samples, derivatives, subgroup/quad ops and
+ *    barriers so mid-end passes cannot hoist/sink them into divergent control
+ *    flow (correctness);
+ *  - readonly + argmemonly + willreturn on read-only texture/sampler calls;
+ *  - readnone + willreturn on pure math / conversion / packing calls;
+ *  - nounwind on all air.* declarations. */
+static void annotateAirIntrinsicAttrs(llvm::Module &module) {
+    for (llvm::Function &fn : module) {
+        if (!fn.isDeclaration()) continue;
+        llvm::StringRef n = fn.getName();
+        if (!n.startswith("air.")) continue;
+        fn.addFnAttr(llvm::Attribute::NoUnwind);
+
+        const bool isSample = n.startswith("air.sample_texture_") ||
+                              n.startswith("air.sample_depth_");
+        const bool isCalcLod = n.startswith("air.calculate_");
+        const bool isDeriv = n.startswith("air.dfdx.") ||
+                             n.startswith("air.dfdy.") ||
+                             n.startswith("air.fwidth.");
+        const bool isSimdOrBarrier = n.startswith("air.simd_") ||
+                                     n.startswith("air.quad_") ||
+                                     n == "air.wg.barrier" ||
+                                     n == "air.simdgroup.barrier";
+        if (isSample || isCalcLod || isDeriv || isSimdOrBarrier) {
+            fn.addFnAttr(llvm::Attribute::Convergent);
+        }
+
+        if (isSample || isCalcLod ||
+            n.startswith("air.read_texture_") ||
+            n.startswith("air.read_depth_") ||
+            n.startswith("air.gather_") ||
+            n.startswith("air.get_")) {
+            fn.addFnAttr(llvm::Attribute::ReadOnly);
+            fn.addFnAttr(llvm::Attribute::ArgMemOnly);
+            fn.addFnAttr(llvm::Attribute::WillReturn);
+            continue;
+        }
+
+        if (isDeriv ||
+            n.startswith("air.fast_") ||
+            n.startswith("air.convert.") ||
+            n.startswith("air.pack.") ||
+            n.startswith("air.unpack.") ||
+            n.startswith("air.clamp.") ||
+            n.startswith("air.mix.") ||
+            n.startswith("air.dot.") ||
+            n.startswith("air.cross.") ||
+            n.startswith("air.length.") ||
+            n.startswith("air.normalize.") ||
+            n.startswith("air.fma.") ||
+            n.startswith("air.fabs.") ||
+            n.startswith("air.min.") ||
+            n.startswith("air.max.") ||
+            n.startswith("air.floor.") ||
+            n.startswith("air.ceil.") ||
+            n.startswith("air.trunc.") ||
+            n.startswith("air.rint.") ||
+            n.startswith("air.clz.") ||
+            n.startswith("air.ctz.") ||
+            n.startswith("air.popcount.") ||
+            n.startswith("air.reverse_bits.")) {
+            fn.addFnAttr(llvm::Attribute::ReadNone);
+            fn.addFnAttr(llvm::Attribute::WillReturn);
+        }
+    }
+}
+
 static void attachAirMemoryMetadata(llvm::Module &module) {
+    annotateAirIntrinsicAttrs(module);
     llvm::LLVMContext &ctx = module.getContext();
     llvm::Type *i64 = llvm::Type::getInt64Ty(ctx);
     auto i64md = [&](uint64_t v) {

@@ -207,7 +207,7 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
             if (!v) return;
             v = coerceScalar(cg, v, t.scalar,
                              deps.exprType(cg, d->init, mod, *locals).scalar);
-            if (needsArrayMem(cg, d->name ? d->name : "", t) && d->name) {
+            if (needsLocalArrayMem(cg, d->name ? d->name : "", t) && d->name) {
                 llvm::Value *slot = ensureArrayMem(cg, d->name, t);
                 cg.b->CreateAlignedStore(v, slot, llvm::Align(4));
             } else {
@@ -219,7 +219,7 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
              * for-body is not in the loop phi set, so each iteration
              * rebuilds from Undef and leaves select(..., undef) values
              * that crash MTLCompilerService (XPC) when later read. */
-            if (needsArrayMem(cg, d->name, t)) {
+            if (needsLocalArrayMem(cg, d->name, t)) {
                 ensureArrayMem(cg, d->name, t);
             } else {
                 llvm::Type *ty = nullptr;

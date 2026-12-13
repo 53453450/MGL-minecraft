@@ -292,6 +292,33 @@ bool needsArrayMem(Codegen &cg, const std::string &name,
     return true;
 }
 
+/* Local arrays backed by an entry-block alloca instead of SSA select chains.
+ * Extends needsArrayMem to local vector arrays (vec2/vec3/vec4[N], N >= 4):
+ * AGX promotes small/static-loop allocas to registers with lower temp-reg
+ * pressure, while large/dynamic-loop arrays use O(1) L1-cached stack access
+ * instead of O(N) INT32 csel trees (3x faster on Apple M4 for vec4[16]). */
+bool needsLocalArrayMem(Codegen &cg, const std::string &name,
+                        const MType &t) {
+    if (needsArrayMem(cg, name, t))
+        return true;
+    if (!t.isArray() || t.isMatrix() || t.arr < 4u ||
+        t.vec < 2u || t.vec > 4u || t.scalar == MGLIR_SCALAR_DOUBLE)
+        return false;
+    if (!name.empty()) {
+        auto it = cg.localIRTypes.find(name);
+        if (it != cg.localIRTypes.end()) {
+            const MGLIRType *e = it->second;
+            while (e && e->kind == MGLIR_TYPE_ARRAY && e->elem_type)
+                e = e->elem_type;
+            if (e && (e->kind == MGLIR_TYPE_STRUCT ||
+                      e->kind == MGLIR_TYPE_MATRIX ||
+                      e->kind == MGLIR_TYPE_ARRAY))
+                return false;
+        }
+    }
+    return true;
+}
+
 llvm::Value *ensureArrayMem(Codegen &cg, const std::string &name,
                                    const MType &t) {
     auto it = cg.arrayMem.find(name);

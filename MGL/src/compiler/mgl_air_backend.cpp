@@ -1223,6 +1223,8 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
     llvm::Function *fn = llvm::Function::Create(
         ft, llvm::Function::ExternalLinkage, "main", &module);
     fn->setDoesNotThrow();
+    fn->addFnAttr(llvm::Attribute::NoFree);
+    fn->addFnAttr(llvm::Attribute::NoRecurse);
     llvm::Function *controlPointGetter = nullptr;
     if (isTES && !isTESCompute && !isTESVertex) {
         /* One struct field per 16-byte location, field 0 being gl_Position:

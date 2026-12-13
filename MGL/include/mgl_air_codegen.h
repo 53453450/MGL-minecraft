@@ -200,6 +200,7 @@ bool irTypeIsVoid(const MGLIRType *t);
 llvm::Align bufferLeafAlign(llvm::Type *t);
 llvm::Type *llvmType(const MType &t, llvm::LLVMContext &ctx);
 bool needsArrayMem(Codegen &cg, const std::string &name, const MType &t);
+bool needsLocalArrayMem(Codegen &cg, const std::string &name, const MType &t);
 llvm::Value *ensureArrayMem(Codegen &cg, const std::string &name,
                             const MType &t);
 llvm::Value *arrayMemGEP(Codegen &cg, const std::string &name,
