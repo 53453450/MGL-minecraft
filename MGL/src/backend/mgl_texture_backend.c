@@ -131,11 +131,11 @@ void mglTextureBackendSyncV2Resource(Texture *texture)
             sampled = view;
     }
     if (sampled && sampled != base) {
-        backend->v2_sample_resource_id = mglRenderV2SyncResource(
+        backend->v2_sample_resource_id = mglRenderV2PublishDistinctResource(
             backend->v2_sample_resource_id, MGL_RENDER_V2_RES_TEXTURE,
-            sampled, 0u, false);
+            sampled);
     } else if (backend->v2_sample_resource_id != 0u) {
-        mglRenderV2UnregisterResource(backend->v2_sample_resource_id);
+        mglRenderV2RetireResource(backend->v2_sample_resource_id);
         backend->v2_sample_resource_id = 0u;
     }
     if (backend->sampler_state) {
@@ -143,7 +143,7 @@ void mglTextureBackendSyncV2Resource(Texture *texture)
             backend->v2_sampler_id, MGL_RENDER_V2_RES_SAMPLER,
             backend->sampler_state);
     } else if (backend->v2_sampler_id != 0u) {
-        mglRenderV2UnregisterResource(backend->v2_sampler_id);
+        mglRenderV2RetireResource(backend->v2_sampler_id);
         backend->v2_sampler_id = 0u;
     }
 }

@@ -162,6 +162,44 @@ static void mglStateDrainV2BeforeTextureUpload(GLMContext ctx)
     mglRenderV2Drain();
 }
 
+static bool mglStateTextureNeedsStorageDrain(Texture *tex)
+{
+    const uint32_t storage_dirty =
+        DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA | DIRTY_TEXTURE_ACCESS;
+    void *mtl = mglRenderTextureHandle(tex);
+    if (!mtl || (tex->dirty_bits & storage_dirty) != 0u ||
+        tex->view_root != NULL || tex->view_count > 0u) {
+        return true;
+    }
+    if (!tex->is_render_target && !tex->needs_shader_write &&
+        !tex->needs_pixel_format_view && !tex->params.swizzled) {
+        return false;
+    }
+    MGLRenderTextureInfo info;
+    memset(&info, 0, sizeof(info));
+    if (mglRenderGetTextureInfo(mtl, &info) != 0) {
+        return true;
+    }
+    uint64_t req_usage = 0ull;
+    if (tex->is_render_target) req_usage |= (1ull << 2) | (1ull << 0);
+    if (tex->needs_shader_write) req_usage |= (1ull << 1);
+    if (tex->needs_pixel_format_view || tex->params.swizzled) req_usage |= (1ull << 4);
+    if ((info.usage & req_usage) != req_usage) {
+        return true;
+    }
+    if (tex->is_render_target && tex->target != GL_RENDERBUFFER && tex->samples <= 1u) {
+        const uint64_t req_mips =
+            (tex->num_levels > 1u)
+                ? (uint64_t)tex->num_levels
+                : ((tex->mipmap_levels > 1u) ? (uint64_t)tex->mipmap_levels : 1u);
+        if (req_mips > info.mipmap_level_count ||
+            (tex->num_levels > 1u && req_mips < info.mipmap_level_count)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static uint32_t mglStateEnsureTextureV2Id(GLMContext ctx, Texture *tex)
 {
     if (!tex) return 0u;
@@ -173,7 +211,13 @@ static uint32_t mglStateEnsureTextureV2Id(GLMContext ctx, Texture *tex)
          ((tex->view_root->dirty_bits & dirty_mask) != 0u ||
           mglRenderTextureV2ResourceId(tex->view_root) == 0u));
     if (rid == 0u || (tex->dirty_bits & dirty_mask) != 0u || root_dirty) {
-        mglStateDrainV2BeforeTextureUpload(ctx);
+        /* Pure sampler/view parameter updates (glTexParameteri filter/wrap/lod)
+         * publish distinct immutable v2 sampler/view resource IDs without
+         * mutating the backing MTLTexture, so they must not flush/drain the
+         * active Command Buffer mid-frame. */
+        if (rid == 0u || root_dirty || mglStateTextureNeedsStorageDrain(tex)) {
+            mglStateDrainV2BeforeTextureUpload(ctx);
+        }
         mglRendererBindTexture(ctx, tex);
         rid = mglRenderTextureV2ResourceId(tex);
     }
