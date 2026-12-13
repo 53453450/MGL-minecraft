@@ -2226,6 +2226,15 @@ int mglRenderCommitCommandBufferTransaction(MGLCommandBufferOwner * owner_handle
 
     MTL::CommandBuffer* command =
         static_cast<MTL::CommandBuffer*>(command_buffer);
+    struct ScopedCommandRetain {
+        MTL::CommandBuffer* cb = nullptr;
+        explicit ScopedCommandRetain(MTL::CommandBuffer* c) : cb(c) {
+            if (cb) cb->retain();
+        }
+        ~ScopedCommandRetain() {
+            if (cb) cb->release();
+        }
+    } command_retain(command);
     mgl::CommandBufferRecoveryOwner* recovery =
         reinterpret_cast<mgl::CommandBufferRecoveryOwner*>(static_cast<void*>(recovery_owner));
     ScopedRecoveryCompletionContext recovery_completion;

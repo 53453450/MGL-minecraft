@@ -3022,6 +3022,9 @@ void mglCopyImageSubData(GLMContext ctx, GLuint srcName, GLenum srcTarget, GLint
 	}
 
 	// Use Metal blit to copy texture regions
+	if (ctx && ctx->fe_recorder) {
+		mglRecorderFlush(ctx->fe_recorder);
+	}
 	mglRendererCopyImageSubData(ctx, srcTex, srcLevel, srcX, srcY, srcZ,
 	                                    dstTex, dstLevel, dstX, dstY, dstZ,
 	                                    srcWidth, srcHeight, srcDepth);

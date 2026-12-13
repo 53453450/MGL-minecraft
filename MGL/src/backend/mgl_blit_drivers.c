@@ -181,9 +181,9 @@ static void *mglBdCommandBufferOwner(const MGLRendererStateView *areas)
 static int mglBdWaitLastSubmittedCommandBuffer(const MGLRendererStateView *areas)
 {
     MGLRenderCommandBufferState state = {0};
-    if (mglRenderWaitCommandBufferOwnerLastSubmitted(
-            mglBdCommandBufferOwner(areas), &state) != 0 ||
-        state.has_error) {
+    int rc = mglRenderWaitCommandBufferOwnerLastSubmitted(
+        mglBdCommandBufferOwner(areas), &state);
+    if (rc < 0 || state.has_error) {
         return 0;
     }
     return 1;
@@ -1107,6 +1107,9 @@ bool mglBlitCopyImageSubDataFormatConversion(
     mglRendererEndRenderEncodingLocked(renderer);
     (void)mglRenderPassSynchronizeForTextureReadback(
         renderer, src_texture, "copyImageSubData.formatConv");
+    if (mglRenderV2OnlyEnabled()) {
+        mglRenderV2Drain();
+    }
     mglRenderPassFlushCommandBuffer(renderer, 0);
     if (!mglBdWaitLastSubmittedCommandBuffer(&areas)) {
         return true;
