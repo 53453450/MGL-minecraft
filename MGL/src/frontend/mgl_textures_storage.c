@@ -72,6 +72,8 @@ extern bool getParam(GLMContext ctx, TextureParameter *tex_params, GLenum pname,
 #include "mgl_textures_internal.h"
 #include "mgl_render_api_engine.h"
 #include "mgl_render_pass_sync_ops.h"
+#include "recorder.h"
+#include "mgl_texture_backend.h"
 
 void mglTexStorage1D(GLMContext ctx, GLenum target, GLsizei levels, GLenum internalformat, GLsizei width)
 {
@@ -1684,6 +1686,111 @@ static bool mglTryClearTexSubImageGPU(GLMContext ctx, Texture *tex,
         mglFlushPendingTexSliceClear(ctx);
     }
 
+    /* Fast-path: when the texture already has a clean RT-capable Metal handle
+     * (non-3D, non-MSAA, no views), push in-stream MGL_PKT_CLEAR packets so
+     * glClearTexImage / glClearTexSubImage stays inside the active Command
+     * Buffer with zero GPU pipeline drain or CB split. */
+    if (!is_3d && ctx->fe_recorder &&
+        !tex->view_root && tex->view_count == 0u && tex->samples <= 1u &&
+        (tex->dirty_bits & (DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA | DIRTY_TEXTURE_ACCESS)) == 0u &&
+        (!ctx->pending_tex_clear.active)) {
+        void *mtl = mglRenderTextureHandle(tex);
+        const uint32_t rid = mtl ? mglRenderTextureResourceId(tex) : MGL_RESOURCE_ID_INVALID;
+        MGLRenderTextureInfo tinfo = {0};
+        if (mtl && rid != MGL_RESOURCE_ID_INVALID &&
+            mglRenderGetTextureInfo(mtl, &tinfo) == 0 &&
+            (tinfo.usage & (1ull << 2)) != 0ull &&
+            tinfo.sample_count <= 1u &&
+            (uint32_t)level < tinfo.mipmap_level_count) {
+            MGLPayloadClear clr;
+            memset(&clr, 0, sizeof(clr));
+            clr.flags = MGL_CLEAR_FLAG_NO_DEFER;
+            if (is_depth) {
+                clr.clear_mask |= 0x0100u; /* GL_DEPTH_BUFFER_BIT */
+                clr.depth = cdepth;
+            }
+            if (is_stencil) {
+                clr.clear_mask |= 0x0400u; /* GL_STENCIL_BUFFER_BIT */
+                clr.stencil = (int32_t)cstencil;
+                clr.stencil_write_mask = 0xFFu;
+            }
+            if (!is_depth && !is_stencil) {
+                clr.clear_mask |= 0x4000u; /* GL_COLOR_BUFFER_BIT */
+                clr.color_buf_mask = 1u;
+                clr.color_write_mask[0] = 0xFu;
+                if (mglInternalFormatIsInteger(tex->internalformat)) {
+                    if (mglInternalFormatIsUnsignedInteger(tex->internalformat)) {
+                        clr.color_value_kind[0] = 2u;
+                        clr.ucolor[0][0] = (uint32_t)cr;
+                        clr.ucolor[0][1] = (uint32_t)cg;
+                        clr.ucolor[0][2] = (uint32_t)cb;
+                        clr.ucolor[0][3] = (uint32_t)ca;
+                    } else {
+                        clr.color_value_kind[0] = 1u;
+                        clr.icolor[0][0] = (int32_t)cr;
+                        clr.icolor[0][1] = (int32_t)cg;
+                        clr.icolor[0][2] = (int32_t)cb;
+                        clr.icolor[0][3] = (int32_t)ca;
+                    }
+                } else {
+                    clr.color_value_kind[0] = 0u;
+                    clr.color[0][0] = (float)cr;
+                    clr.color[0][1] = (float)cg;
+                    clr.color[0][2] = (float)cb;
+                    clr.color[0][3] = (float)ca;
+                }
+            }
+            bool pushed_all = true;
+            for (uint32_t s = 0u; s < slice_count; ++s) {
+                MGLBlockFramebuffer fb;
+                memset(&fb, 0, sizeof(fb));
+                fb.width = lvl->width;
+                fb.height = MAX(lvl->height, 1u);
+                fb.samples = 1u;
+                fb.default_layers = 1u;
+                const uint16_t cur_layer = (uint16_t)(slice_start + s);
+                if (!is_depth && !is_stencil) {
+                    fb.color_attachment_mask = 1u;
+                    fb.draw_buffer_count = 1u;
+                    fb.draw_buffers[0] = 0u;
+                    fb.color[0].texture_id = (MGLResourceId)rid;
+                    fb.color[0].level = (uint16_t)level;
+                    fb.color[0].layer = cur_layer;
+                    fb.color[0].gl_format = (uint32_t)tex->internalformat;
+                }
+                if (is_depth) {
+                    fb.depth.texture_id = (MGLResourceId)rid;
+                    fb.depth.level = (uint16_t)level;
+                    fb.depth.layer = cur_layer;
+                    fb.depth.gl_format = (uint32_t)tex->internalformat;
+                }
+                if (is_stencil) {
+                    fb.stencil.texture_id = (MGLResourceId)rid;
+                    fb.stencil.level = (uint16_t)level;
+                    fb.stencil.layer = cur_layer;
+                    fb.stencil.gl_format = (uint32_t)tex->internalformat;
+                }
+                if (mglRecPushClearFramebuffer(ctx->fe_recorder, &fb, &clr) != 0) {
+                    pushed_all = false;
+                    break;
+                }
+            }
+            if (pushed_all) {
+                tex->metal_data_authoritative = GL_TRUE;
+                if (tex->target == GL_TEXTURE_CUBE_MAP) {
+                    for (GLint f = zoffset; f < zoffset + depth; f++) {
+                        tex->faces[f].levels[level].metal_data_authoritative = GL_TRUE;
+                    }
+                } else {
+                    lvl->metal_data_authoritative = GL_TRUE;
+                }
+                mglTextureBumpWriteVersion(tex);
+                return true;
+            }
+        }
+    }
+
+    mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
     mglFlushCommandBuffer(ctx);
     if (!mglRendererClearTextureSlicesGPU(
             ctx, tex, (uint32_t)level, slice_start, slice_count,
@@ -1744,10 +1851,9 @@ void mglClearTexImage(GLMContext ctx, GLuint texture, GLint level, GLenum format
     }
     ctx->tex_write_epoch++;
 
-    mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
-
     /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */
     if (ctx->sync_strict) {
+        mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
         mglFlushCommandBuffer(ctx);
         mglRendererFlush(ctx, true);
     }
@@ -1766,6 +1872,7 @@ void mglClearTexImage(GLMContext ctx, GLuint texture, GLint level, GLenum format
             return;
         }
     }
+    mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
     depth = (GLsizei)MAX(lvl->depth, 1u);
     if (mglClearTextureLevelCPU(lvl, tex->internalformat, 0, 0, 0, width, height, depth, format, type, data)) {
         if (tex->params.sparse) {
@@ -1868,10 +1975,9 @@ void mglClearTexSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xoff
         return;
     }
 
-    mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
-
     /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */
     if (ctx->sync_strict) {
+        mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
         mglFlushCommandBuffer(ctx);
         mglRendererFlush(ctx, true);
     }
@@ -1885,6 +1991,7 @@ void mglClearTexSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xoff
             return;
         }
     }
+    mglFlushPendingDrawsBeforeTextureWrite(ctx, tex);
 
     if (tex->target == GL_TEXTURE_CUBE_MAP) {
         if (zoffset < 0 || zoffset + depth > 6) {

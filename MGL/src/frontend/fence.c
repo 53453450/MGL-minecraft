@@ -668,8 +668,8 @@ void mglMemoryBarrier(GLMContext ctx, GLbitfield barriers)
     const GLbitfield cpu_visible_bits =
         GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT;
     if (ctx->sync_strict ||
-        barriers == GL_ALL_BARRIER_BITS ||
-        (barriers & cpu_visible_bits)) {
+        ((barriers == GL_ALL_BARRIER_BITS || (barriers & cpu_visible_bits)) &&
+         ctx->persistent_read_mapped_buffer_count > 0u)) {
         mglFlushCommandBuffer(ctx);
         mglRendererFlush(ctx, true);
     }

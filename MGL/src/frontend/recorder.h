@@ -149,8 +149,15 @@ int mglRecPushClear(MGLRecorder *rec,
                     MGLFrontendState *fe,
                     const MGLPayloadClear *clear_payload);
 
+int mglRecPushClearFramebuffer(MGLRecorder *rec,
+                               const MGLBlockFramebuffer *fb,
+                               const MGLPayloadClear *clear_payload);
+
 int mglRecPushCopyBuffer(MGLRecorder *rec,
                          const MGLPayloadCopyBuf64 *copy_payload);
+
+int mglRecPushCopyImage(MGLRecorder *rec,
+                        const MGLPayloadCopyImage *copy_payload);
 
 int mglRecPushUpdateTexture(MGLRecorder *rec,
                             const MGLPayloadUpdateTex *update_payload);

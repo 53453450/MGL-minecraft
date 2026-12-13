@@ -929,6 +929,13 @@ void bufferStorage(GLMContext ctx, Buffer *ptr, GLenum target, GLuint index, GLs
         ptr->usage = usage;
     }
 
+    if (ptr->mapped &&
+        (ptr->storage_flags & GL_MAP_PERSISTENT_BIT) &&
+        (ptr->access_flags & GL_MAP_PERSISTENT_BIT) &&
+        (ptr->access_flags & GL_MAP_READ_BIT) &&
+        ctx->persistent_read_mapped_buffer_count > 0u) {
+        ctx->persistent_read_mapped_buffer_count--;
+    }
     ptr->mapped = GL_FALSE;
     ptr->access = GL_READ_WRITE;
     ptr->access_flags = 0;
@@ -1078,19 +1085,6 @@ bool clearBufferData(GLMContext ctx, Buffer *ptr, GLenum internalformat, GLintpt
         return true;
     }
 
-    mglFlushPendingDrawsForBufferRange(ctx, ptr, offset, size);
-
-    if (mglRenderBufferOwnsCPUStorage(ptr)) {
-        mglFlushCommandBuffer(ctx);
-        mglRendererFlush(ctx, true);
-    }
-
-    /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */
-    if (ctx->sync_strict) {
-        mglFlushCommandBuffer(ctx);
-        mglRendererFlush(ctx, true);
-    }
-
     size_t pixel_size = sizeForInternalFormat(internalformat, format, type);
     if (!pixel_size) {
         ERROR_RETURN_VALUE(GL_INVALID_ENUM, false);
@@ -1102,6 +1096,71 @@ bool clearBufferData(GLMContext ctx, Buffer *ptr, GLenum internalformat, GLintpt
 
     if (ptr->mapped && !(ptr->access_flags & GL_MAP_PERSISTENT_BIT)) {
         ERROR_RETURN_VALUE(GL_INVALID_OPERATION, false);
+    }
+
+    /* Fast-path: uniform-byte fill (including data == NULL zero-clear, used by
+     * shaderpacks to reset SSBOs / atomic counters / indirect buffers) -> push
+     * in-stream MTLBlitCommandEncoder::fillBuffer via MGL_PKT_COPY_BUFFER with
+     * src == MGL_RESOURCE_ID_INVALID and zero CPU/GPU pipeline drain. */
+    {
+        uint8_t fill_byte = 0u;
+        bool is_uniform_fill_byte = (data == NULL);
+        if (!is_uniform_fill_byte && data && pixel_size > 0u) {
+            const uint8_t *bytes = (const uint8_t *)data;
+            fill_byte = bytes[0];
+            is_uniform_fill_byte = true;
+            for (size_t b = 1u; b < pixel_size; ++b) {
+                if (bytes[b] != fill_byte) {
+                    is_uniform_fill_byte = false;
+                    break;
+                }
+            }
+        }
+        if (is_uniform_fill_byte && !ctx->sync_strict && ctx->fe_recorder &&
+            !(ptr->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
+            !ptr->cpu_shadow_pending &&
+            (ptr->data.dirty_bits & (DIRTY_BUFFER_DATA | DIRTY_BUFFER_ADDR)) == 0u &&
+            mglRenderBufferHandle(ptr)) {
+            const bool owns_cpu = mglRenderBufferOwnsCPUStorage(ptr) != 0;
+            if (!(ptr->target == GL_ELEMENT_ARRAY_BUFFER && owns_cpu) &&
+                (owns_cpu || ptr->data.buffer_data == 0 ||
+                 mgl_range_ok_size_t(offset, size, ptr->data.buffer_size))) {
+                const MGLResourceId dst_rid =
+                    (MGLResourceId)mglRenderBufferEnsureResourceId(ptr);
+                if (dst_rid != MGL_RESOURCE_ID_INVALID) {
+                    MGLPayloadCopyBuf64 cp;
+                    cp.src = MGL_RESOURCE_ID_INVALID;
+                    cp.dst = dst_rid;
+                    cp.src_offset = (uint64_t)fill_byte;
+                    cp.dst_offset = (uint64_t)offset;
+                    cp.size = (uint64_t)size;
+                    if (mglRecPushCopyBuffer(ctx->fe_recorder, &cp) == 0) {
+                        if (!owns_cpu && ptr->data.buffer_data != 0) {
+                            memset((uint8_t *)(uintptr_t)ptr->data.buffer_data + (size_t)offset,
+                                   fill_byte, (size_t)size);
+                        }
+                        ptr->pending_blit_write = 1u;
+                        ptr->cpu_shadow_pending = GL_FALSE;
+                        mglBufferMarkWrite(ptr, kInitBufferSubData, offset, size,
+                                           &fill_byte, (uint64_t)fill_byte);
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    mglFlushPendingDrawsForBufferRange(ctx, ptr, offset, size);
+
+    if (mglRenderBufferOwnsCPUStorage(ptr)) {
+        mglFlushCommandBuffer(ctx);
+        mglRendererFlush(ctx, true);
+    }
+
+    /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */
+    if (ctx->sync_strict) {
+        mglFlushCommandBuffer(ctx);
+        mglRendererFlush(ctx, true);
     }
 
     GLubyte *base = (GLubyte *)(uintptr_t)ptr->data.buffer_data;
@@ -1364,6 +1423,13 @@ void mglDeleteBuffers(GLMContext ctx, GLsizei n, const GLuint *buffers)
             ptr->has_initialized_data = GL_FALSE;
             ptr->written_min = -1;
             ptr->written_max = -1;
+            if (ptr->mapped &&
+                (ptr->storage_flags & GL_MAP_PERSISTENT_BIT) &&
+                (ptr->access_flags & GL_MAP_PERSISTENT_BIT) &&
+                (ptr->access_flags & GL_MAP_READ_BIT) &&
+                ctx->persistent_read_mapped_buffer_count > 0u) {
+                ctx->persistent_read_mapped_buffer_count--;
+            }
             ptr->mapped = GL_FALSE;
             ptr->mapped_ptr = NULL;
 
@@ -3154,6 +3220,10 @@ GLboolean mglUnmapBuffer(GLMContext ctx, GLenum target)
         ptr->data.dirty_bits |= DIRTY_BUFFER_DATA;
         mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 
+        if ((ptr->access_flags & GL_MAP_READ_BIT) &&
+            ctx->persistent_read_mapped_buffer_count > 0u) {
+            ctx->persistent_read_mapped_buffer_count--;
+        }
         ptr->mapped = GL_FALSE;
         ptr->access = GL_READ_WRITE;
         ptr->access_flags = 0;
@@ -3255,6 +3325,10 @@ GLboolean mglUnmapNamedBuffer(GLMContext ctx, GLuint buffer)
         mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     }
 
+    if (persistent_map && (ptr->access_flags & GL_MAP_READ_BIT) &&
+        ctx->persistent_read_mapped_buffer_count > 0u) {
+        ctx->persistent_read_mapped_buffer_count--;
+    }
     ptr->mapped = GL_FALSE;
     ptr->access = GL_READ_WRITE;
     ptr->access_flags = 0;
@@ -3410,6 +3484,9 @@ void *mglMapBufferRange(GLMContext ctx, GLenum target, GLintptr offset, GLsizeip
         {
             ptr->access_flags = access_flags;
             ptr->mapped = GL_TRUE;
+            if (access_flags & GL_MAP_READ_BIT) {
+                ctx->persistent_read_mapped_buffer_count++;
+            }
 
             ptr->data.dirty_bits |= DIRTY_BUFFER_DATA;
             mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
@@ -3571,6 +3648,9 @@ void *mglMapNamedBufferRange(GLMContext ctx, GLuint buffer, GLintptr offset, GLs
         {
             ptr->access_flags = access;
             ptr->mapped = GL_TRUE;
+            if (access & GL_MAP_READ_BIT) {
+                ctx->persistent_read_mapped_buffer_count++;
+            }
             ptr->data.dirty_bits |= DIRTY_BUFFER_DATA;
             mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
             mapped_ptr = (void *)((uint8_t *)(uintptr_t)ptr->data.buffer_data + (size_t)offset);

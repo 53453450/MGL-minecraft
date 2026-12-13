@@ -295,6 +295,9 @@ typedef struct GLMContextRec_t {
     GLuint       core_attrib_default_vao;
 
     bool            sync_strict;
+    /* Number of buffers currently mapped with GL_MAP_PERSISTENT_BIT | GL_MAP_READ_BIT.
+     * Used by glMemoryBarrier to skip CPU+GPU drains when no persistent read map exists. */
+    uint32_t        persistent_read_mapped_buffer_count;
 
     /* Coalesced contiguous full-slice glClearTexSubImage clears (e.g., 6
      * per-face cubemap clears -> 1 layered Metal render pass). */

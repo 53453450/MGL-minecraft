@@ -31,6 +31,9 @@
 #include "mgl_draw_tess.h" /* mglXfbPrimitiveModeAccepts */
 #include "mgl_render_api_draw.h" /* mglRenderCheckedProduct (AUDIT-061) */
 #include "mgl_render_api_engine.h"
+#include "mgl_render_api_texture.h"
+#include "mgl_texture_backend.h"
+#include "mgl_rt_sync.h"
 #include "frontend/recorder.h"
 #include "mgl_pso_format_class.h"
 
@@ -3019,16 +3022,139 @@ void mglCopyImageSubData(GLMContext ctx, GLuint srcName, GLenum srcTarget, GLint
 		}
 	}
 
-	/* The source may have been written by a packet that has not been
-	 * submitted yet (a depth attachment, for example). */
+	/* Fast-path: identical Metal pixel format on existing clean non-MSAA
+	 * GPU-authoritative textures -> push MGL_PKT_COPY_IMAGE directly into the
+	 * active command buffer with zero CPU/GPU pipeline drain or CB split.
+	 * Textures with CPU-authoritative initialized shadow data fall back to the
+	 * legacy path so partial-region copies never discard untouched CPU shadow
+	 * pixels or levels (e.g. raw RGB9_E5 / RGB10_A2UI bit patterns). */
+	if (!ctx->sync_strict && ctx->fe_recorder &&
+	    srcTex->internalformat == dstTex->internalformat &&
+	    !srcTex->compressed_internalformat && !dstTex->compressed_internalformat &&
+	    srcTex->samples <= 1u && dstTex->samples <= 1u &&
+	    !srcTex->view_root && srcTex->view_count == 0u &&
+	    !dstTex->view_root && dstTex->view_count == 0u &&
+	    (srcTex->dirty_bits & (DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA)) == 0u &&
+	    (dstTex->dirty_bits & (DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA)) == 0u) {
+		bool src_gpu_ok = srcTex->metal_data_authoritative ||
+		                  mglTextureHasGPUContent(srcTex);
+		if (!src_gpu_ok) {
+			if (srcTarget == GL_TEXTURE_CUBE_MAP) {
+				src_gpu_ok = true;
+				for (GLint f = srcZ; f < srcZ + srcDepth && f < 6; ++f) {
+					TextureLevel *slvl = (f >= 0 && srcTex->faces[f].levels &&
+					                      (GLuint)srcLevel < srcTex->num_levels)
+					                         ? &srcTex->faces[f].levels[srcLevel]
+					                         : NULL;
+					if (slvl && !slvl->metal_data_authoritative &&
+					    slvl->has_initialized_data) {
+						src_gpu_ok = false;
+						break;
+					}
+				}
+			} else {
+				TextureLevel *slvl = (srcTex->faces[0].levels &&
+				                      (GLuint)srcLevel < srcTex->num_levels)
+				                         ? &srcTex->faces[0].levels[srcLevel]
+				                         : NULL;
+				src_gpu_ok = (!slvl || slvl->metal_data_authoritative ||
+				              !slvl->has_initialized_data);
+			}
+		}
+		bool dst_gpu_ok = dstTex->metal_data_authoritative ||
+		                  mglTextureHasGPUContent(dstTex);
+		if (!dst_gpu_ok) {
+			if (dstTarget == GL_TEXTURE_CUBE_MAP) {
+				dst_gpu_ok = true;
+				for (GLint f = dstZ; f < dstZ + srcDepth && f < 6; ++f) {
+					TextureLevel *dlvl = (f >= 0 && dstTex->faces[f].levels &&
+					                      (GLuint)dstLevel < dstTex->num_levels)
+					                         ? &dstTex->faces[f].levels[dstLevel]
+					                         : NULL;
+					if (dlvl && !dlvl->metal_data_authoritative &&
+					    dlvl->has_initialized_data) {
+						dst_gpu_ok = false;
+						break;
+					}
+				}
+			} else {
+				TextureLevel *dlvl = (dstTex->faces[0].levels &&
+				                      (GLuint)dstLevel < dstTex->num_levels)
+				                         ? &dstTex->faces[0].levels[dstLevel]
+				                         : NULL;
+				dst_gpu_ok = (!dlvl || dlvl->metal_data_authoritative ||
+				              !dlvl->has_initialized_data);
+			}
+		}
+		const bool non_overlapping =
+			(srcTex != dstTex) || (srcLevel != dstLevel) ||
+			(srcZ + srcDepth <= dstZ) || (dstZ + srcDepth <= srcZ);
+		void *src_mtl = (src_gpu_ok && dst_gpu_ok) ? mglRenderTextureHandle(srcTex) : NULL;
+		void *dst_mtl = (src_gpu_ok && dst_gpu_ok) ? mglRenderTextureHandle(dstTex) : NULL;
+		if (non_overlapping && src_mtl && dst_mtl) {
+			MGLRenderTextureInfo s_info = {0};
+			MGLRenderTextureInfo d_info = {0};
+			const uint32_t s_rid = mglRenderTextureResourceId(srcTex);
+			const uint32_t d_rid = mglRenderTextureResourceId(dstTex);
+			if (s_rid != MGL_RESOURCE_ID_INVALID &&
+			    d_rid != MGL_RESOURCE_ID_INVALID &&
+			    mglRenderGetTextureInfo(src_mtl, &s_info) == 0 &&
+			    mglRenderGetTextureInfo(dst_mtl, &d_info) == 0 &&
+			    s_info.pixel_format == d_info.pixel_format &&
+			    s_info.sample_count <= 1u && d_info.sample_count <= 1u &&
+			    (uint32_t)srcLevel < s_info.mipmap_level_count &&
+			    (uint32_t)dstLevel < d_info.mipmap_level_count) {
+				const bool s3d = (s_info.texture_type == 7u /* MTLTextureType3D */);
+				const bool d3d = (d_info.texture_type == 7u /* MTLTextureType3D */);
+				MGLPayloadCopyImage ci;
+				memset(&ci, 0, sizeof(ci));
+				ci.src_tex = (MGLResourceId)s_rid;
+				ci.dst_tex = (MGLResourceId)d_rid;
+				ci.src_level = (uint16_t)srcLevel;
+				ci.dst_level = (uint16_t)dstLevel;
+				ci.src_slice = s3d ? 0u : (uint16_t)srcZ;
+				ci.dst_slice = d3d ? 0u : (uint16_t)dstZ;
+				ci.src_x = (uint32_t)srcX;
+				ci.src_y = (uint32_t)srcY;
+				ci.src_z = s3d ? (uint32_t)srcZ : 0u;
+				ci.dst_x = (uint32_t)dstX;
+				ci.dst_y = (uint32_t)dstY;
+				ci.dst_z = d3d ? (uint32_t)dstZ : 0u;
+				ci.width = (uint32_t)srcWidth;
+				ci.height = (uint32_t)srcHeight;
+				ci.depth = (s3d && d3d) ? (uint32_t)srcDepth : 1u;
+				ci.slice_count = (s3d && d3d) ? 1u : (uint16_t)srcDepth;
+				ci.flags = (uint16_t)((s3d ? MGL_COPY_IMAGE_FLAG_SRC_3D : 0u) |
+				                      (d3d ? MGL_COPY_IMAGE_FLAG_DST_3D : 0u));
+				mglFlushPendingFBOClears(ctx, NULL);
+				if (mglRecPushCopyImage(ctx->fe_recorder, &ci) == 0) {
+					if (dstTex->num_levels <= 1u) {
+						dstTex->metal_data_authoritative = GL_TRUE;
+					}
+					if (dstTarget == GL_TEXTURE_CUBE_MAP) {
+						for (GLint f = dstZ; f < dstZ + srcDepth && f < 6; ++f) {
+							if (dstTex->faces[f].levels &&
+							    (GLuint)dstLevel < dstTex->num_levels) {
+								dstTex->faces[f].levels[dstLevel].metal_data_authoritative = GL_TRUE;
+							}
+						}
+					} else if (dstTex->faces[0].levels &&
+					           (GLuint)dstLevel < dstTex->num_levels) {
+						dstTex->faces[0].levels[dstLevel].metal_data_authoritative = GL_TRUE;
+					}
+					mglTextureBumpWriteVersion(dstTex);
+					ctx->tex_write_epoch++;
+					return;
+				}
+			}
+		}
+	}
+
+	/* Fallback for format reinterpretation, compressed, MSAA, views, or
+	 * uninitialized Metal storage: drain packet stream and run legacy copy. */
 	if (ctx->fe_recorder) {
 		mglRecorderFlush(ctx->fe_recorder);
 		mglRenderDrain();
-	}
-
-	// Use Metal blit to copy texture regions
-	if (ctx && ctx->fe_recorder) {
-		mglRecorderFlush(ctx->fe_recorder);
 	}
 	mglRendererCopyImageSubData(ctx, srcTex, srcLevel, srcX, srcY, srcZ,
 	                                    dstTex, dstLevel, dstX, dstY, dstZ,

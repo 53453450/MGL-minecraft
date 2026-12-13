@@ -155,7 +155,7 @@ struct MGLExecutor {
     static bool isClearDeferrable(const MGLBlockFramebuffer* fb,
                                   const MGLPayloadClear* clr) {
         if (!fb || !clr || fb->is_default_fbo || fb->samples > 1u) return false;
-        if ((clr->flags & MGL_CLEAR_FLAG_QUAD_DRAW) != 0u) return false;
+        if ((clr->flags & (MGL_CLEAR_FLAG_QUAD_DRAW | MGL_CLEAR_FLAG_NO_DEFER)) != 0u) return false;
         if ((clr->clear_mask & 0x4000u) != 0u) {
             for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
                 if ((clr->color_buf_mask & (1u << ci)) == 0u) continue;
@@ -446,6 +446,7 @@ struct MGLExecutor {
             if (pending_clears.empty()) return;
         }
         if (op.kind == MGL_OP_BLIT_UPDATE_TEXTURE ||
+            op.kind == MGL_OP_BLIT_COPY_IMAGE ||
             op.kind == MGL_OP_BLIT_GENERATE_MIPMAPS ||
             op.kind == MGL_OP_BLIT_FRAMEBUFFER ||
             op.kind == MGL_OP_COMPUTE_DISPATCH ||
@@ -740,8 +741,51 @@ struct MGLExecutor {
                     }
                     continue;
                 }
+                case MGL_PKT_UPDATE_TEXTURE: {
+                    if (!payload_base ||
+                        qp.payload_offset + sizeof(MGLPayloadUpdateTex) > payload_size) {
+                        return false;
+                    }
+                    MGLPayloadUpdateTex ut{};
+                    std::memcpy(&ut, payload_base + qp.payload_offset, sizeof(ut));
+                    if (ut.dst_tex == res_id) return false;
+                    continue;
+                }
+                case MGL_PKT_COPY_IMAGE: {
+                    if (!payload_base ||
+                        qp.payload_offset + sizeof(MGLPayloadCopyImage) > payload_size) {
+                        return false;
+                    }
+                    MGLPayloadCopyImage ci{};
+                    std::memcpy(&ci, payload_base + qp.payload_offset, sizeof(ci));
+                    if (ci.src_tex == res_id || ci.dst_tex == res_id) return false;
+                    continue;
+                }
+                case MGL_PKT_GENERATE_MIPMAP:
+                    if (qp.u.resource.res_id == res_id) return false;
+                    continue;
+                case MGL_PKT_BLIT_FRAMEBUFFER: {
+                    if (!payload_base ||
+                        qp.payload_offset + sizeof(MGLPayloadBlit) > payload_size) {
+                        return false;
+                    }
+                    MGLPayloadBlit bl{};
+                    std::memcpy(&bl, payload_base + qp.payload_offset, sizeof(bl));
+                    if (bl.color_src.tex_id == res_id ||
+                        bl.depth_src.tex_id == res_id ||
+                        bl.depth_dst.tex_id == res_id ||
+                        bl.stencil_src.tex_id == res_id ||
+                        bl.stencil_dst.tex_id == res_id) {
+                        return false;
+                    }
+                    const uint32_t cn = bl.color_dst_count <= 8u ? bl.color_dst_count : 8u;
+                    for (uint32_t ci = 0u; ci < cn; ++ci) {
+                        if (bl.color_dst[ci].tex_id == res_id) return false;
+                    }
+                    continue;
+                }
                 default:
-                    /* Blit/copy/mipmap/update-texture/present/invalidate: stop conservatively. */
+                    /* Present/invalidate/unknown: stop conservatively. */
                     return false;
             }
         }
@@ -2135,9 +2179,12 @@ done_hoist_scan:
                     hop.payload_offset + sizeof(MGLPayloadCopyBuf64) <= payload_size) {
                     const auto* cp = reinterpret_cast<const MGLPayloadCopyBuf64*>(
                         payload_base + hop.payload_offset);
-                    void* src_obj = mglResourceTableGetObject(exec->resources, cp->src);
+                    void* src_obj = (cp->src != MGL_RESOURCE_ID_INVALID)
+                        ? mglResourceTableGetObject(exec->resources, cp->src)
+                        : nullptr;
                     void* dst_obj = mglResourceTableGetObject(exec->resources, cp->dst);
-                    if (src_obj && dst_obj && cp->size > 0u) {
+                    if ((src_obj || cp->src == MGL_RESOURCE_ID_INVALID) &&
+                        dst_obj && cp->size > 0u) {
                         exec->hooks.blit_copy_buffer(exec->hooks.user, exec->active_encoder,
                                                      src_obj, cp->src_offset,
                                                      dst_obj, cp->dst_offset,
@@ -2625,9 +2672,12 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         op.payload_offset + sizeof(MGLPayloadCopyBuf64) <= payload_size) {
                         const auto* cp = reinterpret_cast<const MGLPayloadCopyBuf64*>(
                             payload_base + op.payload_offset);
-                        void* src_obj = mglResourceTableGetObject(exec->resources, cp->src);
+                        void* src_obj = (cp->src != MGL_RESOURCE_ID_INVALID)
+                            ? mglResourceTableGetObject(exec->resources, cp->src)
+                            : nullptr;
                         void* dst_obj = mglResourceTableGetObject(exec->resources, cp->dst);
-                        if (src_obj && dst_obj && cp->size > 0u) {
+                        if ((src_obj || cp->src == MGL_RESOURCE_ID_INVALID) &&
+                            dst_obj && cp->size > 0u) {
                             exec->hooks.blit_copy_buffer(exec->hooks.user, exec->active_encoder,
                                                          src_obj, cp->src_offset,
                                                          dst_obj, cp->dst_offset,
@@ -2679,6 +2729,30 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                             }
                         });
                     exec->stats.multi_draw_batches++;
+                    break;
+                }
+
+                case MGL_OP_BLIT_COPY_IMAGE: {
+                    MGLHazardAction act = exec->hazard
+                        ? mglHazardTrackerPrepareOp(exec->hazard, &op)
+                        : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1};
+                    exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
+                    if (exec->hooks.blit_copy_image && exec->active_encoder &&
+                        exec->resources && payload_base &&
+                        op.payload_offset + sizeof(MGLPayloadCopyImage) <= payload_size) {
+                        const auto* ci = reinterpret_cast<const MGLPayloadCopyImage*>(
+                            payload_base + op.payload_offset);
+                        void* src_obj = mglResourceTableGetObject(exec->resources, ci->src_tex);
+                        void* dst_obj = mglResourceTableGetObject(exec->resources, ci->dst_tex);
+                        if (src_obj && dst_obj &&
+                            ci->width > 0u && ci->height > 0u && ci->depth > 0u &&
+                            ci->slice_count > 0u) {
+                            exec->hooks.blit_copy_image(
+                                exec->hooks.user, exec->active_encoder,
+                                src_obj, dst_obj, ci);
+                        }
+                    }
+                    exec->stats.blit_copies++;
                     break;
                 }
 

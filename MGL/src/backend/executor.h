@@ -63,6 +63,9 @@ typedef struct MGLExecutorHooks {
                              const void *src_mtl, uint64_t src_off,
                              const void *dst_mtl, uint64_t dst_off,
                              uint64_t size);
+    void (*blit_copy_image)(void *user, void *mtl_blit_encoder,
+                            const void *src_tex_mtl, const void *dst_tex_mtl,
+                            const MGLPayloadCopyImage *copy);
     void (*blit_update_texture)(void *user, void *mtl_blit_encoder,
                                 const void *src_buf_mtl, uint64_t src_off,
                                 uint32_t bytes_per_row, uint32_t bytes_per_image,

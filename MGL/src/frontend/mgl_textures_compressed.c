@@ -70,6 +70,135 @@ extern void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width,
 extern bool getParam(GLMContext ctx, TextureParameter *tex_params, GLenum pname, GLint *iparam, GLfloat *fparam);
 #include "mgl_trace_log.h"
 #include "mgl_textures_internal.h"
+#include "recorder.h"
+#include "mgl_texture_backend.h"
+
+/* In-stream zero-drain MGL_PKT_COPY_IMAGE fast-path for CopyTexSubImage* /
+ * CopyTextureSubImage* reading from an offscreen FBO attachment with matching
+ * Metal pixel format (eliminates per-copy CB splits & GPU waits in shaderpacks). */
+static bool mglTryCopyTexSubImageInStream(GLMContext ctx,
+                                          Texture *dstTex,
+                                          GLuint dstSlice,
+                                          GLint dstLevel,
+                                          GLint xoffset,
+                                          GLint yoffset,
+                                          GLint x,
+                                          GLint y,
+                                          GLsizei width,
+                                          GLsizei height)
+{
+    if (!ctx || ctx->sync_strict || !ctx->fe_recorder || !dstTex ||
+        !ctx->state.readbuffer || x < 0 || y < 0 || width <= 0 || height <= 0) {
+        return false;
+    }
+    if (dstTex->compressed_internalformat || dstTex->samples > 1u ||
+        dstTex->view_root || dstTex->view_count > 0u ||
+        (dstTex->dirty_bits & (DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA)) != 0u) {
+        return false;
+    }
+    Framebuffer *readFbo = ctx->state.readbuffer;
+    const bool wantDepth = mglInternalFormatIsDepthStencil(dstTex->internalformat);
+    FBOAttachment *srcAtt = NULL;
+    if (wantDepth) {
+        if (readFbo->depth.texture == 0u) return false;
+        srcAtt = &readFbo->depth;
+    } else {
+        const GLenum rb = ctx->state.read_buffer;
+        if (rb < GL_COLOR_ATTACHMENT0 ||
+            rb >= (GLenum)(GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS)) {
+            return false;
+        }
+        srcAtt = &readFbo->color_attachments[rb - GL_COLOR_ATTACHMENT0];
+        if (srcAtt->texture == 0u) return false;
+    }
+    if (!srcAtt || srcAtt->layered) {
+        return false;
+    }
+    Texture *srcTex = (srcAtt->textarget == GL_RENDERBUFFER)
+        ? (srcAtt->buf.rbo ? srcAtt->buf.rbo->tex : NULL)
+        : srcAtt->buf.tex;
+    if (!srcTex || srcTex == dstTex || srcTex->samples > 1u ||
+        srcTex->internalformat != dstTex->internalformat ||
+        srcTex->compressed_internalformat ||
+        srcTex->view_root || srcTex->view_count > 0u ||
+        (srcTex->dirty_bits & (DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA)) != 0u) {
+        return false;
+    }
+    void *src_mtl = mglRenderTextureHandle(srcTex);
+    void *dst_mtl = mglRenderTextureHandle(dstTex);
+    if (!src_mtl || !dst_mtl) {
+        return false;
+    }
+    const uint32_t s_rid = mglRenderTextureResourceId(srcTex);
+    const uint32_t d_rid = mglRenderTextureResourceId(dstTex);
+    if (s_rid == MGL_RESOURCE_ID_INVALID || d_rid == MGL_RESOURCE_ID_INVALID) {
+        return false;
+    }
+    MGLRenderTextureInfo s_info = {0};
+    MGLRenderTextureInfo d_info = {0};
+    if (mglRenderGetTextureInfo(src_mtl, &s_info) != 0 ||
+        mglRenderGetTextureInfo(dst_mtl, &d_info) != 0 ||
+        s_info.pixel_format != d_info.pixel_format ||
+        s_info.sample_count > 1u || d_info.sample_count > 1u) {
+        return false;
+    }
+    const uint32_t s_level = (uint32_t)srcAtt->level;
+    if (s_level >= s_info.mipmap_level_count ||
+        (uint32_t)dstLevel >= d_info.mipmap_level_count) {
+        return false;
+    }
+    const uint64_t src_w = (s_info.width >> s_level) > 0u ? (s_info.width >> s_level) : 1u;
+    const uint64_t src_h = (s_info.height >> s_level) > 0u ? (s_info.height >> s_level) : 1u;
+    if ((uint64_t)x + (uint64_t)width > src_w ||
+        (uint64_t)y + (uint64_t)height > src_h) {
+        return false;
+    }
+    const bool s3d = (s_info.texture_type == 7u /* MTLTextureType3D */);
+    const bool d3d = (d_info.texture_type == 7u /* MTLTextureType3D */);
+    uint32_t s_slice = 0u;
+    if (!s3d) {
+        if (srcAtt->textarget >= GL_TEXTURE_CUBE_MAP_POSITIVE_X &&
+            srcAtt->textarget <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z) {
+            s_slice = (uint32_t)(srcAtt->textarget - GL_TEXTURE_CUBE_MAP_POSITIVE_X);
+        } else {
+            s_slice = (uint32_t)srcAtt->layer;
+        }
+    }
+    MGLPayloadCopyImage ci;
+    memset(&ci, 0, sizeof(ci));
+    ci.src_tex = (MGLResourceId)s_rid;
+    ci.dst_tex = (MGLResourceId)d_rid;
+    ci.src_level = (uint16_t)s_level;
+    ci.dst_level = (uint16_t)dstLevel;
+    ci.src_slice = s3d ? 0u : (uint16_t)s_slice;
+    ci.dst_slice = d3d ? 0u : (uint16_t)dstSlice;
+    ci.src_x = (uint32_t)x;
+    ci.src_y = (uint32_t)y;
+    ci.src_z = s3d ? (uint32_t)srcAtt->layer : 0u;
+    ci.dst_x = (uint32_t)xoffset;
+    ci.dst_y = (uint32_t)yoffset;
+    ci.dst_z = d3d ? (uint32_t)dstSlice : 0u;
+    ci.width = (uint32_t)width;
+    ci.height = (uint32_t)height;
+    ci.depth = 1u;
+    ci.slice_count = 1u;
+    ci.flags = (uint16_t)((s3d ? MGL_COPY_IMAGE_FLAG_SRC_3D : 0u) |
+                          (d3d ? MGL_COPY_IMAGE_FLAG_DST_3D : 0u));
+    mglFlushPendingFBOClears(ctx, readFbo);
+    if (mglRecPushCopyImage(ctx->fe_recorder, &ci) != 0) {
+        return false;
+    }
+    if (dstTex->num_levels <= 1u) {
+        dstTex->metal_data_authoritative = GL_TRUE;
+    }
+    const GLuint face = (dstTex->target == GL_TEXTURE_CUBE_MAP && dstSlice < 6u) ? dstSlice : 0u;
+    if (dstTex->faces[face].levels && (GLuint)dstLevel < dstTex->num_levels) {
+        dstTex->faces[face].levels[dstLevel].metal_data_authoritative = GL_TRUE;
+    }
+    mglTextureBumpWriteVersion(dstTex);
+    ctx->tex_write_epoch++;
+    return true;
+}
 
 void mglCompressedTexImage3D(GLMContext ctx, GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth, GLint border, GLsizei imageSize, const void *data)
 {
@@ -395,6 +524,11 @@ void mglCopyTexSubImage2D(GLMContext ctx, GLenum target, GLint level, GLint xoff
         return;
     }
 
+    if (mglTryCopyTexSubImageInStream(ctx, tex, face, level, xoffset, yoffset,
+                                      x, y, width, height)) {
+        return;
+    }
+
     // This copies from the current read framebuffer to the texture; pending
     // draws may still be writing the read attachment, not just the texture.
     mglFlushPendingFBOClears(ctx, NULL);
@@ -431,6 +565,10 @@ void mglCopyTexSubImage3D(GLMContext ctx, GLenum target, GLint level, GLint xoff
     }
     if ((GLuint)zoffset >= tex->faces[0].levels[level].depth) {
         ERROR_RETURN(GL_INVALID_VALUE);
+        return;
+    }
+    if (mglTryCopyTexSubImageInStream(ctx, tex, (GLuint)zoffset, level,
+                                      xoffset, yoffset, x, y, width, height)) {
         return;
     }
     mglFlushPendingFBOClears(ctx, NULL);
@@ -482,7 +620,6 @@ void mglCopyTextureSubImage1D(GLMContext ctx, GLuint texture, GLint level, GLint
 
 void mglCopyTextureSubImage2D(GLMContext ctx, GLuint texture, GLint level, GLint xoffset, GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height)
 {
-    fprintf(stderr, "MGL: glCopyTextureSubImage2D called - texture=%u %dx%d\n", texture, width, height);
     if (texture == 0 || level < 0 || xoffset < 0 || yoffset < 0 || width < 0 || height < 0) {
         ERROR_RETURN(texture == 0 ? GL_INVALID_OPERATION : GL_INVALID_VALUE);
         return;
@@ -514,6 +651,10 @@ void mglCopyTextureSubImage2D(GLMContext ctx, GLuint texture, GLint level, GLint
             (GLuint)width > lvl->width - (GLuint)xoffset ||
             (GLuint)height > lvl->height - (GLuint)yoffset) {
             ERROR_RETURN(GL_INVALID_VALUE);
+            return;
+        }
+        if (mglTryCopyTexSubImageInStream(ctx, tex, 0u, level, xoffset, yoffset,
+                                          x, y, width, height)) {
             return;
         }
         mglFlushPendingFBOClears(ctx, NULL);
@@ -582,6 +723,10 @@ void mglCopyTextureSubImage3D(GLMContext ctx, GLuint texture, GLint level, GLint
             return;
         }
         slice = (GLuint)zoffset;
+    }
+    if (mglTryCopyTexSubImageInStream(ctx, tex, slice, level, xoffset, yoffset,
+                                      x, y, width, height)) {
+        return;
     }
     mglFlushPendingFBOClears(ctx, NULL);
     ctx->tex_write_epoch++;

@@ -458,6 +458,24 @@ int mglRecPushClear(MGLRecorder *rec,
     return mglRecorderPush(rec, &pkt, clear_payload, (uint32_t)sizeof(*clear_payload));
 }
 
+int mglRecPushClearFramebuffer(MGLRecorder *rec,
+                               const MGLBlockFramebuffer *fb,
+                               const MGLPayloadClear *clear_payload)
+{
+    if (!rec || !rec->pool || !fb || !clear_payload) return -1;
+    MGLBlockId fb_id =
+        mglBlockPoolIntern(rec->pool, MGL_BLK_FRAMEBUFFER, fb, sizeof(*fb));
+    if (fb_id == MGL_BLOCK_ID_INVALID) return -1;
+    MGLPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.kind = MGL_PKT_CLEAR;
+    pkt.sv.blk[MGL_BLK_FRAMEBUFFER] = fb_id;
+    int rc = mglRecorderPush(rec, &pkt, clear_payload,
+                             (uint32_t)sizeof(*clear_payload));
+    mglBlockPoolRelease(rec->pool, MGL_BLK_FRAMEBUFFER, fb_id);
+    return rc;
+}
+
 int mglRecPushCopyBuffer(MGLRecorder *rec,
                          const MGLPayloadCopyBuf64 *copy_payload)
 {
@@ -468,6 +486,23 @@ int mglRecPushCopyBuffer(MGLRecorder *rec,
     pkt.u.copy_buf.src = copy_payload->src;
     pkt.u.copy_buf.dst = copy_payload->dst;
     return mglRecorderPush(rec, &pkt, copy_payload, (uint32_t)sizeof(*copy_payload));
+}
+
+int mglRecPushCopyImage(MGLRecorder *rec,
+                        const MGLPayloadCopyImage *copy_payload)
+{
+    if (!rec || !copy_payload) return -1;
+    if (copy_payload->src_tex == MGL_RESOURCE_ID_INVALID ||
+        copy_payload->dst_tex == MGL_RESOURCE_ID_INVALID) {
+        return -1;
+    }
+    MGLPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.kind = MGL_PKT_COPY_IMAGE;
+    pkt.u.copy_buf.src = copy_payload->src_tex;
+    pkt.u.copy_buf.dst = copy_payload->dst_tex;
+    return mglRecorderPush(rec, &pkt, copy_payload,
+                           (uint32_t)sizeof(*copy_payload));
 }
 
 int mglRecPushUpdateTexture(MGLRecorder *rec,

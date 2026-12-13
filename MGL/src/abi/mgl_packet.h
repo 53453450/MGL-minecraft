@@ -159,6 +159,7 @@ typedef struct MGLPayloadMultiDraw {
 #define MGL_CLEAR_FLAG_QUAD_DRAW       (1u << 0) /* Scissored, masked, or layered 3D clear */
 #define MGL_CLEAR_FLAG_SCISSORED       (1u << 1) /* Apply scissor[0..3] (GL bottom-left coords) */
 #define MGL_CLEAR_FLAG_SCISSOR_FROM_TOP (1u << 2) /* Flip scissor Y for default FBO lower-left */
+#define MGL_CLEAR_FLAG_NO_DEFER        (1u << 3) /* Execute in-stream immediately (e.g. glClearTexImage) */
 
 typedef struct MGLPayloadClear {
     uint32_t clear_mask;     /* color | depth | stencil */
@@ -225,6 +226,23 @@ typedef struct MGLPayloadUpdateTex {
     uint32_t      bytes_per_row;
     uint32_t      bytes_per_image;
 } MGLPayloadUpdateTex;
+
+#define MGL_COPY_IMAGE_FLAG_SRC_3D (1u << 0)
+#define MGL_COPY_IMAGE_FLAG_DST_3D (1u << 1)
+
+typedef struct MGLPayloadCopyImage {
+    MGLResourceId src_tex;
+    MGLResourceId dst_tex;
+    uint16_t      src_level;
+    uint16_t      dst_level;
+    uint16_t      src_slice;
+    uint16_t      dst_slice;
+    uint32_t      src_x, src_y, src_z;
+    uint32_t      dst_x, dst_y, dst_z;
+    uint32_t      width, height, depth;
+    uint16_t      slice_count;
+    uint16_t      flags; /* MGL_COPY_IMAGE_FLAG_* */
+} MGLPayloadCopyImage;
 
 typedef struct MGLPayloadResourceCreate {
     MGLResourceId res_id;

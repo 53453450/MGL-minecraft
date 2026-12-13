@@ -60,6 +60,7 @@ typedef enum MGLLoweredOpKind {
     MGL_OP_XFB_CONTROL = 20,
     /* Native Metal tessellation: TCS compute (optional) + drawPatches. */
     MGL_OP_RENDER_TESS = 21,
+    MGL_OP_BLIT_COPY_IMAGE = 22,
 } MGLLoweredOpKind;
 
 enum {

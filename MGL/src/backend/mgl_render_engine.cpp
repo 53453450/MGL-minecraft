@@ -3483,13 +3483,48 @@ void engBlitCopyBuffer(void* /*user*/,
                       const void* dst_mtl,
                       uint64_t dst_off,
                       uint64_t size) {
-    if (!mtl_blit_encoder || !src_mtl || !dst_mtl || size == 0u) return;
+    if (!mtl_blit_encoder || !dst_mtl || size == 0u) return;
     auto* enc = static_cast<MTL::BlitCommandEncoder*>(mtl_blit_encoder);
+    if (!src_mtl) {
+        enc->fillBuffer(const_cast<MTL::Buffer*>(static_cast<const MTL::Buffer*>(dst_mtl)),
+                        NS::Range::Make(static_cast<NS::UInteger>(dst_off),
+                                        static_cast<NS::UInteger>(size)),
+                        static_cast<uint8_t>(src_off & 0xFFu));
+        return;
+    }
     enc->copyFromBuffer(static_cast<const MTL::Buffer*>(src_mtl),
                         static_cast<NS::UInteger>(src_off),
                         const_cast<MTL::Buffer*>(static_cast<const MTL::Buffer*>(dst_mtl)),
                         static_cast<NS::UInteger>(dst_off),
                         static_cast<NS::UInteger>(size));
+}
+
+void engBlitCopyImage(void* /*user*/,
+                      void* mtl_blit_encoder,
+                      const void* src_tex_mtl,
+                      const void* dst_tex_mtl,
+                      const MGLPayloadCopyImage* ci) {
+    if (!mtl_blit_encoder || !src_tex_mtl || !dst_tex_mtl || !ci) return;
+    if (ci->width == 0u || ci->height == 0u || ci->depth == 0u || ci->slice_count == 0u) return;
+    auto* enc = static_cast<MTL::BlitCommandEncoder*>(mtl_blit_encoder);
+    auto* src = const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(src_tex_mtl));
+    auto* dst = const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(dst_tex_mtl));
+    const bool src3d = (ci->flags & MGL_COPY_IMAGE_FLAG_SRC_3D) != 0u;
+    const bool dst3d = (ci->flags & MGL_COPY_IMAGE_FLAG_DST_3D) != 0u;
+    const uint32_t iters = ci->slice_count;
+    const uint32_t copy_depth = (src3d && dst3d) ? ci->depth : 1u;
+    for (uint32_t i = 0u; i < iters; ++i) {
+        const NS::UInteger s_slice = src3d ? 0u : static_cast<NS::UInteger>(ci->src_slice + i);
+        const NS::UInteger d_slice = dst3d ? 0u : static_cast<NS::UInteger>(ci->dst_slice + i);
+        const NS::UInteger s_z = src3d ? static_cast<NS::UInteger>(ci->src_z + (dst3d ? 0u : i)) : 0u;
+        const NS::UInteger d_z = dst3d ? static_cast<NS::UInteger>(ci->dst_z + (src3d ? 0u : i)) : 0u;
+        enc->copyFromTexture(
+            src, s_slice, static_cast<NS::UInteger>(ci->src_level),
+            MTL::Origin::Make(ci->src_x, ci->src_y, s_z),
+            MTL::Size::Make(ci->width, ci->height, copy_depth),
+            dst, d_slice, static_cast<NS::UInteger>(ci->dst_level),
+            MTL::Origin::Make(ci->dst_x, ci->dst_y, d_z));
+    }
 }
 
 void engBlitUpdateTexture(void* /*user*/,
@@ -5859,6 +5894,7 @@ void mglRenderEngineInitLocked(mgl::Renderer& renderer) {
     cfg.executor_hooks.dispatch_compute_blocks = &engDispatchComputeBlocks;
     cfg.executor_hooks.dispatch_compute_indirect = &engDispatchComputeIndirect;
     cfg.executor_hooks.blit_copy_buffer = &engBlitCopyBuffer;
+    cfg.executor_hooks.blit_copy_image = &engBlitCopyImage;
     cfg.executor_hooks.blit_update_texture = &engBlitUpdateTexture;
     cfg.executor_hooks.blit_generate_mipmaps = &engBlitGenerateMipmaps;
     cfg.executor_hooks.blit_framebuffer_cb = &engBlitFramebufferCB;

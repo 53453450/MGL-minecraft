@@ -321,6 +321,22 @@ int mglLowerPacket(const MGLPacket *pkt,
         }
         out_ops->count = 1u;
         return 0;
+    case MGL_PKT_COPY_IMAGE:
+        op->kind = MGL_OP_BLIT_COPY_IMAGE;
+        if (payload_base &&
+            pkt->payload_offset + sizeof(MGLPayloadCopyImage) <= payload_size) {
+            MGLPayloadCopyImage ci;
+            memcpy(&ci, payload_base + pkt->payload_offset, sizeof(ci));
+            mglLowerPushUsage(op, ci.src_tex, ci.src_level, ci.src_slice,
+                              MGL_ACCESS_BLIT_READ);
+            mglLowerPushUsage(op, ci.dst_tex, ci.dst_level, ci.dst_slice,
+                              MGL_ACCESS_BLIT_WRITE);
+        } else {
+            mglLowerPushUsage(op, pkt->u.copy_buf.src, 0u, 0u, MGL_ACCESS_BLIT_READ);
+            mglLowerPushUsage(op, pkt->u.copy_buf.dst, 0u, 0u, MGL_ACCESS_BLIT_WRITE);
+        }
+        out_ops->count = 1u;
+        return 0;
     case MGL_PKT_UPDATE_TEXTURE:
         op->kind = MGL_OP_BLIT_UPDATE_TEXTURE;
         if (payload_base &&

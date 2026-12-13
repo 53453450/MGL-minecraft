@@ -154,14 +154,19 @@ void mglRendererSyncTextureBufferFromImage(GLMContext glm_ctx, Texture *texture)
 
 void mglRendererPrepareImageUnitSlice(GLMContext glm_ctx, uint32_t unit)
 {
-    if (glm_ctx) {
-        mglFlushCommandBuffer(glm_ctx);
-        mglRendererFlush(glm_ctx, true);
+    if (!glm_ctx || unit >= TEXTURE_UNITS) {
+        return;
     }
+    ImageUnit *iu = &glm_ctx->state.image_units[unit];
+    if (!iu->tex || iu->layered || iu->tex->target != GL_TEXTURE_3D) {
+        return;
+    }
+    mglFlushCommandBuffer(glm_ctx);
+    mglRendererFlush(glm_ctx, true);
     MGLRendererBackendLease backend_lease = {};
     if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) return;
-    void *renderer = glm_ctx ? glm_ctx->platform_renderer_shell : NULL;
-    if (renderer && glm_ctx) {
+    void *renderer = glm_ctx->platform_renderer_shell;
+    if (renderer) {
         mglTexturePrepareImageUnitSlice(renderer, glm_ctx, unit);
     }
     mglRendererBackendEnd(&backend_lease);
@@ -169,14 +174,20 @@ void mglRendererPrepareImageUnitSlice(GLMContext glm_ctx, uint32_t unit)
 
 void mglRendererFlushImageUnitSlice(GLMContext glm_ctx, uint32_t unit)
 {
-    if (glm_ctx) {
-        mglFlushCommandBuffer(glm_ctx);
-        mglRendererFlush(glm_ctx, true);
+    if (!glm_ctx || unit >= TEXTURE_UNITS) {
+        return;
     }
+    ImageUnit *iu = &glm_ctx->state.image_units[unit];
+    if (!iu->tex || iu->layered || iu->tex->target != GL_TEXTURE_3D ||
+        iu->access == GL_READ_ONLY) {
+        return;
+    }
+    mglFlushCommandBuffer(glm_ctx);
+    mglRendererFlush(glm_ctx, true);
     MGLRendererBackendLease backend_lease = {};
     if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) return;
-    void *renderer = glm_ctx ? glm_ctx->platform_renderer_shell : NULL;
-    if (renderer && glm_ctx) {
+    void *renderer = glm_ctx->platform_renderer_shell;
+    if (renderer) {
         mglTextureFlushImageUnitSlice(renderer, glm_ctx, unit);
     }
     mglRendererBackendEnd(&backend_lease);
