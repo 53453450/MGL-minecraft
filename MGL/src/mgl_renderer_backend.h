@@ -290,6 +290,7 @@ uint64_t mglRendererGetSyncTimelineValue(const Sync *sync);
 void mglRendererEncodeWaitTimeline(GLMContext context, uint64_t timeline_value);
 uint64_t mglRendererFlushAndGetTimeline(GLMContext context);
 void mglRendererWaitForSync(GLMContext context, Sync *sync);
+bool mglRendererWaitForSyncTimeout(GLMContext context, Sync *sync, uint64_t timeout_ns);
 uint32_t mglRendererGetSyncStatus(GLMContext context, Sync *sync);
 void mglRendererReleaseSync(GLMContext context, Sync *sync);
 void mglRendererFlush(GLMContext context, bool finish);

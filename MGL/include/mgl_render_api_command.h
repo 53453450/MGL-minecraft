@@ -15,6 +15,7 @@ extern "C" {
 const char *mglRenderStoreActionName(uint32_t action);
 
 void mglRenderWaitForSync(GLMContext glm_ctx, Sync *sync);
+bool mglRenderWaitForSyncTimeout(GLMContext glm_ctx, Sync *sync, uint64_t timeout_ns);
 
 void mglRenderFlush(GLMContext glm_ctx, bool finish);
 

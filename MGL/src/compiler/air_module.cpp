@@ -6,17 +6,23 @@
  * subroutine/stage reflection builders, and legacy-source preprocessing.
  */
 
+#include <cerrno>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <list>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/IR/LLVMContext.h"
@@ -1055,6 +1061,270 @@ extern "C" int mglAirReflectGLSLStageInfo(
     return 0;
 }
 
+namespace {
+
+struct AirDiskCacheKey {
+    uint64_t hi = 0u;
+    uint64_t lo = 0u;
+    bool operator==(const AirDiskCacheKey &o) const noexcept {
+        return hi == o.hi && lo == o.lo;
+    }
+};
+
+struct AirDiskCacheKeyHash {
+    size_t operator()(const AirDiskCacheKey &k) const noexcept {
+        return static_cast<size_t>(k.hi ^ (k.lo * 0x9e3779b97f4a7c15ull));
+    }
+};
+
+struct AirDiskCacheHeader {
+    uint32_t magic;
+    uint32_t epoch;
+    uint8_t  noop_fragment;
+    uint8_t  pad[3];
+    uint32_t payload_size;
+    uint64_t key_hi;
+    uint64_t key_lo;
+};
+
+constexpr uint32_t kAirDiskCacheMagic = 0x534C474Du; /* "MGLS" */
+
+static bool airShaderCacheEnabled() {
+    const char *v = std::getenv("MGL_SHADER_DISK_CACHE");
+    if (v && v[0] == '0' && v[1] == '\0') return false;
+    return true;
+}
+
+static AirDiskCacheKey computeAirCacheKey(
+    const char *src,
+    const CompileOptions &opt,
+    uint32_t raw_flags) {
+    uint64_t h1 = 14695981039346656037ull;
+    uint64_t h2 = 0x9e3779b97f4a7c15ull;
+    auto mixBytes = [&](const void *p, size_t n) {
+        const auto *b = static_cast<const uint8_t *>(p);
+        for (size_t i = 0; i < n; ++i) {
+            h1 ^= b[i];
+            h1 *= 1099511628211ull;
+            h2 ^= static_cast<uint64_t>(b[i]) + (h2 << 6) + (h2 >> 2);
+            h2 *= 0x100000001b3ull;
+        }
+    };
+    auto mixU64 = [&](uint64_t v) { mixBytes(&v, sizeof(v)); };
+
+    mixU64(MGL_AIR_CODEGEN_EPOCH);
+    mixU64(static_cast<uint64_t>(opt.stage));
+    mixU64(raw_flags);
+    mixU64(static_cast<uint64_t>(opt.capture));
+    mixU64((opt.has_gs ? 1ull : 0ull) |
+           (opt.direct_primitive_id ? 2ull : 0ull) |
+           (opt.force_tes_compute ? 4ull : 0ull) |
+           (opt.tes_vertex_render ? 8ull : 0ull) |
+           (opt.clip_depth_zero_to_one ? 16ull : 0ull) |
+           (opt.fs_clip_emulate ? 32ull : 0ull) |
+           (opt.software_sampler_reduction ? 64ull : 0ull) |
+           (opt.lod_bias ? 128ull : 0ull));
+    mixU64(static_cast<uint64_t>(opt.advanced_blend_equation + 2));
+    mixU64(opt.tessPatchVertices);
+    mixU64(opt.sparseResidencyBufferIndex);
+    if (const char *opt_dis = std::getenv("MGL_DISABLE_AIR_OPT")) {
+        mixBytes(opt_dis, std::strlen(opt_dis) + 1u);
+    }
+    if (src) {
+        const size_t slen = std::strlen(src);
+        mixU64(slen);
+        mixBytes(src, slen);
+    }
+    if (opt.attrib_names) {
+        mixU64(0xA771B001ull);
+        for (int i = 0; i < MAX_ATTRIBS; ++i) {
+            if (opt.attrib_names[i] && opt.attrib_names[i][0]) {
+                mixU64(static_cast<uint64_t>(i));
+                mixBytes(opt.attrib_names[i], std::strlen(opt.attrib_names[i]) + 1u);
+            }
+        }
+    }
+    if (opt.iface_location_peers && opt.iface_location_peers->list &&
+        opt.iface_location_peers->count > 0u) {
+        mixU64(0x1FACE001ull);
+        mixU64(opt.iface_location_peers->count);
+        for (uint32_t i = 0u; i < opt.iface_location_peers->count; ++i) {
+            const MGLShaderResource &r = opt.iface_location_peers->list[i];
+            mixU64((static_cast<uint64_t>(r.location) << 32) |
+                   (static_cast<uint64_t>(r.gl_type) & 0xFFFFFFFFull));
+            mixU64((static_cast<uint64_t>(static_cast<uint32_t>(r.gl_array_size)) << 32) |
+                   (static_cast<uint64_t>(r.binding) & 0xFFFFFFFFull));
+            if (r.name) mixBytes(r.name, std::strlen(r.name) + 1u);
+        }
+    }
+    if (opt.logic_op) {
+        mixU64(0x1061C001ull);
+        mixBytes(opt.logic_op, sizeof(*opt.logic_op));
+    }
+    return AirDiskCacheKey{h1 ? h1 : 1ull, h2 ? h2 : 1ull};
+}
+
+struct AirMetallibCache {
+    static constexpr size_t kMaxMemEntries = 512u;
+    struct MemEntry {
+        std::vector<uint8_t> bytes;
+        bool noop_fragment = false;
+        std::list<AirDiskCacheKey>::iterator lru_it;
+    };
+
+    std::mutex mutex;
+    std::string dir;
+    bool dir_ready = false;
+    std::unordered_map<AirDiskCacheKey, MemEntry, AirDiskCacheKeyHash> mem;
+    std::list<AirDiskCacheKey> lru;
+
+    void ensureDirLocked() {
+        if (dir_ready) return;
+        dir_ready = true;
+        const char *home = std::getenv("HOME");
+        if (!home || !home[0]) return;
+        std::string p = std::string(home) + "/Library/Caches";
+        ::mkdir(p.c_str(), 0755);
+        p += "/MGL";
+        ::mkdir(p.c_str(), 0755);
+        p += "/shaders_v2";
+        if (::mkdir(p.c_str(), 0755) == 0 || errno == EEXIST) {
+            dir = p;
+        }
+    }
+
+    std::string pathForKey(const AirDiskCacheKey &k) const {
+        if (dir.empty()) return {};
+        char name[64];
+        std::snprintf(name, sizeof(name), "/%016llx_%016llx.mglair",
+                      static_cast<unsigned long long>(k.hi),
+                      static_cast<unsigned long long>(k.lo));
+        return dir + name;
+    }
+
+    bool lookup(const AirDiskCacheKey &k,
+                unsigned char **out_bytes,
+                size_t *out_size,
+                bool *out_noop) {
+        std::string file_path;
+        {
+            std::lock_guard<std::mutex> lk(mutex);
+            auto it = mem.find(k);
+            if (it != mem.end()) {
+                lru.splice(lru.begin(), lru, it->second.lru_it);
+                const size_t n = it->second.bytes.size();
+                auto *copy = static_cast<unsigned char *>(std::malloc(n));
+                if (!copy) return false;
+                std::memcpy(copy, it->second.bytes.data(), n);
+                *out_bytes = copy;
+                *out_size = n;
+                if (out_noop) *out_noop = it->second.noop_fragment;
+                return true;
+            }
+            ensureDirLocked();
+            file_path = pathForKey(k);
+        }
+        if (file_path.empty()) return false;
+
+        FILE *f = std::fopen(file_path.c_str(), "rb");
+        if (!f) return false;
+        AirDiskCacheHeader hdr{};
+        bool ok = (std::fread(&hdr, sizeof(hdr), 1u, f) == 1u) &&
+                  hdr.magic == kAirDiskCacheMagic &&
+                  hdr.epoch == MGL_AIR_CODEGEN_EPOCH &&
+                  hdr.key_hi == k.hi &&
+                  hdr.key_lo == k.lo &&
+                  hdr.payload_size > 0u &&
+                  hdr.payload_size <= (32u * 1024u * 1024u);
+        std::vector<uint8_t> buf;
+        if (ok) {
+            buf.resize(hdr.payload_size);
+            ok = (std::fread(buf.data(), 1u, hdr.payload_size, f) == hdr.payload_size);
+        }
+        std::fclose(f);
+        if (!ok) {
+            ::unlink(file_path.c_str());
+            return false;
+        }
+        auto *copy = static_cast<unsigned char *>(std::malloc(buf.size()));
+        if (!copy) return false;
+        std::memcpy(copy, buf.data(), buf.size());
+        *out_bytes = copy;
+        *out_size = buf.size();
+        const bool noop = (hdr.noop_fragment != 0u);
+        if (out_noop) *out_noop = noop;
+
+        storeMem(k, std::move(buf), noop);
+        return true;
+    }
+
+    void storeMem(const AirDiskCacheKey &k, std::vector<uint8_t> &&buf, bool noop) {
+        std::lock_guard<std::mutex> lk(mutex);
+        auto it = mem.find(k);
+        if (it != mem.end()) {
+            lru.splice(lru.begin(), lru, it->second.lru_it);
+            return;
+        }
+        lru.push_front(k);
+        mem.emplace(k, MemEntry{std::move(buf), noop, lru.begin()});
+        while (mem.size() > kMaxMemEntries && !lru.empty()) {
+            AirDiskCacheKey victim = lru.back();
+            lru.pop_back();
+            mem.erase(victim);
+        }
+    }
+
+    void store(const AirDiskCacheKey &k,
+               const unsigned char *bytes,
+               size_t size,
+               bool noop) {
+        if (!bytes || size == 0u || size > (32u * 1024u * 1024u)) return;
+        std::vector<uint8_t> copy(bytes, bytes + size);
+        std::string file_path;
+        {
+            std::lock_guard<std::mutex> lk(mutex);
+            ensureDirLocked();
+            file_path = pathForKey(k);
+        }
+        storeMem(k, std::move(copy), noop);
+        if (file_path.empty()) return;
+
+        AirDiskCacheHeader hdr{};
+        hdr.magic = kAirDiskCacheMagic;
+        hdr.epoch = MGL_AIR_CODEGEN_EPOCH;
+        hdr.noop_fragment = noop ? 1u : 0u;
+        hdr.payload_size = static_cast<uint32_t>(size);
+        hdr.key_hi = k.hi;
+        hdr.key_lo = k.lo;
+
+        char tmp_suffix[48];
+        std::snprintf(tmp_suffix, sizeof(tmp_suffix), ".tmp.%u",
+                      static_cast<unsigned>(::getpid()));
+        const std::string tmp_path = file_path + tmp_suffix;
+        FILE *f = std::fopen(tmp_path.c_str(), "wb");
+        if (!f) return;
+        const bool wrote =
+            (std::fwrite(&hdr, sizeof(hdr), 1u, f) == 1u) &&
+            (std::fwrite(bytes, 1u, size, f) == size) &&
+            (std::fflush(f) == 0);
+        std::fclose(f);
+        if (wrote) {
+            if (::rename(tmp_path.c_str(), file_path.c_str()) != 0) {
+                ::unlink(tmp_path.c_str());
+            }
+        } else {
+            ::unlink(tmp_path.c_str());
+        }
+    }
+};
+
+AirMetallibCache &airMetallibCache() {
+    static AirMetallibCache *inst = new AirMetallibCache();
+    return *inst;
+}
+
+}  // namespace
+
 static int compileGLSLEntry(
     const char *src, int stage, const char *const *attrib_names,
     unsigned char **metallib_out, size_t *size_out,
@@ -1164,8 +1434,22 @@ static int compileGLSLEntry(
     bool noop_fragment = false;
     opt.out_noop_fragment = stage_info ? &noop_fragment : nullptr;
 
-    int rc = compileGLSLImpl(sess.src, opt, metallib_out, size_out, err_buf,
+    int rc = -1;
+    const bool use_cache = airShaderCacheEnabled() && sess.src != nullptr;
+    AirDiskCacheKey cache_key{};
+    if (use_cache) {
+        cache_key = computeAirCacheKey(sess.src, opt, flags);
+        if (airMetallibCache().lookup(cache_key, metallib_out, size_out, &noop_fragment)) {
+            rc = 0;
+        }
+    }
+    if (rc != 0) {
+        rc = compileGLSLImpl(sess.src, opt, metallib_out, size_out, err_buf,
                              err_cap);
+        if (rc == 0 && use_cache && *metallib_out && *size_out > 0u) {
+            airMetallibCache().store(cache_key, *metallib_out, *size_out, noop_fragment);
+        }
+    }
     if (rc == 0 && stage_info) {
         stage_info->sparse_residency_buffer_index =
             stage_info->needs_sparse_residency

@@ -53,9 +53,9 @@ public:
 private:
     static constexpr size_t kMask = Capacity - 1u;
 
-    alignas(64) std::atomic<size_t> head_{0};
-    alignas(64) std::atomic<size_t> tail_{0};
-    alignas(64) T slots_[Capacity]{};
+    alignas(128) std::atomic<size_t> head_{0};
+    alignas(128) std::atomic<size_t> tail_{0};
+    alignas(128) T slots_[Capacity]{};
 };
 
 #endif /* MGL_BACKEND_SPSC_RING_H */

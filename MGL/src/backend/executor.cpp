@@ -65,7 +65,7 @@ struct MGLExecutor {
     bool             last_bound_valid = false;
     bool             last_bound_pso_valid = false;
     bool             last_bound_pso_mesh_gs = false;
-    uint64_t         last_bound_pso_hash = 0u;
+    MGLPsoKey        last_bound_pso_key{};
     bool             last_bound_ds_valid = false;
     uint64_t         last_bound_ds_hash = 0u;
     bool             last_bound_upper_left = false;
@@ -620,20 +620,21 @@ struct MGLExecutor {
             const uint64_t eff_pso_hash = omit_mask
                 ? (op.pso_key.hash ^ (static_cast<uint64_t>(omit_mask) * 0x9e3779b97f4a7c15ull))
                 : op.pso_key.hash;
+            MGLPsoKey eff_key = op.pso_key;
+            if (omit_mask) {
+                eff_key.ds_omit_mask = omit_mask;
+                eff_key.hash = eff_pso_hash;
+            }
             const bool pso_unchanged =
                 last_bound_pso_valid &&
-                last_bound_pso_hash == eff_pso_hash &&
                 last_bound_pso_mesh_gs == is_mesh_gs &&
-                !prog_changed && !vtx_changed && !fb_changed && !blend_changed && !raster_changed;
+                std::memcmp(&eff_key, &last_bound_pso_key, sizeof(MGLPsoKey)) == 0;
             if (pso_unchanged) {
                 shadow.stats.pso_skipped++;
             } else {
                 const void* pso = nullptr;
                 if (hooks.resolve_pso_blocks) {
                     if (omit_mask) {
-                        MGLPsoKey eff_key = op.pso_key;
-                        eff_key.ds_omit_mask = omit_mask;
-                        eff_key.hash = eff_pso_hash;
                         MGLBlockFramebuffer eff_fb{};
                         const MGLBlockFramebuffer* pso_fb = fb;
                         if (fb) {
@@ -654,18 +655,18 @@ struct MGLExecutor {
                             hooks.user, &eff_key, prog, vtx, pso_fb, bl, is_mesh_gs);
                     } else {
                         pso = hooks.resolve_pso_blocks(
-                            hooks.user, &op.pso_key, prog, vtx, fb, bl, is_mesh_gs);
+                            hooks.user, &eff_key, prog, vtx, fb, bl, is_mesh_gs);
                     }
                     if (!pso) return false;
                     mglEncoderShadowSetPSO(&shadow, pso);
                 } else if (hooks.resolve_pso) {
-                    pso = hooks.resolve_pso(hooks.user, &op.pso_key, is_mesh_gs);
+                    pso = hooks.resolve_pso(hooks.user, &eff_key, is_mesh_gs);
                     if (!pso) return false;
                     mglEncoderShadowSetPSO(&shadow, pso);
                 } else if (active_encoder != nullptr) {
                     return false;
                 }
-                last_bound_pso_hash = eff_pso_hash;
+                last_bound_pso_key = eff_key;
                 last_bound_pso_mesh_gs = is_mesh_gs;
                 last_bound_pso_valid = true;
             }
@@ -694,8 +695,7 @@ struct MGLExecutor {
                 eff_ds_key.hash ^= 0x9e3779b97f4a7c15ULL * (uint64_t)(ds_mask_bits + 4u);
                 if (eff_ds_key.hash == 0u) eff_ds_key.hash = 1u;
             }
-            if (ds_changed || fb_changed || !last_bound_ds_valid ||
-                last_bound_ds_hash != eff_ds_key.hash) {
+            if (!last_bound_ds_valid || last_bound_ds_hash != eff_ds_key.hash) {
                 if (hooks.resolve_ds_block) {
                     const void* ds = hooks.resolve_ds_block(hooks.user, &eff_ds_key, ds_blk);
                     if (ds) mglEncoderShadowSetDepthStencil(&shadow, ds);
@@ -703,11 +703,11 @@ struct MGLExecutor {
                     const void* ds = hooks.resolve_ds(hooks.user, &eff_ds_key);
                     if (ds) mglEncoderShadowSetDepthStencil(&shadow, ds);
                 }
-                if (ds_blk) {
-                    mglEncoderShadowSetStencilRef(&shadow, ds_blk->front.ref_value, ds_blk->back.ref_value);
-                }
                 last_bound_ds_hash = eff_ds_key.hash;
                 last_bound_ds_valid = true;
+            }
+            if ((ds_changed || !sv_valid) && ds_blk) {
+                mglEncoderShadowSetStencilRef(&shadow, ds_blk->front.ref_value, ds_blk->back.ref_value);
             }
         }
 

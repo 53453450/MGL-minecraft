@@ -149,7 +149,7 @@ void mglBindTexture(GLMContext ctx, GLenum target, GLuint texture)
         (ctx->state.active_textures[active_texture]) = ptr;
     }
     mglUpdateTextureUnitActiveMask(ctx, active_texture);
-    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 
     mglTraceTextureUnitState(ctx, ptr ? "BindTexture" : "BindTexture.unbindTarget", active_texture, target, texture, (ctx->state.active_textures[active_texture]));
 }

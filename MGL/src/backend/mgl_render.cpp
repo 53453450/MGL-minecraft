@@ -222,9 +222,8 @@ void mglRenderDeleteMTLObj(GLMContext glm_ctx, void* object) {
 
 
 
-void mglRenderWaitForSync(GLMContext glm_ctx, Sync* sync) {
-    (void)glm_ctx;
-    if (!sync) return;
+bool mglRenderWaitForSyncTimeout(GLMContext glm_ctx, Sync* sync, uint64_t timeout_ns) {
+    if (!sync) return true;
     mgl::Renderer& renderer = mgl::renderer();
     if (sync->backend && sync->backend->timeline_value > 0u && renderer.timeline) {
         uint64_t tv = sync->backend->timeline_value;
@@ -238,19 +237,37 @@ void mglRenderWaitForSync(GLMContext glm_ctx, Sync* sync) {
             sync->backend->timeline_value = tv;
         }
         if (tv > 0u) {
-            (void)mglTimelineWait(renderer.timeline, tv, UINT64_MAX);
+            const bool signaled = mglTimelineWait(renderer.timeline, tv, timeout_ns);
+            if (!signaled) {
+                return false;
+            }
             if (renderer.retireQueue) {
                 (void)mglRetireQueueDrainCompleted(renderer.retireQueue, renderer.timeline);
             }
             mglRenderV2Reclaim(tv);
         }
-    } else if (sync->backend && sync->backend->command_buffer) {
-        MGLRenderCommandBufferState state = {};
-        (void)mglRenderWaitCommandBufferState(
-            sync->backend->command_buffer, &state);
+        mglRenderReleaseSync(glm_ctx, sync);
+        return true;
     }
-    /* Once the wait is over the sync keeps nothing for the backend. */
+    if (sync->backend && sync->backend->command_buffer) {
+        if (timeout_ns == UINT64_MAX) {
+            MGLRenderCommandBufferState state = {};
+            (void)mglRenderWaitCommandBufferState(sync->backend->command_buffer, &state);
+            mglRenderReleaseSync(glm_ctx, sync);
+            return true;
+        }
+        if (mglRenderGetSyncStatus(glm_ctx, sync) == GL_SIGNALED) {
+            mglRenderReleaseSync(glm_ctx, sync);
+            return true;
+        }
+        return false;
+    }
     mglRenderReleaseSync(glm_ctx, sync);
+    return true;
+}
+
+void mglRenderWaitForSync(GLMContext glm_ctx, Sync* sync) {
+    (void)mglRenderWaitForSyncTimeout(glm_ctx, sync, UINT64_MAX);
 }
 
 

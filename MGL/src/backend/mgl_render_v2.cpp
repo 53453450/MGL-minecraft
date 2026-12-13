@@ -17,6 +17,7 @@
 #include "mgl_render_api_texture.h"
 #include "mgl_vertex_format.h"
 #include "mgl_draw_tess.h"
+#include "mgl_shader_abi.h"
 #include "encoder_shadow.h"
 
 extern "C" void* mglRenderV2BindBindlessHeap(void* renderer, void* encoder);
@@ -36,6 +37,7 @@ extern "C" int mglRenderPassSafeFallbackForcedForTest(void) {
 #include <cstring>
 #include <deque>
 #include <dispatch/dispatch.h>
+#include <list>
 #include <mutex>
 #include <string>
 #include <sys/stat.h>
@@ -61,16 +63,99 @@ static_assert(static_cast<uint32_t>(MGL_RENDER_V2_RES_TEXTURE) == static_cast<ui
 static_assert(static_cast<uint32_t>(MGL_RENDER_V2_RES_SAMPLER) == static_cast<uint32_t>(MGL_RES_SAMPLER),
               "MGLRenderV2ResourceKind sampler mismatch");
 
+struct V2DepthStencilFaceKey {
+    uint32_t compare_func = 0u;
+    uint32_t fail_op = 0u;
+    uint32_t depth_fail_op = 0u;
+    uint32_t pass_op = 0u;
+    uint32_t read_mask = 0u;
+    uint32_t write_mask = 0u;
+
+    bool operator==(const V2DepthStencilFaceKey& o) const noexcept {
+        return compare_func == o.compare_func && fail_op == o.fail_op &&
+               depth_fail_op == o.depth_fail_op && pass_op == o.pass_op &&
+               read_mask == o.read_mask && write_mask == o.write_mask;
+    }
+};
+
+struct V2DepthStencilCacheKey {
+    uint32_t depth_test_enable = 0u;
+    uint32_t depth_write_enable = 0u;
+    uint32_t depth_func = 0x0207u;
+    uint32_t stencil_test_enable = 0u;
+    V2DepthStencilFaceKey front{};
+    V2DepthStencilFaceKey back{};
+
+    bool operator==(const V2DepthStencilCacheKey& o) const noexcept {
+        return depth_test_enable == o.depth_test_enable &&
+               depth_write_enable == o.depth_write_enable &&
+               depth_func == o.depth_func &&
+               stencil_test_enable == o.stencil_test_enable &&
+               (!stencil_test_enable || (front == o.front && back == o.back));
+    }
+};
+
+struct V2DepthStencilCacheKeyHash {
+    size_t operator()(const V2DepthStencilCacheKey& k) const noexcept {
+        uint64_t h = 14695981039346656037ull;
+        auto mix = [&](uint64_t v) {
+            h ^= v;
+            h *= 1099511628211ull;
+            h ^= h >> 33;
+        };
+        mix((static_cast<uint64_t>(k.depth_func) << 16) |
+            (static_cast<uint64_t>(k.depth_test_enable) << 2) |
+            (static_cast<uint64_t>(k.depth_write_enable) << 1) |
+            k.stencil_test_enable);
+        if (k.stencil_test_enable) {
+            mix((static_cast<uint64_t>(k.front.compare_func) << 32) | k.front.fail_op);
+            mix((static_cast<uint64_t>(k.front.depth_fail_op) << 32) | k.front.pass_op);
+            mix((static_cast<uint64_t>(k.front.read_mask) << 32) | k.front.write_mask);
+            mix((static_cast<uint64_t>(k.back.compare_func) << 32) | k.back.fail_op);
+            mix((static_cast<uint64_t>(k.back.depth_fail_op) << 32) | k.back.pass_op);
+            mix((static_cast<uint64_t>(k.back.read_mask) << 32) | k.back.write_mask);
+        }
+        return static_cast<size_t>(h);
+    }
+};
+
 struct V2DepthStencilCache {
+    static constexpr size_t kMaxStates = 512u;
+    struct Entry {
+        MTL::DepthStencilState* state = nullptr;
+        std::list<V2DepthStencilCacheKey>::iterator lru_it;
+    };
     std::mutex mutex;
-    std::unordered_map<uint64_t, MTL::DepthStencilState*> states;
+    std::unordered_map<V2DepthStencilCacheKey, Entry, V2DepthStencilCacheKeyHash> states;
+    std::list<V2DepthStencilCacheKey> lru;
+    std::deque<std::pair<uint64_t, MTL::DepthStencilState*>> deferred_releases;
+
+    void drainDeferred(uint64_t completed_tl) {
+        std::vector<MTL::DepthStencilState*> to_release;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            while (!deferred_releases.empty() &&
+                   deferred_releases.front().first <= completed_tl) {
+                to_release.push_back(deferred_releases.front().second);
+                deferred_releases.pop_front();
+            }
+        }
+        for (auto* s : to_release) {
+            if (s) s->release();
+        }
+    }
 
     void clear() {
         std::lock_guard<std::mutex> lock(mutex);
         for (auto& kv : states) {
-            if (kv.second) kv.second->release();
+            if (kv.second.state) kv.second.state->release();
         }
         states.clear();
+        lru.clear();
+        for (auto& item : deferred_releases) {
+            if (item.second) item.second->release();
+        }
+        deferred_releases.clear();
     }
 };
 
@@ -124,10 +209,78 @@ V2ProgramRegistry& v2ProgramRegistry() {
     return *instance;
 }
 
+struct V2RenderPsoCacheKey {
+    uint64_t program_hash = 0u;
+    uint64_t vertex_hash = 0u;
+    uint64_t framebuffer_hash = 0u;
+    uint64_t blend_hash = 0u;
+    uint32_t raster_flags = 0u;
+    uint32_t samples = 1u;
+    uint32_t default_color_pf = 0u;
+    uint8_t  is_mesh_gs = 0u;
+    uint8_t  is_depth_only = 0u;
+    uint8_t  input_topology = 0u;
+    uint8_t  ds_omit_mask = 0u;
+
+    bool operator==(const V2RenderPsoCacheKey& o) const noexcept {
+        return program_hash == o.program_hash &&
+               vertex_hash == o.vertex_hash &&
+               framebuffer_hash == o.framebuffer_hash &&
+               blend_hash == o.blend_hash &&
+               raster_flags == o.raster_flags &&
+               samples == o.samples &&
+               default_color_pf == o.default_color_pf &&
+               is_mesh_gs == o.is_mesh_gs &&
+               is_depth_only == o.is_depth_only &&
+               input_topology == o.input_topology &&
+               ds_omit_mask == o.ds_omit_mask;
+    }
+};
+
+struct V2RenderPsoCacheKeyHash {
+    size_t operator()(const V2RenderPsoCacheKey& k) const noexcept {
+        uint64_t h = 14695981039346656037ull;
+        auto mix = [&](uint64_t v) {
+            h ^= v;
+            h *= 1099511628211ull;
+            h ^= h >> 33;
+        };
+        mix(k.program_hash);
+        mix(k.vertex_hash);
+        mix(k.framebuffer_hash);
+        mix(k.blend_hash);
+        mix((static_cast<uint64_t>(k.raster_flags) << 32) | k.samples);
+        mix((static_cast<uint64_t>(k.default_color_pf) << 32) |
+            (static_cast<uint64_t>(k.ds_omit_mask) << 24) |
+            (static_cast<uint64_t>(k.input_topology) << 16) |
+            (static_cast<uint64_t>(k.is_mesh_gs) << 8) | k.is_depth_only);
+        return static_cast<size_t>(h);
+    }
+};
+
 struct V2PipelineCache {
+    static constexpr size_t kMaxRenderPsos = 2048u;
+    static constexpr size_t kMaxExtraRenderPsos = 512u;
+    struct RenderPsoEntry {
+        MTL::RenderPipelineState* pso = nullptr;
+        uint64_t prog_key = 0u;
+        uint64_t fs_key = 0u;
+        std::list<V2RenderPsoCacheKey>::iterator lru_it;
+    };
+    struct ExtraPsoEntry {
+        MTL::RenderPipelineState* pso = nullptr;
+        uint64_t prog_key = 0u;
+        uint64_t fs_key = 0u;
+        std::list<uint64_t>::iterator lru_it;
+    };
+
     std::mutex mutex;
-    std::unordered_map<uint64_t, MTL::RenderPipelineState*> render_psos;
+    std::unordered_map<V2RenderPsoCacheKey, RenderPsoEntry, V2RenderPsoCacheKeyHash> render_psos;
+    std::list<V2RenderPsoCacheKey> render_lru;
+    std::unordered_map<uint64_t, ExtraPsoEntry> extra_render_psos;
+    std::list<uint64_t> extra_lru;
     std::unordered_map<uint64_t, MTL::ComputePipelineState*> compute_psos;
+    std::deque<std::pair<uint64_t, NS::Object*>> deferred_releases;
     MTL::RenderPipelineState* safe_fallback_pso = nullptr;
     MTL::Library* scaled_blit_lib = nullptr;
     std::unordered_map<uint32_t, MTL::RenderPipelineState*> scaled_blit_psos;
@@ -138,12 +291,97 @@ struct V2PipelineCache {
     MTL::Library* blit_lib = nullptr;
     std::unordered_map<uint64_t, MTL::RenderPipelineState*> blit_psos;
 
+    void drainDeferred(uint64_t completed_tl) {
+        std::vector<NS::Object*> to_release;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            while (!deferred_releases.empty() &&
+                   deferred_releases.front().first <= completed_tl) {
+                to_release.push_back(deferred_releases.front().second);
+                deferred_releases.pop_front();
+            }
+        }
+        for (auto* obj : to_release) {
+            if (obj) obj->release();
+        }
+    }
+
+    void purgeProgram(uint64_t prog_key, uint64_t retire_after) {
+        if (prog_key == 0u) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto it = render_psos.begin(); it != render_psos.end(); ) {
+            if (it->second.prog_key == prog_key || it->second.fs_key == prog_key) {
+                if (it->second.pso) deferred_releases.emplace_back(retire_after, it->second.pso);
+                render_lru.erase(it->second.lru_it);
+                it = render_psos.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = extra_render_psos.begin(); it != extra_render_psos.end(); ) {
+            if (it->second.prog_key == prog_key || it->second.fs_key == prog_key) {
+                if (it->second.pso) deferred_releases.emplace_back(retire_after, it->second.pso);
+                extra_lru.erase(it->second.lru_it);
+                it = extra_render_psos.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        auto cit = compute_psos.find(prog_key);
+        if (cit != compute_psos.end()) {
+            if (cit->second) deferred_releases.emplace_back(retire_after, cit->second);
+            compute_psos.erase(cit);
+        }
+    }
+
+    MTL::RenderPipelineState* findExtraLocked(uint64_t key) {
+        auto it = extra_render_psos.find(key);
+        if (it == extra_render_psos.end()) return nullptr;
+        extra_lru.splice(extra_lru.begin(), extra_lru, it->second.lru_it);
+        return it->second.pso;
+    }
+
+    MTL::RenderPipelineState* insertExtraLocked(uint64_t key,
+                                                MTL::RenderPipelineState* pso,
+                                                uint64_t prog_key,
+                                                uint64_t fs_key,
+                                                uint64_t retire_after) {
+        auto it = extra_render_psos.find(key);
+        if (it != extra_render_psos.end()) {
+            pso->release();
+            extra_lru.splice(extra_lru.begin(), extra_lru, it->second.lru_it);
+            return it->second.pso;
+        }
+        extra_lru.push_front(key);
+        extra_render_psos.emplace(key, ExtraPsoEntry{pso, prog_key, fs_key, extra_lru.begin()});
+        while (extra_render_psos.size() > kMaxExtraRenderPsos && !extra_lru.empty()) {
+            const uint64_t victim = extra_lru.back();
+            extra_lru.pop_back();
+            auto vit = extra_render_psos.find(victim);
+            if (vit != extra_render_psos.end()) {
+                if (vit->second.pso) deferred_releases.emplace_back(retire_after, vit->second.pso);
+                extra_render_psos.erase(vit);
+            }
+        }
+        return pso;
+    }
+
     void clear() {
         std::lock_guard<std::mutex> lock(mutex);
         for (auto& kv : render_psos) {
-            if (kv.second) kv.second->release();
+            if (kv.second.pso) kv.second.pso->release();
         }
         render_psos.clear();
+        render_lru.clear();
+        for (auto& kv : extra_render_psos) {
+            if (kv.second.pso) kv.second.pso->release();
+        }
+        extra_render_psos.clear();
+        extra_lru.clear();
+        for (auto& item : deferred_releases) {
+            if (item.second) item.second->release();
+        }
+        deferred_releases.clear();
         if (safe_fallback_pso) {
             safe_fallback_pso->release();
             safe_fallback_pso = nullptr;
@@ -208,8 +446,24 @@ struct V2BinaryArchiveCache {
         if (!device || !envFlagTrueDefault("MGL_V2_PSO_CACHE", true)) return;
         std::lock_guard<std::mutex> lock(mutex);
         if (archive) return;
+        char schema[64];
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+        std::snprintf(schema, sizeof(schema), "v2pso-asan-air%u",
+                      static_cast<unsigned>(MGL_AIR_CODEGEN_EPOCH));
+#elif __has_feature(thread_sanitizer)
+        std::snprintf(schema, sizeof(schema), "v2pso-tsan-air%u",
+                      static_cast<unsigned>(MGL_AIR_CODEGEN_EPOCH));
+#else
+        std::snprintf(schema, sizeof(schema), "v2pso-air%u",
+                      static_cast<unsigned>(MGL_AIR_CODEGEN_EPOCH));
+#endif
+#else
+        std::snprintf(schema, sizeof(schema), "v2pso-air%u",
+                      static_cast<unsigned>(MGL_AIR_CODEGEN_EPOCH));
+#endif
         char archive_path[PATH_MAX];
-        if (mglPipelineCacheArchiveKey(device, "v2pso", archive_path, sizeof(archive_path)) != 0 ||
+        if (mglPipelineCacheArchiveKey(device, schema, archive_path, sizeof(archive_path)) != 0 ||
             archive_path[0] == '\0') {
             return;
         }
@@ -1113,6 +1367,8 @@ void v2CommitCommandBuffer(void* user, void* mtl_cb) {
             v2DeferredRetireQueue().drain(
                 mglV2RuntimeResources(r->v2Runtime), et_stats.chunks_encoded, false);
         }
+        v2PipelineCache().drainDeferred(completed_tl);
+        v2DepthStencilCache().drainDeferred(completed_tl);
     }
     cb->release();
 }
@@ -1123,21 +1379,35 @@ const void* v2ResolveDSBlock(void* user,
     auto* r = static_cast<mgl::Renderer*>(user);
     if (!r || !r->device || !key) return nullptr;
     V2AutoreleaseScope arp;
+    V2DepthStencilCacheKey ckey{};
+    ckey.depth_test_enable = key->depth_test_enable ? 1u : 0u;
+    ckey.depth_write_enable = (key->depth_test_enable && key->depth_write_enable) ? 1u : 0u;
+    ckey.depth_func = key->depth_test_enable ? key->depth_func : 0x0207u;
+    ckey.stencil_test_enable = (key->stencil_test_enable && ds_blk) ? 1u : 0u;
+    if (ckey.stencil_test_enable) {
+        ckey.front = {ds_blk->front.compare_func, ds_blk->front.fail_op,
+                      ds_blk->front.depth_fail_op, ds_blk->front.pass_op,
+                      ds_blk->front.read_mask, ds_blk->front.write_mask};
+        ckey.back = {ds_blk->back.compare_func, ds_blk->back.fail_op,
+                     ds_blk->back.depth_fail_op, ds_blk->back.pass_op,
+                     ds_blk->back.read_mask, ds_blk->back.write_mask};
+    }
     V2DepthStencilCache& cache = v2DepthStencilCache();
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
-        auto it = cache.states.find(key->hash);
+        auto it = cache.states.find(ckey);
         if (it != cache.states.end()) {
-            return it->second;
+            cache.lru.splice(cache.lru.begin(), cache.lru, it->second.lru_it);
+            return it->second.state;
         }
     }
     MTL::DepthStencilDescriptor* desc = MTL::DepthStencilDescriptor::alloc()->init();
     if (!desc) return nullptr;
-    desc->setDepthCompareFunction(key->depth_test_enable
-                                      ? glCompareToMtl(key->depth_func)
+    desc->setDepthCompareFunction(ckey.depth_test_enable
+                                      ? glCompareToMtl(ckey.depth_func)
                                       : MTL::CompareFunctionAlways);
-    desc->setDepthWriteEnabled(key->depth_test_enable && key->depth_write_enable);
-    if (key->stencil_test_enable && ds_blk) {
+    desc->setDepthWriteEnabled(ckey.depth_write_enable != 0u);
+    if (ckey.stencil_test_enable && ds_blk) {
         auto fillFace = [](const MGLStencilFaceDesc& f) -> MTL::StencilDescriptor* {
             MTL::StencilDescriptor* sd = MTL::StencilDescriptor::alloc()->init();
             if (!sd) return nullptr;
@@ -1163,11 +1433,26 @@ const void* v2ResolveDSBlock(void* user,
     MTL::DepthStencilState* state = r->device->newDepthStencilState(desc);
     desc->release();
     if (!state) return nullptr;
+    MGLTimeline* tl = (r->v2Runtime) ? mglV2RuntimeTimeline(r->v2Runtime) : nullptr;
+    const uint64_t retire_after = (tl ? mglTimelineCurrentValue(tl) : 0u) + 2u;
     std::lock_guard<std::mutex> lock(cache.mutex);
-    auto [it, inserted] = cache.states.emplace(key->hash, state);
-    if (!inserted) {
+    auto it = cache.states.find(ckey);
+    if (it != cache.states.end()) {
         state->release();
-        return it->second;
+        cache.lru.splice(cache.lru.begin(), cache.lru, it->second.lru_it);
+        return it->second.state;
+    }
+    cache.lru.push_front(ckey);
+    cache.states.emplace(ckey, V2DepthStencilCache::Entry{state, cache.lru.begin()});
+    while (cache.states.size() > V2DepthStencilCache::kMaxStates && !cache.lru.empty()) {
+        V2DepthStencilCacheKey victim = cache.lru.back();
+        cache.lru.pop_back();
+        auto vit = cache.states.find(victim);
+        if (vit != cache.states.end()) {
+            if (vit->second.state)
+                cache.deferred_releases.emplace_back(retire_after, vit->second.state);
+            cache.states.erase(vit);
+        }
     }
     return state;
 }
@@ -1942,9 +2227,24 @@ static MTL::RenderPipelineState* v2GetClearPSO(MTL::Device* device,
     if (stencil_fmt != MTL::PixelFormatInvalid) {
         desc->setStencilAttachmentPixelFormat(stencil_fmt);
     }
+    MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
+    MTL::RenderPipelineState* pso = nullptr;
     NS::Error* err = nullptr;
-    MTL::RenderPipelineState* pso = device->newRenderPipelineState(desc, &err);
+    if (archive) {
+        desc->setBinaryArchives(NS::Array::array(archive));
+        pso = device->newRenderPipelineState(
+            desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
+    }
+    const bool archive_miss = (archive != nullptr && pso == nullptr);
+    if (!pso) {
+        err = nullptr;
+        pso = device->newRenderPipelineState(desc, &err);
+        if (pso && archive_miss) {
+            v2BinaryArchiveCache().addRender(desc);
+        }
+    }
     desc->release();
+    if (archive) archive->release();
     vs->release();
     if (fs) fs->release();
     if (!pso) return nullptr;
@@ -2879,9 +3179,24 @@ MTL::RenderPipelineState* v2GetScaledBlitPSO(MTL::Device* device,
     ca->setBlendingEnabled(false);
     ca->setWriteMask(MTL::ColorWriteMaskAll);
 
+    MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
+    MTL::RenderPipelineState* pso = nullptr;
     NS::Error* err = nullptr;
-    MTL::RenderPipelineState* pso = device->newRenderPipelineState(desc, &err);
+    if (archive) {
+        desc->setBinaryArchives(NS::Array::array(archive));
+        pso = device->newRenderPipelineState(
+            desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
+    }
+    const bool archive_miss = (archive != nullptr && pso == nullptr);
+    if (!pso) {
+        err = nullptr;
+        pso = device->newRenderPipelineState(desc, &err);
+        if (pso && archive_miss) {
+            v2BinaryArchiveCache().addRender(desc);
+        }
+    }
     desc->release();
+    if (archive) archive->release();
     vs->release();
     fs->release();
     if (!pso) return nullptr;
@@ -3127,9 +3442,24 @@ static MTL::RenderPipelineState* v2GetBlitPSO(MTL::Device* device,
     if (stencil_fmt != MTL::PixelFormatInvalid) {
         desc->setStencilAttachmentPixelFormat(stencil_fmt);
     }
+    MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
+    MTL::RenderPipelineState* pso = nullptr;
     NS::Error* err = nullptr;
-    MTL::RenderPipelineState* pso = device->newRenderPipelineState(desc, &err);
+    if (archive) {
+        desc->setBinaryArchives(NS::Array::array(archive));
+        pso = device->newRenderPipelineState(
+            desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
+    }
+    const bool archive_miss = (archive != nullptr && pso == nullptr);
+    if (!pso) {
+        err = nullptr;
+        pso = device->newRenderPipelineState(desc, &err);
+        if (pso && archive_miss) {
+            v2BinaryArchiveCache().addRender(desc);
+        }
+    }
     desc->release();
+    if (archive) archive->release();
     vs->release();
     fs->release();
     if (!pso) return nullptr;
@@ -4187,8 +4517,7 @@ static MTL::RenderPipelineState* v2ResolveCapturePSO(
     V2PipelineCache& cache = v2PipelineCache();
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
-        auto it = cache.render_psos.find(key);
-        if (it != cache.render_psos.end()) return it->second;
+        if (MTL::RenderPipelineState* hit = cache.findExtraLocked(key)) return hit;
     }
     MTL::RenderPipelineDescriptor* desc = MTL::RenderPipelineDescriptor::alloc()->init();
     if (!desc) return nullptr;
@@ -4202,20 +4531,30 @@ static MTL::RenderPipelineState* v2ResolveCapturePSO(
         desc->setVertexDescriptor(vd);
         vd->release();
     }
+    MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
+    MTL::RenderPipelineState* pso = nullptr;
     NS::Error* err = nullptr;
-    MTL::RenderPipelineState* pso = device->newRenderPipelineState(desc, &err);
+    if (archive) {
+        desc->setBinaryArchives(NS::Array::array(archive));
+        pso = device->newRenderPipelineState(
+            desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
+    }
+    const bool archive_miss = (archive != nullptr && pso == nullptr);
+    if (!pso) {
+        err = nullptr;
+        pso = device->newRenderPipelineState(desc, &err);
+        if (pso && archive_miss) {
+            v2BinaryArchiveCache().addRender(desc);
+        }
+    }
     desc->release();
+    if (archive) archive->release();
     if (!pso) return nullptr;
     {
+        const uint64_t retire_after = g_v2_last_committed_tl.load(std::memory_order_acquire) + 2u;
         std::lock_guard<std::mutex> lock(cache.mutex);
-        auto& slot = cache.render_psos[key];
-        if (slot) {
-            pso->release();
-            return slot;
-        }
-        slot = pso;
+        return cache.insertExtraLocked(key, pso, prog_key, 0u, retire_after);
     }
-    return pso;
 }
 
 void applyBlendAttachment(MTL::RenderPipelineColorAttachmentDescriptor* ca,
@@ -4247,16 +4586,33 @@ const void* v2ResolvePSOBlocks(void* user,
     if (!r || !r->device || !key || !prog) return nullptr;
     V2AutoreleaseScope arp;
 
+    V2RenderPsoCacheKey ckey{};
+    ckey.program_hash = key->program_hash;
+    ckey.vertex_hash = key->vertex_hash;
+    ckey.framebuffer_hash = key->framebuffer_hash;
+    ckey.blend_hash = key->blend_hash;
+    ckey.raster_flags = key->raster_flags;
+    ckey.samples = (*key).samples;
+    ckey.default_color_pf = (!fb || fb->is_default_fbo)
+        ? static_cast<uint32_t>(v2DefaultFBState().colorPixelFormat()) : 0u;
+    ckey.is_mesh_gs = key->is_mesh_gs;
+    ckey.is_depth_only = key->is_depth_only;
+    ckey.input_topology = key->input_topology;
+    ckey.ds_omit_mask = key->ds_omit_mask;
+
     V2PipelineCache& cache = v2PipelineCache();
-    {
+    if (!mglRenderPassSafeFallbackForcedForTest()) {
         std::lock_guard<std::mutex> lock(cache.mutex);
-        auto it = cache.render_psos.find(key->hash);
+        auto it = cache.render_psos.find(ckey);
         if (it != cache.render_psos.end()) {
-            return it->second;
+            cache.render_lru.splice(cache.render_lru.begin(), cache.render_lru, it->second.lru_it);
+            return it->second.pso;
         }
     }
 
     const uint64_t prog_key = prog->executable_id[0] ? prog->executable_id[0] : prog->content_hash;
+    const uint64_t owner_fs_key = ((prog->flags & 1u) != 0u && prog->executable_id[4] != 0u)
+        ? prog->executable_id[4] : prog_key;
     if (prog_key == 0u) return nullptr;
     /* Tessellation programs (TCS/TES active) use post-tessellation pipelines,
      * not VS+FS graphics pipelines; skip building a mismatched VS+FS PSO. */
@@ -4456,6 +4812,10 @@ const void* v2ResolvePSOBlocks(void* user,
             if (def_s) def_s->release();
         }
         desc->setRasterSampleCount(raster_samples);
+        if (blend) {
+            desc->setAlphaToCoverageEnabled((blend->alpha_to_coverage_and_one & 1u) != 0u);
+            desc->setAlphaToOneEnabled((blend->alpha_to_coverage_and_one & 2u) != 0u);
+        }
         bool layered_target = false;
         if (fb && !fb->is_default_fbo) {
             for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
@@ -4505,7 +4865,17 @@ const void* v2ResolvePSOBlocks(void* user,
                 layered_target ? MTL::PrimitiveTopologyClassUnspecified
                                : MTL::PrimitiveTopologyClassTriangle);
             NS::Error* retry_err = nullptr;
-            pso = r->device->newRenderPipelineState(desc, &retry_err);
+            if (archive && (fs || std_use_stub)) {
+                pso = r->device->newRenderPipelineState(
+                    desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &retry_err);
+            }
+            if (!pso) {
+                retry_err = nullptr;
+                pso = r->device->newRenderPipelineState(desc, &retry_err);
+                if (pso && archive && (fs || std_use_stub)) {
+                    v2BinaryArchiveCache().addRender(desc);
+                }
+            }
             if (!first_err) first_err = retry_err;
         }
         err = first_err;
@@ -4539,11 +4909,27 @@ const void* v2ResolvePSOBlocks(void* user,
         return pso;
     }
 
+    MGLTimeline* tl = (r->v2Runtime) ? mglV2RuntimeTimeline(r->v2Runtime) : nullptr;
+    const uint64_t retire_after = (tl ? mglTimelineCurrentValue(tl) : 0u) + 2u;
     std::lock_guard<std::mutex> lock(cache.mutex);
-    auto [it, inserted] = cache.render_psos.emplace(key->hash, pso);
-    if (!inserted) {
+    auto it = cache.render_psos.find(ckey);
+    if (it != cache.render_psos.end()) {
         pso->release();
-        return it->second;
+        cache.render_lru.splice(cache.render_lru.begin(), cache.render_lru, it->second.lru_it);
+        return it->second.pso;
+    }
+    cache.render_lru.push_front(ckey);
+    cache.render_psos.emplace(
+        ckey, V2PipelineCache::RenderPsoEntry{pso, prog_key, owner_fs_key, cache.render_lru.begin()});
+    while (cache.render_psos.size() > V2PipelineCache::kMaxRenderPsos && !cache.render_lru.empty()) {
+        V2RenderPsoCacheKey victim = cache.render_lru.back();
+        cache.render_lru.pop_back();
+        auto vit = cache.render_psos.find(victim);
+        if (vit != cache.render_psos.end()) {
+            if (vit->second.pso)
+                cache.deferred_releases.emplace_back(retire_after, vit->second.pso);
+            cache.render_psos.erase(vit);
+        }
     }
     return pso;
 }
@@ -4977,12 +5363,12 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     MGLV2RuntimeConfig cfg{};
     cfg.mtl_device = renderer.device;
     cfg.shared_timeline = renderer.timeline;
-    cfg.ring_capacity_bytes = 16u * 1024u * 1024u;
+    cfg.ring_capacity_bytes = 32u * 1024u * 1024u;
     cfg.initial_resource_capacity = 1024u;
     cfg.async_encode_thread = envFlagTrueDefault("MGL_ENCODE_THREAD", true);
     g_v2_async_encode.store(cfg.async_encode_thread, std::memory_order_release);
     cfg.paranoid_hazard = mgl_env_flag_enabled("MGL_HAZARD_STRICT_PARANOID") != 0;
-    cfg.compile_workers = 4u;
+    cfg.compile_workers = 0u;
     cfg.compile_cache_dir = shader_cache_dir.empty() ? nullptr : shader_cache_dir.c_str();
     cfg.encode_thread_hooks.user = &renderer;
     cfg.encode_thread_hooks.begin_command_buffer = &v2BeginCommandBuffer;
@@ -5344,11 +5730,19 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
             old.cs = it->second.cs;
             old.vs_lod_bias = it->second.vs_lod_bias;
             old.fs_lod_bias = it->second.fs_lod_bias;
+            old.vs_reduction = it->second.vs_reduction;
+            old.fs_reduction = it->second.fs_reduction;
+            for (uint32_t ab = 0u; ab < 15u; ++ab) {
+                old.fs_adv_blend[ab] = it->second.fs_adv_blend[ab];
+                it->second.fs_adv_blend[ab] = nullptr;
+            }
             it->second.vs = vs;
             it->second.fs = fs;
             it->second.cs = cs;
             it->second.vs_lod_bias = nullptr;
             it->second.fs_lod_bias = nullptr;
+            it->second.vs_reduction = nullptr;
+            it->second.fs_reduction = nullptr;
         } else {
             V2ProgramFunctions entry{};
             entry.vs = vs;
@@ -5362,6 +5756,15 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
     if (old.cs) old.cs->release();
     if (old.vs_lod_bias) old.vs_lod_bias->release();
     if (old.fs_lod_bias) old.fs_lod_bias->release();
+    if (old.vs_reduction) old.vs_reduction->release();
+    if (old.fs_reduction) old.fs_reduction->release();
+    for (uint32_t ab = 0u; ab < 15u; ++ab) {
+        if (old.fs_adv_blend[ab]) old.fs_adv_blend[ab]->release();
+    }
+    {
+        const uint64_t retire_after = g_v2_last_committed_tl.load(std::memory_order_acquire) + 2u;
+        v2PipelineCache().purgeProgram(program_key, retire_after);
+    }
 #else
     (void)vs_function;
     (void)fs_function;
@@ -5530,6 +5933,10 @@ void mglRenderV2UnregisterProgramFunctions(uint64_t program_key) {
         if (old.fs_adv_blend[ab]) old.fs_adv_blend[ab]->release();
     }
     if (old.cs) old.cs->release();
+    {
+        const uint64_t retire_after = g_v2_last_committed_tl.load(std::memory_order_acquire) + 2u;
+        v2PipelineCache().purgeProgram(program_key, retire_after);
+    }
 #endif
 }
 
@@ -5634,9 +6041,17 @@ bool mglRenderV2AllocUniformSlice(uint32_t size,
     MGLResourceTable* tbl = mglV2RuntimeResources(r.v2Runtime);
     MGLTimeline* tl = mglV2RuntimeTimeline(r.v2Runtime);
     if (!pool || !tbl) return false;
-    const MGLTimelineValue cur_tl = tl ? mglTimelineCurrentValue(tl) : 0u;
+    if (tl) {
+        static std::atomic<uint64_t> s_last_reclaimed{0u};
+        const MGLTimelineValue completed_tl = mglTimelineCompletedValue(tl);
+        if (completed_tl != s_last_reclaimed.load(std::memory_order_relaxed)) {
+            s_last_reclaimed.store(completed_tl, std::memory_order_relaxed);
+            mglMemoryPoolReclaim(pool, completed_tl);
+        }
+    }
+    const MGLTimelineValue cur_tl = (tl ? mglTimelineCurrentValue(tl) : 0u) + 1u;
     MGLUploadSlice slice{};
-    if (!mglMemoryPoolAllocUpload(pool, size, align ? align : 256u, cur_tl, &slice)) {
+    if (!mglMemoryPoolAllocUpload(pool, size, align ? align : 16u, cur_tl, &slice)) {
         return false;
     }
     if (!slice.mtl_buffer || !slice.cpu_ptr || slice.offset > UINT32_MAX) {
@@ -7315,7 +7730,8 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
         static_cast<uint8_t>((depth_only ? 1u : 0u) |
                              (layered_target ? 2u : 0u) |
                              ((prog && (prog->flags & (1u << 15))) ? 4u : 0u) |
-                             ((raster && (raster->flags & (1u << 3))) ? 8u : 0u) |
+                             ((blend && (blend->alpha_to_coverage_and_one & 1u)) ? 8u : 0u) |
+                             ((blend && (blend->alpha_to_coverage_and_one & 2u)) ? 32u : 0u) |
                              (raster_discard ? 16u : 0u));
     pso_key = fnvMix(pso_key, &flags_byte, sizeof(flags_byte));
     if (blend) {
@@ -7336,8 +7752,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
     {
         V2PipelineCache& cache = v2PipelineCache();
         std::lock_guard<std::mutex> lock(cache.mutex);
-        auto it = cache.render_psos.find(pso_key);
-        if (it != cache.render_psos.end()) pso = it->second;
+        pso = cache.findExtraLocked(pso_key);
     }
 
     if (!pso && is_mesh_fn) {
@@ -7368,13 +7783,28 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
         if (depth_pf != MTL::PixelFormatInvalid) mpd->setDepthAttachmentPixelFormat(depth_pf);
         if (stencil_pf != MTL::PixelFormatInvalid) mpd->setStencilAttachmentPixelFormat(stencil_pf);
         mpd->setRasterSampleCount(raster_samples);
-        if (raster) {
-            mpd->setAlphaToCoverageEnabled((raster->flags & (1u << 3)) != 0u);
+        if (blend) {
+            mpd->setAlphaToCoverageEnabled((blend->alpha_to_coverage_and_one & 1u) != 0u);
+            mpd->setAlphaToOneEnabled((blend->alpha_to_coverage_and_one & 2u) != 0u);
         }
+        MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
         NS::Error* err = nullptr;
-        pso = r.device->newRenderPipelineState(
-            mpd, MTL::PipelineOptionNone, nullptr, &err);
+        if (archive) {
+            mpd->setBinaryArchives(NS::Array::array(archive));
+            pso = r.device->newRenderPipelineState(
+                mpd, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
+        }
+        const bool archive_miss = (archive != nullptr && pso == nullptr);
+        if (!pso) {
+            err = nullptr;
+            pso = r.device->newRenderPipelineState(
+                mpd, MTL::PipelineOptionNone, nullptr, &err);
+            if (pso && archive_miss) {
+                v2BinaryArchiveCache().addMesh(mpd);
+            }
+        }
         mpd->release();
+        if (archive) archive->release();
         if (!pso) {
             if (err && std::getenv("MGL_V2_GS_TRACE")) {
                 std::fprintf(stderr, "[V2_GS] Mesh PSO error: %s\n",
@@ -7384,14 +7814,9 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
             return 0;
         }
         V2PipelineCache& cache = v2PipelineCache();
+        const uint64_t retire_after = g_v2_last_committed_tl.load(std::memory_order_acquire) + 2u;
         std::lock_guard<std::mutex> lock(cache.mutex);
-        auto& slot = cache.render_psos[pso_key];
-        if (slot) {
-            pso->release();
-            pso = slot;
-        } else {
-            slot = pso;
-        }
+        pso = cache.insertExtraLocked(pso_key, pso, ptvs_key, fs_key, retire_after);
     } else if (!pso) {
         MTL::RenderPipelineDescriptor* desc = MTL::RenderPipelineDescriptor::alloc()->init();
         if (!desc) {
@@ -7420,8 +7845,9 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
         if (depth_pf != MTL::PixelFormatInvalid) desc->setDepthAttachmentPixelFormat(depth_pf);
         if (stencil_pf != MTL::PixelFormatInvalid) desc->setStencilAttachmentPixelFormat(stencil_pf);
         desc->setRasterSampleCount(raster_samples);
-        if (raster) {
-            desc->setAlphaToCoverageEnabled((raster->flags & (1u << 3)) != 0u);
+        if (blend) {
+            desc->setAlphaToCoverageEnabled((blend->alpha_to_coverage_and_one & 1u) != 0u);
+            desc->setAlphaToOneEnabled((blend->alpha_to_coverage_and_one & 2u) != 0u);
         }
         if (is_native_tess) {
             if (native_vplan->n_attribs > 0u) {
@@ -7472,15 +7898,38 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
                                      : MTL::PrimitiveTopologyClassTriangle);
             }
         }
+        MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
         NS::Error* err = nullptr;
-        pso = r.device->newRenderPipelineState(desc, &err);
+        if (archive) {
+            desc->setBinaryArchives(NS::Array::array(archive));
+            pso = r.device->newRenderPipelineState(
+                desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
+        }
+        const bool archive_miss = (archive != nullptr && pso == nullptr);
+        if (!pso) {
+            err = nullptr;
+            pso = r.device->newRenderPipelineState(desc, &err);
+            if (pso && archive_miss) {
+                v2BinaryArchiveCache().addRender(desc);
+            }
+        }
         if (!pso && !is_native_tess && topo_class != 1u) {
             desc->setInputPrimitiveTopology(
                 layered_target ? MTL::PrimitiveTopologyClassUnspecified
                                : (topo_class == 2u ? MTL::PrimitiveTopologyClassLine
                                                    : MTL::PrimitiveTopologyClassTriangle));
             NS::Error* err2 = nullptr;
-            pso = r.device->newRenderPipelineState(desc, &err2);
+            if (archive) {
+                pso = r.device->newRenderPipelineState(
+                    desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err2);
+            }
+            if (!pso) {
+                err2 = nullptr;
+                pso = r.device->newRenderPipelineState(desc, &err2);
+                if (pso && archive) {
+                    v2BinaryArchiveCache().addRender(desc);
+                }
+            }
         }
         if (!pso && err && std::getenv("MGL_V2_TESS_TRACE")) {
             std::fprintf(stderr, "[V2_TESS] PSO error (native=%d): %s\n",
@@ -7488,19 +7937,15 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
                          err->localizedDescription() ? err->localizedDescription()->utf8String() : "?");
         }
         desc->release();
+        if (archive) archive->release();
         if (!pso) {
             if (fs) fs->release();
             return 0;
         }
         V2PipelineCache& cache = v2PipelineCache();
+        const uint64_t retire_after = g_v2_last_committed_tl.load(std::memory_order_acquire) + 2u;
         std::lock_guard<std::mutex> lock(cache.mutex);
-        auto& slot = cache.render_psos[pso_key];
-        if (slot) {
-            pso->release();
-            pso = slot;
-        } else {
-            slot = pso;
-        }
+        pso = cache.insertExtraLocked(pso_key, pso, ptvs_key, fs_key, retire_after);
     }
     if (fs) fs->release();
 

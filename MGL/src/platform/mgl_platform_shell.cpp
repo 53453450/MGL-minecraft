@@ -2876,25 +2876,8 @@ static void mglShellCreateAndBind(MGLObjectId self, SEL cmd, GLMContext glm_ctx,
 
     fprintf(stderr, "MGL INFO: Metal command queue created successfully\n");
 
-    /* Load or create Binary Archive for PSO compile acceleration.
-     * Gated by MGL_BINARY_ARCHIVE (default ON; =0 disables).
-     * The archive is stored in the user's Caches directory and persists
-     * compiled PSO binaries across launches, reducing cold-start PSO
-     * compile time from ~10s to ~2s on subsequent launches. */
-    {
-        MGLObjectId cache = (MGLObjectId)ivars->_pipelineCache;
-        if (cache &&
-            mglSend<signed char>(cache, MGL_SEL(s_selIsBinaryArchiveEnabled,
-                                                "isBinaryArchiveEnabled"))) {
-            if (__builtin_available(macos 11.0, *)) {   /* @available(macOS 11.0, *) */
-                (void)mglSend<void>(cache, MGL_SEL(s_selLoadBinaryArchive,
-                                                   "loadBinaryArchive"));
-            } else {
-                (void)mglSend<void>(cache, MGL_SEL(s_selDisableBinaryArchive,
-                                                   "disableBinaryArchive"));
-            }
-        }
-    }
+    /* Legacy MGLPipelineCache binary archive is retired: V2BinaryArchiveCache
+     * owns PSO persistence across launches (gated by MGL_V2_PSO_CACHE). */
 
     (void)mglSend<void>(self, MGL_SEL(s_selSetView, "setView:"), view);
 
@@ -3374,8 +3357,6 @@ static void mglShellDealloc(MGLObjectId self, SEL cmd)
             if (cacheState && cacheState->pipelineState) {
                 fprintf(stderr, "MGL INFO: Releasing pipeline state\n");
             }
-            (void)mglSend<void>(cache, MGL_SEL(s_selSaveBinaryArchive,
-                                               "saveBinaryArchive"));
             (void)mglSend<void>(cache, MGL_SEL(s_selShutdown, "shutdown"));
             /* ARC's `_pipelineCache = nil` releases the strong ivar. */
             mglReleaseObject(cache);

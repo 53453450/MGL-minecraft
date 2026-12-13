@@ -1963,87 +1963,15 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         }
     }
     if (blk_mask & (1u << MGL_BLK_UNIFORMS)) {
-        Program *prog = (ctx->state.program);
-        if (!prog && (ctx->state.program_pipeline)) {
-            ProgramPipeline *upipe = (ctx->state.program_pipeline);
-            prog = upipe->stage_programs[_COMPUTE_SHADER]
-                ? upipe->stage_programs[_COMPUTE_SHADER]
-                : upipe->active_program;
-        }
-        const GLuint cur_prog_name = prog ? prog->name : 0u;
-        const uint64_t cur_epoch = prog ? prog->plain_uniform_mutation_epoch : 0ull;
-        const bool uniforms_unchanged =
-            (fe->current_sv.blk[MGL_BLK_UNIFORMS] != MGL_BLOCK_ID_INVALID &&
-             ctx->fe_synced_uniform_prog_name == cur_prog_name &&
-             ctx->fe_synced_uniform_epoch == cur_epoch);
-        if (!uniforms_unchanged) {
+        /* Plain uniforms are bound per-slot via MGLBlockResources
+         * (_UNIFORM_CONSTANT_RES); slot 30 on FS is reserved for
+         * MGL_ABI_FRAG_COORD_PARAMS_BUFFER_INDEX. Keep MGL_BLK_UNIFORMS
+         * published as a zero-initialized singleton so we avoid double-packing
+         * plain uniforms into the upload ring under 3 mutexes and forcing
+         * 100% BlockPool misses on every glUniform*. */
+        if (fe->current_sv.blk[MGL_BLK_UNIFORMS] == MGL_BLOCK_ID_INVALID) {
             MGLBlockUniforms tmp;
             memset(&tmp, 0, sizeof(tmp));
-            if (prog) {
-                uint32_t total_bytes = 0u;
-                for (uint32_t w = 0u; w < MGL_PLAIN_UNIFORM_ACTIVE_WORDS; w++) {
-                    uint64_t m = prog->plain_uniform_active_mask[w];
-                    while (m) {
-                        uint32_t bit = (uint32_t)__builtin_ctzll(m);
-                        m &= m - 1ull;
-                        uint32_t loc = w * 64u + bit;
-                        if (loc >= MAX_PLAIN_UNIFORM_LOCATIONS) break;
-                        const BufferBaseTarget *slot = &prog->plain_uniform_buffers[loc];
-                        if (!slot->buf || !slot->buf->data.buffer_data || slot->size <= 0) continue;
-                        uint32_t sz = (uint32_t)slot->size;
-                        uint32_t aligned = (sz + 15u) & ~15u;
-                        if (total_bytes <= UINT32_MAX - aligned) {
-                            total_bytes += aligned;
-                        }
-                    }
-                }
-                if (total_bytes > 0u) {
-                    uint32_t res_id = 0u;
-                    uint32_t slice_off = 0u;
-                    void *cpu_ptr = NULL;
-                    if (mglRenderV2AllocUniformSlice(total_bytes, 256u, &res_id, &slice_off, &cpu_ptr) &&
-                        cpu_ptr != NULL && res_id != MGL_RESOURCE_ID_INVALID) {
-                        uint8_t *dst = (uint8_t *)cpu_ptr;
-                        uint32_t cursor = 0u;
-                        for (uint32_t w = 0u; w < MGL_PLAIN_UNIFORM_ACTIVE_WORDS; w++) {
-                            uint64_t m = prog->plain_uniform_active_mask[w];
-                            while (m) {
-                                uint32_t bit = (uint32_t)__builtin_ctzll(m);
-                                m &= m - 1ull;
-                                uint32_t loc = w * 64u + bit;
-                                if (loc >= MAX_PLAIN_UNIFORM_LOCATIONS) break;
-                                const BufferBaseTarget *slot = &prog->plain_uniform_buffers[loc];
-                                if (!slot->buf || !slot->buf->data.buffer_data || slot->size <= 0) continue;
-                                uint32_t sz = (uint32_t)slot->size;
-                                uint32_t aligned = (sz + 15u) & ~15u;
-                                if (cursor + aligned > total_bytes) break;
-                                memcpy(dst + cursor,
-                                       (const void *)(uintptr_t)slot->buf->data.buffer_data,
-                                       sz);
-                                if (aligned > sz) {
-                                    memset(dst + cursor + sz, 0, aligned - sz);
-                                }
-                                cursor += aligned;
-                            }
-                        }
-                        tmp.arena_buffer_id = (MGLResourceId)res_id;
-                        if (prog->shader_slots[_VERTEX_SHADER]) {
-                            tmp.vs_offset = slice_off;
-                            tmp.vs_size = cursor;
-                        }
-                        if (prog->shader_slots[_FRAGMENT_SHADER]) {
-                            tmp.fs_offset = slice_off;
-                            tmp.fs_size = cursor;
-                        }
-                        if (prog->shader_slots[_COMPUTE_SHADER]) {
-                            tmp.cs_offset = slice_off;
-                            tmp.cs_size = cursor;
-                        }
-                    }
-                }
-            }
-            ctx->fe_synced_uniform_prog_name = cur_prog_name;
-            ctx->fe_synced_uniform_epoch = cur_epoch;
             mglFeCommitBlockIfChanged(fe, MGL_BLK_UNIFORMS, &fe->uniforms, &tmp, sizeof(tmp));
         }
     }
@@ -2162,6 +2090,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     uint32_t ns = 1u, sb = 0u;
                     (void)mglRenderTextureSampleParams(
                         (uint32_t)dt->target, dt->samples, &ns, &sb);
+                    tmp.depth.gl_format = (uint32_t)dt->internalformat;
                     if (sb) tmp.depth.pad[1] |= 1u;
                     if (tmp.width == 0u) tmp.width = dt->width;
                     if (tmp.height == 0u) tmp.height = dt->height;
@@ -2183,6 +2112,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     uint32_t ns = 1u, sb = 0u;
                     (void)mglRenderTextureSampleParams(
                         (uint32_t)st->target, st->samples, &ns, &sb);
+                    tmp.stencil.gl_format = (uint32_t)st->internalformat;
                     if (sb) tmp.stencil.pad[1] |= 1u;
                     if (tmp.width == 0u) tmp.width = st->width;
                     if (tmp.height == 0u) tmp.height = st->height;

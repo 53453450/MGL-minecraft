@@ -1735,6 +1735,13 @@ extern "C" void mglRendererWaitForSync(GLMContext context, Sync *sync)
     mglRenderWaitForSync(context, sync);
 }
 
+extern "C" bool mglRendererWaitForSyncTimeout(GLMContext context, Sync *sync, uint64_t timeout_ns)
+{
+    MGLBackendLeaseScope lease(context);
+    if (!lease.ok()) return true;
+    return mglRenderWaitForSyncTimeout(context, sync, timeout_ns);
+}
+
 extern "C" uint32_t mglRendererGetSyncStatus(
     GLMContext context, Sync *sync)
 {

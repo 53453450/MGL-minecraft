@@ -16,7 +16,7 @@
 namespace {
 
 constexpr uint64_t kDefaultRingBytes = 32ull * 1024ull * 1024ull;
-constexpr uint64_t kMinAlign = 256ull;
+constexpr uint64_t kMinAlign = 16ull;
 constexpr uint32_t kMinClassShift = 12u; /* 4 KB */
 constexpr uint32_t kMaxClassShift = 26u; /* 64 MB */
 constexpr uint32_t kNumSizeClasses = (kMaxClassShift - kMinClassShift) + 1u;

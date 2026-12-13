@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 #define MGL_SHADOW_MAX_BUFFERS  31u
-#define MGL_SHADOW_MAX_TEXTURES 32u
+#define MGL_SHADOW_MAX_TEXTURES 64u
 #define MGL_SHADOW_MAX_SAMPLERS 16u
 
 typedef enum MGLShadowStage {

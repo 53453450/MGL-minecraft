@@ -3833,11 +3833,11 @@ static void mglRecordFramebufferInvalidateHints(GLMContext ctx,
 static void mglFlushForFramebufferInvalidate(GLMContext ctx,
                                              GLsizei numAttachments)
 {
+    (void)ctx;
     if (numAttachments == 0) {
         return;
     }
     MGL_PERF_INC(g_mglInvalidateFramebufferSinceSwap);
-    mglFlushCommandBuffer(ctx);
 }
 
 void mglInvalidateFramebuffer(GLMContext ctx, GLenum target, GLsizei numAttachments, const GLenum *attachments)

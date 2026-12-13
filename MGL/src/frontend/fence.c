@@ -395,54 +395,70 @@ GLenum  mglClientWaitSync(GLMContext ctx, GLsync sync, GLbitfield flags, GLuint6
         return GL_WAIT_FAILED;
     }
 
-    /* GL 4.6 §5.2.2: FLUSH_COMMANDS_BIT flushes the context so the fence can
-     * complete. Without this, ClientWait can time out forever (AUDIT-045). */
-    if (flags & GL_SYNC_FLUSH_COMMANDS_BIT) {
-        mglFlush(ctx);
-    }
-
-    /* GL_ALREADY_SIGNALED: the fence had already completed at call time, so no
-     * wait is performed. The backend status query reports GL_SIGNALED when the retained
-     * command buffer has completed or when there is no CB to wait on. */
+    /* GL 4.6 §5.2.2: if the sync object is already signaled at call time,
+     * return GL_ALREADY_SIGNALED immediately without flushing or splitting
+     * the active RenderPass / CommandBuffer. */
     if (mglRendererGetSyncStatus(ctx, owned) == GL_SIGNALED)
     {
         result = GL_ALREADY_SIGNALED;
         goto cleanup;
     }
 
-    /* timeout == 0 is a non-blocking probe: kick v2 encode thread ONLY when
-     * the fence's CB has not been committed yet, so polling an already-committed
-     * fence (e.g. Sodium) never forces mid-frame CB splits. */
+    /* GL 4.6 §5.2.2: FLUSH_COMMANDS_BIT ensures the fence's commands have
+     * been submitted so the fence can complete. For v2 timeline fences, kick
+     * ONLY if this fence's CB has not been committed yet so polling a prior
+     * frame's fence (e.g. Sodium) never forces mid-frame CB splits. */
+    if (flags & GL_SYNC_FLUSH_COMMANDS_BIT) {
+        if (mglRendererGetSyncTimelineValue(owned) != 0u) {
+            mglSyncEnsureV2Committed(ctx, owned);
+        } else {
+            mglFlush(ctx);
+        }
+        if (mglRendererGetSyncStatus(ctx, owned) == GL_SIGNALED) {
+            result = GL_ALREADY_SIGNALED;
+            goto cleanup;
+        }
+    }
+
+    /* timeout == 0 is a non-blocking probe. */
     if (timeout == 0)
     {
         mglSyncEnsureV2Committed(ctx, owned);
-        result = GL_TIMEOUT_EXPIRED;
+        result = (mglRendererGetSyncStatus(ctx, owned) == GL_SIGNALED)
+            ? GL_ALREADY_SIGNALED : GL_TIMEOUT_EXPIRED;
         goto cleanup;
     }
 
     mglSyncEnsureV2Committed(ctx, owned);
 
-    /* Finite timeout: the backend wait blocks until completion (which has no
-     * timeout), so to honor a bounded timeout we poll the non-blocking status
-     * with short sleeps up to the timeout, returning GL_TIMEOUT_EXPIRED if the
-     * fence does not complete in time. */
-    const uint64_t poll_interval_ns = 500000; /* 0.5 ms */
-    uint64_t elapsed_ns = 0;
+    /* Event-driven bounded wait via MTLSharedEvent::notifyListener +
+     * dispatch_semaphore_wait (mglTimelineWait) for v2 timeline fences. */
+    if (mglRendererGetSyncTimelineValue(owned) != 0u) {
+        result = mglRendererWaitForSyncTimeout(ctx, owned, timeout)
+            ? GL_CONDITION_SATISFIED : GL_TIMEOUT_EXPIRED;
+        goto cleanup;
+    }
 
-    while (elapsed_ns < timeout)
+    /* Legacy CB-only fallback (no timeline value). */
     {
-        if (mglRendererGetSyncStatus(ctx, owned) == GL_SIGNALED)
+        const uint64_t poll_interval_ns = 500000; /* 0.5 ms */
+        uint64_t elapsed_ns = 0;
+
+        while (elapsed_ns < timeout)
         {
-            result = GL_CONDITION_SATISFIED;
-            goto cleanup;
+            if (mglRendererGetSyncStatus(ctx, owned) == GL_SIGNALED)
+            {
+                result = GL_CONDITION_SATISFIED;
+                goto cleanup;
+            }
+
+            struct timespec ts;
+            ts.tv_sec = 0;
+            ts.tv_nsec = (long)poll_interval_ns;
+            nanosleep(&ts, NULL);
+
+            elapsed_ns += poll_interval_ns;
         }
-
-        struct timespec ts;
-        ts.tv_sec = 0;
-        ts.tv_nsec = (long)poll_interval_ns;
-        nanosleep(&ts, NULL);
-
-        elapsed_ns += poll_interval_ns;
     }
 
     if (mglRendererGetSyncStatus(ctx, owned) == GL_SIGNALED)
@@ -486,14 +502,20 @@ void mglWaitSync(GLMContext ctx, GLsync sync, GLbitfield flags, GLuint64 timeout
         return;
     }
 
-    /* The backend blocks on the retained command
-     * buffer, satisfying the GL spec requirement that glWaitSync block until the
-     * fence's insertion-point-prior commands have completed on the GPU.
-     *
-     * MGL_SYNC_STRICT: fence wait already performs conservative sync via
-     * the same completion wait; no extra strict branch is needed. */
-    mglSyncEnsureV2Committed(ctx, owned);
-    mglRendererWaitForSync(ctx, owned);
+    /* GL 4.6 §5.2.1: glWaitSync is a server-side GPU wait that returns
+     * immediately to the CPU. All v2 packets execute sequentially on a single
+     * FIFO MTLCommandQueue (v2Queue), so ensuring the fence chunk is queued
+     * guarantees GPU ordering without blocking the CPU thread. */
+    if (mglRendererGetSyncStatus(ctx, owned) != GL_SIGNALED) {
+        const uint64_t tv = mglRendererGetSyncTimelineValue(owned);
+        if (tv != 0u) {
+            if (!mglRenderV2FenceTicketIsCommitted(tv) && ctx && ctx->fe_recorder) {
+                mglRecorderFlush(ctx->fe_recorder);
+            }
+        } else {
+            mglRendererWaitForSync(ctx, owned);
+        }
+    }
 
     mglReleaseSyncReference(ctx, owned);
     mglSyncOperationLeave(ctx);

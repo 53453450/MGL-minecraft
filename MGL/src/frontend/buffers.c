@@ -3379,14 +3379,26 @@ void *mglMapBufferRange(GLMContext ctx, GLenum target, GLintptr offset, GLsizeip
     }
 
     /* PERF-001: read maps wait only when Metal may be ahead of the shadow
-     * (gpu_write_target). AUDIT-055: write maps without UNSYNCHRONIZED still
-     * full-wait so the CPU cannot race in-flight GPU readers/writers. */
+     * (gpu_write_target). For non-aliased (non-noCopy) write maps with
+     * GL_MAP_INVALIDATE_BUFFER_BIT, writes land in the CPU shadow and unmap
+     * publishes via CoW snapshot on the next encode, so no GPU stall is needed. */
     if (access_flags & GL_MAP_READ_BIT) {
         mglSyncBufferForCpuRead(ctx, ptr, offset, length);
     } else if ((access_flags & GL_MAP_WRITE_BIT) &&
                !(access_flags & GL_MAP_UNSYNCHRONIZED_BIT)) {
-        mglFlushCommandBuffer(ctx);
-        mglRendererFlush(ctx, true);
+        const bool is_aliased_nocopy =
+            ((ptr->storage_flags & GL_CLIENT_STORAGE_BIT) != 0) ||
+            (((ptr->immutable_storage & BUFFER_IMMUTABLE_STORAGE_FLAG) != 0) &&
+             ((ptr->storage_flags & GL_MAP_PERSISTENT_BIT) != 0)) ||
+            ((ptr->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) != 0);
+        if (!is_aliased_nocopy && ptr->data.buffer_data != 0 &&
+            (access_flags & GL_MAP_INVALIDATE_BUFFER_BIT) != 0) {
+            ptr->gpu_write_target = 0;
+            ptr->v2_pending_blit_write = 0;
+        } else {
+            mglFlushCommandBuffer(ctx);
+            mglRendererFlush(ctx, true);
+        }
     }
 
     ptr->access = mglBufferAccessEnumFromMapFlags(access_flags);
@@ -3530,8 +3542,19 @@ void *mglMapNamedBufferRange(GLMContext ctx, GLuint buffer, GLintptr offset, GLs
         mglSyncBufferForCpuRead(ctx, ptr, offset, length);
     } else if ((access & GL_MAP_WRITE_BIT) &&
                !(access & GL_MAP_UNSYNCHRONIZED_BIT)) {
-        mglFlushCommandBuffer(ctx);
-        mglRendererFlush(ctx, true);
+        const bool is_aliased_nocopy =
+            ((ptr->storage_flags & GL_CLIENT_STORAGE_BIT) != 0) ||
+            (((ptr->immutable_storage & BUFFER_IMMUTABLE_STORAGE_FLAG) != 0) &&
+             ((ptr->storage_flags & GL_MAP_PERSISTENT_BIT) != 0)) ||
+            ((ptr->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) != 0);
+        if (!is_aliased_nocopy && ptr->data.buffer_data != 0 &&
+            (access & GL_MAP_INVALIDATE_BUFFER_BIT) != 0) {
+            ptr->gpu_write_target = 0;
+            ptr->v2_pending_blit_write = 0;
+        } else {
+            mglFlushCommandBuffer(ctx);
+            mglRendererFlush(ctx, true);
+        }
     }
 
     ptr->access = mglBufferAccessEnumFromMapFlags(access);
