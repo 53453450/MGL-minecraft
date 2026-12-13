@@ -121,9 +121,13 @@ GLFW_C_SOURCES = $(GLFW_SRC_DIR)/context.c \
                 $(GLFW_SRC_DIR)/window.c \
                 $(GLFW_SRC_DIR)/osmesa_context.c \
                 $(GLFW_SRC_DIR)/egl_context.c \
+                $(GLFW_SRC_DIR)/null_init.c \
+                $(GLFW_SRC_DIR)/null_monitor.c \
+                $(GLFW_SRC_DIR)/null_window.c \
+                $(GLFW_SRC_DIR)/null_joystick.c \
                 $(GLFW_SRC_DIR)/posix_thread.c \
                 $(GLFW_SRC_DIR)/posix_module.c \
-                $(GLFW_SRC_DIR)/cocoa_time.c \
+                $(GLFW_SRC_DIR)/macos_time.c \
                 $(GLFW_SRC_DIR)/platform.c
 
 GLFW_M_SOURCES = $(GLFW_SRC_DIR)/cocoa_init.m \

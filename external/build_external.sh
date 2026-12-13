@@ -25,7 +25,10 @@ cd glfw
 mkdir -p build
 cd build
 if [[ ! -f CMakeCache.txt ]]; then
-    cmake .. -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+    cmake .. -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+        -DGLFW_BUILD_EXAMPLES=OFF \
+        -DGLFW_BUILD_TESTS=OFF \
+        -DGLFW_BUILD_DOCS=OFF
 fi
 # Prefer cmake --build so source edits rebuild incrementally instead of the
 # top-level Makefile treating libglfw3.a as always up to date.
