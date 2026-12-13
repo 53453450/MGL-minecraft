@@ -499,6 +499,34 @@ static bool isCoreGsSlot(uint16_t slot) {
 
 } // namespace
 
+struct V2GsScratchBuf {
+    void *mtl = nullptr;
+    void *cpu = nullptr;
+    uint64_t cap = 0u;
+    uint32_t cls = 0u;
+
+    MTL::Buffer *buf() const { return static_cast<MTL::Buffer *>(mtl); }
+    void *contents() const {
+        return cpu ? cpu : (buf() ? buf()->contents() : nullptr);
+    }
+    bool acquire(uint64_t bytes) {
+        release(false);
+        return mglRenderV2AcquireScratchBuffer(
+                   bytes ? bytes : 64u, 1, &mtl, &cpu, &cap, &cls) != 0 &&
+               mtl != nullptr;
+    }
+    void release(bool idle = false) {
+        if (mtl) {
+            mglRenderV2RecycleScratchBuffer(mtl, cpu, cap, cls, 1, idle ? 1 : 0);
+            mtl = nullptr;
+            cpu = nullptr;
+            cap = 0u;
+            cls = 0u;
+        }
+    }
+    ~V2GsScratchBuf() { release(false); }
+};
+
 extern "C" int mglRenderV2ExecuteGeneralGs(
     void *ctx_void,
     const MGLV2ExpansionBlocks *blocks,
@@ -576,6 +604,7 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
 
     MGLAIRGSGatherParams gparams{};
     std::memset(&gparams, 0, sizeof(gparams));
+    V2GsScratchBuf gatherScratch;
     MTL::Buffer *gatherBuf = nullptr;
     uint32_t gatherPrims = 0u;
     uint32_t gatherMaxIdx = 0u;
@@ -628,10 +657,10 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
                 }
                 gatherMaxIdx = newMax;
             }
-            gatherBuf = device->newBuffer(gatherArr.data(),
-                                          gatherArr.size() * sizeof(uint32_t),
-                                          MTL::ResourceStorageModeShared);
-            if (!gatherBuf) return 1;
+            const uint64_t gatherBytes = gatherArr.size() * sizeof(uint32_t);
+            if (!gatherScratch.acquire(gatherBytes) || !gatherScratch.contents()) return 1;
+            std::memcpy(gatherScratch.contents(), gatherArr.data(), static_cast<size_t>(gatherBytes));
+            gatherBuf = gatherScratch.buf();
             gparams.vertices_per_instance = indexed ? (gatherMaxIdx + 1u) : static_cast<uint32_t>(count);
             gparams.primitives_per_instance = gatherPrims;
             gparams.first_vertex = indexed ? 0u : static_cast<uint32_t>(first > 0 ? first : 0);
@@ -652,7 +681,6 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
         const uint32_t capFirst = indexed ? 0u : static_cast<uint32_t>(first > 0 ? first : 0);
         if (!mglTessPlanVertexCapture(vs, capVerts, instances, capFirst,
                                       base_instance, &capPlan)) {
-            if (gatherBuf) gatherBuf->release();
             return 1;
         }
         void *capRaw = mglRenderV2RunVsCapture(
@@ -664,7 +692,6 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
             instances, base_instance, 0u /* GPU FIFO on r.v2Queue */);
         if (!capRaw) {
             if (trace) std::fprintf(stderr, "[V2_GS] fail: capRaw=NULL\n");
-            if (gatherBuf) gatherBuf->release();
             return 1;
         }
         inputBuf = static_cast<MTL::Buffer *>(capRaw);
@@ -713,30 +740,27 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
     gparams.vp_height = (vp && vp->viewports[0].height > 0.0f)
         ? vp->viewports[0].height : static_cast<float>(fb && fb->height ? fb->height : 1u);
 
-    MTL::Buffer *dummyBuf = device->newBuffer(64u, MTL::ResourceStorageModeShared);
-    if (!dummyBuf || !dummyBuf->contents()) {
-        if (dummyBuf) dummyBuf->release();
-        if (gatherBuf) gatherBuf->release();
+    MTL::Buffer *dummyBuf = static_cast<MTL::Buffer *>(mglRenderV2ZeroDummyBuffer64());
+    if (!dummyBuf) {
         if (inputOwned && inputBuf) inputBuf->release();
         return 1;
     }
-    std::memset(dummyBuf->contents(), 0, 64u);
 
+    V2GsScratchBuf outputScratch;
+    V2GsScratchBuf countsScratch;
     MTL::Buffer *outputBuf = nullptr;
     MTL::Buffer *countsBuf = nullptr;
     if (xfbActive) {
         const uint64_t outputBytes = static_cast<uint64_t>(workItems) * recordsPerPrim * outputStride;
         const uint64_t countsBytes = static_cast<uint64_t>(workItems) * MGL_AIR_GS_COUNTS_RECORD_BYTES;
-        outputBuf = device->newBuffer(outputBytes ? outputBytes : 64u, MTL::ResourceStorageModeShared);
-        countsBuf = device->newBuffer(countsBytes ? countsBytes : 64u, MTL::ResourceStorageModeShared);
-        if (!outputBuf || !countsBuf || !outputBuf->contents() || !countsBuf->contents()) {
-            if (outputBuf) outputBuf->release();
-            if (countsBuf) countsBuf->release();
-            dummyBuf->release();
-            if (gatherBuf) gatherBuf->release();
+        if (!outputScratch.acquire(outputBytes ? outputBytes : 64u) ||
+            !countsScratch.acquire(countsBytes ? countsBytes : 64u) ||
+            !outputScratch.contents() || !countsScratch.contents()) {
             if (inputOwned && inputBuf) inputBuf->release();
             return 1;
         }
+        outputBuf = outputScratch.buf();
+        countsBuf = countsScratch.buf();
         std::memset(outputBuf->contents(), 0, static_cast<size_t>(outputBytes ? outputBytes : 64u));
         std::memset(countsBuf->contents(), 0, static_cast<size_t>(countsBytes ? countsBytes : 64u));
         auto *cw = static_cast<uint32_t *>(countsBuf->contents());
@@ -754,6 +778,10 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
     Buffer *bufDstGl[MGL_AIR_GS_MAX_STREAMS] = {};
     MTL::Buffer *bufDstMtl[MGL_AIR_GS_MAX_STREAMS] = {};
 
+    V2GsScratchBuf xfbTempScratch;
+    V2GsScratchBuf xfbVisScratch;
+    V2GsScratchBuf xfbOffScratch;
+    V2GsScratchBuf xfbWrScratch;
     MTL::Buffer *xfbTempBuf = nullptr;
     MTL::Buffer *xfbVisBuf = nullptr;
     MTL::Buffer *xfbOffBuf = nullptr;
@@ -800,11 +828,11 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
         scatterParams.expanded_offset_records = MGL_AIR_GS_HEADER_RECORDS;
 
         if (physTotal > 0u) {
-            xfbTempBuf = device->newBuffer(physTotal, MTL::ResourceStorageModeShared);
             const uint64_t visBytes = static_cast<uint64_t>(workItems) * MGL_AIR_GS_MAX_STREAMS * sizeof(uint32_t);
-            xfbVisBuf = device->newBuffer(visBytes, MTL::ResourceStorageModeShared);
-            xfbOffBuf = device->newBuffer(visBytes, MTL::ResourceStorageModeShared);
-            xfbWrBuf = device->newBuffer(visBytes, MTL::ResourceStorageModeShared);
+            if (xfbTempScratch.acquire(physTotal)) xfbTempBuf = xfbTempScratch.buf();
+            if (xfbVisScratch.acquire(visBytes)) xfbVisBuf = xfbVisScratch.buf();
+            if (xfbOffScratch.acquire(visBytes)) xfbOffBuf = xfbOffScratch.buf();
+            if (xfbWrScratch.acquire(visBytes)) xfbWrBuf = xfbWrScratch.buf();
             scatterPso = gsGetOrCreateScatterPSO(device);
             if (xfbTempBuf && xfbTempBuf->contents()) std::memset(xfbTempBuf->contents(), 0, static_cast<size_t>(physTotal));
             if (xfbVisBuf && xfbVisBuf->contents()) std::memset(xfbVisBuf->contents(), 0, static_cast<size_t>(visBytes));
@@ -821,7 +849,12 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
         xfbMeta.stream[s].capture_base = static_cast<uint32_t>(bufPhysBase[s]);
         xfbMeta.buffer_stream[s] = xfbActive ? scatterParams.buffer_stream[s] : MGL_AIR_GS_XFB_NO_STREAM;
     }
-    MTL::Buffer *xfbMetaBuf = device->newBuffer(&xfbMeta, sizeof(xfbMeta), MTL::ResourceStorageModeShared);
+    V2GsScratchBuf xfbMetaScratch;
+    MTL::Buffer *xfbMetaBuf = nullptr;
+    if (xfbMetaScratch.acquire(sizeof(xfbMeta)) && xfbMetaScratch.contents()) {
+        std::memcpy(xfbMetaScratch.contents(), &xfbMeta, sizeof(xfbMeta));
+        xfbMetaBuf = xfbMetaScratch.buf();
+    }
 
     /* Phase 3: Single-pass AIR 2.9 Metal Mesh Render Pipeline dispatch.
      * Emulated-MS FBOs store each sample in its own 2DArray slice (stride 8):
@@ -1111,15 +1144,14 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
         }
     }
 
-    if (xfbMetaBuf) xfbMetaBuf->release();
-    if (xfbTempBuf) xfbTempBuf->release();
-    if (xfbVisBuf) xfbVisBuf->release();
-    if (xfbOffBuf) xfbOffBuf->release();
-    if (xfbWrBuf) xfbWrBuf->release();
-    if (outputBuf) outputBuf->release();
-    if (countsBuf) countsBuf->release();
-    dummyBuf->release();
-    if (gatherBuf) gatherBuf->release();
+    xfbMetaScratch.release(needCpuWait);
+    xfbTempScratch.release(needCpuWait);
+    xfbVisScratch.release(needCpuWait);
+    xfbOffScratch.release(needCpuWait);
+    xfbWrScratch.release(needCpuWait);
+    outputScratch.release(needCpuWait);
+    countsScratch.release(needCpuWait);
+    gatherScratch.release(needCpuWait);
     if (inputOwned && inputBuf) inputBuf->release();
     return 1;
 }

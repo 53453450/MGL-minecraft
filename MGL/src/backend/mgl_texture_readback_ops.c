@@ -296,10 +296,17 @@ static void *mglPdResolveOwned(void *renderer, void *sourceTexture,
 static void *mglPdTextureCreateBuffer(uint64_t length, uint64_t options)
 {
     void *buffer = NULL;
-    if (mglRenderCreateBuffer(length, options, NULL, &buffer) == 0 && buffer) {
+    if (mglRenderAcquireSharedStagingBuffer(length, options, &buffer) == 0 && buffer) {
         return buffer;
     }
     return NULL;
+}
+
+static void mglPdTextureReleaseBuffer(void *buffer)
+{
+    if (buffer) {
+        mglRenderRecycleSharedStagingBuffer(buffer);
+    }
 }
 
 /* Twin of the .m's mglTextureGetBytes (reports failure instead of raising). */
@@ -401,7 +408,7 @@ void *mglTextureReadbackStageAndWait(void *renderer, void *sourceTexture,
                 "MGL WARNING: readPixels failed to create %s resources for %s\n",
                 logKind ? logKind : "readback", reason ? reason : "unknown");
         mglDrawHostReportError(ctx, __func__, (GLenum)mglRenderErrorOutOfMemory());
-        if (readBuffer) mglReleaseMetalObjNoNull(readBuffer);
+        if (readBuffer) mglPdTextureReleaseBuffer(readBuffer);
         return NULL;
     }
 
@@ -423,7 +430,7 @@ void *mglTextureReadbackStageAndWait(void *renderer, void *sourceTexture,
                 logKind ? logKind : "readback", reason ? reason : "unknown");
         mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
-        mglReleaseMetalObjNoNull(readBuffer);
+        mglPdTextureReleaseBuffer(readBuffer);
         return NULL;
     }
 
@@ -635,7 +642,7 @@ int mglTextureReadColorAsBGRA8(void *renderer, void *sourceTexture,
     }
     result = readbackSuccess;
     /* The staging buffer's +1 is ours now (the .m let ARC autorelease it). */
-    mglReleaseMetalObjNoNull(readBuffer);
+    mglPdTextureReleaseBuffer(readBuffer);
 
 done:
     if (ownedResolved) mglReleaseMetalObjNoNull(ownedResolved);
@@ -831,7 +838,7 @@ int mglTextureReadDepthAsFloat(void *renderer, void *sourceTexture,
         }
     }
     result = readbackSuccess;
-    mglReleaseMetalObjNoNull(readBuffer);
+    mglPdTextureReleaseBuffer(readBuffer);
 
 done:
     if (ownedResolved) mglReleaseMetalObjNoNull(ownedResolved);
@@ -960,7 +967,7 @@ int mglTextureReadIntegerAsRGBA32(void *renderer, void *sourceTexture,
     if (!readBuffer || !blit) {
         mglDrawHostReportError(ctx, __func__,
                          (GLenum)mglRenderErrorOutOfMemory());
-        if (readBuffer) mglReleaseMetalObjNoNull(readBuffer);
+        if (readBuffer) mglPdTextureReleaseBuffer(readBuffer);
         goto done;
     }
 
@@ -985,7 +992,7 @@ int mglTextureReadIntegerAsRGBA32(void *renderer, void *sourceTexture,
                 "MGL ERROR: integer texture readback owner transaction failed\n");
         mglPassManagerReleaseDetachedCommandBufferIfOwned(
             manager, integerReadbackCommandBuffer);
-        mglReleaseMetalObjNoNull(readBuffer);
+        mglPdTextureReleaseBuffer(readBuffer);
         goto done;
     }
     mglPassManagerReleaseDetachedCommandBufferIfOwned(
@@ -1020,13 +1027,13 @@ int mglTextureReadIntegerAsRGBA32(void *renderer, void *sourceTexture,
     };
     if (mglRenderConvertIntegerReadback(&convert) != 0) {
         (void)mglRenderPassNewCommandBufferLocked(renderer);
-        mglReleaseMetalObjNoNull(readBuffer);
+        mglPdTextureReleaseBuffer(readBuffer);
         goto done;
     }
 
     (void)mglRenderPassNewCommandBufferLocked(renderer);
     result = 1;
-    mglReleaseMetalObjNoNull(readBuffer);
+    mglPdTextureReleaseBuffer(readBuffer);
 
 done:
     if (ownedResolved) mglReleaseMetalObjNoNull(ownedResolved);
@@ -1442,7 +1449,7 @@ static void mglPdGetDepthStencilImage(
         !blitEncoder) {
         mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
-        mglReleaseMetalObjNoNull(staging);
+        mglPdTextureReleaseBuffer(staging);
         return;
     }
     if (!packedFormat) {
@@ -1477,7 +1484,7 @@ static void mglPdGetDepthStencilImage(
                 tex->name, mglRenderCommandBufferErrorDescription(&blitState));
         mglDrawHostReportError(glm_ctx, __func__,
                          (GLenum)mglRenderErrorInvalidOperation());
-        mglReleaseMetalObjNoNull(staging);
+        mglPdTextureReleaseBuffer(staging);
         return;
     }
 
@@ -1526,7 +1533,7 @@ static void mglPdGetDepthStencilImage(
             }
         }
     }
-    mglReleaseMetalObjNoNull(staging);
+    mglPdTextureReleaseBuffer(staging);
 }
 
 int mglTextureReadStencilPixels(void *renderer, GLMContext glm_ctx,
@@ -1746,7 +1753,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
                     tex->name);
             mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
-            mglReleaseMetalObjNoNull(stagingBuffer);
+            mglPdTextureReleaseBuffer(stagingBuffer);
             return;
         }
 
@@ -1758,7 +1765,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
                     tex->name);
             mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
-            mglReleaseMetalObjNoNull(stagingBuffer);
+            mglPdTextureReleaseBuffer(stagingBuffer);
             return;
         }
 
@@ -1782,7 +1789,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
                     mglRenderCommandBufferErrorDescription(&blitState));
             mglDrawHostReportError(glm_ctx, __func__,
                              (GLenum)mglRenderErrorInvalidOperation());
-            mglReleaseMetalObjNoNull(stagingBuffer);
+            mglPdTextureReleaseBuffer(stagingBuffer);
             return;
         }
 
@@ -1824,7 +1831,7 @@ void mglTextureGetTexImage(void *renderer, GLMContext glm_ctx, Texture *tex,
                 rb[mglPdMinU64(6u, totalBytes - 1)],
                 rb[mglPdMinU64(7u, totalBytes - 1)]);
         }
-        mglReleaseMetalObjNoNull(stagingBuffer);
+        mglPdTextureReleaseBuffer(stagingBuffer);
         return;
     }
 

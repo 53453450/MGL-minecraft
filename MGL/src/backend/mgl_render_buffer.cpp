@@ -811,7 +811,7 @@ MTL::Buffer* mglRenderSharedBufferPoolAcquire(MTL::Device* device,
     return created;
 }
 
-bool mglRenderSharedBufferPoolRecycle(MTL::Buffer* buffer) {
+static bool sharedBufferPoolRecycleWithGen(MTL::Buffer* buffer, uint64_t retiredGen) {
     if (!buffer) return false;
     if (buffer->storageMode() != MTL::StorageModeShared) return false;
     const size_t length = static_cast<size_t>(buffer->length());
@@ -821,8 +821,6 @@ bool mglRenderSharedBufferPoolRecycle(MTL::Buffer* buffer) {
     }
     const size_t modeIdx =
         (buffer->cpuCacheMode() == MTL::CPUCacheModeWriteCombined) ? 1u : 0u;
-    const uint64_t retiredGen =
-        gBufferFrameGeneration.load(std::memory_order_acquire);
     const uint64_t completed =
         gBufferCompletedGeneration.load(std::memory_order_acquire);
 
@@ -865,10 +863,23 @@ bool mglRenderSharedBufferPoolRecycle(MTL::Buffer* buffer) {
             return false;
         }
     }
-    q.push_back({buffer, retiredGen});
+    if (retiredGen == 0u) {
+        q.push_front({buffer, 0u});
+    } else {
+        q.push_back({buffer, retiredGen});
+        gBufferWindowTagged.store(true, std::memory_order_release);
+    }
     pool.bytes += static_cast<uint64_t>(length);
-    gBufferWindowTagged.store(true, std::memory_order_release);
     return true;
+}
+
+bool mglRenderSharedBufferPoolRecycle(MTL::Buffer* buffer) {
+    return sharedBufferPoolRecycleWithGen(
+        buffer, gBufferFrameGeneration.load(std::memory_order_acquire));
+}
+
+bool mglRenderSharedBufferPoolRecycleImmediate(MTL::Buffer* buffer) {
+    return sharedBufferPoolRecycleWithGen(buffer, 0u);
 }
 
 void mglRenderSharedBufferPoolShutdown(void) {
@@ -2248,6 +2259,35 @@ int mglRenderCreateBuffer(uint64_t length,
     }
     *buffer_out = buffer;
     return 0;
+}
+
+int mglRenderAcquireSharedStagingBuffer(uint64_t length,
+                                        uint64_t resource_options,
+                                        void** buffer_out) {
+    if (buffer_out) *buffer_out = nullptr;
+    if (!buffer_out || length == 0) return -1;
+    mgl::Renderer& renderer = mgl::renderer();
+    MTL::Device* device = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(renderer.mutex);
+        if (!renderer.device) return -1;
+        device = renderer.device;
+    }
+    const auto opts = static_cast<MTL::ResourceOptions>(resource_options);
+    if (MTL::Buffer* pooled = mgl::mglRenderSharedBufferPoolAcquire(
+            device, static_cast<size_t>(length), opts)) {
+        *buffer_out = pooled;
+        return 0;
+    }
+    return mglRenderCreateBuffer(length, resource_options, nullptr, buffer_out);
+}
+
+void mglRenderRecycleSharedStagingBuffer(void* buffer) {
+    if (!buffer) return;
+    auto* mtl = static_cast<MTL::Buffer*>(buffer);
+    if (!mgl::mglRenderSharedBufferPoolRecycleImmediate(mtl)) {
+        mtl->release();
+    }
 }
 
 int mglRenderCreateBufferWithBytes(const void* bytes,

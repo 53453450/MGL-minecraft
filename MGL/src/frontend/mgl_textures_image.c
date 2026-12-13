@@ -54,6 +54,7 @@
 #include "draw_command.h"
 #include "mgl_frame_activity.h"
 #include "mgl_pixel_format.h"
+#include "mgl_render_api_buffer.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_texture_compat.h"
@@ -631,6 +632,290 @@ static bool mglTexSubImageViaV2Blit(GLMContext ctx,
     return true;
 }
 
+static bool mglMetalFormatDirectMatchesGLUpload(GLenum internalformat,
+                                                uint32_t metal_pf,
+                                                GLenum format,
+                                                GLenum type)
+{
+    switch (metal_pf) {
+        case MGLPixelFormatR8Unorm:
+            return (internalformat == GL_R8 || internalformat == GL_RED) &&
+                   format == GL_RED && type == GL_UNSIGNED_BYTE;
+        case MGLPixelFormatR8Snorm:
+            return internalformat == GL_R8_SNORM &&
+                   format == GL_RED && type == GL_BYTE;
+        case MGLPixelFormatR8Uint:
+            return internalformat == GL_R8UI &&
+                   format == GL_RED_INTEGER && type == GL_UNSIGNED_BYTE;
+        case MGLPixelFormatR8Sint:
+            return internalformat == GL_R8I &&
+                   format == GL_RED_INTEGER && type == GL_BYTE;
+        case MGLPixelFormatRG8Unorm:
+            return (internalformat == GL_RG8 || internalformat == GL_RG) &&
+                   format == GL_RG && type == GL_UNSIGNED_BYTE;
+        case MGLPixelFormatRG8Snorm:
+            return internalformat == GL_RG8_SNORM &&
+                   format == GL_RG && type == GL_BYTE;
+        case MGLPixelFormatRG8Uint:
+            return internalformat == GL_RG8UI &&
+                   format == GL_RG_INTEGER && type == GL_UNSIGNED_BYTE;
+        case MGLPixelFormatRG8Sint:
+            return internalformat == GL_RG8I &&
+                   format == GL_RG_INTEGER && type == GL_BYTE;
+        case MGLPixelFormatRGBA8Unorm:
+            return (internalformat == GL_RGBA8 || internalformat == GL_RGBA) &&
+                   format == GL_RGBA && type == GL_UNSIGNED_BYTE;
+        case MGLPixelFormatRGBA8Unorm_sRGB:
+            return internalformat == GL_SRGB8_ALPHA8 &&
+                   format == GL_RGBA && type == GL_UNSIGNED_BYTE;
+        case MGLPixelFormatRGBA8Snorm:
+            return internalformat == GL_RGBA8_SNORM &&
+                   format == GL_RGBA && type == GL_BYTE;
+        case MGLPixelFormatRGBA8Uint:
+            return internalformat == GL_RGBA8UI &&
+                   format == GL_RGBA_INTEGER && type == GL_UNSIGNED_BYTE;
+        case MGLPixelFormatRGBA8Sint:
+            return internalformat == GL_RGBA8I &&
+                   format == GL_RGBA_INTEGER && type == GL_BYTE;
+        case MGLPixelFormatBGRA8Unorm:
+            return (internalformat == GL_RGBA8 || internalformat == GL_RGBA) &&
+                   format == GL_BGRA &&
+                   (type == GL_UNSIGNED_BYTE || type == GL_UNSIGNED_INT_8_8_8_8_REV);
+        case MGLPixelFormatBGRA8Unorm_sRGB:
+            return internalformat == GL_SRGB8_ALPHA8 &&
+                   format == GL_BGRA &&
+                   (type == GL_UNSIGNED_BYTE || type == GL_UNSIGNED_INT_8_8_8_8_REV);
+        case MGLPixelFormatR16Unorm:
+            return internalformat == GL_R16 &&
+                   format == GL_RED && type == GL_UNSIGNED_SHORT;
+        case MGLPixelFormatR16Snorm:
+            return internalformat == GL_R16_SNORM &&
+                   format == GL_RED && type == GL_SHORT;
+        case MGLPixelFormatR16Uint:
+            return internalformat == GL_R16UI &&
+                   format == GL_RED_INTEGER && type == GL_UNSIGNED_SHORT;
+        case MGLPixelFormatR16Sint:
+            return internalformat == GL_R16I &&
+                   format == GL_RED_INTEGER && type == GL_SHORT;
+        case MGLPixelFormatR16Float:
+            return internalformat == GL_R16F &&
+                   format == GL_RED && type == GL_HALF_FLOAT;
+        case MGLPixelFormatRG16Unorm:
+            return internalformat == GL_RG16 &&
+                   format == GL_RG && type == GL_UNSIGNED_SHORT;
+        case MGLPixelFormatRG16Snorm:
+            return internalformat == GL_RG16_SNORM &&
+                   format == GL_RG && type == GL_SHORT;
+        case MGLPixelFormatRG16Uint:
+            return internalformat == GL_RG16UI &&
+                   format == GL_RG_INTEGER && type == GL_UNSIGNED_SHORT;
+        case MGLPixelFormatRG16Sint:
+            return internalformat == GL_RG16I &&
+                   format == GL_RG_INTEGER && type == GL_SHORT;
+        case MGLPixelFormatRG16Float:
+            return internalformat == GL_RG16F &&
+                   format == GL_RG && type == GL_HALF_FLOAT;
+        case MGLPixelFormatRGBA16Unorm:
+            return internalformat == GL_RGBA16 &&
+                   format == GL_RGBA && type == GL_UNSIGNED_SHORT;
+        case MGLPixelFormatRGBA16Snorm:
+            return internalformat == GL_RGBA16_SNORM &&
+                   format == GL_RGBA && type == GL_SHORT;
+        case MGLPixelFormatRGBA16Uint:
+            return internalformat == GL_RGBA16UI &&
+                   format == GL_RGBA_INTEGER && type == GL_UNSIGNED_SHORT;
+        case MGLPixelFormatRGBA16Sint:
+            return internalformat == GL_RGBA16I &&
+                   format == GL_RGBA_INTEGER && type == GL_SHORT;
+        case MGLPixelFormatRGBA16Float:
+            return internalformat == GL_RGBA16F &&
+                   format == GL_RGBA && type == GL_HALF_FLOAT;
+        case MGLPixelFormatR32Float:
+            return internalformat == GL_R32F &&
+                   format == GL_RED && type == GL_FLOAT;
+        case MGLPixelFormatR32Uint:
+            return internalformat == GL_R32UI &&
+                   format == GL_RED_INTEGER && type == GL_UNSIGNED_INT;
+        case MGLPixelFormatR32Sint:
+            return internalformat == GL_R32I &&
+                   format == GL_RED_INTEGER && type == GL_INT;
+        case MGLPixelFormatRG32Float:
+            return internalformat == GL_RG32F &&
+                   format == GL_RG && type == GL_FLOAT;
+        case MGLPixelFormatRG32Uint:
+            return internalformat == GL_RG32UI &&
+                   format == GL_RG_INTEGER && type == GL_UNSIGNED_INT;
+        case MGLPixelFormatRG32Sint:
+            return internalformat == GL_RG32I &&
+                   format == GL_RG_INTEGER && type == GL_INT;
+        case MGLPixelFormatRGBA32Float:
+            return internalformat == GL_RGBA32F &&
+                   format == GL_RGBA && type == GL_FLOAT;
+        case MGLPixelFormatRGBA32Uint:
+            return internalformat == GL_RGBA32UI &&
+                   format == GL_RGBA_INTEGER && type == GL_UNSIGNED_INT;
+        case MGLPixelFormatRGBA32Sint:
+            return internalformat == GL_RGBA32I &&
+                   format == GL_RGBA_INTEGER && type == GL_INT;
+        case MGLPixelFormatRGB10A2Unorm:
+            return internalformat == GL_RGB10_A2 &&
+                   format == GL_RGBA && type == GL_UNSIGNED_INT_2_10_10_10_REV;
+        case MGLPixelFormatRG11B10Float:
+            return internalformat == GL_R11F_G11F_B10F &&
+                   format == GL_RGB && type == GL_UNSIGNED_INT_10F_11F_11F_REV;
+        default:
+            return false;
+    }
+}
+
+/* Zero-copy PBO fast path: when GL_PIXEL_UNPACK_BUFFER matches the destination
+ * Metal texture's native pixel format and Metal copyFromBuffer alignment, emit
+ * MGL_PKT_UPDATE_TEXTURE directly from the PBO's MTLBuffer (skipping both CPU
+ * shadow unpack and UMA upload-ring memcpy). */
+static bool mglTexSubImagePboDirectViaV2Blit(GLMContext ctx,
+                                             Texture *tex,
+                                             Buffer *pbo,
+                                             const uint8_t *resolved_src,
+                                             GLuint face,
+                                             GLint level,
+                                             GLint xoffset,
+                                             GLint yoffset,
+                                             GLint zoffset,
+                                             GLsizei width,
+                                             GLsizei height,
+                                             GLsizei depth,
+                                             GLenum format,
+                                             GLenum type,
+                                             size_t pixel_size,
+                                             size_t src_pitch,
+                                             size_t src_image_size)
+{
+    if (!ctx || !ctx->fe_recorder || !tex || !pbo || !resolved_src ||
+        tex->params.sparse || tex->compressed_internalformat != 0u ||
+        tex->target == GL_TEXTURE_1D_ARRAY ||
+        ctx->pixel.unpack.swap_bytes == GL_TRUE ||
+        width <= 0 || height <= 0 || depth <= 0 ||
+        level < 0 || xoffset < 0 || yoffset < 0 || zoffset < 0) {
+        return false;
+    }
+    if ((tex->dirty_bits & (DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA)) != 0u) {
+        return false;
+    }
+    void *tex_handle = mglRenderTextureHandle(tex);
+    if (!tex_handle) {
+        return false;
+    }
+    MGLRenderTextureInfo info;
+    memset(&info, 0, sizeof(info));
+    if (mglRenderGetTextureInfo(tex_handle, &info) != 0) {
+        return false;
+    }
+    if (mglRenderPixelFormatIsDepthOrStencil(info.pixel_format) ||
+        !mglMetalFormatDirectMatchesGLUpload(tex->internalformat,
+                                             info.pixel_format, format, type)) {
+        return false;
+    }
+    const uint32_t tex_bpp = mglRenderMetalPixelFormatBytesPerPixel(info.pixel_format);
+    if (tex_bpp == 0u || (size_t)tex_bpp != pixel_size) {
+        return false;
+    }
+    if ((uint64_t)level >= info.mipmap_level_count) {
+        return false;
+    }
+    const uint8_t *pbo_data = (const uint8_t *)getBufferData(ctx, pbo);
+    if (!pbo_data || resolved_src < pbo_data) {
+        return false;
+    }
+    const uint64_t pbo_off = (uint64_t)(resolved_src - pbo_data);
+    const uint64_t pbo_size = (pbo->size > 0) ? (uint64_t)pbo->size : 0u;
+    if (pbo_off >= pbo_size || (pbo_off % 4u) != 0u || (pbo_off % (uint64_t)tex_bpp) != 0u) {
+        return false;
+    }
+    const uint64_t row_bytes = (uint64_t)width * (uint64_t)tex_bpp;
+    const uint64_t copy_h_in = (uint64_t)MAX(height, 1);
+    const uint64_t copy_d_in = (uint64_t)MAX(depth, 1);
+    if (row_bytes == 0u || src_pitch < row_bytes ||
+        (src_pitch % (size_t)tex_bpp) != 0u ||
+        src_pitch > (size_t)32767u * (size_t)tex_bpp) {
+        return false;
+    }
+    const uint64_t min_img_bytes = (uint64_t)src_pitch * copy_h_in;
+    const uint64_t eff_img_bytes = (src_image_size >= min_img_bytes) ? (uint64_t)src_image_size : min_img_bytes;
+    if ((eff_img_bytes % (uint64_t)tex_bpp) != 0u) {
+        return false;
+    }
+    MGLRenderTextureSubUploadPlan plan;
+    memset(&plan, 0, sizeof(plan));
+    if (mglRenderTextureSubUploadPlan((uint32_t)tex->target,
+                                      info.texture_type,
+                                      (uint64_t)face,
+                                      (uint64_t)xoffset,
+                                      (uint64_t)yoffset,
+                                      (uint64_t)zoffset,
+                                      (uint64_t)width,
+                                      copy_h_in,
+                                      copy_d_in,
+                                      (uint64_t)src_pitch,
+                                      eff_img_bytes,
+                                      &plan) != 0) {
+        return false;
+    }
+    if (plan.layer_count == 0u || plan.copy_width == 0u ||
+        plan.copy_height == 0u || plan.copy_depth == 0u) {
+        return false;
+    }
+    const uint64_t mip_w = (info.width >> (uint32_t)level) ? (info.width >> (uint32_t)level) : 1u;
+    const uint64_t mip_h = (info.height >> (uint32_t)level) ? (info.height >> (uint32_t)level) : 1u;
+    const uint64_t mip_d = (info.depth >> (uint32_t)level) ? (info.depth >> (uint32_t)level) : 1u;
+    uint64_t max_slices = info.array_length ? info.array_length : 1u;
+    if (info.texture_type == MGLTextureTypeCube) {
+        max_slices = 6u;
+    } else if (info.texture_type == MGLTextureTypeCubeArray) {
+        max_slices = info.array_length * 6u;
+    }
+    if (plan.destination_base_slice >= max_slices ||
+        plan.layer_count > max_slices - plan.destination_base_slice ||
+        plan.destination_x > mip_w || plan.copy_width > mip_w - plan.destination_x ||
+        plan.destination_y > mip_h || plan.copy_height > mip_h - plan.destination_y ||
+        plan.destination_z > mip_d || plan.copy_depth > mip_d - plan.destination_z) {
+        return false;
+    }
+    /* Metal validates buffer length against the full strided span for each layer. */
+    const uint64_t layer_span = eff_img_bytes * plan.copy_depth;
+    if (layer_span == 0u || plan.layer_count > (pbo_size - pbo_off) / layer_span) {
+        return false;
+    }
+    const uint32_t dst_rid = mglRenderTextureV2ResourceId(tex);
+    if (dst_rid == MGL_RESOURCE_ID_INVALID) {
+        return false;
+    }
+    const uint32_t pbo_rid = mglRenderBufferEnsureV2ResourceId(pbo);
+    if (pbo_rid == MGL_RESOURCE_ID_INVALID) {
+        return false;
+    }
+    for (uint64_t layer = 0u; layer < plan.layer_count; ++layer) {
+        MGLPayloadUpdateTex up;
+        memset(&up, 0, sizeof(up));
+        up.dst_tex = (MGLResourceId)dst_rid;
+        up.src_ring_buf = (MGLResourceId)pbo_rid;
+        up.src_offset = pbo_off + layer * layer_span;
+        up.level = (uint32_t)level;
+        up.slice = (uint32_t)(plan.destination_base_slice + layer);
+        up.x = (uint32_t)plan.destination_x;
+        up.y = (uint32_t)plan.destination_y;
+        up.z = (uint32_t)plan.destination_z;
+        up.width = (uint32_t)plan.copy_width;
+        up.height = (uint32_t)plan.copy_height;
+        up.depth = (uint32_t)plan.copy_depth;
+        up.bytes_per_row = (uint32_t)src_pitch;
+        up.bytes_per_image = (uint32_t)eff_img_bytes;
+        if (mglRecPushUpdateTexture(ctx->fe_recorder, &up) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 #pragma mark texSubImage
 bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type, void *pixels)
 {
@@ -801,19 +1086,17 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
         return true;
     }
 
-    if (resolved_unpack_buf) {
+    if (resolved_unpack_buf && trace_upload) {
         resolved_src_hash = mglHashBytesSampled(resolved_src, required_bytes);
     } else {
         /*
-         * CPU uploads can point at a direct/native buffer whose exact mapped
-         * extent is unknown to us. Avoid diagnostic scans here; the actual
-         * row-wise unpack below is the first safe consumer, and the destination
-         * texture backing store can be inspected after that.
+         * Avoid touching PBO/CPU source pages on the hot path unless upload
+         * tracing is explicitly enabled (enables zero-copy PBO blits).
          */
         resolved_src_hash = 0u;
     }
 
-    if (resolved_unpack_buf && mglLooksAllZeroSampled(resolved_src, required_bytes)) {
+    if (resolved_unpack_buf && trace_upload && mglLooksAllZeroSampled(resolved_src, required_bytes)) {
         static uint64_t s_zero_upload_warning_count = 0u;
         uint64_t zero_warning_id = ++s_zero_upload_warning_count;
         size_t first_nonzero = 0u;
@@ -933,6 +1216,38 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
         return true;
     }
     
+    /* Zero-copy UMA PBO fast path: blit directly from the PBO's MTLBuffer to
+     * the destination Metal texture in the v2 packet stream without copying
+     * through the CPU shadow or the UMA upload ring. */
+    if (resolved_unpack_buf &&
+        mglTexSubImagePboDirectViaV2Blit(ctx, tex, resolved_unpack_buf,
+                                         resolved_src, face, level,
+                                         xoffset, yoffset, zoffset,
+                                         width, height, depth,
+                                         format, type, pixel_size,
+                                         src_pitch, src_image_size)) {
+        lvl->ever_written = GL_TRUE;
+        lvl->suspicious_zero_upload = GL_FALSE;
+        lvl->has_initialized_data = GL_TRUE;
+        lvl->metal_data_authoritative = GL_TRUE;
+        tex->metal_data_authoritative = GL_TRUE;
+        lvl->last_init_source = kTexSubImagePBO;
+        lvl->last_upload_size = required_bytes;
+        lvl->last_src_ptr = resolved_src;
+        lvl->last_src_hash = resolved_src_hash;
+        mglTextureViewFamilyWritten(tex);
+        if (trace_upload) {
+            fprintf(stderr,
+                    "MGL TRACE texSubImage.end call=%" PRIu64 " tex=%u face=%u level=%d upload=V2-PBO-DIRECT ok=1 elapsed=%.3fms\n",
+                    call_id,
+                    tex->name,
+                    face,
+                    level,
+                    mglTextureNowMs() - start_ms);
+        }
+        return true;
+    }
+
     if (!mglConvertTextureRectToCPU(tex->internalformat,
                                     lvl,
                                     xoffset,

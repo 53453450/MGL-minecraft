@@ -273,12 +273,14 @@ static bool mglUploadClientElementIndices(GLMContext ctx, GLsizei count,
  * Our scratch EBO left bound from a prior client-memory draw must not be
  * treated as a user ELEMENT_ARRAY_BUFFER — otherwise the next client pointer
  * is misread as a byte offset (CTS XFB DrawElements does this repeatedly). */
-static bool mglEnsureElementBufferForDraw(GLMContext ctx, GLsizei count,
-                                          GLenum type, const void **indices_io)
+static bool mglEnsureElementBufferForDrawEx(GLMContext ctx, GLsizei count,
+                                            GLenum type, const void **indices_io,
+                                            GLuint *out_ebo_name)
 {
     VertexArray *vao;
     Buffer *ebo;
 
+    if (out_ebo_name) *out_ebo_name = 0u;
     if (!ctx || !indices_io) {
         return false;
     }
@@ -290,6 +292,7 @@ static bool mglEnsureElementBufferForDraw(GLMContext ctx, GLsizei count,
     if (ebo &&
         (ctx->client_element_array_buffer == 0u ||
          ebo->name != ctx->client_element_array_buffer)) {
+        if (out_ebo_name) *out_ebo_name = ebo->name;
         return true; /* user EBO: indices is a buffer offset */
     }
     if (!*indices_io) {
@@ -299,7 +302,16 @@ static bool mglEnsureElementBufferForDraw(GLMContext ctx, GLsizei count,
         return false;
     }
     *indices_io = NULL; /* bound scratch EBO; draw uses offset 0 */
+    if (out_ebo_name && vao->element_array.buffer) {
+        *out_ebo_name = vao->element_array.buffer->name;
+    }
     return true;
+}
+
+static bool mglEnsureElementBufferForDraw(GLMContext ctx, GLsizei count,
+                                          GLenum type, const void **indices_io)
+{
+    return mglEnsureElementBufferForDrawEx(ctx, count, type, indices_io, NULL);
 }
 
 static Buffer *mglCurrentElementBuffer(GLMContext ctx, const char *caller)
@@ -407,14 +419,11 @@ bool processVAO(GLMContext ctx)
     return true;
 }
 
-bool validate_vao(GLMContext ctx, bool uses_elements)
+static bool validate_vao_resolved(GLMContext ctx, VertexArray *vao, bool uses_elements)
 {
-    VertexArray *vao;
-
     if (!ctx)
         return false;
 
-    vao = mglGetSafeCurrentVAO(ctx, __FUNCTION__);
     if (!vao) {
         /* GLES 3.2 §2.10 keeps a default vertex array object alive, so a draw
          * with nothing explicitly bound is legal there; GL 4.6 Core §10.3.1
@@ -431,10 +440,6 @@ bool validate_vao(GLMContext ctx, bool uses_elements)
         return ctx->is_es ? true : false;
     }
 
-    // no attribs enabled..
-    // if ((ctx->state.vao->enabled_attribs) == 0)
-    //    return false;
-
     if (vao->dirty_bits)
     {
         if (!processVAO(ctx)) {
@@ -443,29 +448,17 @@ bool validate_vao(GLMContext ctx, bool uses_elements)
         }
     }
 
-    unsigned int enabled_attribs;
-
-    enabled_attribs = vao->enabled_attribs;
-
-    int i=0;
-    do
-    {
-        if (enabled_attribs & 0x1)
-        {
-            // Mapped buffers cannot be used during draw calls unless
-            // mapped persistently (GL_MAP_PERSISTENT_BIT), which GL 4.5
-            // explicitly allows for simultaneous mapping and rendering.
-            Buffer *attrib_buffer = mglResolveVertexAttribBufferForDraw(vao, (GLuint)i);
-            if (!attrib_buffer || (attrib_buffer->mapped &&
-                !(attrib_buffer->access_flags & GL_MAP_PERSISTENT_BIT))) {
-                fprintf(stderr, "MGL Error: validate_vao: attrib %d buffer mapped (non-persistent)\n", i);
-                return false;
-            }
+    unsigned int enabled_attribs = vao->enabled_attribs;
+    while (enabled_attribs != 0u) {
+        int i = __builtin_ctz(enabled_attribs);
+        enabled_attribs &= enabled_attribs - 1u;
+        Buffer *attrib_buffer = mglResolveVertexAttribBufferForDraw(vao, (GLuint)i);
+        if (!attrib_buffer || (attrib_buffer->mapped &&
+            !(attrib_buffer->access_flags & GL_MAP_PERSISTENT_BIT))) {
+            fprintf(stderr, "MGL Error: validate_vao: attrib %d buffer mapped (non-persistent)\n", i);
+            return false;
         }
-
-        i++;
-        enabled_attribs >>= 1;
-    } while(enabled_attribs);
+    }
 
     if (uses_elements)
     {
@@ -475,6 +468,13 @@ bool validate_vao(GLMContext ctx, bool uses_elements)
     }
 
     return true;
+}
+
+bool validate_vao(GLMContext ctx, bool uses_elements)
+{
+    if (!ctx)
+        return false;
+    return validate_vao_resolved(ctx, mglGetSafeCurrentVAO(ctx, __FUNCTION__), uses_elements);
 }
 
 /* GL 4.6 §11.2: a program object linking both a tessellation control and a
@@ -1690,9 +1690,23 @@ static int mglExpandQuadsCommand(GLMContext ctx, const MGLDrawCommand *src,
         return 0;
     }
     nidx = quads * 6;
-    idx = (GLuint *)malloc((size_t)nidx * sizeof(GLuint));
-    if (!idx) {
-        return 0;
+    {
+        static GLuint *s_quad_idx = NULL;
+        static GLsizei s_quad_idx_cap = 0;
+        if (nidx > s_quad_idx_cap) {
+            GLsizei next_cap = s_quad_idx_cap ? s_quad_idx_cap : 1024;
+            while (next_cap < nidx) {
+                if (next_cap > INT32_MAX / 2) { next_cap = nidx; break; }
+                next_cap *= 2;
+            }
+            GLuint *grown = (GLuint *)realloc(s_quad_idx, (size_t)next_cap * sizeof(GLuint));
+            if (!grown) {
+                return 0;
+            }
+            s_quad_idx = grown;
+            s_quad_idx_cap = next_cap;
+        }
+        idx = s_quad_idx;
     }
     for (k = 0; k < quads; k++) {
         const GLuint base = (GLuint)(src->first + (GLint)k * 4);
@@ -1705,10 +1719,8 @@ static int mglExpandQuadsCommand(GLMContext ctx, const MGLDrawCommand *src,
     }
 
     if (!mglUploadClientElementIndices(ctx, nidx, GL_UNSIGNED_INT, idx)) {
-        free(idx);
         return 0;
     }
-    free(idx);
     scratch = mglCurrentElementBuffer(ctx, "mglExpandQuadsCommand");
     if (!scratch) {
         return 0;
@@ -1906,17 +1918,13 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
     if (!mglValidateDrawFramebuffer(ctx))
         return;
 
-    /* S3+S4: element-specific validation (indexed only) */
-    if (indexed) {
-        if (should_skip_indexed_draw_no_element_buffer(ctx, "mglDrawDispatch")) {
-            /* Entry points should have staged client indices already. */
-            ERROR_RETURN(GL_INVALID_OPERATION);
-            return;
-        }
+    /* S3+S4+S5: resolve VAO once (avoids 2-3 redundant vao_table hash probes). */
+    VertexArray *cur_vao = mglGetSafeCurrentVAO(ctx, "mglDrawDispatchCore");
+    if (indexed && (!cur_vao || !cur_vao->element_array.buffer)) {
+        ERROR_RETURN(GL_INVALID_OPERATION);
+        return;
     }
-
-    /* S5: VAO validation */
-    if (!validate_vao(ctx, indexed)) {
+    if (!validate_vao_resolved(ctx, cur_vao, indexed)) {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
     }
@@ -1990,9 +1998,13 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         }
     }
 
-    /* S7.5: refresh state-derived uniforms (legacy clip planes) from the
-     * GL state — the only GL-state → uniform mechanism in MGL. */
-    mglRefreshLegacyStateUniforms(ctx);
+    /* S7.5: refresh state-derived uniforms (legacy clip planes) only when the
+     * bound program actually declares them (avoids an extra program_table hash
+     * lookup on 99.9%+ of draws). */
+    if (mono && (mono->legacy_clip_plane_loc >= 0 ||
+                 mono->legacy_clip_plane_enabled_loc >= 0)) {
+        mglRefreshLegacyStateUniforms(ctx);
+    }
 
     /* S8: active query draw recording */
     mglRecordActiveSampleQueryDraw(ctx);
@@ -2266,7 +2278,8 @@ void mglDrawArrays(GLMContext ctx, GLenum mode, GLint first, GLsizei count)
 void mglDrawElements(GLMContext ctx, GLenum mode, GLsizei count, GLenum type, const void *indices)
 {
     MGLDrawCommand cmd;
-    if (!mglEnsureElementBufferForDraw(ctx, count, type, &indices)) {
+    GLuint ebo_name = 0u;
+    if (!mglEnsureElementBufferForDrawEx(ctx, count, type, &indices, &ebo_name)) {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
     }
@@ -2276,7 +2289,7 @@ void mglDrawElements(GLMContext ctx, GLenum mode, GLsizei count, GLenum type, co
     cmd.count             = count;
     cmd.indexType         = type;
     cmd.indexBufferOffset = (GLuint)(uintptr_t)indices;
-    cmd.element_buffer_name = mglCurrentElementBufferName(ctx, __func__);
+    cmd.element_buffer_name = ebo_name;
     cmd.instanceCount     = 1;
     mglDrawDispatch(ctx, &cmd);
 }

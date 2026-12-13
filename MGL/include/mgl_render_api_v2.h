@@ -311,6 +311,19 @@ int mglRenderV2IssueEmulatedIndexedDraw(void *renderer_user,
  * All work executes FIFO on r.v2Queue with MGLTimeline synchronization. */
 void *mglRenderV2ExpansionBeginCb(void **out_device, void **out_resources);
 int mglRenderV2ExpansionGetDeviceAndResources(void **out_device, void **out_resources);
+void *mglRenderV2ZeroDummyBuffer64(void);
+int mglRenderV2AcquireScratchBuffer(uint64_t min_bytes,
+                                    int pin_shared,
+                                    void **out_mtl_buffer,
+                                    void **out_cpu_ptr,
+                                    uint64_t *out_capacity,
+                                    uint32_t *out_size_class);
+void mglRenderV2RecycleScratchBuffer(void *mtl_buffer,
+                                     void *cpu_ptr,
+                                     uint64_t capacity,
+                                     uint32_t size_class,
+                                     int pin_shared,
+                                     int already_idle);
 void mglRenderV2ExpansionCommitCb(void *mtl_cb, int wait_for_cpu);
 int mglRenderV2ExpansionBeginRaster(void *mtl_cb,
                                     void *ptvs_fn,

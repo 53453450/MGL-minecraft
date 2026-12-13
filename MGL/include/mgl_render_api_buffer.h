@@ -266,6 +266,14 @@ int mglRenderCreateBuffer(uint64_t length,
                              const char *label,
                              void **buffer_out);
 
+/* Acquire/recycle a CPU-shared staging MTLBuffer from the renderer's shared
+ * buffer pool (falls back to direct allocation/release for oversized lengths).
+ * Recycle expects the GPU to have already finished reading/writing the buffer. */
+int mglRenderAcquireSharedStagingBuffer(uint64_t length,
+                                        uint64_t resource_options,
+                                        void **buffer_out);
+void mglRenderRecycleSharedStagingBuffer(void *buffer);
+
 int mglRenderCreateBufferWithBytes(const void *bytes,
                                       uint64_t length,
                                       uint64_t resource_options,

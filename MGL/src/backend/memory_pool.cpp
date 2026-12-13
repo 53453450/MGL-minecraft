@@ -82,17 +82,18 @@ struct MGLMemoryPool {
 
     MGLMemoryPoolStats stats{};
 
-    void* allocBacking(uint64_t bytes, bool shared, uint8_t** cpu_out) {
+    void* allocBacking(uint64_t bytes, bool shared, uint8_t** cpu_out, bool untracked = true) {
         if (cpu_out) *cpu_out = nullptr;
 #ifndef MGL_MEMORY_POOL_DRY_RUN
         if (mtl_device) {
             auto* dev = static_cast<MTL::Device*>(mtl_device);
-            const MTL::ResourceOptions opts =
+            MTL::ResourceOptions opts =
                 shared ? (MTL::ResourceStorageModeShared |
-                          MTL::ResourceCPUCacheModeDefaultCache |
-                          MTL::ResourceHazardTrackingModeUntracked)
-                       : (MTL::ResourceStorageModePrivate |
-                          MTL::ResourceHazardTrackingModeUntracked);
+                          MTL::ResourceCPUCacheModeDefaultCache)
+                       : MTL::ResourceStorageModePrivate;
+            if (untracked) {
+                opts |= MTL::ResourceHazardTrackingModeUntracked;
+            }
             MTL::Buffer* b = dev->newBuffer(static_cast<NS::UInteger>(bytes), opts);
             if (!b) return nullptr;
             if (shared && cpu_out) {
@@ -267,7 +268,7 @@ bool mglMemoryPoolAcquireBuffer(MGLMemoryPool* pool,
     }
 
     uint8_t* cpu = nullptr;
-    void* mtl_buf = pool->allocBacking(cap, pin_shared, &cpu);
+    void* mtl_buf = pool->allocBacking(cap, pin_shared, &cpu, /*untracked=*/false);
     if (!mtl_buf) return false;
     out_buf->mtl_buffer = mtl_buf;
     out_buf->cpu_ptr = cpu;

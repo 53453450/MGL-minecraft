@@ -3656,6 +3656,8 @@ bool mglValidateDrawFramebuffer(GLMContext ctx)
 {
     if (!(ctx->state.framebuffer))
         return true;
+    if (ctx->fe_state && ctx->fe_state->no_error_context)
+        return true;
     if (mglCheckFramebufferStatus(ctx, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
         ERROR_RETURN_VALUE(GL_INVALID_FRAMEBUFFER_OPERATION, false);
     return true;

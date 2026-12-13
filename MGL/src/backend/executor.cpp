@@ -19,6 +19,7 @@ extern "C" void mglRenderV2NoteEmulatedMSColor(void* command_buffer,
 extern "C" void mglRenderV2FlushEmulatedMSColor(void* command_buffer);
 extern "C" void* mglRenderV2BindBindlessHeap(void* renderer, void* encoder);
 extern "C" uint64_t mglRenderV2BindlessEpoch(void);
+extern "C" int mglRenderV2ActivePassHasVisibility(void);
 
 namespace {
 
@@ -1291,9 +1292,69 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         }
                         break;
                     }
-                    exec->ensureRenderPass(act, op, packets, packet_count, p,
+                    /* Coalesce consecutive full-FBO clears targeting the same
+                     * framebuffer block (e.g. glClearBufferfv(0..N) +
+                     * glClearBufferfi(DEPTH_STENCIL)) into a single RenderPass
+                     * load-action clear instead of N+1 empty TBDR passes. */
+                    MGLPayloadClear merged_clr{};
+                    const MGLPayloadClear* eff_clr = clr;
+                    uint32_t clear_end_p = p;
+                    if (clr && (clr->flags & MGL_CLEAR_FLAG_QUAD_DRAW) == 0u &&
+                        packets[p].kind == MGL_PKT_CLEAR &&
+                        op_list.count == 1u) {
+                        const MGLBlockId fb_blk = op.sv.blk[MGL_BLK_FRAMEBUFFER];
+                        bool merged_any = false;
+                        while (clear_end_p + 1u < packet_count) {
+                            const MGLPacket& next_pkt = packets[clear_end_p + 1u];
+                            if (next_pkt.kind != MGL_PKT_CLEAR ||
+                                next_pkt.sv.blk[MGL_BLK_FRAMEBUFFER] != fb_blk ||
+                                !payload_base ||
+                                next_pkt.payload_offset + sizeof(MGLPayloadClear) > payload_size) {
+                                break;
+                            }
+                            const auto* next_clr = reinterpret_cast<const MGLPayloadClear*>(
+                                payload_base + next_pkt.payload_offset);
+                            if ((next_clr->flags & MGL_CLEAR_FLAG_QUAD_DRAW) != 0u) {
+                                break;
+                            }
+                            if (!merged_any) {
+                                merged_clr = *clr;
+                                merged_any = true;
+                            }
+                            if ((next_clr->clear_mask & 0x4000u) != 0u) {
+                                merged_clr.clear_mask |= 0x4000u;
+                                for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
+                                    if ((next_clr->color_buf_mask & (1u << ci)) != 0u) {
+                                        merged_clr.color_buf_mask |= (1u << ci);
+                                        std::memcpy(merged_clr.color[ci], next_clr->color[ci], sizeof(merged_clr.color[ci]));
+                                        std::memcpy(merged_clr.icolor[ci], next_clr->icolor[ci], sizeof(merged_clr.icolor[ci]));
+                                        std::memcpy(merged_clr.ucolor[ci], next_clr->ucolor[ci], sizeof(merged_clr.ucolor[ci]));
+                                        merged_clr.color_write_mask[ci] = next_clr->color_write_mask[ci];
+                                        merged_clr.color_value_kind[ci] = next_clr->color_value_kind[ci];
+                                    }
+                                }
+                            }
+                            if ((next_clr->clear_mask & 0x0100u) != 0u) {
+                                merged_clr.clear_mask |= 0x0100u;
+                                merged_clr.depth = next_clr->depth;
+                            }
+                            if ((next_clr->clear_mask & 0x0400u) != 0u) {
+                                merged_clr.clear_mask |= 0x0400u;
+                                merged_clr.stencil = next_clr->stencil;
+                                merged_clr.stencil_write_mask = next_clr->stencil_write_mask;
+                            }
+                            ++clear_end_p;
+                            exec->stats.packets_executed++;
+                            exec->stats.ops_executed++;
+                        }
+                        if (merged_any) {
+                            eff_clr = &merged_clr;
+                            p = clear_end_p;
+                        }
+                    }
+                    exec->ensureRenderPass(act, op, packets, packet_count, clear_end_p,
                                            payload_base, payload_size, lookup, block_store,
-                                           fb_data, clr != nullptr, clr);
+                                           fb_data, eff_clr != nullptr, eff_clr);
                     break;
                 }
 
@@ -1836,15 +1897,18 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 case MGL_OP_QUERY_COUNTER: {
                     /* Sample queries require Metal's visibilityResultBuffer to
                      * be attached on MTLRenderPassDescriptor before opening the
-                     * render encoder. Close any open pass on QUERY_BEGIN so
-                     * subsequent draws open a visibility-enabled pass, and also
-                     * close on QUERY_END so we do not call
-                     * setVisibilityResultMode(Disabled, 0) mid-encoder (which
-                     * zeroes slot 0 on Apple Silicon GPUs). */
-                    if ((op.kind == MGL_OP_QUERY_BEGIN || op.kind == MGL_OP_QUERY_END) &&
+                     * render encoder. Only close an open pass on QUERY_BEGIN if
+                     * that pass does NOT already have visibilityResultBuffer
+                     * attached. On QUERY_END (and consecutive queries), keep
+                     * the pass open: slot 0 is reserved as a throwaway sink so
+                     * setVisibilityResultMode(Disabled, 0) never clobbers a
+                     * live query slot. */
+                    if (op.kind == MGL_OP_QUERY_BEGIN &&
                         (op.arg1 == 0x8914u /* GL_SAMPLES_PASSED */ ||
                          op.arg1 == 0x8C2Fu /* GL_ANY_SAMPLES_PASSED */ ||
-                         op.arg1 == 0x8D6Au /* GL_ANY_SAMPLES_PASSED_CONSERVATIVE */)) {
+                         op.arg1 == 0x8D6Au /* GL_ANY_SAMPLES_PASSED_CONSERVATIVE */) &&
+                        exec->active_pass_kind == MGL_PASS_RENDER &&
+                        !mglRenderV2ActivePassHasVisibility()) {
                         exec->closeActivePass();
                     }
                     if (exec->hooks.query_control) {

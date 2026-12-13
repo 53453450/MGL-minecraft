@@ -1343,6 +1343,153 @@ MTL::Texture* v2DepthOnlyColor(MTL::Device* device,
     return tex;
 }
 
+struct V2ScratchTexturePool {
+    struct Key {
+        MTL::Device* device = nullptr;
+        MTL::TextureType type = MTL::TextureType2D;
+        MTL::PixelFormat format = MTL::PixelFormatInvalid;
+        uint32_t width = 0u;
+        uint32_t height = 0u;
+        uint32_t array_length = 1u;
+        uint32_t sample_count = 1u;
+        MTL::TextureUsage usage = MTL::TextureUsageUnknown;
+
+        bool operator==(const Key& o) const noexcept {
+            return device == o.device && type == o.type && format == o.format &&
+                   width == o.width && height == o.height &&
+                   array_length == o.array_length &&
+                   sample_count == o.sample_count && usage == o.usage;
+        }
+    };
+    struct Entry {
+        Key key{};
+        MTL::Texture* tex = nullptr;
+        uint64_t last_use = 0u;
+    };
+
+    static constexpr size_t kMaxEntries = 24u;
+    std::mutex mu;
+    std::vector<Entry> free_list;
+    uint64_t use_clock = 0u;
+
+    MTL::Texture* acquire(MTL::Device* device,
+                          MTL::TextureType type,
+                          MTL::PixelFormat format,
+                          uint32_t width,
+                          uint32_t height,
+                          uint32_t array_length,
+                          uint32_t sample_count,
+                          MTL::TextureUsage usage) {
+        if (!device || width == 0u || height == 0u) return nullptr;
+        if (array_length == 0u) array_length = 1u;
+        if (sample_count == 0u) sample_count = 1u;
+        const Key want{device, type, format, width, height, array_length, sample_count, usage};
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            for (size_t i = free_list.size(); i > 0u; --i) {
+                if (free_list[i - 1u].key == want) {
+                    MTL::Texture* tex = free_list[i - 1u].tex;
+                    free_list[i - 1u] = free_list.back();
+                    free_list.pop_back();
+                    return tex;
+                }
+            }
+        }
+        MTL::TextureDescriptor* desc = MTL::TextureDescriptor::alloc()->init();
+        if (!desc) return nullptr;
+        desc->setTextureType(type);
+        desc->setPixelFormat(format);
+        desc->setWidth(width);
+        desc->setHeight(height);
+        desc->setDepth(1u);
+        desc->setMipmapLevelCount(1u);
+        desc->setArrayLength(array_length);
+        desc->setSampleCount(sample_count);
+        desc->setStorageMode(MTL::StorageModePrivate);
+        desc->setUsage(usage);
+        MTL::Texture* tex = device->newTexture(desc);
+        desc->release();
+        return tex;
+    }
+
+    void recycle(MTL::Texture* tex) {
+        if (!tex) return;
+        Key k{};
+        k.device = tex->device();
+        k.type = tex->textureType();
+        k.format = tex->pixelFormat();
+        k.width = static_cast<uint32_t>(tex->width());
+        k.height = static_cast<uint32_t>(tex->height());
+        k.array_length = static_cast<uint32_t>(tex->arrayLength());
+        k.sample_count = static_cast<uint32_t>(tex->sampleCount());
+        k.usage = tex->usage();
+        std::lock_guard<std::mutex> lk(mu);
+        if (free_list.size() >= kMaxEntries) {
+            size_t victim = 0u;
+            uint64_t oldest = free_list[0u].last_use;
+            for (size_t i = 1u; i < free_list.size(); ++i) {
+                if (free_list[i].last_use < oldest) {
+                    oldest = free_list[i].last_use;
+                    victim = i;
+                }
+            }
+            if (free_list[victim].tex) free_list[victim].tex->release();
+            free_list[victim] = Entry{k, tex, ++use_clock};
+            return;
+        }
+        free_list.push_back(Entry{k, tex, ++use_clock});
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lk(mu);
+        for (auto& e : free_list) {
+            if (e.tex) e.tex->release();
+        }
+        free_list.clear();
+    }
+};
+
+static V2ScratchTexturePool& v2ScratchTexturePool() {
+    static V2ScratchTexturePool* instance = new V2ScratchTexturePool();
+    return *instance;
+}
+
+struct V2ZeroDummy64State {
+    std::mutex mu;
+    MTL::Device* device = nullptr;
+    MTL::Buffer* buf = nullptr;
+
+    MTL::Buffer* get(MTL::Device* dev) {
+        if (!dev) return nullptr;
+        std::lock_guard<std::mutex> lk(mu);
+        if (buf && device == dev) return buf;
+        if (buf) {
+            buf->release();
+            buf = nullptr;
+        }
+        device = dev;
+        buf = dev->newBuffer(64u, MTL::ResourceStorageModeShared);
+        if (buf && buf->contents()) {
+            std::memset(buf->contents(), 0, 64u);
+        }
+        return buf;
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lk(mu);
+        if (buf) {
+            buf->release();
+            buf = nullptr;
+        }
+        device = nullptr;
+    }
+};
+
+static V2ZeroDummy64State& v2ZeroDummy64State() {
+    static V2ZeroDummy64State* instance = new V2ZeroDummy64State();
+    return *instance;
+}
+
 static void v2QueryPoolOnCommandBufferCommitted(uint64_t sig_val);
 
 void* v2BeginCommandBuffer(void* user) {
@@ -1522,13 +1669,17 @@ struct V2QueryRecord {
 };
 
 struct V2QueryPool {
-    static constexpr uint32_t kMaxVisSlots = 4096u;
+    /* Slot 0 is permanently reserved as a throwaway sink for
+     * setVisibilityResultMode(Disabled, 0) mid-encoder on Apple Silicon so
+     * QUERY_END / consecutive queries do not need to split the RenderPass. */
+    static constexpr uint32_t kMaxVisSlots = 8192u;
     std::mutex mutex;
     MTL::Buffer* vis_buf = nullptr;
-    uint32_t next_slot = 0u;
+    uint32_t next_slot = 1u;
 
     /* Encode-thread active sample query state. */
     bool active_sample = false;
+    bool pass_has_vis_buffer = false;
     bool pass_armed_visibility = false;
     uint32_t active_sample_ticket = 0u;
     uint32_t active_sample_target = 0u;
@@ -1550,9 +1701,26 @@ struct V2QueryPool {
                target == 0x8D6Au /* GL_ANY_SAMPLES_PASSED_CONSERVATIVE */;
     }
 
+    uint32_t allocSlotLocked() {
+        if (next_slot == 0u || next_slot >= kMaxVisSlots) next_slot = 1u;
+        const uint32_t slot = next_slot;
+        next_slot = (next_slot + 1u >= kMaxVisSlots) ? 1u : (next_slot + 1u);
+        if (vis_buf) {
+            auto* words = static_cast<uint64_t*>(vis_buf->contents());
+            if (words) words[slot] = 0u;
+        }
+        return slot;
+    }
+
+    bool hasPassVisBuffer() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return pass_has_vis_buffer;
+    }
+
     V2VisibilityBind takeForRenderPass(MTL::Device* device) {
         V2VisibilityBind v;
         std::lock_guard<std::mutex> lock(mutex);
+        pass_has_vis_buffer = false;
         pass_armed_visibility = false;
         if (!active_sample || !device) return v;
         if (!vis_buf) {
@@ -1562,13 +1730,9 @@ struct V2QueryPool {
             std::memset(vis_buf->contents(), 0,
                         static_cast<size_t>(kMaxVisSlots) * sizeof(uint64_t));
         }
-        const uint32_t slot = next_slot % kMaxVisSlots;
-        next_slot = (next_slot + 1u) % kMaxVisSlots;
-        auto* words = static_cast<uint64_t*>(vis_buf->contents());
-        if (words) {
-            words[slot] = 0u;
-        }
+        const uint32_t slot = allocSlotLocked();
         active_sample_slots.push_back(slot);
+        pass_has_vis_buffer = true;
         pass_armed_visibility = true;
         v.buf = vis_buf;
         v.mode = active_sample_mode;
@@ -1579,6 +1743,7 @@ struct V2QueryPool {
 
     void onRenderPassEnded() {
         std::lock_guard<std::mutex> lock(mutex);
+        pass_has_vis_buffer = false;
         pass_armed_visibility = false;
     }
 
@@ -1606,8 +1771,9 @@ struct V2QueryPool {
             vis_buf->release();
             vis_buf = nullptr;
         }
-        next_slot = 0u;
+        next_slot = 1u;
         active_sample = false;
+        pass_has_vis_buffer = false;
         pass_armed_visibility = false;
         active_sample_ticket = 0u;
         active_sample_target = 0u;
@@ -1654,19 +1820,37 @@ void v2QueryControl(void* user,
 
     if (V2QueryPool::isSampleTarget(target)) {
         if (kind == MGL_OP_QUERY_BEGIN) {
-            std::lock_guard<std::mutex> lock(pool.mutex);
-            pool.active_sample = true;
-            pool.active_sample_ticket = query_id;
-            pool.active_sample_target = target;
-            pool.active_sample_mode =
-                (target == 0x8914u /* GL_SAMPLES_PASSED */)
-                    ? static_cast<uint32_t>(MTL::VisibilityResultModeCounting)
-                    : static_cast<uint32_t>(MTL::VisibilityResultModeBoolean);
-            pool.active_sample_slots.clear();
-            V2QueryRecord& rec = pool.records[query_id];
-            rec = V2QueryRecord{};
-            rec.target = target;
-            rec.is_sample = true;
+            bool arm_now = false;
+            uint32_t arm_mode = 0u;
+            uint64_t arm_offset = 0u;
+            {
+                std::lock_guard<std::mutex> lock(pool.mutex);
+                pool.active_sample = true;
+                pool.active_sample_ticket = query_id;
+                pool.active_sample_target = target;
+                pool.active_sample_mode =
+                    (target == 0x8914u /* GL_SAMPLES_PASSED */)
+                        ? static_cast<uint32_t>(MTL::VisibilityResultModeCounting)
+                        : static_cast<uint32_t>(MTL::VisibilityResultModeBoolean);
+                pool.active_sample_slots.clear();
+                V2QueryRecord& rec = pool.records[query_id];
+                rec = V2QueryRecord{};
+                rec.target = target;
+                rec.is_sample = true;
+                if (pool.pass_has_vis_buffer && mtl_encoder != nullptr && pool.vis_buf != nullptr) {
+                    const uint32_t slot = pool.allocSlotLocked();
+                    pool.active_sample_slots.push_back(slot);
+                    pool.pass_armed_visibility = true;
+                    arm_now = true;
+                    arm_mode = pool.active_sample_mode;
+                    arm_offset = static_cast<uint64_t>(slot) * sizeof(uint64_t);
+                }
+            }
+            if (arm_now) {
+                static_cast<MTL::RenderCommandEncoder*>(mtl_encoder)
+                    ->setVisibilityResultMode(
+                        static_cast<MTL::VisibilityResultMode>(arm_mode), arm_offset);
+            }
         } else if (kind == MGL_OP_QUERY_END) {
             bool disable_enc = false;
             {
@@ -2421,8 +2605,199 @@ void v2ClearRectCB(void* user,
         return true;
     };
 
+    /* Fast path: when clearing a single color attachment plus depth and/or
+     * stencil with matching dimensions, sample count, and slice count, merge
+     * color + depth/stencil into ONE RenderCommandEncoder instead of two. */
+    const bool want_c_bit = (clr->clear_mask & 0x4000u /* GL_COLOR_BUFFER_BIT */) != 0u;
+    const bool want_d = (clr->clear_mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) != 0u;
+    const bool want_s = (clr->clear_mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) != 0u &&
+                        (clr->stencil_write_mask & 0xFFu) != 0u;
+    bool color_done = false;
+    bool ds_done = false;
+
+    if (want_c_bit && (want_d || want_s)) {
+        const uint32_t max_c = fb->is_default_fbo ? 1u : MGL_ABI_MAX_COLOR_ATTACHMENTS;
+        uint32_t active_c_count = 0u;
+        uint32_t single_ci = 0u;
+        for (uint32_t ci = 0u; ci < max_c; ++ci) {
+            if ((clr->color_buf_mask & (1u << ci)) == 0u) continue;
+            if ((clr->color_write_mask[ci] & 0xFu) == 0u) continue;
+            if (!fb->is_default_fbo &&
+                ((fb->color_attachment_mask & (1u << ci)) == 0u ||
+                 fb->color[ci].texture_id == MGL_RESOURCE_ID_INVALID)) {
+                continue;
+            }
+            single_ci = ci;
+            ++active_c_count;
+        }
+        if (active_c_count == 1u) {
+            MTL::Texture* ctex = nullptr;
+            uint32_t c_level = 0u, c_layer = 0u;
+            bool c_layered = false;
+            if (fb->is_default_fbo) {
+                ctex = def_c;
+                if (fb->color[0].texture_id != MGL_RESOURCE_ID_INVALID) {
+                    void* obj = mglResourceTableGetObject(res_tbl, fb->color[0].texture_id);
+                    if (obj) ctex = static_cast<MTL::Texture*>(obj);
+                }
+            } else {
+                void* obj = mglResourceTableGetObject(res_tbl, fb->color[single_ci].texture_id);
+                if (obj) {
+                    ctex = static_cast<MTL::Texture*>(obj);
+                    c_level = fb->color[single_ci].level;
+                    c_layer = fb->color[single_ci].layer;
+                    c_layered = fb->color[single_ci].layered != 0u;
+                }
+            }
+            MTL::Texture* dtex = nullptr;
+            MTL::Texture* stex = nullptr;
+            uint32_t d_level = 0u, d_layer = 0u, s_level = 0u, s_layer = 0u;
+            bool d_layered = false, s_layered = false;
+            if (fb->is_default_fbo) {
+                const bool omit_def_d = (fb->is_default_fbo & 2u) != 0u;
+                const bool omit_def_s = (fb->is_default_fbo & 4u) != 0u;
+                if (want_d && !omit_def_d) dtex = def_d;
+                if (want_s && !omit_def_s) stex = def_s;
+            } else {
+                if (want_d && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
+                    if (void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id)) {
+                        dtex = static_cast<MTL::Texture*>(obj);
+                        d_level = fb->depth.level;
+                        d_layer = fb->depth.layer;
+                        d_layered = fb->depth.layered != 0u;
+                    }
+                }
+                if (want_s && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
+                    if (void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id)) {
+                        stex = static_cast<MTL::Texture*>(obj);
+                        s_level = fb->stencil.level;
+                        s_layer = fb->stencil.layer;
+                        s_layered = fb->stencil.layered != 0u;
+                    }
+                }
+            }
+            MTL::Texture* ref_ds = dtex ? dtex : stex;
+            if (ctex && ref_ds) {
+                const bool force_linear = !fb->is_default_fbo
+                    ? ((fb->color[single_ci].pad[1] & (1u << 1)) != 0u)
+                    : ((fb->color[0].pad[1] & (1u << 1)) != 0u);
+                MTL::Texture* cview = v2RetainedColorAttachmentView(ctex, force_linear);
+                if (cview) {
+                    const uint32_t ref_level = dtex ? d_level : s_level;
+                    const uint32_t ref_layer = dtex ? d_layer : s_layer;
+                    const bool ref_layered = dtex ? d_layered : s_layered;
+                    const uint32_t c_tw = static_cast<uint32_t>(cview->width() >> c_level)
+                                              ? static_cast<uint32_t>(cview->width() >> c_level) : 1u;
+                    const uint32_t c_th = static_cast<uint32_t>(cview->height() >> c_level)
+                                              ? static_cast<uint32_t>(cview->height() >> c_level) : 1u;
+                    const uint32_t ds_tw = static_cast<uint32_t>(ref_ds->width() >> ref_level)
+                                               ? static_cast<uint32_t>(ref_ds->width() >> ref_level) : 1u;
+                    const uint32_t ds_th = static_cast<uint32_t>(ref_ds->height() >> ref_level)
+                                               ? static_cast<uint32_t>(ref_ds->height() >> ref_level) : 1u;
+                    uint32_t c_sstart = 0u, c_scount = 1u;
+                    uint32_t ds_sstart = 0u, ds_scount = 1u;
+                    const uint32_t sample_cnt = (*fb).samples;
+                    v2ClearSliceRange(cview, c_level, c_layer, c_layered, sample_cnt, c_sstart, c_scount);
+                    v2ClearSliceRange(ref_ds, ref_level, ref_layer, ref_layered, sample_cnt, ds_sstart, ds_scount);
+                    if (c_tw == ds_tw && c_th == ds_th &&
+                        cview->sampleCount() == ref_ds->sampleCount() &&
+                        c_scount == ds_scount) {
+                        MTL::ScissorRect sc{};
+                        if (!computeScissor(c_tw, c_th, sc)) {
+                            color_done = true;
+                            ds_done = true;
+                        } else {
+                            const uint8_t wmask = clr->color_write_mask[single_ci] & 0xFu;
+                            const MTL::PixelFormat dfmt = dtex ? dtex->pixelFormat() : MTL::PixelFormatInvalid;
+                            const MTL::PixelFormat sfmt = stex ? stex->pixelFormat() : MTL::PixelFormatInvalid;
+                            MTL::RenderPipelineState* pso = v2GetClearPSO(
+                                r->device, cview->pixelFormat(), dfmt, sfmt,
+                                static_cast<uint32_t>(cview->sampleCount()), wmask);
+                            MTL::DepthStencilState* dss = v2GetClearDSS(
+                                r->device, dtex != nullptr, stex != nullptr,
+                                static_cast<uint8_t>(clr->stencil_write_mask & 0xFFu));
+                            if (pso && dss) {
+                                alignas(16) uint8_t cbytes[16];
+                                const uint8_t fmt_kind = v2PixelFormatColorKind(cview->pixelFormat());
+                                if (fmt_kind == 1u) {
+                                    int32_t iv[4];
+                                    if (clr->color_value_kind[single_ci] == 1u) {
+                                        std::memcpy(iv, clr->icolor[single_ci], sizeof(iv));
+                                    } else if (clr->color_value_kind[single_ci] == 2u) {
+                                        for (int k = 0; k < 4; ++k) iv[k] = static_cast<int32_t>(clr->ucolor[single_ci][k]);
+                                    } else {
+                                        for (int k = 0; k < 4; ++k) iv[k] = static_cast<int32_t>(clr->color[single_ci][k]);
+                                    }
+                                    std::memcpy(cbytes, iv, sizeof(cbytes));
+                                } else if (fmt_kind == 2u) {
+                                    uint32_t uv[4];
+                                    if (clr->color_value_kind[single_ci] == 2u) {
+                                        std::memcpy(uv, clr->ucolor[single_ci], sizeof(uv));
+                                    } else if (clr->color_value_kind[single_ci] == 1u) {
+                                        for (int k = 0; k < 4; ++k) uv[k] = static_cast<uint32_t>(clr->icolor[single_ci][k]);
+                                    } else {
+                                        for (int k = 0; k < 4; ++k) uv[k] = static_cast<uint32_t>(clr->color[single_ci][k]);
+                                    }
+                                    std::memcpy(cbytes, uv, sizeof(cbytes));
+                                } else {
+                                    std::memcpy(cbytes, clr->color[single_ci], sizeof(cbytes));
+                                }
+                                const float clear_z = dtex ? static_cast<float>(clr->depth) : 0.0f;
+                                for (uint32_t s = 0u; s < c_scount; ++s) {
+                                    MTL::RenderPassDescriptor* rp =
+                                        MTL::RenderPassDescriptor::alloc()->init();
+                                    if (!rp) break;
+                                    auto* ca = rp->colorAttachments()->object(0);
+                                    v2SetAttachmentTexture(ca, cview, c_level, c_sstart + s);
+                                    ca->setLoadAction(MTL::LoadActionLoad);
+                                    ca->setStoreAction(MTL::StoreActionStore);
+                                    if (dtex) {
+                                        auto* da = rp->depthAttachment();
+                                        v2SetAttachmentTexture(da, dtex, d_level,
+                                                               d_layered ? (ds_sstart + s) : (d_layer + s));
+                                        da->setLoadAction(MTL::LoadActionLoad);
+                                        da->setStoreAction(MTL::StoreActionStore);
+                                    }
+                                    if (stex) {
+                                        auto* sa = rp->stencilAttachment();
+                                        v2SetAttachmentTexture(sa, stex, s_level,
+                                                               s_layered ? (ds_sstart + s) : (s_layer + s));
+                                        sa->setLoadAction(MTL::LoadActionLoad);
+                                        sa->setStoreAction(MTL::StoreActionStore);
+                                    }
+                                    MTL::RenderCommandEncoder* enc = cb->renderCommandEncoder(rp);
+                                    rp->release();
+                                    if (!enc) continue;
+                                    MGLEncoderShadow cshadow{};
+                                    mglEncoderShadowReset(&cshadow, enc);
+                                    mglEncoderShadowSetPSO(&cshadow, pso);
+                                    enc->setDepthStencilState(dss);
+                                    if (stex) {
+                                        enc->setStencilReferenceValue(
+                                            static_cast<uint32_t>(clr->stencil) & 0xFFu);
+                                    }
+                                    enc->setViewport(MTL::Viewport{
+                                        0.0, 0.0, static_cast<double>(c_tw), static_cast<double>(c_th), 0.0, 1.0});
+                                    enc->setScissorRect(sc);
+                                    enc->setVertexBytes(&clear_z, sizeof(clear_z), 0u);
+                                    enc->setFragmentBytes(cbytes, sizeof(cbytes), 0u);
+                                    mglEncoderShadowDrawPrimitives(&cshadow, MTL::PrimitiveTypeTriangle,
+                                                                   0u, 3u, 1u, 0u);
+                                    enc->endEncoding();
+                                }
+                                color_done = true;
+                                ds_done = true;
+                            }
+                        }
+                    }
+                    cview->release();
+                }
+            }
+        }
+    }
+
     /* 1. Color attachments */
-    if ((clr->clear_mask & 0x4000u /* GL_COLOR_BUFFER_BIT */) != 0u) {
+    if (!color_done && want_c_bit) {
         const uint32_t max_c = fb->is_default_fbo ? 1u : MGL_ABI_MAX_COLOR_ATTACHMENTS;
         for (uint32_t ci = 0u; ci < max_c; ++ci) {
             if ((clr->color_buf_mask & (1u << ci)) == 0u) continue;
@@ -2530,10 +2905,7 @@ void v2ClearRectCB(void* user,
     }
 
     /* 2. Depth and/or Stencil attachments */
-    const bool want_d = (clr->clear_mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) != 0u;
-    const bool want_s = (clr->clear_mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) != 0u &&
-                        (clr->stencil_write_mask & 0xFFu) != 0u;
-    if (want_d || want_s) {
+    if (!ds_done && (want_d || want_s)) {
         MTL::Texture* dtex = nullptr;
         MTL::Texture* stex = nullptr;
         uint32_t d_level = 0u, d_layer = 0u;
@@ -2884,20 +3256,15 @@ static MTL::Texture* v2CopyMSPlanesForPostDepth(MTL::BlitCommandEncoder* blit,
     NS::UInteger h = src->height() >> level;
     if (w == 0u) w = 1u;
     if (h == 0u) h = 1u;
-    MTL::TextureDescriptor* desc = MTL::TextureDescriptor::alloc()->init();
-    if (!desc) return nullptr;
-    desc->setTextureType(MTL::TextureType2DArray);
-    desc->setPixelFormat(src->pixelFormat());
-    desc->setWidth(w);
-    desc->setHeight(h);
-    desc->setDepth(1u);
-    desc->setMipmapLevelCount(1u);
-    desc->setSampleCount(1u);
-    desc->setArrayLength(samples);
-    desc->setUsage(MTL::TextureUsageShaderRead | MTL::TextureUsagePixelFormatView);
-    desc->setStorageMode(MTL::StorageModePrivate);
-    MTL::Texture* copy = src->device()->newTexture(desc);
-    desc->release();
+    MTL::Texture* copy = v2ScratchTexturePool().acquire(
+        src->device(),
+        MTL::TextureType2DArray,
+        src->pixelFormat(),
+        static_cast<uint32_t>(w),
+        static_cast<uint32_t>(h),
+        samples,
+        1u,
+        MTL::TextureUsageShaderRead | MTL::TextureUsagePixelFormatView);
     if (!copy) return nullptr;
     for (uint32_t s = 0u; s < samples; ++s) {
         blit->copyFromTexture(src, base_slice + s, level,
@@ -2952,13 +3319,30 @@ void v2PostDepthSnapshotBegin(void* command_buffer,
     V2AutoreleaseScope arp;
     MTL::BlitCommandEncoder* blit = cb->blitCommandEncoder();
     if (!blit) return;
+    MTL::Texture* depth_copy = nullptr;
     if (dtex && out_depth_snap) {
-        *out_depth_snap = v2CopyMSPlanesForPostDepth(
+        depth_copy = v2CopyMSPlanesForPostDepth(
             blit, dtex, fb->depth.layer, fb->depth.level, samples, false);
+        *out_depth_snap = depth_copy;
     }
     if (stex && out_stencil_snap) {
-        *out_stencil_snap = v2CopyMSPlanesForPostDepth(
-            blit, stex, fb->stencil.layer, fb->stencil.level, samples, true);
+        if (depth_copy && stex == dtex &&
+            fb->stencil.layer == fb->depth.layer &&
+            fb->stencil.level == fb->depth.level) {
+            const uint32_t view_pf = mglRenderSampledViewPixelFormat(
+                0x1901u /* GL_STENCIL_INDEX */,
+                static_cast<uint32_t>(depth_copy->pixelFormat()));
+            if (view_pf != 0u) {
+                *out_stencil_snap =
+                    depth_copy->newTextureView(static_cast<MTL::PixelFormat>(view_pf));
+            } else {
+                depth_copy->retain();
+                *out_stencil_snap = depth_copy;
+            }
+        } else {
+            *out_stencil_snap = v2CopyMSPlanesForPostDepth(
+                blit, stex, fb->stencil.layer, fb->stencil.level, samples, true);
+        }
     }
     blit->endEncoding();
 }
@@ -3026,8 +3410,21 @@ void v2PostDepthBind(void* mtl_renc,
 }
 
 void v2PostDepthSnapshotEnd(void* depth_snap, void* stencil_snap) {
-    if (depth_snap) static_cast<MTL::Texture*>(depth_snap)->release();
-    if (stencil_snap) static_cast<MTL::Texture*>(stencil_snap)->release();
+    auto* d = static_cast<MTL::Texture*>(depth_snap);
+    auto* s = static_cast<MTL::Texture*>(stencil_snap);
+    if (s) {
+        if (s == d) {
+            s->release();
+        } else if (MTL::Texture* parent = s->parentTexture()) {
+            const bool same_as_depth = (parent == d);
+            if (!same_as_depth) parent->retain();
+            s->release();
+            if (!same_as_depth) v2ScratchTexturePool().recycle(parent);
+        } else {
+            v2ScratchTexturePool().recycle(s);
+        }
+    }
+    if (d) v2ScratchTexturePool().recycle(d);
 }
 
 void v2EndPass(void* /*user*/, MGLPassKind kind, void* mtl_encoder) {
@@ -3506,7 +3903,9 @@ static MTL::Texture* v2Make2DReadView(MTL::Device* device,
                                       uint32_t level,
                                       uint32_t slice,
                                       uint32_t depth_plane,
-                                      bool force_temp_copy) {
+                                      bool force_temp_copy,
+                                      bool* out_is_scratch = nullptr) {
+    if (out_is_scratch) *out_is_scratch = false;
     if (!device || !src) return nullptr;
     const uint32_t mw = static_cast<uint32_t>(src->width() >> level)
                             ? static_cast<uint32_t>(src->width() >> level)
@@ -3530,26 +3929,18 @@ static MTL::Texture* v2Make2DReadView(MTL::Device* device,
             NS::Range::Make(level, 1u), NS::Range::Make(slice, 1u));
         if (view) return view;
     }
-    /* 3D texture plane or self-blit: copy subresource into a temporary 2D Private texture. */
-    MTL::TextureDescriptor* td = MTL::TextureDescriptor::alloc()->init();
-    if (!td) return nullptr;
+    /* 3D texture plane or self-blit: copy subresource into a pooled 2D Private texture. */
     const uint32_t sc = static_cast<uint32_t>(src->sampleCount());
-    td->setTextureType(sc > 1u ? MTL::TextureType2DMultisample : MTL::TextureType2D);
-    td->setPixelFormat(src->pixelFormat());
-    td->setWidth(mw);
-    td->setHeight(mh);
-    td->setDepth(1u);
-    td->setMipmapLevelCount(1u);
-    td->setArrayLength(1u);
-    td->setSampleCount(sc ? sc : 1u);
-    td->setStorageMode(MTL::StorageModePrivate);
-    td->setUsage(MTL::TextureUsageShaderRead | MTL::TextureUsageRenderTarget);
-    MTL::Texture* tmp = device->newTexture(td);
-    td->release();
+    MTL::Texture* tmp = v2ScratchTexturePool().acquire(
+        device,
+        sc > 1u ? MTL::TextureType2DMultisample : MTL::TextureType2D,
+        src->pixelFormat(),
+        mw, mh, 1u, sc ? sc : 1u,
+        MTL::TextureUsageShaderRead | MTL::TextureUsageRenderTarget);
     if (!tmp) return nullptr;
     MTL::BlitCommandEncoder* benc = cb->blitCommandEncoder();
     if (!benc) {
-        tmp->release();
+        v2ScratchTexturePool().recycle(tmp);
         return nullptr;
     }
     benc->copyFromTexture(src, slice, level,
@@ -3557,6 +3948,7 @@ static MTL::Texture* v2Make2DReadView(MTL::Device* device,
                           MTL::Size::Make(mw, mh, 1u),
                           tmp, 0u, 0u, MTL::Origin::Make(0u, 0u, 0u));
     benc->endEncoding();
+    if (out_is_scratch) *out_is_scratch = true;
     return tmp;
 }
 
@@ -3609,26 +4001,18 @@ static MTL::Texture* v2ResolveColorMSATo2D(MTL::Device* device,
     const MTL::PixelFormat fmt = src->pixelFormat();
     const uint8_t kind = v2PixelFormatColorKind(fmt);
 
-    MTL::TextureDescriptor* td = MTL::TextureDescriptor::alloc()->init();
-    if (!td) return nullptr;
-    td->setTextureType(MTL::TextureType2D);
-    td->setPixelFormat(fmt);
-    td->setWidth(mw);
-    td->setHeight(mh);
-    td->setDepth(1u);
-    td->setMipmapLevelCount(1u);
-    td->setArrayLength(1u);
-    td->setSampleCount(1u);
-    td->setStorageMode(MTL::StorageModePrivate);
-    td->setUsage(MTL::TextureUsageRenderTarget | MTL::TextureUsageShaderRead);
-    MTL::Texture* resolved = device->newTexture(td);
-    td->release();
+    MTL::Texture* resolved = v2ScratchTexturePool().acquire(
+        device,
+        MTL::TextureType2D,
+        fmt,
+        mw, mh, 1u, 1u,
+        MTL::TextureUsageRenderTarget | MTL::TextureUsageShaderRead);
     if (!resolved) return nullptr;
 
     if (!is_emul_ms && src->sampleCount() > 1u) {
         if (kind == 0u) {
             MTL::RenderPassDescriptor* rp = MTL::RenderPassDescriptor::alloc()->init();
-            if (!rp) { resolved->release(); return nullptr; }
+            if (!rp) { v2ScratchTexturePool().recycle(resolved); return nullptr; }
             auto* ca = rp->colorAttachments()->object(0);
             ca->setTexture(src);
             ca->setLevel(level);
@@ -3646,9 +4030,9 @@ static MTL::Texture* v2ResolveColorMSATo2D(MTL::Device* device,
         MTL::RenderPipelineState* pso = v2GetBlitPSO(
             device, kind == 1u ? 3u : 4u, fmt,
             MTL::PixelFormatInvalid, MTL::PixelFormatInvalid);
-        if (!pso) { resolved->release(); return nullptr; }
+        if (!pso) { v2ScratchTexturePool().recycle(resolved); return nullptr; }
         MTL::RenderPassDescriptor* rp = MTL::RenderPassDescriptor::alloc()->init();
-        if (!rp) { resolved->release(); return nullptr; }
+        if (!rp) { v2ScratchTexturePool().recycle(resolved); return nullptr; }
         auto* ca = rp->colorAttachments()->object(0);
         ca->setTexture(resolved);
         ca->setLoadAction(MTL::LoadActionDontCare);
@@ -3686,9 +4070,9 @@ static MTL::Texture* v2ResolveColorMSATo2D(MTL::Device* device,
         MTL::RenderPipelineState* pso = v2GetBlitPSO(
             device, 6u /* emul_ms_resolve */, fmt,
             MTL::PixelFormatInvalid, MTL::PixelFormatInvalid);
-        if (!pso) { resolved->release(); return nullptr; }
+        if (!pso) { v2ScratchTexturePool().recycle(resolved); return nullptr; }
         MTL::RenderPassDescriptor* rp = MTL::RenderPassDescriptor::alloc()->init();
-        if (!rp) { resolved->release(); return nullptr; }
+        if (!rp) { v2ScratchTexturePool().recycle(resolved); return nullptr; }
         auto* ca = rp->colorAttachments()->object(0);
         ca->setTexture(resolved);
         ca->setLoadAction(MTL::LoadActionDontCare);
@@ -3715,7 +4099,7 @@ static MTL::Texture* v2ResolveColorMSATo2D(MTL::Device* device,
         return resolved;
     }
 
-    resolved->release();
+    v2ScratchTexturePool().recycle(resolved);
     return nullptr;
 }
 
@@ -3924,8 +4308,9 @@ void v2BlitFramebufferCB(void* user,
                     continue;
                 }
 
+                bool src_2d_scratch = false;
                 MTL::Texture* src_2d = v2Make2DReadView(
-                    r->device, cb, eff_src, eff_level, eff_slice, eff_dp, same_subres);
+                    r->device, cb, eff_src, eff_level, eff_slice, eff_dp, same_subres, &src_2d_scratch);
                 if (!src_2d) continue;
 
                 const uint8_t dst_kind = v2PixelFormatColorKind(c_dst->pixelFormat());
@@ -4021,10 +4406,11 @@ void v2BlitFramebufferCB(void* user,
                         }
                     }
                 }
-                src_2d->release();
+                if (src_2d_scratch) v2ScratchTexturePool().recycle(src_2d);
+                else src_2d->release();
             }
 
-            if (cached_resolved) cached_resolved->release();
+            if (cached_resolved) v2ScratchTexturePool().recycle(cached_resolved);
         }
     }
 
@@ -4091,20 +4477,12 @@ void v2BlitFramebufferCB(void* user,
                 uint32_t res_level = dsub.level;
                 uint32_t res_slice = dsub.slice;
                 if (!full_same) {
-                    MTL::TextureDescriptor* td = MTL::TextureDescriptor::alloc()->init();
-                    if (!td) return;
-                    td->setTextureType(MTL::TextureType2D);
-                    td->setPixelFormat(src->pixelFormat());
-                    td->setWidth(src_w);
-                    td->setHeight(src_h);
-                    td->setDepth(1u);
-                    td->setMipmapLevelCount(1u);
-                    td->setArrayLength(1u);
-                    td->setSampleCount(1u);
-                    td->setStorageMode(MTL::StorageModePrivate);
-                    td->setUsage(MTL::TextureUsageRenderTarget | MTL::TextureUsageShaderRead);
-                    tmp_resolved = r->device->newTexture(td);
-                    td->release();
+                    tmp_resolved = v2ScratchTexturePool().acquire(
+                        r->device,
+                        MTL::TextureType2D,
+                        src->pixelFormat(),
+                        src_w, src_h, 1u, 1u,
+                        MTL::TextureUsageRenderTarget | MTL::TextureUsageShaderRead);
                     if (!tmp_resolved) return;
                     target_res = tmp_resolved;
                     res_level = 0u;
@@ -4157,7 +4535,7 @@ void v2BlitFramebufferCB(void* user,
             };
             if (!mglClipBlitAxis(&axis_x, static_cast<double>(src_w), static_cast<double>(dst_w)) ||
                 !mglClipBlitAxis(&axis_y, static_cast<double>(src_h), static_cast<double>(dst_h))) {
-                if (tmp_resolved) tmp_resolved->release();
+                if (tmp_resolved) v2ScratchTexturePool().recycle(tmp_resolved);
                 return;
             }
 
@@ -4178,7 +4556,7 @@ void v2BlitFramebufferCB(void* user,
                     axis_x.dst0, axis_x.dst1, axis_y.dst0, axis_y.dst1,
                     src_w, src_h, dst_w, dst_h,
                     force_scaled, 0, 0, &plan) != 0) {
-                if (tmp_resolved) tmp_resolved->release();
+                if (tmp_resolved) v2ScratchTexturePool().recycle(tmp_resolved);
                 return;
             }
             const int src_gl_order = src_is_default ? 0 : 1;
@@ -4216,13 +4594,14 @@ void v2BlitFramebufferCB(void* user,
                         benc->endEncoding();
                     }
                 }
-                if (tmp_resolved) tmp_resolved->release();
+                if (tmp_resolved) v2ScratchTexturePool().recycle(tmp_resolved);
                 return;
             }
 
             if ((do_depth || do_stencil) && eff_src->sampleCount() <= 1u && dst->sampleCount() <= 1u) {
+                bool src_2d_scratch = false;
                 MTL::Texture* src_2d = v2Make2DReadView(
-                    r->device, cb, eff_src, eff_level, eff_slice, eff_dp, same_subres);
+                    r->device, cb, eff_src, eff_level, eff_slice, eff_dp, same_subres, &src_2d_scratch);
                 if (src_2d) {
                     const bool packed_dst = v2IsPackedDepthStencilFormat(dst->pixelFormat());
                     double uv_src_min_y = plan.src_min_y;
@@ -4361,10 +4740,11 @@ void v2BlitFramebufferCB(void* user,
                             }
                         }
                     }
-                    src_2d->release();
+                    if (src_2d_scratch) v2ScratchTexturePool().recycle(src_2d);
+                    else src_2d->release();
                 }
             }
-            if (tmp_resolved) tmp_resolved->release();
+            if (tmp_resolved) v2ScratchTexturePool().recycle(tmp_resolved);
         };
 
         if (!d_done && !s_done && d_src == s_src && d_dst == s_dst &&
@@ -5483,6 +5863,8 @@ void mglRenderV2ShutdownLocked(mgl::Renderer& renderer) {
     v2PipelineCache().clear();
     v2ProgramRegistry().clear();
     v2DepthStencilCache().clear();
+    v2ScratchTexturePool().clear();
+    v2ZeroDummy64State().clear();
     {
         V2FramePaceState& fp = v2FramePaceState();
         std::lock_guard<std::mutex> flk(fp.mu);
@@ -5514,6 +5896,10 @@ void mglRenderV2SetActiveContext(void* ctx) {
 
 void* mglRenderV2ActiveContext(void) {
     return g_v2_active_context.load(std::memory_order_acquire);
+}
+
+int mglRenderV2ActivePassHasVisibility(void) {
+    return v2QueryPool().hasPassVisBuffer() ? 1 : 0;
 }
 
 void* mglRenderV2DeviceHandle(void) {
@@ -8441,6 +8827,93 @@ int mglRenderV2ExpansionBeginNativeTess(void* mtl_cb,
         tess_gen_spacing, tess_gen_vertex_order,
         prog_block, fb_block, blend_block, raster_block, ds_block, vp_block,
         res_block, uni_block, misc_block, 3u /* Triangles */, -1, out_renc);
+}
+
+void* mglRenderV2ZeroDummyBuffer64(void) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    MTL::Device* dev = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        dev = r.device;
+    }
+    return v2ZeroDummy64State().get(dev);
+#else
+    return nullptr;
+#endif
+}
+
+int mglRenderV2AcquireScratchBuffer(uint64_t min_bytes,
+                                    int pin_shared,
+                                    void** out_mtl_buffer,
+                                    void** out_cpu_ptr,
+                                    uint64_t* out_capacity,
+                                    uint32_t* out_size_class) {
+    if (out_mtl_buffer) *out_mtl_buffer = nullptr;
+    if (out_cpu_ptr) *out_cpu_ptr = nullptr;
+    if (out_capacity) *out_capacity = 0u;
+    if (out_size_class) *out_size_class = 0u;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (!out_mtl_buffer) return 0;
+    if (min_bytes == 0u) min_bytes = 64u;
+    mgl::Renderer& r = mgl::renderer();
+    MGLV2Runtime* rt = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        rt = r.v2Runtime;
+    }
+    MGLMemoryPool* pool = rt ? mglV2RuntimeMemoryPool(rt) : nullptr;
+    MGLTimeline* tl = rt ? mglV2RuntimeTimeline(rt) : nullptr;
+    if (!pool) return 0;
+    const MGLTimelineValue completed = tl ? mglTimelineCompletedValue(tl) : 0u;
+    MGLPoolBuffer pb{};
+    if (!mglMemoryPoolAcquireBuffer(pool, min_bytes, pin_shared != 0, completed, &pb) ||
+        !pb.mtl_buffer) {
+        return 0;
+    }
+    *out_mtl_buffer = pb.mtl_buffer;
+    if (out_cpu_ptr) *out_cpu_ptr = pb.cpu_ptr;
+    if (out_capacity) *out_capacity = pb.capacity;
+    if (out_size_class) *out_size_class = pb.size_class;
+    return 1;
+#else
+    (void)min_bytes; (void)pin_shared;
+    return 0;
+#endif
+}
+
+void mglRenderV2RecycleScratchBuffer(void* mtl_buffer,
+                                     void* cpu_ptr,
+                                     uint64_t capacity,
+                                     uint32_t size_class,
+                                     int pin_shared,
+                                     int already_idle) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (!mtl_buffer) return;
+    mgl::Renderer& r = mgl::renderer();
+    MGLV2Runtime* rt = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        rt = r.v2Runtime;
+    }
+    MGLMemoryPool* pool = rt ? mglV2RuntimeMemoryPool(rt) : nullptr;
+    if (!pool) {
+        static_cast<MTL::Buffer*>(mtl_buffer)->release();
+        return;
+    }
+    MGLPoolBuffer pb{};
+    pb.mtl_buffer = mtl_buffer;
+    pb.cpu_ptr = static_cast<uint8_t*>(cpu_ptr);
+    pb.capacity = capacity;
+    pb.size_class = size_class;
+    pb.is_shared = (pin_shared != 0);
+    const MGLTimelineValue retire_after =
+        already_idle ? 0u : g_v2_last_committed_tl.load(std::memory_order_acquire);
+    mglMemoryPoolRecycleBuffer(pool, &pb, retire_after);
+#else
+    (void)mtl_buffer; (void)cpu_ptr; (void)capacity; (void)size_class;
+    (void)pin_shared; (void)already_idle;
+#endif
 }
 
 void mglRenderV2ExpansionEndRaster(void* mtl_cb, void* mtl_renc, int wait_for_cpu) {
