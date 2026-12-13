@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
 /* Auto-generated unimplemented legacy GL stubs from gl.xml (sha256=5dd1a3bcf16a9ec7) + scripts/api_manifest.json. */
-/* Do not edit by hand; regenerate via scripts/gen_gl_api_v2.py --write */
+/* Do not edit by hand; regenerate via scripts/gen_gl_api.py --write */
 
 #include "mgl.h"
 

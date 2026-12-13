@@ -63,7 +63,7 @@
 #include "mgl_render_api_command.h"
 #include "mgl_ports_present.h"
 #include "mgl_draw_issue.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 
 extern void mglLogRenderPassLifecycle(const char *tag, uint64_t call,
                                       GLMContext ctx, void *commandBufferOwner,
@@ -83,7 +83,7 @@ extern void mglPlatformShellSetDrawable(void *renderer, void *drawable);
 extern MGLSizeValue mglPlatformShellApplyPendingDrawableSize(void *renderer);
 extern void mglRendererNextDrawable(void *renderer);
 extern void mglRendererPrefetchNextDrawable(void *renderer);
-extern void *mglRenderV2DeviceHandle(void);
+extern void *mglRenderDeviceHandle(void);
 extern int mglPlatformShellStartGpuCapture(void *renderer, void *device, const char *out_path);
 extern void mglPlatformShellStopGpuCapture(void *renderer);
 
@@ -115,7 +115,7 @@ static void mglPlatformShellOnSwapCaptureTick(void *renderer)
     ++s_swap_count;
 
     if (s_capturing) {
-        mglRenderV2Drain();
+        mglRenderDrain();
         mglPlatformShellStopGpuCapture(renderer);
         s_capturing = 0;
         fprintf(stderr, "MGL CAPTURE: saved 1-frame gputrace to %s (swap=%llu)\n",
@@ -133,10 +133,10 @@ static void mglPlatformShellOnSwapCaptureTick(void *renderer)
     }
     if (!should_start) return;
 
-    void *device = mglRenderV2DeviceHandle();
+    void *device = mglRenderDeviceHandle();
     if (!device) return;
 
-    mglRenderV2Drain();
+    mglRenderDrain();
     if (mglPlatformShellStartGpuCapture(renderer, device, s_out_path)) {
         s_capturing = 1;
         fprintf(stderr, "MGL CAPTURE: started 1-frame gputrace -> %s (swap=%llu)\n",
@@ -240,7 +240,7 @@ static int mglPdPresentTryBody(void *renderer, void *rawCtx)
                 (unsigned long)currentDrawableInfo.pixel_format);
     }
 
-    mglRenderV2SetDefaultFramebufferTextures(
+    mglRenderSetDefaultFramebufferTextures(
         currentDrawableTexture,
         mglPdDepthTextureFor(commandState),
         mglPdStencilTextureFor(commandState));
@@ -392,7 +392,7 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
     }
 
     if (shouldPresent) {
-        uint64_t v2SwapWaitTl = mglRenderV2FlushCpuAndGetTimeline();
+        uint64_t swapWaitTl = mglRenderFlushCpuAndGetTimeline();
 
 
         mglRendererEndRenderEncodingLocked(renderer);
@@ -419,8 +419,8 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
                     "MGL ERROR: Failed to obtain writable command buffer in mtlSwapBuffers\n");
             return;
         }
-        if (v2SwapWaitTl > 0u && activeCtx) {
-            mglRenderEncodeWaitTimeline(activeCtx, v2SwapWaitTl);
+        if (swapWaitTl > 0u && activeCtx) {
+            mglRenderEncodeWaitTimeline(activeCtx, swapWaitTl);
         }
 
         const int swapInterval = areas.swap_interval;
@@ -573,7 +573,7 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
              * only when FBO 0 is first written/blitted, avoiding holding a
              * drawable across the entire next frame. */
             mglPlatformShellSetDrawable(renderer, NULL);
-            mglRenderV2SetDefaultFramebufferColorTexture(NULL);
+            mglRenderSetDefaultFramebufferColorTexture(NULL);
             if (traceSwap) {
                 mglTraceLog(
                     "MGL TRACE swap.nextDrawable.deferred call=%llu stage=post_commit swapInterval=%d",
@@ -586,7 +586,7 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
             return;
         }
         mglRendererSetDefaultDrawableWritten(renderer, 0);
-    mglRenderV2ThrottleFramePacing();
+    mglRenderThrottleFramePacing();
     mglPlatformShellOnSwapCaptureTick(renderer);
         mglContextMarkFeDirty(areas.ctx,
                               MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE);
@@ -628,13 +628,13 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
     }
 }
 
-/* Single-queue v2 SwapBuffers fast path: presents directly on v2Queue via
+/* Single-queue v2 SwapBuffers fast path: presents directly on packetQueue via
  * MGL_PKT_PRESENT without draining MGLEncodeThread or opening a second legacy
  * MTLCommandBuffer / cross-queue MTLSharedEvent hop.
  * Returns: 0 = fall back to dual-queue swap, 1 = present queued, 2 = skipPresent. */
-int mglRenderPassTryV2SwapBegin(void *renderer, GLMContext glm_ctx)
+int mglRenderPassSwapBegin(void *renderer, GLMContext glm_ctx)
 {
-    if (!renderer || !glm_ctx || !mglRenderV2OwnsPresent()) {
+    if (!renderer || !glm_ctx || !mglRenderOwnsPresent()) {
         return 0;
     }
     MGLRendererStateView areas;
@@ -686,11 +686,11 @@ int mglRenderPassTryV2SwapBegin(void *renderer, GLMContext glm_ctx)
     if (!tex) {
         return 0;
     }
-    mglRenderV2SetPendingPresentDrawable(drawable);
+    mglRenderSetPendingPresentDrawable(drawable);
     return 1;
 }
 
-void mglRenderPassTryV2SwapFinish(void *renderer, GLMContext glm_ctx, int skip_present)
+void mglRenderPassSwapFinish(void *renderer, GLMContext glm_ctx, int skip_present)
 {
     if (!renderer || !glm_ctx) return;
     MGLRendererStateView areas;
@@ -701,20 +701,20 @@ void mglRenderPassTryV2SwapFinish(void *renderer, GLMContext glm_ctx, int skip_p
          * the next frame's first default-FBO write/blit (Apple Metal best
          * practice for both VSync and unlocked modes). */
         mglPlatformShellSetDrawable(renderer, NULL);
-        mglRenderV2SetDefaultFramebufferColorTexture(NULL);
+        mglRenderSetDefaultFramebufferColorTexture(NULL);
     }
     (void)swapInterval;
     mglRendererSetDefaultDrawableWritten(renderer, 0);
-    mglRenderV2ThrottleFramePacing();
+    mglRenderThrottleFramePacing();
     mglPlatformShellOnSwapCaptureTick(renderer);
     if (mglPerfSummaryEnabled()) {
         const double now = mglTraceNowSeconds();
-        static _Atomic double s_last_v2_swap_time = 0.0;
+        static _Atomic double s_last_swap_time = 0.0;
         double interval = 0.0;
         const double prev =
-            atomic_load_explicit(&s_last_v2_swap_time, memory_order_relaxed);
+            atomic_load_explicit(&s_last_swap_time, memory_order_relaxed);
         if (prev > 0.0) interval = (now - prev) * 1000.0;
-        atomic_store_explicit(&s_last_v2_swap_time, now, memory_order_relaxed);
+        atomic_store_explicit(&s_last_swap_time, now, memory_order_relaxed);
         mglPrintPerfSummary(interval);
         mglResetPerfCounters();
     }

@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
 /*
- * v2_gs.cpp
+ * mgl_gs_mesh.cpp
  * MGL - Pure-v2 general AIR 2.9 Metal Mesh Shader Geometry Shader executor.
  *
  * Runs VS capture (or accepts TES handoff) -> single-pass AIR 2.9 Metal Mesh
  * Render Pipeline (MTLMeshRenderPipelineDescriptor + drawMeshThreadgroups)
- * directly on r.v2Queue using synced v2 MGLBlock* state, with optional ordered
+ * directly on r.packetQueue using synced v2 MGLBlock* state, with optional ordered
  * XFB scatter (gs_xfb_scatter aux kernel) and GS/XFB query recording.
  * Zero Compute GS, zero passthrough VS, zero legacy ProcessGLState.
  */
@@ -15,7 +15,7 @@
 #include <Metal/Metal.hpp>
 #endif
 
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 
 #include "encoder_shadow.h"
 #include "mgl_air_gs_abi.h"
@@ -71,25 +71,25 @@ BufferBaseTarget *mglContextXFBBufferBinding(GLMContext ctx, unsigned index);
 
 namespace {
 
-struct V2GsAutoreleaseScope {
+struct GsAutoreleaseScope {
     NS::AutoreleasePool *pool;
-    V2GsAutoreleaseScope() : pool(NS::AutoreleasePool::alloc()->init()) {}
-    ~V2GsAutoreleaseScope() { if (pool) pool->release(); }
+    GsAutoreleaseScope() : pool(NS::AutoreleasePool::alloc()->init()) {}
+    ~GsAutoreleaseScope() { if (pool) pool->release(); }
 };
 
-struct V2GsScatterCache {
+struct GsScatterCache {
     std::mutex mutex;
     MTL::ComputePipelineState *scatter_pso = nullptr;
 };
 
-V2GsScatterCache &gsScatterCache() {
-    static V2GsScatterCache *s = new V2GsScatterCache();
+GsScatterCache &gsScatterCache() {
+    static GsScatterCache *s = new GsScatterCache();
     return *s;
 }
 
 static MTL::ComputePipelineState *gsGetOrCreateScatterPSO(MTL::Device *device) {
     if (!device) return nullptr;
-    V2GsScatterCache &c = gsScatterCache();
+    GsScatterCache &c = gsScatterCache();
     {
         std::lock_guard<std::mutex> lk(c.mutex);
         if (c.scatter_pso) return c.scatter_pso;
@@ -499,7 +499,7 @@ static bool isCoreGsSlot(uint16_t slot) {
 
 } // namespace
 
-struct V2GsScratchBuf {
+struct GsScratchBuf {
     void *mtl = nullptr;
     void *cpu = nullptr;
     uint64_t cap = 0u;
@@ -511,25 +511,25 @@ struct V2GsScratchBuf {
     }
     bool acquire(uint64_t bytes) {
         release(false);
-        return mglRenderV2AcquireScratchBuffer(
+        return mglRenderAcquireScratchBuffer(
                    bytes ? bytes : 64u, 1, &mtl, &cpu, &cap, &cls) != 0 &&
                mtl != nullptr;
     }
     void release(bool idle = false) {
         if (mtl) {
-            mglRenderV2RecycleScratchBuffer(mtl, cpu, cap, cls, 1, idle ? 1 : 0);
+            mglRenderRecycleScratchBuffer(mtl, cpu, cap, cls, 1, idle ? 1 : 0);
             mtl = nullptr;
             cpu = nullptr;
             cap = 0u;
             cls = 0u;
         }
     }
-    ~V2GsScratchBuf() { release(false); }
+    ~GsScratchBuf() { release(false); }
 };
 
-extern "C" int mglRenderV2ExecuteGeneralGs(
+extern "C" int mglRenderExecuteGeneralGs(
     void *ctx_void,
-    const MGLV2ExpansionBlocks *blocks,
+    const MGLExpansionBlocks *blocks,
     void *vs_program,
     void *gs_program,
     void *fs_program,
@@ -556,16 +556,16 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
     if (!pending_tes_input && !vs) return 0;
     if (instances == 0u) instances = 1u;
 
-    const bool trace = (std::getenv("MGL_V2_GS_TRACE") != nullptr);
+    const bool trace = (std::getenv("MGL_GS_TRACE") != nullptr);
     GLenum gsInMode = GL_TRIANGLES, gsOutMode = GL_TRIANGLE_STRIP;
     uint32_t outPrim = 3u;
     gsNormalizeTopology(gs, &gsInMode, &gsOutMode, &outPrim);
     if (!pending_tes_input && !gsInputModeAccepts(gsInMode, static_cast<GLenum>(gl_mode))) {
-        if (trace) std::fprintf(stderr, "[V2_GS] reject mode gsIn=0x%x gl=0x%x\n", gsInMode, gl_mode);
+        if (trace) std::fprintf(stderr, "[GS_MESH] reject mode gsIn=0x%x gl=0x%x\n", gsInMode, gl_mode);
         return 0;
     }
 
-    V2GsAutoreleaseScope arp;
+    GsAutoreleaseScope arp;
 
     /* Ensure the compiled AIR 2.9 Metal Mesh GS function exists. */
     char fnErr[256] = {0};
@@ -575,7 +575,7 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
     auto *gsFn = static_cast<MTL::Function *>(gsFnRaw);
     if (!gsFn || gsFn->functionType() != MTL::FunctionTypeMesh) {
         if (trace) {
-            std::fprintf(stderr, "[V2_GS] fail: gsFn=%p type=%d err=%s\n",
+            std::fprintf(stderr, "[GS_MESH] fail: gsFn=%p type=%d err=%s\n",
                          (void *)gsFn, gsFn ? (int)gsFn->functionType() : -1, fnErr);
         }
         return 0;
@@ -583,7 +583,7 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
 
     void *dev_raw = nullptr;
     void *res_raw = nullptr;
-    if (!mglRenderV2ExpansionGetDeviceAndResources(&dev_raw, &res_raw) ||
+    if (!mglRenderExpansionGetDeviceAndResources(&dev_raw, &res_raw) ||
         !dev_raw || !res_raw) {
         return 0;
     }
@@ -604,7 +604,7 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
 
     MGLAIRGSGatherParams gparams{};
     std::memset(&gparams, 0, sizeof(gparams));
-    V2GsScratchBuf gatherScratch;
+    GsScratchBuf gatherScratch;
     MTL::Buffer *gatherBuf = nullptr;
     uint32_t gatherPrims = 0u;
     uint32_t gatherMaxIdx = 0u;
@@ -683,15 +683,15 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
                                       base_instance, &capPlan)) {
             return 1;
         }
-        void *capRaw = mglRenderV2RunVsCapture(
+        void *capRaw = mglRenderRunVsCapture(
             vs, static_cast<uint32_t>(MGL_VARIANT_TESS_CAPTURE),
             vtx, rb, uni, pblk,
             capPlan.capture_size, capPlan.params, static_cast<uint32_t>(sizeof(capPlan.params)),
             indexed, capFirst, static_cast<uint32_t>(count),
             index_type, index_offset, base_vertex,
-            instances, base_instance, 0u /* GPU FIFO on r.v2Queue */);
+            instances, base_instance, 0u /* GPU FIFO on r.packetQueue */);
         if (!capRaw) {
-            if (trace) std::fprintf(stderr, "[V2_GS] fail: capRaw=NULL\n");
+            if (trace) std::fprintf(stderr, "[GS_MESH] fail: capRaw=NULL\n");
             return 1;
         }
         inputBuf = static_cast<MTL::Buffer *>(capRaw);
@@ -740,14 +740,14 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
     gparams.vp_height = (vp && vp->viewports[0].height > 0.0f)
         ? vp->viewports[0].height : static_cast<float>(fb && fb->height ? fb->height : 1u);
 
-    MTL::Buffer *dummyBuf = static_cast<MTL::Buffer *>(mglRenderV2ZeroDummyBuffer64());
+    MTL::Buffer *dummyBuf = static_cast<MTL::Buffer *>(mglRenderZeroDummyBuffer64());
     if (!dummyBuf) {
         if (inputOwned && inputBuf) inputBuf->release();
         return 1;
     }
 
-    V2GsScratchBuf outputScratch;
-    V2GsScratchBuf countsScratch;
+    GsScratchBuf outputScratch;
+    GsScratchBuf countsScratch;
     MTL::Buffer *outputBuf = nullptr;
     MTL::Buffer *countsBuf = nullptr;
     if (xfbActive) {
@@ -778,10 +778,10 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
     Buffer *bufDstGl[MGL_AIR_GS_MAX_STREAMS] = {};
     MTL::Buffer *bufDstMtl[MGL_AIR_GS_MAX_STREAMS] = {};
 
-    V2GsScratchBuf xfbTempScratch;
-    V2GsScratchBuf xfbVisScratch;
-    V2GsScratchBuf xfbOffScratch;
-    V2GsScratchBuf xfbWrScratch;
+    GsScratchBuf xfbTempScratch;
+    GsScratchBuf xfbVisScratch;
+    GsScratchBuf xfbOffScratch;
+    GsScratchBuf xfbWrScratch;
     MTL::Buffer *xfbTempBuf = nullptr;
     MTL::Buffer *xfbVisBuf = nullptr;
     MTL::Buffer *xfbOffBuf = nullptr;
@@ -794,7 +794,7 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
             if (scatterParams.buffers[b].stride == 0u) continue;
             BufferBaseTarget *slot = mglContextXFBBufferBinding(ctx, b);
             if (!slot || !slot->buf) continue;
-            const uint32_t rid = mglRenderBufferEnsureV2ResourceId(slot->buf);
+            const uint32_t rid = mglRenderBufferEnsureResourceId(slot->buf);
             auto *mtl = rid ? static_cast<MTL::Buffer *>(mglResourceTableGetObject(res_tbl, rid)) : nullptr;
             if (!mtl) continue;
             const uint64_t mtlLen = static_cast<uint64_t>(mtl->length());
@@ -849,7 +849,7 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
         xfbMeta.stream[s].capture_base = static_cast<uint32_t>(bufPhysBase[s]);
         xfbMeta.buffer_stream[s] = xfbActive ? scatterParams.buffer_stream[s] : MGL_AIR_GS_XFB_NO_STREAM;
     }
-    V2GsScratchBuf xfbMetaScratch;
+    GsScratchBuf xfbMetaScratch;
     MTL::Buffer *xfbMetaBuf = nullptr;
     if (xfbMetaScratch.acquire(sizeof(xfbMeta)) && xfbMetaScratch.contents()) {
         std::memcpy(xfbMetaScratch.contents(), &xfbMeta, sizeof(xfbMeta));
@@ -866,7 +866,7 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
         : 0ull;
     const uint64_t meshKey = gsUnique ^ (reinterpret_cast<uintptr_t>(gsFn) * 0x9E3779B97F4A7C15ull);
     const bool needCpuWait = xfbActive || hasQueries;
-    const bool isEmulMS = fb && mglRenderV2FramebufferIsEmulatedMS(res_tbl, fb) != 0;
+    const bool isEmulMS = fb && mglRenderFramebufferIsEmulatedMS(res_tbl, fb) != 0;
     const uint32_t msSamples = (isEmulMS && (*fb).samples > 1u) ? (*fb).samples : 1u;
     bool anyLayered = false;
     if (isEmulMS) {
@@ -893,7 +893,7 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
                     MGL_AIR_GS_FLAG_MS_LAYERED | ((sampleIdx & 0xFu) << 8u);
             } else {
                 fbSample = *fb;
-                mglRenderV2FramebufferShiftSampleSlice(res_tbl, &fbSample, sampleIdx);
+                mglRenderFramebufferShiftSampleSlice(res_tbl, &fbSample, sampleIdx);
                 fbUse = &fbSample;
             }
             if (sampleIdx > 0u) {
@@ -901,9 +901,9 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
                     ~(MGL_AIR_GS_FLAG_XFB_ACTIVE | MGL_AIR_GS_FLAG_QUERY_ACTIVE);
             }
         }
-        void *cb_r_raw = mglRenderV2ExpansionBeginCb(nullptr, nullptr);
+        void *cb_r_raw = mglRenderExpansionBeginCb(nullptr, nullptr);
         void *renc_raw = nullptr;
-        if (cb_r_raw && xfbMetaBuf && mglRenderV2ExpansionBeginRasterSample(
+        if (cb_r_raw && xfbMetaBuf && mglRenderExpansionBeginRasterSample(
                 cb_r_raw, gsFn, meshKey, pblk, fbUse, blend, raster, ds, vp,
                 rb, uni, misc, outPrim, isEmulMS ? static_cast<int>(sampleIdx) : -1,
                 &renc_raw) && renc_raw) {
@@ -919,13 +919,13 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
             renc->setMeshBuffer(xfbVisBuf ? xfbVisBuf : dummyBuf, 0u, MGL_AIR_GS_SLOT_XFB_VIS);
             renc->setMeshBytes(&gparamsUse, sizeof(gparamsUse), MGL_AIR_GS_SLOT_GATHER_PARAMS);
 
-            /* User GS stage resources from MGLBlockResources (stage MGL_V2_STAGE_GS). */
+            /* User GS stage resources from MGLBlockResources (stage MGL_ABI_STAGE_GS). */
             if (rb) {
                 const uint32_t tc = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
                     ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
                 for (uint32_t i = 0u; i < tc; ++i) {
                     const MGLTextureBindingSlot &ts = rb->texture_slots[i];
-                    if (ts.stage != MGL_V2_STAGE_GS) continue;
+                    if (ts.stage != MGL_ABI_STAGE_GS) continue;
                     if (ts.texture_id != MGL_RESOURCE_ID_INVALID) {
                         if (void *mt = mglResourceTableGetObject(res_tbl, ts.texture_id)) {
                             renc->setMeshTexture(static_cast<MTL::Texture *>(mt), ts.metal_slot);
@@ -941,7 +941,7 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
                     ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
                 for (uint32_t i = 0u; i < bc; ++i) {
                     const MGLBufferBindingSlot &bs = rb->buffer_slots[i];
-                    if (bs.stage != MGL_V2_STAGE_GS) continue;
+                    if (bs.stage != MGL_ABI_STAGE_GS) continue;
                     if (isCoreGsSlot(bs.metal_slot)) continue;
                     if (bs.buffer_id != MGL_RESOURCE_ID_INVALID) {
                         if (void *mb = mglResourceTableGetObject(res_tbl, bs.buffer_id)) {
@@ -955,9 +955,9 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
             mglEncoderShadowRawDrawMeshThreadgroups(renc, primsPerInst, invocations, instances, 1u, 32u);
 
             const bool waitNow = needCpuWait && (sampleIdx + 1u == msSamples);
-            mglRenderV2ExpansionEndRaster(cb_r_raw, renc_raw, waitNow ? 1 : 0);
+            mglRenderExpansionEndRaster(cb_r_raw, renc_raw, waitNow ? 1 : 0);
             if (trace) {
-                std::fprintf(stderr, "[V2_GS] mesh draw OK grid=(%u,%u,%u) outPrim=%u xfb=%d sample=%u/%u "
+                std::fprintf(stderr, "[GS_MESH] mesh draw OK grid=(%u,%u,%u) outPrim=%u xfb=%d sample=%u/%u "
                              "fb(cmask=0x%x d=%u/%u s=%u/%u) ds(dt=%u dw=%u df=%u st=%u)\n",
                              primsPerInst, invocations, instances, outPrim, xfbActive ? 1 : 0,
                              sampleIdx, msSamples,
@@ -968,7 +968,7 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
                              ds ? ds->depth_func : 0u, ds ? ds->stencil_test_enable : 0u);
             }
         } else {
-            if (trace) std::fprintf(stderr, "[V2_GS] fail: beginRaster failed\n");
+            if (trace) std::fprintf(stderr, "[GS_MESH] fail: beginRaster failed\n");
             if (cb_r_raw) static_cast<MTL::CommandBuffer *>(cb_r_raw)->release();
         }
     }
@@ -987,7 +987,7 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
                 running += vis[idx];
             }
         }
-        void *cb_sc_raw = mglRenderV2ExpansionBeginCb(nullptr, nullptr);
+        void *cb_sc_raw = mglRenderExpansionBeginCb(nullptr, nullptr);
         if (cb_sc_raw) {
             auto *cbSc = static_cast<MTL::CommandBuffer *>(cb_sc_raw);
             if (MTL::ComputeCommandEncoder *senc = cbSc->computeCommandEncoder()) {
@@ -1002,7 +1002,7 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
                 senc->dispatchThreads(MTL::Size(workItems, 1u, 1u), MTL::Size(tgW, 1u, 1u));
                 senc->endEncoding();
             }
-            mglRenderV2ExpansionCommitCb(cbSc, 1);
+            mglRenderExpansionCommitCb(cbSc, 1);
             const auto *wr = static_cast<const uint32_t *>(xfbWrBuf->contents());
             for (uint32_t b = 0u; b < xfbBufCount && b < MGL_AIR_GS_MAX_STREAMS; ++b) {
                 uint64_t sum = 0u;
@@ -1104,7 +1104,7 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
         if (trace) {
             const float *tf = (xfbTempBuf && xfbTempBuf->contents())
                 ? static_cast<const float *>(xfbTempBuf->contents()) : nullptr;
-            std::fprintf(stderr, "[V2_GS] query: metaGen0=%u maxGen=%llu qGen0=%llu qWr0=%llu "
+            std::fprintf(stderr, "[GS_MESH] query: metaGen0=%u maxGen=%llu qGen0=%llu qWr0=%llu "
                          "bufCap0=%llu bufRem0=%llu bufWr0=%llu xfbActive=%d fcnt=%u "
                          "f0=(src=%u dst=%u bytes=%u) vals=(%.1f,%.1f,%.1f,%.1f)\n",
                          meta->stream[0].generated, (unsigned long long)maxGen,
@@ -1158,7 +1158,7 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
 
 #else /* MGL_PLATFORM_SHELL_SMOKE */
 
-extern "C" int mglRenderV2ExecuteGeneralGs(void *, const MGLV2ExpansionBlocks *,
+extern "C" int mglRenderExecuteGeneralGs(void *, const MGLExpansionBlocks *,
                                            void *, void *, void *, void *,
                                            uint32_t, int32_t, int32_t, uint32_t,
                                            uint32_t, uint64_t, int32_t, uint32_t,

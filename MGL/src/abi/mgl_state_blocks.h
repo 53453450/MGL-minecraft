@@ -38,18 +38,18 @@ MGL_ABI_STATIC_ASSERT(sizeof(MGLSamplerWrapSlot) == 52, "MGLSamplerWrapSlot layo
 
 /* Stage tag carried in MGLTextureBindingSlot.stage and MGLBufferBindingSlot.stage. */
 enum {
-    MGL_V2_STAGE_VS  = 0u,
-    MGL_V2_STAGE_FS  = 1u,
-    MGL_V2_STAGE_CS  = 2u,
-    MGL_V2_STAGE_TCS = 3u,
-    MGL_V2_STAGE_TES = 4u,
-    MGL_V2_STAGE_GS  = 5u,
+    MGL_ABI_STAGE_VS  = 0u,
+    MGL_ABI_STAGE_FS  = 1u,
+    MGL_ABI_STAGE_CS  = 2u,
+    MGL_ABI_STAGE_TCS = 3u,
+    MGL_ABI_STAGE_TES = 4u,
+    MGL_ABI_STAGE_GS  = 5u,
 };
 
 /* MGLTextureBindingSlot.flags bits. */
 enum {
-    MGL_V2_TEX_FLAG_WRAP_TABLE    = 1u << 0,
-    MGL_V2_TEX_FLAG_STORAGE_IMAGE = 1u << 1,
+    MGL_ABI_TEX_FLAG_WRAP_TABLE    = 1u << 0,
+    MGL_ABI_TEX_FLAG_STORAGE_IMAGE = 1u << 1,
 };
 
 typedef struct MGLBlockRaster {

@@ -27,8 +27,8 @@ void mglRenderPassManagerClearRenderPassIdentity(void *renderer);
 int mglRenderPassNewCommandBufferLocked(void *renderer);
 void mglRenderPassMTLSwapBuffersLocked(void *renderer,
                                        GLMContext glm_ctx);
-int mglRenderPassTryV2SwapBegin(void *renderer, GLMContext glm_ctx);
-void mglRenderPassTryV2SwapFinish(void *renderer, GLMContext glm_ctx, int skip_present);
+int mglRenderPassSwapBegin(void *renderer, GLMContext glm_ctx);
+void mglRenderPassSwapFinish(void *renderer, GLMContext glm_ctx, int skip_present);
 int mglRenderPassEnsureWritableCommandBufferLocked(void *renderer,
                                                   const char *reason);
 void mglRenderPassFlushCommandBufferLocked(void *renderer, int finish);

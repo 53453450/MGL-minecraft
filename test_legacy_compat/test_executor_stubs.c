@@ -1,36 +1,36 @@
 /* SPDX-License-Identifier: LGPL-3.0-only
  * Dry-run stubs for standalone headless v2 executor tests
- * (test_v2_pipeline, test_encode_thread, test_v2_runtime).
+ * (test_packet_pipeline, test_encode_thread, test_runtime).
  */
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
-void mglRenderV2NoteEmulatedMSColor(void *command_buffer,
+void mglRenderNoteEmulatedMSColor(void *command_buffer,
                                     const void *texture,
                                     uint32_t base_slice,
                                     uint32_t samples) {
     (void)command_buffer; (void)texture; (void)base_slice; (void)samples;
 }
 
-void mglRenderV2FlushEmulatedMSColor(void *command_buffer) {
+void mglRenderFlushEmulatedMSColor(void *command_buffer) {
     (void)command_buffer;
 }
 
-uint64_t mglRenderV2BindlessEpoch(void) {
+uint64_t mglRenderBindlessEpoch(void) {
     return 0u;
 }
 
-void mglRenderV2BindBindlessHeap(void *renderer, void *encoder) {
+void mglRenderBindBindlessHeap(void *renderer, void *encoder) {
     (void)renderer; (void)encoder;
 }
 
-int mglRenderV2ActivePassHasVisibility(void) {
+int mglRenderActivePassHasVisibility(void) {
     return 0;
 }
 
 
-bool mglRenderV2AllocUniformSlice(uint32_t size,
+bool mglRenderAllocUniformSlice(uint32_t size,
                                   uint32_t align,
                                   uint32_t *out_res_id,
                                   uint32_t *out_offset,
@@ -40,20 +40,20 @@ bool mglRenderV2AllocUniformSlice(uint32_t size,
 }
 
 
-int mglRenderV2TakeMeshBase(uint32_t *base_instance) { (void)base_instance; return 0; }
-int mglRenderV2IssueCullArrayDraw(void *shadow, uint32_t gl_mode,
+int mglRenderTakeMeshBase(uint32_t *base_instance) { (void)base_instance; return 0; }
+int mglRenderIssueCullArrayDraw(void *shadow, uint32_t gl_mode,
                                   uint32_t first, uint32_t count,
                                   uint32_t instances, uint32_t base_instance) {
     (void)shadow; (void)gl_mode; (void)first; (void)count;
     (void)instances; (void)base_instance;
     return 0;
 }
-int mglRenderV2IssueCullIndexedDraw(void *shadow, uint32_t gl_mode,
+int mglRenderIssueCullIndexedDraw(void *shadow, uint32_t gl_mode,
                                     uint32_t instances, uint32_t base_instance) {
     (void)shadow; (void)gl_mode; (void)instances; (void)base_instance;
     return 0;
 }
-int mglRenderV2IssueEmulatedArrayDraw(void *renderer_user, void *shadow,
+int mglRenderIssueEmulatedArrayDraw(void *renderer_user, void *shadow,
                                       void *memory_pool, void *timeline,
                                       uint32_t gl_mode, uint32_t first,
                                       uint32_t count, uint32_t instances,
@@ -62,7 +62,7 @@ int mglRenderV2IssueEmulatedArrayDraw(void *renderer_user, void *shadow,
     (void)gl_mode; (void)first; (void)count; (void)instances; (void)base_instance;
     return 0;
 }
-int mglRenderV2IssueEmulatedIndexedDraw(void *renderer_user, void *shadow,
+int mglRenderIssueEmulatedIndexedDraw(void *renderer_user, void *shadow,
                                         void *memory_pool, void *timeline,
                                         uint32_t gl_mode, uint16_t pkt_flags,
                                         const void *ibo_mtl, uint32_t index_offset,
@@ -87,7 +87,7 @@ void mglRenderFillFragCoordSlot(int use_fragcoord, int use_sample,
     if (out) memset(out, 0, sizeof(float) * 5u);
 }
 
-void *mglRenderV2MtlDevice(void *renderer_user) {
+void *mglRenderMtlDevice(void *renderer_user) {
     (void)renderer_user;
     return NULL;
 }
@@ -109,29 +109,29 @@ void mglRenderStandardSamplePosition(uint32_t num_samples, uint32_t sample_index
     if (out_y) *out_y = 0.5f;
 }
 
-int mglRenderV2FramebufferIsEmulatedMS(void *resources_tbl, const void *fb_block) {
+int mglRenderFramebufferIsEmulatedMS(void *resources_tbl, const void *fb_block) {
     (void)resources_tbl; (void)fb_block;
     return 0;
 }
 
-void mglRenderV2FramebufferShiftSampleSlice(void *resources_tbl, void *fb_block,
+void mglRenderFramebufferShiftSampleSlice(void *resources_tbl, void *fb_block,
                                             uint32_t sample_index) {
     (void)resources_tbl; (void)fb_block; (void)sample_index;
 }
 
-void mglRenderV2NoteEmulatedMSFramebuffer(void *resources_tbl, const void *fb_block) {
+void mglRenderNoteEmulatedMSFramebuffer(void *resources_tbl, const void *fb_block) {
     (void)resources_tbl; (void)fb_block;
 }
 
-void mglRenderV2PostDepthSnapshotBegin(void *mtl_cb, void *resources_tbl,
+void mglRenderPostDepthSnapshotBegin(void *mtl_cb, void *resources_tbl,
                                        const void *fb_block) {
     (void)mtl_cb; (void)resources_tbl; (void)fb_block;
 }
 
-void mglRenderV2PostDepthBind(void *mtl_render_encoder, void *resources_tbl,
+void mglRenderPostDepthBind(void *mtl_render_encoder, void *resources_tbl,
                               const void *fb_block) {
     (void)mtl_render_encoder; (void)resources_tbl; (void)fb_block;
 }
 
-void mglRenderV2PostDepthSnapshotEnd(void) {}
+void mglRenderPostDepthSnapshotEnd(void) {}
 

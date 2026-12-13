@@ -458,7 +458,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         needsSamplerWrapBuf = true;
     /* TEXTURE_LOD_BIAS pack: only emit when explicitly requested (e.g.
      * lazy MGL_VARIANT_LOD_BIAS when a bound texture/sampler has non-zero
-     * GL_TEXTURE_LOD_BIAS). Ordinary V2 shaders omit the pack so texture()
+     * GL_TEXTURE_LOD_BIAS). Ordinary shaders omit the pack so texture()
      * emits native 1-instruction hardware implicit-LOD air.sample_texture_2d. */
     const bool needsLodBias = opt.lod_bias && !isKernel && texCount > 0u;
     const bool needsSparseResidency =

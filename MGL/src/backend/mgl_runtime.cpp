@@ -1,20 +1,20 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
-#include "v2_runtime.h"
+#include "mgl_runtime.h"
 
 #include <new>
 
 namespace {
 
 void runtimeKickFromTimeline(void* user, MGLTimelineValue /*target_value*/) {
-    auto* rt = static_cast<MGLV2Runtime*>(user);
+    auto* rt = static_cast<MGLRuntime*>(user);
     if (rt) {
-        mglV2RuntimeKick(rt);
+        mglRuntimeKick(rt);
     }
 }
 
 }  // namespace
 
-struct MGLV2Runtime {
+struct MGLRuntime {
     MGLResourceTable  *resources = nullptr;
     MGLHazardTracker  *hazard = nullptr;
     MGLRetireQueue    *retire_queue = nullptr;
@@ -26,11 +26,11 @@ struct MGLV2Runtime {
     MGLCompileService *compiler = nullptr;
 };
 
-MGLV2Runtime* mglV2RuntimeCreate(const MGLV2RuntimeConfig* cfg) {
-    MGLV2RuntimeConfig defaults{};
+MGLRuntime* mglRuntimeCreate(const MGLRuntimeConfig* cfg) {
+    MGLRuntimeConfig defaults{};
     if (cfg) defaults = *cfg;
 
-    auto* rt = new (std::nothrow) MGLV2Runtime();
+    auto* rt = new (std::nothrow) MGLRuntime();
     if (!rt) return nullptr;
 
     rt->resources = mglResourceTableCreate(
@@ -39,7 +39,7 @@ MGLV2Runtime* mglV2RuntimeCreate(const MGLV2RuntimeConfig* cfg) {
                                  defaults.resource_release);
     rt->hazard = mglHazardTrackerCreate(defaults.paranoid_hazard);
     rt->retire_queue = mglRetireQueueCreate();
-#ifndef MGL_V2_RUNTIME_DRY_RUN
+#ifndef MGL_RUNTIME_DRY_RUN
     if (defaults.shared_timeline) {
         rt->timeline = defaults.shared_timeline;
         rt->owns_timeline = false;
@@ -69,13 +69,13 @@ MGLV2Runtime* mglV2RuntimeCreate(const MGLV2RuntimeConfig* cfg) {
 
     if (!rt->resources || !rt->hazard || !rt->retire_queue ||
         !rt->memory_pool || !rt->executor || !rt->encode_thread) {
-        mglV2RuntimeDestroy(rt);
+        mglRuntimeDestroy(rt);
         return nullptr;
     }
     return rt;
 }
 
-void mglV2RuntimeDestroy(MGLV2Runtime* rt) {
+void mglRuntimeDestroy(MGLRuntime* rt) {
     if (!rt) return;
     /* Teardown in strict reverse dependency order: stop workers first, then
      * drain retire queue and free tables/pools. */
@@ -99,7 +99,7 @@ void mglV2RuntimeDestroy(MGLV2Runtime* rt) {
         mglRetireQueueDestroy(rt->retire_queue);
         rt->retire_queue = nullptr;
     }
-#ifndef MGL_V2_RUNTIME_DRY_RUN
+#ifndef MGL_RUNTIME_DRY_RUN
     if (rt->timeline && rt->owns_timeline) {
         mglTimelineDestroy(rt->timeline);
     }
@@ -117,18 +117,18 @@ void mglV2RuntimeDestroy(MGLV2Runtime* rt) {
     delete rt;
 }
 
-uint64_t mglV2RuntimeSubmitChunk(MGLV2Runtime* rt,
+uint64_t mglRuntimeSubmitChunk(MGLRuntime* rt,
                                  const MGLEncodeWorkItem* item) {
     if (!rt || !rt->encode_thread || !item) return 0u;
     return mglEncodeThreadSubmit(rt->encode_thread, item);
 }
 
-void mglV2RuntimeKick(MGLV2Runtime* rt) {
+void mglRuntimeKick(MGLRuntime* rt) {
     if (!rt || !rt->encode_thread) return;
     mglEncodeThreadKick(rt->encode_thread);
 }
 
-void mglV2RuntimeDrain(MGLV2Runtime* rt) {
+void mglRuntimeDrain(MGLRuntime* rt) {
     if (!rt || !rt->encode_thread) return;
     mglEncodeThreadDrain(rt->encode_thread);
     /* Every queued packet is encoded by now, and the encoders hold their own
@@ -138,7 +138,7 @@ void mglV2RuntimeDrain(MGLV2Runtime* rt) {
     }
 }
 
-void mglV2RuntimeReclaim(MGLV2Runtime* rt, MGLTimelineValue completed) {
+void mglRuntimeReclaim(MGLRuntime* rt, MGLTimelineValue completed) {
     if (!rt) return;
     if (rt->memory_pool) {
         mglMemoryPoolReclaim(rt->memory_pool, completed);
@@ -148,24 +148,24 @@ void mglV2RuntimeReclaim(MGLV2Runtime* rt, MGLTimelineValue completed) {
     }
 }
 
-MGLResourceTable* mglV2RuntimeResources(MGLV2Runtime* rt) {
+MGLResourceTable* mglRuntimeResources(MGLRuntime* rt) {
     return rt ? rt->resources : nullptr;
 }
-MGLHazardTracker* mglV2RuntimeHazard(MGLV2Runtime* rt) {
+MGLHazardTracker* mglRuntimeHazard(MGLRuntime* rt) {
     return rt ? rt->hazard : nullptr;
 }
-MGLTimeline* mglV2RuntimeTimeline(MGLV2Runtime* rt) {
+MGLTimeline* mglRuntimeTimeline(MGLRuntime* rt) {
     return rt ? rt->timeline : nullptr;
 }
-MGLMemoryPool* mglV2RuntimeMemoryPool(MGLV2Runtime* rt) {
+MGLMemoryPool* mglRuntimeMemoryPool(MGLRuntime* rt) {
     return rt ? rt->memory_pool : nullptr;
 }
-MGLExecutor* mglV2RuntimeExecutor(MGLV2Runtime* rt) {
+MGLExecutor* mglRuntimeExecutor(MGLRuntime* rt) {
     return rt ? rt->executor : nullptr;
 }
-MGLEncodeThread* mglV2RuntimeEncodeThread(MGLV2Runtime* rt) {
+MGLEncodeThread* mglRuntimeEncodeThread(MGLRuntime* rt) {
     return rt ? rt->encode_thread : nullptr;
 }
-MGLCompileService* mglV2RuntimeCompiler(MGLV2Runtime* rt) {
+MGLCompileService* mglRuntimeCompiler(MGLRuntime* rt) {
     return rt ? rt->compiler : nullptr;
 }

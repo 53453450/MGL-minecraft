@@ -16,14 +16,14 @@ void *mglTestCalloc(size_t count, size_t size)
     return fail_calloc ? NULL : calloc(count, size);
 }
 
-uint32_t mglRenderV2SyncResource(uint32_t current_id, uint32_t kind, void *mtl_object,
+uint32_t mglRenderSyncResource(uint32_t current_id, uint32_t kind, void *mtl_object,
                                  uint64_t size_bytes, bool pin_shared)
 {
     (void)current_id; (void)kind; (void)mtl_object; (void)size_bytes; (void)pin_shared;
     return 0u;
 }
-void mglRenderV2UnregisterResource(uint32_t resource_id) { (void)resource_id; }
-uint32_t mglRenderV2PublishDistinctResource(uint32_t kind, void *mtl_object,
+void mglRenderUnregisterResource(uint32_t resource_id) { (void)resource_id; }
+uint32_t mglRenderPublishDistinctResource(uint32_t kind, void *mtl_object,
                                             uint64_t size_bytes, bool pin_shared)
 {
     (void)kind; (void)mtl_object; (void)size_bytes; (void)pin_shared;

@@ -45,7 +45,7 @@
 #include "mgl_safety.h"
 #include "mgl_frame_activity.h"
 #include "mgl_render_api_buffer.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "../frontend/recorder.h"
 
 // Used to recover from a corrupted context pointer (e.g. small non-NULL values like 0x2f)
@@ -151,8 +151,8 @@ static void mglSyncBufferForCpuRead(GLMContext ctx, Buffer *ptr,
     }
     if (ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
-        mglRenderV2Drain();
-        ptr->v2_pending_blit_write = 0u;
+        mglRenderDrain();
+        ptr->pending_blit_write = 0u;
     }
     mglFlushPendingDrawsForBufferRange(ctx, ptr, offset, size);
     if (!mglBufferNeedsGpuSyncForCpuRead(ptr)) {
@@ -1788,15 +1788,15 @@ kern_return_t initBufferData(GLMContext ctx, Buffer *ptr, GLsizeiptr size, const
     }
 
     if (!uniform_data_unchanged) {
-        if (ptr->v2_pending_blit_write) {
-            /* Orphan the old Metal buffer + v2_resource_id via deferred
+        if (ptr->pending_blit_write) {
+            /* Orphan the old Metal buffer + resource_id via deferred
              * retirement instead of draining/splitting the active Command
              * Buffer mid-frame. In-flight MGL_PKT_COPY_BUFFER blits keep
-             * referencing the retired v2_resource_id safely. */
+             * referencing the retired resource_id safely. */
             if (mglRenderBufferHandle(ptr)) {
                 mglRenderReleaseBufferMetalData(ctx, ptr);
             }
-            ptr->v2_pending_blit_write = 0u;
+            ptr->pending_blit_write = 0u;
         }
 
         /* MGL_SYNC_STRICT: force a full flush + commit + waitUntilCompleted for regression triage */
@@ -2104,10 +2104,10 @@ void mglNamedBufferData(GLMContext ctx, GLuint buffer, GLsizeiptr size, const vo
 }
 
 /* Zero-pass-split BufferSubData for small/medium UBO/VBO buffers (<= 512 KB)
- * via BufferCowPool: each pooled slot carries an immutable v2_resource_id, so
+ * via BufferCowPool: each pooled slot carries an immutable resource_id, so
  * updating in-flight dynamic buffers never splits the active RenderEncoder into
  * Render -> Blit -> Render and never stalls the GPU. */
-static bool mglBufferSubDataViaV2CoW(GLMContext ctx,
+static bool mglBufferSubDataViaCoW(GLMContext ctx,
                                      Buffer *ptr,
                                      GLintptr offset,
                                      GLsizeiptr size,
@@ -2131,7 +2131,7 @@ static bool mglBufferSubDataViaV2CoW(GLMContext ctx,
         return false;
     }
     mglRendererBufferSubData(ctx, ptr, (size_t)offset, (size_t)size, data);
-    ptr->v2_pending_blit_write = 0u;
+    ptr->pending_blit_write = 0u;
     ptr->cpu_shadow_pending = GL_FALSE;
     mglBufferMarkWrite(ptr, kInitBufferSubData, offset, size, data, src_hash_for_meta);
     mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
@@ -2141,7 +2141,7 @@ static bool mglBufferSubDataViaV2CoW(GLMContext ctx,
 /* GPU-ordered BufferSubData via v2 UMA upload ring + MGL_PKT_COPY_BUFFER.
  * Used for large (> 64 KB) or GPU-written dynamic stores to avoid whole-buffer
  * CoW copies and GPU stalls. */
-static bool mglBufferSubDataViaV2Blit(GLMContext ctx,
+static bool mglBufferSubDataViaBlit(GLMContext ctx,
                                       Buffer *ptr,
                                       GLintptr offset,
                                       GLsizeiptr size,
@@ -2169,14 +2169,14 @@ static bool mglBufferSubDataViaV2Blit(GLMContext ctx,
         return false;
     }
     const MGLResourceId dst_rid =
-        (MGLResourceId)mglRenderBufferEnsureV2ResourceId(ptr);
+        (MGLResourceId)mglRenderBufferEnsureResourceId(ptr);
     if (dst_rid == MGL_RESOURCE_ID_INVALID) {
         return false;
     }
     uint32_t src_rid = MGL_RESOURCE_ID_INVALID;
     uint32_t src_off = 0u;
     void *ring_cpu = NULL;
-    if (!mglRenderV2AllocUniformSlice((uint32_t)size, 16u,
+    if (!mglRenderAllocUniformSlice((uint32_t)size, 16u,
                                       &src_rid, &src_off, &ring_cpu) ||
         !ring_cpu || src_rid == MGL_RESOURCE_ID_INVALID) {
         return false;
@@ -2194,7 +2194,7 @@ static bool mglBufferSubDataViaV2Blit(GLMContext ctx,
     if (!owns_cpu && ptr->data.buffer_data != 0) {
         memcpy((char *)ptr->data.buffer_data + offset, data, (size_t)size);
     }
-    ptr->v2_pending_blit_write = 1u;
+    ptr->pending_blit_write = 1u;
     ptr->cpu_shadow_pending = GL_FALSE;
     mglBufferMarkWrite(ptr, kInitBufferSubData, offset, size, data, src_hash_for_meta);
     return true;
@@ -2290,8 +2290,8 @@ void mglBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr
         return;
     }
 
-    if (mglBufferSubDataViaV2CoW(ctx, ptr, offset, size, data, src_hash_for_meta) ||
-        mglBufferSubDataViaV2Blit(ctx, ptr, offset, size, data, src_hash_for_meta)) {
+    if (mglBufferSubDataViaCoW(ctx, ptr, offset, size, data, src_hash_for_meta) ||
+        mglBufferSubDataViaBlit(ctx, ptr, offset, size, data, src_hash_for_meta)) {
         return;
     }
 
@@ -2503,8 +2503,8 @@ void mglNamedBufferSubData(GLMContext ctx, GLuint buffer, GLintptr offset, GLsiz
         ? mglTraceHashBytes(data, (size_t)size)
         : 0ull;
 
-    if (mglBufferSubDataViaV2CoW(ctx, ptr, offset, size, data, src_hash_for_meta) ||
-        mglBufferSubDataViaV2Blit(ctx, ptr, offset, size, data, src_hash_for_meta)) {
+    if (mglBufferSubDataViaCoW(ctx, ptr, offset, size, data, src_hash_for_meta) ||
+        mglBufferSubDataViaBlit(ctx, ptr, offset, size, data, src_hash_for_meta)) {
         return;
     }
 
@@ -2686,9 +2686,9 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
         (dst_buf->data.dirty_bits & (DIRTY_BUFFER_DATA | DIRTY_BUFFER_ADDR)) == 0u &&
         mglRenderBufferHandle(src_buf) && mglRenderBufferHandle(dst_buf)) {
         const MGLResourceId src_rid =
-            (MGLResourceId)mglRenderBufferEnsureV2ResourceId(src_buf);
+            (MGLResourceId)mglRenderBufferEnsureResourceId(src_buf);
         const MGLResourceId dst_rid =
-            (MGLResourceId)mglRenderBufferEnsureV2ResourceId(dst_buf);
+            (MGLResourceId)mglRenderBufferEnsureResourceId(dst_buf);
         if (src_rid != MGL_RESOURCE_ID_INVALID && dst_rid != MGL_RESOURCE_ID_INVALID) {
             MGLPayloadCopyBuf64 cp;
             cp.src = src_rid;
@@ -2697,7 +2697,7 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
             cp.dst_offset = (uint64_t)writeOffset;
             cp.size = (uint64_t)size;
             if (mglRecPushCopyBuffer(ctx->fe_recorder, &cp) == 0) {
-                dst_buf->v2_pending_blit_write = 1u;
+                dst_buf->pending_blit_write = 1u;
                 if (!src_buf->gpu_write_target &&
                     src_buf->data.buffer_data != 0 &&
                     dst_buf->data.buffer_data != 0 &&
@@ -2725,19 +2725,19 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
         !(dst_buf->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
         !(src_buf->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
         !src_buf->gpu_write_target &&
-        !src_buf->v2_pending_blit_write &&
+        !src_buf->pending_blit_write &&
         src_buf->data.buffer_data != 0 &&
         mgl_range_ok_size_t(readOffset, size, src_buf->data.buffer_size) &&
         !dst_buf->cpu_shadow_pending &&
         (dst_buf->data.dirty_bits & DIRTY_BUFFER_DATA) == 0u &&
         ((dst_buf->data.dirty_bits & DIRTY_BUFFER_ADDR) == 0u || !dst_buf->has_initialized_data)) {
         const MGLResourceId dst_rid =
-            (MGLResourceId)mglRenderBufferEnsureV2ResourceId(dst_buf);
+            (MGLResourceId)mglRenderBufferEnsureResourceId(dst_buf);
         if (dst_rid != MGL_RESOURCE_ID_INVALID) {
             uint32_t ring_rid = MGL_RESOURCE_ID_INVALID;
             uint32_t ring_off = 0u;
             void *ring_cpu = NULL;
-            if (mglRenderV2AllocUniformSlice((uint32_t)size, 16u,
+            if (mglRenderAllocUniformSlice((uint32_t)size, 16u,
                                               &ring_rid, &ring_off, &ring_cpu) &&
                 ring_cpu && ring_rid != MGL_RESOURCE_ID_INVALID) {
                 const uint8_t *src_bytes =
@@ -2750,7 +2750,7 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
                 cp.dst_offset = (uint64_t)writeOffset;
                 cp.size = (uint64_t)size;
                 if (mglRecPushCopyBuffer(ctx->fe_recorder, &cp) == 0) {
-                    dst_buf->v2_pending_blit_write = 1u;
+                    dst_buf->pending_blit_write = 1u;
                     if (!mglRenderBufferOwnsCPUStorage(dst_buf) &&
                         dst_buf->data.buffer_data != 0 &&
                         mgl_range_ok_size_t(writeOffset, size, dst_buf->data.buffer_size)) {
@@ -3393,7 +3393,7 @@ void *mglMapBufferRange(GLMContext ctx, GLenum target, GLintptr offset, GLsizeip
         if (!is_aliased_nocopy && ptr->data.buffer_data != 0 &&
             (access_flags & GL_MAP_INVALIDATE_BUFFER_BIT) != 0) {
             ptr->gpu_write_target = 0;
-            ptr->v2_pending_blit_write = 0;
+            ptr->pending_blit_write = 0;
         } else {
             mglFlushCommandBuffer(ctx);
             mglRendererFlush(ctx, true);
@@ -3549,7 +3549,7 @@ void *mglMapNamedBufferRange(GLMContext ctx, GLuint buffer, GLintptr offset, GLs
         if (!is_aliased_nocopy && ptr->data.buffer_data != 0 &&
             (access & GL_MAP_INVALIDATE_BUFFER_BIT) != 0) {
             ptr->gpu_write_target = 0;
-            ptr->v2_pending_blit_write = 0;
+            ptr->pending_blit_write = 0;
         } else {
             mglFlushCommandBuffer(ctx);
             mglRendererFlush(ctx, true);

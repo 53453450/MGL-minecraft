@@ -61,7 +61,7 @@
 #include "mgl_readback_policy.h"
 #include "mgl_rt_sync.h"
 #include "mgl_render_values.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "recorder.h"
 
 extern void *getBufferData(GLMContext ctx, Buffer *ptr);
@@ -474,7 +474,7 @@ void mglTexImage3DMultisample(GLMContext ctx, GLenum target, GLsizei samples, GL
     tex->immutable_storage = GL_FALSE;
 }
 
-static bool mglTexSubImageViaV2Blit(GLMContext ctx,
+static bool mglTexSubImageViaBlit(GLMContext ctx,
                                     Texture *tex,
                                     GLuint face,
                                     GLint level,
@@ -516,7 +516,7 @@ static bool mglTexSubImageViaV2Blit(GLMContext ctx,
     if (tex_bpp == 0u || tex_bpp != (uint32_t)storage_pixel_size) {
         return false;
     }
-    const uint32_t dst_rid = mglRenderTextureV2ResourceId(tex);
+    const uint32_t dst_rid = mglRenderTextureResourceId(tex);
     if (dst_rid == MGL_RESOURCE_ID_INVALID) {
         return false;
     }
@@ -577,7 +577,7 @@ static bool mglTexSubImageViaV2Blit(GLMContext ctx,
     uint32_t ring_rid = MGL_RESOURCE_ID_INVALID;
     uint32_t ring_off = 0u;
     void *ring_ptr = NULL;
-    if (!mglRenderV2AllocUniformSlice((uint32_t)total_bytes, 16u,
+    if (!mglRenderAllocUniformSlice((uint32_t)total_bytes, 16u,
                                       &ring_rid, &ring_off, &ring_ptr) ||
         ring_rid == MGL_RESOURCE_ID_INVALID || !ring_ptr) {
         return false;
@@ -772,7 +772,7 @@ static bool mglMetalFormatDirectMatchesGLUpload(GLenum internalformat,
  * Metal texture's native pixel format and Metal copyFromBuffer alignment, emit
  * MGL_PKT_UPDATE_TEXTURE directly from the PBO's MTLBuffer (skipping both CPU
  * shadow unpack and UMA upload-ring memcpy). */
-static bool mglTexSubImagePboDirectViaV2Blit(GLMContext ctx,
+static bool mglTexSubImagePboDirectViaBlit(GLMContext ctx,
                                              Texture *tex,
                                              Buffer *pbo,
                                              const uint8_t *resolved_src,
@@ -885,11 +885,11 @@ static bool mglTexSubImagePboDirectViaV2Blit(GLMContext ctx,
     if (layer_span == 0u || plan.layer_count > (pbo_size - pbo_off) / layer_span) {
         return false;
     }
-    const uint32_t dst_rid = mglRenderTextureV2ResourceId(tex);
+    const uint32_t dst_rid = mglRenderTextureResourceId(tex);
     if (dst_rid == MGL_RESOURCE_ID_INVALID) {
         return false;
     }
-    const uint32_t pbo_rid = mglRenderBufferEnsureV2ResourceId(pbo);
+    const uint32_t pbo_rid = mglRenderBufferEnsureResourceId(pbo);
     if (pbo_rid == MGL_RESOURCE_ID_INVALID) {
         return false;
     }
@@ -1220,7 +1220,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
      * the destination Metal texture in the v2 packet stream without copying
      * through the CPU shadow or the UMA upload ring. */
     if (resolved_unpack_buf &&
-        mglTexSubImagePboDirectViaV2Blit(ctx, tex, resolved_unpack_buf,
+        mglTexSubImagePboDirectViaBlit(ctx, tex, resolved_unpack_buf,
                                          resolved_src, face, level,
                                          xoffset, yoffset, zoffset,
                                          width, height, depth,
@@ -1238,7 +1238,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
         mglTextureViewFamilyWritten(tex);
         if (trace_upload) {
             fprintf(stderr,
-                    "MGL TRACE texSubImage.end call=%" PRIu64 " tex=%u face=%u level=%d upload=V2-PBO-DIRECT ok=1 elapsed=%.3fms\n",
+                    "MGL TRACE texSubImage.end call=%" PRIu64 " tex=%u face=%u level=%d upload=PBO-DIRECT ok=1 elapsed=%.3fms\n",
                     call_id,
                     tex->name,
                     face,
@@ -1420,7 +1420,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
      * upload ring as MGL_PKT_UPDATE_TEXTURE (ordered in-stream by the v2
      * hazard tracker with zero CPU drain and zero dedicated command buffer). */
     if (!tex->params.sparse && upload_rect_valid &&
-        mglTexSubImageViaV2Blit(ctx, tex, face, level,
+        mglTexSubImageViaBlit(ctx, tex, face, level,
                                 xoffset, yoffset, zoffset,
                                 width, height, depth,
                                 storage_pixel_size,
@@ -1436,7 +1436,7 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
         mglTextureViewFamilyWritten(tex);
         if (trace_upload) {
             fprintf(stderr,
-                    "MGL TRACE texSubImage.end call=%" PRIu64 " tex=%u face=%u level=%d upload=V2-BLIT ok=1 elapsed=%.3fms\n",
+                    "MGL TRACE texSubImage.end call=%" PRIu64 " tex=%u face=%u level=%d upload=BLIT ok=1 elapsed=%.3fms\n",
                     call_id,
                     tex->name,
                     face,

@@ -49,7 +49,7 @@
 #include "mgl_trace_log.h"
 #include "mgl_texture_backend.h"
 #include "mgl_render_api_draw.h" /* mglRenderCheckedProduct */
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "mgl_ports_batch_flush.h"
 #include "mgl_texture_compat.h"
 #include "mgl_renderer_attachment.h"
@@ -652,7 +652,7 @@ static bool mglClearAttachmentIsLayered3D(GLMContext ctx, const FBOAttachment *a
     return tex && tex->target == GL_TEXTURE_3D;
 }
 
-static void mglMarkV2ClearedAttachmentsWritten(GLMContext ctx, uint32_t clear_mask)
+static void mglMarkClearedAttachmentsWritten(GLMContext ctx, uint32_t clear_mask)
 {
     void *renderer = ctx ? ctx->platform_renderer_shell : NULL;
     const MGLCommandState *cs =
@@ -717,7 +717,7 @@ void mglClear(GLMContext ctx, GLbitfield mask)
 
     MGLPayloadClear clr;
     memset(&clr, 0, sizeof(clr));
-    uint32_t v2_mask = 0u;
+    uint32_t clear_mask = 0u;
     bool needs_quad = false;
     const bool scissor_on = (ctx->caps).scissor_test != GL_FALSE;
     Framebuffer *fbo = (ctx->state.framebuffer);
@@ -786,7 +786,7 @@ void mglClear(GLMContext ctx, GLbitfield mask)
             }
         }
         if (cbuf_mask != 0u) {
-            v2_mask |= GL_COLOR_BUFFER_BIT;
+            clear_mask |= GL_COLOR_BUFFER_BIT;
             clr.color_buf_mask = cbuf_mask;
         }
     }
@@ -794,7 +794,7 @@ void mglClear(GLMContext ctx, GLbitfield mask)
     if (mask & GL_DEPTH_BUFFER_BIT) {
         if ((ctx->state.var).depth_writemask) {
             if (!fbo || fbo->depth.texture != NULL) {
-                v2_mask |= GL_DEPTH_BUFFER_BIT;
+                clear_mask |= GL_DEPTH_BUFFER_BIT;
                 clr.depth = (double)(ctx->state.var).depth_clear_value;
                 if (fbo && mglClearAttachmentIsLayered3D(ctx, &fbo->depth)) {
                     needs_quad = true;
@@ -810,20 +810,20 @@ void mglClear(GLMContext ctx, GLbitfield mask)
             if (fbo && mglClearAttachmentIsLayered3D(ctx, &fbo->stencil)) {
                 needs_quad = true;
             }
-            v2_mask |= GL_STENCIL_BUFFER_BIT;
+            clear_mask |= GL_STENCIL_BUFFER_BIT;
             clr.stencil = (int32_t)(ctx->state.var).stencil_clear_value;
             clr.stencil_write_mask = smask;
         }
     }
 
-    if (v2_mask != 0u) {
+    if (clear_mask != 0u) {
         if (needs_quad) {
             clr.flags |= MGL_CLEAR_FLAG_QUAD_DRAW;
         }
-        clr.clear_mask = v2_mask;
+        clr.clear_mask = clear_mask;
         (void)mglRecPushClear(ctx->fe_recorder, ctx->fe_state, &clr);
-        mglMarkV2ClearedAttachmentsWritten(ctx, v2_mask);
-        if (fbo && (v2_mask & GL_STENCIL_BUFFER_BIT)) {
+        mglMarkClearedAttachmentsWritten(ctx, clear_mask);
+        if (fbo && (clear_mask & GL_STENCIL_BUFFER_BIT)) {
             fbo->stencil.clear_color[0] = (GLfloat)(ctx->state.var).stencil_clear_value;
         }
     }
@@ -947,7 +947,7 @@ void mglClearBufferColor(GLMContext ctx, const MGLRendererClearValues *values)
     }
 
     (void)mglRecPushClear(ctx->fe_recorder, ctx->fe_state, &clr);
-    mglMarkV2ClearedAttachmentsWritten(ctx, GL_COLOR_BUFFER_BIT);
+    mglMarkClearedAttachmentsWritten(ctx, GL_COLOR_BUFFER_BIT);
 }
 
 /* glClearBuffer* for depth / stencil: glClear with the passed values standing
@@ -1094,7 +1094,7 @@ void mglFinish(GLMContext ctx)
     if (ctx && ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
     }
-    mglRenderV2Drain();
+    mglRenderDrain();
     mglFlushPendingFBOClears(ctx, NULL);
     mglRendererFlush(ctx, true);
 }
@@ -1104,7 +1104,7 @@ void mglFlush(GLMContext ctx)
     if (ctx && ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
     }
-    mglRenderV2Kick();
+    mglRenderKick();
 
     mglRendererFlush(ctx, false);
 }
@@ -2722,7 +2722,7 @@ void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei heig
     mglFlushPendingFBOClears(ctx, NULL);
     if (ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
-        mglRenderV2Drain();
+        mglRenderDrain();
     }
     if (width == 0 || height == 0)
     {

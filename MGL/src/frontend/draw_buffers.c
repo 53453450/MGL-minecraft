@@ -52,7 +52,7 @@
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_program.h"
 #include "mgl_render_api_texture.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "mgl_draw_issue.h"
 #include "mgl_render_pass_sync_ops.h"
 #include "mgl_renderer_backend.h"
@@ -92,7 +92,7 @@ static bool mglDrawGsInputModeAccepts(GLenum gsMode, GLenum drawMode)
     }
 }
 
-static bool mglV2UsesCullDistance(GLMContext ctx)
+static bool mglUsesCullDistance(GLMContext ctx)
 {
     Program *vs = mglResolveProgramForStageFromState(ctx, _VERTEX_SHADER);
     return vs != NULL && vs->uses_cull_distance;
@@ -1748,22 +1748,22 @@ static int mglExpandQuadsCommand(GLMContext ctx, const MGLDrawCommand *src,
 
 
 /* All tessellation stages now carry their resources through MGLBlockResources
- * (stages MGL_V2_STAGE_TCS / MGL_V2_STAGE_TES). */
+ * (stages MGL_ABI_STAGE_TCS / MGL_ABI_STAGE_TES). */
 
-/* V2 VS-only GPU Transform Feedback capture host adapter (zero legacy CB /
- * zero processGLState: captures directly via mglRenderV2RunVsCapture on v2Queue). */
-typedef struct MGLV2XfbCaptureCtx {
+/* VS-only GPU Transform Feedback capture host adapter (zero legacy CB /
+ * zero processGLState: captures directly via mglRenderRunVsCapture on packetQueue). */
+typedef struct MGLXfbCaptureCtx {
     GLMContext ctx;
     Program   *vs;
-} MGLV2XfbCaptureCtx;
+} MGLXfbCaptureCtx;
 
-static void *mglV2XfbCapturePositions(void *renderer, GLMContext ctx,
+static void *mglXfbCapturePositions(void *renderer, GLMContext ctx,
                                       GLint first, GLsizei count,
                                       GLsizei instanceCount,
                                       GLuint baseInstance,
                                       uint64_t *out_offset)
 {
-    MGLV2XfbCaptureCtx *xctx = (MGLV2XfbCaptureCtx *)renderer;
+    MGLXfbCaptureCtx *xctx = (MGLXfbCaptureCtx *)renderer;
     if (!xctx || !ctx || !ctx->fe_state || !xctx->vs || first < 0 ||
         count <= 0 || instanceCount <= 0) {
         return NULL;
@@ -1775,7 +1775,7 @@ static void *mglV2XfbCapturePositions(void *renderer, GLMContext ctx,
                                   baseInstance, &plan)) {
         return NULL;
     }
-    void *cap = mglRenderV2RunVsCapture(
+    void *cap = mglRenderRunVsCapture(
         xctx->vs, (uint32_t)MGL_VARIANT_TESS_CAPTURE,
         &ctx->fe_state->vertex_input, &ctx->fe_state->resources,
         &ctx->fe_state->uniforms, &ctx->fe_state->program,
@@ -1786,7 +1786,7 @@ static void *mglV2XfbCapturePositions(void *renderer, GLMContext ctx,
     return cap;
 }
 
-static void *mglV2XfbCaptureIndexed(void *renderer, GLMContext ctx,
+static void *mglXfbCaptureIndexed(void *renderer, GLMContext ctx,
                                     void *index_mtl, GLenum indexType,
                                     uint64_t index_offset, GLsizei count,
                                     GLint baseVertex, GLsizei instanceCount,
@@ -1794,7 +1794,7 @@ static void *mglV2XfbCaptureIndexed(void *renderer, GLMContext ctx,
                                     uint64_t *out_offset)
 {
     (void)index_mtl;
-    MGLV2XfbCaptureCtx *xctx = (MGLV2XfbCaptureCtx *)renderer;
+    MGLXfbCaptureCtx *xctx = (MGLXfbCaptureCtx *)renderer;
     if (!xctx || !ctx || !ctx->fe_state || !xctx->vs ||
         count <= 0 || instanceCount <= 0) {
         return NULL;
@@ -1806,7 +1806,7 @@ static void *mglV2XfbCaptureIndexed(void *renderer, GLMContext ctx,
                                   baseInstance, &plan)) {
         return NULL;
     }
-    void *cap = mglRenderV2RunVsCapture(
+    void *cap = mglRenderRunVsCapture(
         xctx->vs, (uint32_t)MGL_VARIANT_TESS_CAPTURE,
         &ctx->fe_state->vertex_input, &ctx->fe_state->resources,
         &ctx->fe_state->uniforms, &ctx->fe_state->program,
@@ -1817,10 +1817,10 @@ static void *mglV2XfbCaptureIndexed(void *renderer, GLMContext ctx,
     return cap;
 }
 
-static void mglV2XfbMarkWorkNoop(void *renderer) { (void)renderer; }
-static void mglV2XfbFlushNoop(void *renderer, int wait) { (void)renderer; (void)wait; }
+static void mglXfbMarkWorkNoop(void *renderer) { (void)renderer; }
+static void mglXfbFlushNoop(void *renderer, int wait) { (void)renderer; (void)wait; }
 
-static int mglTryV2VsOnlyTransformFeedback(GLMContext ctx,
+static int mglTryVsOnlyTransformFeedback(GLMContext ctx,
                                            const MGLDrawCommand *cmd,
                                            Program *vs,
                                            bool indexed,
@@ -1835,7 +1835,7 @@ static int mglTryV2VsOnlyTransformFeedback(GLMContext ctx,
     for (uint32_t b = 0u; b < MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS; ++b) {
         BufferBaseTarget *slot = mglContextXFBBufferBinding(ctx, b);
         if (slot && slot->buf) {
-            (void)mglRenderBufferEnsureV2ResourceId(slot->buf);
+            (void)mglRenderBufferEnsureResourceId(slot->buf);
         }
     }
     mglContextSyncFeBlocks(ctx,
@@ -1846,14 +1846,14 @@ static int mglTryV2VsOnlyTransformFeedback(GLMContext ctx,
                            (1u << MGL_BLK_UNIFORMS) |
                            (1u << MGL_BLK_MISC));
     mglRecorderFlush(ctx->fe_recorder);
-    MGLV2XfbCaptureCtx xctx = { ctx, vs };
+    MGLXfbCaptureCtx xctx = { ctx, vs };
     MGLXfbVsDrawHostOps ops;
     memset(&ops, 0, sizeof(ops));
     ops.renderer = &xctx;
-    ops.capture_vs_positions = mglV2XfbCapturePositions;
-    ops.capture_vs_indexed = mglV2XfbCaptureIndexed;
-    ops.mark_cb_has_work = mglV2XfbMarkWorkNoop;
-    ops.flush_command_buffer = mglV2XfbFlushNoop;
+    ops.capture_vs_positions = mglXfbCapturePositions;
+    ops.capture_vs_indexed = mglXfbCaptureIndexed;
+    ops.mark_cb_has_work = mglXfbMarkWorkNoop;
+    ops.flush_command_buffer = mglXfbFlushNoop;
     ops.buffer_contents = mglRenderBufferContentsPtr;
     ops.dispatch_error = mglDispatchError;
 
@@ -1862,7 +1862,7 @@ static int mglTryV2VsOnlyTransformFeedback(GLMContext ctx,
         rc = mglXfbRunVsOnlyDraw(ctx, cmd->mode, cmd->first, cmd->count,
                                  (GLsizei)inst, cmd->baseInstance, &ops);
     } else {
-        void *ebo_mtl = mglRenderV2GetResourceHandle(
+        void *ebo_mtl = mglRenderGetResourceHandle(
             ctx->fe_state->vertex_input.element_buffer_id);
         if (!ebo_mtl) return 0;
         rc = mglXfbRunVsOnlyDrawElements(
@@ -2042,7 +2042,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         ctx->fe_recorder && ctx->fe_state && vs) {
         uint32_t xfb_inst = instanced ? (uint32_t)cmd->instanceCount : 1u;
         int skip_raster = 0;
-        if (mglTryV2VsOnlyTransformFeedback(ctx, cmd, vs, indexed, xfb_inst,
+        if (mglTryVsOnlyTransformFeedback(ctx, cmd, vs, indexed, xfb_inst,
                                             &skip_raster)) {
             if (skip_raster) return;
             vs_xfb_done = 1;
@@ -2072,7 +2072,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                        : (cmd->indexType == GL_UNSIGNED_SHORT ? 0xFFFFu : 0xFFFFFFFFu))
                     : (ctx->state.var).primitive_restart_index;
             }
-            if (mglRenderV2PrepareCullCapture(
+            if (mglRenderPrepareCullCapture(
                     vs, (uint32_t)vs->cull_distance_count,
                     &ctx->fe_state->vertex_input, &ctx->fe_state->resources,
                     &ctx->fe_state->uniforms, &ctx->fe_state->program,
@@ -2102,7 +2102,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                 (ctx->caps).primitive_restart_fixed_index)
                 pkt_flags |= (uint16_t)MGL_PKT_FLAG_PRIMITIVE_RESTART;
             if (cmd->baseInstance != 0u) {
-                mglRenderV2NoteMeshBase(cmd->baseInstance);
+                mglRenderNoteMeshBase(cmd->baseInstance);
                 pkt_flags |= (uint16_t)MGL_PKT_FLAG_MESH_BASE;
             }
             (void)mglRecPushDrawIndexed(ctx->fe_recorder, ctx->fe_state,
@@ -2141,7 +2141,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                 (1u << MGL_BLK_RESOURCES) | (1u << MGL_BLK_UNIFORMS) |
                 (1u << MGL_BLK_FRAMEBUFFER) | (1u << MGL_BLK_MISC));
             if (ctx->fe_recorder) mglRecorderFlush(ctx->fe_recorder);
-            const MGLV2ExpansionBlocks gs_blocks = {
+            const MGLExpansionBlocks gs_blocks = {
                 .vertex_input = &ctx->fe_state->vertex_input,
                 .resources = &ctx->fe_state->resources,
                 .uniforms = &ctx->fe_state->uniforms,
@@ -2154,7 +2154,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                 .misc = &ctx->fe_state->misc,
             };
             const uint32_t gs_inst = instanced ? (uint32_t)cmd->instanceCount : 1u;
-            if (mglRenderV2ExecuteGeneralGs(
+            if (mglRenderExecuteGeneralGs(
                     ctx, &gs_blocks, vs, gs_prog, fs_prog, NULL,
                     (uint32_t)cmd->mode, (int32_t)cmd->first, (int32_t)cmd->count,
                     indexed ? 1u : 0u, (uint32_t)cmd->indexType,
@@ -2189,7 +2189,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                 (1u << MGL_BLK_RESOURCES) | (1u << MGL_BLK_UNIFORMS) |
                 (1u << MGL_BLK_FRAMEBUFFER) | (1u << MGL_BLK_MISC));
             if (ctx->fe_recorder) mglRecorderFlush(ctx->fe_recorder);
-            const MGLV2ExpansionBlocks tess_blocks = {
+            const MGLExpansionBlocks tess_blocks = {
                 .vertex_input = &ctx->fe_state->vertex_input,
                 .resources = &ctx->fe_state->resources,
                 .uniforms = &ctx->fe_state->uniforms,
@@ -2204,7 +2204,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
             const uint32_t tess_inst = instanced ? (uint32_t)cmd->instanceCount : 1u;
             const uint32_t pv = (ctx->state.var).patch_vertices > 0
                 ? (uint32_t)(ctx->state.var).patch_vertices : 3u;
-            if (mglRenderV2ExecuteGeneralTess(
+            if (mglRenderExecuteGeneralTess(
                     ctx, &tess_blocks, vs,
                     has_tcs ? tcs_prog : NULL,
                     tes_prog,
@@ -2412,7 +2412,7 @@ void mglDrawElementsInstancedBaseVertex(GLMContext ctx, GLenum mode, GLsizei cou
 }
 
 
-static bool mglCanUseV2IndirectDraw(GLMContext ctx, GLenum mode, GLenum type,
+static bool mglCanUseIndirectDraw(GLMContext ctx, GLenum mode, GLenum type,
                                     bool indexed, bool is_multi)
 {
     if (!ctx || !ctx->fe_recorder || !ctx->fe_state) return false;
@@ -2443,7 +2443,7 @@ static bool mglCanUseV2IndirectDraw(GLMContext ctx, GLenum mode, GLenum type,
                                 ctx->state.transform_feedback->active &&
                                 !ctx->state.transform_feedback->paused);
     if (has_gs || has_tcs || has_tes || xfb_capturing) return false;
-    if (mglV2UsesCullDistance(ctx)) return false;
+    if (mglUsesCullDistance(ctx)) return false;
     Program *vs_prog = mono ? mono : (pp ? pp->stage_programs[_VERTEX_SHADER] : NULL);
     if (indexed && vs_prog && vs_prog->uses_base_vertex) return false;
     if (indexed && ((ctx->caps).primitive_restart ||
@@ -2454,14 +2454,14 @@ static bool mglCanUseV2IndirectDraw(GLMContext ctx, GLenum mode, GLenum type,
     return true;
 }
 
-static void mglV2ExpandIndirectViaCore(GLMContext ctx, GLenum mode, GLenum type,
+static void mglExpandIndirectViaCore(GLMContext ctx, GLenum mode, GLenum type,
                                        const void *indirect, GLsizei drawcount,
                                        GLsizei stride, bool indexed)
 {
     if (!ctx || drawcount <= 0) return;
     if (ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
-        mglRenderV2Drain();
+        mglRenderDrain();
     }
     Buffer *buf = ctx->state.buffers[_DRAW_INDIRECT_BUFFER];
     if (!buf || !buf->data.buffer_data) return;
@@ -2511,7 +2511,7 @@ static void mglV2ExpandIndirectViaCore(GLMContext ctx, GLenum mode, GLenum type,
     ctx->shader_draw_id = saved_draw_id;
 }
 
-static void mglMarkV2FramebufferDrawWritten(GLMContext ctx)
+static void mglMarkFramebufferDrawWritten(GLMContext ctx)
 {
     void *renderer = ctx ? ctx->platform_renderer_shell : NULL;
     const MGLCommandState *cs =
@@ -2521,27 +2521,27 @@ static void mglMarkV2FramebufferDrawWritten(GLMContext ctx)
     }
 }
 
-static const uint32_t kMglV2AllRenderBlocksMask =
+static const uint32_t kMglAllRenderBlocksMask =
     (1u << MGL_BLK_RASTER) | (1u << MGL_BLK_DEPTH_STENCIL) |
     (1u << MGL_BLK_BLEND) | (1u << MGL_BLK_VIEWPORT) |
     (1u << MGL_BLK_VERTEX_INPUT) | (1u << MGL_BLK_PROGRAM) |
     (1u << MGL_BLK_RESOURCES) | (1u << MGL_BLK_UNIFORMS) |
     (1u << MGL_BLK_FRAMEBUFFER) | (1u << MGL_BLK_MISC);
 
-static bool mglTryV2IndirectDraw(GLMContext ctx, GLenum mode, GLenum type,
+static bool mglTryIndirectDraw(GLMContext ctx, GLenum mode, GLenum type,
                                  const void *indirect, GLsizei drawcount,
                                  GLsizei stride, bool indexed)
 {
     if (drawcount <= 0) return true;
-    if (!mglCanUseV2IndirectDraw(ctx, mode, type, indexed, drawcount > 1)) {
+    if (!mglCanUseIndirectDraw(ctx, mode, type, indexed, drawcount > 1)) {
         return false;
     }
     Buffer *ibuf = ctx->state.buffers[_DRAW_INDIRECT_BUFFER];
-    const uint32_t rid = ibuf ? mglRenderBufferEnsureV2ResourceId(ibuf)
+    const uint32_t rid = ibuf ? mglRenderBufferEnsureResourceId(ibuf)
                               : MGL_RESOURCE_ID_INVALID;
     if (rid == MGL_RESOURCE_ID_INVALID) return false;
 
-    mglContextSyncFeBlocks(ctx, kMglV2AllRenderBlocksMask);
+    mglContextSyncFeBlocks(ctx, kMglAllRenderBlocksMask);
 
     uint16_t pkt_flags = 0u;
     if (indexed) {
@@ -2564,7 +2564,7 @@ static bool mglTryV2IndirectDraw(GLMContext ctx, GLenum mode, GLenum type,
                                            (uint32_t)(base_off + (uintptr_t)d * elem_stride),
                                            indexed, (uint32_t)d);
     }
-    mglMarkV2FramebufferDrawWritten(ctx);
+    mglMarkFramebufferDrawWritten(ctx);
     return true;
 }
 
@@ -2616,11 +2616,11 @@ void mglDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirect)
                             (unsigned)mglTraceDrawProgram(ctx));
         return;
     }
-    if (mglTryV2IndirectDraw(ctx, mode, 0, indirect, 1, 0, false)) {
+    if (mglTryIndirectDraw(ctx, mode, 0, indirect, 1, 0, false)) {
         mglRecordPipelineStatsFromIndirect(ctx, mode, indirect, 1, 0, true);
         return;
     }
-    mglV2ExpandIndirectViaCore(ctx, mode, 0, indirect, 1, 0, false);
+    mglExpandIndirectViaCore(ctx, mode, 0, indirect, 1, 0, false);
 }
 
 void mglDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, const void *indirect)
@@ -2684,11 +2684,11 @@ void mglDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, const voi
                             (unsigned)mglTraceDrawProgram(ctx));
         return;
     }
-    if (mglTryV2IndirectDraw(ctx, mode, type, indirect, 1, 0, true)) {
+    if (mglTryIndirectDraw(ctx, mode, type, indirect, 1, 0, true)) {
         mglRecordPipelineStatsFromIndirect(ctx, mode, indirect, 1, 0, false);
         return;
     }
-    mglV2ExpandIndirectViaCore(ctx, mode, type, indirect, 1, 0, true);
+    mglExpandIndirectViaCore(ctx, mode, type, indirect, 1, 0, true);
 }
 
 void mglDrawArraysInstancedBaseInstance(GLMContext ctx, GLenum mode, GLint first, GLsizei count, GLsizei instancecount, GLuint baseinstance)
@@ -2759,11 +2759,11 @@ static bool mglMultiDrawNeedsXfbImmediate(GLMContext ctx)
 
 /* v2-only has no multi-draw cull capture. Replay each sub-draw as its own
  * packet so the capture buffer matches that draw. */
-static int mglV2OnlyExpandCullArrays(GLMContext ctx, GLenum mode,
+static int mglExpandCullArrays(GLMContext ctx, GLenum mode,
                                      const GLint *first, const GLsizei *count,
                                      GLsizei drawcount)
 {
-    if (!mglV2UsesCullDistance(ctx))
+    if (!mglUsesCullDistance(ctx))
         return 0;
     for (GLsizei i = 0; i < drawcount; i++) {
         if (count[i] == 0)
@@ -2780,7 +2780,7 @@ static int mglV2OnlyExpandCullArrays(GLMContext ctx, GLenum mode,
     return 1;
 }
 
-static int mglV2OnlyExpandCullIndirect(GLMContext ctx, GLenum mode, GLenum type,
+static int mglExpandCullIndirect(GLMContext ctx, GLenum mode, GLenum type,
                                        const void *indirect, GLsizei drawcount,
                                        GLsizei stride, int arrays)
 {
@@ -2790,7 +2790,7 @@ static int mglV2OnlyExpandCullIndirect(GLMContext ctx, GLenum mode, GLenum type,
     GLsizeiptr commandStride;
     GLsizei i;
 
-    if (!mglV2UsesCullDistance(ctx))
+    if (!mglUsesCullDistance(ctx))
         return 0;
     buf = (ctx->state.buffers[_DRAW_INDIRECT_BUFFER]);
     if (!buf || !buf->data.buffer_data)
@@ -2871,7 +2871,7 @@ void mglMultiDrawArrays(GLMContext ctx, GLenum mode, const GLint *first, const G
     if (!mglValidateDrawFramebuffer(ctx))
         return;
 
-    if (mglV2OnlyExpandCullArrays(ctx, mode, first, count, drawcount))
+    if (mglExpandCullArrays(ctx, mode, first, count, drawcount))
         return;
 
     if(validate_vao(ctx, false) == false)
@@ -3232,13 +3232,13 @@ void mglMultiDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirec
         return;
     }
 
-    if (mglV2OnlyExpandCullIndirect(ctx, mode, 0, indirect, drawcount, stride,
+    if (mglExpandCullIndirect(ctx, mode, 0, indirect, drawcount, stride,
                                     1))
         return;
-    if (mglTryV2IndirectDraw(ctx, mode, 0, indirect, drawcount, stride, false)) {
+    if (mglTryIndirectDraw(ctx, mode, 0, indirect, drawcount, stride, false)) {
         return;
     }
-    mglV2ExpandIndirectViaCore(ctx, mode, 0, indirect, drawcount, stride, false);
+    mglExpandIndirectViaCore(ctx, mode, 0, indirect, drawcount, stride, false);
 }
 
 void mglMultiDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, const void *indirect, GLsizei drawcount, GLsizei stride)
@@ -3317,11 +3317,11 @@ void mglMultiDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, cons
         return;
     }
 
-    if (mglV2OnlyExpandCullIndirect(ctx, mode, type, indirect, drawcount,
+    if (mglExpandCullIndirect(ctx, mode, type, indirect, drawcount,
                                     stride, 0))
         return;
-    if (mglTryV2IndirectDraw(ctx, mode, type, indirect, drawcount, stride, true)) {
+    if (mglTryIndirectDraw(ctx, mode, type, indirect, drawcount, stride, true)) {
         return;
     }
-    mglV2ExpandIndirectViaCore(ctx, mode, type, indirect, drawcount, stride, true);
+    mglExpandIndirectViaCore(ctx, mode, type, indirect, drawcount, stride, true);
 }

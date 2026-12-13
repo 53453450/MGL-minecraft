@@ -175,7 +175,7 @@ void mglRenderShutdown(void) {
         mgl::releaseBindingStates(renderer);
         mgl::releasePackedStructBuffers(renderer);
         mglAirLoaderShutdown();
-        mglRenderV2ShutdownLocked(renderer);
+        mglRenderEngineShutdownLocked(renderer);
         if (renderer.retireQueue) {
             mglRetireQueueDestroy(renderer.retireQueue);
             renderer.retireQueue = nullptr;
@@ -228,10 +228,10 @@ bool mglRenderWaitForSyncTimeout(GLMContext glm_ctx, Sync* sync, uint64_t timeou
     if (sync->backend && sync->backend->timeline_value > 0u && renderer.timeline) {
         uint64_t tv = sync->backend->timeline_value;
         if ((tv & (1ull << 63)) != 0u) {
-            uint64_t resolved = mglRenderV2LookupFenceTicket(tv);
+            uint64_t resolved = mglRenderLookupFenceTicket(tv);
             if (resolved == 0u) {
-                (void)mglRenderV2FlushCpuAndGetTimeline();
-                resolved = mglRenderV2LookupFenceTicket(tv);
+                (void)mglRenderFlushCpuAndGetTimeline();
+                resolved = mglRenderLookupFenceTicket(tv);
             }
             tv = resolved;
             sync->backend->timeline_value = tv;
@@ -244,7 +244,7 @@ bool mglRenderWaitForSyncTimeout(GLMContext glm_ctx, Sync* sync, uint64_t timeou
             if (renderer.retireQueue) {
                 (void)mglRetireQueueDrainCompleted(renderer.retireQueue, renderer.timeline);
             }
-            mglRenderV2Reclaim(tv);
+            mglRenderReclaim(tv);
         }
         mglRenderReleaseSync(glm_ctx, sync);
         return true;

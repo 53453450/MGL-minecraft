@@ -13,7 +13,7 @@ extern "C" {
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_command.h"
 #include "mgl_ports_present.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 }
 
 #include <cstring>
@@ -22,9 +22,9 @@ extern "C" {
 #include <mutex>
 #include <vector>
 
-extern "C" void *mglRenderV2DeviceHandle(void);
-extern "C" void mglRenderV2AttachResidencySet(void *residency_set);
-extern "C" void mglRenderV2DetachResidencySet(void *residency_set);
+extern "C" void *mglRenderDeviceHandle(void);
+extern "C" void mglRenderAttachResidencySet(void *residency_set);
+extern "C" void mglRenderDetachResidencySet(void *residency_set);
 
 enum {
     kMGLBindlessUsageSampleRead =
@@ -86,7 +86,7 @@ extern "C" void mglBindlessHeapCacheShutdown(void)
         cache.valid = false;
     }
     if (rset) {
-        mglRenderV2DetachResidencySet(rset);
+        mglRenderDetachResidencySet(rset);
         rset->endResidency();
         rset->release();
     }
@@ -156,7 +156,7 @@ extern "C" void mglBindlessPublishSnapshot(GLMContext ctx)
         }
     }
 
-    MTL::Device *dev = static_cast<MTL::Device *>(mglRenderV2DeviceHandle());
+    MTL::Device *dev = static_cast<MTL::Device *>(mglRenderDeviceHandle());
     BindlessHeapCache &cache = bindlessHeapCache();
     MTL::ResidencySet *created_rset = nullptr;
     MTL::ResidencySet *old_rset = nullptr;
@@ -219,12 +219,12 @@ extern "C" void mglBindlessPublishSnapshot(GLMContext ctx)
         }
     }
     if (old_rset) {
-        mglRenderV2DetachResidencySet(old_rset);
+        mglRenderDetachResidencySet(old_rset);
         old_rset->endResidency();
         old_rset->release();
     }
     if (created_rset) {
-        mglRenderV2AttachResidencySet(created_rset);
+        mglRenderAttachResidencySet(created_rset);
         created_rset->release();
     }
     for (MTL::Resource *r : old_rw) {
@@ -235,16 +235,16 @@ extern "C" void mglBindlessPublishSnapshot(GLMContext ctx)
     }
 }
 
-extern "C" uint64_t mglRenderV2BindlessEpoch(void)
+extern "C" uint64_t mglRenderBindlessEpoch(void)
 {
-    GLMContext ctx = static_cast<GLMContext>(mglRenderV2ActiveContext());
+    GLMContext ctx = static_cast<GLMContext>(mglRenderActiveContext());
     if (!ctx || mglBindlessResidentCount(ctx) == 0u) {
         return 0ull;
     }
     return (mglBindlessResidentEpoch(ctx) << 1) | 1ull;
 }
 
-extern "C" void *mglRenderV2BindBindlessHeap(void *renderer, void *encoder)
+extern "C" void *mglRenderBindBindlessHeap(void *renderer, void *encoder)
 {
     (void)renderer;
     BindlessHeapCache &cache = bindlessHeapCache();

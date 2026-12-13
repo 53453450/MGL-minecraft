@@ -56,7 +56,7 @@
 #include "mgl_pixel_format.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_lifecycle.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "../frontend/recorder.h"
 #include "mgl_texture_compat.h"
 #include "mgl_readback_policy.h"
@@ -213,7 +213,7 @@ void generateMipmaps(GLMContext ctx, GLuint texture, GLenum target)
             if (mtlInfo.mipmap_level_count <= 1u) {
                 return;
             }
-            const uint32_t rid = mglRenderTextureV2ResourceId(ptr);
+            const uint32_t rid = mglRenderTextureResourceId(ptr);
             if (rid != MGL_RESOURCE_ID_INVALID) {
                 mglFlushPendingFBOClears(ctx, NULL);
                 if (mglRecPushGenerateMipmap(ctx->fe_recorder,
@@ -225,7 +225,7 @@ void generateMipmaps(GLMContext ctx, GLuint texture, GLenum target)
     }
     if (ctx && ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
-        mglRenderV2Drain();
+        mglRenderDrain();
     }
     mglRendererGenerateMipmaps(ctx, ptr);
 }

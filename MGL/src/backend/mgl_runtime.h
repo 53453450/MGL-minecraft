@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
-#ifndef MGL_BACKEND_V2_RUNTIME_H
-#define MGL_BACKEND_V2_RUNTIME_H
+#ifndef MGL_BACKEND_RUNTIME_H
+#define MGL_BACKEND_RUNTIME_H
 
 #include "../abi/mgl_handles.h"
 #include "../compiler/compile_service.h"
@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-typedef struct MGLV2RuntimeConfig {
+typedef struct MGLRuntimeConfig {
     void                  *mtl_device; /* NULL for GPU-free dry-run tests */
     MGLTimeline           *shared_timeline; /* optional borrowed timeline (single SharedEvent) */
     uint64_t               ring_capacity_bytes;
@@ -35,31 +35,31 @@ typedef struct MGLV2RuntimeConfig {
      * so ids stay valid for packets encoded after the owner drops its ref. */
     MGLResourceRetainFn    resource_retain;
     MGLResourceReleaseFn   resource_release;
-} MGLV2RuntimeConfig;
+} MGLRuntimeConfig;
 
-typedef struct MGLV2Runtime MGLV2Runtime;
+typedef struct MGLRuntime MGLRuntime;
 
-MGLV2Runtime *mglV2RuntimeCreate(const MGLV2RuntimeConfig *cfg);
-void mglV2RuntimeDestroy(MGLV2Runtime *rt);
+MGLRuntime *mglRuntimeCreate(const MGLRuntimeConfig *cfg);
+void mglRuntimeDestroy(MGLRuntime *rt);
 
-uint64_t mglV2RuntimeSubmitChunk(MGLV2Runtime *rt,
+uint64_t mglRuntimeSubmitChunk(MGLRuntime *rt,
                                  const MGLEncodeWorkItem *item);
-void mglV2RuntimeKick(MGLV2Runtime *rt);
-void mglV2RuntimeDrain(MGLV2Runtime *rt);
+void mglRuntimeKick(MGLRuntime *rt);
+void mglRuntimeDrain(MGLRuntime *rt);
 
 /* Reclaim completed upload ring slices and retired objects up to `completed`. */
-void mglV2RuntimeReclaim(MGLV2Runtime *rt, MGLTimelineValue completed);
+void mglRuntimeReclaim(MGLRuntime *rt, MGLTimelineValue completed);
 
-MGLResourceTable  *mglV2RuntimeResources(MGLV2Runtime *rt);
-MGLHazardTracker  *mglV2RuntimeHazard(MGLV2Runtime *rt);
-MGLTimeline       *mglV2RuntimeTimeline(MGLV2Runtime *rt);
-MGLMemoryPool     *mglV2RuntimeMemoryPool(MGLV2Runtime *rt);
-MGLExecutor       *mglV2RuntimeExecutor(MGLV2Runtime *rt);
-MGLEncodeThread   *mglV2RuntimeEncodeThread(MGLV2Runtime *rt);
-MGLCompileService *mglV2RuntimeCompiler(MGLV2Runtime *rt);
+MGLResourceTable  *mglRuntimeResources(MGLRuntime *rt);
+MGLHazardTracker  *mglRuntimeHazard(MGLRuntime *rt);
+MGLTimeline       *mglRuntimeTimeline(MGLRuntime *rt);
+MGLMemoryPool     *mglRuntimeMemoryPool(MGLRuntime *rt);
+MGLExecutor       *mglRuntimeExecutor(MGLRuntime *rt);
+MGLEncodeThread   *mglRuntimeEncodeThread(MGLRuntime *rt);
+MGLCompileService *mglRuntimeCompiler(MGLRuntime *rt);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* MGL_BACKEND_V2_RUNTIME_H */
+#endif /* MGL_BACKEND_RUNTIME_H */

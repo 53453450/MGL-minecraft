@@ -70,7 +70,7 @@ extern void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width,
 extern bool getParam(GLMContext ctx, TextureParameter *tex_params, GLenum pname, GLint *iparam, GLfloat *fparam);
 #include "mgl_trace_log.h"
 #include "mgl_textures_internal.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "mgl_render_pass_sync_ops.h"
 
 void mglTexStorage1D(GLMContext ctx, GLenum target, GLsizei levels, GLenum internalformat, GLsizei width)

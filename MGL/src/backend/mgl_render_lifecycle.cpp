@@ -591,7 +591,7 @@ int mglRenderInit(void* objc_device) {
     if (!renderer.retireQueue) {
         renderer.retireQueue = mglRetireQueueCreate();
     }
-    mglRenderV2InitLocked(renderer);
+    mglRenderEngineInitLocked(renderer);
     renderer.users = 1;
     return 0;
 }

@@ -1885,9 +1885,9 @@ void mglRenderTextureDropBacking(Texture* texture) {
         return;
     }
     struct MGLTextureBackend* backend = mglTextureBackendEnsure(texture);
-    if (backend->v2_resource_id != 0u) {
-        mglRenderV2UnregisterResource(backend->v2_resource_id);
-        backend->v2_resource_id = 0u;
+    if (backend->resource_id != 0u) {
+        mglRenderUnregisterResource(backend->resource_id);
+        backend->resource_id = 0u;
     }
     if (backend->mtl_data) {
         mglSafeReleaseMetalObj(&backend->mtl_data);

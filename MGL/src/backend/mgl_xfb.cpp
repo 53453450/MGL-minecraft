@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
 /*
- * mgl_v2_xfb.cpp — VS-only Transform Feedback capture/packing helpers and
+ * mgl_xfb.cpp — VS-only Transform Feedback capture/packing helpers and
  * shared pure geometry/tess layout utilities retained after retiring the
  * legacy immediate tessellation & draw stack.
  */

@@ -22,7 +22,7 @@ extern "C" {
 #include "mgl_types_texture.h"
 #include "mgl_types_program.h"
 #include "mgl_types_sync.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "mgl_render_internal.h"
 #include "mgl_capability.h"
 #include "mgl_sync.h"
@@ -121,7 +121,7 @@ unsigned int mglRenderGetSyncStatus(GLMContext glm_ctx, Sync* sync) {
     if (sync->backend->timeline_value > 0u && renderer.timeline) {
         uint64_t tv = sync->backend->timeline_value;
         if ((tv & (1ull << 63)) != 0u) {
-            tv = mglRenderV2LookupFenceTicket(tv);
+            tv = mglRenderLookupFenceTicket(tv);
             if (tv == 0u) {
                 return mglQueryUnsignaledValue();
             }
@@ -657,13 +657,13 @@ void mglRenderBeginSampleQueryCallback(GLMContext glm_ctx,
 /* v2 draws never touch the legacy render encoder, so the slot BeginQuery
  * reserved stays zero. Hand the same buffer to the v2 pass and take the
  * next slot for the draws that pass actually runs. */
-extern "C" int mglRenderV2QueryVisibility(void **buffer_out,
+extern "C" int mglRenderQueryVisibility(void **buffer_out,
                                          uint32_t *mode_out,
                                          uint64_t *offset_out) {
     if (buffer_out) *buffer_out = nullptr;
     if (mode_out) *mode_out = 0u;
     if (offset_out) *offset_out = 0u;
-    GLMContext ctx = static_cast<GLMContext>(mglRenderV2ActiveContext());
+    GLMContext ctx = static_cast<GLMContext>(mglRenderActiveContext());
     if (!ctx || !buffer_out || !mode_out || !offset_out) return -1;
     MGLBackendLeaseScope lease(ctx);
     if (!lease.ok()) return -1;

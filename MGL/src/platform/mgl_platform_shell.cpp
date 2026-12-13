@@ -2488,8 +2488,8 @@ static void mglShellCreateAndBind(MGLObjectId self, SEL cmd, GLMContext glm_ctx,
 
     fprintf(stderr, "MGL INFO: Metal command queue created successfully\n");
 
-    /* Legacy MGLPipelineCache binary archive is retired: V2BinaryArchiveCache
-     * owns PSO persistence across launches (gated by MGL_V2_PSO_CACHE). */
+    /* Legacy MGLPipelineCache binary archive is retired: BinaryArchiveCache
+     * owns PSO persistence across launches (gated by MGL_PSO_CACHE). */
 
     (void)mglSend<void>(self, MGL_SEL(s_selSetView, "setView:"), view);
 

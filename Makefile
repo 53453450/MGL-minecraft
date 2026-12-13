@@ -463,7 +463,7 @@ check-glfw-selectors: $(build_dir)/libglfw.dylib
 # deep inside a parallel build (e.g. "lambda expressions are not supported in
 # Metal" from MGL/aux_shaders/gs_xfb_scatter.metal).
 verify-toolchain:
-	@test "$(HOST_ARCH)" = "arm64" || { echo "ERROR: MGL v2 requires Apple Silicon (arm64), got '$(HOST_ARCH)'."; exit 1; }
+	@test "$(HOST_ARCH)" = "arm64" || { echo "ERROR: MGL requires Apple Silicon (arm64), got '$(HOST_ARCH)'."; exit 1; }
 	@printf 'xcode:    '; xcodebuild -version 2>/dev/null | tr '\n' ' '; echo
 	@echo "sdk:      $(SDK_ROOT) ($(MACOS_SDK_VERSION))"
 	@echo "c/cxx:    $(CC) / $(CXX)"
@@ -1071,8 +1071,8 @@ verify-gl-api:
 check-c-duplicates:
 	python3 scripts/check_c_duplicates.py
 
-test-v2-gates:
-	python3 scripts/check_v2_arch.py
+test-arch-gates:
+	python3 scripts/check_arch.py
 
 # Layer boundaries from docs/AUDIT_LAYERING_2026-10-17.md; counts only go down.
 check-layering:
@@ -1225,23 +1225,23 @@ $(build_dir)/test_hazard: test_legacy_compat/test_hazard.c \
 test-hazard: $(build_dir)/test_hazard
 	$(build_dir)/test_hazard
 
-$(build_dir)/test_v2_mempool.o: MGL/src/backend/memory_pool.cpp MGL/src/backend/memory_pool.h
+$(build_dir)/test_mempool.o: MGL/src/backend/memory_pool.cpp MGL/src/backend/memory_pool.h
 	@mkdir -p $(build_dir)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
 		-DMGL_MEMORY_POOL_DRY_RUN -IMGL/src/backend -IMGL/src/abi -c $< -o $@
 
-$(build_dir)/test_v2_retire.o: MGL/src/backend/retire_queue.cpp MGL/src/backend/retire_queue.h
+$(build_dir)/test_retire.o: MGL/src/backend/retire_queue.cpp MGL/src/backend/retire_queue.h
 	@mkdir -p $(build_dir)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
 		-IMGL/src/backend -IMGL/src/abi -c $< -o $@
 
-$(build_dir)/test_v2_executor.o: MGL/src/backend/executor.cpp MGL/src/backend/executor.h
+$(build_dir)/test_executor.o: MGL/src/backend/executor.cpp MGL/src/backend/executor.h
 	@mkdir -p $(build_dir)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
 		-IMGL/include -IMGL/include/GL -IMGL/src/backend -IMGL/src/lowering -IMGL/src/abi -c $< -o $@
 
-$(build_dir)/test_v2_pipeline: test_legacy_compat/test_v2_pipeline.c \
-	test_legacy_compat/test_v2_executor_stubs.c \
+$(build_dir)/test_packet_pipeline: test_legacy_compat/test_packet_pipeline.c \
+	test_legacy_compat/test_executor_stubs.c \
 	MGL/src/frontend/block_pool.c MGL/src/frontend/fe_state.c \
 	MGL/src/frontend/fe_resources.c MGL/src/frontend/recorder.c \
 	MGL/src/lowering/lower_pso_key.c MGL/src/lowering/lower_packet.c \
@@ -1250,14 +1250,14 @@ $(build_dir)/test_v2_pipeline: test_legacy_compat/test_v2_pipeline.c \
 	$(build_dir)/test_hazard_res_table.o \
 	$(build_dir)/test_hazard_tracker.o \
 	$(build_dir)/test_hazard_shadow.o \
-	$(build_dir)/test_v2_mempool.o \
-	$(build_dir)/test_v2_retire.o \
-	$(build_dir)/test_v2_executor.o
+	$(build_dir)/test_mempool.o \
+	$(build_dir)/test_retire.o \
+	$(build_dir)/test_executor.o
 	@mkdir -p $(build_dir)
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
 		-IMGL/include -IMGL/src/frontend -IMGL/src/lowering -IMGL/src/backend -IMGL/src/abi \
-		test_legacy_compat/test_v2_pipeline.c \
-		test_legacy_compat/test_v2_executor_stubs.c \
+		test_legacy_compat/test_packet_pipeline.c \
+		test_legacy_compat/test_executor_stubs.c \
 		MGL/src/frontend/block_pool.c \
 		MGL/src/frontend/fe_state.c \
 		MGL/src/frontend/fe_resources.c \
@@ -1270,21 +1270,21 @@ $(build_dir)/test_v2_pipeline: test_legacy_compat/test_v2_pipeline.c \
 		$(build_dir)/test_hazard_res_table.o \
 		$(build_dir)/test_hazard_tracker.o \
 		$(build_dir)/test_hazard_shadow.o \
-		$(build_dir)/test_v2_mempool.o \
-		$(build_dir)/test_v2_retire.o \
-		$(build_dir)/test_v2_executor.o \
+		$(build_dir)/test_mempool.o \
+		$(build_dir)/test_retire.o \
+		$(build_dir)/test_executor.o \
 		-lc++ -o $@
 
-test-v2-pipeline: $(build_dir)/test_v2_pipeline
-	$(build_dir)/test_v2_pipeline
+test-packet-pipeline: $(build_dir)/test_packet_pipeline
+	$(build_dir)/test_packet_pipeline
 
-$(build_dir)/test_v2_encode_thread.o: MGL/src/backend/encode_thread.cpp MGL/src/backend/encode_thread.h MGL/src/backend/spsc_ring.h
+$(build_dir)/test_encode_thread.o: MGL/src/backend/encode_thread.cpp MGL/src/backend/encode_thread.h MGL/src/backend/spsc_ring.h
 	@mkdir -p $(build_dir)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
 		-IMGL/src/backend -IMGL/src/lowering -IMGL/src/abi -c $< -o $@
 
 $(build_dir)/test_encode_thread: test_legacy_compat/test_encode_thread.c \
-	test_legacy_compat/test_v2_executor_stubs.c \
+	test_legacy_compat/test_executor_stubs.c \
 	MGL/src/frontend/block_pool.c MGL/src/frontend/fe_state.c \
 	MGL/src/frontend/recorder.c \
 	MGL/src/lowering/lower_pso_key.c MGL/src/lowering/lower_packet.c \
@@ -1293,15 +1293,15 @@ $(build_dir)/test_encode_thread: test_legacy_compat/test_encode_thread.c \
 	$(build_dir)/test_hazard_res_table.o \
 	$(build_dir)/test_hazard_tracker.o \
 	$(build_dir)/test_hazard_shadow.o \
-	$(build_dir)/test_v2_mempool.o \
-	$(build_dir)/test_v2_retire.o \
-	$(build_dir)/test_v2_executor.o \
-	$(build_dir)/test_v2_encode_thread.o
+	$(build_dir)/test_mempool.o \
+	$(build_dir)/test_retire.o \
+	$(build_dir)/test_executor.o \
+	$(build_dir)/test_encode_thread.o
 	@mkdir -p $(build_dir)
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
 		-IMGL/include -IMGL/src/frontend -IMGL/src/lowering -IMGL/src/backend -IMGL/src/abi \
 		test_legacy_compat/test_encode_thread.c \
-		test_legacy_compat/test_v2_executor_stubs.c \
+		test_legacy_compat/test_executor_stubs.c \
 		MGL/src/frontend/block_pool.c \
 		MGL/src/frontend/fe_state.c \
 		MGL/src/frontend/recorder.c \
@@ -1313,10 +1313,10 @@ $(build_dir)/test_encode_thread: test_legacy_compat/test_encode_thread.c \
 		$(build_dir)/test_hazard_res_table.o \
 		$(build_dir)/test_hazard_tracker.o \
 		$(build_dir)/test_hazard_shadow.o \
-		$(build_dir)/test_v2_mempool.o \
-		$(build_dir)/test_v2_retire.o \
-		$(build_dir)/test_v2_executor.o \
-		$(build_dir)/test_v2_encode_thread.o \
+		$(build_dir)/test_mempool.o \
+		$(build_dir)/test_retire.o \
+		$(build_dir)/test_executor.o \
+		$(build_dir)/test_encode_thread.o \
 		-lc++ -lpthread -o $@
 
 test-encode-thread: $(build_dir)/test_encode_thread
@@ -1342,30 +1342,30 @@ $(build_dir)/test_mesh_gs_and_compiler: test_legacy_compat/test_mesh_gs_and_comp
 test-mesh-gs-compiler: $(build_dir)/test_mesh_gs_and_compiler
 	$(build_dir)/test_mesh_gs_and_compiler
 
-$(build_dir)/test_v2_runtime.o: MGL/src/backend/v2_runtime.cpp MGL/src/backend/v2_runtime.h
+$(build_dir)/test_runtime.o: MGL/src/backend/mgl_runtime.cpp MGL/src/backend/mgl_runtime.h
 	@mkdir -p $(build_dir)
 	$(CXX) -std=c++20 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
-		-DMGL_V2_RUNTIME_DRY_RUN -IMGL/src/backend -IMGL/src/lowering -IMGL/src/compiler -IMGL/src/abi -c $< -o $@
+		-DMGL_RUNTIME_DRY_RUN -IMGL/src/backend -IMGL/src/lowering -IMGL/src/compiler -IMGL/src/abi -c $< -o $@
 
-$(build_dir)/test_v2_runtime: test_legacy_compat/test_v2_runtime.c \
-	test_legacy_compat/test_v2_executor_stubs.c \
+$(build_dir)/test_runtime: test_legacy_compat/test_runtime.c \
+	test_legacy_compat/test_executor_stubs.c \
 	MGL/src/frontend/block_pool.c MGL/src/frontend/fe_state.c \
 	MGL/src/lowering/lower_pso_key.c MGL/src/lowering/lower_packet.c \
 	MGL/src/platform/mgl_env_flags.c MGL/src/platform/mgl_env_flag.c \
 	$(build_dir)/test_hazard_res_table.o \
 	$(build_dir)/test_hazard_tracker.o \
 	$(build_dir)/test_hazard_shadow.o \
-	$(build_dir)/test_v2_mempool.o \
-	$(build_dir)/test_v2_retire.o \
-	$(build_dir)/test_v2_executor.o \
-	$(build_dir)/test_v2_encode_thread.o \
+	$(build_dir)/test_mempool.o \
+	$(build_dir)/test_retire.o \
+	$(build_dir)/test_executor.o \
+	$(build_dir)/test_encode_thread.o \
 	$(build_dir)/test_compile_service.o \
-	$(build_dir)/test_v2_runtime.o
+	$(build_dir)/test_runtime.o
 	@mkdir -p $(build_dir)
 	$(CC) -std=c11 -Wall -Wextra -Werror -g -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
 		-IMGL/include -IMGL/src/frontend -IMGL/src/lowering -IMGL/src/backend -IMGL/src/compiler -IMGL/src/abi \
-		test_legacy_compat/test_v2_runtime.c \
-		test_legacy_compat/test_v2_executor_stubs.c \
+		test_legacy_compat/test_runtime.c \
+		test_legacy_compat/test_executor_stubs.c \
 		MGL/src/frontend/block_pool.c \
 		MGL/src/frontend/fe_state.c \
 		MGL/src/lowering/lower_pso_key.c \
@@ -1376,16 +1376,16 @@ $(build_dir)/test_v2_runtime: test_legacy_compat/test_v2_runtime.c \
 		$(build_dir)/test_hazard_res_table.o \
 		$(build_dir)/test_hazard_tracker.o \
 		$(build_dir)/test_hazard_shadow.o \
-		$(build_dir)/test_v2_mempool.o \
-		$(build_dir)/test_v2_retire.o \
-		$(build_dir)/test_v2_executor.o \
-		$(build_dir)/test_v2_encode_thread.o \
+		$(build_dir)/test_mempool.o \
+		$(build_dir)/test_retire.o \
+		$(build_dir)/test_executor.o \
+		$(build_dir)/test_encode_thread.o \
 		$(build_dir)/test_compile_service.o \
-		$(build_dir)/test_v2_runtime.o \
+		$(build_dir)/test_runtime.o \
 		-lc++ -lpthread -o $@
 
-test-v2-runtime: $(build_dir)/test_v2_runtime
-	$(build_dir)/test_v2_runtime
+test-runtime: $(build_dir)/test_runtime
+	$(build_dir)/test_runtime
 
 $(build_dir)/test_api_gen: test_legacy_compat/test_api_gen.c \
 	MGL/src/api/mgl_api_lookup.c MGL/src/api/mgl_api_lookup.h \
@@ -1398,22 +1398,22 @@ $(build_dir)/test_api_gen: test_legacy_compat/test_api_gen.c \
 		-o $@
 
 test-api-gen: $(build_dir)/test_api_gen
-	python3 scripts/gen_gl_api_v2.py --check
+	python3 scripts/gen_gl_api.py --check
 	$(build_dir)/test_api_gen
 
-$(build_dir)/test_v2_live_smoke: test_legacy_compat/test_v2_live_smoke.c $(build_dir)/libmgl.dylib
+$(build_dir)/test_live_smoke: test_legacy_compat/test_live_smoke.c $(build_dir)/libmgl.dylib
 	@mkdir -p $(dir $@)
 	$(APPLE_CLANG) -std=c11 -Wall -Wextra -Werror -gfull -O0 -arch $(HOST_ARCH) \
 		$(CFLAGS) -DMGL_GL_CORE -isysroot $(SDK_ROOT) \
-		test_legacy_compat/test_v2_live_smoke.c \
+		test_legacy_compat/test_live_smoke.c \
 		-L$(build_dir) -lmgl \
 		-framework Cocoa -framework CoreFoundation -framework CoreGraphics \
 		-framework IOKit -framework Foundation -framework QuartzCore \
 		-framework Metal -framework OpenGL \
 		-o $@
 
-test-v2-live-smoke: $(build_dir)/test_v2_live_smoke
-	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_v2_live_smoke
+test-live-smoke: $(build_dir)/test_live_smoke
+	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_live_smoke
 
 $(build_dir)/test_lowering_p4: test_legacy_compat/test_lowering_p4.c \
 	MGL/src/lowering/lower_tess.c MGL/src/lowering/lower_tess.h \
@@ -1434,16 +1434,16 @@ $(build_dir)/test_lowering_p4: test_legacy_compat/test_lowering_p4.c \
 test-lowering-p4: $(build_dir)/test_lowering_p4
 	$(build_dir)/test_lowering_p4
 
-test-v2-all:
-	$(MAKE) test-v2-gates
+test-packet-all:
+	$(MAKE) test-arch-gates
 	$(MAKE) build_dir=$(build_dir) test-frontend-blocks
 	$(MAKE) build_dir=$(build_dir) test-lowering
 	$(MAKE) build_dir=$(build_dir) test-lowering-p4
 	$(MAKE) build_dir=$(build_dir) test-hazard
-	$(MAKE) build_dir=$(build_dir) test-v2-pipeline
+	$(MAKE) build_dir=$(build_dir) test-packet-pipeline
 	$(MAKE) build_dir=$(build_dir) test-encode-thread
 	$(MAKE) build_dir=$(build_dir) test-mesh-gs-compiler
-	$(MAKE) build_dir=$(build_dir) test-v2-runtime
+	$(MAKE) build_dir=$(build_dir) test-runtime
 	$(MAKE) build_dir=$(build_dir) test-api-gen
 
 # Non-Metal C1b type golden: carrier / mangle / typeFromIR (LLVM only).
@@ -1751,7 +1751,7 @@ test-air:
 # Keep the local gate serial: the GPU suites share Metal compiler/archive state.
 # The interactive GLFW application and performance benchmark remain explicit.
 test-all:
-	$(MAKE) build_dir=$(build_dir) test-v2-all
+	$(MAKE) build_dir=$(build_dir) test-packet-all
 	$(MAKE) build_dir=$(build_dir) test-architecture-gates
 	$(MAKE) build_dir=$(build_dir) verify-gl-api
 	$(MAKE) build_dir=$(build_dir) check-c-duplicates

@@ -24,7 +24,7 @@ enum { MGL_RENDER_PROGRAM_MODULE_BACKEND_BLOB = 4096 };
 
 void mglRenderProgramReleaseBackend(Program *program);
 uint64_t mglRenderProgramPipelineCacheInstanceId(const Program *program);
-uint64_t mglRenderProgramEnsureV2Key(Program *program);
+uint64_t mglRenderProgramEnsureKey(Program *program);
 void mglRenderProgramAssignPipelineCacheInstanceId(Program *program,
                                                    uint64_t instance_id);
 void mglRenderProgramBumpPipelineCacheGeneration(Program *program);

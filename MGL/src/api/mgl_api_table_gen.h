@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
 /* Auto-generated from external/OpenGL-Registry/xml/gl.xml (sha256=5dd1a3bcf16a9ec7). */
-/* Do not edit by hand; regenerate via scripts/gen_gl_api_v2.py --write */
+/* Do not edit by hand; regenerate via scripts/gen_gl_api.py --write */
 #ifndef MGL_API_TABLE_GEN_H
 #define MGL_API_TABLE_GEN_H
 

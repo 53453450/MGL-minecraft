@@ -31,8 +31,8 @@ void mglTextureBackendDropBaseLevelView(GLMContext ctx, Texture *texture);
 void mglTextureBackendRelease(GLMContext ctx, Texture *texture);
 
 /* Synchronize `texture`'s Metal handle with the v2 MGLResourceTable (no-op when
- * MGL_V2_PACKET_PATH is unset). */
-void mglTextureBackendSyncV2Resource(Texture *texture);
+ * the packet engine). */
+void mglTextureBackendSyncResource(Texture *texture);
 
 /* The Metal view kept for an image unit, or NULL. */
 static inline void *mglImageUnitView(const ImageUnit *unit);

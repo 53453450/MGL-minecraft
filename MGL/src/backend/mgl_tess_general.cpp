@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
 /*
- * v2_tess_general.cpp
+ * mgl_tess_general.cpp
  * MGL - Pure-v2 general Tessellation executor.
  *
  * Runs VS capture -> optional TCS compute -> Native post-tessellation /
  * TES render-vertex / TES compute (with optional XFB pack, passthrough VS
- * rasterization, or direct Tess -> AIR Mesh GS handoff) directly on r.v2Queue
+ * rasterization, or direct Tess -> AIR Mesh GS handoff) directly on r.packetQueue
  * using synced v2 MGLBlock* state.
  * Zero legacy ProcessGLState, zero cb->waitUntilCompleted(), zero glm_context.h.
  */
@@ -15,7 +15,7 @@
 #include <Metal/Metal.hpp>
 #endif
 
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 
 #include "encoder_shadow.h"
 #include "mgl_air_tess_abi.h"
@@ -70,21 +70,21 @@ BufferBaseTarget *mglContextXFBBufferBinding(GLMContext ctx, unsigned index);
 
 namespace {
 
-struct V2TessAutoreleaseScope {
+struct TessAutoreleaseScope {
     NS::AutoreleasePool *pool;
-    V2TessAutoreleaseScope() : pool(NS::AutoreleasePool::alloc()->init()) {}
-    ~V2TessAutoreleaseScope() { if (pool) pool->release(); }
+    TessAutoreleaseScope() : pool(NS::AutoreleasePool::alloc()->init()) {}
+    ~TessAutoreleaseScope() { if (pool) pool->release(); }
 };
 
-struct V2TessCaches {
+struct TessCaches {
     std::mutex mutex;
     std::unordered_map<uint64_t, MTL::ComputePipelineState *> compute_psos;
     std::unordered_map<uint64_t, MTL::Function *> ptvs_funcs;
     std::unordered_map<uint64_t, MTL::Library *> ptvs_libs;
 };
 
-V2TessCaches &tessCaches() {
-    static V2TessCaches *s = new V2TessCaches();
+TessCaches &tessCaches() {
+    static TessCaches *s = new TessCaches();
     return *s;
 }
 
@@ -92,7 +92,7 @@ static MTL::ComputePipelineState *tessGetComputePSO(MTL::Device *device,
                                                     MTL::Function *fn,
                                                     uint64_t key) {
     if (!device || !fn) return nullptr;
-    V2TessCaches &c = tessCaches();
+    TessCaches &c = tessCaches();
     {
         std::lock_guard<std::mutex> lk(c.mutex);
         auto it = c.compute_psos.find(key);
@@ -101,8 +101,8 @@ static MTL::ComputePipelineState *tessGetComputePSO(MTL::Device *device,
     NS::Error *err = nullptr;
     MTL::ComputePipelineState *pso = device->newComputePipelineState(fn, &err);
     if (!pso) {
-        if (err && std::getenv("MGL_V2_TESS_TRACE")) {
-            std::fprintf(stderr, "[V2_TESS] compute PSO error: %s\n",
+        if (err && std::getenv("MGL_TESS_TRACE")) {
+            std::fprintf(stderr, "[TESS] compute PSO error: %s\n",
                          err->localizedDescription() ? err->localizedDescription()->utf8String() : "?");
         }
         return nullptr;
@@ -382,7 +382,7 @@ static MTL::Function *tesGetOrCompilePassthroughVS(MTL::Device *device,
         (static_cast<uint64_t>(writeLayerVp ? 1u : 0u) << 58);
     if (outKey) *outKey = key;
 
-    V2TessCaches &c = tessCaches();
+    TessCaches &c = tessCaches();
     {
         std::lock_guard<std::mutex> lk(c.mutex);
         auto it = c.ptvs_funcs.find(key);
@@ -542,8 +542,8 @@ static MTL::Function *tesGetOrCompilePassthroughVS(MTL::Device *device,
     if (mglShaderCompileGLSL(src.c_str(), MGL_STAGE_VERTEX, &airBytes, &airSize,
                              errText, sizeof(errText)) != 0 ||
         !airBytes || airSize == 0u) {
-        if (std::getenv("MGL_V2_TESS_TRACE")) {
-            std::fprintf(stderr, "[V2_TESS] passthrough VS compile error: %s\n%s\n",
+        if (std::getenv("MGL_TESS_TRACE")) {
+            std::fprintf(stderr, "[TESS] passthrough VS compile error: %s\n%s\n",
                          errText, src.c_str());
         }
         mglShaderFree(airBytes);
@@ -758,7 +758,7 @@ static void tesExecuteXfbCopyBack(GLMContext ctx,
             primsWritten = 0u;
             continue;
         }
-        const uint32_t rid = mglRenderBufferEnsureV2ResourceId(slot->buf);
+        const uint32_t rid = mglRenderBufferEnsureResourceId(slot->buf);
         auto *mtl = rid ? static_cast<MTL::Buffer *>(mglResourceTableGetObject(res_tbl, rid)) : nullptr;
         const uint64_t mtlLen = mtl ? static_cast<uint64_t>(mtl->length()) : 0u;
         const uint64_t glLen = slot->buf->size > 0 ? static_cast<uint64_t>(slot->buf->size) : 0u;
@@ -864,7 +864,7 @@ static void tesExecuteXfbCopyBack(GLMContext ctx,
 
 } // namespace
 
-struct V2TessScratchBuf {
+struct TessScratchBuf {
     void *mtl = nullptr;
     void *cpu = nullptr;
     uint64_t cap = 0u;
@@ -876,25 +876,25 @@ struct V2TessScratchBuf {
     }
     bool acquire(uint64_t bytes) {
         release(false);
-        return mglRenderV2AcquireScratchBuffer(
+        return mglRenderAcquireScratchBuffer(
                    bytes ? bytes : 64u, 1, &mtl, &cpu, &cap, &cls) != 0 &&
                mtl != nullptr;
     }
     void release(bool idle = false) {
         if (mtl) {
-            mglRenderV2RecycleScratchBuffer(mtl, cpu, cap, cls, 1, idle ? 1 : 0);
+            mglRenderRecycleScratchBuffer(mtl, cpu, cap, cls, 1, idle ? 1 : 0);
             mtl = nullptr;
             cpu = nullptr;
             cap = 0u;
             cls = 0u;
         }
     }
-    ~V2TessScratchBuf() { release(false); }
+    ~TessScratchBuf() { release(false); }
 };
 
-extern "C" int mglRenderV2ExecuteGeneralTess(
+extern "C" int mglRenderExecuteGeneralTess(
     void *ctx_void,
-    const MGLV2ExpansionBlocks *blocks,
+    const MGLExpansionBlocks *blocks,
     void *vs_program,
     void *tcs_program,
     void *tes_program,
@@ -923,13 +923,13 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
 
     const bool hasTcs = (tcs && tcs->shader_slots[_TESS_CONTROL_SHADER]);
     const bool hasGs = (gs && gs->shader_slots[_GEOMETRY_SHADER]);
-    const bool trace = (std::getenv("MGL_V2_TESS_TRACE") != nullptr);
+    const bool trace = (std::getenv("MGL_TESS_TRACE") != nullptr);
 
-    V2TessAutoreleaseScope arp;
+    TessAutoreleaseScope arp;
 
     void *dev_raw = nullptr;
     void *res_raw = nullptr;
-    if (!mglRenderV2ExpansionGetDeviceAndResources(&dev_raw, &res_raw) ||
+    if (!mglRenderExpansionGetDeviceAndResources(&dev_raw, &res_raw) ||
         !dev_raw || !res_raw) {
         return 0;
     }
@@ -997,7 +997,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
      * TES-vertex, TES-compute, GL_UNSIGNED_BYTE, baseVertex, primitiveRestart). */
     const uint32_t vsIndexedDraw = (indexed && !restartOn) ? 1u : 0u;
     const uint32_t vsDrawCount = vsIndexedDraw ? static_cast<uint32_t>(count) : capVerts;
-    void *vsCapRaw = mglRenderV2RunVsCapture(
+    void *vsCapRaw = mglRenderRunVsCapture(
         vs, static_cast<uint32_t>(MGL_VARIANT_TESS_CAPTURE),
         vtx, rb, uni, pblk,
         capPlan.capture_size, capPlan.params, static_cast<uint32_t>(sizeof(capPlan.params)),
@@ -1006,13 +1006,13 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
         vsIndexedDraw ? base_vertex : 0,
         instances, base_instance, indexed ? 1u : 0u);
     if (!vsCapRaw) {
-        if (trace) std::fprintf(stderr, "[V2_TESS] fail: vsCapRaw=NULL\n");
+        if (trace) std::fprintf(stderr, "[TESS] fail: vsCapRaw=NULL\n");
         std::free(gatherIdx);
         return 1;
     }
     auto *vsCapBuf = static_cast<MTL::Buffer *>(vsCapRaw);
     bool vsCapOwnedRaw = true;
-    V2TessScratchBuf compactScratch;
+    TessScratchBuf compactScratch;
     uint64_t vsBaseOffset = capPlan.capture_offset;
     uint32_t vsInstRecords = capVerts;
     const uint32_t vsStride = capPlan.capture_stride;
@@ -1057,7 +1057,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
     const uint32_t totalPatches = patchCount * instances;
     const uint64_t factorBytesLen =
         static_cast<uint64_t>(totalPatches) * MGL_AIR_TESS_FACTOR_RECORD_BYTES;
-    V2TessScratchBuf factorScratch;
+    TessScratchBuf factorScratch;
     if (!factorScratch.acquire(factorBytesLen ? factorBytesLen : 64u) ||
         !factorScratch.contents()) {
         if (vsCapOwnedRaw) vsCapBuf->release();
@@ -1084,7 +1084,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
               &tes->shader_resources_list[_TESS_EVALUATION_SHADER][_STAGE_INPUT_RES]);
     const uint64_t patchOutBytes =
         static_cast<uint64_t>(totalPatches) * (patchOutStride ? patchOutStride : 16u);
-    V2TessScratchBuf patchOutScratch;
+    TessScratchBuf patchOutScratch;
     if (!patchOutScratch.acquire(patchOutBytes ? patchOutBytes : 64u) ||
         !patchOutScratch.contents()) {
         if (vsCapOwnedRaw) vsCapBuf->release();
@@ -1098,7 +1098,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
     uint32_t glInStride = vsStride;
     uint32_t glInVerts = patch_vertices;
     uint32_t glInInstRecords = vsInstRecords;
-    V2TessScratchBuf tcsOutScratch;
+    TessScratchBuf tcsOutScratch;
     MTL::Buffer *tcsOutBuf = nullptr;
 
     if (hasTcs) {
@@ -1107,7 +1107,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
             tcs, _TESS_CONTROL_SHADER,
             mglShaderVariantKeyMake(MGL_VARIANT_MAIN, 0u), tcsErr, sizeof(tcsErr)));
         if (!tcsFn || tcsFn->functionType() != MTL::FunctionTypeKernel) {
-            if (trace) std::fprintf(stderr, "[V2_TESS] fail: tcsFn=%p err=%s\n", (void *)tcsFn, tcsErr);
+            if (trace) std::fprintf(stderr, "[TESS] fail: tcsFn=%p err=%s\n", (void *)tcsFn, tcsErr);
             if (vsCapOwnedRaw) vsCapBuf->release();
             return 0;
         }
@@ -1138,7 +1138,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
         tcsOutBuf = tcsOutScratch.buf();
         std::memset(tcsOutBuf->contents(), 0, static_cast<size_t>(tcsOutBytes ? tcsOutBytes : 64u));
 
-        void *cbTcsRaw = mglRenderV2ExpansionBeginCb(nullptr, nullptr);
+        void *cbTcsRaw = mglRenderExpansionBeginCb(nullptr, nullptr);
         if (!cbTcsRaw) {
             if (vsCapOwnedRaw) vsCapBuf->release();
             return 1;
@@ -1146,7 +1146,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
         auto *cbTcs = static_cast<MTL::CommandBuffer *>(cbTcsRaw);
         if (MTL::ComputeCommandEncoder *cenc = cbTcs->computeCommandEncoder()) {
             cenc->setComputePipelineState(tcsPso);
-            bindStageResourcesCompute(cenc, res_tbl, rb, MGL_V2_STAGE_TCS, isCoreTcsSlot);
+            bindStageResourcesCompute(cenc, res_tbl, rb, MGL_ABI_STAGE_TCS, isCoreTcsSlot);
             const uint32_t tcsIndirect[4] = { patch_vertices, instances, patchCount, 0u };
             cenc->setBytes(tcsIndirect, sizeof(tcsIndirect), MGL_AIR_TESS_SLOT_INDIRECT);
             for (uint32_t inst = 0u; inst < instances; ++inst) {
@@ -1165,7 +1165,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
         }
         /* Wait for TCS so CPU has exact GPU-written tessellation levels for
          * native factor repack / domain expansion / discard checks. */
-        mglRenderV2ExpansionCommitCb(cbTcs, 1);
+        mglRenderExpansionCommitCb(cbTcs, 1);
 
         glInBuf = tcsOutBuf;
         glInBaseOffset = 0u;
@@ -1220,7 +1220,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
         if (!tesFn || tesFn->functionType() != MTL::FunctionTypeVertex ||
             tesFn->patchType() == MTL::PatchTypeNone) {
             if (trace) {
-                std::fprintf(stderr, "[V2_TESS] fail native tesFn=%p type=%d patch=%d err=%s\n",
+                std::fprintf(stderr, "[TESS] fail native tesFn=%p type=%d patch=%d err=%s\n",
                              (void *)tesFn, tesFn ? (int)tesFn->functionType() : -1,
                              tesFn ? (int)tesFn->patchType() : -1, tesErr);
             }
@@ -1244,7 +1244,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
         const uint32_t nativeFactorStride =
             isTri ? MGL_AIR_TESS_FACTOR_TRI_HALF_BYTES : MGL_AIR_TESS_FACTOR_QUAD_HALF_BYTES;
         const uint64_t nativeFactorBytes = static_cast<uint64_t>(totalPatches) * nativeFactorStride;
-        V2TessScratchBuf nativeFactorScratch;
+        TessScratchBuf nativeFactorScratch;
         if (!nativeFactorScratch.acquire(nativeFactorBytes ? nativeFactorBytes : 64u) ||
             !nativeFactorScratch.contents()) {
             cleanupStage1();
@@ -1291,15 +1291,15 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
 
         if (anyLive) {
             const uint64_t tesKey = tesBaseKey ^ (reinterpret_cast<uintptr_t>(tesFn) * 0x9E3779B97F4A7C15ull);
-            void *cbRaw = mglRenderV2ExpansionBeginCb(nullptr, nullptr);
+            void *cbRaw = mglRenderExpansionBeginCb(nullptr, nullptr);
             void *rencRaw = nullptr;
-            if (cbRaw && mglRenderV2ExpansionBeginNativeTess(
+            if (cbRaw && mglRenderExpansionBeginNativeTess(
                     cbRaw, tesFn, tesKey, &vplan,
                     static_cast<uint32_t>(tes->tess_gen_spacing),
                     static_cast<uint32_t>(tes->tess_gen_vertex_order),
                     pblk, fb, blend, raster, ds, vp, rb, uni, misc, &rencRaw) && rencRaw) {
                 auto *renc = static_cast<MTL::RenderCommandEncoder *>(rencRaw);
-                bindStageResourcesVertex(renc, res_tbl, rb, MGL_V2_STAGE_TES, isCoreTesNativeSlot);
+                bindStageResourcesVertex(renc, res_tbl, rb, MGL_ABI_STAGE_TES, isCoreTesNativeSlot);
                 if (tes->uses_point_size_params) {
                     const float psp[2] = {
                         (misc && misc->point_size > 0.0f) ? misc->point_size : 1.0f,
@@ -1331,7 +1331,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
                             renc, glInVerts, 0u, 1u, nullptr, 0u, 1u, base_instance + inst);
                     }
                 }
-                mglRenderV2ExpansionEndRaster(cbRaw, rencRaw, tesHasSideEffects ? 1 : 0);
+                mglRenderExpansionEndRaster(cbRaw, rencRaw, tesHasSideEffects ? 1 : 0);
             } else {
                 if (cbRaw) static_cast<MTL::CommandBuffer *>(cbRaw)->release();
             }
@@ -1385,7 +1385,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
 
     const uint64_t totalItems = static_cast<uint64_t>(instances) * itemsPerInst;
     const uint64_t outBytes = totalItems * tesOutStride;
-    V2TessScratchBuf outScratch;
+    TessScratchBuf outScratch;
     if (!outScratch.acquire(outBytes ? outBytes : 64u) || !outScratch.contents()) {
         cleanupStage1();
         return 1;
@@ -1425,13 +1425,13 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
             const uint64_t primsGen = vpp ? (liveItems / vpp) : 0u;
             {
                 const uint64_t tesKey = tesBaseKey ^ (reinterpret_cast<uintptr_t>(tesFn) * 0x9E3779B97F4A7C15ull);
-                void *cbRaw = mglRenderV2ExpansionBeginCb(nullptr, nullptr);
+                void *cbRaw = mglRenderExpansionBeginCb(nullptr, nullptr);
                 void *rencRaw = nullptr;
-                if (cbRaw && mglRenderV2ExpansionBeginRaster(
+                if (cbRaw && mglRenderExpansionBeginRaster(
                         cbRaw, tesFn, tesKey, pblk, fb, blend, raster, ds, vp,
                         rb, uni, misc, mtlPrim, &rencRaw) && rencRaw) {
                     auto *renc = static_cast<MTL::RenderCommandEncoder *>(rencRaw);
-                    bindStageResourcesVertex(renc, res_tbl, rb, MGL_V2_STAGE_TES, isCoreTesVertexSlot);
+                    bindStageResourcesVertex(renc, res_tbl, rb, MGL_ABI_STAGE_TES, isCoreTesVertexSlot);
                     if (tes->uses_point_size_params) {
                         const float psp[2] = {
                             (misc && misc->point_size > 0.0f) ? misc->point_size : 1.0f,
@@ -1456,7 +1456,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
                                 renc, mtlPrim, sp.base, sp.items, 1u, base_instance + inst);
                         }
                     }
-                    mglRenderV2ExpansionEndRaster(cbRaw, rencRaw, tesHasSideEffects ? 1 : 0);
+                    mglRenderExpansionEndRaster(cbRaw, rencRaw, tesHasSideEffects ? 1 : 0);
                 } else {
                     if (cbRaw) static_cast<MTL::CommandBuffer *>(cbRaw)->release();
                 }
@@ -1490,7 +1490,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
     }
     if (!tesCompFn || tesCompFn->functionType() != MTL::FunctionTypeKernel) {
         if (trace) {
-            std::fprintf(stderr, "[V2_TESS] fail compute tesFn=%p type=%d err=%s\n",
+            std::fprintf(stderr, "[TESS] fail compute tesFn=%p type=%d err=%s\n",
                          (void *)tesCompFn, tesCompFn ? (int)tesCompFn->functionType() : -1, tesErr);
         }
         cleanupStage1();
@@ -1505,8 +1505,8 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
         return 0;
     }
 
-    V2TessScratchBuf xfbTempScratch;
-    MTL::Buffer *gatherDummy = static_cast<MTL::Buffer *>(mglRenderV2ZeroDummyBuffer64());
+    TessScratchBuf xfbTempScratch;
+    MTL::Buffer *gatherDummy = static_cast<MTL::Buffer *>(mglRenderZeroDummyBuffer64());
     if (!xfbTempScratch.acquire(outBytes ? outBytes : 64u) ||
         !xfbTempScratch.contents() || !gatherDummy) {
         cleanupStage1();
@@ -1515,7 +1515,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
     MTL::Buffer *xfbTempBuf = xfbTempScratch.buf();
     std::memset(xfbTempBuf->contents(), 0, static_cast<size_t>(outBytes ? outBytes : 64u));
 
-    void *cbTesRaw = mglRenderV2ExpansionBeginCb(nullptr, nullptr);
+    void *cbTesRaw = mglRenderExpansionBeginCb(nullptr, nullptr);
     if (!cbTesRaw) {
         cleanupStage1();
         return 1;
@@ -1524,7 +1524,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
     uint64_t liveItems = 0u;
     if (MTL::ComputeCommandEncoder *cenc = cbTes->computeCommandEncoder()) {
         cenc->setComputePipelineState(tesCompPso);
-        bindStageResourcesCompute(cenc, res_tbl, rb, MGL_V2_STAGE_TES, isCoreTesComputeSlot);
+        bindStageResourcesCompute(cenc, res_tbl, rb, MGL_ABI_STAGE_TES, isCoreTesComputeSlot);
         if (tes->uses_point_size_params) {
             const float psp[2] = {
                 (misc && misc->point_size > 0.0f) ? misc->point_size : 1.0f,
@@ -1558,7 +1558,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
         }
         cenc->endEncoding();
     }
-    mglRenderV2ExpansionCommitCb(cbTes, xfbActive ? 1 : 0);
+    mglRenderExpansionCommitCb(cbTes, xfbActive ? 1 : 0);
 
     /* XFB copy-back (when TES owns XFB, i.e., no following GS). */
     uint64_t primsGen = vpp ? (liveItems / vpp) : 0u;
@@ -1593,7 +1593,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
         /* Direct Tessellation -> AIR 2.9 Metal Mesh GS handoff! */
         const uint32_t tesPrimsPerInst = vpp ? (itemsPerInst / vpp) : 0u;
         const GLenum tesRasterMode = mglTessRasterGLMode(tes);
-        handled = mglRenderV2ExecuteGeneralGs(
+        handled = mglRenderExecuteGeneralGs(
             ctx_void, blocks, vs_program, gs_program, fs_program, tes_program,
             static_cast<uint32_t>(tesRasterMode), 0, static_cast<int32_t>(itemsPerInst),
             0u, 0u, 0u, 0, instances, base_instance,
@@ -1603,9 +1603,9 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
             uint64_t ptvsKey = 0ull;
             MTL::Function *ptvsFn = tesGetOrCompilePassthroughVS(device, tes, tesOutStride, &ptvsKey);
             if (ptvsFn) {
-                void *cbR = mglRenderV2ExpansionBeginCb(nullptr, nullptr);
+                void *cbR = mglRenderExpansionBeginCb(nullptr, nullptr);
                 void *rencR = nullptr;
-                if (cbR && mglRenderV2ExpansionBeginRaster(
+                if (cbR && mglRenderExpansionBeginRaster(
                         cbR, ptvsFn, ptvsKey, pblk, fb, blend, raster, ds, vp,
                         rb, uni, misc, mtlPrim, &rencR) && rencR) {
                     auto *renc = static_cast<MTL::RenderCommandEncoder *>(rencR);
@@ -1619,7 +1619,7 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
                         mglEncoderShadowRawDrawPrimitives(
                             renc, mtlPrim, 0u, instItems, 1u, base_instance + inst);
                     }
-                    mglRenderV2ExpansionEndRaster(cbR, rencR, tesHasSideEffects ? 1 : 0);
+                    mglRenderExpansionEndRaster(cbR, rencR, tesHasSideEffects ? 1 : 0);
                 } else {
                     if (cbR) static_cast<MTL::CommandBuffer *>(cbR)->release();
                 }
@@ -1639,8 +1639,8 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
 
 #else /* MGL_PLATFORM_SHELL_SMOKE */
 
-extern "C" int mglRenderV2ExecuteGeneralTess(
-    void *, const MGLV2ExpansionBlocks *, void *, void *, void *, void *, void *,
+extern "C" int mglRenderExecuteGeneralTess(
+    void *, const MGLExpansionBlocks *, void *, void *, void *, void *, void *,
     int32_t, int32_t, uint32_t, uint32_t, uint64_t, int32_t, uint32_t, uint32_t,
     uint32_t, const float[4], const float[2]) {
     return 0;

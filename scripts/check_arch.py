@@ -32,11 +32,11 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(ROOT, "MGL", "src")
 TEST_DIR = os.path.join(ROOT, "test_legacy_compat")
-BASELINE = os.path.join(ROOT, "scripts", "v2_gate_baseline.txt")
+BASELINE = os.path.join(ROOT, "scripts", "arch_gate_baseline.txt")
 GOLDEN_MANIFEST = os.path.join(ROOT, "scripts", "golden_manifest.txt")
 GOLDEN_DIR = os.path.join(ROOT, "MGL_Golden_Images")
 
-V2_LAYERS = ("api", "frontend", "abi", "lowering", "backend", "platform")
+ARCH_LAYERS = ("api", "frontend", "abi", "lowering", "backend", "platform")
 
 # The single file allowed to talk to MTLRenderCommandEncoder draw entry points.
 DRAW_OWNER = os.path.join(SRC_DIR, "backend", "encoder_shadow.cpp")
@@ -83,7 +83,7 @@ def check_g_uma():
 def check_g_dep():
     violations = []
     inc_re = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)[">]')
-    for layer in V2_LAYERS:
+    for layer in ARCH_LAYERS:
         layer_dir = os.path.join(SRC_DIR, layer)
         for path in iter_files(layer_dir):
             with open(path, "r", encoding="utf-8", errors="ignore") as f:
@@ -213,7 +213,7 @@ def read_gate_baseline():
 def write_gate_baseline(path_hits, glmstate_hits):
     lines = [
         "# Architecture-gate debt. Format: rule path count.",
-        "# Counts may only go down; see scripts/check_v2_arch.py.",
+        "# Counts may only go down; see scripts/check_arch.py.",
         "",
     ]
     for path, found in sorted(path_hits.items()):
@@ -433,7 +433,7 @@ def main():
         return 1
     path_pinned = sum(v for (r, _), v in base.items() if r == "G-path")
     glm_pinned = sum(v for (r, _), v in base.items() if r == "G-no-glmstate-backend")
-    print("v2 architecture gates ok: G-uma, G-dep, G-err, G-sync, G-abi, G-pure, "
+    print("architecture gates ok: G-uma, G-dep, G-err, G-sync, G-abi, G-pure, "
           "G-compat, G-no-compute-gs, G-no-legacy-batch passed; "
           "G-path %d baselined; G-no-glmstate-backend %d baselined in %d file(s)"
           % (path_pinned, glm_pinned,

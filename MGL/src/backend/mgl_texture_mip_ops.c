@@ -47,7 +47,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "mgl_texture_backend.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 
 /* Declared in Objective-C headers a .c file cannot include. */
 extern GLuint mglRendererSafeFramebufferName(GLMContext ctx);
@@ -246,7 +246,7 @@ uint32_t mglTextureGenerateMipmaps(void *renderer, GLMContext glm_ctx,
         }
         if (has_pending_clear) {
             mglFlushPendingFBOClears(glm_ctx, fbo);
-            mglRenderV2Drain();
+            mglRenderDrain();
         }
     }
 

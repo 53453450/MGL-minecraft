@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-only
  * End-to-end headless smoke test for MGL v2 packet engine live integration
- * (MGL_V2_PACKET_PATH=1) against libmgl.dylib.
+ * against libmgl.dylib.
  */
 
 #include <stdio.h>
@@ -10,7 +10,7 @@
 #include <GL/glcorearb.h>
 #include "glm_context.h"
 #include "mgl_platform_shell_result.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 
 static GLuint compile_shader(GLenum type, const char *src)
 {
@@ -71,7 +71,6 @@ static GLuint build_program(void)
 
 int main(void)
 {
-    setenv("MGL_V2_PACKET_PATH", "1", 1);
 
     GLMContext ctx = createGLMContext(GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV,
                                       GL_DEPTH_COMPONENT, GL_FLOAT, 0, 0);
@@ -87,7 +86,7 @@ int main(void)
     while (glGetError() != GL_NO_ERROR) {
     }
 
-    /* V2 packet path is unconditional in pure v2 architecture. */
+    /* Packet engine path is unconditional. */
 
     /* 1. Buffer copy test (exercises v2 resource registration + CopyBuffer packet) */
     GLuint bufs[2] = {0, 0};
@@ -169,8 +168,8 @@ int main(void)
     }
 
     uint64_t packets = 0, draws = 0, multi = 0, compute = 0, blits = 0;
-    mglRenderV2GetStats(&packets, &draws, &multi, &compute, &blits);
-    printf("v2_live_smoke stats: packets=%llu draws=%llu multi=%llu compute=%llu blits=%llu\n",
+    mglRenderGetStats(&packets, &draws, &multi, &compute, &blits);
+    printf("live_smoke stats: packets=%llu draws=%llu multi=%llu compute=%llu blits=%llu\n",
            (unsigned long long)packets,
            (unsigned long long)draws,
            (unsigned long long)multi,
@@ -189,6 +188,6 @@ int main(void)
     glDeleteFramebuffers(1, &fbo);
     glDeleteTextures(1, &tex);
 
-    printf("PASS: test_v2_live_smoke\n");
+    printf("PASS: test_live_smoke\n");
     return 0;
 }

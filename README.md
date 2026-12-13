@@ -83,8 +83,8 @@ OpenGL ES 3.2 已合入 `libmgl.dylib`：同一库内用 `createGLMContextProfil
 本地非交互门禁：
 
 ```bash
-make test-v2-all       # v2 架构门禁 + packet/lowering/hazard/encode/mesh-GS 单测
-make test-all          # 完整非交互门禁（v2 + 架构门禁 + AIR/Metal smoke + headless 回归）
+make test-packet-all       # 架构门禁 + packet/lowering/hazard/encode/mesh-GS 单测
+make test-all          # 完整非交互门禁（packet 单测 + 架构门禁 + AIR/Metal smoke + headless 回归）
 make test-regression   # 仅跑 headless 图像/语义回归（golden 在 MGL_Golden_Images/）
 make test-es-smoke     # OpenGL ES 3.2 dylib 冒烟（需先 make es）
 make test              # 交互式 GLFW 冒烟（test_mgl），不是 CI 门禁
@@ -125,12 +125,12 @@ MGL-minecraft/
 │   ├── generated/               # registry.lock、gl46 ABI 生成物
 │   ├── aux_shaders/             # 构建期编入的辅助 Metal shader
 │   ├── extensions/              # 可选扩展桩（如 xfb_stub）
-│   └── src/                     # 生产实现：6 层 v2 packet 引擎 + 编译器（无引擎 .m）
+│   └── src/                     # 生产实现：6 层 packet 引擎 + 编译器（无引擎 .m）
 │       ├── api/                 # GL 4.6 Core / ES 3.2 入口与生成 dispatch 表
 │       ├── frontend/            # GL 对象与状态机、fe_validate、不可变 block_pool、packet recorder
 │       ├── abi/                 # 跨层共享零依赖 C ABI（mgl_packet / state_blocks / shader & mesh-GS ABI）
 │       ├── lowering/            # 纯 C 无 Metal lowering（packet/PSO key/mesh-GS/tess/quads/MSAA/query/XFB）
-│       ├── backend/             # v2 运行时（v2_runtime/encode_thread/executor/encoder_shadow/hazard_tracker/memory_pool/timeline）+ Metal-cpp 后端
+│       ├── backend/             # 运行时（mgl_runtime/encode_thread/executor/encoder_shadow/hazard_tracker/memory_pool/timeline）+ Metal-cpp 后端
 │       ├── platform/            # AppKit / CAMetalLayer / drawable / env flags / trace 诊断
 │       └── compiler/            # GLSL → MGLIR → AIR 2.9 → metallib（含原生 Metal Mesh Shader GS 与异步编译池）
 ├── external/
@@ -139,12 +139,12 @@ MGL-minecraft/
 │   ├── glfw/                    # 本仓库维护的本地 GLFW（仍含 Cocoa .m）
 │   ├── OpenGL-Registry/         # Khronos OpenGL registry
 │   └── ezxml/                   # XML 解析依赖
-├── test_legacy_compat/          # v2 架构门禁、lowering/hazard/runtime、AIR/Metal/gtest 单测
+├── test_legacy_compat/          # 架构门禁、lowering/hazard/runtime、AIR/Metal/gtest 单测
 ├── test_regression/             # headless OpenGL/Metal 图像与语义回归（245+ 用例）
 ├── test_mgl/                    # 交互式 GLFW 冒烟（make test）
 ├── tools/                       # 本地探测 / CTS 辅助工具
 ├── benchmark/                   # 性能测试
-├── scripts/                     # v2 架构门禁、API 生成、回归、trace、benchmark
+├── scripts/                     # 架构门禁、API 生成、回归、trace、benchmark
 ├── docs/                        # ARCHITECTURE.md（分层契约）、设计文档与 CTS 报告
 ├── MGL_Golden_Images/           # 图像回归基准（SHA-256 锁定）
 ├── TestImages/                  # 测试纹理
@@ -157,9 +157,9 @@ MGL-minecraft/
 
 ## 核心模块说明
 
-### 单路径 v2 Packet 引擎与异步编码
+### 单路径 Packet 引擎与异步编码
 
-MGL 采用单一执行路径的 **v2 Packet 引擎**（已移除旧版延迟批处理 / state-key / op-stream / ICB / replay 路径），针对 Apple Silicon UMA（纯 `StorageModeShared` / `StorageModePrivate`，无 `StorageModeManaged`）设计：
+MGL 采用单一执行路径的 **Packet 引擎**（已移除旧版延迟批处理 / state-key / op-stream / ICB / replay 路径），针对 Apple Silicon UMA（纯 `StorageModeShared` / `StorageModePrivate`，无 `StorageModeManaged`）设计：
 
 ```text
 api/       gen_gl_exports.c / mgl_api_lookup.c     # GL 入口 → ctx->dispatch.*
@@ -226,7 +226,7 @@ backend/  mgl_render*.cpp              # Metal-cpp PSO / BinaryArchive / 磁盘�
 | `MGL_ENCODE_THREAD=0` | 关闭异步编码线程，改为在调用线程同步内联编码（默认开启异步编码） |
 | `MGL_IMMEDIATE_FLUSH=1` | 每个 packet 立即 flush 并排空，便于定位单个 draw 问题 |
 | `MGL_HAZARD_STRICT_PARANOID=1` | 启用严格 hazard 屏障模式，用于排查跨 pass/资源同步问题 |
-| `MGL_V2_SHADER_CACHE=0` | 禁用 `~/Library/Caches/MGL/shaders_v2` 磁盘着色器缓存 |
+| `MGL_SHADER_CACHE=0` | 禁用 `~/Library/Caches/MGL/shaders_air` 磁盘着色器缓存 |
 
 ### MGL_TRACE_LOG
 

@@ -40,7 +40,6 @@
 #include "mgl_platform_shell_result.h"
 #include "mgl_env_flags.h"
 #include "mgl_pso_build_ops.h"   /* mglRenderPassForceSafeFallbackForTest */
-#include "mgl_render_api_v2.h"   /* mglRenderV2OnlyEnabled */
 #include "mgl_render_api_texture.h"
 #include "mgl_buffer_backend.h"
 
@@ -33276,7 +33275,7 @@ cleanup:
     return fail;
 }
 
-static int test_v2_emulated_primitives_and_u8_indices(unsigned char *pixels,
+static int test_emulated_primitives_and_u8_indices(unsigned char *pixels,
                                                       const char *out_path)
 {
     (void)pixels;
@@ -33347,7 +33346,7 @@ static int test_v2_emulated_primitives_and_u8_indices(unsigned char *pixels,
     for (int q = 0; q < 4; q++) {
         glReadPixels(probes[q][0], probes[q][1], 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
         if (px[1] < 200 || px[0] > 20) {
-            fprintf(stderr, "v2_emulated_primitives: DrawArrays TRIANGLE_FAN quadrant %d "
+            fprintf(stderr, "emulated_primitives: DrawArrays TRIANGLE_FAN quadrant %d "
                     "got (%u,%u,%u,%u) want green\n", q, px[0], px[1], px[2], px[3]);
             fail = 1;
         }
@@ -33372,7 +33371,7 @@ static int test_v2_emulated_primitives_and_u8_indices(unsigned char *pixels,
         int y = (q == 0 || q == 1) ? (int)(REG_H * 0.60f) : (int)(REG_H * 0.40f);
         glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
         if (px[1] < 200 || px[0] > 20) {
-            fprintf(stderr, "v2_emulated_primitives: DrawArrays TRIANGLE_FAN(first=2) "
+            fprintf(stderr, "emulated_primitives: DrawArrays TRIANGLE_FAN(first=2) "
                     "quadrant %d got (%u,%u,%u,%u)\n", q, px[0], px[1], px[2], px[3]);
             fail = 1;
         }
@@ -33398,19 +33397,19 @@ static int test_v2_emulated_primitives_and_u8_indices(unsigned char *pixels,
     /* Left and right quads should be green; center gap should stay black. */
     glReadPixels((int)(REG_W * 0.22f), REG_H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
     if (px[1] < 200) {
-        fprintf(stderr, "v2_emulated_primitives: indexed TRIANGLE_FAN+restart left failed (%u,%u,%u)\n",
+        fprintf(stderr, "emulated_primitives: indexed TRIANGLE_FAN+restart left failed (%u,%u,%u)\n",
                 px[0], px[1], px[2]);
         fail = 1;
     }
     glReadPixels((int)(REG_W * 0.78f), REG_H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
     if (px[1] < 200) {
-        fprintf(stderr, "v2_emulated_primitives: indexed TRIANGLE_FAN+restart right failed (%u,%u,%u)\n",
+        fprintf(stderr, "emulated_primitives: indexed TRIANGLE_FAN+restart right failed (%u,%u,%u)\n",
                 px[0], px[1], px[2]);
         fail = 1;
     }
     glReadPixels(REG_W / 2, REG_H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
     if (px[1] > 20) {
-        fprintf(stderr, "v2_emulated_primitives: indexed TRIANGLE_FAN+restart center leaked (%u,%u,%u)\n",
+        fprintf(stderr, "emulated_primitives: indexed TRIANGLE_FAN+restart center leaked (%u,%u,%u)\n",
                 px[0], px[1], px[2]);
         fail = 1;
     }
@@ -33435,7 +33434,7 @@ static int test_v2_emulated_primitives_and_u8_indices(unsigned char *pixels,
     }
     glReadPixels(REG_W / 2, REG_H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
     if (!found_closing || px[1] > 20) {
-        fprintf(stderr, "v2_emulated_primitives: DrawArrays LINE_LOOP closing=%d center=(%u,%u,%u)\n",
+        fprintf(stderr, "emulated_primitives: DrawArrays LINE_LOOP closing=%d center=(%u,%u,%u)\n",
                 found_closing, px[0], px[1], px[2]);
         fail = 1;
     }
@@ -33455,7 +33454,7 @@ static int test_v2_emulated_primitives_and_u8_indices(unsigned char *pixels,
     glFinish();
     glReadPixels((int)(REG_W * 0.25f), (int)(REG_H * 0.75f), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
     if (px[1] < 200) {
-        fprintf(stderr, "v2_emulated_primitives: DrawElements GL_UNSIGNED_BYTE failed (%u,%u,%u)\n",
+        fprintf(stderr, "emulated_primitives: DrawElements GL_UNSIGNED_BYTE failed (%u,%u,%u)\n",
                 px[0], px[1], px[2]);
         fail = 1;
     }
@@ -33471,7 +33470,7 @@ static int test_v2_emulated_primitives_and_u8_indices(unsigned char *pixels,
     return fail;
 }
 
-static int test_v2_integer_attrib_pso_coercion(unsigned char *pixels,
+static int test_integer_attrib_pso_coercion(unsigned char *pixels,
                                                const char *out_path)
 {
     (void)pixels;
@@ -33548,7 +33547,7 @@ static int test_v2_integer_attrib_pso_coercion(unsigned char *pixels,
     glReadPixels(REG_W / 2, REG_H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
     int fail = 0;
     if (px[0] > 20 || px[1] < 200 || px[2] > 20) {
-        fprintf(stderr, "v2_integer_attrib_pso_coercion: got (%u,%u,%u,%u) want green\n",
+        fprintf(stderr, "integer_attrib_pso_coercion: got (%u,%u,%u,%u) want green\n",
                 px[0], px[1], px[2], px[3]);
         fail = 1;
     }
@@ -33900,10 +33899,10 @@ static const TestCase TESTS[] = {
                     test_blit_offscreen_to_default_orientation),
     SELF_CHECK_TEST("cross_fbo_shared_texture_clear_order",
                     test_cross_fbo_shared_texture_clear_order),
-    SELF_CHECK_TEST("v2_emulated_primitives_and_u8_indices",
-                    test_v2_emulated_primitives_and_u8_indices),
-    SELF_CHECK_TEST("v2_integer_attrib_pso_coercion",
-                    test_v2_integer_attrib_pso_coercion),
+    SELF_CHECK_TEST("emulated_primitives_and_u8_indices",
+                    test_emulated_primitives_and_u8_indices),
+    SELF_CHECK_TEST("integer_attrib_pso_coercion",
+                    test_integer_attrib_pso_coercion),
     /* depth_test/stencil use probe-style fns (test_depth_probe /
      * test_stencil_probe): hardcoded per-program values.
      * uniform_alias gates the cross-stage uniform-location fix (program.c

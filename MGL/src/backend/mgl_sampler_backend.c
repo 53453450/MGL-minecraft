@@ -5,7 +5,7 @@
 #include "mgl_backend_objects.h"
 #include "mgl_metal_ref.h"
 #include "mgl_render_api_texture.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "mgl_texture_sampler.h"
 
 #include <stdlib.h>
@@ -15,17 +15,17 @@ void *mglSamplerBackendState(const Sampler *sampler)
     return sampler && sampler->backend ? sampler->backend->state : NULL;
 }
 
-uint32_t mglRenderSamplerV2ResourceId(const Sampler *sampler)
+uint32_t mglRenderSamplerResourceId(const Sampler *sampler)
 {
-    return (sampler && sampler->backend) ? sampler->backend->v2_resource_id : 0u;
+    return (sampler && sampler->backend) ? sampler->backend->resource_id : 0u;
 }
 
 void mglSamplerBackendResetState(Sampler *sampler)
 {
     if (sampler && sampler->backend) {
-        if (sampler->backend->v2_resource_id != 0u) {
-            mglRenderV2UnregisterResource(sampler->backend->v2_resource_id);
-            sampler->backend->v2_resource_id = 0u;
+        if (sampler->backend->resource_id != 0u) {
+            mglRenderUnregisterResource(sampler->backend->resource_id);
+            sampler->backend->resource_id = 0u;
         }
         mglSafeReleaseMetalObj(&sampler->backend->state);
     }
@@ -66,8 +66,8 @@ void mglSamplerBackendSetState(Sampler *sampler, void *state)
     }
     mglSafeReleaseMetalObj(&sampler->backend->state);
     sampler->backend->state = state;
-    sampler->backend->v2_resource_id = mglRenderV2PublishDistinctResource(
-        sampler->backend->v2_resource_id, MGL_RENDER_V2_RES_SAMPLER,
+    sampler->backend->resource_id = mglRenderPublishDistinctResource(
+        sampler->backend->resource_id, MGL_RENDER_RES_SAMPLER,
         sampler->backend->state);
 
 }
@@ -77,9 +77,9 @@ void mglSamplerBackendRelease(Sampler *sampler)
     if (!sampler || !sampler->backend) {
         return;
     }
-    if (sampler->backend->v2_resource_id != 0u) {
-        mglRenderV2UnregisterResource(sampler->backend->v2_resource_id);
-        sampler->backend->v2_resource_id = 0u;
+    if (sampler->backend->resource_id != 0u) {
+        mglRenderUnregisterResource(sampler->backend->resource_id);
+        sampler->backend->resource_id = 0u;
     }
     mglSafeReleaseMetalObj(&sampler->backend->state);
     free(sampler->backend);

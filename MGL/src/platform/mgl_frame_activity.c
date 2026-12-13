@@ -21,7 +21,7 @@
 #include <stdio.h>
 #include "mgl_env_flags.h"
 #include "mgl_metal_ref.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 
 #include <mach/mach_time.h>
 #include <os/lock.h>
@@ -220,40 +220,40 @@ void mglPrintPerfSummary(double frame_interval_ms)
             mglMetalGetCreated(MGLMetalKindPSO), mglMetalGetReleased(MGLMetalKindPSO),
             mglMetalGetCreated(MGLMetalKindOther), mglMetalGetReleased(MGLMetalKindOther));
     {
-        static MGLRenderV2PerfSnapshot s_prev_v2 = {0};
-        static double s_prev_v2_time = 0.0;
-        MGLRenderV2PerfSnapshot cur_v2 = {0};
-        mglRenderV2GetPerfSnapshot(&cur_v2);
+        static MGLRenderPerfSnapshot s_prev_perf = {0};
+        static double s_prev_perf_time = 0.0;
+        MGLRenderPerfSnapshot cur_perf = {0};
+        mglRenderGetPerfSnapshot(&cur_perf);
         const double now_s = (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 1e-9;
         const uint64_t div = interval > 1 ? interval : 1;
         double avg_ms = 0.0;
         double avg_fps = 0.0;
-        if (s_prev_v2_time > 0.0 && now_s > s_prev_v2_time) {
-            avg_ms = ((now_s - s_prev_v2_time) * 1000.0) / (double)div;
+        if (s_prev_perf_time > 0.0 && now_s > s_prev_perf_time) {
+            avg_ms = ((now_s - s_prev_perf_time) * 1000.0) / (double)div;
             avg_fps = avg_ms > 0.0 ? (1000.0 / avg_ms) : 0.0;
         }
-        s_prev_v2_time = now_s;
-        const uint64_t d_gpu_us = cur_v2.gpu_time_us - s_prev_v2.gpu_time_us;
-        const uint64_t d_gpu_cb = cur_v2.gpu_cb_count - s_prev_v2.gpu_cb_count;
+        s_prev_perf_time = now_s;
+        const uint64_t d_gpu_us = cur_perf.gpu_time_us - s_prev_perf.gpu_time_us;
+        const uint64_t d_gpu_cb = cur_perf.gpu_cb_count - s_prev_perf.gpu_cb_count;
         const double gpu_ms = d_gpu_cb > 0u
             ? ((double)d_gpu_us / 1000.0) / (double)div
             : 0.0;
         fprintf(mglPerfOutputStream(),
-                "MGL PERF_V2(avg/%llu): avgMs=%.2f fps=%.1f gpuMs=%.2f passes=%.1f draws=%.1f mdi=%.1f blits=%.1f "
+                "MGL PERF(avg/%llu): avgMs=%.2f fps=%.1f gpuMs=%.2f passes=%.1f draws=%.1f mdi=%.1f blits=%.1f "
                 "barriers=%.1f signals=%.1f commits=%.1f psoSkip=%llu\n",
                 (unsigned long long)div,
                 avg_ms,
                 avg_fps,
                 gpu_ms,
-                (double)(cur_v2.passes_opened - s_prev_v2.passes_opened) / (double)div,
-                (double)(cur_v2.draws_issued - s_prev_v2.draws_issued) / (double)div,
-                (double)(cur_v2.multi_draw_batches - s_prev_v2.multi_draw_batches) / (double)div,
-                (double)(cur_v2.blit_copies - s_prev_v2.blit_copies) / (double)div,
-                (double)(cur_v2.barriers_emitted - s_prev_v2.barriers_emitted) / (double)div,
-                (double)(cur_v2.timeline_signals - s_prev_v2.timeline_signals) / (double)div,
-                (double)(cur_v2.commits - s_prev_v2.commits) / (double)div,
-                (unsigned long long)(cur_v2.pso_skips - s_prev_v2.pso_skips));
-        s_prev_v2 = cur_v2;
+                (double)(cur_perf.passes_opened - s_prev_perf.passes_opened) / (double)div,
+                (double)(cur_perf.draws_issued - s_prev_perf.draws_issued) / (double)div,
+                (double)(cur_perf.multi_draw_batches - s_prev_perf.multi_draw_batches) / (double)div,
+                (double)(cur_perf.blit_copies - s_prev_perf.blit_copies) / (double)div,
+                (double)(cur_perf.barriers_emitted - s_prev_perf.barriers_emitted) / (double)div,
+                (double)(cur_perf.timeline_signals - s_prev_perf.timeline_signals) / (double)div,
+                (double)(cur_perf.commits - s_prev_perf.commits) / (double)div,
+                (unsigned long long)(cur_perf.pso_skips - s_prev_perf.pso_skips));
+        s_prev_perf = cur_perf;
     }
     mglPrintPerfTallies(mglPerfOutputStream(), interval > 1 ? interval : 1);
 

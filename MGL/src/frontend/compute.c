@@ -33,7 +33,7 @@
 #include "mgl_safety.h"
 #include "mgl_renderer_backend.h"
 #include "mgl_render_api_buffer.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "../frontend/fe_validate.h"
 #include "../frontend/recorder.h"
 #include <string.h>
@@ -224,7 +224,7 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
     mglComputeRecordQueryInvocations(ctx, cs_prog, groups[0], groups[1], groups[2]);
 
     if (ctx->fe_recorder && ctx->fe_state) {
-        uint32_t rid = mglRenderBufferEnsureV2ResourceId(buf);
+        uint32_t rid = mglRenderBufferEnsureResourceId(buf);
         if (rid != MGL_RESOURCE_ID_INVALID) {
             mglContextSyncFeBlocks(ctx,
                                    (1u << MGL_BLK_PROGRAM) |

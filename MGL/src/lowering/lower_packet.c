@@ -63,16 +63,16 @@ static void mglLowerCollectDrawUsages(MGLLoweredOp *op,
         for (uint32_t i = 0u; i < res->texture_slot_count && i < MGL_ABI_MAX_STAGE_TEXTURES; i++) {
             const uint8_t st = res->texture_slots[i].stage;
             uint32_t access = MGL_ACCESS_READ_FS;
-            if (st == MGL_V2_STAGE_VS || st == MGL_V2_STAGE_GS) {
+            if (st == MGL_ABI_STAGE_VS || st == MGL_ABI_STAGE_GS) {
                 access = MGL_ACCESS_READ_VS;
-            } else if (st == MGL_V2_STAGE_FS) {
+            } else if (st == MGL_ABI_STAGE_FS) {
                 access = MGL_ACCESS_READ_FS;
-            } else if (st == MGL_V2_STAGE_CS || st == MGL_V2_STAGE_TCS) {
+            } else if (st == MGL_ABI_STAGE_CS || st == MGL_ABI_STAGE_TCS) {
                 access = MGL_ACCESS_READ_CS;
-            } else if (st == MGL_V2_STAGE_TES) {
+            } else if (st == MGL_ABI_STAGE_TES) {
                 access = MGL_ACCESS_READ_VS | MGL_ACCESS_READ_CS;
             }
-            if ((res->texture_slots[i].flags & MGL_V2_TEX_FLAG_STORAGE_IMAGE) != 0u) {
+            if ((res->texture_slots[i].flags & MGL_ABI_TEX_FLAG_STORAGE_IMAGE) != 0u) {
                 access |= MGL_ACCESS_WRITE_STORAGE;
             }
             mglLowerPushUsage(op, res->texture_slots[i].texture_id, 0u, 0u, access);
@@ -80,13 +80,13 @@ static void mglLowerCollectDrawUsages(MGLLoweredOp *op,
         for (uint32_t i = 0u; i < res->buffer_slot_count && i < MGL_ABI_MAX_STAGE_BUFFERS; i++) {
             const uint8_t st = res->buffer_slots[i].stage;
             uint32_t read_access = MGL_ACCESS_READ_FS;
-            if (st == MGL_V2_STAGE_VS || st == MGL_V2_STAGE_GS) {
+            if (st == MGL_ABI_STAGE_VS || st == MGL_ABI_STAGE_GS) {
                 read_access = MGL_ACCESS_READ_VS;
-            } else if (st == MGL_V2_STAGE_FS) {
+            } else if (st == MGL_ABI_STAGE_FS) {
                 read_access = MGL_ACCESS_READ_FS;
-            } else if (st == MGL_V2_STAGE_CS || st == MGL_V2_STAGE_TCS) {
+            } else if (st == MGL_ABI_STAGE_CS || st == MGL_ABI_STAGE_TCS) {
                 read_access = MGL_ACCESS_READ_CS;
-            } else if (st == MGL_V2_STAGE_TES) {
+            } else if (st == MGL_ABI_STAGE_TES) {
                 read_access = MGL_ACCESS_READ_VS | MGL_ACCESS_READ_CS;
             }
             uint32_t access = (res->buffer_slots[i].access_kind >= 2u)

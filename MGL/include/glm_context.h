@@ -141,7 +141,7 @@ typedef struct MGLGlMisc {
     GLsizei sync_name;
 } MGLGlMisc;
 
-/* V2 frontend state-block invalidation masks (aligned 1-to-1 with MGLBlockKind). */
+/* Frontend state-block invalidation masks (aligned 1-to-1 with MGLBlockKind). */
 #define MGL_FE_DIRTY_RASTER        (1u << 0)
 #define MGL_FE_DIRTY_DEPTH_STENCIL (1u << 1)
 #define MGL_FE_DIRTY_BLEND         (1u << 2)
@@ -202,7 +202,7 @@ typedef struct MGLFrontendGlState {
     BufferBase  buffer_base[_MAX_BUFFER_TYPES];
     CurrentVertexAttrib current_vertex_attrib[MAX_ATTRIBS];
 
-    /* V2 frontend state-block sync latches read by mglContextSyncFeBlocks. */
+    /* Frontend state-block sync latches read by mglContextSyncFeBlocks. */
     uint8_t  vertex_layout_dirty;
     uint32_t active_sampled_texture_unit_mask[4];
     uint8_t  active_sampled_texture_unit_mask_valid;

@@ -11,7 +11,7 @@
 #include "draw_command.h"
 #include "glm_context.h"
 #include "mgl_env_flags.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "mgl_render_pass_sync_ops.h"
 #include "mgl_renderer_state_areas.h"
 #include "recorder.h"
@@ -20,23 +20,23 @@ extern int mglRendererBackendBeginContext(GLMContext ctx,
                                           MGLRendererBackendLease *lease);
 extern void mglRendererBackendEnd(MGLRendererBackendLease *lease);
 
-static void mglDrainV2PacketStream(GLMContext ctx)
+static void mglDrainPacketStream(GLMContext ctx)
 {
     if (!ctx || !ctx->fe_recorder) {
         return;
     }
     mglRecorderFlush(ctx->fe_recorder);
-    mglRenderV2Drain();
+    mglRenderDrain();
 }
 
 void mglFlushCommandBuffer(GLMContext ctx)
 {
-    mglDrainV2PacketStream(ctx);
+    mglDrainPacketStream(ctx);
 }
 
 void mglFlushPendingDraws(GLMContext ctx)
 {
-    mglDrainV2PacketStream(ctx);
+    mglDrainPacketStream(ctx);
 }
 
 void mglFlushCommitEncodedWork(GLMContext ctx)
@@ -65,11 +65,11 @@ void mglFlushPendingDrawsForBufferRange(GLMContext ctx, void *buffer,
     (void)buffer;
     (void)offset;
     (void)size;
-    mglDrainV2PacketStream(ctx);
+    mglDrainPacketStream(ctx);
 }
 
 void mglFlushPendingDrawsBeforeTextureWrite(GLMContext ctx, void *texture)
 {
     (void)texture;
-    mglDrainV2PacketStream(ctx);
+    mglDrainPacketStream(ctx);
 }

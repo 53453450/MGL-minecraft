@@ -133,7 +133,7 @@ def generate_header(root: ET.Element, digest: str) -> str:
     lines: list[str] = [
         "/* SPDX-License-Identifier: LGPL-3.0-only */",
         f"/* Auto-generated from external/OpenGL-Registry/xml/gl.xml (sha256={digest}). */",
-        "/* Do not edit by hand; regenerate via scripts/gen_gl_api_v2.py --write */",
+        "/* Do not edit by hand; regenerate via scripts/gen_gl_api.py --write */",
         "#ifndef MGL_API_TABLE_GEN_H",
         "#define MGL_API_TABLE_GEN_H",
         "",
@@ -211,7 +211,7 @@ def _generate_exports_c(entries: list[dict], sigs: dict[str, tuple[str, list[tup
     lines: list[str] = [
         "/* SPDX-License-Identifier: LGPL-3.0-only */",
         f"/* Auto-generated {label} exports from gl.xml (sha256={digest}) + scripts/api_manifest.json. */",
-        "/* Do not edit by hand; regenerate via scripts/gen_gl_api_v2.py --write */",
+        "/* Do not edit by hand; regenerate via scripts/gen_gl_api.py --write */",
         "",
         '#include "glcorearb.h"',
         '#include "glm_context.h"',
@@ -288,7 +288,7 @@ def generate_dispatch_c(manifest: dict, digest: str) -> str:
     lines: list[str] = [
         "/* SPDX-License-Identifier: LGPL-3.0-only */",
         f"/* Auto-generated dispatch tables from gl.xml (sha256={digest}) + scripts/api_manifest.json. */",
-        "/* Do not edit by hand; regenerate via scripts/gen_gl_api_v2.py --write */",
+        "/* Do not edit by hand; regenerate via scripts/gen_gl_api.py --write */",
         "",
         '#include "mgl.h"',
         "",
@@ -326,7 +326,7 @@ def generate_unimplemented_c(stubs: list[dict], sigs: dict[str, tuple[str, list[
     lines: list[str] = [
         "/* SPDX-License-Identifier: LGPL-3.0-only */",
         f"/* Auto-generated unimplemented legacy GL stubs from gl.xml (sha256={digest}) + scripts/api_manifest.json. */",
-        "/* Do not edit by hand; regenerate via scripts/gen_gl_api_v2.py --write */",
+        "/* Do not edit by hand; regenerate via scripts/gen_gl_api.py --write */",
         "",
         '#include "mgl.h"',
         "",
@@ -376,7 +376,7 @@ def generate_extensions_c(root: ET.Element, exts: list[str], digest: str) -> str
     lines: list[str] = [
         "/* SPDX-License-Identifier: LGPL-3.0-only */",
         f"/* Auto-generated advertised GL extension table from gl.xml (sha256={digest}) + scripts/api_manifest.json. */",
-        "/* Do not edit by hand; regenerate via scripts/gen_gl_api_v2.py --write */",
+        "/* Do not edit by hand; regenerate via scripts/gen_gl_api.py --write */",
         "",
         '#include <assert.h>',
         '#include "mgl_extensions.h"',
@@ -435,16 +435,16 @@ def main() -> int:
                     stale.append(f"out of date {os.path.relpath(path, ROOT)}")
         if stale:
             for msg in stale:
-                print(f"error: {msg}; run scripts/gen_gl_api_v2.py --write", file=sys.stderr)
+                print(f"error: {msg}; run scripts/gen_gl_api.py --write", file=sys.stderr)
             return 1
-        print("gen_gl_api_v2: check ok")
+        print("gen_gl_api: check ok")
         return 0
 
     for path, content in outputs.items():
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(content)
-        print(f"gen_gl_api_v2: wrote {os.path.relpath(path, ROOT)}")
+        print(f"gen_gl_api: wrote {os.path.relpath(path, ROOT)}")
     return 0
 
 

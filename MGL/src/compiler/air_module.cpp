@@ -1187,7 +1187,7 @@ struct AirMetallibCache {
         ::mkdir(p.c_str(), 0755);
         p += "/MGL";
         ::mkdir(p.c_str(), 0755);
-        p += "/shaders_v2";
+        p += "/shaders_air";
         if (::mkdir(p.c_str(), 0755) == 0 || errno == EEXIST) {
             dir = p;
         }

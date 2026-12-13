@@ -20,7 +20,7 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Dry-run timeline stubs so test_v2_pipeline links with zero Metal frameworks. */
+/* Dry-run timeline stubs so test_packet_pipeline links with zero Metal frameworks. */
 MGLTimelineValue mglTimelineCompletedValue(const MGLTimeline *tl) {
     (void)tl;
     return 0;
@@ -249,7 +249,7 @@ static void test_end_to_end_pipeline(void) {
     mglResourceTableDestroy(rt);
     mglBlockPoolDestroy(bp);
 
-    printf("  [PASS] v2_pipeline (packets=%llu, draws=%llu, multi=%llu, mesh_gs=%llu, passes=%llu, pso_skip=%llu)\n",
+    printf("  [PASS] packet_pipeline (packets=%llu, draws=%llu, multi=%llu, mesh_gs=%llu, passes=%llu, pso_skip=%llu)\n",
            (unsigned long long)st.packets_executed,
            (unsigned long long)st.draws_issued,
            (unsigned long long)st.multi_draw_batches,
@@ -438,7 +438,7 @@ static void test_extended_packets(void) {
     mglExecutorDestroy(exec);
     mglHazardTrackerDestroy(ht);
     mglResourceTableDestroy(rt);
-    printf("  [PASS] v2_extended_packets (multi_draw + draw/dispatch_indirect + barrier + update_tex + mipmap + blit_fb + query + xfb)\n");
+    printf("  [PASS] extended_packets (multi_draw + draw/dispatch_indirect + barrier + update_tex + mipmap + blit_fb + query + xfb)\n");
 }
 
 static uint32_t g_dispatch_gx = 0, g_dispatch_gy = 0, g_dispatch_gz = 0;
@@ -560,7 +560,7 @@ static void test_null_buffer_guards_and_dispatch_gz(void) {
     mglExecutorDestroy(exec);
     mglHazardTrackerDestroy(ht);
     mglResourceTableDestroy(rt);
-    printf("  [PASS] v2_null_buffer_guards_and_dispatch_gz (pso_skip=%llu, ibo_skip=%llu, ind_skip=%llu, gz=%u)\n",
+    printf("  [PASS] null_buffer_guards_and_dispatch_gz (pso_skip=%llu, ibo_skip=%llu, ind_skip=%llu, gz=%u)\n",
            (unsigned long long)st_no_pso.draw_skipped_missing_pso,
            (unsigned long long)st.draw_skipped_missing_ibo,
            (unsigned long long)st.draw_skipped_missing_indirect,
@@ -568,11 +568,11 @@ static void test_null_buffer_guards_and_dispatch_gz(void) {
 }
 
 int main(void) {
-    printf("=== test_v2_pipeline ===\n");
+    printf("=== test_packet_pipeline ===\n");
     test_memory_pool();
     test_end_to_end_pipeline();
     test_extended_packets();
     test_null_buffer_guards_and_dispatch_gz();
-    printf("ALL V2 PIPELINE TESTS PASSED.\n");
+    printf("ALL PACKET PIPELINE TESTS PASSED.\n");
     return 0;
 }

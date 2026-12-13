@@ -10,16 +10,16 @@
 
 #include "mgl_pso_format_class.h"
 #include "mgl_render_api_binding.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 
-extern "C" void mglRenderV2NoteEmulatedMSColor(void* command_buffer,
+extern "C" void mglRenderNoteEmulatedMSColor(void* command_buffer,
                                               const void* texture,
                                               uint32_t base_slice,
                                               uint32_t samples);
-extern "C" void mglRenderV2FlushEmulatedMSColor(void* command_buffer);
-extern "C" void* mglRenderV2BindBindlessHeap(void* renderer, void* encoder);
-extern "C" uint64_t mglRenderV2BindlessEpoch(void);
-extern "C" int mglRenderV2ActivePassHasVisibility(void);
+extern "C" void mglRenderFlushEmulatedMSColor(void* command_buffer);
+extern "C" void* mglRenderBindBindlessHeap(void* renderer, void* encoder);
+extern "C" uint64_t mglRenderBindlessEpoch(void);
+extern "C" int mglRenderActivePassHasVisibility(void);
 
 namespace {
 
@@ -574,9 +574,9 @@ struct MGLExecutor {
             static_cast<int32_t>(draw_id),
             base_vertex,
         };
-        constexpr uint32_t kV2ShaderDrawParamsSlot = 13u;
+        constexpr uint32_t kShaderDrawParamsSlot = 13u;
         mglEncoderShadowSetBytes(&shadow, MGL_SHADOW_STAGE_VERTEX,
-                                 kV2ShaderDrawParamsSlot,
+                                 kShaderDrawParamsSlot,
                                  draw_params, sizeof(draw_params));
     }
 
@@ -602,7 +602,7 @@ struct MGLExecutor {
         invalidateBoundState();
         mglEncoderShadowReset(&shadow, nullptr);
         if (was_render)
-            mglRenderV2FlushEmulatedMSColor(current_cb);
+            mglRenderFlushEmulatedMSColor(current_cb);
         flushPendingFenceTickets();
     }
 
@@ -1105,10 +1105,10 @@ struct MGLExecutor {
                     ? clear_data->color_buf_mask : 0u;
                 const int nd = (clear_data->clear_mask & 0x0100u) ? 1 : 0;
                 const int ns = (clear_data->clear_mask & 0x0400u) ? 1 : 0;
-                mglRenderV2NoteEmulatedMSFramebuffer(
+                mglRenderNoteEmulatedMSFramebuffer(
                     current_cb, resources, fb_data, cmask, nd, ns);
             } else {
-                mglRenderV2NoteEmulatedMSFramebuffer(
+                mglRenderNoteEmulatedMSFramebuffer(
                     current_cb, resources, fb_data, 0xFFu, 1, 1);
             }
         }
@@ -1485,11 +1485,11 @@ struct MGLExecutor {
                     if (res_changed) {
                         for (uint32_t i = 0; i < tcount; ++i) {
                             const MGLTextureBindingSlot& ts = rb->texture_slots[i];
-                            if (ts.stage != MGL_V2_STAGE_VS && ts.stage != MGL_V2_STAGE_FS) continue;
-                            const MGLShadowStage stg = (ts.stage == MGL_V2_STAGE_VS)
+                            if (ts.stage != MGL_ABI_STAGE_VS && ts.stage != MGL_ABI_STAGE_FS) continue;
+                            const MGLShadowStage stg = (ts.stage == MGL_ABI_STAGE_VS)
                                 ? MGL_SHADOW_STAGE_VERTEX : MGL_SHADOW_STAGE_FRAGMENT;
-                            if (ts.flags & MGL_V2_TEX_FLAG_WRAP_TABLE) {
-                                stage_wrap_mask |= (ts.stage == MGL_V2_STAGE_VS) ? 1u : 2u;
+                            if (ts.flags & MGL_ABI_TEX_FLAG_WRAP_TABLE) {
+                                stage_wrap_mask |= (ts.stage == MGL_ABI_STAGE_VS) ? 1u : 2u;
                             }
                             if (ts.texture_id != MGL_RESOURCE_ID_INVALID) {
                                 void* mtl_tex = mglResourceTableGetObject(resources, ts.texture_id);
@@ -1509,8 +1509,8 @@ struct MGLExecutor {
                         uint32_t bound_res = 0u;
                         for (uint32_t i = 0; i < bcount; ++i) {
                             const MGLBufferBindingSlot& bs = rb->buffer_slots[i];
-                            if (bs.stage != MGL_V2_STAGE_VS && bs.stage != MGL_V2_STAGE_FS) continue;
-                            const MGLShadowStage stg = (bs.stage == MGL_V2_STAGE_FS)
+                            if (bs.stage != MGL_ABI_STAGE_VS && bs.stage != MGL_ABI_STAGE_FS) continue;
+                            const MGLShadowStage stg = (bs.stage == MGL_ABI_STAGE_FS)
                                 ? MGL_SHADOW_STAGE_FRAGMENT : MGL_SHADOW_STAGE_VERTEX;
                             if (bs.buffer_id != MGL_RESOURCE_ID_INVALID) {
                                 void* mtl_buf = mglResourceTableGetObject(resources, bs.buffer_id);
@@ -1597,16 +1597,16 @@ struct MGLExecutor {
                 if (uni && uni->arena_buffer_id != MGL_RESOURCE_ID_INVALID) {
                     void* mtl_uni = mglResourceTableGetObject(resources, uni->arena_buffer_id);
                     if (mtl_uni) {
-                        constexpr uint32_t kV2UniformArenaSlot = MGL_SHADOW_MAX_BUFFERS - 1u;
+                        constexpr uint32_t kUniformArenaSlot = MGL_SHADOW_MAX_BUFFERS - 1u;
                         if (uni->vs_size > 0u) {
                             mglEncoderShadowSetBuffer(&shadow, MGL_SHADOW_STAGE_VERTEX,
-                                                      kV2UniformArenaSlot, mtl_uni,
+                                                      kUniformArenaSlot, mtl_uni,
                                                       uni->vs_offset);
                             bound_uni++;
                         }
                         if (uni->fs_size > 0u) {
                             mglEncoderShadowSetBuffer(&shadow, MGL_SHADOW_STAGE_FRAGMENT,
-                                                      kV2UniformArenaSlot, mtl_uni,
+                                                      kUniformArenaSlot, mtl_uni,
                                                       uni->fs_offset);
                             bound_uni++;
                         }
@@ -1647,14 +1647,14 @@ struct MGLExecutor {
         }
         if (shadow.encoder && prog && (prog->flags & (1u << 19)) != 0u &&
             forced_sample_id < 0) {
-            mglRenderV2PostDepthBind(shadow.encoder, nullptr, nullptr,
+            mglRenderPostDepthBind(shadow.encoder, nullptr, nullptr,
                                      ds_blk, fb_for_scissor, 0);
         }
 
         if (shadow.encoder && prog && (prog->flags & (1u << 16)) != 0u) {
-            const uint64_t b_epoch = mglRenderV2BindlessEpoch();
+            const uint64_t b_epoch = mglRenderBindlessEpoch();
             if (b_epoch != 0ull && b_epoch != last_bound_bindless_epoch) {
-                void* bh_buf = mglRenderV2BindBindlessHeap(hooks.user, shadow.encoder);
+                void* bh_buf = mglRenderBindBindlessHeap(hooks.user, shadow.encoder);
                 if (bh_buf) {
                     constexpr uint32_t kBindlessHeapSlot = 22u;
                     mglEncoderShadowSetBuffer(&shadow, MGL_SHADOW_STAGE_FRAGMENT,
@@ -1698,7 +1698,7 @@ struct MGLExecutor {
         }
         const bool is_emul_ms =
             (num_samples > 1u) && resources && fb_data &&
-            (mglRenderV2FramebufferIsEmulatedMS(resources, fb_data) != 0);
+            (mglRenderFramebufferIsEmulatedMS(resources, fb_data) != 0);
         const uint32_t all_mask =
             (num_samples >= 32u) ? 0xFFFFFFFFu : ((1u << num_samples) - 1u);
         const bool masked = sm_en && ((sm_val & all_mask) != all_mask);
@@ -1720,13 +1720,13 @@ struct MGLExecutor {
             void* depth_snap = nullptr;
             void* stencil_snap = nullptr;
             if (need_post_depth) {
-                mglRenderV2PostDepthSnapshotBegin(
+                mglRenderPostDepthSnapshotBegin(
                     current_cb, resources, fb_data, &depth_snap, &stencil_snap);
             }
             for (uint32_t s = 0u; s < num_samples; ++s) {
                 if (masked && ((sm_val & (1u << s)) == 0u)) continue;
                 MGLBlockFramebuffer fb_s = *fb_data;
-                mglRenderV2FramebufferShiftSampleSlice(resources, &fb_s, s);
+                mglRenderFramebufferShiftSampleSlice(resources, &fb_s, s);
                 MGLHazardAction loop_act = act;
                 loop_act.need_end_pass = true;
                 loop_act.target_pass_kind = MGL_PASS_RENDER;
@@ -1739,13 +1739,13 @@ struct MGLExecutor {
                     continue;
                 }
                 if (need_post_depth && shadow.encoder) {
-                    mglRenderV2PostDepthBind(shadow.encoder, depth_snap,
+                    mglRenderPostDepthBind(shadow.encoder, depth_snap,
                                              stencil_snap, ds_blk, &fb_s, 1);
                 }
                 emit_fn();
                 closeActivePass();
             }
-            mglRenderV2PostDepthSnapshotEnd(depth_snap, stencil_snap);
+            mglRenderPostDepthSnapshotEnd(depth_snap, stencil_snap);
             return;
         }
 
@@ -2020,7 +2020,7 @@ static void hoistBlitsForRenderPass(MGLExecutor* exec,
                             if (ts.texture_id == MGL_RESOURCE_ID_INVALID) continue;
                             if (containsId(written_res, ts.texture_id)) goto done_hoist_scan;
                             addUnique(whole_touched, ts.texture_id);
-                            if ((ts.flags & MGL_V2_TEX_FLAG_STORAGE_IMAGE) != 0u) {
+                            if ((ts.flags & MGL_ABI_TEX_FLAG_STORAGE_IMAGE) != 0u) {
                                 addUnique(written_res, ts.texture_id);
                                 any_storage_write = true;
                             }
@@ -2341,7 +2341,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                 op, lookup, block_store,
                                 misc_draw ? misc_draw->draw_id : 0u, 0);
                             if ((op.flags & MGL_PKT_FLAG_CULL_DISTANCE) &&
-                                mglRenderV2IssueCullArrayDraw(
+                                mglRenderIssueCullArrayDraw(
                                     &exec->shadow, op.prim_mode, op.arg0, op.arg1,
                                     instances, op.arg3)) {
                                 exec->invalidateBoundState();
@@ -2349,7 +2349,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                 return;
                             }
                             if (glPrimNeedsEmulation(op.prim_mode) &&
-                                mglRenderV2IssueEmulatedArrayDraw(
+                                mglRenderIssueEmulatedArrayDraw(
                                     exec->hooks.user, &exec->shadow, exec->memory_pool,
                                     exec->timeline, op.prim_mode, op.arg0, op.arg1,
                                     instances, op.arg3)) {
@@ -2385,7 +2385,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         op.arg1 > 0 ? static_cast<uint32_t>(op.arg1) : 1u;
                     uint32_t indexed_base_inst = 0u;
                     if ((op.flags & MGL_PKT_FLAG_MESH_BASE) != 0u) {
-                        (void)mglRenderV2TakeMeshBase(&indexed_base_inst);
+                        (void)mglRenderTakeMeshBase(&indexed_base_inst);
                     }
                     if (!ibo_mtl) {
                         exec->stats.draw_skipped_missing_ibo++;
@@ -2412,7 +2412,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                 op, lookup, block_store,
                                 misc ? misc->draw_id : 0u, op.arg2);
                             if ((op.flags & MGL_PKT_FLAG_CULL_DISTANCE) &&
-                                mglRenderV2IssueCullIndexedDraw(
+                                mglRenderIssueCullIndexedDraw(
                                     &exec->shadow, op.prim_mode, indexed_instances,
                                     indexed_base_inst)) {
                                 exec->invalidateBoundState();
@@ -2423,7 +2423,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                  restart_needs_emul ||
                                  ((op.flags & MGL_PKT_FLAG_INDEX_U8) != 0u &&
                                   (op.flags & MGL_PKT_FLAG_INDEX_U32) == 0u))) {
-                                if (mglRenderV2IssueEmulatedIndexedDraw(
+                                if (mglRenderIssueEmulatedIndexedDraw(
                                         exec->hooks.user, &exec->shadow, exec->memory_pool,
                                         exec->timeline, op.prim_mode, op.flags, ibo_mtl,
                                         op.arg3, op.arg0, indexed_instances, op.arg2,
@@ -2499,7 +2499,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                     exec->stampShaderDrawParams(op, lookup, block_store,
                                                                 d, items[d].base_vertex);
                                     if (needs_emul &&
-                                        mglRenderV2IssueEmulatedIndexedDraw(
+                                        mglRenderIssueEmulatedIndexedDraw(
                                             exec->hooks.user, &exec->shadow, exec->memory_pool,
                                             exec->timeline, op.prim_mode, op.flags, ibo_mtl,
                                             items[d].index_offset, items[d].count, 1u,
@@ -2529,12 +2529,12 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 }
 
                 case MGL_OP_RENDER_TESS: {
-                    /* All live GL_PATCHES draws run through v2_tess_general.cpp. */
+                    /* All live GL_PATCHES draws run through mgl_tess_general.cpp. */
                     break;
                 }
 
                 case MGL_OP_RENDER_MESH_GS: {
-                    /* Live GS draws run through v2_gs.cpp; keep minimal hook dispatch
+                    /* Live GS draws run through mgl_gs_mesh.cpp; keep minimal hook dispatch
                      * for synthetic lowering/pipeline unit tests. */
                     const auto* fb_data = MGLExecutor::opBlock<MGLBlockFramebuffer>(
                         op, MGL_BLK_FRAMEBUFFER, lookup, block_store);
@@ -2638,7 +2638,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                     if (items[d].count == 0) continue;
                                     exec->stampShaderDrawParams(op, lookup, block_store, d, 0);
                                     if (needs_emul &&
-                                        mglRenderV2IssueEmulatedArrayDraw(
+                                        mglRenderIssueEmulatedArrayDraw(
                                             exec->hooks.user, &exec->shadow, exec->memory_pool,
                                             exec->timeline, op.prim_mode, items[d].first,
                                             items[d].count, 1u, base_instance)) {
@@ -2874,7 +2874,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                          op.arg1 == 0x8C2Fu /* GL_ANY_SAMPLES_PASSED */ ||
                          op.arg1 == 0x8D6Au /* GL_ANY_SAMPLES_PASSED_CONSERVATIVE */) &&
                         exec->active_pass_kind == MGL_PASS_RENDER &&
-                        !mglRenderV2ActivePassHasVisibility()) {
+                        !mglRenderActivePassHasVisibility()) {
                         exec->closeActivePass();
                     }
                     if (exec->hooks.query_control) {

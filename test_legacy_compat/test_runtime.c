@@ -1,16 +1,16 @@
 /* SPDX-License-Identifier: LGPL-3.0-only
- * GPU-free integration test for MGLV2Runtime (unified Phase 1-6 session).
+ * GPU-free integration test for MGLRuntime (unified Phase 1-6 session).
  */
 #include "block_pool.h"
 #include "fe_state.h"
-#include "v2_runtime.h"
+#include "mgl_runtime.h"
 
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* Dry-run timeline stubs so test_v2_runtime links with zero Metal frameworks. */
+/* Dry-run timeline stubs so test_runtime links with zero Metal frameworks. */
 MGLTimelineValue mglTimelineCompletedValue(const MGLTimeline *tl) {
     (void)tl;
     return 0;
@@ -31,7 +31,7 @@ static int mock_backend(void *user,
     (void)desc;
     (void)out_error_log;
     uint8_t *b = (uint8_t *)malloc(8);
-    memcpy(b, "MTLB_V2!", 8);
+    memcpy(b, "MTLB_OK!", 8);
     *out_bytes = b;
     *out_size = 8;
     return 0;
@@ -42,9 +42,9 @@ static const void *lookup_cb(const void *store, MGLBlockKind kind, MGLBlockId id
 }
 
 int main(void) {
-    printf("=== test_v2_runtime ===\n");
+    printf("=== test_runtime ===\n");
 
-    MGLV2RuntimeConfig cfg;
+    MGLRuntimeConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.mtl_device = NULL; /* dry-run */
     cfg.ring_capacity_bytes = 16384;
@@ -53,17 +53,17 @@ int main(void) {
     cfg.compile_workers = 2;
     cfg.compile_backend_fn = mock_backend;
 
-    MGLV2Runtime *rt = mglV2RuntimeCreate(&cfg);
+    MGLRuntime *rt = mglRuntimeCreate(&cfg);
     assert(rt != NULL);
-    assert(mglV2RuntimeResources(rt) != NULL);
-    assert(mglV2RuntimeHazard(rt) != NULL);
-    assert(mglV2RuntimeMemoryPool(rt) != NULL);
-    assert(mglV2RuntimeExecutor(rt) != NULL);
-    assert(mglV2RuntimeEncodeThread(rt) != NULL);
-    assert(mglV2RuntimeCompiler(rt) != NULL);
+    assert(mglRuntimeResources(rt) != NULL);
+    assert(mglRuntimeHazard(rt) != NULL);
+    assert(mglRuntimeMemoryPool(rt) != NULL);
+    assert(mglRuntimeExecutor(rt) != NULL);
+    assert(mglRuntimeEncodeThread(rt) != NULL);
+    assert(mglRuntimeCompiler(rt) != NULL);
 
     /* 1. Async shader compile through runtime's compiler service + KHR thread control. */
-    MGLCompileService *cs = mglV2RuntimeCompiler(rt);
+    MGLCompileService *cs = mglRuntimeCompiler(rt);
     assert(mglCompileServiceGetMaxThreads(cs) == 2);
     mglCompileServiceSetMaxThreads(cs, 1);
     assert(mglCompileServiceGetMaxThreads(cs) == 1);
@@ -81,10 +81,10 @@ int main(void) {
 
     /* 2. Allocate upload slice + resource handle. */
     MGLUploadSlice sl;
-    assert(mglMemoryPoolAllocUpload(mglV2RuntimeMemoryPool(rt), 512, 256, 1, &sl));
+    assert(mglMemoryPoolAllocUpload(mglRuntimeMemoryPool(rt), 512, 256, 1, &sl));
     assert(sl.cpu_ptr != NULL);
     int fake_buf = 99;
-    MGLResourceId bid = mglResourceTableAlloc(mglV2RuntimeResources(rt),
+    MGLResourceId bid = mglResourceTableAlloc(mglRuntimeResources(rt),
                                               MGL_RES_BUFFER, &fake_buf, 512, true);
     assert(bid != MGL_RESOURCE_ID_INVALID);
 
@@ -114,12 +114,12 @@ int main(void) {
     item.lookup_fn = lookup_cb;
     item.block_store = bp;
     item.commit_after = true;
-    assert(mglV2RuntimeSubmitChunk(rt, &item) == 1);
-    mglV2RuntimeKick(rt);
-    mglV2RuntimeDrain(rt);
-    mglV2RuntimeReclaim(rt, 1);
+    assert(mglRuntimeSubmitChunk(rt, &item) == 1);
+    mglRuntimeKick(rt);
+    mglRuntimeDrain(rt);
+    mglRuntimeReclaim(rt, 1);
 
-    MGLExecutorStats exs = mglExecutorGetStats(mglV2RuntimeExecutor(rt));
+    MGLExecutorStats exs = mglExecutorGetStats(mglRuntimeExecutor(rt));
     assert(exs.packets_executed == 4 && exs.draws_issued == 4);
 
     mglFeStateDestroy(&fe, bp);
@@ -128,8 +128,8 @@ int main(void) {
     assert(live == 0);
     mglBlockPoolDestroy(bp);
 
-    mglV2RuntimeDestroy(rt);
-    printf("  [PASS] v2_runtime (compile + upload + resource + async encode + drain + reclaim)\n");
-    printf("ALL V2 RUNTIME TESTS PASSED.\n");
+    mglRuntimeDestroy(rt);
+    printf("  [PASS] runtime (compile + upload + resource + async encode + drain + reclaim)\n");
+    printf("ALL RUNTIME TESTS PASSED.\n");
     return 0;
 }

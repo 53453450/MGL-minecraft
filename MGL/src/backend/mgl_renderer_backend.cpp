@@ -27,7 +27,7 @@
 #include "mgl_render_api_buffer.h"
 #include "mgl_render_api_query.h"
 #include "mgl_render_api_lifecycle.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "mgl_backend_handles.h"
 
 /* The single MGLBackendLeaseScope definition, shared with the render
@@ -821,9 +821,9 @@ extern "C" int mglRendererBackendSetDefaultDrawBufferAttachment(
     MGLRendererBackendDefaultDrawBufferAttachmentKind kind, void *texture)
 {
     if (!backend || draw_buffer_index >= 6u) return -1;
-    void *v2_c = nullptr;
-    void *v2_d = nullptr;
-    void *v2_s = nullptr;
+    void *def_c = nullptr;
+    void *def_d = nullptr;
+    void *def_s = nullptr;
     {
         std::lock_guard<std::mutex> lock(backend->mutex);
         if (backend->destroying) return -1;
@@ -844,14 +844,14 @@ extern "C" int mglRendererBackendSetDefaultDrawBufferAttachment(
                 return -1;
         }
         if (draw_buffer_index == 0u) {
-            v2_c = backend->default_draw_buffer_colors[0];
-            v2_d = backend->default_draw_buffer_depths[0];
-            v2_s = backend->default_draw_buffer_stencils[0];
+            def_c = backend->default_draw_buffer_colors[0];
+            def_d = backend->default_draw_buffer_depths[0];
+            def_s = backend->default_draw_buffer_stencils[0];
         }
     }
     if (draw_buffer_index == 0u &&
-        (v2_c || v2_d || v2_s)) {
-        mglRenderV2SetDefaultFramebufferTextures(v2_c, v2_d, v2_s);
+        (def_c || def_d || def_s)) {
+        mglRenderSetDefaultFramebufferTextures(def_c, def_d, def_s);
     }
     return 0;
 }

@@ -90,8 +90,8 @@ Minecraft / desktop GL keep using the default Core context.
 Local non-interactive gates:
 
 ```bash
-make test-v2-all       # v2 architecture gates + packet/lowering/hazard/encode/mesh-GS unit tests
-make test-all          # full non-interactive gate (v2 + arch gates + AIR/Metal smoke + headless regression)
+make test-packet-all       # architecture gates + packet/lowering/hazard/encode/mesh-GS unit tests
+make test-all          # full non-interactive gate (packet unit tests + arch gates + AIR/Metal smoke + headless regression)
 make test-regression   # headless image/semantics suite (goldens in MGL_Golden_Images/)
 make test-es-smoke     # OpenGL ES 3.2 dylib smoke (run `make es` first)
 make test              # interactive GLFW smoke (test_mgl); not the CI gate
@@ -135,12 +135,12 @@ MGL-minecraft/
 │   ├── generated/               # registry.lock, generated gl46 ABI
 │   ├── aux_shaders/             # build-time embedded helper Metal shaders
 │   ├── extensions/              # optional extension stubs (e.g. xfb_stub)
-│   └── src/                     # production: 6-layer v2 packet engine + compiler (no engine .m)
+│   └── src/                     # production: 6-layer packet engine + compiler (no engine .m)
 │       ├── api/                 # GL 4.6 Core / ES 3.2 entry points & generated dispatch tables
 │       ├── frontend/            # GL objects & state machine, fe_validate, interned block_pool, packet recorder
 │       ├── abi/                 # zero-dep shared C ABI (mgl_packet, state_blocks, shader & mesh-GS ABI)
 │       ├── lowering/            # pure-C Metal-free lowering (packet/PSO key/mesh-GS/tess/quads/MSAA/query/XFB)
-│       ├── backend/             # v2 runtime (v2_runtime/encode_thread/executor/encoder_shadow/hazard_tracker/memory_pool/timeline) + Metal-cpp backend
+│       ├── backend/             # runtime (mgl_runtime/encode_thread/executor/encoder_shadow/hazard_tracker/memory_pool/timeline) + Metal-cpp backend
 │       ├── platform/            # AppKit / CAMetalLayer / drawable / env flags / trace diagnostics
 │       └── compiler/            # GLSL → MGLIR → AIR 2.9 → metallib (native Metal Mesh Shader GS + async compile pool)
 ├── external/
@@ -149,12 +149,12 @@ MGL-minecraft/
 │   ├── glfw/                    # local GLFW fork (still has Cocoa .m)
 │   ├── OpenGL-Registry/         # Khronos OpenGL registry
 │   └── ezxml/                   # XML parsing dependency
-├── test_legacy_compat/          # v2 arch gates, lowering/hazard/runtime, AIR/Metal/gtest unit tests
+├── test_legacy_compat/          # arch gates, lowering/hazard/runtime, AIR/Metal/gtest unit tests
 ├── test_regression/             # headless OpenGL/Metal image & semantic regression (245+ cases)
 ├── test_mgl/                    # interactive GLFW smoke (make test)
 ├── tools/                       # local probes / CTS helpers
 ├── benchmark/                   # performance tools
-├── scripts/                     # v2 arch gates, API generator, regression, trace, benchmark scripts
+├── scripts/                     # arch gates, API generator, regression, trace, benchmark scripts
 ├── docs/                        # ARCHITECTURE.md (layering contract), design docs & CTS reports
 ├── MGL_Golden_Images/           # image regression baselines (SHA-256 pinned)
 ├── TestImages/                  # test textures
@@ -167,9 +167,9 @@ Layer duties, architecture gates (`G-uma`, `G-dep`, `G-err`, `G-sync`, `G-abi`, 
 
 ## Core Modules
 
-### Single-Path v2 Packet Engine & Async Encode
+### Single-Path Packet Engine & Async Encode
 
-MGL executes through a single **v2 Packet Engine** (the legacy deferred batcher, state-key cache, op-stream, stream-merge, ICB, and replay paths have been removed), tailored for Apple Silicon UMA (`StorageModeShared` / `StorageModePrivate` only, no `StorageModeManaged`):
+MGL executes through a single **Packet Engine** (the legacy deferred batcher, state-key cache, op-stream, stream-merge, ICB, and replay paths have been removed), tailored for Apple Silicon UMA (`StorageModeShared` / `StorageModePrivate` only, no `StorageModeManaged`):
 
 ```text
 api/       gen_gl_exports.c / mgl_api_lookup.c     # GL entry → ctx->dispatch.*
@@ -236,7 +236,7 @@ backend/  mgl_render*.cpp              # Metal-cpp PSO / BinaryArchive / disk ca
 | `MGL_ENCODE_THREAD=0` | Disables the async encode thread and encodes synchronously on the calling thread (async ON by default) |
 | `MGL_IMMEDIATE_FLUSH=1` | Flushes and drains every packet immediately; useful for isolating individual draws |
 | `MGL_HAZARD_STRICT_PARANOID=1` | Enables strict paranoid hazard barriers for diagnosing cross-pass/resource sync issues |
-| `MGL_V2_SHADER_CACHE=0` | Disables the on-disk shader cache at `~/Library/Caches/MGL/shaders_v2` |
+| `MGL_SHADER_CACHE=0` | Disables the on-disk shader cache at `~/Library/Caches/MGL/shaders_air` |
 
 ### MGL_TRACE_LOG
 

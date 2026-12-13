@@ -20,8 +20,8 @@
 #include "mgl_renderer_backend.h"
 #include "../backend/timeline.h"
 #include "../backend/retire_queue.h"
-#include "../backend/v2_runtime.h"
-#include "mgl_render_api_v2.h"
+#include "../backend/mgl_runtime.h"
+#include "mgl_render_api_engine.h"
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_render_api_binding.h"
 #include "mgl_render_api_command.h"
@@ -356,16 +356,16 @@ struct PipelineCacheOwner {
 struct BufferCowSlot {
     MTL::Buffer* buffer = nullptr;
     uint64_t lastUseGeneration = 0;
-    uint32_t v2_resource_id = 0u;
-    uint32_t v2_epoch = 0u;
+    uint32_t resource_id = 0u;
+    uint32_t resource_epoch = 0u;
 };
 
 struct BufferCowPool {
     ~BufferCowPool() {
         for (BufferCowSlot& slot : slots) {
-            if (slot.v2_resource_id != 0u) {
-                mglRenderV2RetireResource(slot.v2_resource_id);
-                slot.v2_resource_id = 0u;
+            if (slot.resource_id != 0u) {
+                mglRenderRetireResource(slot.resource_id);
+                slot.resource_id = 0u;
             }
             if (slot.buffer) slot.buffer->release();
         }
@@ -694,42 +694,42 @@ inline void installBufferCowSnapshot(Buffer* owner,
     backend->mtl_data = snapshot.buffer;
     const uint64_t snapLen =
         snapshot.buffer ? static_cast<uint64_t>(snapshot.buffer->length()) : 0u;
-    const uint32_t curEpoch = mglRenderV2RuntimeEpoch();
+    const uint32_t curEpoch = mglRenderRuntimeEpoch();
     uint32_t nextResId = 0u;
     uint8_t nextIsPooled = 0u;
     if (snapshot.poolOwnsReference && snapshot.buffer && backend->cow_pool) {
         BufferCowPool* pool = static_cast<BufferCowPool*>(backend->cow_pool);
         for (BufferCowSlot& slot : pool->slots) {
             if (slot.buffer == snapshot.buffer) {
-                if (slot.v2_resource_id == 0u || slot.v2_epoch != curEpoch) {
-                    if (slot.v2_resource_id != 0u) {
-                        mglRenderV2RetireResource(slot.v2_resource_id);
+                if (slot.resource_id == 0u || slot.resource_epoch != curEpoch) {
+                    if (slot.resource_id != 0u) {
+                        mglRenderRetireResource(slot.resource_id);
                     }
-                    slot.v2_resource_id = mglRenderV2PublishDistinctResource(
-                        0u, MGL_RENDER_V2_RES_BUFFER, snapshot.buffer);
-                    slot.v2_epoch = slot.v2_resource_id ? curEpoch : 0u;
+                    slot.resource_id = mglRenderPublishDistinctResource(
+                        0u, MGL_RENDER_RES_BUFFER, snapshot.buffer);
+                    slot.resource_epoch = slot.resource_id ? curEpoch : 0u;
                 }
-                nextResId = slot.v2_resource_id;
+                nextResId = slot.resource_id;
                 nextIsPooled = nextResId ? 1u : 0u;
                 break;
             }
         }
     }
     if (nextResId == 0u && snapshot.buffer) {
-        nextResId = mglRenderV2PublishDistinctResource(
-            0u, MGL_RENDER_V2_RES_BUFFER, snapshot.buffer);
+        nextResId = mglRenderPublishDistinctResource(
+            0u, MGL_RENDER_RES_BUFFER, snapshot.buffer);
         nextIsPooled = 0u;
     }
-    if (backend->v2_resource_id != 0u &&
-        backend->v2_resource_id != nextResId &&
-        !backend->v2_resource_id_is_pooled) {
-        mglRenderV2RetireResource(backend->v2_resource_id);
+    if (backend->resource_id != 0u &&
+        backend->resource_id != nextResId &&
+        !backend->resource_id_is_pooled) {
+        mglRenderRetireResource(backend->resource_id);
     }
-    backend->v2_resource_id = nextResId;
-    backend->v2_resource_id_is_pooled = nextIsPooled;
-    backend->v2_synced_epoch = backend->v2_resource_id ? curEpoch : 0u;
-    backend->v2_synced_mtl = backend->v2_resource_id ? snapshot.buffer : nullptr;
-    backend->v2_synced_size = backend->v2_resource_id
+    backend->resource_id = nextResId;
+    backend->resource_id_is_pooled = nextIsPooled;
+    backend->synced_epoch = backend->resource_id ? curEpoch : 0u;
+    backend->synced_mtl = backend->resource_id ? snapshot.buffer : nullptr;
+    backend->synced_size = backend->resource_id
         ? (owner ? static_cast<uint64_t>(owner->size) : snapLen)
         : 0u;
 }
@@ -888,8 +888,8 @@ struct Renderer {
     MTL::Buffer* staticDrawIdBuffer = nullptr;
     MGLTimeline* timeline = nullptr;
     MGLRetireQueue* retireQueue = nullptr;
-    MTL::CommandQueue* v2Queue = nullptr;
-    MGLV2Runtime* v2Runtime = nullptr;
+    MTL::CommandQueue* packetQueue = nullptr;
+    MGLRuntime* runtime = nullptr;
 };
 
 struct CommandQueueOwner {
@@ -1766,8 +1766,8 @@ MGLRenderPassAttachmentState* mglRenderAttachmentForOwner(
     uint32_t attachment_kind,
     uint32_t color_index);
 
-void mglRenderV2InitLocked(mgl::Renderer& renderer);
-void mglRenderV2ShutdownLocked(mgl::Renderer& renderer);
+void mglRenderEngineInitLocked(mgl::Renderer& renderer);
+void mglRenderEngineShutdownLocked(mgl::Renderer& renderer);
 void mglRenderWaitTimeline(MGLTimeline* tl, MGLTimelineValue target);
 
 #endif

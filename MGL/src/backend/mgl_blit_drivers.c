@@ -31,7 +31,7 @@
 
 #include "mgl_texture_upload_ops.h"
 #include "mgl_render_pass_sync_ops.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "mgl_blit_drivers.h"
 #include "mgl_draw_issue.h"
 #include "mgl_renderer_ports.h"    /* state areas */
@@ -1103,7 +1103,7 @@ bool mglBlitCopyImageSubDataFormatConversion(
     mglRendererEndRenderEncodingLocked(renderer);
     (void)mglRenderPassSynchronizeForTextureReadback(
         renderer, src_texture, "copyImageSubData.formatConv");
-    mglRenderV2Drain();
+    mglRenderDrain();
     mglRenderPassFlushCommandBuffer(renderer, 0);
     if (!mglBdWaitLastSubmittedCommandBuffer(&areas)) {
         return true;

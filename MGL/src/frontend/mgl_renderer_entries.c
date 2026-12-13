@@ -35,7 +35,7 @@
 #include "mgl_readback_policy.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_buffer.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "recorder.h"
 #include "mgl_gpu_recovery.h"
 #include <string.h>
@@ -1003,16 +1003,16 @@ void mglRendererSwapBuffers(GLMContext glm_ctx)
     if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) return;
     void *renderer = glm_ctx ? glm_ctx->platform_renderer_shell : NULL;
     if (renderer && glm_ctx) {
-        if (glm_ctx->fe_recorder && glm_ctx->fe_state && mglRenderV2OwnsPresent()) {
+        if (glm_ctx->fe_recorder && glm_ctx->fe_state && mglRenderOwnsPresent()) {
             mglClaimGLThread();
-            const int v2_rc = mglRenderPassTryV2SwapBegin(renderer, glm_ctx);
-            if (v2_rc > 0) {
-                if (v2_rc == 1) {
+            const int swap_rc = mglRenderPassSwapBegin(renderer, glm_ctx);
+            if (swap_rc > 0) {
+                if (swap_rc == 1) {
                     (void)mglRecPushPresent(glm_ctx->fe_recorder, glm_ctx->fe_state);
                 }
                 mglRecorderFlush(glm_ctx->fe_recorder);
-                mglRenderV2Kick();
-                mglRenderPassTryV2SwapFinish(renderer, glm_ctx, v2_rc == 2 ? 1 : 0);
+                mglRenderKick();
+                mglRenderPassSwapFinish(renderer, glm_ctx, swap_rc == 2 ? 1 : 0);
                 mglRendererBackendEnd(&backend_lease);
                 return;
             }

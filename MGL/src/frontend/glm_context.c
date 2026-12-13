@@ -57,7 +57,7 @@
 #include "../frontend/block_pool.h"
 #include "../frontend/fe_state.h"
 #include "../frontend/recorder.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 
 extern void getMacOSDefaults(GLMContext glm_ctx);
 extern void init_dispatch(GLMContext ctx);
@@ -67,7 +67,7 @@ extern void mglFreeProgram(GLMContext ctx, Program *ptr);
 #include "mgl_sampler_backend.h" /* mglSamplerBackend* */
 #include "mgl_texture_backend.h"
 
-static const void *mglContextV2BlockLookup(const void *block_store,
+static const void *mglContextBlockLookup(const void *block_store,
                                            uint32_t kind,
                                            uint32_t block_id)
 {
@@ -76,7 +76,7 @@ static const void *mglContextV2BlockLookup(const void *block_store,
                            (MGLBlockId)block_id);
 }
 
-static void mglContextV2ReleaseOwnedChunk(void *chunk_handle, void *user)
+static void mglContextReleaseOwnedChunk(void *chunk_handle, void *user)
 {
     MGLPacketChunk *chunk = (MGLPacketChunk *)chunk_handle;
     MGLRecorder *rec = (MGLRecorder *)user;
@@ -84,7 +84,7 @@ static void mglContextV2ReleaseOwnedChunk(void *chunk_handle, void *user)
     mglRecorderRecycleChunk(rec, chunk);
 }
 
-static bool mglContextV2ChunkDrainOwned(void *user,
+static bool mglContextChunkDrainOwned(void *user,
                                         MGLPacketChunk *chunk,
                                         MGLBlockPool *pool)
 {
@@ -92,14 +92,14 @@ static bool mglContextV2ChunkDrainOwned(void *user,
     if (!chunk || chunk->packet_count == 0u) {
         return false;
     }
-    (void)mglRenderV2SubmitPackets(chunk->packets,
+    (void)mglRenderSubmitPackets(chunk->packets,
                                    chunk->packet_count,
                                    chunk->payload_used > 0u ? chunk->payload : NULL,
                                    chunk->payload_used,
-                                   mglContextV2BlockLookup,
+                                   mglContextBlockLookup,
                                    pool,
                                    chunk,
-                                   mglContextV2ReleaseOwnedChunk,
+                                   mglContextReleaseOwnedChunk,
                                    ctx ? ctx->fe_recorder : NULL,
                                    false);
     return true;
@@ -762,9 +762,9 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
         mglContextSyncFeBlocks(ctx, MGL_ALL_BLOCKS_MASK);
     }
     ctx->fe_recorder = mglRecorderCreate(ctx->fe_pool, NULL, ctx,
-                                         mglRenderV2ImmediateFlushEnabled());
+                                         mglRenderImmediateFlushEnabled());
     if (ctx->fe_recorder) {
-        mglRecorderSetOwnedDrain(ctx->fe_recorder, mglContextV2ChunkDrainOwned, ctx);
+        mglRecorderSetOwnedDrain(ctx->fe_recorder, mglContextChunkDrainOwned, ctx);
     }
     
     _ctx = save;
@@ -793,7 +793,7 @@ void MGLsetCurrentContext(GLMContext ctx)
     _ctx = ctx;
     _ctx_explicitly_unbound = (ctx == NULL) ? GL_TRUE : GL_FALSE;
     if (ctx) {
-        mglRenderV2SetActiveContext(ctx);
+        mglRenderSetActiveContext(ctx);
     }
 }
 
@@ -858,11 +858,11 @@ void MGLswapBuffers(GLMContext ctx)
     }
     mglDebugFboStatsAtSwap(ctx, (GLuint)ctx->state.viewport[2],
                            (GLuint)ctx->state.viewport[3]);
-    if (!mglRenderV2OwnsPresent() &&
+    if (!mglRenderOwnsPresent() &&
         ctx->fe_recorder && ctx->fe_state) {
         (void)mglRecPushPresent(ctx->fe_recorder, ctx->fe_state);
         mglRecorderFlush(ctx->fe_recorder);
-        mglRenderV2Kick();
+        mglRenderKick();
     }
     mglRendererSwapBuffers(ctx);
     mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER);
@@ -1122,14 +1122,14 @@ void destroyGLMContext(GLMContext ctx)
     if (ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
     }
-    mglRenderV2Drain();
+    mglRenderDrain();
 
     if (ctx->fe_recorder) {
         mglRecorderDestroy(ctx->fe_recorder);
         ctx->fe_recorder = NULL;
     }
-    if (mglRenderV2ActiveContext() == (void *)ctx) {
-        mglRenderV2SetActiveContext(NULL);
+    if (mglRenderActiveContext() == (void *)ctx) {
+        mglRenderSetActiveContext(NULL);
     }
     if (ctx->fe_state) {
         mglFeStateDestroy(ctx->fe_state, ctx->fe_pool);
@@ -1141,7 +1141,7 @@ void destroyGLMContext(GLMContext ctx)
         uint32_t live = 0u;
         mglBlockPoolStats(ctx->fe_pool, &hits, &misses, &live);
         fprintf(stderr,
-                "MGL v2 BlockPool: hit_rate=%.3f hits=%llu misses=%llu live=%u\n",
+                "MGL BlockPool: hit_rate=%.3f hits=%llu misses=%llu live=%u\n",
                 mglBlockPoolHitRate(ctx->fe_pool),
                 (unsigned long long)hits,
                 (unsigned long long)misses,

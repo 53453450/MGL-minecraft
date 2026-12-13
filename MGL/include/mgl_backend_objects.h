@@ -93,15 +93,15 @@ struct MGLProgramBackend {
      * last built for it and the generation of that build. */
     uint64_t pipeline_cache_instance_id;
     uint64_t pipeline_cache_generation;
-    /* Registered v2 program key in V2ProgramRegistry (0 = unregistered). */
-    uint64_t v2_program_key;
+    /* Registered v2 program key in ProgramRegistry (0 = unregistered). */
+    uint64_t program_key;
 };
 
 /* Sampler: the MTLSamplerState built from the sampler's parameters. */
 struct MGLSamplerBackend {
     void *state; /* retained MTLSamplerState, or NULL until it is first needed */
-    /* Registered v2 MGLResourceId in MGLV2Runtime (0 = unregistered). */
-    uint32_t v2_resource_id;
+    /* Registered v2 MGLResourceId in MGLRuntime (0 = unregistered). */
+    uint32_t resource_id;
 };
 
 /* Texture: the base-level view of the texture's Metal texture.
@@ -135,14 +135,14 @@ struct MGLTextureBackend {
     uint8_t storage_is_fallback;
     /* Generation of the last render-pass write (0 = never written). */
     uint32_t render_target_write_version;
-    /* Registered v2 MGLResourceId in MGLV2Runtime (0 = unregistered).
+    /* Registered v2 MGLResourceId in MGLRuntime (0 = unregistered).
      * This is the storage texture. Render targets must use it. */
-    uint32_t v2_resource_id;
+    uint32_t resource_id;
     /* Sampled view (swizzle / base level / stencil aspect). 0 means sampling
-     * uses v2_resource_id. */
-    uint32_t v2_sample_resource_id;
+     * uses resource_id. */
+    uint32_t sample_resource_id;
     /* Registered v2 sampler MGLResourceId for embedded sampler_state (0 = unregistered). */
-    uint32_t v2_sampler_id;
+    uint32_t sampler_id;
 };
 
 /* Image unit: the Metal texture view (or 3D slice staging texture) bound for
@@ -150,8 +150,8 @@ struct MGLTextureBackend {
  * finish with the previous one. */
 struct MGLImageUnitBackend {
     void *view; /* retained MTL::Texture, or NULL */
-    /* Registered v2 MGLResourceId for `view` in MGLV2Runtime (0 = unregistered). */
-    uint32_t v2_view_resource_id;
+    /* Registered v2 MGLResourceId for `view` in MGLRuntime (0 = unregistered). */
+    uint32_t view_resource_id;
 };
 
 /* Buffer: cold state that is not the buffer's own MTLBuffer. */
@@ -172,14 +172,14 @@ struct MGLBufferBackend {
      * While equal to current GPU encode epoch, zero GPU commands have seen
      * mtl_data yet, so consecutive SubData calls write in place with zero CoW. */
     uint64_t cow_fresh_epoch;
-    /* Registered v2 MGLResourceId in MGLV2Runtime (0 = unregistered). */
-    uint32_t v2_resource_id;
-    uint32_t v2_synced_epoch;
-    void *v2_synced_mtl;
-    uint64_t v2_synced_size;
-    /* 1 when v2_resource_id is owned by a BufferCowPool slot (released when
+    /* Registered v2 MGLResourceId in MGLRuntime (0 = unregistered). */
+    uint32_t resource_id;
+    uint32_t synced_epoch;
+    void *synced_mtl;
+    uint64_t synced_size;
+    /* 1 when resource_id is owned by a BufferCowPool slot (released when
      * the pool is destroyed, never individually unregistered). */
-    uint8_t v2_resource_id_is_pooled;
+    uint8_t resource_id_is_pooled;
 };
 
 #ifdef __cplusplus

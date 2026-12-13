@@ -36,7 +36,7 @@
 #include "glm_context.h"
 #include "draw_command.h"
 #include "mgl.h" /* mglFlush for ClientWaitSync FLUSH_COMMANDS_BIT */
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "../frontend/recorder.h"
 
 Sync *newSync(GLMContext ctx)
@@ -278,13 +278,13 @@ GLsync mglFenceSync(GLMContext ctx, GLenum condition, GLbitfield flags)
      * flush the recorder chunk asynchronously without forcing a mid-frame CB
      * commit, and attach the ticket to the Sync object. */
     if (ctx->fe_recorder) {
-        const uint64_t ticket = mglRenderV2AllocFenceTicket();
+        const uint64_t ticket = mglRenderAllocFenceTicket();
         if (mglRecPushSignal(ctx->fe_recorder, ticket) == 0) {
             mglRecorderFlush(ctx->fe_recorder);
             mglRendererAttachSyncTimeline(ctx, ptr, ticket);
         } else {
             mglRecorderFlush(ctx->fe_recorder);
-            const uint64_t tl_val = mglRenderV2FlushCpuAndGetTimeline();
+            const uint64_t tl_val = mglRenderFlushCpuAndGetTimeline();
             if (tl_val > 0u) {
                 mglRendererAttachSyncTimeline(ctx, ptr, tl_val);
             } else {
@@ -356,17 +356,17 @@ void mglDeleteSync(GLMContext ctx, GLsync sync)
     mglSyncOperationLeave(ctx);
 }
 
-static void mglSyncEnsureV2Committed(GLMContext ctx, Sync *owned)
+static void mglSyncEnsureCommitted(GLMContext ctx, Sync *owned)
 {
     if (!owned) {
         return;
     }
     const uint64_t ticket = mglRendererGetSyncTimelineValue(owned);
-    if (ticket != 0u && !mglRenderV2FenceTicketIsCommitted(ticket)) {
+    if (ticket != 0u && !mglRenderFenceTicketIsCommitted(ticket)) {
         if (ctx && ctx->fe_recorder) {
             mglRecorderFlush(ctx->fe_recorder);
         }
-        mglRenderV2Kick();
+        mglRenderKick();
     }
 }
 
@@ -410,7 +410,7 @@ GLenum  mglClientWaitSync(GLMContext ctx, GLsync sync, GLbitfield flags, GLuint6
      * frame's fence (e.g. Sodium) never forces mid-frame CB splits. */
     if (flags & GL_SYNC_FLUSH_COMMANDS_BIT) {
         if (mglRendererGetSyncTimelineValue(owned) != 0u) {
-            mglSyncEnsureV2Committed(ctx, owned);
+            mglSyncEnsureCommitted(ctx, owned);
         } else {
             mglFlush(ctx);
         }
@@ -423,13 +423,13 @@ GLenum  mglClientWaitSync(GLMContext ctx, GLsync sync, GLbitfield flags, GLuint6
     /* timeout == 0 is a non-blocking probe. */
     if (timeout == 0)
     {
-        mglSyncEnsureV2Committed(ctx, owned);
+        mglSyncEnsureCommitted(ctx, owned);
         result = (mglRendererGetSyncStatus(ctx, owned) == GL_SIGNALED)
             ? GL_ALREADY_SIGNALED : GL_TIMEOUT_EXPIRED;
         goto cleanup;
     }
 
-    mglSyncEnsureV2Committed(ctx, owned);
+    mglSyncEnsureCommitted(ctx, owned);
 
     /* Event-driven bounded wait via MTLSharedEvent::notifyListener +
      * dispatch_semaphore_wait (mglTimelineWait) for v2 timeline fences. */
@@ -504,12 +504,12 @@ void mglWaitSync(GLMContext ctx, GLsync sync, GLbitfield flags, GLuint64 timeout
 
     /* GL 4.6 §5.2.1: glWaitSync is a server-side GPU wait that returns
      * immediately to the CPU. All v2 packets execute sequentially on a single
-     * FIFO MTLCommandQueue (v2Queue), so ensuring the fence chunk is queued
+     * FIFO MTLCommandQueue (packetQueue), so ensuring the fence chunk is queued
      * guarantees GPU ordering without blocking the CPU thread. */
     if (mglRendererGetSyncStatus(ctx, owned) != GL_SIGNALED) {
         const uint64_t tv = mglRendererGetSyncTimelineValue(owned);
         if (tv != 0u) {
-            if (!mglRenderV2FenceTicketIsCommitted(tv) && ctx && ctx->fe_recorder) {
+            if (!mglRenderFenceTicketIsCommitted(tv) && ctx && ctx->fe_recorder) {
                 mglRecorderFlush(ctx->fe_recorder);
             }
         } else {
@@ -562,7 +562,7 @@ void mglGetSynciv(GLMContext ctx, GLsync sync, GLenum pname, GLsizei count, GLsi
         case GL_SYNC_STATUS:
             *values = mglRendererGetSyncStatus(ctx, owned);
             if (*values == GL_UNSIGNALED) {
-                mglSyncEnsureV2Committed(ctx, owned);
+                mglSyncEnsureCommitted(ctx, owned);
             }
             break;
 

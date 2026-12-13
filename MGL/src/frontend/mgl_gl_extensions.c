@@ -30,7 +30,7 @@
 #include "pixel_utils.h"
 #include "mgl_draw_tess.h" /* mglXfbPrimitiveModeAccepts */
 #include "mgl_render_api_draw.h" /* mglRenderCheckedProduct (AUDIT-061) */
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "frontend/recorder.h"
 #include "mgl_pso_format_class.h"
 
@@ -260,16 +260,16 @@ typedef struct QueryObject_t {
 	GLboolean primitive_result_known;
 	GLboolean pipeline_result_known;
 	GLboolean timer_result_known;  /* GL_TIME_ELAPSED: backend produced a real GPU result */
-	uint32_t v2_ticket;
+	uint32_t query_ticket;
 	GLuint64 result;
 	char *debug_label;
 } QueryObject;
 
-static uint32_t mgl_next_v2_query_ticket(void)
+static uint32_t mgl_next_query_ticket(void)
 {
-	static uint32_t s_v2_query_ticket = 0u;
-	uint32_t t = ++s_v2_query_ticket;
-	if (t == 0u) t = ++s_v2_query_ticket;
+	static uint32_t s_query_ticket = 0u;
+	uint32_t t = ++s_query_ticket;
+	if (t == 0u) t = ++s_query_ticket;
 	return t;
 }
 
@@ -706,9 +706,9 @@ static void mgl_destroy_query_entry(GLuint name, void *data, void *user)
 	(void)user;
 	if (data) {
 		QueryObject *q = (QueryObject *)data;
-		if (q->v2_ticket != 0u) {
-			mglRenderV2QueryRelease(q->v2_ticket);
-			q->v2_ticket = 0u;
+		if (q->query_ticket != 0u) {
+			mglRenderQueryRelease(q->query_ticket);
+			q->query_ticket = 0u;
 		}
 		free(q->debug_label);
 	}
@@ -725,9 +725,9 @@ void mglDestroyContextQueries(GLMContext ctx)
 	destroyHashTable(&ctx->query_table);
 }
 
-static void mgl_resolve_v2_query_if_needed(GLMContext ctx, QueryObject *q, bool wait)
+static void mgl_resolve_query_if_needed(GLMContext ctx, QueryObject *q, bool wait)
 {
-	if (!ctx || !q || q->available || q->v2_ticket == 0u) {
+	if (!ctx || !q || q->available || q->query_ticket == 0u) {
 		return;
 	}
 	const bool is_sample = mgl_query_target_is_sample(q->target) != 0;
@@ -737,7 +737,7 @@ static void mgl_resolve_v2_query_if_needed(GLMContext ctx, QueryObject *q, bool 
 	}
 	bool ready = false;
 	uint64_t val = 0u;
-	if (mglRenderV2QueryPoll(q->v2_ticket, false, &ready, &val) && ready) {
+	if (mglRenderQueryPoll(q->query_ticket, false, &ready, &val) && ready) {
 		q->result = (q->target == GL_ANY_SAMPLES_PASSED ||
 		             q->target == GL_ANY_SAMPLES_PASSED_CONSERVATIVE)
 		                ? (val ? 1u : 0u)
@@ -745,20 +745,20 @@ static void mgl_resolve_v2_query_if_needed(GLMContext ctx, QueryObject *q, bool 
 		if (is_sample) q->sample_result_known = GL_TRUE;
 		else q->timer_result_known = GL_TRUE;
 		q->available = GL_TRUE;
-		q->v2_ticket = 0u;
+		q->query_ticket = 0u;
 		return;
 	}
 	/* Only flush/kick when the query is NOT already committed to a previous
 	 * command buffer. Polling GL_QUERY_RESULT_AVAILABLE on a previous frame's
 	 * in-flight query must not split the current frame's Command Buffer. */
 	if (wait) {
-		if (!mglRenderV2QueryIsCommitted(q->v2_ticket)) {
+		if (!mglRenderQueryIsCommitted(q->query_ticket)) {
 			if (ctx->fe_recorder) {
 				mglRecorderFlush(ctx->fe_recorder);
 			}
-			mglRenderV2Drain();
+			mglRenderDrain();
 		}
-		if (mglRenderV2QueryPoll(q->v2_ticket, true, &ready, &val) && ready) {
+		if (mglRenderQueryPoll(q->query_ticket, true, &ready, &val) && ready) {
 			q->result = (q->target == GL_ANY_SAMPLES_PASSED ||
 			             q->target == GL_ANY_SAMPLES_PASSED_CONSERVATIVE)
 			                ? (val ? 1u : 0u)
@@ -766,14 +766,14 @@ static void mgl_resolve_v2_query_if_needed(GLMContext ctx, QueryObject *q, bool 
 			if (is_sample) q->sample_result_known = GL_TRUE;
 			else q->timer_result_known = GL_TRUE;
 			q->available = GL_TRUE;
-			q->v2_ticket = 0u;
+			q->query_ticket = 0u;
 		}
-	} else if (!mglRenderV2QueryIsCommitted(q->v2_ticket)) {
+	} else if (!mglRenderQueryIsCommitted(q->query_ticket)) {
 		if (ctx->fe_recorder) {
 			mglRecorderFlush(ctx->fe_recorder);
 		}
-		mglRenderV2Kick();
-		if (mglRenderV2QueryPoll(q->v2_ticket, false, &ready, &val) && ready) {
+		mglRenderKick();
+		if (mglRenderQueryPoll(q->query_ticket, false, &ready, &val) && ready) {
 			q->result = (q->target == GL_ANY_SAMPLES_PASSED ||
 			             q->target == GL_ANY_SAMPLES_PASSED_CONSERVATIVE)
 			                ? (val ? 1u : 0u)
@@ -781,7 +781,7 @@ static void mgl_resolve_v2_query_if_needed(GLMContext ctx, QueryObject *q, bool 
 			if (is_sample) q->sample_result_known = GL_TRUE;
 			else q->timer_result_known = GL_TRUE;
 			q->available = GL_TRUE;
-			q->v2_ticket = 0u;
+			q->query_ticket = 0u;
 		}
 	}
 }
@@ -806,15 +806,15 @@ static GLboolean mgl_query_value(GLMContext ctx, QueryObject *q, GLenum pname,
 	switch (pname)
 	{
 		case GL_QUERY_RESULT_AVAILABLE:
-			mgl_resolve_v2_query_if_needed(ctx, q, false);
+			mgl_resolve_query_if_needed(ctx, q, false);
 			*value = q->available ? 1u : 0u;
 			return GL_TRUE;
 		case GL_QUERY_RESULT:
-			mgl_resolve_v2_query_if_needed(ctx, q, true);
+			mgl_resolve_query_if_needed(ctx, q, true);
 			if (!q->available && ctx) {
 				mglFlush(ctx);
 				mglRendererFlush(ctx, true);
-				mgl_resolve_v2_query_if_needed(ctx, q, true);
+				mgl_resolve_query_if_needed(ctx, q, true);
 				/* EndQuery paths mark available; if still pending, treat as
 				 * finished with the last known result (often 0). */
 				if (!q->available) {
@@ -824,7 +824,7 @@ static GLboolean mgl_query_value(GLMContext ctx, QueryObject *q, GLenum pname,
 			*value = q->result;
 			return GL_TRUE;
 		case GL_QUERY_RESULT_NO_WAIT:
-			mgl_resolve_v2_query_if_needed(ctx, q, false);
+			mgl_resolve_query_if_needed(ctx, q, false);
 			*value = q->available ? q->result : 0u;
 			return GL_TRUE;
 		case GL_QUERY_TARGET:
@@ -2067,7 +2067,7 @@ void mglBeginConditionalRender(GLMContext ctx, GLuint id, GLenum mode)
 			 mode == GL_QUERY_BY_REGION_WAIT_INVERTED)
 				? GL_TRUE
 				: GL_FALSE;
-		mgl_resolve_v2_query_if_needed(ctx, q, wait_mode == GL_TRUE);
+		mgl_resolve_query_if_needed(ctx, q, wait_mode == GL_TRUE);
 	}
 	if (!q->available) {
 		const GLboolean wait_mode =
@@ -2079,7 +2079,7 @@ void mglBeginConditionalRender(GLMContext ctx, GLuint id, GLenum mode)
 		if (wait_mode) {
 			mglFlush(ctx);
 			mglRendererFlush(ctx, true);
-			mgl_resolve_v2_query_if_needed(ctx, q, true);
+			mgl_resolve_query_if_needed(ctx, q, true);
 			/* Result should now be populated by query end/flush paths. */
 			if (!q->available) {
 				/* Still unavailable after drain: treat as pass so we do
@@ -2151,15 +2151,15 @@ static void mglBeginQueryAtIndex(GLMContext ctx, GLenum target,
 	q->pipeline_result_known = GL_FALSE;
 	q->timer_result_known = GL_FALSE;
 	q->result = 0;
-	if (q->v2_ticket != 0u) {
-		mglRenderV2QueryRelease(q->v2_ticket);
-		q->v2_ticket = 0u;
+	if (q->query_ticket != 0u) {
+		mglRenderQueryRelease(q->query_ticket);
+		q->query_ticket = 0u;
 	}
 	ctx->active_query_by_target[slot][index] = id;
 
 	if (ctx->fe_recorder) {
-		q->v2_ticket = mgl_next_v2_query_ticket();
-		(void)mglRecPushQueryBegin(ctx->fe_recorder, q->v2_ticket,
+		q->query_ticket = mgl_next_query_ticket();
+		(void)mglRecPushQueryBegin(ctx->fe_recorder, q->query_ticket,
 		                           (uint32_t)target, index);
 	}
 }
@@ -3023,7 +3023,7 @@ void mglCopyImageSubData(GLMContext ctx, GLuint srcName, GLenum srcTarget, GLint
 	 * submitted yet (a depth attachment, for example). */
 	if (ctx->fe_recorder) {
 		mglRecorderFlush(ctx->fe_recorder);
-		mglRenderV2Drain();
+		mglRenderDrain();
 	}
 
 	// Use Metal blit to copy texture regions
@@ -3389,9 +3389,9 @@ void mglDeleteQueries(GLMContext ctx, GLsizei n, const GLuint *ids)
 			}
 		}
 		deleteHashElement(&ctx->query_table, q->name);
-		if (q->v2_ticket != 0u) {
-			mglRenderV2QueryRelease(q->v2_ticket);
-			q->v2_ticket = 0u;
+		if (q->query_ticket != 0u) {
+			mglRenderQueryRelease(q->query_ticket);
+			q->query_ticket = 0u;
 		}
 		free(q->debug_label);
 		free(q);
@@ -3606,7 +3606,7 @@ static void mglEndQueryAtIndex(GLMContext ctx, GLenum target, GLuint index)
 	}
 
 	if (ctx->fe_recorder) {
-		(void)mglRecPushQueryEnd(ctx->fe_recorder, q->v2_ticket,
+		(void)mglRecPushQueryEnd(ctx->fe_recorder, q->query_ticket,
 		                         (uint32_t)target, index);
 		if (mgl_query_target_is_sample(target) || target == GL_TIME_ELAPSED) {
 			q->active = GL_FALSE;
@@ -7779,7 +7779,7 @@ void mglPolygonOffsetClamp(GLMContext ctx, GLfloat factor, GLfloat units, GLfloa
 void mglMaxShaderCompilerThreadsKHR(GLMContext ctx, GLuint count)
 {
 	(ctx->state.var.max_shader_compiler_threads) = count;
-	mglRenderV2SetMaxShaderCompilerThreads((uint32_t)count);
+	mglRenderSetMaxShaderCompilerThreads((uint32_t)count);
 
 }
 
@@ -8029,15 +8029,15 @@ void mglQueryCounter(GLMContext ctx, GLuint id, GLenum target)
 		return;
 	}
 	q->target = GL_TIMESTAMP;
-	if (q->v2_ticket != 0u) {
-		mglRenderV2QueryRelease(q->v2_ticket);
-		q->v2_ticket = 0u;
+	if (q->query_ticket != 0u) {
+		mglRenderQueryRelease(q->query_ticket);
+		q->query_ticket = 0u;
 	}
 	if (ctx->fe_recorder) {
 		q->available = GL_FALSE;
 		q->timer_result_known = GL_FALSE;
-		q->v2_ticket = mgl_next_v2_query_ticket();
-		(void)mglRecPushQueryCounter(ctx->fe_recorder, q->v2_ticket, (uint32_t)target);
+		q->query_ticket = mgl_next_query_ticket();
+		(void)mglRecPushQueryCounter(ctx->fe_recorder, q->query_ticket, (uint32_t)target);
 		return;
 	}
 	q->available = GL_TRUE;

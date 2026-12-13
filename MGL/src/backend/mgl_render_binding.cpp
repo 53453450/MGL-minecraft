@@ -622,12 +622,12 @@ int mglRenderBindBufferStorage(Buffer* buffer,
     MGLBufferBackend* backend = mglBufferBackendEnsure(buffer);
     backend->mtl_data = metalBuffer;
     backend->mtl_last_use_generation = 0;
-    backend->v2_resource_id = mglRenderV2SyncResource(
-        backend->v2_resource_id, MGL_RENDER_V2_RES_BUFFER, metalBuffer,
+    backend->resource_id = mglRenderSyncResource(
+        backend->resource_id, MGL_RENDER_RES_BUFFER, metalBuffer,
         allocationSize, persistentNoCopy || clientStorage);
-    backend->v2_synced_epoch = backend->v2_resource_id ? mglRenderV2RuntimeEpoch() : 0u;
-    backend->v2_synced_mtl = backend->v2_resource_id ? metalBuffer : nullptr;
-    backend->v2_synced_size = backend->v2_resource_id ? allocationSize : 0u;
+    backend->synced_epoch = backend->resource_id ? mglRenderRuntimeEpoch() : 0u;
+    backend->synced_mtl = backend->resource_id ? metalBuffer : nullptr;
+    backend->synced_size = backend->resource_id ? allocationSize : 0u;
     mglBufferBackendSetOwnsCPUStorage(buffer, noCopy ? 1 : 0);
     if (!bytes) buffer->data.buffer_data = 0;
     return MGL_RENDER_BUFFER_BOUND;
@@ -845,9 +845,9 @@ int mglRenderBindAIRProgram(Program* program,
     }
     if (!hasAIRStage) return MGL_RENDER_AIR_PROGRAM_NOT_APPLICABLE;
 
-    void* v2_vs = nullptr;
-    void* v2_fs = nullptr;
-    void* v2_cs = nullptr;
+    void* vs_fn = nullptr;
+    void* fs_fn = nullptr;
+    void* cs_fn = nullptr;
     for (int stage = _VERTEX_SHADER; stage < _MAX_SHADER_TYPES; ++stage) {
         Shader* shader = program->shader_slots[stage];
         if (!shader) {
@@ -859,23 +859,23 @@ int mglRenderBindAIRProgram(Program* program,
             if (failed_stage_out) *failed_stage_out = stage;
             return MGL_RENDER_AIR_PROGRAM_ERROR;
         }
-        if (stage == _VERTEX_SHADER) v2_vs = fn;
-        else if (stage == _FRAGMENT_SHADER) v2_fs = fn;
-        else if (stage == _COMPUTE_SHADER) v2_cs = fn;
+        if (stage == _VERTEX_SHADER) vs_fn = fn;
+        else if (stage == _FRAGMENT_SHADER) fs_fn = fn;
+        else if (stage == _COMPUTE_SHADER) cs_fn = fn;
     }
-    if (v2_vs || v2_fs || v2_cs) {
+    if (vs_fn || fs_fn || cs_fn) {
         struct MGLProgramBackend* pbe = mglProgramBackendEnsure(program);
         uint64_t pkey = pbe->pipeline_cache_instance_id
             ? ((pbe->pipeline_cache_instance_id << 16) ^ (pbe->pipeline_cache_generation + 1u))
             : static_cast<uint64_t>(program->name);
         if (pkey == 0u) pkey = 1u;
-        if (pbe->v2_program_key != 0u && pbe->v2_program_key != pkey) {
-            mglRenderV2UnregisterProgramFunctions(pbe->v2_program_key);
+        if (pbe->program_key != 0u && pbe->program_key != pkey) {
+            mglRenderUnregisterProgramFunctions(pbe->program_key);
         }
-        pbe->v2_program_key = pkey;
-        mglRenderV2RegisterProgramFunctions(pkey, v2_vs, v2_fs, v2_cs);
-        if (v2_cs) {
-            mglRenderV2SetProgramComputeLocalSize(
+        pbe->program_key = pkey;
+        mglRenderRegisterProgramFunctions(pkey, vs_fn, fs_fn, cs_fn);
+        if (cs_fn) {
+            mglRenderSetProgramComputeLocalSize(
                 pkey,
                 program->local_workgroup_size.x ? program->local_workgroup_size.x : 1u,
                 program->local_workgroup_size.y ? program->local_workgroup_size.y : 1u,
@@ -886,17 +886,17 @@ int mglRenderBindAIRProgram(Program* program,
     return MGL_RENDER_AIR_PROGRAM_BOUND;
 }
 
-extern "C" uint64_t mglRenderProgramEnsureV2Key(Program* program) {
+extern "C" uint64_t mglRenderProgramEnsureKey(Program* program) {
     if (!program) return 0u;
-    uint64_t pk = mglProgramBackendView(program)->v2_program_key;
+    uint64_t pk = mglProgramBackendView(program)->program_key;
     if (pk != 0u) return pk;
     int failedStage = -1;
     char err[128] = {};
     (void)mglRenderBindAIRProgram(program, &failedStage, err, sizeof(err));
-    return mglProgramBackendView(program)->v2_program_key;
+    return mglProgramBackendView(program)->program_key;
 }
 
-extern "C" void mglRenderV2EnsureProgramLodBiasFunctions(void *program_ptr,
+extern "C" void mglRenderEnsureProgramLodBiasFunctions(void *program_ptr,
                                                          int vs_lod_bias,
                                                          int fs_lod_bias) {
     Program *program = static_cast<Program *>(program_ptr);
@@ -904,7 +904,7 @@ extern "C" void mglRenderV2EnsureProgramLodBiasFunctions(void *program_ptr,
         (!vs_lod_bias && !fs_lod_bias)) {
         return;
     }
-    const uint64_t pk = mglRenderProgramEnsureV2Key(program);
+    const uint64_t pk = mglRenderProgramEnsureKey(program);
     if (pk == 0u) return;
     const MGLShaderVariantKey lodKey =
         mglShaderVariantKeyMake(MGL_VARIANT_LOD_BIAS, 0u);
@@ -920,11 +920,11 @@ extern "C" void mglRenderV2EnsureProgramLodBiasFunctions(void *program_ptr,
             program, _FRAGMENT_SHADER, lodKey, err, sizeof(err));
     }
     if (vs_fn || fs_fn) {
-        mglRenderV2RegisterProgramLodBiasFunctions(pk, vs_fn, fs_fn);
+        mglRenderRegisterProgramLodBiasFunctions(pk, vs_fn, fs_fn);
     }
 }
 
-extern "C" void mglRenderV2EnsureProgramReductionFunctions(void *program_ptr,
+extern "C" void mglRenderEnsureProgramReductionFunctions(void *program_ptr,
                                                            int vs_reduction,
                                                            int fs_reduction) {
     Program *program = static_cast<Program *>(program_ptr);
@@ -932,7 +932,7 @@ extern "C" void mglRenderV2EnsureProgramReductionFunctions(void *program_ptr,
         (!vs_reduction && !fs_reduction)) {
         return;
     }
-    const uint64_t pk = mglRenderProgramEnsureV2Key(program);
+    const uint64_t pk = mglRenderProgramEnsureKey(program);
     if (pk == 0u) return;
     const MGLShaderVariantKey redKey =
         mglShaderVariantKeyMake(MGL_VARIANT_SAMPLER_REDUCTION, 0u);
@@ -948,18 +948,18 @@ extern "C" void mglRenderV2EnsureProgramReductionFunctions(void *program_ptr,
             program, _FRAGMENT_SHADER, redKey, err, sizeof(err));
     }
     if (vs_fn || fs_fn) {
-        mglRenderV2RegisterProgramReductionFunctions(pk, vs_fn, fs_fn);
+        mglRenderRegisterProgramReductionFunctions(pk, vs_fn, fs_fn);
     }
 }
 
-extern "C" void mglRenderV2EnsureProgramAdvancedBlendFunction(void *program_ptr,
+extern "C" void mglRenderEnsureProgramAdvancedBlendFunction(void *program_ptr,
                                                               uint32_t eq_index) {
     Program *program = static_cast<Program *>(program_ptr);
     if (!program || eq_index >= 15u ||
         !program->shader_slots[_FRAGMENT_SHADER]) {
         return;
     }
-    const uint64_t pk = mglRenderProgramEnsureV2Key(program);
+    const uint64_t pk = mglRenderProgramEnsureKey(program);
     if (pk == 0u) return;
     const MGLShaderVariantKey blendKey =
         mglShaderVariantKeyMake(MGL_VARIANT_ADVANCED_BLEND, eq_index);
@@ -967,7 +967,7 @@ extern "C" void mglRenderV2EnsureProgramAdvancedBlendFunction(void *program_ptr,
     void *fs_fn = mglRenderEnsureStageVariantFunction(
         program, _FRAGMENT_SHADER, blendKey, err, sizeof(err));
     if (fs_fn) {
-        mglRenderV2RegisterProgramAdvancedBlendFunction(pk, eq_index, fs_fn);
+        mglRenderRegisterProgramAdvancedBlendFunction(pk, eq_index, fs_fn);
     }
 }
 

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
-#ifndef MGL_RENDER_API_V2_H
-#define MGL_RENDER_API_V2_H
+#ifndef MGL_RENDER_API_ENGINE_H
+#define MGL_RENDER_API_ENGINE_H
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -9,52 +9,52 @@
 extern "C" {
 #endif
 
-typedef const void *(*MGLRenderV2BlockLookupFn)(const void *block_store,
+typedef const void *(*MGLRenderBlockLookupFn)(const void *block_store,
                                                 uint32_t kind,
                                                 uint32_t block_id);
-typedef void (*MGLRenderV2ChunkReleaseFn)(void *chunk_handle, void *user);
+typedef void (*MGLRenderChunkReleaseFn)(void *chunk_handle, void *user);
 
 /* Returns true when MGL_IMMEDIATE_FLUSH=1 is set (MooGL-style per-packet inline drain). */
-bool mglRenderV2ImmediateFlushEnabled(void);
+bool mglRenderImmediateFlushEnabled(void);
 
 /* Returns true when the packet engine owns drawable presentation (default on;
- * set MGL_V2_PRESENT=0 to disable). */
-bool mglRenderV2OwnsPresent(void);
+ * set MGL_PACKET_PRESENT=0 to disable). */
+bool mglRenderOwnsPresent(void);
 
-/* Submit an immutable packet slice to the renderer's MGLV2Runtime.
+/* Submit an immutable packet slice to the renderer's MGLRuntime.
  * Caller retains ownership of chunk memory until `release_fn(chunk_handle, release_user)`
  * runs on the encode thread (or inline when MGL_ENCODE_THREAD=0).
  * Returns the assigned encode sequence number, or 0 if v2 runtime is inactive. */
-uint64_t mglRenderV2SubmitPackets(const void *packets,
+uint64_t mglRenderSubmitPackets(const void *packets,
                                   uint32_t packet_count,
                                   const uint8_t *payload_base,
                                   uint32_t payload_size,
-                                  MGLRenderV2BlockLookupFn lookup_fn,
+                                  MGLRenderBlockLookupFn lookup_fn,
                                   const void *block_store,
                                   void *chunk_handle,
-                                  MGLRenderV2ChunkReleaseFn release_fn,
+                                  MGLRenderChunkReleaseFn release_fn,
                                   void *release_user,
                                   bool commit_after);
 
 /* Non-blocking wake of the v2 encode thread (glFlush / glClientWaitSync(0)). */
-void mglRenderV2Kick(void);
+void mglRenderKick(void);
 
 /* Wait until all submitted v2 chunks have been encoded and GPU-completed. */
-void mglRenderV2Drain(void);
+void mglRenderDrain(void);
 
 /* Wait until all submitted v2 chunks have been encoded and committed on the
  * CPU encode thread WITHOUT blocking on GPU completion. Returns the last
  * committed timeline value (0 if no v2 CB has been committed yet). */
-uint64_t mglRenderV2FlushCpuAndGetTimeline(void);
+uint64_t mglRenderFlushCpuAndGetTimeline(void);
 
 /* Non-blocking v2 fence tickets (high bit set): allocated on the frontend,
  * resolved to a strictly monotonic MTLSharedEvent timeline value on the
  * encode thread when MGL_PKT_SIGNAL executes. */
-uint64_t mglRenderV2AllocFenceTicket(void);
-uint64_t mglRenderV2LookupFenceTicket(uint64_t ticket);
-bool mglRenderV2FenceTicketIsCommitted(uint64_t ticket);
+uint64_t mglRenderAllocFenceTicket(void);
+uint64_t mglRenderLookupFenceTicket(uint64_t ticket);
+bool mglRenderFenceTicketIsCommitted(uint64_t ticket);
 
-typedef struct MGLRenderV2PerfSnapshot {
+typedef struct MGLRenderPerfSnapshot {
     uint64_t passes_opened;
     uint64_t draws_issued;
     uint64_t multi_draw_batches;
@@ -65,96 +65,96 @@ typedef struct MGLRenderV2PerfSnapshot {
     uint64_t commits;
     uint64_t gpu_time_us;
     uint64_t gpu_cb_count;
-} MGLRenderV2PerfSnapshot;
+} MGLRenderPerfSnapshot;
 
-void mglRenderV2GetPerfSnapshot(MGLRenderV2PerfSnapshot *out);
-uint64_t mglRenderV2CommitEpoch(void);
+void mglRenderGetPerfSnapshot(MGLRenderPerfSnapshot *out);
+uint64_t mglRenderCommitEpoch(void);
 
 /* Reclaim completed UMA upload ring slices & retired Metal objects. */
-void mglRenderV2Reclaim(uint64_t completed_timeline_value);
+void mglRenderReclaim(uint64_t completed_timeline_value);
 
 /* Publish or query the active GLMContext for encode-thread callbacks
  * (MGLgetCurrentContext() is TLS and returns NULL off the App thread). */
-void mglRenderV2SetActiveContext(void *ctx);
-void *mglRenderV2ActiveContext(void);
+void mglRenderSetActiveContext(void *ctx);
+void *mglRenderActiveContext(void);
 
-typedef enum MGLRenderV2ResourceKind {
-    MGL_RENDER_V2_RES_NONE = 0,
-    MGL_RENDER_V2_RES_BUFFER = 1,
-    MGL_RENDER_V2_RES_TEXTURE = 2,
-    MGL_RENDER_V2_RES_SAMPLER = 3,
-    MGL_RENDER_V2_RES_QUERY_POOL = 4,
-} MGLRenderV2ResourceKind;
+typedef enum MGLRenderResourceKind {
+    MGL_RENDER_RES_NONE = 0,
+    MGL_RENDER_RES_BUFFER = 1,
+    MGL_RENDER_RES_TEXTURE = 2,
+    MGL_RENDER_RES_SAMPLER = 3,
+    MGL_RENDER_RES_QUERY_POOL = 4,
+} MGLRenderResourceKind;
 
 /* Register/replace/unregister a Metal object in the v2 MGLResourceTable. */
-uint32_t mglRenderV2RuntimeEpoch(void);
-uint32_t mglRenderV2RegisterResource(uint32_t kind,
+uint32_t mglRenderRuntimeEpoch(void);
+uint32_t mglRenderRegisterResource(uint32_t kind,
                                      void *mtl_object,
                                      uint64_t size_bytes,
                                      bool pin_shared);
-uint32_t mglRenderV2SyncResource(uint32_t current_id,
+uint32_t mglRenderSyncResource(uint32_t current_id,
                                  uint32_t kind,
                                  void *mtl_object,
                                  uint64_t size_bytes,
                                  bool pin_shared);
 /* Sampler states are immutable snapshots. A new Metal sampler keeps the
  * previous id so an already recorded draw still samples with the old wrap. */
-uint32_t mglRenderV2PublishDistinctResource(uint32_t current_id,
+uint32_t mglRenderPublishDistinctResource(uint32_t current_id,
                                             uint32_t kind,
                                             void *mtl_object);
-void mglRenderV2UnregisterResource(uint32_t resource_id);
+void mglRenderUnregisterResource(uint32_t resource_id);
 /* Non-blocking deferred retirement of a v2 resource ID after the next
  * submitted packet chunk completes on the encode thread. */
-void mglRenderV2RetireResource(uint32_t resource_id);
+void mglRenderRetireResource(uint32_t resource_id);
 
 /* Register/unregister compiled Metal shader functions for v2 PSO resolution. */
-void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
+void mglRenderRegisterProgramFunctions(uint64_t program_key,
                                          void *vs_function,
                                          void *fs_function,
                                          void *cs_function);
-void mglRenderV2RegisterProgramLodBiasFunctions(uint64_t program_key,
+void mglRenderRegisterProgramLodBiasFunctions(uint64_t program_key,
                                                 void *vs_lod_bias_fn,
                                                 void *fs_lod_bias_fn);
-void mglRenderV2EnsureProgramLodBiasFunctions(void *program,
+void mglRenderEnsureProgramLodBiasFunctions(void *program,
                                               int vs_lod_bias,
                                               int fs_lod_bias);
-void mglRenderV2RegisterProgramReductionFunctions(uint64_t program_key,
+void mglRenderRegisterProgramReductionFunctions(uint64_t program_key,
                                                   void *vs_reduction_fn,
                                                   void *fs_reduction_fn);
-void mglRenderV2EnsureProgramReductionFunctions(void *program,
+void mglRenderEnsureProgramReductionFunctions(void *program,
                                                 int vs_reduction,
                                                 int fs_reduction);
-void mglRenderV2RegisterProgramAdvancedBlendFunction(uint64_t program_key,
+void mglRenderRegisterProgramAdvancedBlendFunction(uint64_t program_key,
                                                      uint32_t eq_index,
                                                      void *fs_blend_fn);
-void mglRenderV2EnsureProgramAdvancedBlendFunction(void *program,
+void mglRenderEnsureProgramAdvancedBlendFunction(void *program,
                                                    uint32_t eq_index);
-void mglRenderV2SetProgramComputeLocalSize(uint64_t program_key,
+void mglRenderSetProgramComputeLocalSize(uint64_t program_key,
                                            uint32_t lx,
                                            uint32_t ly,
                                            uint32_t lz,
                                            uint32_t threadgroup_bytes);
-void mglRenderV2UnregisterProgramFunctions(uint64_t program_key);
+void mglRenderUnregisterProgramFunctions(uint64_t program_key);
 
-/* Hand a Metal drawable to be presented by the next MGL_OP_PRESENT on v2Queue. */
-void mglRenderV2SetPendingPresentDrawable(void *drawable);
+/* Hand a Metal drawable to be presented by the next MGL_OP_PRESENT on packetQueue. */
+void mglRenderSetPendingPresentDrawable(void *drawable);
 
 /* Provide the live default framebuffer Metal textures (color/depth/stencil)
- * so v2BeginRenderPassFB can encode passes targeting fb->is_default_fbo. */
-void mglRenderV2SetDefaultFramebufferTextures(void *color_tex,
+ * so engBeginRenderPassFB can encode passes targeting fb->is_default_fbo. */
+void mglRenderSetDefaultFramebufferTextures(void *color_tex,
                                               void *depth_tex,
                                               void *stencil_tex);
-void mglRenderV2SetDefaultFramebufferColorTexture(void *color_tex);
-void mglRenderV2ThrottleFramePacing(void);
-uint64_t mglRenderV2DefaultFramebufferEpoch(void);
-uint32_t mglRenderV2GetDrawableResourceId(void *drawable_tex);
-void mglRenderV2GetDefaultFramebufferSize(uint32_t *out_width,
+void mglRenderSetDefaultFramebufferColorTexture(void *color_tex);
+void mglRenderThrottleFramePacing(void);
+uint64_t mglRenderDefaultFramebufferEpoch(void);
+uint32_t mglRenderGetDrawableResourceId(void *drawable_tex);
+void mglRenderGetDefaultFramebufferSize(uint32_t *out_width,
                                           uint32_t *out_height);
 
 /* Allocate a slice from the v2 UMA Shared upload ring for MGL_BLK_UNIFORMS.
  * Returns true on success with the registered MGLResourceId, byte offset,
  * and CPU-writable pointer. */
-bool mglRenderV2AllocUniformSlice(uint32_t size,
+bool mglRenderAllocUniformSlice(uint32_t size,
                                   uint32_t align,
                                   uint32_t *out_res_id,
                                   uint32_t *out_offset,
@@ -163,7 +163,7 @@ bool mglRenderV2AllocUniformSlice(uint32_t size,
 /* Convert a GL vertex buffer attribute (GL_DOUBLE, GL_FIXED, int->float,
  * packed 10_10_10_2 / 10F_11F_11F, BGRA, integer sign) into a v2 UMA upload
  * slice using mglRenderConvertVertexBuffer. Returns true on success. */
-bool mglRenderV2ConvertVertexBufferSlice(void *source_buffer,
+bool mglRenderConvertVertexBufferSlice(void *source_buffer,
                                          const void *conversion,
                                          uint32_t *out_res_id,
                                          uint32_t *out_offset,
@@ -171,7 +171,7 @@ bool mglRenderV2ConvertVertexBufferSlice(void *source_buffer,
 
 /* Repack an unaligned-stride/offset GL vertex attribute into a 4-byte-aligned
  * v2 UMA upload slice so Metal vertex descriptors accept arbitrary GL strides. */
-bool mglRenderV2RepackAlignedVertexSlice(void *source_buffer,
+bool mglRenderRepackAlignedVertexSlice(void *source_buffer,
                                          uint64_t binding_offset,
                                          uint32_t relative_offset,
                                          uint32_t src_stride,
@@ -181,10 +181,10 @@ bool mglRenderV2RepackAlignedVertexSlice(void *source_buffer,
                                          uint32_t *out_stride);
 
 /* Control v2 async shader compiler concurrency (glMaxShaderCompilerThreadsKHR). */
-void mglRenderV2SetMaxShaderCompilerThreads(uint32_t count);
+void mglRenderSetMaxShaderCompilerThreads(uint32_t count);
 
 /* Query live v2 executor counters for diagnostics / regression tests. */
-void mglRenderV2GetStats(uint64_t *packets_executed,
+void mglRenderGetStats(uint64_t *packets_executed,
                          uint64_t *draws_issued,
                          uint64_t *multi_draw_batches,
                          uint64_t *compute_dispatches,
@@ -192,19 +192,19 @@ void mglRenderV2GetStats(uint64_t *packets_executed,
 
 /* Poll or wait for a v2 query result (sample / timer / timestamp) by ticket.
  * Returns true if the ticket is tracked by v2; sets *out_ready and *out_value. */
-bool mglRenderV2QueryPoll(uint32_t ticket,
+bool mglRenderQueryPoll(uint32_t ticket,
                           bool wait,
                           bool *out_ready,
                           uint64_t *out_value);
-bool mglRenderV2QueryIsCommitted(uint32_t ticket);
-void mglRenderV2QueryRelease(uint32_t ticket);
+bool mglRenderQueryIsCommitted(uint32_t ticket);
+void mglRenderQueryRelease(uint32_t ticket);
 
 /* The next mesh XFB draw binds this buffer at `byte_offset`. */
-void mglRenderV2NoteMeshBase(uint32_t base_instance);
-int mglRenderV2TakeMeshBase(uint32_t *base_instance);
+void mglRenderNoteMeshBase(uint32_t base_instance);
+int mglRenderTakeMeshBase(uint32_t *base_instance);
 
 /* Queue the atomic-counter buffer a mesh draw increments. */
-void mglRenderV2NoteCullCapture(void *buffer,
+void mglRenderNoteCullCapture(void *buffer,
                                 uint32_t first_instance,
                                 uint32_t instance_stride,
                                 uint32_t distance_count,
@@ -212,12 +212,12 @@ void mglRenderV2NoteCullCapture(void *buffer,
                                 void *index_buf);
 
 /* Resolve a registered v2 MGLResourceId to its opaque backend object handle. */
-void *mglRenderV2GetResourceHandle(uint32_t resource_id);
+void *mglRenderGetResourceHandle(uint32_t resource_id);
 
 /* Run a VS vertex-capture pass (MGL_VARIANT_TESS_CAPTURE or MGL_VARIANT_CULL_CAPTURE)
  * directly on the v2 command queue using the synced v2 frontend state blocks.
  * Returns a retained Shared Metal buffer on success (NULL on failure). */
-void *mglRenderV2RunVsCapture(void *vs_program,
+void *mglRenderRunVsCapture(void *vs_program,
                               uint32_t variant_kind,
                               const void *vtx_block,
                               const void *res_block,
@@ -239,7 +239,7 @@ void *mglRenderV2RunVsCapture(void *vs_program,
 /* Run gl_CullDistance vertex capture directly on the v2 queue (zero legacy CB
  * commit) and enqueue the capture note for the immediately following v2 draw.
  * Returns 1 if captured and noted, 0 otherwise. */
-int mglRenderV2PrepareCullCapture(void *vs_program,
+int mglRenderPrepareCullCapture(void *vs_program,
                                   uint32_t cull_distance_count,
                                   const void *vtx_block,
                                   const void *res_block,
@@ -261,7 +261,7 @@ int mglRenderV2PrepareCullCapture(void *vs_program,
  * `shadow` is the MGLEncoderShadow for the open render encoder.
  * Returns 1 when this call issued the draw. Returns 0 when the caller
  * should issue its own draw; slots 28/29 are already bound in that case. */
-int mglRenderV2IssueCullArrayDraw(void *shadow,
+int mglRenderIssueCullArrayDraw(void *shadow,
                                   uint32_t gl_mode,
                                   uint32_t first,
                                   uint32_t count,
@@ -269,7 +269,7 @@ int mglRenderV2IssueCullArrayDraw(void *shadow,
                                   uint32_t base_instance);
 
 /* Indexed form. Uses the index plan stored with the note. */
-int mglRenderV2IssueCullIndexedDraw(void *shadow,
+int mglRenderIssueCullIndexedDraw(void *shadow,
                                     uint32_t gl_mode,
                                     uint32_t instances,
                                     uint32_t base_instance);
@@ -279,7 +279,7 @@ int mglRenderV2IssueCullIndexedDraw(void *shadow,
  * render encoder without draining to the legacy host path.
  * Returns 1 when handled (including valid degenerate no-ops), 0 if the caller
  * should issue the native draw. */
-int mglRenderV2IssueEmulatedArrayDraw(void *renderer_user,
+int mglRenderIssueEmulatedArrayDraw(void *renderer_user,
                                       void *shadow,
                                       void *memory_pool,
                                       void *timeline,
@@ -289,7 +289,7 @@ int mglRenderV2IssueEmulatedArrayDraw(void *renderer_user,
                                       uint32_t instances,
                                       uint32_t base_instance);
 
-int mglRenderV2IssueEmulatedIndexedDraw(void *renderer_user,
+int mglRenderIssueEmulatedIndexedDraw(void *renderer_user,
                                         void *shadow,
                                         void *memory_pool,
                                         void *timeline,
@@ -308,25 +308,25 @@ int mglRenderV2IssueEmulatedIndexedDraw(void *renderer_user,
 /* Query live v2 skipped-draw miss counters (missing IBO / indirect buffer). */
 
 /* Native tessellation helpers for the v2 encode path. */
-/* Shared pure-v2 expansion helpers (used by v2_gs.cpp and v2_tess.cpp).
- * All work executes FIFO on r.v2Queue with MGLTimeline synchronization. */
-void *mglRenderV2ExpansionBeginCb(void **out_device, void **out_resources);
-int mglRenderV2ExpansionGetDeviceAndResources(void **out_device, void **out_resources);
-void *mglRenderV2ZeroDummyBuffer64(void);
-int mglRenderV2AcquireScratchBuffer(uint64_t min_bytes,
+/* Shared expansion helpers (used by mgl_gs_mesh.cpp and mgl_tess_general.cpp).
+ * All work executes FIFO on r.packetQueue with MGLTimeline synchronization. */
+void *mglRenderExpansionBeginCb(void **out_device, void **out_resources);
+int mglRenderExpansionGetDeviceAndResources(void **out_device, void **out_resources);
+void *mglRenderZeroDummyBuffer64(void);
+int mglRenderAcquireScratchBuffer(uint64_t min_bytes,
                                     int pin_shared,
                                     void **out_mtl_buffer,
                                     void **out_cpu_ptr,
                                     uint64_t *out_capacity,
                                     uint32_t *out_size_class);
-void mglRenderV2RecycleScratchBuffer(void *mtl_buffer,
+void mglRenderRecycleScratchBuffer(void *mtl_buffer,
                                      void *cpu_ptr,
                                      uint64_t capacity,
                                      uint32_t size_class,
                                      int pin_shared,
                                      int already_idle);
-void mglRenderV2ExpansionCommitCb(void *mtl_cb, int wait_for_cpu);
-int mglRenderV2ExpansionBeginRaster(void *mtl_cb,
+void mglRenderExpansionCommitCb(void *mtl_cb, int wait_for_cpu);
+int mglRenderExpansionBeginRaster(void *mtl_cb,
                                     void *ptvs_fn,
                                     uint64_t ptvs_key,
                                     const void *prog_block,
@@ -340,7 +340,7 @@ int mglRenderV2ExpansionBeginRaster(void *mtl_cb,
                                     const void *misc_block,
                                     uint32_t output_primitive,
                                     void **out_renc);
-int mglRenderV2ExpansionBeginRasterSample(void *mtl_cb,
+int mglRenderExpansionBeginRasterSample(void *mtl_cb,
                                           void *ptvs_fn,
                                           uint64_t ptvs_key,
                                           const void *prog_block,
@@ -355,7 +355,7 @@ int mglRenderV2ExpansionBeginRasterSample(void *mtl_cb,
                                           uint32_t output_primitive,
                                           int forced_sample_id,
                                           void **out_renc);
-int mglRenderV2ExpansionBeginNativeTess(void *mtl_cb,
+int mglRenderExpansionBeginNativeTess(void *mtl_cb,
                                         void *tes_fn,
                                         uint64_t tes_key,
                                         const void *vertex_plan,
@@ -371,9 +371,9 @@ int mglRenderV2ExpansionBeginNativeTess(void *mtl_cb,
                                         const void *uni_block,
                                         const void *misc_block,
                                         void **out_renc);
-void mglRenderV2ExpansionEndRaster(void *mtl_cb, void *mtl_renc, int wait_for_cpu);
+void mglRenderExpansionEndRaster(void *mtl_cb, void *mtl_renc, int wait_for_cpu);
 
-typedef struct MGLV2ExpansionBlocks {
+typedef struct MGLExpansionBlocks {
     const void *vertex_input;
     const void *resources;
     const void *uniforms;
@@ -384,15 +384,15 @@ typedef struct MGLV2ExpansionBlocks {
     const void *depth_stencil;
     const void *viewport;
     const void *misc;
-} MGLV2ExpansionBlocks;
+} MGLExpansionBlocks;
 
 /* Execute a general Geometry Shader draw (AIR 2.9 Metal Mesh Shader + optional
  * XFB scatter) directly on the v2 queue using the synced v2 frontend state
  * blocks. Optional pending_tes_input allows Tessellation -> GS handoff without
  * a second VS capture.
  * Returns 1 if handled, 0 if not eligible. */
-int mglRenderV2ExecuteGeneralGs(void *glm_ctx,
-                                const MGLV2ExpansionBlocks *blocks,
+int mglRenderExecuteGeneralGs(void *glm_ctx,
+                                const MGLExpansionBlocks *blocks,
                                 void *vs_program,
                                 void *gs_program,
                                 void *fs_program,
@@ -415,8 +415,8 @@ int mglRenderV2ExecuteGeneralGs(void *glm_ctx,
  * native post-tessellation / TES render-vertex / TES compute + optional XFB
  * or direct Tess -> GS handoff) directly on the v2 queue using synced v2 state
  * blocks. Returns 1 if handled, 0 if not eligible. */
-int mglRenderV2ExecuteGeneralTess(void *glm_ctx,
-                                  const MGLV2ExpansionBlocks *blocks,
+int mglRenderExecuteGeneralTess(void *glm_ctx,
+                                  const MGLExpansionBlocks *blocks,
                                   void *vs_program,
                                   void *tcs_program,
                                   void *tes_program,
@@ -436,31 +436,31 @@ int mglRenderV2ExecuteGeneralTess(void *glm_ctx,
 
 /* Emulated MSAA (TextureType2DArray slice = sample) and ARB_post_depth_coverage
  * helpers used by the v2 packet executor. */
-int mglRenderV2FramebufferIsEmulatedMS(void *resources_tbl, const void *fb_block);
-void mglRenderV2FramebufferShiftSampleSlice(void *resources_tbl,
+int mglRenderFramebufferIsEmulatedMS(void *resources_tbl, const void *fb_block);
+void mglRenderFramebufferShiftSampleSlice(void *resources_tbl,
                                             void *fb_block_inout,
                                             uint32_t sample_slice);
-void mglRenderV2NoteEmulatedMSFramebuffer(void *command_buffer,
+void mglRenderNoteEmulatedMSFramebuffer(void *command_buffer,
                                           void *resources_tbl,
                                           const void *fb_block,
                                           uint32_t color_mask,
                                           int note_depth,
                                           int note_stencil);
-void mglRenderV2PostDepthSnapshotBegin(void *command_buffer,
+void mglRenderPostDepthSnapshotBegin(void *command_buffer,
                                        void *resources_tbl,
                                        const void *fb_block,
                                        void **out_depth_snap,
                                        void **out_stencil_snap);
-void mglRenderV2PostDepthBind(void *mtl_renc,
+void mglRenderPostDepthBind(void *mtl_renc,
                               void *depth_snap,
                               void *stencil_snap,
                               const void *ds_block,
                               const void *fb_block,
                               int in_sample_loop);
-void mglRenderV2PostDepthSnapshotEnd(void *depth_snap, void *stencil_snap);
+void mglRenderPostDepthSnapshotEnd(void *depth_snap, void *stencil_snap);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* MGL_RENDER_API_V2_H */
+#endif /* MGL_RENDER_API_ENGINE_H */

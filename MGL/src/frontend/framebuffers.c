@@ -43,7 +43,7 @@
 #include "mgl_render_api_texture.h"  /* mglRenderTextureDropBacking */
 #include "mgl_render_api_query.h"    /* mglRenderIsEmulatedMSColorTexture */
 #include "mgl_texture_plan.h"        /* MGL_TEXTURE_MS_PLANE_STRIDE */
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "frontend/fe_validate.h"
 #include "frontend/recorder.h"
 
@@ -3262,7 +3262,7 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
     }
     /* Unified single-path v2 BlitFramebuffer: all color (including MRT broadcast,
      * integer, MSAA native/emulated resolve, mip/slice/cube/3D, self-blit),
-     * depth, stencil, and scissored blits execute strictly in-order on v2Queue. */
+     * depth, stencil, and scissored blits execute strictly in-order on packetQueue. */
     if (!ctx->fe_recorder || !ctx->fe_state ||
         srcX1 == srcX0 || srcY1 == srcY0 || dstX1 == dstX0 || dstY1 == dstY0 ||
         mask == 0u) {
@@ -3320,7 +3320,7 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
                     (_t->dirty_bits & (DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA)) != 0u) { \
                     mglRendererBindTexture(ctx, _t); \
                 } \
-                uint32_t _rid = mglRenderTextureV2ResourceId(_t); \
+                uint32_t _rid = mglRenderTextureResourceId(_t); \
                 if (_rid != MGL_RESOURCE_ID_INVALID) { \
                     (out_sub).tex_id = (MGLResourceId)_rid; \
                     (out_sub).level = (uint16_t)(att_ptr)->level; \
@@ -3372,8 +3372,8 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
         } else if (ctx->platform_renderer_shell) {
             void *tex = mglRendererDrawableTexture(ctx->platform_renderer_shell);
             if (tex) {
-                mglRenderV2SetDefaultFramebufferColorTexture(tex);
-                bl.color_src.tex_id = (MGLResourceId)mglRenderV2GetDrawableResourceId(tex);
+                mglRenderSetDefaultFramebufferColorTexture(tex);
+                bl.color_src.tex_id = (MGLResourceId)mglRenderGetDrawableResourceId(tex);
                 pkt_src_rid = bl.color_src.tex_id;
             }
         }
@@ -3413,7 +3413,7 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
                     renderer, req_w, req_h, "blitFramebuffer.defaultDraw");
                 if (resized) {
                     mglRecorderFlush(ctx->fe_recorder);
-                    (void)mglRenderV2FlushCpuAndGetTimeline();
+                    (void)mglRenderFlushCpuAndGetTimeline();
                     mglRendererNextDrawable(renderer);
                 }
                 void *tex = mglRendererDrawableTexture(renderer);
@@ -3422,8 +3422,8 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
                     tex = mglRendererDrawableTexture(renderer);
                 }
                 if (tex) {
-                    mglRenderV2SetDefaultFramebufferColorTexture(tex);
-                    MGLResourceId drid = (MGLResourceId)mglRenderV2GetDrawableResourceId(tex);
+                    mglRenderSetDefaultFramebufferColorTexture(tex);
+                    MGLResourceId drid = (MGLResourceId)mglRenderGetDrawableResourceId(tex);
                     bl.color_dst_count = 1u;
                     bl.color_dst[0].tex_id = drid;
                     bl.color_dst[0].samples = 1u;

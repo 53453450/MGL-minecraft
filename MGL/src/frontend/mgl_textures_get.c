@@ -59,7 +59,7 @@
 #include "mgl_texture_compat.h"
 #include "mgl_readback_policy.h"
 #include "mgl_rt_sync.h"
-#include "mgl_render_api_v2.h"
+#include "mgl_render_api_engine.h"
 #include "../frontend/recorder.h"
 
 extern void *getBufferData(GLMContext ctx, Buffer *ptr);
@@ -179,7 +179,7 @@ void mglGetTexImageImpl(GLMContext ctx, Texture *tex, GLenum target,
     mglFlushPendingFBOClears(ctx, NULL);
     if (ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
-        mglRenderV2Drain();
+        mglRenderDrain();
     }
     if (!mglResolvePackBufferDst(ctx, "glGetTexImage", &pixels, &pack_buffer)) {
         return;
@@ -614,7 +614,7 @@ void mglGetTextureSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xo
 
     if (ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
-        mglRenderV2Drain();
+        mglRenderDrain();
     }
     mglFlushPendingDraws(ctx);
     bool gpu_authoritative =

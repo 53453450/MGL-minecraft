@@ -47,7 +47,7 @@ void mglRenderReleaseMetalObject(void *obj)
     (void)obj;
 }
 
-void mglRenderV2UnregisterProgramFunctions(uint64_t program_key)
+void mglRenderUnregisterProgramFunctions(uint64_t program_key)
 {
     (void)program_key;
 }

@@ -715,11 +715,11 @@ void mglRenderTextureDropBacking(Texture *texture);
 
 /* FE-safe texture backend accessors (ARCH-007): no mgl_texture_backend.h. */
 void *mglRenderTextureHandle(const Texture *texture);
-uint32_t mglRenderTextureV2ResourceId(const Texture *texture);
-uint32_t mglRenderTextureV2SampleId(const Texture *texture);
-uint32_t mglRenderTextureV2SamplerId(const Texture *texture);
-uint32_t mglRenderImageUnitV2ResourceId(ImageUnit *unit, uint32_t base_v2_id);
-uint32_t mglRenderSamplerV2ResourceId(const Sampler *sampler);
+uint32_t mglRenderTextureResourceId(const Texture *texture);
+uint32_t mglRenderTextureSampleId(const Texture *texture);
+uint32_t mglRenderTextureSamplerId(const Texture *texture);
+uint32_t mglRenderImageUnitResourceId(ImageUnit *unit, uint32_t base_res_id);
+uint32_t mglRenderSamplerResourceId(const Sampler *sampler);
 void *mglRenderTextureSamplerHandle(const Texture *texture);
 void *mglRenderTextureViewParentHandle(const Texture *texture);
 void mglRenderTextureForgetHandle(Texture *texture);

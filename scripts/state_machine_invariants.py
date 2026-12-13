@@ -538,7 +538,7 @@ def main():
     print("I1  every MGLStateKey field written by mglComputeStateKey")
     print("=" * 78)
     if not key_fields and not key_c:
-        print("  OK    legacy MGLStateKey removed (v2 packet engine single path)")
+        print("  OK    legacy MGLStateKey removed (packet engine single path)")
     else:
         missing, note = check_key_populated(key_lines, key_fields)
         if missing is None:
@@ -556,7 +556,7 @@ def main():
     print("I2  MGLStateKey has no implicit padding inside memcmp")
     print("=" * 78)
     if not key_fields and not key_c:
-        print("  OK    legacy MGLStateKey removed (v2 packet engine single path)")
+        print("  OK    legacy MGLStateKey removed (packet engine single path)")
     else:
         res, note = check_key_layout(key_src)
         if res is None:
@@ -600,7 +600,7 @@ def main():
             print(f"  FAIL  {f}")
         findings.extend(f"I4: {f}" for f in dirty)
     elif not os.path.exists(dirty_h):
-        print("  OK    mgl_dirty_bits.h retired (v2 MGL_FE_DIRTY_* block masks)")
+        print("  OK    mgl_dirty_bits.h retired (MGL_FE_DIRTY_* block masks)")
     else:
         print("  OK    no hand-coded dirty-bit enum outside the authoritative header")
     print()

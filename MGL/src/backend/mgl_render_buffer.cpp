@@ -135,7 +135,7 @@ int mglRenderBufferSubDataStorage(Buffer* buffer,
     const uint64_t encodeEpoch = mgl::currentGpuEncodeEpoch();
     const bool freshCowWritableInPlace =
         buffer->backend &&
-        !buffer->v2_pending_blit_write &&
+        !buffer->pending_blit_write &&
         buffer->backend->cow_fresh_epoch == encodeEpoch &&
         encodeEpoch != 0u &&
         !mglBufferMapIsCoherent(buffer->access_flags);
@@ -874,15 +874,15 @@ void mglRenderReleaseBufferMetalData(GLMContext glm_ctx, Buffer* buffer) {
             backend->mtl_data = nullptr;
         }
     }
-    if (backend->v2_resource_id != 0u) {
-        if (!backend->v2_resource_id_is_pooled) {
-            mglRenderV2RetireResource(backend->v2_resource_id);
+    if (backend->resource_id != 0u) {
+        if (!backend->resource_id_is_pooled) {
+            mglRenderRetireResource(backend->resource_id);
         }
-        backend->v2_resource_id = 0u;
-        backend->v2_resource_id_is_pooled = 0u;
-        backend->v2_synced_epoch = 0u;
-        backend->v2_synced_mtl = nullptr;
-        backend->v2_synced_size = 0u;
+        backend->resource_id = 0u;
+        backend->resource_id_is_pooled = 0u;
+        backend->synced_epoch = 0u;
+        backend->synced_mtl = nullptr;
+        backend->synced_size = 0u;
     }
     if (backend->mtl_data) {
         mgl::releaseBridgedObject(&backend->mtl_data);
@@ -894,15 +894,15 @@ void mglRenderReleaseBufferBackend(Buffer* buffer) {
     if (!buffer || !buffer->backend) return;
     MGLBufferBackend* backend = buffer->backend;
     buffer->backend = nullptr;
-    if (backend->v2_resource_id != 0u) {
-        if (!backend->v2_resource_id_is_pooled) {
-            mglRenderV2RetireResource(backend->v2_resource_id);
+    if (backend->resource_id != 0u) {
+        if (!backend->resource_id_is_pooled) {
+            mglRenderRetireResource(backend->resource_id);
         }
-        backend->v2_resource_id = 0u;
-        backend->v2_resource_id_is_pooled = 0u;
-        backend->v2_synced_epoch = 0u;
-        backend->v2_synced_mtl = nullptr;
-        backend->v2_synced_size = 0u;
+        backend->resource_id = 0u;
+        backend->resource_id_is_pooled = 0u;
+        backend->synced_epoch = 0u;
+        backend->synced_mtl = nullptr;
+        backend->synced_size = 0u;
     }
     if (backend->mtl_data) {
         const bool poolEmpty = !backend->cow_pool ||
@@ -928,14 +928,14 @@ extern "C" void* mglRenderBufferHandle(const Buffer* buffer) {
     return mglBufferMtl(buffer);
 }
 
-extern "C" uint32_t mglRenderBufferV2ResourceId(const Buffer* buffer) {
-    return (buffer && buffer->backend) ? buffer->backend->v2_resource_id : 0u;
+extern "C" uint32_t mglRenderBufferResourceId(const Buffer* buffer) {
+    return (buffer && buffer->backend) ? buffer->backend->resource_id : 0u;
 }
 
-extern "C" uint32_t mglRenderBufferEnsureV2ResourceId(Buffer* buffer) {
+extern "C" uint32_t mglRenderBufferEnsureResourceId(Buffer* buffer) {
     if (!buffer) return 0u;
     if (buffer->size <= 0) {
-        return (buffer->backend) ? buffer->backend->v2_resource_id : 0u;
+        return (buffer->backend) ? buffer->backend->resource_id : 0u;
     }
     void* mtl = mglBufferMtl(buffer);
     if (!mtl) {
@@ -963,32 +963,32 @@ extern "C" uint32_t mglRenderBufferEnsureV2ResourceId(Buffer* buffer) {
      * packets already queued in the async v2 ring. */
     backend->cow_fresh_epoch = 0u;
     const uint64_t sz = static_cast<uint64_t>(buffer->size);
-    const uint32_t epoch = mglRenderV2RuntimeEpoch();
-    if (backend->v2_resource_id != 0u &&
-        backend->v2_synced_epoch == epoch &&
-        backend->v2_synced_mtl == mtl &&
-        backend->v2_synced_size == sz) {
-        return backend->v2_resource_id;
+    const uint32_t epoch = mglRenderRuntimeEpoch();
+    if (backend->resource_id != 0u &&
+        backend->synced_epoch == epoch &&
+        backend->synced_mtl == mtl &&
+        backend->synced_size == sz) {
+        return backend->resource_id;
     }
-    if (backend->v2_resource_id != 0u && backend->v2_resource_id_is_pooled) {
-        backend->v2_resource_id = 0u;
-        backend->v2_resource_id_is_pooled = 0u;
+    if (backend->resource_id != 0u && backend->resource_id_is_pooled) {
+        backend->resource_id = 0u;
+        backend->resource_id_is_pooled = 0u;
     }
-    backend->v2_resource_id = mglRenderV2SyncResource(
-        backend->v2_resource_id, MGL_RENDER_V2_RES_BUFFER, mtl, sz,
+    backend->resource_id = mglRenderSyncResource(
+        backend->resource_id, MGL_RENDER_RES_BUFFER, mtl, sz,
         mglBufferStorageIsPersistent(buffer->storage_flags) ||
             mglBufferStorageIsClient(buffer->storage_flags));
-    backend->v2_resource_id_is_pooled = 0u;
-    if (backend->v2_resource_id != 0u) {
-        backend->v2_synced_epoch = mglRenderV2RuntimeEpoch();
-        backend->v2_synced_mtl = mtl;
-        backend->v2_synced_size = sz;
+    backend->resource_id_is_pooled = 0u;
+    if (backend->resource_id != 0u) {
+        backend->synced_epoch = mglRenderRuntimeEpoch();
+        backend->synced_mtl = mtl;
+        backend->synced_size = sz;
     } else {
-        backend->v2_synced_epoch = 0u;
-        backend->v2_synced_mtl = nullptr;
-        backend->v2_synced_size = 0u;
+        backend->synced_epoch = 0u;
+        backend->synced_mtl = nullptr;
+        backend->synced_size = 0u;
     }
-    return backend->v2_resource_id;
+    return backend->resource_id;
 }
 
 Buffer* mglRenderAcquirePackedStructBuffer(const void* data,

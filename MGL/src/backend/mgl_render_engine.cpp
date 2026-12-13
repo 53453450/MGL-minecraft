@@ -20,16 +20,16 @@
 #include "mgl_shader_abi.h"
 #include "encoder_shadow.h"
 
-extern "C" void* mglRenderV2BindBindlessHeap(void* renderer, void* encoder);
+extern "C" void* mglRenderBindBindlessHeap(void* renderer, void* encoder);
 
-static int s_v2ForceSafeFallbackForTest = 0;
+static int s_ForceSafeFallbackForTest = 0;
 
 extern "C" void mglRenderPassForceSafeFallbackForTest(int enabled) {
-    s_v2ForceSafeFallbackForTest = enabled ? 1 : 0;
+    s_ForceSafeFallbackForTest = enabled ? 1 : 0;
 }
 
 extern "C" int mglRenderPassSafeFallbackForcedForTest(void) {
-    return s_v2ForceSafeFallbackForTest;
+    return s_ForceSafeFallbackForTest;
 }
 
 #include <climits>
@@ -56,14 +56,14 @@ bool envFlagTrueDefault(const char* name, bool default_val) {
 
 #ifndef MGL_PLATFORM_SHELL_SMOKE
 
-static_assert(static_cast<uint32_t>(MGL_RENDER_V2_RES_BUFFER) == static_cast<uint32_t>(MGL_RES_BUFFER),
-              "MGLRenderV2ResourceKind buffer mismatch");
-static_assert(static_cast<uint32_t>(MGL_RENDER_V2_RES_TEXTURE) == static_cast<uint32_t>(MGL_RES_TEXTURE),
-              "MGLRenderV2ResourceKind texture mismatch");
-static_assert(static_cast<uint32_t>(MGL_RENDER_V2_RES_SAMPLER) == static_cast<uint32_t>(MGL_RES_SAMPLER),
-              "MGLRenderV2ResourceKind sampler mismatch");
+static_assert(static_cast<uint32_t>(MGL_RENDER_RES_BUFFER) == static_cast<uint32_t>(MGL_RES_BUFFER),
+              "MGLRenderResourceKind buffer mismatch");
+static_assert(static_cast<uint32_t>(MGL_RENDER_RES_TEXTURE) == static_cast<uint32_t>(MGL_RES_TEXTURE),
+              "MGLRenderResourceKind texture mismatch");
+static_assert(static_cast<uint32_t>(MGL_RENDER_RES_SAMPLER) == static_cast<uint32_t>(MGL_RES_SAMPLER),
+              "MGLRenderResourceKind sampler mismatch");
 
-struct V2DepthStencilFaceKey {
+struct EngineDepthStencilFaceKey {
     uint32_t compare_func = 0u;
     uint32_t fail_op = 0u;
     uint32_t depth_fail_op = 0u;
@@ -71,22 +71,22 @@ struct V2DepthStencilFaceKey {
     uint32_t read_mask = 0u;
     uint32_t write_mask = 0u;
 
-    bool operator==(const V2DepthStencilFaceKey& o) const noexcept {
+    bool operator==(const EngineDepthStencilFaceKey& o) const noexcept {
         return compare_func == o.compare_func && fail_op == o.fail_op &&
                depth_fail_op == o.depth_fail_op && pass_op == o.pass_op &&
                read_mask == o.read_mask && write_mask == o.write_mask;
     }
 };
 
-struct V2DepthStencilCacheKey {
+struct EngineDepthStencilCacheKey {
     uint32_t depth_test_enable = 0u;
     uint32_t depth_write_enable = 0u;
     uint32_t depth_func = 0x0207u;
     uint32_t stencil_test_enable = 0u;
-    V2DepthStencilFaceKey front{};
-    V2DepthStencilFaceKey back{};
+    EngineDepthStencilFaceKey front{};
+    EngineDepthStencilFaceKey back{};
 
-    bool operator==(const V2DepthStencilCacheKey& o) const noexcept {
+    bool operator==(const EngineDepthStencilCacheKey& o) const noexcept {
         return depth_test_enable == o.depth_test_enable &&
                depth_write_enable == o.depth_write_enable &&
                depth_func == o.depth_func &&
@@ -95,8 +95,8 @@ struct V2DepthStencilCacheKey {
     }
 };
 
-struct V2DepthStencilCacheKeyHash {
-    size_t operator()(const V2DepthStencilCacheKey& k) const noexcept {
+struct EngineDepthStencilCacheKeyHash {
+    size_t operator()(const EngineDepthStencilCacheKey& k) const noexcept {
         uint64_t h = 14695981039346656037ull;
         auto mix = [&](uint64_t v) {
             h ^= v;
@@ -119,15 +119,15 @@ struct V2DepthStencilCacheKeyHash {
     }
 };
 
-struct V2DepthStencilCache {
+struct EngineDepthStencilCache {
     static constexpr size_t kMaxStates = 512u;
     struct Entry {
         MTL::DepthStencilState* state = nullptr;
-        std::list<V2DepthStencilCacheKey>::iterator lru_it;
+        std::list<EngineDepthStencilCacheKey>::iterator lru_it;
     };
     std::mutex mutex;
-    std::unordered_map<V2DepthStencilCacheKey, Entry, V2DepthStencilCacheKeyHash> states;
-    std::list<V2DepthStencilCacheKey> lru;
+    std::unordered_map<EngineDepthStencilCacheKey, Entry, EngineDepthStencilCacheKeyHash> states;
+    std::list<EngineDepthStencilCacheKey> lru;
     std::deque<std::pair<uint64_t, MTL::DepthStencilState*>> deferred_releases;
 
     void drainDeferred(uint64_t completed_tl) {
@@ -159,12 +159,12 @@ struct V2DepthStencilCache {
     }
 };
 
-V2DepthStencilCache& v2DepthStencilCache() {
-    static V2DepthStencilCache* instance = new V2DepthStencilCache();
+EngineDepthStencilCache& engDepthStencilCache() {
+    static EngineDepthStencilCache* instance = new EngineDepthStencilCache();
     return *instance;
 }
 
-struct V2ProgramFunctions {
+struct EngineProgramFunctions {
     MTL::Function* vs = nullptr;
     MTL::Function* fs = nullptr;
     MTL::Function* vs_lod_bias = nullptr;
@@ -182,9 +182,9 @@ struct V2ProgramFunctions {
     uint32_t tess_attrib_offset[32] = {};
 };
 
-struct V2ProgramRegistry {
+struct ProgramRegistry {
     std::mutex mutex;
-    std::unordered_map<uint64_t, V2ProgramFunctions> entries;
+    std::unordered_map<uint64_t, EngineProgramFunctions> entries;
 
     void clear() {
         std::lock_guard<std::mutex> lock(mutex);
@@ -204,12 +204,12 @@ struct V2ProgramRegistry {
     }
 };
 
-V2ProgramRegistry& v2ProgramRegistry() {
-    static V2ProgramRegistry* instance = new V2ProgramRegistry();
+ProgramRegistry& engProgramRegistry() {
+    static ProgramRegistry* instance = new ProgramRegistry();
     return *instance;
 }
 
-struct V2RenderPsoCacheKey {
+struct EngineRenderPsoCacheKey {
     uint64_t program_hash = 0u;
     uint64_t vertex_hash = 0u;
     uint64_t framebuffer_hash = 0u;
@@ -222,7 +222,7 @@ struct V2RenderPsoCacheKey {
     uint8_t  input_topology = 0u;
     uint8_t  ds_omit_mask = 0u;
 
-    bool operator==(const V2RenderPsoCacheKey& o) const noexcept {
+    bool operator==(const EngineRenderPsoCacheKey& o) const noexcept {
         return program_hash == o.program_hash &&
                vertex_hash == o.vertex_hash &&
                framebuffer_hash == o.framebuffer_hash &&
@@ -237,8 +237,8 @@ struct V2RenderPsoCacheKey {
     }
 };
 
-struct V2RenderPsoCacheKeyHash {
-    size_t operator()(const V2RenderPsoCacheKey& k) const noexcept {
+struct EngineRenderPsoCacheKeyHash {
+    size_t operator()(const EngineRenderPsoCacheKey& k) const noexcept {
         uint64_t h = 14695981039346656037ull;
         auto mix = [&](uint64_t v) {
             h ^= v;
@@ -258,14 +258,14 @@ struct V2RenderPsoCacheKeyHash {
     }
 };
 
-struct V2PipelineCache {
+struct EnginePipelineCache {
     static constexpr size_t kMaxRenderPsos = 2048u;
     static constexpr size_t kMaxExtraRenderPsos = 512u;
     struct RenderPsoEntry {
         MTL::RenderPipelineState* pso = nullptr;
         uint64_t prog_key = 0u;
         uint64_t fs_key = 0u;
-        std::list<V2RenderPsoCacheKey>::iterator lru_it;
+        std::list<EngineRenderPsoCacheKey>::iterator lru_it;
     };
     struct ExtraPsoEntry {
         MTL::RenderPipelineState* pso = nullptr;
@@ -275,8 +275,8 @@ struct V2PipelineCache {
     };
 
     std::mutex mutex;
-    std::unordered_map<V2RenderPsoCacheKey, RenderPsoEntry, V2RenderPsoCacheKeyHash> render_psos;
-    std::list<V2RenderPsoCacheKey> render_lru;
+    std::unordered_map<EngineRenderPsoCacheKey, RenderPsoEntry, EngineRenderPsoCacheKeyHash> render_psos;
+    std::list<EngineRenderPsoCacheKey> render_lru;
     std::unordered_map<uint64_t, ExtraPsoEntry> extra_render_psos;
     std::list<uint64_t> extra_lru;
     std::unordered_map<uint64_t, MTL::ComputePipelineState*> compute_psos;
@@ -427,12 +427,12 @@ struct V2PipelineCache {
     }
 };
 
-V2PipelineCache& v2PipelineCache() {
-    static V2PipelineCache* instance = new V2PipelineCache();
+EnginePipelineCache& engPipelineCache() {
+    static EnginePipelineCache* instance = new EnginePipelineCache();
     return *instance;
 }
 
-struct V2BinaryArchiveCache {
+struct BinaryArchiveCache {
     /* The archive is reserialized in full on exit, so its size is the exit
      * latency. An oversized file is discarded at load and rebuilt. */
     static constexpr uint64_t kMaxArchiveBytes = 16ull * 1024 * 1024;
@@ -443,23 +443,23 @@ struct V2BinaryArchiveCache {
     bool dirty = false;
 
     void init(MTL::Device* device) {
-        if (!device || !envFlagTrueDefault("MGL_V2_PSO_CACHE", true)) return;
+        if (!device || !envFlagTrueDefault("MGL_PSO_CACHE", true)) return;
         std::lock_guard<std::mutex> lock(mutex);
         if (archive) return;
         char schema[64];
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer)
-        std::snprintf(schema, sizeof(schema), "v2pso-asan-air%u",
+        std::snprintf(schema, sizeof(schema), "pso-asan-air%u",
                       static_cast<unsigned>(MGL_AIR_CODEGEN_EPOCH));
 #elif __has_feature(thread_sanitizer)
-        std::snprintf(schema, sizeof(schema), "v2pso-tsan-air%u",
+        std::snprintf(schema, sizeof(schema), "pso-tsan-air%u",
                       static_cast<unsigned>(MGL_AIR_CODEGEN_EPOCH));
 #else
-        std::snprintf(schema, sizeof(schema), "v2pso-air%u",
+        std::snprintf(schema, sizeof(schema), "pso-air%u",
                       static_cast<unsigned>(MGL_AIR_CODEGEN_EPOCH));
 #endif
 #else
-        std::snprintf(schema, sizeof(schema), "v2pso-air%u",
+        std::snprintf(schema, sizeof(schema), "pso-air%u",
                       static_cast<unsigned>(MGL_AIR_CODEGEN_EPOCH));
 #endif
         char archive_path[PATH_MAX];
@@ -546,12 +546,12 @@ struct V2BinaryArchiveCache {
     }
 };
 
-V2BinaryArchiveCache& v2BinaryArchiveCache() {
-    static V2BinaryArchiveCache* instance = new V2BinaryArchiveCache();
+BinaryArchiveCache& engBinaryArchiveCache() {
+    static BinaryArchiveCache* instance = new BinaryArchiveCache();
     return *instance;
 }
 
-struct V2PresentState {
+struct EnginePresentState {
     std::mutex mutex;
     std::deque<MTL::Drawable*> queue;
 
@@ -582,12 +582,12 @@ struct V2PresentState {
     }
 };
 
-V2PresentState& v2PresentState() {
-    static V2PresentState* instance = new V2PresentState();
+EnginePresentState& engPresentState() {
+    static EnginePresentState* instance = new EnginePresentState();
     return *instance;
 }
 
-struct V2DefaultFBState {
+struct EngineDefaultFBState {
     std::mutex mutex;
     MTL::Texture* color = nullptr;
     MTL::Texture* depth = nullptr;
@@ -704,12 +704,12 @@ struct V2DefaultFBState {
     void clear() { set(nullptr, nullptr, nullptr); }
 };
 
-V2DefaultFBState& v2DefaultFBState() {
-    static V2DefaultFBState* instance = new V2DefaultFBState();
+EngineDefaultFBState& engDefaultFBState() {
+    static EngineDefaultFBState* instance = new EngineDefaultFBState();
     return *instance;
 }
 
-struct V2UploadRingRegistry {
+struct EngineUploadRingRegistry {
     std::mutex mutex;
     std::unordered_map<void*, uint32_t> buf_to_id;
 
@@ -719,19 +719,19 @@ struct V2UploadRingRegistry {
     }
 };
 
-V2UploadRingRegistry& v2UploadRingRegistry() {
-    static V2UploadRingRegistry* instance = new V2UploadRingRegistry();
+EngineUploadRingRegistry& engUploadRingRegistry() {
+    static EngineUploadRingRegistry* instance = new EngineUploadRingRegistry();
     return *instance;
 }
 
-std::atomic<uint64_t> g_v2_last_committed_tl{0u};
-std::atomic<uint64_t> g_v2_last_submitted_seq{0u};
-std::atomic<uint64_t> g_v2_commit_epoch{1u};
-std::atomic<uint64_t> g_v2_gpu_time_us{0u};
-std::atomic<uint64_t> g_v2_gpu_cb_count{0u};
-std::atomic<bool> g_v2_async_encode{true};
+std::atomic<uint64_t> g_last_committed_tl{0u};
+std::atomic<uint64_t> g_last_submitted_seq{0u};
+std::atomic<uint64_t> g_commit_epoch{1u};
+std::atomic<uint64_t> g_gpu_time_us{0u};
+std::atomic<uint64_t> g_gpu_cb_count{0u};
+std::atomic<bool> g_async_encode{true};
 
-struct V2DeferredRetireQueue {
+struct DeferredRetireQueue {
     std::mutex mutex;
     std::vector<std::pair<uint64_t, uint32_t>> pending;
 
@@ -769,23 +769,23 @@ struct V2DeferredRetireQueue {
     }
 };
 
-V2DeferredRetireQueue& v2DeferredRetireQueue() {
-    static V2DeferredRetireQueue* instance = new V2DeferredRetireQueue();
+DeferredRetireQueue& engDeferredRetireQueue() {
+    static DeferredRetireQueue* instance = new DeferredRetireQueue();
     return *instance;
 }
 
-struct V2GenFenceEntry {
+struct EngineGenFenceEntry {
     uint64_t gen = 0u;
     uint64_t need_seq = 0u;
 };
 
-static void v2BufferGenCompletedHandler(void* context,
+static void engBufferGenCompletedHandler(void* context,
                                         const MGLRenderCommandBufferState* state) {
     if (state && state->gpu_duration_ms > 0.0) {
-        g_v2_gpu_time_us.fetch_add(
+        g_gpu_time_us.fetch_add(
             static_cast<uint64_t>(state->gpu_duration_ms * 1000.0 + 0.5),
             std::memory_order_relaxed);
-        g_v2_gpu_cb_count.fetch_add(1u, std::memory_order_relaxed);
+        g_gpu_cb_count.fetch_add(1u, std::memory_order_relaxed);
     }
     const uint64_t gen = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(context));
     if (gen > 0u) {
@@ -793,16 +793,16 @@ static void v2BufferGenCompletedHandler(void* context,
     }
 }
 
-struct V2GenFenceQueue {
+struct EngineGenFenceQueue {
     std::mutex mutex;
-    std::vector<V2GenFenceEntry> entries;
+    std::vector<EngineGenFenceEntry> entries;
 
     void noteMainThreadCommitSubmitted(uint64_t commit_seq) {
         if (commit_seq == 0u) return;
         const uint64_t prev_gen = mglRenderCurrentBufferGeneration();
         (void)mglRenderAdvanceBufferGeneration();
         std::lock_guard<std::mutex> lock(mutex);
-        entries.push_back(V2GenFenceEntry{prev_gen, commit_seq});
+        entries.push_back(EngineGenFenceEntry{prev_gen, commit_seq});
     }
 
     uint64_t prepareForCommit(uint64_t submitted_seq,
@@ -813,7 +813,7 @@ struct V2GenFenceQueue {
             (void)mglRenderAdvanceBufferGeneration();
             std::lock_guard<std::mutex> lock(mutex);
             uint64_t ready_gen = prev_gen;
-            for (const V2GenFenceEntry& e : entries) {
+            for (const EngineGenFenceEntry& e : entries) {
                 if (e.gen > ready_gen) ready_gen = e.gen;
             }
             entries.clear();
@@ -823,7 +823,7 @@ struct V2GenFenceQueue {
         std::lock_guard<std::mutex> lock(mutex);
         size_t write = 0u;
         for (size_t i = 0u; i < entries.size(); ++i) {
-            const V2GenFenceEntry& e = entries[i];
+            const EngineGenFenceEntry& e = entries[i];
             if (e.need_seq <= encoded_seq) {
                 if (e.gen > ready_gen) ready_gen = e.gen;
             } else {
@@ -835,7 +835,7 @@ struct V2GenFenceQueue {
         if (ready_gen == 0u) {
             const uint64_t prev_gen = mglRenderCurrentBufferGeneration();
             (void)mglRenderAdvanceBufferGeneration();
-            entries.push_back(V2GenFenceEntry{prev_gen, submitted_seq + 1u});
+            entries.push_back(EngineGenFenceEntry{prev_gen, submitted_seq + 1u});
         }
         return ready_gen;
     }
@@ -859,12 +859,12 @@ struct V2GenFenceQueue {
     }
 };
 
-V2GenFenceQueue& v2GenFenceQueue() {
-    static V2GenFenceQueue* instance = new V2GenFenceQueue();
+EngineGenFenceQueue& engGenFenceQueue() {
+    static EngineGenFenceQueue* instance = new EngineGenFenceQueue();
     return *instance;
 }
 
-struct V2DrawableRidCache {
+struct EngineDrawableRidCache {
     std::mutex mutex;
     void* last_tex = nullptr;
     uint32_t last_epoch = 0u;
@@ -872,7 +872,7 @@ struct V2DrawableRidCache {
 
     void retireAtSeq(uint64_t exact_seq) {
         uint32_t old_rid = 0u;
-        const uint32_t cur_epoch = mglRenderV2RuntimeEpoch();
+        const uint32_t cur_epoch = mglRenderRuntimeEpoch();
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (last_epoch == cur_epoch && last_rid != 0u) {
@@ -882,7 +882,7 @@ struct V2DrawableRidCache {
             last_rid = 0u;
         }
         if (old_rid != 0u) {
-            v2DeferredRetireQueue().push(exact_seq, old_rid);
+            engDeferredRetireQueue().push(exact_seq, old_rid);
         }
     }
 
@@ -894,8 +894,8 @@ struct V2DrawableRidCache {
     }
 };
 
-V2DrawableRidCache& v2DrawableRidCache() {
-    static V2DrawableRidCache* instance = new V2DrawableRidCache();
+EngineDrawableRidCache& engDrawableRidCache() {
+    static EngineDrawableRidCache* instance = new EngineDrawableRidCache();
     return *instance;
 }
 
@@ -1090,14 +1090,14 @@ MTL::VertexFormat glVertexFormatToMtl(uint32_t gl_type, uint8_t size, uint8_t fl
     }
 }
 
-enum class V2ShaderAttribKind : uint8_t {
+enum class EngineShaderAttribKind : uint8_t {
     Unknown = 0,
     Float = 1,
     SInt = 2,
     UInt = 3,
 };
 
-V2ShaderAttribKind v2ClassifyShaderAttribType(MTL::DataType dt) {
+EngineShaderAttribKind engClassifyShaderAttribType(MTL::DataType dt) {
     switch (dt) {
     case MTL::DataTypeInt:
     case MTL::DataTypeInt2:
@@ -1111,7 +1111,7 @@ V2ShaderAttribKind v2ClassifyShaderAttribType(MTL::DataType dt) {
     case MTL::DataTypeChar2:
     case MTL::DataTypeChar3:
     case MTL::DataTypeChar4:
-        return V2ShaderAttribKind::SInt;
+        return EngineShaderAttribKind::SInt;
     case MTL::DataTypeUInt:
     case MTL::DataTypeUInt2:
     case MTL::DataTypeUInt3:
@@ -1124,7 +1124,7 @@ V2ShaderAttribKind v2ClassifyShaderAttribType(MTL::DataType dt) {
     case MTL::DataTypeUChar2:
     case MTL::DataTypeUChar3:
     case MTL::DataTypeUChar4:
-        return V2ShaderAttribKind::UInt;
+        return EngineShaderAttribKind::UInt;
     case MTL::DataTypeFloat:
     case MTL::DataTypeFloat2:
     case MTL::DataTypeFloat3:
@@ -1133,9 +1133,9 @@ V2ShaderAttribKind v2ClassifyShaderAttribType(MTL::DataType dt) {
     case MTL::DataTypeHalf2:
     case MTL::DataTypeHalf3:
     case MTL::DataTypeHalf4:
-        return V2ShaderAttribKind::Float;
+        return EngineShaderAttribKind::Float;
     default:
-        return V2ShaderAttribKind::Unknown;
+        return EngineShaderAttribKind::Unknown;
     }
 }
 
@@ -1144,9 +1144,9 @@ V2ShaderAttribKind v2ClassifyShaderAttribType(MTL::DataType dt) {
  * vice versa, as well as stale float formats on integer attribute slots.
  * Metal strictly requires vertex-descriptor format signedness and integer
  * class to match the vertex function's [[attribute(i)]] DataType. */
-MTL::VertexFormat v2CoerceVertexFormatForShader(MTL::VertexFormat fmt,
-                                                V2ShaderAttribKind kind) {
-    if (kind == V2ShaderAttribKind::SInt) {
+MTL::VertexFormat engCoerceVertexFormatForShader(MTL::VertexFormat fmt,
+                                                EngineShaderAttribKind kind) {
+    if (kind == EngineShaderAttribKind::SInt) {
         switch (fmt) {
         case MTL::VertexFormatUChar:
         case MTL::VertexFormatUCharNormalized:
@@ -1201,7 +1201,7 @@ MTL::VertexFormat v2CoerceVertexFormatForShader(MTL::VertexFormat fmt,
             return fmt;
         }
     }
-    if (kind == V2ShaderAttribKind::UInt) {
+    if (kind == EngineShaderAttribKind::UInt) {
         switch (fmt) {
         case MTL::VertexFormatChar:
         case MTL::VertexFormatCharNormalized:
@@ -1259,15 +1259,15 @@ MTL::VertexFormat v2CoerceVertexFormatForShader(MTL::VertexFormat fmt,
     return fmt;
 }
 
-struct V2AutoreleaseScope {
+struct EngineAutoreleaseScope {
     NS::AutoreleasePool* pool = nullptr;
-    V2AutoreleaseScope() : pool(NS::AutoreleasePool::alloc()->init()) {}
-    ~V2AutoreleaseScope() {
+    EngineAutoreleaseScope() : pool(NS::AutoreleasePool::alloc()->init()) {}
+    ~EngineAutoreleaseScope() {
         if (pool) pool->release();
     }
 };
 
-MTL::Texture* v2DepthOnlyColor(MTL::Device* device,
+MTL::Texture* engDepthOnlyColor(MTL::Device* device,
                                  uint32_t width,
                                  uint32_t height,
                                  uint32_t layers,
@@ -1343,7 +1343,7 @@ MTL::Texture* v2DepthOnlyColor(MTL::Device* device,
     return tex;
 }
 
-struct V2ScratchTexturePool {
+struct EngineScratchTexturePool {
     struct Key {
         MTL::Device* device = nullptr;
         MTL::TextureType type = MTL::TextureType2D;
@@ -1449,12 +1449,12 @@ struct V2ScratchTexturePool {
     }
 };
 
-static V2ScratchTexturePool& v2ScratchTexturePool() {
-    static V2ScratchTexturePool* instance = new V2ScratchTexturePool();
+static EngineScratchTexturePool& engScratchTexturePool() {
+    static EngineScratchTexturePool* instance = new EngineScratchTexturePool();
     return *instance;
 }
 
-struct V2ZeroDummy64State {
+struct EngineZeroDummy64State {
     std::mutex mu;
     MTL::Device* device = nullptr;
     MTL::Buffer* buf = nullptr;
@@ -1485,31 +1485,31 @@ struct V2ZeroDummy64State {
     }
 };
 
-static V2ZeroDummy64State& v2ZeroDummy64State() {
-    static V2ZeroDummy64State* instance = new V2ZeroDummy64State();
+static EngineZeroDummy64State& engZeroDummy64State() {
+    static EngineZeroDummy64State* instance = new EngineZeroDummy64State();
     return *instance;
 }
 
-static void v2QueryPoolOnCommandBufferCommitted(uint64_t sig_val);
+static void engQueryPoolOnCommandBufferCommitted(uint64_t sig_val);
 
-void* v2BeginCommandBuffer(void* user) {
+void* engBeginCommandBuffer(void* user) {
     auto* r = static_cast<mgl::Renderer*>(user);
-    if (!r || !r->v2Queue) return nullptr;
-    V2AutoreleaseScope arp;
-    MTL::CommandBuffer* cb = r->v2Queue->commandBuffer();
+    if (!r || !r->packetQueue) return nullptr;
+    EngineAutoreleaseScope arp;
+    MTL::CommandBuffer* cb = r->packetQueue->commandBuffer();
     if (cb) {
         cb->retain();
     }
     return cb;
 }
 
-void v2CommitCommandBuffer(void* user, void* mtl_cb) {
+void engCommitCommandBuffer(void* user, void* mtl_cb) {
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
     if (!cb) return;
-    V2AutoreleaseScope arp;
+    EngineAutoreleaseScope arp;
     {
         auto* r = static_cast<mgl::Renderer*>(user);
-        MGLTimeline* tl = (r && r->v2Runtime) ? mglV2RuntimeTimeline(r->v2Runtime) : nullptr;
+        MGLTimeline* tl = (r && r->runtime) ? mglRuntimeTimeline(r->runtime) : nullptr;
         MGLTimelineValue sig_val = 0u;
         if (tl) {
             sig_val = mglTimelineAllocValue(tl);
@@ -1517,44 +1517,44 @@ void v2CommitCommandBuffer(void* user, void* mtl_cb) {
                 sig_val = 0u;
             }
         }
-        MGLMemoryPool* pool = (r && r->v2Runtime) ? mglV2RuntimeMemoryPool(r->v2Runtime) : nullptr;
+        MGLMemoryPool* pool = (r && r->runtime) ? mglRuntimeMemoryPool(r->runtime) : nullptr;
         if (pool && sig_val > 0u) {
             mglMemoryPoolMarkRingFence(pool, sig_val);
         }
-        MGLEncodeThread* et = (r && r->v2Runtime) ? mglV2RuntimeEncodeThread(r->v2Runtime) : nullptr;
+        MGLEncodeThread* et = (r && r->runtime) ? mglRuntimeEncodeThread(r->runtime) : nullptr;
         const MGLEncodeThreadStats et_stats = et ? mglEncodeThreadGetStats(et) : MGLEncodeThreadStats{};
-        const uint64_t ready_gen = v2GenFenceQueue().prepareForCommit(
+        const uint64_t ready_gen = engGenFenceQueue().prepareForCommit(
             et_stats.chunks_submitted, et_stats.chunks_encoded,
-            g_v2_async_encode.load(std::memory_order_acquire));
+            g_async_encode.load(std::memory_order_acquire));
         (void)mglRenderAddCommandBufferCompletion(
-            cb, v2BufferGenCompletedHandler,
+            cb, engBufferGenCompletedHandler,
             reinterpret_cast<void*>(static_cast<uintptr_t>(ready_gen)),
             nullptr);
-        v2QueryPoolOnCommandBufferCommitted(sig_val);
+        engQueryPoolOnCommandBufferCommitted(sig_val);
         cb->commit();
         const MGLTimelineValue completed_tl = tl ? mglTimelineCompletedValue(tl) : 0u;
         if (tl && sig_val > 0u) {
             mglTimelineMarkSubmitted(tl, sig_val);
-            g_v2_last_committed_tl.store(sig_val, std::memory_order_release);
-            mglV2RuntimeReclaim(r->v2Runtime, completed_tl);
+            g_last_committed_tl.store(sig_val, std::memory_order_release);
+            mglRuntimeReclaim(r->runtime, completed_tl);
         }
-        if (r && r->v2Runtime) {
-            v2DeferredRetireQueue().drain(
-                mglV2RuntimeResources(r->v2Runtime), et_stats.chunks_encoded, false);
+        if (r && r->runtime) {
+            engDeferredRetireQueue().drain(
+                mglRuntimeResources(r->runtime), et_stats.chunks_encoded, false);
         }
-        v2PipelineCache().drainDeferred(completed_tl);
-        v2DepthStencilCache().drainDeferred(completed_tl);
+        engPipelineCache().drainDeferred(completed_tl);
+        engDepthStencilCache().drainDeferred(completed_tl);
     }
     cb->release();
 }
 
-const void* v2ResolveDSBlock(void* user,
+const void* engResolveDSBlock(void* user,
                              const MGLDepthStencilKey* key,
                              const MGLBlockDepthStencil* ds_blk) {
     auto* r = static_cast<mgl::Renderer*>(user);
     if (!r || !r->device || !key) return nullptr;
-    V2AutoreleaseScope arp;
-    V2DepthStencilCacheKey ckey{};
+    EngineAutoreleaseScope arp;
+    EngineDepthStencilCacheKey ckey{};
     ckey.depth_test_enable = key->depth_test_enable ? 1u : 0u;
     ckey.depth_write_enable = (key->depth_test_enable && key->depth_write_enable) ? 1u : 0u;
     ckey.depth_func = key->depth_test_enable ? key->depth_func : 0x0207u;
@@ -1567,7 +1567,7 @@ const void* v2ResolveDSBlock(void* user,
                      ds_blk->back.depth_fail_op, ds_blk->back.pass_op,
                      ds_blk->back.read_mask, ds_blk->back.write_mask};
     }
-    V2DepthStencilCache& cache = v2DepthStencilCache();
+    EngineDepthStencilCache& cache = engDepthStencilCache();
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
         auto it = cache.states.find(ckey);
@@ -1608,7 +1608,7 @@ const void* v2ResolveDSBlock(void* user,
     MTL::DepthStencilState* state = r->device->newDepthStencilState(desc);
     desc->release();
     if (!state) return nullptr;
-    MGLTimeline* tl = (r->v2Runtime) ? mglV2RuntimeTimeline(r->v2Runtime) : nullptr;
+    MGLTimeline* tl = (r->runtime) ? mglRuntimeTimeline(r->runtime) : nullptr;
     const uint64_t retire_after = (tl ? mglTimelineCurrentValue(tl) : 0u) + 2u;
     std::lock_guard<std::mutex> lock(cache.mutex);
     auto it = cache.states.find(ckey);
@@ -1618,9 +1618,9 @@ const void* v2ResolveDSBlock(void* user,
         return it->second.state;
     }
     cache.lru.push_front(ckey);
-    cache.states.emplace(ckey, V2DepthStencilCache::Entry{state, cache.lru.begin()});
-    while (cache.states.size() > V2DepthStencilCache::kMaxStates && !cache.lru.empty()) {
-        V2DepthStencilCacheKey victim = cache.lru.back();
+    cache.states.emplace(ckey, EngineDepthStencilCache::Entry{state, cache.lru.begin()});
+    while (cache.states.size() > EngineDepthStencilCache::kMaxStates && !cache.lru.empty()) {
+        EngineDepthStencilCacheKey victim = cache.lru.back();
         cache.lru.pop_back();
         auto vit = cache.states.find(victim);
         if (vit != cache.states.end()) {
@@ -1632,7 +1632,7 @@ const void* v2ResolveDSBlock(void* user,
     return state;
 }
 
-static void v2SetAttachmentTexture(MTL::RenderPassAttachmentDescriptor* att,
+static void engSetAttachmentTexture(MTL::RenderPassAttachmentDescriptor* att,
                              MTL::Texture* tex,
                              uint32_t level,
                              uint32_t layer) {
@@ -1646,18 +1646,18 @@ static void v2SetAttachmentTexture(MTL::RenderPassAttachmentDescriptor* att,
         att->setSlice(layer);
 }
 
-extern "C" int mglRenderV2QueryVisibility(void **buffer_out,
+extern "C" int mglRenderQueryVisibility(void **buffer_out,
                                          uint32_t *mode_out,
                                          uint64_t *offset_out);
 
-struct V2VisibilityBind {
+struct EngineVisibilityBind {
     MTL::Buffer *buf = nullptr;
     uint32_t mode = 0u;
     uint64_t offset = 0u;
     bool active = false;
 };
 
-struct V2QueryRecord {
+struct EngineQueryRecord {
     uint32_t target = 0u;
     bool is_sample = false;
     bool ended = false;
@@ -1668,7 +1668,7 @@ struct V2QueryRecord {
     std::vector<uint32_t> slots;
 };
 
-struct V2QueryPool {
+struct EngineQueryPool {
     /* Slot 0 is permanently reserved as a throwaway sink for
      * setVisibilityResultMode(Disabled, 0) mid-encoder on Apple Silicon so
      * QUERY_END / consecutive queries do not need to split the RenderPass. */
@@ -1693,7 +1693,7 @@ struct V2QueryPool {
 
     /* Tickets ended in the current open CB awaiting commit sig_val. */
     std::vector<uint32_t> pending_commit_tickets;
-    std::unordered_map<uint32_t, V2QueryRecord> records;
+    std::unordered_map<uint32_t, EngineQueryRecord> records;
 
     static bool isSampleTarget(uint32_t target) {
         return target == 0x8914u /* GL_SAMPLES_PASSED */ ||
@@ -1717,8 +1717,8 @@ struct V2QueryPool {
         return pass_has_vis_buffer;
     }
 
-    V2VisibilityBind takeForRenderPass(MTL::Device* device) {
-        V2VisibilityBind v;
+    EngineVisibilityBind takeForRenderPass(MTL::Device* device) {
+        EngineVisibilityBind v;
         std::lock_guard<std::mutex> lock(mutex);
         pass_has_vis_buffer = false;
         pass_armed_visibility = false;
@@ -1787,28 +1787,28 @@ struct V2QueryPool {
     }
 };
 
-V2QueryPool& v2QueryPool() {
-    static V2QueryPool* instance = new V2QueryPool();
+EngineQueryPool& engQueryPool() {
+    static EngineQueryPool* instance = new EngineQueryPool();
     return *instance;
 }
 
-static void v2QueryPoolOnCommandBufferCommitted(uint64_t sig_val) {
-    v2QueryPool().onCommandBufferCommitted(sig_val);
+static void engQueryPoolOnCommandBufferCommitted(uint64_t sig_val) {
+    engQueryPool().onCommandBufferCommitted(sig_val);
 }
 
-struct V2XfbControlState {
+struct EngineXfbControlState {
     std::mutex mutex;
     bool active = false;
     bool paused = false;
     uint32_t prim_mode = 0u;
 };
 
-V2XfbControlState& v2XfbControlState() {
-    static V2XfbControlState* instance = new V2XfbControlState();
+EngineXfbControlState& engXfbControlState() {
+    static EngineXfbControlState* instance = new EngineXfbControlState();
     return *instance;
 }
 
-void v2QueryControl(void* user,
+void engQueryControl(void* user,
                     MGLLoweredOpKind kind,
                     void* mtl_cb,
                     void* mtl_encoder,
@@ -1816,9 +1816,9 @@ void v2QueryControl(void* user,
                     uint32_t target,
                     uint32_t /*index*/) {
     auto* r = static_cast<mgl::Renderer*>(user);
-    V2QueryPool& pool = v2QueryPool();
+    EngineQueryPool& pool = engQueryPool();
 
-    if (V2QueryPool::isSampleTarget(target)) {
+    if (EngineQueryPool::isSampleTarget(target)) {
         if (kind == MGL_OP_QUERY_BEGIN) {
             bool arm_now = false;
             uint32_t arm_mode = 0u;
@@ -1833,8 +1833,8 @@ void v2QueryControl(void* user,
                         ? static_cast<uint32_t>(MTL::VisibilityResultModeCounting)
                         : static_cast<uint32_t>(MTL::VisibilityResultModeBoolean);
                 pool.active_sample_slots.clear();
-                V2QueryRecord& rec = pool.records[query_id];
-                rec = V2QueryRecord{};
+                EngineQueryRecord& rec = pool.records[query_id];
+                rec = EngineQueryRecord{};
                 rec.target = target;
                 rec.is_sample = true;
                 if (pool.pass_has_vis_buffer && mtl_encoder != nullptr && pool.vis_buf != nullptr) {
@@ -1857,7 +1857,7 @@ void v2QueryControl(void* user,
                 std::lock_guard<std::mutex> lock(pool.mutex);
                 disable_enc = pool.pass_armed_visibility && (mtl_encoder != nullptr);
                 pool.pass_armed_visibility = false;
-                V2QueryRecord& rec = pool.records[query_id];
+                EngineQueryRecord& rec = pool.records[query_id];
                 rec.target = target;
                 rec.is_sample = true;
                 rec.ended = true;
@@ -1897,11 +1897,11 @@ void v2QueryControl(void* user,
             pool.active_timer = true;
             pool.active_timer_ticket = query_id;
             pool.active_timer_start_ns = gpu_ts;
-            V2QueryRecord& rec = pool.records[query_id];
-            rec = V2QueryRecord{};
+            EngineQueryRecord& rec = pool.records[query_id];
+            rec = EngineQueryRecord{};
             rec.target = target;
         } else if (kind == MGL_OP_QUERY_END) {
-            V2QueryRecord& rec = pool.records[query_id];
+            EngineQueryRecord& rec = pool.records[query_id];
             rec.target = target;
             rec.ended = true;
             rec.committed = true;
@@ -1924,8 +1924,8 @@ void v2QueryControl(void* user,
             r->device->sampleTimestamps(&cpu_ts, &gpu_ts);
         }
         std::lock_guard<std::mutex> lock(pool.mutex);
-        V2QueryRecord& rec = pool.records[query_id];
-        rec = V2QueryRecord{};
+        EngineQueryRecord& rec = pool.records[query_id];
+        rec = EngineQueryRecord{};
         rec.target = target;
         rec.ended = true;
         rec.committed = true;
@@ -1934,8 +1934,8 @@ void v2QueryControl(void* user,
     }
 }
 
-void v2XfbControl(void* /*user*/, uint32_t pkt_kind, uint32_t prim_mode) {
-    V2XfbControlState& st = v2XfbControlState();
+void engXfbControl(void* /*user*/, uint32_t pkt_kind, uint32_t prim_mode) {
+    EngineXfbControlState& st = engXfbControlState();
     std::lock_guard<std::mutex> lock(st.mutex);
     switch (static_cast<MGLPacketKind>(pkt_kind)) {
     case MGL_PKT_XFB_BEGIN:
@@ -1959,32 +1959,32 @@ void v2XfbControl(void* /*user*/, uint32_t pkt_kind, uint32_t prim_mode) {
     }
 }
 
-static V2VisibilityBind v2TakeVisibility(MTL::Device* device) {
-    V2VisibilityBind v = v2QueryPool().takeForRenderPass(device);
+static EngineVisibilityBind engTakeVisibility(MTL::Device* device) {
+    EngineVisibilityBind v = engQueryPool().takeForRenderPass(device);
     if (v.active) return v;
     void *buf = nullptr;
-    if (mglRenderV2QueryVisibility(&buf, &v.mode, &v.offset) == 0 && buf) {
+    if (mglRenderQueryVisibility(&buf, &v.mode, &v.offset) == 0 && buf) {
         v.buf = static_cast<MTL::Buffer *>(buf);
         v.active = true;
     }
     return v;
 }
 
-static void v2AttachVisibility(MTL::RenderPassDescriptor *rp,
-                               const V2VisibilityBind &v) {
+static void engAttachVisibility(MTL::RenderPassDescriptor *rp,
+                               const EngineVisibilityBind &v) {
     if (v.active && rp)
         rp->setVisibilityResultBuffer(v.buf);
 }
 
-static void v2ArmVisibility(MTL::RenderCommandEncoder *enc,
-                            const V2VisibilityBind &v) {
+static void engArmVisibility(MTL::RenderCommandEncoder *enc,
+                            const EngineVisibilityBind &v) {
     if (v.active && enc) {
         enc->setVisibilityResultMode(
             static_cast<MTL::VisibilityResultMode>(v.mode), v.offset);
     }
 }
 
-static uint8_t v2PixelFormatColorKind(MTL::PixelFormat fmt) {
+static uint8_t engPixelFormatColorKind(MTL::PixelFormat fmt) {
     switch (fmt) {
     case MTL::PixelFormatR8Sint:
     case MTL::PixelFormatRG8Sint:
@@ -2012,7 +2012,7 @@ static uint8_t v2PixelFormatColorKind(MTL::PixelFormat fmt) {
     }
 }
 
-static MTL::ClearColor v2ClearColorFromPayload(const MGLPayloadClear* clr, uint32_t idx) {
+static MTL::ClearColor engClearColorFromPayload(const MGLPayloadClear* clr, uint32_t idx) {
     if (!clr || idx >= 8u) return MTL::ClearColor::Make(0.0, 0.0, 0.0, 0.0);
     if (clr->color_value_kind[idx] == 1u) {
         return MTL::ClearColor::Make(static_cast<double>(clr->icolor[idx][0]),
@@ -2030,7 +2030,7 @@ static MTL::ClearColor v2ClearColorFromPayload(const MGLPayloadClear* clr, uint3
                                  clr->color[idx][2], clr->color[idx][3]);
 }
 
-static int v2ColorAttForDrawSlot(const MGLBlockFramebuffer* fb, uint32_t slot) {
+static int engColorAttForDrawSlot(const MGLBlockFramebuffer* fb, uint32_t slot) {
     if (!fb) return -1;
     if (fb->is_default_fbo) return (slot == 0u) ? 0 : -1;
     if (fb->draw_buffer_count > 0u) {
@@ -2046,7 +2046,7 @@ static int v2ColorAttForDrawSlot(const MGLBlockFramebuffer* fb, uint32_t slot) {
         ? static_cast<int>(slot) : -1;
 }
 
-static MTL::PixelFormat v2LinearPixelFormat(MTL::PixelFormat pf) {
+static MTL::PixelFormat engLinearPixelFormat(MTL::PixelFormat pf) {
     switch (pf) {
         case MTL::PixelFormatRGBA8Unorm_sRGB: return MTL::PixelFormatRGBA8Unorm;
         case MTL::PixelFormatBGRA8Unorm_sRGB: return MTL::PixelFormatBGRA8Unorm;
@@ -2056,11 +2056,11 @@ static MTL::PixelFormat v2LinearPixelFormat(MTL::PixelFormat pf) {
     }
 }
 
-static MTL::Texture* v2RetainedColorAttachmentView(MTL::Texture* tex, bool force_linear) {
+static MTL::Texture* engRetainedColorAttachmentView(MTL::Texture* tex, bool force_linear) {
     if (!tex) return nullptr;
     if (force_linear) {
         const MTL::PixelFormat pf = tex->pixelFormat();
-        const MTL::PixelFormat lin = v2LinearPixelFormat(pf);
+        const MTL::PixelFormat lin = engLinearPixelFormat(pf);
         if (lin != pf) {
             if (MTL::Texture* view = tex->newTextureView(lin)) {
                 return view;
@@ -2071,14 +2071,14 @@ static MTL::Texture* v2RetainedColorAttachmentView(MTL::Texture* tex, bool force
     return tex;
 }
 
-static uint32_t v2MetalSlotForVertexBinding(uint32_t bidx, bool is_capture) {
+static uint32_t engMetalSlotForVertexBinding(uint32_t bidx, bool is_capture) {
     if (bidx < 12u) return 16u + bidx;
     if (is_capture) return 10u + (bidx - 12u); /* 10, 11, 12, 13 */
     if (bidx < 14u) return 16u + bidx;         /* 28, 29 */
     return (bidx == 14u) ? 13u : 12u;          /* 14->13, 15->12 */
 }
 
-static uint32_t v2LayeredLengthForTexture(MTL::Texture* tex, uint32_t level = 0u) {
+static uint32_t engLayeredLengthForTexture(MTL::Texture* tex, uint32_t level = 0u) {
     if (!tex) return 1u;
     if (tex->textureType() == MTL::TextureType3D) {
         uint32_t d = static_cast<uint32_t>(tex->depth()) >> level;
@@ -2090,16 +2090,16 @@ static uint32_t v2LayeredLengthForTexture(MTL::Texture* tex, uint32_t level = 0u
     return n > 0u ? n : 1u;
 }
 
-void* v2BeginRenderPassFB(void* user,
+void* engBeginRenderPassFB(void* user,
                           void* mtl_cb,
                           const MGLBlockFramebuffer* fb,
                           bool has_clear,
                           const MGLPayloadClear* clear_data) {
     auto* r = static_cast<mgl::Renderer*>(user);
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
-    if (!r || !r->v2Runtime || !cb || !fb) return nullptr;
-    V2AutoreleaseScope arp;
-    MGLResourceTable* res_tbl = mglV2RuntimeResources(r->v2Runtime);
+    if (!r || !r->runtime || !cb || !fb) return nullptr;
+    EngineAutoreleaseScope arp;
+    MGLResourceTable* res_tbl = mglRuntimeResources(r->runtime);
     if (!res_tbl) return nullptr;
 
     MTL::RenderPassDescriptor* rp = MTL::RenderPassDescriptor::alloc()->init();
@@ -2117,7 +2117,7 @@ void* v2BeginRenderPassFB(void* user,
         MTL::Texture* def_c = nullptr;
         MTL::Texture* def_d = nullptr;
         MTL::Texture* def_s = nullptr;
-        v2DefaultFBState().snapshot(def_c, def_d, def_s);
+        engDefaultFBState().snapshot(def_c, def_d, def_s);
         if (fb->color[0].texture_id != MGL_RESOURCE_ID_INVALID) {
             void* obj = mglResourceTableGetObject(res_tbl, fb->color[0].texture_id);
             if (obj) {
@@ -2129,14 +2129,14 @@ void* v2BeginRenderPassFB(void* user,
         if (def_c && (!def_d || !def_s ||
                       def_d->width() != def_c->width() ||
                       def_d->height() != def_c->height())) {
-            v2DefaultFBState().ensureDepthStencil(
+            engDefaultFBState().ensureDepthStencil(
                 r->device,
                 static_cast<uint32_t>(def_c->width()),
                 static_cast<uint32_t>(def_c->height()));
             MTL::Texture* nc = nullptr;
             MTL::Texture* nd = nullptr;
             MTL::Texture* ns = nullptr;
-            v2DefaultFBState().snapshot(nc, nd, ns);
+            engDefaultFBState().snapshot(nc, nd, ns);
             if (nc) nc->release();
             if (def_d) def_d->release();
             if (def_s) def_s->release();
@@ -2182,13 +2182,13 @@ void* v2BeginRenderPassFB(void* user,
             satt->setStoreAction(MTL::StoreActionStore);
             has_any_attachment = true;
         }
-        V2VisibilityBind vis;
-        if (has_any_attachment) vis = v2TakeVisibility(r->device);
-        v2AttachVisibility(rp, vis);
+        EngineVisibilityBind vis;
+        if (has_any_attachment) vis = engTakeVisibility(r->device);
+        engAttachVisibility(rp, vis);
         MTL::RenderCommandEncoder* enc = has_any_attachment ? cb->renderCommandEncoder(rp) : nullptr;
         if (enc) {
             enc->retain();
-            v2ArmVisibility(enc, vis);
+            engArmVisibility(enc, vis);
         }
         rp->release();
         if (def_c) def_c->release();
@@ -2199,7 +2199,7 @@ void* v2BeginRenderPassFB(void* user,
 
     bool has_any_color_slot = false;
     for (uint32_t slot = 0; slot < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++slot) {
-        const int att_idx = v2ColorAttForDrawSlot(fb, slot);
+        const int att_idx = engColorAttForDrawSlot(fb, slot);
         if (att_idx < 0) continue;
         MGLResourceId tex_id = fb->color[att_idx].texture_id;
         if (tex_id == MGL_RESOURCE_ID_INVALID) continue;
@@ -2208,19 +2208,19 @@ void* v2BeginRenderPassFB(void* user,
         auto* att = rp->colorAttachments()->object(slot);
         auto* raw_tex = static_cast<MTL::Texture*>(obj);
         const bool force_linear = (fb->color[att_idx].pad[1] & (1u << 1)) != 0u;
-        MTL::Texture* tex = v2RetainedColorAttachmentView(raw_tex, force_linear);
-        v2SetAttachmentTexture(att, tex, fb->color[att_idx].level,
+        MTL::Texture* tex = engRetainedColorAttachmentView(raw_tex, force_linear);
+        engSetAttachmentTexture(att, tex, fb->color[att_idx].level,
                                fb->color[att_idx].layered ? 0u : fb->color[att_idx].layer);
         if (tex->sampleCount() > pass_samples) pass_samples = static_cast<uint32_t>(tex->sampleCount());
         if (fb->color[att_idx].layered) {
-            const uint32_t n = v2LayeredLengthForTexture(tex, fb->color[att_idx].level);
+            const uint32_t n = engLayeredLengthForTexture(tex, fb->color[att_idx].level);
             if (n < layered_len) layered_len = n;
             any_layered = true;
         }
         if ((clr_mask & 0x4000u /* GL_COLOR_BUFFER_BIT */) &&
             (clear_data->color_buf_mask & (1u << att_idx))) {
             att->setLoadAction(MTL::LoadActionClear);
-            att->setClearColor(v2ClearColorFromPayload(clear_data, static_cast<uint32_t>(att_idx)));
+            att->setClearColor(engClearColorFromPayload(clear_data, static_cast<uint32_t>(att_idx)));
         } else {
             att->setLoadAction(MTL::LoadActionLoad);
         }
@@ -2237,11 +2237,11 @@ void* v2BeginRenderPassFB(void* user,
         if (obj) {
             auto* datt = rp->depthAttachment();
             auto* tex = static_cast<MTL::Texture*>(obj);
-            v2SetAttachmentTexture(datt, tex, fb->depth.level,
+            engSetAttachmentTexture(datt, tex, fb->depth.level,
                                    fb->depth.layered ? 0u : fb->depth.layer);
             if (tex->sampleCount() > pass_samples) pass_samples = static_cast<uint32_t>(tex->sampleCount());
             if (fb->depth.layered) {
-                const uint32_t n = v2LayeredLengthForTexture(tex, fb->depth.level);
+                const uint32_t n = engLayeredLengthForTexture(tex, fb->depth.level);
                 if (n < layered_len) layered_len = n;
                 any_layered = true;
             }
@@ -2263,11 +2263,11 @@ void* v2BeginRenderPassFB(void* user,
         if (obj) {
             auto* satt = rp->stencilAttachment();
             auto* tex = static_cast<MTL::Texture*>(obj);
-            v2SetAttachmentTexture(satt, tex, fb->stencil.level,
+            engSetAttachmentTexture(satt, tex, fb->stencil.level,
                                    fb->stencil.layered ? 0u : fb->stencil.layer);
             if (tex->sampleCount() > pass_samples) pass_samples = static_cast<uint32_t>(tex->sampleCount());
             if (fb->stencil.layered) {
-                const uint32_t n = v2LayeredLengthForTexture(tex, fb->stencil.level);
+                const uint32_t n = engLayeredLengthForTexture(tex, fb->stencil.level);
                 if (n < layered_len) layered_len = n;
                 any_layered = true;
             }
@@ -2298,7 +2298,7 @@ void* v2BeginRenderPassFB(void* user,
             while (s > 1u && !r->device->supportsTextureSampleCount(s)) s >>= 1u;
             pass_samples = s > 0u ? s : 1u;
         }
-        MTL::Texture* dummy = v2DepthOnlyColor(
+        MTL::Texture* dummy = engDepthOnlyColor(
             r->device, fb->width, fb->height, layered_len, pass_samples);
         if (dummy) {
             auto* att = rp->colorAttachments()->object(0);
@@ -2312,25 +2312,25 @@ void* v2BeginRenderPassFB(void* user,
     if (layered_len > 1u)
         rp->setRenderTargetArrayLength(layered_len);
 
-    V2VisibilityBind vis;
-    if (has_any_attachment) vis = v2TakeVisibility(r->device);
-    v2AttachVisibility(rp, vis);
+    EngineVisibilityBind vis;
+    if (has_any_attachment) vis = engTakeVisibility(r->device);
+    engAttachVisibility(rp, vis);
 
     MTL::RenderCommandEncoder* enc = nullptr;
     if (has_any_attachment) {
         enc = cb->renderCommandEncoder(rp);
         if (enc) {
             enc->retain();
-            v2ArmVisibility(enc, vis);
+            engArmVisibility(enc, vis);
         }
     }
     rp->release();
     return enc;
 }
 
-static MTL::Library* v2GetClearLibrary(MTL::Device* device) {
+static MTL::Library* engGetClearLibrary(MTL::Device* device) {
     if (!device) return nullptr;
-    V2PipelineCache& cache = v2PipelineCache();
+    EnginePipelineCache& cache = engPipelineCache();
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
         if (cache.clear_lib) return cache.clear_lib;
@@ -2341,7 +2341,7 @@ using namespace metal;
 struct ClearVertOut {
     float4 pos [[position]];
 };
-vertex ClearVertOut mgl_v2_clear_vs(uint vid [[vertex_id]],
+vertex ClearVertOut mgl_clear_vs(uint vid [[vertex_id]],
                                     constant float& clear_depth [[buffer(0)]]) {
     constexpr float2 pts[3] = {
         float2(-1.0, -1.0),
@@ -2352,13 +2352,13 @@ vertex ClearVertOut mgl_v2_clear_vs(uint vid [[vertex_id]],
     o.pos = float4(pts[vid], clear_depth, 1.0);
     return o;
 }
-fragment float4 mgl_v2_clear_fs_float(constant float4& c [[buffer(0)]]) {
+fragment float4 mgl_clear_fs_float(constant float4& c [[buffer(0)]]) {
     return c;
 }
-fragment int4 mgl_v2_clear_fs_sint(constant int4& c [[buffer(0)]]) {
+fragment int4 mgl_clear_fs_sint(constant int4& c [[buffer(0)]]) {
     return c;
 }
-fragment uint4 mgl_v2_clear_fs_uint(constant uint4& c [[buffer(0)]]) {
+fragment uint4 mgl_clear_fs_uint(constant uint4& c [[buffer(0)]]) {
     return c;
 }
 )";
@@ -2375,7 +2375,7 @@ fragment uint4 mgl_v2_clear_fs_uint(constant uint4& c [[buffer(0)]]) {
     return lib;
 }
 
-static MTL::RenderPipelineState* v2GetClearPSO(MTL::Device* device,
+static MTL::RenderPipelineState* engGetClearPSO(MTL::Device* device,
                                                MTL::PixelFormat color_fmt,
                                                MTL::PixelFormat depth_fmt,
                                                MTL::PixelFormat stencil_fmt,
@@ -2389,23 +2389,23 @@ static MTL::RenderPipelineState* v2GetClearPSO(MTL::Device* device,
         ((static_cast<uint64_t>(stencil_fmt) & 0xFFFFull) << 32) |
         ((static_cast<uint64_t>(sc) & 0xFFull) << 48) |
         ((static_cast<uint64_t>(color_wmask) & 0xFull) << 56);
-    V2PipelineCache& cache = v2PipelineCache();
+    EnginePipelineCache& cache = engPipelineCache();
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
         auto it = cache.clear_psos.find(key);
         if (it != cache.clear_psos.end()) return it->second;
     }
-    MTL::Library* lib = v2GetClearLibrary(device);
+    MTL::Library* lib = engGetClearLibrary(device);
     if (!lib) return nullptr;
     MTL::Function* vs = lib->newFunction(
-        NS::String::string("mgl_v2_clear_vs", NS::UTF8StringEncoding));
+        NS::String::string("mgl_clear_vs", NS::UTF8StringEncoding));
     if (!vs) return nullptr;
     MTL::Function* fs = nullptr;
     if (color_fmt != MTL::PixelFormatInvalid) {
-        const uint8_t kind = v2PixelFormatColorKind(color_fmt);
-        const char* fn_name = (kind == 1u) ? "mgl_v2_clear_fs_sint"
-                            : (kind == 2u) ? "mgl_v2_clear_fs_uint"
-                                           : "mgl_v2_clear_fs_float";
+        const uint8_t kind = engPixelFormatColorKind(color_fmt);
+        const char* fn_name = (kind == 1u) ? "mgl_clear_fs_sint"
+                            : (kind == 2u) ? "mgl_clear_fs_uint"
+                                           : "mgl_clear_fs_float";
         fs = lib->newFunction(NS::String::string(fn_name, NS::UTF8StringEncoding));
         if (!fs) {
             vs->release();
@@ -2439,7 +2439,7 @@ static MTL::RenderPipelineState* v2GetClearPSO(MTL::Device* device,
     if (stencil_fmt != MTL::PixelFormatInvalid) {
         desc->setStencilAttachmentPixelFormat(stencil_fmt);
     }
-    MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
+    MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
     MTL::RenderPipelineState* pso = nullptr;
     NS::Error* err = nullptr;
     if (archive) {
@@ -2452,7 +2452,7 @@ static MTL::RenderPipelineState* v2GetClearPSO(MTL::Device* device,
         err = nullptr;
         pso = device->newRenderPipelineState(desc, &err);
         if (pso && archive_miss) {
-            v2BinaryArchiveCache().addRender(desc);
+            engBinaryArchiveCache().addRender(desc);
         }
     }
     desc->release();
@@ -2469,7 +2469,7 @@ static MTL::RenderPipelineState* v2GetClearPSO(MTL::Device* device,
     return pso;
 }
 
-static MTL::DepthStencilState* v2GetClearDSS(MTL::Device* device,
+static MTL::DepthStencilState* engGetClearDSS(MTL::Device* device,
                                              bool write_depth,
                                              bool write_stencil,
                                              uint8_t stencil_wmask) {
@@ -2478,7 +2478,7 @@ static MTL::DepthStencilState* v2GetClearDSS(MTL::Device* device,
         (write_depth ? 1u : 0u) |
         (write_stencil ? 2u : 0u) |
         (static_cast<uint32_t>(stencil_wmask) << 8);
-    V2PipelineCache& cache = v2PipelineCache();
+    EnginePipelineCache& cache = engPipelineCache();
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
         auto it = cache.clear_ds_states.find(key);
@@ -2515,7 +2515,7 @@ static MTL::DepthStencilState* v2GetClearDSS(MTL::Device* device,
     return ds;
 }
 
-static void v2ClearSliceRange(MTL::Texture* tex,
+static void engClearSliceRange(MTL::Texture* tex,
                               uint32_t level,
                               uint32_t base_layer,
                               bool layered,
@@ -2532,7 +2532,7 @@ static void v2ClearSliceRange(MTL::Texture* tex,
             const uint32_t d = static_cast<uint32_t>(tex->depth() >> level);
             out_count = d ? d : 1u;
         } else {
-            out_count = v2LayeredLengthForTexture(tex);
+            out_count = engLayeredLengthForTexture(tex);
         }
     } else if (fb_samples > 1u && tt == MTL::TextureType2DArray &&
                tex->sampleCount() == 1u) {
@@ -2545,26 +2545,26 @@ static void v2ClearSliceRange(MTL::Texture* tex,
     }
 }
 
-void v2ClearRectCB(void* user,
+void engClearRectCB(void* user,
                    void* mtl_cb,
                    const MGLBlockFramebuffer* fb,
                    const MGLPayloadClear* clr) {
     auto* r = static_cast<mgl::Renderer*>(user);
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
-    if (!r || !r->device || !r->v2Runtime || !cb || !fb || !clr) return;
-    V2AutoreleaseScope arp;
-    MGLResourceTable* res_tbl = mglV2RuntimeResources(r->v2Runtime);
+    if (!r || !r->device || !r->runtime || !cb || !fb || !clr) return;
+    EngineAutoreleaseScope arp;
+    MGLResourceTable* res_tbl = mglRuntimeResources(r->runtime);
     if (!res_tbl) return;
 
     MTL::Texture* def_c = nullptr;
     MTL::Texture* def_d = nullptr;
     MTL::Texture* def_s = nullptr;
     if (fb->is_default_fbo) {
-        v2DefaultFBState().snapshot(def_c, def_d, def_s);
+        engDefaultFBState().snapshot(def_c, def_d, def_s);
         if (def_c && (!def_d || !def_s ||
                       def_d->width() != def_c->width() ||
                       def_d->height() != def_c->height())) {
-            v2DefaultFBState().ensureDepthStencil(
+            engDefaultFBState().ensureDepthStencil(
                 r->device,
                 static_cast<uint32_t>(def_c->width()),
                 static_cast<uint32_t>(def_c->height()));
@@ -2572,7 +2572,7 @@ void v2ClearRectCB(void* user,
             if (def_d) def_d->release();
             if (def_s) def_s->release();
             def_c = def_d = def_s = nullptr;
-            v2DefaultFBState().snapshot(def_c, def_d, def_s);
+            engDefaultFBState().snapshot(def_c, def_d, def_s);
         }
     }
 
@@ -2681,7 +2681,7 @@ void v2ClearRectCB(void* user,
                 const bool force_linear = !fb->is_default_fbo
                     ? ((fb->color[single_ci].pad[1] & (1u << 1)) != 0u)
                     : ((fb->color[0].pad[1] & (1u << 1)) != 0u);
-                MTL::Texture* cview = v2RetainedColorAttachmentView(ctex, force_linear);
+                MTL::Texture* cview = engRetainedColorAttachmentView(ctex, force_linear);
                 if (cview) {
                     const uint32_t ref_level = dtex ? d_level : s_level;
                     const uint32_t ref_layer = dtex ? d_layer : s_layer;
@@ -2697,8 +2697,8 @@ void v2ClearRectCB(void* user,
                     uint32_t c_sstart = 0u, c_scount = 1u;
                     uint32_t ds_sstart = 0u, ds_scount = 1u;
                     const uint32_t sample_cnt = (*fb).samples;
-                    v2ClearSliceRange(cview, c_level, c_layer, c_layered, sample_cnt, c_sstart, c_scount);
-                    v2ClearSliceRange(ref_ds, ref_level, ref_layer, ref_layered, sample_cnt, ds_sstart, ds_scount);
+                    engClearSliceRange(cview, c_level, c_layer, c_layered, sample_cnt, c_sstart, c_scount);
+                    engClearSliceRange(ref_ds, ref_level, ref_layer, ref_layered, sample_cnt, ds_sstart, ds_scount);
                     if (c_tw == ds_tw && c_th == ds_th &&
                         cview->sampleCount() == ref_ds->sampleCount() &&
                         c_scount == ds_scount) {
@@ -2710,15 +2710,15 @@ void v2ClearRectCB(void* user,
                             const uint8_t wmask = clr->color_write_mask[single_ci] & 0xFu;
                             const MTL::PixelFormat dfmt = dtex ? dtex->pixelFormat() : MTL::PixelFormatInvalid;
                             const MTL::PixelFormat sfmt = stex ? stex->pixelFormat() : MTL::PixelFormatInvalid;
-                            MTL::RenderPipelineState* pso = v2GetClearPSO(
+                            MTL::RenderPipelineState* pso = engGetClearPSO(
                                 r->device, cview->pixelFormat(), dfmt, sfmt,
                                 static_cast<uint32_t>(cview->sampleCount()), wmask);
-                            MTL::DepthStencilState* dss = v2GetClearDSS(
+                            MTL::DepthStencilState* dss = engGetClearDSS(
                                 r->device, dtex != nullptr, stex != nullptr,
                                 static_cast<uint8_t>(clr->stencil_write_mask & 0xFFu));
                             if (pso && dss) {
                                 alignas(16) uint8_t cbytes[16];
-                                const uint8_t fmt_kind = v2PixelFormatColorKind(cview->pixelFormat());
+                                const uint8_t fmt_kind = engPixelFormatColorKind(cview->pixelFormat());
                                 if (fmt_kind == 1u) {
                                     int32_t iv[4];
                                     if (clr->color_value_kind[single_ci] == 1u) {
@@ -2748,19 +2748,19 @@ void v2ClearRectCB(void* user,
                                         MTL::RenderPassDescriptor::alloc()->init();
                                     if (!rp) break;
                                     auto* ca = rp->colorAttachments()->object(0);
-                                    v2SetAttachmentTexture(ca, cview, c_level, c_sstart + s);
+                                    engSetAttachmentTexture(ca, cview, c_level, c_sstart + s);
                                     ca->setLoadAction(MTL::LoadActionLoad);
                                     ca->setStoreAction(MTL::StoreActionStore);
                                     if (dtex) {
                                         auto* da = rp->depthAttachment();
-                                        v2SetAttachmentTexture(da, dtex, d_level,
+                                        engSetAttachmentTexture(da, dtex, d_level,
                                                                d_layered ? (ds_sstart + s) : (d_layer + s));
                                         da->setLoadAction(MTL::LoadActionLoad);
                                         da->setStoreAction(MTL::StoreActionStore);
                                     }
                                     if (stex) {
                                         auto* sa = rp->stencilAttachment();
-                                        v2SetAttachmentTexture(sa, stex, s_level,
+                                        engSetAttachmentTexture(sa, stex, s_level,
                                                                s_layered ? (ds_sstart + s) : (s_layer + s));
                                         sa->setLoadAction(MTL::LoadActionLoad);
                                         sa->setStoreAction(MTL::StoreActionStore);
@@ -2829,7 +2829,7 @@ void v2ClearRectCB(void* user,
             const bool force_linear = !fb->is_default_fbo
                 ? ((fb->color[ci].pad[1] & (1u << 1)) != 0u)
                 : ((fb->color[0].pad[1] & (1u << 1)) != 0u);
-            MTL::Texture* cview = v2RetainedColorAttachmentView(ctex, force_linear);
+            MTL::Texture* cview = engRetainedColorAttachmentView(ctex, force_linear);
             if (!cview) continue;
             const uint32_t tw = static_cast<uint32_t>(cview->width() >> level)
                                     ? static_cast<uint32_t>(cview->width() >> level)
@@ -2840,14 +2840,14 @@ void v2ClearRectCB(void* user,
             MTL::ScissorRect sc{};
             if (!computeScissor(tw, th, sc)) { cview->release(); continue; }
 
-            MTL::RenderPipelineState* pso = v2GetClearPSO(
+            MTL::RenderPipelineState* pso = engGetClearPSO(
                 r->device, cview->pixelFormat(),
                 MTL::PixelFormatInvalid, MTL::PixelFormatInvalid,
                 static_cast<uint32_t>(cview->sampleCount()), wmask);
             if (!pso) { cview->release(); continue; }
 
             alignas(16) uint8_t cbytes[16];
-            const uint8_t fmt_kind = v2PixelFormatColorKind(cview->pixelFormat());
+            const uint8_t fmt_kind = engPixelFormatColorKind(cview->pixelFormat());
             if (fmt_kind == 1u) {
                 int32_t iv[4];
                 if (clr->color_value_kind[ci] == 1u) {
@@ -2874,7 +2874,7 @@ void v2ClearRectCB(void* user,
 
             uint32_t slice_start = 0u, slice_count = 1u;
             const uint32_t sample_cnt = (*fb).samples;
-            v2ClearSliceRange(cview, level, layer, layered, sample_cnt,
+            engClearSliceRange(cview, level, layer, layered, sample_cnt,
                               slice_start, slice_count);
             const float clear_z = 0.0f;
             for (uint32_t s = 0u; s < slice_count; ++s) {
@@ -2882,7 +2882,7 @@ void v2ClearRectCB(void* user,
                     MTL::RenderPassDescriptor::alloc()->init();
                 if (!rp) break;
                 auto* ca = rp->colorAttachments()->object(0);
-                v2SetAttachmentTexture(ca, cview, level, slice_start + s);
+                engSetAttachmentTexture(ca, cview, level, slice_start + s);
                 ca->setLoadAction(MTL::LoadActionLoad);
                 ca->setStoreAction(MTL::StoreActionStore);
                 MTL::RenderCommandEncoder* enc = cb->renderCommandEncoder(rp);
@@ -2953,16 +2953,16 @@ void v2ClearRectCB(void* user,
             if (computeScissor(tw, th, sc)) {
                 const MTL::PixelFormat dfmt = dtex ? dtex->pixelFormat() : MTL::PixelFormatInvalid;
                 const MTL::PixelFormat sfmt = stex ? stex->pixelFormat() : MTL::PixelFormatInvalid;
-                MTL::RenderPipelineState* pso = v2GetClearPSO(
+                MTL::RenderPipelineState* pso = engGetClearPSO(
                     r->device, MTL::PixelFormatInvalid, dfmt, sfmt,
                     static_cast<uint32_t>(ref_tex->sampleCount()), 0u);
-                MTL::DepthStencilState* dss = v2GetClearDSS(
+                MTL::DepthStencilState* dss = engGetClearDSS(
                     r->device, dtex != nullptr, stex != nullptr,
                     static_cast<uint8_t>(clr->stencil_write_mask & 0xFFu));
                 if (pso && dss) {
                     uint32_t slice_start = 0u, slice_count = 1u;
                     const uint32_t sample_cnt = (*fb).samples;
-                    v2ClearSliceRange(ref_tex, ref_level, ref_layer, ref_layered, sample_cnt,
+                    engClearSliceRange(ref_tex, ref_level, ref_layer, ref_layered, sample_cnt,
                                       slice_start, slice_count);
                     const float clear_z = static_cast<float>(clr->depth);
                     for (uint32_t s = 0u; s < slice_count; ++s) {
@@ -2971,14 +2971,14 @@ void v2ClearRectCB(void* user,
                         if (!rp) break;
                         if (dtex) {
                             auto* da = rp->depthAttachment();
-                            v2SetAttachmentTexture(da, dtex, d_level,
+                            engSetAttachmentTexture(da, dtex, d_level,
                                                    d_layered ? (slice_start + s) : (d_layer + s));
                             da->setLoadAction(MTL::LoadActionLoad);
                             da->setStoreAction(MTL::StoreActionStore);
                         }
                         if (stex) {
                             auto* sa = rp->stencilAttachment();
-                            v2SetAttachmentTexture(sa, stex, s_level,
+                            engSetAttachmentTexture(sa, stex, s_level,
                                                    s_layered ? (slice_start + s) : (s_layer + s));
                             sa->setLoadAction(MTL::LoadActionLoad);
                             sa->setStoreAction(MTL::StoreActionStore);
@@ -3012,19 +3012,19 @@ void v2ClearRectCB(void* user,
     if (def_s) def_s->release();
 }
 
-void* v2BeginComputePass(void* /*user*/, void* mtl_cb) {
+void* engBeginComputePass(void* /*user*/, void* mtl_cb) {
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
     if (!cb) return nullptr;
-    V2AutoreleaseScope arp;
+    EngineAutoreleaseScope arp;
     MTL::ComputeCommandEncoder* enc = cb->computeCommandEncoder();
     if (enc) enc->retain();
     return enc;
 }
 
-void* v2BeginBlitPass(void* /*user*/, void* mtl_cb) {
+void* engBeginBlitPass(void* /*user*/, void* mtl_cb) {
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
     if (!cb) return nullptr;
-    V2AutoreleaseScope arp;
+    EngineAutoreleaseScope arp;
     MTL::BlitCommandEncoder* enc = cb->blitCommandEncoder();
     if (enc) enc->retain();
     return enc;
@@ -3033,7 +3033,7 @@ void* v2BeginBlitPass(void* /*user*/, void* mtl_cb) {
 /* Emulated multisample storage is a texture2d_array: slice = sample.
  * A render pass attaches only the base slice, so the other samples stay
  * empty unless we either run a per-sample loop or broadcast slice 0. */
-static bool v2IsEmulatedMSTexture(MTL::Texture* tex,
+static bool engIsEmulatedMSTexture(MTL::Texture* tex,
                                   uint32_t samples,
                                   uint32_t base_slice) {
     return tex && samples > 1u &&
@@ -3042,7 +3042,7 @@ static bool v2IsEmulatedMSTexture(MTL::Texture* tex,
            base_slice + samples <= static_cast<uint32_t>(tex->arrayLength());
 }
 
-static uint32_t v2ClampSupportedSampleCount(MTL::Device* device, uint32_t samples) {
+static uint32_t engClampSupportedSampleCount(MTL::Device* device, uint32_t samples) {
     if (samples <= 1u) return 1u;
     if (!device) return samples;
     uint32_t s = samples;
@@ -3050,66 +3050,66 @@ static uint32_t v2ClampSupportedSampleCount(MTL::Device* device, uint32_t sample
     return s > 0u ? s : 1u;
 }
 
-struct V2PendingMSEntry {
+struct EnginePendingMSEntry {
     MTL::Texture* tex = nullptr;
     uint32_t base_slice = 0u;
     uint32_t level = 0u;
     uint32_t samples = 1u;
 };
 
-struct V2PendingMSPlanes {
+struct EnginePendingMSPlanes {
     MTL::CommandBuffer* cb = nullptr;
-    V2PendingMSEntry entries[MGL_ABI_MAX_COLOR_ATTACHMENTS + 2u];
+    EnginePendingMSEntry entries[MGL_ABI_MAX_COLOR_ATTACHMENTS + 2u];
     uint32_t count = 0u;
 };
-static V2PendingMSPlanes g_v2_pending_ms;
+static EnginePendingMSPlanes g_pending_ms;
 
-static void v2ClearPendingMSPlanes() {
-    for (uint32_t i = 0u; i < g_v2_pending_ms.count; ++i) {
-        if (g_v2_pending_ms.entries[i].tex) {
-            g_v2_pending_ms.entries[i].tex->release();
-            g_v2_pending_ms.entries[i].tex = nullptr;
+static void engClearPendingMSPlanes() {
+    for (uint32_t i = 0u; i < g_pending_ms.count; ++i) {
+        if (g_pending_ms.entries[i].tex) {
+            g_pending_ms.entries[i].tex->release();
+            g_pending_ms.entries[i].tex = nullptr;
         }
     }
-    g_v2_pending_ms.cb = nullptr;
-    g_v2_pending_ms.count = 0u;
+    g_pending_ms.cb = nullptr;
+    g_pending_ms.count = 0u;
 }
 
-static void v2AddPendingMSEntry(MTL::CommandBuffer* cb,
+static void engAddPendingMSEntry(MTL::CommandBuffer* cb,
                                 MTL::Texture* tex,
                                 uint32_t base_slice,
                                 uint32_t level,
                                 uint32_t samples) {
-    if (!cb || !v2IsEmulatedMSTexture(tex, samples, base_slice)) return;
-    if (g_v2_pending_ms.cb != cb) {
-        v2ClearPendingMSPlanes();
-        g_v2_pending_ms.cb = cb;
+    if (!cb || !engIsEmulatedMSTexture(tex, samples, base_slice)) return;
+    if (g_pending_ms.cb != cb) {
+        engClearPendingMSPlanes();
+        g_pending_ms.cb = cb;
     }
-    for (uint32_t i = 0u; i < g_v2_pending_ms.count; ++i) {
-        const auto& e = g_v2_pending_ms.entries[i];
+    for (uint32_t i = 0u; i < g_pending_ms.count; ++i) {
+        const auto& e = g_pending_ms.entries[i];
         if (e.tex == tex && e.base_slice == base_slice && e.level == level) {
-            if (samples > g_v2_pending_ms.entries[i].samples)
-                g_v2_pending_ms.entries[i].samples = samples;
+            if (samples > g_pending_ms.entries[i].samples)
+                g_pending_ms.entries[i].samples = samples;
             return;
         }
     }
-    if (g_v2_pending_ms.count >= MGL_ABI_MAX_COLOR_ATTACHMENTS + 2u) return;
+    if (g_pending_ms.count >= MGL_ABI_MAX_COLOR_ATTACHMENTS + 2u) return;
     tex->retain();
-    g_v2_pending_ms.entries[g_v2_pending_ms.count++] =
-        V2PendingMSEntry{tex, base_slice, level, samples};
+    g_pending_ms.entries[g_pending_ms.count++] =
+        EnginePendingMSEntry{tex, base_slice, level, samples};
 }
 
-void v2NoteEmulatedMSColor(void* command_buffer,
+void engNoteEmulatedMSColor(void* command_buffer,
                          const void* texture,
                          uint32_t base_slice,
                          uint32_t samples) {
-    v2ClearPendingMSPlanes();
+    engClearPendingMSPlanes();
     auto* tex = const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(texture));
-    v2AddPendingMSEntry(static_cast<MTL::CommandBuffer*>(command_buffer),
+    engAddPendingMSEntry(static_cast<MTL::CommandBuffer*>(command_buffer),
                         tex, base_slice, 0u, samples);
 }
 
-void v2NoteEmulatedMSFramebuffer(void* command_buffer,
+void engNoteEmulatedMSFramebuffer(void* command_buffer,
                                  void* resources_tbl,
                                  const void* fb_block,
                                  uint32_t color_mask,
@@ -3126,28 +3126,28 @@ void v2NoteEmulatedMSFramebuffer(void* command_buffer,
         if ((eff_cmask & (1u << i)) == 0u) continue;
         if (fb->color[i].layered || fb->color[i].texture_id == MGL_RESOURCE_ID_INVALID) continue;
         if (void* obj = mglResourceTableGetObject(res_tbl, fb->color[i].texture_id)) {
-            v2AddPendingMSEntry(cb, static_cast<MTL::Texture*>(obj),
+            engAddPendingMSEntry(cb, static_cast<MTL::Texture*>(obj),
                                 fb->color[i].layer, fb->color[i].level, samples);
         }
     }
     if (note_depth && !fb->depth.layered && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
         if (void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id)) {
-            v2AddPendingMSEntry(cb, static_cast<MTL::Texture*>(obj),
+            engAddPendingMSEntry(cb, static_cast<MTL::Texture*>(obj),
                                 fb->depth.layer, fb->depth.level, samples);
         }
     }
     if (note_stencil && !fb->stencil.layered && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
         if (void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id)) {
-            v2AddPendingMSEntry(cb, static_cast<MTL::Texture*>(obj),
+            engAddPendingMSEntry(cb, static_cast<MTL::Texture*>(obj),
                                 fb->stencil.layer, fb->stencil.level, samples);
         }
     }
 }
 
-void v2FlushEmulatedMSColor(void* command_buffer) {
-    V2PendingMSPlanes pending = g_v2_pending_ms;
-    g_v2_pending_ms.cb = nullptr;
-    g_v2_pending_ms.count = 0u;
+void engFlushEmulatedMSColor(void* command_buffer) {
+    EnginePendingMSPlanes pending = g_pending_ms;
+    g_pending_ms.cb = nullptr;
+    g_pending_ms.count = 0u;
     auto release_all = [&]() {
         for (uint32_t i = 0u; i < pending.count; ++i) {
             if (pending.entries[i].tex) pending.entries[i].tex->release();
@@ -3157,7 +3157,7 @@ void v2FlushEmulatedMSColor(void* command_buffer) {
         release_all();
         return;
     }
-    V2AutoreleaseScope arp;
+    EngineAutoreleaseScope arp;
     MTL::BlitCommandEncoder* enc = pending.cb->blitCommandEncoder();
     if (!enc) {
         release_all();
@@ -3186,7 +3186,7 @@ void v2FlushEmulatedMSColor(void* command_buffer) {
     release_all();
 }
 
-int v2FramebufferIsEmulatedMS(void* resources_tbl, const void* fb_block) {
+int engFramebufferIsEmulatedMS(void* resources_tbl, const void* fb_block) {
     if (!resources_tbl || !fb_block) return 0;
     auto* res_tbl = static_cast<MGLResourceTable*>(resources_tbl);
     const auto* fb = static_cast<const MGLBlockFramebuffer*>(fb_block);
@@ -3196,26 +3196,26 @@ int v2FramebufferIsEmulatedMS(void* resources_tbl, const void* fb_block) {
         if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
         if (fb->color[i].texture_id == MGL_RESOURCE_ID_INVALID) continue;
         if (void* obj = mglResourceTableGetObject(res_tbl, fb->color[i].texture_id)) {
-            if (v2IsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->color[i].layer))
+            if (engIsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->color[i].layer))
                 return 1;
         }
     }
     if (fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
         if (void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id)) {
-            if (v2IsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->depth.layer))
+            if (engIsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->depth.layer))
                 return 1;
         }
     }
     if (fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
         if (void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id)) {
-            if (v2IsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->stencil.layer))
+            if (engIsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->stencil.layer))
                 return 1;
         }
     }
     return 0;
 }
 
-void v2FramebufferShiftSampleSlice(void* resources_tbl,
+void engFramebufferShiftSampleSlice(void* resources_tbl,
                                    void* fb_block_inout,
                                    uint32_t sample_slice) {
     if (!resources_tbl || !fb_block_inout || sample_slice == 0u) return;
@@ -3227,36 +3227,36 @@ void v2FramebufferShiftSampleSlice(void* resources_tbl,
         if ((fb->color_attachment_mask & (1u << i)) == 0u) continue;
         if (fb->color[i].layered || fb->color[i].texture_id == MGL_RESOURCE_ID_INVALID) continue;
         if (void* obj = mglResourceTableGetObject(res_tbl, fb->color[i].texture_id)) {
-            if (v2IsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->color[i].layer))
+            if (engIsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->color[i].layer))
                 fb->color[i].layer += sample_slice;
         }
     }
     if (!fb->depth.layered && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
         if (void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id)) {
-            if (v2IsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->depth.layer))
+            if (engIsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->depth.layer))
                 fb->depth.layer += sample_slice;
         }
     }
     if (!fb->stencil.layered && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
         if (void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id)) {
-            if (v2IsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->stencil.layer))
+            if (engIsEmulatedMSTexture(static_cast<MTL::Texture*>(obj), samples, fb->stencil.layer))
                 fb->stencil.layer += sample_slice;
         }
     }
 }
 
-static MTL::Texture* v2CopyMSPlanesForPostDepth(MTL::BlitCommandEncoder* blit,
+static MTL::Texture* engCopyMSPlanesForPostDepth(MTL::BlitCommandEncoder* blit,
                                                 MTL::Texture* src,
                                                 uint32_t base_slice,
                                                 uint32_t level,
                                                 uint32_t samples,
                                                 bool stencil_view) {
-    if (!blit || !v2IsEmulatedMSTexture(src, samples, base_slice)) return nullptr;
+    if (!blit || !engIsEmulatedMSTexture(src, samples, base_slice)) return nullptr;
     NS::UInteger w = src->width() >> level;
     NS::UInteger h = src->height() >> level;
     if (w == 0u) w = 1u;
     if (h == 0u) h = 1u;
-    MTL::Texture* copy = v2ScratchTexturePool().acquire(
+    MTL::Texture* copy = engScratchTexturePool().acquire(
         src->device(),
         MTL::TextureType2DArray,
         src->pixelFormat(),
@@ -3286,7 +3286,7 @@ static MTL::Texture* v2CopyMSPlanesForPostDepth(MTL::BlitCommandEncoder* blit,
     return copy;
 }
 
-void v2PostDepthSnapshotBegin(void* command_buffer,
+void engPostDepthSnapshotBegin(void* command_buffer,
                               void* resources_tbl,
                               const void* fb_block,
                               void** out_depth_snap,
@@ -3305,23 +3305,23 @@ void v2PostDepthSnapshotBegin(void* command_buffer,
     if (!fb->depth.layered && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
         if (void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id)) {
             auto* t = static_cast<MTL::Texture*>(obj);
-            if (v2IsEmulatedMSTexture(t, samples, fb->depth.layer)) dtex = t;
+            if (engIsEmulatedMSTexture(t, samples, fb->depth.layer)) dtex = t;
         }
     }
     if (!fb->stencil.layered && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
         if (void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id)) {
             auto* t = static_cast<MTL::Texture*>(obj);
-            if (v2IsEmulatedMSTexture(t, samples, fb->stencil.layer)) stex = t;
+            if (engIsEmulatedMSTexture(t, samples, fb->stencil.layer)) stex = t;
         }
     }
     if (!dtex && !stex) return;
 
-    V2AutoreleaseScope arp;
+    EngineAutoreleaseScope arp;
     MTL::BlitCommandEncoder* blit = cb->blitCommandEncoder();
     if (!blit) return;
     MTL::Texture* depth_copy = nullptr;
     if (dtex && out_depth_snap) {
-        depth_copy = v2CopyMSPlanesForPostDepth(
+        depth_copy = engCopyMSPlanesForPostDepth(
             blit, dtex, fb->depth.layer, fb->depth.level, samples, false);
         *out_depth_snap = depth_copy;
     }
@@ -3340,14 +3340,14 @@ void v2PostDepthSnapshotBegin(void* command_buffer,
                 *out_stencil_snap = depth_copy;
             }
         } else {
-            *out_stencil_snap = v2CopyMSPlanesForPostDepth(
+            *out_stencil_snap = engCopyMSPlanesForPostDepth(
                 blit, stex, fb->stencil.layer, fb->stencil.level, samples, true);
         }
     }
     blit->endEncoding();
 }
 
-static MTL::Texture* v2GetPostDepthFallbackTexture(MTL::Device* device, bool is_stencil) {
+static MTL::Texture* engGetPostDepthFallbackTexture(MTL::Device* device, bool is_stencil) {
     static std::mutex s_mu;
     static MTL::Texture* s_depth_fb = nullptr;
     static MTL::Texture* s_stencil_fb = nullptr;
@@ -3372,7 +3372,7 @@ static MTL::Texture* v2GetPostDepthFallbackTexture(MTL::Device* device, bool is_
     return slot;
 }
 
-void v2PostDepthBind(void* mtl_renc,
+void engPostDepthBind(void* mtl_renc,
                      void* depth_snap,
                      void* stencil_snap,
                      const void* ds_block,
@@ -3402,14 +3402,14 @@ void v2PostDepthBind(void* mtl_renc,
         gl_order,
     };
     MTL::Device* dev = renc->device();
-    if (!dtex) dtex = v2GetPostDepthFallbackTexture(dev, false);
-    if (!stex) stex = v2GetPostDepthFallbackTexture(dev, true);
+    if (!dtex) dtex = engGetPostDepthFallbackTexture(dev, false);
+    if (!stex) stex = engGetPostDepthFallbackTexture(dev, true);
     if (dtex) renc->setFragmentTexture(dtex, kMGLPostDepthTextureIndex);
     if (stex) renc->setFragmentTexture(stex, kMGLPostStencilTextureIndex);
     renc->setFragmentBytes(params, sizeof(params), kMGLPostDepthParamsBufferIndex);
 }
 
-void v2PostDepthSnapshotEnd(void* depth_snap, void* stencil_snap) {
+void engPostDepthSnapshotEnd(void* depth_snap, void* stencil_snap) {
     auto* d = static_cast<MTL::Texture*>(depth_snap);
     auto* s = static_cast<MTL::Texture*>(stencil_snap);
     if (s) {
@@ -3419,23 +3419,23 @@ void v2PostDepthSnapshotEnd(void* depth_snap, void* stencil_snap) {
             const bool same_as_depth = (parent == d);
             if (!same_as_depth) parent->retain();
             s->release();
-            if (!same_as_depth) v2ScratchTexturePool().recycle(parent);
+            if (!same_as_depth) engScratchTexturePool().recycle(parent);
         } else {
-            v2ScratchTexturePool().recycle(s);
+            engScratchTexturePool().recycle(s);
         }
     }
-    if (d) v2ScratchTexturePool().recycle(d);
+    if (d) engScratchTexturePool().recycle(d);
 }
 
-void v2EndPass(void* /*user*/, MGLPassKind kind, void* mtl_encoder) {
+void engEndPass(void* /*user*/, MGLPassKind kind, void* mtl_encoder) {
     if (!mtl_encoder) return;
-    V2AutoreleaseScope arp;
+    EngineAutoreleaseScope arp;
     switch (kind) {
     case MGL_PASS_RENDER: {
         auto* enc = static_cast<MTL::RenderCommandEncoder*>(mtl_encoder);
         enc->endEncoding();
         enc->release();
-        v2QueryPool().onRenderPassEnded();
+        engQueryPool().onRenderPassEnded();
         break;
     }
     case MGL_PASS_COMPUTE: {
@@ -3456,7 +3456,7 @@ void v2EndPass(void* /*user*/, MGLPassKind kind, void* mtl_encoder) {
     }
 }
 
-void v2EmitBarrier(void* /*user*/,
+void engEmitBarrier(void* /*user*/,
                    MGLPassKind kind,
                    void* mtl_encoder,
                    bool buffers,
@@ -3476,7 +3476,7 @@ void v2EmitBarrier(void* /*user*/,
     }
 }
 
-void v2BlitCopyBuffer(void* /*user*/,
+void engBlitCopyBuffer(void* /*user*/,
                       void* mtl_blit_encoder,
                       const void* src_mtl,
                       uint64_t src_off,
@@ -3492,7 +3492,7 @@ void v2BlitCopyBuffer(void* /*user*/,
                         static_cast<NS::UInteger>(size));
 }
 
-void v2BlitUpdateTexture(void* /*user*/,
+void engBlitUpdateTexture(void* /*user*/,
                          void* mtl_blit_encoder,
                          const void* src_buf_mtl,
                          uint64_t src_off,
@@ -3526,7 +3526,7 @@ void v2BlitUpdateTexture(void* /*user*/,
                         MTL::Origin::Make(x, y, z));
 }
 
-void v2BlitGenerateMipmaps(void* /*user*/,
+void engBlitGenerateMipmaps(void* /*user*/,
                            void* mtl_blit_encoder,
                            const void* tex_mtl) {
     if (!mtl_blit_encoder || !tex_mtl) return;
@@ -3534,19 +3534,19 @@ void v2BlitGenerateMipmaps(void* /*user*/,
     enc->generateMipmaps(const_cast<MTL::Texture*>(static_cast<const MTL::Texture*>(tex_mtl)));
 }
 
-struct V2ScaledBlitParams {
+struct EngineScaledBlitParams {
     float uvRect[4];
     float forceOpaqueAlpha;
     float _align_pad[3];
     float _padding[4];
 };
-static_assert(sizeof(V2ScaledBlitParams) == 48u, "MSL float3 alignment");
+static_assert(sizeof(EngineScaledBlitParams) == 48u, "MSL float3 alignment");
 
-MTL::RenderPipelineState* v2GetScaledBlitPSO(MTL::Device* device,
+MTL::RenderPipelineState* engGetScaledBlitPSO(MTL::Device* device,
                                              MTL::PixelFormat dst_format) {
     if (!device || dst_format == MTL::PixelFormatInvalid) return nullptr;
     const uint32_t fmt_key = static_cast<uint32_t>(dst_format);
-    V2PipelineCache& cache = v2PipelineCache();
+    EnginePipelineCache& cache = engPipelineCache();
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
         auto it = cache.scaled_blit_psos.find(fmt_key);
@@ -3604,7 +3604,7 @@ MTL::RenderPipelineState* v2GetScaledBlitPSO(MTL::Device* device,
     ca->setBlendingEnabled(false);
     ca->setWriteMask(MTL::ColorWriteMaskAll);
 
-    MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
+    MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
     MTL::RenderPipelineState* pso = nullptr;
     NS::Error* err = nullptr;
     if (archive) {
@@ -3617,7 +3617,7 @@ MTL::RenderPipelineState* v2GetScaledBlitPSO(MTL::Device* device,
         err = nullptr;
         pso = device->newRenderPipelineState(desc, &err);
         if (pso && archive_miss) {
-            v2BinaryArchiveCache().addRender(desc);
+            engBinaryArchiveCache().addRender(desc);
         }
     }
     desc->release();
@@ -3635,10 +3635,10 @@ MTL::RenderPipelineState* v2GetScaledBlitPSO(MTL::Device* device,
     return pso;
 }
 
-MTL::SamplerState* v2GetScaledBlitSampler(MTL::Device* device, bool nearest) {
+MTL::SamplerState* engGetScaledBlitSampler(MTL::Device* device, bool nearest) {
     if (!device) return nullptr;
     const int idx = nearest ? 0 : 1;
-    V2PipelineCache& cache = v2PipelineCache();
+    EnginePipelineCache& cache = engPipelineCache();
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
         if (cache.scaled_blit_samplers[idx]) return cache.scaled_blit_samplers[idx];
@@ -3665,14 +3665,14 @@ MTL::SamplerState* v2GetScaledBlitSampler(MTL::Device* device, bool nearest) {
     return smp;
 }
 
-static bool v2IsPackedDepthStencilFormat(MTL::PixelFormat fmt) {
+static bool engIsPackedDepthStencilFormat(MTL::PixelFormat fmt) {
     return fmt == MTL::PixelFormatDepth32Float_Stencil8 ||
            fmt == MTL::PixelFormatDepth24Unorm_Stencil8;
 }
 
-static MTL::Library* v2GetBlitLibrary(MTL::Device* device) {
+static MTL::Library* engGetBlitLibrary(MTL::Device* device) {
     if (!device) return nullptr;
-    V2PipelineCache& cache = v2PipelineCache();
+    EnginePipelineCache& cache = engPipelineCache();
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
         if (cache.blit_lib) return cache.blit_lib;
@@ -3680,18 +3680,18 @@ static MTL::Library* v2GetBlitLibrary(MTL::Device* device) {
     static constexpr const char kBlitMSL[] = R"(
 #include <metal_stdlib>
 using namespace metal;
-struct V2BlitParams {
+struct EngineBlitParams {
     float4 uvRect;
     float forceOpaqueAlpha;
     float _a0, _a1, _a2;
     float4 _pad;
 };
-struct V2BlitVertOut {
+struct EngineBlitVertOut {
     float4 pos [[position]];
     float2 uv;
 };
-vertex V2BlitVertOut mgl_v2_blit_vs(uint vid [[vertex_id]],
-                                    constant V2BlitParams& p [[buffer(0)]]) {
+vertex EngineBlitVertOut mgl_blit_vs(uint vid [[vertex_id]],
+                                    constant EngineBlitParams& p [[buffer(0)]]) {
     constexpr float2 pts[4] = {
         float2(-1.0,  1.0),
         float2( 1.0,  1.0),
@@ -3704,20 +3704,20 @@ vertex V2BlitVertOut mgl_v2_blit_vs(uint vid [[vertex_id]],
         float2(0.0, 1.0),
         float2(1.0, 1.0)
     };
-    V2BlitVertOut o;
+    EngineBlitVertOut o;
     o.pos = float4(pts[vid], 0.0, 1.0);
     o.uv = mix(p.uvRect.xy, p.uvRect.zw, tcs[vid]);
     return o;
 }
-fragment float4 mgl_v2_blit_fs_float(V2BlitVertOut in [[stage_in]],
+fragment float4 mgl_blit_fs_float(EngineBlitVertOut in [[stage_in]],
                                      texture2d<float> tex [[texture(0)]],
                                      sampler smp [[sampler(0)]],
-                                     constant V2BlitParams& p [[buffer(0)]]) {
+                                     constant EngineBlitParams& p [[buffer(0)]]) {
     float4 c = tex.sample(smp, in.uv, level(0.0f));
     if (p.forceOpaqueAlpha > 0.5) c.a = 1.0;
     return c;
 }
-fragment int4 mgl_v2_blit_fs_sint(V2BlitVertOut in [[stage_in]],
+fragment int4 mgl_blit_fs_sint(EngineBlitVertOut in [[stage_in]],
                                   texture2d<int> tex [[texture(0)]]) {
     uint w = tex.get_width();
     uint h = tex.get_height();
@@ -3725,7 +3725,7 @@ fragment int4 mgl_v2_blit_fs_sint(V2BlitVertOut in [[stage_in]],
                        int2(0, 0), int2(int(w) - 1, int(h) - 1));
     return tex.read(uint2(coord));
 }
-fragment uint4 mgl_v2_blit_fs_uint(V2BlitVertOut in [[stage_in]],
+fragment uint4 mgl_blit_fs_uint(EngineBlitVertOut in [[stage_in]],
                                    texture2d<uint> tex [[texture(0)]]) {
     uint w = tex.get_width();
     uint h = tex.get_height();
@@ -3733,7 +3733,7 @@ fragment uint4 mgl_v2_blit_fs_uint(V2BlitVertOut in [[stage_in]],
                        int2(0, 0), int2(int(w) - 1, int(h) - 1));
     return tex.read(uint2(coord));
 }
-fragment int4 mgl_v2_blit_fs_ms_sint(V2BlitVertOut in [[stage_in]],
+fragment int4 mgl_blit_fs_ms_sint(EngineBlitVertOut in [[stage_in]],
                                      texture2d_ms<int> tex [[texture(0)]]) {
     uint w = tex.get_width();
     uint h = tex.get_height();
@@ -3741,7 +3741,7 @@ fragment int4 mgl_v2_blit_fs_ms_sint(V2BlitVertOut in [[stage_in]],
                        int2(0, 0), int2(int(w) - 1, int(h) - 1));
     return tex.read(uint2(coord), 0u);
 }
-fragment uint4 mgl_v2_blit_fs_ms_uint(V2BlitVertOut in [[stage_in]],
+fragment uint4 mgl_blit_fs_ms_uint(EngineBlitVertOut in [[stage_in]],
                                       texture2d_ms<uint> tex [[texture(0)]]) {
     uint w = tex.get_width();
     uint h = tex.get_height();
@@ -3749,37 +3749,37 @@ fragment uint4 mgl_v2_blit_fs_ms_uint(V2BlitVertOut in [[stage_in]],
                        int2(0, 0), int2(int(w) - 1, int(h) - 1));
     return tex.read(uint2(coord), 0u);
 }
-struct V2BlitDepthOut {
+struct EngineBlitDepthOut {
     float depth [[depth(any)]];
 };
-fragment V2BlitDepthOut mgl_v2_blit_fs_depth(V2BlitVertOut in [[stage_in]],
+fragment EngineBlitDepthOut mgl_blit_fs_depth(EngineBlitVertOut in [[stage_in]],
                                              depth2d<float> tex [[texture(0)]],
                                              sampler smp [[sampler(0)]]) {
-    V2BlitDepthOut o;
+    EngineBlitDepthOut o;
     o.depth = tex.sample(smp, in.uv, level(0.0f));
     return o;
 }
-struct V2BlitStencilOut {
+struct EngineBlitStencilOut {
     uint stencil [[stencil]];
 };
-fragment V2BlitStencilOut mgl_v2_blit_fs_stencil(V2BlitVertOut in [[stage_in]],
+fragment EngineBlitStencilOut mgl_blit_fs_stencil(EngineBlitVertOut in [[stage_in]],
                                                  texture2d<uint> tex [[texture(0)]]) {
     uint w = tex.get_width();
     uint h = tex.get_height();
     int2 coord = clamp(int2(floor(in.uv * float2(w, h))),
                        int2(0, 0), int2(int(w) - 1, int(h) - 1));
-    V2BlitStencilOut o;
+    EngineBlitStencilOut o;
     o.stencil = tex.read(uint2(coord)).r;
     return o;
 }
-struct V2EmulMSParams {
+struct EngineEmulMSParams {
     uint sampleCount;
     uint baseSlice;
     uint _p0, _p1;
 };
-fragment float4 mgl_v2_emul_ms_resolve_fs(V2BlitVertOut in [[stage_in]],
+fragment float4 mgl_emul_ms_resolve_fs(EngineBlitVertOut in [[stage_in]],
                                           texture2d_array<float> tex [[texture(0)]],
-                                          constant V2EmulMSParams& p [[buffer(0)]]) {
+                                          constant EngineEmulMSParams& p [[buffer(0)]]) {
     uint w = tex.get_width();
     uint h = tex.get_height();
     uint2 coord = uint2(clamp(int2(floor(in.uv * float2(w, h))),
@@ -3806,7 +3806,7 @@ fragment float4 mgl_v2_emul_ms_resolve_fs(V2BlitVertOut in [[stage_in]],
 }
 
 /* mode: 0=float, 1=sint, 2=uint, 3=ms_sint, 4=ms_uint, 5=depth, 6=emul_ms_resolve */
-static MTL::RenderPipelineState* v2GetBlitPSO(MTL::Device* device,
+static MTL::RenderPipelineState* engGetBlitPSO(MTL::Device* device,
                                               uint8_t mode,
                                               MTL::PixelFormat color_fmt,
                                               MTL::PixelFormat depth_fmt,
@@ -3817,27 +3817,27 @@ static MTL::RenderPipelineState* v2GetBlitPSO(MTL::Device* device,
         ((static_cast<uint64_t>(depth_fmt) & 0xFFFFull) << 16) |
         ((static_cast<uint64_t>(stencil_fmt) & 0xFFFFull) << 32) |
         ((static_cast<uint64_t>(mode) & 0xFFull) << 48);
-    V2PipelineCache& cache = v2PipelineCache();
+    EnginePipelineCache& cache = engPipelineCache();
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
         auto it = cache.blit_psos.find(key);
         if (it != cache.blit_psos.end()) return it->second;
     }
-    MTL::Library* lib = v2GetBlitLibrary(device);
+    MTL::Library* lib = engGetBlitLibrary(device);
     if (!lib) return nullptr;
     static const char* kFsNames[] = {
-        "mgl_v2_blit_fs_float",
-        "mgl_v2_blit_fs_sint",
-        "mgl_v2_blit_fs_uint",
-        "mgl_v2_blit_fs_ms_sint",
-        "mgl_v2_blit_fs_ms_uint",
-        "mgl_v2_blit_fs_depth",
-        "mgl_v2_emul_ms_resolve_fs",
-        "mgl_v2_blit_fs_stencil",
+        "mgl_blit_fs_float",
+        "mgl_blit_fs_sint",
+        "mgl_blit_fs_uint",
+        "mgl_blit_fs_ms_sint",
+        "mgl_blit_fs_ms_uint",
+        "mgl_blit_fs_depth",
+        "mgl_emul_ms_resolve_fs",
+        "mgl_blit_fs_stencil",
     };
     if (mode >= 8u) return nullptr;
     MTL::Function* vs = lib->newFunction(
-        NS::String::string("mgl_v2_blit_vs", NS::UTF8StringEncoding));
+        NS::String::string("mgl_blit_vs", NS::UTF8StringEncoding));
     MTL::Function* fs = lib->newFunction(
         NS::String::string(kFsNames[mode], NS::UTF8StringEncoding));
     if (!vs || !fs) {
@@ -3867,7 +3867,7 @@ static MTL::RenderPipelineState* v2GetBlitPSO(MTL::Device* device,
     if (stencil_fmt != MTL::PixelFormatInvalid) {
         desc->setStencilAttachmentPixelFormat(stencil_fmt);
     }
-    MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
+    MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
     MTL::RenderPipelineState* pso = nullptr;
     NS::Error* err = nullptr;
     if (archive) {
@@ -3880,7 +3880,7 @@ static MTL::RenderPipelineState* v2GetBlitPSO(MTL::Device* device,
         err = nullptr;
         pso = device->newRenderPipelineState(desc, &err);
         if (pso && archive_miss) {
-            v2BinaryArchiveCache().addRender(desc);
+            engBinaryArchiveCache().addRender(desc);
         }
     }
     desc->release();
@@ -3897,7 +3897,7 @@ static MTL::RenderPipelineState* v2GetBlitPSO(MTL::Device* device,
     return pso;
 }
 
-static MTL::Texture* v2Make2DReadView(MTL::Device* device,
+static MTL::Texture* engMake2DReadView(MTL::Device* device,
                                       MTL::CommandBuffer* cb,
                                       MTL::Texture* src,
                                       uint32_t level,
@@ -3933,7 +3933,7 @@ static MTL::Texture* v2Make2DReadView(MTL::Device* device,
     }
     /* 3D texture plane or self-blit: copy subresource into a pooled 2D Private texture. */
     const uint32_t sc = static_cast<uint32_t>(src->sampleCount());
-    MTL::Texture* tmp = v2ScratchTexturePool().acquire(
+    MTL::Texture* tmp = engScratchTexturePool().acquire(
         device,
         sc > 1u ? MTL::TextureType2DMultisample : MTL::TextureType2D,
         src->pixelFormat(),
@@ -3942,7 +3942,7 @@ static MTL::Texture* v2Make2DReadView(MTL::Device* device,
     if (!tmp) return nullptr;
     MTL::BlitCommandEncoder* benc = cb->blitCommandEncoder();
     if (!benc) {
-        v2ScratchTexturePool().recycle(tmp);
+        engScratchTexturePool().recycle(tmp);
         return nullptr;
     }
     benc->copyFromTexture(src, slice, level,
@@ -3954,7 +3954,7 @@ static MTL::Texture* v2Make2DReadView(MTL::Device* device,
     return tmp;
 }
 
-static bool v2IntersectBlitScissor(int64_t& x0, int64_t& y0,
+static bool engIntersectBlitScissor(int64_t& x0, int64_t& y0,
                                    int64_t& x1, int64_t& y1,
                                    uint32_t dst_w, uint32_t dst_h,
                                    const MGLPayloadBlit* bl) {
@@ -3986,7 +3986,7 @@ static bool v2IntersectBlitScissor(int64_t& x0, int64_t& y0,
     return x1 > x0 && y1 > y0;
 }
 
-static MTL::Texture* v2ResolveColorMSATo2D(MTL::Device* device,
+static MTL::Texture* engResolveColorMSATo2D(MTL::Device* device,
                                            MTL::CommandBuffer* cb,
                                            MTL::Texture* src,
                                            uint32_t level,
@@ -4001,9 +4001,9 @@ static MTL::Texture* v2ResolveColorMSATo2D(MTL::Device* device,
                             ? static_cast<uint32_t>(src->height() >> level)
                             : 1u;
     const MTL::PixelFormat fmt = src->pixelFormat();
-    const uint8_t kind = v2PixelFormatColorKind(fmt);
+    const uint8_t kind = engPixelFormatColorKind(fmt);
 
-    MTL::Texture* resolved = v2ScratchTexturePool().acquire(
+    MTL::Texture* resolved = engScratchTexturePool().acquire(
         device,
         MTL::TextureType2D,
         fmt,
@@ -4014,7 +4014,7 @@ static MTL::Texture* v2ResolveColorMSATo2D(MTL::Device* device,
     if (!is_emul_ms && src->sampleCount() > 1u) {
         if (kind == 0u) {
             MTL::RenderPassDescriptor* rp = MTL::RenderPassDescriptor::alloc()->init();
-            if (!rp) { v2ScratchTexturePool().recycle(resolved); return nullptr; }
+            if (!rp) { engScratchTexturePool().recycle(resolved); return nullptr; }
             auto* ca = rp->colorAttachments()->object(0);
             ca->setTexture(src);
             ca->setLevel(level);
@@ -4029,12 +4029,12 @@ static MTL::Texture* v2ResolveColorMSATo2D(MTL::Device* device,
             if (enc) enc->endEncoding();
             return resolved;
         }
-        MTL::RenderPipelineState* pso = v2GetBlitPSO(
+        MTL::RenderPipelineState* pso = engGetBlitPSO(
             device, kind == 1u ? 3u : 4u, fmt,
             MTL::PixelFormatInvalid, MTL::PixelFormatInvalid);
-        if (!pso) { v2ScratchTexturePool().recycle(resolved); return nullptr; }
+        if (!pso) { engScratchTexturePool().recycle(resolved); return nullptr; }
         MTL::RenderPassDescriptor* rp = MTL::RenderPassDescriptor::alloc()->init();
-        if (!rp) { v2ScratchTexturePool().recycle(resolved); return nullptr; }
+        if (!rp) { engScratchTexturePool().recycle(resolved); return nullptr; }
         auto* ca = rp->colorAttachments()->object(0);
         ca->setTexture(resolved);
         ca->setLoadAction(MTL::LoadActionDontCare);
@@ -4042,7 +4042,7 @@ static MTL::Texture* v2ResolveColorMSATo2D(MTL::Device* device,
         MTL::RenderCommandEncoder* enc = cb->renderCommandEncoder(rp);
         rp->release();
         if (enc) {
-            V2ScaledBlitParams params{};
+            EngineScaledBlitParams params{};
             params.uvRect[0] = 0.0f; params.uvRect[1] = 0.0f;
             params.uvRect[2] = 1.0f; params.uvRect[3] = 1.0f;
             MGLEncoderShadow bshadow{};
@@ -4069,12 +4069,12 @@ static MTL::Texture* v2ResolveColorMSATo2D(MTL::Device* device,
             }
             return resolved;
         }
-        MTL::RenderPipelineState* pso = v2GetBlitPSO(
+        MTL::RenderPipelineState* pso = engGetBlitPSO(
             device, 6u /* emul_ms_resolve */, fmt,
             MTL::PixelFormatInvalid, MTL::PixelFormatInvalid);
-        if (!pso) { v2ScratchTexturePool().recycle(resolved); return nullptr; }
+        if (!pso) { engScratchTexturePool().recycle(resolved); return nullptr; }
         MTL::RenderPassDescriptor* rp = MTL::RenderPassDescriptor::alloc()->init();
-        if (!rp) { v2ScratchTexturePool().recycle(resolved); return nullptr; }
+        if (!rp) { engScratchTexturePool().recycle(resolved); return nullptr; }
         auto* ca = rp->colorAttachments()->object(0);
         ca->setTexture(resolved);
         ca->setLoadAction(MTL::LoadActionDontCare);
@@ -4082,7 +4082,7 @@ static MTL::Texture* v2ResolveColorMSATo2D(MTL::Device* device,
         MTL::RenderCommandEncoder* enc = cb->renderCommandEncoder(rp);
         rp->release();
         if (enc) {
-            V2ScaledBlitParams vparams{};
+            EngineScaledBlitParams vparams{};
             vparams.uvRect[0] = 0.0f; vparams.uvRect[1] = 0.0f;
             vparams.uvRect[2] = 1.0f; vparams.uvRect[3] = 1.0f;
             struct { uint32_t sampleCount, baseSlice, p0, p1; } fparams = {
@@ -4101,11 +4101,11 @@ static MTL::Texture* v2ResolveColorMSATo2D(MTL::Device* device,
         return resolved;
     }
 
-    v2ScratchTexturePool().recycle(resolved);
+    engScratchTexturePool().recycle(resolved);
     return nullptr;
 }
 
-void v2BlitFramebufferCB(void* user,
+void engBlitFramebufferCB(void* user,
                          void* mtl_cb,
                          const void* src_tex_mtl,
                          const void* dst_tex_mtl,
@@ -4113,9 +4113,9 @@ void v2BlitFramebufferCB(void* user,
     auto* r = static_cast<mgl::Renderer*>(user);
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
     if (!r || !r->device || !cb || !blit) return;
-    V2AutoreleaseScope arp;
+    EngineAutoreleaseScope arp;
 
-    MGLResourceTable* res_tbl = r->v2Runtime ? mglV2RuntimeResources(r->v2Runtime) : nullptr;
+    MGLResourceTable* res_tbl = r->runtime ? mglRuntimeResources(r->runtime) : nullptr;
     auto lookupTex = [&](MGLResourceId id) -> MTL::Texture* {
         if (!res_tbl || id == MGL_RESOURCE_ID_INVALID) return nullptr;
         void* obj = mglResourceTableGetObject(res_tbl, id);
@@ -4133,7 +4133,7 @@ void v2BlitFramebufferCB(void* user,
     MTL::Texture* def_d = nullptr;
     MTL::Texture* def_s = nullptr;
     if (src_is_default || dst_is_default) {
-        v2DefaultFBState().snapshot(def_c, def_d, def_s);
+        engDefaultFBState().snapshot(def_c, def_d, def_s);
     }
 
     /* ---- 1. Color Blit (with broadcast to up to 8 draw buffers) ---- */
@@ -4224,7 +4224,7 @@ void v2BlitFramebufferCB(void* user,
                             int64_t dy0 = plan.dst_metal_y;
                             int64_t dx1 = dx0 + plan.copy_w;
                             int64_t dy1 = dy0 + plan.copy_h;
-                            if (v2IntersectBlitScissor(dx0, dy0, dx1, dy1, dst_w, dst_h, blit)) {
+                            if (engIntersectBlitScissor(dx0, dy0, dx1, dy1, dst_w, dst_h, blit)) {
                                 const int64_t sx0 = plan.copy_src_x + (dx0 - plan.copy_dst_x);
                                 const int64_t sy0 = plan.src_metal_y + (dy0 - plan.dst_metal_y);
                                 const uint32_t planes = (src_emul_ms && dst_emul_ms)
@@ -4254,7 +4254,7 @@ void v2BlitFramebufferCB(void* user,
                 uint32_t eff_dp = src_dp;
                 if (src_is_ms && !dst_is_ms) {
                     if (!cached_resolved) {
-                        cached_resolved = v2ResolveColorMSATo2D(
+                        cached_resolved = engResolveColorMSATo2D(
                             r->device, cb, c_src, src_level, src_slice,
                             blit->color_src.samples, src_emul_ms);
                     }
@@ -4293,7 +4293,7 @@ void v2BlitFramebufferCB(void* user,
                     int64_t dy0 = plan.dst_metal_y;
                     int64_t dx1 = dx0 + plan.copy_w;
                     int64_t dy1 = dy0 + plan.copy_h;
-                    if (v2IntersectBlitScissor(dx0, dy0, dx1, dy1, dst_w, dst_h, blit)) {
+                    if (engIntersectBlitScissor(dx0, dy0, dx1, dy1, dst_w, dst_h, blit)) {
                         const int64_t sx0 = plan.copy_src_x + (dx0 - plan.copy_dst_x);
                         const int64_t sy0 = plan.src_metal_y + (dy0 - plan.dst_metal_y);
                         MTL::BlitCommandEncoder* benc = cb->blitCommandEncoder();
@@ -4311,20 +4311,20 @@ void v2BlitFramebufferCB(void* user,
                 }
 
                 bool src_2d_scratch = false;
-                MTL::Texture* src_2d = v2Make2DReadView(
+                MTL::Texture* src_2d = engMake2DReadView(
                     r->device, cb, eff_src, eff_level, eff_slice, eff_dp, same_subres, &src_2d_scratch);
                 if (!src_2d) continue;
 
-                const uint8_t dst_kind = v2PixelFormatColorKind(c_dst->pixelFormat());
-                const uint8_t src_kind = v2PixelFormatColorKind(src_2d->pixelFormat());
+                const uint8_t dst_kind = engPixelFormatColorKind(c_dst->pixelFormat());
+                const uint8_t src_kind = engPixelFormatColorKind(src_2d->pixelFormat());
                 const uint8_t blit_mode = (dst_kind == 1u && src_kind == 1u) ? 1u
                                         : (dst_kind == 2u && src_kind == 2u) ? 2u
                                                                              : 0u;
-                MTL::RenderPipelineState* pso = v2GetBlitPSO(
+                MTL::RenderPipelineState* pso = engGetBlitPSO(
                     r->device, blit_mode, c_dst->pixelFormat(),
                     MTL::PixelFormatInvalid, MTL::PixelFormatInvalid);
                 const bool nearest = (blit->filter != 0x2601u /* GL_LINEAR */) || (blit_mode != 0u);
-                MTL::SamplerState* smp = v2GetScaledBlitSampler(r->device, nearest);
+                MTL::SamplerState* smp = engGetScaledBlitSampler(r->device, nearest);
                 if (pso && smp) {
                     double uv_src_min_y = plan.src_min_y;
                     double uv_src_max_y = plan.src_max_y;
@@ -4345,7 +4345,7 @@ void v2BlitFramebufferCB(void* user,
                         uv_src_min_y, uv_src_max_y,
                         plan.src_x_forward ? 1 : 0, uv_src_y_forward,
                         plan.dst_x_forward ? 1 : 0, uv_dst_y_forward, &uvs);
-                    V2ScaledBlitParams params{};
+                    EngineScaledBlitParams params{};
                     params.uvRect[0] = uvs.uv_left;
                     params.uvRect[1] = uvs.uv_top;
                     params.uvRect[2] = uvs.uv_right;
@@ -4359,7 +4359,7 @@ void v2BlitFramebufferCB(void* user,
                         dst_w, dst_h, &srect);
                     int64_t sx0 = srect.x0, sy0 = srect.y0;
                     int64_t sx1 = srect.x1, sy1 = srect.y1;
-                    if (v2IntersectBlitScissor(sx0, sy0, sx1, sy1, dst_w, dst_h, blit)) {
+                    if (engIntersectBlitScissor(sx0, sy0, sx1, sy1, dst_w, dst_h, blit)) {
                         const bool full_dst =
                             (sx0 == 0 && sy0 == 0 &&
                              static_cast<uint32_t>(sx1) == dst_w &&
@@ -4368,7 +4368,7 @@ void v2BlitFramebufferCB(void* user,
                             MTL::RenderPassDescriptor::alloc()->init();
                         if (rp) {
                             auto* ca = rp->colorAttachments()->object(0);
-                            v2SetAttachmentTexture(ca, c_dst, dsub.level,
+                            engSetAttachmentTexture(ca, c_dst, dsub.level,
                                                    c_dst->textureType() == MTL::TextureType3D
                                                        ? dsub.depth_plane
                                                        : dsub.slice);
@@ -4408,11 +4408,11 @@ void v2BlitFramebufferCB(void* user,
                         }
                     }
                 }
-                if (src_2d_scratch) v2ScratchTexturePool().recycle(src_2d);
+                if (src_2d_scratch) engScratchTexturePool().recycle(src_2d);
                 else src_2d->release();
             }
 
-            if (cached_resolved) v2ScratchTexturePool().recycle(cached_resolved);
+            if (cached_resolved) engScratchTexturePool().recycle(cached_resolved);
         }
     }
 
@@ -4479,7 +4479,7 @@ void v2BlitFramebufferCB(void* user,
                 uint32_t res_level = dsub.level;
                 uint32_t res_slice = dsub.slice;
                 if (!full_same) {
-                    tmp_resolved = v2ScratchTexturePool().acquire(
+                    tmp_resolved = engScratchTexturePool().acquire(
                         r->device,
                         MTL::TextureType2D,
                         src->pixelFormat(),
@@ -4537,7 +4537,7 @@ void v2BlitFramebufferCB(void* user,
             };
             if (!mglClipBlitAxis(&axis_x, static_cast<double>(src_w), static_cast<double>(dst_w)) ||
                 !mglClipBlitAxis(&axis_y, static_cast<double>(src_h), static_cast<double>(dst_h))) {
-                if (tmp_resolved) v2ScratchTexturePool().recycle(tmp_resolved);
+                if (tmp_resolved) engScratchTexturePool().recycle(tmp_resolved);
                 return;
             }
 
@@ -4546,7 +4546,7 @@ void v2BlitFramebufferCB(void* user,
                  eff_slice == dsub.slice && eff_dp == dsub.depth_plane);
             const bool partial_aspect_on_packed =
                 (do_depth != do_stencil) &&
-                v2IsPackedDepthStencilFormat(dst->pixelFormat()) &&
+                engIsPackedDepthStencilFormat(dst->pixelFormat()) &&
                 eff_src->sampleCount() <= 1u && dst->sampleCount() <= 1u;
             const int force_scaled =
                 (eff_src->pixelFormat() != dst->pixelFormat() ||
@@ -4558,7 +4558,7 @@ void v2BlitFramebufferCB(void* user,
                     axis_x.dst0, axis_x.dst1, axis_y.dst0, axis_y.dst1,
                     src_w, src_h, dst_w, dst_h,
                     force_scaled, 0, 0, &plan) != 0) {
-                if (tmp_resolved) v2ScratchTexturePool().recycle(tmp_resolved);
+                if (tmp_resolved) engScratchTexturePool().recycle(tmp_resolved);
                 return;
             }
             const int src_gl_order = src_is_default ? 0 : 1;
@@ -4573,7 +4573,7 @@ void v2BlitFramebufferCB(void* user,
                 int64_t dy0 = plan.dst_metal_y;
                 int64_t dx1 = dx0 + plan.copy_w;
                 int64_t dy1 = dy0 + plan.copy_h;
-                if (v2IntersectBlitScissor(dx0, dy0, dx1, dy1, dst_w, dst_h, blit)) {
+                if (engIntersectBlitScissor(dx0, dy0, dx1, dy1, dst_w, dst_h, blit)) {
                     const int64_t sx0 = plan.copy_src_x + (dx0 - plan.copy_dst_x);
                     const int64_t sy0 = plan.src_metal_y + (dy0 - plan.dst_metal_y);
                     const bool emul_ms_both =
@@ -4596,16 +4596,16 @@ void v2BlitFramebufferCB(void* user,
                         benc->endEncoding();
                     }
                 }
-                if (tmp_resolved) v2ScratchTexturePool().recycle(tmp_resolved);
+                if (tmp_resolved) engScratchTexturePool().recycle(tmp_resolved);
                 return;
             }
 
             if ((do_depth || do_stencil) && eff_src->sampleCount() <= 1u && dst->sampleCount() <= 1u) {
                 bool src_2d_scratch = false;
-                MTL::Texture* src_2d = v2Make2DReadView(
+                MTL::Texture* src_2d = engMake2DReadView(
                     r->device, cb, eff_src, eff_level, eff_slice, eff_dp, same_subres, &src_2d_scratch);
                 if (src_2d) {
-                    const bool packed_dst = v2IsPackedDepthStencilFormat(dst->pixelFormat());
+                    const bool packed_dst = engIsPackedDepthStencilFormat(dst->pixelFormat());
                     double uv_src_min_y = plan.src_min_y;
                     double uv_src_max_y = plan.src_max_y;
                     int uv_src_y_forward = plan.src_y_forward ? 1 : 0;
@@ -4625,7 +4625,7 @@ void v2BlitFramebufferCB(void* user,
                         uv_src_min_y, uv_src_max_y,
                         plan.src_x_forward ? 1 : 0, uv_src_y_forward,
                         plan.dst_x_forward ? 1 : 0, uv_dst_y_forward, &uvs);
-                    V2ScaledBlitParams params{};
+                    EngineScaledBlitParams params{};
                     params.uvRect[0] = uvs.uv_left;
                     params.uvRect[1] = uvs.uv_top;
                     params.uvRect[2] = uvs.uv_right;
@@ -4637,25 +4637,25 @@ void v2BlitFramebufferCB(void* user,
                         dst_w, dst_h, &srect);
                     int64_t sx0 = srect.x0, sy0 = srect.y0;
                     int64_t sx1 = srect.x1, sy1 = srect.y1;
-                    if (v2IntersectBlitScissor(sx0, sy0, sx1, sy1, dst_w, dst_h, blit)) {
+                    if (engIntersectBlitScissor(sx0, sy0, sx1, sy1, dst_w, dst_h, blit)) {
                         if (do_depth) {
-                            MTL::RenderPipelineState* pso = v2GetBlitPSO(
+                            MTL::RenderPipelineState* pso = engGetBlitPSO(
                                 r->device, 5u /* depth */, MTL::PixelFormatInvalid,
                                 dst->pixelFormat(),
                                 packed_dst ? dst->pixelFormat() : MTL::PixelFormatInvalid);
-                            MTL::DepthStencilState* dss = v2GetClearDSS(r->device, true, false, 0u);
-                            MTL::SamplerState* smp = v2GetScaledBlitSampler(r->device, true);
+                            MTL::DepthStencilState* dss = engGetClearDSS(r->device, true, false, 0u);
+                            MTL::SamplerState* smp = engGetScaledBlitSampler(r->device, true);
                             if (pso && dss && smp) {
                                 MTL::RenderPassDescriptor* rp =
                                     MTL::RenderPassDescriptor::alloc()->init();
                                 if (rp) {
                                     auto* da = rp->depthAttachment();
-                                    v2SetAttachmentTexture(da, dst, dsub.level, dsub.slice);
+                                    engSetAttachmentTexture(da, dst, dsub.level, dsub.slice);
                                     da->setLoadAction(MTL::LoadActionLoad);
                                     da->setStoreAction(MTL::StoreActionStore);
                                     if (packed_dst) {
                                         auto* sa = rp->stencilAttachment();
-                                        v2SetAttachmentTexture(sa, dst, dsub.level, dsub.slice);
+                                        engSetAttachmentTexture(sa, dst, dsub.level, dsub.slice);
                                         sa->setLoadAction(MTL::LoadActionLoad);
                                         sa->setStoreAction(MTL::StoreActionStore);
                                     }
@@ -4696,23 +4696,23 @@ void v2BlitFramebufferCB(void* user,
                                 stencil_view = src_2d;
                             }
                             if (stencil_view) {
-                                MTL::RenderPipelineState* pso = v2GetBlitPSO(
+                                MTL::RenderPipelineState* pso = engGetBlitPSO(
                                     r->device, 7u /* stencil */, MTL::PixelFormatInvalid,
                                     packed_dst ? dst->pixelFormat() : MTL::PixelFormatInvalid,
                                     dst->pixelFormat());
-                                MTL::DepthStencilState* dss = v2GetClearDSS(r->device, false, true, 0xFFu);
+                                MTL::DepthStencilState* dss = engGetClearDSS(r->device, false, true, 0xFFu);
                                 if (pso && dss) {
                                     MTL::RenderPassDescriptor* rp =
                                         MTL::RenderPassDescriptor::alloc()->init();
                                     if (rp) {
                                         if (packed_dst) {
                                             auto* da = rp->depthAttachment();
-                                            v2SetAttachmentTexture(da, dst, dsub.level, dsub.slice);
+                                            engSetAttachmentTexture(da, dst, dsub.level, dsub.slice);
                                             da->setLoadAction(MTL::LoadActionLoad);
                                             da->setStoreAction(MTL::StoreActionStore);
                                         }
                                         auto* sa = rp->stencilAttachment();
-                                        v2SetAttachmentTexture(sa, dst, dsub.level, dsub.slice);
+                                        engSetAttachmentTexture(sa, dst, dsub.level, dsub.slice);
                                         sa->setLoadAction(MTL::LoadActionLoad);
                                         sa->setStoreAction(MTL::StoreActionStore);
                                         MTL::RenderCommandEncoder* renc = cb->renderCommandEncoder(rp);
@@ -4742,11 +4742,11 @@ void v2BlitFramebufferCB(void* user,
                             }
                         }
                     }
-                    if (src_2d_scratch) v2ScratchTexturePool().recycle(src_2d);
+                    if (src_2d_scratch) engScratchTexturePool().recycle(src_2d);
                     else src_2d->release();
                 }
             }
-            if (tmp_resolved) v2ScratchTexturePool().recycle(tmp_resolved);
+            if (tmp_resolved) engScratchTexturePool().recycle(tmp_resolved);
         };
 
         if (!d_done && !s_done && d_src == s_src && d_dst == s_dst &&
@@ -4778,25 +4778,25 @@ extern "C" uint32_t mglRenderMetalPixelFormatValueClass(uint32_t pixel_format);
  * rejects that mode unless the vertex return type is void. Keep
  * rasterization on and attach an empty discard-stub fragment function
  * while color writes stay masked off. */
-static MTL::Function* v2DiscardStubForFormat(MTL::PixelFormat fmt) {
+static MTL::Function* engDiscardStubForFormat(MTL::PixelFormat fmt) {
     if (fmt == MTL::PixelFormatInvalid)
         fmt = MTL::PixelFormatBGRA8Unorm;
     return static_cast<MTL::Function*>(mglRenderPassDiscardStubFragmentFunction(
         mglRenderMetalPixelFormatValueClass(static_cast<uint32_t>(fmt))));
 }
 
-static void v2ForceNoColorWrite(MTL::RenderPipelineColorAttachmentDescriptorArray* colors) {
+static void engForceNoColorWrite(MTL::RenderPipelineColorAttachmentDescriptorArray* colors) {
     if (!colors) return;
     for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i)
         colors->object(i)->setWriteMask(MTL::ColorWriteMaskNone);
 }
 
-static MTL::VertexDescriptor* v2BuildVertexDescriptorForVS(
+static MTL::VertexDescriptor* engBuildVertexDescriptorForVS(
     MTL::Function* vs,
     const MGLBlockVertexInput* vtx,
     bool is_capture = false) {
     if (!vtx || vtx->enabled_attrib_mask == 0u) return nullptr;
-    V2ShaderAttribKind expected_kind[MGL_ABI_MAX_VERTEX_ATTRIBS] = {};
+    EngineShaderAttribKind expected_kind[MGL_ABI_MAX_VERTEX_ATTRIBS] = {};
     if (vs) {
         NS::Array* vs_attrs = vs->vertexAttributes();
         if (vs_attrs) {
@@ -4806,35 +4806,35 @@ static MTL::VertexDescriptor* v2BuildVertexDescriptorForVS(
                 if (!va || !va->isActive()) continue;
                 const NS::UInteger idx = va->attributeIndex();
                 if (idx < MGL_ABI_MAX_VERTEX_ATTRIBS) {
-                    expected_kind[idx] = v2ClassifyShaderAttribType(va->attributeType());
+                    expected_kind[idx] = engClassifyShaderAttribType(va->attributeType());
                 }
             }
         }
     }
     MTL::VertexDescriptor* vd = MTL::VertexDescriptor::alloc()->init();
     if (!vd) return nullptr;
-    constexpr uint32_t kV2MaxMetalVertexBuffers = 31u;
+    constexpr uint32_t kMaxMetalVertexBuffers = 31u;
     uint16_t layout_mask = 0u;
     for (uint32_t i = 0; i < MGL_ABI_MAX_VERTEX_ATTRIBS; ++i) {
         if ((vtx->enabled_attrib_mask & (1u << i)) == 0u) continue;
         const MGLVertexAttribDesc& a = vtx->attribs[i];
         const uint32_t bidx = a.binding_index;
         if (bidx >= MGL_ABI_MAX_VERTEX_BINDINGS) continue;
-        const uint32_t mslot = v2MetalSlotForVertexBinding(bidx, is_capture);
-        if (mslot >= kV2MaxMetalVertexBuffers) continue;
+        const uint32_t mslot = engMetalSlotForVertexBinding(bidx, is_capture);
+        if (mslot >= kMaxMetalVertexBuffers) continue;
         auto* attr = vd->attributes()->object(i);
         const MTL::VertexFormat raw_fmt =
             glVertexFormatToMtl(a.gl_type, a.size, a.flags);
         attr->setFormat(
-            v2CoerceVertexFormatForShader(raw_fmt, expected_kind[i]));
+            engCoerceVertexFormatForShader(raw_fmt, expected_kind[i]));
         attr->setOffset(a.relative_offset);
         attr->setBufferIndex(mslot);
         layout_mask |= static_cast<uint16_t>(1u << bidx);
     }
     for (uint32_t b = 0; b < MGL_ABI_MAX_VERTEX_BINDINGS; ++b) {
         if ((layout_mask & (1u << b)) == 0u) continue;
-        const uint32_t mslot = v2MetalSlotForVertexBinding(b, is_capture);
-        if (mslot >= kV2MaxMetalVertexBuffers) continue;
+        const uint32_t mslot = engMetalSlotForVertexBinding(b, is_capture);
+        if (mslot >= kMaxMetalVertexBuffers) continue;
         const MGLVertexBindingDesc& bd = vtx->bindings[b];
         uint32_t stride = bd.stride;
         if (stride == 0u) {
@@ -4864,7 +4864,7 @@ static MTL::VertexDescriptor* v2BuildVertexDescriptorForVS(
     return vd;
 }
 
-static MTL::Texture* v2GetCaptureDummyRT(MTL::Device* device) {
+static MTL::Texture* engGetCaptureDummyRT(MTL::Device* device) {
     static std::mutex s_mu;
     static MTL::Device* s_dev = nullptr;
     static MTL::Texture* s_tex = nullptr;
@@ -4884,7 +4884,7 @@ static MTL::Texture* v2GetCaptureDummyRT(MTL::Device* device) {
     return s_tex;
 }
 
-static uint64_t v2HashVertexLayout(const MGLBlockVertexInput* vtx) {
+static uint64_t engHashVertexLayout(const MGLBlockVertexInput* vtx) {
     if (!vtx) return 0ull;
     uint64_t h = 14695981039346656037ull;
     auto mix = [&](uint64_t v) {
@@ -4910,21 +4910,21 @@ static uint64_t v2HashVertexLayout(const MGLBlockVertexInput* vtx) {
     return h;
 }
 
-static MTL::RenderPipelineState* v2ResolveCapturePSO(
+static MTL::RenderPipelineState* engResolveCapturePSO(
     MTL::Device* device,
     MTL::Function* vs_fn,
     uint64_t prog_key,
     const MGLBlockVertexInput* vtx,
     uint32_t variant_kind) {
     if (!device || !vs_fn) return nullptr;
-    const uint64_t vtx_hash = v2HashVertexLayout(vtx);
+    const uint64_t vtx_hash = engHashVertexLayout(vtx);
     const uint64_t key =
         (prog_key * 0x9E3779B97F4A7C15ull) ^
         (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(vs_fn)) * 0xD6E8FEB86659FD93ull) ^
         (vtx_hash * 0xBF58476D1CE4E5B9ull) ^
         (static_cast<uint64_t>(variant_kind) << 52) ^
         0xCA97000000000000ull;
-    V2PipelineCache& cache = v2PipelineCache();
+    EnginePipelineCache& cache = engPipelineCache();
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
         if (MTL::RenderPipelineState* hit = cache.findExtraLocked(key)) return hit;
@@ -4932,16 +4932,16 @@ static MTL::RenderPipelineState* v2ResolveCapturePSO(
     MTL::RenderPipelineDescriptor* desc = MTL::RenderPipelineDescriptor::alloc()->init();
     if (!desc) return nullptr;
     desc->setVertexFunction(vs_fn);
-    MTL::Function* stub = v2DiscardStubForFormat(MTL::PixelFormatBGRA8Unorm);
+    MTL::Function* stub = engDiscardStubForFormat(MTL::PixelFormatBGRA8Unorm);
     if (stub) desc->setFragmentFunction(stub);
     desc->colorAttachments()->object(0)->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
     desc->colorAttachments()->object(0)->setWriteMask(MTL::ColorWriteMaskNone);
     desc->setRasterSampleCount(1u);
-    if (MTL::VertexDescriptor* vd = v2BuildVertexDescriptorForVS(vs_fn, vtx, true)) {
+    if (MTL::VertexDescriptor* vd = engBuildVertexDescriptorForVS(vs_fn, vtx, true)) {
         desc->setVertexDescriptor(vd);
         vd->release();
     }
-    MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
+    MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
     MTL::RenderPipelineState* pso = nullptr;
     NS::Error* err = nullptr;
     if (archive) {
@@ -4954,14 +4954,14 @@ static MTL::RenderPipelineState* v2ResolveCapturePSO(
         err = nullptr;
         pso = device->newRenderPipelineState(desc, &err);
         if (pso && archive_miss) {
-            v2BinaryArchiveCache().addRender(desc);
+            engBinaryArchiveCache().addRender(desc);
         }
     }
     desc->release();
     if (archive) archive->release();
     if (!pso) return nullptr;
     {
-        const uint64_t retire_after = g_v2_last_committed_tl.load(std::memory_order_acquire) + 2u;
+        const uint64_t retire_after = g_last_committed_tl.load(std::memory_order_acquire) + 2u;
         std::lock_guard<std::mutex> lock(cache.mutex);
         return cache.insertExtraLocked(key, pso, prog_key, 0u, retire_after);
     }
@@ -4985,7 +4985,7 @@ void applyBlendAttachment(MTL::RenderPipelineColorAttachmentDescriptor* ca,
     }
 }
 
-const void* v2ResolvePSOBlocks(void* user,
+const void* engResolvePSOBlocks(void* user,
                                const MGLPsoKey* key,
                                const MGLBlockProgram* prog,
                                const MGLBlockVertexInput* vtx,
@@ -4994,9 +4994,9 @@ const void* v2ResolvePSOBlocks(void* user,
                                bool is_mesh_gs) {
     auto* r = static_cast<mgl::Renderer*>(user);
     if (!r || !r->device || !key || !prog) return nullptr;
-    V2AutoreleaseScope arp;
+    EngineAutoreleaseScope arp;
 
-    V2RenderPsoCacheKey ckey{};
+    EngineRenderPsoCacheKey ckey{};
     ckey.program_hash = key->program_hash;
     ckey.vertex_hash = key->vertex_hash;
     ckey.framebuffer_hash = key->framebuffer_hash;
@@ -5004,13 +5004,13 @@ const void* v2ResolvePSOBlocks(void* user,
     ckey.raster_flags = key->raster_flags;
     ckey.samples = (*key).samples;
     ckey.default_color_pf = (!fb || fb->is_default_fbo)
-        ? static_cast<uint32_t>(v2DefaultFBState().colorPixelFormat()) : 0u;
+        ? static_cast<uint32_t>(engDefaultFBState().colorPixelFormat()) : 0u;
     ckey.is_mesh_gs = key->is_mesh_gs;
     ckey.is_depth_only = key->is_depth_only;
     ckey.input_topology = key->input_topology;
     ckey.ds_omit_mask = key->ds_omit_mask;
 
-    V2PipelineCache& cache = v2PipelineCache();
+    EnginePipelineCache& cache = engPipelineCache();
     if (!mglRenderPassSafeFallbackForcedForTest()) {
         std::lock_guard<std::mutex> lock(cache.mutex);
         auto it = cache.render_psos.find(ckey);
@@ -5029,9 +5029,9 @@ const void* v2ResolvePSOBlocks(void* user,
     if (!is_mesh_gs && (prog->flags & (1u << 2)) != 0u) {
         return nullptr;
     }
-    MGLResourceTable* res_tbl = r->v2Runtime ? mglV2RuntimeResources(r->v2Runtime) : nullptr;
+    MGLResourceTable* res_tbl = r->runtime ? mglRuntimeResources(r->runtime) : nullptr;
     const MGLPsoKey pso_key = *key;
-    MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
+    MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
     MTL::RenderPipelineState* pso = nullptr;
     /* The test hook builds a degenerate pipeline and must not file it under
      * the program key: the next draw of that program uses the real shaders. */
@@ -5045,7 +5045,7 @@ const void* v2ResolvePSOBlocks(void* user,
         MTL::Function* vs = nullptr;
         MTL::Function* fs = nullptr;
         {
-            V2ProgramRegistry& reg = v2ProgramRegistry();
+            ProgramRegistry& reg = engProgramRegistry();
             std::lock_guard<std::mutex> lock(reg.mutex);
             auto it = reg.entries.find(prog_key);
             if (it == reg.entries.end() || !it->second.vs) {
@@ -5068,7 +5068,7 @@ const void* v2ResolvePSOBlocks(void* user,
             /* A program pipeline stores each stage under its own key.
              * executable_id follows the GL stage enum, so the fragment
              * program is slot 4, not the second entry. */
-            auto pick_fs = [&](const V2ProgramFunctions& e) -> MTL::Function* {
+            auto pick_fs = [&](const EngineProgramFunctions& e) -> MTL::Function* {
                 if (adv_eq < 15u && e.fs_adv_blend[adv_eq])
                     return e.fs_adv_blend[adv_eq];
                 if (use_fs_red && e.fs_reduction)
@@ -5129,7 +5129,7 @@ const void* v2ResolvePSOBlocks(void* user,
         NS::UInteger raster_samples = 1u;
 
         if (!use_safe_vs && vtx && vtx->enabled_attrib_mask != 0u) {
-            if (MTL::VertexDescriptor* vd = v2BuildVertexDescriptorForVS(vs, vtx)) {
+            if (MTL::VertexDescriptor* vd = engBuildVertexDescriptorForVS(vs, vtx)) {
                 desc->setVertexDescriptor(vd);
                 vd->release();
             }
@@ -5138,7 +5138,7 @@ const void* v2ResolvePSOBlocks(void* user,
         if (fb && !fb->is_default_fbo) {
             bool has_real_att = false;
             for (uint32_t slot = 0; slot < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++slot) {
-                const int att_idx = v2ColorAttForDrawSlot(fb, slot);
+                const int att_idx = engColorAttForDrawSlot(fb, slot);
                 if (att_idx < 0) continue;
                 MTL::PixelFormat pf = MTL::PixelFormatBGRA8Unorm;
                 if (res_tbl && fb->color[att_idx].texture_id != MGL_RESOURCE_ID_INVALID) {
@@ -5146,7 +5146,7 @@ const void* v2ResolvePSOBlocks(void* user,
                     if (obj) {
                         auto* tex = static_cast<MTL::Texture*>(obj);
                         pf = tex->pixelFormat();
-                        if (fb->color[att_idx].pad[1] & (1u << 1)) pf = v2LinearPixelFormat(pf);
+                        if (fb->color[att_idx].pad[1] & (1u << 1)) pf = engLinearPixelFormat(pf);
                         if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                         has_real_att = true;
                     }
@@ -5174,7 +5174,7 @@ const void* v2ResolvePSOBlocks(void* user,
                 }
             }
             if (!has_real_att && (*fb).samples > 1u) {
-                raster_samples = v2ClampSupportedSampleCount(r->device, (*fb).samples);
+                raster_samples = engClampSupportedSampleCount(r->device, (*fb).samples);
             }
             /* A depth-only target still runs the fragment shader so
              * gl_FragDepth and discard apply. The pass carries a memoryless
@@ -5189,11 +5189,11 @@ const void* v2ResolvePSOBlocks(void* user,
             MTL::Texture* def_c = nullptr;
             MTL::Texture* def_d = nullptr;
             MTL::Texture* def_s = nullptr;
-            v2DefaultFBState().snapshot(def_c, def_d, def_s);
+            engDefaultFBState().snapshot(def_c, def_d, def_s);
             if (def_c && (!def_d || !def_s ||
                           def_d->width() != def_c->width() ||
                           def_d->height() != def_c->height())) {
-                v2DefaultFBState().ensureDepthStencil(
+                engDefaultFBState().ensureDepthStencil(
                     r->device,
                     static_cast<uint32_t>(def_c->width()),
                     static_cast<uint32_t>(def_c->height()));
@@ -5201,11 +5201,11 @@ const void* v2ResolvePSOBlocks(void* user,
                 if (def_d) def_d->release();
                 if (def_s) def_s->release();
                 def_c = def_d = def_s = nullptr;
-                v2DefaultFBState().snapshot(def_c, def_d, def_s);
+                engDefaultFBState().snapshot(def_c, def_d, def_s);
             }
             if (!key->is_depth_only) {
                 auto* ca = desc->colorAttachments()->object(0);
-                ca->setPixelFormat(def_c ? def_c->pixelFormat() : v2DefaultFBState().colorPixelFormat());
+                ca->setPixelFormat(def_c ? def_c->pixelFormat() : engDefaultFBState().colorPixelFormat());
                 if (blend) applyBlendAttachment(ca, blend->attachments[0]);
                 if (def_c && def_c->sampleCount() > raster_samples) raster_samples = def_c->sampleCount();
             }
@@ -5248,11 +5248,11 @@ const void* v2ResolvePSOBlocks(void* user,
         else if (layered_target || uses_layer_vp)
             desc->setInputPrimitiveTopology(MTL::PrimitiveTopologyClassTriangle);
         if (std_use_stub) {
-            MTL::Function* stub = v2DiscardStubForFormat(
+            MTL::Function* stub = engDiscardStubForFormat(
                 desc->colorAttachments()->object(0)->pixelFormat());
             if (stub)
                 desc->setFragmentFunction(stub);
-            v2ForceNoColorWrite(desc->colorAttachments());
+            engForceNoColorWrite(desc->colorAttachments());
         }
 
         NS::Error* err = nullptr;
@@ -5266,7 +5266,7 @@ const void* v2ResolvePSOBlocks(void* user,
             err = nullptr;
             pso = r->device->newRenderPipelineState(desc, &err);
             if (pso && archive_miss) {
-                v2BinaryArchiveCache().addRender(desc);
+                engBinaryArchiveCache().addRender(desc);
             }
         }
         NS::Error* first_err = err;
@@ -5283,7 +5283,7 @@ const void* v2ResolvePSOBlocks(void* user,
                 retry_err = nullptr;
                 pso = r->device->newRenderPipelineState(desc, &retry_err);
                 if (pso && archive && (fs || std_use_stub)) {
-                    v2BinaryArchiveCache().addRender(desc);
+                    engBinaryArchiveCache().addRender(desc);
                 }
             }
             if (!first_err) first_err = retry_err;
@@ -5300,7 +5300,7 @@ const void* v2ResolvePSOBlocks(void* user,
                 const char* msg = (err && err->localizedDescription())
                     ? err->localizedDescription()->utf8String()
                     : "unknown";
-                fprintf(stderr, "MGL WARN: v2ResolvePSOBlocks(std) failed prog=0x%llx depthOnly=%u colorMask=0x%x samples=%u hit=%llu err=%s\n",
+                fprintf(stderr, "MGL WARN: engResolvePSOBlocks(std) failed prog=0x%llx depthOnly=%u colorMask=0x%x samples=%u hit=%llu err=%s\n",
                         static_cast<unsigned long long>(prog_key),
                         static_cast<unsigned>(key->is_depth_only),
                         fb ? static_cast<unsigned>(fb->color_attachment_mask) : 0u,
@@ -5319,7 +5319,7 @@ const void* v2ResolvePSOBlocks(void* user,
         return pso;
     }
 
-    MGLTimeline* tl = (r->v2Runtime) ? mglV2RuntimeTimeline(r->v2Runtime) : nullptr;
+    MGLTimeline* tl = (r->runtime) ? mglRuntimeTimeline(r->runtime) : nullptr;
     const uint64_t retire_after = (tl ? mglTimelineCurrentValue(tl) : 0u) + 2u;
     std::lock_guard<std::mutex> lock(cache.mutex);
     auto it = cache.render_psos.find(ckey);
@@ -5330,9 +5330,9 @@ const void* v2ResolvePSOBlocks(void* user,
     }
     cache.render_lru.push_front(ckey);
     cache.render_psos.emplace(
-        ckey, V2PipelineCache::RenderPsoEntry{pso, prog_key, owner_fs_key, cache.render_lru.begin()});
-    while (cache.render_psos.size() > V2PipelineCache::kMaxRenderPsos && !cache.render_lru.empty()) {
-        V2RenderPsoCacheKey victim = cache.render_lru.back();
+        ckey, EnginePipelineCache::RenderPsoEntry{pso, prog_key, owner_fs_key, cache.render_lru.begin()});
+    while (cache.render_psos.size() > EnginePipelineCache::kMaxRenderPsos && !cache.render_lru.empty()) {
+        EngineRenderPsoCacheKey victim = cache.render_lru.back();
         cache.render_lru.pop_back();
         auto vit = cache.render_psos.find(victim);
         if (vit != cache.render_psos.end()) {
@@ -5344,10 +5344,10 @@ const void* v2ResolvePSOBlocks(void* user,
     return pso;
 }
 
-MTL::ComputePipelineState* v2ResolveComputePSO(mgl::Renderer* r, uint64_t prog_key) {
+MTL::ComputePipelineState* engResolveComputePSO(mgl::Renderer* r, uint64_t prog_key) {
     if (!r || !r->device || prog_key == 0u) return nullptr;
-    V2AutoreleaseScope arp;
-    V2PipelineCache& cache = v2PipelineCache();
+    EngineAutoreleaseScope arp;
+    EnginePipelineCache& cache = engPipelineCache();
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
         auto it = cache.compute_psos.find(prog_key);
@@ -5357,7 +5357,7 @@ MTL::ComputePipelineState* v2ResolveComputePSO(mgl::Renderer* r, uint64_t prog_k
     }
     MTL::Function* cs = nullptr;
     {
-        V2ProgramRegistry& reg = v2ProgramRegistry();
+        ProgramRegistry& reg = engProgramRegistry();
         std::lock_guard<std::mutex> lock(reg.mutex);
         auto it = reg.entries.find(prog_key);
         if (it != reg.entries.end() && it->second.cs) {
@@ -5366,7 +5366,7 @@ MTL::ComputePipelineState* v2ResolveComputePSO(mgl::Renderer* r, uint64_t prog_k
         }
     }
     if (!cs) return nullptr;
-    MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
+    MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
     MTL::ComputePipelineState* created = nullptr;
     NS::Error* err = nullptr;
     if (archive) {
@@ -5380,7 +5380,7 @@ MTL::ComputePipelineState* v2ResolveComputePSO(mgl::Renderer* r, uint64_t prog_k
                 err = nullptr;
                 created = r->device->newComputePipelineState(
                     cdesc, MTL::PipelineOptionNone, nullptr, &err);
-                if (created) v2BinaryArchiveCache().addCompute(cdesc);
+                if (created) engBinaryArchiveCache().addCompute(cdesc);
             }
             cdesc->release();
         }
@@ -5401,17 +5401,17 @@ MTL::ComputePipelineState* v2ResolveComputePSO(mgl::Renderer* r, uint64_t prog_k
     return created;
 }
 
-void v2BindComputeResources(mgl::Renderer* r,
+void engBindComputeResources(mgl::Renderer* r,
                             MTL::ComputeCommandEncoder* enc,
                             const MGLBlockResources* rb,
                             const MGLBlockUniforms* uni) {
-    MGLResourceTable* res_tbl = r->v2Runtime ? mglV2RuntimeResources(r->v2Runtime) : nullptr;
+    MGLResourceTable* res_tbl = r->runtime ? mglRuntimeResources(r->runtime) : nullptr;
     if (!res_tbl) return;
     if (rb) {
         const uint32_t tcount = rb->texture_slot_count < MGL_ABI_MAX_STAGE_TEXTURES
             ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
         for (uint32_t i = 0; i < tcount; ++i) {
-            if (rb->texture_slots[i].stage != MGL_V2_STAGE_CS) continue;
+            if (rb->texture_slots[i].stage != MGL_ABI_STAGE_CS) continue;
             if (rb->texture_slots[i].texture_id != MGL_RESOURCE_ID_INVALID) {
                 void* tobj = mglResourceTableGetObject(res_tbl, rb->texture_slots[i].texture_id);
                 if (tobj) {
@@ -5430,7 +5430,7 @@ void v2BindComputeResources(mgl::Renderer* r,
         const uint32_t bcount = rb->buffer_slot_count < MGL_ABI_MAX_STAGE_BUFFERS
             ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
         for (uint32_t i = 0; i < bcount; ++i) {
-            if (rb->buffer_slots[i].stage != MGL_V2_STAGE_CS) continue;
+            if (rb->buffer_slots[i].stage != MGL_ABI_STAGE_CS) continue;
             if (rb->buffer_slots[i].buffer_id == MGL_RESOURCE_ID_INVALID) continue;
             void* bobj = mglResourceTableGetObject(res_tbl, rb->buffer_slots[i].buffer_id);
             if (bobj) {
@@ -5450,11 +5450,11 @@ void v2BindComputeResources(mgl::Renderer* r,
     }
 }
 
-void v2LookupComputeLocalSize(uint64_t prog_key, uint32_t& lx, uint32_t& ly,
+void engLookupComputeLocalSize(uint64_t prog_key, uint32_t& lx, uint32_t& ly,
                               uint32_t& lz, uint32_t& threadgroup_bytes) {
     lx = 1u; ly = 1u; lz = 1u;
     threadgroup_bytes = 0u;
-    V2ProgramRegistry& reg = v2ProgramRegistry();
+    ProgramRegistry& reg = engProgramRegistry();
     std::lock_guard<std::mutex> lock(reg.mutex);
     auto it = reg.entries.find(prog_key);
     if (it != reg.entries.end()) {
@@ -5465,7 +5465,7 @@ void v2LookupComputeLocalSize(uint64_t prog_key, uint32_t& lx, uint32_t& ly,
     }
 }
 
-static uint64_t v2ComputeProgramKey(const MGLBlockProgram* prog) {
+static uint64_t engComputeProgramKey(const MGLBlockProgram* prog) {
     if (!prog) return 0u;
     if ((prog->flags & 1u) != 0u && prog->executable_id[5] != 0u) {
         return prog->executable_id[5];
@@ -5473,7 +5473,7 @@ static uint64_t v2ComputeProgramKey(const MGLBlockProgram* prog) {
     return prog->executable_id[0] ? prog->executable_id[0] : prog->content_hash;
 }
 
-void v2DispatchComputeBlocks(void* user,
+void engDispatchComputeBlocks(void* user,
                              void* mtl_compute_encoder,
                              const MGLBlockProgram* prog,
                              const MGLBlockResources* rb,
@@ -5484,15 +5484,15 @@ void v2DispatchComputeBlocks(void* user,
     auto* r = static_cast<mgl::Renderer*>(user);
     auto* enc = static_cast<MTL::ComputeCommandEncoder*>(mtl_compute_encoder);
     if (!r || !r->device || !enc || !prog || gx == 0u || gy == 0u || gz == 0u) return;
-    const uint64_t prog_key = v2ComputeProgramKey(prog);
-    MTL::ComputePipelineState* cpso = v2ResolveComputePSO(r, prog_key);
+    const uint64_t prog_key = engComputeProgramKey(prog);
+    MTL::ComputePipelineState* cpso = engResolveComputePSO(r, prog_key);
     if (!cpso) return;
     uint32_t lx = 1u, ly = 1u, lz = 1u, tg = 0u;
-    v2LookupComputeLocalSize(prog_key, lx, ly, lz, tg);
+    engLookupComputeLocalSize(prog_key, lx, ly, lz, tg);
     enc->setComputePipelineState(cpso);
-    v2BindComputeResources(r, enc, rb, uni);
+    engBindComputeResources(r, enc, rb, uni);
     if (prog && (prog->flags & (1u << 16)) != 0u) {
-        if (void* bh = mglRenderV2BindBindlessHeap(r, nullptr)) {
+        if (void* bh = mglRenderBindBindlessHeap(r, nullptr)) {
             enc->setBuffer(static_cast<MTL::Buffer*>(bh), 0u, kMGLBindlessHeapBufferIndex);
         }
     }
@@ -5502,7 +5502,7 @@ void v2DispatchComputeBlocks(void* user,
     enc->dispatchThreadgroups(MTL::Size::Make(gx, gy, gz), MTL::Size::Make(lx, ly, lz));
 }
 
-void v2DispatchComputeIndirect(void* user,
+void engDispatchComputeIndirect(void* user,
                                void* mtl_compute_encoder,
                                const MGLBlockProgram* prog,
                                const MGLBlockResources* rb,
@@ -5512,15 +5512,15 @@ void v2DispatchComputeIndirect(void* user,
     auto* r = static_cast<mgl::Renderer*>(user);
     auto* enc = static_cast<MTL::ComputeCommandEncoder*>(mtl_compute_encoder);
     if (!r || !r->device || !enc || !prog || !indirect_buf_mtl) return;
-    const uint64_t prog_key = v2ComputeProgramKey(prog);
-    MTL::ComputePipelineState* cpso = v2ResolveComputePSO(r, prog_key);
+    const uint64_t prog_key = engComputeProgramKey(prog);
+    MTL::ComputePipelineState* cpso = engResolveComputePSO(r, prog_key);
     if (!cpso) return;
     uint32_t lx = 1u, ly = 1u, lz = 1u, tg = 0u;
-    v2LookupComputeLocalSize(prog_key, lx, ly, lz, tg);
+    engLookupComputeLocalSize(prog_key, lx, ly, lz, tg);
     enc->setComputePipelineState(cpso);
-    v2BindComputeResources(r, enc, rb, uni);
+    engBindComputeResources(r, enc, rb, uni);
     if (prog && (prog->flags & (1u << 16)) != 0u) {
-        if (void* bh = mglRenderV2BindBindlessHeap(r, nullptr)) {
+        if (void* bh = mglRenderBindBindlessHeap(r, nullptr)) {
             enc->setBuffer(static_cast<MTL::Buffer*>(bh), 0u, kMGLBindlessHeapBufferIndex);
         }
     }
@@ -5534,11 +5534,11 @@ void v2DispatchComputeIndirect(void* user,
 extern "C" int mglPlatformShellPresentMailboxDrawable(void *drawable,
                                                       void *mtl_command_buffer);
 
-void v2PresentDrawable(void* /*user*/, void* mtl_cb) {
-    V2AutoreleaseScope arp;
-    MTL::Drawable* drawable = v2PresentState().take();
+void engPresentDrawable(void* /*user*/, void* mtl_cb) {
+    EngineAutoreleaseScope arp;
+    MTL::Drawable* drawable = engPresentState().take();
     if (!drawable) return;
-    if (mtl_cb && mglRenderV2OwnsPresent()) {
+    if (mtl_cb && mglRenderOwnsPresent()) {
         if (mglPlatformShellPresentMailboxDrawable(drawable, mtl_cb) == 0) {
             static_cast<MTL::CommandBuffer*>(mtl_cb)->presentDrawable(drawable);
         }
@@ -5551,12 +5551,12 @@ void v2PresentDrawable(void* /*user*/, void* mtl_cb) {
  * Without this the COW swap released the buffer while a queued packet (or an
  * in-flight command buffer) still referenced it; Metal's completion handler then
  * over-released it (objc_release on AGXG16GFamilyBuffer). */
-void* v2ResourceRetain(void* mtl_object) {
+void* engResourceRetain(void* mtl_object) {
     if (mtl_object) static_cast<NS::Object*>(mtl_object)->retain();
     return mtl_object;
 }
 
-void v2ResourceRelease(void* mtl_object) {
+void engResourceRelease(void* mtl_object) {
     if (mtl_object) static_cast<NS::Object*>(mtl_object)->release();
 }
 
@@ -5565,60 +5565,60 @@ void v2ResourceRelease(void* mtl_object) {
 }  // namespace
 
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-extern "C" void mglRenderV2NoteEmulatedMSColor(void* command_buffer,
+extern "C" void mglRenderNoteEmulatedMSColor(void* command_buffer,
                                               const void* texture,
                                               uint32_t base_slice,
                                               uint32_t samples) {
-    v2NoteEmulatedMSColor(command_buffer, texture, base_slice, samples);
+    engNoteEmulatedMSColor(command_buffer, texture, base_slice, samples);
 }
 
-extern "C" void mglRenderV2FlushEmulatedMSColor(void* command_buffer) {
-    v2FlushEmulatedMSColor(command_buffer);
+extern "C" void mglRenderFlushEmulatedMSColor(void* command_buffer) {
+    engFlushEmulatedMSColor(command_buffer);
 }
 
-extern "C" int mglRenderV2FramebufferIsEmulatedMS(void* resources_tbl, const void* fb_block) {
-    return v2FramebufferIsEmulatedMS(resources_tbl, fb_block);
+extern "C" int mglRenderFramebufferIsEmulatedMS(void* resources_tbl, const void* fb_block) {
+    return engFramebufferIsEmulatedMS(resources_tbl, fb_block);
 }
 
-extern "C" void mglRenderV2FramebufferShiftSampleSlice(void* resources_tbl,
+extern "C" void mglRenderFramebufferShiftSampleSlice(void* resources_tbl,
                                                        void* fb_block_inout,
                                                        uint32_t sample_slice) {
-    v2FramebufferShiftSampleSlice(resources_tbl, fb_block_inout, sample_slice);
+    engFramebufferShiftSampleSlice(resources_tbl, fb_block_inout, sample_slice);
 }
 
-extern "C" void mglRenderV2NoteEmulatedMSFramebuffer(void* command_buffer,
+extern "C" void mglRenderNoteEmulatedMSFramebuffer(void* command_buffer,
                                                      void* resources_tbl,
                                                      const void* fb_block,
                                                      uint32_t color_mask,
                                                      int note_depth,
                                                      int note_stencil) {
-    v2NoteEmulatedMSFramebuffer(command_buffer, resources_tbl, fb_block,
+    engNoteEmulatedMSFramebuffer(command_buffer, resources_tbl, fb_block,
                                 color_mask, note_depth, note_stencil);
 }
 
-extern "C" void mglRenderV2PostDepthSnapshotBegin(void* command_buffer,
+extern "C" void mglRenderPostDepthSnapshotBegin(void* command_buffer,
                                                   void* resources_tbl,
                                                   const void* fb_block,
                                                   void** out_depth_snap,
                                                   void** out_stencil_snap) {
-    v2PostDepthSnapshotBegin(command_buffer, resources_tbl, fb_block,
+    engPostDepthSnapshotBegin(command_buffer, resources_tbl, fb_block,
                              out_depth_snap, out_stencil_snap);
 }
 
-extern "C" void mglRenderV2PostDepthBind(void* mtl_renc,
+extern "C" void mglRenderPostDepthBind(void* mtl_renc,
                                          void* depth_snap,
                                          void* stencil_snap,
                                          const void* ds_block,
                                          const void* fb_block,
                                          int in_sample_loop) {
-    v2PostDepthBind(mtl_renc, depth_snap, stencil_snap, ds_block, fb_block, in_sample_loop);
+    engPostDepthBind(mtl_renc, depth_snap, stencil_snap, ds_block, fb_block, in_sample_loop);
 }
 
-extern "C" void mglRenderV2PostDepthSnapshotEnd(void* depth_snap, void* stencil_snap) {
-    v2PostDepthSnapshotEnd(depth_snap, stencil_snap);
+extern "C" void mglRenderPostDepthSnapshotEnd(void* depth_snap, void* stencil_snap) {
+    engPostDepthSnapshotEnd(depth_snap, stencil_snap);
 }
 #else
-extern "C" void mglRenderV2NoteEmulatedMSColor(void* command_buffer,
+extern "C" void mglRenderNoteEmulatedMSColor(void* command_buffer,
                                               const void* texture,
                                               uint32_t base_slice,
                                               uint32_t samples) {
@@ -5628,17 +5628,17 @@ extern "C" void mglRenderV2NoteEmulatedMSColor(void* command_buffer,
     (void)samples;
 }
 
-extern "C" void mglRenderV2FlushEmulatedMSColor(void* command_buffer) {
+extern "C" void mglRenderFlushEmulatedMSColor(void* command_buffer) {
     (void)command_buffer;
 }
 
-extern "C" int mglRenderV2FramebufferIsEmulatedMS(void* resources_tbl, const void* fb_block) {
+extern "C" int mglRenderFramebufferIsEmulatedMS(void* resources_tbl, const void* fb_block) {
     (void)resources_tbl;
     (void)fb_block;
     return 0;
 }
 
-extern "C" void mglRenderV2FramebufferShiftSampleSlice(void* resources_tbl,
+extern "C" void mglRenderFramebufferShiftSampleSlice(void* resources_tbl,
                                                        void* fb_block_inout,
                                                        uint32_t sample_slice) {
     (void)resources_tbl;
@@ -5646,7 +5646,7 @@ extern "C" void mglRenderV2FramebufferShiftSampleSlice(void* resources_tbl,
     (void)sample_slice;
 }
 
-extern "C" void mglRenderV2NoteEmulatedMSFramebuffer(void* command_buffer,
+extern "C" void mglRenderNoteEmulatedMSFramebuffer(void* command_buffer,
                                                      void* resources_tbl,
                                                      const void* fb_block,
                                                      uint32_t color_mask,
@@ -5660,7 +5660,7 @@ extern "C" void mglRenderV2NoteEmulatedMSFramebuffer(void* command_buffer,
     (void)note_stencil;
 }
 
-extern "C" void mglRenderV2PostDepthSnapshotBegin(void* command_buffer,
+extern "C" void mglRenderPostDepthSnapshotBegin(void* command_buffer,
                                                   void* resources_tbl,
                                                   const void* fb_block,
                                                   void** out_depth_snap,
@@ -5672,7 +5672,7 @@ extern "C" void mglRenderV2PostDepthSnapshotBegin(void* command_buffer,
     if (out_stencil_snap) *out_stencil_snap = nullptr;
 }
 
-extern "C" void mglRenderV2PostDepthBind(void* mtl_renc,
+extern "C" void mglRenderPostDepthBind(void* mtl_renc,
                                          void* depth_snap,
                                          void* stencil_snap,
                                          const void* ds_block,
@@ -5686,26 +5686,26 @@ extern "C" void mglRenderV2PostDepthBind(void* mtl_renc,
     (void)in_sample_loop;
 }
 
-extern "C" void mglRenderV2PostDepthSnapshotEnd(void* depth_snap, void* stencil_snap) {
+extern "C" void mglRenderPostDepthSnapshotEnd(void* depth_snap, void* stencil_snap) {
     (void)depth_snap;
     (void)stencil_snap;
 }
 #endif
 
-static std::atomic<uint32_t> g_v2_runtime_epoch{1u};
+static std::atomic<uint32_t> g_runtime_epoch{1u};
 
-constexpr uint64_t kV2FenceTicketBit = 1ull << 63;
-constexpr size_t kV2FenceTableSize = 1024u;
-struct V2FenceTicketSlot {
+constexpr uint64_t kFenceTicketBit = 1ull << 63;
+constexpr size_t kFenceTableSize = 1024u;
+struct EngineFenceTicketSlot {
     std::atomic<uint64_t> ticket{0u};
     std::atomic<uint64_t> tl_val{0u};
 };
-static V2FenceTicketSlot g_v2_fence_slots[kV2FenceTableSize];
-static std::atomic<uint64_t> g_v2_next_fence_ticket{1u};
+static EngineFenceTicketSlot g_fence_slots[kFenceTableSize];
+static std::atomic<uint64_t> g_next_fence_ticket{1u};
 
-static uint64_t v2ResolveFenceTicket(void* user, uint64_t ticket, void* mtl_cb) {
+static uint64_t engResolveFenceTicket(void* user, uint64_t ticket, void* mtl_cb) {
     auto* r = static_cast<mgl::Renderer*>(user);
-    MGLTimeline* tl = (r && r->v2Runtime) ? mglV2RuntimeTimeline(r->v2Runtime)
+    MGLTimeline* tl = (r && r->runtime) ? mglRuntimeTimeline(r->runtime)
                                           : (r ? r->timeline : nullptr);
     uint64_t sig_val = 0u;
     if (tl && mtl_cb) {
@@ -5714,33 +5714,33 @@ static uint64_t v2ResolveFenceTicket(void* user, uint64_t ticket, void* mtl_cb) 
             sig_val = 0u;
         }
     }
-    V2FenceTicketSlot& slot = g_v2_fence_slots[ticket & (kV2FenceTableSize - 1u)];
+    EngineFenceTicketSlot& slot = g_fence_slots[ticket & (kFenceTableSize - 1u)];
     if (slot.ticket.load(std::memory_order_acquire) == ticket) {
         slot.tl_val.store(sig_val ? sig_val : 1u, std::memory_order_release);
     }
     return sig_val;
 }
 
-static void v2BindFenceTicket(void* user, uint64_t ticket, uint64_t sig_val) {
+static void engBindFenceTicket(void* user, uint64_t ticket, uint64_t sig_val) {
     (void)user;
-    V2FenceTicketSlot& slot = g_v2_fence_slots[ticket & (kV2FenceTableSize - 1u)];
+    EngineFenceTicketSlot& slot = g_fence_slots[ticket & (kFenceTableSize - 1u)];
     if (slot.ticket.load(std::memory_order_acquire) == ticket) {
         slot.tl_val.store(sig_val ? sig_val : 1u, std::memory_order_release);
     }
 }
 
-uint64_t mglRenderV2AllocFenceTicket(void) {
-    const uint64_t seq = g_v2_next_fence_ticket.fetch_add(1u, std::memory_order_relaxed);
-    const uint64_t ticket = seq | kV2FenceTicketBit;
-    V2FenceTicketSlot& slot = g_v2_fence_slots[ticket & (kV2FenceTableSize - 1u)];
+uint64_t mglRenderAllocFenceTicket(void) {
+    const uint64_t seq = g_next_fence_ticket.fetch_add(1u, std::memory_order_relaxed);
+    const uint64_t ticket = seq | kFenceTicketBit;
+    EngineFenceTicketSlot& slot = g_fence_slots[ticket & (kFenceTableSize - 1u)];
     slot.tl_val.store(0u, std::memory_order_relaxed);
     slot.ticket.store(ticket, std::memory_order_release);
     return ticket;
 }
 
-uint64_t mglRenderV2LookupFenceTicket(uint64_t ticket) {
-    if ((ticket & kV2FenceTicketBit) == 0u) return ticket;
-    const V2FenceTicketSlot& slot = g_v2_fence_slots[ticket & (kV2FenceTableSize - 1u)];
+uint64_t mglRenderLookupFenceTicket(uint64_t ticket) {
+    if ((ticket & kFenceTicketBit) == 0u) return ticket;
+    const EngineFenceTicketSlot& slot = g_fence_slots[ticket & (kFenceTableSize - 1u)];
     if (slot.ticket.load(std::memory_order_acquire) != ticket) {
         /* Over 1024 fences ago — already long completed. */
         return 1u;
@@ -5748,14 +5748,14 @@ uint64_t mglRenderV2LookupFenceTicket(uint64_t ticket) {
     return slot.tl_val.load(std::memory_order_acquire);
 }
 
-bool mglRenderV2FenceTicketIsCommitted(uint64_t ticket) {
+bool mglRenderFenceTicketIsCommitted(uint64_t ticket) {
     if (ticket == 0u) return true;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    const uint64_t committed = g_v2_last_committed_tl.load(std::memory_order_acquire);
-    if ((ticket & kV2FenceTicketBit) == 0u) {
+    const uint64_t committed = g_last_committed_tl.load(std::memory_order_acquire);
+    if ((ticket & kFenceTicketBit) == 0u) {
         return ticket <= committed;
     }
-    const V2FenceTicketSlot& slot = g_v2_fence_slots[ticket & (kV2FenceTableSize - 1u)];
+    const EngineFenceTicketSlot& slot = g_fence_slots[ticket & (kFenceTableSize - 1u)];
     if (slot.ticket.load(std::memory_order_acquire) != ticket) {
         return true;
     }
@@ -5767,157 +5767,157 @@ bool mglRenderV2FenceTicketIsCommitted(uint64_t ticket) {
 #endif
 }
 
-uint32_t mglRenderV2RuntimeEpoch(void) {
-    return g_v2_runtime_epoch.load(std::memory_order_acquire);
+uint32_t mglRenderRuntimeEpoch(void) {
+    return g_runtime_epoch.load(std::memory_order_acquire);
 }
 
-struct V2ResidencyState {
+struct EngineResidencyState {
     std::mutex mu;
     MTL::ResidencySet* bindless_rset = nullptr;
 };
-static V2ResidencyState& v2ResidencyState() {
-    static V2ResidencyState* inst = new V2ResidencyState();
+static EngineResidencyState& engResidencyState() {
+    static EngineResidencyState* inst = new EngineResidencyState();
     return *inst;
 }
 
-struct V2FramePaceState {
+struct EngineFramePaceState {
     std::mutex mu;
     std::deque<uint64_t> frame_timelines;
 };
-static V2FramePaceState& v2FramePaceState() {
-    static V2FramePaceState* inst = new V2FramePaceState();
+static EngineFramePaceState& engFramePaceState() {
+    static EngineFramePaceState* inst = new EngineFramePaceState();
     return *inst;
 }
 
-void mglRenderV2InitLocked(mgl::Renderer& renderer) {
+void mglRenderEngineInitLocked(mgl::Renderer& renderer) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    if (!renderer.device || renderer.v2Runtime) {
+    if (!renderer.device || renderer.runtime) {
         return;
     }
-    g_v2_runtime_epoch.fetch_add(1u, std::memory_order_acq_rel);
-    v2BinaryArchiveCache().init(renderer.device);
-    if (!renderer.v2Queue) {
-        renderer.v2Queue = renderer.device->newCommandQueue();
+    g_runtime_epoch.fetch_add(1u, std::memory_order_acq_rel);
+    engBinaryArchiveCache().init(renderer.device);
+    if (!renderer.packetQueue) {
+        renderer.packetQueue = renderer.device->newCommandQueue();
     }
-    if (renderer.v2Queue) {
-        V2ResidencyState& rs = v2ResidencyState();
+    if (renderer.packetQueue) {
+        EngineResidencyState& rs = engResidencyState();
         std::lock_guard<std::mutex> rlk(rs.mu);
         if (rs.bindless_rset) {
-            renderer.v2Queue->addResidencySet(rs.bindless_rset);
+            renderer.packetQueue->addResidencySet(rs.bindless_rset);
         }
     }
     std::string shader_cache_dir;
-    if (envFlagTrueDefault("MGL_V2_SHADER_CACHE", true)) {
+    if (envFlagTrueDefault("MGL_SHADER_CACHE", true)) {
         const char* home = std::getenv("HOME");
         if (home && home[0]) {
-            shader_cache_dir = std::string(home) + "/Library/Caches/MGL/shaders_v2";
+            shader_cache_dir = std::string(home) + "/Library/Caches/MGL/shaders_air";
         }
     }
-    MGLV2RuntimeConfig cfg{};
+    MGLRuntimeConfig cfg{};
     cfg.mtl_device = renderer.device;
     cfg.shared_timeline = renderer.timeline;
     cfg.ring_capacity_bytes = 32u * 1024u * 1024u;
     cfg.initial_resource_capacity = 1024u;
     cfg.async_encode_thread = envFlagTrueDefault("MGL_ENCODE_THREAD", true);
-    g_v2_async_encode.store(cfg.async_encode_thread, std::memory_order_release);
+    g_async_encode.store(cfg.async_encode_thread, std::memory_order_release);
     cfg.paranoid_hazard = mgl_env_flag_enabled("MGL_HAZARD_STRICT_PARANOID") != 0;
     cfg.compile_workers = 0u;
     cfg.compile_cache_dir = shader_cache_dir.empty() ? nullptr : shader_cache_dir.c_str();
     cfg.encode_thread_hooks.user = &renderer;
-    cfg.encode_thread_hooks.begin_command_buffer = &v2BeginCommandBuffer;
-    cfg.encode_thread_hooks.commit_command_buffer = &v2CommitCommandBuffer;
+    cfg.encode_thread_hooks.begin_command_buffer = &engBeginCommandBuffer;
+    cfg.encode_thread_hooks.commit_command_buffer = &engCommitCommandBuffer;
     cfg.executor_hooks.user = &renderer;
-    cfg.resource_retain = &v2ResourceRetain;
-    cfg.resource_release = &v2ResourceRelease;
-    cfg.executor_hooks.resolve_pso_blocks = &v2ResolvePSOBlocks;
-    cfg.executor_hooks.resolve_ds_block = &v2ResolveDSBlock;
-    cfg.executor_hooks.begin_render_pass_fb = &v2BeginRenderPassFB;
-    cfg.executor_hooks.clear_rect_cb = &v2ClearRectCB;
-    cfg.executor_hooks.begin_compute_pass = &v2BeginComputePass;
-    cfg.executor_hooks.begin_blit_pass = &v2BeginBlitPass;
-    cfg.executor_hooks.end_pass = &v2EndPass;
-    cfg.executor_hooks.emit_barrier = &v2EmitBarrier;
-    cfg.executor_hooks.dispatch_compute_blocks = &v2DispatchComputeBlocks;
-    cfg.executor_hooks.dispatch_compute_indirect = &v2DispatchComputeIndirect;
-    cfg.executor_hooks.blit_copy_buffer = &v2BlitCopyBuffer;
-    cfg.executor_hooks.blit_update_texture = &v2BlitUpdateTexture;
-    cfg.executor_hooks.blit_generate_mipmaps = &v2BlitGenerateMipmaps;
-    cfg.executor_hooks.blit_framebuffer_cb = &v2BlitFramebufferCB;
-    cfg.executor_hooks.query_control = &v2QueryControl;
-    cfg.executor_hooks.xfb_control = &v2XfbControl;
-    cfg.executor_hooks.resolve_fence_ticket = &v2ResolveFenceTicket;
-    cfg.executor_hooks.bind_fence_ticket = &v2BindFenceTicket;
-    cfg.executor_hooks.present_drawable = &v2PresentDrawable;
-    renderer.v2Runtime = mglV2RuntimeCreate(&cfg);
+    cfg.resource_retain = &engResourceRetain;
+    cfg.resource_release = &engResourceRelease;
+    cfg.executor_hooks.resolve_pso_blocks = &engResolvePSOBlocks;
+    cfg.executor_hooks.resolve_ds_block = &engResolveDSBlock;
+    cfg.executor_hooks.begin_render_pass_fb = &engBeginRenderPassFB;
+    cfg.executor_hooks.clear_rect_cb = &engClearRectCB;
+    cfg.executor_hooks.begin_compute_pass = &engBeginComputePass;
+    cfg.executor_hooks.begin_blit_pass = &engBeginBlitPass;
+    cfg.executor_hooks.end_pass = &engEndPass;
+    cfg.executor_hooks.emit_barrier = &engEmitBarrier;
+    cfg.executor_hooks.dispatch_compute_blocks = &engDispatchComputeBlocks;
+    cfg.executor_hooks.dispatch_compute_indirect = &engDispatchComputeIndirect;
+    cfg.executor_hooks.blit_copy_buffer = &engBlitCopyBuffer;
+    cfg.executor_hooks.blit_update_texture = &engBlitUpdateTexture;
+    cfg.executor_hooks.blit_generate_mipmaps = &engBlitGenerateMipmaps;
+    cfg.executor_hooks.blit_framebuffer_cb = &engBlitFramebufferCB;
+    cfg.executor_hooks.query_control = &engQueryControl;
+    cfg.executor_hooks.xfb_control = &engXfbControl;
+    cfg.executor_hooks.resolve_fence_ticket = &engResolveFenceTicket;
+    cfg.executor_hooks.bind_fence_ticket = &engBindFenceTicket;
+    cfg.executor_hooks.present_drawable = &engPresentDrawable;
+    renderer.runtime = mglRuntimeCreate(&cfg);
 #else
     (void)renderer;
 #endif
 }
 
-void mglRenderV2ShutdownLocked(mgl::Renderer& renderer) {
+void mglRenderEngineShutdownLocked(mgl::Renderer& renderer) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    if (renderer.v2Runtime) {
-        mglV2RuntimeDestroy(renderer.v2Runtime);
-        renderer.v2Runtime = nullptr;
+    if (renderer.runtime) {
+        mglRuntimeDestroy(renderer.runtime);
+        renderer.runtime = nullptr;
     }
-    g_v2_runtime_epoch.fetch_add(1u, std::memory_order_acq_rel);
-    g_v2_last_committed_tl.store(0u, std::memory_order_release);
-    g_v2_last_submitted_seq.store(0u, std::memory_order_release);
-    v2DeferredRetireQueue().clear();
-    v2QueryPool().clear();
-    v2GenFenceQueue().clear();
-    v2DrawableRidCache().clear();
-    v2BinaryArchiveCache().flushAndClear();
-    v2UploadRingRegistry().clear();
-    v2DefaultFBState().clear();
-    v2PresentState().clear();
-    v2PipelineCache().clear();
-    v2ProgramRegistry().clear();
-    v2DepthStencilCache().clear();
-    v2ScratchTexturePool().clear();
-    v2ZeroDummy64State().clear();
+    g_runtime_epoch.fetch_add(1u, std::memory_order_acq_rel);
+    g_last_committed_tl.store(0u, std::memory_order_release);
+    g_last_submitted_seq.store(0u, std::memory_order_release);
+    engDeferredRetireQueue().clear();
+    engQueryPool().clear();
+    engGenFenceQueue().clear();
+    engDrawableRidCache().clear();
+    engBinaryArchiveCache().flushAndClear();
+    engUploadRingRegistry().clear();
+    engDefaultFBState().clear();
+    engPresentState().clear();
+    engPipelineCache().clear();
+    engProgramRegistry().clear();
+    engDepthStencilCache().clear();
+    engScratchTexturePool().clear();
+    engZeroDummy64State().clear();
     {
-        V2FramePaceState& fp = v2FramePaceState();
+        EngineFramePaceState& fp = engFramePaceState();
         std::lock_guard<std::mutex> flk(fp.mu);
         fp.frame_timelines.clear();
     }
-    if (renderer.v2Queue) {
+    if (renderer.packetQueue) {
         {
-            V2ResidencyState& rs = v2ResidencyState();
+            EngineResidencyState& rs = engResidencyState();
             std::lock_guard<std::mutex> rlk(rs.mu);
             if (rs.bindless_rset) {
-                renderer.v2Queue->removeResidencySet(rs.bindless_rset);
+                renderer.packetQueue->removeResidencySet(rs.bindless_rset);
             }
         }
-        renderer.v2Queue->release();
-        renderer.v2Queue = nullptr;
+        renderer.packetQueue->release();
+        renderer.packetQueue = nullptr;
     }
 #else
     (void)renderer;
 #endif
 }
 
-static std::atomic<void*> g_v2_active_context{nullptr};
+static std::atomic<void*> g_active_context{nullptr};
 
 extern "C" {
 
-void mglRenderV2SetActiveContext(void* ctx) {
-    g_v2_active_context.store(ctx, std::memory_order_release);
+void mglRenderSetActiveContext(void* ctx) {
+    g_active_context.store(ctx, std::memory_order_release);
 }
 
-void* mglRenderV2ActiveContext(void) {
-    return g_v2_active_context.load(std::memory_order_acquire);
+void* mglRenderActiveContext(void) {
+    return g_active_context.load(std::memory_order_acquire);
 }
 
-int mglRenderV2ActivePassHasVisibility(void) {
+int mglRenderActivePassHasVisibility(void) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    return v2QueryPool().hasPassVisBuffer() ? 1 : 0;
+    return engQueryPool().hasPassVisBuffer() ? 1 : 0;
 #else
     return 0;
 #endif
 }
 
-void* mglRenderV2DeviceHandle(void) {
+void* mglRenderDeviceHandle(void) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
     std::lock_guard<std::mutex> lock(r.mutex);
@@ -5927,13 +5927,13 @@ void* mglRenderV2DeviceHandle(void) {
 #endif
 }
 
-void mglRenderV2AttachResidencySet(void* residency_set) {
+void mglRenderAttachResidencySet(void* residency_set) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     auto* rset = static_cast<MTL::ResidencySet*>(residency_set);
     if (!rset) return;
     MTL::ResidencySet* prev = nullptr;
     {
-        V2ResidencyState& rs = v2ResidencyState();
+        EngineResidencyState& rs = engResidencyState();
         std::lock_guard<std::mutex> rlk(rs.mu);
         prev = rs.bindless_rset;
         rset->retain();
@@ -5941,9 +5941,9 @@ void mglRenderV2AttachResidencySet(void* residency_set) {
     }
     mgl::Renderer& r = mgl::renderer();
     std::lock_guard<std::mutex> lock(r.mutex);
-    if (r.v2Queue) {
-        if (prev) r.v2Queue->removeResidencySet(prev);
-        r.v2Queue->addResidencySet(rset);
+    if (r.packetQueue) {
+        if (prev) r.packetQueue->removeResidencySet(prev);
+        r.packetQueue->addResidencySet(rset);
     }
     if (prev) prev->release();
 #else
@@ -5951,13 +5951,13 @@ void mglRenderV2AttachResidencySet(void* residency_set) {
 #endif
 }
 
-void mglRenderV2DetachResidencySet(void* residency_set) {
+void mglRenderDetachResidencySet(void* residency_set) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     auto* rset = static_cast<MTL::ResidencySet*>(residency_set);
     if (!rset) return;
     MTL::ResidencySet* drop = nullptr;
     {
-        V2ResidencyState& rs = v2ResidencyState();
+        EngineResidencyState& rs = engResidencyState();
         std::lock_guard<std::mutex> rlk(rs.mu);
         if (rs.bindless_rset == rset) {
             drop = rs.bindless_rset;
@@ -5966,12 +5966,12 @@ void mglRenderV2DetachResidencySet(void* residency_set) {
     }
     mgl::Renderer& r = mgl::renderer();
     /* mglRenderShutdown calls mglBindlessHeapCacheShutdown while already
-     * holding r.mutex (right before mglRenderV2ShutdownLocked destroys
-     * r.v2Queue); try_lock avoids self-deadlock on shutdown while still
+     * holding r.mutex (right before mglRenderEngineShutdownLocked destroys
+     * r.packetQueue); try_lock avoids self-deadlock on shutdown while still
      * detaching cleanly on runtime device switches. */
     std::unique_lock<std::mutex> lock(r.mutex, std::try_to_lock);
-    if (lock.owns_lock() && r.v2Queue) {
-        r.v2Queue->removeResidencySet(rset);
+    if (lock.owns_lock() && r.packetQueue) {
+        r.packetQueue->removeResidencySet(rset);
     }
     if (drop) drop->release();
 #else
@@ -5979,7 +5979,7 @@ void mglRenderV2DetachResidencySet(void* residency_set) {
 #endif
 }
 
-void mglRenderV2ThrottleFramePacing(void) {
+void mglRenderThrottleFramePacing(void) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     static uint32_t s_max_in_flight = []() -> uint32_t {
         const char* v = std::getenv("MGL_MAX_FRAMES_IN_FLIGHT");
@@ -5995,14 +5995,14 @@ void mglRenderV2ThrottleFramePacing(void) {
     MGLTimeline* tl = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        tl = r.v2Runtime ? mglV2RuntimeTimeline(r.v2Runtime) : nullptr;
+        tl = r.runtime ? mglRuntimeTimeline(r.runtime) : nullptr;
     }
     if (!tl) return;
-    const uint64_t cur = g_v2_last_committed_tl.load(std::memory_order_acquire);
+    const uint64_t cur = g_last_committed_tl.load(std::memory_order_acquire);
     if (cur == 0u) return;
     uint64_t wait_target = 0u;
     {
-        V2FramePaceState& fp = v2FramePaceState();
+        EngineFramePaceState& fp = engFramePaceState();
         std::lock_guard<std::mutex> flk(fp.mu);
         if (fp.frame_timelines.empty() || fp.frame_timelines.back() != cur) {
             fp.frame_timelines.push_back(cur);
@@ -6018,33 +6018,33 @@ void mglRenderV2ThrottleFramePacing(void) {
 #endif
 }
 
-bool mglRenderV2ImmediateFlushEnabled(void) {
+bool mglRenderImmediateFlushEnabled(void) {
     return mgl_env_flag_enabled("MGL_IMMEDIATE_FLUSH") != 0;
 }
 
-bool mglRenderV2OwnsPresent(void) {
-    return envFlagTrueDefault("MGL_V2_PRESENT", true);
+bool mglRenderOwnsPresent(void) {
+    return envFlagTrueDefault("MGL_PACKET_PRESENT", true);
 }
 
-uint64_t mglRenderV2SubmitPackets(const void* packets,
+uint64_t mglRenderSubmitPackets(const void* packets,
                                   uint32_t packet_count,
                                   const uint8_t* payload_base,
                                   uint32_t payload_size,
-                                  MGLRenderV2BlockLookupFn lookup_fn,
+                                  MGLRenderBlockLookupFn lookup_fn,
                                   const void* block_store,
                                   void* chunk_handle,
-                                  MGLRenderV2ChunkReleaseFn release_fn,
+                                  MGLRenderChunkReleaseFn release_fn,
                                   void* release_user,
                                   bool commit_after) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        if (!r.v2Runtime && r.device) {
-            mglRenderV2InitLocked(r);
+        if (!r.runtime && r.device) {
+            mglRenderEngineInitLocked(r);
         }
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
     if (!rt || !packets || packet_count == 0u) {
         if (release_fn) release_fn(chunk_handle, release_user);
@@ -6061,19 +6061,19 @@ uint64_t mglRenderV2SubmitPackets(const void* packets,
     item.release_fn = release_fn;
     item.release_user = release_user;
     item.commit_after = commit_after;
-    const uint64_t seq = mglV2RuntimeSubmitChunk(rt, &item);
+    const uint64_t seq = mglRuntimeSubmitChunk(rt, &item);
     if (seq > 0u) {
-        uint64_t cur = g_v2_last_submitted_seq.load(std::memory_order_relaxed);
+        uint64_t cur = g_last_submitted_seq.load(std::memory_order_relaxed);
         while (seq > cur &&
-               !g_v2_last_submitted_seq.compare_exchange_weak(
+               !g_last_submitted_seq.compare_exchange_weak(
                    cur, seq, std::memory_order_release, std::memory_order_relaxed)) {
         }
         if (commit_after) {
-            g_v2_commit_epoch.fetch_add(1u, std::memory_order_acq_rel);
-            if (g_v2_async_encode.load(std::memory_order_acquire)) {
-                v2GenFenceQueue().noteMainThreadCommitSubmitted(seq);
+            g_commit_epoch.fetch_add(1u, std::memory_order_acq_rel);
+            if (g_async_encode.load(std::memory_order_acquire)) {
+                engGenFenceQueue().noteMainThreadCommitSubmitted(seq);
             }
-            v2DrawableRidCache().retireAtSeq(seq);
+            engDrawableRidCache().retireAtSeq(seq);
         }
     }
     return seq;
@@ -6090,86 +6090,86 @@ uint64_t mglRenderV2SubmitPackets(const void* packets,
 #endif
 }
 
-void mglRenderV2Kick(void) {
+void mglRenderKick(void) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
-    if (rt) mglV2RuntimeKick(rt);
+    if (rt) mglRuntimeKick(rt);
 #endif
 }
 
-void mglRenderV2Drain(void) {
+void mglRenderDrain(void) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
     if (rt) {
-        mglV2RuntimeDrain(rt);
-        v2DeferredRetireQueue().drain(mglV2RuntimeResources(rt), 0u, true);
+        mglRuntimeDrain(rt);
+        engDeferredRetireQueue().drain(mglRuntimeResources(rt), 0u, true);
         const MGLTimelineValue target =
-            g_v2_last_committed_tl.load(std::memory_order_acquire);
+            g_last_committed_tl.load(std::memory_order_acquire);
         if (target > 0u) {
-            MGLTimeline* tl = mglV2RuntimeTimeline(rt);
+            MGLTimeline* tl = mglRuntimeTimeline(rt);
             if (tl) {
                 mglRenderWaitTimeline(tl, target);
             }
         }
-        v2GenFenceQueue().onDrainIdle();
-        g_v2_commit_epoch.fetch_add(1u, std::memory_order_acq_rel);
+        engGenFenceQueue().onDrainIdle();
+        g_commit_epoch.fetch_add(1u, std::memory_order_acq_rel);
     }
 #endif
 }
 
-uint64_t mglRenderV2FlushCpuAndGetTimeline(void) {
+uint64_t mglRenderFlushCpuAndGetTimeline(void) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
     if (!rt) return 0u;
-    mglV2RuntimeDrain(rt);
-    v2DeferredRetireQueue().drain(mglV2RuntimeResources(rt), 0u, true);
-    return g_v2_last_committed_tl.load(std::memory_order_acquire);
+    mglRuntimeDrain(rt);
+    engDeferredRetireQueue().drain(mglRuntimeResources(rt), 0u, true);
+    return g_last_committed_tl.load(std::memory_order_acquire);
 #else
     return 0u;
 #endif
 }
 
-void mglRenderV2Reclaim(uint64_t completed_timeline_value) {
+void mglRenderReclaim(uint64_t completed_timeline_value) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
-    if (rt) mglV2RuntimeReclaim(rt, completed_timeline_value);
+    if (rt) mglRuntimeReclaim(rt, completed_timeline_value);
 #else
     (void)completed_timeline_value;
 #endif
 }
 
-uint32_t mglRenderV2RegisterResource(uint32_t kind,
+uint32_t mglRenderRegisterResource(uint32_t kind,
                                      void* mtl_object,
                                      uint64_t size_bytes,
                                      bool pin_shared) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
     std::lock_guard<std::mutex> lock(r.mutex);
-    if (!r.v2Runtime && r.device) {
-        mglRenderV2InitLocked(r);
+    if (!r.runtime && r.device) {
+        mglRenderEngineInitLocked(r);
     }
-    if (!r.v2Runtime) return MGL_RESOURCE_ID_INVALID;
-    MGLResourceTable* tbl = mglV2RuntimeResources(r.v2Runtime);
+    if (!r.runtime) return MGL_RESOURCE_ID_INVALID;
+    MGLResourceTable* tbl = mglRuntimeResources(r.runtime);
     if (!tbl) return MGL_RESOURCE_ID_INVALID;
     return mglResourceTableAlloc(tbl, static_cast<MGLResourceKind>(kind),
                                  mtl_object, size_bytes, pin_shared);
@@ -6182,7 +6182,7 @@ uint32_t mglRenderV2RegisterResource(uint32_t kind,
 #endif
 }
 
-uint32_t mglRenderV2SyncResource(uint32_t current_id,
+uint32_t mglRenderSyncResource(uint32_t current_id,
                                  uint32_t kind,
                                  void* mtl_object,
                                  uint64_t size_bytes,
@@ -6190,11 +6190,11 @@ uint32_t mglRenderV2SyncResource(uint32_t current_id,
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
     std::lock_guard<std::mutex> lock(r.mutex);
-    if (!r.v2Runtime && r.device) {
-        mglRenderV2InitLocked(r);
+    if (!r.runtime && r.device) {
+        mglRenderEngineInitLocked(r);
     }
-    if (!r.v2Runtime) return MGL_RESOURCE_ID_INVALID;
-    MGLResourceTable* tbl = mglV2RuntimeResources(r.v2Runtime);
+    if (!r.runtime) return MGL_RESOURCE_ID_INVALID;
+    MGLResourceTable* tbl = mglRuntimeResources(r.runtime);
     if (!tbl) return MGL_RESOURCE_ID_INVALID;
     if (!mtl_object) {
         if (current_id != MGL_RESOURCE_ID_INVALID) {
@@ -6223,7 +6223,7 @@ uint32_t mglRenderV2SyncResource(uint32_t current_id,
 #endif
 }
 
-uint32_t mglRenderV2PublishDistinctResource(uint32_t current_id,
+uint32_t mglRenderPublishDistinctResource(uint32_t current_id,
                                             uint32_t kind,
                                             void* mtl_object) {
     if (!mtl_object) {
@@ -6235,11 +6235,11 @@ uint32_t mglRenderV2PublishDistinctResource(uint32_t current_id,
     {
         mgl::Renderer& r = mgl::renderer();
         std::lock_guard<std::mutex> lock(r.mutex);
-        if (!r.v2Runtime && r.device) {
-            mglRenderV2InitLocked(r);
+        if (!r.runtime && r.device) {
+            mglRenderEngineInitLocked(r);
         }
-        if (!r.v2Runtime) return MGL_RESOURCE_ID_INVALID;
-        MGLResourceTable* tbl = mglV2RuntimeResources(r.v2Runtime);
+        if (!r.runtime) return MGL_RESOURCE_ID_INVALID;
+        MGLResourceTable* tbl = mglRuntimeResources(r.runtime);
         if (!tbl) return MGL_RESOURCE_ID_INVALID;
         if (current_id != MGL_RESOURCE_ID_INVALID) {
             if (mglResourceTableGetObject(tbl, current_id) == mtl_object)
@@ -6250,7 +6250,7 @@ uint32_t mglRenderV2PublishDistinctResource(uint32_t current_id,
                                        mtl_object, 0u, false);
     }
     if (old_to_retire != MGL_RESOURCE_ID_INVALID && new_id != MGL_RESOURCE_ID_INVALID) {
-        mglRenderV2RetireResource(old_to_retire);
+        mglRenderRetireResource(old_to_retire);
     }
     return new_id;
 #else
@@ -6259,20 +6259,20 @@ uint32_t mglRenderV2PublishDistinctResource(uint32_t current_id,
 #endif
 }
 
-void mglRenderV2UnregisterResource(uint32_t resource_id) {
+void mglRenderUnregisterResource(uint32_t resource_id) {
     if (resource_id == 0u) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
     if (!rt) return;
     /* Drain encode thread before unregistering so in-flight packets finish
      * reading the Metal object before the caller releases it. */
-    mglV2RuntimeDrain(rt);
-    MGLResourceTable* tbl = mglV2RuntimeResources(rt);
+    mglRuntimeDrain(rt);
+    MGLResourceTable* tbl = mglRuntimeResources(rt);
     if (!tbl) return;
     void* old_obj = nullptr;
     MGLTimelineValue old_tl = 0u;
@@ -6282,18 +6282,18 @@ void mglRenderV2UnregisterResource(uint32_t resource_id) {
 #endif
 }
 
-void mglRenderV2RetireResource(uint32_t resource_id) {
+void mglRenderRetireResource(uint32_t resource_id) {
     if (resource_id == 0u) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     const uint64_t retire_after =
-        g_v2_last_submitted_seq.load(std::memory_order_acquire) + 1u;
-    v2DeferredRetireQueue().push(retire_after, resource_id);
+        g_last_submitted_seq.load(std::memory_order_acquire) + 1u;
+    engDeferredRetireQueue().push(retire_after, resource_id);
 #else
     (void)resource_id;
 #endif
 }
 
-void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
+void mglRenderRegisterProgramFunctions(uint64_t program_key,
                                          void* vs_function,
                                          void* fs_function,
                                          void* cs_function) {
@@ -6305,9 +6305,9 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
     if (vs) vs->retain();
     if (fs) fs->retain();
     if (cs) cs->retain();
-    V2ProgramFunctions old{};
+    EngineProgramFunctions old{};
     {
-        V2ProgramRegistry& reg = v2ProgramRegistry();
+        ProgramRegistry& reg = engProgramRegistry();
         std::lock_guard<std::mutex> lock(reg.mutex);
         auto it = reg.entries.find(program_key);
         if (it != reg.entries.end()) {
@@ -6330,7 +6330,7 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
             it->second.vs_reduction = nullptr;
             it->second.fs_reduction = nullptr;
         } else {
-            V2ProgramFunctions entry{};
+            EngineProgramFunctions entry{};
             entry.vs = vs;
             entry.fs = fs;
             entry.cs = cs;
@@ -6348,8 +6348,8 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
         if (old.fs_adv_blend[ab]) old.fs_adv_blend[ab]->release();
     }
     {
-        const uint64_t retire_after = g_v2_last_committed_tl.load(std::memory_order_acquire) + 2u;
-        v2PipelineCache().purgeProgram(program_key, retire_after);
+        const uint64_t retire_after = g_last_committed_tl.load(std::memory_order_acquire) + 2u;
+        engPipelineCache().purgeProgram(program_key, retire_after);
     }
 #else
     (void)vs_function;
@@ -6358,7 +6358,7 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
 #endif
 }
 
-void mglRenderV2RegisterProgramLodBiasFunctions(uint64_t program_key,
+void mglRenderRegisterProgramLodBiasFunctions(uint64_t program_key,
                                                 void* vs_function,
                                                 void* fs_function) {
     if (program_key == 0u) return;
@@ -6367,9 +6367,9 @@ void mglRenderV2RegisterProgramLodBiasFunctions(uint64_t program_key,
     auto* fs = static_cast<MTL::Function*>(fs_function);
     if (vs) vs->retain();
     if (fs) fs->retain();
-    V2ProgramFunctions old{};
+    EngineProgramFunctions old{};
     {
-        V2ProgramRegistry& reg = v2ProgramRegistry();
+        ProgramRegistry& reg = engProgramRegistry();
         std::lock_guard<std::mutex> lock(reg.mutex);
         auto it = reg.entries.find(program_key);
         if (it != reg.entries.end()) {
@@ -6382,7 +6382,7 @@ void mglRenderV2RegisterProgramLodBiasFunctions(uint64_t program_key,
                 it->second.fs_lod_bias = fs;
             }
         } else {
-            V2ProgramFunctions entry{};
+            EngineProgramFunctions entry{};
             entry.vs_lod_bias = vs;
             entry.fs_lod_bias = fs;
             reg.entries.emplace(program_key, entry);
@@ -6396,7 +6396,7 @@ void mglRenderV2RegisterProgramLodBiasFunctions(uint64_t program_key,
 #endif
 }
 
-void mglRenderV2RegisterProgramReductionFunctions(uint64_t program_key,
+void mglRenderRegisterProgramReductionFunctions(uint64_t program_key,
                                                   void* vs_function,
                                                   void* fs_function) {
     if (program_key == 0u) return;
@@ -6405,9 +6405,9 @@ void mglRenderV2RegisterProgramReductionFunctions(uint64_t program_key,
     auto* fs = static_cast<MTL::Function*>(fs_function);
     if (vs) vs->retain();
     if (fs) fs->retain();
-    V2ProgramFunctions old{};
+    EngineProgramFunctions old{};
     {
-        V2ProgramRegistry& reg = v2ProgramRegistry();
+        ProgramRegistry& reg = engProgramRegistry();
         std::lock_guard<std::mutex> lock(reg.mutex);
         auto it = reg.entries.find(program_key);
         if (it != reg.entries.end()) {
@@ -6420,7 +6420,7 @@ void mglRenderV2RegisterProgramReductionFunctions(uint64_t program_key,
                 it->second.fs_reduction = fs;
             }
         } else {
-            V2ProgramFunctions entry{};
+            EngineProgramFunctions entry{};
             entry.vs_reduction = vs;
             entry.fs_reduction = fs;
             reg.entries.emplace(program_key, entry);
@@ -6434,7 +6434,7 @@ void mglRenderV2RegisterProgramReductionFunctions(uint64_t program_key,
 #endif
 }
 
-void mglRenderV2RegisterProgramAdvancedBlendFunction(uint64_t program_key,
+void mglRenderRegisterProgramAdvancedBlendFunction(uint64_t program_key,
                                                      uint32_t eq_index,
                                                      void* fs_blend_fn) {
     if (program_key == 0u || eq_index >= 15u || !fs_blend_fn) return;
@@ -6443,14 +6443,14 @@ void mglRenderV2RegisterProgramAdvancedBlendFunction(uint64_t program_key,
     fs->retain();
     MTL::Function* old_fn = nullptr;
     {
-        V2ProgramRegistry& reg = v2ProgramRegistry();
+        ProgramRegistry& reg = engProgramRegistry();
         std::lock_guard<std::mutex> lock(reg.mutex);
         auto it = reg.entries.find(program_key);
         if (it != reg.entries.end()) {
             old_fn = it->second.fs_adv_blend[eq_index];
             it->second.fs_adv_blend[eq_index] = fs;
         } else {
-            V2ProgramFunctions entry{};
+            EngineProgramFunctions entry{};
             entry.fs_adv_blend[eq_index] = fs;
             reg.entries.emplace(program_key, entry);
         }
@@ -6462,14 +6462,14 @@ void mglRenderV2RegisterProgramAdvancedBlendFunction(uint64_t program_key,
 #endif
 }
 
-void mglRenderV2SetProgramComputeLocalSize(uint64_t program_key,
+void mglRenderSetProgramComputeLocalSize(uint64_t program_key,
                                            uint32_t lx,
                                            uint32_t ly,
                                            uint32_t lz,
                                            uint32_t threadgroup_bytes) {
     if (program_key == 0u) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    V2ProgramRegistry& reg = v2ProgramRegistry();
+    ProgramRegistry& reg = engProgramRegistry();
     std::lock_guard<std::mutex> lock(reg.mutex);
     auto it = reg.entries.find(program_key);
     if (it != reg.entries.end()) {
@@ -6486,7 +6486,7 @@ void mglRenderV2SetProgramComputeLocalSize(uint64_t program_key,
 #endif
 }
 
-void* mglRenderV2MtlDevice(void* renderer_user) {
+void* mglRenderMtlDevice(void* renderer_user) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     if (!renderer_user) return nullptr;
     return static_cast<mgl::Renderer*>(renderer_user)->device;
@@ -6496,12 +6496,12 @@ void* mglRenderV2MtlDevice(void* renderer_user) {
 #endif
 }
 
-void mglRenderV2UnregisterProgramFunctions(uint64_t program_key) {
+void mglRenderUnregisterProgramFunctions(uint64_t program_key) {
     if (program_key == 0u) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    V2ProgramFunctions old{};
+    EngineProgramFunctions old{};
     {
-        V2ProgramRegistry& reg = v2ProgramRegistry();
+        ProgramRegistry& reg = engProgramRegistry();
         std::lock_guard<std::mutex> lock(reg.mutex);
         auto it = reg.entries.find(program_key);
         if (it != reg.entries.end()) {
@@ -6520,25 +6520,25 @@ void mglRenderV2UnregisterProgramFunctions(uint64_t program_key) {
     }
     if (old.cs) old.cs->release();
     {
-        const uint64_t retire_after = g_v2_last_committed_tl.load(std::memory_order_acquire) + 2u;
-        v2PipelineCache().purgeProgram(program_key, retire_after);
+        const uint64_t retire_after = g_last_committed_tl.load(std::memory_order_acquire) + 2u;
+        engPipelineCache().purgeProgram(program_key, retire_after);
     }
 #endif
 }
 
-void mglRenderV2SetPendingPresentDrawable(void* drawable) {
+void mglRenderSetPendingPresentDrawable(void* drawable) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    v2PresentState().set(static_cast<MTL::Drawable*>(drawable));
+    engPresentState().set(static_cast<MTL::Drawable*>(drawable));
 #else
     (void)drawable;
 #endif
 }
 
-void mglRenderV2SetDefaultFramebufferTextures(void* color_tex,
+void mglRenderSetDefaultFramebufferTextures(void* color_tex,
                                               void* depth_tex,
                                               void* stencil_tex) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    v2DefaultFBState().set(static_cast<MTL::Texture*>(color_tex),
+    engDefaultFBState().set(static_cast<MTL::Texture*>(color_tex),
                            static_cast<MTL::Texture*>(depth_tex),
                            static_cast<MTL::Texture*>(stencil_tex));
 #else
@@ -6548,27 +6548,27 @@ void mglRenderV2SetDefaultFramebufferTextures(void* color_tex,
 #endif
 }
 
-void mglRenderV2SetDefaultFramebufferColorTexture(void* color_tex) {
+void mglRenderSetDefaultFramebufferColorTexture(void* color_tex) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    v2DefaultFBState().setColor(static_cast<MTL::Texture*>(color_tex));
+    engDefaultFBState().setColor(static_cast<MTL::Texture*>(color_tex));
 #else
     (void)color_tex;
 #endif
 }
 
-uint64_t mglRenderV2DefaultFramebufferEpoch(void) {
+uint64_t mglRenderDefaultFramebufferEpoch(void) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    return v2DefaultFBState().epoch.load(std::memory_order_acquire);
+    return engDefaultFBState().epoch.load(std::memory_order_acquire);
 #else
     return 0u;
 #endif
 }
 
-uint32_t mglRenderV2GetDrawableResourceId(void* drawable_tex) {
+uint32_t mglRenderGetDrawableResourceId(void* drawable_tex) {
     if (!drawable_tex) return 0u;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    V2DrawableRidCache& cache = v2DrawableRidCache();
-    const uint32_t cur_epoch = mglRenderV2RuntimeEpoch();
+    EngineDrawableRidCache& cache = engDrawableRidCache();
+    const uint32_t cur_epoch = mglRenderRuntimeEpoch();
     uint32_t old_rid = 0u;
     {
         std::lock_guard<std::mutex> lock(cache.mutex);
@@ -6582,10 +6582,10 @@ uint32_t mglRenderV2GetDrawableResourceId(void* drawable_tex) {
         cache.last_rid = 0u;
     }
     if (old_rid != 0u) {
-        mglRenderV2RetireResource(old_rid);
+        mglRenderRetireResource(old_rid);
     }
-    const uint32_t rid = mglRenderV2PublishDistinctResource(
-        0u, MGL_RENDER_V2_RES_TEXTURE, drawable_tex);
+    const uint32_t rid = mglRenderPublishDistinctResource(
+        0u, MGL_RENDER_RES_TEXTURE, drawable_tex);
     if (rid != 0u) {
         std::lock_guard<std::mutex> lock(cache.mutex);
         cache.last_tex = drawable_tex;
@@ -6598,16 +6598,16 @@ uint32_t mglRenderV2GetDrawableResourceId(void* drawable_tex) {
 #endif
 }
 
-void mglRenderV2GetDefaultFramebufferSize(uint32_t* out_width,
+void mglRenderGetDefaultFramebufferSize(uint32_t* out_width,
                                           uint32_t* out_height) {
     if (out_width) *out_width = 0u;
     if (out_height) *out_height = 0u;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    v2DefaultFBState().getSize(out_width, out_height);
+    engDefaultFBState().getSize(out_width, out_height);
 #endif
 }
 
-bool mglRenderV2AllocUniformSlice(uint32_t size,
+bool mglRenderAllocUniformSlice(uint32_t size,
                                   uint32_t align,
                                   uint32_t* out_res_id,
                                   uint32_t* out_offset,
@@ -6619,13 +6619,13 @@ bool mglRenderV2AllocUniformSlice(uint32_t size,
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
     std::lock_guard<std::mutex> lock(r.mutex);
-    if (!r.v2Runtime && r.device) {
-        mglRenderV2InitLocked(r);
+    if (!r.runtime && r.device) {
+        mglRenderEngineInitLocked(r);
     }
-    if (!r.v2Runtime) return false;
-    MGLMemoryPool* pool = mglV2RuntimeMemoryPool(r.v2Runtime);
-    MGLResourceTable* tbl = mglV2RuntimeResources(r.v2Runtime);
-    MGLTimeline* tl = mglV2RuntimeTimeline(r.v2Runtime);
+    if (!r.runtime) return false;
+    MGLMemoryPool* pool = mglRuntimeMemoryPool(r.runtime);
+    MGLResourceTable* tbl = mglRuntimeResources(r.runtime);
+    MGLTimeline* tl = mglRuntimeTimeline(r.runtime);
     if (!pool || !tbl) return false;
     if (tl) {
         static std::atomic<uint64_t> s_last_reclaimed{0u};
@@ -6644,7 +6644,7 @@ bool mglRenderV2AllocUniformSlice(uint32_t size,
         return false;
     }
     uint32_t res_id = MGL_RESOURCE_ID_INVALID;
-    V2UploadRingRegistry& reg = v2UploadRingRegistry();
+    EngineUploadRingRegistry& reg = engUploadRingRegistry();
     {
         std::lock_guard<std::mutex> rlock(reg.mutex);
         auto it = reg.buf_to_id.find(slice.mtl_buffer);
@@ -6664,8 +6664,8 @@ bool mglRenderV2AllocUniformSlice(uint32_t size,
              * retire their ResourceTable slot after the next submitted chunk is
              * encoded so repeated large uploads cannot exhaust table capacity. */
             const uint64_t retire_seq =
-                g_v2_last_submitted_seq.load(std::memory_order_acquire) + 1u;
-            v2DeferredRetireQueue().push(retire_seq, res_id);
+                g_last_submitted_seq.load(std::memory_order_acquire) + 1u;
+            engDeferredRetireQueue().push(retire_seq, res_id);
         }
     }
     if (out_res_id) *out_res_id = res_id;
@@ -6678,16 +6678,16 @@ bool mglRenderV2AllocUniformSlice(uint32_t size,
 #endif
 }
 
-void mglRenderV2SetMaxShaderCompilerThreads(uint32_t count) {
+void mglRenderSetMaxShaderCompilerThreads(uint32_t count) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
     if (rt) {
-        MGLCompileService* svc = mglV2RuntimeCompiler(rt);
+        MGLCompileService* svc = mglRuntimeCompiler(rt);
         if (svc) mglCompileServiceSetMaxThreads(svc, count);
     }
 #else
@@ -6695,10 +6695,10 @@ void mglRenderV2SetMaxShaderCompilerThreads(uint32_t count) {
 #endif
 }
 
-bool mglRenderV2QueryIsCommitted(uint32_t ticket) {
+bool mglRenderQueryIsCommitted(uint32_t ticket) {
     if (ticket == 0u) return false;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    V2QueryPool& pool = v2QueryPool();
+    EngineQueryPool& pool = engQueryPool();
     std::lock_guard<std::mutex> lock(pool.mutex);
     auto it = pool.records.find(ticket);
     if (it == pool.records.end()) return false;
@@ -6708,7 +6708,7 @@ bool mglRenderV2QueryIsCommitted(uint32_t ticket) {
 #endif
 }
 
-bool mglRenderV2QueryPoll(uint32_t ticket,
+bool mglRenderQueryPoll(uint32_t ticket,
                           bool wait,
                           bool* out_ready,
                           uint64_t* out_value) {
@@ -6716,7 +6716,7 @@ bool mglRenderV2QueryPoll(uint32_t ticket,
     if (out_value) *out_value = 0u;
     if (ticket == 0u) return false;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    V2QueryPool& pool = v2QueryPool();
+    EngineQueryPool& pool = engQueryPool();
     for (int attempt = 0; attempt < 2; ++attempt) {
         uint64_t wait_tl = 0u;
         bool need_drain = false;
@@ -6726,7 +6726,7 @@ bool mglRenderV2QueryPoll(uint32_t ticket,
             if (it == pool.records.end()) {
                 return false;
             }
-            V2QueryRecord& rec = it->second;
+            EngineQueryRecord& rec = it->second;
             if (!rec.ended) {
                 return true;
             }
@@ -6747,7 +6747,7 @@ bool mglRenderV2QueryPoll(uint32_t ticket,
                 {
                     mgl::Renderer& r = mgl::renderer();
                     std::lock_guard<std::mutex> rlock(r.mutex);
-                    tl = r.v2Runtime ? mglV2RuntimeTimeline(r.v2Runtime) : nullptr;
+                    tl = r.runtime ? mglRuntimeTimeline(r.runtime) : nullptr;
                 }
                 const uint64_t completed = tl ? mglTimelineCompletedValue(tl) : wait_tl;
                 if (wait_tl > 0u && tl && completed < wait_tl) {
@@ -6761,7 +6761,7 @@ bool mglRenderV2QueryPoll(uint32_t ticket,
                             static_cast<const uint64_t*>(pool.vis_buf->contents());
                         if (words) {
                             for (uint32_t slot : rec.slots) {
-                                if (slot < V2QueryPool::kMaxVisSlots) {
+                                if (slot < EngineQueryPool::kMaxVisSlots) {
                                     sum += words[slot];
                                 }
                             }
@@ -6775,13 +6775,13 @@ bool mglRenderV2QueryPoll(uint32_t ticket,
             }
         }
         if (need_drain) {
-            mglRenderV2Drain();
+            mglRenderDrain();
         } else if (wait_tl > 0u) {
             MGLTimeline* tl = nullptr;
             {
                 mgl::Renderer& r = mgl::renderer();
                 std::lock_guard<std::mutex> rlock(r.mutex);
-                tl = r.v2Runtime ? mglV2RuntimeTimeline(r.v2Runtime) : nullptr;
+                tl = r.runtime ? mglRuntimeTimeline(r.runtime) : nullptr;
             }
             if (tl) {
                 mglRenderWaitTimeline(tl, wait_tl);
@@ -6795,9 +6795,9 @@ bool mglRenderV2QueryPoll(uint32_t ticket,
 #endif
 }
 
-void mglRenderV2QueryRelease(uint32_t ticket) {
+void mglRenderQueryRelease(uint32_t ticket) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    v2QueryPool().releaseTicket(ticket);
+    engQueryPool().releaseTicket(ticket);
 #else
     (void)ticket;
 #endif
@@ -6805,7 +6805,7 @@ void mglRenderV2QueryRelease(uint32_t ticket) {
 
 namespace {
 
-struct V2CullNote {
+struct EngineCullNote {
     void* buffer = nullptr;
     uint32_t first_instance = 0;
     uint32_t instance_stride = 0;
@@ -6814,13 +6814,13 @@ struct V2CullNote {
     void* index_buf = nullptr;
 };
 
-constexpr uint32_t kV2CullNotes = 8u;
-V2CullNote g_v2_cull_notes[kV2CullNotes];
-uint32_t g_v2_cull_w = 0;
-uint32_t g_v2_cull_r = 0;
-std::mutex g_v2_cull_mu;
+constexpr uint32_t kCullNotes = 8u;
+EngineCullNote g_cull_notes[kCullNotes];
+uint32_t g_cull_w = 0;
+uint32_t g_cull_r = 0;
+std::mutex g_cull_mu;
 
-void v2CullRelease(void* buffer) {
+void engCullRelease(void* buffer) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     if (buffer) static_cast<MTL::Buffer*>(buffer)->release();
 #else
@@ -6828,7 +6828,7 @@ void v2CullRelease(void* buffer) {
 #endif
 }
 
-void v2CullReleasePlan(void* plan) {
+void engCullReleasePlan(void* plan) {
     if (!plan) return;
     auto* typed = static_cast<MGLCullDistanceIndexPlan*>(plan);
     mglRenderDestroyCullDistanceIndexPlan(&typed);
@@ -6841,7 +6841,7 @@ void v2CullReleasePlan(void* plan) {
 namespace {
 
 template <typename T, uint32_t N = 64u>
-struct V2LockedRing {
+struct EngineLockedRing {
     T slots[N];
     uint32_t w = 0u;
     uint32_t r = 0u;
@@ -6863,54 +6863,54 @@ struct V2LockedRing {
     }
 };
 
-V2LockedRing<uint32_t> g_v2_base_ring;
+EngineLockedRing<uint32_t> g_base_ring;
 
 }  // namespace
 
 extern "C" {
 
-void mglRenderV2NoteMeshBase(uint32_t base_instance) {
-    g_v2_base_ring.push(base_instance);
+void mglRenderNoteMeshBase(uint32_t base_instance) {
+    g_base_ring.push(base_instance);
 }
 
-int mglRenderV2TakeMeshBase(uint32_t *base_instance) {
-    return (base_instance && g_v2_base_ring.pop(*base_instance)) ? 1 : 0;
+int mglRenderTakeMeshBase(uint32_t *base_instance) {
+    return (base_instance && g_base_ring.pop(*base_instance)) ? 1 : 0;
 }
 
-void mglRenderV2NoteCullCapture(void* buffer, uint32_t first_instance,
+void mglRenderNoteCullCapture(void* buffer, uint32_t first_instance,
                                 uint32_t instance_stride,
                                 uint32_t distance_count, void* index_plan,
                                 void* index_buf) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     if (buffer) static_cast<MTL::Buffer*>(buffer)->retain();
 #endif
-    std::lock_guard<std::mutex> lock(g_v2_cull_mu);
-    if (g_v2_cull_w - g_v2_cull_r >= kV2CullNotes) {
-        V2CullNote& old = g_v2_cull_notes[g_v2_cull_r % kV2CullNotes];
-        v2CullRelease(old.buffer);
-        v2CullReleasePlan(old.index_plan);
-        g_v2_cull_r++;
+    std::lock_guard<std::mutex> lock(g_cull_mu);
+    if (g_cull_w - g_cull_r >= kCullNotes) {
+        EngineCullNote& old = g_cull_notes[g_cull_r % kCullNotes];
+        engCullRelease(old.buffer);
+        engCullReleasePlan(old.index_plan);
+        g_cull_r++;
     }
-    V2CullNote& n = g_v2_cull_notes[g_v2_cull_w % kV2CullNotes];
+    EngineCullNote& n = g_cull_notes[g_cull_w % kCullNotes];
     n.buffer = buffer;
     n.first_instance = first_instance;
     n.instance_stride = instance_stride;
     n.distance_count = distance_count;
     n.index_plan = index_plan;
     n.index_buf = index_buf;
-    g_v2_cull_w++;
+    g_cull_w++;
 }
 
-void* mglRenderV2GetResourceHandle(uint32_t resource_id) {
+void* mglRenderGetResourceHandle(uint32_t resource_id) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     if (resource_id == MGL_RESOURCE_ID_INVALID) return nullptr;
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
-    MGLResourceTable* tbl = rt ? mglV2RuntimeResources(rt) : nullptr;
+    MGLResourceTable* tbl = rt ? mglRuntimeResources(rt) : nullptr;
     return tbl ? mglResourceTableGetObject(tbl, resource_id) : nullptr;
 #else
     (void)resource_id;
@@ -6918,7 +6918,7 @@ void* mglRenderV2GetResourceHandle(uint32_t resource_id) {
 #endif
 }
 
-bool mglRenderV2ConvertVertexBufferSlice(void* source_buffer,
+bool mglRenderConvertVertexBufferSlice(void* source_buffer,
                                          const void* conversion,
                                          uint32_t* out_res_id,
                                          uint32_t* out_offset,
@@ -6959,7 +6959,7 @@ bool mglRenderV2ConvertVertexBufferSlice(void* source_buffer,
             if (out_len > 0u && out_len <= 0xffffffffu) {
                 uint32_t res_id = 0u, slice_off = 0u;
                 void* dst = nullptr;
-                if (mglRenderV2AllocUniformSlice(static_cast<uint32_t>(out_len), 16u,
+                if (mglRenderAllocUniformSlice(static_cast<uint32_t>(out_len), 16u,
                                                  &res_id, &slice_off, &dst) &&
                     dst && res_id != 0u) {
                     auto* dst_b = static_cast<uint8_t*>(dst);
@@ -6977,7 +6977,7 @@ bool mglRenderV2ConvertVertexBufferSlice(void* source_buffer,
         } else if (len <= 0xffffffffu) {
             uint32_t res_id = 0u, slice_off = 0u;
             void* dst = nullptr;
-            if (mglRenderV2AllocUniformSlice(static_cast<uint32_t>(len), 16u,
+            if (mglRenderAllocUniformSlice(static_cast<uint32_t>(len), 16u,
                                              &res_id, &slice_off, &dst) &&
                 dst && res_id != 0u) {
                 std::memcpy(dst, src, len);
@@ -6996,7 +6996,7 @@ bool mglRenderV2ConvertVertexBufferSlice(void* source_buffer,
 #endif
 }
 
-bool mglRenderV2RepackAlignedVertexSlice(void* source_buffer,
+bool mglRenderRepackAlignedVertexSlice(void* source_buffer,
                                          uint64_t binding_offset,
                                          uint32_t relative_offset,
                                          uint32_t src_stride,
@@ -7035,7 +7035,7 @@ bool mglRenderV2RepackAlignedVertexSlice(void* source_buffer,
     if (out_len == 0u || out_len > 0xffffffffu) return false;
     uint32_t res_id = 0u, slice_off = 0u;
     void* dst = nullptr;
-    if (!mglRenderV2AllocUniformSlice(static_cast<uint32_t>(out_len), 16u,
+    if (!mglRenderAllocUniformSlice(static_cast<uint32_t>(out_len), 16u,
                                       &res_id, &slice_off, &dst) ||
         !dst || res_id == 0u) {
         return false;
@@ -7059,7 +7059,7 @@ bool mglRenderV2RepackAlignedVertexSlice(void* source_buffer,
 #endif
 }
 
-void* mglRenderV2RunVsCapture(void* vs_program,
+void* mglRenderRunVsCapture(void* vs_program,
                               uint32_t variant_kind,
                               const void* vtx_block,
                               const void* res_block,
@@ -7083,21 +7083,21 @@ void* mglRenderV2RunVsCapture(void* vs_program,
         return nullptr;
     }
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
-    if (!rt || !r.device || !r.v2Queue) return nullptr;
-    MGLResourceTable* res_tbl = mglV2RuntimeResources(rt);
-    MGLTimeline* tl = mglV2RuntimeTimeline(rt);
+    if (!rt || !r.device || !r.packetQueue) return nullptr;
+    MGLResourceTable* res_tbl = mglRuntimeResources(rt);
+    MGLTimeline* tl = mglRuntimeTimeline(rt);
     if (!res_tbl || !tl) return nullptr;
 
     /* Submit any previously recorded v2 packets before opening the capture CB so
-     * FIFO ordering on r.v2Queue guarantees visibility of prior GPU/upload work. */
-    mglV2RuntimeDrain(rt);
+     * FIFO ordering on r.packetQueue guarantees visibility of prior GPU/upload work. */
+    mglRuntimeDrain(rt);
 
-    V2AutoreleaseScope arp;
+    EngineAutoreleaseScope arp;
     auto* prog_obj = static_cast<Program*>(vs_program);
     void* fn_raw = mglRenderEnsureStageVariantFunction(
         prog_obj, _VERTEX_SHADER,
@@ -7113,8 +7113,8 @@ void* mglRenderV2RunVsCapture(void* vs_program,
 
     const uint64_t pkey = pblk ? (pblk->executable_id[0] ? pblk->executable_id[0] : pblk->content_hash) : 0ull;
     MTL::RenderPipelineState* pso =
-        v2ResolveCapturePSO(r.device, vs_fn, pkey, vtx, variant_kind);
-    MTL::Texture* dummy_rt = v2GetCaptureDummyRT(r.device);
+        engResolveCapturePSO(r.device, vs_fn, pkey, vtx, variant_kind);
+    MTL::Texture* dummy_rt = engGetCaptureDummyRT(r.device);
     if (!pso || !dummy_rt) return nullptr;
 
     MTL::Buffer* capture =
@@ -7176,7 +7176,7 @@ void* mglRenderV2RunVsCapture(void* vs_program,
     ca->setLoadAction(MTL::LoadActionDontCare);
     ca->setStoreAction(MTL::StoreActionDontCare);
 
-    MTL::CommandBuffer* cb = r.v2Queue->commandBuffer();
+    MTL::CommandBuffer* cb = r.packetQueue->commandBuffer();
     if (!cb) {
         rp->release();
         if (widened_ibo) widened_ibo->release();
@@ -7197,7 +7197,7 @@ void* mglRenderV2RunVsCapture(void* vs_program,
     renc->setViewport(MTL::Viewport{0.0, 0.0, 1.0, 1.0, 0.0, 1.0});
 
     for (uint32_t i = 0u; i < MGL_ABI_MAX_VERTEX_BINDINGS; ++i) {
-        const uint32_t mslot = v2MetalSlotForVertexBinding(i, true);
+        const uint32_t mslot = engMetalSlotForVertexBinding(i, true);
         if (mslot >= MGL_SHADOW_MAX_BUFFERS) continue;
         if (vtx->bindings[i].buffer_id != MGL_RESOURCE_ID_INVALID) {
             void* mb = mglResourceTableGetObject(res_tbl, vtx->bindings[i].buffer_id);
@@ -7213,8 +7213,8 @@ void* mglRenderV2RunVsCapture(void* vs_program,
             ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
         for (uint32_t i = 0u; i < tc; ++i) {
             const MGLTextureBindingSlot& ts = rb->texture_slots[i];
-            if (ts.stage != MGL_V2_STAGE_VS) continue;
-            if (ts.flags & MGL_V2_TEX_FLAG_WRAP_TABLE) need_wrap = true;
+            if (ts.stage != MGL_ABI_STAGE_VS) continue;
+            if (ts.flags & MGL_ABI_TEX_FLAG_WRAP_TABLE) need_wrap = true;
             if (ts.texture_id != MGL_RESOURCE_ID_INVALID) {
                 void* mt = mglResourceTableGetObject(res_tbl, ts.texture_id);
                 if (mt) mglEncoderShadowSetTexture(&cshadow, MGL_SHADOW_STAGE_VERTEX, ts.metal_slot, mt);
@@ -7228,7 +7228,7 @@ void* mglRenderV2RunVsCapture(void* vs_program,
             ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
         for (uint32_t i = 0u; i < bc; ++i) {
             const MGLBufferBindingSlot& bs = rb->buffer_slots[i];
-            if (bs.stage != MGL_V2_STAGE_VS) continue;
+            if (bs.stage != MGL_ABI_STAGE_VS) continue;
             if (bs.metal_slot == kMGLCullDistanceVertexBufferIndex ||
                 bs.metal_slot == kMGLCullDistanceParamsBufferIndex) continue;
             if (bs.buffer_id != MGL_RESOURCE_ID_INVALID) {
@@ -7251,7 +7251,7 @@ void* mglRenderV2RunVsCapture(void* vs_program,
         }
     }
     if (pblk && (pblk->flags & (1u << 16)) != 0u) {
-        void* bh = mglRenderV2BindBindlessHeap(&r, renc);
+        void* bh = mglRenderBindBindlessHeap(&r, renc);
         if (bh) {
             mglEncoderShadowSetBuffer(&cshadow, MGL_SHADOW_STAGE_VERTEX,
                                       kMGLBindlessHeapBufferIndex, bh, 0u);
@@ -7284,14 +7284,14 @@ void* mglRenderV2RunVsCapture(void* vs_program,
 
     const MGLTimelineValue sig = mglTimelineAllocValue(tl);
     const bool signaled = (sig > 0u) && mglTimelineEncodeSignal(tl, cb, sig);
-    MGLMemoryPool* pool = rt ? mglV2RuntimeMemoryPool(rt) : nullptr;
+    MGLMemoryPool* pool = rt ? mglRuntimeMemoryPool(rt) : nullptr;
     if (pool && signaled) {
         mglMemoryPoolMarkRingFence(pool, sig);
     }
     cb->commit();
     if (signaled) {
         mglTimelineMarkSubmitted(tl, sig);
-        g_v2_last_committed_tl.store(sig, std::memory_order_release);
+        g_last_committed_tl.store(sig, std::memory_order_release);
     }
     if (wait_for_cpu && signaled) {
         mglRenderWaitTimeline(tl, sig);
@@ -7307,7 +7307,7 @@ void* mglRenderV2RunVsCapture(void* vs_program,
 #endif
 }
 
-int mglRenderV2PrepareCullCapture(void* vs_program,
+int mglRenderPrepareCullCapture(void* vs_program,
                                   uint32_t cull_distance_count,
                                   const void* vtx_block,
                                   const void* res_block,
@@ -7332,7 +7332,7 @@ int mglRenderV2PrepareCullCapture(void* vs_program,
     void* plan = nullptr;
     void* plan_index = nullptr;
     if (indexed) {
-        void* ibo_raw = mglRenderV2GetResourceHandle(vtx->element_buffer_id);
+        void* ibo_raw = mglRenderGetResourceHandle(vtx->element_buffer_id);
         auto* ibo = static_cast<MTL::Buffer*>(ibo_raw);
         if (!ibo || !ibo->contents()) return 0;
         const uint32_t elem_w = mglRenderGLIndexElementSize(index_type);
@@ -7375,7 +7375,7 @@ int mglRenderV2PrepareCullCapture(void* vs_program,
     const uint32_t dc = cull_distance_count > 8u ? 8u : cull_distance_count;
     mglRenderFillCullDistanceEmuParams(1u, cap_first, nullptr, 0u, 0u, 32u,
                                        dc, base_instance, cap_count, &params);
-    void* cap = mglRenderV2RunVsCapture(
+    void* cap = mglRenderRunVsCapture(
         vs_program, static_cast<uint32_t>(MGL_VARIANT_CULL_CAPTURE),
         vtx_block, res_block, uni_block, prog_block,
         capture_bytes, &params, sizeof(params),
@@ -7386,7 +7386,7 @@ int mglRenderV2PrepareCullCapture(void* vs_program,
                 reinterpret_cast<MGLCullDistanceIndexPlan**>(&plan));
         return 0;
     }
-    mglRenderV2NoteCullCapture(cap, base_instance, cap_count,
+    mglRenderNoteCullCapture(cap, base_instance, cap_count,
                                cull_distance_count, plan, plan_index);
     static_cast<MTL::Buffer*>(cap)->release(); /* NoteCullCapture retained it */
     return 1;
@@ -7400,23 +7400,23 @@ int mglRenderV2PrepareCullCapture(void* vs_program,
 #endif
 }
 
-int mglRenderV2IssueCullArrayDraw(void* shadow_ptr, uint32_t gl_mode,
+int mglRenderIssueCullArrayDraw(void* shadow_ptr, uint32_t gl_mode,
                                   uint32_t first, uint32_t count,
                                   uint32_t instances, uint32_t base_instance) {
-    V2CullNote note{};
+    EngineCullNote note{};
     {
-        std::lock_guard<std::mutex> lock(g_v2_cull_mu);
-        if (g_v2_cull_r == g_v2_cull_w) return 0;
-        note = g_v2_cull_notes[g_v2_cull_r % kV2CullNotes];
-        g_v2_cull_r++;
+        std::lock_guard<std::mutex> lock(g_cull_mu);
+        if (g_cull_r == g_cull_w) return 0;
+        note = g_cull_notes[g_cull_r % kCullNotes];
+        g_cull_r++;
     }
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     struct ReleaseNote {
         void* buffer;
         void* plan;
         ~ReleaseNote() {
-            v2CullRelease(buffer);
-            v2CullReleasePlan(plan);
+            engCullRelease(buffer);
+            engCullReleasePlan(plan);
         }
     } release{note.buffer, note.index_plan};
     auto* shadow = static_cast<MGLEncoderShadow*>(shadow_ptr);
@@ -7477,29 +7477,29 @@ int mglRenderV2IssueCullArrayDraw(void* shadow_ptr, uint32_t gl_mode,
     (void)count;
     (void)instances;
     (void)base_instance;
-    v2CullRelease(note.buffer);
-    v2CullReleasePlan(note.index_plan);
+    engCullRelease(note.buffer);
+    engCullReleasePlan(note.index_plan);
     return 0;
 #endif
 }
 
-int mglRenderV2IssueCullIndexedDraw(void* shadow_ptr, uint32_t gl_mode,
+int mglRenderIssueCullIndexedDraw(void* shadow_ptr, uint32_t gl_mode,
                                     uint32_t instances,
                                     uint32_t base_instance) {
-    V2CullNote note{};
+    EngineCullNote note{};
     {
-        std::lock_guard<std::mutex> lock(g_v2_cull_mu);
-        if (g_v2_cull_r == g_v2_cull_w) return 0;
-        note = g_v2_cull_notes[g_v2_cull_r % kV2CullNotes];
-        g_v2_cull_r++;
+        std::lock_guard<std::mutex> lock(g_cull_mu);
+        if (g_cull_r == g_cull_w) return 0;
+        note = g_cull_notes[g_cull_r % kCullNotes];
+        g_cull_r++;
     }
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     struct ReleaseNote {
         void* buffer;
         void* plan;
         ~ReleaseNote() {
-            v2CullRelease(buffer);
-            v2CullReleasePlan(plan);
+            engCullRelease(buffer);
+            engCullReleasePlan(plan);
         }
     } release{note.buffer, note.index_plan};
     auto* shadow = static_cast<MGLEncoderShadow*>(shadow_ptr);
@@ -7549,13 +7549,13 @@ int mglRenderV2IssueCullIndexedDraw(void* shadow_ptr, uint32_t gl_mode,
     (void)gl_mode;
     (void)instances;
     (void)base_instance;
-    v2CullRelease(note.buffer);
-    v2CullReleasePlan(note.index_plan);
+    engCullRelease(note.buffer);
+    engCullReleasePlan(note.index_plan);
     return 0;
 #endif
 }
 
-int mglRenderV2IssueEmulatedArrayDraw(void* renderer_user,
+int mglRenderIssueEmulatedArrayDraw(void* renderer_user,
                                       void* shadow_ptr,
                                       void* memory_pool_ptr,
                                       void* timeline_ptr,
@@ -7567,7 +7567,7 @@ int mglRenderV2IssueEmulatedArrayDraw(void* renderer_user,
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     auto* shadow = static_cast<MGLEncoderShadow*>(shadow_ptr);
     if (!shadow || !shadow->encoder) return 0;
-    void* device = mglRenderV2MtlDevice(renderer_user);
+    void* device = mglRenderMtlDevice(renderer_user);
     if (!device) return 0;
     auto* pool = static_cast<MGLMemoryPool*>(memory_pool_ptr);
     auto* tl = static_cast<MGLTimeline*>(timeline_ptr);
@@ -7648,7 +7648,7 @@ int mglRenderV2IssueEmulatedArrayDraw(void* renderer_user,
 #endif
 }
 
-int mglRenderV2IssueEmulatedIndexedDraw(void* renderer_user,
+int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
                                         void* shadow_ptr,
                                         void* memory_pool_ptr,
                                         void* timeline_ptr,
@@ -7998,7 +7998,7 @@ int mglRenderV2IssueEmulatedIndexedDraw(void* renderer_user,
 #endif
 }
 
-void mglRenderV2GetStats(uint64_t* packets_executed,
+void mglRenderGetStats(uint64_t* packets_executed,
                          uint64_t* draws_issued,
                          uint64_t* multi_draw_batches,
                          uint64_t* compute_dispatches,
@@ -8010,13 +8010,13 @@ void mglRenderV2GetStats(uint64_t* packets_executed,
     if (blit_copies) *blit_copies = 0u;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
     if (!rt) return;
-    MGLExecutor* exec = mglV2RuntimeExecutor(rt);
+    MGLExecutor* exec = mglRuntimeExecutor(rt);
     if (!exec) return;
     MGLExecutorStats st = mglExecutorGetStats(exec);
     if (packets_executed) *packets_executed = st.packets_executed;
@@ -8027,18 +8027,18 @@ void mglRenderV2GetStats(uint64_t* packets_executed,
 #endif
 }
 
-void mglRenderV2GetPerfSnapshot(MGLRenderV2PerfSnapshot* out) {
+void mglRenderGetPerfSnapshot(MGLRenderPerfSnapshot* out) {
     if (!out) return;
     std::memset(out, 0, sizeof(*out));
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
     if (!rt) return;
-    if (MGLExecutor* exec = mglV2RuntimeExecutor(rt)) {
+    if (MGLExecutor* exec = mglRuntimeExecutor(rt)) {
         const MGLExecutorStats st = mglExecutorGetStats(exec);
         out->passes_opened = st.passes_opened;
         out->draws_issued = st.draws_issued;
@@ -8048,91 +8048,91 @@ void mglRenderV2GetPerfSnapshot(MGLRenderV2PerfSnapshot* out) {
         out->timeline_signals = st.timeline_signals;
         out->pso_skips = st.draw_skipped_missing_pso;
     }
-    if (MGLEncodeThread* et = mglV2RuntimeEncodeThread(rt)) {
+    if (MGLEncodeThread* et = mglRuntimeEncodeThread(rt)) {
         out->commits = mglEncodeThreadGetStats(et).commits;
     }
-    out->gpu_time_us = g_v2_gpu_time_us.load(std::memory_order_relaxed);
-    out->gpu_cb_count = g_v2_gpu_cb_count.load(std::memory_order_relaxed);
+    out->gpu_time_us = g_gpu_time_us.load(std::memory_order_relaxed);
+    out->gpu_cb_count = g_gpu_cb_count.load(std::memory_order_relaxed);
 #endif
 }
 
-uint64_t mglRenderV2CommitEpoch(void) {
+uint64_t mglRenderCommitEpoch(void) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    return g_v2_commit_epoch.load(std::memory_order_acquire);
+    return g_commit_epoch.load(std::memory_order_acquire);
 #else
     return 1u;
 #endif
 }
 
-int mglRenderV2ExpansionGetDeviceAndResources(void** out_device, void** out_resources) {
+int mglRenderExpansionGetDeviceAndResources(void** out_device, void** out_resources) {
     if (out_device) *out_device = nullptr;
     if (out_resources) *out_resources = nullptr;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     MTL::Device* dev = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        if (!r.v2Runtime && r.device) {
-            mglRenderV2InitLocked(r);
+        if (!r.runtime && r.device) {
+            mglRenderEngineInitLocked(r);
         }
-        rt = r.v2Runtime;
+        rt = r.runtime;
         dev = r.device;
     }
     if (!rt || !dev) return 0;
     if (out_device) *out_device = dev;
-    if (out_resources) *out_resources = mglV2RuntimeResources(rt);
+    if (out_resources) *out_resources = mglRuntimeResources(rt);
     return 1;
 #else
     return 0;
 #endif
 }
 
-void* mglRenderV2ExpansionBeginCb(void** out_device, void** out_resources) {
+void* mglRenderExpansionBeginCb(void** out_device, void** out_resources) {
     if (out_device) *out_device = nullptr;
     if (out_resources) *out_resources = nullptr;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
-    if (!rt || !r.device || !r.v2Queue) return nullptr;
-    mglV2RuntimeDrain(rt);
-    V2AutoreleaseScope arp;
-    MTL::CommandBuffer* cb = r.v2Queue->commandBuffer();
+    if (!rt || !r.device || !r.packetQueue) return nullptr;
+    mglRuntimeDrain(rt);
+    EngineAutoreleaseScope arp;
+    MTL::CommandBuffer* cb = r.packetQueue->commandBuffer();
     if (!cb) return nullptr;
     cb->retain();
     if (out_device) *out_device = r.device;
-    if (out_resources) *out_resources = mglV2RuntimeResources(rt);
+    if (out_resources) *out_resources = mglRuntimeResources(rt);
     return cb;
 #else
     return nullptr;
 #endif
 }
 
-void mglRenderV2ExpansionCommitCb(void* mtl_cb, int wait_for_cpu) {
+void mglRenderExpansionCommitCb(void* mtl_cb, int wait_for_cpu) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
     if (!cb) return;
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
-    MGLTimeline* tl = rt ? mglV2RuntimeTimeline(rt) : nullptr;
+    MGLTimeline* tl = rt ? mglRuntimeTimeline(rt) : nullptr;
     const MGLTimelineValue sig = tl ? mglTimelineAllocValue(tl) : 0u;
     const bool signaled = (sig > 0u) && mglTimelineEncodeSignal(tl, cb, sig);
-    MGLMemoryPool* pool = rt ? mglV2RuntimeMemoryPool(rt) : nullptr;
+    MGLMemoryPool* pool = rt ? mglRuntimeMemoryPool(rt) : nullptr;
     if (pool && signaled) {
         mglMemoryPoolMarkRingFence(pool, sig);
     }
     cb->commit();
     if (signaled) {
         mglTimelineMarkSubmitted(tl, sig);
-        g_v2_last_committed_tl.store(sig, std::memory_order_release);
+        g_last_committed_tl.store(sig, std::memory_order_release);
     }
     if (wait_for_cpu && signaled && tl) {
         mglRenderWaitTimeline(tl, sig);
@@ -8143,7 +8143,7 @@ void mglRenderV2ExpansionCommitCb(void* mtl_cb, int wait_for_cpu) {
 #endif
 }
 
-static MTL::Function* v2GetNoopFragmentFunction(MTL::Device* device) {
+static MTL::Function* engGetNoopFragmentFunction(MTL::Device* device) {
     if (!device) return nullptr;
     static std::mutex s_mu;
     static MTL::Function* s_fn = nullptr;
@@ -8151,17 +8151,17 @@ static MTL::Function* v2GetNoopFragmentFunction(MTL::Device* device) {
     if (s_fn) return s_fn;
     static constexpr const char kNoopFS[] =
         "#include <metal_stdlib>\nusing namespace metal;\n"
-        "fragment void mgl_v2_noop_fs() {}\n";
+        "fragment void mgl_noop_fs() {}\n";
     NS::Error* err = nullptr;
     NS::String* src = NS::String::string(kNoopFS, NS::UTF8StringEncoding);
     MTL::Library* lib = device->newLibrary(src, nullptr, &err);
     if (!lib) return nullptr;
-    s_fn = lib->newFunction(NS::String::string("mgl_v2_noop_fs", NS::UTF8StringEncoding));
+    s_fn = lib->newFunction(NS::String::string("mgl_noop_fs", NS::UTF8StringEncoding));
     lib->release();
     return s_fn;
 }
 
-static int v2ExpansionBeginRasterCommon(void* mtl_cb,
+static int engExpansionBeginRasterCommon(void* mtl_cb,
                                         void* ptvs_fn,
                                         uint64_t ptvs_key,
                                         const MGLTessNativeVertexPlan* native_vplan,
@@ -8195,16 +8195,16 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
     if (!cb || !vs || !fb || !out_renc) return 0;
 
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
     if (!rt || !r.device) return 0;
-    MGLResourceTable* res_tbl = mglV2RuntimeResources(rt);
+    MGLResourceTable* res_tbl = mglRuntimeResources(rt);
     if (!res_tbl) return 0;
 
-    V2AutoreleaseScope arp;
+    EngineAutoreleaseScope arp;
 
     const bool is_native_tess = (native_vplan != nullptr);
     const bool is_mesh_fn = !is_native_tess && (vs->functionType() == MTL::FunctionTypeMesh);
@@ -8227,7 +8227,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
             ? (blend->advanced_blend_eq - 1u) : 15u;
         fs_key = (is_sep && prog->executable_id[4]) ? prog->executable_id[4] : pk0;
         if (fs_key != 0ull) {
-            V2ProgramRegistry& reg = v2ProgramRegistry();
+            ProgramRegistry& reg = engProgramRegistry();
             std::lock_guard<std::mutex> lock(reg.mutex);
             auto it = reg.entries.find(fs_key);
             if (it != reg.entries.end()) {
@@ -8251,7 +8251,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
     bool has_color_slot = fb->is_default_fbo != 0u;
     if (!fb->is_default_fbo) {
         for (uint32_t s = 0u; s < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++s) {
-            if (v2ColorAttForDrawSlot(fb, s) >= 0) { has_color_slot = true; break; }
+            if (engColorAttForDrawSlot(fb, s) >= 0) { has_color_slot = true; break; }
         }
     }
     const bool depth_only = (!has_color_slot && !fb->is_default_fbo);
@@ -8270,14 +8270,14 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
             color_pfs[0] = MTL::PixelFormatBGRA8Unorm;
         } else {
             for (uint32_t slot = 0; slot < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++slot) {
-                const int att_idx = v2ColorAttForDrawSlot(fb, slot);
+                const int att_idx = engColorAttForDrawSlot(fb, slot);
                 if (att_idx < 0) continue;
                 color_pfs[slot] = MTL::PixelFormatBGRA8Unorm;
                 if (fb->color[att_idx].texture_id != MGL_RESOURCE_ID_INVALID) {
                     if (void* obj = mglResourceTableGetObject(res_tbl, fb->color[att_idx].texture_id)) {
                         auto* tex = static_cast<MTL::Texture*>(obj);
                         MTL::PixelFormat pf = tex->pixelFormat();
-                        if (fb->color[att_idx].pad[1] & (1u << 1)) pf = v2LinearPixelFormat(pf);
+                        if (fb->color[att_idx].pad[1] & (1u << 1)) pf = engLinearPixelFormat(pf);
                         color_pfs[slot] = pf;
                         if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
                         if (fb->color[att_idx].layered) layered_target = true;
@@ -8305,7 +8305,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
             }
         }
         if (!has_real_att && (*fb).samples > 1u) {
-            raster_samples = v2ClampSupportedSampleCount(r.device, (*fb).samples);
+            raster_samples = engClampSupportedSampleCount(r.device, (*fb).samples);
         }
     } else {
         const bool omit_def_d = (fb->is_default_fbo & 2u) != 0u;
@@ -8313,8 +8313,8 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
         MTL::Texture* def_c = nullptr;
         MTL::Texture* def_d = nullptr;
         MTL::Texture* def_s = nullptr;
-        v2DefaultFBState().snapshot(def_c, def_d, def_s);
-        color_pfs[0] = def_c ? def_c->pixelFormat() : v2DefaultFBState().colorPixelFormat();
+        engDefaultFBState().snapshot(def_c, def_d, def_s);
+        color_pfs[0] = def_c ? def_c->pixelFormat() : engDefaultFBState().colorPixelFormat();
         if (def_c && def_c->sampleCount() > raster_samples) raster_samples = def_c->sampleCount();
         if (def_d && !omit_def_d) {
             depth_pf = def_d->pixelFormat();
@@ -8373,7 +8373,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
 
     MTL::RenderPipelineState* pso = nullptr;
     {
-        V2PipelineCache& cache = v2PipelineCache();
+        EnginePipelineCache& cache = engPipelineCache();
         std::lock_guard<std::mutex> lock(cache.mutex);
         pso = cache.findExtraLocked(pso_key);
     }
@@ -8388,7 +8388,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
         mpd->setMeshFunction(vs);
         if (fs) {
             mpd->setFragmentFunction(fs);
-        } else if (MTL::Function* noop_fs = v2GetNoopFragmentFunction(r.device)) {
+        } else if (MTL::Function* noop_fs = engGetNoopFragmentFunction(r.device)) {
             mpd->setFragmentFunction(noop_fs);
         }
         if (depth_only) {
@@ -8410,7 +8410,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
             mpd->setAlphaToCoverageEnabled((blend->alpha_to_coverage_and_one & 1u) != 0u);
             mpd->setAlphaToOneEnabled((blend->alpha_to_coverage_and_one & 2u) != 0u);
         }
-        MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
+        MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
         NS::Error* err = nullptr;
         if (archive) {
             mpd->setBinaryArchives(NS::Array::array(archive));
@@ -8423,21 +8423,21 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
             pso = r.device->newRenderPipelineState(
                 mpd, MTL::PipelineOptionNone, nullptr, &err);
             if (pso && archive_miss) {
-                v2BinaryArchiveCache().addMesh(mpd);
+                engBinaryArchiveCache().addMesh(mpd);
             }
         }
         mpd->release();
         if (archive) archive->release();
         if (!pso) {
-            if (err && std::getenv("MGL_V2_GS_TRACE")) {
-                std::fprintf(stderr, "[V2_GS] Mesh PSO error: %s\n",
+            if (err && std::getenv("MGL_GS_TRACE")) {
+                std::fprintf(stderr, "[GS_MESH] Mesh PSO error: %s\n",
                              err->localizedDescription() ? err->localizedDescription()->utf8String() : "?");
             }
             if (fs) fs->release();
             return 0;
         }
-        V2PipelineCache& cache = v2PipelineCache();
-        const uint64_t retire_after = g_v2_last_committed_tl.load(std::memory_order_acquire) + 2u;
+        EnginePipelineCache& cache = engPipelineCache();
+        const uint64_t retire_after = g_last_committed_tl.load(std::memory_order_acquire) + 2u;
         std::lock_guard<std::mutex> lock(cache.mutex);
         pso = cache.insertExtraLocked(pso_key, pso, ptvs_key, fs_key, retire_after);
     } else if (!pso) {
@@ -8449,7 +8449,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
         desc->setVertexFunction(vs);
         if (!raster_discard && fs) {
             desc->setFragmentFunction(fs);
-        } else if (MTL::Function* noop_fs = v2GetNoopFragmentFunction(r.device)) {
+        } else if (MTL::Function* noop_fs = engGetNoopFragmentFunction(r.device)) {
             desc->setFragmentFunction(noop_fs);
         }
         if (depth_only) {
@@ -8521,7 +8521,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
                                      : MTL::PrimitiveTopologyClassTriangle);
             }
         }
-        MTL::BinaryArchive* archive = v2BinaryArchiveCache().retainArchive();
+        MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
         NS::Error* err = nullptr;
         if (archive) {
             desc->setBinaryArchives(NS::Array::array(archive));
@@ -8533,7 +8533,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
             err = nullptr;
             pso = r.device->newRenderPipelineState(desc, &err);
             if (pso && archive_miss) {
-                v2BinaryArchiveCache().addRender(desc);
+                engBinaryArchiveCache().addRender(desc);
             }
         }
         if (!pso && !is_native_tess && topo_class != 1u) {
@@ -8550,12 +8550,12 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
                 err2 = nullptr;
                 pso = r.device->newRenderPipelineState(desc, &err2);
                 if (pso && archive) {
-                    v2BinaryArchiveCache().addRender(desc);
+                    engBinaryArchiveCache().addRender(desc);
                 }
             }
         }
-        if (!pso && err && std::getenv("MGL_V2_TESS_TRACE")) {
-            std::fprintf(stderr, "[V2_TESS] PSO error (native=%d): %s\n",
+        if (!pso && err && std::getenv("MGL_TESS_TRACE")) {
+            std::fprintf(stderr, "[TESS] PSO error (native=%d): %s\n",
                          is_native_tess ? 1 : 0,
                          err->localizedDescription() ? err->localizedDescription()->utf8String() : "?");
         }
@@ -8565,14 +8565,14 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
             if (fs) fs->release();
             return 0;
         }
-        V2PipelineCache& cache = v2PipelineCache();
-        const uint64_t retire_after = g_v2_last_committed_tl.load(std::memory_order_acquire) + 2u;
+        EnginePipelineCache& cache = engPipelineCache();
+        const uint64_t retire_after = g_last_committed_tl.load(std::memory_order_acquire) + 2u;
         std::lock_guard<std::mutex> lock(cache.mutex);
         pso = cache.insertExtraLocked(pso_key, pso, ptvs_key, fs_key, retire_after);
     }
     if (fs) fs->release();
 
-    void* renc_raw = v2BeginRenderPassFB(&r, cb, fb, false, nullptr);
+    void* renc_raw = engBeginRenderPassFB(&r, cb, fb, false, nullptr);
     if (!renc_raw) return 0;
     auto* renc = static_cast<MTL::RenderCommandEncoder*>(renc_raw);
     renc->setRenderPipelineState(pso);
@@ -8595,7 +8595,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
             dsk.stencil_test_enable = 0u;
         }
         /* ds->content_hash is 0 on ctx->fe_state (only set on block-pool intern);
-         * hash the live depth/stencil fields directly so V2DepthStencilCache never collides. */
+         * hash the live depth/stencil fields directly so EngineDepthStencilCache never collides. */
         uint64_t dh = 0xD57E123456789ABFull;
         dh = fnvMix(dh, &dsk.depth_test_enable, sizeof(dsk.depth_test_enable));
         dh = fnvMix(dh, &dsk.depth_write_enable, sizeof(dsk.depth_write_enable));
@@ -8606,7 +8606,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
             dh = fnvMix(dh, &ds->back, sizeof(ds->back));
         }
         dsk.hash = dh ? dh : 1ull;
-        if (const void* dss = v2ResolveDSBlock(&r, &dsk, ds)) {
+        if (const void* dss = engResolveDSBlock(&r, &dsk, ds)) {
             renc->setDepthStencilState(static_cast<const MTL::DepthStencilState*>(dss));
         }
         renc->setStencilReferenceValues(ds->front.ref_value, ds->back.ref_value);
@@ -8708,8 +8708,8 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
             ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
         for (uint32_t i = 0u; i < tcount; ++i) {
             const MGLTextureBindingSlot& ts = rb->texture_slots[i];
-            if (ts.stage != MGL_V2_STAGE_FS) continue;
-            if (ts.flags & MGL_V2_TEX_FLAG_WRAP_TABLE) fs_need_wrap = true;
+            if (ts.stage != MGL_ABI_STAGE_FS) continue;
+            if (ts.flags & MGL_ABI_TEX_FLAG_WRAP_TABLE) fs_need_wrap = true;
             if (ts.texture_id != MGL_RESOURCE_ID_INVALID) {
                 if (void* mt = mglResourceTableGetObject(res_tbl, ts.texture_id)) {
                     renc->setFragmentTexture(static_cast<MTL::Texture*>(mt), ts.metal_slot);
@@ -8725,7 +8725,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
             ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
         for (uint32_t i = 0u; i < bcount; ++i) {
             const MGLBufferBindingSlot& bs = rb->buffer_slots[i];
-            if (bs.stage != MGL_V2_STAGE_FS) continue;
+            if (bs.stage != MGL_ABI_STAGE_FS) continue;
             if (bs.buffer_id != MGL_RESOURCE_ID_INVALID) {
                 if (void* mb = mglResourceTableGetObject(res_tbl, bs.buffer_id)) {
                     renc->setFragmentBuffer(static_cast<MTL::Buffer*>(mb), bs.offset, bs.metal_slot);
@@ -8774,7 +8774,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
                                MGL_ABI_FRAG_COORD_PARAMS_BUFFER_INDEX);
     }
     if (prog && (prog->flags & (1u << 16)) != 0u) {
-        if (void* bh = mglRenderV2BindBindlessHeap(&r, renc)) {
+        if (void* bh = mglRenderBindBindlessHeap(&r, renc)) {
             renc->setFragmentBuffer(static_cast<MTL::Buffer*>(bh), 0u,
                                     kMGLBindlessHeapBufferIndex);
         }
@@ -8792,7 +8792,7 @@ static int v2ExpansionBeginRasterCommon(void* mtl_cb,
 #endif
 }
 
-int mglRenderV2ExpansionBeginRaster(void* mtl_cb,
+int mglRenderExpansionBeginRaster(void* mtl_cb,
                                     void* ptvs_fn,
                                     uint64_t ptvs_key,
                                     const void* prog_block,
@@ -8806,13 +8806,13 @@ int mglRenderV2ExpansionBeginRaster(void* mtl_cb,
                                     const void* misc_block,
                                     uint32_t output_primitive,
                                     void** out_renc) {
-    return v2ExpansionBeginRasterCommon(
+    return engExpansionBeginRasterCommon(
         mtl_cb, ptvs_fn, ptvs_key, nullptr, 0u, 0u,
         prog_block, fb_block, blend_block, raster_block, ds_block, vp_block,
         res_block, uni_block, misc_block, output_primitive, -1, out_renc);
 }
 
-int mglRenderV2ExpansionBeginRasterSample(void* mtl_cb,
+int mglRenderExpansionBeginRasterSample(void* mtl_cb,
                                           void* ptvs_fn,
                                           uint64_t ptvs_key,
                                           const void* prog_block,
@@ -8827,13 +8827,13 @@ int mglRenderV2ExpansionBeginRasterSample(void* mtl_cb,
                                           uint32_t output_primitive,
                                           int forced_sample_id,
                                           void** out_renc) {
-    return v2ExpansionBeginRasterCommon(
+    return engExpansionBeginRasterCommon(
         mtl_cb, ptvs_fn, ptvs_key, nullptr, 0u, 0u,
         prog_block, fb_block, blend_block, raster_block, ds_block, vp_block,
         res_block, uni_block, misc_block, output_primitive, forced_sample_id, out_renc);
 }
 
-int mglRenderV2ExpansionBeginNativeTess(void* mtl_cb,
+int mglRenderExpansionBeginNativeTess(void* mtl_cb,
                                         void* tes_fn,
                                         uint64_t tes_key,
                                         const void* vertex_plan,
@@ -8849,7 +8849,7 @@ int mglRenderV2ExpansionBeginNativeTess(void* mtl_cb,
                                         const void* uni_block,
                                         const void* misc_block,
                                         void** out_renc) {
-    return v2ExpansionBeginRasterCommon(
+    return engExpansionBeginRasterCommon(
         mtl_cb, tes_fn, tes_key,
         static_cast<const MGLTessNativeVertexPlan*>(vertex_plan),
         tess_gen_spacing, tess_gen_vertex_order,
@@ -8857,7 +8857,7 @@ int mglRenderV2ExpansionBeginNativeTess(void* mtl_cb,
         res_block, uni_block, misc_block, 3u /* Triangles */, -1, out_renc);
 }
 
-void* mglRenderV2ZeroDummyBuffer64(void) {
+void* mglRenderZeroDummyBuffer64(void) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
     MTL::Device* dev = nullptr;
@@ -8865,13 +8865,13 @@ void* mglRenderV2ZeroDummyBuffer64(void) {
         std::lock_guard<std::mutex> lock(r.mutex);
         dev = r.device;
     }
-    return v2ZeroDummy64State().get(dev);
+    return engZeroDummy64State().get(dev);
 #else
     return nullptr;
 #endif
 }
 
-int mglRenderV2AcquireScratchBuffer(uint64_t min_bytes,
+int mglRenderAcquireScratchBuffer(uint64_t min_bytes,
                                     int pin_shared,
                                     void** out_mtl_buffer,
                                     void** out_cpu_ptr,
@@ -8885,13 +8885,13 @@ int mglRenderV2AcquireScratchBuffer(uint64_t min_bytes,
     if (!out_mtl_buffer) return 0;
     if (min_bytes == 0u) min_bytes = 64u;
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
-    MGLMemoryPool* pool = rt ? mglV2RuntimeMemoryPool(rt) : nullptr;
-    MGLTimeline* tl = rt ? mglV2RuntimeTimeline(rt) : nullptr;
+    MGLMemoryPool* pool = rt ? mglRuntimeMemoryPool(rt) : nullptr;
+    MGLTimeline* tl = rt ? mglRuntimeTimeline(rt) : nullptr;
     if (!pool) return 0;
     const MGLTimelineValue completed = tl ? mglTimelineCompletedValue(tl) : 0u;
     MGLPoolBuffer pb{};
@@ -8910,7 +8910,7 @@ int mglRenderV2AcquireScratchBuffer(uint64_t min_bytes,
 #endif
 }
 
-void mglRenderV2RecycleScratchBuffer(void* mtl_buffer,
+void mglRenderRecycleScratchBuffer(void* mtl_buffer,
                                      void* cpu_ptr,
                                      uint64_t capacity,
                                      uint32_t size_class,
@@ -8919,12 +8919,12 @@ void mglRenderV2RecycleScratchBuffer(void* mtl_buffer,
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     if (!mtl_buffer) return;
     mgl::Renderer& r = mgl::renderer();
-    MGLV2Runtime* rt = nullptr;
+    MGLRuntime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        rt = r.v2Runtime;
+        rt = r.runtime;
     }
-    MGLMemoryPool* pool = rt ? mglV2RuntimeMemoryPool(rt) : nullptr;
+    MGLMemoryPool* pool = rt ? mglRuntimeMemoryPool(rt) : nullptr;
     if (!pool) {
         static_cast<MTL::Buffer*>(mtl_buffer)->release();
         return;
@@ -8936,7 +8936,7 @@ void mglRenderV2RecycleScratchBuffer(void* mtl_buffer,
     pb.size_class = size_class;
     pb.is_shared = (pin_shared != 0);
     const MGLTimelineValue retire_after =
-        already_idle ? 0u : g_v2_last_committed_tl.load(std::memory_order_acquire);
+        already_idle ? 0u : g_last_committed_tl.load(std::memory_order_acquire);
     mglMemoryPoolRecycleBuffer(pool, &pb, retire_after);
 #else
     (void)mtl_buffer; (void)cpu_ptr; (void)capacity; (void)size_class;
@@ -8944,13 +8944,13 @@ void mglRenderV2RecycleScratchBuffer(void* mtl_buffer,
 #endif
 }
 
-void mglRenderV2ExpansionEndRaster(void* mtl_cb, void* mtl_renc, int wait_for_cpu) {
+void mglRenderExpansionEndRaster(void* mtl_cb, void* mtl_renc, int wait_for_cpu) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     if (auto* renc = static_cast<MTL::RenderCommandEncoder*>(mtl_renc)) {
         renc->endEncoding();
         renc->release();
     }
-    mglRenderV2ExpansionCommitCb(mtl_cb, wait_for_cpu);
+    mglRenderExpansionCommitCb(mtl_cb, wait_for_cpu);
 #else
     (void)mtl_cb; (void)mtl_renc; (void)wait_for_cpu;
 #endif

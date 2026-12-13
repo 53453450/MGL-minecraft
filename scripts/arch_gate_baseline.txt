@@ -1,0 +1,3 @@
+# Architecture-gate debt. Format: rule path count.
+# Counts may only go down; see scripts/check_arch.py.
+
