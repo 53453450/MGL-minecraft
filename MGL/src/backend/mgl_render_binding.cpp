@@ -996,7 +996,7 @@ int mglRenderBindAIRProgram(Program* program,
     }
     const bool v2_tess = program->shader_slots[_TESS_CONTROL_SHADER] != nullptr ||
                          program->shader_slots[_TESS_EVALUATION_SHADER] != nullptr;
-    if (mglRenderV2PacketPathEnabled() && (v2_vs || v2_fs || v2_cs || v2_tess)) {
+    if ((v2_vs || v2_fs || v2_cs || v2_tess)) {
         struct MGLProgramBackend* pbe = mglProgramBackendEnsure(program);
         uint64_t pkey = pbe->pipeline_cache_instance_id
             ? ((pbe->pipeline_cache_instance_id << 16) ^ (pbe->pipeline_cache_generation + 1u))
@@ -1415,7 +1415,7 @@ int mglRenderBindAIRProgram(Program* program,
 }
 
 extern "C" uint64_t mglRenderProgramEnsureV2Key(Program* program) {
-    if (!program || !mglRenderV2PacketPathEnabled()) return 0u;
+    if (!program) return 0u;
     uint64_t pk = mglProgramBackendView(program)->v2_program_key;
     if (pk != 0u) return pk;
     int failedStage = -1;
@@ -1428,7 +1428,7 @@ extern "C" void mglRenderV2EnsureProgramLodBiasFunctions(void *program_ptr,
                                                          int vs_lod_bias,
                                                          int fs_lod_bias) {
     Program *program = static_cast<Program *>(program_ptr);
-    if (!program || !mglRenderV2PacketPathEnabled() ||
+    if (!program ||
         (!vs_lod_bias && !fs_lod_bias)) {
         return;
     }
@@ -1456,7 +1456,7 @@ extern "C" void mglRenderV2EnsureProgramReductionFunctions(void *program_ptr,
                                                            int vs_reduction,
                                                            int fs_reduction) {
     Program *program = static_cast<Program *>(program_ptr);
-    if (!program || !mglRenderV2PacketPathEnabled() ||
+    if (!program ||
         (!vs_reduction && !fs_reduction)) {
         return;
     }
@@ -1483,7 +1483,7 @@ extern "C" void mglRenderV2EnsureProgramReductionFunctions(void *program_ptr,
 extern "C" void mglRenderV2EnsureProgramAdvancedBlendFunction(void *program_ptr,
                                                               uint32_t eq_index) {
     Program *program = static_cast<Program *>(program_ptr);
-    if (!program || !mglRenderV2PacketPathEnabled() || eq_index >= 15u ||
+    if (!program || eq_index >= 15u ||
         !program->shader_slots[_FRAGMENT_SHADER]) {
         return;
     }

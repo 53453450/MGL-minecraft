@@ -87,10 +87,7 @@ int main(void)
     while (glGetError() != GL_NO_ERROR) {
     }
 
-    if (!mglRenderV2PacketPathEnabled()) {
-        fprintf(stderr, "FAIL: mglRenderV2PacketPathEnabled() is 0\n");
-        return 1;
-    }
+    /* V2 packet path is unconditional in pure v2 architecture. */
 
     /* 1. Buffer copy test (exercises v2 resource registration + CopyBuffer packet) */
     GLuint bufs[2] = {0, 0};

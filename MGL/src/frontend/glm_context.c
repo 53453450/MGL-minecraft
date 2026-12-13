@@ -90,7 +90,7 @@ static bool mglContextV2ChunkDrainOwned(void *user,
                                         MGLBlockPool *pool)
 {
     GLMContext ctx = (GLMContext)user;
-    if (!chunk || chunk->packet_count == 0u || !mglRenderV2PacketPathEnabled()) {
+    if (!chunk || chunk->packet_count == 0u) {
         return false;
     }
     (void)mglRenderV2SubmitPackets(chunk->packets,
@@ -861,7 +861,7 @@ void MGLswapBuffers(GLMContext ctx)
     }
     mglDebugFboStatsAtSwap(ctx, (GLuint)ctx->state.viewport[2],
                            (GLuint)ctx->state.viewport[3]);
-    if (mglRenderV2PacketPathEnabled() && !mglRenderV2OwnsPresent() &&
+    if (!mglRenderV2OwnsPresent() &&
         ctx->fe_recorder && ctx->fe_state) {
         (void)mglRecPushPresent(ctx->fe_recorder, ctx->fe_state);
         mglRecorderFlush(ctx->fe_recorder);
@@ -1125,9 +1125,8 @@ void destroyGLMContext(GLMContext ctx)
     if (ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
     }
-    if (mglRenderV2PacketPathEnabled()) {
-        mglRenderV2Drain();
-    }
+    mglRenderV2Drain();
+
     if (ctx->fe_recorder) {
         mglRecorderDestroy(ctx->fe_recorder);
         ctx->fe_recorder = NULL;
@@ -1141,30 +1140,29 @@ void destroyGLMContext(GLMContext ctx)
         ctx->fe_state = NULL;
     }
     if (ctx->fe_pool) {
-        if (mglRenderV2PacketPathEnabled()) {
-            uint64_t hits = 0u, misses = 0u;
-            uint32_t live = 0u;
-            mglBlockPoolStats(ctx->fe_pool, &hits, &misses, &live);
-            fprintf(stderr,
-                    "MGL v2 BlockPool: hit_rate=%.3f hits=%llu misses=%llu live=%u\n",
-                    mglBlockPoolHitRate(ctx->fe_pool),
-                    (unsigned long long)hits,
-                    (unsigned long long)misses,
-                    live);
-            for (int k = 0; k < MGL_BLK_COUNT; k++) {
-                uint64_t kh = 0u, km = 0u;
-                uint32_t kl = 0u;
-                mglBlockPoolKindStats(ctx->fe_pool, (MGLBlockKind)k, &kh, &km, &kl);
-                if (kh + km > 0u) {
-                    fprintf(stderr,
-                            "  BlockPool[%s]: hits=%llu misses=%llu live=%u\n",
-                            mglBlockKindName((MGLBlockKind)k),
-                            (unsigned long long)kh,
-                            (unsigned long long)km,
-                            kl);
-                }
+        uint64_t hits = 0u, misses = 0u;
+        uint32_t live = 0u;
+        mglBlockPoolStats(ctx->fe_pool, &hits, &misses, &live);
+        fprintf(stderr,
+                "MGL v2 BlockPool: hit_rate=%.3f hits=%llu misses=%llu live=%u\n",
+                mglBlockPoolHitRate(ctx->fe_pool),
+                (unsigned long long)hits,
+                (unsigned long long)misses,
+                live);
+        for (int k = 0; k < MGL_BLK_COUNT; k++) {
+            uint64_t kh = 0u, km = 0u;
+            uint32_t kl = 0u;
+            mglBlockPoolKindStats(ctx->fe_pool, (MGLBlockKind)k, &kh, &km, &kl);
+            if (kh + km > 0u) {
+                fprintf(stderr,
+                        "  BlockPool[%s]: hits=%llu misses=%llu live=%u\n",
+                        mglBlockKindName((MGLBlockKind)k),
+                        (unsigned long long)kh,
+                        (unsigned long long)km,
+                        kl);
             }
         }
+
         mglBlockPoolDestroy(ctx->fe_pool);
         ctx->fe_pool = NULL;
     }

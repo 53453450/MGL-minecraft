@@ -488,7 +488,7 @@ static bool mglTexSubImageViaV2Blit(GLMContext ctx,
                                     size_t dst_pitch,
                                     size_t dst_image_pitch)
 {
-    if (!ctx || !ctx->fe_recorder || !mglRenderV2PacketPathEnabled() ||
+    if (!ctx || !ctx->fe_recorder ||
         !tex || !upload_dst || width <= 0 || height <= 0 || depth <= 0 ||
         level < 0 || xoffset < 0 || yoffset < 0 || zoffset < 0) {
         return false;

@@ -154,7 +154,7 @@ void mglRendererSyncTextureBufferFromImage(GLMContext glm_ctx, Texture *texture)
 
 void mglRendererPrepareImageUnitSlice(GLMContext glm_ctx, uint32_t unit)
 {
-    if (glm_ctx && mglRenderV2PacketPathEnabled()) {
+    if (glm_ctx) {
         mglFlushCommandBuffer(glm_ctx);
         mglRendererFlush(glm_ctx, true);
     }
@@ -169,7 +169,7 @@ void mglRendererPrepareImageUnitSlice(GLMContext glm_ctx, uint32_t unit)
 
 void mglRendererFlushImageUnitSlice(GLMContext glm_ctx, uint32_t unit)
 {
-    if (glm_ctx && mglRenderV2PacketPathEnabled()) {
+    if (glm_ctx) {
         mglFlushCommandBuffer(glm_ctx);
         mglRendererFlush(glm_ctx, true);
     }

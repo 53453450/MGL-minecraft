@@ -1104,9 +1104,8 @@ void mglFlush(GLMContext ctx)
     if (ctx && ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
     }
-    if (mglRenderV2PacketPathEnabled()) {
-        mglRenderV2Kick();
-    }
+    mglRenderV2Kick();
+
     mglRendererFlush(ctx, false);
 }
 
@@ -2721,7 +2720,7 @@ void mglReadPixels(GLMContext ctx, GLint x, GLint y, GLsizei width, GLsizei heig
         return;
 
     mglFlushPendingFBOClears(ctx, NULL);
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder) {
+    if (ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
         mglRenderV2Drain();
     }

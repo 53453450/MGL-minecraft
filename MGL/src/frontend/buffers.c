@@ -149,7 +149,7 @@ static void mglSyncBufferForCpuRead(GLMContext ctx, Buffer *ptr,
     if (!ctx || !ptr || size <= 0) {
         return;
     }
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder) {
+    if (ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
         mglRenderV2Drain();
         ptr->v2_pending_blit_write = 0u;
@@ -1794,7 +1794,7 @@ kern_return_t initBufferData(GLMContext ctx, Buffer *ptr, GLsizeiptr size, const
     }
 
     if (!uniform_data_unchanged) {
-        if (ptr->v2_pending_blit_write && mglRenderV2PacketPathEnabled() && ctx->fe_recorder) {
+        if (ptr->v2_pending_blit_write && ctx->fe_recorder) {
             mglRecorderFlush(ctx->fe_recorder);
             (void)mglRenderV2FlushCpuAndGetTimeline();
             ptr->v2_pending_blit_write = 0u;
@@ -2115,8 +2115,7 @@ static bool mglBufferSubDataViaV2CoW(GLMContext ctx,
                                      const void *data,
                                      uint64_t src_hash_for_meta)
 {
-    if (!ctx || !ptr || !data || size <= 0 ||
-        !mglRenderV2PacketPathEnabled() || !ctx->fe_recorder || ctx->sync_strict) {
+    if (!ctx || !ptr || !data || size <= 0 || !ctx->fe_recorder || ctx->sync_strict) {
         return false;
     }
     if (ptr->size <= 0 || ptr->size > (GLsizeiptr)(512u * 1024u) ||
@@ -2150,8 +2149,7 @@ static bool mglBufferSubDataViaV2Blit(GLMContext ctx,
                                       const void *data,
                                       uint64_t src_hash_for_meta)
 {
-    if (!ctx || !ptr || !data || size <= 0 ||
-        !mglRenderV2PacketPathEnabled() || !ctx->fe_recorder || ctx->sync_strict) {
+    if (!ctx || !ptr || !data || size <= 0 || !ctx->fe_recorder || ctx->sync_strict) {
         return false;
     }
     if (size > (GLsizeiptr)(4u * 1024u * 1024u)) {
@@ -2681,7 +2679,7 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
         return;
     }
 
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && !ctx->sync_strict &&
+    if (ctx->fe_recorder && !ctx->sync_strict &&
         !(dst_buf->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
         !(src_buf->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
         !src_buf->cpu_shadow_pending && !dst_buf->cpu_shadow_pending &&
@@ -2723,7 +2721,7 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
      * upload): stream [readOffset, readOffset+size) through the v2 UMA upload
      * ring directly into dst_buf via MGL_PKT_COPY_BUFFER with zero GPU stall
      * and zero multi-MB CoW copy. */
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && !ctx->sync_strict &&
+    if (ctx->fe_recorder && !ctx->sync_strict &&
         size > 0 && size <= (GLsizeiptr)(4u * 1024u * 1024u) &&
         !(dst_buf->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
         !(src_buf->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&

@@ -727,8 +727,7 @@ void mglDestroyContextQueries(GLMContext ctx)
 
 static void mgl_resolve_v2_query_if_needed(GLMContext ctx, QueryObject *q, bool wait)
 {
-	if (!ctx || !q || q->available || q->v2_ticket == 0u ||
-	    !mglRenderV2PacketPathEnabled()) {
+	if (!ctx || !q || q->available || q->v2_ticket == 0u) {
 		return;
 	}
 	const bool is_sample = mgl_query_target_is_sample(q->target) != 0;
@@ -2233,7 +2232,7 @@ void mglBeginTransformFeedback(GLMContext ctx, GLenum primitiveMode)
 	      sizeof((ctx->state.transform_feedback)->buffer_write_offsets));
 	bzero((ctx->state.transform_feedback)->stream_vertices,
 	      sizeof((ctx->state.transform_feedback)->stream_vertices));
-	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+	if (ctx->fe_recorder) {
 		(void)mglRecPushXfbControl(ctx->fe_recorder, MGL_PKT_XFB_BEGIN, (uint32_t)primitiveMode);
 	}
 }
@@ -3016,7 +3015,7 @@ void mglCopyImageSubData(GLMContext ctx, GLuint srcName, GLenum srcTarget, GLint
 
 	/* The source may have been written by a packet that has not been
 	 * submitted yet (a depth attachment, for example). */
-	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+	if (ctx->fe_recorder) {
 		mglRecorderFlush(ctx->fe_recorder);
 		mglRenderV2Drain();
 	}
@@ -3600,7 +3599,7 @@ static void mglEndQueryAtIndex(GLMContext ctx, GLenum target, GLuint index)
 		return;
 	}
 
-	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+	if (ctx->fe_recorder) {
 		(void)mglRecPushQueryEnd(ctx->fe_recorder, q->v2_ticket,
 		                         (uint32_t)target, index);
 		if (mgl_query_target_is_sample(target) || target == GL_TIME_ELAPSED) {
@@ -3641,7 +3640,7 @@ void mglEndTransformFeedback(GLMContext ctx)
 	       (ctx->state.transform_feedback)->stream_vertices,
 	       sizeof((ctx->state.transform_feedback)->draw_vertices));
 	(ctx->state.transform_feedback)->ended = GL_TRUE;
-	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+	if (ctx->fe_recorder) {
 		(void)mglRecPushXfbControl(ctx->fe_recorder, MGL_PKT_XFB_END, 0u);
 	}
 }
@@ -7756,7 +7755,7 @@ void mglPauseTransformFeedback(GLMContext ctx)
 	}
 
 	(ctx->state.transform_feedback)->paused = GL_TRUE;
-	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+	if (ctx->fe_recorder) {
 		(void)mglRecPushXfbControl(ctx->fe_recorder, MGL_PKT_XFB_PAUSE, 0u);
 	}
 }
@@ -7774,9 +7773,8 @@ void mglPolygonOffsetClamp(GLMContext ctx, GLfloat factor, GLfloat units, GLfloa
 void mglMaxShaderCompilerThreadsKHR(GLMContext ctx, GLuint count)
 {
 	(ctx->state.var.max_shader_compiler_threads) = count;
-	if (mglRenderV2PacketPathEnabled()) {
-		mglRenderV2SetMaxShaderCompilerThreads((uint32_t)count);
-	}
+	mglRenderV2SetMaxShaderCompilerThreads((uint32_t)count);
+
 }
 
 void mglPopDebugGroup(GLMContext ctx)
@@ -8029,7 +8027,7 @@ void mglQueryCounter(GLMContext ctx, GLuint id, GLenum target)
 		mglRenderV2QueryRelease(q->v2_ticket);
 		q->v2_ticket = 0u;
 	}
-	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+	if (ctx->fe_recorder) {
 		q->available = GL_FALSE;
 		q->timer_result_known = GL_FALSE;
 		q->v2_ticket = mgl_next_v2_query_ticket();
@@ -8080,7 +8078,7 @@ void mglResumeTransformFeedback(GLMContext ctx)
 	}
 
 	(ctx->state.transform_feedback)->paused = GL_FALSE;
-	if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+	if (ctx->fe_recorder) {
 		(void)mglRecPushXfbControl(ctx->fe_recorder, MGL_PKT_XFB_RESUME, 0u);
 	}
 }

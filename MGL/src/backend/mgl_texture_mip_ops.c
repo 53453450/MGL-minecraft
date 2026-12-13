@@ -317,11 +317,10 @@ uint32_t mglTextureGenerateMipmaps(void *renderer, GLMContext glm_ctx,
         return mglRenderErrorInvalidOperation();
     }
     mglRendererSetCommandBufferHasWork(renderer, 1);
-    if (mglRenderV2OnlyEnabled()) {
-        /* v2 draws run on a separate queue; finish the mipmap blit before any
-         * subsequent CPU TexSubImage or v2 draw touches these mip levels. */
-        mglRenderPassFlushCommandBuffer(renderer, 1);
-    }
+    /* v2 draws run on a separate queue; finish the mipmap blit before any
+     * subsequent CPU TexSubImage or v2 draw touches these mip levels. */
+    mglRenderPassFlushCommandBuffer(renderer, 1);
+
     return 0u;
 }
 

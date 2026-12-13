@@ -154,7 +154,7 @@ static uint32_t mglStateFallbackSamplerResource(GLMContext ctx)
 
 static void mglStateDrainV2BeforeTextureUpload(GLMContext ctx)
 {
-    if (!mglRenderV2OnlyEnabled() || !ctx || !ctx->fe_recorder)
+    if (!ctx || !ctx->fe_recorder)
         return;
     /* Prior packets still name this texture. Finish them before a CPU
      * upload replaces its bytes. */
@@ -2011,7 +2011,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         if (!uniforms_unchanged) {
             MGLBlockUniforms tmp;
             memset(&tmp, 0, sizeof(tmp));
-            if (prog && mglRenderV2PacketPathEnabled()) {
+            if (prog) {
                 uint32_t total_bytes = 0u;
                 for (uint32_t w = 0u; w < MGL_PLAIN_UNIFORM_ACTIVE_WORDS; w++) {
                     uint64_t m = prog->plain_uniform_active_mask[w];
@@ -2086,7 +2086,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         const uint64_t cur_def_fb_epoch =
             !fbo ? mglRenderV2DefaultFramebufferEpoch() : 0ull;
         const bool need_drawable_check =
-            (!fbo && mglRenderV2OnlyEnabled() && ctx->platform_renderer_shell != NULL);
+            (!fbo && ctx->platform_renderer_shell != NULL);
         const bool fbo_unchanged =
             (fe->current_sv.blk[MGL_BLK_FRAMEBUFFER] != MGL_BLOCK_ID_INVALID &&
              ctx->fe_synced_fbo == (void *)fbo &&
@@ -2105,7 +2105,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             /* v2-only skips processGLState, which is what acquires the
              * window drawable and publishes it. ReadPixels reads that same
              * texture, so publish it before the clear or draw is recorded. */
-            if (mglRenderV2OnlyEnabled() && ctx && ctx->platform_renderer_shell) {
+            if (ctx && ctx->platform_renderer_shell) {
                 void *renderer = ctx->platform_renderer_shell;
                 mglRendererApplyPendingDrawableSize(renderer);
                 void *tex = mglRendererDrawableTexture(renderer);

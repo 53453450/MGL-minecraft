@@ -1085,7 +1085,6 @@ static std::atomic<uint64_t> g_v2_pending_wait_tl{0u};
 static void v2QueryPoolOnCommandBufferCommitted(uint64_t sig_val);
 
 void* v2BeginCommandBuffer(void* user) {
-    if (!mglRenderV2OwnsCommit()) return nullptr;
     auto* r = static_cast<mgl::Renderer*>(user);
     if (!r || !r->v2Queue) return nullptr;
     V2AutoreleaseScope arp;
@@ -1105,7 +1104,7 @@ void v2CommitCommandBuffer(void* user, void* mtl_cb) {
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
     if (!cb) return;
     V2AutoreleaseScope arp;
-    if (mglRenderV2OwnsCommit()) {
+    {
         auto* r = static_cast<mgl::Renderer*>(user);
         MGLTimeline* tl = (r && r->v2Runtime) ? mglV2RuntimeTimeline(r->v2Runtime) : nullptr;
         MGLTimelineValue sig_val = 0u;
@@ -5190,7 +5189,7 @@ uint32_t mglRenderV2RuntimeEpoch(void) {
 
 void mglRenderV2InitLocked(mgl::Renderer& renderer) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    if (!mglRenderV2PacketPathEnabled() || !renderer.device || renderer.v2Runtime) {
+    if (!renderer.device || renderer.v2Runtime) {
         return;
     }
     g_v2_runtime_epoch.fetch_add(1u, std::memory_order_acq_rel);
@@ -5287,24 +5286,12 @@ void* mglRenderV2ActiveContext(void) {
     return g_v2_active_context.load(std::memory_order_acquire);
 }
 
-bool mglRenderV2PacketPathEnabled(void) {
-    return true;
-}
-
 bool mglRenderV2ImmediateFlushEnabled(void) {
     return mgl_env_flag_enabled("MGL_IMMEDIATE_FLUSH") != 0;
 }
 
 bool mglRenderV2OwnsPresent(void) {
     return envFlagTrueDefault("MGL_V2_PRESENT", true);
-}
-
-bool mglRenderV2OwnsCommit(void) {
-    return true;
-}
-
-bool mglRenderV2OnlyEnabled(void) {
-    return true;
 }
 
 uint64_t mglRenderV2SubmitPackets(const void* packets,
@@ -5322,7 +5309,7 @@ uint64_t mglRenderV2SubmitPackets(const void* packets,
     MGLV2Runtime* rt = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        if (!r.v2Runtime && r.device && mglRenderV2PacketPathEnabled()) {
+        if (!r.v2Runtime && r.device) {
             mglRenderV2InitLocked(r);
         }
         rt = r.v2Runtime;
@@ -5459,7 +5446,7 @@ uint32_t mglRenderV2RegisterResource(uint32_t kind,
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
     std::lock_guard<std::mutex> lock(r.mutex);
-    if (!r.v2Runtime && r.device && mglRenderV2PacketPathEnabled()) {
+    if (!r.v2Runtime && r.device) {
         mglRenderV2InitLocked(r);
     }
     if (!r.v2Runtime) return MGL_RESOURCE_ID_INVALID;
@@ -5481,9 +5468,6 @@ uint32_t mglRenderV2SyncResource(uint32_t current_id,
                                  void* mtl_object,
                                  uint64_t size_bytes,
                                  bool pin_shared) {
-    if (!mglRenderV2PacketPathEnabled()) {
-        return current_id;
-    }
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
     std::lock_guard<std::mutex> lock(r.mutex);
@@ -5523,7 +5507,7 @@ uint32_t mglRenderV2SyncResource(uint32_t current_id,
 uint32_t mglRenderV2PublishDistinctResource(uint32_t current_id,
                                             uint32_t kind,
                                             void* mtl_object) {
-    if (!mglRenderV2PacketPathEnabled() || !mtl_object) {
+    if (!mtl_object) {
         return current_id;
     }
 #ifndef MGL_PLATFORM_SHELL_SMOKE
@@ -5585,7 +5569,7 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
                                          void* vs_function,
                                          void* fs_function,
                                          void* cs_function) {
-    if (program_key == 0u || !mglRenderV2PacketPathEnabled()) return;
+    if (program_key == 0u) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     auto* vs = static_cast<MTL::Function*>(vs_function);
     auto* fs = static_cast<MTL::Function*>(fs_function);
@@ -5632,7 +5616,7 @@ void mglRenderV2RegisterProgramFunctions(uint64_t program_key,
 void mglRenderV2RegisterProgramLodBiasFunctions(uint64_t program_key,
                                                 void* vs_function,
                                                 void* fs_function) {
-    if (program_key == 0u || !mglRenderV2PacketPathEnabled()) return;
+    if (program_key == 0u) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     auto* vs = static_cast<MTL::Function*>(vs_function);
     auto* fs = static_cast<MTL::Function*>(fs_function);
@@ -5670,7 +5654,7 @@ void mglRenderV2RegisterProgramLodBiasFunctions(uint64_t program_key,
 void mglRenderV2RegisterProgramReductionFunctions(uint64_t program_key,
                                                   void* vs_function,
                                                   void* fs_function) {
-    if (program_key == 0u || !mglRenderV2PacketPathEnabled()) return;
+    if (program_key == 0u) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     auto* vs = static_cast<MTL::Function*>(vs_function);
     auto* fs = static_cast<MTL::Function*>(fs_function);
@@ -5708,8 +5692,7 @@ void mglRenderV2RegisterProgramReductionFunctions(uint64_t program_key,
 void mglRenderV2RegisterProgramAdvancedBlendFunction(uint64_t program_key,
                                                      uint32_t eq_index,
                                                      void* fs_blend_fn) {
-    if (program_key == 0u || eq_index >= 15u || !fs_blend_fn ||
-        !mglRenderV2PacketPathEnabled()) return;
+    if (program_key == 0u || eq_index >= 15u || !fs_blend_fn) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     auto* fs = static_cast<MTL::Function*>(fs_blend_fn);
     fs->retain();
@@ -5744,7 +5727,7 @@ void mglRenderV2RegisterProgramTessFunctions(uint64_t program_key,
                                              uint8_t has_tcs,
                                              uint8_t tcs_out_vertices,
                                              uint32_t per_vertex_stride) {
-    if (program_key == 0u || !mglRenderV2PacketPathEnabled()) return;
+    if (program_key == 0u) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     auto* tes = static_cast<MTL::Function*>(tes_function);
     auto* tcs = static_cast<MTL::Function*>(tcs_function);
@@ -5803,7 +5786,7 @@ void mglRenderV2SetProgramTessLayout(uint64_t program_key,
                                      const uint32_t* attrib_indices,
                                      const uint32_t* attrib_formats,
                                      const uint32_t* attrib_offsets) {
-    if (program_key == 0u || !mglRenderV2PacketPathEnabled()) return;
+    if (program_key == 0u) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     V2ProgramRegistry& reg = v2ProgramRegistry();
     std::lock_guard<std::mutex> lock(reg.mutex);
@@ -5829,7 +5812,7 @@ void mglRenderV2SetProgramComputeLocalSize(uint64_t program_key,
                                            uint32_t ly,
                                            uint32_t lz,
                                            uint32_t threadgroup_bytes) {
-    if (program_key == 0u || !mglRenderV2PacketPathEnabled()) return;
+    if (program_key == 0u) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     V2ProgramRegistry& reg = v2ProgramRegistry();
     std::lock_guard<std::mutex> lock(reg.mutex);
@@ -5850,7 +5833,7 @@ void mglRenderV2SetProgramComputeLocalSize(uint64_t program_key,
 
 void mglRenderV2SetProgramMeshInvocations(uint64_t program_key,
                                           uint32_t invocations) {
-    if (program_key == 0u || !mglRenderV2PacketPathEnabled()) return;
+    if (program_key == 0u) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     V2ProgramRegistry& reg = v2ProgramRegistry();
     std::lock_guard<std::mutex> lock(reg.mutex);
@@ -5881,7 +5864,7 @@ void mglRenderV2RegisterProgramMeshFunctions(uint64_t program_key,
                                              void* object_function,
                                              void* mesh_function,
                                              void* fs_function) {
-    if (program_key == 0u || !mglRenderV2PacketPathEnabled()) return;
+    if (program_key == 0u) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     auto* obj_fn = static_cast<MTL::Function*>(object_function);
     auto* mesh_fn = static_cast<MTL::Function*>(mesh_function);
@@ -6292,7 +6275,7 @@ uint64_t mglRenderV2DefaultFramebufferEpoch(void) {
 }
 
 uint32_t mglRenderV2GetDrawableResourceId(void* drawable_tex) {
-    if (!drawable_tex || !mglRenderV2PacketPathEnabled()) return 0u;
+    if (!drawable_tex) return 0u;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     V2DrawableRidCache& cache = v2DrawableRidCache();
     const uint32_t cur_epoch = mglRenderV2RuntimeEpoch();
@@ -6342,7 +6325,7 @@ bool mglRenderV2AllocUniformSlice(uint32_t size,
     if (out_res_id) *out_res_id = 0u;
     if (out_offset) *out_offset = 0u;
     if (out_cpu_ptr) *out_cpu_ptr = nullptr;
-    if (size == 0u || !mglRenderV2PacketPathEnabled()) return false;
+    if (size == 0u) return false;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
     std::lock_guard<std::mutex> lock(r.mutex);

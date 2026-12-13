@@ -1442,8 +1442,7 @@ void mglRendererSwapBuffers(GLMContext glm_ctx)
     if (mglRendererBackendBeginContext(glm_ctx, &backend_lease) != 0) return;
     void *renderer = glm_ctx ? glm_ctx->platform_renderer_shell : NULL;
     if (renderer && glm_ctx) {
-        if (glm_ctx->fe_recorder && glm_ctx->fe_state &&
-            mglRenderV2PacketPathEnabled() && mglRenderV2OwnsPresent()) {
+        if (glm_ctx->fe_recorder && glm_ctx->fe_state && mglRenderV2OwnsPresent()) {
             mglClaimGLThread();
             const int v2_rc = mglRenderPassTryV2SwapBegin(renderer, glm_ctx);
             if (v2_rc > 0) {
@@ -1457,7 +1456,7 @@ void mglRendererSwapBuffers(GLMContext glm_ctx)
                 return;
             }
         }
-        if (glm_ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+        if (glm_ctx->fe_recorder) {
             mglRecorderFlush(glm_ctx->fe_recorder);
         }
         mglMexSwapContext = glm_ctx;

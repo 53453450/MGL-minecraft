@@ -1691,7 +1691,7 @@ static bool mglTryClearTexSubImageGPU(GLMContext ctx, Texture *tex,
             cstencil)) {
         return false;
     }
-    if (mglRenderV2OnlyEnabled() && ctx->platform_renderer_shell) {
+    if (ctx->platform_renderer_shell) {
         /* The clear is on the legacy command buffer. A later v2 draw
          * samples this texture, so the clear has to finish first. */
         mglRenderPassCommitEncodedCommandBuffer(ctx->platform_renderer_shell);

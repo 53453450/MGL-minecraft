@@ -927,9 +927,7 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
             renderer, src_texture, src_subresource, dest_texture, dest_slice,
             level, dest_depth_plane, x, y, xoffset, yoffset, width, height)) {
         mglRendererSetCommandBufferHasWork(renderer, 1);
-        if (mglRenderV2OnlyEnabled()) {
-            mglRenderPassCommitEncodedCommandBuffer(renderer);
-        }
+        mglRenderPassCommitEncodedCommandBuffer(renderer);
         mglMarkTextureLevelRenderTargetWrittenImpl(tex, (GLuint)level, __func__,
                                                    __LINE__);
         mglBdSyncCopyTexSubImageCPU(renderer, tex, dest_texture, slice, level,
@@ -981,9 +979,7 @@ bool mglBlitCopyTexSubImageViaTextureBlit(
     }
 
     mglRendererSetCommandBufferHasWork(renderer, 1);
-    if (mglRenderV2OnlyEnabled()) {
-        mglRenderPassCommitEncodedCommandBuffer(renderer);
-    }
+    mglRenderPassCommitEncodedCommandBuffer(renderer);
     mglBdMarkTextureLevelMetalFilled(tex, (GLuint)level, 0);
     mglBdSyncCopyTexSubImageCPU(renderer, tex, dest_texture, slice, level,
                                 xoffset, yoffset, width, height);
@@ -1107,9 +1103,7 @@ bool mglBlitCopyImageSubDataFormatConversion(
     mglRendererEndRenderEncodingLocked(renderer);
     (void)mglRenderPassSynchronizeForTextureReadback(
         renderer, src_texture, "copyImageSubData.formatConv");
-    if (mglRenderV2OnlyEnabled()) {
-        mglRenderV2Drain();
-    }
+    mglRenderV2Drain();
     mglRenderPassFlushCommandBuffer(renderer, 0);
     if (!mglBdWaitLastSubmittedCommandBuffer(&areas)) {
         return true;
@@ -2075,16 +2069,8 @@ void mglBlitCopyImageSubData(void *renderer, GLMContext glm_ctx, Texture *src_te
     mglRendererSetCommandBufferHasWork(renderer, 1);
     mglBdMarkTextureLevelCopied(dst_tex, (GLuint)dst_level);
 
-    /* Subsequent GPU encoders in the same Metal command buffer already observe
-     * this blit in order, and CPU readback paths (glGetTexImage / ReadPixels)
-     * flush & wait on demand. Only force an immediate CB split in sync_strict
-     * mode; avoids ~10+ mid-frame CB splits/frame in Iris shaderpacks.
-     * v2 samples on another queue, so that blit has to finish first. */
-    if (mglRenderV2OnlyEnabled()) {
-        mglRenderPassCommitEncodedCommandBuffer(renderer);
-    } else if (glm_ctx->sync_strict) {
-        mglRenderPassFlushCommandBuffer(renderer, 0);
-    }
+    /* v2 samples on another queue, so the encoded blit must commit first. */
+    mglRenderPassCommitEncodedCommandBuffer(renderer);
 
     /* Readback only keeps a CPU level that something may still consult.  A
      * rendered destination is read back from Metal, and a copy that overwrites

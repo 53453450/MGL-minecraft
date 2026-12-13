@@ -348,7 +348,7 @@ int mglTextureCopyUploadWithDedicatedCommandBuffer(
     /* v2-only never commits the legacy command buffer before the packet
      * draw samples this texture. A shared-storage replaceRegion is visible
      * to that later command buffer. Callers drain the recorder first. */
-    if (mglRenderV2OnlyEnabled() && !flipY && layerCount == 1u &&
+    if (!flipY && layerCount == 1u &&
         mglPdTextureInfo(texture).storage_mode != MGL_PD_TEXTURE_STORAGE_PRIVATE) {
         void *contents = NULL;
         uint64_t length = 0u;
@@ -415,8 +415,7 @@ int mglTextureCopyUploadWithDedicatedCommandBuffer(
         /* v2-only draws are a different command buffer. Finish this blit
          * before they are recorded, or a later draw is overwritten by the
          * upload when ReadPixels finally flushes the legacy buffer. */
-        if (mglRenderV2OnlyEnabled())
-            mglRenderPassCommitEncodedCommandBuffer(renderer);
+        mglRenderPassCommitEncodedCommandBuffer(renderer);
         /* The blit rides in the frame's command buffer: the pool's generation
          * guard keeps these bytes out of circulation until that buffer
          * completes, so returning the owner now is safe. */
@@ -584,7 +583,7 @@ static int mglUpUploadPackedDepthStencil(void *renderer, void *texture,
         }
         /* The blit is on the legacy queue. v2-only draws sample from another
          * queue, so wait here or they see the texture from before this upload. */
-        if (uploaded && mglRenderV2OnlyEnabled())
+        if (uploaded)
             mglRenderPassCommitEncodedCommandBuffer(renderer);
     }
     mglRenderDestroyTextureStagingOwner(&stagingOwner);
@@ -4133,9 +4132,8 @@ int mglBufferSubDataGPUOrdered(void *renderer, GLMContext glm_ctx,
     if (areas.batching) {
         mglRendererSetCommandBufferHasWork(renderer, 1);
     }
-    if (mglRenderV2OnlyEnabled()) {
-        mglRenderPassCommitEncodedCommandBuffer(renderer);
-    }
+    mglRenderPassCommitEncodedCommandBuffer(renderer);
+
     return 1;
 }
 
@@ -4182,9 +4180,8 @@ int mglTextureClearSlicesGPU(void *renderer, GLMContext glm_ctx, Texture *tex,
     if (areas.batching) {
         mglRendererSetCommandBufferHasWork(renderer, 1);
     }
-    if (mglRenderV2OnlyEnabled()) {
-        /* v2 draws on its own queue. Wait so the next sample sees this clear. */
-        mglRenderPassCommitEncodedCommandBuffer(renderer);
-    }
+    /* v2 draws on its own queue. Wait so the next sample sees this clear. */
+    mglRenderPassCommitEncodedCommandBuffer(renderer);
+
     return 1;
 }

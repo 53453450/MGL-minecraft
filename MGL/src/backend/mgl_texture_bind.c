@@ -527,8 +527,7 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
                         /* v2-only clears and draws are a different command
                          * buffer. Wait for the preservation blit before those
                          * packets run, or v2 reads an uncopied texture. */
-                        if (mglRenderV2OnlyEnabled())
-                            mglRenderPassFlushCommandBuffer(renderer, 1);
+                        mglRenderPassFlushCommandBuffer(renderer, 1);
                     }
                     /* CPU levels respecified since the old texture was built
                      * still need their upload. */

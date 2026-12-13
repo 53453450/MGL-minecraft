@@ -66,11 +66,10 @@ void mglSamplerBackendSetState(Sampler *sampler, void *state)
     }
     mglSafeReleaseMetalObj(&sampler->backend->state);
     sampler->backend->state = state;
-    if (mglRenderV2PacketPathEnabled()) {
-        sampler->backend->v2_resource_id = mglRenderV2PublishDistinctResource(
-            sampler->backend->v2_resource_id, MGL_RENDER_V2_RES_SAMPLER,
-            sampler->backend->state);
-    }
+    sampler->backend->v2_resource_id = mglRenderV2PublishDistinctResource(
+        sampler->backend->v2_resource_id, MGL_RENDER_V2_RES_SAMPLER,
+        sampler->backend->state);
+
 }
 
 void mglSamplerBackendRelease(Sampler *sampler)

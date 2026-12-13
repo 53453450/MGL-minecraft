@@ -177,7 +177,7 @@ void mglGetTexImageImpl(GLMContext ctx, Texture *tex, GLenum target,
     Buffer *pack_buffer = NULL;
     uintptr_t pack_offset = (uintptr_t)pixels;
     mglFlushPendingFBOClears(ctx, NULL);
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder) {
+    if (ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
         mglRenderV2Drain();
     }
@@ -612,7 +612,7 @@ void mglGetTextureSubImage(GLMContext ctx, GLuint texture, GLint level, GLint xo
         return;
     }
 
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder) {
+    if (ctx->fe_recorder) {
         mglRecorderFlush(ctx->fe_recorder);
         mglRenderV2Drain();
     }

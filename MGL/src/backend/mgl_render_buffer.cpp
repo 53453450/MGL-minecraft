@@ -960,7 +960,7 @@ extern "C" uint32_t mglRenderBufferV2ResourceId(const Buffer* buffer) {
 
 extern "C" uint32_t mglRenderBufferEnsureV2ResourceId(Buffer* buffer) {
     if (!buffer) return 0u;
-    if (!mglRenderV2PacketPathEnabled() || buffer->size <= 0) {
+    if (buffer->size <= 0) {
         return (buffer->backend) ? buffer->backend->v2_resource_id : 0u;
     }
     void* mtl = mglBufferMtl(buffer);

@@ -341,12 +341,8 @@ void mglBindImageTexture(GLMContext ctx, GLuint unit, GLuint texture, GLint leve
         ptr->needs_pixel_format_view = GL_TRUE;
         ptr->dirty_bits |= DIRTY_TEXTURE_PARAM;
         if (mglRenderTextureHandle(ptr)) {
-            if (mglRenderV2PacketPathEnabled()) {
-                mglFlushCommandBuffer(ctx);
-                mglRendererFlush(ctx, true);
-            } else {
-                mglFlushPendingFBOClears(ctx, NULL);
-            }
+            mglFlushCommandBuffer(ctx);
+            mglRendererFlush(ctx, true);
             mglRendererBindTexture(ctx, ptr);
         }
     }

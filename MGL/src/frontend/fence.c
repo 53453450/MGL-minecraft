@@ -277,7 +277,7 @@ GLsync mglFenceSync(GLMContext ctx, GLenum condition, GLbitfield flags)
      * allocate a fence ticket, push MGL_PKT_SIGNAL into the packet stream,
      * flush the recorder chunk asynchronously without forcing a mid-frame CB
      * commit, and attach the ticket to the Sync object. */
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder) {
+    if (ctx->fe_recorder) {
         const uint64_t ticket = mglRenderV2AllocFenceTicket();
         if (mglRecPushSignal(ctx->fe_recorder, ticket) == 0) {
             mglRecorderFlush(ctx->fe_recorder);
@@ -358,7 +358,7 @@ void mglDeleteSync(GLMContext ctx, GLsync sync)
 
 static void mglSyncEnsureV2Committed(GLMContext ctx, Sync *owned)
 {
-    if (!mglRenderV2PacketPathEnabled() || !owned) {
+    if (!owned) {
         return;
     }
     const uint64_t ticket = mglRendererGetSyncTimelineValue(owned);
@@ -571,7 +571,7 @@ void mglTextureBarrier(GLMContext ctx)
     if (!ctx) {
         return;
     }
-    if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+    if (ctx->fe_recorder) {
         (void)mglRecPushMemoryBarrier(ctx->fe_recorder, true, 2u);
     }
 
@@ -608,7 +608,7 @@ void mglMemoryBarrier(GLMContext ctx, GLbitfield barriers)
     if (!ctx) {
         return;
     }
-    if (ctx->fe_recorder && mglRenderV2PacketPathEnabled()) {
+    if (ctx->fe_recorder) {
         uint32_t scope = 0u;
         if (barriers == GL_ALL_BARRIER_BITS) {
             scope = 3u;

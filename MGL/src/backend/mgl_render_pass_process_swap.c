@@ -177,12 +177,10 @@ static int mglPdPresentTryBody(void *renderer, void *rawCtx)
                 (unsigned long)currentDrawableInfo.pixel_format);
     }
 
-    if (mglRenderV2PacketPathEnabled()) {
-        mglRenderV2SetDefaultFramebufferTextures(
-            currentDrawableTexture,
-            mglPdDepthTextureFor(commandState),
-            mglPdStencilTextureFor(commandState));
-    }
+    mglRenderV2SetDefaultFramebufferTextures(
+        currentDrawableTexture,
+        mglPdDepthTextureFor(commandState),
+        mglPdStencilTextureFor(commandState));
     if (mglRenderPresentDrawableForCommandBufferOwner(
             commandState->currentCommandBufferOwner, ctx->drawable, NULL) != 0) {
         fprintf(stderr,
@@ -398,12 +396,7 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
     }
 
     if (shouldPresent) {
-        uint64_t v2SwapWaitTl = 0u;
-        if (mglRenderV2PacketPathEnabled()) {
-            v2SwapWaitTl = mglRenderV2FlushCpuAndGetTimeline();
-        } else {
-            mglRendererFlushDrawBufferLocked(renderer, activeCtx);
-        }
+        uint64_t v2SwapWaitTl = mglRenderV2FlushCpuAndGetTimeline();
 
 
         mglRendererEndRenderEncodingLocked(renderer);
@@ -596,12 +589,10 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
                     (unsigned long long)swapCall);
             }
             (void)mglRendererNextDrawable(renderer);
-            if (mglRenderV2PacketPathEnabled()) {
-                mglRenderV2SetDefaultFramebufferTextures(
-                    mglRendererDrawableTexture(renderer),
-                    mglPdDepthTextureFor(commandState),
-                    mglPdStencilTextureFor(commandState));
-            }
+            mglRenderV2SetDefaultFramebufferTextures(
+                mglRendererDrawableTexture(renderer),
+                mglPdDepthTextureFor(commandState),
+                mglPdStencilTextureFor(commandState));
             if (traceSwap) {
                 void *tex = mglRendererDrawableTexture(renderer);
                 mglTraceLog(
@@ -669,8 +660,7 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
  * Returns: 0 = fall back to dual-queue swap, 1 = present queued, 2 = skipPresent. */
 int mglRenderPassTryV2SwapBegin(void *renderer, GLMContext glm_ctx)
 {
-    if (!renderer || !glm_ctx || !mglRenderV2PacketPathEnabled() ||
-        !mglRenderV2OwnsPresent()) {
+    if (!renderer || !glm_ctx || !mglRenderV2OwnsPresent()) {
         return 0;
     }
     MGLRendererStateView areas;

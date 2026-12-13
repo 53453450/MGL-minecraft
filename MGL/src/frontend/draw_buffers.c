@@ -2061,7 +2061,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
     uint64_t mesh_xfb_prims = 0u;
     uint32_t mesh_xfb_limit = 0u;
     uint32_t mesh_xfb_verts = 3u;
-    if (0 && xfb_capturing && mglRenderV2OnlyEnabled() && mesh_prog_early &&
+    if (0 && xfb_capturing && mesh_prog_early &&
         mesh_prog_early->mesh_gs_xfb_stride != 0u &&
         mesh_prog_early->mesh_gs_out_prims != 0u &&
         has_gs && !has_tcs && !has_tes && !indexed &&
@@ -2151,7 +2151,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
     }
 
     const int tess_xfb_open =
-        xfb_capturing && mglRenderV2OnlyEnabled() && mesh_prog_early &&
+        xfb_capturing && mesh_prog_early &&
         mesh_prog_early->mesh_gs_level_gate == 2u && has_tes && !has_gs;
     int vs_xfb_done = 0;
     if (xfb_capturing && !has_gs && !has_tcs && !has_tes && !mesh_xfb &&
@@ -2164,8 +2164,8 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
             vs_xfb_done = 1;
         }
     }
-    if (mglRenderV2PacketPathEnabled() && ctx->fe_recorder && ctx->fe_state &&
-        !(xfb_capturing && mglRenderV2OwnsCommit() && !mesh_xfb &&
+    if (ctx->fe_recorder && ctx->fe_state &&
+        !(xfb_capturing && !mesh_xfb &&
           !tess_xfb_open && !vs_xfb_done)) {
         mglContextSyncFeBlocks(ctx,
                                (1u << MGL_BLK_VERTEX_INPUT) |
@@ -2335,8 +2335,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         (void)tess_iso_segs;
         uint32_t inst = instanced ? (uint32_t)cmd->instanceCount : 1u;
         uint16_t cull_flags = 0u;
-        if (mglRenderV2OnlyEnabled() &&
-            !has_gs && !has_tcs && !has_tes && (!xfb_capturing || vs_xfb_done) &&
+        if (!has_gs && !has_tcs && !has_tes && (!xfb_capturing || vs_xfb_done) &&
             cmd->mode != GL_PATCHES &&
             vs && vs->uses_cull_distance) {
             mglRecorderFlush(ctx->fe_recorder);
@@ -2443,8 +2442,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
         const uint8_t tess_pkt = mesh_in == 4u ? 8u : mesh_in == 1u ? 0u
                                                                     : (uint8_t)GL_TRIANGLES;
         const int v2_owns_draw =
-            (mglRenderV2OnlyEnabled() &&
-             !has_gs && !has_tcs && !has_tes && (!xfb_capturing || vs_xfb_done) &&
+            (!has_gs && !has_tcs && !has_tes && (!xfb_capturing || vs_xfb_done) &&
              cmd->mode != GL_PATCHES) || mesh_point || mesh_dyn || mesh_xfb ||
             mesh_tess || native_tess;
         if (v2_owns_draw) {
@@ -2625,7 +2623,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
      * shaders not matched by the narrow mesh_point / mesh_dyn / mesh_xfb fast
      * paths, including XFB, adjacency, strips/loops/fans, viewport array, and
      * arbitrary GS resources). */
-    if (has_gs && !has_tcs && !has_tes && mglRenderV2PacketPathEnabled() &&
+    if (has_gs && !has_tcs && !has_tes &&
         ctx->fe_state) {
         Program *gs_prog = mono ? mono : (pp ? pp->stage_programs[_GEOMETRY_SHADER] : NULL);
         Program *fs_prog = mono ? mono : (pp ? pp->stage_programs[_FRAGMENT_SHADER] : NULL);
@@ -2671,7 +2669,7 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
     /* Pure-v2 general Tessellation path (VS capture -> optional TCS compute ->
      * native post-tessellation / TES render-vertex / TES compute + optional
      * XFB or direct Tess -> AIR Mesh GS handoff). */
-    if (has_tes && cmd->mode == GL_PATCHES && mglRenderV2PacketPathEnabled() &&
+    if (has_tes && cmd->mode == GL_PATCHES &&
         ctx->fe_state) {
         Program *tcs_prog = mono ? mono : (pp ? pp->stage_programs[_TESS_CONTROL_SHADER] : NULL);
         Program *tes_prog = mono ? mono : (pp ? pp->stage_programs[_TESS_EVALUATION_SHADER] : NULL);
@@ -3266,7 +3264,7 @@ static int mglV2OnlyExpandCullArrays(GLMContext ctx, GLenum mode,
                                      const GLint *first, const GLsizei *count,
                                      GLsizei drawcount)
 {
-    if (!mglRenderV2OnlyEnabled() || !mglV2UsesCullDistance(ctx))
+    if (!mglV2UsesCullDistance(ctx))
         return 0;
     for (GLsizei i = 0; i < drawcount; i++) {
         if (count[i] == 0)
@@ -3293,7 +3291,7 @@ static int mglV2OnlyExpandCullIndirect(GLMContext ctx, GLenum mode, GLenum type,
     GLsizeiptr commandStride;
     GLsizei i;
 
-    if (!mglRenderV2OnlyEnabled() || !mglV2UsesCullDistance(ctx))
+    if (!mglV2UsesCullDistance(ctx))
         return 0;
     buf = (ctx->state.buffers[_DRAW_INDIRECT_BUFFER]);
     if (!buf || !buf->data.buffer_data)
@@ -3351,7 +3349,7 @@ static int mglMeshDynPointsDraw(GLMContext ctx, GLenum mode)
     int has_tcs = 0;
     int has_tes = 0;
 
-    if (!mglRenderV2OnlyEnabled() || !ctx)
+    if (!ctx)
         return 0;
     if ((ctx->state.transform_feedback) && (ctx->state.transform_feedback)->active &&
         !(ctx->state.transform_feedback)->paused)
@@ -3386,7 +3384,7 @@ static int mglMeshTessPatchDraw(GLMContext ctx, GLenum mode)
     int has_gs = 0;
     int has_tes = 0;
 
-    if (!mglRenderV2OnlyEnabled() || !ctx || mode != GL_PATCHES)
+    if (!ctx || mode != GL_PATCHES)
         return 0;
     if ((ctx->state.transform_feedback) && (ctx->state.transform_feedback)->active &&
         !(ctx->state.transform_feedback)->paused)

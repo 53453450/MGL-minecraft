@@ -532,45 +532,6 @@ int mglRenderProcessCommandBufferCompletion(
 }
 
 
-/* Records the copy-on-write buffer generation that the command buffer which
- * just completed was tagged with, releasing the snapshot slots pinned to it. */
-static void mglBufferGenerationCompletedBody(
-    void *context, const MGLRenderCommandBufferState *state) {
-    (void)state;
-    mglRenderRecordBufferGenerationCompleted((uint64_t)(uintptr_t)context);
-}
-
-/* Pair the generation tagged by the accumulating command buffer with that
- * command buffer's own completion, then mint the generation for its successor.
- * Every commit of the context command buffer funnels through here (swap,
- * mid-frame flush, pre-readback flush).  Must run BEFORE commit: Metal asserts
- * when addCompletedHandler: is called on an already-committed buffer. */
-static void mglRegisterBufferGenerationCompletion(void *command_buffer) {
-    if (!command_buffer || mglRenderV2OwnsCommit()) {
-        return;
-    }
-    /* Consume the tag flag either way.  Pairing every commit with its own
-     * completion is what makes `completed` advance monotonically; guarding the
-     * advance on "this buffer tagged a COW slot" left current == completed for
-     * any commit that touched no COW buffer, so pools that stamp `current`
-     * (transient batch scratch, texture upload staging) saw their slots as free
-     * while the GPU was still reading them. */
-    (void)mgl::gBufferWindowTagged.exchange(false, std::memory_order_acq_rel);
-    const uint64_t generation =
-        mgl::gBufferFrameGeneration.load(std::memory_order_acquire);
-    if (mglRenderAddCommandBufferCompletion(
-            command_buffer, mglBufferGenerationCompletedBody,
-            (void *)(uintptr_t)generation, NULL) != 0) {
-        fprintf(stderr,
-                "MGL ERROR: Failed to register buffer-generation completion\n");
-    }
-    /* The next command buffer must not reuse this generation, or its slots
-     * would be released by this completion while it is still reading them.
-     * Minting before the commit is safe: nothing else tags between here and
-     * the commit. */
-    (void)mglRenderAdvanceBufferGeneration();
-}
-
 int mglRenderCommitCommandBuffer(void* command_buffer) {
     MTL::CommandBuffer* command =
         static_cast<MTL::CommandBuffer*>(command_buffer);
@@ -2318,7 +2279,6 @@ int mglRenderCommitCommandBufferTransaction(MGLCommandBufferOwner * owner_handle
         return -1;
     }
     result_out->completion_registered = recovery ? 1u : 0u;
-    mglRegisterBufferGenerationCompletion(command_buffer);
     MGLTimeline* finish_timeline = nullptr;
     MGLTimelineValue finish_tl_val = 0u;
     if (wait_for_completion) {

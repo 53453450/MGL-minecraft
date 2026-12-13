@@ -115,7 +115,7 @@ void mglTextureBackendDropBaseLevelView(GLMContext ctx, Texture *texture)
 
 void mglTextureBackendSyncV2Resource(Texture *texture)
 {
-    if (!texture || !mglRenderV2PacketPathEnabled()) {
+    if (!texture) {
         return;
     }
     struct MGLTextureBackend *backend = mglTextureBackendEnsure(texture);
@@ -297,7 +297,7 @@ void *mglRendererStorageImageTexture(void *base_texture, ImageUnit *iu)
 
 uint32_t mglRenderImageUnitV2ResourceId(ImageUnit *unit, uint32_t base_v2_id)
 {
-    if (!unit || !unit->tex || !mglRenderV2PacketPathEnabled()) {
+    if (!unit || !unit->tex) {
         return base_v2_id;
     }
     void *base = mglTextureMtl(unit->tex);

@@ -14,21 +14,12 @@ typedef const void *(*MGLRenderV2BlockLookupFn)(const void *block_store,
                                                 uint32_t block_id);
 typedef void (*MGLRenderV2ChunkReleaseFn)(void *chunk_handle, void *user);
 
-/* Returns true (v2 packet engine is the sole draw/clear/compute execution path). */
-bool mglRenderV2PacketPathEnabled(void);
-
 /* Returns true when MGL_IMMEDIATE_FLUSH=1 is set (MooGL-style per-packet inline drain). */
 bool mglRenderV2ImmediateFlushEnabled(void);
 
 /* Returns true only when v2 owns drawable presentation (MGL_V2_PRESENT=1).
  * In default mode the platform swap path owns CAMetalDrawable. */
 bool mglRenderV2OwnsPresent(void);
-
-/* Returns true (v2 runtime owns GPU command buffer submission). */
-bool mglRenderV2OwnsCommit(void);
-
-/* Returns true (v2 packet engine is the sole execution path; legacy batch path removed). */
-bool mglRenderV2OnlyEnabled(void);
 
 /* Submit an immutable packet slice to the renderer's MGLV2Runtime.
  * Caller retains ownership of chunk memory until `release_fn(chunk_handle, release_user)`

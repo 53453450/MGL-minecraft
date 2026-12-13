@@ -843,13 +843,13 @@ extern "C" int mglRendererBackendSetDefaultDrawBufferAttachment(
             default:
                 return -1;
         }
-        if (draw_buffer_index == 0u && mglRenderV2PacketPathEnabled()) {
+        if (draw_buffer_index == 0u) {
             v2_c = backend->default_draw_buffer_colors[0];
             v2_d = backend->default_draw_buffer_depths[0];
             v2_s = backend->default_draw_buffer_stencils[0];
         }
     }
-    if (draw_buffer_index == 0u && mglRenderV2PacketPathEnabled() &&
+    if (draw_buffer_index == 0u &&
         (v2_c || v2_d || v2_s)) {
         mglRenderV2SetDefaultFramebufferTextures(v2_c, v2_d, v2_s);
     }

@@ -16,7 +16,6 @@ void *mglTestCalloc(size_t count, size_t size)
     return fail_calloc ? NULL : calloc(count, size);
 }
 
-bool mglRenderV2PacketPathEnabled(void) { return false; }
 uint32_t mglRenderV2SyncResource(uint32_t current_id, uint32_t kind, void *mtl_object,
                                  uint64_t size_bytes, bool pin_shared)
 {
