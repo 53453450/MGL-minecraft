@@ -1995,13 +1995,104 @@ int mglRenderCreateSamplerForGL(const TextureParameter* params,
             ? MTL::CompareFunctionNever
             : (MTL::CompareFunction)(plan.compare - 1);
 
-    mgl::Renderer& renderer = mgl::renderer();
-    std::lock_guard<std::mutex> lock(renderer.mutex);
-    if (!renderer.device) {
+    const NS::UInteger maxAniso =
+        plan.max_anisotropy > 1.0f
+            ? std::min<NS::UInteger>(16u,
+                                     std::max<NS::UInteger>(
+                                         1u, static_cast<NS::UInteger>(
+                                                 plan.max_anisotropy)))
+            : 1u;
+    const float lodMinClamp = plan.min_lod < 0.0f ? 0.0f : plan.min_lod;
+    const float lodMaxClamp = plan.max_lod >= 1000.0f ? 1e9f : plan.max_lod;
+    const MTL::SamplerReductionMode reductionMode =
+        static_cast<MTL::SamplerReductionMode>(plan.reduction_mode);
+    const bool normCoords = plan.normalized_coordinates != 0;
+    const MTL::SamplerAddressMode effS =
+        (!normCoords && !plan.all_wrap_clamp_to_edge) ? MTL::SamplerAddressModeClampToEdge : sAddress;
+    const MTL::SamplerAddressMode effT =
+        (!normCoords && !plan.all_wrap_clamp_to_edge) ? MTL::SamplerAddressModeClampToEdge : tAddress;
+    const MTL::SamplerAddressMode effR =
+        (!normCoords && !plan.all_wrap_clamp_to_edge) ? MTL::SamplerAddressModeClampToEdge : rAddress;
+
+    struct SamplerCacheKey {
+        uint8_t minF, magF, mipF, sA, tA, rA, borderC, cmpF, redM, normC;
+        uint16_t aniso;
+        uint32_t lodMinBits;
+        uint32_t lodMaxBits;
+        bool operator==(const SamplerCacheKey& o) const noexcept {
+            return minF == o.minF && magF == o.magF && mipF == o.mipF &&
+                   sA == o.sA && tA == o.tA && rA == o.rA &&
+                   borderC == o.borderC && cmpF == o.cmpF && redM == o.redM &&
+                   normC == o.normC && aniso == o.aniso &&
+                   lodMinBits == o.lodMinBits && lodMaxBits == o.lodMaxBits;
+        }
+    };
+    struct SamplerCacheKeyHash {
+        size_t operator()(const SamplerCacheKey& k) const noexcept {
+            uint64_t h = 14695981039346656037ull;
+            const auto* p = reinterpret_cast<const uint8_t*>(&k);
+            for (size_t i = 0; i < sizeof(k); ++i) {
+                h ^= p[i];
+                h *= 1099511628211ull;
+            }
+            return static_cast<size_t>(h ^ (h >> 33));
+        }
+    };
+    struct GlobalSamplerCache {
+        std::mutex mu;
+        MTL::Device* device = nullptr;
+        std::unordered_map<SamplerCacheKey, MTL::SamplerState*, SamplerCacheKeyHash> map;
+    };
+    static GlobalSamplerCache* s_samplerCache = new GlobalSamplerCache();
+
+    uint32_t lodMinBits = 0u, lodMaxBits = 0u;
+    memcpy(&lodMinBits, &lodMinClamp, sizeof(lodMinBits));
+    memcpy(&lodMaxBits, &lodMaxClamp, sizeof(lodMaxBits));
+    const SamplerCacheKey skey{
+        static_cast<uint8_t>(minFilter),
+        static_cast<uint8_t>(magFilter),
+        static_cast<uint8_t>(mipFilter),
+        static_cast<uint8_t>(effS),
+        static_cast<uint8_t>(effT),
+        static_cast<uint8_t>(effR),
+        static_cast<uint8_t>(borderColor),
+        static_cast<uint8_t>(compare),
+        static_cast<uint8_t>(reductionMode),
+        static_cast<uint8_t>(normCoords ? 1u : 0u),
+        static_cast<uint16_t>(maxAniso),
+        lodMinBits,
+        lodMaxBits,
+    };
+
+    MTL::Device* dev = nullptr;
+    {
+        mgl::Renderer& renderer = mgl::renderer();
+        std::lock_guard<std::mutex> lock(renderer.mutex);
+        dev = renderer.device;
+    }
+    if (!dev) {
         if (err && errcap) snprintf(err, errcap,
                                     "renderer is not initialized");
         return -1;
     }
+    {
+        std::lock_guard<std::mutex> lk(s_samplerCache->mu);
+        if (s_samplerCache->device != dev) {
+            for (auto& kv : s_samplerCache->map) {
+                if (kv.second) kv.second->release();
+            }
+            s_samplerCache->map.clear();
+            s_samplerCache->device = dev;
+        } else {
+            auto it = s_samplerCache->map.find(skey);
+            if (it != s_samplerCache->map.end() && it->second) {
+                it->second->retain();
+                *sampler_out = it->second;
+                return 0;
+            }
+        }
+    }
+
     MTL::SamplerDescriptor* descriptor =
         MTL::SamplerDescriptor::alloc()->init();
     if (!descriptor) {
@@ -2012,38 +2103,39 @@ int mglRenderCreateSamplerForGL(const TextureParameter* params,
     descriptor->setMinFilter(minFilter);
     descriptor->setMagFilter(magFilter);
     descriptor->setMipFilter(mipFilter);
-    descriptor->setSAddressMode(sAddress);
-    descriptor->setTAddressMode(tAddress);
-    descriptor->setRAddressMode(rAddress);
+    descriptor->setSAddressMode(effS);
+    descriptor->setTAddressMode(effT);
+    descriptor->setRAddressMode(effR);
     descriptor->setBorderColor(borderColor);
     descriptor->setCompareFunction(compare);
-    descriptor->setMaxAnisotropy(
-        plan.max_anisotropy > 1.0f
-            ? std::min<NS::UInteger>(16u,
-                                     std::max<NS::UInteger>(
-                                         1u, static_cast<NS::UInteger>(
-                                                 plan.max_anisotropy)))
-            : 1u);
-    descriptor->setLodMinClamp(plan.min_lod < 0.0f ? 0.0f : plan.min_lod);
-    descriptor->setLodMaxClamp(plan.max_lod >= 1000.0f ? 1e9f : plan.max_lod);
-    descriptor->setReductionMode(
-        static_cast<MTL::SamplerReductionMode>(plan.reduction_mode));
-    if (!plan.normalized_coordinates) {
+    descriptor->setMaxAnisotropy(maxAniso);
+    descriptor->setLodMinClamp(lodMinClamp);
+    descriptor->setLodMaxClamp(lodMaxClamp);
+    descriptor->setReductionMode(reductionMode);
+    if (!normCoords) {
         descriptor->setNormalizedCoordinates(false);
-        if (!plan.all_wrap_clamp_to_edge) {
-            descriptor->setSAddressMode(MTL::SamplerAddressModeClampToEdge);
-            descriptor->setTAddressMode(MTL::SamplerAddressModeClampToEdge);
-            descriptor->setRAddressMode(MTL::SamplerAddressModeClampToEdge);
-        }
     }
 
     descriptor->setSupportArgumentBuffers(true);
-    MTL::SamplerState* sampler = renderer.device->newSamplerState(descriptor);
+    MTL::SamplerState* sampler = dev->newSamplerState(descriptor);
     descriptor->release();
     if (!sampler) {
         if (err && errcap) snprintf(err, errcap,
                                     "Metal sampler creation failed");
         return -1;
+    }
+    {
+        std::lock_guard<std::mutex> lk(s_samplerCache->mu);
+        if (s_samplerCache->device == dev && s_samplerCache->map.size() < 1024u) {
+            auto [it, inserted] = s_samplerCache->map.emplace(skey, sampler);
+            if (inserted) {
+                sampler->retain();
+            } else if (it->second) {
+                sampler->release();
+                sampler = it->second;
+                sampler->retain();
+            }
+        }
     }
     *sampler_out = sampler;
     return 0;

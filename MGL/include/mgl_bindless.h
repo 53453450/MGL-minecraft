@@ -59,6 +59,10 @@ static inline GLuint64 mglBindlessMakeHandle(GLuint slot, GLuint generation)
 
 void mglBindlessStateInit(MGLBindlessState *state);
 void mglBindlessForgetTexture(GLMContext ctx, GLuint texture);
+/* Build/publish the immutable bindless argument buffer and update the Metal
+ * 3.2 MTLResidencySet on the GL thread so the encode thread never touches
+ * GL-thread hash tables or rebuilds the heap per render pass. */
+void mglBindlessPublishSnapshot(GLMContext ctx);
 /* Gather backend texture/sampler handles and kind flags for every resident
  * bindless slot so L1_backend/mgl_bindless_heap.cpp stays independent of
  * GLMContext internals. */

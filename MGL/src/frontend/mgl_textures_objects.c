@@ -728,6 +728,7 @@ void mglBindlessForgetTexture(GLMContext ctx, GLuint texture)
     if (!ctx || texture == 0u) {
         return;
     }
+    bool changed = false;
     for (GLuint i = 0; i < kMGLBindlessHeapCapacity; i++) {
         MGLBindlessSlot *slot = &ctx->bindless.slots[i];
         if (slot->texture != texture) {
@@ -736,8 +737,12 @@ void mglBindlessForgetTexture(GLMContext ctx, GLuint texture)
         if (slot->resident && __atomic_load_n(&ctx->bindless.resident_count, __ATOMIC_RELAXED) > 0u) {
             __atomic_fetch_sub(&ctx->bindless.resident_count, 1u, __ATOMIC_RELEASE);
             __atomic_fetch_add(&ctx->bindless.resident_epoch, 1ull, __ATOMIC_RELEASE);
+            changed = true;
         }
         memset(slot, 0, sizeof(*slot));
+    }
+    if (changed) {
+        mglBindlessPublishSnapshot(ctx);
     }
 }
 
@@ -968,6 +973,7 @@ void mglMakeTextureHandleResidentARB(GLMContext ctx, GLuint64 handle)
     slot->resident = GL_TRUE;
     __atomic_fetch_add(&ctx->bindless.resident_count, 1u, __ATOMIC_RELEASE);
     __atomic_fetch_add(&ctx->bindless.resident_epoch, 1ull, __ATOMIC_RELEASE);
+    mglBindlessPublishSnapshot(ctx);
 }
 
 void mglMakeTextureHandleNonResidentARB(GLMContext ctx, GLuint64 handle)
@@ -987,6 +993,7 @@ void mglMakeTextureHandleNonResidentARB(GLMContext ctx, GLuint64 handle)
         __atomic_fetch_sub(&ctx->bindless.resident_count, 1u, __ATOMIC_RELEASE);
     }
     __atomic_fetch_add(&ctx->bindless.resident_epoch, 1ull, __ATOMIC_RELEASE);
+    mglBindlessPublishSnapshot(ctx);
 }
 
 GLboolean mglIsTextureHandleResidentARB(GLMContext ctx, GLuint64 handle)

@@ -145,6 +145,7 @@ void mglRenderV2SetDefaultFramebufferTextures(void *color_tex,
                                               void *depth_tex,
                                               void *stencil_tex);
 void mglRenderV2SetDefaultFramebufferColorTexture(void *color_tex);
+void mglRenderV2ThrottleFramePacing(void);
 uint64_t mglRenderV2DefaultFramebufferEpoch(void);
 uint32_t mglRenderV2GetDrawableResourceId(void *drawable_tex);
 void mglRenderV2GetDefaultFramebufferSize(uint32_t *out_width,
@@ -309,6 +310,7 @@ int mglRenderV2IssueEmulatedIndexedDraw(void *renderer_user,
 /* Shared pure-v2 expansion helpers (used by v2_gs.cpp and v2_tess.cpp).
  * All work executes FIFO on r.v2Queue with MGLTimeline synchronization. */
 void *mglRenderV2ExpansionBeginCb(void **out_device, void **out_resources);
+int mglRenderV2ExpansionGetDeviceAndResources(void **out_device, void **out_resources);
 void mglRenderV2ExpansionCommitCb(void *mtl_cb, int wait_for_cpu);
 int mglRenderV2ExpansionBeginRaster(void *mtl_cb,
                                     void *ptvs_fn,

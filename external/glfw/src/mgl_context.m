@@ -325,7 +325,7 @@ GLFWbool _glfwCreateContextMGL(_GLFWwindow* window,
         return GLFW_FALSE;
     }
 
-    [window->ns.view wantsLayer];
+    [window->ns.view setWantsLayer:YES];
 
     /* H2: fetch the MGL-facing C ABI once and drive the renderer through it.
      * The renderer object is allocated and bound inside libmgl

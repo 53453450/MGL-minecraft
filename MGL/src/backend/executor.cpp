@@ -894,7 +894,14 @@ struct MGLExecutor {
                         if (bi < 14u) return 16u + bi;
                         return (bi == 14u) ? 13u : 12u;
                     };
-                    for (uint32_t i = 0; i < MGL_ABI_MAX_VERTEX_BINDINGS; ++i) {
+                    uint32_t bmask = vtx->used_binding_mask;
+                    if (bmask == 0u && vtx->enabled_attrib_mask != 0u) {
+                        bmask = (1u << MGL_ABI_MAX_VERTEX_BINDINGS) - 1u;
+                    }
+                    while (bmask != 0u) {
+                        const uint32_t i = static_cast<uint32_t>(__builtin_ctz(bmask));
+                        bmask &= bmask - 1u;
+                        if (i >= MGL_ABI_MAX_VERTEX_BINDINGS) break;
                         const uint32_t mslot = vtxSlot(i);
                         if (mslot >= MGL_SHADOW_MAX_BUFFERS) continue;
                         if (vtx->bindings[i].buffer_id != MGL_RESOURCE_ID_INVALID) {

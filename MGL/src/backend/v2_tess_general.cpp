@@ -901,12 +901,10 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
 
     void *dev_raw = nullptr;
     void *res_raw = nullptr;
-    void *cb_setup = mglRenderV2ExpansionBeginCb(&dev_raw, &res_raw);
-    if (!cb_setup || !dev_raw || !res_raw) {
-        if (cb_setup) static_cast<MTL::CommandBuffer *>(cb_setup)->release();
+    if (!mglRenderV2ExpansionGetDeviceAndResources(&dev_raw, &res_raw) ||
+        !dev_raw || !res_raw) {
         return 0;
     }
-    static_cast<MTL::CommandBuffer *>(cb_setup)->release();
     auto *device = static_cast<MTL::Device *>(dev_raw);
     auto *res_tbl = static_cast<MGLResourceTable *>(res_raw);
 

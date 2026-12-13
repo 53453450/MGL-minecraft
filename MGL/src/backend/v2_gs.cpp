@@ -555,12 +555,10 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
 
     void *dev_raw = nullptr;
     void *res_raw = nullptr;
-    void *cb_setup = mglRenderV2ExpansionBeginCb(&dev_raw, &res_raw);
-    if (!cb_setup || !dev_raw || !res_raw) {
-        if (cb_setup) static_cast<MTL::CommandBuffer *>(cb_setup)->release();
+    if (!mglRenderV2ExpansionGetDeviceAndResources(&dev_raw, &res_raw) ||
+        !dev_raw || !res_raw) {
         return 0;
     }
-    static_cast<MTL::CommandBuffer *>(cb_setup)->release();
     auto *device = static_cast<MTL::Device *>(dev_raw);
     auto *res_tbl = static_cast<MGLResourceTable *>(res_raw);
 
@@ -967,7 +965,8 @@ extern "C" int mglRenderV2ExecuteGeneralGs(
                 senc->setBuffer(outputBuf, 0u, MGL_AIR_GS_XFB_SCATTER_STAGE_OUT_SLOT);
                 senc->setBuffer(xfbTempBuf, 0u, MGL_AIR_GS_XFB_SCATTER_XFB_SLOT);
                 senc->setBuffer(xfbWrBuf, 0u, MGL_AIR_GS_XFB_SCATTER_WRITTEN_SLOT);
-                senc->dispatchThreadgroups(MTL::Size(workItems, 1u, 1u), MTL::Size(1u, 1u, 1u));
+                const NS::UInteger tgW = workItems < 32u ? workItems : 32u;
+                senc->dispatchThreads(MTL::Size(workItems, 1u, 1u), MTL::Size(tgW, 1u, 1u));
                 senc->endEncoding();
             }
             mglRenderV2ExpansionCommitCb(cbSc, 1);

@@ -1272,23 +1272,43 @@ MTL::Texture* v2DepthOnlyColor(MTL::Device* device,
                                  uint32_t height,
                                  uint32_t layers,
                                  uint32_t samples) {
-    static std::mutex s_mu;
-    static MTL::Texture* tex = nullptr;
-    static uint32_t have_w = 0u;
-    static uint32_t have_h = 0u;
-    static uint32_t have_l = 0u;
-    static uint32_t have_s = 0u;
+    struct Key {
+        MTL::Device* dev;
+        uint32_t w, h, l, s;
+        bool operator==(const Key& o) const noexcept {
+            return dev == o.dev && w == o.w && h == o.h && l == o.l && s == o.s;
+        }
+    };
+    struct KeyHash {
+        size_t operator()(const Key& k) const noexcept {
+            uint64_t h = reinterpret_cast<uintptr_t>(k.dev);
+            h ^= (static_cast<uint64_t>(k.w) << 32) | k.h;
+            h *= 1099511628211ull;
+            h ^= (static_cast<uint64_t>(k.l) << 16) | k.s;
+            return static_cast<size_t>(h ^ (h >> 33));
+        }
+    };
+    struct Entry {
+        MTL::Texture* tex = nullptr;
+        std::list<Key>::iterator lru_it;
+    };
+    static constexpr size_t kMaxDepthOnlyEntries = 16u;
+    struct Pool {
+        std::mutex mu;
+        std::unordered_map<Key, Entry, KeyHash> map;
+        std::list<Key> lru;
+    };
+    static Pool* s_pool = new Pool();
+
     if (!device || width == 0u || height == 0u) return nullptr;
     if (layers == 0u) layers = 1u;
     if (samples == 0u) samples = 1u;
-    std::lock_guard<std::mutex> lk(s_mu);
-    if (tex && have_w == width && have_h == height &&
-        have_l == layers && have_s == samples) {
-        return tex;
-    }
-    if (tex) {
-        tex->release();
-        tex = nullptr;
+    const Key key{device, width, height, layers, samples};
+    std::lock_guard<std::mutex> lk(s_pool->mu);
+    auto it = s_pool->map.find(key);
+    if (it != s_pool->map.end() && it->second.tex) {
+        s_pool->lru.splice(s_pool->lru.begin(), s_pool->lru, it->second.lru_it);
+        return it->second.tex;
     }
     MTL::TextureDescriptor* desc = MTL::TextureDescriptor::alloc()->init();
     if (!desc) return nullptr;
@@ -1306,12 +1326,20 @@ MTL::Texture* v2DepthOnlyColor(MTL::Device* device,
     desc->setHeight(height);
     desc->setStorageMode(MTL::StorageModeMemoryless);
     desc->setUsage(MTL::TextureUsageRenderTarget);
-    tex = device->newTexture(desc);
+    MTL::Texture* tex = device->newTexture(desc);
     desc->release();
-    have_w = width;
-    have_h = height;
-    have_l = layers;
-    have_s = samples;
+    if (!tex) return nullptr;
+    s_pool->lru.push_front(key);
+    s_pool->map.emplace(key, Entry{tex, s_pool->lru.begin()});
+    while (s_pool->map.size() > kMaxDepthOnlyEntries && !s_pool->lru.empty()) {
+        const Key victim = s_pool->lru.back();
+        s_pool->lru.pop_back();
+        auto vit = s_pool->map.find(victim);
+        if (vit != s_pool->map.end()) {
+            if (vit->second.tex) vit->second.tex->release();
+            s_pool->map.erase(vit);
+        }
+    }
     return tex;
 }
 
@@ -5081,6 +5109,11 @@ void v2DispatchComputeBlocks(void* user,
     v2LookupComputeLocalSize(prog_key, lx, ly, lz, tg);
     enc->setComputePipelineState(cpso);
     v2BindComputeResources(r, enc, rb, uni);
+    if (prog && (prog->flags & (1u << 16)) != 0u) {
+        if (void* bh = mglRenderV2BindBindlessHeap(r, nullptr)) {
+            enc->setBuffer(static_cast<MTL::Buffer*>(bh), 0u, kMGLBindlessHeapBufferIndex);
+        }
+    }
     /* GLSL shared[] is the threadgroup buffer at index 0. */
     if (tg != 0u)
         enc->setThreadgroupMemoryLength(static_cast<NS::UInteger>(tg), 0);
@@ -5104,6 +5137,11 @@ void v2DispatchComputeIndirect(void* user,
     v2LookupComputeLocalSize(prog_key, lx, ly, lz, tg);
     enc->setComputePipelineState(cpso);
     v2BindComputeResources(r, enc, rb, uni);
+    if (prog && (prog->flags & (1u << 16)) != 0u) {
+        if (void* bh = mglRenderV2BindBindlessHeap(r, nullptr)) {
+            enc->setBuffer(static_cast<MTL::Buffer*>(bh), 0u, kMGLBindlessHeapBufferIndex);
+        }
+    }
     if (tg != 0u)
         enc->setThreadgroupMemoryLength(static_cast<NS::UInteger>(tg), 0);
     enc->dispatchThreadgroups(static_cast<const MTL::Buffer*>(indirect_buf_mtl),
@@ -5343,6 +5381,24 @@ uint32_t mglRenderV2RuntimeEpoch(void) {
     return g_v2_runtime_epoch.load(std::memory_order_acquire);
 }
 
+struct V2ResidencyState {
+    std::mutex mu;
+    MTL::ResidencySet* bindless_rset = nullptr;
+};
+static V2ResidencyState& v2ResidencyState() {
+    static V2ResidencyState* inst = new V2ResidencyState();
+    return *inst;
+}
+
+struct V2FramePaceState {
+    std::mutex mu;
+    std::deque<uint64_t> frame_timelines;
+};
+static V2FramePaceState& v2FramePaceState() {
+    static V2FramePaceState* inst = new V2FramePaceState();
+    return *inst;
+}
+
 void mglRenderV2InitLocked(mgl::Renderer& renderer) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     if (!renderer.device || renderer.v2Runtime) {
@@ -5352,6 +5408,13 @@ void mglRenderV2InitLocked(mgl::Renderer& renderer) {
     v2BinaryArchiveCache().init(renderer.device);
     if (!renderer.v2Queue) {
         renderer.v2Queue = renderer.device->newCommandQueue();
+    }
+    if (renderer.v2Queue) {
+        V2ResidencyState& rs = v2ResidencyState();
+        std::lock_guard<std::mutex> rlk(rs.mu);
+        if (rs.bindless_rset) {
+            renderer.v2Queue->addResidencySet(rs.bindless_rset);
+        }
     }
     std::string shader_cache_dir;
     if (envFlagTrueDefault("MGL_V2_SHADER_CACHE", true)) {
@@ -5420,7 +5483,19 @@ void mglRenderV2ShutdownLocked(mgl::Renderer& renderer) {
     v2PipelineCache().clear();
     v2ProgramRegistry().clear();
     v2DepthStencilCache().clear();
+    {
+        V2FramePaceState& fp = v2FramePaceState();
+        std::lock_guard<std::mutex> flk(fp.mu);
+        fp.frame_timelines.clear();
+    }
     if (renderer.v2Queue) {
+        {
+            V2ResidencyState& rs = v2ResidencyState();
+            std::lock_guard<std::mutex> rlk(rs.mu);
+            if (rs.bindless_rset) {
+                renderer.v2Queue->removeResidencySet(rs.bindless_rset);
+            }
+        }
         renderer.v2Queue->release();
         renderer.v2Queue = nullptr;
     }
@@ -5439,6 +5514,107 @@ void mglRenderV2SetActiveContext(void* ctx) {
 
 void* mglRenderV2ActiveContext(void) {
     return g_v2_active_context.load(std::memory_order_acquire);
+}
+
+void* mglRenderV2DeviceHandle(void) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    return r.device;
+#else
+    return nullptr;
+#endif
+}
+
+void mglRenderV2AttachResidencySet(void* residency_set) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* rset = static_cast<MTL::ResidencySet*>(residency_set);
+    if (!rset) return;
+    MTL::ResidencySet* prev = nullptr;
+    {
+        V2ResidencyState& rs = v2ResidencyState();
+        std::lock_guard<std::mutex> rlk(rs.mu);
+        prev = rs.bindless_rset;
+        rset->retain();
+        rs.bindless_rset = rset;
+    }
+    mgl::Renderer& r = mgl::renderer();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    if (r.v2Queue) {
+        if (prev) r.v2Queue->removeResidencySet(prev);
+        r.v2Queue->addResidencySet(rset);
+    }
+    if (prev) prev->release();
+#else
+    (void)residency_set;
+#endif
+}
+
+void mglRenderV2DetachResidencySet(void* residency_set) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* rset = static_cast<MTL::ResidencySet*>(residency_set);
+    if (!rset) return;
+    MTL::ResidencySet* drop = nullptr;
+    {
+        V2ResidencyState& rs = v2ResidencyState();
+        std::lock_guard<std::mutex> rlk(rs.mu);
+        if (rs.bindless_rset == rset) {
+            drop = rs.bindless_rset;
+            rs.bindless_rset = nullptr;
+        }
+    }
+    mgl::Renderer& r = mgl::renderer();
+    /* mglRenderShutdown calls mglBindlessHeapCacheShutdown while already
+     * holding r.mutex (right before mglRenderV2ShutdownLocked destroys
+     * r.v2Queue); try_lock avoids self-deadlock on shutdown while still
+     * detaching cleanly on runtime device switches. */
+    std::unique_lock<std::mutex> lock(r.mutex, std::try_to_lock);
+    if (lock.owns_lock() && r.v2Queue) {
+        r.v2Queue->removeResidencySet(rset);
+    }
+    if (drop) drop->release();
+#else
+    (void)residency_set;
+#endif
+}
+
+void mglRenderV2ThrottleFramePacing(void) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    static uint32_t s_max_in_flight = []() -> uint32_t {
+        const char* v = std::getenv("MGL_MAX_FRAMES_IN_FLIGHT");
+        if (v && v[0]) {
+            long n = std::strtol(v, nullptr, 10);
+            if (n <= 0) return 0u;
+            return static_cast<uint32_t>(n > 8 ? 8 : n);
+        }
+        return 3u;
+    }();
+    if (s_max_in_flight == 0u) return;
+    mgl::Renderer& r = mgl::renderer();
+    MGLTimeline* tl = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        tl = r.v2Runtime ? mglV2RuntimeTimeline(r.v2Runtime) : nullptr;
+    }
+    if (!tl) return;
+    const uint64_t cur = g_v2_last_committed_tl.load(std::memory_order_acquire);
+    if (cur == 0u) return;
+    uint64_t wait_target = 0u;
+    {
+        V2FramePaceState& fp = v2FramePaceState();
+        std::lock_guard<std::mutex> flk(fp.mu);
+        if (fp.frame_timelines.empty() || fp.frame_timelines.back() != cur) {
+            fp.frame_timelines.push_back(cur);
+        }
+        if (fp.frame_timelines.size() > s_max_in_flight) {
+            wait_target = fp.frame_timelines.front();
+            fp.frame_timelines.pop_front();
+        }
+    }
+    if (wait_target > 0u) {
+        mglRenderWaitTimeline(tl, wait_target);
+    }
+#endif
 }
 
 bool mglRenderV2ImmediateFlushEnabled(void) {
@@ -5653,20 +5829,29 @@ uint32_t mglRenderV2PublishDistinctResource(uint32_t current_id,
         return current_id;
     }
 #ifndef MGL_PLATFORM_SHELL_SMOKE
-    mgl::Renderer& r = mgl::renderer();
-    std::lock_guard<std::mutex> lock(r.mutex);
-    if (!r.v2Runtime && r.device) {
-        mglRenderV2InitLocked(r);
+    uint32_t new_id = MGL_RESOURCE_ID_INVALID;
+    uint32_t old_to_retire = MGL_RESOURCE_ID_INVALID;
+    {
+        mgl::Renderer& r = mgl::renderer();
+        std::lock_guard<std::mutex> lock(r.mutex);
+        if (!r.v2Runtime && r.device) {
+            mglRenderV2InitLocked(r);
+        }
+        if (!r.v2Runtime) return MGL_RESOURCE_ID_INVALID;
+        MGLResourceTable* tbl = mglV2RuntimeResources(r.v2Runtime);
+        if (!tbl) return MGL_RESOURCE_ID_INVALID;
+        if (current_id != MGL_RESOURCE_ID_INVALID) {
+            if (mglResourceTableGetObject(tbl, current_id) == mtl_object)
+                return current_id;
+            old_to_retire = current_id;
+        }
+        new_id = mglResourceTableAlloc(tbl, static_cast<MGLResourceKind>(kind),
+                                       mtl_object, 0u, false);
     }
-    if (!r.v2Runtime) return MGL_RESOURCE_ID_INVALID;
-    MGLResourceTable* tbl = mglV2RuntimeResources(r.v2Runtime);
-    if (!tbl) return MGL_RESOURCE_ID_INVALID;
-    if (current_id != MGL_RESOURCE_ID_INVALID) {
-        if (mglResourceTableGetObject(tbl, current_id) == mtl_object)
-            return current_id;
+    if (old_to_retire != MGL_RESOURCE_ID_INVALID && new_id != MGL_RESOURCE_ID_INVALID) {
+        mglRenderV2RetireResource(old_to_retire);
     }
-    return mglResourceTableAlloc(tbl, static_cast<MGLResourceKind>(kind),
-                                 mtl_object, 0u, false);
+    return new_id;
 #else
     (void)kind;
     return current_id;
@@ -7462,6 +7647,30 @@ uint64_t mglRenderV2CommitEpoch(void) {
     return g_v2_commit_epoch.load(std::memory_order_acquire);
 #else
     return 1u;
+#endif
+}
+
+int mglRenderV2ExpansionGetDeviceAndResources(void** out_device, void** out_resources) {
+    if (out_device) *out_device = nullptr;
+    if (out_resources) *out_resources = nullptr;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    mgl::Renderer& r = mgl::renderer();
+    MGLV2Runtime* rt = nullptr;
+    MTL::Device* dev = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        if (!r.v2Runtime && r.device) {
+            mglRenderV2InitLocked(r);
+        }
+        rt = r.v2Runtime;
+        dev = r.device;
+    }
+    if (!rt || !dev) return 0;
+    if (out_device) *out_device = dev;
+    if (out_resources) *out_resources = mglV2RuntimeResources(rt);
+    return 1;
+#else
+    return 0;
 #endif
 }
 

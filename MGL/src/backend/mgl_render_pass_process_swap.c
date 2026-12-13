@@ -571,41 +571,17 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
                     "MGL TRACE swap.nextDrawable.reuse call=%llu stage=post_commit",
                     (unsigned long long)swapCall);
             }
-        } else if (swapInterval == 0) {
-            /* PERF-038: visible unlocked — drop consumed drawable; next frame
-             * acquires in processGLState (not here). Never present NULL. */
-            mglPlatformShellSetDrawable(renderer, NULL);
-            /* PERF-038: prefetch off GL hot path for next frame acquire. */
-            mglRendererPrefetchNextDrawable(renderer);
-            if (traceSwap) {
-                mglTraceLog(
-                    "MGL TRACE swap.nextDrawable.deferred call=%llu stage=post_commit",
-                    (unsigned long long)swapCall);
-            }
         } else {
+            /* Defer nextDrawable acquisition on both VSync and unlocked paths so
+             * offscreen-heavy frames (e.g. Minecraft) acquire the CAMetalDrawable
+             * only when FBO 0 is first written/blitted, avoiding holding a
+             * drawable across the entire next frame. */
+            mglPlatformShellSetDrawable(renderer, NULL);
+            mglRenderV2SetDefaultFramebufferColorTexture(NULL);
             if (traceSwap) {
                 mglTraceLog(
-                    "MGL TRACE swap.nextDrawable.begin call=%llu stage=post_commit",
-                    (unsigned long long)swapCall);
-            }
-            (void)mglRendererNextDrawable(renderer);
-            mglRenderV2SetDefaultFramebufferTextures(
-                mglRendererDrawableTexture(renderer),
-                mglPdDepthTextureFor(commandState),
-                mglPdStencilTextureFor(commandState));
-            if (traceSwap) {
-                void *tex = mglRendererDrawableTexture(renderer);
-                mglTraceLog(
-                    "MGL TRACE swap.nextDrawable.end call=%llu stage=post_commit drawable=%p tex=%p size=%lux%lu",
-                    (unsigned long long)swapCall,
-                    mglPlatformShellDrawablePointer(renderer), tex,
-                    (unsigned long)(tex ? mglPdTextureInfo(tex).width : 0),
-                    (unsigned long)(tex ? mglPdTextureInfo(tex).height : 0));
-            }
-            if (mglPlatformShellDrawablePointer(renderer) == NULL) {
-                fprintf(stderr,
-                        "MGL WARNING: Failed to get next drawable in mtlSwapBuffers\n");
-                return;
+                    "MGL TRACE swap.nextDrawable.deferred call=%llu stage=post_commit swapInterval=%d",
+                    (unsigned long long)swapCall, swapInterval);
             }
         }
         if (!mglRenderPassNewCommandBufferLocked(renderer)) {
@@ -614,6 +590,7 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
             return;
         }
         mglRendererSetDefaultDrawableWritten(renderer, 0);
+    mglRenderV2ThrottleFramePacing();
         mglContextMarkFeDirty(areas.ctx,
                               MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE);
         if (timeSwap) {
@@ -723,18 +700,15 @@ void mglRenderPassTryV2SwapFinish(void *renderer, GLMContext glm_ctx, int skip_p
     mglRendererFillStateView(renderer, &areas);
     const int swapInterval = areas.swap_interval;
     if (!skip_present) {
-        if (swapInterval == 0) {
-            mglPlatformShellSetDrawable(renderer, NULL);
-            mglRenderV2SetDefaultFramebufferColorTexture(NULL);
-        } else {
-            (void)mglRendererNextDrawable(renderer);
-            void *next_tex = mglRendererDrawableTexture(renderer);
-            if (next_tex) {
-                mglRenderV2SetDefaultFramebufferColorTexture(next_tex);
-            }
-        }
+        /* Always drop the presented drawable and defer nextDrawable until
+         * the next frame's first default-FBO write/blit (Apple Metal best
+         * practice for both VSync and unlocked modes). */
+        mglPlatformShellSetDrawable(renderer, NULL);
+        mglRenderV2SetDefaultFramebufferColorTexture(NULL);
     }
+    (void)swapInterval;
     mglRendererSetDefaultDrawableWritten(renderer, 0);
+    mglRenderV2ThrottleFramePacing();
     if (mglPerfSummaryEnabled()) {
         const double now = mglTraceNowSeconds();
         static _Atomic double s_last_v2_swap_time = 0.0;

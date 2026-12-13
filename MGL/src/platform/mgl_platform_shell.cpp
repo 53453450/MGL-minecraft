@@ -250,7 +250,7 @@ static MGLObjectId mglShellDrawableOf(MGLObjectId self)
  * ========================================================================== */
 
 struct MGLMailboxRing {
-    static constexpr uint32_t kSlots = 5u;
+    static constexpr uint32_t kSlots = 3u;
     uint32_t width = 0u;
     uint32_t height = 0u;
     uint32_t pixelFormat = 0u;
