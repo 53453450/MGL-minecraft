@@ -25,10 +25,6 @@ void mglRenderV2BindBindlessHeap(void *renderer, void *encoder) {
     (void)renderer; (void)encoder;
 }
 
-uint32_t mglRenderV2ProgramMeshInvocations(uint64_t program_key) {
-    (void)program_key;
-    return 1u;
-}
 
 bool mglRenderV2AllocUniformSlice(uint32_t size,
                                   uint32_t align,
@@ -39,25 +35,8 @@ bool mglRenderV2AllocUniformSlice(uint32_t size,
     return false;
 }
 
-void mglRenderV2NoteMeshXfbWrittenPtr(void *word) { (void)word; }
 
-int mglRenderV2TakeMeshPlain(int32_t words[4]) { (void)words; return 0; }
 int mglRenderV2TakeMeshBase(uint32_t *base_instance) { (void)base_instance; return 0; }
-int mglRenderV2TakeMeshAtomic(uint32_t *resource_id) { (void)resource_id; return 0; }
-int mglRenderV2TakeMeshSsbo(uint32_t *resource_id, uint32_t *byte_size) {
-    (void)resource_id; (void)byte_size; return 0;
-}
-int mglRenderV2TakeMeshUbo(uint32_t *resource_id) { (void)resource_id; return 0; }
-int mglRenderV2TakeMeshImage(uint32_t *resource_id) { (void)resource_id; return 0; }
-int mglRenderV2TakeMeshTex(uint32_t *texture_id, uint32_t *sampler_id) {
-    (void)texture_id; (void)sampler_id; return 0;
-}
-int mglRenderV2TakeMeshXfb2(uint32_t *id0, uint32_t *off0,
-                            uint32_t *id1, uint32_t *off1,
-                            uint32_t *prim_limit) {
-    (void)id0; (void)off0; (void)id1; (void)off1; (void)prim_limit;
-    return 0;
-}
 int mglRenderV2IssueCullArrayDraw(void *shadow, uint32_t gl_mode,
                                   uint32_t first, uint32_t count,
                                   uint32_t instances, uint32_t base_instance) {
@@ -109,39 +88,46 @@ void *mglRenderV2MtlDevice(void *renderer_user) {
     return NULL;
 }
 
-void mglV2TessScratchRelease(void *scratch) { (void)scratch; }
+void mglRenderClampViewport(double x, double y, double w, double h,
+                            uint32_t rt_w, uint32_t rt_h,
+                            double *ox, double *oy, double *ow, double *oh) {
+    (void)rt_w; (void)rt_h;
+    if (ox) *ox = x;
+    if (oy) *oy = y;
+    if (ow) *ow = w;
+    if (oh) *oh = h;
+}
 
-int mglV2NativeTessNeedsTcs(const void *op, void *lookup, const void *block_store) {
-    (void)op; (void)lookup; (void)block_store;
+void mglRenderStandardSamplePosition(uint32_t num_samples, uint32_t sample_index,
+                                     float *out_x, float *out_y) {
+    (void)num_samples; (void)sample_index;
+    if (out_x) *out_x = 0.5f;
+    if (out_y) *out_y = 0.5f;
+}
+
+int mglRenderV2FramebufferIsEmulatedMS(void *resources_tbl, const void *fb_block) {
+    (void)resources_tbl; (void)fb_block;
     return 0;
 }
 
-int mglV2DispatchNativeTCS(void *enc, void *resources, const void *op,
-                           void *lookup, const void *block_store, void *device,
-                           void *out_scratch) {
-    (void)enc; (void)resources; (void)op; (void)lookup; (void)block_store;
-    (void)device; (void)out_scratch;
-    return -1;
+void mglRenderV2FramebufferShiftSampleSlice(void *resources_tbl, void *fb_block,
+                                            uint32_t sample_index) {
+    (void)resources_tbl; (void)fb_block; (void)sample_index;
 }
 
-int mglV2EncodeNativeTessDraw(void *shadow, void *resources, void *pool,
-                              const void *op, void *lookup,
-                              const void *block_store, void *mtl_device,
-                              const void *scratch) {
-    (void)shadow; (void)resources; (void)pool; (void)op; (void)lookup;
-    (void)block_store; (void)mtl_device; (void)scratch;
-    return -1;
+void mglRenderV2NoteEmulatedMSFramebuffer(void *resources_tbl, const void *fb_block) {
+    (void)resources_tbl; (void)fb_block;
 }
 
-int mglV2ExecuteNativeTess(void *shadow, void *resources, void *pool,
-                           const void *op, void *lookup, const void *block_store,
-                           void *mtl_device) {
-    (void)shadow; (void)resources; (void)pool; (void)op; (void)lookup;
-    (void)block_store; (void)mtl_device;
-    return -1;
+void mglRenderV2PostDepthSnapshotBegin(void *mtl_cb, void *resources_tbl,
+                                       const void *fb_block) {
+    (void)mtl_cb; (void)resources_tbl; (void)fb_block;
 }
 
-const void *mglRenderV2ResolveTessComputePSO(void *mtl_device, uint64_t program_key) {
-    (void)mtl_device; (void)program_key;
-    return NULL;
+void mglRenderV2PostDepthBind(void *mtl_render_encoder, void *resources_tbl,
+                              const void *fb_block) {
+    (void)mtl_render_encoder; (void)resources_tbl; (void)fb_block;
 }
+
+void mglRenderV2PostDepthSnapshotEnd(void) {}
+

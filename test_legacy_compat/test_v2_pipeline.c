@@ -303,9 +303,10 @@ static uint32_t g_xfbs = 0;
 static void test_dispatch_indirect_cb(void *user, void *mtl_compute_encoder,
                                       const MGLBlockProgram *prog,
                                       const MGLBlockResources *res,
+                                      const MGLBlockUniforms *uni,
                                       const void *indirect_buf_mtl,
                                       uint64_t offset) {
-    (void)user; (void)mtl_compute_encoder; (void)prog; (void)res;
+    (void)user; (void)mtl_compute_encoder; (void)prog; (void)res; (void)uni;
     (void)indirect_buf_mtl; (void)offset;
     g_dispatch_indirect++;
 }

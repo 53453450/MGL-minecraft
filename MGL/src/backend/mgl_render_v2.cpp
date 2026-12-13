@@ -88,26 +88,10 @@ struct V2ProgramFunctions {
     MTL::Function* fs_reduction = nullptr;
     MTL::Function* fs_adv_blend[15] = {};
     MTL::Function* cs = nullptr;
-    MTL::Function* tes = nullptr; /* post-tessellation vertex (TES) */
-    MTL::Function* tcs = nullptr; /* TCS compute kernel */
-    MTL::Function* object_fn = nullptr;
-    MTL::Function* mesh_fn = nullptr;
     uint32_t local_size_x = 1u;
     uint32_t local_size_y = 1u;
     uint32_t local_size_z = 1u;
     uint32_t threadgroup_memory_length = 0u;
-    uint32_t mesh_invocations = 1u;
-    /* Tessellation program meta for native Metal path (GL 4.6 §11.2). */
-    uint8_t tess_domain = 0u;       /* 0=tri, 1=quad, 2=isoline */
-    uint8_t tess_spacing = 0u;      /* 0=equal, 1=frac_even, 2=frac_odd */
-    uint8_t tess_winding = 0u;      /* 0=ccw, 1=cw */
-    uint8_t tess_point_mode = 0u;
-    uint8_t tess_has_tcs = 0u;
-    uint8_t tcs_out_vertices = 0u;
-    uint16_t tess_pad = 0u;
-    uint32_t per_vertex_stride = 0u;
-    uint32_t patch_stride = 0u;
-    uint32_t tess_attrib_count = 0u;
     uint32_t tess_attrib_index[32] = {};
     uint32_t tess_attrib_format[32] = {};
     uint32_t tess_attrib_offset[32] = {};
@@ -130,10 +114,6 @@ struct V2ProgramRegistry {
                 if (kv.second.fs_adv_blend[ab]) kv.second.fs_adv_blend[ab]->release();
             }
             if (kv.second.cs) kv.second.cs->release();
-            if (kv.second.tes) kv.second.tes->release();
-            if (kv.second.tcs) kv.second.tcs->release();
-            if (kv.second.object_fn) kv.second.object_fn->release();
-            if (kv.second.mesh_fn) kv.second.mesh_fn->release();
         }
         entries.clear();
     }
@@ -1062,7 +1042,6 @@ MTL::Texture* v2DepthOnlyColor(MTL::Device* device,
         desc->setTextureType(layers > 1u ? MTL::TextureType2DMultisampleArray
                                          : MTL::TextureType2DMultisample);
         desc->setSampleCount(samples);
-    } else {
         desc->setTextureType(layers > 1u ? MTL::TextureType2DArray
                                          : MTL::TextureType2D);
     }
@@ -4298,217 +4277,10 @@ const void* v2ResolvePSOBlocks(void* user,
     bool use_safe_vs = false;
 
     if (is_mesh_gs) {
-        MTL::Function* obj_fn = nullptr;
-        MTL::Function* mesh_fn = nullptr;
-        MTL::Function* fs = nullptr;
-        {
-            V2ProgramRegistry& reg = v2ProgramRegistry();
-            std::lock_guard<std::mutex> lock(reg.mutex);
-            auto take = [&](uint64_t key) {
-                auto it = reg.entries.find(key);
-                if (it == reg.entries.end() || !it->second.mesh_fn)
-                    return false;
-                obj_fn = it->second.object_fn;
-                if (obj_fn) obj_fn->retain();
-                mesh_fn = it->second.mesh_fn;
-                mesh_fn->retain();
-                const bool use_fs_lod_bias = (prog->flags & (1u << 15)) != 0u;
-                const bool use_fs_red = (prog->flags & (1u << 21)) != 0u;
-                const uint32_t adv_eq = (blend && blend->advanced_blend_eq > 0u &&
-                                         blend->advanced_blend_eq <= 15u)
-                    ? (blend->advanced_blend_eq - 1u) : 15u;
-                MTL::Function* cand_fs =
-                    (adv_eq < 15u && it->second.fs_adv_blend[adv_eq])
-                        ? it->second.fs_adv_blend[adv_eq]
-                        : ((use_fs_red && it->second.fs_reduction)
-                               ? it->second.fs_reduction
-                               : ((use_fs_lod_bias && it->second.fs_lod_bias)
-                                      ? it->second.fs_lod_bias
-                                      : it->second.fs));
-                if (cand_fs) {
-                    fs = cand_fs;
-                    fs->retain();
-                }
-                return true;
-            };
-            /* A separable tess program keeps the mesh function on the
-             * control-shader key. executable_id[0] is the vertex stage. */
-            if (!take(prog_key) && (prog->flags & 1u) != 0u) {
-                const uint64_t tcs_key = prog->executable_id[1];
-                if (tcs_key != 0u && tcs_key != prog_key)
-                    take(tcs_key);
-            }
-            if (!mesh_fn) {
-                if (archive) archive->release();
-                return nullptr;
-            }
-            if (!fs && (prog->flags & 1u) != 0u) {
-                const uint64_t fs_key = prog->executable_id[4];
-                if (fs_key != 0u && fs_key != prog_key) {
-                    auto fit = reg.entries.find(fs_key);
-                    if (fit != reg.entries.end()) {
-                        const bool use_fs_lod_bias = (prog->flags & (1u << 15)) != 0u;
-                        const bool use_fs_red = (prog->flags & (1u << 21)) != 0u;
-                        const uint32_t adv_eq = (blend && blend->advanced_blend_eq > 0u &&
-                                                 blend->advanced_blend_eq <= 15u)
-                            ? (blend->advanced_blend_eq - 1u) : 15u;
-                        MTL::Function* cand_fs =
-                            (adv_eq < 15u && fit->second.fs_adv_blend[adv_eq])
-                                ? fit->second.fs_adv_blend[adv_eq]
-                                : ((use_fs_red && fit->second.fs_reduction)
-                                       ? fit->second.fs_reduction
-                                       : ((use_fs_lod_bias && fit->second.fs_lod_bias)
-                                              ? fit->second.fs_lod_bias
-                                              : fit->second.fs));
-                        if (cand_fs) {
-                            fs = cand_fs;
-                            fs->retain();
-                        }
-                    }
-                }
-            }
-        }
-        MTL::MeshRenderPipelineDescriptor* mdesc = MTL::MeshRenderPipelineDescriptor::alloc()->init();
-        if (!mdesc) {
-            if (obj_fn) obj_fn->release();
-            mesh_fn->release();
-            if (fs) fs->release();
-            if (archive) archive->release();
-            return nullptr;
-        }
-        const bool mesh_use_stub = ((pso_key.raster_flags & (1u << 5)) != 0u) || !fs;
-        if (obj_fn) mdesc->setObjectFunction(obj_fn);
-        mdesc->setMeshFunction(mesh_fn);
-        if (!mesh_use_stub && fs)
-            mdesc->setFragmentFunction(fs);
-        NS::UInteger raster_samples = 1u;
-        bool has_real_att = false;
-
-        if (fb && !fb->is_default_fbo) {
-            for (uint32_t slot = 0; slot < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++slot) {
-                const int att_idx = v2ColorAttForDrawSlot(fb, slot);
-                if (att_idx < 0) continue;
-                MTL::PixelFormat pf = MTL::PixelFormatBGRA8Unorm;
-                if (res_tbl && fb->color[att_idx].texture_id != MGL_RESOURCE_ID_INVALID) {
-                    void* obj = mglResourceTableGetObject(res_tbl, fb->color[att_idx].texture_id);
-                    if (obj) {
-                        auto* tex = static_cast<MTL::Texture*>(obj);
-                        pf = tex->pixelFormat();
-                        if (fb->color[att_idx].pad[1] & (1u << 1)) pf = v2LinearPixelFormat(pf);
-                        if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
-                        has_real_att = true;
-                    }
-                }
-                auto* ca = mdesc->colorAttachments()->object(slot);
-                ca->setPixelFormat(pf);
-                if (blend) applyBlendAttachment(ca, blend->attachments[slot]);
-            }
-            if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
-                void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id);
-                if (obj) {
-                    auto* tex = static_cast<MTL::Texture*>(obj);
-                    mdesc->setDepthAttachmentPixelFormat(tex->pixelFormat());
-                    if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
-                    has_real_att = true;
-                }
-            }
-            if (res_tbl && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
-                void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id);
-                if (obj) {
-                    auto* tex = static_cast<MTL::Texture*>(obj);
-                    mdesc->setStencilAttachmentPixelFormat(tex->pixelFormat());
-                    if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
-                    has_real_att = true;
-                }
-            }
-            if (!has_real_att && (*fb).samples > 1u) {
-                raster_samples = v2ClampSupportedSampleCount(r->device, (*fb).samples);
-            }
-            if (key->is_depth_only) {
-                mdesc->colorAttachments()->object(0)->setPixelFormat(
-                    MTL::PixelFormatBGRA8Unorm);
-            }
-        } else {
-            const bool omit_def_d = fb && ((fb->is_default_fbo & 2u) != 0u);
-            const bool omit_def_s = fb && ((fb->is_default_fbo & 4u) != 0u);
-            MTL::Texture* def_c = nullptr;
-            MTL::Texture* def_d = nullptr;
-            MTL::Texture* def_s = nullptr;
-            v2DefaultFBState().snapshot(def_c, def_d, def_s);
-            if (def_c && (!def_d || !def_s ||
-                          def_d->width() != def_c->width() ||
-                          def_d->height() != def_c->height())) {
-                v2DefaultFBState().ensureDepthStencil(
-                    r->device,
-                    static_cast<uint32_t>(def_c->width()),
-                    static_cast<uint32_t>(def_c->height()));
-                if (def_c) def_c->release();
-                if (def_d) def_d->release();
-                if (def_s) def_s->release();
-                def_c = def_d = def_s = nullptr;
-                v2DefaultFBState().snapshot(def_c, def_d, def_s);
-            }
-            if (!key->is_depth_only) {
-                auto* ca = mdesc->colorAttachments()->object(0);
-                ca->setPixelFormat(def_c ? def_c->pixelFormat() : v2DefaultFBState().colorPixelFormat());
-                if (blend) applyBlendAttachment(ca, blend->attachments[0]);
-                if (def_c && def_c->sampleCount() > raster_samples) raster_samples = def_c->sampleCount();
-            }
-            if (def_d && !omit_def_d) {
-                mdesc->setDepthAttachmentPixelFormat(def_d->pixelFormat());
-                if (def_d->sampleCount() > raster_samples) raster_samples = def_d->sampleCount();
-            }
-            if (def_s && !omit_def_s) {
-                mdesc->setStencilAttachmentPixelFormat(def_s->pixelFormat());
-                if (def_s->sampleCount() > raster_samples) raster_samples = def_s->sampleCount();
-            }
-            if (def_c) def_c->release();
-            if (def_d) def_d->release();
-            if (def_s) def_s->release();
-        }
-        mdesc->setRasterSampleCount(raster_samples);
-        if (mesh_use_stub) {
-            MTL::Function* stub = v2DiscardStubForFormat(
-                mdesc->colorAttachments()->object(0)->pixelFormat());
-            if (stub)
-                mdesc->setFragmentFunction(stub);
-            v2ForceNoColorWrite(mdesc->colorAttachments());
-        }
-
-        NS::Error* err = nullptr;
-        if (archive) {
-            mdesc->setBinaryArchives(NS::Array::array(archive));
-            pso = r->device->newRenderPipelineState(
-                mdesc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
-        }
-        const bool archive_miss = (archive != nullptr && pso == nullptr);
-        if (!pso) {
-            err = nullptr;
-            pso = r->device->newRenderPipelineState(
-                mdesc, MTL::PipelineOptionNone, nullptr, &err);
-            if (pso && archive_miss) {
-                v2BinaryArchiveCache().addMesh(mdesc);
-            }
-        }
-        mdesc->release();
-        if (obj_fn) obj_fn->release();
-        mesh_fn->release();
-        if (fs) fs->release();
         if (archive) archive->release();
-        if (!pso) {
-            static std::atomic<uint64_t> s_mesh_pso_fail{0u};
-            const uint64_t hit = s_mesh_pso_fail.fetch_add(1u, std::memory_order_relaxed) + 1u;
-            if (hit <= 8u) {
-                const char* msg = (err && err->localizedDescription())
-                    ? err->localizedDescription()->utf8String()
-                    : "unknown";
-                fprintf(stderr, "MGL WARN: v2ResolvePSOBlocks(mesh) failed prog=0x%llx hit=%llu err=%s\n",
-                        static_cast<unsigned long long>(prog_key),
-                        static_cast<unsigned long long>(hit), msg);
-            }
-            return nullptr;
-        }
-    } else {
+        return nullptr;
+    }
+    {
         MTL::Function* vs = nullptr;
         MTL::Function* fs = nullptr;
         {
@@ -4957,6 +4729,9 @@ void v2DispatchComputeIndirect(void* user,
                               static_cast<NS::UInteger>(offset),
                               MTL::Size::Make(lx, ly, lz));
 }
+
+extern "C" int mglPlatformShellPresentMailboxDrawable(void *drawable,
+                                                      void *mtl_command_buffer);
 
 void v2PresentDrawable(void* /*user*/, void* mtl_cb) {
     V2AutoreleaseScope arp;
@@ -5717,96 +5492,6 @@ void mglRenderV2RegisterProgramAdvancedBlendFunction(uint64_t program_key,
 #endif
 }
 
-void mglRenderV2RegisterProgramTessFunctions(uint64_t program_key,
-                                             void* tes_function,
-                                             void* tcs_function,
-                                             uint8_t domain,
-                                             uint8_t spacing,
-                                             uint8_t winding,
-                                             uint8_t point_mode,
-                                             uint8_t has_tcs,
-                                             uint8_t tcs_out_vertices,
-                                             uint32_t per_vertex_stride) {
-    if (program_key == 0u) return;
-#ifndef MGL_PLATFORM_SHELL_SMOKE
-    auto* tes = static_cast<MTL::Function*>(tes_function);
-    auto* tcs = static_cast<MTL::Function*>(tcs_function);
-    if (tes) tes->retain();
-    if (tcs) tcs->retain();
-    V2ProgramFunctions old{};
-    {
-        V2ProgramRegistry& reg = v2ProgramRegistry();
-        std::lock_guard<std::mutex> lock(reg.mutex);
-        auto it = reg.entries.find(program_key);
-        if (it == reg.entries.end()) {
-            V2ProgramFunctions entry{};
-            entry.tes = tes;
-            entry.tcs = tcs;
-            entry.tess_domain = domain;
-            entry.tess_spacing = spacing;
-            entry.tess_winding = winding;
-            entry.tess_point_mode = point_mode;
-            entry.tess_has_tcs = has_tcs;
-            entry.tcs_out_vertices = tcs_out_vertices;
-            entry.per_vertex_stride = per_vertex_stride;
-            reg.entries.emplace(program_key, entry);
-        } else {
-            old.tes = it->second.tes;
-            old.tcs = it->second.tcs;
-            it->second.tes = tes;
-            it->second.tcs = tcs;
-            it->second.tess_domain = domain;
-            it->second.tess_spacing = spacing;
-            it->second.tess_winding = winding;
-            it->second.tess_point_mode = point_mode;
-            it->second.tess_has_tcs = has_tcs;
-            it->second.tcs_out_vertices = tcs_out_vertices;
-            it->second.per_vertex_stride = per_vertex_stride;
-        }
-    }
-    if (old.tes) old.tes->release();
-    if (old.tcs) old.tcs->release();
-#else
-    (void)tes_function;
-    (void)tcs_function;
-    (void)domain;
-    (void)spacing;
-    (void)winding;
-    (void)point_mode;
-    (void)has_tcs;
-    (void)tcs_out_vertices;
-    (void)per_vertex_stride;
-#endif
-}
-
-void mglRenderV2SetProgramTessLayout(uint64_t program_key,
-                                     uint32_t per_vertex_stride,
-                                     uint32_t patch_stride,
-                                     uint32_t attrib_count,
-                                     const uint32_t* attrib_indices,
-                                     const uint32_t* attrib_formats,
-                                     const uint32_t* attrib_offsets) {
-    if (program_key == 0u) return;
-#ifndef MGL_PLATFORM_SHELL_SMOKE
-    V2ProgramRegistry& reg = v2ProgramRegistry();
-    std::lock_guard<std::mutex> lock(reg.mutex);
-    auto it = reg.entries.find(program_key);
-    if (it == reg.entries.end()) return;
-    if (per_vertex_stride != 0u) it->second.per_vertex_stride = per_vertex_stride;
-    it->second.patch_stride = patch_stride;
-    const uint32_t n = attrib_count <= 32u ? attrib_count : 32u;
-    it->second.tess_attrib_count = n;
-    for (uint32_t i = 0u; i < n; ++i) {
-        it->second.tess_attrib_index[i] = attrib_indices ? attrib_indices[i] : 0u;
-        it->second.tess_attrib_format[i] = attrib_formats ? attrib_formats[i] : 0u;
-        it->second.tess_attrib_offset[i] = attrib_offsets ? attrib_offsets[i] : 0u;
-    }
-#else
-    (void)per_vertex_stride; (void)patch_stride; (void)attrib_count;
-    (void)attrib_indices; (void)attrib_formats; (void)attrib_offsets;
-#endif
-}
-
 void mglRenderV2SetProgramComputeLocalSize(uint64_t program_key,
                                            uint32_t lx,
                                            uint32_t ly,
@@ -5831,377 +5516,12 @@ void mglRenderV2SetProgramComputeLocalSize(uint64_t program_key,
 #endif
 }
 
-void mglRenderV2SetProgramMeshInvocations(uint64_t program_key,
-                                          uint32_t invocations) {
-    if (program_key == 0u) return;
-#ifndef MGL_PLATFORM_SHELL_SMOKE
-    V2ProgramRegistry& reg = v2ProgramRegistry();
-    std::lock_guard<std::mutex> lock(reg.mutex);
-    auto it = reg.entries.find(program_key);
-    if (it != reg.entries.end())
-        it->second.mesh_invocations = invocations ? invocations : 1u;
-#else
-    (void)invocations;
-#endif
-}
-
-uint32_t mglRenderV2ProgramMeshInvocations(uint64_t program_key) {
-    if (program_key == 0u) return 1u;
-#ifndef MGL_PLATFORM_SHELL_SMOKE
-    V2ProgramRegistry& reg = v2ProgramRegistry();
-    std::lock_guard<std::mutex> lock(reg.mutex);
-    auto it = reg.entries.find(program_key);
-    if (it == reg.entries.end() || it->second.mesh_invocations == 0u)
-        return 1u;
-    return it->second.mesh_invocations > 32u ? 32u
-                                             : it->second.mesh_invocations;
-#else
-    return 1u;
-#endif
-}
-
-void mglRenderV2RegisterProgramMeshFunctions(uint64_t program_key,
-                                             void* object_function,
-                                             void* mesh_function,
-                                             void* fs_function) {
-    if (program_key == 0u) return;
-#ifndef MGL_PLATFORM_SHELL_SMOKE
-    auto* obj_fn = static_cast<MTL::Function*>(object_function);
-    auto* mesh_fn = static_cast<MTL::Function*>(mesh_function);
-    auto* fs = static_cast<MTL::Function*>(fs_function);
-    if (obj_fn) obj_fn->retain();
-    if (mesh_fn) mesh_fn->retain();
-    if (fs) fs->retain();
-    V2ProgramFunctions old{};
-    {
-        V2ProgramRegistry& reg = v2ProgramRegistry();
-        std::lock_guard<std::mutex> lock(reg.mutex);
-        auto it = reg.entries.find(program_key);
-        if (it != reg.entries.end()) {
-            old.object_fn = it->second.object_fn;
-            old.mesh_fn = it->second.mesh_fn;
-            it->second.object_fn = obj_fn;
-            it->second.mesh_fn = mesh_fn;
-            if (fs) {
-                old.fs = it->second.fs;
-                it->second.fs = fs;
-            }
-        } else {
-            V2ProgramFunctions entry{};
-            entry.fs = fs;
-            entry.object_fn = obj_fn;
-            entry.mesh_fn = mesh_fn;
-            reg.entries.emplace(program_key, entry);
-        }
-    }
-    if (old.object_fn) old.object_fn->release();
-    if (old.mesh_fn) old.mesh_fn->release();
-    if (old.fs) old.fs->release();
-#else
-    (void)object_function;
-    (void)mesh_function;
-    (void)fs_function;
-#endif
-}
-
-int mglRenderV2LookupTessProgram(uint64_t program_key, MGLV2TessProgramInfo* out) {
-    if (!out || program_key == 0u) return 0;
-    memset(out, 0, sizeof(*out));
-#ifndef MGL_PLATFORM_SHELL_SMOKE
-    V2ProgramRegistry& reg = v2ProgramRegistry();
-    std::lock_guard<std::mutex> lock(reg.mutex);
-    auto it = reg.entries.find(program_key);
-    if (it == reg.entries.end() || !it->second.tes) return 0;
-    out->tes_function = it->second.tes;
-    out->tcs_function = it->second.tcs;
-    out->fs_function = it->second.fs;
-    out->domain = it->second.tess_domain;
-    out->spacing = it->second.tess_spacing;
-    out->winding = it->second.tess_winding;
-    out->point_mode = it->second.tess_point_mode;
-    out->has_tcs = it->second.tess_has_tcs;
-    out->tcs_out_vertices = it->second.tcs_out_vertices;
-    out->per_vertex_stride = it->second.per_vertex_stride
-                                 ? it->second.per_vertex_stride
-                                 : 64u;
-    out->patch_stride = it->second.patch_stride;
-    return 1;
-#else
-    return 0;
-#endif
-}
-
 void* mglRenderV2MtlDevice(void* renderer_user) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     if (!renderer_user) return nullptr;
     return static_cast<mgl::Renderer*>(renderer_user)->device;
 #else
     (void)renderer_user;
-    return nullptr;
-#endif
-}
-
-const void* mglRenderV2ResolveTessComputePSO(void* mtl_device,
-                                             uint64_t program_key) {
-#ifndef MGL_PLATFORM_SHELL_SMOKE
-    auto* device = static_cast<MTL::Device*>(mtl_device);
-    if (!device || program_key == 0u) return nullptr;
-
-    const uint64_t cache_key = program_key ^ 0x7C55000000000000ull;
-    V2PipelineCache& cache = v2PipelineCache();
-    {
-        std::lock_guard<std::mutex> lock(cache.mutex);
-        auto it = cache.compute_psos.find(cache_key);
-        if (it != cache.compute_psos.end()) return it->second;
-    }
-
-    MTL::Function* tcs = nullptr;
-    {
-        V2ProgramRegistry& reg = v2ProgramRegistry();
-        std::lock_guard<std::mutex> lock(reg.mutex);
-        auto it = reg.entries.find(program_key);
-        if (it == reg.entries.end() || !it->second.tcs) return nullptr;
-        tcs = it->second.tcs;
-        tcs->retain();
-    }
-
-    NS::Error* err = nullptr;
-    MTL::ComputePipelineState* pso =
-        device->newComputePipelineState(tcs, &err);
-    tcs->release();
-    if (!pso) return nullptr;
-
-    {
-        std::lock_guard<std::mutex> lock(cache.mutex);
-        auto& slot = cache.compute_psos[cache_key];
-        if (slot) {
-            pso->release();
-            return slot;
-        }
-        slot = pso;
-    }
-    return pso;
-#else
-    (void)mtl_device;
-    (void)program_key;
-    return nullptr;
-#endif
-}
-
-const void* mglRenderV2ResolveTessPSO(void* mtl_device,
-                                      void* resources_tbl,
-                                      uint64_t tes_key,
-                                      uint64_t fs_key,
-                                      const void* fb_block,
-                                      const void* blend_block,
-                                      const void* raster_block,
-                                      uint8_t domain, uint8_t spacing,
-                                      uint8_t winding, uint32_t max_factor,
-                                      uint32_t control_point_count,
-                                      uint32_t per_instance_factors) {
-#ifndef MGL_PLATFORM_SHELL_SMOKE
-    auto* device = static_cast<MTL::Device*>(mtl_device);
-    if (!device || tes_key == 0u) return nullptr;
-    auto* res_tbl = static_cast<MGLResourceTable*>(resources_tbl);
-    const auto* fb = static_cast<const MGLBlockFramebuffer*>(fb_block);
-    const auto* blend = static_cast<const MGLBlockBlend*>(blend_block);
-    const auto* raster = static_cast<const MGLBlockRaster*>(raster_block);
-    const bool raster_discard = raster && ((raster->flags & (1u << 5)) != 0u);
-
-    uint64_t cache_key = tes_key ^ (fs_key * 0x9E3779B97F4A7C15ull);
-    cache_key ^= (fb ? fb->content_hash : 0ull) * 0xBF58476D1CE4E5B9ull;
-    cache_key ^= (blend ? blend->content_hash : 0ull) * 0x94D049BB133111EBull;
-    cache_key ^= (uint64_t)domain << 41;
-    cache_key ^= (uint64_t)spacing << 43;
-    cache_key ^= (uint64_t)winding << 45;
-    cache_key ^= (uint64_t)(per_instance_factors ? 1u : 0u) << 47;
-    cache_key ^= (uint64_t)control_point_count << 48;
-    cache_key ^= (uint64_t)(raster_discard ? 1u : 0u) << 54;
-    cache_key ^= 0x7E55000000000000ull; /* tag tess PSOs away from VS+FS keys */
-
-    V2PipelineCache& cache = v2PipelineCache();
-    {
-        std::lock_guard<std::mutex> lock(cache.mutex);
-        auto it = cache.render_psos.find(cache_key);
-        if (it != cache.render_psos.end()) return it->second;
-    }
-
-    MTL::Function* tes = nullptr;
-    MTL::Function* fs = nullptr;
-    uint32_t pv_stride = 64u;
-    uint32_t attr_count = 0u;
-    uint32_t attr_idx[32] = {};
-    uint32_t attr_fmt[32] = {};
-    uint32_t attr_off[32] = {};
-    {
-        V2ProgramRegistry& reg = v2ProgramRegistry();
-        std::lock_guard<std::mutex> lock(reg.mutex);
-        auto it = reg.entries.find(tes_key);
-        if (it == reg.entries.end() || !it->second.tes) return nullptr;
-        /* Only true post-tessellation [[patch]] vertex functions are valid for
-         * Metal drawPatches pipelines. Isolines / point_mode / compute-expansion
-         * TES functions are compiled as regular vertex or compute functions and
-         * would crash AGX HWTessellationContext::drawPatches if bound here. */
-        if (it->second.tes->functionType() != MTL::FunctionTypeVertex ||
-            it->second.tes->patchType() == MTL::PatchTypeNone) {
-            return nullptr;
-        }
-        tes = it->second.tes;
-        tes->retain();
-        pv_stride = it->second.per_vertex_stride ? it->second.per_vertex_stride : 64u;
-        attr_count = it->second.tess_attrib_count;
-        for (uint32_t i = 0u; i < attr_count && i < 32u; ++i) {
-            attr_idx[i] = it->second.tess_attrib_index[i];
-            attr_fmt[i] = it->second.tess_attrib_format[i];
-            attr_off[i] = it->second.tess_attrib_offset[i];
-        }
-        const uint64_t fkey = fs_key ? fs_key : tes_key;
-        auto fit = reg.entries.find(fkey);
-        if (fit != reg.entries.end() && fit->second.fs) {
-            fs = fit->second.fs;
-            fs->retain();
-        }
-    }
-
-    MTL::RenderPipelineDescriptor* desc =
-        MTL::RenderPipelineDescriptor::alloc()->init();
-    if (!desc) {
-        tes->release();
-        if (fs) fs->release();
-        return nullptr;
-    }
-    desc->setVertexFunction(tes);
-    if (!raster_discard && fs) desc->setFragmentFunction(fs);
-
-    /* Attach post-tessellation control-point vertex descriptor (buffer slot 0). */
-    if (attr_count > 0u) {
-        MTL::VertexDescriptor* vdesc = MTL::VertexDescriptor::vertexDescriptor();
-        for (uint32_t i = 0u; i < attr_count && i < 32u; ++i) {
-            auto* a = vdesc->attributes()->object(attr_idx[i]);
-            a->setFormat(static_cast<MTL::VertexFormat>(attr_fmt[i]));
-            a->setOffset(attr_off[i]);
-            a->setBufferIndex(0u);
-        }
-        auto* lay = vdesc->layouts()->object(0u);
-        lay->setStride(pv_stride);
-        lay->setStepFunction(MTL::VertexStepFunctionPerPatchControlPoint);
-        lay->setStepRate(1u);
-        desc->setVertexDescriptor(vdesc);
-    }
-
-    NS::UInteger raster_samples = (fb && (*fb).samples > 1u) ? (*fb).samples : 1u;
-    if (fb && !fb->is_default_fbo) {
-        const uint32_t db_count = fb->draw_buffer_count > 0u
-            ? (fb->draw_buffer_count < MGL_ABI_MAX_COLOR_ATTACHMENTS
-               ? fb->draw_buffer_count : MGL_ABI_MAX_COLOR_ATTACHMENTS)
-            : MGL_ABI_MAX_COLOR_ATTACHMENTS;
-        for (uint32_t i = 0u; i < db_count; ++i) {
-            const uint32_t att_idx = v2ColorAttForDrawSlot(fb, i);
-            if (att_idx >= MGL_ABI_MAX_COLOR_ATTACHMENTS) continue;
-            if ((fb->color_attachment_mask & (1u << att_idx)) == 0u) continue;
-            MTL::PixelFormat pf = MTL::PixelFormatBGRA8Unorm;
-            if (res_tbl && fb->color[att_idx].texture_id != MGL_RESOURCE_ID_INVALID) {
-                void* obj = mglResourceTableGetObject(res_tbl, fb->color[att_idx].texture_id);
-                if (obj) {
-                    auto* tex = static_cast<MTL::Texture*>(obj);
-                    pf = tex->pixelFormat();
-                    if (fb->color[att_idx].pad[1] & (1u << 1)) pf = v2LinearPixelFormat(pf);
-                    if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
-                }
-            }
-            auto* ca = desc->colorAttachments()->object(i);
-            ca->setPixelFormat(pf);
-            if (blend) applyBlendAttachment(ca, blend->attachments[i]);
-        }
-        if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
-            void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id);
-            if (obj) {
-                auto* tex = static_cast<MTL::Texture*>(obj);
-                desc->setDepthAttachmentPixelFormat(tex->pixelFormat());
-                if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
-            }
-        }
-        if (res_tbl && fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
-            void* obj = mglResourceTableGetObject(res_tbl, fb->stencil.texture_id);
-            if (obj) {
-                auto* tex = static_cast<MTL::Texture*>(obj);
-                desc->setStencilAttachmentPixelFormat(tex->pixelFormat());
-                if (tex->sampleCount() > raster_samples) raster_samples = tex->sampleCount();
-            }
-        }
-    } else {
-        const bool omit_def_d = fb && ((fb->is_default_fbo & 2u) != 0u);
-        const bool omit_def_s = fb && ((fb->is_default_fbo & 4u) != 0u);
-        MTL::Texture* def_c = nullptr;
-        MTL::Texture* def_d = nullptr;
-        MTL::Texture* def_s = nullptr;
-        v2DefaultFBState().snapshot(def_c, def_d, def_s);
-        auto* ca = desc->colorAttachments()->object(0);
-        ca->setPixelFormat(def_c ? def_c->pixelFormat() : v2DefaultFBState().colorPixelFormat());
-        if (blend) applyBlendAttachment(ca, blend->attachments[0]);
-        if (def_c && def_c->sampleCount() > raster_samples) raster_samples = def_c->sampleCount();
-        if (def_d && !omit_def_d) {
-            desc->setDepthAttachmentPixelFormat(def_d->pixelFormat());
-            if (def_d->sampleCount() > raster_samples) raster_samples = def_d->sampleCount();
-        }
-        if (def_s && !omit_def_s) {
-            desc->setStencilAttachmentPixelFormat(def_s->pixelFormat());
-            if (def_s->sampleCount() > raster_samples) raster_samples = def_s->sampleCount();
-        }
-        if (def_c) def_c->release();
-        if (def_d) def_d->release();
-        if (def_s) def_s->release();
-    }
-    desc->setRasterSampleCount(raster_samples);
-    if (raster_discard || !fs) {
-        MTL::Function* stub = v2DiscardStubForFormat(
-            desc->colorAttachments()->object(0)->pixelFormat());
-        if (stub) desc->setFragmentFunction(stub);
-        v2ForceNoColorWrite(desc->colorAttachments());
-    }
-
-    /* spacing matches lower_tess: 0=Integer, 1=FractionalOdd, 2=FractionalEven. */
-    MTL::TessellationPartitionMode part = MTL::TessellationPartitionModeInteger;
-    if (spacing == 1u)
-        part = MTL::TessellationPartitionModeFractionalOdd;
-    else if (spacing == 2u)
-        part = MTL::TessellationPartitionModeFractionalEven;
-    (void)domain;
-    desc->setTessellationPartitionMode(part);
-    desc->setMaxTessellationFactor(max_factor ? max_factor : 64u);
-    desc->setTessellationFactorFormat(MTL::TessellationFactorFormatHalf);
-    desc->setTessellationControlPointIndexType(
-        MTL::TessellationControlPointIndexTypeNone);
-    desc->setTessellationFactorStepFunction(
-        per_instance_factors
-            ? MTL::TessellationFactorStepFunctionPerPatchAndPerInstance
-            : MTL::TessellationFactorStepFunctionPerPatch);
-    desc->setTessellationOutputWindingOrder(
-        winding == 1u ? MTL::WindingClockwise : MTL::WindingCounterClockwise);
-
-    NS::Error* err = nullptr;
-    MTL::RenderPipelineState* pso =
-        device->newRenderPipelineState(desc, &err);
-    desc->release();
-    tes->release();
-    if (fs) fs->release();
-    if (!pso) return nullptr;
-
-    {
-        std::lock_guard<std::mutex> lock(cache.mutex);
-        auto& slot = cache.render_psos[cache_key];
-        if (slot) {
-            pso->release();
-            return slot;
-        }
-        slot = pso;
-    }
-    return pso;
-#else
-    (void)mtl_device; (void)resources_tbl; (void)tes_key; (void)fs_key;
-    (void)fb_block; (void)blend_block; (void)raster_block;
-    (void)domain; (void)spacing; (void)winding; (void)max_factor;
-    (void)control_point_count; (void)per_instance_factors;
     return nullptr;
 #endif
 }
@@ -6229,10 +5549,6 @@ void mglRenderV2UnregisterProgramFunctions(uint64_t program_key) {
         if (old.fs_adv_blend[ab]) old.fs_adv_blend[ab]->release();
     }
     if (old.cs) old.cs->release();
-    if (old.tes) old.tes->release();
-    if (old.tcs) old.tcs->release();
-    if (old.object_fn) old.object_fn->release();
-    if (old.mesh_fn) old.mesh_fn->release();
 #endif
 }
 
@@ -6525,21 +5841,6 @@ void v2CullReleasePlan(void* plan) {
 
 }  // namespace
 
-namespace {
-struct V2XfbNote {
-    uint32_t resource_id = 0;
-    uint32_t byte_offset = 0;
-    uint32_t resource_id_1 = 0;
-    uint32_t byte_offset_1 = 0;
-    uint32_t prim_limit = 0;
-};
-constexpr uint32_t kV2XfbNotes = 64u;
-V2XfbNote g_v2_xfb_notes[kV2XfbNotes];
-uint32_t g_v2_xfb_w = 0;
-uint32_t g_v2_xfb_r = 0;
-std::mutex g_v2_xfb_mu;
-}
-
 }  // extern "C"
 
 namespace {
@@ -6567,54 +5868,11 @@ struct V2LockedRing {
     }
 };
 
-struct V2PlainNote {
-    int32_t words[4];
-};
-struct V2U32PairNote {
-    uint32_t first;
-    uint32_t second;
-};
-
-std::atomic<uint32_t*> g_v2_xfb_written{nullptr};
-V2LockedRing<V2PlainNote> g_v2_plain_ring;
 V2LockedRing<uint32_t> g_v2_base_ring;
-V2LockedRing<uint32_t> g_v2_atomic_ring;
-V2LockedRing<V2U32PairNote> g_v2_ssbo_ring;
-V2LockedRing<uint32_t> g_v2_ubo_ring;
-V2LockedRing<uint32_t> g_v2_image_ring;
-V2LockedRing<V2U32PairNote> g_v2_tex_ring;
 
 }  // namespace
 
 extern "C" {
-
-void mglRenderV2ArmMeshXfbWritten(void) {
-    g_v2_xfb_written.store(nullptr, std::memory_order_release);
-}
-
-void mglRenderV2NoteMeshXfbWrittenPtr(void *word) {
-    g_v2_xfb_written.store(static_cast<uint32_t *>(word), std::memory_order_release);
-}
-
-uint32_t mglRenderV2ReadMeshXfbWritten(void) {
-    uint32_t *word = g_v2_xfb_written.load(std::memory_order_acquire);
-    return word ? *word : 0u;
-}
-
-void mglRenderV2NoteMeshPlain(const int32_t words[4]) {
-    if (!words) return;
-    V2PlainNote n;
-    std::memcpy(n.words, words, sizeof(n.words));
-    g_v2_plain_ring.push(n);
-}
-
-int mglRenderV2TakeMeshPlain(int32_t words[4]) {
-    if (!words) return 0;
-    V2PlainNote n;
-    if (!g_v2_plain_ring.pop(n)) return 0;
-    std::memcpy(words, n.words, sizeof(n.words));
-    return 1;
-}
 
 void mglRenderV2NoteMeshBase(uint32_t base_instance) {
     g_v2_base_ring.push(base_instance);
@@ -6622,100 +5880,6 @@ void mglRenderV2NoteMeshBase(uint32_t base_instance) {
 
 int mglRenderV2TakeMeshBase(uint32_t *base_instance) {
     return (base_instance && g_v2_base_ring.pop(*base_instance)) ? 1 : 0;
-}
-
-void mglRenderV2NoteMeshAtomic(uint32_t resource_id) {
-    g_v2_atomic_ring.push(resource_id);
-}
-
-int mglRenderV2TakeMeshAtomic(uint32_t *resource_id) {
-    return (resource_id && g_v2_atomic_ring.pop(*resource_id)) ? 1 : 0;
-}
-
-void mglRenderV2NoteMeshSsbo(uint32_t resource_id, uint32_t byte_size) {
-    g_v2_ssbo_ring.push(V2U32PairNote{resource_id, byte_size});
-}
-
-int mglRenderV2TakeMeshSsbo(uint32_t *resource_id, uint32_t *byte_size) {
-    V2U32PairNote n;
-    if (!resource_id || !byte_size || !g_v2_ssbo_ring.pop(n)) return 0;
-    *resource_id = n.first;
-    *byte_size = n.second;
-    return 1;
-}
-
-void mglRenderV2NoteMeshUbo(uint32_t resource_id) {
-    g_v2_ubo_ring.push(resource_id);
-}
-
-int mglRenderV2TakeMeshUbo(uint32_t *resource_id) {
-    return (resource_id && g_v2_ubo_ring.pop(*resource_id)) ? 1 : 0;
-}
-
-void mglRenderV2NoteMeshImage(uint32_t resource_id) {
-    g_v2_image_ring.push(resource_id);
-}
-
-int mglRenderV2TakeMeshImage(uint32_t *resource_id) {
-    return (resource_id && g_v2_image_ring.pop(*resource_id)) ? 1 : 0;
-}
-
-void mglRenderV2NoteMeshTex(uint32_t texture_id, uint32_t sampler_id) {
-    g_v2_tex_ring.push(V2U32PairNote{texture_id, sampler_id});
-}
-
-int mglRenderV2TakeMeshTex(uint32_t *texture_id, uint32_t *sampler_id) {
-    V2U32PairNote n;
-    if (!texture_id || !sampler_id || !g_v2_tex_ring.pop(n)) return 0;
-    *texture_id = n.first;
-    *sampler_id = n.second;
-    return 1;
-}
-
-void mglRenderV2NoteMeshXfb(uint32_t resource_id, uint32_t byte_offset) {
-    std::lock_guard<std::mutex> lock(g_v2_xfb_mu);
-    if (g_v2_xfb_w - g_v2_xfb_r >= kV2XfbNotes) g_v2_xfb_r++;
-    V2XfbNote& n = g_v2_xfb_notes[g_v2_xfb_w % kV2XfbNotes];
-    n.resource_id = resource_id;
-    n.byte_offset = byte_offset;
-    n.resource_id_1 = 0u;
-    n.byte_offset_1 = 0u;
-    n.prim_limit = 0u;
-    g_v2_xfb_w++;
-}
-
-void mglRenderV2NoteMeshXfb2(uint32_t id0, uint32_t off0,
-                             uint32_t id1, uint32_t off1) {
-    std::lock_guard<std::mutex> lock(g_v2_xfb_mu);
-    if (g_v2_xfb_w - g_v2_xfb_r >= kV2XfbNotes) g_v2_xfb_r++;
-    V2XfbNote& n = g_v2_xfb_notes[g_v2_xfb_w % kV2XfbNotes];
-    n.resource_id = id0;
-    n.byte_offset = off0;
-    n.resource_id_1 = id1;
-    n.byte_offset_1 = off1;
-    n.prim_limit = 0u;
-    g_v2_xfb_w++;
-}
-
-void mglRenderV2NoteMeshXfbLimit(uint32_t prim_limit) {
-    std::lock_guard<std::mutex> lock(g_v2_xfb_mu);
-    if (g_v2_xfb_r == g_v2_xfb_w) return;
-    g_v2_xfb_notes[(g_v2_xfb_w - 1u) % kV2XfbNotes].prim_limit = prim_limit;
-}
-
-int mglRenderV2TakeMeshXfb2(uint32_t *id0, uint32_t *off0,
-                            uint32_t *id1, uint32_t *off1,
-                            uint32_t *prim_limit) {
-    std::lock_guard<std::mutex> lock(g_v2_xfb_mu);
-    if (g_v2_xfb_r == g_v2_xfb_w) return 0;
-    const V2XfbNote& n = g_v2_xfb_notes[g_v2_xfb_r % kV2XfbNotes];
-    if (id0) *id0 = n.resource_id;
-    if (off0) *off0 = n.byte_offset;
-    if (id1) *id1 = n.resource_id_1;
-    if (off1) *off1 = n.byte_offset_1;
-    if (prim_limit) *prim_limit = n.prim_limit;
-    g_v2_xfb_r++;
-    return 1;
 }
 
 void mglRenderV2NoteCullCapture(void* buffer, uint32_t first_instance,

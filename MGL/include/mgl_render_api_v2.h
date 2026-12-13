@@ -130,35 +130,11 @@ void mglRenderV2RegisterProgramAdvancedBlendFunction(uint64_t program_key,
                                                      void *fs_blend_fn);
 void mglRenderV2EnsureProgramAdvancedBlendFunction(void *program,
                                                    uint32_t eq_index);
-void mglRenderV2RegisterProgramTessFunctions(uint64_t program_key,
-                                             void *tes_function,
-                                             void *tcs_function,
-                                             uint8_t domain,
-                                             uint8_t spacing,
-                                             uint8_t winding,
-                                             uint8_t point_mode,
-                                             uint8_t has_tcs,
-                                             uint8_t tcs_out_vertices,
-                                             uint32_t per_vertex_stride);
-void mglRenderV2SetProgramTessLayout(uint64_t program_key,
-                                     uint32_t per_vertex_stride,
-                                     uint32_t patch_stride,
-                                     uint32_t attrib_count,
-                                     const uint32_t *attrib_indices,
-                                     const uint32_t *attrib_formats,
-                                     const uint32_t *attrib_offsets);
 void mglRenderV2SetProgramComputeLocalSize(uint64_t program_key,
                                            uint32_t lx,
                                            uint32_t ly,
                                            uint32_t lz,
                                            uint32_t threadgroup_bytes);
-void mglRenderV2RegisterProgramMeshFunctions(uint64_t program_key,
-                                             void *object_function,
-                                             void *mesh_function,
-                                             void *fs_function);
-void mglRenderV2SetProgramMeshInvocations(uint64_t program_key,
-                                          uint32_t invocations);
-uint32_t mglRenderV2ProgramMeshInvocations(uint64_t program_key);
 void mglRenderV2UnregisterProgramFunctions(uint64_t program_key);
 
 /* Hand a Metal drawable to be presented by the next MGL_OP_PRESENT on v2Queue. */
@@ -223,50 +199,10 @@ bool mglRenderV2QueryPoll(uint32_t ticket,
 void mglRenderV2QueryRelease(uint32_t ticket);
 
 /* The next mesh XFB draw binds this buffer at `byte_offset`. */
-void mglRenderV2NoteMeshXfb(uint32_t resource_id, uint32_t byte_offset);
-
-/* Pop one note. Returns 1 when a note was waiting. */
-
-/* Clear the pending written-primitive counter, then point it at a GPU word. */
-void mglRenderV2ArmMeshXfbWritten(void);
-void mglRenderV2NoteMeshXfbWrittenPtr(void *word);
-/* Read the counter after the mesh draw's command buffer has completed. */
-uint32_t mglRenderV2ReadMeshXfbWritten(void);
-
-/* Queue the plain-uniform words a mesh draw reads from params.plain_i32. */
-void mglRenderV2NoteMeshPlain(const int32_t words[4]);
-int mglRenderV2TakeMeshPlain(int32_t words[4]);
-
-/* Indexed mesh draws have no base-instance field. Queue it beside the packet. */
 void mglRenderV2NoteMeshBase(uint32_t base_instance);
 int mglRenderV2TakeMeshBase(uint32_t *base_instance);
 
 /* Queue the atomic-counter buffer a mesh draw increments. */
-void mglRenderV2NoteMeshAtomic(uint32_t resource_id);
-int mglRenderV2TakeMeshAtomic(uint32_t *resource_id);
-
-/* Queue the SSBO, UBO, image, and sampler a mesh GS body uses.
- * byte_size is the bound range. The length store reads it from params. */
-void mglRenderV2NoteMeshSsbo(uint32_t resource_id, uint32_t byte_size);
-int mglRenderV2TakeMeshSsbo(uint32_t *resource_id, uint32_t *byte_size);
-void mglRenderV2NoteMeshUbo(uint32_t resource_id);
-int mglRenderV2TakeMeshUbo(uint32_t *resource_id);
-void mglRenderV2NoteMeshImage(uint32_t resource_id);
-int mglRenderV2TakeMeshImage(uint32_t *resource_id);
-void mglRenderV2NoteMeshTex(uint32_t texture_id, uint32_t sampler_id);
-int mglRenderV2TakeMeshTex(uint32_t *texture_id, uint32_t *sampler_id);
-
-/* Queue two XFB buffers. The second id is 0 when the draw has one buffer. */
-void mglRenderV2NoteMeshXfb2(uint32_t id0, uint32_t off0,
-                             uint32_t id1, uint32_t off1);
-int mglRenderV2TakeMeshXfb2(uint32_t *id0, uint32_t *off0,
-                            uint32_t *id1, uint32_t *off1,
-                            uint32_t *prim_limit);
-/* Cap the last queued capture at this many primitives. 0 keeps every one. */
-void mglRenderV2NoteMeshXfbLimit(uint32_t prim_limit);
-
-/* Queue the cull-distance capture a v2-only draw will bind at slots 28/29.
- * `buffer` is retained until the matching draw executes. */
 void mglRenderV2NoteCullCapture(void *buffer,
                                 uint32_t first_instance,
                                 uint32_t instance_stride,
@@ -371,44 +307,6 @@ int mglRenderV2IssueEmulatedIndexedDraw(void *renderer_user,
 /* Query live v2 skipped-draw miss counters (missing IBO / indirect buffer). */
 
 /* Native tessellation helpers for the v2 encode path. */
-typedef struct MGLV2TessProgramInfo {
-    void *tes_function; /* MTL::Function* post-tessellation vertex */
-    void *tcs_function; /* MTL::Function* TCS compute, or NULL */
-    void *fs_function;  /* MTL::Function* fragment, or NULL */
-    uint8_t domain;
-    uint8_t spacing;
-    uint8_t winding;
-    uint8_t point_mode;
-    uint8_t has_tcs;
-    uint8_t tcs_out_vertices;
-    uint32_t per_vertex_stride;
-    uint32_t patch_stride;
-} MGLV2TessProgramInfo;
-
-int mglRenderV2LookupTessProgram(uint64_t program_key, MGLV2TessProgramInfo *out);
-/* hooks.user from the v2 executor is &mgl::Renderer — return its MTL device. */
-void *mglRenderV2MtlDevice(void *renderer_user);
-const void *mglRenderV2ResolveTessPSO(void *mtl_device,
-                                      void *resources_tbl,
-                                      uint64_t tes_key,
-                                      uint64_t fs_key,
-                                      const void *fb_block,
-                                      const void *blend_block,
-                                      const void *raster_block,
-                                      uint8_t domain, uint8_t spacing,
-                                      uint8_t winding, uint32_t max_factor,
-                                      uint32_t control_point_count,
-                                      uint32_t per_instance_factors);
-const void *mglRenderV2ResolveTessComputePSO(void *mtl_device,
-                                             uint64_t program_key);
-
-/* Present hook for optional MGL_MAILBOX_PRESENT=1 offscreen swapchain
- * drawables. Returns 1 if `drawable` is a mailbox drawable (completion handler
- * attached to `mtl_command_buffer` to publish to the async present thread);
- * returns 0 for normal CAMetalDrawable handles. */
-int mglPlatformShellPresentMailboxDrawable(void *drawable,
-                                           void *mtl_command_buffer);
-
 /* Shared pure-v2 expansion helpers (used by v2_gs.cpp and v2_tess.cpp).
  * All work executes FIFO on r.v2Queue with MGLTimeline synchronization. */
 void *mglRenderV2ExpansionBeginCb(void **out_device, void **out_resources);

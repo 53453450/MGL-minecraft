@@ -1836,16 +1836,6 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             if (prog->shader_slots[_GEOMETRY_SHADER]) pflags |= 1u << 1;
             if (prog->shader_slots[_TESS_CONTROL_SHADER] ||
                 prog->shader_slots[_TESS_EVALUATION_SHADER]) pflags |= 1u << 2;
-            if (prog->mesh_gs_xfb_stride != 0u) pflags |= 1u << 3;
-            if (prog->mesh_gs_xfb_separate) pflags |= 1u << 4;
-            if (prog->mesh_gs_atomic) pflags |= 1u << 5;
-            if (prog->mesh_gs_ssbo) pflags |= 1u << 6;
-            if (prog->mesh_gs_image) pflags |= 1u << 7;
-            if (prog->mesh_gs_tex) pflags |= 1u << 8;
-            if (prog->mesh_gs_ubo) pflags |= 1u << 9;
-            if (prog->mesh_gs_usum) pflags |= 1u << 10;
-            if (prog->mesh_gs_tess) pflags |= 1u << 11;
-            if (prog->mesh_gs_level_gate == 11u) pflags |= 1u << 12;
             if (ctx->fe_lod_bias_mask & 1u) pflags |= 1u << 14;
             if (ctx->fe_lod_bias_mask & 2u) pflags |= 1u << 15;
             if (ctx->fe_lod_bias_mask & 4u) pflags |= 1u << 20;
@@ -1902,39 +1892,6 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             if (smask & ((1u << _TESS_CONTROL_SHADER) | (1u << _TESS_EVALUATION_SHADER))) {
                 pflags |= 1u << 2;
             }
-            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
-                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_xfb_stride != 0u)
-                pflags |= 1u << 3;
-            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
-                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_xfb_separate)
-                pflags |= 1u << 4;
-            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
-                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_atomic)
-                pflags |= 1u << 5;
-            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
-                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_ssbo)
-                pflags |= 1u << 6;
-            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
-                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_image)
-                pflags |= 1u << 7;
-            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
-                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_tex)
-                pflags |= 1u << 8;
-            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
-                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_ubo)
-                pflags |= 1u << 9;
-            if (pipe->stage_programs[_GEOMETRY_SHADER] &&
-                pipe->stage_programs[_GEOMETRY_SHADER]->mesh_gs_usum)
-                pflags |= 1u << 10;
-            if (pipe->stage_programs[_TESS_EVALUATION_SHADER] &&
-                pipe->stage_programs[_TESS_EVALUATION_SHADER]->mesh_gs_tess)
-                pflags |= 1u << 11;
-            if (pipe->stage_programs[_TESS_CONTROL_SHADER] &&
-                pipe->stage_programs[_TESS_CONTROL_SHADER]->mesh_gs_tess)
-                pflags |= 1u << 11;
-            if (pipe->stage_programs[_TESS_CONTROL_SHADER] &&
-                pipe->stage_programs[_TESS_CONTROL_SHADER]->mesh_gs_level_gate == 12u)
-                pflags |= 1u << 13;
             if (ctx->fe_lod_bias_mask & 1u) pflags |= 1u << 14;
             if (ctx->fe_lod_bias_mask & 2u) pflags |= 1u << 15;
             if (ctx->fe_lod_bias_mask & 4u) pflags |= 1u << 20;
