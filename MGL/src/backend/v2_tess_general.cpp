@@ -940,12 +940,10 @@ extern "C" int mglRenderV2ExecuteGeneralTess(
             mglResourceTableGetObject(res_tbl, vtx->element_buffer_id));
         if (!ibo || !ibo->contents() || index_offset > ibo->length()) return 1;
         const uint8_t *idxBytes = static_cast<const uint8_t *>(ibo->contents()) + index_offset;
-        const bool fixedRestart = misc && ((misc->flags & (1u << 4)) != 0u);
-        restartOn = misc && (misc->primitive_restart_enable != 0u || fixedRestart);
-        const uint32_t restartIdx = fixedRestart
-            ? (index_type == GL_UNSIGNED_BYTE ? 0xFFu
-               : (index_type == GL_UNSIGNED_SHORT ? 0xFFFFu : 0xFFFFFFFFu))
-            : (misc ? misc->primitive_restart_index : 0u);
+        /* GL 4.6 §10.3.6: GL_PRIMITIVE_RESTART_FOR_PATCHES_SUPPORTED is
+         * GL_FALSE in MGL, so primitive restart is ignored for GL_PATCHES. */
+        restartOn = false;
+        const uint32_t restartIdx = 0u;
         if (!mglGeometryGatherIndices(idxBytes, static_cast<GLenum>(index_type),
                                       count, base_vertex, restartOn, restartIdx,
                                       patch_vertices, &gatherIdx, &gatherCount,
