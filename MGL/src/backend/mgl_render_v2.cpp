@@ -6680,6 +6680,19 @@ void mglRenderV2SetMaxShaderCompilerThreads(uint32_t count) {
 #endif
 }
 
+bool mglRenderV2QueryIsCommitted(uint32_t ticket) {
+    if (ticket == 0u) return false;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    V2QueryPool& pool = v2QueryPool();
+    std::lock_guard<std::mutex> lock(pool.mutex);
+    auto it = pool.records.find(ticket);
+    if (it == pool.records.end()) return false;
+    return it->second.committed || it->second.value_ready;
+#else
+    return false;
+#endif
+}
+
 bool mglRenderV2QueryPoll(uint32_t ticket,
                           bool wait,
                           bool* out_ready,

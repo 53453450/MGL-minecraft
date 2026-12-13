@@ -748,13 +748,16 @@ static void mgl_resolve_v2_query_if_needed(GLMContext ctx, QueryObject *q, bool 
 		q->v2_ticket = 0u;
 		return;
 	}
-	/* Ensure the packet chunk containing QUERY_END/COUNTER is submitted so
-	 * polling loops (while (!avail) glGetQueryObjectiv(...)) make progress. */
-	if (ctx->fe_recorder) {
-		mglRecorderFlush(ctx->fe_recorder);
-	}
+	/* Only flush/kick when the query is NOT already committed to a previous
+	 * command buffer. Polling GL_QUERY_RESULT_AVAILABLE on a previous frame's
+	 * in-flight query must not split the current frame's Command Buffer. */
 	if (wait) {
-		mglRenderV2Drain();
+		if (!mglRenderV2QueryIsCommitted(q->v2_ticket)) {
+			if (ctx->fe_recorder) {
+				mglRecorderFlush(ctx->fe_recorder);
+			}
+			mglRenderV2Drain();
+		}
 		if (mglRenderV2QueryPoll(q->v2_ticket, true, &ready, &val) && ready) {
 			q->result = (q->target == GL_ANY_SAMPLES_PASSED ||
 			             q->target == GL_ANY_SAMPLES_PASSED_CONSERVATIVE)
@@ -765,7 +768,10 @@ static void mgl_resolve_v2_query_if_needed(GLMContext ctx, QueryObject *q, bool 
 			q->available = GL_TRUE;
 			q->v2_ticket = 0u;
 		}
-	} else {
+	} else if (!mglRenderV2QueryIsCommitted(q->v2_ticket)) {
+		if (ctx->fe_recorder) {
+			mglRecorderFlush(ctx->fe_recorder);
+		}
 		mglRenderV2Kick();
 		if (mglRenderV2QueryPoll(q->v2_ticket, false, &ready, &val) && ready) {
 			q->result = (q->target == GL_ANY_SAMPLES_PASSED ||

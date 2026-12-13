@@ -1794,9 +1794,14 @@ kern_return_t initBufferData(GLMContext ctx, Buffer *ptr, GLsizeiptr size, const
     }
 
     if (!uniform_data_unchanged) {
-        if (ptr->v2_pending_blit_write && ctx->fe_recorder) {
-            mglRecorderFlush(ctx->fe_recorder);
-            (void)mglRenderV2FlushCpuAndGetTimeline();
+        if (ptr->v2_pending_blit_write) {
+            /* Orphan the old Metal buffer + v2_resource_id via deferred
+             * retirement instead of draining/splitting the active Command
+             * Buffer mid-frame. In-flight MGL_PKT_COPY_BUFFER blits keep
+             * referencing the retired v2_resource_id safely. */
+            if (mglRenderBufferHandle(ptr)) {
+                mglRenderReleaseBufferMetalData(ctx, ptr);
+            }
             ptr->v2_pending_blit_write = 0u;
         }
 
@@ -2119,7 +2124,7 @@ static bool mglBufferSubDataViaV2CoW(GLMContext ctx,
         return false;
     }
     if (ptr->size <= 0 || ptr->size > (GLsizeiptr)(512u * 1024u) ||
-        (ptr->size > (GLsizeiptr)(64u * 1024u) && size <= ptr->size / 2) ||
+        (ptr->size > (GLsizeiptr)(256u * 1024u) && size <= ptr->size / 2) ||
         ptr->gpu_write_target ||
         ptr->mapped ||
         ptr->cpu_shadow_pending ||

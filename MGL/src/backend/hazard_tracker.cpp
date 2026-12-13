@@ -72,6 +72,7 @@ struct MGLHazardTracker {
     MGLPassKind current_pass_kind = MGL_PASS_NONE;
     uint32_t current_pass_id = 0u;
     MGLBlockId current_fb_block = MGL_BLOCK_ID_INVALID;
+    bool current_pass_has_storage_write = false;
 
     FlatEntry* entries = nullptr;
     uint32_t capacity = 0u; /* always power of 2 */
@@ -156,6 +157,7 @@ void mglHazardTrackerBeginCommandBuffer(MGLHazardTracker* ht) {
     ht->current_pass_kind = MGL_PASS_NONE;
     ht->current_pass_id = 0u;
     ht->current_fb_block = MGL_BLOCK_ID_INVALID;
+    ht->current_pass_has_storage_write = false;
     ht->count = 0u;
     ht->cb_gen++;
     if (ht->cb_gen == 0u) {
@@ -174,8 +176,17 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
     if (op->kind == MGL_OP_MEMORY_BARRIER) {
         action.target_pass_kind = ht->current_pass_kind;
         action.new_pass_id = ht->current_pass_id;
-        if (ht->current_pass_kind == MGL_PASS_RENDER ||
-            ht->current_pass_kind == MGL_PASS_COMPUTE) {
+        if (ht->current_pass_kind == MGL_PASS_RENDER) {
+            /* Inside a TBDR RenderPass, only storage writes (imageStore/SSBO/
+             * atomic) or explicit GL_FRAMEBUFFER_BARRIER_BIT (bit 2) require a
+             * render-pass split. Vertex/buffer-update barriers after CPU/blit
+             * uploads are already ordered by Metal's encoder boundaries. */
+            const uint32_t bits = op->arg0 ? op->arg0 : 3u;
+            if (ht->current_pass_has_storage_write || ((bits & 4u) != 0u) || ht->paranoid) {
+                action.need_memory_barrier_buffers = (bits & 1u) != 0u;
+                action.need_memory_barrier_textures = (bits & (2u | 4u)) != 0u;
+            }
+        } else if (ht->current_pass_kind == MGL_PASS_COMPUTE) {
             const uint32_t bits = op->arg0 ? op->arg0 : 3u;
             action.need_memory_barrier_buffers = (bits & 1u) != 0u;
             action.need_memory_barrier_textures = (bits & 2u) != 0u;
@@ -198,6 +209,7 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
             action.need_end_pass = true;
             ht->current_pass_kind = MGL_PASS_NONE;
             ht->current_fb_block = MGL_BLOCK_ID_INVALID;
+            ht->current_pass_has_storage_write = false;
         }
         action.new_pass_id = ht->current_pass_id;
         return action;
@@ -269,6 +281,7 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
         ht->current_fb_block =
             (target == MGL_PASS_RENDER) ? op->sv.blk[MGL_BLK_FRAMEBUFFER]
                                         : MGL_BLOCK_ID_INVALID;
+        ht->current_pass_has_storage_write = false;
     }
     action.new_pass_id = ht->current_pass_id;
 
@@ -280,6 +293,9 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
             if ((u.access_mask & kWriteMask) != 0u) {
                 st.last_write_pass_id = ht->current_pass_id;
                 st.last_write_access = u.access_mask & kWriteMask;
+                if ((u.access_mask & MGL_ACCESS_WRITE_STORAGE) != 0u) {
+                    ht->current_pass_has_storage_write = true;
+                }
             }
             if ((u.access_mask & kReadMask) != 0u) {
                 st.last_read_pass_id = ht->current_pass_id;

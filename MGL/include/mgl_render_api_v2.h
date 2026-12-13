@@ -196,6 +196,7 @@ bool mglRenderV2QueryPoll(uint32_t ticket,
                           bool wait,
                           bool *out_ready,
                           uint64_t *out_value);
+bool mglRenderV2QueryIsCommitted(uint32_t ticket);
 void mglRenderV2QueryRelease(uint32_t ticket);
 
 /* The next mesh XFB draw binds this buffer at `byte_offset`. */

@@ -633,7 +633,7 @@ void mglMemoryBarrier(GLMContext ctx, GLbitfield barriers)
     if (ctx->fe_recorder) {
         uint32_t scope = 0u;
         if (barriers == GL_ALL_BARRIER_BITS) {
-            scope = 3u;
+            scope = 7u; /* buffers | textures | framebuffer */
         } else {
             const GLbitfield buf_bits =
                 GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT |
@@ -653,6 +653,7 @@ void mglMemoryBarrier(GLMContext ctx, GLbitfield barriers)
                 GL_FRAMEBUFFER_BARRIER_BIT;
             if (barriers & buf_bits) scope |= 1u;
             if (barriers & tex_bits) scope |= 2u;
+            if (barriers & GL_FRAMEBUFFER_BARRIER_BIT) scope |= 4u;
         }
         if (scope != 0u) {
             (void)mglRecPushMemoryBarrier(ctx->fe_recorder, false, scope);
