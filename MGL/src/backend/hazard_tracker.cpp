@@ -74,6 +74,7 @@ struct MGLHazardTracker {
     uint32_t current_pass_id = 0u;
     MGLBlockId current_fb_block = MGL_BLOCK_ID_INVALID;
     bool current_pass_has_storage_write = false;
+    bool current_pass_has_feedback_read = false;
 
     FlatEntry* entries = nullptr;
     uint32_t capacity = 0u; /* always power of 2 */
@@ -159,6 +160,7 @@ void mglHazardTrackerBeginCommandBuffer(MGLHazardTracker* ht) {
     ht->current_pass_id = 0u;
     ht->current_fb_block = MGL_BLOCK_ID_INVALID;
     ht->current_pass_has_storage_write = false;
+    ht->current_pass_has_feedback_read = false;
     ht->count = 0u;
     ht->cb_gen++;
     if (ht->cb_gen == 0u) {
@@ -174,6 +176,13 @@ void mglHazardTrackerEndPass(MGLHazardTracker* ht) {
     ht->current_pass_kind = MGL_PASS_NONE;
     ht->current_fb_block = MGL_BLOCK_ID_INVALID;
     ht->current_pass_has_storage_write = false;
+    ht->current_pass_has_feedback_read = false;
+}
+
+void mglHazardTrackerNoteFeedbackPass(MGLHazardTracker* ht) {
+    if (ht && ht->current_pass_kind == MGL_PASS_RENDER) {
+        ht->current_pass_has_feedback_read = true;
+    }
 }
 
 MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
@@ -190,7 +199,9 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
              * render-pass split. Vertex/buffer-update barriers after CPU/blit
              * uploads are already ordered by Metal's encoder boundaries. */
             const uint32_t bits = op->arg0 ? op->arg0 : 3u;
-            if (ht->current_pass_has_storage_write || ((bits & 4u) != 0u) || ht->paranoid) {
+            if (ht->current_pass_has_storage_write ||
+                ht->current_pass_has_feedback_read ||
+                ((bits & 4u) != 0u) || ht->paranoid) {
                 action.need_memory_barrier_buffers = (bits & 1u) != 0u;
                 action.need_memory_barrier_textures = (bits & (2u | 4u)) != 0u;
             }
@@ -218,6 +229,7 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
             ht->current_pass_kind = MGL_PASS_NONE;
             ht->current_fb_block = MGL_BLOCK_ID_INVALID;
             ht->current_pass_has_storage_write = false;
+            ht->current_pass_has_feedback_read = false;
         }
         action.new_pass_id = ht->current_pass_id;
         return action;
@@ -261,22 +273,39 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
 
             const bool op_reads = (u.access_mask & kReadMask) != 0u;
             const bool op_writes = (u.access_mask & kWriteMask) != 0u;
+            const bool op_writes_rt_ds =
+                (u.access_mask & (MGL_ACCESS_WRITE_RT | MGL_ACCESS_WRITE_DS)) != 0u;
+            const bool op_writes_storage =
+                (u.access_mask & MGL_ACCESS_WRITE_STORAGE) != 0u;
+            const bool already_feedback_in_pass =
+                target == MGL_PASS_RENDER &&
+                ht->current_pass_kind == MGL_PASS_RENDER &&
+                !need_split &&
+                op_reads && op_writes_rt_ds && !op_writes_storage &&
+                st.last_write_pass_id == ht->current_pass_id &&
+                st.last_read_pass_id == ht->current_pass_id &&
+                ht->current_pass_id != 0u &&
+                ((st.last_write_access & MGL_ACCESS_WRITE_STORAGE) == 0u);
 
             /* RAW hazard within the same pass */
             if (op_reads && st.last_write_pass_id == ht->current_pass_id &&
                 ht->current_pass_id != 0u) {
                 if ((st.last_write_access & (MGL_ACCESS_WRITE_RT | MGL_ACCESS_WRITE_DS)) != 0u) {
-                    /* Render target write -> texture read requires a RenderPass split */
-                    need_split = true;
+                    /* Render target write -> texture read requires a RenderPass split,
+                     * unless consecutive self-feedback draws share the pre-pass snapshot. */
+                    if (!already_feedback_in_pass) {
+                        need_split = true;
+                    }
                 } else if ((st.last_write_access & MGL_ACCESS_WRITE_STORAGE) != 0u) {
                     action.need_memory_barrier_buffers = true;
                     action.need_memory_barrier_textures = true;
                 }
             }
             /* WAR / WAW hazard: reading a texture then rendering into it requires split */
-            if (op_writes && (u.access_mask & (MGL_ACCESS_WRITE_RT | MGL_ACCESS_WRITE_DS)) != 0u &&
+            if (op_writes && op_writes_rt_ds &&
                 st.last_read_pass_id == ht->current_pass_id &&
-                ht->current_pass_id != 0u) {
+                ht->current_pass_id != 0u &&
+                !already_feedback_in_pass) {
                 need_split = true;
             }
         }
@@ -290,6 +319,7 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
             (target == MGL_PASS_RENDER) ? op->sv.blk[MGL_BLK_FRAMEBUFFER]
                                         : MGL_BLOCK_ID_INVALID;
         ht->current_pass_has_storage_write = false;
+        ht->current_pass_has_feedback_read = false;
     }
     action.new_pass_id = ht->current_pass_id;
 
@@ -308,6 +338,10 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
             if ((u.access_mask & kReadMask) != 0u) {
                 st.last_read_pass_id = ht->current_pass_id;
                 st.last_read_access = u.access_mask & kReadMask;
+                if (target == MGL_PASS_RENDER &&
+                    (u.access_mask & (MGL_ACCESS_WRITE_RT | MGL_ACCESS_WRITE_DS)) != 0u) {
+                    ht->current_pass_has_feedback_read = true;
+                }
             }
         }
     }

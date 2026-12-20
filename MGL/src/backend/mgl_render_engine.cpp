@@ -1405,6 +1405,8 @@ struct EngineScratchTexturePool {
         MTL::PixelFormat format = MTL::PixelFormatInvalid;
         uint32_t width = 0u;
         uint32_t height = 0u;
+        uint32_t depth = 1u;
+        uint32_t mipmap_level_count = 1u;
         uint32_t array_length = 1u;
         uint32_t sample_count = 1u;
         MTL::TextureUsage usage = MTL::TextureUsageUnknown;
@@ -1412,6 +1414,8 @@ struct EngineScratchTexturePool {
         bool operator==(const Key& o) const noexcept {
             return device == o.device && type == o.type && format == o.format &&
                    width == o.width && height == o.height &&
+                   depth == o.depth &&
+                   mipmap_level_count == o.mipmap_level_count &&
                    array_length == o.array_length &&
                    sample_count == o.sample_count && usage == o.usage;
         }
@@ -1434,11 +1438,16 @@ struct EngineScratchTexturePool {
                           uint32_t height,
                           uint32_t array_length,
                           uint32_t sample_count,
-                          MTL::TextureUsage usage) {
+                          MTL::TextureUsage usage,
+                          uint32_t depth = 1u,
+                          uint32_t mipmap_level_count = 1u) {
         if (!device || width == 0u || height == 0u) return nullptr;
+        if (depth == 0u) depth = 1u;
+        if (mipmap_level_count == 0u) mipmap_level_count = 1u;
         if (array_length == 0u) array_length = 1u;
         if (sample_count == 0u) sample_count = 1u;
-        const Key want{device, type, format, width, height, array_length, sample_count, usage};
+        const Key want{device, type, format, width, height, depth,
+                       mipmap_level_count, array_length, sample_count, usage};
         {
             std::lock_guard<std::mutex> lk(mu);
             for (size_t i = free_list.size(); i > 0u; --i) {
@@ -1456,8 +1465,8 @@ struct EngineScratchTexturePool {
         desc->setPixelFormat(format);
         desc->setWidth(width);
         desc->setHeight(height);
-        desc->setDepth(1u);
-        desc->setMipmapLevelCount(1u);
+        desc->setDepth(depth);
+        desc->setMipmapLevelCount(mipmap_level_count);
         desc->setArrayLength(array_length);
         desc->setSampleCount(sample_count);
         desc->setStorageMode(MTL::StorageModePrivate);
@@ -1475,6 +1484,8 @@ struct EngineScratchTexturePool {
         k.format = tex->pixelFormat();
         k.width = static_cast<uint32_t>(tex->width());
         k.height = static_cast<uint32_t>(tex->height());
+        k.depth = static_cast<uint32_t>(tex->depth());
+        k.mipmap_level_count = static_cast<uint32_t>(tex->mipmapLevelCount());
         k.array_length = static_cast<uint32_t>(tex->arrayLength());
         k.sample_count = static_cast<uint32_t>(tex->sampleCount());
         k.usage = tex->usage();
@@ -3483,6 +3494,152 @@ void engPostDepthSnapshotEnd(void* depth_snap, void* stencil_snap) {
     if (d) engScratchTexturePool().recycle(d);
 }
 
+static const MTL::Texture* engRootTexture(const MTL::Texture* t) {
+    while (t) {
+        const MTL::Texture* parent = t->parentTexture();
+        if (!parent) break;
+        t = parent;
+    }
+    return t;
+}
+
+static NS::UInteger engTextureTotalSlices(const MTL::Texture* t) {
+    if (!t) return 0u;
+    switch (t->textureType()) {
+    case MTL::TextureTypeCube:
+        return 6u;
+    case MTL::TextureTypeCubeArray:
+        return t->arrayLength() * 6u;
+    case MTL::TextureType1DArray:
+    case MTL::TextureType2DArray:
+    case MTL::TextureType2DMultisampleArray:
+        return t->arrayLength();
+    default:
+        return 1u;
+    }
+}
+
+static int engTexturesAliasUnderlying(const void* mtl_tex_a, const void* mtl_tex_b) {
+    if (!mtl_tex_a || !mtl_tex_b) return 0;
+    if (mtl_tex_a == mtl_tex_b) return 1;
+    const auto* a = static_cast<const MTL::Texture*>(mtl_tex_a);
+    const auto* b = static_cast<const MTL::Texture*>(mtl_tex_b);
+    return engRootTexture(a) == engRootTexture(b) ? 1 : 0;
+}
+
+static uint32_t engFeedbackSnapshotCreateBatch(void* command_buffer,
+                                               void* const* mtl_src_texs,
+                                               void** out_snap_texs,
+                                               uint32_t count) {
+    if (out_snap_texs && count > 0u) {
+        std::memset(out_snap_texs, 0, count * sizeof(void*));
+    }
+    if (!command_buffer || !mtl_src_texs || !out_snap_texs || count == 0u) return 0u;
+    auto* cb = static_cast<MTL::CommandBuffer*>(command_buffer);
+    EngineAutoreleaseScope arp;
+    MTL::BlitCommandEncoder* blit = cb->blitCommandEncoder();
+    if (!blit) return 0u;
+
+    uint32_t created = 0u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (!mtl_src_texs[i]) continue;
+        auto* src = static_cast<MTL::Texture*>(mtl_src_texs[i]);
+        if (src->textureType() == MTL::TextureTypeTextureBuffer) continue;
+
+        MTL::Texture* base = src;
+        NS::UInteger rel_level = 0u;
+        NS::UInteger rel_slice = 0u;
+        while (MTL::Texture* parent = base->parentTexture()) {
+            rel_level += base->parentRelativeLevel();
+            rel_slice += base->parentRelativeSlice();
+            base = parent;
+        }
+        if (!base->device() || base->textureType() == MTL::TextureTypeTextureBuffer) continue;
+
+        const MTL::TextureSwizzleChannels swz = src->swizzle();
+        const bool non_identity_swz =
+            swz.red != MTL::TextureSwizzleRed ||
+            swz.green != MTL::TextureSwizzleGreen ||
+            swz.blue != MTL::TextureSwizzleBlue ||
+            swz.alpha != MTL::TextureSwizzleAlpha;
+        const bool need_view = (src != base) || non_identity_swz;
+        const MTL::TextureUsage usage = need_view
+            ? (MTL::TextureUsageShaderRead | MTL::TextureUsagePixelFormatView)
+            : MTL::TextureUsageShaderRead;
+
+        const uint32_t base_w = static_cast<uint32_t>(base->width());
+        const uint32_t base_h = static_cast<uint32_t>(base->height());
+        const uint32_t base_d = static_cast<uint32_t>(base->depth());
+        const uint32_t mip_count = static_cast<uint32_t>(base->mipmapLevelCount());
+        const uint32_t arr_len = static_cast<uint32_t>(base->arrayLength());
+        const uint32_t samples = static_cast<uint32_t>(base->sampleCount());
+
+        MTL::Texture* snap_base = engScratchTexturePool().acquire(
+            base->device(),
+            base->textureType(),
+            base->pixelFormat(),
+            base_w,
+            base_h,
+            arr_len,
+            samples,
+            usage,
+            base_d,
+            mip_count);
+        if (!snap_base) continue;
+
+        const NS::UInteger total_slices = engTextureTotalSlices(base);
+        for (NS::UInteger s = 0u; s < total_slices; ++s) {
+            for (NS::UInteger lvl = 0u; lvl < mip_count; ++lvl) {
+                NS::UInteger mw = static_cast<NS::UInteger>(base_w) >> lvl;
+                NS::UInteger mh = static_cast<NS::UInteger>(base_h) >> lvl;
+                NS::UInteger md = static_cast<NS::UInteger>(base_d) >> lvl;
+                if (mw == 0u) mw = 1u;
+                if (mh == 0u) mh = 1u;
+                if (md == 0u) md = 1u;
+                blit->copyFromTexture(base, s, lvl,
+                                      MTL::Origin::Make(0, 0, 0),
+                                      MTL::Size::Make(mw, mh, md),
+                                      snap_base, s, lvl,
+                                      MTL::Origin::Make(0, 0, 0));
+            }
+        }
+
+        if (need_view) {
+            MTL::Texture* view = snap_base->newTextureView(
+                src->pixelFormat(),
+                src->textureType(),
+                NS::Range(rel_level, src->mipmapLevelCount()),
+                NS::Range(rel_slice, engTextureTotalSlices(src)),
+                swz);
+            if (view) {
+                snap_base->release();
+                out_snap_texs[i] = view;
+                ++created;
+            } else {
+                engScratchTexturePool().recycle(snap_base);
+            }
+        } else {
+            out_snap_texs[i] = snap_base;
+            ++created;
+        }
+    }
+
+    blit->endEncoding();
+    return created;
+}
+
+static void engFeedbackSnapshotRelease(void* mtl_snap_tex) {
+    auto* t = static_cast<MTL::Texture*>(mtl_snap_tex);
+    if (!t) return;
+    if (MTL::Texture* parent = t->parentTexture()) {
+        parent->retain();
+        t->release();
+        engScratchTexturePool().recycle(parent);
+    } else {
+        engScratchTexturePool().recycle(t);
+    }
+}
+
 void engEndPass(void* /*user*/, MGLPassKind kind, void* mtl_encoder) {
     if (!mtl_encoder) return;
     EngineAutoreleaseScope arp;
@@ -4864,6 +5021,7 @@ void engBlitFramebufferCB(void* user,
 
 extern "C" void* mglRenderPassDiscardStubFragmentFunction(uint32_t value_class);
 extern "C" uint32_t mglRenderMetalPixelFormatValueClass(uint32_t pixel_format);
+extern "C" int mglRenderPixelFormatIsDepthOrStencil(uint32_t pixel_format);
 
 /* AGX drops vertex image stores when rasterization is off, and Metal
  * rejects that mode unless the vertex return type is void. Keep
@@ -5058,12 +5216,24 @@ static MTL::RenderPipelineState* engResolveCapturePSO(
     }
 }
 
+static bool engPixelFormatSupportsBlend(MTL::PixelFormat pf) {
+    if (pf == MTL::PixelFormatInvalid) return false;
+    if (pf == MTL::PixelFormatRGB9E5Float) return false;
+    const uint32_t raw = static_cast<uint32_t>(pf);
+    if (mglRenderMetalPixelFormatValueClass(raw) != 0u) return false;
+    if (mglRenderPixelFormatIsDepthOrStencil(raw) != 0) return false;
+    return true;
+}
+
 void applyBlendAttachment(MTL::RenderPipelineColorAttachmentDescriptor* ca,
-                          const MGLAttachmentBlendDesc& ab) {
+                          const MGLAttachmentBlendDesc& ab,
+                          MTL::PixelFormat pf) {
     /* KHR_blend_equation_advanced (0x9294..0x92B0) composites in the fragment
-     * shader via framebuffer fetch, so fixed-function blending stays off. */
+     * shader via framebuffer fetch, so fixed-function blending stays off.
+     * GL 4.6 §17.3.6 also ignores blending on integer/non-blendable formats,
+     * whereas Metal validateWithDevice aborts if blendingEnabled is true. */
     const bool is_adv = (ab.op_rgb >= 0x9294u && ab.op_rgb <= 0x92B0u);
-    const bool en = (ab.enable != 0u) && !is_adv;
+    const bool en = (ab.enable != 0u) && !is_adv && engPixelFormatSupportsBlend(pf);
     ca->setBlendingEnabled(en);
     ca->setWriteMask(static_cast<MTL::ColorWriteMask>(ab.write_mask));
     if (en) {
@@ -5244,7 +5414,7 @@ const void* engResolvePSOBlocks(void* user,
                 }
                 auto* ca = desc->colorAttachments()->object(slot);
                 ca->setPixelFormat(pf);
-                if (blend) applyBlendAttachment(ca, blend->attachments[slot]);
+                if (blend) applyBlendAttachment(ca, blend->attachments[slot], pf);
             }
             if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
                 void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id);
@@ -5296,8 +5466,9 @@ const void* engResolvePSOBlocks(void* user,
             }
             if (!key->is_depth_only) {
                 auto* ca = desc->colorAttachments()->object(0);
-                ca->setPixelFormat(def_c ? def_c->pixelFormat() : engDefaultFBState().colorPixelFormat());
-                if (blend) applyBlendAttachment(ca, blend->attachments[0]);
+                const MTL::PixelFormat def_pf = def_c ? def_c->pixelFormat() : engDefaultFBState().colorPixelFormat();
+                ca->setPixelFormat(def_pf);
+                if (blend) applyBlendAttachment(ca, blend->attachments[0], def_pf);
                 if (def_c && def_c->sampleCount() > raster_samples) raster_samples = def_c->sampleCount();
             }
             if (def_d && !omit_def_d) {
@@ -5313,7 +5484,8 @@ const void* engResolvePSOBlocks(void* user,
             if (def_s) def_s->release();
         }
         desc->setRasterSampleCount(raster_samples);
-        if (blend) {
+        if (blend && engPixelFormatSupportsBlend(
+                         desc->colorAttachments()->object(0)->pixelFormat())) {
             desc->setAlphaToCoverageEnabled((blend->alpha_to_coverage_and_one & 1u) != 0u);
             desc->setAlphaToOneEnabled((blend->alpha_to_coverage_and_one & 2u) != 0u);
         }
@@ -5727,6 +5899,23 @@ extern "C" void mglRenderPostDepthBind(void* mtl_renc,
 extern "C" void mglRenderPostDepthSnapshotEnd(void* depth_snap, void* stencil_snap) {
     engPostDepthSnapshotEnd(depth_snap, stencil_snap);
 }
+
+extern "C" int mglRenderTexturesAliasUnderlying(const void* mtl_tex_a,
+                                                const void* mtl_tex_b) {
+    return engTexturesAliasUnderlying(mtl_tex_a, mtl_tex_b);
+}
+
+extern "C" uint32_t mglRenderFeedbackSnapshotCreateBatch(void* command_buffer,
+                                                         void* const* mtl_src_texs,
+                                                         void** out_snap_texs,
+                                                         uint32_t count) {
+    return engFeedbackSnapshotCreateBatch(command_buffer, mtl_src_texs,
+                                          out_snap_texs, count);
+}
+
+extern "C" void mglRenderFeedbackSnapshotRelease(void* mtl_snap_tex) {
+    engFeedbackSnapshotRelease(mtl_snap_tex);
+}
 #else
 extern "C" void mglRenderNoteEmulatedMSColor(void* command_buffer,
                                               const void* texture,
@@ -5800,6 +5989,27 @@ extern "C" void mglRenderPostDepthSnapshotEnd(void* depth_snap, void* stencil_sn
     (void)depth_snap;
     (void)stencil_snap;
 }
+
+extern "C" int mglRenderTexturesAliasUnderlying(const void* mtl_tex_a,
+                                                const void* mtl_tex_b) {
+    return (mtl_tex_a && mtl_tex_a == mtl_tex_b) ? 1 : 0;
+}
+
+extern "C" uint32_t mglRenderFeedbackSnapshotCreateBatch(void* command_buffer,
+                                                         void* const* mtl_src_texs,
+                                                         void** out_snap_texs,
+                                                         uint32_t count) {
+    (void)command_buffer;
+    (void)mtl_src_texs;
+    if (out_snap_texs && count > 0u) {
+        std::memset(out_snap_texs, 0, count * sizeof(void*));
+    }
+    return 0u;
+}
+
+extern "C" void mglRenderFeedbackSnapshotRelease(void* mtl_snap_tex) {
+    (void)mtl_snap_tex;
+}
 #endif
 
 static std::atomic<uint32_t> g_runtime_epoch{1u};
@@ -5841,6 +6051,7 @@ static void engBindFenceTicket(void* user, uint64_t ticket, uint64_t sig_val) {
 
 static bool engResolveIdleFenceTicket(void* user, uint64_t ticket) {
     (void)user;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
     const uint64_t committed = g_last_committed_tl.load(std::memory_order_acquire);
     if (committed == 0u) return false;
     EngineFenceTicketSlot& slot = g_fence_slots[ticket & (kFenceTableSize - 1u)];
@@ -5848,6 +6059,10 @@ static bool engResolveIdleFenceTicket(void* user, uint64_t ticket) {
         slot.tl_val.store(committed, std::memory_order_release);
     }
     return true;
+#else
+    (void)ticket;
+    return false;
+#endif
 }
 
 uint64_t mglRenderAllocFenceTicket(void) {
@@ -8563,13 +8778,14 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
                 if (color_pfs[i] == MTL::PixelFormatInvalid) continue;
                 auto* ca = mpd->colorAttachments()->object(i);
                 ca->setPixelFormat(color_pfs[i]);
-                if (blend) applyBlendAttachment(ca, blend->attachments[i]);
+                if (blend) applyBlendAttachment(ca, blend->attachments[i], color_pfs[i]);
             }
         }
         if (depth_pf != MTL::PixelFormatInvalid) mpd->setDepthAttachmentPixelFormat(depth_pf);
         if (stencil_pf != MTL::PixelFormatInvalid) mpd->setStencilAttachmentPixelFormat(stencil_pf);
         mpd->setRasterSampleCount(raster_samples);
-        if (blend) {
+        if (blend && engPixelFormatSupportsBlend(
+                         mpd->colorAttachments()->object(0)->pixelFormat())) {
             mpd->setAlphaToCoverageEnabled((blend->alpha_to_coverage_and_one & 1u) != 0u);
             mpd->setAlphaToOneEnabled((blend->alpha_to_coverage_and_one & 2u) != 0u);
         }
@@ -8624,14 +8840,15 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
                 if (color_pfs[i] == MTL::PixelFormatInvalid) continue;
                 auto* ca = desc->colorAttachments()->object(i);
                 ca->setPixelFormat(color_pfs[i]);
-                if (blend) applyBlendAttachment(ca, blend->attachments[i]);
+                if (blend) applyBlendAttachment(ca, blend->attachments[i], color_pfs[i]);
                 if (raster_discard) ca->setWriteMask(MTL::ColorWriteMaskNone);
             }
         }
         if (depth_pf != MTL::PixelFormatInvalid) desc->setDepthAttachmentPixelFormat(depth_pf);
         if (stencil_pf != MTL::PixelFormatInvalid) desc->setStencilAttachmentPixelFormat(stencil_pf);
         desc->setRasterSampleCount(raster_samples);
-        if (blend) {
+        if (blend && engPixelFormatSupportsBlend(
+                         desc->colorAttachments()->object(0)->pixelFormat())) {
             desc->setAlphaToCoverageEnabled((blend->alpha_to_coverage_and_one & 1u) != 0u);
             desc->setAlphaToOneEnabled((blend->alpha_to_coverage_and_one & 2u) != 0u);
         }

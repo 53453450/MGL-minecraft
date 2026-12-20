@@ -202,8 +202,42 @@ static void test_hazard_tracker(void) {
     assert(at3.need_end_pass);
     assert(at3.new_pass_id == 2);
 
+    /* 10. Self-feedback passes:
+     *     - Prior non-feedback WRITE_RT -> self-feedback READ_FS|WRITE_RT splits.
+     *     - Consecutive self-feedback READ_FS|WRITE_RT draws stay in one pass.
+     *     - MGL_OP_MEMORY_BARRIER with arg0=2u splits/barriers during a feedback pass. */
+    mglHazardTrackerBeginCommandBuffer(ht);
+    MGLLoweredOp wr_only = make_render_op(10, MGL_RESOURCE_ID_INVALID, rt_tex,
+                                          MGL_RESOURCE_ID_INVALID, MGL_RESOURCE_ID_INVALID);
+    MGLHazardAction af0 = mglHazardTrackerPrepareOp(ht, &wr_only);
+    assert(!af0.need_end_pass);
+    assert(af0.new_pass_id == 1);
+
+    MGLLoweredOp fb1 = make_render_op(10, rt_tex, rt_tex,
+                                      MGL_RESOURCE_ID_INVALID, MGL_RESOURCE_ID_INVALID);
+    /* Merge into single subresource usage with READ_FS | WRITE_RT like lower_packet does. */
+    fb1.usages[0].res_id = rt_tex;
+    fb1.usages[0].mip = 0;
+    fb1.usages[0].layer = 0;
+    fb1.usages[0].access_mask = MGL_ACCESS_READ_FS | MGL_ACCESS_WRITE_RT;
+    fb1.usage_count = 1;
+    MGLHazardAction af1 = mglHazardTrackerPrepareOp(ht, &fb1);
+    assert(af1.need_end_pass);
+    assert(af1.new_pass_id == 2);
+
+    MGLHazardAction af2 = mglHazardTrackerPrepareOp(ht, &fb1);
+    assert(!af2.need_end_pass);
+    assert(af2.new_pass_id == 2);
+
+    MGLLoweredOp tex_bar;
+    memset(&tex_bar, 0, sizeof(tex_bar));
+    tex_bar.kind = MGL_OP_MEMORY_BARRIER;
+    tex_bar.arg0 = 2u; /* GL_TEXTURE_FETCH_BARRIER_BIT */
+    MGLHazardAction af_bar = mglHazardTrackerPrepareOp(ht, &tex_bar);
+    assert(af_bar.need_memory_barrier_textures);
+
     mglHazardTrackerDestroy(ht);
-    printf("  [PASS] hazard_tracker (RT->Sample split, SSBO barrier, FBO/Compute/Blit/paranoid)\n");
+    printf("  [PASS] hazard_tracker (RT->Sample split, feedback pass, SSBO barrier, FBO/Compute/Blit/paranoid)\n");
 }
 
 static void test_encoder_shadow(void) {

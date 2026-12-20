@@ -140,3 +140,23 @@ void mglRenderPostDepthBind(void *mtl_render_encoder, void *resources_tbl,
 
 void mglRenderPostDepthSnapshotEnd(void) {}
 
+int mglRenderTexturesAliasUnderlying(const void *mtl_tex_a, const void *mtl_tex_b) {
+    return (mtl_tex_a && mtl_tex_a == mtl_tex_b) ? 1 : 0;
+}
+
+uint32_t mglRenderFeedbackSnapshotCreateBatch(void *command_buffer,
+                                              void *const *mtl_src_texs,
+                                              void **out_snap_texs,
+                                              uint32_t count) {
+    (void)command_buffer;
+    (void)mtl_src_texs;
+    if (out_snap_texs && count > 0u) {
+        memset(out_snap_texs, 0, count * sizeof(void *));
+    }
+    return 0u;
+}
+
+void mglRenderFeedbackSnapshotRelease(void *mtl_snap_tex) {
+    (void)mtl_snap_tex;
+}
+

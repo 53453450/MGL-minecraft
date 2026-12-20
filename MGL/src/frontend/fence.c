@@ -594,7 +594,7 @@ void mglTextureBarrier(GLMContext ctx)
         return;
     }
     if (ctx->fe_recorder) {
-        (void)mglRecPushMemoryBarrier(ctx->fe_recorder, true, 2u);
+        (void)mglRecPushMemoryBarrier(ctx->fe_recorder, true, 6u);
     }
 
     /* GL 4.6 §9.3.1: texels written before the barrier must be visible to

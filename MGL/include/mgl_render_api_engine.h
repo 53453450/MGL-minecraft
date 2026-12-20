@@ -476,6 +476,12 @@ void mglRenderPostDepthBind(void *mtl_renc,
                               const void *fb_block,
                               int in_sample_loop);
 void mglRenderPostDepthSnapshotEnd(void *depth_snap, void *stencil_snap);
+int mglRenderTexturesAliasUnderlying(const void *mtl_tex_a, const void *mtl_tex_b);
+uint32_t mglRenderFeedbackSnapshotCreateBatch(void *command_buffer,
+                                              void *const *mtl_src_texs,
+                                              void **out_snap_texs,
+                                              uint32_t count);
+void mglRenderFeedbackSnapshotRelease(void *mtl_snap_tex);
 
 #ifdef __cplusplus
 }

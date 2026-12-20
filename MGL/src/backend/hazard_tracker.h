@@ -40,6 +40,10 @@ void mglHazardTrackerBeginCommandBuffer(MGLHazardTracker *ht);
  * before materializing/deferring a clear on an attached target). */
 void mglHazardTrackerEndPass(MGLHazardTracker *ht);
 
+/* Mark the currently open render pass as having a pre-pass feedback snapshot
+ * so intra-pass barrier checks know it must split on glTextureBarrier(). */
+void mglHazardTrackerNoteFeedbackPass(MGLHazardTracker *ht);
+
 /* Evaluate hazards for `op` against active subresource states in the current CB,
  * update tracking state, and return the required pass split / barrier action. */
 MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker *ht,
