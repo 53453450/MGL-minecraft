@@ -162,6 +162,24 @@ static void mglStateDrainBeforeTextureUpload(GLMContext ctx)
     mglRenderDrain();
 }
 
+static void mglStateSyncVertexBufferForCpuRead(GLMContext ctx, Buffer *vbuf)
+{
+    if (!ctx || !vbuf) return;
+    const bool shadow_authoritative =
+        vbuf->data.buffer_data != 0 && vbuf->size > 0 &&
+        (vbuf->cpu_shadow_pending ||
+         (!vbuf->gpu_write_target && mglRenderBufferOwnsCPUStorage(vbuf) == 0));
+    if (!shadow_authoritative &&
+        (vbuf->pending_blit_write ||
+         (vbuf->gpu_write_target && !vbuf->cpu_shadow_pending))) {
+        if (ctx->fe_recorder) {
+            mglRecorderFlush(ctx->fe_recorder);
+        }
+        mglRenderDrain();
+        vbuf->pending_blit_write = 0u;
+    }
+}
+
 static bool mglStateTextureNeedsStorageDrain(Texture *tex)
 {
     const uint32_t storage_dirty =
@@ -694,6 +712,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                         conv.binding_offset = (int64_t)voffset;
                                         conv.relative_offset = (int64_t)a->relativeoffset;
                                         uint32_t cres = 0u, coff = 0u, cstride = 0u;
+                                        mglStateSyncVertexBufferForCpuRead(ctx, vbuf);
                                         if (mglRenderConvertVertexBufferSlice(
                                                 vbuf, &conv, &cres, &coff, &cstride)) {
                                             conv_bindings[loc].buffer_id = (MGLResourceId)cres;
@@ -760,6 +779,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                         ((vstride % req_align) != 0u ||
                                          ((uint32_t)a->relativeoffset % req_align) != 0u)) {
                                         uint32_t rres = 0u, roff = 0u, rstride = 0u;
+                                        mglStateSyncVertexBufferForCpuRead(ctx, vbuf);
                                         if (mglRenderRepackAlignedVertexSlice(
                                                 vbuf, voffset, (uint32_t)a->relativeoffset,
                                                 vstride, elem_bytes, &rres, &roff, &rstride)) {

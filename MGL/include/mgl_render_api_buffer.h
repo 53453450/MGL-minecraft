@@ -122,6 +122,9 @@ void mglRenderReleaseBufferMetalData(GLMContext glm_ctx, Buffer *buffer);
  * index copy) and free it; the buffer keeps no backend state afterwards. */
 void mglRenderReleaseBufferBackend(Buffer *buffer);
 
+/* Purge converted vertex buffer cache entries keyed by GL buffer name. */
+void mglRenderInvalidateConvertedVertexBuffersForName(uint32_t buffer_name);
+
 /* FE-safe: whether backend no-copy MTLBuffer owns BufferData CPU range. */
 int mglRenderBufferOwnsCPUStorage(const Buffer *buffer);
 

@@ -902,31 +902,36 @@ static void mglReleaseConvertedSlotLocked(mgl::Renderer& renderer,
                                           int slot,
                                           std::vector<uint32_t>& retiredRids);
 
+void mglRenderInvalidateConvertedVertexBuffersForName(uint32_t buffer_name) {
+    if (buffer_name == 0u) return;
+    std::vector<uint32_t> retiredRids;
+    {
+        mgl::Renderer& renderer = mgl::renderer();
+        std::lock_guard<std::mutex> lock(renderer.mutex);
+        if (!renderer.convertedVertexBuffers.empty()) {
+            mgl::ConvertedVertexBufferKey lo = {};
+            lo.sourceName = buffer_name;
+            auto it = renderer.convertedVertexBuffers.lower_bound(lo);
+            while (it != renderer.convertedVertexBuffers.end() &&
+                   it->first.sourceName == buffer_name) {
+                for (int i = 0; i < mgl::ConvertedVertexBufferEntry::kSlots; ++i) {
+                    mglReleaseConvertedSlotLocked(renderer, it->second, i, retiredRids);
+                }
+                it = renderer.convertedVertexBuffers.erase(it);
+            }
+        }
+    }
+    for (uint32_t rid : retiredRids) {
+        mglRenderRetireResource(rid);
+    }
+}
+
 void mglRenderReleaseBufferBackend(Buffer* buffer) {
     if (!buffer || !buffer->backend) return;
     MGLBufferBackend* backend = buffer->backend;
     buffer->backend = nullptr;
     if (buffer->name != 0u) {
-        std::vector<uint32_t> retiredRids;
-        {
-            mgl::Renderer& renderer = mgl::renderer();
-            std::lock_guard<std::mutex> lock(renderer.mutex);
-            if (!renderer.convertedVertexBuffers.empty()) {
-                mgl::ConvertedVertexBufferKey lo = {};
-                lo.sourceName = buffer->name;
-                auto it = renderer.convertedVertexBuffers.lower_bound(lo);
-                while (it != renderer.convertedVertexBuffers.end() &&
-                       it->first.sourceName == buffer->name) {
-                    for (int i = 0; i < mgl::ConvertedVertexBufferEntry::kSlots; ++i) {
-                        mglReleaseConvertedSlotLocked(renderer, it->second, i, retiredRids);
-                    }
-                    it = renderer.convertedVertexBuffers.erase(it);
-                }
-            }
-        }
-        for (uint32_t rid : retiredRids) {
-            mglRenderRetireResource(rid);
-        }
+        mglRenderInvalidateConvertedVertexBuffersForName(buffer->name);
     }
     if (backend->resource_id != 0u) {
         if (!backend->resource_id_is_pooled) {
@@ -1898,25 +1903,13 @@ static bool mglPrepareConvertedVertexPlan(
     const uint8_t* sourceBase = sourceBytes + bindingOffset;
     const bool versionEligible =
         sourceBuffer->data.buffer_data != 0 &&
+        mglRenderBufferOwnsCPUStorage(sourceBuffer) == 0 &&
         !(mglBufferStorageIsPersistent(sourceBuffer->storage_flags) &&
           sourceBuffer->mapped) &&
         !sourceBuffer->gpu_write_target;
     uint64_t sourceHash = 0;
     if (versionEligible) {
-        const GLintptr range_end =
-            static_cast<GLintptr>(bindingOffset + copyLength);
-        if (sourceBuffer->last_write_src_hash != 0ull &&
-            sourceBuffer->last_write_offset >= 0 &&
-            sourceBuffer->last_write_size > 0 &&
-            sourceBuffer->last_write_offset <=
-                static_cast<GLintptr>(bindingOffset) &&
-            sourceBuffer->last_write_offset +
-                    sourceBuffer->last_write_size >=
-                range_end) {
-            sourceHash = sourceBuffer->last_write_src_hash;
-        } else {
-            sourceHash = sourceBuffer->content_version;
-        }
+        sourceHash = sourceBuffer->content_version;
     } else {
         sourceHash = mgl::hashVertexBytes(sourceBase, copyLength);
     }

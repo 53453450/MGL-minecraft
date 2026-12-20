@@ -24,6 +24,7 @@
 #include "mgl_render_api_engine.h"
 #include "mgl_render_api_lifecycle.h"
 #include "mgl_render_api_binding.h"
+#include "mgl_render_api_buffer.h"
 #include "mgl_render_api_command.h"
 #include "mgl_render_api_query.h"
 #include "mgl_render_api_texture.h"
@@ -499,7 +500,12 @@ inline bool vertexConversionSource(Buffer* source,
     if (!source || !bytesOut || !sizeOut) return false;
     *bytesOut = nullptr;
     *sizeOut = 0;
-    if (source->data.buffer_data && source->size > 0) {
+    const bool shadowAuthoritative =
+        source->data.buffer_data != 0 && source->size > 0 &&
+        (source->cpu_shadow_pending ||
+         (!source->gpu_write_target &&
+          mglRenderBufferOwnsCPUStorage(source) == 0));
+    if (shadowAuthoritative) {
         *bytesOut = reinterpret_cast<const uint8_t*>(
             static_cast<uintptr_t>(source->data.buffer_data));
         *sizeOut = static_cast<size_t>(source->size);
@@ -507,10 +513,22 @@ inline bool vertexConversionSource(Buffer* source,
     }
     MTL::Buffer* metal =
         static_cast<MTL::Buffer*>(mglBufferMtl(source));
-    if (!metal || !metal->contents() || metal->length() == 0) return false;
-    *bytesOut = static_cast<const uint8_t*>(metal->contents());
-    *sizeOut = static_cast<size_t>(metal->length());
-    return true;
+    if (metal && metal->contents() && metal->length() > 0) {
+        *bytesOut = static_cast<const uint8_t*>(metal->contents());
+        const size_t metalLen = static_cast<size_t>(metal->length());
+        *sizeOut = (source->size > 0 &&
+                    static_cast<size_t>(source->size) < metalLen)
+            ? static_cast<size_t>(source->size)
+            : metalLen;
+        return true;
+    }
+    if (source->data.buffer_data && source->size > 0) {
+        *bytesOut = reinterpret_cast<const uint8_t*>(
+            static_cast<uintptr_t>(source->data.buffer_data));
+        *sizeOut = static_cast<size_t>(source->size);
+        return true;
+    }
+    return false;
 }
 
 inline BufferCowPool* bufferCowPool(Buffer* owner, bool create) {

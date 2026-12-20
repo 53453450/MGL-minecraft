@@ -1417,6 +1417,7 @@ void mglDeleteBuffers(GLMContext ctx, GLsizei n, const GLuint *buffers)
 
             // Clear GL-facing identity fields so stale references become
             // inert tombstones regardless of whether release frees the shell.
+            mglRenderInvalidateConvertedVertexBuffersForName(buffer);
             ptr->name = 0;
             ptr->target = 0;
             ptr->index = 0;

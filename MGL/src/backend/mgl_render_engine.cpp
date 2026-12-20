@@ -7143,13 +7143,20 @@ bool mglRenderRepackAlignedVertexSlice(void* source_buffer,
     auto* buf = static_cast<Buffer*>(source_buffer);
     const uint8_t* src = nullptr;
     size_t src_len = 0u;
-    if (buf->cpu_shadow_pending && buf->data.buffer_data && buf->size > 0) {
+    const bool shadow_authoritative =
+        buf->data.buffer_data != 0 && buf->size > 0 &&
+        (buf->cpu_shadow_pending ||
+         (!buf->gpu_write_target && mglRenderBufferOwnsCPUStorage(buf) == 0));
+    if (shadow_authoritative) {
         src = reinterpret_cast<const uint8_t*>(buf->data.buffer_data);
         src_len = static_cast<size_t>(buf->size);
     } else if (void* mtl = mglBufferMtl(buf)) {
         auto* mb = static_cast<MTL::Buffer*>(mtl);
         src = static_cast<const uint8_t*>(mb->contents());
-        src_len = static_cast<size_t>(mb->length());
+        const size_t mtl_len = static_cast<size_t>(mb->length());
+        src_len = (buf->size > 0 && static_cast<size_t>(buf->size) < mtl_len)
+            ? static_cast<size_t>(buf->size)
+            : mtl_len;
     } else if (buf->data.buffer_data && buf->size > 0) {
         src = reinterpret_cast<const uint8_t*>(buf->data.buffer_data);
         src_len = static_cast<size_t>(buf->size);
