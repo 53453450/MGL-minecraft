@@ -663,8 +663,10 @@ llvm::Value *arrayMemLValuePtr(
     llvm::Value *ptr = mit->second;
     llvm::Type *ty = tit->second;
     const MGLIRType *ity = nullptr;
-    const MGLIRSymbol *sym = findSymbol(mod, name);
-    if (sym)
+    auto irit = cg.localIRTypes.find(name);
+    if (irit != cg.localIRTypes.end())
+        ity = irit->second;
+    else if (const MGLIRSymbol *sym = findSymbol(mod, name))
         ity = sym->type;
     for (const MGLExpr *pe : path) {
         if (!ty) {

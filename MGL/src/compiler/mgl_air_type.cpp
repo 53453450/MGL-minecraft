@@ -400,9 +400,13 @@ llvm::Value *coerceScalar(Codegen &cg, llvm::Value *v, MGLIRScalar want,
             cur = v->getType();
         }
         if (cur->isFPOrFPVectorTy()) {
-            return want == MGLIR_SCALAR_UINT64
-                ? cg.b->CreateFPToUI(v, i64)
-                : cg.b->CreateFPToSI(v, i64);
+            if (want == MGLIR_SCALAR_UINT64) {
+                llvm::Value *clamped = cg.b->CreateBinaryIntrinsic(
+                    llvm::Intrinsic::maxnum, v,
+                    llvm::Constant::getNullValue(cur));
+                return cg.b->CreateFPToUI(clamped, i64);
+            }
+            return cg.b->CreateFPToSI(v, i64);
         }
         if (cur->getScalarSizeInBits() == 64) return v;
         if (cur->getScalarSizeInBits() == 1 || from == MGLIR_SCALAR_UINT ||
@@ -507,8 +511,18 @@ llvm::Value *coerceScalar(Codegen &cg, llvm::Value *v, MGLIRScalar want,
             return v;
         return cg.b->CreateICmpNE(v, llvm::Constant::getNullValue(cur));
     }
-    if (curFP)
+    if (curFP) {
+        if (want == MGLIR_SCALAR_UINT) {
+            /* Clamp negative floats to 0 before FPToUI so LLVM cannot
+             * constant-fold negative inputs to poison and AGX matches
+             * Apple Metal uint(float) saturation to 0u (also preserves
+             * values in [2^31, 2^32) that FPToSI would saturate to INT_MAX). */
+            llvm::Value *clamped = cg.b->CreateBinaryIntrinsic(
+                llvm::Intrinsic::maxnum, v, llvm::Constant::getNullValue(cur));
+            return cg.b->CreateFPToUI(clamped, vt(llvm::Type::getInt32Ty(ctx)));
+        }
         return cg.b->CreateFPToSI(v, vt(llvm::Type::getInt32Ty(ctx)));
+    }
     /* int: widen bool to i32, otherwise identity. */
     if (cur->getScalarSizeInBits() == 1)
         return cg.b->CreateZExt(v, vt(llvm::Type::getInt32Ty(ctx)));

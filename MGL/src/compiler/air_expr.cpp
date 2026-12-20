@@ -618,6 +618,378 @@ llvm::Value *updateIndexPath(Codegen &cg, const MGLExpr *lhs,
     return updateIndexPath(cg, objE, rootVal, newObj, mod, locals);
 }
 
+static llvm::Value *coerceValueForLValue(Codegen &cg, llvm::Value *val,
+                                         const MType &dstTy,
+                                         llvm::Type *dstLLVMTy = nullptr) {
+    if (!val || dstTy.isArray() || dstTy.isMatrix() ||
+        dstTy.scalar == MGLIR_SCALAR_VOID)
+        return val;
+    if (!val->getType()->isIntOrIntVectorTy() &&
+        !val->getType()->isFPOrFPVectorTy())
+        return val;
+    if (dstLLVMTy && val->getType() == dstLLVMTy)
+        return val;
+    return coerceScalar(cg, val, dstTy.scalar);
+}
+
+static uint32_t incDecElemBits(llvm::Type *t) {
+    if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(t))
+        return vt->getElementType()->getScalarSizeInBits();
+    return t->getScalarSizeInBits();
+}
+
+static llvm::Value *stepIncDec(Codegen &cg, llvm::Value *cur, const MType &ot,
+                               bool isInc) {
+    if (!cur) return nullptr;
+    llvm::Type *ty = cur->getType();
+    if (ot.isMatrix() && ty->isArrayTy()) {
+        auto *aty = llvm::cast<llvm::ArrayType>(ty);
+        llvm::Type *colTy = aty->getElementType();
+        if (!colTy->isVectorTy()) return nullptr;
+        llvm::Type *elt =
+            llvm::cast<llvm::FixedVectorType>(colTy)->getElementType();
+        llvm::Constant *one = llvm::ConstantVector::getSplat(
+            llvm::ElementCount::getFixed(
+                (uint32_t)llvm::cast<llvm::FixedVectorType>(colTy)
+                    ->getElementCount()
+                    .getFixedValue()),
+            llvm::ConstantFP::get(elt, 1.0));
+        llvm::Value *res = llvm::UndefValue::get(ty);
+        for (unsigned c = 0; c < aty->getNumElements(); c++) {
+            llvm::Value *col = cg.b->CreateExtractValue(cur, c);
+            llvm::Value *nc = isInc ? cg.b->CreateFAdd(col, one)
+                                    : cg.b->CreateFSub(col, one);
+            res = cg.b->CreateInsertValue(res, nc, c);
+        }
+        return res;
+    }
+    if (ot.scalar == MGLIR_SCALAR_DOUBLE && ty->isIntOrIntVectorTy() &&
+        incDecElemBits(ty) == 64u) {
+        llvm::Value *fv = coerceScalar(cg, cur, MGLIR_SCALAR_FLOAT);
+        llvm::Type *fty = fv->getType();
+        llvm::Type *felt = fty->isVectorTy()
+            ? llvm::cast<llvm::FixedVectorType>(fty)->getElementType()
+            : fty;
+        llvm::Constant *one = llvm::ConstantFP::get(felt, 1.0);
+        if (fty->isVectorTy()) {
+            one = llvm::ConstantVector::getSplat(
+                llvm::ElementCount::getFixed(
+                    (uint32_t)llvm::cast<llvm::FixedVectorType>(fty)
+                        ->getElementCount()
+                        .getFixedValue()),
+                one);
+        }
+        llvm::Value *nf = isInc ? cg.b->CreateFAdd(fv, one)
+                                : cg.b->CreateFSub(fv, one);
+        return coerceScalar(cg, nf, MGLIR_SCALAR_DOUBLE);
+    }
+    llvm::Type *elt = ty->isVectorTy()
+        ? llvm::cast<llvm::FixedVectorType>(ty)->getElementType()
+        : ty;
+    if (!elt->isFloatingPointTy() && !elt->isIntegerTy()) {
+        cg.err = 1;
+        cg.errmsg = "codegen: ++/-- unsupported for this type";
+        return nullptr;
+    }
+    bool fp = elt->isFloatingPointTy();
+    llvm::Constant *one = fp ? llvm::ConstantFP::get(elt, 1.0)
+                             : llvm::ConstantInt::get(elt, 1);
+    if (ty->isVectorTy()) {
+        one = llvm::ConstantVector::getSplat(
+            llvm::ElementCount::getFixed(
+                (uint32_t)llvm::cast<llvm::FixedVectorType>(ty)
+                    ->getElementCount()
+                    .getFixedValue()),
+            one);
+    }
+    return isInc
+        ? (fp ? cg.b->CreateFAdd(cur, one) : cg.b->CreateAdd(cur, one))
+        : (fp ? cg.b->CreateFSub(cur, one) : cg.b->CreateSub(cur, one));
+}
+
+bool emitLValueWrite(Codegen &cg, const MGLExpr *lhs, llvm::Value *val,
+                     const MGLIRModule *mod,
+                     const std::map<std::string, MType> &locals) {
+    if (!lhs || !val) {
+        cg.err = 1;
+        cg.errmsg = "codegen: invalid lvalue write target";
+        return false;
+    }
+    if (const MGLIRSymbol *sb = ssboRootSym(lhs, mod)) {
+        emitSSBOWrite(cg, lhs, sb, mod, locals, val);
+        return !cg.err;
+    }
+    {
+        const char *pvRoot = nullptr, *pvField = nullptr;
+        const MGLExpr *pvIndex = nullptr;
+        if (perVertexPath(lhs, &pvRoot, &pvIndex, &pvField))
+            return emitPerVertexStore(cg, lhs, val, mod, locals);
+    }
+    if (lhs->kind == MGL_EXPR_MEMBER) {
+        if (VarSym *bm = blockMemberArgSym(cg, lhs)) {
+            if (cg.isTessControl)
+                (void)emitTessBlockMemberStore(cg, lhs, val, mod, locals);
+            llvm::Type *bty = llvmType(bm->type, *cg.ctx);
+            if (val->getType() != bty)
+                val = coerceValueForLValue(cg, val, bm->type, bty);
+            const std::string bkey = mgl::air::lvalueStorageKey(*bm);
+            cg.lvalues[bkey] = val;
+            storeStageOut(cg, bkey.c_str(), val);
+            return !cg.err;
+        }
+    }
+    if (lhs->kind == MGL_EXPR_VAR_REF) {
+        const char *name = lhs->u.var_ref.name;
+        if (!name) {
+            cg.err = 1;
+            cg.errmsg = "codegen: unnamed lvalue write target";
+            return false;
+        }
+        if (strcmp(name, "gl_Position") == 0) {
+            if (!cg.position.written) {
+                cg.position.name = name;
+                cg.position.type.scalar = MGLIR_SCALAR_FLOAT;
+                cg.position.type.vec = 4;
+                cg.position.kind = VarSym::OUTPUT;
+            }
+            cg.position.written = true;
+            cg.lvalues[name] = val;
+            storeStageOut(cg, name, val);
+            return true;
+        }
+        if (strcmp(name, "gl_PointSize") == 0) {
+            cg.pointSize = true;
+            cg.lvalues[name] = coerceScalar(cg, val, MGLIR_SCALAR_FLOAT);
+            storeStageOut(cg, name, cg.lvalues[name]);
+            return true;
+        }
+        if (strcmp(name, "gl_PrimitiveID") == 0) {
+            if (!cg.isGeometry) {
+                cg.err = 1;
+                cg.errmsg = "codegen: gl_PrimitiveID written outside a "
+                            "geometry shader";
+                return false;
+            }
+            cg.primitiveIdWritten = true;
+            cg.lvalues[name] = coerceScalar(cg, val, MGLIR_SCALAR_INT);
+            storeStageOut(cg, name, cg.lvalues[name]);
+            return true;
+        }
+        if (strcmp(name, "gl_Layer") == 0 ||
+            strcmp(name, "gl_ViewportIndex") == 0) {
+            cg.layerViewport = true;
+            cg.lvalues[name] = coerceScalar(cg, val, MGLIR_SCALAR_INT);
+            storeStageOut(cg, name, cg.lvalues[name]);
+            return true;
+        }
+        if (strcmp(name, "gl_FragDepth") == 0) {
+            cg.lvalues[name] = coerceScalar(cg, val, MGLIR_SCALAR_FLOAT);
+            storeStageOut(cg, name, cg.lvalues[name]);
+            return true;
+        }
+        auto lit = locals.find(name);
+        if (lit != locals.end()) {
+            val = coerceValueForLValue(cg, val, lit->second);
+            auto amit = cg.arrayMem.find(name);
+            if (amit != cg.arrayMem.end()) {
+                cg.b->CreateAlignedStore(val, amit->second, llvm::Align(4));
+                cg.lvalues.erase(name);
+            } else {
+                cg.lvalues[name] = val;
+            }
+            return true;
+        }
+        if (const MGLIRSymbol *sym = findSymbol(mod, name)) {
+            MType st = typeFromIR(sym->type);
+            val = coerceValueForLValue(cg, val, st);
+            auto amit = cg.arrayMem.find(name);
+            if (amit != cg.arrayMem.end()) {
+                cg.b->CreateAlignedStore(val, amit->second, llvm::Align(4));
+                return true;
+            }
+            if (sym->qualifiers & MGL_AST_Q_UNIFORM) {
+                bufferStore(cg, cg.bufferOffsets[name],
+                            llvmType(st, *cg.ctx), val);
+                return !cg.err;
+            }
+            cg.lvalues[name] = val;
+            storeStageOut(cg, name, val);
+            return true;
+        }
+        if (cg.lvalues.count(name)) {
+            cg.lvalues[name] = val;
+            storeStageOut(cg, name, val);
+            return true;
+        }
+        cg.err = 1;
+        cg.errmsg = std::string("codegen: unknown lvalue '") + name + "'";
+        return false;
+    }
+    if (lhs->kind != MGL_EXPR_INDEX && lhs->kind != MGL_EXPR_MEMBER) {
+        cg.err = 1;
+        cg.errmsg = "codegen: unsupported lvalue write target";
+        return false;
+    }
+    /* Interface-block array member: `B.member[i]`. */
+    if (lhs->kind == MGL_EXPR_INDEX && lhs->u.index.object &&
+        lhs->u.index.object->kind == MGL_EXPR_MEMBER &&
+        lhs->u.index.object->u.member.object &&
+        lhs->u.index.object->u.member.object->kind == MGL_EXPR_VAR_REF) {
+        const char *inst =
+            lhs->u.index.object->u.member.object->u.var_ref.name;
+        const char *field = lhs->u.index.object->u.member.field;
+        VarSym *bmem = codegenBlockMember(cg, inst, field, VarSym::VARYING);
+        if (!bmem)
+            bmem = codegenBlockMember(cg, inst, field, VarSym::OUTPUT);
+        if (bmem && bmem->type.isArray() && cg.isTessEval) {
+            if (emitTessEvalOutputArrayStore(cg, *bmem, lhs->u.index.index,
+                                             val, 0u, nullptr, mod, locals))
+                return true;
+        }
+        if (bmem && bmem->type.isArray()) {
+            llvm::Value *idx = emitExpr(cg, lhs->u.index.index, mod, locals);
+            if (!idx) return false;
+            const std::string bkey = mgl::air::lvalueStorageKey(*bmem);
+            if (cg.arrayMem.count(bkey)) {
+                llvm::Value *ep =
+                    arrayMemGEP(cg, bkey, cg.arrayMem[bkey], idx);
+                cg.b->CreateAlignedStore(val, ep, llvm::Align(4));
+                return true;
+            }
+            if (!cg.lvalues.count(bkey))
+                cg.lvalues[bkey] =
+                    llvm::UndefValue::get(llvmType(bmem->type, *cg.ctx));
+            llvm::Value *nv =
+                insertIndexValue(cg, cg.lvalues[bkey], bmem->type, idx, val);
+            if (!nv) {
+                cg.err = 1;
+                cg.errmsg = "codegen: cannot index block array member lvalue";
+                return false;
+            }
+            cg.lvalues[bkey] = nv;
+            storeStageOut(cg, bkey.c_str(), nv);
+            return true;
+        }
+    }
+    const MGLExpr *rootE = lhs;
+    while (rootE && (rootE->kind == MGL_EXPR_INDEX ||
+                     rootE->kind == MGL_EXPR_MEMBER)) {
+        rootE = (rootE->kind == MGL_EXPR_INDEX)
+            ? rootE->u.index.object
+            : rootE->u.member.object;
+    }
+    if (!rootE || rootE->kind != MGL_EXPR_VAR_REF || !rootE->u.var_ref.name) {
+        cg.err = 1;
+        cg.errmsg = "codegen: unsupported indexed lvalue write target";
+        return false;
+    }
+    const char *name = rootE->u.var_ref.name;
+    /* Memory-backed arrays (local/global/varying/shared). */
+    if (cg.arrayMem.count(name)) {
+        if (lhs->kind == MGL_EXPR_MEMBER && lhs->u.member.field) {
+            MType objMt = exprType(cg, lhs->u.member.object, mod, locals);
+            std::vector<uint32_t> swzIdx;
+            if (!objMt.isArray() && !objMt.isMatrix() && objMt.vec >= 2u &&
+                swizzleIndices(lhs->u.member.field, &swzIdx)) {
+                llvm::Type *vecTy = nullptr;
+                llvm::Value *vecPtr = arrayMemLValuePtr(
+                    cg, lhs->u.member.object, mod, locals, &vecTy);
+                if (!vecPtr || !vecTy || !vecTy->isVectorTy())
+                    return false;
+                val = coerceScalar(cg, val, objMt.scalar);
+                llvm::Value *curVec =
+                    cg.b->CreateAlignedLoad(vecTy, vecPtr, llvm::Align(4));
+                llvm::Value *newVec =
+                    insertSwizzleValue(cg, curVec, swzIdx, val);
+                if (!newVec) return false;
+                cg.b->CreateAlignedStore(newVec, vecPtr, llvm::Align(4));
+                return true;
+            }
+        }
+        llvm::Type *elemTy = nullptr;
+        llvm::Value *ep = arrayMemLValuePtr(cg, lhs, mod, locals, &elemTy);
+        if (!ep || !elemTy) return false;
+        if (val->getType() != elemTy)
+            val = coerceValueForLValue(
+                cg, val, exprType(cg, lhs, mod, locals), elemTy);
+        cg.b->CreateAlignedStore(val, ep, llvm::Align(4));
+        return true;
+    }
+    /* SSA lvalues root: lazily materialize from declared type if needed. */
+    if (!cg.lvalues.count(name)) {
+        llvm::Type *aggTy = nullptr;
+        auto irit = cg.localIRTypes.find(name);
+        if (irit != cg.localIRTypes.end() && irit->second) {
+            aggTy = llvmTypeFromIR(irit->second, *cg.ctx);
+        } else {
+            auto lit = locals.find(name);
+            if (lit != locals.end()) {
+                aggTy = llvmType(lit->second, *cg.ctx);
+            } else if (const MGLIRSymbol *sym = findSymbol(mod, name)) {
+                const MGLIRType *bt = sym->type;
+                while (bt && bt->kind == MGLIR_TYPE_ARRAY)
+                    bt = bt->elem_type;
+                aggTy = (bt && bt->kind == MGLIR_TYPE_STRUCT)
+                    ? llvmTypeFromIR(sym->type, *cg.ctx)
+                    : llvmType(typeFromIR(sym->type), *cg.ctx);
+            } else if (cg.auxSyms) {
+                for (const VarSym &vs : *cg.auxSyms) {
+                    if (vs.name == name ||
+                        mgl::air::lvalueStorageKey(vs) == name) {
+                        aggTy = vs.irType
+                            ? llvmTypeFromIR(vs.irType, *cg.ctx)
+                            : llvmType(vs.type, *cg.ctx);
+                        break;
+                    }
+                }
+            }
+        }
+        if (!aggTy && strcmp(name, "gl_ClipDistance") == 0) {
+            cg.lvalues[name] = defaultClipDistances(cg);
+            cg.usesClipDistance = true;
+            aggTy = cg.lvalues[name]->getType();
+        } else if (!aggTy && strcmp(name, "gl_CullDistance") == 0) {
+            cg.lvalues[name] = defaultCullDistances(cg);
+            cg.usesCullDistance = true;
+            aggTy = cg.lvalues[name]->getType();
+        } else if (!aggTy && strcmp(name, "gl_Position") == 0) {
+            aggTy = llvm::FixedVectorType::get(
+                llvm::Type::getFloatTy(*cg.ctx), 4);
+        } else if (!aggTy && strcmp(name, "gl_PointSize") == 0) {
+            aggTy = llvm::Type::getFloatTy(*cg.ctx);
+        }
+        if (!aggTy) {
+            cg.err = 1;
+            cg.errmsg = std::string("codegen: unknown lvalue '") + name + "'";
+            return false;
+        }
+        if (!cg.lvalues.count(name))
+            cg.lvalues[name] = llvm::UndefValue::get(aggTy);
+    }
+    MType lhsTy = exprType(cg, lhs, mod, locals);
+    val = coerceValueForLValue(cg, val, lhsTy);
+    llvm::Value *nv = updateIndexPath(cg, lhs, cg.lvalues[name], val, mod, locals);
+    if (!nv) return false;
+    cg.lvalues[name] = nv;
+    if (cg.outPtrs.count(name))
+        storeStageOut(cg, name, nv);
+    if (strcmp(name, "gl_Position") == 0) {
+        if (!cg.position.written) {
+            cg.position.name = name;
+            cg.position.type.scalar = MGLIR_SCALAR_FLOAT;
+            cg.position.type.vec = 4;
+            cg.position.kind = VarSym::OUTPUT;
+        }
+        cg.position.written = true;
+        storeStageOut(cg, name, nv);
+    }
+    if (cg.isTessControl &&
+        (!strcmp(name, "gl_TessLevelOuter") ||
+         !strcmp(name, "gl_TessLevelInner")))
+        flushTCSTessLevels(cg);
+    return true;
+}
+
 /* Buffer/UBO/SSBO/varValue/blockMemberChain live in air_resources.cpp (Phase 6.1). */
 
 
@@ -2258,113 +2630,13 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
         switch (e->u.unary.op) {
         case MGL_OP_INC:
         case MGL_OP_DEC: {
-            if (e->u.unary.operand->kind != MGL_EXPR_VAR_REF) {
-                /* SSBO member/index lvalues read-modify-write through the
-                 * device pointer; other non-variable forms stay
-                 * unsupported. */
-                const MGLIRSymbol *sb =
-                    ssboRootSym(e->u.unary.operand, mod);
-                if (!sb) {
-                    cg.err = 1;
-                    cg.errmsg =
-                        std::string("codegen: ++/-- requires a variable");
-                    return nullptr;
-                }
-                const MGLIRType *sty = nullptr;
-                llvm::Value *sp = ssboAddress(cg, e->u.unary.operand, sb,
-                                              mod, locals, &sty);
-                if (!sp) return nullptr;
-                llvm::Type *slt = llvmType(typeFromIR(sty), *cg.ctx);
-                llvm::Align salign(16);
-                if (auto *vt =
-                        llvm::dyn_cast<llvm::FixedVectorType>(slt)) {
-                    uint64_t w = vt->getElementCount().getFixedValue();
-                    if (w == 1) salign = llvm::Align(4);
-                    else if (w == 2) salign = llvm::Align(8);
-                } else if (slt->isFloatTy() || slt->isIntegerTy(32)) {
-                    salign = llvm::Align(4);
-                }
-                sp = cg.b->CreateBitCast(sp, slt->getPointerTo(1));
-                llvm::Value *cur =
-                    cg.b->CreateAlignedLoad(slt, sp, salign);
-                bool sfp = slt->isFPOrFPVectorTy();
-                llvm::Constant *sone = sfp
-                    ? llvm::ConstantFP::get(slt, 1.0)
-                    : llvm::ConstantInt::get(slt, 1);
-                llvm::Value *nv = (e->u.unary.op == MGL_OP_INC)
-                    ? (sfp ? cg.b->CreateFAdd(cur, sone)
-                           : cg.b->CreateAdd(cur, sone))
-                    : (sfp ? cg.b->CreateFSub(cur, sone)
-                           : cg.b->CreateSub(cur, sone));
-                cg.b->CreateAlignedStore(nv, sp, salign);
-                return e->u.unary.prefix ? nv : cur;
-            }
-            const char *name = e->u.unary.operand->u.var_ref.name;
-            auto it = cg.lvalues.find(name);
-            if (it == cg.lvalues.end()) {
-                /* Flattened anonymous SSBO members (`buffer B { int g_o0; };`
-                 * → global `g_o0`) are VAR_REFs with BUFFER quals, not SSA
-                 * locals.  RMW through the device pointer like member ++. */
-                if (const MGLIRSymbol *sb =
-                        ssboRootSym(e->u.unary.operand, mod)) {
-                    const MGLIRType *sty = nullptr;
-                    llvm::Value *sp = ssboAddress(cg, e->u.unary.operand, sb,
-                                                  mod, locals, &sty);
-                    if (!sp) return nullptr;
-                    llvm::Type *slt = llvmType(typeFromIR(sty), *cg.ctx);
-                    llvm::Align salign(16);
-                    if (auto *vt =
-                            llvm::dyn_cast<llvm::FixedVectorType>(slt)) {
-                        uint64_t w = vt->getElementCount().getFixedValue();
-                        if (w == 1) salign = llvm::Align(4);
-                        else if (w == 2) salign = llvm::Align(8);
-                    } else if (slt->isFloatTy() || slt->isIntegerTy(32)) {
-                        salign = llvm::Align(4);
-                    }
-                    sp = cg.b->CreateBitCast(sp, slt->getPointerTo(1));
-                    llvm::Value *cur =
-                        cg.b->CreateAlignedLoad(slt, sp, salign);
-                    bool sfp = slt->isFPOrFPVectorTy();
-                    llvm::Constant *sone = sfp
-                        ? llvm::ConstantFP::get(slt, 1.0)
-                        : llvm::ConstantInt::get(slt, 1);
-                    llvm::Value *nv = (e->u.unary.op == MGL_OP_INC)
-                        ? (sfp ? cg.b->CreateFAdd(cur, sone)
-                               : cg.b->CreateAdd(cur, sone))
-                        : (sfp ? cg.b->CreateFSub(cur, sone)
-                               : cg.b->CreateSub(cur, sone));
-                    cg.b->CreateAlignedStore(nv, sp, salign);
-                    return e->u.unary.prefix ? nv : cur;
-                }
-                cg.err = 1;
-                cg.errmsg = std::string("codegen: ++/-- on unknown variable '") +
-                            name + "'";
+            MType ot = exprType(cg, e->u.unary.operand, mod, locals);
+            llvm::Value *nv =
+                stepIncDec(cg, v, ot, e->u.unary.op == MGL_OP_INC);
+            if (!nv) return nullptr;
+            if (!emitLValueWrite(cg, e->u.unary.operand, nv, mod, locals))
                 return nullptr;
-            }
-            llvm::Value *cur = it->second;
-            llvm::Type *ty = cur->getType();
-            llvm::Type *elt = ty->isVectorTy()
-                ? llvm::cast<llvm::FixedVectorType>(ty)->getElementType()
-                : ty;
-            bool fp = elt->isFloatingPointTy();
-            llvm::Constant *one = fp
-                ? llvm::ConstantFP::get(elt, 1.0)
-                : llvm::ConstantInt::get(elt, 1);
-            if (ty->isVectorTy()) {
-                one = llvm::ConstantVector::getSplat(
-                    llvm::ElementCount::getFixed(
-                        (uint32_t)llvm::cast<llvm::FixedVectorType>(ty)
-                            ->getElementCount()
-                            .getFixedValue()),
-                    one);
-            }
-            llvm::Value *nv = (e->u.unary.op == MGL_OP_INC)
-                ? (fp ? cg.b->CreateFAdd(cur, one)
-                      : cg.b->CreateAdd(cur, one))
-                : (fp ? cg.b->CreateFSub(cur, one)
-                      : cg.b->CreateSub(cur, one));
-            cg.lvalues[name] = nv;
-            return e->u.unary.prefix ? nv : cur;
+            return e->u.unary.prefix ? nv : v;
         }
         case MGL_OP_ADD:
             return v;
@@ -2765,16 +3037,48 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                     cg, instName, lhs->u.member.field, VarSym::VARYING);
             if (member && !cg.isTessControl &&
                 member->location != UINT32_MAX) {
-                if (e->u.assign.op != MGL_OP_ASSIGN) {
-                    cg.err = 1;
-                    cg.errmsg = "codegen: compound interface-block member "
-                                "assignment unsupported";
-                    return nullptr;
-                }
                 llvm::Type *ty = llvmType(member->type, *cg.ctx);
+                const std::string mkey = mgl::air::lvalueStorageKey(*member);
+                if (e->u.assign.op != MGL_OP_ASSIGN) {
+                    uint32_t binop = 0;
+                    switch (e->u.assign.op) {
+                    case MGL_OP_ADD_ASSIGN: binop = MGL_OP_ADD; break;
+                    case MGL_OP_SUB_ASSIGN: binop = MGL_OP_SUB; break;
+                    case MGL_OP_MUL_ASSIGN: binop = MGL_OP_MUL; break;
+                    case MGL_OP_DIV_ASSIGN: binop = MGL_OP_DIV; break;
+                    case MGL_OP_MOD_ASSIGN: binop = MGL_OP_MOD; break;
+                    case MGL_OP_SHL_ASSIGN: binop = MGL_OP_SHL; break;
+                    case MGL_OP_SHR_ASSIGN: binop = MGL_OP_SHR; break;
+                    case MGL_OP_AND_ASSIGN: binop = MGL_OP_AND; break;
+                    case MGL_OP_OR_ASSIGN:  binop = MGL_OP_OR; break;
+                    case MGL_OP_XOR_ASSIGN: binop = MGL_OP_XOR; break;
+                    default: break;
+                    }
+                    if (!binop) {
+                        cg.err = 1;
+                        cg.errmsg = "codegen: compound interface-block member "
+                                    "assignment unsupported";
+                        return nullptr;
+                    }
+                    llvm::Value *old = cg.lvalues.count(mkey)
+                        ? cg.lvalues[mkey]
+                        : emitExpr(cg, lhs, mod, locals);
+                    if (!old) return nullptr;
+                    llvm::Value *res = emitMatrixBinOp(cg, binop, old, v);
+                    if (!res)
+                        res = emitNumericBinOp(
+                            cg, binop, old, rhsV, member->type,
+                            exprType(cg, e->u.assign.rhs, mod, locals));
+                    if (!res) {
+                        cg.err = 1;
+                        cg.errmsg = "codegen: compound interface-block member "
+                                    "assignment failed";
+                        return nullptr;
+                    }
+                    v = res;
+                }
                 if (v->getType() != ty)
                     v = coerceScalar(cg, v, member->type.scalar);
-                const std::string mkey = mgl::air::lvalueStorageKey(*member);
                 cg.lvalues[mkey] = v;
                 storeStageOut(cg, mkey.c_str(), v);
                 return v;

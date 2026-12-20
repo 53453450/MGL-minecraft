@@ -37,42 +37,150 @@
 namespace mgl {
 namespace air {
 
-/* cg.lvalues is keyed by name rather than scope, so a control-flow merge can
- * see different LLVM types for the same source identifier.  Keep every PHI
- * edge type-correct instead of letting LLVM assert while appending it.
- *
- * The substitution is a silent-wrong-value hazard, so it is counted and
- * reported: a mismatch here means an lvalue was rebound to another type
- * inside a branch, and the merged value is undefined on that edge. */
-static void addPhiIncoming(llvm::PHINode *phi, llvm::Value *value,
+/* cg.lvalues tracks scoped bindings via LexicalScopeGuard; a type mismatch on a
+ * PHI incoming edge now indicates a real codegen invariant violation, so fail
+ * closed instead of silently substituting undef. */
+static void addPhiIncoming(Codegen &cg, llvm::PHINode *phi, llvm::Value *value,
                            llvm::BasicBlock *bb) {
-    if (value->getType() != phi->getType()) {
-        static unsigned s_typeMismatchCount = 0u;
-        if (s_typeMismatchCount < 32u) {
-            const llvm::Type *want = phi->getType();
-            const llvm::Type *got = value->getType();
-            fprintf(stderr,
-                    "MGL WARNING: PHI incoming type mismatch in '%s' "
-                    "(want kind=%d bits=%llu, got kind=%d bits=%llu); "
-                    "substituting undef on this edge (hit=%u)\n",
-                    phi->getParent()->getParent()
-                        ? phi->getParent()->getParent()->getName().str().c_str()
-                        : "?",
-                    (int)want->getTypeID(),
-                    (unsigned long long)want->getPrimitiveSizeInBits(),
-                    (int)got->getTypeID(),
-                    (unsigned long long)got->getPrimitiveSizeInBits(),
-                    s_typeMismatchCount + 1u);
-            s_typeMismatchCount++;
-        }
-        value = llvm::UndefValue::get(phi->getType());
+    if (!value || value->getType() != phi->getType()) {
+        cg.err = 1;
+        cg.errmsg = std::string("codegen: PHI incoming type mismatch for '") +
+                    phi->getName().str() + "'";
+        return;
     }
     phi->addIncoming(value, bb);
+}
+
+static void recordScopeDecl(Codegen &cg, const MGLIRModule *mod,
+                            std::map<std::string, MType> *locals,
+                            const std::string &name) {
+    if (cg.scopes.empty())
+        return;
+    LexicalScope &sc = cg.scopes.back();
+    if (sc.shadowed.count(name))
+        return;
+    bool alreadyShadowed = false;
+    for (const auto &outer : cg.scopes) {
+        if (outer.shadowed.count(name)) {
+            alreadyShadowed = true;
+            break;
+        }
+    }
+    ScopeShadow sh;
+    if (locals) {
+        auto lit = locals->find(name);
+        if (lit != locals->end()) {
+            sh.hadLocal = true;
+            sh.localType = lit->second;
+        }
+    }
+    auto vit = cg.lvalues.find(name);
+    if (vit != cg.lvalues.end()) {
+        sh.hadLvalue = true;
+        sh.lvalue = vit->second;
+    }
+    auto amit = cg.arrayMem.find(name);
+    if (amit != cg.arrayMem.end()) {
+        sh.hadArrayMem = true;
+        sh.arrayMem = amit->second;
+    }
+    auto amtit = cg.arrayMemTypes.find(name);
+    if (amtit != cg.arrayMemTypes.end()) {
+        sh.hadArrayMemType = true;
+        sh.arrayMemType = amtit->second;
+    }
+    auto irit = cg.localIRTypes.find(name);
+    if (irit != cg.localIRTypes.end()) {
+        sh.hadLocalIRType = true;
+        sh.localIRType = irit->second;
+    }
+    const MGLIRSymbol *gsym = mod ? findSymbol(mod, name.c_str()) : nullptr;
+    if (gsym && !gsym->is_function && !alreadyShadowed) {
+        sh.shadowsGlobal = true;
+        if (sh.hadLvalue)
+            cg.lvalues[shadowedGlobalKey(name)] = sh.lvalue;
+    }
+    sc.shadowed[name] = sh;
+}
+
+struct LexicalScopeGuard {
+    Codegen &cg;
+    std::map<std::string, MType> *locals;
+    bool active = true;
+
+    LexicalScopeGuard(Codegen &c, std::map<std::string, MType> *l)
+        : cg(c), locals(l) {
+        cg.scopes.emplace_back();
+    }
+    void pop() {
+        if (!active) return;
+        active = false;
+        if (cg.scopes.empty()) return;
+        LexicalScope sc = std::move(cg.scopes.back());
+        cg.scopes.pop_back();
+        for (const auto &kv : sc.shadowed) {
+            const std::string &name = kv.first;
+            const ScopeShadow &sh = kv.second;
+            if (locals) {
+                if (sh.hadLocal) (*locals)[name] = sh.localType;
+                else locals->erase(name);
+            }
+            if (sh.shadowsGlobal) {
+                const std::string gkey = shadowedGlobalKey(name);
+                auto git = cg.lvalues.find(gkey);
+                if (git != cg.lvalues.end()) {
+                    cg.lvalues[name] = git->second;
+                    cg.lvalues.erase(git);
+                } else if (sh.hadLvalue) {
+                    cg.lvalues[name] = sh.lvalue;
+                } else {
+                    cg.lvalues.erase(name);
+                }
+            } else {
+                if (sh.hadLvalue) cg.lvalues[name] = sh.lvalue;
+                else cg.lvalues.erase(name);
+            }
+            if (sh.hadArrayMem) cg.arrayMem[name] = sh.arrayMem;
+            else cg.arrayMem.erase(name);
+            if (sh.hadArrayMemType) cg.arrayMemTypes[name] = sh.arrayMemType;
+            else cg.arrayMemTypes.erase(name);
+            if (sh.hadLocalIRType) cg.localIRTypes[name] = sh.localIRType;
+            else cg.localIRTypes.erase(name);
+        }
+    }
+    ~LexicalScopeGuard() { pop(); }
+};
+
+static std::map<std::string, llvm::Value *>
+snapshotLvaluesAtDepth(const Codegen &cg, size_t targetDepth) {
+    std::map<std::string, llvm::Value *> out = cg.lvalues;
+    for (size_t i = cg.scopes.size(); i > targetDepth; i--) {
+        const LexicalScope &sc = cg.scopes[i - 1];
+        for (const auto &kv : sc.shadowed) {
+            if (kv.second.shadowsGlobal) {
+                const std::string gkey = shadowedGlobalKey(kv.first);
+                auto git = out.find(gkey);
+                if (git != out.end()) {
+                    out[kv.first] = git->second;
+                    out.erase(git);
+                } else if (kv.second.hadLvalue) {
+                    out[kv.first] = kv.second.lvalue;
+                } else {
+                    out.erase(kv.first);
+                }
+            } else {
+                if (kv.second.hadLvalue) out[kv.first] = kv.second.lvalue;
+                else out.erase(kv.first);
+            }
+        }
+    }
+    return out;
 }
 
 static void emitCompound(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                          std::map<std::string, MType> *locals,
                          const AirStmtDeps &deps) {
+    LexicalScopeGuard scope(cg, locals);
     for (uint32_t i = 0; i < st->u.compound.count; i++)
         emitStmt(cg, st->u.compound.stmts[i], mod, locals, deps);
 }
@@ -184,6 +292,11 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
             if (!initVal) return;
             initScalar = deps.exprType(cg, d->init, mod, *locals).scalar;
         }
+        recordScopeDecl(cg, mod, locals, d->name);
+        cg.lvalues.erase(d->name);
+        cg.arrayMem.erase(d->name);
+        cg.arrayMemTypes.erase(d->name);
+        cg.localIRTypes.erase(d->name);
         (*locals)[d->name] = t;
         /* Track IR type for local structs so member ExtractValue can
          * resolve field indices (MType cannot represent structs). */
@@ -236,7 +349,7 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                 else
                     ty = llvmType(t, *cg.ctx);
                 if (ty)
-                    cg.lvalues[d->name] = llvm::UndefValue::get(ty);
+                    cg.lvalues[d->name] = llvm::Constant::getNullValue(ty);
             }
         }
         }
@@ -257,18 +370,19 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                 cg.inlining.inlineExitBB =
                     llvm::BasicBlock::Create(*cg.ctx, "inline.ret", cg.fn);
             if (v) {
+                if (cg.inlining.inlineRetHasScalar)
+                    v = coerceScalar(cg, v, cg.inlining.inlineRetScalar);
                 if (!cg.inlining.inlineRetPhi) {
                     cg.inlining.inlineRetPhi = llvm::PHINode::Create(
                         v->getType(), 4u, "inline.rval", cg.inlining.inlineExitBB);
                 }
-                addPhiIncoming(cg.inlining.inlineRetPhi, v, here);
+                addPhiIncoming(cg, cg.inlining.inlineRetPhi, v, here);
+                if (cg.err == 1) return;
                 cg.inlining.inlineRetVal = cg.inlining.inlineRetPhi;
             }
-            /* Snapshot the live values on this return edge.  The inline exit
-             * may join edges from inside a nested loop/if, where a merged
-             * value does not dominate the exit; the caller turns these
-             * snapshots into phis at inlineExitBB. */
-            cg.inlining.inlineExitSnaps.push_back({here, cg.lvalues});
+            /* Snapshot only values visible outside the helper's local scopes. */
+            cg.inlining.inlineExitSnaps.push_back(
+                {here, snapshotLvaluesAtDepth(cg, cg.inlining.inlineScopeDepth)});
             cg.b->CreateBr(cg.inlining.inlineExitBB);
             cg.err = 2;
             break;
@@ -320,7 +434,12 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
             /* Bare return; in a non-void stage function: assemble the
              * outputs (position / varyings / frag color) as at end of
              * body. */
-            cg.b->CreateRet(deps.assembleReturn(cg));
+            auto retLvalues = snapshotLvaluesAtDepth(cg, 0);
+            auto savedLvalues = std::move(cg.lvalues);
+            cg.lvalues = std::move(retLvalues);
+            llvm::Value *retAgg = deps.assembleReturn(cg);
+            cg.lvalues = std::move(savedLvalues);
+            cg.b->CreateRet(retAgg);
         }
         /* Stop emitting unreachable code. */
         cg.err = 2;
@@ -338,7 +457,12 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                                         cg.b->getVoidTy())
                 .getCallee());
         cg.b->CreateCall(df);
-        cg.b->CreateRet(deps.assembleReturn(cg));
+        auto retLvalues = snapshotLvaluesAtDepth(cg, 0);
+        auto savedLvalues = std::move(cg.lvalues);
+        cg.lvalues = std::move(retLvalues);
+        llvm::Value *retAgg = deps.assembleReturn(cg);
+        cg.lvalues = std::move(savedLvalues);
+        cg.b->CreateRet(retAgg);
         cg.err = 2;
         break;
     }
@@ -351,10 +475,13 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
         /* Constant condition: emit only the live branch. */
         if (auto *ci = llvm::dyn_cast<llvm::ConstantInt>(cond);
             ci && ci->getType()->isIntegerTy(1)) {
-            if (ci->getValue().getBoolValue())
+            if (ci->getValue().getBoolValue()) {
+                LexicalScopeGuard thenScope(cg, locals);
                 emitStmt(cg, st->u.ifs.then, mod, locals, deps);
-            else if (st->u.ifs.else_)
+            } else if (st->u.ifs.else_) {
+                LexicalScopeGuard elseScope(cg, locals);
                 emitStmt(cg, st->u.ifs.else_, mod, locals, deps);
+            }
             if (cg.err == 1) return;
             break;
         }
@@ -378,7 +505,10 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
         std::map<std::string, llvm::Value *> snap = cg.lvalues;
 
         cg.b->SetInsertPoint(bbThen);
-        emitStmt(cg, st->u.ifs.then, mod, locals, deps);
+        {
+            LexicalScopeGuard thenScope(cg, locals);
+            emitStmt(cg, st->u.ifs.then, mod, locals, deps);
+        }
         if (cg.err == 1) return;
         llvm::BasicBlock *thenTail = cg.b->GetInsertBlock();
         /* break/continue (and the switch-all-return path) open a fresh
@@ -412,7 +542,10 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
             cg.lvalues = snap;
             cg.err = 0;
             cg.b->SetInsertPoint(bbElse);
-            emitStmt(cg, st->u.ifs.else_, mod, locals, deps);
+            {
+                LexicalScopeGuard elseScope(cg, locals);
+                emitStmt(cg, st->u.ifs.else_, mod, locals, deps);
+            }
             if (cg.err == 1) return;
             llvm::BasicBlock *elseTail = cg.b->GetInsertBlock();
             bool elseRet = false;
@@ -436,21 +569,50 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                 cg.lvalues = thenL;
             } else {
                 cg.b->SetInsertPoint(bbMerge);
-                for (auto &kv : thenL) {
-                    auto it = elseL.find(kv.first);
-                    if (it == elseL.end()) continue; /* then-only decl */
-                    if (kv.second == it->second) continue;
-                    if (kv.second->getType() != it->second->getType())
-                        continue;
-                    llvm::PHINode *phi =
-                        cg.b->CreatePHI(kv.second->getType(), 2, kv.first);
-                    addPhiIncoming(phi, kv.second, thenTail);
-                    addPhiIncoming(phi, it->second, elseTail);
-                    cg.lvalues[kv.first] = phi;
+                std::set<std::string> allKeys;
+                for (const auto &kv : thenL) allKeys.insert(kv.first);
+                for (const auto &kv : elseL) allKeys.insert(kv.first);
+                std::map<std::string, llvm::Value *> mergedL;
+                for (const auto &k : allKeys) {
+                    auto tit = thenL.find(k);
+                    auto eit = elseL.find(k);
+                    if (tit != thenL.end() && eit != elseL.end()) {
+                        if (tit->second == eit->second) {
+                            mergedL[k] = tit->second;
+                            continue;
+                        }
+                        if (tit->second->getType() != eit->second->getType()) {
+                            cg.err = 1;
+                            cg.errmsg = std::string("codegen: PHI incoming type mismatch for '") + k + "'";
+                            return;
+                        }
+                        llvm::PHINode *phi =
+                            cg.b->CreatePHI(tit->second->getType(), 2, k);
+                        addPhiIncoming(cg, phi, tit->second, thenTail);
+                        addPhiIncoming(cg, phi, eit->second, elseTail);
+                        if (cg.err == 1) return;
+                        mergedL[k] = phi;
+                    } else if (tit != thenL.end()) {
+                        llvm::PHINode *phi =
+                            cg.b->CreatePHI(tit->second->getType(), 2, k);
+                        addPhiIncoming(cg, phi, tit->second, thenTail);
+                        addPhiIncoming(cg, phi,
+                                       llvm::UndefValue::get(tit->second->getType()),
+                                       elseTail);
+                        if (cg.err == 1) return;
+                        mergedL[k] = phi;
+                    } else {
+                        llvm::PHINode *phi =
+                            cg.b->CreatePHI(eit->second->getType(), 2, k);
+                        addPhiIncoming(cg, phi,
+                                       llvm::UndefValue::get(eit->second->getType()),
+                                       thenTail);
+                        addPhiIncoming(cg, phi, eit->second, elseTail);
+                        if (cg.err == 1) return;
+                        mergedL[k] = phi;
+                    }
                 }
-                for (auto &kv : elseL)
-                    if (!thenL.count(kv.first))
-                        cg.lvalues[kv.first] = kv.second;
+                cg.lvalues = std::move(mergedL);
             }
         } else if (thenRet) {
             /* Return in the then branch; fall-through path skipped. */
@@ -458,18 +620,26 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
         } else {
             /* No else: merge changed values with the fall-through. */
             cg.b->SetInsertPoint(bbMerge);
+            cg.lvalues = snap;
             for (auto &kv : thenL) {
                 auto it = snap.find(kv.first);
                 if (it != snap.end() && it->second == kv.second) continue;
+                if (it != snap.end() &&
+                    it->second->getType() != kv.second->getType()) {
+                    cg.err = 1;
+                    cg.errmsg = std::string("codegen: PHI incoming type mismatch for '") +
+                                kv.first + "'";
+                    return;
+                }
                 llvm::Value *fall =
-                    (it != snap.end() &&
-                     it->second->getType() == kv.second->getType())
+                    (it != snap.end())
                         ? it->second
                         : llvm::UndefValue::get(kv.second->getType());
                 llvm::PHINode *phi =
                     cg.b->CreatePHI(kv.second->getType(), 2, kv.first);
-                addPhiIncoming(phi, kv.second, thenTail);
-                addPhiIncoming(phi, fall, condBB);
+                addPhiIncoming(cg, phi, kv.second, thenTail);
+                addPhiIncoming(cg, phi, fall, condBB);
+                if (cg.err == 1) return;
                 cg.lvalues[kv.first] = phi;
             }
         }
@@ -480,31 +650,10 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
     case MGL_STMT_WHILE:
     case MGL_STMT_FOR:
     case MGL_STMT_DO_WHILE: {
-        /* GLSL for-init (`for (int i = …)`) is scoped to the loop.  Keep
-         * the names that existed before this statement so a later use of
-         * the same identifier (CTS `uniform mat3x2 i` after `for (int i)`)
-         * is not left bound to the loop integer. */
-        std::set<std::string> localsBefore;
-        if (st->kind == MGL_STMT_FOR && locals) {
-            for (const auto &kv : *locals)
-                localsBefore.insert(kv.first);
-        }
-        auto dropForInitLocals = [&]() {
-            if (st->kind != MGL_STMT_FOR || !locals)
-                return;
-            std::vector<std::string> drop;
-            for (const auto &kv : *locals) {
-                if (!localsBefore.count(kv.first))
-                    drop.push_back(kv.first);
-            }
-            for (const auto &n : drop) {
-                locals->erase(n);
-                cg.lvalues.erase(n);
-                cg.arrayMem.erase(n);
-                cg.arrayMemTypes.erase(n);
-                cg.localIRTypes.erase(n);
-            }
-        };
+        /* GLSL for-init (`for (int i = …)`) is scoped to the loop.  Use a
+         * lexical scope guard so shadowed outer variables are restored after
+         * the loop finishes (even when a nested block or break shadows). */
+        LexicalScopeGuard forScope(cg, locals);
         /* Unroll tiny constant for-loops of the form
          *   for (T i = 0; i < N; ++i) ...
          * with N <= 16.  CTS 420pack binding_*_array uses this pattern to
@@ -548,10 +697,11 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                 for (uint32_t k = 0; k < trip; k++) {
                     cg.lvalues[indName] = llvm::ConstantInt::get(
                         llvmType(indTy, *cg.ctx), k, /*isSigned=*/true);
+                    LexicalScopeGuard iterScope(cg, locals);
                     emitStmt(cg, st->u.loop.body, mod, locals, deps);
                     if (cg.err) return;
                 }
-                dropForInitLocals();
+                forScope.pop();
                 break;
             }
         }
@@ -589,69 +739,114 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                     names.push_back(kv.first);
         }
 
-        if (st->kind == MGL_STMT_DO_WHILE) {
-            llvm::BasicBlock *pre = cg.b->GetInsertBlock();
-            cg.b->CreateBr(bbBody);
-            cg.b->SetInsertPoint(bbBody);
-            for (auto &n : names) {
-                auto *p = cg.b->CreatePHI(cg.lvalues[n]->getType(), 2, n);
-                addPhiIncoming(p, cg.lvalues[n], pre);
-                lc.phis[n] = p;
-                cg.lvalues[n] = p;
-            }
-        } else {
-            llvm::BasicBlock *pre = cg.b->GetInsertBlock();
-            cg.b->CreateBr(bbCond);
-            cg.b->SetInsertPoint(bbCond);
-            for (auto &n : names) {
-                auto *p = cg.b->CreatePHI(cg.lvalues[n]->getType(), 2, n);
-                addPhiIncoming(p, cg.lvalues[n], pre);
-                lc.phis[n] = p;
-                cg.lvalues[n] = p;
-            }
+        llvm::BasicBlock *pre = cg.b->GetInsertBlock();
+        llvm::BasicBlock *headerBB =
+            st->kind == MGL_STMT_DO_WHILE ? bbBody : bbCond;
+        cg.b->CreateBr(headerBB);
+        cg.b->SetInsertPoint(headerBB);
+        for (auto &n : names) {
+            auto *p = cg.b->CreatePHI(cg.lvalues[n]->getType(), 2, n);
+            addPhiIncoming(cg, p, cg.lvalues[n], pre);
+            if (cg.err == 1) return;
+            lc.phis[n] = p;
+            cg.lvalues[n] = p;
         }
 
-        BreakCtx brk{bbEnd, {}};
+        lc.scopeDepth = cg.scopes.size();
+        BreakCtx brk{bbEnd, {}, cg.scopes.size()};
         cg.controlFlow.pushLoop(&lc, &brk);
+
+        auto addNewLoopGlobals = [&](bool tailReachesIncr,
+                                     const std::map<std::string, llvm::Value *> &tailVals) {
+            std::map<std::string, llvm::Type *> newTys;
+            if (tailReachesIncr) {
+                for (const auto &kv : tailVals)
+                    if (!lc.phis.count(kv.first))
+                        newTys[kv.first] = kv.second->getType();
+            }
+            for (const auto &cs : lc.contSnaps) {
+                for (const auto &kv : cs.second)
+                    if (!lc.phis.count(kv.first) && !newTys.count(kv.first))
+                        newTys[kv.first] = kv.second->getType();
+            }
+            for (const auto &kv : newTys) {
+                llvm::PHINode *hp = llvm::PHINode::Create(
+                    kv.second, 2, kv.first, &*headerBB->begin());
+                addPhiIncoming(cg, hp, llvm::UndefValue::get(kv.second), pre);
+                if (cg.err == 1) return;
+                lc.phis[kv.first] = hp;
+                names.push_back(kv.first);
+                if (st->kind != MGL_STMT_DO_WHILE)
+                    lc.condExitSnap[kv.first] = hp;
+            }
+        };
+
         if (st->kind == MGL_STMT_DO_WHILE) {
-            emitStmt(cg, st->u.whilex.body, mod, locals, deps);
+            {
+                LexicalScopeGuard bodyScope(cg, locals);
+                emitStmt(cg, st->u.whilex.body, mod, locals, deps);
+            }
             if (cg.err == 1) return;
             llvm::BasicBlock *tail = cg.b->GetInsertBlock();
-            if (!tail->getTerminator()) cg.b->CreateBr(bbIncr);
+            bool tailReachesIncr =
+                !tail->getTerminator() && !tail->hasNPredecessors(0);
+            if (!tail->getTerminator()) {
+                if (tailReachesIncr) cg.b->CreateBr(bbIncr);
+                else cg.b->CreateUnreachable();
+            }
+            addNewLoopGlobals(tailReachesIncr, cg.lvalues);
+            if (cg.err == 1) return;
             cg.b->SetInsertPoint(bbIncr);
-            for (auto &n : names) {
-                auto *p = cg.b->CreatePHI(cg.lvalues[n]->getType(),
-                                          1 + lc.contSnaps.size(), n);
-                bool isCont = false;
-                for (auto &cs : lc.contSnaps)
-                    if (cs.first == tail) { isCont = true; break; }
-                if (!isCont) addPhiIncoming(p, cg.lvalues[n], tail);
-                for (auto &cs : lc.contSnaps) {
-                    auto it = cs.second.find(n);
-                    addPhiIncoming(p, it != cs.second.end() ? it->second
-                                                         : cg.lvalues[n],
-                                   cs.first);
+            if (!tailReachesIncr && lc.contSnaps.empty()) {
+                cg.b->CreateUnreachable();
+                cg.b->SetInsertPoint(bbCond);
+                cg.b->CreateUnreachable();
+                lc.condExitBB = nullptr;
+            } else {
+                for (auto &n : names) {
+                    llvm::PHINode *hdr = lc.phis[n];
+                    unsigned nIn = (tailReachesIncr ? 1u : 0u) +
+                                   (unsigned)lc.contSnaps.size();
+                    auto *p = cg.b->CreatePHI(hdr->getType(), nIn, n);
+                    bool isCont = false;
+                    for (auto &cs : lc.contSnaps)
+                        if (cs.first == tail) { isCont = true; break; }
+                    if (tailReachesIncr && !isCont) {
+                        auto tit = cg.lvalues.find(n);
+                        addPhiIncoming(cg, p,
+                                       tit != cg.lvalues.end() ? tit->second : hdr,
+                                       tail);
+                    }
+                    for (auto &cs : lc.contSnaps) {
+                        auto it = cs.second.find(n);
+                        addPhiIncoming(cg, p,
+                                       it != cs.second.end() ? it->second : hdr,
+                                       cs.first);
+                    }
+                    if (cg.err == 1) return;
+                    cg.lvalues[n] = p;
                 }
-                cg.lvalues[n] = p;
+                cg.b->CreateBr(bbCond);
+                cg.b->SetInsertPoint(bbCond);
+                llvm::Value *cond =
+                    deps.emitExpr(cg, st->u.whilex.cond, mod, *locals);
+                if (cg.err) return;
+                if (!cond->getType()->isIntegerTy(1)) {
+                    cg.err = 1;
+                    cg.errmsg = "codegen: do-while condition must be a scalar bool";
+                    return;
+                }
+                for (auto &n : names)
+                    lc.condExitSnap[n] = cg.lvalues[n];
+                lc.condExitBB =
+                    llvm::BasicBlock::Create(*cg.ctx, "loop.cond.exit", cg.fn);
+                for (auto &kv : lc.phis)
+                    addPhiIncoming(cg, kv.second, cg.lvalues[kv.first], bbCond);
+                if (cg.err == 1) return;
+                cg.b->CreateCondBr(cond, bbBody, lc.condExitBB);
+                cg.b->SetInsertPoint(lc.condExitBB);
+                cg.b->CreateBr(bbEnd);
             }
-            cg.b->CreateBr(bbCond);
-            cg.b->SetInsertPoint(bbCond);
-            llvm::Value *cond = deps.emitExpr(cg, st->u.whilex.cond, mod, *locals);
-            if (cg.err) return;
-            if (!cond->getType()->isIntegerTy(1)) {
-                cg.err = 1;
-                cg.errmsg = "codegen: do-while condition must be a scalar bool";
-                return;
-            }
-            for (auto &n : names)
-                lc.condExitSnap[n] = cg.lvalues[n];
-            lc.condExitBB =
-                llvm::BasicBlock::Create(*cg.ctx, "loop.cond.exit", cg.fn);
-            for (auto &kv : lc.phis)
-                addPhiIncoming(kv.second, cg.lvalues[kv.first], bbCond);
-            cg.b->CreateCondBr(cond, bbBody, lc.condExitBB);
-            cg.b->SetInsertPoint(lc.condExitBB);
-            cg.b->CreateBr(bbEnd);
         } else {
             llvm::Value *cond = st->kind == MGL_STMT_FOR
                 ? (st->u.loop.cond ? deps.emitExpr(cg, st->u.loop.cond, mod,
@@ -696,65 +891,121 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                 cg.b->CreateBr(bbBody);
             }
             if (!bodyDead) {
-            cg.b->SetInsertPoint(bbBody);
-            emitStmt(cg, st->kind == MGL_STMT_FOR ? st->u.loop.body
-                                                  : st->u.whilex.body,
-                     mod, locals, deps);
-            if (cg.err == 1) return;
-            llvm::BasicBlock *tail = cg.b->GetInsertBlock();
-            if (!tail->getTerminator()) cg.b->CreateBr(bbIncr);
-            cg.b->SetInsertPoint(bbIncr);
-            /* Merge the values carried by the body tail and any continue
-             * snapshots before running the for-loop increment, so the
-             * condition phi keeps a single back-edge block. */
-            for (auto &n : names) {
-                auto *p = cg.b->CreatePHI(cg.lvalues[n]->getType(),
-                                          1 + lc.contSnaps.size(), n);
-                bool isCont = false;
-                for (auto &cs : lc.contSnaps)
-                    if (cs.first == tail) { isCont = true; break; }
-                if (!isCont) addPhiIncoming(p, cg.lvalues[n], tail);
-                for (auto &cs : lc.contSnaps) {
-                    auto it = cs.second.find(n);
-                    addPhiIncoming(p, it != cs.second.end() ? it->second
-                                                         : cg.lvalues[n],
-                                   cs.first);
+                cg.b->SetInsertPoint(bbBody);
+                {
+                    LexicalScopeGuard bodyScope(cg, locals);
+                    emitStmt(cg, st->kind == MGL_STMT_FOR ? st->u.loop.body
+                                                          : st->u.whilex.body,
+                             mod, locals, deps);
                 }
-                cg.lvalues[n] = p;
-            }
-            if (st->kind == MGL_STMT_FOR && st->u.loop.incr) {
-                deps.emitExpr(cg, st->u.loop.incr, mod, *locals);
                 if (cg.err == 1) return;
-            }
-            for (auto &kv : lc.phis)
-                addPhiIncoming(kv.second, cg.lvalues[kv.first], bbIncr);
-            cg.b->CreateBr(bbCond);
+                llvm::BasicBlock *tail = cg.b->GetInsertBlock();
+                bool tailReachesIncr =
+                    !tail->getTerminator() && !tail->hasNPredecessors(0);
+                if (!tail->getTerminator()) {
+                    if (tailReachesIncr) cg.b->CreateBr(bbIncr);
+                    else cg.b->CreateUnreachable();
+                }
+                addNewLoopGlobals(tailReachesIncr, cg.lvalues);
+                if (cg.err == 1) return;
+                cg.b->SetInsertPoint(bbIncr);
+                if (!tailReachesIncr && lc.contSnaps.empty()) {
+                    cg.b->CreateUnreachable();
+                } else {
+                    /* Merge the values carried by the body tail and any continue
+                     * snapshots before running the for-loop increment, so the
+                     * condition phi keeps a single back-edge block. */
+                    for (auto &n : names) {
+                        llvm::PHINode *hdr = lc.phis[n];
+                        unsigned nIn = (tailReachesIncr ? 1u : 0u) +
+                                       (unsigned)lc.contSnaps.size();
+                        auto *p = cg.b->CreatePHI(hdr->getType(), nIn, n);
+                        bool isCont = false;
+                        for (auto &cs : lc.contSnaps)
+                            if (cs.first == tail) { isCont = true; break; }
+                        if (tailReachesIncr && !isCont) {
+                            auto tit = cg.lvalues.find(n);
+                            addPhiIncoming(cg, p,
+                                           tit != cg.lvalues.end() ? tit->second : hdr,
+                                           tail);
+                        }
+                        for (auto &cs : lc.contSnaps) {
+                            auto it = cs.second.find(n);
+                            addPhiIncoming(cg, p,
+                                           it != cs.second.end() ? it->second : hdr,
+                                           cs.first);
+                        }
+                        if (cg.err == 1) return;
+                        cg.lvalues[n] = p;
+                    }
+                    if (st->kind == MGL_STMT_FOR && st->u.loop.incr) {
+                        deps.emitExpr(cg, st->u.loop.incr, mod, *locals);
+                        if (cg.err == 1) return;
+                    }
+                    for (auto &kv : lc.phis)
+                        addPhiIncoming(cg, kv.second, cg.lvalues[kv.first], bbIncr);
+                    if (cg.err == 1) return;
+                    cg.b->CreateBr(bbCond);
+                }
             }
         }
         cg.controlFlow.popLoop();
 
+        if (bbEnd->hasNPredecessors(0)) {
+            cg.b->SetInsertPoint(bbEnd);
+            cg.b->CreateUnreachable();
+            forScope.pop();
+            if (cg.err == 0)
+                cg.b->SetInsertPoint(
+                    llvm::BasicBlock::Create(*cg.ctx, "dead", cg.fn));
+            break;
+        }
         cg.b->SetInsertPoint(bbEnd);
-        for (auto &n : names) {
-            llvm::Value *v = st->kind == MGL_STMT_DO_WHILE
-                                 ? cg.lvalues[n]
-                                 : lc.phis[n];
+        std::vector<std::string> endNames = names;
+        std::set<std::string> seenEnd(endNames.begin(), endNames.end());
+        for (const auto &bs : brk.snaps) {
+            for (const auto &kv : bs.second) {
+                if (seenEnd.insert(kv.first).second)
+                    endNames.push_back(kv.first);
+            }
+        }
+        for (auto &n : endNames) {
+            llvm::Type *vty = nullptr;
+            llvm::Value *v = nullptr;
+            auto pit = lc.phis.find(n);
+            if (pit != lc.phis.end()) {
+                v = st->kind == MGL_STMT_DO_WHILE ? cg.lvalues[n] : pit->second;
+                vty = v->getType();
+            } else {
+                for (const auto &bs : brk.snaps) {
+                    auto bit = bs.second.find(n);
+                    if (bit != bs.second.end()) {
+                        vty = bit->second->getType();
+                        break;
+                    }
+                }
+                if (!vty) continue;
+                v = llvm::UndefValue::get(vty);
+            }
             unsigned nIn = (unsigned)brk.snaps.size() +
                            (lc.condExitBB ? 1u : 0u);
-            llvm::PHINode *e =
-                cg.b->CreatePHI(v->getType(), nIn, n);
+            llvm::PHINode *e = cg.b->CreatePHI(vty, nIn, n);
             if (lc.condExitBB) {
                 auto it = lc.condExitSnap.find(n);
-                addPhiIncoming(e, it != lc.condExitSnap.end() ? it->second : v,
+                addPhiIncoming(cg, e,
+                               it != lc.condExitSnap.end() ? it->second : v,
                                lc.condExitBB);
             }
             for (auto &bs : brk.snaps) {
                 auto it = bs.second.find(n);
-                addPhiIncoming(e, it != bs.second.end() ? it->second : v,
+                addPhiIncoming(cg, e,
+                               it != bs.second.end() ? it->second : v,
                                bs.first);
             }
+            if (cg.err == 1) return;
             cg.lvalues[n] = e;
         }
-        dropForInitLocals();
+        forScope.pop();
         break;
     }
     case MGL_STMT_SWITCH: {
@@ -819,7 +1070,8 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
             seg.entry =
                 llvm::BasicBlock::Create(*cg.ctx, "switch.case", cg.fn);
 
-        BreakCtx brk{bbEnd, {}};
+        BreakCtx brk{bbEnd, {}, cg.scopes.size()};
+        LexicalScopeGuard switchScope(cg, locals);
         cg.controlFlow.pushBreak(&brk);
 
         /* Constant condition: emit only the matching segment (or the
@@ -889,6 +1141,7 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                 cg.b->SetInsertPoint(ip);
             }
             cg.controlFlow.popBreak();
+            switchScope.pop();
             if (switchExitUnreachable(bbEnd)) {
                 /* Every segment returned: code after the switch cannot run, so
                  * keep the running values instead of merging.  bbEnd is still
@@ -910,23 +1163,54 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                 break;
             }
             cg.b->SetInsertPoint(bbEnd);
-            for (auto &kv : snap) {
-                llvm::Value *v = kv.second;
+            std::set<std::string> mergeNamesC;
+            for (const auto &kv : snap) mergeNamesC.insert(kv.first);
+            if (lastTail)
+                for (const auto &kv : cg.lvalues) mergeNamesC.insert(kv.first);
+            for (const auto &bs : brk.snaps)
+                for (const auto &kv : bs.second) mergeNamesC.insert(kv.first);
+            for (const auto &name : mergeNamesC) {
+                llvm::Value *v = nullptr;
+                auto sit = snap.find(name);
+                if (sit != snap.end()) {
+                    v = sit->second;
+                } else {
+                    llvm::Type *ty = nullptr;
+                    if (lastTail) {
+                        auto lit = cg.lvalues.find(name);
+                        if (lit != cg.lvalues.end()) ty = lit->second->getType();
+                    }
+                    if (!ty) {
+                        for (const auto &bs : brk.snaps) {
+                            auto bit = bs.second.find(name);
+                            if (bit != bs.second.end()) {
+                                ty = bit->second->getType();
+                                break;
+                            }
+                        }
+                    }
+                    if (!ty) continue;
+                    v = llvm::UndefValue::get(ty);
+                }
                 llvm::PHINode *e = cg.b->CreatePHI(
-                    v->getType(), 1 + brk.snaps.size() +
-                                      (lastTail ? 1 : 0) +
-                                      (noMatch ? 1 : 0),
-                    kv.first);
+                    v->getType(), (unsigned)brk.snaps.size() +
+                                      (lastTail ? 1u : 0u) +
+                                      (noMatch ? 1u : 0u),
+                    name);
                 if (noMatch)
-                    addPhiIncoming(e, v, noMatch);
-                if (lastTail)
-                    addPhiIncoming(e, cg.lvalues[kv.first], lastTail);
+                    addPhiIncoming(cg, e, v, noMatch);
+                if (lastTail) {
+                    auto lit = cg.lvalues.find(name);
+                    addPhiIncoming(cg, e, lit != cg.lvalues.end() ? lit->second : v,
+                                   lastTail);
+                }
                 for (auto &bs : brk.snaps) {
-                    auto it = bs.second.find(kv.first);
-                    addPhiIncoming(e, it != bs.second.end() ? it->second : v,
+                    auto it = bs.second.find(name);
+                    addPhiIncoming(cg, e, it != bs.second.end() ? it->second : v,
                                    bs.first);
                 }
-                cg.lvalues[kv.first] = e;
+                if (cg.err == 1) return;
+                cg.lvalues[name] = e;
             }
             cg.err = savedErr;
             break;
@@ -984,9 +1268,10 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                         disp->getType(), 2u, kv.first, segs[i].entry);
                     for (llvm::BasicBlock *pred :
                          llvm::predecessors(segs[i].entry)) {
-                        addPhiIncoming(phi,
+                        addPhiIncoming(cg, phi,
                             pred == fallFrom ? fall : disp, pred);
                     }
+                    if (cg.err == 1) return;
                     cg.lvalues[kv.first] = phi;
                 }
                 for (const auto &kv : fallVals) {
@@ -1021,6 +1306,7 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
             }
         }
         cg.controlFlow.popBreak();
+        switchScope.pop();
 
         if (switchExitUnreachable(bbEnd)) {
             /* Every segment returned: see the constant-condition path above
@@ -1042,35 +1328,53 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
          * never written. */
         std::set<std::string> mergeNames;
         for (auto &kv : snap) mergeNames.insert(kv.first);
-        for (auto &kv : cg.lvalues) mergeNames.insert(kv.first);
+        if (lastTail)
+            for (auto &kv : cg.lvalues) mergeNames.insert(kv.first);
+        for (const auto &bs : brk.snaps)
+            for (const auto &kv : bs.second) mergeNames.insert(kv.first);
         for (const auto &name : mergeNames) {
             llvm::Value *v = nullptr;
             auto sit = snap.find(name);
             if (sit != snap.end()) {
                 v = sit->second;
             } else {
-                auto lit = cg.lvalues.find(name);
-                v = lit != cg.lvalues.end()
-                        ? llvm::UndefValue::get(lit->second->getType())
-                        : llvm::UndefValue::get(
-                              llvm::Type::getVoidTy(*cg.ctx));
+                llvm::Type *ty = nullptr;
+                if (lastTail) {
+                    auto lit = cg.lvalues.find(name);
+                    if (lit != cg.lvalues.end()) ty = lit->second->getType();
+                }
+                if (!ty) {
+                    for (const auto &bs : brk.snaps) {
+                        auto bit = bs.second.find(name);
+                        if (bit != bs.second.end()) {
+                            ty = bit->second->getType();
+                            break;
+                        }
+                    }
+                }
+                if (!ty) continue;
+                v = llvm::UndefValue::get(ty);
             }
             llvm::PHINode *e = cg.b->CreatePHI(
                 v->getType(),
-                1 + brk.snaps.size() + (lastTail ? 1 : 0) +
-                    (defEntry ? 0 : 1),
+                (unsigned)brk.snaps.size() + (lastTail ? 1u : 0u) +
+                    (defEntry ? 0u : 1u),
                 name);
             /* No default label: the last check block falls through to
              * the exit carrying the entry values. */
             if (!defEntry)
-                addPhiIncoming(e, v, check);
-            if (lastTail)
-                addPhiIncoming(e, cg.lvalues[name], lastTail);
+                addPhiIncoming(cg, e, v, check);
+            if (lastTail) {
+                auto lit = cg.lvalues.find(name);
+                addPhiIncoming(cg, e, lit != cg.lvalues.end() ? lit->second : v,
+                               lastTail);
+            }
             for (auto &bs : brk.snaps) {
                 auto it = bs.second.find(name);
-                addPhiIncoming(e, it != bs.second.end() ? it->second : v,
+                addPhiIncoming(cg, e, it != bs.second.end() ? it->second : v,
                                bs.first);
             }
+            if (cg.err == 1) return;
             cg.lvalues[name] = e;
         }
         cg.err = savedErr;
@@ -1085,10 +1389,9 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                 cg.errmsg = "codegen: break outside of a loop or switch";
                 return;
             }
-            std::map<std::string, llvm::Value *> snapB;
-            for (auto &kv : cg.lvalues)
-                snapB[kv.first] = kv.second;
-            bc->snaps.push_back({cg.b->GetInsertBlock(), snapB});
+            bc->snaps.push_back(
+                {cg.b->GetInsertBlock(),
+                 snapshotLvaluesAtDepth(cg, bc->scopeDepth)});
             cg.b->CreateBr(bc->endBB);
         } else {
             LoopCtx *lc = cg.controlFlow.currentLoop();
@@ -1097,16 +1400,18 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                 cg.errmsg = "codegen: continue outside of a loop";
                 return;
             }
+            auto snap = snapshotLvaluesAtDepth(cg, lc->scopeDepth);
             if (lc->incrBB) {
-                std::map<std::string, llvm::Value *> snap;
-                for (auto &kv : lc->phis)
-                    snap[kv.first] = cg.lvalues[kv.first];
-                lc->contSnaps.push_back({cg.b->GetInsertBlock(), snap});
+                lc->contSnaps.push_back({cg.b->GetInsertBlock(), std::move(snap)});
                 cg.b->CreateBr(lc->incrBB);
             } else {
-                for (auto &kv : lc->phis)
-                    addPhiIncoming(kv.second, cg.lvalues[kv.first],
-                                           cg.b->GetInsertBlock());
+                for (auto &kv : lc->phis) {
+                    auto sit = snap.find(kv.first);
+                    addPhiIncoming(cg, kv.second,
+                                   sit != snap.end() ? sit->second : kv.second,
+                                   cg.b->GetInsertBlock());
+                }
+                if (cg.err == 1) return;
                 cg.b->CreateBr(lc->condBB);
             }
         }

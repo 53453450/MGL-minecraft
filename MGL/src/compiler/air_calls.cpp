@@ -809,6 +809,35 @@ bool emitCallConstructors(
                 }
                 return (*out = arr, true);
             }
+            if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(s->getType())) {
+                /* GLSL 4.60 §5.4.2: matCxR(vecN) packs components in
+                 * column-major order. */
+                MGLIRScalar srcScalar =
+                    exprType(cg, e->u.call.args[0], mod, locals).scalar;
+                uint32_t sn = (uint32_t)vt->getNumElements();
+                uint32_t idx = 0;
+                for (uint32_t c = 0; c < mcols; c++) {
+                    llvm::Value *col = llvm::UndefValue::get(colTy);
+                    for (uint32_t r = 0; r < mrows; r++, idx++) {
+                        llvm::Value *x = (idx < sn)
+                            ? coerceScalar(
+                                  cg,
+                                  cg.b->CreateExtractElement(
+                                      s,
+                                      llvm::ConstantInt::get(
+                                          llvm::Type::getInt32Ty(*cg.ctx),
+                                          idx)),
+                                  melt, srcScalar)
+                            : (llvm::Value *)matZero();
+                        col = cg.b->CreateInsertElement(
+                            col, x,
+                            llvm::ConstantInt::get(
+                                llvm::Type::getInt32Ty(*cg.ctx), r));
+                    }
+                    arr = cg.b->CreateInsertValue(arr, col, c);
+                }
+                return (*out = arr, true);
+            }
             /* matN(f): diagonal scale. */
             s = coerceScalar(cg, s, melt);
             for (uint32_t c = 0; c < mcols; c++) {
@@ -1524,50 +1553,39 @@ bool emitCallUserFunction(
             if (dit != cg.userFnDecls->end() && dit->second &&
                 dit->second->body) {
                 MGLDecl *fd = dit->second;
-                std::map<std::string, MType> ilocals = locals;
-                std::map<std::string, llvm::Value *> saved;
-                std::map<std::string, const MGLIRType *> savedIR;
-                /* Caller array allocas (arrayMem) outrank lvalues in
-                 * varValue.  Hide them while a same-named param is
-                 * bound so isOk(vec3 a,…) is not read as main's
-                 * float[3] a (CTS arrays.unnamed_parameter.*_fragment). */
-                std::map<std::string, llvm::Value *> savedArrMem;
-                std::map<std::string, llvm::Type *> savedArrMemTypes;
-                std::map<std::string, llvm::Value *> savedTexVals;
-                std::map<std::string, llvm::Value *> savedSmpVals;
-                std::map<std::string, const MGLIRType *> savedSmpIR;
-                std::vector<std::string> boundSamplerParams;
-                /* Inner decls (CTS `bool result` vs caller `vec4 result`)
-                 * must not clobber the caller's SSA map. */
-                std::map<std::string, llvm::Value *> callerLvalues =
-                    cg.lvalues;
-                std::map<std::string, const MGLIRType *> callerIR =
-                    cg.localIRTypes;
-                std::set<std::string> wroteBack;
-                std::set<std::string> localsBeforeCall;
-                for (const auto &kv : ilocals)
-                    localsBeforeCall.insert(kv.first);
+                /* Step 1: evaluate all arguments in the caller's scope before
+                 * touching cg.lvalues / cg.arrayMem / cg.resources / cg.scopes. */
+                struct EvalParamArg {
+                    MType pt;
+                    llvm::Value *val = nullptr;
+                    bool isSampler = false;
+                    llvm::Value *smpVal = nullptr;
+                    const MGLIRType *smpIR = nullptr;
+                };
+                std::vector<EvalParamArg> evalArgs(fd->param_count);
                 for (uint32_t a = 0; a < fd->param_count &&
                                     a < e->u.call.arg_count; a++) {
                     MGLDecl *pd = fd->params[a];
                     if (!pd || !pd->name) continue;
-                    MType pt;
-                    pt.scalar = astBaseToIRScalar(pd->type ? pd->type->base
-                                                            : MGL_AST_TYPE_FLOAT);
+                    EvalParamArg &ea = evalArgs[a];
+                    ea.pt.scalar = astBaseToIRScalar(pd->type ? pd->type->base
+                                                              : MGL_AST_TYPE_FLOAT);
                     if (pd->type && pd->type->vec_size)
-                        pt.vec = pd->type->vec_size;
+                        ea.pt.vec = pd->type->vec_size;
                     if (pd->type && pd->type->mat_cols > 1) {
-                        pt.cols = pd->type->mat_cols;
-                        pt.rows = pd->type->mat_rows;
+                        ea.pt.cols = pd->type->mat_cols;
+                        ea.pt.rows = pd->type->mat_rows;
                     }
                     if (pd->array_count > 0 && pd->array_dims)
-                        pt.arr = pd->array_dims[0];
-                    /* An `out`-only parameter never reads its argument, and
-                     * evaluating one that is an interface-block member used to
-                     * fail with "codegen: invalid swizzle" (the member was
-                     * parsed as a swizzle on a block instance).  Bind an undef
-                     * of the parameter's own type instead; the writeback below
-                     * stores through the flattened member symbol. */
+                        ea.pt.arr = pd->array_dims[0];
+                    /* An `out`-only parameter may be an interface-block member
+                     * that cannot be evaluated as an rvalue (used to fail with
+                     * "codegen: invalid swizzle"), OR a caller-initialized
+                     * local that a shader leaves unwritten on some paths
+                     * (BSL/Insanity `GetMaterials`/`GetLighting`).  Preserve a
+                     * readable matching caller variable when available, and
+                     * otherwise fall back to zero — never UndefValue, which
+                     * folds fast-math terrain lighting/texturing to vec3(0). */
                     const bool out_only =
                         (pd->qualifiers & MGL_AST_Q_OUT) &&
                         !(pd->qualifiers & MGL_AST_Q_IN) &&
@@ -1575,35 +1593,206 @@ bool emitCallUserFunction(
                         pd->type->base != MGL_AST_TYPE_STRUCT &&
                         pd->type->base != MGL_AST_TYPE_SAMPLER &&
                         pd->type->base != MGL_AST_TYPE_IMAGE &&
-                        !pt.isArray();
-                    llvm::Value *av = out_only
-                        ? llvm::UndefValue::get(llvmType(pt, *cg.ctx))
-                        : emitExpr(cg, e->u.call.args[a], mod, locals);
+                        !ea.pt.isArray();
+                    llvm::Value *av = nullptr;
+                    if (out_only) {
+                        llvm::Type *dstTy = llvmType(ea.pt, *cg.ctx);
+                        const MGLExpr *argExpr = e->u.call.args[a];
+                        if (argExpr && argExpr->kind == MGL_EXPR_VAR_REF &&
+                            argExpr->u.var_ref.name) {
+                            auto vit = cg.lvalues.find(argExpr->u.var_ref.name);
+                            if (vit != cg.lvalues.end() && vit->second &&
+                                vit->second->getType() == dstTy) {
+                                av = vit->second;
+                            }
+                        }
+                        if (!av) {
+                            av = llvm::Constant::getNullValue(dstTy);
+                        }
+                    } else {
+                        av = emitExpr(cg, e->u.call.args[a], mod, locals);
+                    }
                     if (!av) return true;
                     if (pd->type &&
                         pd->type->base != MGL_AST_TYPE_STRUCT &&
                         pd->type->base != MGL_AST_TYPE_SAMPLER &&
                         pd->type->base != MGL_AST_TYPE_IMAGE &&
-                        !pt.isArray())
-                        av = coerceScalar(cg, av, pt.scalar);
-                    if (cg.lvalues.count(pd->name))
-                        saved[pd->name] = cg.lvalues[pd->name];
-                    cg.lvalues[pd->name] = av;
-                    ilocals[pd->name] = pt;
-                    if (cg.arrayMem.count(pd->name)) {
-                        savedArrMem[pd->name] = cg.arrayMem[pd->name];
-                        cg.arrayMem.erase(pd->name);
-                    }
-                    if (cg.arrayMemTypes.count(pd->name)) {
-                        savedArrMemTypes[pd->name] =
-                            cg.arrayMemTypes[pd->name];
-                        cg.arrayMemTypes.erase(pd->name);
-                    }
+                        !ea.pt.isArray())
+                        av = coerceScalar(cg, av, ea.pt.scalar);
+                    ea.val = av;
                     if (pd->type &&
                         pd->type->base == MGL_AST_TYPE_SAMPLER) {
+                        ea.isSampler = true;
                         std::string argPath;
                         const bool hasPath = resolveSamplerAccessName(
                             e->u.call.args[a], &argPath);
+                        if (hasPath) {
+                            auto asv = cg.resources.smpValues.find(argPath);
+                            if (asv != cg.resources.smpValues.end())
+                                ea.smpVal = asv->second;
+                            auto asi =
+                                cg.resources.samplerIRTypes.find(argPath);
+                            if (asi != cg.resources.samplerIRTypes.end())
+                                ea.smpIR = asi->second;
+                        }
+                        if (!ea.smpIR && chosen && chosen->param_types &&
+                            a < chosen->param_count)
+                            ea.smpIR = chosen->param_types[a];
+                        if (!ea.smpIR)
+                            ea.smpIR =
+                                exprIRType(cg, e->u.call.args[a], mod, locals);
+                    }
+                }
+
+                /* Step 2: isolate caller locals and lexical scopes so the
+                 * callee sees only unshadowed file-scope globals and its own
+                 * parameters. */
+                auto isSharedAcrossCall = [&](const std::string &n) {
+                    const MGLIRSymbol *s = findSymbol(mod, n.c_str());
+                    if (s && !s->is_function) return true;
+                    /* Stage I/O builtins are not IR symbols but must
+                     * keep helper writes (CTS fragdepth.write_in_function). */
+                    return n == "gl_FragDepth" || n == "gl_FragColor" ||
+                           n == "gl_SampleMask" || n == "gl_Position" ||
+                           n == "gl_PointSize" || n == "gl_Layer" ||
+                           n == "gl_ViewportIndex" ||
+                           n == "gl_ClipDistance" ||
+                           n == "gl_CullDistance" ||
+                           n == "gl_TessLevelOuter" ||
+                           n == "gl_TessLevelInner";
+                };
+                std::map<std::string, MType> ilocals;
+                std::map<std::string, llvm::Value *> savedCallerLvalues;
+                std::map<std::string, const MGLIRType *> savedCallerIR;
+                std::map<std::string, llvm::Value *> savedCallerArrMem;
+                std::map<std::string, llvm::Type *> savedCallerArrMemTypes;
+                std::set<std::string> hiddenCallerLocals;
+                std::map<std::string, size_t> shadowedGlobalScopeIdx;
+                std::map<std::string, llvm::Value *> savedShadowedGlobals;
+                std::map<std::string, llvm::Value *> callerLvalues =
+                    cg.lvalues;
+                std::map<std::string, const MGLIRType *> callerIR =
+                    cg.localIRTypes;
+
+                for (const auto &kv : locals) {
+                    const std::string &k = kv.first;
+                    bool inScopeShadow = false;
+                    size_t outerIdx = 0;
+                    for (size_t si = 0; si < cg.scopes.size(); si++) {
+                        if (cg.scopes[si].shadowed.count(k)) {
+                            inScopeShadow = true;
+                            outerIdx = si;
+                            break;
+                        }
+                    }
+                    const MGLIRSymbol *gsym = findSymbol(mod, k.c_str());
+                    const bool isGlobalSym = (gsym && !gsym->is_function);
+                    if (isGlobalSym && !inScopeShadow) {
+                        ilocals[k] = kv.second;
+                        continue;
+                    }
+                    hiddenCallerLocals.insert(k);
+                    auto vit = cg.lvalues.find(k);
+                    if (vit != cg.lvalues.end()) {
+                        savedCallerLvalues[k] = vit->second;
+                        cg.lvalues.erase(vit);
+                    }
+                    auto irit = cg.localIRTypes.find(k);
+                    if (irit != cg.localIRTypes.end()) {
+                        savedCallerIR[k] = irit->second;
+                        cg.localIRTypes.erase(irit);
+                    }
+                    auto amit = cg.arrayMem.find(k);
+                    if (amit != cg.arrayMem.end()) {
+                        savedCallerArrMem[k] = amit->second;
+                        cg.arrayMem.erase(amit);
+                    }
+                    auto amtit = cg.arrayMemTypes.find(k);
+                    if (amtit != cg.arrayMemTypes.end()) {
+                        savedCallerArrMemTypes[k] = amtit->second;
+                        cg.arrayMemTypes.erase(amtit);
+                    }
+                    if (isGlobalSym && inScopeShadow) {
+                        shadowedGlobalScopeIdx[k] = outerIdx;
+                        const ScopeShadow &sh =
+                            cg.scopes[outerIdx].shadowed.at(k);
+                        const std::string gkey = shadowedGlobalKey(k);
+                        auto git = cg.lvalues.find(gkey);
+                        if (git != cg.lvalues.end()) {
+                            savedShadowedGlobals[k] = git->second;
+                            cg.lvalues[k] = git->second;
+                            cg.lvalues.erase(git);
+                        } else if (sh.hadLvalue) {
+                            savedShadowedGlobals[k] = sh.lvalue;
+                            cg.lvalues[k] = sh.lvalue;
+                        }
+                        if (sh.hadLocal) ilocals[k] = sh.localType;
+                        if (sh.hadArrayMem) cg.arrayMem[k] = sh.arrayMem;
+                        if (sh.hadArrayMemType)
+                            cg.arrayMemTypes[k] = sh.arrayMemType;
+                        if (sh.hadLocalIRType)
+                            cg.localIRTypes[k] = sh.localIRType;
+                    }
+                }
+                auto savedScopes = std::move(cg.scopes);
+                cg.scopes.clear();
+
+                /* Step 3: push callee parameter scope and bind parameters
+                 * (exposing any global shadowed by a parameter name via
+                 * shadowedGlobalKey so nested CFG merges dominate). */
+                cg.scopes.emplace_back();
+                std::map<std::string, llvm::Value *> savedTexVals;
+                std::map<std::string, llvm::Value *> savedSmpVals;
+                std::map<std::string, const MGLIRType *> savedSmpIR;
+                std::vector<std::string> boundSamplerParams;
+
+                for (uint32_t a = 0; a < fd->param_count &&
+                                    a < e->u.call.arg_count; a++) {
+                    MGLDecl *pd = fd->params[a];
+                    if (!pd || !pd->name) continue;
+                    const EvalParamArg &ea = evalArgs[a];
+                    LexicalScope &psc = cg.scopes[0];
+                    if (!psc.shadowed.count(pd->name)) {
+                        ScopeShadow psh;
+                        auto lit = ilocals.find(pd->name);
+                        if (lit != ilocals.end()) {
+                            psh.hadLocal = true;
+                            psh.localType = lit->second;
+                        }
+                        auto vit = cg.lvalues.find(pd->name);
+                        if (vit != cg.lvalues.end()) {
+                            psh.hadLvalue = true;
+                            psh.lvalue = vit->second;
+                        }
+                        auto amit = cg.arrayMem.find(pd->name);
+                        if (amit != cg.arrayMem.end()) {
+                            psh.hadArrayMem = true;
+                            psh.arrayMem = amit->second;
+                        }
+                        auto amtit = cg.arrayMemTypes.find(pd->name);
+                        if (amtit != cg.arrayMemTypes.end()) {
+                            psh.hadArrayMemType = true;
+                            psh.arrayMemType = amtit->second;
+                        }
+                        auto irit = cg.localIRTypes.find(pd->name);
+                        if (irit != cg.localIRTypes.end()) {
+                            psh.hadLocalIRType = true;
+                            psh.localIRType = irit->second;
+                        }
+                        const MGLIRSymbol *pgsym = findSymbol(mod, pd->name);
+                        if (pgsym && !pgsym->is_function) {
+                            psh.shadowsGlobal = true;
+                            if (psh.hadLvalue)
+                                cg.lvalues[shadowedGlobalKey(pd->name)] =
+                                    psh.lvalue;
+                        }
+                        psc.shadowed[pd->name] = psh;
+                    }
+                    cg.lvalues[pd->name] = ea.val;
+                    ilocals[pd->name] = ea.pt;
+                    cg.arrayMem.erase(pd->name);
+                    cg.arrayMemTypes.erase(pd->name);
+                    if (ea.isSampler) {
                         boundSamplerParams.push_back(pd->name);
                         auto tvIt = cg.resources.texValues.find(pd->name);
                         if (tvIt != cg.resources.texValues.end())
@@ -1614,48 +1803,51 @@ bool emitCallUserFunction(
                         auto siIt = cg.resources.samplerIRTypes.find(pd->name);
                         if (siIt != cg.resources.samplerIRTypes.end())
                             savedSmpIR[pd->name] = siIt->second;
-                        cg.resources.texValues[pd->name] = av;
-                        if (hasPath) {
-                            auto asv = cg.resources.smpValues.find(argPath);
-                            if (asv != cg.resources.smpValues.end())
-                                cg.resources.smpValues[pd->name] = asv->second;
-                        }
-                        const MGLIRType *sIR = nullptr;
-                        if (hasPath) {
-                            auto asi =
-                                cg.resources.samplerIRTypes.find(argPath);
-                            if (asi != cg.resources.samplerIRTypes.end())
-                                sIR = asi->second;
-                        }
-                        if (!sIR && chosen && chosen->param_types &&
-                            a < chosen->param_count)
-                            sIR = chosen->param_types[a];
-                        if (!sIR)
-                            sIR = exprIRType(cg, e->u.call.args[a], mod, locals);
-                        if (sIR)
-                            cg.resources.samplerIRTypes[pd->name] = sIR;
+                        cg.resources.texValues[pd->name] = ea.val;
+                        if (ea.smpVal)
+                            cg.resources.smpValues[pd->name] = ea.smpVal;
+                        if (ea.smpIR)
+                            cg.resources.samplerIRTypes[pd->name] = ea.smpIR;
                     }
                     if (pd->type &&
                         pd->type->base == MGL_AST_TYPE_STRUCT &&
                         pd->type->name) {
-                        auto sit =
-                            cg.structTypes.find(pd->type->name);
-                        if (sit != cg.structTypes.end()) {
-                            auto irit =
-                                cg.localIRTypes.find(pd->name);
-                            if (irit != cg.localIRTypes.end())
-                                savedIR[pd->name] = irit->second;
+                        auto sit = cg.structTypes.find(pd->type->name);
+                        if (sit != cg.structTypes.end())
                             cg.localIRTypes[pd->name] = sit->second;
-                        }
                     }
                 }
+
+                /* Step 4: execute callee body inside its own inline state. */
+                MType rt;
+                rt.scalar = astBaseToIRScalar(fd->type ? fd->type->base
+                                                       : MGL_AST_TYPE_FLOAT);
+                if (fd->type && fd->type->vec_size)
+                    rt.vec = fd->type->vec_size;
+                if (fd->type && fd->type->mat_cols > 1) {
+                    rt.cols = fd->type->mat_cols;
+                    rt.rows = fd->type->mat_rows;
+                }
+                if (fd->array_count > 0 && fd->array_dims)
+                    rt.arr = fd->array_dims[0];
+                const bool retHasScalar =
+                    fd->type && fd->type->base != MGL_AST_TYPE_VOID &&
+                    fd->type->base != MGL_AST_TYPE_STRUCT &&
+                    !rt.isMatrix() && !rt.isArray();
+
                 int savedErr = cg.err;
                 bool savedInline = cg.inlining.inliningHelper;
+                size_t savedInlineScopeDepth = cg.inlining.inlineScopeDepth;
+                bool savedInlineRetHasScalar = cg.inlining.inlineRetHasScalar;
+                MGLIRScalar savedInlineRetScalar = cg.inlining.inlineRetScalar;
                 llvm::Value *savedRet = cg.inlining.inlineRetVal;
                 llvm::BasicBlock *savedExit = cg.inlining.inlineExitBB;
                 llvm::PHINode *savedPhi = cg.inlining.inlineRetPhi;
                 auto savedExitSnaps = cg.inlining.inlineExitSnaps;
                 cg.inlining.inliningHelper = true;
+                cg.inlining.inlineScopeDepth = 1;
+                cg.inlining.inlineRetHasScalar = retHasScalar;
+                cg.inlining.inlineRetScalar = rt.scalar;
                 cg.inlining.inlineRetVal = nullptr;
                 cg.inlining.inlineExitBB = nullptr;
                 cg.inlining.inlineRetPhi = nullptr;
@@ -1665,12 +1857,18 @@ bool emitCallUserFunction(
                 if (cg.inlining.inlineExitBB) {
                     llvm::BasicBlock *cur = cg.b->GetInsertBlock();
                     bool fellThrough = cur && !cur->getTerminator();
+                    if (fellThrough && cur != &cg.fn->getEntryBlock() &&
+                        cur->hasNPredecessors(0)) {
+                        cg.b->CreateUnreachable();
+                        fellThrough = false;
+                    }
                     if (fellThrough) {
-                        if (cg.inlining.inlineRetPhi)
+                        if (cg.inlining.inlineRetPhi) {
                             cg.inlining.inlineRetPhi->addIncoming(
                                 llvm::UndefValue::get(
                                     cg.inlining.inlineRetPhi->getType()),
                                 cur);
+                        }
                         cg.b->CreateBr(cg.inlining.inlineExitBB);
                     }
                     /* Merge the live values at the exit.  A return edge may
@@ -1678,9 +1876,8 @@ bool emitCallUserFunction(
                      * in one of those blocks does not dominate the exit --
                      * handing the caller that block-local value produced
                      * "Instruction does not dominate all uses!".  Build a
-                     * phi whenever the edges disagree; a value carried
-                     * identically by every edge already dominates the exit,
-                     * so it is left as is.  Mirrors BreakCtx::snaps. */
+                     * phi whenever the edges disagree; fail closed on any
+                     * type mismatch across edges. */
                     if (cg.err != 1) {
                         std::set<std::string> names;
                         for (const auto &s : cg.inlining.inlineExitSnaps)
@@ -1697,6 +1894,7 @@ bool emitCallUserFunction(
                             llvm::Type *ty = nullptr;
                             llvm::Value *first = nullptr;
                             unsigned present = 0, mismatch = 0;
+                            bool typeMismatch = false;
                             auto observe = [&](llvm::Value *v) {
                                 if (!v) return;
                                 if (!ty) {
@@ -1706,7 +1904,11 @@ bool emitCallUserFunction(
                                     return;
                                 }
                                 present++;
-                                if (v->getType() != ty || v != first)
+                                if (v->getType() != ty) {
+                                    typeMismatch = true;
+                                    return;
+                                }
+                                if (v != first)
                                     mismatch++;
                             };
                             for (const auto &s : cg.inlining.inlineExitSnaps) {
@@ -1719,30 +1921,29 @@ bool emitCallUserFunction(
                                 observe(it != cg.lvalues.end() ? it->second
                                                                : nullptr);
                             }
-                            /* Uniform across every edge -> it dominates the
-                             * exit already; only (re)build on disagreement
-                             * (including a name present on some edges only,
-                             * which enters as undef on the rest). */
+                            if (typeMismatch) {
+                                cg.err = 1;
+                                cg.errmsg =
+                                    std::string("codegen: inline exit PHI type mismatch for '") +
+                                    n + "'";
+                                break;
+                            }
                             if (!ty || (present == nEdges && mismatch == 0))
                                 continue;
                             auto *phi = llvm::PHINode::Create(
                                 ty, nEdges, n, cg.inlining.inlineExitBB);
                             for (const auto &s : cg.inlining.inlineExitSnaps) {
                                 auto it = s.second.find(n);
-                                llvm::Value *v =
-                                    (it != s.second.end() &&
-                                     it->second->getType() == ty)
-                                        ? it->second
-                                        : llvm::UndefValue::get(ty);
+                                llvm::Value *v = (it != s.second.end())
+                                    ? it->second
+                                    : llvm::UndefValue::get(ty);
                                 phi->addIncoming(v, s.first);
                             }
                             if (fellThrough) {
                                 auto it = cg.lvalues.find(n);
-                                llvm::Value *v =
-                                    (it != cg.lvalues.end() &&
-                                     it->second->getType() == ty)
-                                        ? it->second
-                                        : llvm::UndefValue::get(ty);
+                                llvm::Value *v = (it != cg.lvalues.end())
+                                    ? it->second
+                                    : llvm::UndefValue::get(ty);
                                 phi->addIncoming(v, cur);
                             }
                             cg.lvalues[n] = phi;
@@ -1753,135 +1954,81 @@ bool emitCallUserFunction(
                 llvm::Value *ret = cg.inlining.inlineRetPhi
                     ? (llvm::Value *)cg.inlining.inlineRetPhi
                     : cg.inlining.inlineRetVal;
+                int bodyErr = cg.err;
+
+                /* Step 5: capture out/inout parameter values before restoring
+                 * the caller's frame. */
+                std::vector<llvm::Value *> outParamVals(fd->param_count, nullptr);
+                if (bodyErr != 1) {
+                    for (uint32_t a = 0; a < fd->param_count &&
+                                        a < e->u.call.arg_count; a++) {
+                        MGLDecl *pd = fd->params[a];
+                        if (!pd || !pd->name) continue;
+                        if (!(pd->qualifiers & MGL_AST_Q_OUT)) continue;
+                        auto amit = cg.arrayMem.find(pd->name);
+                        if (amit != cg.arrayMem.end()) {
+                            auto tit = cg.arrayMemTypes.find(pd->name);
+                            if (tit != cg.arrayMemTypes.end())
+                                outParamVals[a] = cg.b->CreateAlignedLoad(
+                                    tit->second, amit->second, llvm::Align(4));
+                            continue;
+                        }
+                        auto pit = cg.lvalues.find(pd->name);
+                        if (pit != cg.lvalues.end())
+                            outParamVals[a] = pit->second;
+                    }
+                }
+
+                /* Step 6: pop callee parameter scope, then restore caller
+                 * inline state, scopes, shadowed globals, and hidden caller
+                 * locals. */
+                if (!cg.scopes.empty()) {
+                    LexicalScope psc = std::move(cg.scopes[0]);
+                    cg.scopes.clear();
+                    for (const auto &kv : psc.shadowed) {
+                        const std::string &pname = kv.first;
+                        const ScopeShadow &psh = kv.second;
+                        if (psh.shadowsGlobal) {
+                            const std::string gkey = shadowedGlobalKey(pname);
+                            auto git = cg.lvalues.find(gkey);
+                            if (git != cg.lvalues.end()) {
+                                cg.lvalues[pname] = git->second;
+                                cg.lvalues.erase(git);
+                            } else if (psh.hadLvalue) {
+                                cg.lvalues[pname] = psh.lvalue;
+                            } else {
+                                cg.lvalues.erase(pname);
+                            }
+                        } else {
+                            if (psh.hadLvalue)
+                                cg.lvalues[pname] = psh.lvalue;
+                            else
+                                cg.lvalues.erase(pname);
+                        }
+                        if (psh.hadArrayMem)
+                            cg.arrayMem[pname] = psh.arrayMem;
+                        else
+                            cg.arrayMem.erase(pname);
+                        if (psh.hadArrayMemType)
+                            cg.arrayMemTypes[pname] = psh.arrayMemType;
+                        else
+                            cg.arrayMemTypes.erase(pname);
+                        if (psh.hadLocalIRType)
+                            cg.localIRTypes[pname] = psh.localIRType;
+                        else
+                            cg.localIRTypes.erase(pname);
+                    }
+                }
                 cg.inlining.inliningHelper = savedInline;
+                cg.inlining.inlineScopeDepth = savedInlineScopeDepth;
+                cg.inlining.inlineRetHasScalar = savedInlineRetHasScalar;
+                cg.inlining.inlineRetScalar = savedInlineRetScalar;
                 cg.inlining.inlineRetVal = savedRet;
                 cg.inlining.inlineExitBB = savedExit;
                 cg.inlining.inlineRetPhi = savedPhi;
                 cg.inlining.inlineExitSnaps = savedExitSnaps;
-                /* GLSL out/inout: write the final param value back to
-                 * the caller's lvalue argument before unshadowing. */
-                for (uint32_t a = 0; a < fd->param_count &&
-                                    a < e->u.call.arg_count; a++) {
-                    MGLDecl *pd = fd->params[a];
-                    if (!pd || !pd->name) continue;
-                    if (!(pd->qualifiers & MGL_AST_Q_OUT)) continue;
-                    const MGLExpr *arg = e->u.call.args[a];
-                    if (!arg) continue;
-                    auto pit = cg.lvalues.find(pd->name);
-                    if (pit == cg.lvalues.end()) continue;
-                    /* `gl_out[i].gl_Position` (TCS) lives in the per-vertex
-                     * capture buffer, not in an lvalue slot -- route the
-                     * writeback through the per-vertex store. */
-                    {
-                        const char *pvRoot = nullptr, *pvField = nullptr;
-                        const MGLExpr *pvIndex = nullptr;
-                        if (perVertexPath(arg, &pvRoot, &pvIndex,
-                                          &pvField)) {
-                            (void)emitPerVertexStore(cg, arg, pit->second,
-                                                     mod, locals);
-                            continue;
-                        }
-                    }
-                    if (VarSym *bm = blockMemberArgSym(cg, arg)) {
-                        /* TCS arrayed outs (`f(out_tc[i].data)`): the
-                         * assignment path stores through
-                         * emitTessBlockMemberStore.  SSA-only writeback
-                         * left the stage-out record holding the pre-call
-                         * value, so TES never saw the subroutine's
-                         * mutation (CTS shader_subroutine SSO: missing
-                         * TCS green channel). */
-                        if (cg.isTessControl)
-                            (void)emitTessBlockMemberStore(
-                                cg, arg, pit->second, mod, locals);
-                        /* Non-arrayed block members (VS/TES/GS) are
-                         * SSA'd by member name; the stage-out epilogue
-                         * publishes them. */
-                        const std::string bkey = mgl::air::lvalueStorageKey(*bm);
-                        cg.lvalues[bkey] = pit->second;
-                        wroteBack.insert(bkey);
-                        storeStageOut(cg, bkey.c_str(), pit->second);
-                        continue;
-                    }
-                    if (arg->kind == MGL_EXPR_VAR_REF &&
-                        arg->u.var_ref.name) {
-                        cg.lvalues[arg->u.var_ref.name] = pit->second;
-                        wroteBack.insert(arg->u.var_ref.name);
-                        storeStageOut(cg, arg->u.var_ref.name,
-                                      pit->second);
-                        continue;
-                    }
-                    const MGLExpr *rootE = arg;
-                    while (rootE &&
-                           (rootE->kind == MGL_EXPR_INDEX ||
-                            rootE->kind == MGL_EXPR_MEMBER)) {
-                        rootE = (rootE->kind == MGL_EXPR_INDEX)
-                            ? rootE->u.index.object
-                            : rootE->u.member.object;
-                    }
-                    if (!rootE || rootE->kind != MGL_EXPR_VAR_REF ||
-                        !rootE->u.var_ref.name) {
-                        cg.err = 1;
-                        cg.errmsg =
-                            "codegen: out/inout argument writeback "
-                            "unsupported for this lvalue";
-                        break;
-                    }
-                    /* The param may shadow its own argument's root variable
-                     * (`u1(result.x)` into `void f(inout float result)`
-                     * besides a global `out vec4 result`): the by-name SSA
-                     * slot then holds the float param, not the caller's
-                     * vector.  Root the update at the pre-bind value. */
-                    const std::string rootName = rootE->u.var_ref.name;
-                    llvm::Value *rootBase = nullptr;
-                    auto rsit = saved.find(rootName);
-                    if (rsit != saved.end())
-                        rootBase = rsit->second;
-                    else if (cg.lvalues.count(rootName))
-                        rootBase = cg.lvalues[rootName];
-                    if (!rootBase) {
-                        cg.err = 1;
-                        cg.errmsg =
-                            "codegen: out/inout argument writeback "
-                            "unsupported for this lvalue";
-                        break;
-                    }
-                    llvm::Value *nv = updateIndexPath(
-                        cg, arg, rootBase, pit->second, mod, locals);
-                    if (!nv) {
-                        cg.err = 1;
-                        if (cg.errmsg.empty())
-                            cg.errmsg =
-                                "codegen: out/inout argument "
-                                "writeback failed";
-                        break;
-                    }
-                    cg.lvalues[rootName] = nv;
-                    wroteBack.insert(rootName);
-                    storeStageOut(cg, rootName.c_str(), nv);
-                }
-                for (uint32_t a = 0; a < fd->param_count; a++) {
-                    MGLDecl *pd = fd->params[a];
-                    if (!pd || !pd->name) continue;
-                    /* A param whose out/inout writeback already updated the
-                     * caller's slot (including the shadowing-name case)
-                     * must not be "restored" over it. */
-                    if (wroteBack.count(pd->name)) continue;
-                    auto sit = saved.find(pd->name);
-                    if (sit != saved.end())
-                        cg.lvalues[pd->name] = sit->second;
-                    else
-                        cg.lvalues.erase(pd->name);
-                    auto iit = savedIR.find(pd->name);
-                    if (iit != savedIR.end())
-                        cg.localIRTypes[pd->name] = iit->second;
-                    else if (pd->type &&
-                             pd->type->base == MGL_AST_TYPE_STRUCT)
-                        cg.localIRTypes.erase(pd->name);
-                }
-                for (const auto &kv : savedArrMem)
-                    cg.arrayMem[kv.first] = kv.second;
-                for (const auto &kv : savedArrMemTypes)
-                    cg.arrayMemTypes[kv.first] = kv.second;
+                cg.scopes = std::move(savedScopes);
+
                 for (const std::string &spName : boundSamplerParams) {
                     auto tvIt = savedTexVals.find(spName);
                     if (tvIt != savedTexVals.end())
@@ -1899,87 +2046,121 @@ bool emitCallUserFunction(
                     else
                         cg.resources.samplerIRTypes.erase(spName);
                 }
-                /* Callee locals that shadow a name (e.g. bool result vs
-                 * out vec4 result) must restore the caller SSA.  Shader
-                 * globals — including freestanding temps like Ambient
-                 * and stage outs like color — share storage across the
-                 * call and must keep the callee's writes (CTS
-                 * buffer_objects.triangles lighting). */
-                std::set<std::string> calleeLocalNames;
-                for (const auto &kv : ilocals) {
-                    if (!localsBeforeCall.count(kv.first))
-                        calleeLocalNames.insert(kv.first);
+                /* Propagate any callee write to a global that was shadowed by
+                 * a caller local into cg.lvalues[shadowedGlobalKey(gn)] so
+                 * enclosing CFG merges keep it in SSA form.  Never write SSA
+                 * values back into ScopeShadow::lvalue. */
+                std::set<std::string> liveShadowedGlobalKeys;
+                for (const auto &kv : shadowedGlobalScopeIdx) {
+                    const std::string &gn = kv.first;
+                    const std::string gkey = shadowedGlobalKey(gn);
+                    const MGLIRSymbol *gsym = findSymbol(mod, gn.c_str());
+                    const bool isImmutable =
+                        gsym && !gsym->is_function &&
+                        !(gsym->qualifiers & MGL_AST_Q_OUT) &&
+                        (gsym->qualifiers & (MGL_AST_Q_IN | MGL_AST_Q_UNIFORM |
+                                             MGL_AST_Q_CONST)) != 0;
+                    if (isImmutable && savedShadowedGlobals.count(gn)) {
+                        cg.lvalues[gkey] = savedShadowedGlobals[gn];
+                        liveShadowedGlobalKeys.insert(gkey);
+                    } else if (auto vit = cg.lvalues.find(gn);
+                               vit != cg.lvalues.end()) {
+                        cg.lvalues[gkey] = vit->second;
+                        liveShadowedGlobalKeys.insert(gkey);
+                    } else {
+                        cg.lvalues.erase(gkey);
+                    }
+                    ScopeShadow &sh = cg.scopes[kv.second].shadowed.at(gn);
+                    auto irit = cg.localIRTypes.find(gn);
+                    if (irit != cg.localIRTypes.end()) {
+                        sh.hadLocalIRType = true;
+                        sh.localIRType = irit->second;
+                    } else {
+                        sh.hadLocalIRType = false;
+                        sh.localIRType = nullptr;
+                    }
+                    auto amit = cg.arrayMem.find(gn);
+                    if (amit != cg.arrayMem.end()) {
+                        sh.hadArrayMem = true;
+                        sh.arrayMem = amit->second;
+                    } else {
+                        sh.hadArrayMem = false;
+                        sh.arrayMem = nullptr;
+                    }
+                    auto amtit = cg.arrayMemTypes.find(gn);
+                    if (amtit != cg.arrayMemTypes.end()) {
+                        sh.hadArrayMemType = true;
+                        sh.arrayMemType = amtit->second;
+                    } else {
+                        sh.hadArrayMemType = false;
+                        sh.arrayMemType = nullptr;
+                    }
                 }
-                auto isSharedAcrossCall = [&](const std::string &n) {
-                    const MGLIRSymbol *s = findSymbol(mod, n.c_str());
-                    if (s && !s->is_function) return true;
-                    /* Stage I/O builtins are not IR symbols but must
-                     * keep helper writes (CTS fragdepth.write_in_function). */
-                    return n == "gl_FragDepth" || n == "gl_FragColor" ||
-                           n == "gl_SampleMask" || n == "gl_Position" ||
-                           n == "gl_PointSize" || n == "gl_Layer" ||
-                           n == "gl_ViewportIndex" ||
-                           n == "gl_ClipDistance" ||
-                           n == "gl_CullDistance" ||
-                           n == "gl_TessLevelOuter" ||
-                           n == "gl_TessLevelInner";
-                };
-                for (const auto &kv : callerLvalues) {
-                    if (wroteBack.count(kv.first)) continue;
-                    /* Shared stage outs keep the callee write unless a
-                     * same-named callee local shadowed them. */
-                    if (isSharedAcrossCall(kv.first) &&
-                        !calleeLocalNames.count(kv.first))
-                        continue;
-                    if (calleeLocalNames.count(kv.first) ||
-                        !isSharedAcrossCall(kv.first))
-                        cg.lvalues[kv.first] = kv.second;
+                /* Restore hidden caller locals verbatim. */
+                for (const std::string &ln : hiddenCallerLocals) {
+                    auto vit = savedCallerLvalues.find(ln);
+                    if (vit != savedCallerLvalues.end())
+                        cg.lvalues[ln] = vit->second;
+                    else
+                        cg.lvalues.erase(ln);
+                    auto irit = savedCallerIR.find(ln);
+                    if (irit != savedCallerIR.end())
+                        cg.localIRTypes[ln] = irit->second;
+                    else
+                        cg.localIRTypes.erase(ln);
+                    auto amit = savedCallerArrMem.find(ln);
+                    if (amit != savedCallerArrMem.end())
+                        cg.arrayMem[ln] = amit->second;
+                    else
+                        cg.arrayMem.erase(ln);
+                    auto amtit = savedCallerArrMemTypes.find(ln);
+                    if (amtit != savedCallerArrMemTypes.end())
+                        cg.arrayMemTypes[ln] = amtit->second;
+                    else
+                        cg.arrayMemTypes.erase(ln);
                 }
-                for (auto it = cg.lvalues.begin();
-                     it != cg.lvalues.end();) {
+                /* Clean up any non-shared stray entries. */
+                for (auto it = cg.lvalues.begin(); it != cg.lvalues.end();) {
                     if (callerLvalues.count(it->first) ||
-                        wroteBack.count(it->first) ||
-                        isSharedAcrossCall(it->first))
+                        isSharedAcrossCall(it->first) ||
+                        liveShadowedGlobalKeys.count(it->first))
                         ++it;
                     else
                         it = cg.lvalues.erase(it);
                 }
-                for (const auto &kv : callerIR) {
-                    if (wroteBack.count(kv.first)) continue;
-                    if (isSharedAcrossCall(kv.first) &&
-                        !calleeLocalNames.count(kv.first))
-                        continue;
-                    if (calleeLocalNames.count(kv.first) ||
-                        !isSharedAcrossCall(kv.first))
-                        cg.localIRTypes[kv.first] = kv.second;
-                }
                 for (auto it = cg.localIRTypes.begin();
                      it != cg.localIRTypes.end();) {
                     if (callerIR.count(it->first) ||
-                        wroteBack.count(it->first) ||
                         isSharedAcrossCall(it->first))
                         ++it;
                     else
                         it = cg.localIRTypes.erase(it);
                 }
-                if (cg.err == 1) return true;
+
+                if (bodyErr == 1) return true;
                 /* Helper return ends the inlined body, not the caller. */
-                if (cg.err == 2) cg.err = savedErr;
-                MType rt;
-                rt.scalar = astBaseToIRScalar(fd->type ? fd->type->base
-                                                        : MGL_AST_TYPE_FLOAT);
-                if (fd->type && fd->type->vec_size)
-                    rt.vec = fd->type->vec_size;
-                if (fd->type && fd->type->mat_cols > 1) {
-                    rt.cols = fd->type->mat_cols;
-                    rt.rows = fd->type->mat_rows;
+                cg.err = (bodyErr == 2) ? savedErr : bodyErr;
+
+                /* Step 7: write back out/inout arguments in the restored caller
+                 * frame using emitLValueWrite. */
+                for (uint32_t a = 0; a < fd->param_count &&
+                                    a < e->u.call.arg_count; a++) {
+                    if (!outParamVals[a]) continue;
+                    const MGLExpr *arg = e->u.call.args[a];
+                    if (!arg) continue;
+                    if (!emitLValueWrite(cg, arg, outParamVals[a], mod,
+                                         locals)) {
+                        if (!cg.err) {
+                            cg.err = 1;
+                            cg.errmsg =
+                                "codegen: out/inout argument writeback "
+                                "unsupported for this lvalue";
+                        }
+                        return true;
+                    }
                 }
-                if (fd->array_count > 0 && fd->array_dims)
-                    rt.arr = fd->array_dims[0];
                 if (ret) {
-                    if (!rt.isMatrix() && !rt.isArray() &&
-                        !(fd->type &&
-                          fd->type->base == MGL_AST_TYPE_STRUCT))
+                    if (retHasScalar)
                         ret = coerceScalar(cg, ret, rt.scalar);
                     return (*out = ret, true);
                 }
@@ -2459,17 +2640,72 @@ MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
         } else if (cg.structTypes.count(name)) {
             if (e->u.call.is_array_ctor)
                 t.arr = e->u.call.arg_count;
-        } else if (strcmp(name, "normalize") == 0 ||
-                   strcmp(name, "abs") == 0 ||
+        } else if (strcmp(name, "abs") == 0 ||
+                   strcmp(name, "sign") == 0 ||
+                   strcmp(name, "floor") == 0 ||
+                   strcmp(name, "trunc") == 0 ||
+                   strcmp(name, "round") == 0 ||
+                   strcmp(name, "roundEven") == 0 ||
+                   strcmp(name, "ceil") == 0 ||
+                   strcmp(name, "fract") == 0 ||
+                   strcmp(name, "mod") == 0 ||
+                   strcmp(name, "min") == 0 ||
+                   strcmp(name, "max") == 0 ||
                    strcmp(name, "clamp") == 0 ||
-                   strcmp(name, "fma") == 0) {
-            /* genType result: width follows the first argument. */
-            t.scalar = MGLIR_SCALAR_FLOAT;
-            if (e->u.call.arg_count > 0)
-                t.vec = exprType(cg, e->u.call.args[0], mod, locals).vec;
-        } else if (strcmp(name, "mix") == 0) {
+                   strcmp(name, "fma") == 0 ||
+                   strcmp(name, "mix") == 0 ||
+                   strcmp(name, "sin") == 0 ||
+                   strcmp(name, "cos") == 0 ||
+                   strcmp(name, "tan") == 0 ||
+                   strcmp(name, "asin") == 0 ||
+                   strcmp(name, "acos") == 0 ||
+                   strcmp(name, "atan") == 0 ||
+                   strcmp(name, "sinh") == 0 ||
+                   strcmp(name, "cosh") == 0 ||
+                   strcmp(name, "tanh") == 0 ||
+                   strcmp(name, "asinh") == 0 ||
+                   strcmp(name, "acosh") == 0 ||
+                   strcmp(name, "atanh") == 0 ||
+                   strcmp(name, "radians") == 0 ||
+                   strcmp(name, "degrees") == 0 ||
+                   strcmp(name, "pow") == 0 ||
+                   strcmp(name, "exp") == 0 ||
+                   strcmp(name, "log") == 0 ||
+                   strcmp(name, "exp2") == 0 ||
+                   strcmp(name, "log2") == 0 ||
+                   strcmp(name, "sqrt") == 0 ||
+                   strcmp(name, "inversesqrt") == 0 ||
+                   strcmp(name, "normalize") == 0 ||
+                   strcmp(name, "faceforward") == 0 ||
+                   strcmp(name, "reflect") == 0 ||
+                   strcmp(name, "refract") == 0 ||
+                   strcmp(name, "dFdx") == 0 ||
+                   strcmp(name, "dFdy") == 0 ||
+                   strcmp(name, "fwidth") == 0 ||
+                   strcmp(name, "dFdxFine") == 0 ||
+                   strcmp(name, "dFdyFine") == 0 ||
+                   strcmp(name, "fwidthFine") == 0 ||
+                   strcmp(name, "dFdxCoarse") == 0 ||
+                   strcmp(name, "dFdyCoarse") == 0 ||
+                   strcmp(name, "fwidthCoarse") == 0 ||
+                   strcmp(name, "bitfieldExtract") == 0 ||
+                   strcmp(name, "bitfieldInsert") == 0 ||
+                   strcmp(name, "bitfieldReverse") == 0 ||
+                   strcmp(name, "ldexp") == 0 ||
+                   strcmp(name, "frexp") == 0 ||
+                   strcmp(name, "modf") == 0) {
+            /* genType/genIType/genUType/genDType result follows args[0]. */
             if (e->u.call.arg_count > 0)
                 t = exprType(cg, e->u.call.args[0], mod, locals);
+        } else if (strcmp(name, "step") == 0) {
+            if (e->u.call.arg_count >= 2)
+                t = exprType(cg, e->u.call.args[1], mod, locals);
+        } else if (strcmp(name, "smoothstep") == 0) {
+            if (e->u.call.arg_count >= 3)
+                t = exprType(cg, e->u.call.args[2], mod, locals);
+        } else if (strcmp(name, "cross") == 0) {
+            t.scalar = MGLIR_SCALAR_FLOAT;
+            t.vec = 3;
         } else if (strcmp(name, "floatBitsToInt") == 0 ||
                    strcmp(name, "floatBitsToUint") == 0) {
             t.scalar = strcmp(name, "floatBitsToUint") == 0
@@ -2490,26 +2726,82 @@ MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                    strcmp(name, "greaterThan") == 0 ||
                    strcmp(name, "greaterThanEqual") == 0 ||
                    strcmp(name, "equal") == 0 ||
-                   strcmp(name, "notEqual") == 0) {
+                   strcmp(name, "notEqual") == 0 ||
+                   strcmp(name, "isnan") == 0 ||
+                   strcmp(name, "isinf") == 0 ||
+                   strcmp(name, "not") == 0) {
             t.scalar = MGLIR_SCALAR_BOOL;
             if (e->u.call.arg_count > 0)
                 t.vec = exprType(cg, e->u.call.args[0], mod, locals).vec;
-        } else if (strcmp(name, "all") == 0) {
+        } else if (strcmp(name, "all") == 0 || strcmp(name, "any") == 0) {
             t.scalar = MGLIR_SCALAR_BOOL;
             t.vec = 0;
+        } else if (strcmp(name, "bitCount") == 0 ||
+                   strcmp(name, "findLSB") == 0 ||
+                   strcmp(name, "findMSB") == 0) {
+            t.scalar = MGLIR_SCALAR_INT;
+            if (e->u.call.arg_count > 0)
+                t.vec = exprType(cg, e->u.call.args[0], mod, locals).vec;
         }
         break;
     }
     case MGL_EXPR_UNARY:
         t = exprType(cg, e->u.unary.operand, mod, locals);
         break;
-    case MGL_EXPR_BINARY:
     case MGL_EXPR_ASSIGN:
-        t = exprType(cg, e->u.binary.lhs, mod, locals);
+        t = exprType(cg, e->u.assign.lhs, mod, locals);
         break;
+    case MGL_EXPR_BINARY: {
+        uint32_t op = e->u.binary.op;
+        if (op == MGL_OP_EQ || op == MGL_OP_NE || op == MGL_OP_LT ||
+            op == MGL_OP_LE || op == MGL_OP_GT || op == MGL_OP_GE ||
+            op == MGL_OP_LAND || op == MGL_OP_LOR || op == MGL_OP_LXOR) {
+            t.scalar = MGLIR_SCALAR_BOOL;
+            t.vec = 0;
+            break;
+        }
+        MType lt = exprType(cg, e->u.binary.lhs, mod, locals);
+        MType rt = exprType(cg, e->u.binary.rhs, mod, locals);
+        if (op == MGL_OP_MUL) {
+            if (lt.isMatrix() && rt.isMatrix()) {
+                t.scalar = lt.scalar;
+                t.cols = rt.cols;
+                t.rows = lt.rows;
+                break;
+            }
+            if (lt.isMatrix() && rt.vec > 0) {
+                t.scalar = lt.scalar;
+                t.vec = lt.rows;
+                break;
+            }
+            if (lt.vec > 0 && rt.isMatrix()) {
+                t.scalar = lt.scalar;
+                t.vec = rt.cols;
+                break;
+            }
+        }
+        t = lt;
+        if (lt.scalar != rt.scalar &&
+            (rt.scalar == MGLIR_SCALAR_DOUBLE ||
+             (rt.scalar == MGLIR_SCALAR_FLOAT &&
+              lt.scalar != MGLIR_SCALAR_DOUBLE) ||
+             (rt.scalar == MGLIR_SCALAR_UINT &&
+              lt.scalar == MGLIR_SCALAR_INT) ||
+             (rt.scalar == MGLIR_SCALAR_UINT64 &&
+              lt.scalar == MGLIR_SCALAR_INT64))) {
+            t.scalar = rt.scalar;
+        }
+        if (!lt.vec && !lt.isMatrix() && (rt.vec || rt.isMatrix())) {
+            t.vec = rt.vec;
+            t.cols = rt.cols;
+            t.rows = rt.rows;
+        }
+        break;
+    }
     case MGL_EXPR_TERNARY: {
         MType tt = exprType(cg, e->u.ternary.then, mod, locals);
         MType et = exprType(cg, e->u.ternary.else_, mod, locals);
+        t = tt;
         if (tt.scalar != et.scalar) {
             if (et.scalar == MGLIR_SCALAR_DOUBLE ||
                 (et.scalar == MGLIR_SCALAR_FLOAT &&
@@ -2518,11 +2810,14 @@ MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                  tt.scalar == MGLIR_SCALAR_INT) ||
                 (et.scalar == MGLIR_SCALAR_UINT64 &&
                  tt.scalar == MGLIR_SCALAR_INT64)) {
-                t = et;
-                break;
+                t.scalar = et.scalar;
             }
         }
-        t = tt;
+        if (!tt.vec && !tt.isMatrix() && (et.vec || et.isMatrix())) {
+            t.vec = et.vec;
+            t.cols = et.cols;
+            t.rows = et.rows;
+        }
         break;
     }
     default:
@@ -2639,6 +2934,7 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         ssboRootSym,
         emitSSBOWrite,
         updateIndexPath,
+        emitLValueWrite,
     };
     return mgl::air::emitMathBuiltin(cg, e, name, mod, locals, deps);
 }

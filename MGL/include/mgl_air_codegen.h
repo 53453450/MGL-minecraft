@@ -64,6 +64,7 @@ struct LoopCtx {
     llvm::BasicBlock *endBB = nullptr;   /* break target */
     llvm::BasicBlock *incrBB = nullptr;  /* merge block; while/for continue target */
     llvm::BasicBlock *condExitBB = nullptr; /* false-condition exit (after side effects) */
+    size_t scopeDepth = 0;
     std::map<std::string, llvm::Value *> condExitSnap;
     std::map<std::string, llvm::PHINode *> phis;
     std::vector<std::pair<llvm::BasicBlock *,
@@ -76,6 +77,7 @@ struct BreakCtx {
     llvm::BasicBlock *endBB;
     std::vector<std::pair<llvm::BasicBlock *,
                           std::map<std::string, llvm::Value *>>> snaps;
+    size_t scopeDepth = 0;
 };
 
 struct ControlFlowState {
@@ -272,12 +274,20 @@ inline std::string lvalueStorageKey(const VarSym &v)
     return v.name;
 }
 
+inline std::string shadowedGlobalKey(const std::string &name)
+{
+    return std::string(".global.") + name;
+}
+
 struct InlineState {
     /* STMT_RETURN captures into retVal instead of emitting CreateRet. */
     bool inliningHelper = false;
     /* Bound recursive inlining even when a subroutine call reaches a cycle
      * that the sema call graph did not reject. */
     uint32_t inlineDepth = 0;
+    size_t inlineScopeDepth = 0;
+    bool inlineRetHasScalar = false;
+    MGLIRScalar inlineRetScalar = MGLIR_SCALAR_VOID;
     llvm::Value *inlineRetVal = nullptr;
     llvm::BasicBlock *inlineExitBB = nullptr;
     llvm::PHINode *inlineRetPhi = nullptr;
@@ -285,6 +295,24 @@ struct InlineState {
      * merged at inlineExitBB rather than assumed to dominate that block. */
     std::vector<std::pair<llvm::BasicBlock *,
                           std::map<std::string, llvm::Value *>>> inlineExitSnaps;
+};
+
+struct ScopeShadow {
+    bool shadowsGlobal = false;
+    bool hadLocal = false;
+    MType localType;
+    bool hadLvalue = false;
+    llvm::Value *lvalue = nullptr;
+    bool hadArrayMem = false;
+    llvm::Value *arrayMem = nullptr;
+    bool hadArrayMemType = false;
+    llvm::Type *arrayMemType = nullptr;
+    bool hadLocalIRType = false;
+    const MGLIRType *localIRType = nullptr;
+};
+
+struct LexicalScope {
+    std::map<std::string, ScopeShadow> shadowed;
 };
 
 struct Codegen {
@@ -490,6 +518,7 @@ struct Codegen {
     std::map<std::string, MGLIRType *> structTypes;
     std::vector<MGLIRType *> *ownedIRTypes = nullptr;
     std::map<std::string, const MGLIRType *> localIRTypes;
+    std::vector<LexicalScope> scopes;
     int err = 0;
     std::string errmsg;                  /* specific diagnostic when set */
     ControlFlowState controlFlow;
@@ -548,6 +577,8 @@ llvm::Value *tryFoldConst(Codegen &cg, uint32_t op, llvm::Value *l,
 llvm::Value *emitNumericBinOp(Codegen &cg, uint32_t op, llvm::Value *l,
                               llvm::Value *r, const MType &lt,
                               const MType &rt);
+bool sameFloatOperand(const llvm::Value *a, const llvm::Value *b,
+                      unsigned depth = 0);
 llvm::Value *emitAggregateCompare(Codegen &cg, uint32_t op,
                                   llvm::Value *l, llvm::Value *r);
 llvm::Value *broadcastTo(Codegen &cg, llvm::Value *v, llvm::Type *vecTy);
@@ -581,6 +612,9 @@ struct AirMathDeps {
     llvm::Value *(*updateIndexPath)(
         Codegen &cg, const MGLExpr *lhs, llvm::Value *rootVal, llvm::Value *val,
         const MGLIRModule *mod, const std::map<std::string, MType> &locals);
+    bool (*writeLValue)(Codegen &cg, const MGLExpr *lhs, llvm::Value *val,
+                        const MGLIRModule *mod,
+                        const std::map<std::string, MType> &locals);
 };
 
 /* Math builtins: trigonometry, exponentials, rounding, geometric,

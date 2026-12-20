@@ -899,12 +899,13 @@ llvm::Value *emitSamplePositionFromId(Codegen &cg, llvm::Value *sampleId,
     return pos;
 }
 
-/* GLSL `out float`/`out uint` to an RGBA8/RGBA32UI color buffer: Metal's
- * fragment return type has to match the attachment (typically a 4-vector).
- * GL writes the scalar into the first component (4.6 §15.2.3). */
+/* GLSL `out float`/`out vec2`/`out vec3` (and int/uint equivalents) to an RGBA
+ * color buffer: Metal's fragment return type has to match the attachment
+ * (typically a 4-vector). GL writes the provided components and pads missing
+ * lanes with (0, 0, 1) (4.6 §15.2.3). */
 static bool fragColorNeedsVec4RT(const MType &t)
 {
-    return !t.isArray() && !t.isMatrix() && t.vec == 0 &&
+    return !t.isArray() && !t.isMatrix() && t.vec < 4u &&
            (t.scalar == MGLIR_SCALAR_FLOAT || t.scalar == MGLIR_SCALAR_INT ||
             t.scalar == MGLIR_SCALAR_UINT);
 }
@@ -919,7 +920,7 @@ MType fragColorRTType(const MType &t)
     return r;
 }
 
-static llvm::Value *packScalarFragColor(Codegen &cg, llvm::Value *v,
+static llvm::Value *packFragColorToVec4(Codegen &cg, llvm::Value *v,
                                         const MType &t)
 {
     if (!v || !fragColorNeedsVec4RT(t)) {
@@ -927,6 +928,9 @@ static llvm::Value *packScalarFragColor(Codegen &cg, llvm::Value *v,
     }
     llvm::Type *el = llvmScalar(t.scalar, *cg.ctx);
     llvm::Type *v4 = llvm::FixedVectorType::get(el, 4);
+    if (v->getType() == v4) {
+        return v;
+    }
     llvm::Value *z =
         t.scalar == MGLIR_SCALAR_FLOAT
             ? (llvm::Value *)llvm::ConstantFP::get(el, 0.0)
@@ -936,6 +940,16 @@ static llvm::Value *packScalarFragColor(Codegen &cg, llvm::Value *v,
             ? (llvm::Value *)llvm::ConstantFP::get(el, 1.0)
             : (llvm::Value *)llvm::ConstantInt::get(el, 1);
     llvm::Value *r = llvm::UndefValue::get(v4);
+    if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(v->getType())) {
+        const uint32_t n = (uint32_t)vt->getNumElements();
+        for (uint32_t i = 0; i < 4u; i++) {
+            llvm::Value *lane = (i < n)
+                ? cg.b->CreateExtractElement(v, cg.b->getInt32(i))
+                : (i < 3u ? z : one);
+            r = cg.b->CreateInsertElement(r, lane, cg.b->getInt32(i));
+        }
+        return r;
+    }
     r = cg.b->CreateInsertElement(r, v, cg.b->getInt32(0));
     r = cg.b->CreateInsertElement(r, z, cg.b->getInt32(1));
     r = cg.b->CreateInsertElement(r, z, cg.b->getInt32(2));
@@ -1192,11 +1206,16 @@ llvm::Value *assembleReturn(Codegen &cg) {
             color = llvm::UndefValue::get(
                 llvmType(arrayOut->type, *cg.ctx));
         }
-        /* Fragment output arrays: extract each element into the struct return. */
+        /* Fragment output arrays: extract each element (widened to vec4 when
+         * narrower) into the struct return. */
+        MType elTy = arrayOut->type;
+        elTy.arr = 0;
         llvm::Value *ret = llvm::UndefValue::get(cg.retTy);
-        for (uint32_t i = 0; i < (uint32_t)arrayOut->type.arr; i++)
-            ret = cg.b->CreateInsertValue(
-                ret, cg.b->CreateExtractValue(color, i), i);
+        for (uint32_t i = 0; i < (uint32_t)arrayOut->type.arr; i++) {
+            llvm::Value *elem = packFragColorToVec4(
+                cg, cg.b->CreateExtractValue(color, i), elTy);
+            ret = cg.b->CreateInsertValue(ret, elem, i);
+        }
         if (cg.hasFragDepth) {
             llvm::Value *depth = cg.lvalues.count("gl_FragDepth")
                 ? cg.lvalues["gl_FragDepth"]
@@ -1217,7 +1236,7 @@ llvm::Value *assembleReturn(Codegen &cg) {
             llvm::Value *color = cg.lvalues.count(out->name)
                 ? cg.lvalues[out->name]
                 : llvm::UndefValue::get(llvmType(out->type, *cg.ctx));
-            color = packScalarFragColor(cg, color, out->type);
+            color = packFragColorToVec4(cg, color, out->type);
             ret = cg.b->CreateInsertValue(ret, color, field++);
         }
         if (cg.fragOutputs.empty()) field = 1u;
@@ -1237,12 +1256,14 @@ llvm::Value *assembleReturn(Codegen &cg) {
         llvm::Value *ret = llvm::UndefValue::get(cg.retTy);
         llvm::Value *color = (out && cg.lvalues.count(out->name))
             ? cg.lvalues[out->name]
-            : llvm::UndefValue::get(cg.retElems.empty()
-                  ? llvm::FixedVectorType::get(
-                        llvm::Type::getFloatTy(*cg.ctx), 4)
-                  : cg.retElems[0]);
+            : llvm::UndefValue::get(out
+                  ? llvmType(fragColorRTType(out->type), *cg.ctx)
+                  : (cg.retElems.empty()
+                         ? llvm::FixedVectorType::get(
+                               llvm::Type::getFloatTy(*cg.ctx), 4)
+                         : cg.retElems[0]));
         if (out) {
-            color = packScalarFragColor(cg, color, out->type);
+            color = packFragColorToVec4(cg, color, out->type);
         }
         /* Single color + sample_mask: promote to struct return. */
         if (cg.retTy->isStructTy()) {
@@ -1253,7 +1274,7 @@ llvm::Value *assembleReturn(Codegen &cg) {
     }
     if (out && cg.lvalues.count(out->name)) {
         return finishFragReturn(
-            cg, packScalarFragColor(cg, cg.lvalues[out->name], out->type));
+            cg, packFragColorToVec4(cg, cg.lvalues[out->name], out->type));
     }
     return finishFragReturn(cg, llvm::UndefValue::get(cg.retTy));
 }

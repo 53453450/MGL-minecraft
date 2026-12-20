@@ -95,6 +95,33 @@ static llvm::Constant *fpConstOf(Codegen &cg, llvm::Type *t, double v) {
     return c;
 }
 
+/* Match Apple metalfe's fast-math-safe IEEE classification: bitcast to integer
+ * so fast-math (nnan/ninf) cannot fold isnan/isinf or x != x / x == x away. */
+static llvm::Value *emitBitcastFPClassCmp(Codegen &cg, llvm::Value *v,
+                                          bool checkInf, bool invertNan) {
+    llvm::Type *ty = v->getType();
+    llvm::Value *absBits = nullptr;
+    llvm::Value *expMask = nullptr;
+    if (ty->isIntOrIntVectorTy() && ty->getScalarSizeInBits() == 64) {
+        absBits = cg.b->CreateAnd(
+            v, llvm::ConstantInt::get(ty, 0x7fffffffffffffffULL));
+        expMask = llvm::ConstantInt::get(ty, 0x7ff0000000000000ULL);
+    } else {
+        llvm::Type *iTy = ty->isVectorTy()
+            ? static_cast<llvm::Type *>(llvm::VectorType::get(
+                  cg.b->getInt32Ty(),
+                  llvm::cast<llvm::FixedVectorType>(ty)->getElementCount()))
+            : static_cast<llvm::Type *>(cg.b->getInt32Ty());
+        llvm::Value *bits = cg.b->CreateBitCast(v, iTy);
+        absBits = cg.b->CreateAnd(bits,
+                                  llvm::ConstantInt::get(iTy, 0x7fffffffu));
+        expMask = llvm::ConstantInt::get(iTy, 0x7f800000u);
+    }
+    if (checkInf) return cg.b->CreateICmpEQ(absBits, expMask);
+    return invertNan ? cg.b->CreateICmpULE(absBits, expMask)
+                     : cg.b->CreateICmpUGT(absBits, expMask);
+}
+
 /* ---- math builtins ----------------------------------------------------- */
 
 llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
@@ -162,6 +189,11 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         if (a0->getType()->isFPOrFPVectorTy()) {
             a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT);
             a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT);
+            if (sameFloatOperand(a0, a1) && (fPred == llvm::CmpInst::FCMP_OEQ ||
+                                             fPred == llvm::CmpInst::FCMP_UNE)) {
+                return emitBitcastFPClassCmp(
+                    cg, a0, false, fPred == llvm::CmpInst::FCMP_OEQ);
+            }
             return cg.b->CreateFCmp(fPred, a0, a1);
         }
         a0 = coerceScalar(cg, a0, MGLIR_SCALAR_INT);
@@ -306,12 +338,15 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
             raw->getType()->getScalarSizeInBits() == 64;
         a0 = coerceScalar(cg, raw, MGLIR_SCALAR_FLOAT);
         if (!a0) return nullptr;
+        if (strcmp(name, "roundEven") == 0) {
+            llvm::Value *r = callAirFastUnary(cg, deps, "air.rint.f32", a0);
+            return as_double ? coerceScalar(cg, r, MGLIR_SCALAR_DOUBLE) : r;
+        }
         llvm::Intrinsic::ID id;
         if (strcmp(name, "floor") == 0) id = llvm::Intrinsic::floor;
         else if (strcmp(name, "ceil") == 0) id = llvm::Intrinsic::ceil;
         else if (strcmp(name, "trunc") == 0) id = llvm::Intrinsic::trunc;
-        else if (strcmp(name, "round") == 0) id = llvm::Intrinsic::round;
-        else id = llvm::Intrinsic::roundeven;
+        else id = llvm::Intrinsic::round;
         llvm::Value *r = callFloatIntrinsic(cg, id, a0);
         return as_double ? coerceScalar(cg, r, MGLIR_SCALAR_DOUBLE) : r;
     }
@@ -379,19 +414,31 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
     }
     if (strcmp(name, "isnan") == 0) {
         if (!need(1)) return nullptr;
-        a0 = farg(0);
+        llvm::Value *raw = arg(0);
+        if (!raw) return nullptr;
+        /* GLSL 4.60 §8.3: true iff x is a NaN.  Lower via integer bitcast
+         * (matching Apple metalfe) so fast-math (nnan) cannot fold to false. */
+        if (raw->getType()->isIntOrIntVectorTy() &&
+            raw->getType()->getScalarSizeInBits() == 64) {
+            return emitBitcastFPClassCmp(cg, raw, false, false);
+        }
+        a0 = coerceScalar(cg, raw, MGLIR_SCALAR_FLOAT);
         if (!a0) return nullptr;
-        /* GLSL 4.60 §8.3: true iff x is a NaN. */
-        return cg.b->CreateFCmpUNO(a0, a0);
+        return emitBitcastFPClassCmp(cg, a0, false, false);
     }
     if (strcmp(name, "isinf") == 0) {
         if (!need(1)) return nullptr;
-        a0 = farg(0);
+        llvm::Value *raw = arg(0);
+        if (!raw) return nullptr;
+        /* GLSL 4.60 §8.3: true iff x is +/-inf.  Lower via integer bitcast
+         * (matching Apple metalfe) so fast-math (ninf) cannot fold to false. */
+        if (raw->getType()->isIntOrIntVectorTy() &&
+            raw->getType()->getScalarSizeInBits() == 64) {
+            return emitBitcastFPClassCmp(cg, raw, true, false);
+        }
+        a0 = coerceScalar(cg, raw, MGLIR_SCALAR_FLOAT);
         if (!a0) return nullptr;
-        llvm::Value *ax =
-            callFloatIntrinsic(cg, llvm::Intrinsic::fabs, a0);
-        return cg.b->CreateFCmpOEQ(ax, fpConstOf(cg, ax->getType(),
-                                                 (double)INFINITY));
+        return emitBitcastFPClassCmp(cg, a0, true, false);
     }
     if (strcmp(name, "sign") == 0) {
         if (!need(1)) return nullptr;
@@ -695,7 +742,7 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         llvm::Value *sk = callFloatIntrinsic(cg, llvm::Intrinsic::sqrt, k);
         llvm::Value *sc = cg.b->CreateFAdd(cg.b->CreateFMul(a2, d), sk);
         llvm::Value *r = cg.b->CreateFSub(
-            cg.b->CreateFMul(a2, a0),
+            cg.b->CreateFMul(deps.broadcastTo(cg, a2, t), a0),
             cg.b->CreateFMul(deps.broadcastTo(cg, sc, t), a1));
         llvm::Value *zeroV = fpConstOf(cg, t, 0.0);
         if (t->isVectorTy()) {
@@ -850,44 +897,7 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
             cg.errmsg = "codegen: missing out-parameter for builtin";
             return false;
         }
-        const MGLExpr *dst = e->u.call.args[argIndex];
-        if (const MGLIRSymbol *sb = deps.ssboRootSym(dst, mod)) {
-            deps.emitSSBOWrite(cg, dst, sb, mod, locals, val);
-            return !cg.err;
-        }
-        const MGLExpr *rootE = dst;
-        while (rootE && (rootE->kind == MGL_EXPR_INDEX ||
-                         rootE->kind == MGL_EXPR_MEMBER)) {
-            rootE = (rootE->kind == MGL_EXPR_INDEX)
-                        ? rootE->u.index.object
-                        : rootE->u.member.object;
-        }
-        if (!rootE || rootE->kind != MGL_EXPR_VAR_REF) {
-            cg.err = 1;
-            cg.errmsg = "codegen: out-parameter must be an lvalue";
-            return false;
-        }
-        const char *name = rootE->u.var_ref.name;
-        if (!cg.lvalues.count(name)) {
-            llvm::Type *aggTy = nullptr;
-            auto lit = locals.find(name);
-            if (lit != locals.end())
-                aggTy = llvmType(lit->second, *cg.ctx);
-            else if (const MGLIRSymbol *sym = deps.findSymbol(mod, name))
-                aggTy = llvmType(typeFromIR(sym->type), *cg.ctx);
-            if (!aggTy) {
-                cg.err = 1;
-                cg.errmsg = std::string("codegen: unknown out lvalue '") +
-                            name + "'";
-                return false;
-            }
-            cg.lvalues[name] = llvm::UndefValue::get(aggTy);
-        }
-        llvm::Value *nv =
-            deps.updateIndexPath(cg, dst, cg.lvalues[name], val, mod, locals);
-        if (!nv) return false;
-        cg.lvalues[name] = nv;
-        return true;
+        return deps.writeLValue(cg, e->u.call.args[argIndex], val, mod, locals);
     };
     auto asSignedIntTy = [&](llvm::Value *v) -> llvm::Value * {
         llvm::Type *t = v->getType();

@@ -2345,7 +2345,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
              * Type must match the GLSL element (float4/int4/uint4). */
             MType el = arrayOut->type;
             el.arr = 0;
-            const std::string elTypeName = mslTypeName(el);
+            const std::string elTypeName = mslTypeName(fragColorRTType(el));
             for (uint32_t i = 0; i < (uint32_t)arrayOut->type.arr; i++) {
                 std::string elName = std::string(arrayOut->name) + "_" +
                                      std::to_string(i);
@@ -2825,6 +2825,41 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
      * evil, so the guard is fatal by default and the environment variable is
      * an opt-OUT (MGL_AIR_VERIFY_FAIL=0/false/no/off) for experiments that
      * need to inspect a suspect metallib. */
+    const bool airVerifyEnabled = mglEnvFlagIsEnabled(MGL_ENV_AIR_VERIFY);
+    const bool airVerifyFatal = mglEnvFlagIsEnabled(MGL_ENV_AIR_VERIFY_FAIL);
+    const char *airVerifyStage = isKernel ? "kernel"
+                                          : (isVS ? "vertex"
+                                                  : (isTES ? "tess-eval"
+                                                           : "fragment"));
+    auto runIrVerify = [&](const char *phase) -> bool {
+        if (!airVerifyEnabled) return true;
+        std::string verifyMsg;
+        llvm::raw_string_ostream vos(verifyMsg);
+        if (!llvm::verifyModule(module, &vos)) return true;
+        fprintf(stderr,
+                "MGL AIR VERIFY (%s, %s): llvm::verifyModule reported: %s\n",
+                airVerifyStage, phase, verifyMsg.c_str());
+        if (!airVerifyFatal) return true;
+        std::string firstLine;
+        size_t pos = 0;
+        while (pos < verifyMsg.size()) {
+            size_t nl = verifyMsg.find('\n', pos);
+            std::string line = verifyMsg.substr(
+                pos, nl == std::string::npos ? std::string::npos : nl - pos);
+            size_t start = line.find_first_not_of(" \t\r");
+            if (start != std::string::npos) {
+                firstLine = line.substr(start);
+                break;
+            }
+            if (nl == std::string::npos) break;
+            pos = nl + 1;
+        }
+        if (firstLine.empty()) firstLine = "invalid LLVM IR";
+        mglAirSetErr(err_buf, err_cap,
+                     "AIR IR verification failed (%s): %s",
+                     phase, firstLine.c_str());
+        return false;
+    };
     {
         auto nodeIdx = [](const llvm::Metadata *m, bool *ok) -> long {
             auto *n = llvm::dyn_cast<llvm::MDNode>(m);
@@ -2845,12 +2880,8 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             }
             return false;
         };
-        const char *stageName = isKernel ? "kernel"
-                                         : (isVS ? "vertex"
-                                                 : (isTES ? "tess-eval"
-                                                          : "fragment"));
-        const bool fatal =
-            mglEnvFlagIsEnabled(MGL_ENV_AIR_VERIFY_FAIL);
+        const char *stageName = airVerifyStage;
+        const bool fatal = airVerifyFatal;
         int problems = 0;
         for (size_t i = 0; i < argNodes.size(); i++) {
             bool ok = true;
@@ -2898,20 +2929,8 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 problems++;
             }
         }
-        /* Diagnostic only -- deliberately NOT counted in `problems`.
-         * AIR relies on opaque struct argument types and custom intrinsics
-         * that stock llvm::verifyModule flags even for metallibs Metal
-         * accepts (e.g. GS kernels' stored-value/pointer mismatches), so
-         * making it fatal would reject valid shaders.  Enable with
-         * MGL_AIR_VERIFY=1 when hunting IR problems by hand. */
-        if (mglEnvFlagIsEnabled(MGL_ENV_AIR_VERIFY)) {
-            std::string verifyMsg;
-            llvm::raw_string_ostream vos(verifyMsg);
-            if (llvm::verifyModule(module, &vos))
-                fprintf(stderr, "MGL AIR VERIFY (%s): llvm::verifyModule "
-                                "reported: %s\n", stageName,
-                        verifyMsg.c_str());
-        }
+        if (!runIrVerify("pre-opt"))
+            return -1;
         if (problems && fatal) {
             mglAirSetErr(err_buf, err_cap,
                          "AIR argument metadata verification failed (%d problem(s);"
@@ -3095,6 +3114,9 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
          * bounded full unroll, GVN, DSE) on the fully inlined module. */
         runCleanupPasses(true);
     }
+
+    if (!runIrVerify("post-opt"))
+        return -1;
 
     if (opt.out_noop_fragment) {
         *opt.out_noop_fragment =

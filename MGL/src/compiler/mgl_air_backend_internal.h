@@ -550,6 +550,9 @@ llvm::Value *updateIndexPath(Codegen &cg, const MGLExpr *lhs,
                              llvm::Value *rootVal, llvm::Value *val,
                              const MGLIRModule *mod,
                              const std::map<std::string, MType> &locals);
+bool emitLValueWrite(Codegen &cg, const MGLExpr *lhs, llvm::Value *val,
+                     const MGLIRModule *mod,
+                     const std::map<std::string, MType> &locals);
 void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
               std::map<std::string, MType> *locals);
 

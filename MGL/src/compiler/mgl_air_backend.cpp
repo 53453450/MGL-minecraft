@@ -649,7 +649,9 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
     const bool usesLocalInvocationID =
         isCompute && mglFrontendBuiltinUsed(&mod, tu, "gl_LocalInvocationID");
     const bool usesLocalInvocationIndex =
-        isCompute && mglFrontendBuiltinUsed(&mod, tu, "gl_LocalInvocationIndex");
+        isCompute &&
+        (mglFrontendBuiltinUsed(&mod, tu, "gl_LocalInvocationIndex") ||
+         mglFrontendBuiltinUsed(&mod, tu, "gl_SubgroupID"));
     const bool usesLocalInvocation =
         usesLocalInvocationID || usesLocalInvocationIndex;
     /* Always emit [[point_size]] for ordinary VS.  After a GS-expanded
@@ -804,7 +806,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
              * reject R32UI PSOs (CTS texture_barrier). */
             MType el = arrayOutput->type;
             el.arr = 0;
-            llvm::Type *elTy = llvmType(el, ctx);
+            llvm::Type *elTy = llvmType(fragColorRTType(el), ctx);
             std::vector<llvm::Type *> fields;
             for (uint32_t i = 0; i < (uint32_t)arrayOutput->type.arr; i++)
                 fields.push_back(elTy);
@@ -846,7 +848,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                 MType el = arrayOutput->type;
                 el.arr = 0;
                 for (uint32_t i = 0; i < (uint32_t)arrayOutput->type.arr; i++)
-                    addTarget(i, i, el);
+                    addTarget(i, i, fragColorRTType(el));
             } else {
                 for (uint32_t k = 0; k < (uint32_t)fragOutputs.size(); k++) {
                     if (fragOutputs[k]->blendIndex == 0)

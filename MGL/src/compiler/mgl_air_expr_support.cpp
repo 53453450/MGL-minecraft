@@ -107,10 +107,11 @@ llvm::Value *tryFoldConst(Codegen &cg, uint32_t op, llvm::Value *l,
     if (l->getType()->isStructTy() || l->getType()->isArrayTy())
         return nullptr;
     bool fp = l->getType()->isFPOrFPVectorTy();
-    if (op == MGL_OP_LAND || op == MGL_OP_LOR) {
+    if (op == MGL_OP_LAND || op == MGL_OP_LOR || op == MGL_OP_LXOR) {
         if (!l->getType()->isIntegerTy(1)) return nullptr;
         unsigned llo = op == MGL_OP_LAND ? llvm::Instruction::And
-                                         : llvm::Instruction::Or;
+                     : op == MGL_OP_LOR  ? llvm::Instruction::Or
+                                         : llvm::Instruction::Xor;
         return llvm::ConstantFoldBinaryInstruction(llo, lc, rc);
     }
     unsigned llo;
@@ -169,13 +170,72 @@ llvm::Value *tryFoldConst(Codegen &cg, uint32_t op, llvm::Value *l,
     return llvm::ConstantFoldBinaryInstruction(llo, lc, rc);
 }
 
+static bool samePtrOperand(const llvm::Value *a, const llvm::Value *b) {
+    if (a == b) return true;
+    if (!a || !b) return false;
+    if (auto *ba = llvm::dyn_cast<llvm::BitCastInst>(a)) {
+        auto *bb = llvm::dyn_cast<llvm::BitCastInst>(b);
+        return bb && ba->getDestTy() == bb->getDestTy() &&
+               samePtrOperand(ba->getOperand(0), bb->getOperand(0));
+    }
+    auto *ga = llvm::dyn_cast<llvm::GetElementPtrInst>(a);
+    auto *gb = llvm::dyn_cast<llvm::GetElementPtrInst>(b);
+    if (!ga || !gb) return false;
+    if (ga->getSourceElementType() != gb->getSourceElementType() ||
+        ga->getNumIndices() != gb->getNumIndices() ||
+        !samePtrOperand(ga->getPointerOperand(), gb->getPointerOperand()))
+        return false;
+    for (unsigned i = 0; i < ga->getNumIndices(); i++) {
+        if (ga->getOperand(i + 1) != gb->getOperand(i + 1)) return false;
+    }
+    return true;
+}
+
+bool sameFloatOperand(const llvm::Value *a, const llvm::Value *b,
+                      unsigned depth) {
+    if (a == b) return true;
+    if (!a || !b || depth > 8 || a->getType() != b->getType()) return false;
+    if (auto *ea = llvm::dyn_cast<llvm::ExtractElementInst>(a)) {
+        auto *eb = llvm::dyn_cast<llvm::ExtractElementInst>(b);
+        return eb && ea->getIndexOperand() == eb->getIndexOperand() &&
+               sameFloatOperand(ea->getVectorOperand(), eb->getVectorOperand(),
+                                depth + 1);
+    }
+    if (auto *sa = llvm::dyn_cast<llvm::ShuffleVectorInst>(a)) {
+        auto *sb = llvm::dyn_cast<llvm::ShuffleVectorInst>(b);
+        if (!sb || sa->getShuffleMask() != sb->getShuffleMask()) return false;
+        return sameFloatOperand(sa->getOperand(0), sb->getOperand(0),
+                                depth + 1) &&
+               ((llvm::isa<llvm::UndefValue>(sa->getOperand(1)) &&
+                 llvm::isa<llvm::UndefValue>(sb->getOperand(1))) ||
+                sameFloatOperand(sa->getOperand(1), sb->getOperand(1),
+                                 depth + 1));
+    }
+    if (auto *la = llvm::dyn_cast<llvm::LoadInst>(a)) {
+        auto *lb = llvm::dyn_cast<llvm::LoadInst>(b);
+        if (!lb || la->isVolatile() || lb->isVolatile()) return false;
+        if (!samePtrOperand(la->getPointerOperand(), lb->getPointerOperand()))
+            return false;
+        if (la->getPointerAddressSpace() == 2u) return true;
+        if (la->getParent() != lb->getParent()) return false;
+        const llvm::Instruction *first = la->comesBefore(lb) ? la : lb;
+        const llvm::Instruction *last = (first == la) ? lb : la;
+        for (const llvm::Instruction *it = first->getNextNode();
+             it && it != last; it = it->getNextNode()) {
+            if (it->mayWriteToMemory()) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
 /* Scalar/vector numeric binary op (no matrices).  Signedness follows the
  * operand types; comparisons yield bool per GLSL; && / || use LLVM's
  * branch-based short-circuit ops. */
 llvm::Value *emitNumericBinOp(Codegen &cg, uint32_t op, llvm::Value *l,
                               llvm::Value *r, const MType &lt,
                               const MType &rt) {
-    if (op == MGL_OP_LAND || op == MGL_OP_LOR) {
+    if (op == MGL_OP_LAND || op == MGL_OP_LOR || op == MGL_OP_LXOR) {
         auto truth = [&](llvm::Value *v, MGLIRScalar scalar) -> llvm::Value * {
             llvm::Type *ty = v->getType();
             if (ty->isIntOrIntVectorTy() && ty->getScalarSizeInBits() == 1)
@@ -190,6 +250,7 @@ llvm::Value *emitNumericBinOp(Codegen &cg, uint32_t op, llvm::Value *l,
         };
         l = truth(l, lt.scalar);
         r = truth(r, rt.scalar);
+        if (op == MGL_OP_LXOR) return cg.b->CreateXor(l, r);
         return op == MGL_OP_LAND ? cg.b->CreateLogicalAnd(l, r)
                                  : cg.b->CreateLogicalOr(l, r);
     }
@@ -259,6 +320,7 @@ llvm::Value *emitNumericBinOp(Codegen &cg, uint32_t op, llvm::Value *l,
     case MGL_OP_XOR: return cg.b->CreateXor(l, r);
     case MGL_OP_LAND: return cg.b->CreateLogicalAnd(l, r);
     case MGL_OP_LOR: return cg.b->CreateLogicalOr(l, r);
+    case MGL_OP_LXOR: return cg.b->CreateXor(l, r);
     case MGL_OP_EQ: pred = fp ? llvm::CmpInst::FCMP_OEQ : llvm::CmpInst::ICMP_EQ; break;
     /* GLSL 4.60 §5.9: float != is true if either operand is NaN. */
     case MGL_OP_NE: pred = fp ? llvm::CmpInst::FCMP_UNE : llvm::CmpInst::ICMP_NE; break;
@@ -271,6 +333,23 @@ llvm::Value *emitNumericBinOp(Codegen &cg, uint32_t op, llvm::Value *l,
     case MGL_OP_GE: pred = fp ? llvm::CmpInst::FCMP_OGE
                      : uns ? llvm::CmpInst::ICMP_UGE : llvm::CmpInst::ICMP_SGE; break;
     default: return nullptr;
+    }
+    if (fp && (op == MGL_OP_EQ || op == MGL_OP_NE) &&
+        sameFloatOperand(l, r)) {
+        llvm::Type *ty = l->getType();
+        llvm::Type *iTy = ty->isVectorTy()
+            ? static_cast<llvm::Type *>(llvm::VectorType::get(
+                  cg.b->getInt32Ty(),
+                  llvm::cast<llvm::FixedVectorType>(ty)->getElementCount()))
+            : static_cast<llvm::Type *>(cg.b->getInt32Ty());
+        llvm::Value *bits = cg.b->CreateBitCast(l, iTy);
+        llvm::Value *absBits = cg.b->CreateAnd(
+            bits, llvm::ConstantInt::get(iTy, 0x7fffffffu));
+        llvm::Value *expMask = llvm::ConstantInt::get(iTy, 0x7f800000u);
+        llvm::Value *cmp = (op == MGL_OP_NE)
+            ? cg.b->CreateICmpUGT(absBits, expMask)
+            : cg.b->CreateICmpULE(absBits, expMask);
+        return scalarizeBoolCompare(cg, op, cmp);
     }
     return scalarizeBoolCompare(
         cg, op, fp ? cg.b->CreateFCmp(pred, l, r) : cg.b->CreateICmp(pred, l, r));

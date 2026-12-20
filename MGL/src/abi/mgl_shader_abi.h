@@ -62,10 +62,27 @@ typedef struct GLMContextRec_t *GLMContext;
  *   5 - subroutine dispatch chain falls through to the first implementation
  *       when the loaded selection matches no implementation (the ARB
  *       default-selection case), instead of executing nothing.
+ *   12 - D1-D8 AIR codegen fixes (fragment color <4-component widening to
+ *        vec4, refract scalar eta broadcast, roundEven -> air.rint.f32,
+ *        unified lvalue writeback, lexical scoping & shadowed-global SSA
+ *        dominance); invalidates stale epoch 11 .mglair and PSO archives.
+ *   13 - Bare return/discard lvalue snapshot before move, gl_SubgroupID
+ *        thread index, 3D sample offset vec3, and exprType() overload fixes.
+ *   14 - float->uint / uint64_t coerceScalar uses maxnum(v, 0) + FPToUI so
+ *        negative floats clamp to 0u instead of wrapping via FPToSI.
+ *   15 - matCxR(vecN) single-vector ctor, block member layout(component) +
+ *        qualifiers, matCxR op= scalar sema, logical XOR ^^, double array
+ *        extent folding, and compound interface-block member assignment.
+ *   16 - out-only parameters preserve matching caller locals or zero-init
+ *        (never UndefValue), and uninitialized local SSA slots zero-init so
+ *        fast-math cannot fold BSL/Insanity terrain shading to vec3(0).
+ *   17 - isnan, isinf, and float self-equality/inequality lower via integer
+ *        bitcasts so fast-math (nnan/ninf) does not fold NaN/Inf guards
+ *        (e.g., Spooklementary/Complementary TAA) to false.
  */
 /* Plain integer (no u suffix): the pipeline archive key stringizes this macro,
  * and a suffix would end up inside the file name. */
-#define MGL_AIR_CODEGEN_EPOCH 11
+#define MGL_AIR_CODEGEN_EPOCH 17
 
 #ifdef __cplusplus
 extern "C" {

@@ -458,32 +458,34 @@ static bool isTextureGatherBuiltin(const char *name)
            strcmp(name, "textureGatherOffsets") == 0;
 }
 
-static llvm::Value *emitAirSampleOffset(Codegen &cg, llvm::Value *off)
+static llvm::Value *emitAirSampleOffset(Codegen &cg, llvm::Value *off,
+                                        unsigned dims = 2u)
 {
     llvm::Type *i32 = llvm::Type::getInt32Ty(*cg.ctx);
-    llvm::Type *v2i32 = llvm::FixedVectorType::get(i32, 2);
+    llvm::Type *vni32 = llvm::FixedVectorType::get(i32, dims);
     if (!off) {
-        return llvm::Constant::getNullValue(v2i32);
+        return llvm::Constant::getNullValue(vni32);
     }
     if (off->getType()->isIntegerTy(32)) {
-        llvm::Value *v = llvm::UndefValue::get(v2i32);
+        llvm::Value *v = llvm::Constant::getNullValue(vni32);
         v = cg.b->CreateInsertElement(v, off, cg.b->getInt32(0));
-        v = cg.b->CreateInsertElement(v, cg.b->getInt32(0), cg.b->getInt32(1));
         return v;
     }
     if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(off->getType())) {
-        if (vt->getNumElements() == 2) {
+        unsigned n = vt->getNumElements();
+        if (n == dims) {
             return off;
         }
-        if (vt->getNumElements() >= 3) {
-            return cg.b->CreateShuffleVector(
-                off, llvm::UndefValue::get(off->getType()),
-                llvm::ConstantVector::get(
-                    {llvm::ConstantInt::get(i32, 0),
-                     llvm::ConstantInt::get(i32, 1)}));
+        llvm::Value *v = llvm::Constant::getNullValue(vni32);
+        unsigned copyCount = n < dims ? n : dims;
+        for (unsigned i = 0; i < copyCount; ++i) {
+            v = cg.b->CreateInsertElement(
+                v, cg.b->CreateExtractElement(off, cg.b->getInt32(i)),
+                cg.b->getInt32(i));
         }
+        return v;
     }
-    return llvm::Constant::getNullValue(v2i32);
+    return llvm::Constant::getNullValue(vni32);
 }
 
 /* Lod-bias pack: biasmax@0, deriv_scale_x@1, deriv_scale_y@2, pad@3,
@@ -2799,6 +2801,7 @@ bool emitCallTextureSample(
             }
             return n;
         };
+        const unsigned offsetDims = (sampleKind == MGLIR_TEX_3D) ? 3u : 2u;
         if (isGrad) {
             llvm::Value *dPdx = emitExpr(cg, e->u.call.args[2], mod,
                                          locals);
@@ -2806,13 +2809,13 @@ bool emitCallTextureSample(
                                          locals);
             if (!dPdx || !dPdy) return true;
             llvm::Value *gradOffset = llvm::Constant::getNullValue(
-                llvm::FixedVectorType::get(i32, 2));
+                llvm::FixedVectorType::get(i32, offsetDims));
             if (hasOffset) {
                 llvm::Value *off =
                     emitExpr(cg, e->u.call.args[4], mod, locals);
                 if (!off) return true;
                 off = coerceScalar(cg, off, MGLIR_SCALAR_INT);
-                gradOffset = emitAirSampleOffset(cg, off);
+                gradOffset = emitAirSampleOffset(cg, off, offsetDims);
             }
             llvm::Type *vecTy =
                 texel == MGLIR_SCALAR_FLOAT
@@ -2902,7 +2905,7 @@ bool emitCallTextureSample(
         llvm::Value *lod = nullptr;
         bool explicitLod = false;
         llvm::Value *sampleOffset = llvm::Constant::getNullValue(
-            llvm::FixedVectorType::get(i32, 2));
+            llvm::FixedVectorType::get(i32, offsetDims));
         uint32_t argIdx = 2;
         if (isLod) {
             if (cg.explicitLodOverride) {
@@ -2924,14 +2927,14 @@ bool emitCallTextureSample(
                     emitExpr(cg, e->u.call.args[argIdx++], mod, locals);
                 if (!off) return true;
                 off = coerceScalar(cg, off, MGLIR_SCALAR_INT);
-                sampleOffset = emitAirSampleOffset(cg, off);
+                sampleOffset = emitAirSampleOffset(cg, off, offsetDims);
             }
         } else if (hasOffset) {
             llvm::Value *off =
                 emitExpr(cg, e->u.call.args[argIdx++], mod, locals);
             if (!off) return true;
             off = coerceScalar(cg, off, MGLIR_SCALAR_INT);
-            sampleOffset = emitAirSampleOffset(cg, off);
+            sampleOffset = emitAirSampleOffset(cg, off, offsetDims);
             if (e->u.call.arg_count >= 4) {
                 llvm::Value *shaderBias =
                     emitExpr(cg, e->u.call.args[argIdx], mod, locals);
