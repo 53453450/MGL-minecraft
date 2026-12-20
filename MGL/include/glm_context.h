@@ -368,6 +368,10 @@ typedef struct GLMContextRec_t {
         MGLDebugControlRule rules[MGL_DEBUG_RULE_MAX];
     } debug_groups[MGL_DEBUG_GROUP_MAX];
 
+    /* Thread currently holding this context (0 = unbound). Accessed with
+     * __atomic_* builtins so this header stays C/C++ compatible. */
+    uint64_t    owner_thread;
+
     /* Renderer roots. The backend owns Metal state; the context retains the
      * platform renderer shell until backend teardown is complete.
      * renderer_backend_lock covers publish/detach of renderer_backend so

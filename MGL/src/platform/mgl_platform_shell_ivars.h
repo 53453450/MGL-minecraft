@@ -35,6 +35,7 @@ struct MGLRendererIvars {
 
 struct MGLPlatformShellIvars {
     int _swapInterval;
+    int _windowVisible;                 /* cached on main thread; atomic */
     void *_view;                        /* NSView * */
     void *_layer;                       /* CAMetalLayer * */
     void *_drawable;                    /* id<CAMetalDrawable> */

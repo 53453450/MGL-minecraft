@@ -975,7 +975,7 @@ uint32_t glTypeSizeToMtlType(GLuint type, GLuint size, bool normalized)
 
 
 
-static GLMContext mglMexSwapContext;
+static _Thread_local GLMContext mglMexSwapContext;
 
 static int mglMexSwapInner(void *renderer, void *rawCtx)
 {

@@ -388,9 +388,9 @@ GLFWbool _glfwCreateContextMGL(_GLFWwindow* window,
     window->context.getProcAddress = getProcAddressMGL;
     window->context.destroy = destroyContextMGL;
 
-    // Keep behavior robust for callers that create capabilities immediately
-    // after window creation.
-    makeContextCurrentMGL(window);
+    // Standard GLFW contract: leave the newly created context unbound so
+    // callers such as Forge/NeoForge earlyWindowControl can bind it on a
+    // background render thread without unbinding it on the creating thread.
 
     return GLFW_TRUE;
 }

@@ -1143,6 +1143,19 @@ test-arch-layer-gates:
 test-arch-correctness: $(build_dir)/test_arch_correctness
 	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_arch_correctness
 
+$(build_dir)/test_context_handoff: test_legacy_compat/test_context_handoff.c \
+	$(build_dir)/libmgl.dylib $(build_dir)/libglfw.dylib
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -Wall -Wextra -Werror -g -O0 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-IMGL/include -IMGL/include/GL -Iexternal/glfw/include \
+		test_legacy_compat/test_context_handoff.c \
+		-L$(build_dir) -lglfw -lmgl \
+		-Wl,-rpath,$(abspath $(build_dir)) \
+		-o $@
+
+test-context-handoff: $(build_dir)/test_context_handoff
+	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_context_handoff
+
 test-benchmark: bench
 	scripts/run_benchmark_smoke.sh --no-build
 
@@ -1829,7 +1842,7 @@ test-all:
 	test-mglair test-mglair-gtest test-mcrepro test-metalcpp test-air-loader-cache test-frontends \
 	test-air test-all gtest test-regression-update verify-gl-api test-es-smoke \
 	test-architecture-gates test-sampler-backend test-compile-plan \
-	test-state-invariants test-arch-layer-gates \
+	test-state-invariants test-arch-layer-gates test-context-handoff \
 	verify-toolchain check-glfw-selectors check-c-duplicates check-layering
 
 -include $(deps)

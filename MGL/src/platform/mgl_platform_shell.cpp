@@ -808,7 +808,8 @@ static MGLObjectId mglShellInitWithView(MGLObjectId self, SEL cmd, MGLObjectId v
     if (ivars) {
         mglShellStoreObject(&ivars->_view, view);
         /* Match CAMetalLayer default (display sync on) until glfwSwapInterval. */
-        ivars->_swapInterval = 1;
+        __atomic_store_n(&ivars->_swapInterval, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&ivars->_windowVisible, 1, __ATOMIC_RELEASE);
     }
     return self;
 }
@@ -874,7 +875,7 @@ static int mglShellSwapInterval(MGLObjectId self, SEL cmd)
 {
     (void)cmd;
     MGLPlatformShellIvars *ivars = mglPlatformShellIvars(self);
-    return ivars ? ivars->_swapInterval : 0;
+    return ivars ? __atomic_load_n(&ivars->_swapInterval, __ATOMIC_ACQUIRE) : 0;
 }
 
 static signed char mglShellShouldSkipPresent(MGLObjectId self, SEL cmd)
@@ -900,21 +901,31 @@ static signed char mglShellShouldSkipPresent(MGLObjectId self, SEL cmd)
     if (envMode == 1) {
         return 1;
     }
+    MGLPlatformShellIvars *ivars = mglPlatformShellIvars(self);
+    if (!mglSend<signed char>((MGLObjectId)objc_getClass("NSThread"),
+                              MGL_SEL(s_shellSelIsMainThread, "isMainThread"))) {
+        if (!ivars) {
+            return 0;
+        }
+        return (__atomic_load_n(&ivars->_windowVisible, __ATOMIC_ACQUIRE) == 0)
+                   ? 1
+                   : 0;
+    }
     MGLObjectId view = mglShellViewOf(self);
     MGLObjectId window =
         view ? mglSend<MGLObjectId>(view, MGL_SEL(s_shellSelWindow, "window")) : NULL;
-    if (!window) {
-        return 1;
-    }
-    if (!mglSend<signed char>(window, MGL_SEL(s_shellSelIsVisible, "isVisible"))) {
-        return 1;
-    }
-    if ((mglSend<unsigned long>(window, MGL_SEL(s_shellSelOcclusionState,
+    int visible = 0;
+    if (window &&
+        mglSend<signed char>(window, MGL_SEL(s_shellSelIsVisible, "isVisible")) &&
+        (mglSend<unsigned long>(window, MGL_SEL(s_shellSelOcclusionState,
                                                 "occlusionState")) &
-         (unsigned long)kMGLNSWindowOcclusionStateVisible) == 0) {
-        return 1;
+         (unsigned long)kMGLNSWindowOcclusionStateVisible) != 0) {
+        visible = 1;
     }
-    return 0;
+    if (ivars) {
+        __atomic_store_n(&ivars->_windowVisible, visible, __ATOMIC_RELEASE);
+    }
+    return visible ? 0 : 1;
 }
 
 static MGLObjectId mglShellCreateSystemDefaultDevice(MGLObjectId self, SEL cmd)
@@ -975,9 +986,11 @@ static signed char mglShellConfigureMetalLayer(MGLObjectId self, SEL cmd,
                                        "setPresentsWithTransaction:"),
                         (signed char)0);
     MGLPlatformShellIvars *ivars = mglPlatformShellIvars(self);
+    const int swapInterval =
+        ivars ? __atomic_load_n(&ivars->_swapInterval, __ATOMIC_ACQUIRE) : 0;
     (void)mglSend<void>(layer, MGL_SEL(s_shellSelSetDisplaySync,
                                        "setDisplaySyncEnabled:"),
-                        (signed char)((ivars && ivars->_swapInterval > 0) ? 1 : 0));
+                        (signed char)(swapInterval > 0 ? 1 : 0));
     mglShellSetLayer(self, MGL_SEL(s_shellSelSetLayer, "setLayer:"), layer);
 
     MGLObjectId view = mglShellViewOf(self);
@@ -1084,7 +1097,8 @@ static MGLObjectId mglShellNextDrawable(MGLObjectId self, SEL cmd)
     (void)cmd;
     MGLPlatformShellIvars *ivars = mglPlatformShellIvars(self);
     MGLObjectId drawable = NULL;
-    if (ivars && ivars->_swapInterval == 0 &&
+    if (ivars &&
+        __atomic_load_n(&ivars->_swapInterval, __ATOMIC_ACQUIRE) == 0 &&
         mglEnvFlagIsEnabled(MGL_ENV_MAILBOX_PRESENT)) {
         drawable = mglMailboxAcquireDrawable(self);
     }
@@ -1222,6 +1236,7 @@ static constexpr uint8_t mglIvarAlignLog2(size_t alignment)
 
 static const MGLIvarSpec kMGLShellIvars[] = {
     { "_swapInterval", sizeof(int), mglIvarAlignLog2(alignof(int)) },
+    { "_windowVisible", sizeof(int), mglIvarAlignLog2(alignof(int)) },
     { "_view", sizeof(void *), mglIvarAlignLog2(alignof(void *)) },
     { "_layer", sizeof(void *), mglIvarAlignLog2(alignof(void *)) },
     { "_drawable", sizeof(void *), mglIvarAlignLog2(alignof(void *)) },
@@ -2137,7 +2152,7 @@ static MGLRendererStateAreas *mglShellAreasCacheSlot(void) /* C5-EXEMPT: FillSta
 
 void mglRendererStateViewInvalidateCache(void)
 {
-    g_mglShellStateGeneration.fetch_add(1u, std::memory_order_relaxed);
+    g_mglShellStateGeneration.fetch_add(1u, std::memory_order_release);
 }
 
 void mglRendererFillStateAreas(void *renderer, MGLRendererStateAreas *areas_out) /* C5-EXEMPT: owner of the areas (definition) */
@@ -2150,7 +2165,7 @@ void mglRendererFillStateAreas(void *renderer, MGLRendererStateAreas *areas_out)
     }
 
     const uint32_t generation =
-        g_mglShellStateGeneration.load(std::memory_order_relaxed);
+        g_mglShellStateGeneration.load(std::memory_order_acquire);
     if (generation != 0u && s_mglAreasCacheGeneration == generation &&
         s_mglAreasCacheRenderer == r) {
         *areas_out = *areas_cache;
@@ -2241,6 +2256,7 @@ extern MGLObjectId const NSWindowDidResizeNotification;
 extern MGLObjectId const NSWindowDidChangeBackingPropertiesNotification;
 extern MGLObjectId const NSWindowDidEnterFullScreenNotification;
 extern MGLObjectId const NSWindowDidExitFullScreenNotification;
+extern MGLObjectId const NSWindowDidChangeOcclusionStateNotification;
 }
 
 /* NSKeyValueObservingOptionInitial */
@@ -2358,7 +2374,6 @@ static void mglShellCreateAndBind(MGLObjectId self, SEL cmd, GLMContext glm_ctx,
     if (!ivars) {
         return;
     }
-    mglClaimGLThread();            /* idempotent; records the init thread as the GL thread */
     ivars->ctx = glm_ctx;
     ivars->_backend = NULL;
     (void)mglSend<void>(self, MGL_SEL(s_selSetView, "setView:"), view);
@@ -2714,6 +2729,22 @@ static void mglShellMainThreadSyncViewGeometry(MGLObjectId self, SEL cmd)
     atomic_store_explicit(&ivars->_core.pendingDrawableW, pw, memory_order_relaxed);
     atomic_store_explicit(&ivars->_core.pendingDrawableH, ph, memory_order_relaxed);
     atomic_store_explicit(&ivars->_core.drawableSizeDirty, true, memory_order_release);
+
+    MGLPlatformShellIvars *shellIvars = mglPlatformShellIvars(self);
+    if (shellIvars) {
+        MGLObjectId window =
+            mglSend<MGLObjectId>(view, MGL_SEL(s_selWindow, "window"));
+        int visible = 0;
+        if (window &&
+            mglSend<signed char>(window,
+                                 MGL_SEL(s_shellSelIsVisible, "isVisible")) &&
+            (mglSend<unsigned long>(window, MGL_SEL(s_shellSelOcclusionState,
+                                                    "occlusionState")) &
+             (unsigned long)kMGLNSWindowOcclusionStateVisible) != 0) {
+            visible = 1;
+        }
+        __atomic_store_n(&shellIvars->_windowVisible, visible, __ATOMIC_RELEASE);
+    }
 }
 
 /* - (void)observeValueForKeyPath:ofObject:change:context: */
@@ -2786,6 +2817,11 @@ static void mglShellUpdateWindowNotificationObserver(MGLObjectId self, SEL cmd)
                                     "removeObserver:name:object:"),
                             self, NSWindowDidExitFullScreenNotification,
                             observed);
+        (void)mglSend<void>(center,
+                            MGL_SEL(s_selRemoveObserverName,
+                                    "removeObserver:name:object:"),
+                            self, NSWindowDidChangeOcclusionStateNotification,
+                            observed);
     }
     objc_storeWeak((MGLObjectId *)&ivars->_observedWindow, window);
     if (window) {
@@ -2818,6 +2854,13 @@ static void mglShellUpdateWindowNotificationObserver(MGLObjectId self, SEL cmd)
                             MGL_SEL(s_selMglWindowGeometryChanged,
                                     "mglWindowGeometryChanged:"),
                             NSWindowDidExitFullScreenNotification, window);
+        (void)mglSend<void>(center,
+                            MGL_SEL(s_selAddObserverSelectorName,
+                                    "addObserver:selector:name:object:"),
+                            self,
+                            MGL_SEL(s_selMglWindowGeometryChanged,
+                                    "mglWindowGeometryChanged:"),
+                            NSWindowDidChangeOcclusionStateNotification, window);
     }
 }
 
@@ -2915,6 +2958,12 @@ static void mglShellDealloc(MGLObjectId self, SEL cmd)
                                 MGL_SEL(s_selRemoveObserverName,
                                         "removeObserver:name:object:"),
                                 self, NSWindowDidExitFullScreenNotification,
+                                observed);
+            (void)mglSend<void>(center,
+                                MGL_SEL(s_selRemoveObserverName,
+                                        "removeObserver:name:object:"),
+                                self,
+                                NSWindowDidChangeOcclusionStateNotification,
                                 observed);
             objc_storeWeak((MGLObjectId *)&ivars->_observedWindow, NULL);
         }
@@ -3244,7 +3293,7 @@ static void mglContextHostSetSwapInterval(void *owner, int interval)
     if (interval < 0) {
         interval = 0;
     }
-    ivars->_swapInterval = interval;
+    __atomic_store_n(&ivars->_swapInterval, interval, __ATOMIC_RELEASE);
     if (interval > 0) {
         mglMailboxTeardown((MGLObjectId)owner);
     }

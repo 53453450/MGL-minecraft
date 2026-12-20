@@ -182,7 +182,7 @@ enum {
 }
 
 /* File-scope twins of the .m's function-local statics. */
-static uint64_t s_pdSwapCallCount = 0;
+static _Atomic uint64_t s_pdSwapCallCount = 0;
 static double s_pdSwapLastCallTime = 0.0;
 static uint64_t s_pdSwapLastCallCount = 0;
 static volatile double s_pdMainThreadHeartbeatSeconds = 0.0;
@@ -304,7 +304,9 @@ void mglRenderPassMTLSwapBuffersLocked(void *renderer, GLMContext glm_ctx)
     MGLRenderPassManager *manager = areas.render_pass_manager;
     MGLCommandState *commandState = areas.command;
 
-    const uint64_t swapCall = ++s_pdSwapCallCount;
+    const uint64_t swapCall =
+        atomic_fetch_add_explicit(&s_pdSwapCallCount, 1u, memory_order_relaxed) +
+        1u;
     const bool traceSwap = mglPdShouldTraceCall(swapCall);
     const int timeSwap =
         (traceSwap || kMGLDiagnosticStateLogs || kMglPdVerboseFrameLoopLogs) ? 1
@@ -654,7 +656,9 @@ int mglRenderPassSwapBegin(void *renderer, GLMContext glm_ctx)
         return 0;
     }
 
-    const uint64_t swapCall = ++s_pdSwapCallCount;
+    const uint64_t swapCall =
+        atomic_fetch_add_explicit(&s_pdSwapCallCount, 1u, memory_order_relaxed) +
+        1u;
     const double swapStartSeconds = mglTraceNowSeconds();
     mglTraceNoteFrameBoundary();
     MGL_FRAME_STORE(g_mglSwapCallCount, swapCall);

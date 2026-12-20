@@ -64,6 +64,7 @@ extern void init_dispatch(GLMContext ctx);
 extern void invalidateTexture(GLMContext ctx, Texture *tex);
 extern void mglFreeProgram(GLMContext ctx, Program *ptr);
 #include "mgl_trace_log.h"
+#include "mgl_thread_affinity.h"
 #include "mgl_sampler_backend.h" /* mglSamplerBackend* */
 #include "mgl_texture_backend.h"
 
@@ -117,6 +118,15 @@ static bool mglContextChunkDrainOwned(void *user,
 
 static _Thread_local GLMContext _ctx = NULL;
 static _Thread_local GLboolean _ctx_explicitly_unbound = GL_FALSE;
+static _Atomic int g_mgl_explicit_context_created = 0;
+
+static GLMContext createGLMContextProfileInternal(int profile_es, GLenum format,
+                                                  GLenum type,
+                                                  GLenum depth_format,
+                                                  GLenum depth_type,
+                                                  GLenum stencil_format,
+                                                  GLenum stencil_type,
+                                                  int is_auto_init);
 
 int mglContextHasReadyRendererBackend(GLMContext ctx)
 {
@@ -140,10 +150,13 @@ enum {
  * Loading via dlopen must never crash if runtime dependencies are not ready.
  */
 static void mgl_auto_init(void) {
-    if (_ctx == NULL && !_ctx_explicitly_unbound) {
-        GLMContext ctx = createGLMContext(GL_RGBA, GL_UNSIGNED_BYTE,
-                                          GL_DEPTH_COMPONENT24, GL_UNSIGNED_INT,
-                                          GL_STENCIL_INDEX8, GL_UNSIGNED_BYTE);
+    if (_ctx == NULL && !_ctx_explicitly_unbound &&
+        atomic_load_explicit(&g_mgl_explicit_context_created,
+                             memory_order_acquire) == 0) {
+        GLMContext ctx = createGLMContextProfileInternal(
+            MGL_PROFILE_DEFAULT, GL_RGBA, GL_UNSIGNED_BYTE,
+            GL_DEPTH_COMPONENT24, GL_UNSIGNED_INT,
+            GL_STENCIL_INDEX8, GL_UNSIGNED_BYTE, 1);
         if (ctx == NULL) {
             /* createGLMContext reports allocation failure through the trace
              * layer.  Do not pass a NULL context across the Objective-C
@@ -159,6 +172,7 @@ static void mgl_auto_init(void) {
             destroyGLMContext(ctx);
             return;
         }
+        MGLsetCurrentContext(ctx);
         fprintf(stderr, "MGL: Initialized headless Metal renderer\n");
     }
 }
@@ -254,10 +268,18 @@ void MGLsetDefaultFramebufferSRGBCapable(GLMContext ctx, GLboolean capable)
     mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE);
 }
 
-GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
-                                   GLenum depth_format, GLenum depth_type,
-                                   GLenum stencil_format, GLenum stencil_type)
+static GLMContext createGLMContextProfileInternal(int profile_es, GLenum format,
+                                                  GLenum type,
+                                                  GLenum depth_format,
+                                                  GLenum depth_type,
+                                                  GLenum stencil_format,
+                                                  GLenum stencil_type,
+                                                  int is_auto_init)
 {
+    if (!is_auto_init) {
+        atomic_store_explicit(&g_mgl_explicit_context_created, 1,
+                              memory_order_release);
+    }
     GLMContext ctx = (GLMContext)calloc(1, sizeof(GLMContextRec));
     GLMContext save = _ctx;
 
@@ -799,13 +821,61 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
     return ctx;
 }
 
+GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
+                                   GLenum depth_format, GLenum depth_type,
+                                   GLenum stencil_format, GLenum stencil_type)
+{
+    return createGLMContextProfileInternal(profile_es, format, type,
+                                           depth_format, depth_type,
+                                           stencil_format, stencil_type, 0);
+}
+
 void MGLsetCurrentContext(GLMContext ctx)
 {
-    _ctx = ctx;
-    _ctx_explicitly_unbound = (ctx == NULL) ? GL_TRUE : GL_FALSE;
-    if (ctx) {
-        mglRenderSetActiveContext(ctx);
+    GLMContext old_ctx = _ctx;
+    const uint64_t self = mglCurrentThreadID();
+
+    if (old_ctx != NULL && old_ctx != ctx) {
+        if (__atomic_load_n(&old_ctx->owner_thread, __ATOMIC_ACQUIRE) == self) {
+            mglFlushPendingTexSliceClear(old_ctx);
+            if (old_ctx->fe_recorder) {
+                mglRecorderFlush(old_ctx->fe_recorder);
+            }
+            (void)mglRenderFlushCpuAndGetTimeline();
+            if (ctx == NULL && mglRenderActiveContext() == (void *)old_ctx) {
+                mglRenderSetActiveContext(NULL);
+            }
+            __atomic_store_n(&old_ctx->owner_thread, 0u, __ATOMIC_RELEASE);
+        }
+        _ctx = NULL;
+        _ctx_explicitly_unbound = GL_TRUE;
+        if (ctx == NULL) {
+            mglReleaseGLThread();
+            return;
+        }
     }
+
+    if (ctx == NULL) {
+        _ctx = NULL;
+        _ctx_explicitly_unbound = GL_TRUE;
+        mglReleaseGLThread();
+        return;
+    }
+
+    uint64_t prev_owner =
+        __atomic_exchange_n(&ctx->owner_thread, self, __ATOMIC_ACQ_REL);
+    if (prev_owner != 0u && prev_owner != self) {
+        fprintf(stderr,
+                "MGL WARNING: Context %p handed off from thread %llu to %llu without prior unbind\n",
+                (void *)ctx,
+                (unsigned long long)prev_owner,
+                (unsigned long long)self);
+        (void)mglRenderFlushCpuAndGetTimeline();
+    }
+    mglAcquireGLThread();
+    _ctx = ctx;
+    _ctx_explicitly_unbound = GL_FALSE;
+    mglRenderSetActiveContext(ctx);
 }
 
 GLMContext MGLgetCurrentContext(void)
@@ -839,8 +909,9 @@ void MGLget(GLMContext ctx, GLenum param, GLuint *data)
 
 void MGLswapBuffers(GLMContext ctx)
 {
-    static uint64_t s_mglSwapBuffersCalls = 0;
-    uint64_t call = ++s_mglSwapBuffersCalls;
+    static _Atomic uint64_t s_mglSwapBuffersCalls = 0;
+    uint64_t call = atomic_fetch_add_explicit(&s_mglSwapBuffersCalls, 1u,
+                                              memory_order_relaxed) + 1u;
     mglDebugFboStatsSetFrame(call);
 
     if (ctx == NULL)
@@ -1054,6 +1125,10 @@ void destroyGLMContext(GLMContext ctx)
 
     fprintf(stderr, "MGL INFO: Destroying GLMContext\n");
 
+    const uint64_t self = mglCurrentThreadID();
+    __atomic_store_n(&ctx->owner_thread, self, __ATOMIC_ACQ_REL);
+    mglAcquireGLThread();
+
     GLMContext save = _ctx;
     _ctx = ctx;
     _ctx_explicitly_unbound = GL_FALSE;
@@ -1187,6 +1262,11 @@ void destroyGLMContext(GLMContext ctx)
     } else {
         _ctx = save;
         _ctx_explicitly_unbound = (save == NULL) ? GL_TRUE : GL_FALSE;
+    }
+
+    __atomic_store_n(&ctx->owner_thread, 0u, __ATOMIC_RELEASE);
+    if (_ctx == NULL) {
+        mglReleaseGLThread();
     }
 
     if (ctx->sync_cond_initialized) {
