@@ -1649,6 +1649,7 @@ static const char *op_name(uint32_t op)
     case MGL_OP_SHR: return ">>";  case MGL_OP_AND: return "&";
     case MGL_OP_OR: return "|";    case MGL_OP_XOR: return "^";
     case MGL_OP_LAND: return "&&"; case MGL_OP_LOR: return "||";
+    case MGL_OP_LXOR: return "^^";
     case MGL_OP_EQ: return "==";   case MGL_OP_NE: return "!=";
     case MGL_OP_LT: return "<";    case MGL_OP_LE: return "<=";
     case MGL_OP_GT: return ">";    case MGL_OP_GE: return ">=";
@@ -3456,10 +3457,14 @@ static int check_constructor(Sema *s, uint32_t line, const char *tname,
                  * matrix is allowed (the source may be larger or smaller). */
                 return 1;
             }
-            sema_error(s, line, "constructor 'mat%ux%u' cannot take a single "
-                       "%s argument", c, r,
-                       ir_type_str(ats[0], (char[64]){0}, 64));
-            return 0;
+            if (ats[0]->kind != MGLIR_TYPE_VECTOR) {
+                sema_error(s, line, "constructor 'mat%ux%u' cannot take a single "
+                           "%s argument", c, r,
+                           ir_type_str(ats[0], (char[64]){0}, 64));
+                return 0;
+            }
+            /* GLSL 4.60 §5.4.2: single-vector matrix constructor (e.g.
+             * mat2(vec4)) falls through to the component-packing loop below. */
         }
         /* GLSL 4.60 §5.4.2: remaining constructors consume scalars/vectors
          * (and matrices) left to right until cols*rows components are
@@ -5077,7 +5082,7 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                 return NULL;
             }
             return scratch_type(s, mglIRTypeScalar(MGLIR_SCALAR_BOOL));
-        case MGL_OP_LAND: case MGL_OP_LOR:
+        case MGL_OP_LAND: case MGL_OP_LOR: case MGL_OP_LXOR:
             if (l->scalar != MGLIR_SCALAR_BOOL || r->scalar != MGLIR_SCALAR_BOOL) {
                 sema_error(s, e->line, "logical '%s' requires bool operands",
                            op_name(e->u.binary.op));
@@ -5285,9 +5290,11 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
         if ((e->u.assign.op == MGL_OP_ADD_ASSIGN ||
              e->u.assign.op == MGL_OP_SUB_ASSIGN ||
              e->u.assign.op == MGL_OP_DIV_ASSIGN) &&
-            l->kind == MGLIR_TYPE_MATRIX && r->kind == MGLIR_TYPE_SCALAR &&
-            implicit_convert(r, l)) {
-            return l;
+            l->kind == MGLIR_TYPE_MATRIX && r->kind == MGLIR_TYPE_SCALAR) {
+            MGLIRType *lsc = scratch_type(s, mglIRTypeScalar(l->scalar));
+            if (lsc && implicit_convert(r, lsc)) {
+                return l;
+            }
         }
         if (!check_assign_op(l, r)) {
             sema_error(s, e->line, "cannot assign %s to %s",
@@ -5802,14 +5809,104 @@ static void analyze_function(Sema *s, SymTab *tab, const MGLDecl *d)
  * per-(location, component) Metal tags, which only the vertex-output /
  * fragment-input interface supports; other uses fail compile instead of
  * aliasing component 0. */
+static uint32_t iface_member_location_slots(const MGLIRType *t)
+{
+    if (!t) return 1u;
+    uint32_t mult = 1u;
+    while (t->kind == MGLIR_TYPE_ARRAY) {
+        mult *= (t->array_size > 0u) ? t->array_size : 1u;
+        t = t->elem_type;
+        if (!t) return mult;
+    }
+    uint32_t per = 1u;
+    if (t->kind == MGLIR_TYPE_MATRIX) {
+        const uint32_t rows = t->rows > 0u ? t->rows : 1u;
+        const uint32_t cols = t->cols > 0u ? t->cols : 1u;
+        const uint32_t row_slots =
+            (t->scalar == MGLIR_SCALAR_DOUBLE && rows >= 3u) ? 2u : 1u;
+        per = cols * row_slots;
+    } else if (t->kind == MGLIR_TYPE_VECTOR &&
+               t->scalar == MGLIR_SCALAR_DOUBLE && t->cols >= 3u) {
+        per = 2u;
+    }
+    return mult * per;
+}
+
 static void check_component_layout(Sema *s, const MGLDecl *d,
                                    const MGLIRType *t, const char *var_name)
 {
-    for (uint32_t i = 0; i < d->struct_member_count; i++) {
-        if (d->struct_members[i] && d->struct_members[i]->layout_component >= 0) {
-            sema_error(s, d->line,
-                       "layout(component) on block members is not supported");
-            return;
+    const MGLIRType *bt = t;
+    if (bt && bt->kind == MGLIR_TYPE_ARRAY && bt->elem_type) {
+        bt = bt->elem_type;
+    }
+    if (bt && bt->kind == MGLIR_TYPE_STRUCT && d->struct_member_count > 0) {
+        int block_supported =
+            !(d->qualifiers & (MGL_AST_Q_UNIFORM | MGL_AST_Q_BUFFER)) &&
+            (d->qualifiers & (MGL_AST_Q_IN | MGL_AST_Q_OUT)) &&
+            ((s->stage == MGL_STAGE_VERTEX && (d->qualifiers & MGL_AST_Q_OUT)) ||
+             (s->stage == MGL_STAGE_FRAGMENT && (d->qualifiers & MGL_AST_Q_IN)));
+        for (uint32_t m = 0; m < bt->member_count; m++) {
+            const MGLDecl *mdecl = nth_expanded_member(
+                d->struct_members, d->struct_member_count, m);
+            if (!mdecl || mdecl->layout_component < 0) {
+                continue;
+            }
+            const char *mname = (bt->member_names && bt->member_names[m])
+                                    ? bt->member_names[m]
+                                    : var_name;
+            if ((d->qualifiers & (MGL_AST_Q_UNIFORM | MGL_AST_Q_BUFFER)) ||
+                !(d->qualifiers & (MGL_AST_Q_IN | MGL_AST_Q_OUT))) {
+                sema_error(s, mdecl->line ? mdecl->line : d->line,
+                           "layout(component) on uniform/buffer block members "
+                           "is not supported");
+                return;
+            }
+            if (!block_supported) {
+                sema_error(s, mdecl->line ? mdecl->line : d->line,
+                           "layout(component) on '%s' is only supported on "
+                           "vertex outputs and fragment inputs",
+                           mname);
+                return;
+            }
+            if (mdecl->layout_location < 0 && d->layout_location < 0) {
+                sema_error(s, mdecl->line ? mdecl->line : d->line,
+                           "layout(component) on '%s' requires location",
+                           mname);
+                return;
+            }
+            const MGLIRType *et = bt->members ? bt->members[m] : NULL;
+            while (et && et->kind == MGLIR_TYPE_ARRAY) {
+                et = et->elem_type;
+            }
+            if (!et ||
+                (et->kind != MGLIR_TYPE_SCALAR &&
+                 et->kind != MGLIR_TYPE_VECTOR)) {
+                sema_error(s, mdecl->line ? mdecl->line : d->line,
+                           "layout(component) on '%s' requires a scalar or "
+                           "vector",
+                           mname);
+                return;
+            }
+            uint32_t is_double = et->scalar == MGLIR_SCALAR_DOUBLE;
+            uint32_t width = (et->kind == MGLIR_TYPE_VECTOR ? et->cols : 1u) *
+                             (is_double ? 2u : 1u);
+            uint32_t comp = (uint32_t)mdecl->layout_component;
+            if (comp + width > 4u || (is_double && (comp & 1u))) {
+                sema_error(s, mdecl->line ? mdecl->line : d->line,
+                           "layout(component = %u) on '%s' exceeds the "
+                           "location",
+                           comp, mname);
+                return;
+            }
+        }
+    } else {
+        for (uint32_t i = 0; i < d->struct_member_count; i++) {
+            if (d->struct_members[i] &&
+                d->struct_members[i]->layout_component >= 0) {
+                sema_error(s, d->line,
+                           "layout(component) on block members is not supported");
+                return;
+            }
         }
     }
     if (d->layout_component < 0) {
@@ -6490,6 +6587,7 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
             if (bt->kind != MGLIR_TYPE_STRUCT) {
                 return;
             }
+            int64_t next_loc = d->layout_location;
             for (uint32_t m = 0; m < bt->member_count; m++) {
                 MGLIRSymbol *ms = (MGLIRSymbol *)calloc(1, sizeof(*ms));
                 if (!ms) break;
@@ -6523,6 +6621,13 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
                  * not insert them into the global symbol table, or a later
                  * freestanding in/out of the same name is a false
                  * redeclaration (CTS data_pass_through). */
+                const MGLDecl *mdecl = nth_expanded_member(
+                    d->struct_members, d->struct_member_count, m);
+                const uint32_t mqual_mask =
+                    MGL_AST_Q_READONLY | MGL_AST_Q_WRITEONLY |
+                    MGL_AST_Q_FLAT | MGL_AST_Q_NOPERSPECTIVE |
+                    MGL_AST_Q_SMOOTH | MGL_AST_Q_CENTROID |
+                    MGL_AST_Q_SAMPLE | MGL_AST_Q_PATCH;
                 if (is_anon_block) {
                     Sym *msym = sym_new(bt->member_names[m]);
                     if (msym) {
@@ -6531,31 +6636,32 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
                         msym->type_owned = 0;
                         msym->qualifiers = d->qualifiers;
                         msym->anon_block_member = 1;
-                        /* Member-level memory quals (readonly/writeonly)
-                         * augment the block's. */
-                        const MGLDecl *mdecl = nth_expanded_member(
-                            d->struct_members, d->struct_member_count, m);
                         if (mdecl) {
-                            msym->qualifiers |=
-                                mdecl->qualifiers &
-                                (MGL_AST_Q_READONLY | MGL_AST_Q_WRITEONLY);
+                            msym->qualifiers |= mdecl->qualifiers & mqual_mask;
                         }
                         symtab_insert(tab, msym);
                     }
                 }
                 ms->qualifiers = d->qualifiers;
-                {
-                    const MGLDecl *mdecl = nth_expanded_member(
-                        d->struct_members, d->struct_member_count, m);
-                    if (mdecl) {
-                        ms->qualifiers |=
-                            mdecl->qualifiers &
-                            (MGL_AST_Q_READONLY | MGL_AST_Q_WRITEONLY);
-                    }
+                if (mdecl) {
+                    ms->qualifiers |= mdecl->qualifiers & mqual_mask;
                 }
                 ms->layout = d->layout;
                 ms->binding = isym->binding;
-                ms->location = UINT32_MAX;
+                if (mdecl && mdecl->layout_location >= 0) {
+                    ms->location = (uint32_t)mdecl->layout_location;
+                    next_loc = mdecl->layout_location;
+                } else if (next_loc >= 0) {
+                    ms->location = (uint32_t)next_loc;
+                } else {
+                    ms->location = UINT32_MAX;
+                }
+                ms->component = (mdecl && mdecl->layout_component > 0)
+                                    ? (uint32_t)mdecl->layout_component
+                                    : 0u;
+                if (next_loc >= 0) {
+                    next_loc += (int64_t)iface_member_location_slots(ms->type);
+                }
                 ms->index = UINT32_MAX;
                 ms->offset = bt->member_offsets ? bt->member_offsets[m]
                                                 : UINT32_MAX;

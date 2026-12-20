@@ -172,7 +172,7 @@ typedef enum MGLExprOp {
     MGL_OP_ADD, MGL_OP_SUB, MGL_OP_MUL, MGL_OP_DIV, MGL_OP_MOD,
     MGL_OP_SHL, MGL_OP_SHR,
     MGL_OP_AND, MGL_OP_OR, MGL_OP_XOR,       /* bitwise */
-    MGL_OP_LAND, MGL_OP_LOR,                 /* logical */
+    MGL_OP_LAND, MGL_OP_LXOR, MGL_OP_LOR,    /* logical */
     MGL_OP_EQ, MGL_OP_NE, MGL_OP_LT, MGL_OP_LE, MGL_OP_GT, MGL_OP_GE,
     MGL_OP_NOT, MGL_OP_BNOT,                 /* unary */
     MGL_OP_INC, MGL_OP_DEC,                  /* pre/post ++/-- */

@@ -51,7 +51,7 @@
 static _Atomic uint32_t s_frontend_parse_count;
 static _Atomic uint32_t s_frontend_reuse_count;
 
-#define MGL_MAX_TOKENS 131072
+#define MGL_MAX_TOKENS 1048576
 
 
 /* ----------------------------------------------------------------- */
@@ -97,7 +97,7 @@ static int tokenize(MGLTokenStream *ts, const char *src, size_t len)
              * parsing after a resource-limit error, so do not leave the
              * partially built token/source buffers attached to the stream. */
             token_stream_free(ts);
-            return -1;
+            return -2;
         }
         if (ts->count >= ts->cap) {
             int nc = ts->cap * 2;
@@ -105,7 +105,7 @@ static int tokenize(MGLTokenStream *ts, const char *src, size_t len)
                 nc = MGL_MAX_TOKENS;
             if (nc <= ts->count) {
                 token_stream_free(ts);
-                return -1;
+                return -2;
             }
             MGLGLSLToken *nt = (MGLGLSLToken *)realloc(
                 ts->tok, (size_t)nc * sizeof(MGLGLSLToken));
@@ -1691,23 +1691,24 @@ static const struct {
     int prec;
 } MGL_BINOPS[] = {
     { "||", MGL_OP_LOR, 1 },
-    { "&&", MGL_OP_LAND, 2 },
-    { "|", MGL_OP_OR, 3 },
-    { "^", MGL_OP_XOR, 4 },
-    { "&", MGL_OP_AND, 5 },
-    { "==", MGL_OP_EQ, 6 },
-    { "!=", MGL_OP_NE, 6 },
-    { "<<", MGL_OP_SHL, 8 },
-    { ">>", MGL_OP_SHR, 8 },
-    { "<=", MGL_OP_LE, 7 },
-    { "<", MGL_OP_LT, 7 },
-    { ">=", MGL_OP_GE, 7 },
-    { ">", MGL_OP_GT, 7 },
-    { "+", MGL_OP_ADD, 9 },
-    { "-", MGL_OP_SUB, 9 },
-    { "*", MGL_OP_MUL, 10 },
-    { "/", MGL_OP_DIV, 10 },
-    { "%", MGL_OP_MOD, 10 },
+    { "^^", MGL_OP_LXOR, 2 },
+    { "&&", MGL_OP_LAND, 3 },
+    { "|", MGL_OP_OR, 4 },
+    { "^", MGL_OP_XOR, 5 },
+    { "&", MGL_OP_AND, 6 },
+    { "==", MGL_OP_EQ, 7 },
+    { "!=", MGL_OP_NE, 7 },
+    { "<<", MGL_OP_SHL, 9 },
+    { ">>", MGL_OP_SHR, 9 },
+    { "<=", MGL_OP_LE, 8 },
+    { "<", MGL_OP_LT, 8 },
+    { ">=", MGL_OP_GE, 8 },
+    { ">", MGL_OP_GT, 8 },
+    { "+", MGL_OP_ADD, 10 },
+    { "-", MGL_OP_SUB, 10 },
+    { "*", MGL_OP_MUL, 11 },
+    { "/", MGL_OP_DIV, 11 },
+    { "%", MGL_OP_MOD, 11 },
 };
 #define MGL_BINOP_COUNT (sizeof(MGL_BINOPS) / sizeof(MGL_BINOPS[0]))
 
@@ -1739,9 +1740,9 @@ static MGLExpr *parse_binary(MGLParser *p, int min_prec)
         /* don't eat the leading char of a compound-assignment like "+=":
          * those are matched by lookup_assign one level up */
         int nchars = 1;
-        if (op == MGL_OP_LOR || op == MGL_OP_LAND || op == MGL_OP_EQ ||
-            op == MGL_OP_NE || op == MGL_OP_LE || op == MGL_OP_GE ||
-            op == MGL_OP_SHL || op == MGL_OP_SHR) {
+        if (op == MGL_OP_LOR || op == MGL_OP_LXOR || op == MGL_OP_LAND ||
+            op == MGL_OP_EQ || op == MGL_OP_NE || op == MGL_OP_LE ||
+            op == MGL_OP_GE || op == MGL_OP_SHL || op == MGL_OP_SHR) {
             nchars = 2;
         }
         if ((op == MGL_OP_ADD || op == MGL_OP_SUB || op == MGL_OP_MUL ||
@@ -1986,6 +1987,8 @@ static int const_type_name(const char *name, uint32_t *base, uint32_t *size)
         {"uvec3", MGL_AST_TYPE_UINT, 3}, {"uvec4", MGL_AST_TYPE_UINT, 4},
         {"float", MGL_AST_TYPE_FLOAT, 1}, {"vec2", MGL_AST_TYPE_FLOAT, 2},
         {"vec3", MGL_AST_TYPE_FLOAT, 3}, {"vec4", MGL_AST_TYPE_FLOAT, 4},
+        {"double", MGL_AST_TYPE_DOUBLE, 1}, {"dvec2", MGL_AST_TYPE_DOUBLE, 2},
+        {"dvec3", MGL_AST_TYPE_DOUBLE, 3}, {"dvec4", MGL_AST_TYPE_DOUBLE, 4},
     };
     for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
         if (strcmp(name, table[i].n) == 0) {
@@ -2075,7 +2078,8 @@ static int eval_const_binary_op(uint32_t op, const MGLConstVal *a,
             if (y == 0.0) return 0;
             /* GLSL `%` on int/uint/bool is truncated remainder (C `%`);
              * float uses the floor form of `mod()`. */
-            if (lhs.base == MGL_AST_TYPE_FLOAT) {
+            if (lhs.base == MGL_AST_TYPE_FLOAT ||
+                lhs.base == MGL_AST_TYPE_DOUBLE) {
                 r = x - y * floor(x / y);
             } else {
                 r = (double)((int64_t)x % (int64_t)y);
@@ -2216,7 +2220,8 @@ static int eval_const_builtin(const char *name, uint32_t argc, MGLConstVal *args
         *out = ARG(0);
         for (uint32_t i = 0; i < out->size; i++) {
             double x = ARG(0).v[i];
-            if (ARG(0).base == MGL_AST_TYPE_FLOAT) {
+            if (ARG(0).base == MGL_AST_TYPE_FLOAT ||
+                ARG(0).base == MGL_AST_TYPE_DOUBLE) {
                 out->v[i] = fabs(x);
             } else {
                 int64_t iv = (int64_t)x;
@@ -2367,8 +2372,9 @@ static int eval_const_val(MGLParser *p, const MGLExpr *e, MGLConstVal *out)
     }
     switch (e->kind) {
     case MGL_EXPR_LITERAL:
-        if (e->u.literal.base == MGL_AST_TYPE_FLOAT) {
-            const_val_scalar(out, MGL_AST_TYPE_FLOAT, e->u.literal.value);
+        if (e->u.literal.base == MGL_AST_TYPE_FLOAT ||
+            e->u.literal.base == MGL_AST_TYPE_DOUBLE) {
+            const_val_scalar(out, e->u.literal.base, e->u.literal.value);
             return 1;
         }
         return const_val_from_int(out, e->u.literal.base, (int64_t)e->u.literal.value);
@@ -2443,6 +2449,11 @@ static int eval_const_val(MGLParser *p, const MGLExpr *e, MGLConstVal *out)
         if (!eval_const_val(p, e->u.binary.lhs, &lhs) ||
             !eval_const_val(p, e->u.binary.rhs, &rhs)) {
             return 0;
+        }
+        if (e->u.binary.op == MGL_OP_LXOR) {
+            int64_t lv = const_val_to_int(&lhs) != 0;
+            int64_t rv = const_val_to_int(&rhs) != 0;
+            return const_val_from_int(out, MGL_AST_TYPE_BOOL, lv != rv);
         }
         if (e->u.binary.op == MGL_OP_LAND || e->u.binary.op == MGL_OP_LOR) {
             int64_t lv = const_val_to_int(&lhs);
@@ -3986,9 +3997,23 @@ MGLTranslationUnit *mglGLSLParse(const char *src, size_t len)
         etu->error = strdup(pperr[0] ? pperr : "preprocessor error");
         return etu;
     }
-    if (tokenize(&ts, ppsrc, strlen(ppsrc)) != 0) {
+    int tok_rc = tokenize(&ts, ppsrc, strlen(ppsrc));
+    if (tok_rc != 0) {
         free(ppsrc);
         token_stream_free(&ts);
+        if (tok_rc == -2) {
+            MGLTranslationUnit *etu = (MGLTranslationUnit *)calloc(1, sizeof(*etu));
+            if (!etu) {
+                return NULL;
+            }
+            etu->layout_stream = -1;
+            etu->layout_max_vertices = -1;
+            etu->layout_local_size_x = -1;
+            etu->layout_local_size_y = -1;
+            etu->layout_local_size_z = -1;
+            etu->error = strdup("shader exceeds maximum token limit");
+            return etu;
+        }
         return NULL;
     }
     free(ppsrc);
