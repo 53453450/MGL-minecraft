@@ -20,6 +20,51 @@ extern GLuint64 mglGetImageHandleARB(GLMContext ctx, GLuint texture, GLint level
 extern void mglMakeImageHandleResidentARB(GLMContext ctx, GLuint64 handle, GLenum access);
 extern void mglMakeImageHandleNonResidentARB(GLMContext ctx, GLuint64 handle);
 extern GLboolean mglIsImageHandleResidentARB(GLMContext ctx, GLuint64 handle);
+extern void mglClearColorIiEXT(GLMContext ctx, GLint red, GLint green, GLint blue, GLint alpha);
+extern void mglClearColorIuiEXT(GLMContext ctx, GLuint red, GLuint green, GLuint blue, GLuint alpha);
+extern void mglUniformHandleui64ARB(GLMContext ctx, GLint location, GLuint64 value);
+extern void mglUniformHandleui64vARB(GLMContext ctx, GLint location, GLsizei count, const GLuint64 *value);
+extern void mglProgramUniformHandleui64ARB(GLMContext ctx, GLuint program, GLint location, GLuint64 value);
+extern void mglProgramUniformHandleui64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLuint64 *values);
+extern void mglVertexAttribL1ui64ARB(GLMContext ctx, GLuint index, GLuint64EXT x);
+extern void mglVertexAttribL1ui64vARB(GLMContext ctx, GLuint index, const GLuint64EXT *v);
+extern void mglGetVertexAttribLui64vARB(GLMContext ctx, GLuint index, GLenum pname, GLuint64EXT *params);
+extern void mglUniform1i64ARB(GLMContext ctx, GLint location, GLint64 x);
+extern void mglUniform1i64vARB(GLMContext ctx, GLint location, GLsizei count, const GLint64 *value);
+extern void mglUniform2i64ARB(GLMContext ctx, GLint location, GLint64 x, GLint64 y);
+extern void mglUniform2i64vARB(GLMContext ctx, GLint location, GLsizei count, const GLint64 *value);
+extern void mglUniform3i64ARB(GLMContext ctx, GLint location, GLint64 x, GLint64 y, GLint64 z);
+extern void mglUniform3i64vARB(GLMContext ctx, GLint location, GLsizei count, const GLint64 *value);
+extern void mglUniform4i64ARB(GLMContext ctx, GLint location, GLint64 x, GLint64 y, GLint64 z, GLint64 w);
+extern void mglUniform4i64vARB(GLMContext ctx, GLint location, GLsizei count, const GLint64 *value);
+extern void mglUniform1ui64ARB(GLMContext ctx, GLint location, GLuint64 x);
+extern void mglUniform1ui64vARB(GLMContext ctx, GLint location, GLsizei count, const GLuint64 *value);
+extern void mglUniform2ui64ARB(GLMContext ctx, GLint location, GLuint64 x, GLuint64 y);
+extern void mglUniform2ui64vARB(GLMContext ctx, GLint location, GLsizei count, const GLuint64 *value);
+extern void mglUniform3ui64ARB(GLMContext ctx, GLint location, GLuint64 x, GLuint64 y, GLuint64 z);
+extern void mglUniform3ui64vARB(GLMContext ctx, GLint location, GLsizei count, const GLuint64 *value);
+extern void mglUniform4ui64ARB(GLMContext ctx, GLint location, GLuint64 x, GLuint64 y, GLuint64 z, GLuint64 w);
+extern void mglUniform4ui64vARB(GLMContext ctx, GLint location, GLsizei count, const GLuint64 *value);
+extern void mglProgramUniform1i64ARB(GLMContext ctx, GLuint program, GLint location, GLint64 x);
+extern void mglProgramUniform1i64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLint64 *value);
+extern void mglProgramUniform2i64ARB(GLMContext ctx, GLuint program, GLint location, GLint64 x, GLint64 y);
+extern void mglProgramUniform2i64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLint64 *value);
+extern void mglProgramUniform3i64ARB(GLMContext ctx, GLuint program, GLint location, GLint64 x, GLint64 y, GLint64 z);
+extern void mglProgramUniform3i64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLint64 *value);
+extern void mglProgramUniform4i64ARB(GLMContext ctx, GLuint program, GLint location, GLint64 x, GLint64 y, GLint64 z, GLint64 w);
+extern void mglProgramUniform4i64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLint64 *value);
+extern void mglProgramUniform1ui64ARB(GLMContext ctx, GLuint program, GLint location, GLuint64 x);
+extern void mglProgramUniform1ui64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLuint64 *value);
+extern void mglProgramUniform2ui64ARB(GLMContext ctx, GLuint program, GLint location, GLuint64 x, GLuint64 y);
+extern void mglProgramUniform2ui64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLuint64 *value);
+extern void mglProgramUniform3ui64ARB(GLMContext ctx, GLuint program, GLint location, GLuint64 x, GLuint64 y, GLuint64 z);
+extern void mglProgramUniform3ui64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLuint64 *value);
+extern void mglProgramUniform4ui64ARB(GLMContext ctx, GLuint program, GLint location, GLuint64 x, GLuint64 y, GLuint64 z, GLuint64 w);
+extern void mglProgramUniform4ui64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLuint64 *value);
+extern void mglGetUniformi64vARB(GLMContext ctx, GLuint program, GLint location, GLint64 *params);
+extern void mglGetUniformui64vARB(GLMContext ctx, GLuint program, GLint location, GLuint64 *params);
+extern void mglGetnUniformi64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei bufSize, GLint64 *params);
+extern void mglGetnUniformui64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei bufSize, GLuint64 *params);
 
 void glCullFace(GLenum mode)
 {
@@ -6479,4 +6524,319 @@ void glMaxShaderCompilerThreadsARB(GLuint count)
 {
     GLMContext ctx = GET_CONTEXT();
     ctx->dispatch.max_shader_compiler_threads(ctx, count);
+}
+
+void glDrawBuffersARB(GLsizei n, const GLenum *bufs)
+{
+    glDrawBuffers(n, bufs);
+}
+
+void glDebugMessageControlARB(GLenum source, GLenum type, GLenum severity, GLsizei count, const GLuint *ids, GLboolean enabled)
+{
+    glDebugMessageControl(source, type, severity, count, ids, enabled);
+}
+
+void glDebugMessageInsertARB(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar *buf)
+{
+    glDebugMessageInsert(source, type, id, severity, length, buf);
+}
+
+void glDebugMessageCallbackARB(GLDEBUGPROCARB callback, const void *userParam)
+{
+    glDebugMessageCallback(callback, userParam);
+}
+
+GLuint glGetDebugMessageLogARB(GLuint count, GLsizei bufSize, GLenum *sources, GLenum *types, GLuint *ids, GLenum *severities, GLsizei *lengths, GLchar *messageLog)
+{
+    return glGetDebugMessageLog(count, bufSize, sources, types, ids, severities, lengths, messageLog);
+}
+
+void glTexParameterIivEXT(GLenum target, GLenum pname, const GLint *params)
+{
+    glTexParameterIiv(target, pname, params);
+}
+
+void glTexParameterIuivEXT(GLenum target, GLenum pname, const GLuint *params)
+{
+    glTexParameterIuiv(target, pname, params);
+}
+
+void glGetTexParameterIivEXT(GLenum target, GLenum pname, GLint *params)
+{
+    glGetTexParameterIiv(target, pname, params);
+}
+
+void glGetTexParameterIuivEXT(GLenum target, GLenum pname, GLuint *params)
+{
+    glGetTexParameterIuiv(target, pname, params);
+}
+
+void glClearColorIiEXT(GLint red, GLint green, GLint blue, GLint alpha)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglClearColorIiEXT(ctx, red, green, blue, alpha);
+}
+
+void glClearColorIuiEXT(GLuint red, GLuint green, GLuint blue, GLuint alpha)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglClearColorIuiEXT(ctx, red, green, blue, alpha);
+}
+
+void glUniformHandleui64ARB(GLint location, GLuint64 value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniformHandleui64ARB(ctx, location, value);
+}
+
+void glUniformHandleui64vARB(GLint location, GLsizei count, const GLuint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniformHandleui64vARB(ctx, location, count, value);
+}
+
+void glProgramUniformHandleui64ARB(GLuint program, GLint location, GLuint64 value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniformHandleui64ARB(ctx, program, location, value);
+}
+
+void glProgramUniformHandleui64vARB(GLuint program, GLint location, GLsizei count, const GLuint64 *values)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniformHandleui64vARB(ctx, program, location, count, values);
+}
+
+void glVertexAttribL1ui64ARB(GLuint index, GLuint64EXT x)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglVertexAttribL1ui64ARB(ctx, index, x);
+}
+
+void glVertexAttribL1ui64vARB(GLuint index, const GLuint64EXT *v)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglVertexAttribL1ui64vARB(ctx, index, v);
+}
+
+void glGetVertexAttribLui64vARB(GLuint index, GLenum pname, GLuint64EXT *params)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglGetVertexAttribLui64vARB(ctx, index, pname, params);
+}
+
+void glUniform1i64ARB(GLint location, GLint64 x)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform1i64ARB(ctx, location, x);
+}
+
+void glUniform1i64vARB(GLint location, GLsizei count, const GLint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform1i64vARB(ctx, location, count, value);
+}
+
+void glUniform2i64ARB(GLint location, GLint64 x, GLint64 y)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform2i64ARB(ctx, location, x, y);
+}
+
+void glUniform2i64vARB(GLint location, GLsizei count, const GLint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform2i64vARB(ctx, location, count, value);
+}
+
+void glUniform3i64ARB(GLint location, GLint64 x, GLint64 y, GLint64 z)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform3i64ARB(ctx, location, x, y, z);
+}
+
+void glUniform3i64vARB(GLint location, GLsizei count, const GLint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform3i64vARB(ctx, location, count, value);
+}
+
+void glUniform4i64ARB(GLint location, GLint64 x, GLint64 y, GLint64 z, GLint64 w)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform4i64ARB(ctx, location, x, y, z, w);
+}
+
+void glUniform4i64vARB(GLint location, GLsizei count, const GLint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform4i64vARB(ctx, location, count, value);
+}
+
+void glUniform1ui64ARB(GLint location, GLuint64 x)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform1ui64ARB(ctx, location, x);
+}
+
+void glUniform1ui64vARB(GLint location, GLsizei count, const GLuint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform1ui64vARB(ctx, location, count, value);
+}
+
+void glUniform2ui64ARB(GLint location, GLuint64 x, GLuint64 y)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform2ui64ARB(ctx, location, x, y);
+}
+
+void glUniform2ui64vARB(GLint location, GLsizei count, const GLuint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform2ui64vARB(ctx, location, count, value);
+}
+
+void glUniform3ui64ARB(GLint location, GLuint64 x, GLuint64 y, GLuint64 z)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform3ui64ARB(ctx, location, x, y, z);
+}
+
+void glUniform3ui64vARB(GLint location, GLsizei count, const GLuint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform3ui64vARB(ctx, location, count, value);
+}
+
+void glUniform4ui64ARB(GLint location, GLuint64 x, GLuint64 y, GLuint64 z, GLuint64 w)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform4ui64ARB(ctx, location, x, y, z, w);
+}
+
+void glUniform4ui64vARB(GLint location, GLsizei count, const GLuint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglUniform4ui64vARB(ctx, location, count, value);
+}
+
+void glProgramUniform1i64ARB(GLuint program, GLint location, GLint64 x)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform1i64ARB(ctx, program, location, x);
+}
+
+void glProgramUniform1i64vARB(GLuint program, GLint location, GLsizei count, const GLint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform1i64vARB(ctx, program, location, count, value);
+}
+
+void glProgramUniform2i64ARB(GLuint program, GLint location, GLint64 x, GLint64 y)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform2i64ARB(ctx, program, location, x, y);
+}
+
+void glProgramUniform2i64vARB(GLuint program, GLint location, GLsizei count, const GLint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform2i64vARB(ctx, program, location, count, value);
+}
+
+void glProgramUniform3i64ARB(GLuint program, GLint location, GLint64 x, GLint64 y, GLint64 z)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform3i64ARB(ctx, program, location, x, y, z);
+}
+
+void glProgramUniform3i64vARB(GLuint program, GLint location, GLsizei count, const GLint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform3i64vARB(ctx, program, location, count, value);
+}
+
+void glProgramUniform4i64ARB(GLuint program, GLint location, GLint64 x, GLint64 y, GLint64 z, GLint64 w)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform4i64ARB(ctx, program, location, x, y, z, w);
+}
+
+void glProgramUniform4i64vARB(GLuint program, GLint location, GLsizei count, const GLint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform4i64vARB(ctx, program, location, count, value);
+}
+
+void glProgramUniform1ui64ARB(GLuint program, GLint location, GLuint64 x)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform1ui64ARB(ctx, program, location, x);
+}
+
+void glProgramUniform1ui64vARB(GLuint program, GLint location, GLsizei count, const GLuint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform1ui64vARB(ctx, program, location, count, value);
+}
+
+void glProgramUniform2ui64ARB(GLuint program, GLint location, GLuint64 x, GLuint64 y)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform2ui64ARB(ctx, program, location, x, y);
+}
+
+void glProgramUniform2ui64vARB(GLuint program, GLint location, GLsizei count, const GLuint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform2ui64vARB(ctx, program, location, count, value);
+}
+
+void glProgramUniform3ui64ARB(GLuint program, GLint location, GLuint64 x, GLuint64 y, GLuint64 z)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform3ui64ARB(ctx, program, location, x, y, z);
+}
+
+void glProgramUniform3ui64vARB(GLuint program, GLint location, GLsizei count, const GLuint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform3ui64vARB(ctx, program, location, count, value);
+}
+
+void glProgramUniform4ui64ARB(GLuint program, GLint location, GLuint64 x, GLuint64 y, GLuint64 z, GLuint64 w)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform4ui64ARB(ctx, program, location, x, y, z, w);
+}
+
+void glProgramUniform4ui64vARB(GLuint program, GLint location, GLsizei count, const GLuint64 *value)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglProgramUniform4ui64vARB(ctx, program, location, count, value);
+}
+
+void glGetUniformi64vARB(GLuint program, GLint location, GLint64 *params)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglGetUniformi64vARB(ctx, program, location, params);
+}
+
+void glGetUniformui64vARB(GLuint program, GLint location, GLuint64 *params)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglGetUniformui64vARB(ctx, program, location, params);
+}
+
+void glGetnUniformi64vARB(GLuint program, GLint location, GLsizei bufSize, GLint64 *params)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglGetnUniformi64vARB(ctx, program, location, bufSize, params);
+}
+
+void glGetnUniformui64vARB(GLuint program, GLint location, GLsizei bufSize, GLuint64 *params)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglGetnUniformui64vARB(ctx, program, location, bufSize, params);
 }

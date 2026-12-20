@@ -758,11 +758,22 @@ void mglClear(GLMContext ctx, GLbitfield mask)
                 }
                 cbuf_mask |= (1u << att_idx);
                 clr.color_write_mask[att_idx] = wmask;
-                clr.color_value_kind[att_idx] = 0u;
+                clr.color_value_kind[att_idx] = ctx->state.color_clear_value_kind;
                 clr.color[att_idx][0] = (ctx->state.color_clear_value)[0];
                 clr.color[att_idx][1] = (ctx->state.color_clear_value)[1];
                 clr.color[att_idx][2] = (ctx->state.color_clear_value)[2];
                 clr.color[att_idx][3] = (ctx->state.color_clear_value)[3];
+                if (ctx->state.color_clear_value_kind == 1u) {
+                    for (int ci = 0; ci < 4; ++ci) {
+                        clr.icolor[att_idx][ci] = ctx->state.color_clear_value_i[ci];
+                        clr.ucolor[att_idx][ci] = (uint32_t)ctx->state.color_clear_value_i[ci];
+                    }
+                } else if (ctx->state.color_clear_value_kind == 2u) {
+                    for (int ci = 0; ci < 4; ++ci) {
+                        clr.icolor[att_idx][ci] = (int32_t)ctx->state.color_clear_value_ui[ci];
+                        clr.ucolor[att_idx][ci] = ctx->state.color_clear_value_ui[ci];
+                    }
+                }
                 fbo->invalidated_color_mask &= ~(1u << att_idx);
             }
         } else {
@@ -838,6 +849,7 @@ void mglClearColor(GLMContext ctx, GLfloat red, GLfloat green, GLfloat blue, GLf
     (ctx->state.color_clear_value)[1] = green;
     (ctx->state.color_clear_value)[2] = blue;
     (ctx->state.color_clear_value)[3] = alpha;
+    ctx->state.color_clear_value_kind = 0u;
 
     mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 
@@ -853,6 +865,32 @@ void mglClearColor(GLMContext ctx, GLfloat red, GLfloat green, GLfloat blue, GLf
                             (unsigned)(ctx->state.draw_buffer),
                             0u);
     }
+}
+
+void mglClearColorIiEXT(GLMContext ctx, GLint red, GLint green, GLint blue, GLint alpha)
+{
+    if (!ctx) {
+        return;
+    }
+    ctx->state.color_clear_value_i[0] = red;
+    ctx->state.color_clear_value_i[1] = green;
+    ctx->state.color_clear_value_i[2] = blue;
+    ctx->state.color_clear_value_i[3] = alpha;
+    ctx->state.color_clear_value_kind = 1u;
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
+}
+
+void mglClearColorIuiEXT(GLMContext ctx, GLuint red, GLuint green, GLuint blue, GLuint alpha)
+{
+    if (!ctx) {
+        return;
+    }
+    ctx->state.color_clear_value_ui[0] = red;
+    ctx->state.color_clear_value_ui[1] = green;
+    ctx->state.color_clear_value_ui[2] = blue;
+    ctx->state.color_clear_value_ui[3] = alpha;
+    ctx->state.color_clear_value_kind = 2u;
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 }
 
 void mglClearStencil(GLMContext ctx, GLint s)

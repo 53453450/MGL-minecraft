@@ -65,7 +65,7 @@ GLAPI void APIENTRY glGetClipPlane(GLenum plane, GLdouble *equation);
 
 #define REG_W 128
 #define REG_H 128
-#define MAX_TESTS 249
+#define MAX_TESTS 250
 #define SOAK_ITERATIONS 100000u
 #define SOAK_SAMPLE_INTERVAL 4096u
 #define SOAK_DEFAULT_GROWTH_LIMIT_MB 64u
@@ -33568,6 +33568,219 @@ static int test_integer_attrib_pso_coercion(unsigned char *pixels,
     return fail;
 }
 
+static int test_extension_entrypoints_and_dedup(unsigned char *pixels,
+                                                const char *out_path)
+{
+    (void)pixels;
+    (void)out_path;
+    int fail = 0;
+
+    while (glGetError() != GL_NO_ERROR) {}
+
+    /* 1. GL_NUM_EXTENSIONS / glGetStringi uniqueness */
+    GLint num_ext = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &num_ext);
+    if (num_ext < 100) {
+        fprintf(stderr, "ext_entrypoints: unexpected GL_NUM_EXTENSIONS=%d\n", num_ext);
+        return 1;
+    }
+    const char **seen = (const char **)calloc((size_t)num_ext, sizeof(const char *));
+    if (!seen) return 1;
+    for (GLint i = 0; i < num_ext; i++) {
+        const char *name = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i);
+        if (!name || !name[0]) {
+            fprintf(stderr, "ext_entrypoints: empty extension at index %d\n", i);
+            fail = 1;
+            break;
+        }
+        for (GLint j = 0; j < i; j++) {
+            if (strcmp(seen[j], name) == 0) {
+                fprintf(stderr, "ext_entrypoints: duplicate extension %s (%d vs %d)\n", name, j, i);
+                fail = 1;
+                break;
+            }
+        }
+        seen[i] = name;
+    }
+    free(seen);
+
+    /* 2. GL_ARB_draw_buffers / GL_ARB_debug_output / GL_EXT_texture_integer */
+    {
+        extern void glDrawBuffersARB(GLsizei n, const GLenum *bufs);
+        extern void glClearColorIiEXT(GLint red, GLint green, GLint blue, GLint alpha);
+        extern void glClearColorIuiEXT(GLuint red, GLuint green, GLuint blue, GLuint alpha);
+        extern void glTexParameterIivEXT(GLenum target, GLenum pname, const GLint *params);
+        extern void glTexParameterIuivEXT(GLenum target, GLenum pname, const GLuint *params);
+        extern void glGetTexParameterIivEXT(GLenum target, GLenum pname, GLint *params);
+        extern void glGetTexParameterIuivEXT(GLenum target, GLenum pname, GLuint *params);
+
+        GLuint tex = 0, fbo = 0;
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32I, 2, 2);
+        GLint ip[4] = {11, -22, 33, -44};
+        GLint ip_out[4] = {0};
+        glTexParameterIivEXT(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, ip);
+        glGetTexParameterIivEXT(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, ip_out);
+        if (memcmp(ip, ip_out, sizeof(ip)) != 0) {
+            fprintf(stderr, "ext_entrypoints: TexParameterIivEXT roundtrip mismatch\n");
+            fail = 1;
+        }
+        GLuint uip[4] = {1u, 2u, 3u, 0x80000005u};
+        GLuint uip_out[4] = {0};
+        glTexParameterIuivEXT(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, uip);
+        glGetTexParameterIuivEXT(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, uip_out);
+        if (memcmp(uip, uip_out, sizeof(uip)) != 0) {
+            fprintf(stderr, "ext_entrypoints: TexParameterIuivEXT roundtrip mismatch\n");
+            fail = 1;
+        }
+
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        GLenum db = GL_COLOR_ATTACHMENT0;
+        glDrawBuffersARB(1, &db);
+        glClearColorIiEXT(-7, 42, -12345, 999);
+        glClear(GL_COLOR_BUFFER_BIT);
+        GLint px_i[4] = {0};
+        glReadPixels(0, 0, 1, 1, GL_RGBA_INTEGER, GL_INT, px_i);
+        if (px_i[0] != -7 || px_i[1] != 42 || px_i[2] != -12345 || px_i[3] != 999) {
+            fprintf(stderr, "ext_entrypoints: ClearColorIiEXT mismatch (%d,%d,%d,%d)\n",
+                    px_i[0], px_i[1], px_i[2], px_i[3]);
+            fail = 1;
+        }
+
+        GLuint utex = 0;
+        glGenTextures(1, &utex);
+        glBindTexture(GL_TEXTURE_2D, utex);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32UI, 2, 2);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, utex, 0);
+        glClearColorIuiEXT(1u, 0x12345678u, 0xABCDEF01u, 42u);
+        glClear(GL_COLOR_BUFFER_BIT);
+        GLuint px_u[4] = {0};
+        glReadPixels(0, 0, 1, 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, px_u);
+        if (px_u[0] != 1u || px_u[1] != 0x12345678u || px_u[2] != 0xABCDEF01u || px_u[3] != 42u) {
+            fprintf(stderr, "ext_entrypoints: ClearColorIuiEXT mismatch (%u,%u,%u,%u)\n",
+                    px_u[0], px_u[1], px_u[2], px_u[3]);
+            fail = 1;
+        }
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+
+        glDebugMessageControlARB(GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, 0, NULL, GL_TRUE);
+        glDebugMessageCallbackARB(NULL, NULL);
+        glDebugMessageInsertARB(GL_DEBUG_SOURCE_APPLICATION, GL_DEBUG_TYPE_OTHER,
+                                7u, GL_DEBUG_SEVERITY_NOTIFICATION, -1, "mgl-arb-debug-test");
+        char msg_buf[128] = {0};
+        GLenum src = 0, type = 0, sev = 0;
+        GLuint id = 0;
+        GLsizei len = 0;
+        (void)glGetDebugMessageLogARB(1, (GLsizei)sizeof(msg_buf), &src, &type, &id, &sev, &len, msg_buf);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(1, &fbo);
+        glDeleteTextures(1, &utex);
+        glDeleteTextures(1, &tex);
+    }
+
+    /* 3. GL_ARB_bindless_texture vertex attrib & handle uniform entry points */
+    {
+        GLuint64EXT h_in = 0x123456789ABCDEF0ull;
+        GLuint64EXT h_out = 0ull;
+        glVertexAttribL1ui64ARB(3u, h_in);
+        glGetVertexAttribLui64vARB(3u, GL_CURRENT_VERTEX_ATTRIB, &h_out);
+        if (h_out != h_in) {
+            fprintf(stderr, "ext_entrypoints: VertexAttribL1ui64ARB mismatch got=0x%llx want=0x%llx\n",
+                    (unsigned long long)h_out, (unsigned long long)h_in);
+            fail = 1;
+        }
+        h_in = 0x0FEDCBA987654321ull;
+        glVertexAttribL1ui64vARB(3u, &h_in);
+        glGetVertexAttribLui64vARB(3u, GL_CURRENT_VERTEX_ATTRIB, &h_out);
+        if (h_out != h_in) {
+            fprintf(stderr, "ext_entrypoints: VertexAttribL1ui64vARB mismatch got=0x%llx want=0x%llx\n",
+                    (unsigned long long)h_out, (unsigned long long)h_in);
+            fail = 1;
+        }
+    }
+
+    /* 4. GL_ARB_gpu_shader_int64 + Handle uniform entry points */
+    {
+        static const char *vs_src =
+            "#version 430 core\n"
+            "#extension GL_ARB_gpu_shader_int64 : require\n"
+            "void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n";
+        static const char *fs_src =
+            "#version 430 core\n"
+            "#extension GL_ARB_gpu_shader_int64 : require\n"
+            "uniform int64_t uI64;\n"
+            "uniform uint64_t uU64;\n"
+            "out vec4 fragColor;\n"
+            "void main() { fragColor = vec4(float(uI64 & 255l), float(uU64 & 255ul), 0.0, 1.0); }\n";
+        GLuint prog = link_program(vs_src, fs_src);
+        if (!prog) {
+            fprintf(stderr, "ext_entrypoints: int64 program link failed\n");
+            fail = 1;
+        } else {
+            glUseProgram(prog);
+            GLint loc_i64 = glGetUniformLocation(prog, "uI64");
+            GLint loc_u64 = glGetUniformLocation(prog, "uU64");
+            if (loc_i64 >= 0) {
+                GLint64 v_in = -0x0123456789ABCDEFull;
+                GLint64 v_out = 0;
+                glUniform1i64ARB(loc_i64, v_in);
+                glGetUniformi64vARB(prog, loc_i64, &v_out);
+                if (v_out != v_in) {
+                    fprintf(stderr, "ext_entrypoints: Uniform1i64ARB mismatch got=%lld want=%lld\n",
+                            (long long)v_out, (long long)v_in);
+                    fail = 1;
+                }
+                v_in = -9876543210987ll;
+                glProgramUniform1i64ARB(prog, loc_i64, v_in);
+                glGetUniformi64vARB(prog, loc_i64, &v_out);
+                if (v_out != v_in) {
+                    fprintf(stderr, "ext_entrypoints: ProgramUniform1i64ARB mismatch got=%lld want=%lld\n",
+                            (long long)v_out, (long long)v_in);
+                    fail = 1;
+                }
+            } else {
+                fprintf(stderr, "ext_entrypoints: missing uI64 location\n");
+                fail = 1;
+            }
+            if (loc_u64 >= 0) {
+                GLuint64 u_in = 0xFEDCBA9876543210ull;
+                GLuint64 u_out = 0ull;
+                glUniform1ui64ARB(loc_u64, u_in);
+                glGetnUniformui64vARB(prog, loc_u64, (GLsizei)sizeof(u_out), &u_out);
+                if (u_out != u_in) {
+                    fprintf(stderr, "ext_entrypoints: Uniform1ui64ARB/GetnUniformui64vARB mismatch got=0x%llx want=0x%llx\n",
+                            (unsigned long long)u_out, (unsigned long long)u_in);
+                    fail = 1;
+                }
+                u_in = 0x1122334455667788ull;
+                glProgramUniform1ui64ARB(prog, loc_u64, u_in);
+                glGetUniformui64vARB(prog, loc_u64, &u_out);
+                if (u_out != u_in) {
+                    fprintf(stderr, "ext_entrypoints: ProgramUniform1ui64ARB mismatch got=0x%llx want=0x%llx\n",
+                            (unsigned long long)u_out, (unsigned long long)u_in);
+                    fail = 1;
+                }
+            } else {
+                fprintf(stderr, "ext_entrypoints: missing uU64 location\n");
+                fail = 1;
+            }
+            glUseProgram(0);
+            glDeleteProgram(prog);
+        }
+    }
+
+    GLenum err = glGetError();
+    if (err != GL_NO_ERROR) {
+        fprintf(stderr, "ext_entrypoints: trailing GL error 0x%x\n", (unsigned)err);
+        fail = 1;
+    }
+    return fail;
+}
+
 static const TestCase TESTS[] = {
     SELF_CHECK_TEST("bindless_texture_handles", test_bindless_texture_handles),
     SELF_CHECK_TEST("bindless_ssbo_sample", test_bindless_ssbo_sample),
@@ -33909,6 +34122,8 @@ static const TestCase TESTS[] = {
                     test_emulated_primitives_and_u8_indices),
     SELF_CHECK_TEST("integer_attrib_pso_coercion",
                     test_integer_attrib_pso_coercion),
+    SELF_CHECK_TEST("extension_entrypoints_and_dedup",
+                    test_extension_entrypoints_and_dedup),
     /* depth_test/stencil use probe-style fns (test_depth_probe /
      * test_stencil_probe): hardcoded per-program values.
      * uniform_alias gates the cross-stage uniform-location fix (program.c

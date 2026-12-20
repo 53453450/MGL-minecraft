@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include "mgl.h"
+#include "mgl_bindless.h"
 #include "draw_command.h"
 #include "mgl_pixel_format.h"
 #include "pixel_utils.h"
@@ -7547,6 +7548,62 @@ void mglGetnUniformuiv(GLMContext ctx, GLuint program, GLint location, GLsizei b
 	}
 }
 
+void mglGetnUniformi64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei bufSize, GLint64 *params)
+{
+	GLint64 tmp[4];
+	memset(tmp, 0, sizeof(tmp));
+	if (bufSize < 0) {
+		ERROR_RETURN(GL_INVALID_VALUE);
+		return;
+	}
+	if (!params)
+		return;
+	if (bufSize < (GLsizei)sizeof(GLint64)) {
+		ERROR_RETURN(GL_INVALID_OPERATION);
+		return;
+	}
+	{
+		GLuint queued = (ctx->errors.error_raises);
+		mglGetUniformi64vARB(ctx, program, location, tmp);
+		if (mglQueryRaisedError(ctx, queued))
+			return;
+	}
+	{
+		GLsizei n = bufSize / (GLsizei)sizeof(GLint64);
+		if (n > 4)
+			n = 4;
+		memcpy(params, tmp, (size_t)n * sizeof(GLint64));
+	}
+}
+
+void mglGetnUniformui64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei bufSize, GLuint64 *params)
+{
+	GLuint64 tmp[4];
+	memset(tmp, 0, sizeof(tmp));
+	if (bufSize < 0) {
+		ERROR_RETURN(GL_INVALID_VALUE);
+		return;
+	}
+	if (!params)
+		return;
+	if (bufSize < (GLsizei)sizeof(GLuint64)) {
+		ERROR_RETURN(GL_INVALID_OPERATION);
+		return;
+	}
+	{
+		GLuint queued = (ctx->errors.error_raises);
+		mglGetUniformui64vARB(ctx, program, location, tmp);
+		if (mglQueryRaisedError(ctx, queued))
+			return;
+	}
+	{
+		GLsizei n = bufSize / (GLsizei)sizeof(GLuint64);
+		if (n > 4)
+			n = 4;
+		memcpy(params, tmp, (size_t)n * sizeof(GLuint64));
+	}
+}
+
 GLboolean mglIsQuery(GLMContext ctx, GLuint id)
 {
 	return mgl_find_query(ctx, id) ? GL_TRUE : GL_FALSE;
@@ -8078,6 +8135,27 @@ DEFINE_PROGRAM_UNIFORM_FORWARD(Matrix4x2dv, (GLMContext ctx, GLuint program, GLi
 DEFINE_PROGRAM_UNIFORM_FORWARD(Matrix4x2fv, (GLMContext ctx, GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value), location, count, transpose, value)
 DEFINE_PROGRAM_UNIFORM_FORWARD(Matrix4x3dv, (GLMContext ctx, GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLdouble *value), location, count, transpose, value)
 DEFINE_PROGRAM_UNIFORM_FORWARD(Matrix4x3fv, (GLMContext ctx, GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value), location, count, transpose, value)
+
+DEFINE_PROGRAM_UNIFORM_FORWARD(Handleui64ARB, (GLMContext ctx, GLuint program, GLint location, GLuint64 value), location, value)
+DEFINE_PROGRAM_UNIFORM_FORWARD(Handleui64vARB, (GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLuint64 *value), location, count, value)
+
+DEFINE_PROGRAM_UNIFORM_FORWARD(1i64ARB, (GLMContext ctx, GLuint program, GLint location, GLint64 x), location, x)
+DEFINE_PROGRAM_UNIFORM_FORWARD(1i64vARB, (GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLint64 *value), location, count, value)
+DEFINE_PROGRAM_UNIFORM_FORWARD(2i64ARB, (GLMContext ctx, GLuint program, GLint location, GLint64 x, GLint64 y), location, x, y)
+DEFINE_PROGRAM_UNIFORM_FORWARD(2i64vARB, (GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLint64 *value), location, count, value)
+DEFINE_PROGRAM_UNIFORM_FORWARD(3i64ARB, (GLMContext ctx, GLuint program, GLint location, GLint64 x, GLint64 y, GLint64 z), location, x, y, z)
+DEFINE_PROGRAM_UNIFORM_FORWARD(3i64vARB, (GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLint64 *value), location, count, value)
+DEFINE_PROGRAM_UNIFORM_FORWARD(4i64ARB, (GLMContext ctx, GLuint program, GLint location, GLint64 x, GLint64 y, GLint64 z, GLint64 w), location, x, y, z, w)
+DEFINE_PROGRAM_UNIFORM_FORWARD(4i64vARB, (GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLint64 *value), location, count, value)
+
+DEFINE_PROGRAM_UNIFORM_FORWARD(1ui64ARB, (GLMContext ctx, GLuint program, GLint location, GLuint64 x), location, x)
+DEFINE_PROGRAM_UNIFORM_FORWARD(1ui64vARB, (GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLuint64 *value), location, count, value)
+DEFINE_PROGRAM_UNIFORM_FORWARD(2ui64ARB, (GLMContext ctx, GLuint program, GLint location, GLuint64 x, GLuint64 y), location, x, y)
+DEFINE_PROGRAM_UNIFORM_FORWARD(2ui64vARB, (GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLuint64 *value), location, count, value)
+DEFINE_PROGRAM_UNIFORM_FORWARD(3ui64ARB, (GLMContext ctx, GLuint program, GLint location, GLuint64 x, GLuint64 y, GLuint64 z), location, x, y, z)
+DEFINE_PROGRAM_UNIFORM_FORWARD(3ui64vARB, (GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLuint64 *value), location, count, value)
+DEFINE_PROGRAM_UNIFORM_FORWARD(4ui64ARB, (GLMContext ctx, GLuint program, GLint location, GLuint64 x, GLuint64 y, GLuint64 z, GLuint64 w), location, x, y, z, w)
+DEFINE_PROGRAM_UNIFORM_FORWARD(4ui64vARB, (GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLuint64 *value), location, count, value)
 
 #undef DEFINE_PROGRAM_UNIFORM_FORWARD
 
@@ -9028,6 +9106,62 @@ void mglVertexAttribL4dv(GLMContext ctx, GLuint index, const GLdouble *v)
 {
 	ERROR_CHECK_RETURN(v, GL_INVALID_VALUE);
 	mglSetCurrentVertexAttribDouble(ctx, index, v[0], v[1], v[2], v[3]);
+}
+
+void mglVertexAttribL1ui64ARB(GLMContext ctx, GLuint index, GLuint64EXT x)
+{
+	ERROR_CHECK_RETURN(ctx, GL_INVALID_OPERATION);
+	ERROR_CHECK_RETURN(index < MAX_ATTRIBS, GL_INVALID_VALUE);
+
+	CurrentVertexAttrib *attrib = &(ctx->state.current_vertex_attrib)[index];
+	attrib->d[0] = 0.0;
+	attrib->d[1] = 0.0;
+	attrib->d[2] = 0.0;
+	attrib->d[3] = 0.0;
+	memcpy(&attrib->d[0], &x, sizeof(GLuint64));
+	attrib->f[0] = (GLfloat)(x & 0xFFFFFFFFull);
+	attrib->f[1] = (GLfloat)(x >> 32);
+	attrib->f[2] = 0.0f;
+	attrib->f[3] = 1.0f;
+	attrib->i[0] = (GLint)(x & 0xFFFFFFFFull);
+	attrib->i[1] = (GLint)(x >> 32);
+	attrib->i[2] = 0;
+	attrib->i[3] = 1;
+	attrib->u[0] = (GLuint)(x & 0xFFFFFFFFull);
+	attrib->u[1] = (GLuint)(x >> 32);
+	attrib->u[2] = 0u;
+	attrib->u[3] = 1u;
+	attrib->type = GL_UNSIGNED_INT64_ARB;
+	attrib->integer = GL_TRUE;
+	attrib->long_attribute = GL_TRUE;
+	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
+	ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
+}
+
+void mglVertexAttribL1ui64vARB(GLMContext ctx, GLuint index, const GLuint64EXT *v)
+{
+	ERROR_CHECK_RETURN(ctx, GL_INVALID_OPERATION);
+	ERROR_CHECK_RETURN(v, GL_INVALID_VALUE);
+	mglVertexAttribL1ui64ARB(ctx, index, v[0]);
+}
+
+void mglGetVertexAttribLui64vARB(GLMContext ctx, GLuint index, GLenum pname, GLuint64EXT *params)
+{
+	ERROR_CHECK_RETURN(ctx, GL_INVALID_OPERATION);
+	ERROR_CHECK_RETURN(index < MAX_ATTRIBS, GL_INVALID_VALUE);
+	if (!params) {
+		return;
+	}
+	if (pname == GL_CURRENT_VERTEX_ATTRIB) {
+		CurrentVertexAttrib *attrib = &(ctx->state.current_vertex_attrib)[index];
+		GLuint64 val = 0ull;
+		memcpy(&val, &attrib->d[0], sizeof(val));
+		params[0] = (GLuint64EXT)val;
+		return;
+	}
+	GLint iv = 0;
+	mglGetVertexAttribiv(ctx, index, pname, &iv);
+	params[0] = (GLuint64EXT)(GLuint)iv;
 }
 
 void mglVertexAttribP1ui(GLMContext ctx, GLuint index, GLenum type, GLboolean normalized, GLuint value)

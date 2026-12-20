@@ -175,6 +175,9 @@ typedef struct MGLFrontendGlState {
     GLboolean scissor_box_defined;
     GLdouble depth_range_array[MGL_MAX_VIEWPORTS][2];
     GLfloat color_clear_value[4];
+    GLint   color_clear_value_i[4];
+    GLuint  color_clear_value_ui[4];
+    uint8_t color_clear_value_kind; /* 0 = float, 1 = int, 2 = uint */
 
     Buffer *buffers[MAX_BINDABLE_BUFFERS];
     Buffer *default_vao_element_array_buffer;

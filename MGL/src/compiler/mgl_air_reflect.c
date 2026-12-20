@@ -263,12 +263,16 @@ GLuint mglAirGLTypeFromIR(const MGLIRType *t)
         case MGLIR_SCALAR_DOUBLE: return GL_DOUBLE;
         case MGLIR_SCALAR_INT:    return GL_INT;
         case MGLIR_SCALAR_UINT:   return GL_UNSIGNED_INT;
+        case MGLIR_SCALAR_INT64:  return GL_INT64_ARB;
+        case MGLIR_SCALAR_UINT64: return GL_UNSIGNED_INT64_ARB;
         case MGLIR_SCALAR_BOOL:   return GL_BOOL;
         default:                  return GL_FLOAT;
         }
     case MGLIR_TYPE_VECTOR: {
         GLuint base = (t->scalar == MGLIR_SCALAR_INT)    ? GL_INT_VEC2
                     : (t->scalar == MGLIR_SCALAR_UINT)   ? GL_UNSIGNED_INT_VEC2
+                    : (t->scalar == MGLIR_SCALAR_INT64)  ? GL_INT64_VEC2_ARB
+                    : (t->scalar == MGLIR_SCALAR_UINT64) ? GL_UNSIGNED_INT64_VEC2_ARB
                     : (t->scalar == MGLIR_SCALAR_BOOL)   ? GL_BOOL_VEC2
                     : (t->scalar == MGLIR_SCALAR_DOUBLE) ? GL_DOUBLE_VEC2
                                                         : GL_FLOAT_VEC2;

@@ -88,6 +88,14 @@ void mglMakeImageHandleResidentARB(GLMContext ctx, GLuint64 handle,
 void mglMakeImageHandleNonResidentARB(GLMContext ctx, GLuint64 handle);
 GLboolean mglIsImageHandleResidentARB(GLMContext ctx, GLuint64 handle);
 
+void mglUniformHandleui64ARB(GLMContext ctx, GLint location, GLuint64 value);
+void mglUniformHandleui64vARB(GLMContext ctx, GLint location, GLsizei count, const GLuint64 *value);
+void mglProgramUniformHandleui64ARB(GLMContext ctx, GLuint program, GLint location, GLuint64 value);
+void mglProgramUniformHandleui64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei count, const GLuint64 *value);
+void mglVertexAttribL1ui64ARB(GLMContext ctx, GLuint index, GLuint64EXT x);
+void mglVertexAttribL1ui64vARB(GLMContext ctx, GLuint index, const GLuint64EXT *v);
+void mglGetVertexAttribLui64vARB(GLMContext ctx, GLuint index, GLenum pname, GLuint64EXT *params);
+
 void mglBindlessHeapCacheShutdown(void);
 
 #ifdef __cplusplus

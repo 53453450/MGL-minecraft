@@ -5391,6 +5391,276 @@
       "name": "glMaxShaderCompilerThreadsARB",
       "kind": "dispatch",
       "slot": "max_shader_compiler_threads"
+    },
+    {
+      "name": "glDrawBuffersARB",
+      "kind": "alias",
+      "target": "glDrawBuffers"
+    },
+    {
+      "name": "glDebugMessageControlARB",
+      "kind": "alias",
+      "target": "glDebugMessageControl"
+    },
+    {
+      "name": "glDebugMessageInsertARB",
+      "kind": "alias",
+      "target": "glDebugMessageInsert"
+    },
+    {
+      "name": "glDebugMessageCallbackARB",
+      "kind": "alias",
+      "target": "glDebugMessageCallback"
+    },
+    {
+      "name": "glGetDebugMessageLogARB",
+      "kind": "alias",
+      "target": "glGetDebugMessageLog"
+    },
+    {
+      "name": "glTexParameterIivEXT",
+      "kind": "alias",
+      "target": "glTexParameterIiv"
+    },
+    {
+      "name": "glTexParameterIuivEXT",
+      "kind": "alias",
+      "target": "glTexParameterIuiv"
+    },
+    {
+      "name": "glGetTexParameterIivEXT",
+      "kind": "alias",
+      "target": "glGetTexParameterIiv"
+    },
+    {
+      "name": "glGetTexParameterIuivEXT",
+      "kind": "alias",
+      "target": "glGetTexParameterIuiv"
+    },
+    {
+      "name": "glClearColorIiEXT",
+      "kind": "direct",
+      "target": "mglClearColorIiEXT"
+    },
+    {
+      "name": "glClearColorIuiEXT",
+      "kind": "direct",
+      "target": "mglClearColorIuiEXT"
+    },
+    {
+      "name": "glUniformHandleui64ARB",
+      "kind": "direct",
+      "target": "mglUniformHandleui64ARB"
+    },
+    {
+      "name": "glUniformHandleui64vARB",
+      "kind": "direct",
+      "target": "mglUniformHandleui64vARB"
+    },
+    {
+      "name": "glProgramUniformHandleui64ARB",
+      "kind": "direct",
+      "target": "mglProgramUniformHandleui64ARB"
+    },
+    {
+      "name": "glProgramUniformHandleui64vARB",
+      "kind": "direct",
+      "target": "mglProgramUniformHandleui64vARB"
+    },
+    {
+      "name": "glVertexAttribL1ui64ARB",
+      "kind": "direct",
+      "target": "mglVertexAttribL1ui64ARB"
+    },
+    {
+      "name": "glVertexAttribL1ui64vARB",
+      "kind": "direct",
+      "target": "mglVertexAttribL1ui64vARB"
+    },
+    {
+      "name": "glGetVertexAttribLui64vARB",
+      "kind": "direct",
+      "target": "mglGetVertexAttribLui64vARB"
+    },
+    {
+      "name": "glUniform1i64ARB",
+      "kind": "direct",
+      "target": "mglUniform1i64ARB"
+    },
+    {
+      "name": "glUniform1i64vARB",
+      "kind": "direct",
+      "target": "mglUniform1i64vARB"
+    },
+    {
+      "name": "glUniform2i64ARB",
+      "kind": "direct",
+      "target": "mglUniform2i64ARB"
+    },
+    {
+      "name": "glUniform2i64vARB",
+      "kind": "direct",
+      "target": "mglUniform2i64vARB"
+    },
+    {
+      "name": "glUniform3i64ARB",
+      "kind": "direct",
+      "target": "mglUniform3i64ARB"
+    },
+    {
+      "name": "glUniform3i64vARB",
+      "kind": "direct",
+      "target": "mglUniform3i64vARB"
+    },
+    {
+      "name": "glUniform4i64ARB",
+      "kind": "direct",
+      "target": "mglUniform4i64ARB"
+    },
+    {
+      "name": "glUniform4i64vARB",
+      "kind": "direct",
+      "target": "mglUniform4i64vARB"
+    },
+    {
+      "name": "glUniform1ui64ARB",
+      "kind": "direct",
+      "target": "mglUniform1ui64ARB"
+    },
+    {
+      "name": "glUniform1ui64vARB",
+      "kind": "direct",
+      "target": "mglUniform1ui64vARB"
+    },
+    {
+      "name": "glUniform2ui64ARB",
+      "kind": "direct",
+      "target": "mglUniform2ui64ARB"
+    },
+    {
+      "name": "glUniform2ui64vARB",
+      "kind": "direct",
+      "target": "mglUniform2ui64vARB"
+    },
+    {
+      "name": "glUniform3ui64ARB",
+      "kind": "direct",
+      "target": "mglUniform3ui64ARB"
+    },
+    {
+      "name": "glUniform3ui64vARB",
+      "kind": "direct",
+      "target": "mglUniform3ui64vARB"
+    },
+    {
+      "name": "glUniform4ui64ARB",
+      "kind": "direct",
+      "target": "mglUniform4ui64ARB"
+    },
+    {
+      "name": "glUniform4ui64vARB",
+      "kind": "direct",
+      "target": "mglUniform4ui64vARB"
+    },
+    {
+      "name": "glProgramUniform1i64ARB",
+      "kind": "direct",
+      "target": "mglProgramUniform1i64ARB"
+    },
+    {
+      "name": "glProgramUniform1i64vARB",
+      "kind": "direct",
+      "target": "mglProgramUniform1i64vARB"
+    },
+    {
+      "name": "glProgramUniform2i64ARB",
+      "kind": "direct",
+      "target": "mglProgramUniform2i64ARB"
+    },
+    {
+      "name": "glProgramUniform2i64vARB",
+      "kind": "direct",
+      "target": "mglProgramUniform2i64vARB"
+    },
+    {
+      "name": "glProgramUniform3i64ARB",
+      "kind": "direct",
+      "target": "mglProgramUniform3i64ARB"
+    },
+    {
+      "name": "glProgramUniform3i64vARB",
+      "kind": "direct",
+      "target": "mglProgramUniform3i64vARB"
+    },
+    {
+      "name": "glProgramUniform4i64ARB",
+      "kind": "direct",
+      "target": "mglProgramUniform4i64ARB"
+    },
+    {
+      "name": "glProgramUniform4i64vARB",
+      "kind": "direct",
+      "target": "mglProgramUniform4i64vARB"
+    },
+    {
+      "name": "glProgramUniform1ui64ARB",
+      "kind": "direct",
+      "target": "mglProgramUniform1ui64ARB"
+    },
+    {
+      "name": "glProgramUniform1ui64vARB",
+      "kind": "direct",
+      "target": "mglProgramUniform1ui64vARB"
+    },
+    {
+      "name": "glProgramUniform2ui64ARB",
+      "kind": "direct",
+      "target": "mglProgramUniform2ui64ARB"
+    },
+    {
+      "name": "glProgramUniform2ui64vARB",
+      "kind": "direct",
+      "target": "mglProgramUniform2ui64vARB"
+    },
+    {
+      "name": "glProgramUniform3ui64ARB",
+      "kind": "direct",
+      "target": "mglProgramUniform3ui64ARB"
+    },
+    {
+      "name": "glProgramUniform3ui64vARB",
+      "kind": "direct",
+      "target": "mglProgramUniform3ui64vARB"
+    },
+    {
+      "name": "glProgramUniform4ui64ARB",
+      "kind": "direct",
+      "target": "mglProgramUniform4ui64ARB"
+    },
+    {
+      "name": "glProgramUniform4ui64vARB",
+      "kind": "direct",
+      "target": "mglProgramUniform4ui64vARB"
+    },
+    {
+      "name": "glGetUniformi64vARB",
+      "kind": "direct",
+      "target": "mglGetUniformi64vARB"
+    },
+    {
+      "name": "glGetUniformui64vARB",
+      "kind": "direct",
+      "target": "mglGetUniformui64vARB"
+    },
+    {
+      "name": "glGetnUniformi64vARB",
+      "kind": "direct",
+      "target": "mglGetnUniformi64vARB"
+    },
+    {
+      "name": "glGetnUniformui64vARB",
+      "kind": "direct",
+      "target": "mglGetnUniformui64vARB"
     }
   ],
   "es_exports": [
@@ -12911,9 +13181,84 @@
     "GL_KHR_shader_subgroup_shuffle_relative",
     "GL_KHR_shader_subgroup_quad",
     "GL_ARB_texture_view",
-    "GL_ARB_shader_subroutine",
     "GL_ARB_texture_query_levels",
     "GL_ARB_texture_query_lod",
-    "GL_ARB_shader_viewport_layer_array"
+    "GL_ARB_shader_viewport_layer_array",
+    "GL_ARB_ES2_compatibility",
+    "GL_ARB_base_instance",
+    "GL_ARB_blend_func_extended",
+    "GL_ARB_clear_buffer_object",
+    "GL_ARB_clear_texture",
+    "GL_ARB_copy_buffer",
+    "GL_ARB_copy_image",
+    "GL_ARB_draw_indirect",
+    "GL_ARB_framebuffer_no_attachments",
+    "GL_ARB_get_program_binary",
+    "GL_ARB_get_texture_sub_image",
+    "GL_ARB_gpu_shader_fp64",
+    "GL_ARB_indirect_parameters",
+    "GL_ARB_internalformat_query",
+    "GL_ARB_internalformat_query2",
+    "GL_ARB_invalidate_subdata",
+    "GL_ARB_map_buffer_range",
+    "GL_ARB_multi_bind",
+    "GL_ARB_multi_draw_indirect",
+    "GL_ARB_polygon_offset_clamp",
+    "GL_ARB_program_interface_query",
+    "GL_ARB_provoking_vertex",
+    "GL_ARB_shader_atomic_counters",
+    "GL_ARB_shader_image_load_store",
+    "GL_ARB_shader_storage_buffer_object",
+    "GL_ARB_sync",
+    "GL_ARB_texture_multisample",
+    "GL_ARB_texture_storage_multisample",
+    "GL_ARB_timer_query",
+    "GL_ARB_transform_feedback2",
+    "GL_ARB_transform_feedback3",
+    "GL_ARB_transform_feedback_instanced",
+    "GL_ARB_vertex_attrib_64bit",
+    "GL_ARB_vertex_type_2_10_10_10_rev",
+    "GL_ARB_viewport_array",
+    "GL_ARB_framebuffer_sRGB",
+    "GL_ARB_pixel_buffer_object",
+    "GL_ARB_map_buffer_alignment",
+    "GL_ARB_depth_clamp",
+    "GL_ARB_depth_buffer_float",
+    "GL_ARB_half_float_pixel",
+    "GL_ARB_half_float_vertex",
+    "GL_ARB_seamless_cube_map",
+    "GL_ARB_stencil_texturing",
+    "GL_ARB_texture_buffer_object_rgb32",
+    "GL_ARB_texture_compression_rgtc",
+    "GL_ARB_texture_compression_bptc",
+    "GL_ARB_texture_gather",
+    "GL_ARB_texture_mirror_clamp_to_edge",
+    "GL_ARB_texture_mirrored_repeat",
+    "GL_ARB_texture_non_power_of_two",
+    "GL_ARB_texture_rectangle",
+    "GL_ARB_texture_rg",
+    "GL_ARB_texture_swizzle",
+    "GL_ARB_vertex_array_bgra",
+    "GL_ARB_vertex_type_10f_11f_11f_rev",
+    "GL_ARB_occlusion_query2",
+    "GL_ARB_query_buffer_object",
+    "GL_ARB_conditional_render_inverted",
+    "GL_ARB_cull_distance",
+    "GL_ARB_explicit_attrib_location",
+    "GL_ARB_explicit_uniform_location",
+    "GL_ARB_enhanced_layouts",
+    "GL_ARB_conservative_depth",
+    "GL_ARB_derivative_control",
+    "GL_ARB_fragment_coord_conventions",
+    "GL_ARB_fragment_layer_viewport",
+    "GL_ARB_shader_bit_encoding",
+    "GL_ARB_shader_image_size",
+    "GL_ARB_shader_texture_lod",
+    "GL_ARB_shading_language_packing",
+    "GL_ARB_shader_group_vote",
+    "GL_ARB_shader_atomic_counter_ops",
+    "GL_ARB_transform_feedback_overflow_query",
+    "GL_KHR_context_flush_control",
+    "GL_KHR_no_error"
   ]
 }

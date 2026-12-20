@@ -43,6 +43,7 @@
 #include "glm_context.h"
 #include "mgl_safety.h"
 #include "draw_command.h"
+#include "mgl_bindless.h"
 #include "mgl_buffer_plan.h"
 #include "mgl_render_api_engine.h"
 
@@ -2053,6 +2054,39 @@ static GLboolean mglGLTypeIsDoubleUniform(GLuint gl_type)
     }
 }
 
+static GLboolean mglGLTypeIsInt64Uniform(GLuint gl_type)
+{
+    switch (gl_type) {
+        case GL_INT64_ARB:
+        case GL_INT64_VEC2_ARB:
+        case GL_INT64_VEC3_ARB:
+        case GL_INT64_VEC4_ARB:
+            return GL_TRUE;
+        default:
+            return GL_FALSE;
+    }
+}
+
+static GLboolean mglGLTypeIsUint64Uniform(GLuint gl_type)
+{
+    switch (gl_type) {
+        case GL_UNSIGNED_INT64_ARB:
+        case GL_UNSIGNED_INT64_VEC2_ARB:
+        case GL_UNSIGNED_INT64_VEC3_ARB:
+        case GL_UNSIGNED_INT64_VEC4_ARB:
+            return GL_TRUE;
+        default:
+            return GL_FALSE;
+    }
+}
+
+static GLboolean mglGLTypeIs64BitUniform(GLuint gl_type)
+{
+    return mglGLTypeIsDoubleUniform(gl_type) ||
+           mglGLTypeIsInt64Uniform(gl_type) ||
+           mglGLTypeIsUint64Uniform(gl_type);
+}
+
 static GLuint mglPlainUniformTypeInfo(GLuint gl_type, GLboolean *is_float)
 {
     *is_float = GL_TRUE;
@@ -2067,10 +2101,18 @@ static GLuint mglPlainUniformTypeInfo(GLuint gl_type, GLboolean *is_float)
         case GL_FLOAT_MAT2x3: case GL_FLOAT_MAT3x2: return 6;
         case GL_FLOAT_MAT2x4: case GL_FLOAT_MAT4x2: return 8;
         case GL_FLOAT_MAT3x4: case GL_FLOAT_MAT4x3: return 12;
-        case GL_INT: case GL_UNSIGNED_INT: *is_float = GL_FALSE; return 1;
-        case GL_INT_VEC2: case GL_UNSIGNED_INT_VEC2: *is_float = GL_FALSE; return 2;
-        case GL_INT_VEC3: case GL_UNSIGNED_INT_VEC3: *is_float = GL_FALSE; return 3;
-        case GL_INT_VEC4: case GL_UNSIGNED_INT_VEC4: *is_float = GL_FALSE; return 4;
+        case GL_INT: case GL_UNSIGNED_INT:
+        case GL_INT64_ARB: case GL_UNSIGNED_INT64_ARB:
+            *is_float = GL_FALSE; return 1;
+        case GL_INT_VEC2: case GL_UNSIGNED_INT_VEC2:
+        case GL_INT64_VEC2_ARB: case GL_UNSIGNED_INT64_VEC2_ARB:
+            *is_float = GL_FALSE; return 2;
+        case GL_INT_VEC3: case GL_UNSIGNED_INT_VEC3:
+        case GL_INT64_VEC3_ARB: case GL_UNSIGNED_INT64_VEC3_ARB:
+            *is_float = GL_FALSE; return 3;
+        case GL_INT_VEC4: case GL_UNSIGNED_INT_VEC4:
+        case GL_INT64_VEC4_ARB: case GL_UNSIGNED_INT64_VEC4_ARB:
+            *is_float = GL_FALSE; return 4;
         /* Bool uniforms are stored as IEEE 0.0/1.0 floats in the plain pack
          * (Metal has no bool buffer type).  Report as float so GetUniformfv
          * returns 0.0/1.0 and GetUniformiv rounds to 0/1. */
@@ -2105,10 +2147,14 @@ static GLuint mglMatrixElementStrideWords(size_t avail_words,
  * initializers are seeded into the slots at link time). */
 static GLuint mglReadPlainUniform(Program *ptr, GLint location,
                                   uint32_t out[16], GLboolean *is_float_out,
-                                  GLboolean *is_double_out)
+                                  GLboolean *is_double_out,
+                                  GLuint *gl_type_out)
 {
     if (is_double_out) {
         *is_double_out = GL_FALSE;
+    }
+    if (gl_type_out) {
+        *gl_type_out = 0u;
     }
     if (!ptr || location < 0) {
         return 0;
@@ -2167,12 +2213,16 @@ static GLuint mglReadPlainUniform(Program *ptr, GLint location,
         return 0;
     }
 
-    /* Doubles occupy two 32-bit words per component in the plain pack. */
+    /* Doubles and 64-bit integers occupy two 32-bit words per component. */
     const GLboolean is_double = mglGLTypeIsDoubleUniform(gl_type);
+    const GLboolean is_wide = mglGLTypeIs64BitUniform(gl_type);
     if (is_double_out) {
         *is_double_out = is_double;
     }
-    const GLuint word_scale = is_double ? 2u : 1u;
+    if (gl_type_out) {
+        *gl_type_out = gl_type;
+    }
+    const GLuint word_scale = is_wide ? 2u : 1u;
     const GLuint word_comps = comps * word_scale;
     if (word_comps > 16u) {
         return 0;
@@ -2280,7 +2330,7 @@ static GLuint mglGetUniformAsFloat(GLMContext ctx, GLuint program, GLint locatio
     uint32_t bits[16];
     GLboolean is_float = GL_TRUE;
     GLboolean is_double = GL_FALSE;
-    GLuint comps = mglReadPlainUniform(ptr, location, bits, &is_float, &is_double);
+    GLuint comps = mglReadPlainUniform(ptr, location, bits, &is_float, &is_double, NULL);
     if (comps == 0) {
         /* Sampler uniforms are valid GetUniform targets: return the unit. */
         if (mglFindSamplerUniformResource(ptr, location, NULL, NULL)) {
@@ -2327,7 +2377,7 @@ static GLuint mglGetUniformAsDouble(GLMContext ctx, GLuint program, GLint locati
     uint32_t bits[16];
     GLboolean is_float = GL_TRUE;
     GLboolean is_double = GL_FALSE;
-    GLuint comps = mglReadPlainUniform(ptr, location, bits, &is_float, &is_double);
+    GLuint comps = mglReadPlainUniform(ptr, location, bits, &is_float, &is_double, NULL);
     if (comps == 0) {
         mglDispatchError(ctx, caller, GL_INVALID_OPERATION);
         return 0;
@@ -2431,7 +2481,7 @@ void mglGetUniformiv(GLMContext ctx, GLuint program, GLint location, GLint *para
     uint32_t bits[16];
     GLboolean is_float = GL_TRUE;
     GLboolean is_double = GL_FALSE;
-    GLuint comps = mglReadPlainUniform(ptr, location, bits, &is_float, &is_double);
+    GLuint comps = mglReadPlainUniform(ptr, location, bits, &is_float, &is_double, NULL);
     if (comps == 0) {
         ERROR_RETURN(GL_INVALID_OPERATION);  /* location not an active uniform */
         return;
@@ -2470,7 +2520,7 @@ void mglGetUniformuiv(GLMContext ctx, GLuint program, GLint location, GLuint *pa
     uint32_t bits[16];
     GLboolean is_float = GL_TRUE;
     GLboolean is_double = GL_FALSE;
-    GLuint comps = mglReadPlainUniform(ptr, location, bits, &is_float, &is_double);
+    GLuint comps = mglReadPlainUniform(ptr, location, bits, &is_float, &is_double, NULL);
     if (comps == 0) {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
@@ -2487,6 +2537,127 @@ void mglGetUniformuiv(GLMContext ctx, GLuint program, GLint location, GLuint *pa
             params[i] = (GLuint)mglRoundToInt64Clamped(f, 0, (int64_t)UINT32_MAX);
         } else {
             params[i] = bits[i];
+        }
+    }
+}
+
+static GLboolean mglReadBindlessHandleUniform(Program *ptr, GLint location, GLuint64 *out)
+{
+    if (!ptr || !out || location < 0 || location >= MAX_PLAIN_UNIFORM_LOCATIONS) {
+        return GL_FALSE;
+    }
+    if (!mglFindSamplerUniformResource(ptr, location, NULL, NULL)) {
+        return GL_FALSE;
+    }
+    Buffer *buf = ptr->plain_uniform_buffers[location].buf;
+    if (buf && buf->data.buffer_data && buf->size >= (GLsizeiptr)sizeof(GLuint64)) {
+        memcpy(out, (const void *)(uintptr_t)buf->data.buffer_data, sizeof(GLuint64));
+        return GL_TRUE;
+    }
+    *out = 0ull;
+    return GL_TRUE;
+}
+
+void mglGetUniformi64vARB(GLMContext ctx, GLuint program, GLint location, GLint64 *params)
+{
+    if (!ctx) {
+        return;
+    }
+    {
+        GLenum name_err = mglGetUniformProgramNameError(ctx, program);
+        if (name_err != GL_NO_ERROR) {
+            ERROR_RETURN(name_err);
+            return;
+        }
+    }
+    Program *ptr = mglUniformGetNamedProgram(ctx, program, __FUNCTION__);
+    if (!ptr || !ptr->link_success) {
+        ERROR_RETURN(GL_INVALID_OPERATION);
+        return;
+    }
+    if (!params) {
+        return;
+    }
+
+    uint32_t bits[16];
+    GLboolean is_float = GL_TRUE;
+    GLboolean is_double = GL_FALSE;
+    GLuint gl_type = 0u;
+    GLuint comps = mglReadPlainUniform(ptr, location, bits, &is_float, &is_double, &gl_type);
+    if (comps == 0) {
+        ERROR_RETURN(GL_INVALID_OPERATION);
+        return;
+    }
+    const GLboolean is_i64 = mglGLTypeIsInt64Uniform(gl_type);
+    const GLboolean is_u64 = mglGLTypeIsUint64Uniform(gl_type);
+    for (GLuint i = 0; i < comps; i++) {
+        if (is_i64 || is_u64) {
+            memcpy(&params[i], &bits[i * 2u], sizeof(GLint64));
+        } else if (is_double) {
+            GLdouble d;
+            memcpy(&d, &bits[i * 2u], sizeof(d));
+            params[i] = (GLint64)llround(d);
+        } else if (is_float) {
+            GLfloat f;
+            memcpy(&f, &bits[i], sizeof(f));
+            params[i] = (GLint64)llround((double)f);
+        } else {
+            params[i] = (GLint64)(GLint)bits[i];
+        }
+    }
+}
+
+void mglGetUniformui64vARB(GLMContext ctx, GLuint program, GLint location, GLuint64 *params)
+{
+    if (!ctx) {
+        return;
+    }
+    {
+        GLenum name_err = mglGetUniformProgramNameError(ctx, program);
+        if (name_err != GL_NO_ERROR) {
+            ERROR_RETURN(name_err);
+            return;
+        }
+    }
+    Program *ptr = mglUniformGetNamedProgram(ctx, program, __FUNCTION__);
+    if (!ptr || !ptr->link_success) {
+        ERROR_RETURN(GL_INVALID_OPERATION);
+        return;
+    }
+    if (!params) {
+        return;
+    }
+
+    GLuint64 handle = 0ull;
+    if (mglReadBindlessHandleUniform(ptr, location, &handle)) {
+        params[0] = handle;
+        return;
+    }
+
+    uint32_t bits[16];
+    GLboolean is_float = GL_TRUE;
+    GLboolean is_double = GL_FALSE;
+    GLuint gl_type = 0u;
+    GLuint comps = mglReadPlainUniform(ptr, location, bits, &is_float, &is_double, &gl_type);
+    if (comps == 0) {
+        ERROR_RETURN(GL_INVALID_OPERATION);
+        return;
+    }
+    const GLboolean is_i64 = mglGLTypeIsInt64Uniform(gl_type);
+    const GLboolean is_u64 = mglGLTypeIsUint64Uniform(gl_type);
+    for (GLuint i = 0; i < comps; i++) {
+        if (is_i64 || is_u64) {
+            memcpy(&params[i], &bits[i * 2u], sizeof(GLuint64));
+        } else if (is_double) {
+            GLdouble d;
+            memcpy(&d, &bits[i * 2u], sizeof(d));
+            params[i] = (d <= 0.0) ? 0ull : (GLuint64)llround(d);
+        } else if (is_float) {
+            GLfloat f;
+            memcpy(&f, &bits[i], sizeof(f));
+            params[i] = (f <= 0.0f) ? 0ull : (GLuint64)llround((double)f);
+        } else {
+            params[i] = (GLuint64)bits[i];
         }
     }
 }
@@ -3308,14 +3479,22 @@ static GLsizeiptr mglPlainUniformScalarVectorBytes(GLuint gl_type)
         case GL_FLOAT_VEC4: case GL_INT_VEC4: case GL_UNSIGNED_INT_VEC4:
         case GL_BOOL_VEC4:
             return 16;
-        /* AIR stores GLSL double as i64 payloads (8 bytes per component). */
+        /* AIR stores GLSL double and 64-bit integer uniforms as 8-byte payloads. */
         case GL_DOUBLE:
+        case GL_INT64_ARB:
+        case GL_UNSIGNED_INT64_ARB:
             return 8;
         case GL_DOUBLE_VEC2:
+        case GL_INT64_VEC2_ARB:
+        case GL_UNSIGNED_INT64_VEC2_ARB:
             return 16;
         case GL_DOUBLE_VEC3:
+        case GL_INT64_VEC3_ARB:
+        case GL_UNSIGNED_INT64_VEC3_ARB:
             return 24;
         case GL_DOUBLE_VEC4:
+        case GL_INT64_VEC4_ARB:
+        case GL_UNSIGNED_INT64_VEC4_ARB:
             return 32;
         default:
             return 0;
@@ -3607,6 +3786,198 @@ void mglUniform1d(GLMContext ctx, GLint location, GLdouble x)
 void mglUniform1dv(GLMContext ctx, GLint location, GLsizei count, const GLdouble *value)
 {
     mglUniformDoubleVector(ctx, location, value, count, 1);
+}
+
+static void mglUniformInt64Vector(GLMContext ctx,
+                                  GLint location,
+                                  const void *value,
+                                  GLsizei count,
+                                  size_t components)
+{
+    GLsizeiptr sourceBytes = 0;
+
+    if (!checkUniformUploadParams(ctx,
+                                  location,
+                                  value,
+                                  count,
+                                  components * sizeof(GLuint64),
+                                  &sourceBytes)) {
+        return;
+    }
+
+    if (count == 0) {
+        mglUniform(ctx, location, NULL, 0);
+        return;
+    }
+
+    mglUniform(ctx, location, (void *)value, sourceBytes);
+}
+
+void mglUniform1i64ARB(GLMContext ctx, GLint location, GLint64 x)
+{
+    mglUniformInt64Vector(ctx, location, &x, 1, 1);
+}
+
+void mglUniform1i64vARB(GLMContext ctx, GLint location, GLsizei count, const GLint64 *value)
+{
+    mglUniformInt64Vector(ctx, location, value, count, 1);
+}
+
+void mglUniform2i64ARB(GLMContext ctx, GLint location, GLint64 x, GLint64 y)
+{
+    GLint64 data[2] = {x, y};
+    mglUniformInt64Vector(ctx, location, data, 1, 2);
+}
+
+void mglUniform2i64vARB(GLMContext ctx, GLint location, GLsizei count, const GLint64 *value)
+{
+    mglUniformInt64Vector(ctx, location, value, count, 2);
+}
+
+void mglUniform3i64ARB(GLMContext ctx, GLint location, GLint64 x, GLint64 y, GLint64 z)
+{
+    GLint64 data[3] = {x, y, z};
+    mglUniformInt64Vector(ctx, location, data, 1, 3);
+}
+
+void mglUniform3i64vARB(GLMContext ctx, GLint location, GLsizei count, const GLint64 *value)
+{
+    mglUniformInt64Vector(ctx, location, value, count, 3);
+}
+
+void mglUniform4i64ARB(GLMContext ctx, GLint location, GLint64 x, GLint64 y, GLint64 z, GLint64 w)
+{
+    GLint64 data[4] = {x, y, z, w};
+    mglUniformInt64Vector(ctx, location, data, 1, 4);
+}
+
+void mglUniform4i64vARB(GLMContext ctx, GLint location, GLsizei count, const GLint64 *value)
+{
+    mglUniformInt64Vector(ctx, location, value, count, 4);
+}
+
+void mglUniform1ui64ARB(GLMContext ctx, GLint location, GLuint64 x)
+{
+    mglUniformInt64Vector(ctx, location, &x, 1, 1);
+}
+
+void mglUniform1ui64vARB(GLMContext ctx, GLint location, GLsizei count, const GLuint64 *value)
+{
+    mglUniformInt64Vector(ctx, location, value, count, 1);
+}
+
+void mglUniform2ui64ARB(GLMContext ctx, GLint location, GLuint64 x, GLuint64 y)
+{
+    GLuint64 data[2] = {x, y};
+    mglUniformInt64Vector(ctx, location, data, 1, 2);
+}
+
+void mglUniform2ui64vARB(GLMContext ctx, GLint location, GLsizei count, const GLuint64 *value)
+{
+    mglUniformInt64Vector(ctx, location, value, count, 2);
+}
+
+void mglUniform3ui64ARB(GLMContext ctx, GLint location, GLuint64 x, GLuint64 y, GLuint64 z)
+{
+    GLuint64 data[3] = {x, y, z};
+    mglUniformInt64Vector(ctx, location, data, 1, 3);
+}
+
+void mglUniform3ui64vARB(GLMContext ctx, GLint location, GLsizei count, const GLuint64 *value)
+{
+    mglUniformInt64Vector(ctx, location, value, count, 3);
+}
+
+void mglUniform4ui64ARB(GLMContext ctx, GLint location, GLuint64 x, GLuint64 y, GLuint64 z, GLuint64 w)
+{
+    GLuint64 data[4] = {x, y, z, w};
+    mglUniformInt64Vector(ctx, location, data, 1, 4);
+}
+
+void mglUniform4ui64vARB(GLMContext ctx, GLint location, GLsizei count, const GLuint64 *value)
+{
+    mglUniformInt64Vector(ctx, location, value, count, 4);
+}
+
+void mglUniformHandleui64vARB(GLMContext ctx, GLint location, GLsizei count, const GLuint64 *value)
+{
+    ctx = mglUniformResolveContext(ctx, __FUNCTION__);
+    if (!ctx) {
+        return;
+    }
+    if (count < 0) {
+        mglUniformSetError(ctx, GL_INVALID_VALUE);
+        return;
+    }
+    if (location == -1) {
+        return;
+    }
+    if (location < 0) {
+        mglUniformSetError(ctx, GL_INVALID_OPERATION);
+        return;
+    }
+    if (count > 0 && !value) {
+        mglUniformSetError(ctx, GL_INVALID_VALUE);
+        return;
+    }
+    Program *program = mglUniformGetCurrentProgram(ctx, __FUNCTION__);
+    if (!program) {
+        mglUniformSetError(ctx, GL_INVALID_OPERATION);
+        return;
+    }
+    if (count == 0) {
+        return;
+    }
+
+    GLuint metal_binding = 0u;
+    int stage = -1;
+    MGLShaderResource *sres =
+        mglFindSamplerUniformResource(program, location, &stage, &metal_binding);
+    if (sres) {
+        GLint base = sres->uniform_location >= 0 ? sres->uniform_location : location;
+        GLint arr = sres->gl_array_size > 1 ? sres->gl_array_size : 1;
+        GLint rem = base + arr - location;
+        if (rem <= 0) {
+            return;
+        }
+        GLsizei n = count < rem ? count : rem;
+        for (GLsizei i = 0; i < n && location + i < MAX_PLAIN_UNIFORM_LOCATIONS; i++) {
+            GLuint64 h = value[i];
+            mglUniformStore(ctx, program, location + i, &h, sizeof(GLuint64));
+        }
+        return;
+    }
+
+    GLint arrayBase = -1;
+    GLint arraySize = 1;
+    GLuint glType = mglPlainUniformTypeAtLocation(program, location,
+                                                  &arrayBase, &arraySize);
+    if (glType == 0u || !mglGLTypeIsUint64Uniform(glType)) {
+        mglUniformSetError(ctx, GL_INVALID_OPERATION);
+        return;
+    }
+    GLsizeiptr elemBytes = (GLsizeiptr)sizeof(GLuint64);
+    if (arraySize > 1 && arrayBase >= 0 &&
+        arrayBase < MAX_PLAIN_UNIFORM_LOCATIONS &&
+        arrayBase + arraySize > MAX_PLAIN_UNIFORM_LOCATIONS) {
+        mglUniformStoreArrayRange(ctx, program, arrayBase, arraySize,
+                                  location - arrayBase, elemBytes,
+                                  value, (GLsizeiptr)count * elemBytes);
+    } else if (location >= MAX_PLAIN_UNIFORM_LOCATIONS) {
+        mglUniformSetError(ctx, GL_INVALID_OPERATION);
+    } else {
+        GLint rem = arrayBase + arraySize - location;
+        GLsizei n = count < rem ? count : rem;
+        for (GLsizei i = 0; i < n && location + i < MAX_PLAIN_UNIFORM_LOCATIONS; i++) {
+            GLuint64 h = value[i];
+            mglUniformStore(ctx, program, location + i, &h, elemBytes);
+        }
+    }
+}
+
+void mglUniformHandleui64ARB(GLMContext ctx, GLint location, GLuint64 value)
+{
+    mglUniformHandleui64vARB(ctx, location, 1, &value);
 }
 
 void mglUniform1f(GLMContext ctx, GLint location, GLfloat v0)

@@ -368,6 +368,15 @@ def generate_unimplemented_c(stubs: list[dict], sigs: dict[str, tuple[str, list[
 
 
 def generate_extensions_c(root: ET.Element, exts: list[str], digest: str) -> str:
+    seen: set[str] = set()
+    dups: list[str] = []
+    for e in exts:
+        if e in seen and e not in dups:
+            dups.append(e)
+        seen.add(e)
+    if dups:
+        raise ValueError(f"Duplicate advertised extensions: {dups}")
+
     xml_exts = {e.get("name") for e in root.findall("./extensions/extension")}
     unknown = [e for e in exts if e not in xml_exts and e not in GLSL_ONLY_EXTENSIONS]
     if unknown:

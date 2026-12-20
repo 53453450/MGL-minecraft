@@ -866,6 +866,10 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
                 case kDouble: RET_DOUBLE(MGL_NUM_EXTENSIONS);
             }
             break;
+        case GL_CONTEXT_RELEASE_BEHAVIOR:
+            /* MGLsetCurrentContext flushes the CPU command stream on release. */
+            RET_TYPE_VAR_DERIVED((GLint)GL_CONTEXT_RELEASE_BEHAVIOR_FLUSH);
+            break;
         case GL_SUBGROUP_SIZE_KHR:
             /* AGX simdgroup width; matches gl_SubgroupSize / gl_SubGroupSizeARB. */
             RET_TYPE_VAR_DERIVED(32u);
