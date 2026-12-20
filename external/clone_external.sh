@@ -30,9 +30,14 @@ clone_if_missing() {
 
 # OpenGL-Registry is pinned by MGL/generated/registry.lock.
 bash "$SCRIPT_DIR/../scripts/fetch_opengl_registry.sh"
-clone_if_missing ezxml https://github.com/lxfontes/ezxml.git dcb17484da2591e42c739598729fe5bdf687cca6
-clone_if_missing metal-cpp https://github.com/apple/metal-cpp.git
-clone_if_missing SPIRV-Cross https://github.com/53453450/SPIRV-Cross.git
+# metal-cpp is vendored in-repo; keep a pinned fallback if manually removed.
+clone_if_missing metal-cpp https://github.com/apple/metal-cpp.git 8cdde68ae36a636c84cbb48ebcbc8f3b60251ea0
+clone_if_missing SPIRV-Cross https://github.com/53453450/SPIRV-Cross.git fa222de165eea928b5e124c2bab1830341db9bc5
+# ezxml is only needed by the legacy C spec_parser tool (modern API generation
+# uses Python scripts/gen_gl_api.py). Opt in with MGL_CLONE_EZXML=1.
+if [[ "${MGL_CLONE_EZXML:-0}" == "1" ]]; then
+    clone_if_missing ezxml https://github.com/lxfontes/ezxml.git dcb17484da2591e42c739598729fe5bdf687cca6
+fi
 
 if [[ ! -d glfw ]]; then
     printf 'error: external/glfw is missing; it is a required local modified checkout and is not cloned from upstream\n' >&2

@@ -145,17 +145,8 @@ static llvm::Value *emitIntegerGather2D(
     llvm::Value *c3 = cg.b->CreateICmpSGT(c, cg.b->getInt32(3));
     c = cg.b->CreateSelect(c0, cg.b->getInt32(0), c);
     c = cg.b->CreateSelect(c3, cg.b->getInt32(3), c);
-    /* Must match texelFetch / imageLoad arity: (tex, read_sampler,
-     * coord[, layer], offset, lod, access).  A 4-arg overload of the
-     * same air.read_texture_* name bitcasts against the 6-arg form and
-     * crashes the AGX Metal compiler (multi_bind.dispatch_bind_textures). */
-    llvm::StructType *gatherSmpT = llvm::StructType::getTypeByName(
-        *cg.ctx, "struct._sampler_t");
-    if (!gatherSmpT)
-        gatherSmpT = llvm::StructType::create(*cg.ctx, "struct._sampler_t");
-    llvm::Value *gatherRdSmp = callAirFn(
-        cg, "air.get_read_sampler", gatherSmpT->getPointerTo(2), {});
-    llvm::Value *gatherOff2 = llvm::Constant::getNullValue(v2i32);
+    /* AIR 2.7 (Metal 3.2) air.read_texture_* arity: (tex, coord[, layer],
+     * lod, access) with no get_read_sampler or offset operand. */
     for (int k = 0; k < 4; k++) {
         llvm::Value *oob = cg.b->getInt1(false);
         llvm::Value *ii = cg.b->CreateAdd(i0, cg.b->getInt32(oxk[k]));
@@ -169,12 +160,10 @@ static llvm::Value *emitIntegerGather2D(
         if (kind == MGLIR_TEX_2D_ARRAY) {
             llvm::Value *lay = layer ? layer : cg.b->getInt32(0);
             rd = callAirFn(cg, readFn, retTy,
-                           {tex, gatherRdSmp, xy, lay, gatherOff2, lod,
-                            cg.b->getInt32(3)});
+                           {tex, xy, lay, lod, cg.b->getInt32(3)});
         } else {
             rd = callAirFn(cg, readFn, retTy,
-                           {tex, gatherRdSmp, xy, gatherOff2, lod,
-                            cg.b->getInt32(3)});
+                           {tex, xy, lod, cg.b->getInt32(3)});
         }
         llvm::Value *texel4 = cg.b->CreateExtractValue(rd, 0);
         llvm::Value *lane = cg.b->CreateExtractElement(texel4, c);
@@ -183,6 +172,39 @@ static llvm::Value *emitIntegerGather2D(
         result = cg.b->CreateInsertElement(result, lane, cg.b->getInt32(k));
     }
     return result;
+}
+
+/* AIR 2.7 (Metal 3.2) constexpr fallback sampler (nearest, clamp_to_edge)
+ * used when a helper function takes a sampler argument without a bound
+ * sampler parameter.  Replaces AIR 2.8+ @air.get_read_sampler(). */
+static llvm::Value *emitFallbackConstexprSampler(Codegen &cg)
+{
+    llvm::LLVMContext &ctx = *cg.ctx;
+    llvm::StructType *smpT =
+        llvm::StructType::getTypeByName(ctx, "struct._sampler_t");
+    if (!smpT)
+        smpT = llvm::StructType::create(ctx, "struct._sampler_t");
+    llvm::GlobalVariable *gv =
+        cg.mod->getGlobalVariable("__air_mgl_fallback_sampler", true);
+    if (!gv) {
+        llvm::Type *i64 = llvm::Type::getInt64Ty(ctx);
+        llvm::ArrayType *arrT = llvm::ArrayType::get(i64, 2);
+        llvm::Constant *init = llvm::ConstantArray::get(
+            arrT, {llvm::ConstantInt::get(i64, 34901797601017929ULL),
+                   llvm::ConstantInt::get(i64, 0ULL)});
+        gv = new llvm::GlobalVariable(
+            *cg.mod, arrT, /*isConstant=*/true,
+            llvm::GlobalValue::InternalLinkage, init,
+            "__air_mgl_fallback_sampler", nullptr,
+            llvm::GlobalValue::NotThreadLocal, /*AddressSpace=*/2);
+        gv->setAlignment(llvm::Align(8));
+        llvm::NamedMDNode *states =
+            cg.mod->getOrInsertNamedMetadata("air.sampler_states");
+        states->addOperand(llvm::MDNode::get(
+            ctx, {llvm::MDString::get(ctx, "air.sampler_state"),
+                  llvm::ValueAsMetadata::get(gv)}));
+    }
+    return llvm::ConstantExpr::getBitCast(gv, smpT->getPointerTo(2));
 }
 
 /* Integer texture() NEAREST with CLAMP_TO_BORDER: Metal only offers three
@@ -323,17 +345,8 @@ static llvm::Value *emitIntegerSample2D(
     jj = wrapCoord(jj, h, wrapT);
     if (is3d)
         kk = wrapCoord(kk, d, wrapR);
-    /* Same 6/7-arg air.read_texture_* form as texelFetch (see comment in
-     * emitIntegerGather2D); mixing arities crashes AGX. */
-    llvm::StructType *rdSmpT = llvm::StructType::getTypeByName(
-        *cg.ctx, "struct._sampler_t");
-    if (!rdSmpT)
-        rdSmpT = llvm::StructType::create(*cg.ctx, "struct._sampler_t");
-    llvm::Value *rdSmp = callAirFn(
-        cg, "air.get_read_sampler", rdSmpT->getPointerTo(2), {});
-    llvm::Value *off2 = llvm::Constant::getNullValue(v2i32);
-    llvm::Value *off3 = llvm::ConstantVector::get(
-        {cg.b->getInt32(0), cg.b->getInt32(0), cg.b->getInt32(0)});
+    /* AIR 2.7 (Metal 3.2) air.read_texture_* arity: (tex, coord[, layer],
+     * lod, access). */
     llvm::Value *rd;
     if (is3d) {
         llvm::Value *xyz = llvm::UndefValue::get(v3i32);
@@ -341,20 +354,20 @@ static llvm::Value *emitIntegerSample2D(
         xyz = cg.b->CreateInsertElement(xyz, jj, cg.b->getInt32(1));
         xyz = cg.b->CreateInsertElement(xyz, kk, cg.b->getInt32(2));
         rd = callAirFn(cg, readFn, retTy,
-                       {tex, rdSmp, xyz, off3, lod, cg.b->getInt32(3)});
+                       {tex, xyz, lod, cg.b->getInt32(3)});
     } else if (isArr) {
         llvm::Value *xy = llvm::UndefValue::get(v2i32);
         xy = cg.b->CreateInsertElement(xy, ii, cg.b->getInt32(0));
         xy = cg.b->CreateInsertElement(xy, jj, cg.b->getInt32(1));
         llvm::Value *lay = layer ? layer : cg.b->getInt32(0);
         rd = callAirFn(cg, readFn, retTy,
-                       {tex, rdSmp, xy, lay, off2, lod, cg.b->getInt32(3)});
+                       {tex, xy, lay, lod, cg.b->getInt32(3)});
     } else {
         llvm::Value *xy = llvm::UndefValue::get(v2i32);
         xy = cg.b->CreateInsertElement(xy, ii, cg.b->getInt32(0));
         xy = cg.b->CreateInsertElement(xy, jj, cg.b->getInt32(1));
         rd = callAirFn(cg, readFn, retTy,
-                       {tex, rdSmp, xy, off2, lod, cg.b->getInt32(3)});
+                       {tex, xy, lod, cg.b->getInt32(3)});
     }
     llvm::Value *soft = cg.b->CreateSelect(
         oob, border, cg.b->CreateExtractValue(rd, 0));
@@ -1747,14 +1760,7 @@ bool emitCallTextureSample(
             return true;
         }
         if (!smp && !dynamicSamplerArray) {
-            /* Function parameter: use the read sampler
-             * (filtered sampling inside helpers is not wired). */
-            llvm::StructType *smpT = llvm::StructType::getTypeByName(
-                *cg.ctx, "struct._sampler_t");
-            if (!smpT)
-                smpT = llvm::StructType::create(*cg.ctx, "struct._sampler_t");
-            smp = callAirFn(cg, "air.get_read_sampler",
-                            smpT->getPointerTo(2), {});
+            smp = emitFallbackConstexprSampler(cg);
         }
         const MGLIRType *sampleTypeForDim = bindlessSampleType;
         if (!sampleTypeForDim && samplerName) {
@@ -2295,10 +2301,7 @@ bool emitCallTextureSample(
                     llvm::Value *off) -> llvm::Value * {
                 llvm::Value *sp = s;
                 if (!sp) {
-                    llvm::Type *smpT = llvm::StructType::get(
-                        *cg.ctx, "struct._sampler_t");
-                    sp = callAirFn(cg, "air.get_read_sampler",
-                                   smpT->getPointerTo(2), {});
+                    sp = emitFallbackConstexprSampler(cg);
                 }
                 llvm::Value *sampleCoord = uv;
                 llvm::Value *arrayLayer = nullptr;
@@ -2835,10 +2838,7 @@ bool emitCallTextureSample(
                 [&](llvm::Value *t, llvm::Value *s) -> llvm::Value * {
                 llvm::Value *sp = s;
                 if (!sp) {
-                    llvm::Type *smpT = llvm::StructType::get(
-                        *cg.ctx, "struct._sampler_t");
-                    sp = callAirFn(cg, "air.get_read_sampler",
-                                    smpT->getPointerTo(2), {});
+                    sp = emitFallbackConstexprSampler(cg);
                 }
                 llvm::Value *sampleCoord = uv;
                 llvm::Value *arrayLayer = nullptr;
@@ -3031,10 +3031,7 @@ bool emitCallTextureSample(
             [&](llvm::Value *t, llvm::Value *s) -> llvm::Value * {
             llvm::Value *sp = s;
             if (!sp) {
-                llvm::Type *smpT = llvm::StructType::get(
-                    *cg.ctx, "struct._sampler_t");
-                sp = callAirFn(cg, "air.get_read_sampler",
-                                smpT->getPointerTo(2), {});
+                sp = emitFallbackConstexprSampler(cg);
             }
             llvm::Value *sampleCoord = uv;
             llvm::Value *arrayLayer = nullptr;

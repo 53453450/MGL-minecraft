@@ -192,12 +192,6 @@ static llvm::Value *emitSamplerReduction(
         cg.b->CreateAdd(floatToLevel(floorLod), cg.b->getInt32(1)), levelA);
     levelB = clampLevel(levelB);
 
-    llvm::StructType *samplerType = llvm::StructType::getTypeByName(
-        *cg.ctx, "struct._sampler_t");
-    if (!samplerType)
-        samplerType = llvm::StructType::create(*cg.ctx, "struct._sampler_t");
-    llvm::Value *readSampler = callAirFn(
-        cg, "air.get_read_sampler", samplerType->getPointerTo(2), {});
     auto *readRet = llvm::StructType::get(*cg.ctx, {v4, cg.b->getInt8Ty()});
     const char *readSuffix = kind == MGLIR_TEX_3D ? "texture_3d" :
         (kind == MGLIR_TEX_1D || kind == MGLIR_TEX_2D) ? "texture_2d" :
@@ -292,7 +286,7 @@ static llvm::Value *emitSamplerReduction(
                     wrap, cg.b->getInt32(GL_MIRROR_CLAMP_TO_EDGE)), mirrorEdge, result);
                 wrapped[axis] = result;
             }
-            std::vector<llvm::Value *> args = {tex, readSampler};
+            std::vector<llvm::Value *> args = {tex};
             const uint32_t readDims =
                 (kind == MGLIR_TEX_1D || kind == MGLIR_TEX_1D_ARRAY) ? 2u : dims;
             llvm::Value *xyz = llvm::UndefValue::get(
@@ -305,9 +299,6 @@ static llvm::Value *emitSamplerReduction(
             if (kind == MGLIR_TEX_1D_ARRAY || kind == MGLIR_TEX_2D_ARRAY)
                 args.push_back(arrayLayer ? arrayLayer : cg.b->getInt32(0));
             if (kind == MGLIR_TEX_CUBE) args.push_back(cubeFace);
-            if (readDims > 1 && kind != MGLIR_TEX_CUBE)
-                args.push_back(llvm::Constant::getNullValue(
-                    llvm::FixedVectorType::get(i32, readDims)));
             args.push_back(level);
             args.push_back(cg.b->getInt32(0));
             llvm::Value *read = callAirFn(cg, readName.c_str(), readRet, args);

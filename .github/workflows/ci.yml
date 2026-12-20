@@ -14,7 +14,7 @@ on:
 
 jobs:
   architecture-static:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -35,13 +35,10 @@ jobs:
 
   macos-gate:
     if: ${{ github.event_name == 'workflow_dispatch' }}
-    # macOS 26+ only.  The aux metallibs injected into mgl_aux_assets.c are
-    # produced by the Metal 4 frontend (Xcode 26 / macOS 26 SDK).  Xcode 15.4
-    # on macos-14 ships a Metal 3 frontend and rejects them outright with
-    # "lambda expressions are not supported in Metal".  Keep this label in
-    # sync with MGL_MIN_MACOS_SDK_MAJOR in the Makefile.
+    # macOS 15+ (Metal 3.2 / AIR 2.7).  Aux shaders compile with -std=metal3.2
+    # -mmacosx-version-min=15.0; keep this runner >= MGL_MIN_MACOS_SDK_MAJOR.
     #
-    # GitHub-hosted macos-26 exposes Apple Paravirtual device, not a real
+    # GitHub-hosted macos runners expose Apple Paravirtual device, not a real
     # AGX GPU.  Some AIR compute/GS PSOs fail there with "Compilation failed"
     # while passing on physical Apple silicon.  The hosted job therefore skips
     # those cases (MGL_SKIP_PARAVIRT_UNRELIABLE=1) and leaves a diagnostic
@@ -49,7 +46,7 @@ jobs:
     # Full GPU coverage: enable job macos-gpu-self-hosted below on a runner
     # labeled [self-hosted, macOS, ARM64, mgl-gpu], or workflow_dispatch with
     # full_gpu=true on a machine that has a real Apple GPU.
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4

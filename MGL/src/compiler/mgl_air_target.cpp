@@ -31,16 +31,16 @@ namespace {
 /* The numbers live here and nowhere else.
  *
  * Target triple and OS deployment target go together: the triple says
- * `air64_v28-apple-macosx26.0.0`, the container header says OS 26.0, and
- * !air.language_version says Metal 4.0.  The MTLB file-format version (2.9) is
- * a *serialization* version and is intentionally not the AIR version (2.8);
+ * `air64_v27-apple-macosx15.0.0`, the container header says OS 15.0, and
+ * !air.language_version says Metal 3.2.  The MTLB file-format version (2.8) is
+ * a *serialization* version and is intentionally not the AIR version (2.7);
  * see mglAirTargetIsConsistent. */
 const AirTarget kAirTarget = {
     /* language         */ "Metal",
-    /* air              */ 2u, 8u, 0u,
-    /* language         */ 4u, 0u, 0u,
-    /* os               */ 26u, 0u, 0u,
-    /* container format */ 2u, 9u,
+    /* air              */ 2u, 7u, 0u,
+    /* language         */ 3u, 2u, 0u,
+    /* os               */ 15u, 0u, 0u,
+    /* container format */ 2u, 8u,
     /* platform / target */ 0x8001u, 0x81u,
 };
 

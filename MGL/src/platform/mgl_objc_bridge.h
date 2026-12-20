@@ -52,7 +52,7 @@
  * return would instead go through hidden _stret / _fpret registers, which the
  * cast does not model -- so on that ABI the template would need a different
  * implementation, not a comment.  MGL ships arm64 only (the platform floor is
- * macOS 26 / Metal 4), so make that a compile-time fact. */
+ * macOS 15 / Metal 3.2), so make that a compile-time fact. */
 #if !defined(__arm64__) && !defined(__aarch64__)
 #error "mgl_objc_bridge.h implements the arm64 objc_msgSend ABI only (x86_64 needs _stret/_fpret handling)"
 #endif

@@ -2953,26 +2953,9 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
     air->addOperand(llvm::MDNode::get(ctx, stageElems));
 
     /* !air.version and !air.language_version: the container's per-function VERS
-     * tag carries the same numbers, so both sides read them from AirTarget.
-     * Mesh shader intrinsics (air.set_position_mesh etc.) require AIR 2.9 / Metal 4.1. */
-    if (isGS) {
-        module.setTargetTriple("air64_v29-apple-macosx27.2.0");
-        if (llvm::NamedMDNode *n = module.getNamedMetadata("air.version"))
-            n->eraseFromParent();
-        if (llvm::NamedMDNode *n = module.getNamedMetadata("air.language_version"))
-            n->eraseFromParent();
-        auto u32 = [&ctx](uint32_t value) {
-            return llvm::ConstantAsMetadata::get(
-                llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), value));
-        };
-        module.getOrInsertNamedMetadata("air.version")->addOperand(
-            llvm::MDNode::get(ctx, {u32(2), u32(9), u32(0)}));
-        module.getOrInsertNamedMetadata("air.language_version")->addOperand(
-            llvm::MDNode::get(ctx, {llvm::MDString::get(ctx, "Metal"),
-                                    u32(4), u32(1), u32(0)}));
-    } else {
-        mgl::mglAirTargetApplyModuleMetadata(module, mgl::mglAirTarget());
-    }
+     * tag carries the same numbers, so all stages (including Metal 3.2 Mesh
+     * shaders) derive uniformly from mglAirTarget(). */
+    mgl::mglAirTargetApplyModuleMetadata(module, mgl::mglAirTarget());
     const bool useFastMath = !astUsesPrecise(tu);
     addModuleFlags(&module, useFastMath);
     /* Alias scopes, !tbaa and the buffer parameter attributes have to be in
@@ -3189,12 +3172,6 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                   : (isKernel ? mgl::MTLB_FN_KERNEL
                               : ((isVS || isTES) ? mgl::MTLB_FN_VERTEX
                                                  : mgl::MTLB_FN_FRAGMENT));
-    if (isGS) {
-        f.air_major = 2;
-        f.air_minor = 9;
-        f.lang_major = 4;
-        f.lang_minor = 1;
-    }
     if (isTES && !isTESCompute && !isTESVertex) {
         /* The metallib TESS tag is 4 * controlPointCount + patchKind; it is
          * how Metal computes the per-patch control-point offset on the CPU

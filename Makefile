@@ -30,15 +30,16 @@ ifeq ($(origin CXX),default)
 CXX := $(APPLE_CLANGXX)
 endif
 
-# Metal toolchain floor.  The injected aux metallibs (see MGL/aux_shaders) are
-# built by the Metal 4 frontend that ships with the macOS 26+ SDK; Xcode 15.x
-# (Metal 3) rejects them, e.g. "lambda expressions are not supported in Metal"
-# in gs_xfb_scatter.metal.  `make verify-toolchain` fails fast and names the
-# fix instead of surfacing an opaque MSL error from deep inside a -j build.
+# macOS deployment target & SDK floor.  MGL targets Apple Silicon macOS 15.0+
+# (Metal 3.2 / AIR 2.7).  All C/C++, GLFW, and aux shader compilations pin
+# `-mmacosx-version-min=$(MGL_MACOS_DEPLOYMENT_TARGET)` so binaries built on
+# newer macOS hosts remain portable down to macOS 15.0.
 MACOS_SDK_VERSION ?= $(shell xcrun --sdk macosx --show-sdk-version 2>/dev/null)
 MACOS_SDK_VERSION := $(strip $(MACOS_SDK_VERSION))
 MACOS_SDK_MAJOR := $(firstword $(subst ., ,$(MACOS_SDK_VERSION)))
-MGL_MIN_MACOS_SDK_MAJOR ?= 26
+MGL_MACOS_DEPLOYMENT_TARGET ?= 15.0
+export MGL_MACOS_DEPLOYMENT_TARGET
+MGL_MIN_MACOS_SDK_MAJOR ?= 15
 
 # build dirs
 build_dir ?= build
@@ -48,6 +49,7 @@ build_es_dir := $(build_dir)/es
 CFLAGS += -Wall #-Wunused-parameter #-Wextra
 CFLAGS += -gfull
 CFLAGS += -O2
+CFLAGS += -mmacosx-version-min=$(MGL_MACOS_DEPLOYMENT_TARGET)
 # Keep default C++ TUs aligned with C/ObjC: same opt, debug, arch, and SDK.
 # CXXFLAGS_GL_* previously omitted these and compiled mgl_render.cpp /
 # mgl_air_backend.cpp without -O*/-arch/-isysroot (ARCHITECTURE_AUDIT A11).
@@ -55,6 +57,7 @@ CXXFLAGS += -gfull
 CXXFLAGS += -O2
 CXXFLAGS += -arch $(HOST_ARCH)
 CXXFLAGS += -isysroot $(SDK_ROOT)
+CXXFLAGS += -mmacosx-version-min=$(MGL_MACOS_DEPLOYMENT_TARGET)
 #CFLAGS += -00
 # Sanitizer builds: `make SANITIZE=address lib` (or =thread).  Production
 # builds stay unsanitized; ASan-loaded dylibs are known to crash under
@@ -68,7 +71,7 @@ CFLAGS += -arch $(HOST_ARCH)
 LIBS += -arch $(HOST_ARCH)
 
 LIBS += -F$(SDK_ROOT)/System/Library/Frameworks
-LIBS += -framework Metal -framework OpenGL -framework Foundation \
+LIBS += -framework Metal -framework Foundation \
         -framework AppKit -framework QuartzCore
 # The platform shell is C++ now (no .m): it references AppKit's window
 # notification constants and CoreAnimation's filter constant directly, so those
@@ -109,7 +112,7 @@ CFLAGS_GL_ES := $(CFLAGS) -DMGL_GL_ES
 # Add CoreFoundation framework headers for GLFW Objective-C compilation
 GLFW_FRAMEWORKS = -framework Cocoa -framework CoreFoundation -framework CoreGraphics \
                   -framework IOKit -framework Foundation -framework QuartzCore \
-                  -framework Metal -framework OpenGL
+                  -framework Metal
 
 # GLFW sources for shared library build - macOS specific configuration
 GLFW_SRC_DIR = external/glfw/src
@@ -158,8 +161,8 @@ CFLAGS_GL_ES += -isysroot $(SDK_ROOT)
 # ("ld: library 'System' not found" on a macOS 27 CLT SDK + Xcode 26 ld).
 LDFLAGS += -isysroot $(SDK_ROOT)
 endif
+LDFLAGS += -mmacosx-version-min=$(MGL_MACOS_DEPLOYMENT_TARGET)
 
-LIBS += -L/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/lib
 LIBS += -lc++
 
 # --
@@ -208,7 +211,7 @@ AUX_ASSET_STAMP := $(AUX_BUILD_DIR)/aux_assets.stamp
 $(AUX_BUILD_DIR)/%.air: MGL/aux_shaders/%.metal MGL/include/mgl_gs_xfb_layout.h
 	@mkdir -p $(dir $@)
 	@test -n "$(MGL_METAL)" || { echo "ERROR: metal compiler not found (xcrun --find metal); refusing to emit an empty $@"; exit 1; }
-	$(MGL_METAL) -c -IMGL/include $< -o $@
+	$(MGL_METAL) -std=metal3.2 -mmacosx-version-min=$(MGL_MACOS_DEPLOYMENT_TARGET) -c -IMGL/include $< -o $@
 	@test -s $@ && test $$(stat -f%z $@) -gt 1024 || { echo "ERROR: $@ is empty or truncated (metal toolchain broken?)"; exit 1; }
 
 $(AUX_BUILD_DIR)/%.metallib: $(AUX_BUILD_DIR)/%.air
@@ -222,9 +225,12 @@ $(AUX_ASSET_STAMP): MGL/aux_shaders/MANIFEST $(AUX_METALLIBS) scripts/gen_aux_as
 		$(AUX_BUILD_DIR) MGL/include/mgl_aux_assets.h MGL/src/backend/mgl_aux_assets.c
 	@touch $@
 
-# The generated table is part of both dylibs; regenerate it before compiling.
+# Regenerate aux metallib table when the Metal toolchain is installed; on
+# CLT-only hosts without `metal`, compile the committed mgl_aux_assets.* table.
+ifneq ($(strip $(MGL_METAL)),)
 $(build_core_dir)/MGL/src/backend/mgl_aux_assets.o: $(AUX_ASSET_STAMP)
 $(build_es_dir)/MGL/src/backend/mgl_aux_assets.o: $(AUX_ASSET_STAMP)
+endif
 
 mgl_srcs_cpp := \
 	$(wildcard MGL/src/abi/*.cpp) \
@@ -317,8 +323,8 @@ SPIRV_CROSS_SRCS := \
 	$(SPIRV_CROSS_DIR)/spirv_cross_c.cpp
 spirv_cross_objs := $(patsubst $(SPIRV_CROSS_DIR)/%.cpp,$(build_dir)/spirv-cross/%.o,$(SPIRV_CROSS_SRCS))
 
-$(SPIRV_CROSS_DIR)/spirv_cross_c.h:
-	@bash external/clone_external.sh
+$(SPIRV_CROSS_DIR)/spirv_cross_c.h: $(MGL_METAL_CPP_HEADER)
+	@test -f $@ || bash external/clone_external.sh
 
 $(mgl_core_objs) $(mgl_es_objs): $(SPIRV_CROSS_DIR)/spirv_cross_c.h
 deps += $(spirv_cross_objs:.o=.d)
@@ -337,24 +343,45 @@ $(spirv_cross_objs): $(build_dir)/spirv-cross/%.o: $(SPIRV_CROSS_DIR)/%.cpp $(SP
 	@mkdir -p $(dir $@)
 	$(CXX) -MMD -std=c++17 -fexceptions \
 		-gfull -O2 -arch $(HOST_ARCH) -isysroot $(SDK_ROOT) \
+		-mmacosx-version-min=$(MGL_MACOS_DEPLOYMENT_TARGET) \
 		-I$(SPIRV_CROSS_DIR) -DSPIRV_CROSS_C_API_GLSL=1 \
 		-c $< -o $@
 
 mgl_core_link_objs := $(mgl_core_objs) $(mgl_core_obj) $(spirv_cross_objs)
 mgl_es_link_objs := $(mgl_es_objs) $(mgl_es_obj) $(spirv_cross_objs)
 
-# M1 AIR backend: GLSL -> metallib -> PSO gate (C++20 + LLVM, Metal runtime).
-# Define these before the compile/link configuration hashes below so changes
-# to C++ and LLVM flags invalidate existing objects and libraries.
+# M1 AIR backend: GLSL -> metallib -> PSO gate (C++20 + LLVM 15, Metal runtime).
+# Default to static LLVM 15 component archives (passing explicit .a paths
+# rather than -L$(LLVM_ROOT)/lib so libmgl.dylib never picks up Homebrew
+# libLLVM.dylib or libunwind.1.dylib at runtime).  Override with
+# `LLVM_LINK=shared` for faster incremental dev/test links if desired.
+LLVM_LINK ?= static
 BREW_LLVM15 := $(shell brew --prefix llvm@15 2>/dev/null)
 LLVM_ROOT ?= $(if $(strip $(BREW_LLVM15)),$(BREW_LLVM15),/opt/homebrew/opt/llvm@15)
+LLVM_CONFIG ?= $(LLVM_ROOT)/bin/llvm-config
+BREW_ZSTD := $(shell brew --prefix zstd 2>/dev/null)
+ZSTD_STATIC_LIB := $(firstword $(wildcard $(BREW_ZSTD)/lib/libzstd.a /opt/homebrew/opt/zstd/lib/libzstd.a))
 LLVM_CXX ?= $(APPLE_CLANG)
-LLVM_CXXFLAGS := -std=c++20 -isysroot $(SDK_ROOT) -I$(LLVM_ROOT)/include -IMGL/include \
+LLVM_CXXFLAGS := -std=c++20 -isysroot $(SDK_ROOT) -mmacosx-version-min=$(MGL_MACOS_DEPLOYMENT_TARGET) \
+	-I$(LLVM_ROOT)/include -IMGL/include \
 	-IMGL/src -IMGL/src/compiler -IMGL/src/platform \
 	-IMGL/src/backend \
 	-IMGL/include/GL \
 	-Iexternal/metal-cpp
+ifeq ($(LLVM_LINK),static)
+LLVM_STATIC_COMPONENTS := core bitreader bitwriter passes instcombine scalaropts ipo analysis transformutils support
+LLVM_STATIC_LIB_FLAGS := $(shell $(LLVM_CONFIG) --link-static --libs $(LLVM_STATIC_COMPONENTS) 2>/dev/null)
+LLVM_STATIC_ARCHIVES := $(patsubst -l%,-Xlinker -load_hidden -Xlinker $(LLVM_ROOT)/lib/lib%.a,$(LLVM_STATIC_LIB_FLAGS))
+LLVM_STATIC_SYSLIBS_RAW := $(shell $(LLVM_CONFIG) --link-static --system-libs $(LLVM_STATIC_COMPONENTS) 2>/dev/null)
+ifneq ($(ZSTD_STATIC_LIB),)
+LLVM_STATIC_SYSLIBS := $(filter-out -lzstd,$(LLVM_STATIC_SYSLIBS_RAW)) -Xlinker -load_hidden -Xlinker $(ZSTD_STATIC_LIB)
+else
+LLVM_STATIC_SYSLIBS := $(LLVM_STATIC_SYSLIBS_RAW)
+endif
+LLVM_LDFLAGS := $(LLVM_STATIC_ARCHIVES) $(LLVM_STATIC_SYSLIBS) -lc++
+else
 LLVM_LDFLAGS := -L$(LLVM_ROOT)/lib -lLLVM-15 -lc++
+endif
 # The *.cpp sources (GLSL->metallib compiler + Metal-cpp renderer/loader) build
 # with LLVM headers and metal-cpp (header-only).
 # NOTE: keep C++20 — LLVM 15 headers (APFloat.h unique_ptr<APFloat[]>) do not
@@ -415,13 +442,13 @@ $(mgl_es_link_objs): $(es_compile_stamp)
 
 $(mgl_lib): $(mgl_core_link_objs) $(core_link_stamp)
 	@mkdir -p $(dir $@)
-	$(CC) $(LDFLAGS) -dynamiclib -o $@ $(mgl_core_link_objs) $(LIBS)
+	$(CC) $(LDFLAGS) -dynamiclib -Wl,-dead_strip -install_name @rpath/libmgl.dylib -o $@ $(mgl_core_link_objs) $(LIBS)
 	# loading dynamic library requires this
 	ln -fs $(mgl_lib) .
 
 $(mgl_es_lib): $(mgl_es_link_objs) $(es_link_stamp)
 	@mkdir -p $(dir $@)
-	$(CC) $(LDFLAGS) -dynamiclib -o $@ $(mgl_es_link_objs) $(LIBS)
+	$(CC) $(LDFLAGS) -dynamiclib -Wl,-dead_strip -install_name @rpath/libmgl_es.dylib -o $@ $(mgl_es_link_objs) $(LIBS)
 	# loading dynamic library requires this
 	ln -fs $(mgl_es_lib) .
 
@@ -457,24 +484,27 @@ check-glfw-selectors: $(build_dir)/libglfw.dylib
 
 # specific rules
 
-# Toolchain floor: the injected aux metallibs need the Metal 4 frontend that
-# ships with Xcode 26 / macOS 26 SDKs.  Checked on every `core` / `es` build so
-# an unsupported toolchain fails here with an actionable message instead of
-# deep inside a parallel build (e.g. "lambda expressions are not supported in
-# Metal" from MGL/aux_shaders/gs_xfb_scatter.metal).
+# Toolchain floor: Apple Silicon (arm64) + macOS 15+ SDK (Metal 3.2).
+# When full Xcode (`metal` / `metallib`) is absent on a CLT-only host, builds
+# reuse the committed Metal 3.2 aux metallib table in MGL/src/backend/mgl_aux_assets.c.
 verify-toolchain:
 	@test "$(HOST_ARCH)" = "arm64" || { echo "ERROR: MGL requires Apple Silicon (arm64), got '$(HOST_ARCH)'."; exit 1; }
-	@printf 'xcode:    '; xcodebuild -version 2>/dev/null | tr '\n' ' '; echo
-	@echo "sdk:      $(SDK_ROOT) ($(MACOS_SDK_VERSION))"
+	@printf 'xcode:    '; (xcodebuild -version 2>/dev/null | tr '\n' ' ') || printf '(CLT only)'; echo
+	@echo "sdk:      $(SDK_ROOT) ($(MACOS_SDK_VERSION)), minos=$(MGL_MACOS_DEPLOYMENT_TARGET)"
 	@echo "c/cxx:    $(CC) / $(CXX)"
-	@echo "metal:    $(MGL_METAL)"
-	@test -n "$(MACOS_SDK_MAJOR)" || { echo "ERROR: cannot read the macOS SDK version (xcrun --sdk macosx --show-sdk-version); is Xcode installed?"; exit 1; }
+	@echo "llvm:     $(LLVM_ROOT) (link=$(LLVM_LINK))"
+	@if [ -n "$(MGL_METAL)" ]; then \
+		echo "metal:    $(MGL_METAL)"; \
+	elif [ -f MGL/src/backend/mgl_aux_assets.c ]; then \
+		echo "metal:    (not found — using precommitted MGL/src/backend/mgl_aux_assets.c)"; \
+	else \
+		echo "ERROR: metal compiler not found and precommitted MGL/src/backend/mgl_aux_assets.c is missing."; exit 1; \
+	fi
+	@test -n "$(MACOS_SDK_MAJOR)" || { echo "ERROR: cannot read the macOS SDK version (xcrun --sdk macosx --show-sdk-version); install Xcode or CLT."; exit 1; }
 	@case "$(MACOS_SDK_MAJOR)" in *[!0-9]*) echo "ERROR: unparseable macOS SDK version '$(MACOS_SDK_VERSION)'."; exit 1;; esac
-	@test -n "$(MGL_METAL)" || { echo "ERROR: metal compiler not found (xcrun --sdk macosx --find metal)."; exit 1; }
 	@test "$(MACOS_SDK_MAJOR)" -ge "$(MGL_MIN_MACOS_SDK_MAJOR)" || { \
 		echo "ERROR: macOS SDK $(MACOS_SDK_VERSION) is older than the required $(MGL_MIN_MACOS_SDK_MAJOR)."; \
-		echo "       MGL aux shaders are Metal 4 and need Xcode 26+."; \
-		echo "       Fix:    sudo xcode-select -s /Applications/Xcode_26.app"; \
+		echo "       MGL targets macOS 15+ (Metal 3.2)."; \
 		echo "       Bypass: make MGL_MIN_MACOS_SDK_MAJOR=0 <target>  (unsupported)"; \
 		exit 1; }
 
@@ -548,11 +578,10 @@ clean:
 install-pkgdeps: download-pkgdeps compile-pkgdeps
 
 download-pkgdeps:
-	# llvm@15 is required to link the AIR backend. cmake is required by
-	# GLFW and by `make gtest`. glm remains a convenience header for
-	# optional host-side tools; bench-system still needs a separately
-	# installed Homebrew GLFW.
-	brew install llvm@15 cmake glm
+	# llvm@15 is required to link the AIR backend (statically linked by default;
+	# its zstd dependency supplies libzstd.a). cmake is required by GLFW and
+	# `make gtest`.
+	brew install llvm@15 cmake
 
 # Benchmark target — builds the comprehensive MGL translation-overhead benchmark.
 # Depends on libmgl.dylib and libglfw.dylib being built first (run `make lib`).

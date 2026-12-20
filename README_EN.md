@@ -6,7 +6,7 @@ Language: [中文](README.md) | English
 [![License](https://img.shields.io/badge/License-LGPL--3.0--only-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-macOS%20Apple%20Silicon-lightgrey.svg)]()
 [![OpenGL](https://img.shields.io/badge/OpenGL-4.6-green.svg)]()
-[![Metal](https://img.shields.io/badge/Metal-4.0-orange.svg)]()
+[![Metal](https://img.shields.io/badge/Metal-3.2%2B-orange.svg)]()
 
 **MGL (Metal-GL)** is an Apple Silicon (UMA) graphics translation layer that converts OpenGL 4.6 and OpenGL ES 3.2 calls into Apple Metal. It allows existing OpenGL applications to run on macOS using a Metal backend without modification.
 
@@ -36,13 +36,12 @@ components remain under their own licenses.
 **Prerequisites:**
 
 - Apple Silicon Mac (`arm64`, Apple7+ / M1+ Unified Memory Architecture; Intel Macs are no longer supported)
-- macOS 26 or newer (Metal 4 SDK; `make verify-toolchain` checks this)
-- Xcode Command Line Tools
+- macOS 15.0 or newer (Metal 3.2 / AIR 2.7; Metal 4 placement-sparse features activate automatically at runtime on macOS 26+; `make verify-toolchain` checks the SDK floor)
+- Xcode Command Line Tools (regular builds reuse the committed Metal 3.2 aux shader table; full Xcode with `metal`/`metallib` is only needed when editing `MGL/aux_shaders/*.metal`)
 - Homebrew
-- `make install-pkgdeps` installs `llvm@15`, `cmake`, and `glm`
-  - LLVM 15: `make lib` links `-lLLVM-15`
+- `make install-pkgdeps` installs `llvm@15` and `cmake`
+  - LLVM 15: AIR backend (AIR bitcode requires typed pointers); **statically linked** by default with hidden visibility and dead-stripping so `libmgl.dylib` has zero Homebrew runtime dependencies (pass `LLVM_LINK=shared` for faster incremental dev links)
   - CMake: required by GLFW and `make gtest`
-  - glm: convenience headers for optional host-side tools
 - GoogleTest for AIR unit tests (`make gtest`, clones into `~/googletest` by default)
 
 ## Quick Start
@@ -67,12 +66,13 @@ cd external
 ```
 
 `clone_external.sh` checks out OpenGL-Registry at the commit in
-`MGL/generated/registry.lock`, and fetches ezxml (pinned commit), Apple's official
-[metal-cpp](https://github.com/apple/metal-cpp), and the modified
+`MGL/generated/registry.lock` and fetches the pinned modified
 [SPIRV-Cross](https://github.com/53453450/SPIRV-Cross) needed for GL 4.6 core
-SPIR-V (`ARB_gl_spirv`) when those directories are missing. `external/glfw` is the
-repository's locally modified checkout (never cloned or pulled from upstream);
-`./build_external.sh` builds that GLFW only.
+SPIR-V (`ARB_gl_spirv`) when missing. `external/metal-cpp` is vendored in-repo
+and `external/glfw` is the repository's locally modified checkout (never cloned
+or pulled from upstream); `./build_external.sh` builds that GLFW only (aligned
+to `MGL_MACOS_DEPLOYMENT_TARGET=15.0`). Legacy `ezxml` is opt-in via
+`MGL_CLONE_EZXML=1`.
 
 ### 3. Build MGL
 

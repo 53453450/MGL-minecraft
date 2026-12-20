@@ -18,14 +18,25 @@ fi
 
 SDKROOT=$(xcrun --show-sdk-path)
 export SDKROOT
+DEPLOY_TARGET="${MGL_MACOS_DEPLOYMENT_TARGET:-15.0}"
 
 # GLFW keeps its own thin facade in glfw/src/MGLContext.h.
 # This is the repository-local modified checkout; no git fetch/pull is run.
 cd glfw
 mkdir -p build
 cd build
+NEED_CONFIG=0
 if [[ ! -f CMakeCache.txt ]]; then
+    NEED_CONFIG=1
+else
+    CACHED_TARGET=$(grep -E '^CMAKE_OSX_DEPLOYMENT_TARGET:STRING=' CMakeCache.txt 2>/dev/null | cut -d= -f2- || true)
+    if [[ "$CACHED_TARGET" != "$DEPLOY_TARGET" ]]; then
+        NEED_CONFIG=1
+    fi
+fi
+if [[ "$NEED_CONFIG" -eq 1 ]]; then
     cmake .. -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOY_TARGET" \
         -DGLFW_BUILD_EXAMPLES=OFF \
         -DGLFW_BUILD_TESTS=OFF \
         -DGLFW_BUILD_DOCS=OFF

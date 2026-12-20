@@ -69,6 +69,41 @@ static_assert(sizeof(MGLGSXFBScatterParams) ==
                   112u + MGL_GS_XFB_MAX_FIELDS * 16u,
               "GS XFB parameter size ABI");
 
+/* Copy one record's fields for the buffers fed by stream `s`.
+ * Caller has already verified the whole primitive fits. */
+static inline void copy_xfb_fields(
+    constant MGLGSXFBScatterParams &p,
+    uint fieldCount,
+    uint bufferCount,
+    uint recStride,
+    thread const uint *base,
+    thread const uint *consumed,
+    device uchar *xfb_out,
+    const device uchar *srcRec,
+    uint s) {
+    for (uint f = 0; f < fieldCount; f++) {
+        MGLGSXFBFieldDesc fd = p.fields[f];
+        uint b = fd.buffer_index;
+        if (b >= bufferCount || p.buffer_stream[b] != s) continue;
+        /* AUDIT-041/060: clamp field writes to the record stride and the
+         * remaining buffer capacity so a wild dst_offset/byte_count cannot
+         * scribble past the XFB store. */
+        uint stride = p.buffers[b].stride;
+        if (stride == 0u || fd.dst_offset >= stride) continue;
+        uint n = min(fd.byte_count, stride - fd.dst_offset);
+        if (recStride == 0u || fd.src_offset >= recStride) continue;
+        n = min(n, recStride - fd.src_offset);
+        uint abs_off = base[b] + consumed[b] + fd.dst_offset;
+        uint cap = p.buffers[b].capacity_bytes;
+        if (abs_off >= cap) continue;
+        n = min(n, cap - abs_off);
+        device uchar *dst =
+            xfb_out + (ulong)p.buffers[b].capture_base + (ulong)abs_off;
+        const device uchar *src = srcRec + fd.src_offset;
+        for (uint k = 0; k < n; k++) dst[k] = src[k];
+    }
+}
+
 kernel void mgl_gs_xfb_scatter(
     uint gid [[thread_position_in_grid]],
     constant MGLGSXFBScatterParams &p [[buffer(0)]],
@@ -110,32 +145,6 @@ kernel void mgl_gs_xfb_scatter(
         budget[b] = min(visBytes, avail);
     }
 
-    /* Copy one record's fields for the buffers fed by stream `s`.
-     * Caller has already verified the whole primitive fits. */
-    auto copyFields = [&](const device uchar *srcRec, uint s) {
-        for (uint f = 0; f < fieldCount; f++) {
-            MGLGSXFBFieldDesc fd = p.fields[f];
-            uint b = fd.buffer_index;
-            if (b >= bufferCount || p.buffer_stream[b] != s) continue;
-            /* AUDIT-041/060: clamp field writes to the record stride and the
-             * remaining buffer capacity so a wild dst_offset/byte_count cannot
-             * scribble past the XFB store. */
-            uint stride = p.buffers[b].stride;
-            if (stride == 0u || fd.dst_offset >= stride) continue;
-            uint n = min(fd.byte_count, stride - fd.dst_offset);
-            if (recStride == 0u || fd.src_offset >= recStride) continue;
-            n = min(n, recStride - fd.src_offset);
-            uint abs_off = base[b] + consumed[b] + fd.dst_offset;
-            uint cap = p.buffers[b].capacity_bytes;
-            if (abs_off >= cap) continue;
-            n = min(n, cap - abs_off);
-            device uchar *dst =
-                xfb_out + (ulong)p.buffers[b].capture_base + (ulong)abs_off;
-            const device uchar *src = srcRec + fd.src_offset;
-            for (uint k = 0; k < n; k++) dst[k] = src[k];
-        }
-    };
-
     /* Stream 0: ascending records, vpp records per primitive.  Ordered
      * truncation: the first non-fitting primitive stops the stream because
      * later primitives need the same bytes. */
@@ -159,7 +168,10 @@ kernel void mgl_gs_xfb_scatter(
             }
             if (!fits) break;
             for (uint v = 0; v < vpp; v++) {
-                copyFields(runBase + (ulong)(prim * vpp + v) * recStride, 0u);
+                copy_xfb_fields(p, fieldCount, bufferCount, recStride,
+                                base, consumed, xfb_out,
+                                runBase + (ulong)(prim * vpp + v) * recStride,
+                                0u);
                 for (uint b = 0; b < bufferCount; b++) {
                     if (p.buffer_stream[b] == 0u)
                         consumed[b] += p.buffers[b].stride;
@@ -195,7 +207,8 @@ kernel void mgl_gs_xfb_scatter(
             else { fits = false; break; }
         }
         if (!fits) continue;
-        copyFields(srcRec, stamp);
+        copy_xfb_fields(p, fieldCount, bufferCount, recStride,
+                        base, consumed, xfb_out, srcRec, stamp);
         for (uint b = 0; b < bufferCount; b++) {
             if (p.buffer_stream[b] == stamp)
                 consumed[b] += p.buffers[b].stride;

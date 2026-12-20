@@ -1702,10 +1702,6 @@ bool emitCallImageAtomic(
                                              cg.b->getInt32(3));
         };
         llvm::Value *dataV4 = packV4(data);
-        llvm::Value *zero2 = llvm::ConstantVector::get(
-            {cg.b->getInt32(0), cg.b->getInt32(0)});
-        llvm::Value *zero3 = llvm::ConstantVector::get(
-            {cg.b->getInt32(0), cg.b->getInt32(0), cg.b->getInt32(0)});
         llvm::Value *resident = sparseResidencyCode(
             cg, nullptr, e, name, mod, locals);
         llvm::BasicBlock *atomicDo = nullptr;
@@ -1723,7 +1719,8 @@ bool emitCallImageAtomic(
         }
         /* Hardware texture atomics (R32* + ShaderAtomic).  RGBA8→R32 cast
          * is handled at BindImageTexture by recreating the Metal store as
-         * R32*, so codegen stays on the HW path for all stages. */
+         * R32*, so codegen stays on the HW path for all stages.
+         * AIR 2.7 (Metal 3.2) takes no offset operand between coord and val. */
         llvm::Value *order = cg.b->getInt32(0);
         llvm::Value *access = cg.b->getInt32(3);
         auto airAtomicName = [&](const char *dim) -> std::string {
@@ -1747,17 +1744,17 @@ bool emitCallImageAtomic(
                     {tex, coord, exp, dataV4, order, order, access});
             } else if (tk == MGLIR_TEX_3D) {
                 (void)callAirFn(cg, airAtomicName("texture_3d").c_str(), i1,
-                                {tex, coord3, zero3, exp, dataV4, order,
-                                 order, access});
+                                {tex, coord3, exp, dataV4, order, order,
+                                 access});
             } else if (as2dArray) {
                 (void)callAirFn(
                     cg, airAtomicName("texture_2d_array").c_str(), i1,
-                    {tex, coord2, arrLayer, zero2, exp, dataV4, order,
-                     order, access});
+                    {tex, coord2, arrLayer, exp, dataV4, order, order,
+                     access});
             } else {
                 (void)callAirFn(cg, airAtomicName("texture_2d").c_str(), i1,
-                                {tex, coord2, zero2, exp, dataV4, order,
-                                 order, access});
+                                {tex, coord2, exp, dataV4, order, order,
+                                 access});
             }
             llvm::Value *oldV4 = cg.b->CreateLoad(v4i32, exp);
             oldScalar = cg.b->CreateExtractElement(oldV4, cg.b->getInt32(0));
@@ -1769,18 +1766,14 @@ bool emitCallImageAtomic(
                     {tex, coord, dataV4, order, access});
             } else if (tk == MGLIR_TEX_3D) {
                 oldV4 = callAirFn(cg, airAtomicName("texture_3d").c_str(),
-                                  v4i32,
-                                  {tex, coord3, zero3, dataV4, order,
-                                   access});
+                                  v4i32, {tex, coord3, dataV4, order, access});
             } else if (as2dArray) {
                 oldV4 = callAirFn(
                     cg, airAtomicName("texture_2d_array").c_str(), v4i32,
-                    {tex, coord2, arrLayer, zero2, dataV4, order, access});
+                    {tex, coord2, arrLayer, dataV4, order, access});
             } else {
                 oldV4 = callAirFn(cg, airAtomicName("texture_2d").c_str(),
-                                  v4i32,
-                                  {tex, coord2, zero2, dataV4, order,
-                                   access});
+                                  v4i32, {tex, coord2, dataV4, order, access});
             }
             oldScalar =
                 cg.b->CreateExtractElement(oldV4, cg.b->getInt32(0));
@@ -2072,21 +2065,10 @@ bool emitCallImageLoadStore(
             llvm::Type *retTy = llvm::StructType::get(
                 *cg.ctx, {vecTy, cg.b->getInt8Ty()});
             const char *imgFmt = imageLayoutFormat(mod, ia);
-            /* Apple texture.read() is (tex, get_read_sampler, coord,
-             * offset, lod, access). */
-            llvm::StructType *smpT = llvm::StructType::getTypeByName(
-                *cg.ctx, "struct._sampler_t");
-            if (!smpT)
-                smpT = llvm::StructType::create(*cg.ctx,
-                                               "struct._sampler_t");
-            llvm::Value *rdSmp = callAirFn(
-                cg, "air.get_read_sampler", smpT->getPointerTo(2), {});
+            /* AIR 2.7 (Metal 3.2) texture.read() takes (tex, coord[, layer],
+             * lod, access) with no get_read_sampler or offset operand. */
             llvm::Value *lod0 = cg.b->getInt32(0);
             llvm::Value *acc3 = cg.b->getInt32(3);
-            llvm::Value *off2 = llvm::ConstantVector::get(
-                {cg.b->getInt32(0), cg.b->getInt32(0)});
-            llvm::Value *off3 = llvm::ConstantVector::get(
-                {cg.b->getInt32(0), cg.b->getInt32(0), cg.b->getInt32(0)});
             /* Key by the GLSL coord SSA (before Metal packing) so a
              * buffer int and a 2D/3D ivec share one namespace per tex. */
             llvm::Value *fwdCoord = coord;
@@ -2104,16 +2086,15 @@ bool emitCallImageLoadStore(
             if (tk == MGLIR_TEX_BUFFER) {
                 r = callAirFn(
                     cg, readName("air.read_texture_buffer_1d").c_str(),
-                    retTy, {t, rdSmp, coord, acc3});
+                    retTy, {t, coord, acc3});
             } else if (tk == MGLIR_TEX_3D) {
                 r = callAirFn(cg, readName("air.read_texture_3d").c_str(),
-                              retTy, {t, rdSmp, coord3, off3, lod0, acc3});
+                              retTy, {t, coord3, lod0, acc3});
             } else if (tk == MGLIR_TEX_CUBE ||
                        tk == MGLIR_TEX_CUBE_ARRAY) {
                 r = callAirFn(cg,
                               readName("air.read_texture_2d_array").c_str(),
-                              retTy, {t, rdSmp, coord2, layerOrFace, off2,
-                                      lod0, acc3});
+                              retTy, {t, coord2, layerOrFace, lod0, acc3});
             } else if (tk == MGLIR_TEX_2D_MS ||
                        tk == MGLIR_TEX_2D_MS_ARRAY) {
                 llvm::Value *layer = msSample;
@@ -2122,15 +2103,13 @@ bool emitCallImageLoadStore(
                         cg.b->CreateMul(layerOrFace, cg.b->getInt32(8)),
                         msSample);
                 r = callAirFn(cg, readName("air.read_texture_2d_array").c_str(),
-                              retTy, {t, rdSmp, coord2, layer, off2, lod0,
-                                      acc3});
+                              retTy, {t, coord2, layer, lod0, acc3});
             } else if (tk == MGLIR_TEX_2D_ARRAY || tk == MGLIR_TEX_1D_ARRAY) {
                 r = callAirFn(cg, readName("air.read_texture_2d_array").c_str(),
-                              retTy, {t, rdSmp, coord2, layerOrFace, off2,
-                                      lod0, acc3});
+                              retTy, {t, coord2, layerOrFace, lod0, acc3});
             } else {
                 r = callAirFn(cg, readName("air.read_texture_2d").c_str(),
-                              retTy, {t, rdSmp, coord2, off2, lod0, acc3});
+                              retTy, {t, coord2, lod0, acc3});
             }
             /* GLSL missing-component expansion only.  Sparse uncommitted
              * zeros belong in the page-commit path (Metal sparse heap /
@@ -2517,14 +2496,7 @@ bool emitCallTexelFetch(
                                           locals);
             if (!coord) return true;
             coord = coerceScalar(cg, coord, MGLIR_SCALAR_INT);
-            llvm::StructType *smpT = llvm::StructType::getTypeByName(
-                *cg.ctx, "struct._sampler_t");
-            if (!smpT)
-                smpT = llvm::StructType::create(*cg.ctx,
-                                               "struct._sampler_t");
-            llvm::Value *rdSmp = callAirFn(
-                cg, "air.get_read_sampler", smpT->getPointerTo(2), {});
-            /* access::read = 1 for samplerBuffer. */
+            /* access::read = 1 for samplerBuffer (AIR 2.7: no read sampler). */
             llvm::Value *accRead = cg.b->getInt32(1);
             auto doBufFetch =
                 [&](llvm::Value *t, llvm::Value *) -> llvm::Value * {
@@ -2532,7 +2504,7 @@ bool emitCallTexelFetch(
                     cg,
                     readIntrinsic("air.read_texture_buffer_1d.v4f32")
                         .c_str(),
-                    retTy, {t, rdSmp, coord, accRead});
+                    retTy, {t, coord, accRead});
                 return cg.b->CreateExtractValue(r, 0);
             };
             if (dynamicSamplerArray) {
@@ -2673,20 +2645,8 @@ bool emitCallTexelFetch(
                 return true;
             }
         }
-        /* Apple texture.read is (tex, get_read_sampler, coord[, layer],
-         * offset, lod, access).  Must match imageLoad / buffer
-         * texelFetch arity — getOrInsertFunction bitcast of 4-arg vs
-         * 6-arg on the same name crashes the AGX Metal compiler. */
-        llvm::StructType *fetchSmpT = llvm::StructType::getTypeByName(
-            *cg.ctx, "struct._sampler_t");
-        if (!fetchSmpT)
-            fetchSmpT = llvm::StructType::create(*cg.ctx,
-                                                "struct._sampler_t");
-        llvm::Value *fetchRdSmp = callAirFn(
-            cg, "air.get_read_sampler", fetchSmpT->getPointerTo(2), {});
-        llvm::Value *fetchOff2 = llvm::Constant::getNullValue(v2i32);
-        llvm::Value *fetchOff3 = llvm::ConstantVector::get(
-            {cg.b->getInt32(0), cg.b->getInt32(0), cg.b->getInt32(0)});
+        /* AIR 2.7 (Metal 3.2) texture.read takes (tex, coord[, layer], lod,
+         * access) with no get_read_sampler or offset operand. */
         auto doFetchVec =
             [&](llvm::Value *t, llvm::Value *) -> llvm::Value * {
             llvm::Value *r = nullptr;
@@ -2697,8 +2657,7 @@ bool emitCallTexelFetch(
                     readIntrinsic("air.read_texture_2d_array.v4f32")
                         .c_str(),
                     retTy,
-                    {t, fetchRdSmp, coord, arrayLayer, fetchOff2,
-                     lodOrSample, cg.b->getInt32(3)});
+                    {t, coord, arrayLayer, lodOrSample, cg.b->getInt32(3)});
             } else if (texKind == MGLIR_TEX_2D_MS) {
                 llvm::Value *msCoord = coord;
                 r = callAirFn(
@@ -2706,8 +2665,8 @@ bool emitCallTexelFetch(
                     readIntrinsic("air.read_texture_2d_array.v4f32")
                         .c_str(),
                     retTy,
-                    {t, fetchRdSmp, msCoord, lodOrSample, fetchOff2,
-                     cg.b->getInt32(0), cg.b->getInt32(3)});
+                    {t, msCoord, lodOrSample, cg.b->getInt32(0),
+                     cg.b->getInt32(3)});
             } else if (texKind == MGLIR_TEX_2D_MS_ARRAY) {
                 llvm::Value *flat = cg.b->CreateAdd(
                     cg.b->CreateMul(arrayLayer, cg.b->getInt32(8)),
@@ -2718,23 +2677,18 @@ bool emitCallTexelFetch(
                     readIntrinsic("air.read_texture_2d_array.v4f32")
                         .c_str(),
                     retTy,
-                    {t, fetchRdSmp, msCoord, flat, fetchOff2,
-                     cg.b->getInt32(0), cg.b->getInt32(3)});
+                    {t, msCoord, flat, cg.b->getInt32(0), cg.b->getInt32(3)});
             } else if (texKind == MGLIR_TEX_3D) {
                 r = callAirFn(
                     cg, readIntrinsic("air.read_texture_3d.v4f32").c_str(),
-                    retTy,
-                    {t, fetchRdSmp, coord, fetchOff3, lodOrSample,
-                     cg.b->getInt32(3)});
+                    retTy, {t, coord, lodOrSample, cg.b->getInt32(3)});
             } else {
                 llvm::Value *level =
                     texKind == MGLIR_TEX_2D_RECT ? cg.b->getInt32(0)
                                                  : lodOrSample;
                 r = callAirFn(
                     cg, readIntrinsic("air.read_texture_2d.v4f32").c_str(),
-                    retTy,
-                    {t, fetchRdSmp, coord, fetchOff2, level,
-                     cg.b->getInt32(3)});
+                    retTy, {t, coord, level, cg.b->getInt32(3)});
             }
             return cg.b->CreateExtractValue(r, 0);
         };

@@ -6,7 +6,7 @@ Language: 中文 | [English](README_EN.md)
 [![License](https://img.shields.io/badge/License-LGPL--3.0--only-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-macOS%20Apple%20Silicon-lightgrey.svg)]()
 [![OpenGL](https://img.shields.io/badge/OpenGL-4.6-green.svg)]()
-[![Metal](https://img.shields.io/badge/Metal-4.0-orange.svg)]()
+[![Metal](https://img.shields.io/badge/Metal-3.2%2B-orange.svg)]()
 
 **MGL (Metal-GL)** 是一个面向 Apple Silicon (UMA) 的图形驱动层，将 OpenGL 4.6 和 OpenGL ES 3.2 转译到 Apple Metal。它允许现有的 OpenGL 应用无需修改即可在 macOS 上使用 Metal 后端运行。
 
@@ -34,13 +34,12 @@ Language: 中文 | [English](README_EN.md)
 **前置**:
 
 - Apple Silicon Mac（`arm64`，Apple7+ / M1 及以上统一内存 UMA；不再支持 Intel Mac）
-- macOS 26 或更新版本（Metal 4 SDK；`make verify-toolchain` 会检查）
-- Xcode Command Line Tools
+- macOS 15.0 或更新版本（Metal 3.2 / AIR 2.7；在 macOS 26+ 上自动启用 Metal 4 placement-sparse 扩展；`make verify-toolchain` 会检查 SDK 版本）
+- Xcode Command Line Tools（普通构建复用仓库已提交的 Metal 3.2 辅助着色器表；仅修改 `MGL/aux_shaders/*.metal` 时需要完整 Xcode 的 `metal`/`metallib`）
 - Homebrew
-- `make install-pkgdeps` 安装 `llvm@15`、`cmake`、`glm`
-  - LLVM 15：`make lib` 链接 `-lLLVM-15`
+- `make install-pkgdeps` 安装 `llvm@15`、`cmake`
+  - LLVM 15：AIR 后端（因 AIR bitcode 需要 typed pointers）；默认按组件**静态链接**（`-load_hidden` + `-dead_strip`），产物 `libmgl.dylib` 零 Homebrew 运行期依赖（可用 `LLVM_LINK=shared` 切回动态链接加速本地增量测试）
   - CMake：GLFW 与 `make gtest` 需要
-  - glm：可选的 host-side 工具头文件
 - 跑 AIR gtest 时还需要 GoogleTest（`make gtest`，默认克隆到 `~/googletest`）
 
 ## 快速开始
@@ -65,9 +64,8 @@ cd external
 ```
 
 `clone_external.sh` 会把 OpenGL-Registry 检出到 `MGL/generated/registry.lock`
-记录的 commit；并在目录缺失时拉取 ezxml（固定 commit）、Apple 官方
-[metal-cpp](https://github.com/apple/metal-cpp)，以及链接GL 4.6 core 的SPIRV所需的修改版
-[SPIRV-Cross](https://github.com/53453450/SPIRV-Cross)（核心特性 ARB_gl_spirv的依赖）。`external/glfw` 是仓库的本地修改版本，不会从远端克隆或更新；`./build_external.sh` 只构建该 GLFW。
+记录的 commit，并在目录缺失时拉取锁定 commit 的修改版
+[SPIRV-Cross](https://github.com/53453450/SPIRV-Cross)（核心特性 `ARB_gl_spirv` 依赖）；`external/metal-cpp` 已随仓库内置，`external/glfw` 是仓库的本地修改版本，不会从远端克隆或更新；`./build_external.sh` 只构建该 GLFW（自动对齐 `MGL_MACOS_DEPLOYMENT_TARGET=15.0`）。仅运行历史 `spec_parser/` 工具时才需 `MGL_CLONE_EZXML=1` 拉取 `ezxml`。
 
 ### 3. 编译 MGL
 

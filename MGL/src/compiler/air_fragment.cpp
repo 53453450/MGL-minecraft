@@ -663,12 +663,6 @@ llvm::Value *emitPostDepthCoverageMask(Codegen &cg,
     llvm::Value *zero2 = llvm::Constant::getNullValue(v2i32);
     llvm::Value *depthXY = cg.b->CreateSelect(depthOn, xy, zero2);
     llvm::Value *stencilXY = cg.b->CreateSelect(stencilOn, xy, zero2);
-    llvm::StructType *samplerType =
-        llvm::StructType::getTypeByName(ctx, "struct._sampler_t");
-    if (!samplerType)
-        samplerType = llvm::StructType::create(ctx, "struct._sampler_t");
-    llvm::Value *readSampler = callAirFn(
-        cg, "air.get_read_sampler", samplerType->getPointerTo(2), {});
 
     llvm::Function *fn = cg.b->GetInsertBlock()->getParent();
     llvm::BasicBlock *preheader = cg.b->GetInsertBlock();
@@ -688,8 +682,8 @@ llvm::Value *emitPostDepthCoverageMask(Codegen &cg,
     llvm::Value *storedDepth = cg.b->CreateExtractValue(
         callAirFn(cg, "air.read_depth_2d_array.f32",
                   llvm::StructType::get(ctx, {f32, cg.b->getInt8Ty()}),
-                  {cg.postDepthTexture, readSampler, cg.b->getInt32(1),
-                   depthXY, cg.b->CreateSelect(depthOn, sample, zero), zero2,
+                  {cg.postDepthTexture, cg.b->getInt32(1),
+                   depthXY, cg.b->CreateSelect(depthOn, sample, zero),
                    zero, cg.b->getInt32(1)}),
         0);
     llvm::Value *storedStencil = cg.b->CreateExtractElement(
@@ -698,8 +692,8 @@ llvm::Value *emitPostDepthCoverageMask(Codegen &cg,
                       llvm::StructType::get(
                           ctx, {llvm::FixedVectorType::get(i32, 4),
                                 cg.b->getInt8Ty()}),
-                      {cg.postStencilTexture, readSampler, stencilXY,
-                       cg.b->CreateSelect(stencilOn, sample, zero), zero2,
+                      {cg.postStencilTexture, stencilXY,
+                       cg.b->CreateSelect(stencilOn, sample, zero),
                        zero, cg.b->getInt32(1)}),
             0),
         (uint64_t)0);

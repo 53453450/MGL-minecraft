@@ -63,12 +63,12 @@ namespace {
 /* The expected target, written out once.  This is the only place outside
  * mgl_air_target.cpp where the numbers appear, and it is a test - editing the
  * production values has to fail here. */
-const char *const kExpectedTriple = "air64_v28-apple-macosx26.0.0";
-const uint32_t kExpectedAirVersion[3] = {2u, 8u, 0u};
+const char *const kExpectedTriple = "air64_v27-apple-macosx15.0.0";
+const uint32_t kExpectedAirVersion[3] = {2u, 7u, 0u};
 const char *const kExpectedLanguage = "Metal";
-const uint32_t kExpectedLanguageVersion[3] = {4u, 0u, 0u};
-const uint32_t kExpectedContainerFormat[2] = {2u, 9u};
-const uint32_t kExpectedOs[2] = {26u, 0u};
+const uint32_t kExpectedLanguageVersion[3] = {3u, 2u, 0u};
+const uint32_t kExpectedContainerFormat[2] = {2u, 8u};
+const uint32_t kExpectedOs[2] = {15u, 0u};
 const uint32_t kExpectedPlatform = 0x8001u;
 const uint32_t kExpectedTargetField = 0x81u;
 
@@ -186,7 +186,7 @@ void testGolden(const mgl::AirTarget &t, const std::vector<uint8_t> &container) 
     CHECK(facts.air[0] == kExpectedAirVersion[0] &&
               facts.air[1] == kExpectedAirVersion[1] &&
               facts.air[2] == kExpectedAirVersion[2],
-          "!air.version is the pinned 2.8.0");
+          "!air.version is the pinned 2.7.0");
     CHECK(facts.air[0] == t.air_major && facts.air[1] == t.air_minor &&
               facts.air[2] == t.air_patch,
           "!air.version follows AirTarget");
@@ -195,7 +195,7 @@ void testGolden(const mgl::AirTarget &t, const std::vector<uint8_t> &container) 
     CHECK(facts.language_version[0] == kExpectedLanguageVersion[0] &&
               facts.language_version[1] == kExpectedLanguageVersion[1] &&
               facts.language_version[2] == kExpectedLanguageVersion[2],
-          "!air.language_version is the pinned 4.0.0");
+          "!air.language_version is the pinned 3.2.0");
     CHECK(facts.language_version[0] == t.language_major &&
               facts.language_version[1] == t.language_minor &&
               facts.language_version[2] == t.language_patch,
@@ -207,12 +207,12 @@ void testGolden(const mgl::AirTarget &t, const std::vector<uint8_t> &container) 
     CHECK(readU16(container, 4) == kExpectedPlatform, "header platform is 0x8001");
     CHECK(readU16(container, 6) == kExpectedContainerFormat[0] &&
               readU16(container, 8) == kExpectedContainerFormat[1],
-          "header format version is the pinned 2.9");
+          "header format version is the pinned 2.8");
     CHECK(container[10] == 0u, "header type byte is 0");
     CHECK(container[11] == kExpectedTargetField, "header target is 0x81");
     CHECK(readU16(container, 12) == kExpectedOs[0] &&
               readU16(container, 14) == kExpectedOs[1],
-          "header OS is the pinned 26.0");
+          "header OS is the pinned 15.0");
 
     CHECK(readU16(container, 4) == t.platform, "header platform follows AirTarget");
     CHECK(readU16(container, 6) == t.container_major &&
@@ -231,10 +231,10 @@ void testGolden(const mgl::AirTarget &t, const std::vector<uint8_t> &container) 
     CHECK(readU16(container, vers + 4u) == 8u, "VERS payload is 8 bytes");
     CHECK(readU16(container, vers + 6u) == kExpectedAirVersion[0] &&
               readU16(container, vers + 8u) == kExpectedAirVersion[1],
-          "VERS air pair is the pinned 2.8");
+          "VERS air pair is the pinned 2.7");
     CHECK(readU16(container, vers + 10u) == kExpectedLanguageVersion[0] &&
               readU16(container, vers + 12u) == kExpectedLanguageVersion[1],
-          "VERS language pair is the pinned 4.0");
+          "VERS language pair is the pinned 3.2");
     CHECK(readU16(container, vers + 6u) == t.air_major &&
               readU16(container, vers + 8u) == t.air_minor &&
               readU16(container, vers + 10u) == t.language_major &&
@@ -324,17 +324,17 @@ void testDerivationIsLive(const mgl::AirTarget &good,
     printf("derivation is live, not hard-coded\n");
 
     mgl::AirTarget t = good;
-    t.air_minor = 7u;
+    t.air_minor = 8u;
     t.os_minor = 1u;
     const std::string triple = mgl::mglAirTargetTriple(t);
-    CHECK(triple == "air64_v27-apple-macosx26.1.0",
+    CHECK(triple == "air64_v28-apple-macosx15.1.0",
           "a mutated target changes the triple");
     CHECK(triple != mgl::mglAirTargetTriple(good),
           "triple differs from the shipped one");
 
     ModuleFacts facts = compileModuleFacts(t);
-    CHECK(facts.air[1] == 7u, "a mutated target changes !air.version");
-    CHECK(facts.language_version[0] == 4u,
+    CHECK(facts.air[1] == 8u, "a mutated target changes !air.version");
+    CHECK(facts.language_version[0] == 3u,
           "the untouched language version is unchanged");
 
     CHECK(writeContainer() == baseline,

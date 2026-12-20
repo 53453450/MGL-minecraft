@@ -121,6 +121,7 @@ void getMacOSDefaults(GLMContext glm_ctx)
     CGLError (*CGLDestroyPixelFormat)(CGLPixelFormatObj pix);
     CGLError (*CGLCreateContext)(CGLPixelFormatObj pix, CGLContextObj OPENGL_NULLABLE share, CGLContextObj OPENGL_NULLABLE * OPENGL_NONNULL ctx);
     CGLError (*CGLDestroyContext)(CGLContextObj ctx);
+    CGLError (*CGLSetCurrentContext)(CGLContextObj OPENGL_NULLABLE ctx);
     void (*glGetIntegerv)(GLenum param, GLint *params);
     void (*glGetDoublev)(GLenum param, GLdouble *params);
     void (*glGetFloatv)(GLenum param, GLfloat *params);
@@ -155,11 +156,13 @@ void getMacOSDefaults(GLMContext glm_ctx)
     CGLDestroyPixelFormat = dlsym(OpenGL, "CGLDestroyPixelFormat");
     CGLCreateContext = dlsym(OpenGL, "CGLCreateContext");
     CGLDestroyContext = dlsym(OpenGL, "CGLDestroyContext");
+    CGLSetCurrentContext = dlsym(OpenGL, "CGLSetCurrentContext");
     glGetIntegerv = dlsym(libGL, "glGetIntegerv");
     glGetDoublev = dlsym(libGL, "glGetDoublev");
     glGetFloatv = dlsym(libGL, "glGetFloatv");
     glGetBooleanv = dlsym(libGL, "glGetBooleanv");
     if (!CGLChoosePixelFormat || !CGLDestroyPixelFormat || !CGLCreateContext || !CGLDestroyContext ||
+        !CGLSetCurrentContext ||
         !glGetIntegerv || !glGetDoublev || !glGetFloatv || !glGetBooleanv)
     {
         fprintf(stderr, "MGL WARN: missing system OpenGL symbols, using fallback defaults\n");

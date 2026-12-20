@@ -1376,6 +1376,17 @@ inline bool scissorEqual(const MTL::ScissorRect& lhs, const MTL::ScissorRect& rh
            lhs.height == rhs.height;
 }
 
+struct MglObjSelectorProbe : NS::Object {
+    static bool responds(const void* obj, const char* sel_name) {
+        return obj && sel_name &&
+               NS::Object::respondsToSelector(obj, sel_registerName(sel_name));
+    }
+};
+
+inline bool mglObjRespondsToSelector(const void* obj, const char* sel_name) {
+    return MglObjSelectorProbe::responds(obj, sel_name);
+}
+
 inline MTL::TextureDescriptor* newTextureDescriptor(
     const MGLRenderTextureDescriptorState* state) {
     if (!state || state->width == 0 || state->height == 0 ||
@@ -1411,9 +1422,12 @@ inline MTL::TextureDescriptor* newTextureDescriptor(
     descriptor->setUsage(static_cast<MTL::TextureUsage>(state->usage));
     descriptor->setCompressionType(
         static_cast<MTL::TextureCompressionType>(state->compression_type));
-    descriptor->setPlacementSparsePageSize(
-        static_cast<MTL::SparsePageSize>(
-            state->placement_sparse_page_size));
+    if (state->placement_sparse_page_size != 0 &&
+        mglObjRespondsToSelector(descriptor, "setPlacementSparsePageSize:")) {
+        descriptor->setPlacementSparsePageSize(
+            static_cast<MTL::SparsePageSize>(
+                state->placement_sparse_page_size));
+    }
     descriptor->setAllowGPUOptimizedContents(
         state->allow_gpu_optimized_contents != 0);
     if (state->has_swizzle) {

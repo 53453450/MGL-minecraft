@@ -12,11 +12,11 @@
  *
  * The same target is baked into five places, by two different serializers:
  *
- *   LLVM module   target triple                 air64_v28-apple-macosx26.0.0
- *   LLVM module   !air.version                  2.8.0
- *   LLVM module   !air.language_version         Metal 4.0.0
- *   MTLB record   VERS tag (per function)       air 2.8, language 4.0
- *   MTLB header   platform/format/target/OS     0x8001, 2.9, 0x81, 26.0
+ *   LLVM module   target triple                 air64_v27-apple-macosx15.0.0
+ *   LLVM module   !air.version                  2.7.0
+ *   LLVM module   !air.language_version         Metal 3.2.0
+ *   MTLB record   VERS tag (per function)       air 2.7, language 3.2
+ *   MTLB header   platform/format/target/OS     0x8001, 2.8, 0x81, 15.0
  *
  * Metal accepts the library only while those agree, and the mismatch used to
  * be reachable by editing any one of five literals: the failure surfaces as
@@ -24,8 +24,8 @@
  * five now derive from `mglAirTarget()`.
  *
  * Note the two version numbers that are *not* the same thing: the AIR language
- * version (`air.version`, 2.8) and the MTLB container file-format version
- * (format 2.9).  `container_major/minor` keeps them separate on purpose.
+ * version (`air.version`, 2.7) and the MTLB container file-format version
+ * (format 2.8).  `container_major/minor` keeps them separate on purpose.
  *
  * This header deliberately depends on nothing but the standard library - the
  * MTLB container serializer includes it and must not pull in LLVM IR headers -
