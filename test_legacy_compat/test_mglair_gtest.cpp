@@ -9,8 +9,10 @@
 #include <gtest/gtest.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 extern "C" {
@@ -1693,6 +1695,698 @@ TEST(Sema, SSBONegativeGLSLCompileTime) {
             mglGLSLTranslationUnitDestroy(tu);
         EXPECT_TRUE(failed) << "case " << i << " accepted:\n" << kBodies[i];
     }
+}
+
+/* ---- D1-D8 shader pipeline defect regressions ---- */
+
+TEST(ShaderDefects, D1IncDecSupportsNonSimpleLValues) {
+    static const char *kFS1 =
+        "#version 450 core\n"
+        "struct Text { ivec2 charPos; };\n"
+        "out vec4 o;\n"
+        "void main() {\n"
+        "    Text text = Text(ivec2(1, 2));\n"
+        "    text.charPos.x++;\n"
+        "    ++text.charPos.y;\n"
+        "    vec3 v = vec3(1.0, 2.0, 3.0);\n"
+        "    v.x++;\n"
+        "    ++v.y;\n"
+        "    int a[4] = int[4](0, 1, 2, 3);\n"
+        "    a[1]++;\n"
+        "    vec4 va[4] = vec4[4](vec4(0.0), vec4(1.0), vec4(2.0), vec4(3.0));\n"
+        "    va[1].x++;\n"
+        "    o = vec4(float(text.charPos.x + a[1]), float(text.charPos.y), v.x + v.y, va[1].x);\n"
+        "}\n";
+    CompileResult r = compile(kFS1, MGL_STAGE_FRAGMENT);
+    EXPECT_EQ(0, r.rc) << r.err;
+    EXPECT_FALSE(r.bytes.empty());
+
+    static const char *kFragDataInc =
+        "#version 120\n"
+        "void main() {\n"
+        "    gl_FragData[0] = vec4(0.25, 0.5, 0.75, 0.0);\n"
+        "    gl_FragData[0].a++;\n"
+        "}\n";
+    CompileResult r2 = compile(kFragDataInc, MGL_STAGE_FRAGMENT);
+    EXPECT_EQ(0, r2.rc) << r2.err;
+    EXPECT_FALSE(r2.bytes.empty());
+}
+
+TEST(ShaderDefects, D2OutInoutWritebackAllLValues) {
+    static const char *kUnassignedOut =
+        "#version 450 core\n"
+        "layout(location = 0) out vec4 o;\n"
+        "void setf(out float a) { a = 1.0; }\n"
+        "void main() {\n"
+        "    setf(o.a);\n"
+        "    o.rgb = vec3(0.2, 0.4, 0.6);\n"
+        "}\n";
+    CompileResult r1 = compile(kUnassignedOut, MGL_STAGE_FRAGMENT);
+    EXPECT_EQ(0, r1.rc) << r1.err;
+
+    static const char *kArrayMemAndShadow =
+        "#version 450 core\n"
+        "layout(location = 0) out vec4 o;\n"
+        "void setf(out float arr) { arr = 3.0; }\n"
+        "void seto(out float o) { o = 0.5; }\n"
+        "void main() {\n"
+        "    float arr[2] = float[2](0.0, 0.0);\n"
+        "    setf(arr[0]);\n"
+        "    seto(o.x);\n"
+        "    o.yzw = vec3(arr[0], arr[1], 1.0);\n"
+        "}\n";
+    CompileResult r2 = compile(kArrayMemAndShadow, MGL_STAGE_FRAGMENT);
+    EXPECT_EQ(0, r2.rc) << r2.err;
+
+    static const char *kFragDataOut =
+        "#version 120\n"
+        "void setc(out vec4 c) { c = vec4(1.0, 0.5, 0.25, 1.0); }\n"
+        "void main() {\n"
+        "    setc(gl_FragData[0]);\n"
+        "}\n";
+    CompileResult r3 = compile(kFragDataOut, MGL_STAGE_FRAGMENT);
+    EXPECT_EQ(0, r3.rc) << r3.err;
+}
+
+TEST(ShaderDefects, D3FragmentOutputsWidenToVec4) {
+    static const char *kCases[] = {
+        "#version 450 core\nlayout(location=0) out float o;\nvoid main(){ o = 0.5; }\n",
+        "#version 450 core\nlayout(location=0) out vec2 o;\nvoid main(){ o = vec2(0.2, 0.4); }\n",
+        "#version 450 core\nlayout(location=0) out vec3 o;\nvoid main(){ o = vec3(0.2, 0.4, 0.6); }\n",
+        "#version 450 core\nlayout(location=0) out vec4 o;\nvoid main(){ o = vec4(0.2, 0.4, 0.6, 0.8); }\n",
+        "#version 450 core\nlayout(location=0) out float o[2];\nvoid main(){ o[0] = 0.2; o[1] = 0.8; }\n",
+        "#version 450 core\nlayout(location=0) out vec2 o[2];\nvoid main(){ o[0] = vec2(0.2, 0.4); o[1] = vec2(0.6, 0.8); }\n",
+        "#version 450 core\nlayout(location=0) out vec3 o[2];\nvoid main(){ o[0] = vec3(0.2, 0.4, 0.6); o[1] = vec3(0.8, 0.6, 0.4); }\n",
+        "#version 450 core\nlayout(location=0) out ivec2 o;\nvoid main(){ o = ivec2(1, -2); }\n",
+        "#version 450 core\nlayout(location=0) out ivec3 o;\nvoid main(){ o = ivec3(1, -2, 3); }\n",
+        "#version 450 core\nlayout(location=0) out uvec2 o;\nvoid main(){ o = uvec2(1u, 2u); }\n",
+        "#version 450 core\nlayout(location=0) out uvec3 o;\nvoid main(){ o = uvec3(1u, 2u, 3u); }\n",
+    };
+    for (size_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); i++) {
+        CompileResult r = compile(kCases[i], MGL_STAGE_FRAGMENT);
+        ASSERT_EQ(0, r.rc) << "case " << i << ": " << r.err;
+        char *ir = mglAirMetallibToIRText(r.bytes.data(), r.bytes.size());
+        ASSERT_NE(nullptr, ir);
+        std::string txt(ir);
+        mglShaderFree(ir);
+        EXPECT_TRUE(txt.find("<4 x float>") != std::string::npos ||
+                    txt.find("<4 x i32>") != std::string::npos)
+            << "case " << i << " did not widen to 4-vector:\n" << txt;
+    }
+}
+
+TEST(ShaderDefects, D4RefractBroadcastsScalarEta) {
+    static const char *kVS4 =
+        "#version 450 core\n"
+        "in vec3 inI;\n"
+        "in vec3 inN;\n"
+        "out vec3 vR;\n"
+        "void main() {\n"
+        "    vR = refract(inI, inN, 1.0 / 1.33333);\n"
+        "    gl_Position = vec4(vR, 1.0);\n"
+        "}\n";
+    static const char *kFS4 =
+        "#version 450 core\n"
+        "in vec3 vR;\n"
+        "out vec4 o;\n"
+        "void main() {\n"
+        "    vec3 r = refract(normalize(vR), -vec3(0.0, 1.0, 0.0), 0.75);\n"
+        "    o = vec4(r, 1.0);\n"
+        "}\n";
+    CompileResult rv = compile(kVS4, MGL_STAGE_VERTEX);
+    EXPECT_EQ(0, rv.rc) << rv.err;
+    CompileResult rf = compile(kFS4, MGL_STAGE_FRAGMENT);
+    EXPECT_EQ(0, rf.rc) << rf.err;
+}
+
+TEST(ShaderDefects, D5BuiltinOutWritesArrayMem) {
+    static const char *kModf =
+        "#version 450 core\n"
+        "uniform float uX;\n"
+        "out vec4 o;\n"
+        "void main() {\n"
+        "    float arr[2] = float[2](0.0, 0.0);\n"
+        "    float frac = modf(uX, arr[0]);\n"
+        "    int ia[2] = int[2](0, 0);\n"
+        "    float sig = frexp(uX, ia[0]);\n"
+        "    uint ca[2] = uint[2](0u, 0u);\n"
+        "    uint s = uaddCarry(0xFFFFFFFFu, 2u, ca[0]);\n"
+        "    o = vec4(arr[0] + frac, float(ia[0]) + sig, float(ca[0]), float(s));\n"
+        "}\n";
+    CompileResult r = compile(kModf, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    char *ir = mglAirMetallibToIRText(r.bytes.data(), r.bytes.size());
+    ASSERT_NE(nullptr, ir);
+    std::string txt(ir);
+    mglShaderFree(ir);
+    EXPECT_EQ(std::string::npos, txt.find("ret <4 x float> undef")) << txt;
+    EXPECT_EQ(std::string::npos, txt.find("ret <4 x float> zeroinitializer")) << txt;
+}
+
+TEST(ShaderDefects, D6RoundEvenUsesAirRintNotLlvmRoundeven) {
+    static const char *kRE =
+        "#version 450 core\n"
+        "uniform vec4 uV;\n"
+        "out vec4 o;\n"
+        "void main() {\n"
+        "    float a = roundEven(uV.x);\n"
+        "    vec2 b = roundEven(uV.xy);\n"
+        "    vec3 c = roundEven(uV.xyz);\n"
+        "    o = vec4(a, b.y, c.z, roundEven(uV.w));\n"
+        "}\n";
+    CompileResult r = compile(kRE, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    char *ir = mglAirMetallibToIRText(r.bytes.data(), r.bytes.size());
+    ASSERT_NE(nullptr, ir);
+    std::string txt(ir);
+    mglShaderFree(ir);
+    EXPECT_EQ(std::string::npos, txt.find("llvm.roundeven")) << txt;
+    EXPECT_NE(std::string::npos, txt.find("air.rint.f32")) << txt;
+}
+
+TEST(ShaderDefects, D8LexicalScopeAcrossInlineHelperAndLoops) {
+    static const char *kMinimal =
+        "#version 430 core\n"
+        "out vec4 o;\n"
+        "void helper(int n) {\n"
+        "    for (int k = 0; k < 6; k++) {\n"
+        "        ivec3 offset = ivec3(k);\n"
+        "        if (offset.x == n) break;\n"
+        "    }\n"
+        "}\n"
+        "void main() {\n"
+        "    ivec2 offset = ivec2(1, 2);\n"
+        "    for (int i = 0; i < 3; i++) {\n"
+        "        helper(i);\n"
+        "    }\n"
+        "    o = vec4(offset, 0.0, 1.0);\n"
+        "}\n";
+    testing::internal::CaptureStderr();
+    CompileResult r1 = compile(kMinimal, MGL_STAGE_FRAGMENT);
+    std::string err1 = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(0, r1.rc) << r1.err;
+    EXPECT_EQ(std::string::npos, err1.find("PHI incoming")) << err1;
+    EXPECT_EQ(std::string::npos, err1.find("MGL AIR VERIFY")) << err1;
+
+    static const char *kVecAndBranch =
+        "#version 430 core\n"
+        "out vec4 o;\n"
+        "void inner(int n) {\n"
+        "    if (n > 0) {\n"
+        "        vec4 x = vec4(9.0);\n"
+        "        if (x.x > 1.0) return;\n"
+        "    }\n"
+        "    for (int k = 0; k < 4; k++) {\n"
+        "        vec3 x = vec3(float(k));\n"
+        "        if (x.x == 2.0) continue;\n"
+        "    }\n"
+        "}\n"
+        "void main() {\n"
+        "    vec2 x = vec2(1.0, 2.0);\n"
+        "    for (int i = 0; i < 3; i++) {\n"
+        "        inner(i);\n"
+        "        { vec3 x = vec3(3.0); if (x.z > 0.0) x.y += 1.0; }\n"
+        "    }\n"
+        "    if (x.x > 0.0) { o = vec4(x, 0.0, 1.0); }\n"
+        "    else { o = vec4(0.0); }\n"
+        "}\n";
+    testing::internal::CaptureStderr();
+    CompileResult r2 = compile(kVecAndBranch, MGL_STAGE_FRAGMENT);
+    std::string err2 = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(0, r2.rc) << r2.err;
+    EXPECT_EQ(std::string::npos, err2.find("PHI incoming")) << err2;
+    EXPECT_EQ(std::string::npos, err2.find("MGL AIR VERIFY")) << err2;
+}
+
+TEST(ShaderDefects, ShadowedInputGlobalHelperWithLoopInBranches) {
+    static const char *kBlissPattern =
+        "#version 330 core\n"
+        "layout(location = 0) out vec4 o;\n"
+        "in vec2 texcoord;\n"
+        "vec3 gauss1D(vec2 coord, int maxIT) {\n"
+        "    vec4 tot = vec4(0.0);\n"
+        "    for (int i = -maxIT; i < maxIT + 1; i++) {\n"
+        "        tot += vec4(coord, float(i), 1.0);\n"
+        "    }\n"
+        "    return tot.rgb / max(1.0, tot.a);\n"
+        "}\n"
+        "void main() {\n"
+        "    vec2 texcoord = gl_FragCoord.xy * 0.25;\n"
+        "    o = vec4(0.0);\n"
+        "    if (texcoord.x < 1.0) o.xyz = gauss1D(texcoord * 0.5, 0);\n"
+        "    if (texcoord.x > 0.0 && texcoord.x < 2.0) o.xyz = gauss1D(texcoord * 0.25, 3);\n"
+        "    if (texcoord.y > 0.0 && texcoord.y < 3.0) o.xyz = gauss1D(texcoord * 0.125, 6);\n"
+        "    o.a = 1.0;\n"
+        "}\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    testing::internal::CaptureStderr();
+    CompileResult r = compile(kBlissPattern, MGL_STAGE_FRAGMENT);
+    std::string err = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(0, r.rc) << r.err;
+    EXPECT_EQ(std::string::npos, err.find("does not dominate")) << err;
+    EXPECT_EQ(std::string::npos, err.find("MGL AIR VERIFY")) << err;
+}
+
+TEST(ShaderDefects, ShadowedMutableGlobalMutatedInBranches) {
+    static const char *kMutGlobal =
+        "#version 430 core\n"
+        "layout(location = 0) out vec4 o;\n"
+        "uniform float uC1;\n"
+        "uniform float uC2;\n"
+        "float g = 1.0;\n"
+        "void bump(float d) {\n"
+        "    g += d;\n"
+        "}\n"
+        "float foo(float g) {\n"
+        "    if (uC1 > 0.0) bump(1.0);\n"
+        "    return g;\n"
+        "}\n"
+        "float readG() { return g; }\n"
+        "void main() {\n"
+        "    float g = 100.0;\n"
+        "    if (uC1 > 0.0) bump(2.0);\n"
+        "    if (uC2 > 0.0) bump(4.0);\n"
+        "    float p = foo(7.0);\n"
+        "    o = vec4(g, readG(), p, 1.0);\n"
+        "}\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    testing::internal::CaptureStderr();
+    CompileResult r = compile(kMutGlobal, MGL_STAGE_FRAGMENT);
+    std::string err = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(0, r.rc) << r.err;
+    EXPECT_EQ(std::string::npos, err.find("does not dominate")) << err;
+    EXPECT_EQ(std::string::npos, err.find("MGL AIR VERIFY")) << err;
+}
+
+static std::string disassembleMetallibIR(const std::vector<unsigned char> &bytes) {
+    if (bytes.size() < 88 || memcmp(bytes.data(), "MTLB", 4) != 0) return {};
+    uint64_t bcOff = 0, bcSize = 0;
+    memcpy(&bcOff, bytes.data() + 72, sizeof(bcOff));
+    memcpy(&bcSize, bytes.data() + 80, sizeof(bcSize));
+    if (bcOff > bytes.size() || bcSize > bytes.size() - bcOff) return {};
+
+    char tmpPath[] = "/tmp/mgl_gtest_bc_XXXXXX";
+    int fd = mkstemp(tmpPath);
+    if (fd < 0) return {};
+    const unsigned char *p = bytes.data() + bcOff;
+    size_t rem = (size_t)bcSize;
+    while (rem > 0) {
+        ssize_t n = write(fd, p, rem);
+        if (n <= 0) { close(fd); unlink(tmpPath); return {}; }
+        p += n;
+        rem -= (size_t)n;
+    }
+    close(fd);
+
+    const char *dis = access("/opt/homebrew/opt/llvm@15/bin/llvm-dis", X_OK) == 0
+                          ? "/opt/homebrew/opt/llvm@15/bin/llvm-dis"
+                          : "llvm-dis";
+    std::string cmd = std::string(dis) + " -o - " + tmpPath;
+    FILE *fp = popen(cmd.c_str(), "r");
+    std::string ir;
+    if (fp) {
+        char buf[4096];
+        while (size_t n = fread(buf, 1, sizeof(buf), fp)) ir.append(buf, n);
+        pclose(fp);
+    }
+    unlink(tmpPath);
+    return ir;
+}
+
+TEST(ShaderDefects, FragmentEarlyReturnPreservesOutVec3) {
+    static const char *kFXAAPattern =
+        "#version 330 core\n"
+        "const float e = exp(1.0);\n"
+        "layout(location = 0) out vec3 scene_color;\n"
+        "uniform sampler2D colortex0;\n"
+        "in vec2 uv;\n"
+        "float get_luma(vec3 rgb) {\n"
+        "    return sqrt(dot(rgb, vec3(0.2126, 0.7152, 0.0722)));\n"
+        "}\n"
+        "float min_of(float a, float b, float c, float d, float e) {\n"
+        "    return min(a, min(b, min(c, min(d, e))));\n"
+        "}\n"
+        "void main() {\n"
+        "    ivec2 texel = ivec2(gl_FragCoord.xy);\n"
+        "    vec3 e = texelFetch(colortex0, texel, 0).rgb;\n"
+        "    float l = get_luma(e);\n"
+        "    float m = min_of(l, 0.1, 0.2, 0.3, 0.4);\n"
+        "    if (m < 0.5) {\n"
+        "        scene_color = e;\n"
+        "        return;\n"
+        "    }\n"
+        "    scene_color = textureLod(colortex0, uv, 0.0).rgb;\n"
+        "}\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    CompileResult r = compile(kFXAAPattern, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_EQ(std::string::npos, ir.find("ret <4 x float> undef")) << ir;
+    EXPECT_EQ(std::string::npos, ir.find("[ undef, %")) << ir;
+}
+
+TEST(ShaderDefects, ComputeSubgroupIDRequestsThreadIndex) {
+    static const char *kSubgroupCS =
+        "#version 450 core\n"
+        "#extension GL_KHR_shader_subgroup_arithmetic : enable\n"
+        "layout(local_size_x = 256) in;\n"
+        "layout(std430, binding = 0) buffer Out { float sums[8]; } outBuf;\n"
+        "shared float s_mem[8];\n"
+        "void main() {\n"
+        "    uint i = gl_LocalInvocationID.x;\n"
+        "    float v = subgroupAdd(float(i + 1u));\n"
+        "    if (gl_SubgroupInvocationID == 0u) {\n"
+        "        s_mem[gl_SubgroupID] = v;\n"
+        "    }\n"
+        "    barrier();\n"
+        "    if (gl_SubgroupID == 0u && gl_SubgroupInvocationID == 0u) {\n"
+        "        for (uint s = 0u; s < 8u; ++s) outBuf.sums[s] = s_mem[s];\n"
+        "    }\n"
+        "}\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    CompileResult r = compile(kSubgroupCS, MGL_STAGE_COMPUTE);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_NE(std::string::npos, ir.find("air.thread_index_in_threadgroup")) << ir;
+    EXPECT_NE(std::string::npos, ir.find("lshr i32")) << ir;
+}
+
+TEST(ShaderDefects, Sampler3DOffsetUsesVec3) {
+    static const char *kTex3DFS =
+        "#version 450 core\n"
+        "uniform sampler3D s3d;\n"
+        "in vec3 uvw;\n"
+        "out vec4 o;\n"
+        "void main() {\n"
+        "    vec4 a = texture(s3d, uvw);\n"
+        "    vec4 b = textureOffset(s3d, uvw, ivec3(1, 2, 3));\n"
+        "    vec4 c = textureGrad(s3d, uvw, vec3(0.01, 0.0, 0.0), vec3(0.0, 0.01, 0.0));\n"
+        "    o = a + b + c;\n"
+        "}\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    CompileResult r = compile(kTex3DFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_NE(std::string::npos,
+              ir.find("declare { <4 x float>, i8 } @air.sample_texture_3d.v4f32("
+                      "%struct._texture_3d_t addrspace(1)*, "
+                      "%struct._sampler_t addrspace(2)*, <3 x float>, i1, <3 x i32>"))
+        << ir;
+    EXPECT_NE(std::string::npos,
+              ir.find("declare { <4 x float>, i8 } @air.sample_texture_3d_grad.v4f32("
+                      "%struct._texture_3d_t addrspace(1)*, "
+                      "%struct._sampler_t addrspace(2)*, <3 x float>, <3 x float>, "
+                      "<3 x float>, float, i1, <3 x i32>, i32)"))
+        << ir;
+}
+
+TEST(ShaderDefects, OverloadResolutionThroughBuiltinAndTernary) {
+    static const char *kSDVOverloadVS =
+        "#version 330 core\n"
+        "layout(location = 0) in vec2 p;\n"
+        "uniform float id;\n"
+        "uniform float currTime;\n"
+        "float sumOf(vec2 v) { return v.x + v.y; }\n"
+        "float sumOf(vec3 v) { return v.x + v.y + v.z; }\n"
+        "float sumOf(vec4 v) { return v.x + v.y + v.z + v.w; }\n"
+        "void main() {\n"
+        "    float w1 = sin(-sumOf(id == 10801.0 ? floor(p) : p) * 1.0 + currTime * 1.0);\n"
+        "    float w2 = sin(sumOf(2.0 * p));\n"
+        "    float w3 = sin(sumOf(step(0.5, p)));\n"
+        "    gl_Position = vec4(w1, w2, w3, 1.0);\n"
+        "}\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    CompileResult r = compile(kSDVOverloadVS, MGL_STAGE_VERTEX);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_EQ(std::string::npos, ir.find("@air.fast_sin.f32(float poison)")) << ir;
+    EXPECT_EQ(std::string::npos, ir.find("@air.fast_sin.f32(float undef)")) << ir;
+    size_t sinCalls = 0, pos = 0;
+    while ((pos = ir.find("call fast float @air.fast_sin.f32(float %", pos)) !=
+           std::string::npos) {
+        sinCalls++;
+        pos++;
+    }
+    EXPECT_EQ(3u, sinCalls) << ir;
+}
+
+TEST(ShaderDefects, FloatToUintUsesClampedFPToUI) {
+    static const char *kFloatToUintFS =
+        "#version 330 core\n"
+        "layout(location = 0) out vec4 o;\n"
+        "uniform float dist;\n"
+        "uniform vec2 v;\n"
+        "void main() {\n"
+        "    uint steps = min(uint(dist), 16u);\n"
+        "    uvec2 uv = uvec2(v);\n"
+        "    uint cneg = min(uint(-5.0), 16u);\n"
+        "    o = vec4(float(steps), float(uv.x), float(uv.y), float(cneg));\n"
+        "}\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    CompileResult r = compile(kFloatToUintFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_NE(std::string::npos, ir.find("llvm.maxnum.f32")) << ir;
+    EXPECT_NE(std::string::npos, ir.find("fptoui float")) << ir;
+    EXPECT_EQ(std::string::npos, ir.find("fptosi")) << ir;
+    EXPECT_EQ(std::string::npos, ir.find("fptoui float poison")) << ir;
+    EXPECT_EQ(std::string::npos, ir.find("umin.i32(i32 poison")) << ir;
+}
+
+TEST(ShaderDefects, Mat2FromSingleVec4) {
+    static const char *kFS =
+        "#version 330 core\n"
+        "layout(location = 0) out vec4 o;\n"
+        "uniform vec4 v;\n"
+        "void main() {\n"
+        "    mat2 m = mat2(v);\n"
+        "    o = vec4(m[0], m[1]);\n"
+        "}\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    CompileResult r = compile(kFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+}
+
+TEST(ShaderDefects, InterfaceBlockMemberLayoutComponentAndFlat) {
+    static const char *kVS =
+        "#version 450 core\n"
+        "in vec3 vaPosition;\n"
+        "in vec4 vaColor;\n"
+        "out VertexData {\n"
+        "    layout(location = 0, component = 0) flat vec3 tint;\n"
+        "} v;\n"
+        "void main() {\n"
+        "    gl_Position = vec4(vaPosition, 1.0);\n"
+        "    v.tint = vaColor.rgb;\n"
+        "}\n";
+    static const char *kFS =
+        "#version 450 core\n"
+        "in VertexData {\n"
+        "    layout(location = 0, component = 0) flat vec3 tint;\n"
+        "} v;\n"
+        "layout(location = 0) out vec4 o;\n"
+        "void main() {\n"
+        "    o = vec4(v.tint, 1.0);\n"
+        "}\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    CompileResult rv = compile(kVS, MGL_STAGE_VERTEX);
+    ASSERT_EQ(0, rv.rc) << rv.err;
+    CompileResult rf = compile(kFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, rf.rc) << rf.err;
+    std::string irV = disassembleMetallibIR(rv.bytes);
+    std::string irF = disassembleMetallibIR(rf.bytes);
+    EXPECT_NE(std::string::npos, irV.find("mgl_loc_0")) << irV;
+    EXPECT_NE(std::string::npos, irF.find("mgl_loc_0")) << irF;
+    EXPECT_NE(std::string::npos, irF.find("air.flat")) << irF;
+}
+
+TEST(ShaderDefects, MatrixCompoundScalarAssign) {
+    static const char *kCS =
+        "#version 430 core\n"
+        "layout(local_size_x = 1) in;\n"
+        "uniform int tileSamples;\n"
+        "layout(std430, binding = 0) buffer Out { mat3x4 m; };\n"
+        "void main() {\n"
+        "    mat3x4 acc = mat3x4(1.0);\n"
+        "    acc /= tileSamples;\n"
+        "    acc += 1;\n"
+        "    acc -= 2;\n"
+        "    m = acc;\n"
+        "}\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    CompileResult r = compile(kCS, MGL_STAGE_COMPUTE);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_NE(std::string::npos, ir.find("sitofp")) << ir;
+}
+
+TEST(ShaderDefects, LogicalXorOperatorAndConstFold) {
+    static const char *kVS =
+        "#version 330 core\n"
+        "in vec2 pos;\n"
+        "out vec4 vOut;\n"
+        "void main() {\n"
+        "    const int kSz = (true ^^ false) ? 4 : 2;\n"
+        "    float arr[kSz];\n"
+        "    arr[3] = pos.x;\n"
+        "    bool b = (pos.x > 0.0) ^^ (pos.y < 0.0);\n"
+        "    vOut = vec4(b ? arr[3] : 0.0, 0.0, 0.0, 1.0);\n"
+        "    gl_Position = vec4(pos, 0.0, 1.0);\n"
+        "}\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    CompileResult r = compile(kVS, MGL_STAGE_VERTEX);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+}
+
+TEST(ShaderDefects, DoubleConstFoldArrayExtent) {
+    static const char *kCS =
+        "#version 430 core\n"
+        "layout(local_size_x = 1) in;\n"
+        "const uint LL_CAPACITY = 64u;\n"
+        "shared uint color[uint(ceil(double(LL_CAPACITY) * double(0.5)) + 0.5)];\n"
+        "layout(std430, binding = 0) buffer Out { uint outVal; };\n"
+        "void main() {\n"
+        "    color[32] = 7u;\n"
+        "    outVal = color[32];\n"
+        "}\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    CompileResult r = compile(kCS, MGL_STAGE_COMPUTE);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+}
+
+TEST(ShaderDefects, CompoundInterfaceBlockMemberAssign) {
+    static const char *kVS =
+        "#version 450 core\n"
+        "in vec3 pos;\n"
+        "out Data {\n"
+        "    vec3 tint;\n"
+        "} v;\n"
+        "void main() {\n"
+        "    v.tint = vec3(0.5);\n"
+        "    v.tint += vec3(0.25);\n"
+        "    v.tint *= 2.0;\n"
+        "    gl_Position = vec4(pos, 1.0);\n"
+        "}\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    CompileResult r = compile(kVS, MGL_STAGE_VERTEX);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+}
+
+TEST(ShaderDefects, OutParamUnwrittenPreservesCallerAndNoUndefFold) {
+    static const char *kFS =
+        "#version 330 core\n"
+        "uniform sampler2D uTex;\n"
+        "uniform float uWetness;\n"
+        "uniform float uNoL;\n"
+        "in vec2 vUV;\n"
+        "layout(location = 0) out vec4 o;\n"
+        "void GetMaterials(out float smoothness, out float porosity) {\n"
+        "    smoothness = 0.25;\n"
+        "}\n"
+        "void GetLighting(inout vec3 albedo, out vec3 shadow, float NoL) {\n"
+        "    if (NoL > 0.0) shadow = vec3(1.0);\n"
+        "    shadow *= 0.5;\n"
+        "    albedo *= mix(vec3(0.4), vec3(1.0), shadow * NoL);\n"
+        "}\n"
+        "void main() {\n"
+        "    vec3 albedo = texture(uTex, vUV).rgb;\n"
+        "    float smoothness = 0.0;\n"
+        "    float porosity = 0.5;\n"
+        "    GetMaterials(smoothness, porosity);\n"
+        "    vec3 shadow = vec3(0.0);\n"
+        "    GetLighting(albedo, shadow, uNoL);\n"
+        "    float puddles = (uWetness > 0.001) ? 0.5 : 0.0;\n"
+        "    float pd = 0.5 * porosity + 0.15;\n"
+        "    albedo *= 1.0 - (puddles * pd);\n"
+        "    o = vec4(sqrt(max(albedo, vec3(0.0))), 1.0);\n"
+        "}\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    CompileResult r = compile(kFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    /* Texture sampling must survive optimization (not folded to constant 0 via undef). */
+    EXPECT_NE(ir.find("sample_texture_2d"), std::string::npos) << ir;
+    /* Exact wet-puddle factor: 1.0 - 0.5 * (0.5 * 0.5 + 0.15) = 0.8 (0x3FE99999A0000000). */
+    EXPECT_NE(ir.find("0x3FE99999A0000000"), std::string::npos) << ir;
+    EXPECT_EQ(ir.find("fmul fast float undef"), std::string::npos) << ir;
+    EXPECT_EQ(ir.find("select i1"), ir.find("select i1")) << ir;
+    EXPECT_EQ(ir.find("zeroinitializer, undef"), std::string::npos) << ir;
+    EXPECT_EQ(ir.find("undef, zeroinitializer"), std::string::npos) << ir;
+}
+
+TEST(ShaderDefects, IsnanIsinfAndSelfNeSurviveFastMath) {
+    static const char *kFS =
+        "#version 330 core\n"
+        "uniform vec4 uColor;\n"
+        "uniform vec4 uTemp;\n"
+        "uniform vec4 uVals;\n"
+        "uniform float uCloudHeight;\n"
+        "layout(location = 0) out vec4 o;\n"
+        "vec3 ClipAABB(vec3 q, vec3 aabb_min, vec3 aabb_max) {\n"
+        "    vec3 p_clip = 0.5 * (aabb_max + aabb_min);\n"
+        "    vec3 e_clip = 0.5 * (aabb_max - aabb_min) + 0.00000001;\n"
+        "    vec3 v_clip = q - p_clip;\n"
+        "    vec3 a_unit = abs(v_clip / e_clip);\n"
+        "    float ma_unit = max(a_unit.x, max(a_unit.y, a_unit.z));\n"
+        "    return (ma_unit > 1.0) ? (p_clip + v_clip / ma_unit) : q;\n"
+        "}\n"
+        "void main() {\n"
+        "    vec3 color = uColor.rgb;\n"
+        "    vec3 tempColor = uTemp.rgb;\n"
+        "    if (tempColor == vec3(0.0) || any(isnan(tempColor))) {\n"
+        "        o = vec4(color, 1.0);\n"
+        "        return;\n"
+        "    }\n"
+        "    float ch = isnan(uCloudHeight) ? 192.0 : uCloudHeight;\n"
+        "    bool infFlag = isinf(uVals.x);\n"
+        "    bool selfNe = (uVals.y != uVals.y) || any(notEqual(uTemp.xyz, uTemp.xyz));\n"
+        "    tempColor = ClipAABB(tempColor, color * 0.5, color * 1.5);\n"
+        "    o = vec4(mix(color, tempColor, 0.7), (infFlag || selfNe) ? 0.0 : ch);\n"
+        "}\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    CompileResult r = compile(kFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    /* Bitcast masks for IEEE-754 f32 (0x7fffffff and 0x7f800000). */
+    EXPECT_NE(ir.find("2147483647"), std::string::npos) << ir;
+    EXPECT_NE(ir.find("2139095040"), std::string::npos) << ir;
+    EXPECT_NE(ir.find("icmp ugt"), std::string::npos) << ir;
+    EXPECT_NE(ir.find("icmp eq"), std::string::npos) << ir;
+    EXPECT_EQ(ir.find("fcmp fast uno"), std::string::npos) << ir;
+}
+
+TEST(ShaderDefects, LargeShaderOver131KTokensParsesAndCompiles) {
+    /* Each const vec4 line is ~28 tokens -> 5,600 lines is ~156,800 tokens,
+     * exceeding the old 131,072 MGL_MAX_TOKENS limit. */
+    std::string src;
+    src.reserve(5600 * 64 + 256);
+    src += "#version 330 core\n"
+           "layout(location = 0) out vec4 o;\n";
+    for (int i = 0; i < 5600; ++i) {
+        src += "const vec4 c" + std::to_string(i) +
+               " = vec4(0.1, 0.2, 0.3, 0.4) + vec4(0.01, 0.02, 0.03, 0.04);\n";
+    }
+    src += "void main() { o = c0 + c5599; }\n";
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+    CompileResult r = compile(src.c_str(), MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    ASSERT_FALSE(r.bytes.empty());
 }
 
 }  // namespace

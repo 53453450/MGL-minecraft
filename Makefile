@@ -1586,6 +1586,30 @@ $(build_dir)/test_mglair: test_legacy_compat/test_mglair.mm \
 test-mglair: $(build_dir)/test_mglair
 	$(build_dir)/test_mglair
 
+$(build_dir)/test_air_shader_defects: test_legacy_compat/test_air_shader_defects.mm \
+	MGL/include/mgl_air_codegen.h \
+	MGL/src/compiler/mgl_air_backend.cpp MGL/src/compiler/air_fragment.cpp MGL/src/compiler/air_tess.cpp MGL/src/compiler/air_intrinsics.cpp MGL/src/compiler/air_resources.cpp MGL/src/compiler/air_calls.cpp MGL/src/compiler/air_expr.cpp MGL/src/compiler/air_module.cpp MGL/src/compiler/air_metadata.cpp MGL/src/compiler/mgl_air_sparse_residency.cpp MGL/src/compiler/mgl_air_expr_support.cpp MGL/src/compiler/mgl_air_type.cpp MGL/src/compiler/mgl_air_resource.cpp MGL/src/compiler/mgl_air_math.cpp MGL/src/compiler/mgl_air_varsym.cpp MGL/src/lowering/mgl_raster_orientation_plan.c MGL/src/compiler/mgl_air_matrix.cpp MGL/src/compiler/mgl_air_stmt.cpp MGL/src/compiler/mgl_metallib_writer.cpp MGL/src/compiler/mgl_air_target.cpp \
+	MGL/src/frontend/mgl_legacy_compat.c MGL/include/mgl_legacy_compat.h \
+	MGL/src/compiler/mgl_frontend_session.c MGL/include/mgl_frontend_session.h \
+	MGL/src/compiler/mgl_air_reflect.c MGL/src/compiler/mgl_buffer_layout.c MGL/src/compiler/mgl_glsl_sema.c \
+	MGL/src/compiler/mgl_glsl_cpp.c MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c \
+	MGL/src/compiler/mgl_ir.c MGL/src/platform/mgl_env_flag.c \
+	$(build_dir)/mcrepro_platform/mgl_env_flags.o
+	$(LLVM_CXX) -x objective-c++ -fobjc-arc -gfull -O0 $(LLVM_CXXFLAGS) $(LLVM_LDFLAGS) \
+		-framework Cocoa -framework Foundation -framework Metal \
+		test_legacy_compat/test_air_shader_defects.mm \
+		MGL/src/compiler/mgl_air_backend.cpp MGL/src/compiler/air_fragment.cpp MGL/src/compiler/air_tess.cpp MGL/src/compiler/air_intrinsics.cpp MGL/src/compiler/air_resources.cpp MGL/src/compiler/air_calls.cpp MGL/src/compiler/air_expr.cpp MGL/src/compiler/air_module.cpp MGL/src/compiler/air_metadata.cpp MGL/src/compiler/mgl_air_sparse_residency.cpp MGL/src/compiler/mgl_air_expr_support.cpp MGL/src/compiler/mgl_air_type.cpp MGL/src/compiler/mgl_air_resource.cpp MGL/src/compiler/mgl_air_math.cpp MGL/src/compiler/mgl_air_varsym.cpp MGL/src/lowering/mgl_raster_orientation_plan.c MGL/src/compiler/mgl_air_matrix.cpp MGL/src/compiler/mgl_air_stmt.cpp MGL/src/compiler/mgl_metallib_writer.cpp MGL/src/compiler/mgl_air_target.cpp \
+		MGL/src/frontend/mgl_legacy_compat.c \
+		MGL/src/compiler/mgl_frontend_session.c \
+		MGL/src/compiler/mgl_air_reflect.c MGL/src/compiler/mgl_buffer_layout.c MGL/src/compiler/mgl_glsl_sema.c \
+		MGL/src/compiler/mgl_glsl_cpp.c MGL/src/compiler/mgl_glsl_parser.c MGL/src/compiler/mgl_glsl_lexer.c \
+		MGL/src/compiler/mgl_ir.c MGL/src/platform/mgl_env_flag.c \
+		-x none $(build_dir)/mcrepro_platform/mgl_env_flags.o \
+		-o $@
+
+test-air-shader-defects: $(build_dir)/test_air_shader_defects
+	MGL_AIR_VERIFY=1 MGL_AIR_VERIFY_FAIL=1 $(build_dir)/test_air_shader_defects
+
 # MC-style shader repro: anonymous std140 UBO blocks + samplers through the
 # AIR backend.  C sources build as C (they are not valid C++).
 MCREPRO_CSRC := MGL/src/compiler/mgl_air_reflect.c MGL/src/compiler/mgl_buffer_layout.c MGL/src/compiler/mgl_glsl_sema.c \
@@ -1753,7 +1777,7 @@ $(build_dir)/test_mglair_gtest: test_legacy_compat/test_mglair_gtest.cpp \
 		-x none $(build_dir)/mcrepro_platform/mgl_env_flags.o $(GTEST_LIBS) -o $@
 
 test-mglair-gtest: $(build_dir)/test_mglair_gtest
-	$(build_dir)/test_mglair_gtest
+	MGL_AIR_VERIFY=1 $(build_dir)/test_mglair_gtest
 
 # Standalone test targets may be the first target invoked after `make clean`;
 # keep their output directory an explicit prerequisite instead of relying on a
@@ -1766,6 +1790,7 @@ $(build_dir)/test_mgllex \
 $(build_dir)/test_mglparse \
 $(build_dir)/test_mglsema \
 $(build_dir)/test_mglair \
+$(build_dir)/test_air_shader_defects \
 $(build_dir)/test_mcrepro \
 $(build_dir)/test_metalcpp_smoke \
 $(build_dir)/test_mglair_gtest \
@@ -1786,6 +1811,7 @@ test-frontends:
 test-air:
 	$(MAKE) build_dir=$(build_dir) test-air-expr-support
 	$(MAKE) build_dir=$(build_dir) test-mglair
+	$(MAKE) build_dir=$(build_dir) test-air-shader-defects
 	$(MAKE) build_dir=$(build_dir) test-mglair-gtest
 	$(MAKE) build_dir=$(build_dir) test-mcrepro
 	$(MAKE) build_dir=$(build_dir) test-metalcpp
@@ -1839,7 +1865,7 @@ test-all:
 	test-buffer-plan test-reference-query test-per-vertex-signature test-render-pass-clear-plan \
 	test-render-pass-load-store test-blit-plan test-render-pass-attachment-plan test-texture-plan test-raster-orientation-plan test-buffer-layout test-buffer-slots test-clear-stage-compile-state \
 	test-legacy-compat test-mglir test-mgl-air-type test-mgllex test-mglparse test-mglsema \
-	test-mglair test-mglair-gtest test-mcrepro test-metalcpp test-air-loader-cache test-frontends \
+	test-mglair test-air-shader-defects test-mglair-gtest test-mcrepro test-metalcpp test-air-loader-cache test-frontends \
 	test-air test-all gtest test-regression-update verify-gl-api test-es-smoke \
 	test-architecture-gates test-sampler-backend test-compile-plan \
 	test-state-invariants test-arch-layer-gates test-context-handoff \
