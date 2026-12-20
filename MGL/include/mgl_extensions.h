@@ -1,7 +1,7 @@
 #ifndef mgl_extensions_h
 #define mgl_extensions_h
 
-#define MGL_NUM_EXTENSIONS 146
+#define MGL_NUM_EXTENSIONS 147
 
 extern const char *const kMglExtensions[MGL_NUM_EXTENSIONS];
 

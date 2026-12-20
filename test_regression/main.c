@@ -33586,6 +33586,7 @@ static int test_extension_entrypoints_and_dedup(unsigned char *pixels,
     }
     const char **seen = (const char **)calloc((size_t)num_ext, sizeof(const char *));
     if (!seen) return 1;
+    int has_draw_buffers_blend = 0;
     for (GLint i = 0; i < num_ext; i++) {
         const char *name = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i);
         if (!name || !name[0]) {
@@ -33593,6 +33594,8 @@ static int test_extension_entrypoints_and_dedup(unsigned char *pixels,
             fail = 1;
             break;
         }
+        if (strcmp(name, "GL_ARB_draw_buffers_blend") == 0)
+            has_draw_buffers_blend = 1;
         for (GLint j = 0; j < i; j++) {
             if (strcmp(seen[j], name) == 0) {
                 fprintf(stderr, "ext_entrypoints: duplicate extension %s (%d vs %d)\n", name, j, i);
@@ -33603,6 +33606,81 @@ static int test_extension_entrypoints_and_dedup(unsigned char *pixels,
         seen[i] = name;
     }
     free(seen);
+    if (!has_draw_buffers_blend) {
+        fprintf(stderr, "ext_entrypoints: missing GL_ARB_draw_buffers_blend\n");
+        fail = 1;
+    }
+
+    /* 2b. GL_ARB_draw_buffers_blend */
+    {
+        extern void glBlendEquationiARB(GLuint buf, GLenum mode);
+        extern void glBlendEquationSeparateiARB(GLuint buf, GLenum modeRGB, GLenum modeAlpha);
+        extern void glBlendFunciARB(GLuint buf, GLenum src, GLenum dst);
+        extern void glBlendFuncSeparateiARB(GLuint buf, GLenum srcRGB, GLenum dstRGB,
+                                            GLenum srcAlpha, GLenum dstAlpha);
+
+        GLint orig_eq_rgb = 0, orig_eq_a = 0;
+        GLint orig_src_rgb = 0, orig_dst_rgb = 0, orig_src_a = 0, orig_dst_a = 0;
+        glGetIntegeri_v(GL_BLEND_EQUATION_RGB, 1, &orig_eq_rgb);
+        glGetIntegeri_v(GL_BLEND_EQUATION_ALPHA, 1, &orig_eq_a);
+        glGetIntegeri_v(GL_BLEND_SRC_RGB, 1, &orig_src_rgb);
+        glGetIntegeri_v(GL_BLEND_DST_RGB, 1, &orig_dst_rgb);
+        glGetIntegeri_v(GL_BLEND_SRC_ALPHA, 1, &orig_src_a);
+        glGetIntegeri_v(GL_BLEND_DST_ALPHA, 1, &orig_dst_a);
+
+        GLint v = 0;
+        glBlendEquationiARB(1, GL_MAX);
+        glGetIntegeri_v(GL_BLEND_EQUATION_RGB, 1, &v);
+        if (v != GL_MAX) {
+            fprintf(stderr, "ext_entrypoints: BlendEquationiARB RGB got=0x%x want=GL_MAX\n", (unsigned)v);
+            fail = 1;
+        }
+        glGetIntegeri_v(GL_BLEND_EQUATION_ALPHA, 1, &v);
+        if (v != GL_MAX) {
+            fprintf(stderr, "ext_entrypoints: BlendEquationiARB Alpha got=0x%x want=GL_MAX\n", (unsigned)v);
+            fail = 1;
+        }
+
+        glBlendEquationSeparateiARB(1, GL_FUNC_SUBTRACT, GL_FUNC_REVERSE_SUBTRACT);
+        glGetIntegeri_v(GL_BLEND_EQUATION_RGB, 1, &v);
+        if (v != GL_FUNC_SUBTRACT) {
+            fprintf(stderr, "ext_entrypoints: BlendEquationSeparateiARB RGB got=0x%x\n", (unsigned)v);
+            fail = 1;
+        }
+        glGetIntegeri_v(GL_BLEND_EQUATION_ALPHA, 1, &v);
+        if (v != GL_FUNC_REVERSE_SUBTRACT) {
+            fprintf(stderr, "ext_entrypoints: BlendEquationSeparateiARB Alpha got=0x%x\n", (unsigned)v);
+            fail = 1;
+        }
+
+        glBlendFunciARB(1, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glGetIntegeri_v(GL_BLEND_SRC_RGB, 1, &v);
+        if (v != GL_SRC_ALPHA) {
+            fprintf(stderr, "ext_entrypoints: BlendFunciARB srcRGB got=0x%x\n", (unsigned)v);
+            fail = 1;
+        }
+        glGetIntegeri_v(GL_BLEND_DST_ALPHA, 1, &v);
+        if (v != GL_ONE_MINUS_SRC_ALPHA) {
+            fprintf(stderr, "ext_entrypoints: BlendFunciARB dstAlpha got=0x%x\n", (unsigned)v);
+            fail = 1;
+        }
+
+        glBlendFuncSeparateiARB(1, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_SRC_ALPHA, GL_ONE);
+        GLint sr = 0, dr = 0, sa = 0, da = 0;
+        glGetIntegeri_v(GL_BLEND_SRC_RGB, 1, &sr);
+        glGetIntegeri_v(GL_BLEND_DST_RGB, 1, &dr);
+        glGetIntegeri_v(GL_BLEND_SRC_ALPHA, 1, &sa);
+        glGetIntegeri_v(GL_BLEND_DST_ALPHA, 1, &da);
+        if (sr != GL_ONE || dr != GL_ONE_MINUS_SRC_ALPHA || sa != GL_SRC_ALPHA || da != GL_ONE) {
+            fprintf(stderr, "ext_entrypoints: BlendFuncSeparateiARB mismatch (%x,%x,%x,%x)\n",
+                    (unsigned)sr, (unsigned)dr, (unsigned)sa, (unsigned)da);
+            fail = 1;
+        }
+
+        glBlendEquationSeparateiARB(1, (GLenum)orig_eq_rgb, (GLenum)orig_eq_a);
+        glBlendFuncSeparateiARB(1, (GLenum)orig_src_rgb, (GLenum)orig_dst_rgb,
+                                (GLenum)orig_src_a, (GLenum)orig_dst_a);
+    }
 
     /* 2. GL_ARB_draw_buffers / GL_ARB_debug_output / GL_EXT_texture_integer */
     {

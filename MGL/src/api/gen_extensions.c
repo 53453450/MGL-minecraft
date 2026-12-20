@@ -28,6 +28,7 @@ const char *const kMglExtensions[MGL_NUM_EXTENSIONS] = {
     "GL_ARB_gpu_shader_int64",
     "GL_ARB_shader_ballot",
     "GL_ARB_draw_buffers",
+    "GL_ARB_draw_buffers_blend",
     "GL_ARB_debug_output",
     "GL_KHR_debug",
     "GL_ARB_texture_buffer_object",

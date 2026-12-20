@@ -6531,6 +6531,26 @@ void glDrawBuffersARB(GLsizei n, const GLenum *bufs)
     glDrawBuffers(n, bufs);
 }
 
+void glBlendEquationiARB(GLuint buf, GLenum mode)
+{
+    glBlendEquationi(buf, mode);
+}
+
+void glBlendEquationSeparateiARB(GLuint buf, GLenum modeRGB, GLenum modeAlpha)
+{
+    glBlendEquationSeparatei(buf, modeRGB, modeAlpha);
+}
+
+void glBlendFunciARB(GLuint buf, GLenum src, GLenum dst)
+{
+    glBlendFunci(buf, src, dst);
+}
+
+void glBlendFuncSeparateiARB(GLuint buf, GLenum srcRGB, GLenum dstRGB, GLenum srcAlpha, GLenum dstAlpha)
+{
+    glBlendFuncSeparatei(buf, srcRGB, dstRGB, srcAlpha, dstAlpha);
+}
+
 void glDebugMessageControlARB(GLenum source, GLenum type, GLenum severity, GLsizei count, const GLuint *ids, GLboolean enabled)
 {
     glDebugMessageControl(source, type, severity, count, ids, enabled);
