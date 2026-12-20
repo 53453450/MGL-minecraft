@@ -23190,19 +23190,24 @@ static int test_glsl_nondecimal_literals(unsigned char *pixels, const char *out_
         }
     }
     {
-        static const char *bad =
+        GLint max_units = 0;
+        glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &max_units);
+        char bad[256];
+        snprintf(bad, sizeof(bad),
             "#version 450 core\n"
-            "layout(binding = 80) uniform sampler2D s;\n"
+            "layout(binding = %d) uniform sampler2D s;\n"
             "layout(location = 0) out vec4 frag;\n"
-            "void main() { frag = vec4(0.0); }\n";
+            "void main() { frag = vec4(0.0); }\n",
+            max_units);
+        const char *src = bad;
         GLuint sh = glCreateShader(GL_FRAGMENT_SHADER);
-        glShaderSource(sh, 1, &bad, NULL);
+        glShaderSource(sh, 1, &src, NULL);
         glCompileShader(sh);
         GLint ok = 1;
         glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
         glDeleteShader(sh);
         if (ok) {
-            fprintf(stderr, "glsl_nondecimal_literals: binding=80 compiled\n");
+            fprintf(stderr, "glsl_nondecimal_literals: binding=%d compiled\n", max_units);
             return 1;
         }
     }

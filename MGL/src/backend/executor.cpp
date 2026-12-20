@@ -144,12 +144,25 @@ struct MGLExecutor {
                 : 0u;
             if (sig_val > 0u) {
                 if (sig_val > last_cb_signal_val) last_cb_signal_val = sig_val;
-                if (memory_pool) {
-                    mglMemoryPoolMarkRingFence(memory_pool, sig_val);
-                }
             }
         }
         pending_fence_tickets.clear();
+    }
+
+    static uint32_t activeColorAttachmentMask(const MGLBlockFramebuffer* fb) {
+        if (!fb || fb->is_default_fbo) return 0u;
+        if (fb->draw_buffer_count == 0u) return fb->color_attachment_mask;
+        uint32_t mask = 0u;
+        const uint32_t n = fb->draw_buffer_count < MGL_ABI_MAX_COLOR_ATTACHMENTS
+            ? fb->draw_buffer_count : MGL_ABI_MAX_COLOR_ATTACHMENTS;
+        for (uint32_t slot = 0u; slot < n; ++slot) {
+            const uint8_t att = fb->draw_buffers[slot];
+            if (att < MGL_ABI_MAX_COLOR_ATTACHMENTS &&
+                (fb->color_attachment_mask & (1u << att)) != 0u) {
+                mask |= (1u << att);
+            }
+        }
+        return mask;
     }
 
     static bool isClearDeferrable(const MGLBlockFramebuffer* fb,
@@ -477,12 +490,13 @@ struct MGLExecutor {
             }
             return false;
         }
+        const uint32_t active_mask = activeColorAttachmentMask(fb);
         /* First materialize any color clear whose sRGB/linear view mode differs
          * from `fb`'s color attachment view mode. */
-        materializePendingClearsMatching([fb](const PendingAttachmentClear& pc) {
+        materializePendingClearsMatching([fb, active_mask](const PendingAttachmentClear& pc) {
             if (pc.aspect != 0u) return false;
             for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
-                if ((fb->color_attachment_mask & (1u << ci)) == 0u) continue;
+                if ((active_mask & (1u << ci)) == 0u) continue;
                 if (fb->color[ci].texture_id == pc.tex_id &&
                     fb->color[ci].level == pc.level &&
                     fb->color[ci].layer == pc.layer &&
@@ -516,7 +530,7 @@ struct MGLExecutor {
         };
 
         for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
-            if ((fb->color_attachment_mask & (1u << ci)) == 0u) continue;
+            if ((active_mask & (1u << ci)) == 0u) continue;
             if (fb->color[ci].texture_id == MGL_RESOURCE_ID_INVALID ||
                 fb->color[ci].layered) continue;
             PendingAttachmentClear pc{};
@@ -993,10 +1007,11 @@ struct MGLExecutor {
                 act.need_end_pass = true;
             }
             if (!act.need_end_pass && !pending_clears.empty() && fb_data && !fb_data->is_default_fbo) {
+                const uint32_t active_mask = activeColorAttachmentMask(fb_data);
                 for (const PendingAttachmentClear& pc : pending_clears) {
                     if (pc.aspect == 0u) {
                         for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
-                            if ((fb_data->color_attachment_mask & (1u << ci)) != 0u &&
+                            if ((active_mask & (1u << ci)) != 0u &&
                                 fb_data->color[ci].texture_id == pc.tex_id) {
                                 act.need_end_pass = true;
                                 break;
@@ -3014,9 +3029,6 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                 if (sig_val > exec->last_cb_signal_val) {
                                     exec->last_cb_signal_val = sig_val;
                                 }
-                                if (exec->memory_pool) {
-                                    mglMemoryPoolMarkRingFence(exec->memory_pool, sig_val);
-                                }
                             }
                         }
                         exec->stats.timeline_signals++;
@@ -3042,9 +3054,6 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         sig_val > exec->last_cb_signal_val) {
                         mglTimelineEncodeSignal(exec->timeline, exec->current_cb, sig_val);
                         exec->last_cb_signal_val = sig_val;
-                    }
-                    if (exec->memory_pool && sig_val > 0u) {
-                        mglMemoryPoolMarkRingFence(exec->memory_pool, sig_val);
                     }
                     exec->stats.timeline_signals++;
                     break;

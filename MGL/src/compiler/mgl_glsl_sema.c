@@ -46,8 +46,8 @@
  * Keep the two in sync. */
 #define MGL_SEMA_MAX_ATOMIC_COUNTER_BUFFER_SIZE 16384u
 #define MGL_SEMA_MAX_PATCH_VERTICES 32u
-/* Must match glm_params.c advertised GL_MAX_* for layout(binding) range. */
-#define MGL_SEMA_MAX_COMBINED_TEXTURE_IMAGE_UNITS 80u
+/* Must match glm_limits.h TEXTURE_UNITS / glm_params.c advertised GL_MAX_* for layout(binding) range. */
+#define MGL_SEMA_MAX_COMBINED_TEXTURE_IMAGE_UNITS 128u
 #define MGL_SEMA_MAX_IMAGE_UNITS 16u
 /* Must match glm_context.c GL_MAX_COMPUTE_WORK_GROUP_SIZE. */
 #define MGL_SEMA_MAX_COMPUTE_WORK_GROUP_SIZE_X 1024
