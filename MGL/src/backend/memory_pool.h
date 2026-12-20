@@ -62,9 +62,35 @@ bool mglMemoryPoolAllocUpload(MGLMemoryPool *pool,
                               MGLTimelineValue current_timeline,
                               MGLUploadSlice *out_slice);
 
+bool mglMemoryPoolAllocUploadEx(MGLMemoryPool *pool,
+                                uint64_t size,
+                                uint64_t align,
+                                MGLTimelineValue current_timeline,
+                                bool retire_overflow_on_pool,
+                                MGLUploadSlice *out_slice);
+
+/* Return the current monotonic logical cursor for the main upload ring. */
+uint64_t mglMemoryPoolGetUploadCursor(const MGLMemoryPool *pool);
+
+/* Record that all main upload-ring bytes allocated up to `end_cursor` are
+ * referenced by `timeline_value` (call at command-buffer commit boundary). */
+void mglMemoryPoolMarkRingFenceAt(MGLMemoryPool *pool,
+                                  MGLTimelineValue timeline_value,
+                                  uint64_t end_cursor);
+
 /* Record that all upload ring bytes allocated up to now are referenced by
  * `timeline_value` (call at command-buffer commit boundary). */
 void mglMemoryPoolMarkRingFence(MGLMemoryPool *pool, MGLTimelineValue timeline_value);
+
+/* Dedicated upload ring for encode-thread-local allocations (e.g. emulated
+ * index expansion) so they never interleave with main-thread upload slices. */
+bool mglMemoryPoolAllocEncodeUpload(MGLMemoryPool *pool,
+                                    uint64_t size,
+                                    uint64_t align,
+                                    MGLTimelineValue current_timeline,
+                                    MGLUploadSlice *out_slice);
+void mglMemoryPoolMarkEncodeRingFence(MGLMemoryPool *pool,
+                                      MGLTimelineValue timeline_value);
 
 /* Acquire a pooled buffer (Shared if `pin_shared || cpu_accessible`, else Private). */
 bool mglMemoryPoolAcquireBuffer(MGLMemoryPool *pool,

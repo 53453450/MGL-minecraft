@@ -79,6 +79,8 @@ static MGLPacketChunk *mglRecorderAcquireChunk(MGLRecorder *rec)
     }
     chunk->packet_count = 0u;
     chunk->payload_used = 0u;
+    chunk->upload_ring_cursor = 0u;
+    chunk->overflow_token = 0u;
     chunk->next_free = NULL;
     chunk->pool = rec->pool;
     return chunk;
@@ -118,12 +120,56 @@ void mglRecorderSetOwnedDrain(MGLRecorder *rec,
     rec->owned_drain_user = owned_drain_user;
 }
 
+void mglRecorderSetUploadStampFn(MGLRecorder *rec,
+                                 MGLRecorderUploadStampFn fn,
+                                 void *user)
+{
+    if (!rec) return;
+    rec->upload_stamp_fn = fn;
+    rec->upload_stamp_user = user;
+}
+
+static void mglRecorderStampActive(MGLRecorder *rec)
+{
+    if (!rec || !rec->active || !rec->upload_stamp_fn || rec->batch_depth != 0u) {
+        return;
+    }
+    uint64_t ring_cursor = 0u;
+    uint64_t overflow_token = 0u;
+    rec->upload_stamp_fn(rec->upload_stamp_user, &ring_cursor, &overflow_token);
+    if (ring_cursor > rec->active->upload_ring_cursor) {
+        rec->active->upload_ring_cursor = ring_cursor;
+    }
+    if (overflow_token > rec->active->overflow_token) {
+        rec->active->overflow_token = overflow_token;
+    }
+}
+
+void mglRecorderBeginBatch(MGLRecorder *rec)
+{
+    if (!rec) return;
+    rec->batch_depth++;
+}
+
+void mglRecorderEndBatch(MGLRecorder *rec)
+{
+    if (!rec) return;
+    if (rec->batch_depth > 0u) {
+        rec->batch_depth--;
+        if (rec->batch_depth == 0u) {
+            mglRecorderStampActive(rec);
+        }
+    }
+}
+
 void mglRecorderRecycleChunk(MGLRecorder *rec, MGLPacketChunk *chunk)
 {
     if (!chunk) return;
     mglRecorderReleaseChunkSVs(chunk->pool ? chunk->pool : (rec ? rec->pool : NULL), chunk);
     chunk->packet_count = 0u;
     chunk->payload_used = 0u;
+    chunk->upload_ring_cursor = 0u;
+    chunk->overflow_token = 0u;
     chunk->next_free = NULL;
     if (!rec) {
         free(chunk);
@@ -181,6 +227,8 @@ void mglRecorderFlush(MGLRecorder *rec)
     mglRecorderReleaseChunkSVs(rec->pool, rec->active);
     rec->active->packet_count = 0u;
     rec->active->payload_used = 0u;
+    rec->active->upload_ring_cursor = 0u;
+    rec->active->overflow_token = 0u;
     rec->total_flushes++;
 }
 
@@ -216,6 +264,7 @@ int mglRecorderPush(MGLRecorder *rec,
         : NULL;
     mglRecorderRetainSVDelta(rec->pool, &copy.sv, prev_sv);
     rec->active->packets[rec->active->packet_count++] = copy;
+    mglRecorderStampActive(rec);
     rec->total_packets++;
 
     if (rec->immediate_flush || rec->active->packet_count >= rec->kick_threshold) {
@@ -293,9 +342,11 @@ int mglRecPushMultiDraw(MGLRecorder *rec,
     if (draw_count == 0u) return 0;
     const uint32_t max_items_per_chunk =
         MGL_REC_CHUNK_PAYLOAD_BYTES / (uint32_t)sizeof(MGLPayloadMultiDraw);
+    mglRecorderBeginBatch(rec);
     MGLStateVector sv =
         mglFePublishStateVector(fe, rec->pool, MGL_REC_DRAW_BLOCKS_MASK);
     uint32_t offset = 0u;
+    int rc = 0;
     while (offset < draw_count) {
         uint32_t batch = draw_count - offset;
         if (batch > max_items_per_chunk) {
@@ -311,11 +362,13 @@ int mglRecPushMultiDraw(MGLRecorder *rec,
         pkt.u.multi.stride = (uint32_t)sizeof(MGLPayloadMultiDraw);
         if (mglRecorderPush(rec, &pkt, items + offset,
                             batch * (uint32_t)sizeof(MGLPayloadMultiDraw)) != 0) {
-            return -1;
+            rc = -1;
+            break;
         }
         offset += batch;
     }
-    return 0;
+    mglRecorderEndBatch(rec);
+    return rc;
 }
 
 int mglRecPushMultiDrawIndexed(MGLRecorder *rec,
@@ -330,9 +383,11 @@ int mglRecPushMultiDrawIndexed(MGLRecorder *rec,
     if (draw_count == 0u) return 0;
     const uint32_t max_items_per_chunk =
         MGL_REC_CHUNK_PAYLOAD_BYTES / (uint32_t)sizeof(MGLPayloadMultiDrawIndexed);
+    mglRecorderBeginBatch(rec);
     MGLStateVector sv =
         mglFePublishStateVector(fe, rec->pool, MGL_REC_DRAW_BLOCKS_MASK);
     uint32_t offset = 0u;
+    int rc = 0;
     while (offset < draw_count) {
         uint32_t batch = draw_count - offset;
         if (batch > max_items_per_chunk) {
@@ -349,11 +404,13 @@ int mglRecPushMultiDrawIndexed(MGLRecorder *rec,
         pkt.u.multi.stride = (uint32_t)sizeof(MGLPayloadMultiDrawIndexed);
         if (mglRecorderPush(rec, &pkt, items + offset,
                             batch * (uint32_t)sizeof(MGLPayloadMultiDrawIndexed)) != 0) {
-            return -1;
+            rc = -1;
+            break;
         }
         offset += batch;
     }
-    return 0;
+    mglRecorderEndBatch(rec);
+    return rc;
 }
 
 int mglRecPushDrawIndirectWithId(MGLRecorder *rec,

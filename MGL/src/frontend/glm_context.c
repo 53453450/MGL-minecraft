@@ -84,6 +84,14 @@ static void mglContextReleaseOwnedChunk(void *chunk_handle, void *user)
     mglRecorderRecycleChunk(rec, chunk);
 }
 
+static void mglContextSampleUploadWatermarks(void *user,
+                                             uint64_t *out_ring_cursor,
+                                             uint64_t *out_overflow_token)
+{
+    (void)user;
+    mglRenderGetUploadWatermarks(out_ring_cursor, out_overflow_token);
+}
+
 static bool mglContextChunkDrainOwned(void *user,
                                         MGLPacketChunk *chunk,
                                         MGLBlockPool *pool)
@@ -92,16 +100,18 @@ static bool mglContextChunkDrainOwned(void *user,
     if (!chunk || chunk->packet_count == 0u) {
         return false;
     }
-    (void)mglRenderSubmitPackets(chunk->packets,
-                                   chunk->packet_count,
-                                   chunk->payload_used > 0u ? chunk->payload : NULL,
-                                   chunk->payload_used,
-                                   mglContextBlockLookup,
-                                   pool,
-                                   chunk,
-                                   mglContextReleaseOwnedChunk,
-                                   ctx ? ctx->fe_recorder : NULL,
-                                   false);
+    (void)mglRenderSubmitPacketsWithWatermarks(chunk->packets,
+                                                chunk->packet_count,
+                                                chunk->payload_used > 0u ? chunk->payload : NULL,
+                                                chunk->payload_used,
+                                                mglContextBlockLookup,
+                                                pool,
+                                                chunk,
+                                                mglContextReleaseOwnedChunk,
+                                                ctx ? ctx->fe_recorder : NULL,
+                                                false,
+                                                chunk->upload_ring_cursor,
+                                                chunk->overflow_token);
     return true;
 }
 
@@ -765,6 +775,7 @@ GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
                                          mglRenderImmediateFlushEnabled());
     if (ctx->fe_recorder) {
         mglRecorderSetOwnedDrain(ctx->fe_recorder, mglContextChunkDrainOwned, ctx);
+        mglRecorderSetUploadStampFn(ctx->fe_recorder, mglContextSampleUploadWatermarks, NULL);
     }
     
     _ctx = save;

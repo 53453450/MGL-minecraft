@@ -26,6 +26,7 @@ typedef struct MGLEncodeWorkItem {
     MGLEncodeChunkReleaseFn release_fn;
     void                   *release_user;
     uint64_t                seq;
+    uint64_t                upload_ring_cursor;
     bool                    commit_after;
 } MGLEncodeWorkItem;
 
@@ -39,6 +40,7 @@ typedef struct MGLEncodeThreadStats {
     uint64_t chunks_submitted;
     uint64_t chunks_encoded;
     uint64_t chunks_completed;
+    uint64_t encoded_ring_cursor;
     uint64_t kicks;
     uint64_t commits;
     uint64_t backpressure_waits;

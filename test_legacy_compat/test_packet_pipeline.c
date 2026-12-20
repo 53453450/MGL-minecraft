@@ -18,6 +18,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Dry-run timeline stubs so test_packet_pipeline links with zero Metal frameworks. */
@@ -87,6 +88,78 @@ static void test_memory_pool(void) {
     mglMemoryPoolDestroy(mp);
     mglRetireQueueDestroy(rq);
     printf("  [PASS] memory_pool (ring wrap/overflow/reclaim + size-class recycle)\n");
+}
+
+static void test_memory_pool_cursors_and_encode_ring(void) {
+    MGLRetireQueue *rq = mglRetireQueueCreate();
+    assert(rq != NULL);
+
+    /* 1. Zero-byte fence on a full ring must NOT falsely free live bytes. */
+    MGLMemoryPool *mp = mglMemoryPoolCreate(NULL, 4096, rq);
+    assert(mp != NULL);
+    mglMemoryPoolMarkRingFenceAt(mp, 1, 0);
+    MGLUploadSlice full1, ov1;
+    assert(mglMemoryPoolAllocUploadEx(mp, 4096, 16, 2, false, &full1));
+    assert(!full1.is_overflow && full1.offset == 0);
+    const uint64_t cur_full = mglMemoryPoolGetUploadCursor(mp);
+    assert(cur_full == 4096);
+    memset(full1.cpu_ptr, 0x5A, 4096);
+
+    /* Reclaiming tl=1 (fenced at cursor 0) leaves [0..4096) live -> must overflow. */
+    mglMemoryPoolReclaim(mp, 1);
+    assert(mglMemoryPoolAllocUploadEx(mp, 256, 16, 3, false, &ov1));
+    assert(ov1.is_overflow && ov1.cpu_ptr != NULL);
+    /* Caller owns overflow when retire_overflow_on_pool == false. */
+    assert(mglRetireQueuePendingCount(rq) == 0);
+    free(ov1.cpu_ptr);
+
+    /* Fence up to cur_full, reclaim, and verify ring is reusable again. */
+    mglMemoryPoolMarkRingFenceAt(mp, 2, cur_full);
+    mglMemoryPoolReclaim(mp, 2);
+    MGLUploadSlice after_full;
+    assert(mglMemoryPoolAllocUploadEx(mp, 4096, 16, 4, true, &after_full));
+    assert(!after_full.is_overflow && after_full.offset == 0);
+    mglMemoryPoolMarkRingFenceAt(mp, 3, mglMemoryPoolGetUploadCursor(mp));
+    mglMemoryPoolReclaim(mp, 3);
+
+    /* 2. Partial cursor fence precision: reclaim S1 without overwriting live S2. */
+    MGLUploadSlice s1, s2, s3, s4;
+    assert(mglMemoryPoolAllocUploadEx(mp, 2048, 16, 4, true, &s1));
+    assert(!s1.is_overflow && s1.offset == 0);
+    const uint64_t c1 = mglMemoryPoolGetUploadCursor(mp);
+    memset(s1.cpu_ptr, 0x11, 2048);
+
+    assert(mglMemoryPoolAllocUploadEx(mp, 2048, 16, 5, true, &s2));
+    assert(!s2.is_overflow && s2.offset == 2048);
+    const uint64_t c2 = mglMemoryPoolGetUploadCursor(mp);
+    memset(s2.cpu_ptr, 0x22, 2048);
+
+    mglMemoryPoolMarkRingFenceAt(mp, 4, c1);
+    mglMemoryPoolReclaim(mp, 4);
+
+    /* S1's 2048 bytes are free, S2's [2048..4096) are still live. */
+    assert(mglMemoryPoolAllocUploadEx(mp, 2048, 16, 6, true, &s3));
+    assert(!s3.is_overflow && s3.offset == 0);
+    memset(s3.cpu_ptr, 0x33, 2048);
+    /* S2 must be untouched! */
+    for (size_t i = 0; i < 2048; ++i) {
+        assert(s2.cpu_ptr[i] == 0x22);
+    }
+    /* Ring is full again (S2 + S3) -> s4 must overflow. */
+    assert(mglMemoryPoolAllocUploadEx(mp, 64, 16, 7, true, &s4));
+    assert(s4.is_overflow);
+
+    /* Fence S2 (and S3), reclaim, verify encode ring is completely isolated. */
+    mglMemoryPoolMarkRingFenceAt(mp, 5, c2);
+    mglMemoryPoolReclaim(mp, 5);
+    MGLUploadSlice enc1;
+    assert(mglMemoryPoolAllocEncodeUpload(mp, 512, 16, 8, &enc1));
+    assert(!enc1.is_overflow && enc1.mtl_buffer != s1.mtl_buffer);
+    mglMemoryPoolMarkEncodeRingFence(mp, 8);
+
+    mglMemoryPoolDestroy(mp);
+    mglRetireQueueDestroy(rq);
+    printf("  [PASS] memory_pool_cursors_and_encode_ring (zero-byte fence, partial cursor, overflow ownership, encode isolation)\n");
 }
 
 static const void *pool_lookup_cb(const void *store, MGLBlockKind kind, MGLBlockId id) {
@@ -570,6 +643,7 @@ static void test_null_buffer_guards_and_dispatch_gz(void) {
 int main(void) {
     printf("=== test_packet_pipeline ===\n");
     test_memory_pool();
+    test_memory_pool_cursors_and_encode_ring();
     test_end_to_end_pipeline();
     test_extended_packets();
     test_null_buffer_guards_and_dispatch_gz();

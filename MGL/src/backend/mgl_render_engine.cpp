@@ -774,6 +774,61 @@ DeferredRetireQueue& engDeferredRetireQueue() {
     return *instance;
 }
 
+/* Overflow upload ResourceIds allocated before their referencing packet chunk
+ * has been submitted to the encode thread. Promoted into DeferredRetireQueue
+ * with the exact chunk seq once mglRenderSubmitPacketsWithWatermarks submits
+ * the chunk stamped with their token. */
+struct PendingOverflowRetireQueue {
+    std::mutex mutex;
+    std::atomic<uint64_t> next_token{0u};
+    std::vector<std::pair<uint64_t, uint32_t>> pending;
+
+    uint64_t push(uint32_t res_id) {
+        if (res_id == MGL_RESOURCE_ID_INVALID) return 0u;
+        std::lock_guard<std::mutex> lock(mutex);
+        const uint64_t token = next_token.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        pending.emplace_back(token, res_id);
+        return token;
+    }
+
+    uint64_t currentToken() const {
+        return next_token.load(std::memory_order_acquire);
+    }
+
+    void promoteUpTo(uint64_t max_token, uint64_t retire_seq, DeferredRetireQueue& dst) {
+        if (max_token == 0u) return;
+        std::vector<uint32_t> ready;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (pending.empty()) return;
+            size_t write = 0u;
+            for (size_t i = 0u; i < pending.size(); ++i) {
+                if (pending[i].first <= max_token) {
+                    ready.push_back(pending[i].second);
+                } else {
+                    if (write != i) pending[write] = pending[i];
+                    ++write;
+                }
+            }
+            pending.resize(write);
+        }
+        for (uint32_t rid : ready) {
+            dst.push(retire_seq, rid);
+        }
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex);
+        pending.clear();
+        next_token.store(0u, std::memory_order_release);
+    }
+};
+
+PendingOverflowRetireQueue& engPendingOverflowRetireQueue() {
+    static PendingOverflowRetireQueue* instance = new PendingOverflowRetireQueue();
+    return *instance;
+}
+
 struct EngineGenFenceEntry {
     uint64_t gen = 0u;
     uint64_t need_seq = 0u;
@@ -1517,12 +1572,13 @@ void engCommitCommandBuffer(void* user, void* mtl_cb) {
                 sig_val = 0u;
             }
         }
-        MGLMemoryPool* pool = (r && r->runtime) ? mglRuntimeMemoryPool(r->runtime) : nullptr;
-        if (pool && sig_val > 0u) {
-            mglMemoryPoolMarkRingFence(pool, sig_val);
-        }
         MGLEncodeThread* et = (r && r->runtime) ? mglRuntimeEncodeThread(r->runtime) : nullptr;
         const MGLEncodeThreadStats et_stats = et ? mglEncodeThreadGetStats(et) : MGLEncodeThreadStats{};
+        MGLMemoryPool* pool = (r && r->runtime) ? mglRuntimeMemoryPool(r->runtime) : nullptr;
+        if (pool && sig_val > 0u) {
+            mglMemoryPoolMarkRingFenceAt(pool, sig_val, et_stats.encoded_ring_cursor);
+            mglMemoryPoolMarkEncodeRingFence(pool, sig_val);
+        }
         const uint64_t ready_gen = engGenFenceQueue().prepareForCommit(
             et_stats.chunks_submitted, et_stats.chunks_encoded,
             g_async_encode.load(std::memory_order_acquire));
@@ -5749,7 +5805,7 @@ extern "C" void mglRenderPostDepthSnapshotEnd(void* depth_snap, void* stencil_sn
 static std::atomic<uint32_t> g_runtime_epoch{1u};
 
 constexpr uint64_t kFenceTicketBit = 1ull << 63;
-constexpr size_t kFenceTableSize = 1024u;
+constexpr size_t kFenceTableSize = 16384u;
 struct EngineFenceTicketSlot {
     std::atomic<uint64_t> ticket{0u};
     std::atomic<uint64_t> tl_val{0u};
@@ -5919,6 +5975,7 @@ void mglRenderEngineShutdownLocked(mgl::Renderer& renderer) {
     g_last_committed_tl.store(0u, std::memory_order_release);
     g_last_submitted_seq.store(0u, std::memory_order_release);
     engDeferredRetireQueue().clear();
+    engPendingOverflowRetireQueue().clear();
     engQueryPool().clear();
     engGenFenceQueue().clear();
     engDrawableRidCache().clear();
@@ -6081,16 +6138,40 @@ bool mglRenderOwnsPresent(void) {
     return envFlagTrueDefault("MGL_PACKET_PRESENT", true);
 }
 
-uint64_t mglRenderSubmitPackets(const void* packets,
-                                  uint32_t packet_count,
-                                  const uint8_t* payload_base,
-                                  uint32_t payload_size,
-                                  MGLRenderBlockLookupFn lookup_fn,
-                                  const void* block_store,
-                                  void* chunk_handle,
-                                  MGLRenderChunkReleaseFn release_fn,
-                                  void* release_user,
-                                  bool commit_after) {
+void mglRenderGetUploadWatermarks(uint64_t* out_ring_cursor,
+                                  uint64_t* out_overflow_token) {
+    if (out_ring_cursor) *out_ring_cursor = 0u;
+    if (out_overflow_token) *out_overflow_token = 0u;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (out_ring_cursor) {
+        mgl::Renderer& r = mgl::renderer();
+        MGLMemoryPool* pool = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(r.mutex);
+            pool = r.runtime ? mglRuntimeMemoryPool(r.runtime) : nullptr;
+        }
+        if (pool) {
+            *out_ring_cursor = mglMemoryPoolGetUploadCursor(pool);
+        }
+    }
+    if (out_overflow_token) {
+        *out_overflow_token = engPendingOverflowRetireQueue().currentToken();
+    }
+#endif
+}
+
+uint64_t mglRenderSubmitPacketsWithWatermarks(const void* packets,
+                                              uint32_t packet_count,
+                                              const uint8_t* payload_base,
+                                              uint32_t payload_size,
+                                              MGLRenderBlockLookupFn lookup_fn,
+                                              const void* block_store,
+                                              void* chunk_handle,
+                                              MGLRenderChunkReleaseFn release_fn,
+                                              void* release_user,
+                                              bool commit_after,
+                                              uint64_t upload_ring_cursor,
+                                              uint64_t overflow_token) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
     MGLRuntime* rt = nullptr;
@@ -6115,9 +6196,14 @@ uint64_t mglRenderSubmitPackets(const void* packets,
     item.chunk_handle = chunk_handle;
     item.release_fn = release_fn;
     item.release_user = release_user;
+    item.upload_ring_cursor = upload_ring_cursor;
     item.commit_after = commit_after;
     const uint64_t seq = mglRuntimeSubmitChunk(rt, &item);
     if (seq > 0u) {
+        if (overflow_token > 0u) {
+            engPendingOverflowRetireQueue().promoteUpTo(
+                overflow_token, seq, engDeferredRetireQueue());
+        }
         uint64_t cur = g_last_submitted_seq.load(std::memory_order_relaxed);
         while (seq > cur &&
                !g_last_submitted_seq.compare_exchange_weak(
@@ -6140,9 +6226,29 @@ uint64_t mglRenderSubmitPackets(const void* packets,
     (void)lookup_fn;
     (void)block_store;
     (void)commit_after;
+    (void)upload_ring_cursor;
+    (void)overflow_token;
     if (release_fn) release_fn(chunk_handle, release_user);
     return 0u;
 #endif
+}
+
+uint64_t mglRenderSubmitPackets(const void* packets,
+                                  uint32_t packet_count,
+                                  const uint8_t* payload_base,
+                                  uint32_t payload_size,
+                                  MGLRenderBlockLookupFn lookup_fn,
+                                  const void* block_store,
+                                  void* chunk_handle,
+                                  MGLRenderChunkReleaseFn release_fn,
+                                  void* release_user,
+                                  bool commit_after) {
+    return mglRenderSubmitPacketsWithWatermarks(packets, packet_count,
+                                                payload_base, payload_size,
+                                                lookup_fn, block_store,
+                                                chunk_handle, release_fn,
+                                                release_user, commit_after,
+                                                0u, 0u);
 }
 
 void mglRenderKick(void) {
@@ -6167,14 +6273,17 @@ void mglRenderDrain(void) {
     }
     if (rt) {
         mglRuntimeDrain(rt);
-        engDeferredRetireQueue().drain(mglRuntimeResources(rt), 0u, true);
+        MGLEncodeThread* et = mglRuntimeEncodeThread(rt);
+        const MGLEncodeThreadStats et_stats = et ? mglEncodeThreadGetStats(et) : MGLEncodeThreadStats{};
+        engDeferredRetireQueue().drain(mglRuntimeResources(rt), et_stats.chunks_encoded, false);
         const MGLTimelineValue target =
             g_last_committed_tl.load(std::memory_order_acquire);
-        if (target > 0u) {
-            MGLTimeline* tl = mglRuntimeTimeline(rt);
-            if (tl) {
-                mglRenderWaitTimeline(tl, target);
-            }
+        MGLTimeline* tl = mglRuntimeTimeline(rt);
+        if (target > 0u && tl) {
+            mglRenderWaitTimeline(tl, target);
+        }
+        if (tl) {
+            mglRuntimeReclaim(rt, mglTimelineCompletedValue(tl));
         }
         engGenFenceQueue().onDrainIdle();
         g_commit_epoch.fetch_add(1u, std::memory_order_acq_rel);
@@ -6192,7 +6301,9 @@ uint64_t mglRenderFlushCpuAndGetTimeline(void) {
     }
     if (!rt) return 0u;
     mglRuntimeDrain(rt);
-    engDeferredRetireQueue().drain(mglRuntimeResources(rt), 0u, true);
+    MGLEncodeThread* et = mglRuntimeEncodeThread(rt);
+    const MGLEncodeThreadStats et_stats = et ? mglEncodeThreadGetStats(et) : MGLEncodeThreadStats{};
+    engDeferredRetireQueue().drain(mglRuntimeResources(rt), et_stats.chunks_encoded, false);
     return g_last_committed_tl.load(std::memory_order_acquire);
 #else
     return 0u;
@@ -6683,24 +6794,26 @@ bool mglRenderAllocUniformSlice(uint32_t size,
     MGLTimeline* tl = mglRuntimeTimeline(r.runtime);
     if (!pool || !tbl) return false;
     if (tl) {
-        static std::atomic<uint64_t> s_last_reclaimed{0u};
         const MGLTimelineValue completed_tl = mglTimelineCompletedValue(tl);
-        if (completed_tl != s_last_reclaimed.load(std::memory_order_relaxed)) {
-            s_last_reclaimed.store(completed_tl, std::memory_order_relaxed);
+        if (completed_tl > 0u) {
             mglMemoryPoolReclaim(pool, completed_tl);
         }
     }
     const MGLTimelineValue cur_tl = (tl ? mglTimelineCurrentValue(tl) : 0u) + 1u;
     MGLUploadSlice slice{};
-    if (!mglMemoryPoolAllocUpload(pool, size, align ? align : 16u, cur_tl, &slice)) {
+    if (!mglMemoryPoolAllocUploadEx(pool, size, align ? align : 16u, cur_tl,
+                                    /*retire_overflow_on_pool=*/false, &slice)) {
         return false;
     }
     if (!slice.mtl_buffer || !slice.cpu_ptr || slice.offset > UINT32_MAX) {
+        if (slice.is_overflow && slice.mtl_buffer) {
+            static_cast<MTL::Buffer*>(slice.mtl_buffer)->release();
+        }
         return false;
     }
     uint32_t res_id = MGL_RESOURCE_ID_INVALID;
     EngineUploadRingRegistry& reg = engUploadRingRegistry();
-    {
+    if (!slice.is_overflow) {
         std::lock_guard<std::mutex> rlock(reg.mutex);
         auto it = reg.buf_to_id.find(slice.mtl_buffer);
         if (it != reg.buf_to_id.end()) {
@@ -6710,17 +6823,16 @@ bool mglRenderAllocUniformSlice(uint32_t size,
     if (res_id == MGL_RESOURCE_ID_INVALID) {
         res_id = mglResourceTableAlloc(tbl, MGL_RES_BUFFER, slice.mtl_buffer,
                                        slice.offset + slice.size, true);
-        if (res_id == MGL_RESOURCE_ID_INVALID) return false;
-        if (!slice.is_overflow) {
+        if (slice.is_overflow) {
+            /* MGLResourceTable retained its own ref on success; drop the
+             * one-shot allocation ref from MGLMemoryPool either way. */
+            static_cast<MTL::Buffer*>(slice.mtl_buffer)->release();
+            if (res_id == MGL_RESOURCE_ID_INVALID) return false;
+            (void)engPendingOverflowRetireQueue().push(res_id);
+        } else {
+            if (res_id == MGL_RESOURCE_ID_INVALID) return false;
             std::lock_guard<std::mutex> rlock(reg.mutex);
             reg.buf_to_id.emplace(slice.mtl_buffer, res_id);
-        } else {
-            /* Overflow buffers are one-shot allocations owned by MGLMemoryPool;
-             * retire their ResourceTable slot after the next submitted chunk is
-             * encoded so repeated large uploads cannot exhaust table capacity. */
-            const uint64_t retire_seq =
-                g_last_submitted_seq.load(std::memory_order_acquire) + 1u;
-            engDeferredRetireQueue().push(retire_seq, res_id);
         }
     }
     if (out_res_id) *out_res_id = res_id;
@@ -7362,8 +7474,11 @@ void* mglRenderRunVsCapture(void* vs_program,
     const MGLTimelineValue sig = mglTimelineAllocValue(tl);
     const bool signaled = (sig > 0u) && mglTimelineEncodeSignal(tl, cb, sig);
     MGLMemoryPool* pool = rt ? mglRuntimeMemoryPool(rt) : nullptr;
+    MGLEncodeThread* et = rt ? mglRuntimeEncodeThread(rt) : nullptr;
+    const MGLEncodeThreadStats et_stats = et ? mglEncodeThreadGetStats(et) : MGLEncodeThreadStats{};
     if (pool && signaled) {
-        mglMemoryPoolMarkRingFence(pool, sig);
+        mglMemoryPoolMarkRingFenceAt(pool, sig, et_stats.encoded_ring_cursor);
+        mglMemoryPoolMarkEncodeRingFence(pool, sig);
     }
     cb->commit();
     if (signaled) {
@@ -7666,7 +7781,7 @@ int mglRenderIssueEmulatedArrayDraw(void* renderer_user,
         if (pool) {
             const MGLTimelineValue cur_tl = tl ? (mglTimelineCurrentValue(tl) + 1u) : 1u;
             MGLUploadSlice slice{};
-            if (mglMemoryPoolAllocUpload(pool, out_indices * sizeof(uint32_t), 4u, cur_tl, &slice) &&
+            if (mglMemoryPoolAllocEncodeUpload(pool, out_indices * sizeof(uint32_t), 4u, cur_tl, &slice) &&
                 slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
                 auto* dst = reinterpret_cast<uint32_t*>(slice.cpu_ptr);
                 for (uint32_t t = 0u; t < tri_count; ++t) {
@@ -7691,7 +7806,7 @@ int mglRenderIssueEmulatedArrayDraw(void* renderer_user,
         if (out_indices > UINT32_MAX || !pool) return 1;
         const MGLTimelineValue cur_tl = tl ? (mglTimelineCurrentValue(tl) + 1u) : 1u;
         MGLUploadSlice slice{};
-        if (mglMemoryPoolAllocUpload(pool, out_indices * sizeof(uint32_t), 4u, cur_tl, &slice) &&
+        if (mglMemoryPoolAllocEncodeUpload(pool, out_indices * sizeof(uint32_t), 4u, cur_tl, &slice) &&
             slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
             auto* dst = reinterpret_cast<uint32_t*>(slice.cpu_ptr);
             for (uint32_t i = 0u; i < count; ++i) dst[i] = i;
@@ -7794,7 +7909,7 @@ int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
         const uint64_t max_out = static_cast<uint64_t>(count - 2u) * 3u;
         if (max_out > UINT32_MAX) return 1;
         MGLUploadSlice slice{};
-        if (!mglMemoryPoolAllocUpload(pool, max_out * sizeof(uint32_t), 4u, cur_tl, &slice) ||
+        if (!mglMemoryPoolAllocEncodeUpload(pool, max_out * sizeof(uint32_t), 4u, cur_tl, &slice) ||
             !slice.mtl_buffer || !slice.cpu_ptr || slice.offset > UINT32_MAX) {
             return 1;
         }
@@ -7848,7 +7963,7 @@ int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
             const uint64_t out_count = static_cast<uint64_t>(count) + 1u;
             if (out_count > UINT32_MAX) return 1;
             MGLUploadSlice slice{};
-            if (!mglMemoryPoolAllocUpload(pool, out_count * sizeof(uint32_t), 4u, cur_tl, &slice) ||
+            if (!mglMemoryPoolAllocEncodeUpload(pool, out_count * sizeof(uint32_t), 4u, cur_tl, &slice) ||
                 !slice.mtl_buffer || !slice.cpu_ptr || slice.offset > UINT32_MAX) {
                 return 1;
             }
@@ -7865,7 +7980,7 @@ int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
         const uint64_t max_out = static_cast<uint64_t>(count) * 2u;
         if (max_out > UINT32_MAX) return 1;
         MGLUploadSlice slice{};
-        if (!mglMemoryPoolAllocUpload(pool, max_out * sizeof(uint32_t), 4u, cur_tl, &slice) ||
+        if (!mglMemoryPoolAllocEncodeUpload(pool, max_out * sizeof(uint32_t), 4u, cur_tl, &slice) ||
             !slice.mtl_buffer || !slice.cpu_ptr || slice.offset > UINT32_MAX) {
             return 1;
         }
@@ -7921,7 +8036,7 @@ int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
                 return 1;
             }
             MGLUploadSlice slice{};
-            if (mglMemoryPoolAllocUpload(pool, expanded_count * sizeof(uint32_t), 4u, cur_tl, &slice) &&
+            if (mglMemoryPoolAllocEncodeUpload(pool, expanded_count * sizeof(uint32_t), 4u, cur_tl, &slice) &&
                 slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
                 std::memcpy(slice.cpu_ptr, expanded,
                             static_cast<size_t>(expanded_count) * sizeof(uint32_t));
@@ -7960,7 +8075,7 @@ int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
         flush_adj_run();
         if (!all_out.empty() && all_out.size() <= UINT32_MAX) {
             MGLUploadSlice slice{};
-            if (mglMemoryPoolAllocUpload(
+            if (mglMemoryPoolAllocEncodeUpload(
                     pool, static_cast<uint64_t>(all_out.size()) * sizeof(uint32_t),
                     4u, cur_tl, &slice) &&
                 slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
@@ -7989,7 +8104,7 @@ int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
             const uint32_t mtl_prim =
                 (gl_mode == 0x0000u) ? 0u : ((gl_mode == 0x0001u) ? 1u : 3u);
             MGLUploadSlice slice{};
-            if (!mglMemoryPoolAllocUpload(pool, static_cast<uint64_t>(count) * sizeof(uint32_t),
+            if (!mglMemoryPoolAllocEncodeUpload(pool, static_cast<uint64_t>(count) * sizeof(uint32_t),
                                           4u, cur_tl, &slice) ||
                 !slice.mtl_buffer || !slice.cpu_ptr || slice.offset > UINT32_MAX) {
                 return 1;
@@ -8023,7 +8138,7 @@ int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
         /* GL_LINE_STRIP / GL_TRIANGLE_STRIP with custom or u8 restart index:
          * remap restart index to 0xFFFFFFFFu in UInt32. */
         MGLUploadSlice slice{};
-        if (mglMemoryPoolAllocUpload(pool, static_cast<uint64_t>(count) * sizeof(uint32_t),
+        if (mglMemoryPoolAllocEncodeUpload(pool, static_cast<uint64_t>(count) * sizeof(uint32_t),
                                      4u, cur_tl, &slice) &&
             slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
             auto* dst = reinterpret_cast<uint32_t*>(slice.cpu_ptr);
@@ -8042,7 +8157,7 @@ int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
 
     /* Native primitive mode with GL_UNSIGNED_BYTE indices: widen u8 -> u16. */
     MGLUploadSlice slice{};
-    if (mglMemoryPoolAllocUpload(pool, static_cast<uint64_t>(count) * sizeof(uint16_t),
+    if (mglMemoryPoolAllocEncodeUpload(pool, static_cast<uint64_t>(count) * sizeof(uint16_t),
                                  4u, cur_tl, &slice) &&
         slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
         auto* dst16 = reinterpret_cast<uint16_t*>(slice.cpu_ptr);
@@ -8203,8 +8318,11 @@ void mglRenderExpansionCommitCb(void* mtl_cb, int wait_for_cpu) {
     const MGLTimelineValue sig = tl ? mglTimelineAllocValue(tl) : 0u;
     const bool signaled = (sig > 0u) && mglTimelineEncodeSignal(tl, cb, sig);
     MGLMemoryPool* pool = rt ? mglRuntimeMemoryPool(rt) : nullptr;
+    MGLEncodeThread* et = rt ? mglRuntimeEncodeThread(rt) : nullptr;
+    const MGLEncodeThreadStats et_stats = et ? mglEncodeThreadGetStats(et) : MGLEncodeThreadStats{};
     if (pool && signaled) {
-        mglMemoryPoolMarkRingFence(pool, sig);
+        mglMemoryPoolMarkRingFenceAt(pool, sig, et_stats.encoded_ring_cursor);
+        mglMemoryPoolMarkEncodeRingFence(pool, sig);
     }
     cb->commit();
     if (signaled) {

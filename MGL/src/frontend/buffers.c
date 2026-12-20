@@ -1151,6 +1151,7 @@ bool clearBufferData(GLMContext ctx, Buffer *ptr, GLenum internalformat, GLintpt
     }
 
     mglFlushPendingDrawsForBufferRange(ctx, ptr, offset, size);
+    ptr->pending_blit_write = 0u;
 
     if (mglRenderBufferOwnsCPUStorage(ptr)) {
         mglFlushCommandBuffer(ctx);
@@ -2362,6 +2363,7 @@ void mglBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr
     }
 
     mglFlushPendingDrawsForBufferRange(ctx, ptr, offset, size);
+    ptr->pending_blit_write = 0u;
 
     if (mglRenderBufferOwnsCPUStorage(ptr)) {
         mglFlushCommandBuffer(ctx);
@@ -2575,6 +2577,7 @@ void mglNamedBufferSubData(GLMContext ctx, GLuint buffer, GLintptr offset, GLsiz
     }
 
     mglFlushPendingDrawsForBufferRange(ctx, ptr, offset, size);
+    ptr->pending_blit_write = 0u;
 
     if (mglRenderBufferOwnsCPUStorage(ptr)) {
         mglFlushCommandBuffer(ctx);
@@ -2749,8 +2752,10 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
         !(src_buf->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
         !src_buf->cpu_shadow_pending && !dst_buf->cpu_shadow_pending &&
         (src_buf->data.dirty_bits & (DIRTY_BUFFER_DATA | DIRTY_BUFFER_ADDR)) == 0u &&
-        (dst_buf->data.dirty_bits & (DIRTY_BUFFER_DATA | DIRTY_BUFFER_ADDR)) == 0u &&
-        mglRenderBufferHandle(src_buf) && mglRenderBufferHandle(dst_buf)) {
+        (dst_buf->data.dirty_bits & DIRTY_BUFFER_DATA) == 0u &&
+        ((dst_buf->data.dirty_bits & DIRTY_BUFFER_ADDR) == 0u || !dst_buf->has_initialized_data) &&
+        !(dst_buf->target == GL_ELEMENT_ARRAY_BUFFER && mglRenderBufferOwnsCPUStorage(dst_buf)) &&
+        mglRenderBufferHandle(src_buf)) {
         const MGLResourceId src_rid =
             (MGLResourceId)mglRenderBufferEnsureResourceId(src_buf);
         const MGLResourceId dst_rid =
@@ -2763,18 +2768,23 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
             cp.dst_offset = (uint64_t)writeOffset;
             cp.size = (uint64_t)size;
             if (mglRecPushCopyBuffer(ctx->fe_recorder, &cp) == 0) {
-                dst_buf->pending_blit_write = 1u;
-                if (!src_buf->gpu_write_target &&
-                    src_buf->data.buffer_data != 0 &&
-                    dst_buf->data.buffer_data != 0 &&
-                    mgl_range_ok_size_t(readOffset, size, src_buf->data.buffer_size) &&
-                    mgl_range_ok_size_t(writeOffset, size, dst_buf->data.buffer_size)) {
-                    memmove((uint8_t *)(uintptr_t)dst_buf->data.buffer_data + (size_t)writeOffset,
-                            (const uint8_t *)(uintptr_t)src_buf->data.buffer_data + (size_t)readOffset,
-                            (size_t)size);
-                } else {
-                    dst_buf->gpu_write_target = GL_TRUE;
+                const bool dst_owns_cpu = mglRenderBufferOwnsCPUStorage(dst_buf) != 0;
+                const bool src_shadow_stale = src_buf->gpu_write_target ||
+                    (src_buf->pending_blit_write && mglRenderBufferOwnsCPUStorage(src_buf) != 0);
+                if (!dst_owns_cpu) {
+                    if (!src_shadow_stale &&
+                        src_buf->data.buffer_data != 0 &&
+                        dst_buf->data.buffer_data != 0 &&
+                        mgl_range_ok_size_t(readOffset, size, src_buf->data.buffer_size) &&
+                        mgl_range_ok_size_t(writeOffset, size, dst_buf->data.buffer_size)) {
+                        memmove((uint8_t *)(uintptr_t)dst_buf->data.buffer_data + (size_t)writeOffset,
+                                (const uint8_t *)(uintptr_t)src_buf->data.buffer_data + (size_t)readOffset,
+                                (size_t)size);
+                    } else {
+                        dst_buf->gpu_write_target = GL_TRUE;
+                    }
                 }
+                dst_buf->pending_blit_write = 1u;
                 dst_buf->cpu_shadow_pending = GL_FALSE;
                 mglBufferMarkWrite(dst_buf, kInitCopyBufferSubData, writeOffset, size, NULL, 0ull);
                 return;
@@ -2790,6 +2800,7 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
         size > 0 && size <= (GLsizeiptr)(4u * 1024u * 1024u) &&
         !(dst_buf->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
         !(src_buf->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
+        !(dst_buf->target == GL_ELEMENT_ARRAY_BUFFER && mglRenderBufferOwnsCPUStorage(dst_buf)) &&
         !src_buf->gpu_write_target &&
         !src_buf->pending_blit_write &&
         src_buf->data.buffer_data != 0 &&
@@ -2833,6 +2844,8 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
 
     mglFlushPendingDrawsForBufferRange(ctx, dst_buf, writeOffset, size);
     mglFlushPendingDrawsForBufferRange(ctx, src_buf, readOffset, size);
+    dst_buf->pending_blit_write = 0u;
+    src_buf->pending_blit_write = 0u;
 
     if (mglRenderBufferOwnsCPUStorage(dst_buf)) {
         mglFlushCommandBuffer(ctx);

@@ -13,6 +13,7 @@
 #include "retire_queue.h"
 
 #include <assert.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -241,11 +242,347 @@ static void run_owned_chunk_stress(void) {
            kBatches, (unsigned long long)exs.draws_issued);
 }
 
+typedef struct PendingOverflowEntry {
+    uint64_t token;
+    MGLResourceId rid;
+} PendingOverflowEntry;
+
+typedef struct DeferredRetireEntry {
+    uint64_t retire_seq;
+    MGLResourceId rid;
+} DeferredRetireEntry;
+
+typedef struct CopyStreamStress {
+    MGLMemoryPool    *mp;
+    MGLResourceTable *rt;
+    MGLEncodeThread  *et;
+    MGLRecorder      *rec;
+    atomic_uint_least64_t next_tl;
+    atomic_uint_least64_t completed_tl;
+    atomic_uint_least64_t verified_copies;
+    atomic_uint_least64_t mismatch_copies;
+    atomic_uint_least64_t null_src_copies;
+    atomic_uint_least64_t overflow_allocs;
+    pthread_mutex_t ov_mu;
+    uint64_t        ov_next_token;
+    PendingOverflowEntry *ov_entries;
+    size_t          ov_count;
+    size_t          ov_cap;
+    pthread_mutex_t def_mu;
+    DeferredRetireEntry *def_entries;
+    size_t          def_count;
+    size_t          def_cap;
+    void           *main_ring_buf;
+    MGLResourceId   main_ring_rid;
+} CopyStreamStress;
+
+static void stress_free_release(void *obj) {
+    free(obj);
+}
+
+static uint64_t stress_ov_push(CopyStreamStress *st, MGLResourceId rid) {
+    pthread_mutex_lock(&st->ov_mu);
+    uint64_t tok = ++st->ov_next_token;
+    if (st->ov_count == st->ov_cap) {
+        size_t ncap = st->ov_cap ? st->ov_cap * 2u : 64u;
+        PendingOverflowEntry *n = (PendingOverflowEntry *)realloc(
+            st->ov_entries, ncap * sizeof(*n));
+        assert(n != NULL);
+        st->ov_entries = n;
+        st->ov_cap = ncap;
+    }
+    st->ov_entries[st->ov_count++] = (PendingOverflowEntry){tok, rid};
+    pthread_mutex_unlock(&st->ov_mu);
+    return tok;
+}
+
+static uint64_t stress_ov_token(CopyStreamStress *st) {
+    pthread_mutex_lock(&st->ov_mu);
+    uint64_t tok = st->ov_next_token;
+    pthread_mutex_unlock(&st->ov_mu);
+    return tok;
+}
+
+static void stress_def_push(CopyStreamStress *st, uint64_t seq, MGLResourceId rid) {
+    pthread_mutex_lock(&st->def_mu);
+    if (st->def_count == st->def_cap) {
+        size_t ncap = st->def_cap ? st->def_cap * 2u : 64u;
+        DeferredRetireEntry *n = (DeferredRetireEntry *)realloc(
+            st->def_entries, ncap * sizeof(*n));
+        assert(n != NULL);
+        st->def_entries = n;
+        st->def_cap = ncap;
+    }
+    st->def_entries[st->def_count++] = (DeferredRetireEntry){seq, rid};
+    pthread_mutex_unlock(&st->def_mu);
+}
+
+static void stress_ov_promote(CopyStreamStress *st, uint64_t max_tok, uint64_t seq) {
+    if (max_tok == 0u) return;
+    MGLResourceId local[64];
+    MGLResourceId *ready = local;
+    size_t ready_n = 0u, ready_cap = 64u;
+    pthread_mutex_lock(&st->ov_mu);
+    size_t w = 0u;
+    for (size_t i = 0u; i < st->ov_count; ++i) {
+        if (st->ov_entries[i].token <= max_tok) {
+            if (ready_n == ready_cap) {
+                size_t ncap = ready_cap * 2u;
+                MGLResourceId *nb = (ready == local)
+                    ? (MGLResourceId *)malloc(ncap * sizeof(*nb))
+                    : (MGLResourceId *)realloc(ready, ncap * sizeof(*nb));
+                assert(nb != NULL);
+                if (ready == local) memcpy(nb, local, ready_n * sizeof(*nb));
+                ready = nb;
+                ready_cap = ncap;
+            }
+            ready[ready_n++] = st->ov_entries[i].rid;
+        } else {
+            if (w != i) st->ov_entries[w] = st->ov_entries[i];
+            ++w;
+        }
+    }
+    st->ov_count = w;
+    pthread_mutex_unlock(&st->ov_mu);
+    for (size_t i = 0u; i < ready_n; ++i) {
+        stress_def_push(st, seq, ready[i]);
+    }
+    if (ready != local) free(ready);
+}
+
+static void stress_def_drain(CopyStreamStress *st, uint64_t encoded_seq) {
+    MGLResourceId local[64];
+    MGLResourceId *ready = local;
+    size_t ready_n = 0u, ready_cap = 64u;
+    pthread_mutex_lock(&st->def_mu);
+    size_t w = 0u;
+    for (size_t i = 0u; i < st->def_count; ++i) {
+        if (st->def_entries[i].retire_seq <= encoded_seq) {
+            if (ready_n == ready_cap) {
+                size_t ncap = ready_cap * 2u;
+                MGLResourceId *nb = (ready == local)
+                    ? (MGLResourceId *)malloc(ncap * sizeof(*nb))
+                    : (MGLResourceId *)realloc(ready, ncap * sizeof(*nb));
+                assert(nb != NULL);
+                if (ready == local) memcpy(nb, local, ready_n * sizeof(*nb));
+                ready = nb;
+                ready_cap = ncap;
+            }
+            ready[ready_n++] = st->def_entries[i].rid;
+        } else {
+            if (w != i) st->def_entries[w] = st->def_entries[i];
+            ++w;
+        }
+    }
+    st->def_count = w;
+    pthread_mutex_unlock(&st->def_mu);
+    for (size_t i = 0u; i < ready_n; ++i) {
+        mglResourceTableFreeImmediate(st->rt, ready[i]);
+    }
+    if (ready != local) free(ready);
+}
+
+static void stress_stamp_cb(void *user, uint64_t *out_cursor, uint64_t *out_ov) {
+    CopyStreamStress *st = (CopyStreamStress *)user;
+    *out_cursor = mglMemoryPoolGetUploadCursor(st->mp);
+    *out_ov = stress_ov_token(st);
+}
+
+static void *stress_begin_cb(void *user) {
+    (void)user;
+    return (void *)0x2;
+}
+
+static void stress_commit_cb(void *user, void *mtl_cb) {
+    CopyStreamStress *st = (CopyStreamStress *)user;
+    assert(mtl_cb == (void *)0x2);
+    const uint64_t sig = atomic_fetch_add(&st->next_tl, 1u) + 1u;
+    MGLEncodeThreadStats ets = mglEncodeThreadGetStats(st->et);
+    mglMemoryPoolMarkRingFenceAt(st->mp, sig, ets.encoded_ring_cursor);
+    mglMemoryPoolMarkEncodeRingFence(st->mp, sig);
+    stress_def_drain(st, ets.chunks_encoded);
+    /* Simulate GPU completion of the committed CB immediately on the encode
+     * thread so the producer wraps and reclaims aggressively under concurrency. */
+    atomic_store(&st->completed_tl, sig);
+}
+
+static void *stress_begin_blit(void *user, void *mtl_cb) {
+    (void)user;
+    (void)mtl_cb;
+    return (void *)0x3;
+}
+
+static uint8_t stress_pattern_byte(uint64_t copy_id, uint64_t byte_idx) {
+    return (uint8_t)(((copy_id * 131u) ^ (byte_idx * 17u) ^ (copy_id >> 8)) & 0xFFu);
+}
+
+static void stress_blit_copy_buffer(void *user,
+                                    void *enc,
+                                    const void *src_mtl,
+                                    uint64_t src_off,
+                                    const void *dst_mtl,
+                                    uint64_t dst_off,
+                                    uint64_t size) {
+    CopyStreamStress *st = (CopyStreamStress *)user;
+    assert(enc == (void *)0x3);
+    assert(dst_mtl != NULL);
+    if (!src_mtl) {
+        atomic_fetch_add(&st->null_src_copies, 1u);
+        return;
+    }
+    const uint8_t *bytes = (const uint8_t *)src_mtl + src_off;
+    const uint64_t copy_id = dst_off;
+    bool ok = true;
+    for (uint64_t i = 0u; i < size; ++i) {
+        if (bytes[i] != stress_pattern_byte(copy_id, i)) {
+            ok = false;
+            break;
+        }
+    }
+    if (ok) {
+        atomic_fetch_add(&st->verified_copies, 1u);
+    } else {
+        atomic_fetch_add(&st->mismatch_copies, 1u);
+    }
+}
+
+static void stress_recycle_cb(void *chunk_handle, void *user) {
+    mglRecorderRecycleChunk((MGLRecorder *)user, (MGLPacketChunk *)chunk_handle);
+}
+
+static bool stress_owned_drain_cb(void *user, MGLPacketChunk *chunk, MGLBlockPool *pool) {
+    CopyStreamStress *st = (CopyStreamStress *)user;
+    MGLEncodeWorkItem item;
+    memset(&item, 0, sizeof(item));
+    item.packets = chunk->packets;
+    item.packet_count = chunk->packet_count;
+    item.payload_base = chunk->payload_used > 0u ? chunk->payload : NULL;
+    item.payload_size = chunk->payload_used;
+    item.lookup_fn = pool_lookup_cb;
+    item.block_store = pool;
+    item.chunk_handle = chunk;
+    item.release_fn = stress_recycle_cb;
+    item.release_user = st->rec;
+    item.upload_ring_cursor = chunk->upload_ring_cursor;
+    item.commit_after = true;
+    const uint64_t seq = mglEncodeThreadSubmit(st->et, &item);
+    if (seq > 0u && chunk->overflow_token > 0u) {
+        stress_ov_promote(st, chunk->overflow_token, seq);
+    }
+    return true;
+}
+
+static void run_async_copy_buffer_stress(void) {
+    CopyStreamStress st;
+    memset(&st, 0, sizeof(st));
+    pthread_mutex_init(&st.ov_mu, NULL);
+    pthread_mutex_init(&st.def_mu, NULL);
+
+    MGLBlockPool *bp = mglBlockPoolCreate();
+    st.rt = mglResourceTableCreate(64);
+    mglResourceTableSetOwnership(st.rt, NULL, stress_free_release);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    MGLRetireQueue *rq = mglRetireQueueCreate();
+    /* Tiny 16 KB upload ring forces heavy wrapping, overflows, and concurrent reclamation. */
+    st.mp = mglMemoryPoolCreate(NULL, 16384, rq);
+
+    MGLExecutorHooks exh;
+    memset(&exh, 0, sizeof(exh));
+    exh.user = &st;
+    exh.begin_blit_pass = stress_begin_blit;
+    exh.blit_copy_buffer = stress_blit_copy_buffer;
+    MGLExecutor *exec = mglExecutorCreate(st.rt, ht, st.mp, NULL, &exh);
+
+    MGLEncodeThreadHooks eth = {&st, stress_begin_cb, stress_commit_cb};
+    st.et = mglEncodeThreadCreate(exec, true, &eth);
+    st.rec = mglRecorderCreate(bp, NULL, NULL, false);
+    mglRecorderSetOwnedDrain(st.rec, stress_owned_drain_cb, &st);
+    mglRecorderSetUploadStampFn(st.rec, stress_stamp_cb, &st);
+
+    uint8_t dummy_dst = 0;
+    MGLResourceId dst_rid = mglResourceTableAlloc(st.rt, MGL_RES_BUFFER, &dummy_dst, 4096, true);
+    /* Prevent stress_free_release from calling free(&dummy_dst) on teardown by clearing release fn at end. */
+    const uint32_t kCopies = 5000u;
+    for (uint32_t i = 0u; i < kCopies; ++i) {
+        const uint64_t comp = atomic_load(&st.completed_tl);
+        if (comp > 0u) {
+            mglMemoryPoolReclaim(st.mp, comp);
+        }
+        /* Mix small/medium ring uploads with occasional oversized (> 16 KB) overflow buffers. */
+        uint64_t sz = (i % 73u == 0u) ? 20480u : (uint64_t)(64u + ((i * 37u) % 2048u));
+        MGLUploadSlice slice;
+        assert(mglMemoryPoolAllocUploadEx(st.mp, sz, 16u, comp + 1u, false, &slice));
+        uint8_t *dst_bytes = slice.cpu_ptr;
+        for (uint64_t b = 0u; b < sz; ++b) {
+            dst_bytes[b] = stress_pattern_byte(i, b);
+        }
+        MGLResourceId src_rid = MGL_RESOURCE_ID_INVALID;
+        if (!slice.is_overflow) {
+            if (!st.main_ring_buf) {
+                st.main_ring_buf = slice.mtl_buffer;
+                st.main_ring_rid = mglResourceTableAlloc(
+                    st.rt, MGL_RES_BUFFER, slice.mtl_buffer, 16384u, true);
+            }
+            assert(st.main_ring_buf == slice.mtl_buffer);
+            src_rid = st.main_ring_rid;
+        } else {
+            atomic_fetch_add(&st.overflow_allocs, 1u);
+            src_rid = mglResourceTableAlloc(
+                st.rt, MGL_RES_BUFFER, slice.mtl_buffer, sz, true);
+            assert(src_rid != MGL_RESOURCE_ID_INVALID);
+            (void)stress_ov_push(&st, src_rid);
+        }
+        MGLPayloadCopyBuf64 cp;
+        cp.src = src_rid;
+        cp.dst = dst_rid;
+        cp.src_offset = slice.offset;
+        cp.dst_offset = (uint64_t)i; /* carries expected copy_id to mock blit hook */
+        cp.size = sz;
+        assert(mglRecPushCopyBuffer(st.rec, &cp) == 0);
+        if ((i % 19u) == 0u) {
+            mglRecorderFlush(st.rec);
+        }
+    }
+    mglRecorderFlush(st.rec);
+    mglEncodeThreadDrain(st.et);
+    MGLEncodeThreadStats ets = mglEncodeThreadGetStats(st.et);
+    stress_def_drain(&st, ets.chunks_encoded);
+
+    assert(atomic_load(&st.null_src_copies) == 0u);
+    assert(atomic_load(&st.mismatch_copies) == 0u);
+    assert(atomic_load(&st.verified_copies) == kCopies);
+    assert(atomic_load(&st.overflow_allocs) > 0u);
+    /* Only dst_rid + main_ring_rid may remain live in the ResourceTable. */
+    assert(mglResourceTableLiveCount(st.rt) == 2u);
+    assert(st.ov_count == 0u);
+    assert(st.def_count == 0u);
+
+    mglRecorderDestroy(st.rec);
+    mglEncodeThreadDestroy(st.et);
+    mglExecutorDestroy(exec);
+    mglMemoryPoolDestroy(st.mp);
+    mglRetireQueueDestroy(rq);
+    mglHazardTrackerDestroy(ht);
+    /* Clear release_fn before destroying table so stack dummy_dst and pool-owned ring aren't freed here. */
+    mglResourceTableSetOwnership(st.rt, NULL, NULL);
+    mglResourceTableDestroy(st.rt);
+    mglBlockPoolDestroy(bp);
+    free(st.ov_entries);
+    free(st.def_entries);
+    pthread_mutex_destroy(&st.ov_mu);
+    pthread_mutex_destroy(&st.def_mu);
+
+    printf("  [PASS] async_copy_buffer_stress (copies=%llu, overflows=%llu, mismatches=0, live_rids=2)\n",
+           (unsigned long long)kCopies,
+           (unsigned long long)atomic_load(&st.overflow_allocs));
+}
+
 int main(void) {
     printf("=== test_encode_thread ===\n");
     run_encode_mode(false);
     run_encode_mode(true);
     run_owned_chunk_stress();
+    run_async_copy_buffer_stress();
     printf("ALL ENCODE THREAD TESTS PASSED.\n");
     return 0;
 }

@@ -23,6 +23,7 @@ struct MGLEncodeThread {
     std::atomic<uint64_t> submitted_seq{0};
     std::atomic<uint64_t> encoded_seq{0};
     std::atomic<uint64_t> completed_seq{0};
+    std::atomic<uint64_t> encoded_ring_cursor{0};
     std::atomic<uint64_t> kicks{0};
     std::atomic<uint64_t> commits{0};
     std::atomic<uint64_t> backpressure_waits{0};
@@ -91,6 +92,12 @@ struct MGLEncodeThread {
                                       item.payload_size,
                                       item.lookup_fn,
                                       item.block_store);
+        }
+        if (item.upload_ring_cursor > 0u) {
+            uint64_t cur = encoded_ring_cursor.load(std::memory_order_relaxed);
+            if (item.upload_ring_cursor > cur) {
+                encoded_ring_cursor.store(item.upload_ring_cursor, std::memory_order_release);
+            }
         }
         encoded_seq.store(item.seq, std::memory_order_release);
         if (item.commit_after) {
@@ -252,6 +259,7 @@ MGLEncodeThreadStats mglEncodeThreadGetStats(const MGLEncodeThread* et) {
     st.chunks_submitted = et->submitted_seq.load(std::memory_order_acquire);
     st.chunks_encoded = et->encoded_seq.load(std::memory_order_acquire);
     st.chunks_completed = et->completed_seq.load(std::memory_order_acquire);
+    st.encoded_ring_cursor = et->encoded_ring_cursor.load(std::memory_order_acquire);
     st.kicks = et->kicks.load(std::memory_order_relaxed);
     st.commits = et->commits.load(std::memory_order_relaxed);
     st.backpressure_waits = et->backpressure_waits.load(std::memory_order_relaxed);

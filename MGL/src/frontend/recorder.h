@@ -26,6 +26,8 @@ typedef struct MGLPacketChunk {
     uint8_t   payload[MGL_REC_CHUNK_PAYLOAD_BYTES];
     uint32_t  packet_count;
     uint32_t  payload_used;
+    uint64_t  upload_ring_cursor;
+    uint64_t  overflow_token;
     struct MGLPacketChunk *next_free;
     MGLBlockPool *pool;
 } MGLPacketChunk;
@@ -41,12 +43,19 @@ typedef bool (*MGLChunkOwnedDrainFn)(void *user,
                                      MGLPacketChunk *chunk,
                                      MGLBlockPool *pool);
 
+typedef void (*MGLRecorderUploadStampFn)(void *user,
+                                         uint64_t *out_ring_cursor,
+                                         uint64_t *out_overflow_token);
+
 typedef struct MGLRecorder {
     MGLPacketChunk *active;
     MGLChunkDrainFn drain_fn;
     void           *drain_user;
     MGLChunkOwnedDrainFn owned_drain_fn;
     void           *owned_drain_user;
+    MGLRecorderUploadStampFn upload_stamp_fn;
+    void           *upload_stamp_user;
+    uint32_t        batch_depth;
     MGLBlockPool   *pool;
     uint32_t        kick_threshold;
     bool            immediate_flush;
@@ -64,6 +73,11 @@ MGLRecorder *mglRecorderCreate(MGLBlockPool *pool,
 void mglRecorderSetOwnedDrain(MGLRecorder *rec,
                               MGLChunkOwnedDrainFn owned_drain_fn,
                               void *owned_drain_user);
+void mglRecorderSetUploadStampFn(MGLRecorder *rec,
+                                 MGLRecorderUploadStampFn fn,
+                                 void *user);
+void mglRecorderBeginBatch(MGLRecorder *rec);
+void mglRecorderEndBatch(MGLRecorder *rec);
 void mglRecorderRecycleChunk(MGLRecorder *rec, MGLPacketChunk *chunk);
 void mglRecorderDestroy(MGLRecorder *rec);
 

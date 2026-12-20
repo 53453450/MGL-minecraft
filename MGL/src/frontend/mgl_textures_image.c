@@ -609,6 +609,7 @@ static bool mglTexSubImageViaBlit(GLMContext ctx,
         }
     }
 
+    mglRecorderBeginBatch(ctx->fe_recorder);
     for (uint64_t layer = 0u; layer < plan.layer_count; ++layer) {
         MGLPayloadUpdateTex up;
         memset(&up, 0, sizeof(up));
@@ -626,9 +627,11 @@ static bool mglTexSubImageViaBlit(GLMContext ctx,
         up.bytes_per_row = (uint32_t)row_bytes;
         up.bytes_per_image = (uint32_t)slice_plane_bytes;
         if (mglRecPushUpdateTexture(ctx->fe_recorder, &up) != 0) {
+            mglRecorderEndBatch(ctx->fe_recorder);
             return false;
         }
     }
+    mglRecorderEndBatch(ctx->fe_recorder);
     return true;
 }
 

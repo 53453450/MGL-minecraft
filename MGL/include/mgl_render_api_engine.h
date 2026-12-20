@@ -21,6 +21,11 @@ bool mglRenderImmediateFlushEnabled(void);
  * set MGL_PACKET_PRESENT=0 to disable). */
 bool mglRenderOwnsPresent(void);
 
+/* Sample the current monotonic main-ring cursor and pending overflow token
+ * so recorder chunks record exact upload watermarks for safe reclamation. */
+void mglRenderGetUploadWatermarks(uint64_t *out_ring_cursor,
+                                  uint64_t *out_overflow_token);
+
 /* Submit an immutable packet slice to the renderer's MGLRuntime.
  * Caller retains ownership of chunk memory until `release_fn(chunk_handle, release_user)`
  * runs on the encode thread (or inline when MGL_ENCODE_THREAD=0).
@@ -35,6 +40,19 @@ uint64_t mglRenderSubmitPackets(const void *packets,
                                   MGLRenderChunkReleaseFn release_fn,
                                   void *release_user,
                                   bool commit_after);
+
+uint64_t mglRenderSubmitPacketsWithWatermarks(const void *packets,
+                                              uint32_t packet_count,
+                                              const uint8_t *payload_base,
+                                              uint32_t payload_size,
+                                              MGLRenderBlockLookupFn lookup_fn,
+                                              const void *block_store,
+                                              void *chunk_handle,
+                                              MGLRenderChunkReleaseFn release_fn,
+                                              void *release_user,
+                                              bool commit_after,
+                                              uint64_t upload_ring_cursor,
+                                              uint64_t overflow_token);
 
 /* Non-blocking wake of the v2 encode thread (glFlush / glClientWaitSync(0)). */
 void mglRenderKick(void);

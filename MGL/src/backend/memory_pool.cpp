@@ -2,6 +2,7 @@
 #include "memory_pool.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -16,6 +17,7 @@
 namespace {
 
 constexpr uint64_t kDefaultRingBytes = 32ull * 1024ull * 1024ull;
+constexpr uint64_t kDefaultEncodeRingBytes = 4ull * 1024ull * 1024ull;
 constexpr uint64_t kMinAlign = 16ull;
 constexpr uint32_t kMinClassShift = 12u; /* 4 KB */
 constexpr uint32_t kMaxClassShift = 26u; /* 64 MB */
@@ -41,7 +43,17 @@ inline uint32_t sizeToClass(uint64_t bytes, uint64_t* rounded_out) {
 
 struct RingFence {
     MGLTimelineValue timeline;
-    uint64_t         end_offset;
+    uint64_t         end_cursor;
+};
+
+struct UploadRing {
+    void    *mtl_buf = nullptr;
+    uint8_t *cpu = nullptr;
+    uint64_t cap = 0;
+    uint64_t alloc_cursor = 0;   /* monotonic logical byte cursor */
+    uint64_t reclaim_cursor = 0; /* monotonic GPU-reclaimed byte cursor */
+    uint64_t last_fenced_cursor = 0;
+    std::deque<RingFence> fences;
 };
 
 struct RecycledBuf {
@@ -61,6 +73,84 @@ void releaseMtlBuffer(void* obj, void* /*user*/) {
 }
 #endif
 
+bool allocFromRingLocked(UploadRing& r,
+                         uint64_t size,
+                         uint64_t align,
+                         uint64_t* out_offset,
+                         uint64_t* out_wraps) {
+    const uint64_t alloc_size = alignUp(size, align);
+    if (!r.mtl_buf || r.cap == 0 || alloc_size > r.cap) {
+        return false;
+    }
+    const uint64_t phys_head = r.alloc_cursor % r.cap;
+
+    /* Case 1: fits before the physical end of the ring buffer. */
+    const uint64_t phys_start = alignUp(phys_head, align);
+    if (phys_start + alloc_size <= r.cap) {
+        const uint64_t new_cursor =
+            r.alloc_cursor + (phys_start - phys_head) + alloc_size;
+        if (new_cursor - r.reclaim_cursor <= r.cap) {
+            r.alloc_cursor = new_cursor;
+            if (out_offset) *out_offset = phys_start;
+            return true;
+        }
+        return false;
+    }
+
+    /* Case 2: wrap to physical offset 0. */
+    const uint64_t wrap_pad = r.cap - phys_head;
+    if (r.reclaim_cursor == r.alloc_cursor) {
+        /* Ring is completely empty: discard tail padding without consuming
+         * logical ring capacity. */
+        r.reclaim_cursor += wrap_pad;
+        r.alloc_cursor += wrap_pad;
+        if (r.last_fenced_cursor < r.reclaim_cursor) {
+            r.last_fenced_cursor = r.reclaim_cursor;
+        }
+        r.alloc_cursor += alloc_size;
+        if (out_offset) *out_offset = 0;
+        if (out_wraps) (*out_wraps)++;
+        return true;
+    }
+    const uint64_t new_cursor = r.alloc_cursor + wrap_pad + alloc_size;
+    if (new_cursor - r.reclaim_cursor <= r.cap) {
+        r.alloc_cursor = new_cursor;
+        if (out_offset) *out_offset = 0;
+        if (out_wraps) (*out_wraps)++;
+        return true;
+    }
+    return false;
+}
+
+void markFenceAtLocked(UploadRing& r,
+                       MGLTimelineValue timeline_value,
+                       uint64_t end_cursor) {
+    if (end_cursor > r.alloc_cursor) {
+        end_cursor = r.alloc_cursor;
+    }
+    if (end_cursor <= r.reclaim_cursor || end_cursor <= r.last_fenced_cursor) {
+        return;
+    }
+    r.last_fenced_cursor = end_cursor;
+    if (!r.fences.empty() && r.fences.back().timeline == timeline_value) {
+        if (end_cursor > r.fences.back().end_cursor) {
+            r.fences.back().end_cursor = end_cursor;
+        }
+        return;
+    }
+    r.fences.push_back(RingFence{timeline_value, end_cursor});
+}
+
+void reclaimRingLocked(UploadRing& r, MGLTimelineValue completed_timeline) {
+    while (!r.fences.empty() &&
+           r.fences.front().timeline <= completed_timeline) {
+        if (r.fences.front().end_cursor > r.reclaim_cursor) {
+            r.reclaim_cursor = r.fences.front().end_cursor;
+        }
+        r.fences.pop_front();
+    }
+}
+
 }  // namespace
 
 struct MGLMemoryPool {
@@ -68,14 +158,10 @@ struct MGLMemoryPool {
     void           *mtl_device = nullptr;
     MGLRetireQueue *retire_queue = nullptr;
 
-    /* UMA Shared Upload Ring */
-    void    *ring_mtl_buf = nullptr;
-    uint8_t *ring_cpu = nullptr;
-    uint64_t ring_cap = 0;
-    uint64_t ring_head = 0; /* next write offset */
-    uint64_t ring_tail = 0; /* oldest in-flight offset */
-    bool     ring_full = false;
-    std::deque<RingFence> ring_fences;
+    /* UMA Shared Upload Rings */
+    UploadRing main_ring;
+    UploadRing encode_ring;
+    std::atomic<uint64_t> last_reclaimed_tl{0u};
 
     /* Size-class pools: [0] = Private, [1] = Shared */
     std::vector<RecycledBuf> buckets[2][kNumSizeClasses];
@@ -136,12 +222,16 @@ MGLMemoryPool* mglMemoryPoolCreate(void* mtl_device,
     if (!pool) return nullptr;
     pool->mtl_device = mtl_device;
     pool->retire_queue = retire_queue;
-    pool->ring_cap = ring_capacity_bytes ? alignUp(ring_capacity_bytes, 4096ull) : kDefaultRingBytes;
-    pool->ring_mtl_buf = pool->allocBacking(pool->ring_cap, true, &pool->ring_cpu);
-    if (!pool->ring_mtl_buf) {
+    pool->main_ring.cap = ring_capacity_bytes
+        ? alignUp(ring_capacity_bytes, 4096ull)
+        : kDefaultRingBytes;
+    pool->main_ring.mtl_buf = pool->allocBacking(
+        pool->main_ring.cap, true, &pool->main_ring.cpu);
+    if (!pool->main_ring.mtl_buf) {
         delete pool;
         return nullptr;
     }
+    pool->encode_ring.cap = kDefaultEncodeRingBytes;
     return pool;
 }
 
@@ -155,19 +245,67 @@ void mglMemoryPoolDestroy(MGLMemoryPool* pool) {
             pool->buckets[s][c].clear();
         }
     }
-    pool->freeBacking(pool->ring_mtl_buf);
+    pool->freeBacking(pool->encode_ring.mtl_buf);
+    pool->encode_ring.mtl_buf = nullptr;
+    pool->freeBacking(pool->main_ring.mtl_buf);
+    pool->main_ring.mtl_buf = nullptr;
     delete pool;
 }
 
 void mglMemoryPoolReclaim(MGLMemoryPool* pool, MGLTimelineValue completed_timeline) {
     if (!pool) return;
-    std::lock_guard<std::mutex> lock(pool->mutex);
-    while (!pool->ring_fences.empty() &&
-           pool->ring_fences.front().timeline <= completed_timeline) {
-        pool->ring_tail = pool->ring_fences.front().end_offset;
-        pool->ring_fences.pop_front();
-        pool->ring_full = false;
+    if (completed_timeline <= pool->last_reclaimed_tl.load(std::memory_order_acquire)) {
+        return;
     }
+    std::lock_guard<std::mutex> lock(pool->mutex);
+    reclaimRingLocked(pool->main_ring, completed_timeline);
+    reclaimRingLocked(pool->encode_ring, completed_timeline);
+    uint64_t cur = pool->last_reclaimed_tl.load(std::memory_order_relaxed);
+    if (completed_timeline > cur) {
+        pool->last_reclaimed_tl.store(completed_timeline, std::memory_order_release);
+    }
+}
+
+bool mglMemoryPoolAllocUploadEx(MGLMemoryPool* pool,
+                                uint64_t size,
+                                uint64_t align,
+                                MGLTimelineValue current_timeline,
+                                bool retire_overflow_on_pool,
+                                MGLUploadSlice* out_slice) {
+    if (!pool || !out_slice || size == 0) return false;
+    std::lock_guard<std::mutex> lock(pool->mutex);
+    std::memset(out_slice, 0, sizeof(*out_slice));
+    const uint64_t eff_align = align ? align : kMinAlign;
+    const uint64_t alloc_size = alignUp(size, eff_align);
+
+    uint64_t start = 0;
+    if (allocFromRingLocked(pool->main_ring, size, eff_align,
+                            &start, &pool->stats.ring_wraps)) {
+        out_slice->mtl_buffer = pool->main_ring.mtl_buf;
+        out_slice->cpu_ptr = pool->main_ring.cpu ? (pool->main_ring.cpu + start) : nullptr;
+        out_slice->offset = start;
+        out_slice->size = size;
+        out_slice->is_overflow = false;
+        pool->stats.ring_allocs++;
+        pool->stats.ring_bytes += alloc_size;
+        return true;
+    }
+
+    /* Ring full or oversized allocation: allocate standalone Shared overflow buffer.
+     * Callers managing ResourceTable retirement pass retire_overflow_on_pool=false. */
+    uint8_t* cpu = nullptr;
+    void* buf = pool->allocBacking(alloc_size, true, &cpu);
+    if (!buf) return false;
+    out_slice->mtl_buffer = buf;
+    out_slice->cpu_ptr = cpu;
+    out_slice->offset = 0;
+    out_slice->size = size;
+    out_slice->is_overflow = true;
+    pool->stats.ring_overflows++;
+    if (retire_overflow_on_pool && pool->retire_queue) {
+        mglRetireQueuePush(pool->retire_queue, current_timeline, buf, pool->releaseFn(), nullptr);
+    }
+    return true;
 }
 
 bool mglMemoryPoolAllocUpload(MGLMemoryPool* pool,
@@ -175,50 +313,61 @@ bool mglMemoryPoolAllocUpload(MGLMemoryPool* pool,
                               uint64_t align,
                               MGLTimelineValue current_timeline,
                               MGLUploadSlice* out_slice) {
+    return mglMemoryPoolAllocUploadEx(pool, size, align, current_timeline,
+                                      /*retire_overflow_on_pool=*/true, out_slice);
+}
+
+uint64_t mglMemoryPoolGetUploadCursor(const MGLMemoryPool* pool) {
+    if (!pool) return 0u;
+    std::lock_guard<std::mutex> lock(pool->mutex);
+    return pool->main_ring.alloc_cursor;
+}
+
+void mglMemoryPoolMarkRingFenceAt(MGLMemoryPool* pool,
+                                  MGLTimelineValue timeline_value,
+                                  uint64_t end_cursor) {
+    if (!pool) return;
+    std::lock_guard<std::mutex> lock(pool->mutex);
+    markFenceAtLocked(pool->main_ring, timeline_value, end_cursor);
+}
+
+void mglMemoryPoolMarkRingFence(MGLMemoryPool* pool, MGLTimelineValue timeline_value) {
+    if (!pool) return;
+    std::lock_guard<std::mutex> lock(pool->mutex);
+    markFenceAtLocked(pool->main_ring, timeline_value, pool->main_ring.alloc_cursor);
+}
+
+bool mglMemoryPoolAllocEncodeUpload(MGLMemoryPool* pool,
+                                    uint64_t size,
+                                    uint64_t align,
+                                    MGLTimelineValue current_timeline,
+                                    MGLUploadSlice* out_slice) {
     if (!pool || !out_slice || size == 0) return false;
     std::lock_guard<std::mutex> lock(pool->mutex);
     std::memset(out_slice, 0, sizeof(*out_slice));
-    const uint64_t alloc_size = alignUp(size, align);
+    const uint64_t eff_align = align ? align : kMinAlign;
+    const uint64_t alloc_size = alignUp(size, eff_align);
 
-    if (alloc_size <= pool->ring_cap && !pool->ring_full) {
-        uint64_t start = alignUp(pool->ring_head, align);
-        bool fits = false;
-        if (pool->ring_head >= pool->ring_tail) {
-            if (start + alloc_size <= pool->ring_cap) {
-                fits = true;
-            } else if (alloc_size <= pool->ring_tail) {
-                start = 0;
-                fits = true;
-                pool->stats.ring_wraps++;
-            }
-        } else {
-            if (start + alloc_size <= pool->ring_tail) {
-                fits = true;
-            }
-        }
-
-        if (fits) {
-            pool->ring_head = start + alloc_size;
-            if (pool->ring_head == pool->ring_cap) {
-                pool->ring_head = 0;
-                pool->stats.ring_wraps++;
-            }
-            if (pool->ring_head == pool->ring_tail) {
-                pool->ring_full = true;
-            }
-            out_slice->mtl_buffer = pool->ring_mtl_buf;
-            out_slice->cpu_ptr = pool->ring_cpu ? (pool->ring_cpu + start) : nullptr;
-            out_slice->offset = start;
-            out_slice->size = size;
-            out_slice->is_overflow = false;
-            pool->stats.ring_allocs++;
-            pool->stats.ring_bytes += alloc_size;
-            return true;
-        }
+    if (!pool->encode_ring.mtl_buf && alloc_size <= pool->encode_ring.cap) {
+        pool->encode_ring.mtl_buf = pool->allocBacking(
+            pool->encode_ring.cap, true, &pool->encode_ring.cpu);
     }
 
-    /* Ring full or oversized allocation: allocate standalone Shared overflow buffer
-     * and schedule retirement on current_timeline. */
+    uint64_t start = 0;
+    if (allocFromRingLocked(pool->encode_ring, size, eff_align,
+                            &start, &pool->stats.ring_wraps)) {
+        out_slice->mtl_buffer = pool->encode_ring.mtl_buf;
+        out_slice->cpu_ptr = pool->encode_ring.cpu
+            ? (pool->encode_ring.cpu + start)
+            : nullptr;
+        out_slice->offset = start;
+        out_slice->size = size;
+        out_slice->is_overflow = false;
+        pool->stats.ring_allocs++;
+        pool->stats.ring_bytes += alloc_size;
+        return true;
+    }
+
     uint8_t* cpu = nullptr;
     void* buf = pool->allocBacking(alloc_size, true, &cpu);
     if (!buf) return false;
@@ -229,19 +378,18 @@ bool mglMemoryPoolAllocUpload(MGLMemoryPool* pool,
     out_slice->is_overflow = true;
     pool->stats.ring_overflows++;
     if (pool->retire_queue) {
-        mglRetireQueuePush(pool->retire_queue, current_timeline, buf, pool->releaseFn(), nullptr);
+        mglRetireQueuePush(pool->retire_queue, current_timeline, buf,
+                           pool->releaseFn(), nullptr);
     }
     return true;
 }
 
-void mglMemoryPoolMarkRingFence(MGLMemoryPool* pool, MGLTimelineValue timeline_value) {
+void mglMemoryPoolMarkEncodeRingFence(MGLMemoryPool* pool,
+                                      MGLTimelineValue timeline_value) {
     if (!pool) return;
     std::lock_guard<std::mutex> lock(pool->mutex);
-    if (!pool->ring_fences.empty() && pool->ring_fences.back().timeline == timeline_value) {
-        pool->ring_fences.back().end_offset = pool->ring_head;
-        return;
-    }
-    pool->ring_fences.push_back(RingFence{timeline_value, pool->ring_head});
+    markFenceAtLocked(pool->encode_ring, timeline_value,
+                      pool->encode_ring.alloc_cursor);
 }
 
 bool mglMemoryPoolAcquireBuffer(MGLMemoryPool* pool,
