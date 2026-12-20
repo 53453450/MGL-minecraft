@@ -143,6 +143,12 @@ struct MGLTextureBackend {
     uint32_t sample_resource_id;
     /* Registered v2 sampler MGLResourceId for embedded sampler_state (0 = unregistered). */
     uint32_t sampler_id;
+    /* Backing MTLBuffer pointer for a non-expanded GL_TEXTURE_BUFFER view
+     * (`mtl_data`), or NULL for non-TBO / RGB-expanded TBOs. */
+    void *tbo_source_mtl;
+    /* Source Buffer::content_version when `mtl_data` was built (used to detect
+     * updates on RGB-expanded TBOs even after CoW clears dirty_bits). */
+    uint64_t tbo_source_version;
 };
 
 /* Image unit: the Metal texture view (or 3D slice staging texture) bound for
@@ -180,6 +186,13 @@ struct MGLBufferBackend {
     /* 1 when resource_id is owned by a BufferCowPool slot (released when
      * the pool is destroyed, never individually unregistered). */
     uint8_t resource_id_is_pooled;
+    /* Cached zero-copy MTLTextureTypeTextureBuffer view over `mtl_data`
+     * (retained, non-expanded formats only), released on buffer teardown. */
+    void *tbo_view_mtl;
+    void *tbo_view_src_mtl;
+    uint32_t tbo_view_fmt;
+    uint64_t tbo_view_off;
+    uint64_t tbo_view_size;
 };
 
 #ifdef __cplusplus

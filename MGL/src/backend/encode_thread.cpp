@@ -84,14 +84,39 @@ struct MGLEncodeThread {
 
     void processOne(const MGLEncodeWorkItem& item) {
         if (item.packet_count > 0 && item.packets) {
-            openCbIfNeeded();
-            mglExecutorExecutePackets(exec,
-                                      item.packets,
-                                      item.packet_count,
-                                      item.payload_base,
-                                      item.payload_size,
-                                      item.lookup_fn,
-                                      item.block_store);
+            bool resolved_idle = false;
+            if (!cb_open && hooks.resolve_idle_fence_ticket &&
+                !mglExecutorHasPendingClears(exec)) {
+                constexpr uint64_t kFenceTicketBit = 1ull << 63;
+                bool all_tickets = true;
+                for (uint32_t i = 0u; i < item.packet_count; ++i) {
+                    if (item.packets[i].kind != MGL_PKT_SIGNAL ||
+                        (item.packets[i].u.signal.timeline_value & kFenceTicketBit) == 0u) {
+                        all_tickets = false;
+                        break;
+                    }
+                }
+                if (all_tickets) {
+                    resolved_idle = true;
+                    for (uint32_t i = 0u; i < item.packet_count; ++i) {
+                        if (!hooks.resolve_idle_fence_ticket(
+                                hooks.user, item.packets[i].u.signal.timeline_value)) {
+                            resolved_idle = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!resolved_idle) {
+                openCbIfNeeded();
+                mglExecutorExecutePackets(exec,
+                                          item.packets,
+                                          item.packet_count,
+                                          item.payload_base,
+                                          item.payload_size,
+                                          item.lookup_fn,
+                                          item.block_store);
+            }
         }
         if (item.upload_ring_cursor > 0u) {
             uint64_t cur = encoded_ring_cursor.load(std::memory_order_relaxed);

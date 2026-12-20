@@ -729,6 +729,8 @@ void mglRenderTextureDropBaseLevelView(GLMContext ctx, Texture *texture);
 void mglRenderTextureReleaseBackend(GLMContext ctx, Texture *texture);
 int mglRenderTextureStorageIsFallback(const Texture *texture);
 uint32_t mglRenderTextureWriteVersion(const Texture *texture);
+void *mglRenderTextureTboSourceMtl(const Texture *texture);
+uint64_t mglRenderTextureTboSourceVersion(const Texture *texture);
 
 int mglRenderCreateSamplerForGL(const TextureParameter *params,
                                    uint32_t target,

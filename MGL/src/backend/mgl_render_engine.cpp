@@ -5839,6 +5839,17 @@ static void engBindFenceTicket(void* user, uint64_t ticket, uint64_t sig_val) {
     }
 }
 
+static bool engResolveIdleFenceTicket(void* user, uint64_t ticket) {
+    (void)user;
+    const uint64_t committed = g_last_committed_tl.load(std::memory_order_acquire);
+    if (committed == 0u) return false;
+    EngineFenceTicketSlot& slot = g_fence_slots[ticket & (kFenceTableSize - 1u)];
+    if (slot.ticket.load(std::memory_order_acquire) == ticket) {
+        slot.tl_val.store(committed, std::memory_order_release);
+    }
+    return true;
+}
+
 uint64_t mglRenderAllocFenceTicket(void) {
     const uint64_t seq = g_next_fence_ticket.fetch_add(1u, std::memory_order_relaxed);
     const uint64_t ticket = seq | kFenceTicketBit;
@@ -5936,6 +5947,7 @@ void mglRenderEngineInitLocked(mgl::Renderer& renderer) {
     cfg.encode_thread_hooks.user = &renderer;
     cfg.encode_thread_hooks.begin_command_buffer = &engBeginCommandBuffer;
     cfg.encode_thread_hooks.commit_command_buffer = &engCommitCommandBuffer;
+    cfg.encode_thread_hooks.resolve_idle_fence_ticket = &engResolveIdleFenceTicket;
     cfg.executor_hooks.user = &renderer;
     cfg.resource_retain = &engResourceRetain;
     cfg.resource_release = &engResourceRelease;

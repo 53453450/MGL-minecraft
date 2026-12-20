@@ -82,7 +82,7 @@ static void run_encode_mode(bool async_mode) {
     MGLMemoryPool *mp = mglMemoryPoolCreate(NULL, 16384, rq);
     MGLExecutor *exec = mglExecutorCreate(rt, ht, mp, NULL, NULL);
 
-    MGLEncodeThreadHooks eth = {NULL, begin_cb_hook, commit_cb_hook};
+    MGLEncodeThreadHooks eth = {NULL, begin_cb_hook, commit_cb_hook, NULL};
     MGLEncodeThread *et = mglEncodeThreadCreate(exec, async_mode, &eth);
     assert(et != NULL);
 
@@ -196,7 +196,7 @@ static void run_owned_chunk_stress(void) {
     MGLRetireQueue *rq = mglRetireQueueCreate();
     MGLMemoryPool *mp = mglMemoryPoolCreate(NULL, 16384, rq);
     MGLExecutor *exec = mglExecutorCreate(rt, ht, mp, NULL, NULL);
-    MGLEncodeThreadHooks eth = {NULL, begin_cb_hook, commit_cb_hook};
+    MGLEncodeThreadHooks eth = {NULL, begin_cb_hook, commit_cb_hook, NULL};
     MGLEncodeThread *et = mglEncodeThreadCreate(exec, true, &eth);
     MGLRecorder *rec = mglRecorderCreate(bp, NULL, NULL, false);
     OwnedDrainBridge br = {et, rec};
@@ -493,7 +493,7 @@ static void run_async_copy_buffer_stress(void) {
     exh.blit_copy_buffer = stress_blit_copy_buffer;
     MGLExecutor *exec = mglExecutorCreate(st.rt, ht, st.mp, NULL, &exh);
 
-    MGLEncodeThreadHooks eth = {&st, stress_begin_cb, stress_commit_cb};
+    MGLEncodeThreadHooks eth = {&st, stress_begin_cb, stress_commit_cb, NULL};
     st.et = mglEncodeThreadCreate(exec, true, &eth);
     st.rec = mglRecorderCreate(bp, NULL, NULL, false);
     mglRecorderSetOwnedDrain(st.rec, stress_owned_drain_cb, &st);
@@ -577,12 +577,87 @@ static void run_async_copy_buffer_stress(void) {
            (unsigned long long)atomic_load(&st.overflow_allocs));
 }
 
+typedef struct IdleFenceTestState {
+    uint32_t cb_begins;
+    uint32_t cb_commits;
+    uint32_t idle_resolved;
+    uint64_t last_ticket;
+} IdleFenceTestState;
+
+static void *idle_cb_begin(void *user) {
+    IdleFenceTestState *st = (IdleFenceTestState *)user;
+    st->cb_begins++;
+    return (void *)(uintptr_t)(0x1000u + st->cb_begins);
+}
+
+static void idle_cb_commit(void *user, void *cb) {
+    (void)cb;
+    IdleFenceTestState *st = (IdleFenceTestState *)user;
+    st->cb_commits++;
+}
+
+static bool idle_resolve_ticket(void *user, uint64_t ticket) {
+    IdleFenceTestState *st = (IdleFenceTestState *)user;
+    st->idle_resolved++;
+    st->last_ticket = ticket;
+    return true;
+}
+
+static void run_idle_fence_ticket_skips_cb_open(void) {
+    IdleFenceTestState st = {0};
+    MGLExecutorHooks eh = {0};
+    MGLExecutor *exec = mglExecutorCreate(NULL, NULL, NULL, NULL, &eh);
+    assert(exec != NULL);
+
+    MGLEncodeThreadHooks th = {0};
+    th.user = &st;
+    th.begin_command_buffer = idle_cb_begin;
+    th.commit_command_buffer = idle_cb_commit;
+    th.resolve_idle_fence_ticket = idle_resolve_ticket;
+    MGLEncodeThread *et = mglEncodeThreadCreate(exec, false, &th);
+    assert(et != NULL);
+
+    /* Submit one normal committed work item so cb_open transitions true -> false. */
+    MGLPacket nop = {0};
+    nop.kind = MGL_PKT_NOP;
+    MGLEncodeWorkItem item1 = {0};
+    item1.packets = &nop;
+    item1.packet_count = 1u;
+    item1.commit_after = true;
+    (void)mglEncodeThreadSubmit(et, &item1);
+    assert(st.cb_begins == 1u);
+    assert(st.cb_commits == 1u);
+    assert(st.idle_resolved == 0u);
+
+    /* Now idle: a pure fence-ticket SIGNAL chunk must resolve without opening a CB. */
+    const uint64_t ticket = (1ull << 63) | 42ull;
+    MGLPacket sig = {0};
+    sig.kind = MGL_PKT_SIGNAL;
+    sig.u.signal.timeline_value = ticket;
+    MGLEncodeWorkItem item2 = {0};
+    item2.packets = &sig;
+    item2.packet_count = 1u;
+    item2.commit_after = false;
+    (void)mglEncodeThreadSubmit(et, &item2);
+
+    assert(st.cb_begins == 1u);
+    assert(st.cb_commits == 1u);
+    assert(st.idle_resolved == 1u);
+    assert(st.last_ticket == ticket);
+
+    mglEncodeThreadDestroy(et);
+    mglExecutorDestroy(exec);
+    printf("  [PASS] idle_fence_ticket_skips_cb_open (begins=%u, commits=%u, resolved=%u)\n",
+           st.cb_begins, st.cb_commits, st.idle_resolved);
+}
+
 int main(void) {
     printf("=== test_encode_thread ===\n");
     run_encode_mode(false);
     run_encode_mode(true);
     run_owned_chunk_stress();
     run_async_copy_buffer_stress();
+    run_idle_fence_ticket_skips_cb_open();
     printf("ALL ENCODE THREAD TESTS PASSED.\n");
     return 0;
 }

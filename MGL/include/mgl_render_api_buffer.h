@@ -387,6 +387,18 @@ static inline void *mglRenderBufferContentsPtr(void *buffer)
                : NULL;
 }
 
+void *mglRenderBufferAcquireCachedTboView(Buffer *buffer,
+                                          void *metal_buffer,
+                                          uint32_t mtl_pixel_format,
+                                          uint64_t offset,
+                                          uint64_t bytes_per_row);
+void mglRenderBufferStoreCachedTboView(Buffer *buffer,
+                                       void *metal_buffer,
+                                       uint32_t mtl_pixel_format,
+                                       uint64_t offset,
+                                       uint64_t bytes_per_row,
+                                       void *view_texture);
+
 #ifdef __cplusplus
 }
 #endif

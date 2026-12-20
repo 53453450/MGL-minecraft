@@ -210,12 +210,35 @@ static uint32_t mglStateEnsureTextureResourceId(GLMContext ctx, Texture *tex)
         (tex->view_root && !tex->view_root->view_root_deleted &&
          ((tex->view_root->dirty_bits & dirty_mask) != 0u ||
           mglRenderTextureResourceId(tex->view_root) == 0u));
-    if (rid == 0u || (tex->dirty_bits & dirty_mask) != 0u || root_dirty) {
+    bool tbo_buf_dirty = false;
+    if (tex->target == GL_TEXTURE_BUFFER && tex->texture_buffer != NULL) {
+        Buffer *sb = tex->texture_buffer;
+        void *bound_src = mglRenderTextureTboSourceMtl(tex);
+        if ((sb->data.dirty_bits & (DIRTY_BUFFER_DATA | DIRTY_BUFFER_ADDR)) != 0u) {
+            tbo_buf_dirty = true;
+        } else if (bound_src != NULL) {
+            if (mglRenderBufferHandle(sb) != bound_src) {
+                tbo_buf_dirty = true;
+            }
+        } else if (rid != 0u &&
+                   sb->content_version != mglRenderTextureTboSourceVersion(tex)) {
+            tbo_buf_dirty = true;
+        }
+    }
+    if (rid == 0u || (tex->dirty_bits & dirty_mask) != 0u || root_dirty || tbo_buf_dirty) {
         /* Pure sampler/view parameter updates (glTexParameteri filter/wrap/lod)
          * publish distinct immutable v2 sampler/view resource IDs without
          * mutating the backing MTLTexture, so they must not flush/drain the
          * active Command Buffer mid-frame. */
-        if (rid == 0u || root_dirty || mglStateTextureNeedsStorageDrain(tex)) {
+        if (tex->target == GL_TEXTURE_BUFFER) {
+            if (tex->texture_buffer != NULL &&
+                (tex->texture_buffer->pending_blit_write ||
+                 (tex->texture_buffer->gpu_write_target &&
+                  mglInternalFormatNeedsWideChannelExpansion((uint32_t)tex->internalformat)))) {
+                mglStateDrainBeforeTextureUpload(ctx);
+                tex->texture_buffer->pending_blit_write = 0u;
+            }
+        } else if (rid == 0u || root_dirty || mglStateTextureNeedsStorageDrain(tex)) {
             mglStateDrainBeforeTextureUpload(ctx);
         }
         mglRendererBindTexture(ctx, tex);

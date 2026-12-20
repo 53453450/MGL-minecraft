@@ -3459,7 +3459,11 @@ void *mglMapBufferRange(GLMContext ctx, GLenum target, GLintptr offset, GLsizeip
         ERROR_RETURN_VALUE(GL_INVALID_OPERATION, NULL);
     }
 
-    if ((access_flags & (GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT)) &&
+    const bool has_gpu_backing =
+        (mglRenderBufferHandle(ptr) != NULL || ptr->gpu_write_target ||
+         ptr->pending_blit_write);
+    if (has_gpu_backing &&
+        (access_flags & (GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT)) &&
         !(access_flags & (GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_UNSYNCHRONIZED_BIT))) {
         mglFlushPendingDrawsForBufferRange(ctx, ptr, offset, length);
     }
@@ -3481,7 +3485,7 @@ void *mglMapBufferRange(GLMContext ctx, GLenum target, GLintptr offset, GLsizeip
             (access_flags & GL_MAP_INVALIDATE_BUFFER_BIT) != 0) {
             ptr->gpu_write_target = 0;
             ptr->pending_blit_write = 0;
-        } else {
+        } else if (has_gpu_backing) {
             mglFlushCommandBuffer(ctx);
             mglRendererFlush(ctx, true);
         }
@@ -3621,7 +3625,11 @@ void *mglMapNamedBufferRange(GLMContext ctx, GLuint buffer, GLintptr offset, GLs
         ERROR_RETURN_VALUE(GL_INVALID_OPERATION, NULL);
     }
 
-    if ((access & (GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT)) &&
+    const bool has_gpu_backing =
+        (mglRenderBufferHandle(ptr) != NULL || ptr->gpu_write_target ||
+         ptr->pending_blit_write);
+    if (has_gpu_backing &&
+        (access & (GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT)) &&
         !(access & (GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_UNSYNCHRONIZED_BIT))) {
         mglFlushPendingDrawsForBufferRange(ctx, ptr, offset, length);
     }
@@ -3640,7 +3648,7 @@ void *mglMapNamedBufferRange(GLMContext ctx, GLuint buffer, GLintptr offset, GLs
             (access & GL_MAP_INVALIDATE_BUFFER_BIT) != 0) {
             ptr->gpu_write_target = 0;
             ptr->pending_blit_write = 0;
-        } else {
+        } else if (has_gpu_backing) {
             mglFlushCommandBuffer(ctx);
             mglRendererFlush(ctx, true);
         }

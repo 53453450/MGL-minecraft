@@ -419,8 +419,6 @@ void mglTextureBufferRangeImpl(GLMContext ctx, GLuint texture, GLenum internalfo
         ERROR_CHECK_RETURN((offset % (GLintptr)tb_align) == 0, GL_INVALID_VALUE);
     }
 
-    mglFlushPendingDraws(ctx);
-
     if (buffer == 0)
     {
         if (mglRenderTextureHandle(tex))
@@ -439,7 +437,7 @@ void mglTextureBufferRangeImpl(GLMContext ctx, GLuint texture, GLenum internalfo
         tex->complete = GL_FALSE;
         mglRenderTextureForgetHandle(tex);
         tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
-        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
         return;
     }
 
@@ -480,7 +478,7 @@ void mglTextureBufferRangeImpl(GLMContext ctx, GLuint texture, GLenum internalfo
         tex->complete == GL_TRUE)
     {
         tex->dirty_bits &= ~DIRTY_TEXTURE_LEVEL;
-        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
+        mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 
         static uint64_t s_texBufferUnchangedLogs = 0;
         uint64_t hit = ++s_texBufferUnchangedLogs;
@@ -525,7 +523,7 @@ void mglTextureBufferRangeImpl(GLMContext ctx, GLuint texture, GLenum internalfo
     tex->num_levels = 1;
     tex->mipmap_levels = 1;
     tex->dirty_bits |= DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA;
-    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES | MGL_FE_DIRTY_FRAMEBUFFER);
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
 
     {
         static uint64_t s_texBufferCreateLogs = 0;

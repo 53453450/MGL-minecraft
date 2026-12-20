@@ -51,12 +51,16 @@ void *mglRenderTextureViewParentHandle(const Texture *texture)
 void mglRenderTextureForgetHandle(Texture *texture)
 {
     if (texture && texture->backend && texture->backend->resource_id != 0u) {
-        mglRenderUnregisterResource(texture->backend->resource_id);
+        mglRenderRetireResource(texture->backend->resource_id);
         texture->backend->resource_id = 0u;
     }
     if (texture && texture->backend && texture->backend->sample_resource_id != 0u) {
-        mglRenderUnregisterResource(texture->backend->sample_resource_id);
+        mglRenderRetireResource(texture->backend->sample_resource_id);
         texture->backend->sample_resource_id = 0u;
+    }
+    if (texture && texture->backend) {
+        texture->backend->tbo_source_mtl = NULL;
+        texture->backend->tbo_source_version = 0u;
     }
     mglTextureForgetMtlData(texture);
 }
@@ -100,6 +104,16 @@ uint32_t mglRenderTextureWriteVersion(const Texture *texture)
     return mglTextureWriteVersion(texture);
 }
 
+void *mglRenderTextureTboSourceMtl(const Texture *texture)
+{
+    return (texture && texture->backend) ? texture->backend->tbo_source_mtl : NULL;
+}
+
+uint64_t mglRenderTextureTboSourceVersion(const Texture *texture)
+{
+    return (texture && texture->backend) ? texture->backend->tbo_source_version : 0u;
+}
+
 void mglTextureBackendDropBaseLevelView(GLMContext ctx, Texture *texture)
 {
     if (!texture || !texture->backend ||
@@ -120,9 +134,19 @@ void mglTextureBackendSyncResource(Texture *texture)
     }
     struct MGLTextureBackend *backend = mglTextureBackendEnsure(texture);
     void *base = backend->mtl_data;
-    backend->resource_id = mglRenderSyncResource(
-        backend->resource_id, MGL_RENDER_RES_TEXTURE,
-        base, 0u, false);
+    if (mglRenderIsTextureBufferTarget((uint32_t)texture->target)) {
+        if (base != NULL) {
+            backend->resource_id = mglRenderPublishDistinctResource(
+                backend->resource_id, MGL_RENDER_RES_TEXTURE, base);
+        } else if (backend->resource_id != 0u) {
+            mglRenderRetireResource(backend->resource_id);
+            backend->resource_id = 0u;
+        }
+    } else {
+        backend->resource_id = mglRenderSyncResource(
+            backend->resource_id, MGL_RENDER_RES_TEXTURE,
+            base, 0u, false);
+    }
     void *sampled = base;
     if (base) {
         void *view = NULL;

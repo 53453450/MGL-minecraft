@@ -37,6 +37,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "mgl_buffer_backend.h"
+#include "mgl_texture_backend.h"
 
 /* The .m's file-local constants this TU needs (values copied verbatim). */
 enum {
@@ -313,6 +314,19 @@ void *mglTextureCreateMTLTexelBufferTexture(void *renderer, void *tex)
     const int needsExpand = mglTextureNeedsChannelExpansion(
         texture->internalformat, bufferPixelFormat);
 
+    if (!needsExpand) {
+        void *cached = mglRenderBufferAcquireCachedTboView(
+            sourceBuffer, metalBuffer, bufferPixelFormat, metalOffset, bytesPerRow);
+        if (cached) {
+            texture->dirty_bits = 0;
+            sourceBuffer->data.dirty_bits = 0;
+            mglTextureBackendEnsure(texture)->tbo_source_mtl = metalBuffer;
+            mglTextureBackendEnsure(texture)->tbo_source_version = sourceBuffer->content_version;
+            mglRendererRecordGPUSuccess(renderer);
+            return cached;
+        }
+    }
+
     if (needsExpand) {
         const uint8_t *sourceBytes = NULL;
         if (sourceBuffer->data.buffer_data) {
@@ -433,6 +447,16 @@ void *mglTextureCreateMTLTexelBufferTexture(void *renderer, void *tex)
                 (unsigned long)bufferPixelFormat, (unsigned long)texelCount);
         return NULL;
     }
+
+    if (!needsExpand) {
+        mglRenderBufferStoreCachedTboView(
+            sourceBuffer, metalBuffer, bufferPixelFormat, metalOffset, bytesPerRow,
+            bufferTexture);
+        mglTextureBackendEnsure(texture)->tbo_source_mtl = metalBuffer;
+    } else {
+        mglTextureBackendEnsure(texture)->tbo_source_mtl = NULL;
+    }
+    mglTextureBackendEnsure(texture)->tbo_source_version = sourceBuffer->content_version;
 
     texture->dirty_bits = 0;
     sourceBuffer->data.dirty_bits = 0;

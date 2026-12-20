@@ -53,6 +53,7 @@
 
 #include <CoreFoundation/CoreFoundation.h>  /* CFRetain / CFRelease for the aliases */
 #include <time.h>                /* clock_gettime for the fallback circuit breaker */
+#include "mgl_buffer_backend.h"
 #include "mgl_texture_backend.h"
 
 /* Wall clock in UNIX seconds: the C twin of [[NSDate date]
@@ -326,11 +327,26 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
     /* Hot-path: stable Metal storage + sampler already match GL.  Skip for
      * TextureViews (view_root rebuild) and render targets (usage/mip
      * reconciliation still needs Metal queries). */
+    const bool is_tbo_with_buf =
+        mglRenderIsTextureBufferTarget(mglTextureTargetOf(tex)) &&
+        tex->texture_buffer != NULL;
+    bool tbo_backing_stale = false;
+    if (is_tbo_with_buf) {
+        void *src_mtl = mglTextureBackendEnsure(tex)->tbo_source_mtl;
+        if (src_mtl != NULL) {
+            tbo_backing_stale = (mglBufferMtl(tex->texture_buffer) != src_mtl);
+        } else {
+            tbo_backing_stale =
+                (tex->texture_buffer->content_version !=
+                 mglTextureBackendEnsure(tex)->tbo_source_version);
+        }
+    }
     if (!tex->view_root && !mglTextureIsRenderTarget(tex) && mglTextureMtl(tex) &&
         mglTextureSamplerState(tex) &&
         (mglTextureDirtyBits(tex) &
          (DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA | DIRTY_TEXTURE_ACCESS |
           DIRTY_TEXTURE_PARAM)) == 0 &&
+        !tbo_backing_stale &&
         !mglRenderTextureBufferNeedsDirty(
             mglRenderIsTextureBufferTarget(mglTextureTargetOf(tex)),
             tex->texture_buffer ? 1 : 0, mglTextureBufferDirtyBits(tex))) {
@@ -360,13 +376,30 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
     MGLRendererStateView areas;
     mglRendererFillStateView(renderer, &areas);
 
-    if (mglRenderTextureBufferNeedsDirty(
-            mglRenderIsTextureBufferTarget(mglTextureTargetOf(tex)),
-            tex->texture_buffer ? 1 : 0,
-            mglTextureBufferDirtyBits(tex))) {
-        /* The in-place upload paths read texture levels, not the buffer
-         * store; rebuild so the texel copy reflects the buffer (§8.9). */
-        mglTextureSetDirtyBits(tex, DIRTY_TEXTURE_DATA | DIRTY_TEXTURE_LEVEL);
+    if (is_tbo_with_buf) {
+        if (mglTextureMtl(tex) &&
+            (mglTextureDirtyBits(tex) & DIRTY_TEXTURE_LEVEL) == 0 &&
+            mglTextureBackendEnsure(tex)->tbo_source_mtl != NULL) {
+            if (mglRenderTextureBufferNeedsDirty(1, 1, mglTextureBufferDirtyBits(tex))) {
+                (void)mglRendererProcessBuffer(renderer, tex->texture_buffer);
+            }
+            if (mglBufferMtl(tex->texture_buffer) ==
+                mglTextureBackendEnsure(tex)->tbo_source_mtl) {
+                mglTextureClearDirtyBits(tex, DIRTY_TEXTURE_DATA);
+                mglTextureBackendEnsure(tex)->tbo_source_version =
+                    tex->texture_buffer->content_version;
+            } else {
+                mglTextureSetDirtyBits(tex, DIRTY_TEXTURE_DATA | DIRTY_TEXTURE_LEVEL);
+            }
+        } else if (mglRenderTextureBufferNeedsDirty(1, 1, mglTextureBufferDirtyBits(tex)) ||
+                   (mglTextureMtl(tex) &&
+                    mglTextureBackendEnsure(tex)->tbo_source_mtl == NULL &&
+                    tex->texture_buffer->content_version !=
+                        mglTextureBackendEnsure(tex)->tbo_source_version)) {
+            /* The in-place upload paths read texture levels, not the buffer
+             * store; rebuild so the texel copy reflects the buffer (§8.9). */
+            mglTextureSetDirtyBits(tex, DIRTY_TEXTURE_DATA | DIRTY_TEXTURE_LEVEL);
+        }
     }
 
     if (mglTextureMtl(tex) &&

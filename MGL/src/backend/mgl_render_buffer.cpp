@@ -884,16 +884,50 @@ void mglRenderReleaseBufferMetalData(GLMContext glm_ctx, Buffer* buffer) {
         backend->synced_mtl = nullptr;
         backend->synced_size = 0u;
     }
+    if (backend->tbo_view_mtl) {
+        mglSafeReleaseMetalObj(&backend->tbo_view_mtl);
+    }
+    backend->tbo_view_src_mtl = nullptr;
+    backend->tbo_view_fmt = 0u;
+    backend->tbo_view_off = 0u;
+    backend->tbo_view_size = 0u;
     if (backend->mtl_data) {
         mgl::releaseBridgedObject(&backend->mtl_data);
     }
     backend->mtl_last_use_generation = 0;
 }
 
+static void mglReleaseConvertedSlotLocked(mgl::Renderer& renderer,
+                                          mgl::ConvertedVertexBufferEntry& entry,
+                                          int slot,
+                                          std::vector<uint32_t>& retiredRids);
+
 void mglRenderReleaseBufferBackend(Buffer* buffer) {
     if (!buffer || !buffer->backend) return;
     MGLBufferBackend* backend = buffer->backend;
     buffer->backend = nullptr;
+    if (buffer->name != 0u) {
+        std::vector<uint32_t> retiredRids;
+        {
+            mgl::Renderer& renderer = mgl::renderer();
+            std::lock_guard<std::mutex> lock(renderer.mutex);
+            if (!renderer.convertedVertexBuffers.empty()) {
+                mgl::ConvertedVertexBufferKey lo = {};
+                lo.sourceName = buffer->name;
+                auto it = renderer.convertedVertexBuffers.lower_bound(lo);
+                while (it != renderer.convertedVertexBuffers.end() &&
+                       it->first.sourceName == buffer->name) {
+                    for (int i = 0; i < mgl::ConvertedVertexBufferEntry::kSlots; ++i) {
+                        mglReleaseConvertedSlotLocked(renderer, it->second, i, retiredRids);
+                    }
+                    it = renderer.convertedVertexBuffers.erase(it);
+                }
+            }
+        }
+        for (uint32_t rid : retiredRids) {
+            mglRenderRetireResource(rid);
+        }
+    }
     if (backend->resource_id != 0u) {
         if (!backend->resource_id_is_pooled) {
             mglRenderRetireResource(backend->resource_id);
@@ -904,6 +938,13 @@ void mglRenderReleaseBufferBackend(Buffer* buffer) {
         backend->synced_mtl = nullptr;
         backend->synced_size = 0u;
     }
+    if (backend->tbo_view_mtl) {
+        mglSafeReleaseMetalObj(&backend->tbo_view_mtl);
+    }
+    backend->tbo_view_src_mtl = nullptr;
+    backend->tbo_view_fmt = 0u;
+    backend->tbo_view_off = 0u;
+    backend->tbo_view_size = 0u;
     if (backend->mtl_data) {
         const bool poolEmpty = !backend->cow_pool ||
             static_cast<mgl::BufferCowPool*>(backend->cow_pool)->slots.empty();
@@ -922,6 +963,50 @@ void mglRenderReleaseBufferBackend(Buffer* buffer) {
 
 extern "C" int mglRenderBufferOwnsCPUStorage(const Buffer* buffer) {
     return mglBufferBackendOwnsCPUStorage(buffer);
+}
+
+extern "C" void* mglRenderBufferAcquireCachedTboView(Buffer* buffer,
+                                                     void* metal_buffer,
+                                                     uint32_t mtl_pixel_format,
+                                                     uint64_t offset,
+                                                     uint64_t bytes_per_row) {
+    if (!buffer || !buffer->backend || !metal_buffer) return nullptr;
+    MGLBufferBackend* backend = buffer->backend;
+    if (backend->tbo_view_mtl &&
+        backend->tbo_view_src_mtl == metal_buffer &&
+        backend->tbo_view_fmt == mtl_pixel_format &&
+        backend->tbo_view_off == offset &&
+        backend->tbo_view_size == bytes_per_row) {
+        static_cast<MTL::Texture*>(backend->tbo_view_mtl)->retain();
+        return backend->tbo_view_mtl;
+    }
+    return nullptr;
+}
+
+extern "C" void mglRenderBufferStoreCachedTboView(Buffer* buffer,
+                                                  void* metal_buffer,
+                                                  uint32_t mtl_pixel_format,
+                                                  uint64_t offset,
+                                                  uint64_t bytes_per_row,
+                                                  void* view_texture) {
+    if (!buffer || !metal_buffer || !view_texture) return;
+    MGLBufferBackend* backend = mglBufferBackendEnsure(buffer);
+    if (backend->tbo_view_mtl == view_texture) {
+        backend->tbo_view_src_mtl = metal_buffer;
+        backend->tbo_view_fmt = mtl_pixel_format;
+        backend->tbo_view_off = offset;
+        backend->tbo_view_size = bytes_per_row;
+        return;
+    }
+    static_cast<MTL::Texture*>(view_texture)->retain();
+    if (backend->tbo_view_mtl) {
+        mglSafeReleaseMetalObj(&backend->tbo_view_mtl);
+    }
+    backend->tbo_view_mtl = view_texture;
+    backend->tbo_view_src_mtl = metal_buffer;
+    backend->tbo_view_fmt = mtl_pixel_format;
+    backend->tbo_view_off = offset;
+    backend->tbo_view_size = bytes_per_row;
 }
 
 extern "C" void* mglRenderBufferHandle(const Buffer* buffer) {

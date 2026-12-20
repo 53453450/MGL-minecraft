@@ -34,6 +34,7 @@ typedef struct MGLEncodeThreadHooks {
     void *user;
     void *(*begin_command_buffer)(void *user);
     void (*commit_command_buffer)(void *user, void *mtl_cb);
+    bool (*resolve_idle_fence_ticket)(void *user, uint64_t ticket);
 } MGLEncodeThreadHooks;
 
 typedef struct MGLEncodeThreadStats {
