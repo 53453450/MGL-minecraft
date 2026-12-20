@@ -436,10 +436,13 @@ struct BinaryArchiveCache {
     /* The archive is reserialized in full on exit, so its size is the exit
      * latency. An oversized file is discarded at load and rebuilt. */
     static constexpr uint64_t kMaxArchiveBytes = 16ull * 1024 * 1024;
+    static constexpr uint32_t kMaxSessionAdds = 2048u;
 
     std::mutex mutex;
     MTL::BinaryArchive* archive = nullptr;
     std::string path;
+    bool has_entries = false;
+    uint32_t session_adds = 0u;
     bool dirty = false;
 
     void init(MTL::Device* device) {
@@ -477,12 +480,14 @@ struct BinaryArchiveCache {
             (void)mglPipelineCacheArchiveRemove(path.c_str());
             exists = false;
         }
+        bool loaded_from_disk = false;
         NS::Error* err = nullptr;
         if (exists) {
             NS::URL* url = NS::URL::fileURLWithPath(
                 NS::String::string(path.c_str(), NS::UTF8StringEncoding));
             desc->setUrl(url);
             archive = device->newBinaryArchive(desc, &err);
+            if (archive) loaded_from_disk = true;
         }
         if (!archive) {
             desc->setUrl(nullptr);
@@ -490,6 +495,8 @@ struct BinaryArchiveCache {
             archive = device->newBinaryArchive(desc, &err);
         }
         desc->release();
+        has_entries = loaded_from_disk;
+        session_adds = 0u;
         dirty = false;
     }
 
@@ -503,9 +510,11 @@ struct BinaryArchiveCache {
     void addRender(const MTL::RenderPipelineDescriptor* desc) {
         if (!desc) return;
         std::lock_guard<std::mutex> lock(mutex);
-        if (!archive) return;
+        if (!archive || session_adds >= kMaxSessionAdds) return;
         NS::Error* err = nullptr;
         if (archive->addRenderPipelineFunctions(desc, &err)) {
+            session_adds++;
+            has_entries = true;
             dirty = true;
         }
     }
@@ -513,9 +522,11 @@ struct BinaryArchiveCache {
     void addMesh(const MTL::MeshRenderPipelineDescriptor* desc) {
         if (!desc) return;
         std::lock_guard<std::mutex> lock(mutex);
-        if (!archive) return;
+        if (!archive || session_adds >= kMaxSessionAdds) return;
         NS::Error* err = nullptr;
         if (archive->addMeshRenderPipelineFunctions(desc, &err)) {
+            session_adds++;
+            has_entries = true;
             dirty = true;
         }
     }
@@ -523,11 +534,124 @@ struct BinaryArchiveCache {
     void addCompute(const MTL::ComputePipelineDescriptor* desc) {
         if (!desc) return;
         std::lock_guard<std::mutex> lock(mutex);
-        if (!archive) return;
+        if (!archive || session_adds >= kMaxSessionAdds) return;
         NS::Error* err = nullptr;
         if (archive->addComputePipelineFunctions(desc, &err)) {
+            session_adds++;
+            has_entries = true;
             dirty = true;
         }
+    }
+
+    MTL::RenderPipelineState* createRenderPSO(MTL::Device* device,
+                                              MTL::RenderPipelineDescriptor* desc,
+                                              bool allow_archive,
+                                              NS::Error** err_out) {
+        if (!device || !desc) return nullptr;
+        MTL::BinaryArchive* arch = nullptr;
+        bool can_add = false;
+        if (allow_archive) {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (archive) {
+                can_add = (session_adds < kMaxSessionAdds);
+                if (has_entries) {
+                    archive->retain();
+                    arch = archive;
+                }
+            }
+        }
+        MTL::RenderPipelineState* pso = nullptr;
+        NS::Error* err = nullptr;
+        if (arch) {
+            desc->setBinaryArchives(NS::Array::array(arch));
+            pso = device->newRenderPipelineState(
+                desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
+            desc->setBinaryArchives(nullptr);
+            arch->release();
+        }
+        if (!pso) {
+            err = nullptr;
+            pso = device->newRenderPipelineState(desc, &err);
+            if (pso && can_add) {
+                addRender(desc);
+            }
+        }
+        if (err_out) *err_out = err;
+        return pso;
+    }
+
+    MTL::RenderPipelineState* createMeshPSO(MTL::Device* device,
+                                            MTL::MeshRenderPipelineDescriptor* desc,
+                                            NS::Error** err_out) {
+        if (!device || !desc) return nullptr;
+        MTL::BinaryArchive* arch = nullptr;
+        bool can_add = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (archive) {
+                can_add = (session_adds < kMaxSessionAdds);
+                if (has_entries) {
+                    archive->retain();
+                    arch = archive;
+                }
+            }
+        }
+        MTL::RenderPipelineState* pso = nullptr;
+        NS::Error* err = nullptr;
+        if (arch) {
+            desc->setBinaryArchives(NS::Array::array(arch));
+            pso = device->newRenderPipelineState(
+                desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
+            desc->setBinaryArchives(nullptr);
+            arch->release();
+        }
+        if (!pso) {
+            err = nullptr;
+            pso = device->newRenderPipelineState(
+                desc, MTL::PipelineOptionNone, nullptr, &err);
+            if (pso && can_add) {
+                addMesh(desc);
+            }
+        }
+        if (err_out) *err_out = err;
+        return pso;
+    }
+
+    MTL::ComputePipelineState* createComputePSO(MTL::Device* device,
+                                                MTL::ComputePipelineDescriptor* desc,
+                                                NS::Error** err_out) {
+        if (!device || !desc) return nullptr;
+        MTL::BinaryArchive* arch = nullptr;
+        bool can_add = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (archive) {
+                can_add = (session_adds < kMaxSessionAdds);
+                if (has_entries) {
+                    archive->retain();
+                    arch = archive;
+                }
+            }
+        }
+        MTL::ComputePipelineState* pso = nullptr;
+        NS::Error* err = nullptr;
+        if (arch) {
+            desc->setBinaryArchives(NS::Array::array(arch));
+            pso = device->newComputePipelineState(
+                desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
+            desc->setBinaryArchives(nullptr);
+            arch->release();
+        }
+        if (!pso) {
+            err = nullptr;
+            pso = device->newComputePipelineState(
+                desc, MTL::PipelineOptionNone, nullptr, &err);
+            if (pso && can_add) {
+                addCompute(desc);
+            }
+        }
+        if (err_out) *err_out = err;
+        return pso;
     }
 
     void flushAndClear() {
@@ -542,6 +666,8 @@ struct BinaryArchiveCache {
             archive->release();
             archive = nullptr;
         }
+        has_entries = false;
+        session_adds = 0u;
         dirty = false;
     }
 };
@@ -2506,24 +2632,10 @@ static MTL::RenderPipelineState* engGetClearPSO(MTL::Device* device,
     if (stencil_fmt != MTL::PixelFormatInvalid) {
         desc->setStencilAttachmentPixelFormat(stencil_fmt);
     }
-    MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
-    MTL::RenderPipelineState* pso = nullptr;
     NS::Error* err = nullptr;
-    if (archive) {
-        desc->setBinaryArchives(NS::Array::array(archive));
-        pso = device->newRenderPipelineState(
-            desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
-    }
-    const bool archive_miss = (archive != nullptr && pso == nullptr);
-    if (!pso) {
-        err = nullptr;
-        pso = device->newRenderPipelineState(desc, &err);
-        if (pso && archive_miss) {
-            engBinaryArchiveCache().addRender(desc);
-        }
-    }
+    MTL::RenderPipelineState* pso =
+        engBinaryArchiveCache().createRenderPSO(device, desc, true, &err);
     desc->release();
-    if (archive) archive->release();
     vs->release();
     if (fs) fs->release();
     if (!pso) return nullptr;
@@ -3852,24 +3964,10 @@ MTL::RenderPipelineState* engGetScaledBlitPSO(MTL::Device* device,
     ca->setBlendingEnabled(false);
     ca->setWriteMask(MTL::ColorWriteMaskAll);
 
-    MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
-    MTL::RenderPipelineState* pso = nullptr;
     NS::Error* err = nullptr;
-    if (archive) {
-        desc->setBinaryArchives(NS::Array::array(archive));
-        pso = device->newRenderPipelineState(
-            desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
-    }
-    const bool archive_miss = (archive != nullptr && pso == nullptr);
-    if (!pso) {
-        err = nullptr;
-        pso = device->newRenderPipelineState(desc, &err);
-        if (pso && archive_miss) {
-            engBinaryArchiveCache().addRender(desc);
-        }
-    }
+    MTL::RenderPipelineState* pso =
+        engBinaryArchiveCache().createRenderPSO(device, desc, true, &err);
     desc->release();
-    if (archive) archive->release();
     vs->release();
     fs->release();
     if (!pso) return nullptr;
@@ -4115,24 +4213,10 @@ static MTL::RenderPipelineState* engGetBlitPSO(MTL::Device* device,
     if (stencil_fmt != MTL::PixelFormatInvalid) {
         desc->setStencilAttachmentPixelFormat(stencil_fmt);
     }
-    MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
-    MTL::RenderPipelineState* pso = nullptr;
     NS::Error* err = nullptr;
-    if (archive) {
-        desc->setBinaryArchives(NS::Array::array(archive));
-        pso = device->newRenderPipelineState(
-            desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
-    }
-    const bool archive_miss = (archive != nullptr && pso == nullptr);
-    if (!pso) {
-        err = nullptr;
-        pso = device->newRenderPipelineState(desc, &err);
-        if (pso && archive_miss) {
-            engBinaryArchiveCache().addRender(desc);
-        }
-    }
+    MTL::RenderPipelineState* pso =
+        engBinaryArchiveCache().createRenderPSO(device, desc, true, &err);
     desc->release();
-    if (archive) archive->release();
     vs->release();
     fs->release();
     if (!pso) return nullptr;
@@ -5190,24 +5274,10 @@ static MTL::RenderPipelineState* engResolveCapturePSO(
         desc->setVertexDescriptor(vd);
         vd->release();
     }
-    MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
-    MTL::RenderPipelineState* pso = nullptr;
     NS::Error* err = nullptr;
-    if (archive) {
-        desc->setBinaryArchives(NS::Array::array(archive));
-        pso = device->newRenderPipelineState(
-            desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
-    }
-    const bool archive_miss = (archive != nullptr && pso == nullptr);
-    if (!pso) {
-        err = nullptr;
-        pso = device->newRenderPipelineState(desc, &err);
-        if (pso && archive_miss) {
-            engBinaryArchiveCache().addRender(desc);
-        }
-    }
+    MTL::RenderPipelineState* pso =
+        engBinaryArchiveCache().createRenderPSO(device, desc, true, &err);
     desc->release();
-    if (archive) archive->release();
     if (!pso) return nullptr;
     {
         const uint64_t retire_after = g_last_committed_tl.load(std::memory_order_acquire) + 2u;
@@ -5292,14 +5362,12 @@ const void* engResolvePSOBlocks(void* user,
     }
     MGLResourceTable* res_tbl = r->runtime ? mglRuntimeResources(r->runtime) : nullptr;
     const MGLPsoKey pso_key = *key;
-    MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
     MTL::RenderPipelineState* pso = nullptr;
     /* The test hook builds a degenerate pipeline and must not file it under
      * the program key: the next draw of that program uses the real shaders. */
     bool use_safe_vs = false;
 
     if (is_mesh_gs) {
-        if (archive) archive->release();
         return nullptr;
     }
     {
@@ -5310,7 +5378,6 @@ const void* engResolvePSOBlocks(void* user,
             std::lock_guard<std::mutex> lock(reg.mutex);
             auto it = reg.entries.find(prog_key);
             if (it == reg.entries.end() || !it->second.vs) {
-                if (archive) archive->release();
                 return nullptr;
             }
             const bool use_vs_lod_bias = (prog->flags & (1u << 14)) != 0u;
@@ -5380,7 +5447,6 @@ const void* engResolvePSOBlocks(void* user,
         if (!desc) {
             vs->release();
             if (fs) fs->release();
-            if (archive) archive->release();
             return nullptr;
         }
         const bool std_use_stub = ((pso_key.raster_flags & (1u << 5)) != 0u) || !fs;
@@ -5519,43 +5585,23 @@ const void* engResolvePSOBlocks(void* user,
         }
 
         NS::Error* err = nullptr;
-        if (archive && (fs || std_use_stub)) {
-            desc->setBinaryArchives(NS::Array::array(archive));
-            pso = r->device->newRenderPipelineState(
-                desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
-        }
-        const bool archive_miss = (archive != nullptr && (fs != nullptr || std_use_stub) && pso == nullptr);
-        if (!pso) {
-            err = nullptr;
-            pso = r->device->newRenderPipelineState(desc, &err);
-            if (pso && archive_miss) {
-                engBinaryArchiveCache().addRender(desc);
-            }
-        }
+        const bool allow_archive = (fs != nullptr || std_use_stub);
+        pso = engBinaryArchiveCache().createRenderPSO(
+            r->device, desc, allow_archive, &err);
         NS::Error* first_err = err;
         if (!pso && key->input_topology != 1u) {
             desc->setInputPrimitiveTopology(
                 layered_target ? MTL::PrimitiveTopologyClassUnspecified
                                : MTL::PrimitiveTopologyClassTriangle);
             NS::Error* retry_err = nullptr;
-            if (archive && (fs || std_use_stub)) {
-                pso = r->device->newRenderPipelineState(
-                    desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &retry_err);
-            }
-            if (!pso) {
-                retry_err = nullptr;
-                pso = r->device->newRenderPipelineState(desc, &retry_err);
-                if (pso && archive && (fs || std_use_stub)) {
-                    engBinaryArchiveCache().addRender(desc);
-                }
-            }
+            pso = engBinaryArchiveCache().createRenderPSO(
+                r->device, desc, allow_archive, &retry_err);
             if (!first_err) first_err = retry_err;
         }
         err = first_err;
         desc->release();
         vs->release();
         if (fs) fs->release();
-        if (archive) archive->release();
         if (!pso) {
             static std::atomic<uint64_t> s_std_pso_fail{0u};
             const uint64_t hit = s_std_pso_fail.fetch_add(1u, std::memory_order_relaxed) + 1u;
@@ -5629,28 +5675,14 @@ MTL::ComputePipelineState* engResolveComputePSO(mgl::Renderer* r, uint64_t prog_
         }
     }
     if (!cs) return nullptr;
-    MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
     MTL::ComputePipelineState* created = nullptr;
     NS::Error* err = nullptr;
-    if (archive) {
-        MTL::ComputePipelineDescriptor* cdesc = MTL::ComputePipelineDescriptor::alloc()->init();
-        if (cdesc) {
-            cdesc->setComputeFunction(cs);
-            cdesc->setBinaryArchives(NS::Array::array(archive));
-            created = r->device->newComputePipelineState(
-                cdesc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
-            if (!created) {
-                err = nullptr;
-                created = r->device->newComputePipelineState(
-                    cdesc, MTL::PipelineOptionNone, nullptr, &err);
-                if (created) engBinaryArchiveCache().addCompute(cdesc);
-            }
-            cdesc->release();
-        }
-        archive->release();
-    }
-    if (!created) {
-        err = nullptr;
+    MTL::ComputePipelineDescriptor* cdesc = MTL::ComputePipelineDescriptor::alloc()->init();
+    if (cdesc) {
+        cdesc->setComputeFunction(cs);
+        created = engBinaryArchiveCache().createComputePSO(r->device, cdesc, &err);
+        cdesc->release();
+    } else {
         created = r->device->newComputePipelineState(cs, &err);
     }
     cs->release();
@@ -8789,24 +8821,9 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
             mpd->setAlphaToCoverageEnabled((blend->alpha_to_coverage_and_one & 1u) != 0u);
             mpd->setAlphaToOneEnabled((blend->alpha_to_coverage_and_one & 2u) != 0u);
         }
-        MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
         NS::Error* err = nullptr;
-        if (archive) {
-            mpd->setBinaryArchives(NS::Array::array(archive));
-            pso = r.device->newRenderPipelineState(
-                mpd, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
-        }
-        const bool archive_miss = (archive != nullptr && pso == nullptr);
-        if (!pso) {
-            err = nullptr;
-            pso = r.device->newRenderPipelineState(
-                mpd, MTL::PipelineOptionNone, nullptr, &err);
-            if (pso && archive_miss) {
-                engBinaryArchiveCache().addMesh(mpd);
-            }
-        }
+        pso = engBinaryArchiveCache().createMeshPSO(r.device, mpd, &err);
         mpd->release();
-        if (archive) archive->release();
         if (!pso) {
             if (err && std::getenv("MGL_GS_TRACE")) {
                 std::fprintf(stderr, "[GS_MESH] Mesh PSO error: %s\n",
@@ -8901,38 +8918,15 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
                                      : MTL::PrimitiveTopologyClassTriangle);
             }
         }
-        MTL::BinaryArchive* archive = engBinaryArchiveCache().retainArchive();
         NS::Error* err = nullptr;
-        if (archive) {
-            desc->setBinaryArchives(NS::Array::array(archive));
-            pso = r.device->newRenderPipelineState(
-                desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err);
-        }
-        const bool archive_miss = (archive != nullptr && pso == nullptr);
-        if (!pso) {
-            err = nullptr;
-            pso = r.device->newRenderPipelineState(desc, &err);
-            if (pso && archive_miss) {
-                engBinaryArchiveCache().addRender(desc);
-            }
-        }
+        pso = engBinaryArchiveCache().createRenderPSO(r.device, desc, true, &err);
         if (!pso && !is_native_tess && topo_class != 1u) {
             desc->setInputPrimitiveTopology(
                 layered_target ? MTL::PrimitiveTopologyClassUnspecified
                                : (topo_class == 2u ? MTL::PrimitiveTopologyClassLine
                                                    : MTL::PrimitiveTopologyClassTriangle));
             NS::Error* err2 = nullptr;
-            if (archive) {
-                pso = r.device->newRenderPipelineState(
-                    desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &err2);
-            }
-            if (!pso) {
-                err2 = nullptr;
-                pso = r.device->newRenderPipelineState(desc, &err2);
-                if (pso && archive) {
-                    engBinaryArchiveCache().addRender(desc);
-                }
-            }
+            pso = engBinaryArchiveCache().createRenderPSO(r.device, desc, true, &err2);
         }
         if (!pso && err && std::getenv("MGL_TESS_TRACE")) {
             std::fprintf(stderr, "[TESS] PSO error (native=%d): %s\n",
@@ -8940,7 +8934,6 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
                          err->localizedDescription() ? err->localizedDescription()->utf8String() : "?");
         }
         desc->release();
-        if (archive) archive->release();
         if (!pso) {
             if (fs) fs->release();
             return 0;
