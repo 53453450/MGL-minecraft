@@ -7097,66 +7097,15 @@ bool mglRenderConvertVertexBufferSlice(void* source_buffer,
     if (!source_buffer || !conversion || !out_res_id || !out_offset || !out_stride) {
         return false;
     }
-    uint64_t conv_stride = 0u;
-    void* conv_mtl = nullptr;
-    char err[256] = {0};
-    if (mglRenderConvertVertexBuffer(
+    if (mglRenderConvertVertexBufferCachedResource(
             static_cast<Buffer*>(source_buffer),
             static_cast<const MGLRenderVertexConversion*>(conversion),
-            &conv_stride, &conv_mtl, err, sizeof(err)) != 0 || !conv_mtl) {
-        return false;
+            /*tightRepackPreserved=*/true,
+            out_res_id, out_stride)) {
+        *out_offset = 0u;
+        return true;
     }
-    auto* mbuf = static_cast<MTL::Buffer*>(conv_mtl);
-    const size_t len = static_cast<size_t>(mbuf->length());
-    const uint8_t* src = static_cast<const uint8_t*>(mbuf->contents());
-    const auto* conv = static_cast<const MGLRenderVertexConversion*>(conversion);
-    bool ok = false;
-    if (src && len > 0u && conv_stride > 0u) {
-        const bool preserves =
-            conv->kind == MGL_RENDER_VERTEX_DOUBLE_TO_FLOAT ||
-            conv->kind == MGL_RENDER_VERTEX_INT_TO_FLOAT ||
-            conv->kind == MGL_RENDER_VERTEX_FIXED_TO_FLOAT;
-        const size_t rel_off = static_cast<size_t>(conv->relative_offset);
-        const size_t elem_bytes = static_cast<size_t>(conv->component_count) * sizeof(float);
-        if (preserves && elem_bytes > 0u && rel_off + elem_bytes <= static_cast<size_t>(conv_stride)) {
-            /* Repack tightly to offset=0, stride=elem_bytes (always 4-byte aligned
-             * for Metal even when GL relativeOffset/stride like 14/62 is unaligned). */
-            const size_t vcount = len / static_cast<size_t>(conv_stride);
-            const size_t out_len = vcount * elem_bytes;
-            if (out_len > 0u && out_len <= 0xffffffffu) {
-                uint32_t res_id = 0u, slice_off = 0u;
-                void* dst = nullptr;
-                if (mglRenderAllocUniformSlice(static_cast<uint32_t>(out_len), 16u,
-                                                 &res_id, &slice_off, &dst) &&
-                    dst && res_id != 0u) {
-                    auto* dst_b = static_cast<uint8_t*>(dst);
-                    for (size_t v = 0; v < vcount; ++v) {
-                        std::memcpy(dst_b + v * elem_bytes,
-                                    src + v * static_cast<size_t>(conv_stride) + rel_off,
-                                    elem_bytes);
-                    }
-                    *out_res_id = res_id;
-                    *out_offset = slice_off;
-                    *out_stride = static_cast<uint32_t>(elem_bytes);
-                    ok = true;
-                }
-            }
-        } else if (len <= 0xffffffffu) {
-            uint32_t res_id = 0u, slice_off = 0u;
-            void* dst = nullptr;
-            if (mglRenderAllocUniformSlice(static_cast<uint32_t>(len), 16u,
-                                             &res_id, &slice_off, &dst) &&
-                dst && res_id != 0u) {
-                std::memcpy(dst, src, len);
-                *out_res_id = res_id;
-                *out_offset = slice_off;
-                *out_stride = static_cast<uint32_t>(conv_stride);
-                ok = true;
-            }
-        }
-    }
-    mbuf->release();
-    return ok;
+    return false;
 #else
     (void)source_buffer; (void)conversion;
     return false;

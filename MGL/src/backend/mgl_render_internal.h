@@ -428,6 +428,11 @@ struct ConvertedVertexBufferEntry {
     MTL::Buffer* buffers[kSlots] = {};
     uint64_t hashes[kSlots] = {};
     uint64_t lastUseGeneration[kSlots] = {};
+    uint32_t resourceIds[kSlots] = {};
+    uint32_t resourceEpochs[kSlots] = {};
+    MTL::Buffer* tightBuffers[kSlots] = {};
+    uint32_t tightResourceIds[kSlots] = {};
+    uint32_t tightResourceEpochs[kSlots] = {};
 };
 
 /* Full-buffer FNV-1a — prefer Buffer::content_version on the converted-VBO
@@ -1313,7 +1318,18 @@ inline void releasePipelineCaches(Renderer& renderer) {
     renderer.binaryArchives.clear();
     for (auto& entry : renderer.convertedVertexBuffers) {
         for (int i = 0; i < ConvertedVertexBufferEntry::kSlots; ++i) {
-            if (entry.second.buffers[i]) entry.second.buffers[i]->release();
+            if (entry.second.buffers[i]) {
+                entry.second.buffers[i]->release();
+                entry.second.buffers[i] = nullptr;
+            }
+            if (entry.second.tightBuffers[i]) {
+                entry.second.tightBuffers[i]->release();
+                entry.second.tightBuffers[i] = nullptr;
+            }
+            entry.second.resourceIds[i] = 0u;
+            entry.second.resourceEpochs[i] = 0u;
+            entry.second.tightResourceIds[i] = 0u;
+            entry.second.tightResourceEpochs[i] = 0u;
         }
     }
     renderer.convertedVertexBuffers.clear();
@@ -1783,5 +1799,12 @@ MGLRenderPassAttachmentState* mglRenderAttachmentForOwner(
 void mglRenderEngineInitLocked(mgl::Renderer& renderer);
 void mglRenderEngineShutdownLocked(mgl::Renderer& renderer);
 void mglRenderWaitTimeline(MGLTimeline* tl, MGLTimelineValue target);
+
+bool mglRenderConvertVertexBufferCachedResource(
+    Buffer* sourceBuffer,
+    const MGLRenderVertexConversion* conversion,
+    bool tightRepackPreserved,
+    uint32_t* outResId,
+    uint32_t* outStride);
 
 #endif

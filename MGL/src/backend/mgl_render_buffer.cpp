@@ -1598,32 +1598,76 @@ static void mglConvertedFreelistPut(mgl::Renderer& renderer, MTL::Buffer* b)
     if (b) b->release();
 }
 
-int mglRenderConvertVertexBuffer(
+static void mglReleaseConvertedSlotLocked(mgl::Renderer& renderer,
+                                          mgl::ConvertedVertexBufferEntry& entry,
+                                          int slot,
+                                          std::vector<uint32_t>& retiredRids)
+{
+    if (entry.buffers[slot]) {
+        mglConvertedFreelistPut(renderer, entry.buffers[slot]);
+        entry.buffers[slot] = nullptr;
+    }
+    entry.hashes[slot] = 0u;
+    entry.lastUseGeneration[slot] = 0u;
+    if (entry.resourceIds[slot] != 0u) {
+        retiredRids.push_back(entry.resourceIds[slot]);
+        entry.resourceIds[slot] = 0u;
+        entry.resourceEpochs[slot] = 0u;
+    }
+    if (entry.tightBuffers[slot]) {
+        mglConvertedFreelistPut(renderer, entry.tightBuffers[slot]);
+        entry.tightBuffers[slot] = nullptr;
+    }
+    if (entry.tightResourceIds[slot] != 0u) {
+        retiredRids.push_back(entry.tightResourceIds[slot]);
+        entry.tightResourceIds[slot] = 0u;
+        entry.tightResourceEpochs[slot] = 0u;
+    }
+}
+
+struct ConvertedVertexPlan {
+    const uint8_t* sourceBase = nullptr;
+    size_t bindingOffset = 0;
+    size_t relativeOffset = 0;
+    uint32_t kind = 0;
+    uint32_t componentCount = 0;
+    size_t sourceComponentSize = 0;
+    size_t originalStride = 0;
+    size_t convertedStride = 0;
+    size_t copyLength = 0;
+    size_t vertexCount = 0;
+    size_t convertedLength = 0;
+    uint64_t sourceHash = 0;
+    bool preservesVertexBytes = false;
+    bool canTightRepack = false;
+    size_t tightElemBytes = 0;
+    size_t tightLength = 0;
+    mgl::ConvertedVertexBufferKey key = {};
+};
+
+static bool mglPrepareConvertedVertexPlan(
     Buffer* sourceBuffer,
     const MGLRenderVertexConversion* conversion,
-    uint64_t* convertedStrideOut,
-    void** convertedBufferOut,
+    ConvertedVertexPlan* planOut,
     char* err,
-    size_t errcap) {
-    if (convertedStrideOut) *convertedStrideOut = 0;
-    if (convertedBufferOut) *convertedBufferOut = nullptr;
+    size_t errcap)
+{
     if (err && errcap) err[0] = '\0';
-    if (!sourceBuffer || !conversion || !convertedStrideOut ||
-        !convertedBufferOut) {
+    if (!sourceBuffer || !conversion || !planOut) {
         if (err && errcap) snprintf(err, errcap, "bad arguments");
-        return -1;
+        return false;
     }
     if (conversion->kind > MGL_RENDER_VERTEX_INTEGER_TO_32) {
         if (err && errcap) {
             snprintf(err, errcap, "unknown conversion kind=%u",
                      conversion->kind);
         }
-        return -1;
+        return false;
     }
     if (conversion->binding_offset < 0 ||
         conversion->relative_offset < 0) {
         if (err && errcap) snprintf(err, errcap, "negative vertex offset");
-        return -1;
+        return false;
     }
 
     const uint8_t* sourceBytes = nullptr;
@@ -1632,7 +1676,7 @@ int mglRenderConvertVertexBuffer(
             sourceBuffer, &sourceBytes, &sourceSize) ||
         !sourceBytes || sourceSize == 0) {
         if (err && errcap) snprintf(err, errcap, "missing source bytes");
-        return -1;
+        return false;
     }
     const size_t bindingOffset =
         static_cast<size_t>(conversion->binding_offset);
@@ -1644,7 +1688,7 @@ int mglRenderConvertVertexBuffer(
                      "binding offset=%zu exceeds source size=%zu",
                      bindingOffset, sourceSize);
         }
-        return -1;
+        return false;
     }
 
     const uint32_t kind = conversion->kind;
@@ -1654,26 +1698,35 @@ int mglRenderConvertVertexBuffer(
     size_t minimumConvertedStride = 0;
     switch (kind) {
         case MGL_RENDER_VERTEX_DOUBLE_TO_FLOAT:
-            if (componentCount == 0 || componentCount > 4) goto bad_components;
+            if (componentCount == 0 || componentCount > 4) {
+                if (err && errcap) snprintf(err, errcap, "invalid component count=%u", conversion->component_count);
+                return false;
+            }
             sourceComponentSize = sizeof(double);
             defaultStride = componentCount * sizeof(double);
             minimumConvertedStride = componentCount * sizeof(float);
             break;
         case MGL_RENDER_VERTEX_INT_TO_FLOAT:
-            if (componentCount == 0 || componentCount > 4) goto bad_components;
+            if (componentCount == 0 || componentCount > 4) {
+                if (err && errcap) snprintf(err, errcap, "invalid component count=%u", conversion->component_count);
+                return false;
+            }
             if (mglVertexFetchKindForGLType(conversion->source_type) !=
                     MGL_VFETCH_KIND_S32 &&
                 mglVertexFetchKindForGLType(conversion->source_type) !=
                     MGL_VFETCH_KIND_U32) {
                 if (err && errcap) snprintf(err, errcap, "invalid int source type");
-                return -1;
+                return false;
             }
             sourceComponentSize = sizeof(uint32_t);
             defaultStride = componentCount * sizeof(uint32_t);
             minimumConvertedStride = 0;
             break;
         case MGL_RENDER_VERTEX_FIXED_TO_FLOAT:
-            if (componentCount == 0 || componentCount > 4) goto bad_components;
+            if (componentCount == 0 || componentCount > 4) {
+                if (err && errcap) snprintf(err, errcap, "invalid component count=%u", conversion->component_count);
+                return false;
+            }
             sourceComponentSize = sizeof(int32_t);
             defaultStride = componentCount * sizeof(int32_t);
             minimumConvertedStride = componentCount * sizeof(float);
@@ -1691,117 +1744,175 @@ int mglRenderConvertVertexBuffer(
             minimumConvertedStride = 3u * sizeof(float);
             break;
         case MGL_RENDER_VERTEX_INTEGER_TO_32:
-            if (componentCount == 0 || componentCount > 4) goto bad_components;
+            if (componentCount == 0 || componentCount > 4) {
+                if (err && errcap) snprintf(err, errcap, "invalid component count=%u", conversion->component_count);
+                return false;
+            }
             sourceComponentSize =
                 mgl::vertexComponentSize(conversion->source_type);
             if (sourceComponentSize == 0 || sourceComponentSize > 4) {
                 if (err && errcap) {
                     snprintf(err, errcap, "invalid integer source type");
                 }
-                return -1;
+                return false;
             }
             defaultStride = componentCount * sourceComponentSize;
             minimumConvertedStride = componentCount * sizeof(uint32_t);
             break;
         default:
-            return -1;
+            return false;
     }
 
-    {
-        if (conversion->stride >
-            static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
-            if (err && errcap) snprintf(err, errcap, "vertex stride overflow");
-            return -1;
-        }
-        const size_t originalStride = conversion->stride > 0
-            ? static_cast<size_t>(conversion->stride)
-            : defaultStride;
-        if (originalStride == 0) {
-            if (err && errcap) snprintf(err, errcap, "zero vertex stride");
-            return -1;
-        }
+    if (conversion->stride >
+        static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
+        if (err && errcap) snprintf(err, errcap, "vertex stride overflow");
+        return false;
+    }
+    const size_t originalStride = conversion->stride > 0
+        ? static_cast<size_t>(conversion->stride)
+        : defaultStride;
+    if (originalStride == 0) {
+        if (err && errcap) snprintf(err, errcap, "zero vertex stride");
+        return false;
+    }
 
-        size_t convertedStrideBase = originalStride;
-        if (kind == MGL_RENDER_VERTEX_INTEGER_TO_32 ||
-            kind == MGL_RENDER_VERTEX_PACKED_1010102_TO_FLOAT ||
-            kind == MGL_RENDER_VERTEX_PACKED_10F11F11F_TO_FLOAT) {
-            convertedStrideBase = minimumConvertedStride;
-        } else if (minimumConvertedStride > convertedStrideBase) {
-            convertedStrideBase = minimumConvertedStride;
-        }
-        /* Keep source relativeoffset; grow pitch so floatN fits (PSO mirrors). */
-        if ((kind == MGL_RENDER_VERTEX_DOUBLE_TO_FLOAT ||
-             kind == MGL_RENDER_VERTEX_FIXED_TO_FLOAT) &&
-            relativeOffset <= std::numeric_limits<size_t>::max() -
-                                  minimumConvertedStride) {
-            const size_t need = relativeOffset + minimumConvertedStride;
-            if (need > convertedStrideBase)
-                convertedStrideBase = need;
-        }
-        size_t convertedStride = 0;
-        if (!mgl::alignVertexStride(convertedStrideBase, &convertedStride)) {
-            if (err && errcap) snprintf(err, errcap, "converted stride overflow");
-            return -1;
-        }
+    size_t convertedStrideBase = originalStride;
+    if (kind == MGL_RENDER_VERTEX_INTEGER_TO_32 ||
+        kind == MGL_RENDER_VERTEX_PACKED_1010102_TO_FLOAT ||
+        kind == MGL_RENDER_VERTEX_PACKED_10F11F11F_TO_FLOAT) {
+        convertedStrideBase = minimumConvertedStride;
+    } else if (minimumConvertedStride > convertedStrideBase) {
+        convertedStrideBase = minimumConvertedStride;
+    }
+    /* Keep source relativeoffset; grow pitch so floatN fits (PSO mirrors). */
+    if ((kind == MGL_RENDER_VERTEX_DOUBLE_TO_FLOAT ||
+         kind == MGL_RENDER_VERTEX_FIXED_TO_FLOAT) &&
+        relativeOffset <= std::numeric_limits<size_t>::max() -
+                              minimumConvertedStride) {
+        const size_t need = relativeOffset + minimumConvertedStride;
+        if (need > convertedStrideBase)
+            convertedStrideBase = need;
+    }
+    size_t convertedStride = 0;
+    if (!mgl::alignVertexStride(convertedStrideBase, &convertedStride)) {
+        if (err && errcap) snprintf(err, errcap, "converted stride overflow");
+        return false;
+    }
 
-        const size_t copyLength = sourceSize - bindingOffset;
-        const size_t vertexCount =
-            copyLength / originalStride +
-            ((copyLength % originalStride) != 0 ? 1u : 0u);
-        if (vertexCount == 0 ||
-            vertexCount > std::numeric_limits<size_t>::max() /
-                              convertedStride) {
-            if (err && errcap) snprintf(err, errcap, "converted size overflow");
-            return -1;
-        }
-        const size_t convertedLength = vertexCount * convertedStride;
-        const uint8_t* sourceBase = sourceBytes + bindingOffset;
-        /* Same eligibility as the uint16 index expand cache: CPU shadow that
-         * cannot change without a GL write mark.  Key on content_version
-         * (already bumped by mglBufferMarkWrite) instead of re-FNV'ing the
-         * whole remaining store every draw — MC VBOs hit this on every
-         * integer/normalized attrib conversion.  Prefer last_write_src_hash
-         * when a prior upload already hashed a range that covers this copy.
-         * A persistent-storage buffer is only hash-checked while mapped;
-         * unmapped, every CPU write goes through a GL call that bumps the
-         * version (unmap marks the map write). */
-        const bool versionEligible =
-            sourceBuffer->data.buffer_data != 0 &&
-            !(mglBufferStorageIsPersistent(sourceBuffer->storage_flags) &&
-              sourceBuffer->mapped) &&
-            !sourceBuffer->gpu_write_target;
-        uint64_t sourceHash = 0;
-        if (versionEligible) {
-            const GLintptr range_end =
-                static_cast<GLintptr>(bindingOffset + copyLength);
-            if (sourceBuffer->last_write_src_hash != 0ull &&
-                sourceBuffer->last_write_offset >= 0 &&
-                sourceBuffer->last_write_size > 0 &&
-                sourceBuffer->last_write_offset <=
-                    static_cast<GLintptr>(bindingOffset) &&
-                sourceBuffer->last_write_offset +
-                        sourceBuffer->last_write_size >=
-                    range_end) {
-                sourceHash = sourceBuffer->last_write_src_hash;
-            } else {
-                sourceHash = sourceBuffer->content_version;
-            }
+    const size_t copyLength = sourceSize - bindingOffset;
+    const size_t vertexCount =
+        copyLength / originalStride +
+        ((copyLength % originalStride) != 0 ? 1u : 0u);
+    if (vertexCount == 0 ||
+        vertexCount > std::numeric_limits<size_t>::max() /
+                          convertedStride) {
+        if (err && errcap) snprintf(err, errcap, "converted size overflow");
+        return false;
+    }
+    const size_t convertedLength = vertexCount * convertedStride;
+    const uint8_t* sourceBase = sourceBytes + bindingOffset;
+    const bool versionEligible =
+        sourceBuffer->data.buffer_data != 0 &&
+        !(mglBufferStorageIsPersistent(sourceBuffer->storage_flags) &&
+          sourceBuffer->mapped) &&
+        !sourceBuffer->gpu_write_target;
+    uint64_t sourceHash = 0;
+    if (versionEligible) {
+        const GLintptr range_end =
+            static_cast<GLintptr>(bindingOffset + copyLength);
+        if (sourceBuffer->last_write_src_hash != 0ull &&
+            sourceBuffer->last_write_offset >= 0 &&
+            sourceBuffer->last_write_size > 0 &&
+            sourceBuffer->last_write_offset <=
+                static_cast<GLintptr>(bindingOffset) &&
+            sourceBuffer->last_write_offset +
+                    sourceBuffer->last_write_size >=
+                range_end) {
+            sourceHash = sourceBuffer->last_write_src_hash;
         } else {
-            sourceHash = mgl::hashVertexBytes(sourceBase, copyLength);
+            sourceHash = sourceBuffer->content_version;
         }
-        mgl::ConvertedVertexBufferKey key = {};
-        key.copyLength = copyLength;
-        key.originalStride = originalStride;
-        key.convertedStride = convertedStride;
-        key.bindingOffset = conversion->binding_offset;
-        key.relativeOffset = conversion->relative_offset;
-        key.sourceName = sourceBuffer->name;
-        key.kind = kind;
-        key.componentCount = componentCount;
-        key.sourceType = conversion->source_type;
-        key.normalized = conversion->normalized;
-        key.destinationSigned = conversion->destination_signed;
+    } else {
+        sourceHash = mgl::hashVertexBytes(sourceBase, copyLength);
+    }
 
+    ConvertedVertexPlan plan = {};
+    plan.sourceBase = sourceBase;
+    plan.bindingOffset = bindingOffset;
+    plan.relativeOffset = relativeOffset;
+    plan.kind = kind;
+    plan.componentCount = componentCount;
+    plan.sourceComponentSize = sourceComponentSize;
+    plan.originalStride = originalStride;
+    plan.convertedStride = convertedStride;
+    plan.copyLength = copyLength;
+    plan.vertexCount = vertexCount;
+    plan.convertedLength = convertedLength;
+    plan.sourceHash = sourceHash;
+    plan.preservesVertexBytes =
+        kind == MGL_RENDER_VERTEX_DOUBLE_TO_FLOAT ||
+        kind == MGL_RENDER_VERTEX_INT_TO_FLOAT ||
+        kind == MGL_RENDER_VERTEX_FIXED_TO_FLOAT;
+    plan.tightElemBytes = static_cast<size_t>(componentCount) * sizeof(float);
+    plan.canTightRepack =
+        plan.preservesVertexBytes &&
+        plan.tightElemBytes > 0u &&
+        relativeOffset <= convertedStride &&
+        plan.tightElemBytes <= convertedStride - relativeOffset &&
+        vertexCount <= std::numeric_limits<size_t>::max() / plan.tightElemBytes;
+    plan.tightLength = plan.canTightRepack ? (vertexCount * plan.tightElemBytes) : 0u;
+
+    plan.key.copyLength = copyLength;
+    plan.key.originalStride = originalStride;
+    plan.key.convertedStride = convertedStride;
+    plan.key.bindingOffset = conversion->binding_offset;
+    plan.key.relativeOffset = conversion->relative_offset;
+    plan.key.sourceName = sourceBuffer->name;
+    plan.key.kind = kind;
+    plan.key.componentCount = componentCount;
+    plan.key.sourceType = conversion->source_type;
+    plan.key.normalized = conversion->normalized;
+    plan.key.destinationSigned = conversion->destination_signed;
+    *planOut = plan;
+    return true;
+}
+
+int mglRenderConvertVertexBuffer(
+    Buffer* sourceBuffer,
+    const MGLRenderVertexConversion* conversion,
+    uint64_t* convertedStrideOut,
+    void** convertedBufferOut,
+    char* err,
+    size_t errcap) {
+    if (convertedStrideOut) *convertedStrideOut = 0;
+    if (convertedBufferOut) *convertedBufferOut = nullptr;
+    if (err && errcap) err[0] = '\0';
+    if (!sourceBuffer || !conversion || !convertedStrideOut ||
+        !convertedBufferOut) {
+        if (err && errcap) snprintf(err, errcap, "bad arguments");
+        return -1;
+    }
+
+    ConvertedVertexPlan plan;
+    if (!mglPrepareConvertedVertexPlan(
+            sourceBuffer, conversion, &plan, err, errcap)) {
+        return -1;
+    }
+
+    const uint8_t* sourceBase = plan.sourceBase;
+    const size_t relativeOffset = plan.relativeOffset;
+    const uint32_t kind = plan.kind;
+    const uint32_t componentCount = plan.componentCount;
+    const size_t sourceComponentSize = plan.sourceComponentSize;
+    const size_t originalStride = plan.originalStride;
+    const size_t convertedStride = plan.convertedStride;
+    const size_t copyLength = plan.copyLength;
+    const size_t vertexCount = plan.vertexCount;
+    const size_t convertedLength = plan.convertedLength;
+    const uint64_t sourceHash = plan.sourceHash;
+    const mgl::ConvertedVertexBufferKey& key = plan.key;
+
+    {
         mgl::Renderer& renderer = mgl::renderer();
         const uint64_t encodeGen =
             mgl::gBufferFrameGeneration.load(std::memory_order_acquire);
@@ -1830,18 +1941,32 @@ int mglRenderConvertVertexBuffer(
             }
         }
 
-        std::vector<uint8_t> converted;
-        try {
-            converted.resize(convertedLength, 0);
-        } catch (const std::bad_alloc&) {
-            if (err && errcap) snprintf(err, errcap, "converted allocation failed");
-            return -1;
+        /* Allocate the Shared MTL::Buffer directly and convert in-place into
+         * its zero-initialized contents (no temporary vector + full memcpy). */
+        MTL::Buffer* created = nullptr;
+        uint8_t* convertedData = nullptr;
+        {
+            void* createdObject = nullptr;
+            if (mglRenderCreateBuffer(
+                    convertedLength,
+                    static_cast<uint64_t>(MTL::ResourceStorageModeShared),
+                    nullptr, &createdObject) != 0 || !createdObject) {
+                if (err && errcap)
+                    snprintf(err, errcap, "Metal buffer creation failed");
+                return -1;
+            }
+            created = static_cast<MTL::Buffer*>(createdObject);
+            convertedData = static_cast<uint8_t*>(created->contents());
+            if (!convertedData) {
+                created->release();
+                if (err && errcap)
+                    snprintf(err, errcap, "Metal buffer has no contents");
+                return -1;
+            }
+            MGL_PERF_INC(g_mglConvertCacheCreateSinceSwap);
         }
 
-        const bool preservesVertexBytes =
-            kind == MGL_RENDER_VERTEX_DOUBLE_TO_FLOAT ||
-            kind == MGL_RENDER_VERTEX_INT_TO_FLOAT ||
-            kind == MGL_RENDER_VERTEX_FIXED_TO_FLOAT;
+        const bool preservesVertexBytes = plan.preservesVertexBytes;
         for (size_t vertex = 0; vertex < vertexCount; ++vertex) {
             const size_t sourceOffset = vertex * originalStride;
             const size_t destinationOffset = vertex * convertedStride;
@@ -1850,7 +1975,7 @@ int mglRenderConvertVertexBuffer(
                 : 0;
             const size_t copyBytes = std::min(originalStride, remaining);
             if (preservesVertexBytes && copyBytes > 0) {
-                memcpy(converted.data() + destinationOffset,
+                memcpy(convertedData + destinationOffset,
                        sourceBase + sourceOffset, copyBytes);
             }
 
@@ -1907,7 +2032,7 @@ int mglRenderConvertVertexBuffer(
                             : static_cast<float>(value);
                     }
                 }
-                memcpy(converted.data() + destinationOffset + relativeOffset,
+                memcpy(convertedData + destinationOffset + relativeOffset,
                        values, outputBytes);
                 continue;
             }
@@ -1940,14 +2065,14 @@ int mglRenderConvertVertexBuffer(
                     values[2] = mgl::decodeUnsignedFloatComponent(
                         (packed >> 22) & 0x3ffu, 5);
                 }
-                memcpy(converted.data() + destinationOffset, values,
+                memcpy(convertedData + destinationOffset, values,
                        outputBytes);
                 continue;
             }
 
             const MGLVertexFetchKind source_kind =
                 mglVertexFetchKindForGLType(conversion->source_type);
-            uint8_t* destination = converted.data() + destinationOffset;
+            uint8_t* destination = convertedData + destinationOffset;
             for (uint32_t component = 0;
                  component < componentCount; ++component) {
                 const size_t componentOffset =
@@ -2001,43 +2126,7 @@ int mglRenderConvertVertexBuffer(
             }
         }
 
-        {
-            std::lock_guard<std::mutex> lock(renderer.mutex);
-            auto found = renderer.convertedVertexBuffers.find(key);
-            if (found != renderer.convertedVertexBuffers.end()) {
-                auto& entry = found->second;
-                for (int i = 0; i < mgl::ConvertedVertexBufferEntry::kSlots;
-                     ++i) {
-                    if (entry.buffers[i] && entry.hashes[i] == sourceHash) {
-                        entry.lastUseGeneration[i] = encodeGen;
-                        entry.buffers[i]->retain();
-                        *convertedBufferOut = entry.buffers[i];
-                        *convertedStrideOut = convertedStride;
-                        return 0;
-                    }
-                }
-                /* Content miss: never memcpy into a cached Shared MTLBuffer.
-                 * Idle-slot rewrite and freelist recycle both raced GPU vertex
-                 * fetch on MC (terrain shred / sun-area flash) even when
-                 * lastUseGeneration <= completedGen.  Always mint a new buffer
-                 * and install it into the 2-slot ring below. */
-            }
-        }
-
-        MTL::Buffer* created = nullptr;
-        {
-            void* createdObject = nullptr;
-            if (mglRenderCreateBufferWithBytes(
-                    converted.data(), convertedLength,
-                    static_cast<uint64_t>(MTL::ResourceStorageModeShared),
-                    nullptr, &createdObject) != 0 || !createdObject) {
-                if (err && errcap)
-                    snprintf(err, errcap, "Metal buffer creation failed");
-                return -1;
-            }
-            created = static_cast<MTL::Buffer*>(createdObject);
-            MGL_PERF_INC(g_mglConvertCacheCreateSinceSwap);
-        }
+        std::vector<uint32_t> retiredRids;
         {
             std::lock_guard<std::mutex> lock(renderer.mutex);
             auto found = renderer.convertedVertexBuffers.find(key);
@@ -2087,11 +2176,7 @@ int mglRenderConvertVertexBuffer(
                     }
                 }
                 try {
-                    if (entry.buffers[dest]) {
-                        /* Drop cache retain only (encoder may still hold GPU
-                         * use).  No Shared-content recycle. */
-                        mglConvertedFreelistPut(renderer, entry.buffers[dest]);
-                    }
+                    mglReleaseConvertedSlotLocked(renderer, entry, dest, retiredRids);
                     entry.buffers[dest] = created;
                     entry.hashes[dest] = sourceHash;
                     entry.lastUseGeneration[dest] = encodeGen;
@@ -2163,10 +2248,8 @@ int mglRenderConvertVertexBuffer(
                             for (int i = 0;
                                  i < mgl::ConvertedVertexBufferEntry::kSlots;
                                  ++i) {
-                                if (evict->second.buffers[i]) {
-                                    mglConvertedFreelistPut(
-                                        renderer, evict->second.buffers[i]);
-                                }
+                                mglReleaseConvertedSlotLocked(
+                                    renderer, evict->second, i, retiredRids);
                             }
                             renderer.convertedVertexBuffers.erase(evict);
                         }
@@ -2176,16 +2259,288 @@ int mglRenderConvertVertexBuffer(
                 }
             }
         }
+        for (uint32_t rid : retiredRids) {
+            mglRenderRetireResource(rid);
+        }
         *convertedStrideOut = convertedStride;
         return 0;
     }
+}
 
-bad_components:
-    if (err && errcap) {
-        snprintf(err, errcap, "invalid component count=%u",
-                 conversion->component_count);
+bool mglRenderConvertVertexBufferCachedResource(
+    Buffer* sourceBuffer,
+    const MGLRenderVertexConversion* conversion,
+    bool tightRepackPreserved,
+    uint32_t* outResId,
+    uint32_t* outStride) {
+    if (outResId) *outResId = 0u;
+    if (outStride) *outStride = 0u;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (!sourceBuffer || !conversion || !outResId || !outStride) {
+        return false;
     }
-    return -1;
+    ConvertedVertexPlan plan;
+    char err[256] = {0};
+    if (!mglPrepareConvertedVertexPlan(
+            sourceBuffer, conversion, &plan, err, sizeof(err))) {
+        return false;
+    }
+    const bool wantTight = tightRepackPreserved && plan.canTightRepack;
+    const uint32_t curEpoch = mglRenderRuntimeEpoch();
+    const uint64_t encodeGen =
+        mgl::gBufferFrameGeneration.load(std::memory_order_acquire);
+
+    mgl::Renderer& renderer = mgl::renderer();
+    {
+        std::lock_guard<std::mutex> lock(renderer.mutex);
+        auto found = renderer.convertedVertexBuffers.find(plan.key);
+        if (found != renderer.convertedVertexBuffers.end()) {
+            auto& entry = found->second;
+            for (int i = 0; i < mgl::ConvertedVertexBufferEntry::kSlots; ++i) {
+                if (entry.buffers[i] && entry.hashes[i] == plan.sourceHash) {
+                    entry.lastUseGeneration[i] = encodeGen;
+                    if (!wantTight && entry.resourceIds[i] != 0u &&
+                        entry.resourceEpochs[i] == curEpoch) {
+                        *outResId = entry.resourceIds[i];
+                        *outStride = static_cast<uint32_t>(plan.convertedStride);
+                        MGL_PERF_INC(g_mglConvertCacheHitSinceSwap);
+                        return true;
+                    }
+                    if (wantTight && entry.tightBuffers[i] &&
+                        entry.tightResourceIds[i] != 0u &&
+                        entry.tightResourceEpochs[i] == curEpoch) {
+                        *outResId = entry.tightResourceIds[i];
+                        *outStride = static_cast<uint32_t>(plan.tightElemBytes);
+                        MGL_PERF_INC(g_mglConvertCacheHitSinceSwap);
+                        return true;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    uint64_t convStride = 0u;
+    void* convMtl = nullptr;
+    if (mglRenderConvertVertexBuffer(
+            sourceBuffer, conversion, &convStride, &convMtl,
+            err, sizeof(err)) != 0 || !convMtl || convStride == 0u) {
+        return false;
+    }
+    MTL::Buffer* baseBuf = static_cast<MTL::Buffer*>(convMtl);
+
+    if (!wantTight) {
+        uint32_t existingRid = 0u;
+        {
+            std::lock_guard<std::mutex> lock(renderer.mutex);
+            auto found = renderer.convertedVertexBuffers.find(plan.key);
+            if (found != renderer.convertedVertexBuffers.end()) {
+                auto& entry = found->second;
+                for (int i = 0; i < mgl::ConvertedVertexBufferEntry::kSlots; ++i) {
+                    if (entry.buffers[i] == baseBuf &&
+                        entry.resourceIds[i] != 0u &&
+                        entry.resourceEpochs[i] == curEpoch) {
+                        entry.lastUseGeneration[i] = encodeGen;
+                        existingRid = entry.resourceIds[i];
+                        break;
+                    }
+                }
+            }
+        }
+        if (existingRid != 0u) {
+            baseBuf->release();
+            *outResId = existingRid;
+            *outStride = static_cast<uint32_t>(convStride);
+            return true;
+        }
+        const uint32_t rid =
+            mglRenderPublishDistinctResource(0u, MGL_RENDER_RES_BUFFER, baseBuf);
+        if (rid == 0u) {
+            baseBuf->release();
+            return false;
+        }
+        uint32_t retireRid = 0u;
+        uint32_t finalRid = rid;
+        {
+            std::lock_guard<std::mutex> lock(renderer.mutex);
+            auto found = renderer.convertedVertexBuffers.find(plan.key);
+            bool installed = false;
+            if (found != renderer.convertedVertexBuffers.end()) {
+                auto& entry = found->second;
+                for (int i = 0; i < mgl::ConvertedVertexBufferEntry::kSlots; ++i) {
+                    if (entry.buffers[i] == baseBuf) {
+                        entry.lastUseGeneration[i] = encodeGen;
+                        if (entry.resourceIds[i] != 0u &&
+                            entry.resourceEpochs[i] == curEpoch) {
+                            retireRid = rid;
+                            finalRid = entry.resourceIds[i];
+                        } else {
+                            if (entry.resourceIds[i] != 0u) {
+                                retireRid = entry.resourceIds[i];
+                            }
+                            entry.resourceIds[i] = rid;
+                            entry.resourceEpochs[i] = curEpoch;
+                        }
+                        installed = true;
+                        break;
+                    }
+                }
+            }
+            if (!installed) {
+                retireRid = rid;
+            }
+        }
+        if (retireRid != 0u) {
+            mglRenderRetireResource(retireRid);
+        }
+        baseBuf->release();
+        *outResId = finalRid;
+        *outStride = static_cast<uint32_t>(convStride);
+        return finalRid != 0u;
+    }
+
+    MTL::Buffer* tightBuf = nullptr;
+    uint32_t existingTightRid = 0u;
+    {
+        std::lock_guard<std::mutex> lock(renderer.mutex);
+        auto found = renderer.convertedVertexBuffers.find(plan.key);
+        if (found != renderer.convertedVertexBuffers.end()) {
+            auto& entry = found->second;
+            for (int i = 0; i < mgl::ConvertedVertexBufferEntry::kSlots; ++i) {
+                if (entry.buffers[i] == baseBuf && entry.tightBuffers[i]) {
+                    entry.lastUseGeneration[i] = encodeGen;
+                    if (entry.tightResourceIds[i] != 0u &&
+                        entry.tightResourceEpochs[i] == curEpoch) {
+                        existingTightRid = entry.tightResourceIds[i];
+                    } else {
+                        tightBuf = entry.tightBuffers[i];
+                        tightBuf->retain();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if (existingTightRid != 0u) {
+        baseBuf->release();
+        *outResId = existingTightRid;
+        *outStride = static_cast<uint32_t>(plan.tightElemBytes);
+        return true;
+    }
+    if (!tightBuf) {
+        const uint8_t* src = static_cast<const uint8_t*>(baseBuf->contents());
+        const size_t baseLen = static_cast<size_t>(baseBuf->length());
+        if (!src || convStride == 0u || plan.tightLength == 0u) {
+            baseBuf->release();
+            return false;
+        }
+        const size_t vcount = baseLen / static_cast<size_t>(convStride);
+        const size_t outLen = vcount * plan.tightElemBytes;
+        if (outLen == 0u || outLen > 0xffffffffu) {
+            baseBuf->release();
+            return false;
+        }
+        void* createdObj = nullptr;
+        if (mglRenderCreateBuffer(
+                outLen, static_cast<uint64_t>(MTL::ResourceStorageModeShared),
+                nullptr, &createdObj) != 0 || !createdObj) {
+            baseBuf->release();
+            return false;
+        }
+        tightBuf = static_cast<MTL::Buffer*>(createdObj);
+        uint8_t* dst = static_cast<uint8_t*>(tightBuf->contents());
+        if (!dst) {
+            tightBuf->release();
+            baseBuf->release();
+            return false;
+        }
+        const size_t relOff = plan.relativeOffset;
+        const size_t elemBytes = plan.tightElemBytes;
+        for (size_t v = 0; v < vcount; ++v) {
+            std::memcpy(dst + v * elemBytes,
+                        src + v * static_cast<size_t>(convStride) + relOff,
+                        elemBytes);
+        }
+    }
+
+    const uint32_t rid =
+        mglRenderPublishDistinctResource(0u, MGL_RENDER_RES_BUFFER, tightBuf);
+    if (rid == 0u) {
+        tightBuf->release();
+        baseBuf->release();
+        return false;
+    }
+    uint32_t retireRid = 0u;
+    uint32_t finalRid = rid;
+    MTL::Buffer* dropBuf = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(renderer.mutex);
+        auto found = renderer.convertedVertexBuffers.find(plan.key);
+        bool installed = false;
+        if (found != renderer.convertedVertexBuffers.end()) {
+            auto& entry = found->second;
+            for (int i = 0; i < mgl::ConvertedVertexBufferEntry::kSlots; ++i) {
+                if (entry.buffers[i] == baseBuf) {
+                    entry.lastUseGeneration[i] = encodeGen;
+                    if (entry.tightBuffers[i] && entry.tightBuffers[i] != tightBuf) {
+                        if (entry.tightResourceIds[i] != 0u &&
+                            entry.tightResourceEpochs[i] == curEpoch) {
+                            retireRid = rid;
+                            finalRid = entry.tightResourceIds[i];
+                            dropBuf = tightBuf;
+                        } else {
+                            if (entry.tightResourceIds[i] != 0u) {
+                                retireRid = entry.tightResourceIds[i];
+                            }
+                            dropBuf = entry.tightBuffers[i];
+                            tightBuf->retain();
+                            entry.tightBuffers[i] = tightBuf;
+                            entry.tightResourceIds[i] = rid;
+                            entry.tightResourceEpochs[i] = curEpoch;
+                        }
+                    } else {
+                        if (!entry.tightBuffers[i]) {
+                            tightBuf->retain();
+                            entry.tightBuffers[i] = tightBuf;
+                        }
+                        if (entry.tightResourceIds[i] != 0u &&
+                            entry.tightResourceEpochs[i] == curEpoch) {
+                            retireRid = rid;
+                            finalRid = entry.tightResourceIds[i];
+                        } else {
+                            if (entry.tightResourceIds[i] != 0u) {
+                                retireRid = entry.tightResourceIds[i];
+                            }
+                            entry.tightResourceIds[i] = rid;
+                            entry.tightResourceEpochs[i] = curEpoch;
+                        }
+                    }
+                    installed = true;
+                    break;
+                }
+            }
+        }
+        if (!installed) {
+            retireRid = rid;
+        }
+    }
+    if (retireRid != 0u) {
+        mglRenderRetireResource(retireRid);
+    }
+    if (dropBuf) {
+        dropBuf->release();
+    }
+    tightBuf->release();
+    baseBuf->release();
+    *outResId = finalRid;
+    *outStride = static_cast<uint32_t>(plan.tightElemBytes);
+    return finalRid != 0u;
+#else
+    (void)sourceBuffer;
+    (void)conversion;
+    (void)tightRepackPreserved;
+    return false;
+#endif
 }
 
 int mglRenderCreateBuffer(uint64_t length,
