@@ -87,6 +87,7 @@ const char *const kMglExtensions[MGL_NUM_EXTENSIONS] = {
     "GL_ARB_draw_indirect",
     "GL_ARB_framebuffer_no_attachments",
     "GL_ARB_get_program_binary",
+    "GL_ARB_gl_spirv",
     "GL_ARB_get_texture_sub_image",
     "GL_ARB_gpu_shader_fp64",
     "GL_ARB_indirect_parameters",

@@ -63,6 +63,18 @@ typedef struct MGLExecutorHooks {
                              const void *src_mtl, uint64_t src_off,
                              const void *dst_mtl, uint64_t dst_off,
                              uint64_t size);
+    bool (*uma_cpu_copy_buffer)(void *user,
+                                const void *src_mtl, uint64_t src_off,
+                                const void *dst_mtl, uint64_t dst_off,
+                                uint64_t size);
+    void *(*texture_backing_buffer)(void *user, const void *tex_mtl);
+    bool (*query_index_range)(void *user, const void *ibo_mtl,
+                              uint32_t index_bytes, uint64_t index_offset,
+                              uint32_t index_count, bool restart_enabled,
+                              uint32_t restart_index,
+                              uint32_t *out_min_index,
+                              uint32_t *out_max_index);
+    void (*invalidate_index_range)(void *user, const void *buf_mtl);
     void (*blit_copy_image)(void *user, void *mtl_blit_encoder,
                             const void *src_tex_mtl, const void *dst_tex_mtl,
                             const MGLPayloadCopyImage *copy);
@@ -100,6 +112,9 @@ typedef struct MGLExecutorStats {
     uint64_t mesh_gs_draws;
     uint64_t compute_dispatches;
     uint64_t blit_copies;
+    uint64_t uma_cpu_buffer_copies;
+    uint64_t uma_cpu_buffer_copy_bytes;
+    uint64_t blit_buffer_copies;
     uint64_t queries_executed;
     uint64_t xfb_ops;
     uint64_t timeline_signals;

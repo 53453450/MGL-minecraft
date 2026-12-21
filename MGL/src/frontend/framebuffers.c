@@ -3558,12 +3558,14 @@ void mglFramebufferParameteri(GLMContext ctx, GLenum target, GLenum pname, GLint
         case GL_FRAMEBUFFER_DEFAULT_WIDTH:
             if (param < 0) {
                 ERROR_RETURN(GL_INVALID_VALUE);
+                return;
             }
             fbo->default_width = param;
             break;
         case GL_FRAMEBUFFER_DEFAULT_HEIGHT:
             if (param < 0) {
                 ERROR_RETURN(GL_INVALID_VALUE);
+                return;
             }
             fbo->default_height = param;
             break;
@@ -3571,6 +3573,7 @@ void mglFramebufferParameteri(GLMContext ctx, GLenum target, GLenum pname, GLint
         case GL_FRAMEBUFFER_DEFAULT_SAMPLES:
             if (!mglDefaultFramebufferParamValid(ctx, pname, param)) {
                 ERROR_RETURN(GL_INVALID_VALUE);
+                return;
             }
             if (pname == GL_FRAMEBUFFER_DEFAULT_LAYERS)
                 fbo->default_layers = param;

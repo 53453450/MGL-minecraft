@@ -2877,6 +2877,7 @@ void mglMultiDrawArrays(GLMContext ctx, GLenum mode, const GLint *first, const G
     if(validate_vao(ctx, false) == false)
     {
         ERROR_RETURN(GL_INVALID_OPERATION);
+        return;
     }
 
     ERROR_CHECK_RETURN(validate_program(ctx, mode), GL_INVALID_OPERATION);

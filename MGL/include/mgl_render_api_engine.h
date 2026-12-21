@@ -77,6 +77,8 @@ typedef struct MGLRenderPerfSnapshot {
     uint64_t draws_issued;
     uint64_t multi_draw_batches;
     uint64_t blit_copies;
+    uint64_t uma_cpu_buffer_copies;
+    uint64_t blit_buffer_copies;
     uint64_t barriers_emitted;
     uint64_t timeline_signals;
     uint64_t pso_skips;
@@ -482,6 +484,7 @@ uint32_t mglRenderFeedbackSnapshotCreateBatch(void *command_buffer,
                                               void **out_snap_texs,
                                               uint32_t count);
 void mglRenderFeedbackSnapshotRelease(void *mtl_snap_tex);
+void mglRenderInvalidateIndexRangeCacheForMtlBuffer(const void *mtl_buf);
 
 #ifdef __cplusplus
 }

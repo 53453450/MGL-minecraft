@@ -5,6 +5,8 @@
 #include "glcorearb.h"
 #include "glm_context.h"
 
+typedef GLDEBUGPROC GLDEBUGPROCKHR;
+
 extern void mgl_lazy_init(void);
 #define GET_CONTEXT() (mgl_lazy_init(), MGLgetCurrentContext())
 

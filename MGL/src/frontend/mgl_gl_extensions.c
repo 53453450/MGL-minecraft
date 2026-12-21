@@ -8706,17 +8706,64 @@ void mglValidateProgram(GLMContext ctx, GLuint program)
 	Program *pptr = findProgram(ctx, program);
 	if (!pptr)
 	{
-		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_VALUE);
+		mglDispatchError(ctx, __FUNCTION__,
+		                 findShader(ctx, program) ? GL_INVALID_OPERATION : GL_INVALID_VALUE);
 		return;
 	}
-	/* GL 4.6 §7.5 validation is state-based: the program must be executable
-	 * against the current GL state.  The subset decided here is the link
-	 * result; sampler-completeness (a sampler reading an incomplete texture
-	 * or two sampler types on one unit) is not checked, so GL_TRUE means
-	 * "this program could execute", not "every sampling operation is
-	 * well-defined".  Reporting the link result is still strictly stronger
-	 * than the previous unconditional GL_TRUE. */
-	pptr->validated = pptr->link_success ? GL_TRUE : GL_FALSE;
+	GLboolean ok = pptr->link_success ? GL_TRUE : GL_FALSE;
+	if (ok)
+	{
+		/* GL 4.6 §11.1.3.11: verify active samplers do not bind two different
+		 * sampler types to the same texture image unit and do not exceed
+		 * GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS. */
+		GLenum unit_type[TEXTURE_UNITS] = {0};
+		GLuint active_sampler_count = 0u;
+		for (int s = 0; s < _MAX_SHADER_TYPES && ok; s++)
+		{
+			const MGLShaderResourceList *rlist =
+				&pptr->shader_resources_list[s][_SAMPLED_IMAGE_RES];
+			if (!rlist->list || rlist->count == 0u)
+				continue;
+			for (GLuint ri = 0u; ri < rlist->count && ok; ri++)
+			{
+				const MGLShaderResource *res = &rlist->list[ri];
+				const GLint elems = (res->gl_array_size > 1) ? res->gl_array_size : 1;
+				for (GLint el = 0; el < elems; el++)
+				{
+					const uint32_t slot = (uint32_t)res->binding + (uint32_t)el;
+					GLint unit = -1;
+					if (slot < TEXTURE_UNITS)
+						unit = pptr->sampler_units_by_stage[s][slot];
+					if (unit < 0)
+						unit = (res->sampler_unit >= 0)
+							? (res->sampler_unit + el)
+							: ((GLint)res->gl_binding + el);
+					if (unit < 0 || unit >= TEXTURE_UNITS)
+					{
+						ok = GL_FALSE;
+						break;
+					}
+					if (res->gl_type != 0u)
+					{
+						if (unit_type[unit] != 0u && unit_type[unit] != res->gl_type)
+						{
+							ok = GL_FALSE;
+							break;
+						}
+						unit_type[unit] = res->gl_type;
+					}
+					active_sampler_count++;
+				}
+			}
+		}
+		if (ok &&
+		    ctx->state.var.max_combined_texture_image_units > 0 &&
+		    active_sampler_count > (GLuint)ctx->state.var.max_combined_texture_image_units)
+		{
+			ok = GL_FALSE;
+		}
+	}
+	pptr->validated = ok;
 }
 
 void mglValidateProgramPipeline(GLMContext ctx, GLuint pipeline)

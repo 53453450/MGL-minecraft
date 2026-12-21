@@ -591,24 +591,23 @@ void mglAttachShader(GLMContext ctx, GLuint program, GLuint shader)
     Shader *sptr;
     GLuint index;
 
-    sptr = findShader(ctx, shader);
-
-    if (!sptr)
-    {
-        // CRITICAL FIX: Handle missing shader gracefully instead of crashing
-        fprintf(stderr, "MGL ERROR: Shader %u not found in attach shader\n", shader);
-        mglDispatchError(ctx, __FUNCTION__, GL_INVALID_VALUE);
-        return;
-    }
-
     pptr = findProgram(ctx, program);
 
     if (!pptr)
     {
-        // CRITICAL FIX: Handle error gracefully instead of crashing
         fprintf(stderr, "MGL ERROR: Critical error in program.c at line %d\n", __LINE__);
-        mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
+        mglDispatchError(ctx, __FUNCTION__,
+                         findShader(ctx, program) ? GL_INVALID_OPERATION : GL_INVALID_VALUE);
+        return;
+    }
 
+    sptr = findShader(ctx, shader);
+
+    if (!sptr)
+    {
+        fprintf(stderr, "MGL ERROR: Shader %u not found in attach shader\n", shader);
+        mglDispatchError(ctx, __FUNCTION__,
+                         findProgram(ctx, shader) ? GL_INVALID_OPERATION : GL_INVALID_VALUE);
         return;
     }
 
@@ -643,9 +642,9 @@ void mglDetachShader(GLMContext ctx, GLuint program, GLuint shader)
     pptr = findProgram(ctx, program);
     if (!pptr)
     {
-        // CRITICAL FIX: Handle error gracefully instead of crashing
         fprintf(stderr, "MGL ERROR: Critical error in program.c at line %d\n", __LINE__);
-        mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
+        mglDispatchError(ctx, __FUNCTION__,
+                         findShader(ctx, program) ? GL_INVALID_OPERATION : GL_INVALID_VALUE);
         return;
     }
 
@@ -677,9 +676,9 @@ void mglDetachShader(GLMContext ctx, GLuint program, GLuint shader)
 
     if (!sptr)
     {
-        // CRITICAL FIX: Handle error gracefully instead of crashing
         fprintf(stderr, "MGL ERROR: Critical error in program.c at line %d\n", __LINE__);
-        mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
+        mglDispatchError(ctx, __FUNCTION__,
+                         findProgram(ctx, shader) ? GL_INVALID_OPERATION : GL_INVALID_VALUE);
         return;
     }
 

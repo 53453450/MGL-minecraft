@@ -93,6 +93,7 @@ void mglTexImage1D(GLMContext ctx, GLenum target, GLint level, GLint internalfor
 
         default:
             ERROR_RETURN(GL_INVALID_ENUM);
+            return;
     }
 
     ERROR_CHECK_RETURN(level >= 0, GL_INVALID_VALUE);
@@ -185,6 +186,7 @@ void mglTexImage2D(GLMContext ctx, GLenum target, GLint level, GLint internalfor
 
         default:
             ERROR_RETURN(GL_INVALID_ENUM);
+            return;
     }
 
     ERROR_CHECK_RETURN(level >= 0, GL_INVALID_VALUE);
@@ -359,6 +361,7 @@ void mglTexImage3D(GLMContext ctx, GLenum target, GLint level, GLint internalfor
 
         default:
             ERROR_RETURN(GL_INVALID_ENUM);
+            return;
     }
 
     ERROR_CHECK_RETURN(level >= 0, GL_INVALID_VALUE);
@@ -1658,6 +1661,7 @@ void mglTexSubImage1D(GLMContext ctx, GLenum target, GLint level, GLint xoffset,
 
         default:
             ERROR_RETURN(GL_INVALID_ENUM);
+            return;
     }
 
     tex = getTex(ctx, 0, target);
@@ -1768,6 +1772,7 @@ void mglTexSubImage2D(GLMContext ctx, GLenum target, GLint level, GLint xoffset,
 
         default:
             ERROR_RETURN(GL_INVALID_ENUM);
+            return;
     }
 
     {
@@ -1803,6 +1808,7 @@ void mglTexSubImage2D(GLMContext ctx, GLenum target, GLint level, GLint xoffset,
                 target,
                 level);
         ERROR_RETURN(GL_INVALID_OPERATION);
+        return;
     }
     
     updated_ok = texSubImage2D(ctx, tex, face, level, xoffset, yoffset, width, height, format, type, pixels);
@@ -1882,6 +1888,7 @@ void mglTexSubImage3D(GLMContext ctx, GLenum target, GLint level, GLint xoffset,
 
         default:
             ERROR_RETURN(GL_INVALID_ENUM);
+            return;
     }
 
     tex = getTex(ctx, 0, target);

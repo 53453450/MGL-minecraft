@@ -174,6 +174,7 @@ int mglRenderBufferSubDataStorage(Buffer* buffer,
 
     if (metalBuffer == bufferBeforeSnapshot) {
         memcpy(metalBase + offset, bytes, size);
+        mglRenderInvalidateIndexRangeCacheForMtlBuffer(metalBuffer);
     }
     return MGL_RENDER_BUFFER_OPERATION_HANDLED;
 }
@@ -1273,6 +1274,7 @@ int mglRenderSnapshotSharedDirtyBuffer(Buffer* buffer,
                 buffer, snapshotLength, &uploadOffset, &uploadLength)) {
             memcpy(static_cast<uint8_t*>(current->contents()) + uploadOffset,
                    cpuData + uploadOffset, uploadLength);
+            mglRenderInvalidateIndexRangeCacheForMtlBuffer(current);
         }
         buffer->written_min = -1;
         buffer->written_max = -1;
@@ -1512,6 +1514,7 @@ int mglRenderUpdateDirtyBuffer(Buffer* buffer,
                 if (cpuData != metalData) {
                     memmove(metalData + uploadOffset,
                             cpuData + uploadOffset, uploadLength);
+                    mglRenderInvalidateIndexRangeCacheForMtlBuffer(metalBuffer);
                 }
             }
         }
@@ -1610,6 +1613,7 @@ int mglRenderUpdateDirtyBuffer(Buffer* buffer,
                     buffer, modifyLength, &uploadOffset, &uploadLength)) {
                 memmove(metalData + uploadOffset, cpuData + uploadOffset,
                         uploadLength);
+                mglRenderInvalidateIndexRangeCacheForMtlBuffer(metalBuffer);
             }
         }
         mglBufferMarkSyncedToMetal(buffer);

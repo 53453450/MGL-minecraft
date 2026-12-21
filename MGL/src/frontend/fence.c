@@ -381,10 +381,10 @@ GLenum  mglClientWaitSync(GLMContext ctx, GLsync sync, GLbitfield flags, GLuint6
 
     if (flags & ~GL_SYNC_FLUSH_COMMANDS_BIT)
     {
-        // CRITICAL FIX: Handle invalid flags gracefully instead of crashing
         fprintf(stderr, "MGL ERROR: Invalid sync flags 0x%x, only GL_SYNC_FLUSH_COMMANDS_BIT allowed\n", flags);
+        ERROR_RETURN(GL_INVALID_VALUE);
         mglSyncOperationLeave(ctx);
-        return GL_INVALID_VALUE;
+        return GL_WAIT_FAILED;
     }
 
     Sync *owned = mglAcquireSync(ctx, sync);

@@ -671,6 +671,7 @@ void mglVertexAttribPointer(GLMContext ctx, GLuint index, GLint size, GLenum typ
 
         default:
             ERROR_RETURN(GL_INVALID_ENUM);
+            return;
     }
 
     setVertexAttrib(ctx, index, size, type, normalized, stride, pointer, 0, 0);
@@ -718,6 +719,7 @@ void mglVertexAttribIPointer(GLMContext ctx, GLuint index, GLint size, GLenum ty
 
         default:
             ERROR_RETURN(GL_INVALID_ENUM);
+            return;
     }
 
     setVertexAttrib(ctx, index, size, type, 0, stride, pointer, 1, 0);
@@ -759,6 +761,7 @@ void mglVertexAttribLPointer(GLMContext ctx, GLuint index, GLint size, GLenum ty
 
         default:
             ERROR_RETURN(GL_INVALID_ENUM);
+            return;
     }
 
     setVertexAttrib(ctx, index, size, type, 0, stride, pointer, 0, 1);

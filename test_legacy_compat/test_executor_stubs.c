@@ -160,3 +160,12 @@ void mglRenderFeedbackSnapshotRelease(void *mtl_snap_tex) {
     (void)mtl_snap_tex;
 }
 
+void mglRenderInvalidateIndexRangeCacheForMtlBuffer(const void *mtl_buf) {
+    (void)mtl_buf;
+}
+
+uint64_t mglTimelineCurrentValue(const void *tl) {
+    (void)tl;
+    return 0u;
+}
+

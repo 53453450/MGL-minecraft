@@ -4543,6 +4543,16 @@
       "target": "mglBufferPageCommitmentARB"
     },
     {
+      "name": "glNamedBufferPageCommitmentARB",
+      "kind": "direct",
+      "target": "mglNamedBufferPageCommitmentARB"
+    },
+    {
+      "name": "glNamedBufferPageCommitmentEXT",
+      "kind": "alias",
+      "target": "glNamedBufferPageCommitmentARB"
+    },
+    {
       "name": "glTexturePageCommitmentEXT",
       "kind": "direct",
       "target": "mglTexturePageCommitmentEXT"
@@ -5436,6 +5446,56 @@
       "name": "glGetDebugMessageLogARB",
       "kind": "alias",
       "target": "glGetDebugMessageLog"
+    },
+    {
+      "name": "glDebugMessageControlKHR",
+      "kind": "alias",
+      "target": "glDebugMessageControl"
+    },
+    {
+      "name": "glDebugMessageInsertKHR",
+      "kind": "alias",
+      "target": "glDebugMessageInsert"
+    },
+    {
+      "name": "glDebugMessageCallbackKHR",
+      "kind": "alias",
+      "target": "glDebugMessageCallback"
+    },
+    {
+      "name": "glGetDebugMessageLogKHR",
+      "kind": "alias",
+      "target": "glGetDebugMessageLog"
+    },
+    {
+      "name": "glPushDebugGroupKHR",
+      "kind": "alias",
+      "target": "glPushDebugGroup"
+    },
+    {
+      "name": "glPopDebugGroupKHR",
+      "kind": "alias",
+      "target": "glPopDebugGroup"
+    },
+    {
+      "name": "glObjectLabelKHR",
+      "kind": "alias",
+      "target": "glObjectLabel"
+    },
+    {
+      "name": "glGetObjectLabelKHR",
+      "kind": "alias",
+      "target": "glGetObjectLabel"
+    },
+    {
+      "name": "glObjectPtrLabelKHR",
+      "kind": "alias",
+      "target": "glObjectPtrLabel"
+    },
+    {
+      "name": "glGetObjectPtrLabelKHR",
+      "kind": "alias",
+      "target": "glGetObjectPtrLabel"
     },
     {
       "name": "glTexParameterIivEXT",
@@ -13215,6 +13275,7 @@
     "GL_ARB_draw_indirect",
     "GL_ARB_framebuffer_no_attachments",
     "GL_ARB_get_program_binary",
+    "GL_ARB_gl_spirv",
     "GL_ARB_get_texture_sub_image",
     "GL_ARB_gpu_shader_fp64",
     "GL_ARB_indirect_parameters",

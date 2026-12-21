@@ -5,11 +5,14 @@
 #include "glcorearb.h"
 #include "glm_context.h"
 
+typedef GLDEBUGPROC GLDEBUGPROCKHR;
+
 extern void mgl_lazy_init(void);
 #define GET_CONTEXT() (mgl_lazy_init(), MGLgetCurrentContext())
 
 extern void mglCopyImageSubData(GLMContext ctx, GLuint srcName, GLenum srcTarget, GLint srcLevel, GLint srcX, GLint srcY, GLint srcZ, GLuint dstName, GLenum dstTarget, GLint dstLevel, GLint dstX, GLint dstY, GLint dstZ, GLsizei srcWidth, GLsizei srcHeight, GLsizei srcDepth);
 extern void mglBufferPageCommitmentARB(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr size, GLboolean commit);
+extern void mglNamedBufferPageCommitmentARB(GLMContext ctx, GLuint buffer, GLintptr offset, GLsizeiptr size, GLboolean commit);
 extern void mglTexturePageCommitmentEXT(GLMContext ctx, GLuint texture, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLboolean commit);
 extern GLuint64 mglGetTextureHandleARB(GLMContext ctx, GLuint texture);
 extern GLuint64 mglGetTextureSamplerHandleARB(GLMContext ctx, GLuint texture, GLuint sampler);
@@ -5506,6 +5509,17 @@ void glBufferPageCommitmentARB(GLenum target, GLintptr offset, GLsizeiptr size, 
     mglBufferPageCommitmentARB(ctx, target, offset, size, commit);
 }
 
+void glNamedBufferPageCommitmentARB(GLuint buffer, GLintptr offset, GLsizeiptr size, GLboolean commit)
+{
+    GLMContext ctx = GET_CONTEXT();
+    mglNamedBufferPageCommitmentARB(ctx, buffer, offset, size, commit);
+}
+
+void glNamedBufferPageCommitmentEXT(GLuint buffer, GLintptr offset, GLsizeiptr size, GLboolean commit)
+{
+    glNamedBufferPageCommitmentARB(buffer, offset, size, commit);
+}
+
 void glTexturePageCommitmentEXT(GLuint texture, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLboolean commit)
 {
     GLMContext ctx = GET_CONTEXT();
@@ -6569,6 +6583,56 @@ void glDebugMessageCallbackARB(GLDEBUGPROCARB callback, const void *userParam)
 GLuint glGetDebugMessageLogARB(GLuint count, GLsizei bufSize, GLenum *sources, GLenum *types, GLuint *ids, GLenum *severities, GLsizei *lengths, GLchar *messageLog)
 {
     return glGetDebugMessageLog(count, bufSize, sources, types, ids, severities, lengths, messageLog);
+}
+
+void glDebugMessageControlKHR(GLenum source, GLenum type, GLenum severity, GLsizei count, const GLuint *ids, GLboolean enabled)
+{
+    glDebugMessageControl(source, type, severity, count, ids, enabled);
+}
+
+void glDebugMessageInsertKHR(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar *buf)
+{
+    glDebugMessageInsert(source, type, id, severity, length, buf);
+}
+
+void glDebugMessageCallbackKHR(GLDEBUGPROCKHR callback, const void *userParam)
+{
+    glDebugMessageCallback(callback, userParam);
+}
+
+GLuint glGetDebugMessageLogKHR(GLuint count, GLsizei bufSize, GLenum *sources, GLenum *types, GLuint *ids, GLenum *severities, GLsizei *lengths, GLchar *messageLog)
+{
+    return glGetDebugMessageLog(count, bufSize, sources, types, ids, severities, lengths, messageLog);
+}
+
+void glPushDebugGroupKHR(GLenum source, GLuint id, GLsizei length, const GLchar *message)
+{
+    glPushDebugGroup(source, id, length, message);
+}
+
+void glPopDebugGroupKHR(void)
+{
+    glPopDebugGroup();
+}
+
+void glObjectLabelKHR(GLenum identifier, GLuint name, GLsizei length, const GLchar *label)
+{
+    glObjectLabel(identifier, name, length, label);
+}
+
+void glGetObjectLabelKHR(GLenum identifier, GLuint name, GLsizei bufSize, GLsizei *length, GLchar *label)
+{
+    glGetObjectLabel(identifier, name, bufSize, length, label);
+}
+
+void glObjectPtrLabelKHR(const void *ptr, GLsizei length, const GLchar *label)
+{
+    glObjectPtrLabel(ptr, length, label);
+}
+
+void glGetObjectPtrLabelKHR(const void *ptr, GLsizei bufSize, GLsizei *length, GLchar *label)
+{
+    glGetObjectPtrLabel(ptr, bufSize, length, label);
 }
 
 void glTexParameterIivEXT(GLenum target, GLenum pname, const GLint *params)

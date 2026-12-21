@@ -240,7 +240,7 @@ void mglPrintPerfSummary(double frame_interval_ms)
             : 0.0;
         fprintf(mglPerfOutputStream(),
                 "MGL PERF(avg/%llu): avgMs=%.2f fps=%.1f gpuMs=%.2f passes=%.1f draws=%.1f mdi=%.1f blits=%.1f "
-                "barriers=%.1f signals=%.1f commits=%.1f psoSkip=%llu\n",
+                "umaBuf=%.1f blitBuf=%.1f barriers=%.1f signals=%.1f commits=%.1f psoSkip=%llu\n",
                 (unsigned long long)div,
                 avg_ms,
                 avg_fps,
@@ -249,6 +249,8 @@ void mglPrintPerfSummary(double frame_interval_ms)
                 (double)(cur_perf.draws_issued - s_prev_perf.draws_issued) / (double)div,
                 (double)(cur_perf.multi_draw_batches - s_prev_perf.multi_draw_batches) / (double)div,
                 (double)(cur_perf.blit_copies - s_prev_perf.blit_copies) / (double)div,
+                (double)(cur_perf.uma_cpu_buffer_copies - s_prev_perf.uma_cpu_buffer_copies) / (double)div,
+                (double)(cur_perf.blit_buffer_copies - s_prev_perf.blit_buffer_copies) / (double)div,
                 (double)(cur_perf.barriers_emitted - s_prev_perf.barriers_emitted) / (double)div,
                 (double)(cur_perf.timeline_signals - s_prev_perf.timeline_signals) / (double)div,
                 (double)(cur_perf.commits - s_prev_perf.commits) / (double)div,

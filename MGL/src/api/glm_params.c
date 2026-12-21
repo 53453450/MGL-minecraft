@@ -426,6 +426,10 @@ void getMacOSDefaults(GLMContext glm_ctx)
     glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS,&glm_ctx->state.var.max_fragment_uniform_vectors);
     glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS,&glm_ctx->state.var.num_program_binary_formats);
     glGetIntegerv(GL_PROGRAM_BINARY_FORMATS,&glm_ctx->state.var.program_binary_formats);
+    /* GetProgramBinary / ProgramBinary always report INVALID_OPERATION; do not
+     * inherit a non-zero format count from the host CGL context. */
+    glm_ctx->state.var.num_program_binary_formats = 0u;
+    glm_ctx->state.var.program_binary_formats = 0u;
     glGetIntegerv(GL_PROGRAM_PIPELINE_BINDING,&glm_ctx->state.var.program_pipeline_binding);
     glGetIntegerv(GL_MAX_VIEWPORTS,&glm_ctx->state.var.max_viewports);
     if (glm_ctx->state.var.max_viewports == 0 || glm_ctx->state.var.max_viewports > MGL_MAX_VIEWPORTS) {

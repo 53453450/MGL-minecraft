@@ -216,6 +216,8 @@ def _generate_exports_c(entries: list[dict], sigs: dict[str, tuple[str, list[tup
         '#include "glcorearb.h"',
         '#include "glm_context.h"',
         "",
+        "typedef GLDEBUGPROC GLDEBUGPROCKHR;",
+        "",
         "extern void mgl_lazy_init(void);",
         "#define GET_CONTEXT() (mgl_lazy_init(), MGLgetCurrentContext())",
         "",

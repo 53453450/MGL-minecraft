@@ -2037,6 +2037,7 @@ void mglBufferData(GLMContext ctx, GLenum target, GLsizeiptr size, const void *d
     {
         fprintf(stderr, "MGL Error: mglBufferData: size < 0 (%ld)\n", size);
         ERROR_RETURN(GL_INVALID_VALUE);
+        return;
     }
 
     index = bufferIndexFromTarget(ctx, target);
@@ -2219,7 +2220,9 @@ static bool mglBufferSubDataViaBlit(GLMContext ctx,
     if (!ctx || !ptr || !data || size <= 0 || !ctx->fe_recorder || ctx->sync_strict) {
         return false;
     }
-    if (size > (GLsizeiptr)(4u * 1024u * 1024u)) {
+    const GLsizeiptr kMaxTotalBytes = (GLsizeiptr)(32u * 1024u * 1024u);
+    const GLsizeiptr kMaxChunkBytes = (GLsizeiptr)(4u * 1024u * 1024u);
+    if (size > kMaxTotalBytes) {
         return false;
     }
     if ((ptr->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) ||
@@ -2241,29 +2244,38 @@ static bool mglBufferSubDataViaBlit(GLMContext ctx,
     if (dst_rid == MGL_RESOURCE_ID_INVALID) {
         return false;
     }
-    uint32_t src_rid = MGL_RESOURCE_ID_INVALID;
-    uint32_t src_off = 0u;
-    void *ring_cpu = NULL;
-    if (!mglRenderAllocUniformSlice((uint32_t)size, 16u,
-                                      &src_rid, &src_off, &ring_cpu) ||
-        !ring_cpu || src_rid == MGL_RESOURCE_ID_INVALID) {
-        return false;
+    const uint8_t *src_bytes = (const uint8_t *)data;
+    GLintptr cur_off = offset;
+    GLsizeiptr remaining = size;
+    while (remaining > 0) {
+        const GLsizeiptr chunk = remaining > kMaxChunkBytes ? kMaxChunkBytes : remaining;
+        uint32_t src_rid = MGL_RESOURCE_ID_INVALID;
+        uint32_t src_off = 0u;
+        void *ring_cpu = NULL;
+        if (!mglRenderAllocUniformSlice((uint32_t)chunk, 16u,
+                                          &src_rid, &src_off, &ring_cpu) ||
+            !ring_cpu || src_rid == MGL_RESOURCE_ID_INVALID) {
+            return false;
+        }
+        memcpy(ring_cpu, src_bytes, (size_t)chunk);
+        MGLPayloadCopyBuf64 cp;
+        cp.src = (MGLResourceId)src_rid;
+        cp.dst = dst_rid;
+        cp.src_offset = (uint64_t)src_off;
+        cp.dst_offset = (uint64_t)cur_off;
+        cp.size = (uint64_t)chunk;
+        if (mglRecPushCopyBuffer(ctx->fe_recorder, &cp) != 0) {
+            return false;
+        }
+        if (!owns_cpu && ptr->data.buffer_data != 0) {
+            memcpy((char *)ptr->data.buffer_data + cur_off, src_bytes, (size_t)chunk);
+        }
+        ptr->pending_blit_write = 1u;
+        ptr->cpu_shadow_pending = GL_FALSE;
+        src_bytes += chunk;
+        cur_off += chunk;
+        remaining -= chunk;
     }
-    memcpy(ring_cpu, data, (size_t)size);
-    MGLPayloadCopyBuf64 cp;
-    cp.src = (MGLResourceId)src_rid;
-    cp.dst = dst_rid;
-    cp.src_offset = (uint64_t)src_off;
-    cp.dst_offset = (uint64_t)offset;
-    cp.size = (uint64_t)size;
-    if (mglRecPushCopyBuffer(ctx->fe_recorder, &cp) != 0) {
-        return false;
-    }
-    if (!owns_cpu && ptr->data.buffer_data != 0) {
-        memcpy((char *)ptr->data.buffer_data + offset, data, (size_t)size);
-    }
-    ptr->pending_blit_write = 1u;
-    ptr->cpu_shadow_pending = GL_FALSE;
     mglBufferMarkWrite(ptr, kInitBufferSubData, offset, size, data, src_hash_for_meta);
     return true;
 }
@@ -2288,6 +2300,13 @@ void mglBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr
         return;
     }
 
+    if (offset < 0 || size < 0)
+    {
+        fprintf(stderr, "MGL Error: mglBufferSubData: offset (%ld) or size (%ld) < 0\n", offset, size);
+        ERROR_RETURN(GL_INVALID_VALUE);
+        return;
+    }
+
     // Early exit for zero-size operations
     if (size == 0)
     {
@@ -2302,6 +2321,7 @@ void mglBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr
         /* Per GL 4.6 spec, a NULL data pointer with non-zero size generates
          * GL_INVALID_OPERATION (not GL_INVALID_VALUE). */
         ERROR_RETURN(GL_INVALID_OPERATION);
+        return;
     }
 
     /* The source hash feeds last_write_src_hash via mglBufferMarkWrite.  Only
@@ -2313,16 +2333,11 @@ void mglBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr
         ? mglTraceHashBytes(data, (size_t)size)
         : 0ull;
 
-    if (offset < 0 || size < 0)
-    {
-        fprintf(stderr, "MGL Error: mglBufferSubData: offset (%ld) or size (%ld) < 0\n", offset, size);
-        ERROR_RETURN(GL_INVALID_VALUE);
-    }
-
     index = bufferIndexFromTarget(ctx, target);
     if (index >= _MAX_BUFFER_TYPES) {
         fprintf(stderr, "MGL Error: mglBufferSubData: invalid target index %d\n", index);
         ERROR_RETURN(GL_INVALID_ENUM);
+        return;
     }
 
     ptr = mglGetBoundBufferForTarget(ctx, target);
@@ -2340,6 +2355,7 @@ void mglBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr
     if (!mgl_range_ok_glsize(offset, size, buffer_size)) {
         fprintf(stderr, "MGL Error: mglBufferSubData out of bounds: offset %ld size %ld buffer size %ld\n", offset, size, buffer_size);
         ERROR_RETURN(GL_INVALID_VALUE);
+        return;
     }
 
     if (mglBufferSubDataBlockedByMap(ptr, offset, size))
@@ -2399,6 +2415,7 @@ void mglBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr
         {
             fprintf(stderr, "MGL Error: mglBufferSubData: buffer_data is NULL (buffer %u, target 0x%x)\n", ptr->name, target);
             ERROR_RETURN(GL_INVALID_OPERATION);
+            return;
         }
 
         if (!mgl_range_ok_size_t(offset, size, ptr->data.buffer_size))
@@ -2406,6 +2423,7 @@ void mglBufferSubData(GLMContext ctx, GLenum target, GLintptr offset, GLsizeiptr
             fprintf(stderr, "MGL Error: mglBufferSubData out of backing store bounds: offset %ld size %ld backing %ld\n",
                     offset, size, (long)ptr->data.buffer_size);
             ERROR_RETURN(GL_INVALID_VALUE);
+            return;
         }
 
         if (trace) {
@@ -2798,7 +2816,7 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
      * ring directly into dst_buf via MGL_PKT_COPY_BUFFER with zero GPU stall
      * and zero multi-MB CoW copy. */
     if (ctx->fe_recorder && !ctx->sync_strict &&
-        size > 0 && size <= (GLsizeiptr)(4u * 1024u * 1024u) &&
+        size > 0 && size <= (GLsizeiptr)(32u * 1024u * 1024u) &&
         !(dst_buf->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
         !(src_buf->storage_flags & GL_SPARSE_STORAGE_BIT_ARB) &&
         !(dst_buf->target == GL_ELEMENT_ARRAY_BUFFER && mglRenderBufferOwnsCPUStorage(dst_buf)) &&
@@ -2812,33 +2830,48 @@ void copyBufferSubData(GLMContext ctx, Buffer *src_buf, Buffer *dst_buf, GLintpt
         const MGLResourceId dst_rid =
             (MGLResourceId)mglRenderBufferEnsureResourceId(dst_buf);
         if (dst_rid != MGL_RESOURCE_ID_INVALID) {
-            uint32_t ring_rid = MGL_RESOURCE_ID_INVALID;
-            uint32_t ring_off = 0u;
-            void *ring_cpu = NULL;
-            if (mglRenderAllocUniformSlice((uint32_t)size, 16u,
-                                              &ring_rid, &ring_off, &ring_cpu) &&
-                ring_cpu && ring_rid != MGL_RESOURCE_ID_INVALID) {
-                const uint8_t *src_bytes =
-                    (const uint8_t *)(uintptr_t)src_buf->data.buffer_data + (size_t)readOffset;
-                memcpy(ring_cpu, src_bytes, (size_t)size);
+            const GLsizeiptr kMaxChunkBytes = (GLsizeiptr)(4u * 1024u * 1024u);
+            const bool dst_owns_cpu = mglRenderBufferOwnsCPUStorage(dst_buf) != 0;
+            const bool dst_shadow_ok = !dst_owns_cpu &&
+                dst_buf->data.buffer_data != 0 &&
+                mgl_range_ok_size_t(writeOffset, size, dst_buf->data.buffer_size);
+            const uint8_t *src_bytes =
+                (const uint8_t *)(uintptr_t)src_buf->data.buffer_data + (size_t)readOffset;
+            GLintptr cur_dst_off = writeOffset;
+            GLsizeiptr remaining = size;
+            while (remaining > 0) {
+                const GLsizeiptr chunk = remaining > kMaxChunkBytes ? kMaxChunkBytes : remaining;
+                uint32_t ring_rid = MGL_RESOURCE_ID_INVALID;
+                uint32_t ring_off = 0u;
+                void *ring_cpu = NULL;
+                if (!mglRenderAllocUniformSlice((uint32_t)chunk, 16u,
+                                                  &ring_rid, &ring_off, &ring_cpu) ||
+                    !ring_cpu || ring_rid == MGL_RESOURCE_ID_INVALID) {
+                    break;
+                }
+                memcpy(ring_cpu, src_bytes, (size_t)chunk);
                 MGLPayloadCopyBuf64 cp;
                 cp.src = (MGLResourceId)ring_rid;
                 cp.dst = dst_rid;
                 cp.src_offset = (uint64_t)ring_off;
-                cp.dst_offset = (uint64_t)writeOffset;
-                cp.size = (uint64_t)size;
-                if (mglRecPushCopyBuffer(ctx->fe_recorder, &cp) == 0) {
-                    dst_buf->pending_blit_write = 1u;
-                    if (!mglRenderBufferOwnsCPUStorage(dst_buf) &&
-                        dst_buf->data.buffer_data != 0 &&
-                        mgl_range_ok_size_t(writeOffset, size, dst_buf->data.buffer_size)) {
-                        memmove((uint8_t *)(uintptr_t)dst_buf->data.buffer_data + (size_t)writeOffset,
-                                src_bytes, (size_t)size);
-                    }
-                    dst_buf->cpu_shadow_pending = GL_FALSE;
-                    mglBufferMarkWrite(dst_buf, kInitCopyBufferSubData, writeOffset, size, NULL, 0ull);
-                    return;
+                cp.dst_offset = (uint64_t)cur_dst_off;
+                cp.size = (uint64_t)chunk;
+                if (mglRecPushCopyBuffer(ctx->fe_recorder, &cp) != 0) {
+                    break;
                 }
+                dst_buf->pending_blit_write = 1u;
+                if (dst_shadow_ok) {
+                    memmove((uint8_t *)(uintptr_t)dst_buf->data.buffer_data + (size_t)cur_dst_off,
+                            src_bytes, (size_t)chunk);
+                }
+                dst_buf->cpu_shadow_pending = GL_FALSE;
+                src_bytes += chunk;
+                cur_dst_off += chunk;
+                remaining -= chunk;
+            }
+            if (remaining == 0) {
+                mglBufferMarkWrite(dst_buf, kInitCopyBufferSubData, writeOffset, size, NULL, 0ull);
+                return;
             }
         }
     }
@@ -4387,18 +4420,12 @@ void mglGetNamedBufferSubData(GLMContext ctx, GLuint buffer, GLintptr offset, GL
     memcpy(data, (const uint8_t *)((uintptr_t)ptr->data.buffer_data) + (uintptr_t)offset, (size_t)size);
 }
 
-void mglBufferPageCommitmentARB(GLMContext ctx, GLenum target, GLintptr offset,
-                                GLsizeiptr size, GLboolean commit)
+static void bufferPageCommitment(GLMContext ctx, Buffer *ptr, GLintptr offset,
+                                 GLsizeiptr size, GLboolean commit)
 {
-    GLuint index;
-    Buffer *ptr;
     GLint page;
     GLuint first, last, i;
 
-    ERROR_CHECK_RETURN(checkTarget(ctx, target), GL_INVALID_ENUM);
-    index = bufferIndexFromTarget(ctx, target);
-    ptr = (ctx->state.buffers[index]);
-    ERROR_CHECK_RETURN(ptr != NULL, GL_INVALID_OPERATION);
     ERROR_CHECK_RETURN(ptr->immutable_storage &&
                        (ptr->storage_flags & GL_SPARSE_STORAGE_BIT_ARB),
                        GL_INVALID_OPERATION);
@@ -4444,4 +4471,28 @@ void mglBufferPageCommitmentARB(GLMContext ctx, GLenum target, GLintptr offset,
                                      (const void *)((uintptr_t)ptr->data.buffer_data +
                                                     (uintptr_t)offset));
     }
+}
+
+void mglBufferPageCommitmentARB(GLMContext ctx, GLenum target, GLintptr offset,
+                                GLsizeiptr size, GLboolean commit)
+{
+    GLuint index;
+    Buffer *ptr;
+
+    ERROR_CHECK_RETURN(checkTarget(ctx, target), GL_INVALID_ENUM);
+    index = bufferIndexFromTarget(ctx, target);
+    ptr = (ctx->state.buffers[index]);
+    ERROR_CHECK_RETURN(ptr != NULL, GL_INVALID_OPERATION);
+    bufferPageCommitment(ctx, ptr, offset, size, commit);
+}
+
+void mglNamedBufferPageCommitmentARB(GLMContext ctx, GLuint buffer, GLintptr offset,
+                                     GLsizeiptr size, GLboolean commit)
+{
+    Buffer *ptr;
+
+    ERROR_CHECK_RETURN(buffer != 0u, GL_INVALID_OPERATION);
+    ptr = findBuffer(ctx, buffer);
+    ERROR_CHECK_RETURN(ptr != NULL, GL_INVALID_OPERATION);
+    bufferPageCommitment(ctx, ptr, offset, size, commit);
 }

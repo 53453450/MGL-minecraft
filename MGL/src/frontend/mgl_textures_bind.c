@@ -1021,7 +1021,9 @@ bool mglTextureRecordedLevelsMatchBase(Texture *tex,
         mglTextureTargetLevelDimensions(tex->target,
                                         (GLuint)width, (GLuint)height, (GLuint)depth,
                                         i, &ew, &eh, &ed);
-        if (lvl->width != ew || lvl->height != eh) {
+        if (lvl->width != ew || lvl->height != eh ||
+            (lvl->depth != 0u && lvl->depth != ed) ||
+            (tex->target == GL_TEXTURE_3D && lvl->depth != ed)) {
             return false;
         }
     }

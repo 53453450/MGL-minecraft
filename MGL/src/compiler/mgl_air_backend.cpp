@@ -844,11 +844,13 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                     logicTargets.push_back({field, location, cls, t.scalar});
             };
             if (arrayOutput) {
-                /* Element i is [[color(i)]] (see the render_target nodes). */
-                MType el = arrayOutput->type;
-                el.arr = 0;
-                for (uint32_t i = 0; i < (uint32_t)arrayOutput->type.arr; i++)
-                    addTarget(i, i, fragColorRTType(el));
+                /* Element i is [[color(location + i), index(blendIndex)]]. */
+                if (arrayOutput->blendIndex == 0) {
+                    MType el = arrayOutput->type;
+                    el.arr = 0;
+                    for (uint32_t i = 0; i < (uint32_t)arrayOutput->type.arr; i++)
+                        addTarget(i, arrayOutput->location + i, fragColorRTType(el));
+                }
             } else {
                 for (uint32_t k = 0; k < (uint32_t)fragOutputs.size(); k++) {
                     if (fragOutputs[k]->blendIndex == 0)

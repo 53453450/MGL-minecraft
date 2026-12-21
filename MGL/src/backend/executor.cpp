@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: LGPL-3.0-only */
 #include "executor.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <new>
+#include <unordered_map>
 #include <vector>
 
 #include "lower_mesh_gs.h"
@@ -44,6 +47,57 @@ bool glPrimNeedsEmulation(uint8_t gl_prim) {
 
 uint32_t flagsToMtlIndexType(uint16_t flags) {
     return (flags & MGL_PKT_FLAG_INDEX_U32) ? 1u : 0u;
+}
+
+uint32_t vertexAttribByteSize(uint32_t gl_type, uint8_t size) {
+    const uint32_t count = (size == 0u || size > 4u) ? 4u : static_cast<uint32_t>(size);
+    switch (gl_type) {
+        case 0x1400u: /* GL_BYTE */
+        case 0x1401u: /* GL_UNSIGNED_BYTE */
+            return count * 1u;
+        case 0x1402u: /* GL_SHORT */
+        case 0x1403u: /* GL_UNSIGNED_SHORT */
+        case 0x140Bu: /* GL_HALF_FLOAT */
+            return count * 2u;
+        case 0x1404u: /* GL_INT */
+        case 0x1405u: /* GL_UNSIGNED_INT */
+        case 0x1406u: /* GL_FLOAT */
+        case 0x140Cu: /* GL_FIXED */
+            return count * 4u;
+        case 0x140Au: /* GL_DOUBLE */
+            return count * 8u;
+        case 0x8368u: /* GL_UNSIGNED_INT_2_10_10_10_REV */
+        case 0x8D9Fu: /* GL_INT_2_10_10_10_REV */
+        case 0x8C3Bu: /* GL_UNSIGNED_INT_10F_11F_11F_REV */
+            return 4u;
+        default:
+            return 0u;
+    }
+}
+
+bool computeBindingAttribEnd(const MGLBlockVertexInput* vtx,
+                             uint32_t bi,
+                             uint64_t* out_max_end) {
+    if (!vtx || !out_max_end) return false;
+    uint32_t mask = vtx->enabled_attrib_mask;
+    uint64_t max_end = 0u;
+    bool any = false;
+    while (mask != 0u) {
+        const uint32_t loc = static_cast<uint32_t>(__builtin_ctz(mask));
+        mask &= mask - 1u;
+        if (loc >= MGL_ABI_MAX_VERTEX_ATTRIBS) break;
+        const MGLVertexAttribDesc& a = vtx->attribs[loc];
+        if ((a.flags & 1u) == 0u || a.binding_index != bi) continue;
+        const uint32_t bytes = vertexAttribByteSize(a.gl_type, a.size);
+        if (bytes == 0u) return false;
+        const uint64_t end = static_cast<uint64_t>(a.relative_offset) + bytes;
+        if (end < a.relative_offset) return false;
+        if (end > max_end) max_end = end;
+        any = true;
+    }
+    if (!any) return false;
+    *out_max_end = max_end;
+    return true;
 }
 
 }  // namespace
@@ -110,6 +164,408 @@ struct MGLExecutor {
     std::vector<FeedbackSnapEntry> active_feedback_snaps;
     MGLBlockId       last_feedback_check_fb_blk = MGL_BLOCK_ID_INVALID;
     MGLBlockId       last_feedback_check_res_blk = MGL_BLOCK_ID_INVALID;
+
+    /* Per-buffer GPU timeline & sub-range read tracking for UMA zero-Blit copies. */
+    struct BufferReadRange {
+        uint64_t begin = 0u;
+        uint64_t end = 0u;
+        uint64_t cb_gen = 0u;
+        MGLTimelineValue tl = 0u;
+    };
+    struct BufferGpuState {
+        uint64_t touched_cb_gen = 0u;
+        uint64_t write_cb_gen = 0u;
+        MGLTimelineValue last_write_tl = 0u;
+        uint64_t whole_read_cb_gen = 0u;
+        MGLTimelineValue last_whole_read_tl = 0u;
+        std::vector<BufferReadRange> read_ranges;
+    };
+    static constexpr size_t kMaxBufferReadRanges = 64u;
+    std::unordered_map<const void*, BufferGpuState> buf_gpu_state;
+    std::vector<const void*> cb_touched_bufs;
+    uint64_t active_cb_gen = 0u;
+    uint64_t bindless_cb_gen = 0u;
+    MGLTimelineValue last_bindless_tl = 0u;
+
+    MGLTimelineValue currentCompletedTimeline() const {
+        return timeline ? mglTimelineCompletedValue(timeline) : 0u;
+    }
+
+    BufferGpuState& touchBufferState(const void* buf) {
+        BufferGpuState& st = buf_gpu_state[buf];
+        if (st.touched_cb_gen != active_cb_gen) {
+            st.touched_cb_gen = active_cb_gen;
+            cb_touched_bufs.push_back(buf);
+        }
+        return st;
+    }
+
+    void noteBufferGpuWrite(const void* buf) {
+        if (!buf) return;
+        BufferGpuState& st = touchBufferState(buf);
+        st.write_cb_gen = active_cb_gen;
+    }
+
+    void noteBufferGpuWholeRead(const void* buf) {
+        if (!buf) return;
+        BufferGpuState& st = touchBufferState(buf);
+        st.whole_read_cb_gen = active_cb_gen;
+    }
+
+    void noteBufferGpuReadRange(const void* buf, uint64_t begin, uint64_t end) {
+        if (!buf || end <= begin) return;
+        BufferGpuState& st = touchBufferState(buf);
+        if (st.whole_read_cb_gen == active_cb_gen) return;
+        const MGLTimelineValue completed_tl = currentCompletedTimeline();
+        size_t write_idx = 0u;
+        bool merged = false;
+        for (size_t i = 0u; i < st.read_ranges.size(); ++i) {
+            BufferReadRange& r = st.read_ranges[i];
+            if (r.cb_gen != active_cb_gen && r.tl <= completed_tl) {
+                continue;
+            }
+            if (!merged && r.cb_gen == active_cb_gen &&
+                begin <= r.end && r.begin <= end) {
+                r.begin = std::min(r.begin, begin);
+                r.end = std::max(r.end, end);
+                merged = true;
+            }
+            st.read_ranges[write_idx++] = r;
+        }
+        st.read_ranges.resize(write_idx);
+        if (merged) return;
+        if (st.read_ranges.size() >= kMaxBufferReadRanges) {
+            st.whole_read_cb_gen = active_cb_gen;
+            return;
+        }
+        st.read_ranges.push_back(BufferReadRange{begin, end, active_cb_gen, 0u});
+    }
+
+    bool isBufferWriteBusy(const void* buf, MGLTimelineValue completed_tl) const {
+        if (!buf) return false;
+        auto it = buf_gpu_state.find(buf);
+        if (it == buf_gpu_state.end()) return false;
+        const BufferGpuState& st = it->second;
+        return st.write_cb_gen == active_cb_gen || st.last_write_tl > completed_tl;
+    }
+
+    bool isBufferReadRangeBusy(const void* buf,
+                               uint64_t begin,
+                               uint64_t end,
+                               MGLTimelineValue completed_tl) const {
+        if (!buf || end <= begin) return false;
+        if (bindless_cb_gen == active_cb_gen || last_bindless_tl > completed_tl) {
+            return true;
+        }
+        auto it = buf_gpu_state.find(buf);
+        if (it == buf_gpu_state.end()) return false;
+        const BufferGpuState& st = it->second;
+        if (st.whole_read_cb_gen == active_cb_gen ||
+            st.last_whole_read_tl > completed_tl) {
+            return true;
+        }
+        for (const BufferReadRange& r : st.read_ranges) {
+            if (r.cb_gen != active_cb_gen && r.tl <= completed_tl) continue;
+            if (begin < r.end && r.begin < end) return true;
+        }
+        return false;
+    }
+
+    void beginBufferTrackingForCB() {
+        active_cb_gen++;
+        if (active_cb_gen == 0u) active_cb_gen = 1u;
+        cb_touched_bufs.clear();
+        if (buf_gpu_state.size() > 1024u) {
+            const MGLTimelineValue completed_tl = currentCompletedTimeline();
+            for (auto it = buf_gpu_state.begin(); it != buf_gpu_state.end(); ) {
+                BufferGpuState& st = it->second;
+                size_t w = 0u;
+                for (size_t i = 0u; i < st.read_ranges.size(); ++i) {
+                    if (st.read_ranges[i].tl > completed_tl) {
+                        st.read_ranges[w++] = st.read_ranges[i];
+                    }
+                }
+                st.read_ranges.resize(w);
+                if (st.last_write_tl <= completed_tl &&
+                    st.last_whole_read_tl <= completed_tl &&
+                    st.read_ranges.empty()) {
+                    it = buf_gpu_state.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+    }
+
+    void endBufferTrackingForCB() {
+        const MGLTimelineValue commit_tl = timeline
+            ? (mglTimelineCurrentValue(timeline) + 1u)
+            : static_cast<MGLTimelineValue>(active_cb_gen);
+        if (bindless_cb_gen == active_cb_gen) {
+            last_bindless_tl = std::max(last_bindless_tl, commit_tl);
+            bindless_cb_gen = 0u;
+        }
+        for (const void* buf : cb_touched_bufs) {
+            auto it = buf_gpu_state.find(buf);
+            if (it == buf_gpu_state.end()) continue;
+            BufferGpuState& st = it->second;
+            if (st.write_cb_gen == active_cb_gen) {
+                st.last_write_tl = std::max(st.last_write_tl, commit_tl);
+                st.write_cb_gen = 0u;
+            }
+            if (st.whole_read_cb_gen == active_cb_gen) {
+                st.last_whole_read_tl = std::max(st.last_whole_read_tl, commit_tl);
+                st.whole_read_cb_gen = 0u;
+            }
+            for (BufferReadRange& r : st.read_ranges) {
+                if (r.cb_gen == active_cb_gen) {
+                    r.tl = std::max(r.tl, commit_tl);
+                    r.cb_gen = 0u;
+                }
+            }
+            st.touched_cb_gen = 0u;
+        }
+        cb_touched_bufs.clear();
+    }
+
+    void noteCommonStageBuffers(const MGLLoweredOp& op,
+                                MGLBlockLookupFn lookup,
+                                const void* block_store,
+                                bool is_compute) {
+        if (!resources) return;
+        const auto* prog = opBlock<MGLBlockProgram>(op, MGL_BLK_PROGRAM, lookup, block_store);
+        if (prog && (prog->flags & (1u << 16)) != 0u) {
+            bindless_cb_gen = active_cb_gen;
+        }
+        const auto* rb = opBlock<MGLBlockResources>(op, MGL_BLK_RESOURCES, lookup, block_store);
+        if (rb) {
+            const uint32_t bcount = rb->buffer_slot_count <= MGL_ABI_MAX_STAGE_BUFFERS
+                ? rb->buffer_slot_count : MGL_ABI_MAX_STAGE_BUFFERS;
+            for (uint32_t i = 0u; i < bcount; ++i) {
+                const MGLBufferBindingSlot& bs = rb->buffer_slots[i];
+                if (bs.buffer_id == MGL_RESOURCE_ID_INVALID) continue;
+                void* mtl_buf = mglResourceTableGetObject(resources, bs.buffer_id);
+                if (!mtl_buf) continue;
+                if (bs.access_kind >= 2u) {
+                    noteBufferGpuWrite(mtl_buf);
+                } else if (bs.size > 0u && bs.offset <= std::numeric_limits<uint64_t>::max() - bs.size) {
+                    noteBufferGpuReadRange(mtl_buf, bs.offset, bs.offset + bs.size);
+                } else {
+                    noteBufferGpuWholeRead(mtl_buf);
+                }
+            }
+            if (hooks.texture_backing_buffer) {
+                const uint32_t tcount = rb->texture_slot_count <= MGL_ABI_MAX_STAGE_TEXTURES
+                    ? rb->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
+                for (uint32_t i = 0u; i < tcount; ++i) {
+                    const MGLTextureBindingSlot& ts = rb->texture_slots[i];
+                    if (ts.texture_id == MGL_RESOURCE_ID_INVALID) continue;
+                    void* mtl_tex = mglResourceTableGetObject(resources, ts.texture_id);
+                    if (!mtl_tex) continue;
+                    void* tbo_buf = hooks.texture_backing_buffer(hooks.user, mtl_tex);
+                    if (!tbo_buf) continue;
+                    if ((ts.flags & MGL_ABI_TEX_FLAG_STORAGE_IMAGE) != 0u) {
+                        noteBufferGpuWrite(tbo_buf);
+                    } else {
+                        noteBufferGpuWholeRead(tbo_buf);
+                    }
+                }
+            }
+        }
+        const auto* uni = opBlock<MGLBlockUniforms>(op, MGL_BLK_UNIFORMS, lookup, block_store);
+        if (uni && uni->arena_buffer_id != MGL_RESOURCE_ID_INVALID) {
+            void* mtl_uni = mglResourceTableGetObject(resources, uni->arena_buffer_id);
+            if (mtl_uni) {
+                if (is_compute) {
+                    if (uni->cs_size > 0u) {
+                        noteBufferGpuReadRange(mtl_uni, uni->cs_offset,
+                                               static_cast<uint64_t>(uni->cs_offset) + uni->cs_size);
+                    }
+                } else {
+                    if (uni->vs_size > 0u) {
+                        noteBufferGpuReadRange(mtl_uni, uni->vs_offset,
+                                               static_cast<uint64_t>(uni->vs_offset) + uni->vs_size);
+                    }
+                    if (uni->fs_size > 0u) {
+                        noteBufferGpuReadRange(mtl_uni, uni->fs_offset,
+                                               static_cast<uint64_t>(uni->fs_offset) + uni->fs_size);
+                    }
+                }
+            }
+        }
+    }
+
+    void noteVertexBindingRange(const MGLBlockVertexInput* vtx,
+                                uint32_t bi,
+                                uint64_t first_elem,
+                                uint64_t elem_count,
+                                bool force_whole) {
+        if (!resources || !vtx || bi >= MGL_ABI_MAX_VERTEX_BINDINGS) return;
+        const MGLResourceId bid = vtx->bindings[bi].buffer_id;
+        if (bid == MGL_RESOURCE_ID_INVALID) return;
+        void* mtl_buf = mglResourceTableGetObject(resources, bid);
+        if (!mtl_buf) return;
+        const uint64_t stride = vtx->bindings[bi].stride;
+        uint64_t max_attrib_end = 0u;
+        if (force_whole || elem_count == 0u || stride == 0u ||
+            !computeBindingAttribEnd(vtx, bi, &max_attrib_end)) {
+            noteBufferGpuWholeRead(mtl_buf);
+            return;
+        }
+        const uint64_t max_span = std::max<uint64_t>(stride, max_attrib_end);
+        const uint64_t last_elem = first_elem + (elem_count - 1u);
+        if (last_elem < first_elem ||
+            first_elem > std::numeric_limits<uint64_t>::max() / stride ||
+            last_elem > std::numeric_limits<uint64_t>::max() / stride) {
+            noteBufferGpuWholeRead(mtl_buf);
+            return;
+        }
+        const uint64_t base_off = vtx->bindings[bi].offset;
+        const uint64_t rel_begin = first_elem * stride;
+        const uint64_t rel_last = last_elem * stride;
+        if (base_off > std::numeric_limits<uint64_t>::max() - rel_begin ||
+            base_off > std::numeric_limits<uint64_t>::max() - rel_last ||
+            base_off + rel_last > std::numeric_limits<uint64_t>::max() - max_span) {
+            noteBufferGpuWholeRead(mtl_buf);
+            return;
+        }
+        noteBufferGpuReadRange(mtl_buf, base_off + rel_begin, base_off + rel_last + max_span);
+    }
+
+    void noteVertexDrawRanges(const MGLLoweredOp& op,
+                              MGLBlockLookupFn lookup,
+                              const void* block_store,
+                              uint64_t first_vert,
+                              uint64_t vert_count,
+                              uint32_t instances,
+                              uint32_t base_instance) {
+        if (!resources) return;
+        const auto* prog = opBlock<MGLBlockProgram>(op, MGL_BLK_PROGRAM, lookup, block_store);
+        const bool has_gs_or_tess = prog &&
+            ((prog->active_stage_mask & ((1u << 1) | (1u << 2) | (1u << 3))) != 0u);
+        const auto* vtx = opBlock<MGLBlockVertexInput>(op, MGL_BLK_VERTEX_INPUT, lookup, block_store);
+        if (!vtx) return;
+        uint32_t bmask = vtx->used_binding_mask;
+        if (bmask == 0u && vtx->enabled_attrib_mask != 0u) {
+            bmask = (1u << MGL_ABI_MAX_VERTEX_BINDINGS) - 1u;
+        }
+        while (bmask != 0u) {
+            const uint32_t bi = static_cast<uint32_t>(__builtin_ctz(bmask));
+            bmask &= bmask - 1u;
+            if (bi >= MGL_ABI_MAX_VERTEX_BINDINGS) break;
+            const uint32_t div = vtx->bindings[bi].divisor;
+            if (has_gs_or_tess || vert_count == 0u) {
+                noteVertexBindingRange(vtx, bi, 0u, 0u, true);
+            } else if (div == 0u) {
+                noteVertexBindingRange(vtx, bi, first_vert, vert_count, false);
+            } else {
+                const uint64_t inst_cnt = instances > 0u ? instances : 1u;
+                const uint64_t i0 = static_cast<uint64_t>(base_instance) / div;
+                const uint64_t i1 = (static_cast<uint64_t>(base_instance) + inst_cnt - 1u) / div;
+                noteVertexBindingRange(vtx, bi, i0, i1 - i0 + 1u, false);
+            }
+        }
+    }
+
+    void noteIndexedDrawRanges(const MGLLoweredOp& op,
+                               MGLBlockLookupFn lookup,
+                               const void* block_store,
+                               MGLResourceId ibo_rid,
+                               const void* ibo_mtl,
+                               uint32_t idx_bytes,
+                               uint64_t index_offset,
+                               uint32_t index_count,
+                               uint32_t instances,
+                               int32_t base_vertex,
+                               uint32_t base_instance,
+                               bool restart_enabled,
+                               uint32_t restart_index) {
+        if (!resources || !ibo_mtl) return;
+        const uint64_t idx_span = static_cast<uint64_t>(index_count) * idx_bytes;
+        if (index_count > 0u && index_offset <= std::numeric_limits<uint64_t>::max() - idx_span) {
+            noteBufferGpuReadRange(ibo_mtl, index_offset, index_offset + idx_span);
+        } else {
+            noteBufferGpuWholeRead(ibo_mtl);
+        }
+        const auto* prog = opBlock<MGLBlockProgram>(op, MGL_BLK_PROGRAM, lookup, block_store);
+        const bool has_gs_or_tess = prog &&
+            ((prog->active_stage_mask & ((1u << 1) | (1u << 2) | (1u << 3))) != 0u);
+        const auto* vtx = opBlock<MGLBlockVertexInput>(op, MGL_BLK_VERTEX_INPUT, lookup, block_store);
+        if (!vtx) return;
+
+        bool have_range = false;
+        uint64_t first_vert = 0u;
+        uint64_t vert_count = 0u;
+        if (!has_gs_or_tess && index_count > 0u && hooks.query_index_range) {
+            const MGLTimelineValue completed_tl = currentCompletedTimeline();
+            const MGLBackendResource* ibo_res =
+                (ibo_rid != MGL_RESOURCE_ID_INVALID) ? mglResourceTableGet(resources, ibo_rid) : nullptr;
+            if (ibo_res && !ibo_res->pin_shared && !isBufferWriteBusy(ibo_mtl, completed_tl)) {
+                uint32_t mn = 0u, mx = 0u;
+                if (hooks.query_index_range(hooks.user, ibo_mtl, idx_bytes, index_offset,
+                                            index_count, restart_enabled, restart_index,
+                                            &mn, &mx)) {
+                    const int64_t v0 = static_cast<int64_t>(base_vertex) + static_cast<int64_t>(mn);
+                    const int64_t v1 = static_cast<int64_t>(base_vertex) + static_cast<int64_t>(mx);
+                    if (v0 >= 0 && v1 >= v0) {
+                        first_vert = static_cast<uint64_t>(v0);
+                        vert_count = static_cast<uint64_t>(v1 - v0) + 1u;
+                        have_range = true;
+                    }
+                }
+            }
+        }
+
+        uint32_t bmask = vtx->used_binding_mask;
+        if (bmask == 0u && vtx->enabled_attrib_mask != 0u) {
+            bmask = (1u << MGL_ABI_MAX_VERTEX_BINDINGS) - 1u;
+        }
+        while (bmask != 0u) {
+            const uint32_t bi = static_cast<uint32_t>(__builtin_ctz(bmask));
+            bmask &= bmask - 1u;
+            if (bi >= MGL_ABI_MAX_VERTEX_BINDINGS) break;
+            const uint32_t div = vtx->bindings[bi].divisor;
+            if (div > 0u && !has_gs_or_tess) {
+                const uint64_t inst_cnt = instances > 0u ? instances : 1u;
+                const uint64_t i0 = static_cast<uint64_t>(base_instance) / div;
+                const uint64_t i1 = (static_cast<uint64_t>(base_instance) + inst_cnt - 1u) / div;
+                noteVertexBindingRange(vtx, bi, i0, i1 - i0 + 1u, false);
+            } else if (have_range) {
+                noteVertexBindingRange(vtx, bi, first_vert, vert_count, false);
+            } else {
+                noteVertexBindingRange(vtx, bi, 0u, 0u, true);
+            }
+        }
+    }
+
+    bool tryExecuteUmaCpuCopyBuffer(const MGLPayloadCopyBuf64* cp) {
+        if (!cp || !hooks.uma_cpu_copy_buffer || !resources || cp->size == 0u) {
+            return false;
+        }
+        void* dst_obj = mglResourceTableGetObject(resources, cp->dst);
+        if (!dst_obj) return false;
+        void* src_obj = (cp->src != MGL_RESOURCE_ID_INVALID)
+            ? mglResourceTableGetObject(resources, cp->src)
+            : nullptr;
+        if (cp->src != MGL_RESOURCE_ID_INVALID && !src_obj) return false;
+        if (cp->dst_offset > std::numeric_limits<uint64_t>::max() - cp->size) {
+            return false;
+        }
+        const MGLTimelineValue completed_tl = currentCompletedTimeline();
+        if (src_obj && isBufferWriteBusy(src_obj, completed_tl)) return false;
+        if (isBufferWriteBusy(dst_obj, completed_tl)) return false;
+        if (isBufferReadRangeBusy(dst_obj, cp->dst_offset, cp->dst_offset + cp->size,
+                                  completed_tl)) {
+            return false;
+        }
+        if (!hooks.uma_cpu_copy_buffer(hooks.user, src_obj, cp->src_offset,
+                                       dst_obj, cp->dst_offset, cp->size)) {
+            return false;
+        }
+        stats.uma_cpu_buffer_copies++;
+        stats.uma_cpu_buffer_copy_bytes += cp->size;
+        return true;
+    }
 
     void releaseFeedbackSnapshots() {
         for (const FeedbackSnapEntry& e : active_feedback_snaps) {
@@ -253,7 +709,7 @@ struct MGLExecutor {
             }
         }
 
-        materializePendingClearsForFB(fb_data);
+        materializePendingClearsForFB(fb_data, false);
         if (active_pass_kind != MGL_PASS_NONE) {
             closeActivePass();
         } else {
@@ -358,11 +814,26 @@ struct MGLExecutor {
         return true;
     }
 
-    static bool clearOverlapsFB(const MGLBlockFramebuffer* clr_fb,
-                                const MGLPayloadClear* clr,
-                                const MGLBlockFramebuffer* target_fb,
-                                bool omit_target_depth,
-                                bool omit_target_stencil) {
+    bool texturesAlias(MGLResourceId a, MGLResourceId b) const {
+        if (a == MGL_RESOURCE_ID_INVALID || b == MGL_RESOURCE_ID_INVALID) return false;
+        if (a == b) return true;
+        if (!resources) return false;
+        const MGLBackendResource* ra = mglResourceTableGet(resources, a);
+        const MGLBackendResource* rb = mglResourceTableGet(resources, b);
+        if (!ra || !rb || ra->kind != MGL_RES_TEXTURE || rb->kind != MGL_RES_TEXTURE) {
+            return false;
+        }
+        void* ma = mglResourceTableGetObject(resources, a);
+        void* mb = mglResourceTableGetObject(resources, b);
+        if (!ma || !mb) return false;
+        return ma == mb || mglRenderTexturesAliasUnderlying(ma, mb) != 0;
+    }
+
+    bool clearOverlapsFB(const MGLBlockFramebuffer* clr_fb,
+                         const MGLPayloadClear* clr,
+                         const MGLBlockFramebuffer* target_fb,
+                         bool omit_target_depth,
+                         bool omit_target_stencil) const {
         if (!clr_fb || !clr || !target_fb) return true;
         if (target_fb->is_default_fbo) return clr_fb->is_default_fbo != 0u;
         if ((clr->clear_mask & 0x4000u) != 0u) {
@@ -373,22 +844,22 @@ struct MGLExecutor {
                 if (tid == MGL_RESOURCE_ID_INVALID) continue;
                 for (uint32_t tj = 0u; tj < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++tj) {
                     if ((target_fb->color_attachment_mask & (1u << tj)) != 0u &&
-                        target_fb->color[tj].texture_id == tid) {
+                        texturesAlias(target_fb->color[tj].texture_id, tid)) {
                         return true;
                     }
                 }
-                if (!omit_target_depth && target_fb->depth.texture_id == tid) return true;
-                if (!omit_target_stencil && target_fb->stencil.texture_id == tid) return true;
+                if (!omit_target_depth && texturesAlias(target_fb->depth.texture_id, tid)) return true;
+                if (!omit_target_stencil && texturesAlias(target_fb->stencil.texture_id, tid)) return true;
             }
         }
         if ((clr->clear_mask & 0x0100u) != 0u &&
             clr_fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
             const MGLResourceId did = clr_fb->depth.texture_id;
-            if (!omit_target_depth && target_fb->depth.texture_id == did) return true;
-            if (!omit_target_stencil && target_fb->stencil.texture_id == did) return true;
+            if (!omit_target_depth && texturesAlias(target_fb->depth.texture_id, did)) return true;
+            if (!omit_target_stencil && texturesAlias(target_fb->stencil.texture_id, did)) return true;
             for (uint32_t tj = 0u; tj < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++tj) {
                 if ((target_fb->color_attachment_mask & (1u << tj)) != 0u &&
-                    target_fb->color[tj].texture_id == did) {
+                    texturesAlias(target_fb->color[tj].texture_id, did)) {
                     return true;
                 }
             }
@@ -396,11 +867,11 @@ struct MGLExecutor {
         if ((clr->clear_mask & 0x0400u) != 0u &&
             clr_fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
             const MGLResourceId sid = clr_fb->stencil.texture_id;
-            if (!omit_target_stencil && target_fb->stencil.texture_id == sid) return true;
-            if (!omit_target_depth && target_fb->depth.texture_id == sid) return true;
+            if (!omit_target_stencil && texturesAlias(target_fb->stencil.texture_id, sid)) return true;
+            if (!omit_target_depth && texturesAlias(target_fb->depth.texture_id, sid)) return true;
             for (uint32_t tj = 0u; tj < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++tj) {
                 if ((target_fb->color_attachment_mask & (1u << tj)) != 0u &&
-                    target_fb->color[tj].texture_id == sid) {
+                    texturesAlias(target_fb->color[tj].texture_id, sid)) {
                     return true;
                 }
             }
@@ -409,6 +880,12 @@ struct MGLExecutor {
     }
 
     void upsertPendingClear(const PendingAttachmentClear& entry) {
+        if (!pending_clears.empty()) {
+            const MGLResourceId new_tid = entry.tex_id;
+            materializePendingClearsMatching([this, new_tid](const PendingAttachmentClear& pc) {
+                return pc.tex_id != new_tid && texturesAlias(pc.tex_id, new_tid);
+            });
+        }
         for (PendingAttachmentClear& cur : pending_clears) {
             if (cur.tex_id == entry.tex_id &&
                 cur.level == entry.level &&
@@ -467,7 +944,7 @@ struct MGLExecutor {
     }
 
     template <typename PredFn>
-    void materializePendingClearsMatching(PredFn&& pred) {
+    void materializePendingClearsMatching(PredFn&& pred, bool end_hazard_pass = true) {
         if (pending_clears.empty()) return;
         std::vector<PendingAttachmentClear> to_run;
         size_t keep = 0u;
@@ -484,7 +961,7 @@ struct MGLExecutor {
 
         if (!current_cb || !hooks.begin_render_pass_fb) return;
         closeActivePass();
-        if (hazard) mglHazardTrackerEndPass(hazard);
+        if (end_hazard_pass && hazard) mglHazardTrackerEndPass(hazard);
 
         std::vector<uint8_t> consumed(to_run.size(), 0u);
         for (size_t i = 0u; i < to_run.size(); ++i) {
@@ -584,24 +1061,25 @@ struct MGLExecutor {
 
     void materializePendingClearsForTexture(MGLResourceId tex_id) {
         if (pending_clears.empty() || tex_id == MGL_RESOURCE_ID_INVALID) return;
-        materializePendingClearsMatching([tex_id](const PendingAttachmentClear& pc) {
-            return pc.tex_id == tex_id;
+        materializePendingClearsMatching([this, tex_id](const PendingAttachmentClear& pc) {
+            return texturesAlias(pc.tex_id, tex_id);
         });
     }
 
-    void materializePendingClearsForFB(const MGLBlockFramebuffer* fb) {
+    void materializePendingClearsForFB(const MGLBlockFramebuffer* fb,
+                                       bool end_hazard_pass = true) {
         if (pending_clears.empty() || !fb || fb->is_default_fbo) return;
-        materializePendingClearsMatching([fb](const PendingAttachmentClear& pc) {
+        materializePendingClearsMatching([this, fb](const PendingAttachmentClear& pc) {
             for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
                 if ((fb->color_attachment_mask & (1u << ci)) != 0u &&
-                    fb->color[ci].texture_id == pc.tex_id) {
+                    texturesAlias(fb->color[ci].texture_id, pc.tex_id)) {
                     return true;
                 }
             }
-            if (fb->depth.texture_id == pc.tex_id) return true;
-            if (fb->stencil.texture_id == pc.tex_id) return true;
+            if (texturesAlias(fb->depth.texture_id, pc.tex_id)) return true;
+            if (texturesAlias(fb->stencil.texture_id, pc.tex_id)) return true;
             return false;
-        });
+        }, end_hazard_pass);
     }
 
     void materializePendingClearsForOpReads(const MGLLoweredOp& op,
@@ -609,7 +1087,7 @@ struct MGLExecutor {
                                             const void* block_store) {
         if (pending_clears.empty()) return;
         const auto* prog = opBlock<MGLBlockProgram>(op, MGL_BLK_PROGRAM, lookup, block_store);
-        if (prog && (prog->flags & (1u << 11)) != 0u) {
+        if (prog && (prog->flags & ((1u << 11) | (1u << 16))) != 0u) {
             materializeAllPendingClears();
             return;
         }
@@ -618,9 +1096,9 @@ struct MGLExecutor {
             const uint32_t n = res->texture_slot_count <= MGL_ABI_MAX_STAGE_TEXTURES
                 ? res->texture_slot_count
                 : MGL_ABI_MAX_STAGE_TEXTURES;
-            materializePendingClearsMatching([res, n](const PendingAttachmentClear& pc) {
+            materializePendingClearsMatching([this, res, n](const PendingAttachmentClear& pc) {
                 for (uint32_t ti = 0u; ti < n; ++ti) {
-                    if (res->texture_slots[ti].texture_id == pc.tex_id) return true;
+                    if (texturesAlias(res->texture_slots[ti].texture_id, pc.tex_id)) return true;
                 }
                 return false;
             });
@@ -634,9 +1112,9 @@ struct MGLExecutor {
             op.kind == MGL_OP_COMPUTE_DISPATCH_INDIRECT) {
             const uint32_t ucnt = op.usage_count <= MGL_LOWERED_MAX_USAGES
                 ? op.usage_count : MGL_LOWERED_MAX_USAGES;
-            materializePendingClearsMatching([&op, ucnt](const PendingAttachmentClear& pc) {
+            materializePendingClearsMatching([this, &op, ucnt](const PendingAttachmentClear& pc) {
                 for (uint32_t ui = 0u; ui < ucnt; ++ui) {
-                    if (op.usages[ui].res_id == pc.tex_id) return true;
+                    if (texturesAlias(op.usages[ui].res_id, pc.tex_id)) return true;
                 }
                 return false;
             });
@@ -659,22 +1137,38 @@ struct MGLExecutor {
             return false;
         }
         const uint32_t active_mask = activeColorAttachmentMask(fb);
-        /* First materialize any color clear whose sRGB/linear view mode differs
-         * from `fb`'s color attachment view mode. */
-        materializePendingClearsMatching([fb, active_mask](const PendingAttachmentClear& pc) {
-            if (pc.aspect != 0u) return false;
+        /* First materialize any pending clear that aliases an active attachment
+         * of `fb` but cannot be absorbed directly into `fb`'s load action
+         * (aliased texture view ID, layered attachment, or sRGB/linear view mismatch). */
+        materializePendingClearsMatching([this, fb, active_mask, omit_depth, omit_stencil](
+                                             const PendingAttachmentClear& pc) {
             for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
                 if ((active_mask & (1u << ci)) == 0u) continue;
-                if (fb->color[ci].texture_id == pc.tex_id &&
-                    fb->color[ci].level == pc.level &&
-                    fb->color[ci].layer == pc.layer &&
-                    !fb->color[ci].layered) {
+                const MGLResourceId tid = fb->color[ci].texture_id;
+                if (!texturesAlias(tid, pc.tex_id)) continue;
+                if (tid != pc.tex_id || pc.aspect != 0u || fb->color[ci].layered) {
+                    return true;
+                }
+                if (fb->color[ci].level == pc.level &&
+                    fb->color[ci].layer == pc.layer) {
                     const uint8_t fb_lin = (fb->color[ci].pad[1] & (1u << 1)) != 0u ? 1u : 0u;
                     if (fb_lin != pc.force_linear) return true;
                 }
             }
+            if (!omit_depth && texturesAlias(fb->depth.texture_id, pc.tex_id)) {
+                if (fb->depth.texture_id != pc.tex_id || pc.aspect == 0u ||
+                    (pc.aspect == 1u && fb->depth.layered)) {
+                    return true;
+                }
+            }
+            if (!omit_stencil && texturesAlias(fb->stencil.texture_id, pc.tex_id)) {
+                if (fb->stencil.texture_id != pc.tex_id || pc.aspect == 0u ||
+                    (pc.aspect == 2u && fb->stencil.layered)) {
+                    return true;
+                }
+            }
             return false;
-        });
+        }, false);
 
         bool has_any = (base_has_clear && base_clear != nullptr);
         if (has_any) {
@@ -791,7 +1285,7 @@ struct MGLExecutor {
         flushPendingFenceTickets();
     }
 
-    static bool isAttachmentClearedLaterBeforeUse(
+    bool isAttachmentClearedLaterBeforeUse(
         const MGLPacket* packets,
         uint32_t packet_count,
         uint32_t scan_start,
@@ -803,7 +1297,7 @@ struct MGLExecutor {
         uint32_t level,
         uint32_t layer,
         int aspect /* 0=color, 1=depth, 2=stencil */,
-        const uint8_t* skip_mask = nullptr) {
+        const uint8_t* skip_mask = nullptr) const {
         if (!packets || !lookup || res_id == MGL_RESOURCE_ID_INVALID ||
             scan_start >= packet_count) {
             return false;
@@ -856,6 +1350,7 @@ struct MGLExecutor {
                             }
                             return false;
                         }
+                        if (texturesAlias(qfb->depth.texture_id, res_id)) return false;
                     } else if (aspect == 2) {
                         if (qfb->stencil.texture_id == res_id) {
                             if ((qclr->clear_mask & 0x0400u) != 0u &&
@@ -866,6 +1361,7 @@ struct MGLExecutor {
                             }
                             return false;
                         }
+                        if (texturesAlias(qfb->stencil.texture_id, res_id)) return false;
                     } else {
                         for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
                             if ((qfb->color_attachment_mask & (1u << ci)) == 0u) continue;
@@ -879,6 +1375,7 @@ struct MGLExecutor {
                                 }
                                 return false;
                             }
+                            if (texturesAlias(qfb->color[ci].texture_id, res_id)) return false;
                         }
                     }
                     continue;
@@ -891,6 +1388,14 @@ struct MGLExecutor {
                 case MGL_PKT_MULTI_DRAW_INDIRECT:
                 case MGL_PKT_DISPATCH:
                 case MGL_PKT_DISPATCH_INDIRECT: {
+                    if (qp.sv.blk[MGL_BLK_PROGRAM] != MGL_BLOCK_ID_INVALID) {
+                        const auto* qprog = static_cast<const MGLBlockProgram*>(
+                            lookup(block_store, MGL_BLK_PROGRAM,
+                                   qp.sv.blk[MGL_BLK_PROGRAM]));
+                        if (qprog && (qprog->flags & ((1u << 11) | (1u << 16))) != 0u) {
+                            return false;
+                        }
+                    }
                     if (qp.sv.blk[MGL_BLK_RESOURCES] != MGL_BLOCK_ID_INVALID) {
                         const auto* qr = static_cast<const MGLBlockResources*>(
                             lookup(block_store, MGL_BLK_RESOURCES,
@@ -900,7 +1405,7 @@ struct MGLExecutor {
                                 ? qr->texture_slot_count
                                 : MGL_ABI_MAX_STAGE_TEXTURES;
                             for (uint32_t ti = 0u; ti < n; ++ti) {
-                                if (qr->texture_slots[ti].texture_id == res_id)
+                                if (texturesAlias(qr->texture_slots[ti].texture_id, res_id))
                                     return false;
                             }
                         }
@@ -912,12 +1417,12 @@ struct MGLExecutor {
                             lookup(block_store, MGL_BLK_FRAMEBUFFER,
                                    qp.sv.blk[MGL_BLK_FRAMEBUFFER]));
                         if (qfb && !qfb->is_default_fbo) {
-                            if (qfb->depth.texture_id == res_id ||
-                                qfb->stencil.texture_id == res_id)
+                            if (texturesAlias(qfb->depth.texture_id, res_id) ||
+                                texturesAlias(qfb->stencil.texture_id, res_id))
                                 return false;
                             for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
                                 if ((qfb->color_attachment_mask & (1u << ci)) != 0u &&
-                                    qfb->color[ci].texture_id == res_id)
+                                    texturesAlias(qfb->color[ci].texture_id, res_id))
                                     return false;
                             }
                         }
@@ -931,7 +1436,7 @@ struct MGLExecutor {
                     }
                     MGLPayloadUpdateTex ut{};
                     std::memcpy(&ut, payload_base + qp.payload_offset, sizeof(ut));
-                    if (ut.dst_tex == res_id) return false;
+                    if (texturesAlias(ut.dst_tex, res_id)) return false;
                     continue;
                 }
                 case MGL_PKT_COPY_IMAGE: {
@@ -941,11 +1446,12 @@ struct MGLExecutor {
                     }
                     MGLPayloadCopyImage ci{};
                     std::memcpy(&ci, payload_base + qp.payload_offset, sizeof(ci));
-                    if (ci.src_tex == res_id || ci.dst_tex == res_id) return false;
+                    if (texturesAlias(ci.src_tex, res_id) ||
+                        texturesAlias(ci.dst_tex, res_id)) return false;
                     continue;
                 }
                 case MGL_PKT_GENERATE_MIPMAP:
-                    if (qp.u.resource.res_id == res_id) return false;
+                    if (texturesAlias(qp.u.resource.res_id, res_id)) return false;
                     continue;
                 case MGL_PKT_BLIT_FRAMEBUFFER: {
                     if (!payload_base ||
@@ -954,16 +1460,16 @@ struct MGLExecutor {
                     }
                     MGLPayloadBlit bl{};
                     std::memcpy(&bl, payload_base + qp.payload_offset, sizeof(bl));
-                    if (bl.color_src.tex_id == res_id ||
-                        bl.depth_src.tex_id == res_id ||
-                        bl.depth_dst.tex_id == res_id ||
-                        bl.stencil_src.tex_id == res_id ||
-                        bl.stencil_dst.tex_id == res_id) {
+                    if (texturesAlias(bl.color_src.tex_id, res_id) ||
+                        texturesAlias(bl.depth_src.tex_id, res_id) ||
+                        texturesAlias(bl.depth_dst.tex_id, res_id) ||
+                        texturesAlias(bl.stencil_src.tex_id, res_id) ||
+                        texturesAlias(bl.stencil_dst.tex_id, res_id)) {
                         return false;
                     }
                     const uint32_t cn = bl.color_dst_count <= 8u ? bl.color_dst_count : 8u;
                     for (uint32_t ci = 0u; ci < cn; ++ci) {
-                        if (bl.color_dst[ci].tex_id == res_id) return false;
+                        if (texturesAlias(bl.color_dst[ci].tex_id, res_id)) return false;
                     }
                     continue;
                 }
@@ -975,7 +1481,7 @@ struct MGLExecutor {
         return false;
     }
 
-    static void scanRenderPassLookahead(
+    void scanRenderPassLookahead(
         const MGLPacket* packets,
         uint32_t packet_count,
         uint32_t start_p,
@@ -991,7 +1497,7 @@ struct MGLExecutor {
         bool& out_omit_depth,
         bool& out_omit_stencil,
         uint32_t& out_pass_end,
-        const uint8_t* skip_mask = nullptr) {
+        const uint8_t* skip_mask = nullptr) const {
         out_omit_depth = false;
         out_omit_stencil = false;
         out_pass_end = start_p + 1u;
@@ -1085,7 +1591,7 @@ struct MGLExecutor {
                             const auto* prog = static_cast<const MGLBlockProgram*>(
                                 lookup(block_store, MGL_BLK_PROGRAM,
                                        qp.sv.blk[MGL_BLK_PROGRAM]));
-                            if (prog && (prog->flags & (1u << 11)) != 0u) goto done_scan;
+                            if (prog && (prog->flags & ((1u << 11) | (1u << 16))) != 0u) goto done_scan;
                         }
                         if (qp.sv.blk[MGL_BLK_RESOURCES] != MGL_BLOCK_ID_INVALID) {
                             const auto* qr = static_cast<const MGLBlockResources*>(
@@ -1096,7 +1602,7 @@ struct MGLExecutor {
                                     ? qr->texture_slot_count : MGL_ABI_MAX_STAGE_TEXTURES;
                                 for (uint32_t ti = 0u; ti < n; ++ti) {
                                     for (uint32_t di = 0u; di < deferred_cnt; ++di) {
-                                        if (qr->texture_slots[ti].texture_id == deferred_tex[di]) {
+                                        if (texturesAlias(qr->texture_slots[ti].texture_id, deferred_tex[di])) {
                                             goto done_scan;
                                         }
                                     }
@@ -1161,6 +1667,9 @@ struct MGLExecutor {
                           const MGLPayloadClear* clear_data,
                           bool force_keep_ds = false) {
         if (active_pass_kind == MGL_PASS_RENDER && !act.need_end_pass) {
+            if (active_fb_blk != op.sv.blk[MGL_BLK_FRAMEBUFFER]) {
+                act.need_end_pass = true;
+            }
             const bool op_needs_depth =
                 force_keep_ds ||
                 (has_clear && clear_data && ((clear_data->clear_mask & 0x0100u) != 0u)) ||
@@ -1181,16 +1690,16 @@ struct MGLExecutor {
                     if (pc.aspect == 0u) {
                         for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
                             if ((active_mask & (1u << ci)) != 0u &&
-                                fb_data->color[ci].texture_id == pc.tex_id) {
+                                texturesAlias(fb_data->color[ci].texture_id, pc.tex_id)) {
                                 act.need_end_pass = true;
                                 break;
                             }
                         }
                     } else if (pc.aspect == 1u && !active_omit_depth &&
-                               fb_data->depth.texture_id == pc.tex_id) {
+                               texturesAlias(fb_data->depth.texture_id, pc.tex_id)) {
                         act.need_end_pass = true;
                     } else if (pc.aspect == 2u && !active_omit_stencil &&
-                               fb_data->stencil.texture_id == pc.tex_id) {
+                               texturesAlias(fb_data->stencil.texture_id, pc.tex_id)) {
                         act.need_end_pass = true;
                     }
                     if (act.need_end_pass) break;
@@ -1290,7 +1799,10 @@ struct MGLExecutor {
                     bool has_clear,
                     const MGLPayloadClear* clear_data,
                     bool allow_emul_ms_broadcast = true) {
-        if (act.need_end_pass) {
+        if (act.need_end_pass ||
+            (act.target_pass_kind == MGL_PASS_RENDER &&
+             active_pass_kind == MGL_PASS_RENDER &&
+             active_fb_blk != fbo_blk)) {
             closeActivePass();
         }
         if (active_pass_kind != act.target_pass_kind) {
@@ -2050,6 +2562,7 @@ void mglExecutorBeginCommandBuffer(MGLExecutor* exec, void* mtl_command_buffer) 
     exec->releaseFeedbackSnapshots();
     exec->current_cb = mtl_command_buffer;
     exec->last_cb_signal_val = 0u;
+    exec->beginBufferTrackingForCB();
     if (exec->hazard) {
         mglHazardTrackerBeginCommandBuffer(exec->hazard);
     }
@@ -2059,6 +2572,7 @@ void mglExecutorEndCommandBuffer(MGLExecutor* exec) {
     if (!exec) return;
     exec->closeActivePass();
     exec->releaseFeedbackSnapshots();
+    exec->endBufferTrackingForCB();
     exec->current_cb = nullptr;
     exec->last_cb_signal_val = 0u;
 }
@@ -2142,6 +2656,12 @@ static void hoistBlitsForRenderPass(MGLExecutor* exec,
     auto containsId = [](const std::vector<MGLResourceId>& v, MGLResourceId id) -> bool {
         for (MGLResourceId x : v) {
             if (x == id) return true;
+        }
+        return false;
+    };
+    auto containsTextureAlias = [exec](const std::vector<MGLResourceId>& v, MGLResourceId id) -> bool {
+        for (MGLResourceId x : v) {
+            if (exec->texturesAlias(x, id)) return true;
         }
         return false;
     };
@@ -2281,7 +2801,7 @@ static void hoistBlitsForRenderPass(MGLExecutor* exec,
                         for (uint32_t ti = 0u; ti < tc; ++ti) {
                             const MGLTextureBindingSlot& ts = rb->texture_slots[ti];
                             if (ts.texture_id == MGL_RESOURCE_ID_INVALID) continue;
-                            if (containsId(written_res, ts.texture_id)) goto done_hoist_scan;
+                            if (containsTextureAlias(written_res, ts.texture_id)) goto done_hoist_scan;
                             addUnique(whole_touched, ts.texture_id);
                             if ((ts.flags & MGL_ABI_TEX_FLAG_STORAGE_IMAGE) != 0u) {
                                 addUnique(written_res, ts.texture_id);
@@ -2341,8 +2861,8 @@ static void hoistBlitsForRenderPass(MGLExecutor* exec,
                 if (ut.src_ring_buf == MGL_RESOURCE_ID_INVALID ||
                     ut.dst_tex == MGL_RESOURCE_ID_INVALID ||
                     containsId(written_res, ut.src_ring_buf) ||
-                    containsId(written_res, ut.dst_tex) ||
-                    containsId(whole_touched, ut.dst_tex)) {
+                    containsTextureAlias(written_res, ut.dst_tex) ||
+                    containsTextureAlias(whole_touched, ut.dst_tex)) {
                     goto done_hoist_scan;
                 }
                 hoist_indices.push_back(q);
@@ -2367,6 +2887,14 @@ done_hoist_scan:
             const MGLLoweredOp& hop = h_ops.ops[hi];
             exec->stats.ops_executed++;
             if (hop.kind == MGL_OP_BLIT_COPY_BUFFER) {
+                if (payload_base &&
+                    hop.payload_offset + sizeof(MGLPayloadCopyBuf64) <= payload_size) {
+                    const auto* cp_uma = reinterpret_cast<const MGLPayloadCopyBuf64*>(
+                        payload_base + hop.payload_offset);
+                    if (exec->tryExecuteUmaCpuCopyBuffer(cp_uma)) {
+                        continue;
+                    }
+                }
                 MGLHazardAction act = exec->hazard
                     ? mglHazardTrackerPrepareOp(exec->hazard, &hop)
                     : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1};
@@ -2386,9 +2914,19 @@ done_hoist_scan:
                                                      src_obj, cp->src_offset,
                                                      dst_obj, cp->dst_offset,
                                                      cp->size);
+                        if (src_obj && cp->src_offset <= std::numeric_limits<uint64_t>::max() - cp->size) {
+                            exec->noteBufferGpuReadRange(src_obj, cp->src_offset, cp->src_offset + cp->size);
+                        } else if (src_obj) {
+                            exec->noteBufferGpuWholeRead(src_obj);
+                        }
+                        exec->noteBufferGpuWrite(dst_obj);
+                        if (exec->hooks.invalidate_index_range) {
+                            exec->hooks.invalidate_index_range(exec->hooks.user, dst_obj);
+                        }
                     }
                 }
                 exec->stats.blit_copies++;
+                exec->stats.blit_buffer_copies++;
             } else if (hop.kind == MGL_OP_BLIT_UPDATE_TEXTURE) {
                 if (payload_base &&
                     hop.payload_offset + sizeof(MGLPayloadUpdateTex) <= payload_size) {
@@ -2416,6 +2954,7 @@ done_hoist_scan:
                             dst_obj, ut->level, ut->slice,
                             ut->x, ut->y, ut->z,
                             ut->width, ut->height, ut->depth);
+                        exec->noteBufferGpuWholeRead(src_obj);
                     }
                 }
                 exec->stats.blit_copies++;
@@ -2570,7 +3109,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         MGLExecutor::isClearDeferrable(fb_data, eff_clr)) {
                         if (exec->active_pass_kind == MGL_PASS_RENDER &&
                             exec->active_fb_snapshot_valid &&
-                            MGLExecutor::clearOverlapsFB(
+                            exec->clearOverlapsFB(
                                 fb_data, eff_clr, &exec->active_fb_snapshot,
                                 exec->active_omit_depth, exec->active_omit_stencil)) {
                             exec->closeActivePass();
@@ -2606,6 +3145,9 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                             exec->stampShaderDrawParams(
                                 op, lookup, block_store,
                                 misc_draw ? misc_draw->draw_id : 0u, 0);
+                            exec->noteCommonStageBuffers(op, lookup, block_store, false);
+                            exec->noteVertexDrawRanges(op, lookup, block_store,
+                                                       op.arg1, op.arg0, instances, op.arg3);
                             if ((op.flags & MGL_PKT_FLAG_CULL_DISTANCE) &&
                                 mglRenderIssueCullArrayDraw(
                                     &exec->shadow, op.prim_mode, op.arg0, op.arg1,
@@ -2640,11 +3182,13 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
                     const void* ibo_mtl = nullptr;
+                    MGLResourceId ibo_rid = MGL_RESOURCE_ID_INVALID;
                     if (exec->resources) {
                         const auto* vi = MGLExecutor::opBlock<MGLBlockVertexInput>(
                             op, MGL_BLK_VERTEX_INPUT, lookup, block_store);
                         if (vi && vi->element_buffer_id != MGL_RESOURCE_ID_INVALID) {
-                            ibo_mtl = mglResourceTableGetObject(exec->resources, vi->element_buffer_id);
+                            ibo_rid = vi->element_buffer_id;
+                            ibo_mtl = mglResourceTableGetObject(exec->resources, ibo_rid);
                         }
                     }
                     const uint32_t indexed_instances =
@@ -2677,6 +3221,20 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                             exec->stampShaderDrawParams(
                                 op, lookup, block_store,
                                 misc ? misc->draw_id : 0u, op.arg2);
+                            const uint32_t idx_bytes = (op.flags & MGL_PKT_FLAG_INDEX_U32)
+                                ? 4u : ((op.flags & MGL_PKT_FLAG_INDEX_U8) ? 1u : 2u);
+                            const uint32_t r_idx = (restart_active && misc)
+                                ? (restart_fixed
+                                    ? (idx_bytes == 4u ? 0xFFFFFFFFu : (idx_bytes == 2u ? 0xFFFFu : 0xFFu))
+                                    : misc->primitive_restart_index)
+                                : 0u;
+                            exec->noteCommonStageBuffers(op, lookup, block_store, false);
+                            exec->noteIndexedDrawRanges(op, lookup, block_store,
+                                                        ibo_rid, ibo_mtl, idx_bytes,
+                                                        op.arg3, op.arg0, indexed_instances,
+                                                        static_cast<int32_t>(op.arg2),
+                                                        indexed_base_inst,
+                                                        restart_active, r_idx);
                             if ((op.flags & MGL_PKT_FLAG_CULL_DISTANCE) &&
                                 mglRenderIssueCullIndexedDraw(
                                     &exec->shadow, op.prim_mode, indexed_instances,
@@ -2724,11 +3282,13 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
                     const void* ibo_mtl = nullptr;
+                    MGLResourceId multi_ibo_rid = MGL_RESOURCE_ID_INVALID;
                     if (exec->resources) {
                         const auto* vi = MGLExecutor::opBlock<MGLBlockVertexInput>(
                             op, MGL_BLK_VERTEX_INPUT, lookup, block_store);
                         if (vi && vi->element_buffer_id != MGL_RESOURCE_ID_INVALID) {
-                            ibo_mtl = mglResourceTableGetObject(exec->resources, vi->element_buffer_id);
+                            multi_ibo_rid = vi->element_buffer_id;
+                            ibo_mtl = mglResourceTableGetObject(exec->resources, multi_ibo_rid);
                         }
                     }
                     if (!ibo_mtl) {
@@ -2760,8 +3320,21 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                 op.payload_offset + draw_count * sizeof(MGLPayloadMultiDrawIndexed) <= payload_size) {
                                 const auto* items = reinterpret_cast<const MGLPayloadMultiDrawIndexed*>(
                                     payload_base + op.payload_offset);
+                                exec->noteCommonStageBuffers(op, lookup, block_store, false);
+                                const uint32_t multi_idx_bytes = (op.flags & MGL_PKT_FLAG_INDEX_U32)
+                                    ? 4u : ((op.flags & MGL_PKT_FLAG_INDEX_U8) ? 1u : 2u);
+                                const uint32_t multi_r_idx = (multi_restart_active && misc)
+                                    ? (multi_restart_fixed
+                                        ? (multi_idx_bytes == 4u ? 0xFFFFFFFFu : (multi_idx_bytes == 2u ? 0xFFFFu : 0xFFu))
+                                        : misc->primitive_restart_index)
+                                    : 0u;
                                 for (uint32_t d = 0; d < draw_count; ++d) {
                                     if (items[d].count == 0) continue;
+                                    exec->noteIndexedDrawRanges(op, lookup, block_store,
+                                                                multi_ibo_rid, ibo_mtl, multi_idx_bytes,
+                                                                items[d].index_offset, items[d].count,
+                                                                1u, items[d].base_vertex, base_instance,
+                                                                multi_restart_active, multi_r_idx);
                                     exec->stampShaderDrawParams(op, lookup, block_store,
                                                                 d, items[d].base_vertex);
                                     if (needs_emul &&
@@ -2853,10 +3426,12 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                             exec->hooks.dispatch_compute_blocks(
                                 exec->hooks.user, exec->active_encoder, prog, rb, uni,
                                 op.arg0, op.arg1, op.arg3);
+                            exec->noteCommonStageBuffers(op, lookup, block_store, true);
                         } else if (exec->hooks.dispatch_compute) {
                             exec->hooks.dispatch_compute(
                                 exec->hooks.user, exec->active_encoder,
                                 op.arg0, op.arg1, op.arg3);
+                            exec->noteCommonStageBuffers(op, lookup, block_store, true);
                         }
                     }
                     exec->stats.compute_dispatches++;
@@ -2864,6 +3439,14 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 }
 
                 case MGL_OP_BLIT_COPY_BUFFER: {
+                    if (payload_base &&
+                        op.payload_offset + sizeof(MGLPayloadCopyBuf64) <= payload_size) {
+                        const auto* cp_uma = reinterpret_cast<const MGLPayloadCopyBuf64*>(
+                            payload_base + op.payload_offset);
+                        if (exec->tryExecuteUmaCpuCopyBuffer(cp_uma)) {
+                            break;
+                        }
+                    }
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
                         : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1};
@@ -2883,9 +3466,19 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                                          src_obj, cp->src_offset,
                                                          dst_obj, cp->dst_offset,
                                                          cp->size);
+                            if (src_obj && cp->src_offset <= std::numeric_limits<uint64_t>::max() - cp->size) {
+                                exec->noteBufferGpuReadRange(src_obj, cp->src_offset, cp->src_offset + cp->size);
+                            } else if (src_obj) {
+                                exec->noteBufferGpuWholeRead(src_obj);
+                            }
+                            exec->noteBufferGpuWrite(dst_obj);
+                            if (exec->hooks.invalidate_index_range) {
+                                exec->hooks.invalidate_index_range(exec->hooks.user, dst_obj);
+                            }
                         }
                     }
                     exec->stats.blit_copies++;
+                    exec->stats.blit_buffer_copies++;
                     break;
                 }
 
@@ -2907,8 +3500,12 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                 op.payload_offset + draw_count * sizeof(MGLPayloadMultiDraw) <= payload_size) {
                                 const auto* items = reinterpret_cast<const MGLPayloadMultiDraw*>(
                                     payload_base + op.payload_offset);
+                                exec->noteCommonStageBuffers(op, lookup, block_store, false);
                                 for (uint32_t d = 0; d < draw_count; ++d) {
                                     if (items[d].count == 0) continue;
+                                    exec->noteVertexDrawRanges(op, lookup, block_store,
+                                                               items[d].first, items[d].count,
+                                                               1u, base_instance);
                                     exec->stampShaderDrawParams(op, lookup, block_store, d, 0);
                                     if (needs_emul &&
                                         mglRenderIssueEmulatedArrayDraw(
@@ -2978,6 +3575,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                 dst_obj, ut->level, ut->slice,
                                 ut->x, ut->y, ut->z,
                                 ut->width, ut->height, ut->depth);
+                            exec->noteBufferGpuWholeRead(src_obj);
                         }
                     }
                     exec->stats.blit_copies++;
@@ -3058,6 +3656,10 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         payload_base, payload_size, lookup, block_store,
                         fb_data, false, false, [&]() {
                             exec->stampShaderDrawParams(op, lookup, block_store, op.arg3, 0);
+                            exec->noteCommonStageBuffers(op, lookup, block_store, false);
+                            exec->noteBufferGpuWholeRead(indirect_mtl);
+                            if (ibo_mtl) exec->noteBufferGpuWholeRead(ibo_mtl);
+                            exec->noteVertexDrawRanges(op, lookup, block_store, 0u, 0u, 1u, 0u);
                             if (op.arg2 != 0) {
                                 mglEncoderShadowDrawIndexedPrimitivesIndirect(
                                     &exec->shadow, glPrimToMtl(op.prim_mode),
@@ -3103,6 +3705,8 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                             exec->hooks.dispatch_compute_indirect(
                                 exec->hooks.user, exec->active_encoder,
                                 prog, rb, uni, im, op.arg1);
+                            exec->noteCommonStageBuffers(op, lookup, block_store, true);
+                            exec->noteBufferGpuWholeRead(im);
                         }
                     }
                     exec->stats.compute_dispatches++;

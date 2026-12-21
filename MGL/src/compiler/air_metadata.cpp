@@ -2352,9 +2352,9 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 outNodes.push_back(llvm::MDNode::get(ctx, {
                     llvm::MDString::get(ctx, "air.render_target"),
                     llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                        llvm::Type::getInt32Ty(ctx), i)),
+                        llvm::Type::getInt32Ty(ctx), arrayOut->location + i)),
                     llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                        llvm::Type::getInt32Ty(ctx), 0)),
+                        llvm::Type::getInt32Ty(ctx), arrayOut->blendIndex)),
                     llvm::MDString::get(ctx, "air.arg_type_name"),
                     llvm::MDString::get(ctx, elTypeName),
                     llvm::MDString::get(ctx, "air.arg_name"),
