@@ -1473,8 +1473,25 @@ inline MTL::TextureDescriptor* newTextureDescriptor(
     descriptor->setWidth(static_cast<NS::UInteger>(state->width));
     descriptor->setHeight(static_cast<NS::UInteger>(state->height));
     descriptor->setDepth(static_cast<NS::UInteger>(state->depth));
+    uint64_t max_dim = state->width > 0 ? state->width : 1;
+    const auto mtl_type = static_cast<MTL::TextureType>(state->texture_type);
+    if (mtl_type != MTL::TextureType1D &&
+        mtl_type != MTL::TextureType1DArray && state->height > max_dim) {
+        max_dim = state->height;
+    }
+    if (mtl_type == MTL::TextureType3D && state->depth > max_dim) {
+        max_dim = state->depth;
+    }
+    uint64_t max_mips = 1;
+    while (max_dim > 1) {
+        max_dim >>= 1;
+        max_mips++;
+    }
+    uint64_t clamped_mips =
+        state->mipmap_level_count > max_mips ? max_mips
+                                             : state->mipmap_level_count;
     descriptor->setMipmapLevelCount(
-        static_cast<NS::UInteger>(state->mipmap_level_count));
+        static_cast<NS::UInteger>(clamped_mips));
     descriptor->setSampleCount(
         static_cast<NS::UInteger>(state->sample_count));
     descriptor->setArrayLength(

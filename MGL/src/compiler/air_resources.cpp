@@ -1510,6 +1510,20 @@ llvm::Value *emitBlockMemberChain(Codegen &cg, const MGLExpr *e,
     return v;
 }
 
+static bool imageUsesFloatAtomic(const MGLIRModule *mod, const MGLExpr *ia) {
+    if (!mod || !ia) return false;
+    const char *name = nullptr;
+    if (ia->kind == MGL_EXPR_VAR_REF) {
+        name = ia->u.var_ref.name;
+    } else if (ia->kind == MGL_EXPR_INDEX && ia->u.index.object &&
+               ia->u.index.object->kind == MGL_EXPR_VAR_REF) {
+        name = ia->u.index.object->u.var_ref.name;
+    }
+    if (!name) return false;
+    const MGLIRSymbol *sym = findSymbol(mod, name);
+    return sym && sym->uses_float_atomic != 0;
+}
+
 /* Lifted out of emitExpr's MGL_EXPR_CALL case. */
 bool emitCallImageAtomic(
     Codegen &cg, const MGLExpr *e, const char *name,
@@ -1529,6 +1543,9 @@ bool emitCallImageAtomic(
         cg.imageStoreFwd.clear();
         const MGLIRTexKind tk = imgTy->tex_kind;
         const bool isUint = imgTy->tex_storage == MGLIR_SCALAR_UINT;
+        const bool isFloatAtomic =
+            imgTy->tex_storage == MGLIR_SCALAR_FLOAT &&
+            imageUsesFloatAtomic(mod, ia);
         const bool isCompSwap = strcmp(name, "imageAtomicCompSwap") == 0;
         const bool isMsImage =
             tk == MGLIR_TEX_2D_MS || tk == MGLIR_TEX_2D_MS_ARRAY;
@@ -1540,6 +1557,7 @@ bool emitCallImageAtomic(
             return true;
         }
         llvm::Type *i32 = llvm::Type::getInt32Ty(*cg.ctx);
+        llvm::Type *f32 = llvm::Type::getFloatTy(*cg.ctx);
         llvm::Type *v2i32 = llvm::FixedVectorType::get(i32, 2);
         llvm::Type *v3i32 = llvm::FixedVectorType::get(i32, 3);
         llvm::Type *v4i32 = llvm::FixedVectorType::get(i32, 4);
@@ -1618,16 +1636,26 @@ bool emitCallImageAtomic(
         llvm::Value *data =
             emitExpr(cg, e->u.call.args[dataArg], mod, locals);
         if (!data) return true;
-        data = coerceScalar(cg, data,
-                            isUint ? MGLIR_SCALAR_UINT : MGLIR_SCALAR_INT);
+        if (isFloatAtomic) {
+            data = coerceScalar(cg, data, MGLIR_SCALAR_FLOAT);
+            data = cg.b->CreateBitCast(data, i32);
+        } else {
+            data = coerceScalar(cg, data,
+                                isUint ? MGLIR_SCALAR_UINT : MGLIR_SCALAR_INT);
+        }
         llvm::Value *compare = nullptr;
         if (isCompSwap) {
             compare = data;
             data = emitExpr(cg, e->u.call.args[dataArg + 1], mod, locals);
             if (!data) return true;
-            data = coerceScalar(cg, data,
-                                isUint ? MGLIR_SCALAR_UINT
-                                       : MGLIR_SCALAR_INT);
+            if (isFloatAtomic) {
+                data = coerceScalar(cg, data, MGLIR_SCALAR_FLOAT);
+                data = cg.b->CreateBitCast(data, i32);
+            } else {
+                data = coerceScalar(cg, data,
+                                    isUint ? MGLIR_SCALAR_UINT
+                                           : MGLIR_SCALAR_INT);
+            }
         }
 
         /* Native AIR texture atomics: 1D/2D/3D/array/buffer, plus cube
@@ -1710,7 +1738,7 @@ bool emitCallImageAtomic(
         llvm::Value *access = cg.b->getInt32(3);
         auto airAtomicName = [&](const char *dim) -> std::string {
             return std::string("air.") + opStem + "_explicit_" + dim +
-                   (isUint ? ".u.v4i32" : ".s.v4i32");
+                   ((isUint || isFloatAtomic) ? ".u.v4i32" : ".s.v4i32");
         };
         /* Uncommitted atomic semantics belong in sparse page commitment
          * (Metal sparse heap / scrub), not a shader-side x < width/2 gate. */
@@ -1763,14 +1791,21 @@ bool emitCallImageAtomic(
             oldScalar =
                 cg.b->CreateExtractElement(oldV4, cg.b->getInt32(0));
         }
+        if (isFloatAtomic) {
+            oldScalar = cg.b->CreateBitCast(oldScalar, f32);
+        }
         if (resident) {
             cg.b->CreateBr(atomicMerge);
             cg.b->SetInsertPoint(atomicSkip);
             cg.b->CreateBr(atomicMerge);
             cg.b->SetInsertPoint(atomicMerge);
-            llvm::PHINode *result = cg.b->CreatePHI(i32, 2, "sparse.atomic.ret");
+            llvm::PHINode *result = cg.b->CreatePHI(
+                isFloatAtomic ? f32 : i32, 2, "sparse.atomic.ret");
             result->addIncoming(oldScalar, atomicDo);
-            result->addIncoming(cg.b->getInt32(0), atomicSkip);
+            result->addIncoming(
+                isFloatAtomic ? (llvm::Value *)llvm::ConstantFP::get(f32, 0.0)
+                              : (llvm::Value *)cg.b->getInt32(0),
+                atomicSkip);
             return (*out = result, true);
         }
         return (*out = oldScalar, true);
@@ -1803,15 +1838,20 @@ bool emitCallImageLoadStore(
         const MGLIRScalar storage = imgTy->tex_storage;
         const bool isInt =
             storage == MGLIR_SCALAR_INT || storage == MGLIR_SCALAR_UINT;
+        const bool isFloatAtomic =
+            !isInt && imageUsesFloatAtomic(mod, ia);
+        const bool airIsInt = isInt || isFloatAtomic;
+        const bool airIsUint =
+            (storage == MGLIR_SCALAR_UINT) || isFloatAtomic;
         auto writeName = [&](const char *base) -> std::string {
-            if (!isInt) return std::string(base) + ".v4f32";
+            if (!airIsInt) return std::string(base) + ".v4f32";
             return std::string(base) +
-                   (storage == MGLIR_SCALAR_UINT ? ".u.v4i32" : ".s.v4i32");
+                   (airIsUint ? ".u.v4i32" : ".s.v4i32");
         };
         auto readName = [&](const char *base) -> std::string {
-            if (!isInt) return std::string(base) + ".v4f32";
+            if (!airIsInt) return std::string(base) + ".v4f32";
             return std::string(base) +
-                   (storage == MGLIR_SCALAR_UINT ? ".u.v4i32" : ".s.v4i32");
+                   (airIsUint ? ".u.v4i32" : ".s.v4i32");
         };
         auto toIvec2X0 = [&](llvm::Value *x) -> llvm::Value * {
             llvm::Value *v = llvm::Constant::getNullValue(v2i32);
@@ -2046,7 +2086,7 @@ bool emitCallImageLoadStore(
             msSample = coerceScalar(cg, msSample, MGLIR_SCALAR_INT);
         }
         if (strcmp(name, "imageLoad") == 0) {
-            llvm::Type *vecTy = isInt ? v4i32 : v4f32;
+            llvm::Type *vecTy = airIsInt ? v4i32 : v4f32;
             llvm::Type *retTy = llvm::StructType::get(
                 *cg.ctx, {vecTy, cg.b->getInt8Ty()});
             const char *imgFmt = imageLayoutFormat(mod, ia);
@@ -2100,8 +2140,22 @@ bool emitCallImageLoadStore(
              * zeros belong in the page-commit path (Metal sparse heap /
              * scrub), not an unconditional right-half clear in imageLoad —
              * that broke non-sparse ILS CTS. */
-            return expandImageLoadFromStore(
-                cg, cg.b->CreateExtractValue(r, 0), imgFmt, isInt);
+            llvm::Value *raw = cg.b->CreateExtractValue(r, 0);
+            if (isFloatAtomic) {
+                llvm::Value *bits =
+                    cg.b->CreateExtractElement(raw, cg.b->getInt32(0));
+                llvm::Value *fv = cg.b->CreateBitCast(bits, f32);
+                llvm::Value *res = llvm::UndefValue::get(v4f32);
+                res = cg.b->CreateInsertElement(res, fv, cg.b->getInt32(0));
+                res = cg.b->CreateInsertElement(
+                    res, llvm::ConstantFP::get(f32, 0.0), cg.b->getInt32(1));
+                res = cg.b->CreateInsertElement(
+                    res, llvm::ConstantFP::get(f32, 0.0), cg.b->getInt32(2));
+                res = cg.b->CreateInsertElement(
+                    res, llvm::ConstantFP::get(f32, 1.0), cg.b->getInt32(3));
+                return res;
+            }
+            return expandImageLoadFromStore(cg, raw, imgFmt, isInt);
             };
             llvm::Value *loaded = nullptr;
             const MGLExpr *idxE = nullptr;
@@ -2169,6 +2223,13 @@ bool emitCallImageLoadStore(
                 cg.err = 1;
                 cg.errmsg = "codegen: imageStore value must be vec4";
                 return true;
+            }
+            if (isFloatAtomic) {
+                llvm::Value *f0 =
+                    cg.b->CreateExtractElement(value, cg.b->getInt32(0));
+                llvm::Value *b0 = cg.b->CreateBitCast(f0, i32);
+                llvm::Value *packed = llvm::Constant::getNullValue(v4i32);
+                value = cg.b->CreateInsertElement(packed, b0, cg.b->getInt32(0));
             }
         }
         llvm::Type *voidTy = llvm::Type::getVoidTy(*cg.ctx);
@@ -2245,8 +2306,10 @@ bool emitCallImageLoadStore(
                            cg.b->getInt32(3)});
                 fenceAfterImageWrite(t, tk);
             }
-            cg.imageStoreFwd.push_back({cg.b->GetInsertBlock(), t,
-                                        fwdCoordStore, value});
+            if (!isFloatAtomic) {
+                cg.imageStoreFwd.push_back({cg.b->GetInsertBlock(), t,
+                                            fwdCoordStore, value});
+            }
         };
         bool dynamicStoreArray = false;
         llvm::Value *storeIndex = nullptr;

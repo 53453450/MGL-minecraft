@@ -275,6 +275,24 @@ uint32_t mglRenderTextureDescHeight(uint32_t tex_type, uint32_t height) {
 
 static uint64_t plan_max_u64(uint64_t a, uint64_t b) { return a > b ? a : b; }
 
+static uint32_t plan_max_mip_levels(uint32_t tex_type, uint64_t w,
+                                    uint64_t h, uint64_t d) {
+    uint64_t m = w > 0u ? w : 1u;
+    if (tex_type != MGLTextureType1D && tex_type != MGLTextureType1DArray &&
+        h > m) {
+        m = h;
+    }
+    if (tex_type == MGLTextureType3D && d > m) {
+        m = d;
+    }
+    uint32_t levels = 1u;
+    while (m > 1u) {
+        m >>= 1u;
+        levels++;
+    }
+    return levels;
+}
+
 int mglTexturePlanBuild(const MGLTexturePlanInput *in, MGLTexturePlan *out) {
     if (!in || !out) {
         return -1;
@@ -312,6 +330,11 @@ int mglTexturePlanBuild(const MGLTexturePlanInput *in, MGLTexturePlan *out) {
     }
 
     const int mipmapped = storage_mipmapped;
+    const uint32_t max_valid_levels =
+        plan_max_mip_levels(tex_type, width, height, depth);
+    if (effective_levels > max_valid_levels) {
+        effective_levels = max_valid_levels;
+    }
     /* GL may allocate num_levels>1 for a single-base-level image; only the
      * populated mips are walked unless the texture is mipmapped. */
     const uint32_t upload_level_count = mglRenderUploadLevelCount(
@@ -399,6 +422,14 @@ int mglTexturePlanBuild(const MGLTexturePlanInput *in, MGLTexturePlan *out) {
         desc->texture_type = backed_type;
         desc->array_length = backed_array;
         desc->height = backed_height;
+    }
+
+    {
+        const uint32_t desc_max_mips = plan_max_mip_levels(
+            desc->texture_type, desc->width, desc->height, desc->depth);
+        if (desc->mipmap_level_count > desc_max_mips) {
+            desc->mipmap_level_count = desc_max_mips;
+        }
     }
 
     out->upload_texture_type = tex_type;

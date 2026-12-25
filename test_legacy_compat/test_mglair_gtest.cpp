@@ -2659,4 +2659,50 @@ TEST(Metallib, CompilerOptAluPreambleAndConstArray) {
     EXPECT_EQ(iru.find("alloca ", uMainPos), std::string::npos) << iru;
 }
 
+TEST(Metallib, DeepBinaryChainDoesNotCrash) {
+    std::string src = "#version 460 core\nlayout(location=0) out vec4 o;\nvoid main(){ float x = 1.0";
+    src.reserve(16384 * 6 + 128);
+    for (int i = 0; i < 16384; ++i) {
+        src += "+1.0";
+    }
+    src += "; o = vec4(x, 0.0, 0.0, 1.0); }\n";
+    CompileResult r = compile(src.c_str(), MGL_STAGE_FRAGMENT);
+    EXPECT_EQ(0, r.rc) << r.err;
+}
+
+TEST(Metallib, LogicalShortCircuitBranches) {
+    static const char *kFS =
+        "#version 460 core\n"
+        "layout(binding=0, std430) buffer B { int count; };\n"
+        "uniform int uCond;\n"
+        "layout(location=0) out vec4 o;\n"
+        "void main() {\n"
+        "    bool a = (uCond != 0) && (atomicAdd(count, 1) >= 0);\n"
+        "    bool b = (uCond == 0) || (atomicAdd(count, 2) >= 0);\n"
+        "    o = vec4(a ? 1.0 : 0.0, b ? 1.0 : 0.0, 0.0, 1.0);\n"
+        "}\n";
+    CompileResult r = compile(kFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_NE(ir.find("br i1 "), std::string::npos) << ir;
+}
+
+TEST(Metallib, FloatImageAtomicExchangeUsesUintBitcast) {
+    static const char *kFS =
+        "#version 460 core\n"
+        "layout(r32f, binding=0) uniform image2D img;\n"
+        "layout(location=0) out vec4 o;\n"
+        "void main() {\n"
+        "    float old = imageAtomicExchange(img, ivec2(0), 0.75);\n"
+        "    o = vec4(old, 0.0, 0.0, 1.0);\n"
+        "}\n";
+    CompileResult r = compile(kFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_NE(ir.find("air.atomic_exchange_explicit_texture_2d.u.v4i32"), std::string::npos) << ir;
+    EXPECT_NE(ir.find("texture2d<uint, access::read_write>"), std::string::npos) << ir;
+}
+
 }  // namespace

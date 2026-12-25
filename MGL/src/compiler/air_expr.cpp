@@ -996,8 +996,66 @@ bool emitLValueWrite(Codegen &cg, const MGLExpr *lhs, llvm::Value *val,
 
 
 
+static MType mergeBinaryType(uint32_t op, const MType &lt, const MType &rt) {
+    MType t{};
+    if (op == MGL_OP_EQ || op == MGL_OP_NE || op == MGL_OP_LT ||
+        op == MGL_OP_LE || op == MGL_OP_GT || op == MGL_OP_GE ||
+        op == MGL_OP_LAND || op == MGL_OP_LOR || op == MGL_OP_LXOR) {
+        t.scalar = MGLIR_SCALAR_BOOL;
+        t.vec = 0;
+        return t;
+    }
+    if (op == MGL_OP_MUL) {
+        if (lt.isMatrix() && rt.isMatrix()) {
+            t.scalar = lt.scalar;
+            t.cols = rt.cols;
+            t.rows = lt.rows;
+            return t;
+        }
+        if (lt.isMatrix() && rt.vec > 0) {
+            t.scalar = lt.scalar;
+            t.vec = lt.rows;
+            return t;
+        }
+        if (lt.vec > 0 && rt.isMatrix()) {
+            t.scalar = lt.scalar;
+            t.vec = rt.cols;
+            return t;
+        }
+    }
+    t = lt;
+    if (lt.scalar != rt.scalar &&
+        (rt.scalar == MGLIR_SCALAR_DOUBLE ||
+         (rt.scalar == MGLIR_SCALAR_FLOAT &&
+          lt.scalar != MGLIR_SCALAR_DOUBLE) ||
+         (rt.scalar == MGLIR_SCALAR_UINT &&
+          lt.scalar == MGLIR_SCALAR_INT) ||
+         (rt.scalar == MGLIR_SCALAR_UINT64 &&
+          lt.scalar == MGLIR_SCALAR_INT64))) {
+        t.scalar = rt.scalar;
+    }
+    if (!lt.vec && !lt.isMatrix() && (rt.vec || rt.isMatrix())) {
+        t.vec = rt.vec;
+        t.cols = rt.cols;
+        t.rows = rt.rows;
+    }
+    return t;
+}
+
 llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                                  const std::map<std::string, MType> &locals) {
+    struct ExprDepthGuard {
+        uint32_t &d;
+        explicit ExprDepthGuard(uint32_t &depth) : d(depth) { ++d; }
+        ~ExprDepthGuard() { --d; }
+    };
+    if (!e) return nullptr;
+    ExprDepthGuard depthGuard(cg.exprDepth);
+    if (cg.exprDepth > 1024u) {
+        cg.err = 1;
+        cg.errmsg = "codegen: expression nesting exceeds implementation limit";
+        return nullptr;
+    }
     switch (e->kind) {
     case MGL_EXPR_LITERAL: {
         MGLIRScalar base = astBaseToIRScalar(e->u.literal.base);
@@ -2656,33 +2714,151 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
         }
     }
     case MGL_EXPR_BINARY: {
-        if (e->u.binary.op == MGL_OP_COMMA) {
+        const uint32_t topOp = e->u.binary.op;
+        if (topOp == MGL_OP_COMMA) {
             if (!emitExpr(cg, e->u.binary.lhs, mod, locals)) return nullptr;
             return emitExpr(cg, e->u.binary.rhs, mod, locals);
         }
-        llvm::Value *l = emitExpr(cg, e->u.binary.lhs, mod, locals);
-        llvm::Value *r = emitExpr(cg, e->u.binary.rhs, mod, locals);
-        if (!l || !r) return nullptr;
-        llvm::Value *mres = emitMatrixBinOp(cg, e->u.binary.op, l, r);
-        if (mres) return mres;
-        if (llvm::Value *agg =
-                emitAggregateCompare(cg, e->u.binary.op, l, r))
-            return agg;
-        MType lt = exprType(cg, e->u.binary.lhs, mod, locals);
-        MType rt = exprType(cg, e->u.binary.rhs, mod, locals);
-        llvm::Value *folded =
-            tryFoldConst(cg, e->u.binary.op, l, r,
-                         lt.scalar == MGLIR_SCALAR_UINT ||
-                         rt.scalar == MGLIR_SCALAR_UINT ||
-                         lt.scalar == MGLIR_SCALAR_UINT64 ||
-                         rt.scalar == MGLIR_SCALAR_UINT64);
-        if (folded) return folded;
-        llvm::Value *res = emitNumericBinOp(cg, e->u.binary.op, l, r, lt, rt);
-        if (!res) {
-            cg.err = 1;
-            cg.errmsg = std::string("codegen: binary op not implemented in M1");
+        if (topOp == MGL_OP_LAND || topOp == MGL_OP_LOR) {
+            /* GLSL 4.60 §5.9: short-circuit evaluation of && and ||. */
+            llvm::Value *l = emitExpr(cg, e->u.binary.lhs, mod, locals);
+            if (!l) return nullptr;
+            llvm::Value *lBool =
+                l->getType()->isIntegerTy(1)
+                    ? l
+                    : coerceScalar(cg, l, MGLIR_SCALAR_BOOL);
+            if (!lBool || !lBool->getType()->isIntegerTy(1)) {
+                cg.err = 1;
+                cg.errmsg = "codegen: logical operand must be bool";
+                return nullptr;
+            }
+            if (auto *ci = llvm::dyn_cast<llvm::ConstantInt>(lBool)) {
+                const bool lv = ci->getValue().getBoolValue();
+                if (topOp == MGL_OP_LAND && !lv) return cg.b->getFalse();
+                if (topOp == MGL_OP_LOR && lv) return cg.b->getTrue();
+                llvm::Value *r = emitExpr(cg, e->u.binary.rhs, mod, locals);
+                if (!r) return nullptr;
+                return r->getType()->isIntegerTy(1)
+                           ? r
+                           : coerceScalar(cg, r, MGLIR_SCALAR_BOOL);
+            }
+            llvm::BasicBlock *lhsEndBB = cg.b->GetInsertBlock();
+            llvm::Function *fn = lhsEndBB->getParent();
+            llvm::BasicBlock *rhsBB = llvm::BasicBlock::Create(
+                *cg.ctx, topOp == MGL_OP_LAND ? "land.rhs" : "lor.rhs", fn);
+            llvm::BasicBlock *mergeBB = llvm::BasicBlock::Create(
+                *cg.ctx, topOp == MGL_OP_LAND ? "land.end" : "lor.end", fn);
+            if (topOp == MGL_OP_LAND) {
+                cg.b->CreateCondBr(lBool, rhsBB, mergeBB);
+            } else {
+                cg.b->CreateCondBr(lBool, mergeBB, rhsBB);
+            }
+            std::map<std::string, llvm::Value *> snap = cg.lvalues;
+            cg.b->SetInsertPoint(rhsBB);
+            llvm::Value *r = emitExpr(cg, e->u.binary.rhs, mod, locals);
+            if (!r) return nullptr;
+            llvm::Value *rBool =
+                r->getType()->isIntegerTy(1)
+                    ? r
+                    : coerceScalar(cg, r, MGLIR_SCALAR_BOOL);
+            if (!rBool || !rBool->getType()->isIntegerTy(1)) {
+                cg.err = 1;
+                cg.errmsg = "codegen: logical operand must be bool";
+                return nullptr;
+            }
+            llvm::BasicBlock *rhsEndBB = cg.b->GetInsertBlock();
+            bool rhsReachesMerge = false;
+            if (rhsEndBB->hasNPredecessors(0)) {
+                if (!rhsEndBB->getTerminator())
+                    cg.b->CreateUnreachable();
+            } else {
+                if (!rhsEndBB->getTerminator()) {
+                    cg.b->CreateBr(mergeBB);
+                    rhsReachesMerge = true;
+                } else if (rhsEndBB->getTerminator()->getNumSuccessors() == 1 &&
+                           rhsEndBB->getTerminator()->getSuccessor(0) == mergeBB) {
+                    rhsReachesMerge = true;
+                }
+            }
+            std::map<std::string, llvm::Value *> rhsL = cg.lvalues;
+            cg.b->SetInsertPoint(mergeBB);
+            if (!rhsReachesMerge) {
+                cg.lvalues = snap;
+                return topOp == MGL_OP_LAND ? cg.b->getFalse()
+                                            : cg.b->getTrue();
+            }
+            cg.lvalues = snap;
+            for (const auto &kv : rhsL) {
+                auto it = snap.find(kv.first);
+                if (it != snap.end() && it->second == kv.second) continue;
+                if (it != snap.end() &&
+                    it->second->getType() != kv.second->getType()) {
+                    cg.err = 1;
+                    cg.errmsg =
+                        std::string("codegen: PHI incoming type mismatch for '") +
+                        kv.first + "'";
+                    return nullptr;
+                }
+                llvm::Value *fall =
+                    (it != snap.end())
+                        ? it->second
+                        : llvm::UndefValue::get(kv.second->getType());
+                llvm::PHINode *phi = cg.b->CreatePHI(
+                    kv.second->getType(), 2, kv.first);
+                phi->addIncoming(fall, lhsEndBB);
+                phi->addIncoming(kv.second, rhsEndBB);
+                cg.lvalues[kv.first] = phi;
+            }
+            llvm::PHINode *resPhi = cg.b->CreatePHI(
+                cg.b->getInt1Ty(), 2, "logic.sc");
+            resPhi->addIncoming(
+                topOp == MGL_OP_LAND ? cg.b->getFalse() : cg.b->getTrue(),
+                lhsEndBB);
+            resPhi->addIncoming(rBool, rhsEndBB);
+            return resPhi;
         }
-        return res;
+        /* Iteratively flatten left-associative binary spines to prevent
+         * stack overflow on long expression chains (e.g. 16384-term sums). */
+        std::vector<const MGLExpr *> chain;
+        const MGLExpr *cur = e;
+        while (cur && cur->kind == MGL_EXPR_BINARY &&
+               cur->u.binary.op != MGL_OP_COMMA &&
+               cur->u.binary.op != MGL_OP_LAND &&
+               cur->u.binary.op != MGL_OP_LOR) {
+            chain.push_back(cur);
+            cur = cur->u.binary.lhs;
+        }
+        llvm::Value *acc = emitExpr(cg, cur, mod, locals);
+        if (!acc) return nullptr;
+        MType lt = exprType(cg, cur, mod, locals);
+        for (size_t i = chain.size(); i > 0; --i) {
+            const MGLExpr *node = chain[i - 1];
+            const uint32_t op = node->u.binary.op;
+            llvm::Value *r = emitExpr(cg, node->u.binary.rhs, mod, locals);
+            if (!r) return nullptr;
+            MType rt = exprType(cg, node->u.binary.rhs, mod, locals);
+            llvm::Value *step = emitMatrixBinOp(cg, op, acc, r);
+            if (!step)
+                step = emitAggregateCompare(cg, op, acc, r);
+            if (!step) {
+                step = tryFoldConst(
+                    cg, op, acc, r,
+                    lt.scalar == MGLIR_SCALAR_UINT ||
+                        rt.scalar == MGLIR_SCALAR_UINT ||
+                        lt.scalar == MGLIR_SCALAR_UINT64 ||
+                        rt.scalar == MGLIR_SCALAR_UINT64);
+            }
+            if (!step)
+                step = emitNumericBinOp(cg, op, acc, r, lt, rt);
+            if (!step) {
+                cg.err = 1;
+                cg.errmsg = std::string("codegen: binary op not implemented in M1");
+                return nullptr;
+            }
+            acc = step;
+            lt = mergeBinaryType(op, lt, rt);
+        }
+        return acc;
     }
     case MGL_EXPR_ASSIGN: {
         const bool diagAssign = mgl_env_flag_enabled("MGL_GS_DIAG_ASSIGN") &&

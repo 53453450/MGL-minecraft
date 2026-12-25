@@ -378,7 +378,7 @@ static llvm::Value *emitIntegerSample2D(
  * 1D: vec2 → s/t, vec4 → s/q; 2D/rect: vec3 → xy/z, vec4 → xy/w;
  * 3D: vec4 → xyz/w. */
 static llvm::Value *applyTextureProj(Codegen &cg, MGLIRTexKind kind,
-                                     llvm::Value *p)
+                                     llvm::Value *p, bool isShadow = false)
 {
     auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(p ? p->getType() : nullptr);
     if (!vt || !vt->getElementType()->isFloatTy()) {
@@ -391,6 +391,21 @@ static llvm::Value *applyTextureProj(Codegen &cg, MGLIRTexKind kind,
     auto extr = [&](unsigned i) {
         return cg.b->CreateExtractElement(p, cg.b->getInt32(i));
     };
+    if (isShadow) {
+        if (n < 4) {
+            cg.err = 1;
+            cg.errmsg = "codegen: shadow textureProj expects vec4";
+            return nullptr;
+        }
+        llvm::Value *q = extr(3);
+        llvm::Value *xyz = cg.b->CreateShuffleVector(
+            p, llvm::UndefValue::get(p->getType()),
+            llvm::ConstantVector::get(
+                {llvm::ConstantInt::get(i32, 0),
+                 llvm::ConstantInt::get(i32, 1),
+                 llvm::ConstantInt::get(i32, 2)}));
+        return cg.b->CreateFDiv(xyz, cg.b->CreateVectorSplat(3, q));
+    }
     if (kind == MGLIR_TEX_1D) {
         if (n < 2) {
             cg.err = 1;
@@ -2438,10 +2453,6 @@ bool emitCallTextureSample(
         }
         llvm::Value *uv = emitExpr(cg, e->u.call.args[1], mod, locals);
         if (!uv) return true;
-        if (isProj) {
-            uv = applyTextureProj(cg, sampleKind, uv);
-            if (!uv) return true;
-        }
         /* For sampler arrays, the expression is an index node and the
          * union's var_ref member is not valid.  Use the resolved base
          * name selected above so integer sampler arrays choose the
@@ -2454,6 +2465,13 @@ bool emitCallTextureSample(
         if (sampleType && sampleType->kind == MGLIR_TYPE_ARRAY &&
             sampleType->elem_type)
             sampleType = sampleType->elem_type;
+        const bool isShadowSample = sampleType &&
+                                    sampleType->kind == MGLIR_TYPE_SAMPLER &&
+                                    sampleType->tex_depth != 0;
+        if (isProj) {
+            uv = applyTextureProj(cg, sampleKind, uv, isShadowSample);
+            if (!uv) return true;
+        }
         MGLIRScalar texel = sampleType &&
                                     sampleType->kind == MGLIR_TYPE_SAMPLER
                                 ? sampleType->tex_storage
@@ -2808,6 +2826,37 @@ bool emitCallTextureSample(
             llvm::Value *dPdy = emitExpr(cg, e->u.call.args[3], mod,
                                          locals);
             if (!dPdx || !dPdy) return true;
+            if (sampleKind == MGLIR_TEX_1D ||
+                sampleKind == MGLIR_TEX_1D_ARRAY) {
+                llvm::Type *v2f32 = llvm::FixedVectorType::get(f32, 2);
+                if (dPdx->getType()->isFloatingPointTy()) {
+                    llvm::Value *g = llvm::UndefValue::get(v2f32);
+                    g = cg.b->CreateInsertElement(
+                        g, coerceScalar(cg, dPdx, MGLIR_SCALAR_FLOAT),
+                        cg.b->getInt32(0));
+                    dPdx = cg.b->CreateInsertElement(
+                        g, llvm::ConstantFP::get(f32, 0.0), cg.b->getInt32(1));
+                }
+                if (dPdy->getType()->isFloatingPointTy()) {
+                    llvm::Value *g = llvm::UndefValue::get(v2f32);
+                    g = cg.b->CreateInsertElement(
+                        g, coerceScalar(cg, dPdy, MGLIR_SCALAR_FLOAT),
+                        cg.b->getInt32(0));
+                    dPdy = cg.b->CreateInsertElement(
+                        g, llvm::ConstantFP::get(f32, 0.0), cg.b->getInt32(1));
+                }
+            }
+            if (sampleKind == MGLIR_TEX_1D &&
+                uv->getType()->isFloatingPointTy()) {
+                llvm::Type *v2f32 = llvm::FixedVectorType::get(f32, 2);
+                llvm::Value *expanded = llvm::UndefValue::get(v2f32);
+                expanded = cg.b->CreateInsertElement(
+                    expanded, coerceScalar(cg, uv, MGLIR_SCALAR_FLOAT),
+                    cg.b->getInt32(0));
+                uv = cg.b->CreateInsertElement(
+                    expanded, llvm::ConstantFP::get(f32, 0.5),
+                    cg.b->getInt32(1));
+            }
             llvm::Value *gradOffset = llvm::Constant::getNullValue(
                 llvm::FixedVectorType::get(i32, offsetDims));
             if (hasOffset) {

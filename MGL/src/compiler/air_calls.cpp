@@ -2791,50 +2791,68 @@ MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
         t = exprType(cg, e->u.assign.lhs, mod, locals);
         break;
     case MGL_EXPR_BINARY: {
-        uint32_t op = e->u.binary.op;
-        if (op == MGL_OP_EQ || op == MGL_OP_NE || op == MGL_OP_LT ||
-            op == MGL_OP_LE || op == MGL_OP_GT || op == MGL_OP_GE ||
-            op == MGL_OP_LAND || op == MGL_OP_LOR || op == MGL_OP_LXOR) {
-            t.scalar = MGLIR_SCALAR_BOOL;
-            t.vec = 0;
-            break;
+        std::vector<const MGLExpr *> chain;
+        const MGLExpr *cur = e;
+        while (cur && cur->kind == MGL_EXPR_BINARY) {
+            uint32_t op = cur->u.binary.op;
+            if (op == MGL_OP_EQ || op == MGL_OP_NE || op == MGL_OP_LT ||
+                op == MGL_OP_LE || op == MGL_OP_GT || op == MGL_OP_GE ||
+                op == MGL_OP_LAND || op == MGL_OP_LOR || op == MGL_OP_LXOR) {
+                t.scalar = MGLIR_SCALAR_BOOL;
+                t.vec = 0;
+                return t;
+            }
+            chain.push_back(cur);
+            cur = cur->u.binary.lhs;
         }
-        MType lt = exprType(cg, e->u.binary.lhs, mod, locals);
-        MType rt = exprType(cg, e->u.binary.rhs, mod, locals);
-        if (op == MGL_OP_MUL) {
-            if (lt.isMatrix() && rt.isMatrix()) {
-                t.scalar = lt.scalar;
-                t.cols = rt.cols;
-                t.rows = lt.rows;
-                break;
+        MType lt = exprType(cg, cur, mod, locals);
+        for (size_t i = chain.size(); i > 0; --i) {
+            const MGLExpr *node = chain[i - 1];
+            uint32_t op = node->u.binary.op;
+            MType rt = exprType(cg, node->u.binary.rhs, mod, locals);
+            MType nt = lt;
+            if (op == MGL_OP_MUL) {
+                if (lt.isMatrix() && rt.isMatrix()) {
+                    nt = MType{};
+                    nt.scalar = lt.scalar;
+                    nt.cols = rt.cols;
+                    nt.rows = lt.rows;
+                    lt = nt;
+                    continue;
+                }
+                if (lt.isMatrix() && rt.vec > 0) {
+                    nt = MType{};
+                    nt.scalar = lt.scalar;
+                    nt.vec = lt.rows;
+                    lt = nt;
+                    continue;
+                }
+                if (lt.vec > 0 && rt.isMatrix()) {
+                    nt = MType{};
+                    nt.scalar = lt.scalar;
+                    nt.vec = rt.cols;
+                    lt = nt;
+                    continue;
+                }
             }
-            if (lt.isMatrix() && rt.vec > 0) {
-                t.scalar = lt.scalar;
-                t.vec = lt.rows;
-                break;
+            if (lt.scalar != rt.scalar &&
+                (rt.scalar == MGLIR_SCALAR_DOUBLE ||
+                 (rt.scalar == MGLIR_SCALAR_FLOAT &&
+                  lt.scalar != MGLIR_SCALAR_DOUBLE) ||
+                 (rt.scalar == MGLIR_SCALAR_UINT &&
+                  lt.scalar == MGLIR_SCALAR_INT) ||
+                 (rt.scalar == MGLIR_SCALAR_UINT64 &&
+                  lt.scalar == MGLIR_SCALAR_INT64))) {
+                nt.scalar = rt.scalar;
             }
-            if (lt.vec > 0 && rt.isMatrix()) {
-                t.scalar = lt.scalar;
-                t.vec = rt.cols;
-                break;
+            if (!lt.vec && !lt.isMatrix() && (rt.vec || rt.isMatrix())) {
+                nt.vec = rt.vec;
+                nt.cols = rt.cols;
+                nt.rows = rt.rows;
             }
+            lt = nt;
         }
         t = lt;
-        if (lt.scalar != rt.scalar &&
-            (rt.scalar == MGLIR_SCALAR_DOUBLE ||
-             (rt.scalar == MGLIR_SCALAR_FLOAT &&
-              lt.scalar != MGLIR_SCALAR_DOUBLE) ||
-             (rt.scalar == MGLIR_SCALAR_UINT &&
-              lt.scalar == MGLIR_SCALAR_INT) ||
-             (rt.scalar == MGLIR_SCALAR_UINT64 &&
-              lt.scalar == MGLIR_SCALAR_INT64))) {
-            t.scalar = rt.scalar;
-        }
-        if (!lt.vec && !lt.isMatrix() && (rt.vec || rt.isMatrix())) {
-            t.vec = rt.vec;
-            t.cols = rt.cols;
-            t.rows = rt.rows;
-        }
         break;
     }
     case MGL_EXPR_TERNARY: {

@@ -1487,7 +1487,8 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             MGLIRScalar ist =
                 imgTy ? imgTy->tex_storage : MGLIR_SCALAR_FLOAT;
             const char *accessTy = "float";
-            if (ist == MGLIR_SCALAR_INT) accessTy = "int";
+            if (isym && isym->uses_float_atomic) accessTy = "uint";
+            else if (ist == MGLIR_SCALAR_INT) accessTy = "int";
             else if (ist == MGLIR_SCALAR_UINT) accessTy = "uint";
             const char *dimTy = "texture2d";
             switch (itk) {

@@ -456,6 +456,26 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
                 : (tex->num_levels > 1u
                        ? (uint64_t)tex->num_levels
                        : ((tex->mipmap_levels > 1u) ? (uint64_t)tex->mipmap_levels : 1u));
+        if (requiredMipLevels > 1u && hasExistingInfo && existingInfo.width > 0u) {
+            uint64_t max_dim = existingInfo.width;
+            if (existingInfo.texture_type != MGLTextureType1D &&
+                existingInfo.texture_type != MGLTextureType1DArray &&
+                existingInfo.height > max_dim) {
+                max_dim = existingInfo.height;
+            }
+            if (existingInfo.texture_type == MGLTextureType3D &&
+                existingInfo.depth > max_dim) {
+                max_dim = existingInfo.depth;
+            }
+            uint64_t max_valid_mips = 1u;
+            while (max_dim > 1u) {
+                max_dim >>= 1u;
+                max_valid_mips++;
+            }
+            if (requiredMipLevels > max_valid_mips) {
+                requiredMipLevels = max_valid_mips;
+            }
+        }
         bool usageMismatch = hasExistingInfo &&
             ((existingInfo.usage & requiredUsage) != requiredUsage);
         /* Grow when RT needs more mips; also shrink when populated num_levels

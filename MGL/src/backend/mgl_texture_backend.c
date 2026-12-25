@@ -245,6 +245,11 @@ static uint32_t mglTbImageBindPixelFormat(const ImageUnit *iu,
     if (!iu) {
         return native_format;
     }
+    if (iu->tex && iu->tex->image_metal_format == GL_R32UI &&
+        iu->internalformat == GL_R32F &&
+        native_format == 53u /* MGLPixelFormatR32Uint */) {
+        return native_format;
+    }
     const uint32_t bind_format = mtlFormatForGLInternalFormat(iu->internalformat);
     const uint32_t mapped = mglRenderImageBindPixelFormat(
         iu->internalformat, native_format, bind_format);
@@ -263,7 +268,15 @@ void *mglRendererStorageImageTexture(void *base_texture, ImageUnit *iu)
         return base_texture;
     }
     if (mglImageUnitView(iu)) {
-        return mglImageUnitView(iu);
+        const MGLRenderTextureInfo baseInfo = mglTbTextureInfo(texture);
+        const uint32_t expectedFmt =
+            mglTbImageBindPixelFormat(iu, baseInfo.pixel_format);
+        const MGLRenderTextureInfo viewInfo =
+            mglTbTextureInfo(mglImageUnitView(iu));
+        if (viewInfo.width != 0u && viewInfo.pixel_format == expectedFmt) {
+            return mglImageUnitView(iu);
+        }
+        mglImageUnitSetView(iu, NULL);
     }
     const MGLRenderTextureInfo info = mglTbTextureInfo(texture);
     if (info.width == 0u) {

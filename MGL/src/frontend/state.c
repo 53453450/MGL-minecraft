@@ -206,10 +206,30 @@ static bool mglStateTextureNeedsStorageDrain(Texture *tex)
         return true;
     }
     if (tex->is_render_target && tex->target != GL_RENDERBUFFER && tex->samples <= 1u) {
-        const uint64_t req_mips =
+        uint64_t req_mips =
             (tex->num_levels > 1u)
                 ? (uint64_t)tex->num_levels
                 : ((tex->mipmap_levels > 1u) ? (uint64_t)tex->mipmap_levels : 1u);
+        if (req_mips > 1u && info.width > 0u) {
+            uint64_t max_dim = info.width;
+            if (info.texture_type != MGLTextureType1D &&
+                info.texture_type != MGLTextureType1DArray &&
+                info.height > max_dim) {
+                max_dim = info.height;
+            }
+            if (info.texture_type == MGLTextureType3D &&
+                info.depth > max_dim) {
+                max_dim = info.depth;
+            }
+            uint64_t max_valid_mips = 1u;
+            while (max_dim > 1u) {
+                max_dim >>= 1u;
+                max_valid_mips++;
+            }
+            if (req_mips > max_valid_mips) {
+                req_mips = max_valid_mips;
+            }
+        }
         if (req_mips > info.mipmap_level_count ||
             (tex->num_levels > 1u && req_mips < info.mipmap_level_count)) {
             return true;
@@ -1230,6 +1250,13 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         if (tex_res_types[tr] == _STORAGE_IMAGE_RES) {
                             tex = (ctx->state.image_units)[u].tex;
                             if (!tex) continue;
+                            if (tex->target != GL_TEXTURE_BUFFER &&
+                                tex->internalformat == GL_R32F &&
+                                res->texture_data_kind == MGL_SHADER_TEXTURE_DATA_UINT &&
+                                tex->image_metal_format != GL_R32UI) {
+                                tex->image_metal_format = GL_R32UI;
+                                tex->dirty_bits |= DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA;
+                            }
                         } else {
                             const int tindex = mglStateSamplerTargetIndex(res);
                             if (tindex >= 0)

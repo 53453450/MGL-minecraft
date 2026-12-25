@@ -1570,8 +1570,12 @@ static void test_version_keywords(void)
                        MGL_STAGE_VERTEX),
           "GLSL 400 rejects dmat2");
 
+    CHECK(!try_compile("#version 400\nvoid main() { float precise = 1.0; }\n",
+                       MGL_STAGE_VERTEX),
+          "GLSL 400 rejects precise");
+
     /* 3. Desktop 4.20 / 4.30: image*Shadow allowed (var & struct),
-     * packed/row_major still rejected; buffer/shared/precise flip at 4.30. */
+     * packed/row_major still rejected; buffer/shared flip at 4.30. */
     CHECK(try_compile("#version 420\n"
                       "struct image1DShadow { float x; };\n"
                       "void main() {\n"
@@ -1581,10 +1585,9 @@ static void test_version_keywords(void)
                       "    float image2DArrayShadow = 1.0;\n"
                       "    float buffer = 1.0;\n"
                       "    float shared = 1.0;\n"
-                      "    float precise = 1.0;\n"
                       "}\n",
                       MGL_STAGE_VERTEX),
-          "GLSL 420 allows image*Shadow and buffer/shared/precise");
+          "GLSL 420 allows image*Shadow and buffer/shared");
     CHECK(!try_compile("#version 420\nvoid main() { float packed = 1.0; }\n",
                        MGL_STAGE_VERTEX),
           "GLSL 420 rejects packed");
@@ -1973,6 +1976,67 @@ static void test_amd_trinary_minmax(void)
           "user-defined min3 works without extension");
 }
 
+static void test_batch2_sema(void)
+{
+    CHECK(try_compile("#version 460 core\n"
+                      "invariant gl_Position;\n"
+                      "out vec4 Color;\n"
+                      "invariant Color;\n"
+                      "void main() { Color = vec4(1.0); gl_Position = vec4(0.0); }\n",
+                      MGL_STAGE_VERTEX),
+          "invariant gl_Position and Color re-qual succeed");
+    CHECK(!try_compile("#version 460 core\n"
+                       "invariant MissingVar;\n"
+                       "void main() { gl_Position = vec4(0.0); }\n",
+                       MGL_STAGE_VERTEX),
+          "invariant undeclared variable fails");
+    CHECK(!try_compile("#version 460 core\n"
+                       "in vec4 Pos;\n"
+                       "invariant Pos;\n"
+                       "void main() { gl_Position = Pos; }\n",
+                       MGL_STAGE_VERTEX),
+          "invariant on input variable fails");
+    CHECK(try_compile("#version 460 core\n"
+                      "uniform sampler1DShadow s1;\n"
+                      "uniform sampler2DShadow s2;\n"
+                      "uniform sampler2DRectShadow sr;\n"
+                      "out vec4 o;\n"
+                      "void main() {\n"
+                      "  float a = textureProj(s1, vec4(0.5, 0.0, 0.5, 1.0));\n"
+                      "  float b = textureProj(s2, vec4(0.5, 0.5, 0.5, 1.0));\n"
+                      "  float c = textureProjLod(s2, vec4(0.5, 0.5, 0.5, 1.0), 0.0);\n"
+                      "  float d = textureProjOffset(s2, vec4(0.5, 0.5, 0.5, 1.0), ivec2(0, 0));\n"
+                      "  float e = textureProj(sr, vec4(0.5, 0.5, 0.5, 1.0));\n"
+                      "  float f = textureProjOffset(sr, vec4(0.5, 0.5, 0.5, 1.0), ivec2(0, 0));\n"
+                      "  float g = textureProjGrad(sr, vec4(0.5, 0.5, 0.5, 1.0), vec2(0.0), vec2(0.0));\n"
+                      "  o = vec4(a + b + c + d + e + f + g);\n"
+                      "}\n",
+                      MGL_STAGE_FRAGMENT),
+          "shadow textureProj* overloads typecheck");
+    CHECK(try_compile("#version 460 core\n"
+                      "uniform sampler1DArray sa;\n"
+                      "out vec4 o;\n"
+                      "void main() {\n"
+                      "  vec4 a = textureGrad(sa, vec2(0.5, 0.0), 0.0, 0.0);\n"
+                      "  vec4 b = textureGradOffset(sa, vec2(0.5, 0.0), 0.0, 0.0, 1);\n"
+                      "  o = a + b;\n"
+                      "}\n",
+                      MGL_STAGE_FRAGMENT),
+          "sampler1DArray textureGrad/textureGradOffset accept float gradients");
+    CHECK(try_compile("#version 460 core\n"
+                      "layout(r32f, binding=0) uniform image2D img;\n"
+                      "out vec4 o;\n"
+                      "void main() { float v = imageAtomicExchange(img, ivec2(0), 0.5); o = vec4(v); }\n",
+                      MGL_STAGE_FRAGMENT),
+          "r32f imageAtomicExchange allowed");
+    CHECK(!try_compile("#version 460 core\n"
+                       "layout(r32f, binding=0) uniform image2D img;\n"
+                       "out vec4 o;\n"
+                       "void main() { float v = imageAtomicAdd(img, ivec2(0), 0.5); o = vec4(v); }\n",
+                       MGL_STAGE_FRAGMENT),
+          "r32f imageAtomicAdd rejected");
+}
+
 int main(void)
 {
     printf("MGLGLSL sema skeleton tests\n");
@@ -2008,6 +2072,7 @@ int main(void)
     test_version_keywords();
     test_fp64_builtins();
     test_amd_trinary_minmax();
+    test_batch2_sema();
     printf("\n%d/%d passed\n", tests_passed, tests_run);
     return tests_passed == tests_run ? 0 : 1;
 }

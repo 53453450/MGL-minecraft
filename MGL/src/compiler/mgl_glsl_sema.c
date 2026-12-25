@@ -2118,7 +2118,7 @@ static const BiFn kBuiltins[] = {
     { "textureGatherOffsets", 4, { BI_ARG_S2DA_SHADOW, BI_ARG_VEC3, BI_ARG_FLOAT, BI_ARG_IVEC2_ARR4 }, BI_RET_VEC4 },
     { "textureGatherOffsets", 4, { BI_ARG_SRECT_SHADOW, BI_ARG_VEC2, BI_ARG_FLOAT, BI_ARG_IVEC2_ARR4 }, BI_RET_VEC4 },
     { "textureGrad", 4, { BI_ARG_S1D, BI_ARG_FLOAT, BI_ARG_FLOAT, BI_ARG_FLOAT }, BI_RET_SAMP },
-    { "textureGrad", 4, { BI_ARG_S1DA, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_VEC2 }, BI_RET_SAMP },
+    { "textureGrad", 4, { BI_ARG_S1DA, BI_ARG_VEC2, BI_ARG_FLOAT, BI_ARG_FLOAT }, BI_RET_SAMP },
     { "textureGrad", 4, { BI_ARG_S2DA, BI_ARG_VEC3, BI_ARG_VEC2, BI_ARG_VEC2 }, BI_RET_SAMP },
     { "textureGrad", 4, { BI_ARG_S3D, BI_ARG_VEC3, BI_ARG_VEC3, BI_ARG_VEC3 }, BI_RET_SAMP },
     { "textureGrad", 4, { BI_ARG_SRECT, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_VEC2 }, BI_RET_SAMP },
@@ -2132,7 +2132,7 @@ static const BiFn kBuiltins[] = {
     { "textureGrad", 4, { BI_ARG_SCUBE_SHADOW, BI_ARG_VEC4, BI_ARG_VEC3, BI_ARG_VEC3 }, BI_RET_FLOAT },
     { "textureGrad", 5, { BI_ARG_SCUBEA_SHADOW, BI_ARG_VEC4, BI_ARG_FLOAT, BI_ARG_VEC3, BI_ARG_VEC3 }, BI_RET_FLOAT },
     { "textureGradOffset", 5, { BI_ARG_S1D, BI_ARG_FLOAT, BI_ARG_FLOAT, BI_ARG_FLOAT, BI_ARG_INT }, BI_RET_SAMP },
-    { "textureGradOffset", 5, { BI_ARG_S1DA, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_INT }, BI_RET_SAMP },
+    { "textureGradOffset", 5, { BI_ARG_S1DA, BI_ARG_VEC2, BI_ARG_FLOAT, BI_ARG_FLOAT, BI_ARG_INT }, BI_RET_SAMP },
     { "textureGradOffset", 5, { BI_ARG_S2D, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_IVEC2 }, BI_RET_SAMP },
     { "textureGradOffset", 5, { BI_ARG_S2DA, BI_ARG_VEC3, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_IVEC2 }, BI_RET_SAMP },
     { "textureGradOffset", 5, { BI_ARG_S3D, BI_ARG_VEC3, BI_ARG_VEC3, BI_ARG_VEC3, BI_ARG_IVEC3 }, BI_RET_SAMP },
@@ -2150,6 +2150,11 @@ static const BiFn kBuiltins[] = {
     { "textureProj", 2, { BI_ARG_S3D, BI_ARG_VEC4 }, BI_RET_SAMP },
     { "textureProj", 2, { BI_ARG_SRECT, BI_ARG_VEC3 }, BI_RET_SAMP },
     { "textureProj", 2, { BI_ARG_SRECT, BI_ARG_VEC4 }, BI_RET_SAMP },
+    { "textureProj", 2, { BI_ARG_S1D_SHADOW, BI_ARG_VEC4 }, BI_RET_FLOAT },
+    { "textureProj", 3, { BI_ARG_S1D_SHADOW, BI_ARG_VEC4, BI_ARG_FLOAT }, BI_RET_FLOAT },
+    { "textureProj", 2, { BI_ARG_S2D_SHADOW, BI_ARG_VEC4 }, BI_RET_FLOAT },
+    { "textureProj", 3, { BI_ARG_S2D_SHADOW, BI_ARG_VEC4, BI_ARG_FLOAT }, BI_RET_FLOAT },
+    { "textureProj", 2, { BI_ARG_SRECT_SHADOW, BI_ARG_VEC4 }, BI_RET_FLOAT },
     { "textureProjOffset", 3, { BI_ARG_S1D, BI_ARG_VEC2, BI_ARG_INT }, BI_RET_SAMP },
     { "textureProjOffset", 3, { BI_ARG_S1D, BI_ARG_VEC4, BI_ARG_INT }, BI_RET_SAMP },
     { "textureProjOffset", 3, { BI_ARG_S2D, BI_ARG_VEC3, BI_ARG_IVEC2 }, BI_RET_SAMP },
@@ -2157,6 +2162,11 @@ static const BiFn kBuiltins[] = {
     { "textureProjOffset", 3, { BI_ARG_S3D, BI_ARG_VEC4, BI_ARG_IVEC3 }, BI_RET_SAMP },
     { "textureProjOffset", 3, { BI_ARG_SRECT, BI_ARG_VEC3, BI_ARG_IVEC2 }, BI_RET_SAMP },
     { "textureProjOffset", 3, { BI_ARG_SRECT, BI_ARG_VEC4, BI_ARG_IVEC2 }, BI_RET_SAMP },
+    { "textureProjOffset", 3, { BI_ARG_S1D_SHADOW, BI_ARG_VEC4, BI_ARG_INT }, BI_RET_FLOAT },
+    { "textureProjOffset", 4, { BI_ARG_S1D_SHADOW, BI_ARG_VEC4, BI_ARG_INT, BI_ARG_FLOAT }, BI_RET_FLOAT },
+    { "textureProjOffset", 3, { BI_ARG_S2D_SHADOW, BI_ARG_VEC4, BI_ARG_IVEC2 }, BI_RET_FLOAT },
+    { "textureProjOffset", 4, { BI_ARG_S2D_SHADOW, BI_ARG_VEC4, BI_ARG_IVEC2, BI_ARG_FLOAT }, BI_RET_FLOAT },
+    { "textureProjOffset", 3, { BI_ARG_SRECT_SHADOW, BI_ARG_VEC4, BI_ARG_IVEC2 }, BI_RET_FLOAT },
     { "textureProjLod", 3, { BI_ARG_S1D, BI_ARG_VEC2, BI_ARG_FLOAT }, BI_RET_SAMP },
     { "textureProjLod", 3, { BI_ARG_S1D, BI_ARG_VEC4, BI_ARG_FLOAT }, BI_RET_SAMP },
     { "textureProjLod", 3, { BI_ARG_S2D, BI_ARG_VEC3, BI_ARG_FLOAT }, BI_RET_SAMP },
@@ -2164,6 +2174,8 @@ static const BiFn kBuiltins[] = {
     { "textureProjLod", 3, { BI_ARG_S3D, BI_ARG_VEC4, BI_ARG_FLOAT }, BI_RET_SAMP },
     { "textureProjLod", 3, { BI_ARG_SRECT, BI_ARG_VEC3, BI_ARG_FLOAT }, BI_RET_SAMP },
     { "textureProjLod", 3, { BI_ARG_SRECT, BI_ARG_VEC4, BI_ARG_FLOAT }, BI_RET_SAMP },
+    { "textureProjLod", 3, { BI_ARG_S1D_SHADOW, BI_ARG_VEC4, BI_ARG_FLOAT }, BI_RET_FLOAT },
+    { "textureProjLod", 3, { BI_ARG_S2D_SHADOW, BI_ARG_VEC4, BI_ARG_FLOAT }, BI_RET_FLOAT },
     { "textureProjLodOffset", 4, { BI_ARG_S1D, BI_ARG_VEC2, BI_ARG_FLOAT, BI_ARG_INT }, BI_RET_SAMP },
     { "textureProjLodOffset", 4, { BI_ARG_S1D, BI_ARG_VEC4, BI_ARG_FLOAT, BI_ARG_INT }, BI_RET_SAMP },
     { "textureProjLodOffset", 4, { BI_ARG_S2D, BI_ARG_VEC3, BI_ARG_FLOAT, BI_ARG_IVEC2 }, BI_RET_SAMP },
@@ -2171,6 +2183,8 @@ static const BiFn kBuiltins[] = {
     { "textureProjLodOffset", 4, { BI_ARG_S3D, BI_ARG_VEC4, BI_ARG_FLOAT, BI_ARG_IVEC3 }, BI_RET_SAMP },
     { "textureProjLodOffset", 4, { BI_ARG_SRECT, BI_ARG_VEC3, BI_ARG_FLOAT, BI_ARG_IVEC2 }, BI_RET_SAMP },
     { "textureProjLodOffset", 4, { BI_ARG_SRECT, BI_ARG_VEC4, BI_ARG_FLOAT, BI_ARG_IVEC2 }, BI_RET_SAMP },
+    { "textureProjLodOffset", 4, { BI_ARG_S1D_SHADOW, BI_ARG_VEC4, BI_ARG_FLOAT, BI_ARG_INT }, BI_RET_FLOAT },
+    { "textureProjLodOffset", 4, { BI_ARG_S2D_SHADOW, BI_ARG_VEC4, BI_ARG_FLOAT, BI_ARG_IVEC2 }, BI_RET_FLOAT },
     { "textureProjGrad", 4, { BI_ARG_S1D, BI_ARG_VEC2, BI_ARG_FLOAT, BI_ARG_FLOAT }, BI_RET_SAMP },
     { "textureProjGrad", 4, { BI_ARG_S1D, BI_ARG_VEC4, BI_ARG_FLOAT, BI_ARG_FLOAT }, BI_RET_SAMP },
     { "textureProjGrad", 4, { BI_ARG_S2D, BI_ARG_VEC3, BI_ARG_VEC2, BI_ARG_VEC2 }, BI_RET_SAMP },
@@ -2178,6 +2192,9 @@ static const BiFn kBuiltins[] = {
     { "textureProjGrad", 4, { BI_ARG_S3D, BI_ARG_VEC4, BI_ARG_VEC3, BI_ARG_VEC3 }, BI_RET_SAMP },
     { "textureProjGrad", 4, { BI_ARG_SRECT, BI_ARG_VEC3, BI_ARG_VEC2, BI_ARG_VEC2 }, BI_RET_SAMP },
     { "textureProjGrad", 4, { BI_ARG_SRECT, BI_ARG_VEC4, BI_ARG_VEC2, BI_ARG_VEC2 }, BI_RET_SAMP },
+    { "textureProjGrad", 4, { BI_ARG_S1D_SHADOW, BI_ARG_VEC4, BI_ARG_FLOAT, BI_ARG_FLOAT }, BI_RET_FLOAT },
+    { "textureProjGrad", 4, { BI_ARG_S2D_SHADOW, BI_ARG_VEC4, BI_ARG_VEC2, BI_ARG_VEC2 }, BI_RET_FLOAT },
+    { "textureProjGrad", 4, { BI_ARG_SRECT_SHADOW, BI_ARG_VEC4, BI_ARG_VEC2, BI_ARG_VEC2 }, BI_RET_FLOAT },
     { "textureProjGradOffset", 5, { BI_ARG_S1D, BI_ARG_VEC2, BI_ARG_FLOAT, BI_ARG_FLOAT, BI_ARG_INT }, BI_RET_SAMP },
     { "textureProjGradOffset", 5, { BI_ARG_S1D, BI_ARG_VEC4, BI_ARG_FLOAT, BI_ARG_FLOAT, BI_ARG_INT }, BI_RET_SAMP },
     { "textureProjGradOffset", 5, { BI_ARG_S2D, BI_ARG_VEC3, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_IVEC2 }, BI_RET_SAMP },
@@ -2185,6 +2202,9 @@ static const BiFn kBuiltins[] = {
     { "textureProjGradOffset", 5, { BI_ARG_S3D, BI_ARG_VEC4, BI_ARG_VEC3, BI_ARG_VEC3, BI_ARG_IVEC3 }, BI_RET_SAMP },
     { "textureProjGradOffset", 5, { BI_ARG_SRECT, BI_ARG_VEC3, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_IVEC2 }, BI_RET_SAMP },
     { "textureProjGradOffset", 5, { BI_ARG_SRECT, BI_ARG_VEC4, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_IVEC2 }, BI_RET_SAMP },
+    { "textureProjGradOffset", 5, { BI_ARG_S1D_SHADOW, BI_ARG_VEC4, BI_ARG_FLOAT, BI_ARG_FLOAT, BI_ARG_INT }, BI_RET_FLOAT },
+    { "textureProjGradOffset", 5, { BI_ARG_S2D_SHADOW, BI_ARG_VEC4, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_IVEC2 }, BI_RET_FLOAT },
+    { "textureProjGradOffset", 5, { BI_ARG_SRECT_SHADOW, BI_ARG_VEC4, BI_ARG_VEC2, BI_ARG_VEC2, BI_ARG_IVEC2 }, BI_RET_FLOAT },
     /* GLSL 4.60 §8.9.1 — texture query.  The sampler list is the spec's full
      * gsampler set (1D/2D/3D/Cube + array forms and every shadow variant);
      * textureSamples covers only the multisample sampler types. */
@@ -2600,8 +2620,10 @@ static const BiFn kBuiltins[] = {
     { "imageAtomicXor", 3, { BI_ARG_IMAGE_UINT, BI_ARG_GENI, BI_ARG_INT }, BI_RET_UINT },
     { "imageAtomicXor", 4, { BI_ARG_IMAGE_INT, BI_ARG_GENI, BI_ARG_INT, BI_ARG_INT }, BI_RET_INT },
     { "imageAtomicXor", 4, { BI_ARG_IMAGE_UINT, BI_ARG_GENI, BI_ARG_INT, BI_ARG_INT }, BI_RET_UINT },
+    { "imageAtomicExchange", 3, { BI_ARG_IMAGE, BI_ARG_GENI, BI_ARG_FLOAT }, BI_RET_FLOAT },
     { "imageAtomicExchange", 3, { BI_ARG_IMAGE_INT, BI_ARG_GENI, BI_ARG_INT }, BI_RET_INT },
     { "imageAtomicExchange", 3, { BI_ARG_IMAGE_UINT, BI_ARG_GENI, BI_ARG_INT }, BI_RET_UINT },
+    { "imageAtomicExchange", 4, { BI_ARG_IMAGE, BI_ARG_GENI, BI_ARG_INT, BI_ARG_FLOAT }, BI_RET_FLOAT },
     { "imageAtomicExchange", 4, { BI_ARG_IMAGE_INT, BI_ARG_GENI, BI_ARG_INT, BI_ARG_INT }, BI_RET_INT },
     { "imageAtomicExchange", 4, { BI_ARG_IMAGE_UINT, BI_ARG_GENI, BI_ARG_INT, BI_ARG_INT }, BI_RET_UINT },
     { "imageAtomicCompSwap", 4, { BI_ARG_IMAGE_INT, BI_ARG_GENI, BI_ARG_INT, BI_ARG_INT }, BI_RET_INT },
@@ -5297,6 +5319,15 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                                 sema_error(s, e->line,
                                            "image atomic requires r32i, r32ui, "
                                            "or r32f format");
+                            } else if (strcmp(fmt, "r32f") == 0 &&
+                                       strcmp(bn, "imageAtomicExchange") == 0 &&
+                                       bt) {
+                                if (img->ir) {
+                                    img->ir->uses_float_atomic = 1;
+                                }
+                                if (img->owner_ir) {
+                                    img->owner_ir->uses_float_atomic = 1;
+                                }
                             }
                         }
                     }
@@ -7114,6 +7145,55 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
     }
 }
 
+static int is_invariant_builtin_output(const char *name)
+{
+    static const char *const kBuiltins[] = {
+        "gl_Position", "gl_PointSize", "gl_ClipDistance", "gl_CullDistance",
+        "gl_Layer", "gl_ViewportIndex", "gl_FragDepth", "gl_FragColor",
+        "gl_FragData", "gl_TessLevelOuter", "gl_TessLevelInner",
+        "gl_BackColor", "gl_FrontColor", "gl_BackSecondaryColor",
+        "gl_FrontSecondaryColor", "gl_TexCoord", "gl_FogFragCoord",
+    };
+    if (!name) return 0;
+    for (size_t i = 0; i < sizeof(kBuiltins) / sizeof(kBuiltins[0]); i++) {
+        if (strcmp(name, kBuiltins[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static void analyze_invariant_redecl(Sema *s, SymTab *tab, const MGLDecl *d,
+                                     int global)
+{
+    if (!global) {
+        sema_error(s, d->line,
+                   "invariant re-qualification is only allowed at global scope");
+        return;
+    }
+    if (!d->name) {
+        return;
+    }
+    if (is_invariant_builtin_output(d->name)) {
+        return;
+    }
+    Sym *sym = symtab_lookup(tab, d->name);
+    if (!sym || sym->kind != SYM_VARIABLE) {
+        sema_error(s, d->line,
+                   "invariant re-qualification of undeclared variable '%s'",
+                   d->name);
+        return;
+    }
+    if (!(sym->qualifiers & MGL_AST_Q_OUT)) {
+        sema_error(s, d->line,
+                   "invariant qualifier can only be applied to output variables ('%s')",
+                   d->name);
+        return;
+    }
+    sym->qualifiers |= MGL_AST_Q_INVARIANT;
+    if (sym->ir) {
+        sym->ir->qualifiers |= MGL_AST_Q_INVARIANT;
+    }
+}
+
 static void analyze_decl(Sema *s, SymTab *tab, const MGLDecl *d, int global)
 {
     if (!d) {
@@ -7126,6 +7206,11 @@ static void analyze_decl(Sema *s, SymTab *tab, const MGLDecl *d, int global)
     /* Comma-separated declarators (`uniform int a, b;`): every node is a
      * distinct symbol sharing the first node's type spec. */
     for (const MGLDecl *cur = d; cur; cur = cur->next_declarator) {
+        if (!cur->type && (cur->qualifiers & MGL_AST_Q_INVARIANT) &&
+            cur->name) {
+            analyze_invariant_redecl(s, tab, cur, global);
+            continue;
+        }
         analyze_variable(s, tab, cur, global);
     }
 }

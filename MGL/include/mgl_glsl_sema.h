@@ -102,6 +102,9 @@ typedef struct MGLIRSymbol {
      * (assignment, ++/--, out/inout arg, atomic*, imageStore, imageAtomic*, or
      * non-readonly image passed to a user function). */
     int storage_written;
+    /* 1 = r32f image is passed to imageAtomicExchange; backed as Metal R32Uint
+     * with bitcast float<->uint in AIR because Metal lacks float texture atomics. */
+    int uses_float_atomic;
 } MGLIRSymbol;
 
 /* Shader-level module produced by semantic analysis.  Layouts on

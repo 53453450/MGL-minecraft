@@ -900,11 +900,13 @@ static int push_resource(MGLShaderResourceList *list, const MGLIRSymbol *s,
             value_type->tex_kind == MGLIR_TEX_SUBPASS_MS;
         r.texture_data_kind = value_type->tex_depth
             ? MGL_SHADER_TEXTURE_DATA_DEPTH
-            : value_type->tex_storage == MGLIR_SCALAR_INT
-                ? MGL_SHADER_TEXTURE_DATA_SINT
-                : value_type->tex_storage == MGLIR_SCALAR_UINT
-                    ? MGL_SHADER_TEXTURE_DATA_UINT
-                    : MGL_SHADER_TEXTURE_DATA_FLOAT;
+            : s->uses_float_atomic
+                ? MGL_SHADER_TEXTURE_DATA_UINT
+                : value_type->tex_storage == MGLIR_SCALAR_INT
+                    ? MGL_SHADER_TEXTURE_DATA_SINT
+                    : value_type->tex_storage == MGLIR_SCALAR_UINT
+                        ? MGL_SHADER_TEXTURE_DATA_UINT
+                        : MGL_SHADER_TEXTURE_DATA_FLOAT;
     }
     (void)stage;
 

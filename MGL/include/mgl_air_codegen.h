@@ -521,6 +521,7 @@ struct Codegen {
     std::vector<LexicalScope> scopes;
     int err = 0;
     std::string errmsg;                  /* specific diagnostic when set */
+    uint32_t exprDepth = 0;              /* recursion guard in emitExpr */
     ControlFlowState controlFlow;
 };
 

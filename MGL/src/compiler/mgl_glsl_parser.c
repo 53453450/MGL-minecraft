@@ -735,7 +735,7 @@ MGLGLSLWordKind mglGLSLClassifyWord(const MGLTranslationUnit *tu,
             return MGL_GLSL_WORD_KEYWORD;
         return MGL_GLSL_WORD_IDENT;
     case KW_PRECISE:
-        if ((is_es ? ver >= 320u : ver >= 430u) || (tu && tu->ext_gpu_shader5))
+        if ((is_es ? ver >= 320u : ver >= 400u) || (tu && tu->ext_gpu_shader5))
             return MGL_GLSL_WORD_KEYWORD;
         if (is_es && ver == 310u)
             return MGL_GLSL_WORD_RESERVED;
@@ -3885,6 +3885,53 @@ more_qualifiers:
         }
         free(d);
         return NULL;
+    }
+
+    /* GLSL 4.60 §4.8.1: invariant re-qualification declarations:
+     *   invariant gl_Position;
+     *   invariant Color;
+     *   invariant a, b; */
+    if (!p->in_struct && d->qualifiers == MGL_AST_Q_INVARIANT &&
+        !saw_layout && !extra_bad && at_any_ident(p) &&
+        (ops_at_off(p, 1, ";") || ops_at_off(p, 1, ","))) {
+        d->name = dup_current(p);
+        d->type = NULL;
+        d->next_declarator = NULL;
+        advance(p);
+        MGLDecl *tail = d;
+        while (eat_punct(p, ",")) {
+            if (!at_any_ident(p)) {
+                parse_error(p, "expected identifier in invariant declaration at line %u",
+                            tk_line(p));
+                break;
+            }
+            MGLDecl *nd = (MGLDecl *)calloc(1, sizeof(MGLDecl));
+            if (!nd) {
+                parse_error(p, "out of memory");
+                break;
+            }
+            nd->line = tk_line(p);
+            nd->qualifiers = MGL_AST_Q_INVARIANT;
+            nd->name = dup_current(p);
+            nd->layout_location = -1;
+            nd->layout_component = -1;
+            nd->layout_index = -1;
+            nd->layout_binding = -1;
+            nd->layout_offset = -1;
+            nd->layout_stream = -1;
+            nd->layout_vertices = -1;
+            nd->layout_max_vertices = -1;
+            nd->layout_invocations = -1;
+            nd->layout_local_size_x = -1;
+            nd->layout_local_size_y = -1;
+            nd->layout_local_size_z = -1;
+            nd->next_declarator = NULL;
+            tail->next_declarator = nd;
+            tail = nd;
+            advance(p);
+        }
+        expect_punct(p, ";");
+        return d;
     }
 
     /* GLSL 4.60 §4.1.8 / CTS shaders.negative.non_precision_qualifiers:

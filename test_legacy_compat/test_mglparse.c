@@ -539,6 +539,46 @@ static void test_extension_directives(void)
     }
 }
 
+static void test_invariant_redecl(void)
+{
+    {
+        const char *src =
+            "#version 460 core\n"
+            "invariant gl_Position;\n"
+            "void main() { gl_Position = vec4(0.0); }\n";
+        MGLTranslationUnit *tu = mglGLSLParse(src, strlen(src));
+        CHECK(tu != NULL && tu->error == NULL,
+              "invariant gl_Position; parses cleanly");
+        if (tu)
+            mglGLSLTranslationUnitDestroy(tu);
+    }
+    {
+        const char *src =
+            "#version 460 core\n"
+            "out vec4 Color;\n"
+            "invariant Color;\n"
+            "void main() { Color = vec4(1.0); gl_Position = vec4(0.0); }\n";
+        MGLTranslationUnit *tu = mglGLSLParse(src, strlen(src));
+        CHECK(tu != NULL && tu->error == NULL,
+              "invariant Color; parses cleanly");
+        if (tu)
+            mglGLSLTranslationUnitDestroy(tu);
+    }
+    {
+        const char *src =
+            "#version 460 core\n"
+            "out vec4 A;\n"
+            "out vec4 B;\n"
+            "invariant A, B;\n"
+            "void main() { A = vec4(1.0); B = vec4(0.0); gl_Position = vec4(0.0); }\n";
+        MGLTranslationUnit *tu = mglGLSLParse(src, strlen(src));
+        CHECK(tu != NULL && tu->error == NULL,
+              "invariant A, B; parses cleanly");
+        if (tu)
+            mglGLSLTranslationUnitDestroy(tu);
+    }
+}
+
 int main(void)
 {
     printf("MGLGLSL parser skeleton tests\n");
@@ -554,6 +594,7 @@ int main(void)
     test_array_type_syntax();
     test_int_mod_truncated();
     test_extension_directives();
+    test_invariant_redecl();
     printf("\n%d/%d passed\n", tests_passed, tests_run);
     return tests_passed == tests_run ? 0 : 1;
 }
