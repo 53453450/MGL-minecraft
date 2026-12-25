@@ -1513,6 +1513,124 @@ static int handle_version(PP *pp, const TokList *tl, const char *raw_line)
     return 0;
 }
 
+/* GLSL 4.60 §3.3: each supported extension defines a macro with its name,
+ * value 1, whether or not the shader enables it (SPIRV-Cross output probes
+ * `#if defined(GL_ARB_gpu_shader_int64)`).  These are the shading-language
+ * extensions of the GL_EXTENSIONS string in gen_extensions.c; every entry
+ * must be advertised there (checked by test_architecture_gates.py). */
+static const char *const kMglGLSLExtensionMacros[] = {
+    "GL_AMD_shader_trinary_minmax",
+    "GL_ARB_ES2_compatibility",
+    "GL_ARB_arrays_of_arrays",
+    "GL_ARB_bindless_texture",
+    "GL_ARB_blend_func_extended",
+    "GL_ARB_compute_shader",
+    "GL_ARB_conservative_depth",
+    "GL_ARB_cull_distance",
+    "GL_ARB_derivative_control",
+    "GL_ARB_draw_buffers",
+    "GL_ARB_draw_buffers_blend",
+    "GL_ARB_draw_instanced",
+    "GL_ARB_enhanced_layouts",
+    "GL_ARB_explicit_attrib_location",
+    "GL_ARB_explicit_uniform_location",
+    "GL_ARB_fragment_coord_conventions",
+    "GL_ARB_fragment_layer_viewport",
+    "GL_ARB_gl_spirv",
+    "GL_ARB_gpu_shader5",
+    "GL_ARB_gpu_shader_fp64",
+    "GL_ARB_gpu_shader_int64",
+    "GL_ARB_post_depth_coverage",
+    "GL_ARB_separate_shader_objects",
+    "GL_ARB_shader_atomic_counter_ops",
+    "GL_ARB_shader_atomic_counters",
+    "GL_ARB_shader_ballot",
+    "GL_ARB_shader_bit_encoding",
+    "GL_ARB_shader_draw_parameters",
+    "GL_ARB_shader_group_vote",
+    "GL_ARB_shader_image_load_store",
+    "GL_ARB_shader_image_size",
+    "GL_ARB_shader_storage_buffer_object",
+    "GL_ARB_shader_subroutine",
+    "GL_ARB_shader_texture_image_samples",
+    "GL_ARB_shader_texture_lod",
+    "GL_ARB_shader_viewport_layer_array",
+    "GL_ARB_shading_language_420pack",
+    "GL_ARB_shading_language_packing",
+    "GL_ARB_sparse_texture2",
+    "GL_ARB_sparse_texture_clamp",
+    "GL_ARB_tessellation_shader",
+    "GL_ARB_texture_buffer_object",
+    "GL_ARB_texture_cube_map_array",
+    "GL_ARB_texture_filter_minmax",
+    "GL_ARB_texture_gather",
+    "GL_ARB_texture_multisample",
+    "GL_ARB_texture_query_levels",
+    "GL_ARB_texture_query_lod",
+    "GL_ARB_texture_rectangle",
+    "GL_ARB_uniform_buffer_object",
+    "GL_ARB_vertex_attrib_64bit",
+    "GL_ARB_viewport_array",
+    "GL_EXT_shader_image_load_formatted",
+    "GL_EXT_shader_integer_mix",
+    "GL_EXT_texture_filter_minmax",
+    "GL_EXT_texture_integer",
+    "GL_EXT_texture_shadow_lod",
+    "GL_KHR_blend_equation_advanced",
+    "GL_KHR_blend_equation_advanced_coherent",
+    "GL_KHR_shader_subgroup",
+    "GL_KHR_shader_subgroup_basic",
+    "GL_KHR_shader_subgroup_vote",
+    "GL_KHR_shader_subgroup_arithmetic",
+    "GL_KHR_shader_subgroup_ballot",
+    "GL_KHR_shader_subgroup_shuffle",
+    "GL_KHR_shader_subgroup_shuffle_relative",
+    "GL_KHR_shader_subgroup_quad",
+};
+
+/* ES / parser-supported alias extensions accepted by #extension without
+ * being listed in the desktop GL_EXTENSIONS table. */
+static const char *const kMglGLSLCompatExtensions[] = {
+    "GL_AMD_gpu_shader_int64",
+    "GL_ARB_sample_shading",
+    "GL_EXT_geometry_shader",
+    "GL_EXT_gpu_shader5",
+    "GL_EXT_shader_image_load_store",
+    "GL_EXT_shader_io_blocks",
+    "GL_EXT_tessellation_shader",
+    "GL_EXT_texture_buffer",
+    "GL_EXT_texture_cube_map_array",
+    "GL_NV_gpu_shader5",
+    "GL_OES_geometry_shader",
+    "GL_OES_gpu_shader5",
+    "GL_OES_sample_variables",
+    "GL_OES_shader_io_blocks",
+    "GL_OES_standard_derivatives",
+    "GL_OES_tessellation_shader",
+    "GL_OES_texture_buffer",
+    "GL_OES_texture_cube_map_array",
+};
+
+static int is_supported_glsl_extension(const char *name)
+{
+    size_t i;
+    for (i = 0; i < sizeof(kMglGLSLExtensionMacros) /
+                        sizeof(kMglGLSLExtensionMacros[0]);
+         i++) {
+        if (strcmp(name, kMglGLSLExtensionMacros[i]) == 0) {
+            return 1;
+        }
+    }
+    for (i = 0; i < sizeof(kMglGLSLCompatExtensions) /
+                        sizeof(kMglGLSLCompatExtensions[0]);
+         i++) {
+        if (strcmp(name, kMglGLSLCompatExtensions[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int handle_extension(PP *pp, const TokList *tl, const char *raw_line)
 {
     const char *beh;
@@ -1547,14 +1665,26 @@ static int handle_extension(PP *pp, const TokList *tl, const char *raw_line)
         pp_fail(pp, "preprocessor: extra tokens after #extension");
         return -1;
     }
-    /* GLSL 4.60 §3.3: enabling an extension defines a macro with the
-     * extension's name (value 1).  CTS and apps probe this with #ifndef. */
-    if (!ident_eq(&tl->t[0], "all") &&
-        (strcmp(beh, "require") == 0 || strcmp(beh, "enable") == 0 ||
-         strcmp(beh, "warn") == 0) &&
-        !find_macro(pp, tl->t[0].s)) {
-        if (add_predef(pp, tl->t[0].s, 0, "1", 0) != 0)
-            return -1;
+    /* GLSL 4.60 §3.3: only supported extensions may be required or have their
+     * macro defined.  Unsupported extensions fail on `require` and leave the
+     * macro undefined on `enable`/`warn`/`disable`. */
+    if (!ident_eq(&tl->t[0], "all")) {
+        if (!is_supported_glsl_extension(tl->t[0].s)) {
+            if (strcmp(beh, "require") == 0) {
+                char msg[256];
+                snprintf(msg, sizeof(msg),
+                         "preprocessor: unsupported extension '%s'",
+                         tl->t[0].s);
+                pp_fail(pp, msg);
+                return -1;
+            }
+        } else if ((strcmp(beh, "require") == 0 ||
+                    strcmp(beh, "enable") == 0 ||
+                    strcmp(beh, "warn") == 0) &&
+                   !find_macro(pp, tl->t[0].s)) {
+            if (add_predef(pp, tl->t[0].s, 0, "1", 0) != 0)
+                return -1;
+        }
     }
     out_str(pp, raw_line);
     out_ch(pp, '\n');
@@ -1822,46 +1952,7 @@ static int source_declares_es(const char *src, size_t len)
     return 0;
 }
 
-/* GLSL 4.60 §3.3: each supported extension defines a macro with its name,
- * value 1, whether or not the shader enables it (SPIRV-Cross output probes
- * `#if defined(GL_ARB_gpu_shader_int64)`).  These are the shading-language
- * extensions of the GL_EXTENSIONS string in get.c; every entry must be
- * advertised there (checked by test_architecture_gates.py). */
-static const char *const kMglGLSLExtensionMacros[] = {
-    "GL_ARB_arrays_of_arrays",
-    "GL_ARB_bindless_texture",
-    "GL_ARB_compute_shader",
-    "GL_ARB_draw_instanced",
-    "GL_ARB_gpu_shader5",
-    "GL_ARB_gpu_shader_int64",
-    "GL_ARB_post_depth_coverage",
-    "GL_ARB_separate_shader_objects",
-    "GL_ARB_shader_ballot",
-    "GL_ARB_shader_draw_parameters",
-    "GL_ARB_shader_subroutine",
-    "GL_ARB_shader_texture_image_samples",
-    "GL_ARB_shader_viewport_layer_array",
-    "GL_ARB_shading_language_420pack",
-    "GL_ARB_sparse_texture2",
-    "GL_ARB_sparse_texture_clamp",
-    "GL_ARB_tessellation_shader",
-    "GL_ARB_texture_buffer_object",
-    "GL_ARB_texture_cube_map_array",
-    "GL_ARB_texture_query_levels",
-    "GL_ARB_texture_query_lod",
-    "GL_ARB_uniform_buffer_object",
-    "GL_EXT_shader_integer_mix",
-    "GL_EXT_shader_image_load_formatted",
-    "GL_EXT_texture_shadow_lod",
-    "GL_KHR_blend_equation_advanced",
-    "GL_KHR_shader_subgroup_basic",
-    "GL_KHR_shader_subgroup_vote",
-    "GL_KHR_shader_subgroup_arithmetic",
-    "GL_KHR_shader_subgroup_ballot",
-    "GL_KHR_shader_subgroup_shuffle",
-    "GL_KHR_shader_subgroup_shuffle_relative",
-    "GL_KHR_shader_subgroup_quad",
-};
+/* Predefined extension macro table is declared above handle_extension(). */
 
 char *mglGLSLPreprocess(const char *src, size_t len, char *err, size_t err_cap)
 {

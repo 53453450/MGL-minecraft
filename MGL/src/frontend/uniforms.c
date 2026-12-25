@@ -3753,12 +3753,62 @@ static void mglUniformStore(GLMContext ctx, Program *program, GLint location,
 /* Default-block doubles must be IEEE754 binary64 blobs: AIR loads them as
  * i64 payloads.  Narrowing to float here used to pack two floats into one
  * double word and soft-truncate to ≈value+ulp. */
+static bool mglCheckDoubleUniformCall(GLMContext ctx, GLint location,
+                                      GLsizei count, GLuint expectedType)
+{
+    ctx = mglUniformResolveContext(ctx, __FUNCTION__);
+    if (!ctx) {
+        return false;
+    }
+    Program *program = mglUniformGetCurrentProgram(ctx, __FUNCTION__);
+    if (!program) {
+        mglUniformSetError(ctx, GL_INVALID_OPERATION);
+        return false;
+    }
+    if (location == -1) {
+        return false;
+    }
+    if (location < -1) {
+        mglUniformSetError(ctx, GL_INVALID_OPERATION);
+        return false;
+    }
+    if (count < 0) {
+        mglUniformSetError(ctx, GL_INVALID_VALUE);
+        return false;
+    }
+    GLint arrayBase = -1;
+    GLint arraySize = 1;
+    GLuint glType = mglPlainUniformTypeAtLocation(program, location,
+                                                  &arrayBase, &arraySize);
+    if (glType == 0u || glType != expectedType) {
+        mglUniformSetError(ctx, GL_INVALID_OPERATION);
+        return false;
+    }
+    if (count > 1 && arraySize <= 1) {
+        mglUniformSetError(ctx, GL_INVALID_OPERATION);
+        return false;
+    }
+    return true;
+}
+
 static void mglUniformDoubleVector(GLMContext ctx,
                                    GLint location,
                                    const GLdouble *value,
                                    GLsizei count,
                                    size_t components)
 {
+    GLuint expectedType = 0u;
+    switch (components) {
+        case 1: expectedType = GL_DOUBLE; break;
+        case 2: expectedType = GL_DOUBLE_VEC2; break;
+        case 3: expectedType = GL_DOUBLE_VEC3; break;
+        case 4: expectedType = GL_DOUBLE_VEC4; break;
+        default: break;
+    }
+    if (!mglCheckDoubleUniformCall(ctx, location, count, expectedType)) {
+        return;
+    }
+
     GLsizeiptr sourceBytes = 0;
 
     if (!checkUniformUploadParams(ctx,
@@ -4586,6 +4636,9 @@ DEFINE_TRANSPOSE_FUNC(GLdouble, 2, 2, Mat2x2dv, Mat2x2dvTrans)
 
 void mglUniformMatrix2dv(GLMContext ctx, GLint location, GLsizei count, GLboolean transpose, const GLdouble *value)
 {
+    if (!mglCheckDoubleUniformCall(ctx, location, count, GL_DOUBLE_MAT2)) {
+        return;
+    }
     HANDLE_MATRIX_TRANSPOSE(
                             GLdouble,        // Element type
                             Mat2x2dv,          // Source matrix type
@@ -4609,6 +4662,9 @@ DEFINE_TRANSPOSE_FUNC(GLdouble, 3, 2, Mat2x3dv, Mat2x3dvTrans)
 
 void mglUniformMatrix2x3dv(GLMContext ctx, GLint location, GLsizei count, GLboolean transpose, const GLdouble *value)
 {
+    if (!mglCheckDoubleUniformCall(ctx, location, count, GL_DOUBLE_MAT2x3)) {
+        return;
+    }
     HANDLE_MATRIX_TRANSPOSE(
                             GLdouble,         // Element type
                             Mat2x3dv,          // Source matrix type
@@ -4632,6 +4688,9 @@ DEFINE_TRANSPOSE_FUNC(GLdouble, 4, 2, Mat2x4dv, Mat2x4dvTrans)
 
 void mglUniformMatrix2x4dv(GLMContext ctx, GLint location, GLsizei count, GLboolean transpose, const GLdouble *value)
 {
+    if (!mglCheckDoubleUniformCall(ctx, location, count, GL_DOUBLE_MAT2x4)) {
+        return;
+    }
     HANDLE_MATRIX_TRANSPOSE(
                             GLdouble,        // Element type
                             Mat2x4dv,          // Source matrix type
@@ -4655,6 +4714,9 @@ DEFINE_TRANSPOSE_FUNC(GLdouble, 3, 3, Mat3x3dv, Mat3x3dvTrans)
 
 void mglUniformMatrix3dv(GLMContext ctx, GLint location, GLsizei count, GLboolean transpose, const GLdouble *value)
 {
+    if (!mglCheckDoubleUniformCall(ctx, location, count, GL_DOUBLE_MAT3)) {
+        return;
+    }
     HANDLE_MATRIX_TRANSPOSE(
                             GLdouble,
                             Mat3x3dv,
@@ -4761,6 +4823,9 @@ DEFINE_TRANSPOSE_FUNC(GLdouble, 2, 3, Mat3x2dv, Mat3x2dvTrans)
 
 void mglUniformMatrix3x2dv(GLMContext ctx, GLint location, GLsizei count, GLboolean transpose, const GLdouble *value)
 {
+    if (!mglCheckDoubleUniformCall(ctx, location, count, GL_DOUBLE_MAT3x2)) {
+        return;
+    }
     HANDLE_MATRIX_TRANSPOSE(
                             GLdouble,        // Element type
                             Mat3x2dv,          // Source matrix type
@@ -4784,6 +4849,9 @@ DEFINE_TRANSPOSE_FUNC(GLdouble, 4, 3, Mat3x4dv, Mat3x4dvTrans)
 
 void mglUniformMatrix3x4dv(GLMContext ctx, GLint location, GLsizei count, GLboolean transpose, const GLdouble *value)
 {
+    if (!mglCheckDoubleUniformCall(ctx, location, count, GL_DOUBLE_MAT3x4)) {
+        return;
+    }
     HANDLE_MATRIX_TRANSPOSE(
                             GLdouble,        // Element type
                             Mat3x4dv,          // Source matrix type
@@ -4812,6 +4880,9 @@ DEFINE_TRANSPOSE_FUNC(GLdouble, 4, 4, Mat4x4dv, Mat4x4dvTrans)
 
 void mglUniformMatrix4dv(GLMContext ctx, GLint location, GLsizei count, GLboolean transpose, const GLdouble *value)
 {
+    if (!mglCheckDoubleUniformCall(ctx, location, count, GL_DOUBLE_MAT4)) {
+        return;
+    }
     HANDLE_MATRIX_TRANSPOSE(
                             GLdouble,        // Element type
                             Mat4x4dv,          // Source matrix type
@@ -4840,6 +4911,9 @@ DEFINE_TRANSPOSE_FUNC(GLdouble, 2, 4, Mat4x2dv, Mat4x2dvTrans)
 
 void mglUniformMatrix4x2dv(GLMContext ctx, GLint location, GLsizei count, GLboolean transpose, const GLdouble *value)
 {
+    if (!mglCheckDoubleUniformCall(ctx, location, count, GL_DOUBLE_MAT4x2)) {
+        return;
+    }
     HANDLE_MATRIX_TRANSPOSE(
                             GLdouble,        // Element type
                             Mat4x2dv,          // Source matrix type
@@ -4863,6 +4937,9 @@ DEFINE_TRANSPOSE_FUNC(GLdouble, 3, 4, Mat4x3dv, Mat4x3dvTrans)
 
 void mglUniformMatrix4x3dv(GLMContext ctx, GLint location, GLsizei count, GLboolean transpose, const GLdouble *value)
 {
+    if (!mglCheckDoubleUniformCall(ctx, location, count, GL_DOUBLE_MAT4x3)) {
+        return;
+    }
     HANDLE_MATRIX_TRANSPOSE(
                             GLdouble,        // Element type
                             Mat4x3dv,          // Source matrix type

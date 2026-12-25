@@ -98,6 +98,7 @@ const char *const kMglExtensions[MGL_NUM_EXTENSIONS] = {
     "GL_ARB_multi_bind",
     "GL_ARB_multi_draw_indirect",
     "GL_ARB_polygon_offset_clamp",
+    "GL_EXT_polygon_offset_clamp",
     "GL_ARB_program_interface_query",
     "GL_ARB_provoking_vertex",
     "GL_ARB_shader_atomic_counters",
@@ -154,6 +155,7 @@ const char *const kMglExtensions[MGL_NUM_EXTENSIONS] = {
     "GL_ARB_transform_feedback_overflow_query",
     "GL_KHR_context_flush_control",
     "GL_KHR_no_error",
+    "GL_AMD_shader_trinary_minmax",
 };
 static_assert((sizeof(kMglExtensions) / sizeof(kMglExtensions[0])) == MGL_NUM_EXTENSIONS,
               "MGL_NUM_EXTENSIONS must match kMglExtensions");

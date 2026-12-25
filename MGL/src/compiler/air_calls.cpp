@@ -2651,6 +2651,9 @@ MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                    strcmp(name, "mod") == 0 ||
                    strcmp(name, "min") == 0 ||
                    strcmp(name, "max") == 0 ||
+                   strcmp(name, "min3") == 0 ||
+                   strcmp(name, "max3") == 0 ||
+                   strcmp(name, "mid3") == 0 ||
                    strcmp(name, "clamp") == 0 ||
                    strcmp(name, "fma") == 0 ||
                    strcmp(name, "mix") == 0 ||
@@ -2705,6 +2708,8 @@ MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                 t = exprType(cg, e->u.call.args[2], mod, locals);
         } else if (strcmp(name, "cross") == 0) {
             t.scalar = MGLIR_SCALAR_FLOAT;
+            if (e->u.call.arg_count > 0)
+                t.scalar = exprType(cg, e->u.call.args[0], mod, locals).scalar;
             t.vec = 3;
         } else if (strcmp(name, "floatBitsToInt") == 0 ||
                    strcmp(name, "floatBitsToUint") == 0) {
@@ -2717,10 +2722,44 @@ MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
             t.scalar = MGLIR_SCALAR_FLOAT;
             if (e->u.call.arg_count > 0)
                 t.vec = exprType(cg, e->u.call.args[0], mod, locals).vec;
+        } else if (strcmp(name, "packDouble2x32") == 0) {
+            t.scalar = MGLIR_SCALAR_DOUBLE;
+            t.vec = 0;
+        } else if (strcmp(name, "unpackDouble2x32") == 0) {
+            t.scalar = MGLIR_SCALAR_UINT;
+            t.vec = 2;
         } else if (strcmp(name, "length") == 0 ||
                    strcmp(name, "distance") == 0 ||
-                   strcmp(name, "dot") == 0) {
+                   strcmp(name, "dot") == 0 ||
+                   strcmp(name, "determinant") == 0) {
             t.scalar = MGLIR_SCALAR_FLOAT;
+            if (e->u.call.arg_count > 0)
+                t.scalar = exprType(cg, e->u.call.args[0], mod, locals).scalar;
+            t.vec = 0;
+        } else if (strcmp(name, "inverse") == 0 ||
+                   strcmp(name, "matrixCompMult") == 0) {
+            if (e->u.call.arg_count > 0)
+                t = exprType(cg, e->u.call.args[0], mod, locals);
+        } else if (strcmp(name, "transpose") == 0) {
+            if (e->u.call.arg_count > 0) {
+                MType a0 = exprType(cg, e->u.call.args[0], mod, locals);
+                t.scalar = a0.scalar;
+                t.cols = a0.rows;
+                t.rows = a0.cols;
+                t.vec = 0;
+            }
+        } else if (strcmp(name, "outerProduct") == 0) {
+            if (e->u.call.arg_count >= 2) {
+                MType a0 = exprType(cg, e->u.call.args[0], mod, locals);
+                MType a1 = exprType(cg, e->u.call.args[1], mod, locals);
+                t.scalar = (a0.scalar == MGLIR_SCALAR_DOUBLE ||
+                            a1.scalar == MGLIR_SCALAR_DOUBLE)
+                               ? MGLIR_SCALAR_DOUBLE
+                               : MGLIR_SCALAR_FLOAT;
+                t.rows = a0.vec;
+                t.cols = a1.vec;
+                t.vec = 0;
+            }
         } else if (strcmp(name, "lessThanEqual") == 0 ||
                    strcmp(name, "lessThan") == 0 ||
                    strcmp(name, "greaterThan") == 0 ||
@@ -2908,8 +2947,8 @@ llvm::Value *emitGLSLTypeLength(
     if (object->kind == MGL_EXPR_CALL && object->u.call.name &&
         strcmp(object->u.call.name, "outerProduct") == 0 &&
         object->u.call.arg_count == 2) {
-        MType l = exprType(cg, object->u.call.args[0], mod, locals);
-        if (l.vec) return cg.b->getInt32(l.vec);
+        MType r = exprType(cg, object->u.call.args[1], mod, locals);
+        if (r.vec) return cg.b->getInt32(r.vec);
     }
     MType mt = exprType(cg, object, mod, locals);
     uint32_t n = mtypeLength(mt);

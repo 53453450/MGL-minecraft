@@ -169,6 +169,7 @@ llvm::Value *emitMatrixBuiltin(Codegen &cg, const MGLExpr *e,
         emitExpr,
         dotProduct,
         scalarizeBoolCompare,
+        exprType,
     };
     return mgl::air::emitMatrixBuiltin(cg, e, name, mod, locals, deps);
 }
@@ -180,6 +181,7 @@ llvm::Value *emitMatrixBinOp(Codegen &cg, uint32_t op, llvm::Value *l,
         emitExpr,
         dotProduct,
         scalarizeBoolCompare,
+        exprType,
     };
     return mgl::air::emitMatrixBinOp(cg, op, l, r, deps);
 }

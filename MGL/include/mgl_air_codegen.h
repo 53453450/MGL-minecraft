@@ -641,6 +641,8 @@ struct AirMatrixDeps {
     llvm::Value *(*dotProduct)(Codegen &cg, llvm::Value *a, llvm::Value *b);
     llvm::Value *(*scalarizeBoolCompare)(Codegen &cg, uint32_t op,
                                          llvm::Value *cmp);
+    MType (*exprType)(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
+                      const std::map<std::string, MType> &locals);
 };
 
 /* Matrix builtins: transpose, matrixCompMult, outerProduct, determinant

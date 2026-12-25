@@ -463,6 +463,82 @@ static void test_int_mod_truncated(void)
         mglGLSLTranslationUnitDestroy(tu);
 }
 
+static void test_extension_directives(void)
+{
+    {
+        const char *src =
+            "#version 450 core\n"
+            "#extension GL_FAKE_unsupported_ext : require\n"
+            "void main() {}\n";
+        MGLTranslationUnit *tu = mglGLSLParse(src, strlen(src));
+        CHECK(tu != NULL && tu->error != NULL &&
+              strstr(tu->error, "unsupported extension") != NULL,
+              "unsupported #extension : require fails");
+        if (tu)
+            mglGLSLTranslationUnitDestroy(tu);
+    }
+    CHECK(pp_contains("#version 450 core\n"
+                      "#extension GL_FAKE_unsupported_ext : enable\n"
+                      "#ifdef GL_FAKE_unsupported_ext\n"
+                      "int bad_branch;\n"
+                      "#else\n"
+                      "int ok_branch;\n"
+                      "#endif\n"
+                      "void main() {}\n",
+                      "ok_branch"),
+          "unsupported #extension : enable does not define macro");
+    CHECK(pp_contains("#version 450 core\n"
+                      "#extension GL_FAKE_unsupported_ext : warn\n"
+                      "#ifdef GL_FAKE_unsupported_ext\n"
+                      "int bad_branch;\n"
+                      "#else\n"
+                      "int ok_branch;\n"
+                      "#endif\n"
+                      "void main() {}\n",
+                      "ok_branch"),
+          "unsupported #extension : warn does not define macro");
+    CHECK(pp_contains("#version 450 core\n"
+                      "#extension GL_FAKE_unsupported_ext : disable\n"
+                      "#ifdef GL_FAKE_unsupported_ext\n"
+                      "int bad_branch;\n"
+                      "#else\n"
+                      "int ok_branch;\n"
+                      "#endif\n"
+                      "void main() {}\n",
+                      "ok_branch"),
+          "unsupported #extension : disable does not define macro");
+    {
+        const char *src =
+            "#version 450 core\n"
+            "#extension GL_AMD_shader_trinary_minmax : require\n"
+            "#ifdef GL_AMD_shader_trinary_minmax\n"
+            "int ok_amd;\n"
+            "#endif\n"
+            "void main() {}\n";
+        MGLTranslationUnit *tu = mglGLSLParse(src, strlen(src));
+        CHECK(tu != NULL && tu->error == NULL &&
+              tu->ext_amd_shader_trinary_minmax == 1u,
+              "GL_AMD_shader_trinary_minmax : require sets flag");
+        if (tu)
+            mglGLSLTranslationUnitDestroy(tu);
+        CHECK(pp_contains(src, "ok_amd"),
+              "GL_AMD_shader_trinary_minmax : require defines macro");
+    }
+    {
+        const char *src =
+            "#version 450 core\n"
+            "#extension GL_AMD_shader_trinary_minmax : enable\n"
+            "#extension all : disable\n"
+            "void main() {}\n";
+        MGLTranslationUnit *tu = mglGLSLParse(src, strlen(src));
+        CHECK(tu != NULL && tu->error == NULL &&
+              tu->ext_amd_shader_trinary_minmax == 0u,
+              "#extension all : disable clears extension flags");
+        if (tu)
+            mglGLSLTranslationUnitDestroy(tu);
+    }
+}
+
 int main(void)
 {
     printf("MGLGLSL parser skeleton tests\n");
@@ -477,6 +553,7 @@ int main(void)
     test_preprocessor();
     test_array_type_syntax();
     test_int_mod_truncated();
+    test_extension_directives();
     printf("\n%d/%d passed\n", tests_passed, tests_run);
     return tests_passed == tests_run ? 0 : 1;
 }

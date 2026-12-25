@@ -651,6 +651,14 @@ int mgl_translate_legacy_glsl(char *src,
     bool is_vertex = (shader_type == GL_VERTEX_SHADER);
     bool is_fragment = (shader_type == GL_FRAGMENT_SHADER);
 
+    /* GLSL 1.30–4.60 §7.1: a vertex shader cannot statically write both
+     * gl_ClipVertex and gl_ClipDistance.  Reject before rewriting
+     * gl_ClipVertex -> _mglClipVertex so sema cannot miss the conflict. */
+    if (is_vertex && features->has_gl_ClipVertex &&
+        code_uses_identifier(src, "gl_ClipDistance")) {
+        return -1;
+    }
+
     /* --- Step 1: Keyword rewrites (attribute / varying) --- */
 
     if (features->has_attribute) {

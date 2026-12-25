@@ -2760,6 +2760,170 @@ static int test_dynamic_context_and_formats(void)
         }
     }
 
+    /* 6. ES 3.0 default VAO 0 with client-side vertex & index pointers. */
+    {
+        MGLContextCreateConfig cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.size = sizeof(cfg);
+        cfg.profile_es = 1;
+        cfg.major_version = 3u;
+        cfg.minor_version = 0u;
+        cfg.color_format = GL_RGBA;
+        cfg.color_type = GL_UNSIGNED_BYTE;
+        cfg.color_bits[0] = 8u;
+        cfg.color_bits[1] = 8u;
+        cfg.color_bits[2] = 8u;
+        cfg.color_bits[3] = 8u;
+        cfg.depth_format = 0u;
+        cfg.depth_bits = 0u;
+        cfg.stencil_format = 0u;
+        cfg.stencil_bits = 0u;
+        cfg.explicit_fb_config = 1u;
+        GLMContext c = createGLMContextWithConfig(&cfg);
+        if (!c || !CppCreateMGLRendererHeadless(c)) {
+            if (c) destroyGLMContext(c);
+            fprintf(stderr, "FAIL: ES 3.0 client-pointer context create\n");
+            return 1;
+        }
+        MGLsetCurrentContext(c);
+        while (glGetError() != GL_NO_ERROR) {}
+
+        glBindVertexArray(0);
+        GLint vao_bind = -1;
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao_bind);
+
+        static const char *kEsVS =
+            "#version 300 es\n"
+            "precision mediump float;\n"
+            "in highp vec4 dEQP_Position;\n"
+            "void main() {\n"
+            "    float image1DArrayShadow = 1.0;\n"
+            "    gl_Position = dEQP_Position * image1DArrayShadow;\n"
+            "}\n";
+        static const char *kEsFS =
+            "#version 300 es\n"
+            "precision mediump float;\n"
+            "out vec4 o_color;\n"
+            "void main() { o_color = vec4(0.0, 1.0, 0.0, 1.0); }\n";
+        GLuint vs = glCreateShader(GL_VERTEX_SHADER);
+        GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
+        glShaderSource(vs, 1, &kEsVS, NULL);
+        glShaderSource(fs, 1, &kEsFS, NULL);
+        glCompileShader(vs);
+        glCompileShader(fs);
+        GLuint prog = glCreateProgram();
+        glAttachShader(prog, vs);
+        glAttachShader(prog, fs);
+        glLinkProgram(prog);
+        GLint linked = 0;
+        glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+        if (!linked) {
+            fprintf(stderr, "FAIL: ES 3.0 image1DArrayShadow program link\n");
+            MGLsetCurrentContext(NULL);
+            destroyGLMContext(c);
+            return 1;
+        }
+
+        GLuint fbo = 0, tex = 0;
+        glGenFramebuffers(1, &fbo);
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 16, 16, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D, tex, 0);
+        glViewport(0, 0, 16, 16);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glUseProgram(prog);
+
+        static const GLfloat kQuadPos[16] = {
+            -1.0f, -1.0f, 0.0f, 1.0f,
+             1.0f, -1.0f, 0.0f, 1.0f,
+            -1.0f,  1.0f, 0.0f, 1.0f,
+             1.0f,  1.0f, 0.0f, 1.0f,
+        };
+        static const GLushort kQuadIdx[6] = { 0, 1, 2, 2, 1, 3 };
+        GLint loc = glGetAttribLocation(prog, "dEQP_Position");
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        glVertexAttribPointer((GLuint)loc, 4, GL_FLOAT, GL_FALSE, 0, kQuadPos);
+        glEnableVertexAttribArray((GLuint)loc);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, kQuadIdx);
+        GLenum draw_err = glGetError();
+
+        void *queried_ptr = NULL;
+        GLint vbo_bind = -1, ebo_bind = -1;
+        glGetVertexAttribPointerv((GLuint)loc, GL_VERTEX_ATTRIB_ARRAY_POINTER,
+                                  &queried_ptr);
+        glGetVertexAttribiv((GLuint)loc, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING,
+                            &vbo_bind);
+        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &ebo_bind);
+
+        uint8_t px[4] = {0, 0, 0, 0};
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+
+        /* Non-zero VAO in ES 3.0 must still reject client pointers with ARRAY_BUFFER == 0. */
+        GLuint user_vao = 0;
+        glGenVertexArrays(1, &user_vao);
+        glBindVertexArray(user_vao);
+        while (glGetError() != GL_NO_ERROR) {}
+        glVertexAttribPointer((GLuint)loc, 4, GL_FLOAT, GL_FALSE, 0, kQuadPos);
+        GLenum nonzero_vao_err = glGetError();
+        glDeleteVertexArrays(1, &user_vao);
+
+        glDeleteFramebuffers(1, &fbo);
+        glDeleteTextures(1, &tex);
+        glDeleteProgram(prog);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        MGLsetCurrentContext(NULL);
+        destroyGLMContext(c);
+
+        if (vao_bind != 0 || loc < 0 || draw_err != GL_NO_ERROR ||
+            queried_ptr != (void *)kQuadPos || vbo_bind != 0 || ebo_bind != 0 ||
+            px[0] > 5 || px[1] < 250 || px[2] > 5 || px[3] < 250 ||
+            nonzero_vao_err != GL_INVALID_OPERATION) {
+            fprintf(stderr,
+                    "FAIL: ES 3.0 client draw vao=%d loc=%d err=0x%x ptr=%p/%p vbo=%d ebo=%d px=(%u,%u,%u,%u) nzErr=0x%x\n",
+                    vao_bind, loc, (unsigned)draw_err, queried_ptr,
+                    (const void *)kQuadPos, vbo_bind, ebo_bind,
+                    px[0], px[1], px[2], px[3], (unsigned)nonzero_vao_err);
+            return 1;
+        }
+    }
+
+    /* 7. glDeleteSync(0) must be silently ignored (GL 3.2-4.6 Core §4.1.1). */
+    {
+        MGLContextCreateConfig cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.size = sizeof(cfg);
+        cfg.profile_es = 0;
+        cfg.major_version = 3u;
+        cfg.minor_version = 2u;
+        cfg.profile_mask = GL_CONTEXT_CORE_PROFILE_BIT;
+        GLMContext c = createGLMContextWithConfig(&cfg);
+        if (!c) {
+            fprintf(stderr, "FAIL: GL 3.2 sync test context create\n");
+            return 1;
+        }
+        MGLsetCurrentContext(c);
+        while (glGetError() != GL_NO_ERROR) {}
+        glDeleteSync(NULL);
+        GLenum err_zero = glGetError();
+        glDeleteSync((GLsync)(uintptr_t)0x1234);
+        GLenum err_bad = glGetError();
+        MGLsetCurrentContext(NULL);
+        destroyGLMContext(c);
+        if (err_zero != GL_NO_ERROR || err_bad != GL_INVALID_VALUE) {
+            fprintf(stderr,
+                    "FAIL: glDeleteSync(0)=0x%x glDeleteSync(bad)=0x%x\n",
+                    (unsigned)err_zero, (unsigned)err_bad);
+            return 1;
+        }
+    }
+
     printf("  [PASS] dynamic_context_and_formats\n");
     return 0;
 }

@@ -334,6 +334,10 @@ GLboolean mglIsSync(GLMContext ctx, GLsync sync)
 
 void mglDeleteSync(GLMContext ctx, GLsync sync)
 {
+    /* GL 3.2–4.6 Core §4.1.1: DeleteSync(0) is silently ignored. */
+    if (sync == NULL) {
+        return;
+    }
     if (!mglSyncOperationEnter(ctx)) {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;

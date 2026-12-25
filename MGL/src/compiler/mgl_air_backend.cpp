@@ -1774,7 +1774,8 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                         }
                         llvm::Value *ep = arrayMemGEP(
                             cg, vkey, slot, cg.b->getInt32(k));
-                        cg.b->CreateAlignedStore(arg, ep, llvm::Align(4));
+                        cg.b->CreateAlignedStore(arg, ep,
+                                                 bufferLeafAlign(arg->getType()));
                     }
                 } else {
                     llvm::Type *aggTy = llvmType(aggType, ctx);
@@ -3633,6 +3634,26 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                     const bool wasArray = mt.isArray() && mt.arr > 0;
                     if (wasArray) mt.arr = 0;
                     const std::string vkey = mgl::air::lvalueStorageKey(*varying);
+                    if (wasArray && cg.arrayMem.count(vkey)) {
+                        auto memIt = cg.arrayMemTypes.find(vkey);
+                        if (memIt != cg.arrayMemTypes.end()) {
+                            if (auto *aty = llvm::dyn_cast<llvm::ArrayType>(
+                                    memIt->second)) {
+                                for (uint32_t ei = 0; ei < varying->type.arr;
+                                     ++ei) {
+                                    llvm::Value *ep = arrayMemGEP(
+                                        cg, vkey, cg.arrayMem[vkey],
+                                        b.getInt32(ei));
+                                    llvm::Value *elem = b.CreateAlignedLoad(
+                                        aty->getElementType(), ep,
+                                        bufferLeafAlign(aty->getElementType()));
+                                    storeRecordSlot(varying->location + ei, mt,
+                                                    elem);
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     llvm::Value *value = cg.lvalues.count(vkey)
                         ? cg.lvalues[vkey]
                         : llvm::UndefValue::get(llvmType(varying->type, ctx));
@@ -3642,7 +3663,21 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                                 value->getType()->isArrayTy()
                                     ? b.CreateExtractValue(value, ei)
                                     : value;
-                            storeRecordSlot(varying->location + ei, mt, elem);
+                            if (mt.isMatrix() && mt.cols > 0) {
+                                MType colTy = matrixColumnType(mt);
+                                for (uint32_t c = 0; c < mt.cols; c++) {
+                                    llvm::Value *col =
+                                        elem->getType()->isArrayTy()
+                                            ? b.CreateExtractValue(elem, c)
+                                            : elem;
+                                    storeRecordSlot(
+                                        varying->location + ei * mt.cols + c,
+                                        colTy, col);
+                                }
+                            } else {
+                                storeRecordSlot(varying->location + ei, mt,
+                                                elem);
+                            }
                         }
                         continue;
                     }

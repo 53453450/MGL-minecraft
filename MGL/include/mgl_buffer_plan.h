@@ -214,6 +214,18 @@ static inline GLuint mglPlainUniformMatrixElementBytes(GLuint gl_type)
             return 48u;
         case GL_FLOAT_MAT4: case GL_FLOAT_MAT4x2: case GL_FLOAT_MAT4x3:
             return 64u;
+        case GL_DOUBLE_MAT2:
+            return 32u;
+        case GL_DOUBLE_MAT2x3: case GL_DOUBLE_MAT3x2:
+            return 48u;
+        case GL_DOUBLE_MAT2x4: case GL_DOUBLE_MAT4x2:
+            return 64u;
+        case GL_DOUBLE_MAT3:
+            return 72u;
+        case GL_DOUBLE_MAT3x4: case GL_DOUBLE_MAT4x3:
+            return 96u;
+        case GL_DOUBLE_MAT4:
+            return 128u;
         default:
             return 0u;
     }

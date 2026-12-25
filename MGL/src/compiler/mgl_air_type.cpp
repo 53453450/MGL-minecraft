@@ -39,6 +39,8 @@ bool scalarIsFloat(MGLIRScalar s) {
  * needed this for all integer types; flat integer varyings in plain VS/FS
  * pipelines also misread when carried as raw int/uint stage inputs. */
 bool varyingUsesFloatCarrier(const MType &t, bool has_gs) {
+    if (t.scalar == MGLIR_SCALAR_DOUBLE)
+        return !t.vec && !t.isMatrix() && !t.isArray();
     if (t.scalar == MGLIR_SCALAR_BOOL || scalarIsFloat(t.scalar))
         return false;
     if (has_gs)
@@ -156,6 +158,12 @@ llvm::Value *encodeFloatCarrier(Codegen &cg, llvm::Value *value,
 llvm::Value *decodeFloatCarrier(Codegen &cg, llvm::Value *arg,
                                        MGLIRScalar scalar,
                                        llvm::Type *destTy) {
+    if (scalar == MGLIR_SCALAR_DOUBLE) {
+        if (destTy && destTy->isIntegerTy(64))
+            return coerceScalar(cg, arg, MGLIR_SCALAR_DOUBLE,
+                                MGLIR_SCALAR_FLOAT);
+        return arg;
+    }
     if (scalar == MGLIR_SCALAR_UINT &&
         (arg->getType()->isVectorTy() ||
          (destTy && destTy->isVectorTy()))) {
@@ -415,66 +423,114 @@ llvm::Value *coerceScalar(Codegen &cg, llvm::Value *v, MGLIRScalar want,
         return cg.b->CreateSExt(v, i64);
     }
     if (want == MGLIR_SCALAR_DOUBLE) {
-        if (cur->isIntOrIntVectorTy() && cur->getScalarSizeInBits() == 64)
+        /* AGX materializeAll rejects <N x i64>: double vectors use a float
+         * SSA carrier (see llvmType). */
+        if (cur->isVectorTy())
+            return coerceScalar(cg, v, MGLIR_SCALAR_FLOAT, from);
+        if (cur->isIntegerTy(64) &&
+            from != MGLIR_SCALAR_INT64 && from != MGLIR_SCALAR_UINT64)
             return v;
-        if (cur->isFPOrFPVectorTy() && cur->getScalarSizeInBits() == 64)
-            return cg.b->CreateBitCast(v, vt(llvm::Type::getInt64Ty(ctx)));
-        if (cur->isFPOrFPVectorTy() && cur->getScalarSizeInBits() == 32) {
-            /* Expand binary32 → binary64 bits without f64 ops. */
-            auto expand1 = [&](llvm::Value *f) -> llvm::Value * {
-                llvm::Value *bits = cg.b->CreateBitCast(f, cg.b->getInt32Ty());
-                llvm::Value *sign = cg.b->CreateLShr(bits, 31);
-                llvm::Value *exp = cg.b->CreateAnd(
-                    cg.b->CreateLShr(bits, 23), cg.b->getInt32(0xFF));
-                llvm::Value *mant = cg.b->CreateAnd(bits, cg.b->getInt32(0x7FFFFF));
-                llvm::Value *is_zero = cg.b->CreateICmpEQ(
-                    cg.b->CreateAnd(bits, cg.b->getInt32(0x7FFFFFFF)),
-                    cg.b->getInt32(0));
-                llvm::Value *is_special = cg.b->CreateICmpEQ(exp, cg.b->getInt32(0xFF));
-                llvm::Value *is_denorm = cg.b->CreateICmpEQ(exp, cg.b->getInt32(0));
-                llvm::Value *exp64 = cg.b->CreateAdd(exp, cg.b->getInt32(1023 - 127));
-                llvm::Value *hi = cg.b->CreateOr(
-                    cg.b->CreateShl(sign, 31),
-                    cg.b->CreateOr(cg.b->CreateShl(
-                        cg.b->CreateAnd(exp64, cg.b->getInt32(0x7FF)), 20),
-                        cg.b->CreateLShr(mant, 3)));
-                llvm::Value *lo = cg.b->CreateShl(mant, 29);
-                /* NaN/Inf: keep top exp, pass mantissa. */
-                llvm::Value *hi_spec = cg.b->CreateOr(
-                    cg.b->CreateShl(sign, 31),
-                    cg.b->CreateOr(cg.b->getInt32(0x7FF00000),
-                                   cg.b->CreateLShr(mant, 3)));
-                hi = cg.b->CreateSelect(is_special, hi_spec, hi);
-                /* +/-0 */
-                hi = cg.b->CreateSelect(is_zero, cg.b->CreateShl(sign, 31), hi);
-                lo = cg.b->CreateSelect(is_zero, cg.b->getInt32(0), lo);
-                /* Flush denormals to signed zero (CTS values are normals). */
-                hi = cg.b->CreateSelect(is_denorm, cg.b->CreateShl(sign, 31), hi);
-                lo = cg.b->CreateSelect(is_denorm, cg.b->getInt32(0), lo);
-                llvm::Value *hi64 = cg.b->CreateZExt(hi, cg.b->getInt64Ty());
-                llvm::Value *lo64 = cg.b->CreateZExt(lo, cg.b->getInt64Ty());
-                return cg.b->CreateOr(cg.b->CreateShl(hi64, 32), lo64);
-            };
-            if (auto *fvt = llvm::dyn_cast<llvm::FixedVectorType>(cur)) {
-                unsigned n = fvt->getElementCount().getFixedValue();
-                llvm::Type *outTy = llvm::FixedVectorType::get(
-                    llvm::Type::getInt64Ty(ctx), n);
-                llvm::Value *out = llvm::UndefValue::get(outTy);
-                for (unsigned i = 0; i < n; i++) {
-                    llvm::Value *el = cg.b->CreateExtractElement(v, i);
-                    out = cg.b->CreateInsertElement(out, expand1(el), i);
-                }
-                return out;
+        /* Convert scalar integer/bool/float to IEEE-754 binary64 bit pattern
+         * (i64 payload). */
+        auto expand1 = [&](llvm::Value *f) -> llvm::Value * {
+            llvm::Value *bits = cg.b->CreateBitCast(f, cg.b->getInt32Ty());
+            llvm::Value *sign = cg.b->CreateLShr(bits, 31);
+            llvm::Value *exp = cg.b->CreateAnd(
+                cg.b->CreateLShr(bits, 23), cg.b->getInt32(0xFF));
+            llvm::Value *mant = cg.b->CreateAnd(bits, cg.b->getInt32(0x7FFFFF));
+            llvm::Value *is_zero = cg.b->CreateICmpEQ(
+                cg.b->CreateAnd(bits, cg.b->getInt32(0x7FFFFFFF)),
+                cg.b->getInt32(0));
+            llvm::Value *is_special = cg.b->CreateICmpEQ(exp, cg.b->getInt32(0xFF));
+            llvm::Value *is_denorm = cg.b->CreateICmpEQ(exp, cg.b->getInt32(0));
+            llvm::Value *exp64 = cg.b->CreateAdd(exp, cg.b->getInt32(1023 - 127));
+            llvm::Value *hi = cg.b->CreateOr(
+                cg.b->CreateShl(sign, 31),
+                cg.b->CreateOr(cg.b->CreateShl(
+                    cg.b->CreateAnd(exp64, cg.b->getInt32(0x7FF)), 20),
+                    cg.b->CreateLShr(mant, 3)));
+            llvm::Value *lo = cg.b->CreateShl(mant, 29);
+            llvm::Value *hi_spec = cg.b->CreateOr(
+                cg.b->CreateShl(sign, 31),
+                cg.b->CreateOr(cg.b->getInt32(0x7FF00000),
+                               cg.b->CreateLShr(mant, 3)));
+            hi = cg.b->CreateSelect(is_special, hi_spec, hi);
+            hi = cg.b->CreateSelect(is_zero, cg.b->CreateShl(sign, 31), hi);
+            lo = cg.b->CreateSelect(is_zero, cg.b->getInt32(0), lo);
+            hi = cg.b->CreateSelect(is_denorm, cg.b->CreateShl(sign, 31), hi);
+            lo = cg.b->CreateSelect(is_denorm, cg.b->getInt32(0), lo);
+            llvm::Value *hi64 = cg.b->CreateZExt(hi, cg.b->getInt64Ty());
+            llvm::Value *lo64 = cg.b->CreateZExt(lo, cg.b->getInt64Ty());
+            return cg.b->CreateOr(cg.b->CreateShl(hi64, 32), lo64);
+        };
+        if (cur->isIntegerTy()) {
+            unsigned bits = cur->getIntegerBitWidth();
+            if (bits == 1) {
+                return cg.b->CreateSelect(
+                    v,
+                    cg.b->getInt64(0x3FF0000000000000ULL),
+                    cg.b->getInt64(0ULL));
             }
-            return expand1(v);
+            if (bits == 64) {
+                llvm::Value *f32 = from == MGLIR_SCALAR_UINT64
+                    ? cg.b->CreateUIToFP(v, llvm::Type::getFloatTy(ctx))
+                    : cg.b->CreateSIToFP(v, llvm::Type::getFloatTy(ctx));
+                return expand1(f32);
+            }
+            llvm::Value *e32 = bits == 32
+                ? v
+                : (from == MGLIR_SCALAR_UINT || from == MGLIR_SCALAR_BOOL
+                       ? cg.b->CreateZExt(v, cg.b->getInt32Ty())
+                       : cg.b->CreateSExt(v, cg.b->getInt32Ty()));
+            const bool isSigned =
+                (from != MGLIR_SCALAR_UINT && from != MGLIR_SCALAR_BOOL);
+            llvm::Value *isNeg = isSigned
+                ? cg.b->CreateICmpSLT(e32, cg.b->getInt32(0))
+                : cg.b->getInt1(false);
+            llvm::Value *mag = cg.b->CreateSelect(
+                isNeg, cg.b->CreateSub(cg.b->getInt32(0), e32), e32);
+            llvm::Value *isZero =
+                cg.b->CreateICmpEQ(mag, cg.b->getInt32(0));
+            llvm::Value *lz = cg.b->CreateIntrinsic(
+                llvm::Intrinsic::ctlz, {cg.b->getInt32Ty()},
+                {mag, cg.b->getInt1(false)});
+            llvm::Value *msb = cg.b->CreateSub(cg.b->getInt32(31), lz);
+            llvm::Value *exp64 = cg.b->CreateZExt(
+                cg.b->CreateAdd(msb, cg.b->getInt32(1023)),
+                cg.b->getInt64Ty());
+            llvm::Value *shift = cg.b->CreateZExt(
+                cg.b->CreateSub(cg.b->getInt32(52), msb),
+                cg.b->getInt64Ty());
+            llvm::Value *mant = cg.b->CreateAnd(
+                cg.b->CreateShl(cg.b->CreateZExt(mag, cg.b->getInt64Ty()),
+                                shift),
+                cg.b->getInt64(0x000FFFFFFFFFFFFFULL));
+            llvm::Value *sign64 = cg.b->CreateSelect(
+                isNeg,
+                cg.b->getInt64(0x8000000000000000ULL),
+                cg.b->getInt64(0ULL));
+            llvm::Value *packed = cg.b->CreateOr(
+                sign64,
+                cg.b->CreateOr(cg.b->CreateShl(exp64, 52), mant));
+            return cg.b->CreateSelect(isZero, cg.b->getInt64(0ULL), packed);
         }
+        if (cur->isDoubleTy())
+            return cg.b->CreateBitCast(v, llvm::Type::getInt64Ty(ctx));
+        if (cur->isFloatTy())
+            return expand1(v);
         return v;
     }
     bool wantFP = scalarIsFloat(want);
     bool curFP = cur->isFPOrFPVectorTy();
     if (cur->isIntOrIntVectorTy() && cur->getScalarSizeInBits() == 64) {
-        if (want == MGLIR_SCALAR_BOOL)
-            return cg.b->CreateICmpNE(v, llvm::Constant::getNullValue(cur));
+        if (want == MGLIR_SCALAR_BOOL) {
+            if (from == MGLIR_SCALAR_INT64 || from == MGLIR_SCALAR_UINT64)
+                return cg.b->CreateICmpNE(v, llvm::Constant::getNullValue(cur));
+            llvm::Value *absBits = cg.b->CreateAnd(
+                v, llvm::ConstantInt::get(cur, 0x7FFFFFFFFFFFFFFFULL));
+            return cg.b->CreateICmpNE(
+                absBits, llvm::Constant::getNullValue(cur));
+        }
         if (from == MGLIR_SCALAR_INT64 || from == MGLIR_SCALAR_UINT64) {
             if (wantFP) {
                 llvm::Type *f32 = vt(llvm::Type::getFloatTy(ctx));
@@ -486,9 +542,10 @@ llvm::Value *coerceScalar(Codegen &cg, llvm::Value *v, MGLIRScalar want,
                 return cg.b->CreateTrunc(v, vt(llvm::Type::getInt32Ty(ctx)));
             return v;
         }
+        llvm::Value *f32 = encodeFloatCarrier(cg, v, MGLIR_SCALAR_DOUBLE);
         if (wantFP)
-            return encodeFloatCarrier(cg, v, MGLIR_SCALAR_DOUBLE);
-        return v;
+            return f32;
+        return coerceScalar(cg, f32, want, MGLIR_SCALAR_FLOAT);
     }
     if (curFP == wantFP && want != MGLIR_SCALAR_BOOL &&
         cur->getScalarSizeInBits() == (want == MGLIR_SCALAR_BOOL ? 1 : 32))

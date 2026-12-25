@@ -8149,6 +8149,95 @@ bool mglRenderRepackAlignedVertexSlice(void* source_buffer,
 #endif
 }
 
+bool mglRenderInterleaveVertexBindings(
+    const MGLRenderInterleaveSource* sources,
+    uint32_t count,
+    uint32_t* out_res_id,
+    uint32_t* out_offset,
+    uint32_t* out_stride) {
+    if (out_res_id) *out_res_id = 0u;
+    if (out_offset) *out_offset = 0u;
+    if (out_stride) *out_stride = 0u;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (!sources || count == 0u || !out_res_id || !out_offset || !out_stride) {
+        return false;
+    }
+    struct ResolvedSrc {
+        const uint8_t* ptr = nullptr;
+        size_t len = 0u;
+        size_t avail_verts = 0u;
+    };
+    std::vector<ResolvedSrc> resolved(count);
+    size_t max_verts = 0u;
+    uint32_t dst_stride = 0u;
+    for (uint32_t k = 0u; k < count; ++k) {
+        const MGLRenderInterleaveSource& s = sources[k];
+        if (s.elem_bytes == 0u) continue;
+        const uint32_t end_off = (s.dst_rel_offset + s.elem_bytes + 3u) & ~3u;
+        if (end_off > dst_stride) dst_stride = end_off;
+        void* raw = mglRenderGetResourceHandle(s.buffer_id);
+        if (!raw) continue;
+        auto* mb = static_cast<MTL::Buffer*>(raw);
+        const uint8_t* ptr = static_cast<const uint8_t*>(mb->contents());
+        const size_t len = static_cast<size_t>(mb->length());
+        if (!ptr || s.offset > len) continue;
+        const size_t after_off = len - static_cast<size_t>(s.offset);
+        if (s.relative_offset > after_off ||
+            s.elem_bytes > after_off - s.relative_offset) {
+            continue;
+        }
+        const size_t rem = after_off - s.relative_offset - s.elem_bytes;
+        const size_t avail_verts =
+            (s.stride == 0u) ? 1u : (1u + rem / s.stride);
+        resolved[k].ptr = ptr + static_cast<size_t>(s.offset) + s.relative_offset;
+        resolved[k].len = len;
+        resolved[k].avail_verts = avail_verts;
+        if (avail_verts > max_verts) max_verts = avail_verts;
+    }
+    if (max_verts == 0u || dst_stride == 0u) return false;
+    if (max_verts > static_cast<size_t>(0xffffffffu) / dst_stride) return false;
+    const uint32_t out_len = static_cast<uint32_t>(max_verts * dst_stride);
+    uint32_t res_id = 0u, slice_off = 0u, alloc_rt_epoch = 0u;
+    uint64_t alloc_epoch = 0u;
+    bool is_overflow = false;
+    void* dst_raw = nullptr;
+    if (!mglRenderAllocUploadSliceEx(out_len, 16u,
+                                     &res_id, &slice_off, &dst_raw,
+                                     &is_overflow, &alloc_epoch, &alloc_rt_epoch) ||
+        !dst_raw || res_id == 0u) {
+        return false;
+    }
+    auto* dst = static_cast<uint8_t*>(dst_raw);
+    std::memset(dst, 0, out_len);
+    for (uint32_t k = 0u; k < count; ++k) {
+        const MGLRenderInterleaveSource& s = sources[k];
+        const ResolvedSrc& rs = resolved[k];
+        if (!rs.ptr || rs.avail_verts == 0u || s.elem_bytes == 0u) continue;
+        if (s.stride == 0u) {
+            for (size_t v = 0u; v < max_verts; ++v) {
+                std::memcpy(dst + v * dst_stride + s.dst_rel_offset,
+                            rs.ptr, s.elem_bytes);
+            }
+        } else {
+            const uint8_t* sp = rs.ptr;
+            uint8_t* dp = dst + s.dst_rel_offset;
+            for (size_t v = 0u; v < rs.avail_verts; ++v) {
+                std::memcpy(dp, sp, s.elem_bytes);
+                sp += s.stride;
+                dp += dst_stride;
+            }
+        }
+    }
+    *out_res_id = res_id;
+    *out_offset = slice_off;
+    *out_stride = dst_stride;
+    return true;
+#else
+    (void)sources; (void)count;
+    return false;
+#endif
+}
+
 void* mglRenderRunVsCapture(void* vs_program,
                               uint32_t variant_kind,
                               const void* vtx_block,

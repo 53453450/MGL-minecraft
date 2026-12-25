@@ -1873,6 +1873,15 @@ uint32_t mglRenderGLTypeElementByteSize(uint64_t gl_type) {
         case GL_FLOAT_MAT4x2: return 8u;
         case GL_FLOAT_MAT4x3: return 12u;
         case GL_DOUBLE: return 8u;
+        case GL_DOUBLE_VEC2: return 16u;
+        case GL_DOUBLE_VEC3: return 24u;
+        case GL_DOUBLE_VEC4: return 32u;
+        case GL_DOUBLE_MAT2: case GL_DOUBLE_MAT3x2: case GL_DOUBLE_MAT4x2:
+            return 16u;
+        case GL_DOUBLE_MAT3: case GL_DOUBLE_MAT2x3: case GL_DOUBLE_MAT4x3:
+            return 24u;
+        case GL_DOUBLE_MAT4: case GL_DOUBLE_MAT2x4: case GL_DOUBLE_MAT3x4:
+            return 32u;
         default: return 4u;
     }
 }

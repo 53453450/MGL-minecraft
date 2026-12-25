@@ -378,6 +378,22 @@ int mglRenderEncodeStageBindingCopyBacks(
 
 int mglRenderAttribNeedsConversion(int long_attr, uint32_t type, int integer);
 
+typedef struct MGLRenderInterleaveSource {
+    uint32_t buffer_id;
+    uint64_t offset;
+    uint32_t stride;
+    uint32_t relative_offset;
+    uint32_t elem_bytes;
+    uint32_t dst_rel_offset;
+} MGLRenderInterleaveSource;
+
+bool mglRenderInterleaveVertexBindings(
+    const MGLRenderInterleaveSource *sources,
+    uint32_t count,
+    uint32_t *out_res_id,
+    uint32_t *out_offset,
+    uint32_t *out_stride);
+
 void mglRenderPlanCurrentAttribFromShader(uint32_t shader_gl_type,
                                           uint32_t *type_out,
                                           uint32_t *size_out, int *integer_out);

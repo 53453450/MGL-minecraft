@@ -186,6 +186,8 @@ static bool mglValidateDrawIndirectCommands(GLMContext ctx,
     return true;
 }
 
+extern Buffer *findBuffer(GLMContext ctx, GLuint buffer);
+
 static Buffer *mglResolveVertexAttribBufferForDraw(VertexArray *vao, GLuint attrib)
 {
     if (!vao || attrib >= MAX_ATTRIBS)
@@ -435,9 +437,10 @@ static bool validate_vao_resolved(GLMContext ctx, VertexArray *vao, bool uses_el
      * ES keeps the default VAO usable instead. */
     if (ctx->core_attrib_default_vao != 0u &&
         vao->name == ctx->core_attrib_default_vao) {
-        /* Context-private attrib default: desktop core rejects the draw, ES
-         * keeps the default VAO usable. */
-        return ctx->is_es ? true : false;
+        /* Context-private attrib default: desktop core rejects the draw; ES
+         * treats it as the real default VAO 0 and validates normally. */
+        if (!ctx->is_es)
+            return false;
     }
 
     if (vao->dirty_bits)
@@ -1883,47 +1886,308 @@ static int mglTryVsOnlyTransformFeedback(GLMContext ctx,
     return 0;
 }
 
-static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
+typedef struct MGLClientAttribRestore {
+    VertexArray *vao;
+    GLuint orig_dirty_bits;
+    uint32_t patched_mask;
+    uint32_t patched_binding_mask;
+    Buffer *orig_attrib_buf[MAX_ATTRIBS];
+    GLintptr orig_attrib_off[MAX_ATTRIBS];
+    GLuint orig_attrib_bi[MAX_ATTRIBS];
+    Buffer *orig_bind_buf[MGL_MAX_VERTEX_ATTRIB_BINDINGS];
+    GLintptr orig_bind_off[MGL_MAX_VERTEX_ATTRIB_BINDINGS];
+    GLsizei orig_bind_stride[MGL_MAX_VERTEX_ATTRIB_BINDINGS];
+} MGLClientAttribRestore;
+
+static bool mglComputeIndexedVertexSpan(GLMContext ctx,
+                                        const VertexArray *vao,
+                                        const MGLDrawCommand *cmd,
+                                        uint32_t *out_min_v,
+                                        uint32_t *out_max_v)
 {
-    const bool indexed   = mglCmdIsIndexed(cmd->type);
-    const bool instanced = mglCmdIsInstanced(cmd->type);
+    if (!ctx || !vao || !vao->element_array.buffer || !cmd || cmd->count <= 0)
+        return false;
 
-    /* S1: mode validation */
-    if (!mglFeValidateDrawMode(ctx ? ctx->fe_state : NULL, (uint32_t)cmd->mode,
-                               mglDrawFeErrorSink, ctx)) {
-        return;
+    const Buffer *ebo = vao->element_array.buffer;
+    const uint8_t *base = (const uint8_t *)(uintptr_t)ebo->data.buffer_data;
+    if (!base)
+        return false;
+
+    size_t elem_size = 0u;
+    switch (cmd->indexType) {
+        case GL_UNSIGNED_BYTE:  elem_size = 1u; break;
+        case GL_UNSIGNED_SHORT: elem_size = 2u; break;
+        case GL_UNSIGNED_INT:   elem_size = 4u; break;
+        default: return false;
     }
 
-    /* S2: parameter validation */
-    if (!indexed) {
-        if (!mglFeValidateDrawArraysParams(ctx ? ctx->fe_state : NULL,
-                                           cmd->first, cmd->count,
-                                           instanced ? cmd->instanceCount : 1,
-                                           mglDrawFeErrorSink, ctx)) {
-            return;
+    size_t byte_count = 0u;
+    if (__builtin_mul_overflow((size_t)cmd->count, elem_size, &byte_count))
+        return false;
+    size_t start_off = (size_t)cmd->indexBufferOffset;
+    if (start_off > (size_t)ebo->size ||
+        byte_count > (size_t)ebo->size - start_off)
+        return false;
+
+    const bool restart_fixed = ctx->caps.primitive_restart_fixed_index != 0;
+    const bool restart_custom = ctx->caps.primitive_restart != 0;
+    const uint32_t fixed_idx =
+        (cmd->indexType == GL_UNSIGNED_BYTE) ? 0xFFu
+        : ((cmd->indexType == GL_UNSIGNED_SHORT) ? 0xFFFFu : 0xFFFFFFFFu);
+    const uint32_t custom_idx = ctx->state.var.primitive_restart_index;
+
+    const uint8_t *p = base + start_off;
+    bool have = false;
+    int64_t min_v = 0;
+    int64_t max_v = 0;
+    for (GLsizei i = 0; i < cmd->count; i++) {
+        uint32_t idx = 0u;
+        if (elem_size == 1u) {
+            idx = p[i];
+        } else if (elem_size == 2u) {
+            uint16_t v16 = 0u;
+            memcpy(&v16, p + (size_t)i * 2u, sizeof(v16));
+            idx = v16;
+        } else {
+            memcpy(&idx, p + (size_t)i * 4u, sizeof(idx));
         }
-    } else {
-        if (!mglFeValidateDrawElementsParams(ctx ? ctx->fe_state : NULL,
-                                             cmd->count,
-                                             instanced ? cmd->instanceCount : 1,
-                                             (uint32_t)cmd->indexType,
-                                             mglDrawFeErrorSink, ctx)) {
-            return;
+        if ((restart_fixed && idx == fixed_idx) ||
+            (restart_custom && idx == custom_idx)) {
+            continue;
+        }
+        int64_t v = (int64_t)idx + (int64_t)cmd->baseVertex;
+        if (v < 0)
+            v = 0;
+        if (!have) {
+            min_v = max_v = v;
+            have = true;
+        } else {
+            if (v < min_v) min_v = v;
+            if (v > max_v) max_v = v;
         }
     }
-    if (cmd->count == 0) return;
-    if (instanced && cmd->instanceCount == 0) return;
-
-    /* S2.5: draw framebuffer completeness (GL 4.6 §9.4.4 / §10.4). */
-    if (!mglValidateDrawFramebuffer(ctx))
-        return;
-
-    /* S3+S4+S5: resolve VAO once (avoids 2-3 redundant vao_table hash probes). */
-    VertexArray *cur_vao = mglGetSafeCurrentVAO(ctx, "mglDrawDispatchCore");
-    if (indexed && (!cur_vao || !cur_vao->element_array.buffer)) {
-        ERROR_RETURN(GL_INVALID_OPERATION);
-        return;
+    if (!have) {
+        *out_min_v = 0u;
+        *out_max_v = 0u;
+        return true;
     }
+    if (max_v > (int64_t)UINT32_MAX)
+        return false;
+    *out_min_v = (uint32_t)min_v;
+    *out_max_v = (uint32_t)max_v;
+    return true;
+}
+
+static bool mglStageClientVertexAttribs(GLMContext ctx,
+                                        VertexArray *vao,
+                                        const MGLDrawCommand *cmd,
+                                        bool indexed,
+                                        bool instanced,
+                                        MGLClientAttribRestore *restore)
+{
+    memset(restore, 0, sizeof(*restore));
+    if (!ctx || !ctx->is_es || !vao || vao->enabled_attribs == 0u || !cmd ||
+        cmd->count <= 0) {
+        return true;
+    }
+
+    uint32_t client_mask = 0u;
+    uint32_t em = (uint32_t)vao->enabled_attribs;
+    while (em != 0u) {
+        uint32_t i = (uint32_t)__builtin_ctz(em);
+        em &= em - 1u;
+        if (i < MAX_ATTRIBS &&
+            mglResolveVertexAttribBufferForDraw(vao, i) == NULL) {
+            client_mask |= (1u << i);
+        }
+    }
+    if (client_mask == 0u)
+        return true;
+
+    bool have_indexed_span = false;
+    uint32_t idx_min_v = 0u, idx_max_v = 0u;
+    size_t attrib_off[MAX_ATTRIBS];
+    size_t copy_start[MAX_ATTRIBS];
+    size_t copy_bytes[MAX_ATTRIBS];
+    GLsizei fetch_stride[MAX_ATTRIBS];
+    memset(attrib_off, 0, sizeof(attrib_off));
+    memset(copy_start, 0, sizeof(copy_start));
+    memset(copy_bytes, 0, sizeof(copy_bytes));
+    memset(fetch_stride, 0, sizeof(fetch_stride));
+
+    size_t total_bytes = 0u;
+    uint32_t cm = client_mask;
+    while (cm != 0u) {
+        uint32_t i = (uint32_t)__builtin_ctz(cm);
+        cm &= cm - 1u;
+        const VertexAttrib *a = &vao->attrib[i];
+        const uint8_t *client_ptr = (const uint8_t *)(uintptr_t)a->binding_offset;
+        if (!client_ptr)
+            return false;
+
+        GLsizei elem_size = mglVertexAttribElementByteSize(a->type, (GLint)a->size);
+        uint32_t bi = a->buffer_bindingindex;
+        GLsizei stride = (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS &&
+                          vao->bindings[bi].stride > 0)
+                             ? vao->bindings[bi].stride
+                             : (a->stride > 0 ? (GLsizei)a->stride : elem_size);
+        if (elem_size <= 0 || stride <= 0)
+            return false;
+
+        uint32_t divisor = (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS)
+                               ? vao->bindings[bi].divisor
+                               : a->divisor;
+        uint32_t first_elem = 0u;
+        uint32_t last_elem = 0u;
+        if (divisor > 0u) {
+            uint32_t inst = instanced ? (uint32_t)cmd->instanceCount : 1u;
+            if (inst == 0u)
+                return true;
+            first_elem = cmd->baseInstance / divisor;
+            last_elem = (cmd->baseInstance + inst - 1u) / divisor;
+        } else if (!indexed) {
+            first_elem = (cmd->first > 0) ? (uint32_t)cmd->first : 0u;
+            last_elem = first_elem + (uint32_t)cmd->count - 1u;
+        } else {
+            if (!have_indexed_span) {
+                if (!mglComputeIndexedVertexSpan(ctx, vao, cmd,
+                                                 &idx_min_v, &idx_max_v)) {
+                    return false;
+                }
+                have_indexed_span = true;
+            }
+            first_elem = idx_min_v;
+            last_elem = idx_max_v;
+        }
+
+        size_t cs = 0u, span_bytes = 0u, cb = 0u, slot_bytes = 0u;
+        if (__builtin_mul_overflow((size_t)first_elem, (size_t)stride, &cs) ||
+            __builtin_mul_overflow((size_t)(last_elem - first_elem),
+                                   (size_t)stride, &span_bytes) ||
+            __builtin_add_overflow(span_bytes, (size_t)elem_size, &cb) ||
+            __builtin_add_overflow(cs, cb, &slot_bytes)) {
+            return false;
+        }
+        size_t aligned_off = (total_bytes + 15u) & ~(size_t)15u;
+        if (aligned_off < total_bytes ||
+            __builtin_add_overflow(aligned_off, slot_bytes, &total_bytes)) {
+            return false;
+        }
+        attrib_off[i] = aligned_off;
+        copy_start[i] = cs;
+        copy_bytes[i] = cb;
+        fetch_stride[i] = stride;
+    }
+
+    if (total_bytes == 0u)
+        return false;
+
+    uint8_t *packed = (uint8_t *)calloc(1u, total_bytes);
+    if (!packed)
+        return false;
+
+    cm = client_mask;
+    while (cm != 0u) {
+        uint32_t i = (uint32_t)__builtin_ctz(cm);
+        cm &= cm - 1u;
+        const uint8_t *client_ptr =
+            (const uint8_t *)(uintptr_t)vao->attrib[i].binding_offset;
+        memcpy(packed + attrib_off[i] + copy_start[i],
+               client_ptr + copy_start[i], copy_bytes[i]);
+    }
+
+    /* Flush pending batched draws before overwriting the scratch VBO. */
+    if (ctx->fe_recorder)
+        mglRecorderFlush(ctx->fe_recorder);
+
+    if (ctx->client_vertex_array_buffer == 0u) {
+        mglCreateBuffers(ctx, 1, &ctx->client_vertex_array_buffer);
+        if (ctx->client_vertex_array_buffer == 0u) {
+            free(packed);
+            return false;
+        }
+    }
+    mglNamedBufferData(ctx, ctx->client_vertex_array_buffer,
+                       (GLsizeiptr)total_bytes, packed, GL_STREAM_DRAW);
+    free(packed);
+    if (ctx->errors.error != GL_NO_ERROR)
+        return false;
+
+    Buffer *scratch = findBuffer(ctx, ctx->client_vertex_array_buffer);
+    if (!scratch)
+        return false;
+
+    restore->vao = vao;
+    restore->orig_dirty_bits = vao->dirty_bits;
+    restore->patched_mask = client_mask;
+
+    cm = client_mask;
+    while (cm != 0u) {
+        uint32_t i = (uint32_t)__builtin_ctz(cm);
+        cm &= cm - 1u;
+        VertexAttrib *a = &vao->attrib[i];
+        uint32_t bi = a->buffer_bindingindex;
+        restore->orig_attrib_buf[i] = a->buffer;
+        restore->orig_attrib_off[i] = a->binding_offset;
+        restore->orig_attrib_bi[i] = bi;
+        a->buffer = scratch;
+        a->binding_offset = (GLintptr)attrib_off[i];
+        if (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS) {
+            if (!(restore->patched_binding_mask & (1u << bi))) {
+                restore->patched_binding_mask |= (1u << bi);
+                restore->orig_bind_buf[bi] = vao->bindings[bi].buffer;
+                restore->orig_bind_off[bi] = vao->bindings[bi].offset;
+                restore->orig_bind_stride[bi] = vao->bindings[bi].stride;
+            }
+            vao->bindings[bi].buffer = scratch;
+            vao->bindings[bi].offset = (GLintptr)attrib_off[i];
+            vao->bindings[bi].stride = fetch_stride[i];
+        }
+    }
+
+    vao->dirty_bits |= DIRTY_VAO_ATTRIB | DIRTY_VAO_BUFFER_BASE;
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
+    ctx->fe_sync_dirty_mask |= (1u << MGL_BLK_VERTEX_INPUT);
+    return true;
+}
+
+static void mglRestoreClientVertexAttribs(GLMContext ctx,
+                                          MGLClientAttribRestore *restore)
+{
+    if (!restore || restore->patched_mask == 0u || !restore->vao)
+        return;
+
+    VertexArray *vao = restore->vao;
+    uint32_t cm = restore->patched_mask;
+    while (cm != 0u) {
+        uint32_t i = (uint32_t)__builtin_ctz(cm);
+        cm &= cm - 1u;
+        vao->attrib[i].buffer = restore->orig_attrib_buf[i];
+        vao->attrib[i].binding_offset = restore->orig_attrib_off[i];
+        vao->attrib[i].buffer_bindingindex = restore->orig_attrib_bi[i];
+    }
+    uint32_t bm = restore->patched_binding_mask;
+    while (bm != 0u) {
+        uint32_t bi = (uint32_t)__builtin_ctz(bm);
+        bm &= bm - 1u;
+        vao->bindings[bi].buffer = restore->orig_bind_buf[bi];
+        vao->bindings[bi].offset = restore->orig_bind_off[bi];
+        vao->bindings[bi].stride = restore->orig_bind_stride[bi];
+    }
+    vao->dirty_bits = restore->orig_dirty_bits;
+    mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
+    ctx->fe_sync_dirty_mask |= (1u << MGL_BLK_VERTEX_INPUT);
+    restore->patched_mask = 0u;
+    restore->patched_binding_mask = 0u;
+    restore->vao = NULL;
+}
+
+static void mglDrawDispatchCoreBody(GLMContext ctx,
+                                    const MGLDrawCommand *cmd,
+                                    VertexArray *cur_vao,
+                                    bool indexed,
+                                    bool instanced)
+{
     if (!validate_vao_resolved(ctx, cur_vao, indexed)) {
         ERROR_RETURN(GL_INVALID_OPERATION);
         return;
@@ -2238,6 +2502,58 @@ static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
                                               hasProgram, hasVs,
                                               mglDrawFeErrorSink, ctx);
     }
+}
+
+static void mglDrawDispatchCore(GLMContext ctx, const MGLDrawCommand *cmd)
+{
+    const bool indexed   = mglCmdIsIndexed(cmd->type);
+    const bool instanced = mglCmdIsInstanced(cmd->type);
+
+    /* S1: mode validation */
+    if (!mglFeValidateDrawMode(ctx ? ctx->fe_state : NULL, (uint32_t)cmd->mode,
+                               mglDrawFeErrorSink, ctx)) {
+        return;
+    }
+
+    /* S2: parameter validation */
+    if (!indexed) {
+        if (!mglFeValidateDrawArraysParams(ctx ? ctx->fe_state : NULL,
+                                           cmd->first, cmd->count,
+                                           instanced ? cmd->instanceCount : 1,
+                                           mglDrawFeErrorSink, ctx)) {
+            return;
+        }
+    } else {
+        if (!mglFeValidateDrawElementsParams(ctx ? ctx->fe_state : NULL,
+                                             cmd->count,
+                                             instanced ? cmd->instanceCount : 1,
+                                             (uint32_t)cmd->indexType,
+                                             mglDrawFeErrorSink, ctx)) {
+            return;
+        }
+    }
+    if (cmd->count == 0) return;
+    if (instanced && cmd->instanceCount == 0) return;
+
+    /* S2.5: draw framebuffer completeness (GL 4.6 §9.4.4 / §10.4). */
+    if (!mglValidateDrawFramebuffer(ctx))
+        return;
+
+    /* S3+S4+S5: resolve VAO once (avoids 2-3 redundant vao_table hash probes). */
+    VertexArray *cur_vao = mglGetSafeCurrentVAO(ctx, "mglDrawDispatchCore");
+    if (indexed && (!cur_vao || !cur_vao->element_array.buffer)) {
+        ERROR_RETURN(GL_INVALID_OPERATION);
+        return;
+    }
+
+    MGLClientAttribRestore client_restore;
+    if (!mglStageClientVertexAttribs(ctx, cur_vao, cmd, indexed, instanced,
+                                     &client_restore)) {
+        ERROR_RETURN(GL_INVALID_OPERATION);
+        return;
+    }
+    mglDrawDispatchCoreBody(ctx, cmd, cur_vao, indexed, instanced);
+    mglRestoreClientVertexAttribs(ctx, &client_restore);
 }
 
 /* Front door for every non-indirect draw.  GL_QUADS is a compatibility-profile

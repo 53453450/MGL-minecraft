@@ -302,6 +302,9 @@ typedef struct GLMContextRec_t {
      * client-memory index pointer (no EBO bound).  Core GL forbids that,
      * but Khronos GL46 transform_feedback capture tests still pass one. */
     GLuint       client_element_array_buffer;
+    /* Scratch ARRAY_BUFFER used to stage client-memory vertex attributes
+     * when drawing on ES default VAO 0 (GLES 2.0/3.0 user pointers). */
+    GLuint       client_vertex_array_buffer;
 
     /* Private non-zero VAO bound at context creation so core-profile
      * EnableVertexAttribArray works for CTS cases that never Gen/Bind a

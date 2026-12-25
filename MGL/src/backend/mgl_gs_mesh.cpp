@@ -402,6 +402,44 @@ static void gsFillLocationMap(Program *gs, Program *vs, Program *tes, uint32_t l
     }
 }
 
+static void gsXfbTypeInfo(GLenum gl_type, uint32_t *cols_out, uint32_t *rows_out,
+                          uint32_t *comps_out, bool *is_double_out) {
+    uint32_t cols = 1u, rows = 1u, comps = 1u;
+    bool is_double = false;
+    switch (gl_type) {
+        case GL_DOUBLE: is_double = true; comps = 1u; break;
+        case GL_DOUBLE_VEC2: is_double = true; comps = 2u; break;
+        case GL_DOUBLE_VEC3: is_double = true; comps = 3u; break;
+        case GL_DOUBLE_VEC4: is_double = true; comps = 4u; break;
+        case GL_FLOAT_VEC2: case GL_INT_VEC2: case GL_UNSIGNED_INT_VEC2: case GL_BOOL_VEC2: comps = 2u; break;
+        case GL_FLOAT_VEC3: case GL_INT_VEC3: case GL_UNSIGNED_INT_VEC3: case GL_BOOL_VEC3: comps = 3u; break;
+        case GL_FLOAT_VEC4: case GL_INT_VEC4: case GL_UNSIGNED_INT_VEC4: case GL_BOOL_VEC4: comps = 4u; break;
+        case GL_FLOAT_MAT2: cols = 2u; rows = 2u; comps = 4u; break;
+        case GL_FLOAT_MAT3: cols = 3u; rows = 3u; comps = 9u; break;
+        case GL_FLOAT_MAT4: cols = 4u; rows = 4u; comps = 16u; break;
+        case GL_FLOAT_MAT2x3: cols = 2u; rows = 3u; comps = 6u; break;
+        case GL_FLOAT_MAT2x4: cols = 2u; rows = 4u; comps = 8u; break;
+        case GL_FLOAT_MAT3x2: cols = 3u; rows = 2u; comps = 6u; break;
+        case GL_FLOAT_MAT3x4: cols = 3u; rows = 4u; comps = 12u; break;
+        case GL_FLOAT_MAT4x2: cols = 4u; rows = 2u; comps = 8u; break;
+        case GL_FLOAT_MAT4x3: cols = 4u; rows = 3u; comps = 12u; break;
+        case GL_DOUBLE_MAT2: is_double = true; cols = 2u; rows = 2u; comps = 4u; break;
+        case GL_DOUBLE_MAT3: is_double = true; cols = 3u; rows = 3u; comps = 9u; break;
+        case GL_DOUBLE_MAT4: is_double = true; cols = 4u; rows = 4u; comps = 16u; break;
+        case GL_DOUBLE_MAT2x3: is_double = true; cols = 2u; rows = 3u; comps = 6u; break;
+        case GL_DOUBLE_MAT2x4: is_double = true; cols = 2u; rows = 4u; comps = 8u; break;
+        case GL_DOUBLE_MAT3x2: is_double = true; cols = 3u; rows = 2u; comps = 6u; break;
+        case GL_DOUBLE_MAT3x4: is_double = true; cols = 3u; rows = 4u; comps = 12u; break;
+        case GL_DOUBLE_MAT4x2: is_double = true; cols = 4u; rows = 2u; comps = 8u; break;
+        case GL_DOUBLE_MAT4x3: is_double = true; cols = 4u; rows = 3u; comps = 12u; break;
+        default: break;
+    }
+    if (cols_out) *cols_out = cols;
+    if (rows_out) *rows_out = rows;
+    if (comps_out) *comps_out = comps;
+    if (is_double_out) *is_double_out = is_double;
+}
+
 static uint32_t gsFillXfbScatterParams(Program *gs, MGLAIRGSXFBScatterParams *out) {
     std::memset(out, 0, sizeof(*out));
     for (uint32_t b = 0u; b < MGL_AIR_GS_MAX_STREAMS; ++b) {
@@ -466,10 +504,50 @@ static uint32_t gsFillXfbScatterParams(Program *gs, MGLAIRGSXFBScatterParams *ou
                     GLuint elem = 0u;
                     GLboolean isElem = GL_FALSE;
                     if (!mglTransformFeedbackArrayElement(name, &isElem, &elem)) continue;
+                    uint32_t cols = 1u, rows = 1u, comps = 1u;
+                    bool isDouble = false;
+                    gsXfbTypeInfo(gsOut->gl_type, &cols, &rows, &comps, &isDouble);
                     GLuint loc = UINT32_MAX;
-                    if (isElem && gsOut->is_array) loc = gsOut->location + elem;
-                    else if (!isElem) loc = gsOut->location;
-                    else continue;
+                    uint32_t arrCount = 1u;
+                    if (isElem && gsOut->is_array) {
+                        loc = gsOut->location + elem * (cols > 1u ? cols : 1u);
+                    } else if (!isElem) {
+                        loc = gsOut->location;
+                        if (gsOut->is_array && gsOut->gl_array_size > 0) {
+                            arrCount = (uint32_t)gsOut->gl_array_size;
+                        }
+                    } else {
+                        continue;
+                    }
+                    const uint32_t elemByteUnit = isDouble ? 8u : 4u;
+                    if (cols > 1u) {
+                        for (uint32_t ae = 0u; ae < arrCount; ++ae) {
+                            for (uint32_t c = 0u; c < cols; ++c) {
+                                if (fieldCount >= MGL_AIR_GS_XFB_MAX_FIELDS) break;
+                                MGLAIRGSXFBFieldDesc *fd = &out->fields[fieldCount++];
+                                fd->buffer_index = plan->buffer_index;
+                                fd->src_offset = MGL_AIR_PER_VERTEX_STRIDE +
+                                                 (loc + ae * cols + c) * 16u;
+                                fd->dst_offset = plan->component_offset * 4u +
+                                                 (ae * cols + c) * rows * elemByteUnit;
+                                fd->byte_count = rows * 4u;
+                            }
+                        }
+                        continue;
+                    }
+                    if (isDouble || arrCount > 1u) {
+                        for (uint32_t ae = 0u; ae < arrCount; ++ae) {
+                            if (fieldCount >= MGL_AIR_GS_XFB_MAX_FIELDS) break;
+                            MGLAIRGSXFBFieldDesc *fd = &out->fields[fieldCount++];
+                            fd->buffer_index = plan->buffer_index;
+                            fd->src_offset = MGL_AIR_PER_VERTEX_STRIDE +
+                                             (loc + ae) * 16u;
+                            fd->dst_offset = plan->component_offset * 4u +
+                                             ae * comps * elemByteUnit;
+                            fd->byte_count = comps * 4u;
+                        }
+                        continue;
+                    }
                     srcOffset = MGL_AIR_PER_VERTEX_STRIDE + loc * 16u;
                 }
             }
@@ -1048,13 +1126,14 @@ extern "C" int mglRenderExecuteGeneralGs(
 
             /* Preserve uncovered gl_SkipComponents bytes from destination buffer. */
             std::vector<uint8_t> covered(stride, 0u);
-            for (uint32_t f = 0u; f < scatterParams.field_count; ++f) {
-                if (scatterParams.fields[f].buffer_index != b) continue;
-                for (uint32_t k = 0u;
-                     k < scatterParams.fields[f].byte_count &&
-                     scatterParams.fields[f].dst_offset + k < stride;
-                     ++k) {
-                    covered[scatterParams.fields[f].dst_offset + k] = 1u;
+            for (GLsizei vi = 0; vi < gs->transform_feedback_varying_count; ++vi) {
+                const MGLTransformFeedbackVaryingPlan *pl = &gs->transform_feedback_layout[vi];
+                if (pl->buffer_index != b || pl->stream < 0 || pl->component_count == 0u)
+                    continue;
+                const uint32_t off = pl->component_offset * 4u;
+                const uint32_t bytes = pl->component_count * 4u;
+                for (uint32_t k = 0u; k < bytes && off + k < stride; ++k) {
+                    covered[off + k] = 1u;
                 }
             }
             const uint8_t *existing = nullptr;

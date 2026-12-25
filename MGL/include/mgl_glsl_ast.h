@@ -463,6 +463,21 @@ typedef struct MGLTranslationUnit {
      * (the layout qualifiers are rejected), 1 = enable/require/warn,
      * 2 = disable. */
     uint32_t ext_blend_equation_advanced;
+    /* Keyword-unlocking #extension flags (GLSL 1.10–4.60 / ES 1.00–3.20). */
+    uint32_t ext_gpu_shader_int64;
+    uint32_t ext_gpu_shader_fp64;
+    uint32_t ext_shader_subroutine;
+    uint32_t ext_tessellation_shader;
+    uint32_t ext_gpu_shader5;
+    uint32_t ext_shader_image_load_store;
+    uint32_t ext_shader_atomic_counters;
+    uint32_t ext_shader_storage_buffer_object;
+    uint32_t ext_texture_cube_map_array;
+    uint32_t ext_texture_buffer_object;
+    uint32_t ext_texture_rectangle;
+    uint32_t ext_explicit_attrib_location;
+    /* 1 if #extension GL_AMD_shader_trinary_minmax : enable/require/warn. */
+    uint32_t ext_amd_shader_trinary_minmax;
     MGLDecl **decls;
     uint32_t decl_count;
     /* GLSL 4.0 subroutine metadata, filled by the parser (see above). */

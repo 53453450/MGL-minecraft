@@ -113,6 +113,10 @@ typedef struct Sema {
     struct AoaPartial *aoa_partials;
     uint32_t aoa_partial_count;
     uint32_t aoa_partial_cap;
+    /* GLSL 1.30–4.60 §7.1: gl_ClipVertex and gl_ClipDistance are mutually
+     * exclusive static writes in a vertex shader. */
+    int writes_clip_vertex;
+    int writes_clip_distance;
     /* Set while type-checking the object of a `.length` member access: a
      * subroutine uniform's only legal non-call use is `.length()` on an
      * arrayed uniform (GLSL 4.60 §6.1.2; CTS NegativeTest9 rejects plain
@@ -398,67 +402,101 @@ static Sym *symtab_lookup_local(SymTab *t, const char *name)
     return NULL;
 }
 
-/* GLSL 4.60 §3.7: keywords and reserved words are not identifiers. */
-static int reserved_ident_cmp(const void *a, const void *b)
+/* GLSL §3.6/§3.7: keywords, reserved words, and user-declared "gl_" names
+ * (except legitimate global built-in redeclarations and legacy-compat injected
+ * globals) are not valid user identifiers. */
+static int is_allowed_gl_builtin_redecl(const char *n)
 {
-    const char *const *sa = (const char *const *)a;
-    const char *const *sb = (const char *const *)b;
-    return strcmp(*sa, *sb);
-}
-
-static int ident_is_keyword_or_reserved(const char *n)
-{
-    static const char *const words[] = {
-        "active", "asm", "atomic_uint", "attribute", "bool",
-        "break", "buffer", "bvec2", "bvec3", "bvec4",
-        "case", "cast", "centroid", "class", "coherent",
-        "common", "const", "continue", "default", "discard",
-        "dmat2", "dmat2x2", "dmat2x3", "dmat2x4", "dmat3",
-        "dmat3x2", "dmat3x3", "dmat3x4", "dmat4", "dmat4x2",
-        "dmat4x3", "dmat4x4", "do", "double", "dvec2",
-        "dvec3", "dvec4", "else", "enum", "extern",
-        "external", "false", "filter", "fixed", "flat",
-        "float", "for", "fvec2", "fvec3", "fvec4",
-        "goto", "half", "highp", "hvec2", "hvec3",
-        "hvec4", "if", "iimage1D", "iimage1DArray", "iimage2D",
-        "iimage2DArray", "iimage2DMS", "iimage2DMSArray", "iimage2DRect", "iimage3D",
-        "iimageBuffer", "iimageCube", "iimageCubeArray", "image1D", "image1DArray",
-        "image2D", "image2DArray", "image2DMS", "image2DMSArray", "image2DRect",
-        "image3D", "imageBuffer", "imageCube", "imageCubeArray", "in",
-        "inline", "inout", "input", "int", "interface",
-        "invariant", "isampler1D", "isampler1DArray", "isampler2D", "isampler2DArray",
-        "isampler2DMS", "isampler2DMSArray", "isampler2DRect", "isampler3D", "isamplerBuffer",
-        "isamplerCube", "isamplerCubeArray", "ivec2", "ivec3", "ivec4",
-        "layout", "long", "lowp", "mat2", "mat2x2",
-        "mat2x3", "mat2x4", "mat3", "mat3x2", "mat3x3",
-        "mat3x4", "mat4", "mat4x2", "mat4x3", "mat4x4",
-        "mediump", "namespace", "noinline", "noperspective", "out",
-        "output", "partition", "patch", "precise", "precision",
-        "public", "readonly", "resource", "restrict", "return",
-        "sample", "sampler1D", "sampler1DArray", "sampler1DArrayShadow", "sampler1DShadow",
-        "sampler2D", "sampler2DArray", "sampler2DArrayShadow", "sampler2DMS", "sampler2DMSArray",
-        "sampler2DRect", "sampler2DRectShadow", "sampler2DShadow", "sampler3D", "sampler3DRect",
-        "samplerBuffer", "samplerCube", "samplerCubeArray", "samplerCubeArrayShadow", "samplerCubeShadow",
-        "shared", "short", "sizeof", "smooth", "static",
-        "struct", "subroutine", "superp", "switch", "template",
-        "this", "true", "typedef", "uimage1D", "uimage1DArray",
-        "uimage2D", "uimage2DArray", "uimage2DMS", "uimage2DMSArray", "uimage2DRect",
-        "uimage3D", "uimageBuffer", "uimageCube", "uimageCubeArray", "uint",
-        "uniform", "union", "unsigned", "usampler1D", "usampler1DArray",
-        "usampler2D", "usampler2DArray", "usampler2DMS", "usampler2DMSArray", "usampler2DRect",
-        "usampler3D", "usamplerBuffer", "usamplerCube", "usamplerCubeArray", "using",
-        "uvec2", "uvec3", "uvec4", "varying", "vec2",
-        "vec3", "vec4", "void", "volatile", "while",
-        "writeonly",
+    static const char *const kExact[] = {
+        "gl_BackColor",
+        "gl_BackSecondaryColor",
+        "gl_ClipDistance",
+        "gl_ClipVertex",
+        "gl_Color",
+        "gl_CullDistance",
+        "gl_Fog",
+        "gl_FogCoord",
+        "gl_FogFragCoord",
+        "gl_FogParameters",
+        "gl_FragColor",
+        "gl_FragCoord",
+        "gl_FragData",
+        "gl_FragDepth",
+        "gl_FrontColor",
+        "gl_FrontFacing",
+        "gl_FrontSecondaryColor",
+        "gl_InvocationID",
+        "gl_Layer",
+        "gl_MultiTexCoord0",
+        "gl_MultiTexCoord1",
+        "gl_MultiTexCoord2",
+        "gl_MultiTexCoord3",
+        "gl_MultiTexCoord4",
+        "gl_MultiTexCoord5",
+        "gl_MultiTexCoord6",
+        "gl_MultiTexCoord7",
+        "gl_Normal",
+        "gl_NormalMatrix",
+        "gl_NormalScale",
+        "gl_PerVertex",
+        "gl_PointCoord",
+        "gl_PointSize",
+        "gl_Position",
+        "gl_PrimitiveID",
+        "gl_SampleMask",
+        "gl_SecondaryColor",
+        "gl_TessLevelInner",
+        "gl_TessLevelOuter",
+        "gl_TexCoord",
+        "gl_Vertex",
+        "gl_ViewportIndex",
+        "gl_in",
+        "gl_out",
     };
-    if (!n || !n[0]) return 0;
-    return bsearch(&n, words, sizeof(words) / sizeof(words[0]),
-                   sizeof(words[0]), reserved_ident_cmp) != NULL;
+    static const char *const kPrefixes[] = {
+        "gl_BackLightModelProduct",
+        "gl_BackLightProduct",
+        "gl_BackMaterial",
+        "gl_ClipPlane",
+        "gl_DepthRange",
+        "gl_EyePlane",
+        "gl_FrontLightModelProduct",
+        "gl_FrontLightProduct",
+        "gl_FrontMaterial",
+        "gl_LightModel",
+        "gl_LightSource",
+        "gl_Max",
+        "gl_ModelView",
+        "gl_ObjectPlane",
+        "gl_Point",
+        "gl_Projection",
+        "gl_TextureEnvColor",
+        "gl_TextureMatrix",
+    };
+    for (size_t i = 0; i < sizeof(kExact) / sizeof(kExact[0]); i++) {
+        if (strcmp(n, kExact[i]) == 0)
+            return 1;
+    }
+    for (size_t i = 0; i < sizeof(kPrefixes) / sizeof(kPrefixes[0]); i++) {
+        size_t pl = strlen(kPrefixes[i]);
+        if (strncmp(n, kPrefixes[i], pl) == 0)
+            return 1;
+    }
+    return 0;
 }
 
-static void check_user_ident(Sema *s, uint32_t line, const char *n)
+static void check_user_ident(Sema *s, uint32_t line, const char *n,
+                             int allow_gl_builtin)
 {
-    if (ident_is_keyword_or_reserved(n)) {
+    if (!n || !n[0])
+        return;
+    if (mglGLSLClassifyWord(s ? s->tu : NULL, n, strlen(n)) !=
+        MGL_GLSL_WORD_IDENT) {
+        sema_error(s, line, "illegal use of reserved identifier '%s'", n);
+        return;
+    }
+    if (strncmp(n, "gl_", 3) == 0 &&
+        (!allow_gl_builtin || !is_allowed_gl_builtin_redecl(n))) {
         sema_error(s, line, "illegal use of reserved identifier '%s'", n);
     }
 }
@@ -771,7 +809,8 @@ static int aoa_shape_equal(const MGLIRType *a, const MGLIRType *b)
 static MGLIRType *resolve_type_spec(Sema *s, SymTab *tab, const MGLTypeSpec *ts);
 static MGLIRType *resolve_decl_type(Sema *s, SymTab *tab, const MGLDecl *d);
 static MGLIRType *subroutine_uniform_call_type(Sema *s, SymTab *tab, const char *name);
-static int builtin_type_spec(const char *name, MGLTypeSpec *ts);
+static int builtin_type_spec(const MGLTranslationUnit *tu, const char *name,
+                             MGLTypeSpec *ts);
 
 /* GLSL 4.0: `g(args)` with g a subroutine uniform dispatches over the
  * implementations of its type; the expression's type is the signature's
@@ -1884,6 +1923,15 @@ typedef enum {
     BI_ARG_UVEC2,     /* uvec2 */
     BI_ARG_UVEC4,     /* uvec4 */
     BI_ARG_DOUBLE,    /* scalar double (i64 bit payload on AGX) */
+    BI_ARG_GEND,      /* double genType: double/dvec2/dvec3/dvec4 */
+    BI_ARG_OUT_GEND,  /* out double genType (exact match only) */
+    BI_ARG_DVEC2,     /* dvec2 */
+    BI_ARG_DVEC3,     /* dvec3 */
+    BI_ARG_DVEC4,     /* dvec4 */
+    BI_ARG_DMAT2,     /* dmat2 */
+    BI_ARG_DMAT3,     /* dmat3 */
+    BI_ARG_DMAT4,     /* dmat4 */
+    BI_ARG_MATD,      /* any double matrix (incl. non-square) */
     BI_ARG_ATOMIC,    /* atomic_uint */
     BI_ARG_BVEC,      /* bool/bvec2/3/4 */
     BI_ARG_OUT_GENI,  /* out int/uint genType (lvalue; same match as GENI) */
@@ -1917,6 +1965,15 @@ typedef enum {
     BI_RET_IVEC3,   /* ivec3 */
     BI_RET_UVEC2,   /* uvec2 */
     BI_RET_DOUBLE,  /* scalar double (i64 bit payload on AGX) */
+    BI_RET_GEND,    /* double genType matching the gen args */
+    BI_RET_DVEC3,   /* dvec3 */
+    BI_RET_DMAT2,   /* dmat2 */
+    BI_RET_DMAT3,   /* dmat3 */
+    BI_RET_DMAT4,   /* dmat4 */
+    BI_RET_MATD,    /* double matrix matching arg0 */
+    BI_RET_TRANSPOSE_D, /* double matrix with rows/cols swapped from arg0 */
+    BI_RET_OUTER_F, /* matCxR float from (vecR, vecC) */
+    BI_RET_OUTER_D, /* matCxR double from (dvecR, dvecC) */
     BI_RET_SAMP,    /* texture fetch: vec4/ivec4/uvec4 per sampler storage */
     BI_RET_MAT2,    /* mat2 */
     BI_RET_MAT3,    /* mat3 */
@@ -2252,28 +2309,38 @@ static const BiFn kBuiltins[] = {
     { "textureSize", 2, { BI_ARG_S3D,   BI_ARG_FLOAT }, BI_RET_IVEC3 },
     { "textureSize", 2, { BI_ARG_SCUBE, BI_ARG_FLOAT }, BI_RET_IVEC2 },
     { "normalize", 1, { BI_ARG_GENF }, BI_RET_GENF },
+    { "normalize", 1, { BI_ARG_GEND }, BI_RET_GEND },
     { "length",    1, { BI_ARG_GENF }, BI_RET_FLOAT },
+    { "length",    1, { BI_ARG_GEND }, BI_RET_DOUBLE },
     { "distance",  2, { BI_ARG_GENF, BI_ARG_GENF }, BI_RET_FLOAT },
+    { "distance",  2, { BI_ARG_GEND, BI_ARG_GEND }, BI_RET_DOUBLE },
     { "dot",       2, { BI_ARG_GENF, BI_ARG_GENF }, BI_RET_FLOAT },
+    { "dot",       2, { BI_ARG_GEND, BI_ARG_GEND }, BI_RET_DOUBLE },
     { "floatBitsToInt", 1, { BI_ARG_GENF }, BI_RET_SGENI },
     { "floatBitsToUint", 1, { BI_ARG_GENF }, BI_RET_UGENI },
     { "intBitsToFloat", 1, { BI_ARG_GENI }, BI_RET_GENF },
     { "uintBitsToFloat", 1, { BI_ARG_GENI }, BI_RET_GENF },
     { "abs",       1, { BI_ARG_GENI }, BI_RET_GENI },
     { "abs",       1, { BI_ARG_GENF }, BI_RET_GENF },
-    { "abs",       1, { BI_ARG_DOUBLE }, BI_RET_DOUBLE },
+    { "abs",       1, { BI_ARG_GEND }, BI_RET_GEND },
     { "lessThanEqual", 2, { BI_ARG_GENF, BI_ARG_GENF }, BI_RET_BVEC },
     { "lessThanEqual", 2, { BI_ARG_GENI, BI_ARG_GENI }, BI_RET_BVEC },
+    { "lessThanEqual", 2, { BI_ARG_GEND, BI_ARG_GEND }, BI_RET_BVEC },
     { "lessThan", 2, { BI_ARG_GENF, BI_ARG_GENF }, BI_RET_BVEC },
     { "lessThan", 2, { BI_ARG_GENI, BI_ARG_GENI }, BI_RET_BVEC },
+    { "lessThan", 2, { BI_ARG_GEND, BI_ARG_GEND }, BI_RET_BVEC },
     { "greaterThan", 2, { BI_ARG_GENF, BI_ARG_GENF }, BI_RET_BVEC },
     { "greaterThan", 2, { BI_ARG_GENI, BI_ARG_GENI }, BI_RET_BVEC },
+    { "greaterThan", 2, { BI_ARG_GEND, BI_ARG_GEND }, BI_RET_BVEC },
     { "greaterThanEqual", 2, { BI_ARG_GENF, BI_ARG_GENF }, BI_RET_BVEC },
     { "greaterThanEqual", 2, { BI_ARG_GENI, BI_ARG_GENI }, BI_RET_BVEC },
+    { "greaterThanEqual", 2, { BI_ARG_GEND, BI_ARG_GEND }, BI_RET_BVEC },
     { "equal", 2, { BI_ARG_GENF, BI_ARG_GENF }, BI_RET_BVEC },
     { "equal", 2, { BI_ARG_GENI, BI_ARG_GENI }, BI_RET_BVEC },
+    { "equal", 2, { BI_ARG_GEND, BI_ARG_GEND }, BI_RET_BVEC },
     { "notEqual", 2, { BI_ARG_GENF, BI_ARG_GENF }, BI_RET_BVEC },
     { "notEqual", 2, { BI_ARG_GENI, BI_ARG_GENI }, BI_RET_BVEC },
+    { "notEqual", 2, { BI_ARG_GEND, BI_ARG_GEND }, BI_RET_BVEC },
     { "all",       1, { BI_ARG_BVEC }, BI_RET_BOOL },
     { "any",       1, { BI_ARG_BVEC }, BI_RET_BOOL },
     { "not",       1, { BI_ARG_BVEC }, BI_RET_BVEC },
@@ -2281,22 +2348,36 @@ static const BiFn kBuiltins[] = {
     { "min",       2, { BI_ARG_GENI, BI_ARG_INT }, BI_RET_GENI },
     { "min",       2, { BI_ARG_GENF, BI_ARG_GENF }, BI_RET_GENF },
     { "min",       2, { BI_ARG_GENF, BI_ARG_FLOAT }, BI_RET_GENF },
-    { "min",       2, { BI_ARG_DOUBLE, BI_ARG_DOUBLE }, BI_RET_DOUBLE },
+    { "min",       2, { BI_ARG_GEND, BI_ARG_GEND }, BI_RET_GEND },
+    { "min",       2, { BI_ARG_GEND, BI_ARG_DOUBLE }, BI_RET_GEND },
     { "max",       2, { BI_ARG_GENI, BI_ARG_GENI }, BI_RET_GENI },
     { "max",       2, { BI_ARG_GENI, BI_ARG_INT }, BI_RET_GENI },
     { "max",       2, { BI_ARG_GENF, BI_ARG_GENF }, BI_RET_GENF },
     { "max",       2, { BI_ARG_GENF, BI_ARG_FLOAT }, BI_RET_GENF },
-    { "max",       2, { BI_ARG_DOUBLE, BI_ARG_DOUBLE }, BI_RET_DOUBLE },
+    { "max",       2, { BI_ARG_GEND, BI_ARG_GEND }, BI_RET_GEND },
+    { "max",       2, { BI_ARG_GEND, BI_ARG_DOUBLE }, BI_RET_GEND },
+    { "min3",      3, { BI_ARG_GENI, BI_ARG_GENI, BI_ARG_GENI }, BI_RET_GENI },
+    { "min3",      3, { BI_ARG_GENF, BI_ARG_GENF, BI_ARG_GENF }, BI_RET_GENF },
+    { "max3",      3, { BI_ARG_GENI, BI_ARG_GENI, BI_ARG_GENI }, BI_RET_GENI },
+    { "max3",      3, { BI_ARG_GENF, BI_ARG_GENF, BI_ARG_GENF }, BI_RET_GENF },
+    { "mid3",      3, { BI_ARG_GENI, BI_ARG_GENI, BI_ARG_GENI }, BI_RET_GENI },
+    { "mid3",      3, { BI_ARG_GENF, BI_ARG_GENF, BI_ARG_GENF }, BI_RET_GENF },
     { "clamp",     3, { BI_ARG_GENI, BI_ARG_GENI, BI_ARG_GENI }, BI_RET_GENI },
     { "clamp",     3, { BI_ARG_GENI, BI_ARG_INT, BI_ARG_INT }, BI_RET_GENI },
     { "clamp",     3, { BI_ARG_GENF, BI_ARG_GENF, BI_ARG_GENF }, BI_RET_GENF },
     { "clamp",     3, { BI_ARG_GENF, BI_ARG_FLOAT, BI_ARG_FLOAT }, BI_RET_GENF },
+    { "clamp",     3, { BI_ARG_GEND, BI_ARG_GEND, BI_ARG_GEND }, BI_RET_GEND },
+    { "clamp",     3, { BI_ARG_GEND, BI_ARG_DOUBLE, BI_ARG_DOUBLE }, BI_RET_GEND },
     { "mix",       3, { BI_ARG_GENF, BI_ARG_GENF, BI_ARG_GENF }, BI_RET_GENF },
     { "mix",       3, { BI_ARG_GENF, BI_ARG_GENF, BI_ARG_FLOAT }, BI_RET_GENF },
     { "mix",       3, { BI_ARG_GENI, BI_ARG_GENI, BI_ARG_BVEC }, BI_RET_GENI },
     { "mix",       3, { BI_ARG_BVEC, BI_ARG_BVEC, BI_ARG_BVEC }, BI_RET_BVEC },
     { "mix",       3, { BI_ARG_GENF, BI_ARG_GENF, BI_ARG_BVEC }, BI_RET_GENF },
+    { "mix",       3, { BI_ARG_GEND, BI_ARG_GEND, BI_ARG_GEND }, BI_RET_GEND },
+    { "mix",       3, { BI_ARG_GEND, BI_ARG_GEND, BI_ARG_DOUBLE }, BI_RET_GEND },
+    { "mix",       3, { BI_ARG_GEND, BI_ARG_GEND, BI_ARG_BVEC }, BI_RET_GEND },
     { "fma",       3, { BI_ARG_GENF, BI_ARG_GENF, BI_ARG_GENF }, BI_RET_GENF },
+    { "fma",       3, { BI_ARG_GEND, BI_ARG_GEND, BI_ARG_GEND }, BI_RET_GEND },
     /* trigonometric */
     { "sin",  1, { BI_ARG_GENF }, BI_RET_GENF },
     { "cos",  1, { BI_ARG_GENF }, BI_RET_GENF },
@@ -2314,32 +2395,43 @@ static const BiFn kBuiltins[] = {
     { "log2", 1, { BI_ARG_GENF }, BI_RET_GENF },
     { "pow",  2, { BI_ARG_GENF, BI_ARG_GENF }, BI_RET_GENF },
     { "sqrt", 1, { BI_ARG_GENF }, BI_RET_GENF },
+    { "sqrt", 1, { BI_ARG_GEND }, BI_RET_GEND },
     { "inversesqrt", 1, { BI_ARG_GENF }, BI_RET_GENF },
+    { "inversesqrt", 1, { BI_ARG_GEND }, BI_RET_GEND },
     /* common */
     { "floor",     1, { BI_ARG_GENF }, BI_RET_GENF },
-    { "floor",     1, { BI_ARG_DOUBLE }, BI_RET_DOUBLE },
+    { "floor",     1, { BI_ARG_GEND }, BI_RET_GEND },
     { "ceil",      1, { BI_ARG_GENF }, BI_RET_GENF },
-    { "ceil",      1, { BI_ARG_DOUBLE }, BI_RET_DOUBLE },
+    { "ceil",      1, { BI_ARG_GEND }, BI_RET_GEND },
     { "trunc",     1, { BI_ARG_GENF }, BI_RET_GENF },
-    { "trunc",     1, { BI_ARG_DOUBLE }, BI_RET_DOUBLE },
+    { "trunc",     1, { BI_ARG_GEND }, BI_RET_GEND },
     { "round",     1, { BI_ARG_GENF }, BI_RET_GENF },
-    { "round",     1, { BI_ARG_DOUBLE }, BI_RET_DOUBLE },
+    { "round",     1, { BI_ARG_GEND }, BI_RET_GEND },
     { "roundEven", 1, { BI_ARG_GENF }, BI_RET_GENF },
-    { "roundEven", 1, { BI_ARG_DOUBLE }, BI_RET_DOUBLE },
+    { "roundEven", 1, { BI_ARG_GEND }, BI_RET_GEND },
     { "fract",     1, { BI_ARG_GENF }, BI_RET_GENF },
-    { "fract",     1, { BI_ARG_DOUBLE }, BI_RET_DOUBLE },
+    { "fract",     1, { BI_ARG_GEND }, BI_RET_GEND },
     { "sign",      1, { BI_ARG_GENF }, BI_RET_GENF },
-    { "sign",      1, { BI_ARG_DOUBLE }, BI_RET_DOUBLE },
+    { "sign",      1, { BI_ARG_GEND }, BI_RET_GEND },
     { "mod",       2, { BI_ARG_GENF, BI_ARG_GENF }, BI_RET_GENF },
     { "mod",       2, { BI_ARG_GENF, BI_ARG_FLOAT }, BI_RET_GENF },
+    { "mod",       2, { BI_ARG_GEND, BI_ARG_GEND }, BI_RET_GEND },
+    { "mod",       2, { BI_ARG_GEND, BI_ARG_DOUBLE }, BI_RET_GEND },
     { "step",      2, { BI_ARG_GENF, BI_ARG_GENF }, BI_RET_GENF },
     { "step",      2, { BI_ARG_FLOAT, BI_ARG_GENF }, BI_RET_GENF },
+    { "step",      2, { BI_ARG_GEND, BI_ARG_GEND }, BI_RET_GEND },
+    { "step",      2, { BI_ARG_DOUBLE, BI_ARG_GEND }, BI_RET_GEND },
     { "smoothstep", 3, { BI_ARG_GENF, BI_ARG_GENF, BI_ARG_GENF }, BI_RET_GENF },
     { "smoothstep", 3, { BI_ARG_FLOAT, BI_ARG_FLOAT, BI_ARG_GENF }, BI_RET_GENF },
+    { "smoothstep", 3, { BI_ARG_GEND, BI_ARG_GEND, BI_ARG_GEND }, BI_RET_GEND },
+    { "smoothstep", 3, { BI_ARG_DOUBLE, BI_ARG_DOUBLE, BI_ARG_GEND }, BI_RET_GEND },
     /* geometric */
     { "reflect",    2, { BI_ARG_GENF, BI_ARG_GENF }, BI_RET_GENF },
+    { "reflect",    2, { BI_ARG_GEND, BI_ARG_GEND }, BI_RET_GEND },
     { "refract",    3, { BI_ARG_GENF, BI_ARG_GENF, BI_ARG_FLOAT }, BI_RET_GENF },
+    { "refract",    3, { BI_ARG_GEND, BI_ARG_GEND, BI_ARG_DOUBLE }, BI_RET_GEND },
     { "faceforward", 3, { BI_ARG_GENF, BI_ARG_GENF, BI_ARG_GENF }, BI_RET_GENF },
+    { "faceforward", 3, { BI_ARG_GEND, BI_ARG_GEND, BI_ARG_GEND }, BI_RET_GEND },
     /* angle conversion */
     { "radians", 1, { BI_ARG_GENF }, BI_RET_GENF },
     { "degrees", 1, { BI_ARG_GENF }, BI_RET_GENF },
@@ -2348,21 +2440,51 @@ static const BiFn kBuiltins[] = {
     { "transpose", 1, { BI_ARG_MAT3 }, BI_RET_MAT3 },
     { "transpose", 1, { BI_ARG_MAT4 }, BI_RET_MAT4 },
     { "transpose", 1, { BI_ARG_MATF }, BI_RET_TRANSPOSE },
+    { "transpose", 1, { BI_ARG_DMAT2 }, BI_RET_DMAT2 },
+    { "transpose", 1, { BI_ARG_DMAT3 }, BI_RET_DMAT3 },
+    { "transpose", 1, { BI_ARG_DMAT4 }, BI_RET_DMAT4 },
+    { "transpose", 1, { BI_ARG_MATD }, BI_RET_TRANSPOSE_D },
     { "matrixCompMult", 2, { BI_ARG_MAT2, BI_ARG_MAT2 }, BI_RET_MAT2 },
     { "matrixCompMult", 2, { BI_ARG_MAT3, BI_ARG_MAT3 }, BI_RET_MAT3 },
     { "matrixCompMult", 2, { BI_ARG_MAT4, BI_ARG_MAT4 }, BI_RET_MAT4 },
     { "matrixCompMult", 2, { BI_ARG_MATF, BI_ARG_MATF }, BI_RET_MATF },
+    { "matrixCompMult", 2, { BI_ARG_DMAT2, BI_ARG_DMAT2 }, BI_RET_DMAT2 },
+    { "matrixCompMult", 2, { BI_ARG_DMAT3, BI_ARG_DMAT3 }, BI_RET_DMAT3 },
+    { "matrixCompMult", 2, { BI_ARG_DMAT4, BI_ARG_DMAT4 }, BI_RET_DMAT4 },
+    { "matrixCompMult", 2, { BI_ARG_MATD, BI_ARG_MATD }, BI_RET_MATD },
     { "determinant", 1, { BI_ARG_MAT2 }, BI_RET_FLOAT },
     { "determinant", 1, { BI_ARG_MAT3 }, BI_RET_FLOAT },
     { "determinant", 1, { BI_ARG_MAT4 }, BI_RET_FLOAT },
+    { "determinant", 1, { BI_ARG_DMAT2 }, BI_RET_DOUBLE },
+    { "determinant", 1, { BI_ARG_DMAT3 }, BI_RET_DOUBLE },
+    { "determinant", 1, { BI_ARG_DMAT4 }, BI_RET_DOUBLE },
     { "inverse", 1, { BI_ARG_MAT2 }, BI_RET_MAT2 },
     { "inverse", 1, { BI_ARG_MAT3 }, BI_RET_MAT3 },
     { "inverse", 1, { BI_ARG_MAT4 }, BI_RET_MAT4 },
+    { "inverse", 1, { BI_ARG_DMAT2 }, BI_RET_DMAT2 },
+    { "inverse", 1, { BI_ARG_DMAT3 }, BI_RET_DMAT3 },
+    { "inverse", 1, { BI_ARG_DMAT4 }, BI_RET_DMAT4 },
     { "outerProduct", 2, { BI_ARG_VEC2, BI_ARG_VEC2 }, BI_RET_MAT2 },
     { "outerProduct", 2, { BI_ARG_VEC3, BI_ARG_VEC3 }, BI_RET_MAT3 },
     { "outerProduct", 2, { BI_ARG_VEC4, BI_ARG_VEC4 }, BI_RET_MAT4 },
+    { "outerProduct", 2, { BI_ARG_VEC2, BI_ARG_VEC3 }, BI_RET_OUTER_F },
+    { "outerProduct", 2, { BI_ARG_VEC2, BI_ARG_VEC4 }, BI_RET_OUTER_F },
+    { "outerProduct", 2, { BI_ARG_VEC3, BI_ARG_VEC2 }, BI_RET_OUTER_F },
+    { "outerProduct", 2, { BI_ARG_VEC3, BI_ARG_VEC4 }, BI_RET_OUTER_F },
+    { "outerProduct", 2, { BI_ARG_VEC4, BI_ARG_VEC2 }, BI_RET_OUTER_F },
+    { "outerProduct", 2, { BI_ARG_VEC4, BI_ARG_VEC3 }, BI_RET_OUTER_F },
+    { "outerProduct", 2, { BI_ARG_DVEC2, BI_ARG_DVEC2 }, BI_RET_OUTER_D },
+    { "outerProduct", 2, { BI_ARG_DVEC3, BI_ARG_DVEC3 }, BI_RET_OUTER_D },
+    { "outerProduct", 2, { BI_ARG_DVEC4, BI_ARG_DVEC4 }, BI_RET_OUTER_D },
+    { "outerProduct", 2, { BI_ARG_DVEC2, BI_ARG_DVEC3 }, BI_RET_OUTER_D },
+    { "outerProduct", 2, { BI_ARG_DVEC2, BI_ARG_DVEC4 }, BI_RET_OUTER_D },
+    { "outerProduct", 2, { BI_ARG_DVEC3, BI_ARG_DVEC2 }, BI_RET_OUTER_D },
+    { "outerProduct", 2, { BI_ARG_DVEC3, BI_ARG_DVEC4 }, BI_RET_OUTER_D },
+    { "outerProduct", 2, { BI_ARG_DVEC4, BI_ARG_DVEC2 }, BI_RET_OUTER_D },
+    { "outerProduct", 2, { BI_ARG_DVEC4, BI_ARG_DVEC3 }, BI_RET_OUTER_D },
     /* geometric */
     { "cross", 2, { BI_ARG_VEC3, BI_ARG_VEC3 }, BI_RET_VEC3 },
+    { "cross", 2, { BI_ARG_DVEC3, BI_ARG_DVEC3 }, BI_RET_DVEC3 },
     /* inverse trigonometric */
     { "asin", 1, { BI_ARG_GENF }, BI_RET_GENF },
     { "acos", 1, { BI_ARG_GENF }, BI_RET_GENF },
@@ -2394,11 +2516,16 @@ static const BiFn kBuiltins[] = {
     { "umulExtended", 4, { BI_ARG_GENI, BI_ARG_GENI, BI_ARG_OUT_GENI, BI_ARG_OUT_GENI }, BI_RET_VOID },
     { "imulExtended", 4, { BI_ARG_GENI, BI_ARG_GENI, BI_ARG_OUT_GENI, BI_ARG_OUT_GENI }, BI_RET_VOID },
     { "frexp", 2, { BI_ARG_GENF, BI_ARG_OUT_GENI }, BI_RET_GENF },
+    { "frexp", 2, { BI_ARG_GEND, BI_ARG_OUT_GENI }, BI_RET_GEND },
     { "ldexp", 2, { BI_ARG_GENF, BI_ARG_GENI }, BI_RET_GENF },
+    { "ldexp", 2, { BI_ARG_GEND, BI_ARG_GENI }, BI_RET_GEND },
     /* GLSL 4.60 §8.3 — modf / isnan / isinf (SPIR-V builtin probe). */
     { "modf", 2, { BI_ARG_GENF, BI_ARG_OUT_GENF }, BI_RET_GENF },
+    { "modf", 2, { BI_ARG_GEND, BI_ARG_OUT_GEND }, BI_RET_GEND },
     { "isnan", 1, { BI_ARG_GENF }, BI_RET_BVEC },
+    { "isnan", 1, { BI_ARG_GEND }, BI_RET_BVEC },
     { "isinf", 1, { BI_ARG_GENF }, BI_RET_BVEC },
+    { "isinf", 1, { BI_ARG_GEND }, BI_RET_BVEC },
     /* atomic memory (GLSL 4.60 §8.11) — first arg is an lvalue int/uint */
     { "atomicAdd", 2, { BI_ARG_GENI, BI_ARG_GENI }, BI_RET_GENI },
     /* SPIRV-Cross may emit atomicAdd(atomic_uint, 0) for OpAtomicLoad. */
@@ -2715,6 +2842,32 @@ static int bif_gen_matches(const MGLIRType *t, uint32_t *gen_dim,
     return 0;
 }
 
+/* Does `t` satisfy a BI_ARG_GEND parameter?  When `allow_conv` is non-zero,
+ * GLSL 4.60 §4.1.10 implicit float/int/uint -> double conversions are accepted. */
+static int bif_gend_matches(const MGLIRType *t, uint32_t *gen_dim,
+                            int allow_conv)
+{
+    if (!t) {
+        return 0;
+    }
+    if (t->scalar != MGLIR_SCALAR_DOUBLE &&
+        !(allow_conv &&
+          (t->scalar == MGLIR_SCALAR_FLOAT ||
+           t->scalar == MGLIR_SCALAR_INT ||
+           t->scalar == MGLIR_SCALAR_UINT))) {
+        return 0;
+    }
+    if (t->kind == MGLIR_TYPE_VECTOR) {
+        *gen_dim = t->cols;
+        return 1;
+    }
+    if (t->kind == MGLIR_TYPE_SCALAR) {
+        *gen_dim = 1;
+        return 1;
+    }
+    return 0;
+}
+
 /* Does `t` satisfy a BI_ARG_GENI parameter (int/uint genType)?  Sets
  * *gen_dim and *gen_unsigned (signedness of the matched scalar). */
 static int bif_geni_matches(const MGLIRType *t, uint32_t *gen_dim,
@@ -2749,12 +2902,16 @@ static int bif_arg_matches_ex(const MGLIRType *t, BiArgKind k,
     switch (k) {
     case BI_ARG_GENF:
         return bif_gen_matches(t, gen_dim, allow_conv);
+    case BI_ARG_GEND:
+        return bif_gend_matches(t, gen_dim, allow_conv);
     case BI_ARG_GENI:
         return bif_geni_matches(t, gen_dim, &bif_geni_unsigned);
     case BI_ARG_OUT_GENI:
         return bif_geni_matches(t, gen_dim, &bif_geni_unsigned);
     case BI_ARG_OUT_GENF:
         return bif_gen_matches(t, gen_dim, 0);
+    case BI_ARG_OUT_GEND:
+        return bif_gend_matches(t, gen_dim, 0);
     case BI_ARG_FLOAT:
         return t->kind == MGLIR_TYPE_SCALAR &&
                (t->scalar == MGLIR_SCALAR_FLOAT ||
@@ -2910,7 +3067,45 @@ static int bif_arg_matches_ex(const MGLIRType *t, BiArgKind k,
                t->scalar == MGLIR_SCALAR_UINT;
     case BI_ARG_DOUBLE:
         return t->kind == MGLIR_TYPE_SCALAR &&
-               t->scalar == MGLIR_SCALAR_DOUBLE;
+               (t->scalar == MGLIR_SCALAR_DOUBLE ||
+                (allow_conv && (t->scalar == MGLIR_SCALAR_FLOAT ||
+                                t->scalar == MGLIR_SCALAR_INT ||
+                                t->scalar == MGLIR_SCALAR_UINT)));
+    case BI_ARG_DVEC2:
+        return t->kind == MGLIR_TYPE_VECTOR && t->cols == 2 &&
+               (t->scalar == MGLIR_SCALAR_DOUBLE ||
+                (allow_conv && (t->scalar == MGLIR_SCALAR_FLOAT ||
+                                t->scalar == MGLIR_SCALAR_INT ||
+                                t->scalar == MGLIR_SCALAR_UINT)));
+    case BI_ARG_DVEC3:
+        return t->kind == MGLIR_TYPE_VECTOR && t->cols == 3 &&
+               (t->scalar == MGLIR_SCALAR_DOUBLE ||
+                (allow_conv && (t->scalar == MGLIR_SCALAR_FLOAT ||
+                                t->scalar == MGLIR_SCALAR_INT ||
+                                t->scalar == MGLIR_SCALAR_UINT)));
+    case BI_ARG_DVEC4:
+        return t->kind == MGLIR_TYPE_VECTOR && t->cols == 4 &&
+               (t->scalar == MGLIR_SCALAR_DOUBLE ||
+                (allow_conv && (t->scalar == MGLIR_SCALAR_FLOAT ||
+                                t->scalar == MGLIR_SCALAR_INT ||
+                                t->scalar == MGLIR_SCALAR_UINT)));
+    case BI_ARG_DMAT2:
+        return t->kind == MGLIR_TYPE_MATRIX && t->cols == 2 && t->rows == 2 &&
+               (t->scalar == MGLIR_SCALAR_DOUBLE ||
+                (allow_conv && t->scalar == MGLIR_SCALAR_FLOAT));
+    case BI_ARG_DMAT3:
+        return t->kind == MGLIR_TYPE_MATRIX && t->cols == 3 && t->rows == 3 &&
+               (t->scalar == MGLIR_SCALAR_DOUBLE ||
+                (allow_conv && t->scalar == MGLIR_SCALAR_FLOAT));
+    case BI_ARG_DMAT4:
+        return t->kind == MGLIR_TYPE_MATRIX && t->cols == 4 && t->rows == 4 &&
+               (t->scalar == MGLIR_SCALAR_DOUBLE ||
+                (allow_conv && t->scalar == MGLIR_SCALAR_FLOAT));
+    case BI_ARG_MATD:
+        return t->kind == MGLIR_TYPE_MATRIX &&
+               (t->scalar == MGLIR_SCALAR_DOUBLE ||
+                (allow_conv && t->scalar == MGLIR_SCALAR_FLOAT)) &&
+               t->cols >= 2 && t->cols <= 4 && t->rows >= 2 && t->rows <= 4;
     case BI_ARG_ATOMIC:
         return t->kind == MGLIR_TYPE_ATOMIC_COUNTER;
     case BI_ARG_BVEC:
@@ -3212,8 +3407,9 @@ static MGLIRType *builtin_call_type(const char *name,
                 break;
             }
             if (f->args[j] == BI_ARG_GENF || f->args[j] == BI_ARG_GENI ||
-                f->args[j] == BI_ARG_OUT_GENI ||
-                f->args[j] == BI_ARG_OUT_GENF || f->args[j] == BI_ARG_BVEC) {
+                f->args[j] == BI_ARG_GEND || f->args[j] == BI_ARG_OUT_GENI ||
+                f->args[j] == BI_ARG_OUT_GENF ||
+                f->args[j] == BI_ARG_OUT_GEND || f->args[j] == BI_ARG_BVEC) {
                 if (gen_dim == 0) {
                     gen_dim = d;
                 } else if (gen_dim != d) {
@@ -3221,7 +3417,8 @@ static MGLIRType *builtin_call_type(const char *name,
                     break;
                 }
             }
-            if (f->args[j] == BI_ARG_MATF && arg_types[j]) {
+            if ((f->args[j] == BI_ARG_MATF || f->args[j] == BI_ARG_MATD) &&
+                arg_types[j]) {
                 if (mat_cols == 0) {
                     mat_cols = arg_types[j]->cols;
                     mat_rows = arg_types[j]->rows;
@@ -3277,6 +3474,47 @@ static MGLIRType *builtin_call_type(const char *name,
             return mglIRTypeVector(MGLIR_SCALAR_UINT, 2);
         case BI_RET_DOUBLE:
             return mglIRTypeScalar(MGLIR_SCALAR_DOUBLE);
+        case BI_RET_GEND:
+            return gen_dim > 1 ? mglIRTypeVector(MGLIR_SCALAR_DOUBLE, gen_dim)
+                               : mglIRTypeScalar(MGLIR_SCALAR_DOUBLE);
+        case BI_RET_DVEC3:
+            return mglIRTypeVector(MGLIR_SCALAR_DOUBLE, 3);
+        case BI_RET_DMAT2:
+            return mglIRTypeMatrix(MGLIR_SCALAR_DOUBLE, 2, 2);
+        case BI_RET_DMAT3:
+            return mglIRTypeMatrix(MGLIR_SCALAR_DOUBLE, 3, 3);
+        case BI_RET_DMAT4:
+            return mglIRTypeMatrix(MGLIR_SCALAR_DOUBLE, 4, 4);
+        case BI_RET_MATD:
+            if (argc >= 1 && arg_types[0] &&
+                arg_types[0]->kind == MGLIR_TYPE_MATRIX)
+                return mglIRTypeMatrix(MGLIR_SCALAR_DOUBLE,
+                                       arg_types[0]->cols,
+                                       arg_types[0]->rows);
+            return NULL;
+        case BI_RET_TRANSPOSE_D:
+            if (argc >= 1 && arg_types[0] &&
+                arg_types[0]->kind == MGLIR_TYPE_MATRIX)
+                return mglIRTypeMatrix(MGLIR_SCALAR_DOUBLE,
+                                       arg_types[0]->rows,
+                                       arg_types[0]->cols);
+            return NULL;
+        case BI_RET_OUTER_F:
+            if (argc >= 2 && arg_types[0] && arg_types[1] &&
+                arg_types[0]->kind == MGLIR_TYPE_VECTOR &&
+                arg_types[1]->kind == MGLIR_TYPE_VECTOR)
+                return mglIRTypeMatrix(MGLIR_SCALAR_FLOAT,
+                                       arg_types[1]->cols,
+                                       arg_types[0]->cols);
+            return NULL;
+        case BI_RET_OUTER_D:
+            if (argc >= 2 && arg_types[0] && arg_types[1] &&
+                arg_types[0]->kind == MGLIR_TYPE_VECTOR &&
+                arg_types[1]->kind == MGLIR_TYPE_VECTOR)
+                return mglIRTypeMatrix(MGLIR_SCALAR_DOUBLE,
+                                       arg_types[1]->cols,
+                                       arg_types[0]->cols);
+            return NULL;
         case BI_RET_SAMP: {
             MGLIRScalar st = MGLIR_SCALAR_FLOAT;
             for (uint32_t j = 0; j < f->argc; j++) {
@@ -4701,6 +4939,12 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                 if (s->module && strcmp(arg->u.var_ref.name, "gl_FragDepth") == 0) {
                     s->module->writes_frag_depth = 1;
                 }
+                if (s->stage == MGL_STAGE_VERTEX) {
+                    if (strcmp(arg->u.var_ref.name, "gl_ClipVertex") == 0)
+                        s->writes_clip_vertex = 1;
+                    else if (strcmp(arg->u.var_ref.name, "gl_ClipDistance") == 0)
+                        s->writes_clip_distance = 1;
+                }
             }
             return hit->ret_type;
         }
@@ -4752,6 +4996,14 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                             strcmp(arg->u.var_ref.name, "gl_FragDepth") == 0) {
                             s->module->writes_frag_depth = 1;
                         }
+                        if (s->stage == MGL_STAGE_VERTEX &&
+                            user_param_is_out(s, e->u.call.name,
+                                              e->u.call.arg_count, i)) {
+                            if (strcmp(arg->u.var_ref.name, "gl_ClipVertex") == 0)
+                                s->writes_clip_vertex = 1;
+                            else if (strcmp(arg->u.var_ref.name, "gl_ClipDistance") == 0)
+                                s->writes_clip_distance = 1;
+                        }
                     }
                 }
                 return fs->return_type;
@@ -4762,7 +5014,7 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
              * Recognise every builtin type name plus user struct types. */
             MGLTypeSpec fake;
             memset(&fake, 0, sizeof(fake));
-            int known = builtin_type_spec(e->u.call.name, &fake);
+            int known = builtin_type_spec(s->tu, e->u.call.name, &fake);
             if (known != 0 && s->tu && s->tu->ext_bindless_texture) {
                 MGLIRTexKind okind;
                 MGLIRScalar ostorage;
@@ -4962,6 +5214,19 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                     return NULL;
                 }
             }
+            /* GL_AMD_shader_trinary_minmax: min3/max3/mid3. */
+            if (bknown && bt &&
+                (strcmp(e->u.call.name, "min3") == 0 ||
+                 strcmp(e->u.call.name, "max3") == 0 ||
+                 strcmp(e->u.call.name, "mid3") == 0)) {
+                if (!(s->tu && s->tu->ext_amd_shader_trinary_minmax)) {
+                    free(atb);
+                    sema_error(s, e->line,
+                               "%s requires #extension GL_AMD_shader_trinary_minmax",
+                               e->u.call.name);
+                    return NULL;
+                }
+            }
             if (bknown && bt && e->u.call.arg_count > 0) {
                 const char *an = e->u.call.name;
                 /* GLSL 4.60 §8.11: atomicAdd and family operate only on
@@ -5110,6 +5375,12 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                     if (s->module &&
                         strcmp(op_base->u.var_ref.name, "gl_FragDepth") == 0) {
                         s->module->writes_frag_depth = 1;
+                    }
+                    if (s->stage == MGL_STAGE_VERTEX) {
+                        if (strcmp(op_base->u.var_ref.name, "gl_ClipVertex") == 0)
+                            s->writes_clip_vertex = 1;
+                        else if (strcmp(op_base->u.var_ref.name, "gl_ClipDistance") == 0)
+                            s->writes_clip_distance = 1;
                     }
                 }
             }
@@ -5308,6 +5579,12 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                 }
                 if (s->module && strcmp(ln, "gl_FragDepth") == 0) {
                     s->module->writes_frag_depth = 1;
+                }
+                if (s->stage == MGL_STAGE_VERTEX) {
+                    if (strcmp(ln, "gl_ClipVertex") == 0)
+                        s->writes_clip_vertex = 1;
+                    else if (strcmp(ln, "gl_ClipDistance") == 0)
+                        s->writes_clip_distance = 1;
                 }
                 Sym *ls = symtab_lookup(tab, ln);
                 /* GLSL 4.60 §6.1.1: explicit `in` parameters are writable
@@ -5743,10 +6020,10 @@ static void check_image_decl(Sema *s, const MGLDecl *d, const MGLIRType *t)
 
 static void analyze_function(Sema *s, SymTab *tab, const MGLDecl *d)
 {
-    check_user_ident(s, d->line, d->name);
+    check_user_ident(s, d->line, d->name, 0);
     for (uint32_t i = 0; i < d->param_count; i++) {
         if (d->params[i])
-            check_user_ident(s, d->params[i]->line, d->params[i]->name);
+            check_user_ident(s, d->params[i]->line, d->params[i]->name, 0);
     }
     Sym *sym = sym_new(d->name);
     if (!sym) {
@@ -6029,6 +6306,24 @@ static void check_component_layout(Sema *s, const MGLDecl *d,
     }
 }
 
+static int ir_type_contains_double(const MGLIRType *t)
+{
+    if (!t) return 0;
+    if (t->kind == MGLIR_TYPE_SCALAR || t->kind == MGLIR_TYPE_VECTOR ||
+        t->kind == MGLIR_TYPE_MATRIX) {
+        return t->scalar == MGLIR_SCALAR_DOUBLE;
+    }
+    if (t->kind == MGLIR_TYPE_ARRAY) {
+        return ir_type_contains_double(t->elem_type);
+    }
+    if (t->kind == MGLIR_TYPE_STRUCT) {
+        for (uint32_t i = 0; i < t->member_count; i++) {
+            if (ir_type_contains_double(t->members[i])) return 1;
+        }
+    }
+    return 0;
+}
+
 static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
 {
     /* GLSL 4.60 §4.4.5: `layout(row_major) buffer;` / `uniform;` sets the
@@ -6041,9 +6336,9 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
             inherited_major = s->tu->default_uniform_matrix_major;
     }
     if (d->name)
-        check_user_ident(s, d->line, d->name);
+        check_user_ident(s, d->line, d->name, global ? 1 : 0);
     if (d->type && d->type->base == MGL_AST_TYPE_STRUCT && d->type->name)
-        check_user_ident(s, d->line, d->type->name);
+        check_user_ident(s, d->line, d->type->name, global ? 1 : 0);
     if (d->is_block && d->type && d->type->base != MGL_AST_TYPE_STRUCT) {
         sema_error(s, d->line,
                    "illegal use of reserved identifier as interface block name");
@@ -6055,10 +6350,19 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
         sema_error(s, d->line,
                    "illegal use of reserved identifier as interface block name");
     }
-    for (uint32_t mi = 0; mi < d->struct_member_count; mi++) {
-        const MGLDecl *m = d->struct_members[mi];
-        if (m)
-            check_user_ident(s, m->line, m->name);
+    {
+        const int member_allow_gl =
+            (global && d->type && d->type->name &&
+             (strcmp(d->type->name, "gl_PerVertex") == 0 ||
+              strcmp(d->type->name, "gl_FogParameters") == 0))
+                ? 1
+                : 0;
+        for (uint32_t mi = 0; mi < d->struct_member_count; mi++) {
+            for (const MGLDecl *m = d->struct_members[mi]; m;
+                 m = m->next_declarator) {
+                check_user_ident(s, m->line, m->name, member_allow_gl);
+            }
+        }
     }
     /* GLSL §4.3.7 / §4.3.9: buffer variables must be interface-block
      * members (or the block itself), never freestanding globals. */
@@ -6151,6 +6455,51 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
     MGLIRType *t = resolve_decl_type_major(s, tab, d, inherited_major);
     if (!t) {
         return;
+    }
+    /* GLSL 4.60 §4.3.4 / §4.3.6: fragment shader outputs cannot be
+     * double-precision, and fragment shader double-precision inputs must be
+     * qualified 'flat'. */
+    if (global && s->stage == MGL_STAGE_FRAGMENT) {
+        const char *vn = d->name ? d->name : "";
+        if ((d->qualifiers & MGL_AST_Q_OUT) && ir_type_contains_double(t)) {
+            sema_error(s, d->line,
+                       "fragment shader output '%s' cannot have "
+                       "double-precision type",
+                       vn);
+        }
+        if ((d->qualifiers & MGL_AST_Q_IN) &&
+            !(d->qualifiers & (MGL_AST_Q_UNIFORM | MGL_AST_Q_BUFFER))) {
+            if (d->struct_members && d->struct_member_count > 0) {
+                const MGLIRType *bt = t;
+                if (bt->kind == MGLIR_TYPE_ARRAY && bt->elem_type) {
+                    bt = bt->elem_type;
+                }
+                if (bt->kind == MGLIR_TYPE_STRUCT) {
+                    uint32_t nexp = count_expanded_members(
+                        d->struct_members, d->struct_member_count);
+                    for (uint32_t mi = 0; mi < nexp && mi < bt->member_count;
+                         mi++) {
+                        const MGLDecl *m = nth_expanded_member(
+                            d->struct_members, d->struct_member_count, mi);
+                        if (!m) continue;
+                        if (ir_type_contains_double(bt->members[mi]) &&
+                            !(d->qualifiers & MGL_AST_Q_FLAT) &&
+                            !(m->qualifiers & MGL_AST_Q_FLAT)) {
+                            sema_error(s, m->line ? m->line : d->line,
+                                       "fragment shader double-precision "
+                                       "input '%s' must be qualified 'flat'",
+                                       m->name ? m->name : vn);
+                        }
+                    }
+                }
+            } else if (ir_type_contains_double(t) &&
+                       !(d->qualifiers & MGL_AST_Q_FLAT)) {
+                sema_error(s, d->line,
+                           "fragment shader double-precision input '%s' must "
+                           "be qualified 'flat'",
+                           vn);
+            }
+        }
     }
     if (t->kind == MGLIR_TYPE_ARRAY && t->aoa_dim_count > 1) {
         const MGLIRType *et = t->elem_type;
@@ -7374,6 +7723,15 @@ int mglGLSLSemanticCheck(const MGLTranslationUnit *tu, int stage,
         aoa_expand_partial(&s, &tab, &s.aoa_partials[0]);
     }
 
+    /* GLSL 1.30–4.60 §7.1: vertex shader cannot statically write both
+     * gl_ClipVertex and gl_ClipDistance. */
+    if (stage == MGL_STAGE_VERTEX &&
+        s.writes_clip_vertex && s.writes_clip_distance) {
+        sema_error(&s, 0,
+                   "vertex shader cannot statically write both gl_ClipVertex "
+                   "and gl_ClipDistance");
+    }
+
     if (s.error_count == 0) {
         sema_mark_unreferenced_samplers(tu, module);
     }
@@ -7432,9 +7790,15 @@ static uint32_t interface_qualifier_signature(const MGLIRSymbol *sym)
 /* Decode a builtin type name into a MGLTypeSpec, mirroring the parser's
  * parse_type_spec keyword decoding.  Returns 0 on success, -1 if `name`
  * is not a builtin type name (callers then fall back to struct lookup). */
-static int builtin_type_spec(const char *name, MGLTypeSpec *ts)
+static int builtin_type_spec(const MGLTranslationUnit *tu, const char *name,
+                             MGLTypeSpec *ts)
 {
     memset(ts, 0, sizeof(*ts));
+    if (!name)
+        return -1;
+    size_t n = strlen(name);
+    if (mglGLSLClassifyWord(tu, name, n) != MGL_GLSL_WORD_KEYWORD)
+        return -1;
     ts->base = MGL_AST_TYPE_FLOAT;
     if (strcmp(name, "void") == 0) {
         ts->base = MGL_AST_TYPE_VOID;
@@ -7464,11 +7828,10 @@ static int builtin_type_spec(const char *name, MGLTypeSpec *ts)
         ts->base = MGL_AST_TYPE_ATOMIC_UINT;
         return 0;
     }
-    size_t n = strlen(name);
     if (n == 5 && (name[0] == 'i' || name[0] == 'u' || name[0] == 'b' ||
                    name[0] == 'd') &&
         name[1] == 'v' && name[2] == 'e' && name[3] == 'c' &&
-        name[4] >= '1' && name[4] <= '4') {
+        name[4] >= '2' && name[4] <= '4') {
         if (name[0] == 'i') {
             ts->base = MGL_AST_TYPE_INT;
         } else if (name[0] == 'u') {
@@ -7482,7 +7845,7 @@ static int builtin_type_spec(const char *name, MGLTypeSpec *ts)
         return 0;
     }
     if (n == 4 && strncmp(name, "vec", 3) == 0 &&
-        name[3] >= '1' && name[3] <= '4') {
+        name[3] >= '2' && name[3] <= '4') {
         ts->vec_size = name[3] - '0';
         return 0;
     }

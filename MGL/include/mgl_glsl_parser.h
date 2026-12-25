@@ -110,6 +110,17 @@ uint32_t mglFrontendReuseCount(void);
 void mglFrontendNoteParse(void);
 void mglFrontendNoteReuse(void);
 
+typedef enum MGLGLSLWordKind {
+    MGL_GLSL_WORD_IDENT    = 0,
+    MGL_GLSL_WORD_KEYWORD  = 1,
+    MGL_GLSL_WORD_RESERVED = 2,
+} MGLGLSLWordKind;
+
+/* Classify an identifier token according to the translation unit's declared
+ * #version, profile ("core"/"compatibility"/"es"), and enabled #extensions. */
+MGLGLSLWordKind mglGLSLClassifyWord(const MGLTranslationUnit *tu,
+                                    const char *name, size_t len);
+
 /* Parse a complete GLSL source buffer into a translation unit.  The
  * returned MGLTranslationUnit is heap-owned (including all nested nodes);
  * free with mglGLSLTranslationUnitDestroy.  On any parse error the function

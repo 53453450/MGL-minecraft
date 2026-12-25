@@ -691,6 +691,29 @@ TEST(Metallib, ShaderBallotVertexCompiles) {
     EXPECT_EQ(0, memcmp(r.bytes.data(), "MTLB", 4));
 }
 
+TEST(Metallib, AmdShaderTrinaryMinmaxCompiles) {
+    static const char *src =
+        "#version 450 core\n"
+        "#extension GL_AMD_shader_trinary_minmax : require\n"
+        "layout(location = 0) in vec3 vf;\n"
+        "layout(location = 1) flat in ivec2 vi;\n"
+        "layout(location = 2) flat in uvec4 vu;\n"
+        "out vec4 o;\n"
+        "void main() {\n"
+        "  float f = min3(vf.x, vf.y, vf.z) + max3(vf.x, vf.y, vf.z) + mid3(vf.x, vf.y, vf.z);\n"
+        "  vec3 v = min3(vf, vf.yzx, vf.zxy) + max3(vf, vf.yzx, vf.zxy) + mid3(vf, vf.yzx, vf.zxy);\n"
+        "  int i = min3(vi.x, vi.y, 0) + max3(vi.x, vi.y, 5) + mid3(vi.x, vi.y, 2);\n"
+        "  ivec2 iv = min3(vi, vi.yx, ivec2(-3, 7)) + max3(vi, vi.yx, ivec2(-3, 7)) + mid3(vi, vi.yx, ivec2(-3, 7));\n"
+        "  uint u = min3(vu.x, vu.y, vu.z) + max3(vu.x, vu.y, vu.z) + mid3(vu.x, vu.y, vu.z);\n"
+        "  uvec4 uv = min3(vu, vu.yzwx, vu.zwxy) + max3(vu, vu.yzwx, vu.zwxy) + mid3(vu, vu.yzwx, vu.zwxy);\n"
+        "  o = vec4(f + v.x + float(i + iv.x) + float(u + uv.x), v.y, v.z, 1.0);\n"
+        "}\n";
+    CompileResult r = compile(src, MGL_STAGE_FRAGMENT);
+    EXPECT_EQ(0, r.rc) << r.err;
+    ASSERT_FALSE(r.bytes.empty());
+    EXPECT_EQ(0, memcmp(r.bytes.data(), "MTLB", 4));
+}
+
 TEST(Metallib, BindlessSamplerInSSBOCompiles) {
     /* ARB_bindless_texture: sampler2D as an 8-byte value inside an SSBO
      * struct (IDKEngine GpuMaterial pattern). */

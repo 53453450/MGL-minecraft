@@ -314,16 +314,25 @@ static inline uint32_t mglAIRVaryingLocationSpan(GLuint gl_type,
         case GL_FLOAT_MAT2:
         case GL_FLOAT_MAT2x3:
         case GL_FLOAT_MAT2x4:
+        case GL_DOUBLE_MAT2:
+        case GL_DOUBLE_MAT2x3:
+        case GL_DOUBLE_MAT2x4:
             cols = 2u;
             break;
         case GL_FLOAT_MAT3:
         case GL_FLOAT_MAT3x2:
         case GL_FLOAT_MAT3x4:
+        case GL_DOUBLE_MAT3:
+        case GL_DOUBLE_MAT3x2:
+        case GL_DOUBLE_MAT3x4:
             cols = 3u;
             break;
         case GL_FLOAT_MAT4:
         case GL_FLOAT_MAT4x2:
         case GL_FLOAT_MAT4x3:
+        case GL_DOUBLE_MAT4:
+        case GL_DOUBLE_MAT4x2:
+        case GL_DOUBLE_MAT4x3:
             cols = 4u;
             break;
         default:

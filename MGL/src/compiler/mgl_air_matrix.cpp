@@ -155,21 +155,27 @@ llvm::Value *emitMatrixBuiltin(Codegen &cg, const MGLExpr *e,
     if (isO) {
         auto *va = llvm::cast<llvm::FixedVectorType>(a->getType());
         auto *vb = llvm::cast<llvm::FixedVectorType>(b->getType());
-        uint32_t C = (uint32_t)va->getElementCount().getFixedValue();
-        uint32_t R = (uint32_t)vb->getElementCount().getFixedValue();
+        uint32_t R = (uint32_t)va->getElementCount().getFixedValue();
+        uint32_t C = (uint32_t)vb->getElementCount().getFixedValue();
         llvm::Type *outTy =
             llvm::ArrayType::get(llvm::FixedVectorType::get(f32, R), C);
         llvm::Value *out = llvm::UndefValue::get(outTy);
         for (uint32_t c = 0; c < C; c++) {
-            llvm::Value *coef = cg.b->CreateExtractElement(a, cI(c));
+            llvm::Value *coef = cg.b->CreateExtractElement(b, cI(c));
             llvm::Value *col = cg.b->CreateFMul(
-                cg.b->CreateVectorSplat(R, coef), b);
+                a, cg.b->CreateVectorSplat(R, coef));
             out = cg.b->CreateInsertValue(out, col, c);
         }
         return out;
     }
     if (isD) {
-        return detMatrix(cg, a);
+        llvm::Value *d = detMatrix(cg, a);
+        if (deps.exprType && e->u.call.arg_count > 0 &&
+            deps.exprType(cg, e->u.call.args[0], mod, locals).scalar ==
+                MGLIR_SCALAR_DOUBLE) {
+            return coerceScalar(cg, d, MGLIR_SCALAR_DOUBLE);
+        }
+        return d;
     }
     if (isI) {
         auto *arr = llvm::cast<llvm::ArrayType>(a->getType());
@@ -287,6 +293,9 @@ llvm::Value *emitMatrixBinOp(Codegen &cg, uint32_t op, llvm::Value *l,
             s = cg.b->CreateExtractElement(s, cI(0));
         llvm::Type *want = colType(arr)->getElementType();
         if (s->getType() == want) return s;
+        if (want->isFloatingPointTy() && s->getType()->isIntegerTy(64))
+            return coerceScalar(cg, s, MGLIR_SCALAR_FLOAT,
+                                MGLIR_SCALAR_DOUBLE);
         if (want->isFloatingPointTy() && s->getType()->isIntegerTy())
             return cg.b->CreateSIToFP(s, want);
         if (want->isFloatingPointTy() && s->getType()->isFloatingPointTy())

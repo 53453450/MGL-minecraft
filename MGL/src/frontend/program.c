@@ -762,32 +762,48 @@ GLuint mglTransformFeedbackTypeComponents(GLuint type)
 {
     switch (type) {
         case GL_FLOAT: case GL_INT: case GL_UNSIGNED_INT: case GL_BOOL:
-        case GL_DOUBLE:
             return 1u;
-        case GL_FLOAT_VEC2: case GL_INT_VEC2: case GL_UNSIGNED_INT_VEC2:
-        case GL_BOOL_VEC2: case GL_DOUBLE_VEC2:
+        case GL_DOUBLE:
             return 2u;
+        case GL_FLOAT_VEC2: case GL_INT_VEC2: case GL_UNSIGNED_INT_VEC2:
+        case GL_BOOL_VEC2:
+            return 2u;
+        case GL_DOUBLE_VEC2:
+            return 4u;
         case GL_FLOAT_VEC3: case GL_INT_VEC3: case GL_UNSIGNED_INT_VEC3:
-        case GL_BOOL_VEC3: case GL_DOUBLE_VEC3:
+        case GL_BOOL_VEC3:
             return 3u;
-        case GL_FLOAT_VEC4: case GL_INT_VEC4: case GL_UNSIGNED_INT_VEC4:
-        case GL_BOOL_VEC4: case GL_DOUBLE_VEC4:
-            return 4u;
-        case GL_FLOAT_MAT2: case GL_DOUBLE_MAT2:
-            return 4u;
-        case GL_FLOAT_MAT3: case GL_DOUBLE_MAT3:
-            return 9u;
-        case GL_FLOAT_MAT4: case GL_DOUBLE_MAT4:
-            return 16u;
-        case GL_FLOAT_MAT2x3: case GL_FLOAT_MAT3x2:
-        case GL_DOUBLE_MAT2x3: case GL_DOUBLE_MAT3x2:
+        case GL_DOUBLE_VEC3:
             return 6u;
-        case GL_FLOAT_MAT2x4: case GL_FLOAT_MAT4x2:
-        case GL_DOUBLE_MAT2x4: case GL_DOUBLE_MAT4x2:
+        case GL_FLOAT_VEC4: case GL_INT_VEC4: case GL_UNSIGNED_INT_VEC4:
+        case GL_BOOL_VEC4:
+            return 4u;
+        case GL_DOUBLE_VEC4:
             return 8u;
-        case GL_FLOAT_MAT3x4: case GL_FLOAT_MAT4x3:
-        case GL_DOUBLE_MAT3x4: case GL_DOUBLE_MAT4x3:
+        case GL_FLOAT_MAT2:
+            return 4u;
+        case GL_DOUBLE_MAT2:
+            return 8u;
+        case GL_FLOAT_MAT3:
+            return 9u;
+        case GL_DOUBLE_MAT3:
+            return 18u;
+        case GL_FLOAT_MAT4:
+            return 16u;
+        case GL_DOUBLE_MAT4:
+            return 32u;
+        case GL_FLOAT_MAT2x3: case GL_FLOAT_MAT3x2:
+            return 6u;
+        case GL_DOUBLE_MAT2x3: case GL_DOUBLE_MAT3x2:
             return 12u;
+        case GL_FLOAT_MAT2x4: case GL_FLOAT_MAT4x2:
+            return 8u;
+        case GL_DOUBLE_MAT2x4: case GL_DOUBLE_MAT4x2:
+            return 16u;
+        case GL_FLOAT_MAT3x4: case GL_FLOAT_MAT4x3:
+            return 12u;
+        case GL_DOUBLE_MAT3x4: case GL_DOUBLE_MAT4x3:
+            return 24u;
         default:
             return 0u;
     }
@@ -1366,7 +1382,7 @@ GLint  mglGetAttribLocation(GLMContext ctx, GLuint program, const GLchar *name)
         }
     }
 
-    /* Array element query: "foo[N]" should resolve to location(foo) + N.
+    /* Array element query: "foo[N]" should resolve to location(foo) + N * span.
      * Per the GL spec, glGetAttribLocation accepts "foo[0]" (equivalent to
      * "foo") and "foo[N]" for the Nth element of an array attribute. */
     const char *bracket = strrchr(name, '[');
@@ -1379,11 +1395,47 @@ GLint  mglGetAttribLocation(GLMContext ctx, GLuint program, const GLchar *name)
         {
             for (GLuint i = 0; vertex_inputs->list && i < vertex_inputs->count; i++)
             {
-                const char *str = vertex_inputs->list[i].name;
+                const MGLShaderResource *vi = &vertex_inputs->list[i];
+                const char *str = vi->name;
                 if (str && strlen(str) == base_len &&
                     !strncmp(str, name, base_len))
                 {
-                    return (GLint)vertex_inputs->list[i].location + (GLint)idx;
+                    if (vi->is_array && vi->gl_array_size > 0 &&
+                        idx >= (long)vi->gl_array_size)
+                    {
+                        return -1;
+                    }
+                    GLint elem_span = 1;
+                    switch (vi->gl_type) {
+                        case GL_FLOAT_MAT2:
+                        case GL_FLOAT_MAT2x3:
+                        case GL_FLOAT_MAT2x4:
+                        case GL_DOUBLE_MAT2:
+                        case GL_DOUBLE_MAT2x3:
+                        case GL_DOUBLE_MAT2x4:
+                            elem_span = 2;
+                            break;
+                        case GL_FLOAT_MAT3:
+                        case GL_FLOAT_MAT3x2:
+                        case GL_FLOAT_MAT3x4:
+                        case GL_DOUBLE_MAT3:
+                        case GL_DOUBLE_MAT3x2:
+                        case GL_DOUBLE_MAT3x4:
+                            elem_span = 3;
+                            break;
+                        case GL_FLOAT_MAT4:
+                        case GL_FLOAT_MAT4x2:
+                        case GL_FLOAT_MAT4x3:
+                        case GL_DOUBLE_MAT4:
+                        case GL_DOUBLE_MAT4x2:
+                        case GL_DOUBLE_MAT4x3:
+                            elem_span = 4;
+                            break;
+                        default:
+                            elem_span = 1;
+                            break;
+                    }
+                    return (GLint)vi->location + (GLint)idx * elem_span;
                 }
             }
         }

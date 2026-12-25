@@ -18,5 +18,6 @@ VertexArray *mglGetSafeCurrentVAO(GLMContext ctx, const char *caller);
 
 void mglGenVertexArrays(GLMContext ctx, GLsizei n, GLuint *arrays);
 void mglBindVertexArray(GLMContext ctx, GLuint array);
+GLsizei mglVertexAttribElementByteSize(GLenum type, GLint size);
 
 #endif /* vertex_arrays_h */

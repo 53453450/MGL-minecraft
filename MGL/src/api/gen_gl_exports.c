@@ -6498,6 +6498,12 @@ void glSpecializeShader(GLuint shader, const GLchar *pEntryPoint, GLuint numSpec
     ctx->dispatch.specialize_shader(ctx, shader, pEntryPoint, numSpecializationConstants, pConstantIndex, pConstantValue);
 }
 
+void glSpecializeShaderARB(GLuint shader, const GLchar *pEntryPoint, GLuint numSpecializationConstants, const GLuint *pConstantIndex, const GLuint *pConstantValue)
+{
+    GLMContext ctx = GET_CONTEXT();
+    ctx->dispatch.specialize_shader(ctx, shader, pEntryPoint, numSpecializationConstants, pConstantIndex, pConstantValue);
+}
+
 void glMultiDrawArraysIndirectCount(GLenum mode, const void *indirect, GLintptr drawcount, GLsizei maxdrawcount, GLsizei stride)
 {
     GLMContext ctx = GET_CONTEXT();
@@ -6523,6 +6529,12 @@ void glMultiDrawElementsIndirectCountARB(GLenum mode, GLenum type, const void *i
 }
 
 void glPolygonOffsetClamp(GLfloat factor, GLfloat units, GLfloat clamp)
+{
+    GLMContext ctx = GET_CONTEXT();
+    ctx->dispatch.polygon_offset_clamp(ctx, factor, units, clamp);
+}
+
+void glPolygonOffsetClampEXT(GLfloat factor, GLfloat units, GLfloat clamp)
 {
     GLMContext ctx = GET_CONTEXT();
     ctx->dispatch.polygon_offset_clamp(ctx, factor, units, clamp);

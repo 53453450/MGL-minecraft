@@ -409,10 +409,9 @@ llvm::Value *emitGeometryBlockLoad(
     /* Matrices occupy one location per column; assemble the aggregate. */
     if (member->type.isMatrix() && member->type.cols > 0) {
         llvm::Type *ty = llvmType(member->type, *cg.ctx);
-        llvm::Type *colTy = llvm::FixedVectorType::get(
-            llvmScalar(member->type.scalar, *cg.ctx), member->type.rows);
-        llvm::Value *agg = llvm::UndefValue::get(ty);
         MType colSymType = matrixColumnType(member->type);
+        llvm::Type *colTy = llvmType(colSymType, *cg.ctx);
+        llvm::Value *agg = llvm::UndefValue::get(ty);
         for (uint32_t c = 0; c < member->type.cols; c++) {
             VarSym colSym = *member;
             colSym.type = colSymType;
@@ -473,8 +472,10 @@ llvm::Value *emitGeometryBlockArrayLoad(
                                     mod, locals);
     if (!element) return nullptr;
     element = coerceScalar(cg, element, MGLIR_SCALAR_UINT);
-    uint32_t span = member->type.isMatrix() ? member->type.cols
-                                            : (uint32_t)member->type.arr;
+    const bool isMatArr = member->type.isArray() && member->type.isMatrix();
+    uint32_t span = isMatArr ? (uint32_t)member->type.arr
+                  : (member->type.isMatrix() ? member->type.cols
+                                             : (uint32_t)member->type.arr);
     if (auto *ci = llvm::dyn_cast<llvm::ConstantInt>(element)) {
         if (ci->getZExtValue() >= span) {
             cg.err = 1;
@@ -485,6 +486,28 @@ llvm::Value *emitGeometryBlockArrayLoad(
     vertexIndex = coerceScalar(cg, vertexIndex, MGLIR_SCALAR_UINT);
     llvm::Value *record = geometryInputRecordIndex(cg, vertexIndex);
     if (!record) return nullptr;
+    if (isMatArr) {
+        MType matTy = member->type;
+        matTy.arr = 0;
+        MType colTy = matrixColumnType(matTy);
+        llvm::Type *colLlTy = llvmType(colTy, *cg.ctx);
+        llvm::Value *agg = llvm::UndefValue::get(llvmType(matTy, *cg.ctx));
+        llvm::Value *baseSlot = cg.b->CreateAdd(
+            cg.b->getInt32(member->location),
+            cg.b->CreateMul(element, cg.b->getInt32(matTy.cols)));
+        VarSym colSym = *member;
+        colSym.type = colTy;
+        for (uint32_t c = 0; c < matTy.cols; c++) {
+            llvm::Value *slot = cg.b->CreateAdd(baseSlot, cg.b->getInt32(c));
+            llvm::Value *col = loadGeometryInputVarying(
+                cg, colSym, slot, record, cg.geometryInputPtr);
+            if (!col) return nullptr;
+            if (col->getType() != colLlTy)
+                col = cg.b->CreateBitCast(col, colLlTy);
+            agg = cg.b->CreateInsertValue(agg, col, c);
+        }
+        return agg;
+    }
     llvm::Value *slot = cg.b->CreateAdd(
         cg.b->getInt32(member->location), element);
     VarSym elemSym = *member;
@@ -729,8 +752,7 @@ bool emitTessBlockMemberStore(
     llvm::Value *record = tessStageRecordIndex(cg, index, false);
     llvm::Type *ty = llvmType(member->type, *cg.ctx);
     if (member->type.isMatrix() && member->type.cols > 0) {
-        llvm::Type *colTy = llvm::FixedVectorType::get(
-            llvmScalar(member->type.scalar, *cg.ctx), member->type.rows);
+        llvm::Type *colTy = llvmType(matrixColumnType(member->type), *cg.ctx);
         for (uint32_t c = 0; c < member->type.cols; c++) {
             llvm::Value *col = cg.b->CreateExtractValue(value, c);
             llvm::Value *off = cg.b->CreateAdd(
@@ -802,8 +824,8 @@ llvm::Value *emitTessBlockMemberLoad(
                               llvm::Value *record) -> llvm::Value * {
         llvm::Type *ty = llvmType(member->type, *cg.ctx);
         if (member->type.isMatrix() && member->type.cols > 0) {
-            llvm::Type *colTy = llvm::FixedVectorType::get(
-                llvmScalar(member->type.scalar, *cg.ctx), member->type.rows);
+            llvm::Type *colTy =
+                llvmType(matrixColumnType(member->type), *cg.ctx);
             llvm::Value *agg = llvm::UndefValue::get(ty);
             for (uint32_t c = 0; c < member->type.cols; c++) {
                 llvm::Value *off = cg.b->CreateAdd(
@@ -954,8 +976,10 @@ llvm::Value *emitTessBlockArrayLoad(
     if (!index) return nullptr;
     element = coerceScalar(cg, element, MGLIR_SCALAR_UINT);
     index = coerceScalar(cg, index, MGLIR_SCALAR_UINT);
-    const uint32_t span = member->type.isMatrix()
-        ? member->type.cols : (uint32_t)member->type.arr;
+    const bool isMatArr = member->type.isArray() && member->type.isMatrix();
+    const uint32_t span = isMatArr ? (uint32_t)member->type.arr
+                        : (member->type.isMatrix() ? member->type.cols
+                                                   : (uint32_t)member->type.arr);
     if (auto *ci = llvm::dyn_cast<llvm::ConstantInt>(element)) {
         if (span != 0u && ci->getZExtValue() >= span) {
             cg.err = 1;
@@ -996,6 +1020,33 @@ llvm::Value *emitTessBlockArrayLoad(
         /* Native post-tessellation reads members one at a time through the
          * control-point function, which has no element addressing. */
         return nullptr;
+    }
+    if (isMatArr) {
+        MType matTy = member->type;
+        matTy.arr = 0;
+        MType colTy = matrixColumnType(matTy);
+        llvm::Type *colLlTy = llvmType(colTy, *cg.ctx);
+        llvm::Value *agg = llvm::UndefValue::get(llvmType(matTy, *cg.ctx));
+        llvm::Value *baseSlot = cg.b->CreateAdd(
+            cg.b->getInt32(member->location),
+            cg.b->CreateMul(element, cg.b->getInt32(matTy.cols)));
+        for (uint32_t c = 0; c < matTy.cols; c++) {
+            llvm::Value *slot = cg.b->CreateAdd(baseSlot, cg.b->getInt32(c));
+            llvm::Value *off = cg.b->CreateAdd(
+                cg.b->CreateMul(cg.b->CreateZExt(record, cg.b->getInt64Ty()),
+                                cg.b->getInt64(stride)),
+                cg.b->CreateAdd(
+                    cg.b->getInt64(MGL_AIR_PER_VERTEX_STRIDE),
+                    cg.b->CreateMul(
+                        cg.b->CreateZExt(slot, cg.b->getInt64Ty()),
+                        cg.b->getInt64(16))));
+            llvm::Value *p = cg.b->CreateGEP(cg.b->getInt8Ty(), base, off);
+            p = cg.b->CreateBitCast(p, colLlTy->getPointerTo(1));
+            llvm::Value *col =
+                cg.b->CreateAlignedLoad(colLlTy, p, llvm::Align(4));
+            agg = cg.b->CreateInsertValue(agg, col, c);
+        }
+        return agg;
     }
     MType elemTy = member->type;
     elemTy.arr = 0;
@@ -1042,6 +1093,34 @@ bool emitTessBlockArrayStore(
     if (!index) return true;
     element = coerceScalar(cg, element, MGLIR_SCALAR_UINT);
     llvm::Value *record = tessStageRecordIndex(cg, index, false);
+    if (member->type.isArray() && member->type.isMatrix()) {
+        MType matTy = member->type;
+        matTy.arr = 0;
+        MType colTy = matrixColumnType(matTy);
+        llvm::Type *colLlTy = llvmType(colTy, *cg.ctx);
+        llvm::Value *baseSlot = cg.b->CreateAdd(
+            cg.b->getInt32(member->location),
+            cg.b->CreateMul(element, cg.b->getInt32(matTy.cols)));
+        for (uint32_t c = 0; c < matTy.cols; c++) {
+            llvm::Value *col = value->getType()->isArrayTy()
+                ? cg.b->CreateExtractValue(value, c)
+                : value;
+            llvm::Value *slot = cg.b->CreateAdd(baseSlot, cg.b->getInt32(c));
+            llvm::Value *off = cg.b->CreateAdd(
+                cg.b->CreateMul(cg.b->CreateZExt(record, cg.b->getInt64Ty()),
+                                cg.b->getInt64(cg.stageOutStride)),
+                cg.b->CreateAdd(
+                    cg.b->getInt64(MGL_AIR_PER_VERTEX_STRIDE),
+                    cg.b->CreateMul(
+                        cg.b->CreateZExt(slot, cg.b->getInt64Ty()),
+                        cg.b->getInt64(16))));
+            llvm::Value *p =
+                cg.b->CreateGEP(cg.b->getInt8Ty(), cg.stageOutPtr, off);
+            p = cg.b->CreateBitCast(p, colLlTy->getPointerTo(1));
+            cg.b->CreateAlignedStore(col, p, llvm::Align(4));
+        }
+        return true;
+    }
     MType elemTy = member->type;
     elemTy.arr = 0;
     if (member->type.isMatrix()) elemTy = matrixColumnType(member->type);
@@ -1463,6 +1542,27 @@ bool emitTessEvalOutputArrayStore(
     llvm::Value *element = emitExpr(cg, elemE, mod, locals);
     if (!element) return true; /* error already recorded */
     element = coerceScalar(cg, element, MGLIR_SCALAR_UINT);
+    if (member.type.isArray() && member.type.isMatrix() && binop == 0u) {
+        MType matTy = member.type;
+        matTy.arr = 0;
+        MType colTy = matrixColumnType(matTy);
+        llvm::Type *colLlTy = llvmType(colTy, *cg.ctx);
+        llvm::Value *baseElem =
+            cg.b->CreateMul(element, cg.b->getInt32(matTy.cols));
+        for (uint32_t c = 0; c < matTy.cols; c++) {
+            llvm::Value *col = value->getType()->isArrayTy()
+                ? cg.b->CreateExtractValue(value, c)
+                : value;
+            llvm::Value *slotIdx =
+                cg.b->CreateAdd(baseElem, cg.b->getInt32(c));
+            llvm::Value *p =
+                tessEvalOutputArrayElementPtr(cg, member, slotIdx);
+            p = cg.b->CreateBitCast(p, colLlTy->getPointerTo(1));
+            cg.b->CreateAlignedStore(col, p, llvm::Align(4));
+        }
+        cg.directRecordVaryings.insert(blockStorageKey(member));
+        return true;
+    }
     MType elemTy = member.type;
     elemTy.arr = 0;
     if (member.type.isMatrix()) elemTy = matrixColumnType(member.type);
@@ -1755,7 +1855,10 @@ static void storeVaryingValueAtLocation(Codegen &cg, llvm::Value *record,
         const uint32_t elements = arr ? (uint32_t)t.arr : 1u;
         const uint32_t cols = mat ? t.cols : 1u;
         const MType locTy = controlPointLocationType(t);
-        llvm::Type *locLlTy = llvmType(locTy, *cg.ctx);
+        const bool needCarrier = varyingNeedsFloatRecordCarrier(locTy);
+        llvm::Type *locLlTy = needCarrier
+            ? llvmType(floatCarrierType(locTy), *cg.ctx)
+            : llvmType(locTy, *cg.ctx);
         for (uint32_t element = 0; element < elements; element++) {
             llvm::Value *elem = value;
             if (elements > 1 && elem->getType()->isArrayTy())
@@ -1764,6 +1867,8 @@ static void storeVaryingValueAtLocation(Codegen &cg, llvm::Value *record,
                 llvm::Value *loc = elem;
                 if (cols > 1 && elem->getType()->isArrayTy())
                     loc = cg.b->CreateExtractValue(elem, c);
+                if (needCarrier)
+                    loc = encodeFloatCarrier(cg, loc, locTy.scalar);
                 llvm::Value *p = cg.b->CreateGEP(
                     cg.b->getInt8Ty(), geometryRecordPtr(cg, record),
                     cg.b->getInt64(MGL_AIR_PER_VERTEX_STRIDE +
@@ -1800,7 +1905,11 @@ static llvm::Value *loadVaryingValueAtLocation(Codegen &cg, llvm::Value *record,
         const uint32_t elements = arr ? (uint32_t)t.arr : 1u;
         const uint32_t cols = mat ? t.cols : 1u;
         const MType locTy = controlPointLocationType(t);
-        llvm::Type *locLlTy = llvmType(locTy, *cg.ctx);
+        const bool needCarrier = varyingNeedsFloatRecordCarrier(locTy);
+        llvm::Type *rawLlTy = llvmType(locTy, *cg.ctx);
+        llvm::Type *locLlTy = needCarrier
+            ? llvmType(floatCarrierType(locTy), *cg.ctx)
+            : rawLlTy;
         llvm::Type *elemLlTy = ty;
         if (arr) {
             if (auto *aty = llvm::dyn_cast<llvm::ArrayType>(ty))
@@ -1818,6 +1927,8 @@ static llvm::Value *loadVaryingValueAtLocation(Codegen &cg, llvm::Value *record,
                 p = cg.b->CreateBitCast(p, locLlTy->getPointerTo(1));
                 llvm::Value *loc =
                     cg.b->CreateAlignedLoad(locLlTy, p, llvm::Align(4));
+                if (needCarrier)
+                    loc = decodeFloatCarrier(cg, loc, locTy.scalar, rawLlTy);
                 /* A bare array element is the whole per-location value; only
                  * matrix columns go into an aggregate. */
                 elem = cols > 1 ? cg.b->CreateInsertValue(elem, loc, c) : loc;

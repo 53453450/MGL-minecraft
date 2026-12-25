@@ -753,9 +753,11 @@ static void test_constructors(void)
     teardown();
 }
 
+static int try_compile(const char *src, int stage);
+
 static void test_invalid_vs_inputs(void)
 {
-    static const char *bad[] = {
+    static const char *bad140[] = {
         "in bool data;\nvoid main() {}\n",
         "in bvec2 data;\nvoid main() {}\n",
         "in bvec3 data;\nvoid main() {}\n",
@@ -763,15 +765,27 @@ static void test_invalid_vs_inputs(void)
         "in sampler2D data;\nvoid main() {}\n",
         "in struct { vec4 test; } data;\nvoid main() {}\n",
         "centroid in vec4 data;\nvoid main() {}\n",
+    };
+    static const char *bad400[] = {
         "patch in vec4 data;\nvoid main() {}\n",
         "sample in vec4 data;\nvoid main() {}\n",
     };
-    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+    for (unsigned i = 0; i < sizeof(bad140) / sizeof(bad140[0]); i++) {
         char src[256];
-        snprintf(src, sizeof(src), "#version 140\n%s", bad[i]);
+        snprintf(src, sizeof(src), "#version 140\n%s", bad140[i]);
         analyze(src);
-        CHECK(error_count > 0, bad[i]);
+        CHECK(error_count > 0, bad140[i]);
         teardown();
+    }
+    for (unsigned i = 0; i < sizeof(bad400) / sizeof(bad400[0]); i++) {
+        char src[256];
+        snprintf(src, sizeof(src), "#version 400\n%s", bad400[i]);
+        analyze(src);
+        CHECK(error_count > 0, bad400[i]);
+        teardown();
+
+        snprintf(src, sizeof(src), "#version 140\n%s", bad400[i]);
+        CHECK(!try_compile(src, MGL_STAGE_VERTEX), bad400[i]);
     }
     analyze("#version 140\nin vec4 data;\nvoid main() {}\n");
     CHECK(error_count == 0, "legal VS in vec4");
@@ -831,6 +845,7 @@ static void test_compute_compile_errors(void)
     printf("test_compute_compile_errors\n");
 
     analyze_ex("#version 420 core\n"
+               "#extension GL_ARB_shader_storage_buffer_object : enable\n"
                "layout(local_size_x = 1) in;\n"
                "layout(std430) buffer Output { uint g_output[]; };\n"
                "void main() { g_output[gl_GlobalInvocationID.x] = 0; }\n",
@@ -967,7 +982,8 @@ static void test_layout_constant_expression(void)
                          "layout(local_size_x = (4)) in;\n"
                          "void main() {}\n";
     tu = mglGLSLParse(src430, strlen(src430));
-    CHECK(tu && tu->error, "layout(local_size_x = (4)) rejected at 430");
+    CHECK(tu && !tu->error && tu->layout_local_size_x == 4,
+          "layout(local_size_x = (4)) parses at 430 (GL_ARB_enhanced_layouts)");
     if (tu) mglGLSLTranslationUnitDestroy(tu);
     const char *neg = "#version 450 core\n"
                       "layout(location = (0 - 1)) in vec4 v;\n"
@@ -986,7 +1002,11 @@ static void test_extension_macros_predefined(void)
                       "GL_ARB_gpu_shader_int64 != 1\n"
                       "#error missing\n"
                       "#endif\n"
-                      "#ifdef GL_ARB_gpu_shader_fp64\n"
+                      "#if !defined(GL_AMD_shader_trinary_minmax) || "
+                      "GL_AMD_shader_trinary_minmax != 1\n"
+                      "#error missing trinary minmax\n"
+                      "#endif\n"
+                      "#ifdef GL_FAKE_unadvertised_extension\n"
                       "#error unadvertised extension defined\n"
                       "#endif\n"
                       "void main() {}\n";
@@ -1475,6 +1495,484 @@ static void test_sparse_clamp_overloads(void)
     }
 }
 
+static int try_compile(const char *src, int stage)
+{
+    MGLTranslationUnit *tu = mglGLSLParse(src, strlen(src));
+    if (!tu)
+        return 0;
+    if (tu->error) {
+        mglGLSLTranslationUnitDestroy(tu);
+        return 0;
+    }
+    memset(&module, 0, sizeof(module));
+    errors = NULL;
+    error_count = 0;
+    mglGLSLSemanticCheck(tu, stage, &module, &errors, &error_count);
+    int ok = (error_count == 0);
+    mglGLSLTranslationUnitDestroy(tu);
+    teardown();
+    return ok;
+}
+
+static void test_version_keywords(void)
+{
+    /* 1. Desktop 1.40 / 1.50 / 3.30 / 4.00 / 4.10: packed, row_major,
+     * image*Shadow rejected. */
+    static const char *const res_330[] = {
+        "packed", "row_major",
+        "image1DShadow", "image2DShadow",
+        "image1DArrayShadow", "image2DArrayShadow",
+    };
+    for (size_t i = 0; i < sizeof(res_330) / sizeof(res_330[0]); i++) {
+        char buf[256], label[128];
+        snprintf(buf, sizeof(buf),
+                 "#version 330\nvoid main() { float %s = 1.0; }\n",
+                 res_330[i]);
+        snprintf(label, sizeof(label), "GLSL 330 rejects %s", res_330[i]);
+        CHECK(!try_compile(buf, MGL_STAGE_VERTEX), label);
+    }
+    CHECK(!try_compile("#version 140\nvoid main() { float packed = 1.0; }\n",
+                       MGL_STAGE_VERTEX),
+          "GLSL 140 rejects packed");
+    CHECK(!try_compile("#version 150\nvoid main() { float row_major = 1.0; }\n",
+                       MGL_STAGE_VERTEX),
+          "GLSL 150 rejects row_major");
+    CHECK(!try_compile("#version 410\nvoid main() { float image1DShadow = 1.0; }\n",
+                       MGL_STAGE_VERTEX),
+          "GLSL 410 rejects image1DShadow");
+
+    /* 2. Desktop 3.30 allows buffer, shared, precise, sample, patch,
+     * subroutine, dmat2 (including usage in assignments & struct names). */
+    CHECK(try_compile("#version 330\n"
+                      "struct buffer { float x; };\n"
+                      "void main() {\n"
+                      "    buffer b;\n"
+                      "    float shared = 1.0;\n"
+                      "    float precise = 1.0;\n"
+                      "    precise = 2.0;\n"
+                      "    float sample = 1.0;\n"
+                      "    float patch = 1.0;\n"
+                      "    float subroutine = 1.0;\n"
+                      "    float dmat2 = 1.0;\n"
+                      "}\n",
+                      MGL_STAGE_VERTEX),
+          "GLSL 330 allows future keywords as identifiers");
+    CHECK(!try_compile("#version 400\nvoid main() { float sample = 1.0; }\n",
+                       MGL_STAGE_VERTEX),
+          "GLSL 400 rejects sample");
+    CHECK(!try_compile("#version 400\nvoid main() { float patch = 1.0; }\n",
+                       MGL_STAGE_VERTEX),
+          "GLSL 400 rejects patch");
+    CHECK(!try_compile("#version 400\nvoid main() { float subroutine = 1.0; }\n",
+                       MGL_STAGE_VERTEX),
+          "GLSL 400 rejects subroutine");
+    CHECK(!try_compile("#version 400\nvoid main() { float dmat2 = 1.0; }\n",
+                       MGL_STAGE_VERTEX),
+          "GLSL 400 rejects dmat2");
+
+    /* 3. Desktop 4.20 / 4.30: image*Shadow allowed (var & struct),
+     * packed/row_major still rejected; buffer/shared/precise flip at 4.30. */
+    CHECK(try_compile("#version 420\n"
+                      "struct image1DShadow { float x; };\n"
+                      "void main() {\n"
+                      "    image1DShadow s;\n"
+                      "    float image2DShadow = 1.0;\n"
+                      "    float image1DArrayShadow = 1.0;\n"
+                      "    float image2DArrayShadow = 1.0;\n"
+                      "    float buffer = 1.0;\n"
+                      "    float shared = 1.0;\n"
+                      "    float precise = 1.0;\n"
+                      "}\n",
+                      MGL_STAGE_VERTEX),
+          "GLSL 420 allows image*Shadow and buffer/shared/precise");
+    CHECK(!try_compile("#version 420\nvoid main() { float packed = 1.0; }\n",
+                       MGL_STAGE_VERTEX),
+          "GLSL 420 rejects packed");
+    CHECK(!try_compile("#version 430\nvoid main() { float row_major = 1.0; }\n",
+                       MGL_STAGE_VERTEX),
+          "GLSL 430 rejects row_major");
+    CHECK(!try_compile("#version 430\nvoid main() { float buffer = 1.0; }\n",
+                       MGL_STAGE_VERTEX),
+          "GLSL 430 rejects buffer");
+    CHECK(!try_compile("#version 430\nvoid main() { float shared = 1.0; }\n",
+                       MGL_STAGE_VERTEX),
+          "GLSL 430 rejects shared");
+    CHECK(!try_compile("#version 430\nvoid main() { float precise = 1.0; }\n",
+                       MGL_STAGE_VERTEX),
+          "GLSL 430 rejects precise");
+
+    /* 4. Desktop 4.40 / 4.50 / 4.60: packed and row_major allowed. */
+    CHECK(try_compile("#version 440\nvoid main() { float packed = 1.0; float row_major = 2.0; }\n",
+                      MGL_STAGE_VERTEX),
+          "GLSL 440 allows packed and row_major");
+    CHECK(try_compile("#version 460\nvoid main() { float packed = 1.0; float row_major = 2.0; }\n",
+                      MGL_STAGE_VERTEX),
+          "GLSL 460 allows packed and row_major");
+
+    /* 5. ES 1.00 (#version 100 and omitted #version). */
+    CHECK(!try_compile("precision mediump float;\nvoid main() { float packed = 1.0; }\n",
+                       MGL_STAGE_FRAGMENT),
+          "ES 1.00 (no #version) rejects packed");
+    CHECK(!try_compile("precision mediump float;\nvoid main() { float flat = 1.0; }\n",
+                       MGL_STAGE_FRAGMENT),
+          "ES 1.00 (no #version) rejects flat");
+    CHECK(!try_compile("precision mediump float;\nvoid main() { float superp = 1.0; }\n",
+                       MGL_STAGE_FRAGMENT),
+          "ES 1.00 (no #version) rejects superp");
+    CHECK(!try_compile("#version 100\nprecision mediump float;\nvoid main() { float gl_Invalid = 1.0; }\n",
+                       MGL_STAGE_FRAGMENT),
+          "ES 1.00 rejects gl_Invalid");
+    CHECK(try_compile("precision mediump float;\n"
+                      "void main() {\n"
+                      "    float uint = 1.0;\n"
+                      "    float layout = 1.0;\n"
+                      "    float buffer = 1.0;\n"
+                      "    float image1DShadow = 1.0;\n"
+                      "}\n",
+                      MGL_STAGE_FRAGMENT),
+          "ES 1.00 (no #version) allows uint/layout/buffer/image1DShadow");
+
+    /* 6. ES 3.00. */
+    CHECK(try_compile("#version 300 es\n"
+                      "precision mediump float;\n"
+                      "void main() {\n"
+                      "    float image1DShadow = 1.0;\n"
+                      "    float image2DShadow = 1.0;\n"
+                      "    float image1DArrayShadow = 1.0;\n"
+                      "    float image2DArrayShadow = 1.0;\n"
+                      "    float packed = 1.0;\n"
+                      "    float row_major = 1.0;\n"
+                      "    float buffer = 1.0;\n"
+                      "    float shared = 1.0;\n"
+                      "    float precise = 1.0;\n"
+                      "}\n",
+                      MGL_STAGE_FRAGMENT),
+          "ES 3.00 allows image*Shadow, packed, row_major, buffer, shared, precise");
+    static const char *const res_es300[] = {
+        "sample", "patch", "subroutine", "atomic_uint",
+        "readonly", "writeonly", "coherent", "restrict", "gl_Invalid",
+    };
+    for (size_t i = 0; i < sizeof(res_es300) / sizeof(res_es300[0]); i++) {
+        char buf[256], label[128];
+        snprintf(buf, sizeof(buf),
+                 "#version 300 es\nprecision mediump float;\nvoid main() { float %s = 1.0; }\n",
+                 res_es300[i]);
+        snprintf(label, sizeof(label), "ES 3.00 rejects %s", res_es300[i]);
+        CHECK(!try_compile(buf, MGL_STAGE_FRAGMENT), label);
+    }
+
+    /* 7. ES 3.10. */
+    CHECK(try_compile("#version 310 es\n"
+                      "precision mediump float;\n"
+                      "void main() {\n"
+                      "    float image1DShadow = 1.0;\n"
+                      "    float packed = 1.0;\n"
+                      "    float row_major = 1.0;\n"
+                      "}\n",
+                      MGL_STAGE_FRAGMENT),
+          "ES 3.10 allows image1DShadow, packed, row_major");
+    CHECK(!try_compile("#version 310 es\nprecision mediump float;\nvoid main() { float atomic_uint = 1.0; }\n",
+                       MGL_STAGE_FRAGMENT),
+          "ES 3.10 rejects atomic_uint");
+    CHECK(!try_compile("#version 310 es\nprecision mediump float;\nvoid main() { float precise = 1.0; }\n",
+                       MGL_STAGE_FRAGMENT),
+          "ES 3.10 rejects precise");
+    CHECK(!try_compile("#version 310 es\nprecision mediump float;\nvoid main() { float dmat2 = 1.0; }\n",
+                       MGL_STAGE_FRAGMENT),
+          "ES 3.10 rejects dmat2");
+    CHECK(!try_compile("#version 310 es\nprecision mediump float;\nvoid main() { float imageCubeArray = 1.0; }\n",
+                       MGL_STAGE_FRAGMENT),
+          "ES 3.10 rejects imageCubeArray");
+
+    /* 8. ES 3.20. */
+    CHECK(try_compile("#version 320 es\n"
+                      "precision mediump float;\n"
+                      "void main() {\n"
+                      "    float image1DShadow = 1.0;\n"
+                      "    float packed = 1.0;\n"
+                      "    float row_major = 1.0;\n"
+                      "}\n",
+                      MGL_STAGE_FRAGMENT),
+          "ES 3.20 allows image1DShadow, packed, row_major");
+    CHECK(!try_compile("#version 320 es\nprecision mediump float;\nvoid main() { float precise = 1.0; }\n",
+                       MGL_STAGE_FRAGMENT),
+          "ES 3.20 rejects precise");
+    CHECK(!try_compile("#version 320 es\nprecision mediump float;\nvoid main() { float sample = 1.0; }\n",
+                       MGL_STAGE_FRAGMENT),
+          "ES 3.20 rejects sample");
+    CHECK(!try_compile("#version 320 es\nprecision mediump float;\nvoid main() { float patch = 1.0; }\n",
+                       MGL_STAGE_FRAGMENT),
+          "ES 3.20 rejects patch");
+    CHECK(!try_compile("#version 320 es\nprecision mediump float;\nvoid main() { float subroutine = 1.0; }\n",
+                       MGL_STAGE_FRAGMENT),
+          "ES 3.20 rejects subroutine");
+
+    /* 9. Extension unlocking. */
+    CHECK(try_compile("#version 330\n"
+                      "#extension GL_ARB_gpu_shader_fp64 : enable\n"
+                      "void main() { double x = 1.0lf; dmat2 m; }\n",
+                      MGL_STAGE_VERTEX),
+          "GLSL 330 + GL_ARB_gpu_shader_fp64 enables double/dmat2");
+    CHECK(try_compile("#version 450\n"
+                      "void main() { float int64_t = 1.0; float uint64_t = 2.0; }\n",
+                      MGL_STAGE_VERTEX),
+          "GLSL 450 without int64 ext allows int64_t/uint64_t as identifiers");
+    CHECK(try_compile("#version 450\n"
+                      "#extension GL_ARB_gpu_shader_int64 : enable\n"
+                      "void main() { int64_t a = 0L; uint64_t b = 0UL; }\n",
+                      MGL_STAGE_VERTEX),
+          "GLSL 450 + GL_ARB_gpu_shader_int64 enables int64_t/uint64_t");
+
+    /* 10. User struct names starting with image/sampler. */
+    CHECK(try_compile("#version 450\n"
+                      "struct imageData { float x; };\n"
+                      "struct samplerInfo { float y; };\n"
+                      "void main() { imageData d; samplerInfo s; }\n",
+                      MGL_STAGE_VERTEX),
+          "GLSL 450 allows user structs starting with image/sampler");
+    CHECK(try_compile("#version 300 es\n"
+                      "precision mediump float;\n"
+                      "struct imageData { float x; };\n"
+                      "void main() { imageData d; }\n",
+                      MGL_STAGE_FRAGMENT),
+          "ES 3.00 allows user struct starting with image");
+
+    /* 11. Comma-separated struct member with reserved word. */
+    CHECK(!try_compile("#version 330\n"
+                       "struct S { vec4 a, packed; };\n"
+                       "void main() {}\n",
+                       MGL_STAGE_VERTEX),
+          "GLSL 330 rejects reserved comma-separated struct member");
+
+    /* 12. gl_ prefix rules across scopes vs legitimate redeclarations. */
+    CHECK(!try_compile("#version 450\nfloat gl_Invalid;\nvoid main() {}\n",
+                       MGL_STAGE_VERTEX),
+          "gl_Invalid rejected at global scope");
+    CHECK(!try_compile("#version 450\nvoid gl_Invalid() {}\nvoid main() {}\n",
+                       MGL_STAGE_VERTEX),
+          "gl_Invalid rejected as function name");
+    CHECK(!try_compile("#version 450\nvoid f(float gl_Invalid) {}\nvoid main() {}\n",
+                       MGL_STAGE_VERTEX),
+          "gl_Invalid rejected as function parameter");
+    CHECK(!try_compile("#version 450\nvoid main() { float gl_Position = 1.0; }\n",
+                       MGL_STAGE_VERTEX),
+          "gl_Position rejected as local variable");
+    CHECK(!try_compile("#version 450\nstruct S { float gl_Position; };\nvoid main() {}\n",
+                       MGL_STAGE_VERTEX),
+          "gl_Position rejected as user struct member");
+    CHECK(try_compile("#version 450\n"
+                      "out gl_PerVertex { vec4 gl_Position; float gl_PointSize; };\n"
+                      "void main() { gl_Position = vec4(0.0); }\n",
+                      MGL_STAGE_VERTEX),
+          "gl_PerVertex redeclaration still allowed");
+    CHECK(try_compile("#version 450\n"
+                      "out float gl_FragDepth;\n"
+                      "void main() { gl_FragDepth = 0.5; }\n",
+                      MGL_STAGE_FRAGMENT),
+          "gl_FragDepth redeclaration still allowed");
+
+    /* gl_ClipVertex and gl_ClipDistance mutual exclusion (GLSL §7.1). */
+    CHECK(!try_compile("#version 150\n"
+                       "void main() {\n"
+                       "    gl_ClipDistance[0] = 0.0;\n"
+                       "    gl_ClipVertex = vec4(0.0);\n"
+                       "    gl_Position = vec4(1.0);\n"
+                       "}\n",
+                       MGL_STAGE_VERTEX),
+          "gl_ClipVertex + gl_ClipDistance rejected in VS");
+    CHECK(try_compile("#version 150\n"
+                      "void main() {\n"
+                      "    gl_ClipDistance[0] = 0.0;\n"
+                      "    gl_Position = vec4(1.0);\n"
+                      "}\n",
+                      MGL_STAGE_VERTEX),
+          "gl_ClipDistance-only still allowed in VS");
+}
+
+static void test_fp64_builtins(void)
+{
+    CHECK(try_compile("#version 450 core\n"
+                      "void main() {\n"
+                      "    double d = 1.5;\n"
+                      "    dvec2 d2 = dvec2(1.0, 2.0);\n"
+                      "    dvec3 d3 = dvec3(1.0, 2.0, 3.0);\n"
+                      "    dvec4 d4 = dvec4(1.0, 2.0, 3.0, 4.0);\n"
+                      "    double ip;\n"
+                      "    dvec2 ip2;\n"
+                      "    int e;\n"
+                      "    ivec2 e2;\n"
+                      "    d = abs(d) + sign(d) + floor(d) + trunc(d) + round(d) +\n"
+                      "        roundEven(d) + ceil(d) + fract(d) + sqrt(d) +\n"
+                      "        inversesqrt(d) + mod(d, 0.5) + modf(d, ip) +\n"
+                      "        min(d, 1.0) + max(d, 1.0) + clamp(d, 0.0, 2.0) +\n"
+                      "        mix(d, 2.0, 0.5) + mix(d, 2.0, true) +\n"
+                      "        step(0.5, d) + smoothstep(0.0, 1.0, d) +\n"
+                      "        fma(d, d, 1.0) + frexp(d, e) + ldexp(d, e);\n"
+                      "    d2 = abs(d2) + mod(d2, 0.5) + modf(d2, ip2) +\n"
+                      "         min(d2, 1.0) + max(d2, 1.0) + clamp(d2, 0.0, 2.0) +\n"
+                      "         mix(d2, dvec2(2.0), 0.5) + mix(d2, dvec2(2.0), bvec2(true, false)) +\n"
+                      "         step(0.5, d2) + smoothstep(0.0, 1.0, d2) +\n"
+                      "         fma(d2, d2, d2) + frexp(d2, e2) + ldexp(d2, e2) +\n"
+                      "         normalize(d2) + reflect(d2, d2) + refract(d2, d2, 0.5) +\n"
+                      "         faceforward(d2, d2, d2);\n"
+                      "    d = length(d3) + distance(d3, d3) + dot(d3, d3);\n"
+                      "    d3 = cross(d3, d3);\n"
+                      "    bvec4 b4 = lessThan(d4, d4);\n"
+                      "    b4 = bvec4(lessThanEqual(d4, d4)) || b4;\n"
+                      "    b4 = greaterThan(d4, d4);\n"
+                      "    b4 = greaterThanEqual(d4, d4);\n"
+                      "    b4 = equal(d4, d4);\n"
+                      "    b4 = notEqual(d4, d4);\n"
+                      "    bvec2 bn = isnan(d2);\n"
+                      "    bn = isinf(d2);\n"
+                      "    dmat2 m2 = dmat2(1.0);\n"
+                      "    dmat3 m3 = dmat3(1.0);\n"
+                      "    dmat4 m4 = dmat4(1.0);\n"
+                      "    dmat2x3 m23 = dmat2x3(1.0);\n"
+                      "    dmat3x2 m32 = transpose(m23);\n"
+                      "    m2 = inverse(matrixCompMult(transpose(m2), m2));\n"
+                      "    m3 = inverse(matrixCompMult(transpose(m3), m3));\n"
+                      "    m4 = inverse(matrixCompMult(transpose(m4), m4));\n"
+                      "    m23 = matrixCompMult(m23, transpose(m32));\n"
+                      "    d = determinant(m2) + determinant(m3) + determinant(m4);\n"
+                      "    dmat3x2 od32 = outerProduct(d2, d3);\n"
+                      "    dmat2x4 od24 = outerProduct(d4, d2);\n"
+                      "    mat3x2 of32 = outerProduct(vec2(1.0), vec3(1.0));\n"
+                      "    mat2x4 of24 = outerProduct(vec4(1.0), vec2(1.0));\n"
+                      "    gl_Position = vec4(float(d), float(od32[0][0] + od24[0][0]),\n"
+                      "                       float(of32[0][0] + of24[0][0]),\n"
+                      "                       (b4.x && bn.x) ? 1.0 : 0.0);\n"
+                      "}\n",
+                      MGL_STAGE_VERTEX),
+          "FP64 builtins and non-square outerProduct type-check");
+    CHECK(!try_compile("#version 450 core\n"
+                       "void main() {\n"
+                       "    dmat2x3 m = outerProduct(dvec2(1.0), dvec3(1.0));\n"
+                       "    gl_Position = vec4(float(m[0][0]));\n"
+                       "}\n",
+                       MGL_STAGE_VERTEX),
+          "outerProduct(dvec2, dvec3) is dmat3x2, not dmat2x3");
+    CHECK(!try_compile("#version 450 core\n"
+                       "void main() {\n"
+                       "    dvec2 ip;\n"
+                       "    double r = modf(1.0, ip);\n"
+                       "    gl_Position = vec4(float(r));\n"
+                       "}\n",
+                       MGL_STAGE_VERTEX),
+          "modf rejects mismatched genDType dimensions");
+    CHECK(!try_compile("#version 450 core\n"
+                       "out double o;\n"
+                       "void main() { o = 1.0; }\n",
+                       MGL_STAGE_FRAGMENT),
+          "FS rejects out double");
+    CHECK(!try_compile("#version 450 core\n"
+                       "out dvec2 o;\n"
+                       "void main() { o = dvec2(1.0); }\n",
+                       MGL_STAGE_FRAGMENT),
+          "FS rejects out dvec2");
+    CHECK(!try_compile("#version 450 core\n"
+                       "in double x;\n"
+                       "out vec4 o;\n"
+                       "void main() { o = vec4(float(x)); }\n",
+                       MGL_STAGE_FRAGMENT),
+          "FS rejects non-flat in double");
+    CHECK(!try_compile("#version 450 core\n"
+                       "in dmat2 m;\n"
+                       "out vec4 o;\n"
+                       "void main() { o = vec4(float(m[0][0])); }\n",
+                       MGL_STAGE_FRAGMENT),
+          "FS rejects non-flat in dmat2");
+    CHECK(!try_compile("#version 450 core\n"
+                       "in Block { double x; } b;\n"
+                       "out vec4 o;\n"
+                       "void main() { o = vec4(float(b.x)); }\n",
+                       MGL_STAGE_FRAGMENT),
+          "FS rejects non-flat double in interface block");
+    CHECK(try_compile("#version 450 core\n"
+                      "flat in double x;\n"
+                      "out vec4 o;\n"
+                      "void main() { o = vec4(float(x)); }\n",
+                      MGL_STAGE_FRAGMENT),
+          "FS accepts flat in double");
+    CHECK(try_compile("#version 450 core\n"
+                      "in Block { flat double x; } b;\n"
+                      "out vec4 o;\n"
+                      "void main() { o = vec4(float(b.x)); }\n",
+                      MGL_STAGE_FRAGMENT),
+          "FS accepts flat double in interface block");
+}
+
+static void test_amd_trinary_minmax(void)
+{
+    CHECK(try_compile("#version 450 core\n"
+                      "#extension GL_AMD_shader_trinary_minmax : enable\n"
+                      "out vec4 o;\n"
+                      "void main() {\n"
+                      "  float f = min3(1.0, 2.0, 3.0) + max3(1.0, 2.0, 3.0) + mid3(1.0, 2.0, 3.0);\n"
+                      "  vec3 v = min3(vec3(1.0), vec3(2.0), vec3(3.0)) +\n"
+                      "           max3(vec3(1.0), vec3(2.0), vec3(3.0)) +\n"
+                      "           mid3(vec3(1.0), vec3(2.0), vec3(3.0));\n"
+                      "  int i = min3(1, 2, 3) + max3(1, 2, 3) + mid3(1, 2, 3);\n"
+                      "  ivec2 iv = min3(ivec2(1), ivec2(2), ivec2(3)) +\n"
+                      "             max3(ivec2(1), ivec2(2), ivec2(3)) +\n"
+                      "             mid3(ivec2(1), ivec2(2), ivec2(3));\n"
+                      "  uint u = min3(1u, 2u, 3u) + max3(1u, 2u, 3u) + mid3(1u, 2u, 3u);\n"
+                      "  uvec4 uv = min3(uvec4(1u), uvec4(2u), uvec4(3u)) +\n"
+                      "             max3(uvec4(1u), uvec4(2u), uvec4(3u)) +\n"
+                      "             mid3(uvec4(1u), uvec4(2u), uvec4(3u));\n"
+                      "  o = vec4(f + v.x + float(i + iv.x) + float(u + uv.x));\n"
+                      "}\n",
+                      MGL_STAGE_FRAGMENT),
+          "AMD trinary minmax accepts float/int/uint scalar and vector overloads");
+    CHECK(!try_compile("#version 450 core\n"
+                       "out vec4 o;\n"
+                       "void main() { o = vec4(min3(1.0, 2.0, 3.0)); }\n",
+                       MGL_STAGE_FRAGMENT),
+          "min3 rejected without GL_AMD_shader_trinary_minmax");
+    CHECK(!try_compile("#version 450 core\n"
+                       "out vec4 o;\n"
+                       "void main() { o = vec4(max3(1.0, 2.0, 3.0)); }\n",
+                       MGL_STAGE_FRAGMENT),
+          "max3 rejected without GL_AMD_shader_trinary_minmax");
+    CHECK(!try_compile("#version 450 core\n"
+                       "out vec4 o;\n"
+                       "void main() { o = vec4(mid3(1.0, 2.0, 3.0)); }\n",
+                       MGL_STAGE_FRAGMENT),
+          "mid3 rejected without GL_AMD_shader_trinary_minmax");
+    CHECK(!try_compile("#version 450 core\n"
+                       "#extension GL_AMD_shader_trinary_minmax : enable\n"
+                       "#extension GL_AMD_shader_trinary_minmax : disable\n"
+                       "out vec4 o;\n"
+                       "void main() { o = vec4(max3(1.0, 2.0, 3.0)); }\n",
+                       MGL_STAGE_FRAGMENT),
+          "max3 rejected after #extension GL_AMD_shader_trinary_minmax : disable");
+    CHECK(!try_compile("#version 450 core\n"
+                       "#extension GL_AMD_shader_trinary_minmax : enable\n"
+                       "#extension all : disable\n"
+                       "out vec4 o;\n"
+                       "void main() { o = vec4(max3(1.0, 2.0, 3.0)); }\n",
+                       MGL_STAGE_FRAGMENT),
+          "max3 rejected after #extension all : disable");
+    CHECK(!try_compile("#version 450 core\n"
+                       "#extension GL_AMD_shader_trinary_minmax : enable\n"
+                       "out vec4 o;\n"
+                       "void main() { o = vec4(min3(vec2(1.0), 2.0, 3.0), 0.0, 1.0); }\n",
+                       MGL_STAGE_FRAGMENT),
+          "min3 rejects mixed vector/scalar args");
+    CHECK(!try_compile("#version 450 core\n"
+                       "#extension GL_AMD_shader_trinary_minmax : enable\n"
+                       "out vec4 o;\n"
+                       "void main() { o = vec4(min3(1.0, 2.0)); }\n",
+                       MGL_STAGE_FRAGMENT),
+          "min3 rejects wrong arity");
+    CHECK(try_compile("#version 450 core\n"
+                      "float min3(float a, float b, float c) { return min(min(a, b), c); }\n"
+                      "out vec4 o;\n"
+                      "void main() { o = vec4(min3(1.0, 2.0, 3.0)); }\n",
+                      MGL_STAGE_FRAGMENT),
+          "user-defined min3 works without extension");
+}
+
 int main(void)
 {
     printf("MGLGLSL sema skeleton tests\n");
@@ -1507,6 +2005,9 @@ int main(void)
     test_inline_struct_uniform();
     test_layout_constant_expression();
     test_extension_macros_predefined();
+    test_version_keywords();
+    test_fp64_builtins();
+    test_amd_trinary_minmax();
     printf("\n%d/%d passed\n", tests_passed, tests_run);
     return tests_passed == tests_run ? 0 : 1;
 }

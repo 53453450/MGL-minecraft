@@ -840,6 +840,10 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
             } else if ((ctx->state.default_vao_element_array_buffer)) {
                 ebo = (ctx->state.default_vao_element_array_buffer)->name;
             }
+            if (ctx->client_element_array_buffer != 0u &&
+                ebo == ctx->client_element_array_buffer) {
+                ebo = 0u;
+            }
             switch(type) {
                 case kBool: RET_BOOL(ebo);
                 case kInt: RET_INT(ebo);

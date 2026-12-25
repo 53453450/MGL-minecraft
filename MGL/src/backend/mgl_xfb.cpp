@@ -157,11 +157,45 @@ extern "C" void mglTessPackXFBFieldFromCarrier(uint32_t gl_type, const void *src
     if (gl_type == GL_DOUBLE || gl_type == GL_DOUBLE_VEC2 ||
         gl_type == GL_DOUBLE_VEC3 || gl_type == GL_DOUBLE_VEC4) {
         const uint32_t dcomps = field_bytes / (uint32_t)sizeof(double);
+        float tmp[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         for (uint32_t c = 0u; c < dcomps && c < 4u; c++) {
-            float f = 0.f;
-            memcpy(&f, in + c * 4u, sizeof(f));
-            const double dv = (double)f;
+            memcpy(&tmp[c], in + c * 4u, sizeof(float));
+        }
+        for (uint32_t c = 0u; c < dcomps && c < 4u; c++) {
+            const double dv = (double)tmp[c];
             memcpy(out + c * sizeof(double), &dv, sizeof(dv));
+        }
+        return;
+    }
+    if (gl_type == GL_DOUBLE_MAT2 || gl_type == GL_DOUBLE_MAT3 ||
+        gl_type == GL_DOUBLE_MAT4 || gl_type == GL_DOUBLE_MAT2x3 ||
+        gl_type == GL_DOUBLE_MAT2x4 || gl_type == GL_DOUBLE_MAT3x2 ||
+        gl_type == GL_DOUBLE_MAT3x4 || gl_type == GL_DOUBLE_MAT4x2 ||
+        gl_type == GL_DOUBLE_MAT4x3) {
+        uint32_t cols = 0u, rows = 0u;
+        switch (gl_type) {
+            case GL_DOUBLE_MAT2: cols = 2u; rows = 2u; break;
+            case GL_DOUBLE_MAT3: cols = 3u; rows = 3u; break;
+            case GL_DOUBLE_MAT4: cols = 4u; rows = 4u; break;
+            case GL_DOUBLE_MAT2x3: cols = 2u; rows = 3u; break;
+            case GL_DOUBLE_MAT2x4: cols = 2u; rows = 4u; break;
+            case GL_DOUBLE_MAT3x2: cols = 3u; rows = 2u; break;
+            case GL_DOUBLE_MAT3x4: cols = 3u; rows = 4u; break;
+            case GL_DOUBLE_MAT4x2: cols = 4u; rows = 2u; break;
+            case GL_DOUBLE_MAT4x3: cols = 4u; rows = 3u; break;
+            default: return;
+        }
+        const uint32_t col_stride = rows * (uint32_t)sizeof(double);
+        if (field_bytes < cols * col_stride) return;
+        for (uint32_t c = 0u; c < cols; c++) {
+            float tmp[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            for (uint32_t r = 0u; r < rows; r++) {
+                memcpy(&tmp[r], in + c * col_stride + r * 4u, sizeof(float));
+            }
+            for (uint32_t r = 0u; r < rows; r++) {
+                const double dv = (double)tmp[r];
+                memcpy(out + c * col_stride + r * sizeof(double), &dv, sizeof(dv));
+            }
         }
         return;
     }
@@ -209,6 +243,21 @@ extern "C" void mglXfbDecodeIntCarriersInBytes(void *bytes, uint64_t nbytes,
             const uint32_t field_off = plan->component_offset * 4u;
             const uint32_t field_bytes = plan->component_count * 4u;
             if ((uint64_t)field_off + field_bytes > stride) continue;
+            const bool is_elem = (strchr(name, '[') != nullptr);
+            if (!is_elem && out_res->is_array && out_res->gl_array_size > 1) {
+                const uint32_t arr_n = (uint32_t)out_res->gl_array_size;
+                const uint32_t elem_bytes = field_bytes / arr_n;
+                if (elem_bytes > 0u && elem_bytes * arr_n == field_bytes) {
+                    for (uint32_t ae = 0u; ae < arr_n; ae++) {
+                        mglTessPackXFBFieldFromCarrier(
+                            out_res->gl_type,
+                            record + field_off + ae * elem_bytes,
+                            record + field_off + ae * elem_bytes,
+                            elem_bytes);
+                    }
+                    continue;
+                }
+            }
             mglTessPackXFBFieldFromCarrier(out_res->gl_type,
                                            record + field_off,
                                            record + field_off, field_bytes);
@@ -292,6 +341,28 @@ extern "C" bool mglXfbVsOnlyEligible(const Program *program)
            program->transform_feedback_varying_count > 0;
 }
 
+static bool mglXfbTypeIsDouble(uint32_t gl_type)
+{
+    switch (gl_type) {
+    case GL_DOUBLE:
+    case GL_DOUBLE_VEC2:
+    case GL_DOUBLE_VEC3:
+    case GL_DOUBLE_VEC4:
+    case GL_DOUBLE_MAT2:
+    case GL_DOUBLE_MAT3:
+    case GL_DOUBLE_MAT4:
+    case GL_DOUBLE_MAT2x3:
+    case GL_DOUBLE_MAT2x4:
+    case GL_DOUBLE_MAT3x2:
+    case GL_DOUBLE_MAT3x4:
+    case GL_DOUBLE_MAT4x2:
+    case GL_DOUBLE_MAT4x3:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static bool mglXfbMatrixShape(uint32_t gl_type, uint32_t *columns,
                               uint32_t *rows)
 {
@@ -342,6 +413,13 @@ extern "C" bool mglXfbPlanVsCapture(const Program *program, MGLXfbVsPlan *out)
         field->component_offset = layout->component_offset;
         field->component_count = layout->component_count;
         if (layout->buffer_index >= buffer_count || layout->stream > 0) return false;
+        if (layout->component_count > 0u) {
+            const uint32_t end =
+                (layout->component_offset + layout->component_count) * 4u;
+            if (end > out->buffer_stride[layout->buffer_index]) {
+                out->buffer_stride[layout->buffer_index] = end;
+            }
+        }
         const char *name = program->transform_feedback_varying_names[varying];
         if (layout->component_count == 0u || layout->stream < 0) continue;
         if (!name || !name[0]) return false;
@@ -379,23 +457,21 @@ extern "C" bool mglXfbPlanVsCapture(const Program *program, MGLXfbVsPlan *out)
             field->gl_type = (uint32_t)output->gl_type;
             field->has_source = 1u;
         }
+        const uint32_t words_per_elem =
+            mglXfbTypeIsDouble(field->gl_type) ? 2u : 1u;
         uint32_t cols = 0u, rows = 0u;
         if (mglXfbMatrixShape(field->gl_type, &cols, &rows)) {
-            if (cols == 0u || rows == 0u || cols * rows != layout->component_count) {
+            if (cols == 0u || rows == 0u ||
+                cols * rows * words_per_elem != layout->component_count) {
                 return false;
             }
             field->matrix_columns = (uint8_t)cols;
             field->matrix_rows = (uint8_t)rows;
-        } else if (layout->component_count > 4u) {
+        } else if (layout->component_count > 4u * words_per_elem) {
             return false;
         }
-        const uint32_t comp_bytes =
-            (field->gl_type == GL_DOUBLE || field->gl_type == GL_DOUBLE_VEC2 ||
-             field->gl_type == GL_DOUBLE_VEC3 || field->gl_type == GL_DOUBLE_VEC4)
-                ? (uint32_t)sizeof(double)
-                : (uint32_t)sizeof(uint32_t);
         const uint32_t end =
-            (layout->component_offset + layout->component_count) * comp_bytes;
+            (layout->component_offset + layout->component_count) * 4u;
         if (end > out->buffer_stride[layout->buffer_index]) {
             out->buffer_stride[layout->buffer_index] = end;
         }
@@ -451,25 +527,33 @@ extern "C" uint32_t mglXfbPackVsRecords(const MGLXfbVsPlan *plan, uint32_t buffe
         for (uint32_t varying = 0u; varying < plan->field_count; varying++) {
             const MGLXfbVsField *field = &plan->fields[varying];
             if (field->buffer_index != buffer || !field->has_source) continue;
-            const uint32_t dst_elem =
-                (field->gl_type == GL_DOUBLE || field->gl_type == GL_DOUBLE_VEC2 ||
-                 field->gl_type == GL_DOUBLE_VEC3 || field->gl_type == GL_DOUBLE_VEC4)
-                    ? (uint32_t)sizeof(double)
-                    : (uint32_t)sizeof(uint32_t);
+            const uint32_t dst_off = field->component_offset * 4u;
+            const uint32_t field_bytes = field->component_count * 4u;
             if (field->matrix_columns > 1u) {
-                const uint32_t row_bytes = (uint32_t)field->matrix_rows * dst_elem;
+                const bool is_double = mglXfbTypeIsDouble(field->gl_type);
+                const uint32_t col_bytes =
+                    (uint32_t)field->matrix_rows * (is_double ? 8u : 4u);
                 for (uint32_t c = 0u; c < field->matrix_columns; c++) {
-                    const uint32_t dst_off =
-                        (field->component_offset + c * (uint32_t)field->matrix_rows) * dst_elem;
-                    if (dst_off >= dst_stride || row_bytes > dst_stride - dst_off) continue;
-                    memcpy(dst_record + dst_off,
-                           src_record + field->source_offset + c * 16u,
-                           row_bytes);
+                    const uint32_t col_dst_off = dst_off + c * col_bytes;
+                    const uint8_t *col_src =
+                        src_record + field->source_offset + c * 16u;
+                    if (col_dst_off >= dst_stride ||
+                        col_bytes > dst_stride - col_dst_off)
+                        continue;
+                    if (is_double) {
+                        for (uint32_t r = 0u; r < field->matrix_rows; r++) {
+                            float fv = 0.0f;
+                            memcpy(&fv, col_src + r * 4u, sizeof(fv));
+                            const double dv = (double)fv;
+                            memcpy(dst_record + col_dst_off + r * 8u, &dv,
+                                   sizeof(dv));
+                        }
+                    } else {
+                        memcpy(dst_record + col_dst_off, col_src, col_bytes);
+                    }
                 }
                 continue;
             }
-            const uint32_t field_bytes = field->component_count * dst_elem;
-            const uint32_t dst_off = field->component_offset * dst_elem;
             if (dst_off >= dst_stride || field_bytes > dst_stride - dst_off) continue;
             mglTessPackXFBFieldFromCarrier(
                 field->gl_type, src_record + field->source_offset,

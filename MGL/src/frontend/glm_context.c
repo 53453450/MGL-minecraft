@@ -1031,6 +1031,7 @@ static GLMContext createGLMContextInternal(const MGLContextCreateConfig *config,
     ctx->error_func = error_func;
 
     ctx->client_element_array_buffer = 0u;
+    ctx->client_vertex_array_buffer = 0u;
 
     ctx->fe_pool = mglBlockPoolCreate();
     ctx->fe_state = (struct MGLFrontendState *)calloc(1, sizeof(MGLFrontendState));

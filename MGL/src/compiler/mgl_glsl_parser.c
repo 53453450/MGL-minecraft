@@ -299,54 +299,561 @@ static int at_ident(MGLParser *p, const char *s)
 }
 
 
-/* GLSL 4.60 §3.6 (keywords) and §3.7 (reserved for future use): neither may
- * name a declared entity.  The lexer keeps every keyword as an identifier and
- * the parser matches them by text, so a declaration site that has to reject one
- * consults this table. */
-static const char *const kGlslReservedWords[] = {
-    "attribute", "const", "uniform", "varying", "layout", "centroid",
-    "flat", "smooth", "noperspective", "break", "continue", "do",
-    "for", "while", "switch", "case", "default", "if",
-    "else", "in", "out", "inout", "float", "int",
-    "void", "bool", "true", "false", "invariant", "discard",
-    "return", "mat2", "mat3", "mat4", "mat2x2", "mat2x3",
-    "mat2x4", "mat3x2", "mat3x3", "mat3x4", "mat4x2", "mat4x3",
-    "mat4x4", "vec2", "vec3", "vec4", "ivec2", "ivec3",
-    "ivec4", "bvec2", "bvec3", "bvec4", "uint", "uvec2",
-    "uvec3", "uvec4", "lowp", "mediump", "highp", "precision",
-    "sampler1D", "sampler2D", "sampler3D", "samplerCube", "sampler1DShadow", "sampler2DShadow",
-    "samplerCubeShadow", "sampler1DArray", "sampler2DArray", "sampler1DArrayShadow", "sampler2DArrayShadow", "isampler1D",
-    "isampler2D", "isampler3D", "isamplerCube", "isampler1DArray", "isampler2DArray", "usampler1D",
-    "usampler2D", "usampler3D", "usamplerCube", "usampler1DArray", "usampler2DArray", "sampler2DRect",
-    "sampler2DRectShadow", "isampler2DRect", "usampler2DRect", "samplerBuffer", "isamplerBuffer", "usamplerBuffer",
-    "sampler2DMS", "isampler2DMS", "usampler2DMS", "sampler2DMSArray", "isampler2DMSArray", "usampler2DMSArray",
-    "patch", "sample", "subroutine", "double", "int64_t", "uint64_t", "dmat2", "dmat3",
-    "dmat4", "dmat2x2", "dmat2x3", "dmat2x4", "dmat3x2", "dmat3x3",
-    "dmat3x4", "dmat4x2", "dmat4x3", "dmat4x4", "dvec2", "dvec3",
-    "dvec4", "samplerCubeArray", "samplerCubeArrayShadow", "isamplerCubeArray", "usamplerCubeArray", "coherent",
-    "volatile", "restrict", "readonly", "writeonly", "atomic_uint", "image1D",
-    "iimage1D", "uimage1D", "image2D", "iimage2D", "uimage2D", "image3D",
-    "iimage3D", "uimage3D", "image2DRect", "iimage2DRect", "uimage2DRect", "imageCube",
-    "iimageCube", "uimageCube", "imageBuffer", "iimageBuffer", "uimageBuffer", "image1DArray",
-    "iimage1DArray", "uimage1DArray", "image2DArray", "iimage2DArray", "uimage2DArray", "imageCubeArray",
-    "iimageCubeArray", "uimageCubeArray", "image2DMS", "iimage2DMS", "uimage2DMS", "image2DMSArray",
-    "iimage2DMSArray", "uimage2DMSArray", "buffer", "shared", "precise", "struct",
-    "common", "partition", "active", "asm", "class", "union",
-    "enum", "typedef", "template", "this", "packed", "goto",
-    "inline", "noinline", "public", "static", "extern", "external",
-    "interface", "long", "short", "half", "fixed", "unsigned",
-    "superp", "input", "output", "hvec2", "hvec3", "hvec4",
-    "fvec2", "fvec3", "fvec4", "sampler3DRect", "filter", "image1DShadow",
-    "image2DShadow", "image1DArrayShadow", "image2DArrayShadow", "sizeof", "cast", "namespace",
-    "using", "row_major", "resource",
+/* GLSL keyword/reserved-word classification by declared #version, profile, and
+ * enabled #extension directives (Khronos GLSL 1.10–4.60 / ES 1.00–3.20).
+ * The lexer emits all words as MGLGLSL_TOK_IDENT; parser and sema share this
+ * single classifier so keyword recognition and identifier rejection agree. */
+typedef enum MGLGLSLWordRule {
+    KW_ALWAYS = 0,
+    KW_ATTR_VARY,
+    KW_RES_ALWAYS,
+    KW_SWITCH_DEF,
+    KW_CASE,
+    KW_INVARIANT,
+    KW_D120_E300,
+    KW_PRECISION,
+    KW_FLAT,
+    KW_D130_E300,
+    KW_NOPERSP,
+    KW_SUPERP,
+    KW_LAYOUT,
+    KW_PACKED,
+    KW_ROW_MAJOR,
+    KW_RES_D130_E300,
+    KW_VOLATILE,
+    KW_FP64_SCALAR,
+    KW_FP64_MAT,
+    KW_PATCH,
+    KW_SAMPLE,
+    KW_SUBROUTINE,
+    KW_MEM_QUAL,
+    KW_ATOMIC_UINT,
+    KW_RESOURCE,
+    KW_BUFFER,
+    KW_SHARED,
+    KW_PRECISE,
+    KW_SAMP_1D,
+    KW_SAMP_3D_2DS,
+    KW_SAMP_1D_ARR,
+    KW_SAMP_2D_RECT,
+    KW_SAMP_2D_RECT_IU,
+    KW_SAMP_BUFFER,
+    KW_SAMP_BUFFER_IU,
+    KW_SAMP_2DMS,
+    KW_SAMP_2DMS_ARR,
+    KW_SAMP_CUBE_ARR,
+    KW_IMG_SHADOW,
+    KW_IMG_E310,
+    KW_IMG_BUFFER,
+    KW_IMG_1D,
+    KW_IMG_CUBE_ARR,
+    KW_IMG_D420_ERES,
+    KW_INT64,
+} MGLGLSLWordRule;
+
+typedef struct MGLGLSLWordEntry {
+    const char *word;
+    MGLGLSLWordRule rule;
+} MGLGLSLWordEntry;
+
+/* Strictly sorted in ASCII lexicographical order for bsearch(). */
+static const MGLGLSLWordEntry kGlslWordTable[] = {
+    { "active", KW_RES_D130_E300 },
+    { "asm", KW_RES_ALWAYS },
+    { "atomic_uint", KW_ATOMIC_UINT },
+    { "attribute", KW_ATTR_VARY },
+    { "bool", KW_ALWAYS },
+    { "break", KW_ALWAYS },
+    { "buffer", KW_BUFFER },
+    { "bvec2", KW_ALWAYS },
+    { "bvec3", KW_ALWAYS },
+    { "bvec4", KW_ALWAYS },
+    { "case", KW_CASE },
+    { "cast", KW_RES_ALWAYS },
+    { "centroid", KW_D120_E300 },
+    { "class", KW_RES_ALWAYS },
+    { "coherent", KW_MEM_QUAL },
+    { "common", KW_RES_D130_E300 },
+    { "const", KW_ALWAYS },
+    { "continue", KW_ALWAYS },
+    { "default", KW_SWITCH_DEF },
+    { "discard", KW_ALWAYS },
+    { "dmat2", KW_FP64_MAT },
+    { "dmat2x2", KW_FP64_MAT },
+    { "dmat2x3", KW_FP64_MAT },
+    { "dmat2x4", KW_FP64_MAT },
+    { "dmat3", KW_FP64_MAT },
+    { "dmat3x2", KW_FP64_MAT },
+    { "dmat3x3", KW_FP64_MAT },
+    { "dmat3x4", KW_FP64_MAT },
+    { "dmat4", KW_FP64_MAT },
+    { "dmat4x2", KW_FP64_MAT },
+    { "dmat4x3", KW_FP64_MAT },
+    { "dmat4x4", KW_FP64_MAT },
+    { "do", KW_ALWAYS },
+    { "double", KW_FP64_SCALAR },
+    { "dvec2", KW_FP64_SCALAR },
+    { "dvec3", KW_FP64_SCALAR },
+    { "dvec4", KW_FP64_SCALAR },
+    { "else", KW_ALWAYS },
+    { "enum", KW_RES_ALWAYS },
+    { "extern", KW_RES_ALWAYS },
+    { "external", KW_RES_ALWAYS },
+    { "false", KW_ALWAYS },
+    { "filter", KW_RES_D130_E300 },
+    { "fixed", KW_RES_ALWAYS },
+    { "flat", KW_FLAT },
+    { "float", KW_ALWAYS },
+    { "for", KW_ALWAYS },
+    { "fvec2", KW_RES_ALWAYS },
+    { "fvec3", KW_RES_ALWAYS },
+    { "fvec4", KW_RES_ALWAYS },
+    { "goto", KW_RES_ALWAYS },
+    { "half", KW_RES_ALWAYS },
+    { "highp", KW_PRECISION },
+    { "hvec2", KW_RES_ALWAYS },
+    { "hvec3", KW_RES_ALWAYS },
+    { "hvec4", KW_RES_ALWAYS },
+    { "if", KW_ALWAYS },
+    { "iimage1D", KW_IMG_1D },
+    { "iimage1DArray", KW_IMG_1D },
+    { "iimage2D", KW_IMG_E310 },
+    { "iimage2DArray", KW_IMG_E310 },
+    { "iimage2DMS", KW_IMG_D420_ERES },
+    { "iimage2DMSArray", KW_IMG_D420_ERES },
+    { "iimage2DRect", KW_IMG_D420_ERES },
+    { "iimage3D", KW_IMG_E310 },
+    { "iimageBuffer", KW_IMG_BUFFER },
+    { "iimageCube", KW_IMG_E310 },
+    { "iimageCubeArray", KW_IMG_CUBE_ARR },
+    { "image1D", KW_IMG_1D },
+    { "image1DArray", KW_IMG_1D },
+    { "image1DArrayShadow", KW_IMG_SHADOW },
+    { "image1DShadow", KW_IMG_SHADOW },
+    { "image2D", KW_IMG_E310 },
+    { "image2DArray", KW_IMG_E310 },
+    { "image2DArrayShadow", KW_IMG_SHADOW },
+    { "image2DMS", KW_IMG_D420_ERES },
+    { "image2DMSArray", KW_IMG_D420_ERES },
+    { "image2DRect", KW_IMG_D420_ERES },
+    { "image2DShadow", KW_IMG_SHADOW },
+    { "image3D", KW_IMG_E310 },
+    { "imageBuffer", KW_IMG_BUFFER },
+    { "imageCube", KW_IMG_E310 },
+    { "imageCubeArray", KW_IMG_CUBE_ARR },
+    { "in", KW_ALWAYS },
+    { "inline", KW_RES_ALWAYS },
+    { "inout", KW_ALWAYS },
+    { "input", KW_RES_ALWAYS },
+    { "int", KW_ALWAYS },
+    { "int64_t", KW_INT64 },
+    { "interface", KW_RES_ALWAYS },
+    { "invariant", KW_INVARIANT },
+    { "isampler1D", KW_SAMP_1D_ARR },
+    { "isampler1DArray", KW_SAMP_1D_ARR },
+    { "isampler2D", KW_D130_E300 },
+    { "isampler2DArray", KW_D130_E300 },
+    { "isampler2DMS", KW_SAMP_2DMS },
+    { "isampler2DMSArray", KW_SAMP_2DMS_ARR },
+    { "isampler2DRect", KW_SAMP_2D_RECT_IU },
+    { "isampler3D", KW_D130_E300 },
+    { "isamplerBuffer", KW_SAMP_BUFFER_IU },
+    { "isamplerCube", KW_D130_E300 },
+    { "isamplerCubeArray", KW_SAMP_CUBE_ARR },
+    { "ivec2", KW_ALWAYS },
+    { "ivec3", KW_ALWAYS },
+    { "ivec4", KW_ALWAYS },
+    { "layout", KW_LAYOUT },
+    { "long", KW_RES_ALWAYS },
+    { "lowp", KW_PRECISION },
+    { "mat2", KW_ALWAYS },
+    { "mat2x2", KW_D120_E300 },
+    { "mat2x3", KW_D120_E300 },
+    { "mat2x4", KW_D120_E300 },
+    { "mat3", KW_ALWAYS },
+    { "mat3x2", KW_D120_E300 },
+    { "mat3x3", KW_D120_E300 },
+    { "mat3x4", KW_D120_E300 },
+    { "mat4", KW_ALWAYS },
+    { "mat4x2", KW_D120_E300 },
+    { "mat4x3", KW_D120_E300 },
+    { "mat4x4", KW_D120_E300 },
+    { "mediump", KW_PRECISION },
+    { "namespace", KW_RES_ALWAYS },
+    { "noinline", KW_RES_ALWAYS },
+    { "noperspective", KW_NOPERSP },
+    { "out", KW_ALWAYS },
+    { "output", KW_RES_ALWAYS },
+    { "packed", KW_PACKED },
+    { "partition", KW_RES_D130_E300 },
+    { "patch", KW_PATCH },
+    { "precise", KW_PRECISE },
+    { "precision", KW_PRECISION },
+    { "public", KW_RES_ALWAYS },
+    { "readonly", KW_MEM_QUAL },
+    { "resource", KW_RESOURCE },
+    { "restrict", KW_MEM_QUAL },
+    { "return", KW_ALWAYS },
+    { "row_major", KW_ROW_MAJOR },
+    { "sample", KW_SAMPLE },
+    { "sampler1D", KW_SAMP_1D },
+    { "sampler1DArray", KW_SAMP_1D_ARR },
+    { "sampler1DArrayShadow", KW_SAMP_1D_ARR },
+    { "sampler1DShadow", KW_SAMP_1D },
+    { "sampler2D", KW_ALWAYS },
+    { "sampler2DArray", KW_D130_E300 },
+    { "sampler2DArrayShadow", KW_D130_E300 },
+    { "sampler2DMS", KW_SAMP_2DMS },
+    { "sampler2DMSArray", KW_SAMP_2DMS_ARR },
+    { "sampler2DRect", KW_SAMP_2D_RECT },
+    { "sampler2DRectShadow", KW_SAMP_2D_RECT },
+    { "sampler2DShadow", KW_SAMP_3D_2DS },
+    { "sampler3D", KW_SAMP_3D_2DS },
+    { "sampler3DRect", KW_RES_ALWAYS },
+    { "samplerBuffer", KW_SAMP_BUFFER },
+    { "samplerCube", KW_ALWAYS },
+    { "samplerCubeArray", KW_SAMP_CUBE_ARR },
+    { "samplerCubeArrayShadow", KW_SAMP_CUBE_ARR },
+    { "samplerCubeShadow", KW_D130_E300 },
+    { "shared", KW_SHARED },
+    { "short", KW_RES_ALWAYS },
+    { "sizeof", KW_RES_ALWAYS },
+    { "smooth", KW_D130_E300 },
+    { "static", KW_RES_ALWAYS },
+    { "struct", KW_ALWAYS },
+    { "subroutine", KW_SUBROUTINE },
+    { "superp", KW_SUPERP },
+    { "switch", KW_SWITCH_DEF },
+    { "template", KW_RES_ALWAYS },
+    { "this", KW_RES_ALWAYS },
+    { "true", KW_ALWAYS },
+    { "typedef", KW_RES_ALWAYS },
+    { "uimage1D", KW_IMG_1D },
+    { "uimage1DArray", KW_IMG_1D },
+    { "uimage2D", KW_IMG_E310 },
+    { "uimage2DArray", KW_IMG_E310 },
+    { "uimage2DMS", KW_IMG_D420_ERES },
+    { "uimage2DMSArray", KW_IMG_D420_ERES },
+    { "uimage2DRect", KW_IMG_D420_ERES },
+    { "uimage3D", KW_IMG_E310 },
+    { "uimageBuffer", KW_IMG_BUFFER },
+    { "uimageCube", KW_IMG_E310 },
+    { "uimageCubeArray", KW_IMG_CUBE_ARR },
+    { "uint", KW_D130_E300 },
+    { "uint64_t", KW_INT64 },
+    { "uniform", KW_ALWAYS },
+    { "union", KW_RES_ALWAYS },
+    { "unsigned", KW_RES_ALWAYS },
+    { "usampler1D", KW_SAMP_1D_ARR },
+    { "usampler1DArray", KW_SAMP_1D_ARR },
+    { "usampler2D", KW_D130_E300 },
+    { "usampler2DArray", KW_D130_E300 },
+    { "usampler2DMS", KW_SAMP_2DMS },
+    { "usampler2DMSArray", KW_SAMP_2DMS_ARR },
+    { "usampler2DRect", KW_SAMP_2D_RECT_IU },
+    { "usampler3D", KW_D130_E300 },
+    { "usamplerBuffer", KW_SAMP_BUFFER_IU },
+    { "usamplerCube", KW_D130_E300 },
+    { "usamplerCubeArray", KW_SAMP_CUBE_ARR },
+    { "using", KW_RES_ALWAYS },
+    { "uvec2", KW_D130_E300 },
+    { "uvec3", KW_D130_E300 },
+    { "uvec4", KW_D130_E300 },
+    { "varying", KW_ATTR_VARY },
+    { "vec2", KW_ALWAYS },
+    { "vec3", KW_ALWAYS },
+    { "vec4", KW_ALWAYS },
+    { "void", KW_ALWAYS },
+    { "volatile", KW_VOLATILE },
+    { "while", KW_ALWAYS },
+    { "writeonly", KW_MEM_QUAL },
 };
 
-static int is_reserved_word(const char *name)
+typedef struct MGLGLSLWordKey {
+    const char *name;
+    size_t len;
+} MGLGLSLWordKey;
+
+static int glsl_word_cmp(const void *key_ptr, const void *elem_ptr)
 {
-    if (!name) return 0;
-    for (size_t i = 0;
-         i < sizeof(kGlslReservedWords) / sizeof(kGlslReservedWords[0]); i++) {
-        if (strcmp(kGlslReservedWords[i], name) == 0) return 1;
+    const MGLGLSLWordKey *k = (const MGLGLSLWordKey *)key_ptr;
+    const MGLGLSLWordEntry *e = (const MGLGLSLWordEntry *)elem_ptr;
+    size_t elen = strlen(e->word);
+    size_t n = k->len < elen ? k->len : elen;
+    int c = memcmp(k->name, e->word, n);
+    if (c != 0)
+        return c;
+    if (k->len < elen)
+        return -1;
+    if (k->len > elen)
+        return 1;
+    return 0;
+}
+
+MGLGLSLWordKind mglGLSLClassifyWord(const MGLTranslationUnit *tu,
+                                    const char *name, size_t len)
+{
+    if (!name || len == 0)
+        return MGL_GLSL_WORD_IDENT;
+    MGLGLSLWordKey key = { name, len };
+    const MGLGLSLWordEntry *e = (const MGLGLSLWordEntry *)bsearch(
+        &key, kGlslWordTable,
+        sizeof(kGlslWordTable) / sizeof(kGlslWordTable[0]),
+        sizeof(kGlslWordTable[0]), glsl_word_cmp);
+    if (!e)
+        return MGL_GLSL_WORD_IDENT;
+
+    const uint32_t raw_ver = tu ? tu->version : 0u;
+    const int is_es =
+        (tu && tu->version_profile &&
+         strcmp(tu->version_profile, "es") == 0) ||
+        (raw_ver == 100u);
+    const int omitted_ver = (raw_ver == 0u);
+    const uint32_t ver = omitted_ver ? (is_es ? 100u : 110u) : raw_ver;
+
+    switch (e->rule) {
+    case KW_ALWAYS:
+        return MGL_GLSL_WORD_KEYWORD;
+    case KW_ATTR_VARY:
+        return (is_es && ver >= 300u) ? MGL_GLSL_WORD_RESERVED
+                                      : MGL_GLSL_WORD_KEYWORD;
+    case KW_RES_ALWAYS:
+        return MGL_GLSL_WORD_RESERVED;
+    case KW_SWITCH_DEF:
+        return (is_es ? ver >= 300u : ver >= 130u) ? MGL_GLSL_WORD_KEYWORD
+                                                   : MGL_GLSL_WORD_RESERVED;
+    case KW_CASE:
+        return (is_es ? ver >= 300u : ver >= 130u) ? MGL_GLSL_WORD_KEYWORD
+                                                   : MGL_GLSL_WORD_IDENT;
+    case KW_INVARIANT:
+        return (is_es || omitted_ver || ver >= 120u) ? MGL_GLSL_WORD_KEYWORD
+                                                     : MGL_GLSL_WORD_IDENT;
+    case KW_D120_E300:
+        return (is_es ? ver >= 300u : ver >= 120u) ? MGL_GLSL_WORD_KEYWORD
+                                                   : MGL_GLSL_WORD_IDENT;
+    case KW_PRECISION:
+        if (is_es || omitted_ver || ver >= 130u)
+            return MGL_GLSL_WORD_KEYWORD;
+        if (ver == 120u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_FLAT:
+        if (is_es ? ver >= 300u : ver >= 130u)
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es || omitted_ver)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_D130_E300:
+        return (is_es ? ver >= 300u : ver >= 130u) ? MGL_GLSL_WORD_KEYWORD
+                                                   : MGL_GLSL_WORD_IDENT;
+    case KW_NOPERSP:
+        if (!is_es && ver >= 130u)
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver >= 300u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_SUPERP:
+        return (is_es || omitted_ver || ver >= 130u) ? MGL_GLSL_WORD_RESERVED
+                                                     : MGL_GLSL_WORD_IDENT;
+    case KW_LAYOUT:
+        return (is_es ? ver >= 300u
+                      : (ver >= 140u || (tu && tu->ext_explicit_attrib_location)))
+                   ? MGL_GLSL_WORD_KEYWORD
+                   : MGL_GLSL_WORD_IDENT;
+    case KW_PACKED:
+        return ((!is_es && ver <= 430u) || (is_es && ver < 300u) || omitted_ver)
+                   ? MGL_GLSL_WORD_RESERVED
+                   : MGL_GLSL_WORD_IDENT;
+    case KW_ROW_MAJOR:
+        return (!is_es && ver >= 130u && ver <= 430u) ? MGL_GLSL_WORD_RESERVED
+                                                      : MGL_GLSL_WORD_IDENT;
+    case KW_RES_D130_E300:
+        return (is_es ? ver >= 300u : ver >= 130u) ? MGL_GLSL_WORD_RESERVED
+                                                   : MGL_GLSL_WORD_IDENT;
+    case KW_VOLATILE:
+        if (is_es ? ver >= 310u : ver >= 420u)
+            return MGL_GLSL_WORD_KEYWORD;
+        if (tu && (tu->ext_shader_image_load_store ||
+                   tu->ext_shader_storage_buffer_object))
+            return MGL_GLSL_WORD_KEYWORD;
+        return MGL_GLSL_WORD_RESERVED;
+    case KW_FP64_SCALAR:
+        if (!is_es && (ver >= 400u || (tu && tu->ext_gpu_shader_fp64)))
+            return MGL_GLSL_WORD_KEYWORD;
+        return MGL_GLSL_WORD_RESERVED;
+    case KW_FP64_MAT:
+        if (!is_es && (ver >= 400u || (tu && tu->ext_gpu_shader_fp64)))
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver >= 310u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_PATCH:
+        if ((is_es ? ver >= 320u : ver >= 400u) ||
+            (tu && tu->ext_tessellation_shader))
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver >= 300u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_SAMPLE:
+        if ((is_es ? ver >= 320u : ver >= 400u) || (tu && tu->ext_gpu_shader5))
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver >= 300u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_SUBROUTINE:
+        if (!is_es && (ver >= 400u || (tu && tu->ext_shader_subroutine)))
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver >= 300u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_MEM_QUAL:
+        if ((is_es ? ver >= 310u : ver >= 420u) ||
+            (tu && (tu->ext_shader_image_load_store ||
+                    tu->ext_shader_storage_buffer_object)))
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver >= 300u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_ATOMIC_UINT:
+        if ((is_es ? ver >= 310u : ver >= 420u) ||
+            (tu && tu->ext_shader_atomic_counters))
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver >= 300u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_RESOURCE:
+        return (is_es ? ver >= 300u : ver >= 420u) ? MGL_GLSL_WORD_RESERVED
+                                                   : MGL_GLSL_WORD_IDENT;
+    case KW_BUFFER:
+        if ((is_es ? ver >= 310u : ver >= 430u) ||
+            (tu && tu->ext_shader_storage_buffer_object))
+            return MGL_GLSL_WORD_KEYWORD;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_SHARED:
+        if ((is_es ? ver >= 310u : ver >= 430u) ||
+            (tu && tu->ext_compute_shader))
+            return MGL_GLSL_WORD_KEYWORD;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_PRECISE:
+        if ((is_es ? ver >= 320u : ver >= 430u) || (tu && tu->ext_gpu_shader5))
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver == 310u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_SAMP_1D:
+        return is_es ? MGL_GLSL_WORD_RESERVED : MGL_GLSL_WORD_KEYWORD;
+    case KW_SAMP_3D_2DS:
+        if (!is_es || ver >= 300u)
+            return MGL_GLSL_WORD_KEYWORD;
+        return MGL_GLSL_WORD_RESERVED;
+    case KW_SAMP_1D_ARR:
+        if (!is_es && ver >= 130u)
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver >= 300u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_SAMP_2D_RECT:
+        if (!is_es && (ver >= 140u || (tu && tu->ext_texture_rectangle)))
+            return MGL_GLSL_WORD_KEYWORD;
+        return MGL_GLSL_WORD_RESERVED;
+    case KW_SAMP_2D_RECT_IU:
+        if (!is_es && ver >= 140u)
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver >= 300u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_SAMP_BUFFER:
+        if ((is_es ? ver >= 320u : ver >= 140u) ||
+            (tu && tu->ext_texture_buffer_object))
+            return MGL_GLSL_WORD_KEYWORD;
+        if ((is_es && ver >= 300u) || (!is_es && ver == 130u))
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_SAMP_BUFFER_IU:
+        if ((is_es ? ver >= 320u : ver >= 140u) ||
+            (tu && tu->ext_texture_buffer_object))
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver >= 300u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_SAMP_2DMS:
+        if (is_es ? ver >= 310u : ver >= 150u)
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver >= 300u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_SAMP_2DMS_ARR:
+        if (is_es ? ver >= 320u : ver >= 150u)
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver >= 300u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_SAMP_CUBE_ARR:
+        if ((is_es ? ver >= 320u : ver >= 400u) ||
+            (tu && tu->ext_texture_cube_map_array))
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver >= 310u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_IMG_SHADOW:
+        return (!is_es && ver >= 130u && ver <= 410u) ? MGL_GLSL_WORD_RESERVED
+                                                      : MGL_GLSL_WORD_IDENT;
+    case KW_IMG_E310:
+        if ((is_es ? ver >= 310u : ver >= 420u) ||
+            (tu && tu->ext_shader_image_load_store))
+            return MGL_GLSL_WORD_KEYWORD;
+        if ((is_es && ver >= 300u) || (!is_es && ver >= 130u))
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_IMG_BUFFER:
+        if ((is_es ? ver >= 320u : ver >= 420u) ||
+            (tu && tu->ext_shader_image_load_store))
+            return MGL_GLSL_WORD_KEYWORD;
+        if ((is_es && ver >= 300u) || (!is_es && ver >= 130u))
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_IMG_1D:
+        if (!is_es && (ver >= 420u || (tu && tu->ext_shader_image_load_store)))
+            return MGL_GLSL_WORD_KEYWORD;
+        if ((is_es && ver >= 300u) || (!is_es && ver >= 130u))
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_IMG_CUBE_ARR:
+        if ((is_es ? ver >= 320u : ver >= 420u) ||
+            (tu && tu->ext_shader_image_load_store))
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver >= 310u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_IMG_D420_ERES:
+        if (!is_es && (ver >= 420u || (tu && tu->ext_shader_image_load_store)))
+            return MGL_GLSL_WORD_KEYWORD;
+        if (is_es && ver >= 310u)
+            return MGL_GLSL_WORD_RESERVED;
+        return MGL_GLSL_WORD_IDENT;
+    case KW_INT64:
+        return (tu && (tu->ext_gpu_shader_int64 || tu->ext_bindless_texture))
+                   ? MGL_GLSL_WORD_KEYWORD
+                   : MGL_GLSL_WORD_IDENT;
+    }
+    return MGL_GLSL_WORD_IDENT;
+}
+
+static int at_keyword(MGLParser *p, const char *s)
+{
+    size_t n = strlen(s);
+    const MGLGLSLToken *t = tk(p, 0);
+    return t->kind == MGLGLSL_TOK_IDENT &&
+           n == (size_t)(t->end - t->start) &&
+           memcmp(p->ts->src + t->start, s, n) == 0 &&
+           mglGLSLClassifyWord(p->tu, s, n) == MGL_GLSL_WORD_KEYWORD;
+}
+
+static int eat_keyword(MGLParser *p, const char *s)
+{
+    if (at_keyword(p, s)) {
+        advance(p);
+        return 1;
     }
     return 0;
 }
@@ -645,7 +1152,9 @@ static MGLTypeSpec *parse_type_spec(MGLParser *p)
     }
     ts->base = MGL_AST_TYPE_FLOAT;
 
-#define TY(k) ((n == strlen(k)) && memcmp(s, k, n) == 0)
+    const int is_kw =
+        (mglGLSLClassifyWord(p->tu, s, n) == MGL_GLSL_WORD_KEYWORD);
+#define TY(k) (is_kw && (n == strlen(k)) && memcmp(s, k, n) == 0)
     if (TY("void")) {
         ts->base = MGL_AST_TYPE_VOID;
     } else if (TY("bool")) {
@@ -664,31 +1173,25 @@ static MGLTypeSpec *parse_type_spec(MGLParser *p)
         ts->base = MGL_AST_TYPE_UINT64;
     } else if (TY("atomic_uint")) {
         ts->base = MGL_AST_TYPE_ATOMIC_UINT;
-    } else if (n >= 7 && memcmp(s, "sampler", 7) == 0) {
+    } else if (is_kw &&
+               ((n >= 7 && memcmp(s, "sampler", 7) == 0) ||
+                (n >= 8 && memcmp(s, "isampler", 8) == 0) ||
+                (n >= 8 && memcmp(s, "usampler", 8) == 0))) {
         ts->base = MGL_AST_TYPE_SAMPLER;
         ts->name = dup_token_text(p, t);
-    } else if (n >= 8 && memcmp(s, "isampler", 8) == 0) {
-        ts->base = MGL_AST_TYPE_SAMPLER;
-        ts->name = dup_token_text(p, t);
-    } else if (n >= 8 && memcmp(s, "usampler", 8) == 0) {
-        ts->base = MGL_AST_TYPE_SAMPLER;
-        ts->name = dup_token_text(p, t);
-    } else if (n >= 6 && memcmp(s, "iimage", 6) == 0) {
+    } else if (is_kw &&
+               ((n >= 6 && memcmp(s, "iimage", 6) == 0) ||
+                (n >= 6 && memcmp(s, "uimage", 6) == 0) ||
+                (n >= 5 && memcmp(s, "image", 5) == 0))) {
         ts->base = MGL_AST_TYPE_IMAGE;
         ts->name = dup_token_text(p, t);
-    } else if (n >= 6 && memcmp(s, "uimage", 6) == 0) {
-        ts->base = MGL_AST_TYPE_IMAGE;
-        ts->name = dup_token_text(p, t);
-    } else if (n >= 5 && memcmp(s, "image", 5) == 0) {
-        ts->base = MGL_AST_TYPE_IMAGE;
-        ts->name = dup_token_text(p, t);
-    } else if (n == 4 && s[0] == 'v' && s[1] == 'e' && s[2] == 'c' &&
-               s[3] >= '1' && s[3] <= '4') {
+    } else if (is_kw && n == 4 && s[0] == 'v' && s[1] == 'e' && s[2] == 'c' &&
+               s[3] >= '2' && s[3] <= '4') {
         ts->vec_size = s[3] - '0';
-    } else if (n == 5 && (s[0] == 'i' || s[0] == 'u' || s[0] == 'b' ||
-                          s[0] == 'd') &&
+    } else if (is_kw && n == 5 && (s[0] == 'i' || s[0] == 'u' || s[0] == 'b' ||
+                                   s[0] == 'd') &&
                s[1] == 'v' && s[2] == 'e' && s[3] == 'c' &&
-               s[4] >= '1' && s[4] <= '4') {
+               s[4] >= '2' && s[4] <= '4') {
         if (s[0] == 'i') {
             ts->base = MGL_AST_TYPE_INT;
         } else if (s[0] == 'u') {
@@ -699,19 +1202,19 @@ static MGLTypeSpec *parse_type_spec(MGLParser *p)
             ts->base = MGL_AST_TYPE_DOUBLE;
         }
         ts->vec_size = s[4] - '0';
-    } else if (n == 4 && s[0] == 'm' && s[1] == 'a' && s[2] == 't' &&
+    } else if (is_kw && n == 4 && s[0] == 'm' && s[1] == 'a' && s[2] == 't' &&
                s[3] >= '2' && s[3] <= '4') {
         ts->mat_cols = ts->mat_rows = s[3] - '0';
-    } else if (n == 6 && s[0] == 'm' && s[1] == 'a' && s[2] == 't' &&
+    } else if (is_kw && n == 6 && s[0] == 'm' && s[1] == 'a' && s[2] == 't' &&
                s[3] >= '2' && s[3] <= '4' && s[4] == 'x' &&
                s[5] >= '2' && s[5] <= '4') {
         ts->mat_cols = s[3] - '0';
         ts->mat_rows = s[5] - '0';
-    } else if (n == 5 && s[0] == 'd' && s[1] == 'm' && s[2] == 'a' &&
+    } else if (is_kw && n == 5 && s[0] == 'd' && s[1] == 'm' && s[2] == 'a' &&
                s[3] == 't' && s[4] >= '2' && s[4] <= '4') {
         ts->base = MGL_AST_TYPE_DOUBLE;
         ts->mat_cols = ts->mat_rows = s[4] - '0';
-    } else if (n == 7 && s[0] == 'd' && s[1] == 'm' && s[2] == 'a' &&
+    } else if (is_kw && n == 7 && s[0] == 'd' && s[1] == 'm' && s[2] == 'a' &&
                s[3] == 't' && s[4] >= '2' && s[4] <= '4' && s[5] == 'x' &&
                s[6] >= '2' && s[6] <= '4') {
         ts->base = MGL_AST_TYPE_DOUBLE;
@@ -1019,8 +1522,8 @@ static int expr_var_type(const MGLParser *p, const MGLExpr *e,
                 lvc <= 0 || rvc <= 0)
                 return 0;
             if (vec_size) *vec_size = 0;
-            if (mat_cols) *mat_cols = lvc;
-            if (mat_rows) *mat_rows = rvc;
+            if (mat_cols) *mat_cols = rvc;
+            if (mat_rows) *mat_rows = lvc;
             return 1;
         }
         return 0;
@@ -2570,7 +3073,7 @@ static void apply_layout_int(MGLParser *p, MGLDecl *d, const char *s,
  * path; a value starting with an identifier is left to it as well. */
 static int layout_value_is_expression(MGLParser *p)
 {
-    if (!p->tu || p->tu->version < 440) {
+    if (!p->tu) {
         return 0;
     }
     if (ops_at(p, "(")) {
@@ -2851,7 +3354,7 @@ static MGLStmt *parse_statement(MGLParser *p)
         expect_punct(p, ";");
         return s;
     }
-    if (eat_ident(p, "switch")) {
+    if (eat_keyword(p, "switch")) {
         MGLStmt *s = stmt_alloc(p, MGL_STMT_SWITCH, line);
         if (!s) {
             return NULL;
@@ -2862,7 +3365,7 @@ static MGLStmt *parse_statement(MGLParser *p)
         s->u.switchx.body = parse_statement(p);
         return s;
     }
-    if (eat_ident(p, "case")) {
+    if (eat_keyword(p, "case")) {
         MGLStmt *s = stmt_alloc(p, MGL_STMT_CASE, line);
         if (!s) {
             return NULL;
@@ -2872,7 +3375,7 @@ static MGLStmt *parse_statement(MGLParser *p)
         expect_punct(p, ":");
         return s;
     }
-    if (eat_ident(p, "default")) {
+    if (eat_keyword(p, "default")) {
         MGLStmt *s = stmt_alloc(p, MGL_STMT_DEFAULT, line);
         expect_punct(p, ":");
         return s;
@@ -2944,7 +3447,7 @@ static int at_decl_start(MGLParser *p)
     };
     size_t i;
     for (i = 0; i < sizeof(kw) / sizeof(kw[0]); i++) {
-        if (at_ident(p, kw[i])) {
+        if (at_keyword(p, kw[i])) {
             return 1;
         }
     }
@@ -3020,39 +3523,46 @@ more_qualifiers:
             d->qualifiers |= MGL_AST_Q_IN | MGL_AST_Q_OUT;
         } else if (eat_ident(p, "uniform")) {
             d->qualifiers |= MGL_AST_Q_UNIFORM;
-        } else if (eat_ident(p, "buffer")) {
+        } else if (eat_keyword(p, "buffer")) {
             d->qualifiers |= MGL_AST_Q_BUFFER;
-        } else if (eat_ident(p, "shared")) {
+        } else if (eat_keyword(p, "shared")) {
             d->qualifiers |= MGL_AST_Q_SHARED;
-        } else if (eat_ident(p, "flat")) {
+        } else if (eat_keyword(p, "flat")) {
             d->qualifiers |= MGL_AST_Q_FLAT;
-        } else if (eat_ident(p, "smooth")) {
+        } else if (eat_keyword(p, "smooth")) {
             d->qualifiers |= MGL_AST_Q_SMOOTH;
-        } else if (eat_ident(p, "noperspective")) {
+        } else if (eat_keyword(p, "noperspective")) {
             d->qualifiers |= MGL_AST_Q_NOPERSPECTIVE;
-        } else if (eat_ident(p, "centroid")) {
+        } else if (eat_keyword(p, "centroid")) {
             d->qualifiers |= MGL_AST_Q_CENTROID;
-        } else if (eat_ident(p, "sample")) {
+        } else if (eat_keyword(p, "sample")) {
             d->qualifiers |= MGL_AST_Q_SAMPLE;
-        } else if (eat_ident(p, "patch")) {
+        } else if (eat_keyword(p, "patch")) {
             d->qualifiers |= MGL_AST_Q_PATCH;
-        } else if (eat_ident(p, "invariant")) {
+        } else if (eat_keyword(p, "invariant")) {
             d->qualifiers |= MGL_AST_Q_INVARIANT;
-        } else if (eat_ident(p, "precise")) {
+        } else if (eat_keyword(p, "precise")) {
             d->qualifiers |= MGL_AST_Q_PRECISE;
-        } else if (eat_ident(p, "readonly")) {
+        } else if (eat_keyword(p, "readonly")) {
             d->qualifiers |= MGL_AST_Q_READONLY;
-        } else if (eat_ident(p, "writeonly")) {
+        } else if (eat_keyword(p, "writeonly")) {
             d->qualifiers |= MGL_AST_Q_WRITEONLY;
-        } else if (eat_ident(p, "coherent") ||
-                   eat_ident(p, "volatile") ||
-                   eat_ident(p, "restrict")) {
+        } else if (eat_keyword(p, "coherent") ||
+                   eat_keyword(p, "volatile") ||
+                   eat_keyword(p, "restrict")) {
             extra_bad = 1;
         } else if (p->in_struct &&
-                   (eat_ident(p, "attribute") || eat_ident(p, "varying"))) {
+                   ((at_ident(p, "attribute") &&
+                     mglGLSLClassifyWord(p->tu, "attribute", 9) !=
+                         MGL_GLSL_WORD_IDENT &&
+                     eat_ident(p, "attribute")) ||
+                    (at_ident(p, "varying") &&
+                     mglGLSLClassifyWord(p->tu, "varying", 7) !=
+                         MGL_GLSL_WORD_IDENT &&
+                     eat_ident(p, "varying")))) {
             extra_bad = 1;
-        } else if (at_ident(p, "lowp") || at_ident(p, "mediump") ||
-                   at_ident(p, "highp")) {
+        } else if (at_keyword(p, "lowp") || at_keyword(p, "mediump") ||
+                   at_keyword(p, "highp")) {
             /* precision qualifier consumed; recorded on the type later */
             uint32_t prec = eat_precision_qualifier(p);
             if (p->decl_precision == 0) {
@@ -3063,8 +3573,11 @@ more_qualifiers:
         }
     }
 
-    /* layout(...) */
-    if (eat_ident(p, "layout")) {
+    /* layout(...) -- also allow layout(...) in <140 shaders because
+     * mgl_legacy_compat.c injects layout(location = N) for renamed builtins. */
+    if ((at_keyword(p, "layout") ||
+         (at_ident(p, "layout") && ops_at_off(p, 1, "("))) &&
+        eat_ident(p, "layout")) {
         saw_layout = 1;
         if (!expect_punct(p, "(")) {
             free(d);
@@ -3487,6 +4000,7 @@ more_qualifiers:
             }
             if (!ops_at(p, ";")) {
                 if (at_any_ident(p)) {
+                    free(d->name);
                     d->name = dup_current(p);
                     advance(p);
                 }
@@ -3562,10 +4076,10 @@ more_qualifiers:
                     param->qualifiers |= MGL_AST_Q_OUT;
                 } else if (eat_ident(p, "inout")) {
                     param->qualifiers |= MGL_AST_Q_IN | MGL_AST_Q_OUT;
-                } else if (eat_ident(p, "precise")) {
+                } else if (eat_keyword(p, "precise")) {
                     param->qualifiers |= MGL_AST_Q_PRECISE;
-                } else if (at_ident(p, "lowp") || at_ident(p, "mediump") ||
-                           at_ident(p, "highp")) {
+                } else if (at_keyword(p, "lowp") || at_keyword(p, "mediump") ||
+                           at_keyword(p, "highp")) {
                     if (param_prec == MGL_AST_PRECISION_NONE) {
                         param_prec = eat_precision_qualifier(p);
                     } else {
@@ -3690,7 +4204,7 @@ more_qualifiers:
  * Consume them at translation-unit scope without creating an AST declaration. */
 static int parse_precision_statement(MGLParser *p)
 {
-    if (!eat_ident(p, "precision")) {
+    if (!eat_keyword(p, "precision")) {
         return 0;
     }
     if (eat_precision_qualifier(p) == MGL_AST_PRECISION_NONE) {
@@ -3990,6 +4504,194 @@ void mglFrontendNoteReuse(void)
     atomic_fetch_add(&s_frontend_reuse_count, 1u);
 }
 
+static int match_ext_name(const char *d, size_t n, size_t i,
+                          const char *ext_name, size_t *after)
+{
+    size_t el = strlen(ext_name);
+    if (i + el <= n && memcmp(d + i, ext_name, el) == 0 &&
+        (i + el == n || d[i + el] == ' ' || d[i + el] == '\t' ||
+         d[i + el] == ':' || d[i + el] == '\r')) {
+        *after = i + el;
+        return 1;
+    }
+    return 0;
+}
+
+static int parse_ext_behavior(const char *d, size_t n, size_t i)
+{
+    while (i < n && (d[i] == ' ' || d[i] == '\t' || d[i] == ':')) {
+        i++;
+    }
+    if ((i + 7 <= n && memcmp(d + i, "require", 7) == 0) ||
+        (i + 6 <= n && memcmp(d + i, "enable", 6) == 0) ||
+        (i + 4 <= n && memcmp(d + i, "warn", 4) == 0)) {
+        return 1;
+    }
+    if (i + 7 <= n && memcmp(d + i, "disable", 7) == 0) {
+        return 2;
+    }
+    return 0;
+}
+
+static void parse_extension_directive(MGLTranslationUnit *tu,
+                                      const char *d, size_t n)
+{
+    size_t i = 10;
+    size_t after = 0;
+    while (i < n && (d[i] == ' ' || d[i] == '\t')) {
+        i++;
+    }
+    if (i + 22 <= n && memcmp(d + i, "GL_KHR_shader_subgroup", 22) == 0) {
+        static const struct {
+            const char *suffix;
+            uint32_t bit;
+        } kSub[] = {
+            { "_basic", 0x1u },
+            { "_vote", 0x2u },
+            { "_arithmetic", 0x4u },
+            { "_ballot", 0x8u },
+            { "_shuffle_relative", 0x20u },
+            { "_shuffle", 0x10u },
+            { "_quad", 0x80u },
+        };
+        size_t base = i + 22;
+        uint32_t bit = 0;
+        size_t matched = 0;
+        for (size_t s = 0; s < sizeof(kSub) / sizeof(kSub[0]); s++) {
+            size_t sl = strlen(kSub[s].suffix);
+            if (base + sl <= n &&
+                memcmp(d + base, kSub[s].suffix, sl) == 0 &&
+                (base + sl == n || d[base + sl] == ' ' ||
+                 d[base + sl] == '\t' || d[base + sl] == ':')) {
+                bit = kSub[s].bit;
+                matched = sl;
+                break;
+            }
+        }
+        if (bit) {
+            int beh = parse_ext_behavior(d, n, base + matched);
+            if (beh == 1) {
+                tu->ext_shader_subgroup |= bit;
+            } else if (beh == 2) {
+                tu->ext_shader_subgroup &= ~bit;
+            }
+        }
+        return;
+    }
+
+    if (match_ext_name(d, n, i, "GL_KHR_blend_equation_advanced", &after)) {
+        int beh = parse_ext_behavior(d, n, after);
+        if (beh == 1 || beh == 2) {
+            tu->ext_blend_equation_advanced = (uint32_t)beh;
+        }
+        return;
+    }
+
+    /* Simple boolean extension flags (enable/require/warn -> 1, disable -> 0). */
+    static const struct {
+        const char *name;
+        size_t offset;
+    } kSimpleExts[] = {
+        { "GL_ARB_shader_image_size",
+          offsetof(MGLTranslationUnit, ext_shader_image_size) },
+        { "GL_EXT_shader_integer_mix",
+          offsetof(MGLTranslationUnit, ext_shader_integer_mix) },
+        { "GL_EXT_shader_image_load_formatted",
+          offsetof(MGLTranslationUnit, ext_shader_image_load_formatted) },
+        { "GL_ARB_bindless_texture",
+          offsetof(MGLTranslationUnit, ext_bindless_texture) },
+        { "GL_ARB_compute_shader",
+          offsetof(MGLTranslationUnit, ext_compute_shader) },
+        { "GL_ARB_arrays_of_arrays",
+          offsetof(MGLTranslationUnit, ext_arrays_of_arrays) },
+        { "GL_ARB_gpu_shader_int64",
+          offsetof(MGLTranslationUnit, ext_gpu_shader_int64) },
+        { "GL_AMD_gpu_shader_int64",
+          offsetof(MGLTranslationUnit, ext_gpu_shader_int64) },
+        { "GL_NV_gpu_shader5",
+          offsetof(MGLTranslationUnit, ext_gpu_shader_int64) },
+        { "GL_ARB_shader_ballot",
+          offsetof(MGLTranslationUnit, ext_gpu_shader_int64) },
+        { "GL_ARB_gpu_shader_fp64",
+          offsetof(MGLTranslationUnit, ext_gpu_shader_fp64) },
+        { "GL_ARB_vertex_attrib_64bit",
+          offsetof(MGLTranslationUnit, ext_gpu_shader_fp64) },
+        { "GL_ARB_shader_subroutine",
+          offsetof(MGLTranslationUnit, ext_shader_subroutine) },
+        { "GL_ARB_tessellation_shader",
+          offsetof(MGLTranslationUnit, ext_tessellation_shader) },
+        { "GL_OES_tessellation_shader",
+          offsetof(MGLTranslationUnit, ext_tessellation_shader) },
+        { "GL_EXT_tessellation_shader",
+          offsetof(MGLTranslationUnit, ext_tessellation_shader) },
+        { "GL_ARB_gpu_shader5",
+          offsetof(MGLTranslationUnit, ext_gpu_shader5) },
+        { "GL_OES_gpu_shader5",
+          offsetof(MGLTranslationUnit, ext_gpu_shader5) },
+        { "GL_EXT_gpu_shader5",
+          offsetof(MGLTranslationUnit, ext_gpu_shader5) },
+        { "GL_ARB_sample_shading",
+          offsetof(MGLTranslationUnit, ext_gpu_shader5) },
+        { "GL_OES_sample_variables",
+          offsetof(MGLTranslationUnit, ext_gpu_shader5) },
+        { "GL_ARB_shader_image_load_store",
+          offsetof(MGLTranslationUnit, ext_shader_image_load_store) },
+        { "GL_EXT_shader_image_load_store",
+          offsetof(MGLTranslationUnit, ext_shader_image_load_store) },
+        { "GL_ARB_shader_atomic_counters",
+          offsetof(MGLTranslationUnit, ext_shader_atomic_counters) },
+        { "GL_ARB_shader_storage_buffer_object",
+          offsetof(MGLTranslationUnit, ext_shader_storage_buffer_object) },
+        { "GL_ARB_texture_cube_map_array",
+          offsetof(MGLTranslationUnit, ext_texture_cube_map_array) },
+        { "GL_OES_texture_cube_map_array",
+          offsetof(MGLTranslationUnit, ext_texture_cube_map_array) },
+        { "GL_EXT_texture_cube_map_array",
+          offsetof(MGLTranslationUnit, ext_texture_cube_map_array) },
+        { "GL_ARB_texture_buffer_object",
+          offsetof(MGLTranslationUnit, ext_texture_buffer_object) },
+        { "GL_OES_texture_buffer",
+          offsetof(MGLTranslationUnit, ext_texture_buffer_object) },
+        { "GL_EXT_texture_buffer",
+          offsetof(MGLTranslationUnit, ext_texture_buffer_object) },
+        { "GL_ARB_texture_rectangle",
+          offsetof(MGLTranslationUnit, ext_texture_rectangle) },
+        { "GL_ARB_explicit_attrib_location",
+          offsetof(MGLTranslationUnit, ext_explicit_attrib_location) },
+        { "GL_ARB_uniform_buffer_object",
+          offsetof(MGLTranslationUnit, ext_explicit_attrib_location) },
+        { "GL_ARB_shading_language_420pack",
+          offsetof(MGLTranslationUnit, ext_explicit_attrib_location) },
+        { "GL_ARB_separate_shader_objects",
+          offsetof(MGLTranslationUnit, ext_explicit_attrib_location) },
+        { "GL_AMD_shader_trinary_minmax",
+          offsetof(MGLTranslationUnit, ext_amd_shader_trinary_minmax) },
+    };
+    if (match_ext_name(d, n, i, "all", &after)) {
+        if (parse_ext_behavior(d, n, after) == 2) {
+            tu->ext_shader_subgroup = 0u;
+            tu->ext_blend_equation_advanced = 0u;
+            for (size_t k = 0; k < sizeof(kSimpleExts) / sizeof(kSimpleExts[0]); k++) {
+                uint32_t *field = (uint32_t *)((char *)tu + kSimpleExts[k].offset);
+                *field = 0u;
+            }
+        }
+        return;
+    }
+    for (size_t k = 0; k < sizeof(kSimpleExts) / sizeof(kSimpleExts[0]); k++) {
+        if (match_ext_name(d, n, i, kSimpleExts[k].name, &after)) {
+            int beh = parse_ext_behavior(d, n, after);
+            uint32_t *field = (uint32_t *)((char *)tu + kSimpleExts[k].offset);
+            if (beh == 1) {
+                *field = 1u;
+            } else if (beh == 2) {
+                *field = 0u;
+            }
+            return;
+        }
+    }
+}
+
 MGLTranslationUnit *mglGLSLParse(const char *src, size_t len)
 {
     mglFrontendNoteParse();
@@ -4099,175 +4801,7 @@ MGLTranslationUnit *mglGLSLParse(const char *src, size_t len)
                 }
             }
             if (n >= 10 && memcmp(d, "#extension", 10) == 0) {
-                size_t i = 10;
-                static const char kImgSize[] = "GL_ARB_shader_image_size";
-                static const char kIntMix[] = "GL_EXT_shader_integer_mix";
-                static const char kImgLoadFmt[] =
-                    "GL_EXT_shader_image_load_formatted";
-                static const char kCompute[] = "GL_ARB_compute_shader";
-                static const char kArrays[] = "GL_ARB_arrays_of_arrays";
-                static const char kAdvBlend[] = "GL_KHR_blend_equation_advanced";
-                while (i < n && (d[i] == ' ' || d[i] == '\t')) {
-                    i++;
-                }
-                if (i + sizeof(kImgSize) - 1 <= n &&
-                    memcmp(d + i, kImgSize, sizeof(kImgSize) - 1) == 0) {
-                    i += sizeof(kImgSize) - 1;
-                    while (i < n &&
-                           (d[i] == ' ' || d[i] == '\t' || d[i] == ':')) {
-                        i++;
-                    }
-                    if ((i + 7 <= n && memcmp(d + i, "require", 7) == 0) ||
-                        (i + 6 <= n && memcmp(d + i, "enable", 6) == 0) ||
-                        (i + 4 <= n && memcmp(d + i, "warn", 4) == 0)) {
-                        tu->ext_shader_image_size = 1;
-                    } else if (i + 7 <= n &&
-                               memcmp(d + i, "disable", 7) == 0) {
-                        tu->ext_shader_image_size = 0;
-                    }
-                } else if (i + sizeof(kIntMix) - 1 <= n &&
-                           memcmp(d + i, kIntMix, sizeof(kIntMix) - 1) == 0) {
-                    i += sizeof(kIntMix) - 1;
-                    while (i < n &&
-                           (d[i] == ' ' || d[i] == '\t' || d[i] == ':')) {
-                        i++;
-                    }
-                    if ((i + 7 <= n && memcmp(d + i, "require", 7) == 0) ||
-                        (i + 6 <= n && memcmp(d + i, "enable", 6) == 0) ||
-                        (i + 4 <= n && memcmp(d + i, "warn", 4) == 0)) {
-                        tu->ext_shader_integer_mix = 1;
-                    } else if (i + 7 <= n &&
-                               memcmp(d + i, "disable", 7) == 0) {
-                        tu->ext_shader_integer_mix = 0;
-                    }
-                } else if (i + sizeof(kImgLoadFmt) - 1 <= n &&
-                           memcmp(d + i, kImgLoadFmt,
-                                  sizeof(kImgLoadFmt) - 1) == 0) {
-                    i += sizeof(kImgLoadFmt) - 1;
-                    while (i < n &&
-                           (d[i] == ' ' || d[i] == '\t' || d[i] == ':')) {
-                        i++;
-                    }
-                    if ((i + 7 <= n && memcmp(d + i, "require", 7) == 0) ||
-                        (i + 6 <= n && memcmp(d + i, "enable", 6) == 0) ||
-                        (i + 4 <= n && memcmp(d + i, "warn", 4) == 0)) {
-                        tu->ext_shader_image_load_formatted = 1;
-                    } else if (i + 7 <= n &&
-                               memcmp(d + i, "disable", 7) == 0) {
-                        tu->ext_shader_image_load_formatted = 0;
-                    }
-                } else if (i + sizeof("GL_ARB_bindless_texture") - 1 <= n &&
-                           memcmp(d + i, "GL_ARB_bindless_texture",
-                                  sizeof("GL_ARB_bindless_texture") - 1) == 0) {
-                    i += sizeof("GL_ARB_bindless_texture") - 1;
-                    while (i < n &&
-                           (d[i] == ' ' || d[i] == '\t' || d[i] == ':')) {
-                        i++;
-                    }
-                    if ((i + 7 <= n && memcmp(d + i, "require", 7) == 0) ||
-                        (i + 6 <= n && memcmp(d + i, "enable", 6) == 0) ||
-                        (i + 4 <= n && memcmp(d + i, "warn", 4) == 0)) {
-                        tu->ext_bindless_texture = 1;
-                    } else if (i + 7 <= n &&
-                               memcmp(d + i, "disable", 7) == 0) {
-                        tu->ext_bindless_texture = 0;
-                    }
-                } else if (i + 22 <= n &&
-                           memcmp(d + i, "GL_KHR_shader_subgroup", 22) == 0) {
-                    /* Feature-specific GLSL extensions; bits match
-                     * GL_SUBGROUP_FEATURE_*_BIT_KHR. */
-                    static const struct {
-                        const char *suffix;
-                        uint32_t bit;
-                    } kSub[] = {
-                        { "_basic", 0x1u },
-                        { "_vote", 0x2u },
-                        { "_arithmetic", 0x4u },
-                        { "_ballot", 0x8u },
-                        { "_shuffle_relative", 0x20u },
-                        { "_shuffle", 0x10u },
-                        { "_quad", 0x80u },
-                    };
-                    size_t base = i + 22;
-                    uint32_t bit = 0;
-                    size_t matched = 0;
-                    for (size_t s = 0; s < sizeof(kSub) / sizeof(kSub[0]);
-                         s++) {
-                        size_t sl = strlen(kSub[s].suffix);
-                        if (base + sl <= n &&
-                            memcmp(d + base, kSub[s].suffix, sl) == 0 &&
-                            (base + sl == n || d[base + sl] == ' ' ||
-                             d[base + sl] == '\t' || d[base + sl] == ':')) {
-                            bit = kSub[s].bit;
-                            matched = sl;
-                            break;
-                        }
-                    }
-                    if (bit) {
-                        i = base + matched;
-                        while (i < n &&
-                               (d[i] == ' ' || d[i] == '\t' || d[i] == ':')) {
-                            i++;
-                        }
-                        if ((i + 7 <= n && memcmp(d + i, "require", 7) == 0) ||
-                            (i + 6 <= n && memcmp(d + i, "enable", 6) == 0) ||
-                            (i + 4 <= n && memcmp(d + i, "warn", 4) == 0)) {
-                            tu->ext_shader_subgroup |= bit;
-                        } else if (i + 7 <= n &&
-                                   memcmp(d + i, "disable", 7) == 0) {
-                            tu->ext_shader_subgroup &= ~bit;
-                        }
-                    }
-                } else if (i + sizeof(kCompute) - 1 <= n &&
-                           memcmp(d + i, kCompute, sizeof(kCompute) - 1) == 0) {
-                    i += sizeof(kCompute) - 1;
-                    while (i < n &&
-                           (d[i] == ' ' || d[i] == '\t' || d[i] == ':')) {
-                        i++;
-                    }
-                    if ((i + 7 <= n && memcmp(d + i, "require", 7) == 0) ||
-                        (i + 6 <= n && memcmp(d + i, "enable", 6) == 0) ||
-                        (i + 4 <= n && memcmp(d + i, "warn", 4) == 0)) {
-                        tu->ext_compute_shader = 1;
-                    } else if (i + 7 <= n &&
-                               memcmp(d + i, "disable", 7) == 0) {
-                        tu->ext_compute_shader = 0;
-                    }
-                } else if (i + sizeof(kArrays) - 1 <= n &&
-                           memcmp(d + i, kArrays, sizeof(kArrays) - 1) == 0) {
-                    i += sizeof(kArrays) - 1;
-                    while (i < n &&
-                           (d[i] == ' ' || d[i] == '\t' || d[i] == ':')) {
-                        i++;
-                    }
-                    if ((i + 7 <= n && memcmp(d + i, "require", 7) == 0) ||
-                        (i + 6 <= n && memcmp(d + i, "enable", 6) == 0) ||
-                        (i + 4 <= n && memcmp(d + i, "warn", 4) == 0)) {
-                        tu->ext_arrays_of_arrays = 1;
-                    } else if (i + 7 <= n &&
-                               memcmp(d + i, "disable", 7) == 0) {
-                        tu->ext_arrays_of_arrays = 0;
-                    }
-                } else if (i + sizeof(kAdvBlend) - 1 <= n &&
-                           memcmp(d + i, kAdvBlend, sizeof(kAdvBlend) - 1) == 0 &&
-                           (i + sizeof(kAdvBlend) - 1 == n ||
-                            d[i + sizeof(kAdvBlend) - 1] == ' ' ||
-                            d[i + sizeof(kAdvBlend) - 1] == '\t' ||
-                            d[i + sizeof(kAdvBlend) - 1] == ':')) {
-                    i += sizeof(kAdvBlend) - 1;
-                    while (i < n &&
-                           (d[i] == ' ' || d[i] == '\t' || d[i] == ':')) {
-                        i++;
-                    }
-                    if ((i + 7 <= n && memcmp(d + i, "require", 7) == 0) ||
-                        (i + 6 <= n && memcmp(d + i, "enable", 6) == 0) ||
-                        (i + 4 <= n && memcmp(d + i, "warn", 4) == 0)) {
-                        tu->ext_blend_equation_advanced = 1;
-                    } else if (i + 7 <= n &&
-                               memcmp(d + i, "disable", 7) == 0) {
-                        tu->ext_blend_equation_advanced = 2;
-                    }
-                }
+                parse_extension_directive(tu, d, n);
             }
         }
     }
@@ -4296,7 +4830,10 @@ MGLTranslationUnit *mglGLSLParse(const char *src, size_t len)
          * follows is tagged so sema knows the variable holds an index and the
          * function is an implementation.  The third records the type name so
          * `subroutine uniform T g;` resolves T like any other user type. */
-        {
+        const int subroutine_enabled =
+            (mglGLSLClassifyWord(p.tu, "subroutine", 10) ==
+             MGL_GLSL_WORD_KEYWORD);
+        if (subroutine_enabled) {
             int lay_loc = -1, lay_idx = -1;
             if (tk(&p, 0)->kind == MGLGLSL_TOK_IDENT &&
                 at_ident(&p, "layout")) {
@@ -4313,7 +4850,7 @@ MGLTranslationUnit *mglGLSLParse(const char *src, size_t len)
                 pending_subroutine_index = lay_idx;
             }
         }
-        if (at_ident(&p, "subroutine")) {
+        if (subroutine_enabled && at_ident(&p, "subroutine")) {
             if (ops_at_off(&p, 1, "(")) {
                 /* `subroutine(T1, T2, ...)`: collect every type name in the
                  * qualifier list; the declaration registers under all of
@@ -4378,12 +4915,18 @@ MGLTranslationUnit *mglGLSLParse(const char *src, size_t len)
                 declared_type = dup_current(&p);
             }
             MGLSubroutineType *st = NULL;
-            if (declared_type && is_reserved_word(declared_type)) {
+            if (declared_type &&
+                (mglGLSLClassifyWord(p.tu, declared_type,
+                                     strlen(declared_type)) !=
+                     MGL_GLSL_WORD_IDENT ||
+                 strncmp(declared_type, "gl_", 3) == 0)) {
                 /* `subroutine void float;` is not a declaration.  Keep the name
                  * (the token is consumed below, so the rest of the signature
                  * still parses) and let the recorded error fail the compile;
                  * no type is registered for a reserved word. */
                 parse_error(&p, "subroutine type name is a reserved word");
+                free(declared_type);
+                advance(&p);
             } else if (declared_type) {
                 record_struct_name(&p, declared_type);
                 st = subroutine_type_get(&p, declared_type, 1);

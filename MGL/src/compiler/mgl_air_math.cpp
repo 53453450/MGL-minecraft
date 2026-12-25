@@ -143,6 +143,22 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
                     std::to_string(want) + " argument(s)";
         return false;
     };
+    auto isDoubleType = [](llvm::Type *ty) -> bool {
+        return ty && ty->isIntOrIntVectorTy() &&
+               ty->getScalarSizeInBits() == 64;
+    };
+    auto argIsDouble = [&](uint32_t i, llvm::Value *v) -> bool {
+        return isDoubleType(v ? v->getType() : nullptr) ||
+               (i < e->u.call.arg_count &&
+                deps.exprType(cg, e->u.call.args[i], mod, locals).scalar ==
+                    MGLIR_SCALAR_DOUBLE);
+    };
+    auto widenIfScalarDouble = [&](llvm::Value *r,
+                                   bool as_double) -> llvm::Value * {
+        return (as_double && r && !r->getType()->isVectorTy())
+                   ? coerceScalar(cg, r, MGLIR_SCALAR_DOUBLE)
+                   : r;
+    };
 
     /* --- float scalar/vector functions --- */
     llvm::Value *a0 = nullptr, *a1 = nullptr, *a2 = nullptr;
@@ -186,9 +202,16 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
             fPred = llvm::CmpInst::FCMP_UNE;
             iPred = llvm::CmpInst::ICMP_NE;
         }
-        if (a0->getType()->isFPOrFPVectorTy()) {
-            a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT);
-            a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT);
+        if (a0->getType()->isFPOrFPVectorTy() ||
+            isDoubleType(a0->getType()) || isDoubleType(a1->getType())) {
+            MGLIRScalar s0 = isDoubleType(a0->getType())
+                ? MGLIR_SCALAR_DOUBLE
+                : deps.exprType(cg, e->u.call.args[0], mod, locals).scalar;
+            MGLIRScalar s1 = isDoubleType(a1->getType())
+                ? MGLIR_SCALAR_DOUBLE
+                : deps.exprType(cg, e->u.call.args[1], mod, locals).scalar;
+            a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT, s0);
+            a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT, s1);
             if (sameFloatOperand(a0, a1) && (fPred == llvm::CmpInst::FCMP_OEQ ||
                                              fPred == llvm::CmpInst::FCMP_UNE)) {
                 return emitBitcastFPClassCmp(
@@ -325,7 +348,7 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
                          : strcmp(name, "log") == 0  ? "air.fast_log.f32"
                                                      : "air.fast_log2.f32";
         llvm::Value *r = callAirFastUnary(cg, deps, fn, a0);
-        return as_double ? coerceScalar(cg, r, MGLIR_SCALAR_DOUBLE) : r;
+        return widenIfScalarDouble(r, as_double);
     }
     if (strcmp(name, "floor") == 0 || strcmp(name, "ceil") == 0 ||
         strcmp(name, "trunc") == 0 || strcmp(name, "round") == 0 ||
@@ -333,14 +356,12 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         if (!need(1)) return nullptr;
         llvm::Value *raw = arg(0);
         if (!raw) return nullptr;
-        const bool as_double =
-            raw->getType()->isIntOrIntVectorTy() &&
-            raw->getType()->getScalarSizeInBits() == 64;
+        const bool as_double = argIsDouble(0, raw);
         a0 = coerceScalar(cg, raw, MGLIR_SCALAR_FLOAT);
         if (!a0) return nullptr;
         if (strcmp(name, "roundEven") == 0) {
             llvm::Value *r = callAirFastUnary(cg, deps, "air.rint.f32", a0);
-            return as_double ? coerceScalar(cg, r, MGLIR_SCALAR_DOUBLE) : r;
+            return widenIfScalarDouble(r, as_double);
         }
         llvm::Intrinsic::ID id;
         if (strcmp(name, "floor") == 0) id = llvm::Intrinsic::floor;
@@ -348,54 +369,84 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         else if (strcmp(name, "trunc") == 0) id = llvm::Intrinsic::trunc;
         else id = llvm::Intrinsic::round;
         llvm::Value *r = callFloatIntrinsic(cg, id, a0);
-        return as_double ? coerceScalar(cg, r, MGLIR_SCALAR_DOUBLE) : r;
+        return widenIfScalarDouble(r, as_double);
     }
     if (strcmp(name, "sqrt") == 0) {
         if (!need(1)) return nullptr;
-        a0 = farg(0);
+        llvm::Value *raw = arg(0);
+        if (!raw) return nullptr;
+        const bool as_double = argIsDouble(0, raw);
+        a0 = coerceScalar(cg, raw, MGLIR_SCALAR_FLOAT);
         if (!a0) return nullptr;
-        return callAirFastUnary(cg, deps, "air.fast_sqrt.f32", a0);
+        return widenIfScalarDouble(
+            callAirFastUnary(cg, deps, "air.fast_sqrt.f32", a0), as_double);
     }
     if (strcmp(name, "length") == 0) {
         if (!need(1)) return nullptr;
-        a0 = farg(0);
+        llvm::Value *raw = arg(0);
+        if (!raw) return nullptr;
+        const bool as_double = argIsDouble(0, raw);
+        a0 = coerceScalar(cg, raw, MGLIR_SCALAR_FLOAT);
         if (!a0) return nullptr;
-        return callAirFastUnary(cg, deps, "air.fast_sqrt.f32",
-                                deps.dotProduct(cg, a0, a0));
+        return widenIfScalarDouble(
+            callAirFastUnary(cg, deps, "air.fast_sqrt.f32",
+                             deps.dotProduct(cg, a0, a0)),
+            as_double);
     }
     if (strcmp(name, "distance") == 0) {
         if (!need(2)) return nullptr;
-        a0 = farg(0);
-        a1 = farg(1);
+        llvm::Value *raw0 = arg(0);
+        llvm::Value *raw1 = arg(1);
+        if (!raw0 || !raw1) return nullptr;
+        const bool as_double = argIsDouble(0, raw0) || argIsDouble(1, raw1);
+        a0 = coerceScalar(cg, raw0, MGLIR_SCALAR_FLOAT);
+        a1 = coerceScalar(cg, raw1, MGLIR_SCALAR_FLOAT);
         if (!a0 || !a1) return nullptr;
         llvm::Value *d = cg.b->CreateFSub(a0, a1);
-        return callAirFastUnary(cg, deps, "air.fast_sqrt.f32",
-                                deps.dotProduct(cg, d, d));
+        return widenIfScalarDouble(
+            callAirFastUnary(cg, deps, "air.fast_sqrt.f32",
+                             deps.dotProduct(cg, d, d)),
+            as_double);
     }
     if (strcmp(name, "normalize") == 0) {
         if (!need(1)) return nullptr;
-        a0 = farg(0);
+        llvm::Value *raw = arg(0);
+        if (!raw) return nullptr;
+        const bool as_double = argIsDouble(0, raw);
+        a0 = coerceScalar(cg, raw, MGLIR_SCALAR_FLOAT);
         if (!a0) return nullptr;
         llvm::Value *dd = deps.dotProduct(cg, a0, a0);
         if (cg.b->getFastMathFlags().isFast()) {
             llvm::Value *invLen = callAirFastUnary(cg, deps, "air.fast_rsqrt.f32", dd);
-            return cg.b->CreateFMul(a0, deps.broadcastTo(cg, invLen, a0->getType()));
+            return widenIfScalarDouble(
+                cg.b->CreateFMul(a0, deps.broadcastTo(cg, invLen, a0->getType())),
+                as_double);
         }
         llvm::Value *len = callAirFastUnary(cg, deps, "air.fast_sqrt.f32", dd);
-        return cg.b->CreateFDiv(a0, deps.broadcastTo(cg, len, a0->getType()));
+        return widenIfScalarDouble(
+            cg.b->CreateFDiv(a0, deps.broadcastTo(cg, len, a0->getType())),
+            as_double);
     }
     if (strcmp(name, "dot") == 0) {
         if (!need(2)) return nullptr;
-        a0 = farg(0);
-        a1 = farg(1);
+        llvm::Value *raw0 = arg(0);
+        llvm::Value *raw1 = arg(1);
+        if (!raw0 || !raw1) return nullptr;
+        const bool as_double = argIsDouble(0, raw0) || argIsDouble(1, raw1);
+        a0 = coerceScalar(cg, raw0, MGLIR_SCALAR_FLOAT);
+        a1 = coerceScalar(cg, raw1, MGLIR_SCALAR_FLOAT);
         if (!a0 || !a1) return nullptr;
-        return deps.dotProduct(cg, a0, a1);
+        return widenIfScalarDouble(deps.dotProduct(cg, a0, a1), as_double);
     }
     if (strcmp(name, "inversesqrt") == 0) {
         if (!need(1)) return nullptr;
-        a0 = farg(0);
+        llvm::Value *raw = arg(0);
+        if (!raw) return nullptr;
+        const bool as_double = argIsDouble(0, raw);
+        a0 = coerceScalar(cg, raw, MGLIR_SCALAR_FLOAT);
         if (!a0) return nullptr;
-        return callAirFastUnary(cg, deps, "air.fast_rsqrt.f32", a0);
+        return widenIfScalarDouble(
+            callAirFastUnary(cg, deps, "air.fast_rsqrt.f32", a0), as_double);
     }
     if (strcmp(name, "tan") == 0) {
         if (!need(1)) return nullptr;
@@ -407,14 +458,12 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         if (!need(1)) return nullptr;
         llvm::Value *raw = arg(0);
         if (!raw) return nullptr;
-        const bool as_double =
-            raw->getType()->isIntOrIntVectorTy() &&
-            raw->getType()->getScalarSizeInBits() == 64;
+        const bool as_double = argIsDouble(0, raw);
         a0 = coerceScalar(cg, raw, MGLIR_SCALAR_FLOAT);
         if (!a0) return nullptr;
         llvm::Value *fl = callFloatIntrinsic(cg, llvm::Intrinsic::floor, a0);
         llvm::Value *r = cg.b->CreateFSub(a0, fl);
-        return as_double ? coerceScalar(cg, r, MGLIR_SCALAR_DOUBLE) : r;
+        return widenIfScalarDouble(r, as_double);
     }
     if (strcmp(name, "isnan") == 0) {
         if (!need(1)) return nullptr;
@@ -448,9 +497,17 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         if (!need(1)) return nullptr;
         llvm::Value *raw = arg(0);
         if (!raw) return nullptr;
-        const bool as_double =
-            raw->getType()->isIntOrIntVectorTy() &&
-            raw->getType()->getScalarSizeInBits() == 64;
+        if (!raw->getType()->isVectorTy() && isDoubleType(raw->getType())) {
+            llvm::Value *absBits =
+                cg.b->CreateAnd(raw, cg.b->getInt64(0x7FFFFFFFFFFFFFFFULL));
+            llvm::Value *isZero = cg.b->CreateICmpEQ(absBits, cg.b->getInt64(0));
+            llvm::Value *isNeg = cg.b->CreateICmpSLT(raw, cg.b->getInt64(0));
+            llvm::Value *nz = cg.b->CreateSelect(
+                isNeg, cg.b->getInt64(0xBFF0000000000000ULL),
+                cg.b->getInt64(0x3FF0000000000000ULL));
+            return cg.b->CreateSelect(isZero, cg.b->getInt64(0), nz);
+        }
+        const bool as_double = argIsDouble(0, raw);
         a0 = coerceScalar(cg, raw, MGLIR_SCALAR_FLOAT);
         if (!a0) return nullptr;
         llvm::Type *t = a0->getType();
@@ -462,7 +519,7 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         llvm::Value *mone = fpConstOf(cg, t, -1.0);
         llvm::Value *sn = cg.b->CreateSelect(neg, mone, z);
         llvm::Value *r = cg.b->CreateSelect(pos, one, sn);
-        return as_double ? coerceScalar(cg, r, MGLIR_SCALAR_DOUBLE) : r;
+        return widenIfScalarDouble(r, as_double);
     }
     if (strcmp(name, "radians") == 0) {
         if (!need(1)) return nullptr;
@@ -547,31 +604,48 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
     }
     if (strcmp(name, "mod") == 0) {
         if (!need(2)) return nullptr;
-        a0 = farg(0);
-        a1 = farg(1);
+        llvm::Value *raw0 = arg(0);
+        llvm::Value *raw1 = arg(1);
+        if (!raw0 || !raw1) return nullptr;
+        const bool as_double = argIsDouble(0, raw0) || argIsDouble(1, raw1);
+        a0 = coerceScalar(cg, raw0, MGLIR_SCALAR_FLOAT);
+        a1 = coerceScalar(cg, raw1, MGLIR_SCALAR_FLOAT);
         if (!a0 || !a1) return nullptr;
         llvm::Type *t = a0->getType();
         if (t->isVectorTy()) a1 = deps.broadcastTo(cg, a1, t);
         llvm::Value *q = callFloatIntrinsic(cg, llvm::Intrinsic::floor,
                                             cg.b->CreateFDiv(a0, a1));
-        return cg.b->CreateFSub(a0, cg.b->CreateFMul(q, a1));
+        return widenIfScalarDouble(
+            cg.b->CreateFSub(a0, cg.b->CreateFMul(q, a1)), as_double);
     }
     if (strcmp(name, "step") == 0) {
         if (!need(2)) return nullptr;
-        a0 = farg(0);
-        a1 = farg(1);
+        llvm::Value *raw0 = arg(0);
+        llvm::Value *raw1 = arg(1);
+        if (!raw0 || !raw1) return nullptr;
+        const bool as_double = argIsDouble(0, raw0) || argIsDouble(1, raw1);
+        a0 = coerceScalar(cg, raw0, MGLIR_SCALAR_FLOAT);
+        a1 = coerceScalar(cg, raw1, MGLIR_SCALAR_FLOAT);
         if (!a0 || !a1) return nullptr;
         llvm::Type *t = a1->getType();
         if (t->isVectorTy()) a0 = deps.broadcastTo(cg, a0, t);
         llvm::Value *lt = cg.b->CreateFCmpOLT(a1, a0);
-        return cg.b->CreateSelect(
-            lt, fpConstOf(cg, t, 0.0), fpConstOf(cg, t, 1.0));
+        return widenIfScalarDouble(
+            cg.b->CreateSelect(lt, fpConstOf(cg, t, 0.0),
+                               fpConstOf(cg, t, 1.0)),
+            as_double);
     }
     if (strcmp(name, "smoothstep") == 0) {
         if (!need(3)) return nullptr;
-        a0 = farg(0);
-        a1 = farg(1);
-        a2 = farg(2);
+        llvm::Value *raw0 = arg(0);
+        llvm::Value *raw1 = arg(1);
+        llvm::Value *raw2 = arg(2);
+        if (!raw0 || !raw1 || !raw2) return nullptr;
+        const bool as_double = argIsDouble(0, raw0) || argIsDouble(1, raw1) ||
+                               argIsDouble(2, raw2);
+        a0 = coerceScalar(cg, raw0, MGLIR_SCALAR_FLOAT);
+        a1 = coerceScalar(cg, raw1, MGLIR_SCALAR_FLOAT);
+        a2 = coerceScalar(cg, raw2, MGLIR_SCALAR_FLOAT);
         if (!a0 || !a1 || !a2) return nullptr;
         llvm::Type *t = a2->getType();
         if (t->isVectorTy()) {
@@ -587,8 +661,10 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         llvm::Value *tt2 = cg.b->CreateFMul(tt, tt);
         llvm::Value *three = fpConstOf(cg, t, 3.0);
         llvm::Value *two = fpConstOf(cg, t, 2.0);
-        return cg.b->CreateFMul(tt2, cg.b->CreateFSub(three,
-                                cg.b->CreateFMul(two, tt)));
+        return widenIfScalarDouble(
+            cg.b->CreateFMul(tt2,
+                             cg.b->CreateFSub(three, cg.b->CreateFMul(two, tt))),
+            as_double);
     }
     if (strcmp(name, "min") == 0 || strcmp(name, "max") == 0) {
         if (!need(2)) return nullptr;
@@ -626,7 +702,71 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         llvm::Intrinsic::ID id = strcmp(name, "min") == 0
             ? llvm::Intrinsic::minnum : llvm::Intrinsic::maxnum;
         llvm::Value *r = cg.b->CreateIntrinsic(id, {t}, {a0, a1});
-        return as_double ? coerceScalar(cg, r, MGLIR_SCALAR_DOUBLE) : r;
+        return widenIfScalarDouble(r, as_double);
+    }
+    if (strcmp(name, "min3") == 0 || strcmp(name, "max3") == 0 ||
+        strcmp(name, "mid3") == 0) {
+        if (!need(3)) return nullptr;
+        a0 = arg(0);
+        a1 = arg(1);
+        a2 = arg(2);
+        if (!a0 || !a1 || !a2) return nullptr;
+        MType a0ty = deps.exprType(cg, e->u.call.args[0], mod, locals);
+        MType a1ty = deps.exprType(cg, e->u.call.args[1], mod, locals);
+        MType a2ty = deps.exprType(cg, e->u.call.args[2], mod, locals);
+        if (typeIsIntLike(a0->getType()) && typeIsIntLike(a1->getType()) &&
+            typeIsIntLike(a2->getType()) &&
+            a0ty.scalar != MGLIR_SCALAR_DOUBLE &&
+            a1ty.scalar != MGLIR_SCALAR_DOUBLE &&
+            a2ty.scalar != MGLIR_SCALAR_DOUBLE) {
+            bool isUnsigned = a0ty.scalar == MGLIR_SCALAR_UINT ||
+                              a1ty.scalar == MGLIR_SCALAR_UINT ||
+                              a2ty.scalar == MGLIR_SCALAR_UINT;
+            MGLIRScalar tgt =
+                isUnsigned ? MGLIR_SCALAR_UINT : MGLIR_SCALAR_INT;
+            a0 = coerceScalar(cg, a0, tgt, a0ty.scalar);
+            a1 = coerceScalar(cg, a1, tgt, a1ty.scalar);
+            a2 = coerceScalar(cg, a2, tgt, a2ty.scalar);
+            llvm::Type *t = a0->getType();
+            if (t->isVectorTy()) {
+                a1 = deps.broadcastTo(cg, a1, t);
+                a2 = deps.broadcastTo(cg, a2, t);
+            }
+            auto imin = [&](llvm::Value *x, llvm::Value *y) {
+                return cg.b->CreateSelect(
+                    cg.b->CreateICmp(isUnsigned ? llvm::CmpInst::ICMP_ULT
+                                                : llvm::CmpInst::ICMP_SLT,
+                                     x, y),
+                    x, y);
+            };
+            auto imax = [&](llvm::Value *x, llvm::Value *y) {
+                return cg.b->CreateSelect(
+                    cg.b->CreateICmp(isUnsigned ? llvm::CmpInst::ICMP_UGT
+                                                : llvm::CmpInst::ICMP_SGT,
+                                     x, y),
+                    x, y);
+            };
+            if (strcmp(name, "min3") == 0) return imin(imin(a0, a1), a2);
+            if (strcmp(name, "max3") == 0) return imax(imax(a0, a1), a2);
+            return imax(imin(a0, a1), imin(imax(a0, a1), a2));
+        }
+        a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT, a0ty.scalar);
+        a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT, a1ty.scalar);
+        a2 = coerceScalar(cg, a2, MGLIR_SCALAR_FLOAT, a2ty.scalar);
+        llvm::Type *t = a0->getType();
+        if (t->isVectorTy()) {
+            a1 = deps.broadcastTo(cg, a1, t);
+            a2 = deps.broadcastTo(cg, a2, t);
+        }
+        auto fmin = [&](llvm::Value *x, llvm::Value *y) {
+            return cg.b->CreateIntrinsic(llvm::Intrinsic::minnum, {t}, {x, y});
+        };
+        auto fmax = [&](llvm::Value *x, llvm::Value *y) {
+            return cg.b->CreateIntrinsic(llvm::Intrinsic::maxnum, {t}, {x, y});
+        };
+        if (strcmp(name, "min3") == 0) return fmin(fmin(a0, a1), a2);
+        if (strcmp(name, "max3") == 0) return fmax(fmax(a0, a1), a2);
+        return fmax(fmin(a0, a1), fmin(fmax(a0, a1), a2));
     }
     if (strcmp(name, "clamp") == 0 || strcmp(name, "mix") == 0) {
         if (!need(3)) return nullptr;
@@ -666,6 +806,8 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
                                      mx, a2),
                     mx, a2);
             }
+            const bool as_double = argIsDouble(0, a0) || argIsDouble(1, a1) ||
+                                   argIsDouble(2, a2);
             a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT, a0ty.scalar);
             a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT, a1ty.scalar);
             a2 = coerceScalar(cg, a2, MGLIR_SCALAR_FLOAT, a2ty.scalar);
@@ -676,16 +818,24 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
             }
             llvm::Value *mx = cg.b->CreateIntrinsic(
                 llvm::Intrinsic::maxnum, {t}, {a0, a1});
-            return cg.b->CreateIntrinsic(llvm::Intrinsic::minnum, {t},
-                                         {mx, a2});
+            return widenIfScalarDouble(
+                cg.b->CreateIntrinsic(llvm::Intrinsic::minnum, {t}, {mx, a2}),
+                as_double);
         }
         /* mix(x, y, a) with boolean a is a per-component select (GLSL 4.50
          * mix(genType, genType, genBType)).  Float a stays the lerp. */
         if (typeIsIntLike(a2->getType()) &&
             a2->getType()->getScalarSizeInBits() <= 8u) {
             if (a0->getType() != a1->getType()) {
-                a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT, a0ty.scalar);
-                a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT, a1ty.scalar);
+                const bool as_double = argIsDouble(0, a0) || argIsDouble(1, a1);
+                if (as_double && !a0->getType()->isVectorTy() &&
+                    !a1->getType()->isVectorTy()) {
+                    a0 = coerceScalar(cg, a0, MGLIR_SCALAR_DOUBLE, a0ty.scalar);
+                    a1 = coerceScalar(cg, a1, MGLIR_SCALAR_DOUBLE, a1ty.scalar);
+                } else {
+                    a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT, a0ty.scalar);
+                    a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT, a1ty.scalar);
+                }
                 t = a0->getType();
             }
             llvm::Value *cond = a2;
@@ -702,6 +852,8 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         }
         /* Float lerp: GLSL 4.60 §4.1.10 allows int/uint x/y (e.g.
          * mix(10, 4, floatT)) to implicitly convert to float. */
+        const bool as_double = argIsDouble(0, a0) || argIsDouble(1, a1) ||
+                               argIsDouble(2, a2);
         a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT, a0ty.scalar);
         a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT, a1ty.scalar);
         a2 = coerceScalar(cg, a2, MGLIR_SCALAR_FLOAT, a2ty.scalar);
@@ -709,35 +861,48 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         if (t->isVectorTy()) a2 = deps.broadcastTo(cg, a2, t);
         if (cg.b->getFastMathFlags().isFast()) {
             llvm::Value *diff = cg.b->CreateFSub(a1, a0);
-            return cg.b->CreateIntrinsic(llvm::Intrinsic::fma, {t},
-                                         {a2, diff, a0});
+            return widenIfScalarDouble(
+                cg.b->CreateIntrinsic(llvm::Intrinsic::fma, {t},
+                                      {a2, diff, a0}),
+                as_double);
         }
         llvm::Value *one = fpConstOf(cg, t, 1.0);
         llvm::Value *s = cg.b->CreateFSub(one, a2);
         llvm::Value *term = cg.b->CreateFMul(a0, s);
-        return cg.b->CreateIntrinsic(llvm::Intrinsic::fma, {t},
-                                     {a1, a2, term});
+        return widenIfScalarDouble(
+            cg.b->CreateIntrinsic(llvm::Intrinsic::fma, {t}, {a1, a2, term}),
+            as_double);
     }
     /* GLSL 4.00 / gpu_shader5: fma(a, b, c) = a * b + c. */
     if (strcmp(name, "fma") == 0) {
         if (!need(3)) return nullptr;
-        a0 = farg(0);
-        a1 = farg(1);
-        a2 = farg(2);
+        llvm::Value *raw0 = arg(0);
+        llvm::Value *raw1 = arg(1);
+        llvm::Value *raw2 = arg(2);
+        if (!raw0 || !raw1 || !raw2) return nullptr;
+        const bool as_double = argIsDouble(0, raw0) || argIsDouble(1, raw1) ||
+                               argIsDouble(2, raw2);
+        a0 = coerceScalar(cg, raw0, MGLIR_SCALAR_FLOAT);
+        a1 = coerceScalar(cg, raw1, MGLIR_SCALAR_FLOAT);
+        a2 = coerceScalar(cg, raw2, MGLIR_SCALAR_FLOAT);
         if (!a0 || !a1 || !a2) return nullptr;
         llvm::Type *t = a0->getType();
         if (t->isVectorTy()) {
             a1 = deps.broadcastTo(cg, a1, t);
             a2 = deps.broadcastTo(cg, a2, t);
         }
-        return cg.b->CreateIntrinsic(llvm::Intrinsic::fma, {t},
-                                     {a0, a1, a2});
+        return widenIfScalarDouble(
+            cg.b->CreateIntrinsic(llvm::Intrinsic::fma, {t}, {a0, a1, a2}),
+            as_double);
     }
     if (strcmp(name, "abs") == 0) {
         if (!need(1)) return nullptr;
         a0 = arg(0);
         if (!a0) return nullptr;
         llvm::Type *t = a0->getType();
+        if (!t->isVectorTy() && isDoubleType(t)) {
+            return cg.b->CreateAnd(a0, cg.b->getInt64(0x7FFFFFFFFFFFFFFFULL));
+        }
         if (typeIsIntLike(t)) {
             llvm::Value *neg = cg.b->CreateNeg(a0);
             return cg.b->CreateSelect(
@@ -745,36 +910,39 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
                                  llvm::Constant::getNullValue(t)),
                 neg, a0);
         }
+        const bool as_double = argIsDouble(0, a0);
         /* float genType + double (i64) → soft fabs. */
         a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT);
         llvm::Value *r = callFloatIntrinsic(cg, llvm::Intrinsic::fabs, a0);
-        /* Sema types double abs as DOUBLE; widen soft result back to i64. */
-        if (t->isIntOrIntVectorTy() &&
-            ((t->isVectorTy()
-                  ? llvm::cast<llvm::FixedVectorType>(t)
-                        ->getElementType()
-                        ->getIntegerBitWidth()
-                  : t->getIntegerBitWidth()) == 64u)) {
-            return coerceScalar(cg, r, MGLIR_SCALAR_DOUBLE);
-        }
-        return r;
+        /* Sema types scalar double abs as DOUBLE; widen soft result back to i64. */
+        return widenIfScalarDouble(r, as_double);
     }
     if (strcmp(name, "reflect") == 0) {
         if (!need(2)) return nullptr;
-        a0 = farg(0);
-        a1 = farg(1);
+        llvm::Value *raw0 = arg(0);
+        llvm::Value *raw1 = arg(1);
+        if (!raw0 || !raw1) return nullptr;
+        const bool as_double = argIsDouble(0, raw0) || argIsDouble(1, raw1);
+        a0 = coerceScalar(cg, raw0, MGLIR_SCALAR_FLOAT);
+        a1 = coerceScalar(cg, raw1, MGLIR_SCALAR_FLOAT);
         if (!a0 || !a1) return nullptr;
         llvm::Value *d = deps.dotProduct(cg, a1, a0);
         d = cg.b->CreateFMul(d, fpConstOf(cg, d->getType(), 2.0));
         d = deps.broadcastTo(cg, d, a0->getType());
         llvm::Value *p = cg.b->CreateFMul(d, a1);
-        return cg.b->CreateFSub(a0, p);
+        return widenIfScalarDouble(cg.b->CreateFSub(a0, p), as_double);
     }
     if (strcmp(name, "refract") == 0) {
         if (!need(3)) return nullptr;
-        a0 = farg(0);
-        a1 = farg(1);
-        a2 = farg(2);
+        llvm::Value *raw0 = arg(0);
+        llvm::Value *raw1 = arg(1);
+        llvm::Value *raw2 = arg(2);
+        if (!raw0 || !raw1 || !raw2) return nullptr;
+        const bool as_double = argIsDouble(0, raw0) || argIsDouble(1, raw1) ||
+                               argIsDouble(2, raw2);
+        a0 = coerceScalar(cg, raw0, MGLIR_SCALAR_FLOAT);
+        a1 = coerceScalar(cg, raw1, MGLIR_SCALAR_FLOAT);
+        a2 = coerceScalar(cg, raw2, MGLIR_SCALAR_FLOAT);
         if (!a0 || !a1 || !a2) return nullptr;
         llvm::Type *t = a0->getType();
         llvm::Value *d = deps.dotProduct(cg, a1, a0);  /* scalar float */
@@ -802,19 +970,28 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
                 (uint32_t)vt->getElementCount().getFixedValue(), kNeg);
             return cg.b->CreateSelect(mask, zeroV, r);
         }
-        return cg.b->CreateSelect(kNeg, zeroV, r);
+        return widenIfScalarDouble(cg.b->CreateSelect(kNeg, zeroV, r),
+                                   as_double);
     }
     if (strcmp(name, "faceforward") == 0) {
         if (!need(3)) return nullptr;
-        a0 = farg(0);
-        a1 = farg(1);
-        a2 = farg(2);
+        llvm::Value *raw0 = arg(0);
+        llvm::Value *raw1 = arg(1);
+        llvm::Value *raw2 = arg(2);
+        if (!raw0 || !raw1 || !raw2) return nullptr;
+        const bool as_double = argIsDouble(0, raw0) || argIsDouble(1, raw1) ||
+                               argIsDouble(2, raw2);
+        a0 = coerceScalar(cg, raw0, MGLIR_SCALAR_FLOAT);
+        a1 = coerceScalar(cg, raw1, MGLIR_SCALAR_FLOAT);
+        a2 = coerceScalar(cg, raw2, MGLIR_SCALAR_FLOAT);
         if (!a0 || !a1 || !a2) return nullptr;
         llvm::Value *d = deps.dotProduct(cg, a2, a1);
         llvm::Value *neg = cg.b->CreateFNeg(a0);
-        return cg.b->CreateSelect(
-            cg.b->CreateFCmpOLT(d, fpConstOf(cg, d->getType(), 0.0)),
-            a0, neg);
+        return widenIfScalarDouble(
+            cg.b->CreateSelect(
+                cg.b->CreateFCmpOLT(d, fpConstOf(cg, d->getType(), 0.0)),
+                a0, neg),
+            as_double);
     }
     if (strcmp(name, "cross") == 0) {
         if (!need(2)) return nullptr;
@@ -1176,10 +1353,73 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
     }
     if (strcmp(name, "ldexp") == 0) {
         if (!need(2)) return nullptr;
-        a0 = farg(0);
+        llvm::Value *raw0 = arg(0);
         a1 = arg(1);
-        if (!a0 || !a1) return nullptr;
+        if (!raw0 || !a1) return nullptr;
         a1 = coerceScalar(cg, a1, MGLIR_SCALAR_INT);
+        if (!raw0->getType()->isVectorTy() && isDoubleType(raw0->getType())) {
+            llvm::Type *i64 = llvm::Type::getInt64Ty(*cg.ctx);
+            llvm::Type *i32 = llvm::Type::getInt32Ty(*cg.ctx);
+            llvm::Value *sign = cg.b->CreateAnd(
+                raw0, cg.b->getInt64(0x8000000000000000ULL));
+            llvm::Value *absBits = cg.b->CreateAnd(
+                raw0, cg.b->getInt64(0x7FFFFFFFFFFFFFFFULL));
+            llvm::Value *biasedExp = cg.b->CreateTrunc(
+                cg.b->CreateAnd(cg.b->CreateLShr(raw0, 52),
+                                cg.b->getInt64(0x7FFULL)),
+                i32);
+            llvm::Value *mantRaw = cg.b->CreateAnd(
+                raw0, cg.b->getInt64(0x000FFFFFFFFFFFFFULL));
+            llvm::Value *isZero = cg.b->CreateICmpEQ(absBits, cg.b->getInt64(0));
+            llvm::Value *isSpecial =
+                cg.b->CreateICmpEQ(biasedExp, cg.b->getInt32(0x7FF));
+            llvm::Value *isSub =
+                cg.b->CreateAnd(cg.b->CreateICmpEQ(biasedExp, cg.b->getInt32(0)),
+                                cg.b->CreateNot(isZero));
+            /* Normalize subnormal input if needed. */
+            llvm::Value *lz = cg.b->CreateIntrinsic(
+                llvm::Intrinsic::ctlz, {i64}, {mantRaw, cg.b->getInt1(false)});
+            llvm::Value *sh = cg.b->CreateSub(lz, cg.b->getInt64(11));
+            llvm::Value *subExp = cg.b->CreateSub(
+                cg.b->getInt32(1), cg.b->CreateTrunc(sh, i32));
+            llvm::Value *subMant = cg.b->CreateAnd(
+                cg.b->CreateShl(mantRaw, sh),
+                cg.b->getInt64(0x000FFFFFFFFFFFFFULL));
+            llvm::Value *effExp = cg.b->CreateSelect(isSub, subExp, biasedExp);
+            llvm::Value *normMant = cg.b->CreateSelect(isSub, subMant, mantRaw);
+            llvm::Value *newExp = cg.b->CreateAdd(effExp, a1);
+            llvm::Value *overflow =
+                cg.b->CreateICmpSGE(newExp, cg.b->getInt32(0x7FF));
+            llvm::Value *underflow =
+                cg.b->CreateICmpSLE(newExp, cg.b->getInt32(0));
+            llvm::Value *inf = cg.b->CreateOr(
+                sign, cg.b->getInt64(0x7FF0000000000000ULL));
+            llvm::Value *norm = cg.b->CreateOr(
+                sign,
+                cg.b->CreateOr(
+                    cg.b->CreateShl(cg.b->CreateZExt(newExp, i64), 52),
+                    normMant));
+            llvm::Value *rsh = cg.b->CreateSub(cg.b->getInt32(1), newExp);
+            llvm::Value *toZero =
+                cg.b->CreateICmpSGE(rsh, cg.b->getInt32(54));
+            llvm::Value *safeRsh = cg.b->CreateSelect(
+                toZero, cg.b->getInt64(63), cg.b->CreateZExt(rsh, i64));
+            llvm::Value *subOut = cg.b->CreateSelect(
+                toZero, sign,
+                cg.b->CreateOr(
+                    sign,
+                    cg.b->CreateLShr(
+                        cg.b->CreateOr(cg.b->getInt64(0x0010000000000000ULL),
+                                       normMant),
+                        safeRsh)));
+            llvm::Value *res = cg.b->CreateSelect(
+                overflow, inf, cg.b->CreateSelect(underflow, subOut, norm));
+            return cg.b->CreateSelect(
+                cg.b->CreateOr(isZero, isSpecial), raw0, res);
+        }
+        const bool as_double = argIsDouble(0, raw0);
+        a0 = coerceScalar(cg, raw0, MGLIR_SCALAR_FLOAT);
+        if (!a0) return nullptr;
         /* Scalar llvm.exp2(sitofp(SSBO int)) has been observed to lower to
          * a dead Metal pipeline on AGX; vector exp2 is reliable.  Widen
          * scalar to <2 x float>, then extract. */
@@ -1191,7 +1431,7 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
                 callFloatIntrinsic(cg, llvm::Intrinsic::exp2, efv);
             llvm::Value *scale = cg.b->CreateExtractElement(
                 scalev, (uint64_t)0);
-            return cg.b->CreateFMul(a0, scale);
+            return widenIfScalarDouble(cg.b->CreateFMul(a0, scale), as_double);
         }
         llvm::Value *ef = cg.b->CreateSIToFP(a1, a0->getType());
         llvm::Value *scale =
@@ -1202,16 +1442,68 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         /* GLSL 4.60 §8.3: fractional part = return; integer part → out i.
          * Both keep the sign of x (trunc toward zero). */
         if (!need(2)) return nullptr;
-        a0 = farg(0);
+        llvm::Value *raw = arg(0);
+        if (!raw) return nullptr;
+        const bool as_double = argIsDouble(0, raw);
+        a0 = coerceScalar(cg, raw, MGLIR_SCALAR_FLOAT);
         if (!a0) return nullptr;
         llvm::Value *ip =
             callFloatIntrinsic(cg, llvm::Intrinsic::trunc, a0);
-        if (!storeOut(1, ip)) return nullptr;
-        return cg.b->CreateFSub(a0, ip);
+        llvm::Value *fp = cg.b->CreateFSub(a0, ip);
+        if (!storeOut(1, widenIfScalarDouble(ip, as_double))) return nullptr;
+        return widenIfScalarDouble(fp, as_double);
     }
     if (strcmp(name, "frexp") == 0) {
         if (!need(2)) return nullptr;
-        a0 = farg(0);
+        llvm::Value *raw = arg(0);
+        if (!raw) return nullptr;
+        if (!raw->getType()->isVectorTy() && isDoubleType(raw->getType())) {
+            llvm::Type *i64 = llvm::Type::getInt64Ty(*cg.ctx);
+            llvm::Type *i32 = llvm::Type::getInt32Ty(*cg.ctx);
+            llvm::Value *sign = cg.b->CreateAnd(
+                raw, cg.b->getInt64(0x8000000000000000ULL));
+            llvm::Value *absBits = cg.b->CreateAnd(
+                raw, cg.b->getInt64(0x7FFFFFFFFFFFFFFFULL));
+            llvm::Value *biasedExp = cg.b->CreateTrunc(
+                cg.b->CreateAnd(cg.b->CreateLShr(raw, 52),
+                                cg.b->getInt64(0x7FFULL)),
+                i32);
+            llvm::Value *mantRaw = cg.b->CreateAnd(
+                raw, cg.b->getInt64(0x000FFFFFFFFFFFFFULL));
+            llvm::Value *isZero = cg.b->CreateICmpEQ(absBits, cg.b->getInt64(0));
+            llvm::Value *isSpecial =
+                cg.b->CreateICmpEQ(biasedExp, cg.b->getInt32(0x7FF));
+            llvm::Value *isSub =
+                cg.b->CreateAnd(cg.b->CreateICmpEQ(biasedExp, cg.b->getInt32(0)),
+                                cg.b->CreateNot(isZero));
+            llvm::Value *expNorm =
+                cg.b->CreateSub(biasedExp, cg.b->getInt32(1022));
+            llvm::Value *mantNorm = cg.b->CreateOr(
+                cg.b->CreateAnd(raw, cg.b->getInt64(~0x7FF0000000000000ULL)),
+                cg.b->getInt64(1022ULL << 52));
+            llvm::Value *lz = cg.b->CreateIntrinsic(
+                llvm::Intrinsic::ctlz, {i64}, {mantRaw, cg.b->getInt1(false)});
+            llvm::Value *msb = cg.b->CreateSub(cg.b->getInt64(63), lz);
+            llvm::Value *sh = cg.b->CreateSub(cg.b->getInt64(52), msb);
+            llvm::Value *expSub = cg.b->CreateSub(
+                cg.b->CreateTrunc(msb, i32), cg.b->getInt32(1073));
+            llvm::Value *mantSub = cg.b->CreateOr(
+                sign,
+                cg.b->CreateOr(
+                    cg.b->getInt64(1022ULL << 52),
+                    cg.b->CreateAnd(cg.b->CreateShl(mantRaw, sh),
+                                    cg.b->getInt64(0x000FFFFFFFFFFFFFULL))));
+            llvm::Value *passthru = cg.b->CreateOr(isZero, isSpecial);
+            llvm::Value *eOut = cg.b->CreateSelect(
+                passthru, cg.b->getInt32(0),
+                cg.b->CreateSelect(isSub, expSub, expNorm));
+            llvm::Value *mOut = cg.b->CreateSelect(
+                passthru, raw, cg.b->CreateSelect(isSub, mantSub, mantNorm));
+            if (!storeOut(1, eOut)) return nullptr;
+            return mOut;
+        }
+        const bool as_double = argIsDouble(0, raw);
+        a0 = coerceScalar(cg, raw, MGLIR_SCALAR_FLOAT);
         if (!a0) return nullptr;
         llvm::Type *f32 = llvm::Type::getFloatTy(*cg.ctx);
         llvm::Type *i32 = llvm::Type::getInt32Ty(*cg.ctx);
@@ -1252,7 +1544,7 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         }
         auto p = frexp1(a0);
         if (!storeOut(1, p.second)) return nullptr;
-        return p.first;
+        return widenIfScalarDouble(p.first, as_double);
     }
     if (strcmp(name, "packUnorm4x8") == 0 ||
         strcmp(name, "packSnorm4x8") == 0) {

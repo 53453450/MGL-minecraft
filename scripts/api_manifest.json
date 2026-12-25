@@ -5368,6 +5368,11 @@
       "slot": "specialize_shader"
     },
     {
+      "name": "glSpecializeShaderARB",
+      "kind": "dispatch",
+      "slot": "specialize_shader"
+    },
+    {
       "name": "glMultiDrawArraysIndirectCount",
       "kind": "dispatch",
       "slot": "multi_draw_arrays_indirect_count"
@@ -5389,6 +5394,11 @@
     },
     {
       "name": "glPolygonOffsetClamp",
+      "kind": "dispatch",
+      "slot": "polygon_offset_clamp"
+    },
+    {
+      "name": "glPolygonOffsetClampEXT",
       "kind": "dispatch",
       "slot": "polygon_offset_clamp"
     },
@@ -13286,6 +13296,7 @@
     "GL_ARB_multi_bind",
     "GL_ARB_multi_draw_indirect",
     "GL_ARB_polygon_offset_clamp",
+    "GL_EXT_polygon_offset_clamp",
     "GL_ARB_program_interface_query",
     "GL_ARB_provoking_vertex",
     "GL_ARB_shader_atomic_counters",
@@ -13341,6 +13352,7 @@
     "GL_ARB_shader_atomic_counter_ops",
     "GL_ARB_transform_feedback_overflow_query",
     "GL_KHR_context_flush_control",
-    "GL_KHR_no_error"
+    "GL_KHR_no_error",
+    "GL_AMD_shader_trinary_minmax"
   ]
 }

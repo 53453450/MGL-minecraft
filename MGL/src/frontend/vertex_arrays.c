@@ -38,6 +38,7 @@
 #include "mgl_safety.h"
 
 Buffer *findBuffer(GLMContext ctx, GLuint buffer);
+VertexArray *getVAO(GLMContext ctx, GLuint vao);
 
 static void mglInitVertexArrayDefaults(VertexArray *vao)
 {
@@ -67,12 +68,28 @@ static void mglInitVertexArrayDefaults(VertexArray *vao)
     }
 }
 
+static VertexArray *mglGetESDefaultVAO(GLMContext ctx)
+{
+    if (!ctx || !ctx->is_es || ctx->core_attrib_default_vao == 0u)
+        return NULL;
+    return getVAO(ctx, ctx->core_attrib_default_vao);
+}
+
+static bool mglIsESDefaultVAO(GLMContext ctx, const VertexArray *vao)
+{
+    return ctx && ctx->is_es && vao &&
+           ctx->core_attrib_default_vao != 0u &&
+           vao->name == ctx->core_attrib_default_vao;
+}
+
 static void mglDropCurrentVAO(GLMContext ctx)
 {
-    (ctx->state.vao) = NULL;
-    (ctx->state.buffers[_ELEMENT_ARRAY_BUFFER]) = (ctx->state.default_vao_element_array_buffer);
-    (ctx->state.var.element_array_buffer_binding) =
-        (ctx->state.default_vao_element_array_buffer) ? (ctx->state.default_vao_element_array_buffer)->name : 0;
+    VertexArray *def = mglGetESDefaultVAO(ctx);
+    Buffer *ebo = def ? def->element_array.buffer
+                      : (ctx->state.default_vao_element_array_buffer);
+    (ctx->state.vao) = def;
+    (ctx->state.buffers[_ELEMENT_ARRAY_BUFFER]) = ebo;
+    (ctx->state.var.element_array_buffer_binding) = ebo ? ebo->name : 0;
     mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);
     ctx->fe_sync_dirty_mask |= (1u << 4 /* MGL_BLK_VERTEX_INPUT */);
 }
@@ -165,6 +182,16 @@ GLsizei genStrideFromTypeSize(GLenum type, GLint size)
     return typeSize(type) * size;
 }
 
+GLsizei mglVertexAttribElementByteSize(GLenum type, GLint size)
+{
+    GLint comps = (size == GL_BGRA) ? 4 : size;
+    if (comps <= 0)
+        return 0;
+    if (type == GL_FIXED)
+        return (GLsizei)(sizeof(GLint) * (size_t)comps);
+    return typeSize(type) * comps;
+}
+
 
 VertexArray *newVAO(GLMContext ctx, GLuint vao)
 {
@@ -230,7 +257,7 @@ void mglBindVertexArray(GLMContext ctx, GLuint array)
 
     if (array == 0)
     {
-        ptr = NULL;
+        ptr = mglGetESDefaultVAO(ctx);
     }
     else
     {
@@ -295,7 +322,9 @@ void mglDeleteVertexArrays(GLMContext ctx, GLsizei n, const GLuint *arrays)
     {
         vao = *arrays++;
 
-        if (vao == 0)
+        if (vao == 0 ||
+            (ctx->core_attrib_default_vao != 0u &&
+             vao == ctx->core_attrib_default_vao))
             continue;
 
         if (isVAO(ctx, vao))
@@ -330,6 +359,9 @@ void mglDeleteVertexArrays(GLMContext ctx, GLsizei n, const GLuint *arrays)
 
 GLboolean mglIsVertexArray(GLMContext ctx, GLuint array)
 {
+    if (ctx && ctx->core_attrib_default_vao != 0u &&
+        array == ctx->core_attrib_default_vao)
+        return GL_FALSE;
     return isVAO(ctx, array);
 }
 
@@ -576,7 +608,7 @@ void setVertexAttrib(GLMContext ctx,
     /* Desktop core needs the attribute data to live in a bound buffer; GLES
      * keeps buffer zero legal (the attribute simply has no data source), and
      * CTS's state reset calls this with nothing bound. */
-    if (!ctx->is_es)
+    if (!ctx->is_es && pointer != NULL)
         ERROR_CHECK_RETURN(array_buffer, GL_INVALID_OPERATION);
     relativeoffset = (GLubyte *)pointer - (GLubyte *)NULL;
 
@@ -643,7 +675,7 @@ void mglVertexAttribPointer(GLMContext ctx, GLuint index, GLint size, GLenum typ
 
     // GL_INVALID_OPERATION is generated if zero is bound to the GL_ARRAY_BUFFER buffer object binding point and the pointer argument is not NULL.
 
-    if (pointer != NULL)
+    if (pointer != NULL && !mglIsESDefaultVAO(ctx, vao))
     {
         Buffer *ptr;
 
@@ -696,7 +728,7 @@ void mglVertexAttribIPointer(GLMContext ctx, GLuint index, GLint size, GLenum ty
 
     // GL_INVALID_OPERATION is generated if zero is bound to the GL_ARRAY_BUFFER buffer object binding point and the pointer argument is not NULL.
 
-    if (pointer != NULL)
+    if (pointer != NULL && !mglIsESDefaultVAO(ctx, vao))
     {
         Buffer *ptr;
 
@@ -742,6 +774,7 @@ void mglVertexAttribLPointer(GLMContext ctx, GLuint index, GLint size, GLenum ty
     }
 
     ERROR_CHECK_RETURN(stride >= 0, GL_INVALID_VALUE);
+    ERROR_CHECK_RETURN(size >= 1 && size <= 4, GL_INVALID_VALUE);
 
     // GL_INVALID_OPERATION is generated if zero is bound to the GL_ARRAY_BUFFER buffer object binding point and the pointer argument is not NULL.
 
