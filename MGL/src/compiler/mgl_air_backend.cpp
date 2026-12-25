@@ -574,7 +574,8 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         mglFrontendBuiltinUsed(&mod, tu, "gl_PointCoord");
     const bool usesFragDepth =
         !isVS && !isTES && !isKernel &&
-        mglFrontendBuiltinUsed(&mod, tu, "gl_FragDepth");
+        mod.writes_frag_depth != 0 &&
+        tu->layout_depth != MGL_DEPTH_LAYOUT_UNCHANGED;
     const bool usesPrimitiveId =
         !isVS && !isTES && !isKernel &&
         mglFrontendBuiltinUsed(&mod, tu, "gl_PrimitiveID");
@@ -1359,9 +1360,14 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
             const MGLIRSymbol *us = findSymbol(&mod, v.name.c_str());
             uint32_t nelems =
                 uniformBlockElementCount(us ? us->type : nullptr);
-            for (uint32_t k = 0; k < nelems; k++)
-                fn->addParamAttr(ssboIdx++,
-                                 llvm::Attribute::AttrKind::NoAlias);
+            const bool ssboRO = airSymbolIsReadOnlyStorage(us);
+            for (uint32_t k = 0; k < nelems; k++) {
+                fn->addParamAttr(ssboIdx, llvm::Attribute::AttrKind::NoAlias);
+                if (ssboRO) {
+                    fn->addParamAttr(ssboIdx, llvm::Attribute::AttrKind::ReadOnly);
+                }
+                ssboIdx++;
+            }
         }
         for (VarSym &v : syms) {
             if (v.kind != VarSym::UBO) continue;

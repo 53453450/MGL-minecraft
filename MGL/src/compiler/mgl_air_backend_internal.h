@@ -312,6 +312,12 @@ inline MType varyingFieldType(const MType &fieldType, bool carrierStage)
         ? floatCarrierType(fieldType) : fieldType;
 }
 
+inline bool airSymbolIsReadOnlyStorage(const MGLIRSymbol *s)
+{
+    return s && ((s->qualifiers & MGL_AST_Q_READONLY) ||
+                 (!(s->qualifiers & MGL_AST_Q_WRITEONLY) && !s->storage_written));
+}
+
 struct LogicTarget {
     uint32_t field;
     uint32_t location;

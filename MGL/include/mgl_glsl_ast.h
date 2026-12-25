@@ -333,6 +333,13 @@ typedef struct MGLTypeSpec {
     MGLDecl *struct_def;   /* inline struct definition or NULL */
 } MGLTypeSpec;
 
+typedef enum MGLDepthLayout {
+    MGL_DEPTH_LAYOUT_ANY = 0,
+    MGL_DEPTH_LAYOUT_GREATER = 1,
+    MGL_DEPTH_LAYOUT_LESS = 2,
+    MGL_DEPTH_LAYOUT_UNCHANGED = 3,
+} MGLDepthLayout;
+
 struct MGLDecl {
     char *name;            /* owned */
     MGLTypeSpec *type;     /* owned */
@@ -360,6 +367,7 @@ struct MGLDecl {
     uint32_t layout_point_mode;     /* TES: point_mode flag */
     uint32_t layout_early_fragment_tests; /* FS: early_fragment_tests */
     uint32_t layout_post_depth_coverage; /* FS: post_depth_coverage */
+    uint32_t layout_depth;               /* FS: MGL_DEPTH_LAYOUT_* */
     uint32_t layout_blend_support; /* FS: MGL_AST_BLEND_SUPPORT_* bits */
     /* Image format layout qualifier (e.g. "rgba32f"); NULL if absent.
      * Points at a static string from the parser format table. */
@@ -479,6 +487,7 @@ typedef struct MGLTranslationUnit {
     uint32_t layout_point_mode;    /* TES: point_mode flag */
     uint32_t layout_early_fragment_tests; /* FS: early_fragment_tests */
     uint32_t layout_post_depth_coverage; /* FS: post_depth_coverage */
+    uint32_t layout_depth;               /* FS: MGL_DEPTH_LAYOUT_* */
     /* FS: union of KHR_blend_equation_advanced blend_support_* qualifiers,
      * one MGL_AST_BLEND_SUPPORT_* bit per equation. */
     uint32_t layout_blend_support;

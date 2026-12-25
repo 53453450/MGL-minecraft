@@ -3003,6 +3003,7 @@ static MGLDecl *parse_declaration(MGLParser *p)
     d->layout_winding = MGL_AST_WINDING_DEFAULT;
     d->layout_point_mode = 0;
     d->layout_early_fragment_tests = 0;
+    d->layout_depth = MGL_DEPTH_LAYOUT_ANY;
     int extra_bad = 0;
     int saw_layout = 0;
 
@@ -3110,6 +3111,10 @@ more_qualifiers:
                 (n == 19 && memcmp(s, "triangles_adjacency", 19) == 0) ||
                 (n == 20 && memcmp(s, "early_fragment_tests", 20) == 0) ||
                 (n == 19 && memcmp(s, "post_depth_coverage", 19) == 0) ||
+                (n == 9 && memcmp(s, "depth_any", 9) == 0) ||
+                (n == 13 && memcmp(s, "depth_greater", 13) == 0) ||
+                (n == 10 && memcmp(s, "depth_less", 10) == 0) ||
+                (n == 15 && memcmp(s, "depth_unchanged", 15) == 0) ||
                 blend_support_layout_bits(s, n) != 0u ||
                 is_image_format_layout(s, n);
             int has_value = at_peek_punct(p, 1, "=");
@@ -3164,6 +3169,14 @@ more_qualifiers:
                 d->layout_early_fragment_tests = 1;
             } else if (n == 19 && memcmp(s, "post_depth_coverage", 19) == 0) {
                 d->layout_post_depth_coverage = 1;
+            } else if (n == 9 && memcmp(s, "depth_any", 9) == 0) {
+                d->layout_depth = MGL_DEPTH_LAYOUT_ANY;
+            } else if (n == 13 && memcmp(s, "depth_greater", 13) == 0) {
+                d->layout_depth = MGL_DEPTH_LAYOUT_GREATER;
+            } else if (n == 10 && memcmp(s, "depth_less", 10) == 0) {
+                d->layout_depth = MGL_DEPTH_LAYOUT_LESS;
+            } else if (n == 15 && memcmp(s, "depth_unchanged", 15) == 0) {
+                d->layout_depth = MGL_DEPTH_LAYOUT_UNCHANGED;
             } else if (blend_support_layout_bits(s, n) != 0u) {
                 /* GLSL ES 3.20 §4.4.2.3 / KHR_blend_equation_advanced: only
                  * valid once the extension is enabled. */
@@ -3314,6 +3327,8 @@ more_qualifiers:
         if (d->layout_point_mode)             tu->layout_point_mode = 1;
         if (d->layout_early_fragment_tests)   tu->layout_early_fragment_tests = 1;
         if (d->layout_post_depth_coverage)    tu->layout_post_depth_coverage = 1;
+        if (d->layout_depth != MGL_DEPTH_LAYOUT_ANY)
+            tu->layout_depth = d->layout_depth;
         tu->layout_blend_support |= d->layout_blend_support;
         if (d->layout_local_size_x >= 0) {
             if (tu->layout_local_size_x >= 0 &&
@@ -4688,6 +4703,9 @@ MGLTranslationUnit *mglGLSLParse(const char *src, size_t len)
                     }
                 }
             }
+        }
+        if (d->layout_depth != MGL_DEPTH_LAYOUT_ANY) {
+            tu->layout_depth = d->layout_depth;
         }
         record_decl_constants(&p, d);
         MGLDecl **decls = (MGLDecl **)realloc(

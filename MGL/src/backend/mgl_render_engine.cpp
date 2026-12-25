@@ -5721,7 +5721,15 @@ void applyBlendAttachment(MTL::RenderPipelineColorAttachmentDescriptor* ca,
      * GL 4.6 §17.3.6 also ignores blending on integer/non-blendable formats,
      * whereas Metal validateWithDevice aborts if blendingEnabled is true. */
     const bool is_adv = (ab.op_rgb >= 0x9294u && ab.op_rgb <= 0x92B0u);
-    const bool en = (ab.enable != 0u) && !is_adv && engPixelFormatSupportsBlend(pf);
+    const bool is_identity_blend =
+        (ab.op_rgb == 0x8006u /* GL_FUNC_ADD */) &&
+        (ab.op_alpha == 0x8006u /* GL_FUNC_ADD */) &&
+        (ab.src_rgb == 1u /* GL_ONE */) &&
+        (ab.dst_rgb == 0u /* GL_ZERO */) &&
+        (ab.src_alpha == 1u /* GL_ONE */) &&
+        (ab.dst_alpha == 0u /* GL_ZERO */);
+    const bool en = (ab.enable != 0u) && !is_adv && !is_identity_blend &&
+                    engPixelFormatSupportsBlend(pf);
     ca->setBlendingEnabled(en);
     ca->setWriteMask(static_cast<MTL::ColorWriteMask>(ab.write_mask));
     if (en) {
@@ -5970,7 +5978,9 @@ const void* engResolvePSOBlocks(void* user,
         desc->setRasterSampleCount(raster_samples);
         if (blend && engPixelFormatSupportsBlend(
                          desc->colorAttachments()->object(0)->pixelFormat())) {
-            desc->setAlphaToCoverageEnabled((blend->alpha_to_coverage_and_one & 1u) != 0u);
+            desc->setAlphaToCoverageEnabled(
+                ((blend->alpha_to_coverage_and_one & 1u) != 0u) &&
+                (raster_samples > 1u));
             desc->setAlphaToOneEnabled((blend->alpha_to_coverage_and_one & 2u) != 0u);
         }
         bool layered_target = false;
@@ -9403,7 +9413,9 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
         mpd->setRasterSampleCount(raster_samples);
         if (blend && engPixelFormatSupportsBlend(
                          mpd->colorAttachments()->object(0)->pixelFormat())) {
-            mpd->setAlphaToCoverageEnabled((blend->alpha_to_coverage_and_one & 1u) != 0u);
+            mpd->setAlphaToCoverageEnabled(
+                ((blend->alpha_to_coverage_and_one & 1u) != 0u) &&
+                (raster_samples > 1u));
             mpd->setAlphaToOneEnabled((blend->alpha_to_coverage_and_one & 2u) != 0u);
         }
         NS::Error* err = nullptr;
@@ -9451,7 +9463,9 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
         desc->setRasterSampleCount(raster_samples);
         if (blend && engPixelFormatSupportsBlend(
                          desc->colorAttachments()->object(0)->pixelFormat())) {
-            desc->setAlphaToCoverageEnabled((blend->alpha_to_coverage_and_one & 1u) != 0u);
+            desc->setAlphaToCoverageEnabled(
+                ((blend->alpha_to_coverage_and_one & 1u) != 0u) &&
+                (raster_samples > 1u));
             desc->setAlphaToOneEnabled((blend->alpha_to_coverage_and_one & 2u) != 0u);
         }
         if (is_native_tess) {

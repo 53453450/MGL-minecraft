@@ -112,6 +112,7 @@ typedef struct MGLIRModule {
     /* GLSL 4.0 subroutine metadata, borrowed from the translation unit. */
     const struct MGLSubroutineType *subroutine_types;
     uint32_t subroutine_type_count;
+    int writes_frag_depth; /* 1 = gl_FragDepth statically written in shader */
 } MGLIRModule;
 
 /* The subroutine type whose uniform list contains `name`, or NULL. */

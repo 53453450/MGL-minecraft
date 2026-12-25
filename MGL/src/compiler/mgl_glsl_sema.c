@@ -4698,6 +4698,9 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                      * written via imageStore/imageAtomic* inside the callee. */
                     mark_sym_storage_written(as);
                 }
+                if (s->module && strcmp(arg->u.var_ref.name, "gl_FragDepth") == 0) {
+                    s->module->writes_frag_depth = 1;
+                }
             }
             return hit->ret_type;
         }
@@ -4742,6 +4745,12 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                                                e->u.call.arg_count, i) ||
                              ir_type_contains_image(as->type))) {
                             mark_sym_storage_written(as);
+                        }
+                        if (s->module &&
+                            user_param_is_out(s, e->u.call.name,
+                                              e->u.call.arg_count, i) &&
+                            strcmp(arg->u.var_ref.name, "gl_FragDepth") == 0) {
+                            s->module->writes_frag_depth = 1;
                         }
                     }
                 }
@@ -5098,6 +5107,10 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                     op_base->u.var_ref.name) {
                     mark_sym_storage_written(
                         symtab_lookup(tab, op_base->u.var_ref.name));
+                    if (s->module &&
+                        strcmp(op_base->u.var_ref.name, "gl_FragDepth") == 0) {
+                        s->module->writes_frag_depth = 1;
+                    }
                 }
             }
             return o;
@@ -5292,6 +5305,9 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                     sema_error(s, e->line,
                                "cannot write to const builtin '%s'", ln);
                     return NULL;
+                }
+                if (s->module && strcmp(ln, "gl_FragDepth") == 0) {
+                    s->module->writes_frag_depth = 1;
                 }
                 Sym *ls = symtab_lookup(tab, ln);
                 /* GLSL 4.60 §6.1.1: explicit `in` parameters are writable

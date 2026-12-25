@@ -1128,13 +1128,15 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             if (elemTy && elemTy->kind == MGLIR_TYPE_ARRAY)
                 elemTy = elemTy->elem_type;
             uint32_t bsize = elemTy ? elemTy->layout.size : 0;
+            const bool ssboRO = airSymbolIsReadOnlyStorage(sb);
             for (uint32_t k = 0; k < nelems; k++) {
                 std::string argName = v.name;
                 if (nelems > 1u)
                     argName += "[" + std::to_string(k) + "]";
                 const unsigned ssboArgIdx = ssboArg++;
                 /* Writable buffer: no "air-buffer-no-alias" (two SSBO blocks
-                 * may share one GL buffer object). */
+                 * may share one GL buffer object). Read-only SSBOs emit
+                 * air.read so AGX fragment HSR stays enabled. */
                 airAddBufferParamAttrs(fn, ssboArgIdx, bsize, false);
                 std::vector<llvm::Metadata *> ssboFields = {
                     llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
@@ -1157,7 +1159,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 ssboFields.push_back(llvm::ConstantAsMetadata::get(
                     llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), 1)));
                 ssboFields.push_back(
-                    llvm::MDString::get(ctx, "air.read_write"));
+                    llvm::MDString::get(ctx, ssboRO ? "air.read" : "air.read_write"));
                 ssboFields.push_back(
                     llvm::MDString::get(ctx, "air.address_space"));
                 ssboFields.push_back(llvm::ConstantAsMetadata::get(
@@ -1427,8 +1429,15 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
         }
         for (VarSym &v : syms) {
             if (v.kind != VarSym::IMAGE) continue;
-            const MGLIRType *imgTy =
-                imageElementType(findSymbol(&mod, v.name.c_str()));
+            const MGLIRSymbol *isym = findSymbol(&mod, v.name.c_str());
+            const MGLIRType *imgTy = imageElementType(isym);
+            const bool imgRO = airSymbolIsReadOnlyStorage(isym);
+            const bool imgWO =
+                !imgRO && isym && ((isym->qualifiers & MGL_AST_Q_WRITEONLY) != 0u);
+            const char *imgAccessMD =
+                imgRO ? "air.read" : (imgWO ? "air.write" : "air.read_write");
+            const char *imgAccessType =
+                imgRO ? "read" : (imgWO ? "write" : "read_write");
             MGLIRTexKind itk = imgTy ? imgTy->tex_kind : MGLIR_TEX_2D;
             MGLIRScalar ist =
                 imgTy ? imgTy->tex_storage : MGLIR_SCALAR_FLOAT;
@@ -1456,7 +1465,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             }
             char imageType[96];
             snprintf(imageType, sizeof(imageType),
-                     "%s<%s, access::read_write>", dimTy, accessTy);
+                     "%s<%s, access::%s>", dimTy, accessTy, imgAccessType);
             uint32_t elements = v.type.arr > 0 ? (uint32_t)v.type.arr : 1u;
             for (uint32_t element = 0; element < elements; element++) {
                 std::string elementName = v.name;
@@ -1471,7 +1480,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                         llvm::Type::getInt32Ty(ctx), texLoc++)),
                     llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                         llvm::Type::getInt32Ty(ctx), 1)),
-                    llvm::MDString::get(ctx, "air.read_write"),
+                    llvm::MDString::get(ctx, imgAccessMD),
                     llvm::MDString::get(ctx, "air.arg_type_name"),
                     llvm::MDString::get(ctx, imageType),
                     llvm::MDString::get(ctx, "air.arg_name"),
@@ -2377,14 +2386,14 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             }
         }
         if (usesFragDepth) {
-            /* Reference shape from aux_shaders/scaled_depth_blit.metal:
-             * the depth output is air.depth + air.depth_qualifier air.any
-             * in the fragment output list, matched to the struct member by
-             * position (second member, after the render target). */
+            const char *depthQualMD =
+                (tu->layout_depth == MGL_DEPTH_LAYOUT_GREATER) ? "air.greater"
+                : (tu->layout_depth == MGL_DEPTH_LAYOUT_LESS) ? "air.less"
+                : "air.any";
             outNodes.push_back(llvm::MDNode::get(ctx, {
                 llvm::MDString::get(ctx, "air.depth"),
                 llvm::MDString::get(ctx, "air.depth_qualifier"),
-                llvm::MDString::get(ctx, "air.any"),
+                llvm::MDString::get(ctx, depthQualMD),
                 llvm::MDString::get(ctx, "air.arg_type_name"),
                 llvm::MDString::get(ctx, "float"),
                 llvm::MDString::get(ctx, "air.arg_name"),

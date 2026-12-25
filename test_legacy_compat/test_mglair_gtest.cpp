@@ -2457,4 +2457,87 @@ TEST(Metallib, StorageReadOnlyReflection) {
     mglShaderFree(bytes);
 }
 
+TEST(Metallib, HSRReadOnlyStorageAndConservativeDepth) {
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+
+    /* 1. Read-only SSBO, read-only image2D, write-only image2D access metadata. */
+    static const char *kStorageFS =
+        "#version 450 core\n"
+        "layout(std430, binding = 0) readonly buffer RoBuf { float v[]; } roBuf;\n"
+        "layout(rgba8, binding = 0) readonly uniform image2D imgRo;\n"
+        "layout(rgba8, binding = 1) writeonly uniform image2D imgWo;\n"
+        "layout(location = 0) out vec4 o;\n"
+        "void main() {\n"
+        "    vec4 t = imageLoad(imgRo, ivec2(0));\n"
+        "    vec4 outv = t + vec4(roBuf.v[0]);\n"
+        "    imageStore(imgWo, ivec2(0), outv);\n"
+        "    o = outv;\n"
+        "}\n";
+    CompileResult rs = compile(kStorageFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, rs.rc) << rs.err;
+    std::string irs = disassembleMetallibIR(rs.bytes);
+    ASSERT_FALSE(irs.empty());
+    EXPECT_NE(irs.find("\"air.read\""), std::string::npos) << irs;
+    EXPECT_NE(irs.find("\"air.write\""), std::string::npos) << irs;
+    EXPECT_NE(irs.find("readonly"), std::string::npos) << irs;
+    EXPECT_EQ(irs.find("\"air.read_write\""), std::string::npos) << irs;
+
+    /* 2. Conservative depth qualifiers & dead gl_FragDepth elimination. */
+    static const char *kDepthGreaterFS =
+        "#version 420 core\n"
+        "layout(depth_greater) out float gl_FragDepth;\n"
+        "layout(location = 0) out vec4 o;\n"
+        "void main() {\n"
+        "    gl_FragDepth = 0.75;\n"
+        "    o = vec4(1.0);\n"
+        "}\n";
+    CompileResult rg = compile(kDepthGreaterFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, rg.rc) << rg.err;
+    std::string irg = disassembleMetallibIR(rg.bytes);
+    ASSERT_FALSE(irg.empty());
+    EXPECT_NE(irg.find("\"air.depth\""), std::string::npos) << irg;
+    EXPECT_NE(irg.find("\"air.greater\""), std::string::npos) << irg;
+
+    static const char *kDepthLessFS =
+        "#version 420 core\n"
+        "layout(depth_less) out float gl_FragDepth;\n"
+        "layout(location = 0) out vec4 o;\n"
+        "void main() {\n"
+        "    gl_FragDepth = 0.25;\n"
+        "    o = vec4(1.0);\n"
+        "}\n";
+    CompileResult rl = compile(kDepthLessFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, rl.rc) << rl.err;
+    std::string irl = disassembleMetallibIR(rl.bytes);
+    ASSERT_FALSE(irl.empty());
+    EXPECT_NE(irl.find("\"air.depth\""), std::string::npos) << irl;
+    EXPECT_NE(irl.find("\"air.less\""), std::string::npos) << irl;
+
+    static const char *kDepthUnchangedFS =
+        "#version 420 core\n"
+        "layout(depth_unchanged) out float gl_FragDepth;\n"
+        "layout(location = 0) out vec4 o;\n"
+        "void main() {\n"
+        "    gl_FragDepth = 0.5;\n"
+        "    o = vec4(1.0);\n"
+        "}\n";
+    CompileResult ru = compile(kDepthUnchangedFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, ru.rc) << ru.err;
+    std::string iru = disassembleMetallibIR(ru.bytes);
+    ASSERT_FALSE(iru.empty());
+    EXPECT_EQ(iru.find("\"air.depth\""), std::string::npos) << iru;
+
+    static const char *kNoFragDepthWriteFS =
+        "#version 420 core\n"
+        "layout(location = 0) out vec4 o;\n"
+        "void main() {\n"
+        "    o = vec4(0.2, 0.4, 0.6, 1.0);\n"
+        "}\n";
+    CompileResult rn = compile(kNoFragDepthWriteFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, rn.rc) << rn.err;
+    std::string irn = disassembleMetallibIR(rn.bytes);
+    ASSERT_FALSE(irn.empty());
+    EXPECT_EQ(irn.find("\"air.depth\""), std::string::npos) << irn;
+}
+
 }  // namespace
