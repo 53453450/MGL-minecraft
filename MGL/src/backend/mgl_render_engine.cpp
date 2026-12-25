@@ -264,6 +264,167 @@ static EngineIndexRangeCache& engIndexRangeCache() {
     return *inst;
 }
 
+/* LRU cache of rotated whole-buffer IBOs for GL_LAST_VERTEX_CONVENTION
+ * draws on GL_TRIANGLES / GL_LINES with Shared UInt16/UInt32 index buffers
+ * and no active primitive restart. Eliminates per-draw CPU index rebuilds
+ * on static/reused chunk buffers (e.g. Minecraft/Sodium). */
+struct EngineProvokingLastIboCache {
+    struct Key {
+        const void* ibo_mtl = nullptr;
+        uint64_t gpu_address = 0u;
+        uint64_t length_bytes = 0u;
+        uint32_t gl_mode = 0u;
+        uint32_t elem_width = 0u;
+
+        bool operator==(const Key& o) const {
+            return ibo_mtl == o.ibo_mtl &&
+                   gpu_address == o.gpu_address &&
+                   length_bytes == o.length_bytes &&
+                   gl_mode == o.gl_mode &&
+                   elem_width == o.elem_width;
+        }
+    };
+
+    struct Entry {
+        Key key;
+        MTL::Buffer* rotated = nullptr;
+    };
+
+    static constexpr size_t kMaxEntries = 16u;
+    std::mutex mutex;
+    std::list<Entry> entries;
+
+    void invalidate(const void* ibo_mtl) {
+        if (!ibo_mtl) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto it = entries.begin(); it != entries.end(); ) {
+            if (it->key.ibo_mtl == ibo_mtl) {
+                if (it->rotated) it->rotated->release();
+                it = entries.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto& e : entries) {
+            if (e.rotated) e.rotated->release();
+        }
+        entries.clear();
+    }
+
+    MTL::Buffer* getOrBuild(MTL::Device* device,
+                            MTL::Buffer* src_ibo,
+                            uint32_t gl_mode,
+                            uint32_t elem_width) {
+        if (!device || !src_ibo) return nullptr;
+        if (src_ibo->storageMode() != MTL::StorageModeShared) return nullptr;
+        const uint8_t* src_bytes = static_cast<const uint8_t*>(src_ibo->contents());
+        const uint64_t len = static_cast<uint64_t>(src_ibo->length());
+        if (!src_bytes || len == 0u) return nullptr;
+        const uint32_t prim_verts = (gl_mode == 0x0004u) ? 3u : 2u;
+        const uint64_t prim_bytes = static_cast<uint64_t>(prim_verts) * elem_width;
+        if (prim_bytes == 0u || len < prim_bytes) return nullptr;
+
+        const Key want{
+            src_ibo,
+            static_cast<uint64_t>(src_ibo->gpuAddress()),
+            len,
+            gl_mode,
+            elem_width
+        };
+
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (auto it = entries.begin(); it != entries.end(); ++it) {
+                if (it->key == want) {
+                    if (it != entries.begin()) {
+                        entries.splice(entries.begin(), entries, it);
+                    }
+                    if (it->rotated) it->rotated->retain();
+                    return it->rotated;
+                }
+            }
+        }
+
+        const uint64_t full_len = (len / prim_bytes) * prim_bytes;
+        MTL::Buffer* rotated = device->newBuffer(
+            static_cast<NS::UInteger>(full_len), MTL::ResourceStorageModeShared);
+        if (!rotated) return nullptr;
+        uint8_t* dst_bytes = static_cast<uint8_t*>(rotated->contents());
+        if (!dst_bytes) {
+            rotated->release();
+            return nullptr;
+        }
+        const uint64_t num_prims = full_len / prim_bytes;
+        if (prim_verts == 3u) {
+            if (elem_width == 2u) {
+                const auto* s = reinterpret_cast<const uint16_t*>(src_bytes);
+                auto* d = reinterpret_cast<uint16_t*>(dst_bytes);
+                for (uint64_t t = 0u; t < num_prims; ++t) {
+                    const uint64_t b = t * 3u;
+                    d[b + 0u] = s[b + 2u];
+                    d[b + 1u] = s[b + 0u];
+                    d[b + 2u] = s[b + 1u];
+                }
+            } else {
+                const auto* s = reinterpret_cast<const uint32_t*>(src_bytes);
+                auto* d = reinterpret_cast<uint32_t*>(dst_bytes);
+                for (uint64_t t = 0u; t < num_prims; ++t) {
+                    const uint64_t b = t * 3u;
+                    d[b + 0u] = s[b + 2u];
+                    d[b + 1u] = s[b + 0u];
+                    d[b + 2u] = s[b + 1u];
+                }
+            }
+        } else {
+            if (elem_width == 2u) {
+                const auto* s = reinterpret_cast<const uint16_t*>(src_bytes);
+                auto* d = reinterpret_cast<uint16_t*>(dst_bytes);
+                for (uint64_t l = 0u; l < num_prims; ++l) {
+                    const uint64_t b = l * 2u;
+                    d[b + 0u] = s[b + 1u];
+                    d[b + 1u] = s[b + 0u];
+                }
+            } else {
+                const auto* s = reinterpret_cast<const uint32_t*>(src_bytes);
+                auto* d = reinterpret_cast<uint32_t*>(dst_bytes);
+                for (uint64_t l = 0u; l < num_prims; ++l) {
+                    const uint64_t b = l * 2u;
+                    d[b + 0u] = s[b + 1u];
+                    d[b + 1u] = s[b + 0u];
+                }
+            }
+        }
+
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto it = entries.begin(); it != entries.end(); ++it) {
+            if (it->key == want) {
+                rotated->release();
+                if (it != entries.begin()) {
+                    entries.splice(entries.begin(), entries, it);
+                }
+                if (it->rotated) it->rotated->retain();
+                return it->rotated;
+            }
+        }
+        if (entries.size() >= kMaxEntries) {
+            if (entries.back().rotated) entries.back().rotated->release();
+            entries.pop_back();
+        }
+        entries.push_front(Entry{want, rotated});
+        rotated->retain();
+        return rotated;
+    }
+};
+
+static EngineProvokingLastIboCache& engProvokingLastIboCache() {
+    static EngineProvokingLastIboCache* inst = new EngineProvokingLastIboCache();
+    return *inst;
+}
+
 static bool engUmaCpuCopyBuffer(void* /*user*/,
                                 const void* src_mtl,
                                 uint64_t src_off,
@@ -283,6 +444,7 @@ static bool engUmaCpuCopyBuffer(void* /*user*/,
                     static_cast<uint8_t>(src_off & 0xFFu),
                     static_cast<size_t>(size));
         engIndexRangeCache().invalidate(dst_mtl);
+        engProvokingLastIboCache().invalidate(dst_mtl);
         return true;
     }
     auto* src = const_cast<MTL::Buffer*>(static_cast<const MTL::Buffer*>(src_mtl));
@@ -293,6 +455,7 @@ static bool engUmaCpuCopyBuffer(void* /*user*/,
     if (src_off > src_len || size > src_len - src_off) return false;
     std::memmove(dst_base + dst_off, src_base + src_off, static_cast<size_t>(size));
     engIndexRangeCache().invalidate(dst_mtl);
+    engProvokingLastIboCache().invalidate(dst_mtl);
     return true;
 }
 
@@ -319,6 +482,7 @@ static bool engQueryIndexRange(void* /*user*/,
 
 static void engInvalidateIndexRange(void* /*user*/, const void* buf_mtl) {
     engIndexRangeCache().invalidate(buf_mtl);
+    engProvokingLastIboCache().invalidate(buf_mtl);
 }
 
 struct EngineDepthStencilFaceKey {
@@ -429,9 +593,9 @@ struct EngineProgramFunctions {
     MTL::Function* fs_lod_bias = nullptr;
     MTL::Function* vs_reduction = nullptr;
     MTL::Function* fs_reduction = nullptr;
-    MTL::Function* fs_adv_blend[15] = {};
+    MTL::Function* fs_adv_blend[2][15] = {};
     MTL::Function* fs_no_depth = nullptr;
-    MTL::Function* fs_a2c = nullptr;
+    MTL::Function* fs_a2c[2] = {};
     std::unordered_map<uint64_t, MTL::Function*> fs_logic_op;
     MTL::Function* cs = nullptr;
     uint32_t local_size_x = 1u;
@@ -456,11 +620,13 @@ struct ProgramRegistry {
             if (kv.second.fs_lod_bias) kv.second.fs_lod_bias->release();
             if (kv.second.vs_reduction) kv.second.vs_reduction->release();
             if (kv.second.fs_reduction) kv.second.fs_reduction->release();
-            for (uint32_t ab = 0u; ab < 15u; ++ab) {
-                if (kv.second.fs_adv_blend[ab]) kv.second.fs_adv_blend[ab]->release();
+            for (uint32_t nd = 0u; nd < 2u; ++nd) {
+                for (uint32_t ab = 0u; ab < 15u; ++ab) {
+                    if (kv.second.fs_adv_blend[nd][ab]) kv.second.fs_adv_blend[nd][ab]->release();
+                }
+                if (kv.second.fs_a2c[nd]) kv.second.fs_a2c[nd]->release();
             }
             if (kv.second.fs_no_depth) kv.second.fs_no_depth->release();
-            if (kv.second.fs_a2c) kv.second.fs_a2c->release();
             for (auto& lk : kv.second.fs_logic_op) {
                 if (lk.second) lk.second->release();
             }
@@ -4334,6 +4500,7 @@ void engBlitCopyBuffer(void* /*user*/,
                       uint64_t size) {
     if (!mtl_blit_encoder || !dst_mtl || size == 0u) return;
     engIndexRangeCache().invalidate(dst_mtl);
+    engProvokingLastIboCache().invalidate(dst_mtl);
     auto* enc = static_cast<MTL::BlitCommandEncoder*>(mtl_blit_encoder);
     if (!src_mtl) {
         enc->fillBuffer(const_cast<MTL::Buffer*>(static_cast<const MTL::Buffer*>(dst_mtl)),
@@ -5939,10 +6106,20 @@ const void* engResolvePSOBlocks(void* user,
                     if (lit != e.fs_logic_op.end() && lit->second)
                         return lit->second;
                 }
-                if (adv_eq < 15u && e.fs_adv_blend[adv_eq])
-                    return e.fs_adv_blend[adv_eq];
-                if (use_fs_a2c && e.fs_a2c)
-                    return e.fs_a2c;
+                if (adv_eq < 15u) {
+                    const uint32_t nd = use_fs_no_depth ? 1u : 0u;
+                    if (e.fs_adv_blend[nd][adv_eq])
+                        return e.fs_adv_blend[nd][adv_eq];
+                    if (!use_fs_no_depth && e.fs_adv_blend[0][adv_eq])
+                        return e.fs_adv_blend[0][adv_eq];
+                }
+                if (use_fs_a2c) {
+                    const uint32_t nd = use_fs_no_depth ? 1u : 0u;
+                    if (e.fs_a2c[nd])
+                        return e.fs_a2c[nd];
+                    if (!use_fs_no_depth && e.fs_a2c[0])
+                        return e.fs_a2c[0];
+                }
                 if (use_fs_no_depth && e.fs_no_depth)
                     return e.fs_no_depth;
                 if (use_fs_red && e.fs_reduction)
@@ -6442,6 +6619,7 @@ void* engResourceRetain(void* mtl_object) {
 void engResourceRelease(void* mtl_object) {
     if (mtl_object) {
         engIndexRangeCache().invalidate(mtl_object);
+        engProvokingLastIboCache().invalidate(mtl_object);
         static_cast<NS::Object*>(mtl_object)->release();
     }
 }
@@ -6546,6 +6724,7 @@ extern "C" void mglRenderFeedbackSnapshotRelease(void* mtl_snap_tex) {
 
 extern "C" void mglRenderInvalidateIndexRangeCacheForMtlBuffer(const void* mtl_buf) {
     engIndexRangeCache().invalidate(mtl_buf);
+    engProvokingLastIboCache().invalidate(mtl_buf);
 }
 #else
 extern "C" void mglRenderNoteEmulatedMSColor(void* command_buffer,
@@ -6867,6 +7046,7 @@ void mglRenderEngineShutdownLocked(mgl::Renderer& renderer) {
     engPresentState().clear();
     engPipelineCache().clear();
     engIndexRangeCache().clear();
+    engProvokingLastIboCache().clear();
     engProgramRegistry().clear();
     engDepthStencilCache().clear();
     engScratchTexturePool().clear();
@@ -7369,14 +7549,16 @@ void mglRenderRegisterProgramFunctions(uint64_t program_key,
             old.fs_lod_bias = it->second.fs_lod_bias;
             old.vs_reduction = it->second.vs_reduction;
             old.fs_reduction = it->second.fs_reduction;
-            for (uint32_t ab = 0u; ab < 15u; ++ab) {
-                old.fs_adv_blend[ab] = it->second.fs_adv_blend[ab];
-                it->second.fs_adv_blend[ab] = nullptr;
+            for (uint32_t nd = 0u; nd < 2u; ++nd) {
+                for (uint32_t ab = 0u; ab < 15u; ++ab) {
+                    old.fs_adv_blend[nd][ab] = it->second.fs_adv_blend[nd][ab];
+                    it->second.fs_adv_blend[nd][ab] = nullptr;
+                }
+                old.fs_a2c[nd] = it->second.fs_a2c[nd];
+                it->second.fs_a2c[nd] = nullptr;
             }
             old.fs_no_depth = it->second.fs_no_depth;
             it->second.fs_no_depth = nullptr;
-            old.fs_a2c = it->second.fs_a2c;
-            it->second.fs_a2c = nullptr;
             old.fs_logic_op = std::move(it->second.fs_logic_op);
             it->second.fs_logic_op.clear();
             it->second.vs = vs;
@@ -7401,11 +7583,13 @@ void mglRenderRegisterProgramFunctions(uint64_t program_key,
     if (old.fs_lod_bias) old.fs_lod_bias->release();
     if (old.vs_reduction) old.vs_reduction->release();
     if (old.fs_reduction) old.fs_reduction->release();
-    for (uint32_t ab = 0u; ab < 15u; ++ab) {
-        if (old.fs_adv_blend[ab]) old.fs_adv_blend[ab]->release();
+    for (uint32_t nd = 0u; nd < 2u; ++nd) {
+        for (uint32_t ab = 0u; ab < 15u; ++ab) {
+            if (old.fs_adv_blend[nd][ab]) old.fs_adv_blend[nd][ab]->release();
+        }
+        if (old.fs_a2c[nd]) old.fs_a2c[nd]->release();
     }
     if (old.fs_no_depth) old.fs_no_depth->release();
-    if (old.fs_a2c) old.fs_a2c->release();
     for (auto& lk : old.fs_logic_op) {
         if (lk.second) lk.second->release();
     }
@@ -7497,10 +7681,12 @@ void mglRenderRegisterProgramReductionFunctions(uint64_t program_key,
 }
 
 void mglRenderRegisterProgramAdvancedBlendFunction(uint64_t program_key,
-                                                     uint32_t eq_index,
-                                                     void* fs_blend_fn) {
+                                                   uint32_t eq_index,
+                                                   int no_frag_depth,
+                                                   void* fs_blend_fn) {
     if (program_key == 0u || eq_index >= 15u || !fs_blend_fn) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
+    const uint32_t nd = no_frag_depth ? 1u : 0u;
     auto* fs = static_cast<MTL::Function*>(fs_blend_fn);
     fs->retain();
     MTL::Function* old_fn = nullptr;
@@ -7509,17 +7695,18 @@ void mglRenderRegisterProgramAdvancedBlendFunction(uint64_t program_key,
         std::lock_guard<std::mutex> lock(reg.mutex);
         auto it = reg.entries.find(program_key);
         if (it != reg.entries.end()) {
-            old_fn = it->second.fs_adv_blend[eq_index];
-            it->second.fs_adv_blend[eq_index] = fs;
+            old_fn = it->second.fs_adv_blend[nd][eq_index];
+            it->second.fs_adv_blend[nd][eq_index] = fs;
         } else {
             EngineProgramFunctions entry{};
-            entry.fs_adv_blend[eq_index] = fs;
+            entry.fs_adv_blend[nd][eq_index] = fs;
             reg.entries.emplace(program_key, entry);
         }
     }
     if (old_fn) old_fn->release();
 #else
     (void)eq_index;
+    (void)no_frag_depth;
     (void)fs_blend_fn;
 #endif
 }
@@ -7551,9 +7738,11 @@ void mglRenderRegisterProgramNoFragDepthFunction(uint64_t program_key,
 }
 
 void mglRenderRegisterProgramAlphaToCoverageFunction(uint64_t program_key,
+                                                     int no_frag_depth,
                                                      void* fs_a2c_fn) {
     if (program_key == 0u || !fs_a2c_fn) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
+    const uint32_t nd = no_frag_depth ? 1u : 0u;
     auto* fs = static_cast<MTL::Function*>(fs_a2c_fn);
     fs->retain();
     MTL::Function* old_fn = nullptr;
@@ -7562,16 +7751,17 @@ void mglRenderRegisterProgramAlphaToCoverageFunction(uint64_t program_key,
         std::lock_guard<std::mutex> lock(reg.mutex);
         auto it = reg.entries.find(program_key);
         if (it != reg.entries.end()) {
-            old_fn = it->second.fs_a2c;
-            it->second.fs_a2c = fs;
+            old_fn = it->second.fs_a2c[nd];
+            it->second.fs_a2c[nd] = fs;
         } else {
             EngineProgramFunctions entry{};
-            entry.fs_a2c = fs;
+            entry.fs_a2c[nd] = fs;
             reg.entries.emplace(program_key, entry);
         }
     }
     if (old_fn) old_fn->release();
 #else
+    (void)no_frag_depth;
     (void)fs_a2c_fn;
 #endif
 }
@@ -7656,11 +7846,13 @@ void mglRenderUnregisterProgramFunctions(uint64_t program_key) {
     if (old.fs_lod_bias) old.fs_lod_bias->release();
     if (old.vs_reduction) old.vs_reduction->release();
     if (old.fs_reduction) old.fs_reduction->release();
-    for (uint32_t ab = 0u; ab < 15u; ++ab) {
-        if (old.fs_adv_blend[ab]) old.fs_adv_blend[ab]->release();
+    for (uint32_t nd = 0u; nd < 2u; ++nd) {
+        for (uint32_t ab = 0u; ab < 15u; ++ab) {
+            if (old.fs_adv_blend[nd][ab]) old.fs_adv_blend[nd][ab]->release();
+        }
+        if (old.fs_a2c[nd]) old.fs_a2c[nd]->release();
     }
     if (old.fs_no_depth) old.fs_no_depth->release();
-    if (old.fs_a2c) old.fs_a2c->release();
     for (auto& lk : old.fs_logic_op) {
         if (lk.second) lk.second->release();
     }
@@ -7764,6 +7956,14 @@ void mglRenderGetDefaultFramebufferSize(uint32_t* out_width,
     if (out_height) *out_height = 0u;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     engDefaultFBState().getSize(out_width, out_height);
+#endif
+}
+
+uint32_t mglRenderGetDefaultFramebufferColorPixelFormat(void) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    return static_cast<uint32_t>(engDefaultFBState().colorPixelFormat());
+#else
+    return 0u;
 #endif
 }
 
@@ -9043,12 +9243,14 @@ int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
         return v;
     };
 
+    const bool restart_in_range =
+        restart_fixed || (elem_width == 4u) ||
+        (elem_width == 2u && restart_index <= 0xFFFFu) ||
+        (elem_width == 1u && restart_index <= 0xFFu);
+    const bool eff_has_restart = has_restart && restart_in_range;
     const uint32_t fixed_val =
         (elem_width == 1u) ? 0xFFu : ((elem_width == 2u) ? 0xFFFFu : 0xFFFFFFFFu);
-    const uint32_t ridx = restart_fixed
-        ? fixed_val
-        : (elem_width == 1u ? (restart_index & 0xFFu)
-                            : (elem_width == 2u ? (restart_index & 0xFFFFu) : restart_index));
+    const uint32_t ridx = restart_fixed ? fixed_val : restart_index;
     auto* tl = static_cast<MGLTimeline*>(timeline_ptr);
     const MGLTimelineValue cur_tl = tl ? (mglTimelineCurrentValue(tl) + 1u) : 1u;
 
@@ -9063,7 +9265,7 @@ int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
         }
         auto* dst = reinterpret_cast<uint32_t*>(slice.cpu_ptr);
         uint32_t out_count = 0u;
-        if (!has_restart) {
+        if (!eff_has_restart) {
             const uint32_t c = read_idx(0u);
             const uint32_t tri_count = count - 2u;
             for (uint32_t t = 0u; t < tri_count; ++t) {
@@ -9107,7 +9309,7 @@ int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
 
     if (gl_mode == 0x0002u /* GL_LINE_LOOP */) {
         if (count < 2u) return 1;
-        if (!has_restart) {
+        if (!eff_has_restart) {
             const uint64_t out_count = static_cast<uint64_t>(count) + 1u;
             if (out_count > UINT32_MAX) return 1;
             MGLUploadSlice slice{};
@@ -9174,7 +9376,7 @@ int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
     if (gl_mode >= 0x000Au && gl_mode <= 0x000Du) {
         const uint32_t mtl_prim = mglRenderAdjacencyMetalPrimitiveType(gl_mode);
         if (mtl_prim == 0xFFFFFFFFu) return 1;
-        if (!has_restart) {
+        if (!eff_has_restart) {
             uint32_t* expanded = nullptr;
             uint64_t expanded_count = 0u;
             if (mglRenderExpandAdjacencyElementIndices(
@@ -9238,7 +9440,7 @@ int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
         return 1;
     }
 
-    if (has_restart) {
+    if (eff_has_restart) {
         /* GL 4.6 §10.3.6: primitive restart terminates the current primitive
          * for ALL modes (including POINTS, LINES, TRIANGLES) and drops any
          * incomplete primitive before the restart index; strip modes also
@@ -9311,7 +9513,7 @@ int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
         auto* dst16 = reinterpret_cast<uint16_t*>(slice.cpu_ptr);
         for (uint32_t i = 0u; i < count; ++i) {
             const uint8_t b = src[i];
-            dst16[i] = (has_restart && static_cast<uint32_t>(b) == ridx)
+            dst16[i] = (eff_has_restart && static_cast<uint32_t>(b) == ridx)
                 ? static_cast<uint16_t>(0xFFFFu)
                 : static_cast<uint16_t>(b);
         }
@@ -9350,109 +9552,119 @@ int mglRenderIssueProvokingLastArrayDraw(void* shadow_ptr,
     auto* shadow = static_cast<MGLEncoderShadow*>(shadow_ptr);
     auto* pool = static_cast<MGLMemoryPool*>(memory_pool_ptr);
     if (!shadow || !shadow->encoder || !pool || instances == 0u) return 0;
-    auto* tl = static_cast<MGLTimeline*>(timeline_ptr);
-    const MGLTimelineValue cur_tl = tl ? (mglTimelineCurrentValue(tl) + 1u) : 1u;
 
     uint32_t mtl_prim = 3u;
-    std::vector<uint32_t> out;
+    uint64_t out_count = 0u;
     switch (gl_mode) {
-    case 0x0004u /* GL_TRIANGLES */: {
+    case 0x0004u /* GL_TRIANGLES */:
         if (count < 3u) return 1;
         mtl_prim = 3u;
-        const uint32_t tris = count / 3u;
-        out.reserve(static_cast<size_t>(tris) * 3u);
-        for (uint32_t t = 0u; t < tris; ++t) {
-            const uint32_t b = first + t * 3u;
-            out.push_back(b + 2u);
-            out.push_back(b + 0u);
-            out.push_back(b + 1u);
-        }
+        out_count = static_cast<uint64_t>(count / 3u) * 3u;
         break;
-    }
-    case 0x0005u /* GL_TRIANGLE_STRIP */: {
+    case 0x0005u /* GL_TRIANGLE_STRIP */:
+    case 0x0006u /* GL_TRIANGLE_FAN */:
         if (count < 3u) return 1;
         mtl_prim = 3u;
-        const uint32_t tris = count - 2u;
-        out.reserve(static_cast<size_t>(tris) * 3u);
-        for (uint32_t t = 0u; t < tris; ++t) {
-            const uint32_t v0 = first + t;
-            const uint32_t v1 = first + t + 1u;
-            const uint32_t v2 = first + t + 2u;
-            if ((t & 1u) == 0u) {
-                out.push_back(v2);
-                out.push_back(v0);
-                out.push_back(v1);
-            } else {
-                out.push_back(v2);
-                out.push_back(v1);
-                out.push_back(v0);
-            }
-        }
+        out_count = static_cast<uint64_t>(count - 2u) * 3u;
         break;
-    }
-    case 0x0006u /* GL_TRIANGLE_FAN */: {
-        if (count < 3u) return 1;
-        mtl_prim = 3u;
-        const uint32_t tris = count - 2u;
-        out.reserve(static_cast<size_t>(tris) * 3u);
-        for (uint32_t t = 0u; t < tris; ++t) {
-            out.push_back(first + t + 2u);
-            out.push_back(first + 0u);
-            out.push_back(first + t + 1u);
-        }
-        break;
-    }
-    case 0x0001u /* GL_LINES */: {
+    case 0x0001u /* GL_LINES */:
         if (count < 2u) return 1;
         mtl_prim = 1u;
-        const uint32_t lines = count / 2u;
-        out.reserve(static_cast<size_t>(lines) * 2u);
-        for (uint32_t l = 0u; l < lines; ++l) {
-            const uint32_t b = first + l * 2u;
-            out.push_back(b + 1u);
-            out.push_back(b + 0u);
-        }
+        out_count = static_cast<uint64_t>(count / 2u) * 2u;
         break;
-    }
-    case 0x0003u /* GL_LINE_STRIP */: {
+    case 0x0003u /* GL_LINE_STRIP */:
         if (count < 2u) return 1;
         mtl_prim = 1u;
-        const uint32_t lines = count - 1u;
-        out.reserve(static_cast<size_t>(lines) * 2u);
-        for (uint32_t i = 0u; i < lines; ++i) {
-            out.push_back(first + i + 1u);
-            out.push_back(first + i);
-        }
+        out_count = static_cast<uint64_t>(count - 1u) * 2u;
         break;
-    }
-    case 0x0002u /* GL_LINE_LOOP */: {
+    case 0x0002u /* GL_LINE_LOOP */:
         if (count < 2u) return 1;
         mtl_prim = 1u;
-        out.reserve(static_cast<size_t>(count) * 2u);
-        for (uint32_t i = 0u; i + 1u < count; ++i) {
-            out.push_back(first + i + 1u);
-            out.push_back(first + i);
-        }
-        out.push_back(first);
-        out.push_back(first + count - 1u);
+        out_count = static_cast<uint64_t>(count) * 2u;
         break;
-    }
     default:
         return 0;
     }
 
-    if (out.empty() || out.size() > UINT32_MAX) return 1;
+    if (out_count == 0u || out_count > UINT32_MAX) return 1;
+    auto* tl = static_cast<MGLTimeline*>(timeline_ptr);
+    const MGLTimelineValue cur_tl = tl ? (mglTimelineCurrentValue(tl) + 1u) : 1u;
     MGLUploadSlice slice{};
-    if (mglMemoryPoolAllocEncodeUpload(
-            pool, static_cast<uint64_t>(out.size()) * sizeof(uint32_t),
-            4u, cur_tl, &slice) &&
-        slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
-        std::memcpy(slice.cpu_ptr, out.data(), out.size() * sizeof(uint32_t));
-        mglEncoderShadowDrawIndexedPrimitives(
-            shadow, mtl_prim, static_cast<uint32_t>(out.size()), 1u /* UInt32 */,
-            slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
-            instances, 0, base_instance);
+    if (!mglMemoryPoolAllocEncodeUpload(
+            pool, out_count * sizeof(uint32_t), 4u, cur_tl, &slice) ||
+        !slice.mtl_buffer || !slice.cpu_ptr || slice.offset > UINT32_MAX) {
+        return 1;
     }
+    auto* dst = reinterpret_cast<uint32_t*>(slice.cpu_ptr);
+    uint32_t w = 0u;
+    switch (gl_mode) {
+    case 0x0004u: {
+        const uint32_t tris = count / 3u;
+        for (uint32_t t = 0u; t < tris; ++t) {
+            const uint32_t b = t * 3u;
+            dst[w++] = b + 2u;
+            dst[w++] = b + 0u;
+            dst[w++] = b + 1u;
+        }
+        break;
+    }
+    case 0x0005u: {
+        const uint32_t tris = count - 2u;
+        for (uint32_t t = 0u; t < tris; ++t) {
+            if ((t & 1u) == 0u) {
+                dst[w++] = t + 2u;
+                dst[w++] = t + 0u;
+                dst[w++] = t + 1u;
+            } else {
+                dst[w++] = t + 2u;
+                dst[w++] = t + 1u;
+                dst[w++] = t + 0u;
+            }
+        }
+        break;
+    }
+    case 0x0006u: {
+        const uint32_t tris = count - 2u;
+        for (uint32_t t = 0u; t < tris; ++t) {
+            dst[w++] = t + 2u;
+            dst[w++] = 0u;
+            dst[w++] = t + 1u;
+        }
+        break;
+    }
+    case 0x0001u: {
+        const uint32_t lines = count / 2u;
+        for (uint32_t l = 0u; l < lines; ++l) {
+            const uint32_t b = l * 2u;
+            dst[w++] = b + 1u;
+            dst[w++] = b + 0u;
+        }
+        break;
+    }
+    case 0x0003u: {
+        const uint32_t lines = count - 1u;
+        for (uint32_t i = 0u; i < lines; ++i) {
+            dst[w++] = i + 1u;
+            dst[w++] = i;
+        }
+        break;
+    }
+    case 0x0002u: {
+        for (uint32_t i = 0u; i + 1u < count; ++i) {
+            dst[w++] = i + 1u;
+            dst[w++] = i;
+        }
+        dst[w++] = 0u;
+        dst[w++] = count - 1u;
+        break;
+    }
+    default:
+        break;
+    }
+    mglEncoderShadowDrawIndexedPrimitives(
+        shadow, mtl_prim, w, 1u /* UInt32 */,
+        slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
+        instances, static_cast<int32_t>(first), base_instance);
     return 1;
 #else
     (void)shadow_ptr; (void)memory_pool_ptr; (void)timeline_ptr;
@@ -9461,7 +9673,8 @@ int mglRenderIssueProvokingLastArrayDraw(void* shadow_ptr,
 #endif
 }
 
-int mglRenderIssueProvokingLastIndexedDraw(void* shadow_ptr,
+int mglRenderIssueProvokingLastIndexedDraw(void* renderer_user,
+                                           void* shadow_ptr,
                                            void* memory_pool_ptr,
                                            void* timeline_ptr,
                                            uint32_t gl_mode,
@@ -9489,12 +9702,97 @@ int mglRenderIssueProvokingLastIndexedDraw(void* shadow_ptr,
     const bool is_u8 = !is_u32 && (pkt_flags & MGL_PKT_FLAG_INDEX_U8) != 0u;
     const uint32_t elem_width = is_u32 ? 4u : (is_u8 ? 1u : 2u);
     auto* ibo = const_cast<MTL::Buffer*>(static_cast<const MTL::Buffer*>(ibo_mtl));
+    if (ibo->storageMode() != MTL::StorageModeShared) return 0;
     const uint8_t* ibo_bytes = static_cast<const uint8_t*>(ibo->contents());
     const uint64_t ibo_len = static_cast<uint64_t>(ibo->length());
     const uint64_t needed = static_cast<uint64_t>(count) * elem_width;
     if (!ibo_bytes || index_offset > ibo_len || needed > ibo_len - index_offset) {
+        return 0;
+    }
+
+    const bool has_restart =
+        ((pkt_flags & MGL_PKT_FLAG_PRIMITIVE_RESTART) != 0u) ||
+        restart_enable != 0u || restart_fixed != 0u;
+    const bool restart_in_range =
+        restart_fixed || (elem_width == 4u) ||
+        (elem_width == 2u && restart_index <= 0xFFFFu) ||
+        (elem_width == 1u && restart_index <= 0xFFu);
+    const bool eff_has_restart = has_restart && restart_in_range;
+    const uint32_t fixed_val =
+        (elem_width == 1u) ? 0xFFu : ((elem_width == 2u) ? 0xFFFFu : 0xFFFFFFFFu);
+    const uint32_t ridx = restart_fixed ? fixed_val : restart_index;
+
+    uint32_t mtl_prim = (gl_mode == 0x0001u || gl_mode == 0x0002u || gl_mode == 0x0003u)
+        ? 1u : 3u;
+
+    /* Fast path: static/reused Shared UInt16/UInt32 IBOs for TRIANGLES / LINES
+     * without active restart use a whole-buffer cached rotated MTL::Buffer. */
+    if (!eff_has_restart &&
+        (gl_mode == 0x0004u || gl_mode == 0x0001u) &&
+        (elem_width == 2u || elem_width == 4u)) {
+        const uint32_t prim_verts = (gl_mode == 0x0004u) ? 3u : 2u;
+        const uint32_t draw_count = (count / prim_verts) * prim_verts;
+        if (draw_count == 0u) return 1;
+        const uint64_t prim_bytes = static_cast<uint64_t>(prim_verts) * elem_width;
+        if ((static_cast<uint64_t>(index_offset) % prim_bytes) == 0u &&
+            (static_cast<uint64_t>(index_offset) + static_cast<uint64_t>(draw_count) * elem_width) <=
+                (ibo_len / prim_bytes) * prim_bytes) {
+            if (auto* device = static_cast<MTL::Device*>(mglRenderMtlDevice(renderer_user))) {
+                MTL::Buffer* rotated = engProvokingLastIboCache().getOrBuild(
+                    device, ibo, gl_mode, elem_width);
+                if (rotated) {
+                    const uint32_t mtl_idx_type = (elem_width == 4u) ? 1u : 0u;
+                    mglEncoderShadowDrawIndexedPrimitives(
+                        shadow, mtl_prim, draw_count, mtl_idx_type,
+                        rotated, index_offset, instances, base_vertex, base_instance);
+                    rotated->release();
+                    return 1;
+                }
+            }
+        }
+        /* Unaligned offset fallback: rotate directly into upload slice. */
+        auto* tl = static_cast<MGLTimeline*>(timeline_ptr);
+        const MGLTimelineValue cur_tl = tl ? (mglTimelineCurrentValue(tl) + 1u) : 1u;
+        MGLUploadSlice slice{};
+        if (mglMemoryPoolAllocEncodeUpload(
+                pool, static_cast<uint64_t>(draw_count) * sizeof(uint32_t),
+                4u, cur_tl, &slice) &&
+            slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
+            const uint8_t* src = ibo_bytes + index_offset;
+            auto read_idx = [&](uint32_t i) -> uint32_t {
+                if (elem_width == 2u) {
+                    uint16_t v = 0u;
+                    std::memcpy(&v, src + static_cast<size_t>(i) * 2u, sizeof(v));
+                    return static_cast<uint32_t>(v);
+                }
+                uint32_t v = 0u;
+                std::memcpy(&v, src + static_cast<size_t>(i) * 4u, sizeof(v));
+                return v;
+            };
+            auto* dst = reinterpret_cast<uint32_t*>(slice.cpu_ptr);
+            const uint32_t num_prims = draw_count / prim_verts;
+            if (prim_verts == 3u) {
+                for (uint32_t t = 0u; t < num_prims; ++t) {
+                    const uint32_t b = t * 3u;
+                    dst[b + 0u] = read_idx(b + 2u);
+                    dst[b + 1u] = read_idx(b + 0u);
+                    dst[b + 2u] = read_idx(b + 1u);
+                }
+            } else {
+                for (uint32_t l = 0u; l < num_prims; ++l) {
+                    const uint32_t b = l * 2u;
+                    dst[b + 0u] = read_idx(b + 1u);
+                    dst[b + 1u] = read_idx(b + 0u);
+                }
+            }
+            mglEncoderShadowDrawIndexedPrimitives(
+                shadow, mtl_prim, draw_count, 1u /* UInt32 */,
+                slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
+                instances, base_vertex, base_instance);
+        }
         return 1;
     }
+
     const uint8_t* src = ibo_bytes + index_offset;
     auto read_idx = [&](uint32_t i) -> uint32_t {
         if (elem_width == 1u) return static_cast<uint32_t>(src[i]);
@@ -9508,20 +9806,10 @@ int mglRenderIssueProvokingLastIndexedDraw(void* shadow_ptr,
         return v;
     };
 
-    const bool has_restart =
-        ((pkt_flags & MGL_PKT_FLAG_PRIMITIVE_RESTART) != 0u) ||
-        restart_enable != 0u || restart_fixed != 0u;
-    const uint32_t fixed_val =
-        (elem_width == 1u) ? 0xFFu : ((elem_width == 2u) ? 0xFFFFu : 0xFFFFFFFFu);
-    const uint32_t ridx = restart_fixed
-        ? fixed_val
-        : (elem_width == 1u ? (restart_index & 0xFFu)
-                            : (elem_width == 2u ? (restart_index & 0xFFFFu) : restart_index));
-
-    uint32_t mtl_prim = (gl_mode == 0x0001u || gl_mode == 0x0002u || gl_mode == 0x0003u)
-        ? 1u : 3u;
-    std::vector<uint32_t> out;
-    std::vector<uint32_t> run;
+    thread_local std::vector<uint32_t> out;
+    thread_local std::vector<uint32_t> run;
+    out.clear();
+    run.clear();
     auto flush_run = [&]() {
         const size_t n = run.size();
         if (gl_mode == 0x0005u /* GL_TRIANGLE_STRIP */) {
@@ -9566,7 +9854,7 @@ int mglRenderIssueProvokingLastIndexedDraw(void* shadow_ptr,
         uint32_t pn = 0u;
         for (uint32_t i = 0u; i < count; ++i) {
             const uint32_t v = read_idx(i);
-            if (has_restart && v == ridx) {
+            if (eff_has_restart && v == ridx) {
                 pn = 0u;
                 continue;
             }
@@ -9586,7 +9874,7 @@ int mglRenderIssueProvokingLastIndexedDraw(void* shadow_ptr,
     } else {
         for (uint32_t i = 0u; i < count; ++i) {
             const uint32_t v = read_idx(i);
-            if (has_restart && v == ridx) {
+            if (eff_has_restart && v == ridx) {
                 flush_run();
             } else {
                 run.push_back(v);
@@ -9611,7 +9899,7 @@ int mglRenderIssueProvokingLastIndexedDraw(void* shadow_ptr,
     }
     return 1;
 #else
-    (void)shadow_ptr; (void)memory_pool_ptr; (void)timeline_ptr;
+    (void)renderer_user; (void)shadow_ptr; (void)memory_pool_ptr; (void)timeline_ptr;
     (void)gl_mode; (void)pkt_flags; (void)ibo_mtl; (void)index_offset;
     (void)count; (void)instances; (void)base_vertex; (void)base_instance;
     (void)restart_enable; (void)restart_fixed; (void)restart_index;
@@ -9868,10 +10156,20 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
                     if (lit != it->second.fs_logic_op.end() && lit->second)
                         cand = lit->second;
                 }
-                if (!cand && adv_eq < 15u && it->second.fs_adv_blend[adv_eq])
-                    cand = it->second.fs_adv_blend[adv_eq];
-                if (!cand && use_fs_a2c && it->second.fs_a2c)
-                    cand = it->second.fs_a2c;
+                if (!cand && adv_eq < 15u) {
+                    const uint32_t nd = use_fs_no_depth ? 1u : 0u;
+                    if (it->second.fs_adv_blend[nd][adv_eq])
+                        cand = it->second.fs_adv_blend[nd][adv_eq];
+                    else if (!use_fs_no_depth && it->second.fs_adv_blend[0][adv_eq])
+                        cand = it->second.fs_adv_blend[0][adv_eq];
+                }
+                if (!cand && use_fs_a2c) {
+                    const uint32_t nd = use_fs_no_depth ? 1u : 0u;
+                    if (it->second.fs_a2c[nd])
+                        cand = it->second.fs_a2c[nd];
+                    else if (!use_fs_no_depth && it->second.fs_a2c[0])
+                        cand = it->second.fs_a2c[0];
+                }
                 if (!cand && use_fs_no_depth && it->second.fs_no_depth)
                     cand = it->second.fs_no_depth;
                 if (!cand && use_fs_red && it->second.fs_reduction)
@@ -10407,12 +10705,18 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
         const int fragcoord_from_top = (!upper_left && !gl_order) ? 1 : 0;
         const uint32_t all_mask =
             (num_samples >= 32u) ? 0xFFFFFFFFu : ((1u << num_samples) - 1u);
+        const bool sm_en = misc && ((misc->flags & (1u << 5)) != 0u);
+        const uint32_t eff_sm =
+            sm_en ? (misc->sample_mask & all_mask) : all_mask;
+        const int ss_active =
+            (num_samples > 1u) && misc && ((misc->flags & (1u << 2)) != 0u) &&
+            (misc->min_sample_shading > 0.0f) ? 1 : 0;
         float frag_params[6];
         mglRenderFillFragCoordSlot(1, 1, fb->height, fragcoord_from_top,
                                    num_samples, sample_buffers,
                                    forced_sample_id >= 0 ? 1 : 0,
                                    forced_sample_id >= 0 ? static_cast<uint32_t>(forced_sample_id) : 0u,
-                                   point_lower_left, 0, all_mask, frag_params);
+                                   point_lower_left, ss_active, eff_sm, frag_params);
         renc->setFragmentBytes(frag_params, sizeof(frag_params),
                                MGL_ABI_FRAG_COORD_PARAMS_BUFFER_INDEX);
     }

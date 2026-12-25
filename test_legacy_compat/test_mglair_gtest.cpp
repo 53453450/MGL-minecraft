@@ -2756,4 +2756,100 @@ TEST(Metallib, RectShadowDoesNotDivideByTexSize) {
     EXPECT_EQ(ir.find("air.get_height_depth_2d"), std::string::npos) << ir;
 }
 
+TEST(Metallib, AlphaToCoverageSkipsMissingOrNonZeroColor0) {
+    static const char *kFSNoColor =
+        "#version 460 core\n"
+        "layout(binding=0, std430) buffer B { int count; };\n"
+        "void main() { atomicAdd(count, 1); }\n";
+    static const char *kFSLoc1Only =
+        "#version 460 core\n"
+        "layout(location=1) out vec4 c1;\n"
+        "void main() { c1 = vec4(1.0, 0.0, 0.0, 0.25); }\n";
+    for (const char *src : {kFSNoColor, kFSLoc1Only}) {
+        unsigned char *bytes = nullptr;
+        size_t sz = 0;
+        char err[512] = {};
+        int rc = mglAirCompileGLSLWithReflectInfoEx(
+            src, MGL_STAGE_FRAGMENT, nullptr, &bytes, &sz,
+            nullptr, nullptr,
+            MGL_AIR_COMPILE_ALPHA_TO_COVERAGE | MGL_AIR_COMPILE_NO_FRAG_DEPTH,
+            nullptr, err, sizeof(err), nullptr,
+            kMGLSparseResidencyDefaultBufferIndex);
+        ASSERT_EQ(0, rc) << err;
+        std::string ir = disassembleMetallibIR(
+            std::vector<unsigned char>(bytes, bytes + sz));
+        free(bytes);
+        ASSERT_FALSE(ir.empty());
+        EXPECT_EQ(ir.find("fcmp "), std::string::npos) << ir;
+    }
+}
+
+TEST(Metallib, ComposableA2CAndLogicOpWithNoFragDepth) {
+    static const char *kFS =
+        "#version 460 core\n"
+        "layout(binding=0, std430) buffer B { int count; };\n"
+        "layout(location=0) out vec4 o;\n"
+        "void main() { atomicAdd(count, 1); o = vec4(1.0, 0.0, 0.0, 0.5); }\n";
+    {
+        unsigned char *bytes = nullptr;
+        size_t sz = 0;
+        char err[512] = {};
+        int rc = mglAirCompileGLSLWithReflectInfoEx(
+            kFS, MGL_STAGE_FRAGMENT, nullptr, &bytes, &sz,
+            nullptr, nullptr,
+            MGL_AIR_COMPILE_ALPHA_TO_COVERAGE | MGL_AIR_COMPILE_NO_FRAG_DEPTH,
+            nullptr, err, sizeof(err), nullptr,
+            kMGLSparseResidencyDefaultBufferIndex);
+        ASSERT_EQ(0, rc) << err;
+        std::string ir = disassembleMetallibIR(
+            std::vector<unsigned char>(bytes, bytes + sz));
+        free(bytes);
+        ASSERT_FALSE(ir.empty());
+        EXPECT_EQ(ir.find("\"air.depth\""), std::string::npos) << ir;
+        EXPECT_NE(ir.find("\"air.sample_mask\""), std::string::npos) << ir;
+        EXPECT_NE(ir.find("fcmp fast ogt float"), std::string::npos) << ir;
+    }
+    {
+        MGLLogicOpVariant variant{};
+        variant.op = 0x0Au; /* GL_INVERT - GL_CLEAR */
+        variant.target_class[0] = MGL_LOGIC_OP_RT_UNORM8;
+        unsigned char *bytes = nullptr;
+        size_t sz = 0;
+        char err[512] = {};
+        int rc = mglAirCompileGLSLLogicOpVariant(
+            kFS, nullptr, &bytes, &sz,
+            MGL_AIR_COMPILE_ALPHA_TO_COVERAGE | MGL_AIR_COMPILE_NO_FRAG_DEPTH,
+            nullptr, &variant, err, sizeof(err),
+            kMGLSparseResidencyDefaultBufferIndex);
+        ASSERT_EQ(0, rc) << err;
+        std::string ir = disassembleMetallibIR(
+            std::vector<unsigned char>(bytes, bytes + sz));
+        free(bytes);
+        ASSERT_FALSE(ir.empty());
+        EXPECT_EQ(ir.find("\"air.depth\""), std::string::npos) << ir;
+        EXPECT_NE(ir.find("\"air.sample_mask\""), std::string::npos) << ir;
+        EXPECT_NE(ir.find("fcmp fast ogt float"), std::string::npos) << ir;
+    }
+}
+
+TEST(Metallib, RectGradOffsetPreservesDroppedGradSideEffects) {
+    static const char *kFS =
+        "#version 460 core\n"
+        "uniform sampler2DRect tex;\n"
+        "layout(binding=0, std430) buffer B { int count; };\n"
+        "layout(location=0) out vec4 o;\n"
+        "void main() {\n"
+        "    o = textureGradOffset(tex, vec2(0.25, 0.25),\n"
+        "                          vec2(float(atomicAdd(count, 1)), 0.0),\n"
+        "                          vec2(float(atomicAdd(count, 2)), 0.0),\n"
+        "                          ivec2(1, 0));\n"
+        "}\n";
+    CompileResult r = compile(kFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_NE(ir.find("atomicrmw add"), std::string::npos) << ir;
+    EXPECT_NE(ir.find("i32 2"), std::string::npos) << ir;
+}
+
 }  // namespace

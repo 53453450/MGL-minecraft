@@ -3631,7 +3631,6 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                     &exec->shadow, exec->memory_pool, exec->timeline,
                                     op.prim_mode, op.arg0, op.arg1,
                                     instances, op.arg3)) {
-                                exec->invalidateBoundState();
                                 exec->stats.draws_issued++;
                                 return;
                             }
@@ -3702,7 +3701,12 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                 misc ? misc->draw_id : 0u, op.arg2);
                             const uint32_t idx_bytes = (op.flags & MGL_PKT_FLAG_INDEX_U32)
                                 ? 4u : ((op.flags & MGL_PKT_FLAG_INDEX_U8) ? 1u : 2u);
-                            const uint32_t r_idx = (restart_active && misc)
+                            const bool restart_in_range =
+                                restart_fixed || (idx_bytes == 4u) ||
+                                (idx_bytes == 2u && misc && misc->primitive_restart_index <= 0xFFFFu) ||
+                                (idx_bytes == 1u && misc && misc->primitive_restart_index <= 0xFFu);
+                            const bool eff_restart_active = restart_active && restart_in_range;
+                            const uint32_t r_idx = (eff_restart_active && misc)
                                 ? (restart_fixed
                                     ? (idx_bytes == 4u ? 0xFFFFFFFFu : (idx_bytes == 2u ? 0xFFFFu : 0xFFu))
                                     : misc->primitive_restart_index)
@@ -3713,7 +3717,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                                         op.arg3, op.arg0, indexed_instances,
                                                         static_cast<int32_t>(op.arg2),
                                                         indexed_base_inst,
-                                                        restart_active, r_idx);
+                                                        eff_restart_active, r_idx);
                             if ((op.flags & MGL_PKT_FLAG_CULL_DISTANCE) &&
                                 mglRenderIssueCullIndexedDraw(
                                     &exec->shadow, op.prim_mode, indexed_instances,
@@ -3724,17 +3728,19 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                             }
                             const auto* prog_draw = MGLExecutor::opBlock<MGLBlockProgram>(
                                 op, MGL_BLK_PROGRAM, lookup, block_store);
+                            const bool ibo_cpu_safe =
+                                !exec->isBufferWriteBusy(ibo_mtl, exec->currentCompletedTimeline());
                             if (prog_draw && ((prog_draw->flags & (1u << 25)) != 0u) &&
                                 (!misc || misc->provoking_vertex_first == 0u) &&
+                                ibo_cpu_safe &&
                                 mglRenderIssueProvokingLastIndexedDraw(
-                                    &exec->shadow, exec->memory_pool, exec->timeline,
-                                    op.prim_mode, op.flags, ibo_mtl,
+                                    exec->hooks.user, &exec->shadow, exec->memory_pool,
+                                    exec->timeline, op.prim_mode, op.flags, ibo_mtl,
                                     op.arg3, op.arg0, indexed_instances, op.arg2,
                                     indexed_base_inst,
                                     misc ? misc->primitive_restart_enable : 0u,
                                     misc ? ((misc->flags >> 4) & 1u) : 0u,
                                     misc ? misc->primitive_restart_index : 0u)) {
-                                exec->invalidateBoundState();
                                 exec->stats.draws_issued++;
                                 return;
                             }
@@ -3818,20 +3824,45 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                 exec->noteCommonStageBuffers(op, lookup, block_store, false);
                                 const uint32_t multi_idx_bytes = (op.flags & MGL_PKT_FLAG_INDEX_U32)
                                     ? 4u : ((op.flags & MGL_PKT_FLAG_INDEX_U8) ? 1u : 2u);
-                                const uint32_t multi_r_idx = (multi_restart_active && misc)
+                                const bool multi_restart_in_range =
+                                    multi_restart_fixed || (multi_idx_bytes == 4u) ||
+                                    (multi_idx_bytes == 2u && misc && misc->primitive_restart_index <= 0xFFFFu) ||
+                                    (multi_idx_bytes == 1u && misc && misc->primitive_restart_index <= 0xFFu);
+                                const bool multi_eff_restart_active =
+                                    multi_restart_active && multi_restart_in_range;
+                                const uint32_t multi_r_idx = (multi_eff_restart_active && misc)
                                     ? (multi_restart_fixed
                                         ? (multi_idx_bytes == 4u ? 0xFFFFFFFFu : (multi_idx_bytes == 2u ? 0xFFFFu : 0xFFu))
                                         : misc->primitive_restart_index)
                                     : 0u;
+                                const auto* multi_prog = MGLExecutor::opBlock<MGLBlockProgram>(
+                                    op, MGL_BLK_PROGRAM, lookup, block_store);
+                                const bool multi_provoke_last =
+                                    multi_prog && ((multi_prog->flags & (1u << 25)) != 0u) &&
+                                    (!misc || misc->provoking_vertex_first == 0u);
+                                const bool multi_ibo_cpu_safe =
+                                    !exec->isBufferWriteBusy(ibo_mtl, exec->currentCompletedTimeline());
                                 for (uint32_t d = 0; d < draw_count; ++d) {
                                     if (items[d].count == 0) continue;
                                     exec->noteIndexedDrawRanges(op, lookup, block_store,
                                                                 multi_ibo_rid, ibo_mtl, multi_idx_bytes,
                                                                 items[d].index_offset, items[d].count,
                                                                 1u, items[d].base_vertex, base_instance,
-                                                                multi_restart_active, multi_r_idx);
+                                                                multi_eff_restart_active, multi_r_idx);
                                     exec->stampShaderDrawParams(op, lookup, block_store,
                                                                 d, items[d].base_vertex);
+                                    if (multi_provoke_last && multi_ibo_cpu_safe &&
+                                        mglRenderIssueProvokingLastIndexedDraw(
+                                            exec->hooks.user, &exec->shadow, exec->memory_pool,
+                                            exec->timeline, op.prim_mode, op.flags, ibo_mtl,
+                                            items[d].index_offset, items[d].count, 1u,
+                                            items[d].base_vertex, base_instance,
+                                            misc ? misc->primitive_restart_enable : 0u,
+                                            misc ? ((misc->flags >> 4) & 1u) : 0u,
+                                            misc ? misc->primitive_restart_index : 0u)) {
+                                        exec->stats.draws_issued++;
+                                        continue;
+                                    }
                                     if (needs_emul &&
                                         mglRenderIssueEmulatedIndexedDraw(
                                             exec->hooks.user, &exec->shadow, exec->memory_pool,
@@ -3995,6 +4026,13 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                 op.payload_offset + draw_count * sizeof(MGLPayloadMultiDraw) <= payload_size) {
                                 const auto* items = reinterpret_cast<const MGLPayloadMultiDraw*>(
                                     payload_base + op.payload_offset);
+                                const auto* multi_prog = MGLExecutor::opBlock<MGLBlockProgram>(
+                                    op, MGL_BLK_PROGRAM, lookup, block_store);
+                                const auto* multi_misc = MGLExecutor::opBlock<MGLBlockMisc>(
+                                    op, MGL_BLK_MISC, lookup, block_store);
+                                const bool multi_provoke_last =
+                                    multi_prog && ((multi_prog->flags & (1u << 25)) != 0u) &&
+                                    (!multi_misc || multi_misc->provoking_vertex_first == 0u);
                                 exec->noteCommonStageBuffers(op, lookup, block_store, false);
                                 for (uint32_t d = 0; d < draw_count; ++d) {
                                     if (items[d].count == 0) continue;
@@ -4002,6 +4040,14 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                                                items[d].first, items[d].count,
                                                                1u, base_instance);
                                     exec->stampShaderDrawParams(op, lookup, block_store, d, 0);
+                                    if (multi_provoke_last &&
+                                        mglRenderIssueProvokingLastArrayDraw(
+                                            &exec->shadow, exec->memory_pool, exec->timeline,
+                                            op.prim_mode, items[d].first, items[d].count,
+                                            1u, base_instance)) {
+                                        exec->stats.draws_issued++;
+                                        continue;
+                                    }
                                     if (needs_emul &&
                                         mglRenderIssueEmulatedArrayDraw(
                                             exec->hooks.user, &exec->shadow, exec->memory_pool,

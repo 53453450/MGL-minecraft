@@ -145,16 +145,20 @@ void mglRenderEnsureProgramReductionFunctions(void *program,
                                                 int vs_reduction,
                                                 int fs_reduction);
 void mglRenderRegisterProgramAdvancedBlendFunction(uint64_t program_key,
-                                                     uint32_t eq_index,
-                                                     void *fs_blend_fn);
+                                                   uint32_t eq_index,
+                                                   int no_frag_depth,
+                                                   void *fs_blend_fn);
 void mglRenderEnsureProgramAdvancedBlendFunction(void *program,
-                                                   uint32_t eq_index);
+                                                 uint32_t eq_index,
+                                                 int no_frag_depth);
 void mglRenderRegisterProgramNoFragDepthFunction(uint64_t program_key,
                                                    void *fs_no_depth_fn);
 void mglRenderEnsureProgramNoFragDepthFunction(void *program);
 void mglRenderRegisterProgramAlphaToCoverageFunction(uint64_t program_key,
+                                                     int no_frag_depth,
                                                      void *fs_a2c_fn);
-void mglRenderEnsureProgramAlphaToCoverageFunction(void *program);
+void mglRenderEnsureProgramAlphaToCoverageFunction(void *program,
+                                                   int no_frag_depth);
 void mglRenderRegisterProgramLogicOpFunction(uint64_t program_key,
                                              uint64_t logic_op_key,
                                              void *fs_logic_op_fn);
@@ -168,7 +172,8 @@ int mglRenderIssueProvokingLastArrayDraw(void *shadow_ptr,
                                          uint32_t count,
                                          uint32_t instances,
                                          uint32_t base_instance);
-int mglRenderIssueProvokingLastIndexedDraw(void *shadow_ptr,
+int mglRenderIssueProvokingLastIndexedDraw(void *renderer_user,
+                                           void *shadow_ptr,
                                            void *memory_pool_ptr,
                                            void *timeline_ptr,
                                            uint32_t gl_mode,
@@ -182,6 +187,7 @@ int mglRenderIssueProvokingLastIndexedDraw(void *shadow_ptr,
                                            uint32_t restart_enable,
                                            uint32_t restart_fixed,
                                            uint32_t restart_index);
+uint32_t mglRenderGetDefaultFramebufferColorPixelFormat(void);
 void mglRenderSetProgramComputeLocalSize(uint64_t program_key,
                                            uint32_t lx,
                                            uint32_t ly,

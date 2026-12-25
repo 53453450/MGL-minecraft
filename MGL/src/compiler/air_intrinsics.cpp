@@ -2658,6 +2658,14 @@ bool emitCallTextureSample(
                 return true;
             };
 
+            if (nameHasGrad && e->u.call.arg_count >= 4 && !isLod) {
+                /* Derivatives are unused by sample_compare; still evaluate
+                 * arguments to preserve GLSL side effects. */
+                if (!emitExpr(cg, e->u.call.args[2], mod, locals) ||
+                    !emitExpr(cg, e->u.call.args[3], mod, locals)) {
+                    return true;
+                }
+            }
             if (isLod) {
                 if (hasOffset) {
                     /* textureLodOffset(s, P, lod, offset) */
@@ -3040,6 +3048,14 @@ bool emitCallTextureSample(
         llvm::Value *sampleOffset = llvm::Constant::getNullValue(
             llvm::FixedVectorType::get(i32, offsetDims));
         uint32_t argIdx = 2;
+        if (nameHasGrad && !isGrad && e->u.call.arg_count >= 4) {
+            /* Derivatives are unused (e.g. sampler2DRect); still evaluate
+             * arguments to preserve GLSL side effects. */
+            if (!emitExpr(cg, e->u.call.args[2], mod, locals) ||
+                !emitExpr(cg, e->u.call.args[3], mod, locals)) {
+                return true;
+            }
+        }
         if (isLod) {
             if (cg.explicitLodOverride) {
                 lod = cg.explicitLodOverride;

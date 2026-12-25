@@ -63,6 +63,9 @@ static inline int mglShaderVariantKeyEqual(MGLShaderVariantKey a,
     return a.kind == b.kind && a.param == b.param;
 }
 
+#define MGL_LOGIC_OP_KEY_FLAG_A2C           (1ull << 61)
+#define MGL_LOGIC_OP_KEY_FLAG_NO_FRAG_DEPTH (1ull << 62)
+
 static inline uint64_t mglShaderVariantKeyPackLogicOp(
     uint32_t op, const uint32_t *target_class, uint32_t max_targets)
 {

@@ -353,9 +353,33 @@ static llvm::Value *finishFragReturn(Codegen &cg, llvm::Value *ret)
         cg.a2cSampleId && cg.hasSampleMask && ret &&
         ret->getType()->isStructTy()) {
         const unsigned nFields = ret->getType()->getStructNumElements();
-        if (nFields > 0u &&
+        int color0Field = -1;
+        bool hasArrayOut = false;
+        if (cg.auxSyms) {
+            for (const VarSym &v : *cg.auxSyms) {
+                if (v.kind == VarSym::OUTPUT && v.type.isArray()) {
+                    hasArrayOut = true;
+                    if (v.location == 0u && v.blendIndex == 0u) {
+                        color0Field = 0;
+                    }
+                    break;
+                }
+            }
+        }
+        if (!hasArrayOut) {
+            for (size_t i = 0; i < cg.fragOutputs.size(); i++) {
+                const VarSym *out = cg.fragOutputs[i];
+                if (out && out->location == 0u && out->blendIndex == 0u) {
+                    color0Field = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        if (color0Field >= 0 &&
+            static_cast<unsigned>(color0Field) + 1u < nFields &&
             ret->getType()->getStructElementType(nFields - 1u)->isIntegerTy(32)) {
-            llvm::Value *color0 = cg.b->CreateExtractValue(ret, 0);
+            llvm::Value *color0 =
+                cg.b->CreateExtractValue(ret, static_cast<unsigned>(color0Field));
             if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(color0->getType());
                 vt && vt->getNumElements() == 4u &&
                 vt->getElementType()->isFloatTy()) {

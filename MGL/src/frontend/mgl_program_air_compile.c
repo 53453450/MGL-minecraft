@@ -730,8 +730,15 @@ static int mglAirCompileStageVariantFromRecipe(
                 fcount++;
             }
         }
+        uint32_t lo_flags = recipe->air_flags;
+        if (key.param & MGL_LOGIC_OP_KEY_FLAG_NO_FRAG_DEPTH) {
+            lo_flags |= MGL_AIR_COMPILE_NO_FRAG_DEPTH;
+        }
+        if (key.param & MGL_LOGIC_OP_KEY_FLAG_A2C) {
+            lo_flags |= MGL_AIR_COMPILE_ALPHA_TO_COVERAGE;
+        }
         if (mglAirCompileGLSLLogicOpVariantBindings(
-                recipe->source, NULL, bytes_out, size_out, recipe->air_flags,
+                recipe->source, NULL, bytes_out, size_out, lo_flags,
                 (const MGLShaderResourceList *)recipe->iface_peers,
                 fcount > 0u ? fbinds : NULL, fcount,
                 &variant, err, errcap, recipe->sparse_index) != 0) {
@@ -779,9 +786,10 @@ static int mglAirCompileStageVariantFromRecipe(
             return 1;
         }
     } else if (key.kind == MGL_VARIANT_ADVANCED_BLEND) {
+        const uint32_t eq = (uint32_t)(key.param & 0xffu);
         if (stage != _FRAGMENT_SHADER ||
-            key.param >= MGL_ADVANCED_BLEND_EQUATION_COUNT ||
-            (program->fragment_blend_support & (1u << key.param)) == 0u) {
+            eq >= MGL_ADVANCED_BLEND_EQUATION_COUNT ||
+            (program->fragment_blend_support & (1u << eq)) == 0u) {
             return 1;
         }
     } else if (key.kind == MGL_VARIANT_TES_COMPUTE) {
@@ -830,8 +838,15 @@ static int mglAirCompileStageVariantFromRecipe(
         plan.air_flags |= MGL_AIR_COMPILE_NO_FRAG_DEPTH;
     } else if (key.kind == MGL_VARIANT_ALPHA_TO_COVERAGE) {
         plan.air_flags |= MGL_AIR_COMPILE_ALPHA_TO_COVERAGE;
+        if ((key.param & 1u) != 0u) {
+            plan.air_flags |= MGL_AIR_COMPILE_NO_FRAG_DEPTH;
+        }
     } else if (key.kind == MGL_VARIANT_ADVANCED_BLEND) {
-        plan.air_flags |= mglAdvancedBlendCompileFlags((int)key.param);
+        const uint32_t eq = (uint32_t)(key.param & 0xffu);
+        plan.air_flags |= mglAdvancedBlendCompileFlags((int)eq);
+        if ((key.param & (1ull << 8)) != 0u) {
+            plan.air_flags |= MGL_AIR_COMPILE_NO_FRAG_DEPTH;
+        }
     } else if (key.kind == MGL_VARIANT_TES_COMPUTE) {
         plan.air_flags |= MGL_AIR_COMPILE_FORCE_TES_COMPUTE;
         plan.air_flags &= (uint32_t)(~MGL_AIR_COMPILE_TES_VERTEX);

@@ -86,10 +86,12 @@ typedef struct GLMContextRec_t *GLMContext;
  *        GL_SAMPLE_MASK, and emulated MSAA alpha-to-coverage variant.
  *   21 - sampler2DRect textureGradOffset reads offset from the last argument
  *        and drops dPdx/dPdy instead of passing vec2 dPdy as scalar bias.
+ *   22 - A2C explicitly looks up color output location 0 index 0 (skips undef
+ *        or non-0 locations), and dropped gradient args preserve side effects.
  */
 /* Plain integer (no u suffix): the pipeline archive key stringizes this macro,
  * and a suffix would end up inside the file name. */
-#define MGL_AIR_CODEGEN_EPOCH 21
+#define MGL_AIR_CODEGEN_EPOCH 22
 
 #ifdef __cplusplus
 extern "C" {

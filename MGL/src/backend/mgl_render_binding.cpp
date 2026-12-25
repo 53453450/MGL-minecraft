@@ -955,7 +955,8 @@ extern "C" void mglRenderEnsureProgramReductionFunctions(void *program_ptr,
 }
 
 extern "C" void mglRenderEnsureProgramAdvancedBlendFunction(void *program_ptr,
-                                                              uint32_t eq_index) {
+                                                              uint32_t eq_index,
+                                                              int no_frag_depth) {
     Program *program = static_cast<Program *>(program_ptr);
     if (!program || eq_index >= 15u ||
         !program->shader_slots[_FRAGMENT_SHADER]) {
@@ -963,13 +964,15 @@ extern "C" void mglRenderEnsureProgramAdvancedBlendFunction(void *program_ptr,
     }
     const uint64_t pk = mglRenderProgramEnsureKey(program);
     if (pk == 0u) return;
+    const uint64_t param = static_cast<uint64_t>(eq_index) |
+                           (no_frag_depth ? (1ull << 8) : 0ull);
     const MGLShaderVariantKey blendKey =
-        mglShaderVariantKeyMake(MGL_VARIANT_ADVANCED_BLEND, eq_index);
+        mglShaderVariantKeyMake(MGL_VARIANT_ADVANCED_BLEND, param);
     char err[256] = {};
     void *fs_fn = mglRenderEnsureStageVariantFunction(
         program, _FRAGMENT_SHADER, blendKey, err, sizeof(err));
     if (fs_fn) {
-        mglRenderRegisterProgramAdvancedBlendFunction(pk, eq_index, fs_fn);
+        mglRenderRegisterProgramAdvancedBlendFunction(pk, eq_index, no_frag_depth, fs_fn);
     }
 }
 
@@ -990,7 +993,8 @@ extern "C" void mglRenderEnsureProgramNoFragDepthFunction(void *program_ptr) {
     }
 }
 
-extern "C" void mglRenderEnsureProgramAlphaToCoverageFunction(void *program_ptr) {
+extern "C" void mglRenderEnsureProgramAlphaToCoverageFunction(void *program_ptr,
+                                                                int no_frag_depth) {
     Program *program = static_cast<Program *>(program_ptr);
     if (!program || !program->shader_slots[_FRAGMENT_SHADER]) {
         return;
@@ -998,12 +1002,13 @@ extern "C" void mglRenderEnsureProgramAlphaToCoverageFunction(void *program_ptr)
     const uint64_t pk = mglRenderProgramEnsureKey(program);
     if (pk == 0u) return;
     const MGLShaderVariantKey a2cKey =
-        mglShaderVariantKeyMake(MGL_VARIANT_ALPHA_TO_COVERAGE, 0u);
+        mglShaderVariantKeyMake(MGL_VARIANT_ALPHA_TO_COVERAGE,
+                                no_frag_depth ? 1u : 0u);
     char err[256] = {};
     void *fs_fn = mglRenderEnsureStageVariantFunction(
         program, _FRAGMENT_SHADER, a2cKey, err, sizeof(err));
     if (fs_fn) {
-        mglRenderRegisterProgramAlphaToCoverageFunction(pk, fs_fn);
+        mglRenderRegisterProgramAlphaToCoverageFunction(pk, no_frag_depth, fs_fn);
     }
 }
 
