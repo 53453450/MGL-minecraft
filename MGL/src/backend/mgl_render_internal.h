@@ -368,7 +368,10 @@ struct BufferCowPool {
                 mglRenderRetireResource(slot.resource_id);
                 slot.resource_id = 0u;
             }
-            if (slot.buffer) slot.buffer->release();
+            if (slot.buffer) {
+                mglMetalCountRelease(kMetalKindBuffer);
+                slot.buffer->release();
+            }
         }
     }
 
@@ -434,6 +437,11 @@ struct ConvertedVertexBufferEntry {
     MTL::Buffer* tightBuffers[kSlots] = {};
     uint32_t tightResourceIds[kSlots] = {};
     uint32_t tightResourceEpochs[kSlots] = {};
+    uint32_t hashMissCount = 0u;
+    uint32_t stableStreamFrames = 0u;
+    uint64_t lastStreamHash = 0u;
+    uint64_t lastStreamCommitEpoch = 0u;
+    bool streamingMode = false;
 };
 
 /* Full-buffer FNV-1a — prefer Buffer::content_version on the converted-VBO
@@ -593,6 +601,7 @@ inline BufferCowSnapshot takeBufferCowSnapshot(MTL::Device* device,
         ? device->newBuffer(static_cast<NS::UInteger>(length), options)
         : nullptr;
     if (!snapshot) return {};
+    mglMetalCountCreate(kMetalKindBuffer);
 
     /* Keep small buffers (< 4KB) at 8 slots (matches unit-test cap); allow
      * 96 slots for 4KB–256KB and 48 slots for 256KB–512KB dynamic buffers
@@ -682,27 +691,43 @@ inline bool bufferDirtyShadowRange(const Buffer* buffer,
     return true;
 }
 
+inline bool bufferCowPoolOwnsBuffer(const MGLBufferBackend* backend,
+                                    const void* mtlBuffer) {
+    if (!backend || !backend->cow_pool || !mtlBuffer) return false;
+    const BufferCowPool* pool =
+        static_cast<const BufferCowPool*>(backend->cow_pool);
+    for (const BufferCowSlot& slot : pool->slots) {
+        if (slot.buffer == mtlBuffer) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Stamp the pool slot of the store being detached with the accumulating
- * generation: nothing can encode it afterwards. */
-inline void retireBufferCowStore(MGLBufferBackend* backend) {
+ * generation: nothing can encode it afterwards. Returns true if the store
+ * belongs to the BufferCowPool (which owns the counted reference). */
+inline bool retireBufferCowStore(MGLBufferBackend* backend) {
     BufferCowPool* pool = static_cast<BufferCowPool*>(backend->cow_pool);
-    if (!pool || !backend->mtl_data) return;
+    if (!pool || !backend->mtl_data) return false;
     const uint64_t retired =
         gBufferFrameGeneration.load(std::memory_order_acquire);
     for (BufferCowSlot& slot : pool->slots) {
         if (slot.buffer == backend->mtl_data) {
             slot.lastUseGeneration = std::max(slot.lastUseGeneration, retired);
-            return;
+            return true;
         }
     }
+    return false;
 }
 
 inline void installBufferCowSnapshot(Buffer* owner,
                               const BufferCowSnapshot& snapshot) {
     if (snapshot.poolOwnsReference) snapshot.buffer->retain();
     MGLBufferBackend* backend = mglBufferBackendEnsure(owner);
-    retireBufferCowStore(backend);
+    const bool oldOwnedByCowPool = retireBufferCowStore(backend);
     if (owner && owner->transient_batch_buffer && backend->mtl_data &&
+        !oldOwnedByCowPool &&
         !backend->owns_cpu_storage &&
         (!backend->cow_pool ||
          static_cast<BufferCowPool*>(backend->cow_pool)->slots.empty())) {
@@ -712,7 +737,14 @@ inline void installBufferCowSnapshot(Buffer* owner,
         }
     }
     if (backend->mtl_data) {
-        releaseBridgedBuffer(&backend->mtl_data);
+        if (oldOwnedByCowPool) {
+            /* Drop the borrowed retain without decrementing the live count;
+             * ~BufferCowPool() owns the counted release. */
+            static_cast<NS::Object*>(backend->mtl_data)->release();
+            backend->mtl_data = nullptr;
+        } else {
+            releaseBridgedBuffer(&backend->mtl_data);
+        }
     }
     backend->mtl_data = snapshot.buffer;
     const uint64_t snapLen =
@@ -1818,11 +1850,31 @@ void mglRenderEngineInitLocked(mgl::Renderer& renderer);
 void mglRenderEngineShutdownLocked(mgl::Renderer& renderer);
 void mglRenderWaitTimeline(MGLTimeline* tl, MGLTimelineValue target);
 
+extern "C" {
+uint64_t mglRenderUploadSliceCacheEpoch(void);
+bool mglRenderAllocUploadSliceEx(uint32_t size,
+                                 uint32_t align,
+                                 uint32_t* out_res_id,
+                                 uint32_t* out_offset,
+                                 void** out_cpu_ptr,
+                                 bool* out_is_overflow,
+                                 uint64_t* out_cache_epoch,
+                                 uint32_t* out_runtime_epoch);
+void mglRenderInvalidateRepackVertexSlicesForName(uint32_t buffer_name);
+}
+
 bool mglRenderConvertVertexBufferCachedResource(
     Buffer* sourceBuffer,
     const MGLRenderVertexConversion* conversion,
     bool tightRepackPreserved,
     uint32_t* outResId,
+    uint32_t* outStride);
+bool mglRenderConvertVertexBufferResourceOrSlice(
+    Buffer* sourceBuffer,
+    const MGLRenderVertexConversion* conversion,
+    bool tightRepackPreserved,
+    uint32_t* outResId,
+    uint32_t* outOffset,
     uint32_t* outStride);
 
 #endif

@@ -13,6 +13,10 @@
 #include "glm_context.h"
 #include "mgl_platform_shell_result.h"
 #include "mgl_render_api_engine.h"
+#include "mgl_frame_activity.h"
+#include "mgl_metal_ref.h"
+
+extern int setenv(const char *name, const char *value, int overwrite);
 
 static GLuint compile_shader(GLenum type, const char *src)
 {
@@ -1629,8 +1633,494 @@ fail:
     return 1;
 }
 
+static int test_p0_2_streaming_convert_zero_newbuffer(void)
+{
+    static const char *vs_int_src =
+        "#version 330 core\n"
+        "layout(location = 0) in vec2 aPos;\n"
+        "layout(location = 1) in ivec3 aIntColor;\n"
+        "out vec3 vColor;\n"
+        "void main() {\n"
+        "  gl_Position = vec4(aPos, 0.0, 1.0);\n"
+        "  vColor = vec3(aIntColor) / 255.0;\n"
+        "}\n";
+    static const char *fs_rgb_src =
+        "#version 330 core\n"
+        "in vec3 vColor;\n"
+        "out vec4 FragColor;\n"
+        "void main() {\n"
+        "  FragColor = vec4(vColor, 1.0);\n"
+        "}\n";
+
+    static const char *vs_dbl_src =
+        "#version 410 core\n"
+        "layout(location = 0) in dvec2 aPos;\n"
+        "layout(location = 1) in vec4 aColor;\n"
+        "out vec3 vColor;\n"
+        "void main() {\n"
+        "  gl_Position = vec4(vec2(aPos), 0.0, 1.0);\n"
+        "  vColor = aColor.rgb;\n"
+        "}\n";
+
+    GLuint vs_int = compile_shader(GL_VERTEX_SHADER, vs_int_src);
+    GLuint fs_rgb = compile_shader(GL_FRAGMENT_SHADER, fs_rgb_src);
+    GLuint vs_dbl = compile_shader(GL_VERTEX_SHADER, vs_dbl_src);
+    if (!vs_int || !fs_rgb || !vs_dbl) {
+        if (vs_int) glDeleteShader(vs_int);
+        if (fs_rgb) glDeleteShader(fs_rgb);
+        if (vs_dbl) glDeleteShader(vs_dbl);
+        return 1;
+    }
+    GLuint prog_int = glCreateProgram();
+    glAttachShader(prog_int, vs_int);
+    glAttachShader(prog_int, fs_rgb);
+    glLinkProgram(prog_int);
+    GLint ok = 0;
+    glGetProgramiv(prog_int, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        fprintf(stderr, "FAIL: p0_2 int program link failed\n");
+        glDeleteShader(vs_int);
+        glDeleteShader(fs_rgb);
+        glDeleteShader(vs_dbl);
+        glDeleteProgram(prog_int);
+        return 1;
+    }
+
+    GLuint prog_dbl = glCreateProgram();
+    glAttachShader(prog_dbl, vs_dbl);
+    glAttachShader(prog_dbl, fs_rgb);
+    glLinkProgram(prog_dbl);
+    glGetProgramiv(prog_dbl, GL_LINK_STATUS, &ok);
+    glDeleteShader(vs_int);
+    glDeleteShader(fs_rgb);
+    glDeleteShader(vs_dbl);
+    if (!ok) {
+        fprintf(stderr, "FAIL: p0_2 dbl program link failed\n");
+        glDeleteProgram(prog_int);
+        glDeleteProgram(prog_dbl);
+        return 1;
+    }
+
+    /* 54-byte unaligned vertex matching Iris entity layout with GL_SHORT->ivec3. */
+    typedef struct {
+        float x, y;
+        uint16_t c[3];
+        uint8_t pad[40];
+    } __attribute__((packed)) StreamEntityVert;
+    _Static_assert(sizeof(StreamEntityVert) == 54, "expected 54-byte stride");
+
+    GLuint vao = 0, vbo = 0;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, 3 * (GLsizeiptr)sizeof(StreamEntityVert), NULL, GL_STREAM_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 54, (const void *)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribIPointer(1, 3, GL_UNSIGNED_SHORT, 54, (const void *)8);
+
+    glUseProgram(prog_int);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glViewport(0, 0, 64, 64);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glFinish();
+
+    /* 1. GL_STREAM_DRAW: 10 draws in one frame with SubData updates between draws. */
+    mglResetPerfCounters();
+    for (int i = 0; i < 10; ++i) {
+        uint16_t r = (uint16_t)(25 * i + 10);
+        uint16_t g = (uint16_t)(250 - 20 * i);
+        uint16_t b = (uint16_t)(15 * i + 30);
+        StreamEntityVert v[3];
+        memset(v, 0, sizeof(v));
+        v[0].x = -1.0f; v[0].y = -1.0f;
+        v[1].x =  3.0f; v[1].y = -1.0f;
+        v[2].x = -1.0f; v[2].y =  3.0f;
+        for (int k = 0; k < 3; ++k) {
+            v[k].c[0] = r; v[k].c[1] = g; v[k].c[2] = b;
+        }
+        glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(v), v);
+        glViewport(i * 6, 0, 6, 6);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+    glFinish();
+    MGLPerfCounters c_stream = mglSnapshotPerfCounters();
+
+    for (int i = 0; i < 10; ++i) {
+        uint8_t px[4] = {0};
+        glReadPixels(i * 6 + 3, 3, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        int er = 25 * i + 10;
+        int eg = 250 - 20 * i;
+        int eb = 15 * i + 30;
+        if (abs((int)px[0] - er) > 2 || abs((int)px[1] - eg) > 2 || abs((int)px[2] - eb) > 2) {
+            fprintf(stderr, "FAIL: p0_2 stream tile %d got (%u,%u,%u) expected (%d,%d,%d)\n",
+                    i, px[0], px[1], px[2], er, eg, eb);
+            glDeleteVertexArrays(1, &vao);
+            glDeleteBuffers(1, &vbo);
+            glDeleteProgram(prog_int);
+            glDeleteProgram(prog_dbl);
+            return 1;
+        }
+    }
+    if (mglPerfSummaryEnabled() && c_stream.convert_cache_create != 0u) {
+        fprintf(stderr, "FAIL: p0_2 GL_STREAM_DRAW created %llu converted buffers (expected 0)\n",
+                (unsigned long long)c_stream.convert_cache_create);
+        glDeleteVertexArrays(1, &vao);
+        glDeleteBuffers(1, &vbo);
+        glDeleteProgram(prog_int);
+        glDeleteProgram(prog_dbl);
+        return 1;
+    }
+
+    /* 2. GL_DYNAMIC_DRAW: warmup 2 draws (may populate/promote), then 8 more draws = 0 creates,
+     * plus unchanged double-draw = cache hit. */
+    GLuint dyn_vbo = 0;
+    glGenBuffers(1, &dyn_vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, dyn_vbo);
+    glBufferData(GL_ARRAY_BUFFER, 3 * (GLsizeiptr)sizeof(StreamEntityVert), NULL, GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 54, (const void *)0);
+    glVertexAttribIPointer(1, 3, GL_UNSIGNED_SHORT, 54, (const void *)8);
+
+    glViewport(0, 0, 64, 64);
+    glClear(GL_COLOR_BUFFER_BIT);
+    for (int i = 0; i < 2; ++i) {
+        StreamEntityVert v[3];
+        memset(v, 0, sizeof(v));
+        v[0].x = -1.0f; v[0].y = -1.0f;
+        v[1].x =  3.0f; v[1].y = -1.0f;
+        v[2].x = -1.0f; v[2].y =  3.0f;
+        for (int k = 0; k < 3; ++k) {
+            v[k].c[0] = (uint16_t)(40 + i * 20);
+            v[k].c[1] = 80;
+            v[k].c[2] = 120;
+        }
+        glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(v), v);
+        glViewport(0, 12, 6, 6);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+    glFinish();
+
+    mglResetPerfCounters();
+    for (int i = 0; i < 10; ++i) {
+        StreamEntityVert v[3];
+        memset(v, 0, sizeof(v));
+        v[0].x = -1.0f; v[0].y = -1.0f;
+        v[1].x =  3.0f; v[1].y = -1.0f;
+        v[2].x = -1.0f; v[2].y =  3.0f;
+        for (int k = 0; k < 3; ++k) {
+            v[k].c[0] = (uint16_t)(240 - i * 20);
+            v[k].c[1] = (uint16_t)(20 + i * 20);
+            v[k].c[2] = (uint16_t)(50 + i * 10);
+        }
+        glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(v), v);
+        glViewport(i * 6, 12, 6, 6);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        if (i == 9) {
+            /* Repeat unchanged draw in same chunk to verify ring-slice cache hit. */
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+    }
+    glFinish();
+    MGLPerfCounters c_dyn = mglSnapshotPerfCounters();
+
+    for (int i = 0; i < 10; ++i) {
+        uint8_t px[4] = {0};
+        glReadPixels(i * 6 + 3, 15, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        int er = 240 - i * 20;
+        int eg = 20 + i * 20;
+        int eb = 50 + i * 10;
+        if (abs((int)px[0] - er) > 2 || abs((int)px[1] - eg) > 2 || abs((int)px[2] - eb) > 2) {
+            fprintf(stderr, "FAIL: p0_2 dynamic tile %d got (%u,%u,%u) expected (%d,%d,%d)\n",
+                    i, px[0], px[1], px[2], er, eg, eb);
+            glDeleteVertexArrays(1, &vao);
+            glDeleteBuffers(1, &vbo);
+            glDeleteBuffers(1, &dyn_vbo);
+            glDeleteProgram(prog_int);
+            glDeleteProgram(prog_dbl);
+            return 1;
+        }
+    }
+    if (mglPerfSummaryEnabled() &&
+        (c_dyn.convert_cache_create != 0u || c_dyn.convert_cache_hit == 0u)) {
+        fprintf(stderr, "FAIL: p0_2 GL_DYNAMIC_DRAW create=%llu (exp 0) hit=%llu (exp >0)\n",
+                (unsigned long long)c_dyn.convert_cache_create,
+                (unsigned long long)c_dyn.convert_cache_hit);
+        glDeleteVertexArrays(1, &vao);
+        glDeleteBuffers(1, &vbo);
+        glDeleteBuffers(1, &dyn_vbo);
+        glDeleteProgram(prog_int);
+        glDeleteProgram(prog_dbl);
+        return 1;
+    }
+
+    /* 3. Streaming GL_DOUBLE (tight repack) + GL_UNSIGNED_INT_2_10_10_10_REV. */
+    typedef struct {
+        double x, y;
+        uint32_t packed_rgb;
+    } StreamDblPackedVert;
+
+    GLuint dbl_vao = 0, dbl_vbo = 0;
+    glGenVertexArrays(1, &dbl_vao);
+    glBindVertexArray(dbl_vao);
+    glGenBuffers(1, &dbl_vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, dbl_vbo);
+    glBufferData(GL_ARRAY_BUFFER, 3 * (GLsizeiptr)sizeof(StreamDblPackedVert), NULL, GL_STREAM_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribLPointer(0, 2, GL_DOUBLE, sizeof(StreamDblPackedVert), (const void *)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 4, GL_UNSIGNED_INT_2_10_10_10_REV, GL_TRUE,
+                          sizeof(StreamDblPackedVert), (const void *)(2 * sizeof(double)));
+
+    glUseProgram(prog_dbl);
+    mglResetPerfCounters();
+    const uint32_t p_red   = (3u << 30) | (0u << 20) | (0u << 10) | 1023u;
+    const uint32_t p_green = (3u << 30) | (0u << 20) | (1023u << 10) | 0u;
+    const uint32_t p_blue  = (3u << 30) | (1023u << 20) | (0u << 10) | 0u;
+    const uint32_t p_cols[3] = {p_red, p_green, p_blue};
+    for (int i = 0; i < 3; ++i) {
+        StreamDblPackedVert v[3] = {
+            {-1.0, -1.0, p_cols[i]},
+            { 3.0, -1.0, p_cols[i]},
+            {-1.0,  3.0, p_cols[i]},
+        };
+        glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(v), v);
+        glViewport(i * 10, 24, 8, 8);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+    glFinish();
+    MGLPerfCounters c_dp = mglSnapshotPerfCounters();
+    for (int i = 0; i < 3; ++i) {
+        uint8_t px[4] = {0};
+        glReadPixels(i * 10 + 4, 28, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        int er = (i == 0) ? 255 : 0;
+        int eg = (i == 1) ? 255 : 0;
+        int eb = (i == 2) ? 255 : 0;
+        if (abs((int)px[0] - er) > 2 || abs((int)px[1] - eg) > 2 || abs((int)px[2] - eb) > 2) {
+            fprintf(stderr, "FAIL: p0_2 double+1010102 tile %d got (%u,%u,%u) expected (%d,%d,%d)\n",
+                    i, px[0], px[1], px[2], er, eg, eb);
+            glDeleteVertexArrays(1, &dbl_vao);
+            glDeleteBuffers(1, &dbl_vbo);
+            glDeleteVertexArrays(1, &vao);
+            glDeleteBuffers(1, &vbo);
+            glDeleteBuffers(1, &dyn_vbo);
+            glDeleteProgram(prog_int);
+            glDeleteProgram(prog_dbl);
+            return 1;
+        }
+    }
+    if (mglPerfSummaryEnabled() && c_dp.convert_cache_create != 0u) {
+        fprintf(stderr, "FAIL: p0_2 double+1010102 created %llu buffers (expected 0)\n",
+                (unsigned long long)c_dp.convert_cache_create);
+        glDeleteVertexArrays(1, &dbl_vao);
+        glDeleteBuffers(1, &dbl_vbo);
+        glDeleteVertexArrays(1, &vao);
+        glDeleteBuffers(1, &vbo);
+        glDeleteBuffers(1, &dyn_vbo);
+        glDeleteProgram(prog_int);
+        glDeleteProgram(prog_dbl);
+        return 1;
+    }
+
+    glDeleteVertexArrays(1, &dbl_vao);
+    glDeleteBuffers(1, &dbl_vbo);
+    glDeleteVertexArrays(1, &vao);
+    glDeleteBuffers(1, &vbo);
+    glDeleteBuffers(1, &dyn_vbo);
+    glDeleteProgram(prog_int);
+    glDeleteProgram(prog_dbl);
+    glViewport(0, 0, 64, 64);
+    printf("  [PASS] p0_2_streaming_convert_zero_newbuffer (streamNew=%llu dynNew=%llu dynHit=%llu dpNew=%llu)\n",
+           (unsigned long long)c_stream.convert_cache_create,
+           (unsigned long long)c_dyn.convert_cache_create,
+           (unsigned long long)c_dyn.convert_cache_hit,
+           (unsigned long long)c_dp.convert_cache_create);
+    return 0;
+}
+
+static int test_p0_2_unaligned_repack_cache_and_padding(void)
+{
+    static const char *vs_src =
+        "#version 330 core\n"
+        "layout(location = 0) in vec3 aPos;\n"     /* 12B */
+        "layout(location = 1) in vec4 aCol;\n"     /* 16B */
+        "layout(location = 2) in vec2 aUV;\n"      /* 8B  */
+        "layout(location = 3) in float aScale;\n"  /* 4B  */
+        "layout(location = 4) in vec3 aBias;\n"    /* 6B -> padded to 8B */
+        "out vec3 vColor;\n"
+        "void main() {\n"
+        "  gl_Position = vec4(aPos.xy, 0.0, 1.0);\n"
+        "  vColor = clamp(aCol.rgb * aScale + aBias + vec3(aUV.x * 0.0, aUV.y * 0.0, 0.0), 0.0, 1.0);\n"
+        "}\n";
+    static const char *fs_src =
+        "#version 330 core\n"
+        "in vec3 vColor;\n"
+        "out vec4 FragColor;\n"
+        "void main() {\n"
+        "  FragColor = vec4(vColor, 1.0);\n"
+        "}\n";
+
+    GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_src);
+    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_src);
+    if (!vs || !fs) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        return 1;
+    }
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, vs);
+    glAttachShader(prog, fs);
+    glLinkProgram(prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint ok = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        fprintf(stderr, "FAIL: p0_2 repack program link failed\n");
+        glDeleteProgram(prog);
+        return 1;
+    }
+
+    typedef struct {
+        float x, y, z;       /* offset 0,  12B */
+        float r, g, b, a;    /* offset 12, 16B */
+        float u, v;          /* offset 28,  8B */
+        float scale;         /* offset 36,  4B */
+        int16_t bias[3];     /* offset 40,  6B -> dst_stride 8 */
+        uint8_t tail[8];     /* offset 46,  8B */
+    } __attribute__((packed)) RepackVert54;
+    _Static_assert(sizeof(RepackVert54) == 54, "expected 54-byte stride");
+
+    RepackVert54 v1[3], v2[3];
+    memset(v1, 0, sizeof(v1));
+    memset(v2, 0, sizeof(v2));
+    const float pos[3][2] = {{-1.0f, -1.0f}, {3.0f, -1.0f}, {-1.0f, 3.0f}};
+    for (int i = 0; i < 3; ++i) {
+        v1[i].x = pos[i][0]; v1[i].y = pos[i][1];
+        v1[i].r = 0.5f; v1[i].g = 0.0f; v1[i].b = 0.0f; v1[i].a = 1.0f;
+        v1[i].u = 0.25f; v1[i].v = 0.75f;
+        v1[i].scale = 1.0f;
+        v1[i].bias[0] = 0; v1[i].bias[1] = 16384; v1[i].bias[2] = 0; /* +0.5 green */
+
+        v2[i].x = pos[i][0]; v2[i].y = pos[i][1];
+        v2[i].r = 0.0f; v2[i].g = 0.0f; v2[i].b = 0.5f; v2[i].a = 1.0f;
+        v2[i].u = 0.5f; v2[i].v = 0.5f;
+        v2[i].scale = 2.0f;
+        v2[i].bias[0] = 0; v2[i].bias[1] = 0; v2[i].bias[2] = 0;
+    }
+
+    GLuint vao = 0, vbo = 0;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(v1), v1, GL_DYNAMIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 54, (const void *)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 54, (const void *)12);
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 54, (const void *)28);
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 54, (const void *)36);
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 3, GL_SHORT, GL_TRUE, 54, (const void *)40);
+
+    glUseProgram(prog);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glViewport(0, 0, 64, 64);
+    glClear(GL_COLOR_BUFFER_BIT);
+    /* Two unchanged draws -> second hits repack cache. */
+    glViewport(0, 0, 16, 16);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glViewport(16, 0, 16, 16);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    /* Mutate via SubData -> must miss repack cache and render blue. */
+    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(v2), v2);
+    glViewport(32, 0, 16, 16);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+
+    uint8_t p1[4] = {0}, p2[4] = {0}, p3[4] = {0};
+    glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p1);
+    glReadPixels(24, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p2);
+    glReadPixels(40, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p3);
+
+    glDeleteVertexArrays(1, &vao);
+    glDeleteBuffers(1, &vbo);
+    glDeleteProgram(prog);
+    glViewport(0, 0, 64, 64);
+
+    if (abs((int)p1[0] - 128) > 3 || abs((int)p1[1] - 128) > 3 || p1[2] > 5 ||
+        abs((int)p2[0] - 128) > 3 || abs((int)p2[1] - 128) > 3 || p2[2] > 5) {
+        fprintf(stderr, "FAIL: p0_2 repack v1 p1=(%u,%u,%u) p2=(%u,%u,%u) expected (~128,~128,0)\n",
+                p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
+        return 1;
+    }
+    if (p3[0] > 5 || p3[1] > 5 || p3[2] < 250) {
+        fprintf(stderr, "FAIL: p0_2 repack v2 p3=(%u,%u,%u) expected (0,0,255)\n",
+                p3[0], p3[1], p3[2]);
+        return 1;
+    }
+    printf("  [PASS] p0_2_unaligned_repack_cache_and_padding\n");
+    return 0;
+}
+
+static int test_p0_2_cow_pool_metal_counter_balance(void)
+{
+    GLuint prog = build_program();
+    if (!prog) return 1;
+
+    uint8_t data[4096];
+    memset(data, 0, sizeof(data));
+    float tri[6] = {-1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f};
+    memcpy(data, tri, sizeof(tri));
+
+    glFinish();
+    const uint64_t c0 = mglMetalGetCreated(MGLMetalKindBuffer);
+    const uint64_t r0 = mglMetalGetReleased(MGLMetalKindBuffer);
+
+    GLuint vao = 0, vbo = 0;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(data), data, GL_DYNAMIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (const void *)0);
+
+    glUseProgram(prog);
+    glViewport(0, 0, 16, 16);
+    for (int i = 0; i < 20; ++i) {
+        data[256] = (uint8_t)i;
+        glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(data), data);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+    glFinish();
+
+    glDeleteVertexArrays(1, &vao);
+    glDeleteBuffers(1, &vbo);
+    glDeleteProgram(prog);
+    glFinish();
+
+    const uint64_t c1 = mglMetalGetCreated(MGLMetalKindBuffer);
+    const uint64_t r1 = mglMetalGetReleased(MGLMetalKindBuffer);
+    const int64_t dc = (int64_t)(c1 - c0);
+    const int64_t dr = (int64_t)(r1 - r0);
+    const int64_t net = dc - dr;
+    if (dr > dc || net < 0) {
+        fprintf(stderr, "FAIL: p0_2 cow pool buffer counter underflow: created=+%lld released=-%lld net=%lld\n",
+                (long long)dc, (long long)dr, (long long)net);
+        return 1;
+    }
+    printf("  [PASS] p0_2_cow_pool_metal_counter_balance (buf=+%lld/-%lld net=%lld)\n",
+           (long long)dc, (long long)dr, (long long)net);
+    return 0;
+}
+
 int main(void)
 {
+    setenv("MGL_PERF_SUMMARY", "1", 0);
 
     GLMContext ctx = createGLMContext(GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV,
                                       GL_DEPTH_COMPONENT, GL_FLOAT, 0, 0);
@@ -1773,6 +2263,15 @@ int main(void)
         return 1;
     }
     if (test_deferred_clear_aliased_sample_view() != 0) {
+        return 1;
+    }
+    if (test_p0_2_streaming_convert_zero_newbuffer() != 0) {
+        return 1;
+    }
+    if (test_p0_2_unaligned_repack_cache_and_padding() != 0) {
+        return 1;
+    }
+    if (test_p0_2_cow_pool_metal_counter_balance() != 0) {
         return 1;
     }
 

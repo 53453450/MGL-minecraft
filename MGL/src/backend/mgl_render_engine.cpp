@@ -1111,9 +1111,151 @@ EngineUploadRingRegistry& engUploadRingRegistry() {
 std::atomic<uint64_t> g_last_committed_tl{0u};
 std::atomic<uint64_t> g_last_submitted_seq{0u};
 std::atomic<uint64_t> g_commit_epoch{1u};
+std::atomic<uint64_t> g_upload_slice_cache_epoch{1u};
 std::atomic<uint64_t> g_gpu_time_us{0u};
 std::atomic<uint64_t> g_gpu_cb_count{0u};
 std::atomic<bool> g_async_encode{true};
+
+struct EngineRepackSliceKey {
+    uint32_t buffer_name = 0u;
+    uint32_t relative_offset = 0u;
+    uint32_t src_stride = 0u;
+    uint32_t elem_bytes = 0u;
+    uint64_t content_version = 0u;
+    uint64_t binding_offset = 0u;
+    uint64_t src_len = 0u;
+
+    bool operator==(const EngineRepackSliceKey& o) const {
+        return buffer_name == o.buffer_name &&
+               relative_offset == o.relative_offset &&
+               src_stride == o.src_stride &&
+               elem_bytes == o.elem_bytes &&
+               content_version == o.content_version &&
+               binding_offset == o.binding_offset &&
+               src_len == o.src_len;
+    }
+};
+
+struct EngineRepackSliceCache {
+    static constexpr size_t kSets = 32u;
+    static constexpr size_t kWays = 2u;
+
+    struct Slot {
+        bool valid = false;
+        uint32_t runtime_epoch = 0u;
+        uint64_t cache_epoch = 0u;
+        uint64_t stamp = 0u;
+        EngineRepackSliceKey key{};
+        uint32_t res_id = 0u;
+        uint32_t offset = 0u;
+        uint32_t stride = 0u;
+    };
+
+    std::mutex mutex;
+    Slot slots[kSets][kWays]{};
+    uint64_t clock = 0u;
+
+    static size_t setIndex(const EngineRepackSliceKey& k) {
+        uint64_t h = 14695981039346656037ull;
+        auto mix = [&](uint64_t v) {
+            h ^= v;
+            h *= 1099511628211ull;
+        };
+        mix(k.buffer_name);
+        mix(k.content_version);
+        mix(k.binding_offset);
+        mix((static_cast<uint64_t>(k.relative_offset) << 32) | k.src_stride);
+        mix((static_cast<uint64_t>(k.elem_bytes) << 32) ^ k.src_len);
+        return static_cast<size_t>((h ^ (h >> 33)) & (kSets - 1u));
+    }
+
+    bool lookup(const EngineRepackSliceKey& key,
+                uint64_t cache_epoch,
+                uint32_t runtime_epoch,
+                uint32_t* out_res_id,
+                uint32_t* out_offset,
+                uint32_t* out_stride) {
+        const size_t set = setIndex(key);
+        std::lock_guard<std::mutex> lock(mutex);
+        for (size_t w = 0; w < kWays; ++w) {
+            Slot& s = slots[set][w];
+            if (s.valid &&
+                s.cache_epoch == cache_epoch &&
+                s.runtime_epoch == runtime_epoch &&
+                s.key == key) {
+                s.stamp = ++clock;
+                *out_res_id = s.res_id;
+                *out_offset = s.offset;
+                *out_stride = s.stride;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void insert(const EngineRepackSliceKey& key,
+                uint64_t cache_epoch,
+                uint32_t runtime_epoch,
+                uint32_t res_id,
+                uint32_t offset,
+                uint32_t stride) {
+        const size_t set = setIndex(key);
+        std::lock_guard<std::mutex> lock(mutex);
+        size_t victim = 0u;
+        uint64_t oldest = UINT64_MAX;
+        for (size_t w = 0; w < kWays; ++w) {
+            Slot& s = slots[set][w];
+            if (s.valid && s.key == key) {
+                victim = w;
+                break;
+            }
+            if (!s.valid || s.cache_epoch != cache_epoch ||
+                s.runtime_epoch != runtime_epoch) {
+                victim = w;
+                break;
+            }
+            if (s.stamp < oldest) {
+                oldest = s.stamp;
+                victim = w;
+            }
+        }
+        Slot& dst = slots[set][victim];
+        dst.valid = true;
+        dst.runtime_epoch = runtime_epoch;
+        dst.cache_epoch = cache_epoch;
+        dst.stamp = ++clock;
+        dst.key = key;
+        dst.res_id = res_id;
+        dst.offset = offset;
+        dst.stride = stride;
+    }
+
+    void invalidateBuffer(uint32_t buffer_name) {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (size_t set = 0; set < kSets; ++set) {
+            for (size_t w = 0; w < kWays; ++w) {
+                if (slots[set][w].valid &&
+                    slots[set][w].key.buffer_name == buffer_name) {
+                    slots[set][w].valid = false;
+                }
+            }
+        }
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (size_t set = 0; set < kSets; ++set) {
+            for (size_t w = 0; w < kWays; ++w) {
+                slots[set][w].valid = false;
+            }
+        }
+    }
+};
+
+EngineRepackSliceCache& engRepackSliceCache() {
+    static EngineRepackSliceCache* instance = new EngineRepackSliceCache();
+    return *instance;
+}
 
 struct DeferredRetireQueue {
     std::mutex mutex;
@@ -6507,6 +6649,7 @@ void mglRenderEngineShutdownLocked(mgl::Renderer& renderer) {
         renderer.runtime = nullptr;
     }
     g_runtime_epoch.fetch_add(1u, std::memory_order_acq_rel);
+    g_upload_slice_cache_epoch.fetch_add(1u, std::memory_order_acq_rel);
     g_last_committed_tl.store(0u, std::memory_order_release);
     g_last_submitted_seq.store(0u, std::memory_order_release);
     engDeferredRetireQueue().clear();
@@ -6516,6 +6659,7 @@ void mglRenderEngineShutdownLocked(mgl::Renderer& renderer) {
     engDrawableRidCache().clear();
     engBinaryArchiveCache().flushAndClear();
     engUploadRingRegistry().clear();
+    engRepackSliceCache().clear();
     engDefaultFBState().clear();
     engPresentState().clear();
     engPipelineCache().clear();
@@ -6736,6 +6880,7 @@ uint64_t mglRenderSubmitPacketsWithWatermarks(const void* packets,
     item.commit_after = commit_after;
     const uint64_t seq = mglRuntimeSubmitChunk(rt, &item);
     if (seq > 0u) {
+        g_upload_slice_cache_epoch.fetch_add(1u, std::memory_order_acq_rel);
         if (overflow_token > 0u) {
             engPendingOverflowRetireQueue().promoteUpTo(
                 overflow_token, seq, engDeferredRetireQueue());
@@ -6823,6 +6968,7 @@ void mglRenderDrain(void) {
         }
         engGenFenceQueue().onDrainIdle();
         g_commit_epoch.fetch_add(1u, std::memory_order_acq_rel);
+        g_upload_slice_cache_epoch.fetch_add(1u, std::memory_order_acq_rel);
     }
 #endif
 }
@@ -7309,14 +7455,38 @@ void mglRenderGetDefaultFramebufferSize(uint32_t* out_width,
 #endif
 }
 
-bool mglRenderAllocUniformSlice(uint32_t size,
-                                  uint32_t align,
-                                  uint32_t* out_res_id,
-                                  uint32_t* out_offset,
-                                  void** out_cpu_ptr) {
+uint64_t mglRenderUploadSliceCacheEpoch(void) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    return g_upload_slice_cache_epoch.load(std::memory_order_acquire);
+#else
+    return 1u;
+#endif
+}
+
+void mglRenderInvalidateRepackVertexSlicesForName(uint32_t buffer_name) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (buffer_name != 0u) {
+        engRepackSliceCache().invalidateBuffer(buffer_name);
+    }
+#else
+    (void)buffer_name;
+#endif
+}
+
+bool mglRenderAllocUploadSliceEx(uint32_t size,
+                                 uint32_t align,
+                                 uint32_t* out_res_id,
+                                 uint32_t* out_offset,
+                                 void** out_cpu_ptr,
+                                 bool* out_is_overflow,
+                                 uint64_t* out_cache_epoch,
+                                 uint32_t* out_runtime_epoch) {
     if (out_res_id) *out_res_id = 0u;
     if (out_offset) *out_offset = 0u;
     if (out_cpu_ptr) *out_cpu_ptr = nullptr;
+    if (out_is_overflow) *out_is_overflow = false;
+    if (out_cache_epoch) *out_cache_epoch = 0u;
+    if (out_runtime_epoch) *out_runtime_epoch = 0u;
     if (size == 0u) return false;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     mgl::Renderer& r = mgl::renderer();
@@ -7336,6 +7506,8 @@ bool mglRenderAllocUniformSlice(uint32_t size,
         }
     }
     const MGLTimelineValue cur_tl = (tl ? mglTimelineCurrentValue(tl) : 0u) + 1u;
+    const uint64_t cache_epoch = g_upload_slice_cache_epoch.load(std::memory_order_acquire);
+    const uint32_t runtime_epoch = mglRenderRuntimeEpoch();
     MGLUploadSlice slice{};
     if (!mglMemoryPoolAllocUploadEx(pool, size, align ? align : 16u, cur_tl,
                                     /*retire_overflow_on_pool=*/false, &slice)) {
@@ -7374,11 +7546,23 @@ bool mglRenderAllocUniformSlice(uint32_t size,
     if (out_res_id) *out_res_id = res_id;
     if (out_offset) *out_offset = static_cast<uint32_t>(slice.offset);
     if (out_cpu_ptr) *out_cpu_ptr = slice.cpu_ptr;
+    if (out_is_overflow) *out_is_overflow = slice.is_overflow;
+    if (out_cache_epoch) *out_cache_epoch = cache_epoch;
+    if (out_runtime_epoch) *out_runtime_epoch = runtime_epoch;
     return true;
 #else
     (void)align;
     return false;
 #endif
+}
+
+bool mglRenderAllocUniformSlice(uint32_t size,
+                                  uint32_t align,
+                                  uint32_t* out_res_id,
+                                  uint32_t* out_offset,
+                                  void** out_cpu_ptr) {
+    return mglRenderAllocUploadSliceEx(size, align, out_res_id, out_offset,
+                                       out_cpu_ptr, nullptr, nullptr, nullptr);
 }
 
 void mglRenderSetMaxShaderCompilerThreads(uint32_t count) {
@@ -7633,15 +7817,11 @@ bool mglRenderConvertVertexBufferSlice(void* source_buffer,
     if (!source_buffer || !conversion || !out_res_id || !out_offset || !out_stride) {
         return false;
     }
-    if (mglRenderConvertVertexBufferCachedResource(
-            static_cast<Buffer*>(source_buffer),
-            static_cast<const MGLRenderVertexConversion*>(conversion),
-            /*tightRepackPreserved=*/true,
-            out_res_id, out_stride)) {
-        *out_offset = 0u;
-        return true;
-    }
-    return false;
+    return mglRenderConvertVertexBufferResourceOrSlice(
+        static_cast<Buffer*>(source_buffer),
+        static_cast<const MGLRenderVertexConversion*>(conversion),
+        /*tightRepackPreserved=*/true,
+        out_res_id, out_offset, out_stride);
 #else
     (void)source_buffer; (void)conversion;
     return false;
@@ -7688,24 +7868,95 @@ bool mglRenderRepackAlignedVertexSlice(void* source_buffer,
     if (!src || binding_offset >= src_len) return false;
     const size_t avail = src_len - static_cast<size_t>(binding_offset);
     if (relative_offset + elem_bytes > avail) return false;
+
+    const bool version_eligible =
+        buf->name != 0u &&
+        shadow_authoritative &&
+        !(mglBufferStorageIsPersistent(buf->storage_flags) && buf->mapped) &&
+        !buf->gpu_write_target;
+    EngineRepackSliceKey cache_key{};
+    if (version_eligible) {
+        cache_key.buffer_name = buf->name;
+        cache_key.relative_offset = relative_offset;
+        cache_key.src_stride = src_stride;
+        cache_key.elem_bytes = elem_bytes;
+        cache_key.content_version = buf->content_version;
+        cache_key.binding_offset = binding_offset;
+        cache_key.src_len = static_cast<uint64_t>(src_len);
+        const uint64_t cur_epoch = mglRenderUploadSliceCacheEpoch();
+        const uint32_t cur_rt_epoch = mglRenderRuntimeEpoch();
+        if (engRepackSliceCache().lookup(cache_key, cur_epoch, cur_rt_epoch,
+                                         out_res_id, out_offset, out_stride)) {
+            return true;
+        }
+    }
+
     const size_t vcount = 1u + (avail - relative_offset - elem_bytes) / src_stride;
     const uint32_t dst_stride = (elem_bytes + 3u) & ~3u;
     const size_t out_len = vcount * dst_stride;
     if (out_len == 0u || out_len > 0xffffffffu) return false;
-    uint32_t res_id = 0u, slice_off = 0u;
+    uint32_t res_id = 0u, slice_off = 0u, alloc_rt_epoch = 0u;
+    uint64_t alloc_epoch = 0u;
+    bool is_overflow = false;
     void* dst = nullptr;
-    if (!mglRenderAllocUniformSlice(static_cast<uint32_t>(out_len), 16u,
-                                      &res_id, &slice_off, &dst) ||
+    if (!mglRenderAllocUploadSliceEx(static_cast<uint32_t>(out_len), 16u,
+                                     &res_id, &slice_off, &dst,
+                                     &is_overflow, &alloc_epoch, &alloc_rt_epoch) ||
         !dst || res_id == 0u) {
         return false;
     }
-    std::memset(dst, 0, out_len);
-    const uint8_t* base = src + static_cast<size_t>(binding_offset);
+    const uint8_t* src_p = src + static_cast<size_t>(binding_offset) + relative_offset;
     auto* dst_b = static_cast<uint8_t*>(dst);
-    for (size_t v = 0; v < vcount; ++v) {
-        std::memcpy(dst_b + v * dst_stride,
-                    base + v * src_stride + relative_offset,
-                    elem_bytes);
+    if (elem_bytes == dst_stride) {
+        switch (elem_bytes) {
+            case 4u:
+                for (size_t v = 0; v < vcount; ++v) {
+                    std::memcpy(dst_b, src_p, 4u);
+                    src_p += src_stride;
+                    dst_b += 4u;
+                }
+                break;
+            case 8u:
+                for (size_t v = 0; v < vcount; ++v) {
+                    std::memcpy(dst_b, src_p, 8u);
+                    src_p += src_stride;
+                    dst_b += 8u;
+                }
+                break;
+            case 12u:
+                for (size_t v = 0; v < vcount; ++v) {
+                    std::memcpy(dst_b, src_p, 12u);
+                    src_p += src_stride;
+                    dst_b += 12u;
+                }
+                break;
+            case 16u:
+                for (size_t v = 0; v < vcount; ++v) {
+                    std::memcpy(dst_b, src_p, 16u);
+                    src_p += src_stride;
+                    dst_b += 16u;
+                }
+                break;
+            default:
+                for (size_t v = 0; v < vcount; ++v) {
+                    std::memcpy(dst_b, src_p, elem_bytes);
+                    src_p += src_stride;
+                    dst_b += dst_stride;
+                }
+                break;
+        }
+    } else {
+        const size_t pad_bytes = dst_stride - elem_bytes;
+        for (size_t v = 0; v < vcount; ++v) {
+            std::memcpy(dst_b, src_p, elem_bytes);
+            std::memset(dst_b + elem_bytes, 0, pad_bytes);
+            src_p += src_stride;
+            dst_b += dst_stride;
+        }
+    }
+    if (version_eligible && !is_overflow) {
+        engRepackSliceCache().insert(cache_key, alloc_epoch, alloc_rt_epoch,
+                                     res_id, slice_off, dst_stride);
     }
     *out_res_id = res_id;
     *out_offset = slice_off;
@@ -7974,6 +8225,7 @@ void* mglRenderRunVsCapture(void* vs_program,
     }
     cb->commit();
     if (signaled) {
+        g_upload_slice_cache_epoch.fetch_add(1u, std::memory_order_acq_rel);
         mglTimelineMarkSubmitted(tl, sig);
         g_last_committed_tl.store(sig, std::memory_order_release);
     }
@@ -8820,6 +9072,7 @@ void mglRenderExpansionCommitCb(void* mtl_cb, int wait_for_cpu) {
     }
     cb->commit();
     if (signaled) {
+        g_upload_slice_cache_epoch.fetch_add(1u, std::memory_order_acq_rel);
         mglTimelineMarkSubmitted(tl, sig);
         g_last_committed_tl.store(sig, std::memory_order_release);
     }

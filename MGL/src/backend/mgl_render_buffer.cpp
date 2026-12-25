@@ -865,8 +865,9 @@ void mglRenderReleaseBufferMetalData(GLMContext glm_ctx, Buffer* buffer) {
     if (!buffer || !mglBufferMtl(buffer)) return;
     (void)glm_ctx;
     MGLBufferBackend* backend = mglBufferBackendEnsure(buffer);
-    mgl::retireBufferCowStore(backend);
+    const bool oldOwnedByCowPool = mgl::retireBufferCowStore(backend);
     if (buffer->transient_batch_buffer && backend->mtl_data &&
+        !oldOwnedByCowPool &&
         !backend->owns_cpu_storage &&
         (!backend->cow_pool ||
          static_cast<mgl::BufferCowPool*>(backend->cow_pool)->slots.empty())) {
@@ -893,7 +894,13 @@ void mglRenderReleaseBufferMetalData(GLMContext glm_ctx, Buffer* buffer) {
     backend->tbo_view_off = 0u;
     backend->tbo_view_size = 0u;
     if (backend->mtl_data) {
-        mgl::releaseBridgedObject(&backend->mtl_data);
+        if (oldOwnedByCowPool) {
+            /* Drop the borrowed retain; ~BufferCowPool() owns the counted release. */
+            static_cast<NS::Object*>(backend->mtl_data)->release();
+            backend->mtl_data = nullptr;
+        } else {
+            mgl::releaseBridgedObject(&backend->mtl_data);
+        }
     }
     backend->mtl_last_use_generation = 0;
 }
@@ -902,6 +909,145 @@ static void mglReleaseConvertedSlotLocked(mgl::Renderer& renderer,
                                           mgl::ConvertedVertexBufferEntry& entry,
                                           int slot,
                                           std::vector<uint32_t>& retiredRids);
+
+struct StreamingConvertSliceKey {
+    mgl::ConvertedVertexBufferKey planKey = {};
+    uint64_t sourceHash = 0u;
+    bool wantTight = false;
+
+    bool operator==(const StreamingConvertSliceKey& o) const {
+        return sourceHash == o.sourceHash &&
+               wantTight == o.wantTight &&
+               planKey.sourceName == o.planKey.sourceName &&
+               planKey.kind == o.planKey.kind &&
+               planKey.componentCount == o.planKey.componentCount &&
+               planKey.sourceType == o.planKey.sourceType &&
+               planKey.normalized == o.planKey.normalized &&
+               planKey.destinationSigned == o.planKey.destinationSigned &&
+               planKey.bindingOffset == o.planKey.bindingOffset &&
+               planKey.relativeOffset == o.planKey.relativeOffset &&
+               planKey.originalStride == o.planKey.originalStride &&
+               planKey.convertedStride == o.planKey.convertedStride &&
+               planKey.copyLength == o.planKey.copyLength;
+    }
+};
+
+struct StreamingConvertSliceCache {
+    static constexpr size_t kSets = 32u;
+    static constexpr size_t kWays = 2u;
+
+    struct Slot {
+        bool valid = false;
+        uint32_t runtimeEpoch = 0u;
+        uint64_t cacheEpoch = 0u;
+        uint64_t stamp = 0u;
+        StreamingConvertSliceKey key{};
+        uint32_t resId = 0u;
+        uint32_t offset = 0u;
+        uint32_t stride = 0u;
+    };
+
+    std::mutex mutex;
+    Slot slots[kSets][kWays]{};
+    uint64_t clock = 0u;
+
+    static size_t setIndex(const StreamingConvertSliceKey& k) {
+        uint64_t h = 14695981039346656037ull;
+        auto mix = [&](uint64_t v) {
+            h ^= v;
+            h *= 1099511628211ull;
+        };
+        mix(k.planKey.sourceName);
+        mix(k.sourceHash);
+        mix((static_cast<uint64_t>(k.planKey.kind) << 32) |
+            (static_cast<uint64_t>(k.planKey.componentCount) << 16) |
+            (static_cast<uint64_t>(k.wantTight ? 1u : 0u)));
+        mix(k.planKey.sourceType);
+        mix(static_cast<uint64_t>(k.planKey.bindingOffset));
+        mix(static_cast<uint64_t>(k.planKey.relativeOffset));
+        mix(static_cast<uint64_t>(k.planKey.originalStride));
+        mix(static_cast<uint64_t>(k.planKey.copyLength));
+        return static_cast<size_t>((h ^ (h >> 33)) & (kSets - 1u));
+    }
+
+    bool lookup(const StreamingConvertSliceKey& key,
+                uint64_t cacheEpoch,
+                uint32_t runtimeEpoch,
+                uint32_t* outResId,
+                uint32_t* outOffset,
+                uint32_t* outStride) {
+        const size_t set = setIndex(key);
+        std::lock_guard<std::mutex> lock(mutex);
+        for (size_t w = 0; w < kWays; ++w) {
+            Slot& s = slots[set][w];
+            if (s.valid &&
+                s.cacheEpoch == cacheEpoch &&
+                s.runtimeEpoch == runtimeEpoch &&
+                s.key == key) {
+                s.stamp = ++clock;
+                *outResId = s.resId;
+                *outOffset = s.offset;
+                *outStride = s.stride;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void insert(const StreamingConvertSliceKey& key,
+                uint64_t cacheEpoch,
+                uint32_t runtimeEpoch,
+                uint32_t resId,
+                uint32_t offset,
+                uint32_t stride) {
+        const size_t set = setIndex(key);
+        std::lock_guard<std::mutex> lock(mutex);
+        size_t victim = 0u;
+        uint64_t oldest = UINT64_MAX;
+        for (size_t w = 0; w < kWays; ++w) {
+            Slot& s = slots[set][w];
+            if (s.valid && s.key == key) {
+                victim = w;
+                break;
+            }
+            if (!s.valid || s.cacheEpoch != cacheEpoch ||
+                s.runtimeEpoch != runtimeEpoch) {
+                victim = w;
+                break;
+            }
+            if (s.stamp < oldest) {
+                oldest = s.stamp;
+                victim = w;
+            }
+        }
+        Slot& dst = slots[set][victim];
+        dst.valid = true;
+        dst.runtimeEpoch = runtimeEpoch;
+        dst.cacheEpoch = cacheEpoch;
+        dst.stamp = ++clock;
+        dst.key = key;
+        dst.resId = resId;
+        dst.offset = offset;
+        dst.stride = stride;
+    }
+
+    void invalidateBuffer(uint32_t bufferName) {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (size_t set = 0; set < kSets; ++set) {
+            for (size_t w = 0; w < kWays; ++w) {
+                if (slots[set][w].valid &&
+                    slots[set][w].key.planKey.sourceName == bufferName) {
+                    slots[set][w].valid = false;
+                }
+            }
+        }
+    }
+};
+
+static StreamingConvertSliceCache& streamingConvertSliceCache() {
+    static StreamingConvertSliceCache* instance = new StreamingConvertSliceCache();
+    return *instance;
+}
 
 void mglRenderInvalidateConvertedVertexBuffersForName(uint32_t buffer_name) {
     if (buffer_name == 0u) return;
@@ -922,6 +1068,8 @@ void mglRenderInvalidateConvertedVertexBuffersForName(uint32_t buffer_name) {
             }
         }
     }
+    streamingConvertSliceCache().invalidateBuffer(buffer_name);
+    mglRenderInvalidateRepackVertexSlicesForName(buffer_name);
     for (uint32_t rid : retiredRids) {
         mglRenderRetireResource(rid);
     }
@@ -952,15 +1100,21 @@ void mglRenderReleaseBufferBackend(Buffer* buffer) {
     backend->tbo_view_off = 0u;
     backend->tbo_view_size = 0u;
     if (backend->mtl_data) {
-        const bool poolEmpty = !backend->cow_pool ||
-            static_cast<mgl::BufferCowPool*>(backend->cow_pool)->slots.empty();
-        if (buffer->transient_batch_buffer && !backend->owns_cpu_storage &&
-            poolEmpty &&
-            mgl::mglRenderSharedBufferPoolRecycle(
-                static_cast<MTL::Buffer*>(backend->mtl_data))) {
+        if (mgl::bufferCowPoolOwnsBuffer(backend, backend->mtl_data)) {
+            /* Drop the borrowed retain; ~BufferCowPool() owns the counted release. */
+            static_cast<NS::Object*>(backend->mtl_data)->release();
             backend->mtl_data = nullptr;
         } else {
-            mglSafeReleaseMetalObj(&backend->mtl_data);
+            const bool poolEmpty = !backend->cow_pool ||
+                static_cast<mgl::BufferCowPool*>(backend->cow_pool)->slots.empty();
+            if (buffer->transient_batch_buffer && !backend->owns_cpu_storage &&
+                poolEmpty &&
+                mgl::mglRenderSharedBufferPoolRecycle(
+                    static_cast<MTL::Buffer*>(backend->mtl_data))) {
+                backend->mtl_data = nullptr;
+            } else {
+                mglSafeReleaseMetalObj(&backend->mtl_data);
+            }
         }
     }
     delete static_cast<mgl::BufferCowPool*>(backend->cow_pool);
@@ -1959,6 +2113,206 @@ static bool mglPrepareConvertedVertexPlan(
     return true;
 }
 
+static void mglWriteConvertedVertexData(
+    const ConvertedVertexPlan& plan,
+    const MGLRenderVertexConversion* conversion,
+    bool tightOutput,
+    uint8_t* convertedData,
+    bool dstAlreadyZeroed) {
+    const uint8_t* sourceBase = plan.sourceBase;
+    const size_t relativeOffset = plan.relativeOffset;
+    const uint32_t kind = plan.kind;
+    const uint32_t componentCount = plan.componentCount;
+    const size_t sourceComponentSize = plan.sourceComponentSize;
+    const size_t originalStride = plan.originalStride;
+    const size_t convertedStride = plan.convertedStride;
+    const size_t copyLength = plan.copyLength;
+    const size_t vertexCount = plan.vertexCount;
+    const bool preservesVertexBytes = plan.preservesVertexBytes;
+    const bool copySourceBytes = preservesVertexBytes && !tightOutput;
+    const size_t outStride =
+        (tightOutput && preservesVertexBytes) ? plan.tightElemBytes : convertedStride;
+    const size_t dstAttribOffset = tightOutput ? 0u : relativeOffset;
+
+    for (size_t vertex = 0; vertex < vertexCount; ++vertex) {
+        const size_t sourceOffset = vertex * originalStride;
+        const size_t destinationOffset = vertex * outStride;
+        const size_t remaining = sourceOffset < copyLength
+            ? copyLength - sourceOffset
+            : 0;
+        const size_t copyBytes = std::min(originalStride, remaining);
+        if (copySourceBytes && copyBytes > 0) {
+            memcpy(convertedData + destinationOffset,
+                   sourceBase + sourceOffset, copyBytes);
+        }
+
+        if (kind == MGL_RENDER_VERTEX_DOUBLE_TO_FLOAT ||
+            kind == MGL_RENDER_VERTEX_INT_TO_FLOAT ||
+            kind == MGL_RENDER_VERTEX_FIXED_TO_FLOAT) {
+            const size_t inputBytes =
+                componentCount * sourceComponentSize;
+            const size_t outputBytes = componentCount * sizeof(float);
+            /* GL stride is the pitch between vertex bases, not a clamp on
+             * attribute extent: relativeoffset+sizeof(attrib) may reach
+             * past the next base (CTS VAB inputL binds stride 16 with a
+             * 3×double at relativeoffset 8).  Bound the source read by
+             * the remaining buffer, not by originalStride. */
+            const size_t srcAbs = sourceOffset + relativeOffset;
+            if (srcAbs > copyLength ||
+                inputBytes > copyLength - srcAbs ||
+                dstAttribOffset > outStride ||
+                outputBytes > outStride - dstAttribOffset) {
+                if (tightOutput && !dstAlreadyZeroed) {
+                    std::memset(convertedData + destinationOffset, 0, outStride);
+                }
+                continue;
+            }
+            float values[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            for (uint32_t component = 0;
+                 component < componentCount; ++component) {
+                const uint8_t* componentBytes =
+                    sourceBase + sourceOffset + relativeOffset +
+                    component * sourceComponentSize;
+                if (kind == MGL_RENDER_VERTEX_DOUBLE_TO_FLOAT) {
+                    double value = 0.0;
+                    memcpy(&value, componentBytes, sizeof(value));
+                    values[component] = static_cast<float>(value);
+                } else if (kind == MGL_RENDER_VERTEX_FIXED_TO_FLOAT) {
+                    int32_t value = 0;
+                    memcpy(&value, componentBytes, sizeof(value));
+                    values[component] = static_cast<float>(
+                        static_cast<double>(value) / 65536.0);
+                } else if (mglVertexFetchKindForGLType(conversion->source_type) == MGL_VFETCH_KIND_S32) {
+                    int32_t value = 0;
+                    memcpy(&value, componentBytes, sizeof(value));
+                    if (conversion->normalized) {
+                        double normalized =
+                            static_cast<double>(value) / 2147483647.0;
+                        if (normalized < -1.0) normalized = -1.0;
+                        values[component] = static_cast<float>(normalized);
+                    } else {
+                        values[component] = static_cast<float>(value);
+                    }
+                } else {
+                    uint32_t value = 0;
+                    memcpy(&value, componentBytes, sizeof(value));
+                    values[component] = conversion->normalized
+                        ? static_cast<float>(
+                              static_cast<double>(value) / 4294967295.0)
+                        : static_cast<float>(value);
+                }
+            }
+            memcpy(convertedData + destinationOffset + dstAttribOffset,
+                   values, outputBytes);
+            if (tightOutput && !dstAlreadyZeroed &&
+                outStride > dstAttribOffset + outputBytes) {
+                std::memset(convertedData + destinationOffset + dstAttribOffset + outputBytes,
+                            0, outStride - dstAttribOffset - outputBytes);
+            }
+            continue;
+        }
+
+        if (kind == MGL_RENDER_VERTEX_PACKED_1010102_TO_FLOAT ||
+            kind == MGL_RENDER_VERTEX_PACKED_10F11F11F_TO_FLOAT) {
+            const size_t outputBytes = componentCount * sizeof(float);
+            if (relativeOffset > remaining ||
+                sizeof(uint32_t) > remaining - relativeOffset ||
+                outputBytes > outStride) {
+                if (tightOutput && !dstAlreadyZeroed) {
+                    std::memset(convertedData + destinationOffset, 0, outStride);
+                }
+                continue;
+            }
+            uint32_t packed = 0;
+            memcpy(&packed,
+                   sourceBase + sourceOffset + relativeOffset,
+                   sizeof(packed));
+            float values[4] = {};
+            if (kind == MGL_RENDER_VERTEX_PACKED_1010102_TO_FLOAT) {
+                mglUnpackPacked1010102ToFloat(
+                    packed, conversion->source_type,
+                    conversion->normalized,
+                    conversion->destination_signed, values);
+            } else {
+                values[0] = mgl::decodeUnsignedFloatComponent(
+                    (packed >> 0) & 0x7ffu, 6);
+                values[1] = mgl::decodeUnsignedFloatComponent(
+                    (packed >> 11) & 0x7ffu, 6);
+                values[2] = mgl::decodeUnsignedFloatComponent(
+                    (packed >> 22) & 0x3ffu, 5);
+            }
+            memcpy(convertedData + destinationOffset, values,
+                   outputBytes);
+            if (tightOutput && !dstAlreadyZeroed && outStride > outputBytes) {
+                std::memset(convertedData + destinationOffset + outputBytes,
+                            0, outStride - outputBytes);
+            }
+            continue;
+        }
+
+        const MGLVertexFetchKind source_kind =
+            mglVertexFetchKindForGLType(conversion->source_type);
+        uint8_t* destination = convertedData + destinationOffset;
+        uint32_t component = 0;
+        for (; component < componentCount; ++component) {
+            const size_t componentOffset =
+                sourceOffset + relativeOffset +
+                component * sourceComponentSize;
+            if (componentOffset > copyLength ||
+                sourceComponentSize > copyLength - componentOffset) {
+                break;
+            }
+            const uint8_t* source = sourceBase + componentOffset;
+            uint32_t value = 0;
+            switch (source_kind) {
+                case MGL_VFETCH_KIND_S8: {
+                    int8_t v = 0;
+                    memcpy(&v, source, sizeof(v));
+                    value = static_cast<uint32_t>(static_cast<int32_t>(v));
+                    break;
+                }
+                case MGL_VFETCH_KIND_U8: {
+                    uint8_t v = 0;
+                    memcpy(&v, source, sizeof(v));
+                    value = v;
+                    break;
+                }
+                case MGL_VFETCH_KIND_S16: {
+                    int16_t v = 0;
+                    memcpy(&v, source, sizeof(v));
+                    value = static_cast<uint32_t>(static_cast<int32_t>(v));
+                    break;
+                }
+                case MGL_VFETCH_KIND_U16: {
+                    uint16_t v = 0;
+                    memcpy(&v, source, sizeof(v));
+                    value = v;
+                    break;
+                }
+                case MGL_VFETCH_KIND_S32: {
+                    int32_t v = 0;
+                    memcpy(&v, source, sizeof(v));
+                    value = static_cast<uint32_t>(v);
+                    break;
+                }
+                case MGL_VFETCH_KIND_U32:
+                    memcpy(&value, source, sizeof(value));
+                    break;
+                default:
+                    break;
+            }
+            memcpy(destination + component * sizeof(uint32_t),
+                   &value, sizeof(value));
+        }
+        if (tightOutput && !dstAlreadyZeroed) {
+            const size_t written = static_cast<size_t>(component) * sizeof(uint32_t);
+            if (written < outStride) {
+                std::memset(destination + written, 0, outStride - written);
+            }
+        }
+    }
+}
+
 int mglRenderConvertVertexBuffer(
     Buffer* sourceBuffer,
     const MGLRenderVertexConversion* conversion,
@@ -1981,15 +2335,7 @@ int mglRenderConvertVertexBuffer(
         return -1;
     }
 
-    const uint8_t* sourceBase = plan.sourceBase;
-    const size_t relativeOffset = plan.relativeOffset;
-    const uint32_t kind = plan.kind;
-    const uint32_t componentCount = plan.componentCount;
-    const size_t sourceComponentSize = plan.sourceComponentSize;
-    const size_t originalStride = plan.originalStride;
     const size_t convertedStride = plan.convertedStride;
-    const size_t copyLength = plan.copyLength;
-    const size_t vertexCount = plan.vertexCount;
     const size_t convertedLength = plan.convertedLength;
     const uint64_t sourceHash = plan.sourceHash;
     const mgl::ConvertedVertexBufferKey& key = plan.key;
@@ -2048,165 +2394,8 @@ int mglRenderConvertVertexBuffer(
             MGL_PERF_INC(g_mglConvertCacheCreateSinceSwap);
         }
 
-        const bool preservesVertexBytes = plan.preservesVertexBytes;
-        for (size_t vertex = 0; vertex < vertexCount; ++vertex) {
-            const size_t sourceOffset = vertex * originalStride;
-            const size_t destinationOffset = vertex * convertedStride;
-            const size_t remaining = sourceOffset < copyLength
-                ? copyLength - sourceOffset
-                : 0;
-            const size_t copyBytes = std::min(originalStride, remaining);
-            if (preservesVertexBytes && copyBytes > 0) {
-                memcpy(convertedData + destinationOffset,
-                       sourceBase + sourceOffset, copyBytes);
-            }
-
-            if (kind == MGL_RENDER_VERTEX_DOUBLE_TO_FLOAT ||
-                kind == MGL_RENDER_VERTEX_INT_TO_FLOAT ||
-                kind == MGL_RENDER_VERTEX_FIXED_TO_FLOAT) {
-                const size_t inputBytes =
-                    componentCount * sourceComponentSize;
-                const size_t outputBytes = componentCount * sizeof(float);
-                /* GL stride is the pitch between vertex bases, not a clamp on
-                 * attribute extent: relativeoffset+sizeof(attrib) may reach
-                 * past the next base (CTS VAB inputL binds stride 16 with a
-                 * 3×double at relativeoffset 8).  Bound the source read by
-                 * the remaining buffer, not by originalStride. */
-                const size_t srcAbs = sourceOffset + relativeOffset;
-                if (srcAbs > copyLength ||
-                    inputBytes > copyLength - srcAbs ||
-                    relativeOffset > convertedStride ||
-                    outputBytes > convertedStride - relativeOffset) {
-                    continue;
-                }
-                float values[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-                for (uint32_t component = 0;
-                     component < componentCount; ++component) {
-                    const uint8_t* componentBytes =
-                        sourceBase + sourceOffset + relativeOffset +
-                        component * sourceComponentSize;
-                    if (kind == MGL_RENDER_VERTEX_DOUBLE_TO_FLOAT) {
-                        double value = 0.0;
-                        memcpy(&value, componentBytes, sizeof(value));
-                        values[component] = static_cast<float>(value);
-                    } else if (kind == MGL_RENDER_VERTEX_FIXED_TO_FLOAT) {
-                        int32_t value = 0;
-                        memcpy(&value, componentBytes, sizeof(value));
-                        values[component] = static_cast<float>(
-                            static_cast<double>(value) / 65536.0);
-                    } else if (mglVertexFetchKindForGLType(conversion->source_type) == MGL_VFETCH_KIND_S32) {
-                        int32_t value = 0;
-                        memcpy(&value, componentBytes, sizeof(value));
-                        if (conversion->normalized) {
-                            double normalized =
-                                static_cast<double>(value) / 2147483647.0;
-                            if (normalized < -1.0) normalized = -1.0;
-                            values[component] = static_cast<float>(normalized);
-                        } else {
-                            values[component] = static_cast<float>(value);
-                        }
-                    } else {
-                        uint32_t value = 0;
-                        memcpy(&value, componentBytes, sizeof(value));
-                        values[component] = conversion->normalized
-                            ? static_cast<float>(
-                                  static_cast<double>(value) / 4294967295.0)
-                            : static_cast<float>(value);
-                    }
-                }
-                memcpy(convertedData + destinationOffset + relativeOffset,
-                       values, outputBytes);
-                continue;
-            }
-
-            if (kind == MGL_RENDER_VERTEX_PACKED_1010102_TO_FLOAT ||
-                kind == MGL_RENDER_VERTEX_PACKED_10F11F11F_TO_FLOAT) {
-                if (relativeOffset > remaining ||
-                    sizeof(uint32_t) > remaining - relativeOffset) {
-                    continue;
-                }
-                const size_t outputBytes = componentCount * sizeof(float);
-                if (outputBytes > convertedStride) {
-                    continue;
-                }
-                uint32_t packed = 0;
-                memcpy(&packed,
-                       sourceBase + sourceOffset + relativeOffset,
-                       sizeof(packed));
-                float values[4] = {};
-                if (kind == MGL_RENDER_VERTEX_PACKED_1010102_TO_FLOAT) {
-                    mglUnpackPacked1010102ToFloat(
-                        packed, conversion->source_type,
-                        conversion->normalized,
-                        conversion->destination_signed, values);
-                } else {
-                    values[0] = mgl::decodeUnsignedFloatComponent(
-                        (packed >> 0) & 0x7ffu, 6);
-                    values[1] = mgl::decodeUnsignedFloatComponent(
-                        (packed >> 11) & 0x7ffu, 6);
-                    values[2] = mgl::decodeUnsignedFloatComponent(
-                        (packed >> 22) & 0x3ffu, 5);
-                }
-                memcpy(convertedData + destinationOffset, values,
-                       outputBytes);
-                continue;
-            }
-
-            const MGLVertexFetchKind source_kind =
-                mglVertexFetchKindForGLType(conversion->source_type);
-            uint8_t* destination = convertedData + destinationOffset;
-            for (uint32_t component = 0;
-                 component < componentCount; ++component) {
-                const size_t componentOffset =
-                    sourceOffset + relativeOffset +
-                    component * sourceComponentSize;
-                if (componentOffset > copyLength ||
-                    sourceComponentSize > copyLength - componentOffset) {
-                    break;
-                }
-                const uint8_t* source = sourceBase + componentOffset;
-                uint32_t value = 0;
-                switch (source_kind) {
-                    case MGL_VFETCH_KIND_S8: {
-                        int8_t v = 0;
-                        memcpy(&v, source, sizeof(v));
-                        value = static_cast<uint32_t>(static_cast<int32_t>(v));
-                        break;
-                    }
-                    case MGL_VFETCH_KIND_U8: {
-                        uint8_t v = 0;
-                        memcpy(&v, source, sizeof(v));
-                        value = v;
-                        break;
-                    }
-                    case MGL_VFETCH_KIND_S16: {
-                        int16_t v = 0;
-                        memcpy(&v, source, sizeof(v));
-                        value = static_cast<uint32_t>(static_cast<int32_t>(v));
-                        break;
-                    }
-                    case MGL_VFETCH_KIND_U16: {
-                        uint16_t v = 0;
-                        memcpy(&v, source, sizeof(v));
-                        value = v;
-                        break;
-                    }
-                    case MGL_VFETCH_KIND_S32: {
-                        int32_t v = 0;
-                        memcpy(&v, source, sizeof(v));
-                        value = static_cast<uint32_t>(v);
-                        break;
-                    }
-                    case MGL_VFETCH_KIND_U32:
-                        memcpy(&value, source, sizeof(value));
-                        break;
-                    default:
-                        break;
-                }
-                memcpy(destination + component * sizeof(uint32_t),
-                       &value, sizeof(value));
-            }
-        }
+        mglWriteConvertedVertexData(plan, conversion, /*tightOutput=*/false,
+                                    convertedData, /*dstAlreadyZeroed=*/true);
 
         std::vector<uint32_t> retiredRids;
         {
@@ -2617,6 +2806,189 @@ bool mglRenderConvertVertexBufferCachedResource(
     *outResId = finalRid;
     *outStride = static_cast<uint32_t>(plan.tightElemBytes);
     return finalRid != 0u;
+#else
+    (void)sourceBuffer;
+    (void)conversion;
+    (void)tightRepackPreserved;
+    return false;
+#endif
+}
+
+bool mglRenderConvertVertexBufferResourceOrSlice(
+    Buffer* sourceBuffer,
+    const MGLRenderVertexConversion* conversion,
+    bool tightRepackPreserved,
+    uint32_t* outResId,
+    uint32_t* outOffset,
+    uint32_t* outStride) {
+    if (outResId) *outResId = 0u;
+    if (outOffset) *outOffset = 0u;
+    if (outStride) *outStride = 0u;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (!sourceBuffer || !conversion || !outResId || !outOffset || !outStride) {
+        return false;
+    }
+    ConvertedVertexPlan plan;
+    char err[256] = {0};
+    if (!mglPrepareConvertedVertexPlan(
+            sourceBuffer, conversion, &plan, err, sizeof(err))) {
+        return false;
+    }
+    const bool wantTight = tightRepackPreserved && plan.canTightRepack;
+    const bool canWriteTight = !plan.preservesVertexBytes || wantTight;
+    const size_t streamOutStride = wantTight ? plan.tightElemBytes : plan.convertedStride;
+    const size_t streamOutLen =
+        (streamOutStride > 0u &&
+         plan.vertexCount <= std::numeric_limits<size_t>::max() / streamOutStride)
+            ? (plan.vertexCount * streamOutStride)
+            : 0u;
+    constexpr size_t kStreamConvertRingMaxBytes = 2u * 1024u * 1024u;
+    const bool ringEligible =
+        canWriteTight && streamOutLen > 0u &&
+        streamOutLen <= kStreamConvertRingMaxBytes &&
+        streamOutLen <= 0xffffffffu;
+
+    const bool isExplicitStreamUsage =
+        sourceBuffer->transient_batch_buffer ||
+        sourceBuffer->usage == GL_STREAM_DRAW ||
+        sourceBuffer->usage == GL_STREAM_COPY ||
+        sourceBuffer->usage == GL_STREAM_READ;
+    const bool hasCowPool =
+        sourceBuffer->backend && sourceBuffer->backend->cow_pool &&
+        !static_cast<const mgl::BufferCowPool*>(
+             sourceBuffer->backend->cow_pool)->slots.empty();
+
+    const uint32_t curEpoch = mglRenderRuntimeEpoch();
+    const uint64_t curCommitEpoch = mglRenderCommitEpoch();
+    const uint64_t encodeGen =
+        mgl::gBufferFrameGeneration.load(std::memory_order_acquire);
+
+    bool useStreaming = ringEligible && (isExplicitStreamUsage || hasCowPool);
+    std::vector<uint32_t> retiredRids;
+    {
+        mgl::Renderer& renderer = mgl::renderer();
+        std::lock_guard<std::mutex> lock(renderer.mutex);
+        auto found = renderer.convertedVertexBuffers.find(plan.key);
+        if (found != renderer.convertedVertexBuffers.end()) {
+            auto& entry = found->second;
+            if (!entry.streamingMode) {
+                bool staticHit = false;
+                if (!isExplicitStreamUsage && !hasCowPool) {
+                    for (int i = 0; i < mgl::ConvertedVertexBufferEntry::kSlots; ++i) {
+                        if (entry.buffers[i] && entry.hashes[i] == plan.sourceHash) {
+                            entry.lastUseGeneration[i] = encodeGen;
+                            if (!wantTight && entry.resourceIds[i] != 0u &&
+                                entry.resourceEpochs[i] == curEpoch) {
+                                *outResId = entry.resourceIds[i];
+                                *outOffset = 0u;
+                                *outStride = static_cast<uint32_t>(plan.convertedStride);
+                                MGL_PERF_INC(g_mglConvertCacheHitSinceSwap);
+                                return true;
+                            }
+                            if (wantTight && entry.tightBuffers[i] &&
+                                entry.tightResourceIds[i] != 0u &&
+                                entry.tightResourceEpochs[i] == curEpoch) {
+                                *outResId = entry.tightResourceIds[i];
+                                *outOffset = 0u;
+                                *outStride = static_cast<uint32_t>(plan.tightElemBytes);
+                                MGL_PERF_INC(g_mglConvertCacheHitSinceSwap);
+                                return true;
+                            }
+                            staticHit = true;
+                            break;
+                        }
+                    }
+                }
+                if (!staticHit && ringEligible) {
+                    ++entry.hashMissCount;
+                    if (entry.hashMissCount >= 2u || isExplicitStreamUsage || hasCowPool) {
+                        entry.streamingMode = true;
+                        entry.lastStreamHash = plan.sourceHash;
+                        entry.lastStreamCommitEpoch = curCommitEpoch;
+                        entry.stableStreamFrames = 0u;
+                        for (int i = 0; i < mgl::ConvertedVertexBufferEntry::kSlots; ++i) {
+                            mglReleaseConvertedSlotLocked(renderer, entry, i, retiredRids);
+                        }
+                        useStreaming = true;
+                    }
+                }
+            } else {
+                if (!isExplicitStreamUsage && !hasCowPool) {
+                    if (plan.sourceHash == entry.lastStreamHash) {
+                        if (curCommitEpoch != entry.lastStreamCommitEpoch) {
+                            entry.lastStreamCommitEpoch = curCommitEpoch;
+                            ++entry.stableStreamFrames;
+                        }
+                        if (entry.stableStreamFrames >= 8u) {
+                            entry.streamingMode = false;
+                            entry.hashMissCount = 0u;
+                            entry.stableStreamFrames = 0u;
+                            useStreaming = false;
+                        } else {
+                            useStreaming = ringEligible;
+                        }
+                    } else {
+                        entry.lastStreamHash = plan.sourceHash;
+                        entry.lastStreamCommitEpoch = curCommitEpoch;
+                        entry.stableStreamFrames = 0u;
+                        useStreaming = ringEligible;
+                    }
+                } else {
+                    entry.lastStreamHash = plan.sourceHash;
+                    entry.lastStreamCommitEpoch = curCommitEpoch;
+                    entry.stableStreamFrames = 0u;
+                    useStreaming = ringEligible;
+                }
+            }
+        }
+    }
+    for (uint32_t rid : retiredRids) {
+        mglRenderRetireResource(rid);
+    }
+
+    if (useStreaming) {
+        StreamingConvertSliceKey sKey{};
+        sKey.planKey = plan.key;
+        sKey.sourceHash = plan.sourceHash;
+        sKey.wantTight = wantTight;
+        const uint64_t curUploadEpoch = mglRenderUploadSliceCacheEpoch();
+        if (streamingConvertSliceCache().lookup(
+                sKey, curUploadEpoch, curEpoch,
+                outResId, outOffset, outStride)) {
+            MGL_PERF_INC(g_mglConvertCacheHitSinceSwap);
+            return true;
+        }
+        uint32_t resId = 0u, sliceOff = 0u, allocRtEpoch = 0u;
+        uint64_t allocEpoch = 0u;
+        bool isOverflow = false;
+        void* cpuPtr = nullptr;
+        if (mglRenderAllocUploadSliceEx(
+                static_cast<uint32_t>(streamOutLen), 16u,
+                &resId, &sliceOff, &cpuPtr,
+                &isOverflow, &allocEpoch, &allocRtEpoch) &&
+            cpuPtr && resId != 0u) {
+            mglWriteConvertedVertexData(
+                plan, conversion, /*tightOutput=*/true,
+                static_cast<uint8_t*>(cpuPtr), /*dstAlreadyZeroed=*/false);
+            if (!isOverflow) {
+                streamingConvertSliceCache().insert(
+                    sKey, allocEpoch, allocRtEpoch,
+                    resId, sliceOff, static_cast<uint32_t>(streamOutStride));
+            }
+            *outResId = resId;
+            *outOffset = sliceOff;
+            *outStride = static_cast<uint32_t>(streamOutStride);
+            return true;
+        }
+    }
+
+    if (mglRenderConvertVertexBufferCachedResource(
+            sourceBuffer, conversion, tightRepackPreserved,
+            outResId, outStride)) {
+        *outOffset = 0u;
+        return true;
+    }
+    return false;
 #else
     (void)sourceBuffer;
     (void)conversion;
