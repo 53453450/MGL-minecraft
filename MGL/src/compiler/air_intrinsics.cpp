@@ -3063,12 +3063,17 @@ bool emitCallTextureSample(
                 sampleOffset = emitAirSampleOffset(cg, off, offsetDims);
             }
         } else if (hasOffset) {
+            /* When isGrad was cleared (e.g. sampler2DRect), offset is the
+             * final argument and dPdx/dPdy must not be misread as offset or
+             * scalar bias. */
+            const uint32_t offIdx =
+                nameHasGrad ? (e->u.call.arg_count - 1u) : argIdx++;
             llvm::Value *off =
-                emitExpr(cg, e->u.call.args[argIdx++], mod, locals);
+                emitExpr(cg, e->u.call.args[offIdx], mod, locals);
             if (!off) return true;
             off = coerceScalar(cg, off, MGLIR_SCALAR_INT);
             sampleOffset = emitAirSampleOffset(cg, off, offsetDims);
-            if (e->u.call.arg_count >= 4) {
+            if (!nameHasGrad && e->u.call.arg_count >= 4) {
                 llvm::Value *shaderBias =
                     emitExpr(cg, e->u.call.args[argIdx], mod, locals);
                 if (!shaderBias) return true;
@@ -3080,7 +3085,7 @@ bool emitCallTextureSample(
                 lod = emitCombinedLodBias(cg, samplerName, nullptr);
                 explicitLod = false;
             }
-        } else if (e->u.call.arg_count == 3) {
+        } else if (e->u.call.arg_count == 3 && !nameHasGrad) {
             /* texture(s, P, bias): Metal bias(), not level(). */
             llvm::Value *shaderBias =
                 emitExpr(cg, e->u.call.args[2], mod, locals);

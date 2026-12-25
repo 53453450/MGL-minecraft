@@ -84,10 +84,12 @@ typedef struct GLMContextRec_t *GLMContext;
  *   20 - late-Z forced for FS with writable storage side effects, expanded
  *        slot-30 frag_params (float[6]) for per-sample gl_SampleMaskIn and
  *        GL_SAMPLE_MASK, and emulated MSAA alpha-to-coverage variant.
+ *   21 - sampler2DRect textureGradOffset reads offset from the last argument
+ *        and drops dPdx/dPdy instead of passing vec2 dPdy as scalar bias.
  */
 /* Plain integer (no u suffix): the pipeline archive key stringizes this macro,
  * and a suffix would end up inside the file name. */
-#define MGL_AIR_CODEGEN_EPOCH 20
+#define MGL_AIR_CODEGEN_EPOCH 21
 
 #ifdef __cplusplus
 extern "C" {
