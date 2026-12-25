@@ -3847,7 +3847,13 @@ more_qualifiers:
                 ? d->layout_xfb_buffer
                 : (tu->default_xfb_buffer >= 0 ? tu->default_xfb_buffer : 0);
             if (xb >= 0 && xb < 4) {
-                tu->default_xfb_stride[xb] = d->layout_xfb_stride;
+                if (tu->default_xfb_stride[xb] >= 0 &&
+                    tu->default_xfb_stride[xb] != d->layout_xfb_stride) {
+                    parse_error(p, "conflicting layout(xfb_stride) declarations (%d vs %d)",
+                                tu->default_xfb_stride[xb], d->layout_xfb_stride);
+                } else {
+                    tu->default_xfb_stride[xb] = d->layout_xfb_stride;
+                }
             }
         }
         if (d->layout_primitive != MGL_AST_TES_DEFAULT)
@@ -3906,6 +3912,18 @@ more_qualifiers:
         }
         free(d);
         return NULL;
+    }
+
+    /* Capture declaration-order default xfb_buffer / stream on out decls so
+     * subsequent `layout(xfb_buffer=N) out;` or `layout(stream=N) out;` does
+     * not retroactively rewrite earlier outputs. */
+    if ((d->qualifiers & MGL_AST_Q_OUT) && !p->in_struct && p->tu) {
+        if (d->layout_xfb_buffer < 0 && p->tu->default_xfb_buffer >= 0) {
+            d->layout_xfb_buffer = p->tu->default_xfb_buffer;
+        }
+        if (d->layout_stream < 0 && p->tu->layout_stream >= 0) {
+            d->layout_stream = p->tu->layout_stream;
+        }
     }
 
     /* GLSL 4.60 §4.8.1: invariant re-qualification declarations:
@@ -4236,6 +4254,10 @@ more_qualifiers:
             *nd = *tail;
             nd->next_declarator = NULL;
             nd->type_shared = 1;       /* type owned by the first node */
+            if (tail->layout_xfb_offset >= 0 || tail->layout_xfb_offset_auto) {
+                nd->layout_xfb_offset = -1;
+                nd->layout_xfb_offset_auto = 1u;
+            }
             nd->name = NULL;
             nd->array_dims = NULL;
             nd->array_count = 0;

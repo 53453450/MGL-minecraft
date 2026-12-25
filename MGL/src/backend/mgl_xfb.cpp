@@ -911,6 +911,8 @@ extern "C" int mglXfbRunVsOnlyDrawElements(GLMContext ctx, GLenum mode,
     uint32_t maxIndex = 0u;
     bool sawAnyVertex = false;
     bool sawRestart = false;
+    std::vector<uint32_t> live_indices;
+    live_indices.reserve((size_t)count);
     for (GLsizei i = 0; i < count; i++) {
         uint32_t idx = 0u;
         if (!mglXfbReadDrawIndex(indexBytes, indexType, (uint32_t)i, &idx)) {
@@ -927,6 +929,7 @@ extern "C" int mglXfbRunVsOnlyDrawElements(GLMContext ctx, GLenum mode,
             free(draw_to_record);
             return 0;
         }
+        live_indices.push_back(idx);
         draw_to_record[i] = (uint32_t)attrib;
         if (!sawAnyVertex || (uint32_t)attrib > maxIndex) {
             maxIndex = (uint32_t)attrib;
@@ -960,18 +963,22 @@ extern "C" int mglXfbRunVsOnlyDrawElements(GLMContext ctx, GLenum mode,
             }
             runStart = runEnd;
         }
-        if (totalPrims == 0u || !sawAnyVertex) {
+        if (totalPrims == 0u || !sawAnyVertex || live_indices.empty()) {
             free(draw_to_record);
             return 1;
         }
         uint64_t captureOffset = 0u;
-        void *capture = (baseVertex == 0 && ops->capture_vs_positions)
-            ? ops->capture_vs_positions(
+        void *capture = nullptr;
+        if (baseVertex == 0 && ops->capture_vs_positions) {
+            capture = ops->capture_vs_positions(
                 ops->renderer, ctx, 0, (GLsizei)(maxIndex + 1u),
-                instanceCount, baseInstance, &captureOffset)
-            : ops->capture_vs_indexed(
-                ops->renderer, ctx, index_mtl, indexType, index_offset, count,
-                baseVertex, instanceCount, baseInstance, maxIndex, &captureOffset);
+                instanceCount, baseInstance, &captureOffset);
+        } else if (ops->capture_vs_filtered_indices) {
+            capture = ops->capture_vs_filtered_indices(
+                ops->renderer, ctx, live_indices.data(),
+                (uint32_t)live_indices.size(), baseVertex,
+                instanceCount, baseInstance, maxIndex, &captureOffset);
+        }
         if (!capture) {
             free(draw_to_record);
             return 0;

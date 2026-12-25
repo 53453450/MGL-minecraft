@@ -3087,4 +3087,23 @@ TEST(Metallib, NoFragDepthHelperWriteVisibleInMain) {
     EXPECT_NE(ir.find("2.500000e-01"), std::string::npos) << ir;
 }
 
+TEST(Metallib, GsStream1StoresPointSize) {
+    static const char *kGS =
+        "#version 460 core\n"
+        "layout(triangles) in;\n"
+        "layout(points, max_vertices=1) out;\n"
+        "layout(stream=1) out gl_PerVertex { vec4 gl_Position; float gl_PointSize; };\n"
+        "void main() {\n"
+        "    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);\n"
+        "    gl_PointSize = 7.0;\n"
+        "    EmitStreamVertex(1);\n"
+        "    EndStreamPrimitive(1);\n"
+        "}\n";
+    CompileResult r = compile(kGS, MGL_STAGE_GEOMETRY);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_NE(ir.find("7.000000e+00"), std::string::npos) << ir;
+}
+
 }  // namespace

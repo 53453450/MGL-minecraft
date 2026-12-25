@@ -153,8 +153,11 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
      * between TES and FS, and cannot feed transform feedback.  Force the
      * compute expansion path for triangles/quads (same as isolines /
      * point_mode) whenever either follows. */
+    const bool has_xfb_intent =
+        (pptr->api_transform_feedback_varying_count > 0 ||
+         pptr->transform_feedback_varying_count > 0);
     if (stage == _TESS_EVALUATION_SHADER &&
-        (pptr->transform_feedback_varying_count > 0 ||
+        (has_xfb_intent ||
          pptr->shader_slots[_GEOMETRY_SHADER])) {
         plan.air_flags |= MGL_AIR_COMPILE_FORCE_TES_COMPUTE;
     }
@@ -173,7 +176,7 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
      * parsed TU (mgl_air_backend.cpp isTESVertex), so the two conditions
      * that are only known post-parse stay owned by codegen. */
     if (stage == _TESS_EVALUATION_SHADER &&
-        pptr->transform_feedback_varying_count == 0 &&
+        !has_xfb_intent &&
         !pptr->shader_slots[_GEOMETRY_SHADER] &&
         mgl_env_flag_enabled_default_on("MGL_TES_VERTEX_RENDER")) {
         plan.air_flags |= MGL_AIR_COMPILE_TES_VERTEX;
@@ -661,7 +664,7 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
         pptr->tess_eval_render_vertex =
             ((pptr->tess_gen_mode == GL_ISOLINES ||
               pptr->tess_gen_point_mode) &&
-             pptr->transform_feedback_varying_count == 0 &&
+             !has_xfb_intent &&
              !pptr->shader_slots[_GEOMETRY_SHADER] &&
              mgl_env_flag_enabled_default_on("MGL_TES_VERTEX_RENDER"))
                 ? GL_TRUE : GL_FALSE;
@@ -676,7 +679,7 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
         pptr->tess_eval_compute =
             ((pptr->tess_gen_mode == GL_ISOLINES ||
               pptr->tess_gen_point_mode ||
-              pptr->transform_feedback_varying_count > 0 ||
+              has_xfb_intent ||
               pptr->shader_slots[_GEOMETRY_SHADER] ||
               stage_info.uses_tess_level))
                 ? GL_TRUE : GL_FALSE;

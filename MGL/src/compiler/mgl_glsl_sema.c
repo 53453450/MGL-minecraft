@@ -109,6 +109,8 @@ typedef struct Sema {
     /* Non-owning: active function return type and name while analyzing a body. */
     MGLIRType *cur_ret_type;
     const char *current_fn_name;
+    /* Running byte offset for comma-separated declarators sharing xfb_offset. */
+    int32_t comma_next_xfb_off;
     /* `x[i]` sub-arrays of arrays of arrays not yet consumed by an
      * enclosing index; expanded to array constructors after analysis. */
     struct AoaPartial *aoa_partials;
@@ -6440,6 +6442,78 @@ static int ir_type_contains_double(const MGLIRType *t)
     return 0;
 }
 
+static void sema_xfb_type_size_align(const MGLIRType *t,
+                                     uint32_t *size_out,
+                                     uint32_t *align_out)
+{
+    uint32_t sz = 0u;
+    uint32_t al = 4u;
+    if (!t) {
+        if (size_out) *size_out = 0u;
+        if (align_out) *align_out = 4u;
+        return;
+    }
+    switch (t->kind) {
+    case MGLIR_TYPE_SCALAR:
+        if (t->scalar == MGLIR_SCALAR_DOUBLE ||
+            t->scalar == MGLIR_SCALAR_INT64 ||
+            t->scalar == MGLIR_SCALAR_UINT64) {
+            sz = 8u;
+            al = 8u;
+        } else {
+            sz = 4u;
+            al = 4u;
+        }
+        break;
+    case MGLIR_TYPE_VECTOR:
+        if (t->scalar == MGLIR_SCALAR_DOUBLE ||
+            t->scalar == MGLIR_SCALAR_INT64 ||
+            t->scalar == MGLIR_SCALAR_UINT64) {
+            sz = (uint32_t)t->cols * 8u;
+            al = 8u;
+        } else {
+            sz = (uint32_t)t->cols * 4u;
+            al = 4u;
+        }
+        break;
+    case MGLIR_TYPE_MATRIX:
+        if (t->scalar == MGLIR_SCALAR_DOUBLE ||
+            t->scalar == MGLIR_SCALAR_INT64 ||
+            t->scalar == MGLIR_SCALAR_UINT64) {
+            sz = (uint32_t)t->cols * (uint32_t)t->rows * 8u;
+            al = 8u;
+        } else {
+            sz = (uint32_t)t->cols * (uint32_t)t->rows * 4u;
+            al = 4u;
+        }
+        break;
+    case MGLIR_TYPE_ARRAY: {
+        uint32_t esz = 0u, eal = 4u;
+        sema_xfb_type_size_align(t->elem_type, &esz, &eal);
+        sz = esz * t->array_size;
+        al = eal;
+        break;
+    }
+    case MGLIR_TYPE_STRUCT: {
+        uint32_t cur = 0u;
+        for (uint32_t m = 0u; m < t->member_count; m++) {
+            uint32_t msz = 0u, mal = 4u;
+            sema_xfb_type_size_align(t->members[m], &msz, &mal);
+            if (mal > al) al = mal;
+            cur = ((cur + mal - 1u) / mal) * mal + msz;
+        }
+        sz = cur;
+        break;
+    }
+    default:
+        sz = 4u;
+        al = 4u;
+        break;
+    }
+    if (size_out) *size_out = sz;
+    if (align_out) *align_out = al;
+}
+
 static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
 {
     /* GLSL 4.60 §4.4.5: `layout(row_major) buffer;` / `uniform;` sets the
@@ -7045,24 +7119,34 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
                                   ? (uint32_t)d->layout_component
                                   : 0u;
             isym->stream = d->layout_stream;
-            if (d->layout_xfb_offset >= 0) {
-                int32_t xb = d->layout_xfb_buffer >= 0
-                    ? d->layout_xfb_buffer
-                    : (s->tu && s->tu->default_xfb_buffer >= 0
-                           ? s->tu->default_xfb_buffer
-                           : 0);
-                int32_t xs = d->layout_xfb_stride >= 0
-                    ? d->layout_xfb_stride
-                    : (s->tu && xb >= 0 && xb < 4
-                           ? s->tu->default_xfb_stride[xb]
-                           : -1);
-                isym->xfb_buffer = xb;
-                isym->xfb_offset = d->layout_xfb_offset;
-                isym->xfb_stride = xs;
-            } else {
-                isym->xfb_buffer = -1;
-                isym->xfb_offset = -1;
-                isym->xfb_stride = -1;
+            {
+                int32_t xfb_off = d->layout_xfb_offset;
+                if (xfb_off < 0 && d->layout_xfb_offset_auto &&
+                    s->comma_next_xfb_off >= 0) {
+                    uint32_t xsz = 0u, xal = 4u;
+                    sema_xfb_type_size_align(t, &xsz, &xal);
+                    xfb_off = (int32_t)((((uint32_t)s->comma_next_xfb_off + xal - 1u) / xal) * xal);
+                }
+                if (xfb_off >= 0) {
+                    uint32_t xsz = 0u, xal = 4u;
+                    sema_xfb_type_size_align(t, &xsz, &xal);
+                    int32_t xb = d->layout_xfb_buffer >= 0
+                        ? d->layout_xfb_buffer
+                        : 0;
+                    int32_t xs = d->layout_xfb_stride >= 0
+                        ? d->layout_xfb_stride
+                        : (s->tu && xb >= 0 && xb < 4
+                               ? s->tu->default_xfb_stride[xb]
+                               : -1);
+                    isym->xfb_buffer = xb;
+                    isym->xfb_offset = xfb_off;
+                    isym->xfb_stride = xs;
+                    s->comma_next_xfb_off = xfb_off + (int32_t)xsz;
+                } else {
+                    isym->xfb_buffer = -1;
+                    isym->xfb_offset = -1;
+                    isym->xfb_stride = -1;
+                }
             }
             /* Interface blocks (`uniform Block { ... }`) vs struct
              * uniforms (`struct S{...}; uniform S s` or the inline
@@ -7152,6 +7236,8 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
                 return;
             }
             int64_t next_loc = d->layout_location;
+            int32_t block_next_xfb_off =
+                (d->qualifiers & MGL_AST_Q_OUT) ? d->layout_xfb_offset : -1;
             for (uint32_t m = 0; m < bt->member_count; m++) {
                 MGLIRSymbol *ms = (MGLIRSymbol *)calloc(1, sizeof(*ms));
                 if (!ms) break;
@@ -7231,28 +7317,37 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
                 ms->stream = (mdecl && mdecl->layout_stream >= 0)
                                  ? mdecl->layout_stream
                                  : d->layout_stream;
-                if (mdecl && mdecl->layout_xfb_offset >= 0) {
-                    int32_t xb = mdecl->layout_xfb_buffer >= 0
-                        ? mdecl->layout_xfb_buffer
-                        : (d->layout_xfb_buffer >= 0
-                               ? d->layout_xfb_buffer
-                               : (s->tu && s->tu->default_xfb_buffer >= 0
-                                      ? s->tu->default_xfb_buffer
-                                      : 0));
-                    int32_t xs = mdecl->layout_xfb_stride >= 0
-                        ? mdecl->layout_xfb_stride
-                        : (d->layout_xfb_stride >= 0
-                               ? d->layout_xfb_stride
-                               : (s->tu && xb >= 0 && xb < 4
-                                      ? s->tu->default_xfb_stride[xb]
-                                      : -1));
-                    ms->xfb_buffer = xb;
-                    ms->xfb_offset = mdecl->layout_xfb_offset;
-                    ms->xfb_stride = xs;
-                } else {
-                    ms->xfb_buffer = -1;
-                    ms->xfb_offset = -1;
-                    ms->xfb_stride = -1;
+                {
+                    uint32_t msz = 0u, mal = 4u;
+                    sema_xfb_type_size_align(ms->type, &msz, &mal);
+                    int32_t m_xfb_off = -1;
+                    if (mdecl && mdecl->layout_xfb_offset >= 0) {
+                        m_xfb_off = mdecl->layout_xfb_offset;
+                    } else if (block_next_xfb_off >= 0) {
+                        m_xfb_off = (int32_t)((((uint32_t)block_next_xfb_off + mal - 1u) / mal) * mal);
+                    }
+                    if (m_xfb_off >= 0) {
+                        int32_t xb = (mdecl && mdecl->layout_xfb_buffer >= 0)
+                            ? mdecl->layout_xfb_buffer
+                            : (d->layout_xfb_buffer >= 0
+                                   ? d->layout_xfb_buffer
+                                   : 0);
+                        int32_t xs = (mdecl && mdecl->layout_xfb_stride >= 0)
+                            ? mdecl->layout_xfb_stride
+                            : (d->layout_xfb_stride >= 0
+                                   ? d->layout_xfb_stride
+                                   : (s->tu && xb >= 0 && xb < 4
+                                          ? s->tu->default_xfb_stride[xb]
+                                          : -1));
+                        ms->xfb_buffer = xb;
+                        ms->xfb_offset = m_xfb_off;
+                        ms->xfb_stride = xs;
+                        block_next_xfb_off = m_xfb_off + (int32_t)msz;
+                    } else {
+                        ms->xfb_buffer = -1;
+                        ms->xfb_offset = -1;
+                        ms->xfb_stride = -1;
+                    }
                 }
                 ms->offset = bt->member_offsets ? bt->member_offsets[m]
                                                 : UINT32_MAX;
@@ -7360,6 +7455,8 @@ static void analyze_decl(Sema *s, SymTab *tab, const MGLDecl *d, int global)
     }
     /* Comma-separated declarators (`uniform int a, b;`): every node is a
      * distinct symbol sharing the first node's type spec. */
+    int32_t saved_comma_xfb = s->comma_next_xfb_off;
+    s->comma_next_xfb_off = -1;
     for (const MGLDecl *cur = d; cur; cur = cur->next_declarator) {
         if (!cur->type && (cur->qualifiers & MGL_AST_Q_INVARIANT) &&
             cur->name) {
@@ -7368,6 +7465,7 @@ static void analyze_decl(Sema *s, SymTab *tab, const MGLDecl *d, int global)
         }
         analyze_variable(s, tab, cur, global);
     }
+    s->comma_next_xfb_off = saved_comma_xfb;
 }
 
 /* ------------------------------------------------------------------ */

@@ -2102,6 +2102,46 @@ static void test_batch2_sema(void)
                        "}\n",
                        MGL_STAGE_VERTEX),
           "_mglClipVertex + gl_ClipDistance rejected in VS");
+
+    /* Wave 2B: declaration-order xfb_buffer/stream, block-level & comma xfb_offset. */
+    {
+        analyze_ex("#version 460 core\n"
+                   "layout(xfb_buffer=0) out;\n"
+                   "layout(xfb_offset=0) out float a;\n"
+                   "layout(xfb_buffer=1) out;\n"
+                   "layout(xfb_offset=0) out float b;\n"
+                   "layout(xfb_offset=0) out OutBlk { vec4 v; float f; };\n"
+                   "layout(xfb_offset=0) out float cx, cy;\n"
+                   "void main() { a = 1.0; b = 2.0; v = vec4(0.0); f = 3.0; cx = 4.0; cy = 5.0; gl_Position = vec4(0.0); }\n",
+                   MGL_STAGE_VERTEX, &module, &errors, &error_count);
+        CHECK(error_count == 0, "wave2b xfb layout shader clean");
+        MGLIRSymbol *sa = find_sym("a"), *sb = find_sym("b");
+        MGLIRSymbol *sv = find_sym("v"), *sf = find_sym("f");
+        MGLIRSymbol *scx = find_sym("cx"), *scy = find_sym("cy");
+        CHECK(sa && sa->xfb_buffer == 0 && sa->xfb_offset == 0,
+              "first default xfb_buffer=0 preserved");
+        CHECK(sb && sb->xfb_buffer == 1 && sb->xfb_offset == 0,
+              "second default xfb_buffer=1 applied");
+        CHECK(sv && sv->xfb_offset == 0 && sf && sf->xfb_offset == 16,
+              "block-level xfb_offset propagates to members");
+        CHECK(scx && scx->xfb_offset == 0 && scy && scy->xfb_offset == 4,
+              "comma-separated xfb_offset auto-advances");
+        teardown();
+    }
+    {
+        analyze_ex("#version 460 core\n"
+                   "layout(triangles) in;\n"
+                   "layout(points, max_vertices=1) out;\n"
+                   "layout(stream=1) out;\n"
+                   "out float s1;\n"
+                   "void main() { s1 = 1.0; gl_Position = vec4(0.0); EmitStreamVertex(1); }\n",
+                   MGL_STAGE_GEOMETRY, &module, &errors, &error_count);
+        CHECK(error_count == 0, "global layout(stream=1) out clean");
+        MGLIRSymbol *ss1 = find_sym("s1");
+        CHECK(ss1 && ss1->stream == 1,
+              "global layout(stream=1) applies to subsequent GS outputs");
+        teardown();
+    }
 }
 
 int main(void)

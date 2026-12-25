@@ -8602,25 +8602,27 @@ bool mglRenderInterleaveVertexBindings(
 #endif
 }
 
-void* mglRenderRunVsCapture(void* vs_program,
-                              uint32_t variant_kind,
-                              const void* vtx_block,
-                              const void* res_block,
-                              const void* uni_block,
-                              const void* prog_block,
-                              uint64_t capture_size,
-                              const void* slot29_params,
-                              uint32_t slot29_bytes,
-                              uint32_t indexed,
-                              uint32_t first,
-                              uint32_t count,
-                              uint32_t index_type,
-                              uint64_t index_offset,
-                              int32_t base_vertex,
-                              uint32_t instances,
-                              uint32_t base_instance,
-                              uint32_t draw_id,
-                              uint32_t wait_for_cpu) {
+void* mglRenderRunVsCaptureWithIndices(void* vs_program,
+                                        uint32_t variant_kind,
+                                        const void* vtx_block,
+                                        const void* res_block,
+                                        const void* uni_block,
+                                        const void* prog_block,
+                                        uint64_t capture_size,
+                                        const void* slot29_params,
+                                        uint32_t slot29_bytes,
+                                        uint32_t indexed,
+                                        uint32_t first,
+                                        uint32_t count,
+                                        uint32_t index_type,
+                                        uint64_t index_offset,
+                                        int32_t base_vertex,
+                                        uint32_t instances,
+                                        uint32_t base_instance,
+                                        uint32_t draw_id,
+                                        uint32_t wait_for_cpu,
+                                        const uint32_t* override_indices,
+                                        uint32_t override_index_count) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     if (!vs_program || !vtx_block || capture_size == 0u || count == 0u ||
         instances == 0u || !slot29_params || slot29_bytes == 0u) {
@@ -8673,39 +8675,57 @@ void* mglRenderRunVsCapture(void* vs_program,
     MTL::Buffer* widened_ibo = nullptr;
     uint32_t mtl_idx_type = 0u; /* UInt16 */
     uint64_t draw_idx_off = index_offset;
+    uint32_t draw_count = count;
     if (indexed) {
-        if (vtx->element_buffer_id == MGL_RESOURCE_ID_INVALID) {
-            capture->release();
-            return nullptr;
-        }
-        ibo_mtl = static_cast<MTL::Buffer*>(
-            mglResourceTableGetObject(res_tbl, vtx->element_buffer_id));
-        if (!ibo_mtl) {
-            capture->release();
-            return nullptr;
-        }
-        if (index_type == 0x1401u /* GL_UNSIGNED_BYTE */) {
-            const uint8_t* src_b = static_cast<const uint8_t*>(ibo_mtl->contents());
-            if (!src_b || index_offset + count > ibo_mtl->length()) {
-                capture->release();
-                return nullptr;
-            }
-            widened_ibo = r.device->newBuffer(static_cast<NS::UInteger>(count) * 2u,
-                                              MTL::ResourceStorageModeShared);
+        if (override_indices && override_index_count > 0u) {
+            widened_ibo = r.device->newBuffer(
+                static_cast<NS::UInteger>(override_index_count) * sizeof(uint32_t),
+                MTL::ResourceStorageModeShared);
             if (!widened_ibo || !widened_ibo->contents()) {
                 if (widened_ibo) widened_ibo->release();
                 capture->release();
                 return nullptr;
             }
-            auto* dst16 = static_cast<uint16_t*>(widened_ibo->contents());
-            for (uint32_t i = 0u; i < count; ++i) dst16[i] = src_b[index_offset + i];
+            std::memcpy(widened_ibo->contents(), override_indices,
+                        static_cast<size_t>(override_index_count) * sizeof(uint32_t));
             ibo_mtl = widened_ibo;
             draw_idx_off = 0u;
-            mtl_idx_type = 0u;
-        } else if (index_type == 0x1405u /* GL_UNSIGNED_INT */) {
-            mtl_idx_type = 1u;
+            mtl_idx_type = 1u; /* UInt32 */
+            draw_count = override_index_count;
         } else {
-            mtl_idx_type = 0u;
+            if (vtx->element_buffer_id == MGL_RESOURCE_ID_INVALID) {
+                capture->release();
+                return nullptr;
+            }
+            ibo_mtl = static_cast<MTL::Buffer*>(
+                mglResourceTableGetObject(res_tbl, vtx->element_buffer_id));
+            if (!ibo_mtl) {
+                capture->release();
+                return nullptr;
+            }
+            if (index_type == 0x1401u /* GL_UNSIGNED_BYTE */) {
+                const uint8_t* src_b = static_cast<const uint8_t*>(ibo_mtl->contents());
+                if (!src_b || index_offset + count > ibo_mtl->length()) {
+                    capture->release();
+                    return nullptr;
+                }
+                widened_ibo = r.device->newBuffer(static_cast<NS::UInteger>(count) * 2u,
+                                                  MTL::ResourceStorageModeShared);
+                if (!widened_ibo || !widened_ibo->contents()) {
+                    if (widened_ibo) widened_ibo->release();
+                    capture->release();
+                    return nullptr;
+                }
+                auto* dst16 = static_cast<uint16_t*>(widened_ibo->contents());
+                for (uint32_t i = 0u; i < count; ++i) dst16[i] = src_b[index_offset + i];
+                ibo_mtl = widened_ibo;
+                draw_idx_off = 0u;
+                mtl_idx_type = 0u;
+            } else if (index_type == 0x1405u /* GL_UNSIGNED_INT */) {
+                mtl_idx_type = 1u;
+            } else {
+                mtl_idx_type = 0u;
+            }
         }
     }
 
@@ -8841,7 +8861,7 @@ void* mglRenderRunVsCapture(void* vs_program,
         mglEncoderShadowDrawPrimitives(&cshadow, 0u /* Point */, first, count,
                                        instances, base_instance);
     } else {
-        mglEncoderShadowDrawIndexedPrimitives(&cshadow, 0u /* Point */, count,
+        mglEncoderShadowDrawIndexedPrimitives(&cshadow, 0u /* Point */, draw_count,
                                               mtl_idx_type, ibo_mtl,
                                               draw_idx_off, instances,
                                               base_vertex, base_instance);
@@ -8874,9 +8894,36 @@ void* mglRenderRunVsCapture(void* vs_program,
     (void)uni_block; (void)prog_block; (void)capture_size; (void)slot29_params;
     (void)slot29_bytes; (void)indexed; (void)first; (void)count;
     (void)index_type; (void)index_offset; (void)base_vertex;
-    (void)instances; (void)base_instance; (void)wait_for_cpu;
+    (void)instances; (void)base_instance; (void)draw_id; (void)wait_for_cpu;
+    (void)override_indices; (void)override_index_count;
     return nullptr;
 #endif
+}
+
+void* mglRenderRunVsCapture(void* vs_program,
+                              uint32_t variant_kind,
+                              const void* vtx_block,
+                              const void* res_block,
+                              const void* uni_block,
+                              const void* prog_block,
+                              uint64_t capture_size,
+                              const void* slot29_params,
+                              uint32_t slot29_bytes,
+                              uint32_t indexed,
+                              uint32_t first,
+                              uint32_t count,
+                              uint32_t index_type,
+                              uint64_t index_offset,
+                              int32_t base_vertex,
+                              uint32_t instances,
+                              uint32_t base_instance,
+                              uint32_t draw_id,
+                              uint32_t wait_for_cpu) {
+    return mglRenderRunVsCaptureWithIndices(
+        vs_program, variant_kind, vtx_block, res_block, uni_block, prog_block,
+        capture_size, slot29_params, slot29_bytes, indexed, first, count,
+        index_type, index_offset, base_vertex, instances, base_instance,
+        draw_id, wait_for_cpu, nullptr, 0u);
 }
 
 int mglRenderPrepareCullCapture(void* vs_program,

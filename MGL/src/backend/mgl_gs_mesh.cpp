@@ -772,7 +772,7 @@ extern "C" int mglRenderExecuteGeneralGs(
             capPlan.capture_size, capPlan.params, static_cast<uint32_t>(sizeof(capPlan.params)),
             indexed, capFirst, static_cast<uint32_t>(count),
             index_type, index_offset, base_vertex,
-            instances, base_instance, 0u, 0u /* GPU FIFO on r.packetQueue */);
+            instances, base_instance, blocks->draw_id, 0u /* GPU FIFO on r.packetQueue */);
         if (!capRaw) {
             if (trace) std::fprintf(stderr, "[GS_MESH] fail: capRaw=NULL\n");
             return 1;

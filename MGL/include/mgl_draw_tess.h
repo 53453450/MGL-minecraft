@@ -134,6 +134,14 @@ typedef struct MGLXfbVsDrawHostOps {
                                 GLsizei count, GLint baseVertex,
                                 GLsizei instanceCount, GLuint baseInstance,
                                 uint32_t maxIndex, uint64_t *out_offset);
+    void *(*capture_vs_filtered_indices)(void *renderer, GLMContext ctx,
+                                         const uint32_t *indices,
+                                         uint32_t index_count,
+                                         GLint baseVertex,
+                                         GLsizei instanceCount,
+                                         GLuint baseInstance,
+                                         uint32_t maxIndex,
+                                         uint64_t *out_offset);
     void (*mark_cb_has_work)(void *renderer);
     void (*flush_command_buffer)(void *renderer, int wait);
     void *(*buffer_contents)(void *buffer);

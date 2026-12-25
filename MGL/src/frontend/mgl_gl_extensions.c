@@ -8726,24 +8726,19 @@ void mglTransformFeedbackVaryings(GLMContext ctx, GLuint program, GLsizei count,
 		}
 	}
 
-	pptr->transform_feedback_varying_count = count;
-	pptr->transform_feedback_buffer_mode = bufferMode;
-	pptr->transform_feedback_layout_valid = GL_FALSE;
-	pptr->transform_feedback_layout_buffer_count = 0u;
-	pptr->transform_feedback_layout_component_count = 0u;
-	bzero(pptr->transform_feedback_layout,
-	      sizeof(pptr->transform_feedback_layout));
+	pptr->api_transform_feedback_varying_count = count;
+	pptr->api_transform_feedback_buffer_mode = bufferMode;
 	for (GLsizei i = 0; i < count; i++) {
-		pptr->transform_feedback_varying_names[i][0] = '\0';
+		pptr->api_transform_feedback_varying_names[i][0] = '\0';
 		if (varyings && varyings[i]) {
-			strncpy(pptr->transform_feedback_varying_names[i],
+			strncpy(pptr->api_transform_feedback_varying_names[i],
 			        varyings[i],
-			        sizeof(pptr->transform_feedback_varying_names[i]) - 1);
-			pptr->transform_feedback_varying_names[i][sizeof(pptr->transform_feedback_varying_names[i]) - 1] = '\0';
+			        sizeof(pptr->api_transform_feedback_varying_names[i]) - 1);
+			pptr->api_transform_feedback_varying_names[i][sizeof(pptr->api_transform_feedback_varying_names[i]) - 1] = '\0';
 		}
 	}
 	for (GLsizei i = count; i < (GLsizei)MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS; i++) {
-		pptr->transform_feedback_varying_names[i][0] = '\0';
+		pptr->api_transform_feedback_varying_names[i][0] = '\0';
 	}
 	pptr->dirty_bits |= MGL_PROGRAM_DIRTY_BIT;
 }

@@ -289,6 +289,28 @@ void *mglRenderGetResourceHandle(uint32_t resource_id);
 /* Run a VS vertex-capture pass (MGL_VARIANT_TESS_CAPTURE or MGL_VARIANT_CULL_CAPTURE)
  * directly on the v2 command queue using the synced v2 frontend state blocks.
  * Returns a retained Shared Metal buffer on success (NULL on failure). */
+void *mglRenderRunVsCaptureWithIndices(void *vs_program,
+                                         uint32_t variant_kind,
+                                         const void *vtx_block,
+                                         const void *res_block,
+                                         const void *uni_block,
+                                         const void *prog_block,
+                                         uint64_t capture_size,
+                                         const void *slot29_params,
+                                         uint32_t slot29_bytes,
+                                         uint32_t indexed,
+                                         uint32_t first,
+                                         uint32_t count,
+                                         uint32_t index_type,
+                                         uint64_t index_offset,
+                                         int32_t base_vertex,
+                                         uint32_t instances,
+                                         uint32_t base_instance,
+                                         uint32_t draw_id,
+                                         uint32_t wait_for_cpu,
+                                         const uint32_t *override_indices,
+                                         uint32_t override_index_count);
+
 void *mglRenderRunVsCapture(void *vs_program,
                               uint32_t variant_kind,
                               const void *vtx_block,
@@ -457,6 +479,7 @@ typedef struct MGLExpansionBlocks {
     const void *depth_stencil;
     const void *viewport;
     const void *misc;
+    uint32_t draw_id;
 } MGLExpansionBlocks;
 
 /* Execute a general Geometry Shader draw (AIR 2.9 Metal Mesh Shader + optional

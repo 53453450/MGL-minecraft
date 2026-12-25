@@ -361,6 +361,7 @@ struct MGLDecl {
     int32_t  layout_stream;         /* GS output stream, -1 if unspecified (0) */
     int32_t  layout_xfb_buffer;     /* XFB buffer index, -1 if unspecified */
     int32_t  layout_xfb_offset;     /* XFB byte offset, -1 if unspecified */
+    uint8_t  layout_xfb_offset_auto;/* comma-decl continuation of xfb_offset */
     int32_t  layout_xfb_stride;     /* XFB byte stride, -1 if unspecified */
     int32_t  layout_local_size_x;   /* CS: layout(local_size_x=N), -1 absent */
     int32_t  layout_local_size_y;

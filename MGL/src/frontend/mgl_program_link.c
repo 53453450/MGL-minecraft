@@ -121,6 +121,14 @@ typedef struct MGLSavedLinkExecutable {
     uint8_t sampler_location_bitmap_valid;
     uint32_t sampled_texture_unit_mask[4];
     uint8_t sampled_texture_unit_mask_valid;
+    GLsizei transform_feedback_varying_count;
+    GLenum transform_feedback_buffer_mode;
+    char transform_feedback_varying_names[MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS][96];
+    MGLTransformFeedbackVaryingPlan transform_feedback_layout[MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS];
+    GLuint transform_feedback_layout_buffer_count;
+    GLuint transform_feedback_layout_component_count;
+    GLuint transform_feedback_explicit_stride[MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS];
+    GLboolean transform_feedback_layout_valid;
 } MGLSavedLinkExecutable;
 
 static void mglCaptureLinkExecutable(Program *pptr, MGLSavedLinkExecutable *out)
@@ -179,6 +187,17 @@ static void mglCaptureLinkExecutable(Program *pptr, MGLSavedLinkExecutable *out)
     memcpy(out->sampled_texture_unit_mask, pptr->sampled_texture_unit_mask,
            sizeof(out->sampled_texture_unit_mask));
     out->sampled_texture_unit_mask_valid = pptr->sampled_texture_unit_mask_valid;
+    out->transform_feedback_varying_count = pptr->transform_feedback_varying_count;
+    out->transform_feedback_buffer_mode = pptr->transform_feedback_buffer_mode;
+    memcpy(out->transform_feedback_varying_names, pptr->transform_feedback_varying_names,
+           sizeof(out->transform_feedback_varying_names));
+    memcpy(out->transform_feedback_layout, pptr->transform_feedback_layout,
+           sizeof(out->transform_feedback_layout));
+    out->transform_feedback_layout_buffer_count = pptr->transform_feedback_layout_buffer_count;
+    out->transform_feedback_layout_component_count = pptr->transform_feedback_layout_component_count;
+    memcpy(out->transform_feedback_explicit_stride, pptr->transform_feedback_explicit_stride,
+           sizeof(out->transform_feedback_explicit_stride));
+    out->transform_feedback_layout_valid = pptr->transform_feedback_layout_valid;
 
     memset(pptr->modules, 0, sizeof(pptr->modules));
     mglRenderProgramClearModuleBackends(pptr);
@@ -259,6 +278,17 @@ static void mglRestoreSavedLinkExecutable(Program *pptr, MGLSavedLinkExecutable 
     memcpy(pptr->sampled_texture_unit_mask, saved->sampled_texture_unit_mask,
            sizeof(pptr->sampled_texture_unit_mask));
     pptr->sampled_texture_unit_mask_valid = saved->sampled_texture_unit_mask_valid;
+    pptr->transform_feedback_varying_count = saved->transform_feedback_varying_count;
+    pptr->transform_feedback_buffer_mode = saved->transform_feedback_buffer_mode;
+    memcpy(pptr->transform_feedback_varying_names, saved->transform_feedback_varying_names,
+           sizeof(pptr->transform_feedback_varying_names));
+    memcpy(pptr->transform_feedback_layout, saved->transform_feedback_layout,
+           sizeof(pptr->transform_feedback_layout));
+    pptr->transform_feedback_layout_buffer_count = saved->transform_feedback_layout_buffer_count;
+    pptr->transform_feedback_layout_component_count = saved->transform_feedback_layout_component_count;
+    memcpy(pptr->transform_feedback_explicit_stride, saved->transform_feedback_explicit_stride,
+           sizeof(pptr->transform_feedback_explicit_stride));
+    pptr->transform_feedback_layout_valid = saved->transform_feedback_layout_valid;
     memset(saved, 0, sizeof(*saved));
     /* Failed relink keeps the prior executable for currently-bound draw
      * (GL 4.6 glLinkProgram), but LINK_STATUS must stay FALSE. */
@@ -341,6 +371,28 @@ static void mglSeedLegacyMatrixIdentity(GLMContext ctx, Program *pptr)
     (ctx->state.program_name) = prev_name;
 }
 
+static bool mglXfbGlTypeIsDouble(GLuint gl_type)
+{
+    switch (gl_type) {
+    case GL_DOUBLE:
+    case GL_DOUBLE_VEC2:
+    case GL_DOUBLE_VEC3:
+    case GL_DOUBLE_VEC4:
+    case GL_DOUBLE_MAT2:
+    case GL_DOUBLE_MAT3:
+    case GL_DOUBLE_MAT4:
+    case GL_DOUBLE_MAT2x3:
+    case GL_DOUBLE_MAT2x4:
+    case GL_DOUBLE_MAT3x2:
+    case GL_DOUBLE_MAT3x4:
+    case GL_DOUBLE_MAT4x2:
+    case GL_DOUBLE_MAT4x3:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static bool mglValidateTransformFeedbackVaryings(GLMContext ctx, Program *pptr)
 {
     if (!pptr)
@@ -353,6 +405,10 @@ static bool mglValidateTransformFeedbackVaryings(GLMContext ctx, Program *pptr)
     pptr->transform_feedback_layout_buffer_count = 0u;
     pptr->transform_feedback_layout_component_count = 0u;
     pptr->transform_feedback_layout_valid = GL_FALSE;
+    pptr->transform_feedback_varying_count = 0;
+    pptr->transform_feedback_buffer_mode = GL_INTERLEAVED_ATTRIBS;
+    memset(pptr->transform_feedback_varying_names, 0,
+           sizeof(pptr->transform_feedback_varying_names));
 
     /* Determine the last active stage before fragment (the stage that
      * provides transform feedback outputs).  GL desktop also allows
@@ -367,80 +423,6 @@ static bool mglValidateTransformFeedbackVaryings(GLMContext ctx, Program *pptr)
     else if (pptr->attached_shader_mask & VERTEX_SHADER_MASK_BIT)
         feedback_stage = _VERTEX_SHADER;
 
-    if (pptr->transform_feedback_varying_count <= 0) {
-        /* GLSL 4.60 §4.4.2 / GL 4.6 §11.1.2.1: layout(xfb_offset=N) on
-         * outputs defines transform feedback capture even without
-         * glTransformFeedbackVaryings(). */
-        if (feedback_stage >= 0) {
-            const MGLShaderResourceList *outs =
-                &pptr->shader_resources_list[feedback_stage][_STAGE_OUTPUT_RES];
-            const MGLShaderResource *xfb_res[MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS];
-            GLsizei xfb_count = 0;
-            for (GLuint ri = 0u; ri < outs->count; ri++) {
-                const MGLShaderResource *res = &outs->list[ri];
-                if (res->xfb_offset >= 0 && res->name && res->name[0] &&
-                    xfb_count < MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS) {
-                    xfb_res[xfb_count++] = res;
-                }
-            }
-            if (xfb_count > 0) {
-                /* Sort by (xfb_buffer, xfb_offset). */
-                for (GLsizei a = 0; a < xfb_count; a++) {
-                    for (GLsizei b = a + 1; b < xfb_count; b++) {
-                        int ba = xfb_res[a]->xfb_buffer >= 0 ? xfb_res[a]->xfb_buffer : 0;
-                        int bb = xfb_res[b]->xfb_buffer >= 0 ? xfb_res[b]->xfb_buffer : 0;
-                        if (bb < ba || (bb == ba && xfb_res[b]->xfb_offset < xfb_res[a]->xfb_offset)) {
-                            const MGLShaderResource *tmp = xfb_res[a];
-                            xfb_res[a] = xfb_res[b];
-                            xfb_res[b] = tmp;
-                        }
-                    }
-                }
-                GLuint maxBuf = 0u;
-                GLuint maxComp = 0u;
-                for (GLsizei i = 0; i < xfb_count; i++) {
-                    const MGLShaderResource *res = xfb_res[i];
-                    GLuint buf = res->xfb_buffer >= 0 ? (GLuint)res->xfb_buffer : 0u;
-                    if (buf >= MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS) return false;
-                    GLuint comps = mglTransformFeedbackTypeComponents(res->gl_type);
-                    GLuint arr = res->gl_array_size > 0 ? (GLuint)res->gl_array_size : 1u;
-                    if (comps == 0u || arr > UINT_MAX / comps) return false;
-                    comps *= arr;
-                    GLuint compOff = (GLuint)(res->xfb_offset / 4);
-                    snprintf(pptr->transform_feedback_varying_names[i],
-                             sizeof(pptr->transform_feedback_varying_names[i]),
-                             "%s", res->name);
-                    MGLTransformFeedbackVaryingPlan *entry =
-                        &pptr->transform_feedback_layout[i];
-                    entry->buffer_index = buf;
-                    entry->component_offset = compOff;
-                    entry->component_count = comps;
-                    entry->stream = res->stream >= 0 ? res->stream : 0;
-                    entry->builtin = (strncmp(res->name, "gl_", 3) == 0)
-                        ? GL_TRUE : GL_FALSE;
-                    if (res->xfb_stride > 0 &&
-                        (GLuint)res->xfb_stride > pptr->transform_feedback_explicit_stride[buf]) {
-                        pptr->transform_feedback_explicit_stride[buf] =
-                            (GLuint)res->xfb_stride;
-                    }
-                    if (buf + 1u > maxBuf) maxBuf = buf + 1u;
-                    if (compOff + comps > maxComp) maxComp = compOff + comps;
-                }
-                pptr->transform_feedback_varying_count = xfb_count;
-                pptr->transform_feedback_buffer_mode = GL_INTERLEAVED_ATTRIBS;
-                pptr->transform_feedback_layout_buffer_count = maxBuf;
-                pptr->transform_feedback_layout_component_count = maxComp;
-                pptr->transform_feedback_layout_valid = GL_TRUE;
-                return true;
-            }
-        }
-        pptr->transform_feedback_layout_valid = GL_TRUE;
-        return true;
-    }
-
-    if (feedback_stage < 0)
-        return false;
-
     const GLuint maxInterleaved = ctx
         ? (ctx->state.var).max_transform_feedback_interleaved_components : 64u;
     const GLuint maxSeparateComponents = ctx
@@ -454,6 +436,143 @@ static bool mglValidateTransformFeedbackVaryings(GLMContext ctx, Program *pptr)
     if (maxBuffers == 0u || maxBuffers > MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS ||
         maxSeparateAttribs == 0u ||
         maxSeparateAttribs > MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS)
+        return false;
+
+    /* GLSL 4.60 §4.4.2 / GL 4.6 §11.1.2.1: layout(xfb_offset=N) on outputs
+     * takes precedence over glTransformFeedbackVaryings() and defines the
+     * linked transform feedback layout directly. */
+    if (feedback_stage >= 0) {
+        const MGLShaderResourceList *outs =
+            &pptr->shader_resources_list[feedback_stage][_STAGE_OUTPUT_RES];
+        const MGLShaderResource *xfb_res[MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS];
+        GLsizei xfb_count = 0;
+        for (GLuint ri = 0u; ri < outs->count; ri++) {
+            const MGLShaderResource *res = &outs->list[ri];
+            if (res->xfb_offset >= 0 && res->name && res->name[0]) {
+                if (xfb_count >= (GLsizei)MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS)
+                    return false;
+                xfb_res[xfb_count++] = res;
+            }
+        }
+        if (xfb_count > 0) {
+            /* Sort by (xfb_buffer, xfb_offset). */
+            for (GLsizei a = 0; a < xfb_count; a++) {
+                for (GLsizei b = a + 1; b < xfb_count; b++) {
+                    int ba = xfb_res[a]->xfb_buffer >= 0 ? xfb_res[a]->xfb_buffer : 0;
+                    int bb = xfb_res[b]->xfb_buffer >= 0 ? xfb_res[b]->xfb_buffer : 0;
+                    if (bb < ba || (bb == ba && xfb_res[b]->xfb_offset < xfb_res[a]->xfb_offset)) {
+                        const MGLShaderResource *tmp = xfb_res[a];
+                        xfb_res[a] = xfb_res[b];
+                        xfb_res[b] = tmp;
+                    }
+                }
+            }
+            GLuint bufEndBytes[MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS] = {0};
+            GLint bufStream[MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS];
+            int32_t bufStride[MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS];
+            bool bufHasDouble[MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS] = {false};
+            for (GLuint b = 0u; b < MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS; b++) {
+                bufStream[b] = -1;
+                bufStride[b] = -1;
+            }
+            GLuint maxBuf = 0u;
+            GLuint maxComp = 0u;
+            for (GLsizei i = 0; i < xfb_count; i++) {
+                const MGLShaderResource *res = xfb_res[i];
+                GLuint buf = res->xfb_buffer >= 0 ? (GLuint)res->xfb_buffer : 0u;
+                if (buf >= maxBuffers || buf >= MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS)
+                    return false;
+                const bool isDbl = mglXfbGlTypeIsDouble(res->gl_type);
+                const uint32_t align = isDbl ? 8u : 4u;
+                if (res->xfb_offset < 0 || ((uint32_t)res->xfb_offset % align) != 0u)
+                    return false;
+                GLuint comps = mglTransformFeedbackTypeComponents(res->gl_type);
+                GLuint arr = res->gl_array_size > 0 ? (GLuint)res->gl_array_size : 1u;
+                if (comps == 0u || arr > UINT_MAX / comps)
+                    return false;
+                comps *= arr;
+                if (comps > UINT_MAX / 4u)
+                    return false;
+                const uint32_t bytes = comps * 4u;
+                const uint32_t offBytes = (uint32_t)res->xfb_offset;
+                if (offBytes < bufEndBytes[buf])
+                    return false; /* overlapping outputs in same buffer */
+                if (offBytes > UINT_MAX - bytes)
+                    return false;
+                const uint32_t endBytes = offBytes + bytes;
+                if (endBytes > maxInterleaved * 4u)
+                    return false;
+                bufEndBytes[buf] = endBytes;
+                if (isDbl) bufHasDouble[buf] = true;
+                const GLint st = res->stream >= 0 ? res->stream : 0;
+                if (bufStream[buf] >= 0 && bufStream[buf] != st)
+                    return false;
+                bufStream[buf] = st;
+                if (res->xfb_stride >= 0) {
+                    if ((res->xfb_stride % 4) != 0)
+                        return false;
+                    if (bufStride[buf] >= 0 && bufStride[buf] != res->xfb_stride)
+                        return false;
+                    bufStride[buf] = res->xfb_stride;
+                }
+                GLuint compOff = offBytes / 4u;
+                snprintf(pptr->transform_feedback_varying_names[i],
+                         sizeof(pptr->transform_feedback_varying_names[i]),
+                         "%s", res->name);
+                MGLTransformFeedbackVaryingPlan *entry =
+                    &pptr->transform_feedback_layout[i];
+                entry->buffer_index = buf;
+                entry->component_offset = compOff;
+                entry->component_count = comps;
+                entry->stream = st;
+                entry->builtin = (strncmp(res->name, "gl_", 3) == 0)
+                    ? GL_TRUE : GL_FALSE;
+                if (buf + 1u > maxBuf) maxBuf = buf + 1u;
+                if (compOff + comps > maxComp) maxComp = compOff + comps;
+            }
+            for (GLuint b = 0u; b < maxBuffers; b++) {
+                if (bufStride[b] >= 0) {
+                    const uint32_t sb = (uint32_t)bufStride[b];
+                    if (sb < bufEndBytes[b] || sb > maxInterleaved * 4u)
+                        return false;
+                    if (bufHasDouble[b] && (sb % 8u) != 0u)
+                        return false;
+                    pptr->transform_feedback_explicit_stride[b] = sb;
+                }
+            }
+            pptr->transform_feedback_varying_count = xfb_count;
+            pptr->transform_feedback_buffer_mode = GL_INTERLEAVED_ATTRIBS;
+            pptr->transform_feedback_layout_buffer_count = maxBuf;
+            pptr->transform_feedback_layout_component_count = maxComp;
+            pptr->transform_feedback_layout_valid = GL_TRUE;
+            return true;
+        }
+    }
+
+    /* No shader xfb_offset outputs: materialize linked state from the API
+     * inputs set by glTransformFeedbackVaryings(). */
+    pptr->transform_feedback_varying_count =
+        pptr->api_transform_feedback_varying_count;
+    pptr->transform_feedback_buffer_mode =
+        pptr->api_transform_feedback_buffer_mode
+            ? pptr->api_transform_feedback_buffer_mode
+            : GL_INTERLEAVED_ATTRIBS;
+    if (pptr->transform_feedback_varying_count > 0) {
+        const GLsizei copyN =
+            pptr->transform_feedback_varying_count <
+                    (GLsizei)MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS
+                ? pptr->transform_feedback_varying_count
+                : (GLsizei)MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS;
+        memcpy(pptr->transform_feedback_varying_names,
+               pptr->api_transform_feedback_varying_names,
+               (size_t)copyN * sizeof(pptr->transform_feedback_varying_names[0]));
+    }
+    if (pptr->transform_feedback_varying_count <= 0) {
+        pptr->transform_feedback_layout_valid = GL_TRUE;
+        return true;
+    }
+
+    if (feedback_stage < 0)
         return false;
 
     GLint bufferStream[MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS];

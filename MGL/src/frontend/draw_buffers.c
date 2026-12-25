@@ -1821,6 +1821,39 @@ static void *mglXfbCaptureIndexed(void *renderer, GLMContext ctx,
     return cap;
 }
 
+static void *mglXfbCaptureFilteredIndices(void *renderer, GLMContext ctx,
+                                          const uint32_t *indices,
+                                          uint32_t index_count,
+                                          GLint baseVertex,
+                                          GLsizei instanceCount,
+                                          GLuint baseInstance,
+                                          uint32_t maxIndex,
+                                          uint64_t *out_offset)
+{
+    MGLXfbCaptureCtx *xctx = (MGLXfbCaptureCtx *)renderer;
+    if (!xctx || !ctx || !ctx->fe_state || !xctx->vs ||
+        !indices || index_count == 0u || instanceCount <= 0) {
+        return NULL;
+    }
+    MGLTessVertexCapturePlan plan;
+    memset(&plan, 0, sizeof(plan));
+    if (!mglTessPlanVertexCapture(xctx->vs, maxIndex + 1u,
+                                  (uint32_t)instanceCount, 0u,
+                                  baseInstance, &plan)) {
+        return NULL;
+    }
+    void *cap = mglRenderRunVsCaptureWithIndices(
+        xctx->vs, (uint32_t)MGL_VARIANT_TESS_CAPTURE,
+        &ctx->fe_state->vertex_input, &ctx->fe_state->resources,
+        &ctx->fe_state->uniforms, &ctx->fe_state->program,
+        plan.capture_size, plan.params, (uint32_t)sizeof(plan.params),
+        1u, 0u, index_count, GL_UNSIGNED_INT, 0u,
+        baseVertex, (uint32_t)instanceCount, baseInstance, xctx->draw_id, 1u,
+        indices, index_count);
+    if (cap && out_offset) *out_offset = plan.capture_offset;
+    return cap;
+}
+
 static void mglXfbMarkWorkNoop(void *renderer) { (void)renderer; }
 static void mglXfbFlushNoop(void *renderer, int wait) { (void)renderer; (void)wait; }
 
@@ -1856,6 +1889,7 @@ static int mglTryVsOnlyTransformFeedback(GLMContext ctx,
     ops.renderer = &xctx;
     ops.capture_vs_positions = mglXfbCapturePositions;
     ops.capture_vs_indexed = mglXfbCaptureIndexed;
+    ops.capture_vs_filtered_indices = mglXfbCaptureFilteredIndices;
     ops.mark_cb_has_work = mglXfbMarkWorkNoop;
     ops.flush_command_buffer = mglXfbFlushNoop;
     ops.buffer_contents = mglRenderBufferContentsPtr;
@@ -2458,6 +2492,7 @@ static void mglDrawDispatchCoreBody(GLMContext ctx,
                 .depth_stencil = &ctx->fe_state->depth_stencil,
                 .viewport = &ctx->fe_state->viewport,
                 .misc = &ctx->fe_state->misc,
+                .draw_id = (uint32_t)cmd->draw_id,
             };
             const uint32_t gs_inst = instanced ? (uint32_t)cmd->instanceCount : 1u;
             if (mglRenderExecuteGeneralGs(
@@ -2506,6 +2541,7 @@ static void mglDrawDispatchCoreBody(GLMContext ctx,
                 .depth_stencil = &ctx->fe_state->depth_stencil,
                 .viewport = &ctx->fe_state->viewport,
                 .misc = &ctx->fe_state->misc,
+                .draw_id = (uint32_t)cmd->draw_id,
             };
             const uint32_t tess_inst = instanced ? (uint32_t)cmd->instanceCount : 1u;
             const uint32_t pv = (ctx->state.var).patch_vertices > 0
@@ -2863,6 +2899,7 @@ static void mglExpandIndirectViaCore(GLMContext ctx, GLenum mode, GLenum type,
             cmd.indexBufferOffset = c->first * (GLuint)elem;
             cmd.element_buffer_name = elementBuffer ? elementBuffer->name : 0u;
         }
+        cmd.draw_id = (uint32_t)i;
         ctx->shader_draw_id = (GLint)i;
         mglDrawDispatchCore(ctx, &cmd);
     }

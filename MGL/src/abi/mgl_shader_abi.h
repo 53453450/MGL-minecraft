@@ -97,10 +97,13 @@ typedef struct GLMContextRec_t *GLMContext;
  *        guards), textureQueryLod deriv_scale & ClampARB bias dedup, composable
  *        reduction+lod_bias variant, fragDataLocation reflection/codegen
  *        alignment, and NO_FRAG_DEPTH gl_FragDepth alloca.
+ *   25 - Wave 2B audit fixes: GS stream > 0 gl_PointSize store, declaration-
+ *        order xfb_buffer/stream defaults, block-level & comma-declarator
+ *        xfb_offset propagation.
  */
 /* Plain integer (no u suffix): the pipeline archive key stringizes this macro,
  * and a suffix would end up inside the file name. */
-#define MGL_AIR_CODEGEN_EPOCH 24
+#define MGL_AIR_CODEGEN_EPOCH 25
 
 #ifdef __cplusplus
 extern "C" {

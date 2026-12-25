@@ -743,6 +743,12 @@ static void tesExecuteXfbCopyBack(GLMContext ctx,
         tes->transform_feedback_layout_buffer_count <= MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS) {
         bufCount = tes->transform_feedback_layout_buffer_count;
     }
+    for (uint32_t b = 0u; b < bufCount; ++b) {
+        if (bufStrides[b] > 0u &&
+            tes->transform_feedback_explicit_stride[b] > bufStrides[b]) {
+            bufStrides[b] = tes->transform_feedback_explicit_stride[b];
+        }
+    }
     if (bufCount == 0u) return;
 
     /* Compute minimum primitive capacity across all active XFB buffers. */
@@ -1004,7 +1010,7 @@ extern "C" int mglRenderExecuteGeneralTess(
         vsIndexedDraw, capFirst, vsDrawCount,
         vsIndexedDraw ? index_type : 0u, vsIndexedDraw ? index_offset : 0u,
         vsIndexedDraw ? base_vertex : 0,
-        instances, base_instance, 0u, indexed ? 1u : 0u);
+        instances, base_instance, blocks->draw_id, indexed ? 1u : 0u);
     if (!vsCapRaw) {
         if (trace) std::fprintf(stderr, "[TESS] fail: vsCapRaw=NULL\n");
         std::free(gatherIdx);

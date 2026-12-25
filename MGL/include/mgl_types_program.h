@@ -462,6 +462,9 @@ typedef struct Program_t {
     GLuint frag_data_color_numbers[MAX_ATTRIBS];
     GLuint frag_data_indices[MAX_ATTRIBS];
     GLuint frag_data_location_count;
+    GLsizei api_transform_feedback_varying_count;
+    GLenum  api_transform_feedback_buffer_mode;
+    char    api_transform_feedback_varying_names[MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS][96];
     GLsizei transform_feedback_varying_count;
     GLenum transform_feedback_buffer_mode;
     char transform_feedback_varying_names[MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS][96];

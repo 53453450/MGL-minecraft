@@ -2980,7 +2980,11 @@ llvm::Value *emitGeometryStreamVertex(Codegen &cg, int32_t stream)
         i32, cursorPtr, llvm::Align(4));
     llvm::Value *record = cg.b->CreateSub(
         cg.b->getInt32(cg.geometryRecordCount - 1u), cursor);
+    llvm::Value *pointSize = cg.lvalues.count("gl_PointSize")
+        ? coerceScalar(cg, cg.lvalues["gl_PointSize"], MGLIR_SCALAR_FLOAT)
+        : llvm::ConstantFP::get(llvm::Type::getFloatTy(*cg.ctx), 1.0);
     storeGeometryPosition(cg, record, pos);
+    storeGeometryPointSize(cg, record, pointSize);
     storeGeometryStageOutStreamVaryings(cg, record, stream);
     {
         /* Stamp the stream id for the pass-2 scatter. */
