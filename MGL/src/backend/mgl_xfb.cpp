@@ -218,7 +218,43 @@ extern "C" void mglTessPackXFBFieldFromCarrier(uint32_t gl_type, const void *src
         memcpy(out + 48u, in + 48u, 16u);
         return;
     }
-    memcpy(out, in, field_bytes);
+    if (out != in) {
+        memcpy(out, in, field_bytes);
+    }
+}
+
+static bool mglXfbGlTypeNeedsCarrierDecode(GLenum gl_type)
+{
+    switch (gl_type) {
+    case GL_INT:
+    case GL_INT_VEC2:
+    case GL_INT_VEC3:
+    case GL_INT_VEC4:
+    case GL_UNSIGNED_INT:
+    case GL_UNSIGNED_INT_VEC2:
+    case GL_UNSIGNED_INT_VEC3:
+    case GL_UNSIGNED_INT_VEC4:
+    case GL_BOOL:
+    case GL_BOOL_VEC2:
+    case GL_BOOL_VEC3:
+    case GL_BOOL_VEC4:
+    case GL_DOUBLE:
+    case GL_DOUBLE_VEC2:
+    case GL_DOUBLE_VEC3:
+    case GL_DOUBLE_VEC4:
+    case GL_DOUBLE_MAT2:
+    case GL_DOUBLE_MAT3:
+    case GL_DOUBLE_MAT4:
+    case GL_DOUBLE_MAT2x3:
+    case GL_DOUBLE_MAT2x4:
+    case GL_DOUBLE_MAT3x2:
+    case GL_DOUBLE_MAT3x4:
+    case GL_DOUBLE_MAT4x2:
+    case GL_DOUBLE_MAT4x3:
+        return true;
+    default:
+        return false;
+    }
 }
 
 extern "C" void mglXfbDecodeIntCarriersInBytes(void *bytes, uint64_t nbytes,
@@ -240,7 +276,9 @@ extern "C" void mglXfbDecodeIntCarriersInBytes(void *bytes, uint64_t nbytes,
             const MGLShaderResource *out_res =
                 mglProgramFindStageOutputForXFBName(
                     const_cast<Program *>(program), stage, name);
-            if (!out_res || out_res->gl_type == 0u) continue;
+            if (!out_res || out_res->gl_type == 0u ||
+                !mglXfbGlTypeNeedsCarrierDecode(out_res->gl_type))
+                continue;
             const uint32_t field_off = plan->component_offset * 4u;
             const uint32_t field_bytes = plan->component_count * 4u;
             if ((uint64_t)field_off + field_bytes > stride) continue;

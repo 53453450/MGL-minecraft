@@ -2048,6 +2048,60 @@ static void test_batch2_sema(void)
                       "void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); EmitStreamVertex(1); EndStreamPrimitive(1); }\n",
                       MGL_STAGE_GEOMETRY),
           "GS stream=1 gl_PerVertex output typechecks");
+    CHECK(!try_compile("#version 460 core\n"
+                       "invariant gl_Position;\n"
+                       "out vec4 o;\n"
+                       "void main() { o = vec4(1.0); }\n",
+                       MGL_STAGE_FRAGMENT),
+          "invariant gl_Position rejected in FS");
+    CHECK(!try_compile("#version 460 core\n"
+                       "invariant gl_FragDepth;\n"
+                       "void main() { gl_Position = vec4(0.0); }\n",
+                       MGL_STAGE_VERTEX),
+          "invariant gl_FragDepth rejected in VS");
+    CHECK(try_compile("#version 460 core\n"
+                      "invariant gl_FragDepth;\n"
+                      "void main() { gl_FragDepth = 0.5; }\n",
+                      MGL_STAGE_FRAGMENT),
+          "invariant gl_FragDepth allowed in FS");
+    CHECK(try_compile("#version 460 core\n"
+                      "invariant gl_Position;\n"
+                      "void main() { gl_Position = vec4(0.0); }\n",
+                      MGL_STAGE_VERTEX),
+          "invariant gl_Position allowed in VS");
+    CHECK(try_compile("#version 150\n"
+                      "#define USE_CLIP_DIST 1\n"
+                      "void main() {\n"
+                      "    gl_Position = vec4(0.0);\n"
+                      "#ifdef USE_CLIP_DIST\n"
+                      "    gl_ClipDistance[0] = 1.0;\n"
+                      "#else\n"
+                      "    gl_ClipVertex = vec4(0.0);\n"
+                      "#endif\n"
+                      "}\n",
+                      MGL_STAGE_VERTEX),
+          "ifdef-separated gl_ClipVertex and gl_ClipDistance allowed");
+    CHECK(try_compile("#version 150\n"
+                      "vec4 _mglClipVertex;\n"
+                      "void _mgl_user_main() {\n"
+                      "    _mglClipVertex = vec4(1.0);\n"
+                      "}\n"
+                      "void main() {\n"
+                      "    gl_Position = vec4(0.0);\n"
+                      "    _mgl_user_main();\n"
+                      "    gl_ClipDistance[0] = 1.0;\n"
+                      "}\n",
+                      MGL_STAGE_VERTEX),
+          "legacy wrapper main gl_ClipDistance with _mgl_user_main allowed");
+    CHECK(!try_compile("#version 150\n"
+                       "void main() {\n"
+                       "    gl_Position = vec4(0.0);\n"
+                       "    gl_ClipDistance[0] = 1.0;\n"
+                       "    vec4 _mglClipVertex = vec4(0.0);\n"
+                       "    _mglClipVertex = vec4(1.0);\n"
+                       "}\n",
+                       MGL_STAGE_VERTEX),
+          "_mglClipVertex + gl_ClipDistance rejected in VS");
 }
 
 int main(void)

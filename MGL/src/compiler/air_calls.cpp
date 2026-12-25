@@ -2707,9 +2707,15 @@ MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
             if (e->u.call.arg_count >= 3)
                 t = exprType(cg, e->u.call.args[2], mod, locals);
         } else if (strcmp(name, "cross") == 0) {
-            t.scalar = MGLIR_SCALAR_FLOAT;
-            if (e->u.call.arg_count > 0)
-                t.scalar = exprType(cg, e->u.call.args[0], mod, locals).scalar;
+            bool anyDouble = false;
+            for (uint32_t ai = 0; ai < e->u.call.arg_count; ++ai) {
+                if (exprType(cg, e->u.call.args[ai], mod, locals).scalar ==
+                    MGLIR_SCALAR_DOUBLE) {
+                    anyDouble = true;
+                    break;
+                }
+            }
+            t.scalar = anyDouble ? MGLIR_SCALAR_DOUBLE : MGLIR_SCALAR_FLOAT;
             t.vec = 3;
         } else if (strcmp(name, "floatBitsToInt") == 0 ||
                    strcmp(name, "floatBitsToUint") == 0) {
@@ -2732,14 +2738,30 @@ MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
                    strcmp(name, "distance") == 0 ||
                    strcmp(name, "dot") == 0 ||
                    strcmp(name, "determinant") == 0) {
-            t.scalar = MGLIR_SCALAR_FLOAT;
-            if (e->u.call.arg_count > 0)
-                t.scalar = exprType(cg, e->u.call.args[0], mod, locals).scalar;
+            bool anyDouble = false;
+            for (uint32_t ai = 0; ai < e->u.call.arg_count; ++ai) {
+                if (exprType(cg, e->u.call.args[ai], mod, locals).scalar ==
+                    MGLIR_SCALAR_DOUBLE) {
+                    anyDouble = true;
+                    break;
+                }
+            }
+            t.scalar = anyDouble ? MGLIR_SCALAR_DOUBLE : MGLIR_SCALAR_FLOAT;
             t.vec = 0;
         } else if (strcmp(name, "inverse") == 0 ||
                    strcmp(name, "matrixCompMult") == 0) {
-            if (e->u.call.arg_count > 0)
+            if (e->u.call.arg_count > 0) {
                 t = exprType(cg, e->u.call.args[0], mod, locals);
+                bool anyDouble = (t.scalar == MGLIR_SCALAR_DOUBLE);
+                for (uint32_t ai = 1; ai < e->u.call.arg_count; ++ai) {
+                    if (exprType(cg, e->u.call.args[ai], mod, locals).scalar ==
+                        MGLIR_SCALAR_DOUBLE) {
+                        anyDouble = true;
+                        break;
+                    }
+                }
+                t.scalar = anyDouble ? MGLIR_SCALAR_DOUBLE : MGLIR_SCALAR_FLOAT;
+            }
         } else if (strcmp(name, "transpose") == 0) {
             if (e->u.call.arg_count > 0) {
                 MType a0 = exprType(cg, e->u.call.args[0], mod, locals);
@@ -2794,14 +2816,6 @@ MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
         std::vector<const MGLExpr *> chain;
         const MGLExpr *cur = e;
         while (cur && cur->kind == MGL_EXPR_BINARY) {
-            uint32_t op = cur->u.binary.op;
-            if (op == MGL_OP_EQ || op == MGL_OP_NE || op == MGL_OP_LT ||
-                op == MGL_OP_LE || op == MGL_OP_GT || op == MGL_OP_GE ||
-                op == MGL_OP_LAND || op == MGL_OP_LOR || op == MGL_OP_LXOR) {
-                t.scalar = MGLIR_SCALAR_BOOL;
-                t.vec = 0;
-                return t;
-            }
             chain.push_back(cur);
             cur = cur->u.binary.lhs;
         }
@@ -2810,6 +2824,18 @@ MType exprType(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
             const MGLExpr *node = chain[i - 1];
             uint32_t op = node->u.binary.op;
             MType rt = exprType(cg, node->u.binary.rhs, mod, locals);
+            if (op == MGL_OP_COMMA) {
+                lt = rt;
+                continue;
+            }
+            if (op == MGL_OP_EQ || op == MGL_OP_NE || op == MGL_OP_LT ||
+                op == MGL_OP_LE || op == MGL_OP_GT || op == MGL_OP_GE ||
+                op == MGL_OP_LAND || op == MGL_OP_LOR || op == MGL_OP_LXOR) {
+                lt = MType{};
+                lt.scalar = MGLIR_SCALAR_BOOL;
+                lt.vec = 0;
+                continue;
+            }
             MType nt = lt;
             if (op == MGL_OP_MUL) {
                 if (lt.isMatrix() && rt.isMatrix()) {

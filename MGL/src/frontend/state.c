@@ -1244,7 +1244,10 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                          * attributes after per-attrib conversion), interleave
                          * groups sharing (divisor, reserved) into single slices. */
                         MGLVertexBindingDesc il_b[MGL_ABI_MAX_VERTEX_BINDINGS];
+                        MGLVertexAttribDesc il_attribs[MGL_ABI_MAX_VERTEX_ATTRIBS];
                         memset(il_b, 0, sizeof(il_b));
+                        memcpy(il_attribs, fe->vertex_input.attribs,
+                               sizeof(il_attribs));
                         uint32_t il_n = 0u;
                         uint32_t il_used = 0u;
                         uint32_t done_mask = 0u;
@@ -1308,12 +1311,14 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                             il_used |= (1u << slot);
                             for (uint32_t k = 0u; k < gcount; k++) {
                                 const uint32_t aj = gattrs[k];
-                                fe->vertex_input.attribs[aj].binding_index = (uint8_t)slot;
-                                fe->vertex_input.attribs[aj].relative_offset = gsrcs[k].dst_rel_offset;
+                                il_attribs[aj].binding_index = (uint8_t)slot;
+                                il_attribs[aj].relative_offset = gsrcs[k].dst_rel_offset;
                             }
                         }
                         if (il_ok) {
                             memcpy(compact_b, il_b, sizeof(compact_b));
+                            memcpy(fe->vertex_input.attribs, il_attribs,
+                                   sizeof(il_attribs));
                             new_used = il_used;
                         }
                     }
@@ -1444,7 +1449,10 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                 res->texture_data_kind == MGL_SHADER_TEXTURE_DATA_UINT &&
                                 tex->image_metal_format != GL_R32UI) {
                                 tex->image_metal_format = GL_R32UI;
-                                tex->dirty_bits |= DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA;
+                                tex->dirty_bits |= DIRTY_TEXTURE_LEVEL;
+                                if (!tex->metal_data_authoritative) {
+                                    tex->dirty_bits |= DIRTY_TEXTURE_DATA;
+                                }
                             }
                         } else {
                             const int tindex = mglStateSamplerTargetIndex(res);
@@ -1458,8 +1466,12 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         uint32_t rid = tex ? mglStateEnsureTextureResourceId(ctx, tex) : 0u;
                         if (tex_res_types[tr] != _SAMPLED_IMAGE_RES && rid == 0u) continue;
                         if (tex_res_types[tr] == _STORAGE_IMAGE_RES) {
-                            rid = mglRenderImageUnitResourceId(
-                                &(ctx->state.image_units)[u], rid);
+                            rid = mglRenderImageUnitResourceIdEx(
+                                &(ctx->state.image_units)[u], rid,
+                                res->texture_data_kind ==
+                                        MGL_SHADER_TEXTURE_DATA_UINT
+                                    ? 1
+                                    : 0);
                             if (rid == 0u) continue;
                         }
                         uint32_t sid = 0u;

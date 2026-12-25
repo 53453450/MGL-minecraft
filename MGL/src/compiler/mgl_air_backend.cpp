@@ -3703,8 +3703,23 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                                     llvm::Value *elem = b.CreateAlignedLoad(
                                         aty->getElementType(), ep,
                                         bufferLeafAlign(aty->getElementType()));
-                                    storeRecordSlot(varying->location + ei, mt,
-                                                    elem);
+                                    if (mt.isMatrix() && mt.cols > 0) {
+                                        MType colTy = matrixColumnType(mt);
+                                        for (uint32_t c = 0; c < mt.cols; c++) {
+                                            llvm::Value *col =
+                                                elem->getType()->isArrayTy()
+                                                    ? b.CreateExtractValue(elem,
+                                                                           c)
+                                                    : elem;
+                                            storeRecordSlot(
+                                                varying->location +
+                                                    ei * mt.cols + c,
+                                                colTy, col);
+                                        }
+                                    } else {
+                                        storeRecordSlot(varying->location + ei,
+                                                        mt, elem);
+                                    }
                                 }
                                 continue;
                             }

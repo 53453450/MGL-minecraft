@@ -189,6 +189,10 @@ GLsizei mglVertexAttribElementByteSize(GLenum type, GLint size)
         return 0;
     if (type == GL_FIXED)
         return (GLsizei)(sizeof(GLint) * (size_t)comps);
+    if (type == GL_INT_2_10_10_10_REV ||
+        type == GL_UNSIGNED_INT_2_10_10_10_REV ||
+        type == GL_UNSIGNED_INT_10F_11F_11F_REV)
+        return 4;
     return typeSize(type) * comps;
 }
 

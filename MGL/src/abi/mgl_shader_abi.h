@@ -88,10 +88,14 @@ typedef struct GLMContextRec_t *GLMContext;
  *        and drops dPdx/dPdy instead of passing vec2 dPdy as scalar bias.
  *   22 - A2C explicitly looks up color output location 0 index 0 (skips undef
  *        or non-0 locations), and dropped gradient args preserve side effects.
+ *   23 - Wave 1 audit fixes: VS matrix-array capture column split, outerProduct
+ *        / matrixCompMult float coercion, mix(d,d,bool) i64 select, do-while/for
+ *        short-circuit PHI tail blocks, dynamic r32f image array load PHI type,
+ *        and 1D/1DArray textureGrad int widening.
  */
 /* Plain integer (no u suffix): the pipeline archive key stringizes this macro,
  * and a suffix would end up inside the file name. */
-#define MGL_AIR_CODEGEN_EPOCH 22
+#define MGL_AIR_CODEGEN_EPOCH 23
 
 #ifdef __cplusplus
 extern "C" {

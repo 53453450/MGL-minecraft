@@ -240,15 +240,24 @@ static void *mglTbCacheImageUnitView(ImageUnit *iu, void *fallback, void *view)
 }
 
 static uint32_t mglTbImageBindPixelFormat(const ImageUnit *iu,
-                                          uint32_t native_format)
+                                          uint32_t native_format,
+                                          int want_uint_atomic)
 {
     if (!iu) {
         return native_format;
     }
-    if (iu->tex && iu->tex->image_metal_format == GL_R32UI &&
+    if (iu->tex && iu->tex->internalformat == GL_R32F &&
         iu->internalformat == GL_R32F &&
         native_format == 53u /* MGLPixelFormatR32Uint */) {
-        return native_format;
+        return want_uint_atomic
+            ? 53u /* MGLPixelFormatR32Uint */
+            : 55u /* MGLPixelFormatR32Float */;
+    }
+    if (iu->tex && iu->tex->target == GL_TEXTURE_BUFFER &&
+        iu->tex->internalformat == GL_R32F &&
+        iu->internalformat == GL_R32F &&
+        want_uint_atomic) {
+        return 53u /* MGLPixelFormatR32Uint */;
     }
     const uint32_t bind_format = mtlFormatForGLInternalFormat(iu->internalformat);
     const uint32_t mapped = mglRenderImageBindPixelFormat(
@@ -261,7 +270,8 @@ static uint32_t mglTbImageBindPixelFormat(const ImageUnit *iu,
     return mapped;
 }
 
-void *mglRendererStorageImageTexture(void *base_texture, ImageUnit *iu)
+void *mglRendererStorageImageTextureEx(void *base_texture, ImageUnit *iu,
+                                       int want_uint_atomic)
 {
     void *texture = base_texture;
     if (!texture || !iu) {
@@ -270,7 +280,8 @@ void *mglRendererStorageImageTexture(void *base_texture, ImageUnit *iu)
     if (mglImageUnitView(iu)) {
         const MGLRenderTextureInfo baseInfo = mglTbTextureInfo(texture);
         const uint32_t expectedFmt =
-            mglTbImageBindPixelFormat(iu, baseInfo.pixel_format);
+            mglTbImageBindPixelFormat(iu, baseInfo.pixel_format,
+                                      want_uint_atomic);
         const MGLRenderTextureInfo viewInfo =
             mglTbTextureInfo(mglImageUnitView(iu));
         if (viewInfo.width != 0u && viewInfo.pixel_format == expectedFmt) {
@@ -289,7 +300,15 @@ void *mglRendererStorageImageTexture(void *base_texture, ImageUnit *iu)
     }
     const uint32_t srcType = info.texture_type;
     const uint32_t bindFormat =
-        mglTbImageBindPixelFormat(iu, info.pixel_format);
+        mglTbImageBindPixelFormat(iu, info.pixel_format, want_uint_atomic);
+    if (srcType == (uint32_t)MGLTextureTypeTextureBuffer &&
+        bindFormat != info.pixel_format) {
+        void *view = NULL;
+        if (mglRenderCreateTextureBufferFormatView(
+                base_texture, bindFormat, &view) == 0 && view) {
+            return mglTbCacheImageUnitView(iu, texture, view);
+        }
+    }
     const GLenum glTarget = iu->tex ? iu->tex->target : (GLenum)0;
     const int isMsTarget = mglRenderImageTargetIsMultisample((uint32_t)glTarget);
     if (iu->layered &&
@@ -332,7 +351,13 @@ void *mglRendererStorageImageTexture(void *base_texture, ImageUnit *iu)
     return base_texture;
 }
 
-uint32_t mglRenderImageUnitResourceId(ImageUnit *unit, uint32_t base_res_id)
+void *mglRendererStorageImageTexture(void *base_texture, ImageUnit *iu)
+{
+    return mglRendererStorageImageTextureEx(base_texture, iu, 0);
+}
+
+uint32_t mglRenderImageUnitResourceIdEx(ImageUnit *unit, uint32_t base_res_id,
+                                        int want_uint_atomic)
 {
     if (!unit || !unit->tex) {
         return base_res_id;
@@ -341,7 +366,7 @@ uint32_t mglRenderImageUnitResourceId(ImageUnit *unit, uint32_t base_res_id)
     if (!base) {
         return base_res_id;
     }
-    void *img = mglRendererStorageImageTexture(base, unit);
+    void *img = mglRendererStorageImageTextureEx(base, unit, want_uint_atomic);
     if (!img) {
         if (unit->backend && unit->backend->view_resource_id != 0u) {
             mglRenderUnregisterResource(unit->backend->view_resource_id);
@@ -369,6 +394,11 @@ uint32_t mglRenderImageUnitResourceId(ImageUnit *unit, uint32_t base_res_id)
     return unit->backend->view_resource_id != 0u
         ? unit->backend->view_resource_id
         : base_res_id;
+}
+
+uint32_t mglRenderImageUnitResourceId(ImageUnit *unit, uint32_t base_res_id)
+{
+    return mglRenderImageUnitResourceIdEx(unit, base_res_id, 0);
 }
 
 void mglImageUnitBackendRelease(ImageUnit *unit)

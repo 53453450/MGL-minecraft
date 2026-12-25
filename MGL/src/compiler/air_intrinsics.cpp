@@ -2907,7 +2907,7 @@ bool emitCallTextureSample(
             if (sampleKind == MGLIR_TEX_1D ||
                 sampleKind == MGLIR_TEX_1D_ARRAY) {
                 llvm::Type *v2f32 = llvm::FixedVectorType::get(f32, 2);
-                if (dPdx->getType()->isFloatingPointTy()) {
+                if (!dPdx->getType()->isVectorTy()) {
                     llvm::Value *g = llvm::UndefValue::get(v2f32);
                     g = cg.b->CreateInsertElement(
                         g, coerceScalar(cg, dPdx, MGLIR_SCALAR_FLOAT),
@@ -2915,7 +2915,7 @@ bool emitCallTextureSample(
                     dPdx = cg.b->CreateInsertElement(
                         g, llvm::ConstantFP::get(f32, 0.0), cg.b->getInt32(1));
                 }
-                if (dPdy->getType()->isFloatingPointTy()) {
+                if (!dPdy->getType()->isVectorTy()) {
                     llvm::Value *g = llvm::UndefValue::get(v2f32);
                     g = cg.b->CreateInsertElement(
                         g, coerceScalar(cg, dPdy, MGLIR_SCALAR_FLOAT),
@@ -2925,7 +2925,7 @@ bool emitCallTextureSample(
                 }
             }
             if (sampleKind == MGLIR_TEX_1D &&
-                uv->getType()->isFloatingPointTy()) {
+                !uv->getType()->isVectorTy()) {
                 llvm::Type *v2f32 = llvm::FixedVectorType::get(f32, 2);
                 llvm::Value *expanded = llvm::UndefValue::get(v2f32);
                 expanded = cg.b->CreateInsertElement(

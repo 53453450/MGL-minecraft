@@ -144,15 +144,43 @@ llvm::Value *emitMatrixBuiltin(Codegen &cg, const MGLExpr *e,
     if (isC) {
         auto *arr = llvm::cast<llvm::ArrayType>(a->getType());
         uint32_t C = (uint32_t)arr->getNumElements();
-        llvm::Value *out = llvm::UndefValue::get(a->getType());
+        llvm::Type *elemTy = arr->getElementType();
+        if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(elemTy)) {
+            if (!vt->getElementType()->isFloatingPointTy()) {
+                elemTy = llvm::FixedVectorType::get(
+                    f32, vt->getElementCount().getFixedValue());
+            }
+        } else if (!elemTy->isFloatingPointTy()) {
+            elemTy = f32;
+        }
+        MGLIRScalar sa = deps.exprType
+            ? deps.exprType(cg, e->u.call.args[0], mod, locals).scalar
+            : MGLIR_SCALAR_FLOAT;
+        MGLIRScalar sb = deps.exprType
+            ? deps.exprType(cg, e->u.call.args[1], mod, locals).scalar
+            : MGLIR_SCALAR_FLOAT;
+        llvm::Value *out = llvm::UndefValue::get(llvm::ArrayType::get(elemTy, C));
         for (uint32_t c = 0; c < C; c++) {
-            llvm::Value *m = cg.b->CreateFMul(
-                cg.b->CreateExtractValue(a, c), cg.b->CreateExtractValue(b, c));
+            llvm::Value *ac = cg.b->CreateExtractValue(a, c);
+            llvm::Value *bc = cg.b->CreateExtractValue(b, c);
+            if (!ac->getType()->isFPOrFPVectorTy())
+                ac = coerceScalar(cg, ac, MGLIR_SCALAR_FLOAT, sa);
+            if (!bc->getType()->isFPOrFPVectorTy())
+                bc = coerceScalar(cg, bc, MGLIR_SCALAR_FLOAT, sb);
+            llvm::Value *m = cg.b->CreateFMul(ac, bc);
             out = cg.b->CreateInsertValue(out, m, c);
         }
         return out;
     }
     if (isO) {
+        MGLIRScalar sa = deps.exprType
+            ? deps.exprType(cg, e->u.call.args[0], mod, locals).scalar
+            : MGLIR_SCALAR_FLOAT;
+        MGLIRScalar sb = deps.exprType
+            ? deps.exprType(cg, e->u.call.args[1], mod, locals).scalar
+            : MGLIR_SCALAR_FLOAT;
+        a = coerceScalar(cg, a, MGLIR_SCALAR_FLOAT, sa);
+        b = coerceScalar(cg, b, MGLIR_SCALAR_FLOAT, sb);
         auto *va = llvm::cast<llvm::FixedVectorType>(a->getType());
         auto *vb = llvm::cast<llvm::FixedVectorType>(b->getType());
         uint32_t R = (uint32_t)va->getElementCount().getFixedValue();

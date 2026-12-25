@@ -280,6 +280,7 @@ typedef struct MGLPlainUniformTypeInfo_t {
     uint32_t gl_type;
     int32_t base;
     int32_t size;
+    uint8_t is_array;
 } MGLPlainUniformTypeInfo;
 
 #define MAX_ATTACHED_SHADERS_PER_STAGE 8

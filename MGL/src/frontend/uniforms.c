@@ -3245,7 +3245,8 @@ static bool checkUniformUploadParams(GLMContext ctx, GLint location, const void 
 static void mglFillPlainUniformTypeSpan(MGLPlainUniformTypeInfo *table,
                                         GLint base,
                                         GLint count,
-                                        GLuint glType)
+                                        GLuint glType,
+                                        GLboolean isArray)
 {
     if (base < 0 || count <= 0 || base >= MAX_PLAIN_UNIFORM_LOCATIONS) {
         return;
@@ -3259,6 +3260,7 @@ static void mglFillPlainUniformTypeSpan(MGLPlainUniformTypeInfo *table,
             table[loc].gl_type = glType;
             table[loc].base = base;
             table[loc].size = count;
+            table[loc].is_array = isArray ? 1u : 0u;
         }
     }
 }
@@ -3293,13 +3295,22 @@ static MGLPlainUniformTypeInfo *mglBuildPlainUniformTypeTable(Program *program)
                     const SpirvUBOMember *member = &res->ubo_members[m];
                     GLint memberBase = base + member->location_offset;
                     GLint memberSize = member->size > 1 ? member->size : 1;
+                    GLboolean memberIsArray =
+                        (member->array_stride >= 0 || member->size > 1)
+                            ? GL_TRUE
+                            : GL_FALSE;
                     mglFillPlainUniformTypeSpan(table, memberBase, memberSize,
-                                                member->gl_type);
+                                                member->gl_type, memberIsArray);
                 }
             } else {
                 GLint arraySize = res->gl_array_size > 1
                     ? res->gl_array_size : 1;
-                mglFillPlainUniformTypeSpan(table, base, arraySize, res->gl_type);
+                GLboolean isArray =
+                    (res->is_array || res->gl_array_size > 1)
+                        ? GL_TRUE
+                        : GL_FALSE;
+                mglFillPlainUniformTypeSpan(table, base, arraySize, res->gl_type,
+                                            isArray);
             }
         }
     }
@@ -3372,6 +3383,59 @@ static GLuint mglPlainUniformTypeAtLocation(Program *program, GLint location,
     }
 
     return 0u;
+}
+
+static GLboolean mglPlainUniformIsArrayAtLocation(Program *program, GLint location)
+{
+    if (!program || location < 0) {
+        return GL_FALSE;
+    }
+    MGLPlainUniformTypeInfo *table = program->plain_uniform_type_table;
+    if (!table) {
+        table = mglBuildPlainUniformTypeTable(program);
+    }
+    if (table && location < MAX_PLAIN_UNIFORM_LOCATIONS) {
+        return table[location].is_array ? GL_TRUE : GL_FALSE;
+    }
+    for (int stage = _VERTEX_SHADER; stage < _MAX_SHADER_TYPES; stage++) {
+        MGLShaderResourceList *resources =
+            mglUniformSafeResourceList(program, stage, _UNIFORM_CONSTANT_RES, __FUNCTION__);
+        if (!resources) {
+            continue;
+        }
+        for (GLuint i = 0; i < resources->count; i++) {
+            MGLShaderResource *res = &resources->list[i];
+            if (mglUniformResourceLooksSamplerLike(res, _UNIFORM_CONSTANT_RES)) {
+                continue;
+            }
+            GLint base = mglPlainUniformResourceLocation(res);
+            if (base < 0) {
+                continue;
+            }
+            if (res->ubo_members && res->ubo_member_count > 0u) {
+                for (GLuint m = 0u; m < res->ubo_member_count; m++) {
+                    const SpirvUBOMember *member = &res->ubo_members[m];
+                    GLint memberBase = base + member->location_offset;
+                    GLint memberSize = member->size > 1 ? member->size : 1;
+                    if (location >= memberBase &&
+                        location < memberBase + memberSize) {
+                        return (member->array_stride >= 0 || member->size > 1)
+                            ? GL_TRUE
+                            : GL_FALSE;
+                    }
+                }
+            } else {
+                GLint arraySize = res->gl_array_size > 1
+                    ? res->gl_array_size : 1;
+                if (location >= base && location < base + arraySize) {
+                    return (res->is_array || res->gl_array_size > 1)
+                        ? GL_TRUE
+                        : GL_FALSE;
+                }
+            }
+        }
+    }
+    return GL_FALSE;
 }
 
 static GLboolean mglPlainUniformNeedsMetalMat3Packing(GLMContext ctx, GLint location)
@@ -3784,7 +3848,8 @@ static bool mglCheckDoubleUniformCall(GLMContext ctx, GLint location,
         mglUniformSetError(ctx, GL_INVALID_OPERATION);
         return false;
     }
-    if (count > 1 && arraySize <= 1) {
+    if (count > 1 && arraySize <= 1 &&
+        !mglPlainUniformIsArrayAtLocation(program, location)) {
         mglUniformSetError(ctx, GL_INVALID_OPERATION);
         return false;
     }

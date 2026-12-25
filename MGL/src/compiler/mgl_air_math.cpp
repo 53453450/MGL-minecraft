@@ -826,16 +826,15 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
          * mix(genType, genType, genBType)).  Float a stays the lerp. */
         if (typeIsIntLike(a2->getType()) &&
             a2->getType()->getScalarSizeInBits() <= 8u) {
-            if (a0->getType() != a1->getType()) {
-                const bool as_double = argIsDouble(0, a0) || argIsDouble(1, a1);
-                if (as_double && !a0->getType()->isVectorTy() &&
-                    !a1->getType()->isVectorTy()) {
-                    a0 = coerceScalar(cg, a0, MGLIR_SCALAR_DOUBLE, a0ty.scalar);
-                    a1 = coerceScalar(cg, a1, MGLIR_SCALAR_DOUBLE, a1ty.scalar);
-                } else {
-                    a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT, a0ty.scalar);
-                    a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT, a1ty.scalar);
-                }
+            const bool as_double = argIsDouble(0, a0) || argIsDouble(1, a1);
+            if (as_double && !a0->getType()->isVectorTy() &&
+                !a1->getType()->isVectorTy()) {
+                a0 = coerceScalar(cg, a0, MGLIR_SCALAR_DOUBLE, a0ty.scalar);
+                a1 = coerceScalar(cg, a1, MGLIR_SCALAR_DOUBLE, a1ty.scalar);
+                t = a0->getType();
+            } else if (a0->getType() != a1->getType()) {
+                a0 = coerceScalar(cg, a0, MGLIR_SCALAR_FLOAT, a0ty.scalar);
+                a1 = coerceScalar(cg, a1, MGLIR_SCALAR_FLOAT, a1ty.scalar);
                 t = a0->getType();
             }
             llvm::Value *cond = a2;

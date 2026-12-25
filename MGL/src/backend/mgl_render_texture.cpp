@@ -145,8 +145,12 @@ int mglRenderSampledTextureViewForBaseLevel(
         slice_count *= 6u;
     }
     const uint32_t source_format = static_cast<uint32_t>(source->pixelFormat());
-    const uint32_t view_format = mglRenderSampledViewPixelFormat(
+    uint32_t view_format = mglRenderSampledViewPixelFormat(
         texture_object->params.depth_stencil_mode, source_format);
+    if (texture_object->internalformat == GL_R32F &&
+        source_format == 53u /* MTL::PixelFormatR32Uint */) {
+        view_format = 55u /* MTL::PixelFormatR32Float */;
+    }
     /* GL 4.6 §11.1.3.5: depth lookups return (D, 0, 0, 1). */
     const uint32_t components =
         mglRenderTextureDataKindForPixelFormat(source_format) ==
@@ -1890,6 +1894,49 @@ extern "C" int mglRenderSparseTextureUnmapRegions(
     }
     enc->endEncoding();
     return mglSparseWaitCommandBuffer(cb);
+}
+
+int mglRenderCreateTextureBufferFormatView(
+    void* base_texture,
+    uint32_t pixel_format,
+    void** view_out) {
+    if (view_out) *view_out = nullptr;
+    MTL::Texture* base = static_cast<MTL::Texture*>(base_texture);
+    if (!base || !view_out || base->textureType() != MTL::TextureTypeTextureBuffer) {
+        return -1;
+    }
+    MTL::Buffer* buffer = base->buffer();
+    const NS::UInteger row_bytes = base->bufferBytesPerRow();
+    if (!buffer || row_bytes == 0) {
+        return -1;
+    }
+    MTL::TextureUsage usage =
+        MTL::TextureUsageShaderRead | MTL::TextureUsageShaderWrite;
+    if (pixel_format == 53u /* R32Uint */ ||
+        pixel_format == 54u /* R32Sint */) {
+        usage |= MTL::TextureUsageShaderAtomic;
+    }
+    MTL::TextureDescriptor* descriptor = MTL::TextureDescriptor::alloc()->init();
+    if (!descriptor) {
+        return -1;
+    }
+    descriptor->setTextureType(MTL::TextureTypeTextureBuffer);
+    descriptor->setPixelFormat(static_cast<MTL::PixelFormat>(pixel_format));
+    descriptor->setWidth(base->width());
+    descriptor->setHeight(1);
+    descriptor->setDepth(1);
+    descriptor->setMipmapLevelCount(1);
+    descriptor->setSampleCount(1);
+    descriptor->setArrayLength(1);
+    descriptor->setUsage(usage);
+    MTL::Texture* view = buffer->newTexture(
+        descriptor, base->bufferOffset(), row_bytes);
+    descriptor->release();
+    if (!view) {
+        return -1;
+    }
+    *view_out = view;
+    return 0;
 }
 
 int mglRenderCreateBufferTextureFromState(

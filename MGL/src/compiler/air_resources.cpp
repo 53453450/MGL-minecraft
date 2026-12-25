@@ -2086,9 +2086,10 @@ bool emitCallImageLoadStore(
             msSample = coerceScalar(cg, msSample, MGLIR_SCALAR_INT);
         }
         if (strcmp(name, "imageLoad") == 0) {
-            llvm::Type *vecTy = airIsInt ? v4i32 : v4f32;
+            llvm::Type *rawVecTy = airIsInt ? v4i32 : v4f32;
+            llvm::Type *resultVecTy = isInt ? v4i32 : v4f32;
             llvm::Type *retTy = llvm::StructType::get(
-                *cg.ctx, {vecTy, cg.b->getInt8Ty()});
+                *cg.ctx, {rawVecTy, cg.b->getInt8Ty()});
             const char *imgFmt = imageLayoutFormat(mod, ia);
             /* AIR 2.7 (Metal 3.2) texture.read() takes (tex, coord[, layer],
              * lod, access) with no get_read_sampler or offset operand. */
@@ -2176,7 +2177,7 @@ bool emitCallImageLoadStore(
                     if (ti != cg.resources.texArrayValues.end() &&
                         !ti->second.empty()) {
                         loaded = sampleArrayElementBySwitch(
-                            cg, index, ti->second, {}, vecTy, emitLoad);
+                            cg, index, ti->second, {}, resultVecTy, emitLoad);
                     }
                 }
             }

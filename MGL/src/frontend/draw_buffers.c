@@ -1898,6 +1898,7 @@ typedef struct MGLClientAttribRestore {
     Buffer *orig_bind_buf[MGL_MAX_VERTEX_ATTRIB_BINDINGS];
     GLintptr orig_bind_off[MGL_MAX_VERTEX_ATTRIB_BINDINGS];
     GLsizei orig_bind_stride[MGL_MAX_VERTEX_ATTRIB_BINDINGS];
+    uint32_t orig_bind_divisor[MGL_MAX_VERTEX_ATTRIB_BINDINGS];
 } MGLClientAttribRestore;
 
 static bool mglComputeIndexedVertexSpan(GLMContext ctx,
@@ -2108,15 +2109,30 @@ static bool mglStageClientVertexAttribs(GLMContext ctx,
             return false;
         }
     }
+    GLenum prev_err = ctx->errors.error;
+    ctx->errors.error = GL_NO_ERROR;
     mglNamedBufferData(ctx, ctx->client_vertex_array_buffer,
                        (GLsizeiptr)total_bytes, packed, GL_STREAM_DRAW);
     free(packed);
-    if (ctx->errors.error != GL_NO_ERROR)
+    GLenum upload_err = ctx->errors.error;
+    ctx->errors.error = (prev_err != GL_NO_ERROR) ? prev_err : upload_err;
+    if (upload_err != GL_NO_ERROR)
         return false;
 
     Buffer *scratch = findBuffer(ctx, ctx->client_vertex_array_buffer);
     if (!scratch)
         return false;
+
+    uint32_t used_bindings = 0u;
+    uint32_t non_client_em = (uint32_t)vao->enabled_attribs & ~client_mask;
+    while (non_client_em != 0u) {
+        uint32_t i = (uint32_t)__builtin_ctz(non_client_em);
+        non_client_em &= non_client_em - 1u;
+        if (i < MAX_ATTRIBS &&
+            vao->attrib[i].buffer_bindingindex < MGL_MAX_VERTEX_ATTRIB_BINDINGS) {
+            used_bindings |= (1u << vao->attrib[i].buffer_bindingindex);
+        }
+    }
 
     restore->vao = vao;
     restore->orig_dirty_bits = vao->dirty_bits;
@@ -2127,22 +2143,46 @@ static bool mglStageClientVertexAttribs(GLMContext ctx,
         uint32_t i = (uint32_t)__builtin_ctz(cm);
         cm &= cm - 1u;
         VertexAttrib *a = &vao->attrib[i];
-        uint32_t bi = a->buffer_bindingindex;
+        uint32_t orig_bi = a->buffer_bindingindex;
+        uint32_t divisor = (orig_bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS)
+                               ? vao->bindings[orig_bi].divisor
+                               : a->divisor;
         restore->orig_attrib_buf[i] = a->buffer;
         restore->orig_attrib_off[i] = a->binding_offset;
-        restore->orig_attrib_bi[i] = bi;
+        restore->orig_attrib_bi[i] = orig_bi;
+
+        uint32_t target_bi = orig_bi;
+        if (target_bi >= MGL_MAX_VERTEX_ATTRIB_BINDINGS ||
+            (used_bindings & (1u << target_bi)) != 0u) {
+            uint32_t free_bi = MGL_MAX_VERTEX_ATTRIB_BINDINGS;
+            for (uint32_t cand = 0u; cand < MGL_MAX_VERTEX_ATTRIB_BINDINGS;
+                 cand++) {
+                if ((used_bindings & (1u << cand)) == 0u) {
+                    free_bi = cand;
+                    break;
+                }
+            }
+            if (free_bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS) {
+                target_bi = free_bi;
+            }
+        }
+
         a->buffer = scratch;
         a->binding_offset = (GLintptr)attrib_off[i];
-        if (bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS) {
-            if (!(restore->patched_binding_mask & (1u << bi))) {
-                restore->patched_binding_mask |= (1u << bi);
-                restore->orig_bind_buf[bi] = vao->bindings[bi].buffer;
-                restore->orig_bind_off[bi] = vao->bindings[bi].offset;
-                restore->orig_bind_stride[bi] = vao->bindings[bi].stride;
+        a->buffer_bindingindex = target_bi;
+        if (target_bi < MGL_MAX_VERTEX_ATTRIB_BINDINGS) {
+            used_bindings |= (1u << target_bi);
+            if (!(restore->patched_binding_mask & (1u << target_bi))) {
+                restore->patched_binding_mask |= (1u << target_bi);
+                restore->orig_bind_buf[target_bi] = vao->bindings[target_bi].buffer;
+                restore->orig_bind_off[target_bi] = vao->bindings[target_bi].offset;
+                restore->orig_bind_stride[target_bi] = vao->bindings[target_bi].stride;
+                restore->orig_bind_divisor[target_bi] = vao->bindings[target_bi].divisor;
             }
-            vao->bindings[bi].buffer = scratch;
-            vao->bindings[bi].offset = (GLintptr)attrib_off[i];
-            vao->bindings[bi].stride = fetch_stride[i];
+            vao->bindings[target_bi].buffer = scratch;
+            vao->bindings[target_bi].offset = (GLintptr)attrib_off[i];
+            vao->bindings[target_bi].stride = fetch_stride[i];
+            vao->bindings[target_bi].divisor = divisor;
         }
     }
 
@@ -2174,6 +2214,7 @@ static void mglRestoreClientVertexAttribs(GLMContext ctx,
         vao->bindings[bi].buffer = restore->orig_bind_buf[bi];
         vao->bindings[bi].offset = restore->orig_bind_off[bi];
         vao->bindings[bi].stride = restore->orig_bind_stride[bi];
+        vao->bindings[bi].divisor = restore->orig_bind_divisor[bi];
     }
     vao->dirty_bits = restore->orig_dirty_bits;
     mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_VERTEX_INPUT);

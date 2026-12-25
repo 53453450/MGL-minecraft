@@ -2852,4 +2852,85 @@ TEST(Metallib, RectGradOffsetPreservesDroppedGradSideEffects) {
     EXPECT_NE(ir.find("i32 2"), std::string::npos) << ir;
 }
 
+TEST(Metallib, LoopShortCircuitPhiPredecessors) {
+    static const char *kFS =
+        "#version 460 core\n"
+        "layout(location=0) uniform int uA;\n"
+        "layout(location=1) uniform int uB;\n"
+        "layout(location=0) out vec4 o;\n"
+        "void main() {\n"
+        "    int x = 0;\n"
+        "    do {\n"
+        "        x += 1;\n"
+        "    } while (x < uA && x < uB);\n"
+        "    for (int i = 0; i < 4; (i++ < uA) && (x < uB)) {\n"
+        "        x += i;\n"
+        "    }\n"
+        "    o = vec4(float(x));\n"
+        "}\n";
+    CompileResult r = compile(kFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    EXPECT_GT(r.bytes.size(), 0u);
+}
+
+TEST(Metallib, OuterProductImplicitIntToDouble) {
+    static const char *kFS =
+        "#version 460 core\n"
+        "layout(location=0) out vec4 o;\n"
+        "void main() {\n"
+        "    dmat3x2 m = outerProduct(ivec2(1, 2), dvec3(3.0, 4.0, 5.0));\n"
+        "    o = vec4(float(m[0][0]), float(m[1][1]), float(m[2][0]), 1.0);\n"
+        "}\n";
+    CompileResult r = compile(kFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    EXPECT_GT(r.bytes.size(), 0u);
+}
+
+TEST(Metallib, MixDoubleScalarBoolSelect) {
+    static const char *kFS =
+        "#version 460 core\n"
+        "layout(location=0) uniform int uSel;\n"
+        "layout(location=0) out vec4 o;\n"
+        "void main() {\n"
+        "    dvec2 dv1 = dvec2(1.25, 2.0);\n"
+        "    dvec2 dv2 = dvec2(3.5, 4.0);\n"
+        "    double d = mix(dv1.x, dv2.x, uSel != 0);\n"
+        "    o = vec4(float(d), 0.0, 0.0, 1.0);\n"
+        "}\n";
+    CompileResult r = compile(kFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    EXPECT_GT(r.bytes.size(), 0u);
+}
+
+TEST(Metallib, DynamicR32FImageArrayLoadAndAtomicExchange) {
+    static const char *kFS =
+        "#version 460 core\n"
+        "layout(r32f, binding=0) uniform image2D imgs[2];\n"
+        "layout(location=0) uniform int uIdx;\n"
+        "layout(location=0) out vec4 o;\n"
+        "void main() {\n"
+        "    vec4 prev = imageLoad(imgs[uIdx], ivec2(0, 0));\n"
+        "    float ex = imageAtomicExchange(imgs[uIdx], ivec2(0, 0), 1.5);\n"
+        "    o = vec4(prev.r, ex, 0.0, 1.0);\n"
+        "}\n";
+    CompileResult r = compile(kFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    EXPECT_GT(r.bytes.size(), 0u);
+}
+
+TEST(Metallib, MixAndCommaExprTypeInference) {
+    static const char *kFS =
+        "#version 460 core\n"
+        "layout(location=0) uniform int uA;\n"
+        "layout(location=0) out vec4 o;\n"
+        "void main() {\n"
+        "    float f = (uA < 3, 2.5);\n"
+        "    double d = dot(vec3(1.0, 2.0, 3.0), dvec3(4.0, 5.0, 6.0));\n"
+        "    o = vec4(f, float(d), 0.0, 1.0);\n"
+        "}\n";
+    CompileResult r = compile(kFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    EXPECT_GT(r.bytes.size(), 0u);
+}
+
 }  // namespace

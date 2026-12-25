@@ -330,8 +330,9 @@ int mglTexturePlanBuild(const MGLTexturePlanInput *in, MGLTexturePlan *out) {
     }
 
     const int mipmapped = storage_mipmapped;
-    const uint32_t max_valid_levels =
-        plan_max_mip_levels(tex_type, width, height, depth);
+    const uint32_t max_valid_levels = plan_max_mip_levels(
+        (backed_1d || backed_1d_array) ? MGLTextureType1D : tex_type,
+        width, height, depth);
     if (effective_levels > max_valid_levels) {
         effective_levels = max_valid_levels;
     }
@@ -432,10 +433,18 @@ int mglTexturePlanBuild(const MGLTexturePlanInput *in, MGLTexturePlan *out) {
         }
     }
 
+    if (effective_levels > desc->mipmap_level_count) {
+        effective_levels = (uint32_t)desc->mipmap_level_count;
+    }
+    const uint32_t clamped_upload_level_count =
+        upload_level_count > (uint32_t)desc->mipmap_level_count
+            ? (uint32_t)desc->mipmap_level_count
+            : upload_level_count;
+
     out->upload_texture_type = tex_type;
     out->pixel_format = pixel_format;
     out->effective_mipmap_levels = effective_levels;
-    out->upload_level_count = upload_level_count;
+    out->upload_level_count = clamped_upload_level_count;
     out->storage_mipmapped = storage_mipmapped;
     out->is_array = is_array;
     out->texture_1d_backed_by_2d = backed_1d;

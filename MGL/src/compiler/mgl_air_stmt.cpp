@@ -853,12 +853,13 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                     cg.errmsg = "codegen: do-while condition must be a scalar bool";
                     return;
                 }
+                llvm::BasicBlock *condTail = cg.b->GetInsertBlock();
                 for (auto &n : names)
                     lc.condExitSnap[n] = cg.lvalues[n];
                 lc.condExitBB =
                     llvm::BasicBlock::Create(*cg.ctx, "loop.cond.exit", cg.fn);
                 for (auto &kv : lc.phis)
-                    addPhiIncoming(cg, kv.second, cg.lvalues[kv.first], bbCond);
+                    addPhiIncoming(cg, kv.second, cg.lvalues[kv.first], condTail);
                 if (cg.err == 1) return;
                 cg.b->CreateCondBr(cond, bbBody, lc.condExitBB);
                 cg.b->SetInsertPoint(lc.condExitBB);
@@ -959,8 +960,10 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
                         deps.emitExpr(cg, st->u.loop.incr, mod, *locals);
                         if (cg.err == 1) return;
                     }
+                    llvm::BasicBlock *incrTail = cg.b->GetInsertBlock();
                     for (auto &kv : lc.phis)
-                        addPhiIncoming(cg, kv.second, cg.lvalues[kv.first], bbIncr);
+                        addPhiIncoming(cg, kv.second, cg.lvalues[kv.first],
+                                       incrTail);
                     if (cg.err == 1) return;
                     cg.b->CreateBr(bbCond);
                 }

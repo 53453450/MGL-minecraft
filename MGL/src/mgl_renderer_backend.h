@@ -342,6 +342,8 @@ void mglRendererFlushImageUnitSlice(GLMContext context, uint32_t unit);
  * Borrowed pointer; view lifetime is owned by iu->mtl_image_view. */
 typedef struct ImageUnit_t ImageUnit;
 void *mglRendererStorageImageTexture(void *base_texture, ImageUnit *iu);
+void *mglRendererStorageImageTextureEx(void *base_texture, ImageUnit *iu,
+                                       int want_uint_atomic);
 void mglRendererFlushBufferRange(GLMContext context, Buffer *buffer,
                                  intptr_t offset, intptr_t length);
 void mglRendererReadDrawable(GLMContext context, void *pixel_bytes,

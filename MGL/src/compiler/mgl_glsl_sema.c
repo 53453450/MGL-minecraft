@@ -106,8 +106,9 @@ typedef struct Sema {
      * enforced by the spec, so indices beyond this table keep the counter
      * at its explicit offset only). */
     uint32_t ac_default_offset[128];
-    /* Non-owning: active function return type while analyzing a body. */
+    /* Non-owning: active function return type and name while analyzing a body. */
     MGLIRType *cur_ret_type;
+    const char *current_fn_name;
     /* `x[i]` sub-arrays of arrays of arrays not yet consumed by an
      * enclosing index; expanded to array constructors after analysis. */
     struct AoaPartial *aoa_partials;
@@ -5090,10 +5091,15 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                     s->module->writes_frag_depth = 1;
                 }
                 if (s->stage == MGL_STAGE_VERTEX) {
-                    if (strcmp(arg->u.var_ref.name, "gl_ClipVertex") == 0)
+                    if (strcmp(arg->u.var_ref.name, "gl_ClipVertex") == 0 ||
+                        strcmp(arg->u.var_ref.name, "_mglClipVertex") == 0) {
                         s->writes_clip_vertex = 1;
-                    else if (strcmp(arg->u.var_ref.name, "gl_ClipDistance") == 0)
+                    } else if (strcmp(arg->u.var_ref.name, "gl_ClipDistance") == 0 &&
+                               !(s->current_fn_name &&
+                                 strcmp(s->current_fn_name, "main") == 0 &&
+                                 symtab_lookup(tab, "_mgl_user_main") != NULL)) {
                         s->writes_clip_distance = 1;
+                    }
                 }
             }
             return hit->ret_type;
@@ -5149,10 +5155,15 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                         if (s->stage == MGL_STAGE_VERTEX &&
                             user_param_is_out(s, e->u.call.name,
                                               e->u.call.arg_count, i)) {
-                            if (strcmp(arg->u.var_ref.name, "gl_ClipVertex") == 0)
+                            if (strcmp(arg->u.var_ref.name, "gl_ClipVertex") == 0 ||
+                                strcmp(arg->u.var_ref.name, "_mglClipVertex") == 0) {
                                 s->writes_clip_vertex = 1;
-                            else if (strcmp(arg->u.var_ref.name, "gl_ClipDistance") == 0)
+                            } else if (strcmp(arg->u.var_ref.name, "gl_ClipDistance") == 0 &&
+                                       !(s->current_fn_name &&
+                                         strcmp(s->current_fn_name, "main") == 0 &&
+                                         symtab_lookup(tab, "_mgl_user_main") != NULL)) {
                                 s->writes_clip_distance = 1;
+                            }
                         }
                     }
                 }
@@ -5536,10 +5547,15 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                         s->module->writes_frag_depth = 1;
                     }
                     if (s->stage == MGL_STAGE_VERTEX) {
-                        if (strcmp(op_base->u.var_ref.name, "gl_ClipVertex") == 0)
+                        if (strcmp(op_base->u.var_ref.name, "gl_ClipVertex") == 0 ||
+                            strcmp(op_base->u.var_ref.name, "_mglClipVertex") == 0) {
                             s->writes_clip_vertex = 1;
-                        else if (strcmp(op_base->u.var_ref.name, "gl_ClipDistance") == 0)
+                        } else if (strcmp(op_base->u.var_ref.name, "gl_ClipDistance") == 0 &&
+                                   !(s->current_fn_name &&
+                                     strcmp(s->current_fn_name, "main") == 0 &&
+                                     symtab_lookup(tab, "_mgl_user_main") != NULL)) {
                             s->writes_clip_distance = 1;
+                        }
                     }
                 }
             }
@@ -5670,10 +5686,15 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                     s->module->writes_frag_depth = 1;
                 }
                 if (s->stage == MGL_STAGE_VERTEX) {
-                    if (strcmp(ln, "gl_ClipVertex") == 0)
+                    if (strcmp(ln, "gl_ClipVertex") == 0 ||
+                        strcmp(ln, "_mglClipVertex") == 0) {
                         s->writes_clip_vertex = 1;
-                    else if (strcmp(ln, "gl_ClipDistance") == 0)
+                    } else if (strcmp(ln, "gl_ClipDistance") == 0 &&
+                               !(s->current_fn_name &&
+                                 strcmp(s->current_fn_name, "main") == 0 &&
+                                 symtab_lookup(tab, "_mgl_user_main") != NULL)) {
                         s->writes_clip_distance = 1;
+                    }
                 }
                 Sym *ls = symtab_lookup(tab, ln);
                 /* GLSL 4.60 §6.1.1: explicit `in` parameters are writable
@@ -6247,9 +6268,12 @@ static void analyze_function(Sema *s, SymTab *tab, const MGLDecl *d)
             }
         }
         MGLIRType *saved_ret = s->cur_ret_type;
+        const char *saved_fn = s->current_fn_name;
         s->cur_ret_type = sym->ret_type;
+        s->current_fn_name = d->name;
         analyze_stmt(s, tab, d->body);
         s->cur_ret_type = saved_ret;
+        s->current_fn_name = saved_fn;
         symtab_pop(tab);
     }
 }
@@ -7251,18 +7275,43 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
     }
 }
 
-static int is_invariant_builtin_output(const char *name)
+static int is_invariant_builtin_output(int stage, const char *name)
 {
-    static const char *const kBuiltins[] = {
-        "gl_Position", "gl_PointSize", "gl_ClipDistance", "gl_CullDistance",
-        "gl_Layer", "gl_ViewportIndex", "gl_FragDepth", "gl_FragColor",
-        "gl_FragData", "gl_TessLevelOuter", "gl_TessLevelInner",
-        "gl_BackColor", "gl_FrontColor", "gl_BackSecondaryColor",
-        "gl_FrontSecondaryColor", "gl_TexCoord", "gl_FogFragCoord",
-    };
     if (!name) return 0;
-    for (size_t i = 0; i < sizeof(kBuiltins) / sizeof(kBuiltins[0]); i++) {
-        if (strcmp(name, kBuiltins[i]) == 0) return 1;
+    if (stage == MGL_STAGE_FRAGMENT) {
+        static const char *const kFragBuiltins[] = {
+            "gl_FragDepth", "gl_FragColor", "gl_FragData",
+        };
+        for (size_t i = 0; i < sizeof(kFragBuiltins) / sizeof(kFragBuiltins[0]); i++) {
+            if (strcmp(name, kFragBuiltins[i]) == 0) return 1;
+        }
+        return 0;
+    }
+    if (stage == MGL_STAGE_COMPUTE) {
+        return 0;
+    }
+    /* Vertex / Geometry / Tessellation control & evaluation outputs */
+    if (strcmp(name, "gl_Position") == 0 ||
+        strcmp(name, "gl_PointSize") == 0 ||
+        strcmp(name, "gl_ClipDistance") == 0 ||
+        strcmp(name, "gl_CullDistance") == 0 ||
+        strcmp(name, "gl_BackColor") == 0 ||
+        strcmp(name, "gl_FrontColor") == 0 ||
+        strcmp(name, "gl_BackSecondaryColor") == 0 ||
+        strcmp(name, "gl_FrontSecondaryColor") == 0 ||
+        strcmp(name, "gl_TexCoord") == 0 ||
+        strcmp(name, "gl_FogFragCoord") == 0) {
+        return 1;
+    }
+    if (stage == MGL_STAGE_GEOMETRY &&
+        (strcmp(name, "gl_Layer") == 0 ||
+         strcmp(name, "gl_ViewportIndex") == 0)) {
+        return 1;
+    }
+    if (stage == MGL_STAGE_TESS_CONTROL &&
+        (strcmp(name, "gl_TessLevelOuter") == 0 ||
+         strcmp(name, "gl_TessLevelInner") == 0)) {
+        return 1;
     }
     return 0;
 }
@@ -7278,7 +7327,7 @@ static void analyze_invariant_redecl(Sema *s, SymTab *tab, const MGLDecl *d,
     if (!d->name) {
         return;
     }
-    if (is_invariant_builtin_output(d->name)) {
+    if (is_invariant_builtin_output(s->stage, d->name)) {
         return;
     }
     Sym *sym = symtab_lookup(tab, d->name);

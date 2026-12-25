@@ -672,7 +672,52 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
         if (mglTextureMtl(tex))
         {
             if (textureNeedsRebuild) {
+                void *oldTexture = NULL;
+                MGLRenderTextureInfo oldInfo = {0};
+                const bool preserveR32FToU32 =
+                    tex->image_metal_format == GL_R32UI &&
+                    tex->internalformat == GL_R32F &&
+                    tex->metal_data_authoritative &&
+                    mglRenderGetTextureInfo(mglTextureMtl(tex), &oldInfo) == 0 &&
+                    oldInfo.pixel_format == 55u /* MGLPixelFormatR32Float */;
+                if (preserveR32FToU32) {
+                    oldTexture = mglTextureBindRetainAlias(mglTextureMtl(tex));
+                }
                 mglSafeReleaseMetalObj((void **)&mglTextureBackendEnsure(tex)->mtl_data);
+                if (oldTexture) {
+                    void *newTexture =
+                        mglTextureCreateFromGLTexture(renderer, tex, NULL);
+                    MGLRenderTextureInfo newInfo = {0};
+                    if (newTexture &&
+                        mglRenderGetTextureInfo(newTexture, &newInfo) == 0 &&
+                        newInfo.width == oldInfo.width &&
+                        newInfo.height == oldInfo.height &&
+                        newInfo.depth == oldInfo.depth) {
+                        mglTextureBackendEnsure(tex)->mtl_data = newTexture;
+                        mglTextureBackendSyncResource(tex);
+                        mglRendererEndRenderEncodingLocked(renderer);
+                        if (mglRenderPassEnsureWritableCommandBufferLocked(
+                                renderer, "r32f_to_r32u_blit")) {
+                            void *owner = areas.command
+                                              ? areas.command->currentCommandBufferOwner
+                                              : NULL;
+                            if (mglRenderCopyMatchingTextureSubresourcesForCommandBufferOwner(
+                                    owner, oldTexture, newTexture) == 0) {
+                                mglRenderPassFlushCommandBuffer(renderer, 1);
+                            } else {
+                                fprintf(stderr,
+                                        "MGL ERROR: r32f->r32u preservation blit failed texture=%u\n",
+                                        tex->name);
+                            }
+                        }
+                        mglTextureClearDirtyBits(tex, DIRTY_TEXTURE_DATA |
+                                                      DIRTY_TEXTURE_LEVEL |
+                                                      DIRTY_TEXTURE_ACCESS);
+                    } else if (newTexture) {
+                        mglSafeReleaseMetalObj(&newTexture);
+                    }
+                    mglTextureBindReleaseAlias(oldTexture);
+                }
             }
         }
 

@@ -64,6 +64,11 @@ int mglRenderCreateTextureViewRange(
     uint32_t swizzle_alpha,
     void **texture_view_out);
 
+int mglRenderCreateTextureBufferFormatView(
+    void *base_texture,
+    uint32_t pixel_format,
+    void **view_out);
+
 /* CPU-visible texture transfer facade. use_slice selects Metal's
  * slice/bytesPerImage overload; region values are passed explicitly so the
  * C ABI does not expose MTLRegion. */
@@ -719,6 +724,8 @@ uint32_t mglRenderTextureResourceId(const Texture *texture);
 uint32_t mglRenderTextureSampleId(const Texture *texture);
 uint32_t mglRenderTextureSamplerId(const Texture *texture);
 uint32_t mglRenderImageUnitResourceId(ImageUnit *unit, uint32_t base_res_id);
+uint32_t mglRenderImageUnitResourceIdEx(ImageUnit *unit, uint32_t base_res_id,
+                                        int want_uint_atomic);
 uint32_t mglRenderSamplerResourceId(const Sampler *sampler);
 void *mglRenderTextureSamplerHandle(const Texture *texture);
 void *mglRenderTextureViewParentHandle(const Texture *texture);
