@@ -302,10 +302,11 @@ void assignStageVarSymLocations(std::vector<VarSym> &syms, int stage,
     uint32_t nextPatchInputLocation = 0;
     uint32_t nextPatchOutputLocation = 0;
     uint64_t fsOutputReserved = 0;
-    if (isFS && fragDataBindings && fragDataBindingCount > 0u) {
+    if (isFS) {
         for (VarSym &v : syms) {
             if (v.kind != VarSym::OUTPUT) continue;
-            if (!v.locationExplicit) {
+            if (!v.locationExplicit && fragDataBindings &&
+                fragDataBindingCount > 0u) {
                 for (uint32_t bi = 0u; bi < fragDataBindingCount; bi++) {
                     const ::MGLFragDataBinding &bind = fragDataBindings[bi];
                     if (bind.name && strcmp(bind.name, v.name.c_str()) == 0) {
@@ -359,7 +360,7 @@ void assignStageVarSymLocations(std::vector<VarSym> &syms, int stage,
             const uint32_t span = varyingLocationSpanIR(v.irType, v.type);
             if (v.location == UINT32_MAX) {
                 v.location = isFS
-                    ? mglAttribLocFirstFree(fsOutputReserved, next, span)
+                    ? mglAttribLocFirstFree(fsOutputReserved, 0u, span)
                     : next;
             }
             if (isFS) {

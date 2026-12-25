@@ -1485,8 +1485,10 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                                                  : GL_LINEAR);
                             /* §8.17 / §11.1.3.5: an incomplete or unbound texture
                              * samples as (0,0,0,1). */
-                            if (!tex || rid == 0u ||
-                                !mglTextureSamplingComplete(tex, min_filter, mag_filter)) {
+                            const bool tex_complete =
+                                (tex != NULL && rid != 0u &&
+                                 mglTextureSamplingComplete(tex, min_filter, mag_filter));
+                            if (!tex_complete) {
                                 uint32_t kind = res->texture_data_kind;
                                 if (kind >= 5u) kind = MGLTextureDataKindFloat;
                                 if (kind == MGLTextureDataKindFloat && tex &&
@@ -1518,9 +1520,10 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                 const GLenum red = tp ? tp->reduction_mode
                                                       : GL_WEIGHTED_AVERAGE_EXT;
                                 int custom_border = 0;
-                                if (tp && (tp->wrap_s == GL_CLAMP_TO_BORDER ||
-                                           tp->wrap_t == GL_CLAMP_TO_BORDER ||
-                                           tp->wrap_r == GL_CLAMP_TO_BORDER)) {
+                                if (tex_complete && tp &&
+                                    (tp->wrap_s == GL_CLAMP_TO_BORDER ||
+                                     tp->wrap_t == GL_CLAMP_TO_BORDER ||
+                                     tp->wrap_r == GL_CLAMP_TO_BORDER)) {
                                     const float br = tp->border_color[0];
                                     const float bg = tp->border_color[1];
                                     const float bb = tp->border_color[2];
@@ -2160,7 +2163,10 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             }
             if (!stage_needs_reduction[si]) continue;
             if (sp_prog) {
-                mglRenderEnsureProgramReductionFunctions(sp_prog, si == 0u, si == 1u);
+                mglRenderEnsureProgramReductionFunctionsEx(
+                    sp_prog, si == 0u, si == 1u,
+                    stage_needs_lod_bias[0] ? 1 : 0,
+                    stage_needs_lod_bias[1] ? 1 : 0);
             }
             new_lod_bias_mask |= (uint8_t)(1u << (si + 2u));
         }

@@ -2933,4 +2933,158 @@ TEST(Metallib, MixAndCommaExprTypeInference) {
     EXPECT_GT(r.bytes.size(), 0u);
 }
 
+TEST(Metallib, CustomBorderReduction1DArrayAndClampARBQueryLod) {
+    {
+        static const char *kFS1DArray =
+            "#version 460 core\n"
+            "uniform sampler1DArray tex;\n"
+            "in vec2 vUv;\n"
+            "layout(location=0) out vec4 o;\n"
+            "void main() { o = texture(tex, vUv); }\n";
+        unsigned char *bytes = nullptr;
+        size_t sz = 0;
+        char err[512] = {};
+        int rc = mglAirCompileGLSLWithReflectInfoEx(
+            kFS1DArray, MGL_STAGE_FRAGMENT, nullptr, &bytes, &sz,
+            nullptr, nullptr,
+            MGL_AIR_COMPILE_SOFTWARE_SAMPLER_REDUCTION | MGL_AIR_COMPILE_LOD_BIAS,
+            nullptr, err, sizeof(err), nullptr,
+            kMGLSparseResidencyDefaultBufferIndex);
+        ASSERT_EQ(0, rc) << err;
+        std::string ir = disassembleMetallibIR(
+            std::vector<unsigned char>(bytes, bytes + sz));
+        free(bytes);
+        ASSERT_FALSE(ir.empty());
+        EXPECT_NE(ir.find("air.get_width_texture_2d_array"), std::string::npos) << ir;
+        EXPECT_EQ(ir.find("air.get_width_texture_2d("), std::string::npos) << ir;
+    }
+    {
+        static const char *kFSClamp =
+            "#version 460 core\n"
+            "#extension GL_ARB_sparse_texture_clamp : require\n"
+            "uniform sampler2D tex;\n"
+            "in vec2 vUv;\n"
+            "layout(location=0) out vec4 o;\n"
+            "void main() {\n"
+            "    vec4 c;\n"
+            "    int r = sparseTextureClampARB(tex, vUv, 0.5, c);\n"
+            "    o = c + vec4(float(r));\n"
+            "}\n";
+        unsigned char *bytes = nullptr;
+        size_t sz = 0;
+        char err[512] = {};
+        int rc = mglAirCompileGLSLWithReflectInfoEx(
+            kFSClamp, MGL_STAGE_FRAGMENT, nullptr, &bytes, &sz,
+            nullptr, nullptr, MGL_AIR_COMPILE_LOD_BIAS,
+            nullptr, err, sizeof(err), nullptr,
+            kMGLSparseResidencyDefaultBufferIndex);
+        ASSERT_EQ(0, rc) << err;
+        std::string ir = disassembleMetallibIR(
+            std::vector<unsigned char>(bytes, bytes + sz));
+        free(bytes);
+        ASSERT_FALSE(ir.empty());
+        /* Verify lodBiasPtr tex bias is loaded only once (not double-added
+         * inside textureQueryLod and outside in ClampARB), and deriv_scale is
+         * applied once. */
+        size_t logCount = 0;
+        size_t pos = 0;
+        while ((pos = ir.find("call fast float @llvm.log2.f32", pos)) != std::string::npos) {
+            logCount++;
+            pos += 30;
+        }
+        EXPECT_EQ(logCount, 1u) << ir;
+        size_t biasCount = 0;
+        pos = 0;
+        while ((pos = ir.find("%lod_bias_tex = load", pos)) != std::string::npos) {
+            biasCount++;
+            pos += 20;
+        }
+        EXPECT_EQ(biasCount, 1u) << ir;
+        EXPECT_NE(ir.find("i64 4"), std::string::npos) << ir;
+        EXPECT_NE(ir.find("i64 8"), std::string::npos) << ir;
+    }
+}
+
+TEST(Metallib, BindFragDataLocationReflectionMatchesAirAndRespectsExplicit) {
+    static const char *kFS =
+        "#version 460 core\n"
+        "out vec4 a;\n"
+        "out vec4 b;\n"
+        "layout(location=2) out vec4 c;\n"
+        "void main() {\n"
+        "    a = vec4(1.0, 0.0, 0.0, 1.0);\n"
+        "    b = vec4(0.0, 1.0, 0.0, 1.0);\n"
+        "    c = vec4(0.0, 0.0, 1.0, 1.0);\n"
+        "}\n";
+    MGLFragDataBinding binds[2] = {};
+    binds[0].name = "a";
+    binds[0].color_number = 7u;
+    binds[0].index = 0u;
+    binds[1].name = "c";
+    binds[1].color_number = 5u;
+    binds[1].index = 1u;
+
+    MGLShaderResourceList lists[MGL_MAX_SHADER_RESOURCES] = {};
+    unsigned char *bytes = nullptr;
+    size_t sz = 0;
+    char err[512] = {};
+    int rc = mglAirCompileGLSLWithReflectInfoBindings(
+        kFS, MGL_STAGE_FRAGMENT, nullptr, &bytes, &sz,
+        lists, nullptr, 0u, nullptr, binds, 2u,
+        err, sizeof(err), nullptr,
+        kMGLSparseResidencyDefaultBufferIndex);
+    ASSERT_EQ(0, rc) << err;
+    std::string ir = disassembleMetallibIR(
+        std::vector<unsigned char>(bytes, bytes + sz));
+    free(bytes);
+    ASSERT_FALSE(ir.empty());
+
+    int locA = -1, locB = -1, locC = -1, idxC = -1;
+    bool expC = false;
+    const MGLShaderResourceList &outs = lists[_STAGE_OUTPUT_RES];
+    for (GLuint i = 0; i < outs.count; i++) {
+        const MGLShaderResource &r = outs.list[i];
+        if (!r.name) continue;
+        if (strcmp(r.name, "a") == 0) locA = (int)r.location;
+        if (strcmp(r.name, "b") == 0) locB = (int)r.location;
+        if (strcmp(r.name, "c") == 0) {
+            locC = (int)r.location;
+            idxC = (int)r.location_index;
+            expC = (r.location_explicit != 0);
+        }
+    }
+    mglAirReflectDestroy(lists);
+    EXPECT_EQ(locA, 7);
+    EXPECT_EQ(locB, 0);
+    EXPECT_EQ(locC, 2);
+    EXPECT_EQ(idxC, 0);
+    EXPECT_TRUE(expC);
+}
+
+TEST(Metallib, NoFragDepthHelperWriteVisibleInMain) {
+    static const char *kFS =
+        "#version 460 core\n"
+        "layout(location=0) out vec4 o;\n"
+        "void writeD(float v) { gl_FragDepth = v; }\n"
+        "void main() {\n"
+        "    writeD(0.25);\n"
+        "    o = vec4(gl_FragDepth, 0.0, 0.0, 1.0);\n"
+        "}\n";
+    unsigned char *bytes = nullptr;
+    size_t sz = 0;
+    char err[512] = {};
+    int rc = mglAirCompileGLSLWithReflectInfoEx(
+        kFS, MGL_STAGE_FRAGMENT, nullptr, &bytes, &sz,
+        nullptr, nullptr, MGL_AIR_COMPILE_NO_FRAG_DEPTH,
+        nullptr, err, sizeof(err), nullptr,
+        kMGLSparseResidencyDefaultBufferIndex);
+    ASSERT_EQ(0, rc) << err;
+    std::string ir = disassembleMetallibIR(
+        std::vector<unsigned char>(bytes, bytes + sz));
+    free(bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_EQ(ir.find("\"air.depth\""), std::string::npos) << ir;
+    EXPECT_NE(ir.find("2.500000e-01"), std::string::npos) << ir;
+}
+
 }  // namespace

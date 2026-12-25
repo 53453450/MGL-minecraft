@@ -1436,8 +1436,10 @@ static int compileGLSLEntry(
         force_tes_compute = true;
 
     if (lists) {
-        int reflect_rc = mglAirReflectModule(&sess.mod, stage, attrib_names, lists,
-                                             err_buf, err_cap);
+        int reflect_rc = mglAirReflectModuleEx(
+            &sess.mod, stage, attrib_names,
+            frag_data_bindings, frag_data_binding_count,
+            lists, err_buf, err_cap);
         if (reflect_rc != 0) {
             mglFrontendSessionDestroy(&sess);
             if (err_buf && err_cap && err_buf[0] == '\0') {
@@ -1489,8 +1491,8 @@ static int compileGLSLEntry(
     opt.logic_op = logic_op;
     bool noop_fragment = false;
     bool uses_point_size_params = false;
-    opt.out_noop_fragment = stage_info ? &noop_fragment : nullptr;
-    opt.out_uses_point_size_params = stage_info ? &uses_point_size_params : nullptr;
+    opt.out_noop_fragment = &noop_fragment;
+    opt.out_uses_point_size_params = &uses_point_size_params;
 
     int rc = -1;
     const bool use_cache = airShaderCacheEnabled() && sess.src != nullptr;

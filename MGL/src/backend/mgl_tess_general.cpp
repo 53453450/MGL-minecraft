@@ -1300,13 +1300,6 @@ extern "C" int mglRenderExecuteGeneralTess(
                     pblk, fb, blend, raster, ds, vp, rb, uni, misc, &rencRaw) && rencRaw) {
                 auto *renc = static_cast<MTL::RenderCommandEncoder *>(rencRaw);
                 bindStageResourcesVertex(renc, res_tbl, rb, MGL_ABI_STAGE_TES, isCoreTesNativeSlot);
-                if (tes->uses_point_size_params) {
-                    const float psp[2] = {
-                        (misc && misc->point_size > 0.0f) ? misc->point_size : 1.0f,
-                        (misc && (misc->flags & (1u << 1))) ? 1.0f : 0.0f
-                    };
-                    renc->setVertexBytes(psp, sizeof(psp), kMGLPointSizeBufferIndex);
-                }
                 renc->setVertexBuffer(glInBuf, 0u, 0u);
                 renc->setVertexBuffer(patchOutBuf, 0u, MGL_AIR_TESS_SLOT_PATCH_OUT);
                 for (uint32_t inst = 0u; inst < instances; ++inst) {
@@ -1432,13 +1425,6 @@ extern "C" int mglRenderExecuteGeneralTess(
                         rb, uni, misc, mtlPrim, &rencRaw) && rencRaw) {
                     auto *renc = static_cast<MTL::RenderCommandEncoder *>(rencRaw);
                     bindStageResourcesVertex(renc, res_tbl, rb, MGL_ABI_STAGE_TES, isCoreTesVertexSlot);
-                    if (tes->uses_point_size_params) {
-                        const float psp[2] = {
-                            (misc && misc->point_size > 0.0f) ? misc->point_size : 1.0f,
-                            (misc && (misc->flags & (1u << 1))) ? 1.0f : 0.0f
-                        };
-                        renc->setVertexBytes(psp, sizeof(psp), kMGLPointSizeBufferIndex);
-                    }
                     for (uint32_t inst = 0u; inst < instances; ++inst) {
                         if (instSpans[inst].empty()) continue;
                         const uint64_t seedOff = static_cast<uint64_t>(inst) * itemsPerInst * tesOutStride;
@@ -1525,13 +1511,6 @@ extern "C" int mglRenderExecuteGeneralTess(
     if (MTL::ComputeCommandEncoder *cenc = cbTes->computeCommandEncoder()) {
         cenc->setComputePipelineState(tesCompPso);
         bindStageResourcesCompute(cenc, res_tbl, rb, MGL_ABI_STAGE_TES, isCoreTesComputeSlot);
-        if (tes->uses_point_size_params) {
-            const float psp[2] = {
-                (misc && misc->point_size > 0.0f) ? misc->point_size : 1.0f,
-                (misc && (misc->flags & (1u << 1))) ? 1.0f : 0.0f
-            };
-            cenc->setBytes(psp, sizeof(psp), kMGLPointSizeBufferIndex);
-        }
         cenc->setBuffer(outBuf, 0u, MGL_AIR_TESS_SLOT_TCS_OUTPUT);
         cenc->setBuffer(xfbTempBuf, 0u, MGL_AIR_TESS_SLOT_XFB_OUT);
         cenc->setBuffer(gatherDummy, 0u, MGL_AIR_TESS_SLOT_GATHER_INDEX);

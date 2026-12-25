@@ -926,9 +926,11 @@ extern "C" void mglRenderEnsureProgramLodBiasFunctions(void *program_ptr,
     }
 }
 
-extern "C" void mglRenderEnsureProgramReductionFunctions(void *program_ptr,
-                                                           int vs_reduction,
-                                                           int fs_reduction) {
+extern "C" void mglRenderEnsureProgramReductionFunctionsEx(void *program_ptr,
+                                                             int vs_reduction,
+                                                             int fs_reduction,
+                                                             int vs_lod_bias,
+                                                             int fs_lod_bias) {
     Program *program = static_cast<Program *>(program_ptr);
     if (!program ||
         (!vs_reduction && !fs_reduction)) {
@@ -936,22 +938,32 @@ extern "C" void mglRenderEnsureProgramReductionFunctions(void *program_ptr,
     }
     const uint64_t pk = mglRenderProgramEnsureKey(program);
     if (pk == 0u) return;
-    const MGLShaderVariantKey redKey =
-        mglShaderVariantKeyMake(MGL_VARIANT_SAMPLER_REDUCTION, 0u);
     char err[256] = {};
     void *vs_fn = nullptr;
     void *fs_fn = nullptr;
     if (vs_reduction && program->shader_slots[_VERTEX_SHADER]) {
+        const MGLShaderVariantKey redKey = mglShaderVariantKeyMake(
+            MGL_VARIANT_SAMPLER_REDUCTION, vs_lod_bias ? 1u : 0u);
         vs_fn = mglRenderEnsureStageVariantFunction(
             program, _VERTEX_SHADER, redKey, err, sizeof(err));
     }
     if (fs_reduction && program->shader_slots[_FRAGMENT_SHADER]) {
+        const MGLShaderVariantKey redKey = mglShaderVariantKeyMake(
+            MGL_VARIANT_SAMPLER_REDUCTION, fs_lod_bias ? 1u : 0u);
         fs_fn = mglRenderEnsureStageVariantFunction(
             program, _FRAGMENT_SHADER, redKey, err, sizeof(err));
     }
     if (vs_fn || fs_fn) {
-        mglRenderRegisterProgramReductionFunctions(pk, vs_fn, fs_fn);
+        mglRenderRegisterProgramReductionFunctionsEx(
+            pk, vs_fn, fs_fn, vs_lod_bias, fs_lod_bias);
     }
+}
+
+extern "C" void mglRenderEnsureProgramReductionFunctions(void *program_ptr,
+                                                           int vs_reduction,
+                                                           int fs_reduction) {
+    mglRenderEnsureProgramReductionFunctionsEx(
+        program_ptr, vs_reduction, fs_reduction, 0, 0);
 }
 
 extern "C" void mglRenderEnsureProgramAdvancedBlendFunction(void *program_ptr,

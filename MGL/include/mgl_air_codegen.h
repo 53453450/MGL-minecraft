@@ -439,6 +439,7 @@ struct Codegen {
     const MGLExpr *derivXExpr = nullptr; /* GradClamp: explicit dPdx */
     const MGLExpr *derivYExpr = nullptr; /* GradClamp: explicit dPdy */
     llvm::Value *explicitLodOverride = nullptr; /* Clamp: max(auto, clamp) */
+    bool suppressQueryLodBias = false;   /* Avoid double-bias in *ClampARB */
     bool usesClipDistance = false;       /* vertex writes gl_ClipDistance */
     bool emulateClipDiscard = false;     /* FS discards interpolated clip < 0 */
     bool emulateAlphaToCoverage = false; /* FS discards sample plane by alpha */

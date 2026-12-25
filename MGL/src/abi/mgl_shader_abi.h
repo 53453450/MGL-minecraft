@@ -92,10 +92,15 @@ typedef struct GLMContextRec_t *GLMContext;
  *        / matrixCompMult float coercion, mix(d,d,bool) i64 select, do-while/for
  *        short-circuit PHI tail blocks, dynamic r32f image array load PHI type,
  *        and 1D/1DArray textureGrad int widening.
+ *   24 - Wave 2A audit fixes: unified software custom border / reduction
+ *        filtering (with GL_LINEAR, offset, 2D_RECT, 1D_ARRAY width, bounds
+ *        guards), textureQueryLod deriv_scale & ClampARB bias dedup, composable
+ *        reduction+lod_bias variant, fragDataLocation reflection/codegen
+ *        alignment, and NO_FRAG_DEPTH gl_FragDepth alloca.
  */
 /* Plain integer (no u suffix): the pipeline archive key stringizes this macro,
  * and a suffix would end up inside the file name. */
-#define MGL_AIR_CODEGEN_EPOCH 23
+#define MGL_AIR_CODEGEN_EPOCH 24
 
 #ifdef __cplusplus
 extern "C" {

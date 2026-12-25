@@ -47,6 +47,13 @@ int mglAirReflectModule(const MGLIRModule *mod, int stage,
                         MGLShaderResourceList lists[MGL_MAX_SHADER_RESOURCES],
                         char *err, size_t errCap);
 
+int mglAirReflectModuleEx(const MGLIRModule *mod, int stage,
+                          const char *const *attrib_names,
+                          const MGLFragDataBinding *frag_data_bindings,
+                          uint32_t frag_data_binding_count,
+                          MGLShaderResourceList lists[MGL_MAX_SHADER_RESOURCES],
+                          char *err, size_t errCap);
+
 /* Free the resource lists produced by mglAirReflectModule. */
 void mglAirReflectDestroy(MGLShaderResourceList lists[MGL_MAX_SHADER_RESOURCES]);
 

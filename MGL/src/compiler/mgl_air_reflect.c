@@ -814,6 +814,7 @@ static int push_resource(MGLShaderResourceList *list, const MGLIRSymbol *s,
         return 0;
     }
     r.location = location;
+    r.location_explicit = (s->location != UINT32_MAX) ? GL_TRUE : GL_FALSE;
     if (s->index != UINT32_MAX)
         r.location_index = s->index;
     else if (stage == MGL_STAGE_FRAGMENT && (s->qualifiers & MGL_AST_Q_OUT))
@@ -1172,8 +1173,24 @@ static int reflect_fail(char *err, size_t errCap, const char *msg)
  * free their own scratch (agg_types / agg_names / leaves / agg.name) first,
  * because those live in different block scopes and a single cleanup label
  * could not reach them. */
+static const MGLFragDataBinding *air_reflect_find_frag_binding(
+    const char *name,
+    const MGLFragDataBinding *bindings,
+    uint32_t binding_count)
+{
+    if (!name || !bindings || binding_count == 0u)
+        return NULL;
+    for (uint32_t i = 0u; i < binding_count; i++) {
+        if (bindings[i].name && strcmp(bindings[i].name, name) == 0)
+            return &bindings[i];
+    }
+    return NULL;
+}
+
 static int mglAirReflectModuleImpl(
     const MGLIRModule *mod, int stage, const char *const *attrib_names,
+    const MGLFragDataBinding *frag_data_bindings,
+    uint32_t frag_data_binding_count,
     MGLShaderResourceList lists[MGL_MAX_SHADER_RESOURCES], char *err,
     size_t errCap)
 {
@@ -1443,6 +1460,30 @@ static int mglAirReflectModuleImpl(
      * slot when a TES omitted earlier per-vertex outs or when patch outs
      * preceded them.  The same split applies to TCS/TES patch *inputs*: the
      * kernel keeps nextPatchInputLocation apart from nextInputLocation. */
+    int isFS = (stage == MGL_STAGE_FRAGMENT);
+    uint64_t fs_out_reserved = 0u;
+    if (isFS) {
+        for (uint32_t i = 0; i < mod->symbol_count; i++) {
+            const MGLIRSymbol *s = mod->symbols[i];
+            if (s->is_function || air_skip_gl_symbol(s) ||
+                !(s->qualifiers & MGL_AST_Q_OUT) ||
+                air_is_per_vertex_builtin_io(s)) {
+                continue;
+            }
+            uint32_t span = air_reflect_io_span(s->type, 0);
+            if (s->location != UINT32_MAX) {
+                fs_out_reserved = mglAttribLocReserve(
+                    fs_out_reserved, s->location, span);
+            } else {
+                const MGLFragDataBinding *fb = air_reflect_find_frag_binding(
+                    s->name, frag_data_bindings, frag_data_binding_count);
+                if (fb) {
+                    fs_out_reserved = mglAttribLocReserve(
+                        fs_out_reserved, fb->color_number, span);
+                }
+            }
+        }
+    }
     uint32_t tess_next_patch_in = 0;
     uint32_t tess_next_vertex_out = 0;
     uint32_t tess_next_patch_out = 0;
@@ -1797,7 +1838,26 @@ static int mglAirReflectModuleImpl(
                 ? ((q & MGL_AST_Q_PATCH) ? &tess_next_patch_out
                                          : &tess_next_vertex_out)
                 : &next_user_out;
-            if (location == UINT32_MAX && !out_builtin) {
+            GLuint fs_loc_index = UINT32_MAX;
+            if (isFS && !out_builtin) {
+                if (s->location != UINT32_MAX) {
+                    location = s->location;
+                    fs_loc_index = (s->index != UINT32_MAX) ? s->index : 0u;
+                } else {
+                    const MGLFragDataBinding *fb = air_reflect_find_frag_binding(
+                        s->name, frag_data_bindings, frag_data_binding_count);
+                    if (fb) {
+                        location = fb->color_number;
+                        fs_loc_index = fb->index;
+                    } else {
+                        location = mglAttribLocFirstFree(
+                            fs_out_reserved, 0u, out_span);
+                        fs_out_reserved = mglAttribLocReserve(
+                            fs_out_reserved, location, out_span);
+                        fs_loc_index = 0u;
+                    }
+                }
+            } else if (location == UINT32_MAX && !out_builtin) {
                 location = *next_out;
             }
             if (!push_resource(&lists[_STAGE_OUTPUT_RES], s, t, location, 0,
@@ -1807,6 +1867,12 @@ static int mglAirReflectModuleImpl(
                 free(agg_types);
                 free(agg_names);
                 return -1;
+            }
+            if (fs_loc_index != UINT32_MAX &&
+                lists[_STAGE_OUTPUT_RES].count > 0) {
+                lists[_STAGE_OUTPUT_RES]
+                    .list[lists[_STAGE_OUTPUT_RES].count - 1]
+                    .location_index = fs_loc_index;
             }
             /* Advance exactly like the kernel: every non-builtin output steps
              * its counter with max (never backwards), including an explicitly
@@ -2096,18 +2162,31 @@ static int mglAirReflectModuleImpl(
 }
 
 /* Thin wrapper: one teardown site for every failure the body can report. */
+int mglAirReflectModuleEx(const MGLIRModule *mod, int stage,
+                          const char *const *attrib_names,
+                          const MGLFragDataBinding *frag_data_bindings,
+                          uint32_t frag_data_binding_count,
+                          MGLShaderResourceList lists[MGL_MAX_SHADER_RESOURCES],
+                          char *err, size_t errCap)
+{
+    if (!mod || !lists) {
+        return reflect_fail(err, errCap, "bad args");
+    }
+    int rc = mglAirReflectModuleImpl(mod, stage, attrib_names,
+                                     frag_data_bindings,
+                                     frag_data_binding_count,
+                                     lists, err, errCap);
+    if (rc != 0) mglAirReflectDestroy(lists);
+    return rc;
+}
+
 int mglAirReflectModule(const MGLIRModule *mod, int stage,
                         const char *const *attrib_names,
                         MGLShaderResourceList lists[MGL_MAX_SHADER_RESOURCES],
                         char *err, size_t errCap)
 {
-    if (!mod || !lists) {
-        return reflect_fail(err, errCap, "bad args");
-    }
-    int rc = mglAirReflectModuleImpl(mod, stage, attrib_names, lists, err,
-                                     errCap);
-    if (rc != 0) mglAirReflectDestroy(lists);
-    return rc;
+    return mglAirReflectModuleEx(mod, stage, attrib_names, NULL, 0u,
+                                 lists, err, errCap);
 }
 
 void mglAirReflectDestroy(MGLShaderResourceList lists[MGL_MAX_SHADER_RESOURCES])

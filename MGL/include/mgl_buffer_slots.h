@@ -196,11 +196,12 @@ enum {
 #ifndef MGL_SAMPLER_WRAP_SLOT_DEFINED
 #define MGL_SAMPLER_WRAP_SLOT_DEFINED
 #define MGL_SAMPLER_WRAP_SLOT_COUNT 32
+#define MGL_SAMPLER_WRAP_FLAG_CUSTOM_BORDER 4u
 typedef struct MGLSamplerWrapSlot {
     int32_t wrap_s;
     int32_t wrap_t;
     int32_t wrap_r;
-    uint32_t reduction_mode; /* 0=average, 1=min, 2=max */
+    uint32_t reduction_mode; /* bits 0..1: 0=average, 1=min, 2=max; bit 2: MGL_SAMPLER_WRAP_FLAG_CUSTOM_BORDER */
     int32_t border[4];
     uint32_t filters;        /* min_filter | (mag_filter << 16) */
     uint32_t border_float[4]; /* IEEE754 float border, independent of int view */

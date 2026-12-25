@@ -3,31 +3,48 @@
  * Reduction-capable metallibs always run the select footprint; bind those
  * only when a MIN/MAX sampler is active so ordinary draws stay cheap. */
 static llvm::Value *emitSamplerReduction(
-    Codegen &cg, const char *samplerName, llvm::Value *arrayIndex,
-    llvm::Value *tex, llvm::Value *smp, llvm::Value *coord,
-    llvm::Value *arrayLayer, MGLIRTexKind kind, MGLIRScalar texel,
-    bool explicitLod, llvm::Value *lodValue, llvm::Value *nativeResult)
+    Codegen &cg, const char *samplerName, uint32_t constArrayIndex,
+    llvm::Value *arrayIndex, llvm::Value *tex, llvm::Value *smp,
+    llvm::Value *coord, llvm::Value *arrayLayer, MGLIRTexKind kind,
+    MGLIRScalar texel, bool explicitLod, llvm::Value *lodValue,
+    bool hasOffset, llvm::Value *sampleOffset,
+    llvm::Value *gradDpdx, llvm::Value *gradDpdy,
+    llvm::Value *nativeResult)
 {
     if (!cg.softwareSamplerReduction)
         return nativeResult;
     if (!cg.resources.samplerWrapPtr || !tex || !smp || !coord || !nativeResult)
         return nativeResult;
+    if (!samplerName || strcmp(samplerName, "<bindless>") == 0)
+        return nativeResult;
+    const bool isRect = (kind == MGLIR_TEX_2D_RECT);
     const bool supported =
         kind == MGLIR_TEX_1D || kind == MGLIR_TEX_1D_ARRAY ||
         kind == MGLIR_TEX_2D || kind == MGLIR_TEX_2D_ARRAY ||
-        kind == MGLIR_TEX_3D || kind == MGLIR_TEX_CUBE;
+        isRect || kind == MGLIR_TEX_3D || kind == MGLIR_TEX_CUBE;
     if (!supported) return nativeResult;
+
+    auto found = cg.resources.texMetalIndex.find(samplerName);
+    if (found == cg.resources.texMetalIndex.end())
+        return nativeResult;
+    const uint32_t baseSlot = found->second + constArrayIndex;
+    if (!arrayIndex && baseSlot >= MGL_SAMPLER_WRAP_SLOT_COUNT)
+        return nativeResult;
 
     llvm::Type *i32 = cg.b->getInt32Ty();
     llvm::Type *f32 = cg.b->getFloatTy();
     auto *v4 = llvm::FixedVectorType::get(
         texel == MGLIR_SCALAR_FLOAT ? f32 : i32, 4);
-    uint32_t slot = 0;
-    auto found = cg.resources.texMetalIndex.find(samplerName ? samplerName : "");
-    if (found != cg.resources.texMetalIndex.end()) slot = found->second;
+    llvm::Value *rawSlotIndex = arrayIndex
+        ? cg.b->CreateAdd(cg.b->getInt32(baseSlot), arrayIndex)
+        : cg.b->getInt32(baseSlot);
+    llvm::Value *slotInBounds = arrayIndex
+        ? cg.b->CreateICmpULT(rawSlotIndex,
+                              cg.b->getInt32(MGL_SAMPLER_WRAP_SLOT_COUNT))
+        : cg.b->getInt1(true);
     llvm::Value *slotIndex = arrayIndex
-        ? cg.b->CreateAdd(cg.b->getInt32(slot), arrayIndex)
-        : cg.b->getInt32(slot);
+        ? cg.b->CreateSelect(slotInBounds, rawSlotIndex, cg.b->getInt32(0))
+        : rawSlotIndex;
     llvm::Value *table = cg.b->CreateBitCast(
         cg.resources.samplerWrapPtr, i32->getPointerTo(1));
     llvm::Value *slotBase = cg.b->CreateMul(slotIndex, cg.b->getInt32(13));
@@ -36,7 +53,18 @@ static llvm::Value *emitSamplerReduction(
             i32, cg.b->CreateGEP(i32, table,
                 cg.b->CreateAdd(slotBase, cg.b->getInt32(word))), llvm::Align(4));
     };
-    llvm::Value *mode = tableWord(3);
+    llvm::Value *rawMode = tableWord(3);
+    llvm::Value *mode = cg.b->CreateAnd(rawMode, cg.b->getInt32(3u));
+    llvm::Value *isCustomBorder = cg.b->CreateICmpNE(
+        cg.b->CreateAnd(rawMode,
+                        cg.b->getInt32(MGL_SAMPLER_WRAP_FLAG_CUSTOM_BORDER)),
+        cg.b->getInt32(0));
+    llvm::Value *isReduction = cg.b->CreateICmpNE(mode, cg.b->getInt32(0));
+    llvm::Value *useSoftware = cg.b->CreateAnd(
+        slotInBounds,
+        texel == MGLIR_SCALAR_FLOAT
+            ? cg.b->CreateOr(isReduction, isCustomBorder)
+            : isReduction);
     llvm::Value *filters = tableWord(8);
     llvm::Value *minFilter = cg.b->CreateAnd(filters, cg.b->getInt32(0xffff));
     llvm::Value *magFilter = cg.b->CreateLShr(filters, 16);
@@ -51,8 +79,12 @@ static llvm::Value *emitSamplerReduction(
     }
 
     auto component = [&](llvm::Value *v, uint32_t index) -> llvm::Value * {
-        if (v->getType()->isVectorTy())
-            return cg.b->CreateExtractElement(v, index);
+        if (v->getType()->isVectorTy()) {
+            auto *vt = llvm::cast<llvm::FixedVectorType>(v->getType());
+            if (index < vt->getNumElements())
+                return cg.b->CreateExtractElement(v, index);
+            return llvm::ConstantFP::get(f32, 0.0);
+        }
         return index == 0 ? v : llvm::ConstantFP::get(f32, 0.0);
     };
     auto vecFrom = [&](llvm::ArrayRef<llvm::Value *> values) {
@@ -113,18 +145,54 @@ static llvm::Value *emitSamplerReduction(
             xMajor, xFace, cg.b->CreateSelect(yMajor, yFace, zFace));
     }
 
+    const char *mipSuffix =
+        (kind == MGLIR_TEX_1D || kind == MGLIR_TEX_2D || isRect) ? "texture_2d"
+        : (kind == MGLIR_TEX_1D_ARRAY || kind == MGLIR_TEX_2D_ARRAY)
+            ? "texture_2d_array"
+        : kind == MGLIR_TEX_3D ? "texture_3d" : "texture_cube";
+
     const bool fragment = cg.stage == MGL_STAGE_FRAGMENT;
     llvm::Value *lod = llvm::ConstantFP::get(f32, 0.0);
-    if (explicitLod && lodValue) {
+    if (isRect) {
+        lod = llvm::ConstantFP::get(f32, 0.0);
+    } else if (gradDpdx && gradDpdy) {
+        uint32_t gdims = (kind == MGLIR_TEX_1D || kind == MGLIR_TEX_1D_ARRAY) ? 1u
+            : (kind == MGLIR_TEX_2D || kind == MGLIR_TEX_2D_ARRAY ||
+               kind == MGLIR_TEX_CUBE) ? 2u : 3u;
+        llvm::Value *sx2 = llvm::ConstantFP::get(f32, 0.0);
+        llvm::Value *sy2 = llvm::ConstantFP::get(f32, 0.0);
+        for (uint32_t axis = 0; axis < gdims; ++axis) {
+            const char *query = axis == 0 ? "width" : axis == 1 ? "height" : "depth";
+            llvm::Value *dim = cg.b->CreateSIToFP(
+                callAirFn(cg, (std::string("air.get_") + query + "_" + mipSuffix).c_str(),
+                          i32, {tex, cg.b->getInt32(0)}), f32);
+            llvm::Value *gx = cg.b->CreateFMul(component(gradDpdx, axis), dim);
+            llvm::Value *gy = cg.b->CreateFMul(component(gradDpdy, axis), dim);
+            sx2 = cg.b->CreateFAdd(sx2, cg.b->CreateFMul(gx, gx));
+            sy2 = cg.b->CreateFAdd(sy2, cg.b->CreateFMul(gy, gy));
+        }
+        llvm::Value *rho = cg.b->CreateIntrinsic(
+            llvm::Intrinsic::sqrt, {f32},
+            {cg.b->CreateIntrinsic(llvm::Intrinsic::maxnum, {f32}, {sx2, sy2})});
+        lod = cg.b->CreateIntrinsic(llvm::Intrinsic::log2, {f32}, {rho});
+    } else if (explicitLod && lodValue) {
         lod = coerceScalar(cg, lodValue, MGLIR_SCALAR_FLOAT);
     } else if (fragment) {
         if (kind == MGLIR_TEX_1D || kind == MGLIR_TEX_1D_ARRAY) {
+            const char *wFn = (kind == MGLIR_TEX_1D_ARRAY)
+                ? "air.get_width_texture_2d_array"
+                : "air.get_width_texture_2d";
             llvm::Value *x = component(coord, 0);
             llvm::Value *width = cg.b->CreateSIToFP(
-                callAirFn(cg, "air.get_width_texture_2d", i32,
-                          {tex, cg.b->getInt32(0)}), f32);
+                callAirFn(cg, wFn, i32, {tex, cg.b->getInt32(0)}), f32);
             llvm::Value *dx = callAirFn(cg, "air.dfdx.f32", f32, {x});
             llvm::Value *dy = callAirFn(cg, "air.dfdy.f32", f32, {x});
+            if (cg.resources.lodBiasPtr) {
+                llvm::Value *sx = nullptr, *sy = nullptr;
+                loadLodDerivScales(cg, &sx, &sy);
+                dx = cg.b->CreateFMul(dx, sx);
+                dy = cg.b->CreateFMul(dy, sy);
+            }
             auto abs1 = [&](llvm::Value *v) {
                 return cg.b->CreateUnaryIntrinsic(llvm::Intrinsic::fabs, v);
             };
@@ -141,17 +209,30 @@ static llvm::Value *emitSamplerReduction(
             lod = callAirFn(cg, fn.c_str(), f32,
                             {tex, smp, kind == MGLIR_TEX_CUBE ? sourceCoord : coord,
                              cg.b->getInt32(0)});
+            if (cg.resources.lodBiasPtr && kind != MGLIR_TEX_CUBE) {
+                llvm::Value *sx = nullptr, *sy = nullptr;
+                loadLodDerivScales(cg, &sx, &sy);
+                llvm::Value *smax = cg.b->CreateIntrinsic(
+                    llvm::Intrinsic::maxnum, {f32}, {sx, sy});
+                lod = cg.b->CreateFAdd(
+                    lod,
+                    cg.b->CreateIntrinsic(llvm::Intrinsic::log2, {f32}, {smax}));
+            }
+        }
+        if (cg.resources.lodBiasPtr) {
+            lod = cg.b->CreateFAdd(
+                lod, emitCombinedLodBias(cg, samplerName, lodValue));
+        } else if (lodValue) {
+            lod = cg.b->CreateFAdd(
+                lod, coerceScalar(cg, lodValue, MGLIR_SCALAR_FLOAT));
         }
     }
 
-    const char *mipSuffix =
-        (kind == MGLIR_TEX_1D || kind == MGLIR_TEX_2D) ? "texture_2d"
-        : (kind == MGLIR_TEX_1D_ARRAY || kind == MGLIR_TEX_2D_ARRAY)
-            ? "texture_2d_array"
-        : kind == MGLIR_TEX_3D ? "texture_3d" : "texture_cube";
-    llvm::Value *levelCount = callAirFn(
-        cg, (std::string("air.get_num_mip_levels_") + mipSuffix).c_str(),
-        i32, {tex});
+    llvm::Value *levelCount = isRect
+        ? cg.b->getInt32(1)
+        : callAirFn(
+              cg, (std::string("air.get_num_mip_levels_") + mipSuffix).c_str(),
+              i32, {tex});
     auto clampLevel = [&](llvm::Value *level) {
         level = cg.b->CreateSelect(cg.b->CreateICmpSGT(level, cg.b->getInt32(0)),
                                    level, cg.b->getInt32(0));
@@ -182,19 +263,23 @@ static llvm::Value *emitSamplerReduction(
         filterIs(GL_LINEAR_MIPMAP_LINEAR));
     llvm::Value *mipLinear = cg.b->CreateOr(
         filterIs(GL_NEAREST_MIPMAP_LINEAR), filterIs(GL_LINEAR_MIPMAP_LINEAR));
-    llvm::Value *levelA = cg.b->CreateSelect(
-        cg.b->CreateAnd(useMin, hasMips),
-        cg.b->CreateSelect(mipLinear, floatToLevel(floorLod),
-                           floatToLevel(nearestLod)), cg.b->getInt32(0));
-    levelA = clampLevel(levelA);
-    llvm::Value *levelB = cg.b->CreateSelect(
-        cg.b->CreateAnd(useMin, mipLinear),
-        cg.b->CreateAdd(floatToLevel(floorLod), cg.b->getInt32(1)), levelA);
-    levelB = clampLevel(levelB);
+    llvm::Value *levelA = isRect
+        ? cg.b->getInt32(0)
+        : clampLevel(cg.b->CreateSelect(
+              cg.b->CreateAnd(useMin, hasMips),
+              cg.b->CreateSelect(mipLinear, floatToLevel(floorLod),
+                                 floatToLevel(nearestLod)),
+              cg.b->getInt32(0)));
+    llvm::Value *levelB = isRect
+        ? cg.b->getInt32(0)
+        : clampLevel(cg.b->CreateSelect(
+              cg.b->CreateAnd(useMin, mipLinear),
+              cg.b->CreateAdd(floatToLevel(floorLod), cg.b->getInt32(1)),
+              levelA));
 
     auto *readRet = llvm::StructType::get(*cg.ctx, {v4, cg.b->getInt8Ty()});
     const char *readSuffix = kind == MGLIR_TEX_3D ? "texture_3d" :
-        (kind == MGLIR_TEX_1D || kind == MGLIR_TEX_2D) ? "texture_2d" :
+        (kind == MGLIR_TEX_1D || kind == MGLIR_TEX_2D || isRect) ? "texture_2d" :
         kind == MGLIR_TEX_CUBE ? "texture_cube" : "texture_2d_array";
     std::string readName = std::string("air.read_") + readSuffix +
         (texel == MGLIR_SCALAR_FLOAT ? ".v4f32"
@@ -219,7 +304,7 @@ static llvm::Value *emitSamplerReduction(
     auto sampleLevel = [&](llvm::Value *level) -> llvm::Value * {
         uint32_t dims = (kind == MGLIR_TEX_1D || kind == MGLIR_TEX_1D_ARRAY) ? 1u
             : (kind == MGLIR_TEX_2D || kind == MGLIR_TEX_2D_ARRAY ||
-               kind == MGLIR_TEX_CUBE) ? 2u : 3u;
+               isRect || kind == MGLIR_TEX_CUBE) ? 2u : 3u;
         llvm::Value *sizes[3] = {nullptr, nullptr, nullptr};
         llvm::Value *coords[3] = {nullptr, nullptr, nullptr};
         for (uint32_t axis = 0; axis < dims; ++axis) {
@@ -229,17 +314,21 @@ static llvm::Value *emitSamplerReduction(
                 i32, {tex, level});
             coords[axis] = component(coord, axis);
         }
+        auto texelCoord = [&](uint32_t axis) {
+            return isRect
+                ? coords[axis]
+                : cg.b->CreateFMul(coords[axis],
+                                   cg.b->CreateSIToFP(sizes[axis], f32));
+        };
         auto nearestIndex = [&](uint32_t axis) {
-            llvm::Value *p = cg.b->CreateFMul(
-                coords[axis], cg.b->CreateSIToFP(sizes[axis], f32));
             return cg.b->CreateFPToSI(
-                cg.b->CreateUnaryIntrinsic(llvm::Intrinsic::floor, p), i32);
+                cg.b->CreateUnaryIntrinsic(llvm::Intrinsic::floor,
+                                           texelCoord(axis)),
+                i32);
         };
         auto linearIndex = [&](uint32_t axis) {
             llvm::Value *p = cg.b->CreateFSub(
-                cg.b->CreateFMul(coords[axis],
-                                 cg.b->CreateSIToFP(sizes[axis], f32)),
-                llvm::ConstantFP::get(f32, 0.5));
+                texelCoord(axis), llvm::ConstantFP::get(f32, 0.5));
             return cg.b->CreateFPToSI(
                 cg.b->CreateUnaryIntrinsic(llvm::Intrinsic::floor, p), i32);
         };
@@ -248,6 +337,16 @@ static llvm::Value *emitSamplerReduction(
             llvm::Value *oob = cg.b->getInt1(false);
             for (uint32_t axis = 0; axis < dims; ++axis) {
                 llvm::Value *t = indices[axis];
+                if (hasOffset && sampleOffset) {
+                    llvm::Value *offAxis = sampleOffset->getType()->isVectorTy()
+                        ? (axis < llvm::cast<llvm::FixedVectorType>(
+                                      sampleOffset->getType())
+                                      ->getNumElements()
+                               ? cg.b->CreateExtractElement(sampleOffset, axis)
+                               : cg.b->getInt32(0))
+                        : (axis == 0 ? sampleOffset : cg.b->getInt32(0));
+                    t = cg.b->CreateAdd(t, offAxis);
+                }
                 llvm::Value *n = sizes[axis];
                 llvm::Value *wrap = wrapModes[axis];
                 llvm::Value *zero = cg.b->getInt32(0);
@@ -312,9 +411,7 @@ static llvm::Value *emitSamplerReduction(
             nearestIndices[axis] = nearestIndex(axis);
             linearIndices[axis] = linearIndex(axis);
             llvm::Value *p = cg.b->CreateFSub(
-                cg.b->CreateFMul(coords[axis],
-                                 cg.b->CreateSIToFP(sizes[axis], f32)),
-                llvm::ConstantFP::get(f32, 0.5));
+                texelCoord(axis), llvm::ConstantFP::get(f32, 0.5));
             linearFract[axis] = cg.b->CreateFSub(
                 p, cg.b->CreateUnaryIntrinsic(llvm::Intrinsic::floor, p));
         }
@@ -332,15 +429,27 @@ static llvm::Value *emitSamplerReduction(
             lo = item == 0 ? value : reduce(lo, value, true);
             hi = item == 0 ? value : reduce(hi, value, false);
         }
-        if (kind == MGLIR_TEX_CUBE && texel == MGLIR_SCALAR_FLOAT) {
+        if (texel == MGLIR_SCALAR_FLOAT) {
             auto lerp = [&](llvm::Value *v0, llvm::Value *v1, llvm::Value *f) {
                 llvm::Value *fv = cg.b->CreateVectorSplat(4, f);
                 return cg.b->CreateFAdd(
                     v0, cg.b->CreateFMul(cg.b->CreateFSub(v1, v0), fv));
             };
-            llvm::Value *row0 = lerp(taps[0], taps[1], linearFract[0]);
-            llvm::Value *row1 = lerp(taps[2], taps[3], linearFract[0]);
-            average = lerp(row0, row1, linearFract[1]);
+            if (dims == 1u) {
+                average = lerp(taps[0], taps[1], linearFract[0]);
+            } else if (dims == 2u) {
+                llvm::Value *row0 = lerp(taps[0], taps[1], linearFract[0]);
+                llvm::Value *row1 = lerp(taps[2], taps[3], linearFract[0]);
+                average = lerp(row0, row1, linearFract[1]);
+            } else {
+                llvm::Value *r00 = lerp(taps[0], taps[1], linearFract[0]);
+                llvm::Value *r01 = lerp(taps[2], taps[3], linearFract[0]);
+                llvm::Value *r10 = lerp(taps[4], taps[5], linearFract[0]);
+                llvm::Value *r11 = lerp(taps[6], taps[7], linearFract[0]);
+                llvm::Value *p0 = lerp(r00, r01, linearFract[1]);
+                llvm::Value *p1 = lerp(r10, r11, linearFract[1]);
+                average = lerp(p0, p1, linearFract[2]);
+            }
         }
         if (!average) average = nearest;
         llvm::Value *linearValue = cg.b->CreateSelect(
@@ -354,16 +463,18 @@ static llvm::Value *emitSamplerReduction(
     llvm::Value *b = sampleLevel(levelB);
     llvm::Value *lo = reduce(a, b, true);
     llvm::Value *hi = reduce(a, b, false);
-    llvm::Value *software = cg.b->CreateSelect(
-        cg.b->CreateICmpEQ(mode, cg.b->getInt32(1)), lo, hi);
-    if (kind == MGLIR_TEX_CUBE && texel == MGLIR_SCALAR_FLOAT) {
+    llvm::Value *avgSoftware = a;
+    if (texel == MGLIR_SCALAR_FLOAT && !isRect) {
         llvm::Value *fraction = cg.b->CreateFSub(lod, floorLod);
-        nativeResult = cg.b->CreateSelect(
+        avgSoftware = cg.b->CreateSelect(
             mipLinear, cg.b->CreateFAdd(
                 a, cg.b->CreateFMul(cg.b->CreateFSub(b, a),
                                     cg.b->CreateVectorSplat(4, fraction))), a);
     }
-    return cg.b->CreateSelect(cg.b->CreateICmpEQ(mode, cg.b->getInt32(0)),
-                              nativeResult, software);
+    llvm::Value *software = cg.b->CreateSelect(
+        cg.b->CreateICmpEQ(mode, cg.b->getInt32(1)), lo,
+        cg.b->CreateSelect(cg.b->CreateICmpEQ(mode, cg.b->getInt32(2)),
+                           hi, avgSoftware));
+    return cg.b->CreateSelect(useSoftware, software, nativeResult);
 }
 

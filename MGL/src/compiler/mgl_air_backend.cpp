@@ -2553,7 +2553,9 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
             pos.vec = 4;
             addOut("gl_Position", pos);
         }
-        if (usesFragDepth) {
+        if (usesFragDepth ||
+            (stage == MGL_STAGE_FRAGMENT && mod.writes_frag_depth != 0 &&
+             opt.no_frag_depth)) {
             MType d;
             d.scalar = MGLIR_SCALAR_FLOAT;
             addOut("gl_FragDepth", d);

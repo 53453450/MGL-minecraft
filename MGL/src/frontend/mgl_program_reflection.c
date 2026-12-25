@@ -251,7 +251,7 @@ void applyFragmentOutputLocationIndices(Program *program)
         &program->shader_resources_list[_FRAGMENT_SHADER][_STAGE_OUTPUT_RES];
     for (GLuint i = 0; i < outputs->count; i++) {
         MGLShaderResource *output = &outputs->list[i];
-        if (!output->name) continue;
+        if (!output->name || output->location_explicit) continue;
         for (GLuint j = 0; j < program->frag_data_location_count; j++) {
             if (program->frag_data_location_names[j] &&
                 strcmp(program->frag_data_location_names[j], output->name) == 0) {

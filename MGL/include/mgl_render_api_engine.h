@@ -141,9 +141,19 @@ void mglRenderEnsureProgramLodBiasFunctions(void *program,
 void mglRenderRegisterProgramReductionFunctions(uint64_t program_key,
                                                   void *vs_reduction_fn,
                                                   void *fs_reduction_fn);
+void mglRenderRegisterProgramReductionFunctionsEx(uint64_t program_key,
+                                                    void *vs_reduction_fn,
+                                                    void *fs_reduction_fn,
+                                                    int vs_lod_bias,
+                                                    int fs_lod_bias);
 void mglRenderEnsureProgramReductionFunctions(void *program,
                                                 int vs_reduction,
                                                 int fs_reduction);
+void mglRenderEnsureProgramReductionFunctionsEx(void *program,
+                                                  int vs_reduction,
+                                                  int fs_reduction,
+                                                  int vs_lod_bias,
+                                                  int fs_lod_bias);
 void mglRenderRegisterProgramAdvancedBlendFunction(uint64_t program_key,
                                                    uint32_t eq_index,
                                                    int no_frag_depth,

@@ -4452,6 +4452,34 @@ void mglGetFloati_v(GLMContext ctx, GLenum target, GLuint index, GLfloat *data)
 	}
 }
 
+static MGLShaderResource *mgl_find_frag_output_by_name(Program *pptr,
+                                                      const GLchar *name)
+{
+	if (!pptr || !name || strncmp(name, "gl_", 3) == 0)
+		return NULL;
+	MGLShaderResourceList *outputs =
+		&pptr->shader_resources_list[_FRAGMENT_SHADER][_STAGE_OUTPUT_RES];
+	if (!outputs->list || outputs->count == 0u)
+		return NULL;
+	const size_t nlen = strlen(name);
+	for (GLuint i = 0u; i < outputs->count; i++) {
+		MGLShaderResource *res = &outputs->list[i];
+		if (!res->name)
+			continue;
+		if (strcmp(res->name, name) == 0)
+			return res;
+		if (res->is_array) {
+			const size_t rlen = strlen(res->name);
+			if (nlen == rlen + 3u &&
+			    strncmp(name, res->name, rlen) == 0 &&
+			    strcmp(name + rlen, "[0]") == 0) {
+				return res;
+			}
+		}
+	}
+	return NULL;
+}
+
 GLint  mglGetFragDataIndex(GLMContext ctx, GLuint program, const GLchar *name)
 {
 	Program *pptr;
@@ -4472,8 +4500,7 @@ GLint  mglGetFragDataIndex(GLMContext ctx, GLuint program, const GLchar *name)
 		return -1;
 	}
 
-	int output_type = _STAGE_OUTPUT_RES;
-	res = mgl_program_resource_find_by_name(pptr, &output_type, 1, name, NULL, NULL, NULL);
+	res = mgl_find_frag_output_by_name(pptr, name);
 	if (!res)
 		return -1;
 	return (res->location_index != 0xffffffffu) ? (GLint)res->location_index : 0;
@@ -4499,8 +4526,7 @@ GLint  mglGetFragDataLocation(GLMContext ctx, GLuint program, const GLchar *name
 		return -1;
 	}
 
-	int output_type = _STAGE_OUTPUT_RES;
-	res = mgl_program_resource_find_by_name(pptr, &output_type, 1, name, NULL, NULL, NULL);
+	res = mgl_find_frag_output_by_name(pptr, name);
 	return res ? (GLint)res->location : -1;
 }
 

@@ -16,9 +16,108 @@
 #include "mgl_texture_compat.h"
 #include "mgl_pso_build_ops.h"
 #include "mgl_render_api_binding.h"
+#include "mgl_render_api_texture.h"
+#include "mgl_pixel_format.h"
+#include "pixel_utils.h"
 
 #include <math.h>
 #include <string.h>
+
+static int mglBorderInternalFormatIsSnorm(GLenum fmt)
+{
+    switch (fmt) {
+        case GL_R8_SNORM:
+        case GL_RG8_SNORM:
+        case GL_RGB8_SNORM:
+        case GL_RGBA8_SNORM:
+        case GL_R16_SNORM:
+        case GL_RG16_SNORM:
+        case GL_RGB16_SNORM:
+        case GL_RGBA16_SNORM:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static float mglApplyBorderSwizzleComp(GLenum swz, const float masked[4], int def_idx)
+{
+    switch (swz) {
+        case GL_RED:   return masked[0];
+        case GL_GREEN: return masked[1];
+        case GL_BLUE:  return masked[2];
+        case GL_ALPHA: return masked[3];
+        case GL_ZERO:  return 0.0f;
+        case GL_ONE:   return 1.0f;
+        default:       return masked[def_idx];
+    }
+}
+
+static void mglFillEffectiveFloatBorder(const Texture *tex,
+                                        const TextureParameter *p,
+                                        float out_bc[4],
+                                        uint32_t *out_custom_flag)
+{
+    if (!tex || !p ||
+        !mglTextureSamplingComplete(tex, p->min_filter, p->mag_filter)) {
+        out_bc[0] = 0.0f;
+        out_bc[1] = 0.0f;
+        out_bc[2] = 0.0f;
+        out_bc[3] = 1.0f;
+        *out_custom_flag = 0u;
+        return;
+    }
+    float masked[4] = {
+        p->border_color[0],
+        p->border_color[1],
+        p->border_color[2],
+        p->border_color[3],
+    };
+    const GLenum ifmt = (GLenum)tex->internalformat;
+    if (ifmt != 0u) {
+        const int is_snorm = mglBorderInternalFormatIsSnorm(ifmt);
+        const int is_float = mglInternalFormatIsFloat(ifmt) ? 1 : 0;
+        const int is_int = mglInternalFormatIsInteger((GLint)ifmt) ? 1 : 0;
+        if (is_snorm) {
+            for (int c = 0; c < 4; c++) {
+                if (masked[c] < -1.0f) masked[c] = -1.0f;
+                else if (masked[c] > 1.0f) masked[c] = 1.0f;
+            }
+        } else if (!is_float && !is_int) {
+            for (int c = 0; c < 4; c++) {
+                if (masked[c] < 0.0f) masked[c] = 0.0f;
+                else if (masked[c] > 1.0f) masked[c] = 1.0f;
+            }
+        }
+        const uint32_t comps = mglRenderStoredColorComponents((uint32_t)ifmt);
+        if (comps == 1u) {
+            masked[1] = 0.0f;
+            masked[2] = 0.0f;
+            masked[3] = 1.0f;
+        } else if (comps == 2u) {
+            masked[2] = 0.0f;
+            masked[3] = 1.0f;
+        } else if (comps == 3u) {
+            masked[3] = 1.0f;
+        }
+    }
+    out_bc[0] = mglApplyBorderSwizzleComp(tex->params.swizzle_r, masked, 0);
+    out_bc[1] = mglApplyBorderSwizzleComp(tex->params.swizzle_g, masked, 1);
+    out_bc[2] = mglApplyBorderSwizzleComp(tex->params.swizzle_b, masked, 2);
+    out_bc[3] = mglApplyBorderSwizzleComp(tex->params.swizzle_a, masked, 3);
+    const int is_clamp_border =
+        (p->wrap_s == GL_CLAMP_TO_BORDER ||
+         p->wrap_t == GL_CLAMP_TO_BORDER ||
+         p->wrap_r == GL_CLAMP_TO_BORDER);
+    const int is_native_border =
+        ((out_bc[0] == 0.0f && out_bc[1] == 0.0f && out_bc[2] == 0.0f &&
+          (out_bc[3] == 0.0f || out_bc[3] == 1.0f)) ||
+         (out_bc[0] == 1.0f && out_bc[1] == 1.0f && out_bc[2] == 1.0f &&
+          out_bc[3] == 1.0f));
+    *out_custom_flag = (is_clamp_border && !is_native_border)
+        ? MGL_SAMPLER_WRAP_FLAG_CUSTOM_BORDER
+        : 0u;
+}
 
 static int mglSamplerWrapTargetIndex(const MGLShaderResource *resource)
 {
@@ -169,13 +268,11 @@ void mglFillSamplerWrapTable(GLMContext ctx, Program *prog, int stage,
                     unit = 0;
                 Sampler *smp = ctx->state.texture_samplers[unit];
                 Texture *tex = NULL;
-                if (!smp) {
-                    if (target_index >= 0 && target_index < _MAX_TEXTURE_TYPES) {
-                        tex = ctx->state.texture_units[unit]
-                                  .textures[target_index];
-                    } else {
-                        tex = ctx->state.active_textures[unit];
-                    }
+                if (target_index >= 0 && target_index < _MAX_TEXTURE_TYPES) {
+                    tex = ctx->state.texture_units[unit]
+                              .textures[target_index];
+                } else {
+                    tex = ctx->state.active_textures[unit];
                 }
                 const TextureParameter *p =
                     smp ? &smp->params : (tex ? &tex->params : NULL);
@@ -184,12 +281,15 @@ void mglFillSamplerWrapTable(GLMContext ctx, Program *prog, int stage,
                 slots[slot].wrap_s = (int32_t)p->wrap_s;
                 slots[slot].wrap_t = (int32_t)p->wrap_t;
                 slots[slot].wrap_r = (int32_t)p->wrap_r;
-                slots[slot].reduction_mode = p->reduction_mode == GL_MIN ? 1u
-                                           : p->reduction_mode == GL_MAX ? 2u
-                                                                        : 0u;
+                uint32_t custom_flag = 0u;
+                float eff_bc[4];
+                mglFillEffectiveFloatBorder(tex, p, eff_bc, &custom_flag);
+                slots[slot].reduction_mode =
+                    (p->reduction_mode == GL_MIN ? 1u
+                     : p->reduction_mode == GL_MAX ? 2u : 0u) | custom_flag;
                 slots[slot].filters = ((uint32_t)p->min_filter & 0xffffu) |
                                       ((uint32_t)p->mag_filter << 16);
-                memcpy(slots[slot].border_float, p->border_color,
+                memcpy(slots[slot].border_float, eff_bc,
                        sizeof(slots[slot].border_float));
                 if (p->border_color_type == GL_INT) {
                     memcpy(slots[slot].border, p->border_color_i,
@@ -252,12 +352,16 @@ void mglFillSamplerWrapTable(GLMContext ctx, Program *prog, int stage,
         slots[i].wrap_s = (int32_t)p->wrap_s;
         slots[i].wrap_t = (int32_t)p->wrap_t;
         slots[i].wrap_r = (int32_t)p->wrap_r;
-        slots[i].reduction_mode = p->reduction_mode == GL_MIN ? 1u
-                                  : p->reduction_mode == GL_MAX ? 2u : 0u;
+        uint32_t custom_flag = 0u;
+        float eff_bc[4];
+        mglFillEffectiveFloatBorder(tex, p, eff_bc, &custom_flag);
+        slots[i].reduction_mode =
+            (p->reduction_mode == GL_MIN ? 1u
+             : p->reduction_mode == GL_MAX ? 2u : 0u) | custom_flag;
         slots[i].filters = ((uint32_t)p->min_filter & 0xffffu) |
                            ((uint32_t)p->mag_filter << 16);
         for (c = 0; c < 4; c++) {
-            memcpy(&slots[i].border_float[c], &p->border_color[c],
+            memcpy(&slots[i].border_float[c], &eff_bc[c],
                    sizeof(slots[i].border_float[c]));
         }
         for (c = 0; c < 4; c++) {

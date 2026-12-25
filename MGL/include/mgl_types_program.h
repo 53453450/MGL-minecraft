@@ -201,6 +201,7 @@ typedef struct MGLShaderResource_t {
     /* Metal argument slot parsed from generated MSL after resource repair. */
     GLuint  binding;
     GLuint  location;
+    GLboolean location_explicit;
     GLuint  location_index; /* dual-source blending index (SpvDecorationIndex) */
     GLuint  gl_type;
     GLint   gl_array_size;

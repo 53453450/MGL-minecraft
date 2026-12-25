@@ -285,6 +285,10 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
             air_rc = -1;
         }
     }
+    if (air_rc == 0 && stage == _VERTEX_SHADER) {
+        pptr->uses_point_size_params =
+            stage_info.uses_point_size_params ? GL_TRUE : GL_FALSE;
+    }
     if (air_rc == 0 && stage_info.needs_sparse_residency) {
         mglRenderProgramSetModuleNeedsRuntimeArraySizeBuffer(
             pptr, stage, stage_info.needs_runtime_array_size_buffer ? 1 : 0);
@@ -321,6 +325,10 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
                        sizeof(relocated->resources));
                 memset(relocated->resources, 0, sizeof(relocated->resources));
                 stage_info = relocated->stage_info;
+                if (stage == _VERTEX_SHADER) {
+                    pptr->uses_point_size_params =
+                        stage_info.uses_point_size_params ? GL_TRUE : GL_FALSE;
+                }
                 if (relocated->tu) {
                     mglShaderReplaceFrontendTU(shader, relocated->tu);
                     relocated->tu = NULL;
@@ -832,6 +840,9 @@ static int mglAirCompileStageVariantFromRecipe(
     }
     if (key.kind == MGL_VARIANT_SAMPLER_REDUCTION) {
         plan.air_flags |= MGL_AIR_COMPILE_SOFTWARE_SAMPLER_REDUCTION;
+        if ((key.param & 1u) != 0u) {
+            plan.air_flags |= MGL_AIR_COMPILE_LOD_BIAS;
+        }
     } else if (key.kind == MGL_VARIANT_LOD_BIAS) {
         plan.air_flags |= MGL_AIR_COMPILE_LOD_BIAS;
     } else if (key.kind == MGL_VARIANT_NO_FRAG_DEPTH) {

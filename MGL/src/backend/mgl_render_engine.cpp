@@ -591,8 +591,8 @@ struct EngineProgramFunctions {
     MTL::Function* fs = nullptr;
     MTL::Function* vs_lod_bias = nullptr;
     MTL::Function* fs_lod_bias = nullptr;
-    MTL::Function* vs_reduction = nullptr;
-    MTL::Function* fs_reduction = nullptr;
+    MTL::Function* vs_reduction[2] = {};
+    MTL::Function* fs_reduction[2] = {};
     MTL::Function* fs_adv_blend[2][15] = {};
     MTL::Function* fs_no_depth = nullptr;
     MTL::Function* fs_a2c[2] = {};
@@ -618,8 +618,10 @@ struct ProgramRegistry {
             if (kv.second.fs) kv.second.fs->release();
             if (kv.second.vs_lod_bias) kv.second.vs_lod_bias->release();
             if (kv.second.fs_lod_bias) kv.second.fs_lod_bias->release();
-            if (kv.second.vs_reduction) kv.second.vs_reduction->release();
-            if (kv.second.fs_reduction) kv.second.fs_reduction->release();
+            for (uint32_t lb = 0u; lb < 2u; ++lb) {
+                if (kv.second.vs_reduction[lb]) kv.second.vs_reduction[lb]->release();
+                if (kv.second.fs_reduction[lb]) kv.second.fs_reduction[lb]->release();
+            }
             for (uint32_t nd = 0u; nd < 2u; ++nd) {
                 for (uint32_t ab = 0u; ab < 15u; ++ab) {
                     if (kv.second.fs_adv_blend[nd][ab]) kv.second.fs_adv_blend[nd][ab]->release();
@@ -6091,8 +6093,13 @@ const void* engResolvePSOBlocks(void* user,
             const uint32_t adv_eq = (blend && blend->advanced_blend_eq > 0u &&
                                      blend->advanced_blend_eq <= 15u)
                 ? (blend->advanced_blend_eq - 1u) : 15u;
-            vs = (use_vs_red && it->second.vs_reduction)
-                ? it->second.vs_reduction
+            MTL::Function* vs_red = use_vs_red
+                ? (it->second.vs_reduction[use_vs_lod_bias ? 1 : 0]
+                       ? it->second.vs_reduction[use_vs_lod_bias ? 1 : 0]
+                       : it->second.vs_reduction[0])
+                : nullptr;
+            vs = vs_red
+                ? vs_red
                 : ((use_vs_lod_bias && it->second.vs_lod_bias)
                        ? it->second.vs_lod_bias
                        : it->second.vs);
@@ -6122,8 +6129,12 @@ const void* engResolvePSOBlocks(void* user,
                 }
                 if (use_fs_no_depth && e.fs_no_depth)
                     return e.fs_no_depth;
-                if (use_fs_red && e.fs_reduction)
-                    return e.fs_reduction;
+                if (use_fs_red) {
+                    MTL::Function* fs_red = e.fs_reduction[use_fs_lod_bias ? 1 : 0]
+                        ? e.fs_reduction[use_fs_lod_bias ? 1 : 0]
+                        : e.fs_reduction[0];
+                    if (fs_red) return fs_red;
+                }
                 if (use_fs_lod_bias && e.fs_lod_bias)
                     return e.fs_lod_bias;
                 return e.fs;
@@ -7547,8 +7558,12 @@ void mglRenderRegisterProgramFunctions(uint64_t program_key,
             old.cs = it->second.cs;
             old.vs_lod_bias = it->second.vs_lod_bias;
             old.fs_lod_bias = it->second.fs_lod_bias;
-            old.vs_reduction = it->second.vs_reduction;
-            old.fs_reduction = it->second.fs_reduction;
+            for (uint32_t lb = 0u; lb < 2u; ++lb) {
+                old.vs_reduction[lb] = it->second.vs_reduction[lb];
+                old.fs_reduction[lb] = it->second.fs_reduction[lb];
+                it->second.vs_reduction[lb] = nullptr;
+                it->second.fs_reduction[lb] = nullptr;
+            }
             for (uint32_t nd = 0u; nd < 2u; ++nd) {
                 for (uint32_t ab = 0u; ab < 15u; ++ab) {
                     old.fs_adv_blend[nd][ab] = it->second.fs_adv_blend[nd][ab];
@@ -7566,8 +7581,6 @@ void mglRenderRegisterProgramFunctions(uint64_t program_key,
             it->second.cs = cs;
             it->second.vs_lod_bias = nullptr;
             it->second.fs_lod_bias = nullptr;
-            it->second.vs_reduction = nullptr;
-            it->second.fs_reduction = nullptr;
         } else {
             EngineProgramFunctions entry{};
             entry.vs = vs;
@@ -7581,8 +7594,10 @@ void mglRenderRegisterProgramFunctions(uint64_t program_key,
     if (old.cs) old.cs->release();
     if (old.vs_lod_bias) old.vs_lod_bias->release();
     if (old.fs_lod_bias) old.fs_lod_bias->release();
-    if (old.vs_reduction) old.vs_reduction->release();
-    if (old.fs_reduction) old.fs_reduction->release();
+    for (uint32_t lb = 0u; lb < 2u; ++lb) {
+        if (old.vs_reduction[lb]) old.vs_reduction[lb]->release();
+        if (old.fs_reduction[lb]) old.fs_reduction[lb]->release();
+    }
     for (uint32_t nd = 0u; nd < 2u; ++nd) {
         for (uint32_t ab = 0u; ab < 15u; ++ab) {
             if (old.fs_adv_blend[nd][ab]) old.fs_adv_blend[nd][ab]->release();
@@ -7642,15 +7657,19 @@ void mglRenderRegisterProgramLodBiasFunctions(uint64_t program_key,
 #endif
 }
 
-void mglRenderRegisterProgramReductionFunctions(uint64_t program_key,
-                                                  void* vs_function,
-                                                  void* fs_function) {
+void mglRenderRegisterProgramReductionFunctionsEx(uint64_t program_key,
+                                                    void* vs_function,
+                                                    void* fs_function,
+                                                    int vs_lod_bias,
+                                                    int fs_lod_bias) {
     if (program_key == 0u) return;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     auto* vs = static_cast<MTL::Function*>(vs_function);
     auto* fs = static_cast<MTL::Function*>(fs_function);
     if (vs) vs->retain();
     if (fs) fs->retain();
+    const uint32_t vslot = vs_lod_bias ? 1u : 0u;
+    const uint32_t fslot = fs_lod_bias ? 1u : 0u;
     EngineProgramFunctions old{};
     {
         ProgramRegistry& reg = engProgramRegistry();
@@ -7658,26 +7677,37 @@ void mglRenderRegisterProgramReductionFunctions(uint64_t program_key,
         auto it = reg.entries.find(program_key);
         if (it != reg.entries.end()) {
             if (vs) {
-                old.vs_reduction = it->second.vs_reduction;
-                it->second.vs_reduction = vs;
+                old.vs_reduction[vslot] = it->second.vs_reduction[vslot];
+                it->second.vs_reduction[vslot] = vs;
             }
             if (fs) {
-                old.fs_reduction = it->second.fs_reduction;
-                it->second.fs_reduction = fs;
+                old.fs_reduction[fslot] = it->second.fs_reduction[fslot];
+                it->second.fs_reduction[fslot] = fs;
             }
         } else {
             EngineProgramFunctions entry{};
-            entry.vs_reduction = vs;
-            entry.fs_reduction = fs;
+            entry.vs_reduction[vslot] = vs;
+            entry.fs_reduction[fslot] = fs;
             reg.entries.emplace(program_key, entry);
         }
     }
-    if (old.vs_reduction) old.vs_reduction->release();
-    if (old.fs_reduction) old.fs_reduction->release();
+    for (uint32_t lb = 0u; lb < 2u; ++lb) {
+        if (old.vs_reduction[lb]) old.vs_reduction[lb]->release();
+        if (old.fs_reduction[lb]) old.fs_reduction[lb]->release();
+    }
 #else
     (void)vs_function;
     (void)fs_function;
+    (void)vs_lod_bias;
+    (void)fs_lod_bias;
 #endif
+}
+
+void mglRenderRegisterProgramReductionFunctions(uint64_t program_key,
+                                                  void* vs_function,
+                                                  void* fs_function) {
+    mglRenderRegisterProgramReductionFunctionsEx(
+        program_key, vs_function, fs_function, 0, 0);
 }
 
 void mglRenderRegisterProgramAdvancedBlendFunction(uint64_t program_key,
@@ -7844,8 +7874,10 @@ void mglRenderUnregisterProgramFunctions(uint64_t program_key) {
     if (old.fs) old.fs->release();
     if (old.vs_lod_bias) old.vs_lod_bias->release();
     if (old.fs_lod_bias) old.fs_lod_bias->release();
-    if (old.vs_reduction) old.vs_reduction->release();
-    if (old.fs_reduction) old.fs_reduction->release();
+    for (uint32_t lb = 0u; lb < 2u; ++lb) {
+        if (old.vs_reduction[lb]) old.vs_reduction[lb]->release();
+        if (old.fs_reduction[lb]) old.fs_reduction[lb]->release();
+    }
     for (uint32_t nd = 0u; nd < 2u; ++nd) {
         for (uint32_t ab = 0u; ab < 15u; ++ab) {
             if (old.fs_adv_blend[nd][ab]) old.fs_adv_blend[nd][ab]->release();
@@ -10172,8 +10204,12 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
                 }
                 if (!cand && use_fs_no_depth && it->second.fs_no_depth)
                     cand = it->second.fs_no_depth;
-                if (!cand && use_fs_red && it->second.fs_reduction)
-                    cand = it->second.fs_reduction;
+                if (!cand && use_fs_red) {
+                    MTL::Function* fs_red = it->second.fs_reduction[use_fs_lod ? 1 : 0]
+                        ? it->second.fs_reduction[use_fs_lod ? 1 : 0]
+                        : it->second.fs_reduction[0];
+                    if (fs_red) cand = fs_red;
+                }
                 if (!cand && use_fs_lod && it->second.fs_lod_bias)
                     cand = it->second.fs_lod_bias;
                 if (!cand) cand = it->second.fs;
