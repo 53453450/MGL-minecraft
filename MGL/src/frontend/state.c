@@ -2053,9 +2053,22 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             res_uses_arena ? mglRenderCommitEpoch() : 0ull;
         }
     }
+    {
+        Framebuffer *cur_fbo_chk = (ctx->state.framebuffer);
+        const uint8_t cur_no_depth_chk =
+            (cur_fbo_chk ? (cur_fbo_chk->depth.texture == 0u)
+                         : !glmDefaultFramebufferHasDepth(ctx)) ? 1u : 0u;
+        if (cur_no_depth_chk != ctx->fe_synced_prog_no_depth) {
+            blk_mask |= (1u << MGL_BLK_PROGRAM);
+        }
+    }
     if (blk_mask & (1u << MGL_BLK_PROGRAM)) {
         Program *prog = (ctx->state.program);
         ProgramPipeline *pipe = (ctx->state.program_pipeline);
+        Framebuffer *cur_fbo = (ctx->state.framebuffer);
+        const uint8_t cur_no_depth =
+            (cur_fbo ? (cur_fbo->depth.texture == 0u)
+                     : !glmDefaultFramebufferHasDepth(ctx)) ? 1u : 0u;
         const uint64_t cur_prog_gen = ctx->state.fe_prog_gen;
         const uint32_t cur_rt_epoch = mglRenderRuntimeEpoch();
         const bool prog_unchanged =
@@ -2064,7 +2077,8 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
              ctx->fe_synced_pipe == (void *)pipe &&
              ctx->fe_synced_prog_gen == cur_prog_gen &&
              ctx->fe_synced_prog_rt_epoch == cur_rt_epoch &&
-             ctx->fe_synced_prog_lod_bias_mask == ctx->fe_lod_bias_mask);
+             ctx->fe_synced_prog_lod_bias_mask == ctx->fe_lod_bias_mask &&
+             ctx->fe_synced_prog_no_depth == cur_no_depth);
         if (!prog_unchanged) {
         MGLBlockProgram tmp;
         memset(&tmp, 0, sizeof(tmp));
@@ -2107,6 +2121,9 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             if (prog->uses_shader_draw_params) {
                 pflags |= 1u << 17;
             }
+            if (prog->uses_point_size_params) {
+                pflags |= 1u << 24;
+            }
             if (mglProgramStageUsesBuiltin(prog, _VERTEX_SHADER,
                                            MGL_AIR_BUILTIN_LAYER | MGL_AIR_BUILTIN_VIEWPORT_INDEX) ||
                 mglProgramStageUsesBuiltin(prog, _TESS_EVALUATION_SHADER,
@@ -2120,6 +2137,12 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 if (mglProgramStageUsesBuiltin(prog, _FRAGMENT_SHADER,
                                                MGL_AIR_BUILTIN_POST_DEPTH_COVERAGE)) {
                     pflags |= 1u << 19;
+                }
+                if (cur_no_depth &&
+                    mglProgramStageUsesBuiltin(prog, _FRAGMENT_SHADER,
+                                               MGL_AIR_BUILTIN_FRAG_DEPTH)) {
+                    mglRenderEnsureProgramNoFragDepthFunction(prog);
+                    pflags |= 1u << 23;
                 }
                 if (fe->blend.advanced_blend_eq > 0u && fe->blend.advanced_blend_eq <= 15u) {
                     mglRenderEnsureProgramAdvancedBlendFunction(
@@ -2177,6 +2200,10 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 pipe->stage_programs[_VERTEX_SHADER]->uses_shader_draw_params) {
                 pflags |= 1u << 17;
             }
+            if (pipe->stage_programs[_VERTEX_SHADER] &&
+                pipe->stage_programs[_VERTEX_SHADER]->uses_point_size_params) {
+                pflags |= 1u << 24;
+            }
             if (pipe->stage_programs[_FRAGMENT_SHADER] &&
                 pipe->stage_programs[_FRAGMENT_SHADER]->shader_slots[_FRAGMENT_SHADER]) {
                 Program *fsp = pipe->stage_programs[_FRAGMENT_SHADER];
@@ -2186,6 +2213,12 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 if (mglProgramStageUsesBuiltin(fsp, _FRAGMENT_SHADER,
                                                MGL_AIR_BUILTIN_POST_DEPTH_COVERAGE)) {
                     pflags |= 1u << 19;
+                }
+                if (cur_no_depth &&
+                    mglProgramStageUsesBuiltin(fsp, _FRAGMENT_SHADER,
+                                               MGL_AIR_BUILTIN_FRAG_DEPTH)) {
+                    mglRenderEnsureProgramNoFragDepthFunction(fsp);
+                    pflags |= 1u << 23;
                 }
                 if (fe->blend.advanced_blend_eq > 0u && fe->blend.advanced_blend_eq <= 15u) {
                     mglRenderEnsureProgramAdvancedBlendFunction(
@@ -2201,6 +2234,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         ctx->fe_synced_prog_gen = cur_prog_gen;
         ctx->fe_synced_prog_rt_epoch = cur_rt_epoch;
         ctx->fe_synced_prog_lod_bias_mask = ctx->fe_lod_bias_mask;
+        ctx->fe_synced_prog_no_depth = cur_no_depth;
         }
     }
     if (blk_mask & (1u << MGL_BLK_UNIFORMS)) {

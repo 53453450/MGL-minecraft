@@ -56,6 +56,8 @@ class PHINode;
 class Value;
 }
 
+struct MGLFragDataBinding;
+
 namespace mgl {
 namespace air {
 
@@ -458,6 +460,7 @@ struct Codegen {
     uint32_t cullDistancePassthroughCount = 0; /* VS flat outs / FS ins */
     uint32_t clipDistanceInputCount = 0; /* FS clip varyings (read or emulate) */
     bool pointSize = false;              /* vertex: writes gl_PointSize */
+    llvm::Value *pointSizeParams = nullptr; /* VS slot 15: {pointSize, progPointSizeEn} */
     bool layerViewport = false;          /* writes gl_Layer / gl_ViewportIndex */
     bool primitiveIdWritten = false;     /* writes gl_PrimitiveID (GS out) */
     ResourceBindingState resources;
@@ -758,13 +761,16 @@ std::vector<uint32_t> vsAttribLocations(const std::vector<VarSym> &syms,
 void collectStageVarSyms(const MGLIRModule *mod, const MGLTranslationUnit *tu,
                          int stage, std::vector<VarSym> *out);
 
-/* Assign input/output (and patch) locations; optional attrib binds + peers. */
+/* Assign input/output (and patch) locations; optional attrib binds, FS frag
+ * data bindings, and stage-interface peers. */
 void assignStageVarSymLocations(std::vector<VarSym> &syms, int stage,
                                 bool isKernel, bool has_gs,
                                 const char *const *attrib_names,
                                 int maxAttribs,
                                 const AirIfaceLocationPeer *peers,
-                                uint32_t peerCount);
+                                uint32_t peerCount,
+                                const ::MGLFragDataBinding *fragDataBindings = nullptr,
+                                uint32_t fragDataBindingCount = 0u);
 
 /* Max end-of-record byte offset for symbols of `kind` (patch or plain). */
 uint32_t stageRecordStride(const std::vector<VarSym> &syms, VarSym::Kind kind,

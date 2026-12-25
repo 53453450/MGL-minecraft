@@ -617,10 +617,14 @@ struct CompileOptions {
     bool fs_clip_emulate = false;
     bool software_sampler_reduction = false;
     bool lod_bias = false;
+    bool no_frag_depth = false;
     int advanced_blend_equation = -1;
     bool *out_noop_fragment = nullptr;
+    bool *out_uses_point_size_params = nullptr;
     const MGLLogicOpVariant *logic_op = nullptr;
     const char *const *attrib_names = nullptr;
+    const MGLFragDataBinding *frag_data_bindings = nullptr;
+    uint32_t frag_data_binding_count = 0;
     uint32_t tessPatchVertices = 0;
     uint32_t sparseResidencyBufferIndex =
         kMGLSparseResidencyDefaultBufferIndex;
@@ -673,6 +677,7 @@ struct AirMetadataContext {
     bool hasSharedMem;
     bool usesCullDistance;
     bool needsDrawParams;
+    bool usesPointSizeParams;
     uint32_t activeCullCount;
     bool usesCullDistancePassthrough;
     bool usesFragmentCullDistance;

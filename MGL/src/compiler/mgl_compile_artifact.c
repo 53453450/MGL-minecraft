@@ -88,13 +88,57 @@ int mglCompileArtifactFromPlan(const MGLCompilePlan *plan,
                                MGLCompileArtifact *art_out,
                                char *err_buf, size_t err_cap)
 {
-    if (!plan) {
+    if (!plan || !art_out) {
         return -1;
     }
-    return mglCompileArtifactFromGLSLEx(
-        plan->source, plan->stage, plan->attrib_names, plan->air_flags,
-        plan->iface_peers, plan->tess_patch_vertices,
-        plan->sparse_residency_buffer_index, art_out, err_buf, err_cap);
+    if (plan->frag_data_binding_count == 0u || !plan->frag_data_bindings) {
+        return mglCompileArtifactFromGLSLEx(
+            plan->source, plan->stage, plan->attrib_names, plan->air_flags,
+            plan->iface_peers, plan->tess_patch_vertices,
+            plan->sparse_residency_buffer_index, art_out, err_buf, err_cap);
+    }
+    mglCompileArtifactDestroy(art_out);
+    mglCompileArtifactInit(art_out);
+    if (!plan->source || plan->stage < (int)MGL_STAGE_VERTEX ||
+        plan->stage > (int)MGL_STAGE_GEOMETRY) {
+        if (err_buf && err_cap) {
+            snprintf(err_buf, err_cap,
+                     "CompileArtifact: invalid source or stage");
+        }
+        return -1;
+    }
+    if (plan->tess_patch_vertices > 0u) {
+        art_out->stage_info.tess_patch_vertices = plan->tess_patch_vertices;
+    }
+    art_out->frontend.source = plan->source;
+    art_out->frontend.stage = plan->stage;
+    art_out->frontend.layout_version = art_out->layout.layout_version;
+
+    unsigned char *bytes = NULL;
+    size_t size = 0;
+    char local_err[512];
+    char *err = err_buf && err_cap ? err_buf : local_err;
+    size_t cap = err_buf && err_cap ? err_cap : sizeof(local_err);
+    err[0] = '\0';
+
+    if (mglAirCompileGLSLWithReflectInfoBindings(
+            plan->source, plan->stage, plan->attrib_names, &bytes, &size,
+            art_out->resources, &art_out->stage_info, plan->air_flags,
+            (const MGLShaderResourceList *)plan->iface_peers,
+            plan->frag_data_bindings, plan->frag_data_binding_count,
+            err, cap, &art_out->tu,
+            plan->sparse_residency_buffer_index) != 0) {
+        free(bytes);
+        mglCompileArtifactDestroy(art_out);
+        if (err[0] && !art_out->frontend.diagnostics) {
+            art_out->frontend.diagnostics = strdup(err);
+        }
+        return -1;
+    }
+    art_out->metallib_bytes = bytes;
+    art_out->metallib_size = size;
+    art_out->complete = 1;
+    return 0;
 }
 
 int mglCompileArtifactFromGLSLEx(const char *src, int stage,

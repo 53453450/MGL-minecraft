@@ -217,8 +217,29 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
             &pptr->shader_resources_list[_VERTEX_SHADER][_STAGE_OUTPUT_RES];
     }
     plan.iface_peers = iface_peers;
+    MGLFragDataBinding frag_bindings[MAX_ATTRIBS];
+    uint32_t frag_binding_count = 0u;
+    if (stage == _FRAGMENT_SHADER && pptr->frag_data_location_count > 0u) {
+        const GLuint n = pptr->frag_data_location_count < (GLuint)MAX_ATTRIBS
+            ? pptr->frag_data_location_count : (GLuint)MAX_ATTRIBS;
+        for (GLuint fi = 0u; fi < n; fi++) {
+            if (!pptr->frag_data_location_names[fi]) continue;
+            frag_bindings[frag_binding_count].name =
+                pptr->frag_data_location_names[fi];
+            frag_bindings[frag_binding_count].color_number =
+                pptr->frag_data_color_numbers[fi];
+            frag_bindings[frag_binding_count].index =
+                pptr->frag_data_indices[fi];
+            frag_binding_count++;
+        }
+        if (frag_binding_count > 0u) {
+            plan.frag_data_bindings = frag_bindings;
+            plan.frag_data_binding_count = frag_binding_count;
+        }
+    }
     int air_rc;
-    if (mglCompileArtifactCanReuseAtLink(shader->cached_artifact, plan.stage,
+    if (frag_binding_count == 0u &&
+        mglCompileArtifactCanReuseAtLink(shader->cached_artifact, plan.stage,
                                          plan.air_flags, plan.iface_peers,
                                          plan.attrib_names)) {
         /* R2: adopt glCompileShader CompileArtifact — skip second parse/codegen. */
@@ -391,6 +412,8 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
         pptr->fragment_blend_support = stage_info.blend_support;
 
     if (stage == _VERTEX_SHADER) {
+        pptr->uses_point_size_params =
+            stage_info.uses_point_size_params ? GL_TRUE : GL_FALSE;
         pptr->uses_cull_distance = stage_info.uses_cull_distance
             ? GL_TRUE : GL_FALSE;
         pptr->cull_distance_count = stage_info.cull_distance_count;
@@ -479,6 +502,18 @@ int mglAirCompileStage(GLMContext ctx, Program *pptr, int stage)
             plan.tess_patch_vertices,
             stage == _VERTEX_SHADER ? (const char *const *)attrib_snapshot : NULL,
             stage == _VERTEX_SHADER ? (uint32_t)MAX_ATTRIBS : 0u);
+        if (stage == _FRAGMENT_SHADER && frag_binding_count > 0u) {
+            const char *fnames[MAX_ATTRIBS];
+            uint32_t fcolors[MAX_ATTRIBS];
+            uint32_t findices[MAX_ATTRIBS];
+            for (uint32_t fi = 0u; fi < frag_binding_count; fi++) {
+                fnames[fi] = frag_bindings[fi].name;
+                fcolors[fi] = frag_bindings[fi].color_number;
+                findices[fi] = frag_bindings[fi].index;
+            }
+            (void)mglRenderProgramSetStageRecipeFragBindings(
+                pptr, stage, fnames, fcolors, findices, frag_binding_count);
+        }
     }
     for (int ai = 0; ai < MAX_ATTRIBS; ai++) {
         free((void *)attrib_snapshot[ai]);
@@ -681,9 +716,24 @@ static int mglAirCompileStageVariantFromRecipe(
             variant.target_class[i] =
                 (uint32_t)((key.param >> (4 + 4 * i)) & 0xfu);
         }
-        if (mglAirCompileGLSLLogicOpVariant(
+        MGLFragDataBinding fbinds[MAX_ATTRIBS];
+        uint32_t fcount = 0u;
+        if (recipe->frag_data_count > 0u && recipe->frag_data_names &&
+            recipe->frag_data_color_numbers && recipe->frag_data_indices) {
+            const uint32_t n = recipe->frag_data_count < (uint32_t)MAX_ATTRIBS
+                ? recipe->frag_data_count : (uint32_t)MAX_ATTRIBS;
+            for (uint32_t fi = 0u; fi < n; fi++) {
+                if (!recipe->frag_data_names[fi]) continue;
+                fbinds[fcount].name = recipe->frag_data_names[fi];
+                fbinds[fcount].color_number = recipe->frag_data_color_numbers[fi];
+                fbinds[fcount].index = recipe->frag_data_indices[fi];
+                fcount++;
+            }
+        }
+        if (mglAirCompileGLSLLogicOpVariantBindings(
                 recipe->source, NULL, bytes_out, size_out, recipe->air_flags,
                 (const MGLShaderResourceList *)recipe->iface_peers,
+                fcount > 0u ? fbinds : NULL, fcount,
                 &variant, err, errcap, recipe->sparse_index) != 0) {
             return -1;
         }
@@ -723,6 +773,10 @@ static int mglAirCompileStageVariantFromRecipe(
             !mglProgramStageHasSamplers(program, stage)) {
             return 1;
         }
+    } else if (key.kind == MGL_VARIANT_NO_FRAG_DEPTH) {
+        if (stage != _FRAGMENT_SHADER) {
+            return 1;
+        }
     } else if (key.kind == MGL_VARIANT_ADVANCED_BLEND) {
         if (stage != _FRAGMENT_SHADER ||
             key.param >= MGL_ADVANCED_BLEND_EQUATION_COUNT ||
@@ -748,10 +802,31 @@ static int mglAirCompileStageVariantFromRecipe(
     plan.iface_peers = recipe->iface_peers;
     plan.sparse_residency_buffer_index = recipe->sparse_index;
     plan.tess_patch_vertices = recipe->tess_patch_vertices;
+    MGLFragDataBinding fbinds[MAX_ATTRIBS];
+    uint32_t fcount = 0u;
+    if (stage == _FRAGMENT_SHADER && recipe->frag_data_count > 0u &&
+        recipe->frag_data_names && recipe->frag_data_color_numbers &&
+        recipe->frag_data_indices) {
+        const uint32_t n = recipe->frag_data_count < (uint32_t)MAX_ATTRIBS
+            ? recipe->frag_data_count : (uint32_t)MAX_ATTRIBS;
+        for (uint32_t fi = 0u; fi < n; fi++) {
+            if (!recipe->frag_data_names[fi]) continue;
+            fbinds[fcount].name = recipe->frag_data_names[fi];
+            fbinds[fcount].color_number = recipe->frag_data_color_numbers[fi];
+            fbinds[fcount].index = recipe->frag_data_indices[fi];
+            fcount++;
+        }
+        if (fcount > 0u) {
+            plan.frag_data_bindings = fbinds;
+            plan.frag_data_binding_count = fcount;
+        }
+    }
     if (key.kind == MGL_VARIANT_SAMPLER_REDUCTION) {
         plan.air_flags |= MGL_AIR_COMPILE_SOFTWARE_SAMPLER_REDUCTION;
     } else if (key.kind == MGL_VARIANT_LOD_BIAS) {
         plan.air_flags |= MGL_AIR_COMPILE_LOD_BIAS;
+    } else if (key.kind == MGL_VARIANT_NO_FRAG_DEPTH) {
+        plan.air_flags |= MGL_AIR_COMPILE_NO_FRAG_DEPTH;
     } else if (key.kind == MGL_VARIANT_ADVANCED_BLEND) {
         plan.air_flags |= mglAdvancedBlendCompileFlags((int)key.param);
     } else if (key.kind == MGL_VARIANT_TES_COMPUTE) {

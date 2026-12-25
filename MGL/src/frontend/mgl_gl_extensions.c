@@ -4454,8 +4454,29 @@ void mglGetFloati_v(GLMContext ctx, GLenum target, GLuint index, GLfloat *data)
 
 GLint  mglGetFragDataIndex(GLMContext ctx, GLuint program, const GLchar *name)
 {
-	GLint location = mglGetFragDataLocation(ctx, program, name);
-	return (location >= 0) ? 0 : -1;
+	Program *pptr;
+	MGLShaderResource *res;
+
+	if (!name)
+		return -1;
+
+	pptr = findProgram(ctx, program);
+	if (!pptr)
+	{
+		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_VALUE);
+		return -1;
+	}
+	if (!pptr->link_success)
+	{
+		mglDispatchError(ctx, __FUNCTION__, GL_INVALID_OPERATION);
+		return -1;
+	}
+
+	int output_type = _STAGE_OUTPUT_RES;
+	res = mgl_program_resource_find_by_name(pptr, &output_type, 1, name, NULL, NULL, NULL);
+	if (!res)
+		return -1;
+	return (res->location_index != 0xffffffffu) ? (GLint)res->location_index : 0;
 }
 
 GLint  mglGetFragDataLocation(GLMContext ctx, GLuint program, const GLchar *name)

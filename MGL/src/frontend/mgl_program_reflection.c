@@ -59,6 +59,14 @@ static void mglStageCompileRecipeFree(struct MGLStageCompileRecipe *recipe)
         }
         free(recipe->attrib_names);
     }
+    if (recipe->frag_data_names) {
+        for (uint32_t i = 0; i < recipe->frag_data_count; i++) {
+            free(recipe->frag_data_names[i]);
+        }
+        free(recipe->frag_data_names);
+    }
+    free(recipe->frag_data_color_numbers);
+    free(recipe->frag_data_indices);
     free(recipe);
 }
 
@@ -525,6 +533,57 @@ int mglRenderProgramSetStageRecipe(Program *program, int stage,
         }
     }
     mod->recipe = recipe;
+    return 0;
+}
+
+int mglRenderProgramSetStageRecipeFragBindings(Program *program, int stage,
+                                               const char *const *names,
+                                               const uint32_t *color_numbers,
+                                               const uint32_t *indices,
+                                               uint32_t count)
+{
+    if (!program || stage < 0 || stage >= MGL_PROGRAM_BACKEND_STAGES) {
+        return -1;
+    }
+    struct MGLShaderModuleBackend *mod = mglProgramModuleBackend(program, stage);
+    struct MGLStageCompileRecipe *recipe = mod->recipe;
+    if (!recipe || count == 0u || !names || !color_numbers || !indices) {
+        return 0;
+    }
+    if (recipe->frag_data_names) {
+        for (uint32_t i = 0; i < recipe->frag_data_count; i++) {
+            free(recipe->frag_data_names[i]);
+        }
+        free(recipe->frag_data_names);
+        recipe->frag_data_names = NULL;
+    }
+    free(recipe->frag_data_color_numbers);
+    free(recipe->frag_data_indices);
+    recipe->frag_data_color_numbers = NULL;
+    recipe->frag_data_indices = NULL;
+    recipe->frag_data_count = 0u;
+
+    recipe->frag_data_names = (char **)calloc(count, sizeof(char *));
+    recipe->frag_data_color_numbers = (uint32_t *)calloc(count, sizeof(uint32_t));
+    recipe->frag_data_indices = (uint32_t *)calloc(count, sizeof(uint32_t));
+    if (!recipe->frag_data_names || !recipe->frag_data_color_numbers ||
+        !recipe->frag_data_indices) {
+        free(recipe->frag_data_names);
+        free(recipe->frag_data_color_numbers);
+        free(recipe->frag_data_indices);
+        recipe->frag_data_names = NULL;
+        recipe->frag_data_color_numbers = NULL;
+        recipe->frag_data_indices = NULL;
+        return -1;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (names[i]) {
+            recipe->frag_data_names[i] = strdup(names[i]);
+        }
+        recipe->frag_data_color_numbers[i] = color_numbers[i];
+        recipe->frag_data_indices[i] = indices[i];
+    }
+    recipe->frag_data_count = count;
     return 0;
 }
 

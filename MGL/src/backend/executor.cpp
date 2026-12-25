@@ -120,6 +120,8 @@ struct MGLExecutor {
     uint32_t         last_res_stage_wrap_mask = 0u;
     bool             last_frag_params_valid = false;
     float            last_frag_params[5] = {};
+    bool             last_point_size_valid = false;
+    float            last_point_size_params[2] = {};
     bool             active_omit_depth = false;
     bool             active_omit_stencil = false;
     bool             last_bound_valid = false;
@@ -735,6 +737,7 @@ struct MGLExecutor {
         last_bound_ds_valid = false;
         last_bound_upper_left = false;
         last_frag_params_valid = false;
+        last_point_size_valid = false;
         last_res_stage_wrap_mask = 0u;
         last_bound_bindless_epoch = 0u;
         last_bound_vtx_buffers = 0u;
@@ -2827,6 +2830,21 @@ struct MGLExecutor {
                                          frag_params, sizeof(frag_params));
                 std::memcpy(last_frag_params, frag_params, sizeof(frag_params));
                 last_frag_params_valid = true;
+            }
+        }
+        if (shadow.encoder && prog && (prog->flags & (1u << 24)) != 0u) {
+            const auto* misc_ps = opBlock<MGLBlockMisc>(op, MGL_BLK_MISC, lookup, block_store);
+            const float psp[2] = {
+                (misc_ps && misc_ps->point_size > 0.0f) ? misc_ps->point_size : 1.0f,
+                (misc_ps && (misc_ps->flags & (1u << 1))) ? 1.0f : 0.0f,
+            };
+            if (!last_point_size_valid ||
+                std::memcmp(last_point_size_params, psp, sizeof(psp)) != 0) {
+                mglEncoderShadowSetBytes(&shadow, MGL_SHADOW_STAGE_VERTEX,
+                                         15u /* kMGLPointSizeBufferIndex */,
+                                         psp, sizeof(psp));
+                std::memcpy(last_point_size_params, psp, sizeof(psp));
+                last_point_size_valid = true;
             }
         }
         if (shadow.encoder && prog && (prog->flags & (1u << 19)) != 0u &&

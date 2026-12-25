@@ -15,6 +15,7 @@
 
 #include "mgl_ir.h"
 #include "mgl_air_codegen.h"
+#include "mgl_shader_abi.h"
 
 #include <algorithm>
 #include <cstring>
@@ -286,17 +287,41 @@ void assignStageVarSymLocations(std::vector<VarSym> &syms, int stage,
                                 const char *const *attrib_names,
                                 int maxAttribs,
                                 const AirIfaceLocationPeer *peers,
-                                uint32_t peerCount)
+                                uint32_t peerCount,
+                                const ::MGLFragDataBinding *fragDataBindings,
+                                uint32_t fragDataBindingCount)
 {
     const bool isVS = (stage == AIR_STAGE_VERTEX);
     const bool isTCS = (stage == AIR_STAGE_TESS_CONTROL);
     const bool isTES = (stage == AIR_STAGE_TESS_EVALUATION);
     const bool isGS = (stage == AIR_STAGE_GEOMETRY);
+    const bool isFS = (!isVS && !isTCS && !isTES && !isGS && !isKernel);
 
     uint32_t nextInputLocation = 0;
     uint32_t nextOutputLocation = 0;
     uint32_t nextPatchInputLocation = 0;
     uint32_t nextPatchOutputLocation = 0;
+    uint64_t fsOutputReserved = 0;
+    if (isFS && fragDataBindings && fragDataBindingCount > 0u) {
+        for (VarSym &v : syms) {
+            if (v.kind != VarSym::OUTPUT) continue;
+            if (!v.locationExplicit) {
+                for (uint32_t bi = 0u; bi < fragDataBindingCount; bi++) {
+                    const ::MGLFragDataBinding &bind = fragDataBindings[bi];
+                    if (bind.name && strcmp(bind.name, v.name.c_str()) == 0) {
+                        v.location = bind.color_number;
+                        v.blendIndex = bind.index;
+                        break;
+                    }
+                }
+            }
+            if (v.location != UINT32_MAX) {
+                fsOutputReserved = mglAttribLocReserve(
+                    fsOutputReserved, v.location,
+                    varyingLocationSpanIR(v.irType, v.type));
+            }
+        }
+    }
     for (VarSym &v : syms) {
         bool input = ((isTCS || isGS) && v.kind == VarSym::VARYING) ||
                      (isTES && v.kind == VarSym::CONTROL_POINT_INPUT) ||
@@ -331,8 +356,17 @@ void assignStageVarSymLocations(std::vector<VarSym> &syms, int stage,
         if (output) {
             uint32_t &next = v.isPatch
                 ? nextPatchOutputLocation : nextOutputLocation;
-            if (v.location == UINT32_MAX) v.location = next;
-            next = std::max(next, v.location + varyingLocationSpanIR(v.irType, v.type));
+            const uint32_t span = varyingLocationSpanIR(v.irType, v.type);
+            if (v.location == UINT32_MAX) {
+                v.location = isFS
+                    ? mglAttribLocFirstFree(fsOutputReserved, next, span)
+                    : next;
+            }
+            if (isFS) {
+                fsOutputReserved =
+                    mglAttribLocReserve(fsOutputReserved, v.location, span);
+            }
+            next = std::max(next, v.location + span);
         }
     }
     /* GS-expansion passthrough VS tags outputs as mgl_loc_N using the

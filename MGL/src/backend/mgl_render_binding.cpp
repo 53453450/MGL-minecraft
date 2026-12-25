@@ -697,7 +697,8 @@ static void* compileAndLoadVariantFromRecipe(Program* program,
         key.kind == MGL_VARIANT_TESS_CAPTURE ||
         key.kind == MGL_VARIANT_CULL_CAPTURE ||
         key.kind == MGL_VARIANT_ADVANCED_BLEND ||
-        key.kind == MGL_VARIANT_LOD_BIAS;
+        key.kind == MGL_VARIANT_LOD_BIAS ||
+        key.kind == MGL_VARIANT_NO_FRAG_DEPTH;
     if (!isOnDemandKind) {
         return nullptr;
     }
@@ -968,6 +969,23 @@ extern "C" void mglRenderEnsureProgramAdvancedBlendFunction(void *program_ptr,
         program, _FRAGMENT_SHADER, blendKey, err, sizeof(err));
     if (fs_fn) {
         mglRenderRegisterProgramAdvancedBlendFunction(pk, eq_index, fs_fn);
+    }
+}
+
+extern "C" void mglRenderEnsureProgramNoFragDepthFunction(void *program_ptr) {
+    Program *program = static_cast<Program *>(program_ptr);
+    if (!program || !program->shader_slots[_FRAGMENT_SHADER]) {
+        return;
+    }
+    const uint64_t pk = mglRenderProgramEnsureKey(program);
+    if (pk == 0u) return;
+    const MGLShaderVariantKey nfdKey =
+        mglShaderVariantKeyMake(MGL_VARIANT_NO_FRAG_DEPTH, 0u);
+    char err[256] = {};
+    void *fs_fn = mglRenderEnsureStageVariantFunction(
+        program, _FRAGMENT_SHADER, nfdKey, err, sizeof(err));
+    if (fs_fn) {
+        mglRenderRegisterProgramNoFragDepthFunction(pk, fs_fn);
     }
 }
 

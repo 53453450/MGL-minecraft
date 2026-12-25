@@ -777,6 +777,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
     const bool usesLocalInvocation = mc.usesLocalInvocation;
     const bool usesLayerViewport = mc.usesLayerViewport;
     const bool usesPointSize = mc.usesPointSize;
+    const bool usesPointSizeParams = mc.usesPointSizeParams;
     const bool emitClipDistanceOutputs = mc.emitClipDistanceOutputs;
     const bool usesTesVertexCull = mc.usesTesVertexCull;
     std::vector<llvm::Type *> &retElems = mc.retElems;
@@ -2521,13 +2522,14 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
     if (isVS || isTESVertex) {
         const unsigned lodBiasTail = needsLodBias ? 1u : 0u;
         const unsigned wrapTail = needsSamplerWrapBuf ? 1u : 0u;
+        const unsigned psTail = usesPointSizeParams ? 1u : 0u;
         const unsigned drawTail = needsDrawParams ? 1u : 0u;
         const unsigned sparseTail = needsSparseResidency ? 1u : 0u;
         const unsigned bindlessTail = needsBindlessHeap ? 1u : 0u;
         const unsigned smpTableTail = useSamplerArgBuf ? 1u : 0u;
         const unsigned tail =
-            wrapTail + drawTail + lodBiasTail + sparseTail + bindlessTail +
-            smpTableTail;
+            psTail + wrapTail + drawTail + lodBiasTail + sparseTail +
+            bindlessTail + smpTableTail;
         argNodes.push_back(llvm::MDNode::get(ctx, {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                 llvm::Type::getInt32Ty(ctx),
@@ -2560,7 +2562,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
             argNodes.push_back(llvm::MDNode::get(ctx, {
                 llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                    i32, (unsigned)paramTys.size() - 1u - wrapTail -
+                    i32, (unsigned)paramTys.size() - 1u - psTail - wrapTail -
                              lodBiasTail - sparseTail - bindlessTail -
                              smpTableTail)),
                 llvm::MDString::get(ctx, "air.buffer"),
@@ -2579,6 +2581,30 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 llvm::MDString::get(ctx, "int2"),
                 llvm::MDString::get(ctx, "air.arg_name"),
                 llvm::MDString::get(ctx, "mgl_draw_params")}));
+        }
+        if (usesPointSizeParams) {
+            llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
+            argNodes.push_back(llvm::MDNode::get(ctx, {
+                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+                    i32, (unsigned)paramTys.size() - 1u - wrapTail -
+                             lodBiasTail - sparseTail - bindlessTail -
+                             smpTableTail)),
+                llvm::MDString::get(ctx, "air.buffer"),
+                llvm::MDString::get(ctx, "air.location_index"),
+                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+                    i32, kMGLPointSizeBufferIndex)),
+                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
+                llvm::MDString::get(ctx, "air.read"),
+                llvm::MDString::get(ctx, "air.address_space"),
+                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
+                llvm::MDString::get(ctx, "air.arg_type_size"),
+                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 8)),
+                llvm::MDString::get(ctx, "air.arg_type_align_size"),
+                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 4)),
+                llvm::MDString::get(ctx, "air.arg_type_name"),
+                llvm::MDString::get(ctx, "float2"),
+                llvm::MDString::get(ctx, "air.arg_name"),
+                llvm::MDString::get(ctx, "mgl_point_size_params")}));
         }
     }
     if (needsSamplerWrapBuf) {

@@ -63,6 +63,10 @@ struct MGLStageCompileRecipe {
     const void *iface_peers;         /* borrowed stage interface peer list */
     char      **attrib_names;        /* optional owned attrib name array */
     uint32_t    attrib_name_count;
+    char      **frag_data_names;     /* optional owned FS output binds */
+    uint32_t   *frag_data_color_numbers;
+    uint32_t   *frag_data_indices;
+    uint32_t    frag_data_count;
 };
 
 /* Program: what the AIR backend built for one linked stage.  All primary and

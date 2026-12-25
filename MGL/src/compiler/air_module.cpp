@@ -904,6 +904,9 @@ static int fillStageInfo(const MGLTranslationUnit *tu,
     if (stage == MGL_STAGE_FRAGMENT && tu->layout_post_depth_coverage &&
         mglFrontendBuiltinUsed(mod, tu, "gl_SampleMaskIn"))
         stage_info->builtin_mask |= MGL_AIR_BUILTIN_POST_DEPTH_COVERAGE;
+    if (stage == MGL_STAGE_FRAGMENT && mod->writes_frag_depth != 0 &&
+        tu->layout_depth != MGL_DEPTH_LAYOUT_UNCHANGED)
+        stage_info->builtin_mask |= MGL_AIR_BUILTIN_FRAG_DEPTH;
     if (stage == MGL_STAGE_FRAGMENT)
         stage_info->blend_support = tu->layout_blend_support;
     if (stage_info->uses_tess_level)
@@ -1081,7 +1084,8 @@ struct AirDiskCacheHeader {
     uint32_t magic;
     uint32_t epoch;
     uint8_t  noop_fragment;
-    uint8_t  pad[3];
+    uint8_t  uses_point_size_params;
+    uint8_t  pad[2];
     uint32_t payload_size;
     uint64_t key_hi;
     uint64_t key_lo;
@@ -1123,7 +1127,8 @@ static AirDiskCacheKey computeAirCacheKey(
            (opt.clip_depth_zero_to_one ? 16ull : 0ull) |
            (opt.fs_clip_emulate ? 32ull : 0ull) |
            (opt.software_sampler_reduction ? 64ull : 0ull) |
-           (opt.lod_bias ? 128ull : 0ull));
+           (opt.lod_bias ? 128ull : 0ull) |
+           (opt.no_frag_depth ? 256ull : 0ull));
     mixU64(static_cast<uint64_t>(opt.advanced_blend_equation + 2));
     mixU64(opt.tessPatchVertices);
     mixU64(opt.sparseResidencyBufferIndex);
@@ -1157,6 +1162,16 @@ static AirDiskCacheKey computeAirCacheKey(
             if (r.name) mixBytes(r.name, std::strlen(r.name) + 1u);
         }
     }
+    if (opt.frag_data_bindings && opt.frag_data_binding_count > 0u) {
+        mixU64(0xF8A6DA7A01ull);
+        mixU64(opt.frag_data_binding_count);
+        for (uint32_t i = 0u; i < opt.frag_data_binding_count; ++i) {
+            const MGLFragDataBinding &b = opt.frag_data_bindings[i];
+            mixU64((static_cast<uint64_t>(b.color_number) << 32) |
+                   static_cast<uint64_t>(b.index));
+            if (b.name) mixBytes(b.name, std::strlen(b.name) + 1u);
+        }
+    }
     if (opt.logic_op) {
         mixU64(0x1061C001ull);
         mixBytes(opt.logic_op, sizeof(*opt.logic_op));
@@ -1169,6 +1184,7 @@ struct AirMetallibCache {
     struct MemEntry {
         std::vector<uint8_t> bytes;
         bool noop_fragment = false;
+        bool uses_point_size_params = false;
         std::list<AirDiskCacheKey>::iterator lru_it;
     };
 
@@ -1205,7 +1221,8 @@ struct AirMetallibCache {
     bool lookup(const AirDiskCacheKey &k,
                 unsigned char **out_bytes,
                 size_t *out_size,
-                bool *out_noop) {
+                bool *out_noop,
+                bool *out_point_size_params) {
         std::string file_path;
         {
             std::lock_guard<std::mutex> lk(mutex);
@@ -1219,6 +1236,8 @@ struct AirMetallibCache {
                 *out_bytes = copy;
                 *out_size = n;
                 if (out_noop) *out_noop = it->second.noop_fragment;
+                if (out_point_size_params)
+                    *out_point_size_params = it->second.uses_point_size_params;
                 return true;
             }
             ensureDirLocked();
@@ -1252,13 +1271,16 @@ struct AirMetallibCache {
         *out_bytes = copy;
         *out_size = buf.size();
         const bool noop = (hdr.noop_fragment != 0u);
+        const bool ps_params = (hdr.uses_point_size_params != 0u);
         if (out_noop) *out_noop = noop;
+        if (out_point_size_params) *out_point_size_params = ps_params;
 
-        storeMem(k, std::move(buf), noop);
+        storeMem(k, std::move(buf), noop, ps_params);
         return true;
     }
 
-    void storeMem(const AirDiskCacheKey &k, std::vector<uint8_t> &&buf, bool noop) {
+    void storeMem(const AirDiskCacheKey &k, std::vector<uint8_t> &&buf,
+                  bool noop, bool ps_params) {
         std::lock_guard<std::mutex> lk(mutex);
         auto it = mem.find(k);
         if (it != mem.end()) {
@@ -1266,7 +1288,7 @@ struct AirMetallibCache {
             return;
         }
         lru.push_front(k);
-        mem.emplace(k, MemEntry{std::move(buf), noop, lru.begin()});
+        mem.emplace(k, MemEntry{std::move(buf), noop, ps_params, lru.begin()});
         while (mem.size() > kMaxMemEntries && !lru.empty()) {
             AirDiskCacheKey victim = lru.back();
             lru.pop_back();
@@ -1277,7 +1299,8 @@ struct AirMetallibCache {
     void store(const AirDiskCacheKey &k,
                const unsigned char *bytes,
                size_t size,
-               bool noop) {
+               bool noop,
+               bool ps_params) {
         if (!bytes || size == 0u || size > (32u * 1024u * 1024u)) return;
         std::vector<uint8_t> copy(bytes, bytes + size);
         std::string file_path;
@@ -1286,13 +1309,14 @@ struct AirMetallibCache {
             ensureDirLocked();
             file_path = pathForKey(k);
         }
-        storeMem(k, std::move(copy), noop);
+        storeMem(k, std::move(copy), noop, ps_params);
         if (file_path.empty()) return;
 
         AirDiskCacheHeader hdr{};
         hdr.magic = kAirDiskCacheMagic;
         hdr.epoch = MGL_AIR_CODEGEN_EPOCH;
         hdr.noop_fragment = noop ? 1u : 0u;
+        hdr.uses_point_size_params = ps_params ? 1u : 0u;
         hdr.payload_size = static_cast<uint32_t>(size);
         hdr.key_hi = k.hi;
         hdr.key_lo = k.lo;
@@ -1330,6 +1354,7 @@ static int compileGLSLEntry(
     unsigned char **metallib_out, size_t *size_out,
     MGLShaderResourceList lists[MGL_MAX_SHADER_RESOURCES], MGLAIRStageInfo *stage_info,
     uint32_t flags, const MGLShaderResourceList *iface_location_peers,
+    const MGLFragDataBinding *frag_data_bindings, uint32_t frag_data_binding_count,
     char *err_buf, size_t err_cap, MGLTranslationUnit **tu_out,
     uint32_t sparse_residency_buffer_index,
     const MGLLogicOpVariant *logic_op) {
@@ -1424,6 +1449,9 @@ static int compileGLSLEntry(
     opt.software_sampler_reduction =
         (flags & MGL_AIR_COMPILE_SOFTWARE_SAMPLER_REDUCTION) != 0;
     opt.lod_bias = (flags & MGL_AIR_COMPILE_LOD_BIAS) != 0;
+    opt.no_frag_depth = (flags & MGL_AIR_COMPILE_NO_FRAG_DEPTH) != 0;
+    opt.frag_data_bindings = frag_data_bindings;
+    opt.frag_data_binding_count = frag_data_binding_count;
     opt.advanced_blend_equation =
         (flags & MGL_AIR_COMPILE_ADVANCED_BLEND)
             ? (int)((flags & MGL_AIR_COMPILE_ADVANCED_BLEND_MASK) >>
@@ -1432,14 +1460,17 @@ static int compileGLSLEntry(
 
     opt.logic_op = logic_op;
     bool noop_fragment = false;
+    bool uses_point_size_params = false;
     opt.out_noop_fragment = stage_info ? &noop_fragment : nullptr;
+    opt.out_uses_point_size_params = stage_info ? &uses_point_size_params : nullptr;
 
     int rc = -1;
     const bool use_cache = airShaderCacheEnabled() && sess.src != nullptr;
     AirDiskCacheKey cache_key{};
     if (use_cache) {
         cache_key = computeAirCacheKey(sess.src, opt, flags);
-        if (airMetallibCache().lookup(cache_key, metallib_out, size_out, &noop_fragment)) {
+        if (airMetallibCache().lookup(cache_key, metallib_out, size_out,
+                                      &noop_fragment, &uses_point_size_params)) {
             rc = 0;
         }
     }
@@ -1447,7 +1478,8 @@ static int compileGLSLEntry(
         rc = compileGLSLImpl(sess.src, opt, metallib_out, size_out, err_buf,
                              err_cap);
         if (rc == 0 && use_cache && *metallib_out && *size_out > 0u) {
-            airMetallibCache().store(cache_key, *metallib_out, *size_out, noop_fragment);
+            airMetallibCache().store(cache_key, *metallib_out, *size_out,
+                                     noop_fragment, uses_point_size_params);
         }
     }
     if (rc == 0 && stage_info) {
@@ -1456,6 +1488,7 @@ static int compileGLSLEntry(
                 ? sparse_residency_buffer_index
                 : 0u;
         stage_info->is_noop_fragment = noop_fragment ? 1u : 0u;
+        stage_info->uses_point_size_params = uses_point_size_params ? 1u : 0u;
     }
     if (rc == 0 && tu_out)
         *tu_out = mglFrontendSessionStealTU(&sess);
@@ -1463,6 +1496,21 @@ static int compileGLSLEntry(
         *tu_out = nullptr;
     mglFrontendSessionDestroy(&sess);
     return rc;
+}
+
+extern "C" int mglAirCompileGLSLWithReflectInfoBindings(
+    const char *src, int stage, const char *const *attrib_names,
+    unsigned char **metallib_out, size_t *size_out,
+    MGLShaderResourceList lists[MGL_MAX_SHADER_RESOURCES], MGLAIRStageInfo *stage_info,
+    uint32_t flags, const MGLShaderResourceList *iface_location_peers,
+    const MGLFragDataBinding *frag_data_bindings, uint32_t frag_data_binding_count,
+    char *err_buf, size_t err_cap, MGLTranslationUnit **tu_out,
+    uint32_t sparse_residency_buffer_index) {
+    return compileGLSLEntry(src, stage, attrib_names, metallib_out, size_out,
+                            lists, stage_info, flags, iface_location_peers,
+                            frag_data_bindings, frag_data_binding_count,
+                            err_buf, err_cap, tu_out,
+                            sparse_residency_buffer_index, nullptr);
 }
 
 extern "C" int mglAirCompileGLSLWithReflectInfoEx(
@@ -1474,8 +1522,23 @@ extern "C" int mglAirCompileGLSLWithReflectInfoEx(
     uint32_t sparse_residency_buffer_index) {
     return compileGLSLEntry(src, stage, attrib_names, metallib_out, size_out,
                             lists, stage_info, flags, iface_location_peers,
-                            err_buf, err_cap, tu_out,
+                            nullptr, 0u, err_buf, err_cap, tu_out,
                             sparse_residency_buffer_index, nullptr);
+}
+
+extern "C" int mglAirCompileGLSLLogicOpVariantBindings(
+    const char *src, const char *const *attrib_names,
+    unsigned char **metallib_out, size_t *size_out, uint32_t flags,
+    const MGLShaderResourceList *iface_location_peers,
+    const MGLFragDataBinding *frag_data_bindings, uint32_t frag_data_binding_count,
+    const MGLLogicOpVariant *variant, char *err_buf, size_t err_cap,
+    uint32_t sparse_residency_buffer_index) {
+    return compileGLSLEntry(src, MGL_STAGE_FRAGMENT, attrib_names,
+                            metallib_out, size_out, nullptr, nullptr, flags,
+                            iface_location_peers,
+                            frag_data_bindings, frag_data_binding_count,
+                            err_buf, err_cap, nullptr,
+                            sparse_residency_buffer_index, variant);
 }
 
 extern "C" int mglAirCompileGLSLLogicOpVariant(
@@ -1486,7 +1549,8 @@ extern "C" int mglAirCompileGLSLLogicOpVariant(
     uint32_t sparse_residency_buffer_index) {
     return compileGLSLEntry(src, MGL_STAGE_FRAGMENT, attrib_names,
                             metallib_out, size_out, nullptr, nullptr, flags,
-                            iface_location_peers, err_buf, err_cap, nullptr,
+                            iface_location_peers, nullptr, 0u,
+                            err_buf, err_cap, nullptr,
                             sparse_residency_buffer_index, variant);
 }
 

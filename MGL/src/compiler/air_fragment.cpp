@@ -972,12 +972,24 @@ llvm::Value *assembleReturn(Codegen &cg) {
             ret = cg.b->CreateInsertValue(ret, pos, 0);
             uint32_t ri = 1;
             if (cg.pointSize) {
-                ret = cg.b->CreateInsertValue(
-                    ret,
-                    cg.lvalues.count("gl_PointSize")
-                        ? cg.lvalues["gl_PointSize"]
-                        : llvm::ConstantFP::get(llvm::Type::getFloatTy(*cg.ctx), 1.0),
-                    ri++);
+                llvm::Type *f32 = llvm::Type::getFloatTy(*cg.ctx);
+                llvm::Value *shaderPS = cg.lvalues.count("gl_PointSize")
+                    ? cg.lvalues["gl_PointSize"]
+                    : llvm::ConstantFP::get(f32, 1.0);
+                llvm::Value *psVal = shaderPS;
+                if (cg.pointSizeParams) {
+                    llvm::Value *p = cg.b->CreateBitCast(
+                        cg.pointSizeParams, f32->getPointerTo(1));
+                    llvm::Value *statePS = cg.b->CreateAlignedLoad(
+                        f32, p, llvm::Align(4));
+                    llvm::Value *enF = cg.b->CreateAlignedLoad(
+                        f32, cg.b->CreateGEP(f32, p, cg.b->getInt32(1)),
+                        llvm::Align(4));
+                    llvm::Value *useProg = cg.b->CreateFCmpONE(
+                        enF, llvm::ConstantFP::get(f32, 0.0));
+                    psVal = cg.b->CreateSelect(useProg, shaderPS, statePS);
+                }
+                ret = cg.b->CreateInsertValue(ret, psVal, ri++);
             }
             if (cg.usesClipDistance) {
                 llvm::Value *clip = cg.lvalues.count("gl_ClipDistance")

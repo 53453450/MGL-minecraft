@@ -430,6 +430,7 @@ struct EngineProgramFunctions {
     MTL::Function* vs_reduction = nullptr;
     MTL::Function* fs_reduction = nullptr;
     MTL::Function* fs_adv_blend[15] = {};
+    MTL::Function* fs_no_depth = nullptr;
     MTL::Function* cs = nullptr;
     uint32_t local_size_x = 1u;
     uint32_t local_size_y = 1u;
@@ -456,6 +457,7 @@ struct ProgramRegistry {
             for (uint32_t ab = 0u; ab < 15u; ++ab) {
                 if (kv.second.fs_adv_blend[ab]) kv.second.fs_adv_blend[ab]->release();
             }
+            if (kv.second.fs_no_depth) kv.second.fs_no_depth->release();
             if (kv.second.cs) kv.second.cs->release();
         }
         entries.clear();
@@ -1602,6 +1604,10 @@ MTL::BlendFactor glBlendFactorToMtl(uint32_t f) {
     case 0x8002: return MTL::BlendFactorOneMinusBlendColor;
     case 0x8003: return MTL::BlendFactorBlendAlpha;
     case 0x8004: return MTL::BlendFactorOneMinusBlendAlpha;
+    case 0x88F9: return MTL::BlendFactorSource1Color;          /* GL_SRC1_COLOR */
+    case 0x88FA: return MTL::BlendFactorOneMinusSource1Color;  /* GL_ONE_MINUS_SRC1_COLOR */
+    case 0x8589: return MTL::BlendFactorSource1Alpha;          /* GL_SRC1_ALPHA */
+    case 0x88FB: return MTL::BlendFactorOneMinusSource1Alpha;  /* GL_ONE_MINUS_SRC1_ALPHA */
     default:     return MTL::BlendFactorOne;
     }
 }
@@ -5905,6 +5911,7 @@ const void* engResolvePSOBlocks(void* user,
             const bool use_fs_lod_bias = (prog->flags & (1u << 15)) != 0u;
             const bool use_vs_red = (prog->flags & (1u << 20)) != 0u;
             const bool use_fs_red = (prog->flags & (1u << 21)) != 0u;
+            const bool use_fs_no_depth = (prog->flags & (1u << 23)) != 0u;
             const uint32_t adv_eq = (blend && blend->advanced_blend_eq > 0u &&
                                      blend->advanced_blend_eq <= 15u)
                 ? (blend->advanced_blend_eq - 1u) : 15u;
@@ -5920,6 +5927,8 @@ const void* engResolvePSOBlocks(void* user,
             auto pick_fs = [&](const EngineProgramFunctions& e) -> MTL::Function* {
                 if (adv_eq < 15u && e.fs_adv_blend[adv_eq])
                     return e.fs_adv_blend[adv_eq];
+                if (use_fs_no_depth && e.fs_no_depth)
+                    return e.fs_no_depth;
                 if (use_fs_red && e.fs_reduction)
                     return e.fs_reduction;
                 if (use_fs_lod_bias && e.fs_lod_bias)
@@ -7336,6 +7345,8 @@ void mglRenderRegisterProgramFunctions(uint64_t program_key,
                 old.fs_adv_blend[ab] = it->second.fs_adv_blend[ab];
                 it->second.fs_adv_blend[ab] = nullptr;
             }
+            old.fs_no_depth = it->second.fs_no_depth;
+            it->second.fs_no_depth = nullptr;
             it->second.vs = vs;
             it->second.fs = fs;
             it->second.cs = cs;
@@ -7361,6 +7372,7 @@ void mglRenderRegisterProgramFunctions(uint64_t program_key,
     for (uint32_t ab = 0u; ab < 15u; ++ab) {
         if (old.fs_adv_blend[ab]) old.fs_adv_blend[ab]->release();
     }
+    if (old.fs_no_depth) old.fs_no_depth->release();
     {
         const uint64_t retire_after = g_last_committed_tl.load(std::memory_order_acquire) + 2u;
         engPipelineCache().purgeProgram(program_key, retire_after);
@@ -7476,6 +7488,32 @@ void mglRenderRegisterProgramAdvancedBlendFunction(uint64_t program_key,
 #endif
 }
 
+void mglRenderRegisterProgramNoFragDepthFunction(uint64_t program_key,
+                                                   void* fs_no_depth_fn) {
+    if (program_key == 0u || !fs_no_depth_fn) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* fs = static_cast<MTL::Function*>(fs_no_depth_fn);
+    fs->retain();
+    MTL::Function* old_fn = nullptr;
+    {
+        ProgramRegistry& reg = engProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto it = reg.entries.find(program_key);
+        if (it != reg.entries.end()) {
+            old_fn = it->second.fs_no_depth;
+            it->second.fs_no_depth = fs;
+        } else {
+            EngineProgramFunctions entry{};
+            entry.fs_no_depth = fs;
+            reg.entries.emplace(program_key, entry);
+        }
+    }
+    if (old_fn) old_fn->release();
+#else
+    (void)fs_no_depth_fn;
+#endif
+}
+
 void mglRenderSetProgramComputeLocalSize(uint64_t program_key,
                                            uint32_t lx,
                                            uint32_t ly,
@@ -7532,6 +7570,7 @@ void mglRenderUnregisterProgramFunctions(uint64_t program_key) {
     for (uint32_t ab = 0u; ab < 15u; ++ab) {
         if (old.fs_adv_blend[ab]) old.fs_adv_blend[ab]->release();
     }
+    if (old.fs_no_depth) old.fs_no_depth->release();
     if (old.cs) old.cs->release();
     {
         const uint64_t retire_after = g_last_committed_tl.load(std::memory_order_acquire) + 2u;
@@ -9436,6 +9475,7 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
         const bool is_sep = (prog->flags & 1u) != 0u;
         const bool use_fs_lod = (prog->flags & (1u << 15)) != 0u;
         const bool use_fs_red = (prog->flags & (1u << 21)) != 0u;
+        const bool use_fs_no_depth = (prog->flags & (1u << 23)) != 0u;
         const uint32_t adv_eq = (blend && blend->advanced_blend_eq > 0u &&
                                  blend->advanced_blend_eq <= 15u)
             ? (blend->advanced_blend_eq - 1u) : 15u;
@@ -9448,11 +9488,13 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
                 MTL::Function* cand =
                     (adv_eq < 15u && it->second.fs_adv_blend[adv_eq])
                         ? it->second.fs_adv_blend[adv_eq]
-                        : ((use_fs_red && it->second.fs_reduction)
-                               ? it->second.fs_reduction
-                               : ((use_fs_lod && it->second.fs_lod_bias)
-                                      ? it->second.fs_lod_bias
-                                      : it->second.fs));
+                        : ((use_fs_no_depth && it->second.fs_no_depth)
+                               ? it->second.fs_no_depth
+                               : ((use_fs_red && it->second.fs_reduction)
+                                      ? it->second.fs_reduction
+                                      : ((use_fs_lod && it->second.fs_lod_bias)
+                                             ? it->second.fs_lod_bias
+                                             : it->second.fs)));
                 if (cand) {
                     fs = cand;
                     fs->retain();

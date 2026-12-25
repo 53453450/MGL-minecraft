@@ -51,6 +51,11 @@ int mglRenderProgramSetStageRecipe(Program *program, int stage,
                                    uint32_t tess_patch_vertices,
                                    const char *const *attrib_names,
                                    uint32_t attrib_name_count);
+int mglRenderProgramSetStageRecipeFragBindings(Program *program, int stage,
+                                               const char *const *names,
+                                               const uint32_t *color_numbers,
+                                               const uint32_t *indices,
+                                               uint32_t count);
 
 void mglRenderProgramSetModuleNeedsRuntimeArraySizeBuffer(Program *program,
                                                           int stage, int needs);

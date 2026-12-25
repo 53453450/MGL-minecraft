@@ -373,7 +373,8 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         assignStageVarSymLocations(
             syms, stage, isKernel, has_gs, attrib_names, MAX_ATTRIBS,
             peers.empty() ? nullptr : peers.data(),
-            (uint32_t)peers.size());
+            (uint32_t)peers.size(),
+            opt.frag_data_bindings, opt.frag_data_binding_count);
     }
     uint32_t ssboCount = 0, uboCount = 0, acCount = 0, texCount = 0,
              imageCount = 0, texArgSlots = 0;
@@ -575,7 +576,8 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
     const bool usesFragDepth =
         !isVS && !isTES && !isKernel &&
         mod.writes_frag_depth != 0 &&
-        tu->layout_depth != MGL_DEPTH_LAYOUT_UNCHANGED;
+        tu->layout_depth != MGL_DEPTH_LAYOUT_UNCHANGED &&
+        !opt.no_frag_depth;
     const bool usesPrimitiveId =
         !isVS && !isTES && !isKernel &&
         mglFrontendBuiltinUsed(&mod, tu, "gl_PrimitiveID");
@@ -685,6 +687,14 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
          (isTESVertex && tu->layout_point_mode != 0) ||
          ((isVS || (isTES && !isTESVertex)) &&
           mglFrontendBuiltinUsed(&mod, tu, "gl_PointSize")));
+    const uint32_t maxUserBufSlot =
+        (!uniforms.empty() ? 1u : 0u) + ssboCount + uboCount + acCount;
+    const bool usesPointSizeParams =
+        usesPointSize && isVS && !isCapture && !isStagePassthrough &&
+        !usesLayerViewport &&
+        (maxUserBufSlot <= (uint32_t)kMGLPointSizeBufferIndex);
+    if (opt.out_uses_point_size_params)
+        *opt.out_uses_point_size_params = usesPointSizeParams;
     /* Capture variants still execute `gl_ClipDistance[i] = …` and must keep
      * the aggregate lvalue; only the interpolable retElems mirrors stay
      * off for capture (tess capture writes the array into the record). */
@@ -1164,6 +1174,8 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         paramTys.push_back(llvm::Type::getInt32Ty(ctx)); /* base_instance */
         paramTys.push_back(llvm::Type::getInt32Ty(ctx)); /* vertex_id */
         if (needsDrawParams)
+            paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
+        if (usesPointSizeParams)
             paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
     }
     else if (isGS) {
@@ -1956,6 +1968,9 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
             llvm::Value *bvPtr = cg.b->CreateGEP(i32, drawPtr, cg.b->getInt32(1));
             cg.baseVertex =
                 cg.b->CreateAlignedLoad(i32, bvPtr, llvm::Align(4));
+        }
+        if (usesPointSizeParams) {
+            cg.pointSizeParams = fn->getArg(argSlot++);
         }
         if (sourceUsesCullDistance &&
             !cg.lvalues.count("gl_CullDistance")) {
@@ -3711,7 +3726,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         isVS, isTCS, isTES, isGS, isCompute, isCapture, isTessCapture,
         isCullCapture, isTESVertex, ifaceGs, isTESCompute, isKernel,
         tu, mod, needsBufferSizeBuffer, sharedMemoryBytes, hasSharedMem,
-        usesCullDistance, needsDrawParams, activeCullCount,
+        usesCullDistance, needsDrawParams, usesPointSizeParams, activeCullCount,
         usesCullDistancePassthrough, usesFragmentCullDistance,
         activeClipCount, usesFragmentClipDistance,
         runtimeArraySizeBufferIndex, uniforms, bufferSize, syms,

@@ -435,6 +435,7 @@ typedef struct GLMContextRec_t {
     uint64_t fe_synced_prog_gen;
     uint32_t fe_synced_prog_rt_epoch;
     uint8_t  fe_synced_prog_lod_bias_mask;
+    uint8_t  fe_synced_prog_no_depth;
     void    *fe_synced_fbo;
     uint64_t fe_synced_fbo_gen;
     uint64_t fe_synced_def_fb_epoch;

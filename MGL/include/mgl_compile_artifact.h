@@ -30,6 +30,8 @@ typedef struct MGLCompilePlan {
     int stage;                          /* MGL_STAGE_* */
     const char *const *attrib_names;    /* borrowed MAX_ATTRIBS array */
     const void *iface_peers;            /* borrowed MGLShaderResourceList */
+    const MGLFragDataBinding *frag_data_bindings; /* borrowed FS output binds */
+    uint32_t frag_data_binding_count;
     uint32_t air_flags;
     uint32_t tess_patch_vertices;
     uint32_t sparse_residency_buffer_index;

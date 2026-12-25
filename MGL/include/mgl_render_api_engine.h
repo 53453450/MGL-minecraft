@@ -149,6 +149,9 @@ void mglRenderRegisterProgramAdvancedBlendFunction(uint64_t program_key,
                                                      void *fs_blend_fn);
 void mglRenderEnsureProgramAdvancedBlendFunction(void *program,
                                                    uint32_t eq_index);
+void mglRenderRegisterProgramNoFragDepthFunction(uint64_t program_key,
+                                                   void *fs_no_depth_fn);
+void mglRenderEnsureProgramNoFragDepthFunction(void *program);
 void mglRenderSetProgramComputeLocalSize(uint64_t program_key,
                                            uint32_t lx,
                                            uint32_t ly,

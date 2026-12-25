@@ -79,10 +79,12 @@ typedef struct GLMContextRec_t *GLMContext;
  *   17 - isnan, isinf, and float self-equality/inequality lower via integer
  *        bitcasts so fast-math (nnan/ninf) does not fold NaN/Inf guards
  *        (e.g., Spooklementary/Complementary TAA) to false.
+ *   19 - ordinary VS reads {glPointSize, PROGRAM_POINT_SIZE} from slot 15
+ *        (kMGLPointSizeBufferIndex) when user buffers do not occupy it.
  */
 /* Plain integer (no u suffix): the pipeline archive key stringizes this macro,
  * and a suffix would end up inside the file name. */
-#define MGL_AIR_CODEGEN_EPOCH 18
+#define MGL_AIR_CODEGEN_EPOCH 19
 
 #ifdef __cplusplus
 extern "C" {
@@ -137,6 +139,7 @@ enum {
      * from the fragment parameter buffer. */
     MGL_AIR_BUILTIN_DERIV_Y        = 1u << 20,
     MGL_AIR_BUILTIN_POST_DEPTH_COVERAGE = 1u << 21,
+    MGL_AIR_BUILTIN_FRAG_DEPTH     = 1u << 22,
 };
 
 typedef struct MGLAIRStageInfo {
@@ -172,6 +175,8 @@ typedef struct MGLAIRStageInfo {
      * `ret void` (no color/depth/sampleMask outputs, no discard, no memory
      * stores), enabling Metal depth-only pipelines (fragmentFunction = nil). */
     uint32_t is_noop_fragment;
+    /* 1 when a VS reads {glPointSize, PROGRAM_POINT_SIZE} from slot 15. */
+    uint32_t uses_point_size_params;
     /* FS: blend_support_* qualifiers (MGL_AST_BLEND_SUPPORT_* bits). */
     uint32_t blend_support;
     /* GS multi-stream (GL 4.6 §11.1.3.4): stream 0 is rasterized; streams
@@ -490,6 +495,9 @@ enum {
      * for implicit LOD bias. Disabled on MGL_VARIANT_MAIN so ordinary shaders
      * emit 1-instruction hardware air.sample_texture_2d. */
     MGL_AIR_COMPILE_LOD_BIAS = 1u << 16,
+    /* Fragment variant for color-only FBOs: evaluate gl_FragDepth expressions
+     * (preserving side effects) but omit the air.depth return output. */
+    MGL_AIR_COMPILE_NO_FRAG_DEPTH = 1u << 17,
 };
 
 enum { MGL_ADVANCED_BLEND_EQUATION_COUNT = 15 };
@@ -562,6 +570,21 @@ typedef struct MGLLogicOpVariant {
  * remapped by name to these so mgl_loc_N tags match the passthrough VS. */
 struct MGLTranslationUnit;
 
+typedef struct MGLFragDataBinding {
+    const char *name;
+    uint32_t color_number;
+    uint32_t index;
+} MGLFragDataBinding;
+
+int mglAirCompileGLSLWithReflectInfoBindings(
+    const char *src, int stage, const char *const *attrib_names,
+    unsigned char **metallib_out, size_t *size_out,
+    MGLShaderResourceList lists[MGL_MAX_SHADER_RESOURCES], MGLAIRStageInfo *stage_info,
+    uint32_t flags, const MGLShaderResourceList *iface_location_peers,
+    const MGLFragDataBinding *frag_data_bindings, uint32_t frag_data_binding_count,
+    char *err_buf, size_t err_cap, struct MGLTranslationUnit **tu_out,
+    uint32_t sparse_residency_buffer_index);
+
 int mglAirCompileGLSLWithReflectInfoEx(
     const char *src, int stage, const char *const *attrib_names,
     unsigned char **metallib_out, size_t *size_out,
@@ -572,6 +595,14 @@ int mglAirCompileGLSLWithReflectInfoEx(
 
 /* Fragment variant of mglAirCompileGLSLWithReflectInfoEx that applies a
  * logical operation (no reflection outputs). */
+int mglAirCompileGLSLLogicOpVariantBindings(
+    const char *src, const char *const *attrib_names,
+    unsigned char **metallib_out, size_t *size_out, uint32_t flags,
+    const MGLShaderResourceList *iface_location_peers,
+    const MGLFragDataBinding *frag_data_bindings, uint32_t frag_data_binding_count,
+    const MGLLogicOpVariant *variant, char *err_buf, size_t err_cap,
+    uint32_t sparse_residency_buffer_index);
+
 int mglAirCompileGLSLLogicOpVariant(
     const char *src, const char *const *attrib_names,
     unsigned char **metallib_out, size_t *size_out, uint32_t flags,

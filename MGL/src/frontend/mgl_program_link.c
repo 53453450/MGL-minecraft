@@ -1789,7 +1789,6 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
                           MGL_AIR_BUILTIN_SAMPLE_INTERPOLATION))
                 pptr->uses_sample_params = GL_TRUE;
         }
-        pptr->uses_point_size_params = GL_FALSE;
         pptr->uses_lod_bias = GL_FALSE;
     }
 

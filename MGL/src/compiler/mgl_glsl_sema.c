@@ -3928,8 +3928,12 @@ static int expr_has_side_effects(SymTab *tab, const MGLExpr *e)
         return e->u.unary.op == MGL_OP_INC || e->u.unary.op == MGL_OP_DEC ||
                expr_has_side_effects(tab, e->u.unary.operand);
     case MGL_EXPR_BINARY:
-        return expr_has_side_effects(tab, e->u.binary.lhs) ||
-               expr_has_side_effects(tab, e->u.binary.rhs);
+        while (e && e->kind == MGL_EXPR_BINARY) {
+            if (expr_has_side_effects(tab, e->u.binary.rhs))
+                return 1;
+            e = e->u.binary.lhs;
+        }
+        return expr_has_side_effects(tab, e);
     case MGL_EXPR_TERNARY:
         return expr_has_side_effects(tab, e->u.ternary.cond) ||
                expr_has_side_effects(tab, e->u.ternary.then) ||
@@ -4247,14 +4251,138 @@ static int expr_reads_non_const_var(SymTab *tab, const MGLExpr *e)
     case MGL_EXPR_UNARY:
         return expr_reads_non_const_var(tab, e->u.unary.operand);
     case MGL_EXPR_BINARY:
-        return expr_reads_non_const_var(tab, e->u.binary.lhs) ||
-               expr_reads_non_const_var(tab, e->u.binary.rhs);
+        while (e && e->kind == MGL_EXPR_BINARY) {
+            if (expr_reads_non_const_var(tab, e->u.binary.rhs))
+                return 1;
+            e = e->u.binary.lhs;
+        }
+        return expr_reads_non_const_var(tab, e);
     case MGL_EXPR_TERNARY:
         return expr_reads_non_const_var(tab, e->u.ternary.cond) ||
                expr_reads_non_const_var(tab, e->u.ternary.then) ||
                expr_reads_non_const_var(tab, e->u.ternary.else_);
     default:
         return 0;
+    }
+}
+
+static MGLIRType *check_binary_op(Sema *s, const MGLExpr *e,
+                                  MGLIRType *l, MGLIRType *r)
+{
+    char ta[64], tb[64];
+    switch (e->u.binary.op) {
+    case MGL_OP_EQ:
+    case MGL_OP_NE:
+        if (!ir_type_equal(l, r)) {
+            /* GLSL 4.20+ / 420pack: allow implicit numeric conversions
+             * before equality (e.g. uvec2 == vec2 from
+             * gl_GlobalInvocationID.xy == vec2(0,0)). */
+            int convertible = 0;
+            if (l->kind == MGLIR_TYPE_SCALAR &&
+                r->kind == MGLIR_TYPE_SCALAR) {
+                convertible = implicit_convert(l, r) ||
+                              implicit_convert(r, l);
+            } else if (l->kind == MGLIR_TYPE_VECTOR &&
+                       r->kind == MGLIR_TYPE_VECTOR &&
+                       l->cols == r->cols) {
+                convertible = implicit_convert(l, r) ||
+                              implicit_convert(r, l);
+            }
+            if (!convertible) {
+                sema_error(s, e->line, "operands of '%s' must have identical types (%s vs %s)",
+                           op_name(e->u.binary.op),
+                           ir_type_str(l, ta, sizeof(ta)),
+                           ir_type_str(r, tb, sizeof(tb)));
+                return NULL;
+            }
+        }
+        return scratch_type(s, mglIRTypeScalar(MGLIR_SCALAR_BOOL));
+    case MGL_OP_LT: case MGL_OP_LE: case MGL_OP_GT: case MGL_OP_GE:
+        if (!is_numeric(l) || !is_numeric(r)) {
+            sema_error(s, e->line, "relational '%s' requires numeric operands",
+                       op_name(e->u.binary.op));
+            return NULL;
+        }
+        return scratch_type(s, mglIRTypeScalar(MGLIR_SCALAR_BOOL));
+    case MGL_OP_LAND: case MGL_OP_LOR: case MGL_OP_LXOR:
+        if (l->scalar != MGLIR_SCALAR_BOOL || r->scalar != MGLIR_SCALAR_BOOL) {
+            sema_error(s, e->line, "logical '%s' requires bool operands",
+                       op_name(e->u.binary.op));
+            return NULL;
+        }
+        return scratch_type(s, mglIRTypeScalar(MGLIR_SCALAR_BOOL));
+    case MGL_OP_COMMA:
+        return r;
+    case MGL_OP_AND: case MGL_OP_OR: case MGL_OP_XOR:
+    case MGL_OP_SHL: case MGL_OP_SHR:
+        if (!is_numeric(l) || !is_numeric(r) ||
+            l->scalar == MGLIR_SCALAR_FLOAT || l->scalar == MGLIR_SCALAR_DOUBLE ||
+            r->scalar == MGLIR_SCALAR_FLOAT || r->scalar == MGLIR_SCALAR_DOUBLE) {
+            sema_error(s, e->line, "bitwise '%s' requires integer operands",
+                       op_name(e->u.binary.op));
+            return NULL;
+        }
+        return l;
+    case MGL_OP_ADD: case MGL_OP_SUB:
+        if (l->kind == MGLIR_TYPE_MATRIX || r->kind == MGLIR_TYPE_MATRIX) {
+            if (l->kind == MGLIR_TYPE_MATRIX && r->kind == MGLIR_TYPE_MATRIX &&
+                (l->cols != r->cols || l->rows != r->rows)) {
+                sema_error(s, e->line, "matrix add/sub requires matching dimensions");
+                return NULL;
+            }
+            /* matrix +/- scalar, or matrix +/- matrix: result is the
+             * matrix operand */
+            return l->kind == MGLIR_TYPE_MATRIX ? l : r;
+        }
+        if (!is_numeric(l) || !is_numeric(r)) {
+            sema_error(s, e->line, "arithmetic '%s' requires numeric operands",
+                       op_name(e->u.binary.op));
+            return NULL;
+        }
+        return result_numeric(s, l, r);
+    case MGL_OP_MUL:
+        if (!is_numeric(l) || !is_numeric(r)) {
+            sema_error(s, e->line, "arithmetic '*' requires numeric operands",
+                       op_name(e->u.binary.op));
+            return NULL;
+        }
+        if (l->kind == MGLIR_TYPE_MATRIX || r->kind == MGLIR_TYPE_MATRIX) {
+            return matrix_mul_result(s, e, l, r);
+        }
+        return result_numeric(s, l, r);
+    case MGL_OP_DIV: case MGL_OP_MOD:
+        if (!is_numeric(l) || !is_numeric(r)) {
+            sema_error(s, e->line, "arithmetic '%s' requires numeric operands",
+                       op_name(e->u.binary.op));
+            return NULL;
+        }
+        /* GLSL 4.60 §5.9: a matrix divides component-wise by a scalar or
+         * by a matrix of the same shape, and a scalar divides a matrix
+         * component-wise.  result_numeric() only knows scalar and vector
+         * shapes, so it would type `mat3 / float` as float (BSL's
+         * inverseMatrix returns mat3(...)/det).  '%' has no matrix form. */
+        if (l->kind == MGLIR_TYPE_MATRIX || r->kind == MGLIR_TYPE_MATRIX) {
+            if (e->u.binary.op != MGL_OP_DIV) {
+                sema_error(s, e->line, "'%%' requires integer operands");
+                return NULL;
+            }
+            if (l->kind == MGLIR_TYPE_MATRIX &&
+                r->kind == MGLIR_TYPE_MATRIX &&
+                (l->cols != r->cols || l->rows != r->rows)) {
+                sema_error(s, e->line,
+                           "matrix division requires matching dimensions");
+                return NULL;
+            }
+            return l->kind == MGLIR_TYPE_MATRIX ? l : r;
+        }
+        if (e->u.binary.op == MGL_OP_MOD &&
+            (l->scalar == MGLIR_SCALAR_FLOAT || l->scalar == MGLIR_SCALAR_DOUBLE)) {
+            sema_error(s, e->line, "'%%' requires integer operands");
+            return NULL;
+        }
+        return result_numeric(s, l, r);
+    default:
+        return l;
     }
 }
 
@@ -5421,126 +5549,56 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
         }
     }
     case MGL_EXPR_BINARY: {
-        MGLIRType *l = check_expr(s, tab, e->u.binary.lhs);
-        MGLIRType *r = check_expr(s, tab, e->u.binary.rhs);
-        if (!l || !r) {
+        const MGLExpr *stack_buf[32];
+        const MGLExpr **spine = stack_buf;
+        size_t cap = 32u;
+        size_t count = 0u;
+        const MGLExpr *cur = e;
+        while (cur && cur->kind == MGL_EXPR_BINARY) {
+            if (count == cap) {
+                size_t new_cap = cap * 2u;
+                const MGLExpr **grown;
+                if (spine == stack_buf) {
+                    grown = (const MGLExpr **)malloc(new_cap * sizeof(*grown));
+                    if (!grown) {
+                        sema_error(s, e->line, "out of memory");
+                        return NULL;
+                    }
+                    memcpy(grown, stack_buf, count * sizeof(*grown));
+                } else {
+                    grown = (const MGLExpr **)realloc(spine, new_cap * sizeof(*grown));
+                    if (!grown) {
+                        free(spine);
+                        sema_error(s, e->line, "out of memory");
+                        return NULL;
+                    }
+                }
+                spine = grown;
+                cap = new_cap;
+            }
+            spine[count++] = cur;
+            cur = cur->u.binary.lhs;
+        }
+        MGLIRType *l = check_expr(s, tab, cur);
+        if (!l) {
+            if (spine != stack_buf) free(spine);
             return NULL;
         }
-        switch (e->u.binary.op) {
-        case MGL_OP_EQ:
-        case MGL_OP_NE:
-            if (!ir_type_equal(l, r)) {
-                /* GLSL 4.20+ / 420pack: allow implicit numeric conversions
-                 * before equality (e.g. uvec2 == vec2 from
-                 * gl_GlobalInvocationID.xy == vec2(0,0)). */
-                int convertible = 0;
-                if (l->kind == MGLIR_TYPE_SCALAR &&
-                    r->kind == MGLIR_TYPE_SCALAR) {
-                    convertible = implicit_convert(l, r) ||
-                                  implicit_convert(r, l);
-                } else if (l->kind == MGLIR_TYPE_VECTOR &&
-                           r->kind == MGLIR_TYPE_VECTOR &&
-                           l->cols == r->cols) {
-                    convertible = implicit_convert(l, r) ||
-                                  implicit_convert(r, l);
-                }
-                if (!convertible) {
-                    sema_error(s, e->line, "operands of '%s' must have identical types (%s vs %s)",
-                               op_name(e->u.binary.op),
-                               ir_type_str(l, ta, sizeof(ta)),
-                               ir_type_str(r, tb, sizeof(tb)));
-                    return NULL;
-                }
-            }
-            return scratch_type(s, mglIRTypeScalar(MGLIR_SCALAR_BOOL));
-        case MGL_OP_LT: case MGL_OP_LE: case MGL_OP_GT: case MGL_OP_GE:
-            if (!is_numeric(l) || !is_numeric(r)) {
-                sema_error(s, e->line, "relational '%s' requires numeric operands",
-                           op_name(e->u.binary.op));
+        for (size_t i = count; i-- > 0u;) {
+            const MGLExpr *node = spine[i];
+            MGLIRType *r = check_expr(s, tab, node->u.binary.rhs);
+            if (!r) {
+                if (spine != stack_buf) free(spine);
                 return NULL;
             }
-            return scratch_type(s, mglIRTypeScalar(MGLIR_SCALAR_BOOL));
-        case MGL_OP_LAND: case MGL_OP_LOR: case MGL_OP_LXOR:
-            if (l->scalar != MGLIR_SCALAR_BOOL || r->scalar != MGLIR_SCALAR_BOOL) {
-                sema_error(s, e->line, "logical '%s' requires bool operands",
-                           op_name(e->u.binary.op));
+            l = check_binary_op(s, node, l, r);
+            if (!l) {
+                if (spine != stack_buf) free(spine);
                 return NULL;
             }
-            return scratch_type(s, mglIRTypeScalar(MGLIR_SCALAR_BOOL));
-        case MGL_OP_COMMA:
-            check_expr(s, tab, e->u.binary.lhs);
-            return r;
-        case MGL_OP_AND: case MGL_OP_OR: case MGL_OP_XOR:
-        case MGL_OP_SHL: case MGL_OP_SHR:
-            if (!is_numeric(l) || !is_numeric(r) ||
-                l->scalar == MGLIR_SCALAR_FLOAT || l->scalar == MGLIR_SCALAR_DOUBLE ||
-                r->scalar == MGLIR_SCALAR_FLOAT || r->scalar == MGLIR_SCALAR_DOUBLE) {
-                sema_error(s, e->line, "bitwise '%s' requires integer operands",
-                           op_name(e->u.binary.op));
-                return NULL;
-            }
-            return l;
-        case MGL_OP_ADD: case MGL_OP_SUB:
-            if (l->kind == MGLIR_TYPE_MATRIX || r->kind == MGLIR_TYPE_MATRIX) {
-                if (l->kind == MGLIR_TYPE_MATRIX && r->kind == MGLIR_TYPE_MATRIX &&
-                    (l->cols != r->cols || l->rows != r->rows)) {
-                    sema_error(s, e->line, "matrix add/sub requires matching dimensions");
-                    return NULL;
-                }
-                /* matrix +/- scalar, or matrix +/- matrix: result is the
-                 * matrix operand */
-                return l->kind == MGLIR_TYPE_MATRIX ? l : r;
-            }
-            if (!is_numeric(l) || !is_numeric(r)) {
-                sema_error(s, e->line, "arithmetic '%s' requires numeric operands",
-                           op_name(e->u.binary.op));
-                return NULL;
-            }
-            return result_numeric(s, l, r);
-        case MGL_OP_MUL:
-            if (!is_numeric(l) || !is_numeric(r)) {
-                sema_error(s, e->line, "arithmetic '*' requires numeric operands",
-                           op_name(e->u.binary.op));
-                return NULL;
-            }
-            if (l->kind == MGLIR_TYPE_MATRIX || r->kind == MGLIR_TYPE_MATRIX) {
-                return matrix_mul_result(s, e, l, r);
-            }
-            return result_numeric(s, l, r);
-        case MGL_OP_DIV: case MGL_OP_MOD:
-            if (!is_numeric(l) || !is_numeric(r)) {
-                sema_error(s, e->line, "arithmetic '%s' requires numeric operands",
-                           op_name(e->u.binary.op));
-                return NULL;
-            }
-            /* GLSL 4.60 §5.9: a matrix divides component-wise by a scalar or
-             * by a matrix of the same shape, and a scalar divides a matrix
-             * component-wise.  result_numeric() only knows scalar and vector
-             * shapes, so it would type `mat3 / float` as float (BSL's
-             * inverseMatrix returns mat3(...)/det).  '%' has no matrix form. */
-            if (l->kind == MGLIR_TYPE_MATRIX || r->kind == MGLIR_TYPE_MATRIX) {
-                if (e->u.binary.op != MGL_OP_DIV) {
-                    sema_error(s, e->line, "'%%' requires integer operands");
-                    return NULL;
-                }
-                if (l->kind == MGLIR_TYPE_MATRIX &&
-                    r->kind == MGLIR_TYPE_MATRIX &&
-                    (l->cols != r->cols || l->rows != r->rows)) {
-                    sema_error(s, e->line,
-                               "matrix division requires matching dimensions");
-                    return NULL;
-                }
-                return l->kind == MGLIR_TYPE_MATRIX ? l : r;
-            }
-            if (e->u.binary.op == MGL_OP_MOD &&
-                (l->scalar == MGLIR_SCALAR_FLOAT || l->scalar == MGLIR_SCALAR_DOUBLE)) {
-                sema_error(s, e->line, "'%%' requires integer operands");
-                return NULL;
-            }
-            return result_numeric(s, l, r);
-        default:
-            return l;
         }
+        if (spine != stack_buf) free(spine);
+        return l;
     }
     case MGL_EXPR_ASSIGN: {
         /* GLSL 4.60 §11.2.1.2.3: TCS may only write per-vertex outputs at
@@ -5795,9 +5853,12 @@ static void expr_gather_member_const_index(const MGLExpr *e,
                                        member_name, max_idx, found);
         break;
     case MGL_EXPR_BINARY:
-        expr_gather_member_const_index(e->u.binary.lhs, inst_name,
-                                       member_name, max_idx, found);
-        expr_gather_member_const_index(e->u.binary.rhs, inst_name,
+        while (e && e->kind == MGL_EXPR_BINARY) {
+            expr_gather_member_const_index(e->u.binary.rhs, inst_name,
+                                           member_name, max_idx, found);
+            e = e->u.binary.lhs;
+        }
+        expr_gather_member_const_index(e, inst_name,
                                        member_name, max_idx, found);
         break;
     case MGL_EXPR_ASSIGN:
@@ -7533,8 +7594,11 @@ static void use_walk_expr_ex(UseWalk *w, const MGLExpr *e, int samplerless_arg)
         use_walk_expr_ex(w, e->u.unary.operand, 0);
         break;
     case MGL_EXPR_BINARY:
-        use_walk_expr_ex(w, e->u.binary.lhs, 0);
-        use_walk_expr_ex(w, e->u.binary.rhs, 0);
+        while (e && e->kind == MGL_EXPR_BINARY) {
+            use_walk_expr_ex(w, e->u.binary.rhs, 0);
+            e = e->u.binary.lhs;
+        }
+        use_walk_expr_ex(w, e, 0);
         break;
     case MGL_EXPR_ASSIGN:
         use_walk_expr_ex(w, e->u.assign.lhs, 0);
