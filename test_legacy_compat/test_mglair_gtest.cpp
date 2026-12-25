@@ -2540,4 +2540,100 @@ TEST(Metallib, HSRReadOnlyStorageAndConservativeDepth) {
     EXPECT_EQ(irn.find("\"air.depth\""), std::string::npos) << irn;
 }
 
+TEST(Metallib, CompilerOptAluPreambleAndConstArray) {
+    setenv("MGL_AIR_VERIFY_FAIL", "1", 1);
+
+    /* 1. !invariant.load on addrspace(2) uniform loads + fast-math SFU/ALU rewrites. */
+    static const char *kFastAluFS =
+        "#version 330 core\n"
+        "uniform vec4 uV;\n"
+        "uniform float uS;\n"
+        "uniform float uX;\n"
+        "layout(location = 0) out vec4 o;\n"
+        "void main() {\n"
+        "    vec3 n = normalize(uV.xyz);\n"
+        "    float p2 = pow(uX, 2.0);\n"
+        "    float p5 = pow(uX, 5.0);\n"
+        "    float ps = pow(uX, 0.5);\n"
+        "    vec4 q = vec4(n, p2) / uS;\n"
+        "    float m = mix(p5, ps, uX);\n"
+        "    float ss = smoothstep(0.0, 1.0, m);\n"
+        "    o = q + vec4(ss);\n"
+        "}\n";
+    CompileResult rf = compile(kFastAluFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, rf.rc) << rf.err;
+    std::string irf = disassembleMetallibIR(rf.bytes);
+    ASSERT_FALSE(irf.empty());
+    EXPECT_NE(irf.find("!invariant.load"), std::string::npos) << irf;
+    EXPECT_NE(irf.find("air.fast_rsqrt.f32"), std::string::npos) << irf;
+    EXPECT_EQ(irf.find("air.fast_pow.f32"), std::string::npos) << irf;
+    /* vec4 / scalar should produce scalar fdiv rather than vector fdiv. */
+    EXPECT_EQ(irf.find("fdiv fast <4 x float>"), std::string::npos) << irf;
+
+    /* 2. `precise` disables fast-math pow/normalize strength reductions. */
+    static const char *kPreciseAluFS =
+        "#version 400 core\n"
+        "uniform vec4 uV;\n"
+        "uniform float uS;\n"
+        "uniform float uX;\n"
+        "layout(location = 0) out vec4 o;\n"
+        "void main() {\n"
+        "    precise vec3 n = normalize(uV.xyz);\n"
+        "    precise float p5 = pow(uX, 5.0);\n"
+        "    precise vec4 q = vec4(n, p5) / uS;\n"
+        "    o = q;\n"
+        "}\n";
+    CompileResult rp = compile(kPreciseAluFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, rp.rc) << rp.err;
+    std::string irp = disassembleMetallibIR(rp.bytes);
+    ASSERT_FALSE(irp.empty());
+    EXPECT_EQ(irp.find("air.fast_rsqrt.f32"), std::string::npos) << irp;
+    EXPECT_NE(irp.find("pow"), std::string::npos) << irp;
+
+    /* 3. Dynamic-indexed const float lut[16] promoted to addrspace(2) constant global (no alloca). */
+    static const char *kConstLutFS =
+        "#version 330 core\n"
+        "uniform int uIdx;\n"
+        "layout(location = 0) out vec4 o;\n"
+        "void main() {\n"
+        "    const float lut[16] = float[16](\n"
+        "        0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40,\n"
+        "        0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80);\n"
+        "    float v = lut[uIdx & 15];\n"
+        "    o = vec4(v, v, v, 1.0);\n"
+        "}\n";
+    CompileResult rl = compile(kConstLutFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, rl.rc) << rl.err;
+    std::string irl = disassembleMetallibIR(rl.bytes);
+    ASSERT_FALSE(irl.empty());
+    EXPECT_NE(irl.find("addrspace(2) constant"), std::string::npos) << irl;
+    size_t mainPos = irl.find("define void @main0(");
+    if (mainPos == std::string::npos) mainPos = irl.find("define ");
+    ASSERT_NE(mainPos, std::string::npos) << irl;
+    EXPECT_EQ(irl.find("alloca ", mainPos), std::string::npos) << irl;
+
+    /* 4. Small local array indexed in a constant 4-iter loop unrolls with zero alloca. */
+    static const char *kUnrollFS =
+        "#version 330 core\n"
+        "uniform vec4 uIn;\n"
+        "layout(location = 0) out vec4 o;\n"
+        "void main() {\n"
+        "    float arr[4];\n"
+        "    arr[0] = uIn.x; arr[1] = uIn.y; arr[2] = uIn.z; arr[3] = uIn.w;\n"
+        "    float sum = 0.0;\n"
+        "    for (int i = 0; i < 4; ++i) {\n"
+        "        sum += arr[i] * float(i + 1);\n"
+        "    }\n"
+        "    o = vec4(sum);\n"
+        "}\n";
+    CompileResult ru = compile(kUnrollFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, ru.rc) << ru.err;
+    std::string iru = disassembleMetallibIR(ru.bytes);
+    ASSERT_FALSE(iru.empty());
+    size_t uMainPos = iru.find("define void @main0(");
+    if (uMainPos == std::string::npos) uMainPos = iru.find("define ");
+    ASSERT_NE(uMainPos, std::string::npos) << iru;
+    EXPECT_EQ(iru.find("alloca ", uMainPos), std::string::npos) << iru;
+}
+
 }  // namespace

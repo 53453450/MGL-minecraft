@@ -43,13 +43,16 @@
 #include "llvm/Transforms/Scalar/DeadStoreElimination.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
 #include "llvm/Transforms/Scalar/GVN.h"
+#include "llvm/Transforms/Scalar/IndVarSimplify.h"
 #include "llvm/Transforms/Scalar/LICM.h"
+#include "llvm/Transforms/Scalar/LoopDeletion.h"
 #include "llvm/Transforms/Scalar/LoopPassManager.h"
 #include "llvm/Transforms/Scalar/LoopUnrollPass.h"
 #include "llvm/Transforms/Scalar/Reassociate.h"
 #include "llvm/Transforms/Scalar/SCCP.h"
 #include "llvm/Transforms/Scalar/SROA.h"
 #include "llvm/Transforms/Scalar/SimplifyCFG.h"
+#include "llvm/Transforms/Scalar/Sink.h"
 #include "llvm/Transforms/Utils/LCSSA.h"
 #include "llvm/Transforms/Utils/LoopSimplify.h"
 
@@ -350,6 +353,7 @@ static void airAnnotateAliasScopes(llvm::Function &fn, llvm::MDNode *tbaaAccess)
     std::map<unsigned, llvm::MDNode *> constScope; /* arg index -> scope */
     std::vector<AirPtrKind> argKinds(fn.arg_size(), AirPtr_None);
     bool anyConst = false, anyDevice = false, anyTex = false;
+    bool allDeviceReadOnly = true;
     for (unsigned i = 0; i < fn.arg_size(); i++) {
         argKinds[i] = classifyAirPtr(fn.getArg(i)->getType());
         switch (argKinds[i]) {
@@ -358,6 +362,9 @@ static void airAnnotateAliasScopes(llvm::Function &fn, llvm::MDNode *tbaaAccess)
             break;
         case AirPtr_Device:
             anyDevice = true;
+            if (!fn.hasParamAttribute(i, llvm::Attribute::ReadOnly)) {
+                allDeviceReadOnly = false;
+            }
             break;
         case AirPtr_Tex:
         case AirPtr_Smp:
@@ -367,8 +374,27 @@ static void airAnnotateAliasScopes(llvm::Function &fn, llvm::MDNode *tbaaAccess)
             break;
         }
     }
-    /* Nothing to separate: a shader with no buffer at all gains nothing. */
-    if (!anyConst && !anyDevice) return;
+    llvm::MDNode *invariantMD = llvm::MDNode::get(ctx, {});
+    /* Even shaders with no buffer arguments may load addrspace(2) constant
+     * lookup tables promoted from GLSL `const` arrays. */
+    if (!anyConst && !anyDevice) {
+        for (llvm::BasicBlock &bb : fn) {
+            for (llvm::Instruction &inst : bb) {
+                if (auto *li = llvm::dyn_cast<llvm::LoadInst>(&inst)) {
+                    AirPtrKind k = AirPtr_None;
+                    llvm::Value *root = airRootPointer(li->getPointerOperand(), &k);
+                    if (auto *gv = llvm::dyn_cast<llvm::GlobalVariable>(root)) {
+                        if (gv->isConstant() &&
+                            gv->getType()->getPointerAddressSpace() == 2u) {
+                            li->setMetadata(llvm::LLVMContext::MD_invariant_load,
+                                            invariantMD);
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
 
     llvm::MDNode *domain = airSelfDistinct(
         ctx, nullptr, "air-alias-scopes(" + fn.getName().str() + ")");
@@ -401,6 +427,18 @@ static void airAnnotateAliasScopes(llvm::Function &fn, llvm::MDNode *tbaaAccess)
                               llvm::Type *accessTy) {
         AirPtrKind kind = AirPtr_None;
         llvm::Value *root = airRootPointer(ptr, &kind);
+        if (auto *gv = llvm::dyn_cast<llvm::GlobalVariable>(root)) {
+            if (auto *li = llvm::dyn_cast<llvm::LoadInst>(inst)) {
+                if (gv->isConstant() &&
+                    gv->getType()->getPointerAddressSpace() == 2u) {
+                    li->setMetadata(llvm::LLVMContext::MD_invariant_load,
+                                    invariantMD);
+                    if (resList)
+                        li->setMetadata(llvm::LLVMContext::MD_noalias, resList);
+                }
+            }
+            return;
+        }
         if (!llvm::isa<llvm::Argument>(root)) return;
         auto *arg = llvm::cast<llvm::Argument>(root);
         llvm::MDNode *scopeList = nullptr;
@@ -418,6 +456,13 @@ static void airAnnotateAliasScopes(llvm::Function &fn, llvm::MDNode *tbaaAccess)
         /* A read-only buffer can never be touched by a texture access. */
         if (kind == AirPtr_Const && resList)
             inst->setMetadata(llvm::LLVMContext::MD_noalias, resList);
+        if (auto *li = llvm::dyn_cast<llvm::LoadInst>(inst)) {
+            if (kind == AirPtr_Const ||
+                (kind == AirPtr_Device && allDeviceReadOnly)) {
+                li->setMetadata(llvm::LLVMContext::MD_invariant_load,
+                                invariantMD);
+            }
+        }
         if (kind == AirPtr_Const && tbaaAccess && airIsFloatAccess(accessTy))
             inst->setMetadata(llvm::LLVMContext::MD_tbaa, tbaaAccess);
     };
@@ -3029,6 +3074,10 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 FPM.addPass(llvm::LoopSimplifyPass());
                 FPM.addPass(llvm::LCSSAPass());
                 FPM.addPass(llvm::createFunctionToLoopPassAdaptor(
+                    llvm::IndVarSimplifyPass(/*WidenIndVars=*/false)));
+                FPM.addPass(llvm::createFunctionToLoopPassAdaptor(
+                    llvm::LoopDeletionPass()));
+                FPM.addPass(llvm::createFunctionToLoopPassAdaptor(
                     llvm::LICMPass(llvm::LICMOptions()),
                     /*UseMemorySSA=*/true));
                 FPM.addPass(llvm::LoopUnrollPass(
@@ -3044,6 +3093,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 FPM.addPass(llvm::DSEPass());
                 if (useFastMath) FPM.addPass(llvm::ReassociatePass());
                 FPM.addPass(llvm::InstCombinePass());
+                FPM.addPass(llvm::SinkingPass());
             } else {
                 if (useFastMath) FPM.addPass(llvm::ReassociatePass());
                 FPM.addPass(llvm::InstCombinePass());

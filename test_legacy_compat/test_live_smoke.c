@@ -2266,6 +2266,233 @@ static int test_tbdr_invalidate_and_batched_clears(void)
     return 0;
 }
 
+static int test_hsr_identity_blend_a2c_and_live_air_pso(void)
+{
+    static const char *kVS =
+        "#version 330 core\n"
+        "layout(location = 0) in vec2 aPos;\n"
+        "void main() { gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+
+    static const float tri[6] = {-1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f};
+    GLuint vao = 0, vbo = 0;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(tri), tri, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), NULL);
+
+    GLuint ctex = 0, dtex = 0, fbo = 0;
+    glGenTextures(1, &ctex);
+    glBindTexture(GL_TEXTURE_2D, ctex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+
+    glGenTextures(1, &dtex);
+    glBindTexture(GL_TEXTURE_2D, dtex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, 16, 16, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ctex, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, dtex, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        fprintf(stderr, "FAIL: hsr FBO incomplete\n");
+        return 1;
+    }
+    glViewport(0, 0, 16, 16);
+
+    /* 1. Identity blend (GL_ONE, GL_ZERO, GL_FUNC_ADD) + single-sample A2C. */
+    {
+        static const char *kFS =
+            "#version 330 core\n"
+            "out vec4 o;\n"
+            "void main() { o = vec4(0.25, 0.75, 0.5, 0.25); }\n";
+        GLuint prog = build_vs_fs_program(kVS, kFS, "hsr_id_blend");
+        if (!prog) return 1;
+        glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ZERO);
+        glBlendEquation(GL_FUNC_ADD);
+        glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glUseProgram(prog);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glDisable(GL_BLEND);
+        glFinish();
+
+        uint8_t px[4] = {0};
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (abs((int)px[0] - 64) > 3 || abs((int)px[1] - 191) > 3 ||
+            abs((int)px[2] - 128) > 3 || abs((int)px[3] - 64) > 3) {
+            fprintf(stderr, "FAIL: hsr identity blend + a2c got (%u,%u,%u,%u)\n",
+                    px[0], px[1], px[2], px[3]);
+            return 1;
+        }
+        glDeleteProgram(prog);
+    }
+
+    /* 2. Live Apple MTLDevice PSO compile + draw: RO SSBO + RO image2D + WO image2D. */
+    {
+        static const char *kFS =
+            "#version 450 core\n"
+            "layout(std430, binding = 0) readonly buffer RoBuf { vec4 v; } roBuf;\n"
+            "layout(rgba8, binding = 0) readonly uniform image2D imgRo;\n"
+            "layout(rgba8, binding = 1) writeonly uniform image2D imgWo;\n"
+            "layout(location = 0) out vec4 o;\n"
+            "void main() {\n"
+            "    vec4 t = imageLoad(imgRo, ivec2(0, 0));\n"
+            "    vec4 res = clamp(t + roBuf.v, 0.0, 1.0);\n"
+            "    imageStore(imgWo, ivec2(0, 0), res);\n"
+            "    o = res;\n"
+            "}\n";
+        GLuint prog = build_vs_fs_program(kVS, kFS, "hsr_ro_storage");
+        if (!prog) return 1;
+
+        const float ssbo_data[4] = {0.25f, 0.0f, 0.5f, 0.0f};
+        GLuint ssbo = 0;
+        glGenBuffers(1, &ssbo);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(ssbo_data), ssbo_data, GL_STATIC_DRAW);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, ssbo);
+
+        uint8_t img_in[4] = {64, 255, 0, 255};
+        uint8_t img_zero[4] = {0, 0, 0, 0};
+        GLuint imgs[2] = {0, 0};
+        glGenTextures(2, imgs);
+        glBindTexture(GL_TEXTURE_2D, imgs[0]);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, img_in);
+        glBindTexture(GL_TEXTURE_2D, imgs[1]);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, img_zero);
+        glBindImageTexture(0, imgs[0], 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA8);
+        glBindImageTexture(1, imgs[1], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+
+        glUseProgram(prog);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glFinish();
+
+        uint8_t px[4] = {0};
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (abs((int)px[0] - 128) > 3 || px[1] < 250 ||
+            abs((int)px[2] - 128) > 3 || px[3] < 250) {
+            fprintf(stderr, "FAIL: hsr ro storage draw got (%u,%u,%u,%u)\n",
+                    px[0], px[1], px[2], px[3]);
+            return 1;
+        }
+        glDeleteTextures(2, imgs);
+        glDeleteBuffers(1, &ssbo);
+        glDeleteProgram(prog);
+    }
+
+    /* 3. Live Apple MTLDevice PSO compile + draw: depth_greater & depth_unchanged. */
+    {
+        static const char *kFSGreater =
+            "#version 420 core\n"
+            "layout(depth_greater) out float gl_FragDepth;\n"
+            "layout(location = 0) out vec4 o;\n"
+            "void main() { gl_FragDepth = 0.8; o = vec4(0.0, 1.0, 0.0, 1.0); }\n";
+        static const char *kFSUnchanged =
+            "#version 420 core\n"
+            "layout(depth_unchanged) out float gl_FragDepth;\n"
+            "layout(location = 0) out vec4 o;\n"
+            "void main() { gl_FragDepth = 0.5; o = vec4(0.0, 0.0, 1.0, 1.0); }\n";
+        GLuint pg = build_vs_fs_program(kVS, kFSGreater, "hsr_depth_greater");
+        GLuint pu = build_vs_fs_program(kVS, kFSUnchanged, "hsr_depth_unchanged");
+        if (!pg || !pu) return 1;
+
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClearDepth(1.0);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glUseProgram(pg);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glUseProgram(pu);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisable(GL_DEPTH_TEST);
+        glFinish();
+
+        uint8_t px[4] = {0};
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (px[0] > 5 || px[1] > 5 || px[2] < 250) {
+            fprintf(stderr, "FAIL: hsr conservative depth draw got (%u,%u,%u,%u)\n",
+                    px[0], px[1], px[2], px[3]);
+            return 1;
+        }
+        glDeleteProgram(pg);
+        glDeleteProgram(pu);
+    }
+
+    /* 4. Live Apple MTLDevice PSO compile + draw: const float lut[16] addrspace(2) global
+     *    + fast-math normalize/pow(x,5)/vec4÷scalar/mix/smoothstep. */
+    {
+        static const char *kFS =
+            "#version 330 core\n"
+            "uniform int uIdx;\n"
+            "uniform vec3 uDir;\n"
+            "uniform float uVal;\n"
+            "uniform float uDiv;\n"
+            "layout(location = 0) out vec4 o;\n"
+            "void main() {\n"
+            "    const float lut[16] = float[16](\n"
+            "        0.00, 0.06, 0.12, 0.18, 0.25, 0.31, 0.37, 0.43,\n"
+            "        0.50, 0.56, 0.62, 0.68, 0.75, 0.81, 0.87, 1.00);\n"
+            "    float l = lut[uIdx & 15];\n"
+            "    vec3 n = normalize(uDir);\n"
+            "    float p5 = pow(uVal, 5.0);\n"
+            "    vec4 q = vec4(abs(n.x), l, p5, 1.0) / uDiv;\n"
+            "    float m = mix(q.y, smoothstep(0.0, 1.0, q.z), 0.5);\n"
+            "    o = vec4(q.x, m, l, 1.0);\n"
+            "}\n";
+        GLuint prog = build_vs_fs_program(kVS, kFS, "compiler_opt_lut_alu");
+        if (!prog) return 1;
+
+        glUseProgram(prog);
+        glUniform1i(glGetUniformLocation(prog, "uIdx"), 12); /* lut[12] = 0.75 */
+        glUniform3f(glGetUniformLocation(prog, "uDir"), 3.0f, 4.0f, 0.0f); /* |n.x|=0.6 */
+        glUniform1f(glGetUniformLocation(prog, "uVal"), 1.0f); /* pow(1,5)=1.0 */
+        glUniform1f(glGetUniformLocation(prog, "uDiv"), 2.0f); /* q=(0.3, 0.375, 0.5, 0.5) */
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glFinish();
+
+        uint8_t px[4] = {0};
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        /* expected: q.x=0.3 (76), m=mix(0.375, smoothstep(0,1,0.5)=0.5, 0.5)=0.4375 (112), l=0.75 (191), a=1.0 (255) */
+        if (abs((int)px[0] - 76) > 4 || abs((int)px[1] - 112) > 4 ||
+            abs((int)px[2] - 191) > 4 || px[3] < 250) {
+            fprintf(stderr, "FAIL: compiler_opt_lut_alu got (%u,%u,%u,%u)\n",
+                    px[0], px[1], px[2], px[3]);
+            return 1;
+        }
+        glDeleteProgram(prog);
+    }
+
+    GLenum err = glGetError();
+    if (err != GL_NO_ERROR) {
+        fprintf(stderr, "FAIL: hsr_identity_blend_a2c_and_live_air_pso GL error 0x%x\n", (unsigned)err);
+        return 1;
+    }
+
+    glDeleteVertexArrays(1, &vao);
+    glDeleteBuffers(1, &vbo);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &ctex);
+    glDeleteTextures(1, &dtex);
+    printf("  [PASS] hsr_identity_blend_a2c_and_live_air_pso\n");
+    return 0;
+}
+
 int main(void)
 {
     setenv("MGL_PERF_SUMMARY", "1", 0);
@@ -2423,6 +2650,9 @@ int main(void)
         return 1;
     }
     if (test_tbdr_invalidate_and_batched_clears() != 0) {
+        return 1;
+    }
+    if (test_hsr_identity_blend_a2c_and_live_air_pso() != 0) {
         return 1;
     }
 

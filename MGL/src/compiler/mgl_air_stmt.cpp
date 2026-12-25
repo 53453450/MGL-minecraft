@@ -328,8 +328,25 @@ void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,
         if (initVal) {
             llvm::Value *v = coerceScalar(cg, initVal, t.scalar, initScalar);
             if (needsLocalArrayMem(cg, d->name ? d->name : "", t) && d->name) {
-                llvm::Value *slot = ensureArrayMem(cg, d->name, t);
-                cg.b->CreateAlignedStore(v, slot, llvm::Align(4));
+                bool promotedConst = false;
+                if ((d->qualifiers & MGL_AST_Q_CONST) != 0u) {
+                    if (auto *initConst = llvm::dyn_cast<llvm::Constant>(v)) {
+                        auto *gv = new llvm::GlobalVariable(
+                            *cg.mod, initConst->getType(), /*isConstant=*/true,
+                            llvm::GlobalValue::InternalLinkage, initConst,
+                            std::string(d->name) + ".const", nullptr,
+                            llvm::GlobalValue::NotThreadLocal, /*AddressSpace=*/2);
+                        gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+                        gv->setAlignment(llvm::Align(16));
+                        cg.arrayMem[d->name] = gv;
+                        cg.arrayMemTypes[d->name] = initConst->getType();
+                        promotedConst = true;
+                    }
+                }
+                if (!promotedConst) {
+                    llvm::Value *slot = ensureArrayMem(cg, d->name, t);
+                    cg.b->CreateAlignedStore(v, slot, llvm::Align(4));
+                }
             } else {
                 cg.lvalues[d->name] = v;
             }

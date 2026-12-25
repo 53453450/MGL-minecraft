@@ -293,7 +293,14 @@ llvm::Value *emitNumericBinOp(Codegen &cg, uint32_t op, llvm::Value *l,
     }
     bool lv = l->getType()->isVectorTy();
     bool rv = r->getType()->isVectorTy();
-        if (lv != rv) {
+    if (lv && !rv && op == MGL_OP_DIV && !soft_double &&
+        l->getType()->isFPOrFPVectorTy() &&
+        cg.b->getFastMathFlags().isFast()) {
+        llvm::Value *one = llvm::ConstantFP::get(r->getType(), 1.0);
+        llvm::Value *inv = cg.b->CreateFDiv(one, r);
+        return cg.b->CreateFMul(l, broadcastTo(cg, inv, l->getType()));
+    }
+    if (lv != rv) {
         if (lv) r = broadcastTo(cg, r, l->getType());
         else l = broadcastTo(cg, l, r->getType());
     }
@@ -403,14 +410,23 @@ llvm::Value *dotProduct(Codegen &cg, llvm::Value *a, llvm::Value *b) {
     if (!t->isVectorTy()) return cg.b->CreateFMul(a, b);
     auto *vt = llvm::cast<llvm::FixedVectorType>(t);
     uint32_t n = (uint32_t)vt->getElementCount().getFixedValue();
-    llvm::Value *e0 = llvm::ConstantInt::get(llvm::Type::getInt32Ty(*cg.ctx), 0);
-    llvm::Value *acc = cg.b->CreateFMul(
-        cg.b->CreateExtractElement(a, e0), cg.b->CreateExtractElement(b, e0));
+    llvm::Type *i32 = llvm::Type::getInt32Ty(*cg.ctx);
+    auto lane = [&](llvm::Value *v, uint32_t i) {
+        return cg.b->CreateExtractElement(
+            v, llvm::ConstantInt::get(i32, i));
+    };
+    if (n == 4u && cg.b->getFastMathFlags().isFast()) {
+        llvm::Value *p01 = cg.b->CreateFAdd(
+            cg.b->CreateFMul(lane(a, 0), lane(b, 0)),
+            cg.b->CreateFMul(lane(a, 1), lane(b, 1)));
+        llvm::Value *p23 = cg.b->CreateFAdd(
+            cg.b->CreateFMul(lane(a, 2), lane(b, 2)),
+            cg.b->CreateFMul(lane(a, 3), lane(b, 3)));
+        return cg.b->CreateFAdd(p01, p23);
+    }
+    llvm::Value *acc = cg.b->CreateFMul(lane(a, 0), lane(b, 0));
     for (uint32_t i = 1; i < n; i++) {
-        llvm::Value *ix = llvm::ConstantInt::get(
-            llvm::Type::getInt32Ty(*cg.ctx), i);
-        llvm::Value *p = cg.b->CreateFMul(
-            cg.b->CreateExtractElement(a, ix), cg.b->CreateExtractElement(b, ix));
+        llvm::Value *p = cg.b->CreateFMul(lane(a, i), lane(b, i));
         acc = cg.b->CreateFAdd(acc, p);
     }
     return acc;

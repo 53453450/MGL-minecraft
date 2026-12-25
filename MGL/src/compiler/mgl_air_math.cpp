@@ -376,8 +376,12 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         if (!need(1)) return nullptr;
         a0 = farg(0);
         if (!a0) return nullptr;
-        llvm::Value *len = callAirFastUnary(cg, deps, "air.fast_sqrt.f32",
-                                            deps.dotProduct(cg, a0, a0));
+        llvm::Value *dd = deps.dotProduct(cg, a0, a0);
+        if (cg.b->getFastMathFlags().isFast()) {
+            llvm::Value *invLen = callAirFastUnary(cg, deps, "air.fast_rsqrt.f32", dd);
+            return cg.b->CreateFMul(a0, deps.broadcastTo(cg, invLen, a0->getType()));
+        }
+        llvm::Value *len = callAirFastUnary(cg, deps, "air.fast_sqrt.f32", dd);
         return cg.b->CreateFDiv(a0, deps.broadcastTo(cg, len, a0->getType()));
     }
     if (strcmp(name, "dot") == 0) {
@@ -482,8 +486,50 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         a1 = farg(1);
         if (!a0 || !a1) return nullptr;
         {
-            const char *fn = "air.fast_pow.f32";
             llvm::Type *t = a0->getType();
+            if (cg.b->getFastMathFlags().isFast()) {
+                const llvm::ConstantFP *expCFP = llvm::dyn_cast<llvm::ConstantFP>(a1);
+                if (!expCFP) {
+                    if (auto *cdv = llvm::dyn_cast<llvm::ConstantDataVector>(a1)) {
+                        expCFP = llvm::dyn_cast_or_null<llvm::ConstantFP>(cdv->getSplatValue());
+                    } else if (auto *cv = llvm::dyn_cast<llvm::ConstantVector>(a1)) {
+                        expCFP = llvm::dyn_cast_or_null<llvm::ConstantFP>(cv->getSplatValue());
+                    }
+                }
+                if (expCFP) {
+                    const float ev = expCFP->getValueAPF().convertToFloat();
+                    if (ev == 0.0f) return fpConstOf(cg, t, 1.0);
+                    if (ev == 1.0f) return a0;
+                    if (ev == -1.0f) return cg.b->CreateFDiv(fpConstOf(cg, t, 1.0), a0);
+                    if (ev == 2.0f) return cg.b->CreateFMul(a0, a0);
+                    if (ev == 3.0f) {
+                        llvm::Value *x2 = cg.b->CreateFMul(a0, a0);
+                        return cg.b->CreateFMul(x2, a0);
+                    }
+                    if (ev == 4.0f) {
+                        llvm::Value *x2 = cg.b->CreateFMul(a0, a0);
+                        return cg.b->CreateFMul(x2, x2);
+                    }
+                    if (ev == 5.0f) {
+                        llvm::Value *x2 = cg.b->CreateFMul(a0, a0);
+                        llvm::Value *x4 = cg.b->CreateFMul(x2, x2);
+                        return cg.b->CreateFMul(x4, a0);
+                    }
+                    if (ev == 6.0f) {
+                        llvm::Value *x2 = cg.b->CreateFMul(a0, a0);
+                        llvm::Value *x4 = cg.b->CreateFMul(x2, x2);
+                        return cg.b->CreateFMul(x4, x2);
+                    }
+                    if (ev == 8.0f) {
+                        llvm::Value *x2 = cg.b->CreateFMul(a0, a0);
+                        llvm::Value *x4 = cg.b->CreateFMul(x2, x2);
+                        return cg.b->CreateFMul(x4, x4);
+                    }
+                    if (ev == 0.5f) return callAirFastUnary(cg, deps, "air.fast_sqrt.f32", a0);
+                    if (ev == -0.5f) return callAirFastUnary(cg, deps, "air.fast_rsqrt.f32", a0);
+                }
+            }
+            const char *fn = "air.fast_pow.f32";
             if (t->isVectorTy()) a1 = deps.broadcastTo(cg, a1, t);
             if (!t->isVectorTy()) return deps.callAirFn(cg, fn, t, {a0, a1});
             llvm::Value *r = llvm::UndefValue::get(t);
@@ -536,10 +582,8 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
                                            cg.b->CreateFSub(a1, a0));
         llvm::Value *zero = fpConstOf(cg, t, 0.0);
         llvm::Value *one = fpConstOf(cg, t, 1.0);
-        llvm::Value *t0 = cg.b->CreateFCmpOLT(tt, zero);
-        llvm::Value *t1 = cg.b->CreateFCmpOGT(tt, one);
-        tt = cg.b->CreateSelect(t0, zero, tt);
-        tt = cg.b->CreateSelect(t1, one, tt);
+        tt = cg.b->CreateIntrinsic(llvm::Intrinsic::maxnum, {t}, {tt, zero});
+        tt = cg.b->CreateIntrinsic(llvm::Intrinsic::minnum, {t}, {tt, one});
         llvm::Value *tt2 = cg.b->CreateFMul(tt, tt);
         llvm::Value *three = fpConstOf(cg, t, 3.0);
         llvm::Value *two = fpConstOf(cg, t, 2.0);
@@ -663,6 +707,11 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
         a2 = coerceScalar(cg, a2, MGLIR_SCALAR_FLOAT, a2ty.scalar);
         t = a0->getType();
         if (t->isVectorTy()) a2 = deps.broadcastTo(cg, a2, t);
+        if (cg.b->getFastMathFlags().isFast()) {
+            llvm::Value *diff = cg.b->CreateFSub(a1, a0);
+            return cg.b->CreateIntrinsic(llvm::Intrinsic::fma, {t},
+                                         {a2, diff, a0});
+        }
         llvm::Value *one = fpConstOf(cg, t, 1.0);
         llvm::Value *s = cg.b->CreateFSub(one, a2);
         llvm::Value *term = cg.b->CreateFMul(a0, s);
@@ -739,7 +788,9 @@ llvm::Value *emitMathBuiltin(Codegen &cg, const MGLExpr *e,
                 cg.b->CreateFSub(fone, cg.b->CreateFMul(d, d))));
         llvm::Value *kNeg = cg.b->CreateFCmpOLT(
             k, llvm::ConstantFP::get(llvm::Type::getFloatTy(*cg.ctx), 0.0));
-        llvm::Value *sk = callFloatIntrinsic(cg, llvm::Intrinsic::sqrt, k);
+        llvm::Value *sk = cg.b->getFastMathFlags().isFast()
+            ? callAirFastUnary(cg, deps, "air.fast_sqrt.f32", k)
+            : callFloatIntrinsic(cg, llvm::Intrinsic::sqrt, k);
         llvm::Value *sc = cg.b->CreateFAdd(cg.b->CreateFMul(a2, d), sk);
         llvm::Value *r = cg.b->CreateFSub(
             cg.b->CreateFMul(deps.broadcastTo(cg, a2, t), a0),

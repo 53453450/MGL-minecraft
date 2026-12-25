@@ -2958,6 +2958,21 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
             globalInitFailed = true;
             break;
         }
+        if (isConst && gs->type && gs->type->kind == MGLIR_TYPE_ARRAY &&
+            gs->type->array_size > 0) {
+            if (auto *initConst = llvm::dyn_cast<llvm::Constant>(gv)) {
+                auto *cglob = new llvm::GlobalVariable(
+                    module, initConst->getType(), /*isConstant=*/true,
+                    llvm::GlobalValue::InternalLinkage, initConst,
+                    std::string(d->name) + ".const", nullptr,
+                    llvm::GlobalValue::NotThreadLocal, /*AddressSpace=*/2);
+                cglob->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+                cglob->setAlignment(llvm::Align(16));
+                cg.arrayMem[d->name] = cglob;
+                cg.arrayMemTypes[d->name] = initConst->getType();
+                continue;
+            }
+        }
         cg.lvalues[d->name] = gv;
         locals[d->name] = gt;
         /* Register the folded global's IR type as well.  exprIRType() treats a
