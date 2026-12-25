@@ -577,6 +577,23 @@ static void test_invariant_redecl(void)
         if (tu)
             mglGLSLTranslationUnitDestroy(tu);
     }
+    {
+        const char *src =
+            "#version 460 core\n"
+            "layout(xfb_buffer=0, xfb_offset=8, xfb_stride=16) out float a;\n"
+            "layout(xfb_buffer=0, xfb_offset=0) out float b;\n"
+            "void main() { gl_Position = vec4(0.0); a = 1.0; b = 2.0; }\n";
+        MGLTranslationUnit *tu = mglGLSLParse(src, strlen(src));
+        CHECK(tu != NULL && tu->error == NULL &&
+              tu->decl_count >= 2 &&
+              tu->decls[0]->layout_xfb_buffer == 0 &&
+              tu->decls[0]->layout_xfb_offset == 8 &&
+              tu->decls[0]->layout_xfb_stride == 16 &&
+              tu->decls[1]->layout_xfb_offset == 0,
+              "xfb_buffer/xfb_offset/xfb_stride layout qualifiers parsed");
+        if (tu)
+            mglGLSLTranslationUnitDestroy(tu);
+    }
 }
 
 int main(void)

@@ -1758,6 +1758,7 @@ static int mglExpandQuadsCommand(GLMContext ctx, const MGLDrawCommand *src,
 typedef struct MGLXfbCaptureCtx {
     GLMContext ctx;
     Program   *vs;
+    uint32_t   draw_id;
 } MGLXfbCaptureCtx;
 
 static void *mglXfbCapturePositions(void *renderer, GLMContext ctx,
@@ -1784,7 +1785,7 @@ static void *mglXfbCapturePositions(void *renderer, GLMContext ctx,
         &ctx->fe_state->uniforms, &ctx->fe_state->program,
         plan.capture_size, plan.params, (uint32_t)sizeof(plan.params),
         0u, (uint32_t)first, (uint32_t)count, 0u, 0u, 0,
-        (uint32_t)instanceCount, baseInstance, 1u);
+        (uint32_t)instanceCount, baseInstance, xctx->draw_id, 1u);
     if (cap && out_offset) *out_offset = plan.capture_offset;
     return cap;
 }
@@ -1815,7 +1816,7 @@ static void *mglXfbCaptureIndexed(void *renderer, GLMContext ctx,
         &ctx->fe_state->uniforms, &ctx->fe_state->program,
         plan.capture_size, plan.params, (uint32_t)sizeof(plan.params),
         1u, 0u, (uint32_t)count, (uint32_t)indexType, index_offset,
-        baseVertex, (uint32_t)instanceCount, baseInstance, 1u);
+        baseVertex, (uint32_t)instanceCount, baseInstance, xctx->draw_id, 1u);
     if (cap && out_offset) *out_offset = plan.capture_offset;
     return cap;
 }
@@ -1849,7 +1850,7 @@ static int mglTryVsOnlyTransformFeedback(GLMContext ctx,
                            (1u << MGL_BLK_UNIFORMS) |
                            (1u << MGL_BLK_MISC));
     mglRecorderFlush(ctx->fe_recorder);
-    MGLXfbCaptureCtx xctx = { ctx, vs };
+    MGLXfbCaptureCtx xctx = { ctx, vs, (uint32_t)cmd->draw_id };
     MGLXfbVsDrawHostOps ops;
     memset(&ops, 0, sizeof(ops));
     ops.renderer = &xctx;
@@ -3200,6 +3201,7 @@ void mglMultiDrawArrays(GLMContext ctx, GLenum mode, const GLint *first, const G
 
 
     if (mglMultiDrawNeedsXfbImmediate(ctx)) {
+        const GLint saved_draw_id = ctx->shader_draw_id;
         for (GLsizei i = 0; i < drawcount; i++) {
             if (count[i] <= 0) continue;
             MGLDrawCommand cmd;
@@ -3209,8 +3211,11 @@ void mglMultiDrawArrays(GLMContext ctx, GLenum mode, const GLint *first, const G
             cmd.first = first[i];
             cmd.count = count[i];
             cmd.instanceCount = 1;
+            cmd.draw_id = (GLint)i;
+            ctx->shader_draw_id = (GLint)i;
             mglDrawDispatchCore(ctx, &cmd);
         }
+        ctx->shader_draw_id = saved_draw_id;
         return;
     }
 
@@ -3292,6 +3297,7 @@ void mglMultiDrawElements(GLMContext ctx, GLenum mode, const GLsizei *count, GLe
 
     if (mglMultiDrawNeedsXfbImmediate(ctx)) {
         Buffer *elementBuffer = (ctx->state.vao) ? (ctx->state.vao)->element_array.buffer : NULL;
+        const GLint saved_draw_id = ctx->shader_draw_id;
         for (GLsizei i = 0; i < drawcount; i++) {
             if (count[i] <= 0) continue;
             MGLDrawCommand cmd;
@@ -3303,8 +3309,11 @@ void mglMultiDrawElements(GLMContext ctx, GLenum mode, const GLsizei *count, GLe
             cmd.indexBufferOffset = (GLuint)(uintptr_t)indices[i];
             cmd.element_buffer_name = elementBuffer ? elementBuffer->name : 0u;
             cmd.instanceCount = 1;
+            cmd.draw_id = (GLint)i;
+            ctx->shader_draw_id = (GLint)i;
             mglDrawDispatchCore(ctx, &cmd);
         }
+        ctx->shader_draw_id = saved_draw_id;
         return;
     }
 
@@ -3405,6 +3414,7 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
 
     if (mglMultiDrawNeedsXfbImmediate(ctx)) {
         Buffer *elementBuffer = (ctx->state.vao) ? (ctx->state.vao)->element_array.buffer : NULL;
+        const GLint saved_draw_id = ctx->shader_draw_id;
         for (GLsizei i = 0; i < drawcount; i++) {
             if (count[i] <= 0) continue;
             MGLDrawCommand cmd;
@@ -3417,8 +3427,11 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
             cmd.element_buffer_name = elementBuffer ? elementBuffer->name : 0u;
             cmd.instanceCount = 1;
             cmd.baseVertex = basevertex[i];
+            cmd.draw_id = (GLint)i;
+            ctx->shader_draw_id = (GLint)i;
             mglDrawDispatchCore(ctx, &cmd);
         }
+        ctx->shader_draw_id = saved_draw_id;
         return;
     }
 

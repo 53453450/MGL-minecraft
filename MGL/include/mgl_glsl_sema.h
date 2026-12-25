@@ -81,6 +81,9 @@ typedef struct MGLIRSymbol {
      * slot (Metal caps direct sampler slots at 16 per stage). */
     int no_sampler_state;
     int32_t  stream;            /* GS output stream, -1 if unspecified (0) */
+    int32_t  xfb_buffer;        /* layout(xfb_buffer), -1 if unspecified */
+    int32_t  xfb_offset;        /* layout(xfb_offset), -1 if unspecified */
+    int32_t  xfb_stride;        /* layout(xfb_stride), -1 if unspecified */
     uint32_t offset;            /* block member offset / -1 */
     char *block_name;           /* owning anonymous block, or NULL */
     uint32_t block_member_index;/* member index within the block */

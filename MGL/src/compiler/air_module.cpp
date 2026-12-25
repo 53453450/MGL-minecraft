@@ -976,8 +976,7 @@ static int fillStageInfo(const MGLTranslationUnit *tu,
         uint32_t maxStream = 0u;
         for (uint32_t i = 0u; i < mod->symbol_count; i++) {
             const MGLIRSymbol *s = mod->symbols[i];
-            if (s->is_function || !s->name ||
-                strncmp(s->name, "gl_", 3) == 0) {
+            if (s->is_function || !s->name) {
                 continue;
             }
             if (!(s->qualifiers & MGL_AST_Q_OUT)) continue;
@@ -985,8 +984,9 @@ static int fillStageInfo(const MGLTranslationUnit *tu,
                 ? s->stream
                 : (tu->layout_stream >= 0 ? tu->layout_stream : 0);
             if (stream < 0 || stream >= MGL_AIR_GS_MAX_STREAMS) stream = 0;
-            count[stream]++;
             if ((uint32_t)stream > maxStream) maxStream = (uint32_t)stream;
+            if (strncmp(s->name, "gl_", 3) == 0) continue;
+            count[stream]++;
         }
         stage_info->gs_stream_count = maxStream + 1u;
         for (uint32_t s = 0u; s < MGL_AIR_GS_MAX_STREAMS; s++) {

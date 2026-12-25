@@ -242,6 +242,10 @@ typedef struct MGLShaderResource_t {
     /* True for _STORAGE_BUFFER_RES and _STORAGE_IMAGE_RES that are either
      * declared `readonly` or never statically written in the shader stage. */
     GLboolean is_readonly;
+    /* Transform feedback layout qualifiers (GLSL 4.60 §4.4.2), -1 if absent. */
+    GLint   xfb_buffer;
+    GLint   xfb_offset;
+    GLint   xfb_stride;
     /* UBO member uniforms (only valid for _UNIFORM_BUFFER_RES). */
     SpirvUBOMember       *ubo_members;
     GLuint                ubo_member_count;
@@ -462,6 +466,7 @@ typedef struct Program_t {
     MGLTransformFeedbackVaryingPlan transform_feedback_layout[MGL_MAX_TRANSFORM_FEEDBACK_VARYINGS];
     GLuint transform_feedback_layout_buffer_count;
     GLuint transform_feedback_layout_component_count;
+    GLuint transform_feedback_explicit_stride[MGL_MAX_TRANSFORM_FEEDBACK_BUFFERS];
     GLboolean transform_feedback_layout_valid;
     /* Built-in variables exposed as active PROGRAM_INPUT / PROGRAM_OUTPUT
      * resources (gl_VertexID, gl_InstanceID, gl_FragDepth, gl_SampleMask, etc.).

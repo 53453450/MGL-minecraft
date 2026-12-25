@@ -257,6 +257,7 @@ void *mglRenderRunVsCapture(void *vs_program,
                               int32_t base_vertex,
                               uint32_t instances,
                               uint32_t base_instance,
+                              uint32_t draw_id,
                               uint32_t wait_for_cpu);
 
 /* Run gl_CullDistance vertex capture directly on the v2 queue (zero legacy CB

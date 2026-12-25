@@ -227,7 +227,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                                   sourceUsesCullDistance;
     /* Host-stamped gl_DrawID / gl_BaseVertex (see kMGLShaderDrawParamsBufferIndex). */
     const bool needsDrawParams =
-        (isVS || isTESVertex) && !isCapture &&
+        (isVS || isTESVertex) &&
         (mglFrontendBuiltinUsed(&mod, tu, "gl_DrawID") ||
          mglFrontendBuiltinUsed(&mod, tu, "gl_DrawIDARB") ||
          mglFrontendBuiltinUsed(&mod, tu, "gl_BaseVertex") ||

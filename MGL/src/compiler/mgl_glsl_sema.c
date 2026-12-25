@@ -6960,6 +6960,25 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
                                   ? (uint32_t)d->layout_component
                                   : 0u;
             isym->stream = d->layout_stream;
+            if (d->layout_xfb_offset >= 0) {
+                int32_t xb = d->layout_xfb_buffer >= 0
+                    ? d->layout_xfb_buffer
+                    : (s->tu && s->tu->default_xfb_buffer >= 0
+                           ? s->tu->default_xfb_buffer
+                           : 0);
+                int32_t xs = d->layout_xfb_stride >= 0
+                    ? d->layout_xfb_stride
+                    : (s->tu && xb >= 0 && xb < 4
+                           ? s->tu->default_xfb_stride[xb]
+                           : -1);
+                isym->xfb_buffer = xb;
+                isym->xfb_offset = d->layout_xfb_offset;
+                isym->xfb_stride = xs;
+            } else {
+                isym->xfb_buffer = -1;
+                isym->xfb_offset = -1;
+                isym->xfb_stride = -1;
+            }
             /* Interface blocks (`uniform Block { ... }`) vs struct
              * uniforms (`struct S{...}; uniform S s` or the inline
              * `uniform struct S {...} s`) — only the former become Metal
@@ -7124,6 +7143,32 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
                     next_loc += (int64_t)iface_member_location_slots(ms->type);
                 }
                 ms->index = UINT32_MAX;
+                ms->stream = (mdecl && mdecl->layout_stream >= 0)
+                                 ? mdecl->layout_stream
+                                 : d->layout_stream;
+                if (mdecl && mdecl->layout_xfb_offset >= 0) {
+                    int32_t xb = mdecl->layout_xfb_buffer >= 0
+                        ? mdecl->layout_xfb_buffer
+                        : (d->layout_xfb_buffer >= 0
+                               ? d->layout_xfb_buffer
+                               : (s->tu && s->tu->default_xfb_buffer >= 0
+                                      ? s->tu->default_xfb_buffer
+                                      : 0));
+                    int32_t xs = mdecl->layout_xfb_stride >= 0
+                        ? mdecl->layout_xfb_stride
+                        : (d->layout_xfb_stride >= 0
+                               ? d->layout_xfb_stride
+                               : (s->tu && xb >= 0 && xb < 4
+                                      ? s->tu->default_xfb_stride[xb]
+                                      : -1));
+                    ms->xfb_buffer = xb;
+                    ms->xfb_offset = mdecl->layout_xfb_offset;
+                    ms->xfb_stride = xs;
+                } else {
+                    ms->xfb_buffer = -1;
+                    ms->xfb_offset = -1;
+                    ms->xfb_stride = -1;
+                }
                 ms->offset = bt->member_offsets ? bt->member_offsets[m]
                                                 : UINT32_MAX;
                 ms->block_name = strdup(var_name);

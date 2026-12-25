@@ -1004,7 +1004,7 @@ extern "C" int mglRenderExecuteGeneralTess(
         vsIndexedDraw, capFirst, vsDrawCount,
         vsIndexedDraw ? index_type : 0u, vsIndexedDraw ? index_offset : 0u,
         vsIndexedDraw ? base_vertex : 0,
-        instances, base_instance, indexed ? 1u : 0u);
+        instances, base_instance, 0u, indexed ? 1u : 0u);
     if (!vsCapRaw) {
         if (trace) std::fprintf(stderr, "[TESS] fail: vsCapRaw=NULL\n");
         std::free(gatherIdx);

@@ -359,6 +359,9 @@ struct MGLDecl {
     int32_t  layout_max_vertices;   /* GS: layout(max_vertices=N) */
     int32_t  layout_invocations;    /* GS: layout(invocations=N), 1 if absent */
     int32_t  layout_stream;         /* GS output stream, -1 if unspecified (0) */
+    int32_t  layout_xfb_buffer;     /* XFB buffer index, -1 if unspecified */
+    int32_t  layout_xfb_offset;     /* XFB byte offset, -1 if unspecified */
+    int32_t  layout_xfb_stride;     /* XFB byte stride, -1 if unspecified */
     int32_t  layout_local_size_x;   /* CS: layout(local_size_x=N), -1 absent */
     int32_t  layout_local_size_y;
     int32_t  layout_local_size_z;
@@ -492,6 +495,8 @@ typedef struct MGLTranslationUnit {
     int32_t  layout_max_vertices;  /* GS: max emitted vertices */
     int32_t  layout_invocations;   /* GS: invocation count (1 default) */
     int32_t  layout_stream;        /* GS default output stream (-1 = 0) */
+    int32_t  default_xfb_buffer;   /* default XFB buffer (-1 = 0) */
+    int32_t  default_xfb_stride[4];/* default XFB byte stride per buffer (-1 = unset) */
     int32_t  layout_local_size_x;  /* CS: local workgroup size (-1 absent) */
     int32_t  layout_local_size_y;
     int32_t  layout_local_size_z;

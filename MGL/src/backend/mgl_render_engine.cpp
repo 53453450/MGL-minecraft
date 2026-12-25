@@ -8255,6 +8255,7 @@ void* mglRenderRunVsCapture(void* vs_program,
                               int32_t base_vertex,
                               uint32_t instances,
                               uint32_t base_instance,
+                              uint32_t draw_id,
                               uint32_t wait_for_cpu) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     if (!vs_program || !vtx_block || capture_size == 0u || count == 0u ||
@@ -8459,7 +8460,9 @@ void* mglRenderRunVsCapture(void* vs_program,
         }
     }
     if (pblk && (pblk->flags & (1u << 17)) != 0u) {
-        const int32_t dp[2] = { 0, indexed ? base_vertex : 0 };
+        const int32_t dp[2] = {
+            static_cast<int32_t>(draw_id), indexed ? base_vertex : 0
+        };
         mglEncoderShadowSetBytes(&cshadow, MGL_SHADOW_STAGE_VERTEX,
                                  kMGLShaderDrawParamsBufferIndex, dp, sizeof(dp));
     }
@@ -8584,7 +8587,7 @@ int mglRenderPrepareCullCapture(void* vs_program,
         vs_program, static_cast<uint32_t>(MGL_VARIANT_CULL_CAPTURE),
         vtx_block, res_block, uni_block, prog_block,
         capture_bytes, &params, sizeof(params),
-        0u, cap_first, cap_count, 0u, 0u, 0, instances, base_instance, 0u);
+        0u, cap_first, cap_count, 0u, 0u, 0, instances, base_instance, 0u, 0u);
     if (!cap) {
         if (plan)
             mglRenderDestroyCullDistanceIndexPlan(

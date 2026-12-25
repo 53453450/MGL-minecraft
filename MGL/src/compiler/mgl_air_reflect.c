@@ -836,6 +836,9 @@ static int push_resource(MGLShaderResourceList *list, const MGLIRSymbol *s,
     r.is_per_patch = (s->qualifiers & MGL_AST_Q_PATCH) ? GL_TRUE : GL_FALSE;
     r.block_member = s->block_name ? GL_TRUE : GL_FALSE;
     r.stream = (s->stream >= 0) ? s->stream : 0;
+    r.xfb_buffer = s->xfb_offset >= 0 ? s->xfb_buffer : -1;
+    r.xfb_offset = s->xfb_offset >= 0 ? s->xfb_offset : -1;
+    r.xfb_stride = s->xfb_offset >= 0 ? s->xfb_stride : -1;
     r.num_array_dims = (type->kind == MGLIR_TYPE_ARRAY) ? 1u : 0u;
     /* Per-vertex tessellation / geometry resources keep the invocation
      * dimension in gl_array_size, but codegen strips that dimension before

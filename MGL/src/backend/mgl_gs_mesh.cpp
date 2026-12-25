@@ -462,6 +462,11 @@ static uint32_t gsFillXfbScatterParams(Program *gs, MGLAIRGSXFBScatterParams *ou
             out->buffers[plan->buffer_index].stride = endBytes;
         }
     }
+    for (uint32_t b = 0u; b < MGL_AIR_GS_MAX_STREAMS; ++b) {
+        if (gs->transform_feedback_explicit_stride[b] > out->buffers[b].stride) {
+            out->buffers[b].stride = gs->transform_feedback_explicit_stride[b];
+        }
+    }
     for (uint32_t s = 0u; s < MGL_AIR_GS_MAX_STREAMS; ++s) {
         for (GLsizei vi = 0;
              vi < gs->transform_feedback_varying_count &&
@@ -767,7 +772,7 @@ extern "C" int mglRenderExecuteGeneralGs(
             capPlan.capture_size, capPlan.params, static_cast<uint32_t>(sizeof(capPlan.params)),
             indexed, capFirst, static_cast<uint32_t>(count),
             index_type, index_offset, base_vertex,
-            instances, base_instance, 0u /* GPU FIFO on r.packetQueue */);
+            instances, base_instance, 0u, 0u /* GPU FIFO on r.packetQueue */);
         if (!capRaw) {
             if (trace) std::fprintf(stderr, "[GS_MESH] fail: capRaw=NULL\n");
             return 1;

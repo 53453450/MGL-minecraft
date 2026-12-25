@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 extern "C" Program *mglResolveProgramForStageFromState(GLMContext ctx, int stage);
 extern "C" void mglRecordActivePrimitiveQueryDraw(GLMContext ctx,
@@ -405,6 +406,11 @@ extern "C" bool mglXfbPlanVsCapture(const Program *program, MGLXfbVsPlan *out)
         return false;
     }
     out->field_count = (uint32_t)varying_count;
+    for (uint32_t b = 0u; b < buffer_count; b++) {
+        if (program->transform_feedback_explicit_stride[b] > out->buffer_stride[b]) {
+            out->buffer_stride[b] = program->transform_feedback_explicit_stride[b];
+        }
+    }
     for (GLsizei varying = 0; varying < varying_count; varying++) {
         const MGLTransformFeedbackVaryingPlan *layout =
             &program->transform_feedback_layout[varying];
@@ -614,6 +620,8 @@ static int mglXfbFinishVsOnlyCapture(GLMContext ctx, GLenum mode, GLsizei count,
                                      uint64_t captureOffset,
                                      uint32_t capture_pitch,
                                      const uint32_t *draw_to_record,
+                                     const uint32_t *expanded_records,
+                                     uint32_t expanded_prim_count,
                                      void *(*buffer_contents)(void *buffer),
                                      void (*dispatch_error)(GLMContext ctx,
                                                             const char *where,
@@ -622,7 +630,9 @@ static int mglXfbFinishVsOnlyCapture(GLMContext ctx, GLenum mode, GLsizei count,
     TransformFeedback *xfb = mglContextTransformFeedback(ctx);
     const uint8_t *captureBytes = (const uint8_t *)buffer_contents(capture);
     const uint32_t vpp = mglXfbVerticesPerPrimitive(xfb->primitive_mode);
-    const uint32_t primsPerInstance = mglXfbVsDecompose(mode, (uint32_t)count, nullptr);
+    const uint32_t primsPerInstance = expanded_records
+        ? expanded_prim_count
+        : mglXfbVsDecompose(mode, (uint32_t)count, nullptr);
     const uint64_t primsTotal64 =
         (uint64_t)primsPerInstance * (uint64_t)(uint32_t)instanceCount;
     if (!captureBytes || capture_pitch == 0u ||
@@ -676,11 +686,15 @@ static int mglXfbFinishVsOnlyCapture(GLMContext ctx, GLenum mode, GLsizei count,
             CFRelease(capture);
             return 1;
         }
-        mglXfbVsDecompose(mode, (uint32_t)count, order);
+        if (!expanded_records) {
+            mglXfbVsDecompose(mode, (uint32_t)count, order);
+        }
         const uint32_t perInstance = primsPerInstance * vpp;
         for (uint32_t r = 0u; r < recordsWritten; r++) {
-            const uint32_t drawIdx = order[r % perInstance];
-            const uint32_t recordIdx = draw_to_record ? draw_to_record[drawIdx] : drawIdx;
+            const uint32_t recordIdx = expanded_records
+                ? expanded_records[r % perInstance]
+                : (draw_to_record ? draw_to_record[order[r % perInstance]]
+                                  : order[r % perInstance]);
             const uint64_t src =
                 (uint64_t)(r / perInstance) * (uint64_t)capture_pitch +
                 (uint64_t)recordIdx;
@@ -796,7 +810,8 @@ extern "C" int mglXfbRunVsOnlyDraw(GLMContext ctx, GLenum mode, GLint first,
     ops->flush_command_buffer(ops->renderer, 1);
     return mglXfbFinishVsOnlyCapture(ctx, mode, count, instanceCount, &plan,
                                      capture, captureOffset, (uint32_t)count,
-                                     nullptr, ops->buffer_contents,
+                                     nullptr, nullptr, 0u,
+                                     ops->buffer_contents,
                                      ops->dispatch_error);
 }
 
@@ -835,6 +850,18 @@ extern "C" int mglXfbRunVsOnlyDrawElements(GLMContext ctx, GLenum mode,
     const uint8_t *indexBytes = (const uint8_t *)ops->buffer_contents(index_mtl);
     if (!indexBytes) return 0;
     indexBytes += index_offset;
+    const bool restartFixed = ctx->caps.primitive_restart_fixed_index != 0;
+    const bool restartCustom = ctx->caps.primitive_restart != 0;
+    const bool restartEnabled = restartFixed || restartCustom;
+    uint32_t restartIndex = 0u;
+    if (restartFixed) {
+        if (indexType == GL_UNSIGNED_BYTE) restartIndex = 0xFFu;
+        else if (indexType == GL_UNSIGNED_SHORT) restartIndex = 0xFFFFu;
+        else restartIndex = 0xFFFFFFFFu;
+    } else if (restartCustom) {
+        restartIndex = ctx->state.var.primitive_restart_index;
+    }
+
     uint32_t *draw_to_record = (uint32_t *)malloc((size_t)count * sizeof(uint32_t));
     if (!draw_to_record) {
         if (ops->dispatch_error) {
@@ -844,11 +871,18 @@ extern "C" int mglXfbRunVsOnlyDrawElements(GLMContext ctx, GLenum mode,
         return 1;
     }
     uint32_t maxIndex = 0u;
+    bool sawAnyVertex = false;
+    bool sawRestart = false;
     for (GLsizei i = 0; i < count; i++) {
         uint32_t idx = 0u;
         if (!mglXfbReadDrawIndex(indexBytes, indexType, (uint32_t)i, &idx)) {
             free(draw_to_record);
             return 0;
+        }
+        if (restartEnabled && idx == restartIndex) {
+            sawRestart = true;
+            draw_to_record[i] = UINT32_MAX;
+            continue;
         }
         const int64_t attrib = (int64_t)idx + (int64_t)baseVertex;
         if (attrib < 0) {
@@ -856,8 +890,64 @@ extern "C" int mglXfbRunVsOnlyDrawElements(GLMContext ctx, GLenum mode,
             return 0;
         }
         draw_to_record[i] = (uint32_t)attrib;
-        if ((uint32_t)attrib > maxIndex) maxIndex = (uint32_t)attrib;
+        if (!sawAnyVertex || (uint32_t)attrib > maxIndex) {
+            maxIndex = (uint32_t)attrib;
+            sawAnyVertex = true;
+        }
     }
+
+    if (sawRestart) {
+        const uint32_t vpp = mglXfbVerticesPerPrimitive(
+            mglContextTransformFeedback(ctx)->primitive_mode);
+        std::vector<uint32_t> expanded;
+        uint32_t totalPrims = 0u;
+        GLsizei runStart = 0;
+        while (runStart < count) {
+            while (runStart < count && draw_to_record[runStart] == UINT32_MAX)
+                runStart++;
+            GLsizei runEnd = runStart;
+            while (runEnd < count && draw_to_record[runEnd] != UINT32_MAX)
+                runEnd++;
+            const uint32_t runLen = (uint32_t)(runEnd - runStart);
+            if (runLen > 0u) {
+                const uint32_t runPrims = mglXfbVsDecompose(mode, runLen, nullptr);
+                if (runPrims > 0u) {
+                    std::vector<uint32_t> runOrder((size_t)runPrims * vpp);
+                    mglXfbVsDecompose(mode, runLen, runOrder.data());
+                    for (uint32_t k = 0u; k < runPrims * vpp; k++) {
+                        expanded.push_back(draw_to_record[runStart + runOrder[k]]);
+                    }
+                    totalPrims += runPrims;
+                }
+            }
+            runStart = runEnd;
+        }
+        if (totalPrims == 0u || !sawAnyVertex) {
+            free(draw_to_record);
+            return 1;
+        }
+        uint64_t captureOffset = 0u;
+        void *capture = (baseVertex == 0 && ops->capture_vs_positions)
+            ? ops->capture_vs_positions(
+                ops->renderer, ctx, 0, (GLsizei)(maxIndex + 1u),
+                instanceCount, baseInstance, &captureOffset)
+            : ops->capture_vs_indexed(
+                ops->renderer, ctx, index_mtl, indexType, index_offset, count,
+                baseVertex, instanceCount, baseInstance, maxIndex, &captureOffset);
+        if (!capture) {
+            free(draw_to_record);
+            return 0;
+        }
+        ops->mark_cb_has_work(ops->renderer);
+        ops->flush_command_buffer(ops->renderer, 1);
+        const int result = mglXfbFinishVsOnlyCapture(
+            ctx, mode, count, instanceCount, &plan, capture, captureOffset,
+            maxIndex + 1u, nullptr, expanded.data(), totalPrims,
+            ops->buffer_contents, ops->dispatch_error);
+        free(draw_to_record);
+        return result;
+    }
+
     uint64_t captureOffset = 0u;
     void *capture = ops->capture_vs_indexed(
         ops->renderer, ctx, index_mtl, indexType, index_offset, count,
@@ -870,7 +960,7 @@ extern "C" int mglXfbRunVsOnlyDrawElements(GLMContext ctx, GLenum mode,
     ops->flush_command_buffer(ops->renderer, 1);
     const int result = mglXfbFinishVsOnlyCapture(
         ctx, mode, count, instanceCount, &plan, capture, captureOffset,
-        maxIndex + 1u, draw_to_record, ops->buffer_contents,
+        maxIndex + 1u, draw_to_record, nullptr, 0u, ops->buffer_contents,
         ops->dispatch_error);
     free(draw_to_record);
     return result;

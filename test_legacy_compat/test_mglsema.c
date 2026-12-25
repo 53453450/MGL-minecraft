@@ -2035,6 +2035,19 @@ static void test_batch2_sema(void)
                        "void main() { float v = imageAtomicAdd(img, ivec2(0), 0.5); o = vec4(v); }\n",
                        MGL_STAGE_FRAGMENT),
           "r32f imageAtomicAdd rejected");
+    CHECK(try_compile("#version 460 core\n"
+                      "layout(xfb_buffer=0, xfb_offset=8, xfb_stride=16) out float a;\n"
+                      "layout(xfb_buffer=0, xfb_offset=0) out float b;\n"
+                      "void main() { gl_Position = vec4(0.0); a = 1.0; b = 2.0; }\n",
+                      MGL_STAGE_VERTEX),
+          "xfb_offset/xfb_buffer/xfb_stride vertex outputs typecheck");
+    CHECK(try_compile("#version 460 core\n"
+                      "layout(triangles) in;\n"
+                      "layout(points, max_vertices=1) out;\n"
+                      "layout(stream=1) out gl_PerVertex { vec4 gl_Position; };\n"
+                      "void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); EmitStreamVertex(1); EndStreamPrimitive(1); }\n",
+                      MGL_STAGE_GEOMETRY),
+          "GS stream=1 gl_PerVertex output typechecks");
 }
 
 int main(void)
