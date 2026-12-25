@@ -217,6 +217,8 @@ typedef struct MGLColorAttachmentDesc {
     uint32_t      gl_format;
     uint8_t       srgb;
     uint8_t       layered;
+    /* pad[0]: bit 0 = StoreActionDontCare, bit 1 = LoadActionDontCare.
+     * pad[1]: bit 0 = emulated MSAA, bit 1 = force linear view. */
     uint8_t       pad[2];
 } MGLColorAttachmentDesc;
 

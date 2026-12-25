@@ -180,6 +180,9 @@ int mglRecPushGenerateMipmap(MGLRecorder *rec, MGLResourceId tex_id);
 
 int mglRecPushMemoryBarrier(MGLRecorder *rec, bool texture_only, uint32_t scope_bits);
 
+int mglRecPushInvalidateFramebuffer(MGLRecorder *rec,
+                                    const MGLPayloadInvalidate *inv_payload);
+
 int mglRecPushBlitFramebuffer(MGLRecorder *rec,
                               MGLFrontendState *fe,
                               MGLResourceId src_tex,

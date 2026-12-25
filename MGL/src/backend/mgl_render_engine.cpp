@@ -2745,10 +2745,14 @@ void* engBeginRenderPassFB(void* user,
                 att->setClearColor(MTL::ClearColor::Make(
                     clear_data->color[0][0], clear_data->color[0][1],
                     clear_data->color[0][2], clear_data->color[0][3]));
+            } else if ((fb->color[0].pad[0] & 2u) != 0u) {
+                att->setLoadAction(MTL::LoadActionDontCare);
             } else {
                 att->setLoadAction(MTL::LoadActionLoad);
             }
-            att->setStoreAction(MTL::StoreActionStore);
+            att->setStoreAction((fb->color[0].pad[0] & 1u)
+                                    ? MTL::StoreActionDontCare
+                                    : MTL::StoreActionStore);
             has_any_attachment = true;
         }
         if (def_d && !omit_def_d) {
@@ -2757,10 +2761,14 @@ void* engBeginRenderPassFB(void* user,
             if (clr_mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) {
                 datt->setLoadAction(MTL::LoadActionClear);
                 datt->setClearDepth(clear_data->depth);
+            } else if ((fb->depth.pad[0] & 2u) != 0u) {
+                datt->setLoadAction(MTL::LoadActionDontCare);
             } else {
                 datt->setLoadAction(MTL::LoadActionLoad);
             }
-            datt->setStoreAction(MTL::StoreActionStore);
+            datt->setStoreAction((fb->depth.pad[0] & 1u)
+                                     ? MTL::StoreActionDontCare
+                                     : MTL::StoreActionStore);
             has_any_attachment = true;
         }
         if (def_s && !omit_def_s) {
@@ -2769,10 +2777,14 @@ void* engBeginRenderPassFB(void* user,
             if (clr_mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) {
                 satt->setLoadAction(MTL::LoadActionClear);
                 satt->setClearStencil(clear_data->stencil);
+            } else if ((fb->stencil.pad[0] & 2u) != 0u) {
+                satt->setLoadAction(MTL::LoadActionDontCare);
             } else {
                 satt->setLoadAction(MTL::LoadActionLoad);
             }
-            satt->setStoreAction(MTL::StoreActionStore);
+            satt->setStoreAction((fb->stencil.pad[0] & 1u)
+                                     ? MTL::StoreActionDontCare
+                                     : MTL::StoreActionStore);
             has_any_attachment = true;
         }
         EngineVisibilityBind vis;
@@ -2814,6 +2826,8 @@ void* engBeginRenderPassFB(void* user,
             (clear_data->color_buf_mask & (1u << att_idx))) {
             att->setLoadAction(MTL::LoadActionClear);
             att->setClearColor(engClearColorFromPayload(clear_data, static_cast<uint32_t>(att_idx)));
+        } else if ((fb->color[att_idx].pad[0] & 2u) != 0u) {
+            att->setLoadAction(MTL::LoadActionDontCare);
         } else {
             att->setLoadAction(MTL::LoadActionLoad);
         }
@@ -2841,6 +2855,8 @@ void* engBeginRenderPassFB(void* user,
             if (clr_mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) {
                 datt->setLoadAction(MTL::LoadActionClear);
                 datt->setClearDepth(clear_data->depth);
+            } else if ((fb->depth.pad[0] & 2u) != 0u) {
+                datt->setLoadAction(MTL::LoadActionDontCare);
             } else {
                 datt->setLoadAction(MTL::LoadActionLoad);
             }
@@ -2867,6 +2883,8 @@ void* engBeginRenderPassFB(void* user,
             if (clr_mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) {
                 satt->setLoadAction(MTL::LoadActionClear);
                 satt->setClearStencil(clear_data->stencil);
+            } else if ((fb->stencil.pad[0] & 2u) != 0u) {
+                satt->setLoadAction(MTL::LoadActionDontCare);
             } else {
                 satt->setLoadAction(MTL::LoadActionLoad);
             }
@@ -6341,6 +6359,29 @@ extern "C" int mglRenderTexturesAliasUnderlying(const void* mtl_tex_a,
     return engTexturesAliasUnderlying(mtl_tex_a, mtl_tex_b);
 }
 
+extern "C" int mglRenderGetTextureDims(const void* mtl_tex,
+                                       uint32_t level,
+                                       uint32_t* out_w,
+                                       uint32_t* out_h,
+                                       uint32_t* out_samples) {
+    if (out_w) *out_w = 0u;
+    if (out_h) *out_h = 0u;
+    if (out_samples) *out_samples = 1u;
+    if (!mtl_tex) return 0;
+    const auto* tex = static_cast<const MTL::Texture*>(mtl_tex);
+    uint32_t w = static_cast<uint32_t>(tex->width());
+    uint32_t h = static_cast<uint32_t>(tex->height());
+    if (level > 0u) {
+        w = (w >> level) ? (w >> level) : 1u;
+        h = (h >> level) ? (h >> level) : 1u;
+    }
+    const uint32_t s = static_cast<uint32_t>(tex->sampleCount());
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+    if (out_samples) *out_samples = s > 0u ? s : 1u;
+    return 1;
+}
+
 extern "C" uint32_t mglRenderFeedbackSnapshotCreateBatch(void* command_buffer,
                                                          void* const* mtl_src_texs,
                                                          void** out_snap_texs,
@@ -6433,6 +6474,18 @@ extern "C" void mglRenderPostDepthSnapshotEnd(void* depth_snap, void* stencil_sn
 extern "C" int mglRenderTexturesAliasUnderlying(const void* mtl_tex_a,
                                                 const void* mtl_tex_b) {
     return (mtl_tex_a && mtl_tex_a == mtl_tex_b) ? 1 : 0;
+}
+
+extern "C" int mglRenderGetTextureDims(const void* mtl_tex,
+                                       uint32_t level,
+                                       uint32_t* out_w,
+                                       uint32_t* out_h,
+                                       uint32_t* out_samples) {
+    (void)mtl_tex; (void)level;
+    if (out_w) *out_w = 0u;
+    if (out_h) *out_h = 0u;
+    if (out_samples) *out_samples = 1u;
+    return 0;
 }
 
 extern "C" uint32_t mglRenderFeedbackSnapshotCreateBatch(void* command_buffer,

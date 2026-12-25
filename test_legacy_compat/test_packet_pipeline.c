@@ -736,6 +736,352 @@ const void *test_ro_rw_block_lookup(const void *store, MGLBlockKind kind, MGLBlo
     return NULL;
 }
 
+/* Override weak stub in test_executor_stubs.c for TBDR dimension-batching tests. */
+typedef struct FakeTexTag {
+    uint32_t w;
+    uint32_t h;
+    uint32_t samples;
+} FakeTexTag;
+
+int mglRenderGetTextureDims(const void *mtl_tex,
+                            uint32_t level,
+                            uint32_t *out_w,
+                            uint32_t *out_h,
+                            uint32_t *out_samples) {
+    (void)level;
+    if (!mtl_tex) return 0;
+    const FakeTexTag *t = (const FakeTexTag *)mtl_tex;
+    if (t->w == 0u || t->h == 0u) return 0;
+    if (out_w) *out_w = t->w;
+    if (out_h) *out_h = t->h;
+    if (out_samples) *out_samples = t->samples ? t->samples : 1u;
+    return 1;
+}
+
+typedef struct RecordedPassFB {
+    MGLBlockFramebuffer fb;
+    bool has_clear;
+    MGLPayloadClear clr;
+} RecordedPassFB;
+
+static RecordedPassFB g_recorded_passes[16];
+static uint32_t g_recorded_pass_count = 0u;
+
+static void *test_record_begin_render_fb_cb(void *user,
+                                            void *mtl_cb,
+                                            const MGLBlockFramebuffer *fb,
+                                            bool has_clear,
+                                            const MGLPayloadClear *clear_data) {
+    (void)user;
+    (void)mtl_cb;
+    if (g_recorded_pass_count < 16u && fb) {
+        RecordedPassFB *dst = &g_recorded_passes[g_recorded_pass_count++];
+        dst->fb = *fb;
+        dst->has_clear = has_clear;
+        if (clear_data) dst->clr = *clear_data;
+        else memset(&dst->clr, 0, sizeof(dst->clr));
+    }
+    return &dummy_enc_tag;
+}
+
+typedef struct TbdrBlockStore {
+    MGLBlockFramebuffer fbs[8];
+    MGLBlockDepthStencil ds;
+} TbdrBlockStore;
+
+static const void *tbdr_block_lookup(const void *store, MGLBlockKind kind, MGLBlockId id) {
+    const TbdrBlockStore *s = (const TbdrBlockStore *)store;
+    if (!s) return NULL;
+    if (kind == MGL_BLK_FRAMEBUFFER && id >= 1u && id <= 8u) {
+        return &s->fbs[id - 1u];
+    }
+    if (kind == MGL_BLK_DEPTH_STENCIL && id == 1u) {
+        return &s->ds;
+    }
+    return NULL;
+}
+
+static MGLBlockFramebuffer make_offscreen_fb(MGLResourceId color_id,
+                                             MGLResourceId depth_id,
+                                             MGLResourceId stencil_id,
+                                             uint32_t w, uint32_t h) {
+    MGLBlockFramebuffer fb;
+    memset(&fb, 0, sizeof(fb));
+    for (uint32_t i = 0; i < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++i) {
+        fb.color[i].texture_id = MGL_RESOURCE_ID_INVALID;
+        fb.draw_buffers[i] = 0xFFu;
+    }
+    fb.depth.texture_id = MGL_RESOURCE_ID_INVALID;
+    fb.stencil.texture_id = MGL_RESOURCE_ID_INVALID;
+    fb.width = w;
+    fb.height = h;
+    fb.samples = 1u;
+    if (color_id != MGL_RESOURCE_ID_INVALID) {
+        fb.color_attachment_mask = 1u;
+        fb.draw_buffer_count = 1u;
+        fb.draw_buffers[0] = 0u;
+        fb.color[0].texture_id = color_id;
+    }
+    if (depth_id != MGL_RESOURCE_ID_INVALID) {
+        fb.depth.texture_id = depth_id;
+    }
+    if (stencil_id != MGL_RESOURCE_ID_INVALID) {
+        fb.stencil.texture_id = stencil_id;
+    }
+    return fb;
+}
+
+static void test_tbdr_clear_batch_invalidate_and_default_ds(void) {
+    MGLResourceTable *rt = mglResourceTableCreate(32);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+
+    FakeTexTag tex_tags[6] = {
+        {256, 256, 1}, {256, 256, 1}, {256, 256, 1}, {256, 256, 1},
+        {128, 128, 1}, /* mismatched dimension */
+        {256, 256, 1}, /* depth texture */
+    };
+    MGLResourceId tids[6];
+    for (int i = 0; i < 6; ++i) {
+        tids[i] = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[i], 65536, false);
+    }
+    int fake_ring = 77;
+    MGLResourceId ring_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &fake_ring, 4096, true);
+
+    MGLExecutorHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.resolve_pso = resolve_pso_cb;
+    hooks.resolve_ds = resolve_ds_cb;
+    hooks.begin_render_pass_fb = test_record_begin_render_fb_cb;
+    hooks.begin_blit_pass = test_begin_blit_cb;
+    hooks.blit_update_texture = test_blit_update_tex_cb;
+    hooks.blit_framebuffer = test_blit_fb_cb;
+
+    MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+    assert(exec != NULL);
+
+    TbdrBlockStore store;
+    memset(&store, 0, sizeof(store));
+    for (int i = 0; i < 4; ++i) {
+        store.fbs[i] = make_offscreen_fb(tids[i], MGL_RESOURCE_ID_INVALID, MGL_RESOURCE_ID_INVALID, 256, 256);
+    }
+    store.fbs[4] = make_offscreen_fb(tids[4], MGL_RESOURCE_ID_INVALID, MGL_RESOURCE_ID_INVALID, 128, 128);
+    store.fbs[5] = make_offscreen_fb(tids[0], tids[5], MGL_RESOURCE_ID_INVALID, 256, 256);
+    /* Default FBO (id=7, index=6) */
+    memset(&store.fbs[6], 0, sizeof(store.fbs[6]));
+    store.fbs[6].is_default_fbo = 1u;
+    store.fbs[6].width = 256;
+    store.fbs[6].height = 256;
+    store.fbs[6].samples = 1u;
+    store.fbs[6].color_attachment_mask = 1u;
+    store.fbs[6].draw_buffer_count = 1u;
+    store.fbs[6].draw_buffers[0] = 0u;
+    /* Depth/stencil enabled DS block */
+    store.ds.depth_test_enable = 1u;
+    store.ds.depth_write_enable = 1u;
+    store.ds.depth_func = 0x0201u; /* GL_LESS */
+    store.ds.stencil_test_enable = 1u;
+
+    int dummy_cb = 1;
+
+    /* 1. Four same-dimension deferred color clears batch into 1 pass (mask=0xFu),
+     *    and a 5th mismatched-dimension clear splits into a 2nd pass. */
+    {
+        uint8_t payload[512];
+        memset(payload, 0, sizeof(payload));
+        MGLPayloadClear clr;
+        memset(&clr, 0, sizeof(clr));
+        clr.clear_mask = 0x4000u;
+        clr.color_buf_mask = 1u;
+        clr.color_write_mask[0] = 0xFu;
+        clr.color[0][0] = 0.25f;
+        clr.color[0][3] = 1.0f;
+        memcpy(payload, &clr, sizeof(clr));
+
+        MGLPacket pkts[5];
+        memset(pkts, 0, sizeof(pkts));
+        for (int i = 0; i < 5; ++i) {
+            pkts[i].kind = MGL_PKT_CLEAR;
+            pkts[i].sv.blk[MGL_BLK_FRAMEBUFFER] = (MGLBlockId)(i + 1);
+            pkts[i].payload_offset = 0u;
+        }
+
+        g_recorded_pass_count = 0u;
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 5, payload, sizeof(payload),
+                                         tbdr_block_lookup, &store) == 0);
+        mglExecutorFlushPendingClears(exec);
+        mglExecutorEndCommandBuffer(exec);
+
+        assert(g_recorded_pass_count == 2u);
+        assert(g_recorded_passes[0].has_clear);
+        assert(g_recorded_passes[0].fb.color_attachment_mask == 0xFu);
+        assert(g_recorded_passes[0].fb.width == 256u && g_recorded_passes[0].fb.height == 256u);
+        assert(g_recorded_passes[1].has_clear);
+        assert(g_recorded_passes[1].fb.color_attachment_mask == 0x1u);
+        assert(g_recorded_passes[1].fb.width == 128u && g_recorded_passes[1].fb.height == 128u);
+    }
+
+    /* 2a. MGL_PKT_INVALIDATE sets StoreActionDontCare (bit 0) on preceding pass
+     *     and LoadActionDontCare (bit 1) on following pass. */
+    {
+        uint8_t payload[512];
+        memset(payload, 0, sizeof(payload));
+        MGLPayloadInvalidate inv;
+        memset(&inv, 0, sizeof(inv));
+        inv.color_mask = 1u;
+        inv.color[0].tex_id = tids[0];
+        inv.depth_invalidate = 1u;
+        inv.depth.tex_id = tids[5];
+        memcpy(payload, &inv, sizeof(inv));
+
+        MGLPacket pkts[4];
+        memset(pkts, 0, sizeof(pkts));
+        pkts[0].kind = MGL_PKT_DRAW;
+        pkts[0].prim_mode = 0x0004u;
+        pkts[0].u.draw.count = 3;
+        pkts[0].u.draw.instances = 1;
+        pkts[0].sv.blk[MGL_BLK_FRAMEBUFFER] = 6u; /* tids[0] + depth tids[5] */
+        pkts[0].sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u;
+
+        pkts[1].kind = MGL_PKT_INVALIDATE;
+        pkts[1].payload_offset = 0u;
+
+        pkts[2].kind = MGL_PKT_DRAW;
+        pkts[2].prim_mode = 0x0004u;
+        pkts[2].u.draw.count = 3;
+        pkts[2].u.draw.instances = 1;
+        pkts[2].sv.blk[MGL_BLK_FRAMEBUFFER] = 2u; /* distinct FBO (tids[1]) forces pass split */
+
+        pkts[3] = pkts[0];
+
+        g_recorded_pass_count = 0u;
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 4, payload, sizeof(payload),
+                                         tbdr_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+
+        assert(g_recorded_pass_count == 3u);
+        assert((g_recorded_passes[0].fb.color[0].pad[0] & 1u) != 0u);
+        assert((g_recorded_passes[0].fb.depth.pad[0] & 1u) != 0u);
+        assert((g_recorded_passes[2].fb.color[0].pad[0] & 2u) != 0u);
+        assert((g_recorded_passes[2].fb.depth.pad[0] & 2u) != 0u);
+    }
+
+    /* 2b. Intervening MGL_PKT_UPDATE_TEXTURE after INVALIDATE clears LoadActionDontCare. */
+    {
+        uint8_t payload[512];
+        memset(payload, 0, sizeof(payload));
+        MGLPayloadInvalidate inv;
+        memset(&inv, 0, sizeof(inv));
+        inv.color_mask = 1u;
+        inv.color[0].tex_id = tids[0];
+        memcpy(payload, &inv, sizeof(inv));
+
+        MGLPayloadUpdateTex ut;
+        memset(&ut, 0, sizeof(ut));
+        ut.dst_tex = tids[0];
+        ut.src_ring_buf = ring_id;
+        ut.width = 16;
+        ut.height = 16;
+        ut.depth = 1;
+        ut.bytes_per_row = 64;
+        uint32_t ut_off = 256u;
+        memcpy(payload + ut_off, &ut, sizeof(ut));
+
+        MGLPacket pkts[3];
+        memset(pkts, 0, sizeof(pkts));
+        pkts[0].kind = MGL_PKT_INVALIDATE;
+        pkts[0].payload_offset = 0u;
+
+        pkts[1].kind = MGL_PKT_UPDATE_TEXTURE;
+        pkts[1].payload_offset = ut_off;
+
+        pkts[2].kind = MGL_PKT_DRAW;
+        pkts[2].prim_mode = 0x0004u;
+        pkts[2].u.draw.count = 3;
+        pkts[2].u.draw.instances = 1;
+        pkts[2].sv.blk[MGL_BLK_FRAMEBUFFER] = 1u; /* tids[0] */
+
+        g_recorded_pass_count = 0u;
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 3, payload, sizeof(payload),
+                                         tbdr_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+
+        assert(g_recorded_pass_count == 1u);
+        assert((g_recorded_passes[0].fb.color[0].pad[0] & 2u) == 0u);
+    }
+
+    /* 3a. Default FBO depth/stencil before MGL_PKT_PRESENT gets StoreActionDontCare (bit 0). */
+    {
+        MGLPacket pkts[2];
+        memset(pkts, 0, sizeof(pkts));
+        pkts[0].kind = MGL_PKT_DRAW;
+        pkts[0].prim_mode = 0x0004u;
+        pkts[0].u.draw.count = 3;
+        pkts[0].u.draw.instances = 1;
+        pkts[0].sv.blk[MGL_BLK_FRAMEBUFFER] = 7u; /* default FBO */
+        pkts[0].sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u;
+
+        pkts[1].kind = MGL_PKT_PRESENT;
+
+        g_recorded_pass_count = 0u;
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 2, NULL, 0,
+                                         tbdr_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+
+        assert(g_recorded_pass_count == 1u);
+        assert((g_recorded_passes[0].fb.depth.pad[0] & 1u) != 0u);
+        assert((g_recorded_passes[0].fb.stencil.pad[0] & 1u) != 0u);
+        assert((g_recorded_passes[0].fb.color[0].pad[0] & 1u) == 0u);
+    }
+
+    /* 3b. Default FBO depth read by BLIT_FRAMEBUFFER (MGL_BLIT_FLAG_SRC_DEFAULT)
+     *     before PRESENT preserves StoreActionStore ((pad[0] & 1u) == 0u). */
+    {
+        uint8_t payload[512];
+        memset(payload, 0, sizeof(payload));
+        MGLPayloadBlit bl;
+        memset(&bl, 0, sizeof(bl));
+        bl.src_x1 = 256; bl.src_y1 = 256;
+        bl.dst_x1 = 256; bl.dst_y1 = 256;
+        bl.mask = 0x0100u; /* GL_DEPTH_BUFFER_BIT */
+        bl.flags = MGL_BLIT_FLAG_SRC_DEFAULT;
+        bl.depth_dst.tex_id = tids[5];
+        memcpy(payload, &bl, sizeof(bl));
+
+        MGLPacket pkts[3];
+        memset(pkts, 0, sizeof(pkts));
+        pkts[0].kind = MGL_PKT_DRAW;
+        pkts[0].prim_mode = 0x0004u;
+        pkts[0].u.draw.count = 3;
+        pkts[0].u.draw.instances = 1;
+        pkts[0].sv.blk[MGL_BLK_FRAMEBUFFER] = 7u; /* default FBO */
+        pkts[0].sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u;
+
+        pkts[1].kind = MGL_PKT_BLIT_FRAMEBUFFER;
+        pkts[1].payload_offset = 0u;
+        pkts[1].u.copy_buf.dst = tids[5];
+
+        pkts[2].kind = MGL_PKT_PRESENT;
+
+        g_recorded_pass_count = 0u;
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 3, payload, sizeof(payload),
+                                         tbdr_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+
+        assert(g_recorded_pass_count == 1u);
+        assert((g_recorded_passes[0].fb.depth.pad[0] & 1u) == 0u);
+    }
+
+    mglExecutorDestroy(exec);
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] tbdr_clear_batch_invalidate_and_default_ds\n");
+}
+
 int main(void) {
     printf("=== test_packet_pipeline ===\n");
     test_memory_pool();
@@ -744,6 +1090,7 @@ int main(void) {
     test_extended_packets();
     test_null_buffer_guards_and_dispatch_gz();
     test_render_barrier_splits_and_ro_storage();
+    test_tbdr_clear_batch_invalidate_and_default_ds();
     printf("ALL PACKET PIPELINE TESTS PASSED.\n");
     return 0;
 }

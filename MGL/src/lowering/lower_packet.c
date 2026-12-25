@@ -364,6 +364,11 @@ int mglLowerPacket(const MGLPacket *pkt,
             : (pkt->u.resource.arg0 ? pkt->u.resource.arg0 : 3u /* buffers + textures */);
         out_ops->count = 1u;
         return 0;
+    case MGL_PKT_INVALIDATE:
+        op->kind = MGL_OP_INVALIDATE_FB;
+        op->payload_offset = pkt->payload_offset;
+        out_ops->count = 1u;
+        return 0;
     case MGL_PKT_BLIT_FRAMEBUFFER:
         op->kind = MGL_OP_BLIT_FRAMEBUFFER;
         op->arg0 = pkt->u.copy_buf.src;

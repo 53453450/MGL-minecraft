@@ -2118,6 +2118,154 @@ static int test_p0_2_cow_pool_metal_counter_balance(void)
     return 0;
 }
 
+static GLuint build_vs_fs_program(const char *vs_src, const char *fs_src, const char *label)
+{
+    GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_src);
+    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_src);
+    if (!vs || !fs) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        fprintf(stderr, "FAIL: %s shader compile\n", label);
+        return 0;
+    }
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, vs);
+    glAttachShader(prog, fs);
+    glLinkProgram(prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint ok = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[1024];
+        glGetProgramInfoLog(prog, sizeof(log), NULL, log);
+        fprintf(stderr, "FAIL: %s program link: %s\n", label, log);
+        glDeleteProgram(prog);
+        return 0;
+    }
+    return prog;
+}
+
+static int test_tbdr_invalidate_and_batched_clears(void)
+{
+    static const char *kVS =
+        "#version 330 core\n"
+        "layout(location = 0) in vec2 aPos;\n"
+        "void main() { gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+    static const char *kFS =
+        "#version 330 core\n"
+        "layout(location = 0) out vec4 o0;\n"
+        "layout(location = 1) out vec4 o1;\n"
+        "uniform vec4 uC0;\n"
+        "uniform vec4 uC1;\n"
+        "void main() { o0 = uC0; o1 = uC1; }\n";
+
+    GLuint prog = build_vs_fs_program(kVS, kFS, "tbdr_mrt");
+    if (!prog) return 1;
+
+    GLuint ctex[2] = {0, 0}, dtex = 0, fbo = 0;
+    glGenTextures(2, ctex);
+    for (int i = 0; i < 2; ++i) {
+        glBindTexture(GL_TEXTURE_2D, ctex[i]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 32, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    }
+    glGenTextures(1, &dtex);
+    glBindTexture(GL_TEXTURE_2D, dtex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, 32, 32, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ctex[0], 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, ctex[1], 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, dtex, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        fprintf(stderr, "FAIL: tbdr FBO incomplete\n");
+        return 1;
+    }
+
+    glViewport(0, 0, 32, 32);
+    /* Separate clears per attachment (deferred & batched into one pass). */
+    GLenum b0 = GL_COLOR_ATTACHMENT0, b1 = GL_COLOR_ATTACHMENT1;
+    glDrawBuffers(1, &b0);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawBuffers(1, &b1);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    GLenum both[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    glDrawBuffers(2, both);
+
+    static const float tri[6] = {-1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f};
+    GLuint vao = 0, vbo = 0;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(tri), tri, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), NULL);
+
+    /* Draw pass 1, read back both attachments. */
+    glFinish();
+    uint8_t px0[4] = {0}, px1[4] = {0};
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    glReadPixels(16, 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px0);
+    glReadBuffer(GL_COLOR_ATTACHMENT1);
+    glReadPixels(16, 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px1);
+    if (px0[0] < 245 || px0[1] > 10 || px0[2] > 10 ||
+        px1[0] > 10 || px1[1] > 10 || px1[2] < 245) {
+        fprintf(stderr, "FAIL: tbdr batched clears got c0=(%u,%u,%u,%u) c1=(%u,%u,%u,%u)\n",
+                px0[0], px0[1], px0[2], px0[3], px1[0], px1[1], px1[2], px1[3]);
+        return 1;
+    }
+
+    /* Invalidate offscreen color0 + color1 + depth, then overwrite via fullscreen draw. */
+    GLenum inv_off[3] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_DEPTH_ATTACHMENT};
+    glInvalidateFramebuffer(GL_FRAMEBUFFER, 3, inv_off);
+    glUseProgram(prog);
+    glUniform4f(glGetUniformLocation(prog, "uC0"), 0.0f, 1.0f, 0.0f, 1.0f);
+    glUniform4f(glGetUniformLocation(prog, "uC1"), 1.0f, 1.0f, 0.0f, 1.0f);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glFinish();
+
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    glReadPixels(16, 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px0);
+    glReadBuffer(GL_COLOR_ATTACHMENT1);
+    glReadPixels(16, 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px1);
+    if (px0[0] > 10 || px0[1] < 245 || px0[2] > 10 ||
+        px1[0] < 245 || px1[1] < 245 || px1[2] > 10) {
+        fprintf(stderr, "FAIL: tbdr post-invalidate draw got c0=(%u,%u,%u,%u) c1=(%u,%u,%u,%u)\n",
+                px0[0], px0[1], px0[2], px0[3], px1[0], px1[1], px1[2], px1[3]);
+        return 1;
+    }
+
+    /* Also exercise glInvalidateFramebuffer on the default FBO without error. */
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    GLenum inv_def[2] = {GL_DEPTH, GL_STENCIL};
+    glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, inv_def);
+    glFinish();
+
+    GLenum err = glGetError();
+    if (err != GL_NO_ERROR) {
+        fprintf(stderr, "FAIL: tbdr_invalidate_and_batched_clears GL error 0x%x\n", (unsigned)err);
+        return 1;
+    }
+
+    glDeleteVertexArrays(1, &vao);
+    glDeleteBuffers(1, &vbo);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(2, ctex);
+    glDeleteTextures(1, &dtex);
+    glDeleteProgram(prog);
+    printf("  [PASS] tbdr_invalidate_and_batched_clears\n");
+    return 0;
+}
+
 int main(void)
 {
     setenv("MGL_PERF_SUMMARY", "1", 0);
@@ -2272,6 +2420,9 @@ int main(void)
         return 1;
     }
     if (test_p0_2_cow_pool_metal_counter_balance() != 0) {
+        return 1;
+    }
+    if (test_tbdr_invalidate_and_batched_clears() != 0) {
         return 1;
     }
 

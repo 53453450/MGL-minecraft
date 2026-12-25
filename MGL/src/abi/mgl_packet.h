@@ -244,6 +244,23 @@ typedef struct MGLPayloadCopyImage {
     uint16_t      flags; /* MGL_COPY_IMAGE_FLAG_* */
 } MGLPayloadCopyImage;
 
+typedef struct MGLInvalidateAttachment {
+    MGLResourceId tex_id;
+    uint32_t      level;
+    uint32_t      layer;
+} MGLInvalidateAttachment;
+
+typedef struct MGLPayloadInvalidate {
+    uint32_t                is_default_fbo;
+    uint32_t                color_mask;
+    uint8_t                 depth_invalidate;
+    uint8_t                 stencil_invalidate;
+    uint16_t                reserved;
+    MGLInvalidateAttachment color[8];
+    MGLInvalidateAttachment depth;
+    MGLInvalidateAttachment stencil;
+} MGLPayloadInvalidate;
+
 typedef struct MGLPayloadResourceCreate {
     MGLResourceId res_id;
     uint32_t      res_kind;

@@ -3794,38 +3794,116 @@ static void mglRecordFramebufferInvalidateHints(GLMContext ctx,
                                                 GLsizei numAttachments,
                                                 const GLenum *attachments)
 {
-    if (!ctx || !fbo || numAttachments <= 0 || !attachments) {
+    if (!ctx || numAttachments <= 0 || !attachments) {
         return;
     }
-    if (ctx->pending_tex_clear.active) {
+    if (fbo && ctx->pending_tex_clear.active) {
         mglFlushPendingFBOClears(ctx, fbo);
     }
-    if (fbo->invalidated_epoch != ctx->tex_write_epoch) {
+    if (fbo && fbo->invalidated_epoch != ctx->tex_write_epoch) {
         fbo->invalidated_color_mask = 0u;
         fbo->invalidated_depth = 0u;
         fbo->invalidated_stencil = 0u;
     }
-    for (GLsizei i = 0; i < numAttachments; ++i) {
-        GLenum att = attachments[i];
-        if (att >= GL_COLOR_ATTACHMENT0 &&
-            att < (GLenum)(GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS)) {
-            GLuint idx = (GLuint)(att - GL_COLOR_ATTACHMENT0);
-            fbo->invalidated_color_mask |= (1u << idx);
-            fbo->color_attachments[idx].clear_bitmask &= ~GL_COLOR_BUFFER_BIT;
-        } else if (att == GL_DEPTH_ATTACHMENT) {
-            fbo->invalidated_depth = 1u;
-            fbo->depth.clear_bitmask &= ~GL_DEPTH_BUFFER_BIT;
-        } else if (att == GL_STENCIL_ATTACHMENT) {
-            fbo->invalidated_stencil = 1u;
-            fbo->stencil.clear_bitmask &= ~GL_STENCIL_BUFFER_BIT;
-        } else if (att == GL_DEPTH_STENCIL_ATTACHMENT) {
-            fbo->invalidated_depth = 1u;
-            fbo->invalidated_stencil = 1u;
-            fbo->depth.clear_bitmask &= ~GL_DEPTH_BUFFER_BIT;
-            fbo->stencil.clear_bitmask &= ~GL_STENCIL_BUFFER_BIT;
+    MGLPayloadInvalidate inv;
+    memset(&inv, 0, sizeof(inv));
+    bool any_inv = false;
+    if (!fbo || fbo->name == 0u) {
+        inv.is_default_fbo = 1u;
+        for (GLsizei i = 0; i < numAttachments; ++i) {
+            GLenum att = attachments[i];
+            if (att == GL_COLOR) {
+                inv.color_mask |= 1u;
+                any_inv = true;
+            } else if (att == GL_DEPTH) {
+                inv.depth_invalidate = 1u;
+                any_inv = true;
+            } else if (att == GL_STENCIL) {
+                inv.stencil_invalidate = 1u;
+                any_inv = true;
+            }
         }
+    } else {
+        for (GLsizei i = 0; i < numAttachments; ++i) {
+            GLenum att = attachments[i];
+            if (att >= GL_COLOR_ATTACHMENT0 &&
+                att < (GLenum)(GL_COLOR_ATTACHMENT0 + MAX_COLOR_ATTACHMENTS)) {
+                GLuint idx = (GLuint)(att - GL_COLOR_ATTACHMENT0);
+                fbo->invalidated_color_mask |= (1u << idx);
+                fbo->color_attachments[idx].clear_bitmask &= ~GL_COLOR_BUFFER_BIT;
+                if (idx < 8u) {
+                    Texture *t = mglAttachmentBackingTexture(&fbo->color_attachments[idx]);
+                    uint32_t rid = t ? mglRenderTextureResourceId(t) : 0u;
+                    if (rid != MGL_RESOURCE_ID_INVALID &&
+                        !(fbo->color_attachments[idx].textarget == GL_TEXTURE_3D ||
+                          (t && t->target == GL_TEXTURE_3D))) {
+                        inv.color_mask |= (1u << idx);
+                        inv.color[idx].tex_id = (MGLResourceId)rid;
+                        inv.color[idx].level = (uint32_t)fbo->color_attachments[idx].level;
+                        uint32_t layer = (uint32_t)fbo->color_attachments[idx].layer;
+                        if (fbo->color_attachments[idx].textarget >= GL_TEXTURE_CUBE_MAP_POSITIVE_X &&
+                            fbo->color_attachments[idx].textarget <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z) {
+                            layer = (uint32_t)(fbo->color_attachments[idx].textarget -
+                                               GL_TEXTURE_CUBE_MAP_POSITIVE_X);
+                        }
+                        inv.color[idx].layer = layer;
+                        any_inv = true;
+                    }
+                }
+            } else if (att == GL_DEPTH_ATTACHMENT) {
+                fbo->invalidated_depth = 1u;
+                fbo->depth.clear_bitmask &= ~GL_DEPTH_BUFFER_BIT;
+                Texture *t = mglAttachmentBackingTexture(&fbo->depth);
+                uint32_t rid = t ? mglRenderTextureResourceId(t) : 0u;
+                if (rid != MGL_RESOURCE_ID_INVALID) {
+                    inv.depth_invalidate = 1u;
+                    inv.depth.tex_id = (MGLResourceId)rid;
+                    inv.depth.level = (uint32_t)fbo->depth.level;
+                    inv.depth.layer = (uint32_t)fbo->depth.layer;
+                    any_inv = true;
+                }
+            } else if (att == GL_STENCIL_ATTACHMENT) {
+                fbo->invalidated_stencil = 1u;
+                fbo->stencil.clear_bitmask &= ~GL_STENCIL_BUFFER_BIT;
+                Texture *t = mglAttachmentBackingTexture(&fbo->stencil);
+                uint32_t rid = t ? mglRenderTextureResourceId(t) : 0u;
+                if (rid != MGL_RESOURCE_ID_INVALID) {
+                    inv.stencil_invalidate = 1u;
+                    inv.stencil.tex_id = (MGLResourceId)rid;
+                    inv.stencil.level = (uint32_t)fbo->stencil.level;
+                    inv.stencil.layer = (uint32_t)fbo->stencil.layer;
+                    any_inv = true;
+                }
+            } else if (att == GL_DEPTH_STENCIL_ATTACHMENT) {
+                fbo->invalidated_depth = 1u;
+                fbo->invalidated_stencil = 1u;
+                fbo->depth.clear_bitmask &= ~GL_DEPTH_BUFFER_BIT;
+                fbo->stencil.clear_bitmask &= ~GL_STENCIL_BUFFER_BIT;
+                Texture *td = mglAttachmentBackingTexture(&fbo->depth);
+                uint32_t ridd = td ? mglRenderTextureResourceId(td) : 0u;
+                if (ridd != MGL_RESOURCE_ID_INVALID) {
+                    inv.depth_invalidate = 1u;
+                    inv.depth.tex_id = (MGLResourceId)ridd;
+                    inv.depth.level = (uint32_t)fbo->depth.level;
+                    inv.depth.layer = (uint32_t)fbo->depth.layer;
+                    any_inv = true;
+                }
+                Texture *ts = mglAttachmentBackingTexture(&fbo->stencil);
+                uint32_t rids = ts ? mglRenderTextureResourceId(ts) : 0u;
+                if (rids != MGL_RESOURCE_ID_INVALID) {
+                    inv.stencil_invalidate = 1u;
+                    inv.stencil.tex_id = (MGLResourceId)rids;
+                    inv.stencil.level = (uint32_t)fbo->stencil.level;
+                    inv.stencil.layer = (uint32_t)fbo->stencil.layer;
+                    any_inv = true;
+                }
+            }
+        }
+        fbo->invalidated_epoch = ctx->tex_write_epoch;
     }
-    fbo->invalidated_epoch = ctx->tex_write_epoch;
+    if (any_inv && ctx->fe_recorder) {
+        (void)mglRecPushInvalidateFramebuffer(ctx->fe_recorder, &inv);
+    }
 }
 
 static void mglFlushForFramebufferInvalidate(GLMContext ctx,

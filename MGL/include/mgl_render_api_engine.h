@@ -479,6 +479,11 @@ void mglRenderPostDepthBind(void *mtl_renc,
                               int in_sample_loop);
 void mglRenderPostDepthSnapshotEnd(void *depth_snap, void *stencil_snap);
 int mglRenderTexturesAliasUnderlying(const void *mtl_tex_a, const void *mtl_tex_b);
+int mglRenderGetTextureDims(const void *mtl_tex,
+                            uint32_t level,
+                            uint32_t *out_w,
+                            uint32_t *out_h,
+                            uint32_t *out_samples);
 uint32_t mglRenderFeedbackSnapshotCreateBatch(void *command_buffer,
                                               void *const *mtl_src_texs,
                                               void **out_snap_texs,

@@ -598,6 +598,16 @@ int mglRecPushMemoryBarrier(MGLRecorder *rec, bool texture_only, uint32_t scope_
     return mglRecorderPush(rec, &pkt, NULL, 0u);
 }
 
+int mglRecPushInvalidateFramebuffer(MGLRecorder *rec,
+                                    const MGLPayloadInvalidate *inv_payload)
+{
+    if (!rec || !inv_payload) return -1;
+    MGLPacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.kind = MGL_PKT_INVALIDATE;
+    return mglRecorderPush(rec, &pkt, inv_payload, (uint32_t)sizeof(*inv_payload));
+}
+
 int mglRecPushBlitFramebuffer(MGLRecorder *rec,
                               MGLFrontendState *fe,
                               MGLResourceId src_tex,

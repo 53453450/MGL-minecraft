@@ -144,6 +144,19 @@ int mglRenderTexturesAliasUnderlying(const void *mtl_tex_a, const void *mtl_tex_
     return (mtl_tex_a && mtl_tex_a == mtl_tex_b) ? 1 : 0;
 }
 
+__attribute__((weak))
+int mglRenderGetTextureDims(const void *mtl_tex,
+                            uint32_t level,
+                            uint32_t *out_w,
+                            uint32_t *out_h,
+                            uint32_t *out_samples) {
+    (void)mtl_tex; (void)level;
+    if (out_w) *out_w = 0u;
+    if (out_h) *out_h = 0u;
+    if (out_samples) *out_samples = 1u;
+    return 0;
+}
+
 uint32_t mglRenderFeedbackSnapshotCreateBatch(void *command_buffer,
                                               void *const *mtl_src_texs,
                                               void **out_snap_texs,
