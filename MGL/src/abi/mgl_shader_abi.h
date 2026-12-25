@@ -81,10 +81,13 @@ typedef struct GLMContextRec_t *GLMContext;
  *        (e.g., Spooklementary/Complementary TAA) to false.
  *   19 - ordinary VS reads {glPointSize, PROGRAM_POINT_SIZE} from slot 15
  *        (kMGLPointSizeBufferIndex) when user buffers do not occupy it.
+ *   20 - late-Z forced for FS with writable storage side effects, expanded
+ *        slot-30 frag_params (float[6]) for per-sample gl_SampleMaskIn and
+ *        GL_SAMPLE_MASK, and emulated MSAA alpha-to-coverage variant.
  */
 /* Plain integer (no u suffix): the pipeline archive key stringizes this macro,
  * and a suffix would end up inside the file name. */
-#define MGL_AIR_CODEGEN_EPOCH 19
+#define MGL_AIR_CODEGEN_EPOCH 20
 
 #ifdef __cplusplus
 extern "C" {
@@ -140,6 +143,7 @@ enum {
     MGL_AIR_BUILTIN_DERIV_Y        = 1u << 20,
     MGL_AIR_BUILTIN_POST_DEPTH_COVERAGE = 1u << 21,
     MGL_AIR_BUILTIN_FRAG_DEPTH     = 1u << 22,
+    MGL_AIR_BUILTIN_FLAT_INPUT     = 1u << 23,
 };
 
 typedef struct MGLAIRStageInfo {
@@ -498,6 +502,8 @@ enum {
     /* Fragment variant for color-only FBOs: evaluate gl_FragDepth expressions
      * (preserving side effects) but omit the air.depth return output. */
     MGL_AIR_COMPILE_NO_FRAG_DEPTH = 1u << 17,
+    /* Fragment variant for emulated MSAA targets with GL_SAMPLE_ALPHA_TO_COVERAGE. */
+    MGL_AIR_COMPILE_ALPHA_TO_COVERAGE = 1u << 18,
 };
 
 enum { MGL_ADVANCED_BLEND_EQUATION_COUNT = 15 };

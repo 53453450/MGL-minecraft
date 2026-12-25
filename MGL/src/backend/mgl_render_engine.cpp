@@ -431,6 +431,8 @@ struct EngineProgramFunctions {
     MTL::Function* fs_reduction = nullptr;
     MTL::Function* fs_adv_blend[15] = {};
     MTL::Function* fs_no_depth = nullptr;
+    MTL::Function* fs_a2c = nullptr;
+    std::unordered_map<uint64_t, MTL::Function*> fs_logic_op;
     MTL::Function* cs = nullptr;
     uint32_t local_size_x = 1u;
     uint32_t local_size_y = 1u;
@@ -458,6 +460,10 @@ struct ProgramRegistry {
                 if (kv.second.fs_adv_blend[ab]) kv.second.fs_adv_blend[ab]->release();
             }
             if (kv.second.fs_no_depth) kv.second.fs_no_depth->release();
+            if (kv.second.fs_a2c) kv.second.fs_a2c->release();
+            for (auto& lk : kv.second.fs_logic_op) {
+                if (lk.second) lk.second->release();
+            }
             if (kv.second.cs) kv.second.cs->release();
         }
         entries.clear();
@@ -5912,6 +5918,9 @@ const void* engResolvePSOBlocks(void* user,
             const bool use_vs_red = (prog->flags & (1u << 20)) != 0u;
             const bool use_fs_red = (prog->flags & (1u << 21)) != 0u;
             const bool use_fs_no_depth = (prog->flags & (1u << 23)) != 0u;
+            const bool use_fs_a2c = (prog->flags & (1u << 26)) != 0u;
+            const bool use_logic_op =
+                blend && blend->logic_op_enable != 0u && blend->logic_op_key != 0u;
             const uint32_t adv_eq = (blend && blend->advanced_blend_eq > 0u &&
                                      blend->advanced_blend_eq <= 15u)
                 ? (blend->advanced_blend_eq - 1u) : 15u;
@@ -5925,8 +5934,15 @@ const void* engResolvePSOBlocks(void* user,
              * executable_id follows the GL stage enum, so the fragment
              * program is slot 4, not the second entry. */
             auto pick_fs = [&](const EngineProgramFunctions& e) -> MTL::Function* {
+                if (use_logic_op) {
+                    auto lit = e.fs_logic_op.find(blend->logic_op_key);
+                    if (lit != e.fs_logic_op.end() && lit->second)
+                        return lit->second;
+                }
                 if (adv_eq < 15u && e.fs_adv_blend[adv_eq])
                     return e.fs_adv_blend[adv_eq];
+                if (use_fs_a2c && e.fs_a2c)
+                    return e.fs_a2c;
                 if (use_fs_no_depth && e.fs_no_depth)
                     return e.fs_no_depth;
                 if (use_fs_red && e.fs_reduction)
@@ -6010,7 +6026,13 @@ const void* engResolvePSOBlocks(void* user,
                 }
                 auto* ca = desc->colorAttachments()->object(slot);
                 ca->setPixelFormat(pf);
-                if (blend) applyBlendAttachment(ca, blend->attachments[slot], pf);
+                if (blend) {
+                    applyBlendAttachment(ca, blend->attachments[slot], pf);
+                    if (blend->logic_op_enable != 0u &&
+                        (((blend->logic_op_key >> (4u + 4u * slot)) & 0xfu) != 0u)) {
+                        ca->setBlendingEnabled(false);
+                    }
+                }
             }
             if (res_tbl && fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
                 void* obj = mglResourceTableGetObject(res_tbl, fb->depth.texture_id);
@@ -6072,7 +6094,13 @@ const void* engResolvePSOBlocks(void* user,
                 auto* ca = desc->colorAttachments()->object(0);
                 const MTL::PixelFormat def_pf = def_c ? def_c->pixelFormat() : engDefaultFBState().colorPixelFormat();
                 ca->setPixelFormat(def_pf);
-                if (blend) applyBlendAttachment(ca, blend->attachments[0], def_pf);
+                if (blend) {
+                    applyBlendAttachment(ca, blend->attachments[0], def_pf);
+                    if (blend->logic_op_enable != 0u &&
+                        (((blend->logic_op_key >> 4u) & 0xfu) != 0u)) {
+                        ca->setBlendingEnabled(false);
+                    }
+                }
                 if (def_c && def_c->sampleCount() > raster_samples) raster_samples = def_c->sampleCount();
             }
             if (def_d && !omit_def_d) {
@@ -7347,6 +7375,10 @@ void mglRenderRegisterProgramFunctions(uint64_t program_key,
             }
             old.fs_no_depth = it->second.fs_no_depth;
             it->second.fs_no_depth = nullptr;
+            old.fs_a2c = it->second.fs_a2c;
+            it->second.fs_a2c = nullptr;
+            old.fs_logic_op = std::move(it->second.fs_logic_op);
+            it->second.fs_logic_op.clear();
             it->second.vs = vs;
             it->second.fs = fs;
             it->second.cs = cs;
@@ -7373,6 +7405,10 @@ void mglRenderRegisterProgramFunctions(uint64_t program_key,
         if (old.fs_adv_blend[ab]) old.fs_adv_blend[ab]->release();
     }
     if (old.fs_no_depth) old.fs_no_depth->release();
+    if (old.fs_a2c) old.fs_a2c->release();
+    for (auto& lk : old.fs_logic_op) {
+        if (lk.second) lk.second->release();
+    }
     {
         const uint64_t retire_after = g_last_committed_tl.load(std::memory_order_acquire) + 2u;
         engPipelineCache().purgeProgram(program_key, retire_after);
@@ -7514,6 +7550,59 @@ void mglRenderRegisterProgramNoFragDepthFunction(uint64_t program_key,
 #endif
 }
 
+void mglRenderRegisterProgramAlphaToCoverageFunction(uint64_t program_key,
+                                                     void* fs_a2c_fn) {
+    if (program_key == 0u || !fs_a2c_fn) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* fs = static_cast<MTL::Function*>(fs_a2c_fn);
+    fs->retain();
+    MTL::Function* old_fn = nullptr;
+    {
+        ProgramRegistry& reg = engProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto it = reg.entries.find(program_key);
+        if (it != reg.entries.end()) {
+            old_fn = it->second.fs_a2c;
+            it->second.fs_a2c = fs;
+        } else {
+            EngineProgramFunctions entry{};
+            entry.fs_a2c = fs;
+            reg.entries.emplace(program_key, entry);
+        }
+    }
+    if (old_fn) old_fn->release();
+#else
+    (void)fs_a2c_fn;
+#endif
+}
+
+void mglRenderRegisterProgramLogicOpFunction(uint64_t program_key,
+                                             uint64_t logic_op_key,
+                                             void* fs_logic_op_fn) {
+    if (program_key == 0u || logic_op_key == 0u || !fs_logic_op_fn) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* fs = static_cast<MTL::Function*>(fs_logic_op_fn);
+    fs->retain();
+    MTL::Function* old_fn = nullptr;
+    {
+        ProgramRegistry& reg = engProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto& entry = reg.entries[program_key];
+        auto lit = entry.fs_logic_op.find(logic_op_key);
+        if (lit != entry.fs_logic_op.end()) {
+            old_fn = lit->second;
+            lit->second = fs;
+        } else {
+            entry.fs_logic_op.emplace(logic_op_key, fs);
+        }
+    }
+    if (old_fn) old_fn->release();
+#else
+    (void)logic_op_key;
+    (void)fs_logic_op_fn;
+#endif
+}
+
 void mglRenderSetProgramComputeLocalSize(uint64_t program_key,
                                            uint32_t lx,
                                            uint32_t ly,
@@ -7571,6 +7660,10 @@ void mglRenderUnregisterProgramFunctions(uint64_t program_key) {
         if (old.fs_adv_blend[ab]) old.fs_adv_blend[ab]->release();
     }
     if (old.fs_no_depth) old.fs_no_depth->release();
+    if (old.fs_a2c) old.fs_a2c->release();
+    for (auto& lk : old.fs_logic_op) {
+        if (lk.second) lk.second->release();
+    }
     if (old.cs) old.cs->release();
     {
         const uint64_t retire_after = g_last_committed_tl.load(std::memory_order_acquire) + 2u;
@@ -9245,6 +9338,287 @@ int mglRenderIssueEmulatedIndexedDraw(void* renderer_user,
 #endif
 }
 
+int mglRenderIssueProvokingLastArrayDraw(void* shadow_ptr,
+                                         void* memory_pool_ptr,
+                                         void* timeline_ptr,
+                                         uint32_t gl_mode,
+                                         uint32_t first,
+                                         uint32_t count,
+                                         uint32_t instances,
+                                         uint32_t base_instance) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* shadow = static_cast<MGLEncoderShadow*>(shadow_ptr);
+    auto* pool = static_cast<MGLMemoryPool*>(memory_pool_ptr);
+    if (!shadow || !shadow->encoder || !pool || instances == 0u) return 0;
+    auto* tl = static_cast<MGLTimeline*>(timeline_ptr);
+    const MGLTimelineValue cur_tl = tl ? (mglTimelineCurrentValue(tl) + 1u) : 1u;
+
+    uint32_t mtl_prim = 3u;
+    std::vector<uint32_t> out;
+    switch (gl_mode) {
+    case 0x0004u /* GL_TRIANGLES */: {
+        if (count < 3u) return 1;
+        mtl_prim = 3u;
+        const uint32_t tris = count / 3u;
+        out.reserve(static_cast<size_t>(tris) * 3u);
+        for (uint32_t t = 0u; t < tris; ++t) {
+            const uint32_t b = first + t * 3u;
+            out.push_back(b + 2u);
+            out.push_back(b + 0u);
+            out.push_back(b + 1u);
+        }
+        break;
+    }
+    case 0x0005u /* GL_TRIANGLE_STRIP */: {
+        if (count < 3u) return 1;
+        mtl_prim = 3u;
+        const uint32_t tris = count - 2u;
+        out.reserve(static_cast<size_t>(tris) * 3u);
+        for (uint32_t t = 0u; t < tris; ++t) {
+            const uint32_t v0 = first + t;
+            const uint32_t v1 = first + t + 1u;
+            const uint32_t v2 = first + t + 2u;
+            if ((t & 1u) == 0u) {
+                out.push_back(v2);
+                out.push_back(v0);
+                out.push_back(v1);
+            } else {
+                out.push_back(v2);
+                out.push_back(v1);
+                out.push_back(v0);
+            }
+        }
+        break;
+    }
+    case 0x0006u /* GL_TRIANGLE_FAN */: {
+        if (count < 3u) return 1;
+        mtl_prim = 3u;
+        const uint32_t tris = count - 2u;
+        out.reserve(static_cast<size_t>(tris) * 3u);
+        for (uint32_t t = 0u; t < tris; ++t) {
+            out.push_back(first + t + 2u);
+            out.push_back(first + 0u);
+            out.push_back(first + t + 1u);
+        }
+        break;
+    }
+    case 0x0001u /* GL_LINES */: {
+        if (count < 2u) return 1;
+        mtl_prim = 1u;
+        const uint32_t lines = count / 2u;
+        out.reserve(static_cast<size_t>(lines) * 2u);
+        for (uint32_t l = 0u; l < lines; ++l) {
+            const uint32_t b = first + l * 2u;
+            out.push_back(b + 1u);
+            out.push_back(b + 0u);
+        }
+        break;
+    }
+    case 0x0003u /* GL_LINE_STRIP */: {
+        if (count < 2u) return 1;
+        mtl_prim = 1u;
+        const uint32_t lines = count - 1u;
+        out.reserve(static_cast<size_t>(lines) * 2u);
+        for (uint32_t i = 0u; i < lines; ++i) {
+            out.push_back(first + i + 1u);
+            out.push_back(first + i);
+        }
+        break;
+    }
+    case 0x0002u /* GL_LINE_LOOP */: {
+        if (count < 2u) return 1;
+        mtl_prim = 1u;
+        out.reserve(static_cast<size_t>(count) * 2u);
+        for (uint32_t i = 0u; i + 1u < count; ++i) {
+            out.push_back(first + i + 1u);
+            out.push_back(first + i);
+        }
+        out.push_back(first);
+        out.push_back(first + count - 1u);
+        break;
+    }
+    default:
+        return 0;
+    }
+
+    if (out.empty() || out.size() > UINT32_MAX) return 1;
+    MGLUploadSlice slice{};
+    if (mglMemoryPoolAllocEncodeUpload(
+            pool, static_cast<uint64_t>(out.size()) * sizeof(uint32_t),
+            4u, cur_tl, &slice) &&
+        slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
+        std::memcpy(slice.cpu_ptr, out.data(), out.size() * sizeof(uint32_t));
+        mglEncoderShadowDrawIndexedPrimitives(
+            shadow, mtl_prim, static_cast<uint32_t>(out.size()), 1u /* UInt32 */,
+            slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
+            instances, 0, base_instance);
+    }
+    return 1;
+#else
+    (void)shadow_ptr; (void)memory_pool_ptr; (void)timeline_ptr;
+    (void)gl_mode; (void)first; (void)count; (void)instances; (void)base_instance;
+    return 0;
+#endif
+}
+
+int mglRenderIssueProvokingLastIndexedDraw(void* shadow_ptr,
+                                           void* memory_pool_ptr,
+                                           void* timeline_ptr,
+                                           uint32_t gl_mode,
+                                           uint16_t pkt_flags,
+                                           const void* ibo_mtl,
+                                           uint32_t index_offset,
+                                           uint32_t count,
+                                           uint32_t instances,
+                                           int32_t base_vertex,
+                                           uint32_t base_instance,
+                                           uint32_t restart_enable,
+                                           uint32_t restart_fixed,
+                                           uint32_t restart_index) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    auto* shadow = static_cast<MGLEncoderShadow*>(shadow_ptr);
+    auto* pool = static_cast<MGLMemoryPool*>(memory_pool_ptr);
+    if (!shadow || !shadow->encoder || !pool || !ibo_mtl || instances == 0u) return 0;
+    if (gl_mode != 0x0001u && gl_mode != 0x0002u && gl_mode != 0x0003u &&
+        gl_mode != 0x0004u && gl_mode != 0x0005u && gl_mode != 0x0006u) {
+        return 0;
+    }
+    if (count == 0u) return 1;
+
+    const bool is_u32 = (pkt_flags & MGL_PKT_FLAG_INDEX_U32) != 0u;
+    const bool is_u8 = !is_u32 && (pkt_flags & MGL_PKT_FLAG_INDEX_U8) != 0u;
+    const uint32_t elem_width = is_u32 ? 4u : (is_u8 ? 1u : 2u);
+    auto* ibo = const_cast<MTL::Buffer*>(static_cast<const MTL::Buffer*>(ibo_mtl));
+    const uint8_t* ibo_bytes = static_cast<const uint8_t*>(ibo->contents());
+    const uint64_t ibo_len = static_cast<uint64_t>(ibo->length());
+    const uint64_t needed = static_cast<uint64_t>(count) * elem_width;
+    if (!ibo_bytes || index_offset > ibo_len || needed > ibo_len - index_offset) {
+        return 1;
+    }
+    const uint8_t* src = ibo_bytes + index_offset;
+    auto read_idx = [&](uint32_t i) -> uint32_t {
+        if (elem_width == 1u) return static_cast<uint32_t>(src[i]);
+        if (elem_width == 2u) {
+            uint16_t v = 0u;
+            std::memcpy(&v, src + static_cast<size_t>(i) * 2u, sizeof(v));
+            return static_cast<uint32_t>(v);
+        }
+        uint32_t v = 0u;
+        std::memcpy(&v, src + static_cast<size_t>(i) * 4u, sizeof(v));
+        return v;
+    };
+
+    const bool has_restart =
+        ((pkt_flags & MGL_PKT_FLAG_PRIMITIVE_RESTART) != 0u) ||
+        restart_enable != 0u || restart_fixed != 0u;
+    const uint32_t fixed_val =
+        (elem_width == 1u) ? 0xFFu : ((elem_width == 2u) ? 0xFFFFu : 0xFFFFFFFFu);
+    const uint32_t ridx = restart_fixed
+        ? fixed_val
+        : (elem_width == 1u ? (restart_index & 0xFFu)
+                            : (elem_width == 2u ? (restart_index & 0xFFFFu) : restart_index));
+
+    uint32_t mtl_prim = (gl_mode == 0x0001u || gl_mode == 0x0002u || gl_mode == 0x0003u)
+        ? 1u : 3u;
+    std::vector<uint32_t> out;
+    std::vector<uint32_t> run;
+    auto flush_run = [&]() {
+        const size_t n = run.size();
+        if (gl_mode == 0x0005u /* GL_TRIANGLE_STRIP */) {
+            for (size_t t = 0u; t + 2u < n; ++t) {
+                if ((t & 1u) == 0u) {
+                    out.push_back(run[t + 2u]);
+                    out.push_back(run[t + 0u]);
+                    out.push_back(run[t + 1u]);
+                } else {
+                    out.push_back(run[t + 2u]);
+                    out.push_back(run[t + 1u]);
+                    out.push_back(run[t + 0u]);
+                }
+            }
+        } else if (gl_mode == 0x0006u /* GL_TRIANGLE_FAN */) {
+            for (size_t t = 0u; t + 2u < n; ++t) {
+                out.push_back(run[t + 2u]);
+                out.push_back(run[0u]);
+                out.push_back(run[t + 1u]);
+            }
+        } else if (gl_mode == 0x0003u /* GL_LINE_STRIP */) {
+            for (size_t i = 0u; i + 1u < n; ++i) {
+                out.push_back(run[i + 1u]);
+                out.push_back(run[i]);
+            }
+        } else if (gl_mode == 0x0002u /* GL_LINE_LOOP */) {
+            if (n >= 2u) {
+                for (size_t i = 0u; i + 1u < n; ++i) {
+                    out.push_back(run[i + 1u]);
+                    out.push_back(run[i]);
+                }
+                out.push_back(run[0u]);
+                out.push_back(run[n - 1u]);
+            }
+        }
+        run.clear();
+    };
+
+    if (gl_mode == 0x0004u /* GL_TRIANGLES */ || gl_mode == 0x0001u /* GL_LINES */) {
+        const uint32_t prim_verts = (gl_mode == 0x0004u) ? 3u : 2u;
+        uint32_t pending[3] = {};
+        uint32_t pn = 0u;
+        for (uint32_t i = 0u; i < count; ++i) {
+            const uint32_t v = read_idx(i);
+            if (has_restart && v == ridx) {
+                pn = 0u;
+                continue;
+            }
+            pending[pn++] = v;
+            if (pn == prim_verts) {
+                if (prim_verts == 3u) {
+                    out.push_back(pending[2]);
+                    out.push_back(pending[0]);
+                    out.push_back(pending[1]);
+                } else {
+                    out.push_back(pending[1]);
+                    out.push_back(pending[0]);
+                }
+                pn = 0u;
+            }
+        }
+    } else {
+        for (uint32_t i = 0u; i < count; ++i) {
+            const uint32_t v = read_idx(i);
+            if (has_restart && v == ridx) {
+                flush_run();
+            } else {
+                run.push_back(v);
+            }
+        }
+        flush_run();
+    }
+
+    if (out.empty() || out.size() > UINT32_MAX) return 1;
+    auto* tl = static_cast<MGLTimeline*>(timeline_ptr);
+    const MGLTimelineValue cur_tl = tl ? (mglTimelineCurrentValue(tl) + 1u) : 1u;
+    MGLUploadSlice slice{};
+    if (mglMemoryPoolAllocEncodeUpload(
+            pool, static_cast<uint64_t>(out.size()) * sizeof(uint32_t),
+            4u, cur_tl, &slice) &&
+        slice.mtl_buffer && slice.cpu_ptr && slice.offset <= UINT32_MAX) {
+        std::memcpy(slice.cpu_ptr, out.data(), out.size() * sizeof(uint32_t));
+        mglEncoderShadowDrawIndexedPrimitives(
+            shadow, mtl_prim, static_cast<uint32_t>(out.size()), 1u /* UInt32 */,
+            slice.mtl_buffer, static_cast<uint32_t>(slice.offset),
+            instances, base_vertex, base_instance);
+    }
+    return 1;
+#else
+    (void)shadow_ptr; (void)memory_pool_ptr; (void)timeline_ptr;
+    (void)gl_mode; (void)pkt_flags; (void)ibo_mtl; (void)index_offset;
+    (void)count; (void)instances; (void)base_vertex; (void)base_instance;
+    (void)restart_enable; (void)restart_fixed; (void)restart_index;
+    return 0;
+#endif
+}
+
 void mglRenderGetStats(uint64_t* packets_executed,
                          uint64_t* draws_issued,
                          uint64_t* multi_draw_batches,
@@ -9476,6 +9850,9 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
         const bool use_fs_lod = (prog->flags & (1u << 15)) != 0u;
         const bool use_fs_red = (prog->flags & (1u << 21)) != 0u;
         const bool use_fs_no_depth = (prog->flags & (1u << 23)) != 0u;
+        const bool use_fs_a2c = (prog->flags & (1u << 26)) != 0u;
+        const bool use_logic_op =
+            blend && blend->logic_op_enable != 0u && blend->logic_op_key != 0u;
         const uint32_t adv_eq = (blend && blend->advanced_blend_eq > 0u &&
                                  blend->advanced_blend_eq <= 15u)
             ? (blend->advanced_blend_eq - 1u) : 15u;
@@ -9485,16 +9862,23 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
             std::lock_guard<std::mutex> lock(reg.mutex);
             auto it = reg.entries.find(fs_key);
             if (it != reg.entries.end()) {
-                MTL::Function* cand =
-                    (adv_eq < 15u && it->second.fs_adv_blend[adv_eq])
-                        ? it->second.fs_adv_blend[adv_eq]
-                        : ((use_fs_no_depth && it->second.fs_no_depth)
-                               ? it->second.fs_no_depth
-                               : ((use_fs_red && it->second.fs_reduction)
-                                      ? it->second.fs_reduction
-                                      : ((use_fs_lod && it->second.fs_lod_bias)
-                                             ? it->second.fs_lod_bias
-                                             : it->second.fs)));
+                MTL::Function* cand = nullptr;
+                if (use_logic_op) {
+                    auto lit = it->second.fs_logic_op.find(blend->logic_op_key);
+                    if (lit != it->second.fs_logic_op.end() && lit->second)
+                        cand = lit->second;
+                }
+                if (!cand && adv_eq < 15u && it->second.fs_adv_blend[adv_eq])
+                    cand = it->second.fs_adv_blend[adv_eq];
+                if (!cand && use_fs_a2c && it->second.fs_a2c)
+                    cand = it->second.fs_a2c;
+                if (!cand && use_fs_no_depth && it->second.fs_no_depth)
+                    cand = it->second.fs_no_depth;
+                if (!cand && use_fs_red && it->second.fs_reduction)
+                    cand = it->second.fs_reduction;
+                if (!cand && use_fs_lod && it->second.fs_lod_bias)
+                    cand = it->second.fs_lod_bias;
+                if (!cand) cand = it->second.fs;
                 if (cand) {
                     fs = cand;
                     fs->retain();
@@ -9615,6 +9999,8 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
     pso_key = fnvMix(pso_key, &flags_byte, sizeof(flags_byte));
     if (blend) {
         pso_key = fnvMix(pso_key, blend->attachments, sizeof(blend->attachments));
+        const uint64_t lo_key = (blend->logic_op_enable != 0u) ? blend->logic_op_key : 0ull;
+        pso_key = fnvMix(pso_key, &lo_key, sizeof(lo_key));
     }
     if (is_native_tess) {
         pso_key = fnvMix(pso_key, &tess_gen_spacing, sizeof(tess_gen_spacing));
@@ -9656,7 +10042,13 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
                 if (color_pfs[i] == MTL::PixelFormatInvalid) continue;
                 auto* ca = mpd->colorAttachments()->object(i);
                 ca->setPixelFormat(color_pfs[i]);
-                if (blend) applyBlendAttachment(ca, blend->attachments[i], color_pfs[i]);
+                if (blend) {
+                    applyBlendAttachment(ca, blend->attachments[i], color_pfs[i]);
+                    if (blend->logic_op_enable != 0u &&
+                        (((blend->logic_op_key >> (4u + 4u * i)) & 0xfu) != 0u)) {
+                        ca->setBlendingEnabled(false);
+                    }
+                }
             }
         }
         if (depth_pf != MTL::PixelFormatInvalid) mpd->setDepthAttachmentPixelFormat(depth_pf);
@@ -9705,7 +10097,13 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
                 if (color_pfs[i] == MTL::PixelFormatInvalid) continue;
                 auto* ca = desc->colorAttachments()->object(i);
                 ca->setPixelFormat(color_pfs[i]);
-                if (blend) applyBlendAttachment(ca, blend->attachments[i], color_pfs[i]);
+                if (blend) {
+                    applyBlendAttachment(ca, blend->attachments[i], color_pfs[i]);
+                    if (blend->logic_op_enable != 0u &&
+                        (((blend->logic_op_key >> (4u + 4u * i)) & 0xfu) != 0u)) {
+                        ca->setBlendingEnabled(false);
+                    }
+                }
                 if (raster_discard) ca->setWriteMask(MTL::ColorWriteMaskNone);
             }
         }
@@ -10007,12 +10405,14 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
             }
         }
         const int fragcoord_from_top = (!upper_left && !gl_order) ? 1 : 0;
-        float frag_params[5];
+        const uint32_t all_mask =
+            (num_samples >= 32u) ? 0xFFFFFFFFu : ((1u << num_samples) - 1u);
+        float frag_params[6];
         mglRenderFillFragCoordSlot(1, 1, fb->height, fragcoord_from_top,
                                    num_samples, sample_buffers,
                                    forced_sample_id >= 0 ? 1 : 0,
                                    forced_sample_id >= 0 ? static_cast<uint32_t>(forced_sample_id) : 0u,
-                                   point_lower_left, frag_params);
+                                   point_lower_left, 0, all_mask, frag_params);
         renc->setFragmentBytes(frag_params, sizeof(frag_params),
                                MGL_ABI_FRAG_COORD_PARAMS_BUFFER_INDEX);
     }

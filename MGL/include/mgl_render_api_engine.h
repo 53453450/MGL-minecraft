@@ -152,6 +152,36 @@ void mglRenderEnsureProgramAdvancedBlendFunction(void *program,
 void mglRenderRegisterProgramNoFragDepthFunction(uint64_t program_key,
                                                    void *fs_no_depth_fn);
 void mglRenderEnsureProgramNoFragDepthFunction(void *program);
+void mglRenderRegisterProgramAlphaToCoverageFunction(uint64_t program_key,
+                                                     void *fs_a2c_fn);
+void mglRenderEnsureProgramAlphaToCoverageFunction(void *program);
+void mglRenderRegisterProgramLogicOpFunction(uint64_t program_key,
+                                             uint64_t logic_op_key,
+                                             void *fs_logic_op_fn);
+void mglRenderEnsureProgramLogicOpFunction(void *program,
+                                           uint64_t logic_op_key);
+int mglRenderIssueProvokingLastArrayDraw(void *shadow_ptr,
+                                         void *memory_pool_ptr,
+                                         void *timeline_ptr,
+                                         uint32_t gl_mode,
+                                         uint32_t first,
+                                         uint32_t count,
+                                         uint32_t instances,
+                                         uint32_t base_instance);
+int mglRenderIssueProvokingLastIndexedDraw(void *shadow_ptr,
+                                           void *memory_pool_ptr,
+                                           void *timeline_ptr,
+                                           uint32_t gl_mode,
+                                           uint16_t pkt_flags,
+                                           const void *ibo_mtl,
+                                           uint32_t index_offset,
+                                           uint32_t count,
+                                           uint32_t instances,
+                                           int32_t base_vertex,
+                                           uint32_t base_instance,
+                                           uint32_t restart_enable,
+                                           uint32_t restart_fixed,
+                                           uint32_t restart_index);
 void mglRenderSetProgramComputeLocalSize(uint64_t program_key,
                                            uint32_t lx,
                                            uint32_t ly,

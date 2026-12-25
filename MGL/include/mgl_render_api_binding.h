@@ -222,7 +222,10 @@ void mglRenderFillFragCoordSlot(int use_fragcoord, int use_sample,
                                 uint32_t pass_height, int lower_left,
                                 uint32_t num_samples, uint32_t sample_buffers,
                                 int ms_loop, uint32_t forced_sample_id,
-                                int point_coord_lower_left, float out[5]);
+                                int point_coord_lower_left,
+                                int sample_shading_active,
+                                uint32_t effective_sample_mask,
+                                float out[6]);
 
 /* Per-draw binding snapshot. GL-side deduplication and accounting determine
  * which bindings are emitted; the backend replays the resulting operation list. */

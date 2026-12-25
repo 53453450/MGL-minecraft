@@ -107,6 +107,7 @@ typedef struct MGLBlockBlend {
     uint32_t               logic_op_mode;
     uint32_t               advanced_blend_eq;
     uint32_t               alpha_to_coverage_and_one;
+    uint64_t               logic_op_key;
 } MGLBlockBlend;
 
 typedef struct MGLViewportRect {
@@ -257,7 +258,7 @@ typedef struct MGLBlockMisc {
 
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockRaster) == 40, "MGLBlockRaster layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockDepthStencil) == 88, "MGLBlockDepthStencil layout check");
-MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockBlend) == 296, "MGLBlockBlend layout check");
+MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockBlend) == 304, "MGLBlockBlend layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockViewport) == 1040, "MGLBlockViewport layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockVertexInput) == 888, "MGLBlockVertexInput layout check");
 MGL_ABI_STATIC_ASSERT(sizeof(MGLBlockProgram) == 64, "MGLBlockProgram layout check");

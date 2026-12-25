@@ -111,13 +111,18 @@ static uint64_t mglLowerHashBlendPsoState(const MGLBlockBlend *blend,
         ((uint64_t)blend->alpha_to_coverage_and_one << 16) |
         ((uint64_t)blend->logic_op_enable << 8) |
         (blend->logic_op_enable ? (blend->logic_op_mode & 0xFFFFu) : 0u));
+    if (blend->logic_op_enable != 0u) {
+        h = mglLowerMix64(h, blend->logic_op_key);
+    }
     const uint32_t max_slots = (fb && fb->is_default_fbo) ? 1u : MGL_ABI_MAX_COLOR_ATTACHMENTS;
     for (uint32_t slot = 0u; slot < max_slots; ++slot) {
         if (fb && !fb->is_default_fbo && mglLowerColorAttForDrawSlot(fb, slot) < 0)
             continue;
         const MGLAttachmentBlendDesc *ab = &blend->attachments[slot];
         const uint32_t is_adv = (ab->op_rgb >= 0x9294u && ab->op_rgb <= 0x92B0u) ? 1u : 0u;
-        const uint32_t en = (ab->enable != 0u && !is_adv) ? 1u : 0u;
+        const uint32_t is_lo = (blend->logic_op_enable != 0u &&
+            (((blend->logic_op_key >> (4u + 4u * slot)) & 0xfu) != 0u)) ? 1u : 0u;
+        const uint32_t en = (ab->enable != 0u && !is_adv && !is_lo) ? 1u : 0u;
         h = mglLowerMix64(h, ((uint64_t)slot << 16) | ((uint64_t)en << 8) | ab->write_mask);
         if (en) {
             h = mglLowerMix64(h, ((uint64_t)ab->src_rgb << 32) | ab->dst_rgb);

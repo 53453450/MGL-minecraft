@@ -318,6 +318,26 @@ inline bool airSymbolIsReadOnlyStorage(const MGLIRSymbol *s)
                  (!(s->qualifiers & MGL_AST_Q_WRITEONLY) && !s->storage_written));
 }
 
+inline bool airModuleHasWritableStorageSideEffects(const MGLIRModule *mod)
+{
+    if (!mod) return false;
+    for (uint32_t i = 0; i < mod->symbol_count; i++) {
+        const MGLIRSymbol *s = mod->symbols[i];
+        if (!s || s->is_function || !s->type) continue;
+        const MGLIRType *t = s->type;
+        while (t && t->kind == MGLIR_TYPE_ARRAY) t = t->elem_type;
+        if (t && t->kind == MGLIR_TYPE_ATOMIC_COUNTER)
+            return true;
+        if ((s->qualifiers & MGL_AST_Q_BUFFER) && !s->block_name &&
+            !airSymbolIsReadOnlyStorage(s))
+            return true;
+        if (t && t->kind == MGLIR_TYPE_IMAGE &&
+            !airSymbolIsReadOnlyStorage(s))
+            return true;
+    }
+    return false;
+}
+
 struct LogicTarget {
     uint32_t field;
     uint32_t location;
@@ -618,6 +638,7 @@ struct CompileOptions {
     bool software_sampler_reduction = false;
     bool lod_bias = false;
     bool no_frag_depth = false;
+    bool alpha_to_coverage = false;
     int advanced_blend_equation = -1;
     bool *out_noop_fragment = nullptr;
     bool *out_uses_point_size_params = nullptr;
@@ -707,6 +728,7 @@ struct AirMetadataContext {
     std::vector<VarSym *> &fragOutputs;
     std::vector<LogicTarget> &logicTargets;
     bool usesFragCoord;
+    bool needFragPos;
     bool usesFrontFacing;
     bool usesPointCoord;
     bool usesFragDepth;

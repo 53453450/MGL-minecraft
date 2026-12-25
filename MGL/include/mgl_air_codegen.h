@@ -441,6 +441,10 @@ struct Codegen {
     llvm::Value *explicitLodOverride = nullptr; /* Clamp: max(auto, clamp) */
     bool usesClipDistance = false;       /* vertex writes gl_ClipDistance */
     bool emulateClipDiscard = false;     /* FS discards interpolated clip < 0 */
+    bool emulateAlphaToCoverage = false; /* FS discards sample plane by alpha */
+    llvm::Value *a2cNumSamples = nullptr;
+    llvm::Value *a2cSampleId = nullptr;
+    llvm::Value *a2cActive = nullptr;
     /* Emit ARB_texture_filter_minmax software footprint (select-based). */
     bool softwareSamplerReduction = false;
     /* KHR_blend_equation_advanced variant: equation index (-1: none) and the

@@ -904,9 +904,35 @@ static int fillStageInfo(const MGLTranslationUnit *tu,
     if (stage == MGL_STAGE_FRAGMENT && tu->layout_post_depth_coverage &&
         mglFrontendBuiltinUsed(mod, tu, "gl_SampleMaskIn"))
         stage_info->builtin_mask |= MGL_AIR_BUILTIN_POST_DEPTH_COVERAGE;
-    if (stage == MGL_STAGE_FRAGMENT && mod->writes_frag_depth != 0 &&
-        tu->layout_depth != MGL_DEPTH_LAYOUT_UNCHANGED)
+    const bool forceLateDepth =
+        stage == MGL_STAGE_FRAGMENT &&
+        !tu->layout_early_fragment_tests &&
+        !tu->layout_post_depth_coverage &&
+        tu->layout_depth != MGL_DEPTH_LAYOUT_UNCHANGED &&
+        mgl::air::airModuleHasWritableStorageSideEffects(mod);
+    if (stage == MGL_STAGE_FRAGMENT &&
+        ((mod->writes_frag_depth != 0 &&
+          tu->layout_depth != MGL_DEPTH_LAYOUT_UNCHANGED) ||
+         forceLateDepth))
         stage_info->builtin_mask |= MGL_AIR_BUILTIN_FRAG_DEPTH;
+    if (stage == MGL_STAGE_FRAGMENT && mod) {
+        for (uint32_t i = 0; i < mod->symbol_count; i++) {
+            const MGLIRSymbol *s = mod->symbols[i];
+            if (!s || s->is_function || !s->type || !s->name) continue;
+            if (!(s->qualifiers & MGL_AST_Q_IN)) continue;
+            if (strncmp(s->name, "gl_", 3) == 0) continue;
+            const MGLIRType *t = s->type;
+            while (t && t->kind == MGLIR_TYPE_ARRAY) t = t->elem_type;
+            const bool intOrDouble = t &&
+                (t->scalar == MGLIR_SCALAR_INT ||
+                 t->scalar == MGLIR_SCALAR_UINT ||
+                 t->scalar == MGLIR_SCALAR_DOUBLE);
+            if ((s->qualifiers & MGL_AST_Q_FLAT) || intOrDouble) {
+                stage_info->builtin_mask |= MGL_AIR_BUILTIN_FLAT_INPUT;
+                break;
+            }
+        }
+    }
     if (stage == MGL_STAGE_FRAGMENT)
         stage_info->blend_support = tu->layout_blend_support;
     if (stage_info->uses_tess_level)
@@ -1128,7 +1154,8 @@ static AirDiskCacheKey computeAirCacheKey(
            (opt.fs_clip_emulate ? 32ull : 0ull) |
            (opt.software_sampler_reduction ? 64ull : 0ull) |
            (opt.lod_bias ? 128ull : 0ull) |
-           (opt.no_frag_depth ? 256ull : 0ull));
+           (opt.no_frag_depth ? 256ull : 0ull) |
+           (opt.alpha_to_coverage ? 512ull : 0ull));
     mixU64(static_cast<uint64_t>(opt.advanced_blend_equation + 2));
     mixU64(opt.tessPatchVertices);
     mixU64(opt.sparseResidencyBufferIndex);
@@ -1450,6 +1477,7 @@ static int compileGLSLEntry(
         (flags & MGL_AIR_COMPILE_SOFTWARE_SAMPLER_REDUCTION) != 0;
     opt.lod_bias = (flags & MGL_AIR_COMPILE_LOD_BIAS) != 0;
     opt.no_frag_depth = (flags & MGL_AIR_COMPILE_NO_FRAG_DEPTH) != 0;
+    opt.alpha_to_coverage = (flags & MGL_AIR_COMPILE_ALPHA_TO_COVERAGE) != 0;
     opt.frag_data_bindings = frag_data_bindings;
     opt.frag_data_binding_count = frag_data_binding_count;
     opt.advanced_blend_equation =

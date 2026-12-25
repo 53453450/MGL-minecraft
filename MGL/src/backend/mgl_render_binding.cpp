@@ -698,7 +698,8 @@ static void* compileAndLoadVariantFromRecipe(Program* program,
         key.kind == MGL_VARIANT_CULL_CAPTURE ||
         key.kind == MGL_VARIANT_ADVANCED_BLEND ||
         key.kind == MGL_VARIANT_LOD_BIAS ||
-        key.kind == MGL_VARIANT_NO_FRAG_DEPTH;
+        key.kind == MGL_VARIANT_NO_FRAG_DEPTH ||
+        key.kind == MGL_VARIANT_ALPHA_TO_COVERAGE;
     if (!isOnDemandKind) {
         return nullptr;
     }
@@ -986,6 +987,42 @@ extern "C" void mglRenderEnsureProgramNoFragDepthFunction(void *program_ptr) {
         program, _FRAGMENT_SHADER, nfdKey, err, sizeof(err));
     if (fs_fn) {
         mglRenderRegisterProgramNoFragDepthFunction(pk, fs_fn);
+    }
+}
+
+extern "C" void mglRenderEnsureProgramAlphaToCoverageFunction(void *program_ptr) {
+    Program *program = static_cast<Program *>(program_ptr);
+    if (!program || !program->shader_slots[_FRAGMENT_SHADER]) {
+        return;
+    }
+    const uint64_t pk = mglRenderProgramEnsureKey(program);
+    if (pk == 0u) return;
+    const MGLShaderVariantKey a2cKey =
+        mglShaderVariantKeyMake(MGL_VARIANT_ALPHA_TO_COVERAGE, 0u);
+    char err[256] = {};
+    void *fs_fn = mglRenderEnsureStageVariantFunction(
+        program, _FRAGMENT_SHADER, a2cKey, err, sizeof(err));
+    if (fs_fn) {
+        mglRenderRegisterProgramAlphaToCoverageFunction(pk, fs_fn);
+    }
+}
+
+extern "C" void mglRenderEnsureProgramLogicOpFunction(void *program_ptr,
+                                                      uint64_t logic_op_key) {
+    Program *program = static_cast<Program *>(program_ptr);
+    if (!program || !program->shader_slots[_FRAGMENT_SHADER] ||
+        logic_op_key == 0u) {
+        return;
+    }
+    const uint64_t pk = mglRenderProgramEnsureKey(program);
+    if (pk == 0u) return;
+    const MGLShaderVariantKey loKey =
+        mglShaderVariantKeyMake(MGL_VARIANT_LOGIC_OP, logic_op_key);
+    char err[256] = {};
+    void *fs_fn = mglRenderEnsureStageVariantFunction(
+        program, _FRAGMENT_SHADER, loKey, err, sizeof(err));
+    if (fs_fn) {
+        mglRenderRegisterProgramLogicOpFunction(pk, logic_op_key, fs_fn);
     }
 }
 

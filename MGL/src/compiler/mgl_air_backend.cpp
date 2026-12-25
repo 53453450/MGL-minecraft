@@ -573,11 +573,21 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
     const bool usesPointCoord =
         !isVS && !isTES && !isKernel &&
         mglFrontendBuiltinUsed(&mod, tu, "gl_PointCoord");
+    const bool forceLateDepth =
+        stage == MGL_STAGE_FRAGMENT &&
+        !tu->layout_early_fragment_tests &&
+        !tu->layout_post_depth_coverage &&
+        tu->layout_depth != MGL_DEPTH_LAYOUT_UNCHANGED &&
+        !opt.no_frag_depth &&
+        mod.writes_frag_depth == 0 &&
+        airModuleHasWritableStorageSideEffects(&mod);
     const bool usesFragDepth =
         !isVS && !isTES && !isKernel &&
-        mod.writes_frag_depth != 0 &&
-        tu->layout_depth != MGL_DEPTH_LAYOUT_UNCHANGED &&
+        ((mod.writes_frag_depth != 0 &&
+          tu->layout_depth != MGL_DEPTH_LAYOUT_UNCHANGED) ||
+         forceLateDepth) &&
         !opt.no_frag_depth;
+    const bool needFragPos = usesFragCoord || forceLateDepth;
     const bool usesPrimitiveId =
         !isVS && !isTES && !isKernel &&
         mglFrontendBuiltinUsed(&mod, tu, "gl_PrimitiveID");
@@ -602,12 +612,16 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         mglFrontendBuiltinUsed(&mod, tu, "gl_SampleMaskIn");
     /* post_depth_coverage only changes what gl_SampleMaskIn reports. */
     const bool postDepthMaskIn = postDepthCoverage && usesSampleMaskIn;
-    /* Also emit [[sample_mask]] when FS clip-distance emulation needs to
-     * kill coverage without air.discard_fragment (see finishFragReturn). */
+    const bool emulateAlphaToCoverage =
+        !isVS && !isTES && !isKernel && opt.alpha_to_coverage;
+    /* Also emit [[sample_mask]] when FS clip-distance emulation or emulated
+     * MSAA alpha-to-coverage needs to kill coverage without
+     * air.discard_fragment (see finishFragReturn). */
     const bool usesSampleMask =
         !isVS && !isTES && !isKernel &&
         (mglFrontendBuiltinUsed(&mod, tu, "gl_SampleMask") ||
-         (fs_clip_emulate && usesFragmentClipDistance));
+         (fs_clip_emulate && usesFragmentClipDistance) ||
+         emulateAlphaToCoverage);
     const bool usesNumSamples =
         !isVS && !isTES && !isKernel &&
         mglFrontendBuiltinUsed(&mod, tu, "gl_NumSamples");
@@ -630,7 +644,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
     const bool needSampleParams =
         usesNumSamples || usesSampleMask || usesSampleMaskIn ||
         usesSamplePosition || usesSampleID || usesInterpolateAtSample ||
-        hasSampleVarying;
+        hasSampleVarying || emulateAlphaToCoverage;
     /* Metal [[position]] is top-left; GL gl_FragCoord is bottom-left.  Slot 30
      * carries {height, lower_left, num_samples, sample_buffers,
      * point_coord_lower_left} so the FS can flip Y (see RenderPass
@@ -1214,7 +1228,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
             hasBufferArgIdx = (uint32_t)paramTys.size();
             paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(2));
         }
-        if (usesFragCoord || postDepthMaskIn)
+        if (needFragPos || postDepthMaskIn)
             paramTys.push_back(llvm::FixedVectorType::get(
                 llvm::Type::getFloatTy(ctx), 4));
         if (usesFrontFacing || postDepthMaskIn)
@@ -1472,6 +1486,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
     cg.clipDistanceInputCount =
         usesFragmentClipDistance ? activeClipCount : 0u;
     cg.emulateClipDiscard = fs_clip_emulate && usesFragmentClipDistance;
+    cg.emulateAlphaToCoverage = emulateAlphaToCoverage;
     cg.softwareSamplerReduction = software_sampler_reduction;
     cg.advancedBlendEquation = advancedBlendEquation;
     cg.controlPointGetter = controlPointGetter;
@@ -2036,13 +2051,13 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
     } else {
         if (hasBuffer)
             cg.bufferPtr = fn->getArg(argSlot++);
-        if (usesFragCoord || postDepthMaskIn) {
+        if (needFragPos || postDepthMaskIn) {
             llvm::Value *position = fn->getArg(argSlot++);
             /* The post-depth tests address the depth copy in Metal rows,
              * before the gl_FragCoord Y fixup below. */
             if (postDepthMaskIn)
                 cg.postDepthPosition = position;
-            if (usesFragCoord)
+            if (needFragPos)
                 cg.fragPos = position;
         }
         if (usesFrontFacing || postDepthMaskIn) {
@@ -2182,6 +2197,11 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                         : cg.b->getInt32(0);
                 llvm::Value *sid =
                     cg.b->CreateSelect(force, forcedSid, hwSid);
+                if (cg.emulateAlphaToCoverage) {
+                    cg.a2cNumSamples = ns;
+                    cg.a2cSampleId = forcedSid;
+                    cg.a2cActive = force;
+                }
                 if (usesSampleID)
                     cg.lvalues["gl_SampleID"] = sid;
                 cg.lvalues["__mgl_sample_id_for_pos"] = sid;
@@ -2193,9 +2213,15 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                 if (usesSampleMaskIn) {
                     /* Hardware [[sample_mask]] is a single bit when the
                      * metal target is non-MSAA (array-plane emulation).
-                     * Under forced SampleID, expose full GL coverage so
-                     * `u_sampleMask & gl_SampleMaskIn` keeps all bits. */
+                     * Under forced SampleID, expose full GL coverage unless
+                     * per-sample shading is active (GL 4.6 §15.2.2), and
+                     * intersect with GL_SAMPLE_MASK (fptr[5]). */
                     llvm::Type *i32t = cg.b->getInt32Ty();
+                    llvm::Value *effSmBits = cg.b->CreateAlignedLoad(
+                        f32,
+                        cg.b->CreateGEP(f32, fptr, cg.b->getInt32(5)),
+                        llvm::Align(4));
+                    llvm::Value *effSm = cg.b->CreateBitCast(effSmBits, i32t);
                     llvm::Value *hwIn = cg.lvalues.count("gl_SampleMaskIn")
                         ? cg.b->CreateExtractValue(
                               cg.lvalues["gl_SampleMaskIn"], 0)
@@ -2209,8 +2235,23 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                         cg.b->CreateSub(
                             cg.b->CreateShl(cg.b->getInt32(1), shiftAmt),
                             cg.b->getInt32(1)));
-                    llvm::Value *inMask =
+                    llvm::Value *perSampleDyn = cg.b->CreateICmpNE(
+                        cg.b->CreateAnd(sb, cg.b->getInt32(0x01000000u)),
+                        cg.b->getInt32(0));
+                    const bool perSampleStatic =
+                        usesSampleID || usesSamplePosition || hasSampleVarying;
+                    llvm::Value *isPerSample = perSampleStatic
+                        ? cg.b->getTrue()
+                        : perSampleDyn;
+                    llvm::Value *sidBit = cg.b->CreateShl(
+                        cg.b->getInt32(1), sid);
+                    llvm::Value *pixelMask =
                         cg.b->CreateSelect(force, full, hwIn);
+                    llvm::Value *sampleMask = cg.b->CreateSelect(
+                        force, sidBit, cg.b->CreateAnd(hwIn, sidBit));
+                    llvm::Value *inMask = cg.b->CreateAnd(
+                        cg.b->CreateSelect(isPerSample, sampleMask, pixelMask),
+                        effSm);
                     if (cg.hasPostDepthCoverage) {
                         /* GL 4.6 §15.2.2: with post_depth_coverage a sample
                          * is covered only if it passes the early depth and
@@ -3735,7 +3776,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         needsBindlessHeap, useSamplerArgBuf, totalSamplerSlots,
         tessCaptureStride, vsXfbCaptureStride,
         ctx, module, varyings, fragOutputs, logicTargets,
-        usesFragCoord, usesFrontFacing, usesPointCoord, usesFragDepth,
+        usesFragCoord, needFragPos, usesFrontFacing, usesPointCoord, usesFragDepth,
         usesPrimitiveId, primitiveIdFromVarying, usesLayer,
         usesViewportIndex, usesSampleID, usesSamplePosition,
         usesSampleMaskIn, postDepthMaskIn, usesSampleMask,

@@ -773,7 +773,8 @@ static int mglAirCompileStageVariantFromRecipe(
             !mglProgramStageHasSamplers(program, stage)) {
             return 1;
         }
-    } else if (key.kind == MGL_VARIANT_NO_FRAG_DEPTH) {
+    } else if (key.kind == MGL_VARIANT_NO_FRAG_DEPTH ||
+               key.kind == MGL_VARIANT_ALPHA_TO_COVERAGE) {
         if (stage != _FRAGMENT_SHADER) {
             return 1;
         }
@@ -827,6 +828,8 @@ static int mglAirCompileStageVariantFromRecipe(
         plan.air_flags |= MGL_AIR_COMPILE_LOD_BIAS;
     } else if (key.kind == MGL_VARIANT_NO_FRAG_DEPTH) {
         plan.air_flags |= MGL_AIR_COMPILE_NO_FRAG_DEPTH;
+    } else if (key.kind == MGL_VARIANT_ALPHA_TO_COVERAGE) {
+        plan.air_flags |= MGL_AIR_COMPILE_ALPHA_TO_COVERAGE;
     } else if (key.kind == MGL_VARIANT_ADVANCED_BLEND) {
         plan.air_flags |= mglAdvancedBlendCompileFlags((int)key.param);
     } else if (key.kind == MGL_VARIANT_TES_COMPUTE) {

@@ -2784,14 +2784,23 @@ void mglRenderFillFragCoordSlot(int use_fragcoord, int use_sample,
                                 uint32_t pass_height, int lower_left,
                                 uint32_t num_samples, uint32_t sample_buffers,
                                 int ms_loop, uint32_t forced_sample_id,
-                                int point_coord_lower_left, float out[5]) {
+                                int point_coord_lower_left,
+                                int sample_shading_active,
+                                uint32_t effective_sample_mask,
+                                float out[6]) {
     if (!out) {
         return;
     }
     out[4] = point_coord_lower_left ? 1.f : 0.f;
+    float eff_sm_as_float = 0.f;
+    memcpy(&eff_sm_as_float, &effective_sample_mask, sizeof(eff_sm_as_float));
+    out[5] = eff_sm_as_float;
     uint32_t sb_bits = sample_buffers;
     if (ms_loop) {
         sb_bits = 1u | 0x80000000u | ((forced_sample_id & 0xffu) << 8);
+    }
+    if (sample_shading_active) {
+        sb_bits |= 0x01000000u;
     }
     float ns_as_float = 0.f;
     float sb_as_float = 0.f;

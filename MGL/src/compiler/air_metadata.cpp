@@ -755,6 +755,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
     std::vector<VarSym *> &fragOutputs = mc.fragOutputs;
     std::vector<LogicTarget> &logicTargets = mc.logicTargets;
     const bool usesFragCoord = mc.usesFragCoord;
+    const bool needFragPos = mc.needFragPos;
     const bool usesFrontFacing = mc.usesFrontFacing;
     const bool usesPointCoord = mc.usesPointCoord;
     const bool usesFragDepth = mc.usesFragDepth;
@@ -810,6 +811,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
     (void)needsLodBias; (void)needsSparseResidency; (void)needsBindlessHeap;
     (void)tessCaptureStride; (void)vsXfbCaptureStride; (void)varyings;
     (void)fragOutputs; (void)logicTargets; (void)usesFragCoord;
+    (void)needFragPos;
     (void)usesFrontFacing; (void)usesPointCoord; (void)usesFragDepth;
     (void)usesPrimitiveId; (void)primitiveIdFromVarying; (void)usesLayer;
     (void)usesViewportIndex; (void)usesSampleID; (void)usesSamplePosition;
@@ -1929,7 +1931,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 emitFSVarying(elName, floatTy, mArgSlot++, true);
             }
         }
-        if (usesFragCoord || usesFrontFacing || usesPointCoord ||
+        if (needFragPos || usesFrontFacing || usesPointCoord ||
             usesPrimitiveId || usesLayer || usesViewportIndex ||
             usesSampleID || usesSamplePosition || usesSampleMaskIn ||
             needParamsBuffer || usesFragmentCullDistance ||
@@ -1939,7 +1941,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
              * uniform buffer in the arg order; skip that slot once. */
             if (hasBuffer) mArgSlot++;
         }
-        if (usesFragCoord || postDepthMaskIn) {
+        if (needFragPos || postDepthMaskIn) {
             argNodes.push_back(llvm::MDNode::get(ctx, {
                 llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                     llvm::Type::getInt32Ty(ctx), mArgSlot++)),

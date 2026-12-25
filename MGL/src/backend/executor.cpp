@@ -119,7 +119,7 @@ struct MGLExecutor {
     MGLBlockId       last_wrap_res_blk[2] = {MGL_BLOCK_ID_INVALID, MGL_BLOCK_ID_INVALID};
     uint32_t         last_res_stage_wrap_mask = 0u;
     bool             last_frag_params_valid = false;
-    float            last_frag_params[5] = {};
+    float            last_frag_params[6] = {};
     bool             last_point_size_valid = false;
     float            last_point_size_params[2] = {};
     bool             active_omit_depth = false;
@@ -1956,6 +1956,8 @@ struct MGLExecutor {
                                          ((prog->active_stage_mask & (1u << 3)) != 0u))) {
                                 uses_depth = true;
                                 uses_stencil = true;
+                            } else if (prog && ((prog->flags & (1u << 27)) != 0u)) {
+                                uses_depth = true;
                             }
                         }
                         if (!uses_depth || !uses_stencil) {
@@ -2007,8 +2009,10 @@ struct MGLExecutor {
             if (active_fb_blk != op.sv.blk[MGL_BLK_FRAMEBUFFER]) {
                 act.need_end_pass = true;
             }
+            const auto* op_prog = opBlock<MGLBlockProgram>(op, MGL_BLK_PROGRAM, lookup, block_store);
             const bool op_needs_depth =
                 force_keep_ds ||
+                (op_prog && ((op_prog->flags & (1u << 27)) != 0u)) ||
                 (has_clear && clear_data && ((clear_data->clear_mask & 0x0100u) != 0u)) ||
                 (op.ds_key.depth_test_enable != 0u &&
                  (op.ds_key.depth_write_enable != 0u ||
@@ -2816,13 +2820,21 @@ struct MGLExecutor {
             uint32_t num_samples = 1u;
             uint32_t sample_buffers = 0u;
             fbSampleParams(fb_for_scissor, num_samples, sample_buffers);
-            float frag_params[5];
+            const uint32_t all_mask =
+                (num_samples >= 32u) ? 0xFFFFFFFFu : ((1u << num_samples) - 1u);
+            const bool sm_en = misc && ((misc->flags & (1u << 5)) != 0u);
+            const uint32_t eff_sm =
+                sm_en ? (misc->sample_mask & all_mask) : all_mask;
+            const int ss_active =
+                (num_samples > 1u) && misc && ((misc->flags & (1u << 2)) != 0u) &&
+                (misc->min_sample_shading > 0.0f) ? 1 : 0;
+            float frag_params[6];
             mglRenderFillFragCoordSlot(
                 1, 1, fb_for_scissor->height, fragcoord_from_top,
                 num_samples, sample_buffers,
                 forced_sample_id >= 0 ? 1 : 0,
                 forced_sample_id >= 0 ? static_cast<uint32_t>(forced_sample_id) : 0u,
-                point_lower_left, frag_params);
+                point_lower_left, ss_active, eff_sm, frag_params);
             if (!last_frag_params_valid ||
                 std::memcmp(last_frag_params, frag_params, sizeof(frag_params)) != 0) {
                 mglEncoderShadowSetBytes(&shadow, MGL_SHADOW_STAGE_FRAGMENT,
@@ -2912,8 +2924,9 @@ struct MGLExecutor {
             (static_cast<int>(std::ceil(misc->min_sample_shading *
                                         static_cast<float>(num_samples))) > 1);
         const bool need_post_depth = prog && ((prog->flags & (1u << 19)) != 0u);
+        const bool emul_a2c = prog && ((prog->flags & (1u << 26)) != 0u);
 
-        if (is_emul_ms && (prog_per_sample || sample_shading || masked)) {
+        if (is_emul_ms && (prog_per_sample || sample_shading || masked || emul_a2c)) {
             materializePendingClearsForFB(fb_data);
             closeActivePass();
             if (masked && (sm_val & all_mask) == 0u) {
@@ -3610,6 +3623,18 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                 exec->stats.draws_issued++;
                                 return;
                             }
+                            const auto* prog_draw = MGLExecutor::opBlock<MGLBlockProgram>(
+                                op, MGL_BLK_PROGRAM, lookup, block_store);
+                            if (prog_draw && ((prog_draw->flags & (1u << 25)) != 0u) &&
+                                (!misc_draw || misc_draw->provoking_vertex_first == 0u) &&
+                                mglRenderIssueProvokingLastArrayDraw(
+                                    &exec->shadow, exec->memory_pool, exec->timeline,
+                                    op.prim_mode, op.arg0, op.arg1,
+                                    instances, op.arg3)) {
+                                exec->invalidateBoundState();
+                                exec->stats.draws_issued++;
+                                return;
+                            }
                             if (glPrimNeedsEmulation(op.prim_mode) &&
                                 mglRenderIssueEmulatedArrayDraw(
                                     exec->hooks.user, &exec->shadow, exec->memory_pool,
@@ -3693,6 +3718,22 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                 mglRenderIssueCullIndexedDraw(
                                     &exec->shadow, op.prim_mode, indexed_instances,
                                     indexed_base_inst)) {
+                                exec->invalidateBoundState();
+                                exec->stats.draws_issued++;
+                                return;
+                            }
+                            const auto* prog_draw = MGLExecutor::opBlock<MGLBlockProgram>(
+                                op, MGL_BLK_PROGRAM, lookup, block_store);
+                            if (prog_draw && ((prog_draw->flags & (1u << 25)) != 0u) &&
+                                (!misc || misc->provoking_vertex_first == 0u) &&
+                                mglRenderIssueProvokingLastIndexedDraw(
+                                    &exec->shadow, exec->memory_pool, exec->timeline,
+                                    op.prim_mode, op.flags, ibo_mtl,
+                                    op.arg3, op.arg0, indexed_instances, op.arg2,
+                                    indexed_base_inst,
+                                    misc ? misc->primitive_restart_enable : 0u,
+                                    misc ? ((misc->flags >> 4) & 1u) : 0u,
+                                    misc ? misc->primitive_restart_index : 0u)) {
                                 exec->invalidateBoundState();
                                 exec->stats.draws_issued++;
                                 return;

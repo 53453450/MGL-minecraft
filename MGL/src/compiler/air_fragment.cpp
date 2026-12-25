@@ -349,6 +349,33 @@ static llvm::Value *applyLogicOp(Codegen &cg, llvm::Value *ret)
 
 static llvm::Value *finishFragReturn(Codegen &cg, llvm::Value *ret)
 {
+    if (cg.emulateAlphaToCoverage && cg.a2cActive && cg.a2cNumSamples &&
+        cg.a2cSampleId && cg.hasSampleMask && ret &&
+        ret->getType()->isStructTy()) {
+        const unsigned nFields = ret->getType()->getStructNumElements();
+        if (nFields > 0u &&
+            ret->getType()->getStructElementType(nFields - 1u)->isIntegerTy(32)) {
+            llvm::Value *color0 = cg.b->CreateExtractValue(ret, 0);
+            if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(color0->getType());
+                vt && vt->getNumElements() == 4u &&
+                vt->getElementType()->isFloatTy()) {
+                llvm::Type *f32 = llvm::Type::getFloatTy(*cg.ctx);
+                llvm::Value *alpha = cg.b->CreateExtractElement(
+                    color0, cg.b->getInt32(3));
+                llvm::Value *sidF = cg.b->CreateUIToFP(cg.a2cSampleId, f32);
+                llvm::Value *nsF = cg.b->CreateUIToFP(cg.a2cNumSamples, f32);
+                llvm::Value *thresh = cg.b->CreateFDiv(
+                    cg.b->CreateFAdd(sidF, llvm::ConstantFP::get(f32, 0.5)), nsF);
+                llvm::Value *drop = cg.b->CreateAnd(
+                    cg.a2cActive, cg.b->CreateFCmpOLT(alpha, thresh));
+                llvm::Value *curMask =
+                    cg.b->CreateExtractValue(ret, nFields - 1u);
+                llvm::Value *newMask = cg.b->CreateSelect(
+                    drop, cg.b->getInt32(0), curMask);
+                ret = cg.b->CreateInsertValue(ret, newMask, nFields - 1u);
+            }
+        }
+    }
     ret = applyAdvancedBlend(cg, ret);
     ret = applyLogicOp(cg, ret);
     if (!cg.emulateClipDiscard || !ret)
@@ -1231,7 +1258,11 @@ llvm::Value *assembleReturn(Codegen &cg) {
         if (cg.hasFragDepth) {
             llvm::Value *depth = cg.lvalues.count("gl_FragDepth")
                 ? cg.lvalues["gl_FragDepth"]
-                : llvm::ConstantFP::get(llvm::Type::getFloatTy(*cg.ctx), 1.0);
+                : (cg.fragPos
+                       ? cg.b->CreateExtractElement(
+                             cg.fragPos, cg.b->getInt32(2))
+                       : llvm::ConstantFP::get(
+                             llvm::Type::getFloatTy(*cg.ctx), 1.0));
             ret = cg.b->CreateInsertValue(ret, depth, arrayOut->type.arr);
         }
         if (cg.hasSampleMask) {
@@ -1255,7 +1286,11 @@ llvm::Value *assembleReturn(Codegen &cg) {
         if (cg.hasFragDepth) {
             llvm::Value *depth = cg.lvalues.count("gl_FragDepth")
                 ? cg.lvalues["gl_FragDepth"]
-                : llvm::ConstantFP::get(llvm::Type::getFloatTy(*cg.ctx), 1.0);
+                : (cg.fragPos
+                       ? cg.b->CreateExtractElement(
+                             cg.fragPos, cg.b->getInt32(2))
+                       : llvm::ConstantFP::get(
+                             llvm::Type::getFloatTy(*cg.ctx), 1.0));
             ret = cg.b->CreateInsertValue(ret, depth, field++);
         }
         if (cg.hasSampleMask) {
