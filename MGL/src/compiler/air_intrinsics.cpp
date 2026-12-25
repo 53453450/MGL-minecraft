@@ -374,6 +374,95 @@ static llvm::Value *emitIntegerSample2D(
     return cg.b->CreateSelect(useBorder, soft, metalFallback);
 }
 
+/* Float texture() with CLAMP_TO_BORDER and custom border color: Metal only
+ * offers three fixed border colors (0,0,0,0), (0,0,0,1), (1,1,1,1).  When the
+ * sampler-wrap pack is bound, override out-of-bounds samples with the exact
+ * IEEE754 border_float[4] uploaded at slot word offsets 9..12. */
+static llvm::Value *emitFloatCustomBorder(
+    Codegen &cg, llvm::Value *tex, llvm::Value *uv, MGLIRTexKind kind,
+    uint32_t metalSlot, llvm::Value *metalSlotDyn, llvm::Value *metalResult)
+{
+    if (!cg.resources.samplerWrapPtr || !metalResult || !uv)
+        return metalResult;
+    if (kind != MGLIR_TEX_1D && kind != MGLIR_TEX_2D &&
+        kind != MGLIR_TEX_2D_RECT && kind != MGLIR_TEX_1D_ARRAY &&
+        kind != MGLIR_TEX_2D_ARRAY && kind != MGLIR_TEX_3D)
+        return metalResult;
+    llvm::Type *i32 = llvm::Type::getInt32Ty(*cg.ctx);
+    llvm::Type *f32 = llvm::Type::getFloatTy(*cg.ctx);
+    llvm::Type *v4f32 = llvm::FixedVectorType::get(f32, 4);
+    if (metalResult->getType() != v4f32)
+        return metalResult;
+    llvm::Value *idx = metalSlotDyn
+        ? metalSlotDyn
+        : (llvm::Value *)cg.b->getInt32(metalSlot);
+    llvm::Value *base = cg.b->CreateBitCast(
+        cg.resources.samplerWrapPtr, i32->getPointerTo(1));
+    llvm::Value *slotWords = cg.b->CreateMul(idx, cg.b->getInt32(13));
+    auto loadI32 = [&](int off) {
+        return cg.b->CreateAlignedLoad(
+            i32,
+            cg.b->CreateGEP(i32, base,
+                            cg.b->CreateAdd(slotWords, cg.b->getInt32(off))),
+            llvm::Align(4));
+    };
+    llvm::Value *wrapS = loadI32(0);
+    llvm::Value *wrapT = loadI32(1);
+    llvm::Value *wrapR = loadI32(2);
+    llvm::Value *isBorderS =
+        cg.b->CreateICmpEQ(wrapS, cg.b->getInt32(GL_CLAMP_TO_BORDER));
+    llvm::Value *isBorderT =
+        cg.b->CreateICmpEQ(wrapT, cg.b->getInt32(GL_CLAMP_TO_BORDER));
+    llvm::Value *isBorderR =
+        cg.b->CreateICmpEQ(wrapR, cg.b->getInt32(GL_CLAMP_TO_BORDER));
+    llvm::Value *zero = llvm::ConstantFP::get(f32, 0.0);
+    llvm::Value *limX = llvm::ConstantFP::get(f32, 1.0);
+    llvm::Value *limY = llvm::ConstantFP::get(f32, 1.0);
+    if (kind == MGLIR_TEX_2D_RECT) {
+        llvm::Value *w = callAirFn(cg, "air.get_width_texture_2d", i32,
+                                   {tex, cg.b->getInt32(0)});
+        llvm::Value *h = callAirFn(cg, "air.get_height_texture_2d", i32,
+                                   {tex, cg.b->getInt32(0)});
+        limX = cg.b->CreateSIToFP(w, f32);
+        limY = cg.b->CreateSIToFP(h, f32);
+    }
+    auto axisOob = [&](llvm::Value *c, llvm::Value *lim) {
+        if (!c->getType()->isFloatingPointTy())
+            c = cg.b->CreateSIToFP(c, f32);
+        return cg.b->CreateOr(cg.b->CreateFCmpOLT(c, zero),
+                              cg.b->CreateFCmpOGE(c, lim));
+    };
+    llvm::Value *cx = uv->getType()->isVectorTy()
+        ? cg.b->CreateExtractElement(uv, cg.b->getInt32(0))
+        : uv;
+    llvm::Value *oob = cg.b->CreateAnd(isBorderS, axisOob(cx, limX));
+    if (kind != MGLIR_TEX_1D && kind != MGLIR_TEX_1D_ARRAY &&
+        uv->getType()->isVectorTy()) {
+        auto *vt = llvm::cast<llvm::FixedVectorType>(uv->getType());
+        if (vt->getNumElements() >= 2u) {
+            llvm::Value *cy =
+                cg.b->CreateExtractElement(uv, cg.b->getInt32(1));
+            oob = cg.b->CreateOr(
+                oob, cg.b->CreateAnd(isBorderT, axisOob(cy, limY)));
+        }
+        if (kind == MGLIR_TEX_3D && vt->getNumElements() >= 3u) {
+            llvm::Value *cz =
+                cg.b->CreateExtractElement(uv, cg.b->getInt32(2));
+            oob = cg.b->CreateOr(
+                oob,
+                cg.b->CreateAnd(isBorderR,
+                                axisOob(cz, llvm::ConstantFP::get(f32, 1.0))));
+        }
+    }
+    llvm::Value *border = llvm::UndefValue::get(v4f32);
+    for (int c = 0; c < 4; ++c) {
+        llvm::Value *bits = loadI32(9 + c);
+        border = cg.b->CreateInsertElement(
+            border, cg.b->CreateBitCast(bits, f32), cg.b->getInt32(c));
+    }
+    return cg.b->CreateSelect(oob, border, metalResult);
+}
+
 /* GLSL 4.60 §8.9 textureProj*: divide by the last used component.
  * 1D: vec2 → s/t, vec4 → s/q; 2D/rect: vec3 → xy/z, vec4 → xy/w;
  * 3D: vec4 → xyz/w. */
@@ -2068,6 +2157,10 @@ bool emitCallTextureSample(
                 {rhoOf(dx), rhoOf(dy)});
             llvm::Value *lodVal = cg.b->CreateIntrinsic(
                 llvm::Intrinsic::log2, {f32}, {rho});
+            if (cg.resources.lodBiasPtr) {
+                lodVal = cg.b->CreateFAdd(
+                    lodVal, emitCombinedLodBias(cg, samplerName, nullptr));
+            }
 
             const std::string levelsFn =
                 std::string("air.get_num_mip_levels_") + dimSuffix;
@@ -2766,29 +2859,6 @@ bool emitCallTextureSample(
                     llvm::ConstantVector::get(
                         {cg.b->getInt32(0), cg.b->getInt32(1)}));
             }
-            /* RECT GLSL coords are texels; Metal depth2d compare expects
-             * normalized UVs — divide by texture size before compare. */
-            if (sampleKind == MGLIR_TEX_2D_RECT) {
-                llvm::Value *texW = callAirFn(
-                    cg, "air.get_width_depth_2d",
-                    llvm::Type::getInt32Ty(*cg.ctx), {tex, cg.b->getInt32(0)});
-                llvm::Value *texH = callAirFn(
-                    cg, "air.get_height_depth_2d",
-                    llvm::Type::getInt32Ty(*cg.ctx), {tex, cg.b->getInt32(0)});
-                llvm::Value *sx =
-                    cg.b->CreateExtractElement(xy, cg.b->getInt32(0));
-                llvm::Value *sy =
-                    cg.b->CreateExtractElement(xy, cg.b->getInt32(1));
-                sx = cg.b->CreateFDiv(
-                    coerceScalar(cg, sx, MGLIR_SCALAR_FLOAT),
-                    cg.b->CreateSIToFP(texW, f32));
-                sy = cg.b->CreateFDiv(
-                    coerceScalar(cg, sy, MGLIR_SCALAR_FLOAT),
-                    cg.b->CreateSIToFP(texH, f32));
-                xy = llvm::UndefValue::get(xy->getType());
-                xy = cg.b->CreateInsertElement(xy, sx, cg.b->getInt32(0));
-                xy = cg.b->CreateInsertElement(xy, sy, cg.b->getInt32(1));
-            }
             /* Metal's frontend always sets has_offset=true for depth2d. */
             offsetFlag = cg.b->getInt1(true);
             std::vector<llvm::Value *> cmpArgs = {
@@ -2927,7 +2997,7 @@ bool emitCallTextureSample(
                     gradArgs = {
                         t, sp, sampleCoord, dPdx, dPdy,
                         llvm::ConstantFP::get(f32, 0.0),
-                        cg.b->getInt1(false),
+                        cg.b->getInt1(hasOffset),
                         gradOffset,
                         cg.b->getInt32(0)};
                     if (arrayLayer) {
@@ -2939,7 +3009,21 @@ bool emitCallTextureSample(
                     sampledIntrinsic(gradName).c_str(),
                     sampledRetType(vecTy),
                     gradArgs);
-                return cg.b->CreateExtractValue(r, 0);
+                llvm::Value *res = cg.b->CreateExtractValue(r, 0);
+                if (texel == MGLIR_SCALAR_FLOAT &&
+                    cg.resources.samplerWrapPtr) {
+                    uint32_t slot = 0;
+                    llvm::Value *slotDyn = nullptr;
+                    auto mi = cg.resources.texMetalIndex.find(samplerName);
+                    if (mi != cg.resources.texMetalIndex.end())
+                        slot = mi->second;
+                    if (dynamicSamplerArray && arrayIndex)
+                        slotDyn = cg.b->CreateAdd(
+                            cg.b->getInt32(slot), arrayIndex);
+                    res = emitFloatCustomBorder(
+                        cg, t, sampleCoord, sampleKind, slot, slotDyn, res);
+                }
+                return res;
             };
             if (dynamicSamplerArray) {
                 std::vector<llvm::Value *> smps =
@@ -3122,6 +3206,21 @@ bool emitCallTextureSample(
                     cg, t, sampleCoord, arrayLayer, texel, sampleKind,
                     slot, slotDyn, metal);
             };
+            auto maybeFloatBorder = [&](llvm::Value *metal) -> llvm::Value * {
+                if (!metal || texel != MGLIR_SCALAR_FLOAT ||
+                    !cg.resources.samplerWrapPtr)
+                    return metal;
+                uint32_t slot = 0;
+                llvm::Value *slotDyn = nullptr;
+                auto mi = cg.resources.texMetalIndex.find(samplerName);
+                if (mi != cg.resources.texMetalIndex.end())
+                    slot = mi->second;
+                if (dynamicSamplerArray && arrayIndex)
+                    slotDyn = cg.b->CreateAdd(
+                        cg.b->getInt32(slot), arrayIndex);
+                return emitFloatCustomBorder(
+                    cg, t, sampleCoord, sampleKind, slot, slotDyn, metal);
+            };
             auto maybeReduction = [&](llvm::Value *metal) -> llvm::Value * {
                 return emitSamplerReduction(
                     cg, samplerName, dynamicSamplerArray ? arrayIndex : nullptr,
@@ -3148,6 +3247,15 @@ bool emitCallTextureSample(
             if (useScaledGrad) {
                 llvm::Value *sx = nullptr, *sy = nullptr;
                 loadLodDerivScales(cg, &sx, &sy);
+                if (lod) {
+                    /* air.sample_texture_*_grad arg 5 is min_lod_clamp, not
+                     * bias; fold bias B into gradients via 2^B so both
+                     * positive and negative TEXTURE_LOD_BIAS apply. */
+                    llvm::Value *biasScale = cg.b->CreateIntrinsic(
+                        llvm::Intrinsic::exp2, {f32}, {lod});
+                    sx = cg.b->CreateFMul(sx, biasScale);
+                    sy = cg.b->CreateFMul(sy, biasScale);
+                }
                 llvm::Value *dPdx = nullptr, *dPdy = nullptr;
                 if (auto *vt = llvm::dyn_cast<llvm::FixedVectorType>(
                         sampleCoord->getType())) {
@@ -3188,15 +3296,16 @@ bool emitCallTextureSample(
                     gradName = "air.sample_texture_2d_array_grad.v4f32";
                 std::vector<llvm::Value *> gradArgs = {
                     t, sp, sampleCoord, dPdx, dPdy,
-                    lod ? lod : llvm::ConstantFP::get(f32, 0.0),
-                    cg.b->getInt1(false), sampleOffset,
+                    llvm::ConstantFP::get(f32, 0.0),
+                    cg.b->getInt1(hasOffset), sampleOffset,
                     cg.b->getInt32(0)};
                 if (arrayLayer)
                     gradArgs.insert(gradArgs.begin() + 3, arrayLayer);
                 llvm::Value *r = callAirFn(
                     cg, sampledIntrinsic(gradName).c_str(), retTy,
                     gradArgs);
-                return maybeIntBorder(maybeReduction(cg.b->CreateExtractValue(r, 0)));
+                return maybeFloatBorder(maybeIntBorder(
+                    maybeReduction(cg.b->CreateExtractValue(r, 0))));
             }
             std::vector<llvm::Value *> sampleArgs;
             if (cubeSample) {
@@ -3221,7 +3330,8 @@ bool emitCallTextureSample(
             llvm::Value *r = callAirFn(
                 cg, sampledIntrinsic(baseName).c_str(), retTy,
                 sampleArgs);
-            return maybeIntBorder(maybeReduction(cg.b->CreateExtractValue(r, 0)));
+            return maybeFloatBorder(maybeIntBorder(
+                maybeReduction(cg.b->CreateExtractValue(r, 0))));
         };
         if (dynamicSamplerArray) {
             std::vector<llvm::Value *> smps =
@@ -3239,19 +3349,8 @@ bool emitCallTextureQuery(Codegen &cg, const MGLExpr *e,
                                 const char *name, const MGLIRModule *mod,
                                 llvm::Value **out)
 {
-    /* textureQuery*: compile-side stubs (CTS SPIR-V builtin probe only
-     * needs linkage; results are unused). */
-    if (strcmp(name, "textureQueryLod") == 0) {
-        if (e->u.call.arg_count != 2) {
-            cg.err = 1;
-            cg.errmsg = "codegen: textureQueryLod expects 2 arguments";
-            return true;
-        }
-        llvm::Type *f32 = llvm::Type::getFloatTy(*cg.ctx);
-        *out = llvm::Constant::getNullValue(
-            llvm::FixedVectorType::get(f32, 2));
-        return true;
-    }
+    /* textureQueryLod is implemented in emitCallTextureSample (called right
+     * after this helper).  Keep only imageSamples here. */
     if (strcmp(name, "imageSamples") == 0) {
         if (e->u.call.arg_count != 1) {
             cg.err = 1;

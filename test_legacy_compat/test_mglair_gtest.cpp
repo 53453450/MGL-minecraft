@@ -2705,4 +2705,55 @@ TEST(Metallib, FloatImageAtomicExchangeUsesUintBitcast) {
     EXPECT_NE(ir.find("texture2d<uint, access::read_write>"), std::string::npos) << ir;
 }
 
+TEST(Metallib, TextureGradOffsetEnablesOffsetFlag) {
+    static const char *kFS =
+        "#version 460 core\n"
+        "uniform sampler2D tex;\n"
+        "layout(location=0) out vec4 o;\n"
+        "void main() {\n"
+        "    o = textureGradOffset(tex, vec2(0.25, 0.25), vec2(0.0), vec2(0.0), ivec2(1, 0));\n"
+        "}\n";
+    CompileResult r = compile(kFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_NE(ir.find("air.sample_texture_2d_grad.v4f32"), std::string::npos) << ir;
+    EXPECT_NE(ir.find("i1 true, <2 x i32> <i32 1, i32 0>"), std::string::npos) << ir;
+}
+
+TEST(Metallib, TextureQueryLodComputesDerivatives) {
+    static const char *kFS =
+        "#version 460 core\n"
+        "uniform sampler2D tex;\n"
+        "in vec2 uv;\n"
+        "layout(location=0) out vec4 o;\n"
+        "void main() {\n"
+        "    o = vec4(textureQueryLod(tex, uv), 0.0, 1.0);\n"
+        "}\n";
+    CompileResult r = compile(kFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_NE(ir.find("air.dfdx.v2f32"), std::string::npos) << ir;
+    EXPECT_NE(ir.find("air.dfdy.v2f32"), std::string::npos) << ir;
+    EXPECT_NE(ir.find("log2"), std::string::npos) << ir;
+}
+
+TEST(Metallib, RectShadowDoesNotDivideByTexSize) {
+    static const char *kFS =
+        "#version 460 core\n"
+        "uniform sampler2DRectShadow tex;\n"
+        "layout(location=0) out vec4 o;\n"
+        "void main() {\n"
+        "    float v = texture(tex, vec3(1.25, 0.25, 0.5));\n"
+        "    o = vec4(v, 0.0, 0.0, 1.0);\n"
+        "}\n";
+    CompileResult r = compile(kFS, MGL_STAGE_FRAGMENT);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_EQ(ir.find("air.get_width_depth_2d"), std::string::npos) << ir;
+    EXPECT_EQ(ir.find("air.get_height_depth_2d"), std::string::npos) << ir;
+}
+
 }  // namespace

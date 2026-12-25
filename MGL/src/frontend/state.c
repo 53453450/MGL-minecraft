@@ -1312,10 +1312,26 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                             if (smp)
                                 mglSamplerEnsureCurrentState(smp, tex ? tex->target : 0u);
                             {
-                                const GLenum red = smp ? smp->params.reduction_mode
-                                                       : (tex ? tex->params.reduction_mode
-                                                              : GL_WEIGHTED_AVERAGE_EXT);
-                                if (red == GL_MIN || red == GL_MAX) {
+                                const TextureParameter *tp = smp ? &smp->params
+                                    : (tex ? &tex->params : NULL);
+                                const GLenum red = tp ? tp->reduction_mode
+                                                      : GL_WEIGHTED_AVERAGE_EXT;
+                                int custom_border = 0;
+                                if (tp && (tp->wrap_s == GL_CLAMP_TO_BORDER ||
+                                           tp->wrap_t == GL_CLAMP_TO_BORDER ||
+                                           tp->wrap_r == GL_CLAMP_TO_BORDER)) {
+                                    const float br = tp->border_color[0];
+                                    const float bg = tp->border_color[1];
+                                    const float bb = tp->border_color[2];
+                                    const float ba = tp->border_color[3];
+                                    if (!((br == 0.0f && bg == 0.0f && bb == 0.0f &&
+                                           (ba == 0.0f || ba == 1.0f)) ||
+                                          (br == 1.0f && bg == 1.0f && bb == 1.0f &&
+                                           ba == 1.0f))) {
+                                        custom_border = 1;
+                                    }
+                                }
+                                if (red == GL_MIN || red == GL_MAX || custom_border) {
                                     stage_needs_wrap[si] = true;
                                     if (si < 2u) stage_needs_reduction[si] = true;
                                 }

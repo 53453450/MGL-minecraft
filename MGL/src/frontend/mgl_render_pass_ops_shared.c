@@ -46,6 +46,27 @@ static int mglSamplerWrapTargetIndex(const MGLShaderResource *resource)
     }
 }
 
+static int mglSamplerHasCustomBorderColor(const TextureParameter *p)
+{
+    if (!p)
+        return 0;
+    if (p->wrap_s != GL_CLAMP_TO_BORDER &&
+        p->wrap_t != GL_CLAMP_TO_BORDER &&
+        p->wrap_r != GL_CLAMP_TO_BORDER)
+        return 0;
+    const float r = p->border_color[0];
+    const float g = p->border_color[1];
+    const float b = p->border_color[2];
+    const float a = p->border_color[3];
+    if (r == 0.0f && g == 0.0f && b == 0.0f && a == 0.0f)
+        return 0;
+    if (r == 0.0f && g == 0.0f && b == 0.0f && a == 1.0f)
+        return 0;
+    if (r == 1.0f && g == 1.0f && b == 1.0f && a == 1.0f)
+        return 0;
+    return 1;
+}
+
 int mglProgramBoundSamplersNeedReduction(GLMContext ctx, Program *prog,
                                         int stage)
 {
@@ -90,7 +111,8 @@ int mglProgramBoundSamplersNeedReduction(GLMContext ctx, Program *prog,
                           .textures[_TEXTURE_CUBE_MAP];
         }
         p = smp ? &smp->params : (tex ? &tex->params : NULL);
-        if (p && (p->reduction_mode == GL_MIN || p->reduction_mode == GL_MAX))
+        if (p && (p->reduction_mode == GL_MIN || p->reduction_mode == GL_MAX ||
+                  mglSamplerHasCustomBorderColor(p)))
             return 1;
         if (!smp) {
             int t;
@@ -98,7 +120,8 @@ int mglProgramBoundSamplersNeedReduction(GLMContext ctx, Program *prog,
                 Texture *cand =
                     ctx->state.texture_units[unit].textures[t];
                 if (cand && (cand->params.reduction_mode == GL_MIN ||
-                             cand->params.reduction_mode == GL_MAX))
+                             cand->params.reduction_mode == GL_MAX ||
+                             mglSamplerHasCustomBorderColor(&cand->params)))
                     return 1;
             }
         }
