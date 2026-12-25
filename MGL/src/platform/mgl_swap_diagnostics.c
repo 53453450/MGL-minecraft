@@ -43,6 +43,7 @@
 #include "mgl_sync.h"            /* mglCommandBufferStatusName */
 #include "mgl_trace_log.h"       /* mglTraceLog */
 #include "mgl_metal_ref.h"       /* mglSafeReleaseMetalObj */
+#include "pixel_utils.h"
 #include "utils.h"             /* MIN (the Objective-C file got it from Foundation) */
 
 #include <simd/simd.h>
@@ -252,8 +253,8 @@ static void mglSwapScheduleTextureSample(void *renderer, void *sample_texture,
     if (mglRenderGetTextureInfo(sample_texture, &sample_info) != 0) {
         return;
     }
-    if (sample_info.pixel_format != 80u &&
-        sample_info.pixel_format != 70u) {
+    if (sample_info.pixel_format != MGLPixelFormatBGRA8Unorm &&
+        sample_info.pixel_format != MGLPixelFormatRGBA8Unorm) {
         mglTraceLog("MGL TRACE swap.sample.%s call=%llu skipped(fmt=%lu tex=%lux%lu)",
                     sample_tag,
                     (unsigned long long)swap_call,
@@ -389,8 +390,10 @@ void mglSwapCopyRenderPassColorToDrawableIfNeeded(void *renderer, void *rp_color
 
         bool canShaderCopyToDrawable =
             (sourceInfo.pixel_format == drawableInfo.pixel_format ||
-             (sourceInfo.pixel_format == 70u && drawableInfo.pixel_format == 80u) ||
-             (sourceInfo.pixel_format == 80u && drawableInfo.pixel_format == 70u));
+             (sourceInfo.pixel_format == MGLPixelFormatRGBA8Unorm &&
+              drawableInfo.pixel_format == MGLPixelFormatBGRA8Unorm) ||
+             (sourceInfo.pixel_format == MGLPixelFormatBGRA8Unorm &&
+              drawableInfo.pixel_format == MGLPixelFormatRGBA8Unorm));
         if (canShaderCopyToDrawable) {
             void *pipeline = mglBlitScaledPipelineForPixelFormat(
                 renderer, drawableInfo.pixel_format);

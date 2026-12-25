@@ -1831,10 +1831,16 @@ struct MGLExecutor {
         out_pass_end = start_p + 1u;
         if (!packets || !lookup || !fb_data) return;
 
-        const bool has_depth = fb_data->is_default_fbo ||
-                               (fb_data->depth.texture_id != MGL_RESOURCE_ID_INVALID);
-        const bool has_stencil = fb_data->is_default_fbo ||
-                                 (fb_data->stencil.texture_id != MGL_RESOURCE_ID_INVALID);
+        const bool def_has_depth = ((fb_data->is_default_fbo & 1u) != 0u) &&
+                                   ((fb_data->is_default_fbo & 2u) == 0u);
+        const bool def_has_stencil = ((fb_data->is_default_fbo & 1u) != 0u) &&
+                                     ((fb_data->is_default_fbo & 4u) == 0u);
+        const bool has_depth = def_has_depth ||
+                               (!fb_data->is_default_fbo &&
+                                fb_data->depth.texture_id != MGL_RESOURCE_ID_INVALID);
+        const bool has_stencil = def_has_stencil ||
+                                 (!fb_data->is_default_fbo &&
+                                  fb_data->stencil.texture_id != MGL_RESOURCE_ID_INVALID);
         const bool depth_only_fbo =
             !fb_data->is_default_fbo && fb_data->color_attachment_mask == 0u;
         bool uses_depth = force_keep_ds || depth_only_fbo || !has_depth ||
@@ -2347,7 +2353,7 @@ struct MGLExecutor {
                         if (fb) {
                             eff_fb = *fb;
                             if (eff_fb.is_default_fbo) {
-                                eff_fb.is_default_fbo = 1u |
+                                eff_fb.is_default_fbo |=
                                     (active_omit_depth ? 2u : 0u) |
                                     (active_omit_stencil ? 4u : 0u);
                             } else {

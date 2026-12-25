@@ -63,6 +63,8 @@
 #include "mgl_program_reflection.h"
 #include "mgl_thread_affinity.h"
 #include "mgl_context_host_ops.h"      /* GLFW-facing C ABI (H2 ops table) */
+#include "mgl_render_api_engine.h"
+#include "pixel_utils.h"
 
 
 /* ==========================================================================
@@ -945,7 +947,7 @@ static signed char mglShellConfigureMetalLayer(MGLObjectId self, SEL cmd,
     (void)cmd;
     if (!device) return 0;
 
-    const uint32_t fallbackPixelFormat = 80u;
+    const uint32_t fallbackPixelFormat = (uint32_t)MGLPixelFormatBGRA8Unorm;
     uint32_t pixelFormat = mglRenderMetalLayerPixelFormatIsSupported(
                                requestedPixelFormat)
                                ? requestedPixelFormat
@@ -2533,6 +2535,12 @@ static void mglShellCreateAndBind(MGLObjectId self, SEL cmd, GLMContext glm_ctx,
                 ivars->ctx->pixel_format.mtl_pixel_format,
                 (unsigned long)pf);
         ivars->ctx->pixel_format.mtl_pixel_format = (GLuint)pf;
+    }
+    if (ivars->ctx) {
+        mglRenderSetDefaultFramebufferFormats(
+            ivars->ctx->pixel_format.mtl_pixel_format,
+            ivars->ctx->depth_format.mtl_pixel_format,
+            ivars->ctx->stencil_format.mtl_pixel_format);
     }
     fprintf(stderr,
             "MGL CAMetalLayer pixelFormat=%lu requested=%lu glFormat=0x%x glType=0x%x\n",

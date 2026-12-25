@@ -219,6 +219,35 @@ static GLuint mglInternalFormatComponentBits(GLenum internalformat, GLenum compo
  * them.  A 0 here is not a harmless "unknown" -- callers derive precision
  * tolerances from it, so an implementation reporting 0 effectively tells them
  * "anything matches" (see the CTS epsilon path that masked clamp_to_edge). */
+static GLuint mglShadingLanguageVersionStartIndex(GLMContext ctx)
+{
+    if (!ctx || ctx->major_version == 0u) {
+        return 0u;
+    }
+    if (ctx->major_version >= 4u) {
+        switch (ctx->minor_version) {
+            case 6u: return 0u; /* "460 core" */
+            case 5u: return 1u; /* "450 core" */
+            case 4u: return 2u; /* "440 core" */
+            case 3u: return 3u; /* "430 core" */
+            case 2u: return 4u; /* "420 core" */
+            case 1u: return 5u; /* "410 core" */
+            case 0u: return 6u; /* "400 core" */
+            default: return 0u;
+        }
+    }
+    if (ctx->major_version == 3u) {
+        switch (ctx->minor_version) {
+            case 3u: return 7u; /* "330 core" */
+            case 2u: return 8u; /* "150 core" */
+            case 1u:
+            case 0u:
+            default: return 9u; /* "140" */
+        }
+    }
+    return 9u;
+}
+
 static GLuint mglDrawFramebufferComponentBits(GLMContext ctx, GLenum component)
 {
     Framebuffer *fbo;
@@ -230,13 +259,14 @@ static GLuint mglDrawFramebufferComponentBits(GLMContext ctx, GLenum component)
     }
     fbo = (ctx->state.framebuffer);
     if (!fbo || fbo->name == 0u) {
-        /* The default drawable carries no FBOAttachment: it is the 8-bit BGRA
-         * drawable with a packed Depth24Unorm_Stencil8 buffer that MGL always
-         * allocates, so report it explicitly rather than answering 0. */
         switch (component) {
-            case GL_DEPTH:   return 24u;
-            case GL_STENCIL: return 8u;
-            default:         return 8u;
+            case GL_RED:     return (GLuint)ctx->default_fb_color_bits[0];
+            case GL_GREEN:   return (GLuint)ctx->default_fb_color_bits[1];
+            case GL_BLUE:    return (GLuint)ctx->default_fb_color_bits[2];
+            case GL_ALPHA:   return (GLuint)ctx->default_fb_color_bits[3];
+            case GL_DEPTH:   return (GLuint)ctx->default_fb_depth_bits;
+            case GL_STENCIL: return (GLuint)ctx->default_fb_stencil_bits;
+            default:         return 0u;
         }
     }
 
@@ -884,7 +914,8 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
         case GL_NUM_SHADING_LANGUAGE_VERSIONS:
             /* Desktop-only queries; ES rejects them below. */
             if (ctx && ctx->is_es) { ERROR_RETURN(GL_INVALID_ENUM); return false; }
-            RET_TYPE_VAR_DERIVED((GLuint)MGL_NUM_SHADING_LANGUAGE_VERSIONS);
+            RET_TYPE_VAR_DERIVED((GLuint)(MGL_NUM_SHADING_LANGUAGE_VERSIONS -
+                                          mglShadingLanguageVersionStartIndex(ctx)));
             break;
         case GL_NUM_SPIR_V_EXTENSIONS:
             if (ctx && ctx->is_es) { ERROR_RETURN(GL_INVALID_ENUM); return false; }
@@ -1307,17 +1338,24 @@ const GLubyte *mglGetString(GLMContext ctx, GLenum name)
             return (const GLubyte *)"MGL";
 
         case GL_VERSION:
-            return (const GLubyte *)(ctx && ctx->is_es ? "OpenGL ES 3.2.0"
-                                                       : "4.6.0");
+            return (const GLubyte *)((ctx && ctx->gl_version_str[0])
+                                         ? ctx->gl_version_str
+                                         : (ctx && ctx->is_es ? "OpenGL ES 3.2.0"
+                                                              : "4.6.0"));
 
         case GL_SHADING_LANGUAGE_VERSION:
-            return (const GLubyte *)(ctx && ctx->is_es
-                                         ? "OpenGL ES GLSL ES 3.20"
-                                         : "4.60");
+            return (const GLubyte *)((ctx && ctx->glsl_version_str[0])
+                                         ? ctx->glsl_version_str
+                                         : (ctx && ctx->is_es
+                                                ? "OpenGL ES GLSL ES 3.20"
+                                                : "4.60"));
 
         case GL_EXTENSIONS:
-            /* Core profile returns NULL for glGetString(GL_EXTENSIONS).
-             * Applications must use glGetStringi(GL_EXTENSIONS, index) instead. */
+            /* ES 2.0 has no glGetStringi; return a valid string for ES 2.x.
+             * Core desktop and ES 3+ return NULL (callers use glGetStringi). */
+            if (ctx && ctx->is_es && ctx->major_version < 3u) {
+                return (const GLubyte *)"";
+            }
             return NULL;
 
         default:
@@ -1564,11 +1602,13 @@ const GLubyte  *mglGetStringi(GLMContext ctx, GLenum name, GLuint index)
     {
         if (ctx && ctx->is_es)
             ERROR_RETURN_VALUE(GL_INVALID_ENUM, NULL);
-        if (index >= MGL_NUM_SHADING_LANGUAGE_VERSIONS)
+        GLuint start = mglShadingLanguageVersionStartIndex(ctx);
+        GLuint count = (GLuint)(MGL_NUM_SHADING_LANGUAGE_VERSIONS - start);
+        if (index >= count)
         {
             ERROR_RETURN_VALUE(GL_INVALID_VALUE, NULL);
         }
-        return (const GLubyte *)kMglShadingLanguageVersions[index];
+        return (const GLubyte *)kMglShadingLanguageVersions[start + index];
     }
 
     if (name == GL_SPIR_V_EXTENSIONS)

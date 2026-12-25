@@ -1907,18 +1907,17 @@ void mglGetRenderbufferParameteriv(GLMContext ctx, GLenum target, GLenum pname, 
         case GL_RENDERBUFFER_INTERNAL_FORMAT:
             *params = RENDBUF_STATE(tex) ? (GLint)RENDBUF_STATE(tex->internalformat) : GL_RGBA; break;
 
-        // for now renderbuffers inherit the pixel format from the context..
         case GL_RENDERBUFFER_RED_SIZE:
-            *params = bicountForFormatType(ctx->pixel_format.format, ctx->pixel_format.type, GL_RED); break;
+            *params = RENDBUF_STATE(tex) ? (GLint)bitcountForInternalFormat(RENDBUF_STATE(tex->internalformat), GL_RED) : 0; break;
 
         case GL_RENDERBUFFER_GREEN_SIZE:
-            *params = bicountForFormatType(ctx->pixel_format.format, ctx->pixel_format.type, GL_GREEN); break;
+            *params = RENDBUF_STATE(tex) ? (GLint)bitcountForInternalFormat(RENDBUF_STATE(tex->internalformat), GL_GREEN) : 0; break;
 
         case GL_RENDERBUFFER_BLUE_SIZE:
-            *params = bicountForFormatType(ctx->pixel_format.format, ctx->pixel_format.type, GL_BLUE); break;
+            *params = RENDBUF_STATE(tex) ? (GLint)bitcountForInternalFormat(RENDBUF_STATE(tex->internalformat), GL_BLUE) : 0; break;
 
         case GL_RENDERBUFFER_ALPHA_SIZE:
-            *params = bicountForFormatType(ctx->pixel_format.format, ctx->pixel_format.type, GL_ALPHA); break;
+            *params = RENDBUF_STATE(tex) ? (GLint)bitcountForInternalFormat(RENDBUF_STATE(tex->internalformat), GL_ALPHA) : 0; break;
 
         case GL_RENDERBUFFER_DEPTH_SIZE:
             *params = RENDBUF_STATE(tex) ? (GLint)bitcountForInternalFormat(RENDBUF_STATE(tex->internalformat), GL_DEPTH) : 0; break;
@@ -2893,6 +2892,38 @@ static void mglGetDefaultFramebufferAttachmentParameteriv(GLMContext ctx, GLenum
     GLboolean colorAttachment = mglDefaultFramebufferAttachmentIsColor(attachment);
     GLboolean depthAttachment = (attachment == GL_DEPTH || attachment == GL_DEPTH_ATTACHMENT);
     GLboolean stencilAttachment = (attachment == GL_STENCIL || attachment == GL_STENCIL_ATTACHMENT);
+    GLboolean hasDepth = glmDefaultFramebufferHasDepth(ctx);
+    GLboolean hasStencil = glmDefaultFramebufferHasStencil(ctx);
+
+    if ((depthAttachment && !hasDepth) || (stencilAttachment && !hasStencil)) {
+        switch (pname) {
+            case GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE:
+            case GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE:
+                *params = GL_NONE;
+                return;
+            case GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME:
+            case GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL:
+            case GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER:
+            case GL_FRAMEBUFFER_ATTACHMENT_LAYERED:
+            case GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE:
+            case GL_FRAMEBUFFER_ATTACHMENT_GREEN_SIZE:
+            case GL_FRAMEBUFFER_ATTACHMENT_BLUE_SIZE:
+            case GL_FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE:
+            case GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE:
+            case GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE:
+                *params = 0;
+                return;
+            case GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE:
+                *params = GL_NONE;
+                return;
+            case GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING:
+                *params = GL_LINEAR;
+                return;
+            default:
+                ERROR_RETURN(GL_INVALID_ENUM);
+                return;
+        }
+    }
 
     switch (pname) {
         case GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE:
@@ -2909,26 +2940,29 @@ static void mglGetDefaultFramebufferAttachmentParameteriv(GLMContext ctx, GLenum
             return;
 
         case GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE:
-            *params = colorAttachment ? (GLint)mglDefaultFramebufferColorBits(ctx, GL_RED) : 0;
+            *params = colorAttachment ? (GLint)(ctx ? ctx->default_fb_color_bits[0] : 8) : 0;
             return;
         case GL_FRAMEBUFFER_ATTACHMENT_GREEN_SIZE:
-            *params = colorAttachment ? (GLint)mglDefaultFramebufferColorBits(ctx, GL_GREEN) : 0;
+            *params = colorAttachment ? (GLint)(ctx ? ctx->default_fb_color_bits[1] : 8) : 0;
             return;
         case GL_FRAMEBUFFER_ATTACHMENT_BLUE_SIZE:
-            *params = colorAttachment ? (GLint)mglDefaultFramebufferColorBits(ctx, GL_BLUE) : 0;
+            *params = colorAttachment ? (GLint)(ctx ? ctx->default_fb_color_bits[2] : 8) : 0;
             return;
         case GL_FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE:
-            *params = colorAttachment ? (GLint)mglDefaultFramebufferColorBits(ctx, GL_ALPHA) : 0;
+            *params = colorAttachment ? (GLint)(ctx ? ctx->default_fb_color_bits[3] : 8) : 0;
             return;
         case GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE:
-            *params = depthAttachment ? (GLint)mglFramebufferAttachmentBits(ctx->depth_format.format, GL_DEPTH) : 0;
+            *params = depthAttachment ? (GLint)(ctx ? ctx->default_fb_depth_bits : 0) : 0;
             return;
         case GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE:
-            *params = stencilAttachment ? (GLint)mglFramebufferAttachmentBits(ctx->stencil_format.format, GL_STENCIL) : 0;
+            *params = stencilAttachment ? (GLint)(ctx ? ctx->default_fb_stencil_bits : 0) : 0;
             return;
         case GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE:
             if (colorAttachment) {
-                *params = GL_UNSIGNED_NORMALIZED;
+                *params = (ctx && (ctx->pixel_format.type == GL_HALF_FLOAT ||
+                                   ctx->pixel_format.type == GL_FLOAT))
+                              ? GL_FLOAT
+                              : GL_UNSIGNED_NORMALIZED;
             } else if (depthAttachment) {
                 *params = mglFramebufferAttachmentComponentType(ctx->depth_format.format);
             } else if (stencilAttachment) {

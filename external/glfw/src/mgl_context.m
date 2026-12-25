@@ -20,10 +20,29 @@
 #include <stddef.h>
 #include <string.h>
 
+#define GL_RGB                            0x1907
+#define GL_RGBA                           0x1908
 #define GL_BGRA                           0x80E1
-#define GL_UNSIGNED_INT_8_8_8_8_REV       0x8367
-#define GL_DEPTH_COMPONENT                0x1902
+#define GL_UNSIGNED_BYTE                  0x1401
+#define GL_UNSIGNED_SHORT                 0x1403
+#define GL_UNSIGNED_INT                   0x1405
 #define GL_FLOAT                          0x1406
+#define GL_HALF_FLOAT                     0x140B
+#define GL_UNSIGNED_SHORT_5_6_5           0x8363
+#define GL_UNSIGNED_INT_8_8_8_8_REV       0x8367
+#define GL_UNSIGNED_INT_2_10_10_10_REV    0x8368
+#define GL_DEPTH_COMPONENT                0x1902
+#define GL_DEPTH_COMPONENT16              0x81A5
+#define GL_DEPTH_COMPONENT24              0x81A6
+#define GL_DEPTH_COMPONENT32F             0x8CAC
+#define GL_STENCIL_INDEX8                 0x8D48
+
+#define MGL_GL_CONTEXT_CORE_PROFILE_BIT          0x00000001u
+#define MGL_GL_CONTEXT_COMPATIBILITY_PROFILE_BIT 0x00000002u
+#define MGL_GL_CONTEXT_FLAG_FORWARD_COMPAT_BIT   0x00000001u
+#define MGL_GL_CONTEXT_FLAG_DEBUG_BIT            0x00000002u
+#define MGL_GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT    0x00000004u
+#define MGL_GL_CONTEXT_FLAG_NO_ERROR_BIT         0x00000008u
 
 /* The desktop and ES builds of MGL export the same entry points, so a window
  * has to remember which library it came from.  Everything below goes through
@@ -31,7 +50,7 @@
  * libmgl.dylib. */
 typedef struct MGLContextFns
 {
-    GLMContext (*create)(GLenum, GLenum, GLenum, GLenum, GLenum, GLenum);
+    GLMContext (*createWithConfig)(const MGLContextCreateConfig*);
     void       (*destroy)(GLMContext);
     void       (*makeCurrent)(GLMContext);
     void       (*swapBuffers)(GLMContext);
@@ -41,7 +60,7 @@ typedef struct MGLContextFns
 
 static const MGLContextFns kMGLDesktopFns =
 {
-    createGLMContext,
+    createGLMContextWithConfig,
     destroyGLMContext,
     MGLsetCurrentContext,
     MGLswapBuffers,
@@ -55,12 +74,14 @@ static void*         sMGLESHandle = NULL;
 
 /* One image serves both profiles now: an ES context is the same library asked
  * for a different profile, so there is no second dylib to load. */
-static GLMContext createESContext(GLenum format, GLenum type, GLenum depth_format,
-                                  GLenum depth_type, GLenum stencil_format,
-                                  GLenum stencil_type)
+static GLMContext createESContextWithConfig(const MGLContextCreateConfig* config)
 {
-    return createGLMContextProfile(1, format, type, depth_format, depth_type,
-                                   stencil_format, stencil_type);
+    if (!config)
+        return NULL;
+    MGLContextCreateConfig cfg = *config;
+    cfg.size = sizeof(cfg);
+    cfg.profile_es = 1;
+    return createGLMContextWithConfig(&cfg);
 }
 
 static GLFWbool loadMGLESLibrary(void)
@@ -68,14 +89,14 @@ static GLFWbool loadMGLESLibrary(void)
     if (sMGLESReady)
         return GLFW_TRUE;
 
-    sMGLESFns.create      = createESContext;
-    sMGLESFns.destroy     = destroyGLMContext;
-    sMGLESFns.makeCurrent = MGLsetCurrentContext;
-    sMGLESFns.swapBuffers = MGLswapBuffers;
-    sMGLESFns.setSrgb     = MGLsetDefaultFramebufferSRGBCapable;
-    sMGLESFns.hostOps     = mglContextHostOps;
-    sMGLESHandle          = _glfw.mgl.handle;
-    sMGLESReady           = GLFW_TRUE;
+    sMGLESFns.createWithConfig = createESContextWithConfig;
+    sMGLESFns.destroy          = destroyGLMContext;
+    sMGLESFns.makeCurrent      = MGLsetCurrentContext;
+    sMGLESFns.swapBuffers      = MGLswapBuffers;
+    sMGLESFns.setSrgb          = MGLsetDefaultFramebufferSRGBCapable;
+    sMGLESFns.hostOps          = mglContextHostOps;
+    sMGLESHandle               = _glfw.mgl.handle;
+    sMGLESReady                = GLFW_TRUE;
     return GLFW_TRUE;
 }
 
@@ -291,31 +312,116 @@ GLFWbool _glfwCreateContextMGL(_GLFWwindow* window,
         return GLFW_FALSE;
     }
 
-    // MGL internally targets a modern core feature set, but the OpenGL CTS
-    // covers GL 3.0/3.1 packages before moving to 3.2+ core profile contexts.
-    if (ctxconfig->major < 3 ||
-        (ctxconfig->major == 3 && ctxconfig->minor < 0))
+    MGLContextCreateConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.size = sizeof(cfg);
+    cfg.profile_es = (ctxconfig->client == GLFW_OPENGL_ES_API) ? 1 : 0;
+    cfg.major_version = (ctxconfig->major > 0) ? (uint32_t)ctxconfig->major : 0u;
+    cfg.minor_version = (ctxconfig->minor > 0) ? (uint32_t)ctxconfig->minor : 0u;
+
+    if (ctxconfig->profile == GLFW_OPENGL_CORE_PROFILE)
+        cfg.profile_mask = MGL_GL_CONTEXT_CORE_PROFILE_BIT;
+    else if (ctxconfig->profile == GLFW_OPENGL_COMPAT_PROFILE)
+        cfg.profile_mask = MGL_GL_CONTEXT_COMPATIBILITY_PROFILE_BIT;
+    else
+        cfg.profile_mask = 0u;
+
+    if (ctxconfig->forward)
+        cfg.context_flags |= MGL_GL_CONTEXT_FLAG_FORWARD_COMPAT_BIT;
+    if (ctxconfig->debug)
+        cfg.context_flags |= MGL_GL_CONTEXT_FLAG_DEBUG_BIT;
+    if (ctxconfig->robustness != GLFW_NO_ROBUSTNESS)
+        cfg.context_flags |= MGL_GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT;
+    if (ctxconfig->noerror)
+        cfg.context_flags |= MGL_GL_CONTEXT_FLAG_NO_ERROR_BIT;
+
+    int r = (fbconfig && fbconfig->redBits   != GLFW_DONT_CARE) ? fbconfig->redBits   : 8;
+    int g = (fbconfig && fbconfig->greenBits != GLFW_DONT_CARE) ? fbconfig->greenBits : 8;
+    int b = (fbconfig && fbconfig->blueBits  != GLFW_DONT_CARE) ? fbconfig->blueBits  : 8;
+    int a = (fbconfig && fbconfig->alphaBits != GLFW_DONT_CARE) ? fbconfig->alphaBits : 8;
+    int depthBits   = (fbconfig && fbconfig->depthBits   != GLFW_DONT_CARE) ? fbconfig->depthBits   : 24;
+    int stencilBits = (fbconfig && fbconfig->stencilBits != GLFW_DONT_CARE) ? fbconfig->stencilBits : 8;
+
+    if (r < 0) r = 0;
+    if (g < 0) g = 0;
+    if (b < 0) b = 0;
+    if (a < 0) a = 0;
+    if (depthBits < 0) depthBits = 0;
+    if (stencilBits < 0) stencilBits = 0;
+
+    if (r == 5 && g == 6 && b == 5 && a == 0)
     {
-        _glfwInputError(GLFW_VERSION_UNAVAILABLE,
-                        "MGL: OpenGL 3.0+ required");
-        return GLFW_FALSE;
+        cfg.color_format = GL_RGB;
+        cfg.color_type = GL_UNSIGNED_SHORT_5_6_5;
+    }
+    else if (r == 10 && g == 10 && b == 10 && a == 2)
+    {
+        cfg.color_format = GL_RGBA;
+        cfg.color_type = GL_UNSIGNED_INT_2_10_10_10_REV;
+    }
+    else if (r == 16 && g == 16 && b == 16)
+    {
+        cfg.color_format = GL_RGBA;
+        cfg.color_type = GL_HALF_FLOAT;
+    }
+    else
+    {
+        cfg.color_format = GL_BGRA;
+        cfg.color_type = GL_UNSIGNED_INT_8_8_8_8_REV;
+    }
+    cfg.color_bits[0] = (uint8_t)(r > 255 ? 255 : r);
+    cfg.color_bits[1] = (uint8_t)(g > 255 ? 255 : g);
+    cfg.color_bits[2] = (uint8_t)(b > 255 ? 255 : b);
+    cfg.color_bits[3] = (uint8_t)(a > 255 ? 255 : a);
+
+    if (depthBits == 0)
+    {
+        cfg.depth_format = 0;
+        cfg.depth_type = 0;
+        cfg.depth_bits = 0;
+    }
+    else if (depthBits <= 16)
+    {
+        cfg.depth_format = GL_DEPTH_COMPONENT16;
+        cfg.depth_type = GL_UNSIGNED_SHORT;
+        cfg.depth_bits = 16;
+    }
+    else if (depthBits <= 24)
+    {
+        cfg.depth_format = GL_DEPTH_COMPONENT24;
+        cfg.depth_type = GL_UNSIGNED_INT;
+        cfg.depth_bits = 24;
+    }
+    else
+    {
+        cfg.depth_format = GL_DEPTH_COMPONENT32F;
+        cfg.depth_type = GL_FLOAT;
+        cfg.depth_bits = 32;
     }
 
-    window->context.mgl.ctx = fns->create(GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV,
-                                          GL_DEPTH_COMPONENT, GL_FLOAT,
-                                          0, 0);
+    if (stencilBits == 0)
+    {
+        cfg.stencil_format = 0;
+        cfg.stencil_type = 0;
+        cfg.stencil_bits = 0;
+    }
+    else
+    {
+        cfg.stencil_format = GL_STENCIL_INDEX8;
+        cfg.stencil_type = GL_UNSIGNED_BYTE;
+        cfg.stencil_bits = 8;
+    }
+
+    cfg.samples = (fbconfig && fbconfig->samples > 0) ? (uint32_t)fbconfig->samples : 0u;
+    cfg.srgb_capable = (fbconfig && fbconfig->sRGB) ? GLFW_TRUE : GLFW_FALSE;
+    cfg.explicit_fb_config = 1u;
+
+    window->context.mgl.ctx = fns->createWithConfig(&cfg);
     if (!window->context.mgl.ctx)
     {
         _glfwInputError(GLFW_VERSION_UNAVAILABLE,
-                        "MGL: Failed to allocate MGL context");
+                        "MGL: Unsupported OpenGL version/profile or failed to allocate context");
         return GLFW_FALSE;
-    }
-    
-    // Apply GLFW_SRGB_CAPABLE hint to the default framebuffer.
-    // When enabled, the Metal drawable will use _sRGB pixel format so that
-    // fragment shader outputs are automatically encoded to sRGB on write.
-    if (fbconfig && fbconfig->sRGB) {
-        fns->setSrgb(window->context.mgl.ctx, GLFW_TRUE);
     }
     
     if (window->context.mgl.ctx == nil)

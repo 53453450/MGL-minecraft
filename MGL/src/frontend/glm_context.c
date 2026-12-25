@@ -67,6 +67,7 @@ extern void mglFreeProgram(GLMContext ctx, Program *ptr);
 #include "mgl_thread_affinity.h"
 #include "mgl_sampler_backend.h" /* mglSamplerBackend* */
 #include "mgl_texture_backend.h"
+#include "pixel_utils.h"
 
 static const void *mglContextBlockLookup(const void *block_store,
                                            uint32_t kind,
@@ -120,13 +121,8 @@ static _Thread_local GLMContext _ctx = NULL;
 static _Thread_local GLboolean _ctx_explicitly_unbound = GL_FALSE;
 static _Atomic int g_mgl_explicit_context_created = 0;
 
-static GLMContext createGLMContextProfileInternal(int profile_es, GLenum format,
-                                                  GLenum type,
-                                                  GLenum depth_format,
-                                                  GLenum depth_type,
-                                                  GLenum stencil_format,
-                                                  GLenum stencil_type,
-                                                  int is_auto_init);
+static GLMContext createGLMContextInternal(const MGLContextCreateConfig *config,
+                                           int is_auto_init);
 
 int mglContextHasReadyRendererBackend(GLMContext ctx)
 {
@@ -138,13 +134,148 @@ int mglContextHasReadyRendererBackend(GLMContext ctx)
                (MGLRendererBackendHandle *)ctx->renderer_backend) == 1;
 }
 
-enum {
-    kMGLMGLPixelFormatInvalid = 0,
-    kMGLMGLPixelFormatRGBA8Unorm = 70,
-    kMGLMGLPixelFormatRGBA8Unorm_sRGB = 71,
-    kMGLMGLPixelFormatBGRA8Unorm = 80,
-    kMGLMGLPixelFormatBGRA8Unorm_sRGB = 81
-};
+static int mglIsSupportedDesktopVersion(uint32_t major, uint32_t minor)
+{
+    if (major == 3u) return minor <= 3u;
+    if (major == 4u) return minor <= 6u;
+    return 0;
+}
+
+static int mglIsSupportedESVersion(uint32_t major, uint32_t minor)
+{
+    if (major == 2u) return minor == 0u;
+    if (major == 3u) return minor <= 2u;
+    return 0;
+}
+
+static int mglValidateAndResolveContextVersion(int is_es,
+                                               uint32_t req_major,
+                                               uint32_t req_minor,
+                                               uint32_t req_profile_mask,
+                                               uint32_t *out_major,
+                                               uint32_t *out_minor,
+                                               uint32_t *out_profile_mask)
+{
+    uint32_t major = req_major;
+    uint32_t minor = req_minor;
+
+    if (!is_es) {
+        if ((req_profile_mask & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) != 0u) {
+            return 0;
+        }
+        if (major == 0u && minor == 0u) {
+            major = 4u;
+            minor = 6u;
+        } else if (!mglIsSupportedDesktopVersion(major, minor)) {
+            return 0;
+        }
+
+        const char *env_ver = getenv("MGL_GL_VERSION");
+        if (env_ver && env_ver[0] != '\0') {
+            unsigned int emaj = 0u, emin = 0u;
+            if (sscanf(env_ver, "%u.%u", &emaj, &emin) == 2 &&
+                mglIsSupportedDesktopVersion(emaj, emin) &&
+                (emaj > major || (emaj == major && emin >= minor))) {
+                major = emaj;
+                minor = emin;
+            }
+        }
+
+        *out_major = major;
+        *out_minor = minor;
+        *out_profile_mask = (major > 3u || (major == 3u && minor >= 2u))
+                                ? (uint32_t)GL_CONTEXT_CORE_PROFILE_BIT
+                                : 0u;
+        return 1;
+    }
+
+    if (major == 0u && minor == 0u) {
+        major = 3u;
+        minor = 2u;
+    } else if (!mglIsSupportedESVersion(major, minor)) {
+        return 0;
+    }
+    *out_major = major;
+    *out_minor = minor;
+    *out_profile_mask = 0u;
+    return 1;
+}
+
+static void mglFormatContextVersionStrings(GLMContext ctx)
+{
+    if (!ctx) return;
+    if (ctx->is_es) {
+        snprintf(ctx->gl_version_str, sizeof(ctx->gl_version_str),
+                 "OpenGL ES %u.%u.0", ctx->major_version, ctx->minor_version);
+        const char *glsl = "OpenGL ES GLSL ES 3.20";
+        if (ctx->major_version == 2u) glsl = "OpenGL ES GLSL ES 1.00";
+        else if (ctx->major_version == 3u && ctx->minor_version == 0u) glsl = "OpenGL ES GLSL ES 3.00";
+        else if (ctx->major_version == 3u && ctx->minor_version == 1u) glsl = "OpenGL ES GLSL ES 3.10";
+        snprintf(ctx->glsl_version_str, sizeof(ctx->glsl_version_str), "%s", glsl);
+    } else {
+        snprintf(ctx->gl_version_str, sizeof(ctx->gl_version_str),
+                 "%u.%u.0", ctx->major_version, ctx->minor_version);
+        const char *glsl = "4.60";
+        if (ctx->major_version == 3u) {
+            switch (ctx->minor_version) {
+                case 0u: glsl = "1.30"; break;
+                case 1u: glsl = "1.40"; break;
+                case 2u: glsl = "1.50"; break;
+                case 3u: glsl = "3.30"; break;
+                default: break;
+            }
+        } else if (ctx->major_version == 4u) {
+            switch (ctx->minor_version) {
+                case 0u: glsl = "4.00"; break;
+                case 1u: glsl = "4.10"; break;
+                case 2u: glsl = "4.20"; break;
+                case 3u: glsl = "4.30"; break;
+                case 4u: glsl = "4.40"; break;
+                case 5u: glsl = "4.50"; break;
+                case 6u: glsl = "4.60"; break;
+                default: break;
+            }
+        }
+        snprintf(ctx->glsl_version_str, sizeof(ctx->glsl_version_str), "%s", glsl);
+    }
+}
+
+static uint8_t mglDefaultDepthBitsForFormat(GLenum depth_format)
+{
+    switch (depth_format) {
+        case 0:
+            return 0u;
+        case GL_DEPTH_COMPONENT16:
+            return 16u;
+        case GL_DEPTH_COMPONENT24:
+        case GL_DEPTH24_STENCIL8:
+            return 24u;
+        case GL_DEPTH_COMPONENT:
+        case GL_DEPTH_COMPONENT32:
+        case GL_DEPTH_COMPONENT32F:
+        case GL_DEPTH32F_STENCIL8:
+        case GL_DEPTH_STENCIL:
+            return 32u;
+        default:
+            return 24u;
+    }
+}
+
+static uint8_t mglDefaultStencilBitsForFormats(GLenum depth_format,
+                                               GLenum stencil_format)
+{
+    if (stencil_format != 0) {
+        return 8u;
+    }
+    switch (depth_format) {
+        case GL_DEPTH_STENCIL:
+        case GL_DEPTH24_STENCIL8:
+        case GL_DEPTH32F_STENCIL8:
+            return 8u;
+        default:
+            return 0u;
+    }
+}
 
 /* Initialize MGL on-demand (not at library load time).
  * Loading via dlopen must never crash if runtime dependencies are not ready.
@@ -153,10 +284,17 @@ static void mgl_auto_init(void) {
     if (_ctx == NULL && !_ctx_explicitly_unbound &&
         atomic_load_explicit(&g_mgl_explicit_context_created,
                              memory_order_acquire) == 0) {
-        GLMContext ctx = createGLMContextProfileInternal(
-            MGL_PROFILE_DEFAULT, GL_RGBA, GL_UNSIGNED_BYTE,
-            GL_DEPTH_COMPONENT24, GL_UNSIGNED_INT,
-            GL_STENCIL_INDEX8, GL_UNSIGNED_BYTE, 1);
+        MGLContextCreateConfig cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.size = sizeof(cfg);
+        cfg.profile_es = MGL_PROFILE_DEFAULT;
+        cfg.color_format = GL_RGBA;
+        cfg.color_type = GL_UNSIGNED_BYTE;
+        cfg.depth_format = GL_DEPTH_COMPONENT24;
+        cfg.depth_type = GL_UNSIGNED_INT;
+        cfg.stencil_format = GL_STENCIL_INDEX8;
+        cfg.stencil_type = GL_UNSIGNED_BYTE;
+        GLMContext ctx = createGLMContextInternal(&cfg, 1);
         if (ctx == NULL) {
             /* createGLMContext reports allocation failure through the trace
              * layer.  Do not pass a NULL context across the Objective-C
@@ -188,10 +326,10 @@ void mgl_lazy_init(void) {
 static GLuint mglLinearDefaultFramebufferFormat(GLuint pixel_format)
 {
     switch (pixel_format) {
-        case kMGLMGLPixelFormatRGBA8Unorm_sRGB:
-            return kMGLMGLPixelFormatRGBA8Unorm;
-        case kMGLMGLPixelFormatBGRA8Unorm_sRGB:
-            return kMGLMGLPixelFormatBGRA8Unorm;
+        case MGLPixelFormatRGBA8Unorm_sRGB:
+            return MGLPixelFormatRGBA8Unorm;
+        case MGLPixelFormatBGRA8Unorm_sRGB:
+            return MGLPixelFormatBGRA8Unorm;
         default:
             return pixel_format;
     }
@@ -200,12 +338,16 @@ static GLuint mglLinearDefaultFramebufferFormat(GLuint pixel_format)
 static GLuint mglSRGBDefaultFramebufferFormat(GLuint pixel_format)
 {
     switch (pixel_format) {
-        case kMGLMGLPixelFormatRGBA8Unorm:
-        case kMGLMGLPixelFormatRGBA8Unorm_sRGB:
-            return kMGLMGLPixelFormatRGBA8Unorm_sRGB;
-        case kMGLMGLPixelFormatBGRA8Unorm:
-        case kMGLMGLPixelFormatBGRA8Unorm_sRGB:
-            return kMGLMGLPixelFormatBGRA8Unorm_sRGB;
+        case MGLPixelFormatRGBA8Unorm:
+        case MGLPixelFormatRGBA8Unorm_sRGB:
+            return MGLPixelFormatRGBA8Unorm_sRGB;
+        case MGLPixelFormatBGRA8Unorm:
+        case MGLPixelFormatBGRA8Unorm_sRGB:
+            return MGLPixelFormatBGRA8Unorm_sRGB;
+        case MGLPixelFormatRGB10A2Unorm:
+        case MGLPixelFormatBGR10A2Unorm:
+        case MGLPixelFormatRGBA16Float:
+        case MGLPixelFormatB5G6R5Unorm:
         default:
             return pixel_format;
     }
@@ -214,27 +356,44 @@ static GLuint mglSRGBDefaultFramebufferFormat(GLuint pixel_format)
 static GLuint mglDefaultFramebufferFormatForGLFormatType(GLenum format, GLenum type)
 {
     GLuint pixel_format = mtlPixelFormatForGLFormatType(format, type);
-    if (pixel_format != kMGLMGLPixelFormatInvalid) {
+    if (pixel_format != MGLPixelFormatInvalid) {
         return pixel_format;
     }
 
     switch (type) {
         case GL_UNSIGNED_BYTE:
             if (format == GL_BGRA) {
-                return kMGLMGLPixelFormatBGRA8Unorm;
+                return MGLPixelFormatBGRA8Unorm;
             }
-            if (format == GL_RGBA) {
-                return kMGLMGLPixelFormatRGBA8Unorm;
+            if (format == GL_RGBA || format == GL_RGB) {
+                return MGLPixelFormatRGBA8Unorm;
             }
             break;
+        case GL_UNSIGNED_SHORT_5_6_5:
+            return MGLPixelFormatB5G6R5Unorm;
         case GL_UNSIGNED_INT_8_8_8_8:
             if (format == GL_RGBA || format == GL_BGRA) {
-                return kMGLMGLPixelFormatRGBA8Unorm;
+                return MGLPixelFormatRGBA8Unorm;
             }
             break;
         case GL_UNSIGNED_INT_8_8_8_8_REV:
             if (format == GL_RGBA || format == GL_BGRA) {
-                return kMGLMGLPixelFormatBGRA8Unorm;
+                return MGLPixelFormatBGRA8Unorm;
+            }
+            break;
+        case GL_UNSIGNED_INT_10_10_10_2:
+            if (format == GL_RGBA) {
+                return MGLPixelFormatRGB10A2Unorm;
+            }
+            break;
+        case GL_UNSIGNED_INT_2_10_10_10_REV:
+            if (format == GL_RGBA || format == GL_BGRA) {
+                return MGLPixelFormatBGR10A2Unorm;
+            }
+            break;
+        case GL_HALF_FLOAT:
+            if (format == GL_RGBA) {
+                return MGLPixelFormatRGBA16Float;
             }
             break;
         default:
@@ -251,12 +410,12 @@ void MGLsetDefaultFramebufferSRGBCapable(GLMContext ctx, GLboolean capable)
     }
 
     if (ctx->default_framebuffer_linear_mtl_pixel_format == 0u ||
-        ctx->default_framebuffer_linear_mtl_pixel_format == kMGLMGLPixelFormatInvalid) {
+        ctx->default_framebuffer_linear_mtl_pixel_format == MGLPixelFormatInvalid) {
         ctx->default_framebuffer_linear_mtl_pixel_format =
             mglLinearDefaultFramebufferFormat(ctx->pixel_format.mtl_pixel_format);
     }
     if (ctx->default_framebuffer_srgb_mtl_pixel_format == 0u ||
-        ctx->default_framebuffer_srgb_mtl_pixel_format == kMGLMGLPixelFormatInvalid) {
+        ctx->default_framebuffer_srgb_mtl_pixel_format == MGLPixelFormatInvalid) {
         ctx->default_framebuffer_srgb_mtl_pixel_format =
             mglSRGBDefaultFramebufferFormat(ctx->default_framebuffer_linear_mtl_pixel_format);
     }
@@ -268,14 +427,48 @@ void MGLsetDefaultFramebufferSRGBCapable(GLMContext ctx, GLboolean capable)
     mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE);
 }
 
-static GLMContext createGLMContextProfileInternal(int profile_es, GLenum format,
-                                                  GLenum type,
-                                                  GLenum depth_format,
-                                                  GLenum depth_type,
-                                                  GLenum stencil_format,
-                                                  GLenum stencil_type,
-                                                  int is_auto_init)
+static GLMContext createGLMContextInternal(const MGLContextCreateConfig *config,
+                                           int is_auto_init)
 {
+    if (config && config->size < sizeof(MGLContextCreateConfig)) {
+        mglTraceLogExternal("MGL: invalid MGLContextCreateConfig size");
+        return NULL;
+    }
+
+    MGLContextCreateConfig eff;
+    if (config) {
+        eff = *config;
+    } else {
+        memset(&eff, 0, sizeof(eff));
+        eff.size = sizeof(eff);
+        eff.profile_es = MGL_PROFILE_DEFAULT;
+    }
+
+    int is_es = 0;
+    if (eff.profile_es == MGL_PROFILE_DEFAULT) {
+#ifdef MGL_GL_ES
+        is_es = 1;
+#else
+        is_es = 0;
+#endif
+    } else {
+        is_es = eff.profile_es ? 1 : 0;
+    }
+
+    uint32_t resolved_major = 0u;
+    uint32_t resolved_minor = 0u;
+    uint32_t resolved_profile_mask = 0u;
+    if (!mglValidateAndResolveContextVersion(is_es,
+                                             eff.major_version,
+                                             eff.minor_version,
+                                             eff.profile_mask,
+                                             &resolved_major,
+                                             &resolved_minor,
+                                             &resolved_profile_mask)) {
+        mglTraceLogExternal("MGL: unsupported OpenGL context version or profile requested");
+        return NULL;
+    }
+
     if (!is_auto_init) {
         atomic_store_explicit(&g_mgl_explicit_context_created, 1,
                               memory_order_release);
@@ -292,16 +485,12 @@ static GLMContext createGLMContextProfileInternal(int profile_es, GLenum format,
         return NULL;
     }
 
-    /* Profile of this context: the caller's choice, or this build's default. */
-    if (profile_es == MGL_PROFILE_DEFAULT) {
-#ifdef MGL_GL_ES
-        ctx->is_es = 1;
-#else
-        ctx->is_es = 0;
-#endif
-    } else {
-        ctx->is_es = profile_es ? 1 : 0;
-    }
+    ctx->is_es = is_es;
+    ctx->major_version = resolved_major;
+    ctx->minor_version = resolved_minor;
+    ctx->context_profile_mask = resolved_profile_mask;
+    ctx->context_flags = eff.context_flags;
+    mglFormatContextVersionStrings(ctx);
 
     /* calloc zeros state + replay_state (T6-2). Keep the explicit caps writes
      * below for the legacy-compat face defaults (T6-1). */
@@ -335,6 +524,13 @@ static GLMContext createGLMContextProfileInternal(int profile_es, GLenum format,
 
     _ctx = ctx;
 
+    GLenum format = eff.color_format;
+    GLenum type = eff.color_type;
+    GLenum depth_format = eff.depth_format;
+    GLenum depth_type = eff.depth_type;
+    GLenum stencil_format = eff.stencil_format;
+    GLenum stencil_type = eff.stencil_type;
+
     if ((format == 0) && (type == 0))
     {
         format = GL_BGRA;
@@ -348,6 +544,8 @@ static GLMContext createGLMContextProfileInternal(int profile_es, GLenum format,
         mglLinearDefaultFramebufferFormat(ctx->pixel_format.mtl_pixel_format);
     ctx->default_framebuffer_srgb_mtl_pixel_format =
         mglSRGBDefaultFramebufferFormat(ctx->default_framebuffer_linear_mtl_pixel_format);
+    ctx->default_fb_samples = (eff.samples > 1u) ? eff.samples : 0u;
+    ctx->default_fb_explicit_config = eff.explicit_fb_config ? 1u : 0u;
 
     if (depth_format)
     {
@@ -363,8 +561,56 @@ static GLMContext createGLMContextProfileInternal(int profile_es, GLenum format,
         ctx->stencil_format.mtl_pixel_format = mtlPixelFormatForGLFormatType(stencil_format, stencil_type);
     }
 
+    {
+        uint8_t derived_r = (uint8_t)bicountForFormatType(format, type, GL_RED);
+        uint8_t derived_g = (uint8_t)bicountForFormatType(format, type, GL_GREEN);
+        uint8_t derived_b = (uint8_t)bicountForFormatType(format, type, GL_BLUE);
+        uint8_t derived_a = (format == GL_RGB || format == GL_BGR)
+                                ? 0u
+                                : (uint8_t)bicountForFormatType(format, type, GL_ALPHA);
+        if (eff.explicit_fb_config) {
+            int any_color = eff.color_bits[0] || eff.color_bits[1] ||
+                            eff.color_bits[2] || eff.color_bits[3];
+            if (any_color) {
+                for (int i = 0; i < 4; i++) {
+                    ctx->default_fb_color_bits[i] = eff.color_bits[i];
+                }
+            } else {
+                ctx->default_fb_color_bits[0] = derived_r;
+                ctx->default_fb_color_bits[1] = derived_g;
+                ctx->default_fb_color_bits[2] = derived_b;
+                ctx->default_fb_color_bits[3] = derived_a;
+            }
+            ctx->default_fb_depth_bits = depth_format ? eff.depth_bits : 0u;
+            if (depth_format && ctx->default_fb_depth_bits == 0u) {
+                ctx->default_fb_depth_bits = mglDefaultDepthBitsForFormat(depth_format);
+            }
+            ctx->default_fb_stencil_bits =
+                (stencil_format || mglDefaultStencilBitsForFormats(depth_format, stencil_format) > 0u)
+                    ? (eff.stencil_bits ? eff.stencil_bits : mglDefaultStencilBitsForFormats(depth_format, stencil_format))
+                    : 0u;
+        } else {
+            ctx->default_fb_color_bits[0] = derived_r;
+            ctx->default_fb_color_bits[1] = derived_g;
+            ctx->default_fb_color_bits[2] = derived_b;
+            ctx->default_fb_color_bits[3] = derived_a;
+            ctx->default_fb_depth_bits = mglDefaultDepthBitsForFormat(depth_format);
+            ctx->default_fb_stencil_bits = mglDefaultStencilBitsForFormats(depth_format, stencil_format);
+        }
+    }
+
+    if (eff.srgb_capable) {
+        MGLsetDefaultFramebufferSRGBCapable(ctx, GL_TRUE);
+    }
+
     // use a CGL context to read guestimates of gl params for installed GPU
     getMacOSDefaults(ctx);
+
+    /* Ensure host CGL defaults never override the requested context identity. */
+    ctx->state.var.major_version = ctx->major_version;
+    ctx->state.var.minor_version = ctx->minor_version;
+    ctx->state.var.context_profile_mask = ctx->context_profile_mask;
+    ctx->state.var.context_flags = ctx->context_flags;
 
     if ((ctx->state.max_color_attachments) == 0 ||
         (ctx->state.max_color_attachments) > MAX_COLOR_ATTACHMENTS ||
@@ -821,13 +1067,26 @@ static GLMContext createGLMContextProfileInternal(int profile_es, GLenum format,
     return ctx;
 }
 
+GLMContext createGLMContextWithConfig(const MGLContextCreateConfig *config)
+{
+    return createGLMContextInternal(config, 0);
+}
+
 GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
                                    GLenum depth_format, GLenum depth_type,
                                    GLenum stencil_format, GLenum stencil_type)
 {
-    return createGLMContextProfileInternal(profile_es, format, type,
-                                           depth_format, depth_type,
-                                           stencil_format, stencil_type, 0);
+    MGLContextCreateConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.size = sizeof(cfg);
+    cfg.profile_es = profile_es;
+    cfg.color_format = format;
+    cfg.color_type = type;
+    cfg.depth_format = depth_format;
+    cfg.depth_type = depth_type;
+    cfg.stencil_format = stencil_format;
+    cfg.stencil_type = stencil_type;
+    return createGLMContextInternal(&cfg, 0);
 }
 
 void MGLsetCurrentContext(GLMContext ctx)
@@ -1313,7 +1572,12 @@ GLboolean glmDefaultFramebufferHasDepth(GLMContext ctx)
 
 GLboolean glmDefaultFramebufferHasStencil(GLMContext ctx)
 {
-    return (ctx && ctx->stencil_format.mtl_pixel_format > 0) ? GL_TRUE : GL_FALSE;
+    if (!ctx) return GL_FALSE;
+    if (ctx->stencil_format.mtl_pixel_format > 0) return GL_TRUE;
+    return (ctx->depth_format.mtl_pixel_format == MGLPixelFormatDepth32Float_Stencil8 ||
+            ctx->depth_format.mtl_pixel_format == MGLPixelFormatDepth24Unorm_Stencil8)
+               ? GL_TRUE
+               : GL_FALSE;
 }
 
 /* Legacy entry point: keeps the build's default profile so existing callers

@@ -48,8 +48,8 @@ static void mglApplyES32Limits(GLMContext glm_ctx)
 {
     GLMParams *v = &glm_ctx->state.var;
 
-    v->major_version = 3;
-    v->minor_version = 2;
+    v->major_version = glm_ctx->major_version ? glm_ctx->major_version : 3u;
+    v->minor_version = glm_ctx->major_version ? glm_ctx->minor_version : 2u;
     v->context_profile_mask = 0;
 
     v->max_vertex_attribs = MAX_ATTRIBS;
@@ -341,12 +341,17 @@ void getMacOSDefaults(GLMContext glm_ctx)
     glGetIntegerv(GL_MAX_CLIP_DISTANCES,&glm_ctx->state.var.max_clip_distances);
 
     //glGetIntegerv(GL_MAJOR_VERSION,&glm_ctx->state.var.major_version);
-    glm_ctx->state.var.major_version = glm_ctx->is_es ? 3u : 4u;
-    glm_ctx->state.var.minor_version = glm_ctx->is_es ? 2u : 6u;
+    glm_ctx->state.var.major_version =
+        glm_ctx->major_version ? glm_ctx->major_version
+                               : (glm_ctx->is_es ? 3u : 4u);
+    glm_ctx->state.var.minor_version =
+        glm_ctx->major_version ? glm_ctx->minor_version
+                               : (glm_ctx->is_es ? 2u : 6u);
 
     glm_ctx->state.var.num_extensions = MGL_NUM_EXTENSIONS;
 
-    glGetIntegerv(GL_CONTEXT_FLAGS,&glm_ctx->state.var.context_flags);
+    /* Preserve the requested context flags instead of inheriting host CGL flags. */
+    glm_ctx->state.var.context_flags = glm_ctx->context_flags;
     glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&glm_ctx->state.var.max_array_texture_layers);
     glGetIntegerv(GL_MIN_PROGRAM_TEXEL_OFFSET,&glm_ctx->state.var.min_program_texel_offset);
     glGetIntegerv(GL_MAX_PROGRAM_TEXEL_OFFSET,&glm_ctx->state.var.max_program_texel_offset);
@@ -395,9 +400,13 @@ void getMacOSDefaults(GLMContext glm_ctx)
     glGetIntegerv(GL_MAX_GEOMETRY_OUTPUT_COMPONENTS,&glm_ctx->state.var.max_geometry_output_components);
     glGetIntegerv(GL_MAX_FRAGMENT_INPUT_COMPONENTS,&glm_ctx->state.var.max_fragment_input_components);
     glGetIntegerv(GL_CONTEXT_PROFILE_MASK,&glm_ctx->state.var.context_profile_mask);
-    /* ES has no profiles; mglApplyES32Limits re-asserts 0 after the CGL seed. */
-    glm_ctx->state.var.context_profile_mask =
-        glm_ctx->is_es ? 0u : (GLuint)GL_CONTEXT_CORE_PROFILE_BIT;
+    /* ES and pre-3.2 desktop contexts have no profile mask; mglApplyES32Limits
+     * re-asserts 0 after the CGL seed. */
+    glm_ctx->state.var.context_profile_mask = glm_ctx->is_es
+        ? 0u
+        : (glm_ctx->major_version
+               ? glm_ctx->context_profile_mask
+               : (GLuint)GL_CONTEXT_CORE_PROFILE_BIT);
     glGetIntegerv(GL_PROVOKING_VERTEX,&glm_ctx->state.var.provoking_vertex);
     glGetIntegerv(GL_MAX_SERVER_WAIT_TIMEOUT,&glm_ctx->state.var.max_server_wait_timeout);
     glGetIntegerv(GL_MAX_SAMPLE_MASK_WORDS,&glm_ctx->state.var.max_sample_mask_words);

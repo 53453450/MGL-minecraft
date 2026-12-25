@@ -2118,7 +2118,14 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             }
             uint32_t def_w = 0u, def_h = 0u;
             mglRenderGetDefaultFramebufferSize(&def_w, &def_h);
-            tmp.is_default_fbo = 1u;
+            uint32_t def_flags = 1u;
+            if (!glmDefaultFramebufferHasDepth(ctx)) {
+                def_flags |= 2u;
+            }
+            if (!glmDefaultFramebufferHasStencil(ctx)) {
+                def_flags |= 4u;
+            }
+            tmp.is_default_fbo = def_flags;
             tmp.width = def_w;
             tmp.height = def_h;
             tmp.draw_buffer_count = (uint32_t)((ctx->state.draw_buffer_count) > 0

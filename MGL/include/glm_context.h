@@ -257,6 +257,9 @@ typedef struct MGLDebugControlRule {
 
 typedef struct GLMContextRec_t {
     GLuint      context_flags;
+    GLuint      major_version;
+    GLuint      minor_version;
+    GLuint      context_profile_mask;
     /* Runtime profile flag.  Stage 1 of the single-library work: the two builds
      * still differ at compile time, so this is a constant that mirrors the
      * build, but every behaviour check below reads it instead of testing the
@@ -285,6 +288,13 @@ typedef struct GLMContextRec_t {
     GLboolean   default_framebuffer_srgb_capable;
     GLuint      default_framebuffer_linear_mtl_pixel_format;
     GLuint      default_framebuffer_srgb_mtl_pixel_format;
+    GLuint      default_fb_samples;
+    uint8_t     default_fb_color_bits[4];
+    uint8_t     default_fb_depth_bits;
+    uint8_t     default_fb_stencil_bits;
+    uint8_t     default_fb_explicit_config;
+    char        gl_version_str[64];
+    char        glsl_version_str[64];
 
     /* Scratch ELEMENT_ARRAY_BUFFER used when DrawElements is given a
      * client-memory index pointer (no EBO bound).  Core GL forbids that,
@@ -512,6 +522,32 @@ void mglContextFillRasterOrientation(GLMContext ctx,
  * defaults to ES so libmgl_es.dylib keeps working), but the caller can now ask
  * for either one explicitly -- that is what lets a single image serve both. */
 #define MGL_PROFILE_DEFAULT (-1)
+#ifndef MGL_CONTEXT_CREATE_CONFIG_DEFINED
+#define MGL_CONTEXT_CREATE_CONFIG_DEFINED
+typedef struct MGLContextCreateConfig_t {
+    uint32_t  size;               /* sizeof(MGLContextCreateConfig) */
+    int       profile_es;         /* 0 = Desktop GL, 1 = OpenGL ES, -1 = build default */
+    uint32_t  major_version;      /* 0 = highest supported (4.6 desktop / 3.2 ES) */
+    uint32_t  minor_version;
+    uint32_t  profile_mask;       /* 0 = default, 0x1 = core, 0x2 = compatibility */
+    uint32_t  context_flags;      /* GL_CONTEXT_FLAG_* bits */
+    GLenum    color_format;       /* 0 = default GL_BGRA */
+    GLenum    color_type;         /* 0 = default GL_UNSIGNED_INT_8_8_8_8_REV */
+    GLenum    depth_format;       /* 0 = none */
+    GLenum    depth_type;
+    GLenum    stencil_format;     /* 0 = none */
+    GLenum    stencil_type;
+    uint32_t  samples;            /* 0/1 = single-sample; >1 = MSAA */
+    uint8_t   srgb_capable;       /* 1 if sRGB drawable requested */
+    uint8_t   color_bits[4];      /* requested R,G,B,A bits (0 = derive from format/type unless explicit_fb_config) */
+    uint8_t   depth_bits;         /* requested depth bits */
+    uint8_t   stencil_bits;       /* requested stencil bits */
+    uint8_t   explicit_fb_config; /* 1 = respect 0 depth/stencil/alpha as genuinely absent */
+    uint8_t   reserved;
+} MGLContextCreateConfig;
+#endif /* MGL_CONTEXT_CREATE_CONFIG_DEFINED */
+
+GLMContext createGLMContextWithConfig(const MGLContextCreateConfig *config);
 GLMContext createGLMContextProfile(int profile_es, GLenum format, GLenum type,
                                    GLenum depth_format, GLenum depth_type,
                                    GLenum stencil_format, GLenum stencil_type);

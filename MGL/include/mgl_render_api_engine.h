@@ -165,6 +165,9 @@ void mglRenderSetDefaultFramebufferTextures(void *color_tex,
                                               void *depth_tex,
                                               void *stencil_tex);
 void mglRenderSetDefaultFramebufferColorTexture(void *color_tex);
+void mglRenderSetDefaultFramebufferFormats(uint32_t color_pf,
+                                           uint32_t depth_pf,
+                                           uint32_t stencil_pf);
 void mglRenderThrottleFramePacing(void);
 uint64_t mglRenderDefaultFramebufferEpoch(void);
 uint32_t mglRenderGetDrawableResourceId(void *drawable_tex);

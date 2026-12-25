@@ -979,7 +979,34 @@ struct EngineDefaultFBState {
     uint32_t cached_width = 0u;
     uint32_t cached_height = 0u;
     MTL::PixelFormat cached_color_format = MTL::PixelFormatBGRA8Unorm;
+    MTL::PixelFormat configured_depth_format = MTL::PixelFormatDepth32Float_Stencil8;
+    MTL::PixelFormat configured_stencil_format = MTL::PixelFormatStencil8;
     std::atomic<uint64_t> epoch{1u};
+
+    void setFormats(MTL::PixelFormat color_pf,
+                    MTL::PixelFormat depth_pf,
+                    MTL::PixelFormat stencil_pf) {
+        MTL::Texture* old_d = nullptr;
+        MTL::Texture* old_s = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (color_pf != MTL::PixelFormatInvalid) {
+                cached_color_format = color_pf;
+            }
+            if (configured_depth_format != depth_pf ||
+                configured_stencil_format != stencil_pf) {
+                configured_depth_format = depth_pf;
+                configured_stencil_format = stencil_pf;
+                old_d = depth;
+                old_s = stencil;
+                depth = nullptr;
+                stencil = nullptr;
+                epoch.fetch_add(1u, std::memory_order_release);
+            }
+        }
+        if (old_d) old_d->release();
+        if (old_s) old_s->release();
+    }
 
     void set(MTL::Texture* c, MTL::Texture* d, MTL::Texture* s) {
         if (c) c->retain();
@@ -1026,18 +1053,56 @@ struct EngineDefaultFBState {
         if (old_c) old_c->release();
     }
 
-    void ensureDepthStencil(MTL::Device* device, uint32_t w, uint32_t h) {
+    void ensureDepthStencil(MTL::Device* device, uint32_t w, uint32_t h,
+                            bool need_depth = true, bool need_stencil = true) {
         if (!device || w == 0u || h == 0u) return;
+        if (!need_depth && !need_stencil) return;
+
+        MTL::PixelFormat want_d = MTL::PixelFormatInvalid;
+        MTL::PixelFormat want_s = MTL::PixelFormatInvalid;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (depth && stencil &&
-                static_cast<uint32_t>(depth->width()) == w &&
-                static_cast<uint32_t>(depth->height()) == h) {
+            const bool have_d = (!need_depth) ||
+                                (depth &&
+                                 static_cast<uint32_t>(depth->width()) == w &&
+                                 static_cast<uint32_t>(depth->height()) == h);
+            const bool have_s = (!need_stencil) ||
+                                (stencil &&
+                                 static_cast<uint32_t>(stencil->width()) == w &&
+                                 static_cast<uint32_t>(stencil->height()) == h);
+            if (have_d && have_s) {
                 return;
             }
+            want_d = configured_depth_format;
+            want_s = configured_stencil_format;
         }
+
+        const bool packed_want =
+            (want_d == MTL::PixelFormatDepth32Float_Stencil8 ||
+             want_d == MTL::PixelFormatDepth24Unorm_Stencil8);
+        MTL::PixelFormat target_pf = MTL::PixelFormatInvalid;
+        bool target_is_depth = false;
+        bool target_is_stencil = false;
+        if (need_depth && need_stencil) {
+            target_pf = packed_want ? want_d : MTL::PixelFormatDepth32Float_Stencil8;
+            target_is_depth = true;
+            target_is_stencil = true;
+        } else if (need_depth) {
+            target_pf = (want_d != MTL::PixelFormatInvalid)
+                            ? want_d
+                            : MTL::PixelFormatDepth32Float;
+            target_is_depth = true;
+            target_is_stencil = (target_pf == MTL::PixelFormatDepth32Float_Stencil8 ||
+                                 target_pf == MTL::PixelFormatDepth24Unorm_Stencil8);
+        } else {
+            target_pf = (want_s == MTL::PixelFormatStencil8)
+                            ? want_s
+                            : MTL::PixelFormatStencil8;
+            target_is_stencil = true;
+        }
+
         MTL::TextureDescriptor* td = MTL::TextureDescriptor::texture2DDescriptor(
-            MTL::PixelFormatDepth32Float_Stencil8,
+            target_pf,
             static_cast<NS::UInteger>(w),
             static_cast<NS::UInteger>(h),
             false);
@@ -1050,17 +1115,29 @@ struct EngineDefaultFBState {
         MTL::Texture* old_s = nullptr;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (depth && stencil &&
-                static_cast<uint32_t>(depth->width()) == w &&
-                static_cast<uint32_t>(depth->height()) == h) {
+            const bool have_d = (!need_depth) ||
+                                (depth &&
+                                 static_cast<uint32_t>(depth->width()) == w &&
+                                 static_cast<uint32_t>(depth->height()) == h);
+            const bool have_s = (!need_stencil) ||
+                                (stencil &&
+                                 static_cast<uint32_t>(stencil->width()) == w &&
+                                 static_cast<uint32_t>(stencil->height()) == h);
+            if (have_d && have_s) {
                 ds->release();
                 return;
             }
-            old_d = depth;
-            old_s = stencil;
-            depth = ds;
-            stencil = ds;
-            stencil->retain();
+            if (target_is_depth) {
+                old_d = depth;
+                depth = ds;
+                depth->retain();
+            }
+            if (target_is_stencil) {
+                old_s = stencil;
+                stencil = ds;
+                stencil->retain();
+            }
+            ds->release();
             epoch.fetch_add(1u, std::memory_order_release);
         }
         if (old_d) old_d->release();
@@ -2719,13 +2796,21 @@ void* engBeginRenderPassFB(void* user,
                 def_c->retain();
             }
         }
-        if (def_c && (!def_d || !def_s ||
-                      def_d->width() != def_c->width() ||
-                      def_d->height() != def_c->height())) {
+        const bool need_def_d = !omit_def_d;
+        const bool need_def_s = !omit_def_s;
+        const bool miss_def_d = need_def_d && (!def_d ||
+                                               def_d->width() != def_c->width() ||
+                                               def_d->height() != def_c->height());
+        const bool miss_def_s = need_def_s && (!def_s ||
+                                               def_s->width() != def_c->width() ||
+                                               def_s->height() != def_c->height());
+        if (def_c && (miss_def_d || miss_def_s)) {
             engDefaultFBState().ensureDepthStencil(
                 r->device,
                 static_cast<uint32_t>(def_c->width()),
-                static_cast<uint32_t>(def_c->height()));
+                static_cast<uint32_t>(def_c->height()),
+                need_def_d,
+                need_def_s);
             MTL::Texture* nc = nullptr;
             MTL::Texture* nd = nullptr;
             MTL::Texture* ns = nullptr;
@@ -3157,14 +3242,24 @@ void engClearRectCB(void* user,
     MTL::Texture* def_d = nullptr;
     MTL::Texture* def_s = nullptr;
     if (fb->is_default_fbo) {
+        const bool omit_def_d = (fb->is_default_fbo & 2u) != 0u;
+        const bool omit_def_s = (fb->is_default_fbo & 4u) != 0u;
+        const bool need_def_d = !omit_def_d;
+        const bool need_def_s = !omit_def_s;
         engDefaultFBState().snapshot(def_c, def_d, def_s);
-        if (def_c && (!def_d || !def_s ||
-                      def_d->width() != def_c->width() ||
-                      def_d->height() != def_c->height())) {
+        const bool miss_def_d = need_def_d && (!def_d ||
+                                               def_d->width() != def_c->width() ||
+                                               def_d->height() != def_c->height());
+        const bool miss_def_s = need_def_s && (!def_s ||
+                                               def_s->width() != def_c->width() ||
+                                               def_s->height() != def_c->height());
+        if (def_c && (miss_def_d || miss_def_s)) {
             engDefaultFBState().ensureDepthStencil(
                 r->device,
                 static_cast<uint32_t>(def_c->width()),
-                static_cast<uint32_t>(def_c->height()));
+                static_cast<uint32_t>(def_c->height()),
+                need_def_d,
+                need_def_s);
             if (def_c) def_c->release();
             if (def_d) def_d->release();
             if (def_s) def_s->release();
@@ -5943,13 +6038,21 @@ const void* engResolvePSOBlocks(void* user,
             MTL::Texture* def_d = nullptr;
             MTL::Texture* def_s = nullptr;
             engDefaultFBState().snapshot(def_c, def_d, def_s);
-            if (def_c && (!def_d || !def_s ||
-                          def_d->width() != def_c->width() ||
-                          def_d->height() != def_c->height())) {
+            const bool need_def_d = !omit_def_d;
+            const bool need_def_s = !omit_def_s;
+            const bool miss_def_d = need_def_d && (!def_d ||
+                                                   def_d->width() != def_c->width() ||
+                                                   def_d->height() != def_c->height());
+            const bool miss_def_s = need_def_s && (!def_s ||
+                                                   def_s->width() != def_c->width() ||
+                                                   def_s->height() != def_c->height());
+            if (def_c && (miss_def_d || miss_def_s)) {
                 engDefaultFBState().ensureDepthStencil(
                     r->device,
                     static_cast<uint32_t>(def_c->width()),
-                    static_cast<uint32_t>(def_c->height()));
+                    static_cast<uint32_t>(def_c->height()),
+                    need_def_d,
+                    need_def_s);
                 if (def_c) def_c->release();
                 if (def_d) def_d->release();
                 if (def_s) def_s->release();
@@ -7464,6 +7567,20 @@ void mglRenderSetDefaultFramebufferColorTexture(void* color_tex) {
     engDefaultFBState().setColor(static_cast<MTL::Texture*>(color_tex));
 #else
     (void)color_tex;
+#endif
+}
+
+void mglRenderSetDefaultFramebufferFormats(uint32_t color_pf,
+                                           uint32_t depth_pf,
+                                           uint32_t stencil_pf) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    engDefaultFBState().setFormats(static_cast<MTL::PixelFormat>(color_pf),
+                                     static_cast<MTL::PixelFormat>(depth_pf),
+                                     static_cast<MTL::PixelFormat>(stencil_pf));
+#else
+    (void)color_pf;
+    (void)depth_pf;
+    (void)stencil_pf;
 #endif
 }
 

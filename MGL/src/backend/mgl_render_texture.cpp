@@ -368,6 +368,9 @@ int mglRenderMetalLayerPixelFormatIsSupported(uint32_t pixel_format) {
     switch (static_cast<MTL::PixelFormat>(pixel_format)) {
         case MTL::PixelFormatBGRA8Unorm:
         case MTL::PixelFormatBGRA8Unorm_sRGB:
+        case MTL::PixelFormatRGBA16Float:
+        case MTL::PixelFormatRGB10A2Unorm:
+        case MTL::PixelFormatBGR10A2Unorm:
             return 1;
         default:
             return 0;

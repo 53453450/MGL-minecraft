@@ -2493,6 +2493,277 @@ static int test_hsr_identity_blend_a2c_and_live_air_pso(void)
     return 0;
 }
 
+static int test_dynamic_context_and_formats(void)
+{
+    /* 1. Reject unsupported desktop/ES versions and compatibility profile. */
+    {
+        struct {
+            int profile_es;
+            uint32_t major, minor, profile_mask;
+            const char *label;
+        } bad[] = {
+            {0, 4u, 7u, 0u, "desktop 4.7"},
+            {0, 3u, 4u, 0u, "desktop 3.4"},
+            {0, 2u, 1u, 0u, "desktop 2.1"},
+            {0, 4u, 2u, GL_CONTEXT_COMPATIBILITY_PROFILE_BIT, "desktop 4.2 compat"},
+            {1, 3u, 3u, 0u, "ES 3.3"},
+            {1, 1u, 1u, 0u, "ES 1.1"},
+        };
+        for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+            MGLContextCreateConfig cfg;
+            memset(&cfg, 0, sizeof(cfg));
+            cfg.size = sizeof(cfg);
+            cfg.profile_es = bad[i].profile_es;
+            cfg.major_version = bad[i].major;
+            cfg.minor_version = bad[i].minor;
+            cfg.profile_mask = bad[i].profile_mask;
+            if (createGLMContextWithConfig(&cfg) != NULL) {
+                fprintf(stderr, "FAIL: expected NULL for %s\n", bad[i].label);
+                return 1;
+            }
+        }
+    }
+
+    /* 2. Dynamic Desktop GL versions, flags, profile mask, and SL versions. */
+    {
+        struct {
+            uint32_t major, minor;
+            const char *ver_str;
+            const char *sl_str;
+            const char *sl0;
+            GLuint expected_profile;
+        } desktop[] = {
+            {3u, 0u, "3.0.0", "1.30", "140", 0u},
+            {3u, 2u, "3.2.0", "1.50", "150 core", GL_CONTEXT_CORE_PROFILE_BIT},
+            {3u, 3u, "3.3.0", "3.30", "330 core", GL_CONTEXT_CORE_PROFILE_BIT},
+            {4u, 1u, "4.1.0", "4.10", "410 core", GL_CONTEXT_CORE_PROFILE_BIT},
+            {4u, 5u, "4.5.0", "4.50", "450 core", GL_CONTEXT_CORE_PROFILE_BIT},
+            {4u, 6u, "4.6.0", "4.60", "460 core", GL_CONTEXT_CORE_PROFILE_BIT},
+        };
+        for (size_t i = 0; i < sizeof(desktop) / sizeof(desktop[0]); i++) {
+            MGLContextCreateConfig cfg;
+            memset(&cfg, 0, sizeof(cfg));
+            cfg.size = sizeof(cfg);
+            cfg.profile_es = 0;
+            cfg.major_version = desktop[i].major;
+            cfg.minor_version = desktop[i].minor;
+            cfg.profile_mask = (desktop[i].major > 3u ||
+                                (desktop[i].major == 3u && desktop[i].minor >= 2u))
+                                   ? GL_CONTEXT_CORE_PROFILE_BIT
+                                   : 0u;
+            cfg.context_flags = GL_CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT |
+                                GL_CONTEXT_FLAG_DEBUG_BIT |
+                                GL_CONTEXT_FLAG_NO_ERROR_BIT;
+            GLMContext c = createGLMContextWithConfig(&cfg);
+            if (!c) {
+                fprintf(stderr, "FAIL: desktop %u.%u create failed\n",
+                        desktop[i].major, desktop[i].minor);
+                return 1;
+            }
+            MGLsetCurrentContext(c);
+            GLint maj = 0, min = 0, prof = -1, flags = 0, nsl = 0;
+            glGetIntegerv(GL_MAJOR_VERSION, &maj);
+            glGetIntegerv(GL_MINOR_VERSION, &min);
+            glGetIntegerv(GL_CONTEXT_PROFILE_MASK, &prof);
+            glGetIntegerv(GL_CONTEXT_FLAGS, &flags);
+            glGetIntegerv(GL_NUM_SHADING_LANGUAGE_VERSIONS, &nsl);
+            const char *ver = (const char *)glGetString(GL_VERSION);
+            const char *sl = (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION);
+            const char *sl0 = (const char *)glGetStringi(GL_SHADING_LANGUAGE_VERSION, 0);
+            int ok = (maj == (GLint)desktop[i].major &&
+                      min == (GLint)desktop[i].minor &&
+                      prof == (GLint)desktop[i].expected_profile &&
+                      (GLuint)flags == cfg.context_flags &&
+                      ver && strcmp(ver, desktop[i].ver_str) == 0 &&
+                      sl && strcmp(sl, desktop[i].sl_str) == 0 &&
+                      nsl > 0 && sl0 && strcmp(sl0, desktop[i].sl0) == 0);
+            MGLsetCurrentContext(NULL);
+            destroyGLMContext(c);
+            if (!ok) {
+                fprintf(stderr,
+                        "FAIL: desktop %u.%u mismatch got=%d.%d prof=0x%x flags=0x%x ver='%s' sl='%s' nsl=%d sl0='%s'\n",
+                        desktop[i].major, desktop[i].minor, maj, min, prof, flags,
+                        ver ? ver : "(null)", sl ? sl : "(null)", nsl,
+                        sl0 ? sl0 : "(null)");
+                return 1;
+            }
+        }
+    }
+
+    /* 3. Dynamic OpenGL ES versions (incl. ES 2.0 GetString(GL_EXTENSIONS)). */
+    {
+        struct {
+            uint32_t major, minor;
+            const char *ver_str;
+            const char *sl_str;
+        } es[] = {
+            {2u, 0u, "OpenGL ES 2.0.0", "OpenGL ES GLSL ES 1.00"},
+            {3u, 0u, "OpenGL ES 3.0.0", "OpenGL ES GLSL ES 3.00"},
+            {3u, 1u, "OpenGL ES 3.1.0", "OpenGL ES GLSL ES 3.10"},
+            {3u, 2u, "OpenGL ES 3.2.0", "OpenGL ES GLSL ES 3.20"},
+        };
+        for (size_t i = 0; i < sizeof(es) / sizeof(es[0]); i++) {
+            MGLContextCreateConfig cfg;
+            memset(&cfg, 0, sizeof(cfg));
+            cfg.size = sizeof(cfg);
+            cfg.profile_es = 1;
+            cfg.major_version = es[i].major;
+            cfg.minor_version = es[i].minor;
+            GLMContext c = createGLMContextWithConfig(&cfg);
+            if (!c) {
+                fprintf(stderr, "FAIL: ES %u.%u create failed\n",
+                        es[i].major, es[i].minor);
+                return 1;
+            }
+            MGLsetCurrentContext(c);
+            GLint maj = 0, min = 0;
+            glGetIntegerv(GL_MAJOR_VERSION, &maj);
+            glGetIntegerv(GL_MINOR_VERSION, &min);
+            const char *ver = (const char *)glGetString(GL_VERSION);
+            const char *sl = (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION);
+            const GLubyte *exts = glGetString(GL_EXTENSIONS);
+            int ext_ok = (es[i].major < 3u) ? (exts != NULL) : (exts == NULL);
+            int ok = (maj == (GLint)es[i].major &&
+                      min == (GLint)es[i].minor &&
+                      ver && strcmp(ver, es[i].ver_str) == 0 &&
+                      sl && strcmp(sl, es[i].sl_str) == 0 &&
+                      ext_ok);
+            MGLsetCurrentContext(NULL);
+            destroyGLMContext(c);
+            if (!ok) {
+                fprintf(stderr,
+                        "FAIL: ES %u.%u mismatch got=%d.%d ver='%s' sl='%s' ext_ok=%d\n",
+                        es[i].major, es[i].minor, maj, min,
+                        ver ? ver : "(null)", sl ? sl : "(null)", ext_ok);
+                return 1;
+            }
+        }
+    }
+
+    /* 4. Explicit RGB565 + depth=0 + stencil=0 default FB config. */
+    {
+        MGLContextCreateConfig cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.size = sizeof(cfg);
+        cfg.profile_es = 1;
+        cfg.major_version = 3u;
+        cfg.minor_version = 0u;
+        cfg.color_format = GL_RGB;
+        cfg.color_type = GL_UNSIGNED_SHORT_5_6_5;
+        cfg.color_bits[0] = 5u;
+        cfg.color_bits[1] = 6u;
+        cfg.color_bits[2] = 5u;
+        cfg.color_bits[3] = 0u;
+        cfg.depth_format = 0u;
+        cfg.depth_bits = 0u;
+        cfg.stencil_format = 0u;
+        cfg.stencil_bits = 0u;
+        cfg.explicit_fb_config = 1u;
+        GLMContext c = createGLMContextWithConfig(&cfg);
+        if (!c || !CppCreateMGLRendererHeadless(c)) {
+            if (c) destroyGLMContext(c);
+            fprintf(stderr, "FAIL: RGB565 no-depth no-stencil context create\n");
+            return 1;
+        }
+        MGLsetCurrentContext(c);
+        GLint r = -1, g = -1, b = -1, a = -1, d = -1, s = -1;
+        GLint dt = -1, st = -1;
+        glGetIntegerv(0x0D52u /* GL_RED_BITS */, &r);
+        glGetIntegerv(0x0D53u /* GL_GREEN_BITS */, &g);
+        glGetIntegerv(0x0D54u /* GL_BLUE_BITS */, &b);
+        glGetIntegerv(0x0D55u /* GL_ALPHA_BITS */, &a);
+        glGetIntegerv(0x0D56u /* GL_DEPTH_BITS */, &d);
+        glGetIntegerv(0x0D57u /* GL_STENCIL_BITS */, &s);
+        glGetFramebufferAttachmentParameteriv(
+            GL_FRAMEBUFFER, GL_DEPTH, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &dt);
+        glGetFramebufferAttachmentParameteriv(
+            GL_FRAMEBUFFER, GL_STENCIL, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &st);
+        glClearColor(0.2f, 0.4f, 0.6f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glFinish();
+        GLenum err = glGetError();
+        MGLsetCurrentContext(NULL);
+        destroyGLMContext(c);
+        if (r != 5 || g != 6 || b != 5 || a != 0 || d != 0 || s != 0 ||
+            dt != GL_NONE || st != GL_NONE || err != GL_NO_ERROR) {
+            fprintf(stderr,
+                    "FAIL: RGB565 default FB bits=(%d,%d,%d,%d) d=%d s=%d dt=0x%x st=0x%x err=0x%x\n",
+                    r, g, b, a, d, s, (unsigned)dt, (unsigned)st, (unsigned)err);
+            return 1;
+        }
+    }
+
+    /* 5. D16 + S0 default FB config + Renderbuffer format queries. */
+    {
+        MGLContextCreateConfig cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.size = sizeof(cfg);
+        cfg.profile_es = 0;
+        cfg.major_version = 4u;
+        cfg.minor_version = 6u;
+        cfg.profile_mask = GL_CONTEXT_CORE_PROFILE_BIT;
+        cfg.color_format = GL_BGRA;
+        cfg.color_type = GL_UNSIGNED_INT_8_8_8_8_REV;
+        cfg.color_bits[0] = 8u;
+        cfg.color_bits[1] = 8u;
+        cfg.color_bits[2] = 8u;
+        cfg.color_bits[3] = 8u;
+        cfg.depth_format = GL_DEPTH_COMPONENT16;
+        cfg.depth_type = GL_UNSIGNED_SHORT;
+        cfg.depth_bits = 16u;
+        cfg.stencil_format = 0u;
+        cfg.stencil_bits = 0u;
+        cfg.explicit_fb_config = 1u;
+        GLMContext c = createGLMContextWithConfig(&cfg);
+        if (!c || !CppCreateMGLRendererHeadless(c)) {
+            if (c) destroyGLMContext(c);
+            fprintf(stderr, "FAIL: D16/S0 context create\n");
+            return 1;
+        }
+        MGLsetCurrentContext(c);
+        GLint d = -1, s = -1, dt = -1, st = -1;
+        glGetIntegerv(0x0D56u /* GL_DEPTH_BITS */, &d);
+        glGetIntegerv(0x0D57u /* GL_STENCIL_BITS */, &s);
+        glGetFramebufferAttachmentParameteriv(
+            GL_FRAMEBUFFER, GL_DEPTH, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &dt);
+        glGetFramebufferAttachmentParameteriv(
+            GL_FRAMEBUFFER, GL_STENCIL, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &st);
+
+        GLuint rbo = 0;
+        glGenRenderbuffers(1, &rbo);
+        glBindRenderbuffer(GL_RENDERBUFFER, rbo);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_R8, 16, 16);
+        GLint rr8 = -1, gr8 = -1, br8 = -1, ar8 = -1;
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_RED_SIZE, &rr8);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_GREEN_SIZE, &gr8);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_BLUE_SIZE, &br8);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_ALPHA_SIZE, &ar8);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGB565, 16, 16);
+        GLint r5 = -1, g6 = -1, b5 = -1, a0 = -1;
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_RED_SIZE, &r5);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_GREEN_SIZE, &g6);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_BLUE_SIZE, &b5);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_ALPHA_SIZE, &a0);
+        glDeleteRenderbuffers(1, &rbo);
+
+        MGLsetCurrentContext(NULL);
+        destroyGLMContext(c);
+        if (d != 16 || s != 0 ||
+            dt != GL_FRAMEBUFFER_DEFAULT || st != GL_NONE ||
+            rr8 != 8 || gr8 != 0 || br8 != 0 || ar8 != 0 ||
+            r5 != 5 || g6 != 6 || b5 != 5 || a0 != 0) {
+            fprintf(stderr,
+                    "FAIL: D16/RBO d=%d s=%d dt=0x%x st=0x%x r8=(%d,%d,%d,%d) 565=(%d,%d,%d,%d)\n",
+                    d, s, (unsigned)dt, (unsigned)st,
+                    rr8, gr8, br8, ar8, r5, g6, b5, a0);
+            return 1;
+        }
+    }
+
+    printf("  [PASS] dynamic_context_and_formats\n");
+    return 0;
+}
+
 int main(void)
 {
     setenv("MGL_PERF_SUMMARY", "1", 0);
@@ -2662,6 +2933,13 @@ int main(void)
     glDeleteProgram(prog);
     glDeleteFramebuffers(1, &fbo);
     glDeleteTextures(1, &tex);
+
+    MGLsetCurrentContext(NULL);
+    destroyGLMContext(ctx);
+    ctx = NULL;
+    if (test_dynamic_context_and_formats() != 0) {
+        return 1;
+    }
 
     printf("PASS: test_live_smoke\n");
     return 0;
