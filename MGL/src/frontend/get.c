@@ -241,6 +241,8 @@ static GLuint mglShadingLanguageVersionStartIndex(GLMContext ctx)
             case 3u: return 7u; /* "330 core" */
             case 2u: return 8u; /* "150 core" */
             case 1u:
+            /* kMglShadingLanguageVersions starts at "140" per GL 4.6 §1.3.1;
+             * glGetString(GL_SHADING_LANGUAGE_VERSION) still reports "1.30" for GL 3.0. */
             case 0u:
             default: return 9u; /* "140" */
         }

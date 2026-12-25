@@ -423,13 +423,6 @@ GLFWbool _glfwCreateContextMGL(_GLFWwindow* window,
                         "MGL: Unsupported OpenGL version/profile or failed to allocate context");
         return GLFW_FALSE;
     }
-    
-    if (window->context.mgl.ctx == nil)
-    {
-        _glfwInputError(GLFW_VERSION_UNAVAILABLE,
-                        "MGL: Failed to create MGL context");
-        return GLFW_FALSE;
-    }
 
     [window->ns.view setWantsLayer:YES];
 

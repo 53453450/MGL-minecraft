@@ -2810,7 +2810,6 @@ uint32_t mtlPixelFormatForGLFormatType(GLenum gl_format, GLenum gl_type)
 
         case GL_UNSIGNED_INT_2_10_10_10_REV:
             return MGLPixelFormatBGR10A2Unorm;
-            return 0;
 
         default:
             fprintf(stderr,

@@ -36,6 +36,8 @@ extern "C" {
 
 #include <stdint.h>
 
+/* Single source of truth: MGL/include/mgl_context_config.h.
+ * Keep this vendored copy identical for standalone GLFW CMake builds. */
 #ifndef MGL_CONTEXT_CREATE_CONFIG_DEFINED
 #define MGL_CONTEXT_CREATE_CONFIG_DEFINED
 typedef struct MGLContextCreateConfig_t {
