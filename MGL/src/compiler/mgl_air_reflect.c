@@ -1385,6 +1385,11 @@ static int mglAirReflectModuleImpl(
                             ? (GLint)s->location
                             : mglSyntheticSamplerUniformLocation(
                                   stage, _STORAGE_IMAGE_RES, texture_binding);
+                    last->is_readonly =
+                        ((s->qualifiers & MGL_AST_Q_READONLY) ||
+                         (!(s->qualifiers & MGL_AST_Q_WRITEONLY) &&
+                          !s->storage_written))
+                            ? GL_TRUE : GL_FALSE;
                     GLuint elements = mglAirGLArraySizeFromIR(t);
                     if (elements < 1u) elements = 1u;
                     texture_binding += elements;
@@ -1705,6 +1710,11 @@ static int mglAirReflectModuleImpl(
             bool has_binding = s->binding != UINT32_MAX;
             ssbo_last->gl_binding = has_binding ? s->binding : 0u;
             ssbo_last->binding_explicit = has_binding;
+            ssbo_last->is_readonly =
+                ((s->qualifiers & MGL_AST_Q_READONLY) ||
+                 (!(s->qualifiers & MGL_AST_Q_WRITEONLY) &&
+                  !s->storage_written))
+                    ? GL_TRUE : GL_FALSE;
             if (ssbo_last->ubo_array_bindings && has_binding) {
                 for (GLuint element = 0; element < block_count; element++) {
                     ssbo_last->ubo_array_bindings[element] =

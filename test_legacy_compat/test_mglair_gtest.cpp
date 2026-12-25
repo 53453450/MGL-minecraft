@@ -2389,4 +2389,72 @@ TEST(ShaderDefects, LargeShaderOver131KTokensParsesAndCompiles) {
     ASSERT_FALSE(r.bytes.empty());
 }
 
+TEST(Metallib, StorageReadOnlyReflection) {
+    static const char *kCS =
+        "#version 450 core\n"
+        "#extension GL_EXT_shader_image_load_formatted : enable\n"
+        "layout(local_size_x = 1) in;\n"
+        "layout(std430, binding = 0) buffer ImplicitRo { float v[]; } roBuf;\n"
+        "layout(std430, binding = 1) readonly buffer ExplicitRo { float v[]; } expRo;\n"
+        "layout(std430, binding = 2) buffer AssignRw { float v[]; } assignRw;\n"
+        "layout(std430, binding = 3) buffer AnonRw { float anonVal[]; };\n"
+        "layout(std430, binding = 4) buffer IncRw { int c[]; } incRw;\n"
+        "layout(std430, binding = 5) buffer AtomicRw { uint a[]; } atomicRw;\n"
+        "layout(std430, binding = 6) buffer OutParamRw { float p[]; } outRw;\n"
+        "layout(rgba8, binding = 0) uniform image2D imgRo;\n"
+        "layout(rgba8, binding = 1) uniform image2D imgStore;\n"
+        "layout(r32ui, binding = 2) uniform uimage2D imgAtomic;\n"
+        "layout(rgba8, binding = 3) writeonly uniform image2D imgWo;\n"
+        "void writeOut(out float x) { x = 2.0; }\n"
+        "void main() {\n"
+        "    float s = roBuf.v[0] + expRo.v[0];\n"
+        "    assignRw.v[0] = s;\n"
+        "    anonVal[0] = s;\n"
+        "    incRw.c[0]++;\n"
+        "    atomicAdd(atomicRw.a[0], 1u);\n"
+        "    writeOut(outRw.p[0]);\n"
+        "    vec4 t = imageLoad(imgRo, ivec2(0));\n"
+        "    imageStore(imgStore, ivec2(0), t);\n"
+        "    imageAtomicAdd(imgAtomic, ivec2(0), 1u);\n"
+        "}\n";
+    unsigned char *bytes = nullptr;
+    size_t size = 0;
+    MGLShaderResourceList lists[MGL_MAX_SHADER_RESOURCES] = {{0}};
+    char err[512] = {0};
+    ASSERT_EQ(0, mglAirCompileGLSLWithReflect(
+        kCS, MGL_STAGE_COMPUTE, nullptr, &bytes, &size, lists,
+        err, sizeof(err))) << err;
+    ASSERT_NE(nullptr, bytes);
+
+    auto findByBinding = [](const MGLShaderResourceList &list, GLuint gl_bind)
+        -> const MGLShaderResource * {
+        for (GLuint i = 0; i < list.count; ++i) {
+            if (list.list[i].gl_binding == gl_bind) return &list.list[i];
+        }
+        return nullptr;
+    };
+
+    const MGLShaderResourceList &ssbos = lists[_STORAGE_BUFFER_RES];
+    ASSERT_EQ(7u, ssbos.count);
+    ASSERT_NE(nullptr, findByBinding(ssbos, 0u));
+    EXPECT_EQ(GL_TRUE,  findByBinding(ssbos, 0u)->is_readonly); /* ImplicitRo */
+    EXPECT_EQ(GL_TRUE,  findByBinding(ssbos, 1u)->is_readonly); /* ExplicitRo */
+    EXPECT_EQ(GL_FALSE, findByBinding(ssbos, 2u)->is_readonly); /* AssignRw */
+    EXPECT_EQ(GL_FALSE, findByBinding(ssbos, 3u)->is_readonly); /* AnonRw */
+    EXPECT_EQ(GL_FALSE, findByBinding(ssbos, 4u)->is_readonly); /* IncRw */
+    EXPECT_EQ(GL_FALSE, findByBinding(ssbos, 5u)->is_readonly); /* AtomicRw */
+    EXPECT_EQ(GL_FALSE, findByBinding(ssbos, 6u)->is_readonly); /* OutParamRw */
+
+    const MGLShaderResourceList &imgs = lists[_STORAGE_IMAGE_RES];
+    ASSERT_EQ(4u, imgs.count);
+    ASSERT_NE(nullptr, findByBinding(imgs, 0u));
+    EXPECT_EQ(GL_TRUE,  findByBinding(imgs, 0u)->is_readonly); /* imgRo */
+    EXPECT_EQ(GL_FALSE, findByBinding(imgs, 1u)->is_readonly); /* imgStore */
+    EXPECT_EQ(GL_FALSE, findByBinding(imgs, 2u)->is_readonly); /* imgAtomic */
+    EXPECT_EQ(GL_FALSE, findByBinding(imgs, 3u)->is_readonly); /* imgWo */
+
+    mglAirReflectDestroy(lists);
+    mglShaderFree(bytes);
+}
+
 }  // namespace

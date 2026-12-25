@@ -364,7 +364,8 @@ struct MGLExecutor {
                     if (!mtl_tex) continue;
                     void* tbo_buf = hooks.texture_backing_buffer(hooks.user, mtl_tex);
                     if (!tbo_buf) continue;
-                    if ((ts.flags & MGL_ABI_TEX_FLAG_STORAGE_IMAGE) != 0u) {
+                    if ((ts.flags & MGL_ABI_TEX_FLAG_STORAGE_IMAGE) != 0u &&
+                        (ts.flags & MGL_ABI_TEX_FLAG_STORAGE_IMAGE_RO) == 0u) {
                         noteBufferGpuWrite(tbo_buf);
                     } else {
                         noteBufferGpuWholeRead(tbo_buf);
@@ -1799,7 +1800,11 @@ struct MGLExecutor {
                     bool has_clear,
                     const MGLPayloadClear* clear_data,
                     bool allow_emul_ms_broadcast = true) {
+        const bool render_storage_barrier =
+            (act.need_memory_barrier_buffers || act.need_memory_barrier_textures) &&
+            act.target_pass_kind == MGL_PASS_RENDER;
         if (act.need_end_pass ||
+            (render_storage_barrier && active_pass_kind == MGL_PASS_RENDER) ||
             (act.target_pass_kind == MGL_PASS_RENDER &&
              active_pass_kind == MGL_PASS_RENDER &&
              active_fb_blk != fbo_blk)) {
@@ -1855,7 +1860,12 @@ struct MGLExecutor {
         }
         if (act.need_memory_barrier_buffers || act.need_memory_barrier_textures) {
             stats.barriers_emitted++;
-            if (hooks.emit_barrier && active_encoder) {
+            /* On Apple TBDR GPUs, renderCommandEncoder->memoryBarrier neither
+             * flushes fragment imageStore/SSBO/atomic writes across tiles nor
+             * is supported by Metal GPU capture replay. Render storage barriers
+             * are already lowered to a render-pass split above. */
+            if (active_pass_kind != MGL_PASS_RENDER &&
+                hooks.emit_barrier && active_encoder) {
                 hooks.emit_barrier(hooks.user, active_pass_kind, active_encoder,
                                    act.need_memory_barrier_buffers,
                                    act.need_memory_barrier_textures);
@@ -2803,7 +2813,8 @@ static void hoistBlitsForRenderPass(MGLExecutor* exec,
                             if (ts.texture_id == MGL_RESOURCE_ID_INVALID) continue;
                             if (containsTextureAlias(written_res, ts.texture_id)) goto done_hoist_scan;
                             addUnique(whole_touched, ts.texture_id);
-                            if ((ts.flags & MGL_ABI_TEX_FLAG_STORAGE_IMAGE) != 0u) {
+                            if ((ts.flags & MGL_ABI_TEX_FLAG_STORAGE_IMAGE) != 0u &&
+                                (ts.flags & MGL_ABI_TEX_FLAG_STORAGE_IMAGE_RO) == 0u) {
                                 addUnique(written_res, ts.texture_id);
                                 any_storage_write = true;
                             }

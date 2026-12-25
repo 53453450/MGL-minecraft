@@ -640,6 +640,102 @@ static void test_null_buffer_guards_and_dispatch_gz(void) {
            g_dispatch_gz);
 }
 
+static void test_render_barrier_splits_and_ro_storage(void) {
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    int fake_ssbo = 10, fake_img = 11;
+    MGLResourceId ssbo_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &fake_ssbo, 4096, true);
+    MGLResourceId img_id  = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &fake_img, 4096, false);
+
+    MGLExecutorHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.resolve_pso = resolve_pso_cb;
+    hooks.begin_render_pass = test_begin_render_cb;
+    hooks.emit_barrier = test_barrier_cb;
+
+    struct {
+        MGLBlockResources ro;
+        MGLBlockResources rw;
+    } blocks;
+    memset(&blocks, 0, sizeof(blocks));
+    blocks.ro.buffer_slot_count = 1u;
+    blocks.ro.buffer_slots[0].buffer_id = ssbo_id;
+    blocks.ro.buffer_slots[0].stage = MGL_ABI_STAGE_FS;
+    blocks.ro.buffer_slots[0].access_kind = 1u; /* storage_ro */
+    blocks.ro.texture_slot_count = 1u;
+    blocks.ro.texture_slots[0].texture_id = img_id;
+    blocks.ro.texture_slots[0].stage = MGL_ABI_STAGE_FS;
+    blocks.ro.texture_slots[0].flags =
+        MGL_ABI_TEX_FLAG_STORAGE_IMAGE | MGL_ABI_TEX_FLAG_STORAGE_IMAGE_RO;
+
+    blocks.rw = blocks.ro;
+    blocks.rw.buffer_slots[0].access_kind = 2u; /* storage_rw */
+
+    MGLBlockLookupFn lookup = NULL;
+    /* Use a tiny static-like helper via test_ro_rw_lookup below. */
+    (void)lookup;
+
+    /* 1. Consecutive read-only SSBO + read-only storage image draws:
+     *    1 render pass, 0 barriers, 0 emit_barrier calls. */
+    MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+    assert(exec != NULL);
+
+    MGLPacket ro_pkts[2];
+    memset(ro_pkts, 0, sizeof(ro_pkts));
+    for (int i = 0; i < 2; i++) {
+        ro_pkts[i].kind = MGL_PKT_DRAW;
+        ro_pkts[i].prim_mode = 0x0004u;
+        ro_pkts[i].u.draw.count = 3;
+        ro_pkts[i].u.draw.instances = 1;
+        ro_pkts[i].sv.blk[MGL_BLK_RESOURCES] = 1u;
+    }
+    extern const void *test_ro_rw_block_lookup(const void *store, MGLBlockKind kind, MGLBlockId id);
+    g_barriers = 0;
+    mglExecutorBeginCommandBuffer(exec, NULL);
+    assert(mglExecutorExecutePackets(exec, ro_pkts, 2, NULL, 0, test_ro_rw_block_lookup, &blocks) == 0);
+    mglExecutorEndCommandBuffer(exec);
+    MGLExecutorStats st_ro = mglExecutorGetStats(exec);
+    assert(st_ro.passes_opened == 1);
+    assert(st_ro.barriers_emitted == 0 && g_barriers == 0);
+
+    /* 2. Draw 0 writes SSBO (access_kind=2), Draw 1 and Draw 2 read it (access_kind=1):
+     *    Draw 1 lowers render barrier to a render-pass split (passes_opened == 2,
+     *    hooks.emit_barrier NOT called on render encoder), Draw 2 stays in pass 2. */
+    MGLPacket rw_pkts[3];
+    memset(rw_pkts, 0, sizeof(rw_pkts));
+    for (int i = 0; i < 3; i++) {
+        rw_pkts[i].kind = MGL_PKT_DRAW;
+        rw_pkts[i].prim_mode = 0x0004u;
+        rw_pkts[i].u.draw.count = 3;
+        rw_pkts[i].u.draw.instances = 1;
+        rw_pkts[i].sv.blk[MGL_BLK_RESOURCES] = (i == 0) ? 2u : 1u;
+    }
+    g_barriers = 0;
+    mglExecutorBeginCommandBuffer(exec, NULL);
+    assert(mglExecutorExecutePackets(exec, rw_pkts, 3, NULL, 0, test_ro_rw_block_lookup, &blocks) == 0);
+    mglExecutorEndCommandBuffer(exec);
+    MGLExecutorStats st_rw = mglExecutorGetStats(exec);
+    assert(st_rw.passes_opened == st_ro.passes_opened + 2);
+    assert(st_rw.barriers_emitted == 1);
+    assert(g_barriers == 0); /* Render pass never calls MTLRenderCommandEncoder::memoryBarrier */
+
+    mglExecutorDestroy(exec);
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] render_barrier_splits_and_ro_storage (ro_passes=%llu, rw_passes=%llu, render_emit_barriers=%u)\n",
+           (unsigned long long)st_ro.passes_opened,
+           (unsigned long long)(st_rw.passes_opened - st_ro.passes_opened),
+           g_barriers);
+}
+
+const void *test_ro_rw_block_lookup(const void *store, MGLBlockKind kind, MGLBlockId id) {
+    if (kind != MGL_BLK_RESOURCES || !store) return NULL;
+    const MGLBlockResources *arr = (const MGLBlockResources *)store;
+    if (id == 1u) return &arr[0];
+    if (id == 2u) return &arr[1];
+    return NULL;
+}
+
 int main(void) {
     printf("=== test_packet_pipeline ===\n");
     test_memory_pool();
@@ -647,6 +743,7 @@ int main(void) {
     test_end_to_end_pipeline();
     test_extended_packets();
     test_null_buffer_guards_and_dispatch_gz();
+    test_render_barrier_splits_and_ro_storage();
     printf("ALL PACKET PIPELINE TESTS PASSED.\n");
     return 0;
 }

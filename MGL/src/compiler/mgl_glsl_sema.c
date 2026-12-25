@@ -251,6 +251,7 @@ typedef struct Sym {
     uint32_t qualifiers;     /* MGL_AST_Q_* */
     const char *image_format; /* static; image layout format or NULL */
     MGLIRSymbol *ir;         /* module symbol of a global variable, or NULL */
+    MGLIRSymbol *owner_ir;   /* owning interface block symbol for anon members */
     /* Member of an anonymous in/out block: a global interface variable that
      * has no `ir` of its own (the block's members are flattened into
      * separate module symbols). */
@@ -258,6 +259,41 @@ typedef struct Sym {
     struct Sym *next;        /* scope chain link */
     struct Sym *next_all;    /* global teardown chain link */
 } Sym;
+
+static const MGLExpr *peel_lvalue_base(const MGLExpr *e)
+{
+    while (e && (e->kind == MGL_EXPR_MEMBER || e->kind == MGL_EXPR_INDEX)) {
+        e = (e->kind == MGL_EXPR_MEMBER) ? e->u.member.object
+                                         : e->u.index.object;
+    }
+    return e;
+}
+
+static void mark_sym_storage_written(const Sym *sym)
+{
+    if (!sym) return;
+    if (sym->ir) {
+        sym->ir->storage_written = 1;
+    }
+    if (sym->owner_ir) {
+        sym->owner_ir->storage_written = 1;
+    }
+}
+
+static int ir_type_contains_image(const MGLIRType *t)
+{
+    if (!t) return 0;
+    if (t->kind == MGLIR_TYPE_IMAGE) return 1;
+    if (t->kind == MGLIR_TYPE_ARRAY) {
+        return ir_type_contains_image(t->elem_type);
+    }
+    if (t->kind == MGLIR_TYPE_STRUCT) {
+        for (uint32_t i = 0; i < t->member_count; i++) {
+            if (ir_type_contains_image(t->members[i])) return 1;
+        }
+    }
+    return 0;
+}
 
 /* GLSL 4.60 §4.3.4: a global `in` (an input variable or a member of an
  * input block) is read-only.  A function parameter declared `in` is a
@@ -4629,22 +4665,18 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                 return NULL;
             }
             for (uint32_t i = 0; i < e->u.call.arg_count; i++) {
-                if (!user_param_is_out(s, e->u.call.name,
-                                       e->u.call.arg_count, i)) {
-                    continue;
-                }
-                const MGLExpr *arg = e->u.call.args[i];
-                while (arg && (arg->kind == MGL_EXPR_MEMBER ||
-                               arg->kind == MGL_EXPR_INDEX)) {
-                    arg = arg->kind == MGL_EXPR_MEMBER
-                        ? arg->u.member.object : arg->u.index.object;
-                }
+                const int is_out = user_param_is_out(s, e->u.call.name,
+                                                     e->u.call.arg_count, i);
+                const MGLExpr *arg = peel_lvalue_base(e->u.call.args[i]);
                 if (!arg || arg->kind != MGL_EXPR_VAR_REF ||
                     !arg->u.var_ref.name) {
                     continue;
                 }
                 Sym *as = symtab_lookup(tab, arg->u.var_ref.name);
-                if (as) {
+                if (!as) {
+                    continue;
+                }
+                if (is_out) {
                     uint32_t q = as->qualifiers;
                     /* GLSL 4.60 §6.1.1: a function parameter (in/out/inout)
                      * is an l-value and may be passed to an out/inout
@@ -4659,6 +4691,12 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                                    arg->u.var_ref.name);
                         return NULL;
                     }
+                    mark_sym_storage_written(as);
+                } else if (!(as->qualifiers & MGL_AST_Q_READONLY) &&
+                           ir_type_contains_image(as->type)) {
+                    /* An image passed by value to a user function may still be
+                     * written via imageStore/imageAtomic* inside the callee. */
+                    mark_sym_storage_written(as);
                 }
             }
             return hit->ret_type;
@@ -4694,6 +4732,17 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                                    ir_type_str(fs->param_types[i], ta,
                                                sizeof(ta)),
                                    ir_type_str(at, tb, sizeof(tb)));
+                    }
+                    const MGLExpr *arg = peel_lvalue_base(e->u.call.args[i]);
+                    if (arg && arg->kind == MGL_EXPR_VAR_REF &&
+                        arg->u.var_ref.name) {
+                        Sym *as = symtab_lookup(tab, arg->u.var_ref.name);
+                        if (as && !(as->qualifiers & MGL_AST_Q_READONLY) &&
+                            (user_param_is_out(s, e->u.call.name,
+                                               e->u.call.arg_count, i) ||
+                             ir_type_contains_image(as->type))) {
+                            mark_sym_storage_written(as);
+                        }
                     }
                 }
                 return fs->return_type;
@@ -4928,6 +4977,9 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                         if (!mem_ok && sy && sy->type &&
                             sy->type->kind == MGLIR_TYPE_ATOMIC_COUNTER)
                             mem_ok = 1;
+                        if (mem_ok && sy) {
+                            mark_sym_storage_written(sy);
+                        }
                     }
                     if (!mem_ok) {
                         free(atb);
@@ -4943,9 +4995,10 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                 int is_store = strcmp(bn, "imageStore") == 0;
                 int is_atomic = strncmp(bn, "imageAtomic", 11) == 0;
                 if (is_load || is_store || is_atomic) {
-                    const MGLExpr *img_e = e->u.call.args[0];
+                    const MGLExpr *img_e = peel_lvalue_base(e->u.call.args[0]);
                     Sym *img = NULL;
-                    if (img_e && img_e->kind == MGL_EXPR_VAR_REF) {
+                    if (img_e && img_e->kind == MGL_EXPR_VAR_REF &&
+                        img_e->u.var_ref.name) {
                         img = symtab_lookup(tab, img_e->u.var_ref.name);
                     }
                     if (img && img->kind == SYM_VARIABLE) {
@@ -4958,6 +5011,8 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                             (img->qualifiers & MGL_AST_Q_READONLY)) {
                             sema_error(s, e->line,
                                        "%s of readonly image", bn);
+                        } else if (is_store || is_atomic) {
+                            mark_sym_storage_written(img);
                         }
                         if (is_atomic) {
                             const char *fmt = img->image_format;
@@ -5036,6 +5091,14 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
             if (!is_numeric(o)) {
                 sema_error(s, e->line, "++/-- requires numeric lvalue");
                 return NULL;
+            }
+            {
+                const MGLExpr *op_base = peel_lvalue_base(e->u.unary.operand);
+                if (op_base && op_base->kind == MGL_EXPR_VAR_REF &&
+                    op_base->u.var_ref.name) {
+                    mark_sym_storage_written(
+                        symtab_lookup(tab, op_base->u.var_ref.name));
+                }
             }
             return o;
         default:
@@ -5246,6 +5309,7 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                                    ln);
                         return NULL;
                     }
+                    mark_sym_storage_written(ls);
                 }
             }
             const MGLExpr *rhs = e->u.assign.rhs;
@@ -6636,6 +6700,7 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
                         msym->type_owned = 0;
                         msym->qualifiers = d->qualifiers;
                         msym->anon_block_member = 1;
+                        msym->owner_ir = isym;
                         if (mdecl) {
                             msym->qualifiers |= mdecl->qualifiers & mqual_mask;
                         }

@@ -98,6 +98,10 @@ typedef struct MGLIRSymbol {
     /* 1 = flattened member of an anonymous interface block (global namespace);
      * 0 = member of a named block instance (accessed only as inst.field). */
     int is_anon_block_member;
+    /* 1 = storage buffer or storage image is statically written in the shader
+     * (assignment, ++/--, out/inout arg, atomic*, imageStore, imageAtomic*, or
+     * non-readonly image passed to a user function). */
+    int storage_written;
 } MGLIRSymbol;
 
 /* Shader-level module produced by semantic analysis.  Layouts on

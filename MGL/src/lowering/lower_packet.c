@@ -72,7 +72,8 @@ static void mglLowerCollectDrawUsages(MGLLoweredOp *op,
             } else if (st == MGL_ABI_STAGE_TES) {
                 access = MGL_ACCESS_READ_VS | MGL_ACCESS_READ_CS;
             }
-            if ((res->texture_slots[i].flags & MGL_ABI_TEX_FLAG_STORAGE_IMAGE) != 0u) {
+            if ((res->texture_slots[i].flags & MGL_ABI_TEX_FLAG_STORAGE_IMAGE) != 0u &&
+                (res->texture_slots[i].flags & MGL_ABI_TEX_FLAG_STORAGE_IMAGE_RO) == 0u) {
                 access |= MGL_ACCESS_WRITE_STORAGE;
             }
             mglLowerPushUsage(op, res->texture_slots[i].texture_id, 0u, 0u, access);

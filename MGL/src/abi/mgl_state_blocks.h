@@ -49,8 +49,9 @@ enum {
 
 /* MGLTextureBindingSlot.flags bits. */
 enum {
-    MGL_ABI_TEX_FLAG_WRAP_TABLE    = 1u << 0,
-    MGL_ABI_TEX_FLAG_STORAGE_IMAGE = 1u << 1,
+    MGL_ABI_TEX_FLAG_WRAP_TABLE       = 1u << 0,
+    MGL_ABI_TEX_FLAG_STORAGE_IMAGE    = 1u << 1,
+    MGL_ABI_TEX_FLAG_STORAGE_IMAGE_RO = 1u << 2,
 };
 
 typedef struct MGLBlockRaster {

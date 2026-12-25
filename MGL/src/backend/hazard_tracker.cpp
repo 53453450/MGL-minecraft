@@ -10,6 +10,7 @@ namespace {
 struct SubresourceState {
     uint32_t last_write_pass_id = 0u;
     uint32_t last_write_access = 0u;
+    uint32_t last_write_barrier_gen = 0u;
     uint32_t last_read_pass_id = 0u;
     uint32_t last_read_access = 0u;
 };
@@ -75,6 +76,9 @@ struct MGLHazardTracker {
     MGLBlockId current_fb_block = MGL_BLOCK_ID_INVALID;
     bool current_pass_has_storage_write = false;
     bool current_pass_has_feedback_read = false;
+    bool current_pass_has_dispatch = false;
+    uint32_t compute_barrier_satisfied_mask = 0u;
+    uint32_t barrier_gen = 1u;
 
     FlatEntry* entries = nullptr;
     uint32_t capacity = 0u; /* always power of 2 */
@@ -161,6 +165,9 @@ void mglHazardTrackerBeginCommandBuffer(MGLHazardTracker* ht) {
     ht->current_fb_block = MGL_BLOCK_ID_INVALID;
     ht->current_pass_has_storage_write = false;
     ht->current_pass_has_feedback_read = false;
+    ht->current_pass_has_dispatch = false;
+    ht->compute_barrier_satisfied_mask = 0u;
+    ht->barrier_gen = 1u;
     ht->count = 0u;
     ht->cb_gen++;
     if (ht->cb_gen == 0u) {
@@ -177,6 +184,8 @@ void mglHazardTrackerEndPass(MGLHazardTracker* ht) {
     ht->current_fb_block = MGL_BLOCK_ID_INVALID;
     ht->current_pass_has_storage_write = false;
     ht->current_pass_has_feedback_read = false;
+    ht->current_pass_has_dispatch = false;
+    ht->compute_barrier_satisfied_mask = 0u;
 }
 
 void mglHazardTrackerNoteFeedbackPass(MGLHazardTracker* ht) {
@@ -207,8 +216,17 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
             }
         } else if (ht->current_pass_kind == MGL_PASS_COMPUTE) {
             const uint32_t bits = op->arg0 ? op->arg0 : 3u;
-            action.need_memory_barrier_buffers = (bits & 1u) != 0u;
-            action.need_memory_barrier_textures = (bits & 2u) != 0u;
+            if (ht->current_pass_has_dispatch || ht->paranoid) {
+                const uint32_t want = bits & 3u;
+                const uint32_t needed = ht->paranoid
+                    ? want : (want & ~ht->compute_barrier_satisfied_mask);
+                action.need_memory_barrier_buffers = (needed & 1u) != 0u;
+                action.need_memory_barrier_textures = (needed & 2u) != 0u;
+                ht->compute_barrier_satisfied_mask |= needed;
+                if ((ht->compute_barrier_satisfied_mask & 3u) == 3u) {
+                    if (++ht->barrier_gen == 0u) ht->barrier_gen = 1u;
+                }
+            }
         }
         return action;
     }
@@ -230,6 +248,8 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
             ht->current_fb_block = MGL_BLOCK_ID_INVALID;
             ht->current_pass_has_storage_write = false;
             ht->current_pass_has_feedback_read = false;
+            ht->current_pass_has_dispatch = false;
+            ht->compute_barrier_satisfied_mask = 0u;
         }
         action.new_pass_id = ht->current_pass_id;
         return action;
@@ -289,14 +309,17 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
 
             /* RAW hazard within the same pass */
             if (op_reads && st.last_write_pass_id == ht->current_pass_id &&
-                ht->current_pass_id != 0u) {
+                ht->current_pass_id != 0u &&
+                ht->current_pass_kind != MGL_PASS_NONE) {
                 if ((st.last_write_access & (MGL_ACCESS_WRITE_RT | MGL_ACCESS_WRITE_DS)) != 0u) {
                     /* Render target write -> texture read requires a RenderPass split,
                      * unless consecutive self-feedback draws share the pre-pass snapshot. */
                     if (!already_feedback_in_pass) {
                         need_split = true;
                     }
-                } else if ((st.last_write_access & MGL_ACCESS_WRITE_STORAGE) != 0u) {
+                } else if (!need_split &&
+                           (st.last_write_access & MGL_ACCESS_WRITE_STORAGE) != 0u &&
+                           st.last_write_barrier_gen == ht->barrier_gen) {
                     action.need_memory_barrier_buffers = true;
                     action.need_memory_barrier_textures = true;
                 }
@@ -313,6 +336,12 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
 
     if (need_split || ht->current_pass_kind == MGL_PASS_NONE) {
         action.need_end_pass = (ht->current_pass_kind != MGL_PASS_NONE);
+        if (!ht->paranoid) {
+            /* Starting a new Metal encoder already provides full memory
+             * visibility for buffers and textures written in previous passes. */
+            action.need_memory_barrier_buffers = false;
+            action.need_memory_barrier_textures = false;
+        }
         ht->current_pass_kind = target;
         ht->current_pass_id++;
         ht->current_fb_block =
@@ -320,8 +349,19 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
                                         : MGL_BLOCK_ID_INVALID;
         ht->current_pass_has_storage_write = false;
         ht->current_pass_has_feedback_read = false;
+        ht->current_pass_has_dispatch = false;
+        ht->compute_barrier_satisfied_mask = 0u;
+    } else if (action.need_memory_barrier_buffers && action.need_memory_barrier_textures) {
+        /* This intra-pass storage barrier synchronizes all prior storage writes
+         * in the current pass so subsequent readers do not re-emit it. */
+        if (++ht->barrier_gen == 0u) ht->barrier_gen = 1u;
     }
     action.new_pass_id = ht->current_pass_id;
+    if (op->kind == MGL_OP_COMPUTE_DISPATCH ||
+        op->kind == MGL_OP_COMPUTE_DISPATCH_INDIRECT) {
+        ht->current_pass_has_dispatch = true;
+        ht->compute_barrier_satisfied_mask = 0u;
+    }
 
     /* Record this op's usages against current_pass_id using cached slots. */
     if (table_ready) {
@@ -331,6 +371,7 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
             if ((u.access_mask & kWriteMask) != 0u) {
                 st.last_write_pass_id = ht->current_pass_id;
                 st.last_write_access = u.access_mask & kWriteMask;
+                st.last_write_barrier_gen = ht->barrier_gen;
                 if ((u.access_mask & MGL_ACCESS_WRITE_STORAGE) != 0u) {
                     ht->current_pass_has_storage_write = true;
                 }

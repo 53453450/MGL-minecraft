@@ -239,6 +239,9 @@ typedef struct MGLShaderResource_t {
      * dimension, so geometry-interface validation must not compare it
      * against the input-vertex count. */
     GLboolean block_member;
+    /* True for _STORAGE_BUFFER_RES and _STORAGE_IMAGE_RES that are either
+     * declared `readonly` or never statically written in the shader stage. */
+    GLboolean is_readonly;
     /* UBO member uniforms (only valid for _UNIFORM_BUFFER_RES). */
     SpirvUBOMember       *ubo_members;
     GLuint                ubo_member_count;

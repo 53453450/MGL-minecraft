@@ -4050,8 +4050,7 @@ void engEmitBarrier(void* /*user*/,
     if (textures) scope |= MTL::BarrierScopeTextures;
     if (kind == MGL_PASS_RENDER) {
         const MTL::RenderStages stages =
-            MTL::RenderStageVertex | MTL::RenderStageFragment |
-            MTL::RenderStageObject | MTL::RenderStageMesh;
+            MTL::RenderStageVertex | MTL::RenderStageFragment;
         static_cast<MTL::RenderCommandEncoder*>(mtl_encoder)->memoryBarrier(
             scope, stages, stages);
     } else if (kind == MGL_PASS_COMPUTE) {

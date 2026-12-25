@@ -1220,9 +1220,16 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                 ? (uint8_t)(res->combined_sampler_binding + (uint32_t)el)
                                 : 0u;
                         tmp.texture_slots[tcount].stage = abi_stages[si];
-                        tmp.texture_slots[tcount].flags =
-                            (tex_res_types[tr] == _STORAGE_IMAGE_RES)
-                                ? (uint8_t)MGL_ABI_TEX_FLAG_STORAGE_IMAGE : 0u;
+                        {
+                            uint8_t tflags = 0u;
+                            if (tex_res_types[tr] == _STORAGE_IMAGE_RES) {
+                                tflags = (uint8_t)MGL_ABI_TEX_FLAG_STORAGE_IMAGE;
+                                if (res->is_readonly) {
+                                    tflags |= (uint8_t)MGL_ABI_TEX_FLAG_STORAGE_IMAGE_RO;
+                                }
+                            }
+                            tmp.texture_slots[tcount].flags = tflags;
+                        }
                         tcount++;
                     }
                 }
@@ -1395,7 +1402,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     } else if (rtype == _STORAGE_BUFFER_RES) {
                         btgt_arr = (ctx->state.buffer_base)[_SHADER_STORAGE_BUFFER].buffers;
                         cap = MAX_BINDABLE_BUFFERS;
-                        akind = 2u;
+                        akind = res->is_readonly ? 1u : 2u;
                     } else if (rtype == _ATOMIC_COUNTER_RES) {
                         btgt_arr = (ctx->state.buffer_base)[_ATOMIC_COUNTER_BUFFER].buffers;
                         cap = MAX_BINDABLE_BUFFERS;

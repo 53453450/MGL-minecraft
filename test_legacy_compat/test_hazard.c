@@ -236,8 +236,86 @@ static void test_hazard_tracker(void) {
     MGLHazardAction af_bar = mglHazardTrackerPrepareOp(ht, &tex_bar);
     assert(af_bar.need_memory_barrier_textures);
 
+    /* 11. Barrier precision regressions:
+     *     - Pass split (FBO change, Render->Compute, Clear, EndPass) after
+     *       WRITE_STORAGE must NOT emit a redundant memory barrier on the new encoder.
+     *     - Intra-pass storage RAW emits barrier once; subsequent readers do not re-emit.
+     *     - Read-only SSBOs (READ_FS only) across consecutive draws emit zero barriers.
+     *     - Compute MGL_OP_MEMORY_BARRIER deduplicates consecutive barriers and skips
+     *       barriers before any dispatch has executed in the compute encoder. */
+    mglHazardTrackerBeginCommandBuffer(ht);
+    MGLLoweredOp w_ssbo = make_render_op(10, MGL_RESOURCE_ID_INVALID, rt_tex,
+                                         ssbo, MGL_RESOURCE_ID_INVALID);
+    MGLHazardAction bp1 = mglHazardTrackerPrepareOp(ht, &w_ssbo);
+    assert(!bp1.need_end_pass && !bp1.need_memory_barrier_buffers && !bp1.need_memory_barrier_textures);
+
+    /* FBO switch (10 -> 20) while reading ssbo: splits pass, ZERO memory barrier on new encoder. */
+    MGLLoweredOp r_ssbo_fbo20 = make_render_op(20, MGL_RESOURCE_ID_INVALID, MGL_RESOURCE_ID_INVALID,
+                                               MGL_RESOURCE_ID_INVALID, ssbo);
+    MGLHazardAction bp2 = mglHazardTrackerPrepareOp(ht, &r_ssbo_fbo20);
+    assert(bp2.need_end_pass);
+    assert(!bp2.need_memory_barrier_buffers && !bp2.need_memory_barrier_textures);
+
+    /* Consecutive read-only SSBO draws in same pass: zero barriers. */
+    MGLHazardAction bp2b = mglHazardTrackerPrepareOp(ht, &r_ssbo_fbo20);
+    assert(!bp2b.need_end_pass);
+    assert(!bp2b.need_memory_barrier_buffers && !bp2b.need_memory_barrier_textures);
+
+    /* Write ssbo in FBO 20, then Render->Compute reading ssbo: splits pass, ZERO barrier on compute encoder. */
+    MGLLoweredOp w_ssbo_fbo20 = make_render_op(20, MGL_RESOURCE_ID_INVALID, MGL_RESOURCE_ID_INVALID,
+                                               ssbo, MGL_RESOURCE_ID_INVALID);
+    (void)mglHazardTrackerPrepareOp(ht, &w_ssbo_fbo20);
+    MGLLoweredOp c_read_ssbo;
+    memset(&c_read_ssbo, 0, sizeof(c_read_ssbo));
+    c_read_ssbo.kind = MGL_OP_COMPUTE_DISPATCH;
+    c_read_ssbo.usages[0] = (MGLResourceUsage){ssbo, 0, 0, MGL_ACCESS_READ_CS};
+    c_read_ssbo.usage_count = 1;
+    MGLHazardAction bp3 = mglHazardTrackerPrepareOp(ht, &c_read_ssbo);
+    assert(bp3.need_end_pass && bp3.target_pass_kind == MGL_PASS_COMPUTE);
+    assert(!bp3.need_memory_barrier_buffers && !bp3.need_memory_barrier_textures);
+
+    /* Compute barrier after dispatch emits once; consecutive identical barrier is a no-op. */
+    MGLLoweredOp c_bar_all;
+    memset(&c_bar_all, 0, sizeof(c_bar_all));
+    c_bar_all.kind = MGL_OP_MEMORY_BARRIER;
+    c_bar_all.arg0 = 3u;
+    MGLHazardAction cb1 = mglHazardTrackerPrepareOp(ht, &c_bar_all);
+    assert(cb1.need_memory_barrier_buffers && cb1.need_memory_barrier_textures);
+    MGLHazardAction cb2 = mglHazardTrackerPrepareOp(ht, &c_bar_all);
+    assert(!cb2.need_memory_barrier_buffers && !cb2.need_memory_barrier_textures);
+
+    /* New dispatch re-arms compute barrier; split buf (1) then tex (2) emits each once. */
+    (void)mglHazardTrackerPrepareOp(ht, &c_read_ssbo);
+    MGLLoweredOp c_bar_buf = c_bar_all;
+    c_bar_buf.arg0 = 1u;
+    MGLLoweredOp c_bar_tex = c_bar_all;
+    c_bar_tex.arg0 = 2u;
+    MGLHazardAction cb3 = mglHazardTrackerPrepareOp(ht, &c_bar_buf);
+    assert(cb3.need_memory_barrier_buffers && !cb3.need_memory_barrier_textures);
+    MGLHazardAction cb4 = mglHazardTrackerPrepareOp(ht, &c_bar_tex);
+    assert(!cb4.need_memory_barrier_buffers && cb4.need_memory_barrier_textures);
+    MGLHazardAction cb5 = mglHazardTrackerPrepareOp(ht, &c_bar_all);
+    assert(!cb5.need_memory_barrier_buffers && !cb5.need_memory_barrier_textures);
+
+    /* Intra-pass storage RAW: first reader gets barrier, second reader does NOT re-emit. */
+    mglHazardTrackerBeginCommandBuffer(ht);
+    (void)mglHazardTrackerPrepareOp(ht, &w_ssbo);
+    MGLLoweredOp r_ssbo_fbo10 = make_render_op(10, MGL_RESOURCE_ID_INVALID, rt_tex,
+                                               MGL_RESOURCE_ID_INVALID, ssbo);
+    MGLHazardAction rr1 = mglHazardTrackerPrepareOp(ht, &r_ssbo_fbo10);
+    assert(!rr1.need_end_pass && rr1.need_memory_barrier_buffers);
+    MGLHazardAction rr2 = mglHazardTrackerPrepareOp(ht, &r_ssbo_fbo10);
+    assert(!rr2.need_end_pass && !rr2.need_memory_barrier_buffers && !rr2.need_memory_barrier_textures);
+
+    /* After explicit mglHazardTrackerEndPass(), next op starts a fresh pass with ZERO barrier. */
+    (void)mglHazardTrackerPrepareOp(ht, &w_ssbo);
+    mglHazardTrackerEndPass(ht);
+    MGLHazardAction after_end = mglHazardTrackerPrepareOp(ht, &r_ssbo_fbo10);
+    assert(!after_end.need_end_pass);
+    assert(!after_end.need_memory_barrier_buffers && !after_end.need_memory_barrier_textures);
+
     mglHazardTrackerDestroy(ht);
-    printf("  [PASS] hazard_tracker (RT->Sample split, feedback pass, SSBO barrier, FBO/Compute/Blit/paranoid)\n");
+    printf("  [PASS] hazard_tracker (RT->Sample split, feedback pass, SSBO barrier precision, FBO/Compute/Blit/paranoid)\n");
 }
 
 static void test_encoder_shadow(void) {
