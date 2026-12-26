@@ -6085,8 +6085,10 @@ static int test_legacy_glsl_frontend(unsigned char *pixels, const char *out_path
         }
         glUseProgram(progL);
         clear_color(0.0f, 0.0f, 0.0f);
+        glEnable(GL_PROGRAM_POINT_SIZE);
         glDrawArrays(GL_POINTS, 0, 1);
         glFinish();
+        glDisable(GL_PROGRAM_POINT_SIZE);
         glReadPixels(0, 0, REG_W, REG_H, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         const unsigned char *l =
             &pixels[((REG_H/2) * REG_W + REG_W/2) * 4];
