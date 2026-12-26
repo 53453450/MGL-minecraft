@@ -102,6 +102,8 @@ static bool mglContextChunkDrainOwned(void *user,
     if (!chunk || chunk->packet_count == 0u) {
         return false;
     }
+    const bool has_present =
+        (chunk->packets[chunk->packet_count - 1u].kind == MGL_PKT_PRESENT);
     (void)mglRenderSubmitPacketsWithWatermarks(chunk->packets,
                                                 chunk->packet_count,
                                                 chunk->payload_used > 0u ? chunk->payload : NULL,
@@ -111,7 +113,7 @@ static bool mglContextChunkDrainOwned(void *user,
                                                 chunk,
                                                 mglContextReleaseOwnedChunk,
                                                 ctx ? ctx->fe_recorder : NULL,
-                                                false,
+                                                has_present,
                                                 chunk->upload_ring_cursor,
                                                 chunk->overflow_token);
     return true;

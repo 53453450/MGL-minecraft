@@ -34,7 +34,10 @@ extern "C" int mglRenderPassSafeFallbackForcedForTest(void) {
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <climits>
+#include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -69,8 +72,8 @@ static_assert(static_cast<uint32_t>(MGL_RENDER_RES_SAMPLER) == static_cast<uint3
 static std::atomic<bool> g_uma_zero_blit{true};
 
 struct EngineIndexRangeCache {
-    static constexpr uint32_t kBlockIndices = 1024u;
-    static constexpr size_t kMaxEntries = 64u;
+    static constexpr uint32_t kBlockIndices = 256u;
+    static constexpr size_t kMaxEntries = 4096u;
 
     struct Key {
         const void* ibo_mtl = nullptr;
@@ -88,32 +91,123 @@ struct EngineIndexRangeCache {
         }
     };
 
+    struct KeyHash {
+        static uint64_t mix64(uint64_t x) noexcept {
+            x += 0x9e3779b97f4a7c15ull;
+            x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+            x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+            return x ^ (x >> 31);
+        }
+
+        size_t operator()(const Key& k) const noexcept {
+            uint64_t h = mix64(reinterpret_cast<uintptr_t>(k.ibo_mtl));
+            h ^= mix64(k.gpu_address + 0x9e3779b97f4a7c15ull);
+            h ^= mix64(k.length + 0xbf58476d1ce4e5b9ull);
+            const uint64_t packed =
+                (static_cast<uint64_t>(k.index_bytes) << 33) |
+                (static_cast<uint64_t>(k.restart_enabled) << 32) |
+                static_cast<uint64_t>(k.restart_index);
+            h ^= mix64(packed);
+            return static_cast<size_t>(h);
+        }
+    };
+
     struct BlockMinMax {
         uint32_t min_idx = 0u;
         uint32_t max_idx = 0u;
-        bool valid = false;
+        uint8_t state = 0u; /* 0 = unscanned, 1 = empty (all restart), 2 = valid */
     };
 
     struct Entry {
         Key key{};
         std::vector<BlockMinMax> blocks;
+        uint64_t last_start = 0u;
+        uint32_t last_count = 0u;
+        uint32_t last_min = 0u;
+        uint32_t last_max = 0u;
+        uint8_t last_state = 0u; /* 0 = unset, 1 = empty, 2 = valid */
+        uint32_t full_min = 0u;
+        uint32_t full_max = 0u;
+        uint8_t full_state = 0u; /* 0 = unset, 1 = empty, 2 = valid */
     };
 
     std::mutex mutex;
     std::list<Entry> entries;
+    std::unordered_map<Key, std::list<Entry>::iterator, KeyHash> by_key;
+    std::unordered_map<const void*, std::vector<Key>> by_buf;
 
-    static uint32_t readIndex(const uint8_t* base, uint32_t index_bytes, uint64_t idx) {
-        if (index_bytes == 4u) {
-            uint32_t v = 0u;
-            std::memcpy(&v, base + idx * 4u, 4u);
-            return v;
+    template <typename T>
+    static bool scanSliceTyped(const uint8_t* base,
+                               uint64_t start_idx,
+                               uint64_t count,
+                               bool restart_enabled,
+                               uint32_t restart_index,
+                               uint32_t* out_min,
+                               uint32_t* out_max) {
+        if (count == 0u) return false;
+        const bool aligned = (reinterpret_cast<uintptr_t>(base) % alignof(T)) == 0u;
+        if (aligned) {
+            const T* p = reinterpret_cast<const T*>(base) + start_idx;
+            if (!restart_enabled) {
+                T mn = p[0];
+                T mx = p[0];
+                for (uint64_t i = 1u; i < count; ++i) {
+                    const T v = p[i];
+                    if (v < mn) mn = v;
+                    if (v > mx) mx = v;
+                }
+                *out_min = static_cast<uint32_t>(mn);
+                *out_max = static_cast<uint32_t>(mx);
+                return true;
+            }
+            bool found = false;
+            uint32_t mn = std::numeric_limits<uint32_t>::max();
+            uint32_t mx = 0u;
+            const uint32_t rst = restart_index;
+            for (uint64_t i = 0u; i < count; ++i) {
+                const uint32_t v = static_cast<uint32_t>(p[i]);
+                if (v == rst) continue;
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+                found = true;
+            }
+            if (!found) return false;
+            *out_min = mn;
+            *out_max = mx;
+            return true;
         }
-        if (index_bytes == 2u) {
-            uint16_t v = 0u;
-            std::memcpy(&v, base + idx * 2u, 2u);
-            return static_cast<uint32_t>(v);
+        const uint8_t* raw = base + start_idx * sizeof(T);
+        if (!restart_enabled) {
+            T mn{};
+            std::memcpy(&mn, raw, sizeof(T));
+            T mx = mn;
+            for (uint64_t i = 1u; i < count; ++i) {
+                T v{};
+                std::memcpy(&v, raw + i * sizeof(T), sizeof(T));
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+            }
+            *out_min = static_cast<uint32_t>(mn);
+            *out_max = static_cast<uint32_t>(mx);
+            return true;
         }
-        return static_cast<uint32_t>(base[idx]);
+        bool found = false;
+        uint32_t mn = std::numeric_limits<uint32_t>::max();
+        uint32_t mx = 0u;
+        const uint32_t rst = restart_index;
+        for (uint64_t i = 0u; i < count; ++i) {
+            T raw_v{};
+            std::memcpy(&raw_v, raw + i * sizeof(T), sizeof(T));
+            const uint32_t v = static_cast<uint32_t>(raw_v);
+            if (v == rst) continue;
+            if (v < mn) mn = v;
+            if (v > mx) mx = v;
+            found = true;
+        }
+        if (!found) return false;
+        *out_min = mn;
+        *out_max = mx;
+        return true;
     }
 
     static bool scanSlice(const uint8_t* base,
@@ -124,21 +218,35 @@ struct EngineIndexRangeCache {
                           uint32_t restart_index,
                           uint32_t* out_min,
                           uint32_t* out_max) {
-        bool found = false;
-        uint32_t mn = std::numeric_limits<uint32_t>::max();
-        uint32_t mx = 0u;
-        const uint64_t end = start_idx + count;
-        for (uint64_t i = start_idx; i < end; ++i) {
-            const uint32_t v = readIndex(base, index_bytes, i);
-            if (restart_enabled && v == restart_index) continue;
-            if (v < mn) mn = v;
-            if (v > mx) mx = v;
-            found = true;
+        if (index_bytes == 2u) {
+            return scanSliceTyped<uint16_t>(base, start_idx, count,
+                                            restart_enabled, restart_index,
+                                            out_min, out_max);
         }
-        if (!found) return false;
-        *out_min = mn;
-        *out_max = mx;
-        return true;
+        if (index_bytes == 4u) {
+            return scanSliceTyped<uint32_t>(base, start_idx, count,
+                                            restart_enabled, restart_index,
+                                            out_min, out_max);
+        }
+        return scanSliceTyped<uint8_t>(base, start_idx, count,
+                                       restart_enabled, restart_index,
+                                       out_min, out_max);
+    }
+
+    void removeFromByBufLocked(const Key& key) {
+        auto bit = by_buf.find(key.ibo_mtl);
+        if (bit == by_buf.end()) return;
+        auto& keys = bit->second;
+        for (size_t i = 0u; i < keys.size(); ++i) {
+            if (keys[i] == key) {
+                keys[i] = keys.back();
+                keys.pop_back();
+                break;
+            }
+        }
+        if (keys.empty()) {
+            by_buf.erase(bit);
+        }
     }
 
     bool query(const void* ibo_mtl,
@@ -164,10 +272,6 @@ struct EngineIndexRangeCache {
         const uint64_t start_idx = index_offset / index_bytes;
         const uint64_t total_indices = len / index_bytes;
         const uint32_t eff_restart = restart_enabled ? restart_index : 0u;
-        if (total_indices < kBlockIndices || index_count <= 256u) {
-            return scanSlice(base, index_bytes, start_idx, index_count,
-                             restart_enabled, eff_restart, out_min, out_max);
-        }
 
         const Key want{
             ibo_mtl,
@@ -179,31 +283,47 @@ struct EngineIndexRangeCache {
         };
 
         std::lock_guard<std::mutex> lock(mutex);
-        auto it = entries.begin();
-        for (; it != entries.end(); ++it) {
-            if (it->key == want) break;
-        }
-        if (it == entries.end()) {
+        auto mit = by_key.find(want);
+        std::list<Entry>::iterator it;
+        if (mit == by_key.end()) {
+            if (entries.size() >= kMaxEntries) {
+                const Key victim_key = entries.back().key;
+                by_key.erase(victim_key);
+                removeFromByBufLocked(victim_key);
+                entries.pop_back();
+            }
             Entry e{};
             e.key = want;
             const uint64_t num_blocks = (total_indices + kBlockIndices - 1u) / kBlockIndices;
             e.blocks.resize(static_cast<size_t>(num_blocks));
-            for (uint64_t b = 0u; b < num_blocks; ++b) {
-                const uint64_t b_start = b * kBlockIndices;
-                const uint64_t b_count = std::min<uint64_t>(kBlockIndices, total_indices - b_start);
-                uint32_t mn = 0u, mx = 0u;
-                if (scanSlice(base, index_bytes, b_start, b_count,
-                              restart_enabled, eff_restart, &mn, &mx)) {
-                    e.blocks[static_cast<size_t>(b)] = BlockMinMax{mn, mx, true};
-                }
-            }
-            if (entries.size() >= kMaxEntries) {
-                entries.pop_back();
-            }
             entries.push_front(std::move(e));
             it = entries.begin();
-        } else if (it != entries.begin()) {
-            entries.splice(entries.begin(), entries, it);
+            by_key.emplace(want, it);
+            by_buf[want.ibo_mtl].push_back(want);
+        } else {
+            it = mit->second;
+            if (it != entries.begin()) {
+                entries.splice(entries.begin(), entries, it);
+            }
+        }
+
+        if (it->last_state != 0u && it->last_start == start_idx &&
+            it->last_count == index_count) {
+            if (it->last_state == 2u) {
+                *out_min = it->last_min;
+                *out_max = it->last_max;
+                return true;
+            }
+            return false;
+        }
+        const bool is_full = (start_idx == 0u && index_count == total_indices);
+        if (is_full && it->full_state != 0u) {
+            if (it->full_state == 2u) {
+                *out_min = it->full_min;
+                *out_max = it->full_max;
+                return true;
+            }
+            return false;
         }
 
         const uint64_t end_idx = start_idx + index_count;
@@ -223,8 +343,19 @@ struct EngineIndexRangeCache {
             const uint64_t b_end = std::min<uint64_t>(b_start + kBlockIndices, total_indices);
             if (start_idx <= b_start && end_idx >= b_end &&
                 static_cast<size_t>(b) < it->blocks.size()) {
-                const BlockMinMax& bm = it->blocks[static_cast<size_t>(b)];
-                if (bm.valid) merge(bm.min_idx, bm.max_idx);
+                BlockMinMax& bm = it->blocks[static_cast<size_t>(b)];
+                if (bm.state == 0u) {
+                    uint32_t bmn = 0u, bmx = 0u;
+                    if (scanSlice(base, index_bytes, b_start, b_end - b_start,
+                                  restart_enabled, eff_restart, &bmn, &bmx)) {
+                        bm.min_idx = bmn;
+                        bm.max_idx = bmx;
+                        bm.state = 2u;
+                    } else {
+                        bm.state = 1u;
+                    }
+                }
+                if (bm.state == 2u) merge(bm.min_idx, bm.max_idx);
             } else {
                 const uint64_t s = std::max<uint64_t>(start_idx, b_start);
                 const uint64_t e = std::min<uint64_t>(end_idx, b_end);
@@ -235,6 +366,17 @@ struct EngineIndexRangeCache {
                 }
             }
         }
+
+        it->last_start = start_idx;
+        it->last_count = index_count;
+        it->last_state = found ? 2u : 1u;
+        it->last_min = mn;
+        it->last_max = mx;
+        if (is_full) {
+            it->full_state = it->last_state;
+            it->full_min = mn;
+            it->full_max = mx;
+        }
         if (!found) return false;
         *out_min = mn;
         *out_max = mx;
@@ -244,17 +386,22 @@ struct EngineIndexRangeCache {
     void invalidate(const void* mtl_buf) {
         if (!mtl_buf) return;
         std::lock_guard<std::mutex> lock(mutex);
-        for (auto it = entries.begin(); it != entries.end(); ) {
-            if (it->key.ibo_mtl == mtl_buf) {
-                it = entries.erase(it);
-            } else {
-                ++it;
+        auto bit = by_buf.find(mtl_buf);
+        if (bit == by_buf.end()) return;
+        for (const Key& k : bit->second) {
+            auto mit = by_key.find(k);
+            if (mit != by_key.end()) {
+                entries.erase(mit->second);
+                by_key.erase(mit);
             }
         }
+        by_buf.erase(bit);
     }
 
     void clear() {
         std::lock_guard<std::mutex> lock(mutex);
+        by_key.clear();
+        by_buf.clear();
         entries.clear();
     }
 };
@@ -2341,6 +2488,21 @@ static EngineZeroDummy64State& engZeroDummy64State() {
 
 static void engQueryPoolOnCommandBufferCommitted(uint64_t sig_val);
 
+struct EngineFramePaceState {
+    struct CommitPoint {
+        uint64_t encoded_seq = 0u;
+        uint64_t tl_val = 0u;
+    };
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<uint64_t> frame_seqs;
+    std::deque<CommitPoint> recent_commits;
+};
+static EngineFramePaceState& engFramePaceState() {
+    static EngineFramePaceState* inst = new EngineFramePaceState();
+    return *inst;
+}
+
 void* engBeginCommandBuffer(void* user) {
     auto* r = static_cast<mgl::Renderer*>(user);
     if (!r || !r->packetQueue) return nullptr;
@@ -2386,6 +2548,16 @@ void engCommitCommandBuffer(void* user, void* mtl_cb) {
         if (tl && sig_val > 0u) {
             mglTimelineMarkSubmitted(tl, sig_val);
             g_last_committed_tl.store(sig_val, std::memory_order_release);
+            {
+                EngineFramePaceState& fp = engFramePaceState();
+                std::lock_guard<std::mutex> flk(fp.mu);
+                fp.recent_commits.push_back(
+                    EngineFramePaceState::CommitPoint{et_stats.chunks_encoded, sig_val});
+                while (fp.recent_commits.size() > 64u) {
+                    fp.recent_commits.pop_front();
+                }
+                fp.cv.notify_all();
+            }
             mglRuntimeReclaim(r->runtime, completed_tl);
         }
         if (r && r->runtime) {
@@ -2940,6 +3112,11 @@ static uint32_t engLayeredLengthForTexture(MTL::Texture* tex, uint32_t level = 0
     return n > 0u ? n : 1u;
 }
 
+static bool engEncoderLabelsEnabled() {
+    static const bool enabled = envFlagTrueDefault("MGL_ENCODER_LABELS", true);
+    return enabled;
+}
+
 void* engBeginRenderPassFB(void* user,
                           void* mtl_cb,
                           const MGLBlockFramebuffer* fb,
@@ -3058,6 +3235,16 @@ void* engBeginRenderPassFB(void* user,
         MTL::RenderCommandEncoder* enc = has_any_attachment ? cb->renderCommandEncoder(rp) : nullptr;
         if (enc) {
             enc->retain();
+            if (engEncoderLabelsEnabled()) {
+                char lbl[96];
+                const uint32_t w = def_c ? static_cast<uint32_t>(def_c->width()) : fb->width;
+                const uint32_t h = def_c ? static_cast<uint32_t>(def_c->height()) : fb->height;
+                std::snprintf(lbl, sizeof(lbl), "MGL RP default %ux%u clr=0x%x%s%s",
+                              w, h, clr_mask,
+                              omit_def_d ? " noD" : "",
+                              omit_def_s ? " noS" : "");
+                enc->setLabel(NS::String::string(lbl, NS::UTF8StringEncoding));
+            }
             engArmVisibility(enc, vis);
         }
         rp->release();
@@ -3197,6 +3384,16 @@ void* engBeginRenderPassFB(void* user,
         enc = cb->renderCommandEncoder(rp);
         if (enc) {
             enc->retain();
+            if (engEncoderLabelsEnabled()) {
+                char lbl[96];
+                std::snprintf(lbl, sizeof(lbl), "MGL RP fbo %ux%u cm=0x%x d=%u s=%u clr=0x%x",
+                              fb->width, fb->height,
+                              static_cast<unsigned>(fb->color_attachment_mask),
+                              fb->depth.texture_id != MGL_RESOURCE_ID_INVALID ? 1u : 0u,
+                              fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID ? 1u : 0u,
+                              clr_mask);
+                enc->setLabel(NS::String::string(lbl, NS::UTF8StringEncoding));
+            }
             engArmVisibility(enc, vis);
         }
     }
@@ -3889,7 +4086,12 @@ void* engBeginComputePass(void* /*user*/, void* mtl_cb) {
     if (!cb) return nullptr;
     EngineAutoreleaseScope arp;
     MTL::ComputeCommandEncoder* enc = cb->computeCommandEncoder();
-    if (enc) enc->retain();
+    if (enc) {
+        enc->retain();
+        if (engEncoderLabelsEnabled()) {
+            enc->setLabel(NS::String::string("MGL Compute", NS::UTF8StringEncoding));
+        }
+    }
     return enc;
 }
 
@@ -3898,7 +4100,12 @@ void* engBeginBlitPass(void* /*user*/, void* mtl_cb) {
     if (!cb) return nullptr;
     EngineAutoreleaseScope arp;
     MTL::BlitCommandEncoder* enc = cb->blitCommandEncoder();
-    if (enc) enc->retain();
+    if (enc) {
+        enc->retain();
+        if (engEncoderLabelsEnabled()) {
+            enc->setLabel(NS::String::string("MGL Blit", NS::UTF8StringEncoding));
+        }
+    }
     return enc;
 }
 
@@ -6953,15 +7160,6 @@ static EngineResidencyState& engResidencyState() {
     return *inst;
 }
 
-struct EngineFramePaceState {
-    std::mutex mu;
-    std::deque<uint64_t> frame_timelines;
-};
-static EngineFramePaceState& engFramePaceState() {
-    static EngineFramePaceState* inst = new EngineFramePaceState();
-    return *inst;
-}
-
 void mglRenderEngineInitLocked(mgl::Renderer& renderer) {
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     if (!renderer.device || renderer.runtime) {
@@ -7065,7 +7263,9 @@ void mglRenderEngineShutdownLocked(mgl::Renderer& renderer) {
     {
         EngineFramePaceState& fp = engFramePaceState();
         std::lock_guard<std::mutex> flk(fp.mu);
-        fp.frame_timelines.clear();
+        fp.frame_seqs.clear();
+        fp.recent_commits.clear();
+        fp.cv.notify_all();
     }
     if (renderer.packetQueue) {
         {
@@ -7179,23 +7379,51 @@ void mglRenderThrottleFramePacing(void) {
     if (s_max_in_flight == 0u) return;
     mgl::Renderer& r = mgl::renderer();
     MGLTimeline* tl = nullptr;
+    MGLEncodeThread* et = nullptr;
     {
         std::lock_guard<std::mutex> lock(r.mutex);
-        tl = r.runtime ? mglRuntimeTimeline(r.runtime) : nullptr;
+        if (r.runtime) {
+            tl = mglRuntimeTimeline(r.runtime);
+            et = mglRuntimeEncodeThread(r.runtime);
+        }
     }
     if (!tl) return;
-    const uint64_t cur = g_last_committed_tl.load(std::memory_order_acquire);
-    if (cur == 0u) return;
+    const uint64_t cur_seq = g_last_submitted_seq.load(std::memory_order_acquire);
+    if (cur_seq == 0u) return;
     uint64_t wait_target = 0u;
     {
         EngineFramePaceState& fp = engFramePaceState();
-        std::lock_guard<std::mutex> flk(fp.mu);
-        if (fp.frame_timelines.empty() || fp.frame_timelines.back() != cur) {
-            fp.frame_timelines.push_back(cur);
+        std::unique_lock<std::mutex> flk(fp.mu);
+        if (fp.frame_seqs.empty() || fp.frame_seqs.back() < cur_seq) {
+            fp.frame_seqs.push_back(cur_seq);
         }
-        if (fp.frame_timelines.size() > s_max_in_flight) {
-            wait_target = fp.frame_timelines.front();
-            fp.frame_timelines.pop_front();
+        if (fp.frame_seqs.size() <= s_max_in_flight) {
+            return;
+        }
+        const uint64_t target_seq = fp.frame_seqs.front();
+        fp.frame_seqs.pop_front();
+        auto findWaitTl = [&]() -> uint64_t {
+            for (const EngineFramePaceState::CommitPoint& cp : fp.recent_commits) {
+                if (cp.encoded_seq >= target_seq) return cp.tl_val;
+            }
+            return 0u;
+        };
+        wait_target = findWaitTl();
+        if (wait_target == 0u) {
+            auto encodeDone = [&]() -> bool {
+                return et && mglEncodeThreadGetStats(et).chunks_completed >= target_seq;
+            };
+            if (!encodeDone()) {
+                fp.cv.wait_for(flk, std::chrono::milliseconds(50), [&]() {
+                    return findWaitTl() != 0u ||
+                           encodeDone() ||
+                           g_last_submitted_seq.load(std::memory_order_acquire) == 0u;
+                });
+            }
+            wait_target = findWaitTl();
+            if (wait_target == 0u && !encodeDone()) {
+                wait_target = g_last_committed_tl.load(std::memory_order_acquire);
+            }
         }
     }
     if (wait_target > 0u) {

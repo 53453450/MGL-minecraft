@@ -169,59 +169,52 @@ static int mglSamplerHasCustomBorderColor(const TextureParameter *p)
 int mglProgramBoundSamplersNeedReduction(GLMContext ctx, Program *prog,
                                         int stage)
 {
-    int i;
     if (!ctx || !prog || stage < 0 || stage >= _MAX_SHADER_TYPES)
         return 0;
-    if (!mglProgramStageHasSamplers(prog, stage))
-        return 0;
-    for (i = 0; i < MGL_SAMPLER_WRAP_SLOT_COUNT; i++) {
-        GLint unit = prog->sampler_units_by_stage[stage][i];
-        Sampler *smp;
-        Texture *tex;
-        TextureParameter *p;
-        MGLShaderResource *resource;
-        int target_index;
-        if (unit < 0)
-            unit = 0;
-        if (unit >= TEXTURE_UNITS)
+    const int res_types[2] = { _SAMPLED_IMAGE_RES, _SEPARATE_SAMPLERS_RES };
+    for (int rt = 0; rt < 2; rt++) {
+        const MGLShaderResourceList *rlist =
+            &prog->shader_resources_list[stage][res_types[rt]];
+        if (!rlist->list || rlist->count == 0u)
             continue;
-        smp = ctx->state.texture_samplers[unit];
-        resource =
-            mglFindSamplerResourceForMetalBinding(prog, stage, (GLuint)i);
-        target_index = mglSamplerWrapTargetIndex(resource);
-        if (target_index >= 0 && target_index < _MAX_TEXTURE_TYPES) {
-            tex = ctx->state.texture_units[unit].textures[target_index];
-        } else {
-            tex = ctx->state.active_textures[unit];
-            if (!tex)
-                tex = ctx->state.texture_units[unit].textures[_TEXTURE_1D];
-            if (!tex)
-                tex = ctx->state.texture_units[unit]
-                          .textures[_TEXTURE_1D_ARRAY];
-            if (!tex)
-                tex = ctx->state.texture_units[unit].textures[_TEXTURE_2D];
-            if (!tex)
-                tex = ctx->state.texture_units[unit]
-                          .textures[_TEXTURE_2D_ARRAY];
-            if (!tex)
-                tex = ctx->state.texture_units[unit].textures[_TEXTURE_3D];
-            if (!tex)
-                tex = ctx->state.texture_units[unit]
-                          .textures[_TEXTURE_CUBE_MAP];
-        }
-        p = smp ? &smp->params : (tex ? &tex->params : NULL);
-        if (p && (p->reduction_mode == GL_MIN || p->reduction_mode == GL_MAX ||
-                  mglSamplerHasCustomBorderColor(p)))
-            return 1;
-        if (!smp) {
-            int t;
-            for (t = 0; t < _MAX_TEXTURE_TYPES; t++) {
-                Texture *cand =
-                    ctx->state.texture_units[unit].textures[t];
-                if (cand && (cand->params.reduction_mode == GL_MIN ||
-                             cand->params.reduction_mode == GL_MAX ||
-                             mglSamplerHasCustomBorderColor(&cand->params)))
-                    return 1;
+        const int is_sampled_img = (res_types[rt] == _SAMPLED_IMAGE_RES);
+        for (GLuint ri = 0u; ri < rlist->count; ri++) {
+            const MGLShaderResource *res = &rlist->list[ri];
+            const GLint elems = (res->gl_array_size > 1) ? res->gl_array_size : 1;
+            const uint32_t base_unit = (res->sampler_unit >= 0)
+                ? (uint32_t)res->sampler_unit : (uint32_t)res->gl_binding;
+            const int target_index =
+                is_sampled_img ? mglSamplerWrapTargetIndex(res) : -1;
+            for (GLint el = 0; el < elems; el++) {
+                const uint32_t mslot = (uint32_t)res->binding + (uint32_t)el;
+                const uint32_t u =
+                    (mslot < TEXTURE_UNITS &&
+                     prog->sampler_units_explicit_by_stage[stage][mslot])
+                        ? (uint32_t)prog->sampler_units_by_stage[stage][mslot]
+                        : (base_unit + (uint32_t)el);
+                if (u >= TEXTURE_UNITS)
+                    continue;
+                Sampler *smp = ctx->state.texture_samplers[u];
+                if (smp) {
+                    if (smp->params.reduction_mode == GL_MIN ||
+                        smp->params.reduction_mode == GL_MAX ||
+                        mglSamplerHasCustomBorderColor(&smp->params))
+                        return 1;
+                    continue;
+                }
+                if (is_sampled_img) {
+                    Texture *tex = NULL;
+                    if (target_index >= 0 && target_index < _MAX_TEXTURE_TYPES) {
+                        tex = ctx->state.texture_units[u].textures[target_index];
+                    }
+                    if (!tex) {
+                        tex = ctx->state.active_textures[u];
+                    }
+                    if (tex && (tex->params.reduction_mode == GL_MIN ||
+                                tex->params.reduction_mode == GL_MAX ||
+                                mglSamplerHasCustomBorderColor(&tex->params)))
+                        return 1;
+                }
             }
         }
     }

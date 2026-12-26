@@ -1398,6 +1398,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         bool stage_needs_wrap[6] = { false, false, false, false, false, false };
         bool stage_needs_lod_bias[2] = { false, false };
         bool stage_needs_reduction[2] = { false, false };
+        bool stage_checked_reflected_samplers[2] = { false, false };
         float stage_lod_bias[2][TEXTURE_UNITS];
         memset(stage_lod_bias, 0, sizeof(stage_lod_bias));
         bool used_reflected_tex = false;
@@ -1413,12 +1414,22 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             const int tex_res_types[3] = {
                 _SAMPLED_IMAGE_RES, _STORAGE_IMAGE_RES, _SEPARATE_IMAGE_RES
             };
+            bool stage_sampled_img_complete =
+                (tcount < MGL_ABI_MAX_STAGE_TEXTURES) ||
+                (sp_prog->shader_resources_list[gl_stages[si]][_SAMPLED_IMAGE_RES].count == 0u);
+            const bool stage_has_sep_samplers =
+                (sp_prog->shader_resources_list[gl_stages[si]][_SEPARATE_SAMPLERS_RES].count > 0u);
             for (uint32_t tr = 0u; tr < 3u && tcount < MGL_ABI_MAX_STAGE_TEXTURES; tr++) {
                 const MGLShaderResourceList *rlist =
                     &sp_prog->shader_resources_list[gl_stages[si]][tex_res_types[tr]];
                 if (!rlist->list || rlist->count == 0u) continue;
                 used_reflected_tex = true;
-                for (GLuint ri = 0u; ri < rlist->count && tcount < MGL_ABI_MAX_STAGE_TEXTURES; ri++) {
+                for (GLuint ri = 0u; ri < rlist->count; ri++) {
+                    if (tcount >= MGL_ABI_MAX_STAGE_TEXTURES) {
+                        if (tex_res_types[tr] == _SAMPLED_IMAGE_RES)
+                            stage_sampled_img_complete = false;
+                        break;
+                    }
                     const MGLShaderResource *res = &rlist->list[ri];
                     if (tex_res_types[tr] == _SAMPLED_IMAGE_RES && !stage_needs_wrap[si]) {
                         const GLenum gt = res->gl_type;
@@ -1432,7 +1443,12 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     const GLint elems = (res->gl_array_size > 1) ? res->gl_array_size : 1;
                     const uint32_t base_unit = (res->sampler_unit >= 0)
                         ? (uint32_t)res->sampler_unit : (uint32_t)res->gl_binding;
-                    for (GLint el = 0; el < elems && tcount < MGL_ABI_MAX_STAGE_TEXTURES; el++) {
+                    for (GLint el = 0; el < elems; el++) {
+                        if (tcount >= MGL_ABI_MAX_STAGE_TEXTURES) {
+                            if (tex_res_types[tr] == _SAMPLED_IMAGE_RES)
+                                stage_sampled_img_complete = false;
+                            break;
+                        }
                         const uint32_t mslot = (uint32_t)res->binding + (uint32_t)el;
                         const uint32_t u =
                             (mslot < TEXTURE_UNITS &&
@@ -1577,6 +1593,9 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         tcount++;
                     }
                 }
+            }
+            if (si < 2u && stage_sampled_img_complete && !stage_has_sep_samplers) {
+                stage_checked_reflected_samplers[si] = true;
             }
             /* Reflected separate samplers -> sampler-only binding slots. */
             {
@@ -2156,7 +2175,8 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         for (uint32_t si = 0u; si < 2u; si++) {
             Program *sp_prog = mono_prog ? mono_prog
                 : (res_pipe ? res_pipe->stage_programs[gl_stages[si]] : NULL);
-            if (!stage_needs_reduction[si] && sp_prog &&
+            if (!stage_needs_reduction[si] && !stage_checked_reflected_samplers[si] &&
+                sp_prog &&
                 mglProgramBoundSamplersNeedReduction(ctx, sp_prog, gl_stages[si])) {
                 stage_needs_reduction[si] = true;
                 stage_needs_wrap[si] = true;

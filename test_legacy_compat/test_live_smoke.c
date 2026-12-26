@@ -588,6 +588,149 @@ static void uma_fill_quad(uint8_t *dst, float x0, float x1, float r, float g, fl
     memcpy(dst, q, sizeof(q));
 }
 
+static int test_index_range_cache_many_ibos_and_invalidation(void)
+{
+    enum { kNumIbos = 96 };
+    const size_t kArenaSize = 2u * 1024u * 1024u;
+    const size_t kChunkBytes = 64u * 1024u;
+    const uint32_t kStride = 6u * sizeof(float);
+    const uint32_t kBaseVert1 = 512u * 1024u / kStride;
+    const uint32_t kOff1 = kBaseVert1 * kStride;
+
+    GLint prev_fbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+
+    GLuint prog = build_color_program();
+    if (!prog) return 1;
+
+    GLuint tex = 0, fbo = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    glViewport(0, 0, 64, 32);
+
+    uint8_t *arena = (uint8_t *)calloc(1, kArenaSize);
+    uint8_t *stage = (uint8_t *)calloc(1, kChunkBytes);
+    if (!arena || !stage) {
+        free(arena);
+        free(stage);
+        return 1;
+    }
+    uma_fill_quad(arena, -1.0f, 0.0f, 1.0f, 0.0f, 0.0f); /* vertices 0..3: red */
+    uma_fill_quad(arena + kOff1, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f); /* kBaseVert1..+3: green */
+
+    GLuint vao = 0, vbo = 0;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)kArenaSize, arena, GL_DYNAMIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, (GLsizei)kStride, (const void *)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, (GLsizei)kStride, (const void *)(2 * sizeof(float)));
+
+    GLuint ibos[kNumIbos];
+    glGenBuffers(kNumIbos, ibos);
+    static const uint16_t small_idx[6] = {0, 1, 2, 0, 2, 3};
+    uint16_t med_idx[512];
+    for (int j = 0; j < 512; ++j) med_idx[j] = small_idx[j % 6];
+
+    for (int i = 0; i < kNumIbos; ++i) {
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibos[i]);
+        if (i % 2 == 0) {
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(small_idx), small_idx, GL_STATIC_DRAW);
+        } else {
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(med_idx), med_idx, GL_STATIC_DRAW);
+        }
+    }
+
+    glUseProgram(prog);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    /* Warm all 96 distinct IBOs (exceeding old kMaxEntries=64) with small draws. */
+    for (int i = 0; i < kNumIbos; ++i) {
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibos[i]);
+        glDrawElementsBaseVertex(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)0, 0);
+    }
+    glFinish();
+
+    /* Exercise cache hits across all 96 IBOs + mid-pass disjoint UMA upload. */
+    MGLRenderPerfSnapshot before = {0}, after = {0};
+    mglRenderGetPerfSnapshot(&before);
+
+    glClear(GL_COLOR_BUFFER_BIT);
+    for (int i = 0; i < kNumIbos; ++i) {
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibos[i]);
+        const GLsizei cnt = (i % 2 == 0) ? 6 : 300;
+        const void *off = (i % 2 == 0) ? (const void *)0 : (const void *)(12 * sizeof(uint16_t));
+        glDrawElementsBaseVertex(GL_TRIANGLES, cnt, GL_UNSIGNED_SHORT, off, 0);
+    }
+    uma_fill_quad(stage, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f); /* blue at kOff1 */
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)kOff1, (GLsizeiptr)kChunkBytes, stage);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibos[0]);
+    glDrawElementsBaseVertex(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)0, (GLint)kBaseVert1);
+    glFinish();
+
+    mglRenderGetPerfSnapshot(&after);
+    const uint64_t d_uma = after.uma_cpu_buffer_copies - before.uma_cpu_buffer_copies;
+    const uint64_t d_blit = after.blit_buffer_copies - before.blit_buffer_copies;
+
+    uint8_t px_left[4] = {0}, px_right[4] = {0};
+    glReadPixels(16, 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px_left);
+    glReadPixels(48, 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px_right);
+
+    /* Now invalidate ibos[0] via glBufferSubData so it references kBaseVert1..+3 (blue). */
+    uint16_t shifted_idx[6];
+    for (int j = 0; j < 6; ++j) shifted_idx[j] = (uint16_t)(small_idx[j] + kBaseVert1);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibos[0]);
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(shifted_idx), shifted_idx);
+
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawElementsBaseVertex(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, (const void *)0, 0);
+    glFinish();
+
+    uint8_t px_inv_left[4] = {0}, px_inv_right[4] = {0};
+    glReadPixels(16, 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px_inv_left);
+    glReadPixels(48, 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px_inv_right);
+
+    free(arena);
+    free(stage);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+    glDeleteVertexArrays(1, &vao);
+    glDeleteBuffers(1, &vbo);
+    glDeleteBuffers(kNumIbos, ibos);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &tex);
+    glDeleteProgram(prog);
+
+    if (px_left[0] < 245 || px_left[2] > 10 || px_right[2] < 245 || px_right[0] > 10) {
+        fprintf(stderr, "FAIL: index_range_cache pixels (%u,%u,%u) (%u,%u,%u)\n",
+                px_left[0], px_left[1], px_left[2], px_right[0], px_right[1], px_right[2]);
+        return 1;
+    }
+    if (d_uma < 1u || d_blit != 0u) {
+        fprintf(stderr, "FAIL: index_range_cache stats uma=%llu blit=%llu\n",
+                (unsigned long long)d_uma, (unsigned long long)d_blit);
+        return 1;
+    }
+    if (px_inv_left[0] > 10 || px_inv_left[2] > 10 || px_inv_right[2] < 245) {
+        fprintf(stderr, "FAIL: index_range_cache invalidation (%u,%u,%u) (%u,%u,%u)\n",
+                px_inv_left[0], px_inv_left[1], px_inv_left[2],
+                px_inv_right[0], px_inv_right[1], px_inv_right[2]);
+        return 1;
+    }
+    printf("  [PASS] index_range_cache_many_ibos_and_invalidation (ibos=%d uma=%llu blit=%llu)\n",
+           kNumIbos, (unsigned long long)d_uma, (unsigned long long)d_blit);
+    return 0;
+}
+
 static int test_uma_zero_blit_disjoint_arena_and_copy(void)
 {
     const size_t kArenaSize = 2u * 1024u * 1024u;
@@ -3067,6 +3210,9 @@ int main(void)
         return 1;
     }
     if (test_uma_zero_blit_clear_buffer_idle_vs_busy() != 0) {
+        return 1;
+    }
+    if (test_index_range_cache_many_ibos_and_invalidation() != 0) {
         return 1;
     }
     if (test_gl46_spec_review_fixes() != 0) {

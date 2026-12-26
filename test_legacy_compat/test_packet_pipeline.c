@@ -1082,6 +1082,171 @@ static void test_tbdr_clear_batch_invalidate_and_default_ds(void) {
     printf("  [PASS] tbdr_clear_batch_invalidate_and_default_ds\n");
 }
 
+typedef struct IdxRangeTestState {
+    uint32_t query_calls;
+    bool return_valid;
+    uint32_t mn;
+    uint32_t mx;
+    uint32_t uma_copies;
+    uint32_t blit_copies;
+} IdxRangeTestState;
+
+typedef struct IdxRangeBlockStore {
+    MGLBlockVertexInput vtx;
+} IdxRangeBlockStore;
+
+static const void *idx_range_block_lookup(const void *store, MGLBlockKind kind, MGLBlockId id) {
+    const IdxRangeBlockStore *s = (const IdxRangeBlockStore *)store;
+    if (s && kind == MGL_BLK_VERTEX_INPUT && id == 1u) {
+        return &s->vtx;
+    }
+    return NULL;
+}
+
+static bool test_query_index_range_cb(void *user,
+                                      const void *ibo_mtl,
+                                      uint32_t index_bytes,
+                                      uint64_t index_offset,
+                                      uint32_t index_count,
+                                      bool restart_enabled,
+                                      uint32_t restart_index,
+                                      uint32_t *out_min,
+                                      uint32_t *out_max) {
+    (void)ibo_mtl; (void)index_bytes; (void)index_offset; (void)index_count;
+    (void)restart_enabled; (void)restart_index;
+    IdxRangeTestState *st = (IdxRangeTestState *)user;
+    st->query_calls++;
+    if (!st->return_valid) return false;
+    *out_min = st->mn;
+    *out_max = st->mx;
+    return true;
+}
+
+static bool test_uma_copy_cb(void *user,
+                             const void *dst_mtl, uint64_t dst_off,
+                             const void *src_mtl, uint64_t src_off,
+                             uint64_t size) {
+    (void)dst_mtl; (void)dst_off; (void)src_mtl; (void)src_off; (void)size;
+    IdxRangeTestState *st = (IdxRangeTestState *)user;
+    st->uma_copies++;
+    return true;
+}
+
+static void test_blit_copy_count_cb(void *user, void *enc,
+                                    const void *src_mtl, uint64_t src_off,
+                                    const void *dst_mtl, uint64_t dst_off,
+                                    uint64_t size) {
+    (void)enc; (void)src_mtl; (void)src_off; (void)dst_mtl; (void)dst_off; (void)size;
+    IdxRangeTestState *st = (IdxRangeTestState *)user;
+    st->blit_copies++;
+}
+
+static void test_index_range_skip_when_whole_read(void) {
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    int vbo_tag = 1, ibo_tag = 2, src_tag = 3, dummy_cb = 4;
+    MGLResourceId vbo_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &vbo_tag, 4096, false);
+    MGLResourceId ibo_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &ibo_tag, 256, false);
+    MGLResourceId src_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &src_tag, 256, false);
+
+    IdxRangeTestState st;
+    memset(&st, 0, sizeof(st));
+    st.return_valid = true;
+    st.mn = 0u;
+    st.mx = 3u;
+
+    MGLExecutorHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.user = &st;
+    hooks.resolve_pso = resolve_pso_cb;
+    hooks.resolve_ds = resolve_ds_cb;
+    hooks.begin_render_pass_fb = test_record_begin_render_fb_cb;
+    hooks.begin_blit_pass = test_begin_blit_cb;
+    hooks.query_index_range = test_query_index_range_cb;
+    hooks.uma_cpu_copy_buffer = test_uma_copy_cb;
+    hooks.blit_copy_buffer = test_blit_copy_count_cb;
+
+    MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+    assert(exec != NULL);
+
+    IdxRangeBlockStore store;
+    memset(&store, 0, sizeof(store));
+    store.vtx.element_buffer_id = ibo_id;
+    store.vtx.used_binding_mask = 1u;
+    store.vtx.enabled_attrib_mask = 1u;
+    store.vtx.bindings[0].buffer_id = vbo_id;
+    store.vtx.bindings[0].stride = 16u;
+    store.vtx.bindings[0].offset = 0u;
+    store.vtx.bindings[0].divisor = 0u;
+    store.vtx.attribs[0].binding_index = 0u;
+    store.vtx.attribs[0].flags = 1u;
+    store.vtx.attribs[0].format = 0x101u;
+    store.vtx.attribs[0].relative_offset = 0u;
+    store.vtx.attribs[0].gl_type = 0x1406u; /* GL_FLOAT */
+    store.vtx.attribs[0].size = 4u;
+
+    MGLPacket draw_pkt;
+    memset(&draw_pkt, 0, sizeof(draw_pkt));
+    draw_pkt.kind = MGL_PKT_DRAW_INDEXED;
+    draw_pkt.prim_mode = 0x0004u;
+    draw_pkt.u.indexed.count = 6u;
+    draw_pkt.u.indexed.instances = 1u;
+    draw_pkt.u.indexed.base_vertex = 0;
+    draw_pkt.u.indexed.index_offset = 0u;
+    draw_pkt.sv.blk[MGL_BLK_VERTEX_INPUT] = 1u;
+
+    MGLPayloadCopyBuf64 cp;
+    memset(&cp, 0, sizeof(cp));
+    cp.src = src_id;
+    cp.dst = vbo_id;
+    cp.src_offset = 0u;
+    cp.dst_offset = 1024u;
+    cp.size = 64u;
+    uint8_t payload[128];
+    memset(payload, 0, sizeof(payload));
+    memcpy(payload, &cp, sizeof(cp));
+
+    MGLPacket copy_pkt;
+    memset(&copy_pkt, 0, sizeof(copy_pkt));
+    copy_pkt.kind = MGL_PKT_COPY_BUFFER;
+    copy_pkt.payload_offset = 0u;
+    copy_pkt.u.copy_buf.src = src_id;
+    copy_pkt.u.copy_buf.dst = vbo_id;
+
+    /* 1. VBO not whole-read -> query_index_range IS called and disjoint copy takes UMA path. */
+    mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+    MGLPacket seq1[2] = { draw_pkt, copy_pkt };
+    assert(mglExecutorExecutePackets(exec, seq1, 2, payload, sizeof(payload),
+                                     idx_range_block_lookup, &store) == 0);
+    assert(st.query_calls == 1u);
+    assert(st.uma_copies == 1u);
+    assert(st.blit_copies == 0u);
+
+    /* 2. Force VBO whole-read by returning false from query_index_range,
+     *    then verify subsequent indexed draws skip query_index_range. */
+    st.return_valid = false;
+    assert(mglExecutorExecutePackets(exec, &draw_pkt, 1, payload, sizeof(payload),
+                                     idx_range_block_lookup, &store) == 0);
+    assert(st.query_calls == 2u);
+
+    st.return_valid = true;
+    assert(mglExecutorExecutePackets(exec, &draw_pkt, 1, payload, sizeof(payload),
+                                     idx_range_block_lookup, &store) == 0);
+    assert(st.query_calls == 2u); /* skipped! */
+
+    /* Overlapping copy after whole-read must fall back to blit. */
+    assert(mglExecutorExecutePackets(exec, &copy_pkt, 1, payload, sizeof(payload),
+                                     idx_range_block_lookup, &store) == 0);
+    assert(st.blit_copies == 1u);
+    mglExecutorEndCommandBuffer(exec);
+
+    mglExecutorDestroy(exec);
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] index_range_skip_when_whole_read (queries=%u, uma=%u, blit=%u)\n",
+           st.query_calls, st.uma_copies, st.blit_copies);
+}
+
 int main(void) {
     printf("=== test_packet_pipeline ===\n");
     test_memory_pool();
@@ -1091,6 +1256,7 @@ int main(void) {
     test_null_buffer_guards_and_dispatch_gz();
     test_render_barrier_splits_and_ro_storage();
     test_tbdr_clear_batch_invalidate_and_default_ds();
+    test_index_range_skip_when_whole_read();
     printf("ALL PACKET PIPELINE TESTS PASSED.\n");
     return 0;
 }

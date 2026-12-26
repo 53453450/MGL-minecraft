@@ -468,6 +468,12 @@ struct MGLExecutor {
         }
     }
 
+    bool isBufferWholeReadThisCB(const void* buf) const {
+        if (!buf) return false;
+        auto it = buf_gpu_state.find(buf);
+        return it != buf_gpu_state.end() && it->second.whole_read_cb_gen == active_cb_gen;
+    }
+
     void noteIndexedDrawRanges(const MGLLoweredOp& op,
                                MGLBlockLookupFn lookup,
                                const void* block_store,
@@ -494,10 +500,35 @@ struct MGLExecutor {
         const auto* vtx = opBlock<MGLBlockVertexInput>(op, MGL_BLK_VERTEX_INPUT, lookup, block_store);
         if (!vtx) return;
 
+        uint32_t bmask = vtx->used_binding_mask;
+        if (bmask == 0u && vtx->enabled_attrib_mask != 0u) {
+            bmask = (1u << MGL_ABI_MAX_VERTEX_BINDINGS) - 1u;
+        }
+
+        bool need_vertex_range = false;
+        if (!has_gs_or_tess && index_count > 0u && hooks.query_index_range &&
+            bindless_cb_gen != active_cb_gen) {
+            uint32_t probe_mask = bmask;
+            while (probe_mask != 0u) {
+                const uint32_t bi = static_cast<uint32_t>(__builtin_ctz(probe_mask));
+                probe_mask &= probe_mask - 1u;
+                if (bi >= MGL_ABI_MAX_VERTEX_BINDINGS) break;
+                if (vtx->bindings[bi].divisor != 0u) continue;
+                if (vtx->bindings[bi].stride == 0u) continue;
+                const MGLResourceId bid = vtx->bindings[bi].buffer_id;
+                if (bid == MGL_RESOURCE_ID_INVALID) continue;
+                void* vbo_mtl = mglResourceTableGetObject(resources, bid);
+                if (vbo_mtl && !isBufferWholeReadThisCB(vbo_mtl)) {
+                    need_vertex_range = true;
+                    break;
+                }
+            }
+        }
+
         bool have_range = false;
         uint64_t first_vert = 0u;
         uint64_t vert_count = 0u;
-        if (!has_gs_or_tess && index_count > 0u && hooks.query_index_range) {
+        if (need_vertex_range) {
             const MGLTimelineValue completed_tl = currentCompletedTimeline();
             const MGLBackendResource* ibo_res =
                 (ibo_rid != MGL_RESOURCE_ID_INVALID) ? mglResourceTableGet(resources, ibo_rid) : nullptr;
@@ -517,10 +548,6 @@ struct MGLExecutor {
             }
         }
 
-        uint32_t bmask = vtx->used_binding_mask;
-        if (bmask == 0u && vtx->enabled_attrib_mask != 0u) {
-            bmask = (1u << MGL_ABI_MAX_VERTEX_BINDINGS) - 1u;
-        }
         while (bmask != 0u) {
             const uint32_t bi = static_cast<uint32_t>(__builtin_ctz(bmask));
             bmask &= bmask - 1u;

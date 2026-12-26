@@ -651,6 +651,76 @@ static void run_idle_fence_ticket_skips_cb_open(void) {
            st.cb_begins, st.cb_commits, st.idle_resolved);
 }
 
+static void test_present_forces_separate_cb(bool async_mode) {
+    atomic_store(&g_released_chunks, 0u);
+    atomic_store(&g_cb_begins, 0u);
+    atomic_store(&g_cb_commits, 0u);
+
+    MGLBlockPool *bp = mglBlockPoolCreate();
+    MGLFrontendState fe;
+    mglFeStateInit(&fe, false);
+
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    MGLRetireQueue *rq = mglRetireQueueCreate();
+    MGLMemoryPool *mp = mglMemoryPoolCreate(NULL, 16384, rq);
+    MGLExecutor *exec = mglExecutorCreate(rt, ht, mp, NULL, NULL);
+
+    MGLEncodeThreadHooks eth = {NULL, begin_cb_hook, commit_cb_hook, NULL};
+    MGLEncodeThread *et = mglEncodeThreadCreate(exec, async_mode, &eth);
+    assert(et != NULL);
+
+    fe.program.executable_id[0] = 1;
+    fe.program.active_stage_mask = (1u << 0) | (1u << 4);
+    fe.dirty_block_mask |= (1u << MGL_BLK_PROGRAM);
+    MGLStateVector sv = mglFePublishStateVector(&fe, bp, MGL_ALL_BLOCKS_MASK);
+
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool commit_after = (pass == 1);
+        atomic_store(&g_cb_begins, 0u);
+        atomic_store(&g_cb_commits, 0u);
+
+        const uint32_t kFrames = 4u;
+        for (uint32_t f = 0; f < kFrames; ++f) {
+            OwnedChunk *oc = (OwnedChunk *)calloc(1, sizeof(*oc));
+            oc->packet_count = 2u;
+            oc->packets = (MGLPacket *)calloc(2u, sizeof(MGLPacket));
+            oc->packets[0].kind = MGL_PKT_DRAW;
+            oc->packets[0].prim_mode = MGL_PRIM_TRIANGLES;
+            oc->packets[0].sv = sv;
+            oc->packets[0].u.draw.count = 3;
+            oc->packets[0].u.draw.instances = 1;
+            oc->packets[1].kind = MGL_PKT_PRESENT;
+
+            MGLEncodeWorkItem item;
+            memset(&item, 0, sizeof(item));
+            item.packets = oc->packets;
+            item.packet_count = oc->packet_count;
+            item.lookup_fn = pool_lookup_cb;
+            item.block_store = bp;
+            item.chunk_handle = oc;
+            item.release_fn = release_chunk_cb;
+            item.commit_after = commit_after;
+            (void)mglEncodeThreadSubmit(et, &item);
+        }
+        mglEncodeThreadDrain(et);
+
+        assert(atomic_load(&g_cb_begins) == kFrames);
+        assert(atomic_load(&g_cb_commits) == kFrames);
+    }
+
+    mglEncodeThreadDestroy(et);
+    mglFeStateDestroy(&fe, bp);
+    mglExecutorDestroy(exec);
+    mglMemoryPoolDestroy(mp);
+    mglRetireQueueDestroy(rq);
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    mglBlockPoolDestroy(bp);
+
+    printf("  [PASS] present_forces_separate_cb (%s)\n", async_mode ? "async" : "sync");
+}
+
 int main(void) {
     printf("=== test_encode_thread ===\n");
     run_encode_mode(false);
@@ -658,6 +728,8 @@ int main(void) {
     run_owned_chunk_stress();
     run_async_copy_buffer_stress();
     run_idle_fence_ticket_skips_cb_open();
+    test_present_forces_separate_cb(false);
+    test_present_forces_separate_cb(true);
     printf("ALL ENCODE THREAD TESTS PASSED.\n");
     return 0;
 }

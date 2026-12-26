@@ -124,8 +124,11 @@ struct MGLEncodeThread {
                 encoded_ring_cursor.store(item.upload_ring_cursor, std::memory_order_release);
             }
         }
+        const bool chunk_ends_present =
+            (item.packet_count > 0u && item.packets != nullptr &&
+             item.packets[item.packet_count - 1u].kind == MGL_PKT_PRESENT);
         encoded_seq.store(item.seq, std::memory_order_release);
-        if (item.commit_after) {
+        if (item.commit_after || chunk_ends_present) {
             commitCbIfOpen();
         }
         if (item.release_fn) {
