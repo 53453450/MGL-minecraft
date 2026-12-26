@@ -1078,7 +1078,12 @@ void mglBindFramebuffer(GLMContext ctx, GLenum target, GLuint framebuffer)
             ptr->dirty_bits |= DIRTY_FBO_BINDING;
         }
         mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE | MGL_FE_DIRTY_PROGRAM | MGL_FE_DIRTY_RESOURCES);
-        mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
+        if (ptr != NULL) {
+            mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
+        } else {
+            ctx->fe_synced_fbo_has_drawable = false;
+            ctx->fe_synced_def_fb_epoch = 0ull;
+        }
     }
     /* T3-1: read-only target changes intentionally omit dirty bits.
      * Deferred encode / batch keys consume draw FBO only; readbuffer is for
@@ -1123,7 +1128,12 @@ void mglDeleteFramebuffers(GLMContext ctx, GLsizei n, const GLuint *framebuffers
     }
     
     mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER);
-    mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
+    if ((ctx->state.framebuffer) != NULL) {
+        mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
+    } else {
+        ctx->fe_synced_fbo_has_drawable = false;
+        ctx->fe_synced_def_fb_epoch = 0ull;
+    }
 }
 
 static GLboolean mglRenderbufferInternalFormatRenderable(GLint internalformat)
@@ -4243,7 +4253,12 @@ void mglNamedFramebufferDrawBuffers(GLMContext ctx, GLuint framebuffer, GLsizei 
         fbo->fbo_attachment_generation++;
     }
     mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_FRAMEBUFFER | MGL_FE_DIRTY_RENDER_STATE);
-    mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
+    if ((ctx->state.framebuffer) != NULL) {
+        mglContextSyncFeBlocks(ctx, 1u << 8 /* MGL_BLK_FRAMEBUFFER */);
+    } else {
+        ctx->fe_synced_fbo_has_drawable = false;
+        ctx->fe_synced_def_fb_epoch = 0ull;
+    }
 }
 
 void mglNamedFramebufferReadBuffer(GLMContext ctx, GLuint framebuffer, GLenum src)
