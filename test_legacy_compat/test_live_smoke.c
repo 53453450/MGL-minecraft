@@ -2209,6 +2209,103 @@ static int test_p0_2_unaligned_repack_cache_and_padding(void)
     return 0;
 }
 
+static int test_global_buffer_pool_reuses_regular_buffers_and_cow(void)
+{
+    enum { kIters = 40, kWarmup = 4, kBufBytes = 128 * 1024 };
+    GLint prev_fbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+
+    GLuint prog = build_color_program();
+    if (!prog) return 1;
+
+    GLuint tex = 0, fbo = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    glViewport(0, 0, 16, 16);
+
+    uint8_t *data = (uint8_t *)calloc(1, kBufBytes);
+    if (!data) return 1;
+    uma_fill_quad(data, -1.0f, 1.0f, 1.0f, 0.0f, 0.0f);
+
+    GLuint vao = 0;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glUseProgram(prog);
+
+    glFinish();
+    const uint64_t c_start = mglMetalGetCreated(MGLMetalKindBuffer);
+    const uint64_t r_start = mglMetalGetReleased(MGLMetalKindBuffer);
+    uint64_t c_warm = c_start;
+    uint8_t px[4] = {0};
+    for (int i = 0; i < kIters; ++i) {
+        if (i == kWarmup) {
+            glFinish();
+            c_warm = mglMetalGetCreated(MGLMetalKindBuffer);
+        }
+        GLuint vbo = 0;
+        glGenBuffers(1, &vbo);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glBufferData(GL_ARRAY_BUFFER, kBufBytes, data, GL_DYNAMIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void *)0);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void *)(2 * sizeof(float)));
+
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+
+        /* Trigger CoW snapshot on a non-transient regular 128 KiB buffer. */
+        uma_fill_quad(data, -1.0f, 1.0f, 0.0f, 1.0f, 0.0f);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, 96, data);
+        glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+        glFinish();
+
+        if (i == kIters - 1) {
+            glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        }
+        uma_fill_quad(data, -1.0f, 1.0f, 1.0f, 0.0f, 0.0f);
+        glDeleteBuffers(1, &vbo);
+    }
+    glFinish();
+    const uint64_t c1 = mglMetalGetCreated(MGLMetalKindBuffer);
+    const uint64_t r1 = mglMetalGetReleased(MGLMetalKindBuffer);
+    const int64_t dc_steady = (int64_t)(c1 - c_warm);
+    const int64_t dc_total = (int64_t)(c1 - c_start);
+    const int64_t dr_total = (int64_t)(r1 - r_start);
+
+    free(data);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+    glDeleteVertexArrays(1, &vao);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &tex);
+    glDeleteProgram(prog);
+
+    if (px[0] > 10 || px[1] < 245 || px[2] > 10) {
+        fprintf(stderr, "FAIL: global_buffer_pool pixels (%u,%u,%u)\n", px[0], px[1], px[2]);
+        return 1;
+    }
+    if (dr_total > dc_total) {
+        fprintf(stderr, "FAIL: global_buffer_pool counter underflow +%lld/-%lld\n",
+                (long long)dc_total, (long long)dr_total);
+        return 1;
+    }
+    if (dc_steady > 2) {
+        fprintf(stderr, "FAIL: global_buffer_pool created +%lld MTL buffers in %d cycles (want <= 2)\n",
+                (long long)dc_steady, kIters - kWarmup);
+        return 1;
+    }
+    printf("  [PASS] global_buffer_pool_reuses_regular_buffers_and_cow (cycles=%d steady=+%lld total=+%lld/-%lld)\n",
+           kIters - kWarmup, (long long)dc_steady, (long long)dc_total, (long long)dr_total);
+    return 0;
+}
+
 static int test_p0_2_cow_pool_metal_counter_balance(void)
 {
     GLuint prog = build_program();
@@ -3228,6 +3325,9 @@ int main(void)
         return 1;
     }
     if (test_p0_2_cow_pool_metal_counter_balance() != 0) {
+        return 1;
+    }
+    if (test_global_buffer_pool_reuses_regular_buffers_and_cow() != 0) {
         return 1;
     }
     if (test_tbdr_invalidate_and_batched_clears() != 0) {

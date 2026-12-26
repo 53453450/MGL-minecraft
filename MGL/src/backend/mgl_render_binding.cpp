@@ -576,9 +576,12 @@ int mglRenderBindBufferStorage(Buffer* buffer,
      * buffer_size), not the GL size — Metal's deallocator frees that length. */
 
     void* metalBuffer = nullptr;
+    constexpr size_t kGlobalPoolRegularMinBytes = 4096u;
     constexpr size_t kGlobalPoolMaxBytes = 256u << 10;
-    if (buffer->transient_batch_buffer && !noCopy && allocationSize > 0 &&
-        allocationSize <= kGlobalPoolMaxBytes) {
+    const bool allowGlobalPool =
+        !noCopy && allocationSize > 0 && allocationSize <= kGlobalPoolMaxBytes &&
+        (buffer->transient_batch_buffer || allocationSize >= kGlobalPoolRegularMinBytes);
+    if (allowGlobalPool) {
         MTL::Device* device = mgl::renderer().device;
         if (MTL::Buffer* pooled = mgl::mglRenderSharedBufferPoolAcquire(
                 device, allocationSize,

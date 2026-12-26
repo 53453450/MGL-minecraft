@@ -354,6 +354,9 @@ struct PipelineCacheOwner {
     std::list<DepthStencilCacheKey> depthStencilCacheLRU;
 };
 
+bool mglRenderSharedBufferPoolRecycleWithGen(MTL::Buffer* buffer,
+                                             uint64_t retiredGen);
+
 struct BufferCowSlot {
     MTL::Buffer* buffer = nullptr;
     uint64_t lastUseGeneration = 0;
@@ -369,8 +372,12 @@ struct BufferCowPool {
                 slot.resource_id = 0u;
             }
             if (slot.buffer) {
-                mglMetalCountRelease(kMetalKindBuffer);
-                slot.buffer->release();
+                if (slot.buffer->length() < 4096u ||
+                    !mglRenderSharedBufferPoolRecycleWithGen(
+                        slot.buffer, slot.lastUseGeneration)) {
+                    mglMetalCountRelease(kMetalKindBuffer);
+                    slot.buffer->release();
+                }
             }
         }
     }
@@ -597,11 +604,17 @@ inline BufferCowSnapshot takeBufferCowSnapshot(MTL::Device* device,
         }
     }
 
-    MTL::Buffer* snapshot = device
-        ? device->newBuffer(static_cast<NS::UInteger>(length), options)
-        : nullptr;
-    if (!snapshot) return {};
-    mglMetalCountCreate(kMetalKindBuffer);
+    MTL::Buffer* snapshot = nullptr;
+    if (device && length >= 4096u && length <= kGlobalPoolMaxBytes) {
+        snapshot = mglRenderSharedBufferPoolAcquire(device, length, options);
+    }
+    if (!snapshot) {
+        snapshot = device
+            ? device->newBuffer(static_cast<NS::UInteger>(length), options)
+            : nullptr;
+        if (!snapshot) return {};
+        mglMetalCountCreate(kMetalKindBuffer);
+    }
 
     /* Keep small buffers (< 4KB) at 8 slots (matches unit-test cap); allow
      * 96 slots for 4KB–256KB and 48 slots for 256KB–512KB dynamic buffers
@@ -726,13 +739,10 @@ inline void installBufferCowSnapshot(Buffer* owner,
     if (snapshot.poolOwnsReference) snapshot.buffer->retain();
     MGLBufferBackend* backend = mglBufferBackendEnsure(owner);
     const bool oldOwnedByCowPool = retireBufferCowStore(backend);
-    if (owner && owner->transient_batch_buffer && backend->mtl_data &&
-        !oldOwnedByCowPool &&
-        !backend->owns_cpu_storage &&
-        (!backend->cow_pool ||
-         static_cast<BufferCowPool*>(backend->cow_pool)->slots.empty())) {
-        if (mglRenderSharedBufferPoolRecycle(
-                static_cast<MTL::Buffer*>(backend->mtl_data))) {
+    if (backend->mtl_data && !oldOwnedByCowPool && !backend->owns_cpu_storage) {
+        auto* oldMtl = static_cast<MTL::Buffer*>(backend->mtl_data);
+        if (((owner && owner->transient_batch_buffer) || oldMtl->length() >= 4096u) &&
+            mglRenderSharedBufferPoolRecycle(oldMtl)) {
             backend->mtl_data = nullptr;
         }
     }

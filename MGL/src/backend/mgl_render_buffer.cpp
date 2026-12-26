@@ -758,6 +758,7 @@ MTL::Buffer* mglRenderSharedBufferPoolAcquire(MTL::Device* device,
         gBufferCompletedGeneration.load(std::memory_order_acquire);
 
     SharedBufferPoolState& pool = sharedBufferPool();
+    MTL::Buffer* reused = nullptr;
     {
         std::lock_guard<std::mutex> lock(pool.mutex);
         if (pool.device != device) {
@@ -766,11 +767,14 @@ MTL::Buffer* mglRenderSharedBufferPoolAcquire(MTL::Device* device,
         }
         auto& q = pool.buckets[modeIdx][bucket];
         if (!q.empty() && completed >= q.front().retiredGeneration) {
-            MTL::Buffer* buf = q.front().buffer;
+            reused = q.front().buffer;
             q.pop_front();
             pool.bytes -= static_cast<uint64_t>(bucketSize);
-            return buf;
         }
+    }
+    if (reused) {
+        mglRenderInvalidateIndexRangeCacheForMtlBuffer(reused);
+        return reused;
     }
 
     MTL::Buffer* created =
@@ -794,6 +798,7 @@ static bool sharedBufferPoolRecycleWithGen(MTL::Buffer* buffer, uint64_t retired
     const uint64_t completed =
         gBufferCompletedGeneration.load(std::memory_order_acquire);
 
+    mglRenderInvalidateIndexRangeCacheForMtlBuffer(buffer);
     SharedBufferPoolState& pool = sharedBufferPool();
     std::lock_guard<std::mutex> lock(pool.mutex);
     if (!pool.device || buffer->device() != pool.device) {
@@ -843,6 +848,11 @@ static bool sharedBufferPoolRecycleWithGen(MTL::Buffer* buffer, uint64_t retired
     return true;
 }
 
+bool mglRenderSharedBufferPoolRecycleWithGen(MTL::Buffer* buffer,
+                                             uint64_t retiredGen) {
+    return sharedBufferPoolRecycleWithGen(buffer, retiredGen);
+}
+
 bool mglRenderSharedBufferPoolRecycle(MTL::Buffer* buffer) {
     return sharedBufferPoolRecycleWithGen(
         buffer, gBufferFrameGeneration.load(std::memory_order_acquire));
@@ -866,13 +876,10 @@ void mglRenderReleaseBufferMetalData(GLMContext glm_ctx, Buffer* buffer) {
     (void)glm_ctx;
     MGLBufferBackend* backend = mglBufferBackendEnsure(buffer);
     const bool oldOwnedByCowPool = mgl::retireBufferCowStore(backend);
-    if (buffer->transient_batch_buffer && backend->mtl_data &&
-        !oldOwnedByCowPool &&
-        !backend->owns_cpu_storage &&
-        (!backend->cow_pool ||
-         static_cast<mgl::BufferCowPool*>(backend->cow_pool)->slots.empty())) {
-        if (mgl::mglRenderSharedBufferPoolRecycle(
-                static_cast<MTL::Buffer*>(backend->mtl_data))) {
+    if (backend->mtl_data && !oldOwnedByCowPool && !backend->owns_cpu_storage) {
+        auto* oldMtl = static_cast<MTL::Buffer*>(backend->mtl_data);
+        if ((buffer->transient_batch_buffer || oldMtl->length() >= 4096u) &&
+            mgl::mglRenderSharedBufferPoolRecycle(oldMtl)) {
             backend->mtl_data = nullptr;
         }
     }
@@ -1105,12 +1112,10 @@ void mglRenderReleaseBufferBackend(Buffer* buffer) {
             static_cast<NS::Object*>(backend->mtl_data)->release();
             backend->mtl_data = nullptr;
         } else {
-            const bool poolEmpty = !backend->cow_pool ||
-                static_cast<mgl::BufferCowPool*>(backend->cow_pool)->slots.empty();
-            if (buffer->transient_batch_buffer && !backend->owns_cpu_storage &&
-                poolEmpty &&
-                mgl::mglRenderSharedBufferPoolRecycle(
-                    static_cast<MTL::Buffer*>(backend->mtl_data))) {
+            auto* oldMtl = static_cast<MTL::Buffer*>(backend->mtl_data);
+            if (!backend->owns_cpu_storage &&
+                (buffer->transient_batch_buffer || oldMtl->length() >= 4096u) &&
+                mgl::mglRenderSharedBufferPoolRecycle(oldMtl)) {
                 backend->mtl_data = nullptr;
             } else {
                 mglSafeReleaseMetalObj(&backend->mtl_data);
