@@ -44,6 +44,10 @@ typedef struct MGLExecutorHooks {
     void *(*begin_compute_pass)(void *user, void *mtl_cb);
     void *(*begin_blit_pass)(void *user, void *mtl_cb);
     void (*end_pass)(void *user, MGLPassKind kind, void *mtl_encoder);
+    void (*resolve_render_pass_stores)(void *user, void *mtl_encoder,
+                                       uint8_t dontcare_color_att_mask,
+                                       bool dontcare_depth,
+                                       bool dontcare_stencil);
     void (*emit_barrier)(void *user, MGLPassKind kind, void *mtl_encoder,
                          bool buffers, bool textures);
     void (*dispatch_compute)(void *user, void *mtl_compute_encoder,
@@ -122,6 +126,7 @@ typedef struct MGLExecutorStats {
     uint64_t draw_skipped_missing_ibo;
     uint64_t draw_skipped_missing_indirect;
     uint64_t draw_skipped_missing_pso;
+    uint64_t deferred_stores_discarded;
 } MGLExecutorStats;
 
 typedef struct MGLExecutor MGLExecutor;

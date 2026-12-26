@@ -1165,6 +1165,69 @@ struct MGLExecutor {
     }
 
     void applyInvalidatePayload(const MGLPayloadInvalidate& inv) {
+        if (active_pass_kind == MGL_PASS_RENDER && active_fb_snapshot_valid) {
+            uint8_t dc_color = 0u;
+            bool dc_depth = false;
+            bool dc_stencil = false;
+            if (inv.is_default_fbo) {
+                if (active_fb_snapshot.is_default_fbo) {
+                    if ((inv.color_mask & 1u) != 0u &&
+                        (active_fb_snapshot.color[0].pad[0] & 4u) != 0u) {
+                        dc_color |= 1u;
+                    }
+                    if (inv.depth_invalidate && !active_omit_depth &&
+                        (active_fb_snapshot.depth.pad[0] & 4u) != 0u) {
+                        dc_depth = true;
+                    }
+                    if (inv.stencil_invalidate && !active_omit_stencil &&
+                        (active_fb_snapshot.stencil.pad[0] & 4u) != 0u) {
+                        dc_stencil = true;
+                    }
+                }
+            } else if (!active_fb_snapshot.is_default_fbo) {
+                for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
+                    if ((active_fb_snapshot.color_attachment_mask & (1u << ci)) == 0u) continue;
+                    const auto& att = active_fb_snapshot.color[ci];
+                    if (att.texture_id == MGL_RESOURCE_ID_INVALID || att.layered ||
+                        (att.pad[0] & 4u) == 0u) {
+                        continue;
+                    }
+                    for (uint32_t ii = 0u; ii < 8u; ++ii) {
+                        if ((inv.color_mask & (1u << ii)) != 0u &&
+                            inv.color[ii].tex_id == att.texture_id &&
+                            inv.color[ii].level == att.level &&
+                            inv.color[ii].layer == att.layer) {
+                            dc_color |= static_cast<uint8_t>(1u << ci);
+                            break;
+                        }
+                    }
+                }
+                if (inv.depth_invalidate &&
+                    inv.depth.tex_id != MGL_RESOURCE_ID_INVALID &&
+                    !active_omit_depth &&
+                    !active_fb_snapshot.depth.layered &&
+                    (active_fb_snapshot.depth.pad[0] & 4u) != 0u &&
+                    active_fb_snapshot.depth.texture_id == inv.depth.tex_id &&
+                    active_fb_snapshot.depth.level == inv.depth.level &&
+                    active_fb_snapshot.depth.layer == inv.depth.layer) {
+                    dc_depth = true;
+                }
+                if (inv.stencil_invalidate &&
+                    inv.stencil.tex_id != MGL_RESOURCE_ID_INVALID &&
+                    !active_omit_stencil &&
+                    !active_fb_snapshot.stencil.layered &&
+                    (active_fb_snapshot.stencil.pad[0] & 4u) != 0u &&
+                    active_fb_snapshot.stencil.texture_id == inv.stencil.tex_id &&
+                    active_fb_snapshot.stencil.level == inv.stencil.level &&
+                    active_fb_snapshot.stencil.layer == inv.stencil.layer) {
+                    dc_stencil = true;
+                }
+            }
+            if (dc_color != 0u || dc_depth || dc_stencil) {
+                closeActivePassWithStoreOverrides(dc_color, dc_depth, dc_stencil);
+                if (hazard) mglHazardTrackerEndPass(hazard);
+            }
+        }
         if (inv.is_default_fbo) {
             if ((inv.color_mask & 1u) != 0u) {
                 recordInvalidated(InvalidatedAttachment{true, MGL_RESOURCE_ID_INVALID, 0u, 0u, 0u});
@@ -1578,12 +1641,22 @@ struct MGLExecutor {
                                  draw_params, sizeof(draw_params));
     }
 
-    void closeActivePass() {
+    void closeActivePassWithStoreOverrides(uint8_t dc_color_att_mask,
+                                           bool dc_depth,
+                                           bool dc_stencil) {
         if (active_pass_kind == MGL_PASS_NONE) {
             flushPendingFenceTickets();
             return;
         }
         const bool was_render = active_pass_kind == MGL_PASS_RENDER;
+        if (was_render && active_encoder && hooks.resolve_render_pass_stores) {
+            hooks.resolve_render_pass_stores(
+                hooks.user, active_encoder,
+                dc_color_att_mask, dc_depth, dc_stencil);
+            if (dc_color_att_mask != 0u || dc_depth || dc_stencil) {
+                stats.deferred_stores_discarded++;
+            }
+        }
         if (hooks.end_pass && active_encoder) {
             hooks.end_pass(hooks.user, active_pass_kind, active_encoder);
         }
@@ -1603,6 +1676,10 @@ struct MGLExecutor {
             mglRenderFlushEmulatedMSColor(current_cb);
         releaseFeedbackSnapshots();
         flushPendingFenceTickets();
+    }
+
+    void closeActivePass() {
+        closeActivePassWithStoreOverrides(0u, false, false);
     }
 
     bool isAttachmentClearedLaterBeforeUse(
@@ -2200,12 +2277,12 @@ struct MGLExecutor {
                                 omit_depth, omit_stencil, pass_end, skip_ptr);
 
         MGLBlockFramebuffer eff_fb = *fb_data;
-        eff_fb.color[0].pad[0] &= ~3u;
+        eff_fb.color[0].pad[0] &= ~7u;
         for (uint32_t ci = 1u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
-            eff_fb.color[ci].pad[0] &= ~3u;
+            eff_fb.color[ci].pad[0] &= ~7u;
         }
-        eff_fb.depth.pad[0] &= ~3u;
-        eff_fb.stencil.pad[0] &= ~3u;
+        eff_fb.depth.pad[0] &= ~7u;
+        eff_fb.stencil.pad[0] &= ~7u;
 
         MGLPayloadClear absorbed_clr{};
         const bool eff_has_clear = absorbPendingClearsForNewPass(
@@ -2249,6 +2326,11 @@ struct MGLExecutor {
                         skip_ptr, /*is_default_fbo=*/true)) {
                     eff_fb.stencil.pad[0] |= 1u;
                 }
+            }
+            if (hooks.resolve_render_pass_stores != nullptr && eff_fb.samples <= 1u) {
+                if ((eff_fb.color[0].pad[0] & 1u) == 0u) eff_fb.color[0].pad[0] |= 4u;
+                if (!omit_depth && (eff_fb.depth.pad[0] & 1u) == 0u) eff_fb.depth.pad[0] |= 4u;
+                if (!omit_stencil && (eff_fb.stencil.pad[0] & 1u) == 0u) eff_fb.stencil.pad[0] |= 4u;
             }
         } else {
             if (omit_depth) eff_fb.depth.texture_id = MGL_RESOURCE_ID_INVALID;
@@ -2313,6 +2395,24 @@ struct MGLExecutor {
                         lookup, block_store, eff_fb.stencil.texture_id,
                         eff_fb.stencil.level, eff_fb.stencil.layer, 2, skip_ptr)) {
                     eff_fb.stencil.pad[0] |= 1u;
+                }
+            }
+            if (hooks.resolve_render_pass_stores != nullptr && eff_fb.samples <= 1u) {
+                for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
+                    if ((eff_fb.color_attachment_mask & (1u << ci)) == 0u) continue;
+                    if (eff_fb.color[ci].texture_id == MGL_RESOURCE_ID_INVALID ||
+                        eff_fb.color[ci].layered) continue;
+                    if ((eff_fb.color[ci].pad[0] & 1u) == 0u) eff_fb.color[ci].pad[0] |= 4u;
+                }
+                if (eff_fb.depth.texture_id != MGL_RESOURCE_ID_INVALID &&
+                    !eff_fb.depth.layered &&
+                    (eff_fb.depth.pad[0] & 1u) == 0u) {
+                    eff_fb.depth.pad[0] |= 4u;
+                }
+                if (eff_fb.stencil.texture_id != MGL_RESOURCE_ID_INVALID &&
+                    !eff_fb.stencil.layered &&
+                    (eff_fb.stencil.pad[0] & 1u) == 0u) {
+                    eff_fb.stencil.pad[0] |= 4u;
                 }
             }
         }
@@ -3709,7 +3809,73 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                             exec->clearOverlapsFB(
                                 fb_data, eff_clr, &exec->active_fb_snapshot,
                                 exec->active_omit_depth, exec->active_omit_stencil)) {
-                            exec->closeActivePass();
+                            uint8_t dc_color = 0u;
+                            bool dc_depth = false;
+                            bool dc_stencil = false;
+                            const MGLBlockFramebuffer& snap = exec->active_fb_snapshot;
+                            if (snap.is_default_fbo && fb_data->is_default_fbo) {
+                                if (((eff_clr->clear_mask & 0x4000u) != 0u) &&
+                                    ((eff_clr->color_buf_mask & 1u) != 0u) &&
+                                    ((snap.color[0].pad[0] & 4u) != 0u)) {
+                                    dc_color |= 1u;
+                                }
+                                if (!exec->active_omit_depth &&
+                                    ((eff_clr->clear_mask & 0x0100u) != 0u) &&
+                                    ((snap.depth.pad[0] & 4u) != 0u)) {
+                                    dc_depth = true;
+                                }
+                                if (!exec->active_omit_stencil &&
+                                    ((eff_clr->clear_mask & 0x0400u) != 0u) &&
+                                    ((snap.stencil.pad[0] & 4u) != 0u)) {
+                                    dc_stencil = true;
+                                }
+                            } else if (!snap.is_default_fbo && !fb_data->is_default_fbo) {
+                                if ((eff_clr->clear_mask & 0x4000u) != 0u) {
+                                    for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
+                                        if ((snap.color_attachment_mask & (1u << ci)) == 0u) continue;
+                                        const auto& satt = snap.color[ci];
+                                        if (satt.texture_id == MGL_RESOURCE_ID_INVALID ||
+                                            satt.layered || (satt.pad[0] & 4u) == 0u) {
+                                            continue;
+                                        }
+                                        for (uint32_t cj = 0u; cj < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++cj) {
+                                            if ((eff_clr->color_buf_mask & (1u << cj)) == 0u) continue;
+                                            if ((fb_data->color_attachment_mask & (1u << cj)) == 0u) continue;
+                                            const auto& catt = fb_data->color[cj];
+                                            if (!catt.layered &&
+                                                catt.texture_id == satt.texture_id &&
+                                                catt.level == satt.level &&
+                                                catt.layer == satt.layer) {
+                                                dc_color |= static_cast<uint8_t>(1u << ci);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (!exec->active_omit_depth &&
+                                    ((eff_clr->clear_mask & 0x0100u) != 0u) &&
+                                    snap.depth.texture_id != MGL_RESOURCE_ID_INVALID &&
+                                    !snap.depth.layered &&
+                                    !fb_data->depth.layered &&
+                                    ((snap.depth.pad[0] & 4u) != 0u) &&
+                                    fb_data->depth.texture_id == snap.depth.texture_id &&
+                                    fb_data->depth.level == snap.depth.level &&
+                                    fb_data->depth.layer == snap.depth.layer) {
+                                    dc_depth = true;
+                                }
+                                if (!exec->active_omit_stencil &&
+                                    ((eff_clr->clear_mask & 0x0400u) != 0u) &&
+                                    snap.stencil.texture_id != MGL_RESOURCE_ID_INVALID &&
+                                    !snap.stencil.layered &&
+                                    !fb_data->stencil.layered &&
+                                    ((snap.stencil.pad[0] & 4u) != 0u) &&
+                                    fb_data->stencil.texture_id == snap.stencil.texture_id &&
+                                    fb_data->stencil.level == snap.stencil.level &&
+                                    fb_data->stencil.layer == snap.stencil.layer) {
+                                    dc_stencil = true;
+                                }
+                            }
+                            exec->closeActivePassWithStoreOverrides(dc_color, dc_depth, dc_stencil);
                             if (exec->hazard) mglHazardTrackerEndPass(exec->hazard);
                         }
                         exec->deferClearForFB(fb_data, eff_clr);

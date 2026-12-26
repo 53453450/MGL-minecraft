@@ -1282,6 +1282,102 @@ static void test_index_range_skip_when_whole_read(void) {
            st.query_calls, st.uma_copies, st.blit_copies);
 }
 
+typedef struct DeferredStoreTestState {
+    uint32_t resolve_calls;
+    uint8_t last_dc_color;
+    bool last_dc_depth;
+    bool last_dc_stencil;
+} DeferredStoreTestState;
+
+static void *ds_test_begin_rp_fb(void *user, void *cb, const MGLBlockFramebuffer *fb,
+                                 bool has_clear, const MGLPayloadClear *clr) {
+    (void)user; (void)cb; (void)fb; (void)has_clear; (void)clr;
+    static int dummy_enc = 0;
+    return &dummy_enc;
+}
+
+static void ds_test_resolve_stores(void *user, void *enc,
+                                   uint8_t dc_color_att_mask,
+                                   bool dc_depth,
+                                   bool dc_stencil) {
+    (void)enc;
+    DeferredStoreTestState *st = (DeferredStoreTestState *)user;
+    st->resolve_calls++;
+    st->last_dc_color = dc_color_att_mask;
+    st->last_dc_depth = dc_depth;
+    st->last_dc_stencil = dc_stencil;
+}
+
+static void test_cross_chunk_store_action_unknown_depth_discard(void) {
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    int tex_tags[2] = { 1, 2 };
+    int dummy_cb = 3;
+    MGLResourceId color_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[0], 0, false);
+    MGLResourceId depth_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[1], 0, false);
+
+    TbdrBlockStore store;
+    memset(&store, 0, sizeof(store));
+    store.ds.depth_test_enable = 1u;
+    store.ds.depth_write_enable = 1u;
+    store.ds.depth_func = 0x0201u; /* GL_LESS */
+    store.fbs[0] = make_offscreen_fb(color_id, depth_id, MGL_RESOURCE_ID_INVALID, 256u, 256u);
+
+    DeferredStoreTestState st;
+    memset(&st, 0, sizeof(st));
+    MGLExecutorHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.user = &st;
+    hooks.begin_render_pass_fb = ds_test_begin_rp_fb;
+    hooks.resolve_render_pass_stores = ds_test_resolve_stores;
+
+    MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+    assert(exec != NULL);
+
+    /* Chunk 1: Pass 1 draws color + depth (no lookahead visibility into chunk 2). */
+    MGLPacket draw_pkt;
+    memset(&draw_pkt, 0, sizeof(draw_pkt));
+    draw_pkt.kind = MGL_PKT_DRAW;
+    draw_pkt.prim_mode = 0x0004u;
+    draw_pkt.u.draw.count = 3u;
+    draw_pkt.u.draw.instances = 1u;
+    draw_pkt.sv.blk[MGL_BLK_FRAMEBUFFER] = 1u; /* fbs[0] */
+    draw_pkt.sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u;
+
+    /* Chunk 2: Pass 2 clears depth only (0x0100) on the same depth attachment. */
+    MGLPayloadClear clr;
+    memset(&clr, 0, sizeof(clr));
+    clr.clear_mask = 0x0100u; /* GL_DEPTH_BUFFER_BIT */
+    clr.depth = 1.0f;
+    uint8_t payload[512];
+    memset(payload, 0, sizeof(payload));
+    memcpy(payload, &clr, sizeof(clr));
+
+    MGLPacket clear_pkt;
+    memset(&clear_pkt, 0, sizeof(clear_pkt));
+    clear_pkt.kind = MGL_PKT_CLEAR;
+    clear_pkt.payload_offset = 0u;
+    clear_pkt.sv.blk[MGL_BLK_FRAMEBUFFER] = 1u; /* fb_a */
+
+    mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+    assert(mglExecutorExecutePackets(exec, &draw_pkt, 1, NULL, 0,
+                                     tbdr_block_lookup, &store) == 0);
+    assert(st.resolve_calls == 0u);
+    assert(mglExecutorExecutePackets(exec, &clear_pkt, 1, payload, sizeof(payload),
+                                     tbdr_block_lookup, &store) == 0);
+    assert(st.resolve_calls == 1u);
+    assert(st.last_dc_color == 0u);
+    assert(st.last_dc_depth == true);
+    assert(st.last_dc_stencil == false);
+    assert(mglExecutorGetStats(exec).deferred_stores_discarded == 1u);
+    mglExecutorEndCommandBuffer(exec);
+
+    mglExecutorDestroy(exec);
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] cross_chunk_store_action_unknown_depth_discard\n");
+}
+
 int main(void) {
     printf("=== test_packet_pipeline ===\n");
     test_memory_pool();
@@ -1291,6 +1387,7 @@ int main(void) {
     test_null_buffer_guards_and_dispatch_gz();
     test_render_barrier_splits_and_ro_storage();
     test_tbdr_clear_batch_invalidate_and_default_ds();
+    test_cross_chunk_store_action_unknown_depth_discard();
     test_index_range_skip_when_whole_read();
     printf("ALL PACKET PIPELINE TESTS PASSED.\n");
     return 0;

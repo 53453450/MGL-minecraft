@@ -3176,6 +3176,56 @@ static uint32_t engLayeredLengthForTexture(MTL::Texture* tex, uint32_t level = 0
     return n > 0u ? n : 1u;
 }
 
+struct EngUnknownStoreRecord {
+    uint8_t color_slot_mask = 0u;
+    uint8_t color_att_for_slot[MGL_ABI_MAX_COLOR_ATTACHMENTS] = {};
+    bool depth = false;
+    bool stencil = false;
+};
+
+static std::mutex g_unknown_store_mutex;
+static std::unordered_map<void*, EngUnknownStoreRecord> g_unknown_store_map;
+
+static void engRecordUnknownStores(MTL::RenderCommandEncoder* enc,
+                                   const EngUnknownStoreRecord& rec) {
+    if (!enc) return;
+    if (rec.color_slot_mask == 0u && !rec.depth && !rec.stencil) return;
+    std::lock_guard<std::mutex> lock(g_unknown_store_mutex);
+    g_unknown_store_map[enc] = rec;
+}
+
+void engResolveRenderPassStores(void* /*user*/,
+                                void* mtl_encoder,
+                                uint8_t dc_color_att_mask,
+                                bool dc_depth,
+                                bool dc_stencil) {
+    if (!mtl_encoder) return;
+    EngUnknownStoreRecord rec{};
+    {
+        std::lock_guard<std::mutex> lock(g_unknown_store_mutex);
+        auto it = g_unknown_store_map.find(mtl_encoder);
+        if (it == g_unknown_store_map.end()) return;
+        rec = it->second;
+        g_unknown_store_map.erase(it);
+    }
+    auto* enc = static_cast<MTL::RenderCommandEncoder*>(mtl_encoder);
+    for (uint32_t slot = 0u; slot < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++slot) {
+        if ((rec.color_slot_mask & (1u << slot)) == 0u) continue;
+        const uint8_t att_idx = rec.color_att_for_slot[slot];
+        const bool dc = (dc_color_att_mask & (1u << att_idx)) != 0u;
+        enc->setColorStoreAction(
+            dc ? MTL::StoreActionDontCare : MTL::StoreActionStore, slot);
+    }
+    if (rec.depth) {
+        enc->setDepthStoreAction(
+            dc_depth ? MTL::StoreActionDontCare : MTL::StoreActionStore);
+    }
+    if (rec.stencil) {
+        enc->setStencilStoreAction(
+            dc_stencil ? MTL::StoreActionDontCare : MTL::StoreActionStore);
+    }
+}
+
 void* engBeginRenderPassFB(void* user,
                           void* mtl_cb,
                           const MGLBlockFramebuffer* fb,
@@ -3196,6 +3246,7 @@ void* engBeginRenderPassFB(void* user,
     uint32_t layered_len = UINT32_MAX;
     uint32_t pass_samples = 1u;
     const uint32_t clr_mask = (has_clear && clear_data) ? clear_data->clear_mask : 0u;
+    EngUnknownStoreRecord unknown_stores{};
 
     if (fb->is_default_fbo) {
         const bool omit_def_d = (fb->is_default_fbo & 2u) != 0u;
@@ -3251,9 +3302,15 @@ void* engBeginRenderPassFB(void* user,
             } else {
                 att->setLoadAction(MTL::LoadActionLoad);
             }
-            att->setStoreAction((fb->color[0].pad[0] & 1u)
-                                    ? MTL::StoreActionDontCare
-                                    : MTL::StoreActionStore);
+            if ((fb->color[0].pad[0] & 1u) != 0u) {
+                att->setStoreAction(MTL::StoreActionDontCare);
+            } else if ((fb->color[0].pad[0] & 4u) != 0u && def_c->sampleCount() <= 1u) {
+                att->setStoreAction(MTL::StoreActionUnknown);
+                unknown_stores.color_slot_mask |= 1u;
+                unknown_stores.color_att_for_slot[0] = 0u;
+            } else {
+                att->setStoreAction(MTL::StoreActionStore);
+            }
             has_any_attachment = true;
         }
         if (def_d && !omit_def_d) {
@@ -3267,9 +3324,14 @@ void* engBeginRenderPassFB(void* user,
             } else {
                 datt->setLoadAction(MTL::LoadActionLoad);
             }
-            datt->setStoreAction((fb->depth.pad[0] & 1u)
-                                     ? MTL::StoreActionDontCare
-                                     : MTL::StoreActionStore);
+            if ((fb->depth.pad[0] & 1u) != 0u) {
+                datt->setStoreAction(MTL::StoreActionDontCare);
+            } else if ((fb->depth.pad[0] & 4u) != 0u && def_d->sampleCount() <= 1u) {
+                datt->setStoreAction(MTL::StoreActionUnknown);
+                unknown_stores.depth = true;
+            } else {
+                datt->setStoreAction(MTL::StoreActionStore);
+            }
             has_any_attachment = true;
         }
         if (def_s && !omit_def_s) {
@@ -3283,9 +3345,14 @@ void* engBeginRenderPassFB(void* user,
             } else {
                 satt->setLoadAction(MTL::LoadActionLoad);
             }
-            satt->setStoreAction((fb->stencil.pad[0] & 1u)
-                                     ? MTL::StoreActionDontCare
-                                     : MTL::StoreActionStore);
+            if ((fb->stencil.pad[0] & 1u) != 0u) {
+                satt->setStoreAction(MTL::StoreActionDontCare);
+            } else if ((fb->stencil.pad[0] & 4u) != 0u && def_s->sampleCount() <= 1u) {
+                satt->setStoreAction(MTL::StoreActionUnknown);
+                unknown_stores.stencil = true;
+            } else {
+                satt->setStoreAction(MTL::StoreActionStore);
+            }
             has_any_attachment = true;
         }
         EngineVisibilityBind vis;
@@ -3294,6 +3361,7 @@ void* engBeginRenderPassFB(void* user,
         MTL::RenderCommandEncoder* enc = has_any_attachment ? cb->renderCommandEncoder(rp) : nullptr;
         if (enc) {
             enc->retain();
+            engRecordUnknownStores(enc, unknown_stores);
             if (engEncoderLabelsEnabled()) {
                 char lbl[96];
                 const uint32_t w = def_c ? static_cast<uint32_t>(def_c->width()) : fb->width;
@@ -3342,9 +3410,15 @@ void* engBeginRenderPassFB(void* user,
         } else {
             att->setLoadAction(MTL::LoadActionLoad);
         }
-        att->setStoreAction((fb->color[att_idx].pad[0] & 1u)
-                                ? MTL::StoreActionDontCare
-                                : MTL::StoreActionStore);
+        if ((fb->color[att_idx].pad[0] & 1u) != 0u) {
+            att->setStoreAction(MTL::StoreActionDontCare);
+        } else if ((fb->color[att_idx].pad[0] & 4u) != 0u && tex->sampleCount() <= 1u) {
+            att->setStoreAction(MTL::StoreActionUnknown);
+            unknown_stores.color_slot_mask |= static_cast<uint8_t>(1u << slot);
+            unknown_stores.color_att_for_slot[slot] = static_cast<uint8_t>(att_idx);
+        } else {
+            att->setStoreAction(MTL::StoreActionStore);
+        }
         tex->release();
         has_any_attachment = true;
         has_any_color_slot = true;
@@ -3371,9 +3445,14 @@ void* engBeginRenderPassFB(void* user,
             } else {
                 datt->setLoadAction(MTL::LoadActionLoad);
             }
-            datt->setStoreAction((fb->depth.pad[0] & 1u)
-                                     ? MTL::StoreActionDontCare
-                                     : MTL::StoreActionStore);
+            if ((fb->depth.pad[0] & 1u) != 0u) {
+                datt->setStoreAction(MTL::StoreActionDontCare);
+            } else if ((fb->depth.pad[0] & 4u) != 0u && tex->sampleCount() <= 1u) {
+                datt->setStoreAction(MTL::StoreActionUnknown);
+                unknown_stores.depth = true;
+            } else {
+                datt->setStoreAction(MTL::StoreActionStore);
+            }
             has_any_attachment = true;
         }
     }
@@ -3399,9 +3478,14 @@ void* engBeginRenderPassFB(void* user,
             } else {
                 satt->setLoadAction(MTL::LoadActionLoad);
             }
-            satt->setStoreAction((fb->stencil.pad[0] & 1u)
-                                     ? MTL::StoreActionDontCare
-                                     : MTL::StoreActionStore);
+            if ((fb->stencil.pad[0] & 1u) != 0u) {
+                satt->setStoreAction(MTL::StoreActionDontCare);
+            } else if ((fb->stencil.pad[0] & 4u) != 0u && tex->sampleCount() <= 1u) {
+                satt->setStoreAction(MTL::StoreActionUnknown);
+                unknown_stores.stencil = true;
+            } else {
+                satt->setStoreAction(MTL::StoreActionStore);
+            }
             has_any_attachment = true;
         }
     }
@@ -3443,10 +3527,20 @@ void* engBeginRenderPassFB(void* user,
         enc = cb->renderCommandEncoder(rp);
         if (enc) {
             enc->retain();
+            engRecordUnknownStores(enc, unknown_stores);
             if (engEncoderLabelsEnabled()) {
+                uint32_t c0_id = 0u;
+                for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
+                    if ((fb->color_attachment_mask & (1u << ci)) != 0u &&
+                        fb->color[ci].texture_id != MGL_RESOURCE_ID_INVALID) {
+                        c0_id = fb->color[ci].texture_id;
+                        break;
+                    }
+                }
                 char lbl[96];
-                std::snprintf(lbl, sizeof(lbl), "MGL RP fbo %ux%u cm=0x%x d=%u s=%u clr=0x%x",
+                std::snprintf(lbl, sizeof(lbl), "MGL RP fbo %ux%u c0=%u cm=0x%x d=%u s=%u clr=0x%x",
                               fb->width, fb->height,
+                              c0_id,
                               static_cast<unsigned>(fb->color_attachment_mask),
                               fb->depth.texture_id != MGL_RESOURCE_ID_INVALID ? 1u : 0u,
                               fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID ? 1u : 0u,
@@ -4717,6 +4811,7 @@ void engEndPass(void* /*user*/, MGLPassKind kind, void* mtl_encoder) {
     switch (kind) {
     case MGL_PASS_RENDER: {
         auto* enc = static_cast<MTL::RenderCommandEncoder*>(mtl_encoder);
+        engResolveRenderPassStores(nullptr, mtl_encoder, 0u, false, false);
         enc->endEncoding();
         enc->release();
         engQueryPool().onRenderPassEnded();
@@ -4976,6 +5071,19 @@ static bool engIsPackedDepthStencilFormat(MTL::PixelFormat fmt) {
            fmt == MTL::PixelFormatDepth24Unorm_Stencil8;
 }
 
+static bool engIsFastHalfBlitFormat(MTL::PixelFormat fmt) {
+    return fmt == MTL::PixelFormatRGBA8Unorm ||
+           fmt == MTL::PixelFormatBGRA8Unorm;
+}
+
+struct EngineBlitReadParams {
+    int32_t srcOrigin[2];
+    int32_t srcStep[2];
+    int32_t dstOrigin[2];
+    int32_t srcMax[2];
+};
+static_assert(sizeof(EngineBlitReadParams) == 32u, "EngineBlitReadParams layout");
+
 static MTL::Library* engGetBlitLibrary(MTL::Device* device) {
     if (!device) return nullptr;
     EnginePipelineCache& cache = engPipelineCache();
@@ -5097,6 +5205,34 @@ fragment float4 mgl_emul_ms_resolve_fs(EngineBlitVertOut in [[stage_in]],
     }
     return acc / float(n);
 }
+struct EngineBlitReadParams {
+    int2 srcOrigin;
+    int2 srcStep;
+    int2 dstOrigin;
+    int2 srcMax;
+};
+vertex float4 mgl_blit_vs_tri(uint vid [[vertex_id]]) {
+    constexpr float2 pts[3] = {
+        float2(-1.0,  1.0),
+        float2( 3.0,  1.0),
+        float2(-1.0, -3.0)
+    };
+    return float4(pts[vid], 0.0, 1.0);
+}
+fragment half4 mgl_blit_fs_half_read(float4 pos [[position]],
+                                     texture2d<half> tex [[texture(0)]],
+                                     constant EngineBlitReadParams& p [[buffer(0)]]) {
+    int2 d = int2(pos.xy) - p.dstOrigin;
+    int2 s = clamp(p.srcOrigin + d * p.srcStep, int2(0), p.srcMax);
+    return tex.read(uint2(s));
+}
+fragment half4 mgl_blit_fs_half_read_opaque(float4 pos [[position]],
+                                            texture2d<half> tex [[texture(0)]],
+                                            constant EngineBlitReadParams& p [[buffer(0)]]) {
+    int2 d = int2(pos.xy) - p.dstOrigin;
+    int2 s = clamp(p.srcOrigin + d * p.srcStep, int2(0), p.srcMax);
+    return half4(tex.read(uint2(s)).rgb, half(1.0h));
+}
 )";
     NS::Error* err = nullptr;
     MTL::Library* lib = device->newLibrary(
@@ -5140,10 +5276,13 @@ static MTL::RenderPipelineState* engGetBlitPSO(MTL::Device* device,
         "mgl_blit_fs_depth",
         "mgl_emul_ms_resolve_fs",
         "mgl_blit_fs_stencil",
+        "mgl_blit_fs_half_read",
+        "mgl_blit_fs_half_read_opaque",
     };
-    if (mode >= 8u) return nullptr;
+    if (mode >= 10u) return nullptr;
+    const char* vs_name = (mode == 8u || mode == 9u) ? "mgl_blit_vs_tri" : "mgl_blit_vs";
     MTL::Function* vs = lib->newFunction(
-        NS::String::string("mgl_blit_vs", NS::UTF8StringEncoding));
+        NS::String::string(vs_name, NS::UTF8StringEncoding));
     MTL::Function* fs = lib->newFunction(
         NS::String::string(kFsNames[mode], NS::UTF8StringEncoding));
     if (!vs || !fs) {
@@ -5618,12 +5757,33 @@ void engBlitFramebufferCB(void* user,
                 const uint8_t blit_mode = (dst_kind == 1u && src_kind == 1u) ? 1u
                                         : (dst_kind == 2u && src_kind == 2u) ? 2u
                                                                              : 0u;
+                const double src_span_x = plan.src_max_x - plan.src_min_x;
+                const double src_span_y = plan.src_max_y - plan.src_min_y;
+                const bool fast_half_read =
+                    (blit_mode == 0u) &&
+                    engIsFastHalfBlitFormat(src_2d->pixelFormat()) &&
+                    engIsFastHalfBlitFormat(c_dst->pixelFormat()) &&
+                    (plan.dst_w > 0.0) && (plan.dst_h > 0.0) &&
+                    (src_span_x == plan.dst_w) && (src_span_y == plan.dst_h) &&
+                    (std::floor(plan.src_min_x) == plan.src_min_x) &&
+                    (std::floor(plan.src_max_x) == plan.src_max_x) &&
+                    (std::floor(plan.src_min_y) == plan.src_min_y) &&
+                    (std::floor(plan.src_max_y) == plan.src_max_y) &&
+                    (std::floor(plan.dst_min_x) == plan.dst_min_x) &&
+                    (std::floor(plan.scaled_dst_metal_y) == plan.scaled_dst_metal_y) &&
+                    (std::floor(plan.dst_w) == plan.dst_w) &&
+                    (std::floor(plan.dst_h) == plan.dst_h);
+                const uint8_t pso_mode = fast_half_read
+                    ? (dst_is_default ? 9u : 8u)
+                    : blit_mode;
                 MTL::RenderPipelineState* pso = engGetBlitPSO(
-                    r->device, blit_mode, c_dst->pixelFormat(),
+                    r->device, pso_mode, c_dst->pixelFormat(),
                     MTL::PixelFormatInvalid, MTL::PixelFormatInvalid);
                 const bool nearest = (blit->filter != 0x2601u /* GL_LINEAR */) || (blit_mode != 0u);
-                MTL::SamplerState* smp = engGetScaledBlitSampler(r->device, nearest);
-                if (pso && smp) {
+                MTL::SamplerState* smp = fast_half_read
+                    ? nullptr
+                    : engGetScaledBlitSampler(r->device, nearest);
+                if (pso && (fast_half_read || smp)) {
                     double uv_src_min_y = plan.src_min_y;
                     double uv_src_max_y = plan.src_max_y;
                     int uv_src_y_forward = plan.src_y_forward ? 1 : 0;
@@ -5649,6 +5809,28 @@ void engBlitFramebufferCB(void* user,
                     params.uvRect[2] = uvs.uv_right;
                     params.uvRect[3] = uvs.uv_bottom;
                     params.forceOpaqueAlpha = dst_is_default ? 1.0f : 0.0f;
+
+                    EngineBlitReadParams rd_params{};
+                    if (fast_half_read) {
+                        rd_params.dstOrigin[0] = static_cast<int32_t>(plan.dst_min_x);
+                        rd_params.dstOrigin[1] = static_cast<int32_t>(plan.scaled_dst_metal_y);
+                        rd_params.srcMax[0] = static_cast<int32_t>(src_w) - 1;
+                        rd_params.srcMax[1] = static_cast<int32_t>(src_h) - 1;
+                        if (uvs.uv_left <= uvs.uv_right) {
+                            rd_params.srcOrigin[0] = static_cast<int32_t>(std::llround(uvs.uv_left * src_w));
+                            rd_params.srcStep[0] = 1;
+                        } else {
+                            rd_params.srcOrigin[0] = static_cast<int32_t>(std::llround(uvs.uv_left * src_w)) - 1;
+                            rd_params.srcStep[0] = -1;
+                        }
+                        if (uvs.uv_top <= uvs.uv_bottom) {
+                            rd_params.srcOrigin[1] = static_cast<int32_t>(std::llround(uvs.uv_top * src_h));
+                            rd_params.srcStep[1] = 1;
+                        } else {
+                            rd_params.srcOrigin[1] = static_cast<int32_t>(std::llround(uvs.uv_top * src_h)) - 1;
+                            rd_params.srcStep[1] = -1;
+                        }
+                    }
 
                     MGLRenderBlitScissorRect srect{};
                     mglRenderBlitScissorRect(
@@ -5686,12 +5868,17 @@ void engBlitFramebufferCB(void* user,
                                 MGLEncoderShadow bshadow{};
                                 mglEncoderShadowReset(&bshadow, renc);
                                 mglEncoderShadowSetPSO(&bshadow, pso);
-                                renc->setVertexBytes(&params, sizeof(params), 0u);
-                                if (blit_mode == 0u) {
-                                    renc->setFragmentBytes(&params, sizeof(params), 0u);
-                                    renc->setFragmentSamplerState(smp, 0u);
+                                if (fast_half_read) {
+                                    renc->setFragmentBytes(&rd_params, sizeof(rd_params), 0u);
+                                    renc->setFragmentTexture(src_2d, 0u);
+                                } else {
+                                    renc->setVertexBytes(&params, sizeof(params), 0u);
+                                    if (blit_mode == 0u) {
+                                        renc->setFragmentBytes(&params, sizeof(params), 0u);
+                                        renc->setFragmentSamplerState(smp, 0u);
+                                    }
+                                    renc->setFragmentTexture(src_2d, 0u);
                                 }
-                                renc->setFragmentTexture(src_2d, 0u);
                                 renc->setViewport(MTL::Viewport{
                                     plan.dst_min_x,
                                     plan.scaled_dst_metal_y,
@@ -5705,9 +5892,15 @@ void engBlitFramebufferCB(void* user,
                                     static_cast<NS::UInteger>(sx1 - sx0),
                                     static_cast<NS::UInteger>(sy1 - sy0)
                                 });
-                                mglEncoderShadowDrawPrimitives(
-                                    &bshadow, 4u /* MTLPrimitiveTypeTriangleStrip */,
-                                    0u, 4u, 1u, 0u);
+                                if (fast_half_read) {
+                                    mglEncoderShadowDrawPrimitives(
+                                        &bshadow, 3u /* MTLPrimitiveTypeTriangle */,
+                                        0u, 3u, 1u, 0u);
+                                } else {
+                                    mglEncoderShadowDrawPrimitives(
+                                        &bshadow, 4u /* MTLPrimitiveTypeTriangleStrip */,
+                                        0u, 4u, 1u, 0u);
+                                }
                                 renc->endEncoding();
                             }
                         }
@@ -7293,6 +7486,7 @@ void mglRenderEngineInitLocked(mgl::Renderer& renderer) {
     cfg.executor_hooks.begin_compute_pass = &engBeginComputePass;
     cfg.executor_hooks.begin_blit_pass = &engBeginBlitPass;
     cfg.executor_hooks.end_pass = &engEndPass;
+    cfg.executor_hooks.resolve_render_pass_stores = &engResolveRenderPassStores;
     cfg.executor_hooks.emit_barrier = &engEmitBarrier;
     cfg.executor_hooks.dispatch_compute_blocks = &engDispatchComputeBlocks;
     cfg.executor_hooks.dispatch_compute_indirect = &engDispatchComputeIndirect;
