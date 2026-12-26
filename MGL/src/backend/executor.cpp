@@ -172,13 +172,58 @@ struct MGLExecutor {
         uint64_t cb_gen = 0u;
         MGLTimelineValue tl = 0u;
     };
+    static constexpr size_t kInlineReadRanges = 8u;
+    struct SmallReadRangeList {
+        BufferReadRange inline_buf[kInlineReadRanges];
+        uint32_t inline_count = 0u;
+        std::vector<BufferReadRange> overflow;
+
+        size_t size() const noexcept {
+            return overflow.empty() ? inline_count : overflow.size();
+        }
+        bool empty() const noexcept {
+            return overflow.empty() ? (inline_count == 0u) : overflow.empty();
+        }
+        BufferReadRange& operator[](size_t i) noexcept {
+            return overflow.empty() ? inline_buf[i] : overflow[i];
+        }
+        const BufferReadRange& operator[](size_t i) const noexcept {
+            return overflow.empty() ? inline_buf[i] : overflow[i];
+        }
+        void push_back(const BufferReadRange& r) {
+            if (overflow.empty()) {
+                if (inline_count < kInlineReadRanges) {
+                    inline_buf[inline_count++] = r;
+                    return;
+                }
+                overflow.reserve(kInlineReadRanges * 2u);
+                overflow.insert(overflow.end(), inline_buf, inline_buf + inline_count);
+            }
+            overflow.push_back(r);
+        }
+        void resize(size_t n) {
+            if (overflow.empty()) {
+                inline_count = static_cast<uint32_t>(n);
+                return;
+            }
+            if (n <= kInlineReadRanges) {
+                for (size_t i = 0u; i < n; ++i) {
+                    inline_buf[i] = overflow[i];
+                }
+                overflow.clear();
+                inline_count = static_cast<uint32_t>(n);
+                return;
+            }
+            overflow.resize(n);
+        }
+    };
     struct BufferGpuState {
         uint64_t touched_cb_gen = 0u;
         uint64_t write_cb_gen = 0u;
         MGLTimelineValue last_write_tl = 0u;
         uint64_t whole_read_cb_gen = 0u;
         MGLTimelineValue last_whole_read_tl = 0u;
-        std::vector<BufferReadRange> read_ranges;
+        SmallReadRangeList read_ranges;
     };
     static constexpr size_t kMaxBufferReadRanges = 64u;
     std::unordered_map<const void*, BufferGpuState> buf_gpu_state;
@@ -186,18 +231,31 @@ struct MGLExecutor {
     uint64_t active_cb_gen = 0u;
     uint64_t bindless_cb_gen = 0u;
     MGLTimelineValue last_bindless_tl = 0u;
+    MGLTimelineValue cached_completed_tl = 0u;
+    const void* last_touched_buf = nullptr;
+    BufferGpuState* last_touched_state = nullptr;
 
     MGLTimelineValue currentCompletedTimeline() const {
         return timeline ? mglTimelineCompletedValue(timeline) : 0u;
     }
 
+    MGLTimelineValue refreshCompletedTimeline() {
+        cached_completed_tl = timeline ? mglTimelineCompletedValue(timeline) : 0u;
+        return cached_completed_tl;
+    }
+
     BufferGpuState& touchBufferState(const void* buf) {
-        BufferGpuState& st = buf_gpu_state[buf];
-        if (st.touched_cb_gen != active_cb_gen) {
-            st.touched_cb_gen = active_cb_gen;
+        BufferGpuState* st_ptr = (buf == last_touched_buf) ? last_touched_state : nullptr;
+        if (!st_ptr) {
+            st_ptr = &buf_gpu_state[buf];
+            last_touched_buf = buf;
+            last_touched_state = st_ptr;
+        }
+        if (st_ptr->touched_cb_gen != active_cb_gen) {
+            st_ptr->touched_cb_gen = active_cb_gen;
             cb_touched_bufs.push_back(buf);
         }
-        return st;
+        return *st_ptr;
     }
 
     void noteBufferGpuWrite(const void* buf) {
@@ -216,10 +274,35 @@ struct MGLExecutor {
         if (!buf || end <= begin) return;
         BufferGpuState& st = touchBufferState(buf);
         if (st.whole_read_cb_gen == active_cb_gen) return;
-        const MGLTimelineValue completed_tl = currentCompletedTimeline();
+        const size_t n = st.read_ranges.size();
+        if (n > 0u) {
+            BufferReadRange& last = st.read_ranges[n - 1u];
+            if (last.cb_gen == active_cb_gen) {
+                if (begin >= last.begin && end <= last.end) return;
+                if (begin <= last.end && last.begin <= end) {
+                    last.begin = std::min(last.begin, begin);
+                    last.end = std::max(last.end, end);
+                    return;
+                }
+            }
+        }
+        if (n < kInlineReadRanges) {
+            for (size_t i = 0u; i < n; ++i) {
+                BufferReadRange& r = st.read_ranges[i];
+                if (r.cb_gen == active_cb_gen &&
+                    begin <= r.end && r.begin <= end) {
+                    r.begin = std::min(r.begin, begin);
+                    r.end = std::max(r.end, end);
+                    return;
+                }
+            }
+            st.read_ranges.push_back(BufferReadRange{begin, end, active_cb_gen, 0u});
+            return;
+        }
+        const MGLTimelineValue completed_tl = cached_completed_tl;
         size_t write_idx = 0u;
         bool merged = false;
-        for (size_t i = 0u; i < st.read_ranges.size(); ++i) {
+        for (size_t i = 0u; i < n; ++i) {
             BufferReadRange& r = st.read_ranges[i];
             if (r.cb_gen != active_cb_gen && r.tl <= completed_tl) {
                 continue;
@@ -264,7 +347,9 @@ struct MGLExecutor {
             st.last_whole_read_tl > completed_tl) {
             return true;
         }
-        for (const BufferReadRange& r : st.read_ranges) {
+        const size_t n = st.read_ranges.size();
+        for (size_t i = 0u; i < n; ++i) {
+            const BufferReadRange& r = st.read_ranges[i];
             if (r.cb_gen != active_cb_gen && r.tl <= completed_tl) continue;
             if (begin < r.end && r.begin < end) return true;
         }
@@ -275,12 +360,15 @@ struct MGLExecutor {
         active_cb_gen++;
         if (active_cb_gen == 0u) active_cb_gen = 1u;
         cb_touched_bufs.clear();
+        last_touched_buf = nullptr;
+        last_touched_state = nullptr;
+        const MGLTimelineValue completed_tl = refreshCompletedTimeline();
         if (buf_gpu_state.size() > 1024u) {
-            const MGLTimelineValue completed_tl = currentCompletedTimeline();
             for (auto it = buf_gpu_state.begin(); it != buf_gpu_state.end(); ) {
                 BufferGpuState& st = it->second;
                 size_t w = 0u;
-                for (size_t i = 0u; i < st.read_ranges.size(); ++i) {
+                const size_t n = st.read_ranges.size();
+                for (size_t i = 0u; i < n; ++i) {
                     if (st.read_ranges[i].tl > completed_tl) {
                         st.read_ranges[w++] = st.read_ranges[i];
                     }
@@ -317,7 +405,9 @@ struct MGLExecutor {
                 st.last_whole_read_tl = std::max(st.last_whole_read_tl, commit_tl);
                 st.whole_read_cb_gen = 0u;
             }
-            for (BufferReadRange& r : st.read_ranges) {
+            const size_t n = st.read_ranges.size();
+            for (size_t i = 0u; i < n; ++i) {
+                BufferReadRange& r = st.read_ranges[i];
                 if (r.cb_gen == active_cb_gen) {
                     r.tl = std::max(r.tl, commit_tl);
                     r.cb_gen = 0u;
@@ -326,6 +416,8 @@ struct MGLExecutor {
             st.touched_cb_gen = 0u;
         }
         cb_touched_bufs.clear();
+        last_touched_buf = nullptr;
+        last_touched_state = nullptr;
     }
 
     void noteCommonStageBuffers(const MGLLoweredOp& op,
@@ -529,10 +621,15 @@ struct MGLExecutor {
         uint64_t first_vert = 0u;
         uint64_t vert_count = 0u;
         if (need_vertex_range) {
-            const MGLTimelineValue completed_tl = currentCompletedTimeline();
+            MGLTimelineValue completed_tl = cached_completed_tl;
             const MGLBackendResource* ibo_res =
                 (ibo_rid != MGL_RESOURCE_ID_INVALID) ? mglResourceTableGet(resources, ibo_rid) : nullptr;
-            if (ibo_res && !ibo_res->pin_shared && !isBufferWriteBusy(ibo_mtl, completed_tl)) {
+            bool write_busy = isBufferWriteBusy(ibo_mtl, completed_tl);
+            if (write_busy && !isBufferWriteBusy(ibo_mtl, std::numeric_limits<MGLTimelineValue>::max())) {
+                completed_tl = refreshCompletedTimeline();
+                write_busy = isBufferWriteBusy(ibo_mtl, completed_tl);
+            }
+            if (ibo_res && !ibo_res->pin_shared && !write_busy) {
                 uint32_t mn = 0u, mx = 0u;
                 if (hooks.query_index_range(hooks.user, ibo_mtl, idx_bytes, index_offset,
                                             index_count, restart_enabled, restart_index,
@@ -579,13 +676,26 @@ struct MGLExecutor {
         if (cp->dst_offset > std::numeric_limits<uint64_t>::max() - cp->size) {
             return false;
         }
-        const MGLTimelineValue completed_tl = currentCompletedTimeline();
-        if (src_obj && isBufferWriteBusy(src_obj, completed_tl)) return false;
-        if (isBufferWriteBusy(dst_obj, completed_tl)) return false;
-        if (isBufferReadRangeBusy(dst_obj, cp->dst_offset, cp->dst_offset + cp->size,
-                                  completed_tl)) {
-            return false;
+        MGLTimelineValue completed_tl = cached_completed_tl;
+        bool busy = (src_obj && isBufferWriteBusy(src_obj, completed_tl)) ||
+                    isBufferWriteBusy(dst_obj, completed_tl) ||
+                    isBufferReadRangeBusy(dst_obj, cp->dst_offset, cp->dst_offset + cp->size,
+                                          completed_tl);
+        if (busy) {
+            const MGLTimelineValue max_tl = std::numeric_limits<MGLTimelineValue>::max();
+            const bool active_busy =
+                (src_obj && isBufferWriteBusy(src_obj, max_tl)) ||
+                isBufferWriteBusy(dst_obj, max_tl) ||
+                isBufferReadRangeBusy(dst_obj, cp->dst_offset, cp->dst_offset + cp->size, max_tl);
+            if (!active_busy) {
+                completed_tl = refreshCompletedTimeline();
+                busy = (src_obj && isBufferWriteBusy(src_obj, completed_tl)) ||
+                       isBufferWriteBusy(dst_obj, completed_tl) ||
+                       isBufferReadRangeBusy(dst_obj, cp->dst_offset, cp->dst_offset + cp->size,
+                                             completed_tl);
+            }
         }
+        if (busy) return false;
         if (!hooks.uma_cpu_copy_buffer(hooks.user, src_obj, cp->src_offset,
                                        dst_obj, cp->dst_offset, cp->size)) {
             return false;
@@ -3447,6 +3557,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                               const void* block_store) {
     if (!exec || (!packets && packet_count > 0)) return -1;
 
+    exec->refreshCompletedTimeline();
     exec->hoisted_skip.assign(packet_count, 0u);
     MGLLoweredOpList op_list;
     for (uint32_t p = 0; p < packet_count; ++p) {

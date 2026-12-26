@@ -1240,6 +1240,41 @@ static void test_index_range_skip_when_whole_read(void) {
     assert(st.blit_copies == 1u);
     mglExecutorEndCommandBuffer(exec);
 
+    /* 3. SmallReadRangeList inline -> overflow transition (>12 disjoint ranges)
+     *    + O(1) contained/adjacent merge preserves UMA zero-blit disjoint copy. */
+    int vbo2_tag = 5;
+    MGLResourceId vbo2_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &vbo2_tag, 4096, false);
+    store.vtx.bindings[0].buffer_id = vbo2_id;
+    cp.dst = vbo2_id;
+    copy_pkt.u.copy_buf.dst = vbo2_id;
+    st.uma_copies = 0u;
+    st.blit_copies = 0u;
+    st.return_valid = true;
+    mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+    for (uint32_t i = 0u; i < 14u; ++i) {
+        draw_pkt.u.indexed.base_vertex = (int32_t)(i * 16u);
+        st.mn = 0u;
+        st.mx = 1u;
+        assert(mglExecutorExecutePackets(exec, &draw_pkt, 1, payload, sizeof(payload),
+                                         idx_range_block_lookup, &store) == 0);
+    }
+    /* Disjoint copy at offset 3584 (outside all 14 ranges [0..223]*16) -> UMA. */
+    cp.dst_offset = 3584u;
+    cp.size = 64u;
+    memcpy(payload, &cp, sizeof(cp));
+    assert(mglExecutorExecutePackets(exec, &copy_pkt, 1, payload, sizeof(payload),
+                                     idx_range_block_lookup, &store) == 0);
+    assert(st.uma_copies == 1u);
+    assert(st.blit_copies == 0u);
+    /* Overlapping copy at offset 16 (inside range i=1? actually i=0 covers [0..32)) -> blit. */
+    cp.dst_offset = 16u;
+    cp.size = 16u;
+    memcpy(payload, &cp, sizeof(cp));
+    assert(mglExecutorExecutePackets(exec, &copy_pkt, 1, payload, sizeof(payload),
+                                     idx_range_block_lookup, &store) == 0);
+    assert(st.blit_copies == 1u);
+    mglExecutorEndCommandBuffer(exec);
+
     mglExecutorDestroy(exec);
     mglHazardTrackerDestroy(ht);
     mglResourceTableDestroy(rt);

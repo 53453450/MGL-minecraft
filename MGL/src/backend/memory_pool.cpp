@@ -51,6 +51,7 @@ struct UploadRing {
     uint8_t *cpu = nullptr;
     uint64_t cap = 0;
     uint64_t alloc_cursor = 0;   /* monotonic logical byte cursor */
+    std::atomic<uint64_t> alloc_cursor_atomic{0u};
     uint64_t reclaim_cursor = 0; /* monotonic GPU-reclaimed byte cursor */
     uint64_t last_fenced_cursor = 0;
     std::deque<RingFence> fences;
@@ -91,6 +92,7 @@ bool allocFromRingLocked(UploadRing& r,
             r.alloc_cursor + (phys_start - phys_head) + alloc_size;
         if (new_cursor - r.reclaim_cursor <= r.cap) {
             r.alloc_cursor = new_cursor;
+            r.alloc_cursor_atomic.store(r.alloc_cursor, std::memory_order_release);
             if (out_offset) *out_offset = phys_start;
             return true;
         }
@@ -108,6 +110,7 @@ bool allocFromRingLocked(UploadRing& r,
             r.last_fenced_cursor = r.reclaim_cursor;
         }
         r.alloc_cursor += alloc_size;
+        r.alloc_cursor_atomic.store(r.alloc_cursor, std::memory_order_release);
         if (out_offset) *out_offset = 0;
         if (out_wraps) (*out_wraps)++;
         return true;
@@ -115,6 +118,7 @@ bool allocFromRingLocked(UploadRing& r,
     const uint64_t new_cursor = r.alloc_cursor + wrap_pad + alloc_size;
     if (new_cursor - r.reclaim_cursor <= r.cap) {
         r.alloc_cursor = new_cursor;
+        r.alloc_cursor_atomic.store(r.alloc_cursor, std::memory_order_release);
         if (out_offset) *out_offset = 0;
         if (out_wraps) (*out_wraps)++;
         return true;
@@ -319,8 +323,7 @@ bool mglMemoryPoolAllocUpload(MGLMemoryPool* pool,
 
 uint64_t mglMemoryPoolGetUploadCursor(const MGLMemoryPool* pool) {
     if (!pool) return 0u;
-    std::lock_guard<std::mutex> lock(pool->mutex);
-    return pool->main_ring.alloc_cursor;
+    return pool->main_ring.alloc_cursor_atomic.load(std::memory_order_acquire);
 }
 
 void mglMemoryPoolMarkRingFenceAt(MGLMemoryPool* pool,

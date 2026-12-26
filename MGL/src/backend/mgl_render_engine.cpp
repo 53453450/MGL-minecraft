@@ -132,6 +132,7 @@ struct EngineIndexRangeCache {
     };
 
     std::mutex mutex;
+    std::atomic<uint64_t> epoch{1u};
     std::list<Entry> entries;
     std::unordered_map<Key, std::list<Entry>::iterator, KeyHash> by_key;
     std::unordered_map<const void*, std::vector<Key>> by_buf;
@@ -396,6 +397,7 @@ struct EngineIndexRangeCache {
             }
         }
         by_buf.erase(bit);
+        epoch.fetch_add(1u, std::memory_order_release);
     }
 
     void clear() {
@@ -403,6 +405,7 @@ struct EngineIndexRangeCache {
         by_key.clear();
         by_buf.clear();
         entries.clear();
+        epoch.fetch_add(1u, std::memory_order_release);
     }
 };
 
@@ -612,6 +615,11 @@ static void* engTextureBackingBuffer(void* /*user*/, const void* tex_mtl) {
         static_cast<const MTL::Texture*>(tex_mtl)->buffer());
 }
 
+static bool engEncoderLabelsEnabled() {
+    static const bool enabled = envFlagTrueDefault("MGL_ENCODER_LABELS", true);
+    return enabled;
+}
+
 static bool engQueryIndexRange(void* /*user*/,
                                const void* ibo_mtl,
                                uint32_t index_bytes,
@@ -621,10 +629,65 @@ static bool engQueryIndexRange(void* /*user*/,
                                uint32_t restart_index,
                                uint32_t* out_min_index,
                                uint32_t* out_max_index) {
-    return engIndexRangeCache().query(ibo_mtl, index_bytes, index_offset,
-                                      index_count, restart_enabled,
-                                      restart_index, out_min_index,
-                                      out_max_index);
+    if (!ibo_mtl || index_count == 0u || !out_min_index || !out_max_index) return false;
+    EngineIndexRangeCache& cache = engIndexRangeCache();
+    struct FastIdxCacheSlot {
+        const void* ibo_mtl = nullptr;
+        uint64_t index_offset = 0u;
+        uint64_t epoch = 0u;
+        uint32_t index_count = 0u;
+        uint32_t restart_index = 0u;
+        uint32_t min_idx = 0u;
+        uint32_t max_idx = 0u;
+        uint8_t index_bytes = 0u;
+        uint8_t restart_enabled = 0u;
+        uint8_t found = 0u;
+    };
+    static constexpr size_t kFastIdxSlots = 64u;
+    thread_local FastIdxCacheSlot tl_fast[kFastIdxSlots];
+    const uint32_t eff_restart = restart_enabled ? restart_index : 0u;
+    const uint8_t eff_rst_en = restart_enabled ? 1u : 0u;
+    const uint64_t cur_epoch = cache.epoch.load(std::memory_order_acquire);
+    const size_t slot_idx =
+        ((reinterpret_cast<uintptr_t>(ibo_mtl) >> 4) ^
+         (index_offset * 0x9e3779b1u) ^
+         (static_cast<uint64_t>(index_count) * 0x85ebca77u)) &
+        (kFastIdxSlots - 1u);
+    FastIdxCacheSlot& slot = tl_fast[slot_idx];
+    if (slot.epoch == cur_epoch &&
+        slot.ibo_mtl == ibo_mtl &&
+        slot.index_offset == index_offset &&
+        slot.index_count == index_count &&
+        slot.index_bytes == static_cast<uint8_t>(index_bytes) &&
+        slot.restart_enabled == eff_rst_en &&
+        slot.restart_index == eff_restart) {
+        if (slot.found) {
+            *out_min_index = slot.min_idx;
+            *out_max_index = slot.max_idx;
+            return true;
+        }
+        return false;
+    }
+    uint32_t mn = 0u, mx = 0u;
+    const bool ok = cache.query(ibo_mtl, index_bytes, index_offset,
+                                index_count, restart_enabled,
+                                restart_index, &mn, &mx);
+    if (ok && cache.epoch.load(std::memory_order_acquire) == cur_epoch) {
+        slot.ibo_mtl = ibo_mtl;
+        slot.index_offset = index_offset;
+        slot.epoch = cur_epoch;
+        slot.index_count = index_count;
+        slot.restart_index = eff_restart;
+        slot.min_idx = mn;
+        slot.max_idx = mx;
+        slot.index_bytes = static_cast<uint8_t>(index_bytes);
+        slot.restart_enabled = eff_rst_en;
+        slot.found = 1u;
+    }
+    if (!ok) return false;
+    *out_min_index = mn;
+    *out_max_index = mx;
+    return true;
 }
 
 static void engInvalidateIndexRange(void* /*user*/, const void* buf_mtl) {
@@ -1510,6 +1573,7 @@ EngineUploadRingRegistry& engUploadRingRegistry() {
 
 std::atomic<uint64_t> g_last_committed_tl{0u};
 std::atomic<uint64_t> g_last_submitted_seq{0u};
+std::atomic<uint64_t> g_upload_ring_cursor{0u};
 std::atomic<uint64_t> g_commit_epoch{1u};
 std::atomic<uint64_t> g_upload_slice_cache_epoch{1u};
 std::atomic<uint64_t> g_gpu_time_us{0u};
@@ -3110,11 +3174,6 @@ static uint32_t engLayeredLengthForTexture(MTL::Texture* tex, uint32_t level = 0
     if (tex->textureType() == MTL::TextureTypeCube) n = 6u;
     else if (tex->textureType() == MTL::TextureTypeCubeArray) n *= 6u;
     return n > 0u ? n : 1u;
-}
-
-static bool engEncoderLabelsEnabled() {
-    static const bool enabled = envFlagTrueDefault("MGL_ENCODER_LABELS", true);
-    return enabled;
 }
 
 void* engBeginRenderPassFB(void* user,
@@ -5465,6 +5524,9 @@ void engBlitFramebufferCB(void* user,
                                                             : 1u;
                                 MTL::BlitCommandEncoder* benc = cb->blitCommandEncoder();
                                 if (benc) {
+                                    if (engEncoderLabelsEnabled()) {
+                                        benc->setLabel(NS::String::string("MGL BlitFB copy", NS::UTF8StringEncoding));
+                                    }
                                     for (uint32_t p = 0u; p < planes; ++p) {
                                         benc->copyFromTexture(
                                             c_src, src_slice + p, src_level,
@@ -5531,6 +5593,9 @@ void engBlitFramebufferCB(void* user,
                         const int64_t sy0 = plan.src_metal_y + (dy0 - plan.dst_metal_y);
                         MTL::BlitCommandEncoder* benc = cb->blitCommandEncoder();
                         if (benc) {
+                            if (engEncoderLabelsEnabled()) {
+                                benc->setLabel(NS::String::string("MGL BlitFB copy", NS::UTF8StringEncoding));
+                            }
                             benc->copyFromTexture(
                                 eff_src, eff_slice, eff_level,
                                 MTL::Origin::Make(sx0, sy0, eff_dp),
@@ -5611,6 +5676,13 @@ void engBlitFramebufferCB(void* user,
                             MTL::RenderCommandEncoder* renc = cb->renderCommandEncoder(rp);
                             rp->release();
                             if (renc) {
+                                if (engEncoderLabelsEnabled()) {
+                                    char lbl[64];
+                                    std::snprintf(lbl, sizeof(lbl), "MGL BlitFB %ux%u%s",
+                                                  dst_w, dst_h,
+                                                  dst_is_default ? " toDefault" : "");
+                                    renc->setLabel(NS::String::string(lbl, NS::UTF8StringEncoding));
+                                }
                                 MGLEncoderShadow bshadow{};
                                 mglEncoderShadowReset(&bshadow, renc);
                                 mglEncoderShadowSetPSO(&bshadow, pso);
@@ -5751,7 +5823,12 @@ void engBlitFramebufferCB(void* user,
                     }
                     MTL::RenderCommandEncoder* enc = cb->renderCommandEncoder(rp);
                     rp->release();
-                    if (enc) enc->endEncoding();
+                    if (enc) {
+                        if (engEncoderLabelsEnabled()) {
+                            enc->setLabel(NS::String::string("MGL BlitFB ds", NS::UTF8StringEncoding));
+                        }
+                        enc->endEncoding();
+                    }
                 }
                 if (full_same) return;
                 eff_src = tmp_resolved;
@@ -5818,6 +5895,9 @@ void engBlitFramebufferCB(void* user,
                     const uint32_t planes = emul_ms_both ? ssub.samples : 1u;
                     MTL::BlitCommandEncoder* benc = cb->blitCommandEncoder();
                     if (benc) {
+                        if (engEncoderLabelsEnabled()) {
+                            benc->setLabel(NS::String::string("MGL BlitFB copy", NS::UTF8StringEncoding));
+                        }
                         for (uint32_t p = 0u; p < planes; ++p) {
                             benc->copyFromTexture(
                                 eff_src, eff_slice + p, eff_level,
@@ -5895,6 +5975,9 @@ void engBlitFramebufferCB(void* user,
                                     MTL::RenderCommandEncoder* renc = cb->renderCommandEncoder(rp);
                                     rp->release();
                                     if (renc) {
+                                        if (engEncoderLabelsEnabled()) {
+                                            renc->setLabel(NS::String::string("MGL BlitFB ds", NS::UTF8StringEncoding));
+                                        }
                                         MGLEncoderShadow bshadow{};
                                         mglEncoderShadowReset(&bshadow, renc);
                                         mglEncoderShadowSetPSO(&bshadow, pso);
@@ -7243,6 +7326,7 @@ void mglRenderEngineShutdownLocked(mgl::Renderer& renderer) {
     g_upload_slice_cache_epoch.fetch_add(1u, std::memory_order_acq_rel);
     g_last_committed_tl.store(0u, std::memory_order_release);
     g_last_submitted_seq.store(0u, std::memory_order_release);
+    g_upload_ring_cursor.store(0u, std::memory_order_release);
     engDeferredRetireQueue().clear();
     engPendingOverflowRetireQueue().clear();
     engQueryPool().clear();
@@ -7446,15 +7530,7 @@ void mglRenderGetUploadWatermarks(uint64_t* out_ring_cursor,
     if (out_overflow_token) *out_overflow_token = 0u;
 #ifndef MGL_PLATFORM_SHELL_SMOKE
     if (out_ring_cursor) {
-        mgl::Renderer& r = mgl::renderer();
-        MGLMemoryPool* pool = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(r.mutex);
-            pool = r.runtime ? mglRuntimeMemoryPool(r.runtime) : nullptr;
-        }
-        if (pool) {
-            *out_ring_cursor = mglMemoryPoolGetUploadCursor(pool);
-        }
+        *out_ring_cursor = g_upload_ring_cursor.load(std::memory_order_acquire);
     }
     if (out_overflow_token) {
         *out_overflow_token = engPendingOverflowRetireQueue().currentToken();
@@ -8284,6 +8360,10 @@ bool mglRenderAllocUploadSliceEx(uint32_t size,
     if (!mglMemoryPoolAllocUploadEx(pool, size, align ? align : 16u, cur_tl,
                                     /*retire_overflow_on_pool=*/false, &slice)) {
         return false;
+    }
+    if (!slice.is_overflow) {
+        g_upload_ring_cursor.store(mglMemoryPoolGetUploadCursor(pool),
+                                   std::memory_order_release);
     }
     if (!slice.mtl_buffer || !slice.cpu_ptr || slice.offset > UINT32_MAX) {
         if (slice.is_overflow && slice.mtl_buffer) {
