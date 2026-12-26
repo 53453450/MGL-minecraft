@@ -46,7 +46,7 @@ static llvm::Value *emitSamplerReduction(
         ? cg.b->CreateSelect(slotInBounds, rawSlotIndex, cg.b->getInt32(0))
         : rawSlotIndex;
     llvm::Value *table = cg.b->CreateBitCast(
-        cg.resources.samplerWrapPtr, i32->getPointerTo(1));
+        cg.resources.samplerWrapPtr, i32->getPointerTo(2));
     llvm::Value *slotBase = cg.b->CreateMul(slotIndex, cg.b->getInt32(13));
     auto tableWord = [&](uint32_t word) {
         return cg.b->CreateAlignedLoad(

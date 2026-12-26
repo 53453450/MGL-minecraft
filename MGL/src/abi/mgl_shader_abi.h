@@ -100,10 +100,13 @@ typedef struct GLMContextRec_t *GLMContext;
  *   25 - Wave 2B audit fixes: GS stream > 0 gl_PointSize store, declaration-
  *        order xfb_buffer/stream defaults, block-level & comma-declarator
  *        xfb_offset propagation.
+ *   26 - Wave 4 GPU pass: promote engine constant buffers (point_size_params,
+ *        draw_params, sampler_wrap) to addrspace(2) with air-buffer-no-alias
+ *        and !invariant.load, plus attrs on lod_bias/fragcoord_params.
  */
 /* Plain integer (no u suffix): the pipeline archive key stringizes this macro,
  * and a suffix would end up inside the file name. */
-#define MGL_AIR_CODEGEN_EPOCH 25
+#define MGL_AIR_CODEGEN_EPOCH 26
 
 #ifdef __cplusplus
 extern "C" {

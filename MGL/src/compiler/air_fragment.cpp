@@ -1030,7 +1030,7 @@ llvm::Value *assembleReturn(Codegen &cg) {
                 llvm::Value *psVal = shaderPS;
                 if (cg.pointSizeParams) {
                     llvm::Value *p = cg.b->CreateBitCast(
-                        cg.pointSizeParams, f32->getPointerTo(1));
+                        cg.pointSizeParams, f32->getPointerTo(2));
                     llvm::Value *statePS = cg.b->CreateAlignedLoad(
                         f32, p, llvm::Align(4));
                     llvm::Value *enF = cg.b->CreateAlignedLoad(

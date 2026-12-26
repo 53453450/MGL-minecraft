@@ -1188,9 +1188,9 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         paramTys.push_back(llvm::Type::getInt32Ty(ctx)); /* base_instance */
         paramTys.push_back(llvm::Type::getInt32Ty(ctx)); /* vertex_id */
         if (needsDrawParams)
-            paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
+            paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(2));
         if (usesPointSizeParams)
-            paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
+            paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(2));
     }
     else if (isGS) {
         /* AIR 2.9 Mesh Shader GS: threadgroup_position_in_grid (uint3) +
@@ -1271,7 +1271,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         paramTys.push_back(llvm::FixedVectorType::get(
             llvm::Type::getInt32Ty(ctx), 3));
     if (needsSamplerWrapBuf)
-        paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(1));
+        paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(2));
     if (needsLodBias) {
         lodBiasArgIdx = (uint32_t)paramTys.size();
         paramTys.push_back(llvm::Type::getInt8Ty(ctx)->getPointerTo(2));
@@ -1978,7 +1978,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
             llvm::Value *dp = fn->getArg(argSlot++);
             llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
             llvm::Value *drawPtr = cg.b->CreateBitCast(
-                dp, i32->getPointerTo(1));
+                dp, i32->getPointerTo(2));
             cg.drawId = cg.b->CreateAlignedLoad(i32, drawPtr, llvm::Align(4));
             llvm::Value *bvPtr = cg.b->CreateGEP(i32, drawPtr, cg.b->getInt32(1));
             cg.baseVertex =

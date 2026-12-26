@@ -586,7 +586,8 @@ static void attachAirMemoryMetadata(llvm::Module &module) {
  * gates "air-buffer-no-alias": only read-only buffers may claim they do not
  * overlap another binding (see the note above). */
 static void airAddBufferParamAttrs(llvm::Function *fn, unsigned idx,
-                                   uint64_t size, bool constantAS) {
+                                   uint64_t size, bool constantAS,
+                                   uint64_t alignBytes = 16u) {
     if (!fn || idx >= fn->arg_size()) return;
     if (!fn->getArg(idx)->getType()->isPointerTy()) return;
     llvm::LLVMContext &ctx = fn->getContext();
@@ -594,7 +595,8 @@ static void airAddBufferParamAttrs(llvm::Function *fn, unsigned idx,
         fn->addParamAttr(
             idx, llvm::Attribute::getWithDereferenceableBytes(ctx, size));
     }
-    fn->addParamAttr(idx, llvm::Attribute::getWithAlignment(ctx, llvm::Align(16)));
+    fn->addParamAttr(
+        idx, llvm::Attribute::getWithAlignment(ctx, llvm::Align(alignBytes)));
     if (constantAS) {
         fn->addParamAttr(idx, llvm::Attribute::get(ctx, "air-buffer-no-alias"));
     }
@@ -2053,9 +2055,11 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
         }
         if (needParamsBuffer) {
             llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
+            const unsigned fragParamsArg = mArgSlot++;
+            airAddBufferParamAttrs(fn, fragParamsArg, 0u, true, 4u);
             argNodes.push_back(llvm::MDNode::get(ctx, {
                 llvm::ConstantAsMetadata::get(
-                    llvm::ConstantInt::get(i32, mArgSlot++)),
+                    llvm::ConstantInt::get(i32, fragParamsArg)),
                 llvm::MDString::get(ctx, "air.buffer"),
                 llvm::MDString::get(ctx, "air.location_index"),
                 llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
@@ -2562,11 +2566,13 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             llvm::MDString::get(ctx, "vid")}));
         if (needsDrawParams) {
             llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
+            const unsigned drawParamsArg =
+                (unsigned)paramTys.size() - 1u - psTail - wrapTail -
+                lodBiasTail - sparseTail - bindlessTail - smpTableTail;
+            airAddBufferParamAttrs(fn, drawParamsArg, 8u, true, 4u);
             argNodes.push_back(llvm::MDNode::get(ctx, {
-                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                    i32, (unsigned)paramTys.size() - 1u - psTail - wrapTail -
-                             lodBiasTail - sparseTail - bindlessTail -
-                             smpTableTail)),
+                llvm::ConstantAsMetadata::get(
+                    llvm::ConstantInt::get(i32, drawParamsArg)),
                 llvm::MDString::get(ctx, "air.buffer"),
                 llvm::MDString::get(ctx, "air.location_index"),
                 llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
@@ -2574,7 +2580,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
                 llvm::MDString::get(ctx, "air.read"),
                 llvm::MDString::get(ctx, "air.address_space"),
-                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
+                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 2)),
                 llvm::MDString::get(ctx, "air.arg_type_size"),
                 llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 8)),
                 llvm::MDString::get(ctx, "air.arg_type_align_size"),
@@ -2586,11 +2592,13 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
         }
         if (usesPointSizeParams) {
             llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
+            const unsigned psParamsArg =
+                (unsigned)paramTys.size() - 1u - wrapTail - lodBiasTail -
+                sparseTail - bindlessTail - smpTableTail;
+            airAddBufferParamAttrs(fn, psParamsArg, 8u, true, 4u);
             argNodes.push_back(llvm::MDNode::get(ctx, {
-                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                    i32, (unsigned)paramTys.size() - 1u - wrapTail -
-                             lodBiasTail - sparseTail - bindlessTail -
-                             smpTableTail)),
+                llvm::ConstantAsMetadata::get(
+                    llvm::ConstantInt::get(i32, psParamsArg)),
                 llvm::MDString::get(ctx, "air.buffer"),
                 llvm::MDString::get(ctx, "air.location_index"),
                 llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
@@ -2598,7 +2606,7 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                 llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
                 llvm::MDString::get(ctx, "air.read"),
                 llvm::MDString::get(ctx, "air.address_space"),
-                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
+                llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 2)),
                 llvm::MDString::get(ctx, "air.arg_type_size"),
                 llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 8)),
                 llvm::MDString::get(ctx, "air.arg_type_align_size"),
@@ -2615,10 +2623,15 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
         const unsigned sparseTail = needsSparseResidency ? 1u : 0u;
         const unsigned bindlessTail = needsBindlessHeap ? 1u : 0u;
         const unsigned smpTableTail = useSamplerArgBuf ? 1u : 0u;
+        const unsigned wrapArg =
+            (unsigned)paramTys.size() - 1u - lodBiasTail - sparseTail -
+            bindlessTail - smpTableTail;
+        const uint32_t wrapBytes =
+            static_cast<uint32_t>(MGL_SAMPLER_WRAP_SLOT_COUNT) * 13u * 4u;
+        airAddBufferParamAttrs(fn, wrapArg, wrapBytes, true, 4u);
         argNodes.push_back(llvm::MDNode::get(ctx, {
-            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                i32, (unsigned)paramTys.size() - 1u - lodBiasTail - sparseTail -
-                         bindlessTail - smpTableTail)),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, wrapArg)),
             llvm::MDString::get(ctx, "air.buffer"),
             llvm::MDString::get(ctx, "air.location_index"),
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
@@ -2626,9 +2639,13 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
             llvm::MDString::get(ctx, "air.read"),
             llvm::MDString::get(ctx, "air.address_space"),
-            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 1)),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 2)),
+            llvm::MDString::get(ctx, "air.arg_type_size"),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, wrapBytes)),
+            llvm::MDString::get(ctx, "air.arg_type_align_size"),
+            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(i32, 4)),
             llvm::MDString::get(ctx, "air.arg_type_name"),
-            llvm::MDString::get(ctx, "device uchar*"),
+            llvm::MDString::get(ctx, "uint"),
             llvm::MDString::get(ctx, "air.arg_name"),
             llvm::MDString::get(ctx, "mgl_sampler_wrap")}));
     }
@@ -2637,12 +2654,15 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
         const uint32_t packBytes =
             (uint32_t)((kMGLLodBiasPackHeaderFloats + (uint32_t)TEXTURE_UNITS) *
                        sizeof(float));
+        const unsigned lodBiasArg =
+            (unsigned)paramTys.size() - 1u -
+            (needsSparseResidency ? 1u : 0u) -
+            (needsBindlessHeap ? 1u : 0u) -
+            (useSamplerArgBuf ? 1u : 0u);
+        airAddBufferParamAttrs(fn, lodBiasArg, packBytes, true, 4u);
         argNodes.push_back(llvm::MDNode::get(ctx, {
-            llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
-                i32, (unsigned)paramTys.size() - 1u -
-                         (needsSparseResidency ? 1u : 0u) -
-                         (needsBindlessHeap ? 1u : 0u) -
-                         (useSamplerArgBuf ? 1u : 0u))),
+            llvm::ConstantAsMetadata::get(
+                llvm::ConstantInt::get(i32, lodBiasArg)),
             llvm::MDString::get(ctx, "air.buffer"),
             llvm::MDString::get(ctx, "air.location_index"),
             llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(

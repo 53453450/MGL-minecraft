@@ -3106,4 +3106,22 @@ TEST(Metallib, GsStream1StoresPointSize) {
     EXPECT_NE(ir.find("7.000000e+00"), std::string::npos) << ir;
 }
 
+TEST(Metallib, EngineConstantBuffersUseAddrspace2AndInvariantLoad) {
+    static const char *kVS =
+        "#version 460 core\n"
+        "layout(location=0) in vec3 pos;\n"
+        "void main() {\n"
+        "    gl_Position = vec4(pos, 1.0);\n"
+        "}\n";
+    CompileResult r = compile(kVS, MGL_STAGE_VERTEX);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_NE(ir.find("mgl_point_size_params"), std::string::npos) << ir;
+    EXPECT_NE(ir.find("air-buffer-no-alias"), std::string::npos) << ir;
+    EXPECT_NE(ir.find("addrspace(2)"), std::string::npos) << ir;
+    EXPECT_NE(ir.find("!invariant.load"), std::string::npos) << ir;
+    EXPECT_EQ(ir.find("ptr addrspace(1)"), std::string::npos) << ir;
+}
+
 }  // namespace

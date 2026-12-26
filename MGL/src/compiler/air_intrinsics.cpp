@@ -77,7 +77,7 @@ static llvm::Value *emitIntegerGather2D(
             ? metalSlotDyn
             : (llvm::Value *)cg.b->getInt32(metalSlot);
         llvm::Value *base = cg.b->CreateBitCast(
-            cg.resources.samplerWrapPtr, i32->getPointerTo(1));
+            cg.resources.samplerWrapPtr, i32->getPointerTo(2));
         llvm::Value *slotWords = cg.b->CreateMul(idx, cg.b->getInt32(13));
         wrapS = cg.b->CreateAlignedLoad(
             i32, cg.b->CreateGEP(i32, base, slotWords), llvm::Align(4));
@@ -239,7 +239,7 @@ static llvm::Value *emitIntegerSample2D(
         ? cg.b->CreateSelect(inBounds, rawIdx, cg.b->getInt32(0))
         : rawIdx;
     llvm::Value *base = cg.b->CreateBitCast(
-        cg.resources.samplerWrapPtr, i32->getPointerTo(1));
+        cg.resources.samplerWrapPtr, i32->getPointerTo(2));
     llvm::Value *slotWords = cg.b->CreateMul(idx, cg.b->getInt32(13));
     llvm::Value *wrapS = cg.b->CreateAlignedLoad(
         i32, cg.b->CreateGEP(i32, base, slotWords), llvm::Align(4));
