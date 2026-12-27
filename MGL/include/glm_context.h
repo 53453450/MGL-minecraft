@@ -419,6 +419,7 @@ typedef struct GLMContextRec_t {
     bool     fe_res_had_wrap_vs;
     bool     fe_res_had_wrap_fs;
     bool     fe_res_uses_arena;
+    bool     fe_res_uses_plain_uniforms;
     bool     fe_res_has_sparse;
     bool     fe_res_has_coherent_mapped;
     uint8_t  fe_lod_bias_mask;

@@ -1447,7 +1447,8 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
              ctx->fe_synced_res_prog == (void *)mono_prog &&
              ctx->fe_synced_res_pipe == (void *)res_pipe &&
              ctx->fe_synced_res_gen == cur_res_gen &&
-             ctx->fe_synced_res_uni_epoch == cur_uni_epoch &&
+             (!ctx->fe_res_uses_plain_uniforms ||
+              ctx->fe_synced_res_uni_epoch == cur_uni_epoch) &&
              ctx->fe_synced_res_rt_epoch == cur_rt_epoch &&
              (!ctx->fe_res_builtin_mask ||
               ctx->fe_synced_res_builtin_epoch == ctx->builtin_uniform_state_epoch) &&
@@ -1468,6 +1469,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         bool used_reflected_tex = false;
         bool used_reflected_buf = false;
         bool res_uses_arena = false;
+        bool res_uses_plain_uniforms = false;
         uint8_t res_builtin_mask = 0u;
         bool res_has_sparse = false;
         bool res_has_coherent_mapped = false;
@@ -1711,6 +1713,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     const MGLBufferPlanEntry *ent = &splan->entries[pi];
                     if (ent->flags & MGL_BP_FLAG_STRUCT_PACKED) {
                         res_uses_arena = true;
+                        res_uses_plain_uniforms = true;
                         const uint32_t struct_size = ent->struct_size;
                         if (struct_size == 0u || !ent->struct_members) continue;
                         res_builtin_mask |= ent->builtin_state_mask;
@@ -1873,6 +1876,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     uint32_t cap = 0u;
                     uint8_t akind = 0u;
                     if (rtype == _UNIFORM_CONSTANT_RES) {
+                        res_uses_plain_uniforms = true;
                         btgt_arr = sp_prog->plain_uniform_buffers;
                         cap = MAX_PLAIN_UNIFORM_LOCATIONS;
                         akind = 0u;
@@ -2391,6 +2395,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         ctx->fe_res_builtin_mask = res_builtin_mask;
         ctx->fe_synced_res_builtin_epoch = ctx->builtin_uniform_state_epoch;
         ctx->fe_res_uses_arena = res_uses_arena;
+        ctx->fe_res_uses_plain_uniforms = res_uses_plain_uniforms;
         ctx->fe_res_has_sparse = res_has_sparse;
         ctx->fe_res_has_coherent_mapped = res_has_coherent_mapped;
         ctx->fe_synced_res_fbo_gen = cur_res_fbo_gen;
