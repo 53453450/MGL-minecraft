@@ -2558,6 +2558,25 @@ static GLboolean mglReadBindlessHandleUniform(Program *ptr, GLint location, GLui
     return GL_TRUE;
 }
 
+GLuint mglGetUniformLocationComponentCount(GLMContext ctx, GLuint program,
+                                           GLint location, GLboolean allow_sampler)
+{
+    if (!ctx || isProgram(ctx, program) == GL_FALSE) {
+        return 0;
+    }
+    Program *ptr = mglUniformGetNamedProgram(ctx, program, __FUNCTION__);
+    if (!ptr || !ptr->link_success) {
+        return 0;
+    }
+    if (allow_sampler && mglFindSamplerUniformResource(ptr, location, NULL, NULL)) {
+        return 1;
+    }
+    uint32_t bits[16];
+    GLboolean is_float = GL_TRUE;
+    GLboolean is_double = GL_FALSE;
+    return mglReadPlainUniform(ptr, location, bits, &is_float, &is_double, NULL);
+}
+
 void mglGetUniformi64vARB(GLMContext ctx, GLuint program, GLint location, GLint64 *params)
 {
     if (!ctx) {

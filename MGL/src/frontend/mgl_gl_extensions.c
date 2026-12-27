@@ -7490,41 +7490,46 @@ static bool mglQueryRaisedError(GLMContext ctx, GLuint raises_before)
 	return (ctx->errors.error_raises) != raises_before;
 }
 
+extern GLuint mglGetUniformLocationComponentCount(GLMContext ctx, GLuint program,
+                                                  GLint location, GLboolean allow_sampler);
+
 void mglGetnUniformdv(GLMContext ctx, GLuint program, GLint location, GLsizei bufSize, GLdouble *params)
 {
-	GLfloat tmp[16];
-	GLsizei i;
+	GLdouble tmp[16];
+	GLuint comps;
+	memset(tmp, 0, sizeof(tmp));
 	if (bufSize < 0) {
 		ERROR_RETURN(GL_INVALID_VALUE);
 		return;
 	}
-	if (!params)
-		return;
-	if ((GLsizei)sizeof(tmp) > bufSize && bufSize < (GLsizei)sizeof(GLdouble)) {
-		ERROR_RETURN(GL_INVALID_OPERATION);
-		return;
-	}
 	{
 		GLuint queued = (ctx->errors.error_raises);
-		mglGetUniformfv(ctx, program, location, tmp);
+		mglGetUniformdv(ctx, program, location, tmp);
 		if (mglQueryRaisedError(ctx, queued))
 			return;
 	}
-	for (i = 0; i < 16 && (GLsizei)((i + 1) * (GLint)sizeof(GLdouble)) <= bufSize; i++)
-		params[i] = (GLdouble)tmp[i];
+	comps = mglGetUniformLocationComponentCount(ctx, program, location, GL_FALSE);
+	if (comps == 0) {
+		ERROR_RETURN(GL_INVALID_OPERATION);
+		return;
+	}
+	if (comps > 16u)
+		comps = 16u;
+	if ((uint64_t)bufSize < (uint64_t)comps * sizeof(tmp[0])) {
+		ERROR_RETURN(GL_INVALID_OPERATION);
+		return;
+	}
+	if (params)
+		memcpy(params, tmp, (size_t)comps * sizeof(tmp[0]));
 }
 
 void mglGetnUniformfv(GLMContext ctx, GLuint program, GLint location, GLsizei bufSize, GLfloat *params)
 {
 	GLfloat tmp[16];
+	GLuint comps;
+	memset(tmp, 0, sizeof(tmp));
 	if (bufSize < 0) {
 		ERROR_RETURN(GL_INVALID_VALUE);
-		return;
-	}
-	if (!params)
-		return;
-	if (bufSize < (GLsizei)sizeof(GLfloat)) {
-		ERROR_RETURN(GL_INVALID_OPERATION);
 		return;
 	}
 	{
@@ -7533,25 +7538,28 @@ void mglGetnUniformfv(GLMContext ctx, GLuint program, GLint location, GLsizei bu
 		if (mglQueryRaisedError(ctx, queued))
 			return;
 	}
-	{
-		GLsizei n = bufSize / (GLsizei)sizeof(GLfloat);
-		if (n > 16)
-			n = 16;
-		memcpy(params, tmp, (size_t)n * sizeof(GLfloat));
+	comps = mglGetUniformLocationComponentCount(ctx, program, location, GL_TRUE);
+	if (comps == 0) {
+		ERROR_RETURN(GL_INVALID_OPERATION);
+		return;
 	}
+	if (comps > 16u)
+		comps = 16u;
+	if ((uint64_t)bufSize < (uint64_t)comps * sizeof(tmp[0])) {
+		ERROR_RETURN(GL_INVALID_OPERATION);
+		return;
+	}
+	if (params)
+		memcpy(params, tmp, (size_t)comps * sizeof(tmp[0]));
 }
 
 void mglGetnUniformiv(GLMContext ctx, GLuint program, GLint location, GLsizei bufSize, GLint *params)
 {
 	GLint tmp[16];
+	GLuint comps;
+	memset(tmp, 0, sizeof(tmp));
 	if (bufSize < 0) {
 		ERROR_RETURN(GL_INVALID_VALUE);
-		return;
-	}
-	if (!params)
-		return;
-	if (bufSize < (GLsizei)sizeof(GLint)) {
-		ERROR_RETURN(GL_INVALID_OPERATION);
 		return;
 	}
 	{
@@ -7560,25 +7568,28 @@ void mglGetnUniformiv(GLMContext ctx, GLuint program, GLint location, GLsizei bu
 		if (mglQueryRaisedError(ctx, queued))
 			return;
 	}
-	{
-		GLsizei n = bufSize / (GLsizei)sizeof(GLint);
-		if (n > 16)
-			n = 16;
-		memcpy(params, tmp, (size_t)n * sizeof(GLint));
+	comps = mglGetUniformLocationComponentCount(ctx, program, location, GL_TRUE);
+	if (comps == 0) {
+		ERROR_RETURN(GL_INVALID_OPERATION);
+		return;
 	}
+	if (comps > 16u)
+		comps = 16u;
+	if ((uint64_t)bufSize < (uint64_t)comps * sizeof(tmp[0])) {
+		ERROR_RETURN(GL_INVALID_OPERATION);
+		return;
+	}
+	if (params)
+		memcpy(params, tmp, (size_t)comps * sizeof(tmp[0]));
 }
 
 void mglGetnUniformuiv(GLMContext ctx, GLuint program, GLint location, GLsizei bufSize, GLuint *params)
 {
 	GLuint tmp[16];
+	GLuint comps;
+	memset(tmp, 0, sizeof(tmp));
 	if (bufSize < 0) {
 		ERROR_RETURN(GL_INVALID_VALUE);
-		return;
-	}
-	if (!params)
-		return;
-	if (bufSize < (GLsizei)sizeof(GLuint)) {
-		ERROR_RETURN(GL_INVALID_OPERATION);
 		return;
 	}
 	{
@@ -7587,26 +7598,28 @@ void mglGetnUniformuiv(GLMContext ctx, GLuint program, GLint location, GLsizei b
 		if (mglQueryRaisedError(ctx, queued))
 			return;
 	}
-	{
-		GLsizei n = bufSize / (GLsizei)sizeof(GLuint);
-		if (n > 16)
-			n = 16;
-		memcpy(params, tmp, (size_t)n * sizeof(GLuint));
+	comps = mglGetUniformLocationComponentCount(ctx, program, location, GL_FALSE);
+	if (comps == 0) {
+		ERROR_RETURN(GL_INVALID_OPERATION);
+		return;
 	}
+	if (comps > 16u)
+		comps = 16u;
+	if ((uint64_t)bufSize < (uint64_t)comps * sizeof(tmp[0])) {
+		ERROR_RETURN(GL_INVALID_OPERATION);
+		return;
+	}
+	if (params)
+		memcpy(params, tmp, (size_t)comps * sizeof(tmp[0]));
 }
 
 void mglGetnUniformi64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei bufSize, GLint64 *params)
 {
-	GLint64 tmp[4];
+	GLint64 tmp[8];
+	GLuint comps;
 	memset(tmp, 0, sizeof(tmp));
 	if (bufSize < 0) {
 		ERROR_RETURN(GL_INVALID_VALUE);
-		return;
-	}
-	if (!params)
-		return;
-	if (bufSize < (GLsizei)sizeof(GLint64)) {
-		ERROR_RETURN(GL_INVALID_OPERATION);
 		return;
 	}
 	{
@@ -7615,26 +7628,28 @@ void mglGetnUniformi64vARB(GLMContext ctx, GLuint program, GLint location, GLsiz
 		if (mglQueryRaisedError(ctx, queued))
 			return;
 	}
-	{
-		GLsizei n = bufSize / (GLsizei)sizeof(GLint64);
-		if (n > 4)
-			n = 4;
-		memcpy(params, tmp, (size_t)n * sizeof(GLint64));
+	comps = mglGetUniformLocationComponentCount(ctx, program, location, GL_FALSE);
+	if (comps == 0) {
+		ERROR_RETURN(GL_INVALID_OPERATION);
+		return;
 	}
+	if (comps > 8u)
+		comps = 8u;
+	if ((uint64_t)bufSize < (uint64_t)comps * sizeof(tmp[0])) {
+		ERROR_RETURN(GL_INVALID_OPERATION);
+		return;
+	}
+	if (params)
+		memcpy(params, tmp, (size_t)comps * sizeof(tmp[0]));
 }
 
 void mglGetnUniformui64vARB(GLMContext ctx, GLuint program, GLint location, GLsizei bufSize, GLuint64 *params)
 {
-	GLuint64 tmp[4];
+	GLuint64 tmp[8];
+	GLuint comps;
 	memset(tmp, 0, sizeof(tmp));
 	if (bufSize < 0) {
 		ERROR_RETURN(GL_INVALID_VALUE);
-		return;
-	}
-	if (!params)
-		return;
-	if (bufSize < (GLsizei)sizeof(GLuint64)) {
-		ERROR_RETURN(GL_INVALID_OPERATION);
 		return;
 	}
 	{
@@ -7643,12 +7658,19 @@ void mglGetnUniformui64vARB(GLMContext ctx, GLuint program, GLint location, GLsi
 		if (mglQueryRaisedError(ctx, queued))
 			return;
 	}
-	{
-		GLsizei n = bufSize / (GLsizei)sizeof(GLuint64);
-		if (n > 4)
-			n = 4;
-		memcpy(params, tmp, (size_t)n * sizeof(GLuint64));
+	comps = mglGetUniformLocationComponentCount(ctx, program, location, GL_TRUE);
+	if (comps == 0) {
+		ERROR_RETURN(GL_INVALID_OPERATION);
+		return;
 	}
+	if (comps > 8u)
+		comps = 8u;
+	if ((uint64_t)bufSize < (uint64_t)comps * sizeof(tmp[0])) {
+		ERROR_RETURN(GL_INVALID_OPERATION);
+		return;
+	}
+	if (params)
+		memcpy(params, tmp, (size_t)comps * sizeof(tmp[0]));
 }
 
 GLboolean mglIsQuery(GLMContext ctx, GLuint id)

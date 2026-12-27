@@ -957,6 +957,14 @@ void mglGetTextureParameterIuiv(GLMContext ctx, GLuint texture, GLenum pname, GL
     if (mglTextureParameterGetIuiv(&tex->params, pname, params))
         return;
 
+    if (pname == GL_TEXTURE_SWIZZLE_RGBA) {
+        params[0] = (GLuint)tex->params.swizzle_r;
+        params[1] = (GLuint)tex->params.swizzle_g;
+        params[2] = (GLuint)tex->params.swizzle_b;
+        params[3] = (GLuint)tex->params.swizzle_a;
+        return;
+    }
+
     GLint iparam = 0;
     if (mglTextureParameterGetiv(ctx, &tex->params, pname, &iparam)) {
         *params = (GLuint)iparam;
@@ -1075,6 +1083,14 @@ void mglGetTexParameterIuiv(GLMContext ctx, GLenum target, GLenum pname, GLuint 
 
     if (mglTextureParameterGetIuiv(&tex->params, pname, params))
         return;
+
+    if (pname == GL_TEXTURE_SWIZZLE_RGBA) {
+        params[0] = (GLuint)tex->params.swizzle_r;
+        params[1] = (GLuint)tex->params.swizzle_g;
+        params[2] = (GLuint)tex->params.swizzle_b;
+        params[3] = (GLuint)tex->params.swizzle_a;
+        return;
+    }
 
     GLint iparam = 0;
     if (mglTextureParameterGetiv(ctx, &tex->params, pname, &iparam)) {

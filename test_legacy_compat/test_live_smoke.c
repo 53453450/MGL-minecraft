@@ -3168,6 +3168,330 @@ static int test_dynamic_context_and_formats(void)
     return 0;
 }
 
+extern void glTexStorage1DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width);
+extern void glTexStorage2DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height);
+extern void glTexStorage3DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth);
+extern void glColorMaskIndexedEXT(GLuint index, GLboolean r, GLboolean g, GLboolean b, GLboolean a);
+static int test_newly_advertised_desktop_extensions(void)
+{
+    static const char *const kExpected[8] = {
+        "GL_EXT_texture_storage",
+        "GL_EXT_draw_buffers2",
+        "GL_KHR_robustness",
+        "GL_ARB_texture_border_clamp",
+        "GL_EXT_post_depth_coverage",
+        "GL_EXT_texture_compression_rgtc",
+        "GL_EXT_framebuffer_sRGB",
+        "GL_EXT_texture_swizzle",
+    };
+
+    /* 1. Verify extension advertisement and exact count. */
+    GLint num_ext = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &num_ext);
+    if (num_ext != 158) {
+        fprintf(stderr, "FAIL: expected GL_NUM_EXTENSIONS == 158, got %d\n", num_ext);
+        return 1;
+    }
+    int found[8] = {0};
+    for (GLint i = 0; i < num_ext; i++) {
+        const char *ext = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i);
+        if (!ext) continue;
+        for (int j = 0; j < 8; j++) {
+            if (strcmp(ext, kExpected[j]) == 0) {
+                found[j] = 1;
+            }
+        }
+    }
+    for (int j = 0; j < 8; j++) {
+        if (!found[j]) {
+            fprintf(stderr, "FAIL: missing advertised extension %s\n", kExpected[j]);
+            return 1;
+        }
+    }
+
+    while (glGetError() != GL_NO_ERROR) {}
+
+    /* 2. GL_EXT_texture_storage: glTexStorage{1,2,3}DEXT aliases. */
+    GLuint texs[3] = {0, 0, 0};
+    glGenTextures(3, texs);
+    glBindTexture(GL_TEXTURE_1D, texs[0]);
+    glTexStorage1DEXT(GL_TEXTURE_1D, 2, GL_RGBA8, 8);
+    GLint imm = 0;
+    glGetTexParameteriv(GL_TEXTURE_1D, GL_TEXTURE_IMMUTABLE_FORMAT, &imm);
+    if (imm != GL_TRUE || glGetError() != GL_NO_ERROR) {
+        fprintf(stderr, "FAIL: glTexStorage1DEXT immutable=%d\n", imm);
+        return 1;
+    }
+    glBindTexture(GL_TEXTURE_2D, texs[1]);
+    glTexStorage2DEXT(GL_TEXTURE_2D, 2, GL_RGBA8, 8, 8);
+    imm = 0;
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_IMMUTABLE_FORMAT, &imm);
+    if (imm != GL_TRUE || glGetError() != GL_NO_ERROR) {
+        fprintf(stderr, "FAIL: glTexStorage2DEXT immutable=%d\n", imm);
+        return 1;
+    }
+    glBindTexture(GL_TEXTURE_3D, texs[2]);
+    glTexStorage3DEXT(GL_TEXTURE_3D, 2, GL_RGBA8, 4, 4, 4);
+    imm = 0;
+    glGetTexParameteriv(GL_TEXTURE_3D, GL_TEXTURE_IMMUTABLE_FORMAT, &imm);
+    if (imm != GL_TRUE || glGetError() != GL_NO_ERROR) {
+        fprintf(stderr, "FAIL: glTexStorage3DEXT immutable=%d\n", imm);
+        return 1;
+    }
+
+    /* 3. GL_EXT_draw_buffers2: glColorMaskIndexedEXT alias. */
+    glColorMaskIndexedEXT(0, GL_TRUE, GL_FALSE, GL_TRUE, GL_FALSE);
+    GLboolean mask[4] = {0, 0, 0, 0};
+    glGetBooleani_v(GL_COLOR_WRITEMASK, 0, mask);
+    if (mask[0] != GL_TRUE || mask[1] != GL_FALSE ||
+        mask[2] != GL_TRUE || mask[3] != GL_FALSE ||
+        glGetError() != GL_NO_ERROR) {
+        fprintf(stderr, "FAIL: glColorMaskIndexedEXT mask=(%d,%d,%d,%d)\n",
+                mask[0], mask[1], mask[2], mask[3]);
+        return 1;
+    }
+    glColorMaskIndexedEXT(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+
+    /* 4. GL_KHR_robustness: reset status, queries, ReadnPixels, GetnUniform*. */
+    if (glGetGraphicsResetStatus() != GL_NO_ERROR) {
+        fprintf(stderr, "FAIL: glGetGraphicsResetStatus != GL_NO_ERROR\n");
+        return 1;
+    }
+    GLint strat = 0;
+    glGetIntegerv(GL_RESET_NOTIFICATION_STRATEGY, &strat);
+    if (strat != GL_NO_RESET_NOTIFICATION || glGetError() != GL_NO_ERROR) {
+        fprintf(stderr, "FAIL: GL_RESET_NOTIFICATION_STRATEGY got 0x%x\n", (unsigned)strat);
+        return 1;
+    }
+    GLboolean robust = GL_TRUE;
+    glGetBooleanv(GL_CONTEXT_ROBUST_ACCESS, &robust);
+    if (robust != GL_FALSE || glGetError() != GL_NO_ERROR) {
+        fprintf(stderr, "FAIL: GL_CONTEXT_ROBUST_ACCESS got %d\n", (int)robust);
+        return 1;
+    }
+    {
+        uint8_t px[8] = {0xAA, 0xAA, 0xAA, 0xAA, 0xCC, 0xCC, 0xCC, 0xCC};
+        glReadnPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, 4, px);
+        if (glGetError() != GL_NO_ERROR) {
+            fprintf(stderr, "FAIL: glReadnPixels valid bufSize=4 failed\n");
+            return 1;
+        }
+        uint8_t sent[4] = {0x5A, 0x5A, 0x5A, 0x5A};
+        glReadnPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, 3, sent);
+        if (glGetError() != GL_INVALID_OPERATION ||
+            sent[0] != 0x5A || sent[1] != 0x5A || sent[2] != 0x5A || sent[3] != 0x5A) {
+            fprintf(stderr, "FAIL: glReadnPixels bufSize=3 did not reject cleanly\n");
+            return 1;
+        }
+    }
+    {
+        static const char *vs_src =
+            "#version 450 core\n"
+            "void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n";
+        static const char *fs_src =
+            "#version 450 core\n"
+            "uniform vec4 uF;\n"
+            "uniform ivec3 uI;\n"
+            "uniform uvec4 uU;\n"
+            "uniform double uD;\n"
+            "out vec4 o;\n"
+            "void main() {\n"
+            "  o = uF + vec4(uI, 0.0) + vec4(uU) + vec4(float(uD));\n"
+            "}\n";
+        GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_src);
+        GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_src);
+        if (!vs || !fs) {
+            if (vs) glDeleteShader(vs);
+            if (fs) glDeleteShader(fs);
+            return 1;
+        }
+        GLuint prog = glCreateProgram();
+        glAttachShader(prog, vs);
+        glAttachShader(prog, fs);
+        glLinkProgram(prog);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        GLint ok = 0;
+        glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[1024];
+            glGetProgramInfoLog(prog, sizeof(log), NULL, log);
+            fprintf(stderr, "FAIL: robustness uniform program link: %s\n", log);
+            glDeleteProgram(prog);
+            return 1;
+        }
+        GLint locF = glGetUniformLocation(prog, "uF");
+        GLint locI = glGetUniformLocation(prog, "uI");
+        GLint locU = glGetUniformLocation(prog, "uU");
+        GLint locD = glGetUniformLocation(prog, "uD");
+        if (locF < 0 || locI < 0 || locU < 0 || locD < 0) {
+            fprintf(stderr, "FAIL: robustness uniform locations (%d,%d,%d,%d)\n",
+                    locF, locI, locU, locD);
+            glDeleteProgram(prog);
+            return 1;
+        }
+        const GLfloat valF[4] = {1.5f, -2.25f, 3.75f, 4.0f};
+        const GLint   valI[3] = {11, -22, 33};
+        const GLuint  valU[4] = {100u, 200u, 300u, 400u};
+        const GLdouble valD   = 123456789.125; /* requires >24-bit mantissa precision */
+        glUseProgram(prog);
+        glUniform4fv(locF, 1, valF);
+        glUniform3iv(locI, 1, valI);
+        glUniform4uiv(locU, 1, valU);
+        glUniform1d(locD, valD);
+        if (glGetError() != GL_NO_ERROR) {
+            fprintf(stderr, "FAIL: glUniform* setup failed\n");
+            glDeleteProgram(prog);
+            return 1;
+        }
+
+        GLfloat outF[6] = {9, 9, 9, 9, -77.0f, -77.0f};
+        glGetnUniformfv(prog, locF, (GLsizei)sizeof(outF), outF);
+        if (glGetError() != GL_NO_ERROR ||
+            memcmp(outF, valF, sizeof(valF)) != 0 ||
+            outF[4] != -77.0f || outF[5] != -77.0f) {
+            fprintf(stderr, "FAIL: glGetnUniformfv valid/sentinel check\n");
+            glDeleteProgram(prog);
+            return 1;
+        }
+        GLfloat badF[4] = {-1.0f, -2.0f, -3.0f, -4.0f};
+        glGetnUniformfv(prog, locF, 3 * (GLsizei)sizeof(GLfloat), badF);
+        if (glGetError() != GL_INVALID_OPERATION || badF[0] != -1.0f || badF[3] != -4.0f) {
+            fprintf(stderr, "FAIL: glGetnUniformfv short bufSize check\n");
+            glDeleteProgram(prog);
+            return 1;
+        }
+        glGetnUniformfv(prog, locF, 3 * (GLsizei)sizeof(GLfloat), NULL);
+        if (glGetError() != GL_INVALID_OPERATION) {
+            fprintf(stderr, "FAIL: glGetnUniformfv NULL params short bufSize check\n");
+            glDeleteProgram(prog);
+            return 1;
+        }
+
+        GLint outI[5] = {0, 0, 0, 0x5555, 0x5555};
+        glGetnUniformiv(prog, locI, (GLsizei)sizeof(outI), outI);
+        if (glGetError() != GL_NO_ERROR ||
+            memcmp(outI, valI, sizeof(valI)) != 0 ||
+            outI[3] != 0x5555 || outI[4] != 0x5555) {
+            fprintf(stderr, "FAIL: glGetnUniformiv valid/sentinel check\n");
+            glDeleteProgram(prog);
+            return 1;
+        }
+        GLint badI[3] = {7, 8, 9};
+        glGetnUniformiv(prog, locI, 2 * (GLsizei)sizeof(GLint), badI);
+        if (glGetError() != GL_INVALID_OPERATION || badI[0] != 7 || badI[2] != 9) {
+            fprintf(stderr, "FAIL: glGetnUniformiv short bufSize check\n");
+            glDeleteProgram(prog);
+            return 1;
+        }
+
+        GLuint outU[6] = {0, 0, 0, 0, 0xDEADBEEFu, 0xDEADBEEFu};
+        glGetnUniformuiv(prog, locU, (GLsizei)sizeof(outU), outU);
+        if (glGetError() != GL_NO_ERROR ||
+            memcmp(outU, valU, sizeof(valU)) != 0 ||
+            outU[4] != 0xDEADBEEFu || outU[5] != 0xDEADBEEFu) {
+            fprintf(stderr, "FAIL: glGetnUniformuiv valid/sentinel check\n");
+            glDeleteProgram(prog);
+            return 1;
+        }
+        GLuint badU[4] = {1u, 2u, 3u, 4u};
+        glGetnUniformuiv(prog, locU, 3 * (GLsizei)sizeof(GLuint), badU);
+        if (glGetError() != GL_INVALID_OPERATION || badU[0] != 1u || badU[3] != 4u) {
+            fprintf(stderr, "FAIL: glGetnUniformuiv short bufSize check\n");
+            glDeleteProgram(prog);
+            return 1;
+        }
+
+        GLdouble outD[3] = {0.0, -999.0, -999.0};
+        glGetnUniformdv(prog, locD, (GLsizei)sizeof(outD), outD);
+        if (glGetError() != GL_NO_ERROR ||
+            outD[0] != valD || outD[1] != -999.0 || outD[2] != -999.0) {
+            fprintf(stderr, "FAIL: glGetnUniformdv precision/sentinel check (got %.17g)\n", outD[0]);
+            glDeleteProgram(prog);
+            return 1;
+        }
+        GLdouble badD = -42.0;
+        glGetnUniformdv(prog, locD, 4, &badD);
+        if (glGetError() != GL_INVALID_OPERATION || badD != -42.0) {
+            fprintf(stderr, "FAIL: glGetnUniformdv short bufSize check\n");
+            glDeleteProgram(prog);
+            return 1;
+        }
+
+        glDeleteProgram(prog);
+    }
+
+    /* 5. GL_EXT_post_depth_coverage: GLSL extension directive + predefined macro. */
+    {
+        static const char *pdc_src =
+            "#version 450 core\n"
+            "#extension GL_EXT_post_depth_coverage : require\n"
+            "#ifndef GL_EXT_post_depth_coverage\n"
+            "#error missing macro\n"
+            "#endif\n"
+            "layout(post_depth_coverage) in;\n"
+            "out vec4 o;\n"
+            "void main(){ o = vec4(1.0); }\n";
+        GLuint pdc = compile_shader(GL_FRAGMENT_SHADER, pdc_src);
+        if (!pdc) {
+            fprintf(stderr, "FAIL: GL_EXT_post_depth_coverage shader compile\n");
+            return 1;
+        }
+        glDeleteShader(pdc);
+    }
+
+    /* 6. GL_ARB_texture_border_clamp & 7. GL_EXT_texture_swizzle. */
+    glBindTexture(GL_TEXTURE_2D, texs[1]);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+    const GLfloat border[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border);
+    GLint ws = 0, wt = 0;
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &ws);
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, &wt);
+    if (ws != GL_CLAMP_TO_BORDER || wt != GL_CLAMP_TO_BORDER || glGetError() != GL_NO_ERROR) {
+        fprintf(stderr, "FAIL: GL_ARB_texture_border_clamp wrap=(0x%x,0x%x)\n",
+                (unsigned)ws, (unsigned)wt);
+        return 1;
+    }
+
+    const GLint swz_in[4] = {GL_BLUE, GL_GREEN, GL_RED, GL_ONE};
+    GLint swz_out[4] = {0, 0, 0, 0};
+    glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, swz_in);
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, swz_out);
+    if (memcmp(swz_in, swz_out, sizeof(swz_in)) != 0 || glGetError() != GL_NO_ERROR) {
+        fprintf(stderr, "FAIL: GL_EXT_texture_swizzle mismatch\n");
+        return 1;
+    }
+
+    /* 8. GL_EXT_framebuffer_sRGB. */
+    glEnable(GL_FRAMEBUFFER_SRGB);
+    GLboolean srgb_on = glIsEnabled(GL_FRAMEBUFFER_SRGB);
+    glDisable(GL_FRAMEBUFFER_SRGB);
+    if (srgb_on != GL_TRUE || glGetError() != GL_NO_ERROR) {
+        fprintf(stderr, "FAIL: GL_EXT_framebuffer_sRGB enabled=%d\n", (int)srgb_on);
+        return 1;
+    }
+
+    /* 9. GL_EXT_texture_compression_rgtc. */
+    GLuint rgtc_tex = 0;
+    glGenTextures(1, &rgtc_tex);
+    glBindTexture(GL_TEXTURE_2D, rgtc_tex);
+    const uint8_t rgtc_block[8] = {0xFF, 0x00, 0, 0, 0, 0, 0, 0};
+    glCompressedTexImage2D(GL_TEXTURE_2D, 0, GL_COMPRESSED_RED_RGTC1,
+                           4, 4, 0, sizeof(rgtc_block), rgtc_block);
+    if (glGetError() != GL_NO_ERROR) {
+        fprintf(stderr, "FAIL: GL_EXT_texture_compression_rgtc upload failed\n");
+        glDeleteTextures(1, &rgtc_tex);
+        return 1;
+    }
+    glDeleteTextures(1, &rgtc_tex);
+    glDeleteTextures(3, texs);
+
+    printf("PASS: test_newly_advertised_desktop_extensions\n");
+    return 0;
+}
+
 int main(void)
 {
     setenv("MGL_PERF_SUMMARY", "1", 0);
@@ -3334,6 +3658,9 @@ int main(void)
         return 1;
     }
     if (test_hsr_identity_blend_a2c_and_live_air_pso() != 0) {
+        return 1;
+    }
+    if (test_newly_advertised_desktop_extensions() != 0) {
         return 1;
     }
 

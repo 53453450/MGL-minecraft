@@ -1571,6 +1571,7 @@ static const char *const kMglGLSLExtensionMacros[] = {
     "GL_ARB_uniform_buffer_object",
     "GL_ARB_vertex_attrib_64bit",
     "GL_ARB_viewport_array",
+    "GL_EXT_post_depth_coverage",
     "GL_EXT_shader_image_load_formatted",
     "GL_EXT_shader_integer_mix",
     "GL_EXT_texture_filter_minmax",

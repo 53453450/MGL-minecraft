@@ -156,6 +156,14 @@ const char *const kMglExtensions[MGL_NUM_EXTENSIONS] = {
     "GL_KHR_context_flush_control",
     "GL_KHR_no_error",
     "GL_AMD_shader_trinary_minmax",
+    "GL_EXT_texture_storage",
+    "GL_EXT_draw_buffers2",
+    "GL_KHR_robustness",
+    "GL_ARB_texture_border_clamp",
+    "GL_EXT_post_depth_coverage",
+    "GL_EXT_texture_compression_rgtc",
+    "GL_EXT_framebuffer_sRGB",
+    "GL_EXT_texture_swizzle",
 };
 static_assert((sizeof(kMglExtensions) / sizeof(kMglExtensions[0])) == MGL_NUM_EXTENSIONS,
               "MGL_NUM_EXTENSIONS must match kMglExtensions");

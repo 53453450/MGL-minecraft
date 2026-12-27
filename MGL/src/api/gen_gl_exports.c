@@ -3436,6 +3436,11 @@ void glGetIntegerIndexedvEXT(GLenum target, GLuint index, GLint *data)
     glGetIntegeri_v(target, index, data);
 }
 
+void glColorMaskIndexedEXT(GLuint index, GLboolean r, GLboolean g, GLboolean b, GLboolean a)
+{
+    glColorMaski(index, r, g, b, a);
+}
+
 void glBeginTransformFeedback(GLenum primitiveMode)
 {
     GLMContext ctx = GET_CONTEXT();
@@ -5335,6 +5340,21 @@ void glTexStorage3D(GLenum target, GLsizei levels, GLenum internalformat, GLsize
 {
     GLMContext ctx = GET_CONTEXT();
     ctx->dispatch.tex_storage3D(ctx, target, levels, internalformat, width, height, depth);
+}
+
+void glTexStorage1DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width)
+{
+    glTexStorage1D(target, levels, internalformat, width);
+}
+
+void glTexStorage2DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height)
+{
+    glTexStorage2D(target, levels, internalformat, width, height);
+}
+
+void glTexStorage3DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth)
+{
+    glTexStorage3D(target, levels, internalformat, width, height, depth);
 }
 
 void glDrawTransformFeedbackInstanced(GLenum mode, GLuint id, GLsizei instancecount)

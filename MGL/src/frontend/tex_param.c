@@ -1721,6 +1721,14 @@ void mglGetTexParameterfv(GLMContext ctx, GLenum target, GLenum pname, GLfloat *
         return;
     }
 
+    if (pname == GL_TEXTURE_SWIZZLE_RGBA) {
+        params[0] = (GLfloat)tex->params.swizzle_r;
+        params[1] = (GLfloat)tex->params.swizzle_g;
+        params[2] = (GLfloat)tex->params.swizzle_b;
+        params[3] = (GLfloat)tex->params.swizzle_a;
+        return;
+    }
+
     GLint iparam;
     iparam = 0;
 
@@ -1757,6 +1765,14 @@ void mglGetTexParameteriv(GLMContext ctx, GLenum target, GLenum pname, GLint *pa
     if (pname == GL_TEXTURE_BORDER_COLOR) {
         for (int i = 0; i < 4; i++)
             params[i] = (GLint)tex->params.border_color[i];
+        return;
+    }
+
+    if (pname == GL_TEXTURE_SWIZZLE_RGBA) {
+        params[0] = tex->params.swizzle_r;
+        params[1] = tex->params.swizzle_g;
+        params[2] = tex->params.swizzle_b;
+        params[3] = tex->params.swizzle_a;
         return;
     }
 

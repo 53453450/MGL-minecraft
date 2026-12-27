@@ -657,6 +657,21 @@ void glTexStorage3D(GLenum target, GLsizei levels, GLenum internalformat, GLsize
     ctx->dispatch.tex_storage3D(ctx, target, levels, internalformat, width, height, depth);
 }
 
+void glTexStorage1DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width)
+{
+    glTexStorage1D(target, levels, internalformat, width);
+}
+
+void glTexStorage2DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height)
+{
+    glTexStorage2D(target, levels, internalformat, width, height);
+}
+
+void glTexStorage3DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth)
+{
+    glTexStorage3D(target, levels, internalformat, width, height, depth);
+}
+
 void glGetInternalformativ(GLenum target, GLenum internalformat, GLenum pname, GLsizei count, GLint *params)
 {
     GLMContext ctx = GET_CONTEXT();

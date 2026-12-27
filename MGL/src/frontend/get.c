@@ -1253,6 +1253,11 @@ static bool mglGet(GLMContext ctx, GLenum pname, GLuint type, void *data)
         case GL_POINT_SPRITE_COORD_ORIGIN: RET_TYPE_VAR(type, point_sprite_coord_origin); break;
         case GL_PRIMITIVE_RESTART_FOR_PATCHES_SUPPORTED: RET_TYPE_VAR_DERIVED(GL_FALSE); break;
         case GL_RESET_NOTIFICATION_STRATEGY: RET_TYPE_VAR_DERIVED(GL_NO_RESET_NOTIFICATION); break;
+        case GL_CONTEXT_ROBUST_ACCESS:
+            RET_TYPE_VAR_DERIVED(((ctx->state.var.context_flags & GL_CONTEXT_FLAG_ROBUST_ACCESS_BIT) != 0u)
+                                     ? GL_TRUE
+                                     : GL_FALSE);
+            break;
         case GL_TRANSFORM_FEEDBACK_PAUSED:
             RET_TYPE_VAR_DERIVED((ctx->state.transform_feedback) && (ctx->state.transform_feedback)->paused);
             break;
