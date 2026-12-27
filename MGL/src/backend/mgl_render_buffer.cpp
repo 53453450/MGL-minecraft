@@ -653,11 +653,11 @@ namespace mgl {
 namespace {
 
 constexpr size_t kSharedPoolMinShift = 8;   /* 256 B */
-constexpr size_t kSharedPoolMaxShift = 18;  /* 256 KB */
+constexpr size_t kSharedPoolMaxShift = 21;  /* 2 MiB */
 constexpr size_t kSharedPoolBucketCount =
     (kSharedPoolMaxShift - kSharedPoolMinShift) + 1;
 constexpr size_t kSharedPoolCacheModes = 2; /* 0 = Default, 1 = WriteCombined */
-constexpr uint64_t kSharedPoolMaxBytes = 64ull << 20;
+constexpr uint64_t kSharedPoolMaxBytes = 128ull << 20;
 constexpr size_t kSharedPoolMaxPerBucket = 8192;
 
 struct PooledSharedBuffer {
@@ -1487,18 +1487,24 @@ int mglRenderSnapshotSharedDirtyBuffer(Buffer* buffer,
     } else {
         if (cpuData) {
             /* Non-gpu_write_target buffers always maintain an authoritative
-             * cached CPU shadow in buffer_data. Copy directly from cpuData
-             * instead of reading current->contents(), which may be
-             * WriteCombined (uncached NC memory on Apple Silicon) and also
-             * avoids a redundant double-memcpy on partial dirty ranges. */
-            memcpy(snapshotData, cpuData, snapshotLength);
-            cowBytes = snapshotLength;
+             * cached CPU shadow in buffer_data. Copy only the live GL size
+             * (plus <= 256 B alignment padding) instead of the page-rounded
+             * Metal allocation to avoid redundant CoW memcpy/memset traffic. */
+            const size_t liveLength = (buffer->size > 0)
+                ? std::min(snapshotLength, static_cast<size_t>(buffer->size))
+                : snapshotLength;
+            memcpy(snapshotData, cpuData, liveLength);
+            cowBytes = liveLength;
+            const size_t padEnd = std::min(metalLength, (liveLength + 255u) & ~255u);
+            if (padEnd > liveLength) {
+                memset(snapshotData + liveLength, 0, padEnd - liveLength);
+            }
         } else {
             memcpy(snapshotData, current->contents(), metalLength);
-        }
-        if (snapshotLength < metalLength) {
-            memset(snapshotData + snapshotLength, 0,
-                   metalLength - snapshotLength);
+            if (snapshotLength < metalLength) {
+                memset(snapshotData + snapshotLength, 0,
+                       metalLength - snapshotLength);
+            }
         }
     }
 

@@ -943,6 +943,8 @@ void bufferStorage(GLMContext ctx, Buffer *ptr, GLenum target, GLuint index, GLs
     ptr->mapped_length = 0;
     ptr->mapped_ptr = NULL;
     ptr->storage_flags = storage_flags;
+    ptr->subdata_window_gen = 0u;
+    ptr->subdata_window_end = 0;
     ptr->sparse_page_committed = NULL;
     ptr->sparse_page_count = 0u;
 
@@ -1856,6 +1858,8 @@ kern_return_t initBufferData(GLMContext ctx, Buffer *ptr, GLsizeiptr size, const
     }
 
     if (!uniform_data_unchanged) {
+        ptr->subdata_window_gen = 0u;
+        ptr->subdata_window_end = 0;
         if (ptr->pending_blit_write) {
             /* Orphan the old Metal buffer + resource_id via deferred
              * retirement instead of draining/splitting the active Command
@@ -2199,9 +2203,29 @@ static bool mglBufferSubDataViaCoW(GLMContext ctx,
         !mgl_range_ok_size_t(offset, size, ptr->data.buffer_size)) {
         return false;
     }
+    const uint64_t cur_gen = mglRenderCurrentBufferGeneration();
+    const bool is_medium_partial =
+        (ptr->size >= (GLsizeiptr)(16u * 1024u)) &&
+        (size <= ptr->size / 4) &&
+        (size <= (GLsizeiptr)(32u * 1024u * 1024u)) &&
+        !(ptr->target == GL_ELEMENT_ARRAY_BUFFER &&
+          mglRenderBufferOwnsCPUStorage(ptr) != 0);
+    const bool non_overlapping_window =
+        (offset > 0) &&
+        (cur_gen == ptr->subdata_window_gen) &&
+        (offset >= ptr->subdata_window_end);
+    if (is_medium_partial && non_overlapping_window) {
+        return false;
+    }
     mglRendererBufferSubData(ctx, ptr, (size_t)offset, (size_t)size, data);
     ptr->pending_blit_write = 0u;
     ptr->cpu_shadow_pending = GL_FALSE;
+    if (ptr->subdata_window_gen != cur_gen) {
+        ptr->subdata_window_gen = cur_gen;
+        ptr->subdata_window_end = offset + size;
+    } else if (offset + size > ptr->subdata_window_end) {
+        ptr->subdata_window_end = offset + size;
+    }
     mglBufferMarkWrite(ptr, kInitBufferSubData, offset, size, data, src_hash_for_meta);
     mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RESOURCES);
     return true;
@@ -2275,6 +2299,13 @@ static bool mglBufferSubDataViaBlit(GLMContext ctx,
         src_bytes += chunk;
         cur_off += chunk;
         remaining -= chunk;
+    }
+    const uint64_t cur_gen = mglRenderCurrentBufferGeneration();
+    if (ptr->subdata_window_gen != cur_gen) {
+        ptr->subdata_window_gen = cur_gen;
+        ptr->subdata_window_end = offset + size;
+    } else if (offset + size > ptr->subdata_window_end) {
+        ptr->subdata_window_end = offset + size;
     }
     mglBufferMarkWrite(ptr, kInitBufferSubData, offset, size, data, src_hash_for_meta);
     return true;

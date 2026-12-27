@@ -174,6 +174,11 @@ typedef struct Buffer_t {
     /* Set when a GPU-ordered v2 MGL_PKT_COPY_BUFFER upload is queued to this
      * buffer; cleared after encode-thread drain on respecify or readback. */
     uint8_t pending_blit_write;
+    /* Tracks the high-water byte offset of glBufferSubData writes within the
+     * current buffer generation so strictly forward non-overlapping updates
+     * on medium buffers can take the UMA copy-buffer path instead of full-buffer CoW. */
+    uint64_t subdata_window_gen;
+    GLintptr subdata_window_end;
 } Buffer;
 
 /* Dirty-bit bookkeeping for the buffer record, so the backend asks instead of
