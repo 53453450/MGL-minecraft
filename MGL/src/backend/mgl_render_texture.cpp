@@ -2332,6 +2332,13 @@ int mglRenderCopyMatchingTextureSubresourcesForCommandBufferOwner(MGLCommandBuff
         source->depth() != destination->depth()) {
         return -1;
     }
+    const uint32_t src_bpp = mglRenderMetalPixelFormatBytesPerPixel(
+        static_cast<uint32_t>(source->pixelFormat()));
+    const uint32_t dst_bpp = mglRenderMetalPixelFormatBytesPerPixel(
+        static_cast<uint32_t>(destination->pixelFormat()));
+    if (src_bpp == 0u || src_bpp != dst_bpp) {
+        return -1;
+    }
 
     NS::UInteger slice_count =
         std::min(source->arrayLength(), destination->arrayLength());

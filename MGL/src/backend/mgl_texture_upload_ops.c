@@ -1334,7 +1334,9 @@ void mglTextureReUploadArrayLevel(void *renderer, Texture *tex, void *texture,
 
                     uint64_t effectiveBytesPerImage = logicalBytesPerImage;
 
-                    if (mglTextureUploadNeedsSwizzleBake(tex)) {
+                    if (mglTextureUploadNeedsSwizzleBake(tex) &&
+                        mglRenderTextureSwizzleUsesUploadBake(
+                            (uint32_t)tex->internalformat, 1, pixelFormat) != 0) {
                         uint64_t swzBPR = 0;
                         uint64_t swzBPI = 0;
                         swizzledUploadData = mglCreateSwizzledUpload(
@@ -1569,13 +1571,71 @@ void mglTextureReUploadExisting(void *renderer, Texture *tex, void *texture,
 
             const void *srcData = (const void *)tex->faces[face].levels[level].data;
 
+            void *swizzledUploadData = NULL;
             void *expandedUploadData = NULL;
+
+            if (mglTextureUploadNeedsSwizzleBake(tex) &&
+                mglRenderTextureSwizzleUsesUploadBake(
+                    (uint32_t)tex->internalformat, 1, pixelFormat) != 0) {
+                if (!is3DReupload) {
+                    uint64_t swzBPR = 0;
+                    uint64_t swzBPI = 0;
+                    swizzledUploadData = mglCreateSwizzledUpload(
+                        tex, (const uint8_t *)srcData, lvlWidth,
+                        mglUpMax((uint64_t)lvlHeight, 1UL), bytesPerRow,
+                        &swzBPR, &swzBPI);
+                    if (swizzledUploadData) {
+                        srcData = swizzledUploadData;
+                        bytesPerRow = swzBPR;
+                        bytesPerImage = swzBPI;
+                        singleSliceBPI = swzBPI;
+                    }
+                } else {
+                    uint64_t texDepth = mglUpMax((uint64_t)lvlDepth, 1UL);
+                    uint64_t texHeight = mglUpMax((uint64_t)lvlHeight, 1UL);
+                    uint64_t swzBPR = 0;
+                    uint64_t swzBPI = 0;
+                    uint8_t *firstSlice = mglCreateSwizzledUpload(
+                        tex, (const uint8_t *)srcData, lvlWidth, texHeight,
+                        bytesPerRow, &swzBPR, &swzBPI);
+                    if (firstSlice) {
+                        uint64_t totalSize = swzBPI * texDepth;
+                        if (totalSize > 0 && totalSize <= (512 * 1024 * 1024)) {
+                            uint8_t *buf3d = (uint8_t *)malloc(totalSize);
+                            if (buf3d) {
+                                memcpy(buf3d, firstSlice, swzBPI);
+                                for (uint64_t z = 1; z < texDepth; z++) {
+                                    const uint8_t *sliceSrc =
+                                        (const uint8_t *)srcData + z * singleSliceBPI;
+                                    uint8_t *sliceDst = buf3d + z * swzBPI;
+                                    uint64_t curBPR = 0, curBPI = 0;
+                                    uint8_t *sliceSwz = mglCreateSwizzledUpload(
+                                        tex, sliceSrc, lvlWidth, texHeight,
+                                        bytesPerRow, &curBPR, &curBPI);
+                                    if (sliceSwz) {
+                                        memcpy(sliceDst, sliceSwz, curBPI <= swzBPI ? curBPI : swzBPI);
+                                        free(sliceSwz);
+                                    } else {
+                                        memset(sliceDst, 0, swzBPI);
+                                    }
+                                }
+                                swizzledUploadData = buf3d;
+                                srcData = swizzledUploadData;
+                                bytesPerRow = swzBPR;
+                                bytesPerImage = swzBPI;
+                                singleSliceBPI = swzBPI;
+                            }
+                        }
+                        free(firstSlice);
+                    }
+                }
+            }
 
             /* Channel expansion for 2D/non-3D only.  3D expansion would
 
              * require per-slice handling (see DIRTY_TEXTURE_DATA 3D path). */
 
-            if (!is3DReupload) {
+            if (!is3DReupload && !swizzledUploadData) {
 
                 if (!mglTextureUploadNeedsIntegerMultiChannelSwizzleBake(tex) &&
                     mglTextureInternalFormatNeedsRGBA8Expansion(tex->internalformat, pixelFormat)) {
@@ -1605,6 +1665,7 @@ void mglTextureReUploadExisting(void *renderer, Texture *tex, void *texture,
                         bytesPerRow = expandedBytesPerRow;
 
                         bytesPerImage = expandedBytesPerImage;
+                        singleSliceBPI = expandedBytesPerImage;
 
                     }
 
@@ -1638,6 +1699,7 @@ void mglTextureReUploadExisting(void *renderer, Texture *tex, void *texture,
                         bytesPerRow = expandedBytesPerRow;
 
                         bytesPerImage = expandedBytesPerImage;
+                        singleSliceBPI = expandedBytesPerImage;
 
                     }
 
@@ -1712,6 +1774,7 @@ void mglTextureReUploadExisting(void *renderer, Texture *tex, void *texture,
                     uploadDepth, level, face, 0);
             }
 
+            free(swizzledUploadData);
             mglUploadExpandScratchRelease(expandedUploadData);
 
             } /* end else (non-array) */
@@ -2143,8 +2206,9 @@ int mglTextureUploadDirty3DLevel(void *renderer, Texture *tex, void *texture,
                     uintptr_t addr = (uintptr_t)srcData;
 
                     uint8_t *swizzled3DUploadData = NULL;
-                    if (level == 0 && face == 0 &&
-                        mglTextureUploadNeedsSwizzleBake(tex)) {
+                    if (mglTextureUploadNeedsSwizzleBake(tex) &&
+                        mglRenderTextureSwizzleUsesUploadBake(
+                            (uint32_t)tex->internalformat, 1, pixelFormat) != 0) {
                         uint64_t texDepth = mglUpMax((uint64_t)depth, 1UL);
                         uint64_t texHeight = mglUpMax((uint64_t)height, 1UL);
                         uint64_t swzBPR = 0;
@@ -2554,7 +2618,9 @@ int mglTextureUploadDirtyNon3DLevel(void *renderer, Texture *tex, void *texture,
 
                             uint64_t effectiveBytesPerRow = bytesPerRow;
                             uint64_t effectiveBytesPerImage = bytesPerImage;
-                            if (mglTextureUploadNeedsSwizzleBake(tex)) {
+                            if (mglTextureUploadNeedsSwizzleBake(tex) &&
+                        mglRenderTextureSwizzleUsesUploadBake(
+                            (uint32_t)tex->internalformat, 1, pixelFormat) != 0) {
                                 uint64_t swzBPR = 0;
                                 uint64_t swzBPI = 0;
                                 swizzledUploadData =
@@ -2739,7 +2805,9 @@ int mglTextureUploadDirtyNon3DLevel(void *renderer, Texture *tex, void *texture,
                         void *swizzledUploadData = NULL;
                         void *expandedUploadData = NULL;
                         uintptr_t addr = (uintptr_t)srcData;
-                        if (level == 0 && face == 0 && mglTextureUploadNeedsSwizzleBake(tex)) {
+                        if (mglTextureUploadNeedsSwizzleBake(tex) &&
+                            mglRenderTextureSwizzleUsesUploadBake(
+                                (uint32_t)tex->internalformat, 1, pixelFormat) != 0) {
                             uint64_t swizzledBytesPerRow = 0;
                             uint64_t swizzledBytesPerImage = 0;
                             swizzledUploadData = mglCreateSwizzledUpload(tex,
@@ -3475,14 +3543,43 @@ int mglTextureSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
     if (mglTextureMtl(tex)) {
         void *dstTexture = mglTextureMtl(tex);
         uint32_t dstPixelFormat = mglPdTextureInfo(dstTexture).pixel_format;
-        int needsChannelExpand = mglTextureNeedsChannelExpansion(tex->internalformat, dstPixelFormat);
+        int needsSwizzleBake = 0;
+        int needsChannelExpand = 0;
         int needsRGBA8Expand = 0;
-        if (!needsChannelExpand) {
-            needsRGBA8Expand = mglTextureInternalFormatNeedsRGBA8Expansion(tex->internalformat, dstPixelFormat);
+        uint32_t rgbDst = 0u;
+        uint64_t dstBytesPerPixel = 4u;
+        if (!tex->is_render_target && mglTextureUploadNeedsSwizzleBake(tex)) {
+            if (mglRenderTextureSwizzleUsesUploadBake(
+                    (uint32_t)tex->internalformat, 1, dstPixelFormat) == 0) {
+                return 0;
+            }
+            dstBytesPerPixel = (uint64_t)mglRenderMetalPixelFormatBytesPerPixel(dstPixelFormat);
+            if (dstBytesPerPixel == 0u) {
+                return 0;
+            }
+            needsSwizzleBake = 1;
+        } else if (!tex->is_render_target) {
+            const uint32_t baseFmt = mtlPixelFormatForGLTex(tex);
+            const uint32_t singleFmt =
+                mglRenderSingleChannelSwizzleStoragePixelFormat((uint32_t)tex->internalformat);
+            if (mglTextureUploadNeedsSingleChannelSwizzle(tex) &&
+                singleFmt != 0u && dstPixelFormat != singleFmt) {
+                return 0;
+            }
+            if (!tex->params.swizzled && baseFmt != 0u && dstPixelFormat != baseFmt &&
+                ((singleFmt != 0u && dstPixelFormat == singleFmt) ||
+                 mglRenderTextureSwizzleUsesUploadBake(
+                     (uint32_t)tex->internalformat, 1, dstPixelFormat) != 0)) {
+                return 0;
+            }
         }
-        if (needsChannelExpand || needsRGBA8Expand) {
-            uint32_t rgbDst = 0u;
-            uint64_t dstBytesPerPixel = 4u;
+        if (!needsSwizzleBake) {
+            needsChannelExpand = mglTextureNeedsChannelExpansion(tex->internalformat, dstPixelFormat);
+            if (!needsChannelExpand) {
+                needsRGBA8Expand = mglTextureInternalFormatNeedsRGBA8Expansion(tex->internalformat, dstPixelFormat);
+            }
+        }
+        if (needsSwizzleBake || needsChannelExpand || needsRGBA8Expand) {
             if (needsChannelExpand &&
                 mglRenderRGBExpandParams(dstPixelFormat, NULL, &rgbDst,
                                          NULL)) {
@@ -3498,7 +3595,7 @@ int mglTextureSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
             if (cpuBytesPerPixel == 0u) {
                 cpuBytesPerPixel = (uint64_t)sizeForInternalFormat(tex->internalformat, 0, 0);
             }
-            if (cpuBytesPerPixel > 0u && cpuBytesPerPixel != dstBytesPerPixel) {
+            if (cpuBytesPerPixel > 0u && (needsSwizzleBake || cpuBytesPerPixel != dstBytesPerPixel)) {
                 uint64_t copyHeight = mglUpMax((uint64_t)height, 1UL);
                 uint64_t copyDepth = mglUpMax((uint64_t)depth, 1UL);
                 uint64_t dstRowBytes = (uint64_t)width * dstBytesPerPixel;
@@ -3527,31 +3624,44 @@ int mglTextureSubImage(void *renderer, GLMContext glm_ctx, Texture *tex,
                             }
                             const uint8_t *sliceSrc = sourceBase + sliceBaseOff;
                             uint64_t expandedBPR = 0, expandedBPI = 0;
-                            uint8_t *expanded = NULL;
-                            if (needsRGBA8Expand) {
-                                expanded = mglCreateRGBA8ExpandedUpload(tex,
-                                                                        sliceSrc,
-                                                                        width,
-                                                                        copyHeight,
-                                                                        src_pitch,
-                                                                        &expandedBPR,
-                                                                        &expandedBPI);
+                            if (needsSwizzleBake) {
+                                uint8_t *swizzled = mglCreateSwizzledUpload(
+                                    tex, sliceSrc, width, copyHeight,
+                                    src_pitch, &expandedBPR, &expandedBPI);
+                                if (!swizzled || expandedBPI != dstImageBytes) {
+                                    free(swizzled);
+                                    expandOK = false;
+                                    break;
+                                }
+                                memcpy(packedBytesPtr + (z * dstImageBytes), swizzled, expandedBPI);
+                                free(swizzled);
                             } else {
-                                expanded = mglCreateChannelExpandedUpload(tex,
-                                                                           dstPixelFormat,
-                                                                           sliceSrc,
-                                                                           width,
-                                                                           copyHeight,
-                                                                           src_pitch,
-                                                                           &expandedBPR,
-                                                                           &expandedBPI);
+                                uint8_t *expanded = NULL;
+                                if (needsRGBA8Expand) {
+                                    expanded = mglCreateRGBA8ExpandedUpload(tex,
+                                                                            sliceSrc,
+                                                                            width,
+                                                                            copyHeight,
+                                                                            src_pitch,
+                                                                            &expandedBPR,
+                                                                            &expandedBPI);
+                                } else {
+                                    expanded = mglCreateChannelExpandedUpload(tex,
+                                                                               dstPixelFormat,
+                                                                               sliceSrc,
+                                                                               width,
+                                                                               copyHeight,
+                                                                               src_pitch,
+                                                                               &expandedBPR,
+                                                                               &expandedBPI);
+                                }
+                                if (!expanded) {
+                                    expandOK = false;
+                                    break;
+                                }
+                                memcpy(packedBytesPtr + (z * dstImageBytes), expanded, expandedBPI);
+                                mglUploadExpandScratchRelease(expanded);
                             }
-                            if (!expanded) {
-                                expandOK = false;
-                                break;
-                            }
-                            memcpy(packedBytesPtr + (z * dstImageBytes), expanded, expandedBPI);
-                            mglUploadExpandScratchRelease(expanded);
                         }
                         if (expandOK) {
                             MGLTextureStagingOwner *stagingOwner = NULL;
@@ -3652,15 +3762,45 @@ int mglTextureSubImageBytes(void *renderer, GLMContext glm_ctx,
      * uploading, otherwise the data layout mismatches and pixels shift. */
     void *dstTexture = mglTextureMtl(tex);
     uint32_t dstPixelFormat = mglPdTextureInfo(dstTexture).pixel_format;
-    int needsChannelExpand = mglTextureNeedsChannelExpansion(tex->internalformat,
-                                                              dstPixelFormat);
+    int needsSwizzleBake = 0;
     uint64_t dstBytesPerPixel = bytesPerPixel;
-    if (needsChannelExpand) {
-        uint32_t rgbDst = 0u;
-        if (mglRenderRGBExpandParams(dstPixelFormat, NULL, &rgbDst, NULL)) {
-            dstBytesPerPixel = (uint64_t)rgbDst * 4u;
-        } else {
-            needsChannelExpand = 0;
+    if (!tex->is_render_target && mglTextureUploadNeedsSwizzleBake(tex)) {
+        if (mglRenderTextureSwizzleUsesUploadBake(
+                (uint32_t)tex->internalformat, 1, dstPixelFormat) == 0) {
+            return false;
+        }
+        dstBytesPerPixel = (uint64_t)mglRenderMetalPixelFormatBytesPerPixel(dstPixelFormat);
+        if (dstBytesPerPixel == 0u) {
+            return false;
+        }
+        needsSwizzleBake = 1;
+    } else if (!tex->is_render_target) {
+        const uint32_t baseFmt = mtlPixelFormatForGLTex(tex);
+        const uint32_t singleFmt =
+            mglRenderSingleChannelSwizzleStoragePixelFormat((uint32_t)tex->internalformat);
+        if (mglTextureUploadNeedsSingleChannelSwizzle(tex) &&
+            singleFmt != 0u && dstPixelFormat != singleFmt) {
+            return false;
+        }
+        if (!tex->params.swizzled && baseFmt != 0u && dstPixelFormat != baseFmt &&
+            ((singleFmt != 0u && dstPixelFormat == singleFmt) ||
+             mglRenderTextureSwizzleUsesUploadBake(
+                 (uint32_t)tex->internalformat, 1, dstPixelFormat) != 0)) {
+            return false;
+        }
+    }
+
+    int needsChannelExpand = 0;
+    if (!needsSwizzleBake) {
+        needsChannelExpand = mglTextureNeedsChannelExpansion(tex->internalformat,
+                                                              dstPixelFormat);
+        if (needsChannelExpand) {
+            uint32_t rgbDst = 0u;
+            if (mglRenderRGBExpandParams(dstPixelFormat, NULL, &rgbDst, NULL)) {
+                dstBytesPerPixel = (uint64_t)rgbDst * 4u;
+            } else {
+                needsChannelExpand = 0;
+            }
         }
     }
 
@@ -3673,7 +3813,7 @@ int mglTextureSubImageBytes(void *renderer, GLMContext glm_ctx,
      * mtlCopyImageSubData) expands via mglCreateRGBA8ExpandedUpload; the
      * direct mtlTexSubImageBytes path must do the same. */
     int needsRGBA8Expand = 0;
-    if (!needsChannelExpand) {
+    if (!needsSwizzleBake && !needsChannelExpand) {
         needsRGBA8Expand = mglTextureInternalFormatNeedsRGBA8Expansion(tex->internalformat,
                                                                         dstPixelFormat);
         if (needsRGBA8Expand) {
@@ -3704,7 +3844,27 @@ int mglTextureSubImageBytes(void *renderer, GLMContext glm_ctx,
     const uint8_t *sourceBase = (const uint8_t *)bytes;
     uint8_t *packedBytesPtr = (uint8_t *)packedUpload;
 
-    if (needsChannelExpand) {
+    if (needsSwizzleBake) {
+        for (uint64_t z = 0; z < copyDepth; z++) {
+            size_t sliceBaseOff = src_offset + (size_t)z * sourceImagePitch;
+            size_t lastRowOff = sliceBaseOff + (size_t)(copyHeight - 1u) * src_pitch;
+            if (lastRowOff > bytes_size || rowBytes > bytes_size - lastRowOff) {
+                free(packedUpload);
+                return false;
+            }
+            const uint8_t *sliceSrc = sourceBase + sliceBaseOff;
+            uint64_t swzBPR = 0, swzBPI = 0;
+            uint8_t *swizzled = mglCreateSwizzledUpload(
+                tex, sliceSrc, width, copyHeight, src_pitch, &swzBPR, &swzBPI);
+            if (!swizzled || swzBPI != dstImageBytes) {
+                free(swizzled);
+                free(packedUpload);
+                return false;
+            }
+            memcpy(packedBytesPtr + (z * dstImageBytes), swizzled, swzBPI);
+            free(swizzled);
+        }
+    } else if (needsChannelExpand) {
         uint32_t srcCompU = 0u, dstCompU = 0u;
         uint64_t alphaDefault = 0;
         if (!mglRenderRGBExpandParams(dstPixelFormat, &srcCompU, &dstCompU,

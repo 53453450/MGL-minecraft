@@ -43,6 +43,7 @@
 #include "mgl_texture_plan.h" /* MGL_TEXTURE_MS_PLANE_STRIDE */
 #include "mgl_ports_batch_flush.h"
 #include "mgl_renderer_state_areas.h"  /* state areas + creation/upload ports */
+#include "mgl_render_api_pixel.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_render_pass_manager_ops.h" /* mglRendererEndRenderEncodingLocked */
 #include "mgl_texture_compat.h"  /* sampled-copy release, swizzle predicate */
@@ -314,6 +315,40 @@ static bool mglTextureBindViewStorage(void *renderer, Texture *tex)
     return true;
 }
 
+static bool mglTextureSwizzleStorageFormatMismatch(Texture *tex,
+                                                   uint32_t existingPixelFormat)
+{
+    if (!tex || existingPixelFormat == 0u || mglTextureIsRenderTarget(tex)) {
+        return false;
+    }
+    const uint32_t baseFmt = mtlPixelFormatForGLTex(tex);
+    if (baseFmt == 0u) {
+        return false;
+    }
+    const uint32_t singleFmt =
+        mglRenderSingleChannelSwizzleStoragePixelFormat((uint32_t)tex->internalformat);
+    const uint32_t wantedSwzFmt = mglRenderResolveUploadSwizzlePixelFormat(
+        baseFmt,
+        mglTextureUploadNeedsSingleChannelSwizzle(tex) ? 1 : 0,
+        singleFmt,
+        mglTextureUploadNeedsIntegerMultiChannelSwizzleBake(tex) ? 1 : 0,
+        mglRenderIntegerMultiChannelSwizzleStoragePixelFormat((uint32_t)tex->internalformat),
+        mglTextureUploadNeedsStencilSwizzleBake(tex) ? 1 : 0,
+        mglRenderStencilSwizzleStoragePixelFormat(),
+        mglTextureUploadNeedsDepthStencilDepthSwizzleBake(tex) ? 1 : 0,
+        singleFmt);
+    if (wantedSwzFmt != baseFmt) {
+        return existingPixelFormat != wantedSwzFmt;
+    }
+    if (existingPixelFormat != baseFmt &&
+        ((singleFmt != 0u && existingPixelFormat == singleFmt) ||
+         mglRenderTextureSwizzleUsesUploadBake(
+             (uint32_t)tex->internalformat, 1, existingPixelFormat) != 0)) {
+        return true;
+    }
+    return false;
+}
+
 static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
                                          bool *out_contents_undefined)
 {
@@ -416,6 +451,33 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
                 existingInfo.height != (uint64_t)tex->height) {
                 mglTextureSetDirtyBits(tex, DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA);
             }
+        }
+    }
+
+    /* Reconcile swizzle-expanded storage format before usage/PFV checks so
+     * enabling or clearing a baked single-channel/integer/DS swizzle rebuilds
+     * cleanly with CPU data instead of issuing a cross-format GPU blit. */
+    if (mglTextureMtl(tex) && !mglTextureIsRenderTarget(tex)) {
+        MGLRenderTextureInfo swzInfo = {0};
+        if (mglRenderGetTextureInfo(mglTextureMtl(tex), &swzInfo) == 0 &&
+            mglTextureSwizzleStorageFormatMismatch(tex, (uint32_t)swzInfo.pixel_format)) {
+            for (GLuint vi = 0u; vi < tex->view_count; vi++) {
+                Texture *v = tex->views[vi];
+                if (!v) {
+                    continue;
+                }
+                mglSafeReleaseMetalObj((void **)&mglTextureBackendEnsure(v)->mtl_data);
+                if (mglTextureViewParent(v)) {
+                    mglTextureBindReleaseAlias(mglTextureViewParent(v));
+                    mglTextureBackendEnsure(v)->view_parent = NULL;
+                }
+                mglTextureBackendSyncResource(v);
+                mglTextureSetDirtyBits(v, DIRTY_TEXTURE_LEVEL);
+            }
+            mglRenderTextureDropBaseLevelView(areas.ctx, tex);
+            mglSafeReleaseMetalObj((void **)&mglTextureBackendEnsure(tex)->mtl_data);
+            mglTextureBackendSyncResource(tex);
+            mglTextureSetDirtyBits(tex, DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA);
         }
     }
 
@@ -537,6 +599,8 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
                 mglTextureBackendSyncResource(tex);
                 const void *metalTexture = newTexture;
                 newTexture = NULL;
+                const bool formatsMatch =
+                    (newInfo.pixel_format == existingInfo.pixel_format);
                 const bool packedDepthStencil =
                     mglRenderPackedDepthStencilFormat(
                         (uint32_t)tex->internalformat) != 0;
@@ -560,6 +624,12 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
                     } else {
                         mglTextureSetDirtyBits(tex, DIRTY_TEXTURE_DATA);
                     }
+                } else if (!formatsMatch) {
+                    /* Storage pixel format changed (e.g. R8Unorm -> RGBA8Unorm
+                     * swizzle bake): do not issue an illegal cross-format GPU
+                     * copyFromTexture over the newly created/uploaded storage. */
+                    mglTextureMaskDirtyBits(tex, DIRTY_TEXTURE_DATA |
+                                            DIRTY_TEXTURE_PARAM);
                 } else {
                     /* Blit GPU data from old texture to new texture to preserve
                      * any writes (e.g. imageStore) that occurred before the

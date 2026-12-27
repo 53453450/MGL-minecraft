@@ -3896,6 +3896,288 @@ static int test_newly_advertised_desktop_extensions(void)
     return 0;
 }
 
+static int test_r8_swizzle_bake_and_subimage_updates(void)
+{
+    enum { kSwzSize = 64 };
+    static const char *kVs =
+        "#version 330 core\n"
+        "layout(location = 0) in vec2 aPos;\n"
+        "out vec2 vUv;\n"
+        "void main() {\n"
+        "  vUv = aPos * 0.5 + 0.5;\n"
+        "  gl_Position = vec4(aPos, 0.0, 1.0);\n"
+        "}\n";
+    static const char *kFs =
+        "#version 330 core\n"
+        "uniform sampler2D uTex;\n"
+        "in vec2 vUv;\n"
+        "out vec4 o;\n"
+        "void main() { o = texture(uTex, vUv); }\n";
+    static const float kQuad[12] = {
+        -1.0f, -1.0f,  1.0f, -1.0f, -1.0f,  1.0f,
+        -1.0f,  1.0f,  1.0f, -1.0f,  1.0f,  1.0f
+    };
+
+    while (glGetError() != GL_NO_ERROR) {
+    }
+
+    GLuint vs = compile_shader(GL_VERTEX_SHADER, kVs);
+    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, kFs);
+    if (!vs || !fs) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        return 1;
+    }
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, vs);
+    glAttachShader(prog, fs);
+    glLinkProgram(prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint ok = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        glDeleteProgram(prog);
+        return 1;
+    }
+
+    GLuint color = 0, fbo = 0, vao = 0, vbo = 0;
+    glGenTextures(1, &color);
+    glBindTexture(GL_TEXTURE_2D, color);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSwzSize, kSwzSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kQuad), kQuad, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (const void *)0);
+
+    uint8_t ramp[kSwzSize * kSwzSize];
+    for (int y = 0; y < kSwzSize; y++) {
+        for (int x = 0; x < kSwzSize; x++) {
+            ramp[y * kSwzSize + x] = (uint8_t)(x * 4);
+        }
+    }
+
+    uint8_t px[kSwzSize * kSwzSize * 4];
+    int rc = 0;
+    GLint loc = glGetUniformLocation(prog, "uTex");
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glViewport(0, 0, kSwzSize, kSwzSize);
+
+    /* Helper macro to sample a texture into px[]. */
+#define SWZ_DRAW_AND_READ(t) do { \
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo); \
+    glClearColor(0.0f, 1.0f, 0.0f, 1.0f); \
+    glClear(GL_COLOR_BUFFER_BIT); \
+    glUseProgram(prog); \
+    glActiveTexture(GL_TEXTURE0); \
+    glBindTexture(GL_TEXTURE_2D, (t)); \
+    glUniform1i(loc, 0); \
+    glBindVertexArray(vao); \
+    glDrawArrays(GL_TRIANGLES, 0, 6); \
+    glFinish(); \
+    memset(px, 0, sizeof(px)); \
+    glReadPixels(0, 0, kSwzSize, kSwzSize, GL_RGBA, GL_UNSIGNED_BYTE, px); \
+} while (0)
+
+    /* 1. ModernUI exact sequence */
+    {
+        GLuint t = 0;
+        glGenTextures(1, &t);
+        glBindTexture(GL_TEXTURE_2D, t);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, kSwzSize, kSwzSize);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_ONE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_ONE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_ONE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_RED);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTextureSubImage2D(t, 0, 0, 0, kSwzSize, kSwzSize, GL_RED, GL_UNSIGNED_BYTE, ramp);
+        SWZ_DRAW_AND_READ(t);
+        for (int x = 0; x < kSwzSize; x += 8) {
+            const uint8_t *p = &px[x * 4];
+            if (p[0] != 255 || p[1] != 255 || p[2] != 255 || p[3] != (uint8_t)(x * 4)) {
+                fprintf(stderr, "FAIL: r8_swz ModernUI x=%d got=(%u,%u,%u,%u) want=(255,255,255,%u)\n",
+                        x, p[0], p[1], p[2], p[3], (unsigned)(x * 4));
+                rc = 1;
+                break;
+            }
+        }
+        glDeleteTextures(1, &t);
+    }
+
+    /* 2. Post-bind incremental DSA glyph stitch */
+    if (rc == 0) {
+        GLuint t = 0;
+        uint8_t zeros[kSwzSize * kSwzSize];
+        uint8_t patch[16 * 16];
+        memset(zeros, 0, sizeof(zeros));
+        memset(patch, 200, sizeof(patch));
+        glGenTextures(1, &t);
+        glBindTexture(GL_TEXTURE_2D, t);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, kSwzSize, kSwzSize);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_ONE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_ONE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_ONE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_RED);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTextureSubImage2D(t, 0, 0, 0, kSwzSize, kSwzSize, GL_RED, GL_UNSIGNED_BYTE, zeros);
+        SWZ_DRAW_AND_READ(t);
+        glTextureSubImage2D(t, 0, 16, 16, 16, 16, GL_RED, GL_UNSIGNED_BYTE, patch);
+        SWZ_DRAW_AND_READ(t);
+        const uint8_t *bg = &px[(4 * kSwzSize + 4) * 4];
+        const uint8_t *fg = &px[(20 * kSwzSize + 20) * 4];
+        if (bg[0] != 255 || bg[1] != 255 || bg[2] != 255 || bg[3] != 0 ||
+            fg[0] != 255 || fg[1] != 255 || fg[2] != 255 || fg[3] != 200) {
+            fprintf(stderr, "FAIL: r8_swz stitch bg=(%u,%u,%u,%u) fg=(%u,%u,%u,%u)\n",
+                    bg[0], bg[1], bg[2], bg[3], fg[0], fg[1], fg[2], fg[3]);
+            rc = 1;
+        }
+        glDeleteTextures(1, &t);
+    }
+
+    /* 3. Swizzle roundtrip on GL_R8: identity -> RRRR -> AAAA -> identity */
+    if (rc == 0) {
+        GLuint t = 0;
+        glGenTextures(1, &t);
+        glBindTexture(GL_TEXTURE_2D, t);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, kSwzSize, kSwzSize, 0, GL_RED, GL_UNSIGNED_BYTE, ramp);
+        glBindTexture(GL_TEXTURE_2D, 0);
+
+        SWZ_DRAW_AND_READ(t);
+        for (int x = 0; x < kSwzSize; x += 8) {
+            const uint8_t *p = &px[x * 4];
+            if (p[0] != (uint8_t)(x * 4) || p[1] != 0 || p[2] != 0 || p[3] != 255) {
+                fprintf(stderr, "FAIL: r8_swz roundtrip id1 x=%d got=(%u,%u,%u,%u)\n",
+                        x, p[0], p[1], p[2], p[3]);
+                rc = 1;
+                break;
+            }
+        }
+        if (rc == 0) {
+            glBindTexture(GL_TEXTURE_2D, t);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_RED);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_RED);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            SWZ_DRAW_AND_READ(t);
+            for (int x = 0; x < kSwzSize; x += 8) {
+                const uint8_t *p = &px[x * 4];
+                const uint8_t v = (uint8_t)(x * 4);
+                if (p[0] != v || p[1] != v || p[2] != v || p[3] != v) {
+                    fprintf(stderr, "FAIL: r8_swz roundtrip RRRR x=%d got=(%u,%u,%u,%u)\n",
+                            x, p[0], p[1], p[2], p[3]);
+                    rc = 1;
+                    break;
+                }
+            }
+        }
+        if (rc == 0) {
+            glBindTexture(GL_TEXTURE_2D, t);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_ALPHA);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_ALPHA);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_ALPHA);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            SWZ_DRAW_AND_READ(t);
+            const uint8_t *p = &px[16 * 4];
+            if (p[0] != 255 || p[1] != 255 || p[2] != 255 || p[3] != 255) {
+                fprintf(stderr, "FAIL: r8_swz roundtrip AAAA got=(%u,%u,%u,%u)\n",
+                        p[0], p[1], p[2], p[3]);
+                rc = 1;
+            }
+        }
+        if (rc == 0) {
+            glBindTexture(GL_TEXTURE_2D, t);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_GREEN);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_BLUE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            SWZ_DRAW_AND_READ(t);
+            for (int x = 0; x < kSwzSize; x += 8) {
+                const uint8_t *p = &px[x * 4];
+                if (p[0] != (uint8_t)(x * 4) || p[1] != 0 || p[2] != 0 || p[3] != 255) {
+                    fprintf(stderr, "FAIL: r8_swz roundtrip id2 x=%d got=(%u,%u,%u,%u)\n",
+                            x, p[0], p[1], p[2], p[3]);
+                    rc = 1;
+                    break;
+                }
+            }
+        }
+        glDeleteTextures(1, &t);
+    }
+
+    /* 4. Mipmapped GL_R8 (LINEAR_MIPMAP_LINEAR + glGenerateMipmap) with oooR */
+    if (rc == 0) {
+        GLuint t = 0;
+        glGenTextures(1, &t);
+        glBindTexture(GL_TEXTURE_2D, t);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 6);
+        glTexStorage2D(GL_TEXTURE_2D, 7, GL_R8, kSwzSize, kSwzSize);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_ONE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_ONE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_ONE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_RED);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kSwzSize, kSwzSize, GL_RED, GL_UNSIGNED_BYTE, ramp);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        SWZ_DRAW_AND_READ(t);
+        for (int x = 0; x < kSwzSize; x += 8) {
+            const uint8_t *p = &px[x * 4];
+            if (p[0] != 255 || p[1] != 255 || p[2] != 255 || p[3] != (uint8_t)(x * 4)) {
+                fprintf(stderr, "FAIL: r8_swz mipmap x=%d got=(%u,%u,%u,%u) want=(255,255,255,%u)\n",
+                        x, p[0], p[1], p[2], p[3], (unsigned)(x * 4));
+                rc = 1;
+                break;
+            }
+        }
+        glDeleteTextures(1, &t);
+    }
+
+#undef SWZ_DRAW_AND_READ
+
+    GLenum err = glGetError();
+    if (err != GL_NO_ERROR) {
+        fprintf(stderr, "FAIL: r8_swz GL error 0x%x\n", (unsigned)err);
+        rc = 1;
+    }
+
+    glDeleteVertexArrays(1, &vao);
+    glDeleteBuffers(1, &vbo);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &color);
+    glDeleteProgram(prog);
+    if (rc == 0) {
+        printf("  [PASS] r8_swizzle_bake_and_subimage_updates\n");
+    }
+    return rc;
+}
 int main(void)
 {
     setenv("MGL_PERF_SUMMARY", "1", 0);
@@ -4068,6 +4350,9 @@ int main(void)
         return 1;
     }
     if (test_builtin_state_uniforms() != 0) {
+        return 1;
+    }
+    if (test_r8_swizzle_bake_and_subimage_updates() != 0) {
         return 1;
     }
 

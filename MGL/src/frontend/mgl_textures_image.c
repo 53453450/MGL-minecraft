@@ -55,8 +55,10 @@
 #include "mgl_frame_activity.h"
 #include "mgl_pixel_format.h"
 #include "mgl_render_api_buffer.h"
+#include "mgl_render_api_pixel.h"
 #include "mgl_render_api_texture.h"
 #include "mgl_render_api_lifecycle.h"
+#include "mgl_render_pass_ops_shared.h"
 #include "mgl_texture_compat.h"
 #include "mgl_readback_policy.h"
 #include "mgl_rt_sync.h"
@@ -497,7 +499,8 @@ static bool mglTexSubImageViaBlit(GLMContext ctx,
         level < 0 || xoffset < 0 || yoffset < 0 || zoffset < 0) {
         return false;
     }
-    if (tex->compressed_internalformat != 0u) {
+    if (tex->compressed_internalformat != 0u ||
+        mglTextureUploadNeedsSwizzleBake(tex)) {
         return false;
     }
     if ((tex->dirty_bits & (DIRTY_TEXTURE_LEVEL | DIRTY_TEXTURE_DATA)) != 0u) {
@@ -798,6 +801,7 @@ static bool mglTexSubImagePboDirectViaBlit(GLMContext ctx,
 {
     if (!ctx || !ctx->fe_recorder || !tex || !pbo || !resolved_src ||
         tex->params.sparse || tex->compressed_internalformat != 0u ||
+        mglTextureUploadNeedsSwizzleBake(tex) ||
         tex->target == GL_TEXTURE_1D_ARRAY ||
         ctx->pixel.unpack.swap_bytes == GL_TRUE ||
         width <= 0 || height <= 0 || depth <= 0 ||
@@ -1468,8 +1472,34 @@ bool texSubImage(GLMContext ctx, Texture *tex, GLuint face, GLint level, GLint x
         if (buf == NULL || tex->params.sparse)
             continue;
 
-        if (mglRenderTextureHandle(tex) == NULL)
+        void *tex_handle = mglRenderTextureHandle(tex);
+        if (tex_handle == NULL)
             continue;
+        if (!tex->is_render_target) {
+            MGLRenderTextureInfo pboInfo;
+            memset(&pboInfo, 0, sizeof(pboInfo));
+            if (mglRenderGetTextureInfo(tex_handle, &pboInfo) == 0) {
+                if (mglTextureUploadNeedsSwizzleBake(tex)) {
+                    if (mglRenderTextureSwizzleUsesUploadBake(
+                            (uint32_t)tex->internalformat, 1,
+                            pboInfo.pixel_format) == 0) {
+                        continue;
+                    }
+                } else if (!tex->params.swizzled) {
+                    const uint32_t baseFmt = mtlPixelFormatForGLTex(tex);
+                    const uint32_t singleFmt =
+                        mglRenderSingleChannelSwizzleStoragePixelFormat(
+                            (uint32_t)tex->internalformat);
+                    if (baseFmt != 0u && pboInfo.pixel_format != baseFmt &&
+                        ((singleFmt != 0u && pboInfo.pixel_format == singleFmt) ||
+                         mglRenderTextureSwizzleUsesUploadBake(
+                             (uint32_t)tex->internalformat, 1,
+                             pboInfo.pixel_format) != 0)) {
+                        continue;
+                    }
+                }
+            }
+        }
 
         if (src_pitch < unpack_layout.row_copy_bytes) {
             continue;
