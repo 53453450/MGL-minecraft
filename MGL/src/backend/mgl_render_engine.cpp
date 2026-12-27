@@ -435,25 +435,63 @@ struct EngineProvokingLastIboCache {
         }
     };
 
+    struct KeyHash {
+        size_t operator()(const Key& k) const {
+            uint64_t h = 14695981039346656037ull;
+            auto mix = [&](uint64_t v) {
+                h ^= v;
+                h *= 1099511628211ull;
+            };
+            mix(reinterpret_cast<uintptr_t>(k.ibo_mtl));
+            mix(k.gpu_address);
+            mix(k.length_bytes);
+            mix((static_cast<uint64_t>(k.gl_mode) << 32) | k.elem_width);
+            return static_cast<size_t>(h);
+        }
+    };
+
     struct Entry {
         Key key;
         MTL::Buffer* rotated = nullptr;
+        uint64_t alloc_bytes = 0u;
+        bool from_pool = false;
     };
 
-    static constexpr size_t kMaxEntries = 16u;
+    static constexpr size_t kMaxEntries = 512u;
+    static constexpr uint64_t kMaxTotalBytes = 128ull * 1024ull * 1024ull;
     std::mutex mutex;
     std::list<Entry> entries;
+    std::unordered_map<Key, std::list<Entry>::iterator, KeyHash> index;
+    uint64_t total_bytes = 0u;
+
+    static void releaseOrRecycle(MTL::Buffer* buf, bool from_pool) {
+        if (!buf) return;
+        if (from_pool && mgl::mglRenderSharedBufferPoolRecycle(buf)) {
+            return;
+        }
+        buf->release();
+    }
 
     void invalidate(const void* ibo_mtl) {
         if (!ibo_mtl) return;
-        std::lock_guard<std::mutex> lock(mutex);
-        for (auto it = entries.begin(); it != entries.end(); ) {
-            if (it->key.ibo_mtl == ibo_mtl) {
-                if (it->rotated) it->rotated->release();
-                it = entries.erase(it);
-            } else {
-                ++it;
+        std::vector<std::pair<MTL::Buffer*, bool>> retired;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (auto it = entries.begin(); it != entries.end(); ) {
+                if (it->key.ibo_mtl == ibo_mtl) {
+                    if (it->rotated) {
+                        retired.emplace_back(it->rotated, it->from_pool);
+                    }
+                    total_bytes -= std::min(total_bytes, it->alloc_bytes);
+                    index.erase(it->key);
+                    it = entries.erase(it);
+                } else {
+                    ++it;
+                }
             }
+        }
+        for (const auto& r : retired) {
+            releaseOrRecycle(r.first, r.second);
         }
     }
 
@@ -462,7 +500,9 @@ struct EngineProvokingLastIboCache {
         for (auto& e : entries) {
             if (e.rotated) e.rotated->release();
         }
+        index.clear();
         entries.clear();
+        total_bytes = 0u;
     }
 
     MTL::Buffer* getOrBuild(MTL::Device* device,
@@ -488,24 +528,32 @@ struct EngineProvokingLastIboCache {
 
         {
             std::lock_guard<std::mutex> lock(mutex);
-            for (auto it = entries.begin(); it != entries.end(); ++it) {
-                if (it->key == want) {
-                    if (it != entries.begin()) {
-                        entries.splice(entries.begin(), entries, it);
-                    }
-                    if (it->rotated) it->rotated->retain();
-                    return it->rotated;
+            auto hit = index.find(want);
+            if (hit != index.end()) {
+                auto it = hit->second;
+                if (it != entries.begin()) {
+                    entries.splice(entries.begin(), entries, it);
                 }
+                if (it->rotated) it->rotated->retain();
+                return it->rotated;
             }
         }
 
         const uint64_t full_len = (len / prim_bytes) * prim_bytes;
-        MTL::Buffer* rotated = device->newBuffer(
-            static_cast<NS::UInteger>(full_len), MTL::ResourceStorageModeShared);
+        bool from_pool = false;
+        MTL::Buffer* rotated = mgl::mglRenderSharedBufferPoolAcquire(
+            device, static_cast<size_t>(full_len), MTL::ResourceStorageModeShared);
+        if (rotated) {
+            from_pool = true;
+        } else {
+            rotated = device->newBuffer(
+                static_cast<NS::UInteger>(full_len), MTL::ResourceStorageModeShared);
+        }
         if (!rotated) return nullptr;
+        const uint64_t alloc_bytes = static_cast<uint64_t>(rotated->length());
         uint8_t* dst_bytes = static_cast<uint8_t*>(rotated->contents());
         if (!dst_bytes) {
-            rotated->release();
+            releaseOrRecycle(rotated, from_pool);
             return nullptr;
         }
         const uint64_t num_prims = full_len / prim_bytes;
@@ -549,24 +597,42 @@ struct EngineProvokingLastIboCache {
             }
         }
 
-        std::lock_guard<std::mutex> lock(mutex);
-        for (auto it = entries.begin(); it != entries.end(); ++it) {
-            if (it->key == want) {
-                rotated->release();
+        std::vector<std::pair<MTL::Buffer*, bool>> evicted;
+        MTL::Buffer* ret = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto hit = index.find(want);
+            if (hit != index.end()) {
+                auto it = hit->second;
                 if (it != entries.begin()) {
                     entries.splice(entries.begin(), entries, it);
                 }
                 if (it->rotated) it->rotated->retain();
-                return it->rotated;
+                ret = it->rotated;
+                evicted.emplace_back(rotated, from_pool);
+            } else {
+                while (!entries.empty() &&
+                       (entries.size() >= kMaxEntries ||
+                        total_bytes + alloc_bytes > kMaxTotalBytes)) {
+                    Entry& back = entries.back();
+                    if (back.rotated) {
+                        evicted.emplace_back(back.rotated, back.from_pool);
+                    }
+                    total_bytes -= std::min(total_bytes, back.alloc_bytes);
+                    index.erase(back.key);
+                    entries.pop_back();
+                }
+                entries.push_front(Entry{want, rotated, alloc_bytes, from_pool});
+                index.emplace(want, entries.begin());
+                total_bytes += alloc_bytes;
+                rotated->retain();
+                ret = rotated;
             }
         }
-        if (entries.size() >= kMaxEntries) {
-            if (entries.back().rotated) entries.back().rotated->release();
-            entries.pop_back();
+        for (const auto& e : evicted) {
+            releaseOrRecycle(e.first, e.second);
         }
-        entries.push_front(Entry{want, rotated});
-        rotated->retain();
-        return rotated;
+        return ret;
     }
 };
 
@@ -3692,6 +3758,14 @@ static MTL::RenderPipelineState* engGetClearPSO(MTL::Device* device,
     if (stencil_fmt != MTL::PixelFormatInvalid) {
         desc->setStencilAttachmentPixelFormat(stencil_fmt);
     }
+    if (auto* vb = desc->vertexBuffers()->object(0)) {
+        vb->setMutability(MTL::MutabilityImmutable);
+    }
+    if (fs) {
+        if (auto* fb0 = desc->fragmentBuffers()->object(0)) {
+            fb0->setMutability(MTL::MutabilityImmutable);
+        }
+    }
     NS::Error* err = nullptr;
     MTL::RenderPipelineState* pso =
         engBinaryArchiveCache().createRenderPSO(device, desc, true, &err);
@@ -3782,6 +3856,394 @@ static void engClearSliceRange(MTL::Texture* tex,
             out_count = n ? n : 1u;
         }
     }
+}
+
+struct InlineClearPSOKey {
+    MTL::PixelFormat color_fmts[MGL_ABI_MAX_COLOR_ATTACHMENTS] = {};
+    uint8_t color_wmask[MGL_ABI_MAX_COLOR_ATTACHMENTS] = {};
+    MTL::PixelFormat depth_fmt = MTL::PixelFormatInvalid;
+    MTL::PixelFormat stencil_fmt = MTL::PixelFormatInvalid;
+    uint32_t sample_count = 1u;
+    uint8_t has_color_write = 0u;
+    uint8_t pad[3] = {};
+
+    bool operator==(const InlineClearPSOKey& o) const {
+        return std::memcmp(this, &o, sizeof(*this)) == 0;
+    }
+};
+
+struct InlineClearPSOKeyHash {
+    size_t operator()(const InlineClearPSOKey& k) const {
+        uint64_t h = 14695981039346656037ull;
+        const auto* bytes = reinterpret_cast<const uint8_t*>(&k);
+        for (size_t i = 0; i < sizeof(k); ++i) {
+            h ^= bytes[i];
+            h *= 1099511628211ull;
+        }
+        return static_cast<size_t>(h);
+    }
+};
+
+static bool engPassDiagTakeSlot() {
+    static const bool kPassDiag =
+        std::getenv("MGL_PASS_DIAG") && std::getenv("MGL_PASS_DIAG")[0] == '1';
+    if (!kPassDiag) return false;
+    static std::atomic<int> s_diag_budget{80};
+    return s_diag_budget.fetch_sub(1, std::memory_order_relaxed) > 0;
+}
+
+static MTL::RenderPipelineState* engGetInlineClearPSO(MTL::Device* device,
+                                                      const InlineClearPSOKey& key) {
+    if (!device) return nullptr;
+    static std::mutex s_mu;
+    static std::unordered_map<InlineClearPSOKey, MTL::RenderPipelineState*, InlineClearPSOKeyHash> s_cache;
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        auto it = s_cache.find(key);
+        if (it != s_cache.end()) return it->second;
+    }
+    MTL::Library* lib = engGetClearLibrary(device);
+    if (!lib) {
+        if (engPassDiagTakeSlot()) {
+            std::fprintf(stderr, "[MGL_PASS_DIAG] engGetInlineClearPSO: clear_lib null\n");
+        }
+        return nullptr;
+    }
+    MTL::Function* vs = lib->newFunction(
+        NS::String::string("mgl_clear_vs", NS::UTF8StringEncoding));
+    if (!vs) return nullptr;
+    MTL::Function* fs = nullptr;
+    if (key.has_color_write && key.color_fmts[0] != MTL::PixelFormatInvalid) {
+        const uint8_t kind = engPixelFormatColorKind(key.color_fmts[0]);
+        const char* fn_name = (kind == 1u) ? "mgl_clear_fs_sint"
+                            : (kind == 2u) ? "mgl_clear_fs_uint"
+                                           : "mgl_clear_fs_float";
+        fs = lib->newFunction(NS::String::string(fn_name, NS::UTF8StringEncoding));
+        if (!fs) {
+            vs->release();
+            return nullptr;
+        }
+    }
+    MTL::RenderPipelineDescriptor* desc =
+        MTL::RenderPipelineDescriptor::alloc()->init();
+    if (!desc) {
+        vs->release();
+        if (fs) fs->release();
+        return nullptr;
+    }
+    desc->setVertexFunction(vs);
+    desc->setFragmentFunction(fs);
+    desc->setRasterSampleCount(key.sample_count ? key.sample_count : 1u);
+    for (uint32_t slot = 0u; slot < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++slot) {
+        if (key.color_fmts[slot] == MTL::PixelFormatInvalid) continue;
+        auto* ca = desc->colorAttachments()->object(slot);
+        ca->setPixelFormat(key.color_fmts[slot]);
+        ca->setBlendingEnabled(false);
+        MTL::ColorWriteMask wm = MTL::ColorWriteMaskNone;
+        if (key.has_color_write && slot == 0u) {
+            if (key.color_wmask[0] & 1u) wm |= MTL::ColorWriteMaskRed;
+            if (key.color_wmask[0] & 2u) wm |= MTL::ColorWriteMaskGreen;
+            if (key.color_wmask[0] & 4u) wm |= MTL::ColorWriteMaskBlue;
+            if (key.color_wmask[0] & 8u) wm |= MTL::ColorWriteMaskAlpha;
+        }
+        ca->setWriteMask(wm);
+    }
+    if (key.depth_fmt != MTL::PixelFormatInvalid) {
+        desc->setDepthAttachmentPixelFormat(key.depth_fmt);
+    }
+    if (key.stencil_fmt != MTL::PixelFormatInvalid) {
+        desc->setStencilAttachmentPixelFormat(key.stencil_fmt);
+    }
+    if (auto* vb = desc->vertexBuffers()->object(0)) {
+        vb->setMutability(MTL::MutabilityImmutable);
+    }
+    if (fs) {
+        if (auto* fb0 = desc->fragmentBuffers()->object(0)) {
+            fb0->setMutability(MTL::MutabilityImmutable);
+        }
+    }
+    NS::Error* err = nullptr;
+    MTL::RenderPipelineState* pso =
+        engBinaryArchiveCache().createRenderPSO(device, desc, true, &err);
+    if (!pso && engPassDiagTakeSlot()) {
+        const char* msg = (err && err->localizedDescription())
+            ? err->localizedDescription()->utf8String()
+            : "(no error)";
+        std::fprintf(stderr,
+                     "[MGL_PASS_DIAG] engGetInlineClearPSO: pso_null has_cw=%u c0=%u d=%u s=%u sc=%u err=%s\n",
+                     key.has_color_write,
+                     static_cast<unsigned>(key.color_fmts[0]),
+                     static_cast<unsigned>(key.depth_fmt),
+                     static_cast<unsigned>(key.stencil_fmt),
+                     key.sample_count,
+                     msg ? msg : "(null)");
+    }
+    desc->release();
+    vs->release();
+    if (fs) fs->release();
+    if (!pso) return nullptr;
+    std::lock_guard<std::mutex> lock(s_mu);
+    auto [it, inserted] = s_cache.emplace(key, pso);
+    if (!inserted) {
+        pso->release();
+        return it->second;
+    }
+    return pso;
+}
+
+extern "C" int mglRenderActivePassHasVisibility(void);
+
+bool engClearInlineInPass(void* user,
+                          void* mtl_render_encoder,
+                          const MGLBlockFramebuffer* active_fb,
+                          const MGLPayloadClear* clr) {
+    auto* r = static_cast<mgl::Renderer*>(user);
+    if (!r || !r->device || !r->runtime || !mtl_render_encoder || !active_fb || !clr) {
+        if (engPassDiagTakeSlot()) {
+            std::fprintf(stderr, "[MGL_PASS_DIAG] engClearInlineInPass: null arg\n");
+        }
+        return false;
+    }
+    if (mglRenderActivePassHasVisibility()) {
+        if (engPassDiagTakeSlot()) {
+            std::fprintf(stderr, "[MGL_PASS_DIAG] engClearInlineInPass: has_vis clr_mask=0x%x\n",
+                         clr->clear_mask);
+        }
+        return false;
+    }
+    const bool want_c = (clr->clear_mask & 0x4000u /* GL_COLOR_BUFFER_BIT */) != 0u;
+    const bool want_d = (clr->clear_mask & 0x0100u /* GL_DEPTH_BUFFER_BIT */) != 0u;
+    const bool want_s = (clr->clear_mask & 0x0400u /* GL_STENCIL_BUFFER_BIT */) != 0u &&
+                        (clr->stencil_write_mask & 0xFFu) != 0u;
+    if (!want_c && !want_d && !want_s) return true;
+
+    EngineAutoreleaseScope arp;
+    MGLResourceTable* res_tbl = mglRuntimeResources(r->runtime);
+    if (!res_tbl) return false;
+
+    InlineClearPSOKey key{};
+    uint32_t fb_w = active_fb->width;
+    uint32_t fb_h = active_fb->height;
+    uint32_t sample_count = 1u;
+    uint32_t active_color_slot_count = 0u;
+    int color_att0 = -1;
+
+    if (active_fb->is_default_fbo) {
+        const bool omit_def_d = (active_fb->is_default_fbo & 2u) != 0u;
+        const bool omit_def_s = (active_fb->is_default_fbo & 4u) != 0u;
+        MTL::Texture* def_c = nullptr;
+        MTL::Texture* def_d = nullptr;
+        MTL::Texture* def_s = nullptr;
+        engDefaultFBState().snapshot(def_c, def_d, def_s);
+        if (active_fb->color[0].texture_id != MGL_RESOURCE_ID_INVALID) {
+            void* obj = mglResourceTableGetObject(res_tbl, active_fb->color[0].texture_id);
+            if (obj) {
+                if (def_c) def_c->release();
+                def_c = static_cast<MTL::Texture*>(obj);
+                def_c->retain();
+            }
+        }
+        if (def_c) {
+            key.color_fmts[0] = def_c->pixelFormat();
+            fb_w = static_cast<uint32_t>(def_c->width());
+            fb_h = static_cast<uint32_t>(def_c->height());
+            if (def_c->sampleCount() > sample_count) sample_count = static_cast<uint32_t>(def_c->sampleCount());
+            active_color_slot_count = 1u;
+            color_att0 = 0;
+        }
+        if (def_d && !omit_def_d) {
+            key.depth_fmt = def_d->pixelFormat();
+            if (def_d->sampleCount() > sample_count) sample_count = static_cast<uint32_t>(def_d->sampleCount());
+        }
+        if (def_s && !omit_def_s) {
+            key.stencil_fmt = def_s->pixelFormat();
+            if (def_s->sampleCount() > sample_count) sample_count = static_cast<uint32_t>(def_s->sampleCount());
+        }
+        if (def_c) def_c->release();
+        if (def_d) def_d->release();
+        if (def_s) def_s->release();
+    } else {
+        for (uint32_t slot = 0u; slot < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++slot) {
+            const int att_idx = engColorAttForDrawSlot(active_fb, slot);
+            if (att_idx < 0) continue;
+            const auto& ad = active_fb->color[att_idx];
+            if (ad.texture_id == MGL_RESOURCE_ID_INVALID) continue;
+            if (ad.layered || (ad.pad[1] & 1u) != 0u) {
+                if (engPassDiagTakeSlot()) {
+                    std::fprintf(stderr,
+                                 "[MGL_PASS_DIAG] engClearInlineInPass: color_layered slot=%u layered=%u pad1=0x%x\n",
+                                 slot, ad.layered, ad.pad[1]);
+                }
+                return false;
+            }
+            void* obj = mglResourceTableGetObject(res_tbl, ad.texture_id);
+            if (!obj) continue;
+            auto* tex = static_cast<MTL::Texture*>(obj);
+            MTL::PixelFormat pf = tex->pixelFormat();
+            if (ad.pad[1] & (1u << 1)) pf = engLinearPixelFormat(pf);
+            key.color_fmts[slot] = pf;
+            if (tex->sampleCount() > sample_count) sample_count = static_cast<uint32_t>(tex->sampleCount());
+            if (slot == 0u) color_att0 = att_idx;
+            ++active_color_slot_count;
+        }
+        if (active_fb->depth.texture_id != MGL_RESOURCE_ID_INVALID) {
+            if (active_fb->depth.layered || (active_fb->depth.pad[1] & 1u) != 0u) {
+                if (engPassDiagTakeSlot()) {
+                    std::fprintf(stderr,
+                                 "[MGL_PASS_DIAG] engClearInlineInPass: depth_layered layered=%u pad1=0x%x\n",
+                                 active_fb->depth.layered, active_fb->depth.pad[1]);
+                }
+                return false;
+            }
+            void* obj = mglResourceTableGetObject(res_tbl, active_fb->depth.texture_id);
+            if (obj) {
+                auto* tex = static_cast<MTL::Texture*>(obj);
+                key.depth_fmt = tex->pixelFormat();
+                if (tex->sampleCount() > sample_count) sample_count = static_cast<uint32_t>(tex->sampleCount());
+            }
+        }
+        if (active_fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID) {
+            if (active_fb->stencil.layered || (active_fb->stencil.pad[1] & 1u) != 0u) {
+                if (engPassDiagTakeSlot()) {
+                    std::fprintf(stderr,
+                                 "[MGL_PASS_DIAG] engClearInlineInPass: stencil_layered layered=%u pad1=0x%x\n",
+                                 active_fb->stencil.layered, active_fb->stencil.pad[1]);
+                }
+                return false;
+            }
+            void* obj = mglResourceTableGetObject(res_tbl, active_fb->stencil.texture_id);
+            if (obj) {
+                auto* tex = static_cast<MTL::Texture*>(obj);
+                key.stencil_fmt = tex->pixelFormat();
+                if (tex->sampleCount() > sample_count) sample_count = static_cast<uint32_t>(tex->sampleCount());
+            }
+        }
+        if (active_color_slot_count == 0u) {
+            key.color_fmts[0] = MTL::PixelFormatBGRA8Unorm;
+        }
+    }
+
+    if (fb_w == 0u || fb_h == 0u) {
+        if (engPassDiagTakeSlot()) {
+            std::fprintf(stderr, "[MGL_PASS_DIAG] engClearInlineInPass: zero_dims %ux%u\n", fb_w, fb_h);
+        }
+        return false;
+    }
+    if (want_d && key.depth_fmt == MTL::PixelFormatInvalid) {
+        if (engPassDiagTakeSlot()) {
+            std::fprintf(stderr, "[MGL_PASS_DIAG] engClearInlineInPass: no_depth_fmt clr_mask=0x%x\n", clr->clear_mask);
+        }
+        return false;
+    }
+    if (want_s && key.stencil_fmt == MTL::PixelFormatInvalid) {
+        if (engPassDiagTakeSlot()) {
+            std::fprintf(stderr, "[MGL_PASS_DIAG] engClearInlineInPass: no_stencil_fmt clr_mask=0x%x\n", clr->clear_mask);
+        }
+        return false;
+    }
+    if (want_c) {
+        if (active_color_slot_count != 1u || color_att0 < 0 ||
+            key.color_fmts[0] == MTL::PixelFormatInvalid ||
+            (clr->color_buf_mask & (1u << color_att0)) == 0u) {
+            if (engPassDiagTakeSlot()) {
+                std::fprintf(stderr,
+                             "[MGL_PASS_DIAG] engClearInlineInPass: color_check slots=%u att0=%d fmt=%u cbuf=0x%x\n",
+                             active_color_slot_count, color_att0,
+                             static_cast<unsigned>(key.color_fmts[0]), clr->color_buf_mask);
+            }
+            return false;
+        }
+        key.color_wmask[0] = clr->color_write_mask[color_att0] & 0xFu;
+        key.has_color_write = (key.color_wmask[0] != 0u) ? 1u : 0u;
+    }
+    key.sample_count = sample_count ? sample_count : 1u;
+
+    MTL::ScissorRect sc{};
+    if ((clr->flags & MGL_CLEAR_FLAG_SCISSORED) == 0u) {
+        sc = MTL::ScissorRect{0u, 0u, fb_w, fb_h};
+    } else {
+        int64_t x0 = clr->scissor[0];
+        int64_t y0 = clr->scissor[1];
+        int64_t x1 = x0 + static_cast<int64_t>(clr->scissor[2]);
+        int64_t y1 = y0 + static_cast<int64_t>(clr->scissor[3]);
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > static_cast<int64_t>(fb_w)) x1 = static_cast<int64_t>(fb_w);
+        if (y1 > static_cast<int64_t>(fb_h)) y1 = static_cast<int64_t>(fb_h);
+        if (x1 <= x0 || y1 <= y0) return true;
+        int64_t my = y0;
+        if ((clr->flags & MGL_CLEAR_FLAG_SCISSOR_FROM_TOP) != 0u) {
+            my = static_cast<int64_t>(fb_h) - y1;
+            if (my < 0) my = 0;
+        }
+        sc = MTL::ScissorRect{
+            static_cast<NS::UInteger>(x0),
+            static_cast<NS::UInteger>(my),
+            static_cast<NS::UInteger>(x1 - x0),
+            static_cast<NS::UInteger>(y1 - y0)
+        };
+    }
+
+    MTL::RenderPipelineState* pso = engGetInlineClearPSO(r->device, key);
+    MTL::DepthStencilState* dss = engGetClearDSS(
+        r->device, want_d, want_s,
+        want_s ? static_cast<uint8_t>(clr->stencil_write_mask & 0xFFu) : 0u);
+    if (!pso || !dss) {
+        if (engPassDiagTakeSlot()) {
+            std::fprintf(stderr, "[MGL_PASS_DIAG] engClearInlineInPass: pso=%p dss=%p\n",
+                         static_cast<void*>(pso), static_cast<void*>(dss));
+        }
+        return false;
+    }
+
+    auto* enc = static_cast<MTL::RenderCommandEncoder*>(mtl_render_encoder);
+    MGLEncoderShadow cshadow{};
+    mglEncoderShadowReset(&cshadow, enc);
+    mglEncoderShadowSetPSO(&cshadow, pso);
+    enc->setDepthStencilState(dss);
+    if (want_s) {
+        enc->setStencilReferenceValue(static_cast<uint32_t>(clr->stencil & 0xFF));
+    }
+    enc->setCullMode(MTL::CullModeNone);
+    enc->setTriangleFillMode(MTL::TriangleFillModeFill);
+    enc->setDepthClipMode(MTL::DepthClipModeClip);
+    enc->setDepthBias(0.0f, 0.0f, 0.0f);
+    enc->setViewport(MTL::Viewport{
+        0.0, 0.0, static_cast<double>(fb_w), static_cast<double>(fb_h), 0.0, 1.0});
+    enc->setScissorRect(sc);
+    const float clear_z = static_cast<float>(clr->depth);
+    enc->setVertexBytes(&clear_z, sizeof(clear_z), 0u);
+    if (key.has_color_write) {
+        alignas(16) uint8_t cbytes[16];
+        const uint8_t fmt_kind = engPixelFormatColorKind(key.color_fmts[0]);
+        if (fmt_kind == 1u) {
+            int32_t iv[4];
+            if (clr->color_value_kind[color_att0] == 1u) {
+                std::memcpy(iv, clr->icolor[color_att0], sizeof(iv));
+            } else if (clr->color_value_kind[color_att0] == 2u) {
+                for (int k = 0; k < 4; ++k) iv[k] = static_cast<int32_t>(clr->ucolor[color_att0][k]);
+            } else {
+                for (int k = 0; k < 4; ++k) iv[k] = static_cast<int32_t>(clr->color[color_att0][k]);
+            }
+            std::memcpy(cbytes, iv, sizeof(cbytes));
+        } else if (fmt_kind == 2u) {
+            uint32_t uv[4];
+            if (clr->color_value_kind[color_att0] == 2u) {
+                std::memcpy(uv, clr->ucolor[color_att0], sizeof(uv));
+            } else if (clr->color_value_kind[color_att0] == 1u) {
+                for (int k = 0; k < 4; ++k) uv[k] = static_cast<uint32_t>(clr->icolor[color_att0][k]);
+            } else {
+                for (int k = 0; k < 4; ++k) uv[k] = static_cast<uint32_t>(clr->color[color_att0][k]);
+            }
+            std::memcpy(cbytes, uv, sizeof(cbytes));
+        } else {
+            std::memcpy(cbytes, clr->color[color_att0], sizeof(cbytes));
+        }
+        enc->setFragmentBytes(cbytes, sizeof(cbytes), 0u);
+    }
+    mglEncoderShadowDrawPrimitives(&cshadow, MTL::PrimitiveTypeTriangle,
+                                   0u, 3u, 1u, 0u);
+    return true;
 }
 
 void engClearRectCB(void* user,
@@ -5357,6 +5819,16 @@ static MTL::RenderPipelineState* engGetBlitPSO(MTL::Device* device,
     if (stencil_fmt != MTL::PixelFormatInvalid) {
         desc->setStencilAttachmentPixelFormat(stencil_fmt);
     }
+    if (mode != 8u && mode != 9u && mode != 10u) {
+        if (auto* vb = desc->vertexBuffers()->object(0)) {
+            vb->setMutability(MTL::MutabilityImmutable);
+        }
+    }
+    if (mode != 10u) {
+        if (auto* fb0 = desc->fragmentBuffers()->object(0)) {
+            fb0->setMutability(MTL::MutabilityImmutable);
+        }
+    }
     NS::Error* err = nullptr;
     MTL::RenderPipelineState* pso =
         engBinaryArchiveCache().createRenderPSO(device, desc, true, &err);
@@ -6850,8 +7322,33 @@ const void* engResolvePSOBlocks(void* user,
 
         if (!use_safe_vs && vtx && vtx->enabled_attrib_mask != 0u) {
             if (MTL::VertexDescriptor* vd = engBuildVertexDescriptorForVS(vs, vtx)) {
+                for (uint32_t mslot = 0u; mslot < MGL_SHADOW_MAX_BUFFERS; ++mslot) {
+                    if (auto* lay = vd->layouts()->object(mslot)) {
+                        if (lay->stride() > 0u) {
+                            if (auto* vb = desc->vertexBuffers()->object(mslot)) {
+                                vb->setMutability(MTL::MutabilityImmutable);
+                            }
+                        }
+                    }
+                }
                 desc->setVertexDescriptor(vd);
                 vd->release();
+            }
+        }
+        {
+            static constexpr uint32_t kReadOnlyEngineSlots[] = {
+                MGL_ABI_SAMPLER_TABLE_BUFFER_INDEX,
+                static_cast<uint32_t>(kMGLBindlessHeapBufferIndex),
+                MGL_ABI_SAMPLER_WRAP_BUFFER_INDEX,
+                MGL_SHADOW_MAX_BUFFERS - 1u,
+            };
+            for (uint32_t slot : kReadOnlyEngineSlots) {
+                if (auto* vb = desc->vertexBuffers()->object(slot)) {
+                    vb->setMutability(MTL::MutabilityImmutable);
+                }
+                if (auto* fb_desc = desc->fragmentBuffers()->object(slot)) {
+                    fb_desc->setMutability(MTL::MutabilityImmutable);
+                }
             }
         }
 
@@ -7659,6 +8156,7 @@ void mglRenderEngineInitLocked(mgl::Renderer& renderer) {
     cfg.executor_hooks.resolve_ds_block = &engResolveDSBlock;
     cfg.executor_hooks.begin_render_pass_fb = &engBeginRenderPassFB;
     cfg.executor_hooks.clear_rect_cb = &engClearRectCB;
+    cfg.executor_hooks.clear_inline_in_pass = &engClearInlineInPass;
     cfg.executor_hooks.begin_compute_pass = &engBeginComputePass;
     cfg.executor_hooks.begin_blit_pass = &engBeginBlitPass;
     cfg.executor_hooks.end_pass = &engEndPass;

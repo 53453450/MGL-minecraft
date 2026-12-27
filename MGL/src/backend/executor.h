@@ -49,6 +49,9 @@ typedef struct MGLExecutorHooks {
                                        bool dontcare_depth,
                                        bool dontcare_stencil);
     void (*note_pass_split_reason)(void *user, const char *reason);
+    bool (*clear_inline_in_pass)(void *user, void *mtl_render_encoder,
+                                 const MGLBlockFramebuffer *active_fb,
+                                 const MGLPayloadClear *clear_data);
     void (*emit_barrier)(void *user, MGLPassKind kind, void *mtl_encoder,
                          bool buffers, bool textures);
     void (*dispatch_compute)(void *user, void *mtl_compute_encoder,
@@ -129,6 +132,7 @@ typedef struct MGLExecutorStats {
     uint64_t draw_skipped_missing_pso;
     uint64_t deferred_stores_discarded;
     uint64_t render_passes_merged;
+    uint64_t inline_clears;
 } MGLExecutorStats;
 
 typedef struct MGLExecutor MGLExecutor;

@@ -2,7 +2,10 @@
 #include "executor.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -194,15 +197,52 @@ struct MGLExecutor {
             ? static_cast<int>(slot) : -1;
     }
 
+    static bool passDiagTakeSlot() {
+        static const bool kPassDiag =
+            std::getenv("MGL_PASS_DIAG") && std::getenv("MGL_PASS_DIAG")[0] == '1';
+        if (!kPassDiag) return false;
+        static std::atomic<int> s_diag_budget{80};
+        return s_diag_budget.fetch_sub(1, std::memory_order_relaxed) > 0;
+    }
+
+    static bool isSrgbGlFormat(uint32_t fmt) {
+        switch (fmt) {
+            case 0x8C40u: /* GL_SRGB */
+            case 0x8C41u: /* GL_SRGB8 */
+            case 0x8C42u: /* GL_SRGB_ALPHA */
+            case 0x8C43u: /* GL_SRGB8_ALPHA8 */
+            case 0x8C48u: /* GL_SLUMINANCE_ALPHA */
+            case 0x8C4Au: /* GL_SLUMINANCE */
+            case 0x8C4Cu: /* GL_COMPRESSED_SRGB */
+            case 0x8C4Du: /* GL_COMPRESSED_SRGB_ALPHA */
+            case 0x8C4Eu: /* GL_COMPRESSED_SRGB_S3TC_DXT1_EXT */
+            case 0x8C4Fu: /* GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT */
+            case 0x8E8Du: /* GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM */
+            case 0x9275u: /* GL_COMPRESSED_SRGB8_ETC2 */
+            case 0x9277u: /* GL_COMPRESSED_SRGB8_PUNCHTHROUGH_ALPHA1_ETC2 */
+            case 0x9279u: /* GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC */
+                return true;
+            default:
+                return false;
+        }
+    }
+
     static bool sameAttachmentSubres(const MGLColorAttachmentDesc& a,
                                      const MGLColorAttachmentDesc& b) {
-        return a.texture_id == b.texture_id &&
-               a.level == b.level &&
-               a.layer == b.layer &&
-               a.layered == b.layered &&
-               a.gl_format == b.gl_format &&
-               a.srgb == b.srgb &&
-               (a.pad[1] & 3u) == (b.pad[1] & 3u);
+        if (a.texture_id != b.texture_id ||
+            a.level != b.level ||
+            a.layer != b.layer ||
+            a.layered != b.layered ||
+            a.gl_format != b.gl_format ||
+            a.srgb != b.srgb ||
+            (a.pad[1] & 1u) != (b.pad[1] & 1u)) {
+            return false;
+        }
+        if (isSrgbGlFormat(a.gl_format) &&
+            (a.pad[1] & 2u) != (b.pad[1] & 2u)) {
+            return false;
+        }
+        return true;
     }
 
     static bool activePassHasDepth(const MGLBlockFramebuffer& snap) {
@@ -266,12 +306,18 @@ struct MGLExecutor {
         return false;
     }
 
+    static bool sameShapeAsActive(const MGLBlockFramebuffer& snap,
+                                  const MGLBlockFramebuffer& fb) {
+        return snap.width == fb.width &&
+               snap.height == fb.height &&
+               snap.samples == fb.samples &&
+               snap.default_layers == fb.default_layers &&
+               ((snap.is_default_fbo & 1u) != 0u) == ((fb.is_default_fbo & 1u) != 0u);
+    }
+
     bool sameColorAndShapeAsActive(const MGLBlockFramebuffer& snap,
                                    const MGLBlockFramebuffer& fb) const {
-        if (snap.width != fb.width || snap.height != fb.height ||
-            snap.samples != fb.samples ||
-            snap.default_layers != fb.default_layers ||
-            ((snap.is_default_fbo & 1u) != 0u) != ((fb.is_default_fbo & 1u) != 0u)) {
+        if (!sameShapeAsActive(snap, fb)) {
             return false;
         }
         if (snap.is_default_fbo) {
@@ -297,6 +343,29 @@ struct MGLExecutor {
         return true;
     }
 
+    static void diagLogFBCompare(const char* tag,
+                                 MGLBlockId active_blk,
+                                 MGLBlockId new_blk,
+                                 const MGLBlockFramebuffer& s,
+                                 const MGLBlockFramebuffer& f) {
+        if (!passDiagTakeSlot()) return;
+        std::fprintf(stderr,
+                     "[MGL_PASS_DIAG] %s active_blk=%u new_blk=%u "
+                     "s(%ux%u smp=%u dl=%u def=%u cm=0x%x dbc=%u db=%u,%u c0=%u/l%u/z%u/ly%u/fmt=0x%x/srgb=%u/p1=0x%x d=%u/l%u/z%u/fmt=0x%x/p1=0x%x) "
+                     "f(%ux%u smp=%u dl=%u def=%u cm=0x%x dbc=%u db=%u,%u c0=%u/l%u/z%u/ly%u/fmt=0x%x/srgb=%u/p1=0x%x d=%u/l%u/z%u/fmt=0x%x/p1=0x%x)\n",
+                     tag, active_blk, new_blk,
+                     s.width, s.height, s.samples, s.default_layers, s.is_default_fbo,
+                     s.color_attachment_mask, s.draw_buffer_count, s.draw_buffers[0], s.draw_buffers[1],
+                     s.color[0].texture_id, s.color[0].level, s.color[0].layer, s.color[0].layered,
+                     s.color[0].gl_format, s.color[0].srgb, s.color[0].pad[1],
+                     s.depth.texture_id, s.depth.level, s.depth.layer, s.depth.gl_format, s.depth.pad[1],
+                     f.width, f.height, f.samples, f.default_layers, f.is_default_fbo,
+                     f.color_attachment_mask, f.draw_buffer_count, f.draw_buffers[0], f.draw_buffers[1],
+                     f.color[0].texture_id, f.color[0].level, f.color[0].layer, f.color[0].layered,
+                     f.color[0].gl_format, f.color[0].srgb, f.color[0].pad[1],
+                     f.depth.texture_id, f.depth.level, f.depth.layer, f.depth.gl_format, f.depth.pad[1]);
+    }
+
     bool isFBCompatibleWithActivePass(const MGLLoweredOp& op,
                                       const MGLBlockFramebuffer* fb_data,
                                       MGLBlockLookupFn lookup,
@@ -316,6 +385,10 @@ struct MGLExecutor {
         }
         if (pendingClearsOverlapActiveFB(fb_data)) {
             if (out_reason) *out_reason = "pclr";
+            if (op.sv.blk[MGL_BLK_FRAMEBUFFER] != active_fb_blk) {
+                diagLogFBCompare("compat_fail:pclr", active_fb_blk,
+                                 op.sv.blk[MGL_BLK_FRAMEBUFFER], active_fb_snapshot, *fb_data);
+            }
             return false;
         }
         const bool need_d = opNeedsDepth(op, lookup, block_store, has_clear, clear_data, force_keep_ds);
@@ -324,6 +397,12 @@ struct MGLExecutor {
         const bool active_has_s = activePassHasStencil(active_fb_snapshot);
         if ((!active_has_d && need_d) || (!active_has_s && need_s)) {
             if (out_reason) *out_reason = "ds";
+            if (op.sv.blk[MGL_BLK_FRAMEBUFFER] != active_fb_blk && passDiagTakeSlot()) {
+                std::fprintf(stderr,
+                             "[MGL_PASS_DIAG] compat_fail:ds active_blk=%u new_blk=%u act_d=%d need_d=%d act_s=%d need_s=%d\n",
+                             active_fb_blk, op.sv.blk[MGL_BLK_FRAMEBUFFER],
+                             active_has_d, need_d, active_has_s, need_s);
+            }
             return false;
         }
         if (op.sv.blk[MGL_BLK_FRAMEBUFFER] == active_fb_blk) {
@@ -348,12 +427,16 @@ struct MGLExecutor {
             (fb_data->depth.texture_id == MGL_RESOURCE_ID_INVALID ||
              !sameAttachmentSubres(active_fb_snapshot.depth, fb_data->depth))) {
             if (out_reason) *out_reason = "ds";
+            diagLogFBCompare("compat_fail:depth_subres", active_fb_blk,
+                             op.sv.blk[MGL_BLK_FRAMEBUFFER], active_fb_snapshot, *fb_data);
             return false;
         }
         if (active_has_s &&
             (fb_data->stencil.texture_id == MGL_RESOURCE_ID_INVALID ||
              !sameAttachmentSubres(active_fb_snapshot.stencil, fb_data->stencil))) {
             if (out_reason) *out_reason = "ds";
+            diagLogFBCompare("compat_fail:stencil_subres", active_fb_blk,
+                             op.sv.blk[MGL_BLK_FRAMEBUFFER], active_fb_snapshot, *fb_data);
             return false;
         }
         return true;
@@ -399,14 +482,152 @@ struct MGLExecutor {
         return true;
     }
 
+    bool isClearFBCompatibleWithActivePass(const MGLBlockFramebuffer& snap,
+                                           const MGLBlockFramebuffer& fb,
+                                           const MGLPayloadClear& clr,
+                                           bool log_diag = false) const {
+        const bool want_c = (clr.clear_mask & 0x4000u) != 0u;
+        const bool want_d = (clr.clear_mask & 0x0100u) != 0u;
+        const bool want_s = (clr.clear_mask & 0x0400u) != 0u;
+        if (want_c) {
+            if (!sameColorAndShapeAsActive(snap, fb)) {
+                if (log_diag) {
+                    diagLogFBCompare("inline_clr:shape_or_color", active_fb_blk, 0u, snap, fb);
+                }
+                return false;
+            }
+        } else {
+            /* Depth/stencil-only clears (e.g. MC's depth-only FBO cm=0x0) only
+             * touch depth/stencil and do not require matching color attachments. */
+            if (!sameShapeAsActive(snap, fb)) {
+                if (log_diag) {
+                    diagLogFBCompare("inline_clr:shape", active_fb_blk, 0u, snap, fb);
+                }
+                return false;
+            }
+        }
+        if (want_d) {
+            if (!activePassHasDepth(snap)) {
+                if (log_diag && passDiagTakeSlot()) {
+                    std::fprintf(stderr,
+                                 "[MGL_PASS_DIAG] inline_clr:no_active_depth active_blk=%u mask=0x%x\n",
+                                 active_fb_blk, clr.clear_mask);
+                }
+                return false;
+            }
+            if (!snap.is_default_fbo &&
+                (snap.depth.layered || fb.depth.layered ||
+                 !sameAttachmentSubres(snap.depth, fb.depth))) {
+                if (log_diag) {
+                    diagLogFBCompare("inline_clr:depth_subres", active_fb_blk, 0u, snap, fb);
+                }
+                return false;
+            }
+        }
+        if (want_s) {
+            if (!activePassHasStencil(snap)) {
+                if (log_diag && passDiagTakeSlot()) {
+                    std::fprintf(stderr,
+                                 "[MGL_PASS_DIAG] inline_clr:no_active_stencil active_blk=%u mask=0x%x\n",
+                                 active_fb_blk, clr.clear_mask);
+                }
+                return false;
+            }
+            if (!snap.is_default_fbo &&
+                (snap.stencil.layered || fb.stencil.layered ||
+                 !sameAttachmentSubres(snap.stencil, fb.stencil))) {
+                if (log_diag) {
+                    diagLogFBCompare("inline_clr:stencil_subres", active_fb_blk, 0u, snap, fb);
+                }
+                return false;
+            }
+        }
+        if (want_c && !snap.is_default_fbo) {
+            uint32_t c_slots = 0u;
+            for (uint32_t slot = 0u; slot < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++slot) {
+                const int sa = colorAttForDrawSlot(&snap, slot);
+                if (sa >= 0 && snap.color[sa].texture_id != MGL_RESOURCE_ID_INVALID) {
+                    if (snap.color[sa].layered) {
+                        if (log_diag && passDiagTakeSlot()) {
+                            std::fprintf(stderr,
+                                         "[MGL_PASS_DIAG] inline_clr:color_layered active_blk=%u slot=%u\n",
+                                         active_fb_blk, slot);
+                        }
+                        return false;
+                    }
+                    ++c_slots;
+                }
+            }
+            if (c_slots != 1u) {
+                if (log_diag && passDiagTakeSlot()) {
+                    std::fprintf(stderr,
+                                 "[MGL_PASS_DIAG] inline_clr:color_slots active_blk=%u c_slots=%u\n",
+                                 active_fb_blk, c_slots);
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool tryInlineClearInActivePass(const MGLBlockFramebuffer* fb_data,
+                                    const MGLPayloadClear* clr) {
+        if (active_pass_kind != MGL_PASS_RENDER || !active_encoder ||
+            !active_fb_snapshot_valid || !hooks.clear_inline_in_pass ||
+            !fb_data || !clr) {
+            if (active_pass_kind == MGL_PASS_RENDER && clr && passDiagTakeSlot()) {
+                std::fprintf(stderr,
+                             "[MGL_PASS_DIAG] inline_clr:precond enc=%p snap=%d hook=%p fb=%p mask=0x%x flags=0x%x\n",
+                             active_encoder, active_fb_snapshot_valid,
+                             reinterpret_cast<void*>(hooks.clear_inline_in_pass),
+                             static_cast<const void*>(fb_data),
+                             clr->clear_mask, clr->flags);
+            }
+            return false;
+        }
+        if (pendingClearsOverlapActiveFB(fb_data)) {
+            if (passDiagTakeSlot()) {
+                std::fprintf(stderr,
+                             "[MGL_PASS_DIAG] inline_clr:pclr_overlap active_blk=%u mask=0x%x flags=0x%x\n",
+                             active_fb_blk, clr->clear_mask, clr->flags);
+            }
+            return false;
+        }
+        if (!isClearFBCompatibleWithActivePass(active_fb_snapshot, *fb_data, *clr, true)) {
+            return false;
+        }
+        if (!hooks.clear_inline_in_pass(hooks.user, active_encoder,
+                                        &active_fb_snapshot, clr)) {
+            if (passDiagTakeSlot()) {
+                std::fprintf(stderr,
+                             "[MGL_PASS_DIAG] inline_clr:hook_false active_blk=%u mask=0x%x flags=0x%x\n",
+                             active_fb_blk, clr->clear_mask, clr->flags);
+            }
+            return false;
+        }
+        invalidateBoundState();
+        mglEncoderShadowReset(&shadow, active_encoder);
+        wrap_bound_zero[0] = false;
+        wrap_bound_zero[1] = false;
+        last_wrap_res_blk[0] = MGL_BLOCK_ID_INVALID;
+        last_wrap_res_blk[1] = MGL_BLOCK_ID_INVALID;
+        stats.inline_clears++;
+        return true;
+    }
+
     MGLHazardAction prepareRenderDrawHazard(const MGLLoweredOp& op,
                                             const MGLBlockFramebuffer* fb_data,
                                             MGLBlockLookupFn lookup,
                                             const void* block_store) {
-        const bool fb_compat = isFBCompatibleWithActivePass(op, fb_data, lookup, block_store);
+        const char* compat_reason = "fb";
+        const bool fb_compat = isFBCompatibleWithActivePass(
+            op, fb_data, lookup, block_store, false, nullptr, false, &compat_reason);
         MGLHazardAction act = hazard
             ? mglHazardTrackerPrepareOpEx(hazard, &op, fb_compat)
             : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1, MGL_HZ_SPLIT_NONE};
+        if (!fb_compat && act.need_end_pass && act.split_reason == MGL_HZ_SPLIT_FB) {
+            setNextPassReason(compat_reason);
+        }
         if (fb_compat && !act.need_end_pass &&
             op.sv.blk[MGL_BLK_FRAMEBUFFER] != active_fb_blk) {
             stats.render_passes_merged++;
@@ -2511,7 +2732,8 @@ struct MGLExecutor {
                           bool has_clear,
                           const MGLPayloadClear* clear_data,
                           bool force_keep_ds = false) {
-        if (active_pass_kind == MGL_PASS_RENDER && act.need_end_pass) {
+        if (active_pass_kind == MGL_PASS_RENDER && act.need_end_pass &&
+            std::strcmp(next_pass_reason, "new") == 0) {
             setNextPassReason(splitReasonName(act.split_reason));
         }
         bool fb_compat = true;
@@ -3960,7 +4182,27 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 pk == MGL_PKT_DRAW_INDEXED || pk == MGL_PKT_MULTI_DRAW ||
                 pk == MGL_PKT_MULTI_DRAW_INDEXED || pk == MGL_PKT_DRAW_INDIRECT ||
                 pk == MGL_PKT_MULTI_DRAW_INDIRECT;
-            if (is_render_pkt &&
+            bool skip_hoist_for_inline_clear = false;
+            if (pk == MGL_PKT_CLEAR &&
+                exec->active_pass_kind == MGL_PASS_RENDER &&
+                exec->hooks.clear_inline_in_pass != nullptr &&
+                payload_base &&
+                packets[p].payload_offset + sizeof(MGLPayloadClear) <= payload_size) {
+                const auto* pclr = reinterpret_cast<const MGLPayloadClear*>(
+                    payload_base + packets[p].payload_offset);
+                if (((pclr->clear_mask & 0x4000u) == 0u ||
+                     (pclr->flags & MGL_CLEAR_FLAG_QUAD_DRAW) != 0u) &&
+                    exec->active_fb_snapshot_valid && lookup) {
+                    const auto* qfb = static_cast<const MGLBlockFramebuffer*>(
+                        lookup(block_store, MGL_BLK_FRAMEBUFFER,
+                               packets[p].sv.blk[MGL_BLK_FRAMEBUFFER]));
+                    if (qfb && exec->isClearFBCompatibleWithActivePass(
+                                   exec->active_fb_snapshot, *qfb, *pclr)) {
+                        skip_hoist_for_inline_clear = true;
+                    }
+                }
+            }
+            if (is_render_pkt && !skip_hoist_for_inline_clear &&
                 (exec->active_pass_kind != MGL_PASS_RENDER ||
                  pk == MGL_PKT_CLEAR ||
                  (packets[p].sv.blk[MGL_BLK_FRAMEBUFFER] != exec->active_fb_blk &&
@@ -4019,6 +4261,9 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     if (clr && ((clr->flags & MGL_CLEAR_FLAG_QUAD_DRAW) != 0u) &&
                         exec->hooks.clear_rect_cb) {
                         exec->materializePendingClearsForFB(fb_data);
+                        if (exec->tryInlineClearInActivePass(fb_data, clr)) {
+                            break;
+                        }
                         if (exec->hazard) {
                             (void)mglHazardTrackerPrepareOp(exec->hazard, &op);
                         }
@@ -4102,6 +4347,10 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                             exec->clearOverlapsFB(
                                 fb_data, eff_clr, &exec->active_fb_snapshot,
                                 exec->active_omit_depth, exec->active_omit_stencil)) {
+                            if ((eff_clr->clear_mask & 0x4000u) == 0u &&
+                                exec->tryInlineClearInActivePass(fb_data, eff_clr)) {
+                                break;
+                            }
                             uint8_t dc_color = 0u;
                             bool dc_depth = false;
                             bool dc_stencil = false;
@@ -4174,6 +4423,17 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         }
                         exec->deferClearForFB(fb_data, eff_clr);
                         break;
+                    }
+                    if (exec->active_pass_kind == MGL_PASS_RENDER &&
+                        fb_data && eff_clr &&
+                        MGLExecutor::passDiagTakeSlot()) {
+                        std::fprintf(stderr,
+                                     "[MGL_PASS_DIAG] clr_not_deferrable active_blk=%u new_blk=%u def=%u smp=%u mask=0x%x flags=0x%x cwm0=0x%x cp1=0x%x dp1=0x%x\n",
+                                     exec->active_fb_blk, op.sv.blk[MGL_BLK_FRAMEBUFFER],
+                                     fb_data->is_default_fbo, fb_data->samples,
+                                     eff_clr->clear_mask, eff_clr->flags,
+                                     eff_clr->color_write_mask[0],
+                                     fb_data->color[0].pad[1], fb_data->depth.pad[1]);
                     }
                     exec->materializePendingClearsForFB(fb_data);
                     MGLHazardAction act = exec->hazard
