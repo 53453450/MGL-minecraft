@@ -86,14 +86,15 @@ make          # 等同 make lib / make core
 - **桌面 OpenGL 3.0–4.6**（3.2–4.6 为 Core Profile，默认 4.6 Core）：可通过 `createGLMContextWithConfig(&MGLContextCreateConfig)`（支持显式默认 FBO 颜色/深度/模板格式）、GLFW 的 `GLFW_CONTEXT_VERSION_MAJOR`/`MINOR` 提示，或 `MGL_GL_VERSION` 环境变量指定；
 - **OpenGL ES 2.0 / 3.0–3.2**：在同一库内通过 `createGLMContextWithConfig` 或 `createGLMContextProfile(1, …)` 创建（`ctx->is_es`），不必再编第二份 dylib。Minecraft / 桌面 GL 路径默认仍使用 4.6 Core 上下文。
 
-本地非交互门禁：
+本地非交互验证：
 
 ```bash
-make test-packet-all       # 架构门禁 + packet/lowering/hazard/encode/mesh-GS 单测
-make test-all          # 完整非交互门禁（packet 单测 + 架构门禁 + AIR/Metal smoke + headless 回归）
+make check-shortcuts   # 架构契约禁止捷径检查（no-root-sources / G-err / G-sync / G-compat）
+make test-all          # 禁止捷径检查 + 全部渲染正确性回归测试
 make test-regression   # 仅跑 headless 图像/语义回归（golden 在 MGL_Golden_Images/）
+make test-live-smoke   # 实时 OpenGL/Metal 渲染与动态上下文冒烟
 make test-es-smoke     # OpenGL ES 3.2 dylib 冒烟（需先 make es）
-make test              # 交互式 GLFW 冒烟（test_mgl），不是 CI 门禁
+make test              # 交互式 GLFW 冒烟（test_mgl）
 ```
 
 ## 构建产物
@@ -119,7 +120,7 @@ make test              # 交互式 GLFW 冒烟（test_mgl），不是 CI 门禁
 
 ## 现状
 
-- Minecraft 1.20.1-1.21.11 可正常运行。
+- Minecraft 1.17-26.2 可正常运行。
 - GL46[CTS](docs/CTS_REPORT.md)
 
 ## 项目结构
@@ -145,12 +146,12 @@ MGL-minecraft/
 │   ├── glfw/                    # 本仓库维护的本地 GLFW（仍含 Cocoa .m）
 │   ├── OpenGL-Registry/         # 仅开发/规范校验按需拉取（make fetch-opengl-registry）
 │   └── ezxml/                   # 仅历史 spec_parser 按需拉取（MGL_CLONE_EZXML=1）
-├── test_legacy_compat/          # 架构门禁、lowering/hazard/runtime、AIR/Metal/gtest 单测
+├── test_legacy_compat/          # 渲染/AIR/Metal/packet 回归与单测
 ├── test_regression/             # headless OpenGL/Metal 图像与语义回归（245+ 用例）
 ├── test_mgl/                    # 交互式 GLFW 冒烟（make test）
 ├── tools/                       # 本地探测 / CTS 辅助工具
 ├── benchmark/                   # 性能测试
-├── scripts/                     # 架构门禁、API 生成、回归、trace、benchmark
+├── scripts/                     # 禁止捷径检查、API 生成、回归、trace、benchmark
 ├── docs/                        # ARCHITECTURE.md（分层契约）、设计文档与 CTS 报告
 ├── MGL_Golden_Images/           # 图像回归基准（SHA-256 锁定）
 ├── TestImages/                  # 测试纹理
@@ -159,7 +160,7 @@ MGL-minecraft/
 └── Makefile                     # 唯一构建入口
 ```
 
-分层职责、架构门禁（`G-uma` / `G-dep` / `G-err` / `G-sync` / `G-abi` / `G-pure` / `G-compat` / `G-no-compute-gs` / `G-no-legacy-batch` / `G-path == 0`）与禁止捷径见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。`MGL/src` 根目录只保留跨层内部头，实现 TU 必须落在六层目录或 `compiler/`。AppKit / `CAMetalLayer` 交互集中在 `platform/mgl_platform_shell.cpp`（ObjC runtime + `objc_msgSend`）。
+分层职责与禁止捷径（`no-root-sources` / `G-err` / `G-sync` / `G-compat`）见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。`MGL/src` 根目录只保留跨层内部头，实现 TU 必须落在六层目录或 `compiler/`。AppKit / `CAMetalLayer` 交互集中在 `platform/mgl_platform_shell.cpp`（ObjC runtime + `objc_msgSend`）。
 
 ## 核心模块说明
 
@@ -178,14 +179,14 @@ lowering/  lower_packet.c · lower_pso_key.c · lower_mesh_gs.c · lower_tess.c 
               │  纯 C、零 Metal 依赖（G-pure）
               ▼
 backend/   encode_thread.cpp → executor.cpp → hazard_tracker.cpp → encoder_shadow.cpp → Metal
-              ▲                                                    (唯一 draw 入口, G-path=0)
+              ▲                                                    (唯一 draw 入口)
               │ device / layer / drawable
 platform/  mgl_platform_shell.cpp
 ```
 
 - **不可变状态块去重**：`frontend/block_pool.c` 将 raster / depth-stencil / blend / viewport / binding 状态 intern 为不可变 block ID，热路径通过 O(1) ID 引用写入 `MGLPacket`，避免重复状态快照拷贝。
 - **异步编码线程**：`backend/encode_thread.cpp` 默认在独立线程消费 packet chunk、自动跟踪读写 hazard（`hazard_tracker.cpp`）并按需切分 pass / 发射 barrier，经 `encoder_shadow.cpp` 冗余绑定过滤后提交 Metal 命令缓冲区；设置 `MGL_ENCODE_THREAD=0` 可切回同步内联编码便于调试。
-- **唯一绘制所有权**：`backend/encoder_shadow.cpp` 是全仓唯一允许调用 Metal `drawPrimitives` / `drawIndexedPrimitives` / `drawMeshThreadgroups` 等接口的文件（`G-path == 0`）。
+- **唯一绘制所有权**：`backend/encoder_shadow.cpp` 是全仓唯一允许调用 Metal `drawPrimitives` / `drawIndexedPrimitives` / `drawMeshThreadgroups` 等接口的文件。
 - **UMA 内存与延迟回收**：`memory_pool.cpp` + `timeline.cpp` + `retire_queue.cpp` 以 `MTLSharedEvent` 时间线驱动环形上传缓冲与 Metal 对象延迟回收。
 
 ### 着色器与 AIR 2.9 路径（原生 Mesh Shader GS）
@@ -212,7 +213,7 @@ compiler/ compile_service.cpp · mgl_air_loader.cpp
 backend/  mgl_render*.cpp              # Metal-cpp PSO / BinaryArchive / 磁盘缓存
 ```
 
-- **原生 Metal Mesh Shader GS**：Geometry Shader 统一编译为 AIR 2.9 Metal Mesh Shader（单 invocation 直接发射无 object stage 的 mesh pipeline；多 `invocations` 自动生成 `object + mesh` pipeline），彻底移除旧版 Compute GS 与 GS passthrough VS（`G-no-compute-gs` 门禁强制保障）。
+- **原生 Metal Mesh Shader GS**：Geometry Shader 统一编译为 AIR 2.9 Metal Mesh Shader（单 invocation 直接发射无 object stage 的 mesh pipeline；多 `invocations` 自动生成 `object + mesh` pipeline），已移除旧版 Compute GS 与 GS passthrough VS。
 - **异步编译与磁盘缓存**：`compiler/compile_service.cpp` 与 `mgl_air_loader.cpp` 提供多线程编译池、内存缓存及基于 `MGL_AIR_CODEGEN_EPOCH` 校验的磁盘 / `MTLBinaryArchive` 缓存。
 - **预编译辅助 Shader**：辅助 shader 以 metallib 字节表嵌入（`backend/mgl_aux_assets.c`），运行时不编译 `.metal` 源码。
 - **Soft MinMax 采样器**：带 sampler 的 VS/FS 在 link 时按需生成 soft minmax 变体，仅当绑定采样器使用 `GL_MIN` / `GL_MAX` 时启用。

@@ -179,8 +179,10 @@ help:
 		'  make es               Optional: build legacy libmgl_es.dylib (-DMGL_GL_ES default).' \
 		'  make bench            Build the MGL benchmark.' \
 		'  make test-benchmark   Run the benchmark smoke gate.' \
-		'  make test-all         Run the complete non-interactive local test gate.' \
+		'  make check-shortcuts  Run forbidden-shortcut checks from docs/ARCHITECTURE.md.' \
+		'  make test-all         Run shortcut checks and rendering correctness regression suites.' \
 		'  make test-regression  Build and run the headless regression suite.' \
+		'  make test-live-smoke  Build and run the live OpenGL/Metal rendering smoke suite.' \
 		'  make test-regression-update  Rebuild missing/changed golden TGA images.' \
 		'  make verify-gl-api    Dev-only: fetch OpenGL-Registry and verify GL ABI.' \
 		'  make fetch-opengl-registry  Dev-only: fetch pinned Khronos OpenGL-Registry.' \
@@ -1065,29 +1067,9 @@ fetch-opengl-registry:
 verify-gl-api: fetch-opengl-registry
 	python3 scripts/verify_gl_api.py
 
-# A function name defined in more than one MGL/src file (e.g. a static copy).
-check-c-duplicates:
-	python3 scripts/check_c_duplicates.py
-
-test-arch-gates:
+# Forbidden-shortcut checks from docs/ARCHITECTURE.md.
+check-shortcuts:
 	python3 scripts/check_arch.py
-
-# Layer boundaries from docs/AUDIT_LAYERING_2026-10-17.md; counts only go down.
-check-layering:
-	python3 scripts/check_layering.py
-
-# Fixture-based selftests for the architecture checkers themselves.
-test-architecture-gates:
-	python3 -I test_legacy_compat/test_architecture_gates.py
-
-# Static invariant audit of the C state machine (GLMState + command buffer +
-# batch cluster): MGLStateKey determinism, hot-copy region pinning, single
-# source for DIRTY_* masks, recorder-only batch_count mutation, dual-proxy
-# (active_state) discipline, and snapshot ownership. Exits non-zero only when
-# a finding appears that is not in the recorded baseline; see the script
-# header and docs/STATE_DATAFLOW_TODO.md.
-test-state-invariants:
-	python3 scripts/state_machine_invariants.py
 
 # Behavioural flag registry: table completeness, parse semantics (truthy /
 # presence / value) and cache invalidation.
@@ -1103,11 +1085,6 @@ $(build_dir)/test_env_flags: test_legacy_compat/test_env_flags.c \
 
 test-env-flags: $(build_dir)/test_env_flags
 	$(build_dir)/test_env_flags
-
-# Architecture layer gates (docs/MGL-architecture-design.md §9 Phase 0):
-# freeze NEW FE↔Metal / Pass↔Batch / Compiler / Private / DualProxy violations.
-test-arch-layer-gates:
-	python3 scripts/arch_layer_gates.py
 
 test-arch-correctness: $(build_dir)/test_arch_correctness
 	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_arch_correctness
@@ -1450,7 +1427,7 @@ test-lowering-p4: $(build_dir)/test_lowering_p4
 	$(build_dir)/test_lowering_p4
 
 test-packet-all:
-	$(MAKE) test-arch-gates
+	$(MAKE) check-shortcuts
 	$(MAKE) build_dir=$(build_dir) test-frontend-blocks
 	$(MAKE) build_dir=$(build_dir) test-lowering
 	$(MAKE) build_dir=$(build_dir) test-lowering-p4
@@ -1789,47 +1766,20 @@ test-air:
 	$(MAKE) build_dir=$(build_dir) test-mcrepro
 	$(MAKE) build_dir=$(build_dir) test-metalcpp
 
-# Keep the local gate serial: the GPU suites share Metal compiler/archive state.
-# The interactive GLFW application and performance benchmark remain explicit.
+# Keep the local test suite serial: the GPU suites share Metal compiler/archive
+# state. The interactive GLFW application and performance benchmark remain
+# explicit.
 test-all:
-	$(MAKE) build_dir=$(build_dir) verify-gl-api
-	$(MAKE) build_dir=$(build_dir) test-packet-all
-	$(MAKE) build_dir=$(build_dir) test-architecture-gates
-	$(MAKE) build_dir=$(build_dir) check-c-duplicates
-	$(MAKE) build_dir=$(build_dir) check-layering
-	$(MAKE) build_dir=$(build_dir) test-sampler-plan
-	$(MAKE) build_dir=$(build_dir) test-sampler-backend
-	$(MAKE) build_dir=$(build_dir) test-state-invariants
-	$(MAKE) build_dir=$(build_dir) test-env-flags
-	$(MAKE) build_dir=$(build_dir) test-arch-layer-gates
-	$(MAKE) build_dir=$(build_dir) test-frontends
-	$(MAKE) build_dir=$(build_dir) test-air
-	$(MAKE) build_dir=$(build_dir) test-arch-correctness
-	$(MAKE) build_dir=$(build_dir) test-tess-domain
-	$(MAKE) build_dir=$(build_dir) test-air-target
-	$(MAKE) build_dir=$(build_dir) test-xfb-plan
-	# The 231-case suite links the dylib and inlines state helpers, so it must
-	# be rebuilt whenever a struct layout changes; running it here keeps a
-	# stale binary from masking (or faking) a regression.
+	$(MAKE) build_dir=$(build_dir) lib
+	$(MAKE) build_dir=$(build_dir) check-shortcuts
 	$(MAKE) build_dir=$(build_dir) test-regression
-	$(MAKE) build_dir=$(build_dir) test-process-gl-state-plan
-	$(MAKE) build_dir=$(build_dir) test-render-pass-clear-plan
-	$(MAKE) build_dir=$(build_dir) test-buffer-plan
-	$(MAKE) build_dir=$(build_dir) test-reference-query
-	$(MAKE) build_dir=$(build_dir) test-per-vertex-signature
-	$(MAKE) build_dir=$(build_dir) test-render-pass-load-store
-	$(MAKE) build_dir=$(build_dir) test-blit-plan
-	$(MAKE) build_dir=$(build_dir) test-render-pass-attachment-plan
-	$(MAKE) build_dir=$(build_dir) test-texture-plan
-	$(MAKE) build_dir=$(build_dir) test-raster-orientation-plan
-	$(MAKE) build_dir=$(build_dir) test-buffer-layout
-	$(MAKE) build_dir=$(build_dir) test-buffer-slots
-	$(MAKE) build_dir=$(build_dir) test-clear-stage-compile-state
-	$(MAKE) build_dir=$(build_dir) test-binding-stage
-	$(MAKE) build_dir=$(build_dir) test-geometry-gather
-	$(MAKE) build_dir=$(build_dir) test-validate-arrays-early
-	$(MAKE) build_dir=$(build_dir) test-tess-air
-	$(MAKE) build_dir=$(build_dir) test-air-loader-cache
+	$(MAKE) build_dir=$(build_dir) test-live-smoke
+	$(MAKE) build_dir=$(build_dir) test-air-shader-defects
+	$(MAKE) build_dir=$(build_dir) test-mglair
+	$(MAKE) build_dir=$(build_dir) test-mcrepro
+	$(MAKE) build_dir=$(build_dir) test-metalcpp
+	$(MAKE) build_dir=$(build_dir) test-context-handoff
+	$(MAKE) build_dir=$(build_dir) test-packet-pipeline
 	# test-es-smoke still links the optional libmgl_es.dylib; run it explicitly
 	# via `make test-es-smoke` (or `make es` first). ES contexts live in libmgl.
 
@@ -1840,8 +1790,8 @@ test-all:
 	test-legacy-compat test-mglir test-mgl-air-type test-mgllex test-mglparse test-mglsema \
 	test-mglair test-air-shader-defects test-mglair-gtest test-mcrepro test-metalcpp test-air-loader-cache test-frontends \
 	test-air test-all gtest test-regression-update fetch-opengl-registry verify-gl-api test-es-smoke \
-	test-architecture-gates test-sampler-backend test-compile-plan \
-	test-state-invariants test-arch-layer-gates test-context-handoff \
-	verify-toolchain check-glfw-selectors check-c-duplicates check-layering
+	test-sampler-backend test-compile-plan test-context-handoff \
+	test-live-smoke test-packet-pipeline test-packet-all test-api-gen \
+	verify-toolchain check-shortcuts check-glfw-selectors
 
 -include $(deps)

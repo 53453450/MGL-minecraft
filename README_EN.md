@@ -89,14 +89,15 @@ A single `libmgl.dylib` supports dynamic OpenGL version and profile negotiation:
 - **Desktop OpenGL 3.0–4.6** (3.2–4.6 Core Profile; defaults to 4.6 Core): select a version via `createGLMContextWithConfig(&MGLContextCreateConfig)` (including explicit default FBO color/depth/stencil formats), GLFW's `GLFW_CONTEXT_VERSION_MAJOR`/`MINOR` hints, or the `MGL_GL_VERSION` environment variable.
 - **OpenGL ES 2.0 / 3.0–3.2**: create an ES context in the same library with `createGLMContextWithConfig` or `createGLMContextProfile(1, …)` (`ctx->is_es`). A second dylib is not required. Minecraft / desktop GL keep using the default 4.6 Core context.
 
-Local non-interactive gates:
+Local non-interactive verification:
 
 ```bash
-make test-packet-all       # architecture gates + packet/lowering/hazard/encode/mesh-GS unit tests
-make test-all          # full non-interactive gate (packet unit tests + arch gates + AIR/Metal smoke + headless regression)
+make check-shortcuts   # forbidden-shortcut checks (no-root-sources / G-err / G-sync / G-compat)
+make test-all          # shortcut checks + full rendering correctness regression suite
 make test-regression   # headless image/semantics suite (goldens in MGL_Golden_Images/)
+make test-live-smoke   # live OpenGL/Metal rendering & dynamic context smoke
 make test-es-smoke     # OpenGL ES 3.2 dylib smoke (run `make es` first)
-make test              # interactive GLFW smoke (test_mgl); not the CI gate
+make test              # interactive GLFW smoke (test_mgl)
 ```
 
 ## Build Outputs
@@ -125,7 +126,7 @@ Point them at the MGL-minecraft build products. Only if something still
 
 ## Current Status
 
-- Minecraft 1.20.1–1.21.11 runs.
+- Minecraft 1.17–26.2 runs.
 - GL46[CTS](docs/CTS_REPORT.md)
 
 ## Project Structure
@@ -151,12 +152,12 @@ MGL-minecraft/
 │   ├── glfw/                    # local GLFW fork (still has Cocoa .m)
 │   ├── OpenGL-Registry/         # dev/spec-only opt-in (make fetch-opengl-registry)
 │   └── ezxml/                   # legacy spec_parser opt-in (MGL_CLONE_EZXML=1)
-├── test_legacy_compat/          # arch gates, lowering/hazard/runtime, AIR/Metal/gtest unit tests
+├── test_legacy_compat/          # rendering/AIR/Metal/packet regression & unit tests
 ├── test_regression/             # headless OpenGL/Metal image & semantic regression (245+ cases)
 ├── test_mgl/                    # interactive GLFW smoke (make test)
 ├── tools/                       # local probes / CTS helpers
 ├── benchmark/                   # performance tools
-├── scripts/                     # arch gates, API generator, regression, trace, benchmark scripts
+├── scripts/                     # shortcut checks, API generator, regression, trace, benchmark scripts
 ├── docs/                        # ARCHITECTURE.md (layering contract), design docs & CTS reports
 ├── MGL_Golden_Images/           # image regression baselines (SHA-256 pinned)
 ├── TestImages/                  # test textures
@@ -165,7 +166,7 @@ MGL-minecraft/
 └── Makefile                     # sole build entry point
 ```
 
-Layer duties, architecture gates (`G-uma`, `G-dep`, `G-err`, `G-sync`, `G-abi`, `G-pure`, `G-compat`, `G-no-compute-gs`, `G-no-legacy-batch`, `G-path == 0`), and forbidden shortcuts: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Implementation TUs must live under the six layer directories or `compiler/`; the `MGL/src` root keeps cross-layer internal headers only. AppKit / `CAMetalLayer` access is concentrated in `platform/mgl_platform_shell.cpp` (ObjC runtime + `objc_msgSend`).
+Layer duties and forbidden shortcuts (`no-root-sources`, `G-err`, `G-sync`, `G-compat`): [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Implementation TUs must live under the six layer directories or `compiler/`; the `MGL/src` root keeps cross-layer internal headers only. AppKit / `CAMetalLayer` access is concentrated in `platform/mgl_platform_shell.cpp` (ObjC runtime + `objc_msgSend`).
 
 ## Core Modules
 
@@ -184,14 +185,14 @@ lowering/  lower_packet.c · lower_pso_key.c · lower_mesh_gs.c · lower_tess.c 
               │  pure C, zero Metal dependency (G-pure)
               ▼
 backend/   encode_thread.cpp → executor.cpp → hazard_tracker.cpp → encoder_shadow.cpp → Metal
-              ▲                                                    (sole draw owner, G-path=0)
+              ▲                                                    (sole draw owner)
               │ device / layer / drawable
 platform/  mgl_platform_shell.cpp
 ```
 
 - **Immutable state-block interning**: `frontend/block_pool.c` interns raster, depth-stencil, blend, viewport, and binding state into immutable block IDs; the hot path writes compact 64-byte `MGLPacket` entries by ID without duplicating full state snapshots.
 - **Asynchronous encode thread**: `backend/encode_thread.cpp` consumes packet chunks off the app thread by default, tracks read/write hazards (`hazard_tracker.cpp`), splits passes or emits barriers as needed, deduplicates bindings in `encoder_shadow.cpp`, and commits Metal command buffers. Set `MGL_ENCODE_THREAD=0` to run synchronous inline encoding for debugging.
-- **Single draw owner**: `backend/encoder_shadow.cpp` is the sole file in the repository permitted to invoke Metal `drawPrimitives` / `drawIndexedPrimitives` / `drawMeshThreadgroups` APIs (`G-path == 0`).
+- **Single draw owner**: `backend/encoder_shadow.cpp` is the sole file in the repository permitted to invoke Metal `drawPrimitives` / `drawIndexedPrimitives` / `drawMeshThreadgroups` APIs.
 - **UMA memory & deferred retirement**: `memory_pool.cpp`, `timeline.cpp`, and `retire_queue.cpp` drive upload-ring reclamation and deferred Metal object release from a single `MTLSharedEvent` timeline.
 
 ### Shader & AIR 2.9 Path (Native Mesh Shader GS)
@@ -218,7 +219,7 @@ compiler/ compile_service.cpp · mgl_air_loader.cpp
 backend/  mgl_render*.cpp              # Metal-cpp PSO / BinaryArchive / disk cache
 ```
 
-- **Native Metal Mesh Shader GS**: Geometry shaders compile directly to AIR 2.9 Metal Mesh Shaders (object-less mesh pipelines for single-invocation GS; fused `object + mesh` pipelines when `invocations > 1`). The legacy Compute GS and GS passthrough VS paths have been completely removed and locked out by the `G-no-compute-gs` gate.
+- **Native Metal Mesh Shader GS**: Geometry shaders compile directly to AIR 2.9 Metal Mesh Shaders (object-less mesh pipelines for single-invocation GS; fused `object + mesh` pipelines when `invocations > 1`). The legacy Compute GS and GS passthrough VS paths have been removed.
 - **Async compilation & caching**: `compiler/compile_service.cpp` and `mgl_air_loader.cpp` provide a worker thread pool, in-memory cache, and disk / `MTLBinaryArchive` caching keyed by `MGL_AIR_CODEGEN_EPOCH`.
 - **Precompiled helper shaders**: Helper shaders are embedded as metallib byte tables (`backend/mgl_aux_assets.c`); the runtime never compiles `.metal` source.
 - **Soft MinMax samplers**: VS/FS stages with samplers emit a soft minmax variant on demand, bound only when an active sampler uses `GL_MIN` / `GL_MAX`.
