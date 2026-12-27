@@ -189,8 +189,10 @@ static bool mglStateTextureNeedsStorageDrain(Texture *tex)
         tex->view_root != NULL || tex->view_count > 0u) {
         return true;
     }
-    if (!tex->is_render_target && !tex->needs_shader_write &&
-        !tex->needs_pixel_format_view && !tex->params.swizzled) {
+    const bool needs_pfv =
+        tex->needs_pixel_format_view || tex->params.swizzled ||
+        (tex->params.depth_stencil_mode == GL_STENCIL_INDEX);
+    if (!tex->is_render_target && !tex->needs_shader_write && !needs_pfv) {
         return false;
     }
     MGLRenderTextureInfo info;
@@ -201,7 +203,7 @@ static bool mglStateTextureNeedsStorageDrain(Texture *tex)
     uint64_t req_usage = 0ull;
     if (tex->is_render_target) req_usage |= (1ull << 2) | (1ull << 0);
     if (tex->needs_shader_write) req_usage |= (1ull << 1);
-    if (tex->needs_pixel_format_view || tex->params.swizzled) req_usage |= (1ull << 4);
+    if (needs_pfv) req_usage |= (1ull << 4);
     if ((info.usage & req_usage) != req_usage) {
         return true;
     }

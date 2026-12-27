@@ -1357,9 +1357,10 @@ bool mglBlitCopyImageSubDataPostBlitReadback(
      * Metal assertions, so the marker was costing the readback (and with it the
      * CPU-side freshness of every 3D copy destination) for nothing. */
     int skip_3d_readback = 0;
+    const int dst_is_private =
+        (mglBdTextureInfo(dst_texture).storage_mode == MGLStorageModePrivate);
     (void)core;
     if ((!skip_3d_readback || dst_type != MGLTextureType3D) &&
-        mglBdTextureInfo(dst_texture).storage_mode != MGLStorageModePrivate &&
         dst_tex->faces && (size_t)dst_level < dst_tex->num_levels) {
         /* Check that dst has CPU data for this level */
         TextureLevel *dst_lvl0 = dst_tex->faces[0].levels
@@ -1371,10 +1372,14 @@ bool mglBlitCopyImageSubDataPostBlitReadback(
                 mglBdTextureInfo(dst_texture).pixel_format);
             size_t dst_cpu_bpp = dst_lvl0->pitch / dst_lvl0->width;
             if (dst_metal_bpp > 0 && dst_cpu_bpp == dst_metal_bpp) {
-                (void)mglRenderPassSynchronizeForTextureReadback(
-                    renderer, dst_texture, "copyImageSubData.blitReadback");
-                mglRenderPassFlushCommandBuffer(renderer, 0);
-                if (mglBdWaitLastSubmittedCommandBuffer(&areas)) {
+                int read_ready = 1;
+                if (!dst_is_private) {
+                    (void)mglRenderPassSynchronizeForTextureReadback(
+                        renderer, dst_texture, "copyImageSubData.blitReadback");
+                    mglRenderPassFlushCommandBuffer(renderer, 0);
+                    read_ready = mglBdWaitLastSubmittedCommandBuffer(&areas);
+                }
+                if (read_ready) {
                 size_t copy_width = mglBdMaxSize((size_t)width, 1u);
                 size_t copy_height = mglBdMaxSize((size_t)height, 1u);
                 size_t num_slices = mglBdMaxSize((size_t)depth, 1u);
@@ -1410,23 +1415,37 @@ bool mglBlitCopyImageSubDataPostBlitReadback(
                                 copy_height);
                         }
 
-                        MglBdGetBytesCtx read_ctx = {
-                            .texture = dst_texture,
-                            .bytes = staging,
-                            .bytes_per_row = row_bytes,
-                            .bytes_per_image = image_bytes,
-                            .region = dst_region,
-                            .level = (size_t)dst_level,
-                            .slice = dst_mtl_slice,
-                        };
-                        if (!mglPlatformShellGuardedCallCtx(
-                                renderer, "blit readback getBytes",
-                                mglBdGetBytesGuarded, &read_ctx, NULL)) {
-                            fprintf(stderr,
-                                    "MGL WARNING: blit readback getBytes "
-                                    "failed: caught exception\n");
-                            readback_ok = 0;
-                            break;
+                        if (dst_is_private) {
+                            if (!mglBlitReadTextureRegion(
+                                    renderer, dst_texture, dst_region,
+                                    dst_mtl_slice, (size_t)dst_level, staging,
+                                    row_bytes, image_bytes,
+                                    "copyImageSubData.privateReadback")) {
+                                fprintf(stderr,
+                                        "MGL WARNING: blit readback private "
+                                        "staging copy failed\n");
+                                readback_ok = 0;
+                                break;
+                            }
+                        } else {
+                            MglBdGetBytesCtx read_ctx = {
+                                .texture = dst_texture,
+                                .bytes = staging,
+                                .bytes_per_row = row_bytes,
+                                .bytes_per_image = image_bytes,
+                                .region = dst_region,
+                                .level = (size_t)dst_level,
+                                .slice = dst_mtl_slice,
+                            };
+                            if (!mglPlatformShellGuardedCallCtx(
+                                    renderer, "blit readback getBytes",
+                                    mglBdGetBytesGuarded, &read_ctx, NULL)) {
+                                fprintf(stderr,
+                                        "MGL WARNING: blit readback getBytes "
+                                        "failed: caught exception\n");
+                                readback_ok = 0;
+                                break;
+                            }
                         }
 
                         /* Update dst CPU data for this slice */
@@ -1491,7 +1510,6 @@ bool mglBlitCopyImageSubDataPostBlitReadback(
      * is authoritative without setting per-texture metal_data_authoritative
      * (which would corrupt non-blitted levels). */
     if (!readback_done && dst_type != MGLTextureType3D &&
-        mglBdTextureInfo(dst_texture).storage_mode != MGLStorageModePrivate &&
         dst_tex->faces && (size_t)dst_level < dst_tex->num_levels) {
         GLenum cpu_format = 0;
         GLenum cpu_type = 0;
@@ -1506,11 +1524,15 @@ bool mglBlitCopyImageSubDataPostBlitReadback(
                     mglBdTextureInfo(dst_texture).pixel_format);
                 size_t cpu_bpp = (size_t)sizeForFormatType(cpu_format, cpu_type);
                 if (dst_metal_bpp > 0 && cpu_bpp > 0) {
-                    (void)mglRenderPassSynchronizeForTextureReadback(
-                        renderer, dst_texture,
-                        "copyImageSubData.fmtConvReadback");
-                    mglRenderPassFlushCommandBuffer(renderer, 0);
-                    if (mglBdWaitLastSubmittedCommandBuffer(&areas)) {
+                    int fmt_read_ready = 1;
+                    if (!dst_is_private) {
+                        (void)mglRenderPassSynchronizeForTextureReadback(
+                            renderer, dst_texture,
+                            "copyImageSubData.fmtConvReadback");
+                        mglRenderPassFlushCommandBuffer(renderer, 0);
+                        fmt_read_ready = mglBdWaitLastSubmittedCommandBuffer(&areas);
+                    }
+                    if (fmt_read_ready) {
                     size_t copy_width = mglBdMaxSize((size_t)width, 1u);
                     size_t copy_height = mglBdMaxSize((size_t)height, 1u);
                     size_t num_slices = mglBdMaxSize((size_t)depth, 1u);
@@ -1544,23 +1566,38 @@ bool mglBlitCopyImageSubDataPostBlitReadback(
                                     copy_height);
                             }
 
-                            MglBdGetBytesCtx read_ctx = {
-                                .texture = dst_texture,
-                                .bytes = metal_staging,
-                                .bytes_per_row = metal_row_bytes,
-                                .bytes_per_image = metal_image_bytes,
-                                .region = dst_region,
-                                .level = (size_t)dst_level,
-                                .slice = dst_mtl_slice,
-                            };
-                            if (!mglPlatformShellGuardedCallCtx(
-                                    renderer, "fmt-conv readback getBytes",
-                                    mglBdGetBytesGuarded, &read_ctx, NULL)) {
-                                fprintf(stderr,
-                                        "MGL WARNING: fmt-conv readback "
-                                        "getBytes failed: caught exception\n");
-                                fmt_readback_ok = 0;
-                                break;
+                            if (dst_is_private) {
+                                if (!mglBlitReadTextureRegion(
+                                        renderer, dst_texture, dst_region,
+                                        dst_mtl_slice, (size_t)dst_level,
+                                        metal_staging, metal_row_bytes,
+                                        metal_image_bytes,
+                                        "copyImageSubData.privateReadback")) {
+                                    fprintf(stderr,
+                                            "MGL WARNING: fmt-conv readback "
+                                            "private staging copy failed\n");
+                                    fmt_readback_ok = 0;
+                                    break;
+                                }
+                            } else {
+                                MglBdGetBytesCtx read_ctx = {
+                                    .texture = dst_texture,
+                                    .bytes = metal_staging,
+                                    .bytes_per_row = metal_row_bytes,
+                                    .bytes_per_image = metal_image_bytes,
+                                    .region = dst_region,
+                                    .level = (size_t)dst_level,
+                                    .slice = dst_mtl_slice,
+                                };
+                                if (!mglPlatformShellGuardedCallCtx(
+                                        renderer, "fmt-conv readback getBytes",
+                                        mglBdGetBytesGuarded, &read_ctx, NULL)) {
+                                    fprintf(stderr,
+                                            "MGL WARNING: fmt-conv readback "
+                                            "getBytes failed: caught exception\n");
+                                    fmt_readback_ok = 0;
+                                    break;
+                                }
                             }
 
                             /* Convert from Metal format to CPU format */
@@ -2238,6 +2275,9 @@ static bool mglBdCopyTexSubImageViaScaledBlit(
 
     const MGLRenderTextureInfo src_info = mglBdTextureInfo(src_texture);
     const MGLRenderTextureInfo dst_info = mglBdTextureInfo(dest_texture);
+    if ((dst_info.usage & MGLTextureUsageRenderTarget) == 0u) {
+        return false;
+    }
     void *scaled_src = src_texture;
     int created_view = 0;
     if (src_subresource.level != 0u || src_subresource.slice != 0u ||

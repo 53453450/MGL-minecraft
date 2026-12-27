@@ -377,9 +377,14 @@ int mglTexturePlanBuild(const MGLTexturePlanInput *in, MGLTexturePlan *out) {
         in->first_uploadable_level < upload_level_count;
     const int needs_cpu_upload =
         in->dirty_texture_data && has_uploadable_cpu_data;
+    const int can_private_sampled =
+        in->prefer_private_sampled &&
+        !in->format_is_depth_or_stencil &&
+        !backed_1d && !backed_1d_array && !ms_emulated && !is_array &&
+        (tex_type == MGLTextureType2D || tex_type == MGLTextureTypeCube);
     desc->storage_mode =
         mglRenderPreferSharedStorage(
-            needs_cpu_upload ? 1 : 0,
+            (needs_cpu_upload && !can_private_sampled) ? 1 : 0,
             (in->format_is_depth_or_stencil && !in->prefer_private_depth) ? 1 : 0)
             ? MGL_TEXTURE_RESOURCE_STORAGE_SHARED
             : MGL_TEXTURE_STORAGE_PRIVATE;

@@ -71,6 +71,7 @@ typedef struct MGLTexturePlanInput {
     int omit_shader_write;          /* omit MTLTextureUsageShaderWrite (unless atomic) */
     int omit_pixel_format_view;     /* omit MTLTextureUsagePixelFormatView */
     int prefer_private_depth;       /* allow StorageModePrivate for GPU-only depth/stencil */
+    int prefer_private_sampled;     /* allow StorageModePrivate for 2D/Cube sampled textures via staging blit */
 } MGLTexturePlanInput;
 
 #define MGL_TEXTURE_PLAN_NO_LEVEL 0xffffffffu

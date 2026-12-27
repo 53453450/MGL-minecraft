@@ -6222,11 +6222,37 @@ void engBlitFramebufferCB(void* user,
                         }
                         if (do_stencil) {
                             MTL::Texture* stencil_view = nullptr;
+                            MTL::Texture* stencil_scratch = nullptr;
                             const MTL::PixelFormat sfmt = src_2d->pixelFormat();
-                            if (sfmt == MTL::PixelFormatDepth32Float_Stencil8) {
-                                stencil_view = src_2d->newTextureView(MTL::PixelFormatX32_Stencil8);
-                            } else if (sfmt == MTL::PixelFormatDepth24Unorm_Stencil8) {
-                                stencil_view = src_2d->newTextureView(MTL::PixelFormatX24_Stencil8);
+                            if (sfmt == MTL::PixelFormatDepth32Float_Stencil8 ||
+                                sfmt == MTL::PixelFormatDepth24Unorm_Stencil8) {
+                                MTL::Texture* view_src = src_2d;
+                                if ((src_2d->usage() & MTL::TextureUsagePixelFormatView) == 0u) {
+                                    stencil_scratch = engScratchTexturePool().acquire(
+                                        r->device, MTL::TextureType2D, sfmt,
+                                        static_cast<uint32_t>(src_2d->width()),
+                                        static_cast<uint32_t>(src_2d->height()),
+                                        1u, 1u,
+                                        MTL::TextureUsageShaderRead | MTL::TextureUsagePixelFormatView);
+                                    if (stencil_scratch) {
+                                        MTL::BlitCommandEncoder* benc = cb->blitCommandEncoder();
+                                        if (benc) {
+                                            benc->copyFromTexture(
+                                                src_2d, 0u, 0u, MTL::Origin::Make(0u, 0u, 0u),
+                                                MTL::Size::Make(src_2d->width(), src_2d->height(), 1u),
+                                                stencil_scratch, 0u, 0u, MTL::Origin::Make(0u, 0u, 0u));
+                                            benc->endEncoding();
+                                        }
+                                        view_src = stencil_scratch;
+                                    }
+                                }
+                                if (view_src != src_2d ||
+                                    (src_2d->usage() & MTL::TextureUsagePixelFormatView) != 0u) {
+                                    stencil_view = view_src->newTextureView(
+                                        sfmt == MTL::PixelFormatDepth32Float_Stencil8
+                                            ? MTL::PixelFormatX32_Stencil8
+                                            : MTL::PixelFormatX24_Stencil8);
+                                }
                             } else if (sfmt == MTL::PixelFormatStencil8) {
                                 src_2d->retain();
                                 stencil_view = src_2d;
@@ -6275,6 +6301,9 @@ void engBlitFramebufferCB(void* user,
                                     }
                                 }
                                 stencil_view->release();
+                            }
+                            if (stencil_scratch) {
+                                engScratchTexturePool().recycle(stencil_scratch);
                             }
                         }
                     }

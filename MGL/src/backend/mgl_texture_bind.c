@@ -424,9 +424,12 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
      * Metal usage flags (e.g., FBC-optimized RT omitting ShaderWrite or
      * PixelFormatView), recreate with the expanded usage and preserve GPU
      * contents via a GPU-to-GPU blit. */
+    const bool needs_pfv =
+        tex->needs_pixel_format_view || tex->params.swizzled ||
+        (tex->params.depth_stencil_mode == GL_STENCIL_INDEX);
     if (mglTextureMtl(tex) &&
         (mglTextureIsRenderTarget(tex) || tex->needs_shader_write ||
-         tex->needs_pixel_format_view || tex->params.swizzled)) {
+         needs_pfv)) {
         void *existingTexture = mglTextureMtl(tex);
         MGLRenderTextureInfo existingInfo = {0};
         bool hasExistingInfo = existingTexture &&
@@ -444,7 +447,7 @@ static bool mglRendererBindMTLTextureImpl(void *renderer, Texture *tex,
         if (tex->needs_shader_write) {
             requiredUsage |= (1ull << 1);
         }
-        if (tex->needs_pixel_format_view || tex->params.swizzled) {
+        if (needs_pfv) {
             requiredUsage |= (1ull << 4);
         }
         /* Prefer populated num_levels over allocation capacity (mipmap_levels).

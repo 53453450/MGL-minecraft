@@ -467,6 +467,19 @@ static void test_fbc_and_private_depth(void)
     mglTexturePlanBuild(&in, &plan);
     CHECK(plan.desc.storage_mode == MGL_TEXTURE_RESOURCE_STORAGE_SHARED,
           "depth texture with CPU upload stays Shared");
+
+    /* Regular sampled 2D texture with dirty CPU data uses Private + ShaderRead when prefer_private_sampled=1. */
+    in = input_for(GL_TEXTURE_2D, 0u, 70u /* RGBA8Unorm */);
+    in.height = 64u;
+    in.dirty_texture_data = 1;
+    in.first_uploadable_level = 0u;
+    in.omit_shader_write = 1;
+    in.omit_pixel_format_view = 1;
+    in.prefer_private_sampled = 1;
+    mglTexturePlanBuild(&in, &plan);
+    CHECK(plan.desc.storage_mode == MGL_TEXTURE_STORAGE_PRIVATE &&
+              plan.desc.usage == MGL_TEXTURE_USAGE_SHADER_READ,
+          "regular sampled 2D texture uses Private storage and ShaderRead-only usage");
 }
 
 int main(void)

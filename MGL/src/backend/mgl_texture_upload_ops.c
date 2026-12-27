@@ -959,7 +959,6 @@ static int mglUpFillBody(void *renderer, void *rawCtx)
     MglUpFillCtx *fillCtx = (MglUpFillCtx *)rawCtx;
     void *texture = fillCtx->texture;
     Texture *tex = fillCtx->tex;
-    (void)renderer;
 
 
                                     // Create a simple pattern that's not magenta
@@ -1000,14 +999,24 @@ static int mglUpFillBody(void *renderer, void *rawCtx)
 
                                         // Try direct replaceRegion for simple cases
 
-                                        MGLRegionValue simpleRegion = mglTextureRegion2D(0, 0, mglPdTextureInfo(texture).width, mglPdTextureInfo(texture).height);
-
-                                        (void)mglTextureReplaceRegionValue(
-                                            texture, simpleRegion, 0, 0,
-                                            simpleData,
-                                            mglPdTextureInfo(texture).width * sizeof(uint32_t),
-                                            mglPdTextureInfo(texture).width * mglPdTextureInfo(texture).height * sizeof(uint32_t),
-                                            1);
+                                        if (mglPdTextureInfo(texture).storage_mode == MGLStorageModePrivate) {
+                                            const uint64_t tw = mglPdTextureInfo(texture).width;
+                                            const uint64_t th = mglPdTextureInfo(texture).height;
+                                            (void)mglTextureUploadSliceViaBlit(
+                                                renderer, texture, tex->name, tex->target,
+                                                simpleData,
+                                                tw * sizeof(uint32_t),
+                                                tw * th * sizeof(uint32_t),
+                                                tw, th, 1, 0, 0, 0);
+                                        } else {
+                                            MGLRegionValue simpleRegion = mglTextureRegion2D(0, 0, mglPdTextureInfo(texture).width, mglPdTextureInfo(texture).height);
+                                            (void)mglTextureReplaceRegionValue(
+                                                texture, simpleRegion, 0, 0,
+                                                simpleData,
+                                                mglPdTextureInfo(texture).width * sizeof(uint32_t),
+                                                mglPdTextureInfo(texture).width * mglPdTextureInfo(texture).height * sizeof(uint32_t),
+                                                1);
+                                        }
 
 
                                         MGL_TEX_UPLOAD_DIAG("MGL SUCCESS: Simple direct color fill completed\n");
@@ -3173,18 +3182,21 @@ void *mglTextureCreateFromGLTexture(void *renderer, Texture *tex,
      * linear RGBA8/BGRA8 (70/80) stay FBC-eligible and upgrade lazily via
      * needs_pixel_format_view if a glTextureView / image cast / swizzle is
      * later requested. */
-    if ((tex->is_render_target || planIn.format_is_depth_or_stencil) &&
-        !tex->params.swizzled && !tex->view_root && tex->view_count == 0u) {
+    if (!tex->params.swizzled && !tex->view_root &&
+        tex->view_count == 0u && !tex->params.sparse) {
         const int is_srgb_8bit = (pixelFormat == 71u || pixelFormat == 81u);
-        const int is_packed_ds =
-            (pixelFormat == 255u || pixelFormat == 260u);
+        const int needs_stencil_view =
+            (tex->params.depth_stencil_mode == GL_STENCIL_INDEX);
         planIn.omit_shader_write = !tex->needs_shader_write ? 1 : 0;
         planIn.omit_pixel_format_view =
             (!tex->needs_pixel_format_view && !is_srgb_8bit &&
-             !is_packed_ds)
+             !needs_stencil_view)
                 ? 1
                 : 0;
-        planIn.prefer_private_depth = 1;
+        if (tex->is_render_target || planIn.format_is_depth_or_stencil) {
+            planIn.prefer_private_depth = 1;
+        }
+        planIn.prefer_private_sampled = 1;
     }
     MGLTexturePlan plan;
     (void)mglTexturePlanBuild(&planIn, &plan);
