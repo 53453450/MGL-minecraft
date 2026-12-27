@@ -869,6 +869,8 @@ struct EngineProgramFunctions {
     MTL::Function* fs_lod_bias = nullptr;
     MTL::Function* vs_reduction[2] = {};
     MTL::Function* fs_reduction[2] = {};
+    MTL::Function* vs_point_size[4] = {};
+    MTL::Function* fs_fp16[8] = {};
     MTL::Function* fs_adv_blend[2][15] = {};
     MTL::Function* fs_no_depth = nullptr;
     MTL::Function* fs_a2c[2] = {};
@@ -897,6 +899,12 @@ struct ProgramRegistry {
             for (uint32_t lb = 0u; lb < 2u; ++lb) {
                 if (kv.second.vs_reduction[lb]) kv.second.vs_reduction[lb]->release();
                 if (kv.second.fs_reduction[lb]) kv.second.fs_reduction[lb]->release();
+            }
+            for (uint32_t ps = 0u; ps < 4u; ++ps) {
+                if (kv.second.vs_point_size[ps]) kv.second.vs_point_size[ps]->release();
+            }
+            for (uint32_t fp = 0u; fp < 8u; ++fp) {
+                if (kv.second.fs_fp16[fp]) kv.second.fs_fp16[fp]->release();
             }
             for (uint32_t nd = 0u; nd < 2u; ++nd) {
                 for (uint32_t ab = 0u; ab < 15u; ++ab) {
@@ -7219,21 +7227,31 @@ const void* engResolvePSOBlocks(void* user,
             const bool use_fs_red = (prog->flags & (1u << 21)) != 0u;
             const bool use_fs_no_depth = (prog->flags & (1u << 23)) != 0u;
             const bool use_fs_a2c = (prog->flags & (1u << 26)) != 0u;
+            const bool use_vs_point_size = (prog->flags & (1u << 28)) != 0u;
+            const bool use_fs_fp16 = (prog->flags & (1u << 29)) != 0u;
             const bool use_logic_op =
                 blend && blend->logic_op_enable != 0u && blend->logic_op_key != 0u;
             const uint32_t adv_eq = (blend && blend->advanced_blend_eq > 0u &&
                                      blend->advanced_blend_eq <= 15u)
                 ? (blend->advanced_blend_eq - 1u) : 15u;
+            const uint32_t ps_idx = (use_vs_lod_bias ? 1u : 0u) | (use_vs_red ? 2u : 0u);
+            MTL::Function* vs_ps = use_vs_point_size
+                ? (it->second.vs_point_size[ps_idx]
+                       ? it->second.vs_point_size[ps_idx]
+                       : it->second.vs_point_size[0])
+                : nullptr;
             MTL::Function* vs_red = use_vs_red
                 ? (it->second.vs_reduction[use_vs_lod_bias ? 1 : 0]
                        ? it->second.vs_reduction[use_vs_lod_bias ? 1 : 0]
                        : it->second.vs_reduction[0])
                 : nullptr;
-            vs = vs_red
-                ? vs_red
-                : ((use_vs_lod_bias && it->second.vs_lod_bias)
-                       ? it->second.vs_lod_bias
-                       : it->second.vs);
+            vs = vs_ps
+                ? vs_ps
+                : (vs_red
+                       ? vs_red
+                       : ((use_vs_lod_bias && it->second.vs_lod_bias)
+                              ? it->second.vs_lod_bias
+                              : it->second.vs));
             vs->retain();
             /* A program pipeline stores each stage under its own key.
              * executable_id follows the GL stage enum, so the fragment
@@ -7257,6 +7275,14 @@ const void* engResolvePSOBlocks(void* user,
                         return e.fs_a2c[nd];
                     if (!use_fs_no_depth && e.fs_a2c[0])
                         return e.fs_a2c[0];
+                }
+                if (use_fs_fp16) {
+                    const uint32_t fp_idx =
+                        (use_fs_lod_bias ? 1u : 0u) |
+                        (use_fs_red ? 2u : 0u) |
+                        (use_fs_no_depth ? 4u : 0u);
+                    if (e.fs_fp16[fp_idx])
+                        return e.fs_fp16[fp_idx];
                 }
                 if (use_fs_no_depth && e.fs_no_depth)
                     return e.fs_no_depth;
@@ -8737,6 +8763,14 @@ void mglRenderRegisterProgramFunctions(uint64_t program_key,
                 it->second.vs_reduction[lb] = nullptr;
                 it->second.fs_reduction[lb] = nullptr;
             }
+            for (uint32_t ps = 0u; ps < 4u; ++ps) {
+                old.vs_point_size[ps] = it->second.vs_point_size[ps];
+                it->second.vs_point_size[ps] = nullptr;
+            }
+            for (uint32_t fp = 0u; fp < 8u; ++fp) {
+                old.fs_fp16[fp] = it->second.fs_fp16[fp];
+                it->second.fs_fp16[fp] = nullptr;
+            }
             for (uint32_t nd = 0u; nd < 2u; ++nd) {
                 for (uint32_t ab = 0u; ab < 15u; ++ab) {
                     old.fs_adv_blend[nd][ab] = it->second.fs_adv_blend[nd][ab];
@@ -8770,6 +8804,12 @@ void mglRenderRegisterProgramFunctions(uint64_t program_key,
     for (uint32_t lb = 0u; lb < 2u; ++lb) {
         if (old.vs_reduction[lb]) old.vs_reduction[lb]->release();
         if (old.fs_reduction[lb]) old.fs_reduction[lb]->release();
+    }
+    for (uint32_t ps = 0u; ps < 4u; ++ps) {
+        if (old.vs_point_size[ps]) old.vs_point_size[ps]->release();
+    }
+    for (uint32_t fp = 0u; fp < 8u; ++fp) {
+        if (old.fs_fp16[fp]) old.fs_fp16[fp]->release();
     }
     for (uint32_t nd = 0u; nd < 2u; ++nd) {
         for (uint32_t ab = 0u; ab < 15u; ++ab) {
@@ -8969,6 +9009,67 @@ void mglRenderRegisterProgramAlphaToCoverageFunction(uint64_t program_key,
 #endif
 }
 
+void mglRenderRegisterProgramPointSizeFunction(uint64_t program_key,
+                                               int vs_lod_bias,
+                                               int vs_reduction,
+                                               void* vs_ps_fn) {
+    if (program_key == 0u || !vs_ps_fn) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    const uint32_t idx =
+        (vs_lod_bias ? 1u : 0u) | (vs_reduction ? 2u : 0u);
+    auto* vs = static_cast<MTL::Function*>(vs_ps_fn);
+    vs->retain();
+    MTL::Function* old_fn = nullptr;
+    {
+        ProgramRegistry& reg = engProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto it = reg.entries.find(program_key);
+        if (it != reg.entries.end()) {
+            old_fn = it->second.vs_point_size[idx];
+            it->second.vs_point_size[idx] = vs;
+        } else {
+            EngineProgramFunctions entry{};
+            entry.vs_point_size[idx] = vs;
+            reg.entries.emplace(program_key, entry);
+        }
+    }
+    if (old_fn) old_fn->release();
+#else
+    (void)vs_lod_bias;
+    (void)vs_reduction;
+    (void)vs_ps_fn;
+#endif
+}
+
+void mglRenderRegisterProgramFp16ColorOutFunction(uint64_t program_key,
+                                                  uint32_t combo_mask,
+                                                  void* fs_fp16_fn) {
+    if (program_key == 0u || !fs_fp16_fn) return;
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    const uint32_t idx = combo_mask & 7u;
+    auto* fs = static_cast<MTL::Function*>(fs_fp16_fn);
+    fs->retain();
+    MTL::Function* old_fn = nullptr;
+    {
+        ProgramRegistry& reg = engProgramRegistry();
+        std::lock_guard<std::mutex> lock(reg.mutex);
+        auto it = reg.entries.find(program_key);
+        if (it != reg.entries.end()) {
+            old_fn = it->second.fs_fp16[idx];
+            it->second.fs_fp16[idx] = fs;
+        } else {
+            EngineProgramFunctions entry{};
+            entry.fs_fp16[idx] = fs;
+            reg.entries.emplace(program_key, entry);
+        }
+    }
+    if (old_fn) old_fn->release();
+#else
+    (void)combo_mask;
+    (void)fs_fp16_fn;
+#endif
+}
+
 void mglRenderRegisterProgramLogicOpFunction(uint64_t program_key,
                                              uint64_t logic_op_key,
                                              void* fs_logic_op_fn) {
@@ -9050,6 +9151,12 @@ void mglRenderUnregisterProgramFunctions(uint64_t program_key) {
     for (uint32_t lb = 0u; lb < 2u; ++lb) {
         if (old.vs_reduction[lb]) old.vs_reduction[lb]->release();
         if (old.fs_reduction[lb]) old.fs_reduction[lb]->release();
+    }
+    for (uint32_t ps = 0u; ps < 4u; ++ps) {
+        if (old.vs_point_size[ps]) old.vs_point_size[ps]->release();
+    }
+    for (uint32_t fp = 0u; fp < 8u; ++fp) {
+        if (old.fs_fp16[fp]) old.fs_fp16[fp]->release();
     }
     for (uint32_t nd = 0u; nd < 2u; ++nd) {
         for (uint32_t ab = 0u; ab < 15u; ++ab) {
@@ -11395,6 +11502,7 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
         const bool use_fs_red = (prog->flags & (1u << 21)) != 0u;
         const bool use_fs_no_depth = (prog->flags & (1u << 23)) != 0u;
         const bool use_fs_a2c = (prog->flags & (1u << 26)) != 0u;
+        const bool use_fs_fp16 = (prog->flags & (1u << 29)) != 0u;
         const bool use_logic_op =
             blend && blend->logic_op_enable != 0u && blend->logic_op_key != 0u;
         const uint32_t adv_eq = (blend && blend->advanced_blend_eq > 0u &&
@@ -11425,6 +11533,14 @@ static int engExpansionBeginRasterCommon(void* mtl_cb,
                         cand = it->second.fs_a2c[nd];
                     else if (!use_fs_no_depth && it->second.fs_a2c[0])
                         cand = it->second.fs_a2c[0];
+                }
+                if (!cand && use_fs_fp16) {
+                    const uint32_t fp_idx =
+                        (use_fs_lod ? 1u : 0u) |
+                        (use_fs_red ? 2u : 0u) |
+                        (use_fs_no_depth ? 4u : 0u);
+                    if (it->second.fs_fp16[fp_idx])
+                        cand = it->second.fs_fp16[fp_idx];
                 }
                 if (!cand && use_fs_no_depth && it->second.fs_no_depth)
                     cand = it->second.fs_no_depth;

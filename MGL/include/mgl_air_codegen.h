@@ -443,6 +443,7 @@ struct Codegen {
     bool usesClipDistance = false;       /* vertex writes gl_ClipDistance */
     bool emulateClipDiscard = false;     /* FS discards interpolated clip < 0 */
     bool emulateAlphaToCoverage = false; /* FS discards sample plane by alpha */
+    bool fp16ColorOut = false; /* FS emits half4 color outputs for 8-bit RTs */
     llvm::Value *a2cNumSamples = nullptr;
     llvm::Value *a2cSampleId = nullptr;
     llvm::Value *a2cActive = nullptr;

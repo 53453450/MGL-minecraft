@@ -85,6 +85,10 @@ typedef enum {
      * lazily disabled when a default-FBO readback/blit requires shader/blit
      * read access). */
     MGL_ENV_FRAMEBUFFER_ONLY,
+    /* Emit half4 fragment color outputs for 8-bit UNORM/SNORM/sRGB render
+     * targets when logicOp/advancedBlend/alpha-to-coverage are inactive
+     * (default off; opt-in for A/B testing and FP16 register/ALU savings). */
+    MGL_ENV_ALLOW_FP16,
     MGL_ENV_FLAG_COUNT
 } MGLEnvFlagId;
 

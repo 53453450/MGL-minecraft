@@ -807,6 +807,14 @@ static int mglAirCompileStageVariantFromRecipe(
         if (stage != _TESS_EVALUATION_SHADER) {
             return 1;
         }
+    } else if (key.kind == MGL_VARIANT_POINT_SIZE) {
+        if (stage != _VERTEX_SHADER) {
+            return 1;
+        }
+    } else if (key.kind == MGL_VARIANT_FP16_COLOR_OUT) {
+        if (stage != _FRAGMENT_SHADER) {
+            return 1;
+        }
     } else {
         return 1;
     }
@@ -864,11 +872,34 @@ static int mglAirCompileStageVariantFromRecipe(
     } else if (key.kind == MGL_VARIANT_TES_COMPUTE) {
         plan.air_flags |= MGL_AIR_COMPILE_FORCE_TES_COMPUTE;
         plan.air_flags &= (uint32_t)(~MGL_AIR_COMPILE_TES_VERTEX);
+    } else if (key.kind == MGL_VARIANT_POINT_SIZE) {
+        plan.air_flags |= MGL_AIR_COMPILE_POINT_SIZE;
+        if ((key.param & 1u) != 0u) {
+            plan.air_flags |= MGL_AIR_COMPILE_LOD_BIAS;
+        }
+        if ((key.param & 2u) != 0u) {
+            plan.air_flags |= MGL_AIR_COMPILE_SOFTWARE_SAMPLER_REDUCTION;
+        }
+    } else if (key.kind == MGL_VARIANT_FP16_COLOR_OUT) {
+        plan.air_flags |= MGL_AIR_COMPILE_FP16_COLOR_OUT;
+        if ((key.param & 1u) != 0u) {
+            plan.air_flags |= MGL_AIR_COMPILE_LOD_BIAS;
+        }
+        if ((key.param & 2u) != 0u) {
+            plan.air_flags |= MGL_AIR_COMPILE_SOFTWARE_SAMPLER_REDUCTION;
+        }
+        if ((key.param & 4u) != 0u) {
+            plan.air_flags |= MGL_AIR_COMPILE_NO_FRAG_DEPTH;
+        }
     }
     MGLCompileArtifact art;
     mglCompileArtifactInit(&art);
     int rc = mglCompileArtifactFromPlan(&plan, &art, err, errcap);
     if (rc == 0 && art.complete && art.metallib_bytes && art.metallib_size) {
+        if (key.kind == MGL_VARIANT_POINT_SIZE) {
+            program->point_size_variant_uses_params =
+                art.stage_info.uses_point_size_params ? GL_TRUE : GL_FALSE;
+        }
         *bytes_out = art.metallib_bytes;
         *size_out = art.metallib_size;
         art.metallib_bytes = NULL;

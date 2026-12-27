@@ -69,6 +69,11 @@ static const MGLEnvFlagDesc s_flags[MGL_ENV_FLAG_COUNT] = {
         "set CAMetalLayer.framebufferOnly=YES for swapchain FBC/DCC "
         "(default on; lazily disabled on default-FBO readback)",
         1, MGL_ENV_PARSE_TRUTHY, MGL_ENV_KIND_BEHAVIOUR, 1},
+    [MGL_ENV_ALLOW_FP16] = {
+        "MGL_ALLOW_FP16",
+        "emit half4 fragment color outputs for 8-bit UNORM/SNORM/sRGB render "
+        "targets (default off; opt-in for A/B and FP16 ALU/register savings)",
+        0, MGL_ENV_PARSE_TRUTHY, MGL_ENV_KIND_BEHAVIOUR, 1},
 };
 
 _Static_assert(sizeof(s_flags) / sizeof(s_flags[0]) == MGL_ENV_FLAG_COUNT,

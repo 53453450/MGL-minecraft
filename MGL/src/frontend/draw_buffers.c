@@ -1875,6 +1875,8 @@ static int mglTryVsOnlyTransformFeedback(GLMContext ctx,
             (void)mglRenderBufferEnsureResourceId(slot->buf);
         }
     }
+    ctx->fe_draw_wants_point_size =
+        (cmd->mode == GL_POINTS || (ctx->state.var).polygon_mode == GL_POINT) ? 1u : 0u;
     mglContextSyncFeBlocks(ctx,
                            (1u << MGL_BLK_VERTEX_INPUT) |
                            (1u << MGL_BLK_PROGRAM) |
@@ -2391,6 +2393,8 @@ static void mglDrawDispatchCoreBody(GLMContext ctx,
     if (ctx->fe_recorder && ctx->fe_state &&
         !has_gs && !has_tcs && !has_tes && (!xfb_capturing || vs_xfb_done) &&
         cmd->mode != GL_PATCHES) {
+        ctx->fe_draw_wants_point_size =
+            (cmd->mode == GL_POINTS || (ctx->state.var).polygon_mode == GL_POINT) ? 1u : 0u;
         mglContextSyncFeBlocks(ctx,
                                (1u << MGL_BLK_VERTEX_INPUT) |
                                (1u << MGL_BLK_PROGRAM) |
@@ -2473,6 +2477,8 @@ static void mglDrawDispatchCoreBody(GLMContext ctx,
         Program *gs_prog = mono ? mono : (pp ? pp->stage_programs[_GEOMETRY_SHADER] : NULL);
         Program *fs_prog = mono ? mono : (pp ? pp->stage_programs[_FRAGMENT_SHADER] : NULL);
         if (gs_prog && vs) {
+            ctx->fe_draw_wants_point_size =
+                (cmd->mode == GL_POINTS || (ctx->state.var).polygon_mode == GL_POINT) ? 1u : 0u;
             mglContextSyncFeBlocks(
                 ctx,
                 (1u << MGL_BLK_RASTER) | (1u << MGL_BLK_DEPTH_STENCIL) |
@@ -2522,6 +2528,8 @@ static void mglDrawDispatchCoreBody(GLMContext ctx,
         Program *gs_prog = mono ? mono : (pp ? pp->stage_programs[_GEOMETRY_SHADER] : NULL);
         Program *fs_prog = mono ? mono : (pp ? pp->stage_programs[_FRAGMENT_SHADER] : NULL);
         if (tes_prog && vs) {
+            ctx->fe_draw_wants_point_size =
+                ((ctx->state.var).polygon_mode == GL_POINT) ? 1u : 0u;
             mglContextSyncFeBlocks(
                 ctx,
                 (1u << MGL_BLK_RASTER) | (1u << MGL_BLK_DEPTH_STENCIL) |
@@ -2936,6 +2944,8 @@ static bool mglTryIndirectDraw(GLMContext ctx, GLenum mode, GLenum type,
                               : MGL_RESOURCE_ID_INVALID;
     if (rid == MGL_RESOURCE_ID_INVALID) return false;
 
+    ctx->fe_draw_wants_point_size =
+        (mode == GL_POINTS || (ctx->state.var).polygon_mode == GL_POINT) ? 1u : 0u;
     mglContextSyncFeBlocks(ctx, kMglAllRenderBlocksMask);
 
     uint16_t pkt_flags = 0u;
@@ -3299,6 +3309,8 @@ void mglMultiDrawArrays(GLMContext ctx, GLenum mode, const GLint *first, const G
 
     if (!mglMultiDrawNeedsImmediateHost(ctx, mode) &&
         ctx->fe_recorder && ctx->fe_state) {
+        ctx->fe_draw_wants_point_size =
+            (mode == GL_POINTS || (ctx->state.var).polygon_mode == GL_POINT) ? 1u : 0u;
         mglContextSyncFeBlocks(ctx,
                                (1u << MGL_BLK_VERTEX_INPUT) |
                                (1u << MGL_BLK_PROGRAM) |
@@ -3397,6 +3409,8 @@ void mglMultiDrawElements(GLMContext ctx, GLenum mode, const GLsizei *count, GLe
 
     if (!mglMultiDrawNeedsImmediateHost(ctx, mode) &&
         ctx->fe_recorder && ctx->fe_state) {
+        ctx->fe_draw_wants_point_size =
+            (mode == GL_POINTS || (ctx->state.var).polygon_mode == GL_POINT) ? 1u : 0u;
         mglContextSyncFeBlocks(ctx,
                                (1u << MGL_BLK_VERTEX_INPUT) |
                                (1u << MGL_BLK_PROGRAM) |
@@ -3515,6 +3529,8 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
 
     if (!mglMultiDrawNeedsImmediateHost(ctx, mode) &&
         ctx->fe_recorder && ctx->fe_state) {
+        ctx->fe_draw_wants_point_size =
+            (mode == GL_POINTS || (ctx->state.var).polygon_mode == GL_POINT) ? 1u : 0u;
         mglContextSyncFeBlocks(ctx,
                                (1u << MGL_BLK_VERTEX_INPUT) |
                                (1u << MGL_BLK_PROGRAM) |

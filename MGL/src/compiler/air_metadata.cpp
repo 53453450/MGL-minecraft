@@ -2407,7 +2407,8 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
              * Type must match the GLSL element (float4/int4/uint4). */
             MType el = arrayOut->type;
             el.arr = 0;
-            const std::string elTypeName = mslTypeName(fragColorRTType(el));
+            const std::string elTypeName =
+                fragColorRTMSLName(el, mc.cg.fp16ColorOut);
             for (uint32_t i = 0; i < (uint32_t)arrayOut->type.arr; i++) {
                 std::string elName = std::string(arrayOut->name) + "_" +
                                      std::to_string(i);
@@ -2433,7 +2434,8 @@ int emitAirMetadataAndSerialize(AirMetadataContext &mc) {
                     llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
                         llvm::Type::getInt32Ty(ctx), out->blendIndex)),
                     llvm::MDString::get(ctx, "air.arg_type_name"),
-                    llvm::MDString::get(ctx, mslTypeName(fragColorRTType(out->type))),
+                    llvm::MDString::get(
+                        ctx, fragColorRTMSLName(out->type, mc.cg.fp16ColorOut)),
                     llvm::MDString::get(ctx, "air.arg_name"),
                     llvm::MDString::get(ctx, out->name)}));
             }

@@ -695,12 +695,18 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         (mglFrontendBuiltinUsed(&mod, tu, "gl_Layer") ||
          mglFrontendBuiltinUsed(&mod, tu, "gl_ViewportIndex"));
     /* TES-vertex point_mode draws rasterize MTLPrimitiveTypePoint and must
-     * declare [[point_size]]; isolines (line topology) must not. */
+     * declare [[point_size]]; isolines (line topology) must not.
+     * Ordinary VS omit [[point_size]] and mgl_point_size_params unless the
+     * shader explicitly writes gl_PointSize or the lazy GL_POINTS variant
+     * (MGL_AIR_COMPILE_POINT_SIZE) is requested. */
+    const bool explicitPointSize =
+        (isVS || (isTES && !isTESVertex)) &&
+        mglFrontendBuiltinUsed(&mod, tu, "gl_PointSize");
     const bool usesPointSize =
-        ((isVS && !isCapture && !isStagePassthrough && !usesLayerViewport) ||
+        ((isVS && !isCapture && !isStagePassthrough && !usesLayerViewport &&
+          (opt.emit_point_size || explicitPointSize)) ||
          (isTESVertex && tu->layout_point_mode != 0) ||
-         ((isVS || (isTES && !isTESVertex)) &&
-          mglFrontendBuiltinUsed(&mod, tu, "gl_PointSize")));
+         explicitPointSize);
     const uint32_t maxUserBufSlot =
         (!uniforms.empty() ? 1u : 0u) + ssboCount + uboCount + acCount;
     const bool usesPointSizeParams =
@@ -824,6 +830,9 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                                  ? a->location < b->location
                                  : a->blendIndex < b->blendIndex;
                   });
+        const bool useFp16ColorOut =
+            opt.fp16_color_out && logicOp < 0 &&
+            opt.advanced_blend_equation < 0 && !emulateAlphaToCoverage;
         if (arrayOutput) {
             /* Fragment output arrays (gl_FragData / out T fragOut[N]): flatten
              * into per-element color outputs.  Element type follows the GLSL
@@ -831,7 +840,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
              * reject R32UI PSOs (CTS texture_barrier). */
             MType el = arrayOutput->type;
             el.arr = 0;
-            llvm::Type *elTy = llvmType(fragColorRTType(el), ctx);
+            llvm::Type *elTy = fragColorRTLLVMType(el, ctx, useFp16ColorOut);
             std::vector<llvm::Type *> fields;
             for (uint32_t i = 0; i < (uint32_t)arrayOutput->type.arr; i++)
                 fields.push_back(elTy);
@@ -844,7 +853,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
                    usesSampleMask) {
             std::vector<llvm::Type *> fields;
             for (VarSym *out : fragOutputs)
-                fields.push_back(llvmType(fragColorRTType(out->type), ctx));
+                fields.push_back(fragColorRTLLVMType(out->type, ctx, useFp16ColorOut));
             if (fields.empty())
                 fields.push_back(llvm::FixedVectorType::get(
                     llvm::Type::getFloatTy(ctx), 4));
@@ -855,7 +864,7 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
             retTy = llvm::StructType::get(ctx, fields);
         } else {
             retTy = !fragOutputs.empty()
-                ? llvmType(fragColorRTType(fragOutputs[0]->type), ctx)
+                ? fragColorRTLLVMType(fragOutputs[0]->type, ctx, useFp16ColorOut)
                 : llvm::FixedVectorType::get(
                       llvm::Type::getFloatTy(ctx), 4);
         }
@@ -1487,6 +1496,9 @@ int compileGLSLImpl(const char *src, const CompileOptions &opt,
         usesFragmentClipDistance ? activeClipCount : 0u;
     cg.emulateClipDiscard = fs_clip_emulate && usesFragmentClipDistance;
     cg.emulateAlphaToCoverage = emulateAlphaToCoverage;
+    cg.fp16ColorOut = (!isVS && !isKernel && opt.fp16_color_out &&
+                       logicOp < 0 && opt.advanced_blend_equation < 0 &&
+                       !emulateAlphaToCoverage);
     cg.softwareSamplerReduction = software_sampler_reduction;
     cg.advancedBlendEquation = advancedBlendEquation;
     cg.controlPointGetter = controlPointGetter;

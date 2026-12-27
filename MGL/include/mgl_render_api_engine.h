@@ -169,6 +169,20 @@ void mglRenderRegisterProgramAlphaToCoverageFunction(uint64_t program_key,
                                                      void *fs_a2c_fn);
 void mglRenderEnsureProgramAlphaToCoverageFunction(void *program,
                                                    int no_frag_depth);
+void mglRenderRegisterProgramPointSizeFunction(uint64_t program_key,
+                                               int vs_lod_bias,
+                                               int vs_reduction,
+                                               void *vs_ps_fn);
+void mglRenderEnsureProgramPointSizeFunction(void *program,
+                                             int vs_lod_bias,
+                                             int vs_reduction);
+void mglRenderRegisterProgramFp16ColorOutFunction(uint64_t program_key,
+                                                  uint32_t combo_mask,
+                                                  void *fs_fp16_fn);
+void mglRenderEnsureProgramFp16ColorOutFunction(void *program,
+                                                int fs_lod_bias,
+                                                int fs_reduction,
+                                                int no_frag_depth);
 void mglRenderRegisterProgramLogicOpFunction(uint64_t program_key,
                                              uint64_t logic_op_key,
                                              void *fs_logic_op_fn);

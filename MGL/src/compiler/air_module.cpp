@@ -1155,7 +1155,9 @@ static AirDiskCacheKey computeAirCacheKey(
            (opt.software_sampler_reduction ? 64ull : 0ull) |
            (opt.lod_bias ? 128ull : 0ull) |
            (opt.no_frag_depth ? 256ull : 0ull) |
-           (opt.alpha_to_coverage ? 512ull : 0ull));
+           (opt.alpha_to_coverage ? 512ull : 0ull) |
+           (opt.emit_point_size ? 1024ull : 0ull) |
+           (opt.fp16_color_out ? 2048ull : 0ull));
     mixU64(static_cast<uint64_t>(opt.advanced_blend_equation + 2));
     mixU64(opt.tessPatchVertices);
     mixU64(opt.sparseResidencyBufferIndex);
@@ -1480,6 +1482,8 @@ static int compileGLSLEntry(
     opt.lod_bias = (flags & MGL_AIR_COMPILE_LOD_BIAS) != 0;
     opt.no_frag_depth = (flags & MGL_AIR_COMPILE_NO_FRAG_DEPTH) != 0;
     opt.alpha_to_coverage = (flags & MGL_AIR_COMPILE_ALPHA_TO_COVERAGE) != 0;
+    opt.emit_point_size = (flags & MGL_AIR_COMPILE_POINT_SIZE) != 0;
+    opt.fp16_color_out = (flags & MGL_AIR_COMPILE_FP16_COLOR_OUT) != 0;
     opt.frag_data_bindings = frag_data_bindings;
     opt.frag_data_binding_count = frag_data_binding_count;
     opt.advanced_blend_equation =

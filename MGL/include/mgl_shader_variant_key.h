@@ -26,6 +26,8 @@ typedef enum MGLShaderVariantKind {
     MGL_VARIANT_LOD_BIAS             = 8, /* VS/FS non-zero GL_TEXTURE_LOD_BIAS pack at slot 14 */
     MGL_VARIANT_NO_FRAG_DEPTH        = 9, /* FS color-only FBO: omit air.depth return field */
     MGL_VARIANT_ALPHA_TO_COVERAGE    = 10, /* FS emulated MSAA alpha-to-coverage */
+    MGL_VARIANT_POINT_SIZE           = 11, /* VS GL_POINTS / polygon_mode=GL_POINT: emit [[point_size]] + params */
+    MGL_VARIANT_FP16_COLOR_OUT       = 12, /* FS 8-bit RT half4 color output (param bits: lod|red|no_depth) */
 } MGLShaderVariantKind;
 
 typedef enum MGLShaderVariantState {

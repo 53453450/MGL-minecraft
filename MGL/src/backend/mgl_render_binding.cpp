@@ -702,7 +702,8 @@ static void* compileAndLoadVariantFromRecipe(Program* program,
         key.kind == MGL_VARIANT_ADVANCED_BLEND ||
         key.kind == MGL_VARIANT_LOD_BIAS ||
         key.kind == MGL_VARIANT_NO_FRAG_DEPTH ||
-        key.kind == MGL_VARIANT_ALPHA_TO_COVERAGE;
+        key.kind == MGL_VARIANT_ALPHA_TO_COVERAGE ||
+        key.kind == MGL_VARIANT_FP16_COLOR_OUT;
     if (!isOnDemandKind) {
         return nullptr;
     }
@@ -1024,6 +1025,52 @@ extern "C" void mglRenderEnsureProgramAlphaToCoverageFunction(void *program_ptr,
         program, _FRAGMENT_SHADER, a2cKey, err, sizeof(err));
     if (fs_fn) {
         mglRenderRegisterProgramAlphaToCoverageFunction(pk, no_frag_depth, fs_fn);
+    }
+}
+
+extern "C" void mglRenderEnsureProgramPointSizeFunction(void *program_ptr,
+                                                        int vs_lod_bias,
+                                                        int vs_reduction) {
+    Program *program = static_cast<Program *>(program_ptr);
+    if (!program || !program->shader_slots[_VERTEX_SHADER]) {
+        return;
+    }
+    const uint64_t pk = mglRenderProgramEnsureKey(program);
+    if (pk == 0u) return;
+    const uint64_t param =
+        (vs_lod_bias ? 1ull : 0ull) | (vs_reduction ? 2ull : 0ull);
+    const MGLShaderVariantKey psKey =
+        mglShaderVariantKeyMake(MGL_VARIANT_POINT_SIZE, param);
+    char err[256] = {};
+    void *vs_fn = mglRenderEnsureStageVariantFunction(
+        program, _VERTEX_SHADER, psKey, err, sizeof(err));
+    if (vs_fn) {
+        mglRenderRegisterProgramPointSizeFunction(pk, vs_lod_bias, vs_reduction,
+                                                  vs_fn);
+    }
+}
+
+extern "C" void mglRenderEnsureProgramFp16ColorOutFunction(void *program_ptr,
+                                                           int fs_lod_bias,
+                                                           int fs_reduction,
+                                                           int no_frag_depth) {
+    Program *program = static_cast<Program *>(program_ptr);
+    if (!program || !program->shader_slots[_FRAGMENT_SHADER]) {
+        return;
+    }
+    const uint64_t pk = mglRenderProgramEnsureKey(program);
+    if (pk == 0u) return;
+    const uint32_t combo =
+        (fs_lod_bias ? 1u : 0u) |
+        (fs_reduction ? 2u : 0u) |
+        (no_frag_depth ? 4u : 0u);
+    const MGLShaderVariantKey fp16Key =
+        mglShaderVariantKeyMake(MGL_VARIANT_FP16_COLOR_OUT, (uint64_t)combo);
+    char err[256] = {};
+    void *fs_fn = mglRenderEnsureStageVariantFunction(
+        program, _FRAGMENT_SHADER, fp16Key, err, sizeof(err));
+    if (fs_fn) {
+        mglRenderRegisterProgramFp16ColorOutFunction(pk, combo, fs_fn);
     }
 }
 

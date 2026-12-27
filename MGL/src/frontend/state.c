@@ -44,6 +44,7 @@
 #include "mgl_sparse_residency.h"
 #include "mgl_buffer_plan.h"
 #include "mgl_buffer_slots.h"
+#include "mgl_env_flags.h"
 
 void mglFillSamplerWrapTable(GLMContext ctx, Program *prog, int stage,
                              MGLSamplerWrapSlot *slots);
@@ -369,6 +370,65 @@ static uint8_t mglStateFboHasEmulMS(const Framebuffer *fbo)
         }
     }
     return 0u;
+}
+
+static uint8_t mglFboEligibleForFp16ColorOut(const Framebuffer *fbo)
+{
+    if (!mglEnvFlagIsEnabled(MGL_ENV_ALLOW_FP16)) {
+        return 0u;
+    }
+    if (!fbo) {
+        const uint32_t pf = mglRenderGetDefaultFramebufferColorPixelFormat();
+        switch (pf) {
+        case 0u:
+        case 70u /* MTLPixelFormatRGBA8Unorm */:
+        case 71u /* MTLPixelFormatRGBA8Unorm_sRGB */:
+        case 80u /* MTLPixelFormatBGRA8Unorm */:
+        case 81u /* MTLPixelFormatBGRA8Unorm_sRGB */:
+            return 1u;
+        default:
+            return 0u;
+        }
+    }
+    uint32_t attached_count = 0u;
+    for (uint32_t slot = 0u; slot < MGL_ABI_MAX_COLOR_ATTACHMENTS; slot++) {
+        const GLenum db = fbo->draw_buffers[slot];
+        if (db < GL_COLOR_ATTACHMENT0 ||
+            db >= GL_COLOR_ATTACHMENT0 + MGL_ABI_MAX_COLOR_ATTACHMENTS) {
+            continue;
+        }
+        const uint32_t att_idx = (uint32_t)(db - GL_COLOR_ATTACHMENT0);
+        if (((fbo->color_attachment_bitfield >> att_idx) & 1u) == 0u) {
+            continue;
+        }
+        const FBOAttachment *att = &fbo->color_attachments[att_idx];
+        Texture *t = (att->textarget == GL_RENDERBUFFER)
+            ? (att->buf.rbo ? att->buf.rbo->tex : NULL)
+            : att->buf.tex;
+        if (!t) {
+            continue;
+        }
+        switch ((GLenum)t->internalformat) {
+        case GL_RGBA8:
+        case GL_RGBA:
+        case GL_RGB8:
+        case GL_RGB:
+        case GL_BGRA:
+        case GL_SRGB8_ALPHA8:
+        case GL_SRGB8:
+        case GL_R8:
+        case GL_RG8:
+        case GL_RGBA8_SNORM:
+        case GL_RGB8_SNORM:
+        case GL_RG8_SNORM:
+        case GL_R8_SNORM:
+            attached_count++;
+            break;
+        default:
+            return 0u;
+        }
+    }
+    return attached_count > 0u ? 1u : 0u;
 }
 
 static uint32_t mglLogicOpClassForGLInternalFormat(GLenum fmt, int srgb_enabled)
@@ -2290,8 +2350,18 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         const uint8_t cur_emul_a2c_chk =
             ((ctx->caps).sample_alpha_to_coverage &&
              mglStateFboHasEmulMS(cur_fbo_chk)) ? 1u : 0u;
+        const uint8_t cur_point_size_chk =
+            (ctx->fe_draw_wants_point_size ||
+             (ctx->state.var).polygon_mode == GL_POINT) ? 1u : 0u;
+        const uint8_t cur_fp16_out_chk =
+            (mglFboEligibleForFp16ColorOut(cur_fbo_chk) &&
+             !fe->blend.logic_op_enable &&
+             fe->blend.advanced_blend_eq == 0u &&
+             !cur_emul_a2c_chk) ? 1u : 0u;
         if (cur_no_depth_chk != ctx->fe_synced_prog_no_depth ||
-            cur_emul_a2c_chk != ctx->fe_synced_prog_emul_a2c) {
+            cur_emul_a2c_chk != ctx->fe_synced_prog_emul_a2c ||
+            cur_point_size_chk != ctx->fe_synced_prog_point_size ||
+            cur_fp16_out_chk != ctx->fe_synced_prog_fp16_color_out) {
             blk_mask |= (1u << MGL_BLK_PROGRAM);
         }
     }
@@ -2305,6 +2375,14 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         const uint8_t cur_emul_a2c =
             ((ctx->caps).sample_alpha_to_coverage &&
              mglStateFboHasEmulMS(cur_fbo)) ? 1u : 0u;
+        const uint8_t cur_point_size =
+            (ctx->fe_draw_wants_point_size ||
+             (ctx->state.var).polygon_mode == GL_POINT) ? 1u : 0u;
+        const uint8_t cur_fp16_out =
+            (mglFboEligibleForFp16ColorOut(cur_fbo) &&
+             !fe->blend.logic_op_enable &&
+             fe->blend.advanced_blend_eq == 0u &&
+             !cur_emul_a2c) ? 1u : 0u;
         const uint64_t cur_prog_gen = ctx->state.fe_prog_gen;
         const uint32_t cur_rt_epoch = mglRenderRuntimeEpoch();
         const bool prog_unchanged =
@@ -2315,7 +2393,9 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
              ctx->fe_synced_prog_rt_epoch == cur_rt_epoch &&
              ctx->fe_synced_prog_lod_bias_mask == ctx->fe_lod_bias_mask &&
              ctx->fe_synced_prog_no_depth == cur_no_depth &&
-             ctx->fe_synced_prog_emul_a2c == cur_emul_a2c);
+             ctx->fe_synced_prog_emul_a2c == cur_emul_a2c &&
+             ctx->fe_synced_prog_point_size == cur_point_size &&
+             ctx->fe_synced_prog_fp16_color_out == cur_fp16_out);
         if (!prog_unchanged) {
         MGLBlockProgram tmp;
         memset(&tmp, 0, sizeof(tmp));
@@ -2360,6 +2440,17 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             }
             if (prog->uses_point_size_params) {
                 pflags |= 1u << 24;
+            } else if (cur_point_size && prog->shader_slots[_VERTEX_SHADER] &&
+                       !prog->shader_slots[_GEOMETRY_SHADER] &&
+                       !prog->shader_slots[_TESS_CONTROL_SHADER] &&
+                       !prog->shader_slots[_TESS_EVALUATION_SHADER]) {
+                mglRenderEnsureProgramPointSizeFunction(
+                    prog, (ctx->fe_lod_bias_mask & 1u) ? 1 : 0,
+                    (ctx->fe_lod_bias_mask & 4u) ? 1 : 0);
+                pflags |= 1u << 28;
+                if (prog->point_size_variant_uses_params) {
+                    pflags |= 1u << 24;
+                }
             }
             if (mglProgramStageUsesBuiltin(prog, _VERTEX_SHADER,
                                            MGL_AIR_BUILTIN_LAYER | MGL_AIR_BUILTIN_VIEWPORT_INDEX) ||
@@ -2400,6 +2491,12 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                 if (fe->blend.advanced_blend_eq > 0u && fe->blend.advanced_blend_eq <= 15u) {
                     mglRenderEnsureProgramAdvancedBlendFunction(
                         prog, fe->blend.advanced_blend_eq - 1u, fs_no_depth_flag);
+                }
+                if (cur_fp16_out) {
+                    mglRenderEnsureProgramFp16ColorOutFunction(
+                        prog, (ctx->fe_lod_bias_mask & 2u) ? 1 : 0,
+                        (ctx->fe_lod_bias_mask & 8u) ? 1 : 0, fs_no_depth_flag);
+                    pflags |= 1u << 29;
                 }
             }
             tmp.flags = pflags;
@@ -2456,6 +2553,19 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
             if (pipe->stage_programs[_VERTEX_SHADER] &&
                 pipe->stage_programs[_VERTEX_SHADER]->uses_point_size_params) {
                 pflags |= 1u << 24;
+            } else if (cur_point_size &&
+                       pipe->stage_programs[_VERTEX_SHADER] &&
+                       pipe->stage_programs[_VERTEX_SHADER]->shader_slots[_VERTEX_SHADER] &&
+                       !(smask & (1u << _GEOMETRY_SHADER)) &&
+                       !(smask & ((1u << _TESS_CONTROL_SHADER) | (1u << _TESS_EVALUATION_SHADER)))) {
+                Program *vsp = pipe->stage_programs[_VERTEX_SHADER];
+                mglRenderEnsureProgramPointSizeFunction(
+                    vsp, (ctx->fe_lod_bias_mask & 1u) ? 1 : 0,
+                    (ctx->fe_lod_bias_mask & 4u) ? 1 : 0);
+                pflags |= 1u << 28;
+                if (vsp->point_size_variant_uses_params) {
+                    pflags |= 1u << 24;
+                }
             }
             if (pipe->stage_programs[_FRAGMENT_SHADER] &&
                 pipe->stage_programs[_FRAGMENT_SHADER]->shader_slots[_FRAGMENT_SHADER]) {
@@ -2493,6 +2603,12 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                     mglRenderEnsureProgramAdvancedBlendFunction(
                         fsp, fe->blend.advanced_blend_eq - 1u, fs_no_depth_flag);
                 }
+                if (cur_fp16_out) {
+                    mglRenderEnsureProgramFp16ColorOutFunction(
+                        fsp, (ctx->fe_lod_bias_mask & 2u) ? 1 : 0,
+                        (ctx->fe_lod_bias_mask & 8u) ? 1 : 0, fs_no_depth_flag);
+                    pflags |= 1u << 29;
+                }
             }
             tmp.active_stage_mask = smask;
             tmp.flags = pflags;
@@ -2505,6 +2621,8 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         ctx->fe_synced_prog_lod_bias_mask = ctx->fe_lod_bias_mask;
         ctx->fe_synced_prog_no_depth = cur_no_depth;
         ctx->fe_synced_prog_emul_a2c = cur_emul_a2c;
+        ctx->fe_synced_prog_point_size = cur_point_size;
+        ctx->fe_synced_prog_fp16_color_out = cur_fp16_out;
         }
     }
     if (blk_mask & (1u << MGL_BLK_UNIFORMS)) {

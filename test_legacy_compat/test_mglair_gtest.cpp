@@ -3112,6 +3112,7 @@ TEST(Metallib, EngineConstantBuffersUseAddrspace2AndInvariantLoad) {
         "layout(location=0) in vec3 pos;\n"
         "void main() {\n"
         "    gl_Position = vec4(pos, 1.0);\n"
+        "    gl_PointSize = 2.0;\n"
         "}\n";
     CompileResult r = compile(kVS, MGL_STAGE_VERTEX);
     ASSERT_EQ(0, r.rc) << r.err;
@@ -3122,6 +3123,94 @@ TEST(Metallib, EngineConstantBuffersUseAddrspace2AndInvariantLoad) {
     EXPECT_NE(ir.find("addrspace(2)"), std::string::npos) << ir;
     EXPECT_NE(ir.find("!invariant.load"), std::string::npos) << ir;
     EXPECT_EQ(ir.find("ptr addrspace(1)"), std::string::npos) << ir;
+}
+
+TEST(Metallib, DefaultVertexShaderOmitsPointSizeAndParams) {
+    static const char *kVS =
+        "#version 460 core\n"
+        "layout(location=0) in vec3 pos;\n"
+        "void main() {\n"
+        "    gl_Position = vec4(pos, 1.0);\n"
+        "}\n";
+    unsigned char *out = nullptr;
+    size_t size = 0;
+    char err[512] = {0};
+    MGLAIRStageInfo info = {};
+    int rc = mglAirCompileGLSLWithReflectInfoEx(
+        kVS, MGL_STAGE_VERTEX, nullptr, &out, &size, nullptr, &info, 0u,
+        nullptr, err, sizeof(err), nullptr,
+        kMGLSparseResidencyDefaultBufferIndex);
+    ASSERT_EQ(0, rc) << err;
+    std::vector<unsigned char> bytes(out, out + size);
+    free(out);
+    std::string ir = disassembleMetallibIR(bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_EQ(info.uses_point_size_params, 0u);
+    EXPECT_EQ(ir.find("mgl_point_size_params"), std::string::npos) << ir;
+    EXPECT_EQ(ir.find("air.point_size"), std::string::npos) << ir;
+
+    out = nullptr;
+    size = 0;
+    memset(&info, 0, sizeof(info));
+    rc = mglAirCompileGLSLWithReflectInfoEx(
+        kVS, MGL_STAGE_VERTEX, nullptr, &out, &size, nullptr, &info,
+        MGL_AIR_COMPILE_POINT_SIZE, nullptr, err, sizeof(err), nullptr,
+        kMGLSparseResidencyDefaultBufferIndex);
+    ASSERT_EQ(0, rc) << err;
+    bytes.assign(out, out + size);
+    free(out);
+    ir = disassembleMetallibIR(bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_NE(info.uses_point_size_params, 0u);
+    EXPECT_NE(ir.find("mgl_point_size_params"), std::string::npos) << ir;
+    EXPECT_NE(ir.find("air.point_size"), std::string::npos) << ir;
+}
+
+TEST(Metallib, FragmentFp16ColorOutEmitsHalf4ReturnAndMetadata) {
+    static const char *kFS =
+        "#version 460 core\n"
+        "layout(location=0) in vec4 vColor;\n"
+        "layout(location=0) out vec4 fragColor;\n"
+        "void main() {\n"
+        "    fragColor = vColor;\n"
+        "}\n";
+    unsigned char *out = nullptr;
+    size_t size = 0;
+    char err[512] = {0};
+    MGLAIRStageInfo info = {};
+    int rc = mglAirCompileGLSLWithReflectInfoEx(
+        kFS, MGL_STAGE_FRAGMENT, nullptr, &out, &size, nullptr, &info,
+        MGL_AIR_COMPILE_FP16_COLOR_OUT, nullptr, err, sizeof(err), nullptr,
+        kMGLSparseResidencyDefaultBufferIndex);
+    ASSERT_EQ(0, rc) << err;
+    std::vector<unsigned char> bytes(out, out + size);
+    free(out);
+    std::string ir = disassembleMetallibIR(bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_NE(ir.find("fptrunc <4 x float>"), std::string::npos) << ir;
+    EXPECT_NE(ir.find("<4 x half>"), std::string::npos) << ir;
+    EXPECT_NE(ir.find("\"half4\""), std::string::npos) << ir;
+
+    static const char *kIntFS =
+        "#version 460 core\n"
+        "layout(location=0) out uvec4 fragColor;\n"
+        "void main() {\n"
+        "    fragColor = uvec4(1u, 2u, 3u, 4u);\n"
+        "}\n";
+    out = nullptr;
+    size = 0;
+    memset(&info, 0, sizeof(info));
+    rc = mglAirCompileGLSLWithReflectInfoEx(
+        kIntFS, MGL_STAGE_FRAGMENT, nullptr, &out, &size, nullptr, &info,
+        MGL_AIR_COMPILE_FP16_COLOR_OUT, nullptr, err, sizeof(err), nullptr,
+        kMGLSparseResidencyDefaultBufferIndex);
+    ASSERT_EQ(0, rc) << err;
+    bytes.assign(out, out + size);
+    free(out);
+    ir = disassembleMetallibIR(bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_NE(ir.find("\"uint4\""), std::string::npos) << ir;
+    EXPECT_EQ(ir.find("<4 x half>"), std::string::npos) << ir;
 }
 
 }  // namespace

@@ -961,6 +961,12 @@ static bool fragColorNeedsVec4RT(const MType &t)
             t.scalar == MGLIR_SCALAR_UINT);
 }
 
+static bool fragOutUsesFp16(const MType &t, bool fp16ColorOut)
+{
+    return fp16ColorOut && t.scalar == MGLIR_SCALAR_FLOAT &&
+           !t.isArray() && !t.isMatrix() && t.vec <= 4u;
+}
+
 MType fragColorRTType(const MType &t)
 {
     if (!fragColorNeedsVec4RT(t)) {
@@ -971,16 +977,40 @@ MType fragColorRTType(const MType &t)
     return r;
 }
 
+llvm::Type *fragColorRTLLVMType(const MType &t, llvm::LLVMContext &ctx,
+                                bool fp16ColorOut)
+{
+    if (fragOutUsesFp16(t, fp16ColorOut)) {
+        return llvm::FixedVectorType::get(llvm::Type::getHalfTy(ctx), 4);
+    }
+    return llvmType(fragColorRTType(t), ctx);
+}
+
+std::string fragColorRTMSLName(const MType &t, bool fp16ColorOut)
+{
+    if (fragOutUsesFp16(t, fp16ColorOut)) {
+        return "half4";
+    }
+    return mslTypeName(fragColorRTType(t));
+}
+
 static llvm::Value *packFragColorToVec4(Codegen &cg, llvm::Value *v,
                                         const MType &t)
 {
-    if (!v || !fragColorNeedsVec4RT(t)) {
+    const bool toFp16 = fragOutUsesFp16(t, cg.fp16ColorOut);
+    if (!v || (!fragColorNeedsVec4RT(t) && !toFp16)) {
+        return v;
+    }
+    llvm::Type *v4h = toFp16
+        ? llvm::FixedVectorType::get(llvm::Type::getHalfTy(*cg.ctx), 4)
+        : nullptr;
+    if (toFp16 && v->getType() == v4h) {
         return v;
     }
     llvm::Type *el = llvmScalar(t.scalar, *cg.ctx);
     llvm::Type *v4 = llvm::FixedVectorType::get(el, 4);
     if (v->getType() == v4) {
-        return v;
+        return toFp16 ? cg.b->CreateFPTrunc(v, v4h) : v;
     }
     llvm::Value *z =
         t.scalar == MGLIR_SCALAR_FLOAT
@@ -999,13 +1029,13 @@ static llvm::Value *packFragColorToVec4(Codegen &cg, llvm::Value *v,
                 : (i < 3u ? z : one);
             r = cg.b->CreateInsertElement(r, lane, cg.b->getInt32(i));
         }
-        return r;
+        return toFp16 ? cg.b->CreateFPTrunc(r, v4h) : r;
     }
     r = cg.b->CreateInsertElement(r, v, cg.b->getInt32(0));
     r = cg.b->CreateInsertElement(r, z, cg.b->getInt32(1));
     r = cg.b->CreateInsertElement(r, z, cg.b->getInt32(2));
     r = cg.b->CreateInsertElement(r, one, cg.b->getInt32(3));
-    return r;
+    return toFp16 ? cg.b->CreateFPTrunc(r, v4h) : r;
 }
 
 llvm::Value *assembleReturn(Codegen &cg) {

@@ -364,6 +364,9 @@ llvm::Value *emitInterpolateAtBuiltin(
     Codegen &cg, const MGLExpr *e, const char *name, const MGLIRModule *mod,
     const std::map<std::string, MType> &locals);
 MType fragColorRTType(const MType &t);
+llvm::Type *fragColorRTLLVMType(const MType &t, llvm::LLVMContext &ctx,
+                                bool fp16ColorOut);
+std::string fragColorRTMSLName(const MType &t, bool fp16ColorOut);
 llvm::Value *assembleReturn(Codegen &cg);
 
 
@@ -639,6 +642,8 @@ struct CompileOptions {
     bool lod_bias = false;
     bool no_frag_depth = false;
     bool alpha_to_coverage = false;
+    bool emit_point_size = false;
+    bool fp16_color_out = false;
     int advanced_blend_equation = -1;
     bool *out_noop_fragment = nullptr;
     bool *out_uses_point_size_params = nullptr;

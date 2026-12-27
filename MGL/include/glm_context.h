@@ -437,6 +437,9 @@ typedef struct GLMContextRec_t {
     uint8_t  fe_synced_prog_lod_bias_mask;
     uint8_t  fe_synced_prog_no_depth;
     uint8_t  fe_synced_prog_emul_a2c;
+    uint8_t  fe_draw_wants_point_size;
+    uint8_t  fe_synced_prog_point_size;
+    uint8_t  fe_synced_prog_fp16_color_out;
     void    *fe_synced_fbo;
     uint64_t fe_synced_fbo_gen;
     uint64_t fe_synced_def_fb_epoch;

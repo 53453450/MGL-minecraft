@@ -86,6 +86,7 @@ typedef struct MGLSavedLinkExecutable {
     GLboolean uses_sample_params;
     uint32_t vertexAttribUsageMask;
     GLboolean uses_point_size_params;
+    GLboolean point_size_variant_uses_params;
     GLboolean uses_shader_draw_params;
     GLboolean uses_base_vertex;
     GLboolean uses_cull_distance;
@@ -145,6 +146,7 @@ static void mglCaptureLinkExecutable(Program *pptr, MGLSavedLinkExecutable *out)
     out->uses_sample_params = pptr->uses_sample_params;
     out->vertexAttribUsageMask = pptr->vertexAttribUsageMask;
     out->uses_point_size_params = pptr->uses_point_size_params;
+    out->point_size_variant_uses_params = pptr->point_size_variant_uses_params;
     out->uses_shader_draw_params = pptr->uses_shader_draw_params;
     out->uses_base_vertex = pptr->uses_base_vertex;
     out->uses_cull_distance = pptr->uses_cull_distance;
@@ -236,6 +238,7 @@ static void mglRestoreSavedLinkExecutable(Program *pptr, MGLSavedLinkExecutable 
     pptr->uses_sample_params = saved->uses_sample_params;
     pptr->vertexAttribUsageMask = saved->vertexAttribUsageMask;
     pptr->uses_point_size_params = saved->uses_point_size_params;
+    pptr->point_size_variant_uses_params = saved->point_size_variant_uses_params;
     pptr->uses_shader_draw_params = saved->uses_shader_draw_params;
     pptr->uses_base_vertex = saved->uses_base_vertex;
     pptr->uses_cull_distance = saved->uses_cull_distance;
@@ -1191,6 +1194,7 @@ void mglLinkProgram(GLMContext ctx, GLuint program)
     pptr->uses_sample_params = GL_FALSE;
     pptr->vertexAttribUsageMask = 0u;
     pptr->uses_point_size_params = GL_FALSE;
+    pptr->point_size_variant_uses_params = GL_FALSE;
     pptr->uses_shader_draw_params = GL_FALSE;
     pptr->uses_base_vertex = GL_FALSE;
     pptr->uses_cull_distance = GL_FALSE;

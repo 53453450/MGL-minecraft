@@ -408,6 +408,7 @@ typedef struct Program_t {
     GLboolean uses_sample_params;
     uint32_t vertexAttribUsageMask;
     GLboolean uses_point_size_params;
+    GLboolean point_size_variant_uses_params;
     /* VS reads gl_DrawID / gl_BaseVertex from kMGLShaderDrawParamsBufferIndex. */
     GLboolean uses_shader_draw_params;
     /* VS specifically reads gl_BaseVertex (needs CPU expand for indexed indirect). */

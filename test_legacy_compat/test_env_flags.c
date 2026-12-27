@@ -41,6 +41,7 @@ static const char *const k_expected_names[] = {
     "MGL_EAGER_COMMIT",
     "MGL_MAILBOX_PRESENT",
     "MGL_FRAMEBUFFER_ONLY",
+    "MGL_ALLOW_FP16",
 };
 
 static void test_table(void)

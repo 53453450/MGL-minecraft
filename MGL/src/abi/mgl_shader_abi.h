@@ -103,10 +103,14 @@ typedef struct GLMContextRec_t *GLMContext;
  *   26 - Wave 4 GPU pass: promote engine constant buffers (point_size_params,
  *        draw_params, sampler_wrap) to addrspace(2) with air-buffer-no-alias
  *        and !invariant.load, plus attrs on lod_bias/fragcoord_params.
+ *   27 - Wave 7b P1-4: gate VS [[point_size]] and mgl_point_size_params to
+ *        GL_POINTS variant (MGL_VARIANT_POINT_SIZE) or explicit gl_PointSize.
+ *   28 - Wave 8 P1-5: opt-in FP16 fragment color output variant
+ *        (MGL_VARIANT_FP16_COLOR_OUT) for 8-bit UNORM/SNORM/sRGB render targets.
  */
 /* Plain integer (no u suffix): the pipeline archive key stringizes this macro,
  * and a suffix would end up inside the file name. */
-#define MGL_AIR_CODEGEN_EPOCH 26
+#define MGL_AIR_CODEGEN_EPOCH 28
 
 #ifdef __cplusplus
 extern "C" {
@@ -523,6 +527,12 @@ enum {
     MGL_AIR_COMPILE_NO_FRAG_DEPTH = 1u << 17,
     /* Fragment variant for emulated MSAA targets with GL_SAMPLE_ALPHA_TO_COVERAGE. */
     MGL_AIR_COMPILE_ALPHA_TO_COVERAGE = 1u << 18,
+    /* Vertex variant for GL_POINTS / polygon_mode=GL_POINT: emit [[point_size]]
+     * and mgl_point_size_params buffer at slot 15. */
+    MGL_AIR_COMPILE_POINT_SIZE = 1u << 19,
+    /* Fragment variant for 8-bit UNORM/SNORM/sRGB render targets: emit half4
+     * color outputs instead of float4 (gated by MGL_ALLOW_FP16). */
+    MGL_AIR_COMPILE_FP16_COLOR_OUT = 1u << 20,
 };
 
 enum { MGL_ADVANCED_BLEND_EQUATION_COUNT = 15 };
