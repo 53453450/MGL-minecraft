@@ -118,6 +118,14 @@ int mglRenderClearTextureSlicesForCommandBufferOwner(
     double clear_depth,
     uint32_t clear_stencil);
 
+/* Copy a framebufferOnly 2D color texture (e.g. CAMetalLayer drawable) into a
+ * newly allocated StorageModePrivate texture with ShaderRead usage using a
+ * TBDR tile-fetch render pass (color(0) -> color(1)), preserving color(0).
+ * Returns a +1 retained MTLTexture handle owned by the caller, or NULL. */
+void *mglRenderCopyFramebufferOnlyTextureForCommandBufferOwner(
+    MGLCommandBufferOwner *command_buffer_owner,
+    void *src_texture);
+
 /* GL texture creation target + sample count -> Metal descriptor shape.
  * The value result keeps Metal enums behind uint32_t and carries the legacy
  * upload/completeness flags that must stay consistent with the chosen type.

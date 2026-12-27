@@ -26,6 +26,7 @@
 #include "mgl_readback_policy.h"   /* depth/integer readback plans */
 #include "mgl_renderer_backend.h"  /* mglRendererBackendGetDevice */
 #include "mgl_render_pass_manager.h"
+#include "mgl_ports_present.h"
 #include "mgl_renderer_ports.h"
 #include "mgl_sync.h"
 #include "mgl_texture_compat.h"
@@ -1344,9 +1345,22 @@ void mglTextureReadDrawable(void *renderer, GLMContext glm_ctx,
     if (mglRenderDefaultDrawBufferIsFront(mgl_drawbuffer)) {
         mglTextureApplyPendingDefaultColorClear(renderer, texture);
     }
-    (void)mglTextureReadColorAsBGRA8(renderer, texture, 0u, 0u, 0u, pixelBytes,
+    void *readTexture = texture;
+    void *ownedFbCopy = NULL;
+    if (mglRenderTextureIsFramebufferOnly(texture)) {
+        mglRendererDisableFramebufferOnly(renderer);
+        ownedFbCopy = mglRenderCopyFramebufferOnlyTextureForCommandBufferOwner(
+            areas.command->currentCommandBufferOwner, texture);
+        if (ownedFbCopy) {
+            readTexture = ownedFbCopy;
+        }
+    }
+    (void)mglTextureReadColorAsBGRA8(renderer, readTexture, 0u, 0u, 0u, pixelBytes,
                                      bytesPerRow, bytesPerImage, region, 1,
                                      "default framebuffer readback");
+    if (ownedFbCopy) {
+        mglReleaseMetalObjNoNull(ownedFbCopy);
+    }
 }
 
 /* -mtlGetTexImage:tex:pixelBytes:bytesPerRow:bytesPerImage:fromRegion:format:

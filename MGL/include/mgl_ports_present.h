@@ -21,6 +21,7 @@ int mglRendererHasPendingDrawableSize(void *renderer);
 void mglRendererNextDrawable(void *renderer);
 void mglRendererPrefetchNextDrawable(void *renderer);
 void *mglRendererDrawableTexture(void *renderer);
+void mglRendererDisableFramebufferOnly(void *renderer);
 int mglRendererEnsureLayerDrawableSizeAtLeastWidth(void *renderer,
                                                    size_t required_width,
                                                    size_t required_height,

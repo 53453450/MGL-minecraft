@@ -3416,6 +3416,9 @@ void mglBlitFramebuffer(GLMContext ctx, GLint srcX0, GLint srcY0, GLint srcX1, G
         } else if (ctx->platform_renderer_shell) {
             void *tex = mglRendererDrawableTexture(ctx->platform_renderer_shell);
             if (tex) {
+                if (mglRenderTextureIsFramebufferOnly(tex)) {
+                    mglRendererDisableFramebufferOnly(ctx->platform_renderer_shell);
+                }
                 mglRenderSetDefaultFramebufferColorTexture(tex);
                 bl.color_src.tex_id = (MGLResourceId)mglRenderGetDrawableResourceId(tex);
                 pkt_src_rid = bl.color_src.tex_id;

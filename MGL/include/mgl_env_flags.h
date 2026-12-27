@@ -81,6 +81,10 @@ typedef enum {
      * nextDrawable + blit + presentDrawable, dropping superseded frames so
      * nextDrawable never stalls rendering (default off). */
     MGL_ENV_MAILBOX_PRESENT,
+    /* Set CAMetalLayer.framebufferOnly=YES for swapchain FBC/DCC (default on;
+     * lazily disabled when a default-FBO readback/blit requires shader/blit
+     * read access). */
+    MGL_ENV_FRAMEBUFFER_ONLY,
     MGL_ENV_FLAG_COUNT
 } MGLEnvFlagId;
 

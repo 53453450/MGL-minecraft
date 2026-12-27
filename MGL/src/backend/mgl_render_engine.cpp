@@ -5260,6 +5260,14 @@ fragment half4 mgl_blit_fs_half_read_opaque(float4 pos [[position]],
     int2 s = clamp(p.srcOrigin + d * p.srcStep, int2(0), p.srcMax);
     return half4(tex.read(uint2(s)).rgb, half(1.0h));
 }
+struct EngineFbFetchOut {
+    float4 dst [[color(1)]];
+};
+fragment EngineFbFetchOut mgl_blit_fs_fb_fetch(float4 src [[color(0)]]) {
+    EngineFbFetchOut out;
+    out.dst = src;
+    return out;
+}
 )";
     NS::Error* err = nullptr;
     MTL::Library* lib = device->newLibrary(
@@ -5305,9 +5313,10 @@ static MTL::RenderPipelineState* engGetBlitPSO(MTL::Device* device,
         "mgl_blit_fs_stencil",
         "mgl_blit_fs_half_read",
         "mgl_blit_fs_half_read_opaque",
+        "mgl_blit_fs_fb_fetch",
     };
-    if (mode >= 10u) return nullptr;
-    const char* vs_name = (mode == 8u || mode == 9u) ? "mgl_blit_vs_tri" : "mgl_blit_vs";
+    if (mode >= 11u) return nullptr;
+    const char* vs_name = (mode == 8u || mode == 9u || mode == 10u) ? "mgl_blit_vs_tri" : "mgl_blit_vs";
     MTL::Function* vs = lib->newFunction(
         NS::String::string(vs_name, NS::UTF8StringEncoding));
     MTL::Function* fs = lib->newFunction(
@@ -5327,7 +5336,16 @@ static MTL::RenderPipelineState* engGetBlitPSO(MTL::Device* device,
     desc->setVertexFunction(vs);
     desc->setFragmentFunction(fs);
     desc->setRasterSampleCount(1u);
-    if (color_fmt != MTL::PixelFormatInvalid) {
+    if (mode == 10u) {
+        auto* ca0 = desc->colorAttachments()->object(0);
+        ca0->setPixelFormat(color_fmt);
+        ca0->setBlendingEnabled(false);
+        ca0->setWriteMask(MTL::ColorWriteMaskNone);
+        auto* ca1 = desc->colorAttachments()->object(1);
+        ca1->setPixelFormat(color_fmt);
+        ca1->setBlendingEnabled(false);
+        ca1->setWriteMask(MTL::ColorWriteMaskAll);
+    } else if (color_fmt != MTL::PixelFormatInvalid) {
         auto* ca = desc->colorAttachments()->object(0);
         ca->setPixelFormat(color_fmt);
         ca->setBlendingEnabled(false);
@@ -5355,6 +5373,102 @@ static MTL::RenderPipelineState* engGetBlitPSO(MTL::Device* device,
     return pso;
 }
 
+static MTL::Texture* engCopyFramebufferOnlyTexture(MTL::Device* device,
+                                                 MTL::CommandBuffer* cb,
+                                                 MTL::Texture* src,
+                                                 bool use_scratch_pool) {
+    if (!device || !cb || !src ||
+        src->textureType() != MTL::TextureType2D ||
+        src->sampleCount() != 1u) {
+        return nullptr;
+    }
+    const NS::UInteger w = src->width();
+    const NS::UInteger h = src->height();
+    const MTL::PixelFormat pf = src->pixelFormat();
+    MTL::Texture* dst = nullptr;
+    if (use_scratch_pool) {
+        dst = engScratchTexturePool().acquire(
+            device, MTL::TextureType2D, pf,
+            static_cast<uint32_t>(w), static_cast<uint32_t>(h),
+            1u, 1u,
+            MTL::TextureUsageShaderRead | MTL::TextureUsageRenderTarget);
+    } else {
+        MTL::TextureDescriptor* desc =
+            MTL::TextureDescriptor::texture2DDescriptor(pf, w, h, false);
+        if (!desc) return nullptr;
+        desc->setStorageMode(MTL::StorageModePrivate);
+        desc->setUsage(MTL::TextureUsageShaderRead | MTL::TextureUsageRenderTarget);
+        dst = device->newTexture(desc);
+        desc->release();
+    }
+    if (!dst) return nullptr;
+
+    MTL::RenderPipelineState* pso = engGetBlitPSO(
+        device, 10u, pf, MTL::PixelFormatInvalid, MTL::PixelFormatInvalid);
+    if (!pso) {
+        if (use_scratch_pool) {
+            engScratchTexturePool().recycle(dst);
+        } else {
+            dst->release();
+        }
+        return nullptr;
+    }
+
+    MTL::RenderPassDescriptor* rp = MTL::RenderPassDescriptor::alloc()->init();
+    if (!rp) {
+        if (use_scratch_pool) {
+            engScratchTexturePool().recycle(dst);
+        } else {
+            dst->release();
+        }
+        return nullptr;
+    }
+    auto* ca0 = rp->colorAttachments()->object(0);
+    ca0->setTexture(src);
+    ca0->setLoadAction(MTL::LoadActionLoad);
+    ca0->setStoreAction(MTL::StoreActionStore);
+    auto* ca1 = rp->colorAttachments()->object(1);
+    ca1->setTexture(dst);
+    ca1->setLoadAction(MTL::LoadActionDontCare);
+    ca1->setStoreAction(MTL::StoreActionStore);
+
+    MTL::RenderCommandEncoder* renc = cb->renderCommandEncoder(rp);
+    rp->release();
+    if (!renc) {
+        if (use_scratch_pool) {
+            engScratchTexturePool().recycle(dst);
+        } else {
+            dst->release();
+        }
+        return nullptr;
+    }
+    if (engEncoderLabelsEnabled()) {
+        renc->setLabel(NS::String::string("MGL FbOnlyTileCopy", NS::UTF8StringEncoding));
+    }
+    MGLEncoderShadow bshadow{};
+    mglEncoderShadowReset(&bshadow, renc);
+    mglEncoderShadowSetPSO(&bshadow, pso);
+    MTL::Viewport vp{0.0, 0.0, static_cast<double>(w), static_cast<double>(h), 0.0, 1.0};
+    renc->setViewport(vp);
+    mglEncoderShadowDrawPrimitives(
+        &bshadow, 3u /* MTLPrimitiveTypeTriangle */, 0u, 3u, 1u, 0u);
+    renc->endEncoding();
+    return dst;
+}
+
+extern "C" void* mglRenderCopyFramebufferOnlyTextureForCommandBufferOwner(
+    MGLCommandBufferOwner* command_buffer_owner,
+    void* src_texture) {
+    auto* owner = reinterpret_cast<mgl::CommandBufferOwner*>(
+        static_cast<void*>(command_buffer_owner));
+    if (!owner || !owner->current || !src_texture) return nullptr;
+    return engCopyFramebufferOnlyTexture(
+        mgl::renderer().device,
+        owner->current,
+        static_cast<MTL::Texture*>(src_texture),
+        false);
+}
+
 static MTL::Texture* engMake2DReadView(MTL::Device* device,
                                       MTL::CommandBuffer* cb,
                                       MTL::Texture* src,
@@ -5365,6 +5479,11 @@ static MTL::Texture* engMake2DReadView(MTL::Device* device,
                                       bool* out_is_scratch = nullptr) {
     if (out_is_scratch) *out_is_scratch = false;
     if (!device || !src) return nullptr;
+    if (src->isFramebufferOnly()) {
+        MTL::Texture* copy = engCopyFramebufferOnlyTexture(device, cb, src, true);
+        if (copy && out_is_scratch) *out_is_scratch = true;
+        return copy;
+    }
     const uint32_t mw = static_cast<uint32_t>(src->width() >> level)
                             ? static_cast<uint32_t>(src->width() >> level)
                             : 1u;
@@ -5747,6 +5866,7 @@ void engBlitFramebufferCB(void* user,
                 mglRenderBlitPlanApplyStorageOrder(&plan, src_gl_order, dst_gl_order);
 
                 if (!plan.needs_scaled_blit && !dst_is_default && !same_subres &&
+                    !eff_src->isFramebufferOnly() && !c_dst->isFramebufferOnly() &&
                     eff_src->pixelFormat() == c_dst->pixelFormat() &&
                     eff_src->sampleCount() == c_dst->sampleCount() &&
                     plan.copy_w > 0 && plan.copy_h > 0) {

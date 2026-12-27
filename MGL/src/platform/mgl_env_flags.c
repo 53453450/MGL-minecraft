@@ -64,6 +64,11 @@ static const MGLEnvFlagDesc s_flags[MGL_ENV_FLAG_COUNT] = {
         "decouples nextDrawable onto a dedicated present thread and drops "
         "superseded frames (default off)",
         0, MGL_ENV_PARSE_TRUTHY, MGL_ENV_KIND_BEHAVIOUR, 1},
+    [MGL_ENV_FRAMEBUFFER_ONLY] = {
+        "MGL_FRAMEBUFFER_ONLY",
+        "set CAMetalLayer.framebufferOnly=YES for swapchain FBC/DCC "
+        "(default on; lazily disabled on default-FBO readback)",
+        1, MGL_ENV_PARSE_TRUTHY, MGL_ENV_KIND_BEHAVIOUR, 1},
 };
 
 _Static_assert(sizeof(s_flags) / sizeof(s_flags[0]) == MGL_ENV_FLAG_COUNT,

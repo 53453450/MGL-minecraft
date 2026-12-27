@@ -975,9 +975,14 @@ static signed char mglShellConfigureMetalLayer(MGLObjectId self, SEL cmd,
                             pixelFormat);
     }
     (void)mglSend<void>(layer, MGL_SEL(s_shellSelSetOpaque, "setOpaque:"), (signed char)1);
+    const signed char fbOnly =
+        (mglEnvFlagIsEnabled(MGL_ENV_FRAMEBUFFER_ONLY) &&
+         !mglEnvFlagIsEnabled(MGL_ENV_MAILBOX_PRESENT))
+            ? (signed char)1
+            : (signed char)0;
     (void)mglSend<void>(layer, MGL_SEL(s_shellSelSetFramebufferOnly,
                                        "setFramebufferOnly:"),
-                        (signed char)0);
+                        fbOnly);
     (void)mglSend<void>(layer, MGL_SEL(s_shellSelSetAllowsTimeout,
                                        "setAllowsNextDrawableTimeout:"),
                         (signed char)1);
@@ -1596,6 +1601,22 @@ void *mglRendererDrawableTexture(void *renderer)
     return r ? (void *)mglSend<MGLObjectId>(
                    r, MGL_SEL(s_selDrawableTexture, "mglDrawableTexture"))
              : NULL;
+}
+
+void mglRendererDisableFramebufferOnly(void *renderer)
+{
+    MGLObjectId r = (MGLObjectId)renderer;
+    if (!r) {
+        return;
+    }
+    MGLObjectId layer = mglShellLayerOf(r);
+    if (!layer) {
+        return;
+    }
+    (void)mglSend<void>(layer, MGL_SEL(s_shellSelSetFramebufferOnly,
+                                       "setFramebufferOnly:"),
+                        (signed char)0);
+    mglMetalLayerInvalidatePrefetch(r);
 }
 
 /* mglPlatformShellApplyPendingDrawableSizeCGSize lives further down this TU
