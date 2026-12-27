@@ -2583,6 +2583,261 @@ static void test_read_ranges_gap_merge_preserves_disjoint_slot(void) {
     printf("  [PASS] read_ranges_gap_merge_preserves_disjoint_slot\n");
 }
 
+typedef struct InlineClearGuardState {
+    uint32_t pass_count;
+    uint32_t pass_depth_pad0[8];
+    bool     pass_is_default[8];
+    uint32_t inline_calls;
+    uint32_t clear_rect_calls;
+    uint32_t resolve_calls;
+    bool     resolve_dc_depth[8];
+} InlineClearGuardState;
+
+static void *icg_begin_rp_fb(void *user, void *cb, const MGLBlockFramebuffer *fb,
+                             bool has_clear, const MGLPayloadClear *clr) {
+    (void)cb; (void)has_clear; (void)clr;
+    static int dummy_enc = 0;
+    InlineClearGuardState *st = (InlineClearGuardState *)user;
+    if (st->pass_count < 8u && fb) {
+        st->pass_depth_pad0[st->pass_count] = fb->depth.pad[0];
+        st->pass_is_default[st->pass_count] = (fb->is_default_fbo != 0u);
+    }
+    st->pass_count++;
+    return &dummy_enc;
+}
+
+static bool icg_clear_inline(void *user, void *enc,
+                             const MGLBlockFramebuffer *fb,
+                             const MGLPayloadClear *clr) {
+    (void)enc; (void)fb; (void)clr;
+    InlineClearGuardState *st = (InlineClearGuardState *)user;
+    st->inline_calls++;
+    return true;
+}
+
+static void icg_clear_rect(void *user, void *cb,
+                           const MGLBlockFramebuffer *fb,
+                           const MGLPayloadClear *clr) {
+    (void)cb; (void)fb; (void)clr;
+    InlineClearGuardState *st = (InlineClearGuardState *)user;
+    st->clear_rect_calls++;
+}
+
+static void icg_resolve_stores(void *user, void *enc,
+                               uint8_t dc_color, bool dc_depth, bool dc_stencil) {
+    (void)enc; (void)dc_color; (void)dc_stencil;
+    InlineClearGuardState *st = (InlineClearGuardState *)user;
+    if (st->resolve_calls < 8u) {
+        st->resolve_dc_depth[st->resolve_calls] = dc_depth;
+    }
+    st->resolve_calls++;
+}
+
+static void test_inline_depth_clear_not_discarded_by_dontcare(void) {
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    int tex_tags[3] = { 1, 2, 3 };
+    int dummy_cb = 9;
+    MGLResourceId main_color = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[0], 0, false);
+    MGLResourceId main_depth = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[1], 0, false);
+    MGLResourceId other_color = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[2], 0, false);
+
+    TbdrBlockStore store;
+    memset(&store, 0, sizeof(store));
+    store.ds.depth_test_enable = 1u;
+    store.ds.depth_write_enable = 1u;
+    store.ds.depth_func = 0x0203u; /* GL_LEQUAL */
+    /* blk 1: main (C+D) */
+    store.fbs[0] = make_offscreen_fb(main_color, main_depth, MGL_RESOURCE_ID_INVALID, 128u, 128u);
+    /* blk 2: scratch (D-only) */
+    store.fbs[1] = make_offscreen_fb(MGL_RESOURCE_ID_INVALID, main_depth, MGL_RESOURCE_ID_INVALID, 128u, 128u);
+    store.fbs[1].draw_buffer_count = 1u;
+    store.fbs[1].draw_buffers[0] = 0xFFu;
+    /* blk 3: other (C-only) */
+    store.fbs[2] = make_offscreen_fb(other_color, MGL_RESOURCE_ID_INVALID, MGL_RESOURCE_ID_INVALID, 128u, 128u);
+    /* blk 4: default FBO (C+D) */
+    memset(&store.fbs[3], 0, sizeof(store.fbs[3]));
+    store.fbs[3].is_default_fbo = 1u;
+    store.fbs[3].width = 128u;
+    store.fbs[3].height = 128u;
+    store.fbs[3].samples = 1u;
+    store.fbs[3].color_attachment_mask = 1u;
+    store.fbs[3].draw_buffer_count = 1u;
+    store.fbs[3].draw_buffers[0] = 0u;
+
+    MGLPayloadClear dclr;
+    memset(&dclr, 0, sizeof(dclr));
+    dclr.clear_mask = 0x0100u; /* GL_DEPTH_BUFFER_BIT */
+    dclr.depth = 1.0;
+
+    MGLPayloadInvalidate inv;
+    memset(&inv, 0, sizeof(inv));
+    inv.depth_invalidate = 1u;
+    inv.depth.tex_id = main_depth;
+    inv.depth.level = 0u;
+    inv.depth.layer = 0u;
+
+    uint8_t payload[1024];
+    memset(payload, 0, sizeof(payload));
+    const uint32_t dclr_off = 0u;
+    const uint32_t inv_off = (uint32_t)sizeof(MGLPayloadClear);
+    memcpy(payload + dclr_off, &dclr, sizeof(dclr));
+    memcpy(payload + inv_off, &inv, sizeof(inv));
+
+    /* Case 1: Offscreen Pass B -> depth-only scratch clear -> fboOther -> Pass C */
+    {
+        InlineClearGuardState st;
+        memset(&st, 0, sizeof(st));
+        MGLExecutorHooks hooks;
+        memset(&hooks, 0, sizeof(hooks));
+        hooks.user = &st;
+        hooks.begin_render_pass_fb = icg_begin_rp_fb;
+        hooks.clear_inline_in_pass = icg_clear_inline;
+        hooks.clear_rect_cb = icg_clear_rect;
+        hooks.resolve_render_pass_stores = icg_resolve_stores;
+
+        MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+        assert(exec != NULL);
+
+        MGLPacket pkts[4];
+        memset(pkts, 0, sizeof(pkts));
+        pkts[0].kind = MGL_PKT_DRAW;
+        pkts[0].prim_mode = 0x0004u;
+        pkts[0].u.draw.count = 3u;
+        pkts[0].u.draw.instances = 1u;
+        pkts[0].sv.blk[MGL_BLK_FRAMEBUFFER] = 1u;
+        pkts[0].sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u;
+
+        pkts[1].kind = MGL_PKT_CLEAR;
+        pkts[1].payload_offset = dclr_off;
+        pkts[1].sv.blk[MGL_BLK_FRAMEBUFFER] = 2u;
+
+        pkts[2] = pkts[0];
+        pkts[2].sv.blk[MGL_BLK_FRAMEBUFFER] = 3u;
+
+        pkts[3] = pkts[0];
+
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 4, payload, sizeof(payload),
+                                         tbdr_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+
+        MGLExecutorStats es = mglExecutorGetStats(exec);
+        assert(st.pass_count == 3u);
+        assert((st.pass_depth_pad0[0] & 1u) == 0u);
+        assert((st.pass_depth_pad0[0] & 4u) != 0u);
+        assert(es.inline_clears == 1u);
+        assert(st.inline_calls == 1u);
+        assert(st.resolve_calls >= 1u);
+        assert(st.resolve_dc_depth[0] == false);
+        mglExecutorDestroy(exec);
+    }
+
+    /* Case 2: Default FBO draw -> depth-only clear -> offscreen draw -> default FBO draw */
+    {
+        InlineClearGuardState st;
+        memset(&st, 0, sizeof(st));
+        MGLExecutorHooks hooks;
+        memset(&hooks, 0, sizeof(hooks));
+        hooks.user = &st;
+        hooks.begin_render_pass_fb = icg_begin_rp_fb;
+        hooks.clear_inline_in_pass = icg_clear_inline;
+        hooks.clear_rect_cb = icg_clear_rect;
+        hooks.resolve_render_pass_stores = icg_resolve_stores;
+
+        MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+        assert(exec != NULL);
+
+        MGLPacket pkts[4];
+        memset(pkts, 0, sizeof(pkts));
+        pkts[0].kind = MGL_PKT_DRAW;
+        pkts[0].prim_mode = 0x0004u;
+        pkts[0].u.draw.count = 3u;
+        pkts[0].u.draw.instances = 1u;
+        pkts[0].sv.blk[MGL_BLK_FRAMEBUFFER] = 4u;
+        pkts[0].sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u;
+
+        pkts[1].kind = MGL_PKT_CLEAR;
+        pkts[1].payload_offset = dclr_off;
+        pkts[1].sv.blk[MGL_BLK_FRAMEBUFFER] = 4u;
+
+        pkts[2] = pkts[0];
+        pkts[2].sv.blk[MGL_BLK_FRAMEBUFFER] = 3u;
+
+        pkts[3] = pkts[0];
+
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 4, payload, sizeof(payload),
+                                         tbdr_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+
+        MGLExecutorStats es = mglExecutorGetStats(exec);
+        assert(st.pass_count == 3u);
+        assert(st.pass_is_default[0]);
+        assert((st.pass_depth_pad0[0] & 1u) == 0u);
+        assert((st.pass_depth_pad0[0] & 4u) != 0u);
+        assert(es.inline_clears == 1u);
+        assert(st.inline_calls == 1u);
+        assert(st.resolve_calls >= 1u);
+        assert(st.resolve_dc_depth[0] == false);
+        mglExecutorDestroy(exec);
+    }
+
+    /* Case 3: Safety guard - pass already baked StoreActionDontCare (depth.pad[0] & 1u)
+     * must refuse inline depth clear rather than discarding it on pass close. */
+    {
+        InlineClearGuardState st;
+        memset(&st, 0, sizeof(st));
+        MGLExecutorHooks hooks;
+        memset(&hooks, 0, sizeof(hooks));
+        hooks.user = &st;
+        hooks.begin_render_pass_fb = icg_begin_rp_fb;
+        hooks.clear_inline_in_pass = icg_clear_inline;
+        hooks.clear_rect_cb = icg_clear_rect;
+        hooks.resolve_render_pass_stores = icg_resolve_stores;
+
+        MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+        assert(exec != NULL);
+
+        MGLPacket chunk1[2];
+        memset(chunk1, 0, sizeof(chunk1));
+        chunk1[0].kind = MGL_PKT_DRAW;
+        chunk1[0].prim_mode = 0x0004u;
+        chunk1[0].u.draw.count = 3u;
+        chunk1[0].u.draw.instances = 1u;
+        chunk1[0].sv.blk[MGL_BLK_FRAMEBUFFER] = 1u;
+        chunk1[0].sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u;
+        chunk1[1].kind = MGL_PKT_INVALIDATE;
+        chunk1[1].payload_offset = inv_off;
+
+        MGLPacket chunk2[3];
+        memset(chunk2, 0, sizeof(chunk2));
+        chunk2[0].kind = MGL_PKT_CLEAR;
+        chunk2[0].payload_offset = dclr_off;
+        chunk2[0].sv.blk[MGL_BLK_FRAMEBUFFER] = 2u;
+        chunk2[1] = chunk1[0];
+        chunk2[1].sv.blk[MGL_BLK_FRAMEBUFFER] = 3u;
+        chunk2[2] = chunk1[0];
+
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, chunk1, 2, payload, sizeof(payload),
+                                         tbdr_block_lookup, &store) == 0);
+        assert(mglExecutorExecutePackets(exec, chunk2, 3, payload, sizeof(payload),
+                                         tbdr_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+
+        MGLExecutorStats es = mglExecutorGetStats(exec);
+        assert((st.pass_depth_pad0[0] & 1u) != 0u);
+        assert(es.inline_clears == 0u);
+        assert(st.inline_calls == 0u);
+        mglExecutorDestroy(exec);
+    }
+
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] inline_depth_clear_not_discarded_by_dontcare\n");
+}
+
 int main(void) {
     printf("=== test_packet_pipeline ===\n");
     test_memory_pool();
@@ -2595,6 +2850,7 @@ int main(void) {
     test_cross_chunk_store_action_unknown_depth_discard();
     test_effective_fb_render_pass_merge();
     test_inline_depth_clear_keeps_render_pass();
+    test_inline_depth_clear_not_discarded_by_dontcare();
     test_clean_clear_tracking_and_invalidation();
     test_pending_depth_clear_no_overlap_on_color_only_pass();
     test_color_only_draw_merges_into_depth_pass();

@@ -680,6 +680,55 @@ struct MGLExecutor {
         if (!isClearFBCompatibleWithActivePass(active_fb_snapshot, *fb_data, *clr, true)) {
             return false;
         }
+        /* Never inline a clear into an attachment whose Metal pass descriptor
+         * already baked MTL::StoreActionDontCare (pad[0] & 1u); closing the
+         * pass later would discard the inline clear instead of storing it. */
+        if ((clr->clear_mask & 0x0100u) != 0u &&
+            (active_fb_snapshot.depth.pad[0] & 1u) != 0u) {
+            if (passDiagTakeSlot()) {
+                std::fprintf(stderr,
+                             "[MGL_PASS_DIAG] inline_clr:depth_dontcare active_blk=%u mask=0x%x\n",
+                             active_fb_blk, clr->clear_mask);
+            }
+            return false;
+        }
+        if ((clr->clear_mask & 0x0400u) != 0u &&
+            (active_fb_snapshot.stencil.pad[0] & 1u) != 0u) {
+            if (passDiagTakeSlot()) {
+                std::fprintf(stderr,
+                             "[MGL_PASS_DIAG] inline_clr:stencil_dontcare active_blk=%u mask=0x%x\n",
+                             active_fb_blk, clr->clear_mask);
+            }
+            return false;
+        }
+        if ((clr->clear_mask & 0x4000u) != 0u) {
+            if (active_fb_snapshot.is_default_fbo) {
+                if ((clr->color_buf_mask & 1u) != 0u &&
+                    (active_fb_snapshot.color[0].pad[0] & 1u) != 0u) {
+                    if (passDiagTakeSlot()) {
+                        std::fprintf(stderr,
+                                     "[MGL_PASS_DIAG] inline_clr:def_color_dontcare active_blk=%u mask=0x%x\n",
+                                     active_fb_blk, clr->clear_mask);
+                    }
+                    return false;
+                }
+            } else {
+                for (uint32_t slot = 0u; slot < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++slot) {
+                    const int sa = colorAttForDrawSlot(&active_fb_snapshot, slot);
+                    const int fa = colorAttForDrawSlot(fb_data, slot);
+                    if (sa >= 0 && fa >= 0 &&
+                        (clr->color_buf_mask & (1u << fa)) != 0u &&
+                        (active_fb_snapshot.color[sa].pad[0] & 1u) != 0u) {
+                        if (passDiagTakeSlot()) {
+                            std::fprintf(stderr,
+                                         "[MGL_PASS_DIAG] inline_clr:color_dontcare active_blk=%u slot=%u mask=0x%x\n",
+                                         active_fb_blk, slot, clr->clear_mask);
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
         if (!hooks.clear_inline_in_pass(hooks.user, active_encoder,
                                         &active_fb_snapshot, clr)) {
             if (passDiagTakeSlot()) {
@@ -2826,6 +2875,7 @@ struct MGLExecutor {
             scan_start >= packet_count) {
             return false;
         }
+        bool saw_pass_closing_op = false;
         for (uint32_t q = scan_start; q < packet_count; ++q) {
             if (skip_mask && skip_mask[q]) continue;
             const MGLPacket& qp = packets[q];
@@ -2904,11 +2954,17 @@ struct MGLExecutor {
                             payload_base + qp.payload_offset);
                     }
                     if (!qclr) return false;
+                    const bool may_inline_ds =
+                        !saw_pass_closing_op &&
+                        hooks.clear_inline_in_pass != nullptr &&
+                        (qclr->clear_mask & 0x4000u) == 0u;
                     if (is_default_fbo) {
                         if (!qfb->is_default_fbo) continue;
                         if ((qclr->flags & MGL_CLEAR_FLAG_QUAD_DRAW) != 0u) return false;
-                        if (aspect == 1 && (qclr->clear_mask & 0x0100u) != 0u) return true;
-                        if (aspect == 2 && (qclr->clear_mask & 0x0400u) != 0u) return true;
+                        if (aspect == 1 && (qclr->clear_mask & 0x0100u) != 0u)
+                            return may_inline_ds ? false : true;
+                        if (aspect == 2 && (qclr->clear_mask & 0x0400u) != 0u)
+                            return may_inline_ds ? false : true;
                         if (aspect == 0 && (qclr->clear_mask & 0x4000u) != 0u &&
                             (qclr->color_buf_mask & 1u) != 0u) return true;
                         continue;
@@ -2921,7 +2977,7 @@ struct MGLExecutor {
                                 !qfb->depth.layered &&
                                 qfb->depth.level == level &&
                                 qfb->depth.layer == layer) {
-                                return true;
+                                return may_inline_ds ? false : true;
                             }
                             return false;
                         }
@@ -2932,7 +2988,7 @@ struct MGLExecutor {
                                 !qfb->stencil.layered &&
                                 qfb->stencil.level == level &&
                                 qfb->stencil.layer == layer) {
-                                return true;
+                                return may_inline_ds ? false : true;
                             }
                             return false;
                         }
@@ -3060,7 +3116,10 @@ struct MGLExecutor {
                 }
                 case MGL_PKT_DISPATCH:
                 case MGL_PKT_DISPATCH_INDIRECT: {
-                    if (is_default_fbo) continue;
+                    if (is_default_fbo) {
+                        saw_pass_closing_op = true;
+                        continue;
+                    }
                     if (qp.sv.blk[MGL_BLK_PROGRAM] != MGL_BLOCK_ID_INVALID) {
                         const auto* qprog = static_cast<const MGLBlockProgram*>(
                             lookup(block_store, MGL_BLK_PROGRAM,
@@ -3083,10 +3142,14 @@ struct MGLExecutor {
                             }
                         }
                     }
+                    saw_pass_closing_op = true;
                     continue;
                 }
                 case MGL_PKT_UPDATE_TEXTURE: {
-                    if (is_default_fbo) continue;
+                    if (is_default_fbo) {
+                        saw_pass_closing_op = true;
+                        continue;
+                    }
                     if (!payload_base ||
                         qp.payload_offset + sizeof(MGLPayloadUpdateTex) > payload_size) {
                         return false;
@@ -3094,10 +3157,14 @@ struct MGLExecutor {
                     MGLPayloadUpdateTex ut{};
                     std::memcpy(&ut, payload_base + qp.payload_offset, sizeof(ut));
                     if (texturesAlias(ut.dst_tex, res_id)) return false;
+                    saw_pass_closing_op = true;
                     continue;
                 }
                 case MGL_PKT_COPY_IMAGE: {
-                    if (is_default_fbo) continue;
+                    if (is_default_fbo) {
+                        saw_pass_closing_op = true;
+                        continue;
+                    }
                     if (!payload_base ||
                         qp.payload_offset + sizeof(MGLPayloadCopyImage) > payload_size) {
                         return false;
@@ -3106,11 +3173,16 @@ struct MGLExecutor {
                     std::memcpy(&ci, payload_base + qp.payload_offset, sizeof(ci));
                     if (texturesAlias(ci.src_tex, res_id) ||
                         texturesAlias(ci.dst_tex, res_id)) return false;
+                    saw_pass_closing_op = true;
                     continue;
                 }
                 case MGL_PKT_GENERATE_MIPMAP:
-                    if (is_default_fbo) continue;
+                    if (is_default_fbo) {
+                        saw_pass_closing_op = true;
+                        continue;
+                    }
                     if (texturesAlias(qp.u.resource.res_id, res_id)) return false;
+                    saw_pass_closing_op = true;
                     continue;
                 case MGL_PKT_BLIT_FRAMEBUFFER: {
                     if (!payload_base ||
@@ -3126,6 +3198,7 @@ struct MGLExecutor {
                             (bl.mask & aspect_bit) != 0u) {
                             return false;
                         }
+                        saw_pass_closing_op = true;
                         continue;
                     }
                     if (texturesAlias(bl.color_src.tex_id, res_id) ||
@@ -3139,6 +3212,7 @@ struct MGLExecutor {
                     for (uint32_t ci = 0u; ci < cn; ++ci) {
                         if (texturesAlias(bl.color_dst[ci].tex_id, res_id)) return false;
                     }
+                    saw_pass_closing_op = true;
                     continue;
                 }
                 default:
