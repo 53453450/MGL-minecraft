@@ -9,6 +9,7 @@
 
 #include "mgl_renderer_backend.h"
 #include "mgl_frame_activity.h"  /* MGL_PERF_INC */
+extern "C" void mglExecutorNoteExternalTextureWrite(const void *mtl_tex);
 
 #include <algorithm>
 #include <array>
@@ -1577,6 +1578,7 @@ extern "C" int mglRendererBackendCreateProactiveTexture(
     }
     texture->replaceRegion(MTL::Region::Make2D(0u, 0u, 256u, 256u),
                            0u, gradient.data(), 256u * sizeof(uint32_t));
+    mglExecutorNoteExternalTextureWrite(texture);
     backend->proactive_textures.push_back(texture);
     return 0;
 }

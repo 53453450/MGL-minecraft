@@ -13,6 +13,7 @@
 #include "mgl_pixel_format.h"
 extern "C" {
 #include "pixel_utils.h"
+void mglExecutorNoteExternalTextureWrite(const void *mtl_tex);
 }
 #include "mgl_renderer_backend.h"
 #include "mgl_air_loader.h"
@@ -1752,6 +1753,7 @@ extern "C" int mglRenderSparseTextureClearRegion(
     }
     blit->endEncoding();
     zeros->release();
+    mglExecutorNoteExternalTextureWrite(target);
     return mglSparseWaitCommandBuffer(cb);
 }
 
@@ -2360,6 +2362,7 @@ int mglRenderCopyMatchingTextureSubresourcesForCommandBufferOwner(MGLCommandBuff
         }
     }
     encoder->endEncoding();
+    mglExecutorNoteExternalTextureWrite(destination);
     return 0;
 }
 
@@ -2485,6 +2488,7 @@ int mglRenderEncodePackedDepthStencilUploadForCommandBufferOwner(MGLCommandBuffe
         }
     }
     encoder->endEncoding();
+    mglExecutorNoteExternalTextureWrite(destination);
     return 0;
 }
 
@@ -3410,5 +3414,6 @@ int mglRenderClearTextureSlicesForCommandBufferOwner(
     }
 
     rpd->release();
+    mglExecutorNoteExternalTextureWrite(tex);
     return 0;
 }

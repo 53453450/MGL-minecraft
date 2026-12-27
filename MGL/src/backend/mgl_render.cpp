@@ -23,6 +23,7 @@
 #include "mgl_render_pixel.h"
 #include "mgl_pixel_format.h"
 extern "C" int mglRenderMetalPixelFormatIsDepthOrStencil(uint32_t pixel_format);
+extern "C" void mglExecutorNoteExternalTextureWrite(const void *mtl_tex);
 extern "C" {
 #include "pixel_utils.h"
 }
@@ -526,6 +527,7 @@ int mglRenderTextureReplaceRegion(void* texture,
             region, static_cast<NS::UInteger>(level), bytes,
             static_cast<NS::UInteger>(bytes_per_row));
     }
+    mglExecutorNoteExternalTextureWrite(destination);
     return 0;
 }
 

@@ -1701,6 +1701,328 @@ static void test_inline_depth_clear_keeps_render_pass(void) {
     printf("  [PASS] inline_depth_clear_keeps_render_pass\n");
 }
 
+typedef struct Wave9BlockStore {
+    MGLBlockFramebuffer fbs[4];   /* 1: main(C,D), 2: outline(T), 3: main(C,noD), 4: unused */
+    MGLBlockDepthStencil ds[2];   /* 1: depth off, 2: depth on */
+    MGLBlockResources res[2];     /* 1: empty, 2: samples T */
+    MGLBlockProgram progs[2];     /* 1: normal, 2: writes gl_FragDepth (flag bit 27) */
+} Wave9BlockStore;
+
+static const void *wave9_block_lookup(const void *store, MGLBlockKind kind, MGLBlockId id) {
+    const Wave9BlockStore *s = (const Wave9BlockStore *)store;
+    if (!s) return NULL;
+    if (kind == MGL_BLK_FRAMEBUFFER && id >= 1u && id <= 4u) return &s->fbs[id - 1u];
+    if (kind == MGL_BLK_DEPTH_STENCIL && id >= 1u && id <= 2u) return &s->ds[id - 1u];
+    if (kind == MGL_BLK_RESOURCES && id >= 1u && id <= 2u) return &s->res[id - 1u];
+    if (kind == MGL_BLK_PROGRAM && id >= 1u && id <= 2u) return &s->progs[id - 1u];
+    return NULL;
+}
+
+typedef struct Wave9PsoProbe {
+    uint32_t calls;
+    MGLResourceId last_depth_id;
+    uint8_t last_ds_omit_mask;
+} Wave9PsoProbe;
+
+static const void *wave9_resolve_pso(void *user,
+                                     const MGLPsoKey *key,
+                                     const MGLBlockProgram *prog,
+                                     const MGLBlockVertexInput *vtx,
+                                     const MGLBlockFramebuffer *fb,
+                                     const MGLBlockBlend *blend,
+                                     bool is_mesh_gs) {
+    (void)prog; (void)vtx; (void)blend; (void)is_mesh_gs;
+    Wave9PsoProbe *p = (Wave9PsoProbe *)user;
+    if (p) {
+        p->calls++;
+        p->last_depth_id = fb ? fb->depth.texture_id : MGL_RESOURCE_ID_INVALID;
+        p->last_ds_omit_mask = key ? key->ds_omit_mask : 0u;
+    }
+    return &dummy_enc_tag;
+}
+
+static void test_clean_clear_tracking_and_invalidation(void) {
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    int tex_tags[4] = { 1, 2, 3, 4 };
+    int dummy_cb = 9;
+    MGLResourceId c_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[0], 0, false);
+    MGLResourceId d_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[1], 0, false);
+    MGLResourceId t_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[2], 0, false);
+
+    Wave9BlockStore store;
+    memset(&store, 0, sizeof(store));
+    store.fbs[0] = make_offscreen_fb(c_id, d_id, MGL_RESOURCE_ID_INVALID, 256u, 256u);
+    store.fbs[1] = make_offscreen_fb(t_id, MGL_RESOURCE_ID_INVALID, MGL_RESOURCE_ID_INVALID, 256u, 256u);
+    store.ds[0].depth_test_enable = 0u;
+    store.ds[0].depth_write_enable = 0u;
+    store.res[1].texture_slot_count = 1u;
+    store.res[1].texture_slots[0].texture_id = t_id;
+
+    MGLExecutorHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.begin_render_pass_fb = test_record_begin_render_fb_cb;
+    hooks.resolve_pso_blocks = wave9_resolve_pso;
+
+    MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+    assert(exec != NULL);
+
+    MGLPayloadClear clr0, clr1;
+    memset(&clr0, 0, sizeof(clr0));
+    clr0.clear_mask = 0x4000u;
+    clr0.color_buf_mask = 1u;
+    clr0.color_write_mask[0] = 0x0Fu;
+    clr1 = clr0;
+    clr1.color[0][0] = 1.0f;
+    clr1.color[0][3] = 1.0f;
+
+    uint8_t payload[1024];
+    memset(payload, 0, sizeof(payload));
+    memcpy(payload, &clr0, sizeof(clr0));
+    memcpy(payload + sizeof(clr0), &clr1, sizeof(clr1));
+
+    MGLPacket draw_main_sample_t;
+    memset(&draw_main_sample_t, 0, sizeof(draw_main_sample_t));
+    draw_main_sample_t.kind = MGL_PKT_DRAW;
+    draw_main_sample_t.prim_mode = 0x0004u;
+    draw_main_sample_t.u.draw.count = 3u;
+    draw_main_sample_t.u.draw.instances = 1u;
+    draw_main_sample_t.sv.blk[MGL_BLK_FRAMEBUFFER] = 1u;
+    draw_main_sample_t.sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u;
+    draw_main_sample_t.sv.blk[MGL_BLK_RESOURCES] = 2u;
+
+    MGLPacket draw_t = draw_main_sample_t;
+    draw_t.sv.blk[MGL_BLK_FRAMEBUFFER] = 2u;
+    draw_t.sv.blk[MGL_BLK_RESOURCES] = 1u;
+
+    MGLPacket clear_t0;
+    memset(&clear_t0, 0, sizeof(clear_t0));
+    clear_t0.kind = MGL_PKT_CLEAR;
+    clear_t0.payload_offset = 0u;
+    clear_t0.sv.blk[MGL_BLK_FRAMEBUFFER] = 2u;
+
+    MGLPacket clear_t1 = clear_t0;
+    clear_t1.payload_offset = (uint32_t)sizeof(clr0);
+
+    /* Frame 1: clear T to (0,0,0,0) then sample T -> 1 clear pass + 1 draw pass = 2 passes. */
+    g_recorded_pass_count = 0u;
+    mglHazardTrackerBeginCommandBuffer(ht);
+    mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+    MGLPacket f1[2] = { clear_t0, draw_main_sample_t };
+    assert(mglExecutorExecutePackets(exec, f1, 2, payload, sizeof(payload), wave9_block_lookup, &store) == 0);
+    mglExecutorEndCommandBuffer(exec);
+    assert(g_recorded_pass_count == 2u);
+    assert(g_recorded_passes[0].has_clear && g_recorded_passes[0].fb.color[0].texture_id == t_id);
+
+    /* Frame 2: redundant clear T to (0,0,0,0) -> skipped! Only 1 draw pass. */
+    g_recorded_pass_count = 0u;
+    mglHazardTrackerBeginCommandBuffer(ht);
+    mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+    assert(mglExecutorExecutePackets(exec, f1, 2, payload, sizeof(payload), wave9_block_lookup, &store) == 0);
+    mglExecutorEndCommandBuffer(exec);
+    assert(g_recorded_pass_count == 1u);
+    assert(!g_recorded_passes[0].has_clear);
+    assert(mglExecutorGetStats(exec).redundant_clears_skipped == 1u);
+
+    /* Frame 3: clear T to (1,0,0,1) (different value) -> must materialize (2 passes). */
+    g_recorded_pass_count = 0u;
+    mglHazardTrackerBeginCommandBuffer(ht);
+    mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+    MGLPacket f3[2] = { clear_t1, draw_main_sample_t };
+    assert(mglExecutorExecutePackets(exec, f3, 2, payload, sizeof(payload), wave9_block_lookup, &store) == 0);
+    mglExecutorEndCommandBuffer(exec);
+    assert(g_recorded_pass_count == 2u);
+    assert(g_recorded_passes[0].has_clear);
+
+    /* Frame 4: draw into T invalidates clean state -> re-clear to (1,0,0,1) must materialize. */
+    g_recorded_pass_count = 0u;
+    mglHazardTrackerBeginCommandBuffer(ht);
+    mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+    MGLPacket f4[3] = { draw_t, clear_t1, draw_main_sample_t };
+    assert(mglExecutorExecutePackets(exec, f4, 3, payload, sizeof(payload), wave9_block_lookup, &store) == 0);
+    mglExecutorEndCommandBuffer(exec);
+    assert(g_recorded_pass_count == 3u);
+    assert(g_recorded_passes[1].has_clear && g_recorded_passes[1].fb.color[0].texture_id == t_id);
+
+    /* Frame 5: external write to unrelated texture must NOT invalidate T;
+     * external write to T MUST invalidate T. */
+    mglExecutorNoteExternalTextureWrite(&tex_tags[3]);
+    g_recorded_pass_count = 0u;
+    mglHazardTrackerBeginCommandBuffer(ht);
+    mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+    assert(mglExecutorExecutePackets(exec, f3, 2, payload, sizeof(payload), wave9_block_lookup, &store) == 0);
+    mglExecutorEndCommandBuffer(exec);
+    assert(g_recorded_pass_count == 1u);
+
+    mglExecutorNoteExternalTextureWrite(&tex_tags[2]);
+    g_recorded_pass_count = 0u;
+    mglHazardTrackerBeginCommandBuffer(ht);
+    mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+    assert(mglExecutorExecutePackets(exec, f3, 2, payload, sizeof(payload), wave9_block_lookup, &store) == 0);
+    mglExecutorEndCommandBuffer(exec);
+    assert(g_recorded_pass_count == 2u);
+    assert(g_recorded_passes[0].has_clear && g_recorded_passes[0].fb.color[0].texture_id == t_id);
+
+    mglExecutorDestroy(exec);
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] clean_clear_tracking_and_invalidation\n");
+}
+
+static void test_pending_depth_clear_no_overlap_on_color_only_pass(void) {
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    int tex_tags[2] = { 1, 2 };
+    int dummy_cb = 11;
+    MGLResourceId c_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[0], 0, false);
+    MGLResourceId d_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[1], 0, false);
+
+    Wave9BlockStore store;
+    memset(&store, 0, sizeof(store));
+    store.fbs[0] = make_offscreen_fb(c_id, MGL_RESOURCE_ID_INVALID, MGL_RESOURCE_ID_INVALID, 256u, 256u);
+    store.fbs[1] = make_offscreen_fb(c_id, d_id, MGL_RESOURCE_ID_INVALID, 256u, 256u);
+    store.ds[0].depth_test_enable = 0u;
+    store.ds[0].depth_write_enable = 0u;
+
+    MGLExecutorHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.begin_render_pass_fb = ds_test_begin_rp_fb;
+
+    MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+    assert(exec != NULL);
+
+    MGLPayloadClear dclr;
+    memset(&dclr, 0, sizeof(dclr));
+    dclr.clear_mask = 0x0100u; /* depth only */
+    dclr.depth = 1.0;
+
+    MGLPacket pkts[3];
+    memset(pkts, 0, sizeof(pkts));
+    pkts[0].kind = MGL_PKT_DRAW;
+    pkts[0].prim_mode = 0x0004u;
+    pkts[0].u.draw.count = 3u;
+    pkts[0].u.draw.instances = 1u;
+    pkts[0].sv.blk[MGL_BLK_FRAMEBUFFER] = 1u; /* color-only */
+    pkts[0].sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u;
+
+    pkts[1].kind = MGL_PKT_CLEAR;
+    pkts[1].payload_offset = 0u;
+    pkts[1].sv.blk[MGL_BLK_FRAMEBUFFER] = 2u; /* defers depth clear on D */
+
+    pkts[2] = pkts[0];
+    pkts[2].sv.blk[MGL_BLK_FRAMEBUFFER] = 2u; /* depth-off draw on (C, D) */
+
+    mglHazardTrackerBeginCommandBuffer(ht);
+    mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+    assert(mglExecutorExecutePackets(exec, pkts, 3, (const uint8_t *)&dclr, sizeof(dclr),
+                                     wave9_block_lookup, &store) == 0);
+    mglExecutorEndCommandBuffer(exec);
+
+    MGLExecutorStats st = mglExecutorGetStats(exec);
+    assert(st.passes_opened == 1u);
+    assert(st.render_passes_merged == 1u);
+
+    mglExecutorDestroy(exec);
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] pending_depth_clear_no_overlap_on_color_only_pass\n");
+}
+
+static void test_color_only_draw_merges_into_depth_pass(void) {
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    int tex_tags[2] = { 1, 2 };
+    int dummy_cb = 13;
+    MGLResourceId c_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[0], 0, false);
+    MGLResourceId d_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[1], 0, false);
+
+    Wave9BlockStore store;
+    memset(&store, 0, sizeof(store));
+    store.fbs[0] = make_offscreen_fb(c_id, d_id, MGL_RESOURCE_ID_INVALID, 256u, 256u);
+    store.fbs[1] = make_offscreen_fb(c_id, MGL_RESOURCE_ID_INVALID, MGL_RESOURCE_ID_INVALID, 256u, 256u);
+    store.ds[0].depth_test_enable = 0u;
+    store.ds[0].depth_write_enable = 0u;
+    store.ds[1].depth_test_enable = 1u;
+    store.ds[1].depth_write_enable = 1u;
+    store.ds[1].depth_func = 0x0201u; /* GL_LESS */
+    store.progs[1].flags = (1u << 27); /* writes gl_FragDepth */
+
+    Wave9PsoProbe probe;
+    memset(&probe, 0, sizeof(probe));
+    MGLExecutorHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.user = &probe;
+    hooks.begin_render_pass_fb = ds_test_begin_rp_fb;
+    hooks.resolve_pso_blocks = wave9_resolve_pso;
+
+    /* Merged case: color+depth (depth on) followed by color-only (depth off). */
+    {
+        MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+        assert(exec != NULL);
+        MGLPacket pkts[2];
+        memset(pkts, 0, sizeof(pkts));
+        pkts[0].kind = MGL_PKT_DRAW;
+        pkts[0].prim_mode = 0x0004u;
+        pkts[0].u.draw.count = 3u;
+        pkts[0].u.draw.instances = 1u;
+        pkts[0].sv.blk[MGL_BLK_FRAMEBUFFER] = 1u;
+        pkts[0].sv.blk[MGL_BLK_DEPTH_STENCIL] = 2u;
+        pkts[0].sv.blk[MGL_BLK_PROGRAM] = 1u;
+
+        pkts[1] = pkts[0];
+        pkts[1].sv.blk[MGL_BLK_FRAMEBUFFER] = 2u; /* color-only */
+        pkts[1].sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u; /* depth off */
+
+        mglHazardTrackerBeginCommandBuffer(ht);
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 2, NULL, 0, wave9_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+
+        MGLExecutorStats st = mglExecutorGetStats(exec);
+        assert(st.passes_opened == 1u);
+        assert(st.render_passes_merged == 1u);
+        assert(probe.calls == 2u);
+        assert(probe.last_depth_id == d_id);
+        assert((probe.last_ds_omit_mask & 4u) != 0u);
+        mglExecutorDestroy(exec);
+    }
+
+    /* Safety case: color-only draw with gl_FragDepth writer MUST split. */
+    {
+        memset(&probe, 0, sizeof(probe));
+        MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+        assert(exec != NULL);
+        MGLPacket pkts[2];
+        memset(pkts, 0, sizeof(pkts));
+        pkts[0].kind = MGL_PKT_DRAW;
+        pkts[0].prim_mode = 0x0004u;
+        pkts[0].u.draw.count = 3u;
+        pkts[0].u.draw.instances = 1u;
+        pkts[0].sv.blk[MGL_BLK_FRAMEBUFFER] = 1u;
+        pkts[0].sv.blk[MGL_BLK_DEPTH_STENCIL] = 2u;
+        pkts[0].sv.blk[MGL_BLK_PROGRAM] = 1u;
+
+        pkts[1] = pkts[0];
+        pkts[1].sv.blk[MGL_BLK_FRAMEBUFFER] = 2u;
+        pkts[1].sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u;
+        pkts[1].sv.blk[MGL_BLK_PROGRAM] = 2u; /* writes gl_FragDepth */
+
+        mglHazardTrackerBeginCommandBuffer(ht);
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 2, NULL, 0, wave9_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+
+        MGLExecutorStats st = mglExecutorGetStats(exec);
+        assert(st.passes_opened == 2u);
+        assert(st.render_passes_merged == 0u);
+        mglExecutorDestroy(exec);
+    }
+
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] color_only_draw_merges_into_depth_pass\n");
+}
+
 int main(void) {
     printf("=== test_packet_pipeline ===\n");
     test_memory_pool();
@@ -1713,6 +2035,9 @@ int main(void) {
     test_cross_chunk_store_action_unknown_depth_discard();
     test_effective_fb_render_pass_merge();
     test_inline_depth_clear_keeps_render_pass();
+    test_clean_clear_tracking_and_invalidation();
+    test_pending_depth_clear_no_overlap_on_color_only_pass();
+    test_color_only_draw_merges_into_depth_pass();
     test_index_range_skip_when_whole_read();
     printf("ALL PACKET PIPELINE TESTS PASSED.\n");
     return 0;

@@ -39,6 +39,7 @@
 /* This target exercises the renderer facade without constructing AIR loader
  * objects. Product builds link the real implementation. */
 extern "C" void mglAirLoaderShutdown(void) {}
+extern "C" void mglExecutorNoteExternalTextureWrite(const void *) {}
 extern "C" int mglAirLoadLibrary(const void *, const unsigned char *, size_t,
                                   void **, char *, size_t) { return -1; }
 extern "C" int mglAirCreateRenderPipelineWithArchive(

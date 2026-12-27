@@ -21,6 +21,7 @@
 #include "encoder_shadow.h"
 
 extern "C" void* mglRenderBindBindlessHeap(void* renderer, void* encoder);
+extern "C" void mglExecutorNoteExternalTextureWrite(const void* mtl_tex);
 
 static int s_ForceSafeFallbackForTest = 0;
 
@@ -11374,6 +11375,9 @@ void* mglRenderExpansionBeginCb(void** out_device, void** out_resources) {
     }
     if (!rt || !r.device || !r.packetQueue) return nullptr;
     mglRuntimeDrain(rt);
+    /* GS / tessellation expansion draws bypass executor.cpp's render loop;
+     * conservatively invalidate clean-clear tracking for their attachments. */
+    mglExecutorNoteExternalTextureWrite(nullptr);
     EngineAutoreleaseScope arp;
     MTL::CommandBuffer* cb = r.packetQueue->commandBuffer();
     if (!cb) return nullptr;

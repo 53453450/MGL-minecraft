@@ -133,6 +133,7 @@ typedef struct MGLExecutorStats {
     uint64_t deferred_stores_discarded;
     uint64_t render_passes_merged;
     uint64_t inline_clears;
+    uint64_t redundant_clears_skipped;
 } MGLExecutorStats;
 
 typedef struct MGLExecutor MGLExecutor;
@@ -149,6 +150,11 @@ void mglExecutorBeginCommandBuffer(MGLExecutor *exec, void *mtl_command_buffer);
 void mglExecutorEndCommandBuffer(MGLExecutor *exec);
 bool mglExecutorHasPendingClears(const MGLExecutor *exec);
 void mglExecutorFlushPendingClears(MGLExecutor *exec);
+
+/* Notify executors that a Metal texture was mutated outside the packet stream
+ * (e.g. direct replaceRegion or direct clear-slices). Pass NULL to conservatively
+ * invalidate all clean-clear tracking. */
+void mglExecutorNoteExternalTextureWrite(const void *mtl_tex);
 
 /* Execute a contiguous slice of v2 MGLPackets through:
  *   mglLowerPacket -> mglHazardTrackerPrepareOp -> MGLEncoderShadow -> Metal. */
