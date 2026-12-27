@@ -3213,4 +3213,106 @@ TEST(Metallib, FragmentFp16ColorOutEmitsHalf4ReturnAndMetadata) {
     EXPECT_EQ(ir.find("<4 x half>"), std::string::npos) << ir;
 }
 
+static size_t countVec4MulOps(const std::string &ir) {
+    auto countSub = [&](const char *needle) -> size_t {
+        size_t n = 0;
+        size_t pos = 0;
+        while ((pos = ir.find(needle, pos)) != std::string::npos) {
+            ++n;
+            pos += strlen(needle);
+        }
+        return n;
+    };
+    return countSub("fmul <4 x float>") +
+           countSub("fmul fast <4 x float>") +
+           countSub("@llvm.fma.v4f32") +
+           countSub("@llvm.fmuladd.v4f32") +
+           countSub("@air.fast_fma.v4f32");
+}
+
+TEST(Metallib, MatrixVecChainReassociatesAndCSEs) {
+    static const char *kVS =
+        "#version 460 core\n"
+        "layout(location=0) in vec3 pos;\n"
+        "layout(std140, binding=0) uniform Mats {\n"
+        "    mat4 u_Proj;\n"
+        "    mat4 u_MV;\n"
+        "};\n"
+        "layout(location=0) out vec4 v_View;\n"
+        "void main() {\n"
+        "    vec4 mv = u_MV * vec4(pos, 1.0);\n"
+        "    v_View = mv;\n"
+        "    gl_Position = u_Proj * u_MV * vec4(pos, 1.0);\n"
+        "}\n";
+    CompileResult r = compile(kVS, MGL_STAGE_VERTEX);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    /* Without reassociation: 4 (mv) + 16 (u_Proj*u_MV) + 4 (*pos) = 24.
+     * With reassociation + GVN CSE: 4 (mv) + 4 (u_Proj*mv) = 8. */
+    EXPECT_LE(countVec4MulOps(ir), 10u) << ir;
+}
+
+TEST(Metallib, ParenthesizedMatMatVecReassociates) {
+    static const char *kVS =
+        "#version 460 core\n"
+        "layout(location=0) in vec3 pos;\n"
+        "layout(std140, binding=0) uniform Mats {\n"
+        "    mat4 u_Proj;\n"
+        "    mat4 u_MV;\n"
+        "};\n"
+        "layout(location=0) out vec4 v_View;\n"
+        "void main() {\n"
+        "    vec4 mv = u_MV * vec4(pos, 1.0);\n"
+        "    v_View = mv;\n"
+        "    gl_Position = (u_Proj * u_MV) * vec4(pos, 1.0);\n"
+        "}\n";
+    CompileResult r = compile(kVS, MGL_STAGE_VERTEX);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    EXPECT_LE(countVec4MulOps(ir), 10u) << ir;
+}
+
+TEST(Metallib, PreciseMatMatVecDoesNotReassociate) {
+    static const char *kVS =
+        "#version 460 core\n"
+        "layout(location=0) in vec3 pos;\n"
+        "layout(std140, binding=0) uniform Mats {\n"
+        "    mat4 u_Proj;\n"
+        "    mat4 u_MV;\n"
+        "};\n"
+        "void main() {\n"
+        "    precise vec4 p = (u_Proj * u_MV) * vec4(pos, 1.0);\n"
+        "    gl_Position = p;\n"
+        "}\n";
+    CompileResult r = compile(kVS, MGL_STAGE_VERTEX);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+    /* Preserves the full 4x4 * 4x4 multiply (16 vec4 mul/fma) + 4 (*pos). */
+    EXPECT_GE(countVec4MulOps(ir), 16u) << ir;
+}
+
+TEST(Metallib, NonSquareAndRowVectorMatrixChainsCompile) {
+    static const char *kVS =
+        "#version 460 core\n"
+        "layout(location=0) in vec4 pos;\n"
+        "layout(std140, binding=0) uniform Mats {\n"
+        "    mat4x3 u_A;\n"
+        "    mat3x4 u_B;\n"
+        "    mat4 u_M1;\n"
+        "    mat4 u_M2;\n"
+        "};\n"
+        "layout(location=0) out vec3 v_NS;\n"
+        "void main() {\n"
+        "    v_NS = u_A * u_B * pos.xyz;\n"
+        "    gl_Position = pos * (u_M1 * u_M2);\n"
+        "}\n";
+    CompileResult r = compile(kVS, MGL_STAGE_VERTEX);
+    ASSERT_EQ(0, r.rc) << r.err;
+    std::string ir = disassembleMetallibIR(r.bytes);
+    ASSERT_FALSE(ir.empty());
+}
+
 }  // namespace

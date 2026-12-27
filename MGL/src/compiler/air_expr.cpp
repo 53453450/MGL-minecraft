@@ -2831,9 +2831,119 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
         llvm::Value *acc = emitExpr(cg, cur, mod, locals);
         if (!acc) return nullptr;
         MType lt = exprType(cg, cur, mod, locals);
+        const bool allowReassoc = cg.b->getFastMathFlags().allowReassoc();
+        auto isFloatMat = [](const MType &t) {
+            return t.isMatrix() && !t.isArray() && scalarIsFloat(t.scalar);
+        };
+        auto isFloatVec = [](const MType &t) {
+            return t.vec > 0 && !t.isMatrix() && !t.isArray() && scalarIsFloat(t.scalar);
+        };
         for (size_t i = chain.size(); i > 0; --i) {
             const MGLExpr *node = chain[i - 1];
             const uint32_t op = node->u.binary.op;
+
+            /* Reassociate left-spine M_0 * M_1 * ... * M_{k-1} * v (k >= 2)
+             * into M_0 * (M_1 * (... * (M_{k-1} * v))) when fast-math
+             * reassociation is allowed (!precise), preserving left-to-right
+             * operand evaluation order. */
+            if (allowReassoc && op == MGL_OP_MUL && isFloatMat(lt)) {
+                std::vector<const MGLExpr *> extraMats;
+                std::vector<MType> extraMatTypes;
+                const MGLExpr *vecExpr = nullptr;
+                MType vecTy{};
+                size_t vecNodeIdx = 0;
+                for (size_t j = i; j > 0; --j) {
+                    if (chain[j - 1]->u.binary.op != MGL_OP_MUL) break;
+                    const MGLExpr *cand = chain[j - 1]->u.binary.rhs;
+                    MType rt = exprType(cg, cand, mod, locals);
+                    if (isFloatMat(rt)) {
+                        extraMats.push_back(cand);
+                        extraMatTypes.push_back(rt);
+                    } else if (isFloatVec(rt) && !extraMats.empty()) {
+                        vecExpr = cand;
+                        vecTy = rt;
+                        vecNodeIdx = j - 1;
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+                if (vecExpr) {
+                    std::vector<llvm::Value *> mats;
+                    std::vector<MType> matTypes;
+                    mats.reserve(1 + extraMats.size());
+                    matTypes.reserve(1 + extraMats.size());
+                    mats.push_back(acc);
+                    matTypes.push_back(lt);
+                    for (size_t k = 0; k < extraMats.size(); ++k) {
+                        llvm::Value *mv = emitExpr(cg, extraMats[k], mod, locals);
+                        if (!mv) return nullptr;
+                        mats.push_back(mv);
+                        matTypes.push_back(extraMatTypes[k]);
+                    }
+                    llvm::Value *vecVal = emitExpr(cg, vecExpr, mod, locals);
+                    if (!vecVal) return nullptr;
+                    MType curVecTy = vecTy;
+                    for (size_t m = mats.size(); m > 0; --m) {
+                        llvm::Value *step =
+                            emitMatrixBinOp(cg, MGL_OP_MUL, mats[m - 1], vecVal);
+                        if (!step) {
+                            cg.err = 1;
+                            cg.errmsg = std::string(
+                                "codegen: binary op not implemented in M1");
+                            return nullptr;
+                        }
+                        vecVal = step;
+                        curVecTy = mergeBinaryType(
+                            MGL_OP_MUL, matTypes[m - 1], curVecTy);
+                    }
+                    acc = vecVal;
+                    lt = curVecTy;
+                    i = vecNodeIdx + 1; /* for-loop --i advances to vecNodeIdx */
+                    continue;
+                }
+            }
+
+            /* Reassociate right-nested row-vector v * (M_1 * M_2) into
+             * (v * M_1) * M_2 when fast-math reassociation is allowed. */
+            if (allowReassoc && op == MGL_OP_MUL && isFloatVec(lt)) {
+                const MGLExpr *rhs = node->u.binary.rhs;
+                if (rhs && rhs->kind == MGL_EXPR_BINARY &&
+                    rhs->u.binary.op == MGL_OP_MUL) {
+                    MType m1t = exprType(cg, rhs->u.binary.lhs, mod, locals);
+                    MType m2t = exprType(cg, rhs->u.binary.rhs, mod, locals);
+                    if (isFloatMat(m1t) && isFloatMat(m2t)) {
+                        llvm::Value *m1 =
+                            emitExpr(cg, rhs->u.binary.lhs, mod, locals);
+                        if (!m1) return nullptr;
+                        llvm::Value *m2 =
+                            emitExpr(cg, rhs->u.binary.rhs, mod, locals);
+                        if (!m2) return nullptr;
+                        llvm::Value *t1 =
+                            emitMatrixBinOp(cg, MGL_OP_MUL, acc, m1);
+                        if (!t1) {
+                            cg.err = 1;
+                            cg.errmsg = std::string(
+                                "codegen: binary op not implemented in M1");
+                            return nullptr;
+                        }
+                        llvm::Value *t2 =
+                            emitMatrixBinOp(cg, MGL_OP_MUL, t1, m2);
+                        if (!t2) {
+                            cg.err = 1;
+                            cg.errmsg = std::string(
+                                "codegen: binary op not implemented in M1");
+                            return nullptr;
+                        }
+                        acc = t2;
+                        lt = mergeBinaryType(
+                            MGL_OP_MUL, mergeBinaryType(MGL_OP_MUL, lt, m1t),
+                            m2t);
+                        continue;
+                    }
+                }
+            }
+
             llvm::Value *r = emitExpr(cg, node->u.binary.rhs, mod, locals);
             if (!r) return nullptr;
             MType rt = exprType(cg, node->u.binary.rhs, mod, locals);

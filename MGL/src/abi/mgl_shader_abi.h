@@ -107,10 +107,12 @@ typedef struct GLMContextRec_t *GLMContext;
  *        GL_POINTS variant (MGL_VARIANT_POINT_SIZE) or explicit gl_PointSize.
  *   28 - Wave 8 P1-5: opt-in FP16 fragment color output variant
  *        (MGL_VARIANT_FP16_COLOR_OUT) for 8-bit UNORM/SNORM/sRGB render targets.
+ *   29 - Wave 9a: reassociate non-precise matrix-matrix-vector chains
+ *        ((M1 * M2) * v -> M1 * (M2 * v) and v * (M1 * M2) -> (v * M1) * M2).
  */
 /* Plain integer (no u suffix): the pipeline archive key stringizes this macro,
  * and a suffix would end up inside the file name. */
-#define MGL_AIR_CODEGEN_EPOCH 28
+#define MGL_AIR_CODEGEN_EPOCH 29
 
 #ifdef __cplusplus
 extern "C" {
