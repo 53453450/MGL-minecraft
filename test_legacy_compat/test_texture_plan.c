@@ -35,6 +35,25 @@ static int tests_passed;
 
 static uint64_t umax(uint64_t a, uint64_t b) { return a > b ? a : b; }
 
+static uint32_t ref_max_mip_levels(uint32_t tex_type, uint64_t w,
+                                   uint64_t h, uint64_t d)
+{
+    uint64_t m = w > 0u ? w : 1u;
+    if (tex_type != MGLTextureType1D && tex_type != MGLTextureType1DArray &&
+        h > m) {
+        m = h;
+    }
+    if (tex_type == MGLTextureType3D && d > m) {
+        m = d;
+    }
+    uint32_t levels = 1u;
+    while (m > 1u) {
+        m >>= 1u;
+        levels++;
+    }
+    return levels;
+}
+
 /* ---- the retired inline sequence ------------------------------------------ */
 
 typedef struct Reference {
@@ -75,7 +94,13 @@ static void reference_plan(const MGLTexturePlanInput *in, Reference *r)
         r->clear_tex_mipmapped = 1;
     }
     const int mipmapped = storage_mipmapped;
-    r->upload_levels =
+    const uint32_t max_valid_levels = ref_max_mip_levels(
+        (r->b1d || r->b1da) ? MGLTextureType1D : tex_type,
+        in->width, in->height, in->depth);
+    if (effective > max_valid_levels) {
+        effective = max_valid_levels;
+    }
+    const uint32_t raw_upload_levels =
         mglRenderUploadLevelCount(mipmapped ? 1 : 0, tex_mipmapped, effective);
 
     MGLRenderTextureDescriptorState *d = &r->desc;
@@ -98,12 +123,6 @@ static void reference_plan(const MGLTexturePlanInput *in, Reference *r)
         }
     }
     d->cpu_cache_mode = in->conservative_cpu_cache ? 1u : 0u;
-    r->has_data = in->first_uploadable_level < r->upload_levels;
-    r->needs_upload = in->dirty_texture_data && r->has_data;
-    d->storage_mode =
-        mglRenderPreferSharedStorage(r->needs_upload, in->format_is_depth_or_stencil)
-            ? 0u
-            : 2u;
     d->sample_count = umax(d->sample_count, 1u);
     d->mipmap_level_count = umax(d->mipmap_level_count, 1u);
     d->array_length = umax(d->array_length, 1u);
@@ -136,6 +155,26 @@ static void reference_plan(const MGLTexturePlanInput *in, Reference *r)
         d->array_length = arr;
         d->height = h;
     }
+    {
+        const uint32_t desc_max_mips = ref_max_mip_levels(
+            d->texture_type, d->width, d->height, d->depth);
+        if (d->mipmap_level_count > desc_max_mips) {
+            d->mipmap_level_count = desc_max_mips;
+        }
+    }
+    if (effective > d->mipmap_level_count) {
+        effective = (uint32_t)d->mipmap_level_count;
+    }
+    r->upload_levels =
+        raw_upload_levels > (uint32_t)d->mipmap_level_count
+            ? (uint32_t)d->mipmap_level_count
+            : raw_upload_levels;
+    r->has_data = in->first_uploadable_level < r->upload_levels;
+    r->needs_upload = in->dirty_texture_data && r->has_data;
+    d->storage_mode =
+        mglRenderPreferSharedStorage(r->needs_upload, in->format_is_depth_or_stencil)
+            ? 0u
+            : 2u;
     r->ms = ms;
     r->tex_type = tex_type;
     r->pixel_format = pixel_format;
@@ -255,6 +294,42 @@ static void test_basic_shapes(void)
     CHECK(plan.desc.texture_type == MGLTextureType3D && plan.desc.depth == 9u &&
               plan.desc.array_length == 1u,
           "3D keeps its depth");
+
+    in = input_for(GL_TEXTURE_2D, 0u, 70u);
+    in.width = 1u;
+    in.height = 1u;
+    in.effective_mipmapped = 1;
+    in.effective_mipmap_levels = 5u;
+    mglTexturePlanBuild(&in, &plan);
+    CHECK(plan.desc.mipmap_level_count == 1u &&
+              plan.effective_mipmap_levels == 1u &&
+              plan.upload_level_count == 1u,
+          "1x1 2D texture clamps mip count and upload levels to 1");
+
+    in = input_for(GL_TEXTURE_1D_ARRAY, 0u, 70u);
+    in.width = 4u;
+    in.height = 16u; /* layers, not mip dimension */
+    in.effective_mipmapped = 1;
+    in.tex_mipmapped = 1;
+    in.effective_mipmap_levels = 6u;
+    mglTexturePlanBuild(&in, &plan);
+    CHECK(plan.desc.mipmap_level_count == 3u &&
+              plan.effective_mipmap_levels == 3u &&
+              plan.upload_level_count == 3u,
+          "1D array clamps mip levels by width, not layer count");
+
+    in = input_for(GL_TEXTURE_2D, 0u, 70u);
+    in.effective_mipmapped = 0;
+    in.tex_mipmapped = 1;
+    in.effective_mipmap_levels = 5u;
+    in.first_uploadable_level = 2u;
+    in.dirty_texture_data = 1;
+    mglTexturePlanBuild(&in, &plan);
+    CHECK(plan.upload_level_count == 1u &&
+              !plan.has_uploadable_cpu_data &&
+              !plan.needs_cpu_upload &&
+              plan.desc.storage_mode == MGL_TEXTURE_STORAGE_PRIVATE,
+          "non-mipmapped storage ignores uploads beyond clamped level 1");
 }
 
 static void test_multisample(void)

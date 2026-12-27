@@ -371,23 +371,6 @@ int mglTexturePlanBuild(const MGLTexturePlanInput *in, MGLTexturePlan *out) {
                                ? MGL_TEXTURE_CPU_CACHE_WRITE_COMBINED
                                : MGL_TEXTURE_CPU_CACHE_DEFAULT;
 
-    /* Textures that take a CPU upload (blit / replaceRegion) and depth/stencil
-     * ones live in shared storage; private is for pure GPU render targets. */
-    const int has_uploadable_cpu_data =
-        in->first_uploadable_level < upload_level_count;
-    const int needs_cpu_upload =
-        in->dirty_texture_data && has_uploadable_cpu_data;
-    const int can_private_sampled =
-        in->prefer_private_sampled &&
-        !in->format_is_depth_or_stencil &&
-        !backed_1d && !backed_1d_array && !ms_emulated && !is_array &&
-        (tex_type == MGLTextureType2D || tex_type == MGLTextureTypeCube);
-    desc->storage_mode =
-        mglRenderPreferSharedStorage(
-            (needs_cpu_upload && !can_private_sampled) ? 1 : 0,
-            (in->format_is_depth_or_stencil && !in->prefer_private_depth) ? 1 : 0)
-            ? MGL_TEXTURE_RESOURCE_STORAGE_SHARED
-            : MGL_TEXTURE_STORAGE_PRIVATE;
     desc->sample_count = plan_max_u64(desc->sample_count, 1u);
     desc->mipmap_level_count = plan_max_u64(desc->mipmap_level_count, 1u);
     desc->array_length = plan_max_u64(desc->array_length, 1u);
@@ -445,6 +428,24 @@ int mglTexturePlanBuild(const MGLTexturePlanInput *in, MGLTexturePlan *out) {
         upload_level_count > (uint32_t)desc->mipmap_level_count
             ? (uint32_t)desc->mipmap_level_count
             : upload_level_count;
+
+    /* Textures that take a CPU upload (blit / replaceRegion) and depth/stencil
+     * ones live in shared storage; private is for pure GPU render targets. */
+    const int has_uploadable_cpu_data =
+        in->first_uploadable_level < clamped_upload_level_count;
+    const int needs_cpu_upload =
+        in->dirty_texture_data && has_uploadable_cpu_data;
+    const int can_private_sampled =
+        in->prefer_private_sampled &&
+        !in->format_is_depth_or_stencil &&
+        !backed_1d && !backed_1d_array && !ms_emulated && !is_array &&
+        (tex_type == MGLTextureType2D || tex_type == MGLTextureTypeCube);
+    desc->storage_mode =
+        mglRenderPreferSharedStorage(
+            (needs_cpu_upload && !can_private_sampled) ? 1 : 0,
+            (in->format_is_depth_or_stencil && !in->prefer_private_depth) ? 1 : 0)
+            ? MGL_TEXTURE_RESOURCE_STORAGE_SHARED
+            : MGL_TEXTURE_STORAGE_PRIVATE;
 
     out->upload_texture_type = tex_type;
     out->pixel_format = pixel_format;

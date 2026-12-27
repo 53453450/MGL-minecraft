@@ -250,11 +250,12 @@ static const char *kCS =
     "#version 460 core\n"
     "layout(local_size_x = 1) in;\n"
     "layout(std430) buffer B { float data[4]; } b;\n"
-    "layout(std430) buffer A { int counter; } a;\n"
+    "layout(std430) buffer A { int counter; int total; } a;\n"
     "uniform sampler2D tex;\n"
     "uniform int uCounter;\n"
     "void main() {\n"
-    "    uCounter += 1 + int(gl_GlobalInvocationID.x);\n"
+    "    int total = uCounter;\n"
+    "    total += 1 + int(gl_GlobalInvocationID.x);\n"
     "    vec3 vc = cross(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));\n"
     "    float t2 = atan(1.0, 1.0);\n"
     "    vec2 r1 = unpackUnorm2x16(packUnorm2x16(vec2(1.0, 1.0)));\n"
@@ -265,12 +266,13 @@ static const char *kCS =
     "    b.data[2] = r1.x + r2.y + r3.x;\n"
     "    b.data[3] = b.data[1] + b.data[2];\n"
     "    a.counter += 5;\n"
-    "    uCounter += atomicAdd(a.counter, 7);\n"
+    "    total += atomicAdd(a.counter, 7);\n"
     "    vec4 tc = texture(tex, vec2(0.5, 0.5));\n"
     "    vec4 tl = textureLod(tex, vec2(0.25, 0.75), 0.0);\n"
-    "    uCounter += int(tc.r * 100.0) + int(tl.g * 100.0);\n"
-    "    uCounter += int(textureSize(tex, 0).x);\n"
-    "    uCounter += int(b.data[3] * 100.0);\n"
+    "    total += int(tc.r * 100.0) + int(tl.g * 100.0);\n"
+    "    total += int(textureSize(tex, 0).x);\n"
+    "    total += int(b.data[3] * 100.0);\n"
+    "    a.total = total;\n"
     "}\n";
 
 static const char *kCSRuntimeLength =
@@ -724,6 +726,7 @@ int main(int argc, const char *argv[]) {
             imagePD.vertexFunction = vsFn;
             imagePD.fragmentFunction = imageFn;
             imagePD.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            imagePD.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
             imagePD.vertexDescriptor = vd;
             NSError *imageErr = nil;
             id<MTLRenderPipelineState> imagePSO =
@@ -735,6 +738,38 @@ int main(int argc, const char *argv[]) {
                 return 1;
             }
             printf("IMAGE2DA_PSO_OK\n");
+
+            /* Color-only FBO variant omits air.depth via MGL_AIR_COMPILE_NO_FRAG_DEPTH. */
+            unsigned char *imageNdBytes = NULL;
+            size_t imageNdSize = 0;
+            if (mglAirCompileGLSLWithReflectInfoEx(
+                    kFSImage2DArray, MGL_STAGE_FRAGMENT, nullptr,
+                    &imageNdBytes, &imageNdSize, nullptr, nullptr,
+                    MGL_AIR_COMPILE_NO_FRAG_DEPTH, nullptr,
+                    err, sizeof err, nullptr, 0u) != 0) {
+                fprintf(stderr, "IMAGE2DA_NO_DEPTH_COMPILE_FAIL: %s\n", err);
+                return 1;
+            }
+            id<MTLLibrary> imageNdLib = loadLibrary(
+                dev, imageNdBytes, imageNdSize, "image2da-fragment-no-depth");
+            mglShaderFree(imageNdBytes);
+            id<MTLFunction> imageNdFn = [imageNdLib newFunctionWithName:@"main"];
+            MTLRenderPipelineDescriptor *imageNdPD =
+                [MTLRenderPipelineDescriptor new];
+            imageNdPD.vertexFunction = vsFn;
+            imageNdPD.fragmentFunction = imageNdFn;
+            imageNdPD.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            imageNdPD.vertexDescriptor = vd;
+            NSError *imageNdErr = nil;
+            id<MTLRenderPipelineState> imageNdPSO =
+                [dev newRenderPipelineStateWithDescriptor:imageNdPD
+                                                    error:&imageNdErr];
+            if (!imageNdFn || !imageNdPSO) {
+                fprintf(stderr, "IMAGE2DA_NO_DEPTH_PSO_FAIL: %s\n",
+                        imageNdErr.localizedDescription.UTF8String ?: "?");
+                return 1;
+            }
+            printf("IMAGE2DA_NO_DEPTH_PSO_OK\n");
         }
 
         {
@@ -903,7 +938,7 @@ int main(int argc, const char *argv[]) {
                                               options:MTLResourceStorageModeShared];
         id<MTLBuffer> ssboB = [dev newBufferWithLength:16
                                                options:MTLResourceStorageModeShared];
-        id<MTLBuffer> ssboA = [dev newBufferWithLength:4
+        id<MTLBuffer> ssboA = [dev newBufferWithLength:8
                                                options:MTLResourceStorageModeShared];
         MTLTextureDescriptor *td = [MTLTextureDescriptor
             texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -924,6 +959,7 @@ int main(int argc, const char *argv[]) {
         id<MTLSamplerState> smp = [dev newSamplerStateWithDescriptor:sd];
         ((int *)cbuf.contents)[0] = 41;
         ((int *)ssboA.contents)[0] = 0;
+        ((int *)ssboA.contents)[1] = 0;
         id<MTLCommandQueue> cq = [dev newCommandQueue];
         id<MTLCommandBuffer> cb = [cq commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
@@ -938,7 +974,7 @@ int main(int argc, const char *argv[]) {
         [enc endEncoding];
         [cb commit];
         [cb waitUntilCompleted];
-        int csGot = ((int *)cbuf.contents)[0];
+        int csGot = ((int *)ssboA.contents)[1];
         if (csGot != 1479) {
             fprintf(stderr, "COMPUTE_VALUE_FAIL: %d\n", csGot);
             return 1;
