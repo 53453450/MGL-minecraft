@@ -156,7 +156,263 @@ struct MGLExecutor {
     std::vector<PendingAttachmentClear> pending_clears;
     MGLBlockFramebuffer active_fb_snapshot{};
     bool             active_fb_snapshot_valid = false;
+    const char      *next_pass_reason = "new";
     uint64_t         last_cb_signal_val = 0u;
+
+    void setNextPassReason(const char* r) {
+        if (!r || !r[0]) return;
+        if (active_pass_kind == MGL_PASS_NONE && std::strcmp(next_pass_reason, "new") != 0) {
+            return;
+        }
+        next_pass_reason = r;
+    }
+
+    static const char* splitReasonName(uint8_t r) {
+        switch (r) {
+            case MGL_HZ_SPLIT_KIND:     return "kind";
+            case MGL_HZ_SPLIT_FB:       return "fb";
+            case MGL_HZ_SPLIT_CLEAR:    return "clr";
+            case MGL_HZ_SPLIT_HAZARD:   return "hz";
+            case MGL_HZ_SPLIT_PARANOID: return "para";
+            default:                    return "new";
+        }
+    }
+
+    static int colorAttForDrawSlot(const MGLBlockFramebuffer* fb, uint32_t slot) {
+        if (!fb) return -1;
+        if (fb->is_default_fbo) return (slot == 0u) ? 0 : -1;
+        if (fb->draw_buffer_count > 0u) {
+            if (slot >= fb->draw_buffer_count || slot >= MGL_ABI_MAX_COLOR_ATTACHMENTS)
+                return -1;
+            const uint8_t att = fb->draw_buffers[slot];
+            if (att >= MGL_ABI_MAX_COLOR_ATTACHMENTS) return -1;
+            if ((fb->color_attachment_mask & (1u << att)) == 0u) return -1;
+            return static_cast<int>(att);
+        }
+        if (slot >= MGL_ABI_MAX_COLOR_ATTACHMENTS) return -1;
+        return ((fb->color_attachment_mask & (1u << slot)) != 0u)
+            ? static_cast<int>(slot) : -1;
+    }
+
+    static bool sameAttachmentSubres(const MGLColorAttachmentDesc& a,
+                                     const MGLColorAttachmentDesc& b) {
+        return a.texture_id == b.texture_id &&
+               a.level == b.level &&
+               a.layer == b.layer &&
+               a.layered == b.layered &&
+               a.gl_format == b.gl_format &&
+               a.srgb == b.srgb &&
+               (a.pad[1] & 3u) == (b.pad[1] & 3u);
+    }
+
+    static bool activePassHasDepth(const MGLBlockFramebuffer& snap) {
+        return snap.is_default_fbo
+            ? ((snap.is_default_fbo & 2u) == 0u)
+            : (snap.depth.texture_id != MGL_RESOURCE_ID_INVALID);
+    }
+
+    static bool activePassHasStencil(const MGLBlockFramebuffer& snap) {
+        return snap.is_default_fbo
+            ? ((snap.is_default_fbo & 4u) == 0u)
+            : (snap.stencil.texture_id != MGL_RESOURCE_ID_INVALID);
+    }
+
+    bool opNeedsDepth(const MGLLoweredOp& op,
+                      MGLBlockLookupFn lookup,
+                      const void* block_store,
+                      bool has_clear,
+                      const MGLPayloadClear* clear_data,
+                      bool force_keep_ds) const {
+        if (force_keep_ds) return true;
+        if (has_clear && clear_data && ((clear_data->clear_mask & 0x0100u) != 0u)) return true;
+        const auto* op_prog = opBlock<MGLBlockProgram>(op, MGL_BLK_PROGRAM, lookup, block_store);
+        if (op_prog && ((op_prog->flags & (1u << 27)) != 0u)) return true;
+        return op.ds_key.depth_test_enable != 0u &&
+               (op.ds_key.depth_write_enable != 0u ||
+                op.ds_key.depth_func != 0x0207u /* GL_ALWAYS */);
+    }
+
+    bool opNeedsStencil(const MGLLoweredOp& op,
+                        MGLBlockLookupFn lookup,
+                        const void* block_store,
+                        bool has_clear,
+                        const MGLPayloadClear* clear_data,
+                        bool force_keep_ds) const {
+        (void)lookup; (void)block_store;
+        if (force_keep_ds) return true;
+        if (has_clear && clear_data && ((clear_data->clear_mask & 0x0400u) != 0u)) return true;
+        return op.ds_key.stencil_test_enable != 0u;
+    }
+
+    bool pendingClearsOverlapActiveFB(const MGLBlockFramebuffer* fb_data) const {
+        if (pending_clears.empty() || !fb_data || fb_data->is_default_fbo) return false;
+        const uint32_t active_mask = activeColorAttachmentMask(fb_data);
+        for (const PendingAttachmentClear& pc : pending_clears) {
+            if (pc.aspect == 0u) {
+                for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
+                    if ((active_mask & (1u << ci)) != 0u &&
+                        texturesAlias(fb_data->color[ci].texture_id, pc.tex_id)) {
+                        return true;
+                    }
+                }
+            } else if (pc.aspect == 1u && !active_omit_depth &&
+                       texturesAlias(fb_data->depth.texture_id, pc.tex_id)) {
+                return true;
+            } else if (pc.aspect == 2u && !active_omit_stencil &&
+                       texturesAlias(fb_data->stencil.texture_id, pc.tex_id)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool sameColorAndShapeAsActive(const MGLBlockFramebuffer& snap,
+                                   const MGLBlockFramebuffer& fb) const {
+        if (snap.width != fb.width || snap.height != fb.height ||
+            snap.samples != fb.samples ||
+            snap.default_layers != fb.default_layers ||
+            ((snap.is_default_fbo & 1u) != 0u) != ((fb.is_default_fbo & 1u) != 0u)) {
+            return false;
+        }
+        if (snap.is_default_fbo) {
+            return snap.color[0].texture_id == fb.color[0].texture_id;
+        }
+        bool any_color = false;
+        for (uint32_t slot = 0u; slot < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++slot) {
+            const int sa = colorAttForDrawSlot(&snap, slot);
+            const int fa = colorAttForDrawSlot(&fb, slot);
+            const bool sh = (sa >= 0 && snap.color[sa].texture_id != MGL_RESOURCE_ID_INVALID);
+            const bool fh = (fa >= 0 && fb.color[fa].texture_id != MGL_RESOURCE_ID_INVALID);
+            if (sh != fh) return false;
+            if (sh) {
+                if (!sameAttachmentSubres(snap.color[sa], fb.color[fa])) return false;
+                any_color = true;
+            }
+        }
+        if (!any_color) {
+            return activePassHasDepth(snap) &&
+                   fb.depth.texture_id != MGL_RESOURCE_ID_INVALID &&
+                   sameAttachmentSubres(snap.depth, fb.depth);
+        }
+        return true;
+    }
+
+    bool isFBCompatibleWithActivePass(const MGLLoweredOp& op,
+                                      const MGLBlockFramebuffer* fb_data,
+                                      MGLBlockLookupFn lookup,
+                                      const void* block_store,
+                                      bool has_clear = false,
+                                      const MGLPayloadClear* clear_data = nullptr,
+                                      bool force_keep_ds = false,
+                                      const char** out_reason = nullptr) const {
+        if (active_pass_kind != MGL_PASS_RENDER || has_clear) {
+            if (out_reason) *out_reason = has_clear ? "clr" : "fb";
+            return false;
+        }
+        if (!active_fb_snapshot_valid || !fb_data) {
+            const bool same_blk = (op.sv.blk[MGL_BLK_FRAMEBUFFER] == active_fb_blk);
+            if (!same_blk && out_reason) *out_reason = "fb";
+            return same_blk;
+        }
+        if (pendingClearsOverlapActiveFB(fb_data)) {
+            if (out_reason) *out_reason = "pclr";
+            return false;
+        }
+        const bool need_d = opNeedsDepth(op, lookup, block_store, has_clear, clear_data, force_keep_ds);
+        const bool need_s = opNeedsStencil(op, lookup, block_store, has_clear, clear_data, force_keep_ds);
+        const bool active_has_d = activePassHasDepth(active_fb_snapshot);
+        const bool active_has_s = activePassHasStencil(active_fb_snapshot);
+        if ((!active_has_d && need_d) || (!active_has_s && need_s)) {
+            if (out_reason) *out_reason = "ds";
+            return false;
+        }
+        if (op.sv.blk[MGL_BLK_FRAMEBUFFER] == active_fb_blk) {
+            return true;
+        }
+        if (!sameColorAndShapeAsActive(active_fb_snapshot, *fb_data)) {
+            if (out_reason) *out_reason = "fb";
+            return false;
+        }
+        if (active_fb_snapshot.is_default_fbo) {
+            if (active_has_d && ((fb_data->is_default_fbo & 2u) != 0u)) {
+                if (out_reason) *out_reason = "ds";
+                return false;
+            }
+            if (active_has_s && ((fb_data->is_default_fbo & 4u) != 0u)) {
+                if (out_reason) *out_reason = "ds";
+                return false;
+            }
+            return true;
+        }
+        if (active_has_d &&
+            (fb_data->depth.texture_id == MGL_RESOURCE_ID_INVALID ||
+             !sameAttachmentSubres(active_fb_snapshot.depth, fb_data->depth))) {
+            if (out_reason) *out_reason = "ds";
+            return false;
+        }
+        if (active_has_s &&
+            (fb_data->stencil.texture_id == MGL_RESOURCE_ID_INVALID ||
+             !sameAttachmentSubres(active_fb_snapshot.stencil, fb_data->stencil))) {
+            if (out_reason) *out_reason = "ds";
+            return false;
+        }
+        return true;
+    }
+
+    bool isPacketFBCompatibleForHoistSkip(const MGLPacket& pkt,
+                                          MGLBlockLookupFn lookup,
+                                          const void* block_store) const {
+        if (active_pass_kind != MGL_PASS_RENDER || !active_fb_snapshot_valid || !lookup) {
+            return false;
+        }
+        if (pkt.sv.blk[MGL_BLK_FRAMEBUFFER] == active_fb_blk) return true;
+        const auto* fb = static_cast<const MGLBlockFramebuffer*>(
+            lookup(block_store, MGL_BLK_FRAMEBUFFER, pkt.sv.blk[MGL_BLK_FRAMEBUFFER]));
+        if (!fb || !sameColorAndShapeAsActive(active_fb_snapshot, *fb)) return false;
+        if (activePassHasDepth(active_fb_snapshot)) {
+            if (active_fb_snapshot.is_default_fbo) {
+                if ((fb->is_default_fbo & 2u) != 0u) return false;
+            } else if (fb->depth.texture_id == MGL_RESOURCE_ID_INVALID ||
+                       !sameAttachmentSubres(active_fb_snapshot.depth, fb->depth)) {
+                return false;
+            }
+        } else if (pkt.sv.blk[MGL_BLK_DEPTH_STENCIL] != MGL_BLOCK_ID_INVALID) {
+            const auto* ds = static_cast<const MGLBlockDepthStencil*>(
+                lookup(block_store, MGL_BLK_DEPTH_STENCIL, pkt.sv.blk[MGL_BLK_DEPTH_STENCIL]));
+            if (!ds || (ds->depth_test_enable != 0u &&
+                        (ds->depth_write_enable != 0u || ds->depth_func != 0x0207u))) {
+                return false;
+            }
+        }
+        if (activePassHasStencil(active_fb_snapshot)) {
+            if (active_fb_snapshot.is_default_fbo) {
+                if ((fb->is_default_fbo & 4u) != 0u) return false;
+            } else if (fb->stencil.texture_id == MGL_RESOURCE_ID_INVALID ||
+                       !sameAttachmentSubres(active_fb_snapshot.stencil, fb->stencil)) {
+                return false;
+            }
+        } else if (pkt.sv.blk[MGL_BLK_DEPTH_STENCIL] != MGL_BLOCK_ID_INVALID) {
+            const auto* ds = static_cast<const MGLBlockDepthStencil*>(
+                lookup(block_store, MGL_BLK_DEPTH_STENCIL, pkt.sv.blk[MGL_BLK_DEPTH_STENCIL]));
+            if (!ds || ds->stencil_test_enable != 0u) return false;
+        }
+        return true;
+    }
+
+    MGLHazardAction prepareRenderDrawHazard(const MGLLoweredOp& op,
+                                            const MGLBlockFramebuffer* fb_data,
+                                            MGLBlockLookupFn lookup,
+                                            const void* block_store) {
+        const bool fb_compat = isFBCompatibleWithActivePass(op, fb_data, lookup, block_store);
+        MGLHazardAction act = hazard
+            ? mglHazardTrackerPrepareOpEx(hazard, &op, fb_compat)
+            : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1, MGL_HZ_SPLIT_NONE};
+        if (fb_compat && !act.need_end_pass &&
+            op.sv.blk[MGL_BLK_FRAMEBUFFER] != active_fb_blk) {
+            stats.render_passes_merged++;
+        }
+        return act;
+    }
     struct FeedbackSnapEntry {
         void* src_tex = nullptr;
         void* snap_tex = nullptr;
@@ -1224,6 +1480,7 @@ struct MGLExecutor {
                 }
             }
             if (dc_color != 0u || dc_depth || dc_stencil) {
+                setNextPassReason("inv");
                 closeActivePassWithStoreOverrides(dc_color, dc_depth, dc_stencil);
                 if (hazard) mglHazardTrackerEndPass(hazard);
             }
@@ -1285,6 +1542,7 @@ struct MGLExecutor {
         pending_clears.resize(keep);
 
         if (!current_cb || !hooks.begin_render_pass_fb) return;
+        setNextPassReason("pclr");
         closeActivePass();
         if (end_hazard_pass && hazard) mglHazardTrackerEndPass(hazard);
 
@@ -2061,6 +2319,8 @@ struct MGLExecutor {
                           (has_clear && clear_data && ((clear_data->clear_mask & 0x0100u) != 0u));
         bool uses_stencil = force_keep_ds || depth_only_fbo || !has_stencil ||
                             (has_clear && clear_data && ((clear_data->clear_mask & 0x0400u) != 0u));
+        bool saw_depthless_fb = false;
+        bool saw_stencilless_fb = false;
 
         MGLResourceId deferred_tex[16];
         uint32_t deferred_cnt = 0u;
@@ -2132,8 +2392,33 @@ struct MGLExecutor {
                 case MGL_PKT_MULTI_DRAW_INDEXED:
                 case MGL_PKT_DRAW_INDIRECT:
                 case MGL_PKT_MULTI_DRAW_INDIRECT: {
-                    if (qp.sv.blk[MGL_BLK_FRAMEBUFFER] != fb_blk)
-                        goto done_scan;
+                    if (qp.sv.blk[MGL_BLK_FRAMEBUFFER] != fb_blk) {
+                        const auto* qfb = static_cast<const MGLBlockFramebuffer*>(
+                            lookup(block_store, MGL_BLK_FRAMEBUFFER,
+                                   qp.sv.blk[MGL_BLK_FRAMEBUFFER]));
+                        if (!qfb || !sameColorAndShapeAsActive(*fb_data, *qfb))
+                            goto done_scan;
+                        const bool q_has_d = activePassHasDepth(*qfb);
+                        const bool q_has_s = activePassHasStencil(*qfb);
+                        if (has_depth) {
+                            const bool d_match =
+                                q_has_d && (fb_data->is_default_fbo ||
+                                            sameAttachmentSubres(fb_data->depth, qfb->depth));
+                            if (!d_match) {
+                                if (uses_depth) goto done_scan;
+                                saw_depthless_fb = true;
+                            }
+                        }
+                        if (has_stencil) {
+                            const bool s_match =
+                                q_has_s && (fb_data->is_default_fbo ||
+                                            sameAttachmentSubres(fb_data->stencil, qfb->stencil));
+                            if (!s_match) {
+                                if (uses_stencil) goto done_scan;
+                                saw_stencilless_fb = true;
+                            }
+                        }
+                    }
                     if (deferred_cnt > 0u) {
                         if (qp.sv.blk[MGL_BLK_PROGRAM] != MGL_BLOCK_ID_INVALID) {
                             const auto* prog = static_cast<const MGLBlockProgram*>(
@@ -2159,19 +2444,21 @@ struct MGLExecutor {
                         }
                     }
                     if (!uses_depth || !uses_stencil) {
+                        bool q_needs_depth = false;
+                        bool q_needs_stencil = false;
                         if (qp.sv.blk[MGL_BLK_PROGRAM] != MGL_BLOCK_ID_INVALID) {
                             const auto* prog = static_cast<const MGLBlockProgram*>(
                                 lookup(block_store, MGL_BLK_PROGRAM,
                                        qp.sv.blk[MGL_BLK_PROGRAM]));
                             if (prog && (((prog->flags & ((1u << 2) | (1u << 3) | (1u << 11))) != 0u) ||
                                          ((prog->active_stage_mask & (1u << 3)) != 0u))) {
-                                uses_depth = true;
-                                uses_stencil = true;
+                                q_needs_depth = true;
+                                q_needs_stencil = true;
                             } else if (prog && ((prog->flags & (1u << 27)) != 0u)) {
-                                uses_depth = true;
+                                q_needs_depth = true;
                             }
                         }
-                        if (!uses_depth || !uses_stencil) {
+                        if (!q_needs_depth || !q_needs_stencil) {
                             const auto* ds =
                                 (qp.sv.blk[MGL_BLK_DEPTH_STENCIL] != MGL_BLOCK_ID_INVALID)
                                     ? static_cast<const MGLBlockDepthStencil*>(
@@ -2179,16 +2466,24 @@ struct MGLExecutor {
                                                  qp.sv.blk[MGL_BLK_DEPTH_STENCIL]))
                                     : nullptr;
                             if (!ds) {
-                                uses_depth = true;
-                                uses_stencil = true;
+                                q_needs_depth = true;
+                                q_needs_stencil = true;
                             } else {
                                 if (ds->depth_test_enable != 0u &&
                                     (ds->depth_write_enable != 0u ||
                                      ds->depth_func != 0x0207u /* GL_ALWAYS */)) {
-                                    uses_depth = true;
+                                    q_needs_depth = true;
                                 }
-                                if (ds->stencil_test_enable != 0u) uses_stencil = true;
+                                if (ds->stencil_test_enable != 0u) q_needs_stencil = true;
                             }
+                        }
+                        if (q_needs_depth && !uses_depth) {
+                            if (saw_depthless_fb || !has_depth) goto done_scan;
+                            uses_depth = true;
+                        }
+                        if (q_needs_stencil && !uses_stencil) {
+                            if (saw_stencilless_fb || !has_stencil) goto done_scan;
+                            uses_stencil = true;
                         }
                     }
                     continue;
@@ -2216,52 +2511,25 @@ struct MGLExecutor {
                           bool has_clear,
                           const MGLPayloadClear* clear_data,
                           bool force_keep_ds = false) {
+        if (active_pass_kind == MGL_PASS_RENDER && act.need_end_pass) {
+            setNextPassReason(splitReasonName(act.split_reason));
+        }
+        bool fb_compat = true;
         if (active_pass_kind == MGL_PASS_RENDER && !act.need_end_pass) {
-            if (active_fb_blk != op.sv.blk[MGL_BLK_FRAMEBUFFER]) {
+            const char* compat_reason = "fb";
+            fb_compat = isFBCompatibleWithActivePass(
+                op, fb_data, lookup, block_store, has_clear, clear_data,
+                force_keep_ds, &compat_reason);
+            if (!fb_compat) {
                 act.need_end_pass = true;
-            }
-            const auto* op_prog = opBlock<MGLBlockProgram>(op, MGL_BLK_PROGRAM, lookup, block_store);
-            const bool op_needs_depth =
-                force_keep_ds ||
-                (op_prog && ((op_prog->flags & (1u << 27)) != 0u)) ||
-                (has_clear && clear_data && ((clear_data->clear_mask & 0x0100u) != 0u)) ||
-                (op.ds_key.depth_test_enable != 0u &&
-                 (op.ds_key.depth_write_enable != 0u ||
-                  op.ds_key.depth_func != 0x0207u /* GL_ALWAYS */));
-            const bool op_needs_stencil =
-                force_keep_ds ||
-                (has_clear && clear_data && ((clear_data->clear_mask & 0x0400u) != 0u)) ||
-                (op.ds_key.stencil_test_enable != 0u);
-            if ((active_omit_depth && op_needs_depth) ||
-                (active_omit_stencil && op_needs_stencil)) {
-                act.need_end_pass = true;
-            }
-            if (!act.need_end_pass && !pending_clears.empty() && fb_data && !fb_data->is_default_fbo) {
-                const uint32_t active_mask = activeColorAttachmentMask(fb_data);
-                for (const PendingAttachmentClear& pc : pending_clears) {
-                    if (pc.aspect == 0u) {
-                        for (uint32_t ci = 0u; ci < MGL_ABI_MAX_COLOR_ATTACHMENTS; ++ci) {
-                            if ((active_mask & (1u << ci)) != 0u &&
-                                texturesAlias(fb_data->color[ci].texture_id, pc.tex_id)) {
-                                act.need_end_pass = true;
-                                break;
-                            }
-                        }
-                    } else if (pc.aspect == 1u && !active_omit_depth &&
-                               texturesAlias(fb_data->depth.texture_id, pc.tex_id)) {
-                        act.need_end_pass = true;
-                    } else if (pc.aspect == 2u && !active_omit_stencil &&
-                               texturesAlias(fb_data->stencil.texture_id, pc.tex_id)) {
-                        act.need_end_pass = true;
-                    }
-                    if (act.need_end_pass) break;
-                }
+                setNextPassReason(compat_reason);
             }
         }
 
         const bool opening_new = act.need_end_pass || (active_pass_kind != MGL_PASS_RENDER);
         if (!opening_new || !fb_data) {
-            ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data, has_clear, clear_data);
+            ensurePass(act, op.sv.blk[MGL_BLK_FRAMEBUFFER], fb_data, has_clear, clear_data,
+                       true, fb_compat);
             return;
         }
 
@@ -2451,7 +2719,8 @@ struct MGLExecutor {
                     const MGLBlockFramebuffer* fb_data,
                     bool has_clear,
                     const MGLPayloadClear* clear_data,
-                    bool allow_emul_ms_broadcast = true) {
+                    bool allow_emul_ms_broadcast = true,
+                    bool fb_compatible = false) {
         const bool render_storage_barrier =
             (act.need_memory_barrier_buffers || act.need_memory_barrier_textures) &&
             act.target_pass_kind == MGL_PASS_RENDER;
@@ -2459,7 +2728,8 @@ struct MGLExecutor {
             (render_storage_barrier && active_pass_kind == MGL_PASS_RENDER) ||
             (act.target_pass_kind == MGL_PASS_RENDER &&
              active_pass_kind == MGL_PASS_RENDER &&
-             active_fb_blk != fbo_blk)) {
+             active_fb_blk != fbo_blk && !fb_compatible)) {
+            if (render_storage_barrier) setNextPassReason("bar");
             closeActivePass();
         }
         if (active_pass_kind != act.target_pass_kind) {
@@ -2475,6 +2745,10 @@ struct MGLExecutor {
                 } else {
                     active_fb_snapshot_valid = false;
                 }
+                if (hooks.note_pass_split_reason) {
+                    hooks.note_pass_split_reason(hooks.user, next_pass_reason);
+                }
+                next_pass_reason = "new";
                 if (hooks.begin_render_pass_fb) {
                     active_encoder = hooks.begin_render_pass_fb(
                         hooks.user, current_cb, fb_data, has_clear, clear_data);
@@ -2568,9 +2842,25 @@ struct MGLExecutor {
         const auto* ds_blk = opBlock<MGLBlockDepthStencil>(op, MGL_BLK_DEPTH_STENCIL, lookup, block_store);
 
         if (!skip_pso) {
+            const bool active_has_d =
+                (active_pass_kind == MGL_PASS_RENDER && active_fb_snapshot_valid)
+                    ? activePassHasDepth(active_fb_snapshot)
+                    : !active_omit_depth;
+            const bool active_has_s =
+                (active_pass_kind == MGL_PASS_RENDER && active_fb_snapshot_valid)
+                    ? activePassHasStencil(active_fb_snapshot)
+                    : !active_omit_stencil;
+            const bool fb_has_d = fb && (fb->is_default_fbo
+                ? ((fb->is_default_fbo & 2u) == 0u)
+                : (fb->depth.texture_id != MGL_RESOURCE_ID_INVALID));
+            const bool fb_has_s = fb && (fb->is_default_fbo
+                ? ((fb->is_default_fbo & 4u) == 0u)
+                : (fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID));
+            const bool eff_omit_d = active_omit_depth || (!active_has_d && fb_has_d);
+            const bool eff_omit_s = active_omit_stencil || (!active_has_s && fb_has_s);
             const uint8_t omit_mask =
-                static_cast<uint8_t>((active_omit_depth ? 1u : 0u) |
-                                     (active_omit_stencil ? 2u : 0u));
+                static_cast<uint8_t>((eff_omit_d ? 1u : 0u) |
+                                     (eff_omit_s ? 2u : 0u));
             const uint64_t eff_pso_hash = omit_mask
                 ? (op.pso_key.hash ^ (static_cast<uint64_t>(omit_mask) * 0x9e3779b97f4a7c15ull))
                 : op.pso_key.hash;
@@ -2595,12 +2885,12 @@ struct MGLExecutor {
                             eff_fb = *fb;
                             if (eff_fb.is_default_fbo) {
                                 eff_fb.is_default_fbo |=
-                                    (active_omit_depth ? 2u : 0u) |
-                                    (active_omit_stencil ? 4u : 0u);
+                                    (eff_omit_d ? 2u : 0u) |
+                                    (eff_omit_s ? 4u : 0u);
                             } else {
-                                if (active_omit_depth)
+                                if (eff_omit_d)
                                     eff_fb.depth.texture_id = MGL_RESOURCE_ID_INVALID;
-                                if (active_omit_stencil)
+                                if (eff_omit_s)
                                     eff_fb.stencil.texture_id = MGL_RESOURCE_ID_INVALID;
                             }
                             pso_fb = &eff_fb;
@@ -3244,6 +3534,7 @@ void mglExecutorBeginCommandBuffer(MGLExecutor* exec, void* mtl_command_buffer) 
     exec->releaseFeedbackSnapshots();
     exec->invalidated_attachments.clear();
     exec->current_cb = mtl_command_buffer;
+    exec->next_pass_reason = "new";
     exec->last_cb_signal_val = 0u;
     exec->beginBufferTrackingForCB();
     if (exec->hazard) {
@@ -3582,7 +3873,7 @@ done_hoist_scan:
                 }
                 MGLHazardAction act = exec->hazard
                     ? mglHazardTrackerPrepareOp(exec->hazard, &hop)
-                    : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1};
+                    : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1, MGL_HZ_SPLIT_NONE};
                 exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
                 if (exec->hooks.blit_copy_buffer && exec->active_encoder &&
                     exec->resources && payload_base &&
@@ -3621,7 +3912,7 @@ done_hoist_scan:
                 }
                 MGLHazardAction act = exec->hazard
                     ? mglHazardTrackerPrepareOp(exec->hazard, &hop)
-                    : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1};
+                    : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1, MGL_HZ_SPLIT_NONE};
                 exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
                 if (exec->hooks.blit_update_texture && exec->active_encoder &&
                     exec->resources && payload_base &&
@@ -3672,7 +3963,8 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
             if (is_render_pkt &&
                 (exec->active_pass_kind != MGL_PASS_RENDER ||
                  pk == MGL_PKT_CLEAR ||
-                 packets[p].sv.blk[MGL_BLK_FRAMEBUFFER] != exec->active_fb_blk)) {
+                 (packets[p].sv.blk[MGL_BLK_FRAMEBUFFER] != exec->active_fb_blk &&
+                  !exec->isPacketFBCompatibleForHoistSkip(packets[p], lookup, block_store)))) {
                 hoistBlitsForRenderPass(exec, packets, packet_count, p,
                                         payload_base, payload_size, lookup, block_store);
             }
@@ -3730,6 +4022,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         if (exec->hazard) {
                             (void)mglHazardTrackerPrepareOp(exec->hazard, &op);
                         }
+                        exec->setNextPassReason("qclr");
                         exec->closeActivePass();
                         if (exec->current_cb && fb_data) {
                             exec->last_cb_signal_val = 0u;
@@ -3875,6 +4168,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                                     dc_stencil = true;
                                 }
                             }
+                            exec->setNextPassReason("clr");
                             exec->closeActivePassWithStoreOverrides(dc_color, dc_depth, dc_stencil);
                             if (exec->hazard) mglHazardTrackerEndPass(exec->hazard);
                         }
@@ -3884,7 +4178,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     exec->materializePendingClearsForFB(fb_data);
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
-                        : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
+                        : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1, MGL_HZ_SPLIT_NONE};
                     exec->ensureRenderPass(act, op, packets, packet_count, clear_end_p,
                                            payload_base, payload_size, lookup, block_store,
                                            fb_data, eff_clr != nullptr, eff_clr);
@@ -3894,9 +4188,8 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 case MGL_OP_RENDER_DRAW: {
                     const auto* fb_data = MGLExecutor::opBlock<MGLBlockFramebuffer>(
                         op, MGL_BLK_FRAMEBUFFER, lookup, block_store);
-                    MGLHazardAction act = exec->hazard
-                        ? mglHazardTrackerPrepareOp(exec->hazard, &op)
-                        : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
+                    MGLHazardAction act = exec->prepareRenderDrawHazard(
+                        op, fb_data, lookup, block_store);
                     const uint32_t instances =
                         static_cast<uint32_t>(op.arg2 > 0 ? op.arg2 : 1);
                     const auto* misc_draw = MGLExecutor::opBlock<MGLBlockMisc>(
@@ -3952,9 +4245,8 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 case MGL_OP_RENDER_DRAW_INDEXED: {
                     const auto* fb_data = MGLExecutor::opBlock<MGLBlockFramebuffer>(
                         op, MGL_BLK_FRAMEBUFFER, lookup, block_store);
-                    MGLHazardAction act = exec->hazard
-                        ? mglHazardTrackerPrepareOp(exec->hazard, &op)
-                        : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
+                    MGLHazardAction act = exec->prepareRenderDrawHazard(
+                        op, fb_data, lookup, block_store);
                     const void* ibo_mtl = nullptr;
                     MGLResourceId ibo_rid = MGL_RESOURCE_ID_INVALID;
                     if (exec->resources) {
@@ -4075,9 +4367,8 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     /* Sodium hot path: single packet, single state bind, tight draw loop. */
                     const auto* fb_data = MGLExecutor::opBlock<MGLBlockFramebuffer>(
                         op, MGL_BLK_FRAMEBUFFER, lookup, block_store);
-                    MGLHazardAction act = exec->hazard
-                        ? mglHazardTrackerPrepareOp(exec->hazard, &op)
-                        : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
+                    MGLHazardAction act = exec->prepareRenderDrawHazard(
+                        op, fb_data, lookup, block_store);
                     const void* ibo_mtl = nullptr;
                     MGLResourceId multi_ibo_rid = MGL_RESOURCE_ID_INVALID;
                     if (exec->resources) {
@@ -4199,9 +4490,8 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                      * for synthetic lowering/pipeline unit tests. */
                     const auto* fb_data = MGLExecutor::opBlock<MGLBlockFramebuffer>(
                         op, MGL_BLK_FRAMEBUFFER, lookup, block_store);
-                    MGLHazardAction act = exec->hazard
-                        ? mglHazardTrackerPrepareOp(exec->hazard, &op)
-                        : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
+                    MGLHazardAction act = exec->prepareRenderDrawHazard(
+                        op, fb_data, lookup, block_store);
                     exec->prepareFeedbackSnapshotsForDraw(act, op, lookup, block_store, fb_data);
                     exec->ensureRenderPass(act, op, packets, packet_count, p,
                                            payload_base, payload_size, lookup, block_store,
@@ -4223,7 +4513,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 case MGL_OP_COMPUTE_DISPATCH: {
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
-                        : MGLHazardAction{true, false, false, MGL_PASS_COMPUTE, 1};
+                        : MGLHazardAction{true, false, false, MGL_PASS_COMPUTE, 1, MGL_HZ_SPLIT_NONE};
                     exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
                     if (exec->active_encoder) {
                         if (exec->hooks.dispatch_compute_blocks) {
@@ -4271,7 +4561,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                     }
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
-                        : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1};
+                        : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1, MGL_HZ_SPLIT_NONE};
                     exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
                     if (exec->hooks.blit_copy_buffer && exec->active_encoder &&
                         exec->resources && payload_base &&
@@ -4307,9 +4597,8 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 case MGL_OP_RENDER_MULTI_DRAW: {
                     const auto* fb_data = MGLExecutor::opBlock<MGLBlockFramebuffer>(
                         op, MGL_BLK_FRAMEBUFFER, lookup, block_store);
-                    MGLHazardAction act = exec->hazard
-                        ? mglHazardTrackerPrepareOp(exec->hazard, &op)
-                        : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
+                    MGLHazardAction act = exec->prepareRenderDrawHazard(
+                        op, fb_data, lookup, block_store);
                     const uint32_t draw_count = op.arg0;
                     const uint32_t base_instance = op.arg1;
                     const uint32_t prim = glPrimToMtl(op.prim_mode);
@@ -4370,7 +4659,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 case MGL_OP_BLIT_COPY_IMAGE: {
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
-                        : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1};
+                        : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1, MGL_HZ_SPLIT_NONE};
                     exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
                     if (exec->hooks.blit_copy_image && exec->active_encoder &&
                         exec->resources && payload_base &&
@@ -4395,7 +4684,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 case MGL_OP_BLIT_UPDATE_TEXTURE: {
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
-                        : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1};
+                        : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1, MGL_HZ_SPLIT_NONE};
                     exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
                     if (exec->hooks.blit_update_texture && exec->active_encoder &&
                         exec->resources && payload_base &&
@@ -4424,7 +4713,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 case MGL_OP_BLIT_GENERATE_MIPMAPS: {
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
-                        : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1};
+                        : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1, MGL_HZ_SPLIT_NONE};
                     exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
                     if (exec->hooks.blit_generate_mipmaps && exec->active_encoder &&
                         exec->resources && op.arg0 != MGL_RESOURCE_ID_INVALID) {
@@ -4441,7 +4730,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 case MGL_OP_MEMORY_BARRIER: {
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
-                        : MGLHazardAction{false, true, true, exec->active_pass_kind, 0};
+                        : MGLHazardAction{false, true, true, exec->active_pass_kind, 0, MGL_HZ_SPLIT_NONE};
                     if (act.need_memory_barrier_buffers || act.need_memory_barrier_textures) {
                         exec->stats.barriers_emitted++;
                         if (exec->active_pass_kind == MGL_PASS_RENDER) {
@@ -4450,6 +4739,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                              * subsequent vertex/fragment draws across tiles. Ending the
                              * active render encoder within the same command buffer gives
                              * full hardware hazard synchronization with zero CPU stall. */
+                            exec->setNextPassReason("bar");
                             exec->closeActivePass();
                             if (exec->hazard) mglHazardTrackerEndPass(exec->hazard);
                         } else if (exec->hooks.emit_barrier && exec->active_encoder) {
@@ -4465,9 +4755,8 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 case MGL_OP_RENDER_DRAW_INDIRECT: {
                     const auto* fb_data = MGLExecutor::opBlock<MGLBlockFramebuffer>(
                         op, MGL_BLK_FRAMEBUFFER, lookup, block_store);
-                    MGLHazardAction act = exec->hazard
-                        ? mglHazardTrackerPrepareOp(exec->hazard, &op)
-                        : MGLHazardAction{false, false, false, MGL_PASS_RENDER, 1};
+                    MGLHazardAction act = exec->prepareRenderDrawHazard(
+                        op, fb_data, lookup, block_store);
                     const void* indirect_mtl = nullptr;
                     if (exec->resources && op.arg0 != MGL_RESOURCE_ID_INVALID) {
                         indirect_mtl = mglResourceTableGetObject(exec->resources, op.arg0);
@@ -4517,7 +4806,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 case MGL_OP_COMPUTE_DISPATCH_INDIRECT: {
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
-                        : MGLHazardAction{true, false, false, MGL_PASS_COMPUTE, 1};
+                        : MGLHazardAction{true, false, false, MGL_PASS_COMPUTE, 1, MGL_HZ_SPLIT_NONE};
                     exec->ensurePass(act, MGL_BLOCK_ID_INVALID, nullptr, false, nullptr);
                     if (exec->active_encoder && exec->hooks.dispatch_compute_indirect &&
                         exec->resources && op.arg0 != MGL_RESOURCE_ID_INVALID) {
@@ -4555,9 +4844,10 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                 case MGL_OP_BLIT_FRAMEBUFFER: {
                     MGLHazardAction act = exec->hazard
                         ? mglHazardTrackerPrepareOp(exec->hazard, &op)
-                        : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1};
+                        : MGLHazardAction{true, false, false, MGL_PASS_BLIT, 1, MGL_HZ_SPLIT_NONE};
                     if (exec->hooks.blit_framebuffer_cb) {
                         (void)act;
+                        exec->setNextPassReason("blit");
                         exec->closeActivePass();
                         if (exec->current_cb && payload_base &&
                             op.payload_offset + sizeof(MGLPayloadBlit) <= payload_size) {
@@ -4626,6 +4916,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                          op.arg1 == 0x8D6Au /* GL_ANY_SAMPLES_PASSED_CONSERVATIVE */) &&
                         exec->active_pass_kind == MGL_PASS_RENDER &&
                         !mglRenderActivePassHasVisibility()) {
+                        exec->setNextPassReason("qry");
                         exec->closeActivePass();
                     }
                     if (exec->hooks.query_control) {
@@ -4674,6 +4965,7 @@ int mglExecutorExecutePackets(MGLExecutor* exec,
                         exec->stats.timeline_signals++;
                         break;
                     }
+                    exec->setNextPassReason("sig");
                     exec->closeActivePass();
                     const uint64_t sig_val = op.timeline_value;
                     bool superseded_by_next_signal = false;

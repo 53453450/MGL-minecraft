@@ -196,6 +196,12 @@ void mglHazardTrackerNoteFeedbackPass(MGLHazardTracker* ht) {
 
 MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
                                           const MGLLoweredOp* op) {
+    return mglHazardTrackerPrepareOpEx(ht, op, false);
+}
+
+MGLHazardAction mglHazardTrackerPrepareOpEx(MGLHazardTracker* ht,
+                                            const MGLLoweredOp* op,
+                                            bool fb_compatible) {
     MGLHazardAction action = {};
     if (!ht || !op) return action;
 
@@ -256,23 +262,28 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
     }
 
     bool need_split = false;
+    uint8_t split_reason = MGL_HZ_SPLIT_NONE;
     if (ht->current_pass_kind != MGL_PASS_NONE &&
         ht->current_pass_kind != target) {
         need_split = true;
+        split_reason = MGL_HZ_SPLIT_KIND;
     }
     if (target == MGL_PASS_RENDER && ht->current_pass_kind == MGL_PASS_RENDER) {
         const MGLBlockId fb_blk = op->sv.blk[MGL_BLK_FRAMEBUFFER];
-        if (fb_blk != ht->current_fb_block) {
+        if (fb_blk != ht->current_fb_block && !fb_compatible) {
             need_split = true;
+            if (split_reason == MGL_HZ_SPLIT_NONE) split_reason = MGL_HZ_SPLIT_FB;
         }
         /* glClear is a load action. An open pass already loaded, so the
          * clear has to start a new pass or it never reaches the texture. */
         if (op->kind == MGL_OP_RENDER_CLEAR) {
             need_split = true;
+            split_reason = MGL_HZ_SPLIT_CLEAR;
         }
     }
     if (ht->paranoid && ht->current_pass_kind != MGL_PASS_NONE) {
         need_split = true;
+        if (split_reason == MGL_HZ_SPLIT_NONE) split_reason = MGL_HZ_SPLIT_PARANOID;
         action.need_memory_barrier_buffers = true;
         action.need_memory_barrier_textures = true;
     }
@@ -316,6 +327,7 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
                      * unless consecutive self-feedback draws share the pre-pass snapshot. */
                     if (!already_feedback_in_pass) {
                         need_split = true;
+                        split_reason = MGL_HZ_SPLIT_HAZARD;
                     }
                 } else if (!need_split &&
                            (st.last_write_access & MGL_ACCESS_WRITE_STORAGE) != 0u &&
@@ -330,12 +342,14 @@ MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker* ht,
                 ht->current_pass_id != 0u &&
                 !already_feedback_in_pass) {
                 need_split = true;
+                split_reason = MGL_HZ_SPLIT_HAZARD;
             }
         }
     }
 
     if (need_split || ht->current_pass_kind == MGL_PASS_NONE) {
         action.need_end_pass = (ht->current_pass_kind != MGL_PASS_NONE);
+        action.split_reason = action.need_end_pass ? split_reason : MGL_HZ_SPLIT_NONE;
         if (!ht->paranoid) {
             /* Starting a new Metal encoder already provides full memory
              * visibility for buffers and textures written in previous passes. */

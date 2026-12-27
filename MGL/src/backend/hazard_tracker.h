@@ -18,12 +18,22 @@ typedef enum MGLPassKind {
     MGL_PASS_BLIT = 3,
 } MGLPassKind;
 
+typedef enum MGLHazardSplitReason {
+    MGL_HZ_SPLIT_NONE = 0,
+    MGL_HZ_SPLIT_KIND = 1,
+    MGL_HZ_SPLIT_FB = 2,
+    MGL_HZ_SPLIT_CLEAR = 3,
+    MGL_HZ_SPLIT_HAZARD = 4,
+    MGL_HZ_SPLIT_PARANOID = 5,
+} MGLHazardSplitReason;
+
 typedef struct MGLHazardAction {
     bool        need_end_pass;
     bool        need_memory_barrier_buffers;
     bool        need_memory_barrier_textures;
     MGLPassKind target_pass_kind;
     uint32_t    new_pass_id;
+    uint8_t     split_reason;
 } MGLHazardAction;
 
 typedef struct MGLHazardTracker MGLHazardTracker;
@@ -48,6 +58,9 @@ void mglHazardTrackerNoteFeedbackPass(MGLHazardTracker *ht);
  * update tracking state, and return the required pass split / barrier action. */
 MGLHazardAction mglHazardTrackerPrepareOp(MGLHazardTracker *ht,
                                           const MGLLoweredOp *op);
+MGLHazardAction mglHazardTrackerPrepareOpEx(MGLHazardTracker *ht,
+                                            const MGLLoweredOp *op,
+                                            bool fb_compatible);
 
 
 #ifdef __cplusplus

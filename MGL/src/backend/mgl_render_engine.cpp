@@ -3226,11 +3226,19 @@ void engResolveRenderPassStores(void* /*user*/,
     }
 }
 
+static thread_local const char* tls_pass_split_reason = nullptr;
+
+void engNotePassSplitReason(void* /*user*/, const char* reason) {
+    tls_pass_split_reason = reason;
+}
+
 void* engBeginRenderPassFB(void* user,
                           void* mtl_cb,
                           const MGLBlockFramebuffer* fb,
                           bool has_clear,
                           const MGLPayloadClear* clear_data) {
+    const char* split_reason = tls_pass_split_reason;
+    tls_pass_split_reason = nullptr;
     auto* r = static_cast<mgl::Renderer*>(user);
     auto* cb = static_cast<MTL::CommandBuffer*>(mtl_cb);
     if (!r || !r->runtime || !cb || !fb) return nullptr;
@@ -3363,13 +3371,21 @@ void* engBeginRenderPassFB(void* user,
             enc->retain();
             engRecordUnknownStores(enc, unknown_stores);
             if (engEncoderLabelsEnabled()) {
-                char lbl[96];
+                char lbl[128];
                 const uint32_t w = def_c ? static_cast<uint32_t>(def_c->width()) : fb->width;
                 const uint32_t h = def_c ? static_cast<uint32_t>(def_c->height()) : fb->height;
-                std::snprintf(lbl, sizeof(lbl), "MGL RP default %ux%u clr=0x%x%s%s",
-                              w, h, clr_mask,
-                              omit_def_d ? " noD" : "",
-                              omit_def_s ? " noS" : "");
+                if (split_reason && split_reason[0]) {
+                    std::snprintf(lbl, sizeof(lbl), "MGL RP default %ux%u clr=0x%x%s%s r=%s",
+                                  w, h, clr_mask,
+                                  omit_def_d ? " noD" : "",
+                                  omit_def_s ? " noS" : "",
+                                  split_reason);
+                } else {
+                    std::snprintf(lbl, sizeof(lbl), "MGL RP default %ux%u clr=0x%x%s%s",
+                                  w, h, clr_mask,
+                                  omit_def_d ? " noD" : "",
+                                  omit_def_s ? " noS" : "");
+                }
                 enc->setLabel(NS::String::string(lbl, NS::UTF8StringEncoding));
             }
             engArmVisibility(enc, vis);
@@ -3537,14 +3553,25 @@ void* engBeginRenderPassFB(void* user,
                         break;
                     }
                 }
-                char lbl[96];
-                std::snprintf(lbl, sizeof(lbl), "MGL RP fbo %ux%u c0=%u cm=0x%x d=%u s=%u clr=0x%x",
-                              fb->width, fb->height,
-                              c0_id,
-                              static_cast<unsigned>(fb->color_attachment_mask),
-                              fb->depth.texture_id != MGL_RESOURCE_ID_INVALID ? 1u : 0u,
-                              fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID ? 1u : 0u,
-                              clr_mask);
+                char lbl[128];
+                if (split_reason && split_reason[0]) {
+                    std::snprintf(lbl, sizeof(lbl), "MGL RP fbo %ux%u c0=%u cm=0x%x d=%u s=%u clr=0x%x r=%s",
+                                  fb->width, fb->height,
+                                  c0_id,
+                                  static_cast<unsigned>(fb->color_attachment_mask),
+                                  fb->depth.texture_id != MGL_RESOURCE_ID_INVALID ? 1u : 0u,
+                                  fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID ? 1u : 0u,
+                                  clr_mask,
+                                  split_reason);
+                } else {
+                    std::snprintf(lbl, sizeof(lbl), "MGL RP fbo %ux%u c0=%u cm=0x%x d=%u s=%u clr=0x%x",
+                                  fb->width, fb->height,
+                                  c0_id,
+                                  static_cast<unsigned>(fb->color_attachment_mask),
+                                  fb->depth.texture_id != MGL_RESOURCE_ID_INVALID ? 1u : 0u,
+                                  fb->stencil.texture_id != MGL_RESOURCE_ID_INVALID ? 1u : 0u,
+                                  clr_mask);
+                }
                 enc->setLabel(NS::String::string(lbl, NS::UTF8StringEncoding));
             }
             engArmVisibility(enc, vis);
@@ -7487,6 +7514,7 @@ void mglRenderEngineInitLocked(mgl::Renderer& renderer) {
     cfg.executor_hooks.begin_blit_pass = &engBeginBlitPass;
     cfg.executor_hooks.end_pass = &engEndPass;
     cfg.executor_hooks.resolve_render_pass_stores = &engResolveRenderPassStores;
+    cfg.executor_hooks.note_pass_split_reason = &engNotePassSplitReason;
     cfg.executor_hooks.emit_barrier = &engEmitBarrier;
     cfg.executor_hooks.dispatch_compute_blocks = &engDispatchComputeBlocks;
     cfg.executor_hooks.dispatch_compute_indirect = &engDispatchComputeIndirect;

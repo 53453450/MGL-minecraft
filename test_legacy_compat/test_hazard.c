@@ -351,10 +351,54 @@ static void test_encoder_shadow(void) {
     printf("  [PASS] encoder_shadow (PSO/buf/tex/samp dedup + reset + draw entry points)\n");
 }
 
+static void test_hazard_fb_compatible_and_split_reason(void) {
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    mglHazardTrackerBeginCommandBuffer(ht);
+
+    MGLLoweredOp op1;
+    memset(&op1, 0, sizeof(op1));
+    op1.kind = MGL_OP_RENDER_DRAW;
+    op1.sv.blk[MGL_BLK_FRAMEBUFFER] = 10u;
+    op1.usage_count = 1u;
+    op1.usages[0].res_id = 100u;
+    op1.usages[0].access_mask = MGL_ACCESS_WRITE_RT;
+    MGLHazardAction a1 = mglHazardTrackerPrepareOpEx(ht, &op1, false);
+    assert(a1.target_pass_kind == MGL_PASS_RENDER);
+    assert(a1.need_end_pass == false);
+
+    /* Different fb_blk marked compatible with no hazard keeps same RenderPass. */
+    MGLLoweredOp op2;
+    memset(&op2, 0, sizeof(op2));
+    op2.kind = MGL_OP_RENDER_DRAW;
+    op2.sv.blk[MGL_BLK_FRAMEBUFFER] = 20u;
+    op2.usage_count = 1u;
+    op2.usages[0].res_id = 100u;
+    op2.usages[0].access_mask = MGL_ACCESS_WRITE_RT;
+    MGLHazardAction a2 = mglHazardTrackerPrepareOpEx(ht, &op2, true);
+    assert(a2.need_end_pass == false);
+    assert(a2.split_reason == MGL_HZ_SPLIT_NONE);
+
+    /* Reading written RT still splits with MGL_HZ_SPLIT_HAZARD even when fb_compatible. */
+    MGLLoweredOp op3;
+    memset(&op3, 0, sizeof(op3));
+    op3.kind = MGL_OP_RENDER_DRAW;
+    op3.sv.blk[MGL_BLK_FRAMEBUFFER] = 30u;
+    op3.usage_count = 1u;
+    op3.usages[0].res_id = 100u;
+    op3.usages[0].access_mask = MGL_ACCESS_READ_FS;
+    MGLHazardAction a3 = mglHazardTrackerPrepareOpEx(ht, &op3, true);
+    assert(a3.need_end_pass == true);
+    assert(a3.split_reason == MGL_HZ_SPLIT_HAZARD);
+
+    mglHazardTrackerDestroy(ht);
+    printf("  [PASS] hazard_fb_compatible_and_split_reason\n");
+}
+
 int main(void) {
     printf("=== test_hazard ===\n");
     test_resource_table();
     test_hazard_tracker();
+    test_hazard_fb_compatible_and_split_reason();
     test_encoder_shadow();
     printf("ALL HAZARD / RESOURCE_TABLE / ENCODER_SHADOW TESTS PASSED.\n");
     return 0;

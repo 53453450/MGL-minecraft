@@ -1378,6 +1378,137 @@ static void test_cross_chunk_store_action_unknown_depth_discard(void) {
     printf("  [PASS] cross_chunk_store_action_unknown_depth_discard\n");
 }
 
+typedef struct MergeBlockStore {
+    MGLBlockFramebuffer fbs[2];
+    MGLBlockDepthStencil ds[2]; /* 0 = depth off, 1 = depth on */
+    MGLBlockResources res[2];   /* 0 = empty, 1 = samples T1 */
+} MergeBlockStore;
+
+static const void *merge_block_lookup(const void *store, MGLBlockKind kind, MGLBlockId id) {
+    const MergeBlockStore *s = (const MergeBlockStore *)store;
+    if (!s) return NULL;
+    if (kind == MGL_BLK_FRAMEBUFFER && id >= 1u && id <= 2u) return &s->fbs[id - 1u];
+    if (kind == MGL_BLK_DEPTH_STENCIL && id >= 1u && id <= 2u) return &s->ds[id - 1u];
+    if (kind == MGL_BLK_RESOURCES && id >= 1u && id <= 2u) return &s->res[id - 1u];
+    return NULL;
+}
+
+static void test_effective_fb_render_pass_merge(void) {
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    int tex_tags[2] = { 1, 2 };
+    int dummy_cb = 3;
+    MGLResourceId color_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[0], 0, false);
+    MGLResourceId depth_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[1], 0, false);
+
+    MergeBlockStore store;
+    memset(&store, 0, sizeof(store));
+    store.fbs[0] = make_offscreen_fb(color_id, MGL_RESOURCE_ID_INVALID, MGL_RESOURCE_ID_INVALID, 256u, 256u);
+    store.fbs[1] = make_offscreen_fb(color_id, depth_id, MGL_RESOURCE_ID_INVALID, 256u, 256u);
+    store.ds[0].depth_test_enable = 0u;
+    store.ds[0].depth_write_enable = 0u;
+    store.ds[1].depth_test_enable = 1u;
+    store.ds[1].depth_write_enable = 1u;
+    store.ds[1].depth_func = 0x0201u; /* GL_LESS */
+    store.res[1].texture_slot_count = 1u;
+    store.res[1].texture_slots[0].texture_id = color_id;
+
+    MGLExecutorHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.begin_render_pass_fb = ds_test_begin_rp_fb;
+
+    /* Case 1: color-only FBO followed by color+depth FBO (depth off) -> 1 pass, 1 merge. */
+    {
+        MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+        assert(exec != NULL);
+        mglHazardTrackerBeginCommandBuffer(ht);
+        MGLPacket pkts[2];
+        memset(pkts, 0, sizeof(pkts));
+        pkts[0].kind = MGL_PKT_DRAW;
+        pkts[0].prim_mode = 0x0004u;
+        pkts[0].u.draw.count = 3u;
+        pkts[0].u.draw.instances = 1u;
+        pkts[0].sv.blk[MGL_BLK_FRAMEBUFFER] = 1u;
+        pkts[0].sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u;
+        pkts[1] = pkts[0];
+        pkts[1].sv.blk[MGL_BLK_FRAMEBUFFER] = 2u;
+
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 2, NULL, 0, merge_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+        MGLExecutorStats st = mglExecutorGetStats(exec);
+        assert(st.passes_opened == 1u);
+        assert(st.render_passes_merged == 1u);
+        mglExecutorDestroy(exec);
+    }
+
+    /* Case 2: reverse order (color+depth FBO with depth omitted + color-only FBO) -> 1 pass,
+     * then depth-on draw -> splits to 2nd pass, then sampling color -> splits to 3rd pass. */
+    {
+        MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+        assert(exec != NULL);
+        mglHazardTrackerBeginCommandBuffer(ht);
+        MGLPacket pkts[4];
+        memset(pkts, 0, sizeof(pkts));
+        pkts[0].kind = MGL_PKT_DRAW;
+        pkts[0].prim_mode = 0x0004u;
+        pkts[0].u.draw.count = 3u;
+        pkts[0].u.draw.instances = 1u;
+        pkts[0].sv.blk[MGL_BLK_FRAMEBUFFER] = 2u; /* color+depth, lookahead omits depth */
+        pkts[0].sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u;
+        pkts[1] = pkts[0];
+        pkts[1].sv.blk[MGL_BLK_FRAMEBUFFER] = 1u; /* color-only -> merges */
+        pkts[2] = pkts[0];
+        pkts[2].sv.blk[MGL_BLK_FRAMEBUFFER] = 2u;
+        pkts[2].sv.blk[MGL_BLK_DEPTH_STENCIL] = 2u; /* depth test on -> splits */
+        pkts[3] = pkts[0];
+        pkts[3].sv.blk[MGL_BLK_FRAMEBUFFER] = 2u;
+        pkts[3].sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u;
+        pkts[3].sv.blk[MGL_BLK_RESOURCES] = 2u; /* samples T1 -> RAW split */
+
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 4, NULL, 0, merge_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+        MGLExecutorStats st = mglExecutorGetStats(exec);
+        assert(st.passes_opened == 3u);
+        assert(st.render_passes_merged == 1u);
+        mglExecutorDestroy(exec);
+    }
+
+    /* Case 3: cross-chunk reverse order (chunk 1 omits depth, chunk 2 enables depth) -> splits. */
+    {
+        MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+        assert(exec != NULL);
+        mglHazardTrackerBeginCommandBuffer(ht);
+        MGLPacket c1[2];
+        memset(c1, 0, sizeof(c1));
+        c1[0].kind = MGL_PKT_DRAW;
+        c1[0].prim_mode = 0x0004u;
+        c1[0].u.draw.count = 3u;
+        c1[0].u.draw.instances = 1u;
+        c1[0].sv.blk[MGL_BLK_FRAMEBUFFER] = 2u; /* color+depth, omitted */
+        c1[0].sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u;
+        c1[1] = c1[0];
+        c1[1].sv.blk[MGL_BLK_FRAMEBUFFER] = 1u; /* color-only -> merges */
+
+        MGLPacket c2[1] = { c1[0] };
+        c2[0].sv.blk[MGL_BLK_DEPTH_STENCIL] = 2u; /* depth test on -> splits */
+
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, c1, 2, NULL, 0, merge_block_lookup, &store) == 0);
+        assert(mglExecutorExecutePackets(exec, c2, 1, NULL, 0, merge_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+        MGLExecutorStats st = mglExecutorGetStats(exec);
+        assert(st.passes_opened == 2u);
+        assert(st.render_passes_merged == 1u);
+        mglExecutorDestroy(exec);
+    }
+
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] effective_fb_render_pass_merge\n");
+}
+
 int main(void) {
     printf("=== test_packet_pipeline ===\n");
     test_memory_pool();
@@ -1388,6 +1519,7 @@ int main(void) {
     test_render_barrier_splits_and_ro_storage();
     test_tbdr_clear_batch_invalidate_and_default_ds();
     test_cross_chunk_store_action_unknown_depth_discard();
+    test_effective_fb_render_pass_merge();
     test_index_range_skip_when_whole_read();
     printf("ALL PACKET PIPELINE TESTS PASSED.\n");
     return 0;
