@@ -410,7 +410,10 @@ void invalidateTexture(GLMContext ctx, Texture *tex)
     tex->mipmap_levels = 0;
     mglTextureSetWriteVersion(tex, 0);
     tex->metal_data_authoritative = GL_FALSE;
-    tex->texture_buffer = NULL;
+    if (tex->texture_buffer) {
+        mglReleaseBufferReference(ctx, tex->texture_buffer);
+        tex->texture_buffer = NULL;
+    }
     tex->texture_buffer_offset = 0;
     tex->texture_buffer_size = 0;
     tex->debug_label[0] = '\0';

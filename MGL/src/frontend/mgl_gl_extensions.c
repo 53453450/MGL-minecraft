@@ -7743,9 +7743,14 @@ static bool mglReadIndirectCountParameter(GLMContext ctx,
 
 	/* GPU writes to the parameter buffer must be visible before the CPU-side
 	 * fallback reads the command count. mglFlushCommandBuffer only drains MGL's
-	 * deferred draw buffer; mtlFlush(..., true) commits and waits for Metal. */
+	 * deferred draw buffer; mtlFlush(..., true) commits and waits for Metal.
+	 * Small (< 4096 B) non-NoCopy buffers keep a separate CPU shadow, so copy
+	 * the GPU-written count back before memcpy. */
 	mglFlushCommandBuffer(ctx);
 	mglRendererFlush(ctx, true);
+	mglRendererReadBackBuffer(ctx, parameter_buffer,
+	                          (size_t)drawcount,
+	                          sizeof(*actual_drawcount));
 
 	base = (const uint8_t *)(uintptr_t)parameter_buffer->data.buffer_data;
 	logical_size = parameter_buffer->size > 0 ? (size_t)parameter_buffer->size : 0u;
@@ -7786,6 +7791,9 @@ void mglMinSampleShading(GLMContext ctx, GLfloat value)
 	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 9 /* MGL_BLK_MISC */);
 }
+
+extern void mglMultiDrawArraysIndirectCountDispatch(GLMContext ctx, GLenum mode, const void *indirect, GLsizei drawcount, GLsizei stride);
+extern void mglMultiDrawElementsIndirectCountDispatch(GLMContext ctx, GLenum mode, GLenum type, const void *indirect, GLsizei drawcount, GLsizei stride);
 
 void mglMultiDrawArraysIndirectCount(GLMContext ctx, GLenum mode, const void *indirect, GLintptr drawcount, GLsizei maxdrawcount, GLsizei stride)
 {
@@ -7836,7 +7844,7 @@ void mglMultiDrawArraysIndirectCount(GLMContext ctx, GLenum mode, const void *in
 	                    (int)stride,
 	                    (unsigned)(parameter_buffer ? parameter_buffer->name : 0u),
 	                    (unsigned)(ctx->state.program_name));
-	mglMultiDrawArraysIndirect(ctx, mode, indirect, effective_drawcount, stride);
+	mglMultiDrawArraysIndirectCountDispatch(ctx, mode, indirect, effective_drawcount, stride);
 }
 
 void mglMultiDrawElementsIndirectCount(GLMContext ctx, GLenum mode, GLenum type, const void *indirect, GLintptr drawcount, GLsizei maxdrawcount, GLsizei stride)
@@ -7890,7 +7898,7 @@ void mglMultiDrawElementsIndirectCount(GLMContext ctx, GLenum mode, GLenum type,
 	                    (int)stride,
 	                    (unsigned)(parameter_buffer ? parameter_buffer->name : 0u),
 	                    (unsigned)(ctx->state.program_name));
-	mglMultiDrawElementsIndirect(ctx, mode, type, indirect, effective_drawcount, stride);
+	mglMultiDrawElementsIndirectCountDispatch(ctx, mode, type, indirect, effective_drawcount, stride);
 }
 
 void mglNormalP3ui(GLMContext ctx, GLenum type, GLuint coords)

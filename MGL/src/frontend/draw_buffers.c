@@ -2871,6 +2871,16 @@ static void mglExpandIndirectViaCore(GLMContext ctx, GLenum mode, GLenum type,
         indexed ? (GLsizeiptr)sizeof(DrawElementsIndirectCommand)
                 : (GLsizeiptr)sizeof(DrawArraysIndirectCommand);
     const GLsizeiptr commandStride = stride ? (GLsizeiptr)stride : commandSize;
+    if (buf->gpu_write_target && !buf->cpu_shadow_pending &&
+        mglRenderBufferHandle(buf)) {
+        const intptr_t base_off = (intptr_t)indirect;
+        if (base_off >= 0 && commandStride > 0 && commandSize > 0) {
+            const size_t span = (size_t)((GLsizeiptr)(drawcount - 1) * commandStride + commandSize);
+            mglFlushCommandBuffer(ctx);
+            mglRendererFlush(ctx, true);
+            mglRendererReadBackBuffer(ctx, buf, (size_t)base_off, span);
+        }
+    }
     const uint8_t *base =
         (const uint8_t *)buf->data.buffer_data + (intptr_t)indirect;
     Buffer *elementBuffer =
@@ -3200,9 +3210,21 @@ static int mglExpandCullIndirect(GLMContext ctx, GLenum mode, GLenum type,
     buf = (ctx->state.buffers[_DRAW_INDIRECT_BUFFER]);
     if (!buf || !buf->data.buffer_data)
         return 0;
+    if (drawcount <= 0)
+        return 1;
     commandSize = arrays ? (GLsizeiptr)sizeof(DrawArraysIndirectCommand)
                          : (GLsizeiptr)sizeof(DrawElementsIndirectCommand);
     commandStride = stride ? (GLsizeiptr)stride : commandSize;
+    if (buf->gpu_write_target && !buf->cpu_shadow_pending &&
+        mglRenderBufferHandle(buf)) {
+        const intptr_t base_off = (intptr_t)indirect;
+        if (base_off >= 0 && commandStride > 0 && commandSize > 0) {
+            const size_t span = (size_t)((GLsizeiptr)(drawcount - 1) * commandStride + commandSize);
+            mglFlushCommandBuffer(ctx);
+            mglRendererFlush(ctx, true);
+            mglRendererReadBackBuffer(ctx, buf, (size_t)base_off, span);
+        }
+    }
     base = (const uint8_t *)buf->data.buffer_data + (intptr_t)indirect;
     for (i = 0; i < drawcount; i++) {
         const uint8_t *raw = base + (GLsizeiptr)i * commandStride;
@@ -3593,7 +3615,7 @@ void mglMultiDrawElementsBaseVertex(GLMContext ctx, GLenum mode, const GLsizei *
     }
 }
 
-void mglMultiDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirect, GLsizei drawcount, GLsizei stride)
+static void mglMultiDrawArraysIndirectImpl(GLMContext ctx, GLenum mode, const void *indirect, GLsizei drawcount, GLsizei stride, bool allow_zero_drawcount)
 {
     mglTraceLogExternal("MULTI_DRAW_ARRAYS_INDIRECT_FRONTEND_ENTRY mode=0x%x indirect=%p drawcount=%d stride=%d program=%u",
                         (unsigned)mode, indirect, (int)drawcount, (int)stride, (unsigned)mglTraceDrawProgram(ctx));
@@ -3611,8 +3633,9 @@ void mglMultiDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirec
         ERROR_RETURN(GL_INVALID_VALUE);
         return;
     }
-    /* GL 4.6 §10.4: INVALID_VALUE if drawcount is not positive. */
-    if (drawcount == 0) {
+    /* GL 4.6 §10.4: INVALID_VALUE if drawcount is not positive (except
+     * *IndirectCount where a GPU-read count of 0 is a valid no-op). */
+    if (drawcount == 0 && !allow_zero_drawcount) {
         mglTraceLogExternal("MULTI_DRAW_ARRAYS_INDIRECT_FRONTEND_SKIP reason=zero_drawcount program=%u",
                             (unsigned)mglTraceDrawProgram(ctx));
         ERROR_RETURN(GL_INVALID_VALUE);
@@ -3656,6 +3679,10 @@ void mglMultiDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirec
         return;
     }
 
+    if (drawcount == 0) {
+        return;
+    }
+
     if (mglExpandCullIndirect(ctx, mode, 0, indirect, drawcount, stride,
                                     1))
         return;
@@ -3665,7 +3692,17 @@ void mglMultiDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirec
     mglExpandIndirectViaCore(ctx, mode, 0, indirect, drawcount, stride, false);
 }
 
-void mglMultiDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, const void *indirect, GLsizei drawcount, GLsizei stride)
+void mglMultiDrawArraysIndirect(GLMContext ctx, GLenum mode, const void *indirect, GLsizei drawcount, GLsizei stride)
+{
+    mglMultiDrawArraysIndirectImpl(ctx, mode, indirect, drawcount, stride, false);
+}
+
+void mglMultiDrawArraysIndirectCountDispatch(GLMContext ctx, GLenum mode, const void *indirect, GLsizei drawcount, GLsizei stride)
+{
+    mglMultiDrawArraysIndirectImpl(ctx, mode, indirect, drawcount, stride, true);
+}
+
+static void mglMultiDrawElementsIndirectImpl(GLMContext ctx, GLenum mode, GLenum type, const void *indirect, GLsizei drawcount, GLsizei stride, bool allow_zero_drawcount)
 {
     mglTraceLogExternal("MULTI_DRAW_ELEMENTS_INDIRECT_FRONTEND_ENTRY mode=0x%x type=0x%x indirect=%p drawcount=%d stride=%d program=%u",
                         (unsigned)mode, (unsigned)type, indirect, (int)drawcount, (int)stride, (unsigned)mglTraceDrawProgram(ctx));
@@ -3683,8 +3720,9 @@ void mglMultiDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, cons
         ERROR_RETURN(GL_INVALID_VALUE);
         return;
     }
-    /* GL 4.6 §10.4: INVALID_VALUE if drawcount is not positive. */
-    if (drawcount == 0) {
+    /* GL 4.6 §10.4: INVALID_VALUE if drawcount is not positive (except
+     * *IndirectCount where a GPU-read count of 0 is a valid no-op). */
+    if (drawcount == 0 && !allow_zero_drawcount) {
         mglTraceLogExternal("MULTI_DRAW_ELEMENTS_INDIRECT_FRONTEND_SKIP reason=zero_drawcount program=%u",
                             (unsigned)mglTraceDrawProgram(ctx));
         ERROR_RETURN(GL_INVALID_VALUE);
@@ -3741,6 +3779,10 @@ void mglMultiDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, cons
         return;
     }
 
+    if (drawcount == 0) {
+        return;
+    }
+
     if (mglExpandCullIndirect(ctx, mode, type, indirect, drawcount,
                                     stride, 0))
         return;
@@ -3748,4 +3790,14 @@ void mglMultiDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, cons
         return;
     }
     mglExpandIndirectViaCore(ctx, mode, type, indirect, drawcount, stride, true);
+}
+
+void mglMultiDrawElementsIndirect(GLMContext ctx, GLenum mode, GLenum type, const void *indirect, GLsizei drawcount, GLsizei stride)
+{
+    mglMultiDrawElementsIndirectImpl(ctx, mode, type, indirect, drawcount, stride, false);
+}
+
+void mglMultiDrawElementsIndirectCountDispatch(GLMContext ctx, GLenum mode, GLenum type, const void *indirect, GLsizei drawcount, GLsizei stride)
+{
+    mglMultiDrawElementsIndirectImpl(ctx, mode, type, indirect, drawcount, stride, true);
 }

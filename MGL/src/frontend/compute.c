@@ -201,27 +201,29 @@ void mglDispatchComputeIndirect(GLMContext ctx, GLintptr indirect)
         }
     }
 
-    if (!mglReadDispatchIndirectGroups(buf, indirect, groups))
-    {
-        ERROR_RETURN(GL_INVALID_OPERATION);
-        return;
-    }
+    if (!buf->gpu_write_target) {
+        if (!mglReadDispatchIndirectGroups(buf, indirect, groups))
+        {
+            ERROR_RETURN(GL_INVALID_OPERATION);
+            return;
+        }
 
-    if (!mglFeValidateDispatchSize(
-            ctx->fe_state,
-            groups[0], groups[1], groups[2],
-            (ctx->state.var).max_compute_work_group_count[0] > 0
-                ? (uint32_t)(ctx->state.var).max_compute_work_group_count[0] : UINT32_MAX,
-            (ctx->state.var).max_compute_work_group_count[1] > 0
-                ? (uint32_t)(ctx->state.var).max_compute_work_group_count[1] : UINT32_MAX,
-            (ctx->state.var).max_compute_work_group_count[2] > 0
-                ? (uint32_t)(ctx->state.var).max_compute_work_group_count[2] : UINT32_MAX,
-            mglComputeFeErrorSink, ctx))
-    {
-        return;
-    }
+        if (!mglFeValidateDispatchSize(
+                ctx->fe_state,
+                groups[0], groups[1], groups[2],
+                (ctx->state.var).max_compute_work_group_count[0] > 0
+                    ? (uint32_t)(ctx->state.var).max_compute_work_group_count[0] : UINT32_MAX,
+                (ctx->state.var).max_compute_work_group_count[1] > 0
+                    ? (uint32_t)(ctx->state.var).max_compute_work_group_count[1] : UINT32_MAX,
+                (ctx->state.var).max_compute_work_group_count[2] > 0
+                    ? (uint32_t)(ctx->state.var).max_compute_work_group_count[2] : UINT32_MAX,
+                mglComputeFeErrorSink, ctx))
+        {
+            return;
+        }
 
-    mglComputeRecordQueryInvocations(ctx, cs_prog, groups[0], groups[1], groups[2]);
+        mglComputeRecordQueryInvocations(ctx, cs_prog, groups[0], groups[1], groups[2]);
+    }
 
     if (ctx->fe_recorder && ctx->fe_state) {
         uint32_t rid = mglRenderBufferEnsureResourceId(buf);

@@ -426,7 +426,11 @@ void mglTextureBufferRangeImpl(GLMContext ctx, GLuint texture, GLenum internalfo
             mglRendererDeleteMetalObject(ctx, mglRenderTextureHandle(tex));
         }
 
-        tex->texture_buffer = NULL;
+        if (tex->texture_buffer)
+        {
+            mglReleaseBufferReference(ctx, tex->texture_buffer);
+            tex->texture_buffer = NULL;
+        }
         tex->texture_buffer_offset = 0;
         tex->texture_buffer_size = 0;
         tex->texture_buffer_whole = GL_FALSE;
@@ -505,6 +509,11 @@ void mglTextureBufferRangeImpl(GLMContext ctx, GLuint texture, GLenum internalfo
         mglRenderTextureForgetHandle(tex);
     }
 
+    mglRetainBufferReference(buf);
+    if (tex->texture_buffer)
+    {
+        mglReleaseBufferReference(ctx, tex->texture_buffer);
+    }
     tex->texture_buffer = buf;
     tex->texture_buffer_offset = offset;
     tex->texture_buffer_size = attach_size;

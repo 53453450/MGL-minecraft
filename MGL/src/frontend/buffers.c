@@ -415,6 +415,12 @@ void mglReleaseBufferStorage(Buffer *buf)
     buf->sparse_page_count = 0u;
 }
 
+void mglRetainBufferReference(Buffer *buf)
+{
+    if (!buf) return;
+    buf->refcount++;
+}
+
 void mglReleaseBufferReference(GLMContext ctx, Buffer *buf)
 {
     if (!buf) return;
