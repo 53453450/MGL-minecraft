@@ -257,6 +257,10 @@ int mglRenderMapBufferStorage(Buffer* buffer,
      * in-flight vertex fetch on MC.  Mark dirty so SnapshotSharedDirtyBuffer
      * CoW's a fresh Metal buffer on the next encode. */
     const bool writes = mglBufferAccessIsWritable(access);
+    if (writes && metalBuffer && (!cpuBase || metalBase == cpuBase) &&
+        safeLength > 0) {
+        mglRenderInvalidateIndexRangeCacheForMtlBuffer(metalBuffer);
+    }
     if (writes && cpuBase && metalBase && metalBase != cpuBase &&
         safeLength > 0) {
         mglBufferSetDirtyBitsOf(buffer, DIRTY_BUFFER_DATA);
@@ -1411,6 +1415,9 @@ int mglRenderSnapshotSharedDirtyBuffer(Buffer* buffer,
         current->storageMode() != MTL::StorageModeShared || !cpuData ||
         mglBufferStorageIsClient(buffer->storage_flags) ||
         cpuData == current->contents()) {
+        if (current) {
+            mglRenderInvalidateIndexRangeCacheForMtlBuffer(current);
+        }
         return 0;
     }
 
@@ -1508,6 +1515,7 @@ int mglRenderSnapshotSharedDirtyBuffer(Buffer* buffer,
         }
     }
 
+    mglRenderInvalidateIndexRangeCacheForMtlBuffer(snapshot.buffer);
     mgl::installBufferCowSnapshot(buffer, snapshot);
     mglRenderNoteBufferEncoded(buffer);
     mglRecordBufferCowSnapshot(cowBytes);
@@ -1550,6 +1558,7 @@ int mglRenderSnapshotSharedBufferRange(Buffer* buffer,
     if (current->storageMode() != MTL::StorageModeShared || !cpuData ||
         mglBufferStorageIsClient(buffer->storage_flags) ||
         cpuData == current->contents()) {
+        mglRenderInvalidateIndexRangeCacheForMtlBuffer(current);
         return 0;
     }
 
@@ -1572,6 +1581,7 @@ int mglRenderSnapshotSharedBufferRange(Buffer* buffer,
     memcpy(snapshot.buffer->contents(), current->contents(), metalLength);
     memcpy(static_cast<uint8_t*>(snapshot.buffer->contents()) + offset,
            cpuData + offset, length);
+    mglRenderInvalidateIndexRangeCacheForMtlBuffer(snapshot.buffer);
     mgl::installBufferCowSnapshot(buffer, snapshot);
     mglRenderNoteBufferEncoded(buffer);
     mglRecordBufferCowSnapshot(metalLength);
@@ -1752,6 +1762,7 @@ int mglRenderUpdateDirtyBuffer(Buffer* buffer,
         }
         (void)modifyOffset;
         (void)modifyLength;
+        mglRenderInvalidateIndexRangeCacheForMtlBuffer(metalBuffer);
         mglBufferAssignDirtyBitsOf(buffer, DIRTY_BUFFER_DATA);
     } else {
         size_t modifyLength = metalLength;

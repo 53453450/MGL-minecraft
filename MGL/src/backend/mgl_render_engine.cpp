@@ -463,10 +463,27 @@ struct EngineProvokingLastIboCache {
     std::mutex mutex;
     std::list<Entry> entries;
     std::unordered_map<Key, std::list<Entry>::iterator, KeyHash> index;
+    std::unordered_map<const void*, std::vector<Key>> by_buf;
     uint64_t total_bytes = 0u;
     Key last_key{};
     MTL::Buffer* last_rotated = nullptr;
     bool has_last = false;
+
+    void removeFromByBufLocked(const Key& key) {
+        auto bit = by_buf.find(key.ibo_mtl);
+        if (bit == by_buf.end()) return;
+        auto& keys = bit->second;
+        for (size_t i = 0u; i < keys.size(); ++i) {
+            if (keys[i] == key) {
+                keys[i] = keys.back();
+                keys.pop_back();
+                break;
+            }
+        }
+        if (keys.empty()) {
+            by_buf.erase(bit);
+        }
+    }
 
     static void releaseOrRecycle(MTL::Buffer* buf, bool from_pool) {
         if (!buf) return;
@@ -481,8 +498,14 @@ struct EngineProvokingLastIboCache {
         std::vector<std::pair<MTL::Buffer*, bool>> retired;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            for (auto it = entries.begin(); it != entries.end(); ) {
-                if (it->key.ibo_mtl == ibo_mtl) {
+            auto bit = by_buf.find(ibo_mtl);
+            if (bit == by_buf.end()) {
+                return;
+            }
+            for (const Key& k : bit->second) {
+                auto mit = index.find(k);
+                if (mit != index.end()) {
+                    auto it = mit->second;
                     if (has_last && it->key == last_key) {
                         has_last = false;
                         last_rotated = nullptr;
@@ -491,12 +514,11 @@ struct EngineProvokingLastIboCache {
                         retired.emplace_back(it->rotated, it->from_pool);
                     }
                     total_bytes -= std::min(total_bytes, it->alloc_bytes);
-                    index.erase(it->key);
-                    it = entries.erase(it);
-                } else {
-                    ++it;
+                    entries.erase(it);
+                    index.erase(mit);
                 }
             }
+            by_buf.erase(bit);
             if (has_last && last_key.ibo_mtl == ibo_mtl) {
                 has_last = false;
                 last_rotated = nullptr;
@@ -513,6 +535,7 @@ struct EngineProvokingLastIboCache {
             if (e.rotated) e.rotated->release();
         }
         index.clear();
+        by_buf.clear();
         entries.clear();
         total_bytes = 0u;
         has_last = false;
@@ -651,11 +674,13 @@ struct EngineProvokingLastIboCache {
                         evicted.emplace_back(back.rotated, back.from_pool);
                     }
                     total_bytes -= std::min(total_bytes, back.alloc_bytes);
+                    removeFromByBufLocked(back.key);
                     index.erase(back.key);
                     entries.pop_back();
                 }
                 entries.push_front(Entry{want, rotated, alloc_bytes, from_pool});
                 index.emplace(want, entries.begin());
+                by_buf[want.ibo_mtl].push_back(want);
                 total_bytes += alloc_bytes;
                 last_key = want;
                 last_rotated = rotated;

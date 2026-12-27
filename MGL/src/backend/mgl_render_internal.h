@@ -36,6 +36,7 @@ extern "C" void mglMetalCountRelease(int kind);
 extern "C" void mglMetalCountCreate(int kind);
 extern "C" void mglRecordBufferCowSnapshot(uint64_t bytes);
 extern "C" void mglBindlessHeapCacheShutdown(void);
+extern "C" void mglRenderInvalidateIndexRangeCacheForMtlBuffer(const void* mtl_buf);
 
 /* Types shared by the render translation units. Include after mgl_metal.h,
  * mgl_renderer_backend.h, and glm_context_fwd.h. Not for C translation units. */
@@ -600,6 +601,7 @@ inline BufferCowSnapshot takeBufferCowSnapshot(MTL::Device* device,
                 completed < slot.lastUseGeneration) {
                 continue;
             }
+            mglRenderInvalidateIndexRangeCacheForMtlBuffer(slot.buffer);
             return {slot.buffer, true};
         }
     }

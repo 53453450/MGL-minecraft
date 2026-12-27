@@ -4178,6 +4178,179 @@ static int test_r8_swizzle_bake_and_subimage_updates(void)
     }
     return rc;
 }
+
+static int test_provoking_last_cow_ibo_reuse_no_stale_cache(void)
+{
+    static const char *vs_src =
+        "#version 330 core\n"
+        "layout(location = 0) in vec2 aPos;\n"
+        "layout(location = 1) in vec4 aColor;\n"
+        "flat out vec4 vColor;\n"
+        "void main() {\n"
+        "    vColor = aColor;\n"
+        "    gl_Position = vec4(aPos, 0.0, 1.0);\n"
+        "}\n";
+    static const char *fs_src =
+        "#version 330 core\n"
+        "flat in vec4 vColor;\n"
+        "out vec4 oColor;\n"
+        "void main() {\n"
+        "    oColor = vColor;\n"
+        "}\n";
+
+    GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_src);
+    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_src);
+    if (!vs || !fs) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        return 1;
+    }
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, vs);
+    glAttachShader(prog, fs);
+    glLinkProgram(prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint ok = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[1024];
+        glGetProgramInfoLog(prog, sizeof(log), NULL, log);
+        fprintf(stderr, "FAIL: provoking_last_cow_ibo link: %s\n", log);
+        glDeleteProgram(prog);
+        return 1;
+    }
+
+    GLint prev_fbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+
+    GLuint tex = 0, fbo = 0, vao = 0, vbo = 0, ibo = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 32, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        fprintf(stderr, "FAIL: provoking_last_cow_ibo FBO incomplete\n");
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+        glDeleteFramebuffers(1, &fbo);
+        glDeleteTextures(1, &tex);
+        glDeleteProgram(prog);
+        return 1;
+    }
+
+    /* Indices 0..2 cover the viewport with provoking (last) vertex 2 = RED.
+     * Indices 3..5 cover the viewport with provoking (last) vertex 5 = GREEN. */
+    const float verts[] = {
+        /* x,    y,    r,    g,    b,    a */
+        -1.0f, -1.0f, 0.0f, 0.0f, 1.0f, 1.0f,
+         3.0f, -1.0f, 0.0f, 0.0f, 1.0f, 1.0f,
+        -1.0f,  3.0f, 1.0f, 0.0f, 0.0f, 1.0f,
+        -1.0f, -1.0f, 0.0f, 0.0f, 1.0f, 1.0f,
+         3.0f, -1.0f, 0.0f, 0.0f, 1.0f, 1.0f,
+        -1.0f,  3.0f, 0.0f, 1.0f, 0.0f, 1.0f,
+    };
+    uint8_t init_ibo[4096];
+    memset(init_ibo, 0, sizeof(init_ibo));
+    const uint16_t idx_red[3] = {0, 1, 2};
+    const uint16_t idx_green[3] = {3, 4, 5};
+
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void *)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (const void *)(2 * sizeof(float)));
+
+    glGenBuffers(1, &ibo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)sizeof(init_ibo), init_ibo, GL_DYNAMIC_DRAW);
+
+    glUseProgram(prog);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+
+    int rc = 0;
+    /* Phase A: alternating subdata updates across frames (forces BufferCowPool reuse). */
+    glViewport(0, 0, 32, 32);
+    for (int iter = 0; iter < 20; ++iter) {
+        const int want_green = (iter & 1);
+        glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(idx_red),
+                        want_green ? idx_green : idx_red);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, (const void *)0);
+        glFinish();
+
+        uint8_t px[4] = {0};
+        glReadPixels(16, 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (want_green) {
+            if (px[1] < 245 || px[0] > 10) {
+                fprintf(stderr, "FAIL: provoking_last_cow_ibo iter=%d expected GREEN got (%u,%u,%u,%u)\n",
+                        iter, px[0], px[1], px[2], px[3]);
+                rc = 1;
+                break;
+            }
+        } else {
+            if (px[0] < 245 || px[1] > 10) {
+                fprintf(stderr, "FAIL: provoking_last_cow_ibo iter=%d expected RED got (%u,%u,%u,%u)\n",
+                        iter, px[0], px[1], px[2], px[3]);
+                rc = 1;
+                break;
+            }
+        }
+    }
+
+    /* Phase B: two back-to-back draws in the same CB with CoW slot rotation. */
+    if (rc == 0) {
+        for (int iter = 0; iter < 12; ++iter) {
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+
+            glViewport(0, 0, 16, 32);
+            glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(idx_red), idx_red);
+            glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, (const void *)0);
+
+            glViewport(16, 0, 16, 32);
+            glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(idx_green), idx_green);
+            glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, (const void *)0);
+            glFinish();
+
+            uint8_t px_l[4] = {0}, px_r[4] = {0};
+            glReadPixels(8, 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px_l);
+            glReadPixels(24, 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px_r);
+            if (px_l[0] < 245 || px_l[1] > 10 || px_r[0] > 10 || px_r[1] < 245) {
+                fprintf(stderr,
+                        "FAIL: provoking_last_cow_ibo same-CB iter=%d left=(%u,%u,%u) right=(%u,%u,%u)\n",
+                        iter, px_l[0], px_l[1], px_l[2], px_r[0], px_r[1], px_r[2]);
+                rc = 1;
+                break;
+            }
+        }
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+    glDeleteVertexArrays(1, &vao);
+    glDeleteBuffers(1, &vbo);
+    glDeleteBuffers(1, &ibo);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &tex);
+    glDeleteProgram(prog);
+    if (rc == 0) {
+        printf("  [PASS] provoking_last_cow_ibo_reuse_no_stale_cache\n");
+    }
+    return rc;
+}
+
 int main(void)
 {
     setenv("MGL_PERF_SUMMARY", "1", 0);
@@ -4353,6 +4526,9 @@ int main(void)
         return 1;
     }
     if (test_r8_swizzle_bake_and_subimage_updates() != 0) {
+        return 1;
+    }
+    if (test_provoking_last_cow_ibo_reuse_no_stale_cache() != 0) {
         return 1;
     }
 

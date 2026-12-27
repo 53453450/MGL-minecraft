@@ -910,6 +910,9 @@ struct MGLExecutor {
         if (!buf) return;
         BufferGpuState& st = touchBufferState(buf);
         st.whole_write_cb_gen = active_cb_gen;
+        if (hooks.invalidate_index_range) {
+            hooks.invalidate_index_range(hooks.user, buf);
+        }
     }
 
     void noteBufferGpuWholeRead(const void* buf) {
