@@ -67,6 +67,13 @@ uint32_t mglRenderGLTypeElementByteSize(uint64_t gl_type);
 #define MGL_BP_FLAG_STRUCT_PACKED     0x02u  /* plain uniform struct packing path */
 #define MGL_BP_FLAG_UBO_ARRAY_TABLE   0x08u  /* res->ubo_array_bindings != NULL; read live */
 
+enum {
+    MGL_BP_BUILTIN_NONE        = 0u,
+    MGL_BP_BUILTIN_DEPTH_RANGE = 1u,
+    MGL_BP_BUILTIN_POINT       = 2u,
+    MGL_BP_BUILTIN_CLIP_PLANE  = 3u,
+};
+
 /* ------------------------------------------------------------------ */
 /* Struct member metadata (only populated when MGL_BP_FLAG_STRUCT_PACKED) */
 /* ------------------------------------------------------------------ */
@@ -78,6 +85,8 @@ typedef struct MGLBufferPlanStructMember {
     GLuint member_src_stride;        /* tightly-packed upload element size   */
     GLint  member_loc;              /* base_loc + member_loc_off            */
     GLboolean is_array_member;       /* member->size > 1                     */
+    uint8_t builtin_state_kind;      /* MGL_BP_BUILTIN_*                     */
+    uint8_t builtin_state_index;     /* member ordinal (0 for clip planes)   */
 } MGLBufferPlanStructMember;
 
 /* ------------------------------------------------------------------ */
@@ -89,6 +98,7 @@ typedef struct MGLBufferPlanEntry {
     uint16_t resource_index;          /* index in shader_resources_list[stage][type].list */
     uint16_t element_count;           /* mglStageBufferResourceElementCount */
     uint16_t struct_member_count;     /* 0 unless MGL_BP_FLAG_STRUCT_PACKED */
+    uint8_t  builtin_state_mask;      /* bitmask of MGL_BP_BUILTIN_* present */
     uint32_t flags;                   /* MGL_BP_FLAG_* bitmask */
     uint32_t required_size;           /* getProgramBindingRequiredSize */
     uint32_t metal_binding_base;      /* mglMetalResourceSlot == res->binding */

@@ -425,6 +425,9 @@ typedef struct GLMContextRec_t {
     void    *fe_synced_res_prog;
     void    *fe_synced_res_pipe;
     uint64_t fe_synced_res_gen;
+    uint8_t  fe_res_builtin_mask;
+    uint64_t builtin_uniform_state_epoch;
+    uint64_t fe_synced_res_builtin_epoch;
     uint64_t fe_synced_res_uni_epoch;
     uint64_t fe_synced_res_commit_epoch;
     uint32_t fe_synced_res_rt_epoch;
@@ -458,6 +461,7 @@ typedef struct GLMContextRec_t {
     struct {
         uint64_t commit_epoch;
         uint64_t uniform_epoch;
+        uint64_t builtin_epoch;
         uint32_t runtime_epoch;
         GLuint   prog_name;
         uint32_t key;

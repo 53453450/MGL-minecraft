@@ -207,6 +207,41 @@ static MGLIRType *per_vertex_type(Sema *s)
     return st;
 }
 
+/* GLSL §7.4 built-in uniform struct types. */
+static MGLIRType *depth_range_params_type(void)
+{
+    MGLIRType *members[3] = {
+        mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+        mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+        mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+    };
+    const char *names[3] = { "near", "far", "diff" };
+    return mglIRTypeStruct(members, names, 3, "gl_DepthRangeParameters");
+}
+
+static MGLIRType *point_params_type(void)
+{
+    MGLIRType *members[7] = {
+        mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+        mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+        mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+        mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+        mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+        mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+        mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+    };
+    const char *names[7] = {
+        "size",
+        "sizeMin",
+        "sizeMax",
+        "fadeThresholdSize",
+        "distanceConstantAttenuation",
+        "distanceLinearAttenuation",
+        "distanceQuadraticAttenuation",
+    };
+    return mglIRTypeStruct(members, names, 7, "gl_PointParameters");
+}
+
 /* M3: runtime-sized gl_in[]/gl_out[] interface array of gl_PerVertex. */
 static MGLIRType *gl_in_out_array(Sema *s)
 {
@@ -263,9 +298,12 @@ typedef struct Sym {
      * has no `ir` of its own (the block's members are flattened into
      * separate module symbols). */
     int anon_block_member;
+    uint8_t builtin_state_kind; /* 1=gl_DepthRange, 2=gl_Point, 3=gl_ClipPlane */
     struct Sym *next;        /* scope chain link */
     struct Sym *next_all;    /* global teardown chain link */
 } Sym;
+
+static void emit_builtin_state_uniform(Sema *s, Sym *sym);
 
 static const MGLExpr *peel_lvalue_base(const MGLExpr *e)
 {
@@ -4413,6 +4451,9 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
     }
     case MGL_EXPR_VAR_REF: {
         Sym *sym = symtab_lookup(tab, e->u.var_ref.name);
+        if (sym && sym->builtin_state_kind && !sym->ir) {
+            emit_builtin_state_uniform(s, sym);
+        }
         if (sym && sym->ir) {
             sym->ir->statically_used = 1;
         }
@@ -4607,6 +4648,7 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                 return scratch_type(s, mglIRTypeScalar(MGLIR_SCALAR_INT));
             }
             if (strcmp(e->u.var_ref.name, "gl_MaxClipDistances") == 0 ||
+                strcmp(e->u.var_ref.name, "gl_MaxClipPlanes") == 0 ||
                 strcmp(e->u.var_ref.name, "gl_MaxCullDistances") == 0 ||
                 strcmp(e->u.var_ref.name,
                        "gl_MaxCombinedClipAndCullDistances") == 0) {
@@ -5705,12 +5747,14 @@ static MGLIRType *check_expr(Sema *s, SymTab *tab, const MGLExpr *e)
                     int in_only = sym_is_global_input(ls);
                     if ((ls->qualifiers & (MGL_AST_Q_READONLY |
                                            MGL_AST_Q_CONST)) ||
-                        in_only) {
+                        in_only || ls->builtin_state_kind != 0u) {
                         sema_error(s, e->line,
                                    "cannot write to %s variable '%s'",
                                    (ls->qualifiers & MGL_AST_Q_CONST)
                                        ? "const"
-                                       : in_only ? "in" : "readonly",
+                                       : in_only ? "in"
+                                       : (ls->builtin_state_kind != 0u)
+                                           ? "uniform" : "readonly",
                                    ln);
                         return NULL;
                     }
@@ -6527,8 +6571,14 @@ static void analyze_variable(Sema *s, SymTab *tab, const MGLDecl *d, int global)
     }
     if (d->name)
         check_user_ident(s, d->line, d->name, global ? 1 : 0);
-    if (d->type && d->type->base == MGL_AST_TYPE_STRUCT && d->type->name)
-        check_user_ident(s, d->line, d->type->name, global ? 1 : 0);
+    if (d->type && d->type->base == MGL_AST_TYPE_STRUCT && d->type->name) {
+        const int is_builtin_param_struct =
+            (strcmp(d->type->name, "gl_DepthRangeParameters") == 0 ||
+             strcmp(d->type->name, "gl_PointParameters") == 0) &&
+            d->struct_member_count == 0;
+        if (!is_builtin_param_struct)
+            check_user_ident(s, d->line, d->type->name, global ? 1 : 0);
+    }
     if (d->is_block && d->type && d->type->base != MGL_AST_TYPE_STRUCT) {
         sema_error(s, d->line,
                    "illegal use of reserved identifier as interface block name");
@@ -7912,6 +7962,53 @@ static void sema_mark_unreferenced_samplers(const MGLTranslationUnit *tu,
     free((void *)w.work);
 }
 
+static void emit_builtin_state_uniform(Sema *s, Sym *sym)
+{
+    if (!s || !s->module || !sym || sym->ir || !sym->name || !sym->type) {
+        return;
+    }
+    MGLIRSymbol *isym = (MGLIRSymbol *)calloc(1, sizeof(*isym));
+    if (!isym) {
+        return;
+    }
+    isym->name = strdup(sym->name);
+    isym->type = ir_type_clone(sym->type);
+    if (!isym->name || !isym->type) {
+        free(isym->name);
+        if (isym->type) mglIRTypeDestroy(isym->type);
+        free(isym);
+        return;
+    }
+    isym->qualifiers = MGL_AST_Q_UNIFORM;
+    isym->binding = UINT32_MAX;
+    isym->location = UINT32_MAX;
+    isym->index = UINT32_MAX;
+    isym->stream = -1;
+    isym->xfb_buffer = -1;
+    isym->xfb_offset = -1;
+    isym->xfb_stride = -1;
+    isym->statically_used = 1;
+    if (isym->type->kind == MGLIR_TYPE_STRUCT) {
+        MGLDecl dummy;
+        memset(&dummy, 0, sizeof(dummy));
+        dummy.qualifiers = MGL_AST_Q_UNIFORM;
+        dummy.layout = MGL_AST_LAYOUT_STD140;
+        layout_block(s, &dummy, isym->type);
+    }
+    MGLIRSymbol **ns = (MGLIRSymbol **)realloc(
+        s->module->symbols,
+        (s->module->symbol_count + 1u) * sizeof(MGLIRSymbol *));
+    if (!ns) {
+        free(isym->name);
+        mglIRTypeDestroy(isym->type);
+        free(isym);
+        return;
+    }
+    s->module->symbols = ns;
+    s->module->symbols[s->module->symbol_count++] = isym;
+    sym->ir = isym;
+}
+
 int mglGLSLSemanticCheck(const MGLTranslationUnit *tu, int stage,
                          MGLIRModule *module,
                          MGLSemaError **errors, uint32_t *error_count)
@@ -8018,6 +8115,91 @@ int mglGLSLSemanticCheck(const MGLTranslationUnit *tu, int stage,
                     free(sym->name);
                     free(sym);
                     sym = NULL;
+                }
+            }
+        }
+    }
+
+    /* Seed GLSL §7.4 built-in state uniform types and lazy symbols.
+     * `sym->ir` stays NULL until referenced, so shaders that do not touch
+     * these built-ins emit zero extra symbols into MGLIRModule. */
+    {
+        Sym *dr_struct = symtab_lookup(&tab, "gl_DepthRangeParameters");
+        if (!dr_struct) {
+            MGLIRType *dr_t = depth_range_params_type();
+            if (dr_t) {
+                dr_struct = sym_new("gl_DepthRangeParameters");
+                if (dr_struct) {
+                    dr_struct->kind = SYM_STRUCT;
+                    dr_struct->type = dr_t;
+                    dr_struct->type_owned = 1;
+                    symtab_insert(&tab, dr_struct);
+                } else {
+                    mglIRTypeDestroy(dr_t);
+                }
+            }
+        }
+        Sym *pt_struct = symtab_lookup(&tab, "gl_PointParameters");
+        if (!pt_struct) {
+            MGLIRType *pt_t = point_params_type();
+            if (pt_t) {
+                pt_struct = sym_new("gl_PointParameters");
+                if (pt_struct) {
+                    pt_struct->kind = SYM_STRUCT;
+                    pt_struct->type = pt_t;
+                    pt_struct->type_owned = 1;
+                    symtab_insert(&tab, pt_struct);
+                } else {
+                    mglIRTypeDestroy(pt_t);
+                }
+            }
+        }
+        if (dr_struct && dr_struct->type && !symtab_lookup(&tab, "gl_DepthRange")) {
+            MGLIRType *vt = ir_type_clone(dr_struct->type);
+            if (vt) {
+                Sym *vs = sym_new("gl_DepthRange");
+                if (vs) {
+                    vs->kind = SYM_VARIABLE;
+                    vs->qualifiers = MGL_AST_Q_UNIFORM;
+                    vs->type = vt;
+                    vs->type_owned = 1;
+                    vs->builtin_state_kind = 1u;
+                    symtab_insert(&tab, vs);
+                } else {
+                    mglIRTypeDestroy(vt);
+                }
+            }
+        }
+        if (pt_struct && pt_struct->type && !symtab_lookup(&tab, "gl_Point")) {
+            MGLIRType *vt = ir_type_clone(pt_struct->type);
+            if (vt) {
+                Sym *vs = sym_new("gl_Point");
+                if (vs) {
+                    vs->kind = SYM_VARIABLE;
+                    vs->qualifiers = MGL_AST_Q_UNIFORM;
+                    vs->type = vt;
+                    vs->type_owned = 1;
+                    vs->builtin_state_kind = 2u;
+                    symtab_insert(&tab, vs);
+                } else {
+                    mglIRTypeDestroy(vt);
+                }
+            }
+        }
+        if (!symtab_lookup(&tab, "gl_ClipPlane")) {
+            MGLIRType *vt = mglIRTypeArray(
+                mglIRTypeVector(MGLIR_SCALAR_FLOAT, 4), 8);
+            if (vt) {
+                Sym *vs = sym_new("gl_ClipPlane");
+                if (vs) {
+                    vs->kind = SYM_VARIABLE;
+                    vs->qualifiers = MGL_AST_Q_UNIFORM;
+                    vs->type = vt;
+                    vs->type_owned = 1;
+                    vs->builtin_state_kind = 3u;
+                    symtab_insert(&tab, vs);
+                } else {
+                    mglIRTypeDestroy(vt);
                 }
             }
         }

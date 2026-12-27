@@ -1449,6 +1449,8 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
              ctx->fe_synced_res_gen == cur_res_gen &&
              ctx->fe_synced_res_uni_epoch == cur_uni_epoch &&
              ctx->fe_synced_res_rt_epoch == cur_rt_epoch &&
+             (!ctx->fe_res_builtin_mask ||
+              ctx->fe_synced_res_builtin_epoch == ctx->builtin_uniform_state_epoch) &&
              (!ctx->fe_res_uses_arena ||
               ctx->fe_synced_res_commit_epoch == cur_commit_epoch));
         if (!resources_unchanged) {
@@ -1466,6 +1468,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         bool used_reflected_tex = false;
         bool used_reflected_buf = false;
         bool res_uses_arena = false;
+        uint8_t res_builtin_mask = 0u;
         bool res_has_sparse = false;
         bool res_has_coherent_mapped = false;
         for (uint32_t si = 0u; si < 6u; si++) {
@@ -1710,9 +1713,12 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                         res_uses_arena = true;
                         const uint32_t struct_size = ent->struct_size;
                         if (struct_size == 0u || !ent->struct_members) continue;
+                        res_builtin_mask |= ent->builtin_state_mask;
                         const uint64_t cur_commit_epoch = mglRenderCommitEpoch();
                         const uint32_t cur_rt_epoch = mglRenderRuntimeEpoch();
                         const uint64_t cur_uni_epoch = sp_prog->plain_uniform_mutation_epoch;
+                        const uint64_t cur_builtin_epoch = ent->builtin_state_mask
+                            ? ctx->builtin_uniform_state_epoch : 0ull;
                         for (GLuint el = 0u; el < ent->element_count && bcount < MGL_ABI_MAX_STAGE_BUFFERS; el++) {
                             const uint32_t cache_key =
                                 ((uint32_t)si << 16) | ((pi & 0xffu) << 8) | (el & 0xffu);
@@ -1723,6 +1729,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                             if (ctx->fe_struct_packed_cache[cache_idx].commit_epoch == cur_commit_epoch &&
                                 ctx->fe_struct_packed_cache[cache_idx].runtime_epoch == cur_rt_epoch &&
                                 ctx->fe_struct_packed_cache[cache_idx].uniform_epoch == cur_uni_epoch &&
+                                ctx->fe_struct_packed_cache[cache_idx].builtin_epoch == cur_builtin_epoch &&
                                 ctx->fe_struct_packed_cache[cache_idx].prog_name == sp_prog->name &&
                                 ctx->fe_struct_packed_cache[cache_idx].key == cache_key &&
                                 ctx->fe_struct_packed_cache[cache_idx].struct_size == struct_size &&
@@ -1747,6 +1754,54 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                     if (sm->member_offset_in_elem < elem_byte_start) continue;
                                     const uint32_t moff = sm->member_offset_in_elem - elem_byte_start;
                                     if (moff >= struct_size) continue;
+                                    if (sm->builtin_state_kind == MGL_BP_BUILTIN_DEPTH_RANGE) {
+                                        const float near_v = (float)(ctx->state.var).depth_range[0];
+                                        const float far_v  = (float)(ctx->state.var).depth_range[1];
+                                        const float val = (sm->builtin_state_index == 0u) ? near_v
+                                            : (sm->builtin_state_index == 1u) ? far_v
+                                            : (far_v - near_v);
+                                        if (moff + sizeof(float) <= struct_size) {
+                                            memcpy(packed + moff, &val, sizeof(float));
+                                        }
+                                        continue;
+                                    }
+                                    if (sm->builtin_state_kind == MGL_BP_BUILTIN_POINT) {
+                                        const float size_max = ((ctx->state.var).point_size_range[1] > 0.0f)
+                                            ? (ctx->state.var).point_size_range[1] : 511.0f;
+                                        const float pvals[7] = {
+                                            (ctx->state.var).point_size,
+                                            0.0f,
+                                            size_max,
+                                            (ctx->state.var).point_fade_threshold_size,
+                                            1.0f,
+                                            0.0f,
+                                            0.0f,
+                                        };
+                                        if (sm->builtin_state_index < 7u &&
+                                            moff + sizeof(float) <= struct_size) {
+                                            memcpy(packed + moff, &pvals[sm->builtin_state_index],
+                                                   sizeof(float));
+                                        }
+                                        continue;
+                                    }
+                                    if (sm->builtin_state_kind == MGL_BP_BUILTIN_CLIP_PLANE) {
+                                        const uint32_t estride = sm->member_array_stride
+                                            ? sm->member_array_stride : 16u;
+                                        uint32_t count = sm->member_size > 0u
+                                            ? sm->member_size : (uint32_t)MAX_CLIP_DISTANCES;
+                                        if (count > (uint32_t)MAX_CLIP_DISTANCES)
+                                            count = (uint32_t)MAX_CLIP_DISTANCES;
+                                        for (uint32_t ai = 0u; ai < count; ai++) {
+                                            const size_t doff = (size_t)moff + (size_t)ai * (size_t)estride;
+                                            if (doff + 4u * sizeof(float) > struct_size) break;
+                                            float plane[4];
+                                            for (int kc = 0; kc < 4; kc++) {
+                                                plane[kc] = (float)(ctx->state.var).clip_planes[ai][kc];
+                                            }
+                                            memcpy(packed + doff, plane, sizeof(plane));
+                                        }
+                                        continue;
+                                    }
                                     if (sm->member_loc < 0 || sm->member_loc >= MAX_PLAIN_UNIFORM_LOCATIONS) continue;
                                     if (sm->is_array_member) {
                                         const uint32_t estride = sm->member_array_stride;
@@ -1791,6 +1846,7 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
                                 ctx->fe_struct_packed_cache[cache_idx].commit_epoch = cur_commit_epoch;
                                 ctx->fe_struct_packed_cache[cache_idx].runtime_epoch = cur_rt_epoch;
                                 ctx->fe_struct_packed_cache[cache_idx].uniform_epoch = cur_uni_epoch;
+                                ctx->fe_struct_packed_cache[cache_idx].builtin_epoch = cur_builtin_epoch;
                                 ctx->fe_struct_packed_cache[cache_idx].prog_name = sp_prog->name;
                                 ctx->fe_struct_packed_cache[cache_idx].key = cache_key;
                                 ctx->fe_struct_packed_cache[cache_idx].struct_size = struct_size;
@@ -2332,6 +2388,8 @@ void mglContextSyncFeBlocks(GLMContext ctx, uint32_t blk_mask)
         ctx->fe_synced_res_gen = cur_res_gen;
         ctx->fe_synced_res_uni_epoch = cur_uni_epoch;
         ctx->fe_synced_res_rt_epoch = cur_rt_epoch;
+        ctx->fe_res_builtin_mask = res_builtin_mask;
+        ctx->fe_synced_res_builtin_epoch = ctx->builtin_uniform_state_epoch;
         ctx->fe_res_uses_arena = res_uses_arena;
         ctx->fe_res_has_sparse = res_has_sparse;
         ctx->fe_res_has_coherent_mapped = res_has_coherent_mapped;
@@ -3128,6 +3186,7 @@ void mglPointSize(GLMContext ctx, GLfloat size)
     }
 
     (ctx->state.var).point_size = size;
+    ctx->builtin_uniform_state_epoch++;
 
     mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_MISC);
@@ -3493,6 +3552,7 @@ void mglDepthRange(GLMContext ctx, GLdouble n, GLdouble f)
         (ctx->state.depth_range_array)[i][0] = n;
         (ctx->state.depth_range_array)[i][1] = f;
     }
+    ctx->builtin_uniform_state_epoch++;
 
     mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
     mglContextSyncFeBlocks(ctx, 1u << MGL_BLK_VIEWPORT);
@@ -4342,8 +4402,10 @@ void mglPointParameterf(GLMContext ctx, GLenum pname, GLfloat param)
         case GL_POINT_FADE_THRESHOLD_SIZE:
             if (param < 0.0f)
                 ERROR_RETURN(GL_INVALID_VALUE);
-            else
+            else {
                 (ctx->state.var).point_fade_threshold_size = param;
+                ctx->builtin_uniform_state_epoch++;
+            }
             return;
         case GL_POINT_SPRITE_COORD_ORIGIN:
             mglPointParameteri(ctx, pname, (GLint)param);

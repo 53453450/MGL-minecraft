@@ -175,6 +175,50 @@ static void mglBuildPlanEntry(MGLBufferPlanEntry *entry,
                     }
                     dst->member_loc = base_loc + (GLint)src->location_offset;
                     dst->is_array_member = (src->size > 1) ? GL_TRUE : GL_FALSE;
+                    {
+                        const char *qname = src->query_name ? src->query_name : src->name;
+                        if (qname) {
+                            if (strcmp(qname, "gl_DepthRange.near") == 0) {
+                                dst->builtin_state_kind = MGL_BP_BUILTIN_DEPTH_RANGE;
+                                dst->builtin_state_index = 0u;
+                            } else if (strcmp(qname, "gl_DepthRange.far") == 0) {
+                                dst->builtin_state_kind = MGL_BP_BUILTIN_DEPTH_RANGE;
+                                dst->builtin_state_index = 1u;
+                            } else if (strcmp(qname, "gl_DepthRange.diff") == 0) {
+                                dst->builtin_state_kind = MGL_BP_BUILTIN_DEPTH_RANGE;
+                                dst->builtin_state_index = 2u;
+                            } else if (strcmp(qname, "gl_Point.size") == 0) {
+                                dst->builtin_state_kind = MGL_BP_BUILTIN_POINT;
+                                dst->builtin_state_index = 0u;
+                            } else if (strcmp(qname, "gl_Point.sizeMin") == 0) {
+                                dst->builtin_state_kind = MGL_BP_BUILTIN_POINT;
+                                dst->builtin_state_index = 1u;
+                            } else if (strcmp(qname, "gl_Point.sizeMax") == 0) {
+                                dst->builtin_state_kind = MGL_BP_BUILTIN_POINT;
+                                dst->builtin_state_index = 2u;
+                            } else if (strcmp(qname, "gl_Point.fadeThresholdSize") == 0) {
+                                dst->builtin_state_kind = MGL_BP_BUILTIN_POINT;
+                                dst->builtin_state_index = 3u;
+                            } else if (strcmp(qname, "gl_Point.distanceConstantAttenuation") == 0) {
+                                dst->builtin_state_kind = MGL_BP_BUILTIN_POINT;
+                                dst->builtin_state_index = 4u;
+                            } else if (strcmp(qname, "gl_Point.distanceLinearAttenuation") == 0) {
+                                dst->builtin_state_kind = MGL_BP_BUILTIN_POINT;
+                                dst->builtin_state_index = 5u;
+                            } else if (strcmp(qname, "gl_Point.distanceQuadraticAttenuation") == 0) {
+                                dst->builtin_state_kind = MGL_BP_BUILTIN_POINT;
+                                dst->builtin_state_index = 6u;
+                            } else if (strcmp(qname, "gl_ClipPlane") == 0 ||
+                                       strcmp(qname, "gl_ClipPlane[0]") == 0) {
+                                dst->builtin_state_kind = MGL_BP_BUILTIN_CLIP_PLANE;
+                                dst->builtin_state_index = 0u;
+                            }
+                            if (dst->builtin_state_kind != MGL_BP_BUILTIN_NONE) {
+                                entry->builtin_state_mask |=
+                                    (uint8_t)(1u << (dst->builtin_state_kind - 1u));
+                            }
+                        }
+                    }
                 }
                 entry->struct_members = members;
             } else {

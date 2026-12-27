@@ -50,6 +50,7 @@ void mglClipPlane(GLMContext ctx, GLenum plane, const GLdouble *equation)
      * gl_ClipVertex in the same (eye) space. */
     memcpy((ctx->state.var).clip_planes[index], equation,
            sizeof((ctx->state.var).clip_planes[index]));
+    ctx->builtin_uniform_state_epoch++;
     mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 }
 

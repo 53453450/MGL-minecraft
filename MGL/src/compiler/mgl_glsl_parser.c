@@ -1697,6 +1697,7 @@ static int lookup_builtin_const_int(const char *name, int64_t *value)
         { "gl_MaxViewports", 16 },
         /* GLSL 4.60 §7.3 — clip/cull distance limits (glm_params = 8). */
         { "gl_MaxClipDistances", 8 },
+        { "gl_MaxClipPlanes", 8 },
         { "gl_MaxCullDistances", 8 },
         { "gl_MaxCombinedClipAndCullDistances", 8 },
     };
@@ -4880,6 +4881,9 @@ MGLTranslationUnit *mglGLSLParse(const char *src, size_t len)
 
     p.ts = &ts;
     p.tu = tu;
+
+    record_struct_name(&p, "gl_DepthRangeParameters");
+    record_struct_name(&p, "gl_PointParameters");
 
     /* extract #version */
     for (int i = 0; i < ts.count; i++) {

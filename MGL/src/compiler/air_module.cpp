@@ -596,6 +596,48 @@ void collectStructTypes(Codegen &cg, const MGLTranslationUnit *tu) {
         if (d && d->body)
             collectStructTypesFromStmt(cg, d->body);
     }
+    if (!cg.structTypes.count("gl_DepthRangeParameters")) {
+        MGLIRType *members[3] = {
+            mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+            mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+            mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+        };
+        const char *names[3] = { "near", "far", "diff" };
+        MGLIRType *st = mglIRTypeStruct(members, names, 3,
+                                        "gl_DepthRangeParameters");
+        if (st) {
+            cg.structTypes["gl_DepthRangeParameters"] = st;
+            if (cg.ownedIRTypes)
+                cg.ownedIRTypes->push_back(st);
+        }
+    }
+    if (!cg.structTypes.count("gl_PointParameters")) {
+        MGLIRType *members[7] = {
+            mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+            mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+            mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+            mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+            mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+            mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+            mglIRTypeScalar(MGLIR_SCALAR_FLOAT),
+        };
+        const char *names[7] = {
+            "size",
+            "sizeMin",
+            "sizeMax",
+            "fadeThresholdSize",
+            "distanceConstantAttenuation",
+            "distanceLinearAttenuation",
+            "distanceQuadraticAttenuation",
+        };
+        MGLIRType *st = mglIRTypeStruct(members, names, 7,
+                                        "gl_PointParameters");
+        if (st) {
+            cg.structTypes["gl_PointParameters"] = st;
+            if (cg.ownedIRTypes)
+                cg.ownedIRTypes->push_back(st);
+        }
+    }
 }
 
 void emitStmt(Codegen &cg, const MGLStmt *st, const MGLIRModule *mod,

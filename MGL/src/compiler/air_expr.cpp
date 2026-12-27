@@ -1284,6 +1284,9 @@ llvm::Value *emitExpr(Codegen &cg, const MGLExpr *e, const MGLIRModule *mod,
             return cg.b->getInt32(7);
         if (strcmp(e->u.var_ref.name, "gl_MaxClipDistances") == 0)
             return cg.b->getInt32(MGL_MAX_CLIP_DISTANCES);
+        if (strcmp(e->u.var_ref.name, "gl_MaxClipPlanes") == 0 &&
+            !cg.lvalues.count("gl_MaxClipPlanes"))
+            return cg.b->getInt32(MGL_MAX_CLIP_DISTANCES);
         if (strcmp(e->u.var_ref.name, "gl_MaxCullDistances") == 0)
             return cg.b->getInt32(MGL_AIR_PER_VERTEX_CULL_DISTANCE_COUNT);
         if (strcmp(e->u.var_ref.name,

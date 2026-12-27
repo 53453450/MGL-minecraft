@@ -2144,6 +2144,95 @@ static void test_batch2_sema(void)
     }
 }
 
+static void test_builtin_state_uniforms_sema(void)
+{
+    /* Unused shader emits none of the built-in state uniform symbols. */
+    {
+        analyze_ex("#version 450 core\n"
+                   "out vec4 o;\n"
+                   "void main() { o = vec4(1.0); }\n",
+                   MGL_STAGE_FRAGMENT, &module, &errors, &error_count);
+        CHECK(error_count == 0, "unused built-in state shader clean");
+        CHECK(find_sym("gl_DepthRange") == NULL &&
+              find_sym("gl_Point") == NULL &&
+              find_sym("gl_ClipPlane") == NULL,
+              "unused built-in state uniforms not emitted");
+        teardown();
+    }
+    /* gl_DepthRange + gl_DepthRangeParameters in VS/FS/CS. */
+    {
+        const char *vs =
+            "#version 450 core\n"
+            "void main() {\n"
+            "  gl_DepthRangeParameters dr = gl_DepthRange;\n"
+            "  gl_Position = vec4(dr.near, dr.far, dr.diff, 1.0);\n"
+            "}\n";
+        analyze_ex(vs, MGL_STAGE_VERTEX, &module, &errors, &error_count);
+        CHECK(error_count == 0, "VS gl_DepthRange and struct copy clean");
+        CHECK(find_sym("gl_DepthRange") != NULL, "VS emits gl_DepthRange symbol");
+        teardown();
+    }
+    {
+        const char *fs =
+            "#version 450 core\n"
+            "out vec4 o;\n"
+            "void main() { o = vec4(gl_DepthRange.near, gl_DepthRange.far, gl_DepthRange.diff, 1.0); }\n";
+        analyze_ex(fs, MGL_STAGE_FRAGMENT, &module, &errors, &error_count);
+        CHECK(error_count == 0, "FS gl_DepthRange clean");
+        CHECK(find_sym("gl_DepthRange") != NULL, "FS emits gl_DepthRange symbol");
+        teardown();
+    }
+    {
+        const char *cs =
+            "#version 450 core\n"
+            "layout(local_size_x = 1) in;\n"
+            "layout(std430, binding = 0) buffer Out { vec4 v; };\n"
+            "void main() { v = vec4(gl_DepthRange.near, gl_DepthRange.far, gl_DepthRange.diff, 1.0); }\n";
+        analyze_ex(cs, MGL_STAGE_COMPUTE, &module, &errors, &error_count);
+        CHECK(error_count == 0, "CS gl_DepthRange clean");
+        CHECK(find_sym("gl_DepthRange") != NULL, "CS emits gl_DepthRange symbol");
+        teardown();
+    }
+    /* gl_Point + gl_PointParameters + gl_ClipPlane[gl_MaxClipPlanes - 1]. */
+    {
+        const char *fs =
+            "#version 450 core\n"
+            "out vec4 o;\n"
+            "void main() {\n"
+            "  gl_PointParameters p = gl_Point;\n"
+            "  vec4 cp = gl_ClipPlane[gl_MaxClipPlanes - 1];\n"
+            "  o = vec4(p.size, p.fadeThresholdSize, cp.x, p.distanceConstantAttenuation);\n"
+            "}\n";
+        analyze_ex(fs, MGL_STAGE_FRAGMENT, &module, &errors, &error_count);
+        CHECK(error_count == 0, "gl_Point + gl_PointParameters + gl_ClipPlane clean");
+        CHECK(find_sym("gl_Point") != NULL && find_sym("gl_ClipPlane") != NULL,
+              "emits gl_Point and gl_ClipPlane symbols");
+        teardown();
+    }
+    /* Built-in state uniforms are read-only. */
+    {
+        analyze_ex("#version 450 core\n"
+                   "void main() { gl_DepthRange.near = 0.0; }\n",
+                   MGL_STAGE_VERTEX, &module, &errors, &error_count);
+        CHECK(error_count > 0, "writing gl_DepthRange.near rejected");
+        teardown();
+    }
+    {
+        analyze_ex("#version 450 core\n"
+                   "void main() { gl_Point.size = 2.0; }\n",
+                   MGL_STAGE_VERTEX, &module, &errors, &error_count);
+        CHECK(error_count > 0, "writing gl_Point.size rejected");
+        teardown();
+    }
+    {
+        analyze_ex("#version 450 core\n"
+                   "void main() { gl_ClipPlane[0] = vec4(0.0); }\n",
+                   MGL_STAGE_VERTEX, &module, &errors, &error_count);
+        CHECK(error_count > 0, "writing gl_ClipPlane[0] rejected");
+        teardown();
+    }
+}
+
 int main(void)
 {
     printf("MGLGLSL sema skeleton tests\n");
@@ -2180,6 +2269,7 @@ int main(void)
     test_fp64_builtins();
     test_amd_trinary_minmax();
     test_batch2_sema();
+    test_builtin_state_uniforms_sema();
     printf("\n%d/%d passed\n", tests_passed, tests_run);
     return tests_passed == tests_run ? 0 : 1;
 }

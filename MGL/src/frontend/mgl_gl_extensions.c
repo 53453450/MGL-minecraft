@@ -3586,6 +3586,7 @@ void mglDepthRangeArrayv(GLMContext ctx, GLuint first, GLsizei count, const GLdo
 		if (index == 0) {
 			(ctx->state.var).depth_range[0] = n;
 			(ctx->state.var).depth_range[1] = f;
+			ctx->builtin_uniform_state_epoch++;
 		}
 		mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 	}
@@ -3603,6 +3604,7 @@ void mglDepthRangeIndexed(GLMContext ctx, GLuint index, GLdouble n, GLdouble f)
 	if (index == 0) {
 		(ctx->state.var).depth_range[0] = n;
 		(ctx->state.var).depth_range[1] = f;
+		ctx->builtin_uniform_state_epoch++;
 	}
 	mglFeMarkDirty(&ctx->state, MGL_FE_DIRTY_RENDER_STATE);
 	mglContextSyncFeBlocks(ctx, 1u << 3 /* MGL_BLK_VIEWPORT */);

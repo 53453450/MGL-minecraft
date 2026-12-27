@@ -3172,6 +3172,410 @@ extern void glTexStorage1DEXT(GLenum target, GLsizei levels, GLenum internalform
 extern void glTexStorage2DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height);
 extern void glTexStorage3DEXT(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth);
 extern void glColorMaskIndexedEXT(GLuint index, GLboolean r, GLboolean g, GLboolean b, GLboolean a);
+extern void glClipPlane(GLenum plane, const GLdouble *equation);
+
+static int test_builtin_state_uniforms(void)
+{
+    static const char *vs_fsq =
+        "#version 450 core\n"
+        "void main() {\n"
+        "  vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0,\n"
+        "                (gl_VertexID == 2) ? 3.0 : -1.0);\n"
+        "  gl_Position = vec4(p, 0.0, 1.0);\n"
+        "}\n";
+
+    /* 1. Reflection hiding: gl_DepthRange, gl_Point, gl_ClipPlane must not be
+     *    active uniforms or return a valid location. */
+    {
+        static const char *fs_hide =
+            "#version 450 core\n"
+            "out vec4 o;\n"
+            "void main() {\n"
+            "  o = vec4(gl_DepthRange.near, gl_Point.size, gl_ClipPlane[0].x, 1.0);\n"
+            "}\n";
+        GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_fsq);
+        GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_hide);
+        if (!vs || !fs) {
+            if (vs) glDeleteShader(vs);
+            if (fs) glDeleteShader(fs);
+            return 1;
+        }
+        GLuint prog = glCreateProgram();
+        glAttachShader(prog, vs);
+        glAttachShader(prog, fs);
+        glLinkProgram(prog);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        GLint ok = 0;
+        glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[1024];
+            glGetProgramInfoLog(prog, sizeof(log), NULL, log);
+            fprintf(stderr, "FAIL: builtin_state hide link: %s\n", log);
+            glDeleteProgram(prog);
+            return 1;
+        }
+        GLint active = -1;
+        glGetProgramiv(prog, GL_ACTIVE_UNIFORMS, &active);
+        if (active != 0 ||
+            glGetUniformLocation(prog, "gl_DepthRange.near") != -1 ||
+            glGetUniformLocation(prog, "gl_Point.size") != -1 ||
+            glGetUniformLocation(prog, "gl_ClipPlane[0]") != -1) {
+            fprintf(stderr, "FAIL: builtin state uniforms leaked into reflection (active=%d)\n", active);
+            glDeleteProgram(prog);
+            return 1;
+        }
+        glDeleteProgram(prog);
+    }
+
+    /* 1b. Mixed user uniform + built-in state uniform in same air_uniforms_sN buffer. */
+    {
+        static const char *fs_mix =
+            "#version 450 core\n"
+            "uniform float uScale;\n"
+            "out vec4 o;\n"
+            "void main() {\n"
+            "  o = vec4(uScale * gl_DepthRange.diff, 0.0, 0.0, 1.0);\n"
+            "}\n";
+        GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_fsq);
+        GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_mix);
+        if (!vs || !fs) {
+            if (vs) glDeleteShader(vs);
+            if (fs) glDeleteShader(fs);
+            return 1;
+        }
+        GLuint prog = glCreateProgram();
+        glAttachShader(prog, vs);
+        glAttachShader(prog, fs);
+        glLinkProgram(prog);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        GLint ok = 0;
+        glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[1024];
+            glGetProgramInfoLog(prog, sizeof(log), NULL, log);
+            fprintf(stderr, "FAIL: builtin_state mixed link: %s\n", log);
+            glDeleteProgram(prog);
+            return 1;
+        }
+        GLint active = -1;
+        glGetProgramiv(prog, GL_ACTIVE_UNIFORMS, &active);
+        GLint locScale = glGetUniformLocation(prog, "uScale");
+        if (active != 1 || locScale < 0 ||
+            glGetUniformLocation(prog, "gl_DepthRange.near") != -1) {
+            fprintf(stderr, "FAIL: mixed reflection active=%d locScale=%d\n", active, locScale);
+            glDeleteProgram(prog);
+            return 1;
+        }
+        GLuint vao_m = 0;
+        glGenVertexArrays(1, &vao_m);
+        glBindVertexArray(vao_m);
+        glViewport(0, 0, 16, 16);
+        glUseProgram(prog);
+        glUniform1f(locScale, 0.5f);
+        glDepthRange(0.0, 1.0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glFinish();
+        uint8_t px[4] = {0};
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        glDeleteVertexArrays(1, &vao_m);
+        glDeleteProgram(prog);
+        if (abs((int)px[0] - 128) > 4) {
+            fprintf(stderr, "FAIL: mixed uScale*gl_DepthRange.diff got %u\n", px[0]);
+            return 1;
+        }
+    }
+
+    GLuint vao = 0;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glViewport(0, 0, 16, 16);
+
+    /* 2. Live gl_DepthRange in FS (with local gl_DepthRangeParameters copy) + VS. */
+    {
+        static const char *vs_dr =
+            "#version 450 core\n"
+            "out vec3 vDR;\n"
+            "void main() {\n"
+            "  vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0,\n"
+            "                (gl_VertexID == 2) ? 3.0 : -1.0);\n"
+            "  gl_DepthRangeParameters dr = gl_DepthRange;\n"
+            "  vDR = vec3(dr.near, dr.far, dr.diff);\n"
+            "  gl_Position = vec4(p, 0.0, 1.0);\n"
+            "}\n";
+        static const char *fs_dr =
+            "#version 450 core\n"
+            "in vec3 vDR;\n"
+            "out vec4 o;\n"
+            "void main() {\n"
+            "  vec3 f = vec3(gl_DepthRange.near, gl_DepthRange.far, gl_DepthRange.diff);\n"
+            "  vec3 m = 0.5 * (vDR + f);\n"
+            "  o = vec4(m.x, m.y, abs(m.z), 1.0);\n"
+            "}\n";
+        GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_dr);
+        GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_dr);
+        if (!vs || !fs) {
+            if (vs) glDeleteShader(vs);
+            if (fs) glDeleteShader(fs);
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+        GLuint prog = glCreateProgram();
+        glAttachShader(prog, vs);
+        glAttachShader(prog, fs);
+        glLinkProgram(prog);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        GLint ok = 0;
+        glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[1024];
+            glGetProgramInfoLog(prog, sizeof(log), NULL, log);
+            fprintf(stderr, "FAIL: builtin_state gl_DepthRange link: %s\n", log);
+            glDeleteProgram(prog);
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+        glUseProgram(prog);
+
+        uint8_t px[4] = {0};
+        glDepthRange(0.0, 1.0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glFinish();
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (px[0] > 4 || px[1] < 251 || px[2] < 251) {
+            fprintf(stderr, "FAIL: gl_DepthRange(0,1) got (%u,%u,%u)\n", px[0], px[1], px[2]);
+            glDeleteProgram(prog);
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+
+        glDepthRange(0.25, 0.75);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glFinish();
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (abs((int)px[0] - 64) > 4 || abs((int)px[1] - 191) > 4 || abs((int)px[2] - 128) > 4) {
+            fprintf(stderr, "FAIL: gl_DepthRange(0.25,0.75) got (%u,%u,%u)\n", px[0], px[1], px[2]);
+            glDeleteProgram(prog);
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+
+        glDepthRangeIndexed(0, 0.8, 0.2);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glFinish();
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (abs((int)px[0] - 204) > 4 || abs((int)px[1] - 51) > 4 || abs((int)px[2] - 153) > 4) {
+            fprintf(stderr, "FAIL: gl_DepthRangeIndexed(0,0.8,0.2) got (%u,%u,%u)\n", px[0], px[1], px[2]);
+            glDeleteProgram(prog);
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+        glDepthRange(0.0, 1.0);
+        glDeleteProgram(prog);
+    }
+
+    /* 3. Live gl_Point. */
+    {
+        static const char *fs_pt =
+            "#version 450 core\n"
+            "out vec4 o;\n"
+            "void main() {\n"
+            "  gl_PointParameters p = gl_Point;\n"
+            "  o = vec4(p.size / 8.0, p.fadeThresholdSize / 4.0, p.distanceConstantAttenuation, 1.0);\n"
+            "}\n";
+        GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_fsq);
+        GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_pt);
+        if (!vs || !fs) {
+            if (vs) glDeleteShader(vs);
+            if (fs) glDeleteShader(fs);
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+        GLuint prog = glCreateProgram();
+        glAttachShader(prog, vs);
+        glAttachShader(prog, fs);
+        glLinkProgram(prog);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        GLint ok = 0;
+        glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[1024];
+            glGetProgramInfoLog(prog, sizeof(log), NULL, log);
+            fprintf(stderr, "FAIL: builtin_state gl_Point link: %s\n", log);
+            glDeleteProgram(prog);
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+        glUseProgram(prog);
+
+        uint8_t px[4] = {0};
+        glPointSize(4.0f);
+        glPointParameterf(GL_POINT_FADE_THRESHOLD_SIZE, 2.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glFinish();
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (abs((int)px[0] - 128) > 4 || abs((int)px[1] - 128) > 4 || px[2] < 251) {
+            fprintf(stderr, "FAIL: gl_Point(4,2) got (%u,%u,%u)\n", px[0], px[1], px[2]);
+            glDeleteProgram(prog);
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+
+        glPointSize(2.0f);
+        glPointParameterf(GL_POINT_FADE_THRESHOLD_SIZE, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glFinish();
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (abs((int)px[0] - 64) > 4 || abs((int)px[1] - 64) > 4 || px[2] < 251) {
+            fprintf(stderr, "FAIL: gl_Point(2,1) got (%u,%u,%u)\n", px[0], px[1], px[2]);
+            glDeleteProgram(prog);
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+        glPointSize(1.0f);
+        glDeleteProgram(prog);
+    }
+
+    /* 4. Live gl_ClipPlane + gl_MaxClipPlanes. */
+    {
+        static const char *fs_cp =
+            "#version 450 core\n"
+            "out vec4 o;\n"
+            "void main() {\n"
+            "  vec4 p0 = gl_ClipPlane[0];\n"
+            "  vec4 pN = gl_ClipPlane[gl_MaxClipPlanes - 1];\n"
+            "  o = vec4(p0.x, p0.y, pN.x, float(gl_MaxClipPlanes) / 16.0);\n"
+            "}\n";
+        GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_fsq);
+        GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_cp);
+        if (!vs || !fs) {
+            if (vs) glDeleteShader(vs);
+            if (fs) glDeleteShader(fs);
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+        GLuint prog = glCreateProgram();
+        glAttachShader(prog, vs);
+        glAttachShader(prog, fs);
+        glLinkProgram(prog);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        GLint ok = 0;
+        glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[1024];
+            glGetProgramInfoLog(prog, sizeof(log), NULL, log);
+            fprintf(stderr, "FAIL: builtin_state gl_ClipPlane link: %s\n", log);
+            glDeleteProgram(prog);
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+        glUseProgram(prog);
+
+        const GLdouble p0a[4] = {0.25, 0.5, 0.75, 1.0};
+        const GLdouble p7[4]  = {0.5, 0.25, 0.0, 1.0};
+        glClipPlane(GL_CLIP_DISTANCE0 + 0, p0a);
+        glClipPlane(GL_CLIP_DISTANCE0 + 7, p7);
+        uint8_t px[4] = {0};
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glFinish();
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (abs((int)px[0] - 64) > 4 || abs((int)px[1] - 128) > 4 ||
+            abs((int)px[2] - 128) > 4 || abs((int)px[3] - 128) > 4) {
+            fprintf(stderr, "FAIL: gl_ClipPlane initial got (%u,%u,%u,%u)\n",
+                    px[0], px[1], px[2], px[3]);
+            glDeleteProgram(prog);
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+
+        const GLdouble p0b[4] = {0.75, 0.25, 0.0, 1.0};
+        glClipPlane(GL_CLIP_DISTANCE0 + 0, p0b);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glFinish();
+        glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (abs((int)px[0] - 191) > 4 || abs((int)px[1] - 64) > 4) {
+            fprintf(stderr, "FAIL: gl_ClipPlane updated got (%u,%u,%u,%u)\n",
+                    px[0], px[1], px[2], px[3]);
+            glDeleteProgram(prog);
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+        glDeleteProgram(prog);
+    }
+
+    /* 5. Live gl_DepthRange in compute shader. */
+    {
+        static const char *cs_src =
+            "#version 450 core\n"
+            "layout(local_size_x = 1) in;\n"
+            "layout(std430, binding = 0) buffer Out { vec4 v; };\n"
+            "void main() {\n"
+            "  v = vec4(gl_DepthRange.near, gl_DepthRange.far, gl_DepthRange.diff, 1.0);\n"
+            "}\n";
+        GLuint cs = compile_shader(GL_COMPUTE_SHADER, cs_src);
+        if (!cs) {
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+        GLuint prog = glCreateProgram();
+        glAttachShader(prog, cs);
+        glLinkProgram(prog);
+        glDeleteShader(cs);
+        GLint ok = 0;
+        glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[1024];
+            glGetProgramInfoLog(prog, sizeof(log), NULL, log);
+            fprintf(stderr, "FAIL: builtin_state CS link: %s\n", log);
+            glDeleteProgram(prog);
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+        GLuint ssbo = 0;
+        glGenBuffers(1, &ssbo);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo);
+        const float zero[4] = {0, 0, 0, 0};
+        glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(zero), zero, GL_DYNAMIC_READ);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, ssbo);
+
+        glDepthRange(0.2, 0.6);
+        glUseProgram(prog);
+        glDispatchCompute(1, 1, 1);
+        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+        glFinish();
+
+        float out[4] = {0, 0, 0, 0};
+        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(out), out);
+        glDepthRange(0.0, 1.0);
+        glDeleteBuffers(1, &ssbo);
+        glDeleteProgram(prog);
+        if (fabsf(out[0] - 0.2f) > 1e-4f || fabsf(out[1] - 0.6f) > 1e-4f ||
+            fabsf(out[2] - 0.4f) > 1e-4f || fabsf(out[3] - 1.0f) > 1e-4f) {
+            fprintf(stderr, "FAIL: CS gl_DepthRange got (%.4f,%.4f,%.4f,%.4f)\n",
+                    out[0], out[1], out[2], out[3]);
+            glDeleteVertexArrays(1, &vao);
+            return 1;
+        }
+    }
+
+    glDeleteVertexArrays(1, &vao);
+    glViewport(0, 0, 64, 64);
+    printf("PASS: test_builtin_state_uniforms\n");
+    return 0;
+}
+
 static int test_newly_advertised_desktop_extensions(void)
 {
     static const char *const kExpected[8] = {
@@ -3661,6 +4065,9 @@ int main(void)
         return 1;
     }
     if (test_newly_advertised_desktop_extensions() != 0) {
+        return 1;
+    }
+    if (test_builtin_state_uniforms() != 0) {
         return 1;
     }
 

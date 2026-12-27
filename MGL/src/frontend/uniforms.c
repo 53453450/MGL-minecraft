@@ -455,9 +455,25 @@ static GLint mglAtomicCounterUniformBufferIndex(Program *ptr, GLuint binding)
     return -1;
 }
 
+static GLboolean mglIsBuiltinStateUniformName(const char *name)
+{
+    if (!name) return GL_FALSE;
+    if (strcmp(name, "gl_DepthRange") == 0 ||
+        strncmp(name, "gl_DepthRange.", 14) == 0)
+        return GL_TRUE;
+    if (strcmp(name, "gl_Point") == 0 ||
+        strncmp(name, "gl_Point.", 9) == 0)
+        return GL_TRUE;
+    if (strcmp(name, "gl_ClipPlane") == 0 ||
+        strncmp(name, "gl_ClipPlane[", 13) == 0)
+        return GL_TRUE;
+    return GL_FALSE;
+}
+
 static GLboolean mglActiveUniformResourceHasName(const MGLShaderResource *res)
 {
-    return res && mglSafeCStringLength(res->name, NULL);
+    return res && mglSafeCStringLength(res->name, NULL) &&
+           !mglIsBuiltinStateUniformName(res->name);
 }
 
 static GLboolean mglActiveUniformNamesMatch(const char *resource_name, const char *query_name)
@@ -715,7 +731,8 @@ void mglBuildActiveUniformCache(Program *program)
                 }
                 if (res->ubo_members && res_type == _UNIFORM_CONSTANT_RES) {
                     for (GLuint mem_i = 0; mem_i < res->ubo_member_count; mem_i++) {
-                        if (res->ubo_members[mem_i].query_name) {
+                        if (res->ubo_members[mem_i].query_name &&
+                            !mglIsBuiltinStateUniformName(res->ubo_members[mem_i].query_name)) {
                             total++;
                         }
                     }
@@ -776,7 +793,8 @@ void mglBuildActiveUniformCache(Program *program)
                 }
                 if (res->ubo_members && res_type == _UNIFORM_CONSTANT_RES) {
                     for (GLuint mem_i = 0; mem_i < res->ubo_member_count; mem_i++) {
-                        if (!res->ubo_members[mem_i].query_name) continue;
+                        if (!res->ubo_members[mem_i].query_name ||
+                            mglIsBuiltinStateUniformName(res->ubo_members[mem_i].query_name)) continue;
                         if (idx < total) {
                             cache[idx].res = res;
                             cache[idx].stage = stage;
@@ -915,7 +933,8 @@ MGLShaderResource *mglProgramActiveUniformAt(Program *program, GLuint index, int
                  * member (e.g. "u0[0].m0"). */
                 if (res->ubo_members && res_type == _UNIFORM_CONSTANT_RES) {
                     for (GLuint mem_i = 0; mem_i < res->ubo_member_count; mem_i++) {
-                        if (!res->ubo_members[mem_i].query_name) {
+                        if (!res->ubo_members[mem_i].query_name ||
+                            mglIsBuiltinStateUniformName(res->ubo_members[mem_i].query_name)) {
                             continue;
                         }
                         if (ordinal == index) {
@@ -1892,6 +1911,10 @@ GLint  mglGetUniformLocation(GLMContext ctx, GLuint program, const GLchar *name)
 
     if (!ptr->link_success) {
         ERROR_RETURN_VALUE(GL_INVALID_OPERATION, -1);
+    }
+
+    if (mglIsBuiltinStateUniformName(name)) {
+        return -1;
     }
 
     const int resource_types[] = {
