@@ -182,6 +182,8 @@ help:
 		'  make test-all         Run the complete non-interactive local test gate.' \
 		'  make test-regression  Build and run the headless regression suite.' \
 		'  make test-regression-update  Rebuild missing/changed golden TGA images.' \
+		'  make verify-gl-api    Dev-only: fetch OpenGL-Registry and verify GL ABI.' \
+		'  make fetch-opengl-registry  Dev-only: fetch pinned Khronos OpenGL-Registry.' \
 		'  make gtest            Clone and build the pinned GoogleTest used by AIR unit tests.' \
 		'  make test             Run the interactive GLFW test application.' \
 		'  make clean            Remove local build outputs.'
@@ -201,8 +203,8 @@ mgl_srcs_c := $(filter-out %/gen_gl_exports.c %/gen_gl_es_exports.c %/gl_ext_dir
 # shaders; the runtime never compiles .metal source.  The table is regenerated
 # when a *.metal, the MANIFEST, or the generator changes; the committed
 # mgl_aux_assets.* files keep clean clones buildable without the metal tools.
-MGL_METAL ?= $(shell xcrun --sdk macosx --find metal 2>/dev/null)
-MGL_METALLIB ?= $(shell xcrun --sdk macosx --find metallib 2>/dev/null)
+MGL_METAL ?= $(shell xcrun --sdk macosx metal --version >/dev/null 2>&1 && xcrun --sdk macosx --find metal 2>/dev/null)
+MGL_METALLIB ?= $(shell xcrun --sdk macosx metal --version >/dev/null 2>&1 && xcrun --sdk macosx --find metallib 2>/dev/null)
 AUX_METAL_SRCS := $(wildcard MGL/aux_shaders/*.metal)
 AUX_BUILD_DIR := $(build_dir)/aux
 AUX_METALLIBS := $(patsubst MGL/aux_shaders/%.metal,$(AUX_BUILD_DIR)/%.metallib,$(AUX_METAL_SRCS))
@@ -210,12 +212,12 @@ AUX_ASSET_STAMP := $(AUX_BUILD_DIR)/aux_assets.stamp
 
 $(AUX_BUILD_DIR)/%.air: MGL/aux_shaders/%.metal MGL/include/mgl_gs_xfb_layout.h
 	@mkdir -p $(dir $@)
-	@test -n "$(MGL_METAL)" || { echo "ERROR: metal compiler not found (xcrun --find metal); refusing to emit an empty $@"; exit 1; }
+	@test -n "$(MGL_METAL)" || { echo "ERROR: metal compiler not found (install Apple Metal Toolchain: xcodebuild -downloadComponent MetalToolchain); refusing to emit an empty $@"; exit 1; }
 	$(MGL_METAL) -std=metal3.2 -mmacosx-version-min=$(MGL_MACOS_DEPLOYMENT_TARGET) -c -IMGL/include $< -o $@
 	@test -s $@ && test $$(stat -f%z $@) -gt 1024 || { echo "ERROR: $@ is empty or truncated (metal toolchain broken?)"; exit 1; }
 
 $(AUX_BUILD_DIR)/%.metallib: $(AUX_BUILD_DIR)/%.air
-	@test -n "$(MGL_METALLIB)" || { echo "ERROR: metallib tool not found (xcrun --find metallib); refusing to emit an empty $@"; exit 1; }
+	@test -n "$(MGL_METALLIB)" || { echo "ERROR: metallib tool not found (install Apple Metal Toolchain: xcodebuild -downloadComponent MetalToolchain); refusing to emit an empty $@"; exit 1; }
 	$(MGL_METALLIB) $< -o $@
 	@test -s $@ && test $$(stat -f%z $@) -gt 1024 || { echo "ERROR: $@ is empty or truncated"; exit 1; }
 
@@ -258,50 +260,15 @@ mgl_core_objs := $(addprefix $(build_core_dir)/,$(mgl_core_objs))
 mgl_es_objs := $(mgl_srcs_c:.c=.o) $(mgl_srcs_cpp:.cpp=.o)
 mgl_es_objs := $(addprefix $(build_es_dir)/,$(mgl_es_objs))
 
-# metal-cpp is a header-only external dependency.  Keep it out of the source
-# tree's object recipes while making a missing checkout an explicit fetch step;
-# this also prevents `make -j` from compiling C++ TUs before the headers arrive.
+# metal-cpp is a header-only external dependency fetched from upstream when
+# missing.  OpenGL-Registry and ezxml are dev/spec-only and fetched explicitly
+# via `make fetch-opengl-registry` / `MGL_CLONE_OPENGL_REGISTRY=1` /
+# `MGL_CLONE_EZXML=1`.
 MGL_METAL_CPP_HEADER := external/metal-cpp/Metal/Metal.hpp
 $(MGL_METAL_CPP_HEADER):
 	@bash external/clone_external.sh
 
 $(mgl_core_objs) $(mgl_es_objs): $(MGL_METAL_CPP_HEADER)
-
-
-# Define the directories and repositories
-EXT_DIRS = ./external/OpenGL-Registry \
-           ./external/ezxml
-
-# Simplified index_of function - find position of directory in EXT_DIRS
-define index_of
-$(strip $(1))
-endef
-
-# Function to get the corresponding repository URL for a directory
-# Simplified mapping for common directories
-define get_repo_url
-$(if $(filter $(1),./external/OpenGL-Registry),https://github.com/KhronosGroup/OpenGL-Registry.git, \
-https://github.com/lxfontes/ezxml.git)
-endef
-
-# Function to check if a directory exists, and if not, clone it
-define check_and_clone
-	@echo "Resolving directory $(1)..."; \
-	INDEX=$(call index_of,$(1)); \
-	REPO=$(call get_repo_url,$(1)); \
-	echo "INDEX calculated: $$INDEX"; \
-	echo "REPO resolved: $$REPO"; \
-	if [ ! -d $(1) ]; then \
-		echo "Cloning from $$REPO into $(1)..."; \
-		git clone $$REPO $(1) --depth 1; \
-	else \
-		echo "$(1) already exists, skipping."; \
-	fi
-endef
-
-# Use the `check_and_clone` function for each directory
-$(EXT_DIRS):
-	$(call check_and_clone,$@)
 
 
 deps += $(mgl_core_objs:.o=.d)
@@ -496,9 +463,9 @@ verify-toolchain:
 	@if [ -n "$(MGL_METAL)" ]; then \
 		echo "metal:    $(MGL_METAL)"; \
 	elif [ -f MGL/src/backend/mgl_aux_assets.c ]; then \
-		echo "metal:    (not found — using precommitted MGL/src/backend/mgl_aux_assets.c)"; \
+		echo "metal:    (not found — using precommitted MGL/src/backend/mgl_aux_assets.c; install Metal Toolchain via 'xcodebuild -downloadComponent MetalToolchain' to rebuild aux shaders)"; \
 	else \
-		echo "ERROR: metal compiler not found and precommitted MGL/src/backend/mgl_aux_assets.c is missing."; exit 1; \
+		echo "ERROR: metal compiler not found (install via 'xcodebuild -downloadComponent MetalToolchain') and precommitted MGL/src/backend/mgl_aux_assets.c is missing."; exit 1; \
 	fi
 	@test -n "$(MACOS_SDK_MAJOR)" || { echo "ERROR: cannot read the macOS SDK version (xcrun --sdk macosx --show-sdk-version); install Xcode or CLT."; exit 1; }
 	@case "$(MACOS_SDK_MAJOR)" in *[!0-9]*) echo "ERROR: unparseable macOS SDK version '$(MACOS_SDK_VERSION)'."; exit 1;; esac
@@ -575,7 +542,7 @@ clean:
 	rm -f libmgl_es.dylib
 	rm -f libglfw.dylib
 
-install-pkgdeps: download-pkgdeps compile-pkgdeps
+install-pkgdeps: download-pkgdeps
 
 download-pkgdeps:
 	# llvm@15 is required to link the AIR backend (statically linked by default;
@@ -1092,8 +1059,10 @@ $(build_dir)/test_es_smoke: test_legacy_compat/test_es_smoke.c $(build_dir)/libm
 test-es-smoke: $(build_dir)/test_es_smoke
 	DYLD_LIBRARY_PATH=$(abspath $(build_dir)) $(build_dir)/test_es_smoke
 
-verify-gl-api:
+fetch-opengl-registry:
 	bash scripts/fetch_opengl_registry.sh
+
+verify-gl-api: fetch-opengl-registry
 	python3 scripts/verify_gl_api.py
 
 # A function name defined in more than one MGL/src file (e.g. a static copy).
@@ -1440,7 +1409,11 @@ $(build_dir)/test_api_gen: test_legacy_compat/test_api_gen.c \
 		-o $@
 
 test-api-gen: $(build_dir)/test_api_gen
-	python3 scripts/gen_gl_api.py --check
+	@if [ -f external/OpenGL-Registry/xml/gl.xml ]; then \
+		python3 scripts/gen_gl_api.py --check; \
+	else \
+		echo "SKIP gen_gl_api --check (external/OpenGL-Registry absent; dev-only: run 'make fetch-opengl-registry' or 'make verify-gl-api')"; \
+	fi
 	$(build_dir)/test_api_gen
 
 $(build_dir)/test_live_smoke: test_legacy_compat/test_live_smoke.c $(build_dir)/libmgl.dylib
@@ -1819,9 +1792,9 @@ test-air:
 # Keep the local gate serial: the GPU suites share Metal compiler/archive state.
 # The interactive GLFW application and performance benchmark remain explicit.
 test-all:
+	$(MAKE) build_dir=$(build_dir) verify-gl-api
 	$(MAKE) build_dir=$(build_dir) test-packet-all
 	$(MAKE) build_dir=$(build_dir) test-architecture-gates
-	$(MAKE) build_dir=$(build_dir) verify-gl-api
 	$(MAKE) build_dir=$(build_dir) check-c-duplicates
 	$(MAKE) build_dir=$(build_dir) check-layering
 	$(MAKE) build_dir=$(build_dir) test-sampler-plan
@@ -1860,13 +1833,13 @@ test-all:
 	# test-es-smoke still links the optional libmgl_es.dylib; run it explicitly
 	# via `make test-es-smoke` (or `make es` first). ES contexts live in libmgl.
 
-.PHONY: default help test dbg core es lib clean install-pkgdeps bench bench-system \
+.PHONY: default help test dbg core es lib clean install-pkgdeps download-pkgdeps bench bench-system \
 	build-test-regression test-regression test-arch-correctness test-tess-domain test-xfb-plan test-process-gl-state-plan test-binding-stage test-geometry-gather test-validate-arrays-early test-tess-air test-benchmark \
 	test-buffer-plan test-reference-query test-per-vertex-signature test-render-pass-clear-plan \
 	test-render-pass-load-store test-blit-plan test-render-pass-attachment-plan test-texture-plan test-raster-orientation-plan test-buffer-layout test-buffer-slots test-clear-stage-compile-state \
 	test-legacy-compat test-mglir test-mgl-air-type test-mgllex test-mglparse test-mglsema \
 	test-mglair test-air-shader-defects test-mglair-gtest test-mcrepro test-metalcpp test-air-loader-cache test-frontends \
-	test-air test-all gtest test-regression-update verify-gl-api test-es-smoke \
+	test-air test-all gtest test-regression-update fetch-opengl-registry verify-gl-api test-es-smoke \
 	test-architecture-gates test-sampler-backend test-compile-plan \
 	test-state-invariants test-arch-layer-gates test-context-handoff \
 	verify-toolchain check-glfw-selectors check-c-duplicates check-layering

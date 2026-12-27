@@ -1,14 +1,14 @@
 #!/bin/bash
-# Prepare MGL's external build dependencies.  metal-cpp is header-only, so the
-# script fetches it when missing and builds only the repository-local modified
-# GLFW checkout.
+# Prepare MGL's external build dependencies.  metal-cpp is header-only and is
+# fetched via clone_external.sh when missing; only the repository-local
+# modified GLFW checkout is built here.
 set -euo pipefail
 
 # Run from any cwd: the script resolves its own directory.
 cd "$(dirname "$0")"
 
-if [[ ! -d metal-cpp ]]; then
-    git clone --depth 1 https://github.com/apple/metal-cpp.git metal-cpp
+if [[ ! -f metal-cpp/Metal/Metal.hpp ]]; then
+    bash ./clone_external.sh
 fi
 
 if [[ ! -d glfw ]]; then

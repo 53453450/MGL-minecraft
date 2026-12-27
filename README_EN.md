@@ -5,10 +5,10 @@ Language: [中文](README.md) | English
 
 [![License](https://img.shields.io/badge/License-LGPL--3.0--only-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-macOS%20Apple%20Silicon-lightgrey.svg)]()
-[![OpenGL](https://img.shields.io/badge/OpenGL-4.6-green.svg)]()
+[![OpenGL](https://img.shields.io/badge/OpenGL-3.0--4.6-green.svg)]()
 [![Metal](https://img.shields.io/badge/Metal-3.2%2B-orange.svg)]()
 
-**MGL (Metal-GL)** is an Apple Silicon (UMA) graphics translation layer that converts OpenGL 4.6 and OpenGL ES 3.2 calls into Apple Metal. It allows existing OpenGL applications to run on macOS using a Metal backend without modification.
+**MGL (Metal-GL)** is an Apple Silicon (UMA) graphics translation layer that converts OpenGL 3.0–4.6 and OpenGL ES 2.0 / 3.0–3.2 calls into Apple Metal. It allows existing OpenGL applications to run on macOS using a Metal backend without modification.
 
 ## Introduction
 
@@ -37,7 +37,10 @@ components remain under their own licenses.
 
 - Apple Silicon Mac (`arm64`, Apple7+ / M1+ Unified Memory Architecture; Intel Macs are no longer supported)
 - macOS 15.0 or newer (Metal 3.2 / AIR 2.7; Metal 4 placement-sparse features activate automatically at runtime on macOS 26+; `make verify-toolchain` checks the SDK floor)
-- Xcode Command Line Tools (regular builds reuse the committed Metal 3.2 aux shader table; full Xcode with `metal`/`metallib` is only needed when editing `MGL/aux_shaders/*.metal`)
+- Xcode and the **Apple Metal Toolchain** (`metal` / `metallib` compiler)
+  - On Xcode 26+ / macOS 26+, the Metal Toolchain is a separate downloadable component; install it with `xcodebuild -downloadComponent MetalToolchain`
+  - Only regular builds on CLT-only hosts without the Metal Toolchain fall back to the committed Metal 3.2 aux shader table (`MGL/src/backend/mgl_aux_assets.c`); editing `MGL/aux_shaders/*.metal` requires the Metal Toolchain
+  - `make verify-toolchain` checks the SDK floor and `metal` toolchain status
 - Homebrew
 - `make install-pkgdeps` installs `llvm@15` and `cmake`
   - LLVM 15: AIR backend (AIR bitcode requires typed pointers); **statically linked** by default with hidden visibility and dead-stripping so `libmgl.dylib` has zero Homebrew runtime dependencies (pass `LLVM_LINK=shared` for faster incremental dev links)
@@ -65,14 +68,13 @@ cd external
 ./build_external.sh
 ```
 
-`clone_external.sh` checks out OpenGL-Registry at the commit in
-`MGL/generated/registry.lock` and fetches the pinned modified
-[SPIRV-Cross](https://github.com/53453450/SPIRV-Cross) needed for GL 4.6 core
-SPIR-V (`ARB_gl_spirv`) when missing. `external/metal-cpp` is vendored in-repo
-and `external/glfw` is the repository's locally modified checkout (never cloned
-or pulled from upstream); `./build_external.sh` builds that GLFW only (aligned
-to `MGL_MACOS_DEPLOYMENT_TARGET=15.0`). Legacy `ezxml` is opt-in via
-`MGL_CLONE_EZXML=1`.
+By default, `clone_external.sh` (and `make` when missing) only fetches the
+pinned Apple [metal-cpp](https://github.com/apple/metal-cpp) (header-only) and
+the pinned modified [SPIRV-Cross](https://github.com/53453450/SPIRV-Cross)
+needed for GL 4.6 core SPIR-V (`ARB_gl_spirv`):
+- **`external/glfw`** is the repository's locally modified checkout (never cloned or pulled from upstream); `./build_external.sh` builds that GLFW only (aligned to `MGL_MACOS_DEPLOYMENT_TARGET=15.0`);
+- **`OpenGL-Registry`** is dev/spec-only (needed only for `make verify-gl-api`, `scripts/gen_gl_api.py`, and spec-claim scripts) and is **not** fetched by regular builds or `make`. Fetch it on demand via `make fetch-opengl-registry` or `MGL_CLONE_OPENGL_REGISTRY=1 ./clone_external.sh`;
+- Legacy `ezxml` (for `spec_parser/` only) is opt-in via `MGL_CLONE_EZXML=1`.
 
 ### 3. Build MGL
 
@@ -83,9 +85,9 @@ make          # same as make lib / make core
 # make es     # optional separate libmgl_es.dylib (ES-default context)
 ```
 
-OpenGL ES 3.2 lives in `libmgl.dylib`: create an ES context with
-`createGLMContextProfile(1, …)` (`ctx->is_es`). A second dylib is not required.
-Minecraft / desktop GL keep using the default Core context.
+A single `libmgl.dylib` supports dynamic OpenGL version and profile negotiation:
+- **Desktop OpenGL 3.0–4.6** (3.2–4.6 Core Profile; defaults to 4.6 Core): select a version via `createGLMContextWithConfig(&MGLContextCreateConfig)` (including explicit default FBO color/depth/stencil formats), GLFW's `GLFW_CONTEXT_VERSION_MAJOR`/`MINOR` hints, or the `MGL_GL_VERSION` environment variable.
+- **OpenGL ES 2.0 / 3.0–3.2**: create an ES context in the same library with `createGLMContextWithConfig` or `createGLMContextProfile(1, …)` (`ctx->is_es`). A second dylib is not required. Minecraft / desktop GL keep using the default 4.6 Core context.
 
 Local non-interactive gates:
 
@@ -103,7 +105,7 @@ Default `make` produces:
 
 | Path | Description |
 |------|------|
-| `build/libmgl.dylib` | OpenGL 4.6 Core (optional in-process ES 3.2 context) |
+| `build/libmgl.dylib` | OpenGL 3.0–4.6 (default 4.6 Core) and optional in-process ES 2.0 / 3.0–3.2 contexts |
 | `build/libglfw.dylib` | Modified GLFW library |
 | `libmgl.dylib` / `libglfw.dylib` | Root symlinks into `build/` (for `DYLD_LIBRARY_PATH=.`) |
 
@@ -144,11 +146,11 @@ MGL-minecraft/
 │       ├── platform/            # AppKit / CAMetalLayer / drawable / env flags / trace diagnostics
 │       └── compiler/            # GLSL → MGLIR → AIR 2.9 → metallib (native Metal Mesh Shader GS + async compile pool)
 ├── external/
-│   ├── metal-cpp/               # Apple's official header-only Metal C++ bindings
-│   ├── SPIRV-Cross/             # Core SPIR-V link dependency (ARB_gl_spirv)
+│   ├── metal-cpp/               # Pinned Apple header-only Metal C++ bindings (fetched by clone_external.sh / make)
+│   ├── SPIRV-Cross/             # Core SPIR-V link dependency (ARB_gl_spirv, fetched by clone_external.sh)
 │   ├── glfw/                    # local GLFW fork (still has Cocoa .m)
-│   ├── OpenGL-Registry/         # Khronos OpenGL registry
-│   └── ezxml/                   # XML parsing dependency
+│   ├── OpenGL-Registry/         # dev/spec-only opt-in (make fetch-opengl-registry)
+│   └── ezxml/                   # legacy spec_parser opt-in (MGL_CLONE_EZXML=1)
 ├── test_legacy_compat/          # arch gates, lowering/hazard/runtime, AIR/Metal/gtest unit tests
 ├── test_regression/             # headless OpenGL/Metal image & semantic regression (245+ cases)
 ├── test_mgl/                    # interactive GLFW smoke (make test)

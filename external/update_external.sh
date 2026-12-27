@@ -7,15 +7,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-METAL_CPP_DIR="metal-cpp"
-METAL_CPP_URL="https://github.com/apple/metal-cpp.git"
-
-if [[ ! -d "$METAL_CPP_DIR" ]]; then
-    git clone --depth 1 "$METAL_CPP_URL" "$METAL_CPP_DIR"
-elif [[ -e "$METAL_CPP_DIR/.git" ]]; then
-    git -C "$METAL_CPP_DIR" pull --ff-only
+if [[ ! -d metal-cpp ]]; then
+    bash ./clone_external.sh
+elif [[ -e metal-cpp/.git ]]; then
+    git -C metal-cpp pull --ff-only
 else
-    printf 'using vendored metal-cpp snapshot; no update performed\n'
+    printf 'external/metal-cpp has no .git directory; skipping pull\n'
 fi
 
 if [[ ! -d glfw ]]; then

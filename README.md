@@ -5,10 +5,10 @@ Language: 中文 | [English](README_EN.md)
 
 [![License](https://img.shields.io/badge/License-LGPL--3.0--only-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-macOS%20Apple%20Silicon-lightgrey.svg)]()
-[![OpenGL](https://img.shields.io/badge/OpenGL-4.6-green.svg)]()
+[![OpenGL](https://img.shields.io/badge/OpenGL-3.0--4.6-green.svg)]()
 [![Metal](https://img.shields.io/badge/Metal-3.2%2B-orange.svg)]()
 
-**MGL (Metal-GL)** 是一个面向 Apple Silicon (UMA) 的图形驱动层，将 OpenGL 4.6 和 OpenGL ES 3.2 转译到 Apple Metal。它允许现有的 OpenGL 应用无需修改即可在 macOS 上使用 Metal 后端运行。
+**MGL (Metal-GL)** 是一个面向 Apple Silicon (UMA) 的图形驱动层，将 OpenGL 3.0–4.6 和 OpenGL ES 2.0 / 3.0–3.2 转译到 Apple Metal。它允许现有的 OpenGL 应用无需修改即可在 macOS 上使用 Metal 后端运行。
 
 ## 前言
 
@@ -35,7 +35,10 @@ Language: 中文 | [English](README_EN.md)
 
 - Apple Silicon Mac（`arm64`，Apple7+ / M1 及以上统一内存 UMA；不再支持 Intel Mac）
 - macOS 15.0 或更新版本（Metal 3.2 / AIR 2.7；在 macOS 26+ 上自动启用 Metal 4 placement-sparse 扩展；`make verify-toolchain` 会检查 SDK 版本）
-- Xcode Command Line Tools（普通构建复用仓库已提交的 Metal 3.2 辅助着色器表；仅修改 `MGL/aux_shaders/*.metal` 时需要完整 Xcode 的 `metal`/`metallib`）
+- Xcode 与 **Apple Metal Toolchain**（`metal` / `metallib` 编译器）
+  - 在 Xcode 26+ / macOS 26+ 上 Metal 工具链是独立组件，需执行 `xcodebuild -downloadComponent MetalToolchain` 安装
+  - 仅在未安装 Metal Toolchain 的纯 CLT 环境普通构建时，才会回退复用仓库预提交的 `MGL/src/backend/mgl_aux_assets.c` 辅助着色器表；修改 `MGL/aux_shaders/*.metal` 时必须安装 Metal Toolchain
+  - `make verify-toolchain` 会检查 SDK 版本与 `metal` 工具链状态
 - Homebrew
 - `make install-pkgdeps` 安装 `llvm@15`、`cmake`
   - LLVM 15：AIR 后端（因 AIR bitcode 需要 typed pointers）；默认按组件**静态链接**（`-load_hidden` + `-dead_strip`），产物 `libmgl.dylib` 零 Homebrew 运行期依赖（可用 `LLVM_LINK=shared` 切回动态链接加速本地增量测试）
@@ -63,9 +66,12 @@ cd external
 ./build_external.sh
 ```
 
-`clone_external.sh` 会把 OpenGL-Registry 检出到 `MGL/generated/registry.lock`
-记录的 commit，并在目录缺失时拉取锁定 commit 的修改版
-[SPIRV-Cross](https://github.com/53453450/SPIRV-Cross)（核心特性 `ARB_gl_spirv` 依赖）；`external/metal-cpp` 已随仓库内置，`external/glfw` 是仓库的本地修改版本，不会从远端克隆或更新；`./build_external.sh` 只构建该 GLFW（自动对齐 `MGL_MACOS_DEPLOYMENT_TARGET=15.0`）。仅运行历史 `spec_parser/` 工具时才需 `MGL_CLONE_EZXML=1` 拉取 `ezxml`。
+`clone_external.sh` 默认仅在目录缺失时拉取锁定 commit 的 Apple
+[metal-cpp](https://github.com/apple/metal-cpp)（header-only）和修改版
+[SPIRV-Cross](https://github.com/53453450/SPIRV-Cross)（核心特性 `ARB_gl_spirv` 依赖）；`make` 缺失时也会自动调用它：
+- **`external/glfw`** 是仓库的本地修改版本，不会从远端克隆或更新；`./build_external.sh` 只构建该 GLFW（自动对齐 `MGL_MACOS_DEPLOYMENT_TARGET=15.0`）；
+- **`OpenGL-Registry`** 仅在开发/规范校验（`make verify-gl-api`、`scripts/gen_gl_api.py`、`spec_claims`）时需要，普通构建与 `make` **不再**拉取它；如需按需获取，可执行 `make fetch-opengl-registry` 或 `MGL_CLONE_OPENGL_REGISTRY=1 ./clone_external.sh`；
+- 仅运行历史 `spec_parser/` 工具时才需 `MGL_CLONE_EZXML=1` 拉取 `ezxml`。
 
 ### 3. 编译 MGL
 
@@ -76,7 +82,9 @@ make          # 等同 make lib / make core
 # make es     # 可选的单独 libmgl_es.dylib（默认上下文为 ES）
 ```
 
-OpenGL ES 3.2 已合入 `libmgl.dylib`：同一库内用 `createGLMContextProfile(1, …)` 创建 ES 上下文（`ctx->is_es`），不必再编第二份 dylib。Minecraft / 桌面 GL 路径继续用默认的 Core 上下文。
+同一个 `libmgl.dylib` 支持动态协商 OpenGL 版本与 Profile：
+- **桌面 OpenGL 3.0–4.6**（3.2–4.6 为 Core Profile，默认 4.6 Core）：可通过 `createGLMContextWithConfig(&MGLContextCreateConfig)`（支持显式默认 FBO 颜色/深度/模板格式）、GLFW 的 `GLFW_CONTEXT_VERSION_MAJOR`/`MINOR` 提示，或 `MGL_GL_VERSION` 环境变量指定；
+- **OpenGL ES 2.0 / 3.0–3.2**：在同一库内通过 `createGLMContextWithConfig` 或 `createGLMContextProfile(1, …)` 创建（`ctx->is_es`），不必再编第二份 dylib。Minecraft / 桌面 GL 路径默认仍使用 4.6 Core 上下文。
 
 本地非交互门禁：
 
@@ -94,7 +102,7 @@ make test              # 交互式 GLFW 冒烟（test_mgl），不是 CI 门禁
 
 | 路径 | 说明 |
 |------|------|
-| `build/libmgl.dylib` | OpenGL 4.6 Core（含可选 ES 3.2 上下文） |
+| `build/libmgl.dylib` | OpenGL 3.0–4.6（默认 4.6 Core）及同库可选 ES 2.0 / 3.0–3.2 上下文 |
 | `build/libglfw.dylib` | 修改版 GLFW 库 |
 | `libmgl.dylib` / `libglfw.dylib` | 指向 `build/` 的根目录符号链接（方便 `DYLD_LIBRARY_PATH=.`） |
 
@@ -132,11 +140,11 @@ MGL-minecraft/
 │       ├── platform/            # AppKit / CAMetalLayer / drawable / env flags / trace 诊断
 │       └── compiler/            # GLSL → MGLIR → AIR 2.9 → metallib（含原生 Metal Mesh Shader GS 与异步编译池）
 ├── external/
-│   ├── metal-cpp/               # Apple 官方 header-only Metal C++ bindings
-│   ├── SPIRV-Cross/             # Core SPIR-V 链接依赖（ARB_gl_spirv）
+│   ├── metal-cpp/               # 锁定 commit 的 Apple header-only Metal C++ bindings（由 clone_external.sh / make 拉取）
+│   ├── SPIRV-Cross/             # Core SPIR-V 链接依赖（ARB_gl_spirv，由 clone_external.sh 拉取）
 │   ├── glfw/                    # 本仓库维护的本地 GLFW（仍含 Cocoa .m）
-│   ├── OpenGL-Registry/         # Khronos OpenGL registry
-│   └── ezxml/                   # XML 解析依赖
+│   ├── OpenGL-Registry/         # 仅开发/规范校验按需拉取（make fetch-opengl-registry）
+│   └── ezxml/                   # 仅历史 spec_parser 按需拉取（MGL_CLONE_EZXML=1）
 ├── test_legacy_compat/          # 架构门禁、lowering/hazard/runtime、AIR/Metal/gtest 单测
 ├── test_regression/             # headless OpenGL/Metal 图像与语义回归（245+ 用例）
 ├── test_mgl/                    # 交互式 GLFW 冒烟（make test）
