@@ -211,6 +211,19 @@ int mglRenderIssueProvokingLastIndexedDraw(void *renderer_user,
                                            uint32_t restart_enable,
                                            uint32_t restart_fixed,
                                            uint32_t restart_index);
+void *mglRenderAcquireProvokingLastIbo(void *renderer_user,
+                                       uint32_t gl_mode,
+                                       uint16_t pkt_flags,
+                                       const void *ibo_mtl,
+                                       uint32_t restart_enable,
+                                       uint32_t restart_fixed,
+                                       uint32_t restart_index,
+                                       uint32_t *out_mtl_prim,
+                                       uint32_t *out_mtl_idx_type,
+                                       uint32_t *out_prim_verts,
+                                       uint32_t *out_elem_width,
+                                       uint64_t *out_ibo_len);
+void mglRenderReleaseProvokingLastIbo(void *rotated_mtl_buf);
 uint32_t mglRenderGetDefaultFramebufferColorPixelFormat(void);
 void mglRenderSetProgramComputeLocalSize(uint64_t program_key,
                                            uint32_t lx,
@@ -569,6 +582,7 @@ void mglRenderPostDepthBind(void *mtl_renc,
                               int in_sample_loop);
 void mglRenderPostDepthSnapshotEnd(void *depth_snap, void *stencil_snap);
 int mglRenderTexturesAliasUnderlying(const void *mtl_tex_a, const void *mtl_tex_b);
+const void *mglRenderTextureAliasRoot(const void *mtl_tex);
 int mglRenderGetTextureDims(const void *mtl_tex,
                             uint32_t level,
                             uint32_t *out_w,

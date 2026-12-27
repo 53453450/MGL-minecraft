@@ -29,6 +29,7 @@ typedef struct MGLResourceTable MGLResourceTable;
  * callers keep owning their own reference either way. */
 typedef void *(*MGLResourceRetainFn)(void *mtl_object);
 typedef void (*MGLResourceReleaseFn)(void *mtl_object);
+typedef void *(*MGLResourceAliasRootFn)(void *mtl_object);
 
 MGLResourceTable *mglResourceTableCreate(uint32_t initial_capacity);
 void mglResourceTableDestroy(MGLResourceTable *table);
@@ -36,6 +37,8 @@ void mglResourceTableDestroy(MGLResourceTable *table);
 void mglResourceTableSetOwnership(MGLResourceTable *table,
                                   MGLResourceRetainFn retain_fn,
                                   MGLResourceReleaseFn release_fn);
+void mglResourceTableSetAliasRootFn(MGLResourceTable *table,
+                                    MGLResourceAliasRootFn alias_root_fn);
 
 /* Allocate a fresh generation-tagged MGLResourceId in O(1). */
 MGLResourceId mglResourceTableAlloc(MGLResourceTable *table,
@@ -54,6 +57,11 @@ const MGLBackendResource *mglResourceTableGetConst(const MGLResourceTable *table
 /* Lock-free O(1) lookup returning the slot's Metal object pointer by value. */
 void *mglResourceTableGetObject(const MGLResourceTable *table,
                                 MGLResourceId id);
+
+/* Lock-free O(1) lookup returning the cached root Metal texture pointer for
+ * texture handles (NULL for non-textures or invalid/stale handles). */
+void *mglResourceTableGetAliasRoot(const MGLResourceTable *table,
+                                   MGLResourceId id);
 
 /* Monotonic counter incremented whenever ReplaceObject swaps an existing id's
  * underlying Metal object, allowing encoder caches to detect in-place swaps. */

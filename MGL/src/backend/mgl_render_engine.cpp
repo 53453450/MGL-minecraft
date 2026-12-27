@@ -464,6 +464,9 @@ struct EngineProvokingLastIboCache {
     std::list<Entry> entries;
     std::unordered_map<Key, std::list<Entry>::iterator, KeyHash> index;
     uint64_t total_bytes = 0u;
+    Key last_key{};
+    MTL::Buffer* last_rotated = nullptr;
+    bool has_last = false;
 
     static void releaseOrRecycle(MTL::Buffer* buf, bool from_pool) {
         if (!buf) return;
@@ -480,6 +483,10 @@ struct EngineProvokingLastIboCache {
             std::lock_guard<std::mutex> lock(mutex);
             for (auto it = entries.begin(); it != entries.end(); ) {
                 if (it->key.ibo_mtl == ibo_mtl) {
+                    if (has_last && it->key == last_key) {
+                        has_last = false;
+                        last_rotated = nullptr;
+                    }
                     if (it->rotated) {
                         retired.emplace_back(it->rotated, it->from_pool);
                     }
@@ -489,6 +496,10 @@ struct EngineProvokingLastIboCache {
                 } else {
                     ++it;
                 }
+            }
+            if (has_last && last_key.ibo_mtl == ibo_mtl) {
+                has_last = false;
+                last_rotated = nullptr;
             }
         }
         for (const auto& r : retired) {
@@ -504,6 +515,8 @@ struct EngineProvokingLastIboCache {
         index.clear();
         entries.clear();
         total_bytes = 0u;
+        has_last = false;
+        last_rotated = nullptr;
     }
 
     MTL::Buffer* getOrBuild(MTL::Device* device,
@@ -529,13 +542,22 @@ struct EngineProvokingLastIboCache {
 
         {
             std::lock_guard<std::mutex> lock(mutex);
+            if (has_last && want == last_key && last_rotated) {
+                last_rotated->retain();
+                return last_rotated;
+            }
             auto hit = index.find(want);
             if (hit != index.end()) {
                 auto it = hit->second;
                 if (it != entries.begin()) {
                     entries.splice(entries.begin(), entries, it);
                 }
-                if (it->rotated) it->rotated->retain();
+                if (it->rotated) {
+                    last_key = want;
+                    last_rotated = it->rotated;
+                    has_last = true;
+                    it->rotated->retain();
+                }
                 return it->rotated;
             }
         }
@@ -608,7 +630,12 @@ struct EngineProvokingLastIboCache {
                 if (it != entries.begin()) {
                     entries.splice(entries.begin(), entries, it);
                 }
-                if (it->rotated) it->rotated->retain();
+                if (it->rotated) {
+                    last_key = want;
+                    last_rotated = it->rotated;
+                    has_last = true;
+                    it->rotated->retain();
+                }
                 ret = it->rotated;
                 evicted.emplace_back(rotated, from_pool);
             } else {
@@ -616,6 +643,10 @@ struct EngineProvokingLastIboCache {
                        (entries.size() >= kMaxEntries ||
                         total_bytes + alloc_bytes > kMaxTotalBytes)) {
                     Entry& back = entries.back();
+                    if (has_last && back.key == last_key) {
+                        has_last = false;
+                        last_rotated = nullptr;
+                    }
                     if (back.rotated) {
                         evicted.emplace_back(back.rotated, back.from_pool);
                     }
@@ -626,6 +657,9 @@ struct EngineProvokingLastIboCache {
                 entries.push_front(Entry{want, rotated, alloc_bytes, from_pool});
                 index.emplace(want, entries.begin());
                 total_bytes += alloc_bytes;
+                last_key = want;
+                last_rotated = rotated;
+                has_last = true;
                 rotated->retain();
                 ret = rotated;
             }
@@ -6772,6 +6806,10 @@ void engBlitFramebufferCB(void* user,
                     int64_t sx0 = srect.x0, sy0 = srect.y0;
                     int64_t sx1 = srect.x1, sy1 = srect.y1;
                     if (engIntersectBlitScissor(sx0, sy0, sx1, sy1, dst_w, dst_h, blit)) {
+                        const bool full_dst =
+                            (sx0 == 0 && sy0 == 0 &&
+                             static_cast<uint32_t>(sx1) == dst_w &&
+                             static_cast<uint32_t>(sy1) == dst_h);
                         if (do_depth) {
                             MTL::RenderPipelineState* pso = engGetBlitPSO(
                                 r->device, 5u /* depth */, MTL::PixelFormatInvalid,
@@ -6785,7 +6823,8 @@ void engBlitFramebufferCB(void* user,
                                 if (rp) {
                                     auto* da = rp->depthAttachment();
                                     engSetAttachmentTexture(da, dst, dsub.level, dsub.slice);
-                                    da->setLoadAction(MTL::LoadActionLoad);
+                                    da->setLoadAction(full_dst ? MTL::LoadActionDontCare
+                                                               : MTL::LoadActionLoad);
                                     da->setStoreAction(MTL::StoreActionStore);
                                     if (packed_dst) {
                                         auto* sa = rp->stencilAttachment();
@@ -6876,7 +6915,8 @@ void engBlitFramebufferCB(void* user,
                                         }
                                         auto* sa = rp->stencilAttachment();
                                         engSetAttachmentTexture(sa, dst, dsub.level, dsub.slice);
-                                        sa->setLoadAction(MTL::LoadActionLoad);
+                                        sa->setLoadAction(full_dst ? MTL::LoadActionDontCare
+                                                                   : MTL::LoadActionLoad);
                                         sa->setStoreAction(MTL::StoreActionStore);
                                         MTL::RenderCommandEncoder* renc = cb->renderCommandEncoder(rp);
                                         rp->release();
@@ -7805,6 +7845,12 @@ void engPresentDrawable(void* user, void* mtl_cb) {
  * Without this the COW swap released the buffer while a queued packet (or an
  * in-flight command buffer) still referenced it; Metal's completion handler then
  * over-released it (objc_release on AGXG16GFamilyBuffer). */
+static void* engResourceTextureAliasRoot(void* mtl_obj) {
+    if (!mtl_obj) return nullptr;
+    return const_cast<void*>(static_cast<const void*>(
+        engRootTexture(static_cast<const MTL::Texture*>(mtl_obj))));
+}
+
 void* engResourceRetain(void* mtl_object) {
     if (mtl_object) static_cast<NS::Object*>(mtl_object)->retain();
     return mtl_object;
@@ -7879,6 +7925,11 @@ extern "C" void mglRenderPostDepthSnapshotEnd(void* depth_snap, void* stencil_sn
 extern "C" int mglRenderTexturesAliasUnderlying(const void* mtl_tex_a,
                                                 const void* mtl_tex_b) {
     return engTexturesAliasUnderlying(mtl_tex_a, mtl_tex_b);
+}
+
+extern "C" const void* mglRenderTextureAliasRoot(const void* mtl_tex) {
+    if (!mtl_tex) return nullptr;
+    return engRootTexture(static_cast<const MTL::Texture*>(mtl_tex));
 }
 
 extern "C" int mglRenderGetTextureDims(const void* mtl_tex,
@@ -7997,6 +8048,10 @@ extern "C" void mglRenderPostDepthSnapshotEnd(void* depth_snap, void* stencil_sn
 extern "C" int mglRenderTexturesAliasUnderlying(const void* mtl_tex_a,
                                                 const void* mtl_tex_b) {
     return (mtl_tex_a && mtl_tex_a == mtl_tex_b) ? 1 : 0;
+}
+
+extern "C" const void* mglRenderTextureAliasRoot(const void* mtl_tex) {
+    return mtl_tex;
 }
 
 extern "C" int mglRenderGetTextureDims(const void* mtl_tex,
@@ -8179,6 +8234,7 @@ void mglRenderEngineInitLocked(mgl::Renderer& renderer) {
     cfg.executor_hooks.user = &renderer;
     cfg.resource_retain = &engResourceRetain;
     cfg.resource_release = &engResourceRelease;
+    cfg.resource_alias_root = &engResourceTextureAliasRoot;
     cfg.executor_hooks.resolve_pso_blocks = &engResolvePSOBlocks;
     cfg.executor_hooks.resolve_ds_block = &engResolveDSBlock;
     cfg.executor_hooks.begin_render_pass_fb = &engBeginRenderPassFB;
@@ -11034,6 +11090,62 @@ int mglRenderIssueProvokingLastArrayDraw(void* shadow_ptr,
     (void)shadow_ptr; (void)memory_pool_ptr; (void)timeline_ptr;
     (void)gl_mode; (void)first; (void)count; (void)instances; (void)base_instance;
     return 0;
+#endif
+}
+
+void* mglRenderAcquireProvokingLastIbo(void* renderer_user,
+                                       uint32_t gl_mode,
+                                       uint16_t pkt_flags,
+                                       const void* ibo_mtl,
+                                       uint32_t restart_enable,
+                                       uint32_t restart_fixed,
+                                       uint32_t restart_index,
+                                       uint32_t* out_mtl_prim,
+                                       uint32_t* out_mtl_idx_type,
+                                       uint32_t* out_prim_verts,
+                                       uint32_t* out_elem_width,
+                                       uint64_t* out_ibo_len) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (!ibo_mtl || (gl_mode != 0x0004u && gl_mode != 0x0001u)) return nullptr;
+    const bool is_u32 = (pkt_flags & MGL_PKT_FLAG_INDEX_U32) != 0u;
+    const bool is_u8 = !is_u32 && (pkt_flags & MGL_PKT_FLAG_INDEX_U8) != 0u;
+    const uint32_t elem_width = is_u32 ? 4u : (is_u8 ? 1u : 2u);
+    if (elem_width != 2u && elem_width != 4u) return nullptr;
+    const bool has_restart =
+        ((pkt_flags & MGL_PKT_FLAG_PRIMITIVE_RESTART) != 0u) ||
+        restart_enable != 0u || restart_fixed != 0u;
+    const bool restart_in_range =
+        restart_fixed || (elem_width == 4u) || (restart_index <= 0xFFFFu);
+    if (has_restart && restart_in_range) return nullptr;
+    auto* ibo = const_cast<MTL::Buffer*>(static_cast<const MTL::Buffer*>(ibo_mtl));
+    if (ibo->storageMode() != MTL::StorageModeShared || !ibo->contents()) return nullptr;
+    auto* device = static_cast<MTL::Device*>(mglRenderMtlDevice(renderer_user));
+    if (!device) return nullptr;
+    MTL::Buffer* rotated = engProvokingLastIboCache().getOrBuild(
+        device, ibo, gl_mode, elem_width);
+    if (!rotated) return nullptr;
+    if (out_mtl_prim) *out_mtl_prim = (gl_mode == 0x0001u) ? 1u : 3u;
+    if (out_mtl_idx_type) *out_mtl_idx_type = (elem_width == 4u) ? 1u : 0u;
+    if (out_prim_verts) *out_prim_verts = (gl_mode == 0x0004u) ? 3u : 2u;
+    if (out_elem_width) *out_elem_width = elem_width;
+    if (out_ibo_len) *out_ibo_len = static_cast<uint64_t>(ibo->length());
+    return rotated;
+#else
+    (void)renderer_user; (void)gl_mode; (void)pkt_flags; (void)ibo_mtl;
+    (void)restart_enable; (void)restart_fixed; (void)restart_index;
+    (void)out_mtl_prim; (void)out_mtl_idx_type; (void)out_prim_verts;
+    (void)out_elem_width; (void)out_ibo_len;
+    return nullptr;
+#endif
+}
+
+void mglRenderReleaseProvokingLastIbo(void* rotated_mtl_buf) {
+#ifndef MGL_PLATFORM_SHELL_SMOKE
+    if (rotated_mtl_buf) {
+        static_cast<MTL::Buffer*>(rotated_mtl_buf)->release();
+    }
+#else
+    (void)rotated_mtl_buf;
 #endif
 }
 

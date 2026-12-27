@@ -35,6 +35,7 @@ typedef struct MGLRuntimeConfig {
      * so ids stay valid for packets encoded after the owner drops its ref. */
     MGLResourceRetainFn    resource_retain;
     MGLResourceReleaseFn   resource_release;
+    MGLResourceAliasRootFn resource_alias_root;
 } MGLRuntimeConfig;
 
 typedef struct MGLRuntime MGLRuntime;

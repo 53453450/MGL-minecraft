@@ -37,6 +37,7 @@ MGLRuntime* mglRuntimeCreate(const MGLRuntimeConfig* cfg) {
         defaults.initial_resource_capacity ? defaults.initial_resource_capacity : 1024u);
     mglResourceTableSetOwnership(rt->resources, defaults.resource_retain,
                                  defaults.resource_release);
+    mglResourceTableSetAliasRootFn(rt->resources, defaults.resource_alias_root);
     rt->hazard = mglHazardTrackerCreate(defaults.paranoid_hazard);
     rt->retire_queue = mglRetireQueueCreate();
 #ifndef MGL_RUNTIME_DRY_RUN

@@ -73,6 +73,47 @@ static void test_resource_table(void) {
     printf("  [PASS] resource_table (alloc/rename/stale-gen/reuse)\n");
 }
 
+static int g_alias_root_tag = 0;
+static void *test_alias_root_fn(void *mtl_obj) {
+    /* Odd-valued tags report &g_alias_root_tag as shared root; others report self. */
+    if (mtl_obj && ((*(const int *)mtl_obj) & 1) != 0) {
+        return &g_alias_root_tag;
+    }
+    return mtl_obj;
+}
+
+static void test_resource_table_alias_root(void) {
+    MGLResourceTable *tbl = mglResourceTableCreate(8);
+    assert(tbl != NULL);
+    mglResourceTableSetAliasRootFn(tbl, test_alias_root_fn);
+
+    int t1 = 1, t2 = 3, t3 = 4, b1 = 5;
+    MGLResourceId id_t1 = mglResourceTableAlloc(tbl, MGL_RES_TEXTURE, &t1, 64, false);
+    MGLResourceId id_t2 = mglResourceTableAlloc(tbl, MGL_RES_TEXTURE, &t2, 64, false);
+    MGLResourceId id_t3 = mglResourceTableAlloc(tbl, MGL_RES_TEXTURE, &t3, 64, false);
+    MGLResourceId id_b1 = mglResourceTableAlloc(tbl, MGL_RES_BUFFER, &b1, 64, false);
+
+    assert(mglResourceTableGetAliasRoot(tbl, id_t1) == &g_alias_root_tag);
+    assert(mglResourceTableGetAliasRoot(tbl, id_t2) == &g_alias_root_tag);
+    assert(mglResourceTableGetAliasRoot(tbl, id_t3) == &t3);
+    assert(mglResourceTableGetAliasRoot(tbl, id_b1) == NULL);
+
+    /* ReplaceObject updates cached alias root. */
+    void *old_obj = NULL;
+    MGLTimelineValue old_tl = 0;
+    assert(mglResourceTableReplaceObject(tbl, id_t3, &t2, 128, &old_obj, &old_tl));
+    assert(mglResourceTableGetAliasRoot(tbl, id_t3) == &g_alias_root_tag);
+
+    /* Free and FreeImmediate clear cached alias root. */
+    assert(mglResourceTableFree(tbl, id_t1, &old_obj, &old_tl));
+    assert(mglResourceTableGetAliasRoot(tbl, id_t1) == NULL);
+    assert(mglResourceTableFreeImmediate(tbl, id_t2));
+    assert(mglResourceTableGetAliasRoot(tbl, id_t2) == NULL);
+
+    mglResourceTableDestroy(tbl);
+    printf("  [PASS] resource_table_alias_root\n");
+}
+
 static MGLLoweredOp make_render_op(MGLBlockId fbo_id,
                                    MGLResourceId tex_read,
                                    MGLResourceId tex_write,
@@ -397,6 +438,7 @@ static void test_hazard_fb_compatible_and_split_reason(void) {
 int main(void) {
     printf("=== test_hazard ===\n");
     test_resource_table();
+    test_resource_table_alias_root();
     test_hazard_tracker();
     test_hazard_fb_compatible_and_split_reason();
     test_encoder_shadow();

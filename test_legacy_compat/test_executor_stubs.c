@@ -115,6 +115,30 @@ int mglRenderIssueProvokingLastIndexedDraw(void *renderer_user,
     (void)restart_enable; (void)restart_fixed; (void)restart_index;
     return 0;
 }
+void *mglRenderAcquireProvokingLastIbo(void *renderer_user,
+                                       uint32_t gl_mode,
+                                       uint16_t pkt_flags,
+                                       const void *ibo_mtl,
+                                       uint32_t restart_enable,
+                                       uint32_t restart_fixed,
+                                       uint32_t restart_index,
+                                       uint32_t *out_mtl_prim,
+                                       uint32_t *out_mtl_idx_type,
+                                       uint32_t *out_prim_verts,
+                                       uint32_t *out_elem_width,
+                                       uint64_t *out_ibo_len) {
+    (void)renderer_user; (void)gl_mode; (void)pkt_flags; (void)ibo_mtl;
+    (void)restart_enable; (void)restart_fixed; (void)restart_index;
+    (void)out_mtl_prim; (void)out_mtl_idx_type; (void)out_prim_verts;
+    (void)out_elem_width; (void)out_ibo_len;
+    return (void *)0;
+}
+void mglRenderReleaseProvokingLastIbo(void *rotated_mtl_buf) {
+    (void)rotated_mtl_buf;
+}
+const void *mglRenderTextureAliasRoot(const void *mtl_tex) {
+    return mtl_tex;
+}
 void mglRenderFillFragCoordSlot(int use_fragcoord, int use_sample,
                                 uint32_t pass_height, int lower_left,
                                 uint32_t num_samples, uint32_t sample_buffers,

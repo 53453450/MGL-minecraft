@@ -2023,6 +2023,566 @@ static void test_color_only_draw_merges_into_depth_pass(void) {
     printf("  [PASS] color_only_draw_merges_into_depth_pass\n");
 }
 
+static void test_blit_dst_discards_dead_pending_depth_clear(void) {
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    FakeTexTag tex_tags[3] = { {256, 256, 1}, {256, 256, 1}, {256, 256, 1} };
+    int dummy_cb = 21;
+    MGLResourceId c_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[0], 0, false);
+    MGLResourceId d_src_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[1], 0, false);
+    MGLResourceId d_dst_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &tex_tags[2], 0, false);
+
+    Wave9BlockStore store;
+    memset(&store, 0, sizeof(store));
+    store.fbs[0] = make_offscreen_fb(c_id, d_dst_id, MGL_RESOURCE_ID_INVALID, 256u, 256u);
+
+    MGLExecutorHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.begin_render_pass_fb = test_record_begin_render_fb_cb;
+    hooks.begin_blit_pass = test_begin_blit_cb;
+    hooks.blit_framebuffer = test_blit_fb_cb;
+
+    MGLPayloadClear dclr;
+    memset(&dclr, 0, sizeof(dclr));
+    dclr.clear_mask = 0x0100u; /* depth only */
+    dclr.depth = 1.0;
+
+    MGLPayloadBlit full_blit;
+    memset(&full_blit, 0, sizeof(full_blit));
+    full_blit.src_x1 = 256; full_blit.src_y1 = 256;
+    full_blit.dst_x1 = 256; full_blit.dst_y1 = 256;
+    full_blit.mask = 0x0100u;
+    full_blit.depth_src.tex_id = d_src_id;
+    full_blit.depth_dst.tex_id = d_dst_id;
+
+    MGLPayloadBlit scissored_blit = full_blit;
+    scissored_blit.flags = MGL_BLIT_FLAG_SCISSORED;
+    scissored_blit.scissor[2] = 64; scissored_blit.scissor[3] = 64;
+
+    MGLPayloadBlit read_src_blit = full_blit;
+    read_src_blit.depth_src.tex_id = d_dst_id;
+    read_src_blit.depth_dst.tex_id = d_src_id;
+
+    uint8_t payload[2048];
+    memset(payload, 0, sizeof(payload));
+    const uint32_t off_clr = 0u;
+    const uint32_t off_full = (uint32_t)sizeof(dclr);
+    const uint32_t off_scis = off_full + (uint32_t)sizeof(full_blit);
+    const uint32_t off_rsrc = off_scis + (uint32_t)sizeof(scissored_blit);
+    assert(off_rsrc + sizeof(read_src_blit) <= sizeof(payload));
+    memcpy(payload + off_clr, &dclr, sizeof(dclr));
+    memcpy(payload + off_full, &full_blit, sizeof(full_blit));
+    memcpy(payload + off_scis, &scissored_blit, sizeof(scissored_blit));
+    memcpy(payload + off_rsrc, &read_src_blit, sizeof(read_src_blit));
+
+    MGLPacket clear_pkt;
+    memset(&clear_pkt, 0, sizeof(clear_pkt));
+    clear_pkt.kind = MGL_PKT_CLEAR;
+    clear_pkt.payload_offset = off_clr;
+    clear_pkt.sv.blk[MGL_BLK_FRAMEBUFFER] = 1u;
+
+    MGLPacket blit_pkt;
+    memset(&blit_pkt, 0, sizeof(blit_pkt));
+    blit_pkt.kind = MGL_PKT_BLIT_FRAMEBUFFER;
+    blit_pkt.u.copy_buf.src = d_src_id;
+    blit_pkt.u.copy_buf.dst = d_dst_id;
+
+    /* Case 1: full un-scissored depth blit into d_dst discards dead pending depth clear. */
+    {
+        MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+        assert(exec != NULL);
+        g_recorded_pass_count = 0u;
+        blit_pkt.payload_offset = off_full;
+        MGLPacket pkts[2] = { clear_pkt, blit_pkt };
+        mglHazardTrackerBeginCommandBuffer(ht);
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 2, payload, sizeof(payload),
+                                         wave9_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+        assert(g_recorded_pass_count == 0u);
+        assert(!mglExecutorHasPendingClears(exec));
+        assert(mglExecutorGetStats(exec).redundant_clears_skipped >= 1u);
+        mglExecutorDestroy(exec);
+    }
+
+    /* Case 2: scissored partial depth blit MUST materialize pending depth clear first. */
+    {
+        MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+        assert(exec != NULL);
+        g_recorded_pass_count = 0u;
+        blit_pkt.payload_offset = off_scis;
+        MGLPacket pkts[2] = { clear_pkt, blit_pkt };
+        mglHazardTrackerBeginCommandBuffer(ht);
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 2, payload, sizeof(payload),
+                                         wave9_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+        assert(g_recorded_pass_count == 1u);
+        assert(g_recorded_passes[0].has_clear);
+        mglExecutorDestroy(exec);
+    }
+
+    /* Case 3: blit reading d_dst as src MUST materialize pending depth clear first. */
+    {
+        MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+        assert(exec != NULL);
+        g_recorded_pass_count = 0u;
+        blit_pkt.payload_offset = off_rsrc;
+        blit_pkt.u.copy_buf.src = d_dst_id;
+        blit_pkt.u.copy_buf.dst = d_src_id;
+        MGLPacket pkts[2] = { clear_pkt, blit_pkt };
+        mglHazardTrackerBeginCommandBuffer(ht);
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 2, payload, sizeof(payload),
+                                         wave9_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+        assert(g_recorded_pass_count == 1u);
+        assert(g_recorded_passes[0].has_clear);
+        mglExecutorDestroy(exec);
+    }
+
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] blit_dst_discards_dead_pending_depth_clear\n");
+}
+
+static void test_default_fbo_deferred_clear_discarded_by_full_blit_and_present(void) {
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    FakeTexTag src_tag = { 320, 240, 1 };
+    int dummy_cb = 23;
+    MGLResourceId src_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &src_tag, 0, false);
+
+    Wave9BlockStore store;
+    memset(&store, 0, sizeof(store));
+    store.fbs[0].is_default_fbo = 1u;
+    store.fbs[0].width = 320u;
+    store.fbs[0].height = 240u;
+    store.fbs[0].samples = 1u;
+    store.fbs[0].color[0].texture_id = MGL_RESOURCE_ID_INVALID;
+    store.fbs[0].depth.texture_id = MGL_RESOURCE_ID_INVALID;
+    store.fbs[0].stencil.texture_id = MGL_RESOURCE_ID_INVALID;
+    store.ds[0].depth_test_enable = 1u;
+    store.ds[0].depth_write_enable = 1u;
+    store.ds[0].depth_func = 0x0201u;
+
+    MGLExecutorHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.begin_render_pass_fb = test_record_begin_render_fb_cb;
+    hooks.begin_blit_pass = test_begin_blit_cb;
+    hooks.blit_framebuffer = test_blit_fb_cb;
+
+    MGLPayloadClear clr;
+    memset(&clr, 0, sizeof(clr));
+    clr.clear_mask = 0x4100u; /* color + depth */
+    clr.color_buf_mask = 1u;
+    clr.color_write_mask[0] = 0x0Fu;
+    clr.depth = 1.0;
+
+    MGLPayloadBlit full_to_def;
+    memset(&full_to_def, 0, sizeof(full_to_def));
+    full_to_def.src_x1 = 320; full_to_def.src_y1 = 240;
+    full_to_def.dst_x1 = 320; full_to_def.dst_y1 = 240;
+    full_to_def.mask = 0x4000u;
+    full_to_def.flags = MGL_BLIT_FLAG_DST_DEFAULT;
+    full_to_def.color_src.tex_id = src_id;
+
+    MGLPayloadBlit scis_to_def = full_to_def;
+    scis_to_def.flags |= MGL_BLIT_FLAG_SCISSORED;
+    scis_to_def.scissor[2] = 64; scis_to_def.scissor[3] = 64;
+
+    uint8_t payload[1024];
+    memset(payload, 0, sizeof(payload));
+    const uint32_t off_clr = 0u;
+    const uint32_t off_full = (uint32_t)sizeof(clr);
+    const uint32_t off_scis = off_full + (uint32_t)sizeof(full_to_def);
+    assert(off_scis + sizeof(scis_to_def) <= sizeof(payload));
+    memcpy(payload + off_clr, &clr, sizeof(clr));
+    memcpy(payload + off_full, &full_to_def, sizeof(full_to_def));
+    memcpy(payload + off_scis, &scis_to_def, sizeof(scis_to_def));
+
+    MGLPacket clear_pkt;
+    memset(&clear_pkt, 0, sizeof(clear_pkt));
+    clear_pkt.kind = MGL_PKT_CLEAR;
+    clear_pkt.payload_offset = off_clr;
+    clear_pkt.sv.blk[MGL_BLK_FRAMEBUFFER] = 1u;
+
+    MGLPacket blit_pkt;
+    memset(&blit_pkt, 0, sizeof(blit_pkt));
+    blit_pkt.kind = MGL_PKT_BLIT_FRAMEBUFFER;
+    blit_pkt.u.copy_buf.src = src_id;
+    blit_pkt.u.copy_buf.dst = MGL_RESOURCE_ID_INVALID;
+
+    MGLPacket draw_pkt;
+    memset(&draw_pkt, 0, sizeof(draw_pkt));
+    draw_pkt.kind = MGL_PKT_DRAW;
+    draw_pkt.prim_mode = 0x0004u;
+    draw_pkt.u.draw.count = 3u;
+    draw_pkt.u.draw.instances = 1u;
+    draw_pkt.sv.blk[MGL_BLK_FRAMEBUFFER] = 1u;
+    draw_pkt.sv.blk[MGL_BLK_DEPTH_STENCIL] = 1u;
+
+    MGLPacket present_pkt;
+    memset(&present_pkt, 0, sizeof(present_pkt));
+    present_pkt.kind = MGL_PKT_PRESENT;
+
+    /* Case A: clear(0x4100) -> full blit toDefault(0x4000) -> present => 0 render passes. */
+    {
+        MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+        assert(exec != NULL);
+        g_recorded_pass_count = 0u;
+        blit_pkt.payload_offset = off_full;
+        MGLPacket pkts[3] = { clear_pkt, blit_pkt, present_pkt };
+        mglHazardTrackerBeginCommandBuffer(ht);
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 3, payload, sizeof(payload),
+                                         wave9_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+        assert(g_recorded_pass_count == 0u);
+        assert(!mglExecutorHasPendingClears(exec));
+        mglExecutorDestroy(exec);
+    }
+
+    /* Case B: clear(0x4100) -> present => 1 pass clearing color only (depth omitted). */
+    {
+        MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+        assert(exec != NULL);
+        g_recorded_pass_count = 0u;
+        MGLPacket pkts[2] = { clear_pkt, present_pkt };
+        mglHazardTrackerBeginCommandBuffer(ht);
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 2, payload, sizeof(payload),
+                                         wave9_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+        assert(g_recorded_pass_count == 1u);
+        assert(g_recorded_passes[0].has_clear);
+        assert(g_recorded_passes[0].clr.clear_mask == 0x4000u);
+        assert((g_recorded_passes[0].fb.is_default_fbo & 2u) != 0u);
+        mglExecutorDestroy(exec);
+    }
+
+    /* Case C: clear(0x4100) -> draw on default FBO => 1 pass absorbing 0x4100. */
+    {
+        MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+        assert(exec != NULL);
+        g_recorded_pass_count = 0u;
+        MGLPacket pkts[2] = { clear_pkt, draw_pkt };
+        mglHazardTrackerBeginCommandBuffer(ht);
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 2, payload, sizeof(payload),
+                                         wave9_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+        assert(g_recorded_pass_count == 1u);
+        assert(g_recorded_passes[0].has_clear);
+        assert(g_recorded_passes[0].clr.clear_mask == 0x4100u);
+        mglExecutorDestroy(exec);
+    }
+
+    /* Case D: clear(0x4100) -> scissored partial blit toDefault => materializes before blit. */
+    {
+        MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+        assert(exec != NULL);
+        g_recorded_pass_count = 0u;
+        blit_pkt.payload_offset = off_scis;
+        MGLPacket pkts[3] = { clear_pkt, blit_pkt, present_pkt };
+        mglHazardTrackerBeginCommandBuffer(ht);
+        mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+        assert(mglExecutorExecutePackets(exec, pkts, 3, payload, sizeof(payload),
+                                         wave9_block_lookup, &store) == 0);
+        mglExecutorEndCommandBuffer(exec);
+        assert(g_recorded_pass_count == 1u);
+        assert(g_recorded_passes[0].has_clear);
+        assert(g_recorded_passes[0].clr.clear_mask == 0x4000u);
+        mglExecutorDestroy(exec);
+    }
+
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] default_fbo_deferred_clear_discarded_by_full_blit_and_present\n");
+}
+
+static void test_uma_cpu_copy_disjoint_write_range_no_latch(void) {
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    int dst_tag = 1, src_tag = 2, dummy_cb = 3;
+    MGLResourceId dst_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &dst_tag, 65536, false);
+    MGLResourceId src_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &src_tag, 65536, false);
+
+    IdxRangeTestState st;
+    memset(&st, 0, sizeof(st));
+
+    MGLExecutorHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.user = &st;
+    hooks.resolve_pso = resolve_pso_cb;
+    hooks.resolve_ds = resolve_ds_cb;
+    hooks.begin_render_pass_fb = test_record_begin_render_fb_cb;
+    hooks.begin_blit_pass = test_begin_blit_cb;
+    hooks.uma_cpu_copy_buffer = test_uma_copy_cb;
+    hooks.blit_copy_buffer = test_blit_copy_count_cb;
+
+    MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+    assert(exec != NULL);
+
+    IdxRangeBlockStore store;
+    memset(&store, 0, sizeof(store));
+    store.vtx.used_binding_mask = 1u;
+    store.vtx.enabled_attrib_mask = 1u;
+    store.vtx.bindings[0].buffer_id = dst_id;
+    store.vtx.bindings[0].stride = 16u;
+    store.vtx.bindings[0].offset = 0u;
+    store.vtx.attribs[0].binding_index = 0u;
+    store.vtx.attribs[0].flags = 1u;
+    store.vtx.attribs[0].gl_type = 0x1406u;
+    store.vtx.attribs[0].size = 4u;
+
+    /* Payloads:
+     * 0: copy to dst[0..4096) (will be GPU-blit after draw reads [0..64))
+     * 1: copy to dst[8192..12288) (disjoint -> must take UMA CPU copy)
+     * 2: copy to dst[4080..4120) (within 64B cache-line of [0..4096) -> must blit) */
+    MGLPayloadCopyBuf64 cps[3];
+    memset(cps, 0, sizeof(cps));
+    cps[0].src = src_id; cps[0].dst = dst_id; cps[0].dst_offset = 0u;    cps[0].size = 4096u;
+    cps[1].src = src_id; cps[1].dst = dst_id; cps[1].dst_offset = 8192u; cps[1].size = 4096u;
+    cps[2].src = src_id; cps[2].dst = dst_id; cps[2].dst_offset = 4080u; cps[2].size = 40u;
+
+    uint8_t payload[512];
+    memset(payload, 0, sizeof(payload));
+    memcpy(payload, cps, sizeof(cps));
+
+    MGLPacket draw_pkt;
+    memset(&draw_pkt, 0, sizeof(draw_pkt));
+    draw_pkt.kind = MGL_PKT_DRAW;
+    draw_pkt.prim_mode = 0x0004u;
+    draw_pkt.u.draw.first = 0u;
+    draw_pkt.u.draw.count = 4u;
+    draw_pkt.u.draw.instances = 1u;
+    draw_pkt.sv.blk[MGL_BLK_VERTEX_INPUT] = 1u;
+
+    MGLPacket cp_pkts[3];
+    memset(cp_pkts, 0, sizeof(cp_pkts));
+    for (int i = 0; i < 3; ++i) {
+        cp_pkts[i].kind = MGL_PKT_COPY_BUFFER;
+        cp_pkts[i].payload_offset = (uint32_t)(i * sizeof(MGLPayloadCopyBuf64));
+        cp_pkts[i].u.copy_buf.src = src_id;
+        cp_pkts[i].u.copy_buf.dst = dst_id;
+    }
+
+    mglHazardTrackerBeginCommandBuffer(ht);
+    mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+    MGLPacket seq[4] = { draw_pkt, cp_pkts[0], cp_pkts[1], cp_pkts[2] };
+    assert(mglExecutorExecutePackets(exec, seq, 4, payload, sizeof(payload),
+                                     idx_range_block_lookup, &store) == 0);
+    mglExecutorEndCommandBuffer(exec);
+    assert(st.blit_copies == 2u); /* cp[0] and cp[2] */
+    assert(st.uma_copies == 1u);  /* cp[1] disjoint */
+
+    mglExecutorDestroy(exec);
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] uma_cpu_copy_disjoint_write_range_no_latch\n");
+}
+
+typedef struct {
+    MGLBlockFramebuffer fb;
+    MGLBlockVertexInput vtx;
+} HoistWave11Store;
+
+static const void *hoist_wave11_lookup(const void *store, MGLBlockKind kind, uint32_t id) {
+    const HoistWave11Store *s = (const HoistWave11Store *)store;
+    if (!s || id != 1u) return NULL;
+    if (kind == MGL_BLK_FRAMEBUFFER) return &s->fb;
+    if (kind == MGL_BLK_VERTEX_INPUT) return &s->vtx;
+    return NULL;
+}
+
+static void test_hoist_blits_disjoint_draw_and_continue_past_blocked(void) {
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    int vbo_tag = 1, src_tag = 2, ind_dst_tag = 3, color_tag = 4, dummy_cb = 5;
+    MGLResourceId vbo_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &vbo_tag, 65536, false);
+    MGLResourceId src_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &src_tag, 65536, false);
+    MGLResourceId ind_dst_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &ind_dst_tag, 65536, false);
+    MGLResourceId color_id = mglResourceTableAlloc(rt, MGL_RES_TEXTURE, &color_tag, 4096, false);
+
+    IdxRangeTestState st;
+    memset(&st, 0, sizeof(st));
+
+    MGLExecutorHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.user = &st;
+    hooks.resolve_pso = resolve_pso_cb;
+    hooks.resolve_ds = resolve_ds_cb;
+    hooks.begin_render_pass_fb = test_record_begin_render_fb_cb;
+    hooks.begin_blit_pass = test_begin_blit_cb;
+    /* No uma_cpu_copy_buffer so all copies go through blit_copy_buffer and reveal pass splits. */
+    hooks.blit_copy_buffer = test_blit_copy_count_cb;
+
+    MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+    assert(exec != NULL);
+
+    HoistWave11Store store;
+    memset(&store, 0, sizeof(store));
+    store.fb.width = 64u;
+    store.fb.height = 64u;
+    store.fb.samples = 1u;
+    store.fb.color_attachment_mask = 1u;
+    store.fb.color[0].texture_id = color_id;
+    store.fb.color[0].gl_format = 0x8058u; /* GL_RGBA8 */
+
+    store.vtx.used_binding_mask = 1u;
+    store.vtx.enabled_attrib_mask = 1u;
+    store.vtx.bindings[0].buffer_id = vbo_id;
+    store.vtx.bindings[0].stride = 16u;
+    store.vtx.bindings[0].offset = 0u;
+    store.vtx.attribs[0].binding_index = 0u;
+    store.vtx.attribs[0].flags = 1u;
+    store.vtx.attribs[0].gl_type = 0x1406u;
+    store.vtx.attribs[0].size = 4u;
+
+    /* Payloads:
+     * 0: disjoint copy to vbo[4096..4160) (draw reads vbo[0..64)) -> HOISTED
+     * 1: blocked copy to vbo[0..64) (overlaps draw read) -> NOT hoisted, scan continues!
+     * 2: independent copy to ind_dst[0..64) -> HOISTED past blocked copy 1! */
+    MGLPayloadCopyBuf64 cps[3];
+    memset(cps, 0, sizeof(cps));
+    cps[0].src = src_id; cps[0].dst = vbo_id;     cps[0].dst_offset = 4096u; cps[0].size = 64u;
+    cps[1].src = src_id; cps[1].dst = vbo_id;     cps[1].dst_offset = 0u;    cps[1].size = 64u;
+    cps[2].src = src_id; cps[2].dst = ind_dst_id; cps[2].dst_offset = 0u;    cps[2].size = 64u;
+
+    uint8_t payload[512];
+    memset(payload, 0, sizeof(payload));
+    memcpy(payload, cps, sizeof(cps));
+
+    MGLPacket draw_pkt;
+    memset(&draw_pkt, 0, sizeof(draw_pkt));
+    draw_pkt.kind = MGL_PKT_DRAW;
+    draw_pkt.prim_mode = 0x0004u;
+    draw_pkt.u.draw.first = 0u;
+    draw_pkt.u.draw.count = 4u;
+    draw_pkt.u.draw.instances = 1u;
+    draw_pkt.sv.blk[MGL_BLK_FRAMEBUFFER] = 1u;
+    draw_pkt.sv.blk[MGL_BLK_VERTEX_INPUT] = 1u;
+
+    MGLPacket cp_pkts[3];
+    memset(cp_pkts, 0, sizeof(cp_pkts));
+    for (int i = 0; i < 3; ++i) {
+        cp_pkts[i].kind = MGL_PKT_COPY_BUFFER;
+        cp_pkts[i].payload_offset = (uint32_t)(i * sizeof(MGLPayloadCopyBuf64));
+        cp_pkts[i].u.copy_buf.src = src_id;
+        cp_pkts[i].u.copy_buf.dst = cps[i].dst;
+    }
+
+    g_recorded_pass_count = 0u;
+    mglHazardTrackerBeginCommandBuffer(ht);
+    mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+    MGLPacket seq[6] = { draw_pkt, cp_pkts[0], draw_pkt, cp_pkts[1], cp_pkts[2], draw_pkt };
+    assert(mglExecutorExecutePackets(exec, seq, 6, payload, sizeof(payload),
+                                     hoist_wave11_lookup, &store) == 0);
+    mglExecutorEndCommandBuffer(exec);
+    assert(st.blit_copies == 3u);
+    /* Only 1 mid-pass split (from blocked cp_pkts[1]) -> 2 render passes total. */
+    assert(g_recorded_pass_count == 2u);
+
+    mglExecutorDestroy(exec);
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] hoist_blits_disjoint_draw_and_continue_past_blocked\n");
+}
+
+static void test_read_ranges_gap_merge_preserves_disjoint_slot(void) {
+    MGLResourceTable *rt = mglResourceTableCreate(16);
+    MGLHazardTracker *ht = mglHazardTrackerCreate(false);
+    int vbo_tag = 1, src_tag = 2, dummy_cb = 3;
+    MGLResourceId vbo_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &vbo_tag, 2u * 1024u * 1024u, false);
+    MGLResourceId src_id = mglResourceTableAlloc(rt, MGL_RES_BUFFER, &src_tag, 4096, false);
+
+    IdxRangeTestState st;
+    memset(&st, 0, sizeof(st));
+
+    MGLExecutorHooks hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.user = &st;
+    hooks.resolve_pso = resolve_pso_cb;
+    hooks.resolve_ds = resolve_ds_cb;
+    hooks.begin_render_pass_fb = test_record_begin_render_fb_cb;
+    hooks.begin_blit_pass = test_begin_blit_cb;
+    hooks.uma_cpu_copy_buffer = test_uma_copy_cb;
+    hooks.blit_copy_buffer = test_blit_copy_count_cb;
+
+    MGLExecutor *exec = mglExecutorCreate(rt, ht, NULL, NULL, &hooks);
+    assert(exec != NULL);
+
+    IdxRangeBlockStore store;
+    memset(&store, 0, sizeof(store));
+    store.vtx.used_binding_mask = 1u;
+    store.vtx.enabled_attrib_mask = 1u;
+    store.vtx.bindings[0].buffer_id = vbo_id;
+    store.vtx.bindings[0].stride = 16u;
+    store.vtx.bindings[0].offset = 0u;
+    store.vtx.attribs[0].binding_index = 0u;
+    store.vtx.attribs[0].flags = 1u;
+    store.vtx.attribs[0].gl_type = 0x1406u;
+    store.vtx.attribs[0].size = 4u;
+
+    mglHazardTrackerBeginCommandBuffer(ht);
+    mglExecutorBeginCommandBuffer(exec, &dummy_cb);
+
+    /* Issue 140 disjoint read ranges in [0..560KB) (stride 16, gap of 256 vertices = 4KB). */
+    for (uint32_t i = 0u; i < 140u; ++i) {
+        MGLPacket draw_pkt;
+        memset(&draw_pkt, 0, sizeof(draw_pkt));
+        draw_pkt.kind = MGL_PKT_DRAW;
+        draw_pkt.prim_mode = 0x0004u;
+        draw_pkt.u.draw.first = i * 256u;
+        draw_pkt.u.draw.count = 4u;
+        draw_pkt.u.draw.instances = 1u;
+        draw_pkt.sv.blk[MGL_BLK_VERTEX_INPUT] = 1u;
+        assert(mglExecutorExecutePackets(exec, &draw_pkt, 1, NULL, 0u,
+                                         idx_range_block_lookup, &store) == 0);
+    }
+
+    /* Verify an overlapping copy in [0..64) still detects busy read, while a
+     * disjoint copy at 1MB takes UMA CPU copy without whole_read promotion. */
+    MGLPayloadCopyBuf64 cp_disjoint;
+    memset(&cp_disjoint, 0, sizeof(cp_disjoint));
+    cp_disjoint.src = src_id;
+    cp_disjoint.dst = vbo_id;
+    cp_disjoint.dst_offset = 1024u * 1024u;
+    cp_disjoint.size = 4096u;
+    MGLPayloadCopyBuf64 cp_overlap = cp_disjoint;
+    cp_overlap.dst_offset = 0u;
+    cp_overlap.size = 64u;
+    uint8_t payload[256];
+    memset(payload, 0, sizeof(payload));
+    memcpy(payload, &cp_disjoint, sizeof(cp_disjoint));
+    memcpy(payload + sizeof(cp_disjoint), &cp_overlap, sizeof(cp_overlap));
+
+    MGLPacket copy_disjoint;
+    memset(&copy_disjoint, 0, sizeof(copy_disjoint));
+    copy_disjoint.kind = MGL_PKT_COPY_BUFFER;
+    copy_disjoint.payload_offset = 0u;
+    copy_disjoint.u.copy_buf.src = src_id;
+    copy_disjoint.u.copy_buf.dst = vbo_id;
+
+    MGLPacket copy_overlap = copy_disjoint;
+    copy_overlap.payload_offset = (uint32_t)sizeof(cp_disjoint);
+
+    assert(mglExecutorExecutePackets(exec, &copy_disjoint, 1, payload, sizeof(payload),
+                                     idx_range_block_lookup, &store) == 0);
+    assert(st.uma_copies == 1u);
+    assert(st.blit_copies == 0u);
+    assert(mglExecutorExecutePackets(exec, &copy_overlap, 1, payload, sizeof(payload),
+                                     idx_range_block_lookup, &store) == 0);
+    assert(st.blit_copies == 1u);
+    mglExecutorEndCommandBuffer(exec);
+
+    mglExecutorDestroy(exec);
+    mglHazardTrackerDestroy(ht);
+    mglResourceTableDestroy(rt);
+    printf("  [PASS] read_ranges_gap_merge_preserves_disjoint_slot\n");
+}
+
 int main(void) {
     printf("=== test_packet_pipeline ===\n");
     test_memory_pool();
@@ -2038,7 +2598,12 @@ int main(void) {
     test_clean_clear_tracking_and_invalidation();
     test_pending_depth_clear_no_overlap_on_color_only_pass();
     test_color_only_draw_merges_into_depth_pass();
+    test_blit_dst_discards_dead_pending_depth_clear();
+    test_default_fbo_deferred_clear_discarded_by_full_blit_and_present();
     test_index_range_skip_when_whole_read();
+    test_uma_cpu_copy_disjoint_write_range_no_latch();
+    test_hoist_blits_disjoint_draw_and_continue_past_blocked();
+    test_read_ranges_gap_merge_preserves_disjoint_slot();
     printf("ALL PACKET PIPELINE TESTS PASSED.\n");
     return 0;
 }

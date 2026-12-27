@@ -19,6 +19,7 @@ struct Slot {
      * observe consistent metadata and reject stale generations lock-free. */
     std::atomic<uint32_t> gen_live{1u << 1};
     std::atomic<void*> mtl_object{nullptr};
+    std::atomic<void*> alias_root{nullptr};
     MGLBackendResource res = {};
 };
 
@@ -37,6 +38,7 @@ struct MGLResourceTable {
     std::atomic<uint64_t> replace_epoch{0u};
     MGLResourceRetainFn retain_fn = nullptr;
     MGLResourceReleaseFn release_fn = nullptr;
+    MGLResourceAliasRootFn alias_root_fn = nullptr;
     /* Objects replaced/freed while packets may still be queued.  Released by
      * mglResourceTableDrainDeferred() once the encoder has caught up. */
     std::vector<void*> deferred;
@@ -85,6 +87,13 @@ void mglResourceTableSetOwnership(MGLResourceTable* table,
     std::lock_guard<std::mutex> lock(table->mutex);
     table->retain_fn = retain_fn;
     table->release_fn = release_fn;
+}
+
+void mglResourceTableSetAliasRootFn(MGLResourceTable* table,
+                                    MGLResourceAliasRootFn alias_root_fn) {
+    if (!table) return;
+    std::lock_guard<std::mutex> lock(table->mutex);
+    table->alias_root_fn = alias_root_fn;
 }
 
 void mglResourceTableDrainDeferred(MGLResourceTable* table) {
@@ -165,6 +174,9 @@ MGLResourceId mglResourceTableAlloc(MGLResourceTable* table,
     void* retained = (mtl_object && table->retain_fn)
                          ? table->retain_fn(mtl_object)
                          : mtl_object;
+    void* root = (kind == MGL_RES_TEXTURE && retained)
+                     ? (table->alias_root_fn ? table->alias_root_fn(retained) : retained)
+                     : nullptr;
     const uint32_t gen = s->gen_live.load(std::memory_order_relaxed) >> 1;
     s->res.kind = kind;
     s->res.mtl_object = retained;
@@ -172,6 +184,7 @@ MGLResourceId mglResourceTableAlloc(MGLResourceTable* table,
     s->res.last_used_timeline = 0u;
     s->res.pin_shared = pin_shared;
     s->mtl_object.store(retained, std::memory_order_relaxed);
+    s->alias_root.store(root, std::memory_order_relaxed);
     s->gen_live.store((gen << 1) | 1u, std::memory_order_release);
     table->live_count.fetch_add(1u, std::memory_order_relaxed);
     return mglResourceIdMake(idx, gen);
@@ -208,6 +221,24 @@ void* mglResourceTableGetObject(const MGLResourceTable* table,
     return obj;
 }
 
+void* mglResourceTableGetAliasRoot(const MGLResourceTable* table,
+                                   MGLResourceId id) {
+    if (!table || id == MGL_RESOURCE_ID_INVALID) return nullptr;
+    const uint32_t idx = mglResourceIdIndex(id);
+    const uint32_t gen = mglResourceIdGen(id);
+    const Slot* s = table->findSlotAcquire(idx);
+    if (!s) return nullptr;
+    const uint32_t expected = (gen << 1) | 1u;
+    if (s->gen_live.load(std::memory_order_acquire) != expected) {
+        return nullptr;
+    }
+    void* root = s->alias_root.load(std::memory_order_acquire);
+    if (s->gen_live.load(std::memory_order_acquire) != expected) {
+        return nullptr;
+    }
+    return root;
+}
+
 uint64_t mglResourceTableReplaceEpoch(const MGLResourceTable* table) {
     if (!table) return 0u;
     return table->replace_epoch.load(std::memory_order_acquire);
@@ -242,9 +273,13 @@ bool mglResourceTableReplaceObject(MGLResourceTable* table,
     void* retained = (new_mtl_object && table->retain_fn)
                          ? table->retain_fn(new_mtl_object)
                          : new_mtl_object;
+    void* root = (s->res.kind == MGL_RES_TEXTURE && retained)
+                     ? (table->alias_root_fn ? table->alias_root_fn(retained) : retained)
+                     : nullptr;
     s->res.mtl_object = retained;
     s->res.size_bytes = new_size_bytes;
     s->res.last_used_timeline = 0u;
+    s->alias_root.store(root, std::memory_order_release);
     s->mtl_object.store(retained, std::memory_order_release);
     table->replace_epoch.fetch_add(1u, std::memory_order_release);
     if (replaced_object && table->release_fn) {
@@ -282,6 +317,7 @@ bool mglResourceTableFree(MGLResourceTable* table,
     /* Invalidate generation before clearing mtl_object so lock-free readers
      * reject this handle before/during slot retirement. */
     s->gen_live.store(next_gen << 1, std::memory_order_release);
+    s->alias_root.store(nullptr, std::memory_order_release);
     s->mtl_object.store(nullptr, std::memory_order_release);
     s->res = {};
     table->free_list.push_back(idx);
@@ -312,6 +348,7 @@ bool mglResourceTableFreeImmediate(MGLResourceTable* table,
         uint32_t next_gen = (gen + 1u) & MGL_RESOURCE_GEN_MASK;
         if (next_gen == 0u) next_gen = 1u;
         s->gen_live.store(next_gen << 1, std::memory_order_release);
+        s->alias_root.store(nullptr, std::memory_order_release);
         s->mtl_object.store(nullptr, std::memory_order_release);
         s->res = {};
         table->free_list.push_back(idx);
